@@ -298,7 +298,6 @@ begin
     if tg_op <> 'INSERT' then
       perform verification_owe(old.issue_key);
       perform verification_owe(verification_pr_issue(old.repo, old.number));
-      perform verification_owe_head(old.repo, old.head_sha);
     end if;
     if tg_op <> 'DELETE' then
       perform verification_owe(new.issue_key);
