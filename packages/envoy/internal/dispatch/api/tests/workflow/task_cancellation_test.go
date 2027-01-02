@@ -113,11 +113,15 @@ func TestLastTaskCancellation(t *testing.T) {
 			}
 			var attempt, binding string
 			var worker testserver.TourCaller
+			launchRevision := head
+			if tc.joined {
+				launchRevision = base
+			}
 			if !tc.bindPull {
 				attempt = testserver.TakeDispositionTask(t, rig, readSlot(read()), team)
 				worker, binding = rig.Worker(t, "session-original-worker"), uuid.NewString()
 				apitest.WantStatus(t, "confirm the original launch", rig.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, rig.Daemon, report.Binding{
-					TeamRun: team, Session: worker.Token, BindingID: binding, Repository: repo, Revision: head, ReadinessRevision: rig.LaunchRevision(t, attempt),
+					TeamRun: team, Session: worker.Token, BindingID: binding, Repository: repo, Revision: launchRevision, ReadinessRevision: rig.LaunchRevision(t, attempt),
 				}), http.StatusOK)
 			}
 			selected := read()
@@ -243,7 +247,7 @@ func TestLastTaskCancellation(t *testing.T) {
 			originalAttempt := apitest.TaskAttemptIn(t, *before.TaskWorkflow, attempt)
 			if originalAttempt.Report == nil || originalAttempt.Report.Commit != head || originalAttempt.Delivered ||
 				len(originalAttempt.Launches) != 1 || originalAttempt.Launches[0].Session != worker.Token ||
-				originalAttempt.Launches[0].Placement == nil || originalAttempt.Launches[0].Placement.Revision != head {
+				originalAttempt.Launches[0].Placement == nil || originalAttempt.Launches[0].Placement.Revision != launchRevision {
 				t.Fatalf("the original launch did not report the unmerged revision %s: %+v", head, originalAttempt)
 			}
 

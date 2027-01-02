@@ -1225,7 +1225,7 @@ func TestPlanCannotRemoveARepairBeforeItsClosedReleaseEndsTheLaunch(t *testing.T
 		held := apitest.TaskAttemptIn(t, workflow, attempt)
 		launch := held.LatestLaunch()
 		if plan != selected || current.Attempt != attempt || current.ReleaseID != release.ReleaseID || current.ClosedAt == nil ||
-			current.Cancelled || held.Current || held.Report != nil || launch == nil || launch.BindingID != binding ||
+			current.Cancelled || held.Current || held.Report != nil || launch == nil || launch.Number != 1 || launch.Session != worker.Token ||
 			launch.Retired || launch.EndedAt != nil || launch.ScopeEndedAt != nil || !slices.Equal(workflow.Defects, []report.TaskDefect{defect}) {
 			t.Fatalf("the selected plan must keep the exact release and unended repair: plan %s, slot %+v, attempt %+v", plan, current, held)
 		}
@@ -1239,4 +1239,8 @@ func TestPlanCannotRemoveARepairBeforeItsClosedReleaseEndsTheLaunch(t *testing.T
 			TeamRun: f.Team, BindingID: binding, EndedAt: new(time.Now().UTC()),
 		}), http.StatusOK)
 	apitest.WantStatus(t, "remove the repair after its execution ends without a report", selectPlan(replacement, kept), http.StatusOK)
+	workflow, plan := f.WorkflowWithPlan(t)
+	if removed := apitest.TaskSlotIn(t, workflow, "repair"); plan != replacement || !removed.Cancelled || removed.CancelReason != nil {
+		t.Fatalf("the plan must remove only the ended repair without recording a cancellation reason: plan %s, slot %+v", plan, removed)
+	}
 }
