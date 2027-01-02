@@ -5,6 +5,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useNavigate } from "react-router-dom";
 
+import { comeBackFromAnotherPage } from "../../__tests__/came-back";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
 import { issueStepsQuery } from "../../api/queries";
@@ -225,6 +226,37 @@ test("a plan task shows the requirements it serves and the tasks it needs", asyn
   );
 });
 
+test("a role's task keeps its needed tasks beside a whole issue and a default task", async () => {
+  const issue = "dispatch://HIDE-1";
+  const task = "dispatch://CORE-1/artifact/plan-md#b-t0";
+  const defaultTask = "dispatch://HIDE-1/tasks/default/change";
+  const { names } = renderTab(plan(), [
+    {
+      attributes: [
+        { kind: "string", name: "role", value: "implementer" },
+        { kind: "block[]", name: "needs", value: `${issue} ${task} ${defaultTask}` },
+      ],
+      from: 0,
+      id: "t1",
+      references: { asks: 0, comments: 0 },
+      to: 4,
+      token: "sha256:t1",
+      type: "plan_task",
+    },
+  ]);
+
+  const needs = within(await screen.findByTestId("plan-task-needs"));
+  expect((await needs.findByRole("link", { name: "Add the routes." })).getAttribute("href")).toBe(
+    "/issues/CORE-1/artifacts/plan-md#b-t0"
+  );
+  expect(needs.getAllByRole("link").map((link) => link.getAttribute("href"))).toContain(
+    "/issues/HIDE-1"
+  );
+  expect(needs.getByText(defaultTask)).toBeTruthy();
+  expect(names.mock.calls.flat(2)).toContain(issue);
+  expect(names.mock.calls.flat(2)).not.toContain(defaultTask);
+});
+
 test("a task that serves and needs nothing says so", async () => {
   renderTab(plan(), [
     {
@@ -295,6 +327,30 @@ test("a value naming a block of a comment or a message is no pointer, and the ta
   expect(task.getByTestId("plan-task-needs").textContent).toBe("Needsnone");
   expect(names.mock.calls).toEqual([[["dispatch://CORE-1/artifact/plan-md#b-t1"]]]);
   expect(getReferences).not.toHaveBeenCalled();
+});
+
+test("a task that serves a requirement of the conversation tree shows its address beside the requirement blocks, and asks no name for it", async () => {
+  const shown = "requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10";
+  const node = `dispatch://${shown}`;
+  const { names } = renderTab(plan(), [
+    {
+      attributes: [
+        { kind: "block[]", name: "serves", value: `dispatch://CORE-1/spec#b-r1 ${node}` },
+      ],
+      from: 0,
+      id: "t1",
+      references: { asks: 0, comments: 0 },
+      to: 4,
+      token: "sha256:t1",
+      type: "plan_task",
+    },
+  ]);
+
+  const task = within(await screen.findByTestId("plan-task"));
+  const serves = within(task.getByTestId("plan-task-serves"));
+  await serves.findByRole("link", { name: "Every issue page shows a Plan tab." });
+  expect(serves.getByText(shown)).toBeTruthy();
+  expect(names.mock.calls.flat(2)).not.toContain(node);
 });
 
 test("the plan review's approval shows on the tab", async () => {
@@ -586,6 +642,34 @@ test.each([
     }
   }
 );
+
+test("Back from another page to a step's address opens the step's runs and does not scroll to them", async () => {
+  const leave = comeBackFromAnotherPage();
+  const steps = Promise.withResolvers<IssueSteps>();
+  const listSteps = spyOn(api, "listSteps").mockReturnValue(steps.promise);
+  const scroll = spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+  try {
+    renderTab(publishedPlan, blocks, "/issues/CORE-1/plan?task=t1");
+    await within(await screen.findByTestId("plan-task")).findByText("Loading steps…");
+    steps.resolve({
+      issue: "CORE-1",
+      tasks: [
+        {
+          ...defaultFlow,
+          document: currentDocument,
+          steps: [stepRecord({ id: "bound", plan_document: currentDocument, task: "t1" })],
+          task: "t1",
+        },
+      ],
+    });
+    await screen.findByRole("table", { name: "Steps of task t1" });
+    expect(scroll).not.toHaveBeenCalled();
+  } finally {
+    scroll.mockRestore();
+    listSteps.mockRestore();
+    leave();
+  }
+});
 
 test("a warm Steps refresh opens the current card without moving the reader", async () => {
   const historical = stepRecord({ agent: "historyAgent", id: "history", task: "t1" });

@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -70,7 +69,7 @@ func TestPlanDocumentPublishAndSuggestionUsePlanCustody(t *testing.T) {
 		rig.Serve(write(http.MethodPost, "/api/v2/artifacts/"+plan.ID+"/rebuilds", testserver.TourPerson("alice"), map[string]string{"markdown": "Replacement plan."})), http.StatusForbidden)
 	rebuild := rig.Serve(write(http.MethodPost, "/api/v2/artifacts/"+plan.ID+"/rebuilds", architect, map[string]string{"markdown": "Replacement plan."}))
 	apitest.WantStatus(t, "the named architect credential lacks the rebuild route's person scope", rebuild, http.StatusForbidden)
-	if code := apitest.DecodeBody[core.ErrorBodyForTest](t, rebuild).Code; code != "OAUTH_SCOPE_REQUIRED" {
+	if code := apitest.DecodeBody[apitest.RefusalAnswer](t, rebuild).Code; code != "OAUTH_SCOPE_REQUIRED" {
 		t.Fatalf("the architect's rebuild returned %q, want OAUTH_SCOPE_REQUIRED", code)
 	}
 }
@@ -136,9 +135,7 @@ func TestPlanDocumentInsertionSuggestionRequiresPlanCustody(t *testing.T) {
 	documents := testserver.RoutedDocuments(t, rig.Served)
 	comment := func(artifactID, slug, mark, inserted string) string {
 		t.Helper()
-		apitest.WriteBrowserMark(t, rig.Database, documents, artifactID, docs.MarkSpec{
-			Kind: docs.MarkSuggestion, ID: mark, Attrs: apitest.BrowserSuggestionAttrs(mark, "user:alice", "insert"),
-		}, inserted)
+		apitest.WriteCraftedMark(t, rig.Database, documents, artifactID, apitest.BrowserSuggestion(mark, "user:alice", "insert"), inserted)
 		return apitest.CreateThreadComment(t, rig.Handler, rig.Issue.Key, map[string]any{
 			"body": "Add these words.", "anchor": map[string]string{"artifact": slug, "mark_id": mark},
 			"suggestion": map[string]string{"replace_with": inserted},

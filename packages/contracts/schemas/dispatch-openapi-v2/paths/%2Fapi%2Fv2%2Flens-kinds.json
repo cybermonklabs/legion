@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "The lens catalogue by id: each kind's id, ref, words and sources, as lens_kinds on GET /api/v1/schema/blocks. Read from the store on every request, so a new kind needs no restart. Dispatch-Trees: 1 adds the words and source texts' display trees. With no limit, reads the whole catalogue; limit (1 or more) and offset select a page. Answers {items, total, limit, offset}.",
+    "description": "The lens catalogue by id: each kind's id, ref, words and sources. Read from the store on every request, so a new kind needs no restart. Dispatch-Trees: 1 adds the words and source texts' display trees. With no limit, reads the whole catalogue; limit (1 or more) and offset select a page. Answers {items, total, limit, offset}.",
     "operationId": "getApiV2LensKinds",
     "parameters": [
       {
@@ -31,7 +31,7 @@
     ],
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
@@ -42,9 +42,9 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/ErrorBody"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -92,14 +92,14 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblem"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBody"
+                  "$ref": "#/components/schemas/Problem"
                 }
               ]
             }
@@ -124,7 +124,10 @@
       "INVALID_UTF8": 400,
       "NUL_CHARACTER": 400,
       "QUERY_KEY_UNKNOWN": 400,
-      "RESULTS_ONLY_TOKEN": 403
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_TIMEOUT": 503,
+      "RESULTS_ONLY_TOKEN": 403,
+      "UNAUTHORIZED": 401
     }
   }
 }

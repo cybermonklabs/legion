@@ -2,6 +2,13 @@
 set -eu
 
 name=legion-testpg
+psql_tries=3
+probe_tries=3
+start_tries=3
+psql_retry_format='%s: psql lost its initial connection (possible gVisor refusal, see FATAL:  setsid() failed in %s), trying a fresh connection, %s of %s\n'
+psql_gave_up_format='%s: psql lost its initial connection, giving up after %s attempts\n'
+probe_retry_format='%s: new setsid() refusal in %s, trying pg_isready again, %s of %s\n'
+start_retry_format='%s: pg_ctl could not start a server whose setsid() failed, trying pg_ctl start again, %s of %s\n'
 dir=${LEGION_TESTPG_DIR:-/var/run/legion/roles/testpg}
 data=$dir/data
 sockets=$dir/sockets
@@ -11,7 +18,14 @@ broken=$dir/data.broken
 log=${LEGION_TESTPG_LOG:-$dir/server.log}
 superuser=$(id -un)
 
-max_connections=1191
+max_connections=1183
+
+say() {
+	format=$1
+	shift
+	# shellcheck disable=SC2059 # $format is one of this script's own declarations
+	printf "$format" "$@"
+}
 
 die() {
 	printf '%s: %s\n' "$name" "$*" >&2
@@ -136,16 +150,65 @@ need_dsn() {
 	parse_dsn "$LEGION_TEST_PG_DSN"
 }
 
+psql_retry() (
+	stderr=$(mktemp 2> /dev/null) || exec psql "$@"
+	trap 'rm -f -- "$stderr"' EXIT
+	attempt=1
+	while :; do
+		status=0
+		psql "$@" 2> "$stderr" || status=$?
+		cat "$stderr" >&2
+		[ "$status" -eq 2 ] || exit "$status"
+		head -n 1 "$stderr" |
+			grep -Eq '^psql: error: connection to server .* failed: server closed the connection unexpectedly$' ||
+			exit "$status"
+		if [ "$attempt" -eq "$psql_tries" ]; then
+			say "$psql_gave_up_format" "$name" "$psql_tries" >&2
+			exit "$status"
+		fi
+		attempt=$((attempt + 1))
+		say "$psql_retry_format" "$name" "$log" "$attempt" "$psql_tries" >&2
+	done
+)
+
 serving() {
-	[ "$(PGCONNECT_TIMEOUT=5 psql -X -w -tAq "$LEGION_TEST_PG_DSN" -c "select has_parameter_privilege('deadlock_timeout', 'SET')" 2> /dev/null)" = t ]
+	[ "$(PGCONNECT_TIMEOUT=5 psql_retry -X -w -tAq "$LEGION_TEST_PG_DSN" -c "select has_parameter_privilege('deadlock_timeout', 'SET')" 2> /dev/null)" = t ]
+}
+
+log_window() {
+	if [ "$1" -eq 0 ]; then
+		head -c "$2" -- "$log" 2> /dev/null
+	else
+		tail -c "+$1" -- "$log" 2> /dev/null | head -c "$(($2 - $1 + 1))" | sed 1d
+	fi
+}
+
+probe() {
+	probe_attempt=1
+	while :; do
+		before=$(stat -c %s -- "$log" 2> /dev/null) || before=0
+		probe_status=0
+		pg_isready -q -h "$probe_host" -p "$port" || probe_status=$?
+		[ "$probe_status" -eq 2 ] && [ "$probe_attempt" -lt "$probe_tries" ] || return "$probe_status"
+		after=$(stat -c %s -- "$log" 2> /dev/null) || return "$probe_status"
+		[ "$after" -ge "$before" ] || before=0
+		[ "$after" -gt "$before" ] || return "$probe_status"
+		[ "$((after - before))" -le 65536 ] || before=$((after - 65536))
+		complete=$(log_window "$before" "$after" | wc -l)
+		log_window "$before" "$after" | head -n "$complete" |
+			grep -Eq '^.* \[[0-9][0-9]*\] FATAL:  setsid\(\) failed: Operation not permitted$' ||
+			return "$probe_status"
+		probe_attempt=$((probe_attempt + 1))
+		say "$probe_retry_format" "$name" "$log" "$probe_attempt" "$probe_tries" >&2
+	done
 }
 
 listening() {
-	pg_isready -q -h "$probe_host" -p "$port"
+	probe
 }
 
 answering() {
-	pg_isready -q -h "$probe_host" -p "$port" || [ $? -ne 2 ]
+	probe || [ $? -ne 2 ]
 }
 
 ownmnt=$(readlink "/proc/$$/ns/mnt" 2> /dev/null) || ownmnt=
@@ -169,7 +232,7 @@ holders() {
 }
 
 super() {
-	psql -X -q -h "$sockets" -p "$port" -U "$superuser" "$@"
+	psql_retry -X -q -h "$sockets" -p "$port" -U "$superuser" "$@"
 }
 
 own_log() {
@@ -208,6 +271,25 @@ start_command() {
 	fi
 }
 
+start_pg_ctl() (
+	stderr=$(mktemp 2> /dev/null) || {
+		start_command "$@"
+		exit
+	}
+	trap 'rm -f -- "$stderr"' EXIT
+	attempt=1
+	while :; do
+		status=0
+		(start_command "$@") 2> "$stderr" || status=$?
+		cat "$stderr" >&2
+		[ "$status" -ne 0 ] && [ "$attempt" -lt "$start_tries" ] || exit "$status"
+		grep -Fxq 'pg_ctl: could not start server due to setsid() failure: Operation not permitted' "$stderr" ||
+			exit "$status"
+		attempt=$((attempt + 1))
+		say "$start_retry_format" "$name" "$attempt" "$start_tries" >&2
+	done
+)
+
 start_cluster() {
 	mkdir -p "$data" "$sockets" || die "making $data and $sockets failed"
 	chmod 700 "$data" || die "making $data mode 700 failed"
@@ -242,7 +324,7 @@ start_cluster() {
 		fi
 	fi
 	# shellcheck disable=SC2094 # pg_ctl writes $log through --log and this append; it reads none
-	start_command "$bin/pg_ctl" --pgdata "$data" --log "$log" --wait --timeout 120 \
+	start_pg_ctl "$bin/pg_ctl" --pgdata "$data" --log "$log" --wait --timeout 120 \
 		--options "-p $port -k $sockets -c listen_addresses=$listen -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=$max_connections -c max_prepared_transactions=10 -c shared_buffers=256MB -c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off -c wal_level=minimal -c max_wal_senders=0 -c max_wal_size=512MB -c min_wal_size=64MB -c wal_keep_size=0 -c log_connections=all -c log_disconnections=on" \
 		start >> "$log" 2>&1
 }

@@ -34,9 +34,6 @@ func TestAnEmptySettingWithNoRecordedRunAddsNoAgentBootRequirements(t *testing.T
 	if err := decideAgentRuns(t.Context(), p, nil, nil, nil); err != nil {
 		t.Errorf("empty setting added a boot refusal: %v", err)
 	}
-	if err := wireAgentReports(p.agentRuns, plainDispatch{}, nil, quietLogger()); err != nil {
-		t.Errorf("empty setting needs a report sender: %v", err)
-	}
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer, Generation: 1, State: supervise.StateReady, Locator: agentPodLocator(token, 1)}
 	c.Locator.Sandbox.Namespace, c.Locator.Sandbox.Container = "legion-test", runtime.IssuePodContainer
@@ -98,11 +95,8 @@ func TestABootThatRestoresAgentRunsReadsTheLiveClaimsOnce(t *testing.T) {
 	if boot.restored != len(run.claims) {
 		t.Fatalf("UNKNOWN: the boot restored %d of %d agent runs, so its reads show nothing about a boot that does", boot.restored, len(run.claims))
 	}
-	claims, runs := 0, 0
+	claims, runs := countReads(claimsReads(t, boot.sent), "internal/store Store.LiveClaimsTx 1"), 0
 	for _, statement := range boot.sent {
-		if claimsRelation.MatchString(statement.SQL) && (claimsRead{tracedStatement: statement}).matches("internal/store Store.LiveClaimsTx 1") {
-			claims++
-		}
 		if strings.Contains(statement.SQL, "taskway_runs") {
 			runs++
 		}

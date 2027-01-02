@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -169,7 +171,7 @@ func installedSourceLocks(t *testing.T, database *Store, classes RowSecurityList
 	locks := map[string]sourceLocks{}
 	var name, body string
 	if _, err := pgx.ForEachRow(rows, []any{&name, &body}, func() error {
-		if !classes[name].installed() {
+		if !classes[strings.TrimSuffix(name, "_"+directStamp)].installed() {
 			return nil
 		}
 		taken := func(way string) []string {

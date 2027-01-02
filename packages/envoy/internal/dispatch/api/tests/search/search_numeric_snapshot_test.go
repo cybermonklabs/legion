@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -73,9 +75,9 @@ func numericSnapshotHistoricalFilled(t *testing.T, base storetest.Filled) storet
 }
 
 type numericSnapshotArm struct {
-	name, shape, degraded         string
-	keywords, historical          bool
-	embedderError, timeout, hedge bool
+	name, shape, degraded  string
+	keywords, historical   bool
+	embedderError, timeout bool
 }
 
 type numericSnapshotWorld struct {
@@ -97,12 +99,9 @@ func newNumericSnapshotWorld(t *testing.T, filled storetest.Filled, arm numericS
 			options.Embedder = apitest.RefusingQueryEmbedder{FakeEmbedder: embedder, Refused: "1"}
 		}
 	}
-	if arm.hedge {
-		options.SearchHedgeAfter = 50 * time.Millisecond
-	}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
-	kinds, _ := api.ParseSearchKindsForTest([]string{"issue"})
-	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "1", Kinds: kinds})
+	kinds, _ := apisearch.ParseSearchKindsForTest([]string{"issue"})
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "1", Kinds: kinds})
 	world := &numericSnapshotWorld{ProjectAccessFixture: testserver.ProjectAccessFixture{
 		Handler: handler, Database: database, Served: served,
 	}, hook: hook, trace: trace}
@@ -116,17 +115,17 @@ func newNumericSnapshotWorld(t *testing.T, filled storetest.Filled, arm numericS
 		if err != nil {
 			t.Fatalf("read the numeric fixture's keyword versions at %s: %v", world.Cut, err)
 		}
-		(*core.SearchParametersVersionsForTest(&parameters)) = &versions
-		world.meaning, _ = core.MeaningStatementAtACutForTest(parameters)
+		(*searchkit.SearchParametersVersionsForTest(&parameters)) = &versions
+		world.meaning, _ = searchkit.MeaningStatementAtACutForTest(parameters)
 	} else {
 		read, err := database.SearchRead(t.Context(), database.Pool)
 		if err != nil {
 			t.Fatalf("read the numeric fixture's ranking: %v", err)
 		}
-		(*core.SearchParametersBuiltinForTest(&parameters)), (*core.SearchParametersMissingIndexesForTest(&parameters)) = read.Builtin, read.Missing
-		world.meaning = core.SearchStatementsMeaningEveryForTest(core.SearchParametersStatementsForTest(parameters))
+		(*searchkit.SearchParametersBuiltinForTest(&parameters)), (*searchkit.SearchParametersMissingIndexesForTest(&parameters)) = read.Builtin, read.Missing
+		world.meaning = searchkit.SearchStatementsMeaningEveryForTest(searchkit.SearchParametersStatementsForTest(parameters))
 	}
-	world.keyword = core.SearchParametersKeywordStatementForTest(parameters)
+	world.keyword = searchkit.SearchParametersKeywordStatementForTest(parameters)
 	if arm.historical {
 		var err error
 		if world.meaning, err = asof.Bind(world.meaning, world.Cut); err != nil {
@@ -137,27 +136,17 @@ func newNumericSnapshotWorld(t *testing.T, filled storetest.Filled, arm numericS
 		}
 	}
 	if arm.timeout {
-		bound := 100 * time.Millisecond
-		if arm.hedge {
-			bound = time.Hour
-		}
+		const bound = 100 * time.Millisecond
 		if arm.historical {
 			splitSearchStatementsAtACut(t, served, time.Hour, apitest.PastTheRun)
+			served.MeaningStatementBound = bound
 		} else {
 			testserver.EndSearchStatementsAt(t, served, time.Hour)
 			(*api.ServerSearchFallbackBudgetForTest(served)) = apitest.PastTheRun
+			trace.BoundStart(world.meaning, bound)
 		}
-		trace.BoundStart(world.meaning, bound)
 	}
 	return world
-}
-
-func (w *numericSnapshotWorld) timedAnswer(t *testing.T, arm numericSnapshotArm, mark int, answered <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
-	t.Helper()
-	if arm.hedge {
-		endHeldMeaningStatement(t, w.Database, w.trace, mark, w.meaning, w.keyword, true, answered)
-	}
-	return testwait.Receive(t, "the search to answer", answered)
 }
 
 func (w *numericSnapshotWorld) Read(t *testing.T, arm numericSnapshotArm, route, login string, atGate func()) apitest.ProjectAccessAnswer {
@@ -181,14 +170,14 @@ func (w *numericSnapshotWorld) Read(t *testing.T, arm numericSnapshotArm, route,
 	case atGate != nil && arm.timeout:
 		gate := apitest.NewStatementTraceHold(t)
 		w.hook.Ran.Store(false)
-		w.hook.Act = func() { gate.Wait(0) }
+		w.hook.Act = gate.Wait
 		w.hook.Armed.Store(true)
 		answered := search()
 		testwait.Receive(t, "the gate viewer read to finish", gate.Reached())
 		atGate()
 		release = apitest.HoldMeaningStatements(t, w.Database)
 		gate.Release()
-		response = w.timedAnswer(t, arm, mark, answered)
+		response = testwait.Receive(t, "the search to answer", answered)
 	case atGate != nil:
 		w.hook.Ran.Store(false)
 		w.hook.Act = atGate
@@ -196,7 +185,7 @@ func (w *numericSnapshotWorld) Read(t *testing.T, arm numericSnapshotArm, route,
 		response = apitest.ServeSearch(w.Handler, apitest.SearchAs(target, login, ""))
 	case arm.timeout:
 		release = apitest.HoldMeaningStatements(t, w.Database)
-		response = w.timedAnswer(t, arm, mark, search())
+		response = testwait.Receive(t, "the search to answer", search())
 	default:
 		response = apitest.ServeSearch(w.Handler, apitest.SearchAs(target, login, ""))
 	}
@@ -213,16 +202,16 @@ func (w *numericSnapshotWorld) Read(t *testing.T, arm numericSnapshotArm, route,
 		t.Errorf("%s ran shape %q, degraded=%q; want shape %q, degraded=%q",
 			target, record.Shape, answer.Degraded, arm.shape, arm.degraded)
 	}
-	if arm.timeout && (core.DerefForTest(record.FallbackReason) != core.SearchFallbackMeaningTimeoutForTest ||
-		!slices.ContainsFunc(record.Steps, func(step core.SearchStepForTest) bool {
-			return step.Name == core.SearchStepKeywordFallbackForTest && step.Outcome == core.SearchOutcomeOKForTest
+	if arm.timeout && (core.DerefForTest(record.FallbackReason) != searchkit.SearchFallbackMeaningTimeoutForTest ||
+		!slices.ContainsFunc(record.Steps, func(step searchkit.SearchStepForTest) bool {
+			return step.Name == searchkit.SearchStepKeywordFallbackForTest && step.Outcome == core.SearchOutcomeOKForTest
 		})) {
 		t.Errorf("%s records fallback=%q steps=%+v; want a successful keyword fallback after meaning_timeout",
 			target, core.DerefForTest(record.FallbackReason), record.Steps)
 	}
-	if arm.embedderError && (core.DerefForTest(record.FallbackReason) != core.SearchFallbackEmbedFailedForTest ||
-		!slices.ContainsFunc(record.Steps, func(step core.SearchStepForTest) bool {
-			return step.Name == core.SearchStepEmbedForTest && step.Outcome == core.SearchOutcomeFailedForTest
+	if arm.embedderError && (core.DerefForTest(record.FallbackReason) != searchkit.SearchFallbackEmbedFailedForTest ||
+		!slices.ContainsFunc(record.Steps, func(step searchkit.SearchStepForTest) bool {
+			return step.Name == searchkit.SearchStepEmbedForTest && step.Outcome == core.SearchOutcomeFailedForTest
 		})) {
 		t.Errorf("%s records fallback=%q steps=%+v; want the embedder-error keyword answer", target, core.DerefForTest(record.FallbackReason), record.Steps)
 	}
@@ -256,14 +245,10 @@ func (w *numericSnapshotWorld) requireBranch(t *testing.T, arm numericSnapshotAr
 	}
 	meaningStarted, meaningEnded := statementTraceAt(events, w.meaning, false), statementTraceAt(events, w.meaning, true)
 	if arm.timeout {
-		if meaningEnded < meaningStarted || !core.SearchStatementEndedForTest(events[meaningEnded].Err) {
+		if meaningEnded < meaningStarted || !searchkit.SearchStatementEndedForTest(events[meaningEnded].Err) {
 			t.Fatalf("branch %s did not end its meaning statement at its bound: %+v", arm.name, events)
 		}
-		if arm.hedge {
-			if keywordStarted >= meaningEnded {
-				t.Fatalf("the hedge did not start keywords while meaning ran: %+v", events)
-			}
-		} else if keywordStarted <= meaningEnded {
+		if keywordStarted <= meaningEnded {
 			t.Fatalf("the post-timeout fallback started keywords before meaning ended: %+v", events)
 		}
 	} else if wantMeaning == 1 && (meaningEnded < 0 || events[meaningEnded].Err != nil) {
@@ -295,7 +280,7 @@ func numericSnapshotAnswer(t *testing.T, target string, response *httptest.Respo
 	var answer apitest.ProjectAccessAnswer
 	var results []displaymodel.SearchResult
 	if strings.HasPrefix(target, "/api/v2/") {
-		page := apitest.DecodeBody[api.SearchResultsV2ForTest](t, response)
+		page := apitest.DecodeBody[apisearch.SearchResultsV2ForTest](t, response)
 		results, answer.Total, answer.Reachable, answer.Degraded = page.Items, page.Total, page.Reachable, page.Degraded
 	} else {
 		page := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
@@ -321,18 +306,16 @@ func requireNumericSnapshotAnswer(t *testing.T, what string, got, want apitest.P
 func TestNumericLeadKeysUseTheirAnsweringTransactionsGrants(t *testing.T) {
 	t.Parallel()
 	for _, arm := range []numericSnapshotArm{
-		{name: "captured keyword", keywords: true, shape: core.SearchShapeKeywordForTest},
-		{name: "meaning answer", shape: core.SearchShapeMeaningEveryForTest},
+		{name: "captured keyword", keywords: true, shape: searchkit.SearchShapeKeywordForTest},
+		{name: "meaning answer", shape: searchkit.SearchShapeMeaningEveryForTest},
 		{name: "embedder-error keyword in meaning transaction", embedderError: true,
-			shape: core.SearchShapeKeywordDegradedForTest, degraded: contracts.SearchDegradedEmbedderUnavailable},
+			shape: searchkit.SearchShapeKeywordDegradedForTest, degraded: contracts.SearchDegradedEmbedderUnavailable},
 		{name: "post-timeout keyword fallback", timeout: true,
-			shape: core.SearchShapeMeaningEveryForTest, degraded: contracts.SearchDegradedMeaningTimeout},
-		{name: "hedge-winning keyword", timeout: true, hedge: true,
-			shape: core.SearchShapeMeaningEveryForTest, degraded: contracts.SearchDegradedMeaningTimeout},
-		{name: "historical keyword", keywords: true, historical: true, shape: core.SearchShapeKeywordForTest},
-		{name: "historical meaning", historical: true, shape: core.SearchShapeMeaningAsOfForTest},
+			shape: searchkit.SearchShapeMeaningEveryForTest, degraded: contracts.SearchDegradedMeaningTimeout},
+		{name: "historical keyword", keywords: true, historical: true, shape: searchkit.SearchShapeKeywordForTest},
+		{name: "historical meaning", historical: true, shape: searchkit.SearchShapeMeaningAsOfForTest},
 		{name: "historical fallback", historical: true, timeout: true,
-			shape: core.SearchShapeMeaningAsOfForTest, degraded: contracts.SearchDegradedMeaningTimeout},
+			shape: searchkit.SearchShapeMeaningAsOfForTest, degraded: contracts.SearchDegradedMeaningTimeout},
 	} {
 		routes := []string{"/api/v1/search", "/api/v2/search-results"}
 		if arm.historical {
@@ -340,7 +323,10 @@ func TestNumericLeadKeysUseTheirAnsweringTransactionsGrants(t *testing.T) {
 		}
 		for _, route := range routes {
 			t.Run(arm.name+" "+route, func(t *testing.T) {
-				t.Parallel()
+				// Not parallel: historical fallback holds a SQL deadline while other cases open databases.
+				if !arm.historical || !arm.timeout {
+					t.Parallel()
+				}
 				filled := numericSnapshotFilled(t)
 				historical := numericSnapshotHistoricalFilled(t, filled)
 				baseline := newNumericSnapshotWorld(t, filled, arm)

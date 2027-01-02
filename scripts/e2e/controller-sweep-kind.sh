@@ -30,10 +30,23 @@ pass() { echo "ok $check ($((SECONDS - check_started))s)"; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
 cleanup() {
-  local status=$?
-  docker rm -f -v "$driver" "$pg" >/dev/null 2>&1 || true
-  kind_sandbox_teardown "$(run_status "$status")" "$evidence"
-  rm -rf "$work"
+  local status=$? ended name
+  trap '' INT TERM
+  ended=$(run_status "$status")
+  for name in "$driver" "$pg"; do
+    if ! kind_sandbox_remove_container "$name" && run_passed "$status"; then
+      check="the removal of container $name"
+      status=1
+    fi
+  done
+  if ! kind_sandbox_teardown "$ended" "$evidence" && run_passed "$status"; then
+    check="the teardown of kind cluster $kind_cluster"
+    status=1
+  fi
+  if ! rm -rf -- "$work" && run_passed "$status"; then
+    check="the removal of the work directory $work"
+    status=1
+  fi
   run_verdict "$status" \
     "controller sweep kind e2e: PASS in $((SECONDS - started))s (evidence: $evidence)" \
     "controller sweep kind e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"
@@ -74,7 +87,7 @@ note "worker image $image"
 pass
 
 begin drivers
-CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/controller-sweep.test" ./internal/daemon
+CGO_ENABLED=0 go -C "$root/packages/daemon" test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e -o "$work/controller-sweep.test" ./internal/daemon
 mkdir "$work/reverted"
 go -C "$root" work edit -json go.work >"$work/workspace.json"
 jq -r '.Use[].DiskPath' "$work/workspace.json" >"$work/modules"
@@ -85,7 +98,7 @@ sed -i '/^func (r \*Runtime) controllerOwned(/a\	return false, nil // the negati
 [ "$(sed -n '/^func (r \*Runtime) controllerOwned(/{n;p;}' "$swept")" = $'\treturn false, nil // the negative control: the sweep before the fix reads no claim' ] ||
   fail "the scratch copy's sandbox.go has no controllerOwned to revert"
 note "reverted: $(diff "$root/packages/daemon/internal/runtime/sandbox/sandbox.go" "$swept" | tr '\n' ' ')"
-CGO_ENABLED=0 go -C "$work/reverted/packages/daemon" test -c -tags e2e -o "$work/controller-sweep-reverted.test" ./internal/daemon
+CGO_ENABLED=0 go -C "$work/reverted/packages/daemon" test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e -o "$work/controller-sweep-reverted.test" ./internal/daemon
 pass
 
 begin cluster

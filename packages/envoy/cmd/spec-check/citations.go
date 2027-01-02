@@ -22,7 +22,7 @@ const citationsJob = "spec-citations"
 const reportPrefix = "spec-report--"
 
 func isCloneTop(stderr io.Writer, repo string) bool {
-	top, err := specgraph.GitHistory{Dir: repo}.Top()
+	top, err := cloneTop(repo)
 	if err != nil {
 		say(stderr, "%s: git finds no work tree there: %s", repo, err)
 		return false

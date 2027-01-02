@@ -1,12 +1,14 @@
 import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
-import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryKey, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
 import { useLocation } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
-import { issueCommentsKey, userStateQuery } from "../../api/queries";
-import { readFailed } from "../../api/query-client";
+import { issueAsksQuery, issueCommentsKey, userStateQuery } from "../../api/queries";
+import { useFailedRead } from "../../api/query-client";
+import { useReadAfterGap } from "../../api/read-after-gap";
+import { sameRead } from "../../api/read-purpose";
 import type {
   Actor,
   Anchor,
@@ -20,6 +22,7 @@ import type {
 } from "../../api/types";
 import { commentWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
+import { shownEvents } from "../activity/activity-model";
 import type { ComposerOwner } from "../conversation/composer-model";
 import { rootOf } from "../conversation/conversation-model";
 import type { SaveCommentEdit } from "../conversation/send-request";
@@ -38,7 +41,8 @@ import { useIssuePageChoice } from "../issue-page/choice";
 import { marginlessThreads, parseIssuePath, parseProjectPath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { usePageReadsPending } from "../refs/reference-reads-together";
-import { commentQuery, useNewIssuePageFreshness } from "../refs/reference-target";
+import { commentQuery, messageQuery, useNewIssuePageFreshness } from "../refs/reference-target";
+import { heldMarginReply } from "./margin-context";
 import { type MarginAsksRead, useAnsweredAsks } from "./useAnsweredAsks";
 import { type CommentAction, useCommentActionQueue } from "./useCommentActionQueue";
 
@@ -52,6 +56,22 @@ export function composerOwner(owner: MarginOwner): ComposerOwner {
   return owner.kind === "issue"
     ? { issueKey: owner.key, kind: "issue" }
     : { artifactId: owner.artifactId, kind: "artifact", project: owner.project };
+}
+
+export function useMarginCommentEdit(editComment: SaveCommentEdit) {
+  const [savingCommentEditId, setSavingCommentEditId] = useState<string>();
+  const onEdit = useCallback<SaveCommentEdit>(
+    async (id, save) => {
+      setSavingCommentEditId(id);
+      try {
+        return await editComment(id, save);
+      } finally {
+        setSavingCommentEditId(undefined);
+      }
+    },
+    [editComment]
+  );
+  return { onEdit, savingCommentEditId };
 }
 
 export function useMarginOwner(): MarginOwner | undefined {
@@ -96,7 +116,8 @@ export interface MarkPlacement {
   top: number;
 }
 
-export type ThreadComment = Omit<CommentWithTrees, "mentions" | "deliveries">;
+export type ThreadComment = Omit<CommentWithTrees, "mentions" | "deliveries"> &
+  Partial<Pick<CommentWithTrees, "mentions">>;
 
 export interface Thread {
   anchor: Anchor | null;
@@ -107,18 +128,23 @@ export interface Thread {
   root: { comment: ThreadComment; kind: "comment" };
 }
 
-export interface PinnedConversationCard {
+export interface PinnedConversationWords {
   readonly at: string;
   readonly author: Actor;
   readonly body: string;
   readonly deleted: PostDeletion | null;
   readonly edited: string | null;
   readonly tree?: DisplayTree;
-  readonly id: string;
-  readonly kind: ConversationPinKind;
-  readonly recordId: string;
   readonly issue: string | null;
   readonly questionDocument: string | null | undefined;
+}
+
+export interface PinnedConversationCard {
+  readonly id: string;
+  readonly kind: ConversationPinKind;
+  readonly reading: boolean;
+  readonly recordId: string;
+  readonly words: PinnedConversationWords | undefined;
 }
 
 const NO_PINS: string[] = [];
@@ -127,19 +153,30 @@ const pinnedEventBatchSize = 50;
 
 type IssueEventsFetcher = (issueKey: string, options: { ids: string }) => Promise<DispatchEvent[]>;
 
+function pinnedEventBatches(ids: readonly string[]): string[][] {
+  const batches: string[][] = [];
+  for (let index = 0; index < ids.length; index += pinnedEventBatchSize) {
+    batches.push(ids.slice(index, index + pinnedEventBatchSize));
+  }
+  return batches;
+}
+
 export async function fetchPinnedEvents(
   listIssueEvents: IssueEventsFetcher,
   issueKey: string,
   ids: string[]
 ): Promise<DispatchEvent[]> {
-  const batches: string[][] = [];
-  for (let index = 0; index < ids.length; index += pinnedEventBatchSize) {
-    batches.push(ids.slice(index, index + pinnedEventBatchSize));
-  }
   const events = await Promise.all(
-    batches.map((batch) => listIssueEvents(issueKey, { ids: batch.join(",") }))
+    pinnedEventBatches(ids).map((batch) => listIssueEvents(issueKey, { ids: batch.join(",") }))
   );
   return events.flat().sort((left, right) => left.seq - right.seq);
+}
+
+export function pinnedEventQueries(issueKey: string, ids: readonly string[]) {
+  return pinnedEventBatches(ids).map((batch) => ({
+    queryFn: () => fetchPinnedEvents(api.getIssueEvents.bind(api), issueKey, batch),
+    queryKey: ["events", issueKey, "margin-pinned", batch],
+  }));
 }
 
 function withoutAskThreadReplies(comments: Comment[]): Comment[] {
@@ -173,7 +210,7 @@ export function anchoredThreadComments(
   return comments.filter((comment) => rootOf(byId, comment).anchor?.artifact_id === artifactId);
 }
 
-function commentThreads(comments: Comment[]): Thread[] {
+export function commentThreads(comments: readonly CommentWithTrees[]): Thread[] {
   const byId = new Map(comments.map((comment) => [comment.id, comment]));
   const threads = new Map<string, { replies: Comment[]; root: Comment }>();
   for (const comment of comments) {
@@ -319,15 +356,20 @@ async function readIssueMarginComments(
   artifact: string,
   signal: AbortSignal
 ): Promise<CommentWithTrees[]> {
+  const same = sameRead();
   const comments: CommentWithTrees[] = [];
+  const readBefore = (cursor: string | undefined) =>
+    same(() =>
+      api.listCommentThreads(
+        key,
+        { artifact, before: cursor, limit: MAX_THREAD_PAGE_LIMIT },
+        undefined,
+        signal
+      )
+    );
   let before: string | null = null;
   do {
-    const page = await api.listCommentThreads(
-      key,
-      { artifact, before: before ?? undefined, limit: MAX_THREAD_PAGE_LIMIT },
-      undefined,
-      signal
-    );
+    const page = await readBefore(before ?? undefined);
     for (const { comment, replies } of page.threads ?? []) {
       comments.push(comment);
       if (replies !== null) {
@@ -370,7 +412,6 @@ export function useMarginItems(
     readonly pathname?: string;
   } = {}
 ) {
-  const queryClient = useQueryClient();
   const issueKey = owner?.kind === "issue" ? owner.key : undefined;
   const artifactId = visibleArtifact?.id;
   const readsOutlineComments = newPage && issueKey !== undefined;
@@ -400,19 +441,20 @@ export function useMarginItems(
     },
     ...freshness,
   });
+  const commentsError = useFailedRead(commentsQueryKey)?.error;
   const userState = useQuery({ ...userStateQuery(), enabled: owner?.kind === "issue" });
   const dismissed =
     owner?.kind === "issue" ? (userState.data?.[owner.key]?.dismissed ?? NO_PINS) : NO_PINS;
   const pinnedIds = pinnedEventIds(dismissed);
-  const pinned = useQuery({
-    enabled: owner?.kind === "issue" && tab === "pinned" && pinnedIds.length > 0,
-    queryKey: ["events", issueKey, "margin-pinned", pinnedIds],
-    queryFn: () => {
-      if (owner?.kind !== "issue") {
-        throw new Error("Pinned margin events require an issue owner.");
-      }
-      return fetchPinnedEvents(api.getIssueEvents.bind(api), owner.key, pinnedIds);
-    },
+  const pinned = useQueries({
+    queries:
+      issueKey !== undefined && tab === "pinned" ? pinnedEventQueries(issueKey, pinnedIds) : [],
+    combine: (reads) => ({
+      events: shownEvents(reads.flatMap(({ data }) => data ?? [])).sort(
+        (left, right) => left.seq - right.seq
+      ),
+      loading: reads.some(({ data, isError }) => data === undefined && !isError),
+    }),
   });
   const showsDecisions =
     owner?.kind === "issue" && visibleArtifact?.primary === true && documentShown;
@@ -431,15 +473,12 @@ export function useMarginItems(
     () => pinnedMarkers.filter((marker) => marker.kind === "message").map((marker) => marker.id),
     [pinnedMarkers]
   );
-  const pinnedMessages = useQuery({
-    enabled: owner?.kind === "issue" && tab === "pinned" && pinnedMessageIds.length > 0,
-    queryKey: ["issue-messages", issueKey, "margin-pinned", pinnedMessageIds],
-    queryFn: () => {
-      if (owner?.kind !== "issue") {
-        throw new Error("Pinned margin messages require an issue owner.");
-      }
-      return Promise.all(pinnedMessageIds.map((id) => api.getMessage(owner.key, id)));
-    },
+  const pinnedMessageReads = useQueries({
+    queries:
+      issueKey !== undefined && tab === "pinned"
+        ? pinnedMessageIds.map((id) => messageQuery(issueKey, id))
+        : [],
+    combine: (reads) => reads.map(({ data }) => data),
   });
   const scopedComments = useMemo(
     () => new Map((comments.data ?? []).map((comment) => [comment.id, comment])),
@@ -454,7 +493,27 @@ export function useMarginItems(
         : [],
     combine: (reads) => reads.map(({ data }) => data?.comment),
   });
+  const readsWords = tab === "pinned" && issueKey !== undefined;
+  const pinnedAsksKey = issueAsksQuery(issueKey ?? "").queryKey;
+  const sourceReads = useReadAfterGap(
+    readsWords
+      ? pinnedMarkers.flatMap<QueryKey>(({ id, kind }) =>
+          kind === "ask"
+            ? [answeredAsks.allReadKey(id) ?? pinnedAsksKey]
+            : kind === "comment"
+              ? [scopedComments.has(id) ? commentsQueryKey : commentQuery(id).queryKey]
+              : kind === "message"
+                ? [messageQuery(issueKey, id).queryKey]
+                : []
+        )
+      : []
+  );
   const pinnedCards = useMemo<PinnedConversationCard[]>(() => {
+    const reads = new Map(
+      (readsWords ? pinnedMarkers.filter(({ kind }) => kind !== "handoff") : []).map(
+        ({ id, kind }, index) => [conversationItemId(kind, id), sourceReads[index]] as const
+      )
+    );
     const asks = new Map(answeredAsks.all.map((ask) => [ask.id, ask]));
     const pinnedComments = new Map<string, CommentWithTrees>();
     for (const comment of pinnedCommentReads) {
@@ -462,14 +521,25 @@ export function useMarginItems(
         pinnedComments.set(comment.id, comment);
       }
     }
-    const messages = new Map((pinnedMessages.data ?? []).map((read) => [read.message.id, read]));
-    return pinnedMarkers.flatMap(({ id, kind }) => {
+    const messages = new Map(
+      pinnedMessageReads.flatMap((read) =>
+        read === undefined ? [] : [[read.message.id, read] as const]
+      )
+    );
+    return pinnedMarkers.flatMap<PinnedConversationCard>(({ id, kind }) => {
+      const item = conversationItemId(kind, id);
       const record =
         kind === "ask"
           ? asks.get(id)
           : kind === "comment"
             ? (scopedComments.get(id) ?? pinnedComments.get(id))
             : messages.get(id);
+      const read = reads.get(item) ?? "answered";
+      if (read !== "answered") {
+        return record === undefined
+          ? []
+          : [{ id: item, kind, reading: read === "reading", recordId: id, words: undefined }];
+      }
       if (record === undefined) {
         return [];
       }
@@ -477,17 +547,20 @@ export function useMarginItems(
       const post = "question" in row ? undefined : row;
       return [
         {
-          at: row.created_at,
-          author: row.author,
-          body: "question" in row ? row.question : row.body,
-          deleted: postDeletion(post),
-          edited: post?.edited_at ?? null,
-          tree: "question" in row ? row.question_tree : row.body_tree,
-          id: conversationItemId(kind, id),
+          id: item,
           kind,
+          reading: false,
           recordId: id,
-          issue: row.issue_key,
-          questionDocument: row.question_document,
+          words: {
+            at: row.created_at,
+            author: row.author,
+            body: "question" in row ? row.question : row.body,
+            deleted: postDeletion(post),
+            edited: post?.edited_at ?? null,
+            tree: "question" in row ? row.question_tree : row.body_tree,
+            issue: row.issue_key,
+            questionDocument: row.question_document,
+          },
         },
       ];
     });
@@ -496,8 +569,10 @@ export function useMarginItems(
     issueKey,
     pinnedCommentReads,
     pinnedMarkers,
-    pinnedMessages.data,
+    pinnedMessageReads,
+    readsWords,
     scopedComments,
+    sourceReads,
   ]);
   const everyOpenAsk = owner?.kind === "document" || issueClosed === false;
   const takenOut = useAsksTakenOut();
@@ -578,7 +653,7 @@ export function useMarginItems(
   const placement = useMemo(() => {
     const next = new Map<string, boolean>();
     for (const thread of sortedThreads) {
-      if (held.has(thread.key)) {
+      if (heldMarginReply(thread, held) !== undefined) {
         next.set(thread.key, heldPlacement.get(thread.key) ?? thread.resolved);
       }
     }
@@ -663,12 +738,51 @@ export function useMarginItems(
     () => [...needsYou.map((ask) => ({ ask, kind: "ask" as const })), ...items],
     [items, needsYou]
   );
-  const { actionFailures, mutateItem, pendingActionIds, retryItem } = useCommentActionQueue<{
+  const { actionFailures, editComment, mutateItem, pendingActionIds, retryItem } =
+    useMarginCommentActions(owner, commentsQueryKey, comments.data);
+
+  return {
+    actionFailures,
+    answeredAsksFailure: answeredAsks.failure,
+    answeredAsksPending: answeredAsks.pending,
+    commentsError,
+    commentsFetching: comments.isFetching,
+    commentsPending: readsComments && comments.isPending,
+    commentRecords: comments.data ?? [],
+    decisions,
+    editComment,
+    items,
+    marginItems,
+    needsYou,
+    mutateItem,
+    openAskCount,
+    pendingActionIds,
+    pinned: pinned.events,
+    pinnedLoading: pinned.loading,
+    pinnedAsksStatus: answeredAsks.pinnedAsksStatus,
+    pinnedConversations: pinnedCards,
+    pinnedIds,
+    resolvedThreads,
+    isClosed: owner?.kind === "document" ? false : undefined,
+    retryComments: () => comments.refetch(),
+    retryItem,
+    threads,
+  };
+}
+
+export function useMarginCommentActions(
+  owner: MarginOwner | undefined,
+  commentsQueryKey: readonly unknown[],
+  comments: readonly ThreadComment[] | undefined
+) {
+  const queryClient = useQueryClient();
+  const actions = useCommentActionQueue<{
     key: readonly unknown[];
     previous: Comment[] | undefined;
   }>({
+    comments,
     holds: ({ id, kind }) => ({ endsOn: commentWritten(id, kind), keys: [commentsQueryKey] }),
-    issue: issueKey,
+    issue: owner?.kind === "issue" ? owner.key : undefined,
     onError: (_error, _input, context) => {
       const key = context?.key ?? commentsQueryKey;
       queryClient.setQueryData(key, context?.previous);
@@ -709,39 +823,10 @@ export function useMarginItems(
       }
     },
   });
-
-  const answeredAskError = answeredAsks.error;
-  const retryAnsweredAsk =
-    answeredAskError === undefined ? undefined : () => void answeredAskError.refetch();
-
-  return {
-    actionFailures,
-    answeredAsksPending: answeredAsks.pending,
-    commentsError: readFailed(queryClient, commentsQueryKey),
-    commentsFetching: comments.isFetching,
-    commentsPending: readsComments && comments.isPending,
-    commentRecords: comments.data ?? [],
-    decisions,
-    editComment: (async (id, save) => {
-      const saved = await save();
-      void readAfterOwnEdit(queryClient, commentsQueryKey, id);
-      return saved;
-    }) satisfies SaveCommentEdit,
-    items,
-    marginItems,
-    needsYou,
-    mutateItem,
-    openAskCount,
-    pendingActionIds,
-    pinned: pinnedIds.length === 0 ? [] : (pinned.data ?? []),
-    pinnedAsksStatus: answeredAsks.pinnedAsksStatus,
-    pinnedConversations: pinnedCards,
-    pinnedIds,
-    resolvedThreads,
-    isClosed: owner?.kind === "document" ? false : undefined,
-    retryAnsweredAsk,
-    retryComments: () => void comments.refetch(),
-    retryItem,
-    threads,
+  const editComment: SaveCommentEdit = async (id, save) => {
+    const saved = await save();
+    void readAfterOwnEdit(queryClient, commentsQueryKey, id);
+    return saved;
   };
+  return { ...actions, editComment };
 }

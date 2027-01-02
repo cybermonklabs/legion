@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "The current proven architect acknowledges the first matching answer or deadline. For an answer, send answer_event_id. For a deadline, send the declaration event ID in deadline_event_id. Repeating the same disposition returns the existing receipt. A daemon can settle the wait for its exact task launch.",
+    "description": "The current proven architect acknowledges the first matching answer or deadline. For an answer, send answer_event_id. For a deadline, send the declaration event ID in deadline_event_id. Repeating the same disposition returns the existing receipt. A daemon can settle the wait for its exact task launch, and say with end_reason how it ended. The first end of a task wait stands with its reason. A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER before a row is read, unless an earlier check refuses them.",
     "operationId": "putApiV2IssuesByKeyWorkflowWaitsByIdAcknowledgement",
     "parameters": [
       {
@@ -70,7 +70,7 @@
     },
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
@@ -81,9 +81,9 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+              "$ref": "#/components/schemas/ProblemWithInvocationSteps"
             }
           }
         }
@@ -104,6 +104,11 @@
             "schema": {
               "$ref": "#/components/schemas/WorkflowWait"
             }
+          },
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
           }
         }
       },
@@ -119,14 +124,14 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblemWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
                 }
               ]
             }
@@ -174,13 +179,16 @@
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODIES_BUSY": 503,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
+      "RESTRICTED_MEMBER": 403,
       "RESULTS_ONLY_TOKEN": 403,
       "ROLE_HOLDER_FORBIDDEN": 403,
       "RUN_REPORT_CONFLICT": 409,
       "RUN_REPORT_FORBIDDEN": 403,
       "RUN_REPORT_INPUT": 400,
+      "RUN_REPORT_NOT_FOUND": 404,
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
       "STALE_EPOCH": 409,
@@ -188,7 +196,8 @@
       "TOKEN_REVOKED": 401,
       "TRANSACTION_TIMEOUT": 503,
       "UNAUTHORIZED": 401,
-      "WORKFLOW_WAIT_NOT_FOUND": 404
+      "WORKFLOW_WAIT_NOT_FOUND": 404,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "project"
   }

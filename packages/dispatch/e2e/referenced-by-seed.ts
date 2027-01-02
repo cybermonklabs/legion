@@ -34,9 +34,9 @@ export type Reader = (typeof READERS)[number];
 
 export const PAGE_ROWS = 20;
 
-export const PAGE_ROUTE = "/api/v1/reference-rows";
+export const PAGE_ROUTE = "/api/v2/reference-rows";
 
-export const COUNT_ROUTE = "/api/v1/reference-row-count";
+export const COUNT_ROUTE = "/api/v2/reference-row-count";
 
 const PRIVATE_PROJECT = "PRIV";
 
@@ -51,7 +51,7 @@ export const LIST_SHOW_MORE = {
 } as const satisfies Record<ListSurface, string>;
 
 export function widthOf(testInfo: TestInfo): number {
-  return ["iphone", "iphone-alone"].includes(testInfo.project.name) ? 390 : 1440;
+  return testInfo.project.name === "iphone" ? 390 : 1440;
 }
 
 export async function listControl(
@@ -214,7 +214,7 @@ export async function seedReferencedBy(): Promise<ReferencedBySeed> {
     ],
     question: `First, does ${reference} decide it?`,
   });
-  const lens = await fetch(new URL(`/api/v1/issues/${issue.key}/lenses`, baseUrl), {
+  const lens = await fetch(new URL(`/api/v2/issues/${issue.key}/lenses`, baseUrl), {
     body: JSON.stringify({ kind: "pre-mortem", on: reference, visibility: "author" }),
     headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
     method: "POST",

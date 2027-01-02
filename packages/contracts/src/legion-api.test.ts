@@ -53,6 +53,7 @@ import {
   LegionIntakeReplayRequest,
   LegionIntakeReplayResponse,
   LegionIssueRecordResponse,
+  LegionIssueRetryResponse,
   LegionObservedStateResponse,
   LegionOperatorClaimResponse,
   LegionOperatorClaimsResponse,
@@ -76,7 +77,6 @@ import {
   LegionReadyForUpdateRequest,
   LegionReadyRequest,
   LegionRegisterResponse,
-  LegionRepositoryVisibilityResponse,
   LegionReviewSubmitResponse,
   LegionRootCloseRequest,
   LegionSessionActivity,
@@ -309,7 +309,6 @@ const schemas: Record<string, z.ZodType> = {
   "claim-task.json": LegionClaimTaskResponse,
   "wait.json": LegionWaitResponse,
   "wait-news.json": LegionWaitNewsResponse,
-  "repository-visibility.json": LegionRepositoryVisibilityResponse,
   "register-controller.json": LegionControllerRegisterResponse,
   "controller-notice.json": LegionControllerNoticeResponse,
   "controller-secret.json": LegionControllerSecretResponse,
@@ -332,7 +331,6 @@ const schemas: Record<string, z.ZodType> = {
   "agent-stop.json": LegionAgentActionResponse,
   "agent-retry.json": LegionAgentActionResponse,
   "issue-pod-update.json": LegionPodUpdateResponse,
-  "gate-register.json": LegionEmptyResponse,
   "phase-backward.json": LegionEmptyResponse,
   "signoff.json": LegionEmptyResponse,
   "root-close.json": LegionEmptyResponse,
@@ -584,6 +582,7 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   "fresh-session": [LegionFreshSessionResponse],
   compact: [LegionCompactResponse],
   "cancel-turn": [LegionCancelTurnResponse],
+  "issue-retry": [LegionIssueRetryResponse],
   "turn-outcome": [LegionTurnOutcomeResponse],
   refusal: [LegionErrorResponse, LegionPauseFailureResponse],
   "project-pause": [LegionProjectPauseResponse],
@@ -898,8 +897,12 @@ test("the build's table serves no answer on a route an entry removed", () => {
 
 test("the pod release routes and records are retired without losing their contract history", () => {
   const build = daemonApiRecords(fixtureDir);
-  const added = build.entries.find((entry) => entry.name.endsWith("_workspace-release-confirmation"));
-  const retired = build.entries.find((entry) => entry.name.endsWith("_round-and-close-read-nothing"));
+  const added = build.entries.find((entry) =>
+    entry.name.endsWith("_workspace-release-confirmation")
+  );
+  const retired = build.entries.find((entry) =>
+    entry.name.endsWith("_round-and-close-read-nothing")
+  );
   if (added === undefined || retired === undefined) {
     throw new Error("the daemon contract history must contain the consent and removal entries");
   }
@@ -2002,27 +2005,12 @@ test("what a claim owes may name its work by a workId, and only owed work carrie
 test("the state goldens carry the pause that stands and the last pause, and both keys may be absent", () => {
   const paused = LegionStateResponse.parse(fixture("state-paused.json"));
   const asked = "2126-09-22T09:18:00Z";
-  const stop = (issue: string, role: "architect" | "implementer" | "reviewer") => ({
-    claim: `legion-legion-${issue.toLowerCase()}-${role}`,
-    issue,
-    role,
-    askedAt: asked,
-  });
   expect(paused.paused).toEqual({
     id: 1,
     since: asked,
     by: { kind: "controller", session: "ses_controller" },
     reason: "the model provider is refusing every turn",
-    waitsOn: [
-      stop("LEGION-207", "implementer"),
-      stop("LEGION-208", "architect"),
-      stop("LEGION-208", "implementer"),
-      stop("LEGION-218", "implementer"),
-      stop("LEGION-218", "reviewer"),
-      stop("LEGION-219", "implementer"),
-      stop("LEGION-219", "reviewer"),
-      stop("LEGION-220", "implementer"),
-    ],
+    waitsOn: [],
     held: [
       {
         id: 4,

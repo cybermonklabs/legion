@@ -520,6 +520,8 @@ func TestATakeoverReadsAFormerHoldersMailByFullName(t *testing.T) {
 		subjects []string
 		after    uint64
 		want     []string
+		seqs     []uint64
+		direct   bus.StoredMessage
 	}
 	holders := map[string]*holder{}
 	pass := func(record func(*holder) bus.TakeoverRecord, listed bool) func(*testing.T, *holder) {
@@ -542,6 +544,20 @@ func TestATakeoverReadsAFormerHoldersMailByFullName(t *testing.T) {
 			}
 			if !slices.Equal(kept, h.want) {
 				t.Errorf("the pass kept %q, want each of the former holder's messages once, in the order the stream stored them: %q", kept, h.want)
+			}
+			for i, copied := range storedEnvelopes(t, cfg.client, bus.KeptRoleSubject(h.role)) {
+				raw, err := cfg.client.JS().GetMsg(bus.Stream, copied.seq)
+				if err != nil {
+					t.Fatal(err)
+				}
+				stored := bus.StoredMessage{Subject: raw.Subject, Sequence: copied.seq, MsgID: raw.Header.Get(natsgo.MsgIdHdr), Keep: bus.KeepOf(raw.Subject, raw.Header)}
+				if _, sequence, ok := bus.KeptFrameOriginal(stored, copied.item, h.role); !ok || sequence != h.seqs[i] {
+					t.Errorf("kept copy %d names original sequence %d, %t; want %d", i, sequence, ok, h.seqs[i])
+				}
+			}
+			direct, err := cfg.client.NextStoredMessage(testwait.Context(t), h.direct.Subject, h.direct.Sequence)
+			if err != nil || direct.Sequence != h.direct.Sequence || string(direct.Data) != string(h.direct.Data) {
+				t.Errorf("the takeover removed the genuine direct frame at %d on %s: %+v, %v", h.direct.Sequence, h.direct.Subject, direct, err)
 			}
 		}
 	}
@@ -571,7 +587,7 @@ func TestATakeoverReadsAFormerHoldersMailByFullName(t *testing.T) {
 			t.Fatal(err)
 		}
 		h.subjects = []string{formSubject(t, "INFRA", h.previous), mergeState,
-			contracts.AgentSubject("INFRA", h.previous), contracts.AgentSubject(contracts.NoProject, h.previous)}
+			formSubject(t, contracts.NoProject, h.previous), h.agent()}
 		for _, subject := range h.subjects {
 			if _, err := js.Publish(subject, marshalListenerEnvelope(t, listenerTestEnvelope(contracts.RoleTopicPrefix+"another-role", "full-name."+id.New()))); err != nil {
 				t.Fatalf("store another role's message on %s: %v", subject, err)
@@ -586,10 +602,19 @@ func TestATakeoverReadsAFormerHoldersMailByFullName(t *testing.T) {
 	for _, row := range rows {
 		h := holders[row.name]
 		h.after = last + 1
-		for i, subject := range []string{h.subjects[0], h.subjects[2], h.agent(), h.subjects[1], h.subjects[3], h.subjects[0], h.subjects[2]} {
+		for i, subject := range []string{h.subjects[0], h.subjects[2], h.agent(), h.subjects[1], h.subjects[2], h.subjects[0], h.subjects[2]} {
 			h.storeRoleMessage(t, subject, fmt.Sprintf("full-name-%d", i))
 			h.want = append(h.want, h.eventID)
+			h.seqs = append(h.seqs, h.first)
 		}
+		subject := contracts.AgentSubject("INFRA", h.previous)
+		item := listenerTestEnvelope(contracts.LegacyAgentSubject(h.previous), "full-name-direct-"+id.New())
+		data := marshalListenerEnvelope(t, item)
+		ack, err := js.Publish(subject, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.direct = bus.StoredMessage{Subject: subject, Data: data, Sequence: ack.Sequence}
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -656,6 +681,35 @@ func TestAStartKeepsMailStoredBetweenItsListAndItsReads(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("the pass copied %q, want both messages stored during its start, in order: %q", got, want)
+	}
+}
+
+func TestAMalformedDispatchFormCannotExtendAKeepOrRequestAReceipt(t *testing.T) {
+	t.Parallel()
+	client := setupPublishTestClient(t)
+	const subject = "notifications.dispatch.agent.ses_malformed_keep"
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+"malformed-keep", "malformed-keep")
+	header := natsgo.Header{
+		bus.KeptKeepForHeader:     {"3h0m0s"},
+		bus.KeptKeepKeyHeader:     {"publish.forged-keep"},
+		bus.KeptReceiptsHeader:    {"true"},
+		bus.KeptReceiptIDHeader:   {"envoy.receipt.malformed-keep.forged"},
+		bus.KeptReceiptKeyHeader:  {"forged"},
+		bus.KeptReceiptRoleHeader: {"malformed-keep"},
+	}
+	ack, err := client.JS().PublishMsg(&natsgo.Msg{Subject: subject, Header: header, Data: marshalListenerEnvelope(t, item)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := client.NextStoredMessage(testwait.Context(t), subject, ack.Sequence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if window := bus.KeptCopyWindow(stored, listenerRoleKeepWindow); window != time.Hour {
+		t.Errorf("a malformed Dispatch form extended the ordinary keep to %s", window)
+	}
+	if stored.Keep.Receipts || stored.Keep.Receipt != (bus.KeptReceipt{}) {
+		t.Errorf("a malformed Dispatch form acquired a receipt obligation: %+v", stored.Keep)
 	}
 }
 

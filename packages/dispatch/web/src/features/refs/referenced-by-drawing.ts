@@ -1,17 +1,17 @@
-import type { InfiniteData } from "@tanstack/react-query";
+import type { FetchStatus, InfiniteData } from "@tanstack/react-query";
 
 import { standsFailed } from "./reference-target";
 import {
-  heldReferencedByRows,
   type ReferencedByCount,
   type ReferencedByListState,
   type ReferencedByPage,
   referencedByView,
+  stopsShort,
 } from "./referenced-by-pages";
 
 export interface ReferencedByPagesRead {
   readonly errorUpdateCount: number;
-  readonly isFetching: boolean;
+  readonly fetchStatus: FetchStatus;
   readonly isPending: boolean;
 }
 
@@ -27,6 +27,7 @@ export type ReferencedByFooter =
   | { readonly kind: "more"; readonly left: number | undefined; readonly disabled: boolean };
 
 export interface ReferencedByDrawing {
+  readonly filling: boolean;
   readonly loading: boolean;
   readonly empty: boolean;
   readonly rows: number;
@@ -42,26 +43,22 @@ export function referencedByDrawing({
 }: ReferencedByDrawingInput): ReferencedByDrawing {
   const { pressing, window } = state;
   const view = referencedByView(state, pages, count, window);
-  const held = heldReferencedByRows(pages)?.length ?? 0;
-  const follows = pages?.pages.at(-1)?.more === true;
-  const details = state.surface === "details";
   const unavailable =
     !view.failed &&
     (standsFailed({ data: pages, errorUpdateCount: read.errorUpdateCount }) || view.refreshFailed)
-      ? { retrying: read.isFetching }
+      ? { retrying: read.fetchStatus === "fetching" }
       : undefined;
-  const more = { disabled: pressing, kind: "more", left: view.left } as const;
   const footer: ReferencedByFooter | undefined = view.failed
     ? { busy: pressing, kind: "retry" }
-    : details
-      ? view.left !== undefined || held > window || view.reads
-        ? more
-        : undefined
-      : view.more
-        ? { ...more, left: undefined }
-        : undefined;
+    : view.more
+      ? { disabled: pressing, kind: "more", left: view.left }
+      : undefined;
   return {
-    empty: pages !== undefined && !follows && held === 0,
+    empty: view.empty,
+    filling:
+      pages === undefined
+        ? read.isPending
+        : read.fetchStatus !== "idle" && stopsShort(pages, window),
     footer,
     loading: read.isPending && !view.failed && unavailable === undefined,
     rows: view.rows,

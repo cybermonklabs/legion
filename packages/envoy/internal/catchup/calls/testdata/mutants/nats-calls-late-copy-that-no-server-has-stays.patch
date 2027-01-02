@@ -1,0 +1,15 @@
+# nats-calls-late-copy-that-no-server-has-stays: a late copy stays although all three servers have said that they lack it.
+# package: ./internal/catchup/calls/
+# must fail: TestMailGivenAgainFillsOnlyWhatIsLeft/a_late_copy_stays_until_it_ends
+# must fail: TestALateCopyThatNoServerHasLeavesWithoutAWord/the_mailboxes_are_empty
+--- a/packages/envoy/internal/catchup/calls/page.go
++++ b/packages/envoy/internal/catchup/calls/page.go
+@@ -261,7 +261,7 @@
+ 	if b.replay != next.GivenAgain {
+ 		next.GivenAgain, changed = b.replay, true
+ 	}
+-	if late := mailrules.StillLate(next.Late, b.nowhere, now); len(late) != len(next.Late) {
++	if late := mailrules.StillLate(next.Late, nil, now); len(late) != len(next.Late) {
+ 		next.Late, changed = late, true
+ 	}
+ 	if came, gone := b.old.late(b.numbers.MayComeLate(!b.own, now)); len(came)+len(gone) != 0 {

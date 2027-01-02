@@ -299,7 +299,7 @@ async function showReasoningOpen(page: Page, subject: ReasoningSession): Promise
   const id = session.session_id;
   const turns = [settled, next.done];
   await setLiveSessions([session]);
-  await publishAgentStreamFrame(id, replayOf(subject, []), "replay");
+  await publishAgentStreamFrame(id, { ...replayOf(subject, []), earlier: null }, "replay");
   await page.goto(`/agents/${id}/live`);
   const view = frontLiveView(page);
   await expect(view.getByTestId("agent-thread-empty")).toBeVisible();

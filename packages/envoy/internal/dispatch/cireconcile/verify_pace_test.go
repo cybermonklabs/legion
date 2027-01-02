@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"sync"
 	"testing"
@@ -18,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 type timedReads struct {
@@ -121,7 +121,7 @@ func (l *unevenLookups) lookUp(ctx context.Context) {
 	took := lookupTimes[l.looked%len(lookupTimes)]
 	l.looked++
 	l.mu.Unlock()
-	if took > 0 {
+	if took > 0 && l.late != nil {
 		wait, release := l.late.WithDeadline(ctx, l.late.Now().Add(took))
 		<-wait.Done()
 		release()
@@ -207,7 +207,10 @@ func TestTheVerifyLoopStartsAtMostOneRequestEachVerifyPace(t *testing.T) {
 		t.Fatalf("the verify request of #%d names no claim, so no hold of it reads its pull request: %+v", running.number, request)
 	}
 	late := &lateWaits{Fake: paced, budgets: map[*lateBudget]bool{}}
-	h.reconciler.GitHub = h.github.client(&unevenLookups{Limits: h.reconciler.Limits, late: late}, githubapp.WithHTTPClient(&http.Client{Transport: reads}))
+	lookups := &unevenLookups{Limits: h.reconciler.Limits}
+	h.reconciler.GitHub = h.github.client(lookups, githubapp.WithHTTPClient(&http.Client{Transport: reads}))
+	h.mintToken(h.reconciler)
+	lookups.late = late
 	h.reconciler.passClock = late
 	h.reconciler.VerifyPace = VerifyRequestPace
 
@@ -260,20 +263,12 @@ func TestTheVerifyLoopStartsAtMostOneRequestEachVerifyPace(t *testing.T) {
 	}
 }
 
-type answeredInMemory struct{ github *fakeGitHub }
-
-func (a answeredInMemory) RoundTrip(request *http.Request) (*http.Response, error) {
-	recorder := httptest.NewRecorder()
-	a.github.serve(recorder, request)
-	return recorder.Result(), nil
-}
-
 func inMemoryGitHub(t *testing.T, pem string) (*fakeGitHub, *githubapp.Client) {
 	t.Helper()
 	github := newFakeGitHub(t)
 	github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: pem}, "https://github.test",
-		githubapp.WithHTTPClient(&http.Client{Transport: answeredInMemory{github}}))
+		githubapp.WithHTTPClient(&http.Client{Transport: roundtrip.Handler(http.HandlerFunc(github.serve))}))
 	if err != nil || client == nil {
 		t.Fatalf("new client: %v", err)
 	}

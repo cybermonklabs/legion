@@ -87,8 +87,11 @@ func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervis
 	}
 }
 
+// staleForTheLane says whether the stale-plugin lane moves c to this daemon's plugin: its process
+// speaks another contract and owes work it has not taken. A process that owes none stays as it is.
 func staleForTheLane(c supervise.Claim, noPluginInstall func(supervise.Claim) bool) bool {
-	if c.Session == "" || c.PluginContract == api.DaemonAPIVersion() || !supervise.HoldsCapability(c.State) || c.InPodRound() {
+	if c.Session == "" || c.PluginContract == api.DaemonAPIVersion() || !supervise.HoldsCapability(c.State) || c.InPodRound() ||
+		!supervise.PluginWorkOwed(c) {
 		return false
 	}
 	return supervise.InstallsPlugin(c, noPluginInstall)
@@ -155,9 +158,25 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		case <-s.supervisor.podRounds:
+			s.podRoundPass(ctx)
+			continue
 		}
 		s.sweepOnce(ctx)
 	}
+}
+
+// podRoundPass walks the pod updates between sweeps, when a start waits for its pod's round, a round opened or
+// a worker answered one, so that the round opens or completes at once rather than at the next tick.
+func (s *supervision) podRoundPass(ctx context.Context) {
+	claims, _, err := s.sweepClaims(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Error("supervise: read the claims for a pod update walk between sweeps", "error", err)
+		}
+		return
+	}
+	s.plan.release.sweep(func() { s.reconcilePodUpdates(ctx, claims) })
 }
 
 func (s *supervision) sweepOnce(ctx context.Context) {

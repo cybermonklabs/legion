@@ -7,10 +7,9 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -30,8 +29,6 @@ func (p releasePass) run(ctx context.Context, env releasePassEnv) error {
 type releasePassEnv struct {
 	Database             *store.Store
 	Build                string
-	HoldDecisionsStep    bool
-	DecisionStep         *docs.DecisionStep
 	ParentStatusDeps     core.Deps
 	ProjectOwnerFallback string
 	Events               *events.Broker
@@ -41,55 +38,34 @@ type releasePassEnv struct {
 }
 
 const (
-	issueLastEventReleasePass = iota
-	versionCountsReleasePass
-	personAnswersReleasePass
+	movedPostWritersReleasePass = iota
 	workflowStepOrderReleasePass
 	workflowTaskAttemptKeysReleasePass
-	decisionsReleasePass
+	personNodesReleasePass
 	parentStatusReleasePass
 	projectOwnersReleasePass
 	dashboardReleasePass
 )
 
 var releasePasses = [...]releasePass{
-	issueLastEventReleasePass: {
-		Name: readiness.PassIssueLastEventFill,
+	movedPostWritersReleasePass: {
+		Name: readiness.PassMovedPostWritersCopy,
 		Run: func(ctx context.Context, env releasePassEnv) error {
-			filled, err := env.Database.FillIssueLastEventIDs(ctx)
+			done, err := store.CopyMovedPostWriters(ctx, env.Database.Pool)
 			if err != nil {
 				return err
 			}
-			if filled > 0 {
-				slog.Info("dispatch: filled issue_last_event for the events stored before this release", "rows", filled)
+			if !done.Whole {
+				slog.Warn("dispatch: the pass left comments or attempts without what their messages say about their writers, and the next release runs it again",
+					"pass", readiness.PassMovedPostWritersCopy, "rows", done.Copied, "stopped_at", done.Stuck)
+				return nil
 			}
-			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassIssueLastEventFill, env.Build)
-		},
-	},
-	versionCountsReleasePass: {
-		Name: readiness.PassVersionCountsFill,
-		Run: func(ctx context.Context, env releasePassEnv) error {
-			filled, err := store.FillVersionCounts(ctx, env.Database.Pool)
-			if err != nil {
+			if err := readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassMovedPostWritersCopy, env.Build); err != nil {
 				return err
 			}
-			if filled > 0 {
-				slog.Info("dispatch: filled artifact_version_counts for the artifacts stored before this release", "rows", filled)
-			}
-			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassVersionCountsFill, env.Build)
-		},
-	},
-	personAnswersReleasePass: {
-		Name: readiness.PassPersonAnswersFill,
-		Run: func(ctx context.Context, env releasePassEnv) error {
-			filled, err := store.FillPersonAnswers(ctx, env.Database.Pool)
-			if err != nil {
-				return err
-			}
-			if filled > 0 {
-				slog.Info("dispatch: filled person_answers for the answers and replies stored before this release", "rows", filled)
-			}
-			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassPersonAnswersFill, env.Build)
+			slog.Info("dispatch: every comment and attempt has what its message says about its writer, and the pass has its receipt",
+				"pass", readiness.PassMovedPostWritersCopy, "rows", done.Copied)
+			return nil
 		},
 	},
 	workflowStepOrderReleasePass: {
@@ -104,16 +80,23 @@ var releasePasses = [...]releasePass{
 			return env.Database.FillWorkflowTaskAttemptKeys(ctx)
 		},
 	},
-	decisionsReleasePass: {
-		Name: readiness.PassDecisionsPhase1,
+	personNodesReleasePass: {
+		Name: readiness.PassPersonNodesFill,
 		Run: func(ctx context.Context, env releasePassEnv) error {
-			if env.HoldDecisionsStep {
-				return nil
-			}
-			if err := env.DecisionStep.Boot(ctx); err != nil {
+			ended, err := readiness.PassEnded(ctx, env.Database.Pool, readiness.PassPersonNodesFill)
+			if err != nil {
 				return err
 			}
-			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassDecisionsPhase1, env.Build)
+			if !ended {
+				filled, err := store.FillPersonNodes(ctx, env.Database.Pool)
+				if err != nil {
+					return err
+				}
+				if filled > 0 {
+					slog.Info("dispatch: filled person_nodes for the ties stored before this release", "rows", filled)
+				}
+			}
+			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassPersonNodesFill, env.Build)
 		},
 	},
 	parentStatusReleasePass: {
@@ -122,7 +105,7 @@ var releasePasses = [...]releasePass{
 			if !env.ParentStatusDeps.ParentStatusRule.On() {
 				return nil
 			}
-			if err := api.RunParentStatusRepairAtBoot(poolguard.WithTransactionTracking(ctx), env.ParentStatusDeps); err != nil {
+			if err := usecases.RunParentStatusRepairAtBoot(poolguard.WithTransactionTracking(ctx), env.ParentStatusDeps); err != nil {
 				return err
 			}
 			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassParentStatusRepair, env.Build)

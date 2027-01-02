@@ -104,9 +104,10 @@ function sourceEntries(file: string): { kind: string; at: bigint; body: string }
 }
 
 async function specBlockAsks(issue: string, spec: string): Promise<Ask[]> {
-  const blocks = (
-    await agentGet<ArtifactBlock[]>(`/api/v1/artifacts/${encodeURIComponent(spec)}/blocks`)
-  ).filter((block) => block.type === "ask");
+  const document = await agentGet<{ blocks: ArtifactBlock[] }>(
+    `/api/v2/artifacts/${encodeURIComponent(spec)}?include=blocks`
+  );
+  const blocks = document.blocks.filter((block) => block.type === "ask");
   if (blocks.length === 0) return [];
   const ids = blocks.map((block) => block.id).join(", ");
   return await until(`Dispatch's ask for each ask block of ${issue}'s spec: ${ids}`, async () => {
@@ -501,9 +502,8 @@ export async function implementHandoff(
     throw new Error(`${bodyFile} holds no JSON object, which a handoff body is`);
   const recorded = await createHandoff(issue, "implement", body, IMPLEMENTER);
   await putIssueRoleHolders(issue, [{ role: "implementer", session: IMPLEMENTER.id }]);
-  await agentPost(`/api/v1/issues/${encodeURIComponent(issue)}/results`, {
+  await agentPost(`/api/v2/issues/${encodeURIComponent(issue)}/results`, {
     check: "k1",
-    role: "implementer",
     verdict: "pass",
     commit,
     surface: "cli",

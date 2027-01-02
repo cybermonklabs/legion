@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A Stop on Oh My Pi is answered as soon as the turn has ended. Before, where an Envoy message waited
+  for the agent, the answer came only once that message's turn began: after about a second, or later
+  than Dispatch waits where a compaction or a usage check came first. A Stop whose abort Oh My Pi
+  rejects now counts as failed, so the next Stop says why instead of waiting.
+time: 2027-01-01T06:10:00Z
+custom:
+  Issue: INFRA-8612

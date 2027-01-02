@@ -1,6 +1,5 @@
+import type { Ask, InboxRow } from "@legion/contracts";
 import { cutText } from "@legion/contracts/text-cut";
-
-import type { Ask, InboxRow } from "../../api/types";
 
 export type OwnedAsk = Ask & Pick<InboxRow, "document" | "issue">;
 

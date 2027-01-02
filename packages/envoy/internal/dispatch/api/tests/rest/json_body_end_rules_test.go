@@ -13,25 +13,26 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 func readBodyAs(route core.ApiRouteForTest, request *http.Request, delegated bool) error {
-	decoder := api.MustV2DecoderForTest(route)
+	decoder := usecases.MustV2DecoderForTest(route)
 	if !delegated {
-		_, err := api.V2DecoderReadBodyForTest(decoder, request)
+		_, err := usecases.V2DecoderReadBodyForTest(decoder, request)
 		return err
 	}
-	request = api.WithDecodedV2ForTest(request, &core.V2RequestForTest{Delegated: true})
-	data, err := api.V2DecoderReadJSONBytesForTest(decoder, request)
+	request = requestkit.WithDecodedV2ForTest(request, &core.V2RequestForTest{Delegated: true})
+	data, err := usecases.V2DecoderReadJSONBytesForTest(decoder, request)
 	if err != nil {
 		return err
 	}
-	_, decodeErr, refusal := api.DecodeDelegatedBodyForTest(&route, request, data)
+	_, decodeErr, refusal := usecases.DecodeDelegatedBodyForTest(&route, request, data)
 	return cmp.Or(decodeErr, refusal)
 }
 
@@ -41,6 +42,7 @@ func TestAMemberRuleHoldsForEveryBodyThatIsRead(t *testing.T) {
 	issue := testserver.CreateTestIssue(t, handler, "CORE", "One JSON value")
 	ask := testserver.OpenAskAs(t, handler, issue, apitest.AgentSession, "Which one?")
 	values := map[string]any{"default_assignee": "alice", "default_repository": "acme/widgets", "proven_sessions": true, "asked_of": "alice"}
+	contract := testserver.NewTourContract(t)
 	snapshot := func() string {
 		t.Helper()
 		var state string
@@ -56,8 +58,8 @@ func TestAMemberRuleHoldsForEveryBodyThatIsRead(t *testing.T) {
 		}
 		return state
 	}
-	ruled, heldByTheRoute := 0, 0
-	for _, route := range apptest.ReadOnlyTable() {
+	ruled, heldByTheRoute, table := 0, 0, apptest.ReadOnlyTable()
+	for served, route := range testserver.ServedWithRows(table) {
 		if route.Version != core.ApiV2ForTest {
 			continue
 		}
@@ -65,7 +67,7 @@ func TestAMemberRuleHoldsForEveryBodyThatIsRead(t *testing.T) {
 			if rule.Where.In != core.PartBodyForTest {
 				continue
 			}
-			held := api.CallerRuleScopesForTest(route.Caller)
+			held := requestkit.CallerRuleScopesForTest(route.Caller)
 			if !slices.ContainsFunc(rule.Scopes, func(scope string) bool { return !slices.Contains(held, scope) }) {
 				heldByTheRoute++
 				continue
@@ -87,25 +89,28 @@ func TestAMemberRuleHoldsForEveryBodyThatIsRead(t *testing.T) {
 			} else {
 				t.Fatalf("%s %s: give the member %s a value here", route.Method, route.Pattern, rule.Where.Name)
 			}
-			encoded, err := json.Marshal(members)
+			path := strings.NewReplacer("/projects/{key}", "/projects/CORE", "/asks/{id}", "/asks/"+ask, "{id}", "00000000-0000-0000-0000-000000000001").Replace(route.Pattern)
+			asked := testserver.AtPublicAddress(t, table, route, path, members)
+			encoded, err := json.Marshal(asked.Body)
 			if err != nil {
 				t.Fatal(err)
 			}
-			path := strings.NewReplacer("/projects/{key}", "/projects/CORE", "/asks/{id}", "/asks/"+ask, "{id}", "00000000-0000-0000-0000-000000000001").Replace(route.Pattern)
 			what := fmt.Sprintf("%s %s, %s", route.Method, route.Pattern, rule)
 			before := snapshot()
-			send := func(body string) *httptest.ResponseRecorder {
-				request := apitest.RawJSONRequest(route.Method, path, body)
+			send := func(body string) (*httptest.ResponseRecorder, apitest.RefusalAnswer) {
+				t.Helper()
+				request := apitest.RawJSONRequest(asked.Method, asked.Target, body)
 				request.Header.Set("Authorization", "Bearer "+token)
 				response := httptest.NewRecorder()
 				handler.ServeHTTP(response, request)
-				return response
+				contract.HoldStatusOrDefault(t, served, response)
+				return response, apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 			}
-			if response := send(string(encoded)); response.Code != http.StatusForbidden || apitest.GateRefusalOf(response).Code != "OAUTH_SCOPE_REQUIRED" {
+			if response, refusal := send(string(encoded)); response.Code != http.StatusForbidden || refusal.Code != "OAUTH_SCOPE_REQUIRED" {
 				t.Errorf("%s, the body alone = %d %s; want 403 OAUTH_SCOPE_REQUIRED", what, response.Code, response.Body.String())
 			}
 			for _, tail := range apitest.JSONBodyTails() {
-				if response := send(string(encoded) + tail.Text); response.Code != http.StatusBadRequest || apitest.GateRefusalOf(response).Code != "INVALID_JSON" {
+				if response, refusal := send(string(encoded) + tail.Text); response.Code != http.StatusBadRequest || refusal.Code != "INVALID_JSON" {
 					t.Errorf("%s, a %s after the body = %d %s; want 400 INVALID_JSON", what, tail.Name, response.Code, response.Body.String())
 				}
 			}
@@ -150,7 +155,7 @@ func TestADelegatedRequestWithNoBodyIsRefusedWhereItsStateIsAskedFor(t *testing.
 func TestADelegatedListBodyIsNoStateRequest(t *testing.T) {
 	t.Parallel()
 	walked := 0
-	for _, route := range apptest.ReadOnlyTable() {
+	for _, route := range core.RoutesAndEntries(apptest.ReadOnlyTable()) {
 		if route.Version != core.ApiV2ForTest || route.DelegationState == "" {
 			continue
 		}

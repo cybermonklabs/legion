@@ -461,16 +461,15 @@ func (r *childAdoptionLive) queuedRootLeavesTheLine() {
 	r.inLiveTree(c)
 	r.parentKeepsSlot()
 	r.note("read back over %s: %s kept its slot and its own architect's claim, and is still recorded in the tree of %s", liveSettle, c, r.tree)
-	want := fmt.Sprintf("%s joined the tree of %s from the admission queue", c, r.tree)
-	testwait.WithinPolling(t, childAdoptionWait, 100*time.Millisecond, "the child-status notice to the architect of "+r.tree, func() bool {
-		return slices.ContainsFunc(r.architectNotices(r.tree, "child-status"), func(told listenerPublish) bool { return told.Payload == want })
-	})
+	if told := r.architectNotices(r.tree, "child-status"); len(told) != 0 {
+		t.Fatalf("the architect of %s was told %+v, want no child-status of the join and the start of %s, which ask nothing of it", r.tree, told, c)
+	}
 	r.parentKeepsSlot()
 	if reads := r.board.idReadsOf(sparePark); !slices.Equal(reads, []liveDispatchIDRead{{Issue: r.spare, ID: sparePark}}) {
 		t.Fatalf("the worker read status-only event %d of %s as %v, want one read of the stored event", sparePark, r.spare, reads)
 	}
 	r.note("read back: the worker fetched the spare tree's status-only event %d once", sparePark)
-	r.note("read back: a child-status notice on %s's architect topic — %s", r.tree, want)
+	r.note("read back: no child-status notice on %s's architect topic", r.tree)
 }
 
 func (r *childAdoptionLive) reparentedRootWaitsForASlot() {

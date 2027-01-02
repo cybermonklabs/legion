@@ -43,6 +43,8 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/kmssign/kmssigntest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -163,6 +165,7 @@ func newMintRig(t *testing.T) *mintRig {
 		policytest.TypeSecret("INSTALLED_KEY", checkOperator, policy.TierAgent, policy.TypeGitHubInstallations, policytest.TypeValue(policy.TypeGitHubInstallations)),
 		policytest.Proxied(policytest.TypeSecret("LOGIN_KEY", checkOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)), "example"),
 		policytest.Proxied(policytest.TypeSecret("SA_KEY", checkOperator, policy.TierAgent, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount)), "example"),
+		policytest.Proxied(policytest.TypeSecret("SESSION_KEY", checkOperator, policy.TierAgent, policy.TypeGoogleSession, policytest.TypeValue(policy.TypeGoogleSession)), "example"),
 		policytest.Proxied(policytest.TypeSecret("DATA_KEY", checkOperator, policy.TierAgent, policy.TypeUserData, policytest.TypeValue(policy.TypeUserData)), "example"),
 		policytest.Proxied(policytest.TypeSecret("FED_KEY", checkOperator, policy.TierHuman, policy.TypeAnthropicFederation, policytest.TypeValue(policy.TypeAnthropicFederation)), "example"),
 		policytest.Proxied(policytest.TypeSecret("SLACK_KEY", checkOperator, policy.TierAgent, policy.TypeSlackLogin, policytest.TypeValue(policy.TypeSlackLogin)), "example"),
@@ -174,6 +177,7 @@ func newMintRig(t *testing.T) *mintRig {
 	appKey := mintRigAppKey(t)
 	r.kms = kmssigntest.Start(t)
 	r.kms.AddVersion(policytest.FixtureKMSKeyVersion, appKey)
+	r.kms.AddVersion(policytest.FixtureGoogleSessionKeyVersion, appKey)
 
 	service, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Hosts: []string{githubname.APIHost, "127.0.0.1"}})
 	if err != nil {
@@ -292,6 +296,10 @@ func (r *mintRig) machine() *requests.Machine {
 	}
 	installations := secrets.GitHubInstallations{}
 	login := secrets.GoogleLogin{TokenURL: r.elsewhere.URL}
+	session := secrets.GoogleSession{
+		Signers: r.kms.Client(), PersonDomain: "example.com",
+		KeyVersions: map[string]string{"SESSION_KEY": policytest.FixtureGoogleSessionKeyVersion},
+	}
 	serviceAccount := &secrets.GoogleServiceAccount{BaseURL: r.elsewhere.URL, Accounts: map[string]string{"SA_KEY": boundServiceAccount}}
 	federation := &secrets.AnthropicFederation{
 		Accounts: map[string]string{"FED_KEY": boundServiceAccount},
@@ -317,6 +325,7 @@ func (r *mintRig) machine() *requests.Machine {
 			policy.TypeGitHubAppKMS:         {Mint: app.MintKMS, Metadata: app.MetadataKMS},
 			policy.TypeGitHubInstallations:  {Mint: installations.Mint, Metadata: installations.Metadata},
 			policy.TypeGoogleLogin:          {Mint: login.Mint, Metadata: login.Metadata},
+			policy.TypeGoogleSession:        {Mint: session.Mint, Metadata: session.Metadata},
 			policy.TypeGoogleServiceAccount: {Mint: serviceAccount.Mint, Metadata: serviceAccount.Metadata},
 			policy.TypeAnthropicFederation:  {Mint: federation.Mint, Metadata: federation.Metadata},
 			policy.TypeSlackLogin:           {Mint: slack.Mint, Metadata: slack.Metadata},
@@ -333,6 +342,28 @@ func (r *mintRig) machine() *requests.Machine {
 	r.machines = append(r.machines, m)
 	r.mu.Unlock()
 	return m
+}
+
+func (r *mintRig) verifyVM(t *testing.T, m *requests.Machine) {
+	t.Helper()
+	const account = "fleet@acme-dev.iam.gserviceaccount.com"
+	fleet, err := google.New(google.Config{Machines: []google.GoogleEntry{{Account: account, Service: "fleet"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := identity.NewRegistry([]identity.Provider{fleet}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.st.Pool.Exec(t.Context(), `update launcher_credentials set service='fleet', subject=$2, host='acme-dev/us-central1-a/test-box'
+		where id = (select launcher_credential_id from enrollments where id=$1)`,
+		r.enrollmentID, google.PersonSubject(checkOperator, account, "fixture-key")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.st.Pool.Exec(t.Context(), `update enrollments set session_id='Airlock-Session' where id=$1`, r.enrollmentID); err != nil {
+		t.Fatal(err)
+	}
+	m.Subjects, m.Exchange = registry, registry.Policy()
 }
 
 // mintPod is one pod of the broker: its Machine, and the airlock proxy beside it, which reads its
@@ -588,6 +619,7 @@ var metadataRows = []metadataRow{
 	},
 	{name: "LOGIN_KEY", secretType: policy.TypeGoogleLogin, slots: []string{requests.SlotValue}},
 	{name: "SA_KEY", secretType: policy.TypeGoogleServiceAccount, slots: []string{requests.SlotValue}},
+	{name: "SESSION_KEY", secretType: policy.TypeGoogleSession, slots: []string{requests.SlotValue}, proxyRead: true},
 	{name: "FED_KEY", secretType: policy.TypeAnthropicFederation, slots: []string{requests.SlotValue}},
 	{name: "SLACK_KEY", secretType: policy.TypeSlackLogin, slots: []string{requests.SlotValue}},
 	{name: "DATA_KEY", secretType: policy.TypeUserData, slots: []string{requests.SlotValue}},
@@ -685,6 +717,7 @@ func TestEveryAirlockValueKindHasAMetadataRow(t *testing.T) {
 	}
 	r := newMintRig(t)
 	m := r.machine()
+	r.verifyVM(t, m)
 	for _, secretType := range policy.Types {
 		if m.Minters[secretType].Mint == nil || m.Minters[secretType].Metadata == nil {
 			t.Errorf("the rig's broker has no minter or no metadata reader of %s", secretType)
@@ -704,6 +737,9 @@ func TestEveryAirlockValueKindHasAMetadataRow(t *testing.T) {
 			}
 			if row.secretType == policy.TypeGitHubAppKMS && len(r.kms.Asked()) == signed {
 				t.Fatalf("the release of %s had Cloud KMS sign nothing; want its first metadata read to sign the App's token, which this row's place first in metadataRows gives it", row.name)
+			}
+			if row.secretType == policy.TypeGoogleSession && len(r.kms.Asked()) != signed {
+				t.Fatal("the Google session metadata read asked Cloud KMS to sign")
 			}
 		})
 	}
@@ -770,6 +806,7 @@ func TestSlotsComeFromEachTypesMetadata(t *testing.T) {
 	t.Parallel()
 	r := newMintRig(t)
 	m := r.machine()
+	r.verifyVM(t, m)
 	for _, row := range metadataRows {
 		t.Run(row.name, func(t *testing.T) {
 			grantID := r.ask(t, m, row.name)
@@ -924,6 +961,35 @@ func TestAnAirlockGrantMintsOnceForEachPodAndGeneration(t *testing.T) {
 		podA.callsAtOnce(t, r.trust, released, "APP_PROOFS", 1)
 		r.requireMints(t, before, 1, 0, "after the approved grant's first call")
 	})
+}
+
+// TestAnAirlockCheckSendsGitHubNothing: the proxy's check of a github-app grant with no value read
+// (AirlockCheck), which the watch of carried calls runs where the token it holds is spent by its
+// time alone, answers the live policy version and sends GitHub nothing - no installations listing,
+// no token request, no revoke - and writes no grant.used row. AirlockValues, the control, then
+// mints the grant's token: one token request, so this count sees one where a check makes it.
+func TestAnAirlockCheckSendsGitHubNothing(t *testing.T) {
+	t.Parallel()
+	r := newMintRig(t)
+	pod := r.pod(t)
+	grantID := r.ask(t, pod.Machine, "AUTO_READ")
+	r.release(t, pod.Machine, grantID, "AUTO_READ")
+	before, uses := r.count(), grantUses(t, r.st, grantID)
+	for range 3 {
+		if version, err := pod.AirlockCheck(t.Context(), grantID); err != nil || version != pod.PolicyVersion() {
+			t.Fatalf("AirlockCheck = %q, %v; want the live policy version %q", version, err, pod.PolicyVersion())
+		}
+	}
+	if got := r.count().since(before); got != (mintCount{}) {
+		t.Fatalf("three checks sent GitHub %+v; want nothing", got)
+	}
+	if got := grantUses(t, r.st, grantID); got != uses {
+		t.Fatalf("three checks wrote %d grant.used rows; want none", got-uses)
+	}
+	if _, _, err := pod.AirlockValues(t.Context(), grantID); err != nil {
+		t.Fatalf("AirlockValues: %v", err)
+	}
+	r.requireMints(t, before, 1, 0, "after AirlockValues, the control")
 }
 
 // TestAGrantOfNamedRepositoriesMintsAtItsFirstCallAndRevokesNothing: a grant whose profile names

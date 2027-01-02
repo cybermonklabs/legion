@@ -1,8 +1,7 @@
+import type { Issue, IssueClaim, IssueDetails, UpdateIssueInput } from "@legion/contracts";
 import { act } from "@testing-library/react";
-
 import { nextFrame } from "../../__tests__/frames";
 import { issue } from "../../__tests__/issue-picks";
-import type { Issue, IssueClaim, IssueDetails, UpdateIssueInput } from "../../api/types";
 
 export function narrowIssue(details: IssueDetails): Issue {
   const { artifacts: _artifacts, children: _children, open_asks: _openAsks, ...rest } = details;

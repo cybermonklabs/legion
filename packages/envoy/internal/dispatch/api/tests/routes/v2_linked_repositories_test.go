@@ -8,14 +8,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	githubwire "github.com/sjawhar/envoy/dispatchwire/github"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveGithub "github.com/sjawhar/envoy/internal/dispatch/api/github"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -81,12 +82,13 @@ func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 		status        int
 		dryRetryAfter string
 		heldLimit     bool
+		lacks         []string
 	}{
 		{"a linked read GitHub answered 500", func(linked *apitest.LinkedGitHub) { linked.Erroring = []string{"acme/tools"} },
-			http.StatusBadGateway, "", false},
+			http.StatusBadGateway, "", false, []string{"status 500", "Server Error"}},
 		{"a linked read GitHub rate-limited", func(linked *apitest.LinkedGitHub) { linked.RateLimited = []string{"acme/tools"} },
-			http.StatusBadGateway, wait, true},
-		{"a linked read GitHub answered", func(*apitest.LinkedGitHub) {}, http.StatusCreated, "", false},
+			http.StatusBadGateway, wait, true, []string{"API rate limit exceeded", "installation ID 77"}},
+		{"a linked read GitHub answered", func(*apitest.LinkedGitHub) {}, http.StatusCreated, "", false, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -147,6 +149,11 @@ func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 				} else if header != row.dryRetryAfter {
 					t.Errorf("the /api/v2 %s carries Retry-After %q, want %q", answer.name, header, row.dryRetryAfter)
 				}
+				for _, banned := range row.lacks {
+					if strings.Contains(answer.response.Body.String(), banned) {
+						t.Errorf("the /api/v2 %s reads %s, want none of GitHub's words %q", answer.name, answer.response.Body.String(), banned)
+					}
+				}
 			}
 			if rows := apitest.ResultRowsOn(t, database, issue); rows != 0 {
 				t.Errorf("the refused /api/v2 record left %d check_results rows, want none", rows)
@@ -175,7 +182,7 @@ func TestV2RepositoryPathsAreHeldToTheNamesGitHubAllows(t *testing.T) {
 	}
 
 	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/repositories/acme/tools/app-installation", nil, "alice")
-	if read.Code != http.StatusOK || apitest.DecodeBody[apiMoveGithub.AppInstallationResponseForTest](t, read).Installed || asked.Load() == 0 {
+	if read.Code != http.StatusOK || apitest.DecodeBody[githubwire.AppInstallationResponse](t, read).Installed || asked.Load() == 0 {
 		t.Fatalf("GET /api/v2/repositories/acme/tools/app-installation: status=%d body=%s after %d GitHub requests, want 200 not installed, GitHub asked",
 			read.Code, read.Body.String(), asked.Load())
 	}

@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -15,9 +17,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -36,6 +42,8 @@ func e4Claim(t *testing.T, issue string) agentwire.PlanChange {
 const questionClaimSQL = `update issues set
 	claimed_by = case when $2::text = '' then null else jsonb_build_object('kind', split_part($2, ':', 1), 'id', split_part($2, ':', 2)) end,
 	claimed_at = case when $2::text = '' then null else now() end where key = $1`
+
+const failingListenerWords = "ghs_" + "canaryOfTheListenersFailure"
 
 type claimQuestionListener struct {
 	url   string
@@ -61,7 +69,9 @@ func newClaimQuestionListener(t *testing.T) *claimQuestionListener {
 			}
 		}
 		if session == "s-failing" {
-			http.Error(w, "the registry cannot be read", http.StatusInternalServerError)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, `{"error":"`+failingListenerWords+`"}`)
 			return
 		}
 		apitest.WriteSessionRecord(t, w, `[{"session_id":"s-live","title":"working"},{"session_id":"s-live-2","title":"working"},{"session_id":"s-live-3","title":"working"}]`, session)
@@ -151,7 +161,7 @@ func TestE4PlanJudgesASessionHoldersClaimByTheListenersAnswer(t *testing.T) {
 			req.Proposal = &agentwire.PlanProposal{Summary: "Claim the held issue", Changes: []agentwire.PlanChange{e4Claim(t, issue)}}
 			reply, err := client.Call(testwait.Context(t), req)
 			if tc.refusal != "" {
-				e4RequirePlanRefusal(t, reply, err, agentwire.CodeCallRefused, "")
+				e4RequirePlanRefusal(t, reply, err, apicode.AgentCallRefused.FrameName(), "")
 				var refused *agentwire.Error
 				if !errors.As(err, &refused) || !strings.Contains(refused.Message, tc.refusal) {
 					t.Errorf("refusal %v, want %q", err, tc.refusal)
@@ -223,6 +233,63 @@ func TestTheApprovalAsksTheListenerWithNoTransactionOpen(t *testing.T) {
 	}
 }
 
+func TestAnApprovedClaimAsksTheListenerWithNoTransactionOpen(t *testing.T) {
+	t.Parallel()
+	const renamed = "Renamed while the listener is asked"
+	for _, tc := range []struct {
+		name   string
+		moves  []string
+		lands  bool
+		holder string
+	}{
+		{"the holder stays gone", nil, true, apitest.CommandWitnessAlice},
+		{"the holder releases the issue", []string{""}, false, ""},
+		{"a live session takes the issue", []string{"session:s-live"}, false, "s-live"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			listener := newClaimQuestionListener(t)
+			w := testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{EnvoyURL: listener.url})
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Held by a session that is gone")
+			apitest.SeedExec(t, w.Db, "give the issue's claim to a session", questionClaimSQL, issue, "session:s-gone")
+			path, client := w.Propose(t, "Claim the issue", e4Claim(t, issue))
+			plan := w.ReadPlan(t, path)
+			apitest.RequireCommandStatus(t, "approve the claim", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+			<-listener.asked
+			<-listener.asked
+			run, step := apitest.ClaimCommandRows(t, client, plan.Run, []int{0})
+			listener.watch(t, w.Db, plan.Run, issue, tc.moves)
+			watched := *listener.hook.Load()
+			hook := func(ctx context.Context, session string) error {
+				rename := apitest.NewDispatchRequest(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]string{"title": renamed}, "")
+				answer := httptest.NewRecorder()
+				w.Alice.ServeHTTP(answer, rename.WithContext(ctx))
+				if answer.Code != http.StatusOK {
+					t.Errorf("rename the issue while the listener is asked: HTTP %d %s", answer.Code, answer.Body)
+				}
+				return watched(ctx, session)
+			}
+			listener.hook.Store(&hook)
+			row := run.Rows[0]
+			answer, err := client.Call(testwait.Context(t), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1,
+				Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+			if !tc.lands {
+				apitest.RequireAgentCode(t, err, apicode.AgentRowWaits.FrameName())
+			} else if err != nil || answer.Status != http.StatusOK {
+				t.Fatalf("run the approved claim: HTTP %d %s, %v", answer.Status, answer.Body, err)
+			}
+			var title, holder string
+			if err := w.Db.Pool.QueryRow(t.Context(), `select title, coalesce(claimed_by->>'id', '') from issues where key = $1`, issue).Scan(&title, &holder); err != nil {
+				t.Fatal(err)
+			}
+			if title != renamed || holder != tc.holder {
+				t.Errorf("the issue is %q with the holder %q, want %q with %q", title, holder, renamed, tc.holder)
+			}
+			listener.requireAsked(t, "s-gone")
+		})
+	}
+}
+
 func TestE4PlanAnswersAFailedHolderReadOverAClaimThatMoved(t *testing.T) {
 	t.Parallel()
 	listener := newClaimQuestionListener(t)
@@ -237,7 +304,7 @@ func TestE4PlanAnswersAFailedHolderReadOverAClaimThatMoved(t *testing.T) {
 	client, req := testserver.E4Lease(t, served, id)
 	req.Proposal = &agentwire.PlanProposal{Summary: "Claim the two held issues", Changes: []agentwire.PlanChange{e4Claim(t, first), e4Claim(t, second)}}
 	reply, err := client.Call(testwait.Context(t), req)
-	e4RequirePlanRefusal(t, reply, err, agentwire.CodeCallRefused, "")
+	e4RequirePlanRefusal(t, reply, err, apicode.AgentCallRefused.FrameName(), "")
 	var refused *agentwire.Error
 	if !errors.As(err, &refused) || !strings.Contains(refused.Message, "change 0 (dispatch_claim): the issue's claim is held by someone else") {
 		t.Errorf("refusal %v, want the first row's held claim before the second row's failed read", err)
@@ -268,8 +335,8 @@ func TestPlanAndApprovalAnswerTheFirstClaimsFailedReadBeforeALaterRefusal(t *tes
 				listener.watch(t, w.Db, plan.Run, "", nil)
 				review := w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true})
 				apitest.RequireCommandStatus(t, "answer the first row's unavailable listener", review, http.StatusServiceUnavailable)
-				if !strings.Contains(review.Body.String(), "ENVOY_UNAVAILABLE") {
-					t.Errorf("refusal = %s, want ENVOY_UNAVAILABLE", review.Body)
+				if code, text := testserver.RefusalOf(t, review); code != "ENVOY_UNAVAILABLE" || text != "the Envoy listener did not say whether session s-failing is still working" {
+					t.Errorf("refusal = %s, want ENVOY_UNAVAILABLE in Dispatch's own words", review.Body)
 				}
 				if stored := w.ReadPlan(t, path); stored.Version != plan.Version {
 					t.Errorf("the failed approval changed its plan: %+v", stored)
@@ -282,7 +349,10 @@ func TestPlanAndApprovalAnswerTheFirstClaimsFailedReadBeforeALaterRefusal(t *tes
 				client, req := testserver.E4Lease(t, w.Server, id)
 				req.Proposal = &agentwire.PlanProposal{Summary: "Claim the first issue and edit the second", Changes: []agentwire.PlanChange{e4Claim(t, first), edit}}
 				reply, err := client.Call(testwait.Context(t), req)
-				e4RequirePlanRefusal(t, reply, err, agentwire.CodeCallFailed, "")
+				e4RequirePlanRefusal(t, reply, err, apicode.AgentCallFailed.FrameName(), "")
+				if answered := fmt.Sprintf("%+v %#v", reply, err); strings.Contains(answered, failingListenerWords) {
+					t.Errorf("the plan call's refusal repeats the listener's words: %s", answered)
+				}
 				e4RequirePlanCounts(t, w.Db, id, e4PlanCounts{})
 			}
 			listener.requireAsked(t, "s-failing")
@@ -293,13 +363,13 @@ func TestPlanAndApprovalAnswerTheFirstClaimsFailedReadBeforeALaterRefusal(t *tes
 func TestClaimPermittedAsksTheTakingRuleBeforeItUsesAHolderRead(t *testing.T) {
 	t.Parallel()
 	claim := model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "s-unread"}, At: time.Now()}
-	b := core.NewPlanBackendForTest(core.PlanBackendFieldsForTest{
+	b := going.NewPlanBackendForTest(going.PlanBackendFieldsForTest{
 		Writer: core.IssueWriter{Actor: model.Actor{Kind: "user", ID: "bob"}, Credential: core.PersonCredentialForTest},
-		Holders: map[string]core.PlanHolder{"TAKE-1": *core.NewPlanHolderForTest(core.PlanHolderFieldsForTest{
-			Judged: core.Judgement{Holder: &claim}, Err: errors.New("the listener did not answer"),
+		Holders: map[string]going.PlanHolder{"TAKE-1": *going.NewPlanHolderForTest(issuekit.PlanHolderFieldsForTest{
+			Judged: issuekit.Judgement{Holder: &claim}, Err: errors.New("the listener did not answer"),
 		})},
 	})
-	if err := core.PlanBackendClaimPermittedForTest(b, t.Context(), model.Issue{Key: "TAKE-1", Claim: &claim}, true); err != nil {
+	if err := going.PlanBackendClaimPermittedForTest(b, model.Issue{Key: "TAKE-1", Claim: &claim}, true); err != nil {
 		t.Errorf("a person-scope release whose holder read failed: %v, want it permitted", err)
 	}
 }
@@ -311,11 +381,11 @@ func TestE4PlanReadsAHolderOnlyOfAVisibleIssueOnceAndForAnAcceptedProposal(t *te
 		asked         []string
 		changes       func(t *testing.T, visible, private string) []agentwire.PlanChange
 	}{
-		{"a private issue", core.PlanTargetRefusal().Reason, nil,
+		{"a private issue", going.PlanTargetRefusal().Reason, nil,
 			func(t *testing.T, _, private string) []agentwire.PlanChange {
 				return []agentwire.PlanChange{e4Claim(t, private)}
 			}},
-		{"a key no issue has", core.PlanTargetRefusal().Reason, nil,
+		{"a key no issue has", going.PlanTargetRefusal().Reason, nil,
 			func(t *testing.T, _, _ string) []agentwire.PlanChange {
 				return []agentwire.PlanChange{e4Claim(t, "TAKE-999")}
 			}},
@@ -356,7 +426,7 @@ func TestE4PlanReadsAHolderOnlyOfAVisibleIssueOnceAndForAnAcceptedProposal(t *te
 			client, req := testserver.E4Lease(t, served, id)
 			req.Proposal = &agentwire.PlanProposal{Summary: "Claim held issues", Changes: tc.changes(t, visible, private)}
 			reply, err := client.Call(testwait.Context(t), req)
-			e4RequirePlanRefusal(t, reply, err, agentwire.CodeCallRefused, "")
+			e4RequirePlanRefusal(t, reply, err, apicode.AgentCallRefused.FrameName(), "")
 			var refused *agentwire.Error
 			if !errors.As(err, &refused) || !strings.Contains(refused.Message, tc.refusal) {
 				t.Errorf("refusal %v, want %q", err, tc.refusal)
@@ -364,5 +434,67 @@ func TestE4PlanReadsAHolderOnlyOfAVisibleIssueOnceAndForAnAcceptedProposal(t *te
 			e4RequirePlanCounts(t, db, id, e4PlanCounts{})
 			listener.requireAsked(t, tc.asked...)
 		})
+	}
+}
+
+func TestThePlansRefusalOfAClearedPriorityNamesNoHiddenParent(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	hidden := testserver.CreateTestIssue(t, w.Alice, "VAULT", "At once, in a private project")
+	seen := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "At once, in a public project")
+	between := w.NewChild(t, "Between the private issue and the one to clear", hidden)
+	apitest.SeedExec(t, w.Db, "give both roots the priority zero", `update issues set priority = 0 where parent_key is null`)
+	apitest.SeedExec(t, w.Db, "make VAULT private", `update projects set owner = $1, visibility = 'private' where key = 'VAULT'`, apitest.CommandWitnessAlice)
+	token := apitest.MintPersonalToken(t, w.Bob, "", "a token without p0", []string{model.ScopePerson}).Token
+	for _, row := range []struct {
+		title, parent string
+		detaches      bool
+		named         string
+	}{
+		{"below the private issue, the priority alone", hidden, false, "an ancestor"},
+		{"below the private issue, the parent too", hidden, true, "an ancestor"},
+		{"two below the private issue, the priority alone", between, false, "an ancestor"},
+		{"below the public issue, the priority alone", seen, false, seen},
+	} {
+		issue := apitest.CreatedIssue(t, row.title, apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v1/issues",
+			map[string]any{"project": apitest.CommandWitnessProject, "title": row.title, "parent": row.parent, "priority": 2, "force": true}, "")).Key
+		propose := func(priority any) (string, error) {
+			fields := map[string]any{"issue": issue, "priority": priority}
+			if row.detaches {
+				fields["parent"] = nil
+			}
+			arguments, err := json.Marshal(fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run, _, err := proposeChange(t, w, token, agentwire.PlanChange{Tool: "dispatch_issue_update", Arguments: arguments})
+			return apitest.CommandBarRuns + "/" + run, err
+		}
+		stop := func(path string) {
+			apitest.RequireTaken(t, "stop the run", apitest.DispatchRequest(t, w.Bob, http.MethodPut, path+"/state", map[string]string{"state": "stopped"}, ""), http.StatusOK)
+		}
+		requireNamed := func(what, said string) {
+			if !strings.Contains(said, "would take priority 0 from "+row.named+",") || strings.Contains(said, hidden) {
+				t.Errorf("%s: %s is refused by %q, want it to name %s and never %s", row.title, what, said, row.named, hidden)
+			}
+		}
+
+		path, err := propose(nil)
+		apitest.RequireAgentCode(t, err, apicode.AgentCallRefused.FrameName())
+		requireNamed("the proposed clear", err.Error())
+		stop(path)
+
+		path, err = propose(1)
+		if err != nil {
+			t.Fatalf("%s: propose the priority 1: %v", row.title, err)
+		}
+		plan := apitest.DecodeBody[goingplan.Plan](t, apitest.DispatchRequest(t, w.Bob, http.MethodGet, path+"/plan", nil, ""))
+		edited := apitest.DispatchRequest(t, w.Bob, http.MethodPut, path+"/plan-review", map[string]any{
+			"decision": "approve", "plan": plan.Number, "version": plan.Version,
+			"rows": []any{map[string]any{"row": 0, "tick": true, "values": map[string]any{"priority": nil}}},
+		}, "")
+		apitest.RequireRefused(t, edited, http.StatusBadRequest, apicode.GoingPlanReviewInput.Name())
+		requireNamed("the clear of a review", edited.Body.String())
+		stop(path)
 	}
 }

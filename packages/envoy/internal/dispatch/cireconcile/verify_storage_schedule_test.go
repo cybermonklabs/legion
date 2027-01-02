@@ -256,6 +256,50 @@ func TestAVerifyBurstWithEveryStorageCallDelayedIsAnsweredWithinTenMinutes(t *te
 	answerStorageBurst(t, openKind, storageCall)
 }
 
+func (s *verifySim) bindLookups(r *Reconciler) int {
+	s.t.Helper()
+	const inbox = "_INBOX_writer_bind"
+	uri := testnats.URL(s.t)
+	own, err := envoybustest.Connect([]string{uri}, envoybustest.WithInboxPrefix(inbox))
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	defer own.Close()
+	observer := testnats.Connect(s.t, uri)
+	defer observer.Close()
+	sub, err := observer.SubscribeSync("$JS.API.STREAM.INFO.KV_" + cievidence.BucketName)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	if err := observer.Flush(); err != nil {
+		s.t.Fatal(err)
+	}
+	shared := s.writers
+	s.writers = own
+	defer func() { s.writers = shared }()
+	if _, err := r.Open(); err != nil {
+		s.t.Fatal(err)
+	}
+	if err := observer.Flush(); err != nil {
+		s.t.Fatal(err)
+	}
+	heard, _, err := sub.Pending()
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	lookups := 0
+	for range heard {
+		lookup, err := sub.NextMsgWithContext(s.h.natsGiveUp)
+		if err != nil {
+			s.t.Fatal(err)
+		}
+		if strings.HasPrefix(lookup.Reply, inbox+".") {
+			lookups++
+		}
+	}
+	return lookups
+}
+
 func answerStorageBurst(t *testing.T, olderKind simKind, storageCall time.Duration) {
 	t.Helper()
 	const (
@@ -270,33 +314,13 @@ func answerStorageBurst(t *testing.T, olderKind simKind, storageCall time.Durati
 	storage := &simStorage{clock: s.clock, by: storageCall, keys: map[string]contracts.CIHead{},
 		heads: map[time.Time]contracts.CIHead{}, nats: map[contracts.CIHead]map[string]int{}, postgres: map[time.Time]map[string]int{}}
 	r := s.processes[0]
-	takenUp := r.hooks.takenUp
-	r.hooks.takenUp = func(head contracts.CIHead, read bool) {
-		takenUp(head, read)
+	hearAfterTakenUp(t, r, func(head contracts.CIHead, _ bool) {
 		storage.mu.Lock()
 		storage.heads[s.clock.Now()] = head
 		storage.mu.Unlock()
-	}
-	observer := testnats.Connect(t, testnats.URL(t))
-	defer observer.Close()
-	sub, err := observer.SubscribeSync("$JS.API.STREAM.INFO.KV_" + cievidence.BucketName)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := observer.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.Open(); err != nil {
-		t.Fatal(err)
-	}
-	if err := observer.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	if calls, _, err := sub.Pending(); err != nil || calls != 2 {
-		t.Fatalf("one real writer bind made %d stream lookups, want two sequential calls: %v", calls, err)
-	}
-	if err := sub.Unsubscribe(); err != nil {
-		t.Fatal(err)
+	})
+	if calls := s.bindLookups(r); calls != 2 {
+		t.Fatalf("one real writer bind made %d stream lookups on its own connection, want two sequential calls", calls)
 	}
 	pool := storetest.Traced(t, s.h.pool, simStoragePostgres{storage: storage}, nil)
 	leasePool := storetest.Traced(t, s.h.pool, simStoragePostgres{storage: storage, lease: true}, nil)
@@ -310,9 +334,7 @@ func answerStorageBurst(t *testing.T, olderKind simKind, storageCall time.Durati
 	}
 	r.Pool, r.Limits = pool, ratelimit.New(pool)
 	r.GitHub = s.h.github.clientAt(s.gitHubAt, r.Limits, githubapp.WithHTTPClient(&http.Client{Transport: s.sends}))
-	if _, _, err := r.GitHub.RepositoryTokenWithStatuses(s.h.ctx, gitHubOwner, gitHubName); err != nil {
-		t.Fatalf("mint the installation token and cache its status permission: %v", err)
-	}
+	s.h.mintToken(r)
 	s.pass()
 	if len(s.answers.listings) != 1 {
 		t.Fatalf("the warm pass listed the read requests %d times, want one empty snapshot", len(s.answers.listings))

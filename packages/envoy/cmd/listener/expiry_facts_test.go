@@ -43,10 +43,10 @@ var factsChanges = []factsChange{
 	}},
 }
 
-func (r *expiryRig) nextListener(t *testing.T) *expiryRig {
+func (r *expiryRig) nextListener(t *testing.T, options ...session.KnownSessionsOption) *expiryRig {
 	t.Helper()
 	client := relayRigClient(t, r.url, bus.WithKeepInterval(backgroundReadsHeld))
-	next := unwalkedExpiryRigOn(t, newRelayRigUnownedOn(t, client, r.url, relayPauseFirst, relayPauseMax))
+	next := unwalkedExpiryRigOn(t, newRelayRigUnownedOnAs(t, client, r.url, relayPauseFirst, relayPauseMax, r.relays.cfg.edge), options...)
 	next.sessionID, next.resume = r.sessionID, r.resume
 	return next
 }
@@ -65,7 +65,7 @@ func (c factsChange) owedBefore(t *testing.T) (next *expiryRig, first, second ui
 	c.change(t, next)
 	next.pass(t, walkedAge+time.Hour)
 	recorded := next.readExpiry(t, next.sessionID).Owed
-	read := next.relays.expiryCandidate(next.sessionID, next.streamID(t), bus.StoredMessage{Sequence: second, Subject: item.Topic, Data: data}).AccessFacts
+	read := next.relays.expiryCandidate(next.sessionID, next.streamID(t), bus.StoredMessage{Sequence: second, Subject: item.Topic, Data: data}, checkedStoredFrame(t, item.Topic, data)).AccessFacts
 	if len(recorded) != 1 || recorded[0].Sequence != first || recorded[0].AccessFacts.Equal(read) {
 		t.Fatalf("UNKNOWN: the record owes %+v and the listener reads the facts %+v from the next message, want the message at %d with other facts", recorded, read, first)
 	}
@@ -138,7 +138,7 @@ func TestALossOfPrivateMailIsToldOnlyToASessionThatMayReadItNow(t *testing.T) {
 		t.Helper()
 		clock := &edgeClock{}
 		access := newPrivateRigWith(t, privateRigOptions{now: clock.now, url: expiryURL(t), clock: newAheadClock()})
-		access.relays.setOwned(false)
+		access.relays.clearOwned(nil)
 		rig := expiryRigOn(t, access.relayRig)
 		rig.send = func(t *testing.T, body string) *httptest.ResponseRecorder {
 			t.Helper()
@@ -186,9 +186,8 @@ func TestTheWalkRecordsAnAgentWithoutAProjectAsAnotherOnlyToTheOtherSessions(t *
 	for _, sessionID := range []string{acting, beside} {
 		rig.join(t, sessionID, issueWild)
 	}
-	event := issueEvent("PRIV", "comment.created", comment("PRIV-1", "a comment"))
-	event.Actor = personThroughAgent(acting)
-	message := rig.storeRaw(t, privEvent, routed(t, event, privEvent, ""))
+	frame := withActor(t, dispatchComment(t, "PRIV", "a comment", privEvent, ""), actorNamed(t, "alice, through "+acting))
+	message := rig.storeRaw(t, privEvent, frame)
 	rig.pass(t, walkedAge)
 	for sessionID, unplaced := range map[string]bool{acting: false, beside: true} {
 		owed := rig.readExpiry(t, sessionID).Owed

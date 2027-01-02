@@ -14,6 +14,12 @@
       "format": "int64",
       "type": "integer"
     },
+    "approval_gate": {
+      "items": {
+        "$ref": "#/components/schemas/ApprovalGateLine"
+      },
+      "type": "array"
+    },
     "artifacts": {
       "items": {
         "$ref": "#/components/schemas/ArtifactV2"
@@ -47,6 +53,22 @@
     "cancelled_close_seq": {
       "format": "int64",
       "type": "integer"
+    },
+    "check_in": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/CheckInView"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "check_in_reminders": {
+      "items": {
+        "$ref": "#/components/schemas/CheckInReminderView"
+      },
+      "type": "array"
     },
     "children": {
       "items": {
@@ -89,6 +111,9 @@
         "type"
       ],
       "type": "object"
+    },
+    "conversation_nodes": {
+      "type": "boolean"
     },
     "created_at": {
       "format": "date-time",
@@ -208,6 +233,9 @@
     },
     "project": {
       "type": "string"
+    },
+    "pull_request": {
+      "$ref": "#/components/schemas/IssuePullRequest"
     },
     "rank": {
       "type": "string"

@@ -1,0 +1,16 @@
+ASK_ID_INPUT ask id not a full id
+DECISION_BLOCK_IN_BODY decision block in a body
+INVALID_ANCHOR anchor invalid
+INVALID_ATTRIBUTE_VALUE comment visibility invalid
+INVALID_COMMENT comment input invalid
+INVALID_MARKDOWN document's block pointer breaks a rule
+MENTION_INPUT mentions invalid
+NOT_DOCUMENT artifact not a document
+NOT_FOUND document missing
+NOT_FOUND document of the comment's anchor missing
+POST_DELETED post deleted
+TURN_REQUIRES_ASK turn without an ask
+UNDER_INPUT after names no node under under
+UNDER_INPUT responds_to names no sibling
+UNDER_INPUT under names no node
+VISIBILITY_NOT_ADMITTED visibility not admitted for the kind

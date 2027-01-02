@@ -87,7 +87,11 @@ def _workspace_packages_repository_impl(ctx):
             if relative not in deleted and has_build:
                 packages[relative] = module
 
-            embed_scope = (embed_scope and not has_build) or any([name.endswith(".go") for name in names])
+            has_go_file = any([
+                entry.basename.endswith(".go") and not (entry.is_dir and entry == entry.realpath)
+                for entry in entries
+            ])
+            embed_scope = (embed_scope and not has_build) or has_go_file
             for entry in entries:
                 name = entry.basename
                 child = relative + "/" + name if relative else name
