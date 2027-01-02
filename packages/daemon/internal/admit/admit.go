@@ -2064,10 +2064,10 @@ func (a *Admission) giveBackFinishedTreeSlot(ctx context.Context, tx pgx.Tx, mem
 // that has a gate: it keeps one that a person gave below its document's latest version for the new run, and
 // drops one that the gate no longer bears out. A step without a gate says nothing about its approval, so
 // the one that an earlier run owes stays owed. Where steps is empty, the deployment has no gated step, so it
-// decides on every step and drops the approval. ClearTreeGeneration clears the gates after it.
+// decides on every step and drops the approvals. ClearTreeGeneration clears the gates after it.
 func KeepStaleApproval(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, root record.Issue) error {
 	decided := record.DesignSteps()
-	var stale *record.KeptApproval
+	var stale []record.KeptApproval
 	if len(steps) > 0 {
 		gates, err := store.GatesOf(ctx, tx, root.Key)
 		if err != nil {
@@ -2080,9 +2080,9 @@ func KeepStaleApproval(ctx context.Context, tx pgx.Tx, store record.Store, steps
 				continue
 			}
 			decided = append(decided, step)
-			if approved := gate.ApprovedByPerson(); stale == nil && approved != nil && approved.Version < gate.LatestVersion &&
+			if approved := gate.ApprovedByPerson(); approved != nil && approved.Version < gate.LatestVersion &&
 				!record.GateOpen(record.CloseBasis(gate)) {
-				stale = &record.KeptApproval{Step: step, Artifact: gate.ArtifactID, Approved: approved.Version, Latest: gate.LatestVersion}
+				stale = append(stale, record.KeptApproval{Step: step, Artifact: gate.ArtifactID, Approved: approved.Version, Latest: gate.LatestVersion})
 			}
 		}
 	}
@@ -2091,14 +2091,18 @@ func KeepStaleApproval(ctx context.Context, tx pgx.Tx, store record.Store, steps
 			return err
 		}
 	}
-	switch {
-	case stale != nil:
-		return store.KeepReadmittedApproval(ctx, tx, root.Key, *stale)
-	case len(steps) == 0:
+	if len(steps) == 0 {
 		return store.DropReadmittedApproval(ctx, tx, root.Key)
-	default:
-		return store.DropReadmittedApprovalOf(ctx, tx, root.Key, decided)
 	}
+	if err := store.DropReadmittedApprovalOf(ctx, tx, root.Key, decided); err != nil {
+		return err
+	}
+	for _, approval := range stale {
+		if err := store.KeepReadmittedApproval(ctx, tx, root.Key, approval); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (a *Admission) releaseSlots(ctx context.Context, tx pgx.Tx, issues []record.Issue, facts record.LineFacts, moves *passMoves) ([]string, error) {

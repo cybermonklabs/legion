@@ -34,7 +34,7 @@ var longPasses = map[string]longPass{
 func settledRows(t *testing.T, pool *store.Pool) (rows [2]int64) {
 	t.Helper()
 	if err := pool.QueryRow(t.Context(), `select count(*), coalesce(max(written::text::bigint), 0) from (
-		select xmin from parked_decisions union all select xmin from readmitted_approvals union all select xmin from processed_events
+		select xmin from parked_decisions union all select xmin from kept_approvals union all select xmin from processed_events
 		where source <> 'outbox-notice-published') settled (written)`).Scan(&rows[0], &rows[1]); err != nil {
 		t.Fatalf("read which transactions wrote what a settlement writes: %v", err)
 	}
