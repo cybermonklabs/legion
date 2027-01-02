@@ -398,6 +398,7 @@ func (r *runner) steer(it *item, t *turn, session *acpclient.Session) {
 	}
 	r.mu.Lock()
 	r.gave[sent] = t
+	r.sends(sent, nil, it.blocks)
 	r.mu.Unlock()
 	err = session.Steer(r.life, it.blocks, map[string]any{legionacp.KeyMessageID: sent})
 	r.mu.Lock()

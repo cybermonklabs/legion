@@ -24,9 +24,10 @@ type row struct {
 	Origin struct {
 		Kind string `json:"kind"`
 	} `json:"origin"`
-	From    string  `json:"from"`
-	Parent  string  `json:"parent_tool_use_id"`
-	Cost    float64 `json:"totalCostUSD"`
+	At      time.Time `json:"timestamp"`
+	From    string    `json:"from"`
+	Parent  string    `json:"parent_tool_use_id"`
+	Cost    float64   `json:"totalCostUSD"`
 	Message struct {
 		Content json.RawMessage `json:"content"`
 	} `json:"message"`
@@ -43,6 +44,14 @@ type part struct {
 	ID    string         `json:"id"`
 	Call  string         `json:"tool_use_id"`
 	Input map[string]any `json:"input"`
+
+	Source struct {
+		Data string `json:"data"`
+		Kind string `json:"media_type"`
+	} `json:"source"`
+	Resource struct {
+		Text string `json:"text"`
+	} `json:"resource"`
 }
 
 func (r row) parts() []part {
@@ -51,14 +60,33 @@ func (r row) parts() []part {
 	return parts
 }
 
-func (r row) text() string {
-	var texts []string
+func (r row) texts() (texts []string) {
 	for _, part := range r.parts() {
 		if part.Type == "text" {
 			texts = append(texts, part.Text)
 		}
 	}
-	return strings.Join(texts, "\n")
+	return texts
+}
+
+func (r row) text() string { return strings.Join(r.texts(), "\n") }
+
+func (r row) joined() (blocks []acp.ContentBlock) {
+	var texts []string
+	for _, part := range r.parts() {
+		switch part.Type {
+		case "text":
+			texts = append(texts, part.Text)
+		case "resource":
+			texts = append(texts, part.Resource.Text)
+		case "image":
+			blocks = append(blocks, acp.ImageBlock(part.Source.Data, part.Source.Kind))
+		}
+	}
+	if text := strings.TrimSpace(strings.Join(texts, "\n\n")); text != "" {
+		blocks = append([]acp.ContentBlock{acp.TextBlock(text)}, blocks...)
+	}
+	return blocks
 }
 
 func (s store) path() string {
@@ -133,6 +161,18 @@ func (a *Agent) Shown(conversation string) []string {
 		}
 	}
 	return texts
+}
+
+// SentAt gives the IDs that the client gave the prompts that the conversation shows, each under the cursor before it.
+func (a *Agent) SentAt(conversation string) (map[string]string, error) {
+	rows, err := store{directory: a.ConfigDir, conversation: conversation}.rows()
+	sent := map[string]string{}
+	for _, row := range rows {
+		if row.Type == "user" && row.Origin.Kind == "human" {
+			sent["before:"+row.ID] = row.ID
+		}
+	}
+	return sent, err
 }
 
 // Put writes a message into the conversation, as the Envoy plugin does that gives a message to a

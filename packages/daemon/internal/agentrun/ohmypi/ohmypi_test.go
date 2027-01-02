@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -1198,6 +1199,9 @@ func TestAConversationThatCannotBeReadIsNoAnswer(t *testing.T) {
 		if found, err := program.Shows(conversation, []string{"m-1"}); err == nil {
 			t.Errorf("Shows without %s = %+v and no error: the launcher then gives the message again", without, found)
 		}
+		if sent, err := program.SentAt(conversation); err == nil {
+			t.Errorf("SentAt without %s = %v and no error: nobody hears why the writers are missing", without, sent)
+		}
 		if place, err := program.Place(conversation, agentrun.Sought{ID: "205cda59"}); err == nil {
 			t.Errorf("Place without %s = %+v and no error", without, place)
 		}
@@ -1252,6 +1256,123 @@ func showsAMessage(t *testing.T, open func(*testing.T) (*ohmypi.OhMyPi, func(row
 	}
 }
 
+// If this regresses, a message that a person took back counts as in the conversation.
+func TestTheConversationEndsAtItsPresentRow(t *testing.T) {
+	t.Parallel()
+	message := func(row, parent string) string {
+		return fmt.Sprintf(`{"type":"message","id":%q,"parentId":%s,"message":{"role":"user","content":[{"type":"text","text":%q}],"tag":%q,"attribution":"user"}}`, row, parent, "Do "+row+".", "tag-"+row)
+	}
+	answer := func(row, parent string) string {
+		return fmt.Sprintf(`{"type":"message","id":%q,"parentId":%q,"message":{"role":"assistant","content":[],"stopReason":"stop"}}`, row, parent)
+	}
+	back := func(row, parent string) string {
+		return fmt.Sprintf(`{"type":"custom","id":%q,"parentId":%s,"customType":"session-rewind","data":{"entryId":"gone"}}`, row, parent)
+	}
+	late := func(row, parent, leaf string) string {
+		return fmt.Sprintf(`{"type":"custom","id":%q,"parentId":%q,"activeLeafId":%s,"customType":"late"}`, row, parent, leaf)
+	}
+	both := []string{message("u1", "null"), answer("g1", "u1"), message("u2", `"g1"`), answer("g2", "u2")}
+	for name, tc := range map[string]struct {
+		rows        []string
+		first, last string // what Shows and Place say of u1 and of u2
+	}{
+		"nothing was taken back":                         {nil, "read, 1 later", "read, 0 later"},
+		"the last message was taken back":                {[]string{back("r1", `"g1"`)}, "read, 0 later", "gone"},
+		"both were taken back":                           {[]string{back("r1", "null")}, "gone", "gone"},
+		"a new message came after that":                  {[]string{back("r1", `"g1"`), message("u3", `"r1"`), answer("g3", "u3")}, "read, 1 later", "gone"},
+		"a model was chosen after that":                  {[]string{back("r1", `"g1"`), `{"type":"model_change","id":"c1","parentId":"r1","model":"another"}`}, "read, 0 later", "gone"},
+		"a late row of what went names the present end":  {[]string{back("r1", `"g1"`), late("l1", "g2", `"r1"`)}, "read, 0 later", "gone"},
+		"a late row names the start":                     {[]string{late("l1", "g2", "null")}, "gone", "gone"},
+		"a late row names a row that nobody has":         {[]string{back("r1", `"g1"`), late("l1", "g2", `"lost"`)}, "read, 0 later", "gone"},
+		"a late row names the end that was there before": {[]string{late("l1", "u1", `"g2"`)}, "read, 1 later", "read, 0 later"},
+	} {
+		for way, open := range ways {
+			t.Run(name+" "+way, func(t *testing.T) {
+				t.Parallel()
+				program, keep := open(t)
+				keep(append(slices.Clone(both), tc.rows...)...)
+				for row, want := range map[string]string{"u1": tc.first, "u2": tc.last} {
+					shown, err := program.Shows(conversation, []string{"tag-" + row})
+					if err != nil {
+						t.Fatal(err)
+					}
+					place, err := program.Place(conversation, agentrun.Sought{ID: row})
+					if err != nil {
+						t.Fatal(err)
+					}
+					sent, err := program.SentAt(conversation)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if id := sent["before:"+row]; (id == "tag-"+row) != (want != "gone") || id != "" && want == "gone" {
+						t.Errorf("before %s stands %q, and the message is %s", row, id, want)
+					}
+					got := "gone"
+					if shown.ID != "" || place.Row != "" {
+						got = fmt.Sprintf("read, %d later", place.Later)
+					}
+					if got != want || shown.Read != (want != "gone") || (shown.ID == "") != (place.Row == "") {
+						t.Errorf("%s: %s, with %+v and %+v, want %s", row, got, shown, place, want)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestASideQuestionGoesToAnAside(t *testing.T) {
+	t.Parallel()
+	aside := map[string]any{"omp": map[string]any{"aside": true}}
+	for name, tc := range map[string]struct {
+		answer  map[string]any
+		methods []string
+	}{
+		"the program opens one":            {aside, []string{acp.AgentMethodSessionFork}},
+		"the program opens a second agent": {nil, []string{acp.AgentMethodSessionFork, acp.AgentMethodSessionClose}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			program, _ := inTheDatabase(t, nil)
+			agent := &agentruntest.Agent{ConfigDir: t.TempDir(), CopyMeta: aside, Copies: func(copied *agentruntest.Copy) { copied.Meta = tc.answer }}
+			session, err := program.Open(t.Context(), agentruntest.Connect(t, agent), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := len(agent.Requests())
+			copied, _, err := program.Fork(t.Context(), session)
+			asked := agent.Requests()[before:]
+			var methods []string
+			for _, request := range asked {
+				methods = append(methods, request.Method)
+			}
+			if !slices.Equal(methods, tc.methods) || (err == nil) != (tc.answer != nil) || (copied == nil) != (tc.answer == nil) {
+				t.Fatalf("got the copy %v (%v) after %q, want %q", copied, err, methods, tc.methods)
+			}
+			var got, want any
+			if err := errors.Join(json.Unmarshal(asked[0].Params, &got), json.Unmarshal(fmt.Appendf(nil, `{"_meta":{"omp":{"aside":true}},"cwd":"/work","sessionId":%q}`, session.ID()), &want)); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("the program got %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestOnlyAnOhMyPiThatSaysSoAnswersASideQuestion(t *testing.T) {
+	t.Parallel()
+	program := prepare(t)
+	for offered, want := range map[string]bool{"null": false, "{}": false, `{"_meta":{"omp":{}}}`: false, `{"_meta":{"omp":{"aside":false}}}`: false, `{"_meta":{"omp":{"aside":true}}}`: true} {
+		var capability *acp.SessionForkCapabilities
+		if err := json.Unmarshal([]byte(offered), &capability); err != nil {
+			t.Fatal(err)
+		}
+		if got := program.Forks(capability); got != want {
+			t.Errorf("for session/fork with %s: %t, want %t", offered, got, want)
+		}
+	}
+}
+
 // If this regresses, a message that the model never read counts as read and is lost, or one that it read comes again.
 func TestTheModelReadAMessageWhenAnAnswerFollowsIt(t *testing.T) {
 	t.Parallel()
@@ -1287,9 +1408,30 @@ func TestTheModelReadAMessageWhenAnAnswerFollowsIt(t *testing.T) {
 		{"a command of a skill, and an answer", []string{skill, answer("g5", "length")}, []string{"m-7"}, agentrun.Shown{ID: "m-7", Read: true}},
 	} {
 		keep(step.rows...)
+		step.want.Message = step.want.ID
 		if shown, err := program.Shows(conversation, step.sent); err != nil || !reflect.DeepEqual(shown, step.want) {
 			t.Errorf("%s: %+v (%v), want %+v", step.name, shown, err, step.want)
 		}
+	}
+}
+
+func TestEachMessageOfTheLauncherStandsBehindTheCursorOfItsRow(t *testing.T) {
+	t.Parallel()
+	for way, open := range ways {
+		t.Run(way, func(t *testing.T) {
+			t.Parallel()
+			program, keep := open(t)
+			if sent, err := program.SentAt(conversation); len(sent) > 0 || err != nil {
+				t.Errorf("a conversation that is not kept yet has %v (%v), want nothing", sent, err)
+			}
+			keep(question, good,
+				`{"type":"message","id":"u1","message":{"role":"user","content":[{"type":"text","text":"Go on."}],"tag":"m-1","attribution":"user"}}`, better,
+				`{"type":"custom_message","id":"u2","customType":"skill-prompt","content":"The skill.","display":true,"attribution":"user","tag":"m-2"}`, good)
+			want := map[string]string{"before:u1": "m-1", "before:u2": "m-2"}
+			if sent, err := program.SentAt(conversation); err != nil || !maps.Equal(sent, want) {
+				t.Errorf("the messages are %v (%v), want %v", sent, err, want)
+			}
+		})
 	}
 }
 

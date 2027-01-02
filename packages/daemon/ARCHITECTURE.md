@@ -225,7 +225,13 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A message whose own turn failed is dropped too, once that turn gets no new try and the conversation does not show the message.
   After a full context or a refusal of the model no turn starts by itself, because the next one would end in the same way.
   A command that would put the agent into a mode of its own, such as Codex's `/plan`, is refused and is not among the commands that clients see.
-  The writer of each message is in the journal while the message is in flight, and then in a file beside it (`writers.jsonl`), under the ID that the program gives the message, because `session/load` sends the conversation again without the writer.
+  The writer of each message is in the journal while the message is in flight, and then in a file beside it (`writers.jsonl`), under the ID by which the launcher knows the message again, because `session/load` sends the conversation again without the writer.
+  For Claude Code and Codex that is the ID that the program gives the message.
+  Oh My Pi gives each message a new ID each time it sends the conversation, and an Oh My Pi that can do so names beside it the ID under which the launcher sent the message, and gives each line its own time.
+  Where it names only the cursor behind a message, the launcher finds its ID in the row that this cursor names, with one look into the conversation for each start, and a message without a cursor has no writer.
+  It also makes one text of a note of the launcher and the message that the note went with, and it can keep other words than it got, such as the text of a skill in the place of its command.
+  So the launcher saves in that file, before each message goes to Oh My Pi, a digest of the text that Oh My Pi should keep, and the length of its own note in it.
+  Only where Oh My Pi sends exactly that text again do the clients see its writer, and then they get the note and the message apart.
   Where that file does not tell, the clients see no writer, and never a guessed one.
 
 - A client that may write can also change the agent itself through that socket, and the runner does each of these three things for every program.
@@ -238,14 +244,17 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The journal has each setting that a client chose in this conversation, in order, and the runner sets them again at each start, before the clients see the session, because the program forgets them.
   Plan mode is refused, because an agent of Legion has no tool to leave it.
   A side question (`copies.go`) goes to a copy of the conversation that can only read: Codex runs it in its read-only sandbox, and Claude Code gives it no tool, no tool server and no hook.
+  Oh My Pi answers it in an aside, as its `/btw` does, and only a version that says so is asked: an older one opens a whole second agent.
   A copy is of the whole conversation, so one that names a cursor is refused.
   What the copy says reaches only the client that asked, and the program deletes the copy when that client leaves.
   A line of a session that the program did not name yet waits in the hub, and 1 MiB of such lines is the limit.
 
-- A client that may write can also take a message back (`rewind.go`), when the program sent a cursor for the place before it, which it does not for the first message of a conversation or for one that went into a turn that ran.
+- A client that may write can also take a message back (`rewind.go`), when the program sent a cursor for the place before it, which none does for one that went into a turn that ran, and only Oh My Pi does for the first message of a conversation.
   When somebody else wrote since the last line that the client had, the answer says so and nothing stops.
   The answer is `busy`, and nothing stops, while another turn runs and nobody knows yet whether a stopped message is in the conversation.
   Otherwise the runner holds every new turn back, stops the turn that runs, and lets the program take the message and all after it out of the conversation.
+  A message that Oh My Pi kept from an earlier turn went to the model behind the next prompt, so it goes with that prompt, and the runner names it too.
+  What went stays where Oh My Pi keeps its conversation, in the database or in a file, so the launcher reads only the rows from the first one to the present end of the conversation.
   The journal keeps the ID of each message that went, so none of them goes in again, and the launcher owes nothing more for their turns.
   It also keeps what each note of the launcher's own said, such as that the workspace is new or which jobs died, until that note is taken back.
   Such a note then comes again with the next prompt, and so does the end of a job that no message told of yet (`unsaidAfter`).
