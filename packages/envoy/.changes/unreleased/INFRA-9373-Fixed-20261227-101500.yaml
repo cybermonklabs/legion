@@ -1,0 +1,26 @@
+kind: Fixed
+body: |-
+  An edit that gives a post another mention changes nobody's replies: a person's reply through a
+  message route that names no target, the `target` a message read gives, a Retry through a message
+  route and the `person` filter of the message threads go by the one mention the post was written
+  with, and by none where it was written with several or with none. A Retry through a message route of
+  a post with no target answers 404. A comment read gives `added_at` on each mention that an edit, or
+  a Retry of an agent's answer, added, `moved` on a comment that was a message, and `addressed_to`,
+  the one session or role that a post was sent to as a message is; no event and no delivery frame
+  gives any of them.
+
+  A person's comment on an issue whose request gives one recipient in `mentions` and a `delivery`,
+  as "New thread" and a reply in an agent's thread do, goes to that recipient as a message did: it
+  waits for a session that the listener does not know yet. A reply on a question and a comment on a
+  passage do not. In the web app a reply that names nobody
+  goes to the `addressed_to` of its thread's first post, in the mode of the newest delivery between
+  the two, and to nobody where there is none. The server gives a person's reply that recipient too
+  where its request has no `mentions`, as from a page that was open before the switch; an empty
+  `mentions` list leaves that recipient out. A line written in the issue's conversation tree goes
+  only to the agents that it names.
+
+  A post or an edit through a message route mentions the message's `target` alone, not the sessions
+  and roles its text names.
+time: 2026-12-27T10:15:00Z
+custom:
+    Issue: INFRA-9373

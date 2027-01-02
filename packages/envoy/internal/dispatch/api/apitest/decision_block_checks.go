@@ -75,7 +75,7 @@ func ReadDecisionBlockRows(t *testing.T, database *store.Store) []DecisionBlockR
 
 func EditDocument(t *testing.T, handler http.Handler, artifactID string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
-	return DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", body, "alice")
+	return DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", body, "alice")
 }
 
 func InsertAtEnd(markdown string) map[string]any {
