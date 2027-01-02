@@ -1774,6 +1774,31 @@ test("after a reload as another person the question the panel waited on is neith
   }
 });
 
+test("a first question whose start is lost after New in the panel leaves the panel open and waits in the bar's box", async () => {
+  const shell = openShell({ bar: false });
+  try {
+    const held = Promise.withResolvers<void>();
+    shell.answers.set("POST /api/v2/going-runs", async () => {
+      await held.promise;
+      throw new TypeError("Failed to fetch");
+    });
+    await askAtTheSide();
+    await shell.user.click(within(panel()).getByRole("button", { name: /^New/u }));
+    await flush();
+    await act(async () => held.resolve());
+    await flush();
+    await shell.user.click(panelBox());
+    await shell.user.paste("who owns it");
+    await flush();
+    expect(screen.queryByTestId("going-side-panel")).not.toBeNull();
+    await shell.user.click(screen.getByRole("button", { name: "Open the bar" }));
+    await flush();
+    expect(searchBox().value).toBe(ASKED);
+  } finally {
+    shell.restore();
+  }
+});
+
 test("after a reload the panel's level is the level its conversation's last turn ran at", async () => {
   const first = openShell();
   let stored: ReadonlyMap<string, string> = new Map();
