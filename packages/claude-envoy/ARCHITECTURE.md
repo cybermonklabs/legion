@@ -248,6 +248,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   So `shutdown` waits for the last save of the running session and of each one that the process left (`replayWriters` in `src/envoy-channel-server.ts`): within that limit where they have host records, and with no limit where they have none.
   On the native path the plugin keeps each change of the followed topics until the records have it, and at a stop it saves what is left once the store calls under way have ended (`saveFollows` in `src/native-channel.ts`).
   Where the limit passes first, the tool's answer says that the change is not saved, the log names the session, and its next start follows the topics saved before.
+  The messages that the session keeps for Envoy have two seconds at a stop, and on Codex no longer than the saves.
+  The server names each one that is not stored on stderr, since no agent reads an answer any more.
   A session that is opened again while such a save still runs goes on from what that save holds: without host records it keeps its writer, and with them its new writer waits behind the old one.
   So no older save lands after a newer one.
   A shutdown waits for no conversation row, since nobody may write it any more: the next start finds a row that came later, and shows the message again where none came.

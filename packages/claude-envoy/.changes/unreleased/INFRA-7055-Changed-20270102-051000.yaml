@@ -1,0 +1,5 @@
+kind: Changed
+body: 'A session of Claude Code and Codex on the native path stores the messages of `envoy_send` and `envoy_publish` at Envoy itself, where its token says that it may. While Envoy cannot be reached the session keeps such a message and sends it later, and the agent hears of it again only if it cannot be sent. `envoy_publish` then takes a role''s topic or a team''s topic, and refuses every other one.'
+time: 2027-01-02T05:10:00Z
+custom:
+  Issue: INFRA-7055

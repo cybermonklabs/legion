@@ -410,6 +410,13 @@ claude-envoy is the same design for Claude Code.
   Its prompt's turn reads those messages, and the next start wakes the agent for the ones that it did not.
   Oh My Pi writes no `session_exit` before a conversation's first answer, so a plain quit in that first turn brings no wake.
 
+- A `task` subagent sends over its parent's connection where the parent may send by itself (`ownSends` of the relay in `src/envoy-session.ts`).
+  The message names the subagent's private address, and one to a role or a team's topic names the parent.
+  A subagent in a worker thread does not reach that connection, so it sends through the listener.
+
+- At its end the session has one second to store the messages that it keeps, since Oh My Pi waits two seconds for the whole shutdown.
+  What is not stored then is named in the log, and on stderr as the process exits, when the screen is the shell's again.
+
 - A `task` subagent's private address is an exact subject on its parent's consumer, so broker-bound pods do not need a new token or connection.
   The plugin advertises it only after the listener confirms support and accepts the subject.
   The host's roster or transcript ancestry identifies the owning relay.

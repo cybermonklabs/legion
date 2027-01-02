@@ -1978,6 +1978,17 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
   Each start waits for it once.
   It rejects once the session has left the native path, since the library's own `ready` stays open then.
 
+- `envoy_send` and `envoy_publish` of a native session go over its own connection where the token allows it, and through the listener everywhere else (`src/host/own-sends.ts`).
+  The listener still says who the recipient of a message is, since the session itself reads no other session's record.
+  It has two seconds for that.
+  Without its answer the message is stored all the same, and the agent reads that nobody looked.
+  A message to a session that Envoy does not know goes to the listener where Legion takes it on.
+  Of a message that the session keeps, the agent hears again only if it cannot be sent.
+
+- A session that closes still stores what it keeps, for as long as the library tries.
+  `SendingSessions` holds each session of the program until then.
+  A program that ends gives all of them one short time, and names each message that is not stored, for the person and in its log.
+
 - The function that is given to `change` calls the library's `change` before it returns: a wait in it would let the next `save` overtake the changes.
 
 - The host hears of a release right before the library does, and the outage's `claimRole` comes right before the library's `want` or `take`.
