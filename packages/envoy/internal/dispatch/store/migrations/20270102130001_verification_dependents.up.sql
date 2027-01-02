@@ -113,9 +113,6 @@ $$;
 create function verification_owe_dependents() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
-  if current_setting('dispatch.verification_owing_dependents', true) = 'on' then
-    return null;
-  end if;
   perform set_config('dispatch.verification_owing_dependents', 'on', true);
   perform verification_owe(dependent) from verification_dependents(array[new.issue_key]) dependent;
   perform set_config('dispatch.verification_owing_dependents', 'off', true);
