@@ -344,8 +344,30 @@ def coherence(args):
         assert before == file_digest(base)
         print(f"{mode}: two processes exchanged writes and preserved writer locks across a local close and info")
     retirement(args, loader)
+    reattach_preserves_reserved_lock(args, loader)
     replaced_pointer_wal(args.directory, loader)
     loader.close()
+
+
+def reattach_preserves_reserved_lock(args, loader):
+    base = args.directory / "base-reserved.db"
+    initialize(base)
+    pointer = args.directory / "reserved.db"
+    old = args.directory / attach(loader, pointer, base)["container"]
+    owner = sqlite3.connect(pointer, isolation_level=None)
+    try:
+        configure(owner, "delete")
+        owner.execute("BEGIN IMMEDIATE")
+        attach(loader, pointer, base)
+        assert old.is_file(), "reattach removed a generation with a reserved lock"
+        subprocess.run(
+            [sys.executable, str(PROG), "coherence-child", str(args.production), str(old), "--wait-for-lock"],
+            check=True, timeout=10,
+        )
+    finally:
+        owner.close()
+    assert not old.exists(), "the final close did not reap the old locked generation"
+    print("reattach preserved the old generation's reserved lock across processes")
 
 
 def retirement_child(args):
