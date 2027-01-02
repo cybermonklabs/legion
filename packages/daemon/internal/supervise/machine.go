@@ -1229,7 +1229,8 @@ func (m *Machine) AdoptTaskProcess(ctx context.Context, generation uint64, loc r
 	m.claim.Locator, m.claim.State = &loc, StateLaunching
 	m.claim.BootRelaunchOwed = false
 	if TaskProcessAdoption(ctx) != nil {
-		if err := m.putClaim(ctx); err != nil {
+		method := m.claimWriteMethod()
+		if err := m.writeFailed(method, m.putClaim(ctx)); err != nil {
 			m.claim = before
 			return err
 		}
