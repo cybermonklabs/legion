@@ -41,21 +41,40 @@ func newUnsavedRig(t *testing.T, st *store.Store) *unsavedRig {
 	return r
 }
 
+func unsavedAtOnce(t *testing.T, st *store.Store) *unsavedConversations {
+	unsaved := (&workflowRuntime{life: t.Context(), log: quietLogger()}).unsavedConversations(st)
+	passed := make(chan time.Time)
+	close(passed)
+	unsaved.after = func(time.Duration) <-chan time.Time { return passed }
+	return unsaved
+}
+
 func (r *unsavedRig) decide() {
-	unsaved := (&workflowRuntime{life: r.t.Context(), log: quietLogger()}).unsavedConversations(r.st)
+	unsaved := unsavedAtOnce(r.t, r.st)
 	r.runs.tellsUnsaved(unsaved.tell, unsaved.recovered)
 }
 
-func (r *unsavedRig) decideAt(now time.Time) (waits chan time.Duration, settled chan time.Time) {
+func (r *unsavedRig) decideAt(now time.Time) (unsaved *unsavedConversations, waits chan time.Duration, settled chan time.Time) {
 	waits, settled = make(chan time.Duration, 6), make(chan time.Time)
-	unsaved := (&workflowRuntime{life: r.t.Context(), log: quietLogger()}).unsavedConversations(r.st)
+	unsaved = unsavedAtOnce(r.t, r.st)
 	unsaved.now = func() time.Time { return now }
 	unsaved.after = func(wait time.Duration) <-chan time.Time {
 		waits <- wait
 		return settled
 	}
 	r.runs.tellsUnsaved(unsaved.tell, unsaved.recovered)
-	return waits, settled
+	return unsaved, waits, settled
+}
+
+func (r *unsavedRig) controllerHeard(when string, want int) {
+	r.t.Helper()
+	var got int
+	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where kind = $1`, string(record.OutboxKindControllerNotice)).Scan(&got); err != nil {
+		r.t.Fatal(err)
+	}
+	if got != want {
+		r.t.Fatalf("%s the controller has %d notices, want %d", when, got, want)
+	}
 }
 
 func (r *unsavedRig) agent(issue string, role claim.Role) claim.Token {
@@ -229,71 +248,118 @@ func TestTheControllerHearsOnceOfTheAgentsWhoseSavesFailTogether(t *testing.T) {
 func TestNoArchitectHearsOfSixConversationsWhoseSavesFailTogether(t *testing.T) {
 	t.Parallel()
 	const other = "LEGION-977"
+	for name, one := range map[string]struct{ heard, wait time.Duration }{
+		"the daemon hears of each after a minute":                {heard: time.Minute, wait: 40 * time.Second},
+		"the daemon was away and hears of each after 10 minutes": {heard: 10 * time.Minute, wait: 35 * time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newUnsavedRig(t, taskCustodyTestStore(t))
+			_, waits, settled := rig.decideAt(rig.since.Add(one.heard))
+			var agents []claim.Token
+			for _, issue := range []string{custodyTestIssue, other} {
+				for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester} {
+					agents = append(agents, rig.agent(issue, role))
+				}
+			}
+			for _, token := range agents {
+				rig.says(token, unsavedPod, 8, rig.unsaved())
+			}
+			for range agents {
+				if wait := testwait.Receive(t, "a failure to be counted", waits); wait != one.wait {
+					t.Errorf("a failure waits %s, want %s", wait, one.wait)
+				}
+			}
+			if marks := rig.marks(); marks != 0 {
+				t.Errorf("%d failures are told before the wait ends, want none", marks)
+			}
+			close(settled)
+			testwait.Eventually(t, "the six failures to be handled", func() bool { return rig.marks() == len(agents) })
+			rig.heard(custodyTestIssue, 0)
+			rig.heard(other, 0)
+			rig.controllerHeard("after six failures together", 1)
+			var reason string
+			if err := rig.st.Pool().QueryRow(t.Context(), `select payload->>'reason' from outbox where kind = $1`, string(record.OutboxKindControllerNotice)).Scan(&reason); err != nil {
+				t.Fatal(err)
+			}
+			for _, token := range agents {
+				if !strings.Contains(reason, string(token)) {
+					t.Errorf("the controller hears %q, want it to name %s", reason, token)
+				}
+			}
+		})
+	}
+}
+
+func TestNoArchitectHearsOfAFailureThatTheControllerHasHeardOf(t *testing.T) {
+	t.Parallel()
 	rig := newUnsavedRig(t, taskCustodyTestStore(t))
-	waits, settled := rig.decideAt(rig.since.Add(time.Minute))
-	var agents []claim.Token
-	for _, issue := range []string{custodyTestIssue, other} {
-		for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester} {
-			agents = append(agents, rig.agent(issue, role))
+	notices := unsavedAtOnce(t, rig.st)
+	issue := func(n int) string { return fmt.Sprintf("LEGION-%d", 980+n) }
+	token := func(n int) claim.Token { return mustClaimToken(t, issue(n), claim.RoleTester) }
+	failure := func(n int, after time.Duration) shimwire.LauncherUnsaved {
+		return shimwire.LauncherUnsaved{Since: rig.since.Add(after), Error: "the store is away"}
+	}
+	for n := range 6 {
+		if err := notices.count(t.Context(), token(n), unsavedRun, failure(n, time.Duration(n)*time.Second)); err != nil {
+			t.Fatal(err)
 		}
 	}
-	for _, token := range agents {
-		rig.says(token, unsavedPod, 8, rig.unsaved())
-	}
-	for range agents {
-		if wait := testwait.Receive(t, "a failure to be counted", waits); wait != 40*time.Second {
-			t.Errorf("a failure of a minute ago waits %s, want 40s", wait)
+	keep := func(n int, after time.Duration) (held bool) {
+		t.Helper()
+		held, err := notices.keep(t.Context(), issue(n), token(n), unsavedRun, failure(n, after))
+		if err != nil {
+			t.Fatal(err)
 		}
+		return held
 	}
-	if marks := rig.marks(); marks != 0 {
-		t.Errorf("%d failures are told before the 100 seconds end, want none", marks)
-	}
-	close(settled)
-	testwait.Eventually(t, "the six failures to be handled", func() bool { return rig.marks() == len(agents) })
-	rig.heard(custodyTestIssue, 0)
-	rig.heard(other, 0)
-	if got := controllerNoticesOf(t, rig.st.Pool(), custodyTestIssue) + controllerNoticesOf(t, rig.st.Pool(), other); got != 1 {
-		t.Fatalf("the controller has %d notices, want one", got)
-	}
-	var reason string
-	if err := rig.st.Pool().QueryRow(t.Context(), `select payload->>'reason' from outbox where kind = $1`, string(record.OutboxKindControllerNotice)).Scan(&reason); err != nil {
-		t.Fatal(err)
-	}
-	for _, token := range agents {
-		if !strings.Contains(reason, string(token)) {
-			t.Errorf("the controller hears %q, want it to name %s", reason, token)
+	keep(0, 0)
+	rig.controllerHeard("after the first of the six", 1)
+	first := failure(0, 0)
+	notices.recovered(token(0), unsavedRun, &first)
+	for n := 1; n < 5; n++ {
+		if keep(n, time.Duration(n)*time.Second) {
+			t.Errorf("the failure of agent %d waits, want it to belong to the notice that the controller has", n)
 		}
+		rig.heard(issue(n), 0)
 	}
+	if !keep(5, 10*time.Minute) {
+		t.Error("the next failure of an agent that the controller heard of within the hour is told, want it to wait")
+	}
+	rig.heard(issue(5), 0)
+	rig.controllerHeard("after the other five", 1)
 }
 
 func TestNobodyHearsOfAConversationThatIsSavedInTime(t *testing.T) {
 	t.Parallel()
 	rig := newUnsavedRig(t, taskCustodyTestStore(t))
-	waits, settled := rig.decideAt(rig.since.Add(-time.Hour))
+	notices, waits, _ := rig.decideAt(rig.since.Add(-time.Hour))
 	token := rig.agent(custodyTestIssue, claim.RoleImplementer)
 	rig.says(token, unsavedPod, 8, rig.unsaved())
 	if wait := testwait.Receive(t, "the failure to be counted", waits); wait != 100*time.Second {
 		t.Errorf("a failure of a pod whose clock is an hour ahead waits %s, want 100s", wait)
 	}
 	rig.says(token, unsavedPod, 8, nil)
-	close(settled)
-	rig.decide()
-	rig.says(token, unsavedPod, 8, rig.unsaved())
-	later := rig.agent("LEGION-977", claim.RoleTester)
-	rig.says(later, unsavedPod, 8, rig.unsaved())
-	rig.heard("LEGION-977", 1)
-	rig.heard(custodyTestIssue, 0)
+	for _, one := range []struct {
+		when   string
+		daemon *unsavedConversations
+	}{{"by this daemon", notices}, {"by the next daemon", unsavedAtOnce(t, rig.st)}} {
+		if held, err := one.daemon.keep(t.Context(), custodyTestIssue, token, unsavedRun, *rig.unsaved()); err != nil || held {
+			t.Errorf("the failure is held = %t %s, %v; want it dropped", held, one.when, err)
+		}
+		rig.heard(custodyTestIssue, 0)
+	}
 }
 
-func TestASecondGroupOfUnsavedConversationsWaitsAnHourForTheController(t *testing.T) {
+func TestTheSameGroupOfUnsavedConversationsWaitsAnHourAndOtherAgentsDoNot(t *testing.T) {
 	t.Parallel()
 	st := taskCustodyTestStore(t)
 	notices := (&workflowRuntime{life: t.Context(), log: quietLogger()}).unsavedConversations(st)
 	rig := newUnsavedRig(t, st)
-	group := func(after time.Duration) (held int) {
+	group := func(from int, after time.Duration) (held int) {
 		t.Helper()
 		for i := range 6 {
-			issue := fmt.Sprintf("LEGION-%d", 980+i)
+			issue := fmt.Sprintf("LEGION-%d", from+i)
 			waits, err := notices.keep(t.Context(), issue, mustClaimToken(t, issue, claim.RoleTester), unsavedRun, shimwire.LauncherUnsaved{Since: rig.since.Add(after), Error: "the store is away"})
 			if err != nil {
 				t.Fatal(err)
@@ -304,73 +370,82 @@ func TestASecondGroupOfUnsavedConversationsWaitsAnHourForTheController(t *testin
 		}
 		return held
 	}
-	told := func(when string, want int) {
-		t.Helper()
-		var got int
-		if err := st.Pool().QueryRow(t.Context(), `select count(*) from outbox where kind = $1`, string(record.OutboxKindControllerNotice)).Scan(&got); err != nil {
-			t.Fatal(err)
-		}
-		if got != want {
-			t.Fatalf("%s the controller has %d notices, want %d", when, got, want)
-		}
+	group(980, 0)
+	rig.controllerHeard("after the first group", 1)
+	if held := group(980, 20*time.Minute); held != 6 {
+		t.Errorf("%d agents of the same group wait within the hour, want all 6", held)
 	}
-	group(0)
-	told("after the first group", 1)
-	if held := group(20 * time.Minute); held != 6 {
-		t.Errorf("%d agents of a second group within the hour wait, want all 6", held)
+	rig.controllerHeard("after the same group within the hour", 1)
+	if held := group(981, 30*time.Minute); held != 5 {
+		t.Errorf("%d agents of five named agents and one new agent wait, want the five named agents", held)
 	}
-	told("after a second group within the hour", 1)
+	rig.controllerHeard("after five named agents and one new agent", 2)
+	if held := group(990, 40*time.Minute); held != 0 {
+		t.Errorf("%d of six other agents wait, want none", held)
+	}
+	rig.controllerHeard("after six other agents within the hour", 3)
 	rig.ages("61 minutes")
-	if held := group(20 * time.Minute); held != 0 {
-		t.Errorf("%d agents of the second group still wait after the hour, want none", held)
+	if held := group(980, 20*time.Minute); held != 0 {
+		t.Errorf("%d agents of the first group still wait after the hour, want none", held)
 	}
-	told("after the hour", 2)
+	rig.controllerHeard("after the hour", 4)
 }
 
 func TestAnUnsavedConversationNoticeDoesNotConsumeLaterGroups(t *testing.T) {
 	t.Parallel()
-	st := taskCustodyTestStore(t)
-	notices := (&workflowRuntime{life: t.Context(), log: quietLogger()}).unsavedConversations(st)
-	rig := newUnsavedRig(t, st)
-	rig.runs.tellsUnsaved(notices.tell, notices.recovered)
-	const retriedIssue = "LEGION-987"
-	retried := rig.agent(retriedIssue, claim.RoleTester)
-	retryState := &shimwire.LauncherUnsaved{Since: rig.since.Add(7 * time.Minute), Error: "the store is away"}
-	fails := func(minute int) (issue string, held bool) {
-		t.Helper()
-		issue = fmt.Sprintf("LEGION-%d", 980+minute)
-		held, err := notices.keep(t.Context(), issue, mustClaimToken(t, issue, claim.RoleTester), unsavedRun, shimwire.LauncherUnsaved{
-			Since: rig.since.Add(time.Duration(minute) * time.Minute), Error: "the store is away",
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return issue, held
-	}
-	for _, minute := range []int{0, 1, 2, 3, 4, 5, 6, 8, 9, 11} {
-		if minute == 8 {
-			rig.says(retried, unsavedPod, 8, retryState)
-			testwait.Eventually(t, "the seventh minute's report to be recorded", func() bool { return rig.marks() == 8 })
-		}
-		issue, held := fails(minute)
-		if held {
-			t.Fatalf("the failure at minute %d was held, want it handled with the first group or by its architect", minute)
-		}
-		if minute == 5 {
-			if got := controllerNoticesOf(t, st.Pool(), issue); got != 1 {
-				t.Fatalf("the first group queued %d controller notices, want one", got)
+	for name, one := range map[string]struct {
+		agents     int
+		waits      bool
+		controller int
+	}{
+		"of other agents":    {agents: 12, controller: 2},
+		"of the same agents": {agents: 6, waits: true, controller: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			st := taskCustodyTestStore(t)
+			notices := unsavedAtOnce(t, st)
+			rig := newUnsavedRig(t, st)
+			rig.runs.tellsUnsaved(notices.tell, notices.recovered)
+			issue := func(minute int) string { return fmt.Sprintf("LEGION-%d", 980+minute%one.agents) }
+			failure := func(minute int) *shimwire.LauncherUnsaved {
+				return &shimwire.LauncherUnsaved{Since: rig.since.Add(time.Duration(minute) * time.Minute), Error: "the store is away"}
 			}
-		}
+			fails := func(minute int) (held bool) {
+				t.Helper()
+				held, err := notices.keep(t.Context(), issue(minute), mustClaimToken(t, issue(minute), claim.RoleTester), unsavedRun, *failure(minute))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return held
+			}
+			retried := rig.agent(issue(7), claim.RoleTester)
+			for _, minute := range []int{0, 1, 2, 3, 4, 5, 6, 8, 9} {
+				if minute == 8 {
+					rig.says(retried, unsavedPod, 8, failure(7))
+					testwait.Eventually(t, "the seventh minute's report to be recorded", func() bool { return rig.marks() == 8 })
+				}
+				if fails(minute) {
+					t.Fatalf("the failure at minute %d was held, want it handled with the first group", minute)
+				}
+			}
+			rig.controllerHeard("after the first group", 1)
+			for _, minute := range []int{11, 10} {
+				if held := fails(minute); held != one.waits {
+					t.Errorf("the failure at minute %d was held = %t, want %t", minute, held, one.waits)
+				}
+			}
+			rig.controllerHeard("after the second group", one.controller)
+			if !one.waits {
+				return
+			}
+			rig.ages("61 minutes")
+			rig.says(retried, unsavedPod, 8, failure(7))
+			testwait.Eventually(t, "the controller notice after another member reports again", func() bool {
+				return controllerNoticesOf(t, st.Pool(), issue(7)) == 1
+			})
+		})
 	}
-
-	if _, held := fails(10); !held {
-		t.Error("the first group with no agent from the original notice was consumed instead of held until the hour")
-	}
-	rig.ages("61 minutes")
-	rig.says(retried, unsavedPod, 8, retryState)
-	testwait.Eventually(t, "the controller notice after another member reports again", func() bool {
-		return controllerNoticesOf(t, st.Pool(), retriedIssue) == 1
-	})
 }
 
 func TestRecoveredConversationsDoNotCountInTheNextUnsavedGroup(t *testing.T) {
@@ -385,7 +460,7 @@ func TestRecoveredConversationsDoNotCountInTheNextUnsavedGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	decide := func(rig *unsavedRig) {
-		notices := (&workflowRuntime{life: t.Context(), log: quietLogger()}).unsavedConversations(gated)
+		notices := unsavedAtOnce(t, gated)
 		rig.runs.tellsUnsaved(notices.tell, notices.recovered)
 	}
 	rig := newUnsavedRig(t, plain)

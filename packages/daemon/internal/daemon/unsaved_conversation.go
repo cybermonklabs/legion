@@ -37,7 +37,10 @@ const (
 	unsavedArchitectsHear = 5
 )
 
-const unsavedCounted = 100 * time.Second
+const (
+	unsavedCounted = 100 * time.Second
+	unsavedHeard   = 35 * time.Second
+)
 
 type unsavedOfRun struct {
 	run        taskway.Run
@@ -158,14 +161,14 @@ func (u *unsavedConversations) tell(token claim.Token, run taskway.Run, unsaved 
 		}
 	}
 	go func() {
-		if wait := min(unsavedCounted-u.now().Sub(unsaved.Since), unsavedCounted); ofIssue && wait > 0 {
+		if ofIssue {
 			retryUntilApplied(u.life, u.log, alertRetryFirst, alertRetryMost, "count a conversation that is not saved", func(ctx context.Context) error {
 				return u.count(ctx, token, run, unsaved)
 			})
 			select {
 			case <-u.life.Done():
 				return
-			case <-u.after(wait):
+			case <-u.after(min(max(unsavedCounted-u.now().Sub(unsaved.Since), unsavedHeard), unsavedCounted)):
 			}
 		}
 		retryUntilApplied(u.life, u.log, alertRetryFirst, alertRetryMost, what, func(ctx context.Context) error {
@@ -282,13 +285,26 @@ func (u *unsavedConversations) count(ctx context.Context, token claim.Token, run
 		return err
 	}
 	return store.Transact(ctx, u.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, _, err := u.failingStill(ctx, tx, unsavedEvent(prefix, unsaved.Since), unsaved.Since)
+		_, err := u.began(ctx, tx, unsavedEvent(prefix, unsaved.Since), unsaved.Since)
 		return err
 	})
 }
 
-func (u *unsavedConversations) failingStill(ctx context.Context, tx pgx.Tx, event string, since time.Time) (together []string, saved bool, err error) {
+func (u *unsavedConversations) began(ctx context.Context, tx pgx.Tx, event string, since time.Time) (saved bool, err error) {
 	if saved, err = u.records.Processed(ctx, tx, unsavedRecoveredSource, event); err != nil || saved {
+		return saved, err
+	}
+	if _, err := tx.Exec(ctx, `delete from processed_events where source = $1 and processed_at < $2`,
+		unsavedBeganSource, since.Add(-24*time.Hour)); err != nil {
+		return false, err
+	}
+	_, err = tx.Exec(ctx, `insert into processed_events (source, event_id, processed_at) values ($1, $2, $3) on conflict do nothing`,
+		unsavedBeganSource, event, since.Truncate(time.Microsecond))
+	return false, err
+}
+
+func (u *unsavedConversations) failingStill(ctx context.Context, tx pgx.Tx, event string, since time.Time) (together []string, saved bool, err error) {
+	if saved, err = u.began(ctx, tx, event, since); err != nil || saved {
 		return nil, saved, err
 	}
 	if together, saved, err = u.failingTogether(ctx, tx, event, since); err != nil || !saved {
@@ -323,8 +339,16 @@ func (u *unsavedConversations) keep(ctx context.Context, issue string, token cla
 		if err != nil {
 			return err
 		}
+		named, err := u.records.Processed(ctx, tx, unsavedControllerSource, event)
+		if err != nil {
+			return err
+		}
 		together, saved, err := u.failingStill(ctx, tx, event, since)
 		if err != nil || saved {
+			return err
+		}
+		if named {
+			_, err := u.records.MarkProcessed(ctx, tx, unsavedNoticeSource, event)
 			return err
 		}
 		if len(together) > unsavedArchitectsHear {
@@ -339,8 +363,8 @@ func (u *unsavedConversations) keep(ctx context.Context, issue string, token cla
 			return nil
 		}
 		if err := tx.QueryRow(ctx, `select exists (select 1 from processed_events
-			where source = $1 and starts_with(event_id, $2) and processed_at > now() - $3::interval)`,
-			unsavedNoticeSource, string(token)+"/", unsavedNoticesApart).Scan(&held); err != nil || held {
+			where source in ($1, $2) and starts_with(event_id, $3) and processed_at > now() - $4::interval)`,
+			unsavedNoticeSource, unsavedControllerSource, string(token)+"/", unsavedNoticesApart).Scan(&held); err != nil || held {
 			return err
 		}
 		if kept, err = u.records.MarkProcessed(ctx, tx, unsavedNoticeSource, event); err != nil || !kept {
@@ -372,17 +396,18 @@ func (u *unsavedConversations) keep(ctx context.Context, issue string, token cla
 }
 
 func (u *unsavedConversations) keepForController(ctx context.Context, tx pgx.Tx, issue, event string, together []string, unsaved shimwire.LauncherUnsaved) (held, kept bool, err error) {
-	var told, recent bool
+	var told, named bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from processed_events where source = $1 and event_id = any($2)),
-		exists (select 1 from processed_events where source = $1 and processed_at > now() - $3::interval)`,
-		unsavedControllerSource, together, unsavedNoticesApart).Scan(&told, &recent); err != nil {
+		not exists (select 1 from unnest($2::text[]) failure where not exists (select 1 from processed_events
+			where source = $1 and starts_with(event_id, split_part(failure, '/', 1) || '/') and processed_at > now() - $3::interval))`,
+		unsavedControllerSource, together, unsavedNoticesApart).Scan(&told, &named); err != nil {
 		return false, false, err
 	}
 	if told {
 		_, err := u.records.MarkProcessed(ctx, tx, unsavedNoticeSource, event)
 		return false, false, err
 	}
-	if recent {
+	if named {
 		return true, false, nil
 	}
 	if _, err := tx.Exec(ctx, `insert into processed_events (source, event_id) select $1::text, unnest($2::text[])
@@ -410,14 +435,6 @@ func (u *unsavedConversations) keepForController(ctx context.Context, tx pgx.Tx,
 
 func (u *unsavedConversations) failingTogether(ctx context.Context, tx pgx.Tx, event string, since time.Time) ([]string, bool, error) {
 	since = since.Truncate(time.Microsecond)
-	if _, err := tx.Exec(ctx, `delete from processed_events where source = $1 and processed_at < $2`,
-		unsavedBeganSource, since.Add(-24*time.Hour)); err != nil {
-		return nil, false, err
-	}
-	if _, err := tx.Exec(ctx, `insert into processed_events (source, event_id, processed_at) values ($1, $2, $3) on conflict do nothing`,
-		unsavedBeganSource, event, since); err != nil {
-		return nil, false, err
-	}
 	rows, err := tx.Query(ctx, `select start.event_id, start.processed_at, covered.event_id is not null
 		from processed_events start left join processed_events covered on covered.source = $4 and covered.event_id = start.event_id
 		where start.source = $1 and start.processed_at between $2 and $3 order by start.processed_at, start.event_id`,

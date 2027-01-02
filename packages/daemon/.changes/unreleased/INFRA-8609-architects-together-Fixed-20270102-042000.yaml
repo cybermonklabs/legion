@@ -1,8 +1,10 @@
 kind: Fixed
 body: |-
   When the conversations of more than five agents stop being saved for one common reason, only the
-  project's controller hears of it. Before, each of the first five agents' architects heard too. An
-  architect now hears of an unsaved conversation 100 seconds after the first failed save.
+  project's controller hears of it. Before, each of the first five agents' architects heard too.
+  The daemon counts failures before deciding whom to tell, including after a restart.
+  An architect normally hears 100 seconds after the first failed save; a delayed report waits at least
+  35 seconds so other launchers can reconnect. A notice naming other agents does not silence a new group.
 time: 2027-01-02T04:20:00Z
 custom:
   Issue: INFRA-8609
