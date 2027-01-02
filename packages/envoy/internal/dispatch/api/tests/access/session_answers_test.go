@@ -1185,9 +1185,8 @@ var askReplyRecipientsFixture = filepath.Join("../../..", "..", "..", "..", "con
 // reaches A, which asked, and C, which follows the ask, and never D. Every copy names A and C as
 // the sessions that own the ask (ask_sessions), and the answers read tells A and C that the reply
 // is on their own ask and B only that a person commented on an issue. An asker that left its ask
-// is no longer sent a reply as a follower; once it has a reason of its own again (it writes a
-// version of the spec too), the reply reaches it and still reads as a reply on its own ask, since
-// it wrote the ask.
+// is no longer sent a reply, not even as a writer of the spec; once it follows the ask again, the
+// reply reaches it and reads as a reply on its own ask.
 //
 // The same holds for a reply too large for the bus, which the outbox sends each destination as a
 // stand-in (payload_omitted) in its place. On a second ask, which seven sessions own, each named
@@ -1315,10 +1314,17 @@ func TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers(t *testing.T) {
 	}
 
 	f.Credit(t, apitest.AnswersActor(askSessionA))
+	unheard := f.Comment(t, map[string]any{"body": "Or half of it?", "ask_id": askID}, "alice")
+	f.PublishOutbox(t)
+	if reached := f.Destinations(t, "comment.created", unheard); slices.Contains(reached, topicOf(askSessionA)) {
+		t.Fatalf("a reply reached %v, want nothing of %s, which left its ask and then wrote the spec", reached, askSessionA)
+	}
+
+	f.Follow(t, http.MethodPut, askID, askSessionA)
 	third := f.Comment(t, map[string]any{"body": "Four connections will do.", "ask_id": askID}, "alice")
 	f.PublishOutbox(t)
 	if reached := f.Destinations(t, "comment.created", third); !slices.Contains(reached, topicOf(askSessionA)) {
-		t.Fatalf("the third reply reached %v, want %s's own topic by its credit on the spec", reached, askSessionA)
+		t.Fatalf("the third reply reached %v, want %s's own topic, since it follows its ask again", reached, askSessionA)
 	}
 	thirdCopy, handed := published.CopiesOf(t, "comment.created", third)[topicOf(askSessionA)]
 	if !handed {

@@ -871,6 +871,8 @@ The six share one module, which pins their dependency versions, and one image; t
   The row security triggers and the key fill write that column, as they write the access columns of a search item (the item on the search word counts, below).
   A write leaves its result with the transaction (`asks.Unsent`), and the next write of the same ask starts from it and not from the table.
   Who follows an ask, and whom it waits on, are read from the tables.
+  Who left it is read from the graph, from the newest `followed_by` link of the ask and the session (`recipients.AskLeaves`): a session that hears of an ask only because the issue's spec credits it has no row that a leave could take away, and a row can go for another reason than a leave.
+  Writing in the ask's thread again ends the leave.
   It hands its caller the event to append, and a commit that misses one of those events fails, so no ask changes without an open page hearing of it, but for the two changes below.
   `asks.RespellAnchor` hands out none: it writes the id of the document in its canonical spelling, and the ask quotes the same text of the same document as before.
   `asks.RefreshAnchors` hands out none for a refresh that changes only the record of an ask's torn words, which no page shows, or that only says of an answered ask that its text is gone.

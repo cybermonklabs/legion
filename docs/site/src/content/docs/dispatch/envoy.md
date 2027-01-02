@@ -664,6 +664,7 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   In every case the listener withholds a private project's event from a session whose credential does not name that project.
 - On an issue with no route and no session holding its claim, a person's comment, and its edit,
   reach every session that wrote the issue's spec (its primary document), on its own inbox topic.
+  A session that left an ask hears no comment in the ask's thread this way either, until it writes there or follows the ask again.
 - A `check_in.changed` event goes only to the sessions that its payload names, `session_id` and `previous_session_id`, on each one's own inbox topic, and on no topic of the issue.
   It shows no card and starts no agent turn, also for a Legion controller.
 
