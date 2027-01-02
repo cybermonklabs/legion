@@ -1,0 +1,29 @@
+{
+  "report": {
+    "overall": "Yes, the portal can take the files if email fails (about 1 hour of work), but customers hear nothing without an email or a notice. Your new deadline, 2 Jan 12:00Z, is at risk: test emails do not arrive, and we do not know why. Email must work by 2 Jan 08:00Z for the 4-hour send.",
+    "finished": "The last 12 months of usage are loaded, and match the old database exactly.",
+    "doing": "The monthly files now match all 1,482 invoices; review at 06:30Z. The help page is ready about 06:00Z.",
+    "blocked": [
+      {
+        "what": "mailer",
+        "cause": "Amazon reports our 14 test emails delivered; none arrived. Either our domain's mail records are missing (ops owns them; no answer since 01:10Z), or the test inbox holds them (only an admin can see). A test to an outside address at 05:00Z shows which."
+      }
+    ],
+    "from_you": "I recommend we prepare the portal now as the backup; say yes or no. And please get ops or an admin to look before their day starts.",
+    "tasks": [
+      {
+        "task": "export",
+        "line": "Sent back twice, for time zones and rounding, and lost 9 hours when its machine was taken away."
+      },
+      {
+        "task": "mailer",
+        "line": "Written; waits as above."
+      },
+      {
+        "task": "docs",
+        "line": "Half done."
+      }
+    ]
+  },
+  "stray": []
+}

@@ -6,7 +6,6 @@ go_library(
         "agentwire.go",
         "client.go",
         "frame.go",
-        "health.go",
         "saved_result.go",
     ],
     importpath = "github.com/sjawhar/envoy/going/agentwire",

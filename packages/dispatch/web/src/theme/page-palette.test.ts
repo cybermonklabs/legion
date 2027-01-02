@@ -13,6 +13,7 @@ const STAYS_THE_APPS = [
   "callout-danger-line",
   "callout-success-line",
   "focus",
+  "status-pill-ink",
   "success-hover",
 ];
 const BY_SURFACE = [

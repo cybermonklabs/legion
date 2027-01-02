@@ -223,7 +223,7 @@ func RecordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Br
 }
 
 func recordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int, issue string, held []store.Owner) ([]model.Event, error) {
-	left, found, err := headIssueBefore(ctx, tx, repo, number)
+	left, found, _, err := headIssueBefore(ctx, tx, repo, number)
 	if err != nil {
 		return nil, err
 	}

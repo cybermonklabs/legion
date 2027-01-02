@@ -171,7 +171,7 @@ module stall_notice_envoy {
   }
 
   /// mergestate.Record.Due: a read is due when one is owed or a first read waits a minute, and no
-  /// wait after an `unknown` answer runs (4, 8, 16, then 30 seconds; the model has one tick for each).
+  /// wait after an `unknown` answer runs (4, 8, 16, then 30 seconds, one tick each, for six in a row).
   pure def due(x: Record): bool =
     x.kept and x.interest != 0 and not(x.closed) and not(x.ladder) and (x.owed or (x.first.head >= 0 and x.first.age >= CONFIRM_TICKS))
 

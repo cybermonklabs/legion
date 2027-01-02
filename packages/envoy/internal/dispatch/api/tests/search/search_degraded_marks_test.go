@@ -35,7 +35,7 @@ import (
 func searchDegradedCounts(t *testing.T, registry *metrics.Registry) map[string]int64 {
 	t.Helper()
 	counts := map[string]int64{}
-	for _, line := range strings.Split(apitest.Scrape(t, registry), "\n") {
+	for _, line := range strings.Split(string(registry.Text(search.SearchDegradedMetricForTest)), "\n") {
 		if !strings.HasPrefix(line, search.SearchDegradedMetricForTest+"{") {
 			continue
 		}
@@ -96,14 +96,15 @@ func TestADegradedAnswerNamesTheFirstCauseOfItsReasonInOrder(t *testing.T) {
 	for _, row := range []struct {
 		name, shape, fallback, answered, reason, cause string
 		noted                                          [][2]string
-		vectorArms, uncounted                          bool
+		vectorArms                                     core.MeaningVectorArms
+		uncounted                                      bool
 		versions                                       *store.TextVersions
 	}{
 		{name: "an unmarked answer", shape: "meaning-every"},
 		{name: "one missing graph", noted: [][2]string{{"meaning_partial", "graph_missing"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "graph_missing"},
 		{name: "a held graph, then a cold one", noted: [][2]string{{"meaning_partial", "graph_held"}, {"meaning_partial", "graph_cold"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "graph_cold"},
-		{name: "a cold graph of a search that asked for the vector arms", noted: [][2]string{{"meaning_partial", "graph_cold"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "graph_cold", vectorArms: true, uncounted: true},
-		{name: "a meaning timeout at a past time of a search that asked for the vector arms", answered: "meaning_timeout", reason: "meaning_timeout", vectorArms: true, versions: &store.TextVersions{}},
+		{name: "a cold graph of a search that asked for the vector arms", noted: [][2]string{{"meaning_partial", "graph_cold"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "graph_cold", vectorArms: core.MeaningVectorArmsOn, uncounted: true},
+		{name: "a meaning timeout at a past time of a search that asked for the vector arms", answered: "meaning_timeout", reason: "meaning_timeout", vectorArms: core.MeaningVectorArmsOn, versions: &store.TextVersions{}},
 		{name: "a cold graph, then a held one", noted: [][2]string{{"meaning_partial", "graph_cold"}, {"meaning_partial", "graph_held"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "graph_cold"},
 		{name: "a short walk, a failed reach, then a missing graph", noted: [][2]string{{"meaning_partial", "filter_budget"}, {"meaning_partial", "reach_failed"}, {"meaning_partial", "graph_missing"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "graph_missing"},
 		{name: "a short walk alone", noted: [][2]string{{"meaning_partial", "filter_budget"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "filter_budget"},
@@ -210,7 +211,7 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 			case "embedding fails":
 				options.Embedder = &scriptedEmbedder{queries: map[string]func(context.Context) ([][]float32, error){"meridian": embeddingFails}}
 			case "meaning timeout with the arms off":
-				options.MeaningVectorArms = false
+				options.MeaningVectorArms = core.MeaningVectorArmsOff
 			case "embedding timeout", "embedding canceled":
 				options.Embedder = &scriptedEmbedder{queries: map[string]func(context.Context) ([][]float32, error){"meridian": embeddingSignals(entered)}}
 			}
