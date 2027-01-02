@@ -12,11 +12,13 @@ var _ = apitest.AddRows(sightBlindExempt, "sightBlindExempt", map[string]string{
 })
 
 var _ = apitest.AppendRows(&sendsARow, "sendsARow", apitest.Itself, []string{
+	"GET /api/v2/activity",
 	"GET /api/v2/me/marks/{kind}/{id}: ask",
 	"GET /api/v2/me/marks/{kind}/{id}: document",
 	"GET /api/v2/me/marks/{kind}/{id}: issue",
 	"GET /api/v2/me/marks/{kind}/{id}: thread",
 	"GET /api/v2/me/marks: one kind on the targets named",
+	"GET /api/v2/sessions/{id}/activity: a session no issue of the project reaches",
 	"PATCH /api/v2/me/marks/{kind}/{id}: ask",
 	"PATCH /api/v2/me/marks/{kind}/{id}: ask un-snoozed",
 	"PATCH /api/v2/me/marks/{kind}/{id}: document",

@@ -1,13 +1,14 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
-    name = "activitystuck",
+    name = "activityopen",
     srcs = [
+        "counts.go",
         "issues.go",
+        "open.go",
         "pulls.go",
-        "stuck.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/activitystuck",
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/activityopen",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cievidence",
@@ -17,19 +18,23 @@ go_library(
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
 
 go_test(
-    name = "activitystuck_test",
+    name = "activityopen_test",
+    size = "small",
+    timeout = "short",
     srcs = [
+        "counts_test.go",
         "issues_test.go",
         "pulls_test.go",
         "seed_test.go",
     ],
-    embed = [":activitystuck"],
+    embed = [":activityopen"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres_dispatch"],
     deps = [

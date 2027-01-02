@@ -79,9 +79,9 @@ func packageDirectory(t *testing.T) string {
 // readers by issue are untouched.
 func TestTheExperimentReaderIsRegisteredOnlyWhenTheSettingTurnsItOn(t *testing.T) {
 	t.Parallel()
-	stuck := IssueReader(func(context.Context, Read) (Page[IssueRow], error) { return Page[IssueRow]{}, nil })
+	open := IssueReader(func(context.Context, Read) (Page[IssueRow], error) { return Page[IssueRow]{}, nil })
 	experiment := IssueReader(func(context.Context, Read) (Page[IssueRow], error) { return Page[IssueRow]{}, nil })
-	byIssue := Key{By: ByIssue, State: StateStuck}
+	byIssue := Key{By: ByIssue, State: StateOpen}
 	byExperiment := Key{By: ByExperiment}
 	for _, c := range []struct {
 		name       string
@@ -94,7 +94,7 @@ func TestTheExperimentReaderIsRegisteredOnlyWhenTheSettingTurnsItOn(t *testing.T
 		{"the setting on and no reader", true, nil, false},
 		{"the setting on with its reader", true, experiment, true},
 	} {
-		table := ReaderTable{byIssue: stuck}.WithExperiment(c.on, c.reader)
+		table := ReaderTable{byIssue: open}.WithExperiment(c.on, c.reader)
 		if _, ok := table[byExperiment]; ok != c.registered {
 			t.Errorf("%s: by=experiment registered = %v, want %v", c.name, ok, c.registered)
 		}

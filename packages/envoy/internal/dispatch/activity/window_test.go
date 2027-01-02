@@ -56,7 +56,7 @@ func TestAFigureThatIsNotKnownIsNullBesideItsReason(t *testing.T) {
 	if count != nil || unknown == nil || unknown.Reason != ReasonStoreRefused {
 		t.Errorf("a figure that is not known must be null beside its reason: got %v, %v", count, unknown)
 	}
-	if key := KeyOf(Request{By: ByIssue, State: StateStuck}); key != (Key{By: ByIssue, State: StateStuck}) {
+	if key := KeyOf(Request{By: ByIssue, State: StateOpen}); key != (Key{By: ByIssue, State: StateOpen}) {
 		t.Errorf("KeyOf gives %v", key)
 	}
 }

@@ -1,12 +1,13 @@
 kind: Added
 body: |-
   `GET /api/v2/activity` answers the activity of one project in a window. `by=issue` with
-  `state=stuck` lists each open issue of the scope that no record moved for two hours before the
-  cut, and each issue with such a stuck open pull request credited to it, each line with what it
-  waits on and who acts next. `project`, `by`, `from` and `to` are required, the window is
-  half-open and at most seven days long, `root` takes an issue's tree with the issue itself as the
-  scope, and `limit` and `offset` page the rows. A project the caller does not read answers
-  404 PROJECT_NOT_FOUND with no row of it, and a root that is no issue of it 404 ISSUE_NOT_FOUND.
+  `state=open` puts each open issue of the scope in the first group it fits: late, waits for a
+  person, blocked, moving now, close to done, standing still or not started, each with its state in
+  a few words, and adds the issues that changed to done in the window and the counts of the scope.
+  `project`, `by`, `from` and `to` are required, the window is half-open and at most seven days
+  long, `root` takes an issue's tree with the issue itself as the scope, and `limit` and `offset`
+  page the rows. A project the caller does not read answers 404 PROJECT_NOT_FOUND with no row of
+  it, and a root that is no issue of it 404 ISSUE_NOT_FOUND.
 time: 2027-01-02T05:38:20Z
 custom:
     Issue: INFRA-9398
