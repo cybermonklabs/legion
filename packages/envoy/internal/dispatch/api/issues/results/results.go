@@ -1,4 +1,4 @@
-package issues
+package results
 
 import (
 	"context"
@@ -631,7 +631,7 @@ func checkResultAttempt(ctx context.Context, tx pgx.Tx, check CheckBlockRef, req
 }
 
 func (s *Server) listCheckResults(w http.ResponseWriter, r *http.Request) {
-	httpanswer.DeclareReadBound(w, CheckResultsReadBound)
+	httpanswer.DeclareReadBound(w, issuekit.CheckResultsReadBound)
 	credential, ok := s.AdmittedCredential(w, r)
 	if !ok {
 		return

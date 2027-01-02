@@ -1,4 +1,4 @@
-package issues
+package results
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
