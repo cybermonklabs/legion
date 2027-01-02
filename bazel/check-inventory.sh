@@ -217,30 +217,21 @@ candidate_index_is_plain() {
     git ls-files -z | git check-attr -z --stdin --all | LC_ALL=C awk -v RS='\0' 'NR % 3 == 2 && $0 == "filter" { exit 1 }'
 }
 
-candidate_matches_head() {
+candidate_is_head() {
   local extra
-  candidate_index_is_plain &&
-    git -c core.fsmonitor=false -c core.checkStat=default -c core.trustctime=true diff --quiet "$head" -- &&
+  git -c core.fsmonitor=false -c core.checkStat=default -c core.trustctime=true diff --quiet "$head" -- &&
     extra=$(git ls-files --others --exclude=node_modules/ --exclude=/.jj/ --exclude=/.worktrees/) &&
     [[ -z $extra ]]
 }
 
-candidate_matches_head_tree() {
-  local entry path parent
-  local -A replayed=() modes=() blobs=()
+candidate_matches_head() {
+  candidate_index_is_plain && candidate_is_head
+}
+
+holds_checker_files() {
+  local tree=$1 entry path parent file
+  local -A modes=() blobs=()
   local -a files=() expected=()
-  candidate_index_is_plain &&
-    {
-      git -c core.fsmonitor=false -c core.checkStat=default -c core.trustctime=true \
-        diff --no-renames --name-only -z "$head" -- &&
-        git ls-files -z --others --exclude=node_modules/ --exclude=/.jj/ --exclude=/.worktrees/
-    } > "$scratch/candidate-paths" || return 1
-  while IFS= read -r -d '' path; do
-    replayed[$path]=1
-  done < "$scratch/checkers"
-  while IFS= read -r -d '' path; do
-    [[ -n ${replayed[$path]:-} ]] || return 1
-  done < "$scratch/candidate-paths"
   while IFS= read -r -d '' entry; do
     path=${entry#*$'\t'}
     entry=${entry%%$'\t'*}
@@ -248,21 +239,43 @@ candidate_matches_head_tree() {
     blobs[$path]=${entry##* }
   done < "$scratch/checker-entries"
   while IFS= read -r -d '' path; do
-    parent=$PWD/${path%/*}
-    while [[ $parent != "$PWD" ]]; do
+    parent=$tree/${path%/*}
+    while [[ $parent != "$tree" ]]; do
       [[ ! -L $parent ]] || return 1
       parent=${parent%/*}
     done
+    file=$tree/$path
     case ${modes[$path]:-} in
-      '') [[ ! -e $path && ! -L $path ]] || return 1; continue ;;
-      100644) [[ -f $path && ! -L $path && ! -x $path ]] || return 1 ;;
-      100755) [[ -f $path && ! -L $path && -x $path ]] || return 1 ;;
+      '') [[ ! -e $file && ! -L $file ]] || return 1; continue ;;
+      100644) [[ -f $file && ! -L $file && ! -x $file ]] || return 1 ;;
+      100755) [[ -f $file && ! -L $file && -x $file ]] || return 1 ;;
       *) return 1 ;;
     esac
-    files+=("$path")
+    files+=("$file")
     expected+=("${blobs[$path]}")
   done < "$scratch/checkers"
   ((${#files[@]} == 0)) || [[ $(git hash-object --no-filters -- "${files[@]}") == "$(printf '%s\n' "${expected[@]}")" ]]
+}
+
+candidate_is_head_tree() {
+  local path
+  local -A replayed=()
+  {
+    git -c core.fsmonitor=false -c core.checkStat=default -c core.trustctime=true \
+      diff --no-renames --name-only -z "$head" -- &&
+      git ls-files -z --others --exclude=node_modules/ --exclude=/.jj/ --exclude=/.worktrees/
+  } > "$scratch/candidate-paths" || return 1
+  while IFS= read -r -d '' path; do
+    replayed[$path]=1
+  done < "$scratch/checkers"
+  while IFS= read -r -d '' path; do
+    [[ -n ${replayed[$path]:-} ]] || return 1
+  done < "$scratch/candidate-paths"
+  holds_checker_files "$PWD"
+}
+
+candidate_matches_head_tree() {
+  candidate_index_is_plain && candidate_is_head_tree
 }
 
 start=$SECONDS
@@ -323,10 +336,10 @@ SH
   mapfile -d '' -t replayed_paths < "$scratch/checkers"
   git --literal-pathspecs ls-tree -tz "$checker" -- "${replayed_paths[@]}" > "$scratch/checker-entries" ||
     unknown "could not list the checker paths of $checker"
-  if [[ $graph_compatible == true ]]; then
-    if candidate_matches_head; then
+  if [[ $graph_compatible == true ]] && candidate_index_is_plain; then
+    if candidate_is_head; then
       graph_rule=candidate_matches_head
-    elif [[ ! -s $scratch/intermediates ]] && candidate_matches_head_tree; then
+    elif [[ ! -s $scratch/intermediates ]] && candidate_is_head_tree; then
       graph_rule=candidate_matches_head_tree
       replace_checkers "$head_tree"
     fi
@@ -341,7 +354,9 @@ SH
     unknown "could not capture the candidate and comparison rule graphs"
   fi
   printf 'test inventory: captured both rule graphs in %s s\n' "$((SECONDS - graph_started))"
-  if [[ $graph_rule != candidate_matches_head_tree ]]; then
+  if [[ $graph_rule == candidate_matches_head_tree ]]; then
+    holds_checker_files "$head_tree" || unknown 'the query of the candidate tree changed its checker files'
+  else
     replace_checkers "$head_tree"
   fi
   if [[ $checker != "$base" ]]; then

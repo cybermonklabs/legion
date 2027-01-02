@@ -18,10 +18,8 @@ trap 'rm -rf "$work"' EXIT
 export TMPDIR=$work/tmp
 mkdir "$TMPDIR"
 
-fake_bazel=$(type -P true)
-
 git_fixture() {
-  git -c user.name='CI test' -c user.email=ci-test@example.com -c init.defaultBranch=main "$@"
+  git -c user.name='CI test' -c user.email=ci-test@example.com -c init.defaultBranch=main -c maintenance.auto=false "$@"
 }
 
 repo=$work/repo
@@ -40,6 +38,13 @@ class RuleGraph:
         readme = Path("README").read_text(encoding="utf-8").strip()
         if os.environ.get("QUERY_NEEDS_MATCHING_CHECKER") and checker != readme:
             raise SystemExit(f"the query of {os.getcwd()} fails: bazel/checker.py is {checker}, README is {readme}")
+        changed = os.environ.get("QUERY_CHANGES_CHECKER")
+        if changed and readme == "head":
+            inventory = Path("bazel/test-inventory.sh")
+            first, rest = inventory.read_text(encoding="utf-8").split("\n", 1)
+            inventory.write_text(f'{first}\necho "the query changed this checker"\n{rest}', encoding="utf-8")
+            with open(changed, "a", encoding="utf-8") as record:
+                record.write(f"{os.getcwd()}\n")
         Path(path).write_text(f"rules of {os.getcwd()} with checker {checker}\n", encoding="utf-8")
         return cls()
 
@@ -82,8 +87,11 @@ git_fixture -C "$repo" add -A
 git_fixture -C "$repo" commit -q -m head
 { read -r head && read -r base; } < <(git -C "$repo" rev-parse HEAD HEAD~)
 
+template=$work/template
+git clone -q --shared "$repo" "$template"
+
 head_checkout() {
-  git -C "$repo" worktree add -q --detach "$1" "$head"
+  cp -a "$template" "$1"
 }
 
 with_base_checkers() {
@@ -131,9 +139,11 @@ start_check() {
   checks+=("$name")
   (
     "$setup" "$work/$name"
+    for assignment in LEGION_BASE_SHA="$base" BAZEL=true "$@"; do
+      export "${assignment?}"
+    done
     status=0
-    env "$@" LEGION_BASE_SHA="$base" BAZEL="$fake_bazel" bash "$work/$name/bazel/check-inventory.sh" > "$work/$name.log" 2>&1 ||
-      status=$?
+    bash "$work/$name/bazel/check-inventory.sh" > "$work/$name.log" 2>&1 || status=$?
     printf '%s\n' "$status" > "$work/$name.status"
   ) > "$work/$name.setup" 2>&1 &
 }
@@ -145,8 +155,9 @@ start_check untracked with_untracked_file
 start_check new-checker with_untracked_checker
 start_check mode with_head_mode
 start_check head-checker-kept with_head_checker_kept
-start_check head head_checkout
+start_check head head_checkout QUERY_CHANGES_CHECKER="$work/head.query"
 start_check mismatch with_base_checkers QUERY_NEEDS_MATCHING_CHECKER=1
+start_check changed-by-query with_base_checkers QUERY_CHANGES_CHECKER="$work/changed-by-query.query"
 start_check leaves with_base_checkers INVENTORY_LEAVES=left.txt
 start_check leaves-early with_base_checkers INVENTORY_LEAVES="$work/leaves-early/left.txt"
 wait
@@ -210,6 +221,16 @@ queried() {
   check "$1: the log names the case" "$(has_line "$output" "test inventory: the candidate run queries the rule graphs again ($2)")"
 }
 
+query_changed_head_tree() {
+  if [[ -f $work/$1.query ]]; then
+    has_match "$(< "$work/$1.query")" '/head-tree$'
+  else
+    echo false
+  fi
+}
+
+changed_checker_ran() { has_match "$output" 'the query changed this checker'; }
+
 not_head="the checkout is not $head, with or without the checker files of $base"
 
 load base-checkers
@@ -239,6 +260,9 @@ load head
 reused "the head itself" head
 check "the head itself: the log names the case" \
   "$(has_line "$output" "test inventory: the candidate run reuses the captured rule graphs (the checkout is $head)")"
+check "the head itself: its query changed the checker file of the head tree" "$(query_changed_head_tree head)"
+check "the head itself: the replay runs the base's checker bytes, not the changed file" \
+  "$(is "$(changed_checker_ran)" false)"
 
 load mismatch
 check "a head tree whose query fails with the base's checker files fails the check (exit $status)" "$(is "$status" 1)"
@@ -248,6 +272,17 @@ check "a head tree whose query fails with the base's checker files: the query of
   "$(has_match "$output" '^the query of .*/head-tree fails: bazel/checker\.py is base, README is head$')"
 check "a head tree whose query fails with the base's checker files: the comparison is UNKNOWN" \
   "$(has_line "$output" '::error::The checker of the change base: could not capture the candidate and comparison rule graphs; comparison UNKNOWN.')"
+
+load changed-by-query
+check "a head tree whose query changes the base's checker files fails the check (exit $status)" "$(is "$status" 1)"
+check "a head tree whose query changes the base's checker files: the query changed the checker file" \
+  "$(query_changed_head_tree changed-by-query)"
+check "a head tree whose query changes the base's checker files: the changed checker does not run" \
+  "$(is "$(changed_checker_ran)" false)"
+check "a head tree whose query changes the base's checker files: the candidate tree is not checked" \
+  "$(is "$candidate_runs" 0)"
+check "a head tree whose query changes the base's checker files: the comparison is UNKNOWN" \
+  "$(has_line "$output" '::error::The checker of the change base: the query of the candidate tree changed its checker files; comparison UNKNOWN.')"
 
 load leaves
 check "a candidate that changes during its run fails the check (exit $status)" "$(is "$status" 1)"
