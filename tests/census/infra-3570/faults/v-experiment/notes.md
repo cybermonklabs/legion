@@ -1,9 +1,12 @@
 # v-experiment (and its twin v-experiment-combined): notes
 Check words read at v165 in /work/faults/mychecks.md. Nothing is struck: every fault in the task
 belongs to a sentence of the approved NEGATIVE_CONTROL.
-The approved negative control names five observations. Four of them are an input that a mapped test
-already plants, and the test refuses or detects it there; three ask for a product behaviour that no
-test plants, so each of those has a patch.
+The approved negative control names five observations over seven faults. Four faults are an input
+that a mapped test already plants, and the test refuses or detects it there; three ask for a
+product behaviour that no test plants, so each of those three has a patch.
+The map file of each check holds a row for fault 5 with runner `none` and the target
+`case not found by name in the sources: default/later_revision_merged=true`. That row is wrong (the
+case exists, under the name Go prints) and must be deleted when the rows of `rows.tsv` go in.
 - Fault 1 (disable the experiment in the seeded run; incorrect assignments): existing case.
   `TestARandomExperimentDrawsEachIssueFromItsSourceAndRunsItAsItsGroup/enabled=false` runs the same
   four seeded issues with no experiment declared, requires that no issue holds a row of the
