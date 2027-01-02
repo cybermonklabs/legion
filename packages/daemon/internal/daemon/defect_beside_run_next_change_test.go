@@ -27,11 +27,14 @@ import (
 // defect of the issue, read from the issue's close state (GET /api/v2/issues/<key>/close). Each is
 // read once: the merger's report and the deployed result right after Dispatch answers their writes,
 // and the failed check right after the event of Dispatch's settlement of the tester's report. Each
-// hold of the next change is judged after the daemon has finished a read of the issue made after
-// the state that holds it. The test requires one delivered message to the architect for each
-// defect, counted once all deliveries of the issue are settled; B and A's retro to go on; the fixes
-// to stay unstarted while B runs, while Y waits and W needs Y, and while Z remains; and each fix to
-// start exactly once, bound to its defect, only after Y and W are delivered and Z is done. Before the
+// hold of the next change is judged after the daemon has applied a read of the issue at or after the
+// last Dispatch revision of the issue; the hold while Y waits is judged when no claim of the issue
+// takes a turn. The test requires one delivered message to the architect for each defect, counted
+// once all deliveries of the issue are settled and the architect's relay inbox has taken a later
+// fence; B and A's retro to go on in their one process up to their reports; the fixes to stay
+// unstarted while B runs, while Y waits and W needs Y, and while Z remains; and each fix to start
+// exactly once, bound to its defect, granted only after the protected deliveries of Y and W and the
+// accepted report of Z. Before the
 // daemon boots, the rig writes the daemon's own record of the issue's admission, as the owner-steps
 // rig does: the check starts with an admitted issue whose architect runs its plan, and that record
 // holds no Dispatch or GitHub fact. It runs in
@@ -138,9 +141,10 @@ GET /healthz on the deployed build returns HTTP 200.
 	}
 	updateTypedPlan(r, artifact, 3, current, http.StatusOK)
 	readTypedPlan(t, client, issue)
-	s.holdsWhile("after the next change was recorded while B runs", s.reads.Load(), retro, bRun)
+	s.holdsWhile("after the next change was recorded while B runs", retro, bRun)
 	s.phase("the hold while B runs was judged")
 
+	s.goesOn(readTypedPlan(t, client, issue), "before B reported", bRun, "")
 	bReport := bTask.submit(t, client, b.published("b is ready"))
 	bTask.worker.endTurn()
 	s.passed(b, "b-review")
@@ -148,6 +152,7 @@ GET /healthz on the deployed build returns HTTP 200.
 	bMerge, _ := landPull(r, s.listener, b.branch, b.head, b.pull)
 	bMerger.submit(t, client, s.mergeFacts(b, bMerge))
 	bMerger.worker.endTurn()
+	s.goesOn(readTypedPlan(t, client, issue), "before A's retro reported", retro, "")
 	retroReport := retro.task.submit(t, client, report.Facts{Summary: "Retro of A.", Rating: new(4), RatingReason: new("The plan gave a an independent review.")})
 	retro.task.worker.endTurn()
 	finished := readTypedPlan(t, client, issue)
@@ -159,9 +164,7 @@ GET /healthz on the deployed build returns HTTP 200.
 	s.retroDone(bTask, b)
 	s.phase("B was delivered and the retros reported")
 
-	s.noTurnButWaits(yTask)
-	s.stillWaits(wait, yTask)
-	s.holdsWhile("while Y waits and W needs Y", s.reads.Load())
+	s.idleWhileWaits("while Y waits and W needs Y", wait, yTask)
 	s.phase("the hold while Y waits was judged")
 
 	s.endWait(wait, yTask)
@@ -182,23 +185,24 @@ GET /healthz on the deployed build returns HTTP 200.
 	wTask.worker.endTurn()
 	s.passed(w, "w-review")
 	wMerger := s.generatedBy("merger", wTask, w)
-	wMerge, _ := landPull(r, s.listener, w.branch, w.head, w.pull)
+	wMerge, wDelivered := landPull(r, s.listener, w.branch, w.head, w.pull)
 	wMerger.submit(t, client, s.mergeFacts(w, wMerge))
 	wMerger.worker.endTurn()
 	s.retroDone(wTask, w)
 	s.phase("W was delivered")
 	zTask := s.take("z", claim.RoleImplementer, "", 0)
 	zHead := r.repo.Commit(t, claim.IssueBranch(issue)+".z", map[string]string{"z.txt": "z\n"}, "Write the notes of y and w")
-	s.holdsWhile("after Y and W were delivered while Z runs", s.reads.Load())
+	s.holdsWhile("after Y and W were delivered while Z runs")
 	s.phase("the hold while Z runs was judged")
 
 	mark, reported := len(r.rt.Calls()), s.maxSeq()
 	zReport := zTask.submit(t, client, report.Facts{Summary: "Wrote the notes of y and w.", Commit: zHead, Body: "{}"})
 	zTask.worker.endTurn()
-	done := s.reportedAt(reported, zReport.ID)
+	done := s.reportedAt(reported, zTask, zReport.ID)
+	boundaries := []nextChangeBoundary{{"Y's protected delivery", yDelivered}, {"W's protected delivery", wDelivered}, {"the acceptance of Z's report", done}}
 	for i, id := range s.fixes {
 		fix := takeAttestationTask(r, client, id, claim.RoleImplementer, "", 0)
-		s.startedOnce(fix, id, s.receipts[i], mark, done, yTask, wTask, zTask)
+		s.startedOnce(fix, id, s.receipts[i], mark, boundaries, zTask, zReport.ID, yTask, wTask)
 	}
 	s.phase("the fixes started")
 	final := readTypedPlan(t, client, issue)

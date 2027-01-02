@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -40,15 +41,18 @@ import (
 type nextChangeRun struct {
 	*besideRun
 	architect *stepClaimant
+	bus       *nats.Conn
 	inbox     <-chan idleRigEnvelope
+	fences    chan string
 	relayed   []idleRigEnvelope
 	receipts  []string
 	fixes     []string
 	db        *pgx.Conn
-	reads     atomic.Int64
-	workers   []claim.Token
+	applied   atomic.Int64
 	began     time.Time
 }
+
+const nextChangeFenceHeader = "Legion-Test-Relay-Fence"
 
 type nextChangeWait struct {
 	id         string
@@ -63,7 +67,6 @@ type nextChangeWait struct {
 type nextChangeRunning struct {
 	name, id string
 	task     attestationTask
-	starts   int
 }
 
 func (s *nextChangeRun) architectInbox(bus *nats.Conn) <-chan idleRigEnvelope {
@@ -72,6 +75,10 @@ func (s *nextChangeRun) architectInbox(bus *nats.Conn) <-chan idleRigEnvelope {
 	session := s.architect.session
 	messages := make(chan idleRigEnvelope, 128)
 	sub, err := bus.Subscribe(idleRigDeliverSubjectPrefix+session, func(msg *nats.Msg) {
+		if fence := msg.Header.Get(nextChangeFenceHeader); fence != "" {
+			s.fences <- fence
+			return
+		}
 		if msg.Header.Get(idleRigProbeHeader) != "1" {
 			var envelope idleRigEnvelope
 			if err := json.Unmarshal(msg.Data, &envelope); err != nil {
@@ -122,7 +129,11 @@ func (s *nextChangeRun) architectInbox(bus *nats.Conn) <-chan idleRigEnvelope {
 }
 
 func (s *nextChangeRun) running(name, id string, task attestationTask) nextChangeRunning {
-	return nextChangeRunning{name: name, id: id, task: task, starts: launchesOfToken(s.r.rt, task.worker.token)}
+	s.t.Helper()
+	if starts := launchesOfToken(s.r.rt, task.worker.token); starts != 1 {
+		s.t.Fatalf("UNKNOWN: the process of %s started %d times before it ran beside A's merge, want once", name, starts)
+	}
+	return nextChangeRunning{name: name, id: id, task: task}
 }
 
 func (s *nextChangeRun) currentWait(id string) *report.TaskWait {
@@ -165,6 +176,20 @@ func (s *nextChangeRun) endWait(wait nextChangeWait, task attestationTask) {
 		t.Fatalf("UNKNOWN: the end of Y's wait %s = %d %s (%v)", wait.id, status, body, err)
 	}
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to end Y's wait", func() bool { return s.currentWait(wait.id) == nil })
+	var attempt, session, taskKey string
+	var launch int64
+	var declaredAt, wakeAt time.Time
+	var endedAt *time.Time
+	if err := s.db.QueryRow(t.Context(), `select w.attempt::text, w.launch, w.session, a.task_key, w.declared_at, w.wake_at, w.ended_at
+		from workflow_task_waits w join workflow_task_attempts a on a.issue_key = w.issue_key and a.id = w.attempt
+		where w.issue_key = $1 and w.id = $2::uuid`, s.r.key, wait.id).Scan(&attempt, &launch, &session, &taskKey, &declaredAt, &wakeAt, &endedAt); err != nil {
+		t.Fatalf("read Y's wait %s after its end: %v", wait.id, err)
+	}
+	if attempt != wait.attempt || launch < 0 || uint64(launch) != wait.launch || session != wait.session || taskKey != wait.task ||
+		!declaredAt.Equal(wait.declaredAt) || !wakeAt.Equal(wait.wakeAt) || endedAt == nil {
+		t.Fatalf("after its end, Y's wait %s is not the wait Y declared with an end: attempt %s, launch %d, session %s, task %s, declared %s, wake %s, ended %v; declared %+v",
+			wait.id, attempt, launch, session, taskKey, declaredAt, wakeAt, endedAt, wait)
+	}
 }
 
 func (s *nextChangeRun) phase(name string) {
@@ -202,9 +227,17 @@ func newNextChangeRun(t *testing.T) *nextChangeRun {
 		envoy.Store(target)
 		issue := r.key
 		r.tune = func(o *overrides) {
-			o.beforeTaskSnapshot = func(_ context.Context, read string) {
-				if read == issue {
-					s.reads.Add(1)
+			o.taskQueue = func(q *taskIssueQueue) {
+				apply := q.apply
+				q.apply = func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+					err := apply(ctx, snapshot)
+					for err == nil && snapshot.Issue == issue {
+						seen := s.applied.Load()
+						if seen >= snapshot.Revision || s.applied.CompareAndSwap(seen, snapshot.Revision) {
+							break
+						}
+					}
+					return err
 				}
 			}
 		}
@@ -216,6 +249,7 @@ func newNextChangeRun(t *testing.T) *nextChangeRun {
 		t.Fatal(err)
 	}
 	t.Cleanup(bus.Close)
+	s.bus, s.fences = bus, make(chan string, 8)
 	s.inbox = s.architectInbox(bus)
 	s.db, err = pgx.Connect(t.Context(), s.r.dispatch.database)
 	if err != nil {
@@ -413,11 +447,7 @@ func (s *nextChangeRun) webhook(event, delivery string, payload map[string]any) 
 
 func (s *nextChangeRun) take(id string, role claim.Role, head string, pulls ...int) attestationTask {
 	s.t.Helper()
-	task := takeAttestationTask(s.r, s.client, id, role, head, pulls...)
-	if !slices.Contains(s.workers, task.worker.token) {
-		s.workers = append(s.workers, task.worker.token)
-	}
-	return task
+	return takeAttestationTask(s.r, s.client, id, role, head, pulls...)
 }
 
 func (s *nextChangeRun) passed(w besideWork, id string) {
@@ -491,18 +521,19 @@ func (s *nextChangeRun) runState(view dispatch.WorkflowSnapshot, run nextChangeR
 	_, inTurn := held.OpenTurn()
 	goesOn := attempts == 1 && slot.Attempt == attempt.ID && slot.Key == run.task.saved.Task && len(attempt.Launches) == 1 &&
 		attempt.Launches[0].Number == run.task.start.Launch && attempt.Launches[0].Session == run.task.saved.Session &&
-		!attempt.Launches[0].Retired && starts == run.starts
+		!attempt.Launches[0].Retired && starts == 1
 	if receipt == "" {
 		goesOn = goesOn && attempt.Current && attempt.Report == nil && attempt.Launches[0].EndedAt == nil &&
-			attempt.Launches[0].ScopeEndedAt == nil && stops == 0 && found && inTurn
+			attempt.Launches[0].ScopeEndedAt == nil && slot.ClosedAt == nil && !slot.Cancelled && !slot.ReleaseRequired &&
+			stops == 0 && found && inTurn
 	} else {
 		goesOn = goesOn && attempt.Report != nil && attempt.Report.ID == receipt
 	}
 	if goesOn {
 		return run.name + " goes on"
 	}
-	return fmt.Sprintf("%s ended: attempt %+v, slot %+v, %d attempts of %s, %d process starts (want %d), %d process stops, in a turn %t",
-		run.name, attempt, slot, attempts, run.id, starts, run.starts, stops, found && inTurn)
+	return fmt.Sprintf("%s ended: attempt %+v, slot %+v, %d attempts of %s, %d process starts (want 1), %d process stops, in a turn %t",
+		run.name, attempt, slot, attempts, run.id, starts, stops, found && inTurn)
 }
 
 func (s *nextChangeRun) goesOn(view dispatch.WorkflowSnapshot, when string, run nextChangeRunning, receipt string) {
@@ -512,12 +543,18 @@ func (s *nextChangeRun) goesOn(view dispatch.WorkflowSnapshot, when string, run 
 	}
 }
 
-func (s *nextChangeRun) holdsWhile(when string, mark int64, runs ...nextChangeRunning) {
+func (s *nextChangeRun) appliedThrough(when string, mark int64) {
+	s.t.Helper()
+	testwait.WithinPolling(s.t, stepRecordsWait, testwait.Poll, fmt.Sprintf("the daemon to apply a read of the issue at revision %d or later %s", mark, when), func() bool {
+		return s.applied.Load() >= mark
+	})
+}
+
+func (s *nextChangeRun) holdsWhile(when string, runs ...nextChangeRunning) {
 	t := s.t
 	t.Helper()
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the daemon to finish a read of the issue made "+when, func() bool {
-		return s.reads.Load() >= mark+2
-	})
+	mark := s.maxSeq()
+	s.appliedThrough(when, mark)
 	parts := []string{s.nextChangeStart()}
 	failed := parts[0] != "the next change did not start"
 	view := readTypedPlan(t, s.client, s.r.key)
@@ -529,7 +566,60 @@ func (s *nextChangeRun) holdsWhile(when string, mark int64, runs ...nextChangeRu
 	if failed {
 		t.Fatalf("%s: %s", when, strings.Join(parts, "; "))
 	}
-	t.Logf("%s: %s, judged after %d daemon reads of the issue", when, strings.Join(parts, "; "), s.reads.Load()-mark)
+	t.Logf("%s: %s, judged after the daemon applied revision %d, at or after revision %d", when, strings.Join(parts, "; "), s.applied.Load(), mark)
+}
+
+func (s *nextChangeRun) busy(waiting attestationTask) []string {
+	t := s.t
+	t.Helper()
+	var busy []string
+	for _, attempt := range readTypedPlan(t, s.client, s.r.key).Attempts {
+		if attempt.ID != waiting.start.Run && !slices.Contains(s.fixes, attempt.Definition.ID) && attempt.Current && attempt.Report == nil && len(attempt.Launches) != 0 {
+			busy = append(busy, "attempt "+attempt.Definition.ID+" has no report")
+		}
+	}
+	architect, found, err := s.r.st.ReadClaim(t.Context(), s.architect.token)
+	if err != nil || !found {
+		t.Fatalf("UNKNOWN: the daemon holds no claim of the architect %s (%v)", s.architect.token, err)
+	}
+	claims, err := s.r.st.IssueClaims(t.Context(), architect.Project, s.r.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(claims, func(held supervise.Claim) bool { return held.Token == s.architect.token }) {
+		t.Fatalf("UNKNOWN: the daemon holds no claim of the architect %s among the claims of %s in project %s: %+v", s.architect.token, s.r.key, architect.Project, claims)
+	}
+	for _, held := range claims {
+		if _, inTurn := held.OpenTurn(); inTurn {
+			busy = append(busy, string(held.Token)+" takes a turn")
+		}
+	}
+	return busy
+}
+
+func (s *nextChangeRun) idleWhileWaits(when string, wait nextChangeWait, waiting attestationTask) {
+	t := s.t
+	t.Helper()
+	var busy []string
+	var mark int64
+	if !testwait.Holds(stepRecordsWait, testwait.Poll, func() bool {
+		s.architectTurnsEnd()
+		if busy = s.busy(waiting); len(busy) != 0 {
+			return false
+		}
+		mark = s.maxSeq()
+		s.appliedThrough(when, mark)
+		busy = s.busy(waiting)
+		return len(busy) == 0 && s.maxSeq() == mark
+	}) {
+		t.Fatalf("UNKNOWN: an agent still works %s: %q", when, busy)
+	}
+	s.stillWaits(wait, waiting)
+	if start := s.nextChangeStart(); start != "the next change did not start" {
+		t.Fatalf("%s: %s", when, start)
+	}
+	t.Logf("%s: no claim of the issue takes a turn and the next change did not start, judged after the daemon applied revision %d, at or after revision %d",
+		when, s.applied.Load(), mark)
 }
 
 func (s *nextChangeRun) fixStarts() []string {
@@ -555,29 +645,34 @@ func (s *nextChangeRun) fixStarts() []string {
 func (s *nextChangeRun) nextChangeStart() string {
 	t := s.t
 	t.Helper()
-	view := readTypedPlan(t, s.client, s.r.key)
-	var granted []string
-	for _, attempt := range view.Attempts {
-		if slices.Contains(s.fixes, attempt.Definition.ID) {
-			granted = append(granted, fmt.Sprintf("%s attempt %s", attempt.Definition.ID, attempt.ID))
+	var granted, ready, started []string
+	read := func() {
+		view := readTypedPlan(t, s.client, s.r.key)
+		granted, ready = nil, nil
+		for _, attempt := range view.Attempts {
+			if slices.Contains(s.fixes, attempt.Definition.ID) {
+				granted = append(granted, fmt.Sprintf("%s attempt %s", attempt.Definition.ID, attempt.ID))
+			}
 		}
+		for _, id := range s.fixes {
+			if slot := typedPlanSlot(t, view, id); slot.Ready || slot.LaunchReady {
+				ready = append(ready, fmt.Sprintf("%s is %+v", id, slot))
+			}
+		}
+		started = s.fixStarts()
 	}
-	var started []string
-	if len(granted) != 0 {
-		if testwait.Holds(15*time.Second, testwait.Poll, func() bool { started = s.fixStarts(); return len(started) != 0 }) {
-			return "the next change started: Dispatch granted " + strings.Join(granted, ", ") + ", and " + strings.Join(started, ", ")
-		}
+	read()
+	if len(granted) == 0 && len(ready) == 0 && len(started) == 0 {
+		return "the next change did not start"
+	}
+	testwait.Holds(15*time.Second, testwait.Poll, func() bool { read(); return len(started) != 0 })
+	switch {
+	case len(started) != 0:
+		return "the next change started: Dispatch granted " + strings.Join(granted, ", ") + ", and " + strings.Join(started, ", ")
+	case len(granted) != 0:
 		return "the next change was granted and did not start: Dispatch granted " + strings.Join(granted, ", ")
 	}
-	if started = s.fixStarts(); len(started) != 0 {
-		return "the next change started: " + strings.Join(started, ", ")
-	}
-	for _, id := range s.fixes {
-		if slot := typedPlanSlot(t, view, id); slot.Ready || slot.LaunchReady {
-			return fmt.Sprintf("the next change became ready: %s is %+v", id, slot)
-		}
-	}
-	return "the next change did not start"
+	return "the next change became ready and did not start: " + strings.Join(ready, ", ")
 }
 
 func (s *nextChangeRun) mergerEvidence(merger attestationTask, receipt string, a besideWork) {
@@ -805,36 +900,65 @@ type besideRelay struct {
 func (s *nextChangeRun) notices(receipt string) ([]besideNotice, int) {
 	t := s.t
 	t.Helper()
-	var notices []besideNotice
+	var posts []byte
 	var unsettled int
-	rows, err := s.db.Query(t.Context(), `select i.post_kind, i.post_id::text, i.state, i.attempt, i.event_id, i.settled_at is not null
-		from delivery_intents i
-		left join comments c on i.post_kind = 'comment' and c.id = i.post_id
-		left join messages m on i.post_kind = 'message' and m.id = i.post_id
-		where i.event_owner = $1 and i.target = $2 and position($3 in coalesce(c.body, m.body, '')) > 0
-		union all
-		select 'message', m.id::text, 'unrelayed', 0, 0, false from messages m
-		where m.issue_key = $4 and m.target = $2 and position($3 in m.body) > 0
-			and not exists (select from delivery_intents i where i.post_kind = 'message' and i.post_id = m.id)
-		order by 2, 4`, "issue:"+s.r.key, "session:"+s.architect.session, "`"+receipt+"`", s.r.key)
-	if err != nil {
+	if err := s.db.QueryRow(t.Context(), `with posts as (
+			select i.post_kind as kind, i.post_id::text as post, i.state, i.attempt::bigint as attempt, i.event_id::bigint as event,
+				i.settled_at is not null as settled
+			from delivery_intents i
+			left join comments c on i.post_kind = 'comment' and c.id = i.post_id
+			left join messages m on i.post_kind = 'message' and m.id = i.post_id
+			where i.event_owner = $1 and i.target = $2 and position($3 in coalesce(c.body, m.body, '')) > 0
+			union all
+			select 'message', m.id::text, 'unrelayed', 0, 0, false from messages m
+			where m.issue_key = $4 and m.target = $2 and position($3 in m.body) > 0
+				and not exists (select from delivery_intents i where i.post_kind = 'message' and i.post_id = m.id))
+		select coalesce((select jsonb_agg(to_jsonb(p) order by p.post, p.attempt) from posts p), '[]'::jsonb),
+			(select count(*) from delivery_intents where settled_at is null and event_owner = $1)`,
+		"issue:"+s.r.key, "session:"+s.architect.session, "`"+receipt+"`", s.r.key).Scan(&posts, &unsettled); err != nil {
 		t.Fatalf("read the posts to the architect %s: %v", s.architect.session, err)
 	}
-	for rows.Next() {
-		var notice besideNotice
-		if err := rows.Scan(&notice.kind, &notice.post, &notice.state, &notice.attempt, &notice.event, &notice.settled); err != nil {
-			t.Fatal(err)
-		}
-		notices = append(notices, notice)
+	var rows []struct {
+		Kind    string `json:"kind"`
+		Post    string `json:"post"`
+		State   string `json:"state"`
+		Attempt int64  `json:"attempt"`
+		Event   int64  `json:"event"`
+		Settled bool   `json:"settled"`
 	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
+	if err := json.Unmarshal(posts, &rows); err != nil {
+		t.Fatalf("decode the posts to the architect %s: %v", s.architect.session, err)
 	}
-	if err := s.db.QueryRow(t.Context(), `select count(*) from delivery_intents where settled_at is null and event_owner = $1`,
-		"issue:"+s.r.key).Scan(&unsettled); err != nil {
-		t.Fatalf("read the unsettled deliveries of %s: %v", s.r.key, err)
+	notices := make([]besideNotice, 0, len(rows))
+	for _, row := range rows {
+		notices = append(notices, besideNotice{kind: row.Kind, post: row.Post, state: row.State, attempt: row.Attempt, event: row.Event, settled: row.Settled})
 	}
 	return notices, unsettled
+}
+
+func (s *nextChangeRun) fence() {
+	t := s.t
+	t.Helper()
+	id := fmt.Sprintf("%d", time.Now().UnixNano())
+	msg := nats.NewMsg(idleRigDeliverSubjectPrefix + s.architect.session)
+	msg.Header.Set(nextChangeFenceHeader, id)
+	if err := s.bus.PublishMsg(msg); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.bus.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	timeout := time.After(stepRecordsWait)
+	for {
+		select {
+		case got := <-s.fences:
+			if got == id {
+				return
+			}
+		case <-timeout:
+			t.Fatalf("UNKNOWN: the fence %s did not reach the relay inbox of the architect %s", id, s.architect.session)
+		}
+	}
 }
 
 func (s *nextChangeRun) drainRelays() {
@@ -887,9 +1011,12 @@ func (s *nextChangeRun) noticedOnce(receipt string) {
 		t.Fatalf("the architect %s got no delivered message for defect %s: posts %+v, %d unsettled deliveries of the issue, relays %+v",
 			s.architect.session, receipt, notices, unsettled, relays)
 	}
-	if len(notices) != 1 || len(relays) != 1 {
-		t.Fatalf("the architect %s got %d messages for defect %s with %d relays, want one: posts %+v, relays %+v",
-			s.architect.session, len(notices), receipt, len(relays), notices, relays)
+	s.fence()
+	relays = s.relaysOf(receipt)
+	notices, unsettled = s.notices(receipt)
+	if len(notices) != 1 || len(relays) != 1 || unsettled != 0 {
+		t.Fatalf("the architect %s got %d messages for defect %s with %d relays and %d unsettled deliveries of the issue, want one delivered: posts %+v, relays %+v",
+			s.architect.session, len(notices), receipt, len(relays), unsettled, notices, relays)
 	}
 	notice, relay := notices[0], relays[0]
 	if notice.state != "sent" || !notice.settled || relay.post != notice.post || relay.attempt != notice.attempt || relay.event != notice.event {
@@ -914,33 +1041,6 @@ func (s *nextChangeRun) architectTurnsEnd() {
 	}
 }
 
-func (s *nextChangeRun) noTurnButWaits(waiting attestationTask) {
-	t := s.t
-	t.Helper()
-	var busy []string
-	if !testwait.Holds(stepRecordsWait, testwait.Poll, func() bool {
-		busy = busy[:0]
-		s.architectTurnsEnd()
-		for _, attempt := range readTypedPlan(t, s.client, s.r.key).Attempts {
-			if attempt.ID != waiting.start.Run && !slices.Contains(s.fixes, attempt.Definition.ID) && attempt.Current && attempt.Report == nil && len(attempt.Launches) != 0 {
-				busy = append(busy, "attempt "+attempt.Definition.ID+" has no report")
-			}
-		}
-		for _, token := range append([]claim.Token{s.architect.token}, s.workers...) {
-			held, found, err := s.r.st.ReadClaim(t.Context(), token)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, inTurn := held.OpenTurn(); found && inTurn {
-				busy = append(busy, string(token)+" takes a turn")
-			}
-		}
-		return len(busy) == 0
-	}) {
-		t.Fatalf("UNKNOWN: an agent still works while Y waits and W needs Y: %q", busy)
-	}
-}
-
 func (s *nextChangeRun) teamSeq(attempt string) int64 {
 	t := s.t
 	t.Helper()
@@ -952,31 +1052,44 @@ func (s *nextChangeRun) teamSeq(attempt string) int64 {
 	return granted
 }
 
-func (s *nextChangeRun) reportedAt(after int64, receipt string) int64 {
+func (s *nextChangeRun) reportedAt(after int64, reporter attestationTask, receipt string) int64 {
 	t := s.t
 	t.Helper()
 	var seen []string
+	var accepted []int64
 	for _, event := range scratchEventsOf(t, s.r.dispatch.base, s.r.key) {
 		if event.Seq <= after {
 			continue
 		}
 		seen = append(seen, fmt.Sprintf("%d %s %s", event.Seq, event.Type, event.Actor.ID))
-		if strings.Contains(string(event.Payload), receipt) {
-			return event.Seq
+		var wake report.Wake
+		if event.Type == report.Event && json.Unmarshal(event.Payload, &wake) == nil && wake == (report.Wake{Run: reporter.start.Run, Receipt: receipt}) {
+			accepted = append(accepted, event.Seq)
 		}
 	}
-	t.Fatalf("UNKNOWN: Dispatch holds no event of report %s after sequence %d: %q", receipt, after, seen)
-	return 0
+	if len(accepted) != 1 {
+		t.Fatalf("UNKNOWN: Dispatch holds %d events %s of run %s and report %s after sequence %d, want one: %q",
+			len(accepted), report.Event, reporter.start.Run, receipt, after, seen)
+	}
+	return accepted[0]
 }
 
-func (s *nextChangeRun) startedOnce(fix attestationTask, id, receipt string, mark int, after int64, done ...attestationTask) {
+type nextChangeBoundary struct {
+	name string
+	seq  int64
+}
+
+func (s *nextChangeRun) startedOnce(fix attestationTask, id, receipt string, mark int, boundaries []nextChangeBoundary, z attestationTask, zReport string, delivered ...attestationTask) {
 	t := s.t
 	t.Helper()
 	view := readTypedPlan(t, s.client, s.r.key)
-	for _, work := range done {
-		if a := attestationAttempt(t, view, work.start.Run); !a.Delivered && !a.PassStands {
-			t.Fatalf("the next change's %s started before %s was done: %+v", id, work.saved.Task, a)
+	for _, work := range delivered {
+		if a := attestationAttempt(t, view, work.start.Run); !a.Delivered {
+			t.Fatalf("the next change's %s started before %s was delivered: %+v", id, work.saved.Task, a)
 		}
+	}
+	if a := attestationAttempt(t, view, z.start.Run); a.Report == nil || a.Report.ID != zReport {
+		t.Fatalf("the next change's %s started before Dispatch took %s's report %s: %+v", id, z.saved.Task, zReport, a)
 	}
 	attempt := attestationAttempt(t, view, fix.start.Run)
 	attempts := 0
@@ -1002,8 +1115,11 @@ func (s *nextChangeRun) startedOnce(fix attestationTask, id, receipt string, mar
 	if starts != 1 || early != 0 {
 		t.Fatalf("the next change's %s has %d process starts, %d of them before the last planned work was done, want exactly one after it", id, starts, early)
 	}
-	if granted := s.teamSeq(fix.start.Run); granted < after {
-		t.Fatalf("Dispatch granted the next change's %s at sequence %d, not after the last planned work was done at sequence %d", id, granted, after)
+	granted := s.teamSeq(fix.start.Run)
+	for _, boundary := range boundaries {
+		if granted < boundary.seq {
+			t.Fatalf("Dispatch granted the next change's %s at sequence %d, before %s at sequence %d", id, granted, boundary.name, boundary.seq)
+		}
 	}
 	fix.worker.endTurn()
 }
