@@ -2,9 +2,10 @@
 -- those that their own registry knew, and this replaces each one that differs. A row that was written to a table without a
 -- stamp holds no keys until the key fill, whose last walk gives the suggestions that a content stage stamped the keys of
 -- their graph nodes.
--- A suggestion, the facts of an issue and its filings follow other rows from here on, so a step of the key fill that has begun
--- over them begins again. The key fill then waits until somebody lets it go on: the server of the release before, which runs until
--- this one has taken its place, could otherwise end such a step under the rule that it knows, and nobody would begin it again.
+-- A suggestion follows its graph node from here on, and a row that names an issue that is not there yet follows that issue when
+-- it comes, so a step of the key fill that has begun over one of these tables begins again. That pauses the key fill, because the
+-- server of the release before, which runs until this one has taken its place, could otherwise end such a step under the rule that
+-- it knows, and nobody would begin it again.
 set local lock_timeout = '500ms';
 lock table "public"."events",
   "public"."artifacts",
@@ -3905,7 +3906,7 @@ create or replace trigger zz_row_security_propagate after insert or update on pu
 do $$
 begin
   update key_fills set next_block = 0, stale = 0, done_at = null
-  where started_at is not null and table_name in ('issue_facts', 'issue_filings', 'write_suggestions');
+  where started_at is not null and table_name in ('issue_facts', 'issue_filings', 'issue_sessions', 'issue_task_progress_rules', 'question_owner_revisions', 'write_suggestions');
   if found then
     update key_fill_control set paused = true;
   end if;
