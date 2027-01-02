@@ -408,7 +408,6 @@ export function AskRecipients({
                   ).onClick
                 }
                 pending={unfollowHeld}
-                variant="secondary-compact"
               >
                 {unfollow.isPending && unfollowing === follower.session_id
                   ? "Unfollowing…"
@@ -481,7 +480,6 @@ export function AskRecipients({
                       ).onClick
                     }
                     pending={unsubscribeHeld}
-                    variant="secondary-compact"
                   >
                     {unsubscribe.isPending && unsubscribing === subscriber.session_id
                       ? UNSUBSCRIBE_SENDING

@@ -10,7 +10,8 @@ import {
 import { armAcceptedPress, pressOfWrite, type WritePress } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { PeoplePicker } from "../../components/PeoplePicker";
-import { SplitButton, type SplitButtonItem } from "../../components/SplitButton";
+import { SplitButton } from "../../components/SplitButton";
+import type { SplitButtonItem } from "../../components/SplitButtonMenu";
 import { TIMING_ACTION } from "../../lib/timing-contract";
 import type { AskCardActions } from "../inbox/ask-card-keys";
 import { DefinePopover, type SelectedWords, selectedWordsIn } from "../inbox/DefinePopover";
@@ -42,7 +43,7 @@ export interface AskCardMenu {
   };
   readonly split: Omit<
     SplitButtonProps,
-    "actionForm" | "actionRefusalShownBy" | "look" | "onActionRefusedPress" | "size"
+    "actionForm" | "actionRefusalShownBy" | "onActionRefusedPress"
   >;
 }
 
@@ -50,13 +51,11 @@ type SplitButtonProps = ComponentProps<typeof SplitButton>;
 
 export function AskMenuButton({
   form,
-  look,
   menu,
   menuOnly = false,
   onRefusedPress,
   reasonId,
-  size,
-}: Pick<SplitButtonProps, "look" | "size"> & {
+}: {
   form?: string;
   menu: Pick<AskCardMenu, "actionsRef" | "split">;
   menuOnly?: boolean;
@@ -70,9 +69,7 @@ export function AskMenuButton({
         action={menuOnly ? undefined : menu.split.action}
         actionForm={form}
         actionRefusalShownBy={reasonId}
-        look={look}
         onActionRefusedPress={onRefusedPress}
-        size={size}
       />
     </div>
   );

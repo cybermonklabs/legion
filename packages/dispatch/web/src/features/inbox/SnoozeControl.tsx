@@ -89,7 +89,7 @@ export function SnoozePick({
         triggerLook={look === "design" ? "head" : "bare"}
       >
         {look === "design" ? (
-          <span className="inline-flex items-center gap-1">
+          <>
             <Icon name="clock" />
             <span
               aria-hidden="true"
@@ -100,7 +100,7 @@ export function SnoozePick({
             <span className="max-md:hidden ask-tight:hidden">
               <Icon name="chevron-down" />
             </span>
-          </span>
+          </>
         ) : (
           <span
             aria-hidden="true"
@@ -218,7 +218,7 @@ export function SnoozeControl({
           </button>
         ) : (
           <span className="inline-flex xl:any-pointer-coarse:my-2">
-            <Button {...unsnooze} pending={held} variant="secondary-compact">
+            <Button {...unsnooze} pending={held}>
               {pendingLabel ?? "Un-snooze"}
             </Button>
           </span>

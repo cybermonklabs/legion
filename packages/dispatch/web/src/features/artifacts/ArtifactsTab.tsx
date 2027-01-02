@@ -19,7 +19,8 @@ import {
   type ReferenceDirection,
   type ReferenceDisclosureItem,
 } from "../../api/reference-reads";
-import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
+import type { BarActionProps } from "../../components/BarAction";
+import type { BarActionRefusal } from "../../components/bar-action-choice";
 import { textGlyph } from "../../components/bar-look";
 import { barActionOrMoreIn } from "../../components/control-names";
 import { useReadPress } from "../../components/held-press";

@@ -127,7 +127,6 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
             submitGuard.guard(() => dismiss.mutate({ label, recordId: row.record_id }));
           }}
           pending={dismiss.isPending}
-          variant="secondary-compact"
         >
           {dismiss.isPending ? "Dismissing…" : "Dismiss"}
         </Button>

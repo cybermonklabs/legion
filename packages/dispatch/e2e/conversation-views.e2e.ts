@@ -323,6 +323,12 @@ test("views-plan: the Plan tab holds the whole written plan, its tables and its 
   await expectView(page, "Plan");
   const plan = viewPanel(page, "Plan");
   await expect(plan.getByRole("cell", { exact: true, name: "Row 1 of the plan" })).toBeVisible();
+  const pager = plan.locator('[data-control="pager"]');
+  await expect(pager.getByText("Page 1 of 3", { exact: true })).toBeVisible();
+  for (const page of [2, 3]) {
+    await pager.getByRole("button", { name: /Next/ }).click();
+    await expect(pager.getByText(`Page ${page} of 3`, { exact: true })).toBeVisible();
+  }
   const last = plan.getByRole("cell", { exact: true, name: "Row 142 of the plan" });
   await last.scrollIntoViewIfNeeded();
   await expect(last).toBeVisible();

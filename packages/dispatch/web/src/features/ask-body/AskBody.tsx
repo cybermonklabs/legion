@@ -723,7 +723,7 @@ export function AskBody({
           <ReplySent className={tooltips ? textSecondaryOnSurface : pageMutedText} />
         ) : null}
         <div
-          className={`ml-auto flex flex-wrap items-center gap-2 @max-[30rem]/ask-foot:gap-1 @max-[30rem]/ask-foot:[&_button]:px-2 ${XL_CLEARANCE_FOR_28}`}
+          className={`ml-auto flex flex-wrap items-center gap-2 @max-[30rem]/ask-foot:not-any-pointer-coarse:gap-1 @max-[30rem]/ask-foot:[&_button]:px-2 ${XL_CLEARANCE_FOR_28}`}
         >
           {approvalFoot !== undefined && reasonRequired ? (
             <>
@@ -767,7 +767,7 @@ export function AskBody({
                   ASK_APPROVAL_WORDS.send_changes
                 )}
               </RefusableButton>
-              <AskMenuButton look="card" menu={menu} menuOnly />
+              <AskMenuButton menu={menu} menuOnly />
             </>
           ) : approvalFoot !== undefined ? (
             <>
@@ -781,6 +781,7 @@ export function AskBody({
                         ? ASK_APPROVAL_WORDS.reply
                         : undefined
                 }
+                className={inFoot ? "justify-center max-md:min-w-9" : undefined}
                 held={refusing}
                 look="card-secondary"
                 onPress={() => sendClarification()}
@@ -802,7 +803,7 @@ export function AskBody({
                   ASK_APPROVAL_WORDS.reply
                 )}
               </RefusableButton>
-              <AskMenuButton look="card" menu={menu} menuOnly />
+              <AskMenuButton menu={menu} menuOnly />
               {approvalFoot({
                 held: questionBackOut || uploading,
                 note: words.read,
@@ -830,7 +831,6 @@ export function AskBody({
             </>
           ) : (
             <AskMenuButton
-              look="card"
               menu={menu}
               onRefusedPress={menu.asksBack ? refusedPress.askBack : refusedPress.answer}
               reasonId={menu.asksBack ? reasonId.askBack : reasonId.answer}
@@ -846,7 +846,6 @@ export function AskBody({
           menu={menu}
           onRefusedPress={menu.asksBack ? refusedPress.askBack : refusedPress.answer}
           reasonId={menu.asksBack ? reasonId.askBack : reasonId.answer}
-          size={outline ? "small" : "regular"}
         />
       </div>
     );

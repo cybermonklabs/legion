@@ -209,7 +209,7 @@ export function IssueLabels({
         searchLabel={removeOnly ? "Search labels" : "Search or create label"}
         selected={selected}
         triggerAriaLabel={triggerName}
-        triggerLook="compact"
+        triggerLook="button"
       >
         {page === null ? triggerText : <span {...page.pageChrome}>{triggerText}</span>}
       </MultiSelect>

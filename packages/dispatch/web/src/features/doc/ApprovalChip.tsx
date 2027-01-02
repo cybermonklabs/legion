@@ -439,7 +439,6 @@ export interface ApprovalChipProps {
   showActions?: boolean;
   layout?: "contents" | "inline";
   keepActionsTogether?: boolean;
-  size?: "compact" | "default";
   onReviewed?(): void;
 }
 
@@ -462,7 +461,6 @@ export function ApprovalChip({
   layout = "inline",
   onReviewed,
   pageVersion,
-  size = "default",
   variant = "list",
   showActions = variant === "header",
 }: ApprovalChipProps): ReactNode {
@@ -639,7 +637,6 @@ export function ApprovalChip({
   const refused = oldVersion === undefined ? undefined : { id: oldVersionId, words: oldVersion };
   const approveLabel =
     approval.state === "stale" ? `Approve v${approval.latest_version}` : "Approve";
-  const buttonSize = size === "compact" ? "compact" : undefined;
   const isChangeRequest = review.variables?.input.state === "changes_requested";
   const changeRequestRefused = isChangeRequest && review.isError;
   const clearChangeRequestRefusal = () => {
@@ -778,7 +775,6 @@ export function ApprovalChip({
                 pending={pending}
                 ref={approveButton}
                 refused={refused}
-                size={buttonSize}
                 variant="primary"
               >
                 {approveLabel}
@@ -799,7 +795,6 @@ export function ApprovalChip({
               pending={pending}
               ref={requestChangesButton}
               refused={refused}
-              size={buttonSize}
             >
               {requestChangesLabel}
             </Button>

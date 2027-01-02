@@ -7,7 +7,7 @@ import { firstFocusableIn } from "./focus-place";
 const EDGE = 8;
 const GAP = 4;
 
-export function leastHeight(panel: HTMLElement): number {
+function leastHeight(panel: HTMLElement): number {
   const { paddingBottom, paddingTop } = getComputedStyle(panel);
   let least =
     panel.offsetHeight -
@@ -24,7 +24,7 @@ export function leastHeight(panel: HTMLElement): number {
   return least + (row?.getBoundingClientRect().height ?? 0);
 }
 
-export function moveAnchor(anchor: HTMLElement, by: number): void {
+function moveAnchor(anchor: HTMLElement, by: number): void {
   let left = by;
   for (let box: HTMLElement | null = anchor; box !== null && left !== 0; box = box.parentElement) {
     const { overflowY, position } = getComputedStyle(box);

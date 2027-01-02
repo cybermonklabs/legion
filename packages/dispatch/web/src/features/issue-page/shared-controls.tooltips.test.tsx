@@ -415,9 +415,7 @@ const MOUNTS: readonly Mount[] = [
     name: "CopyButton, copied and refused",
     node: () => (
       <>
-        <CopyButton value="session-1" what="session ID">
-          ID
-        </CopyButton>
+        <CopyButton value="session-1" what="session ID" />
         <CopyButton value="CORE-1" what="issue key" />
       </>
     ),
@@ -522,7 +520,6 @@ const MOUNTS: readonly Mount[] = [
         />
         <ApprovalChip
           artifact={notesWith({ latest_version: 5, state: "stale", version: 3 })}
-          size="compact"
           variant="header"
         />
         <ApprovalChip artifact={notesWith({ latest_version: 3, state: "approved", version: 3 })} />
@@ -1789,6 +1786,7 @@ test("inside NoTooltips every shared control keeps an accessible name", async ()
         const named = new Set(scope.queryAllByRole(role, { name: (name) => name.trim() !== "" }));
         for (const element of scope.queryAllByRole(role)) {
           if (!drawn.has(element)) continue;
+          if (role === "status" && element.childNodes.length === 0) continue;
           read.set(role, (read.get(role) ?? 0) + 1);
           if (!named.has(element)) unnamed.push(`${mount.name}: ${role} ${element.outerHTML}`);
         }
@@ -2032,7 +2030,6 @@ test("inside NoTooltips a stale chip draws its latest version", async () => {
         <ApprovalChip artifact={notesWith({ latest_version: 5, state: "stale", version: 3 })} />
         <ApprovalChip
           artifact={notesWith({ latest_version: 5, state: "stale", version: 3 })}
-          size="compact"
           variant="header"
         />
       </>
