@@ -245,6 +245,7 @@ The two minutes before its window count like the window, but for the 2 seconds: 
 - A session's list stands in the log a little later than on the day, since the driver, the library and the read service have to write it first.
   The log's order decides who gets a message.
   So the judge looks up the read service's own entry for each of the day's list changes, and owes the copies by the day's lists from there on.
+  The record holds these entries (`lists`), and `pace judge` looks them up in it anew.
   Nothing is excused: a copy that is lost right beside such an entry is missing.
   The result (`lists`) and the summary give the longest time from a change to its entry, and how many copies are owed or not owed only for that.
   An entry is that of a change where it has the topics that the change took on, and lacks those that it took off.

@@ -486,6 +486,9 @@ func judge(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
+	if err := rec.FindLists(records.Decoder{}); err != nil {
+		return fail(err)
+	}
 	if hosts != "" {
 		if err := rec.ReadHosts(strings.Split(hosts, ",")); err != nil {
 			return fail(err)
