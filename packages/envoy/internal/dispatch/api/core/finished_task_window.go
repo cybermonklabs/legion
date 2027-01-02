@@ -61,7 +61,7 @@ var finishedTaskNativeLaunch = `
 		union all
 		(select newest.kind, newest.launch, newest.ended_at, newest.session
 			from workflow_run_launches newest
-			where r.launch is null and (newest.issue_key, newest.run_id) = (a.issue_key, a.id) and ` + workflowstore.LaunchStarted("newest") + `
+			where r.launch is null and (newest.issue_key, newest.run_id) = (a.issue_key, a.id)
 			order by newest.launch desc limit 1)
 		limit 1
 	) l on l.session <> '' and not (l.kind = $6 and a.task->>'role' is not distinct from $6)`
