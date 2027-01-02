@@ -844,6 +844,17 @@ function personHistory(read: Read, template: string): Json {
   return page;
 }
 
+function withIssueLabels(read: Read, page: Json): Json {
+  const labelsOf = (row: Json) => {
+    const { issue } = isJson(row.owner) ? row.owner : row;
+    if (!isJson(issue)) return [];
+    const labels = read.issue(issue.key)?.labels;
+    if (labels === undefined) throw new Ended(undefined);
+    return labels;
+  };
+  return { ...page, items: rows(page.items).map((row) => ({ ...row, labels: labelsOf(row) })) };
+}
+
 function checkList(read: Read, template: string): Json {
   const page = movedRead(read, template);
   const comparedNothing = ({ issue_key: key, compared_nothing: reason }: Json) => {
@@ -939,8 +950,9 @@ const CONVERTED: Readonly<Partial<Record<string, (read: Read, template: string) 
   "/issues/{key}/runs": issueRuns,
   "/limit-set": limitSet,
   "/me": me,
-  "/me/answers": personHistory,
+  "/me/answers": (read, template) => withIssueLabels(read, personHistory(read, template)),
   "/me/reviews": personHistory,
+  "/me/threads": (read, template) => withIssueLabels(read, movedRead(read, template)),
   "/messages/{id}": (read) => postRead(read, "message"),
   "/priorities": priorityList,
   "/projects": projectList,
