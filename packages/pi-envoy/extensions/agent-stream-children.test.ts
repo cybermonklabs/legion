@@ -847,11 +847,16 @@ describe("a call whose work runs on in the background", () => {
   ) => {
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
     testAgentRoster().length = 0;
-    for (const { id, status, type } of jobs) {
-      if (type === "task") {
-        const state = status === "running" ? "running" : "idle";
-        testAgentRoster().push(hostChild(file.replace(/\.jsonl$/, ""), id, state));
+    const agents = new Map<string, "idle" | "running">();
+    for (const { agentId, id, status, type } of jobs) {
+      if (type !== "task") continue;
+      const agent = agentId ?? id;
+      if (status === "running" || !agents.has(agent)) {
+        agents.set(agent, status === "running" ? "running" : "idle");
       }
+    }
+    for (const [id, state] of agents) {
+      testAgentRoster().push(hostChild(file.replace(/\.jsonl$/, ""), id, state));
     }
     const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
     const host = {
@@ -1248,6 +1253,86 @@ describe("a call whose work runs on in the background", () => {
       ["killed", "incomplete", "read"],
       ["idle-killed", "incomplete", "host's end"],
       ["silent", "completed", "host's end"],
+    ]);
+  });
+
+  test("after a restart each task call of one subagent ends with its own job, whatever order the host lists the jobs in, and the later call runs on while its job does", async () => {
+    const start = Date.parse("2026-12-20T10:00:00.000Z");
+    const entry = (
+      id: string,
+      time: number,
+      fields: Readonly<Record<string, unknown>> | undefined,
+      message?: Readonly<Record<string, unknown>>
+    ) => ({
+      id,
+      timestamp: new Date(time).toISOString(),
+      ...(message === undefined
+        ? { type: "custom", ...fields }
+        : { message: { ...message, timestamp: time }, type: "message" }),
+    });
+    const turn = (call: string, jobId: string, time: number) => [
+      entry(`ask-${call}`, time, undefined, {
+        content: [{ arguments: {}, id: call, name: "task", type: "toolCall" }],
+        role: "assistant",
+      }),
+      entry(`start-${call}`, time + 1_000, {
+        customType: "tool_execution_start",
+        data: { startedAt: new Date(time + 1_000).toISOString(), toolCallId: call },
+      }),
+      entry(`answer-${call}`, time + 4_000, undefined, {
+        content: [{ text: "Started", type: "text" }],
+        details: {
+          async: { jobId, state: "running", type: "task" },
+          progress: [{ id: "Scout", status: "running" }],
+        },
+        isError: false,
+        role: "toolResult",
+        toolCallId: call,
+        toolName: "task",
+      }),
+    ];
+    const branch = [...turn("first", "Scout", start), ...turn("second", "Scout-2", start + 40_000)];
+    const scout = (id: string, from: number) => ({
+      ...running(id, start + from, "task"),
+      agentId: "Scout",
+    });
+    const first = ended(scout("Scout", 2_000), "completed", start + 31_000);
+    const second = scout("Scout-2", 42_000);
+    const failed = ended(second, "failed", start + 62_000);
+    const ends = {
+      first: ["completed", start + 31_000],
+      lost: ["incomplete", start + 4_000],
+      runs: ["in_progress", start + 44_000],
+      second: ["failed", start + 62_000],
+    };
+    const read: unknown[] = [];
+    for (const [name, jobs] of [
+      ["newest-first", [failed, first]],
+      ["oldest-first", [first, failed]],
+      ["runs", [first, second]],
+      ["first-gone", [failed]],
+    ] as const) {
+      const session = `ses_background_twice_${name}`;
+      const { context, fixture } = await booted(
+        `background-twice-${name}`,
+        session,
+        stored(session),
+        () => branch,
+        jobs
+      );
+      try {
+        const { frames } = await replayAnswer(session, `inbox-background-twice-${name}`);
+        const shown = ["first", "second"].map((id) => result(frames, id));
+        read.push([name, ...shown.map((row) => [row?.status, row?.endedAt])]);
+      } finally {
+        await fixture.handlers.get("session_shutdown")?.({}, context);
+      }
+    }
+    expect(read).toEqual([
+      ["newest-first", ends.first, ends.second],
+      ["oldest-first", ends.first, ends.second],
+      ["runs", ends.first, ends.runs],
+      ["first-gone", ends.lost, ends.second],
     ]);
   });
 

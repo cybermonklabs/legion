@@ -1668,7 +1668,7 @@ export class AgentStreamPublisher {
     const at = this.#deps.now();
     const jobs = read();
     if (restore) {
-      this.#work.listed = { at, jobs: new Map(jobs.map(({ id, startedAt }) => [id, startedAt])) };
+      this.#work.listed = { at, jobs };
     }
     this.workEnded(
       subject,

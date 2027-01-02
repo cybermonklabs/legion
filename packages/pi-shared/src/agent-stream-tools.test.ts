@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { isDeepStrictEqual } from "node:util";
 import type { TranscriptSources } from "@legion/contracts";
 import {
   AGENT_STREAM_LIMITS,
@@ -722,8 +723,8 @@ describe("a call whose work runs on in the background", () => {
     startedAt,
     status,
   });
-  const run = (steps: readonly Step[]) => {
-    const { published, publisher } = harness(background);
+  const run = (steps: readonly Step[], starts?: ReadonlyMap<string, number>) => {
+    const { published, publisher } = harness({ ...background, started: (id) => starts?.get(id) });
     for (const step of steps) {
       if ("result" in step) {
         publisher.record(
@@ -823,7 +824,7 @@ describe("a call whose work runs on in the background", () => {
       { c1: ["completed@90"] },
     ],
     [
-      "shows the end time the job's record gives, and keeps the first end it knew",
+      "shows the end time the job's record gives, also when a record without one came first",
       [
         started("c1"),
         started("c2"),
@@ -831,8 +832,11 @@ describe("a call whose work runs on in the background", () => {
         end("job-c2", 90),
         end("job-c2", 130, "completed", 80),
       ],
-      { c1: ["in_progress@60", "completed@85"], c2: ["in_progress@60", "completed@90"] },
-      { c1: ["completed@85"], c2: ["completed@90"] },
+      {
+        c1: ["in_progress@60", "completed@85"],
+        c2: ["in_progress@60", "completed@90", "completed@80"],
+      },
+      { c1: ["completed@85"], c2: ["completed@80"] },
     ],
     [
       "gives the host's end time to a job its list holds as ended",
@@ -898,6 +902,74 @@ describe("a call whose work runs on in the background", () => {
     ],
   ] as const)("%s", (_name, steps, live, replay) => {
     expect(run(steps)).toEqual({ live, replay });
+  });
+
+  test("each call ends with its own run of a job id that runs several times, whatever reports of the runs come, in any order", () => {
+    let seed = 20_270_102;
+    const below = (limit: number) => {
+      seed = (seed * 48_271) % 2_147_483_647;
+      return seed % limit;
+    };
+    const wrong: unknown[] = [];
+    for (let scene = 0; scene < 2_000; scene += 1) {
+      const known = below(4) > 0;
+      const restarted = below(2) === 0;
+      const starts = new Map<string, number>();
+      const steps: Step[] = [];
+      const jobs: AgentStreamHostJob[] = [];
+      const expected: Record<string, string> = {};
+      const runs = 1 + below(3);
+      let now = 10;
+      for (let index = 0; index < runs; index += 1) {
+        const call = `c${index}`;
+        const asked = now + below(5);
+        const startedAt = asked + below(5);
+        const at = startedAt + 1 + below(20);
+        const endedAt = (known ? startedAt : at) + 1 + below(60);
+        const told = Math.max(at, endedAt) + below(10);
+        const status = (["completed", "failed", "incomplete"] as const)[below(3)] ?? "failed";
+        now = told + 1;
+        if (known) starts.set(call, asked);
+        steps.push({ at, result: call, work: ["job"] });
+        if (index === runs - 1 && below(3) === 0) {
+          if (restarted && below(2) === 0) jobs.push(job("job", startedAt, "in_progress"));
+          const gone = restarted && !jobs.some((listed) => listed.startedAt === startedAt);
+          expected[call] = `${gone ? "incomplete" : "in_progress"}@${at}`;
+          continue;
+        }
+        const took = endedAt - startedAt;
+        const reports: readonly Step[] = [
+          { ended: { at: told, endedAt, id: "job", status } },
+          { ended: { at: told, id: "job", status, took } },
+          { ended: { at: told, id: "job", status } },
+          { ended: { at: endedAt, endedAt, id: "job", status } },
+          { ended: { at: 1_000, endedAt, id: "job", startedAt, status } },
+        ];
+        const first = below(reports.length);
+        const given = reports.filter((_, kind) => kind === first || below(3) === 0);
+        steps.push(...given);
+        if (restarted && below(2) === 0) jobs.push({ ...job("job", startedAt, status), endedAt });
+        const exact =
+          jobs.some((listed) => listed.startedAt === startedAt) ||
+          given.some((step) => "ended" in step && step.ended.endedAt !== undefined);
+        const counted = given.some((step) => "ended" in step && step.ended.took !== undefined);
+        const shown = exact ? endedAt : counted ? Math.min(at + took, told) : told;
+        expected[call] = `${status}@${shown}`;
+      }
+      if (restarted) steps.push({ listed: jobs });
+      for (let left = steps.length - 1; left > 0; left -= 1) {
+        const other = below(left + 1);
+        const [one, two] = [steps[left], steps[other]];
+        if (one !== undefined && two !== undefined) [steps[left], steps[other]] = [two, one];
+      }
+      const { live, replay } = run(steps, starts);
+      const last = (rows: Readonly<Record<string, readonly string[]>>) =>
+        Object.fromEntries(Object.entries(rows).map(([id, states]) => [id, states.at(-1)]));
+      for (const shown of [last(live), last(replay)]) {
+        if (!isDeepStrictEqual(shown, expected)) wrong.push({ expected, shown, steps });
+      }
+    }
+    expect(wrong.slice(0, 2)).toEqual([]);
   });
 
   test("when more calls wait than the ring holds, a call that ended leaves them before one that runs, which still ends live", () => {
