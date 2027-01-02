@@ -139,12 +139,6 @@ func machineIdentity(getenv func(string) string, client *http.Client) (Source, e
 	switch kind {
 	case "":
 		return nil, nil
-	case IdentityKubernetes:
-		path, err := required(getenv, MachineTokenFileVar, kind)
-		if err != nil {
-			return nil, err
-		}
-		return NewProjectedToken(path), nil
 	case IdentityOIDC:
 		path, err := required(getenv, MachineTokenFileVar, kind)
 		if err != nil {
