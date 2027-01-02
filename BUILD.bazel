@@ -1,5 +1,6 @@
 load("@gazelle//:def.bzl", "gazelle")
 load("@legion_workspace_packages//:gazelle_paths.bzl", "GAZELLE_PATHS")  # keep
+load("//bazel/bun:defs.bzl", "bun_output")  # keep
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:test_pipeline.bzl", "part_names", "parts_suite")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_gazelle_test", "workspace_sources")  # keep
@@ -1060,6 +1061,43 @@ _PACK_CONTENT_TOOLS = [
     "tar",
 ]
 
+_PACK_CONTENT_FAMILIES = {
+    "A": "pi_envoy",
+    "B": "pi_legion",
+    "C": "pi_dispatch",
+    "D": "claude_envoy",
+    "E": "codex_envoy",
+    "F": "pi_cipher",
+    "G": "claude_code_cipher",
+    "H": "codex_cipher",
+}
+
+_PACK_CONTENT_SPECIAL_CASE_FAMILIES = {
+    "PackContentControlTest": [
+        "pi_envoy",
+        "pi_cipher",
+    ],
+    "PackContentHookFixtureTest": [],
+}
+
+# keep
+[
+    bun_output(
+        name = "release_pack_baseline_" + family,
+        testonly = True,
+        srcs = _PACK_CONTENT_DATA,
+        command = [
+            "python3",
+            "-B",
+            ".github/scripts/release_pack_content_test.py",
+            "--build-baseline",
+            family,
+        ],
+        tools = ["//bazel/tools:jq"],
+    )
+    for family in _PACK_CONTENT_FAMILIES.values()
+]
+
 # keep
 [
     tool_harness_test(
@@ -1068,7 +1106,8 @@ _PACK_CONTENT_TOOLS = [
         src = ".github/scripts/release-pack-content-test.sh",
         args = ["release_pack_content_test." + case],
         checkout = True,
-        data = _PACK_CONTENT_DATA,
+        data = _PACK_CONTENT_DATA + baselines,
+        env = {"RELEASE_PACK_BASELINES": " ".join(["$(rlocationpath %s)" % label for label in baselines])},
         tags = [
             "no-sandbox",
             "resources:memory:5120",
@@ -1127,6 +1166,8 @@ _PACK_CONTENT_TOOLS = [
         ("release_pack_content_control_test", "PackContentControlTest"),
         ("release_pack_content_hook_fixture_test", "PackContentHookFixtureTest"),
     ]
+    for families in [_PACK_CONTENT_SPECIAL_CASE_FAMILIES[case] if case in _PACK_CONTENT_SPECIAL_CASE_FAMILIES else [_PACK_CONTENT_FAMILIES[case[-1]]]]
+    for baselines in [[":release_pack_baseline_" + family for family in families]]
 ]
 
 # keep
