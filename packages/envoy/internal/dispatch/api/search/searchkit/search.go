@@ -210,7 +210,7 @@ func (s *Server) runSearchPath(ctx context.Context, trace *SearchTrace, paramete
 		run = s.runKeywordsOnly
 	case s.Deps.Embedder == nil:
 		trace.noteNoEmbedder()
-	case parameters.Versions != nil && s.meaningVectorsFillOn(ctx, s.SearchReads(parameters)) == core.FillNotDone:
+	case parameters.Versions != nil && s.meaningVectorsFillOn(ctx, s.SearchReads(parameters)) != core.FillDone:
 		trace.noteNoEmbedder()
 	default:
 		slots := s.MeaningSearchSlots()
@@ -605,8 +605,11 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	switch {
 	case meaning && shared != nil:
 		rows, err = shared.readPage(ctx, words)
+		movedAtCut = &shared.moved
 	case parameters.Versions != nil && meaning:
-		movedAtCut = new(bool)
+		if len(searchNearestParts(parameters.Kinds)) != 0 {
+			movedAtCut = new(bool)
+		}
 		rows, err = s.queryAtACut(ctx, tx, left, statement, arguments, movedAtCut, meaningVectorReadProjects(parameters))
 	case parameters.Versions != nil:
 		rows, err = s.queryAtACut(ctx, tx, left, statement, arguments, nil, nil)
@@ -637,17 +640,9 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	if err := countAfterPage(ctx, tx, parameters, read, &response, outcome); err != nil {
 		return searchPage{}, SearchEndedAt(err, bound)
 	}
-	if meaning && parameters.Versions != nil {
-		moved := movedAtCut != nil && *movedAtCut
-		if movedAtCut == nil {
-			if err := tx.QueryRow(ctx, store.MeaningVectorsMovedSQL, meaningVectorReadProjects(parameters)).Scan(&moved); err != nil {
-				return searchPage{}, SearchEndedAt(err, bound)
-			}
-		}
-		if moved {
-			degraded = contracts.SearchDegradedMeaningPartial
-			SearchTraceOf(ctx).noteDegraded(contracts.SearchDegradedMeaningPartial, SearchCauseGraphMissing)
-		}
+	if movedAtCut != nil && *movedAtCut {
+		degraded = contracts.SearchDegradedMeaningPartial
+		SearchTraceOf(ctx).noteDegraded(contracts.SearchDegradedMeaningPartial, SearchCauseGraphMissing)
 	}
 	if meaning && queue != nil {
 		queue.markMoved(ctx, tx)

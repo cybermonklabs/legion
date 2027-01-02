@@ -278,6 +278,7 @@ func searchOwnWindowLeg(own searchOwnWindowKind, credential, found, copies strin
         from embeddings e
         join meaning_vectors v on v.project_key = e.project_key` + copies + ` and v.kind = e.kind and v.id = e.id and v.model = $11
        where e.kind = '` + windowKind + `' and split_part(e.id, '#', 1) = ` + ownerKey + `
+         and e.model = $11 and (v.embedding <=> $9::vector::halfvec(1536)) < 'NaN'
          and ` + seen("e") + visibleText + unwalked + `
        order by r desc, window_id
        limit 1

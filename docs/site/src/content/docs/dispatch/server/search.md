@@ -623,6 +623,7 @@ The cause says which part, and where several apply, the first in this order is n
 
 A comment or document that the keyword half finds takes its meaning from its own windows where its meaning arm cannot find it yet, such as one whose text changed after it was embedded, so that it does not rank on its words alone until its new vector is written.
 Each window gives the distance of its copy in `meaning_vectors`, and a window without a copy gives none; where the arms run, only the copies of the projects that the reader may read count.
+A window whose distance is not a number, as that of a zero vector, gives none either, because PostgreSQL orders such a distance above every other.
 Those windows can hold the vector of its older text, so until the new vector is stored such a hit can still rank by that text.
 Once the fill is done, a search of the present with the setting on, or with the header, finds no item by a vector whose new text is queued.
 Any other search does not make that test, so it can find an issue, an ask or a message by its older text until the new vector is stored.
@@ -749,12 +750,12 @@ It also compares every embedded text of the kinds it searches, in one project or
 It walks no vector index, because such a walk is approximate and can miss a text.
 A text without such a copy is left out, and so is one whose distance is not a number, as that of a zero vector, as a vector index leaves it out.
 The comparison is a function so that PostgreSQL plans it by itself and gives it up to two parallel workers: the search's own statement gets none, because it calls functions that no worker may run.
-Half precision changes a distance by less than 0.00137, so two texts whose distances lie closer than that can stand in the other order than their full vectors give.
+For a vector whose length lies between 0.1 and 1000, as every model of ours makes, half precision changes a distance by less than 0.00137, so two texts whose distances lie closer than that can stand in the other order than their full vectors give.
 It looks at the texts nearest first, at each of them once, and stops at the last one that it needs.
 The first comparison lists 6,000 texts of a kind, or 1,500 issues; where the last of them still passes the lowest similarity of a result, the search lists every text of that kind.
 A copy counts only where the search's snapshot shows its partition as attached, because a partition attached since can hold old copies.
-After its page, the search checks whether a project's partition stands otherwise in the catalog than in its snapshot (`MeaningVectorsMovedSQL`), and marks its answer `meaning_partial` where one does.
-While the fill of `meaning_vectors` runs, a search by meaning at a past time answers by its words alone, marked `embedder_unavailable`, because a text can lack its copy.
+In the statement or the trip that reads the copies, on the same connection, the search checks whether a project's partition stands otherwise in the catalog than in its snapshot (`MeaningVectorsMovedSQL`), and marks its answer `meaning_partial` where one does.
+While the fill of `meaning_vectors` runs, or no read of the fill's record has answered, a search by meaning at a past time answers by its words alone, marked `embedder_unavailable`, because a text can lack its copy.
 `DISPATCH_MEANING_VECTOR_ARMS` has no part in any of this.
 `search_texts_copied` turns index scans off for itself: a bitmap scan reads the pages of a kind ahead, where an index scan waits for each.
 Keep the `coalesce` around its distance: without it PostgreSQL works the distance out above the join, and the join's hash holds every vector.

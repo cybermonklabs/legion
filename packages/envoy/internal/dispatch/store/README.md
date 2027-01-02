@@ -1513,7 +1513,8 @@ So where the fill has never run they empty the table first, and the fill then wr
 A rewrite also builds each graph of the table again under that lock, and searches and writes wait for it, so drop large graphs first, by the steps in [The graphs](#the-graphs).
 With `DISPATCH_MEANING_VECTOR_ARMS` on and the fill done, a search takes its snapshot before it locks the table, and PostgreSQL shows a rewritten table as empty to a snapshot from before the rewrite.
 So a search that waits for the migration can lose its results by meaning, and its answer does not say so.
-With the arms off, a search of the present reads the table only where its request sends the header `Dispatch-Meaning-Vector-Arms: on`.
+A search of the present reads the copies of its documents' and comments' windows from the table whatever the setting says, and can lose their meaning the same way.
+With the arms off, it reads the table for its other kinds only where its request sends the header `Dispatch-Meaning-Vector-Arms: on`.
 A search by meaning at a past time reads it whatever the setting says, once the fill is done.
 It waits for the migration too, and can lose its results by meaning the same way, because it takes every vector from the table.
 

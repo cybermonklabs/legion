@@ -50,7 +50,7 @@ func (s *Server) nearestTurn(ctx context.Context) (done func(), err error) {
 
 var (
 	errNoEmbedder             = errors.New("find the nearest answered questions: the server has no embedder")
-	errMeaningVectorsUnfilled = errors.New("find the nearest answered questions: the fill of meaning_vectors has not ended, so a question can lack its copy")
+	errMeaningVectorsUnfilled = errors.New("find the nearest answered questions: no read says that the fill of meaning_vectors has ended, so a question can lack its copy")
 )
 
 var nearestAsksSQL = `
@@ -113,14 +113,14 @@ func (n NearestAsks) Vectors(ctx context.Context, sought compare.Sought) ([][]fl
 
 // Nearest gives the ids of the questions nearest to the vectors of the sought one, nearest first, and
 // those equally near by id. A private project gives none, and neither does any project to a question of
-// a private one. It answers an error while the fill of meaning_vectors has not ended, so that a
-// comparison that could miss a question is not made.
+// a private one. It answers an error while no read says that the fill of meaning_vectors has ended,
+// so that a comparison that could miss a question is not made.
 func (n NearestAsks) Nearest(ctx context.Context, sought compare.Sought, vectors [][]float32) ([]string, error) {
 	s := n.server
 	if err := requireSearchViewer(sought.Viewer); err != nil {
 		return nil, err
 	}
-	if s.meaningVectorsFillOn(ctx, s.Deps.Store.Pool) == core.FillNotDone {
+	if s.meaningVectorsFillOn(ctx, s.Deps.Store.Pool) != core.FillDone {
 		return nil, errMeaningVectorsUnfilled
 	}
 	done, err := s.nearestTurn(ctx)
