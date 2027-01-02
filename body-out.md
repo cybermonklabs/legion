@@ -33,6 +33,7 @@ This is new to read since `aaa17d015e0f`:
 - **F22, causes that hold another program's words:** the page and the command leave "session" where it describes the next noun, as in "the session token".
 - **F23:** the test that looked for the word "session" in every recorded cause is gone, with its two Bazel entries.
 - **F24, the API descriptions:** the routes of an agent's conversation and of broadcasts, the Inbox state, an issue's timeline and list, a withdrawn result, an issue's constraints, a dismissed thread and an artifact's text say "agent" throughout. Codex's "takes no messages yet" does too.
+- **The last places, from the goal check, the review and the tester:** an approval in the Inbox is "waiting on you" (it was "awaits you"), a `requirement` block that stands outside the spec is a "statement" on the issue page, and "the agent is not subscribed" answers an unsubscribe. A task or an issue "needs" another, in a notice, a refusal, an API description and the metrics' help. Nine more API descriptions say "agent". A stored cause such as "no live session file-sync" reads "no live agent file-sync", since a word of the id is no noun.
 
 This was new to read at `aaa17d015e0f`, since `f43f2ab57415`:
 
@@ -104,5 +105,5 @@ Searches: `rg` over this repository for each old line of the list, and GitHub co
 
 **Rollout:** no order. The command prints its own words, whichever server answers. An older command against the new server prints the new messages of refusals. The broker reads the part `Statements` of a new spec when it judges a request for a secret, and the older name `Requirements` too. A broker older than this change reads only the Summary of a spec in the new outline, so it can refuse a secret that a statement allows until it is deployed.
 
-Checks: `dispatch results --issue INFRA-10508` at 131303d66a84596d2be0cb37e46430bc836d947e
+Checks: `dispatch results --issue INFRA-10508` at dce87948b5cbb2dc3c67cd4b78e213690897e5ba
 

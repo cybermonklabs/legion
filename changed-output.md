@@ -107,6 +107,12 @@ The server writes "statement" for the kind `requirement` and "accepted" for the 
 | `ASK_KIND_FIXED`, `SUMMARY_INPUT`, an approval request already open | "the human" | "the person" |
 | who may edit, resolve or retract an ask; who retracts a check's result; check-ins | "the session that", "the asking session" | "the agent that", "the asking agent" |
 | a claim that another agent holds | "ask that session to release it", "any human can" | "ask that agent to release it", "any person can" |
+| the agent that holds an issue, in `ISSUE_CLAIMED`, `CLAIM_CONTENDED` and the `ENVOY_UNAVAILABLE` of a claim | "session {id} ({title}) claimed this issue at {time}"; "session {id} ({title}) holds the claim on {KEY}"; "the Envoy listener did not say whether session {id} ({title}) is still working" | "agent {id} ({title}) claimed this issue at {time}"; "agent {id} ({title}) holds the claim on {KEY}"; "the Envoy listener did not say whether agent {id} ({title}) is still working" |
+| `FOLLOWER_INPUT` | "what you write here doesn't reach session {id}" | "what you write here doesn't reach agent {id}" |
+| a handoff or a check-in from a caller that may not write it | "is written by an agent session under a bearer token"; "is recorded by the agent session the check-in names" | "is written by an agent under a bearer token"; "is recorded by the agent the check-in names" |
+| a status that an agent without a title set | "a session" | "an agent" |
+| the comment on a pull request that Dispatch closed | "no running session claims it"; "claim it from a running session" | "no running agent claims it"; "claim it from a running agent" |
+| a finding of CI whose fix another agent took | "the recorded session no longer holds the active CI fix for this finding" | "the recorded agent no longer holds the active CI fix for this finding" |
 | a broadcast, and a message taken as a turn | "session" | "agent" |
 | a page of an agent's history that does not come | "the session did not answer" | "the agent did not answer" |
 | the scope `p0` | "a priority from 1 to 3", "priority 0" | "a priority level from 1 to 3", "priority level P0" |
@@ -123,8 +129,11 @@ The server writes "statement" for the kind `requirement` and "accepted" for the 
 | an issue whose needs changed during a write | "the issues that wait for {KEY} changed" | "the issues that need {KEY} changed" |
 | a child that is parked | "Another session parked this child." | "Another agent parked this child." |
 | a rewrite that stopped | "could not read the question" | "could not read the ask" |
-| what a page or the command shows for a delivery that failed: each cause that Envoy or Dispatch stored | "the session is stopped", "no session took it in time (`expired`)", "session {id} ({title}) does not advertise {mode}", "This session could not save in time …" | the same sentence with "agent" for "session". The stored cause stays as it was |
+| what a page or the command shows for a delivery that failed: each cause that Envoy or Dispatch stored | "the session is stopped", "no session took it in time (`expired`)", "session {id} ({title}) does not advertise {mode}", "This session could not save in time …" | the same sentence with "agent" for "session". "no live session {id}" reads "no live agent {id}". "session" stays where it describes the next noun, as in "the session token has expired". The stored cause stays as it was |
 | a role that the listener gives to another agent, `ENVOY_UNAVAILABLE` | "the listener does not name this session as the current role holder" | "the listener does not name this agent as the current holder of the role" |
+| `SUBSCRIBER_NOT_FOUND`, `NOT_REMOVABLE` | "session is not subscribed"; "session is subscribed only via a broader topic ({topic})" | "the agent is not subscribed"; "the agent is subscribed only via a broader topic ({topic})" |
+| the notice that a plan no longer holds a task | "removed a task it depends on. {task} still waits for that task's result." | "removed a task it needs. {task} still needs that task's result." |
+| a plan that binds one pull request to two tasks | "make sure the next task depends on the work or the merge task" | "make sure the next task needs the work or the merge task" |
 | the agents that a broadcast leaves out | "{name} no live session" | "{name} no live agent" |
 
 The description of each code in the list of problem types, and the reference pages of the API, use the same words. No field, code, parameter or stored value in them changed.
