@@ -3,6 +3,7 @@ package onesource_test
 import (
 	"bytes"
 	"context"
+	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -65,6 +66,28 @@ func TestTheNextBuildWaitsForWhatAnOlderOneLeavesToItsWorker(t *testing.T) {
 		mustExec(t, conn, c.sql)
 		if got, err := onesource.Owed(context.Background(), conn); err != nil || !slices.Equal(got, c.want) {
 			t.Errorf("%s: %q, %v; want %q", c.name, got, err, c.want)
+		}
+	}
+}
+
+func TestACopyThatIsNotAtItsEndIsNotMeasured(t *testing.T) {
+	t.Parallel()
+	conn := connected(t)
+	mustExec(t, conn, `alter schema public rename to aside; create schema public; create table comments (id int, node_kind text, node_address text)`)
+	for _, c := range []struct {
+		name, change string
+		trial, good  bool
+	}{
+		{"a copy from before the move", `insert into comments values (1, null, null)`, false, true},
+		{"a comment names no node", `create table moved_posts_copy (step int, done boolean not null); insert into moved_posts_copy values (1, true)`, false, false},
+		{"a trial on such a copy", `select 1`, true, true},
+		{"each comment names one", `update comments set node_kind = 'comment', node_address = '1'`, false, true},
+		{"an old message is no comment yet", `update moved_posts_copy set done = false`, false, false},
+		{"nobody knows", `delete from moved_posts_copy`, false, false},
+	} {
+		mustExec(t, conn, c.change)
+		if err := (onesource.Expected{Follows: !c.trial}).AtItsEnd(t.Context(), onesource.NewLog(io.Discard, time.Now), conn); (err == nil) != c.good {
+			t.Errorf("%s: %v", c.name, err)
 		}
 	}
 }

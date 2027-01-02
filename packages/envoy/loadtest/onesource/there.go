@@ -1110,7 +1110,12 @@ func (t *There) Settle(ctx context.Context) error {
 
 // Shut takes from everybody what a restore leaves open.
 func (t *There) Shut(ctx context.Context) error {
-	return t.on(ctx, func(db *pgx.Conn) error { return t.Restored.Shut(ctx, t.Log, db) })
+	return t.on(ctx, func(db *pgx.Conn) error {
+		if err := t.Expected.AtItsEnd(ctx, t.Log, db); err != nil {
+			return err
+		}
+		return t.Restored.Shut(ctx, t.Log, db)
+	})
 }
 
 // Analyze reads the statistics anew.

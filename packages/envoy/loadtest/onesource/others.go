@@ -123,7 +123,7 @@ func Others(reader string) []List {
 		{Name: "the board of a project", Ranked: ofBoards, Request: func(t Target, _ Times) Call { return get(reader, "/api/v1/issues", "project", t.ID) }},
 		{Name: "the board of a project, by page", Ranked: ofBoards, Request: on("/api/v2/projects/", "/issues")},
 		{Name: "who belongs to a project", Ranked: ofBoards, Request: on("/api/v1/projects/", "/membership")},
-		{Name: "the priorities", Ranked: ofNothing, Request: plain(reader, "/api/v2/priorities")},
+		{Name: "the priorities", Tell: tellPriorities, Ranked: ofNothing, Request: plain(reader, "/api/v2/priorities")},
 		{Name: "the reviews that wait for a person", Ranked: ofPeople, Request: own("/api/v1/me/reviews")},
 		{Name: "the requests for a credential", Ranked: ofPeople, Request: own("/api/v1/credential-requests", "approver", "me")},
 		{Name: "the deploys of a repository", Ranked: ofDeploys, Request: func(t Target, _ Times) Call { return get(reader, "/api/v1/deploys", "repo", t.ID) }},

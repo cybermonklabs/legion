@@ -346,6 +346,15 @@ func (b *Bench) Lists(asked []Asked, seen map[string]Seen) []*Turn {
 					}
 					requests, turn.item.Rows = append(requests, milliseconds(took)), rows
 				}
+				if one.List.Tell != nil && turn.item.IDs == nil && turn.item.Aged == nil {
+					answer, err := b.Client.Do(ctx, one.List.Request(one.Target, b.Times))
+					if err != nil {
+						return part{}, err
+					}
+					if err := one.List.Tell(answer.Body, &turn.item); err != nil {
+						return part{}, err
+					}
+				}
 				got, err := b.replayed(ctx, &turn.item, seen[one.key()].Sent, runs)
 				got.requests = requests
 				return got, err

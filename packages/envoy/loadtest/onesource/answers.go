@@ -222,7 +222,7 @@ func (r *run) behind(ctx context.Context, n int, h *Half, letter Word, build Bui
 				}
 				r.log.Say("rows wait for a build's own work before its first measurement", Name("build", Word(build)), Name("table", Word(one.Table)), Count("rows", one.Rows), Yes("it_does_this_once", once), Name("answer", cmp.Or(answer, "none")))
 			}
-			if !holds || r.options.FaultsGoOn || !r.now().Add(lookAgain).Before(until) {
+			if !holds || r.options.FaultsGoOn && r.options.Three == "" || !r.now().Add(lookAgain).Before(until) {
 				for _, table := range open {
 					r.log.Say("this build is measured beside what it does once for its release", Name("build", Word(build)), Name("table", Word(table)))
 				}

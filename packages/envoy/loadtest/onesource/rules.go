@@ -36,16 +36,17 @@ type Use struct {
 	ReadMs float64 `json:"read_ms"`
 	LockMs float64 `json:"lock_ms"`
 	Pages  float64 `json:"pages"`
+	Inside float64 `json:"inside_another,omitempty"`
 }
 
 func (u Use) plus(v Use) Use {
-	return Use{u.Calls + v.Calls, u.ExecMs + v.ExecMs, u.ReadMs + v.ReadMs, u.LockMs + v.LockMs, u.Pages + v.Pages}
+	return Use{u.Calls + v.Calls, u.ExecMs + v.ExecMs, u.ReadMs + v.ReadMs, u.LockMs + v.LockMs, u.Pages + v.Pages, u.Inside + v.Inside}
 }
 
 func (u Use) pagesEach() float64 { return u.Pages / u.Calls }
 
 func (u Use) times(many float64) Use {
-	return Use{u.Calls * many, u.ExecMs * many, u.ReadMs * many, u.LockMs * many, u.Pages * many}
+	return Use{u.Calls * many, u.ExecMs * many, u.ReadMs * many, u.LockMs * many, u.Pages * many, u.Inside * many}
 }
 
 func (u Use) work() float64 {
@@ -129,6 +130,7 @@ type Verdict struct {
 	Pass     bool    `json:"pass"`
 	Open     bool    `json:"open,omitempty"`
 	Beside   bool    `json:"beside,omitempty"`
+	Timed    bool    `json:"by_time,omitempty"`
 	By       Word    `json:"by"`
 	Limit    float64 `json:"limit"`
 	Head     float64 `json:"head"`
@@ -181,7 +183,7 @@ func JudgeRuns(original, head []Hour, confirmed map[string]string) []Verdict {
 		}
 		before, known := middleOf(original, n.Name)
 		after, measured := middleOf(head, n.Name)
-		v := Verdict{Number: n.Name, Limit: n.Limit, Original: before, Head: after, By: byNothing, Beside: n.Beside, SentOriginal: sentFor(original, n.Name), SentHead: sentFor(head, n.Name)}
+		v := Verdict{Number: n.Name, Limit: n.Limit, Original: before, Head: after, By: byNothing, Beside: n.Beside, Timed: true, SentOriginal: sentFor(original, n.Name), SentHead: sentFor(head, n.Name)}
 		switch {
 		case measured && after <= n.Limit:
 			v.By, v.Pass = byLimit, true
@@ -492,8 +494,17 @@ type Item struct {
 	Rounds  []Round         `json:"rounds,omitempty"`
 	More    int             `json:"more_runs,omitempty"`
 	Sets    map[int]Item    `json:"sets,omitempty"`
+	IDs     []string        `json:"ids,omitempty"`
+	Aged    *int64          `json:"rows_by_their_age,omitempty"`
 
 	Otherwise map[string]string `json:"with_the_statistics_of_the_start"`
+}
+
+func (i Item) rows() int64 {
+	if i.Aged != nil {
+		return *i.Aged
+	}
+	return i.Rows
 }
 
 func (i Item) each() map[string]Sends {
@@ -724,11 +735,11 @@ func Fewer(first, second []Item) []string {
 		subjects[item.Subject] = true
 		if items[[2]string{item.Subject, item.Item}] {
 			both[item.Subject] = true
-			now[item.Subject] += item.Rows
+			now[item.Subject] += item.rows()
 		}
 	}
 	for _, item := range first {
-		then[item.Subject] += item.Rows
+		then[item.Subject] += item.rows()
 	}
 	var out []string
 	for _, subject := range slices.SortedFunc(maps.Keys(subjects), cmp.Compare) {

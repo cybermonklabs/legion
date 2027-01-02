@@ -74,7 +74,12 @@ func (h *Here) Repair(ctx context.Context, file string) (changed map[string]int6
 
 // Shut takes from everybody what a restore leaves open.
 func (h *Here) Shut(ctx context.Context) error {
-	return h.on(ctx, func(db *pgx.Conn) error { return h.Restored.Shut(ctx, h.Log, db) })
+	return h.on(ctx, func(db *pgx.Conn) error {
+		if err := h.Expected.AtItsEnd(ctx, h.Log, db); err != nil {
+			return err
+		}
+		return h.Restored.Shut(ctx, h.Log, db)
+	})
 }
 
 // Now is the transaction that the database is at.

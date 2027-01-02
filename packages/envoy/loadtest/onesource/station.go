@@ -1,6 +1,7 @@
 package onesource
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -31,6 +32,7 @@ type Station struct {
 	Calm     time.Duration
 	Deferred time.Duration
 	Looks    time.Duration
+	Stay     time.Duration
 	Now      func() time.Time
 	Family   func(method, path string) Route
 	Unknown  []int64
@@ -66,7 +68,7 @@ func (s *Station) choice(ctx context.Context, db *pgx.Conn, client *Client) (err
 		s.chosen, err = s.stored.chosen(ctx, db)
 		return err
 	}
-	if s.chosen, err = choose(ctx, db, client, s.Now()); err != nil {
+	if s.chosen, err = choose(ctx, db, client, s.Now(), cmp.Or(s.Stay, AnswersStay)); err != nil {
 		return err
 	}
 	s.stored, err = s.chosen.picks()
@@ -284,7 +286,7 @@ func (s *Station) open(ctx context.Context, build Build) (_ *opened, err error) 
 	return o, err
 }
 
-func choose(ctx context.Context, db *pgx.Conn, client *Client, now time.Time) (*Chosen, error) {
+func choose(ctx context.Context, db *pgx.Conn, client *Client, now time.Time, stay time.Duration) (*Chosen, error) {
 	readers, err := column(ctx, db, `select who from (`+ofPeople+`) x order by rows desc, who limit 1`)
 	if err != nil {
 		return nil, Fail("the person who reads", err)
@@ -293,7 +295,7 @@ func choose(ctx context.Context, db *pgx.Conn, client *Client, now time.Time) (*
 		return nil, Refuse("nobody on this copy has signed in and written a comment")
 	}
 	chosen, taken := &Chosen{Reader: readers[0]}, []string{}
-	if chosen.Times, err = ReadTimes(ctx, db, now); err != nil {
+	if chosen.Times, err = ReadTimes(ctx, db, now, stay); err != nil {
 		return nil, err
 	}
 	can, _ := parted(chosen.Reader, chosen.Times, now)

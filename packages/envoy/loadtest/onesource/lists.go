@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -50,6 +51,7 @@ type List struct {
 	Kept      string
 	Rows      string
 	Word      string
+	Tell      func(body []byte, item *Item) error
 }
 
 // Times are the moments that the lists of the past take. They are fixed once for a clone, so that
@@ -59,11 +61,14 @@ type Times struct {
 	Since  time.Time
 }
 
+// AnswersStay is how long the server takes the start of an agent's answers at least, from the choice of it on.
+const AnswersStay = 29 * time.Hour
+
 const (
 	answersBack   = 72 * time.Hour
-	answersMost   = (5*24 + 18) * time.Hour
 	answersLeast  = 12 * time.Hour
-	answersOldest = (7*24 - 1) * time.Hour
+	answersKept   = 7 * 24 * time.Hour
+	answersOldest = answersKept - time.Hour
 	shares        = "0,0.01,0.1,0.5"
 )
 
@@ -71,7 +76,7 @@ const (
 // production ends at its own hour, a day or more before that copy was ready. The second half takes the
 // times that the first half stored, so the start of the answers leaves it hours until the server
 // refuses an older one.
-func ReadTimes(ctx context.Context, db *pgx.Conn, now time.Time) (Times, error) {
+func ReadTimes(ctx context.Context, db *pgx.Conn, now time.Time, stay time.Duration) (Times, error) {
 	var newest time.Time
 	if err := db.QueryRow(ctx, `select coalesce(max((answer->>'at')::timestamptz), max(created_at), now()) from asks`).Scan(&newest); err != nil {
 		return Times{}, Fail("the newest answer", err)
@@ -80,7 +85,7 @@ func ReadTimes(ctx context.Context, db *pgx.Conn, now time.Time) (Times, error) 
 		newest = now
 	}
 	since := newest.Add(-answersBack)
-	if earliest := now.Add(-answersMost); since.Before(earliest) {
+	if earliest := now.Add(stay - answersOldest); since.Before(earliest) {
 		since = earliest
 	}
 	return Times{Newest: newest, Since: since}, nil
@@ -189,7 +194,7 @@ func Lists(reader string) []List {
 		{Name: knownSessions, Ranked: ofUnseen, Rows: "sessions", Request: func(t Target, _ Times) Call {
 			return Call{Method: http.MethodGet, Person: reader, Path: "/api/v1/agents/known?" + url.Values{"id": t.sessions}.Encode()}
 		}},
-		{Name: agentsAnswers, Ranked: delivered, At: func(times Times) time.Time { return times.Since }, Rows: "items",
+		{Name: agentsAnswers, Tell: tellAnswers, Ranked: delivered, At: func(times Times) time.Time { return times.Since }, Rows: "items",
 			Request: func(t Target, times Times) Call {
 				return get("", "/api/v1/agents/"+url.PathEscape(t.ID)+"/answers", "since", times.Since.UTC().Format(time.RFC3339))
 			}},
@@ -289,6 +294,58 @@ func (l List) count(ctx context.Context, db *pgx.Conn, client *Client, times Tim
 		ids[i], who[i] = target.ID, target.Who
 	}
 	return []any{ids, who, counts}, nil
+}
+
+const ofAnID = 8
+
+func tellAnswers(body []byte, item *Item) error {
+	var all struct {
+		Items []struct {
+			ID string    `json:"id"`
+			At time.Time `json:"at"`
+		} `json:"items"`
+	}
+	if json.Unmarshal(body, &all) != nil {
+		return Refuse("the answers of a session have no ids and no times where they were expected")
+	}
+	item.IDs = []string{}
+	for _, one := range all.Items {
+		item.IDs = append(item.IDs, one.ID[:min(ofAnID, len(one.ID))]+"@"+strconv.FormatInt(one.At.Unix(), 36))
+	}
+	return nil
+}
+
+func tellPriorities(body []byte, item *Item) error {
+	var all struct {
+		Items []struct {
+			Work struct {
+				Closed *int64 `json:"closed_last_7_days"`
+			} `json:"work"`
+		} `json:"items"`
+	}
+	if json.Unmarshal(body, &all) != nil {
+		return Refuse("the priorities have no work where it was expected")
+	}
+	closed := int64(0)
+	for _, one := range all.Items {
+		if one.Work.Closed == nil {
+			return Refuse("a priority does not say how many of its issues closed in the last seven days")
+		}
+		closed += *one.Work.Closed
+	}
+	item.Aged = &closed
+	return nil
+}
+
+func tooOld(before, after []string, now time.Time) (missing, old int64) {
+	for _, one := range lacking(before, after) {
+		missing++
+		_, at, _ := strings.Cut(one, "@")
+		if seconds, err := strconv.ParseInt(at, 36, 64); err == nil && now.Sub(time.Unix(seconds, 0)) >= answersKept {
+			old++
+		}
+	}
+	return missing, old
 }
 
 // RowsIn counts the rows of an answer.

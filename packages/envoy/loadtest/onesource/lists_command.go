@@ -80,7 +80,7 @@ type listsInputs struct {
 	first, goOn, giveUp, close, noLimits, apart bool
 	own                                         bool
 	three                                       string
-	enough                                      time.Duration
+	enough, stay                                time.Duration
 	expected                                    Expected
 	line                                        string
 	logs, minutes                               places
@@ -112,6 +112,7 @@ func (in *listsInputs) flags(fs *flag.FlagSet) {
 	fs.BoolVar(&in.apart, "other-half-beside", false, "with -half, another run measures the other half at the same time on its own clone: each stores its own half alone, and the second one takes the items of the first and waits for its end before it judges")
 	fs.StringVar(&in.three, "part-three-alone", "", "run part 3 alone, without a load, on the one clone: deletion compares the build graph with the build deletes, and builds any two builds under these two names, of which the later one may lack an index")
 	fs.BoolVar(&in.own, "own-short-answers", false, "with -part-three-alone, an earlier run of these programs made the short answers that the clone holds, so they may stay")
+	fs.DurationVar(&in.stay, "answers-stay", AnswersStay, "how long the server has to take the start of an agent's answers, which it refuses once it is seven days old: shorter on a copy whose newest answers are old, and as long as both builds need until each has measured its lists")
 	fs.DurationVar(&in.enough, "enough-within", 0, "where the first hour of the head that counts keeps each limit, wait so long for the file enough in -answers, which says that the processors keep theirs: then the other two hours do not run")
 	fs.BoolVar(&in.first, "first-counts", false, "with -half 2, the first half has a result elsewhere, so the second one leaves out what the first has measured")
 	fs.BoolVar(&in.noLimits, "every-limit-missed", false, "judge as if the original build missed every limit, so that what one request takes of the database decides each number")
@@ -378,7 +379,7 @@ func (in *listsInputs) measuring(log *Log, needed []Build) (*Station, error) {
 			return nil, Refuse("-server is missing for the build " + Word(build))
 		}
 	}
-	station.Runs, station.Idle, station.Calm = in.runs, in.idle, in.calm
+	station.Runs, station.Idle, station.Calm, station.Stay = in.runs, in.idle, in.calm, in.stay
 	return station, nil
 }
 
@@ -563,7 +564,7 @@ func (in *listsInputs) processorsLater(log *Log) error {
 	for _, v := range verdicts {
 		switch {
 		case v.Pass || result == "fail":
-		case v.By == NoProcessors:
+		case v.By == NoProcessors, v.By == OtherMachines:
 			result = "no result for the CPU"
 		default:
 			result = "fail"

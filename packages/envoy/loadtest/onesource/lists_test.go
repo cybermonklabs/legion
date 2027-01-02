@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -198,21 +199,52 @@ func TestTheTimesCountBackFromTheNewestAnswer(t *testing.T) {
 	mustExec(t, conn, `create temp table asks (answer jsonb, created_at timestamptz)`)
 	for _, c := range []struct {
 		name          string
+		stay          time.Duration
 		answered      time.Time
 		newest, since time.Time
 	}{
-		{"a copy of yesterday", now.Add(-24 * time.Hour), now.Add(-24 * time.Hour), now.Add(-96 * time.Hour)},
-		{"an answer of tomorrow", now.Add(24 * time.Hour), now, now.Add(-72 * time.Hour)},
-		{"a copy of last week", now.Add(-7 * 24 * time.Hour), now.Add(-7 * 24 * time.Hour), now.Add(-138 * time.Hour)},
+		{"a copy of yesterday", onesource.AnswersStay, now.Add(-24 * time.Hour), now.Add(-24 * time.Hour), now.Add(-96 * time.Hour)},
+		{"an answer of tomorrow", onesource.AnswersStay, now.Add(24 * time.Hour), now, now.Add(-72 * time.Hour)},
+		{"a copy of last week", onesource.AnswersStay, now.Add(-7 * 24 * time.Hour), now.Add(-7 * 24 * time.Hour), now.Add(-138 * time.Hour)},
+		{"a copy of last week, for a run that measures its lists within 14 hours", 14 * time.Hour, now.Add(-137 * time.Hour), now.Add(-137 * time.Hour), now.Add(-153 * time.Hour)},
 	} {
 		mustExec(t, conn, `truncate pg_temp.asks`)
 		mustExec(t, conn, `insert into pg_temp.asks values (jsonb_build_object('at', $1::timestamptz), $1::timestamptz - interval '9 days'), (null, $1::timestamptz - interval '8 days')`, c.answered)
-		times, err := onesource.ReadTimes(context.Background(), conn, now)
+		times, err := onesource.ReadTimes(context.Background(), conn, now, c.stay)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !times.Newest.Equal(c.newest) || !times.Since.Equal(c.since) {
 			t.Errorf("%s: %v and %v; want %v and %v", c.name, times.Newest, times.Since, c.newest, c.since)
+		}
+	}
+}
+
+func TestAListThatGoesByAgeTellsItsRows(t *testing.T) {
+	t.Parallel()
+	said := map[onesource.Word]string{
+		"an agent's answers": `{"items": [{"id": "0197c5a4-1111-7abc-8def-0123456789ab", "at": "2027-01-02T00:00:00Z", "text": "a-planted-word"}, {"id": "short", "at": "2027-01-02T00:00:01Z"}]}`,
+		"the priorities":     `{"items": [{"work": {"closed_last_7_days": 3}}, {"work": {"closed_last_7_days": 4}}]}`,
+	}
+	for _, list := range slices.Concat(onesource.Lists("somebody"), onesource.Others("somebody")) {
+		body, tells := said[list.Name]
+		if (list.Tell != nil) != tells {
+			t.Errorf("%s tells its rows: %v", list.Name, !tells)
+		}
+		if !tells {
+			continue
+		}
+		var item onesource.Item
+		if err := list.Tell([]byte(body), &item); err != nil {
+			t.Fatal(err)
+		}
+		if list.Name == "the priorities" && (item.Aged == nil || *item.Aged != 7) || list.Name != "the priorities" && !slices.Equal(item.IDs, []string{"0197c5a4@" + strconv.FormatInt(time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC).Unix(), 36), "short@" + strconv.FormatInt(time.Date(2027, 1, 2, 0, 0, 1, 0, time.UTC).Unix(), 36)}) {
+			t.Errorf("%s tells %+v", list.Name, item)
+		}
+		for _, other := range []string{`[]`, `{"items": [{"work": 1, "at": 2}]}`} {
+			if err := list.Tell([]byte(other), &item); err == nil || strings.Contains(err.Error(), "planted") {
+				t.Errorf("%s takes %s: %v", list.Name, other, err)
+			}
 		}
 	}
 }
@@ -232,7 +264,7 @@ func TestACopyThatWasReadyLongAfterItsNewestAnswerStillGivesAnswers(t *testing.T
 	mustExec(t, conn, `insert into pg_temp.asks values (jsonb_build_object('at', $1::timestamptz), $1)`, newest)
 	mustExec(t, conn, `create temp table events (type text, actor jsonb, payload jsonb, created_at timestamptz, published_destinations text[])`)
 	mustExec(t, conn, `insert into pg_temp.events values ('ask.answered', '{"kind": "user"}', '{"id": "1"}', $1, '{notifications.agent.one}')`, newest)
-	times, err := onesource.ReadTimes(ctx, conn, begins)
+	times, err := onesource.ReadTimes(ctx, conn, begins, onesource.AnswersStay)
 	if err != nil {
 		t.Fatal(err)
 	}

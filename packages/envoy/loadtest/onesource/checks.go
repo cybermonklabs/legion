@@ -534,3 +534,30 @@ func Known(log *Log, said string, allowed []int64) error {
 	}
 	return nil
 }
+
+// AtItsEnd refuses a copy on which a worker still owes an old message its comment, or a comment its node:
+// nobody would know what the first build has done by itself.
+func (e Expected) AtItsEnd(ctx context.Context, log *Log, db *pgx.Conn) error {
+	if !e.Follows {
+		return nil
+	}
+	moved, err := column(ctx, db, `select 'yes' where to_regclass('public.moved_posts_copy') is not null`)
+	if err != nil {
+		return Fail("the old messages of the copy", err)
+	}
+	if len(moved) == 0 {
+		log.Say("this copy was made before the old messages became comments")
+		return nil
+	}
+	var done bool
+	var without int64
+	if err := db.QueryRow(ctx, `select coalesce((select bool_and(done) from public.moved_posts_copy), false),
+		(select count(*) from public.comments where node_kind is null and node_address is null)`).Scan(&done, &without); err != nil {
+		return Fail("the old messages of the copy", err)
+	}
+	log.Say("the old messages of the copy are comments", Yes("done", done), Count("comments_that_name_no_node", without))
+	if !done || without > 0 {
+		return Refuse("the copy is not at its end: an old message is no comment yet, or a comment names no node")
+	}
+	return nil
+}

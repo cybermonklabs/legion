@@ -645,6 +645,7 @@ func (r *run) close(ctx context.Context, n int, failed error) error {
 			r.judgeTwo(h)
 		}
 		h.Result.Hours, h.Result.Drift, h.Result.Left = r.used(), h.Drift, h.Left
+		h.Result.After, h.Result.Faults = h.After, h.Faults[ofTheClone]
 		h.Result.judge(r.options, r.head())
 		r.sayEnd(h)
 	}
@@ -758,9 +759,6 @@ func (r *run) measure(ctx context.Context, n int, h *Half) error {
 		if err := r.rig.Shut(ctx); err != nil {
 			return notBegun{Fail("the rights on the clone", err)}
 		}
-		if err := r.rig.Keep(ctx, false); err != nil {
-			return notBegun{err}
-		}
 		if err := r.due(ctx, h, beforeServers); err != nil {
 			return notBegun{err}
 		}
@@ -771,6 +769,9 @@ func (r *run) measure(ctx context.Context, n int, h *Half) error {
 			if err := r.rig.Anew(ctx); err != nil {
 				return notBegun{err}
 			}
+		}
+		if err := r.rig.Keep(ctx, false); err != nil {
+			return notBegun{err}
 		}
 		if err := r.rig.Serve(ctx, h.Serving); err != nil {
 			return notBegun{Fail("starting the first build on the clone", err)}
@@ -1131,16 +1132,7 @@ func (r *run) sets(ctx context.Context, h *Half, name string) error {
 }
 
 func (l *Log) turns(build Build, items []Item) {
-	best, worst := math.Inf(1), 0.0
-	for _, item := range items {
-		for _, round := range item.Rounds {
-			for _, fixed := range round.Fixed {
-				if fixed > 0 {
-					best, worst = min(best, fixed), max(worst, fixed)
-				}
-			}
-		}
-	}
+	best, worst := calculationsOf(items)
 	if worst == 0 {
 		return
 	}
@@ -1243,7 +1235,7 @@ func (r *run) loads(ctx context.Context, n int, h *Half, letter Word, build Buil
 	if n == 1 {
 		half = firstHalf
 	}
-	if h.Enough {
+	if h.Enough && build == r.head() {
 		r.log.Say(oneHourIsEnough, Name("half", half), Name("build", Word(build)))
 	}
 	r.log.counted(half, h.Clone.Name, h.counted(build))
@@ -1254,9 +1246,11 @@ func (r *run) enough(ctx context.Context, h *Half, build Build, place int) (bool
 	first := loadOf(build, 1)
 	hour, there := h.Loads[first]
 	switch {
+	case build != r.head():
+		return false, nil
 	case h.Enough:
 		return true, nil
-	case build != r.head() || place != 2 || !there || r.options.EnoughWithin == 0:
+	case place != 2 || !there || r.options.EnoughWithin == 0:
 		return false, nil
 	case len(hour.Missed()) > 0:
 		r.log.Say("the first hour that counts misses a limit, so the other two run", Name("hour", Word(first)), Count("missed", len(hour.Missed())))
@@ -1427,3 +1421,17 @@ func (r *run) wait(ctx context.Context, long time.Duration) error {
 }
 
 func hours(n float64) time.Duration { return time.Duration(n * float64(time.Hour)) }
+
+func calculationsOf(items []Item) (best, worst float64) {
+	best = math.Inf(1)
+	for _, item := range items {
+		for _, round := range item.Rounds {
+			for _, fixed := range round.Fixed {
+				if fixed > 0 {
+					best, worst = min(best, fixed), max(worst, fixed)
+				}
+			}
+		}
+	}
+	return best, worst
+}

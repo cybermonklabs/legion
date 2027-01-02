@@ -1053,13 +1053,15 @@ The pages are compared set by set: an item fails where it reads over a tenth and
 Where the later build deletes a column, a table or an index, nothing comes back for it, and the run ends where anything else is missing.
 The result names what has gone and each index that only the later build has.
 A round after which the statistics are not those of its set is for a person.
-For part 2 the copy keeps its statistics from before its first server, and where a statement runs another plan in the later build, the result says which plan those would have given.
+Times compare only where the fixed calculation at its fastest is as fast with both builds, within a tenth.
+Otherwise the result names both values, and no verdict by time counts, while one by pages does.
+For part 2 the copy keeps its statistics from right before its first server, and where a statement runs another plan in the later build, the result says which plan those would have given.
 
 Part 3 compares the head right before the deletion with the build that deletes.
 An item fails that reads over a tenth and over ten pages more, or whose median is over a tenth and over 5 ms longer.
 The time of a list and of a write is that of its statements, so a trigger that waits for the end of its transaction counts.
 The server that answers alone does not wait for the disk at a commit (`synchronous_commit = off`), since that wait says nothing about a build.
-Where the whole request of a write is over a tenth and over 5 ms longer and its statements are not, the result names it, and a person decides: no statement shows a trigger that only calculates.
+Where the whole request of a write is over a tenth and over 5 ms longer and its statements are not, three more rounds run, and then the median of the request decides: no statement shows a trigger that only calculates.
 An item that is named runs in three more rounds, once, and each of its runs counts.
 For a write, its whole group runs again, on another issue of the same size.
 The head before the deletion has two passes, and an item that differs clearly between them gets its three more rounds before the `rollout`, since nobody can measure that head later.
@@ -1160,6 +1162,9 @@ Where the program can send under nine tenths of a family alone, as with websocke
 The result names each statement that got dearer, that runs another plan or that only one build sends, however small it is, and the time of the whole request beside the sum.
 
 A list that returns over a tenth fewer rows on the second copy, whose data are older, has to pass for each row too.
+Where it takes more for each row, or returns none, the result asks for the statements of both builds from one moment on one copy.
+The answers of an agent tell each of their rows: one that is missing with the later build has to be over seven days old by then.
+The server refuses a start of these answers that is so old, and `-answers-stay` says how long both builds need it.
 
 The list of an agent's answers begins 72 hours before the newest answer of the copy, but at most 5 days and 18 hours before the first half, since the server refuses a start over 7 days ago.
 The second half takes the start that the first one stored.

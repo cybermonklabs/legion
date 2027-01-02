@@ -180,6 +180,8 @@ type hourLine struct {
 	Old          bool      `json:"old_work"`
 	Head         Build     `json:"head"`
 	OriginalHalf Word      `json:"original_half"`
+	Part         Word      `json:"part"`
+	AnotherSpeed bool      `json:"another_speed"`
 
 	enough map[string]bool
 }
@@ -202,7 +204,7 @@ func eachLine(logs [][]byte, do func(hourLine)) error {
 }
 
 func hoursOf(logs [][]byte) (map[string]Hour, *hourLine, error) {
-	hours, enough := map[string]Hour{}, map[string]bool{}
+	hours, enough, slower := map[string]Hour{}, map[string]bool{}, false
 	var needs *hourLine
 	err := eachLine(logs, func(line hourLine) {
 		switch line.What {
@@ -214,6 +216,10 @@ func hoursOf(logs [][]byte) (map[string]Hour, *hourLine, error) {
 			hours[placeOf(line.Half, line.Build, line.Place)] = hour
 		case oneHourIsEnough:
 			enough[placeOf(line.Half, line.Build, 0)] = true
+		case speedsOfBoth:
+			if line.Part == partTwoIs {
+				slower = line.AnotherSpeed
+			}
 		case processorsLater:
 			needs = &line
 		}
@@ -224,7 +230,7 @@ func hoursOf(logs [][]byte) (map[string]Hour, *hourLine, error) {
 	if needs == nil || needs.Head == "" || needs.Head == Original || needs.OriginalHalf == "" {
 		return nil, nil, Refuse("no log says what the reading of the processors needs, so part 2 has not come to its end")
 	}
-	needs.enough = enough
+	needs.enough, needs.AnotherSpeed = enough, slower
 	return hours, needs, nil
 }
 
@@ -256,12 +262,18 @@ func brokenIn(line hourLine) string {
 // NoProcessors says that too few hours have each minute of the processors, which is neither a pass nor a miss.
 const NoProcessors Word = "under two of the three hours have each minute of the processors"
 
+// OtherMachines says that the two clones ran on machines of another speed, whose shares do not compare.
+const OtherMachines Word = "the two builds ran on machines of another speed"
+
+const speedsOfBoth Word = "the fixed calculation at its fastest with each build"
+
 const oneHourIsEnough Word = "the first hour of this build that counts is enough, so the other two did not run"
 
 // JudgeProcessors judges the database's processors in the runs of part 2. logs are the logs of the
 // halves, and first and second the minutes of the two clones. An hour with a missing minute gives no
-// value. Of two hours the one counts that is worse for the head, and one alone gives no result, unless the
-// log says that the first hour of the head is enough: then it has to keep both limits. With
+// value, and clones on machines of another speed give no result. Of two hours the one counts that is worse for the head, and one alone gives no result, unless the
+// log says that the first hour of the head is enough: then it has to keep both limits, and where it misses one
+// there is no result, since the other two hours have to run. With
 // under two hours of the original build, the head passes where it keeps the limit in three whole hours.
 // An hour of the original build in which old work of the servers ran gives no value, and one of the head
 // counts as it is.
@@ -311,13 +323,17 @@ func JudgeProcessors(log *Log, logs [][]byte, first, second Minutes) ([]Verdict,
 		v := Verdict{Number: n.Name, Limit: n.Limit, Original: before, Head: after, By: NoProcessors, IncompleteHours: incomplete}
 		switch {
 		case len(head) == 1:
-			if value, whole := head[0].value(n.Name); whole {
-				v.By, v.Head, v.Pass = byLimit, value, value <= n.Limit
+			value, whole := head[0].value(n.Name)
+			if v.Head = value; whole && value <= n.Limit {
+				v.By, v.Pass = byLimit, true
 			}
 		case measured && known && (after <= n.Limit || before <= n.Limit), eachKeeps(head, n):
 			v.By, v.Pass = byLimit, after <= n.Limit
 		case measured && known:
 			v.By, v.Pass = byProcessors, after <= (1+tenth)*before
+		}
+		if needs.AnotherSpeed && v.By != NoProcessors {
+			v.By, v.Pass, v.Open = OtherMachines, false, true
 		}
 		verdicts = append(verdicts, v)
 	}

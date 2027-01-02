@@ -90,6 +90,7 @@ type world struct {
 	beyond                                      map[onesource.Build]map[string]onesource.Sends
 	rounds                                      map[onesource.Build][]onesource.Round
 	unfilled                                    map[onesource.Build][]string
+	ids                                         map[onesource.Build][]string
 }
 
 func newWorld() *world {
@@ -263,7 +264,7 @@ func (w *world) Alone(_ context.Context, build onesource.Build, pass onesource.P
 	if runs, set := w.runs[build]; set {
 		item.Runs = runs
 	}
-	item.Rounds = w.rounds[build]
+	item.Rounds, item.IDs = w.rounds[build], w.ids[build]
 	if pass.AtStart && w.then != nil {
 		item.Plans, item.Otherwise = map[string]onesource.Plan{"1": {}}, w.then
 	}
@@ -703,6 +704,9 @@ func TestTheDatabaseStartsAnewBeforeEachBuildThatIsMeasured(t *testing.T) {
 		"vacuum, down, serve graph, alone graph", "vacuum, down, serve deletes, alone deletes"}
 	if !slices.Equal(before, want) {
 		t.Errorf("around each new start of the database run %q; want %q", before, want)
+	}
+	if want := "false after anew of half 1"; w.sets[0] != want {
+		t.Errorf("the statistics of the start are kept %s; want %s", w.sets[0], want)
 	}
 }
 
@@ -1446,20 +1450,20 @@ func TestABrokenHourRunsAgainAndCountsAgainstTheHead(t *testing.T) {
 func TestAListWithFewerRowsHasToPassByWhatItTakesForEachRow(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
-		name               string
-		before, head, rows float64
-		pass, both         bool
+		name       string
+		head, rows float64
+		pass       bool
 	}{
-		{"as much for each row", 0.8, 0.8, 80, true, false},
-		{"a tenth more for each row", 0.8, 0.88, 80, true, false},
-		{"more for each row, and no more than the release before", 0.95, 1, 80, true, true},
-		{"more for each row, and more than the release before", 0.8, 1, 80, false, true},
+		{"as much for each row", 0.8, 80, true},
+		{"a tenth more for each row", 0.88, 80, true},
+		{"more for each row", 1, 80, false},
+		{"no row", 0.01, 0, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			w := newWorld()
-			for build, cost := range map[onesource.Build]float64{onesource.BeforeThem: c.before, onesource.Graph: c.head, onesource.Deletes: c.head} {
-				w.rows[build], w.cost[build] = c.rows, cost
+			for _, build := range []onesource.Build{onesource.Graph, onesource.Deletes} {
+				w.rows[build], w.cost[build] = c.rows, c.head
 			}
 			w.passes(t, usual())
 			verdicts := w.result().PartTwo
@@ -1467,8 +1471,11 @@ func TestAListWithFewerRowsHasToPassByWhatItTakesForEachRow(t *testing.T) {
 				t.Fatalf("the verdicts are %+v; want one for the list with fewer rows", verdicts)
 			}
 			v := verdicts[2]
-			if both := strings.Contains(string(v.By), "before the head's pull requests"); v.Pass != c.pass || both != c.both || w.result().PartTwoPassed != c.pass {
-				t.Errorf("the verdict is %+v; want pass %v, by both steps %v", v, c.pass, c.both)
+			if other := strings.Contains(string(v.By), "from one moment on one clone"); v.Pass != c.pass || v.Open == c.pass || other == c.pass || w.result().PartTwoPassed != c.pass || w.exit == onesource.PartFailed {
+				t.Errorf("the verdict is %+v with the end %d; want pass %v, or the other way", v, w.exit, c.pass)
+			}
+			if rows := w.result().Returned[onesource.ControlSubject]; rows != [2]int64{100, int64(c.rows)} {
+				t.Errorf("the result says that the list returned %v rows; want 100 and %v", rows, c.rows)
 			}
 		})
 	}
@@ -1476,6 +1483,119 @@ func TestAListWithFewerRowsHasToPassByWhatItTakesForEachRow(t *testing.T) {
 	w.rows[onesource.Graph], w.rows[onesource.Deletes] = 90, 90
 	if w.passes(t, usual()); len(w.result().PartTwo) != 2 {
 		t.Errorf("a list with a tenth fewer rows is judged by its rows: %+v", w.result().PartTwo)
+	}
+}
+
+func TestARowThatIsMissingWithTheHeadHasToBeTooOld(t *testing.T) {
+	t.Parallel()
+	row := func(w *world, id string, ago time.Duration) string {
+		return id + "@" + strconv.FormatInt(w.now.Add(-ago).Unix(), 36)
+	}
+	for _, c := range []struct {
+		name string
+		with func(w *world) (original, head []string)
+		exit int
+	}{
+		{"each row is there", func(w *world) ([]string, []string) { all := []string{row(w, "a", time.Hour)}; return all, all }, 0},
+		{"one has become too old", func(w *world) ([]string, []string) {
+			return []string{row(w, "a", time.Hour), row(w, "b", 7*24*time.Hour-time.Hour)}, []string{row(w, "a", time.Hour)}
+		}, 0},
+		{"one is missing and not too old", func(w *world) ([]string, []string) {
+			return []string{row(w, "a", time.Hour), row(w, "b", 6*24*time.Hour)}, []string{row(w, "a", time.Hour)}
+		}, onesource.PartFailed},
+	} {
+		w := newWorld()
+		original, head := c.with(w)
+		w.ids = map[onesource.Build][]string{onesource.Original: original, onesource.Graph: head}
+		if out := w.passes(t, usual()); w.exit != c.exit || !strings.Contains(out, `"the rows of a list that goes by their age"`) {
+			t.Errorf("%s: the run ends with %d, %q", c.name, w.exit, w.result().NotPassed)
+		}
+	}
+}
+
+func TestTimesOfTwoMachinesCompareOnlyWhereBothAreAsFast(t *testing.T) {
+	t.Parallel()
+	const graph, deletes = onesource.Graph, onesource.Deletes
+	rounds := func(fixed float64) []onesource.Round {
+		return slices.Repeat([]onesource.Round{{Fixed: [2]float64{fixed, fixed + 50}}}, 3)
+	}
+	for _, c := range []struct {
+		name    string
+		two     float64
+		three   float64
+		loads   map[string]float64
+		cost    map[onesource.Build]float64
+		medians map[onesource.Build]float64
+		exit    int
+		of      string
+	}{
+		{name: "both are as fast", two: 105, three: 109},
+		{name: "the head of part 2 runs on a faster machine", two: 80, three: 100, exit: onesource.NotJudged, of: "part 2"},
+		{name: "it runs on a slower one and misses a limit", two: 120, three: 100, loads: map[string]float64{"graph-1": 400, "graph-2": 400}, exit: onesource.NotJudged, of: "part 2"},
+		{name: "it runs on one as fast and misses a limit", two: 100, three: 100, loads: map[string]float64{"graph-1": 400, "graph-2": 400}, exit: onesource.PartFailed},
+		{name: "the later build of part 3 runs on a faster machine", two: 100, three: 80, exit: onesource.NotJudged, of: "part 3"},
+		{name: "it takes longer on a slower one", two: 100, three: 120, medians: map[onesource.Build]float64{deletes: 40}, exit: onesource.NotJudged, of: "part 3"},
+		{name: "it takes longer on one as fast", two: 100, three: 100, medians: map[onesource.Build]float64{deletes: 40}, exit: onesource.PartFailed},
+		{name: "it reads more on a slower one", two: 100, three: 120, cost: map[onesource.Build]float64{deletes: 2}, exit: onesource.PartFailed, of: "part 3"},
+	} {
+		w := newWorld()
+		w.worked, w.fixed = map[onesource.Build]float64{onesource.Original: 1, graph: 1}, map[onesource.Build]float64{onesource.Original: 100, graph: c.two}
+		w.rounds = map[onesource.Build][]onesource.Round{graph: rounds(100), deletes: rounds(c.three)}
+		maps.Copy(w.loads, c.loads)
+		maps.Copy(w.cost, c.cost)
+		maps.Copy(w.medians, c.medians)
+		out := w.passes(t, usual())
+		said := strings.Join(w.result().NotPassed, "; ")
+		if w.exit != c.exit || strings.Contains(said, "machines of another speed") != (c.of != "") || !strings.Contains(said, c.of) || strings.Count(out, `"the fixed calculation at its fastest with each build"`) != 2 {
+			t.Errorf("%s: the run ends with %d: %s; want %d and %q", c.name, w.exit, said, c.exit, c.of)
+		}
+	}
+}
+
+func TestOnOneCloneANumberThatTheHeadMissesIsNoResultYet(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		clone map[int]string
+		exit  int
+	}{{map[int]string{2: "clone-1"}, onesource.NotJudged}, {nil, onesource.PartFailed}} {
+		w := newWorld()
+		w.names, w.loads = c.clone, map[string]float64{"graph-1": 400, "graph-2": 400}
+		if w.passes(t, usual()); w.exit != c.exit {
+			t.Errorf("with the clones %v it ends with %d, %q; want %d", c.clone, w.exit, w.result().NotPassed, c.exit)
+		}
+	}
+}
+
+func TestPartThreeAloneWaitsForTheWorkThatSomebodyNames(t *testing.T) {
+	t.Parallel()
+	w, options := newWorld(), usual()
+	options.Half, options.Three, options.FaultsGoOn = 2, onesource.ThreeBuilds, true
+	options.Answers = answered(onesource.Answers{OneTime: map[string]onesource.Word{"a_repair": onesource.WaitForIt}})
+	once := onesource.Waiting{Table: "a_repair", Rows: 1}
+	w.behind, w.faults = [][]onesource.Waiting{{once}, {once}, {}}, 5
+	w.passes(t, options)
+	if looks := strings.Count(strings.Join(w.acts, ";"), "behind"); looks != 3 {
+		t.Errorf("it looks %d times at the work that a build does once", looks)
+	}
+	if w.result().Faults != 5 {
+		t.Errorf("the result names %d rows that differ from the graph", w.result().Faults)
+	}
+}
+
+func TestOnlyTheHeadHasOneHourThatIsEnough(t *testing.T) {
+	t.Parallel()
+	w, options := newWorld(), usual()
+	w.gone = map[int]bool{1: true}
+	options.Answers, options.EnoughWithin = answered(onesource.Answers{Enough: "graph-1"}), time.Minute
+	w.dies = "drop"
+	first, _, lost := w.run(t, options)
+	if !lost {
+		t.Fatal("the pod stands")
+	}
+	second := w.passes(t, options)
+	const enough = `"what":"the first hour of this build that counts is enough, so the other two did not run","half":"second","build":"`
+	if strings.Contains(first+second, enough+"original") || !strings.Contains(first, enough+"graph") || !w.kept[1].Enough || len(w.loadsRun("original")) != 4 || len(w.loadsRun("graph")) != 2 {
+		t.Errorf("the original build runs %q and the head %q", w.loadsRun("original"), w.loadsRun("graph"))
 	}
 }
 
@@ -1623,7 +1743,7 @@ func TestOnlyTheDeletionAndTheControlTakeWhatTheKeptStatisticsHold(t *testing.T)
 	}
 }
 
-func TestAWriteThatTakesLongerAndNotByItsStatementsIsForAPersonToDecide(t *testing.T) {
+func TestAWriteThatTakesLongerAfterSixRoundsFailsAlsoWhereItsStatementsDoNot(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
 		slows          func(build onesource.Build, pass int) float64
@@ -1633,7 +1753,7 @@ func TestAWriteThatTakesLongerAndNotByItsStatementsIsForAPersonToDecide(t *testi
 		"each pass takes as long": {nil, 0, 0, 0},
 		"the deletion takes longer": {func(build onesource.Build, _ int) float64 {
 			return map[onesource.Build]float64{onesource.Deletes: 20}[build]
-		}, 1, 0, onesource.NotJudged},
+		}, 1, 0, onesource.PartFailed},
 		"the first pass of the head takes longer": {func(_ onesource.Build, pass int) float64 { return map[int]float64{3: 20}[pass] }, 0, 1, 0},
 	} {
 		w := newWorld()

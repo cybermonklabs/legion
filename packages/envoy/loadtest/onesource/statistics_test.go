@@ -100,6 +100,34 @@ func TestEachOpenConnectionPlansWithTheStatisticsThatAreBroughtBack(t *testing.T
 	}
 }
 
+func TestTheRowOfALargeTableChangesWithEachSet(t *testing.T) {
+	t.Parallel()
+	ctx, conn := context.Background(), connected(t)
+	mustExec(t, conn, `create table public.leaves as select n as id from generate_series(1, 50) n`)
+	if err := onesource.KeepSets(ctx, conn); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, conn, `update kept_statistics.relations set reltuples = 20000000, relpages = 90000 where relation = 'leaves'`)
+	places := func() string {
+		all, err := onesource.Column(ctx, conn, `select ctid::text from pg_class where oid = 'public.leaves'::regclass`)
+		if err != nil || len(all) != 1 {
+			t.Fatal(all, err)
+		}
+		return all[0]
+	}
+	var had []string
+	for range 3 {
+		if err := onesource.Bring(ctx, conn, 1); err != nil {
+			t.Fatal(err)
+		}
+		if now := places(); slices.Contains(had, now) {
+			t.Errorf("the row of the table stays at %s, so no connection plans anew", now)
+		} else {
+			had = append(had, now)
+		}
+	}
+}
+
 func TestATableThatNobodyHadReadHasNoStatisticsAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

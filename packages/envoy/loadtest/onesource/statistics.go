@@ -132,7 +132,7 @@ func bringing(set int) []string {
 		fmt.Sprintf(`select count(pg_restore_attribute_stats(`+named+`, 'attname', k.attribute, 'inherited', k.inherited, `+spelled(ofColumns, "'%[1]s', k.%[1]s")+`))
 			from `+statisticsIn+`.columns k join pg_class c on c.relnamespace = 'public'::regnamespace and c.relname = k.relation
 			join pg_attribute a on a.attrelid = c.oid and a.attname = k.attribute and not a.attisdropped where k.set = %d`, set),
-		`select count(pg_restore_relation_stats(` + named + `, 'reltuples', (k.reltuples + 1)::real)) ` + from,
+		`select count(pg_restore_relation_stats(` + named + `, 'relpages', k.relpages + 1, 'reltuples', k.reltuples)) ` + from,
 		relations,
 	}
 }

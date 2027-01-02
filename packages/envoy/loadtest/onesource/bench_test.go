@@ -533,6 +533,37 @@ func TestARequestCountsWhatItSendsItsCommitsAndWhatNobodySends(t *testing.T) {
 	}
 }
 
+func TestAStatementOfATriggerCountsAlsoWhereTheServerSendsIt(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	bench, _ := opened(t, 0)
+	if err := onesource.Named(ctx, bench.DB); err != nil {
+		t.Skip("PostgreSQL counts no statements here: ", err)
+	}
+	mustExec(t, bench.DB, `create extension if not exists pg_stat_statements`)
+	mustExec(t, bench.DB, `create function looks() returns trigger language plpgsql as $$ begin execute 'select min(id) from notes where id > $1' using 1; return new; end $$;
+		create trigger looks after insert on light for each row execute function looks()`)
+	server, err := pgx.Connect(ctx, bench.Tap.DSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = server.Close(ctx) }()
+	mustExec(t, server, `set pg_stat_statements.track = 'all'`)
+	const both = `select min(id) from notes where id > $1`
+	mustExec(t, server, both, 1)
+	taken, err := bench.Takes(ctx, nil, func(context.Context) error { mustExec(t, server, `insert into light values ($1)`, 1); return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err := onesource.Column(ctx, bench.DB, `select distinct queryid::text from pg_stat_statements where query = '`+both+`' and dbid = (select oid from pg_database where datname = current_database())`)
+	if err != nil || len(found) != 1 {
+		t.Fatal(found, err)
+	}
+	if _, aside := taken.Aside[found[0]]; aside || taken.Calls[found[0]] != 1 {
+		t.Errorf("the statement of the trigger counts %v times, aside %v", taken.Calls[found[0]], aside)
+	}
+}
+
 func TestALaterRequestOfAListSaysWhatItsStatementsTake(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

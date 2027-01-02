@@ -104,9 +104,30 @@ func TestTheProcessorsOfTheOneHourThatIsEnoughHaveToKeepTheirLimits(t *testing.T
 			t.Fatalf("%s: %v, %+v", c.name, err, got)
 		}
 		for i, want := range []bool{c.p95, c.max} {
-			if got[i].Pass != want || (got[i].By == "against its limit") != c.whole {
+			if got[i].Pass != want || (got[i].By == onesource.NoProcessors) == want || c.whole && got[i].Head != c.share {
 				t.Errorf("%s: %+v; want pass %v", c.name, got[i], want)
 			}
+		}
+	}
+}
+
+func TestTheProcessorsOfMachinesOfAnotherSpeedGiveNoResult(t *testing.T) {
+	t.Parallel()
+	for fast, want := range map[float64]onesource.Word{105: "the median of the three runs against its limit", 80: onesource.OtherMachines} {
+		w := newWorld()
+		w.worked, w.fixed = map[onesource.Build]float64{onesource.Original: 1, onesource.Graph: 1}, map[onesource.Build]float64{onesource.Original: 100, onesource.Graph: fast}
+		out := w.passes(t, usual())
+		var halves [2]onesource.Minutes
+		for i, half := range []string{"first", "second"} {
+			minutes, err := onesource.ReadMinutes(minutesFor(t, half, out, func(string, int) (float64, bool) { return 0.4, true }))
+			if err != nil {
+				t.Fatal(err)
+			}
+			halves[i] = minutes
+		}
+		got, err := onesource.JudgeProcessors(onesource.NewLog(io.Discard, time.Now), [][]byte{[]byte(out)}, halves[0], halves[1])
+		if err != nil || len(got) != 2 || got[0].By != want || got[0].Pass != (fast > 100) {
+			t.Errorf("a machine at %v of 100: %+v, %v; want %q", fast, got, err, want)
 		}
 	}
 }
