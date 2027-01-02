@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -716,7 +717,31 @@ func TestAFullPoolKeepsNoLossOut(t *testing.T) {
 	}
 
 	requireFull("before the loss")
-	requireCut(t, s.dispatch.RemovePerson(t, private, loses.name), lost)
+	gone := s.dispatch.RemovePerson(t, private, loses.name)
+	for !lost.conn.IsClosed() && time.Since(gone) < 9*time.Second {
+		time.Sleep(time.Second)
+		t.Logf("%s after the loss:\n%s", time.Since(gone).Round(time.Millisecond), valueOf[string](t, s.cutStand, `select concat_ws(E'\n', 'NOW', clock_timestamp(), 'CONNECTIONS',
+			(select string_agg(concat_ws(' ', pid, backend_start::time, state, wait_event_type, wait_event, state_change::time, left(regexp_replace(query, '\s+', ' ', 'g'), 180)), E'\n' order by backend_start) from pg_stat_activity where datname = current_database()),
+			'LOSSES', (select string_agg(concat_ws(' ', id, person, project, received_at, cardinality(tokens)), E'\n') from access_losses),
+			'CUTS', (select string_agg(to_jsonb(c)::text, E'\n') from "broker_test"."nats_cuts" c),
+			'TOKENS', (select string_agg(concat_ws(' ', request_id, active, request #>> '{session,extra,person}', request #>> '{session,extra,projects}'), E'\n') from oauth_access_tokens))`))
+	}
+	t.Logf("closed %t after %s", lost.conn.IsClosed(), time.Since(gone))
+	for i, copyOf := range s.brokers {
+		_ = copyOf.Cmd.Process.Signal(syscall.SIGQUIT)
+		<-copyOf.Exited
+		said, stacks, _ := strings.Cut(copyOf.Log(), "SIGQUIT: quit")
+		lines := strings.Split(said, "\n")
+		for _, line := range lines[max(0, len(lines)-120):] {
+			t.Logf("copy %d: %s", i, line[:min(len(line), 700)])
+		}
+		for _, stack := range strings.Split(stacks, "\n\n") {
+			if strings.Contains(stack, "internal/cipher/") || strings.Contains(stack, "cmd/cipherd") {
+				t.Logf("copy %d: %s", i, stack[:min(len(stack), 3500)])
+			}
+		}
+	}
+	t.FailNow()
 	for range 2 {
 		const lastBeat = `select max(last_serving_at) from broker_serving`
 		// A token request holds its connection for longer than this.
