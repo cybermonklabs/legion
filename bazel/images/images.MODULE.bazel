@@ -108,6 +108,11 @@ oci.pull(
     ],
 )
 oci.pull(
+    name = "joined_checker_worker",
+    digest = "sha256:c9d5d67bc87299644ba26e40a5353bf85643e15437de120f9c2852298e01d6b9",
+    image = "ghcr.io/cybermonklabs/legion-worker",
+)
+oci.pull(
     name = "postgres_entrypoint_source",
     digest = "sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11",
     image = "docker.io/pgvector/pgvector",
@@ -154,6 +159,7 @@ use_repo(
     "ci_ubuntu_24_04",
     "ci_ubuntu_24_04_linux_amd64",
     "ci_ubuntu_24_04_linux_arm64_v8",
+    "joined_checker_worker",
     "postgres_entrypoint_source",
     "postgres_entrypoint_source_linux_amd64",
     "postgres_entrypoint_source_linux_arm64",

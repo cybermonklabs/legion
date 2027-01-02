@@ -191,6 +191,7 @@ PART_TESTS = (
 def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
     installed = joined_checker_upgrade_writers("joined_checker_upgrade")
     postgres = "//bazel/images:ci_pgvector_textsearch"
+    worker = "//bazel/images:joined_checker_worker"
     go_test_part(
         name = "joined_checker_upgrade_live_test",
         size = "large",
@@ -206,9 +207,10 @@ def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
             daemon_test_env,
             LEGION_TEST_JOINED_AGENT_SECRETS = "$(rlocationpath //packages/envoy/cmd/cipher:cipher)",
             LEGION_TEST_JOINED_POSTGRES_IMAGE = IMAGE_TAGS[postgres],
+            LEGION_TEST_JOINED_WORKER_IMAGE = IMAGE_TAGS[worker],
             **installed.env
         ),
-        images = [postgres],
+        images = [postgres, worker],
         services = [],
         shared = True,
         tags = [

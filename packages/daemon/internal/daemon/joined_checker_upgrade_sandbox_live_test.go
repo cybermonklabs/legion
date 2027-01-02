@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -40,7 +41,22 @@ const (
 	joinedSandboxBrokerAudience = "legion-broker-pod"
 	joinedSandboxExchange       = "legion-broker-exchange"
 	joinedSandboxDSNKey         = "SESSION_DSN"
+	joinedSandboxWorkerPlugins  = "/home/legion/.omp/profiles/legion/plugins"
 )
+
+var joinedSandboxWorkerPaths = []string{
+	"/usr",
+	"/opt/chromium-launcher",
+	"/opt/codegraph",
+	"/opt/go",
+	"/opt/language-servers",
+	"/opt/legion/bin/kubectl",
+	"/opt/legion/claude-code",
+	"/opt/legion/claude-envoy",
+	"/opt/node",
+	"/opt/omp-plugins",
+	joinedSandboxWorkerPlugins,
+}
 
 type installedJoinedSandboxImage struct {
 	build installedJoinedBuild
@@ -59,6 +75,7 @@ type installedJoinedSandbox struct {
 	daemonLogin  string
 	workerDir    string
 	workerBinary string
+	workerRoot   string
 	hostBun      string
 	hostOMP      string
 	gitRoot      string
@@ -84,7 +101,42 @@ type installedJoinedSandboxIdentity struct {
 	start            uint64
 }
 
-func newInstalledJoinedSandbox(t *testing.T, f *installedJoinedDispatch, a installedJoinedBuild, omp, home, worker string) *installedJoinedSandbox {
+func stageInstalledJoinedWorker(t *testing.T) string {
+	t.Helper()
+	image := os.Getenv("LEGION_TEST_JOINED_WORKER_IMAGE")
+	if image == "" {
+		t.Fatal("the installed proof needs its declared Docker worker image")
+	}
+	root := t.TempDir()
+	name := "legion-joined-worker-" + uuid.NewString()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	defer cancel()
+	created, err := exec.CommandContext(ctx, "docker", "create", "--pull=never", "--network=none",
+		"--cpus=1", "--memory=512m", "--name", name, image, "true").CombinedOutput()
+	if err != nil {
+		t.Fatalf("open the installed proof's worker image %s: %v: %s", image, err, created)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if output, err := exec.CommandContext(ctx, "docker", "rm", "-v", name).CombinedOutput(); err != nil {
+			t.Errorf("remove the installed proof's worker image container: %v: %s", err, output)
+		}
+	}()
+	for _, path := range joinedSandboxWorkerPaths {
+		dest := filepath.Join(root, path)
+		if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if output, err := exec.CommandContext(ctx, "docker", "cp", name+":"+path, dest).CombinedOutput(); err != nil {
+			t.Fatalf("copy %s from worker image %s: %v: %s", path, image, err, output)
+		}
+	}
+	t.Logf("installed sandbox worker filesystem staged from %s", image)
+	return root
+}
+
+func newInstalledJoinedSandbox(t *testing.T, f *installedJoinedDispatch, a installedJoinedBuild, omp, home, worker, workerRoot string) *installedJoinedSandbox {
 	t.Helper()
 	root := t.TempDir()
 	enter := filepath.Join(root, "pod.sh")
@@ -121,7 +173,7 @@ func newInstalledJoinedSandbox(t *testing.T, f *installedJoinedDispatch, a insta
 	s := &installedJoinedSandbox{
 		t: t, dispatch: f, cluster: newIssueSandboxAPI(), home: home, root: root, enter: enter,
 		agentSecrets: agentSecrets, images: map[string]installedJoinedSandboxImage{}, pods: map[string]*installedJoinedSandboxPod{},
-		workerDir: filepath.Dir(worker), workerBinary: workerBinary,
+		workerDir: filepath.Dir(worker), workerRoot: workerRoot, workerBinary: workerBinary,
 		hostBun: bun, hostOMP: os.Getenv("LEGION_TEST_OMP"), gitRoot: gitRoot,
 		daemonLogin: f.broker.file("sandbox-daemon-login", f.broker.broker.MintAccountPodToken(t, ciphertest.DelegationDaemonAccount, uuid.NewString(), time.Hour)),
 	}
@@ -452,6 +504,14 @@ func (s *installedJoinedSandbox) container(pod *installedJoinedSandboxPod, conta
 		mount(file, file, true)
 	}
 	mount(s.home, launcher.Home, false)
+	profileName := "joined-" + pod.image.build.Commit[:12]
+	for _, path := range joinedSandboxWorkerPaths {
+		target := path
+		if path == joinedSandboxWorkerPlugins {
+			target = filepath.Join(launcher.Home, ".omp", "profiles", profileName, "plugins")
+		}
+		mount(filepath.Join(s.workerRoot, path), target, true)
+	}
 	mountsByDepth := slices.Clone(container.VolumeMounts)
 	slices.SortStableFunc(mountsByDepth, func(a, b corev1.VolumeMount) int {
 		return strings.Count(a.MountPath, "/") - strings.Count(b.MountPath, "/")
@@ -469,7 +529,7 @@ func (s *installedJoinedSandbox) container(pod *installedJoinedSandboxPod, conta
 	cacheName := ""
 	env := map[string]string{
 		"HOME": launcher.Home, "POD_UID": pod.uid, "HOSTNAME": pod.name, "LEGION_OMP_PATH": "/opt/omp/bin/omp",
-		"OMP_PROFILE": "joined-" + pod.image.build.Commit[:12], "TMPDIR": "/tmp",
+		"OMP_PROFILE": profileName, "TMPDIR": "/tmp",
 		"HTTPS_PROXY": s.dispatch.githubURL, "https_proxy": s.dispatch.githubURL,
 		"NO_PROXY": "localhost,127.0.0.1," + s.dispatch.host, "SSL_CERT_FILE": s.dispatch.githubCA, "GIT_SSL_CAINFO": s.dispatch.githubCA,
 		"GIT_ALLOW_PROTOCOL": "https:file", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
@@ -495,7 +555,7 @@ func (s *installedJoinedSandbox) container(pod *installedJoinedSandboxPod, conta
 		return nil, fmt.Errorf("container %s requests unsupported environment source for %s", container.Name, entry.Name)
 	}
 	basePath := env["PATH"]
-	env["PATH"] = "/opt/legion/bin:/opt/joined-git/bin:" + basePath + ":/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+	env["PATH"] = "/opt/legion/bin:/opt/joined-git/bin:/opt/codegraph/bin:" + basePath + ":/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 	if env["LEGION_REPOSITORY_CACHE_URL"] != "" {
 		cache, err := url.Parse(env["LEGION_REPOSITORY_CACHE_URL"])
 		if err != nil {
@@ -739,7 +799,7 @@ export LIBMOUNT_FORCE_MOUNT2
 mount -t tmpfs -o mode=0755 tmpfs "$root"
 mkdir -p "$root/.node" "$root/tmp" "$root/run" "$root/var/tmp" "$root/opt/legion/bin"
 chmod 1777 "$root/tmp" "$root/var/tmp"
-for directory in dev proc sys usr etc; do
+for directory in dev proc sys etc; do
   mkdir -p "$root/$directory"
   mount --rbind "/$directory" "$root/$directory"
 done

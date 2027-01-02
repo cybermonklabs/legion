@@ -40,6 +40,7 @@ func TestInstalledJoinedCheckerUpgrade(t *testing.T) {
 		t.Fatal("candidate daemon API order does not extend A's exact entry prefix")
 	}
 	startInstalledJoinedPostgres(t)
+	workerRoot := stageInstalledJoinedWorker(t)
 	listener := os.Getenv(statesListenerBinEnv)
 	if listener == "" {
 		listener = testbuild.EnvoyBinary(t, "./cmd/listener")
@@ -69,7 +70,7 @@ func TestInstalledJoinedCheckerUpgrade(t *testing.T) {
 			worker := newJoinedCheckerWorker(t)
 			home := shortTempDir(t)
 			d := newInstalledJoinedDaemon(t, cfg, f.host, home, f.githubURL, f.githubCA, worker.Path, f.daemonEnv)
-			d.sandbox = newInstalledJoinedSandbox(t, f, a, d.installProfile(a).omp, d.home, worker.Path)
+			d.sandbox = newInstalledJoinedSandbox(t, f, a, d.installProfile(a).omp, d.home, worker.Path, workerRoot)
 			t.Cleanup(d.stop)
 			f.admit(d.boot(a))
 			first := worker.nextPrompt(t, claim.RoleImplementer)
