@@ -649,6 +649,7 @@ func TestAWithheldMessageWhoseAcknowledgementWasLostIsToldAfterAnotherListenerSh
 			if row.late {
 				next = next.nextListener(t)
 				next.attach(t, answerReceived)
+				next.awaitRelayStarted(t)
 				next.awaitStartJudged(t)
 			}
 			next.ageOut(t, frame.seq)

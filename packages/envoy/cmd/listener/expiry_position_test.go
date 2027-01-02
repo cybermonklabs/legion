@@ -813,6 +813,8 @@ func TestAQuietSessionOnOneServerIsToldOfWhatItLostAlone(t *testing.T) {
 				back.resume = &last
 			case row.relayed:
 				standIn.receive(t, 1)
+			default:
+				rig.awaitRelayStarted(t)
 			}
 			rig.awaitStartJudged(t)
 			relayed = true

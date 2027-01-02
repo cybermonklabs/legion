@@ -474,6 +474,26 @@ func (r *expiryRig) startsJudged(sessions int) bool {
 	return r.relays.runs.n == sessions
 }
 
+func (r *expiryRig) awaitRelayStarted(t *testing.T) {
+	t.Helper()
+	testwait.Eventually(t, "the session's relay to have its consumer", func() bool {
+		r.relays.framesMu.Lock()
+		defer r.relays.framesMu.Unlock()
+		for record := range r.relays.records {
+			if run := record.owner; run != nil && run.stands() {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+func (r *relayRun) stands() bool {
+	r.standingMu.Lock()
+	defer r.standingMu.Unlock()
+	return r.standing != nil
+}
+
 func (r *expiryRig) requireGaps(t *testing.T, when string, back expiryReturn, want ...bool) {
 	t.Helper()
 	told := make([]bool, 0, len(want))
