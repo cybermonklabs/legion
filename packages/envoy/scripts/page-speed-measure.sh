@@ -34,6 +34,10 @@ if [[ -n ${PAGE_BENCH_RESTORE:-} ]]; then
 	mkdir -p "$work/restore"
 	tar -xf "$work/restore.tar" -C "$work/restore"
 	rm "$work/restore.tar"
+	# A new cluster lacks the roles the dump's policies and grants name; they are cluster-wide, so a dump does not carry them.
+	for role in $(pg_restore --schema-only -f - "$work/restore/"* | grep -oE '\b(TO|OWNER TO) [a-z_][a-z0-9_]*' | awk '{print $NF}' | sort -u); do
+		psql -q "$base" -c "do \$\$ begin create role $role nologin; exception when others then null; end \$\$" || true
+	done
 	step "restore"
 	pg_restore -j 4 -d "$url" "$work/restore/"*
 	rm -rf "$work/restore"
