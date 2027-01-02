@@ -214,8 +214,13 @@ func withVerifiedPrincipal(ctx context.Context, principal string) context.Contex
 }
 
 func verifiedPrincipal(r *http.Request) string {
-	principal, _ := r.Context().Value(verifiedPrincipalKey{}).(string)
+	principal, _ := verifiedIdentity(r)
 	return principal
+}
+
+func verifiedIdentity(r *http.Request) (string, bool) {
+	principal, ok := r.Context().Value(verifiedPrincipalKey{}).(string)
+	return principal, ok
 }
 
 type verifiedCredentialExpiresKey struct{}
@@ -368,7 +373,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 		return r.Pattern
 	}
 	admit := func(w http.ResponseWriter, r *http.Request, credential string) {
-		if principal := verifiedPrincipal(r); principal != "" && auth.refusesWithoutFrontRole(w, r, principal) {
+		if principal, identity := verifiedIdentity(r); identity && auth.refusesWithoutFrontRole(w, r, principal) {
 			return
 		}
 		path := routeOf(r)

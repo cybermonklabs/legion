@@ -80,11 +80,13 @@ func (a listenerAPIAuth) refusesWithoutFrontRole(w http.ResponseWriter, r *http.
 		return false
 	}
 	roles, err := a.roleFront.Roles(r.Header)
-	if err == nil && len(roles.All()) > 0 {
+	if principal != "" && err == nil && len(roles.All()) > 0 {
 		return false
 	}
 	reason, text := "no_role", "the role front gives this caller no role of this listener ("+roleGroupSetting+"), and "+roleFrontSetting+"=enforce admits an identity token only with one"
 	switch {
+	case principal == "":
+		reason, text = "no_subject", "the identity token names no subject, and "+roleFrontSetting+"=enforce admits an identity token only for a caller the role front names"
 	case errors.Is(err, rolefront.ErrMissing):
 		reason, text = "roles_missing", err.Error()
 	case errors.Is(err, rolefront.ErrRepeated):
@@ -92,10 +94,11 @@ func (a listenerAPIAuth) refusesWithoutFrontRole(w http.ResponseWriter, r *http.
 	case err != nil:
 		reason, text = "roles_malformed", err.Error()
 	}
-	a.logger.Warn("listener: identity token refused without a role of the role front",
-		slog.String("reason", reason),
-		requestPath(r),
-		slog.String("account", principal))
+	attrs := []slog.Attr{slog.String("reason", reason), requestPath(r)}
+	if principal != "" {
+		attrs = append(attrs, slog.String("account", principal))
+	}
+	a.logger.Warn("listener: identity token refused without a role of the role front", attrs...)
 	a.refusals.writeError(w, r, refusal.IdentityToken, http.StatusForbidden, text)
 	return true
 }
