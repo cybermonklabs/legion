@@ -1,0 +1,16 @@
+This head, 3d49749c, is 30ec8551 with main at 4245588037 merged into it, and with two repairs of main's red tests: one in twobuild_upkeep_removal_test.go and the file of #22515. No case here reads those two.
+
+Run at this head, on the cluster with `bazel test` (run 20270102T060223Z-3d49749ca991-46f6): as expected in each case.
+- The unchanged tree passes all 14 test targets that the cases use, among them store_table_classes_test, storetest_test_shard_1, bun_test_dispatch, statements_test, graphstore_kinds_test, graph-kinds_test and toolspec_test.
+- node_none (a new node kind with no statement) is refused by store_table_classes_test ("node/courier has no line in ..."), and the required ci selects that test.
+- command_none (a new command with no job) is refused by toolspec_test ("dispatch_mute does not say which job it does"), and command_own passes. The required ci selects that test for both.
+
+Carried from my passes at 30ec8551 (result 41f16966-f2dd-4742-84fd-d9d9456848f6) and 7e1b1453 (result b544d235-7986-489b-b57d-61d3563b4738): all other cases. Those results name the commit at which each of them ran.
+- The same as at 30ec8551: statements/ with kindstest, graphstore/, blockwire/, checks/graph-kinds, store/type_statements_test.go, store/store_test.go, store/storetest/storetest.go, table_statements.txt, and dispatch-command.ts with its help and dispatch-command.test.ts.
+- Changed, and why it does not reach a carried case: toolspec has new words in the text of `dispatch_api`, and its first sentence is the same. ci-required.py changes names of tests and adds one rule for a test of the daemon's locks, so the sentence of the older results that this file is the same no longer holds; the lines on the selection in this run take its place. storetest_test.go waits longer in one test. dispatch-cli.ts changes how a session move is sent.
+- The patch of each of the 63 cases still applies. Only cli_branch touches a file that changed (dispatch-cli.ts), in other lines.
+- Main adds no node, type, link or `dispatch` command.
+
+An independent reader of the list and the diffs named the unchanged tree as what a carry does not cover. It ran here.
+
+Rests on: the same files as those results, and packages/envoy-client/src/dispatch-cli.ts.
