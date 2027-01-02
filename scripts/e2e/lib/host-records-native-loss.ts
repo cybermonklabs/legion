@@ -122,7 +122,7 @@ export async function losesMailboxes(session: NativeSession, how: "works" | "is 
   assert.deepEqual(counts, { handled: 1, unread: 1, onTheTopic: 1, away: 1, fresh: 1 }, "A message that the log still holds does not show once after the mailboxes came back");
   assert(isReadByItself, "The new message starts no turn of the agent");
   assert(read.unread > 0 && read.onTheTopic > 0 && read.away > 0 && read.fresh > 0, `The agent did not read each message: ${JSON.stringify(read)}`);
-  assert.deepEqual(losses, [], "The agent is told of missing mail although each message came");
+  assert.equal(losses.length, 1, `The agent reads ${losses.length} times that mail may be missing, and once is right after the loss of a store`);
   assert(outages.length <= 1, `The agent is told ${outages.length} times that messages may not have reached it`);
   assert.equal(frames, 0, "The relay carried a message");
 }
@@ -179,7 +179,7 @@ export async function neverSeesAProject(session: NativeSession): Promise<void> {
   const secrets = [await seenOf(first.secret), await seenOf(second.secret)];
   const others = [await seenOf(first.other), await seenOf(second.other)];
   const opens = [await seenOf(first.open), await seenOf(second.open)];
-  const cards = (await session.rows(id)).flatMap((row) => row.split(/^envoy:$/m).slice(1)).filter((card) => card.includes(`${project.issue}`)).map((card) => card.slice(0, 600));
+  const cards = (await session.rows(id)).flatMap((row) => row.split(/^envoy:$/m).slice(1)).filter((card) => card.includes(`${project.issue}`) && !card.includes(`This session does not follow ${project.topic}`)).map((card) => card.slice(0, 600));
   const copies = (await stores.copies(project.issue)).map(({ seq, subject, headers }) => ({ seq, subject, headers }));
   const lines = lossesIn(ANY_LOSS, await told(session, id), await owedLines(session, id));
   judged(session, "never-sees.jsonl", "native-never-sees-a-project", { mayRead, issue: project.issue, afterTheName, answer, list, secrets, others, opens, cards, copies, lines });

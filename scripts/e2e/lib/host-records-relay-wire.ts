@@ -234,6 +234,8 @@ export class Relay {
         signal: AbortSignal.timeout(10_000),
       });
       if (response.status === 404) return true;
+      // The listener asks the caller to try again while the service of the roles does not answer.
+      if (response.status === 503) return undefined;
       if (!response.ok) throw new Error(`GET /v1/registry/${session}: HTTP ${response.status}: ${await response.text()}`);
       const { capabilities } = (await response.json()) as Json;
       return capabilities?.includes(mode) ? true : undefined;
