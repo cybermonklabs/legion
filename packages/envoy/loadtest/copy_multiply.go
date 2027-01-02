@@ -766,7 +766,7 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 		return err
 	}
 	if mp.rec.Multiple > 1 {
-		for _, set := range []copyIndexSet{tupleIndexes, partitionIndexes, versionIndexes} {
+		for _, set := range []copyIndexSet{tupleIndexes, partitionIndexes} {
 			written, err := progress.done(ctx, copyStepReplicate, set.table, mp.rec.Multiple-1)
 			if err != nil {
 				return err
