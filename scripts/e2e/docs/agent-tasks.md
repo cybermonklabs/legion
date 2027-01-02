@@ -46,7 +46,7 @@ The issue texts are in `scripts/e2e/agent-tasks-texts/`, and `scripts/e2e/agent-
 |`live-child-unseen`|The control of `live-child`: the run also starts such a process beside the agents, where the launcher does not see it, and that one writes on after the kill|The judge of `live-child` must say that the launch came while a process still ran|
 |`idle`|The plan has a task for the implementer `one`, then one for the implementer `two`, and then a second one for `one`|The message about each task of `one` starts a turn of `one` within a minute, before its first turn and after at least 30 seconds without one; that turn gets the task, which has one launch and a report|
 |`idle-dropped`|The control of `idle`: Envoy confirms the message about each of the two tasks of `one`, and nobody gets it for five minutes, in which `one` runs|The judge of `idle` must say both times that `one` stays idle|
-|`wait`|The plan has two tasks for one implementer; it declares a wait of two minutes and ends its turn, and then a second one of eight minutes, at whose end the daemon is stopped for about half a minute|In each wait the agent does nothing and gets no message, also not about its second task; one message comes within a minute after the end of the first wait, and one within two minutes after the daemon serves again|
+|`wait`|The plan has two tasks for one implementer; it declares a wait of two minutes and ends its turn, and then a second one of eight minutes, at whose end the daemon is stopped for about a minute and a half|In each wait the agent does nothing and gets no message, also not about its second task; one message comes within a minute after the end of the first wait, and one within two minutes after the daemon serves again|
 |`wait-dropped`|The control of `wait`: Envoy confirms the message about the end of the second wait, and nobody gets it for five minutes|The judge of `wait` must find nothing wrong with the first wait, and say that the agent stays idle after the second one|
 |`wait-killed`|The agent program is killed in a wait of five minutes, and killed again after its next start, in a wait for a background job of its own|The next launch comes within three minutes after the end of the first wait and not before it; the one after that comes within three minutes after the kill, and the first prompt then names the job|
 |`wait-answers`|The implementer waits; a person writes to it two times, and it answers each time and declares no wait|After each answer it is asked once, within 5 seconds, and declares its wait again; its architect gets no message|
@@ -63,8 +63,11 @@ A passed run of a group that staging cannot show whole ends with `in part`, and 
 
 The planner has a task of its own before the implementer, and it starts and reports it in the same way.
 So a fault that is meant for the implementer waits for the planner's launch and leaves out its session and its attempt.
+The implementer of the default plan can start for a few seconds before the plan of the issue text is in force, and no judge counts it.
 
 In `one-message`, two sends with one idempotency key are one message.
+
+In `told-by-others`, a branch that `legion working-copy` made at the head of `main` has no new commit.
 
 In `no-report`, only the launcher may ask the implementer for its open task.
 So a question of Legion's plugin in Oh My Pi is a fault there.

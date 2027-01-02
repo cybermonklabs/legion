@@ -26,10 +26,11 @@ others_now() {
   staging read "$issue" work >"$dir/work.json" && others=$(others_in "$dir/work.json") && [ -n "$others" ]
 }
 others_in() {
-  jq -r '[.attempts[] | select(.definition.role != "implementer") | .id as $id | .launches[].session | values | ., $id] | unique | join("|")' "$1"
+  jq -r '[.attempts[] | select(.definition.role != "implementer" or .task_key == "default/implementer") | .id as $id | .launches[].session | values | ., $id] | unique | join("|")' "$1"
 }
 
-# The default plan can start an implementer before the plan of the architect replaces it. No case is about that one.
+# of_plan: gives the work of an issue without the implementer of the default plan. That one can start between the report of
+# the planner and the plan of the issue's text, and Dispatch then cancels its task.
 of_plan() { jq '.attempts |= map(select(.task_key != "default/implementer"))'; }
 works_now() { staging read "$issue" work | of_plan >"$dir/work.json" && agents=$(agents_in "$dir/work.json") && [ -n "$agents" ]; }
 program_now() { staging read "$issue" agents | program_in "$agents"; }
