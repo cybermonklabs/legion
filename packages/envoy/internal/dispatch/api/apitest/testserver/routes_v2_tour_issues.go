@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
@@ -460,21 +459,10 @@ func issuesTourSteps() []TourStep {
 		{
 			Method: http.MethodPut, Pattern: "/results/{id}/supersession", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				issue := tour.Issue(t)
-				repo := tour.ArchitectureRepo(t)
-				project, _, _ := strings.Cut(issue.Key, "-")
-				SetDefaultRepository(t, tour.Handler, project, repo)
-				tour.Github.Answer(http.MethodGet, "/repos/"+repo+"/commits/"+apitest.ShaOne, func(w http.ResponseWriter, _ *http.Request) {
-					core.WriteJSON(w, http.StatusOK, map[string]string{"sha": apitest.ShaOne})
-				})
-				tour.IssueDocument(t, issue.Key, "verification.md", apitest.TourChecks)
-				earlier := apitest.RecordBranchResultAsPerson(t, tour.Handler, issue.Key, "bob",
-					apitest.ResultBody("k1", "pass", apitest.ShaOne, map[string]any{"run_branch": "main"}))
-				later := apitest.RecordBranchResultAsPerson(t, tour.Handler, issue.Key, "bob",
-					apitest.ResultBody("k1", "pass", apitest.ShaOne, map[string]any{"run_branch": "main", "observed": "The replay also passed."}))
+				later, earlier := tour.MeasuredAgain(t)
 				return TourRequest{
-					Path: map[string]string{"id": later.ID},
-					Body: apitest.SupersessionBody(earlier.ID, "A clean environment confirmed the outcome."),
+					Path: map[string]string{"id": later},
+					Body: apitest.SupersessionBody(earlier, "A clean environment confirmed the outcome."),
 					As:   alice,
 				}
 			},
