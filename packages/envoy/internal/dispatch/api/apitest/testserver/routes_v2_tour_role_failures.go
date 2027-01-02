@@ -4,41 +4,10 @@ package testserver
 
 import (
 	"maps"
-	"net/http"
-	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
-
-func init() { addTourSteps("role-failures", roleFailuresTourSteps) }
-
-func roleFailuresTourSteps() []TourStep {
-	issueMissing := []TourMissing{{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}}
-	return []TourStep{
-		{
-			Method: http.MethodPost, Pattern: "/issues/{key}/role-failures", Status: http.StatusCreated,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				return RoleFailureRecord(tour.Issue(t), TourRoleFailure())
-			},
-			Missing: issueMissing,
-		},
-		{
-			Method: http.MethodPost, Pattern: "/issues/{key}/role-failures", Name: "a failure the issue holds",
-			Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				request := RoleFailureRecord(tour.Issue(t), TourRoleFailure())
-				route := tour.StepRoute(t, TourStep{Method: http.MethodPost, Pattern: "/issues/{key}/role-failures"})
-				if recorded := tour.Send(t, route, request, ""); recorded.Code != http.StatusCreated {
-					t.Fatalf("record an agent failure of %s: %d %s", request.Path["key"], recorded.Code, recorded.Body.String())
-				}
-				return request
-			},
-			Missing: issueMissing,
-		},
-	}
-}
 
 // TourRoleFailure is a failure of an agent as the issue's Legion daemon sends it, less the daemon's
 // actor.

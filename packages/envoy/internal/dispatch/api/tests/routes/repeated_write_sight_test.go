@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routetour"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
@@ -174,7 +175,7 @@ func repeatHiddenPart(t *testing.T) {
 	tour, names, patterns := witnessedTour(t), map[string]bool{}, map[string]bool{}
 	var walked []testserver.TourStep
 	ownNames, ownPatterns := map[string]bool{}, map[string]bool{}
-	for index, step := range testserver.TourSteps() {
+	for index, step := range routetour.TourSteps() {
 		route := tour.StepRoute(t, step)
 		if !usecases.KeyedMethodForTest(route) {
 			continue

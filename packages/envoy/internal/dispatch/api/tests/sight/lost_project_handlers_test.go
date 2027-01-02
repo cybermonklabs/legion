@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routetour"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -187,7 +188,7 @@ func walkTheHandlersAfterALoss(t *testing.T) {
 	walk := newLossTour(t)
 	losses := slices.DeleteFunc(projectLosses(), func(loss projectLoss) bool { return !slices.Equal(loss.listed, []string{veiledProject}) })
 	visited := 0
-	for index, step := range testserver.TourSteps() {
+	for index, step := range routetour.TourSteps() {
 		if index%lossTourParts != part || step.SetupIsolated != nil {
 			continue
 		}

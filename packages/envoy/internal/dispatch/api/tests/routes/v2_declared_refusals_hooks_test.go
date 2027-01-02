@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routetour"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
@@ -44,7 +45,7 @@ func readHeldV2Rows() heldV2Rows {
 			held.stepless = append(held.stepless, route)
 		}
 	}
-	for _, step := range testserver.TourSteps() {
+	for _, step := range routetour.TourSteps() {
 		if _, reached := held.rows[step.Route()]; !reached {
 			continue
 		}

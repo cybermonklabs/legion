@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routetour"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
@@ -320,7 +321,7 @@ func TestTheRecordingNamesThePartsItsServerIsBuiltWithout(t *testing.T) {
 func TestTheRecorderSendsAWriteWithinARunToo(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
-	steps := withinRuns(testserver.WrittenSteps())
+	steps := withinRuns(routetour.WrittenSteps())
 	for _, sent := range []struct {
 		step   string
 		status int

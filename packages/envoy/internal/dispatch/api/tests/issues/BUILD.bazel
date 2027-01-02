@@ -51,6 +51,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/api/apitest/issuestest",
         "//packages/envoy/internal/dispatch/api/apitest/routedrives",
+        "//packages/envoy/internal/dispatch/api/apitest/routetour",
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
         "//packages/envoy/internal/dispatch/api/checkins",
         "//packages/envoy/internal/dispatch/api/conversations",

@@ -27,6 +27,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routetour"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
@@ -63,7 +64,7 @@ type keyedTable struct {
 
 func productKeyedTable(t *testing.T) keyedTable {
 	t.Helper()
-	return keyedTable{served: apptest.Table(false), steps: testserver.TourSteps(), written: callerfixture.CallerWrites(), answers: readCallerAnswers(t).byRow(t)}
+	return keyedTable{served: apptest.Table(false), steps: routetour.TourSteps(), written: callerfixture.CallerWrites(), answers: readCallerAnswers(t).byRow(t)}
 }
 
 func (table keyedTable) routes(inClass func(core.ApiRouteForTest) bool) []core.ApiRouteForTest {

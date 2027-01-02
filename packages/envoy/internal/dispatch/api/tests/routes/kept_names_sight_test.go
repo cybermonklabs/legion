@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routetour"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
@@ -301,7 +302,7 @@ func TestARepeatedResultTellsItsSenderNothingThatIsHidden(t *testing.T) {
 func TestAKeptPlanNamesNoHiddenIssue(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
-	steps := testserver.TourSteps()
+	steps := routetour.TourSteps()
 	at := slices.IndexFunc(steps, func(step testserver.TourStep) bool { return step.NameMethod() == "PUT /api/v2/issues/{key}/plans/{id}" })
 	if at < 0 {
 		t.Fatal("the tour writes no plan")
@@ -392,7 +393,7 @@ func dependencyEvidence(t *testing.T, plan []byte) (evidence [][]string) {
 func TestAKeptPlanHoldsNoInputThatAHiddenIssueDelivered(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
-	steps := testserver.TourSteps()
+	steps := routetour.TourSteps()
 	at := slices.IndexFunc(steps, func(step testserver.TourStep) bool { return step.NameMethod() == "PUT /api/v2/issues/{key}/plans/{id}" })
 	if at < 0 {
 		t.Fatal("the tour writes no plan")
