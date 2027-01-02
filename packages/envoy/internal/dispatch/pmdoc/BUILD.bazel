@@ -896,6 +896,7 @@ exports_files(
     visibility = [
         "//packages/dispatch:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/editorengine:__subpackages__",
         "//packages/envoy/internal/dispatch/pmdoc/genviews:__pkg__",
         "//packages/pi-legion:__pkg__",
     ],
@@ -922,10 +923,12 @@ exports_files(
     [
         "testdata/block-id-corpus.json",
         "testdata/fixtures.json",
+        "testdata/splices.json",
     ],
     visibility = [
         "//packages/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
+        "//packages/envoy/internal/dispatch/editorengine:__subpackages__",
     ],
 )
 
