@@ -28,7 +28,8 @@ type GoingRouteMutation struct {
 	Reject      *goingplan.Effect                              `json:"-" dispatch:"private"`
 	Made        []string                                       `json:"-" dispatch:"private"`
 	withdrawn   []string
-	stopped     int
+	stopped     []string
+	reopened    []string
 }
 
 type GoingKept struct {
@@ -47,7 +48,7 @@ func (m *GoingRouteMutation) PrepareIssueWrite(ctx context.Context, tx pgx.Tx) e
 	if m == nil {
 		return nil
 	}
-	m.withdrawn, m.stopped = nil, 0
+	m.withdrawn, m.stopped, m.reopened = nil, nil, nil
 	if m.BeforeIssue == nil {
 		return nil
 	}
@@ -270,20 +271,28 @@ func (m *GoingRouteMutation) Withdrew(key string, withdrawn []string) {
 	}
 }
 
-// Stopped keeps how many open issues under the row's issue its write told to stop, for the row's
+// Stopped keeps the open issues under the row's issue its write told to stop, for the row's
 // landing.
 func (m *GoingRouteMutation) Stopped(key string, recipients []string) {
 	if m != nil && m.Item == key {
-		m.stopped = len(recipients)
+		m.stopped = recipients
+	}
+}
+
+// Reopened keeps the closed issues above the row's issue that its reopen reopened, for the row's
+// landing.
+func (m *GoingRouteMutation) Reopened(key string, above []string) {
+	if m != nil && m.Item == key {
+		m.reopened = above
 	}
 }
 
 func (m *GoingRouteMutation) beside(before, after model.Issue) *goingplan.Beside {
-	beside := goingplan.Beside{Withdrawn: m.withdrawn, Stopped: m.stopped}
+	beside := goingplan.Beside{Withdrawn: m.withdrawn, Stopped: m.stopped, Reopened: m.reopened}
 	if before.Claim != nil && after.Claim == nil && !slices.Contains(m.Fields, "claim") {
 		beside.Released = &goingplan.Holder{Kind: before.Claim.Actor.Kind, ID: before.Claim.Actor.ID}
 	}
-	if len(beside.Withdrawn) == 0 && beside.Released == nil && beside.Stopped == 0 {
+	if len(beside.Withdrawn) == 0 && beside.Released == nil && len(beside.Stopped) == 0 && len(beside.Reopened) == 0 {
 		return nil
 	}
 	return &beside
