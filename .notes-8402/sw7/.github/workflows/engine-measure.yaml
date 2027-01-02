@@ -1,0 +1,23 @@
+name: Engine measure
+on:
+  push:
+    branches: ['infra-8402/engine-measure']
+permissions:
+  contents: read
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [0, 1, 2, 3, 4, 5]
+    name: large documents ${{ matrix.group }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 125
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false, fetch-depth: 1}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: packages/envoy/go.mod, cache: false, token: ''}
+      - uses: ./.github/actions/setup-bun
+      - run: bash .github/engine-measure.sh
+        env: {PART: sizes, TEST: TestLarge, ROUNDS: '1', SIDES: 'any before', GROUP: '${{ matrix.group }}/6'}

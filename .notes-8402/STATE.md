@@ -8,3 +8,11 @@
 - #23615 (lines) is open at e641abc191583a0608daa21711de362225a87e54, `ci` green; the architect assigns the review.
 - C3D run of 24 paragraphs: `c3dbatch.sh` with the commit in `batch.id`; the script's fault is repaired; not measured yet.
 - Large documents (2.2 and 4.3 MiB) for the architect: branch `infra-8402/engine-measure`.
+
+## Added at 13:57 UTC
+
+- Run 53303562979 (trial at af64fe777c): both image jobs and both Bazel jobs are green. "The guards and the server's tests" still runs; in the trial before, four of its targets ran past 60 s on the small machine, and `ci` of the pull request passed them.
+- Run 53303560019 (the control many times): jobs 165074596110 (old test), 165074596065, 165074595852, 165074596079 (repaired). Each prints `ROUND n exit`. A repaired job must show exit 0 four times and `THREE TESTS exit 0`.
+- The commit af64fe777c is on GitHub, so the pull request can be moved without a clone: `legion gh api -X PATCH repos/cybermonklabs/legion/git/refs/heads/legion/INFRA-8402.engine -f sha=<commit> -F force=false`. The task's working copy must then stand on it before `handoff_complete`.
+- dispatch_test at 87a308601f: Job `legion-rt-4xggh` (namespace builds, worker theorem-us-central1), run `20270102T131400Z-87a308601ff1-fd16`; its record: gs://theorem-build-io/out/legion/20270102T131400Z-87a308601ff1-fd16/run-record.json. Delete the Job if it is left over.
+- Large documents, 12 shapes from 4.3 MiB down, with the repair (`any`) and without (`before`): commit 2074194cb77f1409f7c36e5f9cb028b52da76195 on `infra-8402/engine-measure`, workflow "Engine measure", jobs "large documents 0" to "5", lines `TIME fits|OVER`. Limits tried: 128, 256, 512 MiB, 66 s. Answer to the architect's message 17feb858dcf165a862d9a4acae49e624.
