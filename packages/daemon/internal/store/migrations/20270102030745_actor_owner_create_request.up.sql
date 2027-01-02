@@ -1,4 +1,4 @@
--- 20270101211902_actor_owner_create_request.up.sql gives each actor owner record the request ID of the
+-- 20270102030745_actor_owner_create_request.up.sql gives each actor owner record the request ID of the
 -- create of its actor, and what the owner last took from a lifecycle response of the actor: its
 -- activation and the names of its volumes. Before CreateActor the owner writes the request ID with
 -- the actor's atespace and name, sends it as CreateOptions.request_id, and sends the same create again
@@ -18,7 +18,7 @@
 -- begin;
 -- alter table actor_owners drop constraint if exists actor_owners_create_request;
 -- alter table actor_owners drop column if exists create_request_id, drop column if exists activation_uid, drop column if exists volumes;
--- delete from schema_version where version = 20270101211902;
+-- delete from schema_version where version = 20270102030745;
 -- commit;
 alter table actor_owners
     add column create_request_id uuid,

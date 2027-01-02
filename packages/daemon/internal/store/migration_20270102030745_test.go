@@ -8,7 +8,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-const actorOwnerCreateRequestVersion = 20270101211902
+const actorOwnerCreateRequestVersion = 20270102030745
 
 // The migration gives each actor owner record a create request ID, an activation and volumes. It refuses while an open
 // record holds neither a UID nor a request ID, whose create no owner could send again with its own ID, and changes

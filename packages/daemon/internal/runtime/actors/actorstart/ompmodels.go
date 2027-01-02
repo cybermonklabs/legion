@@ -174,16 +174,18 @@ func ompModelKey(token ModelToken) (string, error) {
 
 // ompModelsArgv is agent, Oh My Pi's argv, behind the install of the generation's models.yml: sh
 // copies the file beside OMPModelsFile, renames the copy over it, and execs Oh My Pi, which so
-// becomes the process the start runs.
+// becomes the process the start runs, in the old way or as the agent program. The script names the
+// file itself, so that the install adds no argument that names a file of the start: a launcher that
+// runs an agent program looks for each absolute argument in its image before it writes the start's
+// files (launcher agentFilesOfTheImage).
 func ompModelsArgv(file string, agent []string) []string {
 	script := "set -eu\n" +
 		"mkdir -p -- " + shellprefix.Literal(OMPAgentDir) + "\n" +
 		"rm -f -- " + shellprefix.Literal(ompModelsStaged) + "\n" +
-		"cp -- \"$1\" " + shellprefix.Literal(ompModelsStaged) + "\n" +
+		"cp -- " + shellprefix.Literal(file) + " " + shellprefix.Literal(ompModelsStaged) + "\n" +
 		"mv -f -- " + shellprefix.Literal(ompModelsStaged) + " " + shellprefix.Literal(OMPModelsFile) + "\n" +
-		"shift\n" +
 		"exec \"$@\"\n"
-	return append([]string{"/bin/sh", "-c", script, ompModelsStartName, file}, agent...)
+	return append([]string{"/bin/sh", "-c", script, ompModelsStartName}, agent...)
 }
 
 type namedModel struct {

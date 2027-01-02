@@ -65,6 +65,10 @@ func (s savedRequest) unsent() bool {
 	return s.request != nil && !s.answered && !s.earlier && s.over == "" && !errors.Is(s.failure, ErrNoLogin)
 }
 
+// stands says of a wait that it still counts: its time has not passed, nothing later of its launch is saved, its
+// launch is the agent's, and Dispatch did not refuse it. An unanswered wait stands too.
+func (s savedRequest) stands() bool { return s.wait() && s.over == "" && !s.refused }
+
 func (s savedRequest) undecided() bool { return s.unsent() && !errors.Is(s.failure, ErrNotYet) }
 
 func (s savedRequest) countsNot() bool {
@@ -115,6 +119,21 @@ func whyOver(wait savedRequest, later []savedRequest, launch journal.Launch, pro
 		return "the job that it waits for ended with the program of the agent"
 	}
 	return ""
+}
+
+// endedEarly says that the daemon has what makes Dispatch end the wait with this key before its time, as the
+// daemon's own rule reads it (store.TurnStartedAfterRequest): it has confirmed the end of the turn that saved the
+// wait, and the end of a later turn of the same conversation that was no compaction. The runner sends the ends in
+// their order and stops at the first that the daemon does not confirm (tell), so a later end that the daemon has
+// confirmed says that it has the earlier one too. Until then the wait holds here, also after the agent began that
+// later turn, so that no moment is left in which neither the launcher nor the daemon holds the actor for it.
+func (r *runner) endedEarly(key string) bool {
+	own, found := r.journal.EndWith(key)
+	if !found {
+		return false
+	}
+	later, known := r.journal.EndsAfter(own.Turn)
+	return known && slices.ContainsFunc(later, func(end journal.End) bool { return end.Confirmed && !end.Compaction })
 }
 
 // inOrder puts the requests in the order in which they were saved, which their numbers give, and says of each wait

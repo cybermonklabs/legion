@@ -38,11 +38,15 @@ const (
 )
 
 // The orders of the controller, as LauncherHello.Orders names them: LauncherCancelTurn, LauncherCompact
-// and LauncherAdmission.
+// and LauncherAdmission. A launcher that names LauncherOrderRelease also takes AdmissionOpRelease, and its
+// close and status count what the agent and the launcher still have to send (LauncherAdmissionStatus): the
+// daemon gives AdmissionOpClose and AdmissionOpRelease only to such a launcher, so an older one never has its
+// gate closed for a suspend.
 const (
 	LauncherOrderCancelTurn = "cancel-turn"
 	LauncherOrderCompact    = "compact"
 	LauncherOrderAdmission  = "admission"
+	LauncherOrderRelease    = "admission-release"
 )
 
 // LauncherExitConversationUnknown is the code of a run whose program did not know the conversation of
@@ -117,14 +121,27 @@ type LauncherToolServer struct {
 // launcher keeps such a report on the pod's disk, so the pod must stay until the end is sent. A
 // daemon that restarted knows of no such end until it reads this. A launcher from before this field
 // leaves it out.
+//
+// WaitsUnsent and ReportsUnsent say that a declared wait or a report that the agent saved on the disk has no
+// answer of Dispatch yet; the launcher sends its state again when either changes, as it does for EndsUnsent.
+// A launcher from before these fields leaves them out.
+//
+// JobsRunning, ResultWaiting and WorkOwed are the run's work outside a turn, as the admission answer names them;
+// the launcher sends its state again each time one of them changes. A launcher from before these fields leaves
+// them out.
 type LauncherAgent struct {
-	Session      string `json:"session"`
-	Conversation string `json:"conversation"`
-	Turn         string `json:"turn,omitempty"`
-	EndsUnsent   bool   `json:"endsUnsent,omitempty"`
-	Compacting   bool   `json:"compacting,omitempty"`
-	Unasked      bool   `json:"unasked,omitempty"`
-	LastUnasked  string `json:"lastUnasked,omitempty"`
+	Session       string `json:"session"`
+	Conversation  string `json:"conversation"`
+	Turn          string `json:"turn,omitempty"`
+	EndsUnsent    bool   `json:"endsUnsent,omitempty"`
+	WaitsUnsent   bool   `json:"waitsUnsent,omitempty"`
+	ReportsUnsent bool   `json:"reportsUnsent,omitempty"`
+	Compacting    bool   `json:"compacting,omitempty"`
+	Unasked       bool   `json:"unasked,omitempty"`
+	LastUnasked   string `json:"lastUnasked,omitempty"`
+	JobsRunning   bool   `json:"jobsRunning,omitempty"`
+	ResultWaiting bool   `json:"resultWaiting,omitempty"`
+	WorkOwed      bool   `json:"workOwed,omitempty"`
 
 	Unsaved *LauncherUnsaved `json:"unsaved,omitempty"`
 }
@@ -295,10 +312,18 @@ type AdmissionOp string
 
 // AdmissionOpClose and AdmissionOpOpen change the gate, and AdmissionOpStatus only reads it. Each is
 // answered with the status after it. A close and an open can be repeated.
+//
+// AdmissionOpRelease takes a closed gate only: the programs that run beside the agent, such as envoy-agent,
+// give back the agent's roles and registration and leave, and the agent program itself runs on. The daemon
+// sends it before it suspends the actor. The next open starts those programs again, as after a resume, and
+// they register the agent again and ask for its roles. A release of an open gate breaks the protocol
+// (OrderMalformed). A release whose programs did not confirm that they gave everything back is OrderNotKnown,
+// and the daemon then opens the gate and calls the suspend off. A release can be repeated.
 const (
-	AdmissionOpClose  AdmissionOp = "close"
-	AdmissionOpOpen   AdmissionOp = "open"
-	AdmissionOpStatus AdmissionOp = "status"
+	AdmissionOpClose   AdmissionOp = "close"
+	AdmissionOpOpen    AdmissionOp = "open"
+	AdmissionOpStatus  AdmissionOp = "status"
+	AdmissionOpRelease AdmissionOp = "release"
 )
 
 // LauncherAdmissionAnswer has exactly one of Status, Unsupported and Error. Unsupported says that the
@@ -314,22 +339,42 @@ type LauncherAdmissionAnswer struct {
 
 // LauncherAdmissionStatus is the turn admission of the runner, and what the agent has to do. TurnOpen says
 // that a turn runs or waits for the journal, also one that the program started by itself, which the launcher
-// can stop but not refuse. JobsRunning says that a background job of the program runs, also one of Claude Code;
-// for Claude Code a job that ended counts until the model has its result, as agentrun.Admission says. ResultWaiting
-// says that the end of a job, or what the agent has to read about a cancelled call, waits to go into the
-// conversation; the jobs that a person's stop ended do not count, a result that waits after a person's stop counts for
-// now, and a result that only the program has stops counting once the model has read what the runner told of its job,
-// as agentrun.Admission says. WorkOwed says that a new try, or interrupted or cancelled work, waits.
+// can stop but not refuse. JobsRunning says that a background job of the program runs, also one of a program
+// that died, until the runner tells of it, and one of Claude Code; for Claude Code a job that ended counts until
+// the model has its result, as agentrun.Admission says. ResultWaiting says that the end of a job, or what the
+// agent has to read about a cancelled call, waits to go into the conversation; the jobs that a person's stop ended
+// do not count, a result that waits after a person's stop counts for now, and a result that only the program has
+// stops counting once the model has read what the runner told of its job, as agentrun.Admission says. WorkOwed
+// says that a new try, interrupted or cancelled work, or a turn for a message that the model did not read waits.
 // InputSinceClose says that since the close something asked for a turn: a new message, the end of a job that
 // goes in as its result, the death of the program, a new try, interrupted or cancelled work, a compaction, or
 // a turn of the program's own.
+//
+// EndsUnsent, WaitsUnsent and ReportsUnsent say what the agent still has to send out of its actor: the end of a
+// turn that the daemon has not confirmed, and a declared wait or a report saved on the disk that Dispatch has not
+// answered. The daemon does not suspend an actor while one of them holds. Released says that the programs beside
+// the agent gave back its roles and registration at a release, and stays until the open starts them again.
+//
+// OwnJobWait says that the agent has a declared wait for a job of its own that still counts on the disk, answered
+// or not: the launcher holds the actor for it before the daemon's own read of Dispatch (OwnJobPods) has seen it.
+// LauncherWork names work of the launcher itself, in any of its slots, that no agent's turn counts: a command the
+// launcher runs for a role, such as the warming of CodeGraph, or the reports that an earlier run of a slot left and
+// that the launcher still sends. It is empty when there is none. EarliestDeadline is the earliest wake time of the
+// declared waits that still count on the disk, and zero when none has one.
 type LauncherAdmissionStatus struct {
-	Closed          bool `json:"closed"`
-	TurnOpen        bool `json:"turnOpen"`
-	JobsRunning     bool `json:"jobsRunning"`
-	ResultWaiting   bool `json:"resultWaiting"`
-	WorkOwed        bool `json:"workOwed"`
-	InputSinceClose bool `json:"inputSinceClose"`
+	Closed           bool      `json:"closed"`
+	TurnOpen         bool      `json:"turnOpen"`
+	JobsRunning      bool      `json:"jobsRunning"`
+	ResultWaiting    bool      `json:"resultWaiting"`
+	WorkOwed         bool      `json:"workOwed"`
+	InputSinceClose  bool      `json:"inputSinceClose"`
+	EndsUnsent       bool      `json:"endsUnsent"`
+	WaitsUnsent      bool      `json:"waitsUnsent"`
+	ReportsUnsent    bool      `json:"reportsUnsent"`
+	Released         bool      `json:"released"`
+	OwnJobWait       bool      `json:"ownJobWait,omitempty"`
+	LauncherWork     string    `json:"launcherWork,omitempty"`
+	EarliestDeadline time.Time `json:"earliestDeadline,omitzero"`
 }
 
 type LauncherOrderError struct {
@@ -518,7 +563,7 @@ func (f LauncherAdmission) Validate() error {
 		return fmt.Errorf("%w: launcher_admission carries no id", ErrMalformedFrame)
 	case f.Generation == 0:
 		return fmt.Errorf("%w: launcher_admission carries no generation", ErrMalformedFrame)
-	case f.Op != AdmissionOpClose && f.Op != AdmissionOpOpen && f.Op != AdmissionOpStatus:
+	case f.Op != AdmissionOpClose && f.Op != AdmissionOpOpen && f.Op != AdmissionOpStatus && f.Op != AdmissionOpRelease:
 		return fmt.Errorf("%w: launcher_admission op is %q", ErrMalformedFrame, f.Op)
 	}
 	return nil

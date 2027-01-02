@@ -473,11 +473,16 @@ const (
 	VolumeReportFaults       = 3
 )
 
+// LauncherChild is the agent that a launcher runs. LauncherWork names work of the launcher itself in any of its
+// slots, as the admission answer does (a command that it runs for a role, or reports that an earlier run left),
+// and is empty when there is none; the launcher sends its state again each time it changes. A launcher from before
+// this field leaves it out.
 type LauncherChild struct {
 	Generation   uint64             `json:"generation"`
 	PID          int                `json:"pid"`
 	Agent        *LauncherAgent     `json:"agent,omitempty"`
 	AgentSecrets *AgentSecretsHello `json:"agentSecrets,omitempty"`
+	LauncherWork string             `json:"launcherWork,omitempty"`
 }
 
 type LauncherExit struct {

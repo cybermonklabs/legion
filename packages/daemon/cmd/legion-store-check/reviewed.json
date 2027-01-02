@@ -549,6 +549,11 @@
       "name": "actor_owner_worker_pool",
       "sha256": "23363007bd540ef9ce664c7304a3c9366460346ea677d4a749b8278e079bd318",
       "effect": "adds"
+    },
+    {
+      "name": "actor_owner_quiet_opens",
+      "sha256": "955dce918b6a77e2737666c7ffcfd0c847cd574b23ba87c94edc00dd83f28a27",
+      "effect": "adds"
     }
   ],
   "maps": {

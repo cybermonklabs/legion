@@ -24,6 +24,9 @@ import (
 const (
 	writeBound  = 30 * time.Second
 	cancelBound = 30 * time.Second
+	// admissionBound bounds an admission order: a release waits for the programs beside the agent to give
+	// back its roles and registration, which the launcher bounds at 30 seconds.
+	admissionBound = time.Minute
 )
 
 // AgentNewTries is how many times in a row an agent run tries again after a model error.
@@ -182,6 +185,8 @@ func (s *Session) ServeLauncher(conn net.Conn, reader *bufio.Reader, writer *shi
 		case shimwire.LauncherCancelTurnAnswer:
 			s.deliver(value.ID, value)
 		case shimwire.LauncherCompactAnswer:
+			s.deliver(value.ID, value)
+		case shimwire.LauncherAdmissionAnswer:
 			s.deliver(value.ID, value)
 		case shimwire.LauncherTurnEnded:
 			go s.turnEnded(serving, value)

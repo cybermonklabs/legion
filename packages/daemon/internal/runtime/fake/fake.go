@@ -101,6 +101,11 @@ type Runtime struct {
 	gatewayWrites         map[runtime.GatewayClassTarget]gatewayWrite
 	gatewayDifferences    []runtime.GatewayClassTarget
 	gatewayDifferencesErr error
+	sleeps                map[string]issueSleep
+	holdSleep             func(issue string)
+	holdSuspend           func(issue string)
+	admitter              runtime.AgentAdmitter
+	quietSlots            map[string][]runtime.SlotAnswer
 }
 
 type gatewayWrite struct {

@@ -68,6 +68,12 @@ type ActorOwnerState struct {
 	ActivationUID string
 	Volumes       []string
 	WorkerPool    string
+
+	// Opens names the agents, by their claim tokens, whose turn admission a quiet suspend closed and that the owner
+	// still has to open once the actor runs. ResumeOwed says that a wake came while the record held the actor
+	// suspended or in a transition (OweActorResume).
+	Opens      []string
+	ResumeOwed bool
 }
 
 // ActorOwner is the daemon's record of one Agent Substrate actor that it owns, a row of actor_owners. The daemon
@@ -131,7 +137,8 @@ var ErrUnknownActorDeleteReason = errors.New("the reason for an actor's deletion
 
 const actorOwnerColumns = `atespace, actor_name, coalesce(actor_uid, ''), coalesce(create_request_id::text, ''), project,
 	owner_kind, owner_key, template, intended_state, transition_id, transition_phase, transition_started_at, earliest_timer_at,
-	suspended_since, suspended_seconds, delete_reason, activation_uid, volumes, worker_pool, deleted_at, revision, created_at, updated_at`
+	suspended_since, suspended_seconds, delete_reason, activation_uid, volumes, worker_pool, opens, resume_owed, deleted_at, revision,
+	created_at, updated_at`
 
 const (
 	liveActorOwner  = `project = $1 and owner_kind = $2 and owner_key = $3 and deleted_at is null`
@@ -146,8 +153,8 @@ func scanActorOwner(row pgx.Row) (ActorOwner, error) {
 	var kind, state, reason string
 	err := row.Scan(&owner.Atespace, &owner.Name, &owner.UID, &owner.CreateRequestID, &owner.Project, &kind, &owner.Key,
 		&owner.Template, &state, &owner.TransitionID, &owner.TransitionPhase, &owner.TransitionStartedAt, &owner.EarliestTimerAt,
-		&owner.SuspendedSince, &owner.SuspendedSeconds, &reason, &owner.ActivationUID, &owner.Volumes, &owner.WorkerPool, &owner.DeletedAt,
-		&owner.Revision, &owner.CreatedAt, &owner.UpdatedAt)
+		&owner.SuspendedSince, &owner.SuspendedSeconds, &reason, &owner.ActivationUID, &owner.Volumes, &owner.WorkerPool, &owner.Opens,
+		&owner.ResumeOwed, &owner.DeletedAt, &owner.Revision, &owner.CreatedAt, &owner.UpdatedAt)
 	owner.Kind, owner.IntendedState, owner.DeleteReason = ActorOwnerKind(kind), ActorIntendedState(state), ActorDeleteReason(reason)
 	return owner, err
 }
@@ -420,25 +427,43 @@ func (s *Store) ChangeActorOwner(ctx context.Context, project, uid string, revis
 		case next.IntendedState != ActorDeleted && next.DeleteReason != "":
 			return fmt.Errorf("%w: the change wants it %s for %q", ErrActorReasonNotDeleted, next.IntendedState, next.DeleteReason)
 		}
-		volumes := next.Volumes
+		volumes, opens := next.Volumes, next.Opens
 		if volumes == nil {
 			volumes = []string{}
+		}
+		if opens == nil {
+			opens = []string{}
 		}
 		changed, err = scanActorOwner(tx.QueryRow(ctx, `update actor_owners set template = $3,
 				intended_state = $4, transition_id = $5, transition_phase = $6, transition_started_at = $7,
 				earliest_timer_at = $8, suspended_since = $9, suspended_seconds = $10, delete_reason = $11,
-				activation_uid = $12, volumes = $13, worker_pool = $14, revision = revision + 1, updated_at = clock_timestamp()
+				activation_uid = $12, volumes = $13, worker_pool = $14, opens = $15, resume_owed = $16, revision = revision + 1,
+				updated_at = clock_timestamp()
 			where `+actorOwnerOfUID+`
 			returning `+actorOwnerColumns,
 			project, uid, next.Template, string(next.IntendedState), next.TransitionID, next.TransitionPhase,
 			next.TransitionStartedAt, next.EarliestTimerAt, next.SuspendedSince, next.SuspendedSeconds, string(next.DeleteReason),
-			next.ActivationUID, volumes, next.WorkerPool))
+			next.ActivationUID, volumes, next.WorkerPool, opens, next.ResumeOwed))
 		return err
 	})
 	if err != nil {
 		return ActorOwner{}, fmt.Errorf("change the owner record of the actor %s of %s at revision %d: %w", uid, project, revision, err)
 	}
 	return changed, nil
+}
+
+// OweActorResume writes a wake into the live record of the owner, in the wake's transaction tx: when the record holds
+// the actor suspended or in a transition, it sets resume_owed and moves the revision on, so that a transition that
+// read the record before sees the wake at its next write, and the owner resumes the actor once the transition ends.
+// It answers whether it set it. A record that holds the actor running with no transition, and an owner with no live
+// record, are not written: the actor runs, and the wake needs no resume.
+func (s *Store) OweActorResume(ctx context.Context, tx pgx.Tx, project string, kind ActorOwnerKind, key string) (bool, error) {
+	tag, err := tx.Exec(ctx, `update actor_owners set resume_owed = true, revision = revision + 1, updated_at = clock_timestamp()
+		where `+liveActorOwner+` and (intended_state = 'suspended' or transition_id <> '')`, project, string(kind), key)
+	if err != nil {
+		return false, fmt.Errorf("owe the resume of the actor of %s %s of %s: %w", kind, key, project, err)
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 // MarkActorDeleted closes the record of project that holds the actor UID uid, once Agent Substrate has deleted the
@@ -503,7 +528,7 @@ func (s *Store) closeActorOwner(ctx context.Context, unbound bool, where string,
 		}
 		closed, err = scanActorOwner(tx.QueryRow(ctx, fmt.Sprintf(`update actor_owners set intended_state = 'deleted', delete_reason = $%[1]d,
 				deleted_at = $%[2]d, transition_id = '', transition_phase = '', transition_started_at = null, earliest_timer_at = null,
-				activation_uid = '',
+				activation_uid = '', opens = '{}', resume_owed = false,
 				suspended_seconds = suspended_seconds + greatest(0, coalesce(extract(epoch from $%[2]d::timestamptz - suspended_since)::bigint, 0)),
 				suspended_since = null, revision = revision + 1, updated_at = $%[2]d
 			where %[3]s

@@ -102,7 +102,8 @@ type ActorDeleter interface {
 }
 
 // ErrNoActor is the refusal of DeleteRescuedIssueActor for an issue that has no actor and no volume
-// of one, as for a key that was typed wrong.
+// of one, as for a key that was typed wrong. IssueSleeper answers it too, for a key or an actor that no
+// live owner record names: the quiet decision then drops the actor.
 var ErrNoActor = errors.New("the issue has no actor")
 
 // ActorHeldError is the refusal of DeleteRescuedIssueActor: the issue's actor keeps its volume. Keys

@@ -1,0 +1,28 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "quiet",
+    srcs = ["quiet.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/quiet",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/shimwire",
+    ],
+)
+
+go_test(
+    name = "quiet_test",
+    size = "small",
+    srcs = ["quiet_test.go"],
+    tags = ["x86_64"],
+    deps = [
+        ":quiet",
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/quiet/quiettest",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/fake",
+        "//packages/daemon/internal/shimwire",
+    ],
+)

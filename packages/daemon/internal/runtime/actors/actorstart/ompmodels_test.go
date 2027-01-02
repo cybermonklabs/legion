@@ -149,7 +149,8 @@ func TestAnActorsOhMyPiStartWritesTheModelRoutesOfItsActor(t *testing.T) {
 			}
 			argv := agentArgv(t, frame)
 			file := actorstart.GenerationDir(tc.spec.Generation) + "/omp-models.yml"
-			if len(argv) < 6 || argv[0] != "/bin/sh" || argv[1] != "-c" || argv[3] != "legion-omp-models" || argv[4] != file || argv[5] != "/opt/omp/bin/omp" {
+			if len(argv) < 5 || argv[0] != "/bin/sh" || argv[1] != "-c" || !strings.Contains(argv[2], " '"+file+"' ") ||
+				argv[3] != "legion-omp-models" || argv[4] != "/opt/omp/bin/omp" {
 				t.Fatalf("the agent's argv is %q, want sh installing %s before Oh My Pi", argv, file)
 			}
 			if frame.AgentExecutable != "/opt/omp/bin/omp" {
@@ -178,8 +179,19 @@ func TestTheModelRoutesInstallCopiesTheFileAndExecsTheAgent(t *testing.T) {
 	if !strings.Contains(script, actorstart.OMPAgentDir) {
 		t.Fatalf("the install %q names no %s", script, actorstart.OMPAgentDir)
 	}
-	script = strings.ReplaceAll(script, actorstart.OMPAgentDir, agentDir)
 	source := filepath.Join(root, "omp-models.yml")
+	file := actorstart.GenerationDir(frame.Generation) + "/omp-models.yml"
+	if !strings.Contains(script, file) {
+		t.Fatalf("the install %q names no %s", script, file)
+	}
+	script = strings.ReplaceAll(strings.ReplaceAll(script, actorstart.OMPAgentDir, agentDir), file, source)
+	// A launcher that runs an agent program looks for each absolute argument in its image before it
+	// writes the start's files (launcher agentFilesOfTheImage): the install adds none but sh's.
+	for _, each := range argv[:4] {
+		if filepath.IsAbs(each) && each != "/bin/sh" {
+			t.Errorf("the install's argument %s names a file, which the launcher of an agent program looks for in its image before the start's files are written", each)
+		}
+	}
 	if err := os.WriteFile(source, []byte(frame.Files["omp-models.yml"]), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +213,7 @@ func TestTheModelRoutesInstallCopiesTheFileAndExecsTheAgent(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		out, err := exec.Command(argv[0], argv[1], script, argv[3], source, "/bin/echo", "started", "--mode", "rpc").CombinedOutput()
+		out, err := exec.Command(argv[0], argv[1], script, argv[3], "/bin/echo", "started", "--mode", "rpc").CombinedOutput()
 		if err != nil || string(out) != "started --mode rpc\n" {
 			t.Fatalf("%s left: the install ran %q, %v; want the agent's argv run", left, out, err)
 		}

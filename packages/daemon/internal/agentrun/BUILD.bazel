@@ -48,7 +48,9 @@ go_test(
     name = "agentrun_test",
     size = "small",
     srcs = [
+        "admission_dead_test.go",
         "admission_test.go",
+        "admission_unsent_test.go",
         "cancel_test.go",
         "clients_test.go",
         "controller_test.go",

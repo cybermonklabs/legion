@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors"
+	"github.com/sjawhar/legion/daemon/internal/runtime/actors/actorstart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
@@ -40,7 +41,11 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 )
 
+// testActorsBlock is an actors block as the config reads one: each passthrough host of its egress is named (or takes
+// the config's default), since an actor reaches no host that its egress policy leaves out, and Agent Substrate
+// refuses a policy with a rule of no host or port.
 func testActorsBlock() *config.Actors {
+	endpoint := func(host string) config.ActorEndpoint { return config.ActorEndpoint{Host: host, Port: 443} }
 	return &config.Actors{
 		APIAddress: "https://substrate.legion.example", APITokenFile: "/var/run/secrets/substrate-api/token",
 		IssueTemplate: "legion-issue", ControllerTemplate: "legion-controller", WorkerStreamHost: "stream.legion.example",
@@ -51,7 +56,12 @@ func testActorsBlock() *config.Actors {
 			Launcher: "https://launcher-token.legion.example", ModelGateway: "https://model-token.legion.example",
 			Cipher: "https://cipher-token.legion.example",
 		},
-		Egress: config.ActorEgress{CipherAPI: config.ActorEndpoint{Host: "cipher.legion.example", Port: 8443}},
+		Egress: config.ActorEgress{
+			EnvoyWSS: endpoint("envoy-wss.legion.example"), EnvoyListener: endpoint("envoy.legion.example"),
+			Dispatch: endpoint("dispatch.legion.example"), CipherAPI: config.ActorEndpoint{Host: "cipher.legion.example", Port: 8443},
+			CipherAirlock: endpoint("airlock.legion.example"), SessionStore: config.ActorEndpoint{Host: "sessions.legion.example", Port: 6432},
+			ModelGateway: endpoint("model-gateway.internal.theorem.dev"), GitHub: endpoint("github.com"),
+		},
 	}
 }
 
@@ -67,8 +77,9 @@ func testActorsBlock() *config.Actors {
 func TestTheDaemonBuildsTheActorRuntimeFromItsActorsBlock(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{
-		Project: "LEGION", Bind: "127.0.0.1", WorkerStreamPort: 13371, DaemonURL: "https://legion.legion.example",
-		EnvoyURL: "https://envoy.legion.example", NatsURLs: []string{"wss://nats.legion.example:443"}, DispatchURL: "https://dispatch.legion.example",
+		Project: "LEGION", Bind: "127.0.0.1", WorkerStreamPort: 13371, DaemonURL: "http://legion-daemon.legion.svc.cluster.local:8080",
+		EnvoyURL: "http://envoy-listener.envoy.svc.cluster.local:9020", NatsURLs: []string{"nats://envoy-hub.envoy.svc.cluster.local:4222"},
+		DispatchURL:       "http://dispatch-stg.dispatch.svc.cluster.local:8766",
 		WorkerBootTimeout: 2 * time.Minute, WorkerBootRegistrationDeadlineIntervals: 3, WorkerStopTimeout: 45 * time.Second,
 		Runtime:         config.Runtime{Name: config.RuntimeActors, Actors: testActorsBlock()},
 		RoleConfigFiles: map[claim.Role][]string{claim.RoleReviewer: {"/etc/legion/reviewer.json"}},
@@ -89,8 +100,10 @@ func TestTheDaemonBuildsTheActorRuntimeFromItsActorsBlock(t *testing.T) {
 		t.Errorf("Connect = %q, want WSS to the stream's DNS name at 443 and the stream's path", start.Connect)
 	case start.Legion != "/opt/legion/bin/legion" || start.GH != "/usr/local/bin/gh":
 		t.Errorf("Legion, GH = %q, %q, want the worker image's", start.Legion, start.GH)
-	case start.DaemonURL != cfg.DaemonURL || start.EnvoyURL != cfg.EnvoyURL || start.DispatchURL != cfg.DispatchURL || len(start.NATSURLs) != 1:
-		t.Errorf("start addresses = %+v, want the config's", start)
+	case start.DaemonURL != "https://stream.legion.example" || start.EnvoyURL != "https://envoy.legion.example" ||
+		start.DispatchURL != "https://dispatch.legion.example" || !slices.Equal(start.NATSURLs, []string{"wss://envoy-wss.legion.example:443"}):
+		t.Errorf("start addresses = %q, %q, %q, %q; want the block's: the worker stream's name, Envoy's listener, Dispatch and Envoy's WSS",
+			start.DaemonURL, start.EnvoyURL, start.DispatchURL, start.NATSURLs)
 	case start.BootTimeout != cfg.WorkerBootTimeout || start.RegistrationIntervals != 3:
 		t.Errorf("BootTimeout, RegistrationIntervals = %s, %d, want the config's", start.BootTimeout, start.RegistrationIntervals)
 	case start.ModelToken.Route != "https://model-token.legion.example":
@@ -171,8 +184,8 @@ func TestTheDaemonBuildsTheActorRuntimeFromItsActorsBlock(t *testing.T) {
 // The daemon reads the operator's Oh My Pi model-routes file at boot, which every Oh My Pi start in
 // an actor then writes as its own models.yml: a block that names the file gives each start its
 // routes, and the boot refuses a file that is missing or that routes a provider past the model
-// gateway, the one model host an actor's egress passes. A block that names no file, which config
-// allows only while no role runs Oh My Pi, gives the starts none.
+// gateway, the one model host an actor's egress passes. A block built in code that names no file
+// (config refuses one) gives the starts none.
 func TestTheDaemonReadsTheActorsModelRoutesAtBoot(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -215,6 +228,61 @@ func TestTheDaemonReadsTheActorsModelRoutesAtBoot(t *testing.T) {
 	}
 	if _, err := reads.start.OMPModels.StartFile("!key", nil); err == nil {
 		t.Error("a block that names no model routes file gives the starts routes, want none")
+	}
+}
+
+// A role in an actor is told the addresses an actor reaches through the egress gateway, from the
+// actors block: the daemon's API at the worker stream's DNS name, which the gateway passes through
+// to the daemon's API server, Envoy's listener, Envoy's WSS and Dispatch. The daemon's own addresses
+// in its config are cluster-local, which no actor reaches, and none of them reaches the start frame.
+func TestARoleInAnActorIsToldTheAddressesAnActorReaches(t *testing.T) {
+	t.Parallel()
+	cfg := config.Config{
+		Project: "LEGION", DaemonURL: "http://legion-daemon.legion.svc.cluster.local:8080",
+		EnvoyURL: "http://envoy-listener.envoy.svc.cluster.local:9020", NatsURLs: []string{"nats://envoy-hub.envoy.svc.cluster.local:4222"},
+		DispatchURL: "http://dispatch-stg.dispatch.svc.cluster.local:8766",
+		Runtime:     config.Runtime{Name: config.RuntimeActors, Actors: testActorsBlock()},
+	}
+	block := *cfg.Runtime.Actors
+	block.Egress.Dispatch.Port = 8766
+	rolePrompt := filepath.Join(t.TempDir(), "role.md")
+	if err := os.WriteFile(rolePrompt, []byte("You are the controller.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name     string
+		block    *config.Actors
+		dispatch string
+	}{
+		{"the block's Dispatch at 443", cfg.Runtime.Actors, "https://dispatch.legion.example"},
+		{"the block's Dispatch at another port", &block, "https://dispatch.legion.example:8766"},
+	} {
+		in := actorStartInput(cfg, c.block)
+		in.Spec = runtime.SpawnSpec{Claim: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, Generation: 1,
+			BootToken: "boot-controller-g1", Prompt: runtime.PromptParts{RolePromptPaths: []string{rolePrompt},
+				Addressing: "Legion addressing: your role topic is `notifications.role.controller`."}}
+		in.Project, in.ActorUID, in.StopGrace = "legion", "5b1f3c9e-0000-4000-8000-000000000001", 45*time.Second
+		frame, err := actorstart.Frame(in)
+		if err != nil {
+			t.Fatalf("%s: Frame = %v", c.name, err)
+		}
+		for name, want := range map[string]string{
+			"LEGION_DAEMON_URL": "https://stream.legion.example",
+			"ENVOY_URL":         "https://envoy.legion.example",
+			"ENVOY_NATS_URL":    "wss://envoy-wss.legion.example:443",
+			"DISPATCH_URL":      c.dispatch,
+		} {
+			if !slices.Contains(frame.Env, name+"="+want) {
+				t.Errorf("%s: the start frame's env does not hold %s=%s", c.name, name, want)
+			}
+		}
+		encoded, err := json.Marshal(frame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(encoded), "svc.cluster.local") {
+			t.Errorf("%s: the start frame names a cluster-local address of the daemon's config, which no actor reaches: %s", c.name, encoded)
+		}
 	}
 }
 
@@ -584,7 +652,10 @@ func TestTheActorOwnerStoreRecordsTransitionsAndKeepsWhatAgentSubstrateAnswered(
 	for _, sleep := range sleeps {
 		got[sleep.Owner.UID] = sleep.Sleep
 	}
-	if len(got) != 2 || got["uid-1"] != suspending || !got["uid-c"].Suspended || !got["uid-c"].Deadline.Equal(deadline) || got["uid-c"].Transition != "" {
+	issueSleep := got["uid-1"]
+	sameSuspend := issueSleep.Suspended && issueSleep.Transition == suspending.Transition && issueSleep.Phase == suspending.Phase &&
+		len(issueSleep.Opens) == 0 && !issueSleep.ResumeOwed
+	if len(got) != 2 || !sameSuspend || !got["uid-c"].Suspended || !got["uid-c"].Deadline.Equal(deadline) || got["uid-c"].Transition != "" {
 		t.Fatalf("Sleeps = %+v, want the issue's suspend in its phase and the controller suspended until %s", got, deadline)
 	}
 	if _, ok := got["uid-2"]; ok {

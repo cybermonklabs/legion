@@ -249,6 +249,12 @@ type runner struct {
 	gotAt        map[string]time.Time
 	gave         map[string]*turn
 	halted       bool
+
+	// waitsUnsent and reportsUnsent are what the last send of the saved requests left unanswered, as the daemon
+	// was last told.
+	waitsUnsent, reportsUnsent bool
+	// workTold is the run's work outside a turn, as the daemon was last told.
+	workTold runWork
 }
 
 func (r *runner) run(ctx context.Context, listener, clients net.Listener) error {
@@ -279,6 +285,7 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	work.Go(func() { r.readUnread(life) })
 	work.Go(func() { r.tellRefusals(life) })
 	work.Go(func() { r.keep(life) })
+	work.Go(func() { r.tellWork(life) })
 	work.Go(func() { r.watchCalls(life) })
 
 	process, conn, exited, err := r.start(ctx)
@@ -541,12 +548,33 @@ func (r *runner) announce() {
 		return
 	}
 	r.endsUnsent = len(r.journal.Unconfirmed()) > 0
-	state := State{Conversation: r.conversation, EndsUnsent: r.endsUnsent}
+	r.workTold = r.workNow()
+	state := State{Conversation: r.conversation, EndsUnsent: r.endsUnsent,
+		WaitsUnsent: r.waitsUnsent, ReportsUnsent: r.reportsUnsent,
+		JobsRunning: r.workTold.jobs, ResultWaiting: r.workTold.result, WorkOwed: r.workTold.owed}
 	if r.turn != nil {
 		open, _ := r.journal.OpenTurn()
 		state.Turn, state.Compacting, state.Unasked = r.turn.id, r.turn.kind == journal.KindCompact, open.Unasked
 	}
 	r.daemon.Changed(state)
+}
+
+// tellWork tells the daemon the state of the run again each time its work outside a turn changes: a job that
+// starts or ends, a result that comes or is read, work that becomes owed or is done. Each such change calls notify.
+func (r *runner) tellWork(ctx context.Context) {
+	for {
+		r.mu.Lock()
+		if r.conversation != "" && r.workNow() != r.workTold {
+			r.announce()
+		}
+		changed := r.changed
+		r.mu.Unlock()
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return
+		}
+	}
 }
 
 func (r *runner) current() string {

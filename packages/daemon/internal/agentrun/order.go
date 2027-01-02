@@ -70,11 +70,11 @@ func (r *runner) apply(signal Signal) {
 		if signal.Died {
 			r.came()
 			r.cut, r.dead = append(r.cut, r.cutOff(running(signal.Lost)...)...), true
-			r.notify()
 		}
 		for _, job := range signal.Ended {
 			r.add(job)
 		}
+		r.notify() // The jobs that run changed, and with them the run's work (tellWork).
 		return
 	}
 	if t := r.work; signal.Result && t != nil && t.ending != nil && slices.Contains(t.took, signal.Took) {

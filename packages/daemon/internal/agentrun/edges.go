@@ -134,13 +134,22 @@ type Process interface {
 // State is the conversation that is open and the turn that runs. Turn is empty when none runs, and Compacting says
 // that it is a compaction. Unasked says that the program has not asked the model in this turn yet, and the state comes again
 // at the first request. EndsUnsent says that the journal holds the end of a turn that the daemon has not
-// confirmed: a planned replacement of the pod waits for it.
+// confirmed: a planned replacement of the pod waits for it. WaitsUnsent and ReportsUnsent say that a declared
+// wait or a report saved on the disk has no answer of Dispatch yet, as the last send of them left it; the
+// daemon is told again when either changes, so a suspend that they held back can come once they are sent.
+// JobsRunning, ResultWaiting and WorkOwed are the run's work outside a turn, as the admission answer names them:
+// the daemon is told again each time one of them changes, so its quiet period starts when the last of them ends.
 type State struct {
-	Conversation string
-	Turn         string
-	EndsUnsent   bool
-	Compacting   bool
-	Unasked      bool
+	Conversation  string
+	Turn          string
+	EndsUnsent    bool
+	WaitsUnsent   bool
+	ReportsUnsent bool
+	Compacting    bool
+	Unasked       bool
+	JobsRunning   bool
+	ResultWaiting bool
+	WorkOwed      bool
 }
 
 // Daemon is the agent's daemon. A call can fail at any time, also for hours, and the runner then
@@ -232,7 +241,9 @@ type Dispatch interface {
 //
 // Busy says that a background job of the program runs that Background does not give, such as one of a program that
 // tells the agent itself, or that such a job ended and the program has not yet taken up its end in a turn of its
-// own. Turn admission counts it as a job that runs.
+// own. Turn admission counts it as a job that runs. A program that says nothing of the jobs that its agent leaves
+// running is always busy: the runner cannot tell that none runs, so turn admission never says that the agent has no
+// work. A program whose Busy changes while no other Signal comes says so with Signal.Jobs.
 //
 // Shows looks in the conversation, as the program keeps it on the disk, for the message that the runner sent
 // under these IDs, a new one for each try (legionacp.KeyMessageID). It gives the zero Shown when none of them
@@ -304,7 +315,8 @@ type ToolCall struct {
 //
 // Ended are background jobs of the agent that ended, where the program starts no turn for them itself. Died
 // says that the program behind the adapter died and starts again, without the results that only it had and
-// the jobs that ran, which Lost names. A Signal with one of the two says nothing of the turn.
+// the jobs that ran, which Lost names. Jobs says that the program's own count of the jobs that run (Busy)
+// changed. A Signal with one of the three says nothing of the turn.
 type Signal struct {
 	Running bool
 	Idle    bool
@@ -314,13 +326,14 @@ type Signal struct {
 	Ended   []Job
 	Died    bool
 	Lost    []Job
+	Jobs    bool
 }
 
 func (s Signal) says() bool {
 	return s.Running || s.Idle || s.Took != "" || s.Result || s.ofJobs()
 }
 
-func (s Signal) ofJobs() bool { return s.Died || len(s.Ended) > 0 }
+func (s Signal) ofJobs() bool { return s.Died || len(s.Ended) > 0 || s.Jobs }
 
 // Job is the end of a background job. ID is one that no other end in the conversation has, and Name says
 // which job it is, such as "command `make`". Blocks are its result, which the runner gives to the model like

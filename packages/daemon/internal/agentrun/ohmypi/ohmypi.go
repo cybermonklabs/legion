@@ -1,6 +1,7 @@
 // Package ohmypi is the file of the agent program Oh My Pi: how it starts, and what its messages and its
-// conversation mean. It speaks ACP itself. It starts no turn itself over ACP version 1, so each turn is a
-// prompt and its answer.
+// conversation mean. It speaks ACP itself. The launcher asks it for the turns that its agent starts itself, such as
+// one for the end of a background job, and Oh My Pi tells their start and end, and the agent's background jobs, in
+// messages of its own (OhMyPi.Capabilities).
 package ohmypi
 
 import (
@@ -70,6 +71,22 @@ type OhMyPi struct {
 	unwritten bool
 	missed    time.Time // when the last turn ended, if its rows could not be read then
 	compacted bool
+	jobs      []job // the agent's background jobs, as Oh My Pi's last list (_omp/jobs) names them
+}
+
+// What Oh My Pi tells a client that takes the turns of its agent (Capabilities): the start and the end of each turn
+// that its agent starts itself, and the agent's background jobs after each change.
+const (
+	jobsMethod      = "_omp/jobs"
+	turnStartMethod = "_omp/turn/start"
+	turnEndMethod   = "_omp/turn/end"
+)
+
+// job is one background job of the agent, as _omp/jobs names it.
+type job struct {
+	ID    string `json:"id"`
+	Type  string `json:"type"`
+	Label string `json:"label"`
 }
 
 // Prepare finds Oh My Pi's directories and gives the program for one run.
@@ -162,8 +179,12 @@ func (o *OhMyPi) Settle(ctx context.Context) error {
 	return err
 }
 
-// Capabilities are none: Oh My Pi needs to know nothing of the launcher.
-func (o *OhMyPi) Capabilities() acp.ClientCapabilities { return acp.ClientCapabilities{} }
+// Capabilities ask Oh My Pi for the turns that its agent starts itself (_meta.omp.agentTurns). Without them, the end of
+// a background job waits for the next prompt, and Oh My Pi tells nothing of the jobs. With them, it tells the start and
+// the end of each such turn, and the agent's background jobs after each change (Extension).
+func (o *OhMyPi) Capabilities() acp.ClientCapabilities {
+	return acp.ClientCapabilities{Meta: acp.Meta{"omp": json.RawMessage(`{"agentTurns":true}`)}}
+}
 
 // Withholds names /plan, which turns the plan mode of Oh My Pi 19 on. Oh My Pi 18 has no such command.
 func (o *OhMyPi) Withholds() map[string]string {
@@ -183,17 +204,55 @@ func (o *OhMyPi) Takes(block acp.ContentBlock) bool {
 // answer.
 func (o *OhMyPi) Keeps() bool { return true }
 
-// Update has nothing to say, because no turn begins or ends with an update.
+// Update has nothing to say of a turn: Oh My Pi tells the turns of its agent in messages of its own (Extension).
 func (o *OhMyPi) Update(acpclient.Update) agentrun.Signal { return agentrun.Signal{} }
 
-// Extension has nothing to say, for the same reason.
-func (o *OhMyPi) Extension(string, json.RawMessage) agentrun.Signal { return agentrun.Signal{} }
+// Extension reads what Oh My Pi tells a client that takes the turns of its agent. A turn that the agent starts itself
+// begins with _omp/turn/start and ends with _omp/turn/end; so does what the run of a prompt does after the prompt's
+// answer. _omp/jobs names each background job of the agent that runs or whose result the conversation does not have
+// yet, so it takes the place of the list before. A list with no array of jobs changes nothing, so that a broken one
+// can only hold the actor, never free it.
+func (o *OhMyPi) Extension(method string, params json.RawMessage) agentrun.Signal {
+	switch method {
+	case turnStartMethod:
+		return agentrun.Signal{Running: true}
+	case turnEndMethod:
+		return agentrun.Signal{Idle: true}
+	case jobsMethod:
+	default:
+		return agentrun.Signal{}
+	}
+	var message struct {
+		Jobs *[]job `json:"jobs"`
+	}
+	if json.Unmarshal(params, &message) != nil || message.Jobs == nil {
+		return agentrun.Signal{}
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.jobs = slices.Clone(*message.Jobs)
+	return agentrun.Signal{Jobs: true}
+}
 
-// Background is empty: Oh My Pi 18 says nothing over ACP of the jobs that its agent left running.
-func (o *OhMyPi) Background() []agentrun.Job { return nil }
+// Background gives the jobs of Oh My Pi's last list (_omp/jobs): each job that runs, and each whose result waits to go
+// into the conversation. Oh My Pi gives the model each result itself, in a turn of its own, so the runner gives none.
+func (o *OhMyPi) Background() []agentrun.Job {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	var jobs []agentrun.Job
+	for _, each := range o.jobs {
+		jobs = append(jobs, agentrun.Job{ID: "omp-" + each.ID, Name: strings.TrimSpace(each.Type + " " + each.Label)})
+	}
+	return jobs
+}
 
-// Busy is false for the same reason: Oh My Pi 18 does not say when it takes up the end of a job.
-func (o *OhMyPi) Busy() bool { return false }
+// Busy says that Oh My Pi's last list names a background job of the agent: one that runs, or one whose result waits
+// to go into the conversation, for which Oh My Pi starts a turn itself.
+func (o *OhMyPi) Busy() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return len(o.jobs) > 0
+}
 
 // Nested is false: the launcher does not ask Oh My Pi for the updates of subagents.
 func (o *OhMyPi) Nested(acpclient.Update) bool { return false }

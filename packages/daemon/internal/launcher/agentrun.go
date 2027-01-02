@@ -467,7 +467,9 @@ func (d *agentDaemon) Changed(state agentrun.State) {
 		d.active.agentRun = nil
 	} else {
 		d.active.agentRun = &shimwire.LauncherAgent{Session: state.Conversation, Conversation: state.Conversation, Turn: state.Turn,
-			EndsUnsent: state.EndsUnsent, Compacting: state.Compacting, Unasked: state.Unasked, Unsaved: d.active.unsaved}
+			EndsUnsent: state.EndsUnsent, WaitsUnsent: state.WaitsUnsent, ReportsUnsent: state.ReportsUnsent,
+			Compacting: state.Compacting, Unasked: state.Unasked, JobsRunning: state.JobsRunning, ResultWaiting: state.ResultWaiting,
+			WorkOwed: state.WorkOwed, Unsaved: d.active.unsaved}
 	}
 	d.active.keeper.follow(state.Conversation)
 	d.active.agentOpened = true
@@ -954,6 +956,7 @@ func (m *manager) sendReports(ctx context.Context) {
 	ctx, stop := context.WithCancel(ctx)
 	sender := &reportSender{stop: stop, ended: make(chan struct{})}
 	m.sender = sender
+	m.workChanged()
 	go func() {
 		defer close(sender.ended)
 		defer stop()
@@ -978,6 +981,7 @@ func (m *manager) sendReports(ctx context.Context) {
 		defer m.mu.Unlock()
 		if m.sender == sender {
 			m.sender = nil
+			m.workChanged()
 		}
 	}()
 }
@@ -990,6 +994,7 @@ func (m *manager) takeReports(active *child) {
 	if sender != nil {
 		sender.stop()
 		<-sender.ended
+		m.workChanged()
 	}
 }
 

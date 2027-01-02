@@ -119,10 +119,13 @@ func TestACPRolesRefusesWhatTheFirstVersionCannotRun(t *testing.T) {
 			brokeredCodexKubernetes + scopedCodexMicroVM + scopedCodexPod + scopedCodexIssues, "implementer",
 			"codex_issues",
 		},
-		"a role whose text is not ready": {kubernetesFile + claudeImplementer, "architect", "only these roles"},
-		"a reviewer on Oh My Pi":         {kubernetesFile, "reviewer", "only for the implementer"},
-		"a name that is no issue role":   {kubernetesFile + claudeImplementer, "cook", "cook"},
-		"a role named twice":             {kubernetesFile + claudeImplementer, "implementer, implementer", "twice"},
+		"a role whose text is not ready":            {kubernetesFile + claudeImplementer, "architect", "only these roles"},
+		"a reviewer on Oh My Pi":                    {kubernetesFile, "reviewer", "only for the implementer"},
+		"a name that is no issue role":              {kubernetesFile + claudeImplementer, "cook", "cook"},
+		"a role named twice":                        {kubernetesFile + claudeImplementer, "implementer, implementer", "twice"},
+		"the controller outside the actors":         {minimalFile + "controller: daemon\n", "controller", "program only in its actor"},
+		"the controller that the operator launches": {actorsFile(t, "", ""), "controller", "controller: daemon"},
+		"a reviewer on Oh My Pi under the actors":   {actorsFile(t, "", ""), "reviewer", "only for the implementer and the controller"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := LoadForValidation(writeConfigFile(t, tc.file), noEnv); err != nil {
@@ -133,5 +136,22 @@ func TestACPRolesRefusesWhatTheFirstVersionCannotRun(t *testing.T) {
 				t.Errorf("LoadForValidation = %v, want a refusal that names %s and %q", err, acpRolesKey, tc.want)
 			}
 		})
+	}
+}
+
+// Under runtime.actors, acp_roles names the controller, whose program runs on Oh My Pi and reads no task, where the
+// daemon launches the controller; and an issue role on Oh My Pi, which the actor's start runs as a pod's does.
+//
+// Controls (run first): a read that takes no controller, and a check that refuses Oh My Pi under the actors, each
+// fail the case.
+func TestACPRolesNamesTheControllerAndTheImplementerOnOhMyPiUnderActors(t *testing.T) {
+	cfg, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "", "")+"controller: daemon\nacp_roles: [controller, implementer]\n"), noEnv)
+	if err != nil {
+		t.Fatalf("LoadForValidation = %v, want the controller and the implementer on Oh My Pi over ACP under the actors", err)
+	}
+	for _, role := range []claim.Role{claim.RoleController, claim.RoleImplementer} {
+		if !cfg.ACPRole(role) || cfg.BackendFor(role) != runtime.BackendOmp {
+			t.Errorf("the %s runs %s, acp %t, want Oh My Pi over ACP", role, cfg.BackendFor(role), cfg.ACPRole(role))
+		}
 	}
 }

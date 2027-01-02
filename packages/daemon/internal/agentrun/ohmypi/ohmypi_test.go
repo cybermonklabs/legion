@@ -1086,3 +1086,85 @@ func TestSkillsStayInTheAgentsDirectory(t *testing.T) {
 		t.Errorf("the skills of %s go to %s, want %s", host, got, want)
 	}
 }
+
+// The launcher asks Oh My Pi for the turns that its agent starts itself, so that the end of a background job starts a
+// turn at once, and Oh My Pi tells the start and the end of each such turn and the agent's jobs.
+//
+// Control (run first): capabilities that do not ask for the agent's turns fail the case.
+func TestOhMyPiIsAskedForTheTurnsOfItsAgent(t *testing.T) {
+	t.Parallel()
+	wire, err := json.Marshal(prepare(t).Capabilities())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var said struct {
+		Meta struct {
+			Omp struct {
+				AgentTurns bool `json:"agentTurns"`
+			} `json:"omp"`
+		} `json:"_meta"`
+	}
+	if err := json.Unmarshal(wire, &said); err != nil || !said.Meta.Omp.AgentTurns {
+		t.Fatalf("the client capabilities are %s, want _meta.omp.agentTurns true", wire)
+	}
+}
+
+// The start and the end of a turn that the agent starts itself, as Oh My Pi tells them, begin and end a turn of the
+// program for the runner. Another message of Oh My Pi says nothing of a turn.
+//
+// Control (run first): a build that reads no start, or no end, of such a turn fails the case.
+func TestOhMyPiTellsTheTurnsThatItsAgentStarts(t *testing.T) {
+	t.Parallel()
+	program := prepare(t)
+	start := program.Extension("_omp/turn/start", json.RawMessage(`{"sessionId":"ses-1","turnId":"turn-1","cause":"agent"}`))
+	if !start.Running || start.Idle {
+		t.Errorf("the start of a turn of the agent = %+v, want the runner told that the program works", start)
+	}
+	end := program.Extension("_omp/turn/end", json.RawMessage(`{"sessionId":"ses-1","turnId":"turn-1","stopReason":"end_turn","moreWorkOwed":false}`))
+	if !end.Idle || end.Running {
+		t.Errorf("the end of a turn of the agent = %+v, want the runner told that the program stopped", end)
+	}
+	if other := program.Extension("_omp/other", json.RawMessage(`{"sessionId":"ses-1"}`)); other.Running || other.Idle || other.Jobs {
+		t.Errorf("another message of Oh My Pi = %+v, want nothing said", other)
+	}
+}
+
+// Busy and Background follow Oh My Pi's last list of the agent's background jobs, which names each job that runs and
+// each whose result the conversation does not have yet, until a list leaves it out. A list that cannot be read changes
+// nothing, so that it can only hold the actor, never free it.
+//
+// Control (run first): a Busy that ignores the list, a list that does not tell the runner that the jobs changed, and a
+// broken list that frees the agent each fail the case.
+func TestBusyFollowsOhMyPisListOfTheAgentsJobs(t *testing.T) {
+	t.Parallel()
+	program := prepare(t)
+	if program.Busy() || len(program.Background()) != 0 {
+		t.Fatalf("before any list, Busy = %t and Background = %+v, want no job", program.Busy(), program.Background())
+	}
+	list := func(params string) agentrun.Signal {
+		return program.Extension("_omp/jobs", json.RawMessage(params))
+	}
+	if told := list(`{"sessionId":"ses-1","jobs":[{"id":"job-1","type":"bash","label":"make","startedAt":1767312000000}]}`); !told.Jobs {
+		t.Fatalf("a list of the agent's jobs = %+v, want the runner told that the jobs changed", told)
+	}
+	if !program.Busy() {
+		t.Fatal("Busy with a job in the list = false, want true")
+	}
+	if jobs := program.Background(); len(jobs) != 1 || jobs[0].ID != "omp-job-1" || jobs[0].Name != "bash make" || jobs[0].Blocks != nil {
+		t.Fatalf("Background = %+v, want the job that runs, with no result for the runner to give", jobs)
+	}
+	for _, broken := range []string{`{"sessionId":"ses-1"}`, `{"sessionId":"ses-1","jobs":7}`, `not json`} {
+		if told := list(broken); told.Jobs {
+			t.Errorf("the broken list %s = %+v, want nothing said", broken, told)
+		}
+		if !program.Busy() {
+			t.Fatalf("after the broken list %s, Busy = false, want the job of the last list still counted", broken)
+		}
+	}
+	if told := list(`{"sessionId":"ses-1","jobs":[]}`); !told.Jobs {
+		t.Fatalf("an empty list = %+v, want the runner told that the jobs changed", told)
+	}
+	if program.Busy() || len(program.Background()) != 0 {
+		t.Fatalf("after an empty list, Busy = %t and Background = %+v, want no job", program.Busy(), program.Background())
+	}
+}

@@ -22,6 +22,7 @@ go_library(
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/stream/transport",
+        "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/workspace",
         "//packages/daemon/internal/yamlerr",
         "@in_gopkg_yaml_v3//:yaml_v3",

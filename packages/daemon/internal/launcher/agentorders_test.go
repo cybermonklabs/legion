@@ -77,6 +77,7 @@ func TestTheHelloNamesEachOrderThatTheLauncherAnswers(t *testing.T) {
 		shimwire.LauncherOrderCancelTurn: shimwire.LauncherCancelTurn{ID: "o-1", Generation: 7, Session: "ses-1", Turn: "turn-1"},
 		shimwire.LauncherOrderCompact:    shimwire.LauncherCompact{ID: "o-1", Generation: 7, Session: "ses-1", Instructions: "Keep the task."},
 		shimwire.LauncherOrderAdmission:  shimwire.LauncherAdmission{ID: "o-1", Generation: 7, Op: shimwire.AdmissionOpStatus},
+		shimwire.LauncherOrderRelease:    shimwire.LauncherAdmission{ID: "o-1", Generation: 7, Op: shimwire.AdmissionOpRelease},
 	}
 	r := newRig(t)
 	for order, frame := range orders {
