@@ -37,8 +37,8 @@ STAGING_RUN_STOP_COMMAND moves the issue to Backlog, and STAGING_RUN_BACK_COMMAN
   envoy-cut        the daemon cannot reach NATS for up to a minute
   event-lost       the daemon never gets the event of the stop, and a later comment makes it look
   late-stop        the daemon gets the event of the stop only when newer agents run
-  control          the event of the stop is lost and nothing follows, so the agents stay, and the case
-                   holds only when the check fails
+  control          the event of the stop is lost, Dispatch answers the daemon with 503 about the issue, and
+                   nothing follows, so the agents stay, and the case holds only when the check fails
   one-task-control
                    the script starts a third writer in the pod, outside the agents, where the stop
                    cannot reach it, and the case holds only when the check fails on that writer
@@ -106,15 +106,24 @@ wrote_until() { awk -v at="$1" '$1 > at - 5 && $1 <= at { n++ } END { exit !n }'
 
 started_once() {
   jq -nr --slurpfile before "$1" --slurpfile after "$2" '
-    def attempts($agent): [.attempts[] | select(.definition.agent == $agent) | {id, starts: (.launches | length)}];
+    def attempts($agent): [.attempts[] | select(.definition.agent == $agent) | {id, started: .started_at, starts: (.launches | length)}];
+    def moment: sub("Z$"; "");
+    def known: .id | IN($before[0].attempts[].id);
+    [$after[0].attempts[] | select((.definition.agent | IN("turn", "job")) and known) | .launches[].ended_at] as $ends |
     [("turn", "job") as $agent | ($before[0] | attempts($agent)) as $was | ($after[0] | attempts($agent)) as $is |
-      [$is[] | select(.id | IN($was[].id) | not)] as $new |
+      [$is[] | select(known | not)] as $new |
       if $was == [] then "UNKNOWN Dispatch had no attempt of \($agent) before the stop"
       elif ($new | length) != 1 then "the task of \($agent) has \($new | length) new attempts, want one"
       elif $new[0].starts != 1 then "the new attempt of \($agent) started \($new[0].starts) times, want once"
       elif $is - $was != $new then "an old attempt of \($agent) was launched again"
+      elif any($ends[]; . == null or (moment > ($new[0].started | moment))) then "a new agent of \($agent) started before the old ones had ended"
       else empty end] | sort | reverse | join("; ")' ||
     echo "UNKNOWN nobody can compare the work before the stop with the work after it"
+}
+waited_for_work() {
+  jq -nr --argjson moved "$1" --slurpfile before "$2" --slurpfile after "$3" '
+    $after[0].attempts[] | select((.definition.agent | IN("turn", "job")) and (.id | IN($before[0].attempts[].id) | not)) |
+    "\(.definition.agent): the new attempt started \((.started_at | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) - $moved | round) seconds after the move back"'
 }
 
 # is_cancelled says whether Dispatch has cancelled the task of that agent.
@@ -282,14 +291,22 @@ self_test() {
   same "the processes of the new launches" "$(launched new)" "12:5 13:5 "
   same "no process" "$(by_launch old <(echo "$known") <(echo "$now_run") <<<'')" ''
   work() {
-    jq -nc --argjson turn "$1" --argjson job "$2" '{attempts: [(["turn", $turn], ["job", $job]) as [$agent, $starts] |
-      $starts | to_entries[] | {id: "\($agent)-\(.key)", definition: {agent: $agent}, launches: [range(.value)]}]}'
+    jq -nc --argjson turn "$1" --argjson job "$2" --argjson end "${3:-\"2027-01-02T12:00:50Z\"}" '{attempts: [(["turn", $turn], ["job", $job]) as [$agent, $starts] |
+      $starts | to_entries[] | {id: "\($agent)-\(.key)", definition: {agent: $agent}, started_at: "2027-01-02T12:0\(.key):26.5Z",
+        launches: [range(.value) | {ended_at: $end}]}]}'
   }
   same "the work starts once again" "$(started_once <(work '[1]' '[2]') <(work '[1,1]' '[2,1]'))" ''
   same "one task does not start again" "$(started_once <(work '[1]' '[1]') <(work '[1,1]' '[1]'))" "the task of job has 0 new attempts, want one"
   same "one task starts twice" "$(started_once <(work '[1]' '[1]') <(work '[1,2]' '[1,1,1]'))" \
     "the task of job has 2 new attempts, want one; the new attempt of turn started 2 times, want once"
   same "an old attempt starts beside the new one" "$(started_once <(work '[1]' '[1]') <(work '[2,1]' '[1,1]'))" "an old attempt of turn was launched again"
+  for end in null '"2027-01-02T12:01:26.532061Z"'; do
+    same "a new agent ran beside the old ones: $end" "$(started_once <(work '[1]' '[1]') <(work '[1,1]' '[1,1]' "$end"))" \
+      "a new agent of turn started before the old ones had ended; a new agent of job started before the old ones had ended"
+  done
+  same "the old agents ended just before the new ones" "$(started_once <(work '[1]' '[1]') <(work '[1,1]' '[1,1]' '"2027-01-02T12:01:26.49Z"'))" ''
+  same "when the work started again" "$(waited_for_work 1798891210.25 <(work '[1]' '[1]') <(work '[1,1]' '[1,1]'))" \
+    "$(printf '%s: the new attempt started 76 seconds after the move back\n' turn job)"
   same "no work was known" "$(started_once <(work '[]' '[1]') <(work '[1]' '[1,1]'))" "UNKNOWN Dispatch had no attempt of turn before the stop"
   same "no launch after the stop" "$(launched_again <(work '[1]' '[2]') <(work '[1]' '[2]') '')" ''
   same "a launch of each kind after the stop" "$(launched_again <(work '[1]' '[2]') <(work '[1,1]' '[3]') '')" \
@@ -378,7 +395,7 @@ cluster_of "$context"
 
 evidence=''
 followers=()
-planted='' faulty='' down='' uid='' before='[]' failed='' stopped='' began='' left='' beside='' now=''
+planted='' faulty='' moved='' down='' uid='' before='[]' failed='' stopped='' began='' left='' beside='' now=''
 finish() {
   local status=$?
   trap '' INT TERM HUP
@@ -525,6 +542,7 @@ stop_issue() {
 }
 move_back() {
   back_as_person "$issue" 2>>"$evidence/errors" || return 1
+  moved=$(date +%s.%N)
   echo "the person moved $issue back to Todo"
 }
 
@@ -595,7 +613,10 @@ fault_begins() {
       ;;
     pod-cut) staging on "$issue" daemon refuse ;;
     envoy-cut) staging on "$issue" nats refuse ;;
-    event-lost) staging on "$issue" nats lose --body "$stop_said" && staging on "$issue" nats lose ;;
+    event-lost)
+      staging on "$issue" nats lose --body "$stop_said" && staging on "$issue" nats lose || return 1
+      [ -z "$control" ] || staging on "$issue" dispatch status:503 --from daemon
+      ;;
     late-stop) staging on "$issue" nats hold --body "$stop_said" --times 1 ;;
   esac
 }
@@ -678,6 +699,7 @@ comes_back() {
   }
   pause 120
   keep work after
+  waited_for_work "$moved" "$evidence/work-before" "$evidence/work-after" 2>>"$evidence/errors" || true
   said=$(started_once "$evidence/work-before" "$evidence/work-after" 2>>"$evidence/errors") ||
     unknown "nobody can compare the work before the stop with the work after it; see $evidence/errors"
   judge "$said"
@@ -862,6 +884,9 @@ if [ -n "$control" ]; then
   gone=here
   if [ "$kind" = one-task ] && pod_is_gone; then gone=gone; fi
   said=$(control_verdict "${failed#; }" "$gone")
+  if [ "$kind" = event-lost ] && [[ $said == PASS* ]] && met && [ -n "$(first_after 0 dispatch nats <"$evidence/met")" ]; then
+    unknown "the daemon had the stop, so agents that stay show nothing about a lost one"
+  fi
   case $said in
     PASS*) echo "$said" ;;
     UNKNOWN*)
