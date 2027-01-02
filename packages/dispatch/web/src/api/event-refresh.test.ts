@@ -12,7 +12,7 @@ import {
   referencedByCountQuery,
   referencedByPagesQuery,
 } from "../features/refs/referenced-by-pages";
-import { eventRefreshTargets } from "./event-refresh";
+import { accessChangeReads, eventRefreshTargets, lostConnectionReads } from "./event-refresh";
 import { myAsksKey, myRepliesKey } from "./queries";
 import { type RefreshTarget, refreshQueries } from "./query-refresh";
 import { issueReferenceCountsQuery, issueReferencesPageQuery } from "./reference-reads";
@@ -296,3 +296,20 @@ test.each(["access_group.changed", "project.access_changed"] as const)(
     client.clear();
   }
 );
+
+test("a reconnect gap and an access change read each issue's milestones and timeline again and keep what they held", () => {
+  for (const reads of [lostConnectionReads, accessChangeReads]) {
+    const client = new QueryClient();
+    client.setQueryData(["issue", "CORE-1", "milestones"], [{ id: "m1" }]);
+    client.setQueryData(["issue", "CORE-1", "timeline"], { tasks: [] });
+    refreshQueries(client, reads);
+    for (const read of ["timeline", "milestones"]) {
+      const state = client.getQueryState(["issue", "CORE-1", read]);
+      expect({ held: state?.data !== undefined, stale: state?.isInvalidated }).toEqual({
+        held: true,
+        stale: true,
+      });
+    }
+    client.clear();
+  }
+});

@@ -4,6 +4,7 @@ import { onlineManager } from "@tanstack/react-query";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { graphNode, referencedByPageAt } from "../../__tests__/graph-fixture";
+import { ApiError } from "../../api/client";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import {
   COUNT_KEY,
@@ -182,6 +183,17 @@ for (const form of FORMS) {
     } finally {
       act(() => onlineManager.setOnline(true));
     }
+  });
+}
+
+for (const form of FORMS) {
+  test(`${form.name}: a first page that Dispatch refuses draws the failure line with no Retry`, async () => {
+    const reads = stubReads();
+    reads.page.mockRejectedValueOnce(new ApiError(403, { code: "FORBIDDEN", error: "no" }));
+    openList(form, reads);
+
+    expect(await within(panel()).findByText("Referenced by unavailable.")).toBeInTheDocument();
+    expect(within(panel()).queryByRole("button", { name: "Retry" })).toBeNull();
   });
 }
 

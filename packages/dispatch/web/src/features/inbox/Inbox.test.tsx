@@ -10733,6 +10733,18 @@ test("l reads the column, and Escape returns the focus to the row l was pressed 
     expect(selectedIds()).toEqual(["ask-b"]);
 
     await user.keyboard("l");
+    const more = within(screen.getByTestId("inbox-pane")).getByRole("button", {
+      name: /^More for /,
+    });
+    act(() => more.focus());
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("menuitem", { name: "Open page" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(more).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(shortRow("ask-a")).toHaveFocus();
+
+    await user.keyboard("l");
     expect(scroller()).toHaveFocus();
     await user.keyboard("k");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));

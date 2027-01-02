@@ -13,7 +13,13 @@ import {
 import { useLocation } from "react-router-dom";
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import { useRowAnswer } from "../../../api/page-error";
-import { artifactBlocksQuery, issueStepsQuery } from "../../../api/queries";
+import {
+  artifactBlocksQuery,
+  issueMilestonesQuery,
+  issueStepsQuery,
+  issueTimelineQuery,
+} from "../../../api/queries";
+import { abortOnReaderAct } from "../../../components/reader-acts";
 import { useRowReads } from "../../../hooks/row-reads";
 import { newestRun, planRuns } from "../../plan/plan-runs";
 import { useRunsFold } from "../../plan/runs-fold";
@@ -31,7 +37,12 @@ import { NoTooltips } from "../NoTooltips";
 import { useOutlineReads } from "../outline-reads";
 import { useOutlineRequest } from "../outline-request";
 import { EMPTY_STATE_LINES } from "../page-words";
-import { type PlanFailedRead, PlanFilterBody, type PlanReads } from "../plan-filter/PlanFilterBody";
+import {
+  type PlanFailedRead,
+  PlanFilterBody,
+  type PlanReads,
+  type PlanStepsRead,
+} from "../plan-filter/PlanFilterBody";
 import { presetView } from "../presets";
 import type { SlotProps } from "../slot-props";
 import { blocksKey } from "../tree-read-state";
@@ -59,7 +70,12 @@ export function ViewPlanSlot({
     readsSettled,
     root,
   } = useOutlineReads(issue, own);
-  useRowReads([...treeReadKeys(issue), issueStepsQuery(issue.key).queryKey]);
+  useRowReads([
+    ...treeReadKeys(issue),
+    issueStepsQuery(issue.key).queryKey,
+    issueTimelineQuery(issue.key).queryKey,
+    issueMilestonesQuery(issue.key).queryKey,
+  ]);
   const planQuery = artifactBlocksQuery(planId ?? "");
   const planBlocks = useRowAnswer(planQuery.queryKey, useQuery({ ...planQuery, enabled: false }));
   const specQuery = artifactBlocksQuery(specId ?? "");
@@ -79,53 +95,64 @@ export function ViewPlanSlot({
     { id: planId, query: planBlocks, read: "plan" },
     { id: specId, query: specBlocks, read: "statements" },
   ] as const;
-  const failed = [
-    ...watched.flatMap(({ id, query, read }): PlanFailedRead[] =>
-      id !== undefined && standsFailed(query)
-        ? [
-            {
-              error: query.error,
-              failure: query.errorUpdateCount,
-              hashes: [hashKey(artifactBlocksQuery(id).queryKey)],
-              read,
-              retry: query.refetch,
-              retrying: query.fetchStatus !== "idle",
-            },
-          ]
-        : []
-    ),
-    ...(standsFailed(stepsRead)
+  const failed = watched.flatMap(({ id, query, read }): PlanFailedRead[] =>
+    id !== undefined && standsFailed(query)
       ? [
           {
-            error: stepsRead.error,
-            failure: stepsRead.errorUpdateCount,
-            hashes: [hashKey(issueStepsQuery(issue.key).queryKey)],
-            read: "steps",
-            retry: stepsRead.refetch,
-            retrying: stepsRead.fetchStatus !== "idle",
-          } satisfies PlanFailedRead,
+            error: query.error,
+            failure: query.errorUpdateCount,
+            hashes: [hashKey(artifactBlocksQuery(id).queryKey)],
+            read,
+            retry: query.refetch,
+            retrying: query.fetchStatus !== "idle",
+          },
         ]
-      : []),
-  ];
-  const out =
-    watched.some(
-      ({ id, query }) =>
-        id !== undefined && query.data === undefined && (query.isFetching || !standsFailed(query))
-    ) ||
-    (stepsRead.data === undefined && (stepsRead.isFetching || !standsFailed(stepsRead)));
-  const runsAgain =
-    documentsAnswered &&
-    stepsRead.data === undefined &&
-    stepsRead.isFetched &&
-    !standsFailed(stepsRead);
+      : []
+  );
+  const out = watched.some(
+    ({ id, query }) =>
+      id !== undefined && query.data === undefined && (query.isFetching || !standsFailed(query))
+  );
   const reads: PlanReads =
     failed.length > 0
       ? { failed, held: documentsAnswered, out, state: "failed" }
-      : answered
+      : documentsAnswered
         ? { state: "answered" }
-        : runsAgain
-          ? { state: "runs-again" }
-          : { state: "waiting" };
+        : { state: "waiting" };
+  const retried = useRef<AbortController | undefined>(undefined);
+  const panel = useRef<HTMLDivElement>(null);
+  useEffect(() => () => retried.current?.abort(), []);
+  const stepsState: PlanStepsRead = standsFailed(stepsRead)
+    ? {
+        failed: {
+          error: stepsRead.error,
+          failure: stepsRead.errorUpdateCount,
+          hashes: [hashKey(issueStepsQuery(issue.key).queryKey)],
+          read: "steps",
+          retry: () => {
+            retried.current?.abort();
+            const grant = abortOnReaderAct();
+            retried.current = grant;
+            document.addEventListener(
+              "focusin",
+              ({ target }) => {
+                if (!(target instanceof Node && panel.current?.contains(target) === true)) {
+                  grant.abort();
+                }
+              },
+              { capture: true, signal: grant.signal }
+            );
+            void stepsRead.refetch();
+          },
+          retrying: stepsRead.fetchStatus !== "idle",
+        },
+        state: "failed",
+      }
+    : stepsRead.data !== undefined
+      ? { state: "answered" }
+      : stepsRead.isFetched
+        ? { state: "runs-again" }
+        : { state: "waiting" };
   const savedSteps = state?.fromSteps === true;
   const fromSteps = savedSteps && address.task === undefined;
   const [latest, setLatest] = useState<{ arrival: string; run: StepRecord | undefined }>();
@@ -170,7 +197,8 @@ export function ViewPlanSlot({
     [address.filter, named, root, whole]
   );
   const outlineTells = useTellsAddressDrawn(refusedLines, readsSettled, own, onAddressDrawn);
-  const tells = outlineTells && (stepsRead.data !== undefined || standsFailed(stepsRead));
+  const tells =
+    outlineTells && (!fromSteps || stepsRead.data !== undefined || standsFailed(stepsRead));
   useLayoutEffect(() => {
     if (tells) onAddressDrawn?.(fromSteps || view.root.children.some(({ id }) => named.has(id)));
   }, [fromSteps, named, onAddressDrawn, tells, view.root]);
@@ -179,15 +207,40 @@ export function ViewPlanSlot({
   const request = useOutlineRequest();
   const { onEditing, panels } = useOutlineEditing(issue);
   const isClosed = issue.closed_at !== null;
+  const revealedDocument =
+    reveal === undefined ? undefined : documentOfNode(reveal.at(-1)?.id ?? "", artifacts);
+  const blockTask =
+    task === undefined &&
+    revealedDocument !== undefined &&
+    revealedDocument.artifact.id === planId &&
+    view.root.children.some((node) => named.has(node.id))
+      ? revealedDocument.blockId
+      : undefined;
+  const landTask =
+    address.task !== undefined &&
+    task === address.task &&
+    taskIds.has(task) &&
+    otherTask === undefined &&
+    view.root.children.some((node) => documentOfNode(node.id, artifacts)?.blockId === task)
+      ? task
+      : undefined;
+  const opensChart = (lands: (task: string) => boolean): boolean =>
+    task !== undefined
+      ? landTask !== undefined && lands(landTask)
+      : blockTask === undefined
+        ? !fromSteps
+        : lands(blockTask);
   return (
     <NoTooltips>
       {}
-      <div className="mx-auto flex w-full max-w-[1300px] min-w-0 flex-col max-[761px]:max-w-[calc(100%-20px)]">
+      <div
+        className="mx-auto flex w-full max-w-[1300px] min-w-0 flex-col max-[761px]:max-w-[calc(100%-20px)]"
+        ref={panel}
+      >
         <PlanFilterBody
           {...(acts === undefined ? {} : { addressActs: acts })}
           artifacts={artifacts}
           context={view.context}
-          due={issue.due_date ?? undefined}
           emptyLine={address.filter === "" ? EMPTY_STATE_LINES.plan : EMPTY_STATE_LINES.no_match}
           filtered={address.filter !== ""}
           filtering={view.filtering}
@@ -195,25 +248,29 @@ export function ViewPlanSlot({
           holdsEscape={address.filter !== ""}
           isClosed={isClosed}
           issue={issue}
+          landTask={landTask}
           namesLine={names}
           onEditing={onEditing}
           plan={plan}
           published={published}
           reads={reads}
+          stepsNeeded={(lands) => !opensChart(lands)}
+          stepsRead={stepsState}
           {...(request === undefined ? {} : { request })}
           reveal={savedSteps || address.task !== undefined ? undefined : reveal}
           root={view.root}
           rootRow={view.rootRow}
-          stepsRead={stepsRead.data}
         >
-          {(steps) => {
-            if (!answered || (!steps && task === undefined && !fromSteps)) return null;
+          {(steps, lands) => {
+            const chartOpens = opensChart(lands);
+            if (!answered || (!steps && chartOpens)) return null;
+            const cardTask = task ?? (chartOpens ? undefined : blockTask);
             const cards = view.root.children.flatMap((node) => {
               const document = documentOfNode(node.id, artifacts);
               if (document === undefined || document.artifact.id !== planId) return [];
               const id = document.blockId;
               const rows = cardRuns.get(id);
-              const addressed = task === id && otherTask === undefined;
+              const addressed = cardTask === id && otherTask === undefined;
               if (!addressed && (!steps || rows === undefined)) return [];
               return (
                 <RunDetails
@@ -223,7 +280,11 @@ export function ViewPlanSlot({
                   replaced={id === task && otherTask !== undefined}
                   task={{ id, words: drawnLine(firstLineOf(nodeWords(node))) || id }}
                 >
-                  <AddressedRuns acts={acts} arrival={addressed ? arrival : undefined}>
+                  <AddressedRuns
+                    acts={acts}
+                    arrival={addressed ? arrival : undefined}
+                    retried={retried}
+                  >
                     <TaskSection task={rows ?? { needs: null, planned: [], rows: [], task: id }} />
                   </AddressedRuns>
                 </RunDetails>
@@ -243,12 +304,19 @@ export function ViewPlanSlot({
                     replaced={task !== undefined && taskIds.has(task) && !addressedOther}
                   >
                     {otherTasks.length === 0 ? (
-                      <StepHistory hasPlan={artifact !== undefined} tasks={otherTasks} />
+                      <AddressedRuns
+                        acts={acts}
+                        arrival={addressedOther ? arrival : undefined}
+                        retried={retried}
+                      >
+                        <StepHistory hasPlan={artifact !== undefined} tasks={otherTasks} />
+                      </AddressedRuns>
                     ) : (
                       <div className="min-w-0 space-y-4">
                         {otherTasks.map((rows) => (
                           <AddressedRuns
                             acts={acts}
+                            retried={retried}
                             arrival={rows === otherTask ? arrival : undefined}
                             key={rows.task}
                           >
@@ -305,24 +373,27 @@ function AddressedRuns({
   acts,
   arrival,
   children,
+  retried,
 }: {
   acts: RefObject<AbortController | undefined> | undefined;
   arrival: string | undefined;
   children: ReactNode;
+  retried: RefObject<AbortController | undefined>;
 }): ReactNode {
   const section = useRef<HTMLDivElement>(null);
   const held = useRef<AbortController | undefined>(undefined);
   useEffect(() => {
     const row = section.current;
     if (arrival === undefined || row === null) return;
-    const following = acts?.current?.signal;
+    const again = retried.current?.signal;
+    const following = again !== undefined && !again.aborted ? again : acts?.current?.signal;
     if (following?.aborted === true) return;
     const frame = requestAnimationFrame(() => landOnRow(row, held, undefined, following));
     return () => {
       cancelAnimationFrame(frame);
       held.current?.abort();
     };
-  }, [acts, arrival]);
+  }, [acts, arrival, retried]);
   return (
     <div ref={section} tabIndex={-1}>
       {children}

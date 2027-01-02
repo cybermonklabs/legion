@@ -795,10 +795,7 @@ test("Open page opens the question's own page for each kind of question and for 
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     const pane = inboxPane(page);
-    const openPage = pane
-      .locator("[data-ask-card-head]")
-      .first()
-      .getByRole("menuitem", { exact: true, includeHidden: true, name: "Open page" });
+    const openPage = pane.locator("[data-ask-card-head]").first().locator("[data-inbox-owner]");
     const showsTalk = () => expect(pane).toContainText(OPEN_TALK_HEADING);
     const issue = `/issues/${seed.issueKey}`;
     const askPage = (id: string) => `${issue}/asks/${id}`;
@@ -1340,7 +1337,7 @@ test("on a phone an approval of one document opens the document's reviews from M
       .soft(keyFit.ellipsisFits, "at 320 px the strip cuts the key without its ellipsis")
       .toBe(true);
     await more.click();
-    const reviewsItem = readingView(page).getByRole("menuitem", { name: "Reviews" });
+    const reviewsItem = page.getByRole("menuitem", { name: "Reviews" });
     await expect(reviewsItem, "More does not list Reviews").toBeVisible();
     await reviewsItem.click();
     await expect(
@@ -1488,7 +1485,9 @@ test("an approval whose Verification changed since its request is approved from 
         specLine,
         "the card's approval line does not show that the request waits"
       ).toHaveText("Awaiting approval");
-      await (await openCardMore(head)).locator("[data-ask-reviews]").click();
+      await (await openCardMore(head))
+        .getByRole("menuitem", { exact: true, name: "Reviews" })
+        .click();
       const reviews = page.getByRole("dialog", { name: "Reviews" });
       await expect(reviews, "More's Reviews does not open the Reviews dialog").toBeVisible();
       await reviews.getByRole("button", { exact: true, name: "Close" }).click();
@@ -1828,7 +1827,7 @@ test("an approval whose document changed after the Inbox drew it stores no revie
     await expect(
       page.getByRole("alert").filter({ hasText: "a document of this request changed" })
     ).toBeVisible();
-    expect(held.inbox).toBeGreaterThan(0);
+    await expect.poll(() => held.inbox).toBeGreaterThan(0);
     await expect.poll(() => held.ask).toBeGreaterThan(0);
     expect((await getAsk(seed.askId, { login: "alice" })).ask.state).toBe("open");
     expect((await getArtifact(seed.spec, { login: "alice" })).approval?.ask_id).not.toBe(

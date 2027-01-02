@@ -141,7 +141,7 @@ export function FieldChoices({
   const retry = useReadButton({
     reads: listed.read === undefined ? [] : [listed.read],
     ref: retryLeft,
-    start: listed.retry,
+    start: () => listed.retry?.(),
     words: { busy: RETRYING, idle: "Retry" },
   });
   const heldRow = useRef<Element | null>(null);
@@ -264,8 +264,14 @@ export function FieldChoices({
           <ListboxNote failed id={errorId}>
             {listed.error}
           </ListboxNote>
-          {listed.read === undefined ? null : (
-            <ListboxAction afterMark {...retry.props}>
+          {listed.read === undefined || listed.retry === undefined ? null : (
+            <ListboxAction
+              afterMark
+              {...retry.props}
+              onFocus={({ currentTarget }) => {
+                heldRow.current = currentTarget;
+              }}
+            >
               {retry.label}
             </ListboxAction>
           )}
@@ -274,7 +280,6 @@ export function FieldChoices({
       {field.kind !== "many" || !drawsFoot ? null : (
         <FieldClear
           disabled={false}
-          inline
           label={field.label}
           onClickCapture={undefined}
           onPress={field.onClear ?? (() => field.onChange([]))}

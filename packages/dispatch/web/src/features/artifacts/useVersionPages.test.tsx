@@ -9,7 +9,8 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { focusedName, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { noAnswer } from "../../__tests__/kept-page";
 import { artifact } from "../../__tests__/proof-document";
-import { api } from "../../api/client";
+import { renderWithQueries } from "../../__tests__/query-provider";
+import { ApiError, api } from "../../api/client";
 import type { Result } from "../../api/paths";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Version } from "../../api/types";
@@ -17,6 +18,7 @@ import type { DocumentToolbar } from "../doc/ProofDocument";
 import { SpecToolbar } from "../issue/SpecToolbar";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { ArtifactHeader } from "./ArtifactHeader";
+import { useVersionPages } from "./useVersionPages";
 
 type VersionPage = Result<"/api/v2/artifacts/{id}/versions", "get">;
 
@@ -224,4 +226,21 @@ test("Retry loading versions retries a next-page-only failure at its offset", as
     expect(screen.queryByRole("button", { name: "Retry loading versions" }) === null).toBe(true)
   );
   expect(read.mock.calls.map(([id, offset]) => [id, offset])).toEqual([[artifact.id, 2]]);
+});
+
+const NONE: readonly Version[] = [];
+
+function Versions(): ReactNode {
+  return useVersionPages("spec", 2, NONE, true).afterOptions;
+}
+
+test("older versions that Dispatch refuses are named, with no Retry", async () => {
+  read.mockRejectedValue(new ApiError(403, { code: "FORBIDDEN", error: "no" }));
+  const view = renderWithQueries(<Versions />);
+  try {
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not load older versions.");
+    expect(screen.queryByText("Retry loading versions")).toBeNull();
+  } finally {
+    view.unmount();
+  }
 });

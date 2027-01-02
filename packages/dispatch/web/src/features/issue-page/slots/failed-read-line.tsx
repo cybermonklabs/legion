@@ -12,13 +12,10 @@ import {
 import { useCachedReads } from "../../../api/page-error";
 import { isHandedFocus } from "../../../components/focus-place";
 import { useErrorControl } from "../../../components/PageError";
-import { RETRYING } from "../../../components/QueryError";
+import { QueryError } from "../../../components/QueryError";
 import { useDelayedFocus } from "../../../components/reader-acts";
-import { type ButtonRead, ownRead, useReadButton } from "../../../hooks/read-button";
-import { pageFailedText } from "../../../theme/classes";
-import { pressClearanceAround } from "../../../theme/shell-classes";
-import { PageButton } from "../PageButton";
-import { CONTROL_LABELS } from "../page-words";
+import { type ButtonRead, ownRead } from "../../../hooks/read-button";
+import { FAILED_READ_WORDS } from "./failed-read-words";
 
 export const FailedLineLeaves = createContext<(() => void) | undefined>(undefined);
 
@@ -61,18 +58,12 @@ export function FailedReadLine({
   failure,
   message,
   onRetry,
-  retryLabel = CONTROL_LABELS.retry,
+  retryLabel = FAILED_READ_WORDS.retry,
   retrying,
   speaks = true,
   stateNow,
 }: FailedReadLineProps): ReactNode {
   const leaves = useContext(FailedLineLeaves);
-  const retry = useReadButton({
-    reads: [ownRead(retrying, error, stateNow)],
-    ref: errorControl,
-    start: onRetry,
-    words: { busy: RETRYING, idle: retryLabel },
-  });
   const [seen, setSeen] = useState({ failures: 0, retrying });
   let next = seen;
   if (seen.retrying !== retrying) {
@@ -89,21 +80,18 @@ export function FailedReadLine({
     [leaves]
   );
   return (
-    <div
-      className={`flex flex-wrap items-center gap-3 text-sm ${pressClearanceAround}`}
-      data-failed-read=""
-      ref={line}
-    >
-      <p
-        className={pageFailedText}
-        key={failure ?? next.failures}
-        role={speaks ? "alert" : undefined}
-      >
-        {message}
-      </p>
-      <PageButton {...retry.props} pending={retry.out}>
-        {retry.label}
-      </PageButton>
+    <div data-failed-read="" ref={line}>
+      <QueryError
+        alert={speaks}
+        callerMovesFocus
+        errorControl={errorControl}
+        failure={failure ?? next.failures}
+        keepsRetry
+        message={message}
+        onRetry={onRetry}
+        reads={[ownRead(retrying, error, stateNow)]}
+        retryLabel={retryLabel}
+      />
     </div>
   );
 }

@@ -139,11 +139,9 @@ const fuzzy: FilterFn<Item> = (row, _id, query: string) => matchesSearch(row.ori
 function retryLoading(
   what: string,
   reads: NonNullable<QueryErrorProps["reads"]>
-): Pick<QueryErrorProps, "reads" | "retryLabel"> {
-  return { reads, retryLabel: `Retry loading ${what}` };
+): Pick<QueryErrorProps, "reads" | "retryWhat"> {
+  return { reads, retryWhat: what };
 }
-
-const ERROR_LINE = "any-pointer-coarse:[&_button]:min-h-11";
 
 /** The checkbox a row draws for its selection (`issues-table-columns.tsx`'s select column), the
  *  one checkbox every row has. */
@@ -219,10 +217,10 @@ function FailedRead({
   ...error
 }: QueryErrorProps & { onRemoval: (focused: HTMLElement) => void }): ReactNode {
   return (
-    <div className={ERROR_LINE}>
+    <>
       <FocusBeforeRemoval onRemoval={onRemoval} />
       <QueryError {...error} />
-    </div>
+    </>
   );
 }
 

@@ -40,7 +40,7 @@ export class HandoffBodyLoader {
   readonly #first = new Set<string>();
   readonly #failed = new Map<
     string,
-    { readonly count: number; readonly error?: unknown; readonly failure: number }
+    { readonly count: number; readonly error: unknown; readonly failure: number }
   >();
   #failures = 0;
   #out = false;
@@ -131,12 +131,12 @@ export class HandoffBodyLoader {
     return () => this.#listeners.delete(listener);
   }
 
-  errorOf(id: string): unknown {
-    return this.#failed.get(id)?.error;
-  }
-
   state(id: string): HandoffBodyState {
     return this.#states.get(id) ?? IDLE;
+  }
+
+  error(id: string): unknown {
+    return this.#failed.get(id)?.error;
   }
 
   #held(id: string): boolean {

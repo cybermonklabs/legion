@@ -34,6 +34,7 @@ import {
 import { apiPath } from "./api-path";
 import { selectWords } from "./ask-card";
 import { expectOnePlaceEach, settledParts, watchParts } from "./card-parts";
+import { expectReadable } from "./contrast";
 import { setDefaultFont } from "./default-font";
 import { pressFaults } from "./design-audits";
 import { readsBlocks } from "./document-reads";
@@ -70,6 +71,7 @@ import {
 import { expectView } from "./issue-views";
 import { sql } from "./psql";
 import { refPicker } from "./ref-picker";
+import { rowGround, themeGround } from "./row-grounds";
 import { sqlLiteral } from "./seed";
 import { settledValue } from "./settled";
 import { expect, test } from "./test";
@@ -758,7 +760,7 @@ const AFTER_LOAD_MS = 15_000;
 
 const SHELL_POLL = "/api/v1/credential-requests";
 
-const AGENT_POLL = "/api/v1/agents/states";
+const AGENT_POLL = "/api/v2/agents/states";
 
 const ONE_THREAD_READS: readonly string[] = [
   "/api/v1/asks/:id",
@@ -3007,6 +3009,36 @@ test("Agents lists the issue's handoffs among its agent threads by time, opens o
   }
 });
 
+// SLOW(>=2s): it seeds two handoffs and an agent thread, and loads the tab in light and in dark.
+test("a handoff's row in the Threads tab is grey under the mouse and light blue while it is open, and every word on both can be read", async ({
+  browser,
+}) => {
+  const seeded = await seedHandoffs();
+  const alice = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+  try {
+    const page = await alice.newPage();
+    const [open, pointed] = [seeded.first, seeded.second].map((id) =>
+      list(page).locator(`[data-inbox-row="${handoffKey(id)}"]`)
+    );
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+      await page.goto(`${threadsAt(seeded.key, seeded.first)}&section=agents`);
+      await expect(open).toHaveAttribute("data-inbox-selected", "true");
+      expect(await rowGround(open), `the open handoff in ${colorScheme}`).toBe(
+        await themeGround(page, "--color-callout-info")
+      );
+      await expectReadable(open, `on the open handoff in ${colorScheme}`);
+      await pointed.hover({ position: { x: 4, y: 4 } });
+      expect(await rowGround(pointed), `the handoff under the mouse in ${colorScheme}`).toBe(
+        await themeGround(page, "--color-surface-muted")
+      );
+      await expectReadable(pointed, `on the handoff under the mouse in ${colorScheme}`);
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
 async function seedAgentThreads(count: number): Promise<{
   readonly key: string;
   readonly messages: readonly string[];
@@ -3788,7 +3820,10 @@ test("Pin, Resolve and New thread each stand once on the screen in the Threads t
         const inMenu =
           item.name === "ask" && (width === 390 || (await tightHead(pane(page), item.record)));
         const pin = (name: "Pin" | "Unpin") =>
-          pane(page).getByRole(inMenu ? "menuitem" : "button", { exact: true, name });
+          (inMenu ? page : pane(page)).getByRole(inMenu ? "menuitem" : "button", {
+            exact: true,
+            name,
+          });
         const openMenu = async () => {
           if (inMenu) await pane(page).locator("[data-ask-more]").click();
         };
@@ -4424,12 +4459,10 @@ test("Pin on a thread, an ask and a handoff in the Threads tab is the pin the Co
       if (askId !== undefined && (await tightHead(pane(page), askId))) {
         const more = pane(page).locator("[data-ask-more]");
         await more.click();
-        await pane(page).getByRole("menuitem", { exact: true, name: "Pin" }).click();
+        await page.getByRole("menuitem", { exact: true, name: "Pin" }).click();
         expect((await stored).ok(), "the page did not store the pin").toBe(true);
         await more.click();
-        await expect(
-          pane(page).getByRole("menuitem", { exact: true, name: "Unpin" })
-        ).toBeVisible();
+        await expect(page.getByRole("menuitem", { exact: true, name: "Unpin" })).toBeVisible();
         await page.keyboard.press("Escape");
         return;
       }

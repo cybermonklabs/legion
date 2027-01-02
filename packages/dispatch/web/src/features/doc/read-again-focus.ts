@@ -102,6 +102,12 @@ export interface ReadAgainPlaces {
   readonly attribute?: string;
   readonly land?: (element: HTMLElement) => void;
   readonly goneRow?: "holder";
+  readonly places?: (row: HTMLElement) => readonly HTMLElement[];
+  readonly standIn?: (row: string) => HTMLElement | null;
+}
+
+function entryControls(row: HTMLElement): readonly HTMLElement[] {
+  return [...row.querySelectorAll<HTMLElement>(ENTRY_CONTROLS)];
 }
 
 export function useReadAgainFocus({
@@ -111,6 +117,8 @@ export function useReadAgainFocus({
   attribute,
   land,
   goneRow,
+  places = entryControls,
+  standIn,
 }: ReadAgainPlaces): ReadAgainFocus {
   const focused = useRef<FocusPlace | undefined>(undefined);
   const held = useRef<HeldPlace | undefined>(undefined);
@@ -157,14 +165,22 @@ export function useReadAgainFocus({
     if (element === null || document.activeElement !== element) return;
     const { control, page, row: id } = kept.place;
     const row = id === undefined ? null : rowOf(id);
-    if (row === null) {
+    const found = row === null ? [] : places(row);
+    const place = found[control] ?? found[0];
+    const target =
+      row === null
+        ? id === undefined
+          ? null
+          : (standIn?.(id) ?? null)
+        : place === undefined || place === row
+          ? ownStopOf(row)
+          : place;
+    if (target === null) {
       if (land === undefined && (page.box !== null || theWindowMoves(element))) {
         putTheBoxAt(page.box, page.scrolled);
       }
       return;
     }
-    const controls = row.querySelectorAll<HTMLElement>(ENTRY_CONTROLS);
-    const target = controls.item(control) ?? controls.item(0) ?? ownStopOf(row);
     if (land !== undefined) {
       land(target);
       return;
@@ -188,7 +204,7 @@ export function useReadAgainFocus({
       focusOn(
         row == null || id == null
           ? new FocusPlace(target, -1)
-          : new FocusPlace(row, [...row.querySelectorAll(ENTRY_CONTROLS)].indexOf(target), id)
+          : new FocusPlace(row, places(row).indexOf(target), id)
       );
     },
   };

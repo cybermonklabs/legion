@@ -317,7 +317,7 @@ test("a search says that nothing matches once the read of the agents' names has 
   const answer = Promise.withResolvers<void>();
   answerDoneReads({ issues: [doneIssue(1, { created_by: agentOf(1) })] });
   answerRequests(
-    http.get("/api/v1/agents/states", async () => {
+    http.get("/api/v2/agents/states", async () => {
       await answer.promise;
       return Response.json({ code: "INVALID_QUERY", error: "no names" }, { status: 400 });
     })
@@ -1357,6 +1357,13 @@ test("the focus stays in the page when Done is read again under a Retry that nob
   held.resolve();
   await waitFor(() => expect(keysShown()).toEqual(["CORE-1"]));
   expect(screen.getByRole("region", { name: "Done issues" })).toHaveFocus();
+});
+
+test("a list of done issues that Dispatch refuses says so and offers no Retry", async () => {
+  answerDoneReads({ failing: "refused", issues: doneIssues(1) });
+  openProject();
+  expect(await screen.findByRole("alert")).toHaveTextContent(/^Could not load/);
+  expect(screen.queryByRole("button", { name: /^Retry/ })).toBeNull();
 });
 
 test("the focus stays in the page when a failed refresh over standing rows is made good by the next one", async () => {

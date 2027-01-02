@@ -284,18 +284,23 @@ export function IssueHistory({
   const drawn = useMemo(() => historyDownTo(days, shownEnd), [days, shownEnd]);
   const pressReads = older && drawn.left <= HISTORY_PAGE;
   const short = asked ? pressReads : end === undefined && older && drawn.left === 0 && !keptBeyond;
-  const [heldFailure, setHeldFailure] = useState<{ failure: number; pages: number }>();
+  const [heldFailure, setHeldFailure] = useState<{
+    error: Error | null;
+    failure: number;
+    pages: number;
+  }>();
   const pagesHeld = log.data?.pages.length ?? 0;
   const pageFailure =
     log.isFetchNextPageError && !log.isFetchingNextPage
       ? heldFailure?.failure === log.errorUpdateCount && heldFailure.pages === pagesHeld
         ? heldFailure
-        : { failure: log.errorUpdateCount, pages: pagesHeld }
+        : { error: log.error, failure: log.errorUpdateCount, pages: pagesHeld }
       : heldFailure !== undefined && log.hasNextPage && pagesHeld <= heldFailure.pages
         ? heldFailure
         : undefined;
   if (pageFailure !== heldFailure) setHeldFailure(pageFailure);
   const nextPageFailed = pageFailure !== undefined;
+  const moreReads = pressReads && !nextPageFailed;
   const readFailed = log.isError || nextPageFailed;
   const stopped = (nextPageFailed && !log.isFetchingNextPage) || (log.isError && !log.isFetching);
   const firstFill = end === undefined && !asked && short && !stopped;
@@ -557,7 +562,7 @@ export function IssueHistory({
     logFailed || nextPageFailed || notRefreshed ? (
       <div ref={failure} {...listFocus}>
         <DetailsErrorLine
-          error={log.error}
+          error={(pageFailure ?? log).error}
           failure={pageFailure?.failure ?? log.errorUpdateCount}
           message={
             notRefreshed ? ANSWER_LINES.history_not_refreshed : ANSWER_LINES.history_unreadable
@@ -672,15 +677,14 @@ export function IssueHistory({
               const control = event.currentTarget;
               if (document.activeElement === control && pressed.held()?.control !== control) {
                 pressed.start(
-                  { before: heldParts(), control, kind: "more", reads: pressReads },
+                  { before: heldParts(), control, kind: "more", reads: moreReads },
                   (node) => control.contains(node)
                 );
               }
               keepEntryBeside("under");
-              if (pressReads) {
-                setAsked(true);
-                readOlderPage();
-              } else {
+              setAsked(moreReads);
+              if (moreReads) readOlderPage();
+              else {
                 setEnd((held) => placeUnder(days, held ?? shownEnd, HISTORY_PAGE));
               }
             }}

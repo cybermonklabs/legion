@@ -2,7 +2,7 @@ import type { RefObject } from "react";
 import { readsThePage } from "../../../lib/page-main";
 import { useKeymap } from "../../shell/keymap";
 import { moveToRow, treeEnterKey, useTreeEntry } from "../useTreeKeymap";
-import type { GanttLine } from "./plan-order";
+import type { GanttBars } from "./gantt-rows";
 
 /**
  * The Gantt chart's keys (`GanttChart.tsx`), over its rows as the browser holds them: the
@@ -10,21 +10,24 @@ import type { GanttLine } from "./plan-order";
  * names each once.
  */
 
-/** Every row of the chart, a bar row and a cycle's, in the order it is drawn. */
-export const CHART_ROW = "[data-plan-bar-row], [data-plan-cycle-row]";
+/** Every row of the chart, in the order it is drawn. */
+export const CHART_ROW = "[data-plan-bar-row]";
+
+/** What `f` steps through on the focused row: its links, and each shape its caller marks as a
+ *  stop (`data-plan-stop`), such as a run. */
+const ROW_STOPS = "a[href], [data-plan-stop]";
 
 /** One place the chart draws: its line, the key its focus and its tab stop are held under, and
- *  the key of the row it stands for, which is the row's own, or for a cycle the row its row gives
- *  to the caller's handlers. */
+ *  the key of the row it stands for, which the caller's handlers take. */
 export interface DrawnPlace {
   readonly key: string;
-  readonly line: GanttLine;
+  readonly line: GanttBars;
   readonly stands: string;
 }
 
 /** The chart's keys over `places`, the rows `chart` draws, in their order. Enter on a row is
- *  `onEnterRow`'s, by the row it stands for, and Escape from a row is the page's while
- *  `holdsEscape`. */
+ *  `onEnterRow`'s, by the row it stands for, as Space on it is (`GanttChart.tsx`'s `BarRow`), and
+ *  Escape from a row is the page's while `holdsEscape`. */
 export function useGanttKeys({
   chart,
   holdsEscape,
@@ -36,7 +39,7 @@ export function useGanttKeys({
   readonly onEnterRow: (key: string) => void;
   readonly places: readonly DrawnPlace[];
 }): void {
-  /** The chart's rows as the browser holds them, bar rows and cycles, in the order of `places`. */
+  /** The chart's rows as the browser holds them, in the order of `places`. */
   const items = (): HTMLElement[] => [
     ...(chart.current?.querySelectorAll<HTMLElement>(CHART_ROW) ?? []),
   ];
@@ -45,15 +48,6 @@ export function useGanttKeys({
     return active === null ? -1 : held.findIndex((row) => row === active || row.contains(active));
   };
   const reading = (): boolean => readsThePage() || at(items()) !== -1;
-  /** The first bar row of `held` past `from`, going `by` rows at a time, or `from` itself where
-   *  there is none, so a move key at the chart's end stays on the row it is on, as the outline's
-   *  move keys stop at its ends: the keys that move the reader pass over a cycle's row. */
-  const barFrom = (held: readonly HTMLElement[], from: number, by: 1 | -1): number => {
-    for (let index = from + by; index >= 0 && index < held.length; index += by) {
-      if (held[index]?.hasAttribute("data-plan-bar-row") === true) return index;
-    }
-    return from;
-  };
   const entry = useTreeEntry();
   const moveTo = (held: readonly HTMLElement[], index: number): void => {
     const target = held[index];
@@ -69,12 +63,12 @@ export function useGanttKeys({
       palette: false,
       run: () => {
         const held = items();
-        moveTo(held, barFrom(held, at(held), 1));
+        moveTo(held, Math.min(held.length - 1, at(held) + 1));
       },
       when: () => reading() && items().length > 0,
     },
     {
-      // Up from the page itself goes to the first bar row, as down does.
+      // Up from the page itself goes to the first row, as down does.
       effect: "moves the reader",
       id: "tree-previous",
       keys: ["k", "ArrowUp"],
@@ -83,7 +77,7 @@ export function useGanttKeys({
       run: () => {
         const held = items();
         const on = at(held);
-        moveTo(held, on === -1 ? barFrom(held, -1, 1) : barFrom(held, on, -1));
+        moveTo(held, Math.max(0, on - 1));
       },
       when: () => reading() && items().length > 0,
     },
@@ -95,7 +89,7 @@ export function useGanttKeys({
       palette: false,
       run: () => {
         const held = items();
-        moveTo(held, barFrom(held, -1, 1));
+        moveTo(held, 0);
       },
       when: () => at(items()) !== -1,
     },
@@ -107,40 +101,38 @@ export function useGanttKeys({
       palette: false,
       run: () => {
         const held = items();
-        moveTo(held, barFrom(held, held.length, -1));
+        moveTo(held, held.length - 1);
       },
       when: () => at(items()) !== -1,
     },
     {
-      // The links of a row - a statement a step serves, a task a cycle lists - are in no tab
-      // order of their own and the chart is one tab stop, so a key reaches them; Enter on the
-      // link it left the focus on is the browser's own. The link is focused as the outline's f
-      // focuses one, letting the browser bring it on screen, so a row the reader scrolled away
-      // does not keep its link off screen.
+      // The links and runs of a row are in no tab order of their own and the chart is one tab
+      // stop, so a key reaches them; Enter on the link it left the focus on is the browser's
+      // own. The stop is focused as the outline's f focuses one, letting the browser bring it on
+      // screen, so a row the reader scrolled away does not keep its stop off screen.
       effect: "moves the reader",
       id: "tree-link",
       keys: "f",
-      label: "Move to the next link on the focused row",
+      label: "Move to the next link or run on the focused row",
       palette: false,
       run: () => {
         const held = items();
-        const links = [...(held[at(held)]?.querySelectorAll<HTMLElement>("a[href]") ?? [])];
-        const on = links.indexOf(document.activeElement as HTMLElement);
-        links[(on + 1) % links.length]?.focus();
+        const stops = [...(held[at(held)]?.querySelectorAll<HTMLElement>(ROW_STOPS) ?? [])];
+        const on = stops.indexOf(document.activeElement as HTMLElement);
+        stops[(on + 1) % stops.length]?.focus();
       },
       when: () => {
         const held = items();
-        return (held[at(held)]?.querySelector("a[href]") ?? null) !== null;
+        return (held[at(held)]?.querySelector(ROW_STOPS) ?? null) !== null;
       },
     },
     {
-      // Enter on a row is the caller's, by the row it stands for: the Plan view goes to a task in
-      // the conversation, where it is edited, and nowhere from any other row. On a link inside
-      // the row Enter is the link's own.
+      // Enter on a row is the caller's, by the row it stands for: the timeline opens or closes
+      // the row's details, or a fold. On a link inside the row Enter is the link's own.
       effect: "moves the reader",
       id: "tree-edit",
       keys: "Enter",
-      label: "Go to the focused step in the conversation",
+      label: "Open or close the focused row",
       palette: false,
       run: () => {
         const place = places[items().indexOf(document.activeElement as HTMLElement)];

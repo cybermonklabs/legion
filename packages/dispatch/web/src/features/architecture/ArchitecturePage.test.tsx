@@ -268,9 +268,9 @@ test("the header reads the source and scope, and root rows carry bars, counts, a
   }
 });
 
-test("the scope line's counts are the package's chips, with no dot between them, and a press marks one chosen", async () => {
+test("the scope line's counts are the package's chips that wrap, with no dot between them, and a press marks one chosen", async () => {
   const user = userEvent.setup();
-  const probe = render(<Chip label="Probe" selected={false} size="page" smallOnPhone />);
+  const probe = render(<Chip label="Probe" selected={false} size="page" smallOnPhone wrap />);
   const resting = probe.getByRole("button").className;
   probe.unmount();
   const pane = renderPane(fixture());

@@ -24,6 +24,7 @@ import { takeRoutePress } from "../../../lib/browser-timings";
 import { isPageMainFocus } from "../../../lib/page-main";
 import { pageMutedText } from "../../../theme/shell-classes";
 import { ArtifactDocument } from "../../artifacts/ArtifactDocument";
+import { ItemMatchList } from "../../issue/ItemMatchList";
 import { buildIssuePath } from "../../refs/page-routes";
 import { focusIsLoose, focusOnDocument } from "../../shell/roving";
 import { DocumentStages } from "../document-stage";
@@ -116,6 +117,7 @@ export function StageSlot({
               commentId={
                 address.documentItem?.kind === "comment" ? address.documentItem.id : undefined
               }
+              ItemMatches={ItemMatchList}
               isClosed={props.issue.closed_at !== null}
               onVersionChange={(version) =>
                 void navigate(

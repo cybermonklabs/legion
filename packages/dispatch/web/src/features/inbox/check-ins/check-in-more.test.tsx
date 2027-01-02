@@ -51,28 +51,13 @@ const planner = {
   title: "Planner",
 } as never;
 
-function holdMove(
+const moved = { ...issue, check_in: { ...checkIn, thread_id: "comment-2" } };
+
+function drawMore(
   live: typeof checkIn | null = checkIn,
   beside?: ReactNode,
   { onChooseAgent = () => undefined, post = sessionPost } = {}
 ) {
-  const user = userEvent.setup();
-  const started = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  const sent: unknown[] = [];
-  const keys = new Set<string>();
-  const moved = { ...issue, check_in: { ...checkIn, thread_id: "comment-2" } };
-  answerRequests(
-    http.patch(`/api/v2/issues/${issue.key}`, async ({ request }) => {
-      const key = request.headers.get("Idempotency-Key");
-      if (key !== null) keys.add(key);
-      sent.push(await request.json());
-      started.resolve();
-      await release.promise;
-      return Response.json(moved);
-    }),
-    http.get(`/api/v2/issues/${issue.key}`, () => Response.json(moved))
-  );
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   client.setQueryData(issueCheckInQuery(issue.key).queryKey, { check_in: live });
@@ -94,7 +79,7 @@ function holdMove(
           label={issue.key}
           namesQuestion={false}
           openPage={undefined}
-          reference={undefined}
+          reference={{ id: "comment-2", key: issue.key, kind: "comment" }}
           sectionOf="comment-2"
           sessionAuthor={undefined}
         />
@@ -103,6 +88,33 @@ function holdMove(
       {beside}
     </QueryClientProvider>
   );
+  return {
+    client,
+    get more() {
+      return screen.getByRole("button", { name: "More" });
+    },
+    user: userEvent.setup(),
+    view,
+  };
+}
+
+function holdMove(...drawing: Parameters<typeof drawMore>) {
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const sent: unknown[] = [];
+  const keys = new Set<string>();
+  answerRequests(
+    http.patch(`/api/v2/issues/${issue.key}`, async ({ request }) => {
+      const key = request.headers.get("Idempotency-Key");
+      if (key !== null) keys.add(key);
+      sent.push(await request.json());
+      started.resolve();
+      await release.promise;
+      return Response.json(moved);
+    }),
+    http.get(`/api/v2/issues/${issue.key}`, () => Response.json(moved))
+  );
+  const { client, user, view } = drawMore(...drawing);
   return {
     client,
     finish: () => release.resolve(),
@@ -434,5 +446,39 @@ test("while Pause of a check-in's line is out, Move it here in More is held with
     expect(move).toHaveAttribute("aria-disabled", "true");
   } finally {
     await pause.unmount();
+  }
+});
+
+test("a check-in move that fails says so in More, where the arrow keys and r reach Retry and Enter sends it again", async () => {
+  let sent = 0;
+  answerRequests(
+    http.patch(`/api/v2/issues/${issue.key}`, () => {
+      sent += 1;
+      return sent === 1
+        ? Response.json({ code: "ISSUE_CLOSED", error: "The issue is closed." }, { status: 409 })
+        : Response.json(moved);
+    }),
+    http.get(`/api/v2/issues/${issue.key}`, () => Response.json(moved))
+  );
+  const { client, more, user, view } = drawMore();
+  try {
+    await user.click(more);
+    await user.click(await screen.findByRole("menuitem", { name: "Move it here" }));
+    const menu = screen.getByRole("menu", { name: "More" });
+    expect(await within(menu).findByRole("alert")).toHaveTextContent("The issue is closed.");
+    const retry = within(menu).getByRole("menuitem", { name: "Retry" });
+    await user.keyboard("{ArrowDown}");
+    expect(retry).toHaveFocus();
+    await user.keyboard("{End}");
+    expect(retry).not.toHaveFocus();
+    await user.keyboard("r");
+    expect(retry).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(more).toHaveAttribute("aria-expanded", "false"));
+    expect(more).toHaveFocus();
+    expect(sent).toBe(2);
+  } finally {
+    view.unmount();
+    client.clear();
   }
 });

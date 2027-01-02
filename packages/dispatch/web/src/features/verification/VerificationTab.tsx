@@ -14,6 +14,7 @@ import { checkHistoryQuery, standingResultsQuery } from "../../api/queries";
 import { EmptyState } from "../../components/EmptyState";
 import { Timestamp } from "../../components/list/age";
 import { pillClassName, pillShapeClassName } from "../../components/Pill";
+import { QueryError } from "../../components/QueryError";
 import { SectionError } from "../../components/SectionError";
 import { readOut } from "../../hooks/read-button";
 import { successText, textMutedOnCanvas } from "../../theme/classes";
@@ -397,16 +398,13 @@ function CheckResults({
   const kept = check.results ?? [];
   const earlier = Math.max(0, (check.result_count ?? kept.length) - kept.length);
   const [open, setOpen] = useState(false);
-  const [again, setAgain] = useState(false);
-  const history = useQuery({
-    ...checkHistoryQuery(issueKey, check.block_id),
-    enabled: active && open,
-  });
+  const historyRead = checkHistoryQuery(issueKey, check.block_id);
+  const history = useQuery({ ...historyRead, enabled: active && open });
+  const historyPage = usePageRead(historyRead.queryKey, history);
   const opened = open
     ? history.data?.checks?.find((row) => row.block_id === check.block_id)
     : undefined;
   const results = opened?.results ?? kept;
-  const retrying = open && (again || (history.isError && readOut(history)));
   const unproved =
     check.ci === undefined || derivedResult(check.ci, results) !== undefined ? null : (
       <p className={`text-sm ${textMutedOnSurface}`} data-testid="verification-check-ci-unproved">
@@ -435,24 +433,22 @@ function CheckResults({
         ))}
       </ul>
       {earlier > 0 ? (
-        <Button
-          aria-expanded={open}
-          onClick={() => {
-            if (open && history.isError) {
-              setAgain(true);
-              void history.refetch().finally(() => setAgain(false));
-            } else setOpen(!open);
-          }}
-          pending={retrying}
-        >
-          {retrying || (open && history.isPending)
+        <Button aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open && history.isPending && historyPage.error === undefined
             ? "Loading earlier results…"
-            : open && history.isError
-              ? "Retry earlier results"
-              : open
-                ? "Hide earlier results"
-                : `Show ${earlier} earlier ${earlier === 1 ? "result" : "results"}`}
+            : open
+              ? "Hide earlier results"
+              : `Show ${earlier} earlier ${earlier === 1 ? "result" : "results"}`}
         </Button>
+      ) : null}
+      {open && historyPage.error !== undefined ? (
+        <QueryError
+          error={historyPage.error}
+          message="Could not load the earlier results."
+          onRetry={() => void historyPage.refetch()}
+          reads={[historyPage]}
+          retryName="Retry earlier results"
+        />
       ) : null}
     </>
   );

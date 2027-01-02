@@ -487,10 +487,11 @@ function noteRead(cache: QueryCache, event: QueryCacheNotifyEvent): void {
   }
   const ended = endsRead(event);
   if (action.type === "success") {
-    if (
-      ended &&
-      (query.state.fetchMeta?.fetchMore === undefined || failedReads.get(query)?.nextPage === true)
-    ) {
+    const standing = failedReads.get(query);
+    if (query.state.fetchMeta?.fetchMore !== undefined && standing?.nextPage === false) {
+      query.invalidate();
+    }
+    if (ended && (query.state.fetchMeta?.fetchMore === undefined || standing?.nextPage === true)) {
       failedReads.delete(query);
       refusedItself.delete(query);
       if (actedSinceRead.get(query) !== query.promise) actedSinceRead.delete(query);

@@ -189,6 +189,7 @@ export function ThreadsView({
         ) : lookup.kind === "failed" ? (
           <DetailsErrorLine
             error={lookup.error}
+            errorControl={lost}
             failure={lookup.failures}
             landing={() =>
               missing.current ??
@@ -196,7 +197,6 @@ export function ThreadsView({
             }
             message={ANSWER_LINES.threads_unreadable}
             onRetry={lookup.retry}
-            retryRef={lost}
             retrying={lookup.retrying}
           />
         ) : null

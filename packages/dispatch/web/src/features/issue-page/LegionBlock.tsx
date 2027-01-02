@@ -9,7 +9,7 @@ import { refreshQueries } from "../../api/query-refresh";
 import { useRetryHandOff } from "../../hooks/useFocusHandOff";
 import { pageFailedText } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
-import { standsFailed } from "../refs/reference-target";
+import { useReadFailure } from "../refs/reference-target";
 import { DetailsErrorLine, retryRead } from "./details-error";
 import { TimeValue } from "./history-entries";
 import { type LegionPlacePart, legionBlockOf, waitReadsDocuments } from "./legion-block";
@@ -82,7 +82,9 @@ function PlacePart({ part }: { part: LegionPlacePart }): ReactNode {
 }
 
 export function LegionBlock({ issueKey }: { issueKey: string }): ReactNode {
-  const query = useQuery(legionIssueQuery(issueKey));
+  const read = legionIssueQuery(issueKey);
+  const query = useQuery(read);
+  const failure = useReadFailure(read.queryKey, query);
   const documents = useQuery({
     enabled: waitReadsDocuments(query.data),
     queryFn: () => api.listArtifacts(issueKey),
@@ -92,8 +94,7 @@ export function LegionBlock({ issueKey }: { issueKey: string }): ReactNode {
   const retry = useRetryHandOff(() => heading.current);
   const block =
     query.data === undefined ? null : legionBlockOf(query.data, issueKey, documents.data);
-  const failed = standsFailed(query) || query.isError;
-  if (block === null && !failed) return null;
+  if (block === null && failure === undefined) return null;
   return (
     <section
       aria-label={LEGION.heading}
@@ -158,16 +159,16 @@ export function LegionBlock({ issueKey }: { issueKey: string }): ReactNode {
           )}
         </>
       )}
-      {failed ? (
+      {failure === undefined ? null : (
         <DetailsErrorLine
-          error={query.error}
+          error={failure.error}
           failure={query.errorUpdateCount}
           message={ANSWER_LINES.legion_unreadable}
           onRetry={retryRead(query)}
           {...retry}
           retrying={query.fetchStatus !== "idle"}
         />
-      ) : null}
+      )}
     </section>
   );
 }

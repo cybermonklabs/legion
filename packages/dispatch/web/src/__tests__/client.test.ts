@@ -28,6 +28,7 @@ import {
   notOfferedYetError,
   REQUEST_DEADLINE_MS,
   RequestTimeoutError,
+  requestTimeoutMessage,
   UnreadableAnswerError,
   type UploadImplementation,
   type UploadProgress,
@@ -750,12 +751,16 @@ function questionsAnswered(answer: () => Response) {
   const questions = {
     fetch: ((_path, init) => {
       const { promise, reject, resolve } = Promise.withResolvers<Response>();
-      const waits = questions.from - performance.now();
-      if (Number.isFinite(waits)) setTimeout(() => resolve(answer()), Math.max(0, waits));
+      const now = performance.now();
+      const waits = Math.max(0, questions.from - now);
+      if (Number.isFinite(waits) && now <= questions.until) {
+        setTimeout(() => resolve(answer()), waits);
+      }
       init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
       return promise;
     }) as FetchImplementation,
     from: Number.POSITIVE_INFINITY,
+    until: Number.POSITIVE_INFINITY,
   };
   return questions;
 }
@@ -882,8 +887,132 @@ test("a second event of the whole file leaves an upload its 15 s after the first
 
     const given = await Promise.race([upload.ended, settle().then(() => undefined)]);
     expect(given?.result).toBeInstanceOf(RequestTimeoutError);
-    expect(given?.ms).toBeGreaterThanOrEqual(37_000);
+    expect(given?.ms).toBeGreaterThanOrEqual(36_000);
+    expect(given?.ms).toBeLessThanOrEqual(36_500);
   });
+});
+
+test("a second event of the whole file leaves an upload its wait while no question is answered", async () => {
+  await onFakeClock(async () => {
+    const transport = heldUpload();
+    const api = createApiClient(heldFetch().fetch, transport.upload);
+    const upload = await handedOver(700 * KIB, {
+      api,
+      key: "slow-1",
+      kibPerSecond: 32,
+      transport,
+    });
+    await pass(10_000);
+    transport.progress({ loaded: 700 * KIB, total: 700 * KIB });
+    await pass(13_000);
+
+    const given = await Promise.race([upload.ended, settle().then(() => undefined)]);
+    expect(given?.result).toMatchObject({ message: "Dispatch did not answer within 22 seconds" });
+    expect(given?.ms).toBeLessThanOrEqual(22_500);
+  });
+});
+
+test("an upload hears Dispatch as soon as its line is free, at each moment of its wait", async () => {
+  for (const freeAt of [8_000, 12_000, 16_000, 19_500, 21_000]) {
+    await onFakeClock(async () => {
+      const transport = heldUpload();
+      const questions = questionsAnswered(notReceiving);
+      const api = createApiClient(questions.fetch, transport.upload);
+      const uploaded = outcome(
+        api.uploadArtifact(
+          { issue: "CORE-1" },
+          { file: new File(["x"], "big.bin"), name: "big.bin" },
+          { ...keyed("slow-1"), deadlineMs: 15_000 }
+        )
+      );
+      await pass(500);
+      transport.progress({ loaded: 700 * KIB, total: 700 * KIB });
+      questions.from = performance.now() + freeAt;
+      questions.until = questions.from + 250;
+      await pass(freeAt + 14_000);
+      transport.answer(stored());
+
+      expect(await uploaded, `free after ${freeAt} ms`).toMatchObject({ artifact: { id: "a" } });
+    });
+  }
+});
+
+test("an upload whose count still grows lands though its first question is never answered", async () => {
+  await onFakeClock(async () => {
+    const transport = heldUpload();
+    const held = heldFetch();
+    let asked = 0;
+    const api = createApiClient((input, init) => {
+      asked += 1;
+      if (asked === 1) return held.fetch(input, init);
+      return Promise.resolve(Response.json({ length: 700 * KIB, received: asked * 50 * KIB }));
+    }, transport.upload);
+    const upload = await handedOver(700 * KIB, { api, key: "slow-1", kibPerSecond: 32, transport });
+
+    await pass(40_000);
+    transport.answer(stored());
+
+    expect(await upload.uploaded).toMatchObject({ artifact: { id: "a" } });
+  });
+});
+
+test("the question under way ends with its upload", async () => {
+  await onFakeClock(async () => {
+    const transport = heldUpload();
+    const questions: (AbortSignal | null | undefined)[] = [];
+    const api = createApiClient((_input, init) => {
+      questions.push(init?.signal);
+      return new Promise<Response>(() => undefined);
+    }, transport.upload);
+    const upload = await handedOver(700 * KIB, { api, key: "slow-1", kibPerSecond: 32, transport });
+    await pass(4_000);
+    expect(questions.map((signal) => signal?.aborted)).toEqual([false]);
+
+    transport.answer(stored());
+    await upload.uploaded;
+
+    expect(questions.map((signal) => signal?.aborted)).toEqual([true]);
+  });
+});
+
+for (const [how, answer] of [
+  [
+    "a refused connection",
+    () => {
+      throw new TypeError("Failed to fetch");
+    },
+  ],
+  ["a 503", () => Response.json({ code: "UNAVAILABLE", error: "down" }, { status: 503 })],
+] as const) {
+  test(`an upload whose question ends at once with ${how} asks again only after 3.75 s`, async () => {
+    await onFakeClock(async () => {
+      const transport = heldUpload();
+      const askedAt: number[] = [];
+      const api = createApiClient(
+        stubFetch(() => {
+          askedAt.push(performance.now());
+          return answer();
+        }).fetch,
+        transport.upload
+      );
+      const from = performance.now();
+      const upload = await handedOver(700 * KIB, {
+        api,
+        key: "slow-1",
+        kibPerSecond: 32,
+        transport,
+      });
+      await pass(15_000);
+
+      expect(askedAt.map((at) => at - from)).toEqual([3_750, 7_500, 11_250, 15_000]);
+      await pass(10_000);
+      expect(await upload.uploaded).toBeInstanceOf(RequestTimeoutError);
+    });
+  });
+}
+
+test("a deadline below a second keeps its fraction in the words of the page", () => {
+  expect(requestTimeoutMessage(400)).toBe("Dispatch did not answer within 0.4 seconds");
 });
 
 test("a 4xx refuses a read, but for the 408 and the 429 of a slow or busy server", () => {
@@ -899,6 +1028,8 @@ test("a second try can help after a lost answer, a busy server, a sign-in that e
   ]);
   expect(canReadAgain(new NetworkError("/", new Error("lost")))).toBe(true);
   expect(canReadAgain(notOfferedYetError())).toBe(true);
+  const noAnswer = new ApiError(409, { code: "AGENT_HISTORY_NO_ANSWER", error: "no answer" });
+  expect(canReadAgain(noAnswer)).toBe(true);
 });
 
 test("of several failed reads, one that a second try can help decides", () => {
@@ -2679,6 +2810,9 @@ test("API client reaches every remaining documented endpoint", async () => {
   await api.listArtifacts("CORE-1");
   await api.listAgents();
   await api.listAgentStates(["planner-session", "reviewer-session"], ["implementer"]);
+  await api.listAgentPods(["planner-session", "reviewer-session"]);
+  await api.getKnownSessions(["planner-session", "reviewer-session"]);
+  await api.interruptAgent("planner-session", { turn_id: "turn-1" }, keyed("post-stop"));
   await api.uploadArtifact(
     { issue: "CORE-1" },
     {
@@ -2719,7 +2853,7 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v1/issues/CORE-1"],
     ["GET", "/api/v1/inbox"],
     ["GET", "/api/v1/projects/CORE/asks/waiting-count"],
-    ["GET", "/api/v1/me/asks/by-session"],
+    ["GET", "/api/v2/me/asks/by-session"],
     ["POST", "/api/v1/issues/CORE-1/asks"],
     ["GET", "/api/v1/issues/CORE-1/asks?state=all"],
     ["GET", "/api/v1/issues/CORE-1/asks?state=all&thread=1"],
@@ -2743,7 +2877,10 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v1/agents/planner-session/messages"],
     ["GET", "/api/v1/issues/CORE-1/artifacts"],
     ["GET", "/api/v1/agents"],
-    ["GET", "/api/v1/agents/states?id=planner-session&id=reviewer-session&role=implementer"],
+    ["GET", "/api/v2/agents/states?id=planner-session&id=reviewer-session&role=implementer"],
+    ["GET", "/api/v2/agents/pods?id=planner-session&id=reviewer-session"],
+    ["GET", "/api/v2/known-sessions?id=planner-session&id=reviewer-session"],
+    ["POST", "/api/v2/agents/planner-session/interrupts"],
     ["POST", "/api/v1/issues/CORE-1/artifacts"],
     ["GET", "/api/v2/artifacts/artifact-1"],
     ["GET", "/api/v1/artifacts/artifact-1"],
@@ -2787,8 +2924,8 @@ test("listAgentStates names each session and role in a parameter of its own and 
   ]);
   expect(await api.listAgentStates(["gone-session"], [])).toEqual([]);
   expect(stub.requests.map(({ path }) => path)).toEqual([
-    "/api/v1/agents/states?id=planner-session&id=gone-session&role=implementer",
-    "/api/v1/agents/states?id=gone-session",
+    "/api/v2/agents/states?id=planner-session&id=gone-session&role=implementer",
+    "/api/v2/agents/states?id=gone-session",
   ]);
 });
 
@@ -2837,12 +2974,12 @@ test("listAgentStates against a Dispatch with no states route answers the same r
     },
   ];
   const stub = stubFetch(({ path }) => {
-    if (path.startsWith("/api/v1/agents/states")) {
+    if (path.startsWith("/api/v2/agents/states")) {
       return Response.json(
         {
-          code: "NOT_FOUND",
-          error: "no route for GET /api/v1/agents/states",
-          hint: "GET /api/v1 lists every route",
+          code: "NO_ROUTE",
+          error: "no route for GET /api/v2/agents/states",
+          hint: "GET /api/v2 lists every route",
         },
         { status: 404 }
       );
@@ -2880,7 +3017,7 @@ test("listAgentStates against a Dispatch with no states route answers the same r
       title: "Reviewer",
     },
   ]);
-  const states = "/api/v1/agents/states?id=planner-session&id=gone-session&role=legion-reviewer";
+  const states = "/api/v2/agents/states?id=planner-session&id=gone-session&role=legion-reviewer";
   expect(stub.requests.map(({ path }) => path)).toEqual([
     states,
     states,
@@ -3026,13 +3163,20 @@ test("the reads of each record alone stay a few at a time across reads of severa
 test("a states read refused for another reason rejects with that refusal, reads no full list, and the next read asks the states route", async () => {
   let refuse = true;
   const stub = stubFetch(({ path }) => {
-    if (!path.startsWith("/api/v1/agents/states")) {
+    if (!path.startsWith("/api/v2/agents/states")) {
       return Response.json({ code: "UNEXPECTED", error: path }, { status: 500 });
     }
     if (refuse) {
       return Response.json(
-        { code: "ENVOY_REFILLING", error: "The agent list is refilling." },
-        { status: 503 }
+        {
+          code: "ENVOY_REFILLING",
+          detail: "the agent list is refilling",
+          error: "the agent list is refilling",
+          status: 503,
+          title: "Service Unavailable",
+          type: "about:blank",
+        },
+        { headers: { "Content-Type": "application/problem+json" }, status: 503 }
       );
     }
     return Response.json({ items: [], limit: 100, offset: 0, total: 0 });
@@ -3046,8 +3190,8 @@ test("a states read refused for another reason rejects with that refusal, reads 
   refuse = false;
   expect(await api.listAgentStates(["planner-session"], [])).toEqual([]);
   expect(stub.requests.map(({ path }) => path)).toEqual([
-    "/api/v1/agents/states?id=planner-session",
-    "/api/v1/agents/states?id=planner-session",
+    "/api/v2/agents/states?id=planner-session",
+    "/api/v2/agents/states?id=planner-session",
   ]);
 });
 

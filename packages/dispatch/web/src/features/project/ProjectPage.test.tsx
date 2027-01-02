@@ -1776,7 +1776,8 @@ test("on Issues, Navigation says the source read is pending, or failed with a Re
     appQueryClient()
   );
   try {
-    const alert = await screen.findByText(/^Could not check for an architecture\./);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Could not check for an architecture.");
     expect(within(alert).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     const { queryKey } = projectArchitectureSourcesQuery("CORE");
     refused.listProjectArchitectureSources.mockImplementation(() => new Promise(() => {}));

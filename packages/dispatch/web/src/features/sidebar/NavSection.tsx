@@ -1,8 +1,7 @@
-import { Button, Collapsible } from "@legion/design/ui";
+import { Collapsible } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
 import type { PageRead } from "../../api/page-error";
-import { RETRYING } from "../../components/QueryError";
-import { useReadButton } from "../../hooks/read-button";
+import { QueryError } from "../../components/QueryError";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useUserPreference } from "../../hooks/userPreference";
 import { NAV_ROWS } from "./nav-look";
@@ -38,13 +37,6 @@ export function NavSection({
   const foldButton = () =>
     (section.current ?? next?.current)?.querySelector<HTMLButtonElement>("button[aria-expanded]");
   const handOn = useFocusHandOff(foldButton);
-  const retry = useReadButton({
-    landing: foldButton,
-    reads: [read],
-    ref: handOn,
-    start: () => void read.refetch(),
-    words: { busy: RETRYING, idle: "Retry" },
-  });
   if (empty) return null;
 
   function fold(next: boolean) {
@@ -59,18 +51,17 @@ export function NavSection({
   const words = label.toLowerCase();
   const notice =
     read.error === undefined ? null : (
-      <div id={read.replaced ? controls : undefined}>
-        <p className="px-2 text-sm text-danger" role="alert">
-          {read.replaced ? "Could not load" : "Could not refresh"} {words}.
-        </p>
-        <Button
-          {...retry.props}
-          aria-label={`${retry.label} ${name}`}
-          pending={retry.out}
-          variant="plain"
-        >
-          {retry.label}
-        </Button>
+      <div className="px-2" id={read.replaced ? controls : undefined}>
+        <QueryError
+          callerMovesFocus
+          error={read.error}
+          landing={foldButton}
+          message={`${read.replaced ? "Could not load" : "Could not refresh"} ${words}.`}
+          onRetry={() => void read.refetch()}
+          reads={[read]}
+          retryName={`Retry ${name}`}
+          retryRef={handOn}
+        />
       </div>
     );
 

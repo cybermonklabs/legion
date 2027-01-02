@@ -49,6 +49,7 @@ export interface RowHands {
   menuAct(id: string, act: BulletAct): void;
   closeMenu(id: string): void;
   draft(id: string, text: string): void;
+  holdDatePicker(id: string, open: boolean): void;
   leave(id: string): void;
   stopAnswer(id: string): void;
 }
@@ -320,6 +321,7 @@ function Editor({
         look=""
         onBlur={() => hands.leave(id)}
         onChange={(change) => hands.draft(id, change.body)}
+        onDatePickerOpenChange={(open) => hands.holdDatePicker(id, open)}
         pickerFloats
         textarea={RowTextarea}
         textareaDataAttributes={{ "data-tree-editor": id }}
