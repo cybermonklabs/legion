@@ -571,12 +571,17 @@ func nestedSnapshotSlot(f *composedOutside, issue, id string) dispatch.WorkflowT
 	return dispatch.WorkflowTaskSlot{}
 }
 
-// nestedServedBy answers the generated task of role on issue that serves its task id.
+// nestedServedBy waits up to 20s for the generated task of role on issue that serves its task id.
 func nestedServedBy(f *composedOutside, issue, id, role string) dispatch.WorkflowTaskSlot {
 	f.t.Helper()
-	slot, found := nestedGenerated(f, issue, id, role)
-	if !found {
-		f.t.Fatalf("UNKNOWN: %s shows no %s task that serves %s", issue, role, id)
+	var slot dispatch.WorkflowTaskSlot
+	if !testwait.Holds(20*time.Second, testwait.Poll, func() bool {
+		var found bool
+		slot, found = nestedGenerated(f, issue, id, role)
+		return found
+	}) {
+		tasks, _ := json.Marshal(nestedSnapshot(f, issue+"-no-"+role+"-of-"+id, issue).Tasks)
+		f.t.Fatalf("UNKNOWN: %s shows no %s task that serves %s within 20s: %s", issue, role, id, tasks)
 	}
 	return slot
 }
@@ -623,7 +628,7 @@ func (s *nestedScenario) startConsumer(head string, landed composedFinalization,
 	f.assertStart(consumer, s.parent.Key, resumed.slot(t, "h"))
 	s.starts = append(s.starts, consumer.start)
 	assertComposedChildInput(t, resumed, consumer, s.child.Key, evidence)
-	if delegated := nestedDelegated(f, "f-done-at-h-start", s.parent.Key, s.child.Key); delegated.ChildClosedSeq == nil {
+	if delegated := nestedDelegated(f, "f-done-at-h-start", s.parent.Key, s.child.Key); delegated.ChildClosedSeq == nil || delegated.State != "done" {
 		t.Fatalf("h started while %s does not count its task %s done on the child's verified close: %+v", s.parent.Key, delegated.ID, delegated)
 	}
 	placement := composedLaunchPlacement(t, resumed, consumer)
@@ -745,7 +750,7 @@ func (f *composedOutside) assertChildWaiting(label, issue, task, child string) {
 	if slot.Ready || slot.Attempt != "" {
 		f.t.Fatalf("%s: %s/%s left its wait before the child's verified close: %+v", label, issue, task, slot)
 	}
-	if delegated.ChildClosedSeq != nil {
+	if delegated.ChildClosedSeq != nil || delegated.State == "done" {
 		f.t.Fatalf("%s: %s counts its task %s bound to %s as done before the child's verified close: %+v", label, issue, delegated.ID, child, delegated)
 	}
 }

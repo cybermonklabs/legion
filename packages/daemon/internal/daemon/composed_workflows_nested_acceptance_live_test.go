@@ -267,6 +267,9 @@ func composedNestedFreshCopies(t *testing.T) {
 	resumed := f.workflow("two-merge-h-started", twice.parent.Key)
 	f.assertStart(consumer, twice.parent.Key, resumed.slot(t, "h"))
 	assertComposedChildInput(t, resumed, consumer, twice.child.Key, evidence)
+	if done := nestedDelegated(f, "two-merge-f-done", twice.parent.Key, twice.child.Key); done.ChildClosedSeq == nil || done.State != "done" {
+		t.Fatalf("h started while the parent does not count f done on the child's verified close: %+v", done)
+	}
 	twice.starts = append(twice.starts, consumer.start)
 
 	cancelled.admit()
@@ -284,12 +287,18 @@ func composedNestedFreshCopies(t *testing.T) {
 	var seen string
 	if testwait.Holds(2*time.Second, testwait.Poll, func() bool {
 		h := f.workflow("cancelled-child-parent", cancelled.parent.Key).slot(t, "h")
-		delegated := nestedDelegated(f, "cancelled-child-delegated", cancelled.parent.Key, cancelled.child.Key)
-		slots, _ := json.Marshal(map[string]any{"h": h, "f": delegated})
-		seen = string(slots)
-		return h.Ready || h.Attempt != "" || delegated.State == "done" || delegated.ChildClosedSeq != nil
+		slot, _ := json.Marshal(h)
+		seen = string(slot)
+		return h.Ready || h.Attempt != ""
 	}) {
-		t.Fatalf("the cancelled child completed the delegated task f or started h: %s", seen)
+		t.Fatalf("h left its wait after the child was cancelled: %s", seen)
 	}
+	after := nestedDelegated(f, "cancelled-child-delegated", cancelled.parent.Key, cancelled.child.Key)
 	f.finish(append(twice.starts, cancelled.starts...), twice.receipts)
+	t.Run("cancel-leaves-f-open", func(t *testing.T) {
+		if after.State == "done" {
+			slot, _ := json.Marshal(after)
+			t.Errorf("Dispatch counts the delegated task f done after its child %s was cancelled, not verified: %s", cancelled.child.Key, slot)
+		}
+	})
 }
