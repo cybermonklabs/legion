@@ -3,9 +3,6 @@
 package testserver
 
 import (
-	"context"
-	"time"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -16,8 +13,7 @@ type ProjectsTestOptions struct {
 	PrivacyStores            core.PrivacyStores
 	PrivateSwitch            []string
 	PrivateSwitchUnavailable bool
-	AwaitPrivateListed       func(ctx context.Context, project string, until time.Time) (visibility string, revision int64, err error)
-	AwaitPrivateHeld         func(ctx context.Context, project string, until time.Time) (visibility string, revision int64, err error)
+	AwaitPrivate             core.AwaitPrivate
 	ProjectRepositoryReaders []core.ServiceSubject
 	SessionMoveConsumers     []core.ServiceSubject
 	SessionMoveLegacy        core.SessionMoveLegacy
@@ -31,8 +27,7 @@ func projectsTestInput(options ProjectsTestOptions) access.ProjectsDepsInput {
 		PrivacyStores:            options.PrivacyStores,
 		PrivateSwitch:            options.PrivateSwitch,
 		PrivateSwitchUnavailable: options.PrivateSwitchUnavailable,
-		AwaitPrivateListed:       options.AwaitPrivateListed,
-		AwaitPrivateHeld:         options.AwaitPrivateHeld,
+		AwaitPrivate:             options.AwaitPrivate,
 		ProjectRepositoryReaders: options.ProjectRepositoryReaders,
 		SessionMoveConsumers:     options.SessionMoveConsumers,
 		SessionMoveLegacy:        options.SessionMoveLegacy,

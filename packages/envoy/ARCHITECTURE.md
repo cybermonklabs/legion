@@ -4128,8 +4128,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The role service keeps what it read of a project for 2 seconds (`projectAge` in `internal/rolestore/projects.go`), so a longer time there changes that wait too.
   Where `DISPATCH_PRIVATE_SWITCH_CONFIRMED_BY` or `DISPATCH_PRIVACY_STORES` names the store `session-databases`, the answer also waits for that store to acknowledge the newest switch, 20 seconds at most, because a reader that is already connected to the project's session database keeps its access until that store ends the connection.
   It waits for no other listed store, and for none where the project's Legion daemon never signed in to Dispatch: no such project has a session database, so nothing would ever acknowledge it.
-  The list and the session database count only where both waits read the same newest switch: where somebody made the project public and private again in the meantime, the wait that read the older switch runs again, also where it found the project public or ran out of time (`awaitPrivate`).
-  No wait goes on past 20 seconds after the request, but for the 3 seconds that the listeners have to read the key.
+  One wait judges both by the newest switch of one read of the database (`Confirmations` in `internal/dispatch/privateprojects`), since two waits that each read the switch could confirm two different ones.
+  A read that fails confirms nothing and ends nothing.
+  No wait goes on past 20 seconds after the request, but for the 3 seconds that the listeners have to read the key and 1 second for the last read of the database.
   When the bucket does not hold the key in time, or that store has not acknowledged it, the answer is an error and the project stays private in Dispatch: a failed wait never makes it public again.
 
 - Three gates decide who gets a private record: an ordinary listener's relay by the session's entry, an edge listener's by its own admission, while that entry, without the projects that Dispatch refused, names the same ones, and a relay socket by the token that opened it.

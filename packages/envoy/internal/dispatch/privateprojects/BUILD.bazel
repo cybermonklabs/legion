@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "privateprojects",
     srcs = [
-        "held.go",
+        "confirmations.go",
         "privateprojects.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/privateprojects",
@@ -25,7 +25,7 @@ go_library(
 go_test(
     name = "privateprojects_test",
     srcs = [
-        "held_test.go",
+        "confirmations_test.go",
         "main_test.go",
         "privateprojects_test.go",
         "restore_test.go",

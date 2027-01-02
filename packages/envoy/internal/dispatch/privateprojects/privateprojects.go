@@ -21,12 +21,10 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/pace"
 )
@@ -48,15 +46,7 @@ const (
 	tryWait       = 10 * time.Millisecond
 )
 
-const (
-	listWait      = 10 * time.Second
-	readAgain     = time.Second
-	listenersRead = 3 * time.Second
-)
-
 var errLocked = errors.New("another transaction holds a lock that the repair needs")
-
-var errNotListed = errors.New("the private-projects bucket does not hold the project's newest switch in time")
 
 // Writer compares the private-projects bucket with the database: every Dispatch process runs one,
 // with no lease, since each pass is cheap, writes a key only where nothing was written or deleted
@@ -94,11 +84,9 @@ type Writer struct {
 	overtaken   bool
 	lockWait    time.Duration
 
-	mu            sync.Mutex
-	listed        map[string]int64
-	passed        chan struct{}
-	listWait      time.Duration
-	listenersRead time.Duration
+	mu     sync.Mutex
+	listed map[string]int64
+	passed chan struct{}
 }
 
 type outcome int
@@ -218,61 +206,6 @@ func (w *Writer) logKeys(result envoybus.PrivateProjectsSync) {
 		}
 	}
 	w.refused = result.Refused
-}
-
-// AwaitListed waits until every listener has had 3 seconds to read project's newest switch to
-// private from the bucket (cmd/listener reads it again every 2 seconds), and says what the project is
-// then: model.ProjectPrivate, or model.ProjectPublic at once where the database says so. Its revision
-// is that of the newest switch that it read, also beside an error, and 0 where the database gave none.
-// Its error is that of a project that is still private and whose newest switch the bucket does not
-// hold: 10 seconds have passed, or until has, or the database does not answer. It reads the database
-// again each second and after each pass, also through those 3 seconds, so that a switch by somebody
-// else ends the wait or starts the 3 seconds again. The passes alone would not do: none ends while
-// NATS is out of reach. The wait takes 14 seconds at most, and 4 from until on.
-func (w *Writer) AwaitListed(ctx context.Context, project string, until time.Time) (visibility string, revision int64, err error) {
-	wait, read := cmp.Or(w.listWait, listWait), cmp.Or(w.listenersRead, listenersRead)
-	ctx, cancel := context.WithTimeout(ctx, wait+read+readAgain)
-	defer cancel()
-	giveUp := time.Now().Add(wait)
-	if until.Before(giveUp) {
-		giveUp = until
-	}
-	var held int64
-	var readBy time.Time
-	for {
-		listed, passed := w.lastListed()
-		privacy, err := access.ReadPrivacy(ctx, w.DB, map[string]int64{project: 0})
-		if err != nil {
-			return model.ProjectPrivate, 0, err
-		}
-		says, now := privacy[project], time.Now()
-		if !says.Private {
-			return model.ProjectPublic, says.Newest, nil
-		}
-		stands, end := says.Newest != 0 && listed[project] == says.Newest, giveUp
-		switch {
-		case !stands:
-			held = 0
-		case held != says.Newest:
-			held, readBy = says.Newest, now.Add(read)
-		}
-		if stands {
-			end = readBy
-		}
-		switch {
-		case now.Before(end):
-		case stands:
-			return model.ProjectPrivate, says.Newest, nil
-		default:
-			return model.ProjectPrivate, says.Newest, errNotListed
-		}
-		select {
-		case <-passed:
-		case <-clock.Real().After(min(readAgain, end.Sub(now))):
-		case <-ctx.Done():
-			return model.ProjectPrivate, says.Newest, ctx.Err()
-		}
-	}
 }
 
 func (w *Writer) lastListed() (listed map[string]int64, passed <-chan struct{}) {

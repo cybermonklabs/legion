@@ -191,8 +191,7 @@ func (startup *startupState) configureRuntime() {
 		built.EmbedKeepWarmInterval, built.EmbedKeepWarmIdentity = boot.Embedder.KeepWarmInterval, keepWarm.Identity()
 	}
 	built.GitHubConditional = gitHubConditional
-	built.AwaitPrivateListed = startup.awaitPrivateListed
-	built.AwaitPrivateHeld = startup.awaitPrivateHeld()
+	built.AwaitPrivate = startup.awaitPrivate()
 	built.PrivateSwitchUnavailable = startup.cannotListPrivateProjects()
 	testHookModels(&built, boot.Writing, pacer, startup.exitBoot)
 	built.MergeWindowRepos = mergeWindow
