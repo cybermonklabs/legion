@@ -862,6 +862,22 @@ func TestThePullRequestOfAHiddenRunIsTheOneOfTheLaunchThatIsShown(t *testing.T) 
 	}
 }
 
+func TestAnImportedRunThatItsTaskLetGoBeforeAnyStartHasStopped(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	id := uuid.NewString()
+	rig.WriteStep(t, rig.Issue, id, apitest.WithFields(apitest.TourTaskStart("work", 1), map[string]any{"started_at": formDay}))
+	apitest.SeedTaskRun(t, rig.Database, apitest.TaskRun{ID: id, Issue: rig.Issue.Key, TaskKey: "default/work", Role: "implementer", Type: "implementation", Started: formDay})
+	read := readsOfRun(t, rig, id, "alice")["the runs"]
+	if run := read(); run["result"] != "" || run["ended_at"] != nil {
+		t.Fatalf("while its task holds it the run has the result %v and the end %v, want neither", run["result"], run["ended_at"])
+	}
+	apitest.SeedExec(t, rig.Database, "the task lets the run go", `update workflow_task_slots set attempt = null where attempt = $1`, id)
+	if run := read(); run["result"] != "stopped" {
+		t.Errorf("after its task let it go the run has the result %v, want stopped", run["result"])
+	}
+}
+
 func TestAContinuedRunOfAHiddenTeamIsItsOldRecordForAReaderWhoDoesNotSeeTheTeam(t *testing.T) {
 	t.Parallel()
 	const hidden = "RUNTEAM"

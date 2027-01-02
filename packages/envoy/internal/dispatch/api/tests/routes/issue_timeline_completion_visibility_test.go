@@ -311,6 +311,34 @@ func TestIssueTimelineHidesTheEndOfAPrivateRecordOfAVisiblePass(t *testing.T) {
 	requireTimelineTaskCompletion(t, outsider, true, visible)
 }
 
+func TestIssueTimelineKeepsATaskOpenForThePullRequestOfAHiddenImportedRun(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTour(t)
+	issue, private := tour.Issue(t), tour.ProjectOf(t, tour.Issue(t))
+	testserver.MakeDependencyNoticeProjectPrivate(t, tour, private)
+	tour.WritePlan(t, issue, uuid.NewString(), map[string]any{"source": "default", "generation": 1,
+		"tasks": []map[string]any{{"id": "widget", "steps": []string{"implementer", "reviewer"}}}})
+	start := apitest.DatabaseClock(t, tour.Database).Add(-time.Hour)
+	at := func(minute int) time.Time { return start.Add(time.Duration(minute) * time.Minute) }
+	imported := timelineRun(t, tour, issue, "widget", "first-builder", at(1), map[string]any{"role": "implementer", "step": 1})
+	tour.WriteStep(t, issue, imported, map[string]any{"result": "failed", "ended_at": at(2)})
+	for i, role := range []string{"implementer", "reviewer"} {
+		run := timelineRun(t, tour, issue, "widget", "later-worker", at(3+2*i), map[string]any{"role": role, "step": i + 1})
+		tour.WriteStep(t, issue, run, map[string]any{"result": "passed", "ended_at": at(4 + 2*i)})
+	}
+	const repo, pull = "example/widgets", 31
+	apitest.SeedTaskRun(t, tour.Database, apitest.TaskRun{ID: imported, Issue: issue.Key, TaskKey: "default/widget", Role: "implementer", Type: "implementation",
+		Team: private, Started: at(1), Starts: []apitest.TaskRunStart{{Session: "first-builder", Agent: "widget-builder",
+			Place: report.Placement{Workspace: "issue", PlaceKey: "widgets", Repository: repo, PullRequest: pull}}}})
+	merged := at(8)
+	apitest.WritePullRequestHeads(t, tour.Database, apitest.PullRequestHead{Repo: repo, Number: pull, State: "merged", MergedAt: &merged})
+	passed := at(6)
+	requireTimelineTaskCompletion(t, timelineTaskByKey(t, timelineAnswer(t, tour, issue.Key, "bob"), "widget"), true, &passed)
+	apitest.SeedExec(t, tour.Database, "open the pull request again",
+		`update pull_request_heads set state = 'open', merged_at = null where repo = $1 and number = $2`, repo, pull)
+	requireTimelineTaskCompletion(t, timelineTaskByKey(t, timelineAnswer(t, tour, issue.Key, "bob"), "widget"), false, nil)
+}
+
 func TestIssueTimelineDoesNotUseHiddenMergeTimeToKeepTaskDone(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)

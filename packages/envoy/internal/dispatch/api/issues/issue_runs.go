@@ -182,8 +182,8 @@ func issueRunsInSnapshot(ctx context.Context, tx pgx.Tx, key, project string, at
 			delete(undated, step.ID)
 		}
 	}
-	begun := slices.DeleteFunc(slices.Clone(native), func(run workflowstore.StepRead) bool { return len(run.Starts) == 0 })
-	steps, _ = workflowstore.OverNodes(steps, begun)
+	begunOrEnded := slices.DeleteFunc(slices.Clone(native), func(run workflowstore.StepRead) bool { return len(run.Starts) == 0 && !run.Ended() })
+	steps, _ = workflowstore.OverNodes(steps, begunOrEnded)
 	read := IssueRuns{Issue: key, Tasks: []IssueRunTask{}}
 	tasks := IssueStepTasks(key, versions, steps).Tasks
 	for _, task := range tasks {
