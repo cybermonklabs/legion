@@ -139,3 +139,14 @@ func TestVerificationPublishedGivesTheRunIdAppAndCompletionTime(t *testing.T) {
 			runID, conclusion, revision, app, completed, posted, want)
 	}
 }
+
+func TestPublishedReadsTheWritersCanonicalRepositoryRow(t *testing.T) {
+	t.Parallel()
+	r := newOwedRig(t)
+	r.writerScope(t)
+	r.postRun(t, "Acme/Widgets", owedHeadA, "Dispatch verification", "success", 2, true)
+	r.postRun(t, "acme/widgets", owedHeadA, "Dispatch verification", "failure", 5, true)
+	if got := r.published(t, "Acme/Widgets", owedHeadA); got != (publishedAnswer{"failure", 5, true}) {
+		t.Fatalf("Published read %+v, want the failure at revision 5 under the canonical repository name", got)
+	}
+}

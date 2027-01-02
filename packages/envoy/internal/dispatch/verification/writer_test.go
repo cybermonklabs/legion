@@ -966,3 +966,85 @@ func TestAHeadAPullRequestLeftDuringTheRoundGetsNoSuccess(t *testing.T) {
 		t.Fatalf("no mark of %s is left after its head moved, want it owed for the new head", issue1)
 	}
 }
+
+func TestReturningToAnEarlierHeadStoresANewDefaultDecision(t *testing.T) {
+	r := newWriterRig(t)
+	r.pull(1, head1, issue1)
+	r.reader.pass(issue1, 1, head1)
+	r.round()
+	first := r.decisionRevision(1, head1)
+	r.exec(`update pull_request_heads set head_sha = $2 where repo = $1 and number = 1`, wRepo, head2)
+	r.reader.pass(issue1, 1, head2)
+	r.round()
+	second := r.decisionRevision(1, head2)
+	if first == 0 || second <= first {
+		t.Fatalf("fixture revisions = %d, %d, want an initial decision and a newer one at the second head", first, second)
+	}
+	r.exec(`update pull_request_heads set head_sha = $2 where repo = $1 and number = 1`, wRepo, head1)
+	r.reader.pass(issue1, 1, head1)
+	r.round()
+	var revision int64
+	var head string
+	if err := r.db.Pool.QueryRow(t.Context(), `select revision, head_sha from verification_decisions
+		where lower(repo) = $1 and number = 1 order by revision desc limit 1`, wRepo).Scan(&revision, &head); err != nil {
+		t.Fatal(err)
+	}
+	if head != head1 || revision <= second {
+		t.Fatalf("the default decision is revision %d at %s, want a revision newer than %d at the returning head", revision, head, second)
+	}
+}
+
+func TestUnchangedScopeCatchUpUsesTheCurrentPublication(t *testing.T) {
+	for _, test := range []struct {
+		name, decision                                       string
+		app                                                  int64
+		confirmed, older, unresolved, excludedFork, wantMark bool
+	}{
+		{name: "no decision", wantMark: true},
+		{name: "unconfirmed run", decision: issue1, app: wApp, wantMark: true},
+		{name: "another App", decision: issue1, app: otherApp, confirmed: true, wantMark: true},
+		{name: "older revision", decision: issue1, app: wApp, confirmed: true, older: true, wantMark: true},
+		{name: "unresolved attempt", decision: issue1, app: wApp, confirmed: true, unresolved: true, wantMark: true},
+		{name: "former owner's only decision", decision: issue2, app: wApp, confirmed: true, wantMark: true},
+		{name: "healthy with an excluded fork", decision: issue1, app: wApp, confirmed: true, excludedFork: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r := newWriterRig(t)
+			r.pull(1, head1, issue1)
+			if test.excludedFork {
+				r.pull(2, head1, issue2)
+				r.claim(1, true)
+				r.claim(2, false)
+			}
+			var revision int64
+			if test.decision != "" {
+				if err := r.db.Pool.QueryRow(t.Context(), `insert into verification_decisions
+					(repo, number, head_sha, issue_key, pass, legion_pr, counted, missing)
+					values ($1, 1, $2, $3, true, false, '[]', '[]') returning revision`,
+					wRepo, head1, test.decision).Scan(&revision); err != nil {
+					t.Fatal(err)
+				}
+				if test.older {
+					revision--
+				}
+				r.exec(`insert into check_run_verdicts
+					(repo, head_sha, check_name, check_run_id, conclusion, title, summary_sha256, posted_at, confirmed, decision_revision, app_id)
+					values ($1, $2, 'Dispatch verification', 77, 'success', 'title', '', now(), $3, $4, $5)`,
+					wRepo, head1, test.confirmed, revision, test.app)
+			}
+			if test.unresolved {
+				r.exec(`insert into check_run_post_attempts (installation, attempted_at, repo, head_sha, check_name, unresolved)
+					values ('installation:1', now(), $1, $2, 'Dispatch verification', true)`, wRepo, head1)
+			}
+			r.clearMarks()
+			r.scope(wApp, wRepo)
+			r.catchUp(r.writer)
+			if got := r.marks(issue1) != 0; got != test.wantMark {
+				t.Errorf("the current owner was marked = %t, want %t", got, test.wantMark)
+			}
+			if r.marks(issue2) != 0 {
+				t.Error("catch-up marked an issue with no deciding pull request")
+			}
+		})
+	}
+}

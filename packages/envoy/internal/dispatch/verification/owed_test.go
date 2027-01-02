@@ -199,6 +199,32 @@ func TestDeferredMarkFlushMovesEachIssueOncePerTransaction(t *testing.T) {
 	}
 }
 
+func TestUnchangedSHAHeadChangesMarkTheAffectedIssues(t *testing.T) {
+	t.Parallel()
+	r := newOwedRig(t)
+	linked := []string{
+		`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state)
+			values ('{repo}', 11, '{a}', 'feature/eleven', 'main', 'open')`,
+		`insert into issue_external_links (issue_key, url, kind)
+			values ('OWE-3', 'https://github.com/{repo}/pull/11', 'pull_request')`,
+	}
+	r.run(t, []owedCase{
+		{name: "head branch", given: []string{owedOpenPull},
+			write: `update pull_request_heads set head_ref = 'legion/OWE-1' where repo = '{repo}' and number = 10`,
+			want:  []string{"OWE-1"}},
+		{name: "link ownership removed", given: linked,
+			write: `update pull_request_heads set read_via = 'example/other' where repo = '{repo}' and number = 11`,
+			want:  []string{"OWE-3"}},
+		{name: "link ownership restored", given: append(slices.Clone(linked),
+			`update pull_request_heads set read_via = 'example/other' where repo = '{repo}' and number = 11`),
+			write: `update pull_request_heads set read_via = null where repo = '{repo}' and number = 11`,
+			want:  []string{"OWE-3"}},
+		{name: "stacked base closes", given: []string{owedOpenPull, owedStackedPull},
+			write: `update pull_request_heads set state = 'closed' where repo = '{repo}' and number = 10`,
+			want:  []string{"OWE-1", "OWE-2"}},
+	})
+}
+
 func (r *owedRig) inRepo(t *testing.T, number int) bool {
 	t.Helper()
 	var in bool

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -372,8 +373,7 @@ func TestAMarkOutlivesAPassCutShort(t *testing.T) {
 		}
 	})
 
-	// A newer decision supersedes the round's success while it posts, and no mark can be written
-	// from then on: the statement that would write one stands for the process stopping there.
+	// The settlement update fails after a newer revision supersedes the queued success.
 	t.Run("a superseded success whose settlement was cut short", func(t *testing.T) {
 		r := newWriterRig(t)
 		r.pull(1, head1, issue1)
@@ -384,7 +384,11 @@ func TestAMarkOutlivesAPassCutShort(t *testing.T) {
 		r.publisher.before = func(ctx context.Context, lease *pgxpool.Conn) {
 			r.exec(`insert into verification_decisions (repo, number, head_sha, issue_key, pass, legion_pr, counted, missing)
 				values ($1, 1, $2, $3, false, false, '[]', '[{"kind":"check","detail":"k1 reads no"}]')`, wRepo, head1, issue1)
-			restore = r.refuseOwedInserts()
+			r.exec(`create function refuse_owed_update() returns trigger language plpgsql as $$
+				begin raise exception 'refused the mark settlement update'; end $$`)
+			r.exec(`create trigger refuse_owed_update before update on verification_owed
+				for each row execute function refuse_owed_update()`)
+			restore = func() { r.exec(`drop trigger refuse_owed_update on verification_owed`) }
 		}
 		err := r.roundErr(r.writer)
 		r.publisher.before = nil
@@ -392,9 +396,19 @@ func TestAMarkOutlivesAPassCutShort(t *testing.T) {
 			t.Fatalf("the round handed the publisher nothing (round: %v)", err)
 		}
 		restore()
+		var refusal *pgconn.PgError
+		if !errors.As(err, &refusal) || refusal.Message != "refused the mark settlement update" {
+			t.Fatalf("settlement returned %v, want the injected update error", err)
+		}
 		r.wantConclusion(head1, "", "the superseded success")
 		if row := r.markOf(issue1); row.rows != 1 || !row.due {
 			t.Fatalf("a superseded success whose settlement was cut short left %s's mark at %+v (round: %v), want it owed and due", issue1, row, err)
+		}
+		r.reader.failCheck(issue1, 1, head1)
+		r.round()
+		r.wantConclusion(head1, "failure", "the next pass served the interrupted settlement's mark")
+		if r.marks(issue1) != 0 {
+			t.Fatal("the retry left the mark owed")
 		}
 	})
 }
@@ -568,4 +582,72 @@ func TestPublishedAnswersNotPostedOutsideTheWritersScope(t *testing.T) {
 			t.Errorf("%s: Published answers %+v, want success at revision 5, posted %t", c.name, got, c.want)
 		}
 	}
+}
+
+func TestASupersededHeadDoesNotResetAnotherHeadsFailureBackoff(t *testing.T) {
+	r := newWriterRig(t)
+	r.pull(1, head1, issue1)
+	r.pull(2, head2, issue1)
+	r.reader.pass(issue1, 1, head1)
+	r.reader.pass(issue1, 2, head2)
+	r.reader.onRead[3] = func() { r.reader.fail[issue1] = errors.New("the second head's evidence is unreadable") }
+	r.publisher.before = func(context.Context, *pgxpool.Conn) {
+		r.exec(`insert into verification_decisions (repo, number, head_sha, issue_key, pass, legion_pr, counted, missing)
+			values ($1, 1, $2, $3, false, false, '[]', '[{"kind":"check","detail":"retracted"}]')`, wRepo, head1, issue1)
+	}
+	r.round()
+	r.wantConclusion(head1, "", "the queued success was superseded")
+	if mark := r.markOf(issue1); mark.rows != 1 || mark.failures != 1 || mark.due {
+		t.Fatalf("superseded and failed heads left the shared issue's mark %+v, want one failure and a retry later", mark)
+	}
+}
+
+func TestCatchUpDoesNotWakeAnotherWriter(t *testing.T) {
+	r := newWriterRig(t)
+	r.pull(1, head1, issue1)
+	r.clearMarks()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	listener, err := r.db.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Release()
+	if _, err := listener.Exec(ctx, `listen dispatch_verification_owed`); err != nil {
+		t.Fatal(err)
+	}
+	r.catchUp(r.writer)
+	if n := r.marks(issue1); n != 1 {
+		t.Fatalf("catch-up marked %d issues, want one", n)
+	}
+	r.exec(`select pg_notify('dispatch_verification_owed', 'sentinel')`)
+	got, err := listener.Conn().WaitForNotification(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Payload != "sentinel" {
+		t.Fatalf("catch-up emitted a notification before the sentinel: %+v", got)
+	}
+}
+
+func TestFailedSharedHeadPlanningIsNotRetriedWithinTheRound(t *testing.T) {
+	r := newWriterRig(t)
+	r.pull(1, head1, issue1)
+	r.pull(2, head1, issue2)
+	r.reader.pass(issue1, 1, head1)
+	r.reader.pass(issue2, 2, head1)
+	r.reader.onRead[1] = func() { r.reader.fail[issue1] = errors.New("the head's first read failed") }
+	r.reader.onRead[2] = func() { delete(r.reader.fail, issue1) }
+	r.round()
+	if reads := r.readsSoFar(); reads != 1 || len(r.github.Posted()) != 0 {
+		t.Fatalf("a failed head read was retried in the same round: %d evidence reads, %d posts", reads, len(r.github.Posted()))
+	}
+	for _, issue := range []string{issue1, issue2} {
+		if mark := r.markOf(issue); mark.rows != 1 || mark.failures != 1 {
+			t.Fatalf("the failed shared head left %s at %+v, want one failed mark", issue, mark)
+		}
+	}
+	r.clock.Advance(time.Minute)
+	r.round()
+	r.wantConclusion(head1, "success", "the following round could read both pull requests")
 }
