@@ -545,7 +545,7 @@ test("Margin hides an open ask composer when its issue closes", async () => {
   );
 
   try {
-    await screen.findByText("No comments, asks, or suggestions on this document.");
+    await screen.findByText("No comments, asks, or suggestions on this artifact.");
     await user.click(screen.getByRole("button", { name: "Open ask composer" }));
     await screen.findByRole("form", { name: "Comment composer" });
 
@@ -649,7 +649,7 @@ test("Margin hides an open composer when navigating to a different artifact", as
   );
 
   try {
-    await screen.findByText("No comments, asks, or suggestions on this document.");
+    await screen.findByText("No comments, asks, or suggestions on this artifact.");
     await user.click(screen.getByRole("button", { name: "Open ask composer" }));
     await screen.findByRole("form", { name: "Comment composer" });
     await user.click(screen.getByText("Open second issue"));
@@ -693,7 +693,7 @@ test("Margin surfaces and retries a failed read of the document's asks", async (
 
   try {
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("Could not load this document's asks.");
+    expect(alert).toHaveTextContent("Could not load this artifact's asks.");
     await user.click(screen.getByRole("button", { name: "Retry" }));
     expect(await marginAskCard(anchoredAsk.id, "needs-you")).toBeVisible();
     expect(alert).not.toBeInTheDocument();
@@ -1158,7 +1158,7 @@ test("an answered question anchored to the previous document stays out when Back
     expect(needsYou()).toBeNull();
     await act(async () => notesRead.reject(new Error("Cannot read notes asks")));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Could not load this document's asks."
+      "Could not load this artifact's asks."
     );
     expect(queryClient.getQueryState(notesAsks)?.status).toBe("error");
     expect(needsYou()).toBeNull();
@@ -2940,7 +2940,7 @@ test("the desktop margin takes no width on a route that has no margin", async ()
     expect(screen.queryByTestId("desktop-margin-shell")).not.toBeInTheDocument();
     expect(screen.queryByRole("separator", { name: "Resize margin" })).not.toBeInTheDocument();
     expect(
-      screen.queryByText("Open an issue or document to review its margin.")
+      screen.queryByText("Open an issue or artifact to review its margin.")
     ).not.toBeInTheDocument();
   } finally {
     inbox.unmount();
@@ -3104,7 +3104,7 @@ test("margin keeps an ask draft through parent, width, and viewport layout updat
   );
 
   try {
-    await screen.findByText("No comments, asks, or suggestions on this document.");
+    await screen.findByText("No comments, asks, or suggestions on this artifact.");
     await user.click(screen.getByRole("button", { name: "Open ask composer" }));
     const question = await screen.findByLabelText("Question");
     await user.click(question);

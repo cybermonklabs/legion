@@ -386,7 +386,7 @@ export function MarginSheet({
               </div>
               {owner === undefined ? (
                 <p className={`pt-3 text-sm ${textMutedOnSurface}`}>
-                  Open an issue or document to review its margin.
+                  Open an issue or artifact to review its margin.
                 </p>
               ) : null}
               {owner?.kind === "issue" && visibleArtifact === undefined && issuePending ? (

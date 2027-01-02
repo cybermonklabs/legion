@@ -17,7 +17,7 @@ test("a document that failed to load offers Retry, and one that Dispatch refuses
     route.fulfill({ json: { error: "no" }, status })
   );
   await page.goto(`/projects/CORE/documents/${artifact.slug}`);
-  const line = page.getByRole("alert").filter({ hasText: "Could not load this document." });
+  const line = page.getByRole("alert").filter({ hasText: "Could not load this artifact." });
   const retry = line.getByRole("button", { name: "Retry" });
   await expect(retry).toBeVisible();
 

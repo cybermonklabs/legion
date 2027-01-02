@@ -120,7 +120,7 @@ const WRITING_KEYS: readonly ShortcutRow[] = [
     id: "pick-anything",
     keys: pickerKeys("all"),
     label:
-      "At the start of a word, in any box but a Threads message box, pick any issue, document, ask, comment, message, component, agent, role or person to link to",
+      "At the start of a word, in any box but a Threads message box, pick any issue, artifact, ask, comment, message, component, agent, role or person to link to",
   },
   {
     enabled: true,

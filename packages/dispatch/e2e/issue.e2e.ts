@@ -599,7 +599,7 @@ test("Back keeps a pending question visible while the previous document's ask re
     const failure = page
       .getByTestId("margin-sheet")
       .getByRole("alert")
-      .filter({ hasText: "Could not load this document's asks." });
+      .filter({ hasText: "Could not load this artifact's asks." });
     await expectQueriesSettled(page, traffic, () => expect(failure).toBeVisible());
     await expect(pendingCard).toBeVisible();
     await expect(answeredCard).toHaveCount(0);
@@ -738,7 +738,7 @@ test("a later-started document read keeps the pending question that an earlier r
     await comments.click();
     await expect(comments).toHaveAttribute("aria-selected", "true");
     const failure = margin.getByRole("alert").filter({
-      hasText: "Could not load this document's asks.",
+      hasText: "Could not load this artifact's asks.",
     });
     await expect(failure).toBeVisible();
     await page.unroute(inRace);

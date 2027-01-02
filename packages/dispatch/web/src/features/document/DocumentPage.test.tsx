@@ -235,14 +235,14 @@ test("Referenced by leaves out an edge whose kind or node kind the page does not
   }
 });
 
-test("shows Document not found with a way back for an unknown slug", async () => {
+test("shows Artifact not found with a way back for an unknown slug", async () => {
   const getProjectArtifact = spyOn(api, "getProjectArtifact").mockRejectedValue(
     new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "not found" })
   );
   const { view } = renderDocumentPage();
 
   try {
-    await screen.findByRole("heading", { name: "Document not found" });
+    await screen.findByRole("heading", { name: "Artifact not found" });
     expect(screen.getByRole("link", { name: "Back to CORE artifacts" })).toHaveAttribute(
       "href",
       "/projects/CORE/documents"

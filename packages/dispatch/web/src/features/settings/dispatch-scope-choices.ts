@@ -12,7 +12,7 @@ export interface DispatchScopeChoice<Id extends DispatchTokenScope> {
 }
 
 export const ACT_AS_YOU: DispatchScopeChoice<"person"> = {
-  allows: "Reads and writes as you: issues, comments, asks, documents and messages.",
+  allows: "Reads and writes as you: issues, comments, asks, artifacts and messages.",
   id: "person",
   label: "Act as you",
 };
