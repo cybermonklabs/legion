@@ -452,23 +452,6 @@ bun_test(
 )
 
 bun_test(
-    name = "bun_test_rig_containers",
-    size = "small",
-    srcs = ["rig-containers.test.ts"],
-    bun_args = [
-        "--timeout=45000",
-        "scripts/e2e/lib/rig-containers.test.ts",
-    ],
-    data = [
-        ":all_files",
-        "//packages/envoy/internal/testnats:nats.go",
-        "//packages/test-fixtures:srcs",
-    ],
-    directory = "",
-    script = None,
-)
-
-bun_test(
     name = "bun_test_rig_docker",
     size = "small",
     srcs = ["rig-docker.test.ts"],
@@ -615,23 +598,6 @@ _CHECKOUT_ROWS = "every start of an e2e script keeps its secrets out of its argu
         ),
     ]
 ]
-
-bun_test(
-    name = "bun_test_single_node_docker",
-    size = "small",
-    srcs = ["single-node-docker.test.ts"],
-    bun_args = [
-        "--timeout=45000",
-        "scripts/e2e/lib/single-node-docker.test.ts",
-    ],
-    data = [
-        ":all_files",
-        "//packages/test-fixtures:srcs",
-        "//scripts:e2e_files",
-    ],
-    directory = "",
-    script = None,
-)
 
 bun_test(
     name = "bun_test_worker_tar",

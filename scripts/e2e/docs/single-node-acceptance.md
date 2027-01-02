@@ -1,7 +1,7 @@
 # single-node-acceptance.sh
 
 One Legion deployment on this box, of its own for each run, drives one real issue end to end:
-a real daemon on the tmux runtime, a scratch Dispatch, the Envoy listener and NATS of [`packages/envoy/deploy/compose/single-node.compose.yml`](../../../packages/envoy/deploy/compose/single-node.compose.yml), real Oh My Pi agents, and the real GitHub test repository.
+a real daemon on the tmux runtime, a scratch Dispatch, the Envoy listener and NATS, real Oh My Pi agents, and the real GitHub test repository.
 The same driver gives a slice's acceptance check both halves:
 a run on a build of `main` shows the failure the slice fixes, and a run on the slice's heads shows it gone.
 
@@ -23,14 +23,15 @@ env LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE="$model_key_fi
 # → "tree-stop: PASS (evidence: <dir>)", exit 0; with the control, "tree-stop: FAIL …", exit 1
 ```
 
-On the proxy route, from an agent session's pod with Docker and a `gh` of the proof human, the run takes neither review input:
+On the proxy route, omit both review inputs.
+In a build-service pod set `SINGLE_NODE_PROXY_TRANSPORT=release` and use a `gh` that acts as the proof human.
 
 ```sh
-env LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE="$model_key_file" \
+env SINGLE_NODE_PROXY_TRANSPORT=release LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE="$model_key_file" \
   LEGION_E2E_MODEL_BASE_URL="$model_base_url" \
   bash scripts/e2e/single-node-acceptance.sh --scenario two-merges --expect refused --source "$baseline"
 
-env LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE="$model_key_file" \
+env SINGLE_NODE_PROXY_TRANSPORT=release LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE="$model_key_file" \
   LEGION_E2E_MODEL_BASE_URL="$model_base_url" \
   bash scripts/e2e/single-node-acceptance.sh --scenario two-merges --expect two-merges --source "$candidate"
 ```
@@ -38,9 +39,8 @@ env LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE="$model_key_fi
 **CI does not run this script.**
 The broker route runs on a devbox from the operator's own Oh My Pi session, whose `gh` is the proof human (`require_proof_human`, [`lib/workflow.sh`](lib/workflow.md#libworkflowsh)).
 Run it in the foreground of that session, or as a service the session holds: each App's `token_command` asks the secrets broker as that session, and a run detached from it (`setsid nohup … &`) loses that identity and is refused.
-The proxy route runs from an agent session's pod with Docker and a `gh` of the proof human ([The GitHub route](#the-github-route)).
-It needs three things there: the pod's own broker identity, which the daemon keeps; a local Docker with `docker compose` that shares the pod's network; and a `gh` that acts as the proof human, which `require_proof_human` checks.
-This script reads no `LEGION_E2E_PROOF_HUMAN_SECRET`, so a pod whose `gh` acts as its own role App is refused.
+The proxy route runs from an agent session with broker access or from a build-service pod with direct installation token releases ([The GitHub route](#the-github-route)).
+Supply a `gh` that acts as the proof human, which `require_proof_human` checks.
 Every run, on either route, also needs the NATS CLI for `--expect two-merges`, and native `gh`, `jj`, `tmux` and `bun` on `PATH` or pinned by mise (`real_bin_path`, [`lib/rig.sh`](lib/rig.md)).
 An operator's session keeps its broker session in the Envoy and Dispatch variables the daemon starts without, so there the airlock would refuse the daemon's GitHub calls.
 
@@ -49,20 +49,18 @@ An operator's session keeps its broker session in the Envoy and Dispatch variabl
 Each run draws a project key of its own, `SN` and eight random characters; the shared runner's single-node `create` refuses one under which the test repository already holds a branch or a pull request, or whose branches or pull requests cannot be listed whole.
 Every branch the run touches is one the shared runner's manifest owns for one of its issues ([`staging-run.ts`](staging-run.md)): `legion/<KEY>`, a task's branch, a later give of a task's name, and each of those with its `.join` branch.
 
-Its Envoy listener and NATS are `single-node.compose.yml` of `--source`, under a compose project of the run's own (`docker compose -p legion-sna-<random>-<pid>`), with a file of the run's own beside it.
-That file gives NATS, the bucket one-shot and the listener their ports, their container names and the run's own loopback address, adds `envoy_ci_state` (the bucket the GitHub webhook route opens) to the buckets made, gives the listener the image of `--source`'s commit, the webhook route and the route's verdict App (the review App on the broker route, the implement App on the proxy route), and gives NATS `cpus: 1` and `mem_limit: 512m` and the listener `cpus: 2` and `mem_limit: 1g`.
-The address is one of `127.0.0.0/8` that [`packages/envoy/scripts/lib/nats-host.sh`](../../../packages/envoy/scripts/lib/nats-host.sh)'s `claim_nats_host` claims for the run, released at its teardown: NATS's `--addr` and health check, the buckets' and the listener's NATS URL, the listener's `ENVOY_LISTEN_HOST` and health check, and every URL the daemon, Dispatch and the relay reach them at.
-The listener image is built from `--source`'s own `packages/envoy/docker/Dockerfile`, once per commit, as `legion-sna-envoy:<commit>`, and the run checks the image's revision label is that commit; a `--source` with changes no commit holds, an untracked file among them, is refused.
-The image stays on the box after the run, as a build cache of that commit; remove one with `docker image rm legion-sna-envoy:<commit>`.
-The ports are picked free on that address just before compose binds them, since compose takes no held socket, and no other stack binds there.
+The run starts NATS as a process on a loopback address reserved by [`claim_nats_host`](../../../packages/envoy/scripts/lib/nats-host.sh).
+It builds the version of `nats-server` pinned by `--source`, lets the server choose its own port, and provisions the operator-managed buckets with the checkout's `fixturebuckets` command.
+The run builds the listener from `--source` with `go build ./cmd/listener`, records its revision and digest, and passes it a held socket on the same loopback address.
+The listener enables GitHub webhooks and recognizes verdict check runs from the review App on the broker route or the implement App on the proxy route.
+It refuses `--source` when the checkout has changes outside its current commit.
 
-Its Postgres is a docker container of its own ([`lib/rig-services.sh`](lib/rig-services.md)'s `start_docker_postgres`), and its Dispatch, daemon, tmux server, state directory and Oh My Pi profile are under its work directory, every process carrying its mark (`LEGION_E2E_RUN`).
-The Postgres container publishes no host port: the run reaches it at its address on Docker's default bridge network, so the run needs a Docker that shares this machine's network, a rootful Docker on this Linux machine, and refuses a `DOCKER_HOST`, or with none set the current Docker context's endpoint, that is not a local socket.
-Each container's name ends in the driver's pid, which [`lib/leftovers.sh`](lib/leftovers.md) reads its owner from.
-The run asks once whether a Docker daemon answers ([`choose_rig_backend`](lib/rig-services.md)) and refuses to start where none does within `rig_docker_wait`, since its Postgres, NATS and listener are containers.
-Each later Docker call goes through `rig_docker` and ends at its bound: the Postgres container's start at `rig_service_wait`, the compose project's `up` at `rig_service_wait` plus `rig_docker_wait`, its `down` at `rig_service_wait`, the listener image's build at `rig_build_wait`, and every other call at `rig_docker_wait`.
-A compose `up` that its bound ends leaves whether docker still makes its containers unknown, and the teardown says so.
-The listener image is built only when docker answers that it has no such image; any other failure to read the image refuses the run.
+[`legion-testpg`](../../../packages/daemon/docker/legion-testpg) starts a private PostgreSQL cluster containing the `legion` and `dispatch` databases.
+Its Unix socket lives in a directory accessible only to the account that started the run.
+Neither `psql` nor the cluster's `statement_timeout` bounds a query, so the driver sends each of its `psql` calls `TERM` after 30 seconds (`rig_psql_wait`) and `KILL` 5 seconds after that (`rig_psql_grace`).
+A call that reaches that deadline fails with the database it read, and a call killed by a signal before it fails with that signal; either ends the wait that polled it with that reason.
+Dispatch, the daemon, the tmux server and the Oh My Pi profile run under the work directory, with each process carrying the run's mark (`LEGION_E2E_RUN`).
+The run asks once whether a Docker daemon answers ([`choose_rig_backend`](lib/rig-services.md)), only so that [`lib/leftovers.sh`](lib/leftovers.md) lists the containers an earlier run may have left; it starts no container.
 Nothing is shared with another run but the test repository, the secrets broker, and the operator's Rust toolchain and Cargo homes, which every pane gets as `RUSTUP_HOME` and `CARGO_HOME` (by default `~/.rustup` and `~/.cargo`, resolved before the daemon's `HOME` moves).
 
 The daemon starts without the operator's own Oh My Pi session, Envoy, NATS, Dispatch, Legion and GitHub routing variables (`session_environment_names`, and `NATS_*`), which every pane would otherwise inherit from it; the driver keeps them, since its `gh` is the proof human.
@@ -99,6 +97,7 @@ Green creates a disposable App key for only scratch Dispatch and passes it throu
   [The tree-stop scenario](#the-tree-stop-scenario) says how the run shows it.
 
 In `two-merges` and the review control, the plan is the issue's document `plan-md`, version 1: in task form for `--expect two-merges`, and in positional form for `--expect refused` and the review control; the deployment's `instructions` tell the architect to register it unchanged.
+The driver starts the positive run's scratch Dispatch with `DISPATCH_CREATE_HELD_PLAN_FIELDS=on` so it can store the plan's `role` and `attests` fields, and every other run's with `off`, whatever the driver's own environment holds.
 The design gate is off, so the issue's work needs no approval, and Dispatch reads the approval of the issue's documents itself, so there is nothing to register.
 The driver fails when the relay has ended before a runner call or ends while the runner waits, with the relay's last line.
 `two-merges` also fails if the architect's claim fails before its plan answer.
@@ -176,7 +175,7 @@ Both transports use the implement App for both roles and set `review_on_github: 
 
 The historical `--expect refused` control uses the same App but leaves `review_on_github` at the source release's default.
 The releases that refuse two separately merging tasks also refuse `review_on_github: comment` at startup.
-The control requires `register_plan` to refuse the plan, Dispatch to leave it unselected, and GitHub to show no pull requests for the run's branches.
+The control requires `register_plan` to refuse the plan, Dispatch to leave it unselected, and a complete read of GitHub ([`daemon-writes.ts`](daemon-writes.md)) to show no pull requests for the run's issue.
 
 With `--expect two-merges`, the driver judges Dispatch's steps, the merges and the required checks.
 On the proxy route no GitHub review decides a round, so a run there also fails unless GitHub shows a `COMMENT` review by the review role's App with a body that is not blank on each of the two merged pull requests (`proxy_comment_reviews`); a reply in a review thread is a `COMMENT` review with an empty body, so it does not count.
@@ -188,12 +187,16 @@ A run that must show the review App acting as itself takes the broker route.
 
 ## Inputs
 
-- `--source` names the Legion checkout whose daemon, Dispatch, listener and Oh My Pi plugins the run runs, whose `single-node.compose.yml` brings up its Envoy, and whose `.omp-pin` its panes run.
+- `--source` names the checkout used to build the daemon, Dispatch, the listener, NATS and the Oh My Pi plugins, and supplies the Oh My Pi pin.
   The rig itself, the shared runner, the relay, the counter and the judge are this checkout's.
 
 - `--kit`, optional, names prebuilt `legion`, its sibling `legiond` if `--source` has `packages/daemon/cmd/legiond`, and `envoy-dispatch` (`-tags testhooks`).
   [`lib/built-from.sh`](lib/built-from.md) refuses binaries stamped with another commit or tree.
   Without it the run builds them from `--source`.
+  The driver builds the listener and the bucket tool for every run, including when given `--kit`.
+
+- PostgreSQL 18 with pgvector, pg_textsearch and the `en_US.UTF-8` locale for `legion-testpg`.
+  Set `PGBIN` to the directory holding the server and client binaries when they live outside `/usr/lib/postgresql`.
 
 - `--control child-left-running`, optional and with `--scenario tree-stop` alone, runs that scenario's control ([The tree-stop scenario](#the-tree-stop-scenario)).
 
@@ -221,7 +224,8 @@ A run that must show the review App acting as itself takes the broker route.
 
 ## What the run does
 
-1. Starts Postgres, the Dispatch identity issuer, the Dispatch broker stand-in ([`lib/dispatch-broker.sh`](lib/dispatch-broker.md)), the compose project's NATS, buckets and listener, and Dispatch ([`lib/rig-services.sh`](lib/rig-services.md)'s `start_scratch_dispatch`).
+1. Starts PostgreSQL, the Dispatch identity issuer, the Dispatch broker stand-in ([`lib/dispatch-broker.sh`](lib/dispatch-broker.md)), NATS, the listener, and Dispatch ([`lib/rig-services.sh`](lib/rig-services.md)'s `start_scratch_dispatch`).
+   It provisions the buckets after NATS starts and before the listener starts.
 
 2. Makes the project with the test repository as its default repository, installs `--source`'s `pi-envoy` and `pi-legion` into the run's profile, and starts the daemon with the keys every scratch rig's daemon takes (`scratch_legion_config`) and the run's App block.
 
@@ -237,7 +241,7 @@ A run that must show the review App acting as itself takes the broker route.
 
 ## Evidence
 
-The evidence directory holds `transcript.log` (every check and note), `build-info.txt` (the commit and digest of each binary), `relay.jsonl`, `logs/` (each service's log, the daemon's, the listener's, the compose project's and the listener image build's among them), `transcripts/` (every Oh My Pi session), `counter/<label>/` (what the counter read and decided) and `runs/<case>/`:
+The evidence directory holds `transcript.log` (every check and note), `build-info.txt` (the commit and digest of each binary), `relay.jsonl`, `logs/` (the service logs, including `postgres.log`, `nats.log`, `buckets.log`, `listener.log` and the build logs), `transcripts/` (every Oh My Pi session), `counter/<label>/` (what the counter read and decided) and `runs/<case>/`:
 the runner's manifest, its capture under `snapshots/end/` (Dispatch's issue, events, steps, handoffs, the selected plan, the pull requests with their reviews and checks), `register-plan-answer.txt`, `agent-turns.txt` (each session's assistant turns), `judge.txt` and `judge-one-merge-control.txt`, `started-at`, `ended-at` and `cleanup.json`.
 The positive `two-merges` run also holds `daemon-restart.json`, with the first pull request's GitHub merge time, the old and new process IDs, the kept port, and the times the daemon stopped, started and answered `/healthz`.
 The final pull request capture supplies both GitHub merge timestamps; `judge.txt` shows both alongside the restart.
@@ -256,8 +260,7 @@ If the run stopped while it waited on a runner command, it ends that runner and 
 It then runs the shared runner's cleanup of each issue, which closes the pull requests and deletes the branches that issue's manifest owns and refuses any other, and reads back that GitHub holds none of the issue's branches and that each of its pull requests is closed.
 Where a cleanup failed and wrote no record, the read-back takes the issue and its pull requests from the runner's manifest, so the objects left behind are named.
 It then stops Dispatch and the other services by their recorded pids and sweeps every process carrying the run's mark, and reads GitHub back again: a command an agent ran in a session of its own ([`lib/own-group.md`](lib/own-group.md)) outlives its pane's group until the sweep, so a write it made after the first read-back shows only now, named.
-It then takes the compose project down with its volume and the bucket image compose built for it (`down -v --rmi local`) and reads back that docker holds none of its containers, volumes and images, removes the Postgres container by the id docker answered, reading that back too, and releases the run's loopback address.
-A create docker answered no id for, a Postgres `docker run` or a compose `up` cut off or failed before it answered, fails the teardown with its outcome unknown after the removal is tried: docker may still be making it, so its absence proves nothing.
+The run stops the PostgreSQL cluster with `legion-testpg stop` before sweeping processes, and releases its loopback address after teardown.
 A cleanup, a list, a read or a removal that fails fails the run: a passing run prints its `PASS` line only after the whole teardown held.
 The script's shell is a child subreaper ([`lib/subreaper.sh`](lib/subreaper.md)), so the sweep passes another session's process whose environment it cannot read by its line of parents.
 A line that changes under the sweep, such as a short test binary of another session whose parent exits during the read, reads as one that may carry the run's mark; the sweep is tried three times, 10 s apart, and only a third failure fails the run, since a process of the run that cannot be read stays and fails each try.

@@ -265,7 +265,7 @@ isolate_prerequisites() {
   choose_rig_backend() { rig_backend=docker; }
   refuse_leftovers() { :; }
   require_postgres() { :; }
-  rig_docker() { [[ "$*" == "compose version" ]]; }
+  build_listener() { :; }
   model_key_preflight() { :; }
   write_role_apps() { :; }
   pinned_bun() { printf '%s\\n' /usr/bin/true; }
@@ -293,8 +293,6 @@ isolate_prerequisites() {
   stop_runner() { :; }
   remove_run_github() { :; }
   github_read_back() { :; }
-  remove_envoy() { :; }
-  remove_postgres() { :; }
   tmux() { :; }
   mise() { :; }
   jj() { :; }
@@ -360,6 +358,8 @@ set -T
         path.join(root, "scripts/e2e/lib/built-from.sh"),
         release,
         ...["legion", "legiond", "envoy-dispatch"].map((name) => path.join(kit, name)),
+        path.join(work, "envoy-listener"),
+        path.join(work, "fixturebuckets"),
       ]);
       expect(readFileSync(path.join(evidence, "build-info.txt"), "utf8")).toBe("fixture build\n");
     }

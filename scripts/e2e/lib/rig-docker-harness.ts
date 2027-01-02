@@ -3,7 +3,7 @@ import path from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { scriptAssignments, scriptFunctions, shellQuote } from "./script-functions";
 
-// The harness of the rigs' Docker rows (rig-services, leftovers and single-node-docker tests). A row
+// The harness of the rigs' Docker rows (rig-services, leftovers and rig-docker tests). A row
 // runs a bash script against a fake docker client on PATH that logs each call to $LOG and reads
 // files the script creates as it goes: "up" makes it answer, and "silent" makes every call hang, as
 // a daemon that stopped answering would.
@@ -72,7 +72,6 @@ export function scenes(prefix: string): (fakeDocker: string) => string {
     const dir = scratch();
     for (const sub of ["bin", "state", "work/evidence/logs", "root/packages/daemon/docker"])
       mkdirSync(path.join(dir, sub), { recursive: true });
-    writeFileSync(path.join(dir, "work/postgres-password"), "p\n");
     const tool = (file: string, body: string) =>
       writeFileSync(path.join(dir, file), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
     tool("bin/docker", `printf 'docker %s\\n' "$*" >>"$LOG"\n${fakeDocker}`);
@@ -97,19 +96,14 @@ export const namesCallAndBound = (stderr: string, call: string, bound: string) =
         new RegExp(`(^|[^0-9.])${bound.replace(".", "\\.")}([^0-9]|$)`).test(line)
     );
 
-// The fake daemon of the services rows: it answers while $STATE/up exists, and every call hangs
-// once $STATE/silent does.
-export const daemon = `[ ! -e "$STATE/silent" ] || exec sleep 600
-[ -e "$STATE/up" ] || { echo 'Cannot connect to the Docker daemon' >&2; exit 1; }
+// The fake daemon of the services rows: it answers while $STATE/up exists.
+export const daemon = `[ -e "$STATE/up" ] || { echo 'Cannot connect to the Docker daemon' >&2; exit 1; }
 case $1 in
   version) echo 29.1.0 ;;
-  context) echo unix:///var/run/docker.sock ;;
-  run) echo cid ;;
-  inspect) echo 172.17.0.2 ;;
 esac`;
 
 // A rig script that starts and stops the run's services with the fakes on PATH; WAIT is
-// rig_docker_wait. start_docker_postgres's dial of the container's address is logged, not made.
+// rig_docker_wait.
 export function rigScript(dir: string, body: string, wait = "2"): string {
   const functions = path.join(dir, "rig-functions.sh");
   writeFileSync(
@@ -117,11 +111,8 @@ export function rigScript(dir: string, body: string, wait = "2"): string {
     [
       "docker_daemon",
       "choose_rig_backend",
-      "rig_on_docker",
       "rig_docker",
-      "rig_psql",
       "pg_dsn",
-      "start_docker_postgres",
       "start_postgres",
       "start_nats",
       "stop_rig_services",
@@ -130,17 +121,15 @@ export function rigScript(dir: string, body: string, wait = "2"): string {
       .map(rigFunctions)
       .join("\n")
   );
-  return `${rigAssignment("rig_service_wait")}
-${rigAssignment("rig_docker_wait")}
+  return `${rigAssignment("rig_docker_wait")}
 ${rigAssignment("rig_backend")}
 ${rigAssignment("pg_query")}
 rig_docker_wait=${wait}
 root=${shellQuote(path.join(dir, "root"))} work=${shellQuote(path.join(dir, "work"))}
 evidence=$work/evidence deployment_tag=legion-e2etest
-pg_container=pg-test pg_url= testpg_dir= nats_pid= nats_host=127.0.0.2
+pg_url= testpg_dir= nats_pid= nats_host=127.0.0.2
 fail() { printf 'fail: %s\\n' "$*" >>"$LOG"; exit 1; }
 note() { :; }
-until_true() { shift 2; "$@"; }
 claim_nats_host() { :; }
 go() { echo v2.10.0; }
 build_nats_server() { :; }
@@ -148,7 +137,6 @@ start_process() { printf 'start_process %s\\n' "$1" >>"$LOG"; nats_pid=4242; }
 await_start() { :; }
 report_port() { echo 4222; }
 stop_tree() { [ -z "$1" ] || printf 'stop_tree %s\\n' "$1" >>"$LOG"; }
-address_answers() { printf 'dial %s %s\\n' "$1" "$2" >>"$LOG"; }
 . ${shellQuote(functions)}
 ${body}
 echo end >>"$LOG"`;
