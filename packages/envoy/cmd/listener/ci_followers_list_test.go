@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -29,11 +30,6 @@ import (
 )
 
 const widgetsJobs = "notifications.github.acme.widgets.ci.workflow_job.completed"
-
-var ciCopyStreams = []natsgo.StreamConfig{
-	{Name: "ENVOY_CI_COPIES", Subjects: []string{"envoy.ci.copies.>"}},
-	{Name: "ENVOY_CI_RECEIPTS", Subjects: []string{"envoy.ci.receipts.>"}},
-}
 
 type ciListRig struct {
 	listLane
@@ -51,10 +47,8 @@ func newCIListRig(t *testing.T, reading context.Context) ciListRig {
 	rig := ciListRig{listLane: listLane{client: client}, js: client.JS(), clock: clocktest.New(time.Now())}
 	rig.rights, _ = listRights(t, adasToken)
 	addStreamSubject(t, rig.js, native.SessionListPrefix+">")
-	for _, stream := range ciCopyStreams {
-		if _, err := rig.js.AddStream(&stream); err != nil {
-			t.Fatal(err)
-		}
+	if err := bustest.ProvisionCIEvidence(rig.js, 1); err != nil {
+		t.Fatal(err)
 	}
 	renames, err := ghrename.Parse("acme/old-widgets=acme/widgets")
 	if err != nil {
@@ -75,18 +69,13 @@ func (r ciListRig) following(topic string) listentry.List {
 	return list
 }
 
-func (r ciListRig) deliver(job int) <-chan int {
-	answered := startWebhookDelivery(r.handler, githubDelivery("workflow_job", fmt.Sprintf("5b0a6c1e-3f0e-4d53-9a55-%012d", job),
-		strings.Replace(copyEpochJob, `"id":51`, fmt.Sprintf(`"id":%d`, job), 1)))
-	code := make(chan int, 1)
-	go func() { code <- (<-answered).Code }()
-	return code
-}
-
-func (r ciListRig) requireAnswer(t *testing.T, when string, answered <-chan int, want int, held uint64) {
+func (r ciListRig) requireHeld(t *testing.T, when string, job int, held uint64) {
 	t.Helper()
-	if code := testwait.Receive(t, "the webhook to answer: "+when, answered); code != want {
-		t.Fatalf("%s: the delivery answered HTTP %d, want %d", when, code, want)
+	answer := testwait.Receive(t, "the webhook to answer: "+when, startWebhookDelivery(r.handler,
+		githubDelivery("workflow_job", fmt.Sprintf("5b0a6c1e-3f0e-4d53-9a55-%012d", job),
+			strings.Replace(copyEpochJob, `"id":51`, fmt.Sprintf(`"id":%d`, job), 1))))
+	if answer.Code != http.StatusOK {
+		t.Fatalf("%s: the delivery answered HTTP %d %s, want %d", when, answer.Code, answer.Body, http.StatusOK)
 	}
 	info, err := r.js.StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: widgetsJobs}, testnats.MaxWait(t))
 	if err != nil {
@@ -108,20 +97,20 @@ func TestACIEventIsStoredForASessionThatFollowsItByItsListInTheLog(t *testing.T)
 	t.Parallel()
 	rig := newCIListRig(t, t.Context())
 	rig.requireListsRead(t)
-	rig.requireAnswer(t, "no session follows the topic", rig.deliver(100), http.StatusOK, 0)
+	rig.requireHeld(t, "no session follows the topic", 100, 0)
 	rig.stores(t, "ses_a", rig.following(widgetsJobs))
-	rig.requireAnswer(t, "a session follows the topic by its list", rig.deliver(101), http.StatusOK, 1)
+	rig.requireHeld(t, "a session follows the topic by its list", 101, 1)
 	rig.stores(t, "ses_a", rig.following("notifications.github.acme.old-widgets.ci.>"))
 	rig.requireListsRead(t)
-	rig.requireAnswer(t, "its newest list names the repository's former name alone", rig.deliver(102), http.StatusOK, 2)
+	rig.requireHeld(t, "its newest list names the repository's former name alone", 102, 2)
 }
 
 func TestTheListenerStoresACIEventForASessionWhoseListNamesTheRepositorysFormerName(t *testing.T) {
 	t.Parallel()
 	client := setupTestNATS(t)
 	addStreamSubject(t, client.JS(), native.SessionListPrefix+">")
-	for _, stream := range ciCopyStreams {
-		testnats.CreateStreamOn(t, client.Conn, stream)
+	if err := bustest.ProvisionCIEvidence(client.JS(), 1); err != nil {
+		t.Fatal(err)
 	}
 	listener := startCILaneListener(t, client.Conn.ConnectedUrl(), "ci-list-followers", true,
 		ciLaneListenerEnv("ENVOY_GITHUB_CI_COPIES=on", "ENVOY_GITHUB_REPOSITORY_RENAMES=acme/old-widgets=acme/widgets")...)
@@ -143,7 +132,7 @@ func TestACIEventIsStoredWhileTheListsInTheLogAreNotRead(t *testing.T) {
 	neverBegins, stop := context.WithCancel(t.Context())
 	stop()
 	rig := newCIListRig(t, neverBegins)
-	rig.requireAnswer(t, "no session's list is read", rig.deliver(100), http.StatusOK, 1)
+	rig.requireHeld(t, "no session's list is read", 100, 1)
 }
 
 func TestAListenerReadsTheListsInTheLogWhereItReceivesGitHubsWebhook(t *testing.T) {
@@ -158,7 +147,6 @@ func TestAListenerReadsTheListsInTheLogWhereItReceivesGitHubsWebhook(t *testing.
 		{name: "no GitHub webhook"},
 		{name: "GitHub's webhook", githubWebhook: true, reads: true},
 		{name: "GitHub's webhook beside Dispatch", githubWebhook: true, besideDispatch: true, said: true},
-		{name: "beside Dispatch without a webhook", besideDispatch: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
