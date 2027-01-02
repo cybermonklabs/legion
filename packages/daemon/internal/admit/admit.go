@@ -589,8 +589,12 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	if observation.OutdatedBy != 0 {
 		return nil, a.issuePass(ctx, tx, reparents)
 	}
-	if observation.LabelledTriageRoot() && observation.LabelSetByPerson() {
-		if err := a.queuePersonHandover(ctx, tx, observation.Key, observation.Seq, "triage", "event"); err != nil {
+	if observation.LabelledTriageRoot() {
+		if observation.LabelSetByPerson() {
+			if err := a.queuePersonHandover(ctx, tx, observation.Key, observation.Seq, "triage", "event"); err != nil {
+				return nil, err
+			}
+		} else if err := a.enqueue(ctx, tx, observation.Key, record.ControllerNotice{Kind: record.TriageNotice}, a.now()); err != nil {
 			return nil, err
 		}
 	}
