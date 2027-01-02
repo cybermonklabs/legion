@@ -73,7 +73,7 @@ func actorStartInput(cfg config.Config, block *config.Actors) actorstart.Input {
 	for _, name := range slices.Sorted(maps.Keys(block.Env)) {
 		operator = append(operator, name+"="+block.Env[name])
 	}
-	return actorstart.Input{
+	in := actorstart.Input{
 		Connect:               actorWorkerStream(block),
 		Legion:                workerImageTools.Legion,
 		GH:                    workerImageTools.GH,
@@ -94,6 +94,12 @@ func actorStartInput(cfg config.Config, block *config.Actors) actorstart.Input {
 		RoleConfigFiles:       cfg.RoleConfigFiles,
 		Codex:                 actorstart.Codex{BaseURL: block.Env[runtime.CodexURLVariable], Model: block.Env[runtime.CodexModelVariable]},
 	}
+	// The native path's servers, where the block names them (egress.envoy_native_wss): each role's
+	// agent then asks for the native path at its first sign-in.
+	if native := block.Egress.EnvoyNativeWSS; native.Host != "" {
+		in.NativeNATSURLs = []string{"wss://" + native.String()}
+	}
+	return in
 }
 
 // actorDaemonURL is the daemon's API as a role in an actor calls it: HTTPS to the worker stream's

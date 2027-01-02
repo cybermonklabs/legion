@@ -749,6 +749,8 @@ var nestedKeys = []memberGroup{
 	{Path: actorsEgressKey, Members: []member{
 		{Name: "envoy_wss", Default: "none: refused unset", RequiredBy: "yes",
 			Description: "Envoy's WebSocket listener, which NATS reaches: passed through."},
+		{Name: "envoy_native_wss", Default: "none: the roles are told no native NATS servers", RequiredBy: "no",
+			Description: "The WebSocket door of Envoy's native NATS servers, as `host` or `host:port` (443 where it names none): passed through, and told to each role as `ENVOY_NATIVE_NATS_URL`, `wss://host:port`, the servers its Envoy client connects to when the Envoy listener puts its session on the native path. Unset, the roles are told no such servers, and their sessions stay on the listener's relay."},
 		{Name: "envoy_listener", Default: "none: refused unset", RequiredBy: "yes",
 			Description: "Envoy's HTTP listener: passed through."},
 		{Name: "dispatch", Default: "none: refused unset", RequiredBy: "yes",

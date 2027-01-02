@@ -27,6 +27,7 @@
     "TestAnAnswerThatNamesNoVolumeKeepsTheRecordedVolumes",
     "TestReplayTransitionsFinishesWhatAnEarlierDaemonRecorded",
     "TestTheEgressPolicyRefusesTwoCredentialsForOneHostAndPort",
+    "TestTheEgressPolicyPassesTheNativeNATSDoorThrough",
     "TestAnIssueActorsAdoptionCarriesTheProvisioningToken",
     "TestTheActorRuntimeRefusesToReadPodDriftOrReplaceAPod",
     "TestATaskStartInAnActorKeepsItsSelectedActorAndCustody",

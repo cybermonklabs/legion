@@ -120,6 +120,16 @@ func TestTheDaemonBuildsTheActorRuntimeFromItsActorsBlock(t *testing.T) {
 	if got := actorStartInput(cfg, &codex).Codex; got.BaseURL != "https://models.legion.example/v1" || got.Model != "codex-example" {
 		t.Errorf("a block whose env names the Responses gateway gives the start Codex %+v, want its base URL and model", got)
 	}
+	// The block's native NATS door is each role's ENVOY_NATIVE_NATS_URL (actorstart), as wss at its
+	// port; a block that names none tells the roles none, so their sessions stay on the relay.
+	if start.NativeNATSURLs != nil {
+		t.Errorf("a block with no native NATS door gives the start NativeNATSURLs %q, want none", start.NativeNATSURLs)
+	}
+	native := *cfg.Runtime.Actors
+	native.Egress.EnvoyNativeWSS = config.ActorEndpoint{Host: "native-nats.legion.example", Port: 443}
+	if got := actorStartInput(cfg, &native).NativeNATSURLs; !slices.Equal(got, []string{"wss://native-nats.legion.example:443"}) {
+		t.Errorf("a block with a native NATS door gives the start NativeNATSURLs %q, want wss://native-nats.legion.example:443", got)
+	}
 	p := &plan{project: "legion"}
 	prepareActors(cfg, overrides{}, reads, quietLogger(), p)
 	if p.newRuntime == nil || p.setAgentRuns == nil || p.stream != "tcp://127.0.0.1:13371" || p.probe != nil {
@@ -177,18 +187,24 @@ func TestTheDaemonBuildsTheActorRuntimeFromItsActorsBlock(t *testing.T) {
 
 // A role in an actor is told the addresses an actor reaches through the egress gateway, from the
 // actors block: the daemon's API at the worker stream's DNS name, which the gateway passes through
-// to the daemon's API server, Envoy's listener, Envoy's WSS and Dispatch. The daemon's own addresses
-// in its config are cluster-local, which no actor reaches, and none of them reaches the start frame.
+// to the daemon's API server, Envoy's listener, Envoy's WSS and Dispatch, and the native path's NATS
+// door (egress.envoy_native_wss) where the block names one; a block that names none tells no
+// ENVOY_NATIVE_NATS_URL, so the role's session stays on the relay. The daemon's own addresses in its
+// config, native_nats_urls included, are cluster-local, which no actor reaches, and none of them
+// reaches the start frame.
 func TestARoleInAnActorIsToldTheAddressesAnActorReaches(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{
 		Project: "LEGION", DaemonURL: "http://legion-daemon.legion.svc.cluster.local:8080",
 		EnvoyURL: "http://envoy-listener.envoy.svc.cluster.local:9020", NatsURLs: []string{"nats://envoy-hub.envoy.svc.cluster.local:4222"},
-		DispatchURL: "http://dispatch-stg.dispatch.svc.cluster.local:8766",
-		Runtime:     config.Runtime{Name: config.RuntimeActors, Actors: testActorsBlock()},
+		NativeNatsURLs: []string{"wss://envoy-native.envoy.svc.cluster.local:443"},
+		DispatchURL:    "http://dispatch-stg.dispatch.svc.cluster.local:8766",
+		Runtime:        config.Runtime{Name: config.RuntimeActors, Actors: testActorsBlock()},
 	}
 	block := *cfg.Runtime.Actors
 	block.Egress.Dispatch.Port = 8766
+	native := *cfg.Runtime.Actors
+	native.Egress.EnvoyNativeWSS = config.ActorEndpoint{Host: "native-nats.legion.example", Port: 443}
 	rolePrompt := filepath.Join(t.TempDir(), "role.md")
 	if err := os.WriteFile(rolePrompt, []byte("You are the controller.\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -197,9 +213,11 @@ func TestARoleInAnActorIsToldTheAddressesAnActorReaches(t *testing.T) {
 		name     string
 		block    *config.Actors
 		dispatch string
+		native   string
 	}{
-		{"the block's Dispatch at 443", cfg.Runtime.Actors, "https://dispatch.legion.example"},
-		{"the block's Dispatch at another port", &block, "https://dispatch.legion.example:8766"},
+		{"the block's Dispatch at 443", cfg.Runtime.Actors, "https://dispatch.legion.example", ""},
+		{"the block's Dispatch at another port", &block, "https://dispatch.legion.example:8766", ""},
+		{"the block's native NATS door", &native, "https://dispatch.legion.example", "wss://native-nats.legion.example:443"},
 	} {
 		in := actorStartInput(cfg, c.block)
 		in.Spec = runtime.SpawnSpec{Claim: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, Generation: 1,
@@ -219,6 +237,13 @@ func TestARoleInAnActorIsToldTheAddressesAnActorReaches(t *testing.T) {
 			if !slices.Contains(frame.Env, name+"="+want) {
 				t.Errorf("%s: the start frame's env does not hold %s=%s", c.name, name, want)
 			}
+		}
+		told := slices.IndexFunc(frame.Env, func(pair string) bool { return strings.HasPrefix(pair, "ENVOY_NATIVE_NATS_URL=") })
+		switch {
+		case c.native == "" && told >= 0:
+			t.Errorf("%s: a block with no native NATS door gives the start frame %s, want no such variable", c.name, frame.Env[told])
+		case c.native != "" && !slices.Contains(frame.Env, "ENVOY_NATIVE_NATS_URL="+c.native):
+			t.Errorf("%s: the start frame's env does not hold ENVOY_NATIVE_NATS_URL=%s", c.name, c.native)
 		}
 		encoded, err := json.Marshal(frame)
 		if err != nil {

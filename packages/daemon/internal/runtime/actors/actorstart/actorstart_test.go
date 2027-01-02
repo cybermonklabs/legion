@@ -456,6 +456,35 @@ func TestAnActorsRoleIsToldTheSecretsBrokerItEnrollsWith(t *testing.T) {
 	}
 }
 
+// A role in an actor is told the native path's NATS servers that its input names as
+// ENVOY_NATIVE_NATS_URL, joined with commas as ENVOY_NATS_URL is, for every backend, the controller
+// and an agent program, and the relay's servers stay as they were. A start whose input names none
+// sets no such variable, so the role's session stays on the relay.
+func TestAnActorsRoleIsToldTheNativeNATSServersItsInputNames(t *testing.T) {
+	t.Parallel()
+	const native = "ENVOY_NATIVE_NATS_URL"
+	program := issueSpec(t, claim.RoleImplementer, runtime.BackendClaude)
+	program.AgentProgram = shimwire.AgentProgramClaudeCode
+	for name, spec := range map[string]runtime.SpawnSpec{
+		"an Oh My Pi tester": issueSpec(t, claim.RoleTester, runtime.BackendOmp), "a Claude Code tester": issueSpec(t, claim.RoleTester, runtime.BackendClaude),
+		"a Codex implementer": issueSpec(t, claim.RoleImplementer, runtime.BackendCodex), "the controller": controllerSpec(t),
+		"an agent program": program,
+	} {
+		in := input(t, spec)
+		if env := frameOf(t, in).Env; hasVariable(env, native) {
+			t.Errorf("%s: a start whose input names no native NATS servers sets %s=%q, want no such variable", name, native, shimwire.EnvValue(env, native))
+		}
+		in.NativeNATSURLs = []string{"wss://native-nats.legion.example:443", "wss://native-nats-2.legion.example:8443"}
+		env := frameOf(t, in).Env
+		if got, want := shimwire.EnvValue(env, native), "wss://native-nats.legion.example:443,wss://native-nats-2.legion.example:8443"; got != want {
+			t.Errorf("%s: %s=%q, want the input's native NATS servers %q", name, native, got, want)
+		}
+		if got := shimwire.EnvValue(env, "ENVOY_NATS_URL"); got != "wss://nats.legion.example:443" {
+			t.Errorf("%s: ENVOY_NATS_URL=%q, want the relay's servers the input names, wss://nats.legion.example:443", name, got)
+		}
+	}
+}
+
 // Each start of an actor's role that runs the worker shim hands it a --connect that the shim's own
 // parser takes as a WSS stream, the one the launcher dials, and the CA file the shim trusts for it in
 // LEGION_WORKER_STREAM_CA_FILE. Only an agent program runs no shim, and it is told no such file.

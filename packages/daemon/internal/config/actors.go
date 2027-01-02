@@ -152,7 +152,12 @@ func (e ActorEndpoint) Origin() string {
 
 // ActorEgress names the hosts an actor reaches.
 type ActorEgress struct {
-	EnvoyWSS       ActorEndpoint
+	EnvoyWSS ActorEndpoint
+	// EnvoyNativeWSS is the WebSocket door of Envoy's native NATS servers, or the zero endpoint where
+	// the block names none. Each role is told it as ENVOY_NATIVE_NATS_URL: the servers its Envoy client
+	// connects to when the Envoy listener puts its session on the native path. A block without it
+	// tells the roles no such servers, so their sessions stay on the listener's relay.
+	EnvoyNativeWSS ActorEndpoint
 	EnvoyListener  ActorEndpoint
 	Dispatch       ActorEndpoint
 	CipherAPI      ActorEndpoint
@@ -167,7 +172,11 @@ type ActorEgress struct {
 
 // Passthrough is every endpoint the egress gateway passes through without reading it.
 func (e ActorEgress) Passthrough() []ActorEndpoint {
-	return []ActorEndpoint{e.EnvoyWSS, e.EnvoyListener, e.Dispatch, e.CipherAPI, e.CipherAirlock, e.SessionStore, e.ModelGateway, e.GitHub}
+	hosts := []ActorEndpoint{e.EnvoyWSS, e.EnvoyListener, e.Dispatch, e.CipherAPI, e.CipherAirlock, e.SessionStore, e.ModelGateway, e.GitHub}
+	if e.EnvoyNativeWSS.Host != "" {
+		hosts = append(hosts, e.EnvoyNativeWSS)
+	}
+	return hosts
 }
 
 // Inspected is every endpoint of the egress block that the gateway inspects: the Google APIs and the
@@ -537,6 +546,17 @@ func readActorEgress(value *yaml.Node) (ActorEgress, error) {
 			return egress, err
 		}
 	}
+	// The native path's door is optional: a block without it tells its roles no native servers.
+	nativeKey := actorsEgressKey + ".envoy_native_wss"
+	native, err := optionalString(fields["envoy_native_wss"], nativeKey)
+	if err != nil {
+		return egress, err
+	}
+	if native != "" {
+		if egress.EnvoyNativeWSS, err = parseActorEndpoint(native, nativeKey); err != nil {
+			return egress, err
+		}
+	}
 	for _, list := range []struct {
 		name   string
 		target *[]ActorEndpoint
@@ -630,6 +650,9 @@ func originEndpoint(origin string) string {
 
 func parseActorEndpoint(raw, key string) (ActorEndpoint, error) {
 	host, port := raw, actorTLSPort
+	if strings.Contains(raw, "://") {
+		return ActorEndpoint{}, fmt.Errorf("%s is %q, which names a scheme: an egress entry is host or host:port alone", key, raw)
+	}
 	if strings.Contains(raw, ":") {
 		named, text, err := net.SplitHostPort(raw)
 		if err != nil {
