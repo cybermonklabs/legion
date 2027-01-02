@@ -205,24 +205,24 @@ type itemBlockRow struct {
 var itemBlockRowsQueries = map[refs.ItemKind]string{
 	refs.ItemComment: `
 		select c.body, st.revision, st.owed_at is not null, st.body_sha256,
-		       b.ids, b.types, b.sums, b.positions, b.revisions, b.ats, c.author
+		       b.ids, b.types, b.sums, b.revisions, b.ats, c.author
 		from comments c
 		left join comment_block_state st on st.comment_id = c.id
 		cross join lateral (
 			select array_agg(block_id order by position) as ids, array_agg(type order by position) as types,
-			       array_agg(text_sha256 order by position) as sums, array_agg(position order by position) as positions,
+			       array_agg(text_sha256 order by position) as sums,
 			       array_agg(changed_revision order by position) as revisions, array_agg(changed_at order by position) as ats
 			from comment_blocks where comment_id = c.id and position is not null
 		) b
 		where c.id = $1`,
 	refs.ItemMessage: `
 		select m.body, null::integer, st.owed_at is not null, st.body_sha256,
-		       b.ids, b.types, b.sums, b.positions, null::integer[], null::timestamptz[], null::jsonb
+		       b.ids, b.types, b.sums, null::integer[], null::timestamptz[], null::jsonb
 		from messages m
 		left join message_block_state st on st.message_id = m.id
 		cross join lateral (
 			select array_agg(block_id order by position) as ids, array_agg(type order by position) as types,
-			       array_agg(text_sha256 order by position) as sums, array_agg(position order by position) as positions
+			       array_agg(text_sha256 order by position) as sums
 			from message_blocks where message_id = m.id and position is not null
 		) b
 		where m.id = $1`,
@@ -231,12 +231,11 @@ var itemBlockRowsQueries = map[refs.ItemKind]string{
 func scanItemBlockRows(ctx context.Context, row pgx.Row, kind refs.ItemKind, id string) (storedItemBlocks, error) {
 	var stored storedItemBlocks
 	var ids, types, sums []string
-	var positions []int
 	var revisions []*int
 	var ats []*time.Time
 	var authorJSON []byte
 	err := row.Scan(&stored.body, &stored.revision, &stored.owed, &stored.bodySHA256,
-		&ids, &types, &sums, &positions, &revisions, &ats, &authorJSON)
+		&ids, &types, &sums, &revisions, &ats, &authorJSON)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return storedItemBlocks{}, err
 	}
@@ -244,7 +243,7 @@ func scanItemBlockRows(ctx context.Context, row pgx.Row, kind refs.ItemKind, id 
 		return storedItemBlocks{}, fmt.Errorf("read the blocks of %s %s: %w", kind, id, err)
 	}
 	for index := range ids {
-		row := itemBlockRow{blockID: ids[index], nodeType: types[index], textSHA256: sums[index], position: positions[index]}
+		row := itemBlockRow{blockID: ids[index], nodeType: types[index], textSHA256: sums[index]}
 		if revisions != nil {
 			row.changedRevision, row.changedAt = revisions[index], ats[index]
 		}

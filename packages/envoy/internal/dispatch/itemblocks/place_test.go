@@ -2,7 +2,6 @@ package itemblocks
 
 import (
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -24,6 +23,9 @@ func TestPlaceFindsTheBlocksABodyWasStoredWith(t *testing.T) {
 		{"blocks that Split reads otherwise", underParagraph, []string{"Results:", "| a |\n|---|\n| 1 |", "Done."}, nil},
 		{"the blank lines that Split read", underParagraph, []string{"Results:\n| a |\n|---|\n| 1 |", "Done."}, nil},
 		{"a definition before the first block", "[1]: /u\n\nSee [a][1].\n| a |\n|---|", []string{"See [a][1].", "| a |\n|---|"}, nil},
+		{"a definition on the line above the first block", "[1]: /u\n  \"title\"\nSee [a][1].\n| a |\n|---|", []string{"See [a][1].", "| a |\n|---|"}, nil},
+		{"definitions in two paragraphs", "[1]: /u\n\n[2]: /v\n\nSee.", []string{"See."}, nil},
+		{"nothing but a definition", "[1]: /u\n", nil, nil},
 		{"the same text two times", "a\n\na\n\na", []string{"a", "a", "a"}, nil},
 		{"line feeds stored from a body of carriage returns", "- a\r\n- b\r\n\r\nLast.\r\n", []string{"- a\n- b", "Last."}, []string{"- a\r\n- b", "Last."}},
 		{"carriage returns stored before an edit", "- a\n- b\n\nLast.", []string{"- a\r\n- b", "Last."}, []string{"- a\n- b", "Last."}},
@@ -67,7 +69,7 @@ func TestPlaceRefusesBlocksThatAreNotTheBodys(t *testing.T) {
 
 func FuzzPlaceFindsWhatSplitReads(f *testing.F) {
 	for _, body := range []string{
-		"", "a\n\nb", "[1]: /u\n\n[a][1]", "a\r\n\r\n- b\r\n- c", "a\rb\r\rc", "\ufeff# H\n\nx", "P\n| a |\n|---|\n| 1 |", "<div>\n  x  \n</div>\n\n  y", "```\n\n```\n\nz",
+		"", "\f", "a\n\nb", "[1]: /u\n\n[a][1]", "a\r\n\r\n- b\r\n- c", "a\rb\r\rc", "\ufeff# H\n\nx", "P\n| a |\n|---|\n| 1 |", "<div>\n  x  \n</div>\n\n  y", "```\n\n```\n\nz",
 	} {
 		f.Add(body)
 	}
@@ -79,9 +81,6 @@ func FuzzPlaceFindsWhatSplitReads(f *testing.F) {
 		}
 		if spans, ok := Place(body, hashes); !ok || !slices.Equal(spans, want) {
 			t.Errorf("Place(%q) = %v, %v, want %v", body, spans, ok, want)
-		}
-		if spans, ok := placeFrom(body, len(body)-len(strings.TrimLeft(body, "\r\n")), hashes); ok && !slices.Equal(spans, want) {
-			t.Errorf("the hashes of %q alone place %v, want %v", body, spans, want)
 		}
 	})
 }

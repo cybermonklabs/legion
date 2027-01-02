@@ -5,40 +5,43 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
-	"slices"
 	"strings"
 )
 
 type Span struct{ From, To int }
 
 // Place is where the blocks stand that body was divided into when their hashes were stored, in
-// body order, also where Split divides body otherwise now. A block starts on the first line with
-// words after the block before it and ends where the hash of its text is its own. Place reads
-// Markdown only where body does not start with its first block, as under a link definition. ok is
-// false where the hashes are not those of body's blocks.
+// body order, also where Split divides body otherwise now. It reads no Markdown: a block starts on
+// the first line with words after the block before it, and ends where the hash of its text is its
+// own. ok is false where the hashes are not those of body's blocks.
 func Place(body string, hashes []string) (spans []Span, ok bool) {
-	if spans, ok := placeFrom(body, 0, hashes); ok {
-		return spans, true
-	}
-	split := Split(body)
-	if slices.EqualFunc(split, hashes, func(block Block, hash string) bool { return block.Hash == hash }) {
-		spans = make([]Span, len(split))
-		for index, block := range split {
-			spans[index] = Span{From: block.From, To: block.To}
+	from, definition := 0, false
+	for {
+		if spans, ok := placeFrom(body, from, hashes); ok {
+			return spans, true
 		}
-		return spans, true
+		// The definition of a link is in no block, and can be all that stands before the first one.
+		from = lineOfWords(body, from)
+		definition = definition || strings.HasPrefix(strings.TrimLeft(body[from:], "\ufeff \t"), "[")
+		ending := strings.IndexAny(body[from:], "\r\n")
+		if !definition || ending < 0 {
+			return nil, false
+		}
+		from += ending
+		next := strings.TrimLeft(strings.TrimPrefix(strings.TrimPrefix(body[from:], "\r"), "\n"), " \t")
+		definition = next != "" && !strings.ContainsAny(next[:1], "\r\n")
 	}
-	if len(split) == 0 {
-		return nil, false
-	}
-	return placeFrom(body, split[0].From, hashes)
+}
+
+func lineOfWords(body string, from int) int {
+	words := len(body) - len(strings.TrimLeft(body[from:], " \t\r\n"))
+	return from + strings.LastIndexAny(body[from:words], "\r\n") + 1
 }
 
 func placeFrom(body string, from int, hashes []string) ([]Span, bool) {
 	spans := make([]Span, 0, len(hashes))
 	for _, hash := range hashes {
-		words := len(body) - len(strings.TrimLeft(body[from:], " \t\r\n"))
-		from += strings.LastIndexAny(body[from:words], "\r\n") + 1
+		from = lineOfWords(body, from)
 		to, ok := blockEnd(body, from, hash)
 		if !ok {
 			return nil, false
@@ -46,7 +49,7 @@ func placeFrom(body string, from int, hashes []string) ([]Span, bool) {
 		spans = append(spans, Span{From: from, To: to})
 		from = to
 	}
-	return spans, strings.Trim(body[from:], " \t\r\n") == ""
+	return spans, strings.TrimSpace(body[from:]) == ""
 }
 
 func blockEnd(body string, from int, hash string) (int, bool) {
