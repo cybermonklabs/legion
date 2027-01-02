@@ -52,7 +52,10 @@ func (w *issueWrite) writeRows(ctx context.Context) (*IssueWriteResult, error) {
 			return nil, err
 		}
 		if corrected != nil && (before.ResolvedRepo == nil || !strings.EqualFold(*before.ResolvedRepo, *corrected)) {
-			if err := workflowstore.RestartTasksForRepository(ctx, tx, key, *corrected); err != nil {
+			err := store.AsOwner(ctx, tx, store.OwnerRunsTaskWorkflow, func(tx pgx.Tx) error {
+				return workflowstore.RestartTasksForRepository(ctx, tx, key, *corrected)
+			})
+			if err != nil {
 				return nil, err
 			}
 		}
@@ -254,8 +257,15 @@ func (w *issueWrite) queueChange(ctx context.Context) (*IssueWriteResult, error)
 	if w.decided.statusChanged && w.change.after.Status == "done" {
 		kind = model.IssueClosed
 	}
-	changedFields := IssueChangedFields(before, w.change.after)
-	w.change.payload, err = buildIssueWriteEventPayload(ctx, tx, before, w.change.after, changedFields)
+	recorded, err := w.server.loadRecordedIssue(ctx, tx, w.change.after)
+	if err != nil {
+		return nil, err
+	}
+	changedFields := IssueChangedFields(w.found.recorded, recorded)
+	err = store.AsOwner(ctx, tx, store.OwnerRecordsIssueWrites, func(tx pgx.Tx) (err error) {
+		w.change.payload, err = buildIssueWriteEventPayload(ctx, tx, w.found.recorded, recorded, changedFields)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -278,7 +288,10 @@ func (w *issueWrite) queueChange(ctx context.Context) (*IssueWriteResult, error)
 	w.change.payload.ClosedByPerson = w.decided.closing && call.Writer.Credential.IsPerson()
 	if kind == model.IssueClosed {
 		if read.Fold != nil {
-			if err := workflowstore.RevokeFoldedTaskAttempts(ctx, tx, key); err != nil {
+			err := store.AsOwner(ctx, tx, store.OwnerRunsTaskWorkflow, func(tx pgx.Tx) error {
+				return workflowstore.RevokeFoldedTaskAttempts(ctx, tx, key)
+			})
+			if err != nil {
 				return nil, err
 			}
 			w.change.payload.Close = read.Fold.Mark(actor)
@@ -446,26 +459,31 @@ func (w *issueWrite) queueFollowing(ctx context.Context) (*IssueWriteResult, err
 	w.changing.appended = append(w.changing.appended, aboveEvents...)
 	if w.decided.reopening {
 		now := w.server.CheckInClock().Now()
-		for _, opened := range append([]string{key}, w.prepared.above.keys()...) {
+		restart := func(tx pgx.Tx, opened string, by model.Actor) error {
 			restarted, err := checkins.RestartOnReopen(ctx, tx, opened, now)
 			if err != nil {
-				return nil, err
-			}
-			by := actor
-			if opened != key {
-				by = core.ParentStatusRuleActor
+				return err
 			}
 			for _, change := range restarted {
 				event, err := w.server.QueueEvent(ledger, model.CheckInChangedEvent.New(core.IssueOwner(opened).Event(by), by, change))
 				if err != nil {
-					return nil, err
+					return err
 				}
 				w.changing.appended = append(w.changing.appended, event)
+			}
+			return nil
+		}
+		if err := restart(tx, key, actor); err != nil {
+			return nil, err
+		}
+		for _, opened := range w.prepared.above.keys() {
+			if err := repairIssueTree(ctx, tx, ledger, func(tx pgx.Tx) error { return restart(tx, opened, core.ParentStatusRuleActor) }); err != nil {
+				return nil, err
 			}
 		}
 	}
 	for _, notice := range w.eligibility {
-		event, err := w.server.QueueEvent(ledger, notice)
+		event, err := w.server.QueueEligibilityNotice(ledger, notice)
 		if err != nil {
 			return nil, err
 		}
@@ -476,7 +494,7 @@ func (w *issueWrite) queueFollowing(ctx context.Context) (*IssueWriteResult, err
 	}
 	if w.decided.parentChanged {
 		if before.Parent != nil {
-			removedEvent, err := w.server.QueueEvent(ledger, model.ChildRemoved.New(
+			removedEvent, err := w.server.queueDerivedEvent(ledger, model.ChildRemoved.New(
 				core.IssueOwner(*before.Parent).Event(actor), actor, model.ChildEventPayload{ChildKey: w.change.after.Key},
 			))
 			if err != nil {
@@ -485,7 +503,7 @@ func (w *issueWrite) queueFollowing(ctx context.Context) (*IssueWriteResult, err
 			w.changing.appended = append(w.changing.appended, removedEvent)
 		}
 		if w.change.after.Parent != nil {
-			addedEvent, err := w.server.QueueEvent(ledger, model.ChildAdded.New(
+			addedEvent, err := w.server.queueDerivedEvent(ledger, model.ChildAdded.New(
 				core.IssueOwner(*w.change.after.Parent).Event(actor), actor, model.ChildEventPayload{ChildKey: w.change.after.Key},
 			))
 			if err != nil {
@@ -545,10 +563,13 @@ func (w *issueWrite) queueReadBacks(ctx context.Context) (*IssueWriteResult, err
 	if input.ExternalLinks != nil {
 		w.readBack.changedLinks = changedLinkURLs(before.ExternalLinks, w.change.after.ExternalLinks)
 		if len(w.readBack.changedLinks) > 0 {
-			if err := ledger.Queue(func(b *store.WriteBatch) error {
-				w.server.Deps.Attributor.QueueLinkedReads(b, w.readBack.changedLinks)
-				return nil
-			}); err != nil {
+			err := ledger.QueueAsOwner(store.OwnerRefreshesLinkedPullRequests, func() error {
+				return ledger.Queue(func(b *store.WriteBatch) error {
+					w.server.Deps.Attributor.QueueLinkedReads(b, w.readBack.changedLinks)
+					return nil
+				})
+			})
+			if err != nil {
 				return nil, err
 			}
 		}
@@ -640,20 +661,29 @@ func writeReopenedAbove(ctx context.Context, tx pgx.Tx, above reopenAbove) error
 	if len(above.moves) == 0 {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, `
-		update issues set status = 'in_progress', closed_at = null, updated_at = `+issueUpdatedNow+`
-		where key = any($1)
-	`, above.keys()); err != nil {
+	err := store.AsOwner(ctx, tx, store.OwnerRepairsIssueTree, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			update issues set status = 'in_progress', closed_at = null, updated_at = `+issueUpdatedNow+`
+			where key = any($1)
+		`, above.keys())
+		return err
+	})
+	if err != nil {
 		return fmt.Errorf("reopen the closed issues above %s: %w", above.cause, err)
 	}
 	return nil
 }
 
-func (s *Server) settleReopenedTaskCI(ctx context.Context, tx pgx.Tx, issue string, callerProject core.ProjectTie, actor model.Actor) ([]model.Event, error) {
-	if tasks, err := workflowstore.HasTaskSlots(ctx, tx, issue); err != nil || !tasks {
-		return nil, err
-	}
-	return legionkit.Of(s.Server).SettleHeldCI(ctx, tx, issue, callerProject, actor, "")
+func (s *Server) settleReopenedTaskCI(ctx context.Context, tx pgx.Tx, issue string, callerProject core.ProjectTie, actor model.Actor) (released []model.Event, err error) {
+	err = store.AsOwner(ctx, tx, store.OwnerRunsTaskWorkflow, func(tx pgx.Tx) error {
+		tasks, err := workflowstore.HasTaskSlots(ctx, tx, issue)
+		if err != nil || !tasks {
+			return err
+		}
+		released, err = legionkit.Of(s.Server).SettleHeldCI(ctx, tx, issue, callerProject, actor, "")
+		return err
+	})
+	return released, err
 }
 
 func appendedIssueLastSeq(key string, appended []*model.Event) int {
@@ -697,7 +727,7 @@ func (s *Server) queueInheritedPriorityEvents(
 		payload.Changed = changed
 		payload.Ancestors = chains[key]
 		markParkUnchanged(&payload)
-		event, err := s.QueueEvent(ledger, model.IssueUpdated.New(core.IssueOwner(key).Event(actor), actor, payload))
+		event, err := s.queueDerivedEvent(ledger, model.IssueUpdated.New(core.IssueOwner(key).Event(actor), actor, payload))
 		if err != nil {
 			return nil, err
 		}

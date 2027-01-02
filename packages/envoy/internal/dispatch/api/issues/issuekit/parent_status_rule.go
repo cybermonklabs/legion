@@ -367,18 +367,29 @@ func (s *Server) planReopenAbove(
 		return reopenAbove{}, err
 	}
 	for row := range rule.AncestorsToReopen(chain, rows) {
-		key := row.Key
-		before, err := s.LoadIssue(documentCtx, tx, key)
+		err := repairIssueTree(documentCtx, tx, ledger, func(tx pgx.Tx) error {
+			before, err := s.LoadIssue(documentCtx, tx, row.Key)
+			if err != nil {
+				return err
+			}
+			restored, err := s.restoreAsks(documentCtx, tx, ledger, row.Key, above.actor)
+			if err != nil {
+				return err
+			}
+			above.moves = append(above.moves, reopenMove{before: before, private: row.Private, restored: restored.Events})
+			return nil
+		})
 		if err != nil {
 			return reopenAbove{}, err
 		}
-		restored, err := s.restoreAsks(documentCtx, tx, ledger, key, above.actor)
-		if err != nil {
-			return reopenAbove{}, err
-		}
-		above.moves = append(above.moves, reopenMove{before: before, private: row.Private, restored: restored.Events})
 	}
 	return above, nil
+}
+
+func repairIssueTree(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, repair func(pgx.Tx) error) error {
+	return store.AsOwner(ctx, tx, store.OwnerRepairsIssueTree, func(tx pgx.Tx) error {
+		return ledger.RepairAsOwner(store.OwnerRepairsIssueTree, func() error { return repair(tx) })
+	})
 }
 
 func reopenAboveComment(before model.Issue, cause string) string {
@@ -388,15 +399,19 @@ func reopenAboveComment(before model.Issue, cause string) string {
 }
 
 func (s *Server) prepareReopenAboveComments(ctx context.Context, tx pgx.Tx, above *reopenAbove) error {
-	for index := range above.moves {
-		move := &above.moves[index]
-		comment, err := conversationkit.Of(s.Server).PrepareIssueComment(ctx, tx, core.IssueOwner(move.before.Key), above.actor, reopenAboveComment(move.before, above.cause))
-		if err != nil {
-			return err
-		}
-		move.comment = comment
+	if len(above.moves) == 0 {
+		return nil
 	}
-	return nil
+	return store.AsOwner(ctx, tx, store.OwnerRepairsIssueTree, func(tx pgx.Tx) (err error) {
+		for index := range above.moves {
+			move := &above.moves[index]
+			move.comment, err = conversationkit.Of(s.Server).PrepareIssueComment(ctx, tx, core.IssueOwner(move.before.Key), above.actor, reopenAboveComment(move.before, above.cause))
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (above reopenAbove) keys() []string {
@@ -424,6 +439,19 @@ func (above reopenAbove) restoredEvents() []*model.Event {
 }
 
 func (s *Server) queueReopenAboveEvents(
+	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, above reopenAbove, scope issueWriteScope,
+) (moved reopenedIssues, appended []*model.Event, comments map[string]string, err error) {
+	if len(above.moves) == 0 {
+		return nil, nil, nil, nil
+	}
+	err = repairIssueTree(ctx, tx, ledger, func(tx pgx.Tx) (err error) {
+		moved, appended, comments, err = s.queueReopenedEvents(ctx, tx, ledger, above, scope)
+		return err
+	})
+	return moved, appended, comments, err
+}
+
+func (s *Server) queueReopenedEvents(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, above reopenAbove, scope issueWriteScope,
 ) (reopenedIssues, []*model.Event, map[string]string, error) {
 	var appended []*model.Event

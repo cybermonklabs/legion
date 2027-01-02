@@ -71,19 +71,15 @@ var (
 	ownerLockTry       = &ownerLockLevel{statement: ownersTryLock, named: " without waiting"}
 )
 
-func (level *ownerLockLevel) name(owners []Owner, keys []string) string {
+func (level *ownerLockLevel) name(owners []Owner) string {
 	if len(owners) == 1 {
 		return fmt.Sprintf("lock %s %s%s", owners[0].Kind, owners[0].Key, level.named)
 	}
-	return fmt.Sprintf("lock owners %v%s", keys, level.named)
+	return fmt.Sprintf("lock %d owners%s", len(owners), level.named)
 }
 
 func (level *ownerLockLevel) failed(owners []Owner, err error) error {
-	var keys []string
-	if len(owners) != 1 {
-		keys = lockKeys(owners)
-	}
-	return fmt.Errorf("%s: %w", level.name(owners, keys), err)
+	return fmt.Errorf("%s: %w", level.name(owners), err)
 }
 
 func scanHeldOwners(rows pgx.Rows, owners []Owner, keys []string) ([]Owner, error) {
@@ -221,7 +217,7 @@ func QueueLockOwners(b *WriteBatch, what string, owners ...Owner) {
 	b.locks.add(owners...)
 	b.owners = append(b.owners, owners...)
 	keys := lockKeys(owners)
-	name := ownerLockExclusive.name(owners, keys)
+	name := ownerLockExclusive.name(owners)
 	if what != "" {
 		name = what + ": " + name
 	}

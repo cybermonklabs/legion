@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/treelocks"
@@ -100,7 +99,7 @@ func (*loneIssueWrite) rankOrdersBefore(ctx context.Context, tx pgx.Tx, projects
 }
 
 func (*loneIssueWrite) eligibilityNotices(ctx context.Context, tx pgx.Tx, blockers []string, writer model.Actor) ([]model.Event, error) {
-	return events.IssueEligibilityNotices(ctx, tx, blockers, IssueEligibilityActor.After(writer))
+	return EligibilityNotices(ctx, tx, blockers, writer)
 }
 
 func (lone *loneIssueWrite) lockEventOwners(ctx context.Context, tx pgx.Tx, owners []model.Event) error {

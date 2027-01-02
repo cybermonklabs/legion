@@ -42,13 +42,18 @@ func CheckIssueAdmission(ctx context.Context, q core.Queryer, call core.IssueWri
 }
 
 // ReadAdmissionBlockerKeys answers the keys of the issues key is blocked by, the issues whose
-// owner locks a checked admission write takes beside its own before CheckIssueAdmission reads them.
-func ReadAdmissionBlockerKeys(ctx context.Context, q core.Queryer, key string) ([]string, error) {
-	rows, err := q.Query(ctx, `select target_key from issue_links where issue_key = $1 and kind = 'blocked_by' order by target_key`, key)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
+// owner locks a checked admission write takes beside its own before CheckIssueAdmission reads them. It reads as the tables'
+// owner, since a blocker that the caller doesn't see needs its lock too: the keys are for locks, and no answer names them.
+func ReadAdmissionBlockerKeys(ctx context.Context, q core.Queryer, key string) (blockers []string, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(owner store.Queryer) error {
+		rows, err := owner.Query(ctx, `select target_key from issue_links where issue_key = $1 and kind = 'blocked_by' order by target_key`, key)
+		if err != nil {
+			return err
+		}
+		blockers, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
+	return blockers, err
 }
 
 func readWorkflowIssueFacts(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, readLifecycle bool) (report.WorkflowIssueFacts, error) {

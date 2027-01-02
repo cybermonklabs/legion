@@ -12,6 +12,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -341,6 +342,13 @@ func (s *Service) commitConsuming(ctx context.Context, commit func(context.Conte
 }
 
 func (l *Ledger) commitWrites(ctx context.Context) error {
+	if l.repairsUnder == "" {
+		return l.writeDocumentEnds(ctx)
+	}
+	return write(ctx, l.tx, writequeue.StepAsOwner(l.repairsUnder, func(*store.WriteBatch) error { return l.writeDocumentEnds(ctx) }))
+}
+
+func (l *Ledger) writeDocumentEnds(ctx context.Context) error {
 	if err := l.recordSettlementCredit(ctx); err != nil {
 		return err
 	}

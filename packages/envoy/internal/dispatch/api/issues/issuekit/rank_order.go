@@ -63,7 +63,7 @@ func (s *Server) LockRankProjects(ctx context.Context, tx pgx.Tx, seeds []string
 		projects = held
 	}
 	return nil, s.WriteConflict(ctx, "the projects whose delivery order it moves changed at each attempt",
-		"projects", projects, "attempts", ParentLockAttempts)
+		"projects", len(projects), "attempts", ParentLockAttempts)
 }
 
 type rankOrders struct {
@@ -105,7 +105,7 @@ func (s *Server) LockRankOrders(ctx context.Context, tx pgx.Tx, seeds []string, 
 		projects = held
 	}
 	return rankOrders{}, s.WriteConflict(ctx, "the projects whose delivery order it moves changed at each attempt",
-		"projects", projects, "attempts", ParentLockAttempts)
+		"projects", len(projects), "attempts", ParentLockAttempts)
 }
 
 func readRankOrders(ctx context.Context, tx pgx.Tx, projects []string) (rankOrders, error) {

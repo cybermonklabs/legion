@@ -1,0 +1,5 @@
+kind: Changed
+body: A write of an issue does its work on other issues as the owner of the database's tables. This covers the events on a parent, a child and an issue that waits, the reopening of closed issues above, the board's order and the tasks of the issue's workflow. So the write stores the same rows whoever makes it, and its answer names no issue that the writer may not see.
+time: 2027-01-02T13:00:00Z
+custom:
+  Issue: INFRA-10018

@@ -50,7 +50,7 @@ func (s *Server) authorizeStoredPlanEdit(w http.ResponseWriter, r *http.Request,
 }
 
 func lockedEligibilityNotices(ctx context.Context, tx pgx.Tx, blockers, locked []string, writer model.Actor) ([]model.Event, error) {
-	notices, err := events.IssueEligibilityNotices(ctx, tx, blockers, issuekit.IssueEligibilityActor.After(writer))
+	notices, err := issuekit.EligibilityNotices(ctx, tx, blockers, writer)
 	return slices.DeleteFunc(notices, func(notice model.Event) bool {
 		return !slices.Contains(locked, *notice.IssueKey)
 	}), err
@@ -673,12 +673,18 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 	if err := workflowstore.SyncTaskPlan(ctx, tx, write.issue, write.previous, selected, write.reasons); err != nil {
 		return nil, nil, err
 	}
-	for _, notice := range eligibility {
-		written, err := s.AppendEvent(ctx, tx, notice)
-		if err != nil {
-			return nil, nil, err
+	err = store.AsOwner(ctx, tx, store.OwnerDerivesIssueEvents, func(tx pgx.Tx) error {
+		for _, notice := range eligibility {
+			written, err := s.AppendEvent(ctx, tx, notice)
+			if err != nil {
+				return err
+			}
+			appended = append(appended, written)
 		}
-		appended = append(appended, written)
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
 	}
 	settled, err := legionkit.Of(s.Server).SettleHeldCI(ctx, tx, write.issue, write.caller, write.author, "")
 	if err != nil {

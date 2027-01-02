@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -126,17 +127,37 @@ func StatusWriteLocksDependencies(prior string, open bool, status string) bool {
 	return status == "done" || !open || ParkPlansStop(prior, status)
 }
 
-// IssuesWaitingOn is every issue, closed ones too, that a blocked_by link makes wait on one of
-// blockers. A write that can change what they wait for locks their owners with its own: a closed one
-// that reopens beside it then reads the blocker after this write, or gets its notice.
-func IssuesWaitingOn(ctx context.Context, q store.Queryer, blockers []string) ([]string, error) {
-	rows, err := q.Query(ctx, `
-		select distinct issue_key from issue_links where kind = 'blocked_by' and target_key = any($1) order by issue_key
-	`, blockers)
-	if err != nil {
-		return nil, fmt.Errorf("read the issues that wait on %v: %w", blockers, err)
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
+// IssuesWaitingOn is every issue that a blocked_by link makes wait on one of blockers, closed ones and
+// those that the writer does not see too. A write that can change what they wait for locks their owners
+// with its own: a closed one that reopens beside it then reads the blocker after this write, or gets its
+// notice.
+func IssuesWaitingOn(ctx context.Context, q store.Queryer, blockers []string) (waiting []string, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `
+			select distinct issue_key from issue_links where kind = 'blocked_by' and target_key = any($1) order by issue_key
+		`, blockers)
+		if err != nil {
+			return fmt.Errorf("read the issues that wait on %v: %w", blockers, err)
+		}
+		waiting, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
+	return waiting, err
+}
+
+// EligibilityNotices is the issue.eligibility_changed notice of each open issue that waits on one of blockers, one that the
+// writer does not see too: events.IssueEligibilityNotices, read as the tables' owner.
+func EligibilityNotices(ctx context.Context, q store.Queryer, blockers []string, writer model.Actor) (notices []model.Event, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerDerivesIssueEvents, func(q store.Queryer) (err error) {
+		notices, err = events.IssueEligibilityNotices(ctx, q, blockers, IssueEligibilityActor.After(writer))
+		return err
+	})
+	return notices, err
+}
+
+// QueueEligibilityNotice queues a notice of EligibilityNotices as the tables' owner.
+func (s *Server) QueueEligibilityNotice(ledger *docs.Ledger, notice model.Event) (*model.Event, error) {
+	return s.queueDerivedEvent(ledger, notice)
 }
 
 // issueEligibilityActor writes the issue.eligibility_changed notice on each open issue a blocker
@@ -262,11 +283,11 @@ func ReadIssueWrite(ctx context.Context, q core.Queryer, call core.IssueWriteCal
 }
 
 func (s *Server) writeIssueAttempt(ctx context.Context, call core.IssueWriteCall) (IssueWriteResult, error) {
-	read, err := ReadIssueWrite(ctx, s.Database(), call)
+	read, err := ReadIssueWrite(ctx, s.DatabaseOf(ctx), call)
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
-	pool, err := s.ReadyPool()
+	pool, err := s.PoolOf(ctx)
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
@@ -447,6 +468,7 @@ type issueWriteOwners struct {
 
 type issueWriteFound struct {
 	before       model.Issue
+	recorded     model.Issue
 	p0Decision   patchP0Decision
 	namedLastSeq int
 	holdsNamed   bool

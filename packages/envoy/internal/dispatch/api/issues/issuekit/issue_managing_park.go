@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -26,7 +27,8 @@ const (
 func requireManagingParentPark(ctx context.Context, q core.Queryer, step core.IssueWriteStep, session string, managingIssues []string) error {
 	var role, parent, status, actorKind, actorID string
 	var proven, moved, reparented, sameScope bool
-	err := q.QueryRow(ctx, `with park as (
+	err := store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `with park as (
 		select seq, actor, payload, type = '`+contracts.DispatchIssueStopped+`' as notice
 		from events event where issue_key = $1 and (
 			(type in ('issue.created', 'issue.updated', 'issue.closed') and
@@ -50,7 +52,8 @@ func requireManagingParentPark(ctx context.Context, q core.Queryer, step core.Is
 			order by prior.seq desc limit 1
 		) else park.payload end as payload
 	) child`, step.Key, managingIssues).
-		Scan(&role, &parent, &status, &actorKind, &actorID, &proven, &moved, &reparented, &sameScope)
+			Scan(&role, &parent, &status, &actorKind, &actorID, &proven, &moved, &reparented, &sameScope)
+	})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("read the last park or stop of %s: %w", step.Key, err)
 	}

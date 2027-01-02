@@ -3,7 +3,6 @@ package boardrank
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -19,7 +18,7 @@ func Lock(ctx context.Context, tx pgx.Tx, projects ...string) error {
 		waits[index], tries[index] = advisorystore.LockIssueRank(project), advisorystore.TryIssueRanks([]string{project})
 	}
 	if err := store.LockAdvisoriesLast(ctx, tx, `hashtext('issue-rank:' || $1)`, projects, waits, tries); err != nil {
-		return fmt.Errorf("lock the board ranks of projects %s: %w", strings.Join(projects, ", "), err)
+		return fmt.Errorf("lock the board ranks of %d projects: %w", len(projects), err)
 	}
 	return nil
 }

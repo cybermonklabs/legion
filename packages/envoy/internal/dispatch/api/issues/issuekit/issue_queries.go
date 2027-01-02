@@ -308,14 +308,16 @@ func loadIssuesOfDerivedEvents(ctx context.Context, q core.Queryer, keys []strin
 func loadIssueEventPayloads(ctx context.Context, q core.Queryer, keys []string) (map[string]model.IssueEventPayload, error) {
 	payloads := make(map[string]model.IssueEventPayload, len(keys))
 	var ancestors []string
-	err := readIssueRows(ctx, q, issueEventRowsStatement, keys, func(issue model.Issue) {
-		payload := model.NewIssueEventPayload(issue, model.ReferenceChanges{})
-		payload.Ancestors = ancestors
-		if payload.Ancestors == nil {
-			payload.Ancestors = []string{}
-		}
-		payloads[issue.Key] = payload
-	}, &ancestors)
+	err := store.AsOwnerIn(ctx, q, store.OwnerDerivesIssueEvents, func(q store.Queryer) error {
+		return readIssueRows(ctx, q, issueEventRowsStatement, keys, func(issue model.Issue) {
+			payload := model.NewIssueEventPayload(issue, model.ReferenceChanges{})
+			payload.Ancestors = ancestors
+			if payload.Ancestors == nil {
+				payload.Ancestors = []string{}
+			}
+			payloads[issue.Key] = payload
+		}, &ancestors)
+	})
 	return payloads, err
 }
 

@@ -101,7 +101,7 @@ func IssueEligibilityNotices(ctx context.Context, db store.Queryer, blockers []s
 		where l.kind = 'blocked_by' and l.target_key = any($1) and dependent.status <> 'done'
 		order by l.issue_key`, blockers)
 	if err != nil {
-		return nil, fmt.Errorf("read the issues blocked by %v: %w", blockers, err)
+		return nil, fmt.Errorf("read the open issues that wait on the %d that change: %w", len(blockers), err)
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Event, error) {
 		var key string

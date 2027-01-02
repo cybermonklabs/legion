@@ -23,7 +23,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -221,7 +220,7 @@ func (run *issueStateRun) attempt(
 	ctx context.Context, preparation *issueStatePreparation,
 ) (core.StatusChangeAnswer, *requestkit.IssueStateDiscovery, error) {
 	s := run.server
-	pool, err := s.ReadyPool()
+	pool, err := s.PoolOf(ctx)
 	if err != nil {
 		return core.StatusChangeAnswer{}, nil, err
 	}
@@ -381,7 +380,7 @@ func (run *issueStateRun) plan(
 	if change.DryRun {
 		for _, step := range steps {
 			if checked, held := preparation.checks[step.Key]; held {
-				if _, err := issuekit.Of(s).ConfirmCloseCheckRead(ctx, tx, step.Key, checked.Read); err != nil {
+				if _, err := issuekit.Of(s).ConfirmCloseCheckReadIn(ctx, tx, step.Key, checked.Read); err != nil {
 					return nil, nil, err
 				}
 			}
@@ -561,7 +560,7 @@ func (run *issueStateRun) apply(
 			planned.displays[key] = append(planned.displays[key], body)
 		}
 	}
-	eligibility, err := events.IssueEligibilityNotices(ctx, tx, planned.joined.Unblocked, issuekit.IssueEligibilityActor.After(run.writer.Actor))
+	eligibility, err := issuekit.EligibilityNotices(ctx, tx, planned.joined.Unblocked, run.writer.Actor)
 	if err != nil {
 		return core.StatusChangeAnswer{}, err
 	}
@@ -569,7 +568,7 @@ func (run *issueStateRun) apply(
 		if !planned.joined.HoldsOwner(*notice.IssueKey) {
 			return core.StatusChangeAnswer{}, issuekit.ErrIssueStatePlanMoved
 		}
-		event, err := s.QueueEvent(ledger, notice)
+		event, err := issuekit.Of(s).QueueEligibilityNotice(ledger, notice)
 		if err != nil {
 			return core.StatusChangeAnswer{}, err
 		}

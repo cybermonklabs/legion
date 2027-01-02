@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -84,15 +85,17 @@ func WriteDesignGates(ctx context.Context, tx pgx.Tx, issue string, gates []core
 	if err := tx.QueryRow(ctx, statement, args...).Scan(&publishedAt, &open); err != nil {
 		return nil, nil, nil, err
 	}
-	scopeChanged, err := legionkit.TaskApprovalGateScopeChanged(ctx, tx, issue, found.Gates, gates)
+	var moved []string
+	err = store.AsOwner(ctx, tx, store.OwnerRunsTaskWorkflow, func(tx pgx.Tx) error {
+		scopeChanged, err := legionkit.TaskApprovalGateScopeChanged(ctx, tx, issue, found.Gates, gates)
+		if err != nil || !scopeChanged {
+			return err
+		}
+		moved, err = workflowstore.TaskDesignReadinessChanged(ctx, tx, issue)
+		return err
+	})
 	if err != nil {
 		return nil, nil, nil, err
-	}
-	var moved []string
-	if scopeChanged {
-		if moved, err = workflowstore.TaskDesignReadinessChanged(ctx, tx, issue); err != nil {
-			return nil, nil, nil, err
-		}
 	}
 	return &publishedAt, open, moved, nil
 }

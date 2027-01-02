@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func readStatusController(ctx context.Context, q core.Queryer, writer core.IssueWriter, project string) (bool, error) {
@@ -76,7 +77,12 @@ type statusAuthorization struct {
 
 func authorizeRootDisplayStatus(ctx context.Context, q core.Queryer, writer core.IssueWriter, step core.IssueWriteStep, session, status string) error {
 	if writer.ProvesProjectDaemon(step.Project) {
-		if tasks, err := legionkit.RunsTaskWorkflow(ctx, q, step.Key); err != nil || !tasks {
+		var tasks bool
+		err := store.AsOwnerIn(ctx, q, store.OwnerRunsTaskWorkflow, func(q store.Queryer) (err error) {
+			tasks, err = legionkit.RunsTaskWorkflow(ctx, q, step.Key)
+			return err
+		})
+		if err != nil || !tasks {
 			return err
 		}
 		return displayStatusRefusal(step, status)
@@ -311,7 +317,11 @@ func (s *Server) authorizeManagementWriteAs(ctx context.Context, q core.Queryer,
 }
 
 func requireClearChildStop(ctx context.Context, q core.Queryer, step core.IssueWriteStep, session string) error {
-	reason, err := legion.UnclearedChildStop(ctx, q, step.Key, session, append([]string{model.IssueStatusTriage}, model.IssueStatusesParked...))
+	var reason string
+	err := store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) (err error) {
+		reason, err = legion.UnclearedChildStop(ctx, q, step.Key, session, append([]string{model.IssueStatusTriage}, model.IssueStatusesParked...))
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("read the child's stop history for %s: %w", step.Key, err)
 	}
@@ -363,7 +373,11 @@ func refuseAgentStatus(ctx context.Context, q core.Queryer, step core.IssueWrite
 }
 
 func childTriageHold(ctx context.Context, q core.Queryer, key, project string) (string, error) {
-	started, paused, err := legion.ChildStartHistory(ctx, q, project, key, model.IssueStatusesInFlight)
+	var started, paused bool
+	err := store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) (err error) {
+		started, paused, err = legion.ChildStartHistory(ctx, q, project, key, model.IssueStatusesInFlight)
+		return err
+	})
 	if err != nil {
 		return "", fmt.Errorf("read the start and pause history of %s: %w", key, err)
 	}
@@ -381,7 +395,7 @@ func (s *Server) refuseUnauthorizedCloseBeforeSettlement(ctx context.Context, ca
 	if core.PersonOrStatusRepair(call.Writer) {
 		return nil
 	}
-	pool, err := s.ReadyPool()
+	pool, err := s.PoolOf(ctx)
 	if err != nil {
 		return err
 	}

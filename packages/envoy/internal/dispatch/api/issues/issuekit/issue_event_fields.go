@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var UnsetIssue = model.Issue{Components: model.IssueComponents{Mode: "inherit"}}
@@ -75,6 +76,17 @@ func NewIssueEventPayload(ctx context.Context, tx pgx.Tx, issue model.Issue, cha
 	return payload, nil
 }
 
+func (s *Server) loadRecordedIssue(ctx context.Context, tx pgx.Tx, seen model.Issue) (recorded model.Issue, err error) {
+	if !store.RunsAsRequest(tx) {
+		return seen, nil
+	}
+	err = store.AsOwner(ctx, tx, store.OwnerRecordsIssueWrites, func(tx pgx.Tx) (err error) {
+		recorded, err = s.LoadIssue(ctx, tx, seen.Key)
+		return err
+	})
+	return recorded, err
+}
+
 func buildIssueWriteEventPayload(ctx context.Context, tx pgx.Tx, before, after model.Issue, changed []string) (model.IssueEventPayload, error) {
 	edges, err := IssueEdgeChanges(ctx, tx, before, after, slices.Contains(changed, "title"))
 	if err != nil {
@@ -101,10 +113,18 @@ func (s *Server) queueIssueChangeEvent(
 }
 
 func (s *Server) queueChildStatusEvent(ledger *docs.Ledger, actor model.Actor, previousStatus string, after model.Issue) (*model.Event, error) {
-	return s.QueueEvent(ledger, model.ChildStatus.New(
+	return s.queueDerivedEvent(ledger, model.ChildStatus.New(
 		core.IssueOwner(*after.Parent).Event(actor), actor,
 		model.ChildStatusEventPayload{ChildKey: after.Key, From: previousStatus, To: after.Status},
 	))
+}
+
+func (s *Server) queueDerivedEvent(ledger *docs.Ledger, derived model.Event) (event *model.Event, err error) {
+	err = ledger.QueueAsOwner(store.OwnerDerivesIssueEvents, func() (err error) {
+		event, err = s.QueueEvent(ledger, derived)
+		return err
+	})
+	return event, err
 }
 
 func IssueEdgeChanges(ctx context.Context, tx pgx.Tx, before, after model.Issue, retitled bool) (model.ReferenceChanges, error) {

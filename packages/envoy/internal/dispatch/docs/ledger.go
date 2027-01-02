@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -72,6 +73,7 @@ type Ledger struct {
 	closing         []preparedClose
 	owners          map[string]artifactOwner
 	lockedOwners    map[string]lockedOwner
+	repairsUnder    ownerrule.Rule
 }
 
 func (l *Ledger) logger() *slog.Logger {
@@ -96,6 +98,19 @@ func (l *Ledger) openQueueWith(writes *writequeue.Writes) {
 func (l *Ledger) Queue(step writequeue.Step) error { return l.writes.Queue(step) }
 
 func (l *Ledger) AfterWrites(step writequeue.Step) error { return l.writes.AfterWrites(step) }
+
+// QueueAsOwner runs queue, whose writes run as the tables' owner under rule (writequeue.Writes.AsOwner).
+func (l *Ledger) QueueAsOwner(rule ownerrule.Rule, queue func() error) error {
+	return l.writes.AsOwner(rule, queue)
+}
+
+// RepairAsOwner is QueueAsOwner for a repair that may change documents which the caller does not see. Behind the queue Commit
+// writes the credit of the authors and the head of the room of every changed document. Those writes cover several documents
+// in one statement, so after a repair all of them run under rule too.
+func (l *Ledger) RepairAsOwner(rule ownerrule.Rule, repair func() error) error {
+	l.repairsUnder = rule
+	return l.writes.AsOwner(rule, repair)
+}
 
 func (l *Ledger) Now(ctx context.Context) (time.Time, error) { return l.writes.Now(ctx) }
 
