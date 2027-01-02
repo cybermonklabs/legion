@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  On Envoy's native path, a session whose record of handled messages is gone, and whose conversation
+  shows none of them, now says that the record was lost once Envoy names a gap in its mailbox. Until
+  now it said nothing, and a command that came again could run a second time.
+  On the older path, a command that another session had handled gets one answer where a person stops
+  the session in the same moment, and the agent hears of an answer that Dispatch refused, also where
+  that line fails at first. An admission socket that opens after a `/clear` no longer wakes the agent
+  for messages that are out of its view.
+time: 2027-01-01T22:00:00Z
+custom:
+  Issue: INFRA-8612
