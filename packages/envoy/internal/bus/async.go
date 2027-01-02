@@ -105,7 +105,6 @@ type Sender interface {
 type RequestOptions struct {
 	MsgID     string
 	Timeout   time.Duration
-	KeptCopy  *KeptCopyIdentity
 	LaterCopy bool
 }
 
@@ -601,7 +600,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 	if err != nil {
 		return nil, err
 	}
-	header, err := w.client.envelopeHeader(subject, item, opts.MsgID, opts.KeptCopy, windowHeader())
+	header, err := w.client.envelopeHeader(subject, item, opts.MsgID, nil, windowHeader())
 	if err != nil {
 		return nil, err
 	}

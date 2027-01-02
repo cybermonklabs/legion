@@ -16,12 +16,12 @@ go_library(
         "//packages/envoy/infra/buckets",
         "//packages/envoy/infra/census",
         "//packages/envoy/infra/core",
+        "//packages/envoy/infra/fanoutcmd",
         "//packages/envoy/infra/internal/kubeclient",
         "//packages/envoy/infra/render",
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",
         "//packages/envoy/infra/topology",
-        "//packages/envoy/internal/intake/backlog",
         "//packages/envoy/internal/intake/delivery",
         "//packages/envoy/internal/intake/queue",
         "//packages/envoy/internal/redact",
@@ -52,7 +52,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "census_test.go",
-        "intake_backlog_test.go",
+        "intake_publish_test.go",
         "intake_test.go",
         "main_test.go",
         "reads_test.go",

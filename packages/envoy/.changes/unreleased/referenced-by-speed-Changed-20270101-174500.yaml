@@ -1,0 +1,5 @@
+kind: Changed
+body: '"Referenced by" of an issue with thousands of links opens sooner, and its number comes sooner.'
+time: 2027-01-01T17:45:00Z
+custom:
+  Issue: INFRA-7284
