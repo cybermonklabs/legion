@@ -34,10 +34,11 @@ var _ = apitest.AddRows(postCalls, "postCalls", map[string]postCall{
 })
 
 var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
-	"POST /api/v2/issues":                     {postCall: v1PostCall("POST /api/v1/issues")},
-	"PATCH /api/v2/issues/{key}":              {postCall: v1PostCall("POST /api/v1/issues/{key}/status-change")},
-	"POST /api/v2/issues/{key}/role-failures": {postCall: noObject},
-	"POST /api/v2/issues/{key}/status-writes": {postCall: noObject},
+	"POST /api/v2/issues":                           {postCall: v1PostCall("POST /api/v1/issues")},
+	"PATCH /api/v2/issues/{key}":                    {postCall: v1PostCall("POST /api/v1/issues/{key}/status-change")},
+	"POST /api/v2/issues/{key}/role-failures":       {postCall: noObject},
+	"POST /api/internal/issues/{key}/role-failures": {postCall: noObject},
+	"POST /api/v2/issues/{key}/status-writes":       {postCall: noObject},
 	// The state differs from the one PATCH sets before it: a write that changes nothing posts no reason.
 	"PUT /api/v2/issues/{key}/state": {postCall: postCall{succeeds: true, body: map[string]any{"state": "testing", "reason": "The change is ready to test."}}},
 	"POST /api/v2/issues/{key}/close": {

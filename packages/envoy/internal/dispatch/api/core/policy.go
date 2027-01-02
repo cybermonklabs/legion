@@ -14,7 +14,7 @@ func (row RouteRow) policy() routing.Policy {
 		Scope: row.Scope, ProjectOf: ProjectPathOf(row.ProjectOf, row.Pattern), SessionPath: row.SessionPath,
 		DocumentOwner: row.DocumentOwner, IDs: row.IDs, HidesRow: row.HidesRow, CallerIntrospection: row.CallerIntrospection,
 		CreatesCredential: row.CreatesCredential, CreatesCredentialStates: row.CreatesCredentialStates,
-		VariesOnAsks: row.VariesOnAsks, BodyLimit: row.BodyLimit, NoRequestKey: row.NoRequestKey, NoSession: row.NoSession,
+		VariesOnAsks: row.VariesOnAsks, BodyLimit: row.BodyLimit, NoRequestKey: row.NoRequestKey, SessionOwnsKey: row.SessionOwnsKey, NoSession: row.NoSession,
 		RequiresRequestKey: row.RequiresRequestKey, SharedKeysOf: row.SharedKeysOf, NoWriteRecipients: row.NoWriteRecipients, KeptAnswer: row.KeptAnswer,
 		Resumes: row.Resumes, AnswerHoldsSecret: row.AnswerHoldsSecret, Versions: row.Versions,
 		Undecoded: row.Undecoded, Resource: row.Resource, Kind: row.Kind, Key: row.Key,
@@ -25,9 +25,9 @@ func (row RouteRow) policy() routing.Policy {
 		RefusesCut:       row.RefusesCut, RefusesClosedOwner: row.RefusesClosedOwner,
 		AbsentFields: row.AbsentFields,
 		ApproveOnly:  row.ApproveOnly, ApproveStates: row.ApproveStates, ApproveApprovalAsks: row.ApproveApprovalAsks,
-		Delegation: row.Delegation, DelegationState: row.DelegationState, DelegationRead: row.DelegationRead,
+		Delegation: row.Delegation, DelegationState: row.DelegationState, DelegationRead: row.DelegationRead, DryRunKey: row.DryRunKey,
 		Judge: row.Judge, PublisherReads: row.PublisherReads, ResultsScope: row.ResultsScope, DeploysScope: row.DeploysScope,
-		TargetsPathIssue: row.TargetsPathIssue, SendsOnLaterPost: row.SendsOnLaterPost, OutsideTeam: row.OutsideTeam, OwnProjectOnly: row.OwnProjectOnly, CacheControl: row.CacheControl,
+		TargetsPathIssue: row.TargetsPathIssue, OutsideTeam: row.OutsideTeam, OwnProjectOnly: row.OwnProjectOnly, CacheControl: row.CacheControl,
 		ProjectScopedCallers: row.ProjectScopedCallers,
 	}
 }

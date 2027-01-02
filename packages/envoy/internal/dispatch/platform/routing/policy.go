@@ -32,6 +32,7 @@ const (
 	DelegationIssueComment    DelegationWrite = "issue-comment"
 	DelegationDocumentComment DelegationWrite = "document-comment"
 	DelegationCommentReply    DelegationWrite = "comment-reply"
+	DelegationDirectReply     DelegationWrite = "direct-reply"
 	DelegationIssueMessage    DelegationWrite = "issue-message"
 	DelegationMessageReply    DelegationWrite = "message-reply"
 	DelegationResolve         DelegationWrite = "resolve"
@@ -93,8 +94,8 @@ const (
 // fields (policy), and a module's defaults fill each field a declaration leaves at its zero value
 // (WithDefaults). SharedKeysOf is an address of /api/v2, served or ended, whose Idempotency-Keys the
 // operation shares, as "PUT /api/v2/words/{id}": a write that was sent there and is repeated here under its
-// key counts once. An internal operation that takes no key names its public address in it too, so that the
-// tests hold both addresses to one answer. TestHook is a route that only a server with the test-hooks flag serves, at its
+// key counts once. DryRunKey names the boolean key of a write's query that makes one request its dry run
+// (Request.DryRun). TestHook is a route that only a server with the test-hooks flag serves, at its
 // /api/v1 path and at a twin under /api/v2/_test.
 type Policy struct {
 	Caller                  Caller
@@ -119,12 +120,12 @@ type Policy struct {
 	Delegation              DelegationWrite
 	DelegationState         string
 	DelegationRead          bool
+	DryRunKey               string
 	ResultsScope            bool
 	DeploysScope            bool
 	Judge                   *JudgeAdmission
 	PublisherReads          bool
 	TargetsPathIssue        bool
-	SendsOnLaterPost        bool
 	OutsideTeam             OutsideTeam
 	ProjectScopedCallers    bool
 	CallerIntrospection     bool
@@ -133,6 +134,7 @@ type Policy struct {
 	VariesOnAsks            bool
 	BodyLimit               BodyLimit
 	NoRequestKey            bool
+	SessionOwnsKey          bool
 	RequiresRequestKey      bool
 	SharedKeysOf            string
 	NoWriteRecipients       bool
@@ -141,7 +143,7 @@ type Policy struct {
 	AnswerHoldsSecret       bool
 	NoSession               bool
 	Versions                Versions
-	Internal                InternalAddress
+	Programs                []Program
 	Undecoded               bool
 	Resource                string
 	Kind                    ResourceKind
@@ -272,7 +274,6 @@ type StatusBody struct {
 
 type IDRoute struct {
 	Kind            string
-	OrDefinition    bool
 	WithinIssue     bool
 	Blocks          bool
 	NotFound        apicode.Code

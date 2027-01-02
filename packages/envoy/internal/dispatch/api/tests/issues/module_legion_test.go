@@ -18,8 +18,9 @@ import (
 )
 
 const (
-	issueKeyTakeRoute   = "POST /api/v2/issues/{key}/tasks/{task}/take"
-	issueKeyImportRoute = "PUT /api/v2/issues/{key}/workflow/import"
+	issueKeyTakeRoute         = "POST /api/v2/issues/{key}/tasks/{task}/take"
+	issueKeyInternalTakeRoute = "POST /api/internal/issues/{key}/tasks/{task}/take"
+	issueKeyImportRoute       = "PUT /api/v2/issues/{key}/workflow/import"
 )
 
 var _ = apitest.AddRows(storedTextReads, "storedTextReads", map[string]storedTextRead{
@@ -36,7 +37,8 @@ var _ = apitest.AddRows(issueKeyPathAnswers, "issueKeyPathAnswers", map[string]i
 	"PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}":      {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
 	"PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}": {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
 	"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution":   {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
-	issueKeyTakeRoute: {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	issueKeyTakeRoute:         {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	issueKeyInternalTakeRoute: {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
 	"POST /api/v2/issues/{key}/tasks/{task}/release/close":   {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
 	"POST /api/v2/issues/{key}/tasks/{task}/release/open":    {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
 	"POST /api/v2/issues/{key}/workflow/prepared-pull-check": {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
@@ -58,6 +60,9 @@ var _ = issueKeyBodyRowsByModule.Add("issueKeyBodyRowsByModule", map[string][]is
 		issueKeyRefused("PUT /api/v2/issues/{key}/plans/{id}", "tasks[].needs[]", http.StatusBadRequest, "PLAN_INPUT", taskPlanBase, issueKeyPlanTask("tasks", map[string]any{"needs": []any{"dispatch://$"}})),
 		issueKeyValid(issueKeyAnswered(issueKeyTakeRoute, "team_issue", http.StatusForbidden, "RUN_REPORT_FORBIDDEN", outsideTakeBase, setting(map[string]any{"team_issue": "$"}))),
 		issueKeyValid(issueKeyAnswered(issueKeyTakeRoute, "dependency_inputs[].issue", http.StatusConflict, "RUN_REPORT_CONFLICT", fromStep("", pathIssueProject), setting(map[string]any{"dependency_inputs": []any{
+			map[string]any{"issue": "$", "task_key": "work", "attempt": uuid.NewString()}}}))),
+		issueKeyValid(issueKeyAnswered(issueKeyInternalTakeRoute, "team_issue", http.StatusForbidden, "RUN_REPORT_FORBIDDEN", outsideTakeBase, setting(map[string]any{"team_issue": "$"}))),
+		issueKeyValid(issueKeyAnswered(issueKeyInternalTakeRoute, "dependency_inputs[].issue", http.StatusConflict, "RUN_REPORT_CONFLICT", fromStep("", pathIssueProject), setting(map[string]any{"dependency_inputs": []any{
 			map[string]any{"issue": "$", "task_key": "work", "attempt": uuid.NewString()}}}))),
 		issueKeyValid(issueKeyAnswered(issueKeyImportRoute, "plan.issue", http.StatusConflict, "RUN_REPORT_CONFLICT", taskImportBase, setting(map[string]any{"plan.issue": "$"}))),
 		issueKeyValid(issueKeyRefused(issueKeyImportRoute, "plan.tasks[].child_issue", http.StatusBadRequest, "PLAN_INPUT", taskImportBase, setting(map[string]any{"plan.tasks.0.child_issue": "$"}))),
@@ -87,6 +92,8 @@ var _ = issueKeyPathRowsByModule.Add("issueKeyPathRowsByModule", map[string][]is
 		issueKeyPathRowOnBase(issueKeyImportRoute+"/continuation", http.StatusForbidden, "PROJECT_SCOPE", taskContinuationBase),
 		issueKeyPathRowOnBase(issueKeyTakeRoute, http.StatusForbidden, "PROJECT_SCOPE", fromStep("", pathIssueProject)),
 		issueKeySentBy("another project's daemon", issueKeyPathRowOnBase(issueKeyTakeRoute, http.StatusForbidden, "PROJECT_SCOPE", outsideTakeSourceBase)),
+		issueKeyPathRowOnBase(issueKeyInternalTakeRoute, http.StatusForbidden, "PROJECT_SCOPE", fromStep("", pathIssueProject)),
+		issueKeySentBy("another project's daemon", issueKeyPathRowOnBase(issueKeyInternalTakeRoute, http.StatusForbidden, "PROJECT_SCOPE", outsideTakeSourceBase)),
 		issueKeyPathRowOnBase("POST /api/v2/issues/{key}/tasks/{task}/release/close", http.StatusNotFound, "ISSUE_NOT_FOUND", byAFullMember(nil)),
 		issueKeyPathRowOnBase("POST /api/v2/issues/{key}/tasks/{task}/release/open", http.StatusNotFound, "ISSUE_NOT_FOUND", byAFullMember(map[string]any{"verified_team_stop": true})),
 		issueKeyPathRowOnBase("PUT /api/v2/issues/{key}/workflow/waits/{id}", http.StatusForbidden, "PROJECT_SCOPE", waitBase),

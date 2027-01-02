@@ -25,6 +25,13 @@ func roleFailuresTourSteps() []TourStep {
 			Missing: issueMissing,
 		},
 		{
+			Method: http.MethodPost, Pattern: "/issues/{key}/role-failures", Internal: true, Status: http.StatusCreated,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return RoleFailureRecord(tour.Issue(t), TourRoleFailure())
+			},
+			Missing: issueMissing,
+		},
+		{
 			Method: http.MethodPost, Pattern: "/issues/{key}/role-failures", Name: "a failure the issue holds",
 			Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {

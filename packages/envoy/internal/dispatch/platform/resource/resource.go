@@ -15,7 +15,7 @@ import (
 // Kind is one kind of thing. Policy is what its operations share, and Missing the refusal where no thing
 // has the id. An operation states Policy's refusals before its own, and the key {id} where Policy names no
 // other. It leaves out of Policy what does not concern it:
-//   - a list: Scope, which is what a write belongs to, and IDs
+//   - a list: Scope and KeptAnswer, which are a write's, and IDs
 //   - a create: Read, CrossProject, OnRequestPool and IDs
 //   - a write of one thing: Read, CrossProject and OnRequestPool
 //
@@ -59,7 +59,7 @@ var DecodedOffsetRefusals = []apicode.Refusal{
 // kind says how the list is read (Policy.Read): a server does not start with a GET that says nothing of it.
 func (kind Kind) List(refusals ...apicode.Refusal) routing.Policy {
 	policy := kind.collection(refusals)
-	policy.Scope = ""
+	policy.Scope, policy.KeptAnswer = "", routing.KeptUnstated
 	policy.List = Bounds
 	return policy
 }

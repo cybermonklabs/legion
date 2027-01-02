@@ -115,9 +115,21 @@ func stepsTourSteps() []TourStep {
 		{
 			Method: http.MethodPut, Pattern: "/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				request := attestationWriteOf(tour.Issue(t))
-				request.Path["owner"], request.Path["repo"], request.Path["number"] = "acme", "widgets", "12"
-				return request
+				return pullRequestAttestationWriteOf(tour.Issue(t))
+			},
+			Missing: []TourMissing{issueMissing},
+		},
+		{
+			Method: http.MethodPut, Pattern: "/issues/{key}/attestations/{generation}/{task}/{attester}/{place}", Internal: true, Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return attestationWriteOf(tour.Issue(t))
+			},
+			Missing: []TourMissing{issueMissing},
+		},
+		{
+			Method: http.MethodPut, Pattern: "/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}", Internal: true, Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return pullRequestAttestationWriteOf(tour.Issue(t))
 			},
 			Missing: []TourMissing{issueMissing},
 		},
@@ -145,6 +157,12 @@ func attestationWriteOf(issue apitest.TourIssue) TourRequest {
 		},
 		As: TourBearer("agent-token"),
 	}
+}
+
+func pullRequestAttestationWriteOf(issue apitest.TourIssue) TourRequest {
+	request := attestationWriteOf(issue)
+	request.Path["owner"], request.Path["repo"], request.Path["number"] = "acme", "widgets", "12"
+	return request
 }
 
 func (tour *RouteTour) WriteTwoTasks(t *testing.T, issue apitest.TourIssue) string {

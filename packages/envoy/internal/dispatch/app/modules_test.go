@@ -97,7 +97,7 @@ func TestTheCompositionKnowsTheReadClassOfAnEntry(t *testing.T) {
 }
 
 // TestAServerBuildsEachModuleOnce: a module's Build runs once for a server, whether the server
-// mounts it (MountModules) or a test reads what was composed (apptest.New), so what the module
+// mounts it (Composition.Mount) or a test reads what was composed (apptest.New), so what the module
 // built is what serves.
 func TestAServerBuildsEachModuleOnce(t *testing.T) {
 	t.Parallel()
@@ -106,10 +106,10 @@ func TestAServerBuildsEachModuleOnce(t *testing.T) {
 		built++
 		return app.Built{}
 	}}
-	background := app.MountModules(append(app.Modules(), counted))(http.NewServeMux(), t.Context(), core.Deps{})
+	background := app.Build(append(app.Modules(), counted), core.Deps{}).Mount(http.NewServeMux(), t.Context())
 	testcleanup.Add(t, background.Wait)
 	if built != 1 {
-		t.Errorf("MountModules built the module %d times for one server, want once", built)
+		t.Errorf("Build and Mount built the module %d times for one server, want once", built)
 	}
 	built = 0
 	apptest.New(t, apptest.WithModule(counted))
@@ -129,7 +129,7 @@ func TestAModulesLoopsRunInItsServersBackground(t *testing.T) {
 			background.RunGitHubSnippetEvictions = func(context.Context, <-chan struct{}) { ran = true }
 		}}
 	}}
-	background := app.MountModules(append(app.Modules(), looping))(http.NewServeMux(), t.Context(), core.Deps{})
+	background := app.Build(append(app.Modules(), looping), core.Deps{}).Mount(http.NewServeMux(), t.Context())
 	testcleanup.Add(t, background.Wait)
 	if !registered {
 		t.Error("the module's Background got no Background of a registered server")
@@ -161,7 +161,7 @@ func TestTheServerMountsOnlyWhatTheCompositionHolds(t *testing.T) {
 	}
 
 	mux := http.NewServeMux()
-	background := app.MountModules(app.Modules())(mux, t.Context(), core.Deps{})
+	background := app.Build(app.Modules(), core.Deps{}).Mount(mux, t.Context())
 	testcleanup.Add(t, background.Wait)
 	method, path, _ := strings.Cut(left, " ")
 	response := httptest.NewRecorder()
