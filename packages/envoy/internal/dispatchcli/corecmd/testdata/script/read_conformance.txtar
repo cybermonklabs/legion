@@ -48,7 +48,8 @@ dispatch-exit 2 doc-read --issue DSP-5
 stderr 'dispatch read DSP-5/spec'
 dispatch-exit 2 doc-read
 ! stdout .
-stderr 'dispatch read REF\[@vN\]'
+stderr 'dispatch read REF'
+stderr 'dispatch read KEY/spec'
 dispatch-exit 2 doc-read DSP-5/plan
 ! stdout .
 stderr 'dispatch read DSP-5/plan'

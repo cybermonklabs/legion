@@ -22,6 +22,8 @@ type leafRegistrar struct {
 
 func (r *leafRegistrar) Root() *cobra.Command { return r.root }
 
+func (r *leafRegistrar) Migrate(...clikit.MigrationRow) {}
+
 func (r *leafRegistrar) Add(parent, command *cobra.Command, leaf dispatchcli.Command) {
 	parent.AddCommand(command)
 	clikit.AddOutputFlags(command)

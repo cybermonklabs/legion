@@ -41,9 +41,9 @@ func addRead(r dispatchcli.Registrar) {
 		clikit.MigrationRow{Old: "dispatch read --comment ID", Class: clikit.MigrationRetired, New: []string{"dispatch read ID"}},
 		clikit.MigrationRow{Old: "dispatch read --message ID", Class: clikit.MigrationRetired, New: []string{"dispatch read ID"}},
 		clikit.MigrationRow{Old: "dispatch doc-read REF", Class: clikit.MigrationRetired, New: []string{"dispatch read REF"}, Note: "With an issue key as REF, the new form is dispatch read KEY/spec."},
-		clikit.MigrationRow{Old: "dispatch doc-read", Class: clikit.MigrationRetired, New: []string{"dispatch read REF[@vN]", "dispatch read KEY/spec"}},
+		clikit.MigrationRow{Old: "dispatch doc-read", Class: clikit.MigrationRetired, New: []string{"dispatch read REF", "dispatch read KEY/spec"}, Note: "Add @vN to REF to read version N."},
 		clikit.MigrationRow{Old: "dispatch doc-read --issue KEY", Class: clikit.MigrationRetired, New: []string{"dispatch read KEY/spec"}},
-		clikit.MigrationRow{Old: "dispatch handoff-read", Class: clikit.MigrationRetired, New: []string{"dispatch read KEY/handoff/PHASE[@vN]"}},
+		clikit.MigrationRow{Old: "dispatch handoff-read", Class: clikit.MigrationRetired, New: []string{"dispatch read KEY/handoff/PHASE"}, Note: "Add @vN to read version N."},
 		clikit.MigrationRow{Old: "dispatch handoff-read --issue KEY --phase PHASE", Class: clikit.MigrationRetired, New: []string{"dispatch read KEY/handoff/PHASE"}},
 		clikit.MigrationRow{Old: "dispatch start-state", Class: clikit.MigrationRetired, Note: "dispatch read KEY prints why the issue waits."},
 	)
