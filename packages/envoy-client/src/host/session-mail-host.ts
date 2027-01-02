@@ -91,6 +91,7 @@ import {
   linesOfWishes,
   lostProjectsNotice,
   type NativeStep,
+  openAsksOf,
   type OwnAsks,
   savedListOf,
   stepOfNews,
@@ -263,7 +264,8 @@ export interface OpenSessionMail {
   readonly removals: Pick<Removals, "connected" | "start"> | undefined;
   change(
     wanted: readonly Pick<TopicChange, "topic" | "kind">[],
-    handOn: (changes: readonly TopicChange[]) => void
+    handOn: (changes: readonly TopicChange[]) => void,
+    when?: "unless-asked"
   ): Promise<{ readonly refused: readonly string[] }>;
   saveAsked(asked: readonly string[]): Promise<void>;
   releaseRole(role: RoleName): void;
@@ -597,11 +599,17 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     return empty.value;
   };
 
-  const append = async (...news: readonly NewRecord[]): Promise<void> => {
+  const appendWhile = async (
+    may: ((current: RecordView) => boolean) | undefined,
+    ...news: readonly NewRecord[]
+  ): Promise<boolean> => {
     const saved = news.map(({ kind, payload, at = now() }) =>
       hostRecord(binding, kind, payload, at, newId())
     );
-    await ask(savesOnce(records, binding, saved));
+    return (await ask(savesOnce(records, binding, saved, may))).kind !== "refused";
+  };
+  const append = async (...news: readonly NewRecord[]): Promise<void> => {
+    await appendWhile(undefined, ...news);
   };
 
   const writes = new Set<Promise<unknown>>();
@@ -782,6 +790,13 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   const keep = async (step: NativeStep): Promise<void> => {
     await append(step);
     showOwed();
+  };
+  const atLibrary = new Set<string>();
+  const handOnce = (changes: readonly TopicChange[], handOn = setup.handOn): void => {
+    const unsent = changes.filter(({ id }) => !atLibrary.has(id));
+    if (unsent.length === 0) return;
+    for (const { id } of unsent) atLibrary.add(id);
+    handOn(unsent);
   };
 
   const open = new Set<OpenMail>();
@@ -2069,20 +2084,32 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       if (!isNewsOld || clock.now() > nextOldSaveBy) mailFlows();
       nextOldSaveBy = Infinity;
       await inOrder(async () => {
-        const current = await view();
-        if (saved.listWasAsked === true) slept = listGivenBack(current);
-        const { step, asks } = stepOfNews(current, saved, {
-          newId,
-          wordsOfGap: (gap) =>
-            sessionGapText(
-              gap,
-              [lossOf(gap, gap.followsSlept, current)],
-              current,
-              saved.list?.topics ?? slept
-            ),
-        });
-        if (step !== undefined) await keep(step);
-        if (asks.length > 0) setup.handOn(asks);
+        const saveOnce = async (): Promise<readonly TopicChange[] | undefined> => {
+          const current = await view();
+          if (saved.listWasAsked === true) slept = listGivenBack(current);
+          const { step, asks } = stepOfNews(current, saved, {
+            newId,
+            wordsOfGap: (gap) =>
+              sessionGapText(
+                gap,
+                [lossOf(gap, gap.followsSlept, current)],
+                current,
+                saved.list?.topics ?? slept
+              ),
+          });
+          if (step === undefined) return asks;
+          const isStillSaved = (now: RecordView): boolean => {
+            const topics = savedFollows(now).state?.topics ?? [];
+            return asks.every(({ topic }) => topics.includes(topic));
+          };
+          const isKept = await appendWhile(asks.length === 0 ? undefined : isStillSaved, step);
+          return isKept ? asks : undefined;
+        };
+        let asks = await saveOnce();
+        while (asks === undefined) asks = await saveOnce();
+        showOwed();
+        for (const { id } of saved.changes ?? []) atLibrary.add(id);
+        handOnce(asks);
       });
       if (saved.gap !== undefined || saved.followsGone === true) removals?.ask();
       nextOldSaveBy = clock.now() + NEXT_SAVE_WITHIN_MS;
@@ -2093,6 +2120,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         const { step, answer } = wholeListStep(await view(), newId);
         slept = answer === "not-known" ? [] : answer.map(({ topic }) => topic);
         if (step !== undefined) await keep(step);
+        if (answer !== "not-known") for (const { id } of answer) atLibrary.add(id);
         return answer;
       }),
   };
@@ -2148,6 +2176,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   replacedSessions = native.replaced.map(({ session }) => session);
   if (native.oldestOpenStoredAt !== undefined)
     unhandled.set(BEFORE_START, { storedAt: native.oldestOpenStoredAt });
+  for (const id of native.changes.keys()) atLibrary.add(id);
   const isNew = setup.startsFirst && list === undefined;
   const options: SessionMailOptions = {
     changes: [...native.changes.values()],
@@ -2177,7 +2206,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     const asks = new Map(topics.map((topic) => [topic, setup.removals?.lastAskAt(topic)]));
     return { names, askedAt: (topic) => asks.get(topic) };
   };
-  const change: OpenSessionMail["change"] = (wanted, handOn) => {
+  const change: OpenSessionMail["change"] = (wanted, handOn, when) => {
     const asks = ownAsks(
       setup.removals?.followed.asked() ?? [],
       wanted.map(({ topic }) => topic)
@@ -2186,18 +2215,23 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       const wishes = wanted.filter(({ topic }) => topic !== "");
       const refused = wanted.flatMap(({ topic }) => (topic === "" ? [topic] : []));
       if (wishes.length === 0) return { refused };
-      const { lines, changes } = linesOfWishes(await view(), wishes, newId, asks);
+      const current = await view();
+      const open = when === "unless-asked" ? openAsksOf(current, wishes) : [];
+      const isOpen = new Set(open.map(({ topic }) => topic));
+      const toMake = wishes.filter(({ topic }) => !isOpen.has(topic));
+      handOnce(open, handOn);
+      if (toMake.length === 0) return { refused };
+      const { lines, changes } = linesOfWishes(current, toMake, newId, asks);
       await append(...lines);
       showOwed();
-      handOn(changes);
+      handOnce(changes, handOn);
       return { refused };
     });
   };
   if (setup.removals !== undefined) {
-    const { handOn, removals: removalHost } = setup;
-    removals = createNativeRemovals(removalHost, {
+    removals = createNativeRemovals(setup.removals, {
       binding,
-      handOn,
+      handOn: handOnce,
       inOrder,
       newId,
       now,
@@ -2212,7 +2246,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       unfollow: (topics) =>
         change(
           topics.map((topic) => ({ topic, kind: "unfollow" })),
-          handOn
+          setup.handOn
         ),
     });
   }

@@ -101,7 +101,7 @@ claude-envoy is the same design for Claude Code.
   Each hand-back names the process that gave the role up, and the listener frees only that process's claim, so a session id that another process has resumed keeps its role and the refusal stands.
 
 - A live process does not read what another live process of its session saves, so an order that needs a turn of the agent in both is not handled.
-  By Oh My Pi's guide (`session.md`), a process never writes a session that another live process holds: since 18.5.0 its first write moves it to a new session id, or ends it under `OMP_SESSION_EXCLUSIVE=1`.
+  By Oh My Pi's guide (`session.md`), a process never writes a session that another live process holds: its first write moves it to a new session id, or ends it under `OMP_SESSION_EXCLUSIVE=1`.
   With SQL storage, a second process does not even start under the held id.
   With file storage and without that variable, a second process can run under the same id until its first write: it registers, and it can carry out a person's request.
   Two processes with different home or state directories do not see each other's hold, and nothing here covers them.
