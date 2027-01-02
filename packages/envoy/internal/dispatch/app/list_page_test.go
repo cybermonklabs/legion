@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchhandlers"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/resource"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -46,7 +47,7 @@ func TestAnOperationReadsThePageThatItsQueryNames(t *testing.T) {
 	set := routing.NewSet("scratch", routing.Policy{})
 	policy := routing.Policy{
 		Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightDeployment, Kind: routing.KindCollection, Key: "{name}",
-		Orders: resource.PagedBy(scratchhandlers.ByName(false)).Orders(),
+		Orders: []keyset.Order{scratchhandlers.ByName(false)},
 		Read:   routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 	}
 	var bindings []routing.Binding
