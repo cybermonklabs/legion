@@ -10,6 +10,8 @@ The script has one row for each part of Legion v1:
 - Legion's parts of the plugins for Oh My Pi, Claude Code and Codex.
   `packages/pi-legion` stays for a controller that a person starts.
   Each file and each operation of the tool `legion` in it counts, except those that the script lists in `KEPT_PI_FILES` and `KEPT_OPERATIONS`.
+  Its folder `agents/` stays too, because the worker image writes the task agents of each role from it.
+  The name of an agent's operation does not count in the two files of `NAMES_OPERATIONS_ONLY`: a test that the controller is refused it, and a count of old records.
 
 - The version checks between the daemon and these plugins.
   The one version number that the daemon still sends, `daemonApiVersion`, does not count.

@@ -46,6 +46,8 @@ PI_FILES = re.compile(rf'{PI}(src|extensions|preload)/')
 KEPT_PI_FILES = {PI + 'extensions/legion.ts', PI + 'preload/not-dumpable.ts', *(f'{PI}src/{name}.ts' for name in (
     'classify', 'controller-session', 'host-stop', 'model-fallback', 'repository-skills', 'role-skills', 'session-title', 'tools', 'turn-end'))}
 OPERATIONS = re.compile(r'^const OPERATIONS\b(.*?);$', re.M | re.S)
+NAMES_OPERATIONS_ONLY = (PI + 'src/tools.test.ts', PI + 'scripts/forward-count/forward-count.ts')
+OPERATION_PLACES = re.compile(rf'(?!(?:{"|".join(map(re.escape, NAMES_OPERATIONS_ONLY))})$){SCRIPTS.pattern}')
 KEPT_OPERATIONS = {'read_state', 'read_build', 'replace_pod', 'fresh_session', 'compact', 'stop', 'retry', 'pause', 'resume', 'set_p0_bound',
                    'clear_p0_bound', 'replay_give_up', 'discard_give_up'}
 
@@ -57,13 +59,12 @@ ROWS = (
      'files': (*(f'{CLAUDE}src/{name}' for name in (
          'legion/', 'legion-claim.ts', 'legion-inbox.ts', 'legion-phase-hook.ts', 'legion-role-claim.ts', 'legion-tool.ts')),
                *(f'{SHARED}{name}.ts' for name in (
-                   'handoff-record', 'legion-claim-core', 'legion-phase-ops', 'phase-reminder', 'phase-stall', 'session-activity', 'stall-limits',
-                   'task-report-store')),
+                   'handoff-record', 'legion-phase-ops', 'phase-reminder', 'phase-stall', 'session-activity', 'task-report-store')),
                *(f'{PI}src/{name}.ts' for name in (
                    'arm-prompt-exposure', 'capability-report', 'claim-session', 'first-reflection', 'goal-context-hook',
-                   'stall-evidence', 'turn-outcome', 'vendor-base-trial', 'workspace-recreated')), PI + 'agents/'),
+                   'stall-evidence', 'turn-outcome', 'vendor-base-trial', 'workspace-recreated'))),
      'pi': True,
-     'words': {'"phase-worker"': SCRIPTS, **{f'"{name}"': SCRIPTS for name in (
+     'words': {'"phase-worker"': SCRIPTS, **{f'"{name}"': OPERATION_PLACES for name in (
          'handoff_complete', 'sign_off', 'declare_wait', 'register_plan', 'take_task', 'request_backward_move', 'report_defect', 'withdraw_defect',
          'close_root', 'ready_for_update')}},
      'image': ('opt/legion/pi-legion/', 'opt/legion/claude-envoy/legion/')},
@@ -489,6 +490,11 @@ def self_test():
             expect(f'the control lacks {path}', 'UNKNOWN', 'uses a wrong name',
                    judge(reading_of('3' * 40, {name: body for name, body in old.items() if name != path}, both[0]), now))
         expect('another file of pi-legion is left', 'FAIL', 'src/other.ts', judge(control, reading_of('1' * 40, clean | {PI + 'src/other.ts': 'x\n'}, both[1])))
+        expect('files that only name operations of an agent', 'PASS', '', judge(control, reading_of('1' * 40, clean | {
+            path: '"handoff_complete" "request_backward_move"\n' for path in NAMES_OPERATIONS_ONLY}, both[1])))
+        for path in (PI + 'scripts/skill-scenarios/score.ts', PI + 'src/tools.ts.test.ts', *(path.replace('.ts', '.tsx') for path in NAMES_OPERATIONS_ONLY)):
+            expect(f'an operation of an agent is left in {path}', 'FAIL', 'handoff_complete', judge(control, reading_of('1' * 40, clean | {
+                path: '"handoff_complete"\n'}, both[1])))
         expect('an operation of an agent is left', 'FAIL', 'escalate', judge(control, reading_of('1' * 40, clean | {
             PI + 'src/tools.ts': old[PI + 'src/tools.ts']}, both[1])))
         expect('the control lacks an operation of an agent', 'UNKNOWN', '"operations of the tool legion', judge(reading_of('4' * 40, old | {
