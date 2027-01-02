@@ -12,11 +12,12 @@
   },
   {
     "caller": "judge",
-    "request": "GET /api/v2/issues/BRK-1/artifacts?slug=spec&include=text",
+    "request": "GET /api/v2/artifacts?issue=BRK-1&slug=spec&include=text",
     "status": 200,
     "body": {
       "items": [
         {
+          "issue_key": "BRK-1",
           "kind": "doc",
           "markdown": "# Public fixture\n\nThe model may read this.\n",
           "slug": "spec"
@@ -68,7 +69,7 @@
   },
   {
     "caller": "project-access",
-    "request": "GET /api/v2/access/person?person=alice",
+    "request": "GET /api/internal/access/person?person=alice",
     "status": 200,
     "body": {
       "as_of": "2000-01-01T00:00:00Z",
@@ -78,7 +79,7 @@
   },
   {
     "caller": "project-access",
-    "request": "GET /api/v2/projects/PRIV/membership",
+    "request": "GET /api/internal/projects/PRIV/membership",
     "status": 200,
     "body": {
       "member_kind": "none",
@@ -92,7 +93,7 @@
   },
   {
     "caller": "project-access",
-    "request": "GET /api/v2/projects/BRK/membership",
+    "request": "GET /api/internal/projects/BRK/membership",
     "status": 200,
     "body": {
       "member_kind": "none",

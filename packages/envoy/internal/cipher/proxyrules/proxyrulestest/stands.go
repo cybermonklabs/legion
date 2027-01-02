@@ -576,7 +576,7 @@ func (u *UpgradeStand) Answer(w http.ResponseWriter, r *http.Request, seen Reque
 
 // DispatchIssue is one issue a DispatchStand holds.
 type DispatchIssue struct {
-	// Key is the issue's own key, the {key} both routes name it by.
+	// Key is the issue's own key, which both reads of an issue name it by.
 	Key string
 	// Title and Status are the other two fields the issue read answers of it. A reader of
 	// these two routes treats the status done as work that is over, so a fixture holding one
@@ -616,7 +616,7 @@ type DispatchOptions struct {
 
 // DispatchStand is the three reads the broker's model judge makes of Dispatch: GET
 // /api/v2/issues/{key}, which answers the issue, GET
-// /api/v2/issues/{key}/artifacts?slug=spec&include=text, which answers a page that holds that
+// /api/v2/artifacts?issue={key}&slug=spec&include=text, which answers a page that holds that
 // issue's spec document, and GET /api/v2/asks/{id}, which answers one ask of an issue. It answers
 // all three from a fixture, since a Dispatch of its own would want Postgres and a sign-in, and it
 // keeps the one thing of the real API a fixture could quietly lose: a request carrying no bearer
@@ -624,8 +624,8 @@ type DispatchOptions struct {
 // refusal rather than an issue.
 //
 // Each answer carries the fields of the real one that a reader of those routes reads: key, title
-// and status of the issue, slug and markdown of the document, and the id, issue, state, question,
-// options and answer of the ask. A caller that needs another field is reading a route this stand
+// and status of the issue, the issue, slug and markdown of the document, and the id, issue, state,
+// question, options and answer of the ask. A caller that needs another field is reading a route this stand
 // does not stand in for.
 type DispatchStand struct {
 	issues map[string]DispatchIssue
@@ -675,10 +675,10 @@ func (d *DispatchStand) Answer(w http.ResponseWriter, _ *http.Request, seen Requ
 	case kind == dispatchDocumentsRoute:
 		documents := []any{}
 		if issue.Spec != "" {
-			documents = append(documents, map[string]any{"slug": "spec", "kind": "doc", "markdown": issue.Spec})
+			documents = append(documents, map[string]any{"issue_key": issue.Key, "slug": "spec", "kind": "doc", "markdown": issue.Spec})
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"items": documents, "total": len(documents), "limit": 50, "offset": 0})
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": documents, "total": len(documents), "next": nil})
 	default:
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -729,14 +729,13 @@ func dispatchRoute(seen Request) (name string, kind int, ok bool) {
 	if id, found := strings.CutPrefix(seen.Path, "/api/v2/asks/"); found {
 		return id, dispatchAskRoute, id != "" && !strings.Contains(id, "/")
 	}
-	rest, found := strings.CutPrefix(seen.Path, "/api/v2/issues/")
-	if !found {
-		return "", 0, false
+	if seen.Path == "/api/v2/artifacts" {
+		key, ofIssue := strings.CutPrefix(seen.Query, "issue=")
+		key, ofSpec := strings.CutSuffix(key, "&slug=spec&include=text")
+		return key, dispatchDocumentsRoute, ofIssue && ofSpec && key != "" && !strings.Contains(key, "&")
 	}
-	if key, found := strings.CutSuffix(rest, "/artifacts"); found {
-		return key, dispatchDocumentsRoute, key != "" && !strings.Contains(key, "/") && seen.Query == "slug=spec&include=text"
-	}
-	return rest, dispatchIssueRoute, rest != "" && !strings.Contains(rest, "/")
+	key, found := strings.CutPrefix(seen.Path, "/api/v2/issues/")
+	return key, dispatchIssueRoute, found && key != "" && !strings.Contains(key, "/")
 }
 
 // dispatchError is a refusal as /api/v2 writes one: an application/problem+json document.

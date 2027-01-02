@@ -27,7 +27,7 @@ func TestJudgeDispatchCheckRequiresTheExpectedIssueSpecAndAnsweredAsk(t *testing
 	const issue = "EX-42"
 	const ask = "0ca0c519-0940-43a0-8d2d-ea8e99a2a34a"
 	const publicIssue = `{"key":"EX-42","title":"Fixture","status":"ready"}`
-	const spec = `{"items":[{"slug":"spec","kind":"doc","markdown":"# A spec"}],"total":1,"limit":50,"offset":0}`
+	const spec = `{"items":[{"issue_key":"EX-42","slug":"spec","kind":"doc","markdown":"# A spec"}],"total":1,"next":null}`
 	const answered = `{"id":"0ca0c519-0940-43a0-8d2d-ea8e99a2a34a","issue_key":"EX-42","state":"answered","question":"A question?","answer":{"user":"ada@example.com","text":"Yes"}}`
 	for _, tc := range []struct {
 		name, issue, spec, ask string
@@ -36,8 +36,9 @@ func TestJudgeDispatchCheckRequiresTheExpectedIssueSpecAndAnsweredAsk(t *testing
 		{"all three reads", publicIssue, spec, answered, true},
 		{"wrong issue", `{"key":"EX-41","title":"Fixture","status":"ready"}`, spec, answered, false},
 		{"spec read refused", publicIssue, "", answered, false},
-		{"spec missing", publicIssue, `{"items":[],"total":0,"limit":50,"offset":0}`, answered, false},
-		{"spec malformed", publicIssue, `{"items":[{"slug":"spec","kind":"doc"}]}`, answered, false},
+		{"spec missing", publicIssue, `{"items":[],"total":0,"next":null}`, answered, false},
+		{"spec malformed", publicIssue, `{"items":[{"issue_key":"EX-42","slug":"spec","kind":"doc"}]}`, answered, false},
+		{"spec of another issue", publicIssue, strings.Replace(spec, "EX-42", "EX-41", 1), answered, false},
 		{"spec has trailing data", publicIssue, spec + ` null`, answered, false},
 		{"ask missing", publicIssue, spec, "", false},
 		{"ask unanswered", publicIssue, spec, `{"id":"0ca0c519-0940-43a0-8d2d-ea8e99a2a34a","issue_key":"EX-42","state":"open"}`, false},
@@ -47,9 +48,9 @@ func TestJudgeDispatchCheckRequiresTheExpectedIssueSpecAndAnsweredAsk(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			mux := http.NewServeMux()
 			for path, body := range map[string]string{
-				"/api/v2/issues/" + issue:                tc.issue,
-				"/api/v2/issues/" + issue + "/artifacts": tc.spec,
-				"/api/v2/asks/" + ask:                    tc.ask,
+				"/api/v2/issues/" + issue: tc.issue,
+				"/api/v2/artifacts":       tc.spec,
+				"/api/v2/asks/" + ask:     tc.ask,
 			} {
 				mux.HandleFunc("GET "+path, func(w http.ResponseWriter, _ *http.Request) {
 					if body == "" {
@@ -99,7 +100,7 @@ func TestTheBinaryChecksJudgeDispatchWithoutAModel(t *testing.T) {
 	}
 	dispatch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") == "Bearer fixture-access-token" {
-			if r.URL.Path == "/api/v2/projects/EX/membership" {
+			if r.URL.Path == "/api/internal/projects/EX/membership" {
 				_, _ = w.Write([]byte(`{"visible":true}`))
 			} else {
 				w.WriteHeader(http.StatusUnauthorized)
@@ -115,8 +116,8 @@ func TestTheBinaryChecksJudgeDispatchWithoutAModel(t *testing.T) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/v2/issues/" + issue:
 			_, _ = w.Write([]byte(`{"key":"EX-42","title":"Public fixture","status":"ready"}`))
-		case "GET /api/v2/issues/" + issue + "/artifacts":
-			_, _ = w.Write([]byte(`{"items":[{"slug":"spec","kind":"doc","markdown":"# Public spec"}],"total":1,"limit":50,"offset":0}`))
+		case "GET /api/v2/artifacts":
+			_, _ = w.Write([]byte(`{"items":[{"issue_key":"EX-42","slug":"spec","kind":"doc","markdown":"# Public spec"}],"total":1,"next":null}`))
 		case "GET /api/v2/asks/" + ask:
 			_, _ = w.Write([]byte(`{"id":"0ca0c519-0940-43a0-8d2d-ea8e99a2a34a","issue_key":"EX-42","state":"answered","question":"May the judge read this?","answer":{"user":"ada@example.com"}}`))
 		default:

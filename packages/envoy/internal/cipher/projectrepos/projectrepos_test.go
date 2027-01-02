@@ -76,7 +76,10 @@ func TestProjectRepositoriesClientRefusesWhatIsNoWholeAnswer(t *testing.T) {
 	}{
 		{"Dispatch's 503", http.StatusServiceUnavailable, `{"code":"REPOSITORIES_UNRESOLVED","error":"too deep"}`},
 		{"a project Dispatch does not hold", http.StatusNotFound, `{"code":"PROJECT_NOT_FOUND","error":"no such project"}`},
-		{"a Dispatch that serves no such route", http.StatusNotFound, "404 page not found\n"},
+		{"a Dispatch that serves no such route", http.StatusNotFound, `{"code":"NO_ROUTE","error":"no route for GET /api/internal/projects/PRIV/repositories"}`},
+		{"an older Dispatch that serves no such route", http.StatusNotFound, `{"code":"NOT_FOUND","error":"no route for GET /api/internal/projects/PRIV/repositories"}`},
+		{"a router's 404 with no code", http.StatusNotFound, "404 page not found\n"},
+		{"a question Dispatch does not take", http.StatusBadRequest, `{"code":"INVALID_INPUT","input":"key","error":"no project key"}`},
 		{"Dispatch refusing the broker's token", http.StatusForbidden, `{"code":"FORBIDDEN","error":"not an access account"}`},
 		{"a body that is no JSON", http.StatusOK, `{"project":"PRIV","repositories":["acme/pub"`},
 		{"a body that is no object", http.StatusOK, `["acme/pub"]`},
