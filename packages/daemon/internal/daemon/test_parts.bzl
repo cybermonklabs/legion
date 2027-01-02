@@ -153,6 +153,7 @@ _ATTESTATION = {
     "daemon_actual_dependency_waiters_test": "TestEachWaiterStartsOnlyOnTheDeliveryItsDependencyNames",
     "daemon_agents_keys_test": "TestTheAgentsOfOneIssueFollowTheirKeysAndTheArchitectAcceptsItsOwnTask",
     "daemon_agents_lost_session_test": "TestALostOrIncompatibleKeyedSessionGetsAFreshAgentAndTheArchitectIsToldOnce",
+    "daemon_controller_held_statistics_test": "TestAControllerIssueCommitsItsEventsAndRecoveryWhileItsStatisticsReadIsHeld",
     "daemon_custom_merge_plan_test": "TestAnEditedCustomPlanStartsItsMergeTaskAndRetroTogether",
     "daemon_custom_plan_roles_test": "TestSelectedCustomPlanRolesAttestTheImplementation",
     "daemon_custom_repository_roles_refused_test": "TestSelectedCustomRepositoryRolesThatCannotLaunchAreRefused",

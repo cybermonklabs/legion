@@ -1,0 +1,12 @@
+Fault: a delayed statistics reply is kept on the launch that is current when the reply arrives, so the count of the original launch goes to its replacement.
+Expect: replacement launch [0-9]+ after the delayed reply of launch [0-9]+ = .*, want the replacement with an unknown count
+diff --git a/packages/daemon/internal/daemon/workflow_agent_reads.go b/packages/daemon/internal/daemon/workflow_agent_reads.go
+index 01566ab5bbd2..225720979bfa 100644
+--- a/packages/daemon/internal/daemon/workflow_agent_reads.go
++++ b/packages/daemon/internal/daemon/workflow_agent_reads.go
+@@ -388,2 +388,5 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token,
+ 				key := record.LaunchKey{Claim: launch.token, Generation: launch.totals.Generation}
++				if current, ok := sup.supervisedMachine(launch.token); ok {
++					key.Generation = current.View().Generation
++				}
+ 				switch {
