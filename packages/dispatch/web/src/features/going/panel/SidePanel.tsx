@@ -87,7 +87,7 @@ function PanelBody({
   const login = useQuery(whoAmIQuery()).data?.login;
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const taken = useRef<string | undefined>(undefined);
-  const [firstDraft, setFirstDraft] = useState("");
+  const [firstDraft, setFirstDraft] = useState(state.draft ?? "");
   const follow = useFollowInPlace();
   const panel = useRef<HTMLElement>(null);
   useEffect(() => {
