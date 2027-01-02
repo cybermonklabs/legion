@@ -549,7 +549,7 @@ func (r *recordReader) object(record string, raw json.RawMessage, keys ...string
 			continue
 		}
 		reason := "its parts are " + strings.Join(keys, ", ")
-		if key == retiredPartConsumers {
+		if key == retiredPartConsumers && slices.Contains(keys, recordPartFollow) {
 			reason = noConsumerOfItsOwn
 		}
 		r.refuse(record, "%q is no part of it; %s", key, reason)

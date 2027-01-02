@@ -35,7 +35,7 @@ func Connect(servers []string, tokens natscred.TokenReader, options ...nats.Opti
 	if list := slices.IndexFunc(servers, func(server string) bool { return strings.Contains(server, ",") }); list >= 0 {
 		return nil, fmt.Errorf("programclient: the address %d of %d holds a comma, which the NATS client reads as a list: give each server an address of its own, and write a comma in a credential as %%2C", list+1, len(servers))
 	}
-	dialled, position, why := natsurl.Check(servers)
+	dialled, position, why := natsurl.CheckEntries(servers)
 	switch {
 	case why != "":
 		return nil, fmt.Errorf("programclient: the address %d of %d: %s", position, len(servers), why)

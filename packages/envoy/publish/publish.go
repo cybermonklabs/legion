@@ -178,7 +178,7 @@ type Reason string
 const (
 	// ReasonSubject is a subject neither contracts.LegionStateSubject nor native.AgentInputSubject
 	// built, for a program a topic outside native.ProgramTopicPrefix or with a wildcard, or one past
-	// native.SubjectMaxBytes.
+	// native.SubjectMaxBytes or past what bus.RequestLineFits takes on this connection.
 	ReasonSubject Reason = "subject"
 	// ReasonPublicationID is an id NewPublicationID did not make for the subject: one with another
 	// destination, a malformed nonce or no dedupe key. It is also a ProgramMessage that NewProgramMessage

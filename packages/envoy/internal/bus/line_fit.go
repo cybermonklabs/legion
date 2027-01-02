@@ -20,19 +20,22 @@ const (
 )
 
 func (c *Client) lineFits(msg *nats.Msg, reply replyShape) error {
-	total := MessageBytes(msg)
-	replyBytes := 0
-	if reply != noReply {
-		replyBytes = inboxPrefixBytes(c.inboxPrefix) + int(reply)
-	}
-	return protocolLineFits(msg.Subject, replyBytes, total-len(msg.Data), total)
+	return lineFits(c.inboxPrefix, msg, reply)
 }
 
 // RequestLineFits refuses a request of msg on conn whose subject makes the protocol line longer than a server
 // reads: the server ends the connection of a client that sends one.
 func RequestLineFits(conn *nats.Conn, msg *nats.Msg) error {
+	return lineFits(conn.Opts.InboxPrefix, msg, muxReply)
+}
+
+func lineFits(inboxPrefix string, msg *nats.Msg, reply replyShape) error {
+	replyBytes := 0
+	if reply != noReply {
+		replyBytes = inboxPrefixBytes(inboxPrefix) + int(reply)
+	}
 	total := MessageBytes(msg)
-	return protocolLineFits(msg.Subject, inboxPrefixBytes(conn.Opts.InboxPrefix)+int(muxReply), total-len(msg.Data), total)
+	return protocolLineFits(msg.Subject, replyBytes, total-len(msg.Data), total)
 }
 
 func inboxPrefixBytes(prefix string) int {

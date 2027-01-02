@@ -10,7 +10,7 @@ A program publishes on Envoy's topics once your deployment's settings have a rec
 Agents and other programs then follow these topics as they follow any other.
 
 A program that only reads needs no record: it gets its messages with the command `envoy-follow` ([Follow Envoy's topics from a program](/legion/dispatch/follow-from-a-program/)).
-A program that wants to read Envoy's log itself, with a NATS consumer of its own, follows the topic with `envoy-follow` instead, which keeps its messages for up to 72 hours while it is away.
+That command also takes the place of a NATS consumer of the program's own: it brings what came in the last 72 hours while the program was away.
 
 ## What you need
 

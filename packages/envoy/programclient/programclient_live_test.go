@@ -183,4 +183,6 @@ func TestNoProgramConnectsWithoutAnAccountOrAServer(t *testing.T) {
 	require.Error(t, err)
 	_, err = programclient.Connect([]string{"nats://127.0.0.1:1", "nats://127.0.0.1:2,nats://127.0.0.1:3"}, signedIn(t))
 	require.ErrorContains(t, err, "the address 2 of 2 holds a comma")
+	_, err = programclient.Connect([]string{"nats://127.0.0.1:1", "reader@127.0.0.1:2"}, signedIn(t))
+	require.ErrorIs(t, err, nats.ErrNoServers, "a second address needs no scheme")
 }
