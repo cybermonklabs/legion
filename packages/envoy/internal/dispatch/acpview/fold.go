@@ -146,6 +146,7 @@ type call struct {
 	at       int64
 	failed   bool
 	cut      bool
+	loaded   bool
 
 	kind      string
 	command   string
@@ -551,14 +552,15 @@ func (f *fold) toolCall(l line, begins bool) {
 	}
 	c := f.calls[u.ToolCallID]
 	if c == nil {
-		c = &call{id: u.ToolCallID, first: l.number, cut: !begins && !f.log.loaded(l.came)}
+		loaded := f.log.loaded(l.came)
+		c = &call{id: u.ToolCallID, first: l.number, loaded: loaded, cut: !begins && !loaded}
 		f.calls[u.ToolCallID] = c
 	}
 	c.shown, c.said = l.number, l.number
 	if begins && c.row == nil {
 		c.startedAt, f.todo = l.came, nil
 		r := f.open
-		if r == nil || f.callEnded || r.size >= rowBytes {
+		if r == nil || f.callEnded || r.size >= rowBytes || l.at < r.at {
 			r = f.startReply(l)
 		}
 		c.row = r
@@ -601,6 +603,9 @@ func (f *fold) end(c *call, l line) {
 		f.placed++
 	}
 	c.shown, c.endedAt = l.number, l.came
+	if c.loaded && c.first == l.number {
+		c.endedAt = 0
+	}
 }
 
 func (c *call) describe(u update) bool {
@@ -822,7 +827,7 @@ func (f *fold) addKid(id string, at int64) *subagent {
 
 func (f *fold) subagentUpdate(l line) {
 	u := l.update
-	kid := f.addKid(u.SessionID, l.at)
+	kid := f.addKid(u.SessionID, l.came)
 	kid.own = true
 	kid.name(u.Title, u.Description)
 	kid.call, kid.tools = cmp.Or(u.Meta.Omp.ToolCallID, kid.call), cmp.Or(u.Meta.Omp.ToolCount, kid.tools)
@@ -835,11 +840,11 @@ func (f *fold) subagentUpdate(l line) {
 	case "":
 	case "running":
 		kid.reported = kid.reported && !kid.ended()
-		kid.set("running", l.at)
+		kid.set("running", l.came)
 	case "idle":
-		kid.set(map[string]string{"end_turn": "completed", "cancelled": "incomplete"}[state.StopReason], l.at)
+		kid.set(map[string]string{"end_turn": "completed", "cancelled": "incomplete"}[state.StopReason], l.came)
 	default:
-		kid.set("pending", l.at)
+		kid.set("pending", l.came)
 	}
 	f.subagents(l.number)
 }
@@ -883,6 +888,7 @@ func (f *fold) taskProgress(l line, output toolOutput) {
 		if task.ID == "" || kid == nil && task.Agent == "" {
 			continue
 		}
+<<<<<<< HEAD
 		kid = f.addKid(task.ID, l.at)
 		if !kid.own {
 			kid.name(task.Description, task.Agent)
@@ -893,6 +899,13 @@ func (f *fold) taskProgress(l line, output toolOutput) {
 		}
 		if i < len(output.Details.Progress) {
 			kid.progress(l.update.ToolCallID, task)
+=======
+		kid = f.addKid(task.ID, l.came)
+		kid.name(task.Description, task.Agent)
+		state := map[string]string{"pending": "pending", "queued": "pending", "running": "running", "completed": "completed", "failed": "failed"}[task.Status]
+		if state = cmp.Or(state, "incomplete"); state != kid.state {
+			kid.set(state, l.came)
+>>>>>>> 4365eba9d8ac
 		}
 		changed = true
 	}
