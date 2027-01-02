@@ -250,11 +250,12 @@ func (c closeWaitRead) fields() []any {
 }
 
 type recomposedCatchUp struct {
-	tree     record.CatchUpTree
-	reason   string
-	decided  string
-	kept     *record.KeptDecisions
-	withheld bool
+	tree          record.CatchUpTree
+	reason        string
+	decided       string
+	kept          *record.KeptDecisions
+	withheld      bool
+	gateApprovals string
 }
 
 func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, payload record.Notice) (record.Issue, treeSnapshot, *recomposedCatchUp, error) {
@@ -315,6 +316,17 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 		}
 		recomposed = &recomposedCatchUp{tree: state, reason: workflow.CatchUpReason(payload.CatchUp.Relaunch, reason),
 			decided: payload.CatchUp.Decided}
+		if slices.ContainsFunc(state.Gates, catchUpGateNamesApproval) {
+			approvals, err := r.catchUpGateApprovals(ctx, tx, issue.Key, state.Gates)
+			if err != nil {
+				return err
+			}
+			encoded, err := json.Marshal(approvals)
+			if err != nil {
+				return fmt.Errorf("encode the approvals of the gates of %s: %w", issue.Key, err)
+			}
+			recomposed.gateApprovals = string(encoded)
+		}
 		if kept := payload.CatchUp.Kept; kept != nil {
 			standing, err := r.keptAfterTakeBack(ctx, tx, *kept)
 			if err != nil {
@@ -355,6 +367,79 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 	return issue, tree, recomposed, nil
 }
 
+func catchUpGateNamesApproval(gate record.CatchUpGate) bool { return gate.Approved > 0 }
+
+func (r *outbox) catchUpGateApprovals(ctx context.Context, tx pgx.Tx, issue string, reported []record.CatchUpGate) ([]record.KeptApproval, error) {
+	gates, err := r.records.GatesOf(ctx, tx, issue)
+	if err != nil {
+		return nil, err
+	}
+	var approvals []record.KeptApproval
+	for _, snapshot := range reported {
+		if !catchUpGateNamesApproval(snapshot) {
+			continue
+		}
+		approval, err := record.GateApprovalIdentity(ctx, tx, gates[snapshot.Step])
+		if err != nil {
+			return nil, err
+		}
+		approvals = append(approvals, approval)
+	}
+	return approvals, nil
+}
+
+type savedCatchUp struct {
+	notice    record.Notice
+	approvals []record.KeptApproval
+}
+
+func readSavedCatchUp(row record.OutboxRow, first record.FirstPublish) (savedCatchUp, error) {
+	var saved savedCatchUp
+	if err := json.Unmarshal([]byte(first.Payload), &saved.notice); err != nil {
+		return savedCatchUp{}, fmt.Errorf("read the saved catch-up of outbox row %d: %w", row.ID, err)
+	}
+	if first.GateApprovals != "" {
+		if err := json.Unmarshal([]byte(first.GateApprovals), &saved.approvals); err != nil {
+			return savedCatchUp{}, fmt.Errorf("read the approvals of the saved catch-up of outbox row %d: %w", row.ID, err)
+		}
+	}
+	return saved, nil
+}
+
+func (s savedCatchUp) namesGateApproval() bool {
+	return s.notice.CatchUp != nil && slices.ContainsFunc(s.notice.CatchUp.Gates, catchUpGateNamesApproval)
+}
+
+func (r *outbox) catchUpApprovalWithdrawn(ctx context.Context, tx pgx.Tx, issue string, saved savedCatchUp) (bool, error) {
+	for _, approval := range saved.approvals {
+		withdrawn, err := r.records.KeptApprovalWithdrawn(ctx, tx, approval)
+		if err != nil || withdrawn {
+			return withdrawn, err
+		}
+	}
+	if len(saved.approvals) != 0 || !saved.namesGateApproval() {
+		return false, nil
+	}
+	gates, err := r.records.GatesOf(ctx, tx, issue)
+	if err != nil {
+		return false, err
+	}
+	for _, snapshot := range saved.notice.CatchUp.Gates {
+		if !catchUpGateNamesApproval(snapshot) {
+			continue
+		}
+		gate := gates[snapshot.Step]
+		if gate.ArtifactID != snapshot.Artifact || gate.ApprovedVersion == nil || *gate.ApprovedVersion != snapshot.Approved {
+			return true, nil
+		}
+		withdrawn, err := record.GateApprovalWithdrawn(ctx, tx, r.records, gate)
+		if err != nil || withdrawn {
+			return withdrawn, err
+		}
+	}
+	return false, nil
+}
+
 func (r *outbox) keptAfterTakeBack(ctx context.Context, tx pgx.Tx, kept record.KeptDecisions) (record.KeptDecisions, error) {
 	standing := record.KeptDecisions{KeptApproval: kept.KeptApproval}
 	if kept.Approved > 0 {
@@ -384,33 +469,52 @@ func (r *outbox) keptAfterTakeBack(ctx context.Context, tx pgx.Tx, kept record.K
 // have received it, so it answers false and the caller publishes the same bytes again under the same key: the side
 // answers the repeat from the copy it keeps, with the session that received it, and that session is told that the
 // answer no longer stands. Telling twice is a lesser fault than a correction lost.
-func (r *outbox) replaceCatchUpAfterTakeBack(ctx context.Context, row record.OutboxRow, queued record.Notice, first record.FirstPublish) (bool, error) {
-	var pinned markedNotice
-	if err := json.Unmarshal([]byte(first.Payload), &pinned); err != nil {
-		return false, fmt.Errorf("read the saved catch-up of outbox row %d: %w", row.ID, err)
-	}
-	if !pinned.NamesKept() {
+func (r *outbox) replaceCatchUpAfterTakeBack(ctx context.Context, row record.OutboxRow, queued record.Notice, first record.FirstPublish, saved savedCatchUp) (bool, error) {
+	if !saved.notice.NamesKept() && !saved.namesGateApproval() {
 		return false, nil
 	}
-	kept := *pinned.CatchUp.Kept
-	reopened, err := store.ReadOnly(ctx, r.pool, "check the saved catch-up for a reopened ask", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		standing, err := r.keptAfterTakeBack(ctx, tx, kept)
-		return len(standing.Decisions) < len(kept.Decisions) || standing.Approved < kept.Approved, err
+	reopened, err := store.ReadOnly(ctx, r.pool, "check the saved catch-up for a take-back", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		if saved.notice.NamesKept() {
+			kept := *saved.notice.CatchUp.Kept
+			standing, err := r.keptAfterTakeBack(ctx, tx, kept)
+			if err != nil || len(standing.Decisions) < len(kept.Decisions) || standing.Approved < kept.Approved {
+				return true, err
+			}
+		}
+		return r.catchUpApprovalWithdrawn(ctx, tx, row.Issue, saved)
 	})
 	if err != nil || !reopened {
 		return false, err
 	}
+	var legacyCreatedAt time.Time
+	if !saved.notice.NamesKept() && first.GateApprovals == "" {
+		id, createdAt, _, ok := record.ParseOutboxKey(first.DedupeKey)
+		if !ok || id != row.ID || createdAt.IsZero() {
+			return false, nil
+		}
+		kept, err := store.PublishedNoticeKeyKept(ctx, r.pool, first.DedupeKey)
+		if err != nil || kept {
+			return false, err
+		}
+		legacyCreatedAt = createdAt
+	}
 	_, key := queued.Published(row.ID)
 	var sending bool
 	err = r.writeSettlement(ctx, row.Issue, row.ID, func(ctx context.Context, tx pgx.Tx) error {
+		if err := record.LockCatchUps(ctx, tx, row.Issue); err != nil {
+			return err
+		}
 		told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)
 		if err != nil || told {
 			return err
 		}
-		if sending, err = r.records.Processed(ctx, tx, record.KeptSendingSource, key); err != nil || sending {
-			return err
+		if !legacyCreatedAt.IsZero() {
+			if err := tx.QueryRow(ctx, `select $1::timestamptz < now() - make_interval(secs => $2)`,
+				legacyCreatedAt, store.PublishedNoticeKeyRetention.Seconds()).Scan(&sending); err != nil || sending {
+				return err
+			}
 		}
-		if err := record.LockCatchUps(ctx, tx, row.Issue); err != nil {
+		if sending, err = r.records.Processed(ctx, tx, record.KeptSendingSource, key); err != nil || sending {
 			return err
 		}
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
@@ -457,13 +561,13 @@ func (r *outbox) replaceCatchUpAfterTakeBack(ctx context.Context, row record.Out
 // session holds the architect's role by then. What still stands is recorded as told to architect and that session,
 // so that the intake of a later take-back tells it (record.TellTakenBack). A catch-up that was not told, or that
 // nobody read, tells nothing.
-func (r *outbox) tellTakenBack(ctx context.Context, row record.OutboxRow, payload record.Notice, first record.FirstPublish, architect claim.Token) error {
-	var pinned markedNotice
-	if err := json.Unmarshal([]byte(first.Payload), &pinned); err != nil {
-		return fmt.Errorf("read the sent catch-up of outbox row %d: %w", row.ID, err)
-	}
-	if !pinned.NamesKept() {
+func (r *outbox) tellTakenBack(ctx context.Context, row record.OutboxRow, payload record.Notice, saved savedCatchUp, architect claim.Token) error {
+	if !saved.notice.NamesKept() && len(saved.approvals) == 0 {
 		return nil
+	}
+	var kept record.KeptDecisions
+	if saved.notice.NamesKept() {
+		kept = *saved.notice.CatchUp.Kept
 	}
 	_, key := payload.Published(row.ID)
 	var opened record.KeptDecisions
@@ -480,7 +584,11 @@ func (r *outbox) tellTakenBack(ctx context.Context, row record.OutboxRow, payloa
 		if session, err = record.KeptToldSession(ctx, tx, key); err != nil {
 			return err
 		}
-		opened, err = record.TellTakenBackOfCatchUp(ctx, tx, r.records, row.Issue, key, string(architect), session, *pinned.CatchUp.Kept, r.now())
+		approvals := saved.approvals
+		if session == "" {
+			approvals = nil
+		}
+		opened, err = record.TellTakenBackOfCatchUpWithGateApprovals(ctx, tx, r.records, row.Issue, key, string(architect), session, kept, approvals, r.now())
 		return err
 	}); err != nil {
 		return fmt.Errorf("tell %s that a decision the catch-up of outbox row %d named no longer stands: %w", architect, row.ID, err)

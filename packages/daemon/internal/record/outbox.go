@@ -294,6 +294,7 @@ type FirstPublish struct {
 	Topic            string           `json:"topic,omitempty"`
 	QueuedRole       string           `json:"queued_role,omitempty"`
 	TaskNoticeTarget TaskNoticeTarget `json:"task_notice_target,omitzero"`
+	GateApprovals    string           `json:"gate_approvals,omitempty"`
 }
 
 // TaskNoticeTarget keeps an uncertain send tied to the process it addressed.

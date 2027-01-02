@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/store/keptapproval"
 )
 
 type RelayOutcome int
@@ -113,24 +114,11 @@ type QueuedChanges struct {
 // KeptApproval names an approval of a root's document kept for its next start. AnswerAt is the recorded
 // review time, and Ask is the request it answered, if any. ReviewIssue and Reviewer identify the review
 // when the daemon recorded its reviewer.
-type KeptApproval struct {
-	Step        DesignStep `json:"step,omitempty"`
-	Artifact    string     `json:"artifact,omitempty"`
-	Approved    int        `json:"approved,omitempty"`
-	Latest      int        `json:"latest,omitempty"`
-	AnswerAt    time.Time  `json:"answer_at,omitzero"`
-	Ask         string     `json:"ask,omitempty"`
-	ReviewIssue string     `json:"review_issue,omitempty"`
-	Reviewer    string     `json:"reviewer,omitempty"`
-}
-
-// NamesAnswer says that the approval names the answer that gave it.
-func (a KeptApproval) NamesAnswer() bool {
-	return !a.AnswerAt.IsZero()
-}
+type KeptApproval = keptapproval.Approval[DesignStep]
 
 type KeptDecisions struct {
-	Decisions []DecisionMark `json:"decisions,omitempty"`
+	Decisions     []DecisionMark `json:"decisions,omitempty"`
+	GateApprovals []KeptApproval `json:"gate_approvals,omitempty"`
 	KeptApproval
 }
 

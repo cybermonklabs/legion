@@ -3052,6 +3052,9 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		return r.noticeAnswered(ctx, row, payload, tree, architect, notify.Published{}, err)
 	}
 	composed := record.FirstPublish{Message: noticeSummary(payload.Kind, row.Issue), DedupeKey: dedupeKey}
+	if recomposed != nil {
+		composed.GateApprovals = recomposed.gateApprovals
+	}
 	if payload.Kind == record.ProductionVerificationEndedNotice {
 		publish, err := r.verificationNoticeCurrent(ctx, row.Issue, payload.Reason)
 		if err != nil {
@@ -3077,26 +3080,41 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if first.Topic != "" {
 		topic = first.Topic
 	}
-	if err := store.KeepPublishedNoticeKey(ctx, r.pool, first.DedupeKey); err != nil {
-		return fmt.Errorf("keep the key of the notice for %s before its publish: %w", row.Issue, err)
+	var catchUp savedCatchUp
+	if payload.CatchUp != nil {
+		catchUp, err = readSavedCatchUp(row, first)
+		if err != nil {
+			return err
+		}
 	}
-	if payload.NamesKept() {
-		if before, accepted := r.sentBefore(ctx, row); accepted {
-			if err := r.noticeAnswered(ctx, row, payload, tree, architect, before.published, nil); err != nil {
+	answer := func(taken notify.Published, published error) error {
+		if err := r.noticeAnswered(ctx, row, payload, tree, architect, taken, published); err != nil {
+			return err
+		}
+		if !payload.NamesKept() && len(catchUp.approvals) > 0 && published == nil && !taken.Kept && taken.Holder != "" {
+			if err := r.toldKept(ctx, tree.root.Key, key, taken.Holder); err != nil {
 				return err
 			}
-			return r.tellTakenBack(ctx, row, payload, first, architect)
 		}
-		withdrawn, err := r.replaceCatchUpAfterTakeBack(ctx, row, payload, first)
+		return r.tellTakenBack(ctx, row, payload, catchUp, architect)
+	}
+	sending := payload.NamesKept() || catchUp.namesGateApproval()
+	if sending {
+		if before, accepted := r.sentBefore(ctx, row); accepted {
+			return answer(before.published, nil)
+		}
+		withdrawn, err := r.replaceCatchUpAfterTakeBack(ctx, row, payload, first, catchUp)
 		if err != nil {
 			return err
 		}
 		if withdrawn {
 			r.log.Info("outbox catch-up finished without resending an answer that was taken back", "row", row.ID, "issue", row.Issue)
-			return r.tellTakenBack(ctx, row, payload, first, architect)
+			return r.tellTakenBack(ctx, row, payload, catchUp, architect)
 		}
 	}
-	sending := payload.NamesKept()
+	if err := store.KeepPublishedNoticeKey(ctx, r.pool, first.DedupeKey); err != nil {
+		return fmt.Errorf("keep the key of the notice for %s before its publish: %w", row.Issue, err)
+	}
 	if sending {
 		if err := r.keptSending(ctx, row, payload, true); err != nil {
 			return err
@@ -3113,10 +3131,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			return err
 		}
 	}
-	if err := r.noticeAnswered(ctx, row, payload, tree, architect, taken, published); err != nil || !payload.NamesKept() {
-		return err
-	}
-	return r.tellTakenBack(ctx, row, payload, first, architect)
+	return answer(taken, published)
 }
 
 // keptSending marks the catch-up of row as sent before its publish (record.KeptSendingSource), or forgets the
@@ -3124,10 +3139,20 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 func (r *outbox) keptSending(ctx context.Context, row record.OutboxRow, payload record.Notice, sent bool) error {
 	_, key := payload.Published(row.ID)
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := record.LockCatchUps(ctx, tx, row.Issue); err != nil {
+			return err
+		}
+		leased, err := r.records.OutboxLeased(ctx, tx, row.ID, row.LeaseToken)
+		if err != nil || !leased {
+			if err == nil {
+				err = record.ErrOutboxLeaseLost
+			}
+			return err
+		}
 		if !sent {
 			return record.ForgetKeptSending(ctx, tx, key)
 		}
-		_, err := r.records.MarkProcessed(ctx, tx, record.KeptSendingSource, key)
+		_, err = r.records.MarkProcessed(ctx, tx, record.KeptSendingSource, key)
 		return err
 	}); err != nil {
 		return fmt.Errorf("record whether the catch-up of outbox row %d was sent: %w", row.ID, err)

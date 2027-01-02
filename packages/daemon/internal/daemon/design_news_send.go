@@ -218,6 +218,20 @@ func readNewsAtSend(ctx context.Context, tx pgx.Tx, records record.Store, steps 
 		}
 		news := workflow.News{Audience: heard.listener.audience, Tree: heard.issue.Tree, Issue: heard.issue.Key,
 			Phase: standing, Steps: steps, Gates: heard.tree.gates, OpeningOwed: heard.opening != nil}
+		if heard.opening != nil && !heard.opening.Closed {
+			for step, gate := range heard.tree.gates {
+				withdrawn, err := record.GateApprovalWithdrawn(ctx, tx, records, gate)
+				if err != nil {
+					return newsAtSend{}, err
+				}
+				if withdrawn {
+					if news.WithdrawnApprovals == nil {
+						news.WithdrawnApprovals = map[record.DesignStep]bool{}
+					}
+					news.WithdrawnApprovals[step] = true
+				}
+			}
+		}
 		if heard.listener.audience == record.AudienceHolder && standing == phase.Accepting {
 			if news.Back, err = moveBackOf(ctx, tx, records, heard.issue, heard.holder.Task); err != nil {
 				return newsAtSend{}, err

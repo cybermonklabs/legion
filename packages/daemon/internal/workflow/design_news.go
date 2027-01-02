@@ -24,6 +24,8 @@ type News struct {
 	Items       []NewsChange
 	Back        []phase.Phase
 	Members     []NewsMember
+
+	WithdrawnApprovals map[record.DesignStep]bool
 }
 
 type NewsChange struct {
@@ -92,7 +94,7 @@ func RenderNews(news News) string {
 	var paragraphs []string
 	if news.OpeningOwed {
 		merger := news.Audience == record.AudienceHolder && news.Phase == phase.Merging
-		if sentence := gateAtSend(news.Tree, news.Steps, news.Gates, merger); sentence != "" {
+		if sentence := gateAtSend(news.Tree, news.Steps, news.Gates, news.WithdrawnApprovals, merger); sentence != "" {
 			paragraphs = append(paragraphs, sentence)
 		}
 	}
@@ -104,7 +106,8 @@ func RenderNews(news News) string {
 	return strings.Join(paragraphs, "\n\n")
 }
 
-func gateAtSend(tree string, steps []record.DesignStep, gates map[record.DesignStep]record.DesignGate, merger bool) string {
+func gateAtSend(tree string, steps []record.DesignStep, gates map[record.DesignStep]record.DesignGate,
+	withdrawn map[record.DesignStep]bool, merger bool) string {
 	if held, closed := classify.StandingGate(steps, gates); closed {
 		return gateClosedSentence(tree, held.Step.OrSpec(), held.ArtifactID, held.LatestVersion, merger)
 	}
@@ -121,6 +124,9 @@ func gateAtSend(tree string, steps []record.DesignStep, gates map[record.DesignS
 	}
 	if openedStep == "" {
 		return ""
+	}
+	if withdrawn[openedStep] {
+		return fmt.Sprintf("The design gate of %s is open. A merge the closed gate held is released.", tree)
 	}
 	return gateOpenedMessage(tree, openedStep, opened.ArtifactID, *opened.ApprovedVersion, opened.LatestVersion, basisStepsOf(steps, gates))
 }
