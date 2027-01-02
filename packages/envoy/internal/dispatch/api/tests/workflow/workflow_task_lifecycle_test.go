@@ -490,6 +490,25 @@ func TestClaimPlanNeedsTheReadersProjectAccess(t *testing.T) {
 	for _, path := range []string{"/step-tasks", "/steps", "/runs", "/events"} {
 		apitest.RequireRefused(t, rig.Call(t, http.MethodGet, path, other, nil), http.StatusNotFound, "ISSUE_NOT_FOUND")
 	}
+	const globalPath = "/api/v2/events?after=0"
+	global := func(login string) []apitest.FeedEvent {
+		return apitest.DecodeBody[core.LogPage[apitest.FeedEvent]](t, apitest.WantStatus(t, "read the global events",
+			apitest.DispatchRequest(t, rig.Handler, http.MethodGet, globalPath, nil, login), http.StatusOK)).Items
+	}
+	hasPlan := func(events []apitest.FeedEvent) bool {
+		return slices.ContainsFunc(events, func(event apitest.FeedEvent) bool {
+			return event.Type == "issue.claim_plan_changed" && event.IssueKey != nil && *event.IssueKey == rig.Issue.Key
+		})
+	}
+	apitest.AwaitHorizonRead(t, rig.Database, globalPath, func() []apitest.FeedEvent { return global("alice") }, hasPlan,
+		func([]apitest.FeedEvent) string {
+			return "the private issue's claim plan event did not reach its member"
+		})
+	if slices.ContainsFunc(global("bob"), func(event apitest.FeedEvent) bool {
+		return event.Type == "issue.claim_plan_changed"
+	}) {
+		t.Fatal("the global feed disclosed a private issue's claim plan event")
+	}
 }
 
 func TestSelectedTaskPlanCannotBeReplacedByPositionalPlan(t *testing.T) {
