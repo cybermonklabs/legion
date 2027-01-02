@@ -82,30 +82,34 @@ export const sessionCutCoverageSources: readonly string[] = [
   "session membership uncertain at the cut",
 ];
 
+const text = z.string().min(1);
+const nullableText = text.nullable();
+const nullableTimestamp = timestampSchema.nullable();
+
 /** Data at the cut for a session whose values are incomplete or from an earlier generation. */
 export const sessionCutCoverageSchema = z.strictObject({
   state: z.enum(["approximate", "held", "unknown"]),
-  detail: z.string().min(1),
+  detail: text,
 });
 
 export const coverageSchema = z.strictObject({
-  source: z.string().min(1),
-  host: z.string().min(1).nullable(),
-  through: timestampSchema.nullable(),
+  source: text,
+  host: nullableText,
+  through: nullableTimestamp,
   state: z.enum(["complete", "partial", "unknown"]),
-  detail: z.string().min(1).nullable(),
+  detail: nullableText,
   code: z.enum(["no_coverage_record", "utc_unbound", "visibility_proof_lost"]).optional(),
-  classifierVersions: z.array(z.string().min(1)).optional(),
+  classifierVersions: z.array(text).optional(),
 });
 export const receiptSchema = selectionSchema.safeExtend({
   window: windowSchema,
-  label: z.string().min(1),
-  generation: z.string().min(1),
+  label: text,
+  generation: text,
   publishedAt: timestampSchema,
   coverage: z.array(coverageSchema).min(1),
   // How the response counts each session's work, as plain text for a person to read.
-  workRule: z.string().min(1).optional(),
-  refreshError: z.string().min(1).nullable(),
+  workRule: text.optional(),
+  refreshError: nullableText,
   // The exclusive end of the generation's read window. A rolling
   // refresh moves it to the refresh's start; a fixed replay keeps it, also days before
   // `publishedAt`. It is not `window.to` (the selection's end), and a source's coverage can end
@@ -119,23 +123,23 @@ export const receiptSchema = selectionSchema.safeExtend({
   // no data yet); `completeFrom` is the exact UTC time from which the data is complete.
   surfaceData: z
     .strictObject({
-      dataFrom: timestampSchema.nullable(),
-      reason: z.string().min(1).nullable(),
-      completeFrom: timestampSchema.nullable(),
-      historyError: z.string().min(1).optional(),
+      dataFrom: nullableTimestamp,
+      reason: nullableText,
+      completeFrom: nullableTimestamp,
+      historyError: text.optional(),
     })
     .optional(),
 });
 export const errorSchema = z.strictObject({
   error: z.strictObject({
-    code: z.string().min(1),
-    message: z.string().min(1),
+    code: text,
+    message: text,
     field: z.string().optional(),
   }),
 });
 export const pageSize = 50;
 export function pageSchema<T extends z.ZodType>(row: T) {
-  return z.strictObject({ rows: z.array(row).max(pageSize), next: z.string().min(1).nullable() });
+  return z.strictObject({ rows: z.array(row).max(pageSize), next: nullableText });
 }
 
 export type Scope = z.infer<typeof scopeSchema>;
