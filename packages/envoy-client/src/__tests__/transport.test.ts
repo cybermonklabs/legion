@@ -2143,6 +2143,26 @@ describe("EnvoyClient", () => {
     expect(sessions[0]).toMatchObject({ state: "unresponsive", last_seen: 1_700_000_000_000 });
   });
 
+  test("one session is found by one request, and one that the listener does not know says whether Legion gets its messages", async () => {
+    const refused = (status: number, body: object) => Response.json(body, { status });
+    const recorded = recordFetch([
+      jsonResponse({ session_id: "ses_b", state: "stopped", last_seen: 1_700_000_000_000 }),
+      refused(404, { error: "no such session" }),
+      refused(404, { error: "no such session", handoff: true }),
+      refused(503, { error: "the registry does not answer" }),
+    ]);
+    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+    const find = () => client.findSession("ses_b", { timeoutMs: 2_000 });
+
+    expect(await find()).toEqual({ state: "stopped", lastSeen: 1_700_000_000_000 });
+    expect(await find()).toEqual({ state: "unknown", isHandedOn: false });
+    expect(await find()).toEqual({ state: "unknown", isHandedOn: true });
+    await expect(find()).rejects.toMatchObject({ details: { status: 503 } });
+    expect(recorded.requests.map(({ url }) => url)).toEqual(
+      Array(4).fill("http://listener/v1/registry/ses_b?include=unresponsive,stopped")
+    );
+  });
+
   test("names the recipient's state on a send, and reads a listener that names none as live", async () => {
     const envelope = {
       event_id: "event-stalled",

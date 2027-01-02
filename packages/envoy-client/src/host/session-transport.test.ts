@@ -359,6 +359,46 @@ describe("one owner of a session's transport", () => {
     await desk.transport.close();
   });
 
+  test("the agent reads of a message that its session kept and could not send, and not of one that it sent later", async () => {
+    const world = new World();
+    const desk = new Desk(world);
+    await desk.start();
+    const to = { kind: "agent", session: HOLDER } as const;
+    const ends = { first: "stored", second: "refused" } as const;
+    for (const [id, outcome] of Object.entries(ends)) {
+      const end = outcome === "stored" ? { id, outcome } : { id, outcome, reason: "project" };
+      desk.library.sends.answer = () => ({
+        id,
+        outcome: "kept",
+        reason: "unavailable",
+        later: Promise.resolve(end),
+      });
+      await desk.transport.native()?.sends.send({ to, said: { text: "hello" } });
+      await world.settle();
+    }
+    expect(world.read).toEqual([expect.stringContaining(`Your message second to ${HOLDER}`)]);
+    await desk.transport.close();
+  });
+
+  test("a session that has closed still answers for the messages that it keeps", async () => {
+    const desk = new Desk(new World());
+    await desk.start();
+    const { sends } = desk.library;
+    const kept = Promise.withResolvers<readonly []>();
+    const lost = {
+      id: "send-1",
+      outcome: "given-up",
+      to: { kind: "agent", session: HOLDER },
+      reason: "unavailable",
+    } as const;
+    sends.close = (withinMs) => (withinMs === undefined ? kept.promise : Promise.resolve([lost]));
+    await desk.transport.close();
+    expect(await desk.transport.finishSends(1_000)).toEqual([lost]);
+    kept.resolve([]);
+    await desk.world.settle();
+    expect(await desk.transport.finishSends(1_000)).toEqual([]);
+  });
+
   test("an order of the live view comes with its way to answer, also after a new sign-in", async () => {
     const desk = new Desk(new World());
     const answers: string[] = [];

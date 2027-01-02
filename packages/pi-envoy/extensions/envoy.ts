@@ -178,6 +178,12 @@ import {
   type NativeRegistry,
 } from "@legion/envoy-client/host/native-registry";
 import {
+  type OwnSendsAs,
+  publishFromSession,
+  SendingSessions,
+  sendFromSession,
+} from "@legion/envoy-client/host/own-sends";
+import {
   type BeginCommand,
   COMMAND_LATE_REPLY,
   COMMAND_START_LIMIT_MS,
@@ -4041,6 +4047,11 @@ function ownSendsOf(vars: EnvoyExtensionState, role: string | undefined): OwnSen
   return sends?.isAllowed === true
     ? { sends, roles: role === undefined ? [] : [role] }
     : undefined;
+}
+
+function showAtExit(lines: readonly string[]): void {
+  if (lines.length === 0) return;
+  process.once("exit", () => process.stderr.write(lines.map((line) => `envoy: ${line}\n`).join("")));
 }
 
 function withoutPath({ way }: EnvoyExtensionState): LoggableError {
@@ -11627,6 +11638,7 @@ function installSubagentRelays(
     ledgerOpen,
     ledgerFollowedChanged,
     sessionOpen,
+    registrationState,
     registrations,
     registerSession,
     sharedInterestTurns,
@@ -11999,7 +12011,16 @@ function installSubagentRelays(
     return address ?? "";
   };
 
-  return { isSubagent, subagentInbox, subagentTopicTarget, replyAddress };
+  const ownSends = async (context: SessionContext): Promise<OwnSendsAs | undefined> => {
+    if (!(await isSubagent(context))) return ownSendsOf(vars, registrationState.heldRole());
+    vars.parentTopicRelay ??= resolveSubagentTopicRelay(
+      context.sessionManager.getSessionFile(),
+      context.sessionManager.getSessionId()
+    );
+    return vars.parentTopicRelay?.ownSends?.();
+  };
+
+  return { isSubagent, subagentInbox, subagentTopicTarget, replyAddress, ownSends };
 }
 
 type SubagentRelaysPart = ReturnType<typeof installSubagentRelays>;
@@ -12168,6 +12189,7 @@ function installSessionLifecycle(
     lacksRelay,
     leaveWay,
     closeWays,
+    finishSends,
     recordOwner,
     continuedBy,
     acceptingDispatchAttempts,
@@ -13324,6 +13346,7 @@ function installEnvoyToolExecute(
     isSubagent,
     subagentTopicTarget,
     replyAddress,
+    ownSends,
   } = scope;
   const refuseFollow = (tool: FollowTool): void => {
     const { inbound } = requireEnvoy().settings;
@@ -13657,20 +13680,19 @@ function installEnvoyToolExecute(
           const targetSessionID = stringFor(parameters, "session_id");
           const idempotencyKey = parameters.idempotency_key;
           const sourceSessionID = await replyAddress(context, "", undefined, signal);
-          const own = ownSends();
+          const own = sourceSessionID === "" ? undefined : await ownSends(context);
+          const subagent = (await isSubagent(context)) ? sourceSessionID : undefined;
           const sent =
             own === undefined
               ? undefined
-              : await sendFromSession(
-                  { ...own, subagent: vars.sessionID === "" ? sourceSessionID : undefined },
-                  client,
-                  {
-                    session_id: targetSessionID,
-                    message: stringFor(parameters, "message"),
-                    ...(typeof idempotencyKey === "string" ? { idempotency_key: idempotencyKey } : {}),
-                    ...(parameters as MessageMetadataArguments),
-                  }
-                );
+              : await sendFromSession({ ...own, subagent }, client, {
+                  ...(parameters as MessageMetadataArguments),
+                  session_id: targetSessionID,
+                  message: stringFor(parameters, "message"),
+                  ...(typeof idempotencyKey === "string"
+                    ? { idempotency_key: idempotencyKey }
+                    : {}),
+                });
           if (sent !== undefined) return toolSuccess(sent.text, sent.details);
           const result = await client.send({
             sourceSessionID,
@@ -13693,6 +13715,15 @@ function installEnvoyToolExecute(
         }
         case EnvoyToolOperation.publish: {
           const topic = stringFor(parameters, "topic");
+          const own = await ownSends(context);
+          if (own !== undefined) {
+            const sent = await publishFromSession(own, {
+              ...(parameters as MessageMetadataArguments),
+              topic,
+              message: stringFor(parameters, "message"),
+            });
+            return toolSuccess(sent.text, sent.details);
+          }
           const inSubagent = await isSubagent(context);
           const source = inSubagent
             ? await resolveEnvoySession(

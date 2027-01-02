@@ -1,4 +1,4 @@
-import { describe, expect, setSystemTime, test } from "bun:test";
+import { describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -1012,6 +1012,79 @@ describe("a role's address", () => {
         content: [{ type: "text", text: expect.stringContaining(NO_HOLDER) }],
       });
       expect(host.publishedTo).toEqual(["notifications.role.reviewer"]);
+    })
+  );
+});
+
+describe("a session that may send by itself", () => {
+  const OTHER = "ses_other";
+  const startSending = async (label: string, read: () => Response) => {
+    const { host, envoy } = await start(label, new StandInEnvoy(), {
+      meets: (path) => (path === `/v1/registry/${OTHER}` ? Promise.resolve(read()) : undefined),
+    });
+    const { sends } = envoy.library;
+    sends.isAllowed = true;
+    return { host, sends };
+  };
+
+  test(
+    "stores its messages at Envoy, and the listener says only who the recipient is",
+    inRow(async () => {
+      const { host, sends } = await startSending("own-sends", () =>
+        Response.json({ session_id: OTHER, state: "live" })
+      );
+      const to = { session_id: OTHER, message: "hello" };
+      expect(await host.callTool("envoy_send", to)).toMatchObject({
+        details: { event_id: "send-1", recipient: OTHER, recipient_state: "live" },
+      });
+      expect(await host.publish("notifications.team.alpha.all")).toMatchObject({
+        details: { event_id: "send-1", topic: "notifications.team.alpha.all" },
+      });
+      expect(sends.asked).toMatchObject([
+        { to: { kind: "agent", session: OTHER }, said: { text: "hello" } },
+        { to: { kind: "team", topic: "notifications.team.alpha.all" } },
+      ]);
+      expect(host.publishedTo).toEqual([]);
+    })
+  );
+
+  test(
+    "stores the messages of its subagents too, until Envoy takes the right away",
+    inRow(async () => {
+      const { sends } = await startSending("own-sends-subagent", () => new Response());
+      const { relay } = subagentOf(RECORDED_SESSION);
+      expect(relay.ownSends?.()).toMatchObject({ sends: { isAllowed: true }, roles: [] });
+      sends.isAllowed = false;
+      expect(relay.ownSends?.()).toBeUndefined();
+    })
+  );
+
+  test(
+    "names at its end each message that Envoy did not confirm",
+    inRow(async () => {
+      const { host, sends } = await startSending("own-sends-end", () => new Response());
+      sends.left = [
+        {
+          id: "send-2",
+          outcome: "given-up",
+          to: { kind: "agent", session: OTHER },
+          reason: "unavailable",
+        },
+      ];
+      const before = new Set(process.listeners("exit"));
+      await host.shutDown();
+      const [atExit, ...others] = process.listeners("exit").filter((heard) => !before.has(heard));
+      expect(others).toEqual([]);
+      const written = spyOn(process.stderr, "write").mockImplementation(() => true);
+      try {
+        atExit?.(0);
+        expect(String(written.mock.calls[0]?.[0])).toContain(
+          `the message send-2 from session ${RECORDED_SESSION} to ${OTHER} may not have been sent`
+        );
+      } finally {
+        written.mockRestore();
+        if (atExit !== undefined) process.removeListener("exit", atExit);
+      }
     })
   );
 });

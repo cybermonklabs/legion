@@ -432,6 +432,45 @@ test("a card of the native path shows once, and its repeat shows nothing", async
   expect(await machine.shown(wordsOf("card-1"))).toBe(1)
 })
 
+test("a session that may send by itself stores its messages at Envoy, and names at its end the ones it could not", async () => {
+  const run = await startNative()
+  await until("the session to stand", () => run.process.session.registry?.() !== undefined)
+  const { sends } = run.envoy.library
+  sends.isAllowed = true
+  const client = { ...recordingClient([]), findSession: async () => ({ state: "live" }) as const }
+  const to = { session_id: ELSEWHERE, message: "hello" }
+  expect(await tool(run, "envoy_send", to, client)).toMatchObject({
+    event_id: "send-1",
+    recipient_state: "live",
+  })
+  const topic = "notifications.team.alpha.all"
+  expect(await tool(run, "envoy_publish", { topic, message: "hello" }, client)).toMatchObject({
+    event_id: "send-1",
+    topic,
+  })
+  expect(sends.asked).toMatchObject([
+    { to: { kind: "agent", session: ELSEWHERE } },
+    { to: { kind: "team", topic } },
+  ])
+  sends.left = [
+    {
+      id: "send-2",
+      outcome: "given-up",
+      to: { kind: "agent", session: ELSEWHERE },
+      reason: "unavailable",
+    },
+  ]
+  const written = spyOn(process.stderr, "write").mockImplementation(() => true)
+  try {
+    await run.process.session.shutdown()
+    expect(written.mock.calls.map(([line]) => String(line)).join("")).toContain(
+      `the message send-2 from session ${SESSION} to ${ELSEWHERE} may not have been sent`,
+    )
+  } finally {
+    written.mockRestore()
+  }
+})
+
 test("envoy_inbox answers one list of the mail of both paths, the newest first, with a repeat named once", async () => {
   const run = await startSession({ envoy: new StandInEnvoy("legacy") })
   const { envoy } = run
