@@ -1,3 +1,0 @@
-file event-delivery.sql c1a0f7f595323c6f29aec9b8cc1aac12d8e7d37982bde759f8ff6ee413a91286
-step sql event-delivery.sql z_own_ends
-step program ends 3dab5c714adfbc9493008beb4c6232a69c7fae68
