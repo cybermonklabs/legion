@@ -172,6 +172,58 @@ func TestRowsGivesTheNewFormOfARowWrittenDuringThePass(t *testing.T) {
 	}
 }
 
+// A build that pulled with nats.go's legacy client stopped in the middle of its pass. The next pass
+// reads on the same reader and gives each row once, those of the broken pass and those stored since.
+func TestRowsGoesOnWithTheReaderThatALegacyClientPulledFrom(t *testing.T) {
+	t.Parallel()
+	s, _, js := clusterState(t)
+	ctx := testwait.Context(t)
+	rowsReader(t, js, 0, "newest", "behind")
+	var want []uint64
+	store := func(sessions ...string) {
+		t.Helper()
+		for _, session := range sessions {
+			answer, err := s.WriteRow(ctx, 0, session, copyRow(), 0)
+			if err != nil || answer.Outcome != Stored {
+				t.Fatalf("row %s: %+v, %v", session, answer, err)
+			}
+			want = append(want, answer.Seq)
+		}
+	}
+	store("first", "second", "third")
+	awaitPending(t, js, 0, 3)
+	reader := topology.FanoutRowsReaderName(0)
+	made, err := js.ConsumerInfo("KV_envoy_fanout", reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pulls, err := js.PullSubscribe("", reader, nats.Bind("KV_envoy_fanout", reader), nats.SkipConsumerLookup())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if taken, err := pulls.Fetch(2, nats.Context(ctx)); err != nil || len(taken) != 2 {
+		t.Fatalf("the legacy client took %d rows, want 2: %v", len(taken), err)
+	}
+	if err := pulls.Unsubscribe(); err != nil {
+		t.Fatal(err)
+	}
+	store("fourth")
+	awaitPending(t, js, 0, 2)
+	var read []uint64
+	for entry, err := range s.Rows(ctx, 0) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		read = append(read, entry.Revision)
+	}
+	if !slices.Equal(read, want) {
+		t.Errorf("the pass gave the rows at numbers %d, want each of %d once", read, want)
+	}
+	if now, err := js.ConsumerInfo("KV_envoy_fanout", reader); err != nil || !now.Created.Equal(made.Created) {
+		t.Errorf("the pass left the reader %+v (%v), want the one made at %s", now, err, made.Created)
+	}
+}
+
 func TestRowsReportsAPassCutShort(t *testing.T) {
 	t.Parallel()
 	s, _, js := clusterState(t)

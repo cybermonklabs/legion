@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"iter"
@@ -14,7 +15,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -29,9 +29,6 @@ const (
 	defaultReadWait = 5 * time.Second
 	pullMessages    = 500
 	pullBytes       = 4 << 20
-	// pullFull is how the server ends a pull whose next message does not fit in pullBytes any more, for
-	// which the client has no error of its own.
-	pullFull = "Exceeds MaxBytes"
 )
 
 // EntryKind tells a session's row from its behind mark.
@@ -105,15 +102,6 @@ func (s *State) pass(ctx context.Context, slice int, take func(Entry) bool) erro
 			return fmt.Errorf("state: the reader %s does not read %s>", reader, prefix)
 		}
 	}
-	js, err := bus.JetStreamOn(s.js.Conn())
-	if err != nil {
-		return err
-	}
-	pulls, err := js.PullSubscribe("", reader, nats.Bind(stream, reader), nats.SkipConsumerLookup())
-	if err != nil {
-		return fmt.Errorf("state: pull from the reader %s: %w", reader, err)
-	}
-	defer func() { _ = pulls.Unsubscribe() }()
 	p.pending = reset.NumPending
 	for {
 		newest, err := s.newestOf(ctx, p.rows, p.marks)
@@ -124,7 +112,7 @@ func (s *State) pass(ctx context.Context, slice int, take func(Entry) bool) erro
 			break
 		}
 		for p.last < newest {
-			err := p.pull(ctx, pulls, s.readWait)
+			err := p.pull(ctx, s.js.Conn(), "$JS.API.CONSUMER.MSG.NEXT."+stream+"."+reader, s.readWait)
 			switch {
 			case errors.Is(err, errPassStopped):
 				return err
@@ -163,15 +151,48 @@ func (s *State) newestOf(ctx context.Context, prefixes ...string) (uint64, error
 	return newest, nil
 }
 
-func (p *pass) pull(ctx context.Context, pulls *nats.Subscription, wait time.Duration) error {
+type pullRequest struct {
+	Batch    int           `json:"batch"`
+	MaxBytes int           `json:"max_bytes"`
+	Expires  time.Duration `json:"expires"`
+}
+
+// pull sends its request itself, since jetstream pulls only from a consumer that it has looked up, and
+// fan-out's login has no right to look one up.
+func (p *pass) pull(ctx context.Context, conn *nats.Conn, next string, wait time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
-	batch, err := pulls.FetchBatch(int(min(max(p.pending, 1), pullMessages)), nats.Context(ctx), nats.PullMaxBytes(pullBytes))
+	size := int(min(max(p.pending, 1), pullMessages))
+	request, err := json.Marshal(pullRequest{Batch: size, MaxBytes: pullBytes, Expires: wait * 9 / 10})
 	if err != nil {
 		return err
 	}
+	lost := conn.StatusChanged(nats.RECONNECTING, nats.CLOSED)
+	defer conn.RemoveStatusListener(lost)
+	inbox, replies := conn.NewInbox(), make(chan *nats.Msg, size+1)
+	sub, err := conn.ChanSubscribe(inbox, replies)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = sub.Unsubscribe() }()
+	if err := conn.PublishRequest(next, inbox, request); err != nil {
+		return err
+	}
 	before := p.delivered
-	for msg := range batch.Messages() {
+	var ended error
+	for range size {
+		var msg *nats.Msg
+		select {
+		case <-ctx.Done():
+			ended = ctx.Err()
+		case <-lost:
+			ended = nats.ErrDisconnected
+		case msg = <-replies:
+			ended = pullEnd(msg)
+		}
+		if ended != nil {
+			break
+		}
 		meta, err := msg.Metadata()
 		if err != nil {
 			return err
@@ -188,18 +209,33 @@ func (p *pass) pull(ctx context.Context, pulls *nats.Subscription, wait time.Dur
 			return errPassStopped
 		}
 	}
-	err = batch.Error()
 	if p.delivered == before {
-		return errors.Join(errors.New("a pull brought nothing"), err)
+		return errors.Join(errors.New("a pull brought nothing"), ended)
 	}
-	if errors.Is(err, nats.ErrConsumerLeadershipChanged) {
-		return err
+	if errors.Is(ended, jetstream.ErrConsumerLeadershipChanged) {
+		return ended
 	}
-	if err != nil && !strings.Contains(err.Error(), pullFull) {
+	if ended != nil && !errors.Is(ended, jetstream.ErrMaxBytesExceeded) && !errors.Is(ended, nats.ErrTimeout) {
 		slog.WarnContext(ctx, "fanout: a pull of a slice's rows and marks broke off, and the next one goes on behind it",
-			"rows", p.rows, "left", p.pending, "error", err)
+			"rows", p.rows, "left", p.pending, "error", ended)
 	}
 	return nil
+}
+
+func pullEnd(msg *nats.Msg) error {
+	if msg.Reply != "" {
+		return nil
+	}
+	status, description := msg.Header.Get("Status"), msg.Header.Get("Description")
+	switch says := strings.ToLower(description); {
+	case status == "408":
+		return nats.ErrTimeout
+	case strings.Contains(says, "exceeds maxbytes"):
+		return jetstream.ErrMaxBytesExceeded
+	case strings.Contains(says, "leadership change"):
+		return jetstream.ErrConsumerLeadershipChanged
+	}
+	return fmt.Errorf("the server ended the pull: %s %s", status, description)
 }
 
 func (p *pass) entry(msg *nats.Msg, revision uint64) Entry {
