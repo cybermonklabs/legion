@@ -929,6 +929,36 @@ func frameStoredAt(t *testing.T, frame relayedFrame) time.Time {
 	return storedAt
 }
 
+func forgetAnswers(t *testing.T, rig *relayRig, sessionID string, frames ...relayedFrame) {
+	t.Helper()
+	if len(frames) == 0 {
+		return
+	}
+	ledger := rig.relays.answerLedger()
+	state, err := openListenerState(t.Context(), rig.harness.client.Conn, 1, listenerStateRequestWait)
+	if err != nil {
+		t.Fatalf("open the listener state bucket: %v", err)
+	}
+	forgotten := map[string]bool{}
+	for _, frame := range frames {
+		answerKey := relayAnswerKey(frame.msg.Header.Get(bus.RelayHeaderStreamID), frame.seq, frameStoredAt(t, frame))
+		if forgotten[answerKey] {
+			continue
+		}
+		forgotten[answerKey] = true
+		testwait.Until(t, fmt.Sprintf("the delivery ledger to hold %s's answer to message %d", sessionID, frame.seq), func() (error, bool) {
+			held, err := ledger.WasAnswered(answerKey, sessionID)
+			return err, held
+		})
+		if err := state.Legacy().Delete(ledger.Key(answerKey, sessionID)); err != nil {
+			t.Fatalf("remove from the delivery ledger %s's answer to message %d: %v", sessionID, frame.seq, err)
+		}
+		if held, err := ledger.WasAnswered(answerKey, sessionID); held || err != nil {
+			t.Fatalf("the delivery ledger still holds %s's answer to message %d: %t, %v", sessionID, frame.seq, held, err)
+		}
+	}
+}
+
 func consumerAcks(t *testing.T, url, sessionID string) *natsgo.Subscription {
 	t.Helper()
 	watcher := testnats.Connect(t, url)

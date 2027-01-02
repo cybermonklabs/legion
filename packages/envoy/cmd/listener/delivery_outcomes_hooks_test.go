@@ -43,7 +43,7 @@ func testAConsumerMadeAgainUnderARelaysRestartCountsNoMessageTwice(t *testing.T,
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 1})
 	awaitAckState(t, rig.consumers, sessionID, 0, doneSeq)
 	if !answered {
-		forgetAnswer(t, rig.relayRig, sessionID, doneFrames[0], doneSeq)
+		forgetAnswers(t, rig.relayRig, sessionID, doneFrames[0])
 	}
 	open, _ := storeAs(t, rig.relayRig, sessionID, "open-")
 	requireFrames(t, standIn.receive(t, 1), open)
@@ -91,22 +91,6 @@ func testAConsumerMadeAgainUnderARelaysRestartCountsNoMessageTwice(t *testing.T,
 	requireCounts(t, rig.met, outcomeCounts{
 		outcomeSeries(outcomeDone): 2, handoverReceiptsMetric: 0, openReceiptsTotalMetric: 0, openReceiptsMetric: 1,
 	})
-}
-
-func forgetAnswer(t *testing.T, rig *relayRig, sessionID string, frame relayedFrame, seq uint64) {
-	t.Helper()
-	ledger := rig.relays.answerLedger()
-	answerKey := relayAnswerKey(frame.msg.Header.Get(bus.RelayHeaderStreamID), seq, frameStoredAt(t, frame))
-	state, err := openListenerState(t.Context(), rig.harness.client.Conn, 1, listenerStateRequestWait)
-	if err == nil {
-		err = state.Legacy().Delete(ledger.Key(answerKey, sessionID))
-	}
-	if err != nil {
-		t.Fatalf("remove from the delivery ledger %s's answer to message %d: %v", sessionID, seq, err)
-	}
-	if held, err := ledger.WasAnswered(answerKey, sessionID); held || err != nil {
-		t.Fatalf("the delivery ledger still holds %s's answer to message %d: %t, %v", sessionID, seq, held, err)
-	}
 }
 
 // A relay's first start takes its boundary from the stream's end as its create read it, so a message

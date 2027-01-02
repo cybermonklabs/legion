@@ -233,7 +233,7 @@ func TestARunningRelayLooksByItselfOnceARegistrationFoundAnOldEnd(t *testing.T) 
 			clk.awaitQuestionArmed(t)
 			relay()
 			if row.lost {
-				copies.StoreLaterFrom(seqs[1])
+				copies.StoreLaterFromEverywhere(seqs[1])
 			}
 			copies.NameTrueEnd()
 			clk.askAgain(t)
@@ -242,11 +242,13 @@ func TestARunningRelayLooksByItselfOnceARegistrationFoundAnOldEnd(t *testing.T) 
 				rig.noneThroughMarker(t, standIn, sessionID)
 				return
 			}
-			again := standIn.receive(t, len(sent))
-			requireFrames(t, again, sent...)
+			again := standIn.receive(t, len(sent)-1)
+			requireFrames(t, again, sent[1:]...)
 			for i, frame := range again {
 				requireFrameGap(t, frame, i == 0)
 			}
+			rig.requireOneLogLine(t, "INFO", relayAnsweredBeforeLine, sessionID, map[string]any{"stream_seq": seqs[0]})
+			rig.noneThroughMarker(t, standIn, sessionID)
 		})
 	}
 }
