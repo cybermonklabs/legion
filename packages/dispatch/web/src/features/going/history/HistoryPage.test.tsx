@@ -13,6 +13,7 @@ import { whoAmIQuery } from "../../../api/queries";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "../../../api/query-client";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { panelState, resetPanel } from "../panel/panel-store";
+import { answerIssueSummaries } from "../plan-card/plan-bar-fixture";
 import { changePlan, changeRun, planRow } from "../plan-card/plan-fixture";
 import type { ChangeRun } from "../plan-card/run-api";
 import { keepRun, resetKeptRun } from "../plan-card/run-store";
@@ -62,6 +63,7 @@ function open(
   const sent: { method: string; path: string }[] = [];
   const realGet = api.get.bind(api) as (...args: unknown[]) => Promise<unknown>;
   const spies = [
+    answerIssueSummaries(),
     spyOn(api, "get").mockImplementation(((
       pattern: string,
       params: { readonly id?: string },

@@ -1,10 +1,11 @@
-import { afterEach, beforeAll, expect, jest, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { cleanup, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { stubFailedCopy } from "../../../__tests__/clipboard";
 import { renderWithQueries } from "../../../__tests__/query-provider";
+import { api } from "../../../api/client";
 import { clockWords } from "../../../lib/clock-words";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { endWords } from "../run-states";
@@ -16,8 +17,15 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
+let summaries: { readonly mockRestore: () => void } | undefined;
+
+beforeEach(() => {
+  summaries = spyOn(api, "getIssueSummary").mockImplementation(() => new Promise(() => undefined));
+});
+
 afterEach(() => {
   cleanup();
+  summaries?.mockRestore();
 });
 
 const nothing = () => undefined;

@@ -107,7 +107,7 @@ test("a field row on an issue shows the issue's chip linked to the issue, and it
     const link = planRowElement(0).querySelector<HTMLAnchorElement>("[data-plan-item]");
     expect(link?.getAttribute("href")).toBe(buildReferencePath({ key: "DEMO-15", kind: "issue" }));
     expect(link?.querySelector("[data-testid=item-chip]")?.textContent).toBe(
-      "DEMO-15Export the board as CSV"
+      "DEMO-15TodoExport the board as CSV"
     );
     expect(planRowElement(0).textContent).not.toContain("Set the priority of");
     expect(ticks()[0]?.getAttribute("aria-label")).toBe(
