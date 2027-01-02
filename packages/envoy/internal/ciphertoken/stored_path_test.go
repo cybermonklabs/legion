@@ -25,14 +25,14 @@ func TestAVerifierAsksForTheStoredPathOnlyWhereItIsMadeToAsk(t *testing.T) {
 		asks         bool
 		serves       bool
 		brokerBefore bool
-		form         url.Values
+		asked        []url.Values
 		want         path
 	}{
-		{name: "a verifier that does not ask", form: url.Values{"token": {token}}},
-		{name: "a verifier that asks", asks: true, form: url.Values{"token": {token}, "envoy_path": {"stored"}}, want: told},
-		{name: "a verifier that asks a broker from before the question", asks: true, brokerBefore: true, form: url.Values{"token": {token}, "envoy_path": {"stored"}}},
+		{name: "a verifier that does not ask", asked: []url.Values{{"token": {token}}}},
+		{name: "a verifier that asks", asks: true, asked: []url.Values{{"token": {token}, "envoy_path": {"stored"}}}, want: told},
+		{name: "a verifier that asks a broker from before the question", asks: true, brokerBefore: true, asked: []url.Values{{"token": {token}, "envoy_path": {"stored"}}}},
 		{name: "a verifier that serves asks a broker from before that word", asks: true, serves: true,
-			form: url.Values{"token": {token}, "envoy_path": {"stored"}, "envoy_serves": {"legacy"}}, want: told},
+			asked: []url.Values{{"token": {token}, "envoy_path": {"stored"}}, {"token": {token}, "envoy_path": {"stored"}, "envoy_serves": {"legacy"}}}, want: told},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			caller := newSigner(t)
@@ -74,8 +74,8 @@ func TestAVerifierAsksForTheStoredPathOnlyWhereItIsMadeToAsk(t *testing.T) {
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			if want := []url.Values{row.form}; !reflect.DeepEqual(forms, want) {
-				t.Errorf("the broker was sent %v, want %v: one question whose answer every later request shares", forms, want)
+			if !reflect.DeepEqual(forms, row.asked) {
+				t.Errorf("the broker was sent %v, want %v: the first request's questions, whose answer every later request shares", forms, row.asked)
 			}
 		})
 	}
