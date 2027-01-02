@@ -146,8 +146,8 @@ func bootBuild(t *testing.T, database *store.Store, commit string, ago time.Dura
 // Builds before text_tree_builds have no version to record.
 func serveUnrecorded(t *testing.T, database *store.Store, ago time.Duration) {
 	t.Helper()
-	seed(t, database, fmt.Sprintf(`insert into server_processes (instance, commit, started_at, owner_lock_protocol)
-		values (gen_random_uuid(), 'rolled-back', now() - make_interval(secs => %f), %d)`, ago.Seconds(), store.OwnerLockProtocol))
+	seed(t, database, fmt.Sprintf(`insert into server_processes (instance, commit, started_at, owner_lock_protocol, schema_version)
+		values (gen_random_uuid(), 'rolled-back', now() - make_interval(secs => %f), %d, 25)`, ago.Seconds(), store.OwnerLockProtocol))
 }
 
 func cursorVersions(t *testing.T, database *store.Store) []int {

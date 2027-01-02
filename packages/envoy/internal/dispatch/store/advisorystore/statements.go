@@ -64,12 +64,6 @@ const (
 	projectIssueDependenciesSQL = `
 		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies'), hashtext($1))
 	`
-	deploymentIssueDependenciesSQL = `
-		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)
-	`
-	deploymentIssueDependenciesShared = `
-		select pg_advisory_xact_lock_shared(hashtext('dispatch-issue-dependencies-deployment'), 0)
-	`
 	issueRankSQL  = `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`
 	issueRanksTry = `with recursive keys as (
 		select min(p) as p, hashtext('issue-rank:' || p)::bigint as k,

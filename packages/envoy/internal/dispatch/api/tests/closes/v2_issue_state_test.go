@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestatetest"
@@ -566,15 +567,17 @@ func TestIssueStateWaitsForTheDependencyLockToUnlinkCloseReopenOrPark(t *testing
 		{"a reopen with its parent", reopened, map[string]any{"state": "todo"}},
 		{"a park", rig.File(t, "Parked", "in_progress", ""), map[string]any{"state": "backlog"}},
 	}
-	hold := func() pgx.Tx {
+	hold := func(roots ...string) pgx.Tx {
 		t.Helper()
 		tx, err := rig.Database.Pool.Begin(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
 		testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
-		if err := issuekit.LockDeploymentIssueDependenciesForTest(t.Context(), tx); err != nil {
-			t.Fatal(err)
+		for _, root := range roots {
+			if err := core.LockIssueTreeForTest(t.Context(), tx, root); err != nil {
+				t.Fatal(err)
+			}
 		}
 		return tx
 	}
@@ -585,7 +588,11 @@ func TestIssueStateWaitsForTheDependencyLockToUnlinkCloseReopenOrPark(t *testing
 		}()
 		return answered
 	}
-	held := hold()
+	var still []string
+	for _, put := range apart {
+		still = append(still, put.issue)
+	}
+	held := hold(still...)
 	for _, put := range apart {
 		apitest.RequireTaken(t, put.name, apitest.AwaitAnswer(t, send(put), put.name+" beside another write's dependency lock"), http.StatusOK)
 	}
@@ -593,7 +600,7 @@ func TestIssueStateWaitsForTheDependencyLockToUnlinkCloseReopenOrPark(t *testing
 		t.Fatal(err)
 	}
 	for _, put := range waiting {
-		held := hold()
+		held := hold(put.issue, closed)
 		answered := send(put)
 		apitest.AwaitLockWaiters(t, rig.Database, 1)
 		if err := held.Rollback(t.Context()); err != nil {
@@ -640,9 +647,8 @@ func TestIssueStateIsJudgedByTheProvenSessionsSettingItWaitsFor(t *testing.T) {
 	}
 }
 
-func TestIssueStateCloseTakesTheDeploymentLockOnce(t *testing.T) {
+func TestIssueStateCloseTakesItsIssueTreeOnce(t *testing.T) {
 	t.Parallel()
-	const deploymentLock = "dispatch-issue-dependencies-deployment"
 	statements := &apitest.StatementCounter{}
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{
 		DocumentClock: clocktest.Held(), ParentStatusRuleProjects: []string{apitest.RuleProject}, Tracer: statements,
@@ -661,9 +667,9 @@ func TestIssueStateCloseTakesTheDeploymentLockOnce(t *testing.T) {
 		since := statements.Mark()
 		apitest.RequireTaken(t, put.name, apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(put.issue),
 			map[string]any{"state": "done"}, "alice"), put.status)
-		tried := statements.Count(since, "pg_try_advisory_xact_lock_shared(hashtext(listed.arg), 0)", "["+deploymentLock+"]")
-		if taken := tried + statements.Count(since, "pg_advisory_xact_lock_shared(hashtext($1), 0)", deploymentLock); taken != 1 {
-			t.Errorf("%s took the deployment's dependency lock %d times, want once", put.name, taken)
+		tried := statements.Containing(since, fmt.Sprintf("(%d, ", advisorystore.DependencyTreeLockNamespace))
+		if taken := tried + statements.Count(since, "pg_advisory_xact_lock", fmt.Sprint(advisorystore.DependencyTreeLockNamespace)); taken != 1 {
+			t.Errorf("%s took its issue tree %d times, want once", put.name, taken)
 		}
 	}
 }
