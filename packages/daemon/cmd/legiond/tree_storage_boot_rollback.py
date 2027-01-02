@@ -1,0 +1,831 @@
+#!/usr/bin/env python3
+import contextlib
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+
+
+class ProofFailure(Exception):
+    pass
+
+
+def require(condition, case):
+    if not condition:
+        raise ProofFailure(case)
+
+
+def digest(path):
+    with path.open('rb') as file:
+        return hashlib.file_digest(file, 'sha256').hexdigest()
+
+
+def bound_file(root, signed, case):
+    name, expected = signed['name'], signed['sha256']
+    require(re.fullmatch(r'[a-zA-Z0-9_.-]+', name) and name not in ('.', '..'), case + ': name')
+    require(re.fullmatch(r'[0-9a-f]{64}', expected), case + ': digest format')
+    path = root / name
+    require(path.is_file() and digest(path) == expected, case + ': digest mismatch')
+    return path
+
+
+def invoke(argv, env, *, stdin=None, timeout=20):
+    return subprocess.run(argv, input=stdin, env=env, capture_output=True, text=True, timeout=timeout)
+
+
+class Store:
+    def __init__(self, dsn, psql, env):
+        self.dsn = dsn
+        self.psql = psql
+        self.env = env
+
+    def sql(self, statement, case, error=None):
+        out = invoke([self.psql, '-XqAt', '-v', 'ON_ERROR_STOP=1', '-v', 'VERBOSITY=verbose', self.dsn],
+                     self.env, stdin=statement)
+        if error is None:
+            require(out.returncode == 0, case + ': SQL refused')
+        else:
+            match = re.search(r'\b(ERROR|FATAL):\s+([A-Z0-9]{5}):', out.stderr)
+            require(out.returncode != 0 and match and match.group(2) == error, case + ': wrong SQL refusal')
+            print(f'{case} SQLSTATE {error}', flush=True)
+        return out.stdout.strip('\n')
+
+    def check(self, statement, want, case):
+        require(self.sql(statement, case) == want, case + ': retained data differs')
+        print(case, flush=True)
+
+    def database(self, name):
+        return Store(urllib.parse.urlsplit(self.dsn)._replace(path='/' + name).geturl(), self.psql, self.env)
+
+    @contextlib.contextmanager
+    def scratch(self, seed=None):
+        name = 'tree_storage_' + uuid.uuid4().hex
+        template = seed or 'template0'
+        self.sql(f'create database {name} template {template}', 'create scratch store')
+        try:
+            yield self.database(name), name
+        finally:
+            self.sql(f'drop database {name} with (force)', 'drop scratch store')
+
+
+LOCAL_HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def request(url, method='GET', data=None, token=None, person=None):
+    headers = {'Content-Type': 'application/json'}
+    if token:
+        headers['Authorization'] = 'Bearer ' + token
+    if person:
+        headers['X-Dispatch-User'] = person
+    req = urllib.request.Request(url, method=method, data=data, headers=headers)
+    try:
+        with LOCAL_HTTP.open(req, timeout=2) as response:
+            return response.status, response.read()
+    except urllib.error.HTTPError as error:
+        with error:
+            return error.code, error.read()
+
+
+def setup_omp(home, metadata):
+    agent = home / '.omp/profiles/legion/agent'
+    agent.mkdir(parents=True)
+    for file in ('models.yml', 'config.yml'):
+        (agent / file).touch()
+    plugins = agent.parent / 'plugins/node_modules/@sjawhar'
+    for name, version in metadata['plugins'].items():
+        plugin = plugins / name
+        plugin.mkdir(parents=True)
+        (plugin / 'package.json').write_text(json.dumps({
+            'name': '@sjawhar/' + name, 'version': version, 'legion': {'daemonApiVersion': metadata['contract']},
+        }))
+    omp = home / 'omp'
+    omp.write_text('''#!/bin/sh
+case "$1" in
+--help)
+  printf '%s\\n' '      --resume-in-cwd                   Keep the launch directory with a named --resume or --restore without moving the session file' '      --session-id=<value>              Resume the session with this id (a lowercase UUID), or start a new session under it' ;;
+models)
+  printf '%s\\n' 'LEGION_PLUGIN_LOADED=yes' 'LEGION_PLUGIN_ENVOY_INTERFACE=1' 'LEGION_ENVOY_INTERFACE=1' \\
+    "LEGION_PLUGIN_LOADED_FROM=file://$HOME/.omp/profiles/legion/plugins/node_modules/@sjawhar/pi-legion/dist/legion.js" \\
+    "LEGION_ENVOY_LOADED_FROM=file://$HOME/.omp/profiles/legion/plugins/node_modules/@sjawhar/pi-envoy/dist/envoy.js" \\
+    'LEGION_PROMPT_AGENTS=resolved' 'LEGION_AGENT_MODELS=resolved' 'LEGION_PROMPT_SKILLS=resolved' >&2 ;;
+*) exit 1 ;;
+esac
+''')
+    omp.chmod(0o700)
+    return omp
+
+
+def executable(operand, directory, inputs, env, case):
+    require(re.fullmatch(r'[0-9a-f]{40}', operand['commit']), case + ': commit format')
+    directory.mkdir()
+    parsed = dict(operand)
+    parsed['versions'] = {}
+    bazel = case == 'candidate'
+    if bazel:
+        require(re.fullmatch(r'[0-9a-f]{40}', operand['carrier']), case + ': missing signed carrier identity')
+        names = {'legion': None, 'legiond': None}
+    else:
+        names = operand['binaries']
+    if 'archive' in operand:
+        require(operand.get('tag'), case + ': archived release needs a tag')
+        with tarfile.open(bound_file(inputs, operand['archive'], case + '/archive'), 'r:gz') as archive:
+            for name, entry in names.items():
+                require(name in ('legion', 'legiond'), case + ': archive binary name')
+                members = [member for member in archive.getmembers()
+                           if member.isfile() and Path(member.name).name == name]
+                require(len(members) == 1, case + ': release archive missing unique ' + name)
+                path = directory / name
+                with archive.extractfile(members[0]) as src, path.open('xb') as dst:
+                    shutil.copyfileobj(src, dst)
+                require(digest(path) == entry['sha256'], case + '/' + name + ': archived member digest mismatch')
+    for name, entry in names.items():
+        require(name in ('legion', 'legiond'), case + ': binary name')
+        path = directory / name
+        if bazel:
+            shutil.copyfile(runfile('BAZEL_' + name.upper()), path)
+        elif 'archive' not in operand:
+            shutil.copyfile(bound_file(inputs, entry, case + '/' + name), path)
+        path.chmod(0o700)
+        out = invoke([path, 'version'], env)
+        lines = out.stdout.splitlines()
+        require(out.returncode == 0 and lines, case + ': version command')
+        parts = lines[0].split()
+        parsed['versions'][name] = parts
+        expected = operand['carrier'] if bazel else operand['commit']
+        stamp = identity_stamp(parts, name, expected, bazel)
+        require(stamp, case + ': binary revision does not match')
+        print(f'{case}/{name} SHA-256 {digest(path)} stamp {stamp}', flush=True)
+        if operand.get('tag'):
+            require(parts[1].removeprefix('v') == operand['tag'].removeprefix('legion-v'), case + ': tag mismatch')
+    require('legion' in names and operand['entry'] in names, case + ': missing entrypoint')
+    parsed['entry'] = directory / operand['entry']
+    out = invoke([parsed['entry'], 'version', '--contracts'], env)
+    header = re.match(r'contract (\d+)\n', out.stdout)
+    require(out.returncode == 0 and header, case + ': daemon contract')
+    if not bazel:
+        require('\norder stamped\n' in out.stdout, case + ': release contract order not stamped')
+    parsed['contract'] = int(header.group(1))
+    out = invoke([parsed['entry'], 'version'], env)
+    versions = re.search(r'^plugins @sjawhar/pi-legion (\S+) @sjawhar/pi-envoy (\S+)$', out.stdout, re.M)
+    pair = versions.groups() if versions else ('1.0.0', '1.0.0')
+    parsed['plugins'] = dict(zip(('pi-legion', 'pi-envoy'), pair))
+    return parsed
+
+
+def identity_stamp(words, name, revision, unstamped_allowed):
+    if len(words) == 4 and words[0] == name and words[2:] == ['commit', revision]:
+        return revision
+    if unstamped_allowed and words == [name, '(devel)']:
+        return 'unstamped'
+    return None
+
+
+PRODUCT = '2a605885bf466ba99fb24575696220856e4995aa'
+PRODUCT_TREE = 'e7257d10cccd0f22e1f92a109e2c916c0f305da0'
+EARLIER_CARRIER = '62bf3e9d9f7e76f547bfa38ae1f1632c7ab411d6'
+CARRIER_PATHS = {
+    'packages/daemon/cmd/legiond/BUILD.bazel',
+    'packages/daemon/cmd/legiond/tree_storage_boot_rollback.py',
+    'packages/daemon/cmd/legiond/tree_storage_boot_setup.sql',
+    'packages/envoy/internal/testnats/cmd/fixturebuckets/BUILD.bazel',
+}
+PREVIOUS = {
+    'commit': '8cb167e785c52954d9a8638c13e8686293668d9c',
+    'tree': 'c08830c9775a52ccd96aab393c4a529500aa8aa4',
+    'tag': 'legion-v61.4.1',
+    'entry': 'legiond',
+    'archive': {
+        'name': 'legion-linux-amd64.tar.gz',
+        'sha256': 'f5e2db2fcb014dfd4d8f32e4e0a7967098f8710650ee71e9f5e2c1cb2ce9c211',
+    },
+    'binaries': {
+        'legion': {'sha256': '6148d04cbb4b9407e7f973789588a8082a7bbafb80e875609df355eeb1d219bc'},
+        'legiond': {'sha256': 'a44e45959d4638247aef73f29f60f8cf4a2008f565f107890549b58c03a3d8b9'},
+    },
+}
+DEPLOYMENT_PREVIOUS = {
+    'commit': 'ed1e51c4ebf423f6ce3f1c486f0706ac49ff6424',
+    'tree': 'e53820d7a8c24118e289855f5fd1bcdaf2abb0ce',
+    'tag': 'legion-v61.2.2',
+    'entry': 'legiond',
+    'archive': {
+        'name': 'legion-v61.2.2-linux-amd64.tar.gz',
+        'sha256': '9e4383b472909f81a075cf6c1f81b0ce09b4623013f8cfbdad9f223e92530951',
+    },
+    'binaries': {
+        'legion': {'sha256': '0e567511d3527cea15365ab1e72581776c538e83738ff12721fc2b0018108351'},
+        'legiond': {'sha256': 'bb1f986e635c28675b47e80863f48cfd4beb8827e7e9de45abd17ce704ac6475'},
+    },
+}
+CONTRAST = {
+    'commit': 'ac7fa22f5f91a093b3e3db3c2ef527756c24d5a1',
+    'tree': '33dfe65cdf0897c92cfac63c6594551a1779b0ac',
+    'entry': 'legion',
+    'binaries': {
+        'legion': {
+            'name': 'historical-legion',
+            'sha256': '1861bc7febe4d614714711a7414a9784279657faf9d6c9cee2b1bb79a129ee54',
+        },
+    },
+}
+HISTORICAL_LAYER = {
+    'name': 'historical-launcher.tar.gz',
+    'sha256': '9a37f0c2febc723d7bb93d8034fc009acf0eb5b6e6c9300ff1d7b46ccad2d3c1',
+}
+
+
+def checkout_git(checkout, env, *args):
+    out = invoke(['git', '-C', checkout, *args], dict(env, GIT_NO_LAZY_FETCH='1'))
+    require(out.returncode == 0, 'binding/managed checkout unavailable')
+    return out.stdout
+
+
+def fetch_published_inputs(root, env):
+    env = dict(env, HOME=str(root), DOCKER_CONFIG=str(root))
+    for case, release in (('previous', PREVIOUS), ('deployment-previous', DEPLOYMENT_PREVIOUS)):
+        archive = release['archive']['name']
+        url = f"https://github.com/cybermonklabs/legion/releases/download/{release['tag']}/legion-linux-amd64.tar.gz"
+        out = invoke(['curl', '-qfsSL', '--proto', '=https', '--proto-redir', '=https', '--max-time', '40',
+                      '--output', root / archive, url], env, timeout=45)
+        require(out.returncode == 0, case + '/published archive download failed')
+    reference = 'ghcr.io/cybermonklabs/legion-worker@sha256:' + HISTORICAL_LAYER['sha256']
+    with (root / HISTORICAL_LAYER['name']).open('xb') as layer:
+        out = subprocess.run(['crane', 'blob', reference], env=env, stdout=layer,
+                             stderr=subprocess.DEVNULL, timeout=45)
+    require(out.returncode == 0, 'contrast/published launcher layer download failed')
+    binary = CONTRAST['binaries']['legion']
+    with tarfile.open(bound_file(root, HISTORICAL_LAYER, 'contrast/layer'), 'r:gz') as layer:
+        members = [m for m in layer.getmembers()
+                   if m.isfile() and m.name.removeprefix('./') == 'opt/legion/bin/legion']
+        require(len(members) == 1, 'contrast/layer missing unique launcher')
+        with layer.extractfile(members[0]) as src, (root / binary['name']).open('xb') as dst:
+            shutil.copyfileobj(src, dst)
+    bound_file(root, binary, 'contrast/legion')
+
+
+def bind_checkout(checkout, candidate, env):
+    def git(*args):
+        return checkout_git(checkout, env, *args)
+
+    require((candidate['commit'], candidate['tree']) == (PRODUCT, PRODUCT_TREE),
+            'wrong guarded product commit or tree')
+    want = [candidate['carrier'], candidate['carrier_tree']]
+    require(all(re.fullmatch(r'[0-9a-f]{40}', oid) for oid in want)
+            and candidate['carrier'] != EARLIER_CARRIER, 'wrong corrected carrier identity')
+    require(git('rev-parse', 'HEAD', 'HEAD^{tree}', 'HEAD~2', 'HEAD~2^{tree}').splitlines()
+            == want + [PRODUCT, PRODUCT_TREE], 'binding/run checkout differs from manifest')
+    require(git('show', '-s', '--format=%P', 'HEAD').strip() == EARLIER_CARRIER
+            and git('show', '-s', '--format=%P', EARLIER_CARRIER).strip() == PRODUCT,
+            'binding/corrected carrier is not a single forward commit')
+    for commit in (want[0], EARLIER_CARRIER, PRODUCT):
+        header = git('cat-file', 'commit', commit).split('\n\n', 1)[0]
+        require('\ngpgsig ' in header, 'binding/unsigned commit in carrier chain')
+    require(set(git('diff', '--name-only', '--no-renames', PRODUCT, 'HEAD').splitlines()) == CARRIER_PATHS
+            and not git('status', '--porcelain', '--untracked-files=no'),
+            'binding/managed checkout changes product paths or has tracked edits')
+    print(f'binding/managed-checkout {want[0]} tree {want[1]} product {PRODUCT} tree {PRODUCT_TREE}', flush=True)
+
+
+def await_boot(proc, base, case, logs, refusal=None, probe='/readyz', token=None):
+    until = time.monotonic() + (110 if refusal else 75)
+    served = False
+    while time.monotonic() < until and proc.poll() is None:
+        try:
+            status, _ = request(base + probe, token=token)
+            if status == 200:
+                served = True
+                break
+        except (OSError, urllib.error.URLError):
+            pass
+        time.sleep(0.05)
+    if refusal is None:
+        require(served and proc.poll() is None, case + ': daemon did not reach readiness')
+    else:
+        text = logs.read_text(errors='replace')
+        require(not served and proc.poll() not in (None, 0) and all(phrase in text for phrase in refusal),
+                case + ': expected a specific refusal before readiness')
+    print(case, flush=True)
+
+
+@contextlib.contextmanager
+def boot(operand, store, project, parent, nats, case, refusal=None, extra=None, state=None):
+    home = Path(tempfile.mkdtemp(prefix='boot-', dir=parent))
+    omp = setup_omp(home, operand)
+    token = home / 'operator'
+    token.write_text(uuid.uuid4().hex)
+    token.chmod(0o600)
+    state = state or home / 'state'
+    env = dict(store.env, HOME=str(home), XDG_STATE_HOME=str(home / 'xdg'),
+               OMP_PROFILE='legion', LEGION_OMP_PATH=str(omp))
+    env['PATH'] = str(state / 'bin') + os.pathsep + store.env['PATH']
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        cfg = {'project': project, 'bind': '127.0.0.1', 'port': port, 'postgres_dsn': store.dsn,
+               'state_dir': str(state), 'operator_token_file': str(token), 'nats_urls': [nats]}
+        if extra:
+            cfg.update(extra[0])
+            env.update(extra[1])
+        config = home / 'legion.yaml'
+        config.write_text(json.dumps(cfg))
+        logs = home / 'boot.log'
+        fd = listener.fileno()
+        env['LEGION_LISTEN_FD'] = '3'
+        with logs.open('wb') as log:
+            proc = subprocess.Popen(['/bin/bash', '-c', 'exec 3<&"$1"; shift; exec "$@"', 'legiond-boot',
+                                     str(fd), operand['entry'], 'start', '--config', config],
+                                    pass_fds=(fd,), env=env, cwd=home, stdout=log, stderr=subprocess.STDOUT)
+            base = f'http://127.0.0.1:{port}'
+            try:
+                await_boot(proc, base, case, logs, refusal)
+                yield base, token.read_text()
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        require(proc.wait(timeout=35) == 0, case + ': shutdown failed')
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+                        raise ProofFailure(case + ': shutdown timed out') from None
+
+
+MIGRATION = 20270102072155
+LEGACY_EXTRA = 20261225192954
+WITNESS_MIGRATION = 20261117064152
+RETIRED = """select count(*) from information_schema.columns
+    where table_schema = 'public' and (table_name, column_name) in
+      (('issues', 'memory_carried'), ('dispatch_issue_refills', 'marked_at'));"""
+RETRY_ROWS = """select issue, dispatch_seq, attempts, extract(epoch from next_at)::bigint, exhausted
+    from child_release_retries where issue in ('FIX-2','FIX-999') order by issue;"""
+ORIGINAL_RETRIES = 'FIX-2|83|2|1000|f\nFIX-999|91|3|1100|t'
+READ_WITNESS = """select r.issue, r.tree, i.tree, r.witness->>'at', r.witness->>'root_generation',
+    r.witness->>'generation', extract(epoch from r.taken_at)::bigint
+    from step_starts_rollback r join issues i on i.key = r.issue where r.issue = 'FIX-2';"""
+ORIGINAL_WITNESS = 'FIX-2|FIX-1|FIX-9|implementing|2|7|900'
+REFILLS = """select project, extract(epoch from refilled_at)::bigint from dispatch_issue_refills
+    where project in ('FIX','NEW') order by project;"""
+ORIGINAL_REFILLS = 'FIX|20\nNEW|'
+CHILD_NOTICE = """select issue, tree, generation, extract(epoch from told_at)::bigint
+    from children_first_notices where issue = 'FIX-1';"""
+ARCHITECT_NOTICE = """select issue, tree, generation, arm, extract(epoch from told_at)::bigint
+    from architect_stalled_notices where issue = 'FIX-1';"""
+LIFECYCLE = """select project, tree, epoch, authority, cleanup_started, cleanup_confirmed_at is null,
+    extract(epoch from updated_at)::bigint from tree_lifecycles where project = 'fix' and tree = 'FIX-1';"""
+CARRY = """select issue_key, unit, variant, mode, carried, drawn_at is null from experiment_assignments
+    where issue_key = 'FIX-1' and experiment = 'memory';"""
+ORIGINAL_CARRY = 'FIX-1|tree|||t|t'
+LEGACY_STEP = """select issue, task, place, starts, generation, run, claim from step_starts
+    where issue = 'FIX-2' and task = 'default' and kind = 'step' and place = 2;"""
+STEP = """select issue, task, (attempt).place, (attempt).starts, generation, run, claim from step_starts
+    where issue = 'FIX-2' and task = 'default' and kind = 'step' and (attempt).place = 2;"""
+ORIGINAL_STEP = 'FIX-2|default|2|3|7|open|legion-fix-fix-2-implementer'
+
+
+def marker(migration):
+    return f'select count(*) from schema_version where version = {migration};'
+
+
+def retained_notice_rows(db, stage):
+    db.check(CHILD_NOTICE, 'FIX-1|FIX-1|2|31', stage + '/original-child-notice')
+    db.check(ARCHITECT_NOTICE, 'FIX-1|FIX-1|2|observe|32', stage + '/original-architect-notice')
+    db.check(LIFECYCLE, 'fix|FIX-1|2|workflow|f|t|33', stage + '/original-tree-lifecycle')
+
+
+def retained(db, stage, historical=False):
+    db.check(RETIRED, '0', stage + '/retired-columns')
+    db.check(marker(MIGRATION), '1', stage + '/migration-applied-once')
+    db.check(marker(LEGACY_EXTRA), '1' if historical else '0', stage + '/historical-marker')
+    db.check(RETRY_ROWS, ORIGINAL_RETRIES, stage + '/original-retries')
+    db.check(READ_WITNESS, ORIGINAL_WITNESS, stage + '/original-witness')
+    db.check(REFILLS, ORIGINAL_REFILLS, stage + '/original-refills')
+    retained_notice_rows(db, stage)
+    db.check(CARRY, ORIGINAL_CARRY, stage + '/original-carry')
+    db.check(STEP, ORIGINAL_STEP, stage + '/original-step')
+
+
+def fence_controls(db):
+    def scoped(tree, statement):
+        return f"""begin;
+        select legion_take_trees('fix', '{{}}', '{{}}', array['{tree}'], '{{}}', '{{}}', '{{}}');
+        {statement}
+        rollback;
+        """
+
+    wake = "update step_starts_rollback set taken_at = to_timestamp(901) where issue = 'FIX-2' returning issue;"
+    retry = "update child_release_retries set attempts = attempts + 1 where issue = 'FIX-2' returning issue;"
+    orphan = "update child_release_retries set attempts = attempts + 1 where issue = 'FIX-999' returning issue;"
+    db.check(scoped('FIX-1', wake), '{FIX-1}\nFIX-2', 'database-fence/stored-tree-can-write-witness')
+    db.sql(scoped('FIX-9', wake), 'database-fence/current-tree-cannot-write-witness', 'LGT01')
+    db.check(scoped('FIX-9', retry), '{FIX-9}\nFIX-2', 'database-fence/current-tree-can-write-retry')
+    db.sql(scoped('FIX-1', retry), 'database-fence/stored-tree-cannot-write-retry', 'LGT01')
+    db.check("begin; select legion_take_exclusive('fix'); " + orphan + ' rollback;',
+             'FIX-999', 'database-fence/exclusive-orphan-write-positive')
+    db.sql(scoped('FIX-9', orphan), 'database-fence/orphan-retry-refused-under-tree', 'LGT01')
+    db.sql(scoped('FIX-9', 'truncate child_release_retries;'), 'database-fence/tree-truncate-refused', 'LGT01')
+
+
+def retired_column_controls(db):
+    db.sql('select memory_carried from issues;', 'catalog/retired-memory-column-refused', '42703')
+    db.sql('select marked_at from dispatch_issue_refills;', 'catalog/retired-refill-column-refused', '42703')
+
+
+def seed(db, historical=False):
+    db.check(RETIRED, '2', 'seed/legacy-columns-present')
+    db.check(marker(LEGACY_EXTRA), '1' if historical else '0', 'seed/historical-marker')
+    db.sql(Path(__file__).with_name('tree_storage_boot_setup.sql').read_text(), 'seed/previous-schema')
+    db.check(RETRY_ROWS, ORIGINAL_RETRIES, 'seed/retry-rows-present')
+    db.check(READ_WITNESS, ORIGINAL_WITNESS, 'seed/witness-present')
+    db.check(LEGACY_STEP if historical else STEP, ORIGINAL_STEP, 'seed/original-step')
+    db.check(REFILLS, ORIGINAL_REFILLS, 'seed/retained-refill-fields')
+    retained_notice_rows(db, 'seed')
+    db.check("select memory_carried from issues where key = 'FIX-1';", 't', 'seed/old-reader-sees-original-mark')
+
+
+def positive_copy_guard(admin, original, candidate, temp, nats):
+    with admin.scratch(original) as (db, _):
+        db.sql("delete from experiment_assignments where issue_key = 'FIX-1' and experiment = 'memory';",
+               'missing-carry/remove-copy')
+        with boot(candidate, db, 'BOOT', temp, nats, 'missing-carry/refused-before-readiness',
+                  ('23514', 'Cannot retire a memory carry mark without its assignment')):
+            pass
+        db.check(RETIRED, '2', 'missing-carry/rollback-keeps-both-columns')
+        db.check(marker(MIGRATION), '0', 'missing-carry/migration-unrecorded')
+        db.check("select memory_carried from issues where key = 'FIX-1';", 't', 'missing-carry/flag-intact')
+        db.sql("""insert into experiment_assignments (issue_key, experiment, unit, carried)
+                  values ('FIX-1', 'memory', 'tree', true);""", 'missing-carry/restore-copy')
+        with boot(candidate, db, 'BOOT', temp, nats, 'missing-carry/corrected-input-ready'):
+            retained(db, 'missing-carry/corrected-input')
+
+
+def historical_witness_replay(admin, original, historical, temp, nats):
+    with admin.scratch(original) as (db, _):
+        captured_at = db.sql("""update step_starts_rollback set taken_at = clock_timestamp()
+                    where issue = 'FIX-2' returning extract(epoch from taken_at)::bigint;""",
+                             'historical-witness/synthetic-capture-after-entry-migration')
+        expected_witness = ORIGINAL_WITNESS.rsplit('|', 1)[0] + '|' + captured_at
+        db.sql(f"""begin;
+          insert into step_starts_rollback (issue, tree, witness, taken_at)
+          select key, tree, step_run_witness(key, tree), now() from issues
+          where key in (select issue from step_starts)
+          on conflict (issue) do nothing;
+          delete from schema_version where version = {WITNESS_MIGRATION};
+          commit;""", 'historical-witness/capture-by-documented-way-back')
+        db.check(READ_WITNESS, expected_witness, 'historical-witness/stored-original-tree-before-boot')
+        db.check(LEGACY_STEP, ORIGINAL_STEP, 'historical-witness/start-open-before-replay')
+        db.sql("update issues set phase = 'testing' where key = 'FIX-2';",
+               'historical-witness/synthetic-older-phase-transition')
+        db.check("select phase from issues where key = 'FIX-2';", 'testing',
+                 'historical-witness/synthetic-older-phase-observed')
+        db.sql('alter table step_starts_rollback rename column tree to hidden_tree;',
+               'historical-witness/hide-column-on-scratch-store')
+        db.sql(READ_WITNESS, 'historical-witness/independent-sql-reader-refused', '42703')
+        state = temp / 'witness-replay-state'
+        with boot(historical, db, 'BOOT', temp, nats, 'historical-witness/boot-reader-refused-SQLSTATE-42703',
+                  ('20261117064152_step_starts_roll_forward', 'column r.tree does not exist', '42703'), state=state):
+            pass
+        db.check(marker(WITNESS_MIGRATION), '0', 'historical-witness/failed-replay-not-recorded')
+        db.check(marker(MIGRATION), '0', 'historical-witness/later-retirement-not-recorded')
+        db.check(RETIRED, '2', 'historical-witness/later-retirement-not-applied')
+        db.check(LEGACY_STEP, ORIGINAL_STEP, 'historical-witness/refusal-keeps-open-start')
+        db.sql('alter table step_starts_rollback rename column hidden_tree to tree;',
+               'historical-witness/restore-column')
+        db.check(READ_WITNESS, expected_witness, 'historical-witness/refusal-keeps-original-tree-witness')
+        with boot(historical, db, 'BOOT', temp, nats, 'historical-witness/recovered-daemon-ready', state=state):
+            db.check(marker(WITNESS_MIGRATION), '1', 'historical-witness/applied-once')
+            db.check("select count(*) from step_starts_rollback where issue = 'FIX-2';", '0',
+                     'historical-witness/witness-consumed')
+            db.check(LEGACY_STEP, ORIGINAL_STEP.replace('|open|', '|ended|'), 'historical-witness/original-attempt-ended')
+
+
+def retry_operations(base, identity, db, sequence, stage, seeded_at, charge='WAVE-5', unavailable=False):
+    def post(path, value):
+        status, body = request(base + path, 'POST', json.dumps(value).encode())
+        return status, json.loads(body)
+
+    status, refusal = post('/legion/v1/grants', dict(identity, secret=uuid.uuid4().hex))
+    require((status, refusal.get('code')) == (403, 'INVALID_SESSION_SECRET'), stage + '/wrong-session-refusal')
+    print(stage + '/wrong-session-refusal', flush=True)
+    cases = [('WAVE-3', 'RETRY_UNAVAILABLE')] if unavailable else [
+        ('WAVE-3', 'CHILD_RELEASE_BACKOFF'), ('WAVE-4', 'CHILD_RELEASE_STALLED'), (charge, 'CHILD_NOT_RECORDED'),
+    ]
+    for child, code in cases:
+        status, grant = post('/legion/v1/grants', identity)
+        require(status == 200 and grant.get('grantId'), stage + '/historical-architect-grant')
+        got, answer = post('/legion/v1/waves/release', {'grantId': grant['grantId'], 'issues': [child]})
+        require((got, answer.get('code')) == (500 if unavailable else 409, code), stage + '/' + code)
+        print(stage + '/' + code, flush=True)
+    if not unavailable:
+        counts = (1, 3, 2, 2 if charge == 'WAVE-6' else 1)
+        where = ('future-seed', 'future-seed', 'recharged', 'recharged' if charge == 'WAVE-6' else 'due-seed')
+        want = '\n'.join(f'WAVE-{i}|{sequence[i]}|{counts[j]}|{"t" if i == 4 else "f"}|{where[j]}'
+                         for j, i in enumerate(range(3, 7)))
+        db.check(f"""select issue, dispatch_seq, attempts, exhausted,
+                    case when not isfinite(next_at) then 'infinite'
+                         when next_at = to_timestamp({seeded_at}) + interval '24 hours' then 'future-seed'
+                         when next_at = to_timestamp({seeded_at}) - interval '1 hour' then 'due-seed'
+                         when next_at > to_timestamp({seeded_at}) then 'recharged'
+                    end
+                    from child_release_retries where issue in ('WAVE-3','WAVE-4','WAVE-5','WAVE-6') order by issue;""",
+                 want, stage + '/one-real-retry-charged')
+
+
+def runfile(key):
+    return Path(os.environ['TEST_SRCDIR']) / os.environ['TREE_STORAGE_' + key]
+
+
+@contextlib.contextmanager
+def support_process(key, root, env, socket_key=None, port_key=None):
+    logs = root / (key.lower() + '.log')
+    with contextlib.ExitStack() as cleanup:
+        binary = runfile(key)
+        base = None
+        if socket_key:
+            listener = cleanup.enter_context(socket.socket())
+            listener.bind(('127.0.0.1', 0))
+            listener.listen()
+            fd, port = listener.fileno(), listener.getsockname()[1]
+            base = f'http://127.0.0.1:{port}'
+            env = dict(env, **{socket_key: '3', port_key: str(port)})
+            if key == 'DISPATCH':
+                env['DISPATCH_SERVER_URL'] = base
+            argv = ['/bin/bash', '-c', 'exec 3<&"$1"; shift; exec "$@"', key, str(fd), binary]
+            descriptors = (fd,)
+        else:
+            argv, descriptors = [binary], ()
+        log = cleanup.enter_context(logs.open('wb'))
+        proc = subprocess.Popen(argv, env=env, cwd=root, pass_fds=descriptors, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            yield base, proc, logs
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=25)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+
+
+@contextlib.contextmanager
+def historical_dependencies(admin, temp, nats):
+    root = Path(tempfile.mkdtemp(prefix='dispatch-', dir=temp))
+    env = dict(admin.env, HOME=str(root))
+    operator = 'fake-broker-operator@example.com'
+    identity_file, account_file, envoy_token_file = (root / n for n in ('identity', 'account', 'envoy'))
+    identity_file.write_text(uuid.uuid4().hex)
+    account_file.write_text('e2e-fake-broker-account-token')
+    envoy_token = uuid.uuid4().hex
+    envoy_token_file.write_text(envoy_token)
+    web = root / 'web'
+    web.mkdir()
+    (web / 'index.html').write_text('<!doctype html><title>Tree storage fixture</title>')
+    with contextlib.ExitStack() as stack:
+        _, broker_proc, broker_log = stack.enter_context(support_process('BROKER', root, env))
+        until = time.monotonic() + 30
+        while True:
+            reported = re.search(r'^fake broker listener on 127\.0\.0\.1:(\d+)$',
+                                 broker_log.read_text(errors='replace'), re.M)
+            if reported:
+                break
+            require(broker_proc.poll() is None and time.monotonic() < until, 'fixture/broker-not-listening')
+            time.sleep(0.05)
+        broker = 'http://127.0.0.1:' + reported.group(1)
+        await_boot(broker_proc, broker, 'fixture/broker-ready', broker_log, probe='/healthz')
+        listener, proc, logs = stack.enter_context(support_process('LISTENER', root, dict(
+            env, NATS_URLS=nats, ENVOY_API_TOKEN=envoy_token, ENVOY_MACHINE_ID='tree-storage-fixture',
+            ENVOY_CONSUMER_NAMES='fixed'), 'ENVOY_LISTEN_FD', 'PORT'))
+        await_boot(proc, listener, 'fixture/listener-ready', logs, probe='/healthz', token=envoy_token)
+        dispatch_db, _ = stack.enter_context(admin.scratch())
+        dispatch, proc, logs = stack.enter_context(support_process('DISPATCH', root, dict(
+            env, DATABASE_URL=dispatch_db.dsn, DISPATCH_IDENTITY='header:X-Dispatch-User',
+            DISPATCH_IDENTITY_HEADER_TRUSTED='1', DISPATCH_NATS_DISABLED='1',
+            DISPATCH_SIGNING_KEY=uuid.uuid4().hex + uuid.uuid4().hex, DISPATCH_WEB_DIST=str(web),
+            DISPATCH_AGENT_TOKEN=uuid.uuid4().hex, DISPATCH_AGENT_SECRETS_URL=broker,
+            DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=str(account_file)), 'DISPATCH_LISTEN_FD', 'DISPATCH_PORT'))
+        await_boot(proc, dispatch, 'fixture/dispatch-ready', logs, probe='/healthz')
+
+        def human(path, method, want, data=None):
+            status, response = request(dispatch + '/api/v1' + path, method,
+                                       json.dumps(data).encode() if data is not None else None, person=operator)
+            require(status == want, 'fixture/Dispatch write or read refused')
+            return json.loads(response)
+
+        human('/projects', 'POST', 201, {'key': 'WAVE', 'name': 'Historical wave release'})
+        sequence = {}
+        for i in range(1, 7):
+            issue = f'WAVE-{i}'
+            body = {'project': 'WAVE', 'title': f'Historical wave release {i}'}
+            if i != 1:
+                body['parent'] = 'WAVE-1' if i == 2 else 'WAVE-2'
+            row = human('/issues', 'POST', 201, body)
+            require(row.get('key') == issue, 'fixture/unexpected-Dispatch-issue-key')
+            if i == 1 or i >= 3:
+                status = 'in_progress' if i == 1 else 'todo'
+                human('/issues/' + issue, 'PATCH', 200, {'status': status, 'force': True})
+                row = human('/issues/' + issue, 'GET', 200)
+                require(row.get('status') == status and isinstance(row.get('last_seq'), int) and row['last_seq'] > 0,
+                        'fixture/Dispatch did not record the requested status and sequence')
+                sequence[i] = row['last_seq']
+        config = {
+            'dispatch_url': dispatch, 'dispatch_token_broker': True, 'dispatch_token_file': str(account_file),
+            'envoy_url': listener, 'envoy_token_file': str(envoy_token_file), 'projects': {'WAVE': {}},
+            'github_apps': {role: {'app_id': str(i), 'token_command': 'exit 1'}
+                            for i, role in enumerate(('implement', 'review'), 1)},
+            'gates': {'design': 'off'},
+        }
+        yield (config, {'AGENT_SECRETS_URL': broker, 'AGENT_SECRETS_MACHINE_IDENTITY': 'kubernetes',
+                        'AGENT_SECRETS_MACHINE_TOKEN_FILE': str(identity_file)}), sequence
+
+
+def restore_architect(db, sequence, contract):
+    secret, session = uuid.uuid4().hex, str(uuid.uuid4())
+    hashed = hashlib.sha256(secret.encode()).hexdigest()
+    db.sql(f"""begin;
+        insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, issue_state)
+        values ('WAVE-1', 'WAVE-1', 'WAVE', 'historical architect', 'planning', 1, 'in_progress', 'a',
+                {sequence[1]}, 'admitted') on conflict (key) do nothing;
+        insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+                            launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by,
+                            plugin_contract, capability_hash)
+        values ('legion-wave-wave-1-architect', 'wave', 'WAVE-1', 'WAVE-1', 'architect', 1, '{session}',
+                'scratch-session', 'suspended', 0, 0, 0, 0, 'operator', {contract}, decode('{hashed}', 'hex'));
+        commit;""", 'fixture/restore-original-architect-identity')
+    return {'sessionId': session, 'secret': secret, 'issue': 'WAVE-1', 'tree': 'WAVE-1'}
+
+
+def legacy_cycle(admin, contrast, previous, candidate, temp, nats):
+    with admin.scratch() as (db, name), historical_dependencies(admin, temp, nats) as (extra, sequence):
+        with boot(contrast, db, 'BOOT', temp, nats, 'active-rollback/original-daemon-ready'):
+            pass
+        seed(db, historical=True)
+        historical_witness_replay(admin, name, contrast, temp, nats)
+        identity = restore_architect(db, sequence, contrast['contract'])
+        seeded_at = int(db.sql('select floor(extract(epoch from clock_timestamp()))::bigint;', 'seed/database-clock'))
+        future = f"to_timestamp({seeded_at}) + interval '24 hours'"
+        due = f"to_timestamp({seeded_at}) - interval '1 hour'"
+        db.sql(f"""insert into child_release_retries (issue, dispatch_seq, attempts, next_at, exhausted)
+                  values ('WAVE-3', {sequence[3]}, 1, {future}, false),
+                         ('WAVE-4', {sequence[4]}, 3, {future}, true),
+                         ('WAVE-5', {sequence[5]}, 1, {due}, false),
+                         ('WAVE-6', {sequence[6]}, 1, {due}, false);""", 'seed/real-wave-retries')
+        db.check("""select issue, isfinite(next_at), next_at > clock_timestamp()
+                    from child_release_retries where issue in ('WAVE-3','WAVE-4','WAVE-5','WAVE-6') order by issue;""",
+                 'WAVE-3|t|t\nWAVE-4|t|t\nWAVE-5|t|f\nWAVE-6|t|f', 'seed/finite-future-and-due-retries')
+        state = temp / 'wave-state'
+        with boot(contrast, db, 'WAVE', temp, nats, 'active-rollback/original-wave-ready', extra=extra, state=state) as (base, _):
+            db.sql("update child_release_retries set next_at = 'infinity' where issue = 'WAVE-3';",
+                   'retry-sentinel/inject-unreadable-timestamp')
+            retry_operations(base, identity, db, sequence, 'retry-sentinel', seeded_at, unavailable=True)
+            db.sql(f"update child_release_retries set next_at = {future} where issue = 'WAVE-3';",
+                   'retry-sentinel/restore-finite-timestamp')
+            retry_operations(base, identity, db, sequence, 'active-rollback/original', seeded_at)
+        with admin.scratch(name) as (compatible, compatible_name):
+            current_state = temp / 'legacy-state'
+            for stage, binary in (('upgraded', candidate), ('restarted', candidate),
+                                  ('published-previous-rollback', previous),
+                                  ('published-previous-restart', previous), ('reapplied', candidate)):
+                with boot(binary, db, 'BOOT', temp, nats, 'active-rollback/' + stage + '-ready', state=current_state):
+                    retained(db, 'active-rollback/' + stage, historical=True)
+                    db.check("select attempts from child_release_retries where issue = 'WAVE-5';", '2',
+                             'active-rollback/' + stage + '/original-writer-result-retained')
+            with boot(contrast, db, 'BOOT', temp, nats, 'historical-binary/newer-schema-refused-SQLSTATE-42703',
+                      ('column c.suspended_by does not exist', '42703')):
+                pass
+            retained(db, 'historical-binary/converted-store-unchanged', historical=True)
+
+            with boot(contrast, compatible, 'WAVE', temp, nats, 'historical-copy/rolled-back-ready',
+                      extra=extra, state=temp / 'historical-copy-state') as (base, _):
+                retry_operations(base, identity, compatible, sequence, 'historical-copy/rolled-back',
+                                 seeded_at, charge='WAVE-6')
+            with admin.scratch(compatible_name) as (damaged, _):
+                damaged.sql('drop table child_release_retries;', 'retry-loss/drop-from-scratch-copy')
+                damaged.sql('select issue from child_release_retries;', 'retry-loss/table-does-not-resolve', '42P01')
+                with boot(contrast, damaged, 'WAVE', temp, nats, 'retry-loss/daemon-ready', extra=extra) as (base, _):
+                    retry_operations(base, identity, damaged, sequence, 'retry-loss', seeded_at, unavailable=True)
+            with boot(candidate, compatible, 'BOOT', temp, nats, 'historical-copy/forward-daemon-ready'):
+                retained(compatible, 'historical-copy/reapplied', historical=True)
+                compatible.check("""select issue, attempts from child_release_retries
+                                    where issue in ('WAVE-5','WAVE-6') order by issue;""",
+                                 'WAVE-5|2\nWAVE-6|2', 'historical-copy/both-old-writer-results-retained')
+
+
+def main():
+    require(len(sys.argv) in (1, 4) and os.environ.get('TEST_SRCDIR') and os.environ.get('TEST_TMPDIR'),
+            'use the named Bazel target, with an optional manifest, SHA-256, and checkout')
+    env = {'PATH': os.environ['PATH'], 'LANG': 'C.UTF-8', 'AWS_EC2_METADATA_DISABLED': 'true', 'NO_PROXY': '*'}
+    provided = len(sys.argv) == 4
+    checkout = Path(sys.argv[3]).resolve(strict=True) if provided else Path.cwd()
+    if provided:
+        manifest_path = Path(sys.argv[1]).resolve(strict=True)
+        manifest_digest = digest(manifest_path)
+        require(manifest_digest == sys.argv[2], 'proof manifest digest mismatch')
+        manifest = json.loads(manifest_path.read_text())
+        require(manifest['format'] == 3, 'unsupported proof manifest')
+        previous, contrast = manifest['previous'], manifest['contrast']
+        require((contrast['commit'], contrast['tree'], contrast['entry'], contrast['binaries']) ==
+                (CONTRAST['commit'], CONTRAST['tree'], CONTRAST['entry'], CONTRAST['binaries']),
+                'wrong active rollback contrast identity')
+        require(previous == PREVIOUS, 'wrong published predecessor identity')
+        require(manifest['deployment-previous'] == DEPLOYMENT_PREVIOUS, 'wrong deployment rollback identity')
+    else:
+        carrier = os.environ.get('GITHUB_SHA', '')
+        require(re.fullmatch(r'[0-9a-f]{40}', carrier), 'binding/missing managed run revision')
+        carrier_tree = checkout_git(checkout, env, 'rev-parse', f'{carrier}^{{tree}}').strip()
+        manifest = {
+            'format': 3,
+            'previous': PREVIOUS,
+            'deployment-previous': DEPLOYMENT_PREVIOUS,
+            'contrast': CONTRAST,
+            'candidate': {'commit': PRODUCT, 'tree': PRODUCT_TREE, 'entry': 'legiond',
+                          'carrier': carrier, 'carrier_tree': carrier_tree},
+        }
+        manifest_digest = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
+    bind_checkout(checkout, manifest['candidate'], env)
+    psql = shutil.which('psql', path=env['PATH'])
+    require(psql, 'missing pinned PostgreSQL client')
+    dsn = os.environ['LEGION_TEST_PG_DSN']
+    nats = os.environ['LEGION_TEST_NATS_URLS'].split(',')[0]
+    url = urllib.parse.urlsplit(dsn)
+    require(url.scheme == 'postgres' and url.hostname == '127.0.0.1' and url.path == '/postgres' and
+            urllib.parse.urlsplit(nats).hostname == '127.0.0.1', 'test accepts only its isolated services')
+    admin = Store(dsn, psql, env)
+    with tempfile.TemporaryDirectory(prefix='retirement-', dir=os.environ['TEST_TMPDIR']) as scratch:
+        temp = Path(scratch)
+        root = manifest_path.parent if provided else temp
+        if not provided:
+            fetch_published_inputs(root, env)
+        candidate, previous, deployed, contrast = [executable(manifest[name], temp / name, root, env, name)
+                                                   for name in ('candidate', 'previous', 'deployment-previous',
+                                                                'contrast')]
+        for name, old in (('legion', contrast), ('legiond', previous), ('legiond', deployed)):
+            require(identity_stamp(old['versions'][name], name, candidate['carrier'], True) is None,
+                    'candidate substitution was not refused')
+        print('binding/3-candidate-substitutions-refused', flush=True)
+        provision = invoke([runfile('BUCKETS'), '-private-projects-synced', '-role-stores'],
+                           dict(env, FIXTUREBUCKETS_URL=nats), timeout=40)
+        require(provision.returncode == 0, 'fixture/NATS-buckets-not-provisioned')
+        print('binding/candidate-hashes-above-are-from-managed-bazel-runfiles', flush=True)
+        for name, meta in (('previous', previous), ('deployment-previous', deployed), ('contrast', contrast)):
+            print('bound-' + name + ' ' + meta['commit'], flush=True)
+        print('bound-proof-manifest ' + manifest_digest, flush=True)
+
+        with admin.scratch() as (fresh, _):
+            for stage in ('fresh-install', 'fresh-restart'):
+                with boot(candidate, fresh, 'BOOT', temp, nats, stage + '/ready', state=temp / 'fresh-state'):
+                    fresh.check(RETIRED, '0', stage + '/retired-columns')
+                    fresh.check(marker(MIGRATION), '1', stage + '/migration-applied-once')
+                    fresh.check("select count(*) from child_release_retries;", '0', stage + '/live-retry-table')
+                    fresh.check("select count(*) from step_starts_rollback;", '0', stage + '/live-witness-table')
+
+        with admin.scratch() as (upgraded, name):
+            with boot(previous, upgraded, 'BOOT', temp, nats, 'published-previous/original-daemon-ready', state=temp / 'upgrade-state'):
+                pass
+            seed(upgraded)
+            positive_copy_guard(admin, name, candidate, temp, nats)
+            for stage, binary in (('upgrade', candidate), ('restart', candidate),
+                                  ('published-previous-rollback', previous),
+                                  ('published-previous-restart', previous), ('forward-reapply', candidate)):
+                with boot(binary, upgraded, 'BOOT', temp, nats, stage + '/ready', state=temp / 'upgrade-state') as (base, _):
+                    retained(upgraded, stage)
+                    if stage == 'upgrade':
+                        with boot(previous, upgraded, 'BOOT', temp, nats, 'exclusive-daemon/second-owner-refused',
+                                  ('held by another live daemon on this database',)):
+                            pass
+                        require(request(base + '/readyz')[0] == 200, 'exclusive-daemon/original-still-ready')
+                        print('exclusive-daemon/original-still-ready', flush=True)
+                        fence_controls(upgraded)
+                        retired_column_controls(upgraded)
+        with admin.scratch() as (deployment, _):
+            state = temp / 'deployment-state'
+            with boot(deployed, deployment, 'BOOT', temp, nats, 'deployment-previous/original-daemon-ready', state=state):
+                pass
+            seed(deployment)
+            for stage, binary in (('upgrade', candidate), ('rollback', deployed),
+                                  ('restart', deployed), ('forward-reapply', candidate)):
+                stage = 'deployment-previous/' + stage
+                with boot(binary, deployment, 'BOOT', temp, nats, stage + '/ready', state=state):
+                    retained(deployment, stage)
+        legacy_cycle(admin, contrast, previous, candidate, temp, nats)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except ProofFailure as error:
+        sys.exit(str(error))
+    except (KeyError, ValueError, OSError, subprocess.TimeoutExpired, tarfile.TarError) as error:
+        sys.exit('proof setup failed: ' + type(error).__name__)
