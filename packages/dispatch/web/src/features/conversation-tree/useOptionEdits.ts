@@ -7,7 +7,7 @@ import { issueAsksQuery } from "../../api/queries";
 import type { IssueAskRow } from "../../api/types";
 import { type AssembledTree, isOpenQuestion } from "./assemble";
 import { nodeChangedOf } from "./conversation-wire";
-import { keptLinesEntry } from "./kept-lines";
+import { keptLinesEntry, rowLineKey } from "./kept-lines";
 import { refusalWords } from "./refused-by-closing";
 import { rowIdOf } from "./row-id";
 import { ROW_ATTRIBUTE } from "./row-name";
@@ -19,6 +19,7 @@ import {
   revisionOf,
   rowOfLineKey,
   type StoredNode,
+  storedRowId,
 } from "./tree-lines";
 import type { OptionEdits } from "./tree-option-context";
 import {
@@ -442,8 +443,9 @@ function optionHands(
 
   const fromLine = (key: string): boolean => {
     const was = taken.get(key);
-    const line = lineOf(key);
     if (was === undefined) return false;
+    const opened = was.stored === undefined ? undefined : rowLineKey(storedRowId(was.stored));
+    const line = lineOf(key) ?? (opened === undefined ? undefined : lineOf(opened));
     if (line !== undefined && line.stored === undefined && line.create !== undefined) return false;
     if (line?.clashed !== undefined) return false;
     const stored = line?.stored ?? was.stored;
@@ -463,7 +465,7 @@ function optionHands(
       waitsFor: undefined,
     });
     taken.delete(key);
-    if (line !== undefined) now.current.lines.remove(key);
+    if (line !== undefined) now.current.lines.remove(line.key);
     save(list);
     return true;
   };

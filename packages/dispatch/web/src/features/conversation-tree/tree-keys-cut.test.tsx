@@ -659,7 +659,7 @@ test("Enter in the words of a new row not yet sent cuts it into two new rows, ea
     expect(sentKinds(server)).toEqual(["create", "create"]);
   }));
 
-test("one Ctrl+Z after a split, when the new row holds a draft and another tab's words were read since: the draft goes up and the other tab's words stay", () =>
+test("one Ctrl+Z after a split undoes nothing once the new row's draft was refused over another tab's words: the new row keeps those words, and the draft stands", () =>
   withServer(async (server) => {
     server.nodes = twoRows();
     server.reply = cutting();
@@ -675,9 +675,77 @@ test("one Ctrl+Z after a split, when the new row holds a draft and another tab's
     changeInAnotherTab(server, "c-made-1");
     await readAgainNow(tree);
     act(() => tree.row(TWO).focus());
+    await waitFor(
+      () => expect(noteOf(tree.row("comment/c-made-1"))).toBe(TREE_WORDS.notes.textChanged),
+      { timeout: 5000 }
+    );
+    const sent = server.sent.length;
     await tree.user.keyboard("{Control>}z{/Control}");
     await rest(1500);
-    const words = `${serverWords(server).join("\n")}\n${drawn(tree).join("\n")}`;
-    expect(words, "the other tab's words stand").toContain(CHANGED);
-    expect(words, "the draft stands").toContain(DRAFT.trim());
+    expect(server.sent.length, "the Undo sent nothing").toBe(sent);
+    expect(serverWords(server)).toEqual([FIRST, "Ship it", CHANGED]);
+    expect(drawn(tree).join("\n"), "the draft stands").toContain(DRAFT.trim());
+  }));
+
+test("Backspace at the start of a post whose draft the server refused over another tab's words joins nothing: no row goes, and both texts stand", () =>
+  withServer(async (server) => {
+    server.nodes = twoRows();
+    server.reply = cutting();
+    const tree = await openTree(READER.id, undefined, ONE);
+    await caretIn(tree, TWO, WORDS.length);
+    await tree.user.keyboard(DRAFT);
+    changeInAnotherTab(server, "c-two");
+    await tree.user.keyboard("{Escape}");
+    await waitFor(() => expect(noteOf(tree.row(TWO))).toBe(TREE_WORDS.notes.textChanged), {
+      timeout: 5000,
+    });
+    await readAgainNow(tree);
+    await caretIn(tree, TWO, 0);
+    await tree.user.keyboard("{Backspace}");
+    await rest(500);
+    expect(sentKinds(server)).toEqual(["edit"]);
+    expect(bodyOf(server.sent[0]?.request)).toMatchObject({
+      body: `${WORDS}${DRAFT}`,
+      words_revision: "1",
+    });
+    expect(serverWords(server)).toEqual([FIRST, CHANGED]);
+    expect(drawn(tree)[0]).toBe(FIRST);
+    expect(drawn(tree).join("\n"), "the draft stands").toContain(DRAFT.trim());
+  }));
+
+test("one Ctrl+Z after a split, while the new row's draft is sent and not answered and another tab's words were read: the draft goes up, no removal names a revision past the draft's, and the other tab's words stay", () =>
+  withServer(async (server) => {
+    server.nodes = twoRows();
+    const made = "/api/v1/comments/c-made-1";
+    server.reply = cutting((request) =>
+      isEdit(request) && request.path === made ? new Promise(() => undefined) : undefined
+    );
+    const tree = await openTree(READER.id, undefined, ONE);
+    await split(tree);
+    await tree.user.keyboard("{Escape}");
+    await waitFor(() => expect(serverWords(server)).toEqual([FIRST, "Ship it", "today."]), {
+      timeout: 5000,
+    });
+    await waitFor(() => expect(drawn(tree)).toEqual([FIRST, "Ship it", "today."]));
+    await caretIn(tree, "comment/c-made-1", "today.".length);
+    await tree.user.keyboard(DRAFT);
+    changeInAnotherTab(server, "c-made-1");
+    await readAgainNow(tree);
+    act(() => tree.row(TWO).focus());
+    await waitFor(() =>
+      expect(server.sent.some(({ request }) => request.path === made)).toBe(true)
+    );
+    await tree.user.keyboard("{Control>}z{/Control}");
+    const joined = `Ship it today.${DRAFT}`;
+    await waitFor(() => expect(serverWords(server)).toEqual([FIRST, joined, CHANGED]), {
+      timeout: 5000,
+    });
+    await rest(300);
+    const removals = server.sent.flatMap(({ request }) =>
+      deleted(request) === undefined ? [] : [namedRevision(request)]
+    );
+    expect(removals.filter((named) => named !== "1")).toEqual([]);
+    expect(serverWords(server)).toEqual([FIRST, joined, CHANGED]);
+    await waitFor(() => expect(drawn(tree)).toEqual([FIRST, joined, CHANGED]));
+    expect(noteOf(tree.row("comment/c-made-1"))).toBe(TREE_WORDS.notes.changed);
   }));
