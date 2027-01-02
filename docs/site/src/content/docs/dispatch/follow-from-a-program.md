@@ -229,10 +229,10 @@ work from each other every ten minutes.
 | `a newer copy of this program runs` and it hands on nothing | Another copy started later under the same account. Stop one of the two. In a rollout that happens by itself |
 | `Envoy does not say whether a newer copy of this program runs` | Envoy cannot be reached, or its read service is older than the command or cannot read which copies run. Until it says so, messages can be missing without a `gap`, and a program at its first start gets none. Ask whoever runs your deployment |
 | `no message is handed on: …` | The line names the reason, such as a topic of another copy that is still on the list. The command goes on by itself once the list is right, and without that after up to about a minute and a half |
-| `the list of topics has not come right` | Envoy's read service does not answer, or cannot change the list. Messages go on, and can be missing without a `gap` until the list is right. If that line comes again and again, ask whoever runs your deployment |
+| `the list of topics has not come right` | Envoy's read service does not answer, or cannot change the list. Messages go on, and can be missing without a `gap` until the list is right. If the command ends before that, its next start can lack the `gap` of a new topic. If that line comes again and again, ask whoever runs your deployment |
 | `the program has not taken …` | The program answers that message with something else than a 2xx status, or does not answer |
 
-While Envoy's read service is away, messages can stop until it is back. None is lost.
+While Envoy's read service is away or does not answer, messages can stop until it answers again. None is lost.
 
 ## If you run Envoy
 
