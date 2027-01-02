@@ -21,6 +21,8 @@ var errGrantNotMarked = errors.New("the architecture sources a GitHub grant reac
 
 var gitHubAuthorityActor = model.Actor{Kind: "system", ID: "github-events"}
 
+const anotherAppsAuthorityEventLine = "dispatch delivery: a GitHub installation event came through another App's webhook; it changes nothing here"
+
 func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *listenerwire.Envelope, repo string) error {
 	event, ok, err := githubauthorityevents.Decode(*envelope)
 	if err != nil {
@@ -31,6 +33,12 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *listenerwi
 	}
 	if deliveryIDOf(ctx) == "" {
 		return fmt.Errorf("%w: a %s event names no delivery", errMalformedPayload, event.Kind)
+	}
+	if app := in.github.AppID(); event.ForAnotherApp(app) {
+		in.tuning.log.Info(anotherAppsAuthorityEventLine,
+			"delivery_guid", event.Delivery, "kind", event.Kind, "action", event.Action, "installation_id", event.InstallationID,
+			"app_id", event.AppID, "own_app_id", app)
+		return nil
 	}
 	if event.Grants() {
 		in.tuning.log.Info("dispatch delivery: a GitHub authority event grants access; it ends nothing",

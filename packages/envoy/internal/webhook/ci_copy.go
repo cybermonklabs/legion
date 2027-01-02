@@ -42,7 +42,14 @@ func WithStatusApp(appID string) GitHubOption {
 }
 
 func githubAppWebhook(targetType, targetID, appID string) bool {
-	return appID != "" && targetType == "integration" && targetID == appID
+	return appID != "" && githubWebhookApp(targetType, targetID) == appID
+}
+
+func githubWebhookApp(targetType, targetID string) string {
+	if targetType != "integration" {
+		return ""
+	}
+	return targetID
 }
 
 func (o githubOptions) carriesCopy(event, targetType, targetID string) bool {

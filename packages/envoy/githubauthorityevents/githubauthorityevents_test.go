@@ -40,3 +40,21 @@ func TestDecodeReadsTheListenersAuthorityEnvelopes(t *testing.T) {
 		t.Errorf("an installation event with no installation id: Decode = %+v, %v, %v; want an error", got, ok, err)
 	}
 }
+
+func TestDecodedInstallationEventsNameTheAppTheyCameThrough(t *testing.T) {
+	t.Parallel()
+	removal, ok, err := Decode(listenerwire.Envelope{Source: "github", SourceEventID: "delivery-4",
+		Payload: `{"kind":"installation_repositories","action":"removed","installation_id":"2","account":"acme","repository_ids":"3130","app_id":"7002"}`})
+	if err != nil || !ok || removal.AppID != 7002 {
+		t.Fatalf("a removal through App 7002's webhook: Decode = %+v, %v, %v; want AppID 7002", removal, ok, err)
+	}
+	if !removal.ForAnotherApp(7001) || removal.ForAnotherApp(7002) {
+		t.Errorf("App 7002's removal: ForAnotherApp(7001) = %t and ForAnotherApp(7002) = %t, want true and false",
+			removal.ForAnotherApp(7001), removal.ForAnotherApp(7002))
+	}
+	privatized, ok, err := Decode(listenerwire.Envelope{Source: "github", SourceEventID: "delivery-5",
+		Payload: `{"kind":"repository","action":"privatized","repo":"acme/widgets","repository_id":"3130"}`})
+	if err != nil || !ok || privatized.ForAnotherApp(7001) {
+		t.Errorf("a privatization: Decode = %+v, %v, %v, ForAnotherApp(7001) = %t; want the event, for every App", privatized, ok, err, privatized.ForAnotherApp(7001))
+	}
+}

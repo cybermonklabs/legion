@@ -197,7 +197,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			ciIDs = claim.ciIDs
 		}
 		defer claim.release(answer)
-		input := contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload}
+		input := contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload, TargetApp: githubWebhookApp(targetType, targetID)}
 		carried := deliveryBody{input: input, size: len(body)}
 		if line.duplicate {
 			webhookUncountedOK(line)

@@ -10,7 +10,9 @@ import (
 
 // Event is one GitHub authority event, as contracts.GitHubAuthorityEvent describes it: its kind,
 // action and delivery, and the repositories, installation or user it names. Grants tells an event
-// that gives the App authority from one that ends or changes it.
+// that gives the App authority from one that ends or changes it. ForAnotherApp tells an
+// installation event that came through another App's webhook (its AppID) from one for the
+// reader's own App; a reader acts on such an event only for its own App.
 type Event = contracts.GitHubAuthorityEvent
 
 // The kinds of GitHub delivery that an authority event comes from.

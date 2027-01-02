@@ -39,7 +39,9 @@ func IsLegionDaemonSession(id string) bool {
 // BodyOmitted, set where BodyProjection is empty, is why the listener keeps no body its readers
 // could take for whole (a body that lacks a field they need, githubbody.ErrIncomplete): the
 // delivery's own envelopes carry the github_body_omitted marker with that reason and BodyBytes, the
-// size of GitHub's body.
+// size of GitHub's body. TargetApp is the App whose webhook delivered a signed body
+// (X-GitHub-Hook-Installation-Target-ID where the target type is integration), or empty; an
+// installation or installation_repositories payload names it as app_id.
 type GithubEnvelopeInput struct {
 	Event          string
 	Delivery       string
@@ -50,6 +52,7 @@ type GithubEnvelopeInput struct {
 	SlimBody       string
 	BodyOmitted    string
 	BodyBytes      int
+	TargetApp      string
 }
 
 func GithubEnvelope(input GithubEnvelopeInput) Envelope {
@@ -63,7 +66,7 @@ func GithubEnvelope(input GithubEnvelopeInput) Envelope {
 		DedupeKey:      "github." + input.Delivery,
 		IssuedAt:       NowMillis(),
 		PayloadSummary: githubSummary(input.Event, input.Body),
-		Payload:        githubPayload(input.Event, input.Body),
+		Payload:        githubTargetedPayload(input.Event, input.TargetApp, input.Body),
 		TraceID:        input.TraceID,
 	}
 }
@@ -1400,6 +1403,10 @@ func githubSummary(event string, body map[string]any) string {
 }
 
 func githubPayload(event string, body map[string]any) string {
+	return githubTargetedPayload(event, "", body)
+}
+
+func githubTargetedPayload(event, targetApp string, body map[string]any) string {
 	repo := nestedString(body, "repository", "full_name")
 	if repo == "" {
 		owner, name := githubRepo(body)
@@ -1631,7 +1638,7 @@ func githubPayload(event string, body map[string]any) string {
 			"url":          nestedString(body, "check_run", "html_url"),
 		}
 	case GitHubAuthorityKindRepository, GitHubAuthorityKindInstallation, GitHubAuthorityKindInstallationRepositories, GitHubAuthorityKindAuthorization:
-		if data = githubAuthorityPayload(event, repo, body); data == nil {
+		if data = githubAuthorityPayload(event, repo, targetApp, body); data == nil {
 			return ""
 		}
 	default:

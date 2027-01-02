@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  An installation or installation_repositories event that the listener received through a GitHub App's
+  webhook names that App as `app_id`. Dispatch skips such an event when `app_id` names an App other than
+  its own `DISPATCH_APP_ID`: it ends, invalidates and marks nothing and logs one line. Repository and
+  authorization events carry no `app_id`, and Dispatch applies them whatever webhook delivered them.
+time: 2027-01-02T11:27:37Z
+custom:
+  Issue: INFRA-3663
