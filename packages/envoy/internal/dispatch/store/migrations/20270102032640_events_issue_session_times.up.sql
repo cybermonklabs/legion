@@ -1,5 +1,5 @@
 -- pgmigrate:non-transactional
--- 20270102005637_events_issue_session_times.up.sql
+-- 20270102032640_events_issue_session_times.up.sql
 --
 -- The index behind the timeline's outside writes (api/issues/timeline_outside_writes.go): for each pair of an issue and a
 -- session that wrote on it, the times of that session's events on that issue. It holds every session's events, whatever
