@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The launcher now asks Oh My Pi to say when its agent writes to another agent (`write` to `agent://...`).
+  Such a call then has the limit of a tool call, and a call that hangs is named. Before, its time counted as
+  a call of the model. Oh My Pi says it from release 6 of 19.9.0-sami on, with the address and without the
+  text. With an older release nothing changes.
+time: 2027-01-02T05:57:13Z

@@ -1,0 +1,22 @@
+kind: Added
+body: |-
+  `GET /api/v2/sessions/{id}/activity` reads one session's activity inside a window, through the
+  issues of one project that the caller reads, and `GET /api/v2/issues/{key}/activity/sessions`
+  reads the agents of one issue, each with its subagents summed. Every figure of work comes from the
+  store's spans: time by part (active, work, model, tool, waiting on a named wait), activity per
+  bucket of 5 minutes for a window of up to 8 hours and of an hour beyond, compactions, the longest
+  tool calls, the last step that ended, when a subagent last ended a step, and the cost of an
+  agent's gateway calls. A subagent's parent is
+  the session of the span its first span names as its parent. Where the deployment reads no spans,
+  the store refuses the read, or the read passes 3000 sessions or 150000 spans, both routes answer
+  200 with `spans_unknown` and every figure of work null or empty; whether an agent held its issue
+  at the cut, when it last claimed it, its role and the events it wrote come from Dispatch's own
+  record. A project the caller does not read answers 404
+  `PROJECT_NOT_FOUND`, a session no issue the caller reads reaches answers 404 `NOT_FOUND` in the
+  same words as a session that does not exist, and an issue out of the caller's reach answers 404
+  `ISSUE_NOT_FOUND`. A session that the caller may not know by name is read as if it did not
+  exist: it is no agent, parent or subagent, its work counts nowhere, and its own read answers 404
+  `NOT_FOUND`.
+time: 2027-01-02T05:59:00Z
+custom:
+    Issue: INFRA-9398

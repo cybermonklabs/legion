@@ -17,9 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -65,6 +67,7 @@ func Start(t testing.TB) *Broker {
 	}
 	b := &Broker{Pool: pool, SigningKey: key, VerifyKey: pub, deps: api.Deps{
 		AccountLimit: &ratelimit.Limit{Every: time.Microsecond, Burst: 1 << 20},
+		Enroll:       &enroll.Service{Store: &store.Store{Pool: pool}},
 		NATSHold: api.NATSHold{
 			Store:           natshold.Store{Pool: pool, Schema: parsed.Query().Get("search_path")},
 			Keys:            []ed25519.PublicKey{pub},

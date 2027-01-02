@@ -3,8 +3,10 @@
 // ci.not_graded.<step>, and the history of its metrics checked.score, checked.points, total.points,
 // ci.not_graded, functions.judged, functions.proved, functions.linked, functions.unmeasured and
 // total.functions. It can send two requests and no other: runs/search for that one tag in the grade
-// experiment, and metrics/get-history for one of those metric keys of the run it found. It writes
-// nothing, and keeps each experiment's record for a few minutes, with the time it read it.
+// experiment, and metrics/get-history for one of those metric keys of the run it found. Each request
+// carries a Google ID token of the account that the server's Identity-Aware Proxy admits, so the
+// server must be https, or http on this machine. It writes nothing, and keeps each experiment's
+// record for a few minutes, with the time it read it.
 package mlflowgrades
 
 import (
@@ -24,7 +26,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/internal/dispatch/activity"
+	"github.com/sjawhar/envoy/internal/redirects"
 )
 
 const (
@@ -56,10 +60,16 @@ const (
 	historySize = 1000
 )
 
+// IDTokens gives the ID token that each request carries, as cipherclient.AccountIDTokens does.
+type IDTokens interface {
+	Token(ctx context.Context) (string, error)
+}
+
 // Client is a reader of one MLflow server's grade experiment. Build it with New.
 type Client struct {
 	base       *url.URL
 	experiment string
+	tokens     IDTokens
 	http       *http.Client
 	timeout    time.Duration
 	keep       time.Duration
@@ -74,10 +84,10 @@ type kept struct {
 	record activity.ExperimentRecord
 }
 
-// New is the client of the MLflow server at base, an http or https URL with no path, query or
-// fragment, whose grade experiment is the MLflow experiment ID experiment. It refuses any other
-// base or experiment.
-func New(base, experiment string) (*Client, error) {
+// New is the client of the MLflow server at base, an https URL, or http on this machine, with no
+// path, query or fragment, whose grade experiment is the MLflow experiment ID experiment, and whose
+// requests carry the ID tokens of tokens. It refuses any other base or experiment, and no tokens.
+func New(base, experiment string, tokens IDTokens) (*Client, error) {
 	parsed, err := serverURL(base)
 	if err != nil {
 		return nil, err
@@ -85,13 +95,16 @@ func New(base, experiment string) (*Client, error) {
 	if err := CheckExperiment(experiment); err != nil {
 		return nil, err
 	}
+	if tokens == nil {
+		return nil, errors.New("the MLflow client has no identity token source")
+	}
 	parsed.Path = ""
-	return &Client{base: parsed, experiment: experiment, http: &http.Client{}, timeout: 4 * time.Second,
+	return &Client{base: parsed, experiment: experiment, tokens: tokens, http: redirects.Refused(&http.Client{}), timeout: 4 * time.Second,
 		keep: 5 * time.Minute, now: time.Now, cache: map[string]kept{}}, nil
 }
 
-// CheckURL refuses a base that New refuses: anything but an http or https URL with a host and no
-// path, query, fragment or user.
+// CheckURL refuses a base that New refuses: anything but an https URL, or http on this machine, with
+// a host and no path, query, fragment or user.
 func CheckURL(base string) error {
 	_, err := serverURL(base)
 	return err
@@ -107,9 +120,9 @@ func CheckExperiment(experiment string) error {
 
 func serverURL(base string) (*url.URL, error) {
 	parsed, err := url.Parse(base)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" ||
-		strings.Trim(parsed.Path, "/") != "" || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.User != nil {
-		return nil, fmt.Errorf("the MLflow URL %q is not an http or https URL with a host alone", base)
+	if err != nil || !cipherclient.TrustedBrokerURL(base) || strings.Trim(parsed.Path, "/") != "" || parsed.RawQuery != "" ||
+		parsed.Fragment != "" || parsed.User != nil {
+		return nil, fmt.Errorf("the MLflow URL %q is not an https URL, or http on this machine, with a host alone", base)
 	}
 	return parsed, nil
 }
@@ -259,6 +272,11 @@ func (c *Client) send(ctx context.Context, method, path string, query url.Values
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
+	token, err := c.tokens.Token(ctx)
+	if err != nil {
+		return fmt.Errorf("read the grades: mint the identity token of %s %s: %w", method, path, err)
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
 	response, err := c.http.Do(request)
 	if err != nil {
 		return fmt.Errorf("read the grades: %s %s: %w", method, path, err)

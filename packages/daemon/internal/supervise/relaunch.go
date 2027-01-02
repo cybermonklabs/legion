@@ -125,7 +125,7 @@ func TaskByCommand(c Claim, configured, ordered bool) bool {
 }
 
 // ServedRole is the built-in role whose program and way to get a task the agent of this claim has. It is
-// empty for a role of a plan or a repository that runs on Oh My Pi, or that has not started yet.
+// empty for a role of a plan or a repository that the worker shim runs, or that has not started yet.
 func (c Claim) ServedRole() claim.Role {
 	if claim.IsBuiltin(c.Role) || c.Role == claim.RoleController {
 		return c.Role

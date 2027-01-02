@@ -5,7 +5,11 @@ go_library(
     srcs = ["grades.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/mlflowgrades",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/dispatch/activity"],
+    deps = [
+        "//packages/envoy/cipherclient",
+        "//packages/envoy/internal/dispatch/activity",
+        "//packages/envoy/internal/redirects",
+    ],
 )
 
 go_test(

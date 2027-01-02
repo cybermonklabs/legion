@@ -20,6 +20,8 @@ type (
 	SuccessorNotLaterError = internal.SuccessorNotLaterError
 	AccountSession         = internal.AccountSession
 	AccountSessionConfig   = internal.AccountSessionConfig
+	AccountIDTokens        = internal.AccountIDTokens
+	AccountIDTokensConfig  = internal.AccountIDTokensConfig
 	AirlockRelease         = internal.AirlockRelease
 	GitHubInstallation     = internal.GitHubInstallation
 	GitHubRepositoryTarget = internal.GitHubRepositoryTarget
@@ -102,6 +104,10 @@ var ErrInvalidPodService = internal.ErrInvalidPodService
 
 func NewAccountSession(cfg AccountSessionConfig) (*AccountSession, error) {
 	return internal.NewAccountSession(cfg)
+}
+
+func NewAccountIDTokens(cfg AccountIDTokensConfig) (*AccountIDTokens, error) {
+	return internal.NewAccountIDTokens(cfg)
 }
 
 func NewGitHubRepositoryTarget(repository string) (GitHubRepositoryTarget, error) {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -14,23 +15,34 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_ACTIVITY_EXPERIMENTS":    activityExperimentsSettingReachesTheRoute,
 	"DISPATCH_MLFLOW_URL":              mlflowSettingsMakeTheGradeClient,
 	"DISPATCH_MLFLOW_GRADE_EXPERIMENT": mlflowSettingsMakeTheGradeClient,
+	"DISPATCH_MLFLOW_ACCOUNT":          mlflowSettingsMakeTheGradeClient,
+	"DISPATCH_MLFLOW_AUDIENCE":         mlflowSettingsMakeTheGradeClient,
 })
 
 func mlflowSettingsMakeTheGradeClient(t *testing.T) {
 	if boot := resolveWith(t, nil); boot.ExperimentGrades != nil {
-		t.Error("with neither setting the boot config has a grade client")
+		t.Error("with no MLflow setting the boot config has a grade client")
 	}
-	both := map[string]string{"DISPATCH_MLFLOW_URL": "http://mlflow.example:5000", "DISPATCH_MLFLOW_GRADE_EXPERIMENT": "7"}
-	if boot := resolveWith(t, both); boot.ExperimentGrades == nil {
-		t.Error("with both settings the boot config has no grade client")
+	all := map[string]string{"DISPATCH_MLFLOW_URL": "https://mlflow.example", "DISPATCH_MLFLOW_GRADE_EXPERIMENT": "7",
+		"DISPATCH_MLFLOW_ACCOUNT": "reader@example-project.iam.gserviceaccount.com", "DISPATCH_MLFLOW_AUDIENCE": "000000000000-example.apps.googleusercontent.com"}
+	if boot := resolveWith(t, all); boot.ExperimentGrades == nil {
+		t.Error("with all four settings the boot config has no grade client")
 	}
-	refusedWith(t, map[string]string{"DISPATCH_MLFLOW_URL": "http://mlflow.example:5000"}, "DISPATCH_MLFLOW_GRADE_EXPERIMENT is unset")
-	refusedWith(t, map[string]string{"DISPATCH_MLFLOW_GRADE_EXPERIMENT": "7"}, "DISPATCH_MLFLOW_URL is unset")
-	refusedWith(t, map[string]string{"DISPATCH_MLFLOW_URL": "http://mlflow.example:5000/api", "DISPATCH_MLFLOW_GRADE_EXPERIMENT": "7"},
-		"is not an http or https URL with a host alone")
-	refusedWith(t, map[string]string{"DISPATCH_MLFLOW_URL": "http://mlflow.example:5000", "DISPATCH_MLFLOW_GRADE_EXPERIMENT": "grades"},
-		"is not an MLflow experiment ID")
-	refusedWith(t, map[string]string{"DISPATCH_MLFLOW_URL": "mlflow.example"}, "DISPATCH_MLFLOW_URL is not an http or https URL with a host alone")
+	with := func(name, value string) map[string]string {
+		changed := maps.Clone(all)
+		changed[name] = value
+		return changed
+	}
+	for _, name := range []string{"DISPATCH_MLFLOW_URL", "DISPATCH_MLFLOW_GRADE_EXPERIMENT", "DISPATCH_MLFLOW_ACCOUNT", "DISPATCH_MLFLOW_AUDIENCE"} {
+		refusedWith(t, with(name, ""), name+" is unset")
+		refusedWith(t, map[string]string{name: all[name]}, name+" is set, and only "+name+
+			" of DISPATCH_MLFLOW_URL, DISPATCH_MLFLOW_GRADE_EXPERIMENT, DISPATCH_MLFLOW_ACCOUNT, DISPATCH_MLFLOW_AUDIENCE are set")
+	}
+	refusedWith(t, with("DISPATCH_MLFLOW_ACCOUNT", "reader@example.com"), "is not the email of a Google service account")
+	refusedWith(t, with("DISPATCH_MLFLOW_URL", "https://mlflow.example/api"), "is not an https URL, or http on this machine, with a host alone")
+	refusedWith(t, with("DISPATCH_MLFLOW_URL", "http://mlflow.example:5000"), "is not an https URL, or http on this machine, with a host alone")
+	refusedWith(t, with("DISPATCH_MLFLOW_URL", "mlflow.example"), "DISPATCH_MLFLOW_URL is not an https URL")
+	refusedWith(t, with("DISPATCH_MLFLOW_GRADE_EXPERIMENT", "grades"), "is not an MLflow experiment ID")
 }
 
 func activityExperimentsSettingReachesTheRoute(t *testing.T) {

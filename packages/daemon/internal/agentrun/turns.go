@@ -87,6 +87,7 @@ func (r *runner) prompt(t *turn) {
 	var note []acp.ContentBlock
 	if t.sent {
 		note = r.before(t, unheard)
+		r.sends(t.id, note, t.blocks)
 		r.moved = time.Now()
 		r.hub.Message(acphub.Message{ID: t.messageID(), Actor: r.writer(t.message), Blocks: t.blocks})
 		r.watchForPrompt(t)
@@ -277,6 +278,8 @@ func (r *runner) answer(q launcherwire.TurnRequest, known bool) (answer launcher
 		return refused(launcherwire.RefusalOtherConversation)
 	case r.turn != nil && r.turn.message == q.Message:
 		return nil, true
+	case message.State == journal.MessageStopped && r.turn != nil && !r.turn.stopped && r.turn.kind != journal.KindProgram:
+		return nil, false
 	case message.State == journal.MessageStopped:
 		return refused(launcherwire.RefusalStopped)
 	case !r.admits():
@@ -468,8 +471,8 @@ func (t *turn) lasts(ctx context.Context, wait time.Duration) bool {
 type handler struct{ *runner }
 
 func (h handler) Update(update acpclient.Update) {
-	if !h.again(update) {
-		h.hub.Update(h.offered(update))
+	if !h.again(update) && !h.hub.Update(h.offered(update)) {
+		return
 	}
 	h.reading.Lock()
 	defer h.reading.Unlock()

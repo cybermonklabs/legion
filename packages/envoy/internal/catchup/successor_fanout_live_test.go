@@ -3,7 +3,6 @@
 package catchup_test
 
 import (
-	"regexp"
 	"slices"
 	"testing"
 	"time"
@@ -36,8 +35,7 @@ func TestALostHandoverLosesNoMailWithFanoutBelowIt(t *testing.T) {
 			s.asksForMail(native.SessionMailRequest{})()
 			return h.lastEntry(passed).List.Handover != nil
 		})
-		got := h.handlesAPage(s)
-		require.Equal(t, append([]string{first}, meanwhile...), got[passed])
+		h.handlesAPage(s, map[string][]string{passed: append([]string{first}, meanwhile...), reader: own})
 		for range 3 {
 			s.hasSaved(nil, h.service)
 			h.service.clock.Advance(time.Minute)
@@ -47,9 +45,8 @@ func TestALostHandoverLosesNoMailWithFanoutBelowIt(t *testing.T) {
 		h.passesAll()
 		rest := h.hears(reader)
 		require.Equal(t, []string{below}, textsOf(rest.copies[passed]), "fan-out copies it below the handover, after the session has handled all before it")
-		own = append(own, above)
-		require.Equal(t, own, append(got[reader], textsOf(rest.copies[reader])...))
-		h.handlesAPage(s)
+		require.Equal(t, []string{above}, textsOf(rest.copies[reader]))
+		h.handlesAPage(s, map[string][]string{passed: {below}, reader: {above}})
 		h.comesInSteps(time.Minute, "the old mailbox to be finished", h.service, func() bool {
 			s.hasSaved(nil, h.service)
 			return !slices.Contains(h.recordOf(reader).Unfinished, passed)
@@ -77,14 +74,9 @@ func TestALostHandoverLosesNoMailWithFanoutBelowIt(t *testing.T) {
 			waits = append(waits, h.writes(stopped))
 			mail := s.comesToStand(h.service)
 			h.service.clock.Advance(time.Minute)
-			page := heard{copies: map[string][]native.SessionMailCopy{}}
-			for _, copied := range s.hearsOfGaps(h.service).Copies {
-				page.copies[copied.Session] = append(page.copies[copied.Session], copied)
-			}
+			h.requireAPage(s, map[string][]string{reader: {kept}, stopped: waits[:1]})
 			require.Equal(t, h.bases[reader].ListSeq, *mail.ListSeq)
 			require.False(t, mail.ListRead)
-			require.Equal(t, []string{kept}, textsOf(page.copies[reader]))
-			require.Equal(t, waits[:1], textsOf(page.copies[stopped]))
 		})
 
 		h.fanout.stops()
@@ -107,57 +99,6 @@ func TestALostHandoverLosesNoMailWithFanoutBelowIt(t *testing.T) {
 			require.Equal(t, []string{kept, after}, textsOf(told.copies[reader]))
 		})
 	})
-}
-
-func (h *mailHub) storedAt(number uint64) time.Time {
-	h.t.Helper()
-	message, err := h.stored.GetMsg(bus.Stream, number)
-	require.NoError(h.t, err)
-	return message.Time
-}
-
-func (h *fullHub) losesTheHandover(reader, replaced string) (meanwhile []string) {
-	h.t.Helper()
-	kept := h.backup(bus.Stream)
-	h.fanout.readsNothing()
-	h.takesOver(reader, replaced)
-	last := h.lastNumber()
-	h.restores(kept, "")
-	h.makesFanoutsReaders()
-	for h.lastNumber() < last {
-		meanwhile = append(meanwhile, h.writes(replaced))
-	}
-	return meanwhile
-}
-
-func (h *fullHub) writes(session string) (text string) {
-	h.t.Helper()
-	p := directTo(session)
-	p.payload = "text " + newRequestID()
-	h.logs(p)
-	return p.payload
-}
-
-var textOfMail = regexp.MustCompile("text [0-9a-f]{32}")
-
-func textsOf(copies []native.SessionMailCopy) (texts []string) {
-	for _, copied := range copies {
-		texts = append(texts, textOfMail.FindString(copied.Body))
-	}
-	return texts
-}
-
-func (h *fullHub) handlesAPage(s *mailSession) (texts map[string][]string) {
-	h.t.Helper()
-	texts, last := map[string][]string{}, map[string]native.SessionMailCopy{}
-	page := s.hearsOfGaps(h.service)
-	for _, copied := range page.Copies {
-		texts[copied.Session] = append(texts[copied.Session], textsOf([]native.SessionMailCopy{copied})...)
-		last[copied.Session] = copied
-	}
-	h.handles(s.id, last)
-	s.hasSaved(page.Gaps, h.service)
-	return texts
 }
 
 // TestTheOrdersOfTheHandoverModel plays the orders of the handover model that need both programs, each with fan-out's own loop.
@@ -192,9 +133,7 @@ func TestTheOrdersOfTheHandoverModel(t *testing.T) {
 		told := h.hears(reader)
 		require.ElementsMatch(t, said, allTextsOf(told))
 		require.Empty(t, told.untold)
-		require.True(t, slices.ContainsFunc(told.gaps, func(gap native.SessionMailPageGap) bool {
-			return gap.Kind == native.SessionMailGapKindLost && gap.Session == reader && gap.Since <= uint64(h.storedAt(missed).UnixMilli())
-		}), "%+v", told.gaps)
+		told.requireLoss(t, reader, h.storedAt(missed))
 	})
 	t.Run("a session that wakes over its handover finds the mail that went on to its reader", func(t *testing.T) {
 		const oldest, waking, ended = "ses_a", "ses_b", "ses_c"

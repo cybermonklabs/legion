@@ -1,0 +1,21 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "how": {
+      "enum": [
+        "released",
+        "closed"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "how",
+    "at"
+  ],
+  "type": "object"
+}

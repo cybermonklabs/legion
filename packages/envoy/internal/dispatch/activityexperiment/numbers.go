@@ -26,7 +26,6 @@ const (
 	reasonGradesFailed   = "grades_unavailable"
 	reasonNoParent       = "no_session_parent"
 	reasonNotCovered     = "not_covered"
-	coverageListed       = "listed_sessions"
 )
 
 var (
@@ -41,19 +40,6 @@ var (
 	gradesFailed = activity.Unknown{Reason: reasonGradesFailed,
 		Detail: "the grade source did not answer in time, or gave an answer the reader refuses"}
 )
-
-type group struct {
-	part   string
-	states []string
-}
-
-var groups = []group{
-	{part: "work", states: []string{"model", "tool_work"}},
-	{part: "waiting", states: []string{"message_wait", "parked", "poll_loop"}},
-	{part: "stalled", states: []string{"stalled"}},
-	{part: "interrupted", states: []string{"interrupted"}},
-	{part: "outside_classifier", states: []string{"no_spans"}},
-}
 
 var notRecorded = []string{"ci_wait", "merge_queue_wait", "person_wait"}
 
@@ -289,24 +275,17 @@ func openMs(states map[string]int64) int64 {
 }
 
 func partsOf(states map[string]int64) activity.Parts {
-	sums := map[string]int64{}
-	known := map[string]bool{}
-	for _, g := range groups {
-		var total int64
-		for _, state := range g.states {
-			total += states[state]
-			known[state] = true
-		}
-		sums[g.part] = total
-	}
-	var unknown int64
-	for state, ms := range states {
-		if !known[state] {
-			unknown += ms
-		}
-	}
-	return activity.Parts{Work: new(sums["work"]), Waiting: new(sums["waiting"]), Stalled: new(sums["stalled"]),
-		Interrupted: new(sums["interrupted"]), OutsideClassifier: new(sums["outside_classifier"]), Unknown: new(unknown)}
+	p := activity.PartsOf(states)
+	return activity.Parts{Work: new(p.Work), Waiting: new(p.Waiting), Stalled: new(p.Stalled), Interrupted: new(p.Interrupted),
+		OutsideClassifier: new(p.OutsideClassifier), Unknown: new(p.Unknown)}
+}
+
+// HourParts is how the experiment numbers split the states of one session's hour: the groups of
+// activity.StateGroup, read back from the parts the numbers show.
+func HourParts(states map[string]int64) activity.StateParts {
+	p := partsOf(states)
+	return activity.StateParts{Work: *p.Work, Waiting: *p.Waiting, Stalled: *p.Stalled, Interrupted: *p.Interrupted,
+		OutsideClassifier: *p.OutsideClassifier, Unknown: *p.Unknown}
 }
 
 func partsUnknown(u *activity.Unknown) []activity.PartUnknown {
@@ -389,7 +368,7 @@ func (s source) numbers(w activity.Window) activity.ExperimentNumbers {
 	}
 	counted := placed(inside)
 	n := activity.ExperimentNumbers{
-		Coverage:         coverageListed,
+		Coverage:         activity.CoverageListedSessions,
 		Sessions:         &activity.SessionCounts{SubagentsUnknown: noParent()},
 		Delivered:        s.delivered(w),
 		PartsUnknown:     partsUnknown(nil),
@@ -524,7 +503,7 @@ func noParent() *activity.Unknown {
 
 func (s source) unknownNumbers(w activity.Window, u *activity.Unknown) activity.ExperimentNumbers {
 	n := activity.ExperimentNumbers{
-		Coverage:         coverageListed,
+		Coverage:         activity.CoverageListedSessions,
 		SessionsUnknown:  u,
 		DataToUnknown:    u,
 		Delivered:        s.delivered(w),

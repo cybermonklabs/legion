@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "cipherclient",
     srcs = [
+        "accountidtokens.go",
         "accountsession.go",
         "brokerclient.go",
         "connproof.go",
@@ -101,6 +102,7 @@ go_test(
     name = "cipherclient_test",
     size = "small",  # keep
     srcs = [
+        "accountidtokens_test.go",
         "accountsession_policy_retry_test.go",
         "accountsession_test.go",
         "airlock_placeholder_test.go",

@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/activity"
 	"github.com/sjawhar/envoy/internal/dispatch/mlflowgrades"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -588,11 +589,11 @@ func TestARefusedReadIsMadeAgainInHalvesOnWholeHours(t *testing.T) {
 // row, time, memory, byte and row-or-byte limit codes, each wrapped in another error.
 func TestTheTelemetryStoreSplitsOnlyOnItsReadLimits(t *testing.T) {
 	for _, code := range []int{158, 159, 241, 307, 396} {
-		if err := fmt.Errorf("reading the hour rows: %w", &telemetry.Error{Status: 500, Code: code}); !(telemetryStore{}).IsReadLimit(err) {
+		if err := fmt.Errorf("reading the hour rows: %w", &eventstoreaccess.Error{Status: 500, Code: code}); !(telemetryStore{}).IsReadLimit(err) {
 			t.Errorf("code %d is no read limit, want one", code)
 		}
 	}
-	for _, err := range []error{&telemetry.Error{Status: 404, Code: 60}, errors.New("MEMORY_LIMIT_EXCEEDED"), nil} {
+	for _, err := range []error{&eventstoreaccess.Error{Status: 404, Code: 60}, errors.New("MEMORY_LIMIT_EXCEEDED"), nil} {
 		if (telemetryStore{}).IsReadLimit(err) {
 			t.Errorf("%v is a read limit, want none", err)
 		}
@@ -772,8 +773,8 @@ func TestAWindowWithNoListedSessionHasNoAgentFigureAndKeepsItsReadMark(t *testin
 	if n.DataTo == nil || !n.DataTo.Equal(fix.DataTo) || n.DataToUnknown != nil || n.ReadShort == nil {
 		t.Errorf("read mark %v beside %+v, read short %+v, want %v kept and read short", n.DataTo, n.DataToUnknown, n.ReadShort, fix.DataTo)
 	}
-	if n.Coverage != coverageListed {
-		t.Errorf("coverage %q, want %q", n.Coverage, coverageListed)
+	if n.Coverage != "listed_sessions" {
+		t.Errorf("coverage %q, want %q", n.Coverage, "listed_sessions")
 	}
 
 	request, _ = contract(t, "one-experiment")
@@ -799,7 +800,7 @@ func TestTheTelemetryStoreKeepsEachColumnOfTheView(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	at := func(ms int64) time.Time { return time.UnixMilli(ms).UTC() }
-	got, err := TelemetryStore(telemetry.NewReader(telemetry.Config{URL: server.URL, Read: telemetry.Login{User: "legion_dispatch", Password: "x"}})).ExperimentHours(t.Context(),
+	got, err := TelemetryStore(telemetry.NewReader(telemetry.Config{URL: server.URL, Read: eventstoreaccess.Login{User: "legion_dispatch", Password: "x"}})).ExperimentHours(t.Context(),
 		activity.Scope{Project: "EXP", Visible: []string{"EXP"}}, "alpha-01", []string{"EXP-1"},
 		activity.Window{From: at(1798848000000), To: at(1798855200000)})
 	if err != nil {

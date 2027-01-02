@@ -28,6 +28,7 @@ const maxRequestBytes = 1 << 20
 
 type Supervisor interface {
 	Machine(token claim.Token) (*supervise.Machine, bool)
+	KeyHolders(thumbprint string) []claim.Token
 	MachineOf(ctx context.Context, token claim.Token) (*supervise.Machine, func(), bool, error)
 	Create(ctx context.Context, c supervise.Claim) (*supervise.Machine, func(), bool, error)
 	ShownClaims(ctx context.Context) ([]supervise.Claim, error)

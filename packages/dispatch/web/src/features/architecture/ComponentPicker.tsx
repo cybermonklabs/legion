@@ -1,6 +1,5 @@
+import type { ArchitectureTreeComponent } from "@legion/contracts/dispatch-api-v2";
 import { type ReactNode, useMemo, useState } from "react";
-
-import type { ArchitectureTreeComponent } from "../../api/types";
 import { MultiSelect } from "../../components/MultiSelect";
 import { usePageWords } from "../../components/tooltips";
 

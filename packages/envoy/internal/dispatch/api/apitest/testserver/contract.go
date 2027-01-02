@@ -5,28 +5,26 @@ package testserver
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/envoy/ciphertest"
-	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipherfake"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func NewContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) *apitest.ContractRig {
+func NewContractRig(t *testing.T) *apitest.ContractRig {
 	t.Helper()
-	broker := ciphertest.NewContractBroker(t, ciphertest.ContractConfig{
-		Approver: apitest.ContractApprover, DispatchAccount: apitest.ContractDispatchAccount, DaemonAccount: apitest.ContractDaemonAccount,
-		TokenAudience: apitest.ContractTokenAudience, Lease: apitest.PastTheRun, DispatchSignIn: len(introspection) != 0,
-	})
+	broker := cipherfake.New()
+	brokerServer := httptest.NewServer(broker)
+	testcleanup.Add(t, brokerServer.Close)
 
 	dispatchDB := storetest.Open(t)
 	documentService := docs.New(docs.Deps{
@@ -38,27 +36,18 @@ func NewContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 		}
 	})
 	apitest.SeedPeople(t, dispatchDB, apitest.ContractApprover, apitest.ContractOther)
-	input := api.DepsInput{
+	deps, err := api.NewDeps(api.DepsInput{
 		Store: dispatchDB, Identity: apitest.HeaderIdentity(dispatchDB),
 		ServerURL: "https://dispatch.example", Docs: documentService, Events: events.NewBroker(),
-		AgentSecretsURL: broker.URL, AgentSecretsTokenFile: apitest.AccountTokenFile(t, broker.DispatchToken),
-	}
-	if len(introspection) != 0 {
-		input.BrokerTokens = apitest.StubBrokerTokens(t, introspection[0])(dispatchDB)
-	}
-	deps, err := api.NewDeps(input)
+		AgentSecretsURL: brokerServer.URL, AgentSecretsTokenFile: apitest.AccountTokenFile(t, apitest.CredentialTestAccountToken),
+		BrokerTokens: apitest.StubBrokerTokensAt(t, brokerServer.URL)(dispatchDB),
+	})
 	if err != nil {
 		t.Fatalf("new dispatch API dependencies: %v", err)
 	}
-	brokerClient := deps.AgentSecrets.HTTP
-	brokerClient.Transport = oidc.NewArmedTransport(brokerClient.Transport, testwait.BoundArm(t), brokerClient.Timeout)
-	brokerClient.Timeout = 0
 	dispatchMux := http.NewServeMux()
-	served := api.RegisterForTest(dispatchMux, t.Context(), deps)
+	served := app.MountForTest(dispatchMux, t.Context(), deps)
 	testcleanup.Add(t, func() { WaitBackgroundOf(t, served) })
 
-	return &apitest.ContractRig{
-		Dispatch: dispatchMux, BrokerURL: broker.URL, Broker: broker,
-		DispatchStore: dispatchDB, DispatchToken: broker.DispatchToken,
-	}
+	return &apitest.ContractRig{Dispatch: dispatchMux, Broker: broker, BrokerURL: brokerServer.URL, DispatchStore: dispatchDB}
 }

@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  On Envoy's native path, a message that another session has already handled, and that still waits to be
+  shown, no longer shows after the session lost its project while Oh My Pi was not running. A Stop on the
+  older path now ends such a message too. If it was a command, its sender hears that it did not run. A
+  session that Envoy tells twice of the same missing messages shows one line about them, as long as the
+  agent has not read the first.
+time: 2027-01-02T02:00:00Z
+custom:
+  Issue: INFRA-8612

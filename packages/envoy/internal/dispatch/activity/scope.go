@@ -128,9 +128,9 @@ func resolveTree(ctx context.Context, q Querier, viewer model.Viewer, project st
 
 // WithheldSessions answers which of sessions the scope's viewer may not know by name: each one that
 // is not the viewer's own and that works in, or reached, a private project the viewer does not see
-// now (access.HiddenSessionClause). A reader keeps such a session in every count and in its row,
-// with no title, transcript or other text of its own, and says that it is withheld. It reads the
-// tables of that rule, so q reads as their owner, as Read.DB does.
+// now (access.HiddenSessionOfRequestClause). A reader reads such a session as if it did not exist:
+// no row, no count, no figure and no text of it, and no mark that it left one out. The rule's
+// function reads its tables as their owner, so q may be the request's own pool.
 func WithheldSessions(ctx context.Context, q Querier, scope Scope, sessions []string) (map[string]bool, error) {
 	withheld := map[string]bool{}
 	if len(sessions) == 0 {
@@ -138,7 +138,7 @@ func WithheldSessions(ctx context.Context, q Querier, scope Scope, sessions []st
 	}
 	rows, err := q.Query(ctx, `
 		select s.id from unnest($1::text[]) s (id)
-		where `+access.HiddenSessionClause("s.id", "$2"), sessions, access.VisibilityArgument(scope.Viewer))
+		where `+access.HiddenSessionOfRequestClause("s.id", "$2"), sessions, access.VisibilityArgument(scope.Viewer))
 	if err != nil {
 		return nil, err
 	}

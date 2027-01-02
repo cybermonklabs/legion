@@ -18,9 +18,12 @@ import (
 
 const run = "0123456789abcdef0123456789abcdef"
 
+const accountToken = "id-token-of-the-account"
+
 type fakeServer struct {
 	mu       sync.Mutex
 	requests []string
+	bearers  []string
 	runs     int
 	history  map[string]string
 	tags     string
@@ -32,6 +35,7 @@ func (f *fakeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	f.mu.Lock()
 	f.requests = append(f.requests, r.Method+" "+r.URL.Path+"?"+r.URL.RawQuery+" "+string(body))
+	f.bearers = append(f.bearers, r.Header.Get("Authorization"))
 	f.mu.Unlock()
 	if f.delay > 0 {
 		select {
@@ -64,11 +68,32 @@ func metric(key string, value float64, step, timestamp int64) string {
 	return string(data)
 }
 
+type fakeTokens struct {
+	mu    sync.Mutex
+	asked int
+	err   error
+}
+
+func (f *fakeTokens) Token(context.Context) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.asked++
+	if f.err != nil {
+		return "", f.err
+	}
+	return accountToken, nil
+}
+
 func start(t *testing.T, f *fakeServer) *Client {
+	t.Helper()
+	return startWith(t, f, &fakeTokens{})
+}
+
+func startWith(t *testing.T, f *fakeServer, tokens IDTokens) *Client {
 	t.Helper()
 	server := httptest.NewServer(f)
 	t.Cleanup(server.Close)
-	client, err := New(server.URL, "347")
+	client, err := New(server.URL, "347", tokens)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,6 +154,11 @@ func TestTheClientReadsTheGradesOfOneExperimentWithTwoRequestShapes(t *testing.T
 	}
 	if !reflect.DeepEqual(fake.requests, wantRequests) {
 		t.Errorf("the client sent\n%s\nwant\n%s", strings.Join(fake.requests, "\n"), strings.Join(wantRequests, "\n"))
+	}
+	for i, bearer := range fake.bearers {
+		if bearer != "Bearer "+accountToken {
+			t.Errorf("request %d carries the authorization %q, want the account's ID token", i, bearer)
+		}
 	}
 	if _, err := client.ExperimentGrades(context.Background(), "x86-machcsl-boot"); err != nil || len(fake.requests) != len(wantRequests) {
 		t.Errorf("a second read within the kept minutes sent %d requests (%v), want none", len(fake.requests)-len(wantRequests), err)
@@ -193,18 +223,41 @@ func TestNoRunTwoRunsASlowServerOrABadAnswerGiveAnError(t *testing.T) {
 	}
 }
 
-// TestNewRefusesAURLOrExperimentItCannotUse: a URL with a path, a query, a user or another scheme,
-// and a grade experiment that is not a number, are refused.
+// TestNewRefusesAURLOrExperimentItCannotUse: a URL with a path, a query or a user, another scheme,
+// plain http off this machine, a grade experiment that is not a number, and no token source are
+// refused.
 func TestNewRefusesAURLOrExperimentItCannotUse(t *testing.T) {
 	t.Parallel()
-	for _, row := range [][2]string{{"http://mlflow.example:5000/api", "347"}, {"http://mlflow.example:5000?x=1", "347"},
-		{"http://u:p@mlflow.example:5000", "347"}, {"file:///x", "347"}, {"mlflow.example:5000", "347"},
-		{"http://mlflow.example:5000", "linux"}, {"http://mlflow.example:5000", ""}} {
-		if _, err := New(row[0], row[1]); err == nil {
+	for _, row := range [][2]string{{"https://mlflow.example/api", "347"}, {"https://mlflow.example?x=1", "347"},
+		{"https://u:p@mlflow.example", "347"}, {"file:///x", "347"}, {"mlflow.example:5000", "347"},
+		{"http://mlflow.example:5000", "347"}, {"http://10.0.0.7:5000", "347"}, {"http://LOCALHOST:5000", "347"},
+		{"https://mlflow.example", "linux"}, {"https://mlflow.example", ""}} {
+		if _, err := New(row[0], row[1], &fakeTokens{}); err == nil {
 			t.Errorf("New(%q, %q) answers no error", row[0], row[1])
 		}
 	}
-	if _, err := New("http://mlflow.example:5000", "347"); err != nil {
-		t.Errorf("New of a plain URL: %v", err)
+	for _, base := range []string{"https://mlflow.example", "http://127.0.0.1:5000", "http://localhost:5000"} {
+		if _, err := New(base, "347", &fakeTokens{}); err != nil {
+			t.Errorf("New(%q): %v", base, err)
+		}
+	}
+	if _, err := New("https://mlflow.example", "347", nil); err == nil {
+		t.Error("New with no token source answers no error")
+	}
+}
+
+// TestNoIdentityTokenSendsNoRequest: when the token source fails, the read fails and MLflow hears
+// nothing, so a request never goes out without the account's token.
+func TestNoIdentityTokenSendsNoRequest(t *testing.T) {
+	t.Parallel()
+	fake := twoGrades()
+	tokens := &fakeTokens{err: errors.New("generateIdToken refused")}
+	client := startWith(t, fake, tokens)
+	grades, err := client.ExperimentGrades(context.Background(), "x86-machcsl-boot")
+	if grades.Readings != nil || err == nil || !strings.Contains(err.Error(), "generateIdToken refused") {
+		t.Errorf("answers %v, %v; want no grade and the token's error", grades, err)
+	}
+	if len(fake.requests) != 0 || tokens.asked != 1 {
+		t.Errorf("MLflow heard %q after %d token asks, want nothing after one", fake.requests, tokens.asked)
 	}
 }

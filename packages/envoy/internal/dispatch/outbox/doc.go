@@ -3,9 +3,7 @@
 //
 // Event delivery values live in event_delivery_state; event_delivery_queue holds outstanding
 // schedules and event_delivery_publications the publication keys used by recipient catch-up.
-// Triggers on the state keep the other two. A record changes no committed event row: events still has
-// delivery columns of its own, which nothing here reads or writes. See the store README for the
-// release gates.
+// Triggers on the state keep the other two. A record changes no committed event row.
 //
 // The record of the destinations that an event reached (published_destinations) is written by
 // recordBatch, and by nameSessions for a session's copy whose answer came too late for it. It is

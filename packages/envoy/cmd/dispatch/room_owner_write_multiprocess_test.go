@@ -302,7 +302,7 @@ func TestAnHTTPUploadsRebuildRefusesTheOwnersRemoteBrowser(t *testing.T) {
 		if err := pair.database.Pool.QueryRow(ctx, `select jsonb_build_object(
 			'updates', (select jsonb_agg(to_jsonb(u) order by version) from doc_updates u where artifact_id = $1),
 			'snapshots', (select jsonb_agg(to_jsonb(s) order by name) from doc_snapshots s where artifact_id = $1),
-			'versions', (select jsonb_agg(to_jsonb(v) order by number) from artifact_versions v where artifact_id = $1),
+			'versions', (select jsonb_agg(to_jsonb(v) - 'search' order by number) from artifact_versions v where artifact_id = $1),
 			'checkpoints', (select to_jsonb(c) from doc_checkpoints c where artifact_id = $1),
 			'retired_clients', (select jsonb_agg(to_jsonb(r) order by client) from doc_retired_clients r where artifact_id = $1),
 			'room', (select to_jsonb(r) from doc_room_state r where artifact_id = $1)

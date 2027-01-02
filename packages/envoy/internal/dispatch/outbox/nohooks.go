@@ -33,6 +33,8 @@ func (depsHooks) runAfterHoldLocked() {}
 
 func (depsHooks) armAfterIntentSend(*model.Fence, model.DeliveryIntent) {}
 
+func (depsHooks) armAfterIntentHandOn(*model.Fence, model.DeliveryIntent) {}
+
 func (depsHooks) runAfterIntentSettle(bool, model.DeliveryIntent) {}
 
 type laneHooks struct{}

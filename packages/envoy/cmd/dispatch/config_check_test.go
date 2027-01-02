@@ -245,6 +245,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_MEANING_VECTOR_ARMS":               {"invalid-secret", nil},
 	"DISPATCH_MEANING_SLOTS":                     {"invalid-secret", nil},
 	"DISPATCH_VERSION_PASS":                      {"invalid-secret", nil},
+	"DISPATCH_TABLE_COPIES":                      {"invalid-secret", nil},
 	"DISPATCH_TEXT_FILL_PAUSE_BACKENDS":          {"invalid-secret", nil},
 	"DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND":    {"invalid-secret", nil},
 	"DISPATCH_MEANING_FILL_DUTY":                 {"invalid-secret", nil},
@@ -262,6 +263,8 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_ACTIVITY_EXPERIMENTS":              {"invalid-secret", nil},
 	"DISPATCH_MLFLOW_URL":                        {"invalid-secret", nil},
 	"DISPATCH_MLFLOW_GRADE_EXPERIMENT":           {"invalid-secret", nil},
+	"DISPATCH_MLFLOW_ACCOUNT":                    {"invalid-secret", nil},
+	"DISPATCH_MLFLOW_AUDIENCE":                   {"invalid-secret", nil},
 	"DISPATCH_ISSUE_CREATE_SCOPE":                {"invalid-secret", nil},
 	"DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS":      {"invalid-secret", nil},
 	"DISPATCH_FORWARD_MERGE_MANUAL_RESULTS":      {"invalid-secret", nil},
@@ -1313,8 +1316,14 @@ func TestConfigCheckNamesWhatABootRefusesOnceItsDatabaseIsOpen(t *testing.T) {
 			)
 		}
 	}
+	t.Cleanup(func() {
+		if n := calls.Load(); n != 0 {
+			t.Errorf("commands judging what a boot refuses once its database is open made %d connections, want none", n)
+		}
+	})
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			env := map[string]string{"DATABASE_URL": "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"}
 			maps.Copy(env, row.set)
 			if len(row.want) == 0 {
@@ -1325,9 +1334,6 @@ func TestConfigCheckNamesWhatABootRefusesOnceItsDatabaseIsOpen(t *testing.T) {
 			env["DISPATCH_FOO"] = "secretvalue"
 			requireReleaseCommandRefusal(t, env, strings.Join(slices.Sorted(slices.Values(append(slices.Clone(row.want), "DISPATCH_FOO: unknown"))), "\n")+"\n")
 		})
-	}
-	if n := calls.Load(); n != 0 {
-		t.Errorf("commands judging what a boot refuses once its database is open made %d connections, want none", n)
 	}
 }
 
