@@ -31,11 +31,10 @@ func UnstorableQuery(raw string) *apicode.Refused {
 	return nil
 }
 
-// refuseUnstorableParameters serves handler only when none of the request's path or query
-func (s *Server) RefuseUnstorableParameters(pattern string, handler http.HandlerFunc) http.HandlerFunc {
-	wildcards := routing.PatternWildcards(pattern)
+func (s *Server) RefuseUnstorableParameters(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	wildcards := routing.PatternWildcards(route.Pattern)
 	return func(w http.ResponseWriter, r *http.Request) {
-		if refusal := UnstorableParameter(r, wildcards); refusal != nil {
+		if refusal := UnstorableParameter(r, route, wildcards); refusal != nil {
 			s.WriteHandlerError(w, r, refusal)
 			return
 		}
@@ -43,10 +42,14 @@ func (s *Server) RefuseUnstorableParameters(pattern string, handler http.Handler
 	}
 }
 
-// UnstorableParameter refuses a value of the path or of the query that the database stores no text of.
-func UnstorableParameter(r *http.Request, wildcards []string) *apicode.Refused {
+// UnstorableParameter refuses a value of the path or of the query that the database stores no text of. No
+// thing has such a name, so route answers it in the path as it answers an unknown one.
+func UnstorableParameter(r *http.Request, route core.ApiRoute, wildcards []string) *apicode.Refused {
 	for _, wildcard := range wildcards {
 		if refusal := core.UnstorableText(wildcard, "path parameter "+wildcard, r.PathValue(wildcard)); refusal != nil {
+			if unknown, named := route.UnknownName(wildcard); named {
+				refusal.Code = unknown
+			}
 			return refusal
 		}
 	}

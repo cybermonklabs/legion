@@ -8,13 +8,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path"
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -125,8 +128,114 @@ func TestEachV2RouteRefusesABadQueryInTheCodesThatItsFileKeeps(t *testing.T) {
 	}
 }
 
+var unknownNames = map[string]apicode.Code{
+	"asks/{id}":                       apicode.AskNotFound,
+	"broadcasts/{id}":                 apicode.BroadcastNotFound,
+	"comments/{id}":                   apicode.CommentNotFound,
+	"definitions/{id}":                apicode.DefinitionNotFound,
+	"issues/{key}":                    apicode.IssueNotFound,
+	"priorities/{id}":                 apicode.PriorityNotFound,
+	"projects/{key}":                  apicode.ProjectNotFound,
+	"push-subscriptions/{id}":         apicode.PushSubscriptionNotFound,
+	"reports/{receipt}":               apicode.RunReportMissing,
+	"runs/{run}":                      apicode.RunReportMissing,
+	"search-records/{id}":             apicode.SearchRecordNotFound,
+	"tasks/{task}":                    apicode.RunReportMissing,
+	"tokens/{id}":                     apicode.AgentTokenNotFound,
+	"unsubscribe-requests/{event_id}": apicode.UnsubscribeRequestNotFound,
+
+	"acks/{store}":                           {},
+	"agents/{session_id}":                    {},
+	"attestations/{generation}":              {},
+	"issues/{key}/notices":                   {},
+	"launches/{number}":                      {},
+	"projects/{key}/fence":                   {},
+	"pull-request-attestations/{generation}": {},
+	"repositories/{owner}":                   {},
+	"request-keys/{key}":                     {},
+	"waits/{id}":                             {},
+	"{attester}/{place}":                     {},
+	"{generation}/{task}":                    {},
+	"{owner}/{repo}":                         {},
+	"{place}/{owner}":                        {},
+	"{repo}/{number}":                        {},
+	"{task}/{attester}":                      {},
+}
+
+func unknownName(t *testing.T, pattern, wildcard string) apicode.Code {
+	t.Helper()
+	before, after, _ := strings.Cut(pattern, "{"+wildcard+"}")
+	name := path.Base(before) + "/{" + wildcard + "}"
+	for _, at := range []string{name + after, name} {
+		if code, listed := unknownNames[at]; listed {
+			return code
+		}
+	}
+	t.Errorf("%s: unknownNames does not say what an unknown %s answers", pattern, name)
+	return apicode.Code{}
+}
+
+func unreadableMembers(typ reflect.Type, at string, depth int, inside func(member string) string) (bodies map[string]string) {
+	bodies = map[string]string{}
+	readsItself := func(typ reflect.Type) bool {
+		return typ.Implements(reflect.TypeFor[json.Unmarshaler]()) || reflect.PointerTo(typ).Implements(reflect.TypeFor[json.Unmarshaler]())
+	}
+	if typ == nil || typ.Kind() != reflect.Struct || depth == 0 {
+		return bodies
+	}
+	for field := range typ.Fields() {
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		if field.Anonymous && name == "" {
+			maps.Copy(bodies, unreadableMembers(field.Type, at, depth-1, inside))
+			continue
+		}
+		if name == "" || name == "-" {
+			continue
+		}
+		member, where, opened, closed := field.Type, at+name, strconv.Quote(name)+":", ""
+		for !readsItself(member) && (member.Kind() == reflect.Pointer || member.Kind() == reflect.Slice) {
+			if member.Kind() == reflect.Slice {
+				where, opened, closed = where+"[0]", opened+"[", closed+"]"
+			}
+			member = member.Elem()
+		}
+		if !readsItself(member) {
+			maps.Copy(bodies, unreadableMembers(member, where+".", depth-1, func(inner string) string { return inside(opened + "{" + inner + "}" + closed) }))
+			continue
+		}
+		err := json.Unmarshal([]byte(`"~"`), reflect.New(member).Interface())
+		if _, mistyped := errors.AsType[*json.UnmarshalTypeError](err); err != nil && !mistyped {
+			bodies[where] = inside(opened + `"~"` + closed)
+		}
+	}
+	return bodies
+}
+
+func unreadableBodies(route core.ApiRouteForTest) map[string]string {
+	decoder := usecases.MustV2DecoderForTest(route)
+	with := func(head string) func(string) string {
+		return func(member string) string { return "{" + head + member + "}" }
+	}
+	bodies := map[string]string{}
+	arms := func(chosenBy string) {
+		for arm, typ := range route.Body.Arms {
+			maps.Copy(bodies, unreadableMembers(typ, "", 5, with(fmt.Sprintf("%q:%q,", chosenBy, arm))))
+		}
+	}
+	switch decoder.BodyKind {
+	case core.BodyJSONForTest:
+		return unreadableMembers(decoder.BodyType, "", 5, with(""))
+	case core.BodyStateUnionForTest:
+		arms("state")
+	case core.BodyKindUnion:
+		arms("kind")
+	}
+	return bodies
+}
+
 type badValue struct {
-	what, query, path, input string
+	what, query, wildcard, path, body, input string
+	unknown                                  apicode.Code
 }
 
 func badValues(t *testing.T, route core.ApiRouteForTest) []badValue {
@@ -169,47 +278,76 @@ func badValues(t *testing.T, route core.ApiRouteForTest) []badValue {
 	}
 	for _, wildcard := range core.PatternWildcards(route.Pattern) {
 		for what, sent := range map[string]string{"a NUL character": "\x00", "a byte that is not UTF-8": "\xff"} {
-			values = append(values, badValue{what: what + " in the path", path: sent, input: wildcard, query: strings.TrimPrefix(beside(""), "&")})
+			value := badValue{what: what + " in the path", wildcard: wildcard, path: sent, query: strings.TrimPrefix(beside(""), "&"), unknown: unknownName(t, route.Pattern, wildcard)}
+			if value.unknown.IsZero() {
+				value.input = wildcard
+			}
+			values = append(values, value)
 		}
+	}
+	for member, body := range unreadableBodies(route) {
+		values = append(values, badValue{what: "a member that its type's own reader refuses", body: body, input: member})
 	}
 	return values
 }
 
 // TestEachRouteThatFollowsTheCasesNamesTheValueThatDoesNotFit sends each route that follows the cases,
-// so each address under /api/internal too, one bad value of each kind that its query and its path can
-// hold. The code is the partner of several (apicode.Code.Partner), so the member input alone tells a
-// program which value did not fit. The caller is one that the route admits, so no other layer refuses
-// first.
+// so each address under /api/internal too, one bad value of each kind that its query, its path and its
+// body can hold. The code is the partner of several (apicode.Code.Partner), so the member input alone tells
+// a program which value did not fit. A name in the path that cannot be stored is one that no thing has, and
+// has the code of an unknown one, which the steps of the tour hold. The caller is one that the route admits,
+// so no other layer refuses first, and a body goes to its decoder alone.
 func TestEachRouteThatFollowsTheCasesNamesTheValueThatDoesNotFit(t *testing.T) {
 	t.Parallel()
 	options, probeOf := admittedProbes(t)
 	_, _, _, served := testserver.NewRegisteredTestServer(t, options)
-	walked, sent := 0, map[string]int{}
+	walked, sent, unknown := 0, map[string]int{}, map[string]map[string]apicode.Code{}
 	for _, route := range apptest.Table(false) {
 		if route.Version != core.ApiV2ForTest || !route.Decoded() || !followsTheCases(route) {
 			continue
 		}
 		walked++
 		name := apptest.RouteName(route)
+		method, pattern := route.KeyedAddress()
+		names := map[string]apicode.Code{}
+		unknown[method+" "+pattern] = names
 		route.Handler = func(http.ResponseWriter, *http.Request) { t.Errorf("the handler of %s ran", name) }
 		chain := api.ServerRouteHandlerForTest(served, route)
+		decoder := api.WithMountedRouteForTest(route, core.LoneCRWarnerForTest{}, api.ServerReadV2BodyForTest(served, usecases.MustV2DecoderForTest(route), route.Handler))
 		for _, value := range badValues(t, route) {
-			request := probeOf(route, value.query)
+			request, want := probeOf(route, value.query), apicode.InvalidInput
 			if value.path != "" {
-				request.SetPathValue(value.input, value.path)
+				request.SetPathValue(value.wildcard, value.path)
+			}
+			if !value.unknown.IsZero() {
+				want = value.unknown
+				names[value.wildcard] = value.unknown
 			}
 			response := httptest.NewRecorder()
-			chain.ServeHTTP(response, request)
+			if value.body == "" {
+				chain.ServeHTTP(response, request)
+			} else {
+				request.Body, request.ContentLength = io.NopCloser(strings.NewReader(value.body)), int64(len(value.body))
+				decoder(response, request)
+			}
 			refusal := apitest.DecodeBody[struct{ Code, Input string }](t, response)
-			if response.Code != http.StatusBadRequest || refusal.Code != apicode.InvalidInput.Name() || refusal.Input != value.input {
-				t.Errorf("%s with %s in %s (%q): answered %d %s, want 400 %s and the input %s",
-					name, value.what, value.input, value.query, response.Code, response.Body, apicode.InvalidInput.Name(), value.input)
+			if response.Code != want.Status() || refusal.Code != want.Name() || refusal.Input != value.input {
+				t.Errorf("%s with %s (%s%s%s): answered %d %s, want %d %s and the input %q",
+					name, value.what, value.wildcard, value.query, value.body, response.Code, response.Body, want.Status(), want.Name(), value.input)
 			}
 			sent[value.what]++
 		}
 	}
+	for _, step := range testserver.TourSteps() {
+		names, follows := unknown[step.Route()]
+		for _, missing := range step.Missing {
+			if follows && missing.Code.Status() == http.StatusNotFound && names[missing.Param] != missing.Code {
+				t.Errorf("%s answers %s for an unknown %s, and %q for one that cannot be stored", step.Route(), missing.Code.Name(), missing.Param, names[missing.Param].Name())
+			}
+		}
+	}
 	t.Logf("%d routes were sent %v", walked, sent)
-	if walked == 0 || len(sent) < 7 {
+	if walked == 0 || len(sent) < 8 {
 		t.Errorf("%d routes were sent %v, want each kind of bad value", walked, sent)
 	}
 }
@@ -224,6 +362,34 @@ type refusedWrite struct {
 type refusedQuery struct {
 	core.PageQueryForTest
 	Pinned bool `query:"pinned"`
+}
+
+func oldAddresses(t *testing.T, method string) func() string {
+	t.Helper()
+	listed := slices.Concat(slices.Collect(maps.Keys(v2routes.RefusalFaults())), slices.Collect(maps.Keys(v2routes.Successors())))
+	slices.Sort(listed)
+	var old []string
+	for _, route := range slices.Compact(listed) {
+		if pattern, ofMethod := strings.CutPrefix(route, method+" /api/v2"); ofMethod && pattern != "" && !strings.Contains(pattern, "{") {
+			old = append(old, pattern)
+		}
+	}
+	return func() string {
+		t.Helper()
+		if len(old) == 0 {
+			t.Fatalf("the folders of old routes have no further %s route without a parameter: delete what this test asks of an old address", method)
+		}
+		address := old[0]
+		old = old[1:]
+		return address
+	}
+}
+
+func byAddress(route, follows, old string) string {
+	if v2routes.FollowsTheCases(route) {
+		return follows
+	}
+	return old
 }
 
 // TestEachSharedLayerRefusesInTheCodesOfTheAddressCalled sends one wrong request to two made-up
@@ -242,11 +408,12 @@ func TestEachSharedLayerRefusesInTheCodesOfTheAddressCalled(t *testing.T) {
 		mux.Handle(apptest.RouteName(route), api.ServerRouteHandlerForTest(served, route))
 	}
 	type addresses struct{ follows, old string }
-	reads := addresses{"/handoffs", "/lens-kinds"}
-	writes := addresses{"/nodes", "/priorities"}
-	states := addresses{"/results", "/deploys"}
-	kinds := addresses{"/comments", "/definitions"}
-	uploads := addresses{"/artifacts", "/broadcasts"}
+	oldWrite := oldAddresses(t, http.MethodPost)
+	reads := addresses{"/handoffs", oldAddresses(t, http.MethodGet)()}
+	writes := addresses{"/nodes", oldWrite()}
+	states := addresses{"/results", oldWrite()}
+	kinds := addresses{"/comments", oldWrite()}
+	uploads := addresses{"/artifacts", oldWrite()}
 	for _, pattern := range []string{reads.follows, reads.old} {
 		serve(pattern, func(row *core.RouteRowForTest) {
 			row.Query, row.Read.AsOf = refusedQuery{}, core.AsOfAnswersForTest
@@ -421,15 +588,18 @@ func TestAServedRouteRefusesInTheCodesOfItsOwnAddress(t *testing.T) {
 	}
 	const pathText = "path parameter id holds a NUL character (U+0000) at character 1, which Dispatch cannot store"
 	const sessionText = "session is given 2 times; it names one session"
+	twoSessions := func(pattern string) string {
+		return byAddress("GET /api/v2"+pattern, problemText(t, apicode.InvalidInput, sessionText, "input", "session"), problemText(t, apicode.InvalidQuery, sessionText))
+	}
 	for _, row := range []struct{ target, want string }{
-		{"/api/v2/comments/%00", problemText(t, apicode.InvalidInput, pathText, "input", "id")},
-		{"/api/v2/comments/%00/followers", problemText(t, apicode.NULCharacter, pathText)},
-		{"/api/v2/issues/NONE-1?session=a&session=b", problemText(t, apicode.InvalidInput, sessionText, "input", "session")},
-		{"/api/v2/asks?session=a&session=b", problemText(t, apicode.InvalidQuery, sessionText)},
-		{"/api/v2/issues/NONE-1/tree?session=a&session=b", problemText(t, apicode.InvalidQuery, sessionText)},
+		{"/api/v2/comments/%00", problemText(t, apicode.CommentNotFound, pathText)},
+		{"/api/v2/comments/%00/followers", byAddress("GET /api/v2/comments/{id}/followers", problemText(t, apicode.CommentNotFound, pathText), problemText(t, apicode.NULCharacter, pathText))},
+		{"/api/v2/issues/NONE-1?session=a&session=b", twoSessions("/issues/{key}")},
+		{"/api/v2/asks?session=a&session=b", twoSessions("/asks")},
+		{"/api/v2/issues/NONE-1/tree?session=a&session=b", twoSessions("/issues/{key}/tree")},
 	} {
-		if response := ask(http.MethodGet, row.target, nil); response.Code != http.StatusBadRequest || response.Body.String() != row.want {
-			t.Errorf("GET %s answered %d %s, want 400 %s", row.target, response.Code, response.Body, row.want)
+		if response := ask(http.MethodGet, row.target, nil); !strings.Contains(row.want, fmt.Sprintf(`"status":%d,`, response.Code)) || response.Body.String() != row.want {
+			t.Errorf("GET %s answered %d %s, want %s", row.target, response.Code, response.Body, row.want)
 		}
 	}
 
@@ -441,8 +611,8 @@ func TestAServedRouteRefusesInTheCodesOfItsOwnAddress(t *testing.T) {
 	}
 
 	single := []struct{ read, want string }{
-		{"/api/v2/asks/none?session=a&session=b", problemText(t, apicode.InvalidInput, sessionText, "input", "session")},
-		{"/api/v2/references?session=a&session=b", problemText(t, apicode.InvalidQuery, sessionText)},
+		{"/api/v2/asks/none?session=a&session=b", twoSessions("/asks/{id}")},
+		{"/api/v2/references?session=a&session=b", twoSessions("/references")},
 	}
 	query := url.Values{}
 	for _, row := range single {
@@ -459,8 +629,8 @@ func TestAServedRouteRefusesInTheCodesOfItsOwnAddress(t *testing.T) {
 			t.Errorf("the single read %s answered %s, want %s", row.read, body, row.want)
 		}
 	}
-	if response := ask(http.MethodGet, "/api/v2/reference-reads?session=a&session=b&read=/api/v2/asks/none", nil); response.Body.String() != problemText(t, apicode.InvalidQuery, sessionText) {
-		t.Errorf("the read of several records answered %d %s, want its own code of before", response.Code, response.Body)
+	if response := ask(http.MethodGet, "/api/v2/reference-reads?session=a&session=b&read=/api/v2/asks/none", nil); response.Body.String() != twoSessions("/reference-reads") {
+		t.Errorf("the read of several records answered %d %s, want the code of its own address", response.Code, response.Body)
 	}
 }
 

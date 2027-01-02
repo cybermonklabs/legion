@@ -21,7 +21,9 @@ var (
 
 var tokenScopesInvalidRefusal = apicode.Refusal{Condition: apicode.TokenScopesInvalid, Code: apicode.TokenScopesInput}
 
-func v2TokenIDs() *routing.IDRoute { return &routing.IDRoute{Reason: "a personal agent token id"} }
+func v2TokenIDs() *routing.IDRoute {
+	return &routing.IDRoute{Reason: "a personal agent token id", NotFound: apicode.AgentTokenNotFound}
+}
 
 type MeV2 struct {
 	Kind           string   `json:"kind" enum:"user,agent"`

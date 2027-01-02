@@ -55,6 +55,7 @@ type Request struct {
 	LeaveOut    func(members ...string)
 
 	writer   http.ResponseWriter
+	read     *humaRead
 	address  *url.URL
 	handling bool
 }
@@ -362,7 +363,11 @@ func (binding Binding) serve(api huma.API, layer Layer, facts OperationFacts) {
 		}}, registered.Huma.Middlewares...)
 	}
 	binding.register(layeredAPI{API: api, chain: func(operation *huma.Operation, answer func(huma.Context)) http.Handler {
-		return layer.Chain(facts)(binding.innermost(layer, facts.Reader, operation, answer))
+		var read *humaRead
+		if facts.Reader == ReadByHuma {
+			read = &humaRead{operation: operation, schemas: api.OpenAPI().Components.Schemas, body: reflect.TypeOf(facts.Body.Type)}
+		}
+		return layer.Chain(facts)(binding.innermost(layer, read, operation, answer))
 	}}, registered)
 }
 
@@ -370,11 +375,11 @@ func (binding Binding) serve(api huma.API, layer Layer, facts OperationFacts) {
 // takes nothing of it from the request, so it answers on any mux that serves the operation's pattern.
 // Where Huma reads the request, it gives Huma the bytes that the chain read of the body, so that the
 // body is read once.
-func (binding Binding) innermost(layer Layer, reader Reader, operation *huma.Operation, answer func(huma.Context)) http.Handler {
+func (binding Binding) innermost(layer Layer, read *humaRead, operation *huma.Operation, answer func(huma.Context)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var raw []byte
 		if value := layer.Request(r); value != nil {
-			value.writer, value.address = w, r.URL
+			value.writer, value.address, value.read = w, r.URL, read
 			if binding.reader != nil {
 				request := r
 				value.ReadInput = func() (any, error) { return binding.reader(request) }
@@ -389,7 +394,7 @@ func (binding Binding) innermost(layer Layer, reader Reader, operation *huma.Ope
 		asked := r.WithContext(r.Context())
 		asked.Header = r.Header.Clone()
 		asked.Header.Set("Accept", "application/json")
-		if reader != ReadByHuma {
+		if read == nil {
 			answer(humago.NewContext(operation, asked, w))
 			return
 		}

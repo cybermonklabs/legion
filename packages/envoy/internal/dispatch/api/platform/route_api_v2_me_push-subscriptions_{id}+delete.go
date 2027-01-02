@@ -21,7 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape:       core.RouteShape{Status: http.StatusNoContent},
 		Scope:       routing.ScopeSession,
 		GoingExempt: goingWritePushDevice,
-		IDs:         &routing.IDRoute{Reason: "the whole SHA-256 digest of the endpoint, not a stored record's UUID"},
+		IDs:         &routing.IDRoute{Reason: "the whole SHA-256 digest of the endpoint, not a stored record's UUID", NotFound: apicode.PushSubscriptionNotFound},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal,
 			{Condition: apicode.PushSubscriptionMissing, Code: apicode.PushSubscriptionNotFound},

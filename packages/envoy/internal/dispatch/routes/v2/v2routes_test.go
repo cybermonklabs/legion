@@ -3,6 +3,8 @@
 package v2routes
 
 import (
+	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -10,27 +12,32 @@ import (
 
 func TestARouteFollowsTheCasesUnlessAFolderHasAFileForIt(t *testing.T) {
 	t.Parallel()
-	for route, want := range map[string]bool{
-		"GET /api/v2/asks/{id}":                        true,
-		"GET /api/v2/priorities":                       false,
-		"GET /api/v2/artifacts/{id}/versions/{number}": false,
-		"GET /api/v2/widgets":                          true,
-	} {
-		if FollowsTheCases(route) != want {
-			t.Errorf("%s follows the cases: %t, want %t", route, !want, want)
-		}
+	if !FollowsTheCases("GET /api/v2/widgets") {
+		t.Error("a route without a file is an old one")
 	}
-	for route := range going {
-		if FollowsTheCases(route) {
-			t.Errorf("%s has a file in going/ and follows the cases", route)
+	for _, folder := range []string{"going", "refusalfaults"} {
+		listed, err := os.ReadDir(folder)
+		if err != nil || len(listed) == 0 {
+			t.Fatalf("read %d files of %s/: %v", len(listed), folder, err)
+		}
+		for _, file := range listed {
+			route, err := url.PathUnescape(file.Name())
+			if err != nil || url.PathEscape(route) != file.Name() {
+				t.Errorf("%s/%s is not the escaped name of a route, such as %s", folder, file.Name(), url.PathEscape("GET /api/v2/widgets/{id}"))
+			}
+			if FollowsTheCases(route) {
+				t.Errorf("%s has a file in %s/ and follows the cases", route, folder)
+			}
 		}
 	}
 	for route, lines := range RefusalFaults() {
 		if !strings.Contains(route, " /api/v2") || len(lines) == 0 {
 			t.Errorf("the file of %q holds the lines %q, want a route of /api/v2 and a line at least", route, lines)
 		}
-		if FollowsTheCases(route) {
-			t.Errorf("%s has a file in refusalfaults/ and follows the cases", route)
+	}
+	for route, line := range Successors() {
+		if line == "" || strings.Contains(line, "\n") {
+			t.Errorf("the file of %q in going/ holds %q, want one line", route, line)
 		}
 	}
 

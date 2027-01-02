@@ -149,6 +149,16 @@ func TestEveryIDRouteIsNamed(t *testing.T) {
 		}
 	})
 
+	t.Run("a row that resolves nothing names only a 404 that it declares", func(t *testing.T) {
+		undeclared := withID("/api/v2/widgets/{id}", &core.IdRouteForTest{Reason: "a widget id", NotFound: apicode.NotFound})
+		declared := withID("/api/v2/gadgets/{id}", &core.IdRouteForTest{Reason: "a gadget id", NotFound: apicode.NotFound})
+		declared.Refusals = []apicode.Refusal{{Code: apicode.NotFound}}
+		undecided := api.UndecidedIDRoutesForTest([]core.ApiRouteForTest{undeclared, declared})
+		if len(undecided) != 1 || !strings.Contains(undecided[0], "/widgets/{id}: its ID resolves nothing there and names a not-found answer that the route does not declare") {
+			t.Fatalf("the walk answered %q, want the row that does not declare its not-found answer, alone", undecided)
+		}
+	})
+
 	t.Run("a route with no id that states an ID fails it too", func(t *testing.T) {
 		undecided := api.UndecidedIDRoutesForTest([]core.ApiRouteForTest{withID("/api/v1/widgets", &core.IdRouteForTest{Reason: "a widget id"})})
 		if len(undecided) != 1 || !strings.Contains(undecided[0], "its pattern carries no id") {

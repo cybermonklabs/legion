@@ -8,10 +8,8 @@ import (
 	"net/http"
 	"runtime"
 	"strconv"
-	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
-	"github.com/danielgtaylor/huma/v2/validation"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
@@ -56,7 +54,9 @@ func ProblemFor(ctx context.Context, operation string, err error) *Problem {
 // ErrorOf is the process's error constructor (humaconfig.SetErrors): the refusal that answers an
 // error of an operation's handler, as ProblemFor maps it, and status and message alone where ctx is
 // nil, as when Huma registers an operation. An error before the handler has begun is Huma's own refusal
-// of the request (readFault). Huma writes the headers of a huma.ErrorWithHeaders
+// of the request. One fault of it goes out, and the same one for two equal requests: Huma's own order is
+// that of Go's maps. No text of Huma's decides the refusal, and what a decoder says of a value stays
+// here, since it can name a Go type. Huma writes the headers of a huma.ErrorWithHeaders
 // around the error and none of the refusal it is given here, so ErrorOf adds the refusal's own to
 // ctx, each that the handler did not name itself.
 func ErrorOf(ctx huma.Context, status int, message string, errs ...error) huma.StatusError {
@@ -67,8 +67,8 @@ func ErrorOf(ctx huma.Context, status int, message string, errs ...error) huma.S
 	if err == nil {
 		err = errors.New(message)
 	}
-	if request, ok := RequestOf(ctx.Context()); ok && !request.handling && status < http.StatusInternalServerError {
-		err = readFault(err, errs)
+	if request, ok := RequestOf(ctx.Context()); ok && request.read != nil && !request.handling && status < http.StatusInternalServerError {
+		err = request.read.refusal(request.Raw, err, errs)
 	}
 	problem := ProblemFor(ctx.Context(), ctx.Operation().OperationID, err)
 	var given http.Header
@@ -84,33 +84,6 @@ func ErrorOf(ctx huma.Context, status int, message string, errs ...error) huma.S
 		}
 	}
 	return problem
-}
-
-// readFault is the refusal of a request that Huma could not read into an operation's input: of its first
-// fault alone, as the server's decoder refuses. A fault that carries a refusal of its own, such as one
-// that a Resolve gives, is refused as it is. Huma names a fault by its text, so a length, a list or an
-// object over its bound is told from any other by the start of that text.
-func readFault(err error, errs []error) error {
-	if len(errs) > 0 {
-		err = errs[0]
-	}
-	fault, isHumas := errors.AsType[*huma.ErrorDetail](err)
-	if !isHumas {
-		if len(errs) > 0 {
-			return err
-		}
-		return apicode.Refuse(apicode.InvalidInput, "%s", err.Error())
-	}
-	code := apicode.InvalidInput
-	for _, most := range []string{validation.MsgExpectedMaxLength, validation.MsgExpectedMaxItems, validation.MsgExpectedMaxProperties} {
-		if prefix, _, _ := strings.Cut(most, "%"); strings.HasPrefix(fault.Message, prefix) {
-			code = apicode.CapExceeded
-		}
-	}
-	_, place, _ := strings.Cut(fault.Location, ".")
-	input, _, _ := strings.Cut(place, ".")
-	input, _, _ = strings.Cut(input, "[")
-	return apicode.RefuseInput(input, code, "%s: %s", fault.Location, fault.Message)
 }
 
 func lostErrorBody() refusalform.ErrorBody {

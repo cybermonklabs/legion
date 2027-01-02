@@ -19,7 +19,7 @@ func (s *Server) DocumentSocketHandler(socket documents.DocumentSocket) http.Han
 	room := apiaccess.CarryViewer(s.documentSocketViewer, s.WriteSocketRefusal,
 		s.seenDocumentSocket(documents.PlanDocumentSocket{DocumentSocket: socket, Server: s.Server}))
 	checks := s.WhileCallerResolves((&documents.Server{Server: s.Server}).DocumentSocketStillResolves, (&documents.Server{Server: s.Server}).DocumentSocketStillReadsRoom, room)
-	caller := (&documents.Server{Server: s.Server}).DecideDocumentSocketCaller(apiaccess.Of(s.Server).RefuseUnstorableParameters(core.DocumentSocketPattern, checks))
+	caller := (&documents.Server{Server: s.Server}).DecideDocumentSocketCaller(apiaccess.Of(s.Server).RefuseUnstorableParameters(core.SocketRoute(core.DocumentSocketPattern), checks))
 	decide := requestkit.Of(s.Server).DecideBrokerToken(requestkit.TrackTransactions(s.SocketGate(core.DocumentSocketPattern, caller)))
 	serve := requestkit.Of(s.Server).TrackBrokerSocketKept(requestkit.Of(s.Server).TimeAuth(decide))
 	return NameCaller(accesslog.HandlerOn(core.DocumentSocketPattern, documents.NameDocumentSocketProcess(process, serve), s.Clock(), s.Deps.Logger, s.Deps.Shares))

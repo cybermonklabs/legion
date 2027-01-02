@@ -61,13 +61,6 @@ var (
 type QueryKeyUnknownError = routing.QueryKeyUnknownError
 
 func (s *Server) WriteV2DecodeError(w http.ResponseWriter, r *http.Request, err error) {
-	var unknown *QueryKeyUnknownError
-	if errors.As(err, &unknown) {
-		core.WriteBody(w, r, apicode.QueryKeyUnknown, 0, func(name string) any {
-			return routing.QueryKeyUnknownBody{Code: name, Error: unknown.Error(), Key: unknown.Key, Declared: unknown.Declared}
-		})
-		return
-	}
 	s.WriteHandlerError(w, r, err)
 }
 

@@ -43,7 +43,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: searchOpenedHitInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: searchOpenedHit{}},
 		Scope: routing.ScopeSession,
-		IDs:   &routing.IDRoute{Reason: "a search record id: the search_id one search's answer carried"},
+		IDs:   &routing.IDRoute{Reason: "a search record id: the search_id one search's answer carried", NotFound: apicode.SearchRecordNotFound},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal,
 			{Condition: apicode.SearchRecordMissing, Code: apicode.SearchRecordNotFound},

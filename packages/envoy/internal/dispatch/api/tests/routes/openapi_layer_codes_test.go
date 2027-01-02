@@ -115,13 +115,13 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 			},
 		},
 		{
-			layer: "the parameter check, a NUL", method: http.MethodGet, pattern: "/asks", code: "NUL_CHARACTER",
+			layer: "the parameter check, a NUL", method: http.MethodGet, pattern: "/asks", code: byAddress("GET /api/v2/asks", "INVALID_INPUT", "NUL_CHARACTER"),
 			request: func(*testing.T) *http.Request {
 				return asPerson(httptest.NewRequest(http.MethodGet, "/api/v2/asks?session=a%00b", nil))
 			},
 		},
 		{
-			layer: "the parameter check, a byte that is not UTF-8", method: http.MethodGet, pattern: "/asks", code: "INVALID_UTF8",
+			layer: "the parameter check, a byte that is not UTF-8", method: http.MethodGet, pattern: "/asks", code: byAddress("GET /api/v2/asks", "INVALID_INPUT", "INVALID_UTF8"),
 			request: func(*testing.T) *http.Request {
 				return asPerson(httptest.NewRequest(http.MethodGet, "/api/v2/asks?session=a%FFb", nil))
 			},

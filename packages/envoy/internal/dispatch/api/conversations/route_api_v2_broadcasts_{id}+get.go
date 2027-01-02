@@ -20,7 +20,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).getBroadcast,
 		Resource: "broadcasts", Kind: routing.KindItem, Key: "{id}",
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: BroadcastRead{}},
-		IDs:      &routing.IDRoute{Reason: "a broadcast id: one send to many sessions"},
+		IDs:      &routing.IDRoute{Reason: "a broadcast id: one send to many sessions", NotFound: apicode.BroadcastNotFound},
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, broadcastMissingRefusal},
 	}
 })

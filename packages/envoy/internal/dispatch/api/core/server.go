@@ -1600,7 +1600,7 @@ func DecodeJSONValue(body io.Reader, value any, tooLarge *apicode.Refused) ([]by
 		if naming, ok := value.(routing.JSONFaultNamer); ok {
 			err = naming.FirstJSONFault(read, err)
 		}
-		return nil, InvalidJSONBody(err)
+		return nil, undecodedJSONBody(read, value, err)
 	}
 	if checked, ok := value.(routing.JSONBodyValidator); ok {
 		if err := checked.ValidateJSONBody(read); err != nil {

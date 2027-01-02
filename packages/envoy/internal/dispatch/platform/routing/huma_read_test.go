@@ -245,14 +245,14 @@ func TestHumasReadRefusesWhatItWouldPassOver(t *testing.T) {
 		{"a list with an empty value", at + "?name=a&name=", "", invalid, "name"},
 		{"two pairs with a semicolon between them", at + "?state=open;limit=3", "", invalid, ""},
 		{"no JSON", at, `{"title"`, invalid, ""},
-		{"a member given twice", at, `{"title":"t","title":"u"}`, invalid, ""},
-		{"a member with a NUL", at, `{"title":"\u0000"}`, invalid, ""},
-		{"no member that it needs", at, `{"kind":"a"}`, invalid, ""},
-		{"a member's name in another case", at, `{"Title":"t"}`, invalid, ""},
+		{"a member given twice", at, `{"title":"t","title":"u"}`, invalid, "title"},
+		{"a member with a NUL", at, `{"title":"\u0000"}`, invalid, "title"},
+		{"no member that it needs", at, `{"kind":"a"}`, invalid, "title"},
+		{"a member's name in another case", at, `{"Title":"t"}`, invalid, "title"},
 		{"a member of another type", at, `{"title":"t","depth":"deep"}`, invalid, "depth"},
 		{"a member that its closed set does not hold", at, `{"title":"t","kind":"c"}`, invalid, "kind"},
-		{"a text over its length", at, `{"title":"titles"}`, capped, "title"},
-		{"a list over its length", at, `{"title":"t","tags":["1","2","3"]}`, capped, "tags"},
+		{"a text over its length", at, `{"title":"titles"}`, capped, ""},
+		{"a list over its length", at, `{"title":"t","tags":["1","2","3"]}`, capped, ""},
 		{"the body's own check", at, `{"title":"t","tags":["barred"]}`, "INVALID_KIND", ""},
 		{"no key that it needs", needed, `{"title":"t"}`, invalid, "issue"},
 		{"a list with a value that its enum does not list", needed + "?issue=A&include=body,text", `{"title":"t"}`, invalid, "include"},
@@ -479,24 +479,32 @@ func TestABodyThatCannotBeReadIsRefusedByItsMember(t *testing.T) {
 		Since time.Time `json:"since"`
 	}
 	type body struct {
-		Title string   `json:"title"`
-		Ready *bool    `json:"ready"`
-		Share float64  `json:"share"`
-		Tags  []string `json:"tags"`
-		Links []link   `json:"links"`
+		Title   string    `json:"title"`
+		Ready   *bool     `json:"ready"`
+		Share   float64   `json:"share"`
+		Tags    []string  `json:"tags"`
+		Links   []link    `json:"links"`
+		Picture []byte    `json:"picture"`
+		Size    shelfSize `json:"size"`
 	}
 	for sent, want := range map[string][2]string{
-		`{"title":1}`:                  {"title", "body.title: expected string"},
-		`{"ready":"yes"}`:              {"ready", "body.ready: expected boolean"},
-		`{"share":"half"}`:             {"share", "body.share: expected number"},
-		`{"tags":"a"}`:                 {"tags", "body.tags: expected array"},
-		`{"links":[{"count":"1"}]}`:    {"links", "body.links[0].count: expected integer"},
-		`{"links":[{},{"count":1.5}]}`: {"links", "body.links[1].count: expected integer"},
-		`{"links":[{"since":5}]}`:      {"links", "body.links[0].since: expected string"},
-		`{"links":[5]}`:                {"links", "body.links[0]: expected object"},
-		`[]`:                           {"", "body: expected object"},
-		`{"title":"a","title":"b"}`:    {"title", `duplicate object member name "title"`},
-		`{"title":"a"`:                 {"", "unexpected EOF"},
+		`{"title":1}`:                  {"title", "title: expected string"},
+		`{"title":"\u0000"}`:           {"title", "title holds a NUL character"},
+		`{"ready":"yes"}`:              {"ready", "ready takes true or false"},
+		`{"share":"half"}`:             {"share", "share: expected number"},
+		`{"tags":"a"}`:                 {"tags", "tags: expected array"},
+		`{"links":[{"count":"1"}]}`:    {"links[0].count", "links[0].count: expected integer"},
+		`{"links":[{},{"count":1.5}]}`: {"links[1].count", "links[1].count: expected integer in its range"},
+		`{"links":[{"count":1e30}]}`:   {"links[0].count", "links[0].count: expected integer in its range"},
+		`{"links":[{"since":5}]}`:      {"links[0].since", "links[0].since must be an RFC3339 time"},
+		`{"links":[{"since":"noon"}]}`: {"links[0].since", "links[0].since must be an RFC3339 time"},
+		`{"links":[5]}`:                {"links[0]", "links[0]: expected object"},
+		`{"picture":"YQ"}`:             {"picture", "picture takes base64 text"},
+		`{"size":5}`:                   {"size", "size: expected string"},
+		`{"size":"wide"}`:              {"size", "size does not fit its type"},
+		`[]`:                           {"", "the request body: expected object"},
+		`{"title":"a","title":"b"}`:    {"title", `invalid JSON body: duplicate object member name "title"`},
+		`{"title":"a"`:                 {"", "invalid JSON body: unexpected EOF"},
 	} {
 		err := ReadJSON([]byte(sent), new(body))
 		if err == nil {
@@ -504,7 +512,7 @@ func TestABodyThatCannotBeReadIsRefusedByItsMember(t *testing.T) {
 			continue
 		}
 		refused, ok := errors.AsType[*apicode.Refused](RefuseBody(err))
-		if !ok || refused.Code != apicode.InvalidInput || refused.Input != want[0] || !strings.Contains(refused.Message, want[1]) {
+		if !ok || refused.Code != apicode.InvalidInput || refused.Input != want[0] || !strings.HasPrefix(refused.Message, want[1]) {
 			t.Errorf("%s is refused as %+v, want INVALID_INPUT for %q that says %q", sent, refused, want[0], want[1])
 		}
 	}
