@@ -6,6 +6,11 @@ import { dispatchMarkHandler } from "./dispatch-marks.js";
 import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
 import { forgetWrittenHtml, hardBreakHandlers } from "./hard-break-before-html.js";
 import { proofMarkHandler } from "./proof-mark-writer.js";
+import {
+  keepSpacingBelowFootnotes,
+  quotedListHandlers,
+  quotedListJoin,
+} from "./quoted-list-spacing.js";
 import { asHeld, footnotesOf, noteFootnotes, readInPlace, sameWords } from "./trial-reading.js";
 import { wholeCharacterHandlers } from "./whole-characters.js";
 import { withoutEmptyTexts } from "./without-empty-texts.js";
@@ -84,6 +89,7 @@ export function preparedRoot(write: Handle): Handle {
   return (node: Root, parent, state, info) => {
     const document = withoutEmptyTexts(node);
     noteFootnotes(document, state, info);
+    keepSpacingBelowFootnotes(state);
     return write(document, parent, state, info).replace(/^\uFEFF/, "&#xFEFF;");
   };
 }
@@ -96,13 +102,14 @@ export const markdownWriterSettings = {
     ...autolinkHandlers,
     ...codedNeighbourHandlers,
     ...wholeCharacterHandlers,
+    ...quotedListHandlers,
     root: preparedRoot(hardBreakHandlers.root),
     paragraph: plainWhereItReadsRight(
       withCodedNeighboursSettled(directiveLikeLineHandlers.paragraph)
     ),
     heading: plainWhereItReadsRight(withCodedNeighboursSettled(directiveLikeLineHandlers.heading)),
   },
-  join: [nonInterruptingSublistJoin],
+  join: [nonInterruptingSublistJoin, quotedListJoin],
   unsafe: [
     { character: "\r", inConstruct: "phrasing" as const, notInConstruct: "reference" as const },
   ],
