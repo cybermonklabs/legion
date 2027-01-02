@@ -51,4 +51,71 @@ readsBackAsWritten("a spaced item holds the block it opens with", [
   ["1. a\n2. > b\n\n   c", "1. a\n2. > b\n\n   c\n"],
   ["- - > a\n\n    b", "* * > a\n\n    b\n"],
   ["> - > a\n>\n>   b", "> * > a\n>\n>   b\n"],
+  ["- 2. a\n\n  b", "* 2. a\n\n  b\n"],
+  ["- - > a\n  - c\n\n  b", "* * > a\n  * c\n\n  b\n"],
+  ["- - 2. > a\n\n  b", "* * 2. > a\n\n  b\n"],
+  ["- -\n\n  b", "* *\n\n  b\n"],
+  ["-\n  -\n    -\n\n  b", "* * -\n\n  b\n"],
+  ["-\n  - -\n\n    b", "*\n  * *\n\n    b\n"],
+  ["- a\n\n  - 2. b\n\n    c", "* a\n\n  * 2. b\n\n    c\n"],
+  ["- a\n  - - > b\n\n    c", "* a\n  * * > b\n\n    c\n"],
+  ["- - - > a\n\n    b", "* * * > a\n\n    b\n"],
+]);
+
+for (const [markdown, written] of [
+  ["- a\n\n  - 2. b\n\n    c", "* a\n\n  * 2. b\n\n    c\n"],
+  ["- a\n\n  - -\n\n    c", "* a\n\n  * *\n\n    c\n"],
+  ["- a\n\n  -\n    -\n      -\n\n    c", "* a\n\n  * * -\n\n    c\n"],
+] satisfies Row[]) {
+  test(`a list on its item's line stays apart from the words before it: ${JSON.stringify(markdown)}`, async () => {
+    const spaced = engine.parseMarkdown(markdown);
+    const json = structuredClone(spaced.toJSON());
+    json.content[0].content[0].attrs.spread = false;
+    await expectBothWrite(engine.schema.nodeFromJSON(json), written);
+    expect(tree(engine.parseMarkdown(written))).toEqual(tree(spaced));
+  });
+}
+
+const note = '{#c kind="note" title="T"}';
+const inner = '{#d kind="note" title="T"}';
+
+readsBackAsWritten("an item without blank lines holds an empty typed block", [
+  [`- :::callout${note}\n  :::`, `*\n  :::callout${note}\n  :::\n`],
+  [`- a\n  :::callout${note}\n  :::`, `* a\n  :::callout${note}\n  :::\n`],
+  [`- [ ] a\n  :::callout${note}\n  :::`, `* [ ] a\n  :::callout${note}\n  :::\n`],
+  [`- :::callout${note}\n  :::\n  b`, `*\n  :::callout${note}\n  :::\n  b\n`],
+  [
+    `- a\n  ::::callout${note}\n  :::callout${inner}\n  :::\n  ::::`,
+    `* a\n  ::::callout${note}\n  :::callout${inner}\n  :::\n  ::::\n`,
+  ],
+  [
+    `- [^n]: :::callout${note}\n      :::\n\na[^n]`,
+    `*\n  [^n]: :::callout${note}\n      :::\n\na[^n]\n`,
+  ],
+  [`- - :::callout${note}\n    :::`, `*\n  *\n    :::callout${note}\n    :::\n`],
+]);
+
+readsBackAsWritten("an item whose only block is a typed block stays spaced", [
+  [`- :::callout${note}\n  a\n\n  :::`, `* :::callout${note}\n  a\n\n  :::\n`],
+  [`- :::callout${note}\n  > a\n\n  :::`, `* :::callout${note}\n  > a\n\n  :::\n`],
+  [`- :::callout${note}\n  - a\n\n  :::`, `* :::callout${note}\n  * a\n\n  :::\n`],
+  [`- a\n- :::callout${note}\n  b\n\n  :::`, `* a\n* :::callout${note}\n  b\n\n  :::\n`],
+  [`- :::callout${note}\n\n  :::`, `* :::callout${note}\n\n  :::\n`],
+]);
+
+readsBackAsWritten("an empty typed block elsewhere keeps its blank line", [
+  [`:::callout${note}\n:::`, `:::callout${note}\n\n:::\n`],
+  [`- a\n\n  :::callout${note}\n  :::`, `* a\n\n  :::callout${note}\n\n  :::\n`],
+  [`- > :::callout${note}\n  > :::`, `*\n  > :::callout${note}\n  >\n  > :::\n`],
+  [`- a\n\n  :::callout${note}\n  b\n\n  :::`, `* a\n\n  :::callout${note}\n  b\n  :::\n`],
+]);
+
+readsBackAsWritten("a task keeps its checkbox after the marker of a second numbered list", [
+  ["1. a\n1) [x] b", "1. a\n\n1) [x] b\n"],
+  ["1. a\n1) [ ] b\n2) [x] c", "1. a\n\n1) [ ] b\n2) [x] c\n"],
+  ["1. a\n1) [x] b\n\n   c", "1. a\n\n1) [x] b\n\n   c\n"],
+  ["1. a\n10) [x] b", "1. a\n\n10) [x] b\n"],
+  ["1. a\n1) [x] <!-- -->\n   # h", "1. a\n\n1) [x] <!-- -->\n   # h\n"],
+  ["1) [x] a\n2) [ ] b", "1. [x] a\n2. [ ] b\n"],
+  ["- [x] <!-- -->\n  # h", "* [x] <!-- -->\n  # h\n"],
 ]);

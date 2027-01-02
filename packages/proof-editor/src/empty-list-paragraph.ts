@@ -1,8 +1,11 @@
-import type { Node as ProseMirrorNode } from "@milkdown/prose/model";
-import type { NodeSchema } from "@milkdown/transformer";
+import { Fragment, type Node as ProseMirrorNode } from "@milkdown/prose/model";
+import type { MarkdownNode, NodeSchema } from "@milkdown/transformer";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
 
 import { withBlockIdSpec } from "./editor/schema/block-ids";
+
+type Join = NonNullable<RemarkStringifyOptions["join"]>[number];
+type List = Extract<Parameters<Join>[1], { type: "list" }>;
 
 function opensWithEmptyParagraph(item: ProseMirrorNode): boolean {
   const first = item.firstChild;
@@ -26,20 +29,33 @@ function isEmptiedTaskOverSublistOrHeading(item: ProseMirrorNode): boolean {
   );
 }
 
-function spacedBeforeBlock(item: ProseMirrorNode, second: ProseMirrorNode | null): boolean {
+function isSpacedOverBlock(item: ProseMirrorNode): boolean {
+  const second = item.maybeChild(1);
   return (
     item.attrs.spread === true &&
     item.attrs.checked == null &&
+    opensWithEmptyParagraph(item) &&
     second !== null &&
-    second.type.name !== "paragraph" &&
-    !isListType(second.type.name)
+    second.type.name !== "paragraph"
+  );
+}
+
+function openedOnMarkerLine(item: ProseMirrorNode, markersBefore = 0): ProseMirrorNode {
+  if (item.attrs.checked != null || !opensWithEmptyParagraph(item)) return item;
+  if (item.childCount === 1) return markersBefore < 2 ? item : item.copy(Fragment.empty);
+  const opened = withoutEmptyParagraph(item);
+  const list = opened.child(0);
+  if (!isListType(list.type.name)) return opened;
+  const first = openedOnMarkerLine(list.child(0), markersBefore + 1);
+  return opened.copy(
+    opened.content.replaceChild(0, list.copy(list.content.replaceChild(0, first)))
   );
 }
 
 function writesSecondBlockOnMarkerLine(item: ProseMirrorNode): boolean {
   if (!opensWithEmptyParagraph(item)) return false;
   const second = item.maybeChild(1);
-  if (second?.type.name === "heading" || spacedBeforeBlock(item, second)) return true;
+  if (second?.type.name === "heading" || isSpacedOverBlock(item)) return true;
   const first =
     second?.type.name === "bullet_list" ||
     (second?.type.name === "ordered_list" && second.attrs.order === 1)
@@ -49,7 +65,39 @@ function writesSecondBlockOnMarkerLine(item: ProseMirrorNode): boolean {
 }
 
 function firstLineHoldsMarkersAlone(item: ProseMirrorNode): boolean {
+  if (isSpacedOverBlock(item)) return openedLineHoldsMarkersAlone(item);
   return opensWithEmptyParagraph(item) && !writesSecondBlockOnMarkerLine(item);
+}
+
+function openedLineHoldsMarkersAlone(item: ProseMirrorNode): boolean {
+  if (!opensWithEmptyParagraph(item)) return false;
+  const second = item.maybeChild(1);
+  if (second === null || item.attrs.checked != null) return true;
+  return isListType(second.type.name) && openedLineHoldsMarkersAlone(second.child(0));
+}
+
+function holdsOnlyAnEmptyParagraph(block: MarkdownNode): boolean {
+  const [only, ...rest] = block.children ?? [];
+  return rest.length === 0 && only?.type === "paragraph" && !only.children?.length;
+}
+
+function closeEmptyTypedBlocksOnTheNextLine(block: MarkdownNode): void {
+  for (const child of block.children ?? []) {
+    if (child.type !== "containerDirective" && child.type !== "footnoteDefinition") continue;
+    if (child.type === "containerDirective" && holdsOnlyAnEmptyParagraph(child)) {
+      child.children = [];
+    } else {
+      closeEmptyTypedBlocksOnTheNextLine(child);
+    }
+  }
+}
+
+function keepSpacedByItsOnlyTypedBlock(item: MarkdownNode): void {
+  const [only, ...rest] = item.children ?? [];
+  if (only?.type !== "containerDirective" || rest.length > 0 || holdsOnlyAnEmptyParagraph(only)) {
+    return;
+  }
+  only.children = [...(only.children ?? []), { type: "html", value: "" }];
 }
 
 export function sublistOnMarkerLine(base: NodeSchema): NodeSchema {
@@ -62,27 +110,38 @@ export function sublistOnMarkerLine(base: NodeSchema): NodeSchema {
         const item = isEmptiedTaskOverSublistOrHeading(node)
           ? node.type.create({ ...node.attrs, checked: null }, node.content, node.marks)
           : node;
-        spec.toMarkdown.runner(
-          state,
-          writesSecondBlockOnMarkerLine(item) ? withoutEmptyParagraph(item) : item
-        );
+        let opened = item;
+        if (isSpacedOverBlock(item)) opened = openedOnMarkerLine(item);
+        else if (writesSecondBlockOnMarkerLine(item)) opened = withoutEmptyParagraph(item);
+        spec.toMarkdown.runner(state, opened);
+        const written = state.top()?.children?.at(-1);
+        if (written?.type !== "listItem") return;
+        written.children ??= [];
+        if (written.spread) keepSpacedByItsOnlyTypedBlock(written);
+        else closeEmptyTypedBlocksOnTheNextLine(written);
       },
     },
   };
 }
 
-export const nonInterruptingSublistJoin: NonNullable<RemarkStringifyOptions["join"]>[number] = (
-  left,
-  right,
-  parent
-) => {
-  if (parent.type !== "listItem" || left.type !== "paragraph" || right.type !== "list") return;
-  if (!left.children?.length) return;
-  if (right.ordered && (right.start ?? 1) !== 1) return 1;
-  const first = right.children.at(0);
+function cannotInterruptParagraph(list: List): boolean {
+  if (list.ordered && (list.start ?? 1) !== 1) return true;
+  const first = list.children.at(0);
   const opening = first?.children.at(0);
-  if (opening?.type !== "paragraph" || opening.children?.length) return;
+  if (opening === undefined) return true;
+  if (opening.type === "list") return cannotInterruptParagraph(opening);
+  if (opening.type !== "paragraph" || opening.children?.length) return false;
   const next = first?.children.at(1);
-  if (next === undefined || next.type === "list") return 1;
-  if (next.type !== "paragraph" && typeof first?.checked !== "boolean") return 1;
+  if (next === undefined || next.type === "list") return true;
+  return next.type !== "paragraph" && typeof first?.checked !== "boolean";
+}
+
+export const nonInterruptingSublistJoin: Join = (left, right, parent) => {
+  if (parent.type !== "listItem" || left.type !== "paragraph" || right.type !== "list") return;
+  if (left.children?.length && cannotInterruptParagraph(right)) return 1;
 };
+
+export const blankBeforeClosingFenceJoin: Join = (_left, right, parent) =>
+  parent.type === "containerDirective" && right.type === "html" && right.value === ""
+    ? 0
+    : undefined;

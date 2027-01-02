@@ -129,7 +129,7 @@ import {
   setActiveHighlights,
 } from "./editor-highlights";
 import { menuKeyDown } from "./editor-menu";
-import { nonInterruptingSublistJoin } from "./empty-list-paragraph";
+import { blankBeforeClosingFenceJoin, nonInterruptingSublistJoin } from "./empty-list-paragraph";
 import {
   type EditorInsertHost,
   fileIntakePlugin,
@@ -694,7 +694,7 @@ async function theConstruction(
           ...hardBreakHandlers,
           ...autolinkHandlers,
         },
-        join: [...(prev.join ?? []), nonInterruptingSublistJoin],
+        join: [...(prev.join ?? []), nonInterruptingSublistJoin, blankBeforeClosingFenceJoin],
       }));
       ctx.set(heatmapCtx.key, { mode: heatMapMode });
       // The view's own, read before Milkdown's clipboard plugin's: a copy's plain text writes the
