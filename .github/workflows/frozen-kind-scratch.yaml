@@ -1,0 +1,17 @@
+name: Frozen kind scratch
+
+on:
+  push:
+    branches: ['infra-8609/frozen-kind-scratch-*']
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  cases:
+    uses: ./.github/workflows/agent-kind-cases.yaml
+    with:
+      commit: ${{ github.sha }}
+      program: omp
+      cases: '["frozen-pod:tool-call","frozen-pod:no-daemon","frozen-pod:cannot-start","frozen-pod:no-controller","frozen-pod:worker-fails","frozen-pod:architect-fails","frozen-pod:child-architect-fails","save-failure:save-fails","save-failure:six-saves-fail"]'
