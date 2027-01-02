@@ -30,6 +30,7 @@ On the graph writes, whose key keeps no 4xx (see the [keyed-write layer](/legion
 The wait is the reconciliation period, not a promise that the index finishes by then.
 For `REQUEST_BODIES_BUSY`, wait for `Retry-After` and send the same request again, a keyed write under the same key: the refused write did not run.
 For `ID_AMBIGUOUS`, supply more of the ID before retrying.
+After `409 ROLE_HOLDER_SUPERSEDED`, do not send the answer again: another session has taken over the role and acted for it, and the work is that session's.
 After a comment-body `PRECONDITION_FAILED`, read `GET /api/v2/comments/{id}/body` again and edit that body so a stale editor does not overwrite another save.
 For `428 PRECONDITION_REQUIRED` on a document edit, read the document again, check the block that the edit removes or rewrites, and send the token of that read in `precondition`.
 `GET /api/v2/artifacts/{id}?include=text,blocks` gives the text and the token of each block in one read; `include=blocks` alone does not show the text that a block token guards.
