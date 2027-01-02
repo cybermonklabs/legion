@@ -1,0 +1,139 @@
+=== LOOP 67d6341930f2ac37635a572fc5bddb2b2c0fd9be
+== build of abbb4dc7d8bb6ac1cc62ce4c52d19fb46431d551 is there (06:41:31)
+== build of e13a25c7acb5711dff853ea90514b201300a24fe is there (06:41:31)
+== the browser tests are ready (06:41:38)
+== migrate by abbb4dc7d8bb6ac1cc62ce4c52d19fb46431d551: exit 0, last version 20270102005539 (06:41:43)
+== seeded: 44 messages, 44 moved comments (06:41:44)
+== migrate by abbb4dc7d8bb6ac1cc62ce4c52d19fb46431d551: exit 0, last version 20270102005539 (06:41:44)
+== stage after: the server of abbb4dc7d8bb6ac1cc62ce4c52d19fb46431d551 (06:41:44)
+== stage after: playwright exit 1 (06:49:26)
+[after] 1 old address of cited (tabs)
+    address: /issues/MOVED-1/messages/72010635-cde4-4b44-b248-35e93942c0b9
+    page: The cited message. | alice · 13 hours ago | Resolve | Edit | Replying to alice | Send | Type a comment first. | Collapse thread
+[after] 1 old address of edited (tabs)
+    address: /issues/MOVED-1/messages/47750169-f0ae-4f72-9720-d3f606b28e7e
+    page: The edited text. | alice · 13 hours ago · edited | Resolve | Edit | Replying to alice · edited | Send | Type a comment first. | Collapse thread
+[after] 1 old address of answered (tabs)
+    address: /issues/MOVED-1/messages/98fd031e-6d7b-43d6-b92b-2c9c95bb4b8d
+    page: The thread's root. | alice · 13 hours ago | Resolve | Edit | A reply to the root. | session:s-moved-… · 13 hours ago | A reply that answers the reply. | alice · 13 hours ago | Edit | Replying to alice | Send | Type a comment first. | Collapse thread
+[after] 1 old address of an answer (tabs)
+    address: /issues/MOVED-1/messages/c9129504-4502-4015-97f4-67694e22e171
+    page: The thread's root. | alice · 13 hours ago | Resolve | Edit | A reply to the root. | session:s-moved-… · 13 hours ago | A reply that answers the reply. | alice · 13 hours ago | Edit | Replying to alice | Send | Type a comment first. | Collapse thread
+[after] 2 link in a comment (tabs): "MOVED-1 · message by alice" -> /issues/MOVED-1/messages/72010635-cde4-4b44-b248-35e93942c0b9
+[after] 2 followed from a comment (tabs)
+    address: /issues/MOVED-1/messages/72010635-cde4-4b44-b248-35e93942c0b9
+    page: The cited message. | alice · 13 hours ago | Resolve | Edit | Replying to alice | Send | Type a comment first. | Collapse thread
+[after] 1 old address of cited (outline)
+    address: /issues/MOVED-1/messages/72010635-cde4-4b44-b248-35e93942c0b9
+    page: The cited message. | Keep open | Reply | Copy reference | alice | · 1 Jan
+[after] 1 old address of edited (outline)
+    address: /issues/MOVED-1/messages/47750169-f0ae-4f72-9720-d3f606b28e7e
+    page: The edited text. | Keep open | Reply | Copy reference | alice | · 1 Jan · edited
+[after] 1 old address of answered (outline)
+    address: /issues/MOVED-1/messages/98fd031e-6d7b-43d6-b92b-2c9c95bb4b8d
+    page: The thread's root. | Keep open | Reply | Copy reference | alice | · 1 Jan
+[after] 1 old address of an answer (outline)
+    address: /issues/MOVED-1/messages/c9129504-4502-4015-97f4-67694e22e171
+    page: A reply to the root. | Keep open | Reply | Copy reference | An agent | · 1 Jan
+[after] 2 link in a comment (outline): "message" -> /issues/MOVED-1/messages/72010635-cde4-4b44-b248-35e93942c0b9
+[after] 2 followed from a comment (outline)
+    address: /issues/MOVED-1/messages/72010635-cde4-4b44-b248-35e93942c0b9
+    page: The cited message. | Keep open | Reply | Copy reference | alice | · 1 Jan
+[after] 2 link in a document (outline): "MOVED-1 · message by alice" -> /issues/MOVED-1/messages/72010635-cde4-4b44-b248-35e93942c0b9
+[after] 2 followed from a document (outline)
+    address: /issues/MOVED-1/messages/72010635-cde4-4b44-b248-35e93942c0b9
+    page: The cited message. | Keep open | Reply | Copy reference | alice | · 1 Jan
+[after] 3 activity row of the cited post
+    address: /issues/MOVED-1/activity
+    page: alice | · | 13 hours ago | sent a message
+[after] 3 activity row of the edit
+    address: /issues/MOVED-1/activity
+    page: alice | · | 13 hours ago | edited a message
+[after] 3 the same row pinned shows its text
+    address: /issues/MOVED-1/activity
+    page: Comments | Pinned | A pinned message. | alice · 13 hours ago | The cited message. | alice
+[after] 4 history entry
+    address: /issues/MOVED-1
+    page: 13 hours agoAn agent | A message that answers a question about words. | Reply
+[after] 4 the earlier text of the edited post
+    address: /api/v1/comments/47750169-f0ae-4f72-9720-d3f606b28e7e/history
+    page: {"deleted_at":null,"deleted_by":null,"entries":[{"body":"The first text.","edited_by":{"kind":"user","id":"alice","proven":true},"edited_at":"2027-01-01T17:26:40.653698Z"}]} |
+[after] 5 /api/v1/comments/72010635-cde4-4b44-b248-35e93942c0b9?as_of=2027-01-01T17:26:41Z
+    status 200; holds the old post: true; "id":"72010635-cde4-4b44-b248-35e93942c0b9","issue_key":"MOVED-1","artifact_id":null,"direct_session_id":null,"broadcast_id":null,"author":{"kind":"user","id":"alice","proven":true},"body":"The cited message.","anchor":null,"reply_to":null,"answers":null,"ask_id":null,"turn":null,"resolved":false,"resolved_by":null,"resolved_at":null,"edited_at":null,"deleted_at":null,"deleted_by":null,"created_at":"2027-01-01T17:26:
+[after] 5 /api/v1/search?q=cited&as_of=2027-01-01T17:26:41Z
+    status 200; holds the old post: true; "id":"72010635-cde4-4b44-b248-35e93942c0b9","snippet":"The \u003cmark\u003ecited\u003c/mark\u003e message.","rank":0.0014903130101375892,"href":"/issues/MOVED-1/comments/72010635-cde4-4b44-b248-35e93942c0b9","author":{"kind":"user","id":"alice","proven":true},"question_document":"5a146f66-b023-42d2-89ff-f03000f711fc"},{"kind":"comment","owner":{"kind":"issue","key":"MOVED-1","title":"Title 120","status":"triage"},"is
+[after] 5 /api/v1/issues/MOVED-1/messages/72010635-cde4-4b44-b248-35e93942c0b9?as_of=2027-01-01T17:26:41Z
+    status 200; holds the old post: true; "id":"72010635-cde4-4b44-b248-35e93942c0b9","issue_key":"MOVED-1","author":{"kind":"user","id":"alice","proven":true},"body":"The cited message.","target":null,"in_reply_to":null,"broadcast_id":null,"created_at":"2027-01-01T17:26:40.667466Z","edited_at":null,"deleted_at":null,"deleted_by":null,"deliveries":[],"reply_block":null,"question_document":"5a146f66-b023-42d2-89ff-f03000f711fc"},"replies":[]}
+
+[after] 5 comments as of a time before release 1
+    address: /api/v1/issues/MOVED-1/comments?as_of=2027-01-01T17:26:41Z
+    page: [{"id":"e4030187-6b2f-45b3-a0ca-964593fb8a3a","issue_key":"MOVED-1","artifact_id":null,"direct_session_id":null,"broadcast_id":null,"author":{"kind":"user","id":"alice","proven":true},"body":"The first post.","anchor":null,"reply_to":null,"answers":null,"ask_id":null,"turn":null,"resolved":false,"resolved_by":null,"resolved_at":null,"edited_at":null,"deleted_at":null,"deleted_by":null,"created_at":"2027-01-01T17:26:40.420295Z","deliveries":[],"moved":true,"mentions":[],"suggestion":null,"reply_block":null,"question_document":"5a146f66-b023-42d2-89ff-f03000f711fc"},{"id":"6e28d63c-f12d-4737-9e56-fa8ef256e227","issue_key":"MOVED-1","artifact_id":null,"direct_session_id":null,"broadcast_id":null,"author":{"kind":"user","id":"alice","proven":true},"body":"An issue message.","anchor":null,"reply_to":null,"answers":null,"ask_id":null,"turn":null,"resolved":false,"resolved_by":null,"resolved_at
+[after] 5 comments as of a time before the posts
+    address: /api/v1/issues/MOVED-1/comments?as_of=2027-01-01T17:26:40.5Z
+    page: [{"id":"e4030187-6b2f-45b3-a0ca-964593fb8a3a","issue_key":"MOVED-1","artifact_id":null,"direct_session_id":null,"broadcast_id":null,"author":{"kind":"user","id":"alice","proven":true},"body":"The first post.","anchor":null,"reply_to":null,"answers":null,"ask_id":null,"turn":null,"resolved":false,"resolved_by":null,"resolved_at":null,"edited_at":null,"deleted_at":null,"deleted_by":null,"created_at":"2027-01-01T17:26:40.420295Z","deliveries":[],"moved":true,"mentions":[],"suggestion":null,"reply_block":null,"question_document":"5a146f66-b023-42d2-89ff-f03000f711fc"}] |
+[after] 6 search for cited
+    address: /?item=fb3f821b-06bf-4d47-9bee-48a931f2778a
+    page: Filter | "two words" | the phrase, in that order | this OR that | either word | -word | hits without that word | MOVED-1 | Moved posts | Triage | comment | The cited message. | comment | A message every queue owes, citing #b-1. | comment | The first block cites  MOVED-1. The second block. | Searching words only: meaning search is not running, so a hit that uses other words may be missing. | ↑ | ↓ | to move | Enter | to open | Esc | to close
+[after] 6 opened from the search
+    address: /issues/MOVED-1/comments/72010635-cde4-4b44-b248-35e93942c0b9
+    page: The cited message. | alice · 13 hours ago | Resolve | Edit | Replying to alice | Send | Type a comment first. | Collapse thread
+[after] 7 stored: bede1c73-cc87-4a05-8754-904acc1b7720 "A direct message." to s-moved-one, moved true
+[after] 7 alice reads the post by its id: 200 {"id":"bede1c73-cc87-4a05-8754-904acc1b7720","issue_key":null,"artifact_id":null,"direct_session_id":"s-moved-one","broadcast_id":null,"author":{"kind":"user","
+[after] 7 alice searches for direct
+    address: /?item=fb3f821b-06bf-4d47-9bee-48a931f2778a
+    page: Filter | "two words" | the phrase, in that order | this OR that | either word | -word | hits without that word | No results for "direct" | ↑ | ↓ | to move | Enter | to open | Esc | to close
+[after] 7 bob reads the post by its id: 404 {"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#comment_not_found","title":"Not Found","status":404,"detail":"comment not found","c
+[after] 7 bob searches for direct
+    address: /
+    page: Filter | "two words" | the phrase, in that order | this OR that | either word | -word | hits without that word | No results for "direct" | ↑ | ↓ | to move | Enter | to open | Esc | to close
+[after] 7 carol reads the post by its id: 404 {"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#comment_not_found","title":"Not Found","status":404,"detail":"comment not found","c
+[after] 7 carol searches for direct
+    address: /
+    page: Filter | "two words" | the phrase, in that order | this OR that | either word | -word | hits without that word | No results for "direct" | ↑ | ↓ | to move | Enter | to open | Esc | to close
+[after] 8 before the delete
+    address: /issues/MOVED-1/messages/72010635-cde4-4b44-b248-35e93942c0b9
+    page: The cited message. | alice · 13 hours ago | Resolve | Edit | Replying to alice | Send | Type a comment first. | Collapse thread
+[after] 8 stored after the delete: body "", deleted true
+[after] 8 control: the old address after the delete (tabs)
+    address: /issues/MOVED-1/messages/72010635-cde4-4b44-b248-35e93942c0b9
+    page: Deleted by alice · just now | alice · 13 hours ago | Resolve | Collapse thread
+[after] 8 control: the old address after the delete (outline)
+    address: /issues/MOVED-1/messages/72010635-cde4-4b44-b248-35e93942c0b9
+    page: Deleted by alice · just now | Keep open | Copy reference | alice | · 1 Jan
+-- results of after
+  ✘   1 [chromium] › e2e/tlinks-scratch.e2e.ts:86:3 › c-old-links › 0 the message tables are gone before the browser opens anything (6.7m)
+  ✓   2 [chromium] › e2e/tlinks-scratch.e2e.ts:126:5 › c-old-links › 1 the old web address opens its comment (tabs) (3.3s)
+  ✘   3 [chromium] › e2e/tlinks-scratch.e2e.ts:140:5 › c-old-links › 2 a reference in its old form opens its comment (tabs) (16.1s)
+  ✓   4 [chromium] › e2e/tlinks-scratch.e2e.ts:126:5 › c-old-links › 1 the old web address opens its comment (outline) (2.0s)
+  ✓   5 [chromium] › e2e/tlinks-scratch.e2e.ts:140:5 › c-old-links › 2 a reference in its old form opens its comment (outline) (1.8s)
+  ✓   6 [chromium] › e2e/tlinks-scratch.e2e.ts:160:3 › c-old-links › 3 the activity feed shows the old post (2.7s)
+  ✓   7 [chromium] › e2e/tlinks-scratch.e2e.ts:195:3 › c-old-links › 4 the history of the issue shows the old post (2.4s)
+  ✓   8 [chromium] › e2e/tlinks-scratch.e2e.ts:214:3 › c-old-links › 5 a read at a time before release 1 shows the old post (1.5s)
+  ✓   9 [chromium] › e2e/tlinks-scratch.e2e.ts:241:3 › c-old-links › 6 search finds the old post and opens it (2.1s)
+  ✓  10 [chromium] › e2e/tlinks-scratch.e2e.ts:258:3 › c-old-links › 7 search finds no post to one session (2.8s)
+  ✓  11 [chromium] › e2e/tlinks-scratch.e2e.ts:288:3 › c-old-links › 8 control: with its comment deleted, the old address opens nothing (2.8s)
+    - Timeout 400000ms exceeded while waiting on the predicate
+      - a document shows no link to the post locator('a[href*="72010635-cde4-4b44-b248-35e93942c0b9"]').first() with timeout 15000ms
+      - waiting for locator('a[href*="72010635-cde4-4b44-b248-35e93942c0b9"]').first()
+  2 failed
+  9 passed (7.4m)
+-- failures of after
+  1) [chromium] › e2e/tlinks-scratch.e2e.ts:86:3 › c-old-links › 0 the message tables are gone before the browser opens anything 
+    Error: the server's log never said that the message tables are gone
+    Expected: true
+    Received: false
+    >  97 |         .toBe(true);
+  2) [chromium] › e2e/tlinks-scratch.e2e.ts:140:5 › c-old-links › 2 a reference in its old form opens its comment (tabs) 
+    Error: a document shows no link to the post
+    Locator: locator('a[href*="72010635-cde4-4b44-b248-35e93942c0b9"]').first()
+    Expected: visible
+    Timeout: 15000ms
+    Error: element(s) not found
+    > 148 |           await expect(link, `${what} shows no link to the post`).toBeVisible();
+-- server lines of after above INFO
+      8 {"severity":"ERROR","message":"dispatch: the retirement of the older search upkeep failed; trying again later","error":"the older search upkeep holds work that no other table records, so this release neither activates search upkeep nor removes anything of the older one: run legion-envoy-v91.0.0, a Dispatch release whose newest search upkeep migration is 20261230232000_search_upkeep_switch_functions, until it sets sea
+      1 {"severity":"WARNING","message":"dispatch: the keyword fill found no earlier version of the issue in the log, so its version reads the issue's rows","issue":"MOVED-1","event_id":66,"event_type":"issue.updated","body_from":"event"}
+      1 {"severity":"WARNING","message":"dispatch: the keyword fill found no earlier version of the issue in the log, so its version reads the issue's rows","issue":"HIDDEN-1","event_id":67,"event_type":"issue.updated","body_from":"event"}
+      1 {"severity":"WARNING","message":"dispatch: the GitHub rate reading names the App by what its installation list named: GET /app failed","error":"GET http://127.0.0.1:40911/app: status 404: not found"}
+== end (06:49:26)
+=== DONE 67d6341930f2ac37635a572fc5bddb2b2c0fd9be exit 0 in 475 s
