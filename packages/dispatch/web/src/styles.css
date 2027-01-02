@@ -363,6 +363,7 @@ html[data-issue-page-drawn] {
 @media (width < 80rem) and (any-pointer: coarse) {
   .ds-control:is(button, select, textarea, label, [role]),
   :is([data-head-assign], [data-head-dismiss]) button,
+  button[data-ask-more],
   a.ds-control:not(.prose a):not(.dispatch-inline-link),
   input.ds-control:not([type="checkbox"]):not([type="radio"]),
   [data-design-dense] {
@@ -399,7 +400,8 @@ html[data-issue-page-drawn] {
       .ds-control,
       [data-ask-head-priority] button,
       [data-inbox-snooze],
-      :is([data-head-assign], [data-head-dismiss]) button
+      :is([data-head-assign], [data-head-dismiss]) button,
+      button[data-ask-more]
     ):not([role="menu"] *)::before {
     top: calc(50% + 4px);
     z-index: var(--layer-rail-overlap);
