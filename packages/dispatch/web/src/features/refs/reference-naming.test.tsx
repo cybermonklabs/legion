@@ -13,7 +13,7 @@ import { MemoryRouter } from "react-router-dom";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
-import { DismissControl, RowDismissContext } from "../inbox/DismissControl";
+import { DismissControl, MuteControl, RowDismissContext } from "../inbox/DismissControl";
 import { ThreadTitle } from "../inbox/ThreadTitle";
 import { MarkdownBody } from "./MarkdownBody";
 import { useMarkdownHeadline, warmMarkdownRenderer } from "./markdown-engine";
@@ -951,11 +951,12 @@ test("a reference inside a link's own words is not named", async () => {
 
 test("a #id in an Inbox thread subject projects as its question where the row names its record", async () => {
   answerTheAsk();
-  const thread = { ...threadRow, subject: "Decide #q2 now" } as MyReplyRow;
+  const thread = { ...threadRow, muted: false, subject: "Decide #q2 now" } as MyReplyRow;
   const view = draw(
     <RowDismissContext.Provider
-      value={{ canMute: true, dismiss: () => {}, pending: new Map(), show: "inbox" }}
+      value={{ dismiss: () => {}, pending: new Map(), show: "inbox" }}
     >
+      <MuteControl place="head" thread={thread} />
       <DismissControl shown thread={thread} />
       <Line markdown={thread.subject} />
     </RowDismissContext.Provider>

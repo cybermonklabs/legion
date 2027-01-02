@@ -129,7 +129,11 @@ export interface ListPaneState<Row extends ListRow> extends PaneSelection<Row> {
   readonly cardHand: () => HTMLElement | null;
   readonly cardScope: KeymapScope;
   readonly columns: boolean;
-  readonly dismissThread: (named: InboxDismissRow, keyTarget?: EventTarget | null) => void;
+  readonly dismissThread: (
+    named: InboxDismissRow,
+    keyTarget?: EventTarget | null,
+    mute?: boolean
+  ) => void;
   readonly focusInList: () => boolean;
   readonly focusInPane: () => boolean;
   readonly focusedRow: () => HTMLElement | null;
@@ -195,7 +199,7 @@ export interface ListPaneProps<Row extends ListRow, Bands> {
   readonly beforeSettle: (list: ListPaneState<Row>) => void;
   readonly candidates: readonly Row[];
   readonly composing: boolean;
-  readonly dismissRows: (rows: readonly InboxDismissRow[]) => void;
+  readonly dismissRows: (rows: readonly InboxDismissRow[], mute?: boolean) => void;
   readonly documentAddress: (row: Row) => string | undefined;
   readonly drawn: RefObject<readonly PlacedRow<Row>[]>;
   readonly facts: (row: Row) => RowFacts;

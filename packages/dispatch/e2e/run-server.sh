@@ -357,19 +357,6 @@ if [ -n "${DISPATCH_E2E_SERVER_ROLES:-}" ]; then
   roles_env=(DISPATCH_ROLES="$DISPATCH_E2E_SERVER_ROLES")
 fi
 
-# DISPATCH_INBOX_MUTE_ENABLED ships off (cmd/dispatch/settings_server.go). The suite's servers
-# turn it on for the mute rows of inbox-dismiss.e2e.ts and two-builds.multiprocess.e2e.ts.
-# e2e/visual-run.sh asks for off, since its baselines picture the product as it ships. The scrub
-# below drops every inherited DISPATCH_ variable, so the product's own name cannot ask for it.
-inbox_mute="${DISPATCH_E2E_INBOX_MUTE:-on}"
-case "$inbox_mute" in
-  on | off) ;;
-  *)
-    echo "run-server.sh: DISPATCH_E2E_INBOX_MUTE must be on or off, not \"$inbox_mute\"" >&2
-    exit 2
-    ;;
-esac
-
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
   case "$name" in
@@ -483,7 +470,6 @@ exec "${listen[@]}" env \
   "${iap_env[@]}" \
   DISPATCH_IDENTITY="$identity" \
   DISPATCH_INSECURE_COOKIE=1 \
-  DISPATCH_INBOX_MUTE_ENABLED="$inbox_mute" \
   DISPATCH_LISTEN_HOST=127.0.0.1 \
   "${nats_env[@]}" \
   "${port_env[@]}" \

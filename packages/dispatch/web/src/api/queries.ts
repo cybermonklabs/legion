@@ -554,6 +554,13 @@ export const myRepliesOwnerQuery = (
     queryFn: () => api.listMyReplies({ ...owner, limit: 200 }),
   });
 
+export const threadMutedQuery = (threadId: string) =>
+  queryOptions({
+    queryKey: [...myRepliesKey, "thread-muted", threadId],
+    queryFn: async ({ signal }) => (await api.getThreadMark(threadId, signal)).muted === true,
+    staleTime: 0,
+  });
+
 export const agentMessagesQuery = (sessionId: string) =>
   queryOptions({
     queryKey: ["agents", sessionId, "messages"],

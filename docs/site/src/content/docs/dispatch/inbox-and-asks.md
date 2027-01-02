@@ -353,6 +353,7 @@ directly before **Dismiss** in the head band of its card. Where that head is nar
 as in the drawer, in the right column of a 1024 px window and on a phone, **Mute** is in the
 head's **More** (⋯).
 Press `e` to dismiss the current row, or `m` to mute it.
+A direct conversation with an agent has no **Mute**.
 If you select several rows, the selection bar dismisses them together.
 An open question has no **Dismiss** control: answer or snooze it instead.
 

@@ -507,6 +507,7 @@ test.each(PALETTES)(
           discard,
           id: 1,
           method: "POST",
+          path: "/api/v1/issues/CORE-1/comments",
           refusal: new SendStoppedError(),
           retry: () => {},
         },

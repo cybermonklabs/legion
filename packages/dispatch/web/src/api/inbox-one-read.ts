@@ -32,7 +32,6 @@ export function inboxThreadsOf({ answer, asOf }: MyInboxRead): MyRepliesResponse
   return {
     as_of: asOf,
     limit: rows.length,
-    ...(answer.mute_held === undefined ? {} : { mute_held: answer.mute_held }),
     offset: 0,
     rows,
     total: rows.length,
