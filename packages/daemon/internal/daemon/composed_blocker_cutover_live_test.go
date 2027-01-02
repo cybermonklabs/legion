@@ -79,7 +79,7 @@ func TestComposedBlockerDeliveryCutover(t *testing.T) {
 	assertHeld := func(label string, row pair) {
 		t.Helper()
 		raw := f.callWith(f.clients[f.other], label+"-"+row.waiter.Key, http.MethodGet,
-			"/api/v2/issues/"+row.waiter.Key+"/workflow", nil, http.StatusOK)
+			"/api/internal/issues/"+row.waiter.Key+"/workflow", nil, http.StatusOK)
 		var snapshot struct {
 			Issue     string                      `json:"issue"`
 			Admission *dispatch.WorkflowAdmission `json:"admission"`

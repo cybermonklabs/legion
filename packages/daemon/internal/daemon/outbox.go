@@ -2776,6 +2776,9 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 	if err == nil {
 		slug, err = r.dispatch.UploadArtifact(ctx, row.Issue, artifact.Name, artifact.Content, key)
 	}
+	if dispatch.NoRoute(err) {
+		return nil, wait.Errorf("the document %s of a Dispatch comment on %s waits for a Dispatch that serves the route: %v", artifact.Name, row.Issue, err)
+	}
 	refusal, permanent := dispatch.PermanentRefusal(err)
 	if permanent && refusal.Code == dispatch.IdempotencyKeyReused {
 		return nil, fmt.Errorf("put the document %s of a Dispatch comment on %s under %s: %v", artifact.Name, row.Issue, key, err)
@@ -4850,7 +4853,7 @@ func firstArchitectAdmissionStopped(ctx context.Context, client any, issue recor
 	}
 	current, err := reader.WorkflowSnapshot(ctx, issue.Key)
 	switch {
-	case dispatch.NoRouteAtV2(err):
+	case dispatch.NoRoute(err):
 		return false, false, nil
 	case dispatch.Missing(err):
 		return true, true, nil

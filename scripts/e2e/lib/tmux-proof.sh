@@ -376,14 +376,14 @@ runs_of() {
 
 plan_workflow() {
   local answer status
-  answer=$(curl -sS --max-time 20 -w '\n%{http_code}' -H "@$work/dispatch-auth-header" "$(dispatch_url)/api/v2/issues/$1/workflow") || return 1
+  answer=$(curl -sS --max-time 20 -w '\n%{http_code}' -H "@$work/dispatch-auth-header" "$(dispatch_url)/api/internal/issues/$1/workflow") || return 1
   status=${answer##*$'\n'} answer=${answer%$'\n'*}
   if [ "$status" = 200 ]; then
     printf '%s\n' "$answer"
   elif [ "$status" = 404 ] && dispatch_get_v2 "issues/$1" >/dev/null; then
     printf '{"plan":null,"workflow_read":"absent"}\n'
   else
-    printf 'GET /api/v2/issues/%s/workflow answered %s: %s\n' "$1" "$status" "$answer" >&2
+    printf 'GET /api/internal/issues/%s/workflow answered %s: %s\n' "$1" "$status" "$answer" >&2
     return 1
   fi
 }
