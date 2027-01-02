@@ -13,8 +13,8 @@ import {
 import { ColumnsMenu } from "./ColumnsMenu";
 import {
   DataTable,
-  DataTableCells,
   type DataTableNames,
+  DataTableRow,
   type RowNoun,
   useDataTable,
 } from "./DataTable";
@@ -176,14 +176,12 @@ function PrefixedTable({
       >
         {({ row, index, measure }) =>
           row === undefined ? null : (
-            <tr
-              data-index={index}
-              ref={measure}
-              tabIndex={-1}
+            <DataTableRow
+              index={index}
+              measure={measure}
+              row={row}
               {...{ [names.rowAttribute]: row.id }}
-            >
-              <DataTableCells row={row} />
-            </tr>
+            />
           )
         }
       </DataTable>
