@@ -313,8 +313,6 @@ func awaitReleaseOnePassRecorded(t *testing.T, database *store.Store, lease, wha
 	})
 }
 
-// releaseOneErrorLines is each ERROR line of p's log that names one of ids, or any where there are
-// none, and each line of a failed delivery sweep, in the forms of p's build.
 func releaseOneErrorLines(p *dispatchProcess, ids ...string) []dispatchlog.Line {
 	sweepFailed := logLine("dispatch: delivery sweep failed")
 	return slices.DeleteFunc(p.serverLines(), func(line dispatchlog.Line) bool {
