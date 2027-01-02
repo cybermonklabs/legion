@@ -123,8 +123,12 @@ func (s *Server) GoingSignInStands(ctx context.Context, q core.Queryer, grant co
 func goingSignInCurrent(ctx context.Context, q core.Queryer, sessions auth.SessionStore, grant core.GoingGrant) error {
 	read := sessions.CurrentSessionGeneration
 	if postgres, ok := sessions.(*peoplestore.PgSessionStore); ok && q != nil {
-		read = func(ctx context.Context, login string) (int64, bool, error) {
-			return postgres.CurrentSessionGenerationOn(ctx, q, login)
+		read = func(ctx context.Context, login string) (generation int64, found bool, err error) {
+			err = store.AsOwnerIn(ctx, q, store.OwnerJudgesCredential, func(q store.Queryer) (err error) {
+				generation, found, err = postgres.CurrentSessionGenerationOn(ctx, q, login)
+				return err
+			})
+			return generation, found, err
 		}
 	}
 	generation, found, err := read(ctx, grant.Login)
@@ -166,8 +170,12 @@ func refreshGoingMembership(membership *identity.Membership, ctx context.Context
 func CurrentGoingMembership(membership *identity.Membership, ctx context.Context, q core.Queryer, login string) error {
 	read := membership.People.Membership
 	if postgres, ok := membership.People.(*peoplestore.PgPeopleStore); ok && q != nil {
-		read = func(ctx context.Context, login string) (auth.PersonMembership, bool, error) {
-			return postgres.MembershipOn(ctx, q, login)
+		read = func(ctx context.Context, login string) (held auth.PersonMembership, found bool, err error) {
+			err = store.AsOwnerIn(ctx, q, store.OwnerJudgesCredential, func(q store.Queryer) (err error) {
+				held, found, err = postgres.MembershipOn(ctx, q, login)
+				return err
+			})
+			return held, found, err
 		}
 	}
 	return membership.ConfirmCurrent(ctx, login, read)

@@ -117,7 +117,7 @@ func (a *AgentListener) authorizeCall(ctx context.Context, request agentwire.Cal
 
 func (a *AgentListener) authorizeCallOn(ctx context.Context, q core.Queryer, request agentwire.CallRequest, hold bool) (core.ResolvedCaller, *apirefusal.AgentRefusal) {
 	return a.authorizeCallWith(ctx, q, request, func(ctx context.Context, run string, budgetEnds time.Time) (core.ResolvedCaller, error) {
-		ctx = store.WithOwnerRules(ctx, "revalidate a leased command-bar run's credential", []store.OwnerRule{store.OwnerReadsGoingRunGrant})
+		ctx = store.WithOwnerRules(ctx, "revalidate a leased command-bar run's credential", []store.OwnerRule{store.OwnerReadsGoingRunGrant, store.OwnerJudgesCredential})
 		return Of(a.S).GoingGrantCallerOn(ctx, q, run, budgetEnds, hold)
 	})
 }
