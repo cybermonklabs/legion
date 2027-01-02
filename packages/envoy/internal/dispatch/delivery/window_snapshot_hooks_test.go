@@ -475,8 +475,8 @@ func (w *cutWindow) peerWrites() (posts, patches int) {
 }
 
 var (
-	clearKeys          = []string{forgetCommitKeys}
-	clearKeysAndInputs = []string{forgetCommitKeys, `update pull_request_heads set read_inputs_digest = null where repo = $1 and number = $2`}
+	clearKeys          = []string{`select store_pull_request_commit_keys($1, $2, null, null, null, null, null)`}
+	clearKeysAndInputs = append(slices.Clone(clearKeys), `update pull_request_heads set read_inputs_digest = null where repo = $1 and number = $2`)
 )
 
 type cutVerdict struct {

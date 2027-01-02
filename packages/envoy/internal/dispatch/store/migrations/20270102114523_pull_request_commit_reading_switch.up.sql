@@ -10,6 +10,7 @@ update public.pull_request_items i set commit_reading_head = null
 where i.commit_reading_head is not null and not exists (select from public.pull_request_heads h
     where regexp_replace(lower(h.repo), '\.git$', '') = i.repo and h.number = i.number and h.commit_keys_head is not null);
 select public.copy_pull_request_commit_readings(null);
+-- squawk-ignore ban-drop-function
 drop function public.copy_pull_request_commit_readings(integer);
 
 do $$
