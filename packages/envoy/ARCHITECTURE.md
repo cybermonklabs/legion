@@ -701,7 +701,8 @@ The six share one module, which pins their dependency versions, and one image; t
 - `envoy_strace_test` runs `TestContractReads` and `TestContractReadsHelpRights`: each call of `envoy` runs under `strace` in a network namespace with no route.
   Under Bazel the test takes the strace that `//bazel/tools:envoy_strace` builds from pinned source (`bazel/tools/envoy-strace`), through `LEGION_PREPUSH_STRACE`, an absolute path; outside Bazel, without the variable, it takes `strace` from `PATH`.
   Where it finds no `strace`, or no network namespace with no route in which `strace` runs, it fails as UNKNOWN.
-  The machine that runs it must allow `ptrace`: with `--config=remote` that is an executor (`bazel/remote/README.md`, "The capability contracts"), without it the machine that runs Bazel.
+  The namespace needs an unprivileged user namespace, which no executor gives, so the test carries `requires-userns` and runs on the machine that runs Bazel, also with `--config=remote` (`bazel/remote/README.md`, "The capability contracts").
+  That machine must allow `ptrace`.
   Where a seccomp filter refuses `ptrace`, strace fails with `PTRACE_TRACEME: Operation not permitted`.
 
 ### The Dispatch server
