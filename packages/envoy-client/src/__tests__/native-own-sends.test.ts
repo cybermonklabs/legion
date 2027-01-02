@@ -3,7 +3,7 @@ import { agentStreamControlSubject } from "@legion/contracts";
 import { rightsTo, SESSION } from "../../test/native/hub-bench";
 import { Bench } from "../../test/native/mail-bench";
 import { PEER, SendsBench, toPeer, toReviewer, toTeam } from "../../test/native/own-sends-bench";
-import type { GivenUpSend, SendAnswer, SendEnd } from "../native/own-sends";
+import type { GivenUpSend, SendAnswer, SendEnd, SendTarget } from "../native/own-sends";
 
 async function started(): Promise<SendsBench> {
   const b = new SendsBench().start();
@@ -126,10 +126,10 @@ test("a message said while the session's rights change is formed under the new o
   const b = await started();
   b.isHubAway = true;
   b.change(rightsTo("ACME", "OPS"));
-  const { to, said } = toPeer();
+  const { said } = toPeer();
   const words = [
     lastWord(await b.sent(toPeer())),
-    lastWord(await b.sent({ to: { ...to, project: "OPS" }, said })),
+    lastWord(await b.sent({ to: { kind: "agent", session: PEER, project: "OPS" }, said })),
   ];
   b.isHubAway = false;
   await b.run(60_000);
@@ -205,16 +205,16 @@ test("a second call with the key of a message is that message, also while it wai
 test("the key and the receiver alone name a message, however the call is written", async () => {
   const b = await started();
   const { said } = toPeer();
-  const sameReceiver = [
+  const sameReceiver: readonly (readonly [SendTarget, SendTarget])[] = [
     [
       { kind: "agent", session: PEER },
       { session: PEER, project: "ACME", kind: "agent" },
     ],
     [
       { kind: "role", project: "ACME", role: "reviewer" },
-      { role: "reviewer", project: "ACME", kind: "role", delivery_mode: "connected-only" },
+      { role: "reviewer", project: "ACME", kind: "role", delivery_mode: "connected_only" },
     ],
-  ] as const;
+  ];
   for (const [one, other] of sameReceiver) {
     const first = await b.sent({ to: one, said, key: "once" });
     expect(await b.sent({ to: other, said, key: "once" })).toMatchObject({
