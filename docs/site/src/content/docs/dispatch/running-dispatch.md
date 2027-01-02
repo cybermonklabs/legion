@@ -878,7 +878,7 @@ again and no repository a project defaults to.
 The architecture import reads a source only when the source's row says a read is owed. A push
 of the source's branch or a Settings save that needs a new import marks it owed in the transaction
 that records the event. A **Refresh** (`dispatch architecture-sync`) marks it owed before trying
-to claim the read. A save can keep a successful import of an enabled source when its access check
+to claim the read. A save can keep a successful import of a source when its access check
 confirms the same installation and commit on the default branch, the CI checks map is at that commit,
 all projected dependencies have types, and the source has no active read, owed read or pending grant.
 A push makes the source due at once, also during the wait after a read GitHub did not answer.
@@ -906,8 +906,6 @@ release before reads such a source then only on a push, a save in Settings or a 
 this release reads it on the same events. With no live hold (no NATS client, or an intake that
 stopped) no push reaches the server, and the mark reads such a source once its last answer is 24
 hours old, where the release before reads it at each pass.
-A **Refresh** marks and reads a source turned off in Settings too; no other mark reaches such a
-source, and no server's claims below take it.
 A **Refresh** on a server that runs a read of the source waits for that read, and answers with it
 when that read looked the branch head up after the Refresh began. On any server, a **Refresh**
 never takes the source from a read that may still ask GitHub: it writes its mark and waits until
@@ -949,7 +947,7 @@ server read it since, one retry asks first for the part that failed and looks up
 only after that part answers. Each retry after it starts from the branch head, so a part GitHub
 keeps refusing, such as a blob that is gone, cannot hide a branch that moved.
 When GitHub does not answer the repository metadata request, the import can store the notes and leave the existing CI checks map in place.
-After the notes import succeeds, an enabled source stays owed for a map retry in one hour.
+After the notes import succeeds, the source stays owed for a map retry in one hour.
 A read that a database error stopped records no failure and no retry time on the source's row,
 and does not give its claim back; it keeps the listings and blobs it got as a read GitHub did not
 answer does, under its claim, so the next read asks GitHub for none of them again. The source stays
@@ -1120,7 +1118,7 @@ Two counters count writes that met another write in Postgres, labelled `route`, 
 `envoy_dispatch_write_attempts_retried_total` counts each time that Dispatch ran such a write again by itself, which its caller does not see.
 `envoy_dispatch_write_conflicts_total` counts the writes that Dispatch answered `503 WRITE_CONFLICT`, because the third run met another write too, or because no new run could start: an earlier step of the write was already stored, a document that the last run failed did not come back, the request's body could not be kept, the caller had left or the time for the request had ended.
 A route whose second counter rises has writes that keep each other from finishing.
-`envoy_dispatch_tree_lock_conflicts_total`, which has no label, counts the writes that got the same answer for another reason: the parents or dependencies that they lock changed in each of three rounds, or an issue was created that they had looked for and not found.
+`envoy_dispatch_tree_lock_conflicts_total`, which has no label, counts the writes that got the same answer because what decides their locks kept changing: the issue trees that they need, the projects whose delivery order they move, or the checks of an issue that a reversal writes. An issue that appeared after a write looked for it in vain counts too.
 
 `envoy_dispatch_event_wake_read_failures_total` counts the reads of how far the event log has come that failed. Each process makes one every 125 ms, and it is [what wakes the process's readers of the log](/legion/dispatch/server/background-loops/#notifications-and-timers), so while this counter rises, every one of them can lag: the outbox, live pages, push messages, the merge window, the search worker, the file text extractor, the keyword fill, the suggestion outcomes, the private-projects list and the event store's projects. The first failure logs at WARN and the read that ends them at INFO.
 
@@ -1903,10 +1901,9 @@ A statement still at work at the last look can keep its locks until it ends, and
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 76 | 0 |
 | `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 140 | 50 |
-| `api,worker` or `all` | 140 | 50 |
+| `worker`, `rooms,worker`, `api,worker` or `all` | 139 | 49 |
 
-All 50 lease callers run in `worker`.
+All 49 lease callers run in `worker`.
 They include the key fill, the keyword fill and its hold renewal, one for the search word counts' walk and the BM25 counts fill after it, one for the search coverage report, and one for the object pass.
 The merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator each have a caller.
 The CI intake's three holds and renewals use six callers.
@@ -2488,6 +2485,8 @@ What most of the release passes leave, and how some of them fail:
   ```
 
   The started server then walks every table again, unless `paused` is true or `watched_until` has passed in `key_fill_control`.
+  If this version's migrations have run on the database, start this version or a later one first after the reset: it ends the row of each dropped table before its first step.
+  An earlier release that starts first tries the dropped `project_role_holder_marks`, and its fill stops.
 
 - Each receipt in `release_pass_receipts` is keyed by the pass and the build. The build is the
   name the build claims for itself: the stamped commit; in a build

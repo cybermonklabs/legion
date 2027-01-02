@@ -499,6 +499,7 @@ func raceInEachOrder(t *testing.T, rows []raceRow) {
 //nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.
 func TestTheRaceRowsCatchATreeHeldTooWeakly(t *testing.T) {
 	rig := newDependencyRig(t)
+	commitOnTheMarkAlone(t, rig.Database)
 	rows := graphRaces()
 	for i, fault := range []struct {
 		row    string

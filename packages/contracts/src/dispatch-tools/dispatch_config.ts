@@ -8,12 +8,12 @@ export function dispatch_config() {
     description:
       "Read or change Dispatch settings. Use dispatch config list, get, set or unset. " +
       "The CLI takes action, setting and value as positional arguments in that order, followed by --project for project settings; it does not take --action, --setting or --value. " +
-      "Use architecture-sources/owner/name or spec-sources/owner/name to set or unset one source. " +
+      "Use architecture-sources/owner/name to set or unset one source. " +
       "Every set and unset needs the settings scope. Where the project's daemon runs under dispatch_token_broker " +
       "with controller_p0 on (Dispatch binds a controller for P0 and settings only from that daemon's publication), the project's registered " +
       "Legion controller, on a broker credential that proves its session, sets and unsets its own project's default-assignee, " +
-      "proven-sessions, architecture-sources and spec-sources without it, and no other setting, no deployment setting included. " +
-      "For either source setting, use an existing branch name, not a commit, HEAD or a refs/ path. On SOURCE_ACCESS, check GitHub App access and the branch name. " +
+      "proven-sessions and architecture-sources without it, and no other setting, no deployment setting included. " +
+      "For a source, use an existing branch name, not a commit, HEAD or a refs/ path. On SOURCE_ACCESS, check GitHub App access and the branch name. " +
       "Adding an architecture source imports nothing until the scheduled import or dispatch architecture-sync. Changing its branch keeps existing components until import. " +
       "Removing an architecture source removes its components. Other sources stay. On SOURCE_NOT_FOUND, list the sources to check the repository name. " +
       "Structured values are JSON objects with the setting's fields. Any other key, including actor, is refused, since this session is always the writer. " +

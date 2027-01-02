@@ -128,7 +128,7 @@ To run the fill, as the tables' owner:
 
 1. Read `select paused from key_fill_control;` and `select count(started_at) from key_fills where done_at is distinct from started_at;`: the fill has not begun while they say true and 0.
    The query leaves out each step that is recorded as started and ended at one moment, because the fill did not run it.
-   The migration of `check_ins` records its own, and the worker records `embedding_issue_sources` and `search_coverage_issues` when it drops their tables with the older search upkeep.
+   The migration that makes `check_ins` and the one that ends the step of `project_role_holder_marks` record theirs, and the worker records `embedding_issue_sources` and `search_coverage_issues` when it drops their tables with the older search upkeep.
 
 2. If the meaning vector fill is running, pause it with `update meaning_vectors_fill set paused = true;`, which also holds back each partition's first index build.
 
@@ -241,8 +241,6 @@ The newest version of each document stays whole in `markdown`.
 A run of versions with equal text keeps one body, held by the run's highest version, and each other version of the run stores one copy of that text that names the highest version as its base.
 Every other older version is a delta against the version after it, but for a whole text kept so that a read of any version reaches one within 15 steps.
 A version write still stores a whole row, and each version keeps its stored search vector; the pass changes only how the text is stored, and every version reads back as it did.
-Each call first reads the live processes, and a call that finds one with no row in `server_process_version_forms`, a process of a build before `legion-envoy-v42.0.0`, writes nothing.
-It logs `dispatch: version pass waits for every live process to read delta rows`, whose `waiting` names each such process, once each time the set of them changes.
 
 The pass works from owed marks, one row of `artifact_version_pass_owed` for each document it owes: each insert of a document version stamps its document's mark, and the sweep marks each stored document once.
 A call claims up to 16 owed documents, the oldest mark first, for 5 minutes, and plans at most 64 changes and reads at most 32 MiB of version text to compute deltas.

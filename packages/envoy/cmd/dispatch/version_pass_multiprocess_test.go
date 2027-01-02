@@ -9,25 +9,21 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Three processes serve one database, one role each, with the version pass's interval at 200 ms:
 //   - the worker alone lists the version pass among its jobs, and makes a delta of the older of two
-//     versions that the api process saved;
-//   - with the api process's row gone from server_process_version_forms, which is how a live process
-//     of a build that reads no delta row stands in the registry, the worker logs that it waits for
-//     that process, and its next call writes no delta of a version saved meanwhile;
-//   - with that row back, the worker writes the delta it held back.
+//     versions that the api process saved, and then of the next one;
+//   - the api and rooms processes log no call of the pass.
 //
 // Every version reads through the api process as it did when it was the newest.
-func TestAWorkerAloneRunsTheVersionPassAndWaitsForAnAPIProcessThatReadsNoDelta(t *testing.T) {
+func TestAWorkerAloneRunsTheVersionPass(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 3)
 	database := storetest.Open(t)
-	servers, instances := make(map[string]*dispatchProcess), make(map[string]string)
+	servers := make(map[string]*dispatchProcess)
 	for _, role := range []string{"api", "rooms", "worker"} {
 		servers[role] = startTaggedRole(t, database, "version-pass-"+role, role, dispatchOptions{
 			SigningKey: multiprocessSigningKey,
@@ -36,7 +32,6 @@ func TestAWorkerAloneRunsTheVersionPassAndWaitsForAnAPIProcessThatReadsNoDelta(t
 	}
 	for role, process := range servers {
 		process.waitHealthy(t)
-		instances[role] = roleRegistryInstance(t, database, process)
 		started := process.startedJobs(t)
 		if runs := slices.Contains(started, jobs[jobVersionPass].name); runs != (role == "worker") {
 			t.Errorf("the %s process started the version pass: %t; its jobs: %q", role, runs, started)
@@ -87,25 +82,10 @@ func TestAWorkerAloneRunsTheVersionPassAndWaitsForAnAPIProcessThatReadsNoDelta(t
 	save(2)
 	awaitDeltas("the worker to make a delta of the version the api process saved first", 1)
 
-	ctx := testwait.Context(t)
-	if _, err := database.Pool.Exec(ctx, `delete from server_process_version_forms where instance = $1`, instances["api"]); err != nil {
-		t.Fatalf("take back the api process's version form: %v", err)
-	}
-	testwait.Until(t, "the worker to log that it waits for the api process", func() (fmt.Stringer, bool) {
-		return worker.Output, worker.loggedLine(versionPassWaiting.holding("waiting", "instance "+instances["api"]))
-	})
 	save(3)
-	awaitAWholeVersionPass(t, database, worker)
-	if deltas := deltaVersions(t, database); !slices.Equal(deltas, []int{1}) {
-		t.Errorf("while the api process reads no delta row the database holds deltas of versions %v, want 1 alone:\n%s", deltas, worker.Output.String())
-	}
-	if _, err := database.Pool.Exec(ctx, `insert into server_process_version_forms (instance, version_forms) values ($1, $2)`,
-		instances["api"], processes.VersionForms); err != nil {
-		t.Fatalf("give the api process its version form again: %v", err)
-	}
-	awaitDeltas("the worker to write the delta it held back", 1, 2)
+	awaitDeltas("the worker to make a delta of the version the api process saved next", 1, 2)
 
-	passLines := []lineWant{versionPassCall, versionPassWaiting, logLine("dispatch: version pass sweep finished")}
+	passLines := []lineWant{versionPassCall, logLine("dispatch: version pass sweep finished")}
 	for _, line := range passLines {
 		worker.awaitLoggedLine(t, line)
 	}

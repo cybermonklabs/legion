@@ -499,8 +499,8 @@ func (r *workerAloneRig) checkMergeState() {
 
 func (r *workerAloneRig) seedArchitecture() {
 	r.exec(`insert into projects (key, name, default_assignee) values ('ALONEARCH', 'Worker architecture', 'alice')`)
-	r.exec(`insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by)
-		values ('ALONEARCH', 'acme/arch', 'main', true, 77, ` + workerAloneActor + `)`)
+	r.exec(`insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
+		values ('ALONEARCH', 'acme/arch', 'main', 77, ` + workerAloneActor + `)`)
 }
 
 func (r *workerAloneRig) checkArchitecture() {

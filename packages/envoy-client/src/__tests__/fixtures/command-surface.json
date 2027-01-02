@@ -3842,31 +3842,6 @@
       ]
     },
     {
-      "tool": "dispatch_spec_source",
-      "call": "valid",
-      "args": {
-        "action": "list",
-        "project": "CORE"
-      },
-      "requests": [
-        {
-          "method": "GET",
-          "path": "/api/v2/projects/CORE/spec-sources?limit=200&offset=0",
-          "headers": {
-            "Accept": "application/json",
-            "Authorization": "Bearer secret",
-            "User-Agent": "dispatch-client/0.1.0"
-          },
-          "body": null
-        }
-      ],
-      "outcome": "result",
-      "text": [
-        "Spec sources of CORE:",
-        "- acme/app@main"
-      ]
-    },
-    {
       "tool": "dispatch_steps",
       "call": "valid",
       "args": {

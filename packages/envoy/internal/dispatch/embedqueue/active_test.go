@@ -20,7 +20,7 @@ func liveProcess(t *testing.T, database *store.Store, identity string, startedAg
 	var id string
 	if err := database.Pool.QueryRow(context.Background(), `
 		insert into server_processes (instance, signing_keys, schema_version, schema_creatable, embedder_identity, file_store, started_at, heartbeat_at, owner_lock_protocol)
-		values (gen_random_uuid(), '{fingerprint}', 1, 1, $1, false, now() - make_interval(secs => $2), now() + make_interval(secs => $4), $3)
+		values (gen_random_uuid(), '{fingerprint}', 25, 25, $1, false, now() - make_interval(secs => $2), now() + make_interval(secs => $4), $3)
 		returning instance::text`, identity, startedAgo.Seconds(), store.OwnerLockProtocol, stagedAhead.Seconds()).Scan(&id); err != nil {
 		t.Fatalf("add a server process embedding with %q: %v", identity, err)
 	}
@@ -142,7 +142,7 @@ func TestARestartKeepsItsIdentityActive(t *testing.T) {
 			delete from server_processes where instance = $1::uuid
 		)
 		insert into server_processes (instance, signing_keys, schema_version, schema_creatable, embedder_identity, file_store, heartbeat_at, owner_lock_protocol)
-		values (gen_random_uuid(), '{fingerprint}', 1, 1, $2, false, now() + make_interval(secs => $4), $3)`,
+		values (gen_random_uuid(), '{fingerprint}', 25, 25, $2, false, now() + make_interval(secs => $4), $3)`,
 		first, configuredIdentity, store.OwnerLockProtocol, stagedAhead.Seconds())
 
 	secondEmbedder := newPlaceEmbedder(foreignIdentity)

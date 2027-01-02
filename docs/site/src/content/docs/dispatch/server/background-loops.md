@@ -233,7 +233,7 @@ With an `error`, the App could not read the row's repository, the one it names o
 The reconcile checks such a row again only after a write changes it.
 
 Each architecture worker marks sources on startup and hourly using the database clock.
-It marks enabled sources not owed already that have never answered, that the release before marked by clearing `succeeded_at`, or that last answered at least 24 hours ago, but, while the push intake's hold is live, no source whose last read refused its notes at the tree it read: the release before then reads such a source only on a push, a save in Settings or a Refresh.
+It marks sources not owed already that have never answered, that the release before marked by clearing `succeeded_at`, or that last answered at least 24 hours ago, but, while the push intake's hold is live, no source whose last read refused its notes at the tree it read: the release before then reads such a source only on a push, a save in Settings or a Refresh.
 With no live hold (no NATS client, or an intake that stopped), no push reaches the worker, and the mark reads such a source once its last answer is 24 hours old, where the release before reads it at each pass.
 Pushes, Refresh and saves that need a new import mark a source sooner.
 A push makes the source due at once, also during the wait after a failed read.
@@ -260,7 +260,7 @@ A read that a database error stopped keeps the listings and blobs it got in the 
 If no push, save, grant or Refresh marked the source and no other server read it since, one retry asks first for the part that failed, and looks up the branch head only after that part answers.
 Each later retry starts from the branch head, so a part GitHub keeps refusing cannot hide a branch that moved.
 When GitHub does not answer the repository metadata request, the worker can still import the architecture notes and keeps the stored CI checks map.
-After the notes import succeeds, an enabled source stays owed for a map retry in one hour.
+After the notes import succeeds, the source stays owed for a map retry in one hour.
 
 Each pass deletes the consumer `delivery-jobs`, which an older build made for the job events of a deploy run, once no process holds it.
 Dispatch reads the jobs of a deploy run at the event of the run's end and not at its job events, because one read then brings all of them.

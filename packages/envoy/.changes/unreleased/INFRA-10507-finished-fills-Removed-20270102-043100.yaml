@@ -7,8 +7,8 @@ body: |-
   `select done from meaning_vectors_stale_sweep` and `select done from workflow_step_fill` answers
   `true`. Where one does not, let the release before this one run until it does.
 
-  A server that runs the role `worker` opens one connection to PostgreSQL fewer: 140 at the default
-  pool sizes, with 50 in the lease pool.
+  A server that runs the role `worker` opens one connection to PostgreSQL fewer: 139 at the default
+  pool sizes, with 49 in the lease pool.
 time: 2027-01-02T04:31:00Z
 custom:
     Issue: INFRA-10507

@@ -75,7 +75,6 @@ go_library(
         "node_reads.go",
         "nohooks.go",
         "nohooks_cache_counts.go",
-        "one_source_seed.go",
         "owed_blocks.go",
         "owner_reads.go",
         "pending.go",
@@ -276,16 +275,7 @@ go_test(
         "referenced_by_oracle_test.go",
         "referenced_by_schema_kinds_test.go",
         "referenced_by_test.go",
-        "refs_decisions_forms_owed_test.go",
         "refs_forms_owed_test.go",
-        "refs_grammar_owed_test.go",
-        "refs_one_source_indexer_oracle_test.go",
-        "refs_one_source_moved_test.go",
-        "refs_one_source_owed_test.go",
-        "refs_one_source_predicate_test.go",
-        "refs_one_source_seed_test.go",
-        "refs_result_forms_owed_test.go",
-        "refs_store_forms_owed_test.go",
         "refs_test.go",
         "refsindex_test.go",
         "relationship_priorities_test.go",
@@ -294,6 +284,7 @@ go_test(
         "resolver_client_left_test.go",
         "resolver_test.go",
         "restated_block_state_test.go",
+        "scope_drain_test.go",
         "scope_evidence_test.go",
         "scope_questions_cost_test.go",
         "scope_sources_seed_test.go",
@@ -333,8 +324,6 @@ go_test(
     embed = [":refs"],
     embedsrcs = [
         "testdata/enqueue_each_window.sql",
-        "testdata/refs_one_source_seed_sample.sql",
-        "testdata/unbatched_one_source_seed.sql",
     ],
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},  # keep
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
@@ -344,7 +333,6 @@ go_test(
     # pg_dump and pg_restore, of the test server's major version.
     tools = ["postgresql"],  # keep
     deps = [
-        "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",

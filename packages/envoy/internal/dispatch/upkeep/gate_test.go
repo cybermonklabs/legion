@@ -31,7 +31,7 @@ func TestSearchUpkeepGate(t *testing.T) {
 		w, _ := f.worker(t)
 		must(t, w.Activate(t.Context()))
 		gate(t, f, true, true)
-		exec(t, f.Pool, `insert into server_processes (instance, commit, owner_lock_protocol) values ($1, 'later', 1)`, uuid.New())
+		exec(t, f.Pool, `insert into server_processes (instance, commit, owner_lock_protocol, schema_version) values ($1, 'later', 1, 25)`, uuid.New())
 		gate(t, f, true, true)
 		if n := number(t, f, `select count(*) from search_upkeep_state where marking and activated_at is not null`); n != 1 {
 			t.Fatal("the registration turned marking off")

@@ -44,8 +44,8 @@ func TestTheDatabaseKeepsWhatAnEarlierReleaseReadsOfEachProcess(t *testing.T) {
 	var earlier string
 	if err := database.Pool.QueryRow(ctx, `
 		with registered as (
-			insert into server_processes (instance, commit, signing_keys, owner_lock_protocol, legion_state_intake)
-			values (gen_random_uuid(), 'earlier', $1, $2, 1)
+			insert into server_processes (instance, commit, signing_keys, owner_lock_protocol, legion_state_intake, schema_version)
+			values (gen_random_uuid(), 'earlier', $1, $2, 1, 25)
 			on conflict (instance) do update set heartbeat_at = now()
 			returning instance
 		), recording as (

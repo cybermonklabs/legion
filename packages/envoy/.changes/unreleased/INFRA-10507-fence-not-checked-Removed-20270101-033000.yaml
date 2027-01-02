@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  A raise of a Legion fence no longer answers `503 FENCE_NOT_CHECKED`, and a standing fence no longer refuses the registration of a server process: every release from `legion-envoy-v65.6.0` on checks the fence, and the rollback floor is later. Before a roll back past `legion-envoy-v65.6.0`, stop every Legion daemon and delete every row of `legion_fences`.
+time: 2027-01-01T03:30:00Z
+custom:
+  Issue: INFRA-10507
