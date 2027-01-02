@@ -1,0 +1,128 @@
+env DISPATCH_STATE_DIR=$WORK/dispatch-state
+env DISPATCH_TOKEN=script-fixture
+fake-start dispatch DISPATCH_URL
+fake-route dispatch GET /api/v2/openapi schema.route
+fake-route dispatch GET /api/v2/projects/CORE/architecture-sources page.route
+
+# Help, completion, an unknown flag, a typo, no project and a page out of bounds make no request.
+fake-mark dispatch
+dispatch-exit 0 architecture source list --help
+stdout 'architecture source list'
+stdout '--all'
+dispatch-exit 0 __complete architecture source list --
+stdout '--project'
+dispatch-exit 2 architecture source list --project CORE --projects
+! stdout .
+stderr '(?i)unknown flag'
+dispatch-exit 2 architecture source lsit --project CORE
+! stdout .
+stderr 'Did you mean this\?'
+stderr 'list'
+dispatch-exit 2 architecture source list
+! stdout .
+stderr 'project'
+dispatch-exit 2 architecture source list --project CORE --limit 0
+! stdout .
+stderr '--limit'
+dispatch-exit 2 architecture source list --project CORE --all --limit 5
+! stdout .
+stderr '--all'
+dispatch-exit 0 architecture source list --project CORE --dry-run
+stdout 'CORE'
+fake-idle dispatch
+
+# leaf: architecture source list output
+dispatch-exit 0 architecture source list --project CORE
+cmp stdout list.txt
+fake-fed dispatch stdout GET /api/v2/openapi
+
+# leaf: architecture source list json,whole
+dispatch-exit 0 architecture source list --project CORE --json
+cmp stdout page.json
+fake-fed dispatch stdout
+fake-expect dispatch first.json
+
+# leaf: architecture source list fields
+dispatch-exit 0 architecture source list --project CORE --fields repo
+stdout '^acme/infra$'
+stdout '^acme/app$'
+
+# leaf: architecture source list refused-field
+fake-mark dispatch
+dispatch-exit 2 architecture source list --project CORE --fields nonexistent
+! stdout .
+stderr 'nonexistent'
+fake-idle dispatch
+
+# One bounded page names the next one (parent R19 part 2).
+fake-route dispatch GET /api/v2/projects/CORE/architecture-sources paged.route
+fake-mark dispatch
+dispatch-exit 0 architecture source list --project CORE --limit 1 --offset 1
+cmp stdout paged.txt
+fake-fed dispatch stdout
+
+# --all reads every row in pages of 200 and prints {items, total}.
+fake-route dispatch GET /api/v2/projects/CORE/architecture-sources page.route
+fake-mark dispatch
+dispatch-exit 0 architecture source list --project CORE --all --json
+stdout '"total":2'
+stdout '"repo":"acme/app"'
+fake-fed dispatch stdout
+
+# A project with no source says so.
+fake-route dispatch GET /api/v2/projects/CORE/architecture-sources empty.route
+dispatch-exit 0 architecture source list --project CORE
+stdout '^CORE has no architecture source\.$'
+
+# leaf: architecture source list stderr
+fake-route dispatch GET /api/v2/projects/CORE/architecture-sources refused.route
+fake-mark dispatch
+dispatch-exit 1 architecture source list --project CORE
+! stdout .
+stderr 'FORBIDDEN'
+fake-fed dispatch stderr
+fake-expect dispatch requests.json
+
+-- schema.route --
+[{"body_file": "schema.json"}]
+
+-- schema.json --
+{"openapi": "3.1.0", "paths": {"/api/v2/projects/{key}/architecture-sources": {"get": {"parameters": [{"in": "path", "name": "key"}, {"in": "query", "name": "limit"}, {"in": "query", "name": "offset"}]}}}}
+
+-- page.route --
+[{"body_file": "page.json"}]
+
+-- page.json --
+{"items":[{"project":"CORE","repo":"acme/infra","branch":"main","enabled":true,"created_by":{"kind":"user","login":"sjawhar"},"created_at":"2026-09-01T00:00:00Z","last_sync_at":"2026-09-01T00:00:00Z","last_commit":"abc1234","last_error":null,"components":3},{"project":"CORE","repo":"acme/app","branch":"release","enabled":true,"created_by":{"kind":"user","login":"sjawhar"},"created_at":"2026-09-01T00:00:00Z","last_sync_at":"2026-09-01T00:00:00Z","last_commit":"c0ffee","last_error":"api.md: duplicate component id","components":1}],"total":2,"limit":50,"offset":0}
+
+-- list.txt --
+Architecture sources of CORE:
+- acme/infra@main: commit abc1234, 3 components
+- acme/app@release: commit c0ffee, 1 component, last error: api.md: duplicate component id
+-- paged.route --
+[{"body_file": "paged.json"}]
+
+-- paged.json --
+{"items":[{"project":"CORE","repo":"acme/new","branch":"main","enabled":true,"created_by":{"kind":"user","login":"sjawhar"},"created_at":"2026-09-01T00:00:00Z","last_sync_at":null,"last_commit":null,"last_error":null,"components":0}],"total":4,"limit":1,"offset":1}
+
+-- paged.txt --
+Architecture sources of CORE:
+- acme/new@main: no commit imported, 0 components
+Next page: offset 2.
+-- empty.route --
+[{"body_file": "empty.json"}]
+
+-- empty.json --
+{"items":[],"total":0,"limit":50,"offset":0}
+
+-- refused.route --
+[{"status": 403, "body_file": "refused.json"}]
+
+-- refused.json --
+{"type": "about:blank", "status": 403, "title": "Forbidden", "code": "FORBIDDEN", "detail": "This caller cannot read this record"}
+
+-- first.json --
+[{"method": "GET", "path": "/api/v2/openapi"}, {"method": "GET", "path": "/api/v2/projects/CORE/architecture-sources", "query": {"limit": ["50"]}}, {"method": "GET", "path": "/api/v2/projects/CORE/architecture-sources", "query": {"limit": ["50"]}}]
+
+-- requests.json --
+[{"method": "GET", "path": "/api/v2/openapi"}, {"method": "GET", "path": "/api/v2/projects/CORE/architecture-sources", "query": {"limit": ["50"]}}, {"method": "GET", "path": "/api/v2/projects/CORE/architecture-sources", "query": {"limit": ["50"]}}, {"method": "GET", "path": "/api/v2/projects/CORE/architecture-sources", "query": {"limit": ["50"]}}, {"method": "GET", "path": "/api/v2/projects/CORE/architecture-sources", "query": {"limit": ["1"], "offset": ["1"]}}, {"method": "GET", "path": "/api/v2/projects/CORE/architecture-sources", "query": {"limit": ["200"], "offset": ["0"]}}, {"method": "GET", "path": "/api/v2/projects/CORE/architecture-sources", "query": {"limit": ["50"]}}, {"method": "GET", "path": "/api/v2/projects/CORE/architecture-sources", "query": {"limit": ["50"]}}]

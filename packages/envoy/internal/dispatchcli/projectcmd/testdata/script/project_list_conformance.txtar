@@ -1,0 +1,113 @@
+env DISPATCH_STATE_DIR=$WORK/dispatch-state
+env DISPATCH_TOKEN=script-fixture
+fake-start dispatch DISPATCH_URL
+fake-route dispatch GET /api/v2/openapi schema.route
+fake-route dispatch GET /api/v2/projects page.route
+
+# Help, completion, an unknown flag, a typo and a page out of bounds make no request.
+fake-mark dispatch
+dispatch-exit 0 project list --help
+stdout 'project list'
+stdout '--all'
+dispatch-exit 0 __complete project list --
+stdout '--limit'
+dispatch-exit 2 project list --limitz 5
+! stdout .
+stderr '(?i)unknown flag'
+dispatch-exit 2 project lsit
+! stdout .
+stderr 'Did you mean this\?'
+stderr 'list'
+dispatch-exit 2 project list --limit 201
+! stdout .
+stderr '--limit'
+dispatch-exit 2 project list --all --offset 2
+! stdout .
+stderr '--all'
+dispatch-exit 0 project list --dry-run
+stdout .
+fake-idle dispatch
+
+# leaf: project list output
+dispatch-exit 0 project list
+cmp stdout list.txt
+fake-fed dispatch stdout GET /api/v2/openapi
+
+# leaf: project list json,whole
+dispatch-exit 0 project list --json
+cmp stdout page.json
+fake-fed dispatch stdout
+fake-expect dispatch first.json
+
+# leaf: project list fields
+dispatch-exit 0 project list --fields key
+stdout '^CORE$'
+stdout '^OPS$'
+
+# leaf: project list refused-field
+fake-mark dispatch
+dispatch-exit 2 project list --fields nonexistent
+! stdout .
+stderr 'nonexistent'
+fake-idle dispatch
+
+# One bounded page names the next one (parent R19 part 2).
+fake-route dispatch GET /api/v2/projects paged.route
+fake-mark dispatch
+dispatch-exit 0 project list --limit 2 --offset 2
+cmp stdout paged.txt
+fake-fed dispatch stdout
+
+# --all reads every row in pages of 200 and prints {items, total}.
+fake-route dispatch GET /api/v2/projects page.route
+fake-mark dispatch
+dispatch-exit 0 project list --all --json
+stdout '"total":2'
+stdout '"key":"OPS"'
+fake-fed dispatch stdout
+
+# leaf: project list stderr
+fake-route dispatch GET /api/v2/projects refused.route
+fake-mark dispatch
+dispatch-exit 1 project list
+! stdout .
+stderr 'FORBIDDEN'
+fake-fed dispatch stderr
+fake-expect dispatch requests.json
+
+-- schema.route --
+[{"body_file": "schema.json"}]
+
+-- schema.json --
+{"openapi": "3.1.0", "paths": {"/api/v2/projects": {"get": {"parameters": [{"in": "query", "name": "limit"}, {"in": "query", "name": "offset"}]}}}}
+
+-- page.route --
+[{"body_file": "page.json"}]
+
+-- page.json --
+{"items":[{"key":"CORE","name":"Core","open_asks":0,"gated_steps":[],"proven_sessions":true,"created_at":"2026-09-01T00:00:00Z"},{"key":"OPS","name":"Ops","open_asks":0,"gated_steps":[],"proven_sessions":false,"created_at":"2026-09-01T00:00:00Z"}],"total":2,"limit":50,"offset":0}
+
+-- list.txt --
+CORE Core proven sessions on
+OPS Ops
+-- paged.route --
+[{"body_file": "paged.json"}]
+
+-- paged.json --
+{"items":[{"key":"DOCS","name":"Docs","open_asks":0,"gated_steps":[],"proven_sessions":false,"created_at":"2026-09-01T00:00:00Z"},{"key":"OPS","name":"Ops","open_asks":0,"gated_steps":[],"proven_sessions":false,"created_at":"2026-09-01T00:00:00Z"}],"total":5,"limit":2,"offset":2}
+
+-- paged.txt --
+DOCS Docs
+OPS Ops
+Next page: offset 4.
+-- refused.route --
+[{"status": 403, "body_file": "refused.json"}]
+
+-- refused.json --
+{"type": "about:blank", "status": 403, "title": "Forbidden", "code": "FORBIDDEN", "detail": "This caller cannot read this record"}
+
+-- first.json --
+[{"method": "GET", "path": "/api/v2/openapi"}, {"method": "GET", "path": "/api/v2/projects", "query": {"limit": ["50"]}}, {"method": "GET", "path": "/api/v2/projects", "query": {"limit": ["50"]}}]
+
+-- requests.json --
+[{"method": "GET", "path": "/api/v2/openapi"}, {"method": "GET", "path": "/api/v2/projects", "query": {"limit": ["50"]}}, {"method": "GET", "path": "/api/v2/projects", "query": {"limit": ["50"]}}, {"method": "GET", "path": "/api/v2/projects", "query": {"limit": ["50"]}}, {"method": "GET", "path": "/api/v2/projects", "query": {"limit": ["2"], "offset": ["2"]}}, {"method": "GET", "path": "/api/v2/projects", "query": {"limit": ["200"], "offset": ["0"]}}, {"method": "GET", "path": "/api/v2/projects", "query": {"limit": ["50"]}}]
