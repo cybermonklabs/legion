@@ -73,7 +73,7 @@ func newWriterArm(t *testing.T, start stays) *writerArm {
 func (a *writerArm) begins() {
 	ctx, kill := context.WithCancel(a.ctx)
 	a.gate, a.answers = newGate(ctx.Done()), map[int]chan copywrite.Result{}
-	a.writer = copywrite.New(gatedMail{JetStream: a.js, gate: a.gate, of: a.sessionOf}, copywrite.Config{
+	a.writer = copywrite.New(gatedMail{JetStream: a.js, gate: a.gate, rig: a.fanoutRig}, copywrite.Config{
 		MailboxID: a.fanoutRig.stores.Mailboxes.ID(), QuietOpen: 1, RequestTimeout: time.Hour,
 	})
 	a.writer.Known(a.name, 0, 0)
@@ -193,12 +193,12 @@ func (a *writerArm) stores(mailbox []stayEntry) error {
 }
 
 func (a *writerArm) holds(ctx context.Context, want []stayEntry) error {
-	info, err := a.raw.StreamInfo(native.MailboxStream, nats.Context(ctx))
+	end, err := a.mailboxEnd(ctx)
 	if err != nil {
 		return err
 	}
-	if info.State.LastSeq != uint64(len(want)) {
-		return fmt.Errorf("the mailbox ends at %d, and the model's at %d", info.State.LastSeq, len(want))
+	if end != uint64(len(want)) {
+		return fmt.Errorf("the mailbox ends at %d, and the model's at %d", end, len(want))
 	}
 	for i, entry := range want {
 		_, header, gap, err := a.entryAt(ctx, uint64(i+1))
@@ -212,8 +212,8 @@ func (a *writerArm) holds(ctx context.Context, want []stayEntry) error {
 				got.Kind = "sub"
 			}
 		}
-		if got != entry {
-			return fmt.Errorf("the mailbox holds %+v at %d, and the model %+v", got, i+1, entry)
+		if got != entry || header.MailboxBefore != uint64(i) {
+			return fmt.Errorf("the mailbox holds %+v at %d, which names %d before it, and the model %+v", got, i+1, header.MailboxBefore, entry)
 		}
 	}
 	return nil
