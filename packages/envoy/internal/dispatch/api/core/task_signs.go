@@ -196,7 +196,11 @@ var largePullSignsSQL = `
 	), sized as materialized (
 		select w.repo, w.number, recent.product, coalesce(h.pull_repository_id, 0) as repository_id
 		from wanted w
-		join pull_request_heads h on lower(h.repo) = w.repo and h.number = w.number and h.state = 'open'
+		join lateral (
+			select * from pull_request_heads
+			where lower(repo) = w.repo and number = w.number
+			limit 1
+		) h on h.state = 'open'
 		left join lateral (
 			select product from (
 				select (h.file_counts[1]::double precision + h.file_counts[2]) * h.file_counts[3] as product,
