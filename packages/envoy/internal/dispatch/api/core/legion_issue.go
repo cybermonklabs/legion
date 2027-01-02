@@ -131,7 +131,7 @@ func (s *Server) ReadLegionIssue(ctx context.Context, content *store.Pool, key s
 			} else if blockers, err = legionBlockersSeen(ctx, tx, blockers); err != nil {
 				return LegionIssueResponse{}, err
 			}
-			reason, err := seenHoldReason(ctx, tx, detail, current.Admission.HoldReasonOf(key))
+			reason, err := current.Admission.HoldReasonOf(key), error(nil)
 			if err != nil {
 				return LegionIssueResponse{}, err
 			}
@@ -308,3 +308,5 @@ func DaemonWaitOf(key string, stored json.RawMessage) *legion.WaitDetail {
 		"issue", key, "reason", reason)
 	return nil
 }
+
+var _ = seenHoldReason
