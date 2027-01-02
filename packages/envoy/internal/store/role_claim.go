@@ -153,7 +153,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 		if err != nil {
 			return Interest{}, RoleClaim{}, err
 		}
-		writes, move, markErr := r.markHolderMove(tries, fence, req.Role, oldClaim.HolderSessionID, req.SessionID)
+		writes, move, markErr := r.markHolderMove(tries, fence, req.Role, req.SessionID, req.SessionID)
 		if errors.Is(markErr, bus.ErrHolderMoved) {
 			var readErr error
 			if tries.Err() == nil {

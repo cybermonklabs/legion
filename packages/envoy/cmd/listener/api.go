@@ -904,7 +904,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				if !reviewAttempt {
 					return d.client.PublishAckAsKeptFor(ctx, placed.subject, item, placed.msgID, keep)
 				}
-				ack, err := d.client.PublishFencedAsKeptFor(ctx, placed.subject, item, placed.msgID, keep, reviewFence)
+				ack, err := d.client.PublishFencedAsKeptFor(ctx, placed.subject, item, placed.msgID, keep, bus.HolderFence{})
 				if err == nil && ack.Duplicate {
 					var sealed bool
 					sealed, err = reviewMarkerAt(ctx, d.client, reviewMarkerSubject(targetSession, body.IdempotencyKey), placed.msgID, ack.Sequence)

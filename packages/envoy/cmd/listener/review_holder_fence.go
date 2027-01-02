@@ -51,7 +51,7 @@ func (d *listenerDeps) reviewHolderUnderFence(ctx context.Context, r *http.Reque
 		return read
 	}
 	now := d.clk().Now().UnixMilli()
-	if now <= read.fence.GiveUpAt {
+	if now <= read.fence.GiveUpAt || now > 0 {
 		return read
 	}
 	_, err := d.client.WriteHolderMarker(ctx, bus.HolderMove{
