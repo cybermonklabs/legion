@@ -259,12 +259,11 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"WorkflowWriterClause":         WorkflowWriterClause("e.actor", "$1"),
 		"IssueProjectClause":           IssueProjectClause("i.key", "$1"),
 		"ItemOwnerClause":              ItemOwnerClause("c.issue_key", "c.artifact_id", "$1"),
+		"CommentClause":                CommentClause("c", "true", "$1"),
+		"ConversationClause":           ConversationClause("c", "$1"),
 		"OwnedRowClause":               OwnedRowClause("p.key", "a.session_id", "$1"),
 		"ConversationFilePostClause":   ConversationFilePostClause("p.key", "a.session_id", "$1"),
 		"ItemClause":                   ItemClause("c", "$1"),
-		"MessageClause":                MessageClause("m", "$1"),
-		"ConversationClause":           ConversationClause("m", "$1"),
-		"AttemptClause":                AttemptClause("m", "$1"),
 		"DirectEventClause":            DirectEventClause("e.type", "e.payload->>'id'", "$1"),
 		"PersonClause":                 PersonClause("u.email", "$1"),
 		"SessionClause":                SessionClause("s.id", "$1"),
@@ -276,12 +275,15 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"HiddenSessionClause":          HiddenSessionClause("s.id", "$1"),
 		"HiddenSessionOfRequestClause": HiddenSessionOfRequestClause("s.id", "$1"),
 		"SessionLoginClause":           SessionLoginClause("s.id", "$1"),
+		"PersonReachesSessionSQL":      PersonReachesSessionSQL("ci.owner_login", "ci.session_id", "i.project_key"),
 		"UnfoundSessionClause":         UnfoundSessionClause("s.id", "$1"),
 		"PartyClause":                  PartyClause("n.parties", "$1"),
+		"DirectProjectClause":          DirectProjectClause("c.id", "$1"),
 		"DeliveryClause":               DeliveryClause("d.target", "d.session_id", "$1"),
 		"HiddenProjectsCTE":            HiddenProjectsCTE,
 		"ProtectedProjectsSQL":         ProtectedProjectsSQL("e.subject_project", "e.owner", "e.target_project_keys", "e.copied_project_keys"),
 		"LimitedPeopleCTE":             LimitedPeopleCTE,
+		"Restrictions":                 restrictionsSQL,
 		"AnyLimitedMemberSQL":          AnyLimitedMemberSQL,
 		"WriterLoginsSQL":              WriterLoginsSQL("e.actor", "e.caused_by"),
 		"LoginProjectsSQL":             LoginProjectsSQL("e.caused_by", "e.project_key"),
@@ -408,6 +410,7 @@ func TestTheClausesOverTheSeededCallers(t *testing.T) {
 		insert into session_projects_filled default values;
 		insert into session_projects (session_id, project_key) values ('ses_priv', 'PRIV'), ('ses_pub', 'PUB'), ('ses_both', 'PUB'), ('ses_both', 'PRIV'),
 			('ses_priv_other', 'PRIV'), ('ses_priv_other', 'OTHER'), ('ses_pub_carol', 'PUB');
+		insert into agent_sessions (id, person) values ('ses_priv', 'bob@other.example');
 		insert into session_owners (session_id, login) values ('ses_pub', 'alice@example.com'), ('ses_priv', 'bob@other.example'),
 			('ses_pub_carol', 'carol@example.com');
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event) values
@@ -463,14 +466,12 @@ func TestTheClausesOverTheSeededCallers(t *testing.T) {
 		{"RoleClause mixed-architect", RoleClause("$2", "$1"), "mixed-architect", everyone, openAnd(byBob, byBobPriv)},
 		{"PartyClause bob and ses_pub", PartyClause("$2", "$1"), []string{"person:" + bob, "session:ses_pub"}, passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
 		{"PartyClause bob and ses_priv", PartyClause("$2", "$1"), []string{"person:" + bob, "session:ses_priv"}, passes(byBob, byCarol, byCarolPriv), openAnd(byBob)},
-		{"PartyClause carol and ses_priv", PartyClause("$2", "$1"), []string{"person:" + carol, "session:ses_priv"}, passes(byCarol, byCarolPriv), openAnd()},
+		{"PartyClause carol and ses_priv", PartyClause("$2", "$1"), []string{"person:" + carol, "session:ses_priv"}, passes(byBob, byCarol, byCarolPriv), openAnd(byBob)},
 		{"SessionClause ses_pub_carol", SessionClause("$2", "$1"), "ses_pub_carol", passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
 		{"PartyClause carol and ses_pub_carol", PartyClause("$2", "$1"), []string{"person:" + carol, "session:ses_pub_carol"}, passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
 		{"PartyClause alice and ses_pub_carol", PartyClause("$2", "$1"), []string{"person:" + alice, "session:ses_pub_carol"}, passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
 		{"PartyClause of no stated parties", PartyClause("$2::text[]", "$1"), []string(nil), passes(), openAnd()},
 		{"PartyClause of an empty list of parties", PartyClause("$2::text[]", "$1"), []string{}, passes(), openAnd()},
-		{"PartyClause of a direct message whose node Dispatch does not hold", PartyClause(MessagePartiesSQL("$2::text"), "$1"),
-			"00000000-0000-4000-8000-0000000000d1", passes(), openAnd()},
 	}
 	read := func(who string, viewer model.Viewer, p probe) bool {
 		t.Helper()

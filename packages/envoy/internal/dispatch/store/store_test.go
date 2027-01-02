@@ -26,6 +26,7 @@ import (
 	pgparser "github.com/wasilibs/go-pgquery/parser"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
@@ -233,7 +234,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"event_delivery_state",
 		"event_delivery_queue",
 		"event_delivery_publications",
-		"event_delivery_rollout",
 		"event_horizon",
 		"event_recipients",
 		"event_recipients_written",
@@ -302,6 +302,12 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 	})
 
 	expectedIndexes := []string{
+		"issues_status_list_order",
+		"issues_project_status_list_order",
+		"issues_created_order",
+		"issues_project_created_order",
+		"pull_request_heads_merged_repository_merge_commit",
+		"embeddings_embedded_model",
 		"issue_external_links_url",
 		"artifacts_one_primary",
 		"asks_open",
@@ -313,9 +319,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"meaning_vectors_owner_repairs_owner_idx",
 		"graph_tuples_placed_in",
 		"refs_excerpt_drift",
-		"events_outbox_fresh",
-		"events_outbox_retry",
-		"events_outbox_owner",
 		"event_delivery_queue_fresh",
 		"event_delivery_queue_retry",
 		"event_delivery_queue_owner",
@@ -391,8 +394,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"events_comment_created_id",
 		"document_blocks_naming_no_node",
 		"block_refs_naming_no_node",
-		"events_person_words_destinations",
-		"events_person_words_published",
 		"person_answers_page",
 		"person_nodes_page",
 		"person_nodes_uncounted",
@@ -405,11 +406,14 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"merge_bot_outcomes_ended_at",
 		"events_issue_person_events",
 		"events_issue_session_writes",
+		"comments_direct_roots",
 		"events_workflow_report_receipt",
-		"user_threads_login_thread_project",
 		"user_threads_login_thread_part",
 		"artifact_versions_without_words",
+		"artifact_versions_session_lists",
 		"comments_artifact_created",
+		"refs_to_source",
+		"comment_block_refs_to_source",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select indexname
@@ -546,8 +550,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"event_delivery_state_pkey",
 		"event_delivery_queue_pkey",
 		"event_delivery_publications_pkey",
-		"event_delivery_rollout_pkey",
-		"event_delivery_rollout_one_check",
 		"refs_pkey",
 		"events_pkey",
 		"events_issue_key_fkey",
@@ -631,6 +633,85 @@ func TestTheFirstLockOfEveryMigrationTakesEachTableItLocksInAModeAnAutovacuumBlo
 	if err := pgmigratetest.CheckFirstLocksAgainstLocks(ctx, conn, migrationFiles, "migrations"); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// An autovacuum that vacuums or analyzes a table holds SHARE UPDATE EXCLUSIVE on it, and
+// 20261230193000_command_bar_follows_graph's LOCK TABLE … NOWAIT is refused behind that lock. The
+// baseline's rows in graph_tuples and graph_nodes make an autovacuum due on a new database. The runner
+// takes its first lock before that statement and waits for the holder. PostgreSQL cancels a routine
+// autovacuum, one that does not prevent transaction ID wraparound, once it holds up a lock wait longer
+// than deadlock_timeout, and the test server's deadlock_timeout (1 s) is below
+// pgmigrate.FirstLockTimeout. The check applies each migration as the runner does
+// (pgmigrate.Locking.Exec), so a holder of that lock on things that commits once the check waits for
+// it does not fail the check.
+func TestTheFirstLockCheckWaitsForAHolderOfTheLockAnAutovacuumTakes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openEmptyTestStore(t)
+	conn := connectForTest(t, ctx, store)
+	holding := holdThingsAsAnAutovacuumDoes(t, ctx, conn, connectForTest(t, ctx, store))
+	checked, done := make(chan error, 1), make(chan struct{})
+	go func() {
+		defer close(done)
+		checked <- pgmigratetest.CheckFirstLocksAgainstLocks(ctx, conn, nowaitOnThings, "migrations")
+	}()
+	// The check ends within its lock_timeouts, so a test that ends early waits for it before the
+	// cleanups roll the holder back and close conn.
+	t.Cleanup(func() { <-done })
+	testwait.UntilBeforeAnswer(t, "the check to wait for a lock on things", "CheckFirstLocksAgainstLocks", checked, func() (struct{}, bool) {
+		var waits bool
+		err := store.Pool.QueryRow(ctx, `select exists (select from pg_locks
+			where locktype = 'relation' and not granted and relation = 'public.things'::regclass
+				and database = (select oid from pg_database where datname = current_database()))`).Scan(&waits)
+		return struct{}{}, err == nil && waits
+	})
+	if err := holding.Commit(ctx); err != nil {
+		t.Fatalf("commit the holder: %v", err)
+	}
+	if err := testwait.Receive(t, "the check to return", checked); err != nil {
+		t.Fatalf("CheckFirstLocksAgainstLocks = %v, want nil once the holder commits", err)
+	}
+}
+
+// The control of TestTheFirstLockCheckWaitsForAHolderOfTheLockAnAutovacuumTakes: a holder that does
+// not end fails the check once the first lock's lock_timeout runs out, with the runner's
+// *pgmigrate.LockTimeoutError, so the wait does not hide a lock that stays held.
+func TestTheFirstLockCheckFailsWhileTheHolderStays(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openEmptyTestStore(t)
+	conn := connectForTest(t, ctx, store)
+	holdThingsAsAnAutovacuumDoes(t, ctx, conn, connectForTest(t, ctx, store))
+	err := pgmigratetest.CheckFirstLocksAgainstLocks(ctx, conn, nowaitOnThings, "migrations")
+	if timedOut, ok := errors.AsType[*pgmigrate.LockTimeoutError](err); !ok || !timedOut.FirstLock {
+		t.Fatalf("CheckFirstLocksAgainstLocks = %v, want the first lock's *pgmigrate.LockTimeoutError", err)
+	}
+}
+
+// nowaitOnThings is a set of one migration that starts as 20261230193000_command_bar_follows_graph
+// does: a LOCK TABLE … NOWAIT in a mode that SHARE UPDATE EXCLUSIVE conflicts with, on a table that
+// the migration then alters.
+var nowaitOnThings = fstest.MapFS{
+	"migrations/0001_nowait.up.sql": {Data: []byte("lock table things in share row exclusive mode nowait; alter table things add column note text")},
+}
+
+// holdThingsAsAnAutovacuumDoes creates things through conn and answers an open transaction of
+// holder that holds SHARE UPDATE EXCLUSIVE on things, as an autovacuum does on a table that it
+// vacuums or analyzes.
+func holdThingsAsAnAutovacuumDoes(t *testing.T, ctx context.Context, conn, holder *pgx.Conn) pgx.Tx {
+	t.Helper()
+	if _, err := conn.Exec(ctx, "create table things (id integer)"); err != nil {
+		t.Fatalf("create things: %v", err)
+	}
+	holding, err := holder.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the holder: %v", err)
+	}
+	t.Cleanup(func() { _ = holding.Rollback(context.Background()) })
+	if _, err := holding.Exec(ctx, "lock table things in share update exclusive mode"); err != nil {
+		t.Fatalf("lock things: %v", err)
+	}
+	return holding
 }
 
 // The first-lock check runs no baseline where the set holds the files that it covers: it applies
@@ -970,18 +1051,18 @@ func TestMigrateResetsSessionSettingsAMigrationLeftOnThePooledConnection(t *test
 // deallocates the server's prepared statements, and DeallocateAll clears pgx's own cache of them,
 // so the next parameterized query on that connection prepares again rather than naming a statement
 // the server dropped. The runner still sends some statements in pgx's cache mode on a pooled
-// connection that holds its key: Pin's set_config, its prepare's read of the version table's
-// columns, and the unlock (keyUnlock), which runs last before the reset, so every connection
-// the runner used held the unlock in its cache when the reset ran. The try for the key, the
-// recheck's reads of the version table and the record go with pgx.QueryExecModeExec and are cached
-// nowhere. After migrate the unlock's own text succeeds on every connection the pool can give.
+// connection that holds its key, Pin's set_config and its prepare's read of the version table's
+// columns, so every connection the runner used held them in its cache when the reset ran. The try
+// for the key, the recheck's reads of the version table, the record and the unlock
+// (advisorystore.LockMigration's Unlock, which duty.FreeSessionUnlockThenReset sends last before
+// the reset) go with pgx.QueryExecModeExec and are cached nowhere. After migrate a statement sent in
+// pgx's cache mode, the unlock's own text, succeeds on every connection the pool can give.
 //
 // Control: remove the DeallocateAll call from pgmigrate.ResetSession, keeping DISCARD ALL, and this
 // fails with SQLSTATE 26000 ("prepared statement ... does not exist"): migrate itself fails at the
 // first cached statement it sends on a connection after its reset, Pin's set_config at the first
 // migration, which names a server statement that DISCARD ALL dropped while pgx's cache still holds
-// it. A connection whose reset left the cache so and that the run did not use again fails the
-// unlock below the same way.
+// it.
 func TestMigrateClearsThePgxStatementCacheItReset(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -996,9 +1077,6 @@ func TestMigrateClearsThePgxStatementCacheItReset(t *testing.T) {
 	if err := store.migrate(ctx, set); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	// The runner sent keyUnlock in pgx's cache mode on each connection it held the key on,
-	// last before that connection's reset, so pgx held it in that connection's statement cache
-	// until the reset cleared it.
 	var held []*pgxpool.Conn
 	for i := range poolSize {
 		conn, err := store.Pool.Acquire(ctx)
@@ -1008,10 +1086,8 @@ func TestMigrateClearsThePgxStatementCacheItReset(t *testing.T) {
 		held = append(held, conn)
 	}
 	for _, conn := range held {
-		// No connection holds the key now, so the unlock answers false, which says nothing here.
-		var freed bool
-		if err := conn.QueryRow(ctx, keyUnlock, migrationLockKey).Scan(&freed); err != nil {
-			t.Errorf("the unlock the runner sent in pgx's cache mode failed on a connection it reset: %v", err)
+		if _, err := advisorystore.LockMigration().Unlock().Try(ctx, conn); err != nil {
+			t.Errorf("a statement sent in pgx's cache mode failed on a connection the runner reset: %v", err)
 		}
 	}
 	for _, conn := range held {

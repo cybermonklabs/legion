@@ -13,7 +13,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/settings/new-issue", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight:      routing.SightFiltered,
+		Sight: routing.SightFiltered, OnRequestPool: true,
 		OwnerRules: []ownerrule.Rule{store.OwnerReadsNewIssueSettings},
 		Read:       s.DeclaredRead("GET /api/v1/settings/new-issue"),
 		Description: "What the dashboard's search bar files a person's unmatched typed words as: " +
@@ -25,8 +25,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"but leaves the stored pair for a later upgrade.",
 		Handler:  (&Server{Server: s}).GetNewIssueSettings,
 		Resource: "new-issue", Kind: routing.KindSingleton,
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.NewIssueSettings{}},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal},
-		RefusalForm: routing.RefusalProblem,
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.NewIssueSettings{}},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal},
 	}
 })

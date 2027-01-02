@@ -29,9 +29,7 @@ func TestMeaningVectorIndexPassBuildsAfterPartitionListFailure(t *testing.T) {
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(ctx, `update meaning_vectors_fill set done=true, paused=false, backup_ref='test backup'`); err != nil {
-		t.Fatal(err)
-	}
+	apitest.MarkMeaningVectorsFillDone(t, database)
 	if _, err := database.Pool.Exec(ctx, `create or replace function public.meaning_vectors_partition_name(p_key text) returns text
 		language plpgsql strict as $$
 		begin
@@ -80,9 +78,7 @@ func requireThePassWaitsBeside(t *testing.T, project, line string, hold func(*st
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(ctx, `update meaning_vectors_fill set done=true, paused=false, backup_ref='test backup'`); err != nil {
-		t.Fatal(err)
-	}
+	apitest.MarkMeaningVectorsFillDone(t, database)
 	end := hold(database)
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)

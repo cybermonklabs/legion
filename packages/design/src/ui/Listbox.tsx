@@ -58,7 +58,9 @@ export function ListboxSearch(props: ListboxSearchProps) {
   );
 }
 
-const HEAD_IN_POPUP = "sticky -top-1 z-(--layer-popup) -mx-1 -mt-1 bg-surface px-1";
+const HEAD_STUCK = "sticky -top-1 z-(--layer-popup) bg-surface";
+
+const HEAD_IN_POPUP = `${HEAD_STUCK} -mx-1 -mt-1 px-1`;
 
 export function ListboxHead({
   children,
@@ -74,7 +76,7 @@ export function ListboxHead({
   return (
     <label
       {...usePaletteMark()}
-      className={`block py-1 any-pointer-coarse:pointer-fine:py-2 ${inline ? "relative" : HEAD_IN_POPUP}`}
+      className={`block py-1 any-pointer-coarse:pointer-fine:py-2 ${inline ? HEAD_STUCK : HEAD_IN_POPUP}`}
       htmlFor={htmlFor}
       ref={ref}
     >
@@ -170,23 +172,19 @@ export function ListboxAction({
   );
 }
 
-const FOOT_IN_POPUP =
+const FOOT =
   "sticky -bottom-1 -mx-1 -mb-1 border-t border-border bg-surface p-1 any-pointer-coarse:pointer-fine:py-2";
 
 export function ListboxFoot({
   children,
-  footRef,
-  inline = false,
-  ...action
-}: Omit<ListboxActionProps, "afterMark" | "className"> & {
-  readonly footRef?: Ref<HTMLDivElement>;
-  readonly inline?: boolean;
+  ref,
+}: {
+  readonly children: ReactNode;
+  readonly ref?: Ref<HTMLDivElement>;
 }) {
   return (
-    <div {...usePaletteMark()} className={inline ? undefined : FOOT_IN_POPUP} ref={footRef}>
-      <ListboxAction {...action} afterMark>
-        {children}
-      </ListboxAction>
+    <div {...usePaletteMark()} className={FOOT} ref={ref}>
+      {children}
     </div>
   );
 }

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,7 @@ const (
 	// taskNoticeRetry is the wait before the daemon tries a notice again that could not go out.
 	taskNoticeRetry = 30 * time.Second
 	taskNoticePace  = 5 * time.Second
+	causeRegistered = "the session registered"
 )
 
 // taskWaitingNotice is the payload of the message that tells an agent a task waits for it. The text
@@ -43,8 +45,14 @@ type taskNoticeState struct {
 	triedAt time.Time
 	// reached is the time of the newest report that messages reach the session again, if one came since the notice was tried.
 	reached time.Time
-	sent    bool
-	read    bool
+	// cause says what made the notice due again. It is empty while nothing did.
+	cause string
+	sent  bool
+	// taken says that Envoy took the last try.
+	taken bool
+	// registered says that the session registered while the last try was out.
+	registered bool
+	read       bool
 }
 
 func (s *taskNoticeState) due(now time.Time) bool { return !s.sent && !s.read && !now.Before(s.nextAt) }
@@ -97,7 +105,7 @@ func (n *taskwayNotices) run(ctx context.Context) {
 // a message whose key it knows to nobody a second time, so the notice goes out under a key of its own for this report.
 // Where it was tried just now, it goes out at least one taskNoticePace later: a burst of reports brings no burst of messages.
 func (n *taskwayNotices) reached(session string, at time.Time) {
-	n.again(func(held *taskNoticeState) bool {
+	n.again("messages reach the session again", func(_ claim.Token, held *taskNoticeState) bool {
 		if held.session != session || held.triedAt.IsZero() {
 			return false
 		}
@@ -109,25 +117,47 @@ func (n *taskwayNotices) reached(session string, at time.Time) {
 // resumed takes the end of a project pause: each notice goes out again under its own key, so Envoy gives it only to an
 // agent that it did not reach.
 func (n *taskwayNotices) resumed() {
-	n.again(func(*taskNoticeState) bool { return true })
+	n.again("the pause of the project ended", func(claim.Token, *taskNoticeState) bool { return true })
 }
 
-func (n *taskwayNotices) again(of func(*taskNoticeState) bool) {
-	now := n.now()
+// registered takes the registration of an agent's session. Envoy refuses a notice to a session that it does not know yet.
+// That notice goes out again under its own key, and does not wait for taskNoticeRetry.
+func (n *taskwayNotices) registered(token claim.Token) {
+	n.again(causeRegistered, func(of claim.Token, held *taskNoticeState) bool {
+		if of != token || held.triedAt.IsZero() || held.taken {
+			return false
+		}
+		if held.sent {
+			// The try is out. Only its refusal makes the notice due again (sendOne).
+			held.registered = true
+			return false
+		}
+		return true
+	})
+}
+
+func (n *taskwayNotices) again(cause string, of func(claim.Token, *taskNoticeState) bool) {
 	n.mu.Lock()
-	for _, launches := range n.told {
+	for token, launches := range n.told {
 		for _, held := range launches {
-			if held.read || !of(held) {
-				continue
-			}
-			held.sent, held.nextAt = false, now
-			if earliest := held.triedAt.Add(taskNoticePace); now.Before(earliest) {
-				held.nextAt = earliest
+			if !held.read && of(token, held) {
+				n.dueAgain(held, cause)
 			}
 		}
 	}
 	n.mu.Unlock()
 	n.lookNow()
+}
+
+// dueAgain makes a notice due now, or one pace after its last try where that is later. The loop is woken then, because its
+// own tick can come just before that time.
+func (n *taskwayNotices) dueAgain(held *taskNoticeState, cause string) {
+	now := n.now()
+	held.sent, held.nextAt, held.cause = false, now, cause
+	if earliest := held.triedAt.Add(taskNoticePace); now.Before(earliest) {
+		held.nextAt = earliest
+		time.AfterFunc(earliest.Sub(now), n.lookNow)
+	}
 }
 
 func (n *taskwayNotices) lookNow() {
@@ -184,6 +214,9 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
 	if len(due) == 0 {
 		return nil
 	}
+	if left, err := n.leftTree(ctx, token); left || err != nil {
+		return err
+	}
 	var ready []store.SavedTaskLaunch
 	var sendErrors error
 	for _, row := range due {
@@ -228,6 +261,15 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
 		}
 	}
 	return sendErrors
+}
+
+func (n *taskwayNotices) leftTree(ctx context.Context, token claim.Token) (bool, error) {
+	c, found, err := n.launches.ReadClaim(ctx, token)
+	if err != nil || !found || c.Tree == "" {
+		return false, err
+	}
+	placed, err := n.launches.IssueTree(ctx, c.Issue)
+	return err == nil && placed != c.Tree, err
 }
 
 // dueOf keeps one state for each open launch of the claim, drops what no longer stands open, and
@@ -295,19 +337,28 @@ func (n *taskwayNotices) sendOne(ctx context.Context, token claim.Token, row sto
 		return nil
 	}
 	// This is set before the send, so a report or the end of a pause that comes while the send is out stands.
-	state.sent, state.triedAt = true, n.now()
+	state.sent, state.taken, state.registered, state.triedAt = true, false, false, n.now()
+	cause := cmp.Or(state.cause, "the daemon has not sent it since it started")
 	if !state.reached.IsZero() {
 		key = fmt.Sprintf("%s/reached/%d", key, state.reached.UnixMilli())
 	}
 	n.mu.Unlock()
 	err = n.send(ctx, notify.Message{Target: row.Session, SourceSession: dispatch.DaemonSession(n.project),
 		Text: text, Payload: string(payload), IdempotencyKey: key, LiveOnly: true})
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	state.taken = err == nil
 	if err != nil {
-		n.mu.Lock()
-		defer n.mu.Unlock()
-		if state.sent {
-			state.sent, state.nextAt = false, n.now().Add(taskNoticeRetry)
+		if state.sent && state.registered {
+			n.dueAgain(state, causeRegistered)
+		} else if state.sent {
+			state.sent, state.nextAt, state.cause = false, n.now().Add(taskNoticeRetry), "the send before it failed"
 		}
+		return err
 	}
-	return err
+	if n.log != nil {
+		n.log.Info("taskway: told an agent that its task waits", "claim", token, "session", row.Session, "issue", row.Issue,
+			"attempt", row.Attempt, "launch", row.Launch, "cause", cause)
+	}
+	return nil
 }

@@ -36,7 +36,7 @@
 ["TestTheArmsRefuseEveryPartOfOutOfALens"]	300
 ["TestTheAuthorIsThePersonACredentialProvedAndNothingElseJoinsTwo"]	300
 ["TestTheClaimArmsProbeEachClaimOfTheirBatchOnce"]	300
-["TestTheNodeWritesAppendProbesEachNodeOfItsBatchOnce"]	300
+["TestTheNodeWritesAppendReadsThePreviousCauseOfEachNodeOnce"]	300
 ["TestTheStoreHoldsARisksCheckToADocumentThatIsNotRetired"]	300
 ["TestTheStoreHoldsARisksCheckToTheRisksProject"]	300
 ["TestTheStoreHoldsATriggerToALensInvokedBefore"]	300

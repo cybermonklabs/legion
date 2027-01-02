@@ -1,13 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
+import type { IssueAskRow, IssueDetails } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
-import type { IssueAskRow, IssueDetails } from "../../api/types";
 import { AUTHOR_TEXT_ATTRIBUTE } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS, NODE_TYPE_NAMES } from "../issue-page/page-words";
 import { Publisher, publishedNames } from "../issue-page/projection-fixture";

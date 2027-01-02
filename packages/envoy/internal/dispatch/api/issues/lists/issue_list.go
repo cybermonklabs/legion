@@ -6,14 +6,11 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
@@ -54,15 +51,12 @@ func (s *Server) listIssues(w http.ResponseWriter, r *http.Request) {
 	statuses := ParseStatusFilter(query["status"])
 	parent := strings.TrimSpace(query.Get("parent"))
 	apiform.WarnLoneCR(r.Context(), "label", query["label"]...)
-	labels, err := issuekit.NormalizeLabels(query["label"], LabelFilterLimit)
+	picks, err := core.LabelFilter(query["label"])
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	for index, label := range labels {
-		labels[index] = issuekit.LabelKey(label)
-	}
-	labelsFrom, labelsTo := LabelFoldMap(labels)
+	labels, labelsFrom, labelsTo := picks.Keys, picks.From, picks.To
 	var updatedSince *time.Time
 	if query.Has("updated_since") {
 		parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(query.Get("updated_since")))
@@ -151,7 +145,7 @@ func (s *Server) listIssues(w http.ResponseWriter, r *http.Request) {
 	if priority, onePriority := priorityPageRequest(query, advances, noAdvances, anyAdvances); onePriority && s.servesPriorityPage(r.Context()) {
 		if page == nil {
 			listing, viewerArgument := apiissues.TextsForViewer(r.Context(), priorityListings, priorityListingsLimited)
-			s.streamIssues(w, r, deadline, listing.keys, append([]any{priority, open}, viewerArgument...), false, nil)
+			s.streamIssues(w, r, deadline, listing.keys, append([]any{priority, open}, viewerArgument...), false, nil, priorityStreamFirstBlocks)
 			return
 		}
 		s.listPriorityPage(w, r, priority, open, page)
@@ -181,7 +175,7 @@ func (s *Server) listIssues(w http.ResponseWriter, r *http.Request) {
 		read, roster, arguments = texts.routed.pick(pinned), &judged, append(arguments, argument)
 	}
 	if streamed {
-		s.streamIssues(w, r, deadline, read.keys, arguments, moved, roster)
+		s.streamIssues(w, r, deadline, read.keys, arguments, moved, roster, 1)
 		return
 	}
 	var issues []displaymodel.IssueSummary
@@ -223,10 +217,9 @@ func (s *Server) FinishIssueListing(w http.ResponseWriter, r *http.Request, issu
 			s.WriteHandlerError(w, r, err)
 			return false
 		}
-	} else if issueSummariesNeedRoster(issues) {
+	} else if shown := routesAndClaimsOf(len(issues), func(index int) *displaymodel.IssueSummary { return &issues[index] }); len(shown) != 0 {
 		if roster == nil {
-			current := s.RouteRosterOrUnknown(r.Context())
-			roster = &current
+			roster = new(s.RouteRosterOrUnknown(r.Context(), shown))
 		}
 		now := s.Clock().Now()
 		for index := range issues {
@@ -245,17 +238,17 @@ func (s *Server) ShapeComponentsReasons(r *http.Request, rows []displaymodel.Iss
 	reader.Resolve()
 }
 
-func issueSummariesNeedRoster(issues []displaymodel.IssueSummary) bool {
-	for index := range issues {
-		if issues[index].Route != nil || issues[index].Claim != nil && issues[index].Claim.Actor.Kind == "session" {
-			return true
+func routesAndClaimsOf(count int, issue func(index int) *displaymodel.IssueSummary) []core.RouteAndClaim {
+	var shown []core.RouteAndClaim
+	for index := range count {
+		if each := core.RouteAndClaimOf(issue(index)); each.NamesAgent() {
+			shown = append(shown, each)
 		}
 	}
-	return false
+	return shown
 }
 
 const (
-	maxRepoLabel16      = len(issuekit.RepoLabelPrefix) + 39 + 1 + 100
 	unsetPriorityFilter = "none"
 )
 
@@ -318,34 +311,4 @@ func AdvancesFilterWithoutPriorities(ids []string, none, some, own bool) []strin
 		return []string{}
 	}
 	return []string{""}
-}
-
-func LabelFoldMap(labels []string) (from, to string) {
-	var fromRunes, toRunes strings.Builder
-	seen := make(map[rune]struct{})
-	for _, label := range labels {
-		for _, r := range label {
-			if _, added := seen[r]; added {
-				continue
-			}
-			least := issuekit.LeastFold(r)
-			f := r
-			for {
-				seen[f] = struct{}{}
-				fromRunes.WriteRune(f)
-				toRunes.WriteRune(least)
-				if f = unicode.SimpleFold(f); f == r {
-					break
-				}
-			}
-		}
-	}
-	return fromRunes.String(), toRunes.String()
-}
-
-func LabelFilterLimit(key string) (int, bool) {
-	if strings.HasPrefix(key, issuekit.RepoLabelPrefix) {
-		return maxRepoLabel16, true
-	}
-	return contracts.IssueLabelMax, true
 }

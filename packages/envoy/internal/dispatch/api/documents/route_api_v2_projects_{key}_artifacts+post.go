@@ -25,8 +25,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject,
 		WritesContent: true,
-		Refusals: DocumentUploadRefusals(core.ProjectMissingRefusal, documentkit.DocumentPreconditionRefusal, documentkit.RevisionMissingRefusal,
-			core.DocumentDeletedRefusal, core.EarlierPageRefusedRefusal, core.DeletedSinceReadRefusal, core.DeleteCountNotReadRefusal, core.AnsweredAskKeptRefusal, core.OwnerBusyRefusal),
-		RefusalForm: routing.RefusalProblem,
+		Refusals: DocumentUploadRefusals(core.StaleContentRefusals(core.ProjectMissingRefusal, documentkit.DocumentPreconditionRefusal, documentkit.RevisionMissingRefusal,
+			core.DocumentDeletedRefusal, core.AnsweredAskKeptRefusal, core.OwnerBusyRefusal)...),
 	}
 })

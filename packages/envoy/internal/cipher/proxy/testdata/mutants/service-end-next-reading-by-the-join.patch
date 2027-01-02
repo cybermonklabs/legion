@@ -5,7 +5,7 @@
 --- a/packages/envoy/internal/cipher/proxy/carried.go
 +++ b/packages/envoy/internal/cipher/proxy/carried.go
 @@ -255,7 +255,7 @@
- 		w.watches[grantID] = g
+ 		w.watches[key] = g
  		go s.watchGrant(ctx, g)
  	}
 -	if first := checked.Add(s.watch); first.Before(g.due) && !first.Before(now) {

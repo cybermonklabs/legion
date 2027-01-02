@@ -12,8 +12,8 @@ import {
   withOptions,
 } from "../../test/native/session-bench";
 import { other, signedIn, stored, wish } from "../../test/native/session-rights-bench";
-import { decodeProjectRecord } from "../native/project-record";
 import { heartbeatFence, status } from "../native/session";
+import { decodeProjectRecord } from "../project-record";
 
 const HOUR = 3_600_000;
 const lacks = { projects: ["ACME"], others: true };
@@ -159,8 +159,9 @@ test("projects P8: a second answer with the same list tells of its loss no secon
   const rig = running(12).answer("mail", page());
   rig.event(wish).run();
   const first = rig.last("list");
-  rig.advance(5_000);
+  rig.advance(10_000);
   const second = rig.last("list");
+  expect(second.call).toBeGreaterThan(first.call);
   for (const { call } of [first, second])
     rig.event({ kind: "answer", call, answer: { request_id: "late", result: ours } }).run();
   saveAll(rig);

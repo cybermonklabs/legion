@@ -1,7 +1,7 @@
 # Pi Legion architecture
 
 `@sjawhar/pi-legion` is the Oh My Pi plugin a Legion pane loads beside `@sjawhar/pi-envoy`.
-It turns a session into a Legion role (a root architect, a phase worker or the controller): it claims the session, gives it its role's skills and task agents, and serves the `legion` tool.
+It turns a session into a Legion role (a root architect, a phase worker or the controller): it claims the session, gives it its role's skills and task agents, and, outside Legion's launcher, serves the `legion` tool.
 Outside a Legion pane or the operator's controller it gives the session only Legion's own skills.
 It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.md` describes, with the rules both plugins follow; claude-envoy runs the same Legion modules for Claude Code.
 `AGENTS.md` has the rules, and `README.md` the install and the release.
@@ -20,12 +20,17 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 
 - In a Legion session the entry exits, which the daemon sees as a failed launch, when no pi-envoy is loaded, the loaded one speaks another interface version, or the pre-split package is still installed: every role claims through pi-envoy.
 
-- The `legion` tool is a role's only agent-facing route to the daemon, the controller's grant-bearing actions included; operations that need a daemon grant mint it in-process.
+- Outside Legion's launcher, the `legion` tool is a role's only agent-facing route to the daemon, the controller's grant-bearing actions included; operations that need a daemon grant mint it in-process.
   A task-bound completion goes directly to Dispatch, as described in `packages/pi-shared/ARCHITECTURE.md`.
   It answers only for a claimed role session or the claimed controller, so a `task` subagent cannot use it.
 
+- A process that Legion's launcher runs, which `ENVOY_LAUNCHER_SOCKET` marks, gets no `legion` tool and no phase reminder, in every role.
+  Its agent reaches the daemon through the `dispatch` and `legion controller` commands, and the launcher, not the plugin, tells the daemon of each end of a turn.
+  The process keeps the rest: its claim, its Envoy role, its role's skills, its activity reports and the stall notice of a tool call that hangs.
+
 - A Legion session's skills are its row of `packages/pi-shared/src/role-skills.json`, with no profile selection, and pi-shared's model-invocation policy applied.
   A custom role of the issue's plan takes the row of Legion's role of its step's type, which the daemon tells it in `LEGION_ROLE_TYPE`.
+  The daemon marks a retrospective it generated so that the plugin adds `legion-retro` to its skill collection without adding it to other review workers.
 
 - The controller works no checkout, so the daemon sends its default repository's skills with its registration, and the entry serves them beside its row.
 
@@ -65,8 +70,19 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 - The entry tells the phase reminder that a turn started only at `agent_start`, since Oh My Pi emits `message_start` also when it stores a message without starting a run.
   Inbound messages and news start the reminder's count again when their `message_start` arrives, and the session's stop or a closed run's `agent_end` settles the reminder.
 
-- The phase reminder runs for every claim the entry boots, an architect's as well as a phase worker's, and the entry wires its task read to the daemon (`POST /legion/v1/claims/task`).
+- The phase reminder runs for every claim the entry boots outside the launcher, an architect's as well as a phase worker's, and the entry wires its task read to the daemon (`POST /legion/v1/claims/task`).
   Sending its task again to an agent idle between turns is the plugin's job and not the daemon's, which keeps the record each answer comes from, so an architect that owes an open acceptance's owner step is asked from its own timer, as a phase worker is.
+
+- A daemon-launched controller keeps pi-envoy's start-turn mark, which holds Envoy cards back from the session's first turn, while its claim runs.
+  Outside the launcher the daemon sends the start message as a prompt, so the claim leaves the mark standing for up to 30 s after the controller topic's subscription.
+  Beside the launcher the daemon sends that message through Envoy, so the claim clears the mark once the role claim and that subscription are done, before it reports ready; a card held meanwhile then starts a turn at pi-envoy's next check.
+
+- The first main-loop request after a compaction, a restart or a hand-off reads the open goal of the root architect.
+  If Oh My Pi compacts between tool calls, the next request in that same run gets the context.
+  A retry reads the goal again because Oh My Pi rebuilds the request before the provider has answered.
+  An ordinary wake does not get the context.
+  The context links the selected plans and lists each open plan task with its state, worker activity and last movement.
+  The context gives the architect the `read_goal_context` operation for any task or requirement lines that do not fit.
 
 ## Build and deploy
 

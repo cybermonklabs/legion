@@ -2,14 +2,14 @@ import { type FocusEvent, type RefObject, useEffect, useLayoutEffect, useRef } f
 
 import { focusLost, ownStopOf } from "../../components/focus-place";
 import { abortOnReaderAct } from "../../components/reader-acts";
-import { ENTRY_CONTROLS } from "../shell/roving";
 import {
   holdWhereItStands,
   putTheBoxAt,
   watchSizesAround,
   whatScrolls,
   whereTheReaderIs,
-} from "./readers-place";
+} from "../../lib/readers-place";
+import { ENTRY_CONTROLS } from "../../lib/roving";
 
 interface PagePlace {
   readonly box: HTMLElement | null;
@@ -101,6 +101,12 @@ export interface ReadAgainPlaces {
   readonly rows?: RefObject<HTMLElement | null>;
   readonly attribute?: string;
   readonly land?: (element: HTMLElement) => void;
+  readonly places?: (row: HTMLElement) => readonly HTMLElement[];
+  readonly standIn?: (row: string) => HTMLElement | null;
+}
+
+function entryControls(row: HTMLElement): readonly HTMLElement[] {
+  return [...row.querySelectorAll<HTMLElement>(ENTRY_CONTROLS)];
 }
 
 export function useReadAgainFocus({
@@ -109,6 +115,8 @@ export function useReadAgainFocus({
   rows = holder,
   attribute,
   land,
+  places = entryControls,
+  standIn,
 }: ReadAgainPlaces): ReadAgainFocus {
   const focused = useRef<FocusPlace | undefined>(undefined);
   const held = useRef<HeldPlace | undefined>(undefined);
@@ -148,14 +156,22 @@ export function useReadAgainFocus({
       id === undefined || attribute === undefined
         ? null
         : rows.current?.querySelector<HTMLElement>(`[${attribute}="${CSS.escape(id)}"]`);
-    if (row == null) {
+    const found = row == null ? [] : places(row);
+    const place = found[control] ?? found[0];
+    const target =
+      row == null
+        ? id === undefined
+          ? null
+          : (standIn?.(id) ?? null)
+        : place === undefined || place === row
+          ? ownStopOf(row)
+          : place;
+    if (target === null) {
       if (land === undefined && (page.box !== null || theWindowMoves(element))) {
         putTheBoxAt(page.box, page.scrolled);
       }
       return;
     }
-    const controls = row.querySelectorAll<HTMLElement>(ENTRY_CONTROLS);
-    const target = controls.item(control) ?? controls.item(0) ?? ownStopOf(row);
     if (land !== undefined) {
       land(target);
       return;
@@ -179,7 +195,7 @@ export function useReadAgainFocus({
       focusOn(
         row == null || id == null
           ? new FocusPlace(target, -1)
-          : new FocusPlace(row, [...row.querySelectorAll(ENTRY_CONTROLS)].indexOf(target), id)
+          : new FocusPlace(row, places(row).indexOf(target), id)
       );
     },
   };

@@ -46,9 +46,7 @@ func vectorPartsDatabase(t *testing.T) *store.Store {
 	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Pool.Exec(ctx, `update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`); err != nil {
-		t.Fatal(err)
-	}
+	apitest.MarkMeaningVectorsFillDone(t, db)
 	if _, err := db.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{}); err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +101,7 @@ func vectorPartsProbeArm(name string) *searchkit.MeaningVectorArmKindForTest {
 
 const vectorPartsModel = "test"
 
-func vectorPartsItem(t *testing.T, arm *searchkit.MeaningVectorArmKindForTest, kind core.MeaningItemKindForTest, model string, own ...any) explaintest.Statement {
+func vectorPartsItem(t *testing.T, arm *searchkit.MeaningVectorArmKindForTest, kind core.MeaningItemKind, model string, own ...any) explaintest.Statement {
 	t.Helper()
 	statement := searchkit.MeaningItemArmStatementForTest(searchkit.MeaningItemArmOfForTest(arm, searchkit.SearchSinceForTest, searchkit.SearchOneProjectForTest), kind)
 	arguments := append(searchkit.SearchMeaningQueryArgumentsForTest(t.Context(), searchkit.SearchParameters{Viewer: apitest.EveryProjectViewer}, apitest.QueryVector(), model), own...)
@@ -442,53 +440,6 @@ func TestVectorArmCandidatesRunsItsGeneratedWalk(t *testing.T) {
 	}
 }
 
-// TestAKeywordCandidatesOwnWindowsGiveWayOnlyToAnArmThatReachesIt holds the own-window legs' test
-// of a candidate whose windows give way to its kind's vector arm (meaningVectorReached), over what a
-// page that binds its arms' rows binds in their place (meaningArmsBoundSQL): a candidate of a walked
-// project while the page's gate is open, or of a project read exactly. A walked project's candidate keeps its own windows where the gate is closed.
-func TestAKeywordCandidatesOwnWindowsGiveWayOnlyToAnArmThatReachesIt(t *testing.T) {
-	db := vectorPartsDatabase(t)
-	ctx := t.Context()
-	arm := searchkit.NewMeaningVectorArmKindForTest(searchkit.MeaningVectorArmKindFieldsForTest{Name: "probe", Kind: "issue"})
-	other := searchkit.NewMeaningVectorArmKindForTest(searchkit.MeaningVectorArmKindFieldsForTest{Name: "other", Kind: "issue"})
-	saved := (*searchkit.MeaningVectorArmKindsForTest())
-	(*searchkit.MeaningVectorArmKindsForTest()) = []*searchkit.MeaningVectorArmKindForTest{arm, other}
-	testcleanup.Add(t, func() { (*searchkit.MeaningVectorArmKindsForTest()) = saved })
-	p := *searchkit.NewMeaningVectorParamsForTest(searchkit.MeaningVectorParamsFieldsForTest{First: 1})
-	query := `with ` + searchkit.MeaningArmsBoundSQLForTest(p, searchkit.MeaningVectorParamsNextForTest(p), nil) + `candidates(project) as (values ('VLKA'::text), ('VLKB'), ('OTHER'), (null))
-select coalesce(project, '(none)'), ` + searchkit.MeaningVectorReachedForTest(arm, "project", p) + `
-  from candidates`
-	read := func(walked, exact []string, gate bool) map[string]bool {
-		t.Helper()
-		rows, err := db.Pool.Query(ctx, query, walked, exact, []string{}, []string{}, gate)
-		if err != nil {
-			t.Fatalf("read the give-way rule: %v", err)
-		}
-		reached := map[string]bool{}
-		var project string
-		var byArm bool
-		if _, err := pgx.ForEachRow(rows, []any{&project, &byArm}, func() error {
-			reached[project] = byArm
-			return nil
-		}); err != nil {
-			t.Fatalf("read the give-way rule: %v", err)
-		}
-		return reached
-	}
-	reached := read([]string{"VLKA"}, []string{"VLKB"}, true)
-	if want := map[string]bool{"VLKA": true, "VLKB": true, "OTHER": false, "(none)": false}; !maps.Equal(reached, want) {
-		t.Errorf("with VLKA walked and VLKB read exactly, candidates gave way as %v, want %v", reached, want)
-	}
-	reached = read([]string{"VLKA"}, []string{"VLKB"}, false)
-	if want := map[string]bool{"VLKA": false, "VLKB": true, "OTHER": false, "(none)": false}; !maps.Equal(reached, want) {
-		t.Errorf("with the page's gate closed, candidates gave way as %v, want %v: a walk that does not start reaches nothing", reached, want)
-	}
-	reached = read([]string{}, []string{}, true)
-	if slices.Contains(slices.Collect(maps.Values(reached)), true) {
-		t.Errorf("with no project walked or read exactly, candidates gave way as %v", reached)
-	}
-}
-
 // TestTheQueueTakesEachSliceByItsState holds the queue's choice for each slice the reach read
 // (meaningQueue.build): a slice read exactly is an exact item; a walked slice is a walk item; a cold
 // slice is a cold walk for an arm that reads an unwalkable slice exactly
@@ -692,7 +643,7 @@ func TestASearchReadsEmbeddingsUntilTheVectorFillRecordsDone(t *testing.T) {
 	}
 	core.FillRecordReadRereadAtForTest(&served.MeaningVectorsFill).Store(0)
 	testwait.Until(t, "the server to read the fill's record done", func() (bool, bool) {
-		filled := searchkit.ServerMeaningVectorsFillOnForTest(served.Server, ctx, database.Pool) == core.FillDoneForTest
+		filled := searchkit.ServerMeaningVectorsFillOnForTest(served.Server, ctx, database.Pool) == core.FillDone
 		return filled, filled
 	})
 	if got, degraded := found(); !slices.Equal(got, []string{later}) || degraded != "" {

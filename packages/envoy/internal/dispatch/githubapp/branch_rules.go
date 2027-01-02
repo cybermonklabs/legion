@@ -18,84 +18,128 @@ import (
 // (MergeMethods, lower case and sorted, nil where none names any); and Version. GitHub holds a pull
 // request to every rule that applies to its base, so each part takes the strictest of the rules.
 func BranchRulesOf(rules []BranchRuleEvidence) (BranchRuleResult, error) {
-	var result BranchRuleResult
-	names := make(map[string]struct{})
-	apps := make(map[string][]int64)
+	read := branchRulesRead{names: make(map[string]struct{}), apps: make(map[string][]int64)}
 	for _, rule := range rules {
-		var parameters struct {
-			Approvals        int  `json:"required_approving_review_count"`
-			CodeOwners       bool `json:"require_code_owner_review"`
-			LastPushApproval bool `json:"require_last_push_approval"`
-			ThreadResolution bool `json:"required_review_thread_resolution"`
-			Reviewers        []struct {
-				MinimumApprovals int `json:"minimum_approvals"`
-			} `json:"required_reviewers"`
-			MergeMethods []string `json:"allowed_merge_methods"`
-			Checks       []struct {
-				Context       string `json:"context"`
-				IntegrationID int64  `json:"integration_id"`
-			} `json:"required_status_checks"`
-			Tools []struct {
-				Tool string `json:"tool"`
-			} `json:"code_scanning_tools"`
-		}
+		var parameters ruleParameters
 		if len(rule.Parameters) != 0 {
 			if err := json.Unmarshal(rule.Parameters, &parameters); err != nil {
 				return BranchRuleResult{}, fmt.Errorf("the parameters of a %s rule: %w", rule.Type, ShownErr(err))
 			}
 		}
-		switch rule.Type {
-		case "pull_request":
-			p, reviews := parameters, &result.Reviews
-			reviews.Approvals = max(reviews.Approvals, p.Approvals)
-			reviews.CodeOwners = reviews.CodeOwners || p.CodeOwners
-			reviews.LastPushApproval = reviews.LastPushApproval || p.LastPushApproval
-			reviews.ThreadResolution = reviews.ThreadResolution || p.ThreadResolution
-			for _, reviewer := range p.Reviewers {
-				reviews.RequiredReviewers = reviews.RequiredReviewers || reviewer.MinimumApprovals > 0
+		reader, reads := ruleReads[rule.Type]
+		if !reads {
+			continue
+		}
+		if reader.requires != "" {
+			if err := requireParameter(rule, reader.requires); err != nil {
+				return BranchRuleResult{}, err
 			}
-			if p.MergeMethods != nil {
-				allowed := make([]string, 0, len(p.MergeMethods))
-				for _, method := range p.MergeMethods {
-					method = strings.ToLower(method)
-					if (result.MergeMethods == nil || slices.Contains(result.MergeMethods, method)) && !slices.Contains(allowed, method) {
-						allowed = append(allowed, method)
-					}
-				}
-				slices.Sort(allowed)
-				result.MergeMethods = allowed
-			}
-		case "required_status_checks":
-			for _, check := range parameters.Checks {
-				names[check.Context] = struct{}{}
-				if check.Context != "" && check.IntegrationID > 0 && !slices.Contains(apps[check.Context], check.IntegrationID) {
-					apps[check.Context] = append(apps[check.Context], check.IntegrationID)
-				}
-			}
-		case "code_scanning":
-			for _, tool := range parameters.Tools {
-				names[tool.Tool] = struct{}{}
-			}
-		case "merge_queue":
-			result.MergeQueue = true
+		}
+		if err := reader.read(&read, parameters, rule.Type); err != nil {
+			return BranchRuleResult{}, err
 		}
 	}
-	delete(names, "")
-	result.Required = make([]string, 0, len(names))
-	for name := range names {
+	result := read.result
+	result.Required = make([]string, 0, len(read.names))
+	for name := range read.names {
 		result.Required = append(result.Required, name)
 	}
 	slices.Sort(result.Required)
-	for _, ids := range apps {
+	for _, ids := range read.apps {
 		slices.Sort(ids)
 	}
-	result.CheckApps = apps
+	result.CheckApps = read.apps
 	version, err := branchRulesVersion(rules)
 	if err != nil {
 		return BranchRuleResult{}, err
 	}
 	result.Version = version
 	return result, nil
+}
+
+type ruleParameters struct {
+	Approvals        int  `json:"required_approving_review_count"`
+	CodeOwners       bool `json:"require_code_owner_review"`
+	LastPushApproval bool `json:"require_last_push_approval"`
+	ThreadResolution bool `json:"required_review_thread_resolution"`
+	Reviewers        []struct {
+		MinimumApprovals int `json:"minimum_approvals"`
+	} `json:"required_reviewers"`
+	MergeMethods []string `json:"allowed_merge_methods"`
+	Checks       []struct {
+		Context       string `json:"context"`
+		IntegrationID int64  `json:"integration_id"`
+	} `json:"required_status_checks"`
+	Tools []struct {
+		Tool string `json:"tool"`
+	} `json:"code_scanning_tools"`
+}
+
+type branchRulesRead struct {
+	result BranchRuleResult
+	names  map[string]struct{}
+	apps   map[string][]int64
+}
+
+var ruleReads = map[string]struct {
+	requires string
+	read     func(*branchRulesRead, ruleParameters, string) error
+}{
+	"pull_request":           {"required_approving_review_count", (*branchRulesRead).reviews},
+	"required_status_checks": {"required_status_checks", (*branchRulesRead).checks},
+	"code_scanning":          {"code_scanning_tools", (*branchRulesRead).tools},
+	"merge_queue":            {"", (*branchRulesRead).mergeQueue},
+}
+
+func (r *branchRulesRead) reviews(p ruleParameters, _ string) error {
+	reviews := &r.result.Reviews
+	reviews.Approvals = max(reviews.Approvals, p.Approvals)
+	reviews.CodeOwners = reviews.CodeOwners || p.CodeOwners
+	reviews.LastPushApproval = reviews.LastPushApproval || p.LastPushApproval
+	reviews.ThreadResolution = reviews.ThreadResolution || p.ThreadResolution
+	for _, reviewer := range p.Reviewers {
+		reviews.RequiredReviewers = reviews.RequiredReviewers || reviewer.MinimumApprovals > 0
+	}
+	if p.MergeMethods != nil {
+		allowed := make([]string, 0, len(p.MergeMethods))
+		for _, method := range p.MergeMethods {
+			method = strings.ToLower(method)
+			if (r.result.MergeMethods == nil || slices.Contains(r.result.MergeMethods, method)) && !slices.Contains(allowed, method) {
+				allowed = append(allowed, method)
+			}
+		}
+		slices.Sort(allowed)
+		r.result.MergeMethods = allowed
+	}
+	return nil
+}
+
+func (r *branchRulesRead) checks(p ruleParameters, ruleType string) error {
+	for _, check := range p.Checks {
+		if check.Context == "" {
+			return fmt.Errorf("a %s rule lists a check with no context", ruleType)
+		}
+		r.names[check.Context] = struct{}{}
+		if check.IntegrationID > 0 && !slices.Contains(r.apps[check.Context], check.IntegrationID) {
+			r.apps[check.Context] = append(r.apps[check.Context], check.IntegrationID)
+		}
+	}
+	return nil
+}
+
+func (r *branchRulesRead) tools(p ruleParameters, ruleType string) error {
+	for _, tool := range p.Tools {
+		if tool.Tool == "" {
+			return fmt.Errorf("a %s rule lists a tool with no name", ruleType)
+		}
+		r.names[tool.Tool] = struct{}{}
+	}
+	return nil
+}
+
+func (r *branchRulesRead) mergeQueue(ruleParameters, string) error {
+	r.result.MergeQueue = true
+	return nil
 }
 
 // branchRulesVersion is the hex sha256 of every rule of rules, each its type and its parameters in
@@ -140,6 +184,14 @@ func branchRulesVersion(rules []BranchRuleEvidence) (string, error) {
 // GitHub lists the required status checks of a required_status_checks rule, or the merge methods a
 // pull_request rule allows, means nothing.
 var unorderedRuleLists = []string{"required_status_checks", "allowed_merge_methods"}
+
+func requireParameter(rule BranchRuleEvidence, key string) error {
+	var given map[string]json.RawMessage
+	if err := json.Unmarshal(rule.Parameters, &given); err != nil || given[key] == nil || string(given[key]) == "null" {
+		return fmt.Errorf("a %s rule without %s", rule.Type, key)
+	}
+	return nil
+}
 
 // sortRuleSets sorts each list of parameters that unorderedRuleLists names by the JSON encoding of
 // its elements, in place.

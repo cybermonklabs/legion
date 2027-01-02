@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  An edit of a saved post in the conversation tree is stored ten seconds after the last letter; before, it
+  was stored when you left the row. When somebody else changed the same words first, your words stay in
+  the row with a note, and nothing is written over theirs. One Ctrl+Z takes back all you typed since you
+  opened the row.
+time: 2027-01-01T20:41:28Z
+custom:
+  Issue: INFRA-1253
