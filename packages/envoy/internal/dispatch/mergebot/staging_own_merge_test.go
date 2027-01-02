@@ -1,8 +1,11 @@
 package mergebot_test
 
 import (
+	"context"
+	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -418,6 +421,98 @@ func TestAMemberWhoseOwnMergeIsCleanLeavesForItsFailedCheckNotForAResultGitHubHa
 			}
 			if ownMerged(r, 2, pr.Head, "base") != pending {
 				t.Fatalf("the bot's own merge of #2 = %t; want it only where GitHub has not answered: %+v", !pending, r.builder.merged)
+			}
+		})
+	}
+}
+
+type movingBase struct {
+	*stagingReads
+	mu    sync.Mutex
+	main  string
+	trees map[string]string
+}
+
+func (g *movingBase) move(main, tree string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.main, g.trees[main] = main, tree
+}
+
+func (g *movingBase) BranchHead(_ context.Context, _ string, branch string) (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if branch != botBranch {
+		return "", fmt.Errorf("read branch %q", branch)
+	}
+	return g.main, nil
+}
+
+func (g *movingBase) Commit(_ context.Context, _ string, sha string) (mergebot.Commit, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	tree, ok := g.trees[sha]
+	if !ok {
+		return mergebot.Commit{}, fmt.Errorf("no commit %s", sha)
+	}
+	return mergebot.Commit{Tree: tree}, nil
+}
+
+// The bot's own merge answers for the commit it merged on. Where its base branch moved from that
+// commit while the bot merged, a conflict there says nothing of the base the member goes to now:
+// the member neither leaves nor stays, the staging waits, and once the window reads the new base,
+// the bot merges on it and the member leaves where that merge conflicts too. A branch still at that
+// commit, or at a commit with its tree, is the control: the member leaves at once.
+//
+// Fails where a member leaves as not_mergeable for a conflict on a commit its base branch has left.
+func TestAMemberLeavesForTheBotsOwnConflictOnlyWhileItsBaseBranchStaysOnThatCommit(t *testing.T) {
+	t.Parallel()
+	notMergeable := string(mergebot.LeftOutNotMergeable)
+	for name, tree := range map[string]string{"base_stays": "", "moved_to_the_same_tree": "base-tree", "moved": "new-tree"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			r.b.Modes[stagingRepo] = mergebot.ModeLand
+			branch := &movingBase{stagingReads: r.g, main: "base", trees: map[string]string{"base": "base-tree"}}
+			r.b.StagingGitHub = branch
+			r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+			r.step(t)
+			if st := r.first(t); st.Verdict != "" || len(st.Pushes) != 1 {
+				t.Fatalf("setup: the staging did not start its run: %+v", st)
+			}
+			pr := &r.readiness.Snapshot.PullRequests[0]
+			ownMergeCase{conflict: true}.answer(r, pr)
+			if tree != "" {
+				branch.move("base-2", tree)
+			}
+			before := ownMerges(r, 1, pr.Head, "base")
+			r.g.jobs[100] = greenStagingJobs()
+			r.step(t)
+			st := r.first(t)
+			got := departures(t, r, st.ID)
+			if ownMerges(r, 1, pr.Head, "base") != before+1 {
+				t.Fatalf("the bot did not merge #1 on base at the staging's end: %+v", r.builder.merged)
+			}
+			if tree != "new-tree" {
+				if st.Verdict != mergebot.StagingNotReady || len(got) != 1 || got[1].test != notMergeable {
+					t.Fatalf("a conflict on the commit %s points at = %s with departures %+v; want #1 alone to leave as not_mergeable; %s", botBranch, st.Verdict, got, r.logs.String())
+				}
+				return
+			}
+			if st.Verdict != "" || !st.EndedAt.IsZero() || len(got) != 0 {
+				t.Fatalf("a conflict on a commit %s left = %s with departures %+v; want the staging to wait with #1; %s", botBranch, st.Verdict, got, r.logs.String())
+			}
+			s := &r.readiness.Snapshot
+			s.BaseSHA = "base-2"
+			for i := range s.PullRequests {
+				setStagingGitHubInputs(&s.PullRequests[i], "base-2")
+			}
+			ownMergeCase{conflict: true}.answer(r, pr)
+			r.step(t)
+			st = r.first(t)
+			if got := departures(t, r, st.ID); st.Verdict != mergebot.StagingNotReady || len(got) != 1 || got[1].test != notMergeable || !ownMerged(r, 1, pr.Head, "base-2") {
+				t.Fatalf("with the window at the new base = %s with departures %+v, own merge on base-2 %t; want #1 to leave as not_mergeable after the bot's own merge on base-2; %s",
+					st.Verdict, got, ownMerged(r, 1, pr.Head, "base-2"), r.logs.String())
 			}
 		})
 	}

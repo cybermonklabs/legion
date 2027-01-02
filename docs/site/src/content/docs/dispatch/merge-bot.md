@@ -374,11 +374,21 @@ merge, the member's window verdict at its head then stands for the admission,
 where that conflict result is the only reason that the window gave none: Free,
 Held, or a wait for the queue cap or a lower layer as the window gives it, and
 Not judged as Free where the one fact the window has not read is that conflict
-result. With no such verdict, an unanswered result keeps the member as a fact not
-read, so a landing waits for the next step, and a `CONFLICTING` one makes the
-member leave with no window admission. The bot merges one head on one base once
-and keeps the answer. Where the worker does not answer, the member neither leaves nor
-lands, and a later step merges again.
+result. Under a queue cap this keeps the cap: the window judges a pull request
+whose conflict result GitHub has not answered as a `MERGEABLE` answer would leave
+it, so it marks such a pull request Not judged for that result alone only where
+the cap gives its head a place, and it gives a wait for the cap where the cap
+gives none. No verdict stands where another pull request at the same head is
+Held or Not judged: the window gives such a head no admission. With no such
+verdict, an unanswered result keeps
+the member as a fact not read, so a landing waits for the next step, and a
+`CONFLICTING` one makes the member leave with no window admission. The bot merges
+one head on one base once and keeps the answer. At a staging's end, a conflict
+counts only while the target branch still points at the commit the worker merged
+on, or at a commit with the same tree: where the branch moved, the member neither
+leaves nor stays, and the bot merges again on the commit the window reads next. A
+landing reads the branch itself before it merges. Where the worker does not
+answer, the member neither leaves nor lands, and a later step merges again.
 
 The bot waits for a complete readiness read of a repository before it accepts
 that repository's snapshot.

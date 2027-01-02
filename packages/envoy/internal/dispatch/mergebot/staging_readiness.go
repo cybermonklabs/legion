@@ -84,6 +84,8 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 		case err != nil:
 			b.log().Warn("dispatch: merge bot: read readiness at staging conclusion", "repo", s.Repo, "number", member.Number, "head", member.Head, "error", err)
 			leaves("issue facts unreadable", []int{})
+		case r.Reason == LeftOutNotMergeable && !b.baseStays(ctx, s.Repo, pr.BaseRef, bases[pr.BaseRef]):
+			unanswered = true
 		case !r.Ready:
 			fact, named := readinessFact(r)
 			leaves(fact, named)
@@ -91,6 +93,27 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 	}
 	decided := !wait && !unanswered
 	return notReady, decided && len(notReady) == 0, decided || len(notReady) > 0, wait && len(notReady) == 0
+}
+
+func (b *Bot) baseStays(ctx context.Context, repo, branch, base string) bool {
+	reads, ok := b.StagingGitHub.(branchReads)
+	if !ok {
+		return true
+	}
+	head, err := reads.BranchHead(ctx, repo, branch)
+	stays := err == nil && head == base
+	if err == nil && !stays {
+		stays, err = commitsShareTree(ctx, reads, repo, head, base)
+	}
+	switch {
+	case err != nil:
+		b.log().Warn("dispatch: merge bot: read the base branch of a member whose own merge conflicts; the member waits",
+			"repo", repo, "branch", branch, "base", base, "error", err)
+	case !stays:
+		b.log().Info("dispatch: merge bot: the base branch left the commit the bot's own merge conflicts on; the member waits for the window to read the branch again",
+			"repo", repo, "branch", branch, "base", base, "head", head)
+	}
+	return stays
 }
 
 func readinessFact(r Readiness) (fact string, named []int) {
@@ -200,6 +223,11 @@ func conflictOnlyAdmission(e mergewindow.Evaluation, s mergewindow.Snapshot, pr,
 	for _, h := range e.Heads {
 		if h.Head != member.Head {
 			continue
+		}
+		if slices.ContainsFunc(h.PullRequests, func(v mergewindow.PullRequestVerdict) bool {
+			return v.Number != member.Number && (v.Kind == mergewindow.Held || v.Kind == mergewindow.NotJudged)
+		}) {
+			return mergewindow.Admission{}, false
 		}
 		for _, v := range h.PullRequests {
 			if v.Number != member.Number {
