@@ -216,15 +216,19 @@ func warmUp(ctx context.Context, s settings, db *database, server *server, searc
 		}
 		w.mu.Lock()
 		served, every, broken := "", true, w.failed
+		warm := open
 		for _, form := range forms {
-			n := 0
+			of := map[int]bool{}
 			for pid := range open {
 				if w.served[form][pid] {
-					n++
+					of[pid] = true
 				}
 			}
-			served += fmt.Sprintf(", %s %d of %d", form, n, len(open))
-			every = every && n == len(open)
+			served += fmt.Sprintf(", %s %d of %d", form, len(of), s.searchPool())
+			every = every && len(of) >= s.searchPool()
+			if len(of) < len(warm) {
+				warm = of
+			}
 		}
 		w.mu.Unlock()
 		if broken != nil {
@@ -233,11 +237,11 @@ func warmUp(ctx context.Context, s settings, db *database, server *server, searc
 		late := time.Since(began) > s.warmMost
 		if every && round >= 5 || late {
 			say("warm-up: %d uncounted searches over every project (off %d, on %d, all %d; %d without an answer) in %d rounds, %s", next, sent["off"], sent["on"], sent["all"], failed, round, time.Since(began).Round(time.Second))
-			say("warm-up: connections that served each form%s; the pool may open %d", served, s.pool-4)
+			say("warm-up: connections of the pool that served each form%s", served)
 			if !every {
 				say("WARNING: the warm-up reached its longest time before every connection had served every form; the slowest answers may be first uses of a connection")
 			}
-			return open, nil
+			return warm, nil
 		}
 		if round%10 == 0 {
 			say("warm-up, round %d%s", round, served)
@@ -255,16 +259,16 @@ func count(ctx context.Context, s settings, db *database, server *server, search
 		return err
 	}
 	defer func() { summarize(s, server) }()
-	began, silent, opened := time.Now(), 0, map[int]bool{}
+	began, silent, closed := time.Now(), 0, map[int]bool{}
 	for at, one := range searches {
 		for slot, form := range formOrders[at%len(formOrders)] {
 			open, err := db.pool(ctx)
 			if err != nil {
 				return err
 			}
-			for pid := range open {
-				if !warm[pid] {
-					opened[pid] = true
+			for pid := range warm {
+				if !open[pid] {
+					closed[pid] = true
 				}
 			}
 			row := taken{search: one, form: form, slot: slot + 1}
@@ -300,8 +304,12 @@ func count(ctx context.Context, s settings, db *database, server *server, search
 			each := time.Since(began) / time.Duration(done)
 			say("%d of %d searches, about %s left", done, len(searches), (each * time.Duration(len(searches)-done)).Round(time.Second))
 		}
+		if done := at + 1; time.Since(began) > s.most && done < len(searches) {
+			say("WARNING: ended after %d of %d searches, because --most allows %s", done, len(searches), s.most)
+			break
+		}
 	}
-	say("counted: %d searches in %s; %d connections opened after the warm-up", len(server.taken), time.Since(began).Round(time.Second), len(opened))
+	say("counted: %d searches in %s; %d of the %d warm connections closed since the warm-up", len(server.taken), time.Since(began).Round(time.Second), len(closed), len(warm))
 	return nil
 }
 

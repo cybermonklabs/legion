@@ -161,10 +161,14 @@ func TestRehearsal(t *testing.T) {
 		t.Errorf("the full run ended with %d", code)
 	}
 	left("full")
-	if code, _ := run("stopped", owner, 75*time.Second, server); code == 0 {
+	if code, _ := run("stopped", owner, 100*time.Second, server); code == 0 {
 		t.Errorf("a stopped run ended with 0")
 	}
 	left("stopped")
+	if code, said := run("short", owner, 0, server, "--most=20s"); code != 0 || !strings.Contains(said, "because --most allows") {
+		t.Errorf("a run with a short time ended with %d", code)
+	}
+	left("short")
 	if earlier := filepath.Join(pack, "envoy-dispatch-main"); exists(earlier) {
 		if code, _ := run("earlier_server", owner, 0, "--server-bin="+earlier, "--limit=3"); code != exitForms && code != exitServer {
 			t.Errorf("a server from before the forms ended with %d", code)

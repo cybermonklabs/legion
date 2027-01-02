@@ -231,7 +231,7 @@ func startServer(ctx context.Context, s settings, model modelName, e *embedder, 
 		_ = json.NewDecoder(answer.Body).Decode(&health)
 		_ = answer.Body.Close()
 	}
-	say("server: ready after %.1f s, commit %s, its own setting for the forms is off, %d connections shared, of which searches read on %d", time.Since(began).Seconds(), orDash(health.Commit), s.pool, s.pool-4)
+	say("server: ready after %.1f s, commit %s, its own setting for the forms is off, %d connections shared, of which searches read on %d", time.Since(began).Seconds(), orDash(health.Commit), s.pool, s.searchPool())
 	return one, nil
 }
 

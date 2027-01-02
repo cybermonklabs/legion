@@ -47,8 +47,12 @@ type settings struct {
 	searches, out, work, server string
 	pool, limit                 int
 	cosine                      float64
-	embedDelay, warmMost        time.Duration
+	embedDelay, warmMost, most  time.Duration
 }
+
+const requestConnections = 4
+
+func (s settings) searchPool() int { return s.pool - requestConnections }
 
 type search struct {
 	N      int    `json:"n"`
@@ -82,6 +86,8 @@ func main() {
 	var refused *refusal
 	if errors.As(err, &refused) {
 		code = refused.code
+	} else if errors.Is(err, context.Canceled) {
+		err = errors.New("by a signal, before all searches had run")
 	}
 	fmt.Fprintln(os.Stderr, "run300: stopped: "+err.Error())
 	os.Exit(code)
@@ -104,11 +110,12 @@ func command(args []string) error {
 	flags.Float64Var(&s.cosine, "cosine", 0.80, "how near each search's vector lies to the stored vector it is made from")
 	flags.DurationVar(&s.embedDelay, "embed-delay", 376*time.Millisecond, "how long the stand-in for the model takes to answer")
 	flags.DurationVar(&s.warmMost, "warm-most", 15*time.Minute, "longest time of the warm-up")
+	flags.DurationVar(&s.most, "most", 40*time.Minute, "longest time of the counted searches; the summary then covers those that ran")
 	if err := flags.Parse(args); err != nil {
 		return &refusal{exitUsage, err.Error()}
 	}
 	if s.searches == "" || s.out == "" || flags.NArg() != 0 || s.cosine <= 0 || s.cosine > 1 || s.pool < 9 {
-		return refuse(exitUsage, "usage: run300 --searches FILE --out NEW_FOLDER [--server-bin FILE] [--work FOLDER] [--pool N, at least 9] [--limit N] [--cosine C, above 0 and at most 1] [--embed-delay D] [--warm-most D], or run300 clean MARK")
+		return refuse(exitUsage, "usage: run300 --searches FILE --out NEW_FOLDER [--server-bin FILE] [--work FOLDER] [--pool N, at least 9] [--limit N] [--cosine C, above 0 and at most 1] [--embed-delay D] [--warm-most D] [--most D], or run300 clean MARK")
 	}
 	if os.Getenv("DATABASE_URL") == "" {
 		return refuse(exitUsage, "DATABASE_URL is not set")
