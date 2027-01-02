@@ -1,0 +1,5 @@
+import { readFileSync } from "node:fs"; const [P, src] = process.argv.slice(2); const blockSchema = JSON.parse(readFileSync(`${P}/envoy/internal/dispatch/pmdoc/schema/blocks.json`, "utf8"));
+const e = await (await import(`${P}/proof-editor/${src}/lib-headless.ts`)).createHeadlessProof({ blockSchema, blockId: () => "b-1" }); const S = e.parseMarkdown("x").type.schema;
+const rows = readFileSync("jr/two-empty.jsonl", "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)); const at = (id: string) => S.nodeFromJSON(rows.find((r) => r.id === id).doc);
+const write = (n: any) => { try { return JSON.stringify(e.serializeMarkdown(n)); } catch (x) { return String(x).slice(0, 90); } };
+const good = at("1 plain|tight|alone|item,item"), bad = at("1 plain|tight|alone|item panel"); console.log("alone      ", write(good)); console.log("throws     ", write(bad)); console.log("after it   ", write(good)); console.log("once more  ", write(good)); console.log("other      ", write(S.nodeFromJSON({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "hello" }] }] }))); process.exit(0);

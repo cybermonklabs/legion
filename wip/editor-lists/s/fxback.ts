@@ -1,0 +1,5 @@
+import { readFileSync } from "node:fs"; const [P, src, ...files] = process.argv.slice(2); const blockSchema = JSON.parse(readFileSync(`${P}/envoy/internal/dispatch/pmdoc/schema/blocks.json`, "utf8"));
+const { createHeadlessProof } = await import(`${P}/proof-editor/${src}/lib-headless.ts`); const e = await createHeadlessProof({ blockSchema, blockId: () => "b-1" });
+const strip = (n: any): any => { const { blockId, ...attrs } = n.attrs ?? {}; return { ...n, attrs, content: n.content?.map(strip) }; }; const doc = (t: string) => JSON.stringify(strip(e.parseMarkdown(t).toJSON()));
+const [a, b] = files.map((f) => new Map(JSON.parse(readFileSync(f, "utf8")).map((d: any) => [d.name, d]))) as Map<string, any>[];
+let n = 0; const c = { before: 0, now: 0 }; for (const [name, d] of b) { const was = a.get(name); if (was?.rendered_by_milkdown === d.rendered_by_milkdown) continue; n++; const want = doc(d.markdown); const w = doc(was.rendered_by_milkdown) === want, y = doc(d.rendered_by_milkdown) === want; c.before += +w; c.now += +y; console.log(w ? "right" : "wrong", "->", y ? "right" : "wrong", name); } console.log(n, c); process.exit(0);

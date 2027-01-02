@@ -38,14 +38,15 @@ Very large documents take about as long as before: nine shapes of 24,000 to 312,
 - An item whose only block is a panel, with a blank line before the panel's closing line, still loses its spacing. #22544 at `d5c5fe5a8f` repairs it, also where a footnote stands between the item and the panel.
 - A numbered list that passes 999999999 is written with a number that Markdown does not read as an item, as before this change.
 - The branch also carries #22261. With its reader, four of the 113,638 texts that hold a link definition in an item that opens with a block read back differently. This change writes them byte for byte as the writer without it does. They are cause 43 of the plan.
-- All texts run once more after the next merge of #22303, and the counts follow as a comment.
+- **Some texts that the page could save with wrong words are refused now.** An empty item stands in another item, in a list right below words, and a blank line follows it: `"* o\n  >\n  > *\n  >\n  > z\n"`. Before, the item's marker was stored as an asterisk in the text. The server refuses the right text because of that blank line. #23382 takes the line away.
+- All 113,638 texts run once more at this head, and the counts follow as a comment.
 
 ## Read it from here
 
 The branch stands on #22303 at `11f6c67980`, which is not on `main` yet. Compare with that commit to read this pull request's own change:
 
-- The page: `git diff 11f6c67980 9d86ab5c44 -- packages/proof-editor`, seven files.
-- The server: `git diff 11f6c67980 9d86ab5c44 -- packages/envoy`, 13 files. The writer's rules are the two commits `fffcc05ac2` and `0395d53ef8`.
+- The page: `git diff 11f6c67980 23fac1748a -- packages/proof-editor`, seven files.
+- The server: `git diff 11f6c67980 23fac1748a -- packages/envoy`, 13 files. The writer's rules are the two commits `fffcc05ac2` and `0395d53ef8`.
 
 It must not merge before #22303.
 
@@ -59,7 +60,7 @@ The changed contract is the Markdown that the editor and the headless engine wri
 - **Callers of the headless writer** (`serializeMarkdown`): the web app's `markdown-serializer.ts`, and `gen.ts` and `compare-writers.ts` of `pmdoc/gen`. None holds a spelling of its own.
 - **Go's writer:** `pmdoc`'s `list_marking.go`, `render_list_spacing.go`, `render.go` and `render_scope.go`. `RendererVersion` is 18 (`main` has 14, #22303 has 16).
 - **Readers of the text:** Go's `pmdoc.Parse` and the editor. Neither changes: both read the new blank lines as the spacing they say. Go's check of a write, which renders the document again, now takes these texts.
-- **Readers of the fixtures** (`rendered_by_milkdown`): Go's `render_test.go` and the web app's `pmdoc-fixtures.ts`. Eighteen documents of `pmdoc/testdata/fixtures.json` hold the new spelling. None read back right on `main`, and 15 do now. Two of the 15 already did at the joined head below, in another form. The other 3 need repairs of other pull requests.
+- **Readers of the fixtures** (`rendered_by_milkdown`): Go's `render_test.go` and the web app's `pmdoc-fixtures.ts`. Nineteen of the 437 documents of `pmdoc/testdata/fixtures.json` hold a new spelling. At #22303's head 2 of them read back right, and 15 do now, those 2 included. The other 4 need repairs of other pull requests.
 - **Rollout:** one release of Dispatch carries the page and the server. An older page that is still open goes on writing as before, and the server stores both spellings.
 
 ## Verification
