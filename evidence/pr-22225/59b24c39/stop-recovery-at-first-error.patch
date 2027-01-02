@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/delivery/signed_launch_recovery.go
++++ b/packages/envoy/internal/dispatch/delivery/signed_launch_recovery.go
+@@ -82,7 +82,7 @@
+ 				return ctx.Err()
+ 			}
+ 			if err != nil {
+-				in.tuning.log.Warn("dispatch delivery: recover the signed launch observation", "repo", head.Repo, "pull", head.Number, "error", err)
++				return err
+ 			}
+ 			cursor.after = PullRequestKey{Repo: head.Repo, Number: head.Number}
+ 		}

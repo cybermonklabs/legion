@@ -1,0 +1,406 @@
+dispatch api tests: the default logger writes to /work/.tmp/session/dispatch-api-default-logger-2519777537.log
+testdb: took 4 of 4 test connection slots on 127.0.0.1:25432 after 0s; slot key 7726158741180842029
+storetest: Open's template dispatch_shared_v1_f631e6a546b000a4_a942b37ccfaf on 127.0.0.1:25432 made in 7.461s
+=== RUN   TestExistingPullLaunchRequiresItsSignedObservation
+=== PAUSE TestExistingPullLaunchRequiresItsSignedObservation
+=== CONT  TestExistingPullLaunchRequiresItsSignedObservation
+=== RUN   TestExistingPullLaunchRequiresItsSignedObservation/later_read_same_signed_facts
+=== PAUSE TestExistingPullLaunchRequiresItsSignedObservation/later_read_same_signed_facts
+=== RUN   TestExistingPullLaunchRequiresItsSignedObservation/later_read_same_signed_facts_after_rename
+=== PAUSE TestExistingPullLaunchRequiresItsSignedObservation/later_read_same_signed_facts_after_rename
+=== RUN   TestExistingPullLaunchRequiresItsSignedObservation/later_read_changed_head
+=== PAUSE TestExistingPullLaunchRequiresItsSignedObservation/later_read_changed_head
+=== RUN   TestExistingPullLaunchRequiresItsSignedObservation/later_read_changed_base
+=== PAUSE TestExistingPullLaunchRequiresItsSignedObservation/later_read_changed_base
+=== RUN   TestExistingPullLaunchRequiresItsSignedObservation/late_signed_head_after_read
+=== PAUSE TestExistingPullLaunchRequiresItsSignedObservation/late_signed_head_after_read
+=== CONT  TestExistingPullLaunchRequiresItsSignedObservation/later_read_same_signed_facts
+=== CONT  TestExistingPullLaunchRequiresItsSignedObservation/later_read_changed_base
+=== CONT  TestExistingPullLaunchRequiresItsSignedObservation/late_signed_head_after_read
+storetest: the sweep of the databases that ended runs left ended (run 2700d86acc00021e, pid 672975): 0 dropped, 0 kept, 0 failed
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/later_read_same_signed_facts
+    time=2027-01-02T10:44:42.813Z level=INFO msg="dispatch: document rooms' limits" read_budget_bytes=268435456 open_documents_limit_bytes=22906492245 open_documents_limit_set=false max_doc_connections=1000
+    time=2027-01-02T10:44:42.950Z level=INFO msg="dispatch: request" method=POST route=/api/v1/projects path=/api/v1/projects caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=201 elapsed_ms=42 bytes=242 db_ms=41 db_calls=19 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-02T10:44:43.182Z level=INFO msg="dispatch: request" method=POST route=/api/v2/issues path=/api/v2/issues caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=201 elapsed_ms=232 bytes=1114 db_ms=194 db_calls=99 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" near_copy_step=ran near_copy_ms=32 related_check_step=ran related_check_ms=38 related_answer_ms=0
+    workflow_pull_event_intake_test.go:477: storetest: dispatch_test_run_2700d86acc00021e_f5159a754657e846 cloned from dispatch_template_run_2700d86acc00021e_f3dc9853111df49b in 1.079s
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/later_read_changed_base
+    workflow_pull_event_intake_test.go:477: storetest: dispatch_test_run_2700d86acc00021e_c6bb61ea408cfce3 cloned from dispatch_template_run_2700d86acc00021e_f3dc9853111df49b in 1.081s
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/late_signed_head_after_read
+    workflow_pull_event_intake_test.go:477: storetest: dispatch_test_run_2700d86acc00021e_fd6615f5509f207b cloned from dispatch_template_run_2700d86acc00021e_f3dc9853111df49b in 1.095s
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/later_read_same_signed_facts
+    time=2027-01-02T10:44:44.478Z level=INFO msg="dispatch: document rooms' limits" read_budget_bytes=268435456 open_documents_limit_bytes=22906492245 open_documents_limit_set=false max_doc_connections=1000
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/late_signed_head_after_read
+    time=2027-01-02T10:44:44.488Z level=INFO msg="dispatch: document rooms' limits" read_budget_bytes=268435456 open_documents_limit_bytes=22906492245 open_documents_limit_set=false max_doc_connections=1000
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/later_read_changed_base
+    time=2027-01-02T10:44:44.488Z level=INFO msg="dispatch: document rooms' limits" read_budget_bytes=268435456 open_documents_limit_bytes=22906492245 open_documents_limit_set=false max_doc_connections=1000
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/late_signed_head_after_read
+    time=2027-01-02T10:44:44.869Z level=INFO msg="dispatch: request" method=PATCH route=/api/v2/projects/{key} path=/api/v2/projects/TOUR1 caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=71 bytes=233 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=3 commit=""
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/later_read_same_signed_facts
+    time=2027-01-02T10:44:44.871Z level=INFO msg="dispatch: request" method=PATCH route=/api/v2/projects/{key} path=/api/v2/projects/TOUR1 caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=86 bytes=233 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=3 commit=""
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/later_read_changed_base
+    time=2027-01-02T10:44:44.873Z level=INFO msg="dispatch: request" method=PATCH route=/api/v2/projects/{key} path=/api/v2/projects/TOUR1 caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=88 bytes=233 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=3 commit=""
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/later_read_same_signed_facts
+    workflow_pull_event_intake_test.go:481: delivery-pull-requests acknowledged signed opened for acme/widgets#73 sequence=1 repository_id=7001 pull_id=7001000000073
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/late_signed_head_after_read
+    workflow_pull_event_intake_test.go:481: delivery-pull-requests acknowledged signed opened for acme/widgets#73 sequence=1 repository_id=7001 pull_id=7001000000073
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/later_read_changed_base
+    workflow_pull_event_intake_test.go:481: delivery-pull-requests acknowledged signed opened for acme/widgets#73 sequence=1 repository_id=7001 pull_id=7001000000073
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/later_read_same_signed_facts
+    time=2027-01-02T10:44:45.148Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/plans/{id} path=/api/v2/issues/TOUR1-1/plans/982bbbbb-9405-4fa5-93b2-541b45739dba caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=137 bytes=367 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/late_signed_head_after_read
+    time=2027-01-02T10:44:45.164Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/plans/{id} path=/api/v2/issues/TOUR1-1/plans/b561552a-2e25-422a-b0e5-0b528913a9c8 caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=143 bytes=367 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/later_read_changed_base
+    time=2027-01-02T10:44:45.165Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/plans/{id} path=/api/v2/issues/TOUR1-1/plans/3539c878-165e-4ab4-b4f8-72debb0aff77 caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=144 bytes=367 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/later_read_same_signed_facts
+    time=2027-01-02T10:44:45.217Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=69 bytes=1937 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/late_signed_head_after_read
+    time=2027-01-02T10:44:45.238Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=73 bytes=1937 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/later_read_changed_base
+    time=2027-01-02T10:44:45.241Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=76 bytes=1937 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/later_read_same_signed_facts
+    time=2027-01-02T10:44:45.274Z level=INFO msg="dispatch: request" method=POST route=/api/v2/issues/{key}/tasks/{task}/take path=/api/v2/issues/TOUR1-1/tasks/{task}/take caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=56 bytes=188 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/late_signed_head_after_read
+    time=2027-01-02T10:44:45.286Z level=INFO msg="dispatch: request" method=POST route=/api/v2/issues/{key}/tasks/{task}/take path=/api/v2/issues/TOUR1-1/tasks/{task}/take caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=47 bytes=188 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/later_read_changed_base
+    time=2027-01-02T10:44:45.288Z level=INFO msg="dispatch: request" method=POST route=/api/v2/issues/{key}/tasks/{task}/take path=/api/v2/issues/TOUR1-1/tasks/{task}/take caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=46 bytes=188 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/late_signed_head_after_read
+    time=2027-01-02T10:44:45.423Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=60 bytes=2598 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/later_read_same_signed_facts
+    time=2027-01-02T10:44:45.423Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=58 bytes=2596 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/later_read_changed_base
+    time=2027-01-02T10:44:45.439Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=57 bytes=2597 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/late_signed_head_after_read
+    time=2027-01-02T10:44:45.501Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/runs/{run}/launches/{number} path=/api/v2/issues/TOUR1-1/runs/dbd90bf3-1bd0-4e64-b1de-455928f8d77e/launches/1 caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=503 elapsed_ms=77 bytes=588 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice code=RUN_REPORT_PULL_IDENTITY_UNAVAILABLE
+    workflow_pull_event_intake_test.go:529: launch confirmation HTTP 503, saved launches 0, GitHub calls 0
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/later_read_same_signed_facts
+    time=2027-01-02T10:44:45.507Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/runs/{run}/launches/{number} path=/api/v2/issues/TOUR1-1/runs/aa67ac32-d0aa-44ef-a144-5aac42a415ad/launches/1 caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=503 elapsed_ms=83 bytes=588 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice code=RUN_REPORT_PULL_IDENTITY_UNAVAILABLE
+    workflow_pull_event_intake_test.go:534: launch confirmation HTTP 503, saved launches 0, GitHub calls 0
+    workflow_pull_event_intake_test.go:534: confirm the signed facts after reconcile: status=503 body={"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#run_report_pull_identity_unavailable","title":"Service Unavailable","status":503,"detail":"Dispatch needs a signed GitHub event for the current head and base of acme/widgets#73. If none arrives, edit the pull request on GitHub and retry after Dispatch receives the event.","code":"RUN_REPORT_PULL_IDENTITY_UNAVAILABLE","error":"Dispatch needs a signed GitHub event for the current head and base of acme/widgets#73. If none arrives, edit the pull request on GitHub and retry after Dispatch receives the event."}
+        , want 200
+=== CONT  TestExistingPullLaunchRequiresItsSignedObservation/later_read_changed_head
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/later_read_changed_base
+    time=2027-01-02T10:44:45.521Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/runs/{run}/launches/{number} path=/api/v2/issues/TOUR1-1/runs/1f746427-33c7-436f-b3c5-231d150080ff/launches/1 caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=503 elapsed_ms=81 bytes=588 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice code=RUN_REPORT_PULL_IDENTITY_UNAVAILABLE
+    workflow_pull_event_intake_test.go:534: launch confirmation HTTP 503, saved launches 0, GitHub calls 0
+=== CONT  TestExistingPullLaunchRequiresItsSignedObservation/later_read_same_signed_facts_after_rename
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/late_signed_head_after_read
+    workflow_pull_event_intake_test.go:530: delivery-pull-requests acknowledged signed synchronize for acme/widgets#73 sequence=2 repository_id=7001 pull_id=7001000000073
+    time=2027-01-02T10:44:45.593Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=44 bytes=2598 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-02T10:44:45.639Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/runs/{run}/launches/{number} path=/api/v2/issues/TOUR1-1/runs/dbd90bf3-1bd0-4e64-b1de-455928f8d77e/launches/1 caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=503 elapsed_ms=45 bytes=588 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice code=RUN_REPORT_PULL_IDENTITY_UNAVAILABLE
+    workflow_pull_event_intake_test.go:534: launch confirmation HTTP 503, saved launches 0, GitHub calls 0
+    workflow_pull_event_intake_test.go:534: confirm the signed facts after reconcile: status=503 body={"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#run_report_pull_identity_unavailable","title":"Service Unavailable","status":503,"detail":"Dispatch needs a signed GitHub event for the current head and base of acme/widgets#73. If none arrives, edit the pull request on GitHub and retry after Dispatch receives the event.","code":"RUN_REPORT_PULL_IDENTITY_UNAVAILABLE","error":"Dispatch needs a signed GitHub event for the current head and base of acme/widgets#73. If none arrives, edit the pull request on GitHub and retry after Dispatch receives the event."}
+        , want 200
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/later_read_same_signed_facts_after_rename
+    workflow_pull_event_intake_test.go:477: storetest: dispatch_test_run_2700d86acc00021e_754fc4710014a162 cloned from dispatch_template_run_2700d86acc00021e_f3dc9853111df49b in 805ms
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/later_read_changed_head
+    workflow_pull_event_intake_test.go:477: storetest: dispatch_test_run_2700d86acc00021e_fbd337581eaa1fd1 cloned from dispatch_template_run_2700d86acc00021e_f3dc9853111df49b in 824ms
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/later_read_same_signed_facts_after_rename
+    time=2027-01-02T10:44:46.395Z level=INFO msg="dispatch: document rooms' limits" read_budget_bytes=268435456 open_documents_limit_bytes=22906492245 open_documents_limit_set=false max_doc_connections=1000
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/later_read_changed_head
+    time=2027-01-02T10:44:46.412Z level=INFO msg="dispatch: document rooms' limits" read_budget_bytes=268435456 open_documents_limit_bytes=22906492245 open_documents_limit_set=false max_doc_connections=1000
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/later_read_same_signed_facts_after_rename
+    time=2027-01-02T10:44:46.690Z level=INFO msg="dispatch: request" method=PATCH route=/api/v2/projects/{key} path=/api/v2/projects/TOUR1 caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=75 bytes=233 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=3 commit=""
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/later_read_changed_head
+    time=2027-01-02T10:44:46.732Z level=INFO msg="dispatch: request" method=PATCH route=/api/v2/projects/{key} path=/api/v2/projects/TOUR1 caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=96 bytes=233 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=3 commit=""
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/later_read_same_signed_facts_after_rename
+    workflow_pull_event_intake_test.go:481: delivery-pull-requests acknowledged signed opened for acme/widgets#73 sequence=1 repository_id=7001 pull_id=7001000000073
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/later_read_changed_head
+    workflow_pull_event_intake_test.go:481: delivery-pull-requests acknowledged signed opened for acme/widgets#73 sequence=1 repository_id=7001 pull_id=7001000000073
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/later_read_same_signed_facts_after_rename
+    time=2027-01-02T10:44:46.922Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/plans/{id} path=/api/v2/issues/TOUR1-1/plans/ff2c1176-7207-475f-bea0-6562dc5aa690 caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=130 bytes=367 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice
+    time=2027-01-02T10:44:46.987Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=64 bytes=1937 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/later_read_changed_head
+    time=2027-01-02T10:44:46.995Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/plans/{id} path=/api/v2/issues/TOUR1-1/plans/a1881d17-7a76-423f-b451-99d8c233aa98 caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=162 bytes=367 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/later_read_same_signed_facts_after_rename
+    time=2027-01-02T10:44:47.035Z level=INFO msg="dispatch: request" method=POST route=/api/v2/issues/{key}/tasks/{task}/take path=/api/v2/issues/TOUR1-1/tasks/{task}/take caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=47 bytes=188 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice
+    workflow_pull_event_intake_test.go:488: delivery-pull-requests acknowledged signed edited for acme/widgets-renamed#73 sequence=2 repository_id=7001 pull_id=7001000000073
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/later_read_changed_head
+    time=2027-01-02T10:44:47.091Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=96 bytes=1937 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-02T10:44:47.138Z level=INFO msg="dispatch: request" method=POST route=/api/v2/issues/{key}/tasks/{task}/take path=/api/v2/issues/TOUR1-1/tasks/{task}/take caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=46 bytes=188 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/later_read_same_signed_facts_after_rename
+    time=2027-01-02T10:44:47.261Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=92 bytes=2955 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/later_read_changed_head
+    time=2027-01-02T10:44:47.268Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=54 bytes=2598 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/later_read_same_signed_facts_after_rename
+    time=2027-01-02T10:44:47.346Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/runs/{run}/launches/{number} path=/api/v2/issues/TOUR1-1/runs/1f421a4b-c81b-47c4-bd87-67177a8bc53e/launches/1 caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=503 elapsed_ms=84 bytes=588 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice code=RUN_REPORT_PULL_IDENTITY_UNAVAILABLE
+    workflow_pull_event_intake_test.go:534: launch confirmation HTTP 503, saved launches 0, GitHub calls 0
+    workflow_pull_event_intake_test.go:534: confirm the signed facts after reconcile: status=503 body={"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#run_report_pull_identity_unavailable","title":"Service Unavailable","status":503,"detail":"Dispatch needs a signed GitHub event for the current head and base of acme/widgets#73. If none arrives, edit the pull request on GitHub and retry after Dispatch receives the event.","code":"RUN_REPORT_PULL_IDENTITY_UNAVAILABLE","error":"Dispatch needs a signed GitHub event for the current head and base of acme/widgets#73. If none arrives, edit the pull request on GitHub and retry after Dispatch receives the event."}
+        , want 200
+=== NAME  TestExistingPullLaunchRequiresItsSignedObservation/later_read_changed_head
+    time=2027-01-02T10:44:47.354Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/runs/{run}/launches/{number} path=/api/v2/issues/TOUR1-1/runs/d884ff0d-8d90-495b-a5d4-72245738f694/launches/1 caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=503 elapsed_ms=85 bytes=588 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice code=RUN_REPORT_PULL_IDENTITY_UNAVAILABLE
+    workflow_pull_event_intake_test.go:534: launch confirmation HTTP 503, saved launches 0, GitHub calls 0
+--- FAIL: TestExistingPullLaunchRequiresItsSignedObservation (0.00s)
+    --- FAIL: TestExistingPullLaunchRequiresItsSignedObservation/later_read_same_signed_facts (3.57s)
+    --- PASS: TestExistingPullLaunchRequiresItsSignedObservation/later_read_changed_base (3.59s)
+    --- FAIL: TestExistingPullLaunchRequiresItsSignedObservation/late_signed_head_after_read (3.74s)
+    --- FAIL: TestExistingPullLaunchRequiresItsSignedObservation/later_read_same_signed_facts_after_rename (1.83s)
+    --- PASS: TestExistingPullLaunchRequiresItsSignedObservation/later_read_changed_head (1.85s)
+FAIL
+write oracle: 90 commits checked, 0 misses
+storetest clones: n=5 wait_s=0.010 wait_max_s=0.004 create_s=4.875 create_max_s=1.092 open_s=0.043 in_progress_s=1.934 tests_s=5.420
+storetest: shared templates on 127.0.0.1:25432 after this binary's tests: dispatch_shared_v1_f631e6a546b000a4_a942b37ccfaf
+api: the /api/v2 refusal guard held 6 refusal bodies, 1 distinct, to their operations' documents in 359ms
+UNKNOWN: no request of this run reached a route declared WritesContent, so it judged no route's declaration
+261 of the 267 mutating routes not declared WritesContent (test hooks left out) were reached by no request of this run, which reached 7 routes:
+	DELETE /api/v1/artifacts/{id}
+	DELETE /api/v1/asks/{id}/followers/{session_id}
+	DELETE /api/v1/comments/{id}
+	DELETE /api/v1/comments/{id}/followers/{session_id}
+	DELETE /api/v1/issues/{key}/claim
+	DELETE /api/v1/me/agent-tokens/{id}
+	DELETE /api/v1/messages/{id}
+	DELETE /api/v1/projects/{key}/architecture-sources/{owner}/{repo}
+	DELETE /api/v1/projects/{key}/legion/daemon
+	DELETE /api/v1/projects/{key}/proven-sessions
+	DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}
+	DELETE /api/v2/artifacts/{id}
+	DELETE /api/v2/artifacts/{id}/subscribers/{session_id}
+	DELETE /api/v2/asks/{id}/followers/{session_id}
+	DELETE /api/v2/comments/{id}
+	DELETE /api/v2/comments/{id}/followers/{session_id}
+	DELETE /api/v2/credential-grants/{id}
+	DELETE /api/v2/issues/{key}/claim
+	DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}
+	DELETE /api/v2/issues/{key}/subscribers/{session_id}
+	DELETE /api/v2/machine-logins/{id}
+	DELETE /api/v2/me/agent-tokens/{id}
+	DELETE /api/v2/me/github-account
+	DELETE /api/v2/me/push-subscriptions/{id}
+	DELETE /api/v2/me/signins/{id}
+	DELETE /api/v2/messages/{id}
+	DELETE /api/v2/priorities/{id}
+	DELETE /api/v2/projects/{key}/access/persons/{email}
+	DELETE /api/v2/projects/{key}/architecture-sources/{owner}/{repo}
+	DELETE /api/v2/projects/{key}/legion/daemon
+	DELETE /api/v2/projects/{key}/spec-sources/{owner}/{repo}
+	DELETE /api/v2/settings/new-issue
+	DELETE /api/v2/tokens/{id}
+	PATCH /api/internal/search-records/{id}
+	PATCH /api/v1/artifacts/{id}
+	PATCH /api/v1/comments/{id}
+	PATCH /api/v1/issues/{key}
+	PATCH /api/v1/me/agent-tokens/{id}
+	PATCH /api/v1/messages/{id}
+	PATCH /api/v1/priorities/{id}
+	PATCH /api/v2/agents/{session_id}
+	PATCH /api/v2/artifacts/{id}
+	PATCH /api/v2/comments/{id}
+	PATCH /api/v2/issues/{key}
+	PATCH /api/v2/me/agent-tokens/{id}
+	PATCH /api/v2/me/marks
+	PATCH /api/v2/me/marks/{kind}/{id}
+	PATCH /api/v2/messages/{id}
+	PATCH /api/v2/priorities/{id}
+	POST /api/internal/issues/{key}/notices
+	POST /api/internal/issues/{key}/role-failures
+	POST /api/internal/issues/{key}/runs/{run}/reports
+	POST /api/internal/issues/{key}/tasks/{task}/take
+	POST /api/internal/projects/{key}/outages
+	POST /api/v1/agents/{session_id}/artifacts
+	POST /api/v1/agents/{session_id}/interrupts
+	POST /api/v1/agents/{session_id}/messages
+	POST /api/v1/artifacts/{id}/approval-requests
+	POST /api/v1/artifacts/{id}/asks
+	POST /api/v1/artifacts/{id}/blocks/{block_id}/keep
+	POST /api/v1/artifacts/{id}/comments
+	POST /api/v1/artifacts/{id}/plan-reviews
+	POST /api/v1/artifacts/{id}/restores
+	POST /api/v1/artifacts/{id}/reviews
+	POST /api/v1/artifacts/{id}/versions
+	POST /api/v1/artifacts/{id}/versions/{number}/reviews
+	POST /api/v1/asks/{id}/answer
+	POST /api/v1/asks/{id}/decline
+	POST /api/v1/asks/{id}/resolve
+	POST /api/v1/comments/{id}/accept
+	POST /api/v1/comments/{id}/deliveries
+	POST /api/v1/comments/{id}/direct-replies
+	POST /api/v1/comments/{id}/reject
+	POST /api/v1/comments/{id}/reopen
+	POST /api/v1/comments/{id}/reply
+	POST /api/v1/comments/{id}/resolve
+	POST /api/v1/credential-grants/{id}/revoke
+	POST /api/v1/credential-requests/machine-lookup
+	POST /api/v1/credential-requests/{id}/approve
+	POST /api/v1/credential-requests/{id}/deny
+	POST /api/v1/credential-requests/{id}/dismiss
+	POST /api/v1/delivery-rank
+	POST /api/v1/issues
+	POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert
+	POST /api/v1/issues/{key}/artifacts/{slug}/versions
+	POST /api/v1/issues/{key}/asks
+	POST /api/v1/issues/{key}/claim
+	POST /api/v1/issues/{key}/comments
+	POST /api/v1/issues/{key}/constraints
+	POST /api/v1/issues/{key}/handoffs/{phase}
+	POST /api/v1/issues/{key}/messages
+	POST /api/v1/issues/{key}/nodes/{id}/findings
+	POST /api/v1/issues/{key}/nodes/{id}/pointers
+	POST /api/v1/issues/{key}/nodes/{id}/settle
+	POST /api/v1/issues/{key}/nodes/{id}/state
+	POST /api/v1/issues/{key}/result-carries
+	POST /api/v1/issues/{key}/result-carries/dry-run
+	POST /api/v1/issues/{key}/results
+	POST /api/v1/issues/{key}/results/dry-run
+	POST /api/v1/issues/{key}/risks
+	POST /api/v1/issues/{key}/status-change
+	POST /api/v1/markdown/file-round-trip
+	POST /api/v1/markdown/round-trip
+	POST /api/v1/me/agent-tokens
+	POST /api/v1/me/inbox/dismiss
+	POST /api/v1/me/inbox/dismiss-by-type
+	POST /api/v1/me/inbox/read
+	POST /api/v1/me/inbox/read-by-type
+	POST /api/v1/messages/{id}/deliveries
+	POST /api/v1/messages/{id}/deliveries/{attempt}/accept
+	POST /api/v1/messages/{id}/reply
+	POST /api/v1/projects/{key}/architecture-source/sync
+	POST /api/v1/projects/{key}/architecture-sources/sync
+	POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync
+	POST /api/v1/projects/{key}/artifacts/{slug}/versions
+	POST /api/v1/projects/{key}/delivery-rank
+	POST /api/v1/projects/{key}/related
+	POST /api/v1/projects/{key}/results
+	POST /api/v1/results/{id}/retract
+	POST /api/v2/agents/{session_id}/artifacts
+	POST /api/v2/agents/{session_id}/comments
+	POST /api/v2/agents/{session_id}/interrupts
+	POST /api/v2/agents/{session_id}/messages
+	POST /api/v2/artifacts/{id}/approval-requests
+	POST /api/v2/artifacts/{id}/asks
+	POST /api/v2/artifacts/{id}/comments
+	POST /api/v2/artifacts/{id}/plan-reviews
+	POST /api/v2/artifacts/{id}/restores
+	POST /api/v2/artifacts/{id}/reviews
+	POST /api/v2/artifacts/{id}/versions
+	POST /api/v2/asks/{id}/instructed-rewrites
+	POST /api/v2/asks/{id}/rewrites
+	POST /api/v2/broadcasts
+	POST /api/v2/comments/{id}/deliveries
+	POST /api/v2/comments/{id}/direct-replies
+	POST /api/v2/comments/{id}/replies
+	POST /api/v2/definitions
+	POST /api/v2/delivery-rank
+	POST /api/v2/deploys
+	POST /api/v2/going-requests
+	POST /api/v2/going-runs
+	POST /api/v2/issues/{key}/asks
+	POST /api/v2/issues/{key}/check-in/reminders
+	POST /api/v2/issues/{key}/close
+	POST /api/v2/issues/{key}/comments
+	POST /api/v2/issues/{key}/constraints
+	POST /api/v2/issues/{key}/handoffs
+	POST /api/v2/issues/{key}/lenses
+	POST /api/v2/issues/{key}/messages
+	POST /api/v2/issues/{key}/node-operations
+	POST /api/v2/issues/{key}/nodes/{id}/findings
+	POST /api/v2/issues/{key}/nodes/{id}/pointers
+	POST /api/v2/issues/{key}/notice-comments
+	POST /api/v2/issues/{key}/parent-approvals
+	POST /api/v2/issues/{key}/result-carries
+	POST /api/v2/issues/{key}/result-carries/dry-run
+	POST /api/v2/issues/{key}/results
+	POST /api/v2/issues/{key}/results/dry-run
+	POST /api/v2/issues/{key}/risks
+	POST /api/v2/issues/{key}/role-failures
+	POST /api/v2/issues/{key}/status-writes
+	POST /api/v2/issues/{key}/tasks/{task}/release/close
+	POST /api/v2/issues/{key}/tasks/{task}/release/open
+	POST /api/v2/issues/{key}/workflow/prepared-pull-check
+	POST /api/v2/machine-login-lookups
+	POST /api/v2/markdown-file-round-trips
+	POST /api/v2/markdown-round-trips
+	POST /api/v2/me/agent-tokens
+	POST /api/v2/me/push-subscriptions
+	POST /api/v2/messages/{id}/deliveries
+	POST /api/v2/messages/{id}/replies
+	POST /api/v2/priorities
+	POST /api/v2/projects
+	POST /api/v2/projects/{key}/architecture-syncs
+	POST /api/v2/projects/{key}/delivery-rank
+	POST /api/v2/projects/{key}/legion-outages
+	POST /api/v2/projects/{key}/related-searches
+	POST /api/v2/projects/{key}/spec-check-results
+	POST /api/v2/search-records/{id}/opened-hits
+	POST /api/v2/session-moves
+	POST /api/v2/session-moves/assign
+	POST /api/v2/session-moves/consume
+	PUT /api/internal/agents/{session_id}/unsubscribe-requests/{event_id}/report
+	PUT /api/internal/issues/{key}/attestations/{generation}/{task}/{attester}/{place}
+	PUT /api/internal/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}
+	PUT /api/internal/issues/{key}/role-holders
+	PUT /api/internal/issues/{key}/runs/{run}/launches/{number}
+	PUT /api/internal/issues/{key}/waits/{id}
+	PUT /api/internal/projects/{key}/controller
+	PUT /api/internal/projects/{key}/fence
+	PUT /api/internal/projects/{key}/privacy/acks/{store}
+	PUT /api/v1/asks/{id}/agreement
+	PUT /api/v1/asks/{id}/asked-of
+	PUT /api/v1/asks/{id}/followers/{session_id}
+	PUT /api/v1/comments/{id}/followers/{session_id}
+	PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}
+	PUT /api/v1/issues/{key}/design-gates
+	PUT /api/v1/issues/{key}/plans/{id}
+	PUT /api/v1/issues/{key}/steps/{id}
+	PUT /api/v1/issues/{key}/steps/{id}/commit-set
+	PUT /api/v1/issues/{key}/steps/{id}/experiment
+	PUT /api/v1/issues/{key}/steps/{id}/rating
+	PUT /api/v1/me/agents/{session_id}/state
+	PUT /api/v1/me/documents/{id}/read
+	PUT /api/v1/me/issues/{key}/state
+	PUT /api/v1/me/threads/{id}/read
+	PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}
+	PUT /api/v1/projects/{key}/controller
+	PUT /api/v1/projects/{key}/default-assignee
+	PUT /api/v1/projects/{key}/default-repository
+	PUT /api/v1/projects/{key}/gated-steps
+	PUT /api/v1/projects/{key}/legion/daemon
+	PUT /api/v1/projects/{key}/proven-sessions
+	PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}
+	PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report
+	PUT /api/v2/asks/{id}/followers/{session_id}
+	PUT /api/v2/asks/{id}/rewrite
+	PUT /api/v2/asks/{id}/state
+	PUT /api/v2/comments/{id}/body
+	PUT /api/v2/comments/{id}/deliveries/{attempt}/state
+	PUT /api/v2/comments/{id}/followers/{session_id}
+	PUT /api/v2/comments/{id}/state
+	PUT /api/v2/credential-requests/{id}/state
+	PUT /api/v2/going-requests/{id}/cancellation
+	PUT /api/v2/going-runs/{id}/plan-review
+	PUT /api/v2/going-runs/{id}/reversal
+	PUT /api/v2/going-runs/{id}/state
+	PUT /api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}
+	PUT /api/v2/issues/{key}/claim
+	PUT /api/v2/issues/{key}/decisions/{block_id}/state
+	PUT /api/v2/issues/{key}/nodes/{id}/state
+	PUT /api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}
+	PUT /api/v2/issues/{key}/role-holder-session-set
+	PUT /api/v2/issues/{key}/role-holder-set
+	PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution
+	PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}
+	PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}
+	PUT /api/v2/issues/{key}/runs/{run}/reports
+	PUT /api/v2/issues/{key}/state
+	PUT /api/v2/issues/{key}/steps/{id}
+	PUT /api/v2/issues/{key}/steps/{id}/commit-set
+	PUT /api/v2/issues/{key}/steps/{id}/experiment
+	PUT /api/v2/issues/{key}/steps/{id}/rating
+	PUT /api/v2/issues/{key}/workflow/import
+	PUT /api/v2/issues/{key}/workflow/import/continuation
+	PUT /api/v2/issues/{key}/workflow/waits/{id}
+	PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement
+	PUT /api/v2/members/{email}
+	PUT /api/v2/messages/{id}/deliveries/{attempt}/state
+	PUT /api/v2/projects/{key}/access
+	PUT /api/v2/projects/{key}/access/persons/{email}
+	PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}
+	PUT /api/v2/projects/{key}/controller
+	PUT /api/v2/projects/{key}/legion/daemon
+	PUT /api/v2/projects/{key}/legion/fence
+	PUT /api/v2/projects/{key}/privacy-state/acks/{store}
+	PUT /api/v2/projects/{key}/spec-sources/{owner}/{repo}
+	PUT /api/v2/results/{id}/state
+	PUT /api/v2/results/{id}/supersession
+	PUT /api/v2/settings/delivery
+	PUT /api/v2/settings/new-issue
+FAIL	github.com/sjawhar/envoy/internal/dispatch/api/tests/workflow	13.564s
+FAIL

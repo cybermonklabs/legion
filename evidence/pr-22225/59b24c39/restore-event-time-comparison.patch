@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/workflowstore/task_pull_head.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_pull_head.go
+@@ -183,7 +183,7 @@
+ 		       case when ` + commitReadMarked("h") + ` then 0 else coalesce(h.pull_repository_id, 0) end,
+ 		       case when ` + commitReadMarked("h") + ` then 0 else coalesce(h.pull_request_id, 0) end,
+ 		       case when h.signed_launch_observation is null or h.base_sha_unordered then false
+-		            else ` + store.RecordedPullRequestLaunchFacts + ` = ` + store.PullRequestLaunchFacts + ` end
++		            else h.signed_launch_observation = ` + store.PullRequestLaunchObservation + ` end
+ 		from pull_request_heads h` + store.PullRequestRepositoryProofJoins
+ 
+ func scanTaskPullHead(row pgx.Row) (TaskPullHead, error) {

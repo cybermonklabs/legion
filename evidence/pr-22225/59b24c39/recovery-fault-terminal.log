@@ -1,0 +1,15 @@
+testdb: took 2 of 4 test connection slots on 127.0.0.1:25432 after 0s; slot key 7726158741180842029
+storetest: Open's template dispatch_shared_v1_16f076603c346b20_a942b37ccfaf on 127.0.0.1:25432 found in 82ms
+=== RUN   TestSignedLaunchRecoveryContinuesPastAnUnreadablePull
+=== PAUSE TestSignedLaunchRecoveryContinuesPastAnUnreadablePull
+=== CONT  TestSignedLaunchRecoveryContinuesPastAnUnreadablePull
+storetest: the sweep of the databases that ended runs left ended (run 9082addc535a442a, pid 781464): 0 dropped, 0 kept, 0 failed
+    intakes_test.go:30: storetest: dispatch_test_run_9082addc535a442a_84fab852eed24cb1 cloned from dispatch_shared_v1_16f076603c346b20_a942b37ccfaf in 695ms
+    intakes_test.go:58: the first hold visited [1 2] and returned context deadline exceeded, want [1 2 3] and cancellation
+--- FAIL: TestSignedLaunchRecoveryContinuesPastAnUnreadablePull (0.76s)
+FAIL
+write oracle: 0 commits checked, 0 misses
+storetest clones: n=1 wait_s=0.006 wait_max_s=0.006 create_s=0.688 create_max_s=0.688 open_s=0.022 in_progress_s=0.717 tests_s=0.763
+storetest: shared templates on 127.0.0.1:25432 after this binary's tests: dispatch_shared_v1_16f076603c346b20_a942b37ccfaf
+FAIL	github.com/sjawhar/envoy/internal/dispatch/delivery	1.116s
+FAIL

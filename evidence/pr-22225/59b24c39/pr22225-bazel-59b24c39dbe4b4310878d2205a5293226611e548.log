@@ -1,0 +1,1653 @@
+legion-remote-test: 12:06:36Z +0s ref 18b283ff099cdb06a54104cfc7af10721701e17c, run 20270102T120530Z-18b283ff099c-9b13, class build-nosandbox-spot, image us-west1-docker.pkg.dev/theorem-agent-infra/legion/remote-test@sha256:1b08b1b3a486c8410ef06bcb86590ab77f12298406bfe34151c257f8432427f2, 60 CPUs visible, kernel 6.18.66+, AppArmor cri-containerd.apparmor.d (enforce)
+legion-remote-test: 12:06:36Z +0s bucket: theorem-build-io-us-central1, this pod's BUILD_IO_BUCKET
+legion-remote-test: 12:06:36Z +0s image holds 20 of the 21 apt packages, not postgresql-client-18
+legion-remote-test: 12:06:39Z +3s deb set: postgresql-client-18 from gs://theorem-build-io-us-central1/out/legion/assets/debs/d13c5d8dcf6892a5358f378f22cde42e8eb3395e07447cf703fb380cc4fb1e06.tar, installed by apt from its signed PGDG index, nothing fetched
+legion-remote-test: 12:06:39Z +3s image holds node 22.23.5 (sha256 cdeb8670a0c8…) at this runner's pin: download skipped
+legion-remote-test: 12:06:39Z +3s asset copy: go1.27.5.linux-amd64.tar.gz from gs://theorem-build-io-us-central1/out/legion/assets/sha256/174b28eaedab…, no fetch from go.dev
+go version go1.27.5 linux/amd64
+legion-remote-test: 12:06:41Z +5s image holds jj 0.46.0-sami.20261125-112159 (sha256 30d788fe0794…), not this runner's pin (.github/ci-tools.yaml, sha256 02edb411aecc…): downloading
+legion-remote-test: 12:06:41Z +5s tool jj: ar-ghcr-remote served 29635304 bytes sha256 02edb411aecc
+legion-remote-test: 12:06:42Z +6s toolchain: go1.27.5, bun 1.4.4, node v22.23.5, npm 10.9.9, git version 2.53.0, tmux 3.5a, jj 0.48.0-sami.20261222-110855-05b1cbef8b0ddf7bbbe64211e4a135ba1769f84e
+legion-remote-test: 12:06:42Z +6s image holds gh 2.98.0 (sha256 3b8ac6b30336…), and this run installs no gh (no --pr-base): removed it, so the pod has no gh
+legion-remote-test: 12:06:54Z +18s source: from the build I/O bucket over Private Google Access, no fetch from github.com: in/legion-remote-test/src/history-b31216acb54cf2a005c183c4292decfe125b1f6a-20270102.bundle, in/legion-remote-test/src/run-20270102T120530Z-18b283ff099c-9b13.bundle and 1 tip pack(s); 258155 non-blob objects across the staged histories
+legion-remote-test: 12:06:59Z +23s checked out 18b283ff099cdb06a54104cfc7af10721701e17c test(dispatch): the issue list tests owe no event when their server starts (INFRA-6469) (MAIN REPAIR) (#22479)
+legion-remote-test: 12:06:59Z +23s input candidate object legion/pr22225/59b24c39dbe4b4310878d2205a5293226611e548.bundle generation 1798891500070067 size 95111 sha256 bc6537e76b142f09dcf514832329f752aca5d4cd332eb08b3d08b984737c5b72
+legion-remote-test: 12:06:59Z +23s instruction counter: the checkout has no bazel/qemu/packages.lock.json, so none is installed
+legion-remote-test: 12:06:59Z +23s services: PostgreSQL 18.6 (Debian 18.6-1.pgdg12+2), max_connections 1255, shared_preload_libraries [pg_textsearch], nats-server 2.15.4 with JetStream
+legion-remote-test: 12:06:59Z +23s the sidecar allows 10 prepared transactions
+legion-remote-test: 12:07:03Z +27s go cache: restored gs://theorem-build-io-us-central1/out/legion/gocache/v2/go1.27.5/sh.tar.gz, generation 1798891580935188: 108203202 compressed bytes, 8812 entries, in 3 s; expired test results and refreshed trim.txt
+legion-remote-test: 12:07:03Z +27s --store-key: /work/bin/rt-store (RT_STORE) stores under gs://theorem-build-io/out/legion/scored/20270102T120530Z-18b283ff099c-9b13/, which holds 0 names; uid 1000 listed it
+legion-remote-test: 12:07:03Z +27s --shm 8Gi: /dev/shm is tmpfs of 8589934592 bytes
+legion-remote-test: 12:07:07Z +31s go module cache: gs://theorem-build-io-us-central1/out/legion/gomod/781f7304d87e055efe8bfddad0663335445cb2c33a9f72ce0c6b6df821d33ae0.tar as the command's first GOPROXY, file:///work/gomodproxy
+legion-remote-test: 12:07:07Z +31s setup done: since the pod started its network received 1236447147 bytes and sent 3834713 bytes, every interface but lo
+legion-remote-test: 12:07:07Z +31s running in . as uid 1000: launch_candidate=59b24c39dbe4b4310878d2205a5293226611e548
+launch_tree=30f5d652fa35f0aa0cc24ca559bc97a602c045ef
+set -euo pipefail
+
+bundle=${RT_INPUTS:?}/candidate
+base=18b283ff099cdb06a54104cfc7af10721701e17c
+ref=refs/heads/fix/infra-3570-assigned-pull
+test "$(git rev-parse HEAD)" = "$base"
+git bundle verify "$bundle"
+git fetch --no-tags "$bundle" "$ref"
+git switch --detach "$launch_candidate"
+test "$(git rev-parse HEAD^{tree})" = "$launch_tree"
+git merge-base --is-ancestor "$base" "$launch_candidate"
+git diff --check "$base" "$launch_candidate"
+printf 'Tested commit %s and tree %s\n' "$launch_candidate" "$launch_tree"
+
+bindir=$RUNNER_TEMP/pr22225-bin
+mkdir -p "$bindir" /work/pr22225-results
+source .github/scripts/ci-tools.sh
+ci_tools_fetch bazel "$bindir/bazel"
+chmod 755 "$bindir/bazel"
+/work/bin/rt-npm-cache bun install --frozen-lockfile --ignore-scripts
+snapshots=$(mktemp -d "$RUNNER_TEMP/pr22225-base.XXXXXX")/snapshots
+python3 bazel/stage-change-base.py --fetch-missing-blobs "$base" "$snapshots"
+source bazel/full-suite.sh
+resources=$(full_suite_resource_args /sys/fs/cgroup)
+mapfile -t resources_args <<< "$resources"
+"$bindir/bazel" run --config=ci "${resources_args[@]}" //:gazelle
+git diff --exit-code -- ':(glob)**/BUILD.bazel' BUILD.bazel
+
+bazel_test() {
+  local group=$1
+  shift
+  "$bindir/bazel" test --config=ci --config=go-tag-action-reuse --keep_going \
+    --nocache_test_results --remote_download_minimal "${resources_args[@]}" \
+    "--repo_env=LEGION_BASE_SHA=$base" --repo_env=LEGION_BASE_KIND=merged-range \
+    "--repo_env=LEGION_BASE_SNAPSHOTS=$snapshots" "--build_metadata=COMMIT_SHA=$launch_candidate" \
+    "--build_event_json_file=/work/pr22225-results/$group.bep.json" \
+    "$@" 2>&1 | tee "/work/pr22225-results/$group.log"
+}
+
+workflow_status=0
+bazel_test workflow \
+  //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test \
+  //packages/envoy/internal/dispatch/delivery:delivery_test \
+  //packages/envoy/internal/dispatch/store:store_migration_files_test \
+  //packages/envoy:edited_migrations \
+  //packages/envoy:squawk_migrations \
+  //packages/envoy/internal/dispatch/api/tests/issues:source_guards_test \
+  //packages/envoy/cmd/dispatch:dispatch_previous_schema_test \
+  //packages/envoy/cmd/dispatch:openapi_check \
+  //packages/envoy/cmd/dispatch:openapi_hooks_check \
+  //:changelog_fragments_test \
+  //:gazelle_test || workflow_status=$?
+
+legion_status=0
+bazel_test legion --local_test_jobs=1 \
+  //packages/envoy/internal/dispatch/api/tests/legion:legion_test || legion_status=$?
+printf 'Suite exit status: workflow=%s legion=%s\n' "$workflow_status" "$legion_status"
+test "$workflow_status" = 0 && test "$legion_status" = 0
+legion-remote-test: the test command runs on CPUs 2-17
+/work/in/candidate is okay
+The bundle contains this ref:
+59b24c39dbe4b4310878d2205a5293226611e548 refs/heads/fix/infra-3570-assigned-pull
+The bundle requires these 5 refs:
+f414c9ea5bf7c5e466f62c8e028c04fd4fd80602 
+f8866ebe85543faf10dc40e0bfc97fac24dd4cf7 
+fcb281e9559d46700e44935c8c62b2bf130b4bff 
+05d81a8b1ce1220d7fdedc67efd3f5ff7c5bbedc 
+18b283ff099cdb06a54104cfc7af10721701e17c 
+The bundle uses this hash algorithm: sha1
+From /work/in/candidate
+ * branch                  fix/infra-3570-assigned-pull -> FETCH_HEAD
+Previous HEAD position was 18b283ff09 test(dispatch): the issue list tests owe no event when their server starts (INFRA-6469) (MAIN REPAIR) (#22479)
+HEAD is now at 59b24c39db Require signed facts for every assigned pull launch
+Tested commit 59b24c39dbe4b4310878d2205a5293226611e548 and tree 30f5d652fa35f0aa0cc24ca559bc97a602c045ef
+ci-tools: bazel: github-release served the bytes, sha256 bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8fa
+legion-remote-test: npm tarballs: gs://theorem-build-io-us-central1/out/legion/npm-tarballs/v1/x86_64/bc5e4cec36cfdeb8e08edf55992b35fc4cf49e24793b183cb1d43f6a251d4138.tar: hit, 1118 tarballs
+bun install v1.4.4 (38afee6c8)
+Resolving dependencies
+Resolved, downloaded and extracted [18]
+
++ @biomejs/biome@2.5.15
++ @nats-io/jetstream@3.5.0
++ @nats-io/transport-node@3.5.0
++ @types/bun@1.4.2
++ @types/spdx-expression-parse@3.0.0
++ @typescript/native-preview@7.0.0-dev.20260707.2
++ dependency-cruiser@18.9.0
++ knip@6.49.0
++ markdownlint-cli2@0.24.2
++ markdownlint-cli2-formatter-json@0.0.10
++ mdast-util-from-markdown@2.0.3
++ mdast-util-frontmatter@2.0.1
++ mdast-util-gfm@3.1.0
++ micromark-extension-frontmatter@2.0.0
++ micromark-extension-gfm@3.0.0
++ prosemirror-model@1.25.11
++ spdx-expression-parse@3.0.1
++ spdx-license-list@6.12.0
++ tree-sitter-bash@0.25.1
++ typescript@5.9.3
++ web-tree-sitter@0.25.10
+
+1121 packages installed [2.07s]
+
+Blocked 1 postinstall. Run `bun pm untrusted` for details.
+legion-remote-test: bun install --frozen-lockfile --ignore-scripts passed with the npm cache https://us-central1-npm.pkg.dev/theorem-agent-infra/npmjs/ through this pod's tarball server; 1118 tarballs from the bucket's archive, 0 from the npm cache
+Staged 9 change-base snapshots for 18b283ff099cdb06a54104cfc7af10721701e17c in /work/runner-temp/pr22225-base.hcd94k/snapshots
+Extracting Bazel installation...
+Starting local Bazel server (8.9.0) and connecting to it...
+Computing main repo mapping: 
+Computing main repo mapping: 
+Computing main repo mapping: 
+Computing main repo mapping: 
+Computing main repo mapping: 
+Computing main repo mapping: 
+Loading: 
+Loading: 2 packages loaded
+Loading: 2 packages loaded
+    currently loading: 
+Loading: 2 packages loaded
+    currently loading: 
+Loading: 2 packages loaded
+    currently loading: 
+Loading: 2 packages loaded
+    currently loading: 
+Loading: 2 packages loaded
+    currently loading: 
+Loading: 2 packages loaded
+    currently loading: 
+Analyzing: target //:gazelle (3 packages loaded, 0 targets configured)
+Analyzing: target //:gazelle (3 packages loaded, 0 targets configured)
+
+Analyzing: target //:gazelle (95 packages loaded, 1492 targets configured)
+
+Analyzing: target //:gazelle (96 packages loaded, 1504 targets configured)
+
+Analyzing: target //:gazelle (96 packages loaded, 1504 targets configured)
+
+Analyzing: target //:gazelle (96 packages loaded, 1504 targets configured)
+
+Analyzing: target //:gazelle (96 packages loaded, 1504 targets configured)
+
+Analyzing: target //:gazelle (96 packages loaded, 1504 targets configured)
+
+Analyzing: target //:gazelle (96 packages loaded, 1504 targets configured)
+
+Analyzing: target //:gazelle (96 packages loaded, 1504 targets configured)
+
+Analyzing: target //:gazelle (96 packages loaded, 1504 targets configured)
+
+Analyzing: target //:gazelle (151 packages loaded, 1663 targets configured)
+
+Analyzing: target //:gazelle (156 packages loaded, 16995 targets configured)
+
+Analyzing: target //:gazelle (156 packages loaded, 16995 targets configured)
+
+INFO: Analyzed target //:gazelle (242 packages loaded, 17378 targets configured).
+[1 / 1] no actions running
+[21 / 87] GoToolchainBinaryBuild external/rules_go++go_sdk+main___download_0_linux_amd64/builder [for tool]; 1s processwrapper-sandbox
+[21 / 87] GoToolchainBinaryBuild external/rules_go++go_sdk+main___download_0_linux_amd64/builder [for tool]; 10s processwrapper-sandbox
+[22 / 87] [Prepa] Creating symlink external/rules_go++go_sdk+main___download_0_linux_amd64/pack_reset/pack.exe [for tool]
+[24 / 87] GoStdlib external/rules_go+/stdlib_/pkg [for tool]; 1s processwrapper-sandbox ... (2 actions running)
+[24 / 87] GoStdlib external/rules_go+/stdlib_/pkg [for tool]; 11s processwrapper-sandbox ... (2 actions running)
+[25 / 87] GoStdlib external/rules_go+/stdlib_/pkg [for tool]; 14s processwrapper-sandbox ... (2 actions, 1 running)
+[55 / 87] GoCompilePkg external/gazelle++go_deps+com_github_bazelbuild_buildtools/build/build.a [for tool]; 0s processwrapper-sandbox ... (2 actions, 1 running)
+[84 / 87] GoCompilePkg external/gazelle+/language/go/go.a; 0s processwrapper-sandbox
+[86 / 87] GoLink external/gazelle+/cmd/gazelle/gazelle_/gazelle; 0s processwrapper-sandbox
+INFO: Found 1 target...
+Target //:gazelle up-to-date:
+  /work/cache/bazel/_bazel_bun/2bd5314ca2b4b740fe4d36ea875ee902/execroot/_main/bazel-out/k8-fastbuild/bin/gazelle-runner.bash
+  /work/cache/bazel/_bazel_bun/2bd5314ca2b4b740fe4d36ea875ee902/execroot/_main/bazel-out/k8-fastbuild/bin/gazelle
+INFO: Elapsed time: 104.859s, Critical Path: 48.18s
+INFO: 87 processes: 23 internal, 64 processwrapper-sandbox.
+INFO: Build completed successfully, 87 total actions
+INFO: Running command line: /work/cache/bazel/_bazel_bun/2bd5314ca2b4b740fe4d36ea875ee902/execroot/_main/bazel-out/k8-fastbuild/bin/gazelle
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Loading: 5 packages loaded
+    currently loading: packages/envoy
+Analyzing: 58 targets (6 packages loaded)
+WARNING: Build options --define, --experimental_output_paths, --modify_execution_info, and 2 more have changed, discarding analysis cache (this can be expensive, see https://bazel.build/advanced/performance/iteration-speed).
+Analyzing: 58 targets (6 packages loaded, 0 targets configured)
+Analyzing: 58 targets (6 packages loaded, 0 targets configured)
+
+Analyzing: 58 targets (590 packages loaded, 19315 targets configured)
+
+WARNING: Download from file:/nonexistent/jq-5942c9b0934e510ee61eb3e30273f1b3fe2590df93933a93d7c58b81d19c8ff5 failed: class java.io.FileNotFoundException /nonexistent/jq-5942c9b0934e510ee61eb3e30273f1b3fe2590df93933a93d7c58b81d19c8ff5 (No such file or directory)
+Analyzing: 58 targets (1251 packages loaded, 36202 targets configured)
+
+WARNING: Download from file:/nonexistent/duckdb-47d96c334a04beb3b6b9d6571eb49b97af9f6ab2d4f96d4d8eb9a3f406962117 failed: class java.io.FileNotFoundException /nonexistent/duckdb-47d96c334a04beb3b6b9d6571eb49b97af9f6ab2d4f96d4d8eb9a3f406962117 (No such file or directory)
+WARNING: Download from file:/nonexistent/bun-10702245766b225e70bbf6235fd6b47214fd94b4760d00ffaed8ab0df57ac235 failed: class java.io.FileNotFoundException /nonexistent/bun-10702245766b225e70bbf6235fd6b47214fd94b4760d00ffaed8ab0df57ac235 (No such file or directory)
+Analyzing: 58 targets (1473 packages loaded, 46656 targets configured)
+
+WARNING: Download from file:/nonexistent/squawk-52aca7f94616f2fee276d6815ed96d34f307e74227166a20ff3f7318d56369ca failed: class java.io.FileNotFoundException /nonexistent/squawk-52aca7f94616f2fee276d6815ed96d34f307e74227166a20ff3f7318d56369ca (No such file or directory)
+WARNING: Download from file:/nonexistent/changie-eab168c8287a6e91912e1c02e5260911232d945bfd3c89d8a0e1ace6bb7b6161 failed: class java.io.FileNotFoundException /nonexistent/changie-eab168c8287a6e91912e1c02e5260911232d945bfd3c89d8a0e1ace6bb7b6161 (No such file or directory)
+Analyzing: 58 targets (1488 packages loaded, 69698 targets configured)
+[5 / 7] Compiling bazel/sh/test-path-refuse.c; 0s processwrapper-sandbox
+Analyzing: 58 targets (1630 packages loaded, 72938 targets configured)
+[10 / 11] Linking bazel/sh/test_path_refuse; 0s processwrapper-sandbox
+Analyzing: 58 targets (1689 packages loaded, 74340 targets configured)
+[10 / 11] Linking bazel/sh/test_path_refuse; 1s processwrapper-sandbox
+Analyzing: 58 targets (1920 packages loaded, 75632 targets configured)
+[78 / 145] Linking bazel/sh/test_path_refuse; 2s processwrapper-sandbox
+Analyzing: 58 targets (2280 packages loaded, 77952 targets configured)
+[78 / 145] Linking bazel/sh/test_path_refuse; 3s processwrapper-sandbox
+Analyzing: 58 targets (2553 packages loaded, 79713 targets configured)
+[78 / 145] Linking bazel/sh/test_path_refuse; 4s processwrapper-sandbox ... (2 actions running)
+Analyzing: 58 targets (2759 packages loaded, 81144 targets configured)
+[78 / 145] Linking bazel/sh/test_path_refuse; 5s processwrapper-sandbox ... (2 actions running)
+Analyzing: 58 targets (2849 packages loaded, 82328 targets configured)
+[258 / 602] Linking bazel/sh/test_path_refuse; 6s processwrapper-sandbox ... (2 actions running)
+Analyzing: 58 targets (2902 packages loaded, 82734 targets configured)
+[1,085 / 4,514] Linking bazel/sh/test_path_refuse; 7s processwrapper-sandbox ... (4 actions, 3 running)
+Analyzing: 58 targets (2902 packages loaded, 82734 targets configured)
+[1,747 / 6,857] Linking bazel/sh/test_path_refuse; 9s processwrapper-sandbox ... (2 actions running)
+Analyzing: 58 targets (2902 packages loaded, 82734 targets configured)
+[1,747 / 6,857] Linking bazel/sh/test_path_refuse; 10s processwrapper-sandbox ... (2 actions running)
+INFO: Analyzed 58 targets (2904 packages loaded, 84805 targets configured).
+[2,091 / 12,613] Linking bazel/sh/test_path_refuse; 11s processwrapper-sandbox ... (11 actions, 6 running)
+INFO: From Compiling bazel/postgres/fixed_clock.c:
+bazel/postgres/fixed_clock.c:1:9: warning: '_GNU_SOURCE' macro redefined [-Wmacro-redefined]
+    1 | #define _GNU_SOURCE
+      |         ^
+<command line>:24:9: note: previous definition is here
+   24 | #define _GNU_SOURCE 1
+      |         ^
+1 warning generated.
+[2,115 / 12,659] Linking bazel/sh/test_path_refuse; 12s processwrapper-sandbox ... (4 actions running)
+[2,117 / 12,661] GoToolchainBinaryBuild external/rules_go++go_sdk+main___download_0_linux_amd64/builder [for tool]; 10s processwrapper-sandbox ... (3 actions, 2 running)
+[2,118 / 12,661] 1 / 58 tests; GoToolchainBinaryBuild external/rules_go++go_sdk+main___download_0_linux_amd64/builder [for tool]; 11s processwrapper-sandbox ... (3 actions running)
+[2,119 / 12,661] 2 / 58 tests; GoToolchainBinaryBuild external/rules_go++go_sdk+main___download_0_linux_amd64/builder [for tool]; 12s processwrapper-sandbox ... (2 actions running)
+[2,119 / 12,661] 2 / 58 tests; GoToolchainBinaryBuild external/rules_go++go_sdk+main___download_0_linux_amd64/builder [for tool]; 21s processwrapper-sandbox ... (2 actions running)
+[2,120 / 12,661] 2 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 20s processwrapper-sandbox ... (3 actions, 1 running)
+[2,314 / 12,661] 2 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 21s processwrapper-sandbox ... (16 actions, 15 running)
+[2,427 / 12,661] 2 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 22s processwrapper-sandbox ... (16 actions, 15 running)
+[2,622 / 12,661] 2 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 23s processwrapper-sandbox ... (16 actions, 15 running)
+[2,827 / 12,661] 2 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 24s processwrapper-sandbox ... (16 actions, 15 running)
+[2,947 / 12,661] 2 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 25s processwrapper-sandbox ... (16 actions, 15 running)
+[3,129 / 12,661] 2 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 26s processwrapper-sandbox ... (16 actions, 15 running)
+[3,343 / 12,661] 2 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 27s processwrapper-sandbox ... (16 actions, 15 running)
+[3,517 / 12,661] 2 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 28s processwrapper-sandbox ... (16 actions, 15 running)
+[3,665 / 12,661] 2 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 29s processwrapper-sandbox ... (16 actions, 15 running)
+[3,776 / 12,661] 2 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 30s processwrapper-sandbox ... (16 actions, 15 running)
+[3,912 / 12,661] 2 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 31s processwrapper-sandbox ... (16 actions, 15 running)
+[4,015 / 12,661] 2 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 32s processwrapper-sandbox ... (16 actions, 15 running)
+[4,120 / 12,661] 2 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 33s processwrapper-sandbox ... (16 actions, 15 running)
+[4,199 / 12,661] 2 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 34s processwrapper-sandbox ... (16 actions, 15 running)
+[4,249 / 12,661] 2 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 35s processwrapper-sandbox ... (16 actions, 15 running)
+[4,368 / 12,661] 2 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 36s processwrapper-sandbox ... (16 actions, 15 running)
+[4,440 / 12,661] 2 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 37s processwrapper-sandbox ... (15 actions, 14 running)
+[4,493 / 12,662] 2 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 38s processwrapper-sandbox ... (16 actions, 15 running)
+[4,582 / 12,662] 2 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 39s processwrapper-sandbox ... (16 actions, 15 running)
+[4,652 / 12,662] 2 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 40s processwrapper-sandbox ... (15 actions, 14 running)
+[4,741 / 12,662] 2 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 41s processwrapper-sandbox ... (16 actions, 15 running)
+[4,835 / 12,662] 2 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 42s processwrapper-sandbox ... (16 actions, 15 running)
+[4,882 / 12,662] 2 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 43s processwrapper-sandbox ... (16 actions, 15 running)
+[4,933 / 12,662] 2 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 44s processwrapper-sandbox ... (15 actions, 14 running)
+[4,994 / 12,662] 2 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 45s processwrapper-sandbox ... (16 actions, 15 running)
+[5,047 / 12,662] 2 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 46s processwrapper-sandbox ... (16 actions, 15 running)
+[5,103 / 12,662] 2 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 48s processwrapper-sandbox ... (16 actions, 15 running)
+[5,143 / 12,662] 2 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 49s processwrapper-sandbox ... (16 actions, 15 running)
+[5,198 / 12,662] 2 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 50s processwrapper-sandbox ... (16 actions, 15 running)
+[5,276 / 12,662] 3 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 51s processwrapper-sandbox ... (16 actions, 15 running)
+[5,340 / 12,662] 3 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 52s processwrapper-sandbox ... (16 actions, 15 running)
+[5,394 / 12,662] 3 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 53s processwrapper-sandbox ... (16 actions, 14 running)
+[5,456 / 12,662] 3 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 54s processwrapper-sandbox ... (16 actions, 15 running)
+[5,555 / 12,663] 3 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 55s processwrapper-sandbox ... (16 actions running)
+[5,661 / 12,663] 3 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 56s processwrapper-sandbox ... (16 actions, 15 running)
+[5,767 / 12,663] 3 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 57s processwrapper-sandbox ... (16 actions, 15 running)
+[5,849 / 12,663] 3 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 58s processwrapper-sandbox ... (15 actions, 14 running)
+[5,915 / 12,663] 3 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 59s processwrapper-sandbox ... (16 actions, 15 running)
+[6,008 / 12,663] 3 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 60s processwrapper-sandbox ... (16 actions, 15 running)
+INFO: From Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @@+dispatch_release_sources+dispatch_previous_release_source//:release:
+bun install v1.4.4 (38afee6c8)
+Resolving dependencies
+Resolved, downloaded and extracted [18]
+
++ @biomejs/biome@2.5.15
++ @nats-io/jetstream@3.5.0
++ @nats-io/transport-node@3.5.0
++ @types/bun@1.4.2
++ @types/spdx-expression-parse@3.0.0
++ @typescript/native-preview@7.0.0-dev.20260707.2
++ dependency-cruiser@18.9.0
++ knip@6.49.0
++ markdownlint-cli2@0.24.2
++ markdownlint-cli2-formatter-json@0.0.10
++ mdast-util-from-markdown@2.0.3
++ mdast-util-frontmatter@2.0.1
++ mdast-util-gfm@3.1.0
++ micromark-extension-frontmatter@2.0.0
++ micromark-extension-gfm@3.0.0
++ prosemirror-model@1.25.11
++ spdx-expression-parse@3.0.1
++ spdx-license-list@6.12.0
++ tree-sitter-bash@0.25.1
++ typescript@5.9.3
++ web-tree-sitter@0.25.10
+
+817 packages installed [1055.00ms]
+
+Blocked 1 postinstall. Run `bun pm untrusted` for details.
+check-optional-packages: looked for 18 optional packages
+finalize-cyclic-bins: added node_modules/.bun/update-browserslist-db@1.2.3+d57303656020464d/node_modules/.bin/browserslist -> ../browserslist/cli.js
+finalize-cyclic-bins: added 1 missing cyclic dependency bin link(s)
+go: no module dependencies to download
+[6,086 / 12,663] 3 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 61s processwrapper-sandbox ... (16 actions, 15 running)
+[6,152 / 12,663] 3 / 58 tests; Fetching Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 from source for @dispatch_previous_release_source//:release; 62s processwrapper-sandbox ... (16 actions, 15 running)
+[6,223 / 12,663] 3 / 58 tests; GoCompilePkg external/gazelle++go_deps+com_github_pganalyze_pg_query_go_v6/parser/parser.a; 22s processwrapper-sandbox ... (16 actions, 15 running)
+[6,278 / 12,663] 3 / 58 tests; GoCompilePkg external/gazelle++go_deps+com_github_pganalyze_pg_query_go_v6/parser/parser.a; 23s processwrapper-sandbox ... (15 actions, 14 running)
+[6,353 / 12,663] 3 / 58 tests; GoCompilePkg external/gazelle++go_deps+com_github_pganalyze_pg_query_go_v6/parser/parser.a; 24s processwrapper-sandbox ... (16 actions, 15 running)
+[6,443 / 12,663] 3 / 58 tests; GoCompilePkg external/gazelle++go_deps+com_github_pganalyze_pg_query_go_v6/parser/parser.a; 25s processwrapper-sandbox ... (16 actions, 15 running)
+[6,532 / 12,663] 3 / 58 tests; GoCompilePkg external/gazelle++go_deps+com_github_pganalyze_pg_query_go_v6/parser/parser.a; 26s processwrapper-sandbox ... (16 actions, 15 running)
+[6,622 / 12,663] 3 / 58 tests; GoCompilePkg external/gazelle++go_deps+com_github_pganalyze_pg_query_go_v6/parser/parser.a; 27s processwrapper-sandbox ... (16 actions, 15 running)
+[6,674 / 12,663] 3 / 58 tests; GoCompilePkg external/gazelle++go_deps+com_github_pganalyze_pg_query_go_v6/parser/parser.a; 28s processwrapper-sandbox ... (16 actions, 15 running)
+[6,727 / 12,663] 3 / 58 tests; GoCompilePkg external/gazelle++go_deps+com_github_pganalyze_pg_query_go_v6/parser/parser.a; 29s processwrapper-sandbox ... (16 actions, 15 running)
+[6,793 / 12,663] 3 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 8s processwrapper-sandbox ... (16 actions, 15 running)
+[6,891 / 12,663] 3 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 9s processwrapper-sandbox ... (16 actions, 15 running)
+[6,971 / 12,663] 3 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 10s processwrapper-sandbox ... (16 actions, 15 running)
+[7,012 / 12,663] 3 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 11s processwrapper-sandbox ... (16 actions running)
+[7,066 / 12,663] 3 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 12s processwrapper-sandbox ... (16 actions, 15 running)
+[7,126 / 12,663] 3 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 13s processwrapper-sandbox ... (15 actions, 14 running)
+[7,193 / 12,663] 3 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 14s processwrapper-sandbox ... (16 actions, 15 running)
+[7,252 / 12,663] 3 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 15s processwrapper-sandbox ... (16 actions, 15 running)
+[7,277 / 12,663] 3 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 16s processwrapper-sandbox ... (16 actions, 15 running)
+[7,363 / 12,663] 3 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 17s processwrapper-sandbox ... (16 actions, 15 running)
+[7,423 / 12,663] 3 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 18s processwrapper-sandbox ... (16 actions, 15 running)
+[7,509 / 12,663] 3 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 19s processwrapper-sandbox ... (16 actions, 15 running)
+[7,605 / 12,663] 3 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 20s processwrapper-sandbox ... (16 actions, 15 running)
+[7,687 / 12,663] 3 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 21s processwrapper-sandbox ... (16 actions, 15 running)
+[7,768 / 12,663] 3 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 22s processwrapper-sandbox ... (16 actions, 15 running)
+[7,849 / 12,663] 3 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 23s processwrapper-sandbox ... (16 actions, 15 running)
+[7,929 / 12,663] 3 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 24s processwrapper-sandbox ... (16 actions, 15 running)
+[7,993 / 12,663] 3 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 25s processwrapper-sandbox ... (15 actions, 14 running)
+[8,097 / 12,663] 3 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 26s processwrapper-sandbox ... (16 actions, 15 running)
+[8,217 / 12,663] 3 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 27s processwrapper-sandbox ... (16 actions, 15 running)
+[8,318 / 12,663] 3 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 28s processwrapper-sandbox ... (16 actions, 15 running)
+[8,393 / 12,663] 3 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 29s processwrapper-sandbox ... (16 actions, 15 running)
+[8,454 / 12,663] 3 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 30s processwrapper-sandbox ... (16 actions, 15 running)
+[8,516 / 12,663] 3 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 31s processwrapper-sandbox ... (16 actions, 15 running)
+[8,576 / 12,663] 3 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 32s processwrapper-sandbox ... (16 actions, 15 running)
+[8,658 / 12,663] 3 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 33s processwrapper-sandbox ... (16 actions, 15 running)
+[8,758 / 12,663] 3 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 34s processwrapper-sandbox ... (16 actions, 15 running)
+[8,836 / 12,663] 3 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 35s processwrapper-sandbox ... (16 actions, 14 running)
+[8,891 / 12,663] 3 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 36s processwrapper-sandbox ... (16 actions, 15 running)
+[8,937 / 12,663] 3 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 37s processwrapper-sandbox ... (16 actions, 15 running)
+[8,989 / 12,663] 3 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 39s processwrapper-sandbox ... (16 actions, 15 running)
+[9,070 / 12,663] 3 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 40s processwrapper-sandbox ... (16 actions, 15 running)
+[9,102 / 12,663] 3 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 41s processwrapper-sandbox ... (16 actions, 15 running)
+[9,140 / 12,663] 3 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 42s processwrapper-sandbox ... (16 actions, 15 running)
+[9,173 / 12,663] 3 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 43s processwrapper-sandbox ... (16 actions, 15 running)
+[9,220 / 12,663] 3 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 44s processwrapper-sandbox ... (16 actions, 15 running)
+[9,299 / 12,663] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 45s processwrapper-sandbox ... (16 actions, 15 running)
+[9,378 / 12,663] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 46s processwrapper-sandbox ... (15 actions, 14 running)
+[9,431 / 12,663] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 47s processwrapper-sandbox ... (16 actions, 15 running)
+[9,507 / 12,663] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 48s processwrapper-sandbox ... (16 actions, 15 running)
+[9,544 / 12,663] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 49s processwrapper-sandbox ... (16 actions, 15 running)
+[9,627 / 12,663] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 50s processwrapper-sandbox ... (16 actions running)
+[9,670 / 12,663] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 51s processwrapper-sandbox ... (16 actions running)
+[9,692 / 12,663] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 52s processwrapper-sandbox ... (16 actions, 15 running)
+[9,723 / 12,663] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 53s processwrapper-sandbox ... (16 actions, 15 running)
+[9,750 / 12,663] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 54s processwrapper-sandbox ... (16 actions, 15 running)
+INFO: From Building the migrated PostgreSQL snapshot //bazel/postgres:dispatch_snapshot:
+2027/01/02 12:13:19 INFO dispatch: built an index in the step migration=20261223213700_issues_project_status.up.sql index=public.issues_project_status table=public.issues took=5ms
+2027/01/02 12:13:19 INFO dispatch: built an index in the step migration=20261227095318_block_refs_source_target.up.sql index=public.block_refs_source_target table=public.block_refs took=4ms
+2027/01/02 12:13:19 INFO dispatch: built an index in the step migration=20261227095320_comment_block_refs_source_target.up.sql index=public.comment_block_refs_source_target table=public.comment_block_refs took=4ms
+2027/01/02 12:13:19 INFO dispatch: built an index in the step migration=20261227134619_pull_request_heads_repo_project.up.sql index=public.pull_request_heads_repo_project table=public.pull_request_heads took=7ms
+2027/01/02 12:13:19 INFO dispatch: built an index in the step migration=20261227134620_pull_request_heads_read_via_project.up.sql index=public.pull_request_heads_read_via_project table=public.pull_request_heads took=5ms
+2027/01/02 12:13:19 INFO dispatch: built an index in the step migration=20261227134622_check_results_commit_repo_project.up.sql index=public.check_results_commit_repo_project table=public.check_results took=4ms
+2027/01/02 12:13:19 INFO dispatch: built an index in the step migration=20261227134623_issues_repo_project.up.sql index=public.issues_repo_project table=public.issues took=5ms
+2027/01/02 12:13:19 INFO dispatch: built an index in the step migration=20261227134624_issue_external_links_repository_project.up.sql index=public.issue_external_links_repository_project table=public.issue_external_links took=4ms
+2027/01/02 12:13:19 INFO dispatch: built an index in the step migration=20261227134625_issue_external_links_item.up.sql index=public.issue_external_links_item table=public.issue_external_links took=4ms
+2027/01/02 12:13:19 INFO dispatch: built an index in the step migration=20261227151000_refs_from_block_owner.up.sql index=public.refs_from_block_owner table=public.refs took=4ms
+2027/01/02 12:13:19 INFO dispatch: built an index in the step migration=20261227151001_workflow_tuples_block_owner.up.sql index=public.workflow_tuples_block_owner table=public.workflow_tuples took=4ms
+2027/01/02 12:13:19 INFO dispatch: built an index in the step migration=20261227152100_delivery_changes_ref.up.sql index=public.delivery_changes_ref table=public.delivery_changes took=4ms
+2027/01/02 12:13:19 INFO dispatch: built an index in the step migration=20261227152200_ci_merged_head_runs_pull_request.up.sql index=public.ci_merged_head_runs_pull_request table=public.ci_merged_head_runs took=4ms
+2027/01/02 12:13:19 INFO dispatch: built an index in the step migration=20261228143000_pull_request_heads_commit.up.sql index=public.pull_request_heads_commit table=public.pull_request_heads took=5ms
+2027/01/02 12:13:21 INFO dispatch: built an index in the step migration=20261231003000_graph_tuples_repeat_key.up.sql index=public.graph_tuples_repeat_key table=public.graph_tuples took=5ms
+2027/01/02 12:13:21 INFO dispatch: built an index in the step migration=20261231063454_workflow_run_reports_waiting_received.up.sql index=public.workflow_run_reports_waiting_received table=public.workflow_run_reports took=9ms
+2027/01/02 12:13:21 INFO dispatch: built an index in the step migration=20261231091854_merge_bot_stagings_members.up.sql index=public.merge_bot_stagings_members table=public.merge_bot_stagings took=7ms
+2027/01/02 12:13:21 INFO dispatch: built an index in the step migration=20261231110458_graph_tuples_person_nodes_in.up.sql index=public.graph_tuples_person_nodes_in table=public.graph_tuples took=6ms
+2027/01/02 12:13:21 INFO dispatch: built an index in the step migration=20261231115826_pull_request_heads_merged_repository_head_ref.up.sql index=public.pull_request_heads_merged_repository_head_ref table=public.pull_request_heads took=3ms
+2027/01/02 12:13:21 INFO dispatch: built an index in the step migration=20261231143353_pull_request_heads_repository_head.up.sql index=public.pull_request_heads_repository_head table=public.pull_request_heads took=3ms
+2027/01/02 12:13:21 INFO dispatch: built an index in the step migration=20261231143500_session_projects_session_bytes.up.sql index=public.session_projects_session_bytes table=public.session_projects took=3ms
+2027/01/02 12:13:21 INFO dispatch: built an index in the step migration=20261231143501_agent_sessions_id_bytes.up.sql index=public.agent_sessions_id_bytes table=public.agent_sessions took=8ms
+2027/01/02 12:13:21 INFO dispatch: built an index in the step migration=20261231143502_session_reached_projects_session_bytes.up.sql index=public.session_reached_projects_session_bytes table=public.session_reached_projects took=10ms
+2027/01/02 12:13:21 INFO dispatch: built an index in the step migration=20261231232218_events_workflow_report_receipt.up.sql index=public.events_workflow_report_receipt table=public.events took=4ms
+2027/01/02 12:13:21 INFO dispatch: built an index in the step migration=20270101011039_user_threads_login_thread_project.up.sql index=public.user_threads_login_thread_project table=public.user_threads took=50ms
+2027/01/02 12:13:22 INFO dispatch: built an index in the step migration=20270101021947_workflow_launches_by_session.up.sql index=public.workflow_run_launches_by_session table=public.workflow_run_launches took=20ms
+2027/01/02 12:13:22 INFO dispatch: built an index in the step migration=20270101040900_comments_artifact_created.up.sql index=public.comments_artifact_created table=public.comments took=4ms
+2027/01/02 12:13:22 INFO dispatch: built an index in the step migration=20270101054200_graph_nodes_plan_attributes.up.sql index=public.graph_nodes_plan_attributes table=public.graph_nodes took=3ms
+2027/01/02 12:13:22 INFO dispatch: built an index in the step migration=20270101054300_graph_tuples_priority_in.up.sql index=public.graph_tuples_priority_in table=public.graph_tuples took=7ms
+2027/01/02 12:13:22 INFO dispatch: built an index in the step migration=20270101054400_graph_tuples_advances.up.sql index=public.graph_tuples_advances table=public.graph_tuples took=9ms
+2027/01/02 12:13:22 INFO dispatch: built an index in the step migration=20270101054500_graph_tuples_moved_links.up.sql index=public.graph_tuples_moved_links table=public.graph_tuples took=7ms
+2027/01/02 12:13:22 INFO dispatch: built an index in the step migration=20270101060001_meaning_vectors_owner_repairs_owner.up.sql index=public.meaning_vectors_owner_repairs_owner_idx table=public.meaning_vectors_owner_repairs took=7ms
+2027/01/02 12:13:22 INFO dispatch: built an index in the step migration=20270101060329_user_threads_login_thread_part.up.sql index=public.user_threads_login_thread_part table=public.user_threads took=5ms
+2027/01/02 12:13:22 INFO dispatch: built an index in the step migration=20270101061000_refs_to_on_purpose.up.sql index=public.refs_to_on_purpose table=public.refs took=4ms
+2027/01/02 12:13:22 INFO dispatch: built an index in the step migration=20270101061001_comment_block_refs_to_on_purpose.up.sql index=public.comment_block_refs_to_on_purpose table=public.comment_block_refs took=4ms
+2027/01/02 12:13:22 INFO dispatch: built an index in the step migration=20270101061002_refs_from_on_purpose.up.sql index=public.refs_from_on_purpose table=public.refs took=4ms
+2027/01/02 12:13:22 INFO dispatch: built an index in the step migration=20270101061121_event_recipients_deletable.up.sql index=public.event_recipients_deletable table=public.event_recipients took=4ms
+2027/01/02 12:13:22 INFO dispatch: built an index in the step migration=20270101071500_graph_tuples_placed_in.up.sql index=public.graph_tuples_placed_in table=public.graph_tuples took=29ms
+2027/01/02 12:13:22 INFO dispatch: built an index in the step migration=20270101081500_artifact_versions_without_words.up.sql index=public.artifact_versions_without_words table=public.artifact_versions took=5ms
+2027/01/02 12:13:22 INFO dispatch: built an index in the step migration=20270101081504_window_negative_repository_proof.up.sql index=public.pull_request_window_negative_repository_proof table=public.pull_request_window_facts took=7ms
+2027/01/02 12:13:22 INFO dispatch: built an index in the step migration=20270101114858_events_check_in_reminded.up.sql index=public.events_check_in_reminded table=public.events took=10ms
+2027/01/02 12:13:23 INFO dispatch: built an index in the step migration=20270101140040_events_comment_takes.up.sql index=public.events_comment_takes table=public.events took=8ms
+2027/01/02 12:13:23 INFO dispatch: built an index in the step migration=20270101140041_events_session_failed_comment_deliveries.up.sql index=public.events_session_failed_comment_deliveries table=public.events took=9ms
+2027/01/02 12:13:23 INFO dispatch: built an index in the step migration=20270101140520_merge_bot_staging_left_check_not_proven.up.sql index=public.merge_bot_staging_left_check_not_proven table=public.merge_bot_staging_left took=3ms
+2027/01/02 12:13:23 INFO dispatch: built an index in the step migration=20270101151037_events_issue_stopped.up.sql index=public.events_issue_stopped table=public.events took=6ms
+2027/01/02 12:13:23 INFO dispatch: built an index in the step migration=20270101173000_artifact_versions_session_lists.up.sql index=public.artifact_versions_session_lists table=public.artifact_versions took=5ms
+2027/01/02 12:13:23 INFO dispatch: built an index in the step migration=20270101174000_issues_status_list_order.up.sql index=public.issues_status_list_order table=public.issues took=7ms
+2027/01/02 12:13:23 INFO dispatch: built an index in the step migration=20270101174001_issues_project_status_list_order.up.sql index=public.issues_project_status_list_order table=public.issues took=10ms
+2027/01/02 12:13:23 INFO dispatch: built an index in the step migration=20270101174002_issues_created_order.up.sql index=public.issues_created_order table=public.issues took=7ms
+2027/01/02 12:13:23 INFO dispatch: built an index in the step migration=20270101174003_issues_project_created_order.up.sql index=public.issues_project_created_order table=public.issues took=7ms
+2027/01/02 12:13:23 WARN pgmigrate: a migration raised a warning migration=20270101183002_agreements_decisions.up.sql warning="agreements with a decision that an older build lost before: 0"
+2027/01/02 12:13:23 INFO dispatch: built an index in the step migration=20270101194129_issues_first_run_history.up.sql index=public.issues_first_run_history table=public.issues took=4ms
+2027/01/02 12:13:23 INFO dispatch: built an index in the step migration=20270101194130_workflow_task_attempts_first_run_history.up.sql index=public.workflow_task_attempts_first_run_history table=public.workflow_task_attempts took=4ms
+2027/01/02 12:13:23 INFO dispatch: built an index in the step migration=20270101194131_workflow_task_slots_project_history.up.sql index=public.workflow_task_slots_project_history table=public.workflow_task_slots took=4ms
+2027/01/02 12:13:23 INFO dispatch: built an index in the step migration=20270101194132_workflow_step_order_project_history.up.sql index=public.workflow_step_order_project_history table=public.workflow_step_order took=4ms
+2027/01/02 12:13:23 INFO dispatch: built an index in the step migration=20270101194133_workflow_task_attempts_project_history.up.sql index=public.workflow_task_attempts_project_history table=public.workflow_task_attempts took=4ms
+2027/01/02 12:13:23 INFO dispatch: built an index in the step migration=20270101213500_refs_to_source.up.sql index=public.refs_to_source table=public.refs took=4ms
+2027/01/02 12:13:23 INFO dispatch: built an index in the step migration=20270101213501_comment_block_refs_to_source.up.sql index=public.comment_block_refs_to_source table=public.comment_block_refs took=12ms
+2027/01/02 12:13:23 INFO dispatch: built an index in the step migration=20270102005539_pull_request_heads_merged_repository_merge_commit.up.sql index=public.pull_request_heads_merged_repository_merge_commit table=public.pull_request_heads took=5ms
+2027/01/02 12:13:23 INFO dispatch: built an index in the step migration=20270102031003_events_write_id.up.sql index=public.events_write_id table=public.events took=6ms
+2027/01/02 12:13:23 INFO dispatch: built an index in the step migration=20270102031500_embeddings_embedded_model.up.sql index=public.embeddings_embedded_model table=public.embeddings took=6ms
+2027/01/02 12:13:23 INFO dispatch: built an index in the step migration=20270102032640_events_issue_session_times.up.sql index=public.events_issue_session_times table=public.events took=6ms
+2027/01/02 12:13:23 INFO dispatch: built an index in the step migration=20270102051855_graph_tuples_moved_links_in.up.sql index=public.graph_tuples_moved_links_in table=public.graph_tuples took=6ms
+2027/01/02 12:13:24 INFO dispatch: building a search index index=search_items_kind_written_at leftover=false
+2027/01/02 12:13:24 INFO dispatch: built a search index index=search_items_kind_written_at took=14.24302ms
+2027/01/02 12:13:24 INFO dispatch: building a search index index=search_items_author leftover=false
+2027/01/02 12:13:24 INFO dispatch: built a search index index=search_items_author took=7.01522ms
+2027/01/02 12:13:24 INFO dispatch: building a search index index=search_items_name_bm25_issue leftover=false
+2027/01/02 12:13:24 INFO dispatch: built a search index index=search_items_name_bm25_issue took=9.905079ms
+2027/01/02 12:13:24 INFO dispatch: building a search index index=search_items_name_bm25_document leftover=false
+2027/01/02 12:13:24 INFO dispatch: built a search index index=search_items_name_bm25_document took=9.56454ms
+2027/01/02 12:13:24 INFO dispatch: building a search index index=search_items_name_bm25 leftover=false
+2027/01/02 12:13:24 INFO dispatch: built a search index index=search_items_name_bm25 took=6.01703ms
+2027/01/02 12:13:24 INFO dispatch: building a search index index=search_items_bm25_ask leftover=false
+2027/01/02 12:13:24 INFO dispatch: built a search index index=search_items_bm25_ask took=21.004879ms
+2027/01/02 12:13:24 INFO dispatch: building a search index index=search_items_bm25_message leftover=false
+2027/01/02 12:13:24 INFO dispatch: built a search index index=search_items_bm25_message took=16.07679ms
+2027/01/02 12:13:24 INFO dispatch: building a search index index=search_items_bm25_issue leftover=false
+2027/01/02 12:13:24 INFO dispatch: built a search index index=search_items_bm25_issue took=16.127029ms
+2027/01/02 12:13:24 INFO dispatch: building a search index index=search_items_bm25_comment leftover=false
+2027/01/02 12:13:24 INFO dispatch: built a search index index=search_items_bm25_comment took=11.84165ms
+2027/01/02 12:13:24 INFO dispatch: building a search index index=search_items_bm25_document leftover=false
+2027/01/02 12:13:24 INFO dispatch: built a search index index=search_items_bm25_document took=7.86832ms
+2027/01/02 12:13:24 INFO dispatch: building a search index index=search_items_search leftover=false
+2027/01/02 12:13:24 INFO dispatch: built a search index index=search_items_search took=10.718ms
+2027/01/02 12:13:24 INFO dispatch: building a search index index=search_items_bm25 leftover=false
+2027/01/02 12:13:24 INFO dispatch: built a search index index=search_items_bm25 took=14.29248ms
+2027/01/02 12:13:24 INFO dispatch: building a search index index=search_items_project_kind_author leftover=false
+2027/01/02 12:13:24 INFO dispatch: built a search index index=search_items_project_kind_author took=9.29267ms
+2027/01/02 12:13:24 INFO dispatch: building a search index index=search_items_project_kind_written_at leftover=false
+2027/01/02 12:13:24 INFO dispatch: built a search index index=search_items_project_kind_written_at took=16.807469ms
+2027/01/02 12:13:24 INFO dispatch: building a search index index=search_items_project_kind_issue_key leftover=false
+2027/01/02 12:13:24 INFO dispatch: built a search index index=search_items_project_kind_issue_key took=7.5439ms
+2027/01/02 12:13:24 INFO dispatch: dropping a retired index concurrently index=public.embeddings_cosine as="retired index"
+2027/01/02 12:13:24 INFO dispatch: dropped a retired index index=public.embeddings_cosine took=6.193729ms
+2027/01/02 12:13:24 INFO dispatch: dropping a retired index concurrently index=public.user_threads_unread as="retired index"
+2027/01/02 12:13:25 INFO dispatch: dropped a retired index index=public.user_threads_unread took=275.496364ms
+2027/01/02 12:13:25 INFO dispatch: dropping a retired index concurrently index=public.user_threads_dismissed as="retired index"
+2027/01/02 12:13:25 INFO dispatch: dropped a retired index index=public.user_threads_dismissed took=1.92121ms
+2027/01/02 12:13:25 INFO dispatch: dropping a retired index concurrently index=public.issues_rank_order as="retired index"
+2027/01/02 12:13:25 INFO dispatch: dropped a retired index index=public.issues_rank_order took=1.80151ms
+2027/01/02 12:13:25 INFO dispatch: dropping a retired index concurrently index=public.comments_artifact_id as="retired index"
+2027/01/02 12:13:25 INFO dispatch: dropped a retired index index=public.comments_artifact_id took=2.19423ms
+2027/01/02 12:13:25 INFO dispatch: dropping a retired index concurrently index=public.user_threads_login_thread_project as="retired index"
+2027/01/02 12:13:25 INFO dispatch: dropped a retired index index=public.user_threads_login_thread_project took=8.5702ms
+2027/01/02 12:13:25 INFO dispatch: dropping a retired index concurrently index=public.graph_tuples_once as="retired index"
+2027/01/02 12:13:25 INFO dispatch: dropped a retired index index=public.graph_tuples_once took=1.67ms
+2027/01/02 12:13:25 INFO dispatch: dropping a retired index concurrently index=public.graph_tuples_value_once as="retired index"
+2027/01/02 12:13:25 INFO dispatch: dropped a retired index index=public.graph_tuples_value_once took=1.28549ms
+PostgreSQL snapshot: glibc 2.41; collation c|en_US.utf8|2.41
+buildtemplate: built dispatch_shared_v1_4a79e7e955c3be63_a942b37ccfaf for the Bazel snapshot
+waiting for server to shut down.... done
+server stopped
+Write-ahead log reset
+[9,831 / 12,663] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 55s processwrapper-sandbox ... (16 actions, 15 running)
+[9,917 / 12,663] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 56s processwrapper-sandbox ... (16 actions, 15 running)
+[9,970 / 12,663] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 57s processwrapper-sandbox ... (16 actions, 15 running)
+[10,009 / 12,663] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 58s processwrapper-sandbox ... (16 actions, 15 running)
+[10,057 / 12,663] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 59s processwrapper-sandbox ... (16 actions, 15 running)
+[10,124 / 12,663] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 60s processwrapper-sandbox ... (16 actions, 15 running)
+[10,202 / 12,663] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 61s processwrapper-sandbox ... (16 actions, 15 running)
+[10,247 / 12,663] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 62s processwrapper-sandbox ... (16 actions, 15 running)
+[10,304 / 12,664] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 63s processwrapper-sandbox ... (16 actions, 15 running)
+[10,337 / 12,664] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 64s processwrapper-sandbox ... (16 actions, 15 running)
+[10,385 / 12,664] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 65s processwrapper-sandbox ... (16 actions, 15 running)
+[10,419 / 12,664] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 66s processwrapper-sandbox ... (16 actions, 15 running)
+[10,473 / 12,664] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 67s processwrapper-sandbox ... (16 actions, 15 running)
+[10,529 / 12,664] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 68s processwrapper-sandbox ... (16 actions, 15 running)
+[10,592 / 12,664] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 69s processwrapper-sandbox ... (16 actions, 15 running)
+[10,648 / 12,664] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 70s processwrapper-sandbox ... (16 actions, 15 running)
+[10,676 / 12,664] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 71s processwrapper-sandbox ... (16 actions, 15 running)
+[10,763 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 72s processwrapper-sandbox ... (16 actions, 15 running)
+[10,839 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 73s processwrapper-sandbox ... (16 actions, 15 running)
+[10,897 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 74s processwrapper-sandbox ... (16 actions, 15 running)
+[10,976 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 75s processwrapper-sandbox ... (16 actions, 15 running)
+[11,057 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 76s processwrapper-sandbox ... (16 actions, 15 running)
+[11,107 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 77s processwrapper-sandbox ... (16 actions, 15 running)
+[11,166 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 78s processwrapper-sandbox ... (16 actions, 15 running)
+[11,220 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 79s processwrapper-sandbox ... (16 actions, 15 running)
+[11,267 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 80s processwrapper-sandbox ... (16 actions, 15 running)
+[11,317 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 81s processwrapper-sandbox ... (16 actions, 15 running)
+[11,374 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 82s processwrapper-sandbox ... (16 actions, 15 running)
+[11,399 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 83s processwrapper-sandbox ... (16 actions, 15 running)
+[11,439 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 84s processwrapper-sandbox ... (16 actions, 15 running)
+[11,467 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 85s processwrapper-sandbox ... (16 actions, 15 running)
+[11,487 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 87s processwrapper-sandbox ... (16 actions, 15 running)
+[11,505 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 88s processwrapper-sandbox ... (16 actions, 15 running)
+[11,517 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 89s processwrapper-sandbox ... (16 actions, 15 running)
+[11,528 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 90s processwrapper-sandbox ... (16 actions, 15 running)
+[11,543 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 91s processwrapper-sandbox ... (16 actions running)
+[11,556 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 92s processwrapper-sandbox ... (16 actions running)
+[11,560 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 93s processwrapper-sandbox ... (16 actions running)
+[11,564 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 94s processwrapper-sandbox ... (16 actions running)
+[11,571 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 95s processwrapper-sandbox ... (16 actions running)
+[11,576 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 96s processwrapper-sandbox ... (16 actions running)
+[11,582 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 97s processwrapper-sandbox ... (16 actions, 15 running)
+[11,589 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 98s processwrapper-sandbox ... (16 actions, 15 running)
+[11,601 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 99s processwrapper-sandbox ... (16 actions, 15 running)
+[11,609 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 100s processwrapper-sandbox ... (16 actions, 15 running)
+[11,614 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 102s processwrapper-sandbox ... (16 actions, 15 running)
+[11,623 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 103s processwrapper-sandbox ... (16 actions, 15 running)
+[11,636 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 104s processwrapper-sandbox ... (15 actions, 14 running)
+[11,654 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 105s processwrapper-sandbox ... (16 actions, 15 running)
+[11,668 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 106s processwrapper-sandbox ... (16 actions running)
+[11,674 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 107s processwrapper-sandbox ... (16 actions, 15 running)
+[11,680 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 108s processwrapper-sandbox ... (16 actions, 15 running)
+[11,686 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 109s processwrapper-sandbox ... (16 actions, 15 running)
+[11,691 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 110s processwrapper-sandbox ... (16 actions, 15 running)
+[11,699 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 111s processwrapper-sandbox ... (16 actions, 15 running)
+[11,706 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 113s processwrapper-sandbox ... (16 actions, 15 running)
+[11,716 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 114s processwrapper-sandbox ... (16 actions, 15 running)
+[11,722 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 115s processwrapper-sandbox ... (16 actions, 15 running)
+[11,731 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 116s processwrapper-sandbox ... (16 actions running)
+[11,740 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 117s processwrapper-sandbox ... (16 actions running)
+[11,759 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 118s processwrapper-sandbox ... (16 actions, 15 running)
+[11,777 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 119s processwrapper-sandbox ... (16 actions, 15 running)
+[11,787 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 120s processwrapper-sandbox ... (16 actions, 15 running)
+[11,819 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 121s processwrapper-sandbox ... (16 actions, 15 running)
+[11,838 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 122s processwrapper-sandbox ... (16 actions, 15 running)
+[11,849 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 123s processwrapper-sandbox ... (16 actions, 15 running)
+[11,867 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 124s processwrapper-sandbox ... (16 actions, 15 running)
+[11,877 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 125s processwrapper-sandbox ... (16 actions, 15 running)
+[11,891 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 126s processwrapper-sandbox ... (16 actions, 15 running)
+[11,904 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 127s processwrapper-sandbox ... (16 actions, 15 running)
+[11,921 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 128s processwrapper-sandbox ... (16 actions, 15 running)
+[11,935 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 130s processwrapper-sandbox ... (16 actions, 15 running)
+[11,952 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 131s processwrapper-sandbox ... (16 actions running)
+[11,965 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 132s processwrapper-sandbox ... (16 actions running)
+[11,982 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 133s processwrapper-sandbox ... (16 actions running)
+[12,011 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 134s processwrapper-sandbox ... (16 actions running)
+[12,032 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 135s processwrapper-sandbox ... (16 actions running)
+[12,047 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 136s processwrapper-sandbox ... (16 actions, 15 running)
+[12,061 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 137s processwrapper-sandbox ... (16 actions, 15 running)
+[12,077 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 138s processwrapper-sandbox ... (16 actions, 15 running)
+[12,095 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 139s processwrapper-sandbox ... (16 actions running)
+[12,108 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 141s processwrapper-sandbox ... (16 actions, 15 running)
+[12,125 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 142s processwrapper-sandbox ... (16 actions, 15 running)
+[12,135 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 143s processwrapper-sandbox ... (16 actions, 15 running)
+[12,149 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 144s processwrapper-sandbox ... (16 actions, 15 running)
+[12,159 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 145s processwrapper-sandbox ... (16 actions running)
+[12,166 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 146s processwrapper-sandbox ... (16 actions, 15 running)
+[12,187 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 147s processwrapper-sandbox ... (16 actions, 15 running)
+[12,196 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 148s processwrapper-sandbox ... (16 actions, 15 running)
+[12,221 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 149s processwrapper-sandbox ... (16 actions, 15 running)
+[12,242 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 150s processwrapper-sandbox ... (16 actions, 15 running)
+[12,264 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 151s processwrapper-sandbox ... (16 actions, 15 running)
+[12,277 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 152s processwrapper-sandbox ... (16 actions, 15 running)
+[12,297 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 153s processwrapper-sandbox ... (16 actions, 15 running)
+[12,307 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 154s processwrapper-sandbox ... (16 actions, 15 running)
+[12,316 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 155s processwrapper-sandbox ... (16 actions, 15 running)
+[12,333 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 156s processwrapper-sandbox ... (16 actions, 15 running)
+[12,350 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 158s processwrapper-sandbox ... (16 actions, 15 running)
+[12,354 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 159s processwrapper-sandbox ... (16 actions, 15 running)
+[12,362 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 160s processwrapper-sandbox ... (16 actions running)
+[12,365 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 161s processwrapper-sandbox ... (16 actions, 15 running)
+[12,371 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 162s processwrapper-sandbox ... (16 actions running)
+[12,377 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 163s processwrapper-sandbox ... (16 actions, 15 running)
+[12,381 / 12,665] 4 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 164s processwrapper-sandbox ... (16 actions, 14 running)
+[12,386 / 12,665] 5 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 165s processwrapper-sandbox ... (16 actions, 15 running)
+[12,395 / 12,665] 5 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 167s processwrapper-sandbox ... (16 actions, 15 running)
+[12,402 / 12,665] 5 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 168s processwrapper-sandbox ... (16 actions running)
+[12,410 / 12,665] 5 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 169s processwrapper-sandbox ... (16 actions, 15 running)
+[12,416 / 12,665] 5 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 170s processwrapper-sandbox ... (16 actions, 15 running)
+[12,425 / 12,665] 5 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 171s processwrapper-sandbox ... (16 actions, 15 running)
+[12,433 / 12,665] 5 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 172s processwrapper-sandbox ... (16 actions, 15 running)
+[12,441 / 12,665] 6 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 173s processwrapper-sandbox ... (16 actions, 15 running)
+[12,453 / 12,665] 6 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 174s processwrapper-sandbox ... (16 actions, 15 running)
+[12,468 / 12,665] 6 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 175s processwrapper-sandbox ... (16 actions, 15 running)
+[12,480 / 12,665] 6 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 176s processwrapper-sandbox ... (16 actions, 15 running)
+[12,487 / 12,665] 6 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 178s processwrapper-sandbox ... (16 actions, 15 running)
+[12,506 / 12,665] 6 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 179s processwrapper-sandbox ... (16 actions, 15 running)
+[12,514 / 12,665] 6 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 180s processwrapper-sandbox ... (16 actions, 15 running)
+[12,524 / 12,666] 6 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 181s processwrapper-sandbox ... (16 actions running)
+[12,531 / 12,666] 6 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 182s processwrapper-sandbox ... (16 actions running)
+[12,537 / 12,666] 6 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 183s processwrapper-sandbox ... (12 actions, 11 running)
+[12,545 / 12,666] 6 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 184s processwrapper-sandbox ... (16 actions, 15 running)
+[12,558 / 12,666] 7 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 185s processwrapper-sandbox ... (10 actions, 9 running)
+[12,560 / 12,666] 7 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 187s processwrapper-sandbox ... (9 actions running)
+[12,562 / 12,666] 7 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 188s processwrapper-sandbox ... (9 actions running)
+[12,565 / 12,666] 7 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 190s processwrapper-sandbox ... (8 actions, 7 running)
+[12,567 / 12,666] 7 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 191s processwrapper-sandbox ... (7 actions running)
+[12,578 / 12,666] 7 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 192s processwrapper-sandbox ... (11 actions running)
+[12,584 / 12,666] 7 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 193s processwrapper-sandbox ... (9 actions running)
+[12,591 / 12,666] 7 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 194s processwrapper-sandbox ... (8 actions, 7 running)
+[12,594 / 12,666] 7 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 196s processwrapper-sandbox ... (8 actions running)
+[12,598 / 12,666] 7 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 197s processwrapper-sandbox ... (6 actions, 5 running)
+[12,599 / 12,666] 7 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 198s processwrapper-sandbox ... (6 actions, 5 running)
+[12,601 / 12,667] 7 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 200s processwrapper-sandbox ... (5 actions running)
+[12,602 / 12,667] 7 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 202s processwrapper-sandbox ... (4 actions running)
+[12,603 / 12,667] 8 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 203s processwrapper-sandbox ... (3 actions running)
+[12,604 / 12,668] 8 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 205s processwrapper-sandbox ... (3 actions, 2 running)
+[12,604 / 12,668] 8 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 206s processwrapper-sandbox ... (3 actions running)
+[12,606 / 12,668] 9 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 207s processwrapper-sandbox ... (5 actions, 1 running)
+[12,610 / 12,668] 9 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 209s processwrapper-sandbox ... (5 actions, 4 running)
+[12,611 / 12,668] 9 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 210s processwrapper-sandbox ... (4 actions running)
+[12,612 / 12,668] 9 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 211s processwrapper-sandbox ... (3 actions running)
+[12,613 / 12,668] 9 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 212s processwrapper-sandbox ... (4 actions, 2 running)
+[12,615 / 12,668] 9 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 214s processwrapper-sandbox ... (6 actions, 2 running)
+[12,616 / 12,668] 9 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 215s processwrapper-sandbox ... (5 actions running)
+[12,620 / 12,668] 9 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 216s processwrapper-sandbox ... (4 actions running)
+[12,622 / 12,668] 9 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 218s processwrapper-sandbox ... (3 actions running)
+[12,623 / 12,668] 9 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 223s processwrapper-sandbox ... (4 actions, 2 running)
+[12,623 / 12,668] 9 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 225s processwrapper-sandbox ... (5 actions running)
+[12,626 / 12,668] 9 / 58 tests; Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release; 227s processwrapper-sandbox ... (4 actions running)
+INFO: From Building Dispatch at 42f3fd732fbc027913c1fac3ba204dd153ce5044 for //packages/envoy/scripts:dispatch_previous_release:
+build-dispatch-build: building 42f3fd732fbc027913c1fac3ba204dd153ce5044 (42f3fd732fbc027913c1fac3ba204dd153ce5044) in /work/cache/bazel/_bazel_bun/2bd5314ca2b4b740fe4d36ea875ee902/sandbox/processwrapper-sandbox/4098/execroot/_main/bazel-out/k8-fastbuild/bin/packages/envoy/scripts/dispatch_previous_release.work/out/src
+$ bun run scripts/gen-go.ts --envoy-web-only
+$ bun build src/index.ts src/repo.ts src/dispatch-snippet.ts src/dispatch-api-v2.ts src/dispatch-api-internal.ts src/dispatch-api-test-hooks.ts src/dispatch-tools.ts src/dispatch-tools-constants.ts src/go-blank.ts src/lazy-schema.ts src/legion-api.ts src/legion-wake-report.ts src/launcher.generated.ts src/envoy-native.ts src/trailing-slash.ts src/actor-label.ts src/agent-stream.ts src/agent-stream-constants.ts src/agent-stream-tools.ts src/check-results-words.ts src/claim-holds.ts src/dispatch-api.ts src/dispatch-api-constants.ts src/dispatch-api-graph.ts src/dispatch-api-limits.ts src/dispatch-block-ref.ts src/dispatch-href.ts src/dispatch-issue-tabs.ts src/dispatch-mention-sign.ts src/dispatch-mentions.ts src/dispatch-text-references.ts src/dispatch-text-rules.ts src/dispatch-writing-boxes.ts src/github-addresses.ts src/github-repository-names.ts src/going.ts src/legion-roles.ts src/own-repo-label.ts src/related-forms.ts src/reference-spans.ts src/step-answers.ts src/log-text.ts src/held-secrets.ts src/daemon-contract.ts src/daemon-api-records.ts src/http-status.ts src/elapsed-text.ts src/ids.ts src/text-cut.ts src/whole-list.ts --root src --outdir dist --target bun --format esm
+Bundled 267 modules in 76ms
+
+  index.js                      0.89 MB    (entry point)
+  text-cut.js                   1.54 KB    (entry point)
+  whole-list.js                 1.41 KB    (entry point)
+  step-answers.js               0.61 KB    (entry point)
+  log-text.js                   2.95 KB    (entry point)
+  held-secrets.js               5.41 KB    (entry point)
+  daemon-contract.js            1.58 KB    (entry point)
+  daemon-api-records.js         155.96 KB  (entry point)
+  http-status.js                0.70 KB    (entry point)
+  elapsed-text.js               2.0 KB     (entry point)
+  ids.js                        4.1 KB     (entry point)
+  dispatch-writing-boxes.js     3.23 KB    (entry point)
+  github-addresses.js           7.96 KB    (entry point)
+  github-repository-names.js    2.89 KB    (entry point)
+  going.js                      2.0 KB     (entry point)
+  legion-roles.js               17.0 KB    (entry point)
+  own-repo-label.js             0.57 KB    (entry point)
+  related-forms.js              1.55 KB    (entry point)
+  reference-spans.js            1.60 KB    (entry point)
+  dispatch-api-limits.js        8.19 KB    (entry point)
+  dispatch-block-ref.js         73.47 KB   (entry point)
+  dispatch-href.js              8.74 KB    (entry point)
+  dispatch-issue-tabs.js        197 bytes  (entry point)
+  dispatch-mention-sign.js      172 bytes  (entry point)
+  dispatch-mentions.js          1.72 KB    (entry point)
+  dispatch-text-references.js   108.81 KB  (entry point)
+  dispatch-text-rules.js        2.79 KB    (entry point)
+  agent-stream.js               40.65 KB   (entry point)
+  agent-stream-constants.js     192 bytes  (entry point)
+  agent-stream-tools.js         55.1 KB    (entry point)
+  check-results-words.js        2.67 KB    (entry point)
+  claim-holds.js                16.27 KB   (entry point)
+  dispatch-api.js               0.37 MB    (entry point)
+  dispatch-api-constants.js     18.20 KB   (entry point)
+  dispatch-api-graph.js         0.64 KB    (entry point)
+  go-blank.js                   499 bytes  (entry point)
+  lazy-schema.js                21.47 KB   (entry point)
+  legion-api.js                 0.55 MB    (entry point)
+  legion-wake-report.js         211.41 KB  (entry point)
+  launcher.generated.js         158.38 KB  (entry point)
+  envoy-native.js               0.48 MB    (entry point)
+  trailing-slash.js             219 bytes  (entry point)
+  actor-label.js                16.77 KB   (entry point)
+  repo.js                       0.63 KB    (entry point)
+  dispatch-snippet.js           1.46 KB    (entry point)
+  dispatch-api-v2.js            156.13 KB  (entry point)
+  dispatch-api-internal.js      8 bytes    (entry point)
+  dispatch-api-test-hooks.js    8 bytes    (entry point)
+  dispatch-tools.js             0.48 MB    (entry point)
+  dispatch-tools-constants.js   22.38 KB   (entry point)
+
+$ bun --bun vite build --config web/vite.config.ts
+vite v5.4.21 building for production...
+transforming...
+Found 1 warning while optimizing generated CSS:
+
+│   }
+│ }
+│ .dispatch-doc ::highlight(dispatch-search) {
+┆                           ^-- 'highlight' is not recognized as a valid pseudo-element. Did you mean ':highlight' (pseudo-class) or is this a typo?
+┆
+│   background-color: var(--color-search-highlight);
+│   color: var(--color-root-ink);
+
+
+/logo.svg referenced in /logo.svg didn't resolve at build time, it will remain unchanged to be resolved at runtime
+✓ 4262 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/assets/diff-jW5kmiru.js                             2.57 kB
+dist/assets/json-B8JryHcM.js                             2.83 kB
+dist/index.html                                          3.44 kB │ gzip:   1.10 kB
+dist/assets/lean4-C4RHkN41.js                            5.77 kB
+dist/assets/coq-BCHkhgh6.js                              5.99 kB
+dist/assets/toml-Ms459DBw.js                             6.43 kB
+dist/assets/engine-oniguruma-tNTKucFf.js                 7.53 kB
+dist/assets/yaml-Bopit2L3.js                            10.51 kB
+dist/assets/red-CpKM9nmm.png                            14.17 kB
+dist/assets/yellow-Cqs3RO8y.png                         14.18 kB
+dist/assets/orange-DNPDYFnN.png                         14.23 kB
+dist/assets/lime-yGjjd5q7.png                           14.23 kB
+dist/assets/blue-9G6WUvQj.png                           14.24 kB
+dist/assets/pink-B4Z0x11G.png                           14.25 kB
+dist/assets/mint-BzrTML3a.png                           14.26 kB
+dist/assets/purple-BywmGZGt.png                         14.27 kB
+dist/assets/github-light-high-contrast-CRF1wyLy.js      14.27 kB
+dist/assets/github-dark-default-DLWDM7FH.js             14.43 kB
+dist/assets/rust-Pj9ynUQO.js                            15.17 kB
+dist/assets/sql-B4Ro-HO0.js                             23.67 kB
+dist/assets/bash-DgJyDXW6.js                            41.48 kB
+dist/assets/go-B7VTfpnm.js                              46.82 kB
+dist/assets/InterVariable-subset-B97wJtk1.woff2         55.91 kB
+dist/assets/markdown-DX-TNHnc.js                        59.34 kB
+dist/assets/python-B6Ihcp-E.js                          69.96 kB
+dist/assets/c-BG-tZi7o.js                               72.12 kB
+dist/assets/code-highlighting.worker-C1faIJfo.js       170.79 kB
+dist/assets/javascript-WyGyM1wV.js                     174.83 kB
+dist/assets/typescript-BqvgUolh.js                     181.08 kB
+dist/assets/markdown-parse.worker-CEt1U8yF.js          313.62 kB
+dist/THIRD_PARTY_NOTICES.txt                           472.09 kB │ gzip:  36.65 kB
+dist/assets/wasm-CG6Dc4jp.js                           622.34 kB
+dist/assets/cpp-jvSrPFZo.js                            797.00 kB
+dist/assets/mermaid-render.worker-zV4qaloj.js        1,563.52 kB
+dist/assets/lib-rro2r9Y_.css                             7.99 kB │ gzip:   2.28 kB
+dist/assets/index-C2htBiNK.css                         241.48 kB │ gzip:  43.11 kB
+dist/assets/stored-messages-zUi5eBSC.js                  0.08 kB │ gzip:   0.10 kB │ map:     0.29 kB
+dist/assets/people-read-CkScW-X1.js                      0.13 kB │ gzip:   0.14 kB │ map:     0.27 kB
+dist/assets/keys-aCknOmPx.js                             0.13 kB │ gzip:   0.13 kB │ map:     0.36 kB
+dist/assets/external-href-oVsKixrM.js                    0.14 kB │ gzip:   0.13 kB │ map:     0.32 kB
+dist/assets/stateAttributesMapping-BGbA_zmR.js           0.16 kB │ gzip:   0.15 kB │ map:     0.57 kB
+dist/assets/scroll-box-Bgh-zg-L.js                       0.20 kB │ gzip:   0.17 kB │ map:     0.39 kB
+dist/assets/StepButton-C7VeY0ou.js                       0.22 kB │ gzip:   0.18 kB │ map:     0.41 kB
+dist/assets/useTextBelowHeading-KjHyCk97.js              0.23 kB │ gzip:   0.18 kB │ map:     0.45 kB
+dist/assets/isElementDisabled-GShNsg9n.js                0.24 kB │ gzip:   0.17 kB │ map:     0.65 kB
+dist/assets/Badge-6VsySo5O.js                            0.24 kB │ gzip:   0.21 kB │ map:     0.26 kB
+dist/assets/ScrollingText-Be2S3hCm.js                    0.24 kB │ gzip:   0.20 kB │ map:     0.45 kB
+dist/assets/editor-attributes-CGSIXswa.js                0.24 kB │ gzip:   0.19 kB │ map:     0.36 kB
+dist/assets/useControlled-C_La_pb8.js                    0.24 kB │ gzip:   0.21 kB │ map:     0.73 kB
+dist/assets/LoadingLine-Dfz18QK1.js                      0.25 kB │ gzip:   0.21 kB │ map:     0.51 kB
+dist/assets/AnswerCardPreference-EbhNUPYk.js             0.28 kB │ gzip:   0.24 kB │ map:     0.64 kB
+dist/assets/data-address-nl8AobfE.js                     0.29 kB │ gzip:   0.23 kB │ map:     0.55 kB
+dist/assets/roots-Q95s3Xdr.js                            0.31 kB │ gzip:   0.23 kB │ map:     0.65 kB
+dist/assets/LandedWithoutAnswer-nsYQfYme.js              0.34 kB │ gzip:   0.27 kB │ map:     0.49 kB
+dist/assets/JumpToLatest-B1oPHbTJ.js                     0.36 kB │ gzip:   0.29 kB │ map:     0.52 kB
+dist/assets/NoTooltips-BQntwPXg.js                       0.37 kB │ gzip:   0.29 kB │ map:     0.55 kB
+dist/assets/FloatingPortalLite-DYIEvbYj.js               0.37 kB │ gzip:   0.29 kB │ map:     0.81 kB
+dist/assets/legion-roles-Cmp8CpwB.js                     0.38 kB │ gzip:   0.27 kB │ map:     0.60 kB
+dist/assets/LateStatus-DFIFORhG.js                       0.38 kB │ gzip:   0.28 kB │ map:     0.68 kB
+dist/assets/ModalForm-DlhqD7w_.js                        0.39 kB │ gzip:   0.28 kB │ map:     0.64 kB
+dist/assets/KeptEditsPage-C9OG85fC.js                    0.39 kB │ gzip:   0.29 kB │ map:     0.47 kB
+dist/assets/read-after-gap-CFfDPi1G.js                   0.39 kB │ gzip:   0.29 kB │ map:     0.89 kB
+dist/assets/ChoiceChips-DCyedRSt.js                      0.41 kB │ gzip:   0.31 kB │ map:     0.68 kB
+dist/assets/EmptyState-pubGVToi.js                       0.49 kB │ gzip:   0.35 kB │ map:     0.70 kB
+dist/assets/PageHeader-CWXYBW_f.js                       0.50 kB │ gzip:   0.33 kB │ map:     0.74 kB
+dist/assets/ColumnsMenu-D_y9WWNN.js                      0.52 kB │ gzip:   0.37 kB │ map:     0.76 kB
+dist/assets/message-words-DQCX2S7U.js                    0.56 kB │ gzip:   0.32 kB │ map:     0.50 kB
+dist/assets/scroll-block-Bq8aXVY7.js                     0.63 kB │ gzip:   0.40 kB │ map:     1.09 kB
+dist/assets/CountSignal-DcWElYaG.js                      0.70 kB │ gzip:   0.39 kB │ map:     0.92 kB
+dist/assets/useFollowInPlace-BS58tbCb.js                 0.72 kB │ gzip:   0.47 kB │ map:     1.19 kB
+dist/assets/DisclosureButton-DzJ49zxu.js                 0.74 kB │ gzip:   0.50 kB │ map:     0.78 kB
+dist/assets/ConfirmDialog-D3EuTw0F.js                    0.77 kB │ gzip:   0.47 kB │ map:     1.17 kB
+dist/assets/file-words-DyKiJIFu.js                       0.80 kB │ gzip:   0.44 kB │ map:     1.18 kB
+dist/assets/parsed-references-CrBGRr-d.js                0.81 kB │ gzip:   0.45 kB │ map:     1.47 kB
+dist/assets/useHoldUntilDrawn--VO0dPyR.js                0.82 kB │ gzip:   0.41 kB │ map:     1.39 kB
+dist/assets/ShowMore-ClzvULbY.js                         0.83 kB │ gzip:   0.48 kB │ map:     1.25 kB
+dist/assets/send-key-CR17FAoe.js                         0.92 kB │ gzip:   0.58 kB │ map:     2.04 kB
+dist/assets/usePressCapture-A-BFdgGE.js                  0.97 kB │ gzip:   0.50 kB │ map:     1.22 kB
+dist/assets/SuggestionDiff-BCCU-73j.js                   1.00 kB │ gzip:   0.53 kB │ map:     1.34 kB
+dist/assets/PriorityChip-BYNchBZq.js                     1.00 kB │ gzip:   0.62 kB │ map:     1.25 kB
+dist/assets/exchange-delivery-BxpK7OGI.js                1.00 kB │ gzip:   0.52 kB │ map:     1.55 kB
+dist/assets/live-text-BEhEFMiI.js                        1.08 kB │ gzip:   0.61 kB │ map:     1.86 kB
+dist/assets/issues-table-view-CwBYIxab.js                1.10 kB │ gzip:   0.60 kB │ map:     1.93 kB
+dist/assets/snooze-L8w19luz.js                           1.11 kB │ gzip:   0.59 kB │ map:     1.98 kB
+dist/assets/tab-values-COBrOiWd.js                       1.15 kB │ gzip:   0.56 kB │ map:     2.10 kB
+dist/assets/useInfiniteQuery-D93FSGhI.js                 1.17 kB │ gzip:   0.50 kB │ map:     1.90 kB
+dist/assets/proof-schema-Bf9diUgY.js                     1.18 kB │ gzip:   0.67 kB │ map:     2.27 kB
+dist/assets/issue-filters-B2-NH8RX.js                    1.20 kB │ gzip:   0.59 kB │ map:     2.28 kB
+dist/assets/ProgressChips-CowbpSFi.js                    1.24 kB │ gzip:   0.65 kB │ map:     1.64 kB
+dist/assets/raw-html-mOYYiLK_.js                         1.29 kB │ gzip:   0.63 kB │ map:     2.73 kB
+dist/assets/pending-rows-DDEGsdfv.js                     1.35 kB │ gzip:   0.60 kB │ map:     2.42 kB
+dist/assets/dispatch-scope-choices-A4tOwiQ-.js           1.37 kB │ gzip:   0.69 kB │ map:     1.17 kB
+dist/assets/AccountActions-Cwbkijht.js                   1.39 kB │ gzip:   0.82 kB │ map:     1.53 kB
+dist/assets/still-listed-CdNEkjv8.js                     1.44 kB │ gzip:   0.81 kB │ map:     2.39 kB
+dist/assets/bar-look-D7LpO0aV.js                         1.46 kB │ gzip:   0.81 kB │ map:     2.43 kB
+dist/assets/PushBrowser-CKPxgit_.js                      1.47 kB │ gzip:   0.75 kB │ map:     2.12 kB
+dist/assets/draft-party-markdown-93ktldXH.js             1.53 kB │ gzip:   0.82 kB │ map:     2.58 kB
+dist/assets/issues-table-data-BpSLraxW.js                1.56 kB │ gzip:   0.82 kB │ map:     2.51 kB
+dist/assets/quote-anchor-BTMGrf38.js                     1.56 kB │ gzip:   0.83 kB │ map:     2.83 kB
+dist/assets/words-CZ1ZTV50.js                            1.61 kB │ gzip:   0.83 kB │ map:     2.17 kB
+dist/assets/BlockedOnYou-BYkgQfH0.js                     1.63 kB │ gzip:   0.80 kB │ map:     2.87 kB
+dist/assets/TitleForm-CkgVbBdV.js                        1.64 kB │ gzip:   0.89 kB │ map:     2.36 kB
+dist/assets/HeadingEditor-CbshM0es.js                    1.73 kB │ gzip:   0.92 kB │ map:     1.63 kB
+dist/assets/BroadcastsPage-LBt1HUb4.js                   1.74 kB │ gzip:   0.91 kB │ map:     1.78 kB
+dist/assets/CheckInDivider-D_AHWzDi.js                   1.82 kB │ gzip:   0.90 kB │ map:     2.66 kB
+dist/assets/AgentFilePage-Dlex9Oe2.js                    1.85 kB │ gzip:   1.01 kB │ map:     1.25 kB
+dist/assets/lib-headless-WVRDuCLX.js                     1.99 kB │ gzip:   1.08 kB │ map:     2.81 kB
+dist/assets/FileText-B19rOuMS.js                         2.03 kB │ gzip:   1.13 kB │ map:     1.50 kB
+dist/assets/DateMentionPicker-DFrDX1_k.js                2.06 kB │ gzip:   1.11 kB │ map:     2.18 kB
+dist/assets/ActivityLine-DRvfm95x.js                     2.08 kB │ gzip:   0.86 kB │ map:     2.93 kB
+dist/assets/PersonPage-QmMmfxg9.js                       2.24 kB │ gzip:   1.23 kB │ map:     2.64 kB
+dist/assets/attempts-DkB5FVOA.js                         2.35 kB │ gzip:   1.09 kB │ map:     3.43 kB
+dist/assets/ListFrame-Cv4Y5fiH.js                        2.40 kB │ gzip:   1.09 kB │ map:     3.18 kB
+dist/assets/CopyWordsButton-3vKI0QKx.js                  2.45 kB │ gzip:   1.23 kB │ map:     3.15 kB
+dist/assets/useLabelableId-B8-t53P1.js                   2.46 kB │ gzip:   1.14 kB │ map:     5.34 kB
+dist/assets/PhoneNotifications-YU0MoYmH.js               2.52 kB │ gzip:   1.29 kB │ map:     2.87 kB
+dist/assets/MediaView-3ohIk4AP.js                        2.62 kB │ gzip:   1.32 kB │ map:     2.30 kB
+dist/assets/machine-model-D03YvE_a.js                    2.67 kB │ gzip:   1.15 kB │ map:     4.57 kB
+dist/assets/useValueChanged-gbHgpHVw.js                  2.67 kB │ gzip:   1.24 kB │ map:     5.67 kB
+dist/assets/check-in-write-CNuFh_M5.js                   2.67 kB │ gzip:   1.42 kB │ map:     3.73 kB
+dist/assets/send-form-landing-8Z9_7Bg1.js                2.67 kB │ gzip:   1.15 kB │ map:     4.27 kB
+dist/assets/useSessionSends-YJAHnez3.js                  2.70 kB │ gzip:   1.18 kB │ map:     3.62 kB
+dist/assets/useRenderElement-BmVHLesG.js                 2.77 kB │ gzip:   1.28 kB │ map:     6.11 kB
+dist/assets/signins-BJTyx-PT.js                          2.77 kB │ gzip:   1.44 kB │ map:     4.30 kB
+dist/assets/near-cards-ue5TmcwJ.js                       2.80 kB │ gzip:   1.23 kB │ map:     4.74 kB
+dist/assets/RouteReach-Nmupqvbc.js                       2.81 kB │ gzip:   1.21 kB │ map:     2.43 kB
+dist/assets/lost-document-line-BlUlR-_0.js               2.81 kB │ gzip:   1.42 kB │ map:     3.32 kB
+dist/assets/broadcast-plan-DqOgjpfy.js                   2.92 kB │ gzip:   1.30 kB │ map:     4.64 kB
+dist/assets/FilePage-BgIDM4tu.js                         3.01 kB │ gzip:   1.31 kB │ map:     4.54 kB
+dist/assets/CheckInMoreSection-_GqK8_Vt.js               3.02 kB │ gzip:   1.45 kB │ map:     3.26 kB
+dist/assets/Tabs-01Hp0XUg.js                             3.12 kB │ gzip:   1.55 kB │ map:     4.52 kB
+dist/assets/ReplyTurn-BK_5cbFA.js                        3.16 kB │ gzip:   1.47 kB │ map:     4.09 kB
+dist/assets/TooltipPopup-D0xGLdqC.js                     3.29 kB │ gzip:   1.49 kB │ map:     5.34 kB
+dist/assets/typed-block-views-Dg7gJuxq.js                3.32 kB │ gzip:   1.46 kB │ map:     4.27 kB
+dist/assets/inbox-surface-AK1OblcZ.js                    3.37 kB │ gzip:   1.71 kB │ map:     1.54 kB
+dist/assets/MembersSection-BY4q4ktz.js                   3.52 kB │ gzip:   1.74 kB │ map:     4.07 kB
+dist/assets/Switch-B86W4Fs3.js                           3.54 kB │ gzip:   1.78 kB │ map:     6.23 kB
+dist/assets/TableShell-BJ0XW_7M.js                       3.56 kB │ gzip:   1.44 kB │ map:     4.90 kB
+dist/assets/TargetedMessageCard-CfgzCpAW.js              3.83 kB │ gzip:   1.65 kB │ map:     5.14 kB
+dist/assets/priorities-model-DVOH9vK3.js                 3.85 kB │ gzip:   1.74 kB │ map:     6.40 kB
+dist/assets/DocumentPage-yNyKYk18.js                     3.88 kB │ gzip:   1.93 kB │ map:     3.47 kB
+dist/assets/reference-titles-CH1zLP0X.js                 3.93 kB │ gzip:   1.75 kB │ map:     6.57 kB
+dist/assets/conversation-model-D1oxicS8.js               3.97 kB │ gzip:   1.58 kB │ map:     6.49 kB
+dist/assets/unload-fallback-DYr2vIWV.js                  4.02 kB │ gzip:   1.84 kB │ map:     5.26 kB
+dist/assets/held-until-near-CwNHQHnO.js                  4.30 kB │ gzip:   1.75 kB │ map:     4.91 kB
+dist/assets/RowLabel-BPC041Zl.js                         4.46 kB │ gzip:   1.71 kB │ map:     4.56 kB
+dist/assets/ActivityTab-B8JM9p0A.js                      4.57 kB │ gzip:   2.22 kB │ map:     4.49 kB
+dist/assets/useHoverFloatingInteraction-BajsDXVH.js      4.72 kB │ gzip:   1.79 kB │ map:     6.97 kB
+dist/assets/agent-images-Ccq16Z_t.js                     4.77 kB │ gzip:   2.34 kB │ map:     4.99 kB
+dist/assets/CheckInFoot-Br-k0Wg5.js                      4.81 kB │ gzip:   2.11 kB │ map:     5.69 kB
+dist/assets/runtime-HD0YmvhZ.js                          4.84 kB │ gzip:   2.32 kB │ map:     5.00 kB
+dist/assets/first-new-row-DciNTxaN.js                    4.91 kB │ gzip:   1.94 kB │ map:     7.58 kB
+dist/assets/BroadcastPage-Csh3YZ-m.js                    5.00 kB │ gzip:   2.21 kB │ map:     6.34 kB
+dist/assets/ask-block-DJj206vZ.js                        5.20 kB │ gzip:   2.37 kB │ map:     7.61 kB
+dist/assets/browser-push-yCJYLSmA.js                     5.39 kB │ gzip:   2.30 kB │ map:     6.59 kB
+dist/assets/form-refusals-BJLtsUcd.js                    5.54 kB │ gzip:   2.40 kB │ map:     8.64 kB
+dist/assets/DeletedDocument-B-ra4vm0.js                  5.77 kB │ gzip:   2.45 kB │ map:     7.52 kB
+dist/assets/Checkbox-BEwJ2Rxe.js                         6.20 kB │ gzip:   2.94 kB │ map:    11.41 kB
+dist/assets/IssueQueryTable-ClNypuLU.js                  6.34 kB │ gzip:   3.07 kB │ map:     8.30 kB
+dist/assets/block-nesting-4yNUPvtJ.js                    6.50 kB │ gzip:   2.15 kB │ map:    10.98 kB
+dist/assets/NewMessageThread-CPtIb6nB.js                 6.84 kB │ gzip:   3.14 kB │ map:     9.87 kB
+dist/assets/PriorityPage-D7BNPbDS.js                     6.88 kB │ gzip:   3.03 kB │ map:     8.23 kB
+dist/assets/submitOnModifiedEnter-SYYv6dRV.js            7.30 kB │ gzip:   3.39 kB │ map:    10.72 kB
+dist/assets/document-references-BYAFYpcR.js              7.39 kB │ gzip:   3.04 kB │ map:    12.00 kB
+dist/assets/ArchitectureSourcesSection-CNy4qGk_.js       7.50 kB │ gzip:   2.87 kB │ map:     9.59 kB
+dist/assets/PrioritiesPage-C1tBSSH4.js                   7.60 kB │ gzip:   3.44 kB │ map:     7.82 kB
+dist/assets/textarea-list-tab-C-d4UhKe.js                8.00 kB │ gzip:   3.46 kB │ map:    12.64 kB
+dist/assets/useTriggerFocusGuards-DEjSGLkw.js            8.45 kB │ gzip:   3.41 kB │ map:    17.16 kB
+dist/assets/ProjectAccessPanel-D1dDFj_B.js               8.70 kB │ gzip:   3.58 kB │ map:    10.75 kB
+dist/assets/PriorityIssuesTable-Gao22USd.js              9.47 kB │ gzip:   4.12 kB │ map:    14.77 kB
+dist/assets/GoingCard-DCQ7uPSZ.js                        9.51 kB │ gzip:   3.99 kB │ map:    13.21 kB
+dist/assets/task-check-outside-item-B13-YPVk.js          9.75 kB │ gzip:   3.68 kB │ map:    17.31 kB
+dist/assets/markdown-serializer-B7FzmPFI.js              9.91 kB │ gzip:   4.12 kB │ map:    17.98 kB
+dist/assets/ArtifactUpload-BwUJ_qM3.js                  10.55 kB │ gzip:   4.34 kB │ map:    14.89 kB
+dist/assets/PrioritiesTable-Cv2NbpZT.js                 11.56 kB │ gzip:   4.96 kB │ map:    15.12 kB
+dist/assets/useCompositeListItem-CAAUcZ4e.js            12.06 kB │ gzip:   5.05 kB │ map:    23.32 kB
+dist/assets/Popover-CA1P13Vf.js                         12.48 kB │ gzip:   4.95 kB │ map:    20.18 kB
+dist/assets/MachinePage-ClthTOYu.js                     12.54 kB │ gzip:   4.58 kB │ map:    16.20 kB
+dist/assets/useNextPageFocus-ZUUE_1yz.js                12.59 kB │ gzip:   5.06 kB │ map:    18.87 kB
+dist/assets/ApprovalChip-BigCuz4w.js                    12.60 kB │ gzip:   5.18 kB │ map:    17.69 kB
+dist/assets/EventBody-Djq5rqtf.js                       12.83 kB │ gzip:   4.74 kB │ map:    19.11 kB
+dist/assets/pending-edits-BCle6DqM.js                   12.97 kB │ gzip:   5.15 kB │ map:    23.07 kB
+dist/assets/PriorityDescription-CwGZeSY8.js             12.98 kB │ gzip:   5.18 kB │ map:    19.48 kB
+dist/assets/MachineLoginPage-YEN4YT0a.js                12.99 kB │ gzip:   4.76 kB │ map:    13.23 kB
+dist/assets/SelectionBar-Do3Ceibf.js                    13.01 kB │ gzip:   4.91 kB │ map:    19.71 kB
+dist/assets/textarea-history-B6THAI7u.js                13.04 kB │ gzip:   4.57 kB │ map:    20.47 kB
+dist/assets/KeptEdits-CmMZABNE.js                       13.42 kB │ gzip:   5.39 kB │ map:    16.79 kB
+dist/assets/issues-table-columns-B7sbmT4_.js            13.97 kB │ gzip:   4.97 kB │ map:    18.77 kB
+dist/assets/issues-table-model-DScaBf90.js              14.77 kB │ gzip:   6.68 kB │ map:    23.96 kB
+dist/assets/broadcast-composition-DOENj3jv.js           14.93 kB │ gzip:   5.85 kB │ map:    18.82 kB
+dist/assets/TreeViewTab-B1pJnniT.js                     18.01 kB │ gzip:   6.43 kB │ map:    20.61 kB
+dist/assets/DashboardTab-DwSu7z3F.js                    18.81 kB │ gzip:   7.57 kB │ map:    24.75 kB
+dist/assets/ToolbarRootContext-TJWJPoTa.js              19.17 kB │ gzip:   7.28 kB │ map:    33.45 kB
+dist/assets/ViewportAnchor-PPqVEJsW.js                  19.64 kB │ gzip:   6.01 kB │ map:    24.57 kB
+dist/assets/useParentStatusMove-CBqKd_PD.js             20.82 kB │ gzip:   8.04 kB │ map:    30.06 kB
+dist/assets/ArtifactHeader-CMyCzRt8.js                  21.16 kB │ gzip:   7.95 kB │ map:    25.16 kB
+dist/assets/ReferencedBy-CRx0qYOX.js                    21.47 kB │ gzip:   8.13 kB │ map:    31.73 kB
+dist/assets/Select-eDxYibzU.js                          28.58 kB │ gzip:  10.52 kB │ map:    50.29 kB
+dist/assets/activity-model-CcGWEZAM.js                  28.77 kB │ gzip:   7.74 kB │ map:    25.91 kB
+dist/assets/IssuesTable-DXpHTuiL.js                     29.16 kB │ gzip:  12.05 kB │ map:    42.64 kB
+dist/assets/syntax-BLJLldtO.js                          29.25 kB │ gzip:   8.88 kB │ map:    52.82 kB
+dist/assets/usePositioner-BSbmGkik.js                   34.38 kB │ gzip:  13.58 kB │ map:    67.37 kB
+dist/assets/useRefPicker-B2accXjP.js                    35.21 kB │ gzip:  12.63 kB │ map:    50.61 kB
+dist/assets/focused-node-bhgogits.js                    35.46 kB │ gzip:  13.10 kB │ map:    56.39 kB
+dist/assets/overscan-BU59ccP1.js                        35.78 kB │ gzip:  10.78 kB │ map:    45.97 kB
+dist/assets/AgentsPage-BzPLt8Io.js                      36.25 kB │ gzip:  13.60 kB │ map:    48.87 kB
+dist/assets/Menu-CrimbUI-.js                            37.38 kB │ gzip:  12.55 kB │ map:    61.90 kB
+dist/assets/first-line-CWy7bows.js                      38.24 kB │ gzip:  13.34 kB │ map:    28.32 kB
+dist/assets/dialog-parts-BmIHrWZ0.js                    39.27 kB │ gzip:  13.97 kB │ map:    44.92 kB
+dist/assets/panel-parts-DxcgEvPG.js                     41.17 kB │ gzip:  15.18 kB │ map:    66.20 kB
+dist/assets/index-BfrhTz91.js                           42.89 kB │ gzip:  13.09 kB │ map:    67.56 kB
+dist/assets/index-DgLefhGk.js                           46.26 kB │ gzip:  14.85 kB │ map:    69.82 kB
+dist/assets/ProofDocument-Dv89vAtr.js                   46.84 kB │ gzip:  18.10 kB │ map:    71.04 kB
+dist/assets/Margin-CChjA5uP.js                          48.67 kB │ gzip:  17.09 kB │ map:    65.02 kB
+dist/assets/TreeRefreshLine-C7UnVtGR.js                 49.98 kB │ gzip:  17.73 kB │ map:    69.50 kB
+dist/assets/SettingsPage-C8fBvleE.js                    51.28 kB │ gzip:  17.23 kB │ map:    58.05 kB
+dist/assets/WritableDecisionCard-BJTOArdg.js            56.71 kB │ gzip:  20.18 kB │ map:    83.20 kB
+dist/assets/ThreadsTab-BGgZb0a1.js                      56.95 kB │ gzip:  20.90 kB │ map:    81.97 kB
+dist/assets/hard-break-before-html-O-Kvq1gn.js          65.30 kB │ gzip:  22.59 kB │ map:   109.44 kB
+dist/assets/transport-CD8_2IUy.js                       67.48 kB │ gzip:  21.81 kB │ map:    98.70 kB
+dist/assets/MentionComposer-OokRJO4x.js                 69.67 kB │ gzip:  24.83 kB │ map:   104.66 kB
+dist/assets/ProjectPage-BbY2JDyu.js                     72.57 kB │ gzip:  25.10 kB │ map:    88.32 kB
+dist/assets/ConversationTreeTab-BpUQZ-Uc.js             74.57 kB │ gzip:  27.12 kB │ map:   110.84 kB
+dist/assets/index-C1AL6OI9.js                           78.25 kB │ gzip:  28.10 kB │ map:   118.10 kB
+dist/assets/empty-list-paragraph-CLAL-Khp.js            79.47 kB │ gzip:  23.89 kB │ map:   119.44 kB
+dist/assets/DataTable-CEELHdVN.js                       82.88 kB │ gzip:  25.61 kB │ map:   121.75 kB
+dist/assets/proof-doc-D_F5A_yC.js                       90.89 kB │ gzip:  28.40 kB │ map:   159.61 kB
+dist/assets/dispatch-rum-sdk-BkmHHppW.js               164.93 kB │ gzip:  57.74 kB │ map:   294.34 kB
+dist/assets/IssuePage-DbUJgj59.js                      187.92 kB │ gzip:  61.58 kB │ map:   235.01 kB
+dist/assets/spec-marks-DPYH8CBa.js                     200.89 kB │ gzip:  69.46 kB │ map:   292.22 kB
+dist/assets/Inbox-BG4oqiuK.js                          265.76 kB │ gzip:  91.67 kB │ map:   366.10 kB
+dist/assets/IssueOutlinePage-CFtIxkIm.js               485.36 kB │ gzip: 160.71 kB │ map:   674.64 kB
+dist/assets/AgentConversationPage-CiP4A7-8.js          529.98 kB │ gzip: 166.76 kB │ map:   824.73 kB
+dist/assets/lib-CjPxw_iS.js                            690.67 kB │ gzip: 224.04 kB │ map: 1,000.89 kB
+dist/assets/index-BHpxFBS1.js                        1,494.33 kB │ gzip: 500.04 kB │ map: 2,195.27 kB
+
+(!) Some chunks are larger than 600 kB after minification. Consider:
+- Using dynamic import() to code-split the application
+- Use build.rollupOptions.output.manualChunks to improve chunking: https://rollupjs.org/configuration-options/#output-manualchunks
+- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+✓ built in 1m 5s
+Bundled 488 modules in 109ms
+
+  dispatch.js  1.79 MB  (entry point)
+
+go: downloading github.com/google/go-github/v93 v93.0.0
+go: downloading github.com/google/uuid v1.6.0
+go: downloading github.com/jackc/pgerrcode v0.0.0-20250907135507-afb5586c32a6
+go: downloading github.com/jackc/pgx/v5 v5.13.0
+go: downloading github.com/nats-io/nats.go v1.56.1-0.20261214110948-3817e088bf1f
+go: downloading github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2
+go: downloading golang.org/x/oauth2 v0.38.0
+go: downloading golang.org/x/sys v0.51.0
+go: downloading golang.org/x/net v0.65.0
+go: downloading github.com/grafana/ai-sdk v0.1.0-alpha.5
+go: downloading github.com/grafana/ai-sdk/providers/openai-compatible v0.1.0-alpha.2
+go: downloading github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
+go: downloading github.com/swaggest/jsonschema-go v0.3.78
+go: downloading github.com/swaggest/openapi-go v0.2.61
+go: downloading golang.org/x/sync v0.25.0
+go: downloading github.com/aws/aws-sdk-go-v2 v1.47.4
+go: downloading github.com/aws/aws-sdk-go-v2/config v1.33.10
+go: downloading github.com/aws/aws-sdk-go-v2/service/bedrockruntime v1.63.1
+go: downloading github.com/aws/smithy-go v1.28.6
+go: downloading golang.org/x/time v0.16.0
+go: downloading cloud.google.com/go/storage v1.71.0
+go: downloading github.com/aws/aws-sdk-go-v2/service/s3 v1.113.4
+go: downloading google.golang.org/api v0.312.0
+go: downloading github.com/nats-io/nuid v1.0.1
+go: downloading github.com/synadia-io/orbit.go/jetstreamext v0.4.0
+go: downloading golang.org/x/crypto v0.61.0
+go: downloading github.com/go-jose/go-jose/v4 v4.1.6
+go: downloading github.com/yuin/goldmark v1.8.6
+go: downloading cloud.google.com/go v0.123.0
+go: downloading github.com/cybermonklabs/ygo v1.55.1-legion.43
+go: downloading golang.org/x/text v0.45.0
+go: downloading github.com/coreos/go-oidc/v3 v3.21.0
+go: downloading github.com/pganalyze/pg_query_go/v6 v6.2.5
+go: downloading github.com/wasilibs/go-pgquery v0.0.0-20261027025405-3048dd293555
+go: downloading google.golang.org/protobuf v1.36.12
+go: downloading github.com/nats-io/nkeys v0.5.1
+go: downloading cloud.google.com/go/compute/metadata v0.10.0
+go: downloading authelia.com/provider/oauth2 v0.3.3
+go: downloading github.com/anthropics/anthropic-sdk-go v1.84.0
+go: downloading github.com/grafana/ai-sdk/providers/anthropic v0.1.0-alpha.3
+go: downloading github.com/grafana/ai-sdk/providers/azure v0.1.0-alpha.1
+go: downloading github.com/grafana/ai-sdk/providers/openai v0.1.0-alpha.2
+go: downloading github.com/openai/openai-go/v3 v3.96.0
+go: downloading cloud.google.com/go/auth v0.24.4
+go: downloading github.com/googleapis/enterprise-certificate-proxy v0.3.25
+go: downloading gopkg.in/yaml.v3 v3.0.1
+go: downloading github.com/spf13/viper v1.20.1
+go: downloading github.com/zricethezav/gitleaks/v8 v8.30.1
+go: downloading github.com/klauspost/compress v1.21.0
+go: downloading github.com/swaggest/refl v1.4.0
+go: downloading github.com/google/go-querystring v1.2.0
+go: downloading github.com/jackc/pgpassfile v1.0.0
+go: downloading github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761
+go: downloading github.com/jackc/puddle/v2 v2.2.3
+go: downloading gopkg.in/yaml.v2 v2.4.0
+go: downloading github.com/aws/aws-sdk-go-v2/credentials v1.20.10
+go: downloading github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.4
+go: downloading github.com/aws/aws-sdk-go-v2/service/signin v1.10.5
+go: downloading github.com/aws/aws-sdk-go-v2/service/sso v1.38.5
+go: downloading github.com/aws/aws-sdk-go-v2/service/ssooidc v1.43.5
+go: downloading github.com/aws/aws-sdk-go-v2/service/sts v1.51.5
+go: downloading github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.20
+go: downloading github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.7
+go: downloading github.com/synadia-io/orbit.go/natsext v0.1.3
+go: downloading github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.7
+go: downloading github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.22
+go: downloading github.com/aws/aws-sdk-go-v2/service/internal/checksum v1.11.5
+go: downloading github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.7
+go: downloading github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.20.4
+go: downloading cloud.google.com/go/iam v1.15.1
+go: downloading github.com/GoogleCloudPlatform/opentelemetry-operations-go/exporter/metric v0.62.0
+go: downloading github.com/googleapis/gax-go/v2 v2.27.0
+go: downloading go.opentelemetry.io/contrib/detectors/gcp v1.47.0
+go: downloading go.opentelemetry.io/otel v1.47.0
+go: downloading go.opentelemetry.io/otel/metric v1.47.0
+go: downloading go.opentelemetry.io/otel/sdk/metric v1.47.0
+go: downloading go.opentelemetry.io/otel/sdk v1.47.0
+go: downloading go.opentelemetry.io/otel/trace v1.47.0
+go: downloading google.golang.org/genproto/googleapis/rpc v0.0.0-20261110000943-09e21b237f2c
+go: downloading google.golang.org/genproto v0.0.0-20261110000943-09e21b237f2c
+go: downloading google.golang.org/grpc v1.85.0
+go: downloading github.com/invopop/jsonschema v0.14.0
+go: downloading github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
+go: downloading github.com/tidwall/sjson v1.2.5
+go: downloading github.com/pb33f/ordered-map/v2 v2.3.2
+go: downloading github.com/standard-webhooks/standard-webhooks/libraries v0.0.1
+go: downloading github.com/tidwall/gjson v1.20.0
+go: downloading github.com/dgraph-io/ristretto v0.2.0
+go: downloading github.com/hashicorp/go-retryablehttp v0.7.8
+go: downloading github.com/pkg/errors v0.9.1
+go: downloading github.com/fsnotify/fsnotify v1.10.1
+go: downloading github.com/go-viper/mapstructure/v2 v2.5.0
+go: downloading github.com/sagikazarmark/locafero v0.9.0
+go: downloading github.com/spf13/afero v1.15.0
+go: downloading github.com/spf13/cast v1.10.0
+go: downloading github.com/spf13/pflag v1.0.10
+go: downloading github.com/BobuSumisu/aho-corasick v1.0.3
+go: downloading github.com/hashicorp/go-version v1.9.0
+go: downloading golang.org/x/exp v0.0.0-20261113113407-e3970619a1a4
+go: downloading github.com/charmbracelet/lipgloss v1.1.0
+go: downloading github.com/fatih/semgroup v1.2.0
+go: downloading github.com/rs/zerolog v1.33.0
+go: downloading github.com/Masterminds/sprig/v3 v3.3.0
+go: downloading github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.7
+go: downloading google.golang.org/genproto/googleapis/api v0.0.0-20261110000943-09e21b237f2c
+go: downloading cloud.google.com/go/monitoring v1.32.1
+go: downloading github.com/GoogleCloudPlatform/opentelemetry-operations-go/internal/resourcemapping v0.62.0
+go: downloading github.com/go-logr/logr v1.4.4
+go: downloading go.opentelemetry.io/otel/log v1.47.0
+go: downloading github.com/bahlo/generic-list-go v0.2.0
+go: downloading github.com/buger/jsonparser v1.6.1
+go: downloading github.com/pb33f/go-yaml v0.1.1
+go: downloading github.com/tidwall/match v1.2.0
+go: downloading github.com/tidwall/pretty v1.2.2
+go: downloading github.com/tetratelabs/wazero v1.12.0
+go: downloading github.com/wasilibs/wazero-helpers v0.0.0-20250123031827-cd30c44769bb
+go: downloading github.com/hashicorp/go-cleanhttp v0.5.2
+go: downloading github.com/sourcegraph/conc v0.3.0
+go: downloading github.com/subosito/gotenv v1.6.0
+go: downloading github.com/pelletier/go-toml/v2 v2.4.3
+go: downloading github.com/mattn/go-colorable v0.1.16
+go: downloading github.com/gitleaks/go-gitdiff v0.9.1
+go: downloading github.com/h2non/filetype v1.1.3
+go: downloading github.com/mholt/archives v0.1.2
+go: downloading github.com/charmbracelet/x/ansi v0.11.8
+go: downloading github.com/charmbracelet/x/cellbuf v0.0.15
+go: downloading github.com/muesli/termenv v0.16.0
+go: downloading github.com/rivo/uniseg v0.4.7
+go: downloading dario.cat/mergo v1.0.2
+go: downloading github.com/Masterminds/goutils v1.1.1
+go: downloading github.com/Masterminds/semver/v3 v3.5.0
+go: downloading github.com/huandu/xstrings v1.5.0
+go: downloading github.com/mitchellh/copystructure v1.2.0
+go: downloading github.com/shopspring/decimal v1.6.0
+go: downloading github.com/coder/websocket v1.8.15
+go: downloading github.com/cespare/xxhash/v2 v2.3.0
+go: downloading github.com/go-logr/stdr v1.2.2
+go: downloading go.opentelemetry.io/auto/sdk v1.2.1
+go: downloading github.com/envoyproxy/go-control-plane/envoy v1.40.0
+go: downloading github.com/envoyproxy/go-control-plane v0.14.0
+go: downloading github.com/dustin/go-humanize v1.0.1
+go: downloading github.com/mattn/go-isatty v0.0.24
+go: downloading github.com/STARRY-S/zip v0.2.1
+go: downloading github.com/andybalholm/brotli v1.1.2-0.20250424173009-453214e765f3
+go: downloading github.com/bodgit/sevenzip v1.6.0
+go: downloading github.com/dsnet/compress v0.0.2-0.20230904184137-39efe44ab707
+go: downloading github.com/klauspost/pgzip v1.2.6
+go: downloading github.com/minio/minlz v1.0.0
+go: downloading github.com/nwaples/rardecode/v2 v2.1.0
+go: downloading github.com/pierrec/lz4/v4 v4.1.21
+go: downloading github.com/sorairolake/lzip-go v0.3.5
+go: downloading github.com/therootcompany/xz v1.0.1
+go: downloading github.com/ulikunitz/xz v0.5.12
+go: downloading github.com/clipperhouse/displaywidth v0.11.0
+go: downloading github.com/clipperhouse/uax29/v2 v2.7.0
+go: downloading github.com/lucasb-eyer/go-colorful v1.4.1
+go: downloading github.com/mattn/go-runewidth v0.0.30
+go: downloading github.com/charmbracelet/colorprofile v0.4.3
+go: downloading github.com/charmbracelet/x/term v0.2.2
+go: downloading github.com/aymanbagabas/go-osc52/v2 v2.0.1
+go: downloading github.com/mitchellh/reflectwalk v1.0.2
+go: downloading github.com/spiffe/go-spiffe/v2 v2.8.1
+go: downloading github.com/cncf/xds/go v0.0.0-20260202195803-dba9d589def2
+go: downloading github.com/envoyproxy/protoc-gen-validate v1.3.3
+go: downloading github.com/bodgit/plumbing v1.3.0
+go: downloading github.com/bodgit/windows v1.0.1
+go: downloading github.com/hashicorp/go-multierror v1.1.1
+go: downloading go4.org v0.0.0-20230225012048-214862532bf5
+go: downloading github.com/xo/terminfo v1.2.0
+go: downloading cel.dev/expr v0.25.3
+go: downloading github.com/hashicorp/golang-lru/v2 v2.0.7
+go: downloading github.com/hashicorp/golang-lru v0.5.1
+go: downloading github.com/hashicorp/errwrap v1.1.0
+go: downloading github.com/google/s2a-go v0.1.11
+go: downloading go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.72.0
+go: downloading go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.72.0
+go: downloading cloud.google.com/go/auth/oauth2adapt v0.3.1
+go: downloading github.com/felixge/httpsnoop v1.1.0
+build-dispatch-build: built 42f3fd732fbc027913c1fac3ba204dd153ce5044 (42f3fd732fbc027913c1fac3ba204dd153ce5044) in /work/cache/bazel/_bazel_bun/2bd5314ca2b4b740fe4d36ea875ee902/sandbox/processwrapper-sandbox/4098/execroot/_main/bazel-out/k8-fastbuild/bin/packages/envoy/scripts/dispatch_previous_release.work/out
+a4dfeffade1292d9de8481164ecbe3033fb93edaca0aae6ff5562794e5484b16  envoy-dispatch
+084570c073c2fb16f06954f4cda9a67713a5f70f066ee9e7abf68df6b2d2c063  dispatch.js
+57d792dd7aa349c4ee9613110fc3c00a309d1c26a841b53e5bdafd14380dfc00  web/index.html
+2875f0f7657c1944f540536da8ec41d9c3da92e278a270500a224fa653b88716  web/assets/index-BHpxFBS1.js
+[12,627 / 12,669] 9 / 58 tests; GoCompilePkg packages/envoy/internal/dispatch/delivery/delivery_test_inner.internal.recompileinternal.a; 13s processwrapper-sandbox ... (4 actions running)
+[12,629 / 12,669] 9 / 58 tests; GoCompilePkg packages/envoy/internal/dispatch/delivery/delivery_test_inner.internal.recompileinternal.a; 15s processwrapper-sandbox ... (5 actions running)
+[12,632 / 12,669] 9 / 58 tests; GoCompilePkg packages/envoy/internal/dispatch/delivery/delivery_test_inner.internal.recompileinternal.a; 16s processwrapper-sandbox ... (4 actions running)
+[12,633 / 12,669] 9 / 58 tests; GoCompilePkg packages/envoy/internal/dispatch/delivery/delivery_test_inner.internal.recompileinternal.a; 19s processwrapper-sandbox ... (6 actions, 3 running)
+[12,633 / 12,669] 9 / 58 tests; GoCompilePkg packages/envoy/internal/dispatch/delivery/delivery_test_inner.internal.recompileinternal.a; 20s processwrapper-sandbox ... (6 actions running)
+[12,634 / 12,669] 9 / 58 tests; GoCompilePkg packages/envoy/internal/dispatch/delivery/delivery_test_inner.internal.recompileinternal.a; 21s processwrapper-sandbox ... (6 actions, 5 running)
+[12,635 / 12,669] 9 / 58 tests; GoCompilePkg packages/envoy/internal/dispatch/delivery/delivery_test_inner.internal.recompileinternal.a; 23s processwrapper-sandbox ... (7 actions, 5 running)
+[12,638 / 12,669] 10 / 58 tests; GoCompilePkg packages/envoy/internal/dispatch/delivery/delivery_test_inner.internal.recompileinternal.a; 24s processwrapper-sandbox ... (9 actions running)
+[12,640 / 12,669] 10 / 58 tests; GoCompilePkg packages/envoy/internal/dispatch/api/apitest/apitest.a; 9s processwrapper-sandbox ... (8 actions, 7 running)
+[12,643 / 12,669] 10 / 58 tests; GoCompilePkg packages/envoy/internal/dispatch/api/apitest/apitest.a; 11s processwrapper-sandbox ... (5 actions running)
+[12,647 / 12,669] 10 / 58 tests; GoCompilePkg packages/envoy/internal/dispatch/api/issues/issues.a; 5s processwrapper-sandbox ... (3 actions running)
+[12,649 / 12,669] 10 / 58 tests; GoCompilePkg packages/envoy/internal/dispatch/api/issues/issues.a; 7s processwrapper-sandbox ... (3 actions running)
+[12,650 / 12,669] 10 / 58 tests; GoCompilePkg packages/envoy/internal/dispatch/api/conversations/conversations.a; 4s processwrapper-sandbox ... (3 actions, 2 running)
+[12,651 / 12,696] 10 / 58 tests; GoCompilePkg packages/envoy/internal/dispatch/api/conversations/conversations.a; 6s processwrapper-sandbox ... (7 actions, 6 running)
+[12,652 / 12,706] 10 / 58 tests; GoCompilePkg packages/envoy/internal/dispatch/api/legion/legion.a; 2s processwrapper-sandbox ... (16 actions, 9 running)
+[12,653 / 12,706] 10 / 58 tests; GoCompilePkg packages/envoy/internal/dispatch/api/legion/legion.a; 3s processwrapper-sandbox ... (16 actions, 8 running)
+[12,654 / 12,706] 10 / 58 tests; GoCompilePkg packages/envoy/internal/dispatch/api/legion/legion.a; 4s processwrapper-sandbox ... (16 actions, 7 running)
+[12,657 / 12,706] 10 / 58 tests; Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_18; 5s processwrapper-sandbox ... (16 actions, 5 running)
+[12,657 / 12,706] 10 / 58 tests; Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_18; 6s processwrapper-sandbox ... (16 actions, 6 running)
+[12,658 / 12,706] 10 / 58 tests; Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_18; 11s processwrapper-sandbox ... (16 actions, 5 running)
+[12,658 / 12,706] 10 / 58 tests; Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_18; 13s processwrapper-sandbox ... (16 actions, 6 running)
+[12,659 / 12,706] 10 / 58 tests; Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_18; 17s processwrapper-sandbox ... (16 actions, 5 running)
+[12,661 / 12,706] 11 / 58 tests; Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_2; 19s processwrapper-sandbox ... (16 actions, 6 running)
+[12,661 / 12,706] 11 / 58 tests; Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_2; 23s processwrapper-sandbox ... (16 actions, 7 running)
+[12,662 / 12,706] 12 / 58 tests; Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_2; 25s processwrapper-sandbox ... (16 actions, 6 running)
+[12,662 / 12,706] 12 / 58 tests; Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_2; 26s processwrapper-sandbox ... (16 actions, 7 running)
+[12,664 / 12,706] 13 / 58 tests; Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_2; 27s processwrapper-sandbox ... (16 actions, 5 running)
+[12,664 / 12,706] 13 / 58 tests; Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_2; 29s processwrapper-sandbox ... (16 actions, 6 running)
+[12,665 / 12,706] 13 / 58 tests; Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_2; 30s processwrapper-sandbox ... (16 actions, 6 running)
+[12,666 / 12,706] 13 / 58 tests; Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_2; 32s processwrapper-sandbox ... (16 actions, 5 running)
+[12,667 / 12,706] 14 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_15; 33s ... (16 actions, 6 running)
+[12,668 / 12,706] 16 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_11; 32s ... (16 actions, 7 running)
+[12,669 / 12,706] 16 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_11; 34s ... (16 actions, 6 running)
+[12,670 / 12,706] 17 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_4; 34s ... (16 actions, 6 running)
+[12,670 / 12,706] 17 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_4; 45s ... (16 actions, 6 running)
+[12,672 / 12,706] 19 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_22; 45s ... (16 actions, 6 running)
+[12,672 / 12,706] 19 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_wall_clock_test; 35s ... (16 actions, 7 running)
+[12,673 / 12,706] 20 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_wall_clock_test; 36s ... (16 actions, 6 running)
+[12,674 / 12,706] 20 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_wall_clock_test; 37s ... (16 actions, 6 running)
+[12,675 / 12,706] 21 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_postgres17_test; 34s ... (16 actions, 6 running)
+[12,676 / 12,706] 21 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_postgres17_test; 35s ... (16 actions, 5 running)
+[12,677 / 12,706] 21 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_postgres17_test; 37s ... (16 actions, 6 running)
+[12,677 / 12,706] 22 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_postgres17_test; 40s ... (16 actions, 6 running)
+[12,678 / 12,706] 22 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_5; 39s ... (16 actions, 6 running)
+[12,678 / 12,706] 22 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_16; 36s ... (16 actions, 7 running)
+[12,679 / 12,706] 23 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_16; 37s ... (16 actions, 6 running)
+[12,680 / 12,706] 24 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_31; 38s ... (16 actions, 6 running)
+[12,681 / 12,706] 25 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_27; 40s ... (16 actions, 6 running)
+[12,681 / 12,706] 25 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_9; 40s ... (16 actions, 7 running)
+[12,682 / 12,706] 26 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_9; 41s ... (16 actions, 6 running)
+[12,683 / 12,706] 27 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_23; 31s ... (16 actions, 6 running)
+[12,684 / 12,706] 27 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_23; 35s ... (16 actions, 5 running)
+[12,685 / 12,706] 27 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_23; 36s ... (16 actions, 6 running)
+[12,685 / 12,706] 27 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_7; 40s ... (16 actions, 7 running)
+[12,686 / 12,706] 28 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_14; 36s ... (16 actions, 7 running)
+[12,688 / 12,706] 30 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_17; 35s ... (16 actions, 6 running)
+[12,689 / 12,717] 30 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_17; 38s ... (16 actions, 5 running)
+[12,691 / 12,717] 32 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_8; 27s ... (16 actions, 6 running)
+[12,691 / 12,717] 33 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_28; 30s ... (16 actions, 7 running)
+[12,692 / 12,717] 33 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_28; 32s ... (16 actions, 6 running)
+[12,692 / 12,717] 33 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_6; 34s ... (16 actions, 7 running)
+[12,693 / 12,717] 34 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_6; 36s ... (16 actions, 6 running)
+[12,693 / 12,717] 34 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_1; 35s ... (16 actions, 7 running)
+[12,695 / 12,717] 36 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_19; 34s ... (16 actions, 6 running)
+[12,696 / 12,717] 37 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_24; 24s ... (16 actions, 6 running)
+[12,696 / 12,717] 37 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_24; 35s ... (16 actions, 6 running)
+[12,697 / 12,717] 38 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_20; 35s ... (16 actions, 6 running)
+[12,697 / 12,717] 38 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_window_unread_test; 46s ... (16 actions, 7 running)
+[12,698 / 12,717] 39 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_window_unread_test; 47s ... (16 actions, 6 running)
+[12,699 / 12,717] 40 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_12; 45s ... (16 actions, 6 running)
+[12,699 / 12,717] 40 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/delivery:delivery_test_shard_29; 48s ... (16 actions, 7 running)
+[12,702 / 12,717] 43 / 58 tests; Testing //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_3; 49s processwrapper-sandbox ... (15 actions, 8 running)
+[12,703 / 12,717] 44 / 58 tests; Testing //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_3; 51s processwrapper-sandbox ... (14 actions, 10 running)
+[12,703 / 12,717] 44 / 58 tests; Testing //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_3; 54s processwrapper-sandbox ... (14 actions, 11 running)
+[12,704 / 12,717] 45 / 58 tests; Testing //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_3; 55s processwrapper-sandbox ... (13 actions, 10 running)
+[12,704 / 12,717] 46 / 58 tests; Testing //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_3; 58s processwrapper-sandbox ... (13 actions, 10 running)
+[12,705 / 12,717] 46 / 58 tests; Testing //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_3; 60s processwrapper-sandbox ... (12 actions, 9 running)
+[12,706 / 12,717] 47 / 58 tests; Testing //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_3; 62s processwrapper-sandbox ... (11 actions, 8 running)
+[12,707 / 12,717] 48 / 58 tests; Testing //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_3; 63s processwrapper-sandbox ... (10 actions, 8 running)
+[12,708 / 12,717] 49 / 58 tests; Testing //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_3; 65s processwrapper-sandbox ... (9 actions, 7 running)
+[12,709 / 12,717] 50 / 58 tests; Testing //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_3; 66s processwrapper-sandbox ... (8 actions, 6 running)
+[12,709 / 12,717] 51 / 58 tests; Testing //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_3; 68s processwrapper-sandbox ... (8 actions, 6 running)
+[12,710 / 12,717] 51 / 58 tests; Testing //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_3; 69s processwrapper-sandbox ... (7 actions, 5 running)
+[12,710 / 12,717] 52 / 58 tests; Testing //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_3; 77s processwrapper-sandbox ... (7 actions, 5 running)
+[12,711 / 12,717] 52 / 58 tests; Testing //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_3; 79s processwrapper-sandbox ... (6 actions, 4 running)
+[12,711 / 12,717] 52 / 58 tests; Testing //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_3; 89s processwrapper-sandbox ... (6 actions, 4 running)
+[12,711 / 12,717] 52 / 58 tests; Testing //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_3; 119s processwrapper-sandbox ... (6 actions, 4 running)
+[12,711 / 12,717] 52 / 58 tests; Testing //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_3; 179s processwrapper-sandbox ... (6 actions, 4 running)
+[12,711 / 12,717] 53 / 58 tests; Testing //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_3; 208s processwrapper-sandbox ... (6 actions, 4 running)
+[12,712 / 12,717] 53 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_2; 162s ... (5 actions, 4 running)
+[12,712 / 12,717] 53 / 58 tests; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_2; 172s ... (5 actions, 4 running)
+[12,712 / 12,717] 53 / 58 tests; Testing //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_4; 178s processwrapper-sandbox ... (5 actions running)
+[12,713 / 12,717] 54 / 58 tests; Testing //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1; 179s processwrapper-sandbox ... (4 actions running)
+[12,713 / 12,717] 54 / 58 tests; Testing //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1; 189s processwrapper-sandbox ... (4 actions running)
+[12,713 / 12,717] 54 / 58 tests; Testing //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1; 219s processwrapper-sandbox ... (4 actions running)
+[12,713 / 12,717] 55 / 58 tests; Testing //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1; 234s processwrapper-sandbox ... (4 actions running)
+[12,714 / 12,717] 55 / 58 tests; Testing //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1; 235s processwrapper-sandbox ... (3 actions running)
+[12,714 / 12,717] 55 / 58 tests; Testing //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1; 245s processwrapper-sandbox ... (3 actions running)
+[12,715 / 12,717] 56 / 58 tests; Testing //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_6; 88s processwrapper-sandbox ... (2 actions running)
+[12,715 / 12,717] 56 / 58 tests; Testing //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_6; 98s processwrapper-sandbox ... (2 actions running)
+[12,715 / 12,717] 56 / 58 tests; Testing //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_6; 128s processwrapper-sandbox ... (2 actions running)
+[12,715 / 12,717] 57 / 58 tests; Testing //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_6; 164s processwrapper-sandbox ... (2 actions running)
+[12,716 / 12,717] 57 / 58 tests; Testing //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_2; 146s processwrapper-sandbox
+[12,716 / 12,717] 58 / 58 tests; Testing //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_2; 155s processwrapper-sandbox
+INFO: Found 58 test targets...
+INFO: Elapsed time: 923.425s, Critical Path: 625.00s
+INFO: 12685 processes: 35 action cache hit, 2149 internal, 10536 processwrapper-sandbox.
+INFO: Build completed successfully, 12685 total actions
+INFO: 
+//:changelog_fragments_test                                              PASSED in 1.3s
+//:gazelle_test                                                          PASSED in 7.9s
+//packages/envoy:edited_migrations                                       PASSED in 4.3s
+//packages/envoy:squawk_migrations                                       PASSED in 0.2s
+//packages/envoy/cmd/dispatch:dispatch_previous_schema_test              PASSED in 10.8s
+//packages/envoy/cmd/dispatch:openapi_check                              PASSED in 1.7s
+//packages/envoy/cmd/dispatch:openapi_hooks_check                        PASSED in 3.0s
+//packages/envoy/internal/dispatch/api/tests/issues:source_guards_test   PASSED in 3.5s
+//packages/envoy/internal/dispatch/api/tests/workflow:independent_attestation_test PASSED in 7.8s
+//packages/envoy/internal/dispatch/api/tests/workflow:plan_deliveries_test PASSED in 10.0s
+//packages/envoy/internal/dispatch/api/tests/workflow:report_authority_test PASSED in 9.7s
+//packages/envoy/internal/dispatch/api/tests/workflow:task_custody_test  PASSED in 13.8s
+//packages/envoy/internal/dispatch/api/tests/workflow:task_take_races_test PASSED in 16.5s
+//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1 PASSED in 245.6s
+//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_2 PASSED in 155.7s
+//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_3 PASSED in 208.6s
+//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_4 PASSED in 178.5s
+//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_5 PASSED in 221.2s
+//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_6 PASSED in 163.8s
+//packages/envoy/internal/dispatch/delivery:delivery_alone_test          PASSED in 4.7s
+//packages/envoy/internal/dispatch/delivery:delivery_peers_event_test    PASSED in 30.1s
+//packages/envoy/internal/dispatch/delivery:delivery_postgres17_test     PASSED in 12.3s
+//packages/envoy/internal/dispatch/delivery:delivery_test_shard_1        PASSED in 31.9s
+//packages/envoy/internal/dispatch/delivery:delivery_test_shard_10       PASSED in 19.7s
+//packages/envoy/internal/dispatch/delivery:delivery_test_shard_11       PASSED in 19.9s
+//packages/envoy/internal/dispatch/delivery:delivery_test_shard_12       PASSED in 29.5s
+//packages/envoy/internal/dispatch/delivery:delivery_test_shard_13       PASSED in 17.3s
+//packages/envoy/internal/dispatch/delivery:delivery_test_shard_14       PASSED in 21.6s
+//packages/envoy/internal/dispatch/delivery:delivery_test_shard_15       PASSED in 20.1s
+//packages/envoy/internal/dispatch/delivery:delivery_test_shard_16       PASSED in 19.4s
+//packages/envoy/internal/dispatch/delivery:delivery_test_shard_17       PASSED in 12.7s
+//packages/envoy/internal/dispatch/delivery:delivery_test_shard_18       PASSED in 18.3s
+//packages/envoy/internal/dispatch/delivery:delivery_test_shard_19       PASSED in 30.3s
+//packages/envoy/internal/dispatch/delivery:delivery_test_shard_2        PASSED in 32.2s
+//packages/envoy/internal/dispatch/delivery:delivery_test_shard_20       PASSED in 13.4s
+//packages/envoy/internal/dispatch/delivery:delivery_test_shard_21       PASSED in 26.0s
+//packages/envoy/internal/dispatch/delivery:delivery_test_shard_22       PASSED in 16.9s
+//packages/envoy/internal/dispatch/delivery:delivery_test_shard_23       PASSED in 12.4s
+//packages/envoy/internal/dispatch/delivery:delivery_test_shard_24       PASSED in 19.2s
+//packages/envoy/internal/dispatch/delivery:delivery_test_shard_25       PASSED in 12.8s
+//packages/envoy/internal/dispatch/delivery:delivery_test_shard_26       PASSED in 16.4s
+//packages/envoy/internal/dispatch/delivery:delivery_test_shard_27       PASSED in 13.6s
+//packages/envoy/internal/dispatch/delivery:delivery_test_shard_28       PASSED in 28.5s
+//packages/envoy/internal/dispatch/delivery:delivery_test_shard_29       PASSED in 19.3s
+//packages/envoy/internal/dispatch/delivery:delivery_test_shard_3        PASSED in 29.9s
+//packages/envoy/internal/dispatch/delivery:delivery_test_shard_30       PASSED in 22.1s
+//packages/envoy/internal/dispatch/delivery:delivery_test_shard_31       PASSED in 16.2s
+//packages/envoy/internal/dispatch/delivery:delivery_test_shard_32       PASSED in 23.6s
+//packages/envoy/internal/dispatch/delivery:delivery_test_shard_4        PASSED in 30.2s
+//packages/envoy/internal/dispatch/delivery:delivery_test_shard_5        PASSED in 26.6s
+//packages/envoy/internal/dispatch/delivery:delivery_test_shard_6        PASSED in 26.7s
+//packages/envoy/internal/dispatch/delivery:delivery_test_shard_7        PASSED in 23.2s
+//packages/envoy/internal/dispatch/delivery:delivery_test_shard_8        PASSED in 23.5s
+//packages/envoy/internal/dispatch/delivery:delivery_test_shard_9        PASSED in 16.7s
+//packages/envoy/internal/dispatch/delivery:delivery_wall_clock_test     PASSED in 16.3s
+//packages/envoy/internal/dispatch/delivery:delivery_window_census_test  PASSED in 15.8s
+//packages/envoy/internal/dispatch/delivery:delivery_window_unread_test  PASSED in 7.2s
+//packages/envoy/internal/dispatch/store:store_migration_files_test      PASSED in 8.0s
+
+Executed 58 out of 58 tests: 58 tests pass.
+INFO: Build Event Protocol files produced successfully.
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: 7 targets (0 packages loaded, 0 targets configured)
+Analyzing: 7 targets (0 packages loaded, 0 targets configured)
+
+bun install v1.4.4 (38afee6c8)
+Resolving dependencies
+Resolved, downloaded and extracted [18]
+Analyzing: 7 targets (13 packages loaded, 535 targets configured)
+[81 / 179] Running nogo on //packages/envoy/internal/dispatch/api/apitest/routedrives:routedrives; 0s processwrapper-sandbox ... (16 actions, 15 running)
+Analyzing: 7 targets (13 packages loaded, 552 targets configured)
+[169 / 217] GoCompilePkg packages/envoy/internal/dispatch/api/apitest/routedrives/routedrives.a; 1s processwrapper-sandbox ... (15 actions, 14 running)
+Analyzing: 7 targets (13 packages loaded, 552 targets configured)
+[192 / 217] GoCompilePkg packages/envoy/internal/dispatch/api/apitest/routedrives/routedrives.a; 3s processwrapper-sandbox ... (9 actions running)
+Analyzing: 7 targets (13 packages loaded, 552 targets configured)
+[207 / 217] GoCompilePkg packages/envoy/internal/dispatch/routes/routes.a; 2s processwrapper-sandbox ... (3 actions running)
+Analyzing: 7 targets (13 packages loaded, 552 targets configured)
+[210 / 217] GoCompilePkg packages/envoy/cmd/listener/listener_test_plain.a; 1s processwrapper-sandbox ... (2 actions running)
+
++ @biomejs/biome@2.5.15
++ @nats-io/jetstream@3.5.0
++ @nats-io/transport-node@3.5.0
++ @types/bun@1.4.2
++ @types/spdx-expression-parse@3.0.0
++ @typescript/native-preview@7.0.0-dev.20260707.2
++ dependency-cruiser@18.9.0
++ knip@6.49.0
++ markdownlint-cli2@0.24.2
++ markdownlint-cli2-formatter-json@0.0.10
++ mdast-util-from-markdown@2.0.3
++ mdast-util-frontmatter@2.0.1
++ mdast-util-gfm@3.1.0
++ micromark-extension-frontmatter@2.0.0
++ micromark-extension-gfm@3.0.0
++ prosemirror-model@1.25.11
++ spdx-expression-parse@3.0.1
++ spdx-license-list@6.12.0
++ tree-sitter-bash@0.25.1
++ typescript@5.9.3
++ web-tree-sitter@0.25.10
+
+1121 packages installed [5.85s]
+
+Blocked 1 postinstall. Run `bun pm untrusted` for details.
+check-optional-packages: looked for 39 optional packages
+finalize-cyclic-bins: added 0 missing cyclic dependency bin link(s)
+/work/cache/bazel/_bazel_bun/2bd5314ca2b4b740fe4d36ea875ee902/external/+_repo_rules15+bun_deps/node_modules/.bun/@biomejs+cli-linux-x64@2.5.15/node_modules/@biomejs/cli-linux-x64/biome
+Analyzing: 7 targets (14 packages loaded, 555 targets configured)
+[212 / 217] GoCompilePkg packages/envoy/cmd/listener/listener_test_plain.a; 3s processwrapper-sandbox ... (2 actions running)
+Analyzing: 7 targets (14 packages loaded, 555 targets configured)
+[213 / 217] GoCompilePkgExternal packages/envoy/internal/dispatch/api/tests/legion/legion_test_inner_test.external.a; 3s processwrapper-sandbox ... (2 actions running)
+Analyzing: 7 targets (15 packages loaded, 560 targets configured)
+[230 / 234] GoCompilePkgExternal packages/envoy/internal/dispatch/api/tests/legion/legion_test_inner_test.external.a; 4s processwrapper-sandbox ... (2 actions running)
+INFO: Analyzed 7 targets (16 packages loaded, 568 targets configured).
+[238 / 241] GoCompilePkgExternal packages/envoy/internal/dispatch/api/tests/legion/legion_test_inner_test.external.a; 6s processwrapper-sandbox
+[239 / 241] [Prepa] GoCompilePkg packages/envoy/internal/dispatch/api/tests/legion/legion_test_inner~testmain.a
+[240 / 241] GoLink packages/envoy/internal/dispatch/api/tests/legion/legion_test_inner_/legion_test_inner; 1s processwrapper-sandbox
+[241 / 242] [Prepa] Testing //packages/envoy/internal/dispatch/api/tests/legion:no_database_test
+[241 / 248] [Sched] Testing //packages/envoy/internal/dispatch/api/tests/legion:board_visibility_test ... (7 actions, 1 running)
+[242 / 248] 1 / 7 tests; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_2 ... (6 actions, 1 running)
+[242 / 248] 1 / 7 tests; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_2; 11s ... (6 actions, 1 running)
+[242 / 248] 1 / 7 tests; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/legion:contracts_test; 13s ... (6 actions, 2 running)
+[243 / 248] 2 / 7 tests; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/legion:contracts_test; 15s ... (5 actions, 1 running)
+[243 / 248] 2 / 7 tests; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/legion:contracts_test; 25s ... (5 actions, 1 running)
+[243 / 248] 2 / 7 tests; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/legion:contracts_test; 55s ... (5 actions, 1 running)
+[243 / 248] 2 / 7 tests; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/legion:contracts_test; 115s ... (5 actions, 1 running)
+[243 / 248] 2 / 7 tests; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/legion:contracts_test; 175s ... (5 actions, 1 running)
+[243 / 248] 2 / 7 tests; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_1; 195s ... (5 actions, 2 running)
+[244 / 248] 3 / 7 tests; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_1; 197s ... (4 actions, 1 running)
+[244 / 248] 3 / 7 tests; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_1; 201s ... (4 actions, 2 running)
+[245 / 248] 4 / 7 tests; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_1; 203s ... (3 actions, 1 running)
+[245 / 248] 4 / 7 tests; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/legion:board_telemetry_containers_test; 209s ... (3 actions, 2 running)
+[246 / 248] 5 / 7 tests; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/legion:board_telemetry_containers_test; 211s ... (2 actions, 1 running)
+[246 / 248] 5 / 7 tests; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/legion:board_telemetry_containers_test; 221s ... (2 actions, 1 running)
+[246 / 248] 5 / 7 tests; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/legion:board_telemetry_containers_test; 251s ... (2 actions, 1 running)
+[246 / 248] 5 / 7 tests; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/legion:board_telemetry_containers_test; 311s ... (2 actions, 1 running)
+[246 / 248] 5 / 7 tests; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/legion:board_telemetry_containers_test; 371s ... (2 actions, 1 running)
+[246 / 248] 5 / 7 tests; Testing //packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_1; 171s processwrapper-sandbox ... (2 actions running)
+[247 / 248] 6 / 7 tests; Testing //packages/envoy/internal/dispatch/api/tests/legion:board_telemetry_containers_test; 1s processwrapper-sandbox
+[247 / 248] 6 / 7 tests; Testing //packages/envoy/internal/dispatch/api/tests/legion:board_telemetry_containers_test; 11s processwrapper-sandbox
+[247 / 248] 7 / 7 tests; Testing //packages/envoy/internal/dispatch/api/tests/legion:board_telemetry_containers_test; 31s processwrapper-sandbox
+INFO: Found 7 test targets...
+INFO: Elapsed time: 437.312s, Critical Path: 435.70s
+INFO: 248 processes: 94 internal, 154 processwrapper-sandbox.
+INFO: Build completed successfully, 248 total actions
+INFO: 
+//packages/envoy/internal/dispatch/api/tests/legion:board_telemetry_containers_test PASSED in 31.4s
+//packages/envoy/internal/dispatch/api/tests/legion:board_visibility_test PASSED in 12.2s
+//packages/envoy/internal/dispatch/api/tests/legion:contracts_test       PASSED in 5.7s
+//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_1  PASSED in 171.3s
+//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_2  PASSED in 181.8s
+//packages/envoy/internal/dispatch/api/tests/legion:listener_sends_test  PASSED in 8.4s
+//packages/envoy/internal/dispatch/api/tests/legion:no_database_test     PASSED in 1.2s
+
+Executed 7 out of 7 tests: 7 tests pass.
+INFO: Build Event Protocol files produced successfully.
+Suite exit status: workflow=0 legion=0
+legion-remote-test: 12:31:58Z +1522s the test command exited 0
+legion-remote-test: 12:31:58Z +1522s source: the command: git fetched older files from the git cache or directly from github.com 1 time(s), on demand
+legion-remote-test: 12:31:58Z +1522s WARNING: UNKNOWN: could not compare the command's Go modules with the cache
+legion-remote-test: 12:31:58Z +1522s --artifacts: /work/pr22225-results packed, 82772 bytes, sha256 10dc1050c375338e0d5a7781c26842d3e55605caeb859a5c5312f714a3d8bcdc
+legion-remote-test: 12:31:59Z +1523s --artifacts: stored as gs://theorem-build-io-us-central1/results/legion/20270102T120530Z-18b283ff099c-9b13/artifacts.tar.gz, generation 1798893119049842, sha256 10dc1050c375338e0d5a7781c26842d3e55605caeb859a5c5312f714a3d8bcdc
+legion-remote-test: usage: 1491 s, mean 7.58 cores, busiest minute 15.31 cores, memory peak 29.80 GiB (the test container cgroup), anon 12.65 GiB, file 25.59 GiB at the memory peak, PostgreSQL data peak 0.04 GiB of its 8Gi memory-backed volume
+legion-remote-test: 12:32:03Z +1527s disk: /work/src 2.7G, /work/gopath 12K, /work/gocache 411M, /work/tmp 1.9M, /work/home 44M, /work/cache 23G, 
+legion-remote-test: 12:32:03Z +1527s go cache: no used or new entries remain; nothing stored
+legion-remote-test: 12:32:03Z +1527s pod legion-rt-8nsbf-nhgq8 ends with LEGION_REMOTE_TEST_EXIT=0
+LEGION_REMOTE_TEST_EXIT=0

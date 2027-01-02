@@ -1,0 +1,451 @@
+dispatch api tests: the default logger writes to /work/.tmp/session/dispatch-api-default-logger-109949924.log
+testdb: took 3 of 4 test connection slots on 127.0.0.1:25432 after 1ms; slot key 7726158741180842029
+storetest: Open's template dispatch_shared_v1_f631e6a546b000a4_a942b37ccfaf on 127.0.0.1:25432 found in 155ms
+=== RUN   TestOrdinaryReconcileRecoversLegacyKnownBaseRepositoryProof
+=== RUN   TestOrdinaryReconcileRecoversLegacyKnownBaseRepositoryProof/original
+storetest: the sweep of the databases that ended runs left ended (run c17ce634768ff4f4, pid 1663281): 0 dropped, 0 kept, 0 failed
+    time=2027-01-02T12:14:21.945Z level=INFO msg="dispatch: document rooms' limits" read_budget_bytes=268435456 open_documents_limit_bytes=22906492245 open_documents_limit_set=false max_doc_connections=1000
+    time=2027-01-02T12:14:22.383Z level=INFO msg="dispatch: request" method=POST route=/api/v1/projects path=/api/v1/projects caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=201 elapsed_ms=68 bytes=244 db_ms=65 db_calls=19 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-02T12:14:22.718Z level=INFO msg="dispatch: request" method=POST route=/api/v2/issues path=/api/v2/issues caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=201 elapsed_ms=335 bytes=1114 db_ms=253 db_calls=99 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" near_copy_step=ran near_copy_ms=59 related_check_step=ran related_check_ms=82 related_answer_ms=0
+    row831_legacy_known_base_test.go:37: storetest: dispatch_test_run_c17ce634768ff4f4_824104df08c4439c cloned from dispatch_template_run_c17ce634768ff4f4_61c047c503b00f40 in 650ms
+    time=2027-01-02T12:14:23.772Z level=INFO msg="dispatch: document rooms' limits" read_budget_bytes=268435456 open_documents_limit_bytes=22906492245 open_documents_limit_set=false max_doc_connections=1000
+    time=2027-01-02T12:14:24.054Z level=INFO msg="dispatch: request" method=PATCH route=/api/v2/projects/{key} path=/api/v2/projects/TOUR1 caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=132 bytes=235 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=3 commit=""
+    time=2027-01-02T12:14:24.449Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/plans/{id} path=/api/v2/issues/TOUR1-1/plans/28925517-8e5f-4a83-ae82-c41564666e3b caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=309 bytes=507 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice
+    time=2027-01-02T12:14:24.788Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=153 bytes=2618 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-02T12:14:24.889Z level=INFO msg="dispatch: request" method=POST route=/api/v2/issues/{key}/tasks/{task}/take path=/api/v2/issues/TOUR1-1/tasks/{task}/take caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=101 bytes=185 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice
+    time=2027-01-02T12:14:25.002Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=112 bytes=3222 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-02T12:14:25.086Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=83 bytes=3222 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-02T12:14:25.243Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/runs/{run}/launches/{number} path=/api/v2/issues/TOUR1-1/runs/4f51b2b0-74bf-460e-aa1a-f1af750c71d1/launches/1 caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=409 elapsed_ms=156 bytes=419 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice code=RUN_REPORT_CONFLICT
+    row831_legacy_known_base_test.go:196: status=409 body={"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#run_report_conflict","title":"Conflict","status":409,"detail":"the task for pull request #831 cannot launch because Dispatch could not confirm the assigned pull and its current head","code":"RUN_REPORT_CONFLICT","error":"the task for pull request #831 cannot launch because Dispatch could not confirm the assigned pull and its current head"}
+        , want 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE
+=== RUN   TestOrdinaryReconcileRecoversLegacyKnownBaseRepositoryProof/checked_open
+    row831_legacy_known_base_test.go:37: storetest: dispatch_test_run_c17ce634768ff4f4_60bb550e21e15fe3 cloned from dispatch_template_run_c17ce634768ff4f4_61c047c503b00f40 in 687ms
+    time=2027-01-02T12:14:26.197Z level=INFO msg="dispatch: document rooms' limits" read_budget_bytes=268435456 open_documents_limit_bytes=22906492245 open_documents_limit_set=false max_doc_connections=1000
+    time=2027-01-02T12:14:26.608Z level=INFO msg="dispatch: request" method=PATCH route=/api/v2/projects/{key} path=/api/v2/projects/TOUR1 caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=119 bytes=235 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=3 commit=""
+    time=2027-01-02T12:14:26.926Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/plans/{id} path=/api/v2/issues/TOUR1-1/plans/ea963ae5-cfc9-4db4-b57a-c0b0555128de caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=260 bytes=507 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice
+    time=2027-01-02T12:14:27.132Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=112 bytes=2513 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-02T12:14:27.251Z level=INFO msg="dispatch: request" method=POST route=/api/v2/issues/{key}/tasks/{task}/take path=/api/v2/issues/TOUR1-1/tasks/{task}/take caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=111 bytes=185 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice
+    time=2027-01-02T12:14:27.350Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=98 bytes=3117 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-02T12:14:27.430Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=79 bytes=3117 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-02T12:14:27.571Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/runs/{run}/launches/{number} path=/api/v2/issues/TOUR1-1/runs/29122057-3012-4f00-bbc0-abdeb4957354/launches/1 caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=409 elapsed_ms=140 bytes=419 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice code=RUN_REPORT_CONFLICT
+    row831_legacy_known_base_test.go:196: status=409 body={"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#run_report_conflict","title":"Conflict","status":409,"detail":"the task for pull request #831 cannot launch because Dispatch could not confirm the assigned pull and its current head","code":"RUN_REPORT_CONFLICT","error":"the task for pull request #831 cannot launch because Dispatch could not confirm the assigned pull and its current head"}
+        , want 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE
+=== RUN   TestOrdinaryReconcileRecoversLegacyKnownBaseRepositoryProof/later_provider_update
+    row831_legacy_known_base_test.go:37: storetest: dispatch_test_run_c17ce634768ff4f4_fd55fea67671787c cloned from dispatch_template_run_c17ce634768ff4f4_61c047c503b00f40 in 611ms
+    time=2027-01-02T12:14:28.380Z level=INFO msg="dispatch: document rooms' limits" read_budget_bytes=268435456 open_documents_limit_bytes=22906492245 open_documents_limit_set=false max_doc_connections=1000
+    time=2027-01-02T12:14:28.761Z level=INFO msg="dispatch: request" method=PATCH route=/api/v2/projects/{key} path=/api/v2/projects/TOUR1 caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=130 bytes=235 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=3 commit=""
+    time=2027-01-02T12:14:29.170Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/plans/{id} path=/api/v2/issues/TOUR1-1/plans/65e97cae-5ef7-460b-b17e-4642da17324f caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=332 bytes=507 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice
+    time=2027-01-02T12:14:29.435Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=101 bytes=2618 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-02T12:14:29.526Z level=INFO msg="dispatch: request" method=POST route=/api/v2/issues/{key}/tasks/{task}/take path=/api/v2/issues/TOUR1-1/tasks/{task}/take caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=90 bytes=185 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice
+    time=2027-01-02T12:14:29.642Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=115 bytes=3224 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-02T12:14:29.750Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=107 bytes=3224 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-02T12:14:29.918Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/runs/{run}/launches/{number} path=/api/v2/issues/TOUR1-1/runs/e6deafb0-bdfd-4c55-b14d-bf3bcd427004/launches/1 caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=409 elapsed_ms=165 bytes=419 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice code=RUN_REPORT_CONFLICT
+    row831_legacy_known_base_test.go:196: status=409 body={"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#run_report_conflict","title":"Conflict","status":409,"detail":"the task for pull request #831 cannot launch because Dispatch could not confirm the assigned pull and its current head","code":"RUN_REPORT_CONFLICT","error":"the task for pull request #831 cannot launch because Dispatch could not confirm the assigned pull and its current head"}
+        , want 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE
+=== RUN   TestOrdinaryReconcileRecoversLegacyKnownBaseRepositoryProof/renamed
+    row831_legacy_known_base_test.go:37: storetest: dispatch_test_run_c17ce634768ff4f4_1510f682b65ab4d0 cloned from dispatch_template_run_c17ce634768ff4f4_61c047c503b00f40 in 560ms
+    time=2027-01-02T12:14:30.626Z level=INFO msg="dispatch: document rooms' limits" read_budget_bytes=268435456 open_documents_limit_bytes=22906492245 open_documents_limit_set=false max_doc_connections=1000
+    time=2027-01-02T12:14:30.928Z level=INFO msg="dispatch: request" method=PATCH route=/api/v2/projects/{key} path=/api/v2/projects/TOUR1 caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=123 bytes=235 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=3 commit=""
+    time=2027-01-02T12:14:31.314Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/plans/{id} path=/api/v2/issues/TOUR1-1/plans/39b20eab-3908-435b-8de5-371cd4f6eb7e caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=319 bytes=507 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice
+    time=2027-01-02T12:14:31.597Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=149 bytes=2618 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-02T12:14:31.710Z level=INFO msg="dispatch: request" method=POST route=/api/v2/issues/{key}/tasks/{task}/take path=/api/v2/issues/TOUR1-1/tasks/{task}/take caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=112 bytes=185 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice
+    time=2027-01-02T12:14:31.806Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=95 bytes=3224 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-02T12:14:31.931Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=125 bytes=3224 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-02T12:14:32.078Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/runs/{run}/launches/{number} path=/api/v2/issues/TOUR1-1/runs/78a4ec74-45bd-4318-b289-6d10b1324265/launches/1 caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=409 elapsed_ms=146 bytes=419 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice code=RUN_REPORT_CONFLICT
+    row831_legacy_known_base_test.go:196: status=409 body={"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#run_report_conflict","title":"Conflict","status":409,"detail":"the task for pull request #831 cannot launch because Dispatch could not confirm the assigned pull and its current head","code":"RUN_REPORT_CONFLICT","error":"the task for pull request #831 cannot launch because Dispatch could not confirm the assigned pull and its current head"}
+        , want 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE
+=== RUN   TestOrdinaryReconcileRecoversLegacyKnownBaseRepositoryProof/not_found
+    row831_legacy_known_base_test.go:37: storetest: dispatch_test_run_c17ce634768ff4f4_865414f98f319508 cloned from dispatch_template_run_c17ce634768ff4f4_61c047c503b00f40 in 619ms
+    time=2027-01-02T12:14:32.881Z level=INFO msg="dispatch: document rooms' limits" read_budget_bytes=268435456 open_documents_limit_bytes=22906492245 open_documents_limit_set=false max_doc_connections=1000
+    time=2027-01-02T12:14:33.220Z level=INFO msg="dispatch: request" method=PATCH route=/api/v2/projects/{key} path=/api/v2/projects/TOUR1 caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=141 bytes=235 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=3 commit=""
+    time=2027-01-02T12:14:33.616Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/plans/{id} path=/api/v2/issues/TOUR1-1/plans/848b7039-8e9c-4e64-aaa2-fc168e91c0e9 caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=337 bytes=507 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice
+    time=2027-01-02T12:14:33.902Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=119 bytes=2618 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-02T12:14:33.984Z level=INFO msg="dispatch: request" method=POST route=/api/v2/issues/{key}/tasks/{task}/take path=/api/v2/issues/TOUR1-1/tasks/{task}/take caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=81 bytes=185 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice
+    time=2027-01-02T12:14:34.095Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=110 bytes=3224 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-02T12:14:34.177Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=81 bytes=3224 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-02T12:14:34.327Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/runs/{run}/launches/{number} path=/api/v2/issues/TOUR1-1/runs/cf2f4e64-f9ad-4f5c-ae21-52197530f034/launches/1 caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=409 elapsed_ms=149 bytes=419 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice code=RUN_REPORT_CONFLICT
+    row831_legacy_known_base_test.go:196: status=409 body={"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#run_report_conflict","title":"Conflict","status":409,"detail":"the task for pull request #831 cannot launch because Dispatch could not confirm the assigned pull and its current head","code":"RUN_REPORT_CONFLICT","error":"the task for pull request #831 cannot launch because Dispatch could not confirm the assigned pull and its current head"}
+        , want 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE
+=== RUN   TestOrdinaryReconcileRecoversLegacyKnownBaseRepositoryProof/deleted_head_repository
+    row831_legacy_known_base_test.go:37: storetest: dispatch_test_run_c17ce634768ff4f4_e6ba70afc3f45d43 cloned from dispatch_template_run_c17ce634768ff4f4_61c047c503b00f40 in 546ms
+    time=2027-01-02T12:14:34.975Z level=INFO msg="dispatch: document rooms' limits" read_budget_bytes=268435456 open_documents_limit_bytes=22906492245 open_documents_limit_set=false max_doc_connections=1000
+    time=2027-01-02T12:14:35.234Z level=INFO msg="dispatch: request" method=PATCH route=/api/v2/projects/{key} path=/api/v2/projects/TOUR1 caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=89 bytes=235 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=3 commit=""
+    time=2027-01-02T12:14:35.551Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/plans/{id} path=/api/v2/issues/TOUR1-1/plans/b8db0a6d-5aa0-4912-afbf-2e28fd63a4d2 caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=244 bytes=507 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice
+    time=2027-01-02T12:14:35.796Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=134 bytes=2618 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-02T12:14:35.897Z level=INFO msg="dispatch: request" method=POST route=/api/v2/issues/{key}/tasks/{task}/take path=/api/v2/issues/TOUR1-1/tasks/{task}/take caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=100 bytes=185 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice
+    time=2027-01-02T12:14:35.994Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=96 bytes=3224 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-02T12:14:36.114Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=120 bytes=3224 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-02T12:14:36.271Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/runs/{run}/launches/{number} path=/api/v2/issues/TOUR1-1/runs/add5a46a-d2ab-4f27-b288-5db0fa35460e/launches/1 caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=409 elapsed_ms=156 bytes=419 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice code=RUN_REPORT_CONFLICT
+    row831_legacy_known_base_test.go:196: status=409 body={"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#run_report_conflict","title":"Conflict","status":409,"detail":"the task for pull request #831 cannot launch because Dispatch could not confirm the assigned pull and its current head","code":"RUN_REPORT_CONFLICT","error":"the task for pull request #831 cannot launch because Dispatch could not confirm the assigned pull and its current head"}
+        , want 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE
+=== RUN   TestOrdinaryReconcileRecoversLegacyKnownBaseRepositoryProof/fork_head_repository
+    row831_legacy_known_base_test.go:37: storetest: dispatch_test_run_c17ce634768ff4f4_e47904cb309ea8a7 cloned from dispatch_template_run_c17ce634768ff4f4_61c047c503b00f40 in 668ms
+    time=2027-01-02T12:14:37.068Z level=INFO msg="dispatch: document rooms' limits" read_budget_bytes=268435456 open_documents_limit_bytes=22906492245 open_documents_limit_set=false max_doc_connections=1000
+    time=2027-01-02T12:14:37.433Z level=INFO msg="dispatch: request" method=PATCH route=/api/v2/projects/{key} path=/api/v2/projects/TOUR1 caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=138 bytes=235 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=3 commit=""
+    time=2027-01-02T12:14:37.790Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/plans/{id} path=/api/v2/issues/TOUR1-1/plans/aa5af18f-db9a-4386-ad63-378137570bf0 caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=293 bytes=507 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice
+    time=2027-01-02T12:14:38.065Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=154 bytes=2618 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-02T12:14:38.177Z level=INFO msg="dispatch: request" method=POST route=/api/v2/issues/{key}/tasks/{task}/take path=/api/v2/issues/TOUR1-1/tasks/{task}/take caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=111 bytes=185 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice
+    time=2027-01-02T12:14:38.283Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=103 bytes=3224 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-02T12:14:38.412Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=129 bytes=3224 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-02T12:14:38.554Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/runs/{run}/launches/{number} path=/api/v2/issues/TOUR1-1/runs/9ea3569e-2139-42b3-900d-6fd1b8021d41/launches/1 caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=409 elapsed_ms=141 bytes=419 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice code=RUN_REPORT_CONFLICT
+    row831_legacy_known_base_test.go:196: status=409 body={"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#run_report_conflict","title":"Conflict","status":409,"detail":"the task for pull request #831 cannot launch because Dispatch could not confirm the assigned pull and its current head","code":"RUN_REPORT_CONFLICT","error":"the task for pull request #831 cannot launch because Dispatch could not confirm the assigned pull and its current head"}
+        , want 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE
+=== RUN   TestOrdinaryReconcileRecoversLegacyKnownBaseRepositoryProof/replacement_answer
+    row831_legacy_known_base_test.go:37: storetest: dispatch_test_run_c17ce634768ff4f4_ac5bead02e5b14fb cloned from dispatch_template_run_c17ce634768ff4f4_61c047c503b00f40 in 565ms
+    time=2027-01-02T12:14:39.253Z level=INFO msg="dispatch: document rooms' limits" read_budget_bytes=268435456 open_documents_limit_bytes=22906492245 open_documents_limit_set=false max_doc_connections=1000
+    time=2027-01-02T12:14:39.546Z level=INFO msg="dispatch: request" method=PATCH route=/api/v2/projects/{key} path=/api/v2/projects/TOUR1 caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=99 bytes=235 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=3 commit=""
+    time=2027-01-02T12:14:39.854Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/plans/{id} path=/api/v2/issues/TOUR1-1/plans/bfc90236-f566-4f26-acb2-25a299626775 caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=247 bytes=507 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice
+    time=2027-01-02T12:14:40.125Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=133 bytes=2618 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-02T12:14:40.207Z level=INFO msg="dispatch: request" method=POST route=/api/v2/issues/{key}/tasks/{task}/take path=/api/v2/issues/TOUR1-1/tasks/{task}/take caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=81 bytes=185 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice
+    time=2027-01-02T12:14:40.309Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=101 bytes=3224 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-02T12:14:40.418Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=108 bytes=3224 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-02T12:14:40.561Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/runs/{run}/launches/{number} path=/api/v2/issues/TOUR1-1/runs/d95f755c-2b83-4c69-966d-370269f20225/launches/1 caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=409 elapsed_ms=142 bytes=419 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice code=RUN_REPORT_CONFLICT
+    row831_legacy_known_base_test.go:196: status=409 body={"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#run_report_conflict","title":"Conflict","status":409,"detail":"the task for pull request #831 cannot launch because Dispatch could not confirm the assigned pull and its current head","code":"RUN_REPORT_CONFLICT","error":"the task for pull request #831 cannot launch because Dispatch could not confirm the assigned pull and its current head"}
+        , want 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE
+=== RUN   TestOrdinaryReconcileRecoversLegacyKnownBaseRepositoryProof/replacement_arrives_during_read
+    row831_legacy_known_base_test.go:37: storetest: dispatch_test_run_c17ce634768ff4f4_971ffb829df0af46 cloned from dispatch_template_run_c17ce634768ff4f4_61c047c503b00f40 in 601ms
+    time=2027-01-02T12:14:41.385Z level=INFO msg="dispatch: document rooms' limits" read_budget_bytes=268435456 open_documents_limit_bytes=22906492245 open_documents_limit_set=false max_doc_connections=1000
+    time=2027-01-02T12:14:41.697Z level=INFO msg="dispatch: request" method=PATCH route=/api/v2/projects/{key} path=/api/v2/projects/TOUR1 caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=147 bytes=235 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=3 commit=""
+    time=2027-01-02T12:14:42.044Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/plans/{id} path=/api/v2/issues/TOUR1-1/plans/fd270c1a-f5fb-4509-861f-616ef2838a8b caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=281 bytes=507 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice
+    time=2027-01-02T12:14:42.323Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=150 bytes=2618 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-02T12:14:42.438Z level=INFO msg="dispatch: request" method=POST route=/api/v2/issues/{key}/tasks/{task}/take path=/api/v2/issues/TOUR1-1/tasks/{task}/take caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=114 bytes=185 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice
+    time=2027-01-02T12:14:42.555Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=116 bytes=3224 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-02T12:14:42.683Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=127 bytes=3224 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-02T12:14:42.871Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/runs/{run}/launches/{number} path=/api/v2/issues/TOUR1-1/runs/f7578d47-deb3-4495-b934-cb5529b42787/launches/1 caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=409 elapsed_ms=187 bytes=419 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice code=RUN_REPORT_CONFLICT
+    row831_legacy_known_base_test.go:196: status=409 body={"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#run_report_conflict","title":"Conflict","status":409,"detail":"the task for pull request #831 cannot launch because Dispatch could not confirm the assigned pull and its current head","code":"RUN_REPORT_CONFLICT","error":"the task for pull request #831 cannot launch because Dispatch could not confirm the assigned pull and its current head"}
+        , want 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE
+--- FAIL: TestOrdinaryReconcileRecoversLegacyKnownBaseRepositoryProof (21.58s)
+    --- FAIL: TestOrdinaryReconcileRecoversLegacyKnownBaseRepositoryProof/original (3.96s)
+    --- FAIL: TestOrdinaryReconcileRecoversLegacyKnownBaseRepositoryProof/checked_open (2.32s)
+    --- FAIL: TestOrdinaryReconcileRecoversLegacyKnownBaseRepositoryProof/later_provider_update (2.35s)
+    --- FAIL: TestOrdinaryReconcileRecoversLegacyKnownBaseRepositoryProof/renamed (2.16s)
+    --- FAIL: TestOrdinaryReconcileRecoversLegacyKnownBaseRepositoryProof/not_found (2.25s)
+    --- FAIL: TestOrdinaryReconcileRecoversLegacyKnownBaseRepositoryProof/deleted_head_repository (1.94s)
+    --- FAIL: TestOrdinaryReconcileRecoversLegacyKnownBaseRepositoryProof/fork_head_repository (2.28s)
+    --- FAIL: TestOrdinaryReconcileRecoversLegacyKnownBaseRepositoryProof/replacement_answer (2.01s)
+    --- FAIL: TestOrdinaryReconcileRecoversLegacyKnownBaseRepositoryProof/replacement_arrives_during_read (2.31s)
+=== RUN   TestTaskLaunchRejectsStaleOrAbsentAssignedPull
+=== PAUSE TestTaskLaunchRejectsStaleOrAbsentAssignedPull
+=== CONT  TestTaskLaunchRejectsStaleOrAbsentAssignedPull
+=== RUN   TestTaskLaunchRejectsStaleOrAbsentAssignedPull/assigned
+=== PAUSE TestTaskLaunchRejectsStaleOrAbsentAssignedPull/assigned
+=== RUN   TestTaskLaunchRejectsStaleOrAbsentAssignedPull/opening
+=== PAUSE TestTaskLaunchRejectsStaleOrAbsentAssignedPull/opening
+=== CONT  TestTaskLaunchRejectsStaleOrAbsentAssignedPull/assigned
+=== CONT  TestTaskLaunchRejectsStaleOrAbsentAssignedPull/opening
+    workflow_tasks_test.go:2279: storetest: dispatch_test_run_c17ce634768ff4f4_a587483a1e165371 cloned from dispatch_template_run_c17ce634768ff4f4_61c047c503b00f40 in 974ms
+=== NAME  TestTaskLaunchRejectsStaleOrAbsentAssignedPull/assigned
+    workflow_tasks_test.go:2279: storetest: dispatch_test_run_c17ce634768ff4f4_0d66194198e2fb0c cloned from dispatch_template_run_c17ce634768ff4f4_61c047c503b00f40 in 987ms
+=== NAME  TestTaskLaunchRejectsStaleOrAbsentAssignedPull/opening
+    time=2027-01-02T12:14:43.908Z level=INFO msg="dispatch: document rooms' limits" read_budget_bytes=268435456 open_documents_limit_bytes=22906492245 open_documents_limit_set=false max_doc_connections=1000
+=== NAME  TestTaskLaunchRejectsStaleOrAbsentAssignedPull/assigned
+    time=2027-01-02T12:14:44.111Z level=INFO msg="dispatch: document rooms' limits" read_budget_bytes=268435456 open_documents_limit_bytes=22906492245 open_documents_limit_set=false max_doc_connections=1000
+=== NAME  TestTaskLaunchRejectsStaleOrAbsentAssignedPull/opening
+    time=2027-01-02T12:14:44.448Z level=INFO msg="dispatch: request" method=PATCH route=/api/v2/projects/{key} path=/api/v2/projects/TOUR1 caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=182 bytes=235 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=3 commit=""
+=== NAME  TestTaskLaunchRejectsStaleOrAbsentAssignedPull/assigned
+    time=2027-01-02T12:14:44.620Z level=INFO msg="dispatch: request" method=PATCH route=/api/v2/projects/{key} path=/api/v2/projects/TOUR1 caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=126 bytes=235 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=3 commit=""
+=== NAME  TestTaskLaunchRejectsStaleOrAbsentAssignedPull/opening
+    time=2027-01-02T12:14:44.813Z level=INFO msg="dispatch: request" method=POST route=/api/v2/issues path=/api/v2/issues caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=201 elapsed_ms=364 bytes=1189 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=1 commit="" near_copy_step=external related_check_step=ran related_check_ms=92 related_answer_ms=0
+=== NAME  TestTaskLaunchRejectsStaleOrAbsentAssignedPull/assigned
+    time=2027-01-02T12:14:45.001Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/plans/{id} path=/api/v2/issues/TOUR1-1/plans/588e8d2c-de76-4900-ab24-30c081ae5fc1 caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=323 bytes=368 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice
+=== NAME  TestTaskLaunchRejectsStaleOrAbsentAssignedPull/opening
+    time=2027-01-02T12:14:45.079Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/plans/{id} path=/api/v2/issues/TOUR1-2/plans/9d98f92f-7b01-4d5a-9824-e857d3023fc4 caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=264 bytes=322 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice
+=== NAME  TestTaskLaunchRejectsStaleOrAbsentAssignedPull/assigned
+    time=2027-01-02T12:14:45.112Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=97 bytes=1598 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+=== NAME  TestTaskLaunchRejectsStaleOrAbsentAssignedPull/opening
+    time=2027-01-02T12:14:45.191Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-2/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=112 bytes=1680 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+=== NAME  TestTaskLaunchRejectsStaleOrAbsentAssignedPull/assigned
+    time=2027-01-02T12:14:45.190Z level=INFO msg="dispatch: request" method=POST route=/api/v2/issues/{key}/tasks/{task}/take path=/api/v2/issues/TOUR1-1/tasks/{task}/take caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=77 bytes=187 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice
+    time=2027-01-02T12:14:45.284Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=90 bytes=2258 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+=== NAME  TestTaskLaunchRejectsStaleOrAbsentAssignedPull/opening
+    time=2027-01-02T12:14:45.320Z level=INFO msg="dispatch: request" method=POST route=/api/v2/issues/{key}/tasks/{task}/take path=/api/v2/issues/TOUR1-2/tasks/{task}/take caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=127 bytes=187 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice
+    time=2027-01-02T12:14:45.421Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-2/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=100 bytes=2294 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+=== NAME  TestTaskLaunchRejectsStaleOrAbsentAssignedPull/assigned
+    time=2027-01-02T12:14:45.443Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/runs/{run}/launches/{number} path=/api/v2/issues/TOUR1-1/runs/66692df4-029c-426b-a6bd-9eeec9ef0551/launches/1 caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=503 elapsed_ms=146 bytes=588 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice code=RUN_REPORT_PULL_IDENTITY_UNAVAILABLE
+=== NAME  TestTaskLaunchRejectsStaleOrAbsentAssignedPull/opening
+    time=2027-01-02T12:14:45.565Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/runs/{run}/launches/{number} path=/api/v2/issues/TOUR1-2/runs/88310b9c-d969-4eee-952a-1ee21ecf4351/launches/1 caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=409 elapsed_ms=129 bytes=247 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice code=RUN_REPORT_CONFLICT
+    workflow_tasks_test.go:2318: status=409 body={"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#run_report_conflict","title":"Conflict","status":409,"detail":"the run or launch is not current","code":"RUN_REPORT_CONFLICT","error":"the run or launch is not current"}
+        , want 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE
+=== NAME  TestTaskLaunchRejectsStaleOrAbsentAssignedPull/assigned
+    time=2027-01-02T12:14:45.589Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=111 bytes=2505 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-02T12:14:45.806Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/runs/{run}/launches/{number} path=/api/v2/issues/TOUR1-1/runs/66692df4-029c-426b-a6bd-9eeec9ef0551/launches/1 caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=215 bytes=278 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice
+    time=2027-01-02T12:14:45.910Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=77 bytes=2796 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-02T12:14:46.035Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/runs/{run}/launches/{number} path=/api/v2/issues/TOUR1-1/runs/66692df4-029c-426b-a6bd-9eeec9ef0551/launches/1 caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=409 elapsed_ms=123 bytes=247 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice code=RUN_REPORT_CONFLICT
+    time=2027-01-02T12:14:46.133Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=70 bytes=2796 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-02T12:14:46.296Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/runs/{run}/launches/{number} path=/api/v2/issues/TOUR1-1/runs/66692df4-029c-426b-a6bd-9eeec9ef0551/launches/1 caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=163 bytes=278 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice
+    time=2027-01-02T12:14:46.397Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues/{key}/workflow path=/api/v2/issues/TOUR1-1/workflow caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=81 bytes=3418 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-02T12:14:46.520Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/runs/{run}/launches/{number} path=/api/v2/issues/TOUR1-1/runs/66692df4-029c-426b-a6bd-9eeec9ef0551/launches/1 caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=122 bytes=278 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice
+    time=2027-01-02T12:14:46.640Z level=INFO msg="dispatch: request" method=PUT route=/api/v2/issues/{key}/runs/{run}/launches/{number} path=/api/v2/issues/TOUR1-1/runs/66692df4-029c-426b-a6bd-9eeec9ef0551/launches/1 caller_kind=session caller=legion-daemon:TOUR1 host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=409 elapsed_ms=118 bytes=247 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit="" credential=broker-token:alice code=RUN_REPORT_CONFLICT
+--- FAIL: TestTaskLaunchRejectsStaleOrAbsentAssignedPull (0.00s)
+    --- FAIL: TestTaskLaunchRejectsStaleOrAbsentAssignedPull/opening (2.74s)
+    --- PASS: TestTaskLaunchRejectsStaleOrAbsentAssignedPull/assigned (3.77s)
+FAIL
+write oracle: 246 commits checked, 0 misses
+storetest clones: n=11 wait_s=0.039 wait_max_s=0.014 create_s=7.430 create_max_s=0.987 open_s=0.177 in_progress_s=6.665 tests_s=25.350
+storetest: shared templates on 127.0.0.1:25432 after this binary's tests: dispatch_shared_v1_f631e6a546b000a4_a942b37ccfaf
+api: the /api/v2 refusal guard held 13 refusal bodies, 3 distinct, to their operations' documents in 706ms
+UNKNOWN: no request of this run reached a route declared WritesContent, so it judged no route's declaration
+261 of the 267 mutating routes not declared WritesContent (test hooks left out) were reached by no request of this run, which reached 7 routes:
+	DELETE /api/v1/artifacts/{id}
+	DELETE /api/v1/asks/{id}/followers/{session_id}
+	DELETE /api/v1/comments/{id}
+	DELETE /api/v1/comments/{id}/followers/{session_id}
+	DELETE /api/v1/issues/{key}/claim
+	DELETE /api/v1/me/agent-tokens/{id}
+	DELETE /api/v1/messages/{id}
+	DELETE /api/v1/projects/{key}/architecture-sources/{owner}/{repo}
+	DELETE /api/v1/projects/{key}/legion/daemon
+	DELETE /api/v1/projects/{key}/proven-sessions
+	DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}
+	DELETE /api/v2/artifacts/{id}
+	DELETE /api/v2/artifacts/{id}/subscribers/{session_id}
+	DELETE /api/v2/asks/{id}/followers/{session_id}
+	DELETE /api/v2/comments/{id}
+	DELETE /api/v2/comments/{id}/followers/{session_id}
+	DELETE /api/v2/credential-grants/{id}
+	DELETE /api/v2/issues/{key}/claim
+	DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}
+	DELETE /api/v2/issues/{key}/subscribers/{session_id}
+	DELETE /api/v2/machine-logins/{id}
+	DELETE /api/v2/me/agent-tokens/{id}
+	DELETE /api/v2/me/github-account
+	DELETE /api/v2/me/push-subscriptions/{id}
+	DELETE /api/v2/me/signins/{id}
+	DELETE /api/v2/messages/{id}
+	DELETE /api/v2/priorities/{id}
+	DELETE /api/v2/projects/{key}/access/persons/{email}
+	DELETE /api/v2/projects/{key}/architecture-sources/{owner}/{repo}
+	DELETE /api/v2/projects/{key}/legion/daemon
+	DELETE /api/v2/projects/{key}/spec-sources/{owner}/{repo}
+	DELETE /api/v2/settings/new-issue
+	DELETE /api/v2/tokens/{id}
+	PATCH /api/internal/search-records/{id}
+	PATCH /api/v1/artifacts/{id}
+	PATCH /api/v1/comments/{id}
+	PATCH /api/v1/issues/{key}
+	PATCH /api/v1/me/agent-tokens/{id}
+	PATCH /api/v1/messages/{id}
+	PATCH /api/v1/priorities/{id}
+	PATCH /api/v2/agents/{session_id}
+	PATCH /api/v2/artifacts/{id}
+	PATCH /api/v2/comments/{id}
+	PATCH /api/v2/issues/{key}
+	PATCH /api/v2/me/agent-tokens/{id}
+	PATCH /api/v2/me/marks
+	PATCH /api/v2/me/marks/{kind}/{id}
+	PATCH /api/v2/messages/{id}
+	PATCH /api/v2/priorities/{id}
+	POST /api/internal/issues/{key}/notices
+	POST /api/internal/issues/{key}/role-failures
+	POST /api/internal/issues/{key}/runs/{run}/reports
+	POST /api/internal/issues/{key}/tasks/{task}/take
+	POST /api/internal/projects/{key}/outages
+	POST /api/v1/agents/{session_id}/artifacts
+	POST /api/v1/agents/{session_id}/interrupts
+	POST /api/v1/agents/{session_id}/messages
+	POST /api/v1/artifacts/{id}/approval-requests
+	POST /api/v1/artifacts/{id}/asks
+	POST /api/v1/artifacts/{id}/blocks/{block_id}/keep
+	POST /api/v1/artifacts/{id}/comments
+	POST /api/v1/artifacts/{id}/plan-reviews
+	POST /api/v1/artifacts/{id}/restores
+	POST /api/v1/artifacts/{id}/reviews
+	POST /api/v1/artifacts/{id}/versions
+	POST /api/v1/artifacts/{id}/versions/{number}/reviews
+	POST /api/v1/asks/{id}/answer
+	POST /api/v1/asks/{id}/decline
+	POST /api/v1/asks/{id}/resolve
+	POST /api/v1/comments/{id}/accept
+	POST /api/v1/comments/{id}/deliveries
+	POST /api/v1/comments/{id}/direct-replies
+	POST /api/v1/comments/{id}/reject
+	POST /api/v1/comments/{id}/reopen
+	POST /api/v1/comments/{id}/reply
+	POST /api/v1/comments/{id}/resolve
+	POST /api/v1/credential-grants/{id}/revoke
+	POST /api/v1/credential-requests/machine-lookup
+	POST /api/v1/credential-requests/{id}/approve
+	POST /api/v1/credential-requests/{id}/deny
+	POST /api/v1/credential-requests/{id}/dismiss
+	POST /api/v1/delivery-rank
+	POST /api/v1/issues
+	POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert
+	POST /api/v1/issues/{key}/artifacts/{slug}/versions
+	POST /api/v1/issues/{key}/asks
+	POST /api/v1/issues/{key}/claim
+	POST /api/v1/issues/{key}/comments
+	POST /api/v1/issues/{key}/constraints
+	POST /api/v1/issues/{key}/handoffs/{phase}
+	POST /api/v1/issues/{key}/messages
+	POST /api/v1/issues/{key}/nodes/{id}/findings
+	POST /api/v1/issues/{key}/nodes/{id}/pointers
+	POST /api/v1/issues/{key}/nodes/{id}/settle
+	POST /api/v1/issues/{key}/nodes/{id}/state
+	POST /api/v1/issues/{key}/result-carries
+	POST /api/v1/issues/{key}/result-carries/dry-run
+	POST /api/v1/issues/{key}/results
+	POST /api/v1/issues/{key}/results/dry-run
+	POST /api/v1/issues/{key}/risks
+	POST /api/v1/issues/{key}/status-change
+	POST /api/v1/markdown/file-round-trip
+	POST /api/v1/markdown/round-trip
+	POST /api/v1/me/agent-tokens
+	POST /api/v1/me/inbox/dismiss
+	POST /api/v1/me/inbox/dismiss-by-type
+	POST /api/v1/me/inbox/read
+	POST /api/v1/me/inbox/read-by-type
+	POST /api/v1/messages/{id}/deliveries
+	POST /api/v1/messages/{id}/deliveries/{attempt}/accept
+	POST /api/v1/messages/{id}/reply
+	POST /api/v1/projects/{key}/architecture-source/sync
+	POST /api/v1/projects/{key}/architecture-sources/sync
+	POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync
+	POST /api/v1/projects/{key}/artifacts/{slug}/versions
+	POST /api/v1/projects/{key}/delivery-rank
+	POST /api/v1/projects/{key}/related
+	POST /api/v1/projects/{key}/results
+	POST /api/v1/results/{id}/retract
+	POST /api/v2/agents/{session_id}/artifacts
+	POST /api/v2/agents/{session_id}/comments
+	POST /api/v2/agents/{session_id}/interrupts
+	POST /api/v2/agents/{session_id}/messages
+	POST /api/v2/artifacts/{id}/approval-requests
+	POST /api/v2/artifacts/{id}/asks
+	POST /api/v2/artifacts/{id}/comments
+	POST /api/v2/artifacts/{id}/plan-reviews
+	POST /api/v2/artifacts/{id}/restores
+	POST /api/v2/artifacts/{id}/reviews
+	POST /api/v2/artifacts/{id}/versions
+	POST /api/v2/asks/{id}/instructed-rewrites
+	POST /api/v2/asks/{id}/rewrites
+	POST /api/v2/broadcasts
+	POST /api/v2/comments/{id}/deliveries
+	POST /api/v2/comments/{id}/direct-replies
+	POST /api/v2/comments/{id}/replies
+	POST /api/v2/definitions
+	POST /api/v2/delivery-rank
+	POST /api/v2/deploys
+	POST /api/v2/going-requests
+	POST /api/v2/going-runs
+	POST /api/v2/issues/{key}/asks
+	POST /api/v2/issues/{key}/check-in/reminders
+	POST /api/v2/issues/{key}/close
+	POST /api/v2/issues/{key}/comments
+	POST /api/v2/issues/{key}/constraints
+	POST /api/v2/issues/{key}/handoffs
+	POST /api/v2/issues/{key}/lenses
+	POST /api/v2/issues/{key}/messages
+	POST /api/v2/issues/{key}/node-operations
+	POST /api/v2/issues/{key}/nodes/{id}/findings
+	POST /api/v2/issues/{key}/nodes/{id}/pointers
+	POST /api/v2/issues/{key}/notice-comments
+	POST /api/v2/issues/{key}/parent-approvals
+	POST /api/v2/issues/{key}/result-carries
+	POST /api/v2/issues/{key}/result-carries/dry-run
+	POST /api/v2/issues/{key}/results
+	POST /api/v2/issues/{key}/results/dry-run
+	POST /api/v2/issues/{key}/risks
+	POST /api/v2/issues/{key}/role-failures
+	POST /api/v2/issues/{key}/status-writes
+	POST /api/v2/issues/{key}/tasks/{task}/release/close
+	POST /api/v2/issues/{key}/tasks/{task}/release/open
+	POST /api/v2/issues/{key}/workflow/prepared-pull-check
+	POST /api/v2/machine-login-lookups
+	POST /api/v2/markdown-file-round-trips
+	POST /api/v2/markdown-round-trips
+	POST /api/v2/me/agent-tokens
+	POST /api/v2/me/push-subscriptions
+	POST /api/v2/messages/{id}/deliveries
+	POST /api/v2/messages/{id}/replies
+	POST /api/v2/priorities
+	POST /api/v2/projects
+	POST /api/v2/projects/{key}/architecture-syncs
+	POST /api/v2/projects/{key}/delivery-rank
+	POST /api/v2/projects/{key}/legion-outages
+	POST /api/v2/projects/{key}/related-searches
+	POST /api/v2/projects/{key}/spec-check-results
+	POST /api/v2/search-records/{id}/opened-hits
+	POST /api/v2/session-moves
+	POST /api/v2/session-moves/assign
+	POST /api/v2/session-moves/consume
+	PUT /api/internal/agents/{session_id}/unsubscribe-requests/{event_id}/report
+	PUT /api/internal/issues/{key}/attestations/{generation}/{task}/{attester}/{place}
+	PUT /api/internal/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}
+	PUT /api/internal/issues/{key}/role-holders
+	PUT /api/internal/issues/{key}/runs/{run}/launches/{number}
+	PUT /api/internal/issues/{key}/waits/{id}
+	PUT /api/internal/projects/{key}/controller
+	PUT /api/internal/projects/{key}/fence
+	PUT /api/internal/projects/{key}/privacy/acks/{store}
+	PUT /api/v1/asks/{id}/agreement
+	PUT /api/v1/asks/{id}/asked-of
+	PUT /api/v1/asks/{id}/followers/{session_id}
+	PUT /api/v1/comments/{id}/followers/{session_id}
+	PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}
+	PUT /api/v1/issues/{key}/design-gates
+	PUT /api/v1/issues/{key}/plans/{id}
+	PUT /api/v1/issues/{key}/steps/{id}
+	PUT /api/v1/issues/{key}/steps/{id}/commit-set
+	PUT /api/v1/issues/{key}/steps/{id}/experiment
+	PUT /api/v1/issues/{key}/steps/{id}/rating
+	PUT /api/v1/me/agents/{session_id}/state
+	PUT /api/v1/me/documents/{id}/read
+	PUT /api/v1/me/issues/{key}/state
+	PUT /api/v1/me/threads/{id}/read
+	PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}
+	PUT /api/v1/projects/{key}/controller
+	PUT /api/v1/projects/{key}/default-assignee
+	PUT /api/v1/projects/{key}/default-repository
+	PUT /api/v1/projects/{key}/gated-steps
+	PUT /api/v1/projects/{key}/legion/daemon
+	PUT /api/v1/projects/{key}/proven-sessions
+	PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}
+	PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report
+	PUT /api/v2/asks/{id}/followers/{session_id}
+	PUT /api/v2/asks/{id}/rewrite
+	PUT /api/v2/asks/{id}/state
+	PUT /api/v2/comments/{id}/body
+	PUT /api/v2/comments/{id}/deliveries/{attempt}/state
+	PUT /api/v2/comments/{id}/followers/{session_id}
+	PUT /api/v2/comments/{id}/state
+	PUT /api/v2/credential-requests/{id}/state
+	PUT /api/v2/going-requests/{id}/cancellation
+	PUT /api/v2/going-runs/{id}/plan-review
+	PUT /api/v2/going-runs/{id}/reversal
+	PUT /api/v2/going-runs/{id}/state
+	PUT /api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}
+	PUT /api/v2/issues/{key}/claim
+	PUT /api/v2/issues/{key}/decisions/{block_id}/state
+	PUT /api/v2/issues/{key}/nodes/{id}/state
+	PUT /api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}
+	PUT /api/v2/issues/{key}/role-holder-session-set
+	PUT /api/v2/issues/{key}/role-holder-set
+	PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution
+	PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}
+	PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}
+	PUT /api/v2/issues/{key}/runs/{run}/reports
+	PUT /api/v2/issues/{key}/state
+	PUT /api/v2/issues/{key}/steps/{id}
+	PUT /api/v2/issues/{key}/steps/{id}/commit-set
+	PUT /api/v2/issues/{key}/steps/{id}/experiment
+	PUT /api/v2/issues/{key}/steps/{id}/rating
+	PUT /api/v2/issues/{key}/workflow/import
+	PUT /api/v2/issues/{key}/workflow/import/continuation
+	PUT /api/v2/issues/{key}/workflow/waits/{id}
+	PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement
+	PUT /api/v2/members/{email}
+	PUT /api/v2/messages/{id}/deliveries/{attempt}/state
+	PUT /api/v2/projects/{key}/access
+	PUT /api/v2/projects/{key}/access/persons/{email}
+	PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}
+	PUT /api/v2/projects/{key}/controller
+	PUT /api/v2/projects/{key}/legion/daemon
+	PUT /api/v2/projects/{key}/legion/fence
+	PUT /api/v2/projects/{key}/privacy-state/acks/{store}
+	PUT /api/v2/projects/{key}/spec-sources/{owner}/{repo}
+	PUT /api/v2/results/{id}/state
+	PUT /api/v2/results/{id}/supersession
+	PUT /api/v2/settings/delivery
+	PUT /api/v2/settings/new-issue
+FAIL	github.com/sjawhar/envoy/internal/dispatch/api/tests/workflow	26.898s
+FAIL

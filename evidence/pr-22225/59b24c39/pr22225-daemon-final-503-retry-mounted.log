@@ -1,0 +1,39 @@
+=== RUN   TestARefusedLaunchSettlesItsEventAndStartsFromAPacedRead
+=== PAUSE TestARefusedLaunchSettlesItsEventAndStartsFromAPacedRead
+=== RUN   TestTheArchitectHearsOnceOfALaunchWhoseFirstConfirmationStaysRefused
+=== PAUSE TestTheArchitectHearsOnceOfALaunchWhoseFirstConfirmationStaysRefused
+=== CONT  TestARefusedLaunchSettlesItsEventAndStartsFromAPacedRead
+=== RUN   TestARefusedLaunchSettlesItsEventAndStartsFromAPacedRead/GitHub's_answers_contradict_each_other
+=== PAUSE TestARefusedLaunchSettlesItsEventAndStartsFromAPacedRead/GitHub's_answers_contradict_each_other
+=== RUN   TestARefusedLaunchSettlesItsEventAndStartsFromAPacedRead/the_launch_reads_as_stale
+=== PAUSE TestARefusedLaunchSettlesItsEventAndStartsFromAPacedRead/the_launch_reads_as_stale
+=== RUN   TestARefusedLaunchSettlesItsEventAndStartsFromAPacedRead/the_launch_reads_as_unknown
+=== PAUSE TestARefusedLaunchSettlesItsEventAndStartsFromAPacedRead/the_launch_reads_as_unknown
+=== CONT  TestARefusedLaunchSettlesItsEventAndStartsFromAPacedRead/GitHub's_answers_contradict_each_other
+=== CONT  TestTheArchitectHearsOnceOfALaunchWhoseFirstConfirmationStaysRefused
+=== RUN   TestTheArchitectHearsOnceOfALaunchWhoseFirstConfirmationStaysRefused/conflict
+=== PAUSE TestTheArchitectHearsOnceOfALaunchWhoseFirstConfirmationStaysRefused/conflict
+=== RUN   TestTheArchitectHearsOnceOfALaunchWhoseFirstConfirmationStaysRefused/identity
+=== PAUSE TestTheArchitectHearsOnceOfALaunchWhoseFirstConfirmationStaysRefused/identity
+=== RUN   TestTheArchitectHearsOnceOfALaunchWhoseFirstConfirmationStaysRefused/not_found
+=== PAUSE TestTheArchitectHearsOnceOfALaunchWhoseFirstConfirmationStaysRefused/not_found
+=== CONT  TestTheArchitectHearsOnceOfALaunchWhoseFirstConfirmationStaysRefused/conflict
+testdb: migrated template legion_daemon_test in 7.171s
+=== CONT  TestARefusedLaunchSettlesItsEventAndStartsFromAPacedRead/the_launch_reads_as_unknown
+=== CONT  TestARefusedLaunchSettlesItsEventAndStartsFromAPacedRead/the_launch_reads_as_stale
+--- PASS: TestARefusedLaunchSettlesItsEventAndStartsFromAPacedRead (0.00s)
+    --- PASS: TestARefusedLaunchSettlesItsEventAndStartsFromAPacedRead/GitHub's_answers_contradict_each_other (8.11s)
+    --- PASS: TestARefusedLaunchSettlesItsEventAndStartsFromAPacedRead/the_launch_reads_as_unknown (0.54s)
+    --- PASS: TestARefusedLaunchSettlesItsEventAndStartsFromAPacedRead/the_launch_reads_as_stale (0.55s)
+=== CONT  TestTheArchitectHearsOnceOfALaunchWhoseFirstConfirmationStaysRefused/not_found
+2027/01/02 12:18:51 INFO outbox notice queued row=2 kind=message-refused issue=LEGION-209
+2027/01/02 12:18:53 INFO outbox notice queued row=2 kind=message-refused issue=LEGION-209
+=== CONT  TestTheArchitectHearsOnceOfALaunchWhoseFirstConfirmationStaysRefused/identity
+2027/01/02 12:18:59 INFO outbox notice queued row=2 kind=message-refused issue=LEGION-209
+--- PASS: TestTheArchitectHearsOnceOfALaunchWhoseFirstConfirmationStaysRefused (0.00s)
+    --- PASS: TestTheArchitectHearsOnceOfALaunchWhoseFirstConfirmationStaysRefused/conflict (15.61s)
+    --- PASS: TestTheArchitectHearsOnceOfALaunchWhoseFirstConfirmationStaysRefused/not_found (8.12s)
+    --- PASS: TestTheArchitectHearsOnceOfALaunchWhoseFirstConfirmationStaysRefused/identity (7.48s)
+PASS
+sqlcheck: no statement was sent under a tree scope, so this binary's tests checked none
+ok  	github.com/sjawhar/legion/daemon/internal/daemon	25.188s
