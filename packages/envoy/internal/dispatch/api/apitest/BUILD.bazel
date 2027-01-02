@@ -654,6 +654,7 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apitest",
     visibility = [
+        "//dispatch/internal/api:__subpackages__",
         "//packages/envoy/checks/dead-code:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
