@@ -222,6 +222,17 @@ func (s *Source) Set(ctx context.Context, sessionID, setting, value, writer stri
 // Watch keeps the plugin of the session publishing. An agent behind a launcher needs no such call.
 func (s *Source) Watch(sessionID string) error { return s.others.Watch(sessionID) }
 
+// Connecting tells whether a dial of the session, or the join after it, still goes on.
+func (s *Source) Connecting(sessionID string) bool {
+	v := s.view(sessionID)
+	if v == nil {
+		return false
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.joining != nil
+}
+
 // Disconnected closes when the connection that the plugins' stream of the session uses is lost.
 func (s *Source) Disconnected(sessionID string) <-chan struct{} {
 	return s.others.Disconnected(sessionID)
@@ -543,7 +554,7 @@ func (v *view) connect(j *joining, f *fold) {
 	}
 	v.mu.Unlock()
 	c, err := v.start(ctx, f)
-	if err != nil {
+	if err != nil && !errors.Is(err, agentstream.ErrTooManyViews) {
 		err = fmt.Errorf("%w: %w", agentstream.ErrNoResponder, err)
 	}
 	v.mu.Lock()

@@ -184,6 +184,12 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request, re
 			writeAgentInterruptNoAnswer(w, r, "the session did not answer the stop request in time. The turn may still stop.", cause)
 		})
 		return
+	case errors.Is(err, agentstream.ErrTooManyViews):
+		cause = "too_many_views"
+		s.answerStop(ctx, w, r, sessionID, func() {
+			core.WriteError(w, r, apicode.StreamUnavailable, core.TooManyAgentViews)
+		})
+		return
 	case err != nil:
 		cause = "transport"
 		s.answerStop(ctx, w, r, sessionID, func() {

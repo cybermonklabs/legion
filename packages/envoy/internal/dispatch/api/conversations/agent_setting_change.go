@@ -140,6 +140,11 @@ func (s *Server) changeAgentSetting(w http.ResponseWriter, r *http.Request) {
 		s.answerIfSeen(ctx, w, r, sessionID, noSettingResponder, func() {
 			writeAgentInterruptNoAnswer(w, r, "the session did not answer the change in time. The setting may still change.", cause)
 		})
+	case errors.Is(err, agentstream.ErrTooManyViews):
+		cause = "too_many_views"
+		s.answerIfSeen(ctx, w, r, sessionID, noSettingResponder, func() {
+			core.WriteError(w, r, apicode.StreamUnavailable, core.TooManyAgentViews)
+		})
 	default:
 		cause = "transport"
 		s.answerIfSeen(ctx, w, r, sessionID, noSettingResponder, func() {

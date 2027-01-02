@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/acprelay"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -88,6 +89,80 @@ func TestAnAgentBehindTheRelay(t *testing.T) {
 	again.stop()
 }
 
+func TestAnAgentPastTheRelaysLimitOfViews(t *testing.T) {
+	t.Parallel()
+	full := func(context.Context, string) (io.ReadWriteCloser, error) { return nil, acprelay.ErrTooManyViewers }
+	source := New(OverRelay(full, registration{words: []string{"acp"}}, clocktest.Held()), agentstream.NewMemory(), clocktest.Held())
+	t.Cleanup(source.Close)
+	watch(t, source)
+	ctx := t.Context()
+	_, view := source.Replay(ctx, dispatchSession)
+	_, stop := source.Interrupt(ctx, ctx, dispatchSession, "t1", ana)
+	_, earlier := source.History(ctx, dispatchSession, contracts.AgentStreamHistoryProbe)
+	for name, err := range map[string]error{
+		"a view": view, "a stop": stop, "earlier rows": earlier, "a setting": source.Set(ctx, dispatchSession, "model", "opus", ana),
+	} {
+		if !errors.Is(err, agentstream.ErrTooManyViews) || errors.Is(err, agentstream.ErrNoResponder) {
+			t.Errorf("%s answered %v, want only %v", name, err, agentstream.ErrTooManyViews)
+		}
+	}
+}
+
+func TestAPageThatAsksDuringTheDialHearsThatItGoesOn(t *testing.T) {
+	t.Parallel()
+	silent := func(ctx context.Context, _ string) (io.ReadWriteCloser, error) {
+		<-ctx.Done()
+		return nil, context.Cause(ctx)
+	}
+	source := New(OverRelay(silent, registration{words: []string{"acp"}}, clocktest.Held()), agentstream.NewMemory(), clocktest.Held())
+	t.Cleanup(source.Close)
+	watch(t, source)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := source.Replay(ctx, dispatchSession); !errors.Is(err, agentstream.ErrConnecting) {
+		t.Errorf("the page got the error %v, want %v", err, agentstream.ErrConnecting)
+	}
+}
+
+func TestAPageHearsThatTheLastOpeningFailedWhileTheNextGoesOn(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	l.say(programSession, turnStarted("t1"), said("a", "I am here."))
+	answers := make(chan error)
+	dial := func(ctx context.Context, sessionID string) (io.ReadWriteCloser, error) {
+		if err := <-answers; err != nil {
+			return nil, err
+		}
+		return l.dial(ctx, sessionID)
+	}
+	source := New(OverRelay(dial, registration{words: []string{"acp"}}, clocktest.Held()), agentstream.NewMemory(), clocktest.Held())
+	t.Cleanup(source.Close)
+	watch(t, source)
+	joins := func(what string, want bool) {
+		t.Helper()
+		testwait.Eventually(t, what, func() bool { return source.Connecting(dispatchSession) == want })
+	}
+	hears := func(when string, want error) {
+		t.Helper()
+		late, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, err := source.Replay(late, dispatchSession); !errors.Is(err, want) {
+			t.Errorf("a page that asks %s got the error %v, want %v", when, err, want)
+		}
+	}
+	hears("during the first opening", agentstream.ErrConnecting)
+	answers <- io.ErrUnexpectedEOF
+	joins("the first opening fails", false)
+	hears("during the second", agentstream.ErrNoResponder)
+	answers <- nil
+	if replay, err := source.Replay(t.Context(), dispatchSession); err != nil || !strings.Contains(string(replay), "I am here.") {
+		t.Fatalf("after the second opening the page got %.200s and the error %v", replay, err)
+	}
+	l.dropClients()
+	joins("the view joins again after the loss", true)
+	hears("after a connection that stood was lost", agentstream.ErrConnecting)
+}
+
 func TestADialThatHearsNothingIsTriedAgain(t *testing.T) {
 	t.Parallel()
 	for name, each := range map[string]struct {
@@ -96,9 +171,9 @@ func TestADialThatHearsNothingIsTriedAgain(t *testing.T) {
 		want          error
 	}{
 		"the fourth dial opens":      {silent: 3, dials: 4},
-		"none opens":                 {silent: 4, dials: 4, want: context.DeadlineExceeded},
+		"none opens":                 {silent: 4, dials: 4, want: agentstream.ErrNoResponder},
 		"nobody is there":            {silent: 1, dials: 2, answer: acprelay.ErrNobody, want: agentstream.ErrNoResponder},
-		"there are too many viewers": {silent: 0, dials: 1, answer: acprelay.ErrTooManyViewers, want: acprelay.ErrTooManyViewers},
+		"there are too many viewers": {silent: 0, dials: 1, answer: acprelay.ErrTooManyViewers, want: agentstream.ErrTooManyViews},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -152,6 +227,9 @@ func TestASessionWithoutTheMarkIsNeverDialed(t *testing.T) {
 		watch(t, source)
 		if _, err := source.Replay(t.Context(), dispatchSession); !errors.Is(err, agentstream.ErrNoResponder) {
 			t.Errorf("%s: the replay answered %v, want %v", name, err, agentstream.ErrNoResponder)
+		}
+		if err := source.Set(t.Context(), dispatchSession, "model", "opus", ana); !errors.Is(err, agentstream.ErrNoResponder) {
+			t.Errorf("%s: the change of a setting answered %v, want %v", name, err, agentstream.ErrNoResponder)
 		}
 	}
 	if err := dispatch.Flush(); err != nil {

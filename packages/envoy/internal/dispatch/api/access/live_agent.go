@@ -208,12 +208,19 @@ func (s *Server) relayAgentConversation(ctx context.Context, stream core.LiveStr
 		stopRelay()
 		return s.agentViewFailed(ctx, what, err)
 	}
-	state := replayAsked
-	reach := func(next replayAnswer) bool {
-		responds := next != replayNoResponder
-		news := state == replayAsked || responds != (state != replayNoResponder)
-		state = next
-		return !news || send(agentEventResponder, responderEvent(responds))
+	state, crowded := replayAsked, false
+	holdsFrames := func() bool { return state == replayAsked || state == replayConnecting || state == replayUnanswered }
+	reach := func(reply AgentStreamReplay) bool {
+		if reply.state == replayConnecting {
+			if state != replayUnanswered {
+				state, crowded = replayConnecting, false
+			}
+			return true
+		}
+		responds := reply.state != replayNoResponder
+		news := state == replayAsked || state == replayConnecting || responds != (state != replayNoResponder) || reply.crowded != crowded
+		state, crowded = reply.state, reply.crowded
+		return !news || send(agentEventResponder, reply.responderEvent())
 	}
 	replies := make(chan AgentStreamReplay)
 	rearm := clk.NewTimer(agentStreamWatchInterval)
@@ -241,7 +248,7 @@ func (s *Server) relayAgentConversation(ctx context.Context, stream core.LiveStr
 		var reply AgentStreamReplay
 		var gotReply bool
 		wake, answers := queue.wake, replies
-		if state == replayAsked || state == replayUnanswered {
+		if holdsFrames() {
 			wake = nil
 		}
 		if state == replayAnswered {
@@ -262,8 +269,12 @@ func (s *Server) relayAgentConversation(ctx context.Context, stream core.LiveStr
 				break
 			}
 			if !firstAsked.IsZero() {
-				s.AgentReplaysUnanswered.Inc()
-				if !reach(replayUnanswered) {
+				late := AgentStreamReplay{state: replayConnecting}
+				if !source.Connecting(sessionID) {
+					late.state = replayUnanswered
+					s.AgentReplaysUnanswered.Inc()
+				}
+				if !reach(late) {
 					return ""
 				}
 			}
@@ -278,6 +289,15 @@ func (s *Server) relayAgentConversation(ctx context.Context, stream core.LiveStr
 			continue
 		}
 		if reason := endedBy(); reason != "" {
+			if reason == liveEndedDropped && !holdsFrames() {
+				last, _ := queue.take()
+				for _, frame := range append(frames, last...) {
+					if !send(agentEventFrame, frame) {
+						return ""
+					}
+				}
+				_, _ = flushEventWrites(ctx, stream)
+			}
 			return reason
 		}
 		if gotReply {
@@ -295,7 +315,7 @@ func (s *Server) relayAgentConversation(ctx context.Context, stream core.LiveStr
 					s.AgentReplayLatency.Observe(clk.Now().Sub(firstAsked).Seconds())
 				}
 			}
-			if !reach(reply.state) || len(reply.frame) > 0 && !send(agentEventReplay, reply.frame) {
+			if !reach(reply) || len(reply.frame) > 0 && !send(agentEventReplay, reply.frame) {
 				return ""
 			}
 			firstAsked = time.Time{}

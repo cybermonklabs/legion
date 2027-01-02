@@ -121,6 +121,7 @@ function connectionPresence(dot: string, label: string): PresenceView {
 
 const STATUS: Record<Presence, PresenceView> = {
   connecting: connectionPresence(connectionDotConnecting, "Connecting to the session"),
+  crowded: connectionPresence(connectionDotFailed, "Too many open views"),
   live: connectionPresence(liveDotBg, "Live"),
   "not-answering": connectionPresence(connectionDotFailed, "Not answering"),
   "not-listed": {
@@ -169,6 +170,9 @@ export const NOT_ANSWERING_GAP_NOTICE = `${NOT_ANSWERING_WHY} Records may be mis
 export const SILENT_AGENT_TEXT =
   "The agent's program does not answer. It has not ended. What you send reaches it when it answers again.";
 
+export const TOO_MANY_VIEWS_TEXT =
+  "Too many live views are open in Dispatch at the moment, so this one waits. New turns appear here when there is room.";
+
 export const MISSED_HEARTBEATS_TEXT =
   "This session has missed its heartbeats, so the live session list marks it unresponsive. It has not ended.";
 
@@ -192,18 +196,20 @@ const LIST_FACT_TEXT: Record<ListFact, string> = {
 function silenceTexts(
   relaySilent: boolean,
   silent: boolean,
+  crowded: boolean,
   streamed: boolean,
   listFact: ListFact | undefined
 ): SilenceTexts | undefined {
   const listed = listFact === undefined ? undefined : LIST_FACT_TEXT[listFact];
   if (!relaySilent && !silent)
     return listed === undefined ? undefined : { empty: listed, notice: listed };
-  const { empty, notice } = relaySilent
-    ? {
+  const known = relaySilent ? (crowded ? TOO_MANY_VIEWS_TEXT : undefined) : SILENT_AGENT_TEXT;
+  const { empty, notice } = known
+    ? { empty: known, notice: known }
+    : {
         empty: NOT_ANSWERING_EMPTY_TEXT,
         notice: streamed ? NOT_ANSWERING_GAP_NOTICE : NOT_ANSWERING_NOTICE,
-      }
-    : { empty: SILENT_AGENT_TEXT, notice: SILENT_AGENT_TEXT };
+      };
   if (listed === undefined) return { empty, notice };
   return { empty: `${empty} ${listed}`, notice: `${notice} ${listed}` };
 }
@@ -247,6 +253,7 @@ export function AgentConversationPage({
 
   const {
     conversation,
+    crowded,
     fromLauncherLog,
     hasReplayOrCommands,
     history,
@@ -325,6 +332,7 @@ export function AgentConversationPage({
   const texts = silenceTexts(
     responding === false,
     silent,
+    crowded,
     conversation.messages.length > 0,
     listFact
   );
@@ -627,7 +635,9 @@ export function AgentConversationPage({
           commands={commands}
           conversation={conversation}
           empty={texts?.empty ?? (replays > 0 ? NOTHING_YET_TEXT : WAITING_TEXT)}
-          firstScreenReady={replays > 0 || status === "not-answering" || status === "unavailable"}
+          firstScreenReady={
+            replays > 0 || ["crowded", "not-answering", "unavailable"].includes(status)
+          }
           front={threadFront}
           history={history}
           lineHold={lineHold}

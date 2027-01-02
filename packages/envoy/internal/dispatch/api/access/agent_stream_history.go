@@ -78,6 +78,9 @@ func (s *Server) getAgentStreamHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case !seen || errors.Is(err, agentstream.ErrNoResponder) || errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, agentstream.ErrTooManyViews):
+		core.WriteError(w, r, apicode.StreamUnavailable, core.TooManyAgentViews)
+		return
 	case err != nil:
 		core.WriteError(w, r, apicode.StreamUnavailable, "the agent conversation relay could not request history")
 		return
