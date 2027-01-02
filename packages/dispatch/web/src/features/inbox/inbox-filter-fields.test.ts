@@ -5,7 +5,7 @@ import type { MeInboxEntry } from "@legion/contracts/dispatch-api-v2";
 import { inboxAsksOf, inboxThreadsOf } from "../../api/inbox-one-read";
 import type { MenuField, PickManyField } from "../../components/field-menu";
 import { replyRow } from "../threads/replies-fixture";
-import { answeredAsk, answerEntry } from "./done-fixture";
+import { answerEntry, answeredAsk } from "./done-fixture";
 import { inFieldFilter } from "./grouping";
 import {
   appliedFilters,
