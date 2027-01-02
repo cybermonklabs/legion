@@ -1,0 +1,13 @@
+Fault: the blanket pod refusal is restored: every task that asks for a pod workspace is refused at selection, also where a pod deployment can give the task a pod of its own
+Expect: register task-form plan: status=400 .*workspace must be issue or worktree
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+index 38cdf565c26a..588015c69c46 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+@@ -239,4 +239,4 @@ func validateTaskPlan(issue string, tasks []PlanTask) error {
+ 		}
+-		if task.Workspace != nil && *task.Workspace != "issue" && *task.Workspace != "worktree" && *task.Workspace != "pod" {
+-			return refusal(ErrPlanInput, "task %s workspace must be issue, worktree or pod", task.ID)
++		if task.Workspace != nil && *task.Workspace != "issue" && *task.Workspace != "worktree" {
++			return refusal(ErrPlanInput, "task %s workspace must be issue or worktree", task.ID)
+ 		}

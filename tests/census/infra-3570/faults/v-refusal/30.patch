@@ -1,5 +1,5 @@
 Fault: A reviewer that only needs a task is read as attesting that task.
-Expect: native_review_outcomes_test\.go:70: fixture needs merged work, a reviewer that attests it and a reviewer that only needs it
+Expect: fixture needs merged work, a reviewer that attests it and a reviewer that only needs it
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
 index 426c680b647c..c045634e7b29 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go

@@ -41,3 +41,12 @@ Not in the shipped v-image-drift.tsv, so each got a treatment row (role treatmen
 
 ## No twin
 - No v-image-drift-combined check exists (checks/ has no such file), so no twin rows.
+
+## Open: controls the words require separately that this hand-in does not yet show
+- 10: the words say "Remove each converted hold separately". T7 has one case per hold. Only the unanswered-report (unsent turn end) hold is shown, by 10.patch. Still open: running turn, between turns, wait for checks, wait for own job, unknown launcher state after a restart. Each needs its own mutant; the places are readRoundHolds (working, unread), taskwayRuns.unfinishedTask (started launch) and taskEnds.boundWaiting (checks vs ownJob). The base for every T7 case is already in daemon.base.log.
+- 11: the words pair "insert a job scan" with "detect the extra read". No daemon test counts a job or process search, so this half is probably STAYS_GREEN, but no mutant was run. 11.patch shows only the late-stop half.
+- 12: the words name three files. 12.patch shows only the file whose sender lost authority. Still open: the earlier run's report after "not yet" (agentrun TestAReportOfAnEarlierRunIsNotSentAndStaysForTheNextStart/not_yet, unsent_test.go:276) and the unreadable file (agentrun TestTheReportsWithoutAnAnswerAreCounted, unsent_test.go:37). Both need a mutant in agentrun.UnsentReports (saved.go:78-98) and a treatment row.
+- 13: the words say "in either order". 13.patch shows only the writer-first order. The report-first order needs the writer hold ignored. That is the same product change as 4.patch, so it needs its own patch file, because 4.patch's Expect does not match the T4 assertion.
+- 9: the words also name "the read fails". 9.patch ran only on the_same_UID. The a_successor_UID case panics under the patch (a rig nil dereference), so the a_failed_read case still has to be run on its own.
+- 7 and 8: the server enforcement is the ValidatingAdmissionPolicy YAML in running-legion.md. No Go test and no e2e script installs it, and the two live tests (live_pod_update_test.go, live_install_test.go) never send an unauthorized eviction. No replayable patch can show either fault. A live test against a kind cluster with the policy installed would be needed. Question for the check owner: is a kind-cluster admission test in scope before merge?
+- The check file on disk is version 164 (sha256 3823c913...). The lead referred to v165, so the parent should confirm that the sha256 in the rows is current.

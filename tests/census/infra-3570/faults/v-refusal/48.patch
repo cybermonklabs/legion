@@ -1,5 +1,5 @@
 Fault: A checking role with needs and no attests target counts as the check of the tasks it needs.
-Expect: task_plan_selection_fences_test\.go:261: status=200
+Expect: status=200 body=\{.*"id":"review".*"needs":\["work"\],"attesters":null
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
 index 38cdf565c26a..2fc315cdd06a 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go

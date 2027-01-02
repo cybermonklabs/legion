@@ -1,0 +1,11 @@
+Fault: the boot's search for the process of an unfinished start takes any worker pane of that generation as the claim's own, so a start that never ran gets a receipt of a process that took none of its work
+Expect: the claim of LEGION-210 records the process [0-9]+:[0-9]+, which is no live process that took its work
+diff --git a/packages/daemon/internal/runtime/tmux/observe.go b/packages/daemon/internal/runtime/tmux/observe.go
+index 03a99dbaf560..625710b6891f 100644
+--- a/packages/daemon/internal/runtime/tmux/observe.go
++++ b/packages/daemon/internal/runtime/tmux/observe.go
+@@ -48,3 +48,3 @@ func (r *Runtime) findTaskPane(ctx context.Context, token claim.Token, generatio
+ 	bootFile := filepath.Join(runtime.SecretsDir(r.stateDir), string(token))
+-	shimFile, launcherFile := " --boot-token-file "+shellprefix.Word(bootFile)+" ", launcherTokenFlag(bootFile)
++	shimFile, launcherFile := " --boot-token-file "+shellprefix.Word(filepath.Dir(bootFile)), launcherTokenFlag(bootFile)
+ 	var found runtime.Locator
