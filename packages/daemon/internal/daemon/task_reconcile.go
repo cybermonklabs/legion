@@ -5133,10 +5133,6 @@ func (w *workflowRuntime) closeDelivered(ctx context.Context, snapshot dispatch.
 	if held, err := w.reopenedRootCloseWaits(ctx, snapshot); err != nil || held {
 		return err
 	}
-	refused, err := w.readRefusedClose(ctx, snapshot.Issue)
-	if err != nil {
-		return err
-	}
 	pulls := make([]record.PullRequest, 0, len(snapshot.PullRequests))
 	for _, pull := range snapshot.PullRequests {
 		if pull.Protected {
@@ -5148,9 +5144,6 @@ func (w *workflowRuntime) closeDelivered(ctx context.Context, snapshot dispatch.
 			if err := w.engine.DeliverRunAtMerge(ctx, tx, snapshot.Issue, pulls); err != nil {
 				return err
 			}
-		}
-		if held, err := refused.holds(ctx, tx, w.records, snapshot.Issue); err != nil || held {
-			return err
 		}
 		return w.engine.CloseDelivered(ctx, tx, snapshot.Issue, snapshot.Status)
 	})
