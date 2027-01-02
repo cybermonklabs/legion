@@ -49,7 +49,7 @@ func TestAConsumerMadeAgainUnderARelaysRestartCountsNoMessageTwice(t *testing.T)
 		if err != nil {
 			return err
 		}
-		if err := rig.harness.client.JS().DeleteConsumer(bus.Stream, before.Name); err != nil {
+		if err := deleteStoredConsumer(t, rig.harness.client.Conn, before.Name); err != nil {
 			return err
 		}
 		start, err := other.Ensure(ctx, sessionID, before.Config.FilterSubjects, before.Config.OptStartSeq)
