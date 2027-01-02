@@ -31,7 +31,7 @@ import (
 // test takes the probes' bodies back so the run's own check never sees them.
 func TestTheV2GuardHoldsEachRoutesRefusalToItsDocument(t *testing.T) {
 	t.Parallel()
-	routes := api.OpenAPIRoutesForTest(core.ApiV2ForTest)
+	routes := api.OpenAPIRoutesForTest(core.ApiV2ForTest, apptest.Composed(false))
 	index := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool {
 		return core.ApiRouteDecodedForTest(route) && route.Method == http.MethodGet && !strings.Contains(route.Pattern, "{")
 	})
