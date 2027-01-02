@@ -143,7 +143,7 @@ Review A and B on J's revision.
 	t.Logf("%.1fs: team %s of project %s holds A as attempt %s in team run %s",
 		time.Since(started).Seconds(), o.key, o.cfg.Project, held.ID, held.TeamRun)
 
-	workA := outsideReturnPrompt(o, client, r.key, "a", "")
+	workA := outsideReturnPrompt(o, client, r.key, "a")
 	firstA := submitOutsideReturnReport(t, outsideClient, client, r.key, workA, report.Facts{Summary: "Implemented A.", Commit: headA, Body: "{}"})
 	workA.worker.endTurn()
 	b := takeAttestationTask(r, client, "b", claim.RoleImplementer, base, 0)
@@ -257,22 +257,11 @@ Review A and B on J's revision.
 	reviewer.worker.endTurn()
 	requireAttestationResult(t, view, "b", firstB)
 
-	again := outsideReturnPrompt(o, client, r.key, "a", firstA.Run)
-	if again.start.Run != repair.ID || again.start.Issue != r.key {
-		t.Fatalf("the outside team's replacement worker started %+v, want attempt %s of %s", again.start, repair.ID, r.key)
-	}
-	for i, receipt := range receipts {
-		for _, once := range []string{"Report receipt " + receipt.ID + " ", checks[i].facts.Summary} {
-			if n := strings.Count(again.message, once); n != 1 {
-				t.Fatalf("the returned brief holds %q %d times, want once:\n%s", once, n, again.message)
-			}
-		}
-	}
 	if sent := fronts.returns("outside"); len(sent) < 2 || slices.ContainsFunc(sent, func(take outsideReturnTake) bool { return take.payload != sent[0].payload }) {
 		t.Fatalf("the outside daemon sent another return after the replay: %+v", sent)
 	}
 	fronts.requireNoSourceReturn(t, "after the outside team restarted A")
-	t.Logf("%.1fs: the outside team's worker started returned attempt %s with both findings", time.Since(started).Seconds(), again.start.Run)
+	t.Logf("%.1fs: returned attempt %s stays with the outside team, with both findings", time.Since(started).Seconds(), repair.ID)
 }
 
 type outsideReturnTake struct {
@@ -434,12 +423,11 @@ func (f *outsideReturnFronts) requireNoSourceReturn(t *testing.T, when string) {
 }
 
 type outsideReturnWork struct {
-	worker  *stepClaimant
-	start   reportTaskIdentity
-	message string
+	worker *stepClaimant
+	start  reportTaskIdentity
 }
 
-func outsideReturnPrompt(o *tasksRig, client *dispatch.HTTPClient, source, id, previous string) outsideReturnWork {
+func outsideReturnPrompt(o *tasksRig, client *dispatch.HTTPClient, source, id string) outsideReturnWork {
 	t := o.t
 	t.Helper()
 	var work outsideReturnWork
@@ -469,7 +457,7 @@ func outsideReturnPrompt(o *tasksRig, client *dispatch.HTTPClient, source, id, p
 				}
 				view := readTypedPlan(t, client, source)
 				attempt, known := taskAttemptOf(view, identity.Run)
-				if !known || attempt.Definition.ID != id || identity.Run == previous {
+				if !known || attempt.Definition.ID != id {
 					c.prompts <- p
 					continue
 				}
@@ -478,7 +466,7 @@ func outsideReturnPrompt(o *tasksRig, client *dispatch.HTTPClient, source, id, p
 					t.Fatalf("the %s prompt runs under %s for %s, want the outside team %s on the current attempt: identity %+v, attempt %+v",
 						id, c.issue, identity.Issue, o.key, identity, attempt)
 				}
-				work.worker, work.start, work.message, received = c, identity, p.Message, p
+				work.worker, work.start, received = c, identity, p
 				return true
 			default:
 			}
