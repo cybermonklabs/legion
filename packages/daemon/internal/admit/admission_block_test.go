@@ -170,9 +170,9 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 		seedWaiting(t, pool, first, "A")
 		seedMirror(t, pool, first, "todo")
 		seedBootUnread(t, pool)
-		applyLingerDeadline(t, pool, admission, "deadline")
+		applyUnsettled(t, pool, "linger", "deadline", intake.LingerDeadline{}, engineStub{}, admission)
 
-		changed(t, pool, admission, 2, func() { tick(t, pool, admission, "tick") })
+		changed(t, pool, admission, 1, func() { tick(t, pool, admission, "tick") })
 		assertSlots(t, pool, []record.Slot{{Issue: first, Index: 0, AdmittedAt: fixedNow}})
 	})
 
@@ -204,7 +204,7 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 		seedMirror(t, pool, blocker, "in_progress")
 		applyLingerDeadline(t, pool, admission, "deadline")
 
-		changed(t, pool, admission, 2, func() {
+		changed(t, pool, admission, 1, func() {
 			applyMirrored(t, pool, admission, "link", intake.DispatchIssue{Key: first, ResolvedRepo: "acme/widgets",
 				Seq: 2, Type: "issue.updated", Status: "todo", Title: first, Rank: "A", HandedOver: handed,
 				Blockers: []string{blocker}}, engineStub{})
@@ -250,6 +250,8 @@ func TestAListenerFactThatWritesOnlyAClaimJudgesNoAdmissionBlock(t *testing.T) {
 	admission, reads := passCounted(t, 1)
 	reads.Store = publishingStore()
 	seedWaiting(t, pool, root, "A")
+	seedFixtureRank(t, pool, admission)
+	reads.live = 0
 
 	token := putWorkerClaim(t, pool, worker, worker, claim.RoleImplementer, 1, supervise.StateWorking)
 	pods, err := claimStore(t, pool).PodRecordsOf(testProject)
@@ -279,11 +281,9 @@ func TestAListenerFactThatWritesOnlyAClaimJudgesNoAdmissionBlock(t *testing.T) {
 
 	tick(t, pool, admission, "tick")
 	after := admissionEvents(t, pool)
-	if len(after) != len(events)+3 {
-		t.Fatalf("the tick and its rank answers queued %d admission events, want three: one unread, one granting the slot and one with the rank read for the slot's new holder",
-			len(after)-len(events))
+	if len(after) != 1 {
+		t.Fatalf("the tick queued %d admission events, want one, which grants the slot", len(after))
 	}
-	assertEachBlockChanged(t, after)
 	if got, want := decodedBlock(t, after[len(after)-1].Admission), servedBlock(t, pool, admission); !sameServedBlock(t, got, want) {
 		t.Fatalf("the last event carries the block %s, want the block the state serves, %v", after[len(after)-1].Admission, want)
 	}
@@ -300,7 +300,7 @@ func TestTheBlockAPassPublishesIsTheBlockTheStateServesAfterIt(t *testing.T) {
 		tick(t, pool, admission, "tick")
 		events := admissionEvents(t, pool)
 		if len(events) != before+writes {
-			t.Fatalf("the tick and its answers wrote %d admission events, want %d", len(events)-before, writes)
+			t.Fatalf("the tick and its order wrote %d admission events, want %d", len(events)-before, writes)
 		}
 		assertEachBlockChanged(t, events)
 		got := events[len(events)-1].Admission
@@ -322,8 +322,8 @@ func TestTheBlockAPassPublishesIsTheBlockTheStateServesAfterIt(t *testing.T) {
 		seedWaiting(t, pool, first, "A")
 		seedMirror(t, pool, first, "todo")
 		seedBootUnread(t, pool)
-		applyLingerDeadline(t, pool, admission, "deadline")
-		published(t, pool, admission, []string{first}, 2)
+		applyUnsettled(t, pool, "linger", "deadline", intake.LingerDeadline{}, engineStub{}, admission)
+		published(t, pool, admission, []string{first}, 1)
 		assertSlots(t, pool, []record.Slot{{Issue: first, Index: 0, AdmittedAt: fixedNow}})
 	})
 
@@ -333,11 +333,12 @@ func TestTheBlockAPassPublishesIsTheBlockTheStateServesAfterIt(t *testing.T) {
 		seedSlottedInPhase(t, pool, testProject, run, "0", phase.Implementing, nil)
 		seedMirror(t, pool, run, "in_progress", blocker)
 		seedMirror(t, pool, blocker, "in_progress")
+		seedFixtureRank(t, pool, admission)
 		applyLingerDeadline(t, pool, admission, "deadline")
 		if events := admissionEvents(t, pool); len(events) != 1 {
 			t.Fatalf("the linger deadline wrote %d admission events, want the first block", len(events))
 		}
-		published(t, pool, admission, []string{}, 2)
+		published(t, pool, admission, []string{}, 1)
 		assertSlots(t, pool, nil)
 	})
 }

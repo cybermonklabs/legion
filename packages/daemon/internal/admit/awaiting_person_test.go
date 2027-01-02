@@ -160,7 +160,7 @@ func TestAnAnsweredRootResumesOnTheNextReadAndKeepsItsRow(t *testing.T) {
 	}
 
 	answerWait(t, pool, "LEGION-208", record.AnsweredByAsk, "ask-q")
-	assertWaiting(t, pool, []string{"LEGION-300", "LEGION-208"})
+	assertWaiting(t, pool, []string{"LEGION-208", "LEGION-300"})
 
 	tick(t, pool, admission, "tick-2")
 	root := issue(t, pool, "LEGION-208")

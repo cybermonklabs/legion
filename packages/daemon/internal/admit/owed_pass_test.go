@@ -521,7 +521,7 @@ func TestAPausedPassJudgesTheBlockOnlyWhereItPaysTheOweOfAWrite(t *testing.T) {
 			seedMirror(t, pool, blocker, "in_progress")
 			seedNoRankRoute(t, pool)
 			admission.HoldForCatchUp(held)
-			applyLingerDeadline(t, pool, admission, "deadline")
+			applyUnsettled(t, pool, "linger", "deadline", intake.LingerDeadline{}, engineStub{}, admission)
 			if tc.paused {
 				pauseTestProject(t, pool, fixedNow)
 			}
@@ -578,7 +578,7 @@ func TestTheOwedPassPromotesAndJudgesTheBlockOnce(t *testing.T) {
 	admission.log = slog.New(slog.NewJSONHandler(&logged, nil))
 	timer := timed(admission)
 	seedNoRankRoute(t, pool)
-	applyLingerDeadline(t, pool, admission, "deadline")
+	applyUnsettled(t, pool, "linger", "deadline", intake.LingerDeadline{}, engineStub{}, admission)
 	before := len(admissionEvents(t, pool))
 
 	applyUnsettled(t, pool, "dispatch", "arrive", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.created",

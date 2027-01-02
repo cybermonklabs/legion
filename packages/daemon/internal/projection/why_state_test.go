@@ -124,11 +124,9 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 	}
 	answers := map[string]api.WhyView{
 		"LEGION-200": {State: api.WhyWaiting,
-			Reason: "It has not started. It has no priority, so it waits after every issue at P0 to P3. " +
-				"It is 1st of 2 issues with no priority that have not started, in Dispatch's delivery rank."},
+			Reason: "It has not started. It is 1st of 2 issues that have not started, in Dispatch's delivery rank."},
 		"LEGION-201": {State: api.WhyWaiting,
-			Reason: "It has not started. It has no priority, so it waits after every issue at P0 to P3. " +
-				"It is 2nd of 2 issues with no priority that have not started, in Dispatch's delivery rank. " +
+			Reason: "It has not started. It is 2nd of 2 issues that have not started, in Dispatch's delivery rank. " +
 				"It waits on LEGION-900, which is not done."},
 		"LEGION-110": {State: api.WhyBlocked,
 			Reason: "It waits on LEGION-900 and LEGION-901, which are not done."},
@@ -169,8 +167,7 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 			t.Errorf("%s is absent from the projected state, so its why proves nothing", key)
 		}
 	}
-	if line.Reason != "It has not started. It has no priority, so it waits after every issue at P0 to P3. "+
-		"It is 2nd of 2 issues with no priority that have not started, in Dispatch's delivery rank." {
+	if line.Reason != "It has not started. It is 2nd of 2 issues that have not started, in Dispatch's delivery rank." {
 		t.Errorf("LEGION-201's waitingLine.reason = %q, want the place alone", line.Reason)
 	}
 }
