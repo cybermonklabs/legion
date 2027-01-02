@@ -40,6 +40,7 @@ go_library(
 
 go_test(
     name = "routes_test",
+    size = "small",
     srcs = ["v2routes_test.go"],
     embed = [":routes"],
 )

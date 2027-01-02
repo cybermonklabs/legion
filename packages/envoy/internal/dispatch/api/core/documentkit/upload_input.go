@@ -62,7 +62,7 @@ func unstorableDocumentText[T string | []byte](field string, content T) *apicode
 	if raw, isBytes := any(content).([]byte); isBytes && text.StorableBytes(raw) {
 		return nil
 	}
-	return core.UnstorableText(field, string(content))
+	return core.UnstorableText(field, field, string(content))
 }
 
 func (s *Server) jsonArtifactUpload(r *http.Request) (input ArtifactUploadInput, actorRead bool, err error) {

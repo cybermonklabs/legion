@@ -23,8 +23,7 @@ func UnstorableQuery(raw string) *apicode.Refused {
 	for _, name := range slices.Sorted(maps.Keys(query)) {
 		shown := nuljson.NulEscaped(name)
 		for _, sent := range slices.Concat([]string{name}, query[name]) {
-			if refusal := core.UnstorableText("query parameter "+shown, sent); refusal != nil {
-				refusal.Input = shown
+			if refusal := core.UnstorableText(shown, "query parameter "+shown, sent); refusal != nil {
 				return refusal
 			}
 		}
@@ -47,8 +46,7 @@ func (s *Server) RefuseUnstorableParameters(pattern string, handler http.Handler
 // UnstorableParameter refuses a value of the path or of the query that the database stores no text of.
 func UnstorableParameter(r *http.Request, wildcards []string) *apicode.Refused {
 	for _, wildcard := range wildcards {
-		if refusal := core.UnstorableText("path parameter "+wildcard, r.PathValue(wildcard)); refusal != nil {
-			refusal.Input = wildcard
+		if refusal := core.UnstorableText(wildcard, "path parameter "+wildcard, r.PathValue(wildcard)); refusal != nil {
 			return refusal
 		}
 	}

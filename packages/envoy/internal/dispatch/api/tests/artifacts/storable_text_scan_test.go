@@ -108,7 +108,7 @@ type scanCase struct {
 func (c scanCase) compare(unread string) string {
 	if unread == "" && len(c.text) < scanLongText {
 		wantRefusal, wantErr := unstorableTextByRunes("metadata", strings.NewReader(c.text))
-		gotRefusal, gotErr := core.UnstorableTextReader("metadata", strings.NewReader(c.text))
+		gotRefusal, gotErr := core.UnstorableTextReader("metadata", "metadata", strings.NewReader(c.text))
 		if !reflect.DeepEqual(gotRefusal, wantRefusal) || gotErr != wantErr {
 			return fmt.Sprintf("from a strings.Reader the scan answers %v, %v; one ReadRune per rune answers %v, %v", gotRefusal, gotErr, wantRefusal, wantErr)
 		}
@@ -117,7 +117,7 @@ func (c scanCase) compare(unread string) string {
 	bulk := &scanSource{data: []byte(c.text), reads: c.reads, failAt: c.failAt, together: c.together}
 	oldReader, bulkReader := bufio.NewReaderSize(old, c.buffer), bufio.NewReaderSize(bulk, c.buffer)
 	wantRefusal, wantErr := unstorableTextByRunes("metadata", oldReader)
-	gotRefusal, gotErr := core.UnstorableTextReader("metadata", bulkReader)
+	gotRefusal, gotErr := core.UnstorableTextReader("metadata", "metadata", bulkReader)
 	if !reflect.DeepEqual(gotRefusal, wantRefusal) || gotErr != wantErr {
 		return fmt.Sprintf("the scan answers %v, %v; one ReadRune per rune answers %v, %v", gotRefusal, gotErr, wantRefusal, wantErr)
 	}

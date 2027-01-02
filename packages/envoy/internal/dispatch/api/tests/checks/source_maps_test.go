@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -341,7 +342,11 @@ func TestASourceMapNameThatIsNoStorableTextIsRefused(t *testing.T) {
 	assets := testserver.HoldingSourceMap(apitest.StoredSourceMapName)
 	rig := newSourceMapRig(t, assets, nil)
 	for _, file := range []string{"a%00.js.map", "a%FF.js.map"} {
-		requireSourceMapRefusal(t, "GET /assets/"+file, rig.Read(t, file, rig.callers[0], ""), http.StatusBadRequest, apicode.InvalidInput)
+		response := rig.Read(t, file, rig.callers[0], "")
+		requireSourceMapRefusal(t, "GET /assets/"+file, response, http.StatusBadRequest, apicode.InvalidInput)
+		if got := apitest.DecodeBody[routing.InputRefusedBody](t, response); got.Input != "chunk" {
+			t.Errorf("GET /assets/%s: the refusal names the input %q, want chunk", file, got.Input)
+		}
 	}
 	if read := assets.KeysRead(); len(read) != 0 {
 		t.Fatalf("the store was asked for %q, with a name that is no storable text", read)

@@ -1499,9 +1499,10 @@ The six share one module, which pins their dependency versions, and one image; t
 - A case that many `/api/v2` routes meet, such as a question that is missing, has one condition and one code: `shared` declares the two together in `internal/dispatch/api/apicode`, beside the condition.
   `internal/dispatch/routes/v2/refusalfaults/` holds one file for each old route that answers such a case otherwise, with a line for each of those refusals, and a test refuses any other, so that list only gets shorter.
   A route follows the cases unless it has a file there or in `going/`, which has the routes that go, so a new route follows by itself; the server reads the two folders (package `v2routes`), because one function can serve an old route and one that follows, as the decoder of a request does.
+  That package stands below `api/core`, which asks it, and not beside `internal/dispatch/routes`, whose folder it is in: it imports the standard library and `api/apicode` alone.
   A code that old routes keep names the code of the case as its partner, where it is declared (`apicode.Code.Partner`), and the form of the answer picks one of the two: `refusalform.V2Cases` is the form of a route that follows the cases.
   There `apirefusal` sends the partner, and the OpenAPI document names it, so the function refuses with one code and never asks where it is served.
-  A value that does not fit is then `INVALID_INPUT`, whose member `input` is the query key or the path of the body's member as the caller sent it: a place that refuses with a code of that partner names it with `core.InputErrorf`.
+  A value that does not fit is then `INVALID_INPUT`, whose member `input` is the query key, the header, the name in the route's path or the path of the body's member, as the caller sent it: a place that refuses with a code of that partner names it with `core.InputErrorf`.
   At every other route, which is an old one, the code goes out as it is; `v2routes.SharedLayerRefusals` lists the ones of the layers before a handler.
   A refusal that is kept for a repeat comes back with the code that it was given first, also at the other address of its route.
   An old form at an address that stays, with no refusal of its own to list, has a file with the one line `shared layers`.
