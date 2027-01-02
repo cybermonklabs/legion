@@ -602,3 +602,50 @@ func TestABlockWithoutTextInPlaceOfCommentedWordsIsRefusedByTheIDOfTheComment(t 
 		t.Errorf("the refused edit left\n%s\nwant\n%s", after, before)
 	}
 }
+
+func TestALongerBatchKeepsNoMoreOfWhatItReadBack(t *testing.T) {
+	t.Parallel()
+	for name, markdown := range map[string]string{
+		"a row of a table":   "| Who | What |\n| --- | --- |\n| The cook | Salts the soup. |\n| The baker | The kettle is hot. |\n| The miller | Grinds the rye. |\n",
+		"a child of a block": ":::callout{#note kind=\"note\"}\nThe cook salts the soup.\n\nThe kettle is hot.\n\nThe miller grinds the rye.\n:::\n",
+	} {
+		for _, commented := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, commented %t", name, commented), func(t *testing.T) {
+				t.Parallel()
+				tree, err := pmdoc.ParseWithBlockIDs(markdown, pmdoc.MintBlockID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if commented {
+					for _, block := range textblocksOf(tree) {
+						if strings.HasPrefix(pmdoc.TextContent(block), "The kettle") {
+							tree = withCommentOn(tree, "c1", rangeOfWords(tree, block.ID(), 0, 2))
+						}
+					}
+				}
+				comments := len(pmdoc.ListMarks(tree))
+				kept := func(operations int) (readings, blocks int) {
+					ops := make([]model.EditOp, operations)
+					for at := range ops {
+						ops[at] = model.EditOp{Op: "replace", Find: "The kettle is hot.", With: "The kettle is cold."}
+						if at%2 == 1 {
+							ops[at].Find, ops[at].With = ops[at].With, ops[at].Find
+						}
+					}
+					batch, err := runBatch(newBatchTree(tree), ops, nil, newBlockReadBacks(), notInTransaction)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if placed := len(pmdoc.ListMarks(batch.tree)); placed != comments {
+						t.Fatalf("%d comments have a place after %d operations, want %d", placed, operations, comments)
+					}
+					return len(batch.backs.read), len(batch.backs.before)
+				}
+				readings, blocks := kept(3)
+				if moreReadings, moreBlocks := kept(61); moreReadings != readings || moreBlocks != blocks {
+					t.Errorf("a batch of 61 operations keeps %d readings of %d blocks, want %d of %d as one of 3", moreReadings, moreBlocks, readings, blocks)
+				}
+			})
+		}
+	}
+}
