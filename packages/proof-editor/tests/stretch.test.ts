@@ -110,7 +110,7 @@ describe("a stretch of a paragraph", () => {
     }
   );
 
-  test.each([
+  test.each<[string, string, Partial<Inside>]>([
     ["a line break in a list", " one\ntwo ", {}],
     ["the border of a cell", " `a | b` ", { seat: "cell" }],
     ["a box of a task", "[x] one ", { starts: true, seat: "item" }],

@@ -124,7 +124,7 @@ func (r *reader) wordsIn(stretches []*stretch) []*wordsAsked {
 		byEditor := blocks[top.in.above+top.from].ByEditor
 		top.leaves(func(s *stretch) {
 			stored, next, ok := s.withinOneBlock()
-			if !ok || !blockcut.Smaller(stored, nil) {
+			if !ok {
 				return
 			}
 			base := s.base()

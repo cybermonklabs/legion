@@ -336,7 +336,8 @@ function writtenAlone(
   outside: Outside
 ): WrittenStretch | undefined {
   const frame = frameOf(text, stored);
-  const before = frame && countsWhereItStands(text, stored, frame);
+  if (frame === undefined) return undefined;
+  const before = countsWhereItStands(text, stored, frame);
   if (before === undefined) return undefined;
   const { inside, footnotes } = stored;
   const isWhole = inside.starts && inside.ends;

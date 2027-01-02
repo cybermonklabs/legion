@@ -104,6 +104,15 @@ func withOtherNumber(w words, text string) string {
 	return strings.Join(slices.Insert(items, 1+w.IntN(len(items)-2), "1. "+w.paragraph(60+w.IntN(160))), "\n")
 }
 
+func places(count int) func(w words, text string) string {
+	return func(w words, text string) string {
+		for range count {
+			text = w.changed(text)
+		}
+		return text
+	}
+}
+
 func (w words) withSigns(size int) string {
 	var out strings.Builder
 	out.WriteString("Signs")
@@ -144,6 +153,17 @@ func (w words) documents() []sized {
 			items[index] = fmt.Sprintf("%d. %s", index+1, strings.TrimPrefix(items[index], "- "))
 		}
 		out = append(out, sized{name: fmt.Sprintf("68 KB, a number more of %d", count), markdown: w.around(strings.Join(items, "\n"), 68<<10), least: 60 * count, change: withOtherNumber})
+	}
+	items := make([]string, 2500)
+	for index := range items {
+		items[index] = "- " + w.paragraph(60+w.IntN(160))
+	}
+	for _, block := range []struct{ name, text string }{
+		{"a list of 100", strings.Join(items[:100], "\n")}, {"a list of 2,500", strings.Join(items, "\n")}, {"a paragraph of 15 KB", w.paragraph(15 << 10)}, {"a paragraph of 300 KB", w.paragraph(300 << 10)},
+	} {
+		for _, count := range []int{10, 30} {
+			out = append(out, sized{name: fmt.Sprintf("%d places of %s", count, block.name), markdown: w.around(block.text, max(68<<10, len(block.text)+8<<10)), least: len(block.text) / 2, change: places(count)})
+		}
 	}
 	for _, size := range []int{4, 16, 32} {
 		out = append(out, sized{name: fmt.Sprintf("68 KB, %d KB in the agent's spelling", size), markdown: w.around(w.withSigns(size<<10), 68<<10), least: 100, asSent: true})

@@ -73,17 +73,18 @@ const (
 	AtParagraphs
 )
 
-const mostOfUpload = 16
+// ownCost is the size in bytes of the text that costs the editor's code as much as one more stretch does.
+const ownCost = 256
 
 // OfUpload answers the stretches that hold the changed parts of the block's text, given in order, where
 // next is its new text. everyEscape says of a paragraph whether its text has every backslash. ok is
 // false where a part stands in no stretch, and where there are too many of them.
 func OfUpload(block *pmdoc.Node, text, next string, everyEscape func(paragraph textparts.Range) bool, ends Ends, parts []textparts.Part) (cuts []Cut, ok bool) {
 	s := searchOf(block, text, everyEscape, ends)
-	from := 0
+	from, most := 0, 4+len(text)/(2*ownCost)
 	for _, part := range parts {
 		found, ok := s.ofPart(next, part, from)
-		if !ok || !s.add(found) || len(s.found) > mostOfUpload {
+		if !ok || !s.add(found) || len(s.found) > most {
 			return nil, false
 		}
 		from = part.Stored.End
@@ -125,9 +126,9 @@ func Elsewhere(cuts []Cut, ends Ends) (next Ends, ok bool) {
 func Smaller(text string, cuts []Cut) bool {
 	size := 0
 	for _, cut := range cuts {
-		size += cut.Text.End - cut.Text.Start
+		size += ownCost + cut.Text.End - cut.Text.Start
 	}
-	return len(text) >= 256 && 2*size <= len(text)
+	return 2*size <= len(text)
 }
 
 type search struct {
