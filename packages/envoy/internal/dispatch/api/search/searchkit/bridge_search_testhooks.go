@@ -576,7 +576,6 @@ const SearchViewerForTest = searchViewer
 const SearchWindowCandidatesForTest = searchWindowCandidates
 
 const (
-	SearchCopiedMarginForTest = searchCopiedMargin
 	SearchCopiedTextsForTest  = searchCopiedTexts
 	SearchCopiedIssuesForTest = searchCopiedIssues
 )
@@ -1052,6 +1051,8 @@ const MeaningVectorLocksSQLForTest = meaningVectorLocksSQL
 const MeaningVectorPrewarmEveryForTest = meaningVectorPrewarmEvery
 
 var MeaningVectorReadProjectsForTest = meaningVectorReadProjects
+
+var MeaningVectorReaderProjectsForTest = meaningVectorReaderProjects
 
 const MeaningVectorRowsBatchForTest = meaningVectorRowsBatch
 

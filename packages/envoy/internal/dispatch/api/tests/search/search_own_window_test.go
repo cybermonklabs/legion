@@ -360,7 +360,8 @@ func TestWindowsTheReaderMayNotSeeSpendNoneOfTheirBudget(t *testing.T) {
 // whose window means the query, and not the north section's, whose window means it less, and its
 // href ends in that block's `#b-` anchor (searchHref). Both paragraphs hold every word of the
 // query, so the block within a window is the paragraph either way (searchPageAndTailReading), and only
-// the window chosen decides which.
+// the window chosen decides which. A copy of the north window that is a zero vector, whose distance
+// is not a number, does not make it the nearest: PostgreSQL orders that distance above every other.
 func TestAKeywordDocumentHitNamesItsNearestWindowsBlock(t *testing.T) {
 	t.Parallel()
 	const query = "beacon tide table"
@@ -393,25 +394,42 @@ func TestAKeywordDocumentHitNamesItsNearestWindowsBlock(t *testing.T) {
 		t.Fatalf("read the block of the south section's paragraph: %v", err)
 	}
 
-	response := apitest.SearchResponse(t, handler, "q="+url.QueryEscape(query))
-	var hit *displaymodel.SearchResult
-	for index, result := range response.Results {
-		if result.Kind == "document" && result.ID == document.ID {
-			hit = &response.Results[index]
+	named := func(stage string) *displaymodel.SearchResult {
+		t.Helper()
+		response := apitest.SearchResponse(t, handler, "q="+url.QueryEscape(query))
+		var hit *displaymodel.SearchResult
+		for index, result := range response.Results {
+			if result.Kind == "document" && result.ID == document.ID {
+				hit = &response.Results[index]
+			}
 		}
-	}
-	if hit == nil {
-		t.Fatalf("the search misses the document %s: %+v", document.ID, response.Results)
-	}
-	if named := "none"; hit.BlockID == nil || *hit.BlockID != south {
-		if hit.BlockID != nil {
-			named = *hit.BlockID
+		if hit == nil {
+			t.Fatalf("%s: the search misses the document %s: %+v", stage, document.ID, response.Results)
 		}
-		t.Fatalf("the document's hit names the block %s, want %s, the south section's paragraph, whose window is nearest", named, south)
+		if block := "none"; hit.BlockID == nil || *hit.BlockID != south {
+			if hit.BlockID != nil {
+				block = *hit.BlockID
+			}
+			t.Fatalf("%s: the document's hit names the block %s, want %s, the south section's paragraph, whose window is nearest", stage, block, south)
+		}
+		return hit
 	}
-	if anchor := "#b-" + text.EncodeBlockID(south); !strings.HasSuffix(hit.Href, anchor) {
+	if hit, anchor := named("as embedded"), "#b-"+text.EncodeBlockID(south); !strings.HasSuffix(hit.Href, anchor) {
 		t.Fatalf("the document's href is %q, want it to end in %q", hit.Href, anchor)
 	}
+
+	var north string
+	for id, window := range windows {
+		if strings.Contains(window, "north harbour") {
+			north = document.ID + "#" + id
+		}
+	}
+	zeroed, err := database.Pool.Exec(context.Background(), `update meaning_vectors set embedding = array_fill(0::real, array[1536])::vector::halfvec(1536)
+		 where kind = 'document_block' and id = $1`, north)
+	if err != nil || zeroed.RowsAffected() != 1 {
+		t.Fatalf("make the copy of the north window %s a zero vector: %d rows, %v", north, zeroed.RowsAffected(), err)
+	}
+	named("with the north window's copy a zero vector")
 }
 
 type ownWindowPages struct {
@@ -455,13 +473,14 @@ func (p *ownWindowPages) take() []explaintest.Statement {
 
 // TestTheOwnWindowLegsPlanNoPartitionOfAProjectTheReaderMayNotRead holds the page statement, in the
 // plan PostgreSQL makes for it under the meaning scan's settings, as the search runs it, to reading
-// no partition of meaning_vectors: its own-window legs leave out a row that the arm's list holds
-// already (searchOwnWindowLegs), and read no copy. OWNR, which bob may read, and OWNH, private to
+// the copies of the projects that the reader may read alone: its own-window legs leave out a row that
+// the arm's list holds already (searchOwnWindowLegs), and take the distance of each other row's own
+// window from its copy, kept to the reader's projects. OWNR, which bob may read, and OWNH, private to
 // alice, each hold a comment that holds "varnish" and a document that holds "almanac", their windows
-// embedded and copied into their project's partition of meaning_vectors, each slice small enough
-// that the arms read it exactly (store.MeaningReachExact). bob's search of comments for "varnish"
-// and of documents for "almanac" each answer OWNR's item alone, and the plan of each one's page
-// statement names no node of either partition.
+// embedded and copied into their project's partition of meaning_vectors, each slice small enough that
+// the arms read it exactly (store.MeaningReachExact). bob's search of comments for "varnish" and of
+// documents for "almanac" each answer OWNR's item alone, and the plan of each one's page statement
+// names OWNR's partition, which the read keeps to, and no node of OWNH's.
 func TestTheOwnWindowLegsPlanNoPartitionOfAProjectTheReaderMayNotRead(t *testing.T) {
 	t.Parallel()
 	const readable, hidden = "OWNR", "OWNH"
@@ -485,7 +504,7 @@ func TestTheOwnWindowLegsPlanNoPartitionOfAProjectTheReaderMayNotRead(t *testing
 		hidden, []string{hiddenComment, hiddenDocument}).Scan(&copied); err != nil || copied != 2 {
 		t.Fatalf("%s's partition holds copies of %d of its comment and document (error %v), want both", hidden, copied, err)
 	}
-	partitions := []string{"meaning_vectors_p_" + strings.ToLower(hidden), "meaning_vectors_p_" + strings.ToLower(readable)}
+	hiddenPartition, readablePartition := "meaning_vectors_p_"+strings.ToLower(hidden), "meaning_vectors_p_"+strings.ToLower(readable)
 	for _, row := range []struct{ kind, word, item string }{
 		{"comment", "varnish", w.comment},
 		{"document", "almanac", w.document},
@@ -515,12 +534,16 @@ func TestTheOwnWindowLegsPlanNoPartitionOfAProjectTheReaderMayNotRead(t *testing
 			t.Fatalf("bob's GET %s sent %d statements holding %q, want one page statement", target, len(page), marker)
 		}
 		plan := explaintest.AnalyzedPlanUnder(t, ctx, w.database.Pool, page[0].SQL, searchkit.SearchScanSettingsForTest(*searchkit.SearchMeaningScanForTest, searchkit.SearchStatementBoundForAPI), page[0].Args...)
+		readsReadable := false
 		for _, node := range explaintest.Nodes(t, plan) {
-			for _, partition := range partitions {
-				if node.Relation == partition || strings.HasPrefix(node.Index, partition+"_") {
-					t.Errorf("the plan of bob's %s page statement names the partition %s: %s, cond %s", row.kind, partition, node, node.IndexCond)
-				}
+			if node.Relation == hiddenPartition || strings.HasPrefix(node.Index, hiddenPartition+"_") {
+				t.Errorf("the plan of bob's %s page statement names %s's partition: %s, cond %s", row.kind, hidden, node, node.IndexCond)
 			}
+			readsReadable = readsReadable || node.Relation == readablePartition
+		}
+		if !readsReadable {
+			t.Errorf("the plan of bob's %s page statement names no node of %s's partition, so it holds no read of the arm's copies to keep to %s:\n%s",
+				row.kind, readable, readable, explaintest.Outline(t, plan))
 		}
 	}
 }

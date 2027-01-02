@@ -175,11 +175,12 @@ func searchOwnWindowLegs(kinds SearchKinds, seen, vectorParams int, lists Search
 			continue
 		}
 		credential := searchParam(seen)
-		listed := ""
+		listed, copies := "", ""
 		if vectorParams != 0 && meaningVectorArmOf[own.kind] != nil {
 			listed = searchOwnWindowListed(own)
+			copies = " and v.project_key = any(coalesce(" + searchParam(meaningVectorParams{first: vectorParams}.readers()) + "::text[], array[e.project_key]))"
 		}
-		legs.WriteString(searchOwnWindowLeg(own, credential, listed, extra))
+		legs.WriteString(searchOwnWindowLeg(own, credential, listed, copies, extra))
 		names.WriteString("\n  union all select * from " + searchOwnWindowLegName(own))
 	}
 	cut := searchPageCut(lists)
@@ -211,7 +212,7 @@ func searchOwnWindowListed(own searchOwnWindowKind) string {
 	return `exists (select from ranked_legs m where m.list = 'meaning' and m.kind = '` + SearchIndexedKinds[own.kind] + `' and m.id = l.id)`
 }
 
-func searchOwnWindowLeg(own searchOwnWindowKind, credential, listed string, extra []string) string {
+func searchOwnWindowLeg(own searchOwnWindowKind, credential, listed, copies string, extra []string) string {
 	name, windowKind, ownerKey, join := searchOwnWindowLegName(own), own.windowKind, own.ownerKey, own.join
 	visibleText := ""
 	if own.kind == SearchCommentKind {
@@ -264,12 +265,13 @@ func searchOwnWindowLeg(own searchOwnWindowKind, credential, listed string, extr
          row_number() over (order by w.r desc, l.updated_at desc, l.id) as pos
     from ` + name + `_fit l` + join + `
     cross join lateral (
-      select e.id as window_id, e.covers, 1 - (e.embedding <=> $9::vector) as r
+      select e.id as window_id, e.covers, 1 - (v.embedding <=> $9::vector::halfvec(1536)) as r
         from embeddings e
+        join meaning_vectors v on v.project_key = e.project_key` + copies + ` and v.kind = e.kind and v.id = e.id and v.model = $11
        where e.kind = '` + windowKind + `' and split_part(e.id, '#', 1) = ` + ownerKey + `
-         and e.model = $11
+         and e.model = $11 and (v.embedding <=> $9::vector::halfvec(1536)) < 'NaN'
          and ` + seen("e") + visibleText + `
-       order by r desc nulls last, window_id
+       order by r desc, window_id
        limit 1
     ) w
    where w.r >= $10` + unlisted + `

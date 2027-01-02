@@ -126,6 +126,8 @@ func (r searchReads) QueryRow(ctx context.Context, sql string, args ...any) pgx.
 type searchReadRows struct {
 	pgx.Rows
 	results pgx.BatchResults
+	after   func(pgx.BatchResults) error
+	err     error
 }
 
 func (r *searchReadRows) Next() bool {
@@ -146,7 +148,20 @@ func (r *searchReadRows) Scan(dest ...any) error {
 
 func (r *searchReadRows) Close() {
 	r.Rows.Close()
+	if after := r.after; after != nil {
+		r.after = nil
+		if r.Rows.Err() == nil {
+			r.err = after(r.results)
+		}
+	}
 	_ = r.results.Close()
+}
+
+func (r *searchReadRows) Err() error {
+	if err := r.Rows.Err(); err != nil {
+		return err
+	}
+	return r.err
 }
 
 type searchReadRow struct {

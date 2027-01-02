@@ -39,8 +39,8 @@ body: |-
   out, and the search's answer is marked degraded: meaning_partial; a larger issue, ask or message
   slice whose graph is not built is read exactly. No path walks a graph of every project's vectors
   for documents or comments. A comment of no project is read exactly, its owner rule tested before
-  any limit. In a reached project a keyword candidate the arm can find takes its meaning from the
-  arm, and one it cannot find keeps the meaning of its own windows. A search locks each searched
+  any limit. A comment or document that the words found takes its place by its own nearest
+  window, unless the arm's list of its kind holds it already. A search locks each searched
   partition and its indexes before it reads the record, and keeps no walk of a graph a concurrent
   rebuild swapped in after that read. The search shape gets the suffix +vectors when the arms ran.
 
