@@ -1,0 +1,14 @@
+Fault: a due update reads the pod workspace (a read that only logs) before replacing it, instead of reading nothing
+Expect: the round read the workspace.*want none
+diff --git a/packages/daemon/internal/daemon/podupdate.go b/packages/daemon/internal/daemon/podupdate.go
+index 4c91b802b365..11e4d8c9ae9f 100644
+--- a/packages/daemon/internal/daemon/podupdate.go
++++ b/packages/daemon/internal/daemon/podupdate.go
+@@ -592,2 +592,7 @@ func (s *supervision) replacePodForRound(ctx context.Context, replace podReplace
+ 	}
++	if reader, ok := s.runtime.(runtime.PodWorkspaceReader); ok {
++		if work, err := reader.PodWorkspaceWork(ctx, issue, nil); err == nil && work.Changed {
++			s.log.Info("supervise: this update round's pod has uncommitted work", "issue", issue, "pod", pod)
++		}
++	}
+ 	s.replaceForRound(ctx, replace, at, group, workflows, roundCall{

@@ -1,0 +1,11 @@
+Fault: an unsent launcher report no longer holds the pod, so a due update evicts on the first transition while the report is still in flight
+Expect: want the original .* and no eviction
+diff --git a/packages/daemon/internal/daemon/podupdate.go b/packages/daemon/internal/daemon/podupdate.go
+index 4c91b802b365..e9592b680f42 100644
+--- a/packages/daemon/internal/daemon/podupdate.go
++++ b/packages/daemon/internal/daemon/podupdate.go
+@@ -649,3 +649,3 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
+ 		}); unsent != "" {
+-			return fmt.Errorf("%w: %s", errReplacementNotDue, unsent)
++			_ = unsent
+ 		}
