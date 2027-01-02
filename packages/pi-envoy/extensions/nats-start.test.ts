@@ -1,4 +1,4 @@
-import { describe, expect, setSystemTime, test } from "bun:test";
+import { describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +6,7 @@ import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { natsFailureReason } from "@legion/envoy-client/errors";
 import { INBOUND_FIRST_OPEN_BOUND_MS } from "@legion/envoy-client/inbound-outage";
 import { NATS_DIAL_PLAN } from "@legion/envoy-client/nats-connection";
+import { NATS_OUTAGE_TOLD_EVERY_MS } from "@legion/envoy-client/nats-outage";
 import { HANDLED_ATTEMPT_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
 import { until } from "@legion/test-fixtures/wait";
 import { type ConnectionOptions, errors, nkeys } from "@nats-io/nats-core";
@@ -175,8 +176,18 @@ describe("envoy OMP extension", () => {
           expect(notices).toEqual([]);
           pushNatsStatus("disconnect");
           await clock.turns(5, "the second loss to be seen");
-          await clock.run("the shutdown", shutdown());
-          await clock.advance(3_600_000);
+          await clock.advance(59_500);
+          natsState.drainHangs = true;
+          const arms = spyOn(globalThis, "setTimeout");
+          try {
+            const ending = shutdown();
+            await clock.advance(1_000);
+            await clock.run("the shutdown", ending);
+            await clock.advance(3_600_000);
+            expect(arms.mock.calls.map(([, ms]) => ms)).not.toContain(NATS_OUTAGE_TOLD_EVERY_MS);
+          } finally {
+            arms.mockRestore();
+          }
           expect(lines).toHaveLength(3);
         });
       } finally {
