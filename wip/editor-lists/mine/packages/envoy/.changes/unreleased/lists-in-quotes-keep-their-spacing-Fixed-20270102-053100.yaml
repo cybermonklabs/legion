@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Dispatch's page keeps the spacing of a list in a quote, and in the footnotes and panels in or
+  around it. Before, a save spread the items of such a list apart when a quote, another list or a
+  footnote followed it. It drew spaced items together between two items and at the end of the
+  quote. A paragraph below a list in the same item ran into the list's last words, and two quotes
+  in a row in an item became one quote.
+time: 2027-01-02T05:31:00Z
+custom:
+  Issue: INFRA-10563

@@ -1,0 +1,669 @@
+diff --git a/packages/envoy/.changes/unreleased/lists-in-quotes-keep-their-spacing-Fixed-20270102-053100.yaml b/packages/envoy/.changes/unreleased/lists-in-quotes-keep-their-spacing-Fixed-20270102-053100.yaml
+index c8a739179281489d80367182b4fa38b879272e01..a85de8a120cfd333c05021d32b6ecd9f8ac81f9c 100644
+--- a/packages/envoy/.changes/unreleased/lists-in-quotes-keep-their-spacing-Fixed-20270102-053100.yaml
++++ b/packages/envoy/.changes/unreleased/lists-in-quotes-keep-their-spacing-Fixed-20270102-053100.yaml
+@@ -3,7 +3,8 @@ body: |-
+   Dispatch's page keeps the spacing of a list in a quote, and in the footnotes and panels in or
+   around it. Before, a save spread the items of such a list apart when a quote, another list or a
+   footnote followed it. It drew spaced items together between two items and at the end of the
+-  quote. A paragraph below a list in the same item ran into the list's last words.
++  quote. A paragraph below a list in the same item ran into the list's last words, and two quotes
++  in a row in an item became one quote.
+ time: 2027-01-02T05:31:00Z
+ custom:
+   Issue: INFRA-10563
+diff --git a/packages/envoy/internal/dispatch/pmdoc/BUILD.bazel b/packages/envoy/internal/dispatch/pmdoc/BUILD.bazel
+index 81b647248575fde5a4d2aa03965f2963f208444a..e2f4deb833f88b3969624a5059a1bef859982730 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/pmdoc/BUILD.bazel
+@@ -973,6 +973,7 @@ filegroup(
+         "testdata/engine-answers.json",
+         "testdata/fixtures.json",
+         "testdata/hard-break-before-html-grid.json",
++        "testdata/lists-made-in-the-page.json",
+         "testdata/paragraph-line-verdicts.json",
+         "testdata/plan-with-pull-request.json",
+         "testdata/span-escape.json",
+diff --git a/packages/envoy/internal/dispatch/pmdoc/render_test.go b/packages/envoy/internal/dispatch/pmdoc/render_test.go
+index 2cc9a059895f283850ac18c1d8f3d9b7b7e088e7..ebd52e1b1e70dd50ef8af302b311c945b59ada26 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/render_test.go
++++ b/packages/envoy/internal/dispatch/pmdoc/render_test.go
+@@ -4,6 +4,7 @@ import (
+ 	"encoding/json"
+ 	"fmt"
+ 	"html"
++	"os"
+ 	"reflect"
+ 	"regexp"
+ 	"slices"
+@@ -36,6 +37,52 @@ func TestRenderMatchesMilkdownForFixtures(t *testing.T) {
+ 	}
+ }
+ 
++func TestRenderKeepsTheListsThatOnlyThePageMakes(t *testing.T) {
++	t.Parallel()
++	raw, err := os.ReadFile("testdata/lists-made-in-the-page.json")
++	if err != nil {
++		t.Fatal(err)
++	}
++	var rows []struct {
++		Name   string          `json:"name"`
++		PMJSON json.RawMessage `json:"pm_json"`
++		Page   string          `json:"page"`
++		Server string          `json:"server"`
++	}
++	if err := json.Unmarshal(raw, &rows); err != nil {
++		t.Fatal(err)
++	}
++	if len(rows) == 0 {
++		t.Fatal("testdata/lists-made-in-the-page.json holds no document")
++	}
++	for _, row := range rows {
++		t.Run(row.Name, func(t *testing.T) {
++			t.Parallel()
++			doc, err := FromJSON(row.PMJSON)
++			if err != nil {
++				t.Fatal(err)
++			}
++			if got := mustRender(t, doc); got != row.Server {
++				t.Errorf("Render() = %q, want %q", got, row.Server)
++			}
++			stored := map[string]string{}
++			for _, text := range []string{row.Page, row.Server} {
++				read, err := ParseForWrite(text, nil)
++				if err != nil {
++					t.Fatalf("ParseForWrite(%q): %v", text, err)
++				}
++				if err := RefuseMisreadDocument(read); err != nil {
++					t.Errorf("a write of %q is refused: %v", text, err)
++				}
++				stored[text] = mustRender(t, read)
++			}
++			if stored[row.Page] != stored[row.Server] {
++				t.Errorf("the page's text is stored as %q and the server's as %q", stored[row.Page], stored[row.Server])
++			}
++		})
++	}
++}
++
+ func TestRenderEmphasisAndEmoji(t *testing.T) {
+ 	t.Parallel()
+ 	doc, err := FromJSON([]byte(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Some "},{"type":"text","text":"bold","marks":[{"type":"strong"}]},{"type":"text","text":" 😀 end"}]}]}`))
+diff --git a/packages/envoy/internal/dispatch/pmdoc/testdata/lists-made-in-the-page.json b/packages/envoy/internal/dispatch/pmdoc/testdata/lists-made-in-the-page.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..581d16af9b10e75930f7389bd4228c22f1b2bf22
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/pmdoc/testdata/lists-made-in-the-page.json
+@@ -0,0 +1,479 @@
++[
++  {
++    "name": "two quotes in an item that is not spaced",
++    "pm_json": {
++      "type": "doc",
++      "content": [
++        {
++          "type": "bullet_list",
++          "attrs": {
++            "spread": false
++          },
++          "content": [
++            {
++              "type": "list_item",
++              "attrs": {
++                "label": "•",
++                "listType": "bullet",
++                "spread": false,
++                "checked": null
++              },
++              "content": [
++                {
++                  "type": "paragraph",
++                  "content": [
++                    {
++                      "type": "text",
++                      "text": "a"
++                    }
++                  ]
++                },
++                {
++                  "type": "blockquote",
++                  "content": [
++                    {
++                      "type": "paragraph",
++                      "content": [
++                        {
++                          "type": "text",
++                          "text": "b"
++                        }
++                      ]
++                    }
++                  ]
++                },
++                {
++                  "type": "blockquote",
++                  "content": [
++                    {
++                      "type": "paragraph",
++                      "content": [
++                        {
++                          "type": "text",
++                          "text": "c"
++                        }
++                      ]
++                    }
++                  ]
++                }
++              ]
++            }
++          ]
++        }
++      ]
++    },
++    "page": "* a\n  > b\n\n  > c\n",
++    "server": "- a\n  > b\n\n  > c\n"
++  },
++  {
++    "name": "two quotes in an item of a quote, the first ending in a list",
++    "pm_json": {
++      "type": "doc",
++      "content": [
++        {
++          "type": "blockquote",
++          "content": [
++            {
++              "type": "bullet_list",
++              "attrs": {
++                "spread": false
++              },
++              "content": [
++                {
++                  "type": "list_item",
++                  "attrs": {
++                    "label": "•",
++                    "listType": "bullet",
++                    "spread": false,
++                    "checked": null
++                  },
++                  "content": [
++                    {
++                      "type": "paragraph",
++                      "content": [
++                        {
++                          "type": "text",
++                          "text": "a"
++                        }
++                      ]
++                    },
++                    {
++                      "type": "blockquote",
++                      "content": [
++                        {
++                          "type": "bullet_list",
++                          "attrs": {
++                            "spread": false
++                          },
++                          "content": [
++                            {
++                              "type": "list_item",
++                              "attrs": {
++                                "label": "•",
++                                "listType": "bullet",
++                                "spread": false,
++                                "checked": null
++                              },
++                              "content": [
++                                {
++                                  "type": "paragraph",
++                                  "content": [
++                                    {
++                                      "type": "text",
++                                      "text": "b"
++                                    }
++                                  ]
++                                }
++                              ]
++                            }
++                          ]
++                        }
++                      ]
++                    },
++                    {
++                      "type": "blockquote",
++                      "content": [
++                        {
++                          "type": "paragraph",
++                          "content": [
++                            {
++                              "type": "text",
++                              "text": "c"
++                            }
++                          ]
++                        }
++                      ]
++                    }
++                  ]
++                }
++              ]
++            }
++          ]
++        }
++      ]
++    },
++    "page": "> * a\n>   > * b\n>\n>   > c\n",
++    "server": "> - a\n>   > - b\n>\n>   > c\n"
++  },
++  {
++    "name": "a spaced empty item that ends a quote in a footnote",
++    "pm_json": {
++      "type": "doc",
++      "content": [
++        {
++          "type": "footnote_definition",
++          "attrs": {
++            "label": "n"
++          },
++          "content": [
++            {
++              "type": "blockquote",
++              "content": [
++                {
++                  "type": "bullet_list",
++                  "attrs": {
++                    "spread": false
++                  },
++                  "content": [
++                    {
++                      "type": "list_item",
++                      "attrs": {
++                        "label": "•",
++                        "listType": "bullet",
++                        "spread": true,
++                        "checked": null
++                      },
++                      "content": [
++                        {
++                          "type": "paragraph"
++                        }
++                      ]
++                    }
++                  ]
++                }
++              ]
++            }
++          ]
++        }
++      ]
++    },
++    "page": "[^n]: > *\n    >\n    >\n",
++    "server": "[^n]: > - \n    >\n    >\n"
++  },
++  {
++    "name": "a spaced empty item that ends a quote in an item of a footnote",
++    "pm_json": {
++      "type": "doc",
++      "content": [
++        {
++          "type": "footnote_definition",
++          "attrs": {
++            "label": "n"
++          },
++          "content": [
++            {
++              "type": "bullet_list",
++              "attrs": {
++                "spread": false
++              },
++              "content": [
++                {
++                  "type": "list_item",
++                  "attrs": {
++                    "label": "•",
++                    "listType": "bullet",
++                    "spread": false,
++                    "checked": null
++                  },
++                  "content": [
++                    {
++                      "type": "paragraph",
++                      "content": [
++                        {
++                          "type": "text",
++                          "text": "o"
++                        }
++                      ]
++                    },
++                    {
++                      "type": "blockquote",
++                      "content": [
++                        {
++                          "type": "bullet_list",
++                          "attrs": {
++                            "spread": false
++                          },
++                          "content": [
++                            {
++                              "type": "list_item",
++                              "attrs": {
++                                "label": "•",
++                                "listType": "bullet",
++                                "spread": false,
++                                "checked": null
++                              },
++                              "content": [
++                                {
++                                  "type": "paragraph",
++                                  "content": [
++                                    {
++                                      "type": "text",
++                                      "text": "w"
++                                    }
++                                  ]
++                                }
++                              ]
++                            },
++                            {
++                              "type": "list_item",
++                              "attrs": {
++                                "label": "•",
++                                "listType": "bullet",
++                                "spread": true,
++                                "checked": null
++                              },
++                              "content": [
++                                {
++                                  "type": "paragraph"
++                                }
++                              ]
++                            }
++                          ]
++                        }
++                      ]
++                    }
++                  ]
++                }
++              ]
++            }
++          ]
++        }
++      ]
++    },
++    "page": "[^n]: * o\n      > * w\n      > *\n",
++    "server": "[^n]: - o\n      > - w\n      > - \n"
++  },
++  {
++    "name": "a spaced empty item before another item, in a footnote of an item",
++    "pm_json": {
++      "type": "doc",
++      "content": [
++        {
++          "type": "bullet_list",
++          "attrs": {
++            "spread": false
++          },
++          "content": [
++            {
++              "type": "list_item",
++              "attrs": {
++                "label": "•",
++                "listType": "bullet",
++                "spread": true,
++                "checked": null
++              },
++              "content": [
++                {
++                  "type": "paragraph",
++                  "content": [
++                    {
++                      "type": "text",
++                      "text": "w"
++                    }
++                  ]
++                },
++                {
++                  "type": "footnote_definition",
++                  "attrs": {
++                    "label": "n"
++                  },
++                  "content": [
++                    {
++                      "type": "bullet_list",
++                      "attrs": {
++                        "spread": false
++                      },
++                      "content": [
++                        {
++                          "type": "list_item",
++                          "attrs": {
++                            "label": "•",
++                            "listType": "bullet",
++                            "spread": true,
++                            "checked": null
++                          },
++                          "content": [
++                            {
++                              "type": "paragraph"
++                            }
++                          ]
++                        },
++                        {
++                          "type": "list_item",
++                          "attrs": {
++                            "label": "•",
++                            "listType": "bullet",
++                            "spread": true,
++                            "checked": null
++                          },
++                          "content": [
++                            {
++                              "type": "paragraph",
++                              "content": [
++                                {
++                                  "type": "text",
++                                  "text": "a"
++                                }
++                              ]
++                            }
++                          ]
++                        }
++                      ]
++                    }
++                  ]
++                }
++              ]
++            }
++          ]
++        }
++      ]
++    },
++    "page": "* w\n\n  [^n]: *\n      * a\n",
++    "server": "- w\n\n  [^n]: - \n      - a\n"
++  },
++  {
++    "name": "a paragraph below a list that ends in a table, in a panel of a quote",
++    "pm_json": {
++      "type": "doc",
++      "content": [
++        {
++          "type": "blockquote",
++          "content": [
++            {
++              "type": "callout",
++              "attrs": {
++                "kind": "note",
++                "title": "",
++                "blockId": "b-1"
++              },
++              "content": [
++                {
++                  "type": "bullet_list",
++                  "attrs": {
++                    "spread": false
++                  },
++                  "content": [
++                    {
++                      "type": "list_item",
++                      "attrs": {
++                        "label": "•",
++                        "listType": "bullet",
++                        "spread": false,
++                        "checked": null
++                      },
++                      "content": [
++                        {
++                          "type": "paragraph",
++                          "content": [
++                            {
++                              "type": "text",
++                              "text": "a"
++                            }
++                          ]
++                        },
++                        {
++                          "type": "table",
++                          "content": [
++                            {
++                              "type": "table_header_row",
++                              "content": [
++                                {
++                                  "type": "table_header",
++                                  "attrs": {
++                                    "colspan": 1,
++                                    "rowspan": 1,
++                                    "colwidth": null,
++                                    "alignment": null
++                                  },
++                                  "content": [
++                                    {
++                                      "type": "paragraph",
++                                      "content": [
++                                        {
++                                          "type": "text",
++                                          "text": "t"
++                                        }
++                                      ]
++                                    }
++                                  ]
++                                }
++                              ]
++                            },
++                            {
++                              "type": "table_row"
++                            }
++                          ]
++                        }
++                      ]
++                    }
++                  ]
++                },
++                {
++                  "type": "paragraph",
++                  "content": [
++                    {
++                      "type": "text",
++                      "text": "z"
++                    }
++                  ]
++                }
++              ]
++            }
++          ]
++        }
++      ]
++    },
++    "page": "> :::callout{#b-1 kind=\"note\" title}\n> * a\n>   | t |\n>   | - |\n>\n> z\n> :::\n",
++    "server": "> :::callout{#b-1 kind=\"note\" title=\"\"}\n> - a\n>   | t |\n>   | --- |\n>\n> z\n> :::\n"
++  }
++]
+diff --git a/packages/proof-editor/src/quoted-list-spacing.ts b/packages/proof-editor/src/quoted-list-spacing.ts
+index b3c7e669bd004bddae09e583dd34467c02822dec..0662a39f222270fee08fa74a55eeb3b75ea2bb0a 100644
+--- a/packages/proof-editor/src/quoted-list-spacing.ts
++++ b/packages/proof-editor/src/quoted-list-spacing.ts
+@@ -109,11 +109,10 @@ function isUnderlined(block: Block): boolean {
+ }
+ 
+ function runsIntoTheBlockAbove(block: Block, above: Block): boolean {
++  if (above.type === "blockquote" && block.type === "blockquote") return true;
+   if (OPENS_BELOW_WORDS.has(block.type) || isAnHtmlBlock(block, "words\n")) return false;
+   if (block.type === "heading" && !isUnderlined(block)) return false;
+-  return (
+-    endsInWords(above) || (block.type === "table" && lastLeafOf(above).block?.type === "table")
+-  );
++  return endsInWords(above) || lastLeafOf(above).block?.type === "table";
+ }
+ 
+ function holdNothing(blocks: readonly Block[] = []): boolean {
+@@ -133,12 +132,18 @@ interface Marking {
+ 
+ type Below = "container" | "block" | "end";
+ 
++function isEmptyInAnotherItem({ children = [] }: Item, stack: Stack): boolean {
++  const isEmpty = children.every((block) => block.type === "paragraph" && holdNothing([block]));
++  return isEmpty && stack.includes("listItem");
++}
++
+ function markingBelow(block: Block, below: Below, stack: Stack): Marking | undefined {
+   const place = placeOf(stack);
+   const ending = innermostListEnding(block, stack);
+   const item = ending && lastItemOf(ending.list);
+   if (ending === undefined || item === undefined) return undefined;
+   const { stack: within } = ending;
++  if (isEmptyInAnotherItem(item, stack)) return undefined;
+   const last = item.children?.at(-1);
+   const endsInAFootnote = last?.type === "footnoteDefinition";
+   const endsInNothing = endsInAFootnote && holdNothing(last.children);
+@@ -156,6 +161,7 @@ function markingBelow(block: Block, below: Below, stack: Stack): Marking | undef
+ }
+ 
+ function markingBelowItem(item: Item, stack: Stack): Marking | undefined {
++  if (isEmptyInAnotherItem(item, stack)) return undefined;
+   const { quoted, inFootnote, inTypedBlock } = placeOf(stack);
+   const last = item.children?.at(-1);
+   if (last !== undefined && innermostListEnding(last, stack) && (quoted || inTypedBlock)) {
+diff --git a/packages/proof-editor/tests/written-lists.test.ts b/packages/proof-editor/tests/written-lists.test.ts
+index e6775af4a717c2e763a5a966539ed16293380531..c4b7faa981d8d6999898b0b35825cb1165b42e74 100644
+--- a/packages/proof-editor/tests/written-lists.test.ts
++++ b/packages/proof-editor/tests/written-lists.test.ts
+@@ -1,4 +1,5 @@
+ import { beforeAll, describe, expect, test } from "bun:test";
++import { readFileSync } from "node:fs";
+ import { type DocumentJSON, documentFromJSON } from "../src/document-json";
+ import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless.js";
+ import { serverBlockSchema } from "./block-schema-fixture";
+@@ -104,6 +105,7 @@ const LISTS = {
+     "> - - a\n> - b\n>\n>",
+     "> - w\n>\n>   [^f]: p\n> - b\n>\n>",
+     "> - w\n>   - [^f]: \n>",
++    "- o\n  > - [^f]: \n  >\n  > - v\n  >\n  >",
+     "> - w\n>   - [^f]: - a\n>\n>         > q\n>\n>",
+     "> [^f]: - a\n>\n>     - b\n>\n>",
+     "> :::callout{}\n> - w\n>\n>   > a\n>\n>\n> - b\n> :::",
+@@ -138,6 +140,29 @@ test("a paragraph stands apart from a tight list in a quote, as the server write
+   expect(write(document)).toBe("*\n  > * a\n\n  p\n");
+ });
+ 
++interface SharedList {
++  readonly name: string;
++  readonly pm_json: DocumentJSON;
++  readonly page: string;
++  readonly server: string;
++}
++
++const SHARED_LISTS: SharedList[] = JSON.parse(
++  readFileSync(
++    new URL(
++      "../../envoy/internal/dispatch/pmdoc/testdata/lists-made-in-the-page.json",
++      import.meta.url
++    ),
++    "utf8"
++  )
++);
++
++test.each(SHARED_LISTS)("$name reads back as the server's text does", ({ pm_json, ...text }) => {
++  const written = write(pm_json);
++  expect(written).toBe(text.page);
++  expect(read(written)).toBe(read(text.server));
++});
++
+ describe.each(Object.entries(LISTS))("a list %s", (_place, texts) => {
+   test.each(texts)("%j keeps its spacing and its words", (text) => {
+     const written = write(engine.parseMarkdown(text).toJSON() as DocumentJSON);

@@ -10,3 +10,6 @@
 - `both.sh` and `two.py` give the two counts that have to be zero.
 - **Two more rules of the page,** in `mine/`: cause 51 (two quotes in a tight item) and no marking lines below an empty item in a quote or footnote of an outer item. Their shared examples are `testdata/lists-made-in-the-page.json`, which `render_test.go` and `written-lists.test.ts` read. The fourth one needs implementer-5's second commit.
 - `empties.ts` makes the documents with spaced empty items, and `emp.py` counts them after `both.sh`.
+- **After #22544's final head (the architect, 12:19Z):** it gets a rule that also covers cause 51. Keep mine, and check on a trial merge that both together write one blank line, not two (implementer-8 of INFRA-8402 knows the rule).
+- **Reviewer-2's two findings of 12:17Z are repaired** in `mine/`: no blank line after any empty item in another item, and a blank line between a list that ends in a table and a paragraph below it. `tables.ts` and `tab.py` count them.
+- **The next head:** `mkpatch.sh`, then `assemble.sh <head of #22303> <Go's list commit>` prints it; it takes #22303's budget line and pushes nothing.

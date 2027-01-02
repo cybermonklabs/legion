@@ -112,9 +112,7 @@ function runsIntoTheBlockAbove(block: Block, above: Block): boolean {
   if (above.type === "blockquote" && block.type === "blockquote") return true;
   if (OPENS_BELOW_WORDS.has(block.type) || isAnHtmlBlock(block, "words\n")) return false;
   if (block.type === "heading" && !isUnderlined(block)) return false;
-  return (
-    endsInWords(above) || (block.type === "table" && lastLeafOf(above).block?.type === "table")
-  );
+  return endsInWords(above) || lastLeafOf(above).block?.type === "table";
 }
 
 function holdNothing(blocks: readonly Block[] = []): boolean {
@@ -134,13 +132,18 @@ interface Marking {
 
 type Below = "container" | "block" | "end";
 
+function isEmptyInAnotherItem({ children = [] }: Item, stack: Stack): boolean {
+  const isEmpty = children.every((block) => block.type === "paragraph" && holdNothing([block]));
+  return isEmpty && stack.includes("listItem");
+}
+
 function markingBelow(block: Block, below: Below, stack: Stack): Marking | undefined {
   const place = placeOf(stack);
   const ending = innermostListEnding(block, stack);
   const item = ending && lastItemOf(ending.list);
   if (ending === undefined || item === undefined) return undefined;
   const { stack: within } = ending;
-  if (stack.includes("listItem") && holdNothing(item.children)) return undefined;
+  if (isEmptyInAnotherItem(item, stack)) return undefined;
   const last = item.children?.at(-1);
   const endsInAFootnote = last?.type === "footnoteDefinition";
   const endsInNothing = endsInAFootnote && holdNothing(last.children);
@@ -158,6 +161,7 @@ function markingBelow(block: Block, below: Below, stack: Stack): Marking | undef
 }
 
 function markingBelowItem(item: Item, stack: Stack): Marking | undefined {
+  if (isEmptyInAnotherItem(item, stack)) return undefined;
   const { quoted, inFootnote, inTypedBlock } = placeOf(stack);
   const last = item.children?.at(-1);
   if (last !== undefined && innermostListEnding(last, stack) && (quoted || inTypedBlock)) {

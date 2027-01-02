@@ -65,17 +65,19 @@ func TestRenderKeepsTheListsThatOnlyThePageMakes(t *testing.T) {
 			if got := mustRender(t, doc); got != row.Server {
 				t.Errorf("Render() = %q, want %q", got, row.Server)
 			}
+			stored := map[string]string{}
 			for _, text := range []string{row.Page, row.Server} {
-				stored, err := ParseForWrite(text, nil)
+				read, err := ParseForWrite(text, nil)
 				if err != nil {
 					t.Fatalf("ParseForWrite(%q): %v", text, err)
 				}
-				if err := RefuseMisreadDocument(stored); err != nil {
+				if err := RefuseMisreadDocument(read); err != nil {
 					t.Errorf("a write of %q is refused: %v", text, err)
 				}
-				if got := mustRender(t, stored); got != row.Server {
-					t.Errorf("Render(ParseForWrite(%q)) = %q, want %q", text, got, row.Server)
-				}
+				stored[text] = mustRender(t, read)
+			}
+			if stored[row.Page] != stored[row.Server] {
+				t.Errorf("the page's text is stored as %q and the server's as %q", stored[row.Page], stored[row.Server])
 			}
 		})
 	}

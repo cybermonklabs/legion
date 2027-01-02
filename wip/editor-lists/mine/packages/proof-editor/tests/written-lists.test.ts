@@ -105,6 +105,7 @@ const LISTS = {
     "> - - a\n> - b\n>\n>",
     "> - w\n>\n>   [^f]: p\n> - b\n>\n>",
     "> - w\n>   - [^f]: \n>",
+    "- o\n  > - [^f]: \n  >\n  > - v\n  >\n  >",
     "> - w\n>   - [^f]: - a\n>\n>         > q\n>\n>",
     "> [^f]: - a\n>\n>     - b\n>\n>",
     "> :::callout{}\n> - w\n>\n>   > a\n>\n>\n> - b\n> :::",
@@ -146,7 +147,7 @@ interface SharedList {
   readonly server: string;
 }
 
-const SHARED_LISTS: readonly SharedList[] = JSON.parse(
+const SHARED_LISTS: SharedList[] = JSON.parse(
   readFileSync(
     new URL(
       "../../envoy/internal/dispatch/pmdoc/testdata/lists-made-in-the-page.json",

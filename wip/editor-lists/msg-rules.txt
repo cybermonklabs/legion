@@ -1,0 +1,15 @@
+fix(proof-editor): lists the page alone can make read back, in the page and in the server (INFRA-10563)
+
+A tight item that held two quotes in a row was written without a line
+between them, and they read back as one quote. The page now puts one
+blank line there, as the server does.
+
+A blank line below an item shows that it is spaced. Below an empty item
+that stands in another item, the server takes that line as the end of
+the outer item and refuses the text, so the page leaves it out.
+
+A paragraph right below a list that ends in a table gets its blank line
+back. The server refuses the text without it.
+
+Both writers read the same six examples from
+lists-made-in-the-page.json.
