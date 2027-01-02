@@ -109,9 +109,9 @@ func RoleAnswers(err error) bool {
 
 type lookupNotFoundError struct {
 	handoff bool
-	// goneLastSeen is when a session that is gone was last seen, and 0 for one that stopped: that one's last
-	// time can be recent enough to read as live.
-	goneLastSeen int64
+	// gone is the session where it is gone, and nil for one that stopped: that one's last time can be recent
+	// enough to read as live.
+	gone *Session
 }
 
 func (lookupNotFoundError) Error() string { return ErrNotFound.Error() }

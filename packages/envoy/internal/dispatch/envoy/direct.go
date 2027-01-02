@@ -233,7 +233,7 @@ func (d *Direct) running(ctx context.Context, sessionID string, process *string)
 	}
 	absent := lookupNotFoundError{handoff: read.Handoff}
 	if read.State == listenerwire.ResolvedGone {
-		absent.goneLastSeen = read.LastSeen
+		absent.gone = new(resolvedSession(read))
 	}
 	return Session{}, native.Presence{}, absent
 }
@@ -259,7 +259,7 @@ func presentSession(held presence.SessionPresence, process *string, now time.Tim
 	found = Session{
 		SessionID: held.SessionID, Title: record.Title, Dir: record.Dir,
 		MachineID: record.MachineID, Host: cmp.Or(record.Host, record.MachineID), MachineLabel: record.MachineLabel,
-		Capabilities: record.Capabilities, LastSeen: newest.StoredAt.UnixMilli(), State: state,
+		Capabilities: record.Capabilities, ModesUnknown: described.Record == nil, LastSeen: newest.StoredAt.UnixMilli(), State: state,
 	}
 	if place := record.TmuxPlace; place != nil {
 		found.TmuxPlace = &listenerwire.TmuxPlace{

@@ -2950,8 +2950,9 @@ The six share one module, which pins their dependency versions, and one image; t
   With `ENVOY_MACHINE_ID` set, its replies come under `natsgrant.DispatchOutboxInbox`, outside `_INBOX.`, which only Dispatch's grant names: a fast batch takes any message on its inbox as the stream's answer, so no session may publish there.
   With the setting unset, its replies come under `_INBOX.`, where sessions publish, so it sends one publish at a time, and the bus refuses every batch of a reply path there; `outboxReplies` in `cmd/dispatch` decides the inbox and the window together.
   One type of `internal/bus`, `ReplyPath`, owns that connection, its inbox and the subscription that hears the stream's answers, and gives Dispatch named operations alone, never the connection or a subscription, so the outbox's sends and Dispatch's probes read one record of whether the server takes the inbox.
-  The kept-lane, cursor, stream identity, role claim and holder reads that decide the outbox's sends use that connection too, so its loss or silence decides the publisher hold without depending on another connection.
-  The controller-claims bucket watch only wakes the outbox and stays on the shared client, as do the API's role reads and the server's other work.
+  The kept-lane, cursor and stream identity reads that decide the outbox's sends use that connection too, and at `DISPATCH_SESSION_DELIVERY=listener` so do its reads of a role's claim and of the holder's session, so its loss or silence decides the publisher hold without depending on another connection.
+  The controller-claims bucket watch only wakes the outbox and stays on the shared client, as do the API's role reads at `listener` and the server's other work.
+  The last two lines of this item say where the outbox and the API read both at `envoy`.
   It keeps the state of that subscription in each life of the connection, from a connect to the next disconnect (`ReplyPathState`), and, across lives, the last outcome that settled (`ReplyOutcome`) and whether any life was ever confirmed.
   The latest event decides, under the type's lock: a confirmation counts only for the send it answers and only while no refusal, resend or new life has come after that send, and an event of an earlier life or of a replaced connection changes nothing.
   nats.go reports a refusal with no subscription id, on one callback queue for each connection, so the type counts a refusal in the life whose callbacks it falls between.
@@ -3003,6 +3004,7 @@ The six share one module, which pins their dependency versions, and one image; t
   It reads the role claim first for a simple forward written by a session, and the holder's session only when that claim names the author.
   A comment's copy that waits behind its own mentions and a role no claim can name need full resolution.
   A role bucket that does not answer hides every count while an unsent event needs it, and none otherwise, and so does the role service where the outbox reads the claims there.
+  So does the session of a role's holder that an unsent event needs and that cannot be read, which at `DISPATCH_SESSION_DELIVERY=envoy` Envoy's presence store and its session endpoint answer.
   A claim read that the bus refuses leaves the role forward and a copy waiting on a pending role mention owed, as it does for the publisher.
   A complete count omits string bodies only in its own event-row projection and builds validated routing metadata through the publisher's shared envelope helper; published payloads and the ordered oldest-item read retain every body.
   That projection loads each stored payload once, by an empty-path extraction inside the row's one-row lateral read, since each JSON operator on the stored column would load a large body again.

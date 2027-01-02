@@ -39,7 +39,8 @@ const includeUnresponsiveAndStopped = includeUnresponsive + "," + StateStopped
 // for a role lookup (Role), and keeps what Dispatch uses of them. Its JSON names are Dispatch's:
 // its route roster stores the rows (api/core/issue_route_status.go) and GET /api/v1/agents answers them.
 // HolderEpoch is the epoch of the role's claim in an answer of Role, 0 where that answer told none, and no part
-// of the JSON.
+// of the JSON. Nor is ModesUnknown, which says that the session's presence does not decode, so that its empty
+// Capabilities tell nothing.
 type Session struct {
 	SessionID    string                  `json:"session_id"`
 	Title        string                  `json:"title"`
@@ -54,6 +55,7 @@ type Session struct {
 	State        string                  `json:"state"`
 	FromRecord   bool                    `json:"from_record,omitempty"`
 	HolderEpoch  uint64                  `json:"-"`
+	ModesUnknown bool                    `json:"-"`
 }
 
 func (s *Session) normalize(sessionID string) {

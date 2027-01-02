@@ -1033,9 +1033,9 @@ horizon. A Legion role whose session the daemon's clean stop deletes is `gone` a
 live window, so a soft claim under another session id can take the role without waiting the window out; a soft
 claim replaces the holder, it does not release the claim.
 
-Dispatch reads `ENVOY_SESSION_LIVE_WINDOW` and `ENVOY_SESSION_GONE_HORIZON` too and judges a role
-route's holder by them (`roles.Windows`, `cmd/dispatch`'s `roleHolderWindows`), so a deployment
-gives its listeners and its Dispatch server the same two values.
+Dispatch reads `ENVOY_SESSION_LIVE_WINDOW` and `ENVOY_SESSION_GONE_HORIZON` too, so a deployment gives its listeners and its Dispatch server the same two values.
+At `DISPATCH_SESSION_DELIVERY=listener` it judges a role route's holder by them (`roles.Windows`, `cmd/dispatch`'s `roleHolderWindows`).
+At `envoy` it judges the holder by the default windows, whatever the two settings say, since a presence is judged by those (`HolderSessions`).
 
 `ENVOY_SESSION_MAX_AGE` sets the `envoy_sessions` bucket's `MaxAge`; unset, the listener leaves the
 bucket's own. A bucket `envoy-infra buckets` creates gets 2h, an hour past the default gone horizon
@@ -5590,7 +5590,9 @@ The role service refuses a mode that the holder lacks before it stores the messa
 The read gives that refusal the name and the title of the holder, as the presence of the process that holds the lease has them, or the newest presence of the session where that process has none.
 Only the attempt keeps them, since its line hides them from a reader who may not see the session: the comment about the post names no session.
 At either value of `DISPATCH_ROLE_DELIVERY`, the outbox's read of a holder asks about the holder's session as `Direct` does (`HolderSessions`): by its presence, and where that is not live, by the endpoint.
-So a controller that has a presence and no registration at a listener gets its feed.
+It describes the holder by the process that took the role, as `Direct.Role` does, since another process of the session can take messages in other modes.
+So at `DISPATCH_ROLE_DELIVERY=service` a controller that has a presence and no registration at a listener gets its feed.
+At `listener` the claim still comes from the role bucket, which can lack the claim of such a controller, and its feed then waits.
 
 The stream gives a session whatever lies on its subject, so an item of a private project is judged before it is stored.
 A direct message names its project to `sends_resolve`, which answers `outside_projects` for a session without it.
