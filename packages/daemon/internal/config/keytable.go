@@ -313,6 +313,11 @@ var topLevelKeys = func() []keyDescriptor {
 			},
 		},
 		{
+			Name: callerRecordsKey, Default: "the daemon reads and writes no caller record, so an agent's model call takes its class from the gateway's other sources; the gateway stops counting a record 3 minutes after its `writtenAt`, so removing the block needs no other step", RequiredBy: "no",
+			Description: "Where the daemon writes its project's caller record, which the model gateway reads for a call's class: the ConfigMap `<project>-callers` in the namespace `model-gateway-callers`, which the deployment makes. The daemon's identity needs get and update on `configmaps` with `resourceNames` `<project>-callers` in that namespace, and no other verb. The runtime tells the daemon its callers; a runtime that tells it none refuses the block at boot.",
+			Read:        reads(readCallerRecords, func(f *fileConfig, v *CallerRecordsConfig) { f.CallerRecords = v }),
+		},
+		{
 			Name: answersKey, Default: "the daemon answers nothing, and a message to an agent that is not running is refused", RequiredBy: "no",
 			Description: "The model loop that answers a question to one of the daemon's agents that is not running — a Dispatch message or mention, a reply on the thread of its ask, another agent's Envoy message — in that agent's name, from its own conversation and on the model that conversation last ran on. This release's loader reads and checks the block and the routes file it names, and warns where it would leave the loop off; no other daemon code reads either yet, so the daemon answers nothing whatever the block says.",
 			Read:        reads(readAnswers, func(f *fileConfig, v *answersFile) { f.Answers = v }),
@@ -651,6 +656,14 @@ var nestedKeys = []memberGroup{
 			Description: "Where every pane's Oh My Pi is to keep its sessions: `files`, on the daemon's own host, or `postgres`, as rows of the database `session_dsn_file` names; any other value is refused. This release's loader reads and checks the key, and no daemon code reads it yet, so every pane keeps its sessions as files whatever it says."},
 		{Name: "session_dsn_file", Default: "none: `postgres` is refused without it", RequiredBy: "when `session_store` is `postgres`",
 			Description: "The file holding the `postgres://` URL of that database, kept as a path: a relative path resolved against this file's directory, and against the working directory too where this file was named by a relative path, and an absolute one kept as written; the loader does not read the file, and no daemon code reads it yet. Panes are to read it, so give its login no rights beyond that database; `files` refuses the key rather than leaving it inert."},
+	}},
+	{Path: callerRecordsKey, Members: []member{
+		{Name: "issuer", Default: "none: a block that names no issuer is refused", RequiredBy: "yes",
+			Description: "The exact `iss` of the tokens the project's agents present to the model gateway, an https URL that the deployment sets; the daemon does not derive it. An entry whose issuer differs from the token's `iss` counts for nothing."},
+		{Name: "kubeconfig", Default: "the daemon's own in-cluster credentials, since the daemon runs in the cluster where the gateway reads the record", RequiredBy: "no",
+			Description: "The kubeconfig that reaches the record's cluster, as a path resolved against this file's directory; the daemon refuses an `exec` user, because client-go does not end its credential command when a request ends, and an `auth-provider` user, because client-go does not make an `auth-provider` plugin end its work when a request ends."},
+		{Name: "context", Default: "the kubeconfig's own current context", RequiredBy: "when the kubeconfig sets no current context",
+			Description: "Which context of that kubeconfig reaches the record; naming one requires `kubeconfig`."},
 	}},
 	{Path: actorsKey, Members: []member{
 		{Name: "api_address", Default: "none: a block that names no address is refused", RequiredBy: "yes",

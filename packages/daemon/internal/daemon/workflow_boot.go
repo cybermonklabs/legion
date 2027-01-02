@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/callerrecord"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
@@ -126,7 +127,7 @@ func (w *workflowRuntime) enqueueGatewayClass(ctx context.Context, targets ...ru
 	})
 }
 
-func (w *workflowRuntime) startGatewayClassLane(ctx context.Context, marks runtime.GatewayClassWriter) error {
+func (w *workflowRuntime) startGatewayClassLane(ctx context.Context, marks runtime.GatewayClassWriter, callers *callerrecord.Keeper) error {
 	if marks != nil {
 		if err := marks.SetGatewayClassBoot(w.bootRecord); err != nil {
 			return fmt.Errorf("tell the runtime boot %d's id for the gateway-class mark: %w", w.bootRecord, err)
@@ -135,10 +136,16 @@ func (w *workflowRuntime) startGatewayClassLane(ctx context.Context, marks runti
 	runner := &outbox{pool: w.pool, records: w.records, project: w.projectID, dispatchProject: w.dispatchProject, log: w.log,
 		now: time.Now, clock: supervise.RealClock{}, sweepEvery: w.outboxSweep, marks: marks,
 		runs: gatewayClassLaneOnly}
+	if callers != nil {
+		runner.callers = callers
+	}
 	running, cancel := context.WithCancel(ctx)
 	var done sync.WaitGroup
 	w.gatewayClassLane.Store(runner)
 	done.Go(func() { runner.Run(pg.Worker(running, pg.ClassSupervise)) })
+	if callers != nil {
+		done.Go(func() { callers.Run(running) })
+	}
 	w.stopGatewayClassLane = sync.OnceFunc(func() {
 		cancel()
 		done.Wait()
