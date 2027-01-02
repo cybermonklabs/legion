@@ -422,7 +422,7 @@ func TestCheckRootWithNoChildSaysItFoundNoIssue(t *testing.T) {
 		name, root string
 		extra      []string
 	}{
-		{"a native key", "dsp-9", nil},
+		{"a native key", "DSP-9", nil},
 		{"an external reference", "acme/site#41", []string{"resolve-issue"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
