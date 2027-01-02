@@ -20,7 +20,6 @@ interface Run {
 interface Leaf {
   readonly node: TreeNode;
   readonly runs: readonly Run[];
-  readonly spelledByHandler: Set<Edge>;
   first: boolean;
   last: boolean;
 }
@@ -37,6 +36,7 @@ interface EdgedText extends Readonly<Record<Edge, boolean>> {
 
 interface Writer {
   readonly signOf: (mark: TreeNode) => string;
+  readonly spellsLettersBesideSigns: boolean;
   readonly edgedTexts: Map<TreeNode, EdgedText>;
 }
 
@@ -73,12 +73,9 @@ function holdsSpaceAt(node: TreeNode | undefined, edge: Edge): boolean {
   return character !== "" && kindOf(character) === "space";
 }
 
-const isReferenceAt = (leaf: Leaf | undefined, edge: Edge) =>
-  leaf !== undefined && (leaf[edge] || leaf.spelledByHandler.has(edge));
-
 function writtenAt(leaf: Leaf | undefined, edge: Edge): string {
   if (leaf === undefined) return "";
-  if (isReferenceAt(leaf, edge)) return "&";
+  if (leaf[edge]) return "&";
   if (leaf.node.type !== "text")
     return leaf.node.type === "break" && edge === "last" ? "\n" : ANY_PUNCTUATION;
   const character = characterAt(wordsOf(leaf.node), edge);
@@ -104,7 +101,7 @@ function leavesOf(parent: TreeNode, { signOf }: Writer): Leaf[] {
       if (DELIMITED_BY_RUNS.has(node.type))
         collect(node, [...runs, { node, parent: within, sign: signOf(node) }]);
       else if (node.type !== "text" || node.value !== "")
-        leaves.push({ node, runs, spelledByHandler: new Set(), first: false, last: false });
+        leaves.push({ node, runs, first: false, last: false });
     }
   };
   collect(parent, []);
@@ -130,8 +127,8 @@ function signsBetween(left: Leaf | undefined, right: Leaf | undefined): Sign[] {
 const needsNoLetterAcross = ({ written }: Sign, inside: string) =>
   written === "_" || kindOf(inside) === "punctuation";
 
-const handlerSpells = ({ written }: Sign, inside: string, letter: string) =>
-  written === "*" && ATTENTION_SIGNS.includes(inside) && hasReference(letter);
+const readsBesideSigns = ({ written }: Sign, inside: string) =>
+  written === "*" && ATTENTION_SIGNS.includes(inside);
 
 function spell(leaf: Leaf | undefined, edge: Edge): boolean {
   if (leaf?.node.type !== "text") return true;
@@ -143,6 +140,7 @@ function spell(leaf: Leaf | undefined, edge: Edge): boolean {
 }
 
 function spellLetter(
+  writer: Writer,
   sign: Sign,
   next: Sign | undefined,
   [outside, across]: readonly [Leaf | undefined, Edge],
@@ -150,17 +148,21 @@ function spellLetter(
 ): boolean {
   const letter = writtenAt(outside, across);
   if (kindOf(letter) !== "letter") return true;
-  const besideReference = isReferenceAt(inside, edge) || holdsSpaceAt(inside?.node, edge);
+  const besideReference = inside?.[edge] || holdsSpaceAt(inside?.node, edge);
   if (letter.length === 2 && besideReference) return spell(outside, across);
   const beside = next?.written ?? writtenAt(inside, edge);
   if (!needsNoLetterAcross(sign, beside) || isSymbolOfTwoUnits(letter)) return true;
-  if (!handlerSpells(sign, beside, letter)) return spell(outside, across);
-  outside?.spelledByHandler.add(across);
-  if (outside?.node.value === letter) outside.spelledByHandler.add("first").add("last");
-  return true;
+  const isBetweenMarks = sign.closes && sign.opens;
+  if (readsBesideSigns(sign, beside) && (isBetweenMarks || !writer.spellsLettersBesideSigns))
+    return true;
+  return spell(outside, across);
 }
 
-function spellBoundary(left: Leaf | undefined, right: Leaf | undefined): boolean {
+function spellBoundary(
+  writer: Writer,
+  left: Leaf | undefined,
+  right: Leaf | undefined
+): boolean {
   const signs = signsBetween(left, right);
   const first = signs.at(0);
   const last = signs.at(-1);
@@ -170,16 +172,16 @@ function spellBoundary(left: Leaf | undefined, right: Leaf | undefined): boolean
   if (first.closes && isSpace(left, "last")) spelled = spell(left, "last");
   if (last.opens && isSpace(right, "first")) spelled = spell(right, "first") && spelled;
   if (first.opens)
-    spelled = spellLetter(first, signs.at(1), [left, "last"], [right, "first"]) && spelled;
+    spelled = spellLetter(writer, first, signs.at(1), [left, "last"], [right, "first"]) && spelled;
   if (last.closes)
-    spelled = spellLetter(last, signs.at(-2), [right, "first"], [left, "last"]) && spelled;
+    spelled = spellLetter(writer, last, signs.at(-2), [right, "first"], [left, "last"]) && spelled;
   return spelled;
 }
 
-function boundariesNotSpelled(leaves: readonly Leaf[]): ReadonlySet<number> {
+function boundariesNotSpelled(leaves: readonly Leaf[], writer: Writer): ReadonlySet<number> {
   const failed = new Set<number>();
   const visit = (index: number) => {
-    if (!spellBoundary(leaves[index - 1], leaves[index])) failed.add(index);
+    if (!spellBoundary(writer, leaves[index - 1], leaves[index])) failed.add(index);
   };
   for (let index = 0; index <= leaves.length; index++) visit(index);
   for (let index = leaves.length; index >= 0; index--) visit(index);
@@ -211,6 +213,18 @@ function takeSpaces(node: TreeNode, edge: Edge): string {
   return taken;
 }
 
+const textsOf = (value: string) => (value === "" ? [] : [{ type: "text", value }]);
+
+function moveEverySpaceOut(parent: TreeNode): void {
+  parent.children = parent.children?.flatMap((child) => {
+    if (!canGiveSpaces(child)) return [child];
+    const first = takeSpaces(child, "first");
+    const last = takeSpaces(child, "last");
+    moveEverySpaceOut(child);
+    return [...textsOf(first), ...(isEmptied(child) ? [] : [child]), ...textsOf(last)];
+  });
+}
+
 function moveSpacesOut(leaves: readonly Leaf[], boundaries: Iterable<number>): boolean {
   const marks: { readonly run: Run; readonly depth: number; readonly edge: Edge }[] = [];
   const add = (leaf: Leaf | undefined, beside: Leaf | undefined, edge: Edge) => {
@@ -233,12 +247,15 @@ function moveSpacesOut(leaves: readonly Leaf[], boundaries: Iterable<number>): b
     });
     holders.add(run.parent);
   }
-  const text = (value: string) => (value === "" ? [] : [{ type: "text", value }]);
   for (const holder of holders)
     holder.children = holder.children?.flatMap((child) => {
       const spaces = spacesBeside.get(child);
       if (spaces === undefined) return [child];
-      return [...text(spaces.first), ...(isEmptied(child) ? [] : [child]), ...text(spaces.last)];
+      return [
+        ...textsOf(spaces.first),
+        ...(isEmptied(child) ? [] : [child]),
+        ...textsOf(spaces.last),
+      ];
     });
   return holders.size > 0;
 }
@@ -269,13 +286,14 @@ function spellMarkEdges(parent: TreeNode, writer: Writer): void {
   const putBack = keptAsItIs(parent);
   const inner = leavesOf(parent, writer);
   let leaves = inner;
-  let failed = boundariesNotSpelled(leaves);
+  let failed = boundariesNotSpelled(leaves, writer);
   if (moveSpacesOut(leaves, failed)) {
     leaves = leavesOf(parent, writer);
-    failed = boundariesNotSpelled(leaves);
+    failed = boundariesNotSpelled(leaves, writer);
   }
   if (failed.size > 0) {
     putBack();
+    moveEverySpaceOut(parent);
     for (const { node } of inner) spellMarkEdges(node, writer);
     return;
   }
@@ -330,7 +348,9 @@ export function writingMarkEdges(
     const chosen = mark.marker || state.options[mark.type as "strong" | "emphasis"] || "*";
     return handle.peek?.(mark, undefined, state, info) ?? chosen;
   };
-  spellMarkEdges(root, { signOf, edgedTexts });
+  const strong: Handle & { readonly peek?: Handle } = state.handlers.strong;
+  const spellsLettersBesideSigns = strong.peek !== undefined;
+  spellMarkEdges(root, { signOf, spellsLettersBesideSigns, edgedTexts });
   const ownText = state.handlers.text;
   state.handlers.text = (node, parent, textState, textInfo) => {
     const edged = edgedTexts.get(node);

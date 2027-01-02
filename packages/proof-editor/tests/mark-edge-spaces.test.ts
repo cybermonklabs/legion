@@ -258,18 +258,25 @@ test.each<[string, readonly Part[], page: string, server: string]>([
     "x._\u0001_***~~\u{1fffe}~~***",
     "x.*\u0001****~~\u{1fffe}~~***",
   ],
+  [
+    "behind bold that begins in a space",
+    ["one", [" two", "bold"], " and ", ["x.", "bold"], ["x\u0001", "italic"], ["!", "bold"]],
+    "one **two** and **x.***x\u0001***!**",
+    "one **two** and **x.***x\u0001***!**",
+  ],
 ])("a character with no reference %s keeps its words", (_, parts, page, server) =>
   expectReadBack(blockOf(parts), page, { onServer: server, keeps: itsWords })
 );
 
-test("a letter alone between two marks is written as a reference for both", () =>
+test("a letter alone between two marks is one reference for both, where the writer needs one", () =>
   expectReadBack(
     blockOf([
       ["a ", "bold", "italic", "struck"],
       ["b", "italic"],
       ["cd", "bold"],
     ]),
-    "***~~a&#32;~~**&#x62;***&#99;d**"
+    "***~~a&#32;~~**b***cd**",
+    { onServer: "***~~a&#32;~~**&#98;***&#99;d**" }
   ));
 
 test.each<[string, readonly Part[], string]>([
