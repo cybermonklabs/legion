@@ -29,6 +29,7 @@ export async function goesBackOnTheRelay(session: NativeSession): Promise<void> 
     await asks(session);
     return words;
   };
+  if (!(WATCH_MS >= 600_000)) throw new Refusal(`The watch of ${WATCH_MS} ms is shorter than ten minutes`);
   if (process.env.HOST_RECORDS_NEW_SESSION_PATH !== "legacy") throw new Refusal("The servers start a new session on native, so the newer conversation would not be on the relay");
   await session.begin();
   const old = session.id();
@@ -46,13 +47,19 @@ export async function goesBackOnTheRelay(session: NativeSession): Promise<void> 
   const waits = marker("waits-for-the-older-one");
   await relay.publish(old, waits);
   await opensAnew(newer);
-  await isOnTheRelay(session).catch((error: unknown) => {
-    throw new Refusal(`The newer conversation is not on the relay before its move: ${String(error).slice(0, 900)}`);
-  });
-  const toNative = await (await moves(session, services, "native", false)).moving;
+  const beforeTheMove = await byTheRelay("for-the-newer-one-before-its-move");
+  const listedBefore = { ofTheOlder: await (await storesOf(session, old)).lists(), ofTheNewer: await (await storesOf(session, newer)).lists() };
+  if (listedBefore.ofTheOlder.length + listedBefore.ofTheNewer.length > 0) throw new Refusal(`Envoy's native side knew one of the two before the move: ${JSON.stringify(listedBefore).slice(0, 1_500)}`);
+  const toNative = await moves(session, services, "native", false)
+    .then(({ moving }) => moving)
+    .catch((error: unknown) => {
+      throw new Refusal(`The newer conversation's move to native did not run: ${String(error).slice(0, 2_500)}`);
+    });
   if (toNative.code !== 0) throw new Refusal(`The newer conversation did not move to native: ${JSON.stringify(toNative).slice(0, 2_500)}`);
   const own = marker("for-the-newer-one-on-native");
-  await arrives(session, own, AFTER_A_MOVE_MS);
+  await arrives(session, own, AFTER_A_MOVE_MS).catch((error: unknown) => {
+    throw new Refusal(`The newer conversation gets no mail on native after its move: ${String(error).slice(0, 900)}`);
+  });
   const openedAt = Date.now();
   const comesLater = marker("comes-later-for-the-older-one");
   await relay.publish(old, comesLater);
@@ -70,9 +77,14 @@ export async function goesBackOnTheRelay(session: NativeSession): Promise<void> 
     if (error instanceof DeadlineError) return null;
     throw error;
   });
+  const watchedMs = Date.now() - openedAt;
+  const afterTheWatch = marker("for-the-newer-one-after-the-watch");
+  await arrives(session, afterTheWatch).catch((error: unknown) => {
+    throw new Refusal(`The newer conversation gets no mail after the watch, so the watch proves nothing: ${String(error).slice(0, 900)}`);
+  });
   await asks(session);
   await Bun.sleep(LATE_COPY_MS);
-  const all: Readonly<Record<string, string>> = { onTheRelay, again, waits, comesLater, ofTheNewer, own };
+  const all: Readonly<Record<string, string>> = { onTheRelay, again, waits, comesLater, ofTheNewer, beforeTheMove, own, afterTheWatch };
   const places = async (): Promise<Record<string, readonly number[]>> =>
     Object.fromEntries(
       await Promise.all(
@@ -99,11 +111,11 @@ export async function goesBackOnTheRelay(session: NativeSession): Promise<void> 
   const atTheEnd = await places();
   const readAtHome = ofTheOlder.map((words) => session.requests(words) > 0);
   const said = { inTheOlder: await told(session, old), inTheNewer: await told(session, newer) };
-  const found: Json = { old, newer, movedToNativeMs: toNative.tookMs, cameInTheNewerAfterMs, watchedMs: WATCH_MS, inTheNewer, readInTheNewer, copiesForTheNewer, handovers, ofTheOlderInTheNewersRecord, shownAfterMs, atTheEnd, readAtHome, lossesInTheOlder: lossesIn(A_LOSS, said.inTheOlder), lossesInTheNewer: lossesIn(A_LOSS, said.inTheNewer), framesOfTheOlder: relayFrames(session, [old], ofTheOlder), said };
+  const found: Json = { old, newer, movedToNativeMs: toNative.tookMs, cameInTheNewerAfterMs, watchedMs, listsOfTheNewer: (await stores.lists()).map(({ seq, at, isHandover, text }) => ({ seq, at, isHandover, text })), inTheNewer, readInTheNewer, copiesForTheNewer, handovers, ofTheOlderInTheNewersRecord, shownAfterMs, atTheEnd, readAtHome, lossesInTheOlder: lossesIn(A_LOSS, said.inTheOlder), lossesInTheNewer: lossesIn(A_LOSS, said.inTheNewer), framesOfTheOlder: relayFrames(session, [old], ofTheOlder), said };
   judged(session, "goes-back-on-the-relay.jsonl", "native-goes-back-on-the-relay", found);
   assert.equal(cameInTheNewerAfterMs, null, "Mail of the older conversation comes in the newer one after the person went back");
   assert(readInTheNewer.every((count) => count === 0), `The newer conversation read mail of the older one: ${JSON.stringify(readInTheNewer)}`);
   assert.deepEqual(copiesForTheNewer, [0, 0], "Envoy put mail of the older conversation into the newer one's mailbox");
-  assert.deepEqual(atTheEnd, { onTheRelay: [1, 0], again: [1, 0], waits: [1, 0], comesLater: [1, 0], ofTheNewer: [0, 1], own: [0, 1] }, "A message does not show once, in its own conversation");
+  assert.deepEqual(atTheEnd, { onTheRelay: [1, 0], again: [1, 0], waits: [1, 0], comesLater: [1, 0], ofTheNewer: [0, 1], beforeTheMove: [0, 1], own: [0, 1], afterTheWatch: [0, 1] }, "A message does not show once, in its own conversation");
   assert(readAtHome.every(Boolean), "The older conversation shows its mail, and no request to the model holds it");
 }
