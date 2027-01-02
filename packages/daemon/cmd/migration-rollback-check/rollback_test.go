@@ -1995,20 +1995,98 @@ func TestAReplayThatReadsNoStoreLoggerRecordIsUnknown(t *testing.T) {
 	}
 }
 
-func TestReplayExcludesOnlyTheTwoOldCatalogAssertions(t *testing.T) {
+func TestReplayExcludesOnlyTheTestsItCannotCover(t *testing.T) {
 	t.Parallel()
 	pattern := regexp.MustCompile(replayTestSkip)
 	for name, want := range map[string]bool{
-		"TestMigrateAppliesNothingASecondTime":                           true,
-		"TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase":       true,
-		"TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement": false,
-		"TestMigrateAppliesNothingASecondTimeAfterRollback":              false,
-		"TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabaseReads":  false,
-		"TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask":    false,
+		"TestMigrateAppliesNothingASecondTime":                            true,
+		"TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase":        true,
+		"TestADatabaseMainMigratedTakesThisBranchsMigrationsLast":         true,
+		"TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement":  false,
+		"TestMigrateAppliesNothingASecondTimeAfterRollback":               false,
+		"TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabaseReads":   false,
+		"TestADatabaseMainMigratedTakesThisBranchsMigrationsLastOnceMore": false,
+		"TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask":     false,
 	} {
 		if got := pattern.MatchString(name); got != want {
 			t.Errorf("excluded %s = %t, want %t", name, got, want)
 		}
+	}
+}
+
+// deployedOrderStandIn is a previous store package's TestADatabaseMainMigratedTakesThisBranchsMigrationsLast,
+// which reads the change base's migrations through migrationtest.LoadBase before it migrates an empty
+// database of its own, and TestOldRead, a test that the replay runs.
+const deployedOrderStandIn = `package store
+
+import (
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/store/migrationtest"
+)
+
+func TestADatabaseMainMigratedTakesThisBranchsMigrationsLast(t *testing.T) {
+	t.Logf("the change base holds %d migrations", len(migrationtest.LoadBase(t)))
+}
+
+func TestOldRead(t *testing.T) {}
+`
+
+// TestTheReplayLeavesOutTheTestThatReadsTheChangeBase runs a previous store package whose
+// TestADatabaseMainMigratedTakesThisBranchsMigrationsLast calls migrationtest.LoadBase as this tree has
+// it, with no DAEMON_MIGRATION_BASE_STATE, as the Daemon rollback workflow runs both replays. That test
+// compares a tree's migrations with its change base on an empty database of its own: the replay has no
+// change base to give it, and no candidate-migrated database reaches it. On GitHub Actions the loader
+// fails it on both schemas, and elsewhere it skips. So the replay leaves it out by name, on GitHub
+// Actions and elsewhere, and its output says why. TestOldRead, the control, still runs.
+func TestTheReplayLeavesOutTheTestThatReadsTheChangeBase(t *testing.T) {
+	const test = "TestADatabaseMainMigratedTakesThisBranchsMigrationsLast"
+	loader, err := os.ReadFile("../../internal/store/migrationtest/base.go")
+	if err != nil {
+		t.Fatalf("read the change-base loader: %v", err)
+	}
+	module, buildDir, tree := t.TempDir(), t.TempDir(), t.TempDir()
+	writeTree(t, module, map[string]string{
+		"go.mod":                               "module github.com/sjawhar/legion/daemon\n\ngo 1.24\n",
+		"internal/store/migrationtest/base.go": string(loader),
+		"internal/store/migrations/migrations.go": "package migrations\n\nimport \"io/fs\"\n\ntype Migration struct {\n\tVersion   int\n\tName, SQL string\n}\n\n" +
+			"func Load(fs.FS) ([]Migration, error) { return nil, nil }\n",
+		"internal/store/doc.go":          "package store\n",
+		"internal/store/standin_test.go": deployedOrderStandIn,
+	})
+	build := exec.Command("go", "test", "-c", "-o", filepath.Join(buildDir, "store.test"), "./internal/store")
+	build.Dir, build.Env = module, append(os.Environ(), "CGO_ENABLED=0", "GOWORK=off")
+	if _, err := testgo.Output(build); err != nil {
+		t.Fatalf("build the stand-in store package: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(tree, "internal/store"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const pkg = replayModule + "internal/store"
+	for _, tc := range []struct{ name, githubActions string }{
+		{"on GitHub Actions", "true"},
+		{"outside GitHub Actions", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GITHUB_ACTIONS", tc.githubActions)
+			t.Setenv("DAEMON_MIGRATION_BASE_STATE", "")
+			for _, migrationsDir := range []string{"", t.TempDir()} {
+				var out strings.Builder
+				suite, _ := runReplayPackage(&out, tree, buildDir, "", migrationsDir, pkg, 0, nil)
+				if control := suite.cases[pkg+"/TestOldRead"]; control == nil || control.result != "pass" {
+					t.Fatalf("UNKNOWN: the control TestOldRead did not pass (migrations %q), so the run shows nothing:\n%s", migrationsDir, out.String())
+				}
+				if ran := suite.cases[pkg+"/"+test]; ran != nil {
+					t.Errorf("the replay ran %s (migrations %q), which ended %q:\n%s", test, migrationsDir, ran.result, out.String())
+				}
+			}
+		})
+	}
+	var out strings.Builder
+	_ = compareReplay(&out, "v61.5.1", replaySuite{}, replaySuite{})
+	const says = test + " not covered: reads the change base, which the replay does not have, and migrates an empty database of its own\n"
+	if !strings.Contains(out.String(), says) {
+		t.Errorf("the replay's output does not say %q:\n%s", says, out.String())
 	}
 }
 
