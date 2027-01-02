@@ -19,14 +19,27 @@ import (
 
 // TestARoleMessageArrivesOnce runs Dispatch's outbox and relay against the built auth service, role
 // service and listener on a real stream. Each row reads what a session was shown and what the stream
-// holds: Dispatch's own records cannot show a message that arrived twice.
+// holds: Dispatch's own records cannot show a message that arrived twice. Each event's write records its
+// recipients.
 func TestARoleMessageArrivesOnce(t *testing.T) {
 	t.Parallel()
 	if encoded := os.Getenv(onceKillCopyEnv); encoded != "" {
 		sendUntilKilled(t, encoded)
 		return
 	}
+	startOncePrograms(t).requireEachMessageOnce(t)
+}
+
+// TestALookedUpRoleMessageArrivesOnce runs the rows of TestARoleMessageArrivesOnce with each event's
+// recipients left to the outbox. It is a test of its own so that each of the two has a whole target's time.
+func TestALookedUpRoleMessageArrivesOnce(t *testing.T) {
+	t.Parallel()
 	p := startOncePrograms(t)
+	p.recipientsByLookup = true
+	p.requireEachMessageOnce(t)
+}
+
+func (p *oncePrograms) requireEachMessageOnce(t *testing.T) {
 	t.Run("answer-lost", p.answerLost)
 	t.Run("answer-lost-and-the-holder-gone", p.answerLostAndHolderGone)
 	t.Run("answer-lost-and-the-role-given-up", p.answerLostAndRoleGivenUp)
@@ -479,7 +492,7 @@ func (p *oncePrograms) tooLarge(t *testing.T) {
 	p.logHeld(t, issue.role, session)
 	items := p.shown(t, session)
 	requireShownOnce(t, items, comment)
-	leftOut := `"left_out":"suggestion; read the comment whole with GET /api/v1/comments/` + comment + `"`
+	leftOut := `"left_out":"suggestion; read the comment whole with GET /api/v2/comments/` + comment + `"`
 	for _, item := range items {
 		if commentIDIn(t, item) == comment && (!strings.Contains(item.Payload, leftOut) || strings.Contains(item.Payload, `\u0026\u0026`)) {
 			t.Errorf("the session was shown %.2000s, want the suggestion with its replacement left out and %s", item.Payload, leftOut)

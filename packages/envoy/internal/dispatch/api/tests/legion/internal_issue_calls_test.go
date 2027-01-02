@@ -271,21 +271,34 @@ func TestAnAgentFailureIsRecordedTheSameAtBothItsAddresses(t *testing.T) {
 	issue := tour.Issue(t)
 	callers := newIssueCallers(tour, testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As)
 	const address = "/role-failures"
-	record := func(caller testserver.TourCaller, role, key string) func(string) *http.Request {
+	with := func(caller testserver.TourCaller, member string, value any, key string) func(string) *http.Request {
 		failure := testserver.TourRoleFailure()
-		failure["role"] = role
+		failure[member] = value
 		return callers.send(t, http.MethodPost, http.MethodPost, caller, testserver.RoleFailureRecord(issue, failure).Body, key)
 	}
+	record := func(caller testserver.TourCaller, role, key string) func(string) *http.Request {
+		return with(caller, "role", role, key)
+	}
 	callers.requireSame(t,
-		issueTarget{issue.Key, address, address, []addressedRequest{
-			{"a role that is no role's name", http.StatusBadRequest, apicode.InvalidBody.Name(), record(callers.daemon, "Tester", "")},
-		}},
 		issueTarget{missingIssueBeside(issue.Key), address, address, []addressedRequest{
 			{"the daemon, of an issue that does not exist", http.StatusForbidden, apicode.ProjectScope.Name(), record(callers.daemon, "tester", "")},
 		}},
 	)
 
 	public, internal := "/api/v2/issues/"+issue.Key+address, "/api/internal/issues/"+issue.Key+address
+	for member, value := range map[string]any{
+		"kind": "burnt", "role": "Tester", "task": "No Task", "session": "two words", "cause": "two words",
+		"detail": strings.Repeat("x", 2001), "launch": 0, "at": "0001-01-01T00:00:00Z",
+	} {
+		at := with(callers.daemon, member, value, "")
+		old := addressedRefusalOf(t, member+" at "+public, tour.Serve(at(public)))
+		if want := badRequestOf(apicode.InvalidBody.Name(), old.Error, ""); old != want || !strings.HasPrefix(old.Error, member+" ") {
+			t.Errorf("%s that does not fit answered %+v at %s, want %+v about %s", member, old, public, want, member)
+		}
+		if got, want := addressedRefusalOf(t, member+" at "+internal, tour.Serve(at(internal))), badRequestOf(apicode.InvalidInput.Name(), old.Error, member); got != want {
+			t.Errorf("%s that does not fit answered %+v at %s, want %+v", member, got, internal, want)
+		}
+	}
 	for _, written := range []struct{ role, first, other string }{{"tester", public, internal}, {"reviewer", internal, public}} {
 		recorded := apitest.WantStatus(t, "the failure at "+written.first, tour.Serve(record(callers.daemon, written.role, "")(written.first)), http.StatusCreated)
 		held := apitest.WantStatus(t, "the same failure at "+written.other, tour.Serve(record(callers.daemon, written.role, "")(written.other)), http.StatusOK)
@@ -510,7 +523,7 @@ func TestARepeatThatFindsItsReportRunningKeepsTheRefusalThatFollows(t *testing.T
 	for _, order := range reportPairs {
 		t.Run(order.name, func(t *testing.T) {
 			t.Parallel()
-			readsItsKey := &apitest.HoldConversationStatement{Prefix: "\n\t\twith released as (\n\t\t\tdelete from request_keys"}
+			readsItsKey := &apitest.HoldConversationStatement{Prefix: "\n\t\t\twith released as (\n\t\t\t\tdelete from request_keys"}
 			tour := testserver.NewRouteTourTracing(t, readsItsKey)
 			issue := tour.Issue(t)
 			f := reportOn(t, testserver.TaskWorkflowRig{RouteTour: tour, Issue: issue,

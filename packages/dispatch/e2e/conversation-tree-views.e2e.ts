@@ -183,6 +183,44 @@ test("tree-views-switch: with the switch on, a child issue with no spec document
   await expect(page.locator('[data-tree-view="spec"]')).toHaveCount(0);
 });
 
+// SLOW(>=2s): one issue, one post, a proposal that arrives in the open tree, an accept and a second page.
+test("tree-propose-under-post: a session proposes a requirement directly under a person's post; it stands one level under it and waits, and once the person accepts it the Spec view shows it with that post as its source", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 800 });
+  await createProject({ key: "VWSE", name: "A proposal under a post" });
+  const { key } = await createIssue({ project: "VWSE", title: "Keep the log" });
+  const words = "I want each failed write to stay in the log.";
+  const post = `comment/${await personPost(key, words)}`;
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const postRow = page.locator(`[data-tree-row="${post}"]`);
+  await expect(postRow).toBeVisible();
+  const proposed = await propose(
+    key,
+    `dispatch://${key}/${post}`,
+    "A failed write stays in the log."
+  );
+  const row = page.locator(`[data-tree-row="${proposed}"]`);
+  await expect(row).toHaveAttribute("data-tree-state", "proposed");
+  const level = Number(await postRow.getAttribute("aria-level"));
+  await expect(row).toHaveAttribute("aria-level", String(level + 1));
+
+  const view = page.locator('[data-tree-view="spec"]');
+  const inSpec = view.locator(`[data-view-requirement="${proposed}"]`);
+  await openView(page, "Spec");
+  await expect(inSpec).toContainText("waits for you");
+  await openView(page, "Conversation");
+  await row.getByRole("button", { exact: true, name: "Accept" }).click();
+  await expect(row).toHaveAttribute("data-tree-state", "settled");
+
+  await page.goto(`/issues/${key}/spec?conversation=tree`);
+  await expect(inSpec).toContainText("A failed write stays in the log.");
+  await expect(inSpec).not.toContainText("waits for you");
+  await expect(view.locator("[data-view-requirement]")).toHaveCount(1);
+  await expect(view.locator("[data-view-source]")).toHaveCount(1);
+  await expect(view.locator(`[data-view-source="${post}"]`)).toContainText(words);
+});
+
 for (const tab of ["spec", "verification", "decisions"] as const) {
   // SLOW(>=2s): one issue with two answered questions and four proposals, a page load and two moves.
   test(`words selected in a requirement under ${tab} stay selected when a session moves another one above it @webkit`, async ({

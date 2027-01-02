@@ -7,7 +7,6 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"net/http"
 	"slices"
@@ -21,7 +20,6 @@ import (
 	"golang.org/x/text/message"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -177,12 +175,9 @@ func (h *Routes) requireProjectOf(ctx context.Context, viewer model.Viewer, id s
 }
 
 func (h *Routes) refuseBody(r *http.Request) error {
-	body, err := io.ReadAll(io.LimitReader(r.Body, contracts.JSONRequestMaxBytes+1))
+	body, err := h.Kit.ReadBody(r)
 	if err != nil {
-		return h.Kit.UnreadableBody(r, err)
-	}
-	if len(body) > contracts.JSONRequestMaxBytes {
-		return apicode.Refuse(apicode.RequestTooLarge, "request body exceeds %d bytes", contracts.JSONRequestMaxBytes)
+		return err
 	}
 	if body = bytes.TrimSpace(body); len(body) == 0 {
 		return nil
@@ -232,7 +227,7 @@ func quotedNames(names []string) string {
 
 func (at rewriteAddress) instructions(method string, input AskRewriteInput, body []byte, undeclared []string) (string, error) {
 	if len(undeclared) > 0 {
-		return "", apicode.Refuse(at.unread, "%s %s takes instructions alone, and this body also holds %s",
+		return "", apicode.RefuseInput(undeclared[0], at.unread, "%s %s takes instructions alone, and this body also holds %s",
 			method, strings.TrimPrefix(at.route, "/api/v2"), quotedNames(undeclared))
 	}
 	if bytes.Equal(bytes.TrimSpace(body), []byte("null")) {
@@ -241,7 +236,7 @@ func (at rewriteAddress) instructions(method string, input AskRewriteInput, body
 	if input.Instructions == "" {
 		var members map[string]*string
 		if json.Unmarshal(body, &members) == nil && slices.Contains(slices.Collect(maps.Values(members)), nil) {
-			return "", apicode.Refuse(at.unread,
+			return "", apicode.RefuseInput("instructions", at.unread,
 				"instructions are null: a Rewrite's instructions are a string, and a Rewrite with none sends no body or {}")
 		}
 	}
@@ -262,7 +257,7 @@ func (h *Routes) ReadRewrite(w http.ResponseWriter, r *http.Request, selector *s
 		return
 	}
 	if selector != nil && !streams {
-		h.Kit.Refuse(w, r, apicode.Refuse(apicode.InvalidInput,
+		h.Kit.Refuse(w, r, apicode.RefuseInput("at", apicode.InvalidInput,
 			"at selects the run whose draft is streamed, and is read only with Accept: %s", draftstream.MediaType))
 		return
 	}

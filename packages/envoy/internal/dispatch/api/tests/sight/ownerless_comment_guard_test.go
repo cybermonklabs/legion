@@ -292,7 +292,9 @@ func answerOn(route core.ApiRouteForTest, code apicode.Code) (int, string) {
 
 // Every route the server mounts whose {id} names a comment, each method, read and write, on /api/v1
 // and /api/v2 alike, refuses a comment that has no issue and no document with exactly 403
-// THREAD_FORBIDDEN and changes nothing. The fixture's post and reply are written by a person and
+// THREAD_FORBIDDEN and changes nothing. A route that follows the cases
+// (core.ApiRoute.FollowsTheCases) answers 404 COMMENT_NOT_FOUND wherever 403 THREAD_FORBIDDEN stands
+// below. The fixture's post and reply are written by a person and
 // have no issue and no document, the post keeps its first draft in its history, an indexed block
 // past the event log's cut and its indexed edges to the issue, the document and the kept comment's
 // block, and no row but the post's and the reply's own comment rows, history, blocks, block texts

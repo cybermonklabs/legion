@@ -52,10 +52,12 @@ type Read struct {
 
 type ReadWrites int
 
-func AsOfDescription(read Read, fields []absent.Field) string {
+// AsOfDescription is what the document says of as_of at a route whose reads are read and whose answer at
+// a cut can leave out fields. The route refuses an as_of that does not fit with the code malformed.
+func AsOfDescription(read Read, fields []absent.Field, malformed string) string {
 	switch read.AsOf {
 	case AsOfAnswers:
-		return " " + strings.Join([]string{read.AtACut, asOfAnswersDescription, asOfAbsentDescription(fields), asOfCutErrorDescription}, " ")
+		return " " + strings.Join([]string{read.AtACut, asOfAnswersDescription(malformed), asOfAbsentDescription(fields), asOfCutErrorDescription}, " ")
 	case AsOfCaller:
 		return " " + asOfCallerDescription
 	case AsOfNoHistory:
@@ -94,10 +96,12 @@ const (
 	ReadWritesState
 )
 
-const asOfAnswersDescription = "as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. " +
-	"A malformed as_of, a cut later than the database's present time, and a second as_of are 400 " + contracts.DispatchInvalidAsOf + ". " +
-	"A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. " +
-	"An answer at a cut names the cut in the " + contracts.DispatchAsOfHeader + " header, in UTC with six fractional digits."
+func asOfAnswersDescription(malformed string) string {
+	return "as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. " +
+		"A malformed as_of, a cut later than the database's present time, and a second as_of are 400 " + malformed + ". " +
+		"A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. " +
+		"An answer at a cut names the cut in the " + contracts.DispatchAsOfHeader + " header, in UTC with six fractional digits."
+}
 
 const asOfCallerDescription = "This route describes the caller now and keeps no history. " +
 	"It refuses as_of with 400 " + contracts.DispatchAsOfNotServed + ", except from a read-only token that carries a cut, whose as_of Dispatch does not read. " +

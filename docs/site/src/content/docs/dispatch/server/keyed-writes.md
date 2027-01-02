@@ -153,7 +153,7 @@ The dashboard and the `dispatch` command send a keyed write that got this answer
 A document that is no longer a project's owns no receipt, so the settle of an owed delivery attempt on it fails and logs an ERROR line: the attempt stays pending, and is never sent, until an operator deletes its rows or restores its document in time (`model.DeliveryIntent.RetryDeadline` for an attempt with a delivery intent).
 
 Do not remove the `Idempotency-Key` echo from a judged answer: the agents' client needs the exact key to settle an uncertain write's success or final refusal.
-The `403 THREAD_FORBIDDEN` of a comment with no issue and no document names no key and is not stored, so that the client does not take it as final: a later build can still run the write under the same key.
+The refusal of a comment with no issue and no document (`404 COMMENT_NOT_FOUND`, or `403 THREAD_FORBIDDEN` under `/api/v1`, and at an old route of `/api/v2`, which has a file in `internal/dispatch/routes/v2/going/` or in `internal/dispatch/routes/v2/refusalfaults/`) names no key and is not stored, so that the client does not take it as final: a later build can still run the write under the same key.
 The `410` and the `404` of an address that no route serves name no key either: nothing looked the key up, and an earlier attempt may have reached a build that still had the route.
 
 `PUT /api/v2/issues/{key}/state` refuses a `reason` longer than an event carries whole instead of cutting it, as a message's body is cut in its event: a reader can fetch a whole message by its id, but the event's `reason` names no message to fetch.
@@ -201,8 +201,9 @@ Any step whose own write is committed, and that keeps no recovery point or only 
 Set `DISPATCH_INVOCATIONS=on` only once every replica handles invocations, because a replica that ignores the headers runs each step as a plain key.
 The setting changes only what the served OpenAPI document declares: this build handles the headers while it is off.
 A client reads that declaration before its first write and keeps the mode it chose for the whole call, retries included, because a plain key and a step key with the same text are two requests.
-Once clients send invocations, the rollback floor must leave out every build that ignores the headers.
-It must also leave out each build that handles invocations and does not know the recovery point of a step that writes outside the database, such as `legion-envoy-v63.6.0`.
+Once clients send invocations, do not roll Dispatch back past the [rollback floor](/legion/dispatch/server/processes/#two-builds-at-once).
+It leaves out every build that ignores the headers.
+It also leaves out each build that handles invocations and does not know the recovery point of a step that writes outside the database, such as `legion-envoy-v63.6.0`.
 Such a build takes the point for a committed write and answers `409 KEY_COMMITTED` for a step that may not have landed.
 So let clients send invocations only once every replica, and the oldest release that a rollback would bring back, knows that point.
 

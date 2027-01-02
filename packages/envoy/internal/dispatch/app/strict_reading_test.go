@@ -120,6 +120,7 @@ func TestAWriteThatHumaReadsIsReadStrictlyWhereItAsks(t *testing.T) {
 		{"beside the members", `{"jars":[],"colour":"red"}`, "colour"},
 		{"in an item of a list", `{"jars":[{"title":"plum"},{"title":"fig","titel":"pear"}]}`, "jars[1].titel"},
 		{"in an object of an item", `{"jars":[{"title":"plum","place":{"row":2,"rwo":3}}]}`, "jars[0].place.rwo"},
+		{"whose case is another", `{"jars":[{"title":"plum","Place":{"row":2}}]}`, "jars[0].Place"},
 		{"in a value of a map", `{"jars":[],"labels":{"front":{"words":"jam","wrods":"jelly"}}}`, "labels.front.wrods"},
 	} {
 		t.Run("a member "+test.name, func(t *testing.T) {

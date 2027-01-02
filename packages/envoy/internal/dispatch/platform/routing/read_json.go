@@ -6,7 +6,6 @@ import (
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
-	"fmt"
 	"reflect"
 	"strconv"
 	"strings"
@@ -27,62 +26,95 @@ func ReadJSON(data []byte, into any) error {
 	if err != nil {
 		return err
 	}
-	if place, _, found := nuljson.NulInJSON("", data); found {
-		return fmt.Errorf("%s holds %s", place, unstorable)
+	if member, _, found := nuljson.NulInJSON("", data); found {
+		return unstorableMember(member)
 	}
 	return nil
 }
 
-// RefuseBody is the refusal of a body that ReadJSON refused with err, for the chain, which reads the body
-// before Huma does. It names the member and the type that it takes as Huma's own check would.
+type unstorableMember string
+
+func (member unstorableMember) Error() string { return string(member) + " holds " + unstorable }
+
+// RefuseBody is the refusal of a body that ReadJSON refused with err, for Huma's read of it and for the
+// chain, which reads the body before Huma does. It names the member by its path and the type that it takes
+// as Huma's own check would. What the reader of a member's own type says does not go out, since it can
+// name a Go type: the refusal's Cause holds the type of that error.
 func RefuseBody(err error) error {
-	var at jsontext.Pointer
-	said := strings.TrimPrefix(err.Error(), "jsontext: ")
-	if written, ok := errors.AsType[*jsontext.SyntacticError](err); ok {
-		at = written.JSONPointer
+	if member, ok := errors.AsType[unstorableMember](err); ok {
+		return apicode.RefuseInput(string(member), apicode.InvalidInput, "%s", member.Error())
 	}
-	if typed, ok := errors.AsType[*jsonv2.SemanticError](err); ok {
-		at, said = typed.JSONPointer, expectedValue(typed.GoType)
-		if typed.Err != nil && !errors.Is(typed.Err, strconv.ErrSyntax) {
-			said = typed.Err.Error()
+	mistyped, ok := errors.AsType[*jsonv2.SemanticError](err)
+	if !ok {
+		twice := ""
+		if written, ok := errors.AsType[*jsontext.SyntacticError](err); ok && errors.Is(err, jsontext.ErrDuplicateName) {
+			twice = memberAt(written.JSONPointer)
 		}
+		return apicode.RefuseInput(twice, apicode.InvalidInput, "invalid JSON body: %s", strings.TrimPrefix(err.Error(), "jsontext: "))
 	}
-	place, input := "body", ""
-	for name := range at.Tokens() {
-		if input == "" {
-			input = name
-		}
-		if _, err := strconv.Atoi(name); err == nil {
-			place += "[" + name + "]"
-			continue
-		}
-		place += "." + name
+	member := memberAt(mistyped.JSONPointer)
+	if words := wantedWords(mistyped); words != "" {
+		return inWords(words, member)
 	}
-	return apicode.RefuseInput(input, apicode.InvalidInput, "%s: %s", place, said)
+	return unnamedRefusal(member, err)
 }
 
-func expectedValue(typ reflect.Type) string {
-	if typ == nil {
-		return "the value cannot be read"
+// RefusedMember is the path, such as operations[2].title, of the member of body that does not decode into a
+// value of the type into, and empty where no member is at fault. encoding/json names the member of a
+// wrong kind of value alone, and none that a type's own reader refused, as time.Time's does.
+func RefusedMember(body []byte, into reflect.Type) string {
+	fault := jsonv2.Unmarshal(body, reflect.New(into).Interface(), json.DefaultOptionsV1(), json.ReportErrorsWithLegacySemantics(false))
+	refused, ok := errors.AsType[*jsonv2.SemanticError](fault)
+	if !ok {
+		return ""
 	}
-	for typ.Kind() == reflect.Pointer {
+	return memberAt(refused.JSONPointer)
+}
+
+func memberAt(pointer jsontext.Pointer) string {
+	path := ""
+	for name := range pointer.Tokens() {
+		if _, err := strconv.Atoi(name); err == nil {
+			path += "[" + name + "]"
+			continue
+		}
+		path = memberPath(path, name)
+	}
+	return path
+}
+
+func wantedWords(mistyped *jsonv2.SemanticError) string {
+	typ := mistyped.GoType
+	for typ != nil && typ.Kind() == reflect.Pointer {
 		typ = typ.Elem()
 	}
-	if reflect.PointerTo(typ).Implements(reflect.TypeFor[encoding.TextUnmarshaler]()) {
-		return validation.MsgExpectedString
+	ownReader := mistyped.Err != nil && !errors.Is(mistyped.Err, strconv.ErrSyntax) && !errors.Is(mistyped.Err, strconv.ErrRange)
+	switch {
+	case typ == nil:
+		return ""
+	case typ == TimeType():
+		return timeWords
+	case typ == reflect.TypeFor[[]byte]():
+		return base64Words
+	case mistyped.JSONKind != '"' && reflect.PointerTo(typ).Implements(reflect.TypeFor[encoding.TextUnmarshaler]()):
+		return "%s: " + validation.MsgExpectedString
+	case ownReader:
+		return ""
 	}
 	switch typ.Kind() {
 	case reflect.String:
-		return validation.MsgExpectedString
+		return "%s: " + validation.MsgExpectedString
 	case reflect.Bool:
-		return validation.MsgExpectedBoolean
+		return boolWords
 	case reflect.Float32, reflect.Float64:
-		return validation.MsgExpectedNumber
+		return "%s: " + validation.MsgExpectedNumber
 	case reflect.Slice, reflect.Array:
-		return validation.MsgExpectedArray
+		return "%s: " + validation.MsgExpectedArray
 	case reflect.Struct, reflect.Map:
-		return validation.MsgExpectedObject
-	default:
-		return validation.MsgExpectedInteger
+		return "%s: " + validation.MsgExpectedObject
 	}
+	if mistyped.JSONKind == '0' {
+		return "%s: " + validation.MsgExpectedInteger + " in its range, with no fraction and no exponent"
+	}
+	return "%s: " + validation.MsgExpectedInteger
 }

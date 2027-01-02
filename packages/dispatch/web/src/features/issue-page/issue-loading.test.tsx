@@ -55,6 +55,7 @@ test("the shell hears once that a frame is shown, also when another takes over",
   );
   const view = render(page("script"));
   pass(LOADING_HOLD_MS);
+  expect(heard, "the shell hears of the frame as it comes").toEqual([false, true]);
   view.rerender(page("read"));
   expect(heard).toEqual([false, true]);
   view.rerender(page(undefined));

@@ -1939,7 +1939,7 @@ describe("renderInbound dispatch events", () => {
       )
     ).toMatchObject({
       skip: false,
-      content: `No longer following the thread of comment ${thread} on DSP-1 (removed by session-1): its replies no longer reach you as its follower; a reply that mentions you still does, every reply does while you hold the issue's claim (until you release it with dispatch claim --release), and every reply does while the issue's route names you; dispatch follow --comment ${thread} to rejoin.`,
+      content: `No longer following the thread of comment ${thread} on DSP-1 (removed by session-1): its replies no longer reach you as its follower; a reply that mentions you still does, and so does every reply while you hold the issue's claim (dispatch claim --release ends that for later replies) or while the issue's route names you; dispatch follow --comment ${thread} to rejoin.`,
     });
     expect(
       renderInbound(
@@ -4544,7 +4544,7 @@ describe("a body an event carried only in part", () => {
   );
 
   test("a small copy of a suggestion says that its text is missing, before and after its body is read whole", () => {
-    const left_out = `suggestion; read the comment whole with GET /api/v1/comments/${targetedCommentID}`;
+    const left_out = `suggestion; read the comment whole with GET /api/v2/comments/${targetedCommentID}`;
     const { suggestion: _text, ...kept } = { ...targetedComment, suggestion: undefined };
     const small = { ...kept, body: "", body_truncated: true, payload_omitted: true, left_out };
     for (const payload of [

@@ -9,7 +9,7 @@ import (
 )
 
 func (route ApiRoute) RichRefusals(shape RouteShape) []routing.StatusBody {
-	return WithLayerRefusals(shape.Refusals, route.Decoded(), route.AnswersAmbiguousID(), route.AnswersDeletedDocument(), route.ReadsStrictly())
+	return WithLayerRefusals(shape.Refusals, route.Decoded(), route.NamesTheInput(), route.AnswersAmbiguousID(), route.AnswersDeletedDocument(), route.ReadsStrictly())
 }
 
 // ReadsStrictly is whether a request of the route may ask that an undeclared member be refused.
@@ -26,10 +26,13 @@ func (route ApiRoute) AnswersDeletedDocument() bool {
 	})
 }
 
-func WithLayerRefusals(refusals []routing.StatusBody, decoded, ambiguousID, deletedDocument, readsStrictly bool) []routing.StatusBody {
+func WithLayerRefusals(refusals []routing.StatusBody, decoded, namesTheInput, ambiguousID, deletedDocument, readsStrictly bool) []routing.StatusBody {
 	refusals = slices.Clip(refusals)
 	if decoded {
 		refusals = append(refusals, routing.StatusBody{Status: http.StatusBadRequest, Body: routing.QueryKeyUnknownBody{}})
+	}
+	if namesTheInput {
+		refusals = append(refusals, routing.StatusBody{Status: http.StatusBadRequest, Body: routing.InputRefusedBody{}})
 	}
 	if ambiguousID {
 		refusals = append(refusals, routing.StatusBody{Status: http.StatusConflict, Body: ambiguousIDError{}})

@@ -70,7 +70,7 @@ func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 			violate   bool
 		}{
 			{"a code the row lacks", false, apicode.NotFound, http.StatusNotFound, true},
-			{"a code only a layer writes", false, apicode.InvalidQuery, http.StatusBadRequest, true},
+			{"a code only a layer writes", false, apicode.InvalidInput, http.StatusBadRequest, true},
 			{"a code the document publishes and the columns do not derive", false, apicode.ResultsOnlyToken, http.StatusForbidden, true},
 			{"an actor code on a row that names no writer", false, apicode.ActorSessionMismatch, http.StatusForbidden, true},
 			{"the missing store", false, apicode.DatabaseUnavailable, http.StatusServiceUnavailable, false},

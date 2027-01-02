@@ -60,13 +60,6 @@ var (
 type QueryKeyUnknownError = routing.QueryKeyUnknownError
 
 func (s *Server) WriteV2DecodeError(w http.ResponseWriter, r *http.Request, err error) {
-	var unknown *QueryKeyUnknownError
-	if errors.As(err, &unknown) {
-		core.WriteBody(w, r, apicode.QueryKeyUnknown, 0, func(name string) any {
-			return routing.QueryKeyUnknownBody{Code: name, Error: unknown.Error(), Key: unknown.Key, Declared: unknown.Declared}
-		})
-		return
-	}
 	s.WriteHandlerError(w, r, err)
 }
 
@@ -140,7 +133,7 @@ func DecodeUploadForm(typ reflect.Type, values map[string][]string) (any, error)
 	}
 	value := reflect.New(typ)
 	if err := json.Unmarshal(fields, value.Interface()); err != nil {
-		return nil, core.Errorf(apicode.InvalidBody, "an upload's field holds no value of its member: %s", core.JSONFaultText(err))
+		return nil, core.InputErrorf(core.MistypedMember(err), apicode.InvalidBody, "an upload's field holds no value of its member: %s", core.JSONFaultText(err))
 	}
 	return value.Elem().Interface(), nil
 }
@@ -155,7 +148,7 @@ func uploadFields(typ reflect.Type, values map[string][]string) ([]byte, error) 
 			continue
 		}
 		if len(given) != 1 {
-			return nil, core.Errorf(apicode.InvalidBody, "the upload's field %s is given %d times; it takes one value", name, len(given))
+			return nil, core.InputErrorf(name, apicode.InvalidBody, "the upload's field %s is given %d times; it takes one value", name, len(given))
 		}
 		member := members[name]
 		if member.Kind() == reflect.Pointer {
@@ -170,7 +163,7 @@ func uploadFields(typ reflect.Type, values map[string][]string) ([]byte, error) 
 			continue
 		}
 		if !json.Valid([]byte(given[0])) {
-			return nil, core.Errorf(apicode.InvalidBody, "the upload's field %s holds no JSON value", name)
+			return nil, core.InputErrorf(name, apicode.InvalidBody, "the upload's field %s holds no JSON value", name)
 		}
 		object[name] = json.RawMessage(given[0])
 	}

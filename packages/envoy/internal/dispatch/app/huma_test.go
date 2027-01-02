@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchhandlers"
@@ -83,9 +84,9 @@ func TestTheScratchModuleIsServedOnHuma(t *testing.T) {
 			{"a typed write with an unknown query key", http.MethodPost, paints + "?colour=red", "alice", newPaint, http.StatusBadRequest, `{"code":"QUERY_KEY_UNKNOWN",`},
 			{"a generated write with an unknown query key", http.MethodPost, varnish + "?colour=red", "alice", newPaint, http.StatusBadRequest, `{"code":"QUERY_KEY_UNKNOWN",`},
 			{"a typed write that its handler refuses", http.MethodPost, paints, "alice", `{"name":""}`, http.StatusBadRequest,
-				`{"code":"INVALID_BODY","error":"a paint has a name"}` + "\n"},
+				unfit(prefix, apicode.InvalidBody) + `"error":"a paint has a name"}` + "\n"},
 			{"a generated write that its handler refuses", http.MethodPost, varnish, "alice", `{"name":""}`, http.StatusBadRequest,
-				`{"code":"INVALID_BODY","error":"a paint has a name"}` + "\n"},
+				unfit(prefix, apicode.InvalidBody) + `"error":"a paint has a name"}` + "\n"},
 		} {
 			response, media := send(sent.method, sent.path, sent.person, sent.body), "application/json"
 			if version == 2 && sent.status >= http.StatusBadRequest {
@@ -159,7 +160,7 @@ func TestTheHumaAPIKeepsTheRules(t *testing.T) {
 			forms.answers(t, prefix+", a body of "+media, write(media, newPaint), http.StatusCreated, created)
 		}
 		forms.answers(t, prefix+", a body of no JSON type", write("text/plain", newPaint), http.StatusUnsupportedMediaType, `{"code":"JSON_CONTENT_TYPE",`)
-		forms.answers(t, prefix+", a body with more after its JSON", write("application/json", newPaint+"}"), http.StatusBadRequest, `{"code":"INVALID_JSON",`)
+		forms.answers(t, prefix+", a body with more after its JSON", write("application/json", newPaint+"}"), http.StatusBadRequest, unfit(prefix, apicode.InvalidJSON))
 		forms.answers(t, prefix+", a body past its bound", write("application/json", `{"name":"`+strings.Repeat("a", 32<<20)+`"}`), http.StatusRequestEntityTooLarge, `{"code":"`)
 	}
 	t.Run("the request of a new address", func(t *testing.T) { holdsTheRulesOfANewAddress(t, forms) })
@@ -223,10 +224,10 @@ func holdsTheRulesOfANewAddress(t *testing.T, forms scratchForms) {
 		starting string
 		names    string
 	}{
-		{"a name over its type's limit", write(tints, long), http.StatusBadRequest, `{"code":"CAP_EXCEEDED",`, "body.name"},
-		{"no name", write(tints, `{"finish":{"gloss":true}}`), http.StatusBadRequest, `{"code":"INVALID_INPUT",`, "name"},
+		{"a name over its type's limit", write(tints, long), http.StatusBadRequest, `{"code":"CAP_EXCEEDED",`, `"error":"name is `},
+		{"no name", write(tints, `{"finish":{"gloss":true}}`), http.StatusBadRequest, `{"code":"INVALID_INPUT",`, `"input":"name"`},
 		{"a name given twice", write(tints, `{"name":"red","name":"blue"}`), http.StatusBadRequest, `{"code":"INVALID_INPUT",`, "name"},
-		{"a name of another type", write(tints, `{"name":7}`), http.StatusBadRequest, `{"code":"INVALID_INPUT",`, "body.name"},
+		{"a name of another type", write(tints, `{"name":7}`), http.StatusBadRequest, `{"code":"INVALID_INPUT",`, `"input":"name"`},
 		{"a body that is no JSON", write(tints, `{"name"`), http.StatusBadRequest, `{"code":"INVALID_INPUT",`, "body"},
 		{"an unknown query key", write(tints+"?colour=red", newTint), http.StatusBadRequest, `{"code":"QUERY_KEY_UNKNOWN",`, `"session"`},
 		{"a session given twice", write(tints+"?session=a&session=b", newTint), http.StatusBadRequest, `{"code":"INVALID_INPUT",`, "session"},

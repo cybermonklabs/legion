@@ -30,26 +30,48 @@ func (s *Server) postLegionOutage(w http.ResponseWriter, r *http.Request, recove
 		return
 	}
 	project := r.PathValue("key")
-	if input.Item <= 0 || input.Effect <= 0 {
-		core.WriteError(w, r, apicode.InvalidBody, "item and effect must be positive")
+	if refusal := outageInputRefusal(input); refusal != nil {
+		s.WriteHandlerError(w, r, refusal)
 		return
 	}
-	switch input.Action {
-	case "join":
-		if strings.TrimSpace(input.Kind) == "" || strings.TrimSpace(input.Subject) == "" || input.Episode <= 0 {
-			core.WriteError(w, r, apicode.InvalidBody, "a join requires its obligation kind, subject and positive episode")
-			return
-		}
+	if input.Action == "join" {
 		s.outageJoin(w, r, project, input, writer, recovery)
-	case "end":
-		if input.Kind != "" || input.Subject != "" || input.Episode != 0 || input.LastError != "" {
-			core.WriteError(w, r, apicode.InvalidBody, "an end carries no obligation or start error")
-			return
-		}
-		s.OutageEnd(w, r, project, input, writer, recovery)
-	default:
-		core.WriteError(w, r, apicode.InvalidBody, "action must be join or end")
+		return
 	}
+	s.OutageEnd(w, r, project, input, writer, recovery)
+}
+
+func outageInputRefusal(input core.LegionOutageInput) *apicode.Refused {
+	const counts = "item and effect must be positive"
+	const join = "a join requires its obligation kind, subject and positive episode"
+	const end = "an end carries no obligation or start error"
+	refuse := func(member, words string) *apicode.Refused {
+		return core.InputErrorf(member, apicode.InvalidBody, "%s", words)
+	}
+	joins := input.Action == "join"
+	switch {
+	case input.Item <= 0:
+		return refuse("item", counts)
+	case input.Effect <= 0:
+		return refuse("effect", counts)
+	case !joins && input.Action != "end":
+		return refuse("action", "action must be join or end")
+	case joins && strings.TrimSpace(input.Kind) == "":
+		return refuse("kind", join)
+	case joins && strings.TrimSpace(input.Subject) == "":
+		return refuse("subject", join)
+	case joins && input.Episode <= 0:
+		return refuse("episode", join)
+	case !joins && input.Kind != "":
+		return refuse("kind", end)
+	case !joins && input.Subject != "":
+		return refuse("subject", end)
+	case !joins && input.Episode != 0:
+		return refuse("episode", end)
+	case !joins && input.LastError != "":
+		return refuse("last_error", end)
+	}
+	return nil
 }
 
 func outageJoinComment(input core.LegionOutageInput) string {
@@ -106,34 +128,32 @@ func (s *Server) outageJoin(w http.ResponseWriter, r *http.Request, project stri
 
 func (s *Server) joinExistingOutage(w http.ResponseWriter, r *http.Request, project, issue string, input core.LegionOutageInput, writer core.IssueWriter, recovery core.RecoveryHandle[core.OutageRecovery]) {
 	ctx := r.Context()
-	tx, err := s.Begin(ctx)
+	var ended, seen bool
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		ended, seen = false, false
+		if err := store.LockOwner(ctx, tx, store.IssueOwner(issue)); err != nil {
+			return err
+		}
+		if err := store.LockOwner(ctx, tx, store.ProjectOwner(project)); err != nil {
+			return err
+		}
+		var current string
+		var found bool
+		current, ended, found, err = core.ReadOutageItem(ctx, tx, project, input.Item)
+		if err != nil {
+			return err
+		}
+		if !found || current != issue {
+			return pgx.ErrNoRows
+		}
+		seen, err = core.ReadOutageEffect(ctx, tx, project, input)
+		return err
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	if err := store.LockOwner(ctx, tx, store.IssueOwner(issue)); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if err := store.LockOwner(ctx, tx, store.ProjectOwner(project)); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	current, ended, found, err := core.ReadOutageItem(ctx, tx, project, input.Item)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if !found || current != issue {
-		s.WriteHandlerError(w, r, pgx.ErrNoRows)
-		return
-	}
-	seen, err := core.ReadOutageEffect(ctx, tx, project, input)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	answer := core.LegionOutageRecord{Project: project, Item: input.Item, Issue: issue, Ended: ended}
 	if seen {
 		if err := recovery.Bind(ctx, tx, core.OutageRecovery{Answer: answer}); err != nil {

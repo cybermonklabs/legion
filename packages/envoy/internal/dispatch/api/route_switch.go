@@ -336,12 +336,12 @@ func (served *routeSwitch) choose(w http.ResponseWriter, admitted admission, bod
 			read, dated = storable, false
 		}
 	}
-	if refusal := apiaccess.UnstorableParameter(storable, routing.PatternWildcards(served.route.Pattern)); refusal != nil {
+	if refusal := apiaccess.UnstorableParameter(storable, served.route, routing.PatternWildcards(served.route.Pattern)); refusal != nil {
 		return nil, nil, refusal
 	}
 	query, err := url.ParseQuery(read.URL.RawQuery)
 	if err != nil && dated && graph.QueryNames(r.URL.RawQuery, core.AsOfParameter) {
-		return nil, nil, core.Errorf(apicode.InvalidAsOf, undecodableAsOf, err)
+		return nil, nil, core.InputErrorf(core.AsOfParameter, apicode.InvalidAsOf, undecodableAsOf, err)
 	}
 	if err != nil {
 		return nil, nil, core.Errorf(apicode.InvalidQuery, "the query is no query string the decoder can read: %v", err)

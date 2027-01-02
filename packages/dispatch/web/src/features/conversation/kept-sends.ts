@@ -1,8 +1,7 @@
+import type { Actor } from "@legion/contracts";
 import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import { ASK_URGENCIES } from "@legion/contracts/dispatch-tools-constants";
-
-import type { Actor } from "../../api/types";
 import { partyMention } from "../refs/party-mention";
 import { type Shape, shape } from "../writes/tab-storage";
 import type { CarriedBlock } from "./block-spans";

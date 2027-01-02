@@ -225,6 +225,7 @@ func (walk *ownerlessWalk) refuseEach(t *testing.T, private bool) {
 		session  bool
 	}
 	testserver.AwaitBackgroundWrites(t, tour.Served)
+	testserver.AwaitRelayAndOutboxIdle(t, tour.Database)
 	before := apitest.DatabaseFingerprint(t, tour.Database)
 	var keys []string
 	inactiveOn := map[string]bool{}
@@ -235,17 +236,17 @@ func (walk *ownerlessWalk) refuseEach(t *testing.T, private bool) {
 	for _, step := range walk.steps {
 		read := step.route.Method == http.MethodGet
 		person := walk.person(step.route)
-		scopedCode := "PROJECT_SCOPE"
+		refused, code := ownerlessAnswer(step.route)
+		scopedStatus, scopedCode := http.StatusForbidden, "PROJECT_SCOPE"
 		if read {
-			scopedCode = "THREAD_FORBIDDEN"
+			scopedStatus, scopedCode = refused, code
 		}
 		query := step.request.Query
-		forbidden := http.StatusForbidden
 		sends := []refusedSend{
-			{under: "its own credential", as: step.request.As, query: query, status: forbidden, code: "THREAD_FORBIDDEN"},
-			{under: "a person's credential", as: person, query: query, status: forbidden, code: "THREAD_FORBIDDEN"},
-			{under: "the mentioned session's token, which names no project", as: walk.agent, query: query, status: forbidden, code: "THREAD_FORBIDDEN", session: true},
-			{under: "a session's token that names a project", as: walk.scoped, query: query, status: forbidden, code: scopedCode, session: true},
+			{under: "its own credential", as: step.request.As, query: query, status: refused, code: code},
+			{under: "a person's credential", as: person, query: query, status: refused, code: code},
+			{under: "the mentioned session's token, which names no project", as: walk.agent, query: query, status: refused, code: code, session: true},
+			{under: "a session's token that names a project", as: walk.scoped, query: query, status: scopedStatus, code: scopedCode, session: true},
 			{under: "no credential", as: testserver.TourCaller{}, query: query, status: http.StatusUnauthorized, asAbsent: true},
 			{under: "a bearer no credential matches", as: testserver.TourBearer("ownerless-guard-no-such-token"), query: query,
 				status: http.StatusUnauthorized, asAbsent: true},
@@ -273,8 +274,8 @@ func (walk *ownerlessWalk) refuseEach(t *testing.T, private bool) {
 		if step.route.Read.AsOf == core.AsOfAnswersForTest {
 			at := apitest.WithQueryValue(query, "as_of", walk.asOf)
 			sends = append(sends,
-				refusedSend{under: "a person's credential, as of " + walk.asOf, as: person, query: at, status: forbidden, code: "THREAD_FORBIDDEN"},
-				refusedSend{under: "the mentioned session's token, as of " + walk.asOf, as: walk.agent, query: at, status: forbidden, code: "THREAD_FORBIDDEN"},
+				refusedSend{under: "a person's credential, as of " + walk.asOf, as: person, query: at, status: refused, code: code},
+				refusedSend{under: "the mentioned session's token, as of " + walk.asOf, as: walk.agent, query: at, status: refused, code: code},
 			)
 		}
 		for _, id := range []string{walk.post, walk.reply} {
@@ -317,7 +318,7 @@ func (walk *ownerlessWalk) refuseEach(t *testing.T, private bool) {
 			key := "ownerless-guard-" + uuid.NewString()
 			keys = append(keys, key)
 			requireOwnerlessRefused(t, step.name+" of "+id+" naming a run no one recorded"+beside, tour.Send(t, step.route, request, key),
-				http.StatusForbidden, "THREAD_FORBIDDEN")
+				refused, code)
 		}
 		visits.Add(step.route)
 	}
@@ -588,6 +589,13 @@ func (walk *ownerlessWalk) holdScopedState(t *testing.T) {
 	walk.requireNoKeyRow(t, row, key, since)
 }
 
+func ownerlessAnswer(route core.ApiRouteForTest) (status int, code string) {
+	if route.FollowsTheCases() {
+		return http.StatusNotFound, "COMMENT_NOT_FOUND"
+	}
+	return http.StatusForbidden, "THREAD_FORBIDDEN"
+}
+
 func (walk *ownerlessWalk) requireDocumented(t *testing.T) {
 	_, v2Document := testserver.ReadOpenAPI(t, core.ApiV2ForTest)
 	for _, step := range walk.steps {
@@ -595,8 +603,9 @@ func (walk *ownerlessWalk) requireDocumented(t *testing.T) {
 			continue
 		}
 		operation, documented := v2Document.Paths[step.route.Pattern][strings.ToLower(step.route.Method)]
-		if _, listed := operation.RefusalCodes["THREAD_FORBIDDEN"]; !documented || !listed {
-			t.Errorf("%s answers THREAD_FORBIDDEN, which the /api/v2 document does not list on %s %s", step.name, step.route.Method, step.route.Pattern)
+		_, code := ownerlessAnswer(step.route)
+		if _, listed := operation.RefusalCodes[code]; !documented || !listed {
+			t.Errorf("%s answers %s, which the /api/v2 document does not list on %s %s", step.name, code, step.route.Method, step.route.Pattern)
 		}
 	}
 }

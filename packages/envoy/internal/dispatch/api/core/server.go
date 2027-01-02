@@ -615,10 +615,6 @@ func (s *Server) SignInLogin(r *http.Request) (string, error) {
 
 var ErrShuttingDown = Errorf(apicode.ShuttingDown, "the server is shutting down")
 
-func InputErrorf(input string, code apicode.Code, format string, args ...any) *apicode.Refused {
-	return apicode.RefuseInput(input, code, format, args...)
-}
-
 func (s *Server) OptionalActor(r *http.Request) (actor model.Actor, human bool, err error) {
 	if caller, ok := r.Context().Value(ResolvedCallerKey{}).(ResolvedCaller); ok {
 		return caller.Actor, caller.Human, caller.Err
@@ -1579,9 +1575,10 @@ func ReadJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *
 		return nil, refusal
 	}
 	r.Body = http.MaxBytesReader(MaxBytesDiscarder{}, r.Body, limit)
-	body, err := DecodeJSONValue(r.Body, value, tooLarge)
-	if _, unread := errors.AsType[BodyReadFailure](err); unread {
-		return nil, UnreadableBody(r, err)
+	source := &endedBody{Reader: r.Body}
+	body, err := DecodeJSONValue(source, value, tooLarge)
+	if unread, ok := errors.AsType[BodyReadFailure](source.end); ok {
+		return nil, UnreadableBody(r, unread)
 	}
 	if err != nil {
 		return nil, err
@@ -1597,9 +1594,6 @@ func DecodeJSONValue(body io.Reader, value any, tooLarge *apicode.Refused) ([]by
 	if _, tooLong := errors.AsType[*http.MaxBytesError](err); tooLong {
 		return nil, tooLarge
 	}
-	if _, unread := errors.AsType[BodyReadFailure](err); unread {
-		return nil, err
-	}
 	if err != nil {
 		return nil, InvalidJSONBody(err)
 	}
@@ -1607,7 +1601,7 @@ func DecodeJSONValue(body io.Reader, value any, tooLarge *apicode.Refused) ([]by
 		if naming, ok := value.(routing.JSONFaultNamer); ok {
 			err = naming.FirstJSONFault(read, err)
 		}
-		return nil, InvalidJSONBody(err)
+		return nil, undecodedJSONBody(read, value, err)
 	}
 	if checked, ok := value.(routing.JSONBodyValidator); ok {
 		if err := checked.ValidateJSONBody(read); err != nil {
@@ -1621,14 +1615,11 @@ func DecodeJSONValue(body io.Reader, value any, tooLarge *apicode.Refused) ([]by
 }
 
 // ReadWholeJSON reads body to its end before any of it is decoded, since a request waits for room
-// for a large body at the body's end (LargeBodies). A body past its limit, one the server refused, or
-// one whose read failed on a route in the problem form (BodyReadFailure) is not decoded. The decoder
-// of a body that another error cut meets that error where the bytes end.
+// for a large body at the body's end (LargeBodies). A body past its limit, or one the server refused,
+// is not decoded. The decoder of a body that another error cut meets that error where the bytes end.
 func ReadWholeJSON(body io.Reader) (read []byte, decoder *json.Decoder, err error) {
 	read, err = io.ReadAll(body)
-	_, tooLong := errors.AsType[*http.MaxBytesError](err)
-	_, unread := errors.AsType[BodyReadFailure](err)
-	if tooLong || unread || BodyRefused(err) {
+	if _, tooLong := errors.AsType[*http.MaxBytesError](err); tooLong || BodyRefused(err) {
 		return nil, nil, err
 	}
 	return read, json.NewDecoder(io.MultiReader(bytes.NewReader(read), endsWith{err})), nil
@@ -1653,7 +1644,7 @@ func ReadPastForm(body io.Reader) error {
 }
 
 func InvalidJSONBody(err error) error {
-	return Errorf(apicode.InvalidJSON, "invalid JSON body: %s", JSONFaultText(err))
+	return InputErrorf(MistypedMember(err), apicode.InvalidJSON, "invalid JSON body: %s", JSONFaultText(err))
 }
 
 // WriteTreesJSON answers r with body, a list whose texts carry display trees where r asked for them.
@@ -1819,7 +1810,7 @@ func (s *Server) PollClock() clock.Clock {
 	return clock.Real()
 }
 
-// begin opens a transaction of the shared pool. Under a BoundedTransaction context it sets
+// Begin opens a transaction of the store that the request's statements use (StoreOf). Under a BoundedTransaction context it sets
 // Postgres's limits before it answers (limitToTransactionBound), so they hold from before the
 // caller's first lock.
 func (s *Server) Begin(ctx context.Context) (pgx.Tx, error) {
@@ -1827,10 +1818,11 @@ func (s *Server) Begin(ctx context.Context) (pgx.Tx, error) {
 }
 
 func (s *Server) BeginWith(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
+	held := s.StoreOf(ctx)
+	if held == nil || held.Pool == nil {
 		return nil, Errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, options)
+	tx, err := held.Pool.BeginTx(ctx, options)
 	if err != nil {
 		return nil, fmt.Errorf("begin transaction: %w", err)
 	}
@@ -1841,10 +1833,11 @@ func (s *Server) BeginWith(ctx context.Context, options pgx.TxOptions) (pgx.Tx, 
 	return docs.FenceTransactionSchema(ctx, tx), nil
 }
 
-// BeginInTurn opens a write's transaction once the write has its turn (store.Pool.BeginInTurn). Under
-// WithTransactionBound each transaction that it opens has Postgres's limits from before its first lock.
+// BeginInTurn opens a write's transaction once the write has its turn (store.Pool.BeginInTurn), on the store that the
+// request's statements use (StoreOf). Under WithTransactionBound each transaction that it opens has Postgres's limits from
+// before its first lock.
 func (s *Server) BeginInTurn(ctx context.Context, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
-	pool, err := s.ReadyPool()
+	pool, err := s.openingPool(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1864,7 +1857,7 @@ func (s *Server) BeginInTurn(ctx context.Context, opening func(ctx context.Conte
 // BeginInTurnLoading is BeginInTurn for a write that loads something first
 // (store.Pool.BeginInTurnLoading). It sets no bound of WithTransactionBound.
 func (s *Server) BeginInTurnLoading(ctx context.Context, load store.TurnLoad, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
-	pool, err := s.ReadyPool()
+	pool, err := s.openingPool(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1878,13 +1871,20 @@ func (s *Server) BeginInTurnLoading(ctx context.Context, load store.TurnLoad, op
 func (s *Server) BeginInTurnAt(
 	ctx context.Context, level pgx.TxIsoLevel, opening func(ctx context.Context, tx pgx.Tx) error,
 ) (pgx.Tx, error) {
-	pool, err := s.ReadyPool()
+	pool, err := s.openingPool(ctx)
 	if err != nil {
 		return nil, err
 	}
 	return fencedInTurn(ctx, opening, func(ctx context.Context, opening turnOpening) (pgx.Tx, error) {
 		return pool.BeginInTurnAt(ctx, level, opening)
 	})
+}
+
+func (s *Server) openingPool(ctx context.Context) (*store.Pool, error) {
+	if _, err := s.ReadyPool(); err != nil {
+		return nil, err
+	}
+	return s.StoreOf(ctx).Pool, nil
 }
 
 type turnOpening = func(ctx context.Context, tx pgx.Tx) error

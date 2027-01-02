@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -231,7 +233,7 @@ func walkUnderADocumentFault(t *testing.T, tests []func(*testing.T), fault docum
 				if code == fault.answers.Name() {
 					answered++
 				}
-				if !slices.ContainsFunc(refusalsAt(route), func(refusal apicode.Refusal) bool { return refusal.Code.Name() == code }) {
+				if !declares(route, code) {
 					t.Errorf("answered %d %s (%s) with the headers %v, and its row does not declare that code", response.Code, code, message, request.Header)
 				}
 			}
@@ -240,6 +242,14 @@ func walkUnderADocumentFault(t *testing.T, tests []func(*testing.T), fault docum
 	if answered == 0 {
 		t.Errorf("no route answered %s, so the walk shows nothing", fault.answers.Name())
 	}
+}
+
+func declares(route core.ApiRouteForTest, code string) bool {
+	return slices.ContainsFunc(routesAndCases([]core.ApiRouteForTest{route}), func(at core.ApiRouteForTest) bool {
+		return slices.ContainsFunc(at.Refusals, func(refusal apicode.Refusal) bool {
+			return apirefusal.CodeIn(core.ApiRouteRefusalFormForTest(at), refusal.Code).Name() == code
+		})
+	})
 }
 
 func withDisplayTrees(request testserver.TourRequest) testserver.TourRequest {

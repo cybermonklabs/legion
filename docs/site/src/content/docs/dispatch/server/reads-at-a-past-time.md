@@ -92,6 +92,8 @@ These tables hold content, and a read at a cut uses only the rows that the cut a
 
 - `workflow_task_attempts`, `workflow_run_launches` and `workflow_run_reports`, in the runs of an issue: the attempts that started at or before the cut, less those that an import brought later (`workflow_task_imports`), the end of a launch at or before the cut, and the reports that Dispatch accepted by then.
   No record dates the rest of a launch, so the answer leaves each member out that only those values give (`workflowstore.IssueNativeRuns`).
+  A step that an import carried on as an attempt is its step record until the cut holds the accepted report, and from then it has the attempt's end: no record dates that import.
+  Before the report, the answer leaves out `ended_at`, `model` and `result` where the attempt's launch had ended by the cut or is retired now, or where the attempt has more than one launch.
 
 - `post_body_history`: the body that the first edit or delete after the cut replaced, for an event since the table began.
   The history read of one post takes as many of its first rows as the post has such events at the cut (`asof.CommentHistoryRowsAtCut`, `asof.MessageHistoryRowsAtCut`).
@@ -108,7 +110,9 @@ Dispatch does not compare a read-only token's cut with `now()`, because the brok
 
 ## Request refusals
 
-On a route that answers `as_of`, unless the caller's read-only token carries a cut, `asOfGate` rejects a query that names `as_of` and does not decode (`400 INVALID_AS_OF`), because `url.ParseQuery` can drop the pair that names the requested cut.
+On a route that answers `as_of`, unless the caller's read-only token carries a cut, `asOfGate` rejects a query that names `as_of` and does not decode, because `url.ParseQuery` can drop the pair that names the requested cut.
+The code of this refusal, of a malformed `as_of`, of a second one and of a cut that is still to come is `400 INVALID_INPUT` with `"input":"as_of"`.
+It is `400 INVALID_AS_OF` under `/api/v1`, and at an old route of `/api/v2`, which has a file in `internal/dispatch/routes/v2/going/` or in `internal/dispatch/routes/v2/refusalfaults/`.
 A client must require `Dispatch-As-Of` when it asks for a cut, because a build without past-time support can ignore the query parameter and answer the present.
 
 ## Search at a cut

@@ -81,7 +81,7 @@ func (s *Server) getMergeBotFirstReadiness(w http.ResponseWriter, r *http.Reques
 	for part := range strings.SplitSeq(q.Numbers, ",") {
 		number, err := strconv.ParseInt(part, 10, 32)
 		if err != nil || number <= 0 || len(numbers) == 100 {
-			core.WriteError(w, r, apicode.InvalidQuery, "numbers must give 1 to 100 positive pull request numbers separated by commas")
+			s.WriteHandlerError(w, r, core.InputErrorf("numbers", apicode.InvalidInput, "numbers must give 1 to 100 positive pull request numbers separated by commas"))
 			return
 		}
 		numbers = append(numbers, int(number))
@@ -157,7 +157,7 @@ func (s *Server) getMergeBotState(w http.ResponseWriter, r *http.Request) {
 	}
 	at, err := time.Parse(time.RFC3339, q.At)
 	if err != nil {
-		core.WriteError(w, r, apicode.InvalidQuery, "at must give an RFC 3339 time")
+		s.WriteHandlerError(w, r, core.InputErrorf("at", apicode.InvalidInput, "at must give an RFC 3339 time"))
 		return
 	}
 	if at.Before(s.Clock().Now().Add(-delivery.MergeBotRecordRetention)) {

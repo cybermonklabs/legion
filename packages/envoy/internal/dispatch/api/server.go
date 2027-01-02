@@ -900,7 +900,10 @@ type routeLayer struct {
 
 func routeLayerTable() []routeLayer {
 	return []routeLayer{
-		{applies: func(route core.ApiRoute) bool { return route.OnRequestPool }, wrap: func(s *server, _ core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+		{applies: everyRoute, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			if !route.OnRequestPool {
+				return s.OffRequestPool(next)
+			}
 			return s.OnRequestPool(next)
 		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgesNothing(arg0, arg1, arg2, arg3, arg4)
@@ -1009,20 +1012,38 @@ func routeLayerTable() []routeLayer {
 		}},
 		// A write made for a run of the command bar: the one reader of its header, inside the
 		// checks below, so a caller they refuse is told that first, and outside the keyed
-		// layer and the upload's spool, so a run it refuses claims no key and costs no body
-		// (WithinGoingRun). A refused request whose key already holds an answer still reaches
-		// the keyed layer, which answers it from that key alone and never runs its handler
+		// layer and the upload's spool, so a run it refuses claims no key and costs no body unless
+		// the route reads it to authorize the request before that lookup (WithinGoingRun).
+		// A refused request whose key already holds an answer still reaches
+		// the keyed layer, which answers it from that key, or from the decision its route keeps
+		// under it (KeepsDecision), and never runs its handler
 		// (answerRefusedRun): so a retry after its run ended reads the write it made, and no
 		// handler runs a write for a run this check did not admit. Inside the keyed layer the
 		// replay would come first by itself, but a refused run would then claim its key, and
 		// the same intent sent again without the header would be answered the key reused.
 		{applies: requestkit.RouteWrites, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
-			return apigoing2.Of(s.Server).WithinGoingRun(next, usecases.KeyedMethod(route))
+			return apigoing2.Of(s.Server).WithinGoingRun(next, usecases.KeyedMethod(route), route.KeepsDecision)
 		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgesNothing(arg0, arg1, arg2, arg3, arg4)
 		}},
-		{applies: func(route core.ApiRoute) bool { return route.AuthorizeBeforeRun != nil }, wrap: func(_ *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
-			return requestkit.AuthorizeKeyedBeforeRun(route.AuthorizeBeforeRun, next)
+		{applies: func(route core.ApiRoute) bool { return route.AuthorizeBeforeRun != nil }, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			authorize := requestkit.AuthorizeKeyedBeforeRun(route.AuthorizeBeforeRun, next)
+			if !route.Decoded() || route.Body.Kind != routing.BodyJSON {
+				return authorize
+			}
+			withBody := usecases.Of(s.Server).ReadV2Body(usecases.MustV2Decoder(route), authorize)
+			return func(w http.ResponseWriter, r *http.Request) {
+				_, keyed, err := core.RequestKeyHeader(r)
+				if len(r.Header.Values(contracts.GoingRunHeader)) == 0 || !keyed || err != nil {
+					next(w, r)
+					return
+				}
+				if writer, _, err := s.ResolveRequestWriter(r, nil); err == nil && writer.ProvesProjectDaemon(writer.CallerProject.Key()) {
+					next(w, r)
+					return
+				}
+				withBody(w, r)
+			}
 		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgesNothing(arg0, arg1, arg2, arg3, arg4)
 		}},
@@ -1079,9 +1100,9 @@ func routeLayerTable() []routeLayer {
 		}},
 		{applies: everyRoute, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			if route.HumaReads {
-				return apiaccess2.Of(s.Server).RefuseUnstorableInput(route.Pattern, next)
+				return apiaccess2.Of(s.Server).RefuseUnstorableInput(route, next)
 			}
-			return apiaccess2.Of(s.Server).RefuseUnstorableParameters(route.Pattern, next)
+			return apiaccess2.Of(s.Server).RefuseUnstorableParameters(route, next)
 		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgesNothing(arg0, arg1, arg2, arg3, arg4)
 		}},
@@ -1162,7 +1183,7 @@ func (s *server) liveSocketHandler(open http.HandlerFunc) http.Handler {
 	}
 	admitted := s.RefuseLimitedToken(core.SocketRoute(core.LiveSocketPattern), requestkit.TrackTransactions(apiusecases.Of(s.Server).SocketGate(core.LiveSocketPattern,
 		apiaccess.CarryViewer(s.liveSocketViewer, apiusecases.Of(s.Server).WriteSocketRefusal,
-			apiaccess.Of(s.Server).RefuseUnstorableParameters(core.LiveSocketPattern, serve)))))
+			apiaccess.Of(s.Server).RefuseUnstorableParameters(core.SocketRoute(core.LiveSocketPattern), serve)))))
 	return apiusecases.NameCaller(accesslog.HandlerOn(core.LiveSocketPattern, requestkit.Of(s.Server).TrackBrokerSocketKept(awaitLiveUpgrade(apiusecases.Of(s.Server).WhileCallerResolves(
 		s.CallerStillResolves, nil, requestkit.Of(s.Server).TimeAuth(requestkit.Of(s.Server).DecideBrokerToken(admitted))))), s.Clock(), s.Deps.Logger, s.Deps.Shares))
 }
@@ -1382,17 +1403,16 @@ func (s *server) asOfGateOf(route core.ApiRoute, credentialOf credentialReader, 
 			return
 		}
 		if undecodable != nil {
-			core.WriteError(w, r, apicode.InvalidAsOf, fmt.Sprintf(undecodableAsOf, undecodable))
+			s.refuseAsOf(w, r, undecodableAsOf, undecodable)
 			return
 		}
 		if len(values) > 1 {
-			core.WriteError(w, r, apicode.InvalidAsOf, fmt.Sprintf(
-				"as_of is in the request %d times: send one as_of", len(values)))
+			s.refuseAsOf(w, r, "as_of is in the request %d times: send one as_of", len(values))
 			return
 		}
 		cut, err := asof.ParseCut(values[0])
 		if err != nil {
-			core.WriteError(w, r, apicode.InvalidAsOf, err.Error())
+			s.refuseAsOf(w, r, "%v", err)
 			return
 		}
 		// The database's present time, read once a request. The context carries no cut yet, so
@@ -1403,9 +1423,8 @@ func (s *server) asOfGateOf(route core.ApiRoute, credentialOf credentialReader, 
 			return
 		}
 		if cut.Time().After(now) {
-			core.WriteError(w, r, apicode.InvalidAsOf, fmt.Sprintf(
-				"as_of %s is later than the database's present time, %s: a read at a past time answers only a time that is past",
-				cut, core.CutText(now)))
+			s.refuseAsOf(w, r, "as_of %s is later than the database's present time, %s: a read at a past time answers only a time that is past",
+				cut, core.CutText(now))
 			return
 		}
 		if _, decided := r.Context().Value(core.ResolvedCallerKey{}).(core.ResolvedCaller); !decided {

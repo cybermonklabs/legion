@@ -452,7 +452,7 @@ func (shape inputShape) passedOver(ctx huma.Context, session bool) error {
 			case value == "" && declared && key.field.Tag.Get("allowEmptyValue") != "true":
 				return refuse(name, "%s is given with no value", name)
 			case declared && parameterType(key.field.Type).Kind() == reflect.Bool && value != "true" && value != "false":
-				return refuse(name, "%s takes true or false", name)
+				return refuse(name, boolWords, name)
 			case !text.Storable(value):
 				return refuse(name, "%s holds %s", name, unstorable)
 			}

@@ -53,6 +53,7 @@ paths:
   - packages/envoy/internal/dispatch/platform/keyset
   - packages/envoy/internal/dispatch/platform/ownerrule
   - packages/envoy/internal/dispatch/platform/ownhistory
+  - packages/envoy/internal/dispatch/platform/resource
   - packages/envoy/internal/dispatch/platform/serverlog
   - packages/envoy/internal/dispatch/horizontest
   - packages/envoy/internal/dispatch/pgchannels
@@ -65,6 +66,7 @@ paths:
   - packages/envoy/internal/dispatch/api/indexretirement
   - packages/envoy/internal/dispatch/api/continuation
   - packages/envoy/internal/dispatch/apirefusal
+  - packages/envoy/internal/dispatch/routes/v2
   - packages/envoy/internal/dispatch/model/platform_model.go
   - packages/envoy/internal/dispatch/architecture/notes
   - packages/envoy/cmd/dispatch-grant
@@ -73,7 +75,7 @@ paths:
   - packages/envoy/internal/tests3
   - packages/envoy/internal/dispatch/api/core/server_events_state.go
   - packages/envoy/internal/dispatch/api/core/server_source_maps_state.go
-  - packages/envoy/internal/dispatch/api/apitest/testserver/module_platform.go
+  - packages/envoy/internal/dispatch/api/apitest/routedrives/module_platform.go
   - packages/envoy/internal/dispatch/api/testdata/issue_key_census/platform.txt
   - packages/envoy/internal/dispatch/api/tests/sight/module_platform_test.go
   - packages/envoy/internal/dispatch/api/tests/issues/module_platform_test.go

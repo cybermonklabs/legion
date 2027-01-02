@@ -8,14 +8,15 @@ import (
 	"net/url"
 	"path"
 	"strings"
+
+	v2routes "github.com/sjawhar/envoy/internal/dispatch/routes/v2"
 )
 
-//go:embed v2/ended v2/going
+//go:embed v2/ended
 var v2RouteFiles embed.FS
 
 const (
 	endedV2Dir    = "v2/ended"
-	goingV2Dir    = "v2/going"
 	endedV2Readme = "README.md"
 )
 
@@ -29,12 +30,12 @@ const (
 )
 
 // EndedV2Routes maps each route of v2/ended, as "METHOD /api/v2/...", to the line of its file.
-var EndedV2Routes = mustLoadSuccessors(endedV2Dir)
+var EndedV2Routes = mustLoadEndedRoutes()
 
-var goingV2Routes = mustLoadSuccessors(goingV2Dir)
+var goingV2Routes = v2routes.Successors()
 
-func mustLoadSuccessors(dir string) map[string]string {
-	successors, err := loadSuccessors(v2RouteFiles, dir)
+func mustLoadEndedRoutes() map[string]string {
+	successors, err := loadSuccessors(v2RouteFiles, endedV2Dir)
 	if err != nil {
 		panic(err)
 	}

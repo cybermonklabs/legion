@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -25,7 +26,7 @@ const (
 
 type sightRoleHolders struct {
 	roleresolution.Windows
-	f *testserver.SightFixture
+	f *routedrives.SightFixture
 }
 
 func (h sightRoleHolders) RoleClaim(_ context.Context, role string) (roleresolution.RoleClaim, error) {
@@ -42,7 +43,7 @@ func (h sightRoleHolders) LastSeenEntry(context.Context, string) roleresolution.
 	return roleresolution.SessionEntry{UpdatedAt: time.Now().UnixMilli()}
 }
 
-func nameSightRecipients(tour *testserver.RouteTour, f *testserver.SightFixture) {
+func nameSightRecipients(tour *testserver.RouteTour, f *routedrives.SightFixture) {
 	holders := sightRoleHolders{f: f}
 	deps := outbox.Deps{Store: tour.Database, RoleClaims: holders, Sessions: holders}
 	api.ServerDepsForTest(tour.Served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {

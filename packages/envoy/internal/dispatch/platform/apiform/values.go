@@ -65,19 +65,14 @@ func QueryBool(query url.Values, field string, trim, readFirst bool) (value, pre
 	return false, true, false
 }
 
-// CapExceeded names how far a text field is over its cap so one trim lands:
-// "<field> is N characters over the M-character limit (L/M)". Lengths are UTF-16 units
-// (text.Units16).
+// CapExceeded is apicode.PastLength, for a handler that measures the field itself.
 func CapExceeded(field string, length, limit int) *apicode.Refused {
-	return apicode.Refuse(apicode.CapExceeded,
-		"%s is %d characters over the %d-character limit (%d/%d)", field, length-limit, limit, length, limit)
+	return apicode.PastLength(field, length, limit)
 }
 
-// CountExceeded is CapExceeded for item counts (options, labels), under the code of the
-// field it counts.
+// CountExceeded is apicode.PastCount, for a handler that counts the items itself.
 func CountExceeded(code apicode.Code, field string, count, limit int) *apicode.Refused {
-	return apicode.Refuse(code,
-		"%s is %d over the %d-item limit (%d/%d)", field, count-limit, limit, count, limit)
+	return apicode.PastCount(code, field, count, limit)
 }
 
 // IDPathProblem is how a route refuses a path id that names nothing, worded once so every route

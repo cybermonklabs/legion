@@ -521,10 +521,12 @@ type Refusal struct {
 }
 
 // DecodeRefusal reads the body of an answer that is not 2xx. A body that carries no code, such as
-// the page of a proxy before the broker, is no refusal of the broker's, and an error.
+// the page of a proxy before the broker, is no refusal of the broker's, and an error. A member of another
+// type than its field's is left out, so the code beside it stands.
 func DecodeRefusal(body []byte) (Refusal, error) {
 	var refusal Refusal
-	if err := json.Unmarshal(body, &refusal); err != nil {
+	var mistyped *json.UnmarshalTypeError
+	if err := json.Unmarshal(body, &refusal); err != nil && !errors.As(err, &mistyped) {
 		return Refusal{}, fmt.Errorf("read the broker's refusal: %w", err)
 	}
 	if refusal.Code == "" {

@@ -123,8 +123,8 @@ var mergeBotDayRefusals = []apicode.Refusal{
 var mergeBotGroupDayRefusals = append(slices.Clone(mergeBotDayRefusals),
 	apicode.Refusal{Condition: apicode.MergeBotDayBeforeRetention, Code: apicode.MergeBotDayNotKept})
 
-func parseMergeBotDay(w http.ResponseWriter, r *http.Request) (repo string, day time.Time, ok bool) {
-	return parseMergeBotDayQuery(w, r, core.V2Query[mergeBotDayQuery](r))
+func (s *Server) parseMergeBotDay(w http.ResponseWriter, r *http.Request) (repo string, day time.Time, ok bool) {
+	return s.parseMergeBotDayQuery(w, r, core.V2Query[mergeBotDayQuery](r))
 }
 
 func parseReportRepo(w http.ResponseWriter, r *http.Request, raw string) (repo string, ok bool) {
@@ -136,14 +136,14 @@ func parseReportRepo(w http.ResponseWriter, r *http.Request, raw string) (repo s
 	return owner + "/" + name, true
 }
 
-func parseMergeBotDayQuery(w http.ResponseWriter, r *http.Request, query mergeBotDayQuery) (repo string, day time.Time, ok bool) {
+func (s *Server) parseMergeBotDayQuery(w http.ResponseWriter, r *http.Request, query mergeBotDayQuery) (repo string, day time.Time, ok bool) {
 	repo, ok = parseReportRepo(w, r, query.Repo)
 	if !ok {
 		return "", time.Time{}, false
 	}
 	day, err := time.Parse(time.DateOnly, query.Day)
 	if err != nil {
-		core.WriteError(w, r, apicode.InvalidQuery, fmt.Sprintf("day must be a UTC date, YYYY-MM-DD (got %q)", query.Day))
+		s.WriteHandlerError(w, r, core.InputErrorf("day", apicode.InvalidQuery, "day must be a UTC date, YYYY-MM-DD (got %q)", query.Day))
 		return "", time.Time{}, false
 	}
 	return repo, day, true

@@ -91,19 +91,24 @@ func holdsObject(r *http.Request, typ reflect.Type, sent []byte) bool {
 }
 
 func undeclaredInForm(typ reflect.Type, form map[string][]string) []string {
+	names := inAnyCase
 	var undeclared []string
 	declared := declaredMembers(typ)
 	for _, name := range slices.Sorted(maps.Keys(declared)) {
 		if given := form[name]; len(given) == 1 {
-			undeclared = append(undeclared, undeclaredIn(name, declared[name], json.RawMessage(given[0]))...)
+			undeclared = append(undeclared, names.undeclaredIn(name, declared[name], json.RawMessage(given[0]))...)
 		}
 	}
 	return undeclared
 }
 
 func undeclaredInBody(r *http.Request, route core.ApiRoute, typ reflect.Type, sent []byte) []string {
+	names := inAnyCase
+	if route.HumaReads {
+		names = asDeclared
+	}
 	if typ != nil && typ.Kind() != reflect.Struct {
-		return undeclaredIn("", typ, sent)
+		return names.undeclaredIn("", typ, sent)
 	}
 	declared := map[string]reflect.Type{}
 	if typ != nil {
@@ -124,10 +129,19 @@ func undeclaredInBody(r *http.Request, route core.ApiRoute, typ reflect.Type, se
 			declared[name] = nil
 		}
 	}
-	return undeclaredBeside("", declared, sent)
+	return names.undeclaredBeside("", declared, sent)
 }
 
-func undeclaredIn(path string, typ reflect.Type, sent json.RawMessage) []string {
+// memberNames is how the reader of a body takes the name of a member: the server's decoder in any case, and
+// Huma as it is declared.
+type memberNames int
+
+const (
+	inAnyCase memberNames = iota
+	asDeclared
+)
+
+func (names memberNames) undeclaredIn(path string, typ reflect.Type, sent json.RawMessage) []string {
 	for typ != nil && typ.Kind() == reflect.Pointer {
 		typ = typ.Elem()
 	}
@@ -145,11 +159,11 @@ func undeclaredIn(path string, typ reflect.Type, sent json.RawMessage) []string 
 			}
 			maps.Copy(declared, declaredMembers(arm))
 		}
-		return undeclaredBeside(path, declared, sent)
+		return names.undeclaredBeside(path, declared, sent)
 	case reflect.Map:
 		members, _ := core.BodyMembers(sent)
 		for _, member := range members {
-			undeclared = append(undeclared, undeclaredIn(memberPath(path, member.Name), typ.Elem(), member.Value)...)
+			undeclared = append(undeclared, names.undeclaredIn(memberPath(path, member.Name), typ.Elem(), member.Value)...)
 		}
 	case reflect.Slice, reflect.Array:
 		var items []json.RawMessage
@@ -157,18 +171,18 @@ func undeclaredIn(path string, typ reflect.Type, sent json.RawMessage) []string 
 			return nil
 		}
 		for index, item := range items {
-			undeclared = append(undeclared, undeclaredIn(fmt.Sprintf("%s[%d]", path, index), typ.Elem(), item)...)
+			undeclared = append(undeclared, names.undeclaredIn(fmt.Sprintf("%s[%d]", path, index), typ.Elem(), item)...)
 		}
 	}
 	return undeclared
 }
 
-func undeclaredBeside(path string, declared map[string]reflect.Type, sent []byte) []string {
+func (names memberNames) undeclaredBeside(path string, declared map[string]reflect.Type, sent []byte) []string {
 	var undeclared []string
 	members, _ := core.BodyMembers(sent)
 	for _, member := range members {
-		if typ, held := memberNamed(declared, member.Name); held {
-			undeclared = append(undeclared, undeclaredIn(memberPath(path, member.Name), typ, member.Value)...)
+		if typ, held := names.memberNamed(declared, member.Name); held {
+			undeclared = append(undeclared, names.undeclaredIn(memberPath(path, member.Name), typ, member.Value)...)
 		} else {
 			undeclared = append(undeclared, memberPath(path, member.Name))
 		}
@@ -176,12 +190,12 @@ func undeclaredBeside(path string, declared map[string]reflect.Type, sent []byte
 	return undeclared
 }
 
-func memberNamed(declared map[string]reflect.Type, name string) (reflect.Type, bool) {
+func (names memberNames) memberNamed(declared map[string]reflect.Type, name string) (reflect.Type, bool) {
 	if typ, held := declared[name]; held {
 		return typ, true
 	}
 	for stated, typ := range declared {
-		if strings.EqualFold(stated, name) {
+		if names == inAnyCase && strings.EqualFold(stated, name) {
 			return typ, true
 		}
 	}

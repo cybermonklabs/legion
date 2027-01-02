@@ -124,7 +124,7 @@ func TestARefusalBehindASwitchNamesTheAddressThatWasCalled(t *testing.T) {
 	session := "token-" + uuid.NewString()
 	rig.Broker.Says(session, apitest.PersonScopedTokenAnswer(caller.Jkt))
 	requireRefused(t, "a token of one session at the address of another", rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/made-up-files/ses-another", session, map[string]any{"name": "one.md", "content": "# One\n"})),
-		http.StatusForbidden, "SESSION_SCOPE", "POST /api/v2/made-up-files/{holder}")
+		http.StatusForbidden, "ACTOR_SESSION_MISMATCH", "POST /api/v2/made-up-files/{holder}")
 }
 
 // A route with cases answers under /api/internal too, alone there or beside its public address. A

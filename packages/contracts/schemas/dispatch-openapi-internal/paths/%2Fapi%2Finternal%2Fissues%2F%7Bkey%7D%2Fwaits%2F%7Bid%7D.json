@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Declare a wait on the named revision of an ask of this issue. The issue's current architect, using its proven session, names the exact ask and revision. The first matching action or the optional deadline ends the wait. A person can answer before registration. A retry must match the original declaration, including its deadline. A daemon can declare a wait for an exact current task launch. Such a wait can say with own_job whether the agent waits for a background job of its own.",
+    "description": "Declare a wait on the named revision of an ask of this issue. The issue's current architect, using its proven session, names the exact ask and revision. The first matching action or the optional deadline ends the wait. A person can answer before registration. A retry must match the original declaration, including its deadline. A daemon or the worker whose key is bound to the launch can declare a wait for an exact current task launch. A worker supplies the wait UUID in Idempotency-Key and repeats the same body to recover the original reply. Such a wait can say with own_job whether the agent waits for a background job of its own.",
     "operationId": "putApiInternalIssuesByKeyWaitsById",
     "parameters": [
       {
@@ -134,6 +134,9 @@
                   "$ref": "#/components/schemas/ProblemWithInvocationSteps"
                 },
                 {
+                  "$ref": "#/components/schemas/InputRefusedBodyProblemWithInvocationSteps"
+                },
+                {
                   "$ref": "#/components/schemas/UndeclaredMembersBodyProblemWithInvocationSteps"
                 }
               ]
@@ -173,9 +176,6 @@
       "INTERNAL": 500,
       "INVALID_ASK": 400,
       "INVALID_INPUT": 400,
-      "INVALID_JSON": 400,
-      "INVALID_QUERY": 400,
-      "INVALID_UTF8": 400,
       "ISSUE_CHANGED": 409,
       "ISSUE_CLOSED": 409,
       "ISSUE_NOT_FOUND": 404,
@@ -186,7 +186,6 @@
       "KEY_REUSED": 422,
       "LOGIN_CHANGED": 409,
       "NO_IDENTITY": 401,
-      "NUL_CHARACTER": 400,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
       "PROJECT_SCOPE": 403,

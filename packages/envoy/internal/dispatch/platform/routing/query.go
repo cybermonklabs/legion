@@ -90,6 +90,15 @@ type QueryKeyUnknownBody struct {
 	Declared []string `json:"declared"`
 }
 
+// InputRefusedBody is the refusal of a value that does not fit (apicode.InvalidInput). Input names it
+// as the request does: a query key, a header, a name in the route's path, or the path of a member of the
+// body. It is absent where the refusal is about no one value, such as a body that is no JSON.
+type InputRefusedBody struct {
+	Code  string `json:"code"`
+	Error string `json:"error"`
+	Input string `json:"input,omitempty"`
+}
+
 // UndeclaredMembersBody is the refusal of a write that asked for the strict reading. Undeclared names
 // each member of the body by its path, such as ops[2].titel, and each field of an upload's form.
 type UndeclaredMembersBody struct {
@@ -527,6 +536,12 @@ func (schema QuerySchema) HoldIncludedPage(query reflect.Value, values map[strin
 	return nil
 }
 
+const (
+	timeWords   = "%s must be an RFC3339 time, such as 2026-11-17T09:00:00Z"
+	boolWords   = "%s takes true or false"
+	base64Words = "%s takes base64 text"
+)
+
 func (field QueryField) parse(raw string, into reflect.Value) *QueryRefusal {
 	switch {
 	case into.Type() == querySortType():
@@ -538,7 +553,7 @@ func (field QueryField) parse(raw string, into reflect.Value) *QueryRefusal {
 	case into.Type() == TimeType():
 		at, err := time.Parse(time.RFC3339, raw)
 		if err != nil {
-			return queryRefusalf(apicode.InvalidQuery, "%s must be an RFC3339 time, such as 2026-11-17T09:00:00Z", field.Key)
+			return queryRefusalf(apicode.InvalidQuery, timeWords, field.Key)
 		}
 		if at = at.UTC(); at.Year() < 0 || at.Year() > 9999 {
 			return queryRefusalf(apicode.InvalidQuery, "%s must lie in the years 0 to 9999 in UTC", field.Key)
@@ -554,7 +569,7 @@ func (field QueryField) parse(raw string, into reflect.Value) *QueryRefusal {
 		case "true", "false":
 			into.SetBool(raw == "true")
 		default:
-			return queryRefusalf(apicode.InvalidQuery, "%s takes true or false", field.Key)
+			return queryRefusalf(apicode.InvalidQuery, boolWords, field.Key)
 		}
 	default:
 		number, err := strconv.ParseInt(raw, 10, into.Type().Bits())

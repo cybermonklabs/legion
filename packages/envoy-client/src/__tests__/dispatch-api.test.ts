@@ -19,6 +19,18 @@ const NO_ROUTE = {
   error: "no route for GET /api/v1/no-such-route",
   hint: "GET /api/v1 lists every route",
 };
+const MOVE_OF_SESSION = `/api/internal/session-moves/${SESSION}`;
+const RESERVATIONS = [
+  ["POST", "/api/v2/session-moves"],
+  ["PUT", MOVE_OF_SESSION],
+] as const;
+const NO_MOVE_ROUTE = {
+  title: "Not Found",
+  status: 404,
+  code: "NO_ROUTE",
+  error: `no route for PUT ${MOVE_OF_SESSION}`,
+  hint: "GET /api/internal/openapi describes every call",
+};
 const WHOAMI = {
   session: SESSION,
   owner: null,
@@ -44,12 +56,6 @@ const BINARY_VERSION = "/api/v1/artifacts/01234567-0000-4000-8000-000000000007/v
 const ACCEPTED = "accepted";
 const CUT_JSON = '{"issues": [{"key": "ACME-1"';
 
-const STRICT = "handling=strict";
-
-function preferencesOf(headers: Headers): string[] {
-  return (headers.get("Prefer") ?? "").split(",").map((preference) => preference.trim());
-}
-
 interface Sent {
   readonly method: string;
   readonly url: URL;
@@ -60,164 +66,149 @@ interface Sent {
 function stubDispatch(
   redirectTo = "http://127.0.0.1:9",
   reservationStatus?: number,
-  readsStrictly = true
+  reservationRefusal?: object
 ): { url: string; sent: Sent[] } {
   const sent: Sent[] = [];
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
     fetch: async (request) => {
-      const response = await answerTo(request);
-      if (readsStrictly && preferencesOf(request.headers).includes(STRICT)) {
-        response.headers.append("Preference-Applied", 'return=representation; include="x"');
-        response.headers.append("Preference-Applied", STRICT);
+      const url = new URL(request.url);
+      sent.push({
+        method: request.method,
+        url,
+        headers: new Headers(request.headers),
+        body: await request.text(),
+      });
+      switch (url.pathname) {
+        case "/api/v1":
+          return Response.json({ routes: ["GET /api/v1/whoami"] });
+        case "/api/v1/whoami":
+          return Response.json(WHOAMI);
+        case "/api/v2/me":
+          return Response.json(WHOAMI);
+        case "/api/v2/no-such-issue":
+          return Response.json(
+            { title: "Not Found", status: 404, code: "ISSUE_NOT_FOUND", error: "issue not found" },
+            { status: 404, headers: { "Content-Type": "application/problem+json" } }
+          );
+        case "/api/v1/signed-out":
+          return Response.json(NO_IDENTITY, { status: 401 });
+        case "/api/v1/no-such-route":
+          return Response.json(NO_ROUTE, { status: 404 });
+        case "/api/v1/proxied":
+          return new Response(PROXY_PAGE, {
+            status: 502,
+            headers: { "Content-Type": "text/html" },
+          });
+        case "/api/v2/session-moves":
+        case MOVE_OF_SESSION: {
+          const body = sent.at(-1)?.body;
+          if (reservationStatus !== undefined) {
+            return Response.json(
+              reservationRefusal ?? {
+                ...JSON.parse(body ?? "{}"),
+                error: body,
+                code: "OVERLOADED",
+              },
+              { status: reservationStatus }
+            );
+          }
+          return Response.json({ session_id: "example", sandbox_uid: "example" }, { status: 201 });
+        }
+        // one code word, two statuses: the case a reader cannot settle from the word
+        case "/api/v1/outside-its-schema":
+          return Response.json(
+            { code: "DOC_SCHEMA", error: "the stored tree is outside its schema" },
+            { status: 409 }
+          );
+        case "/api/v1/schema-failed":
+          return Response.json(
+            { code: "DOC_SCHEMA", error: "the stored tree is outside its schema" },
+            { status: 500 }
+          );
+        case "/api/v1/foreign":
+          return Response.json(FOREIGN_JSON, { status: 503 });
+        case "/api/v1/nothing":
+          return new Response(null, { status: 204 });
+        case "/api/v1/moved":
+          return new Response(null, {
+            status: 307,
+            headers: { Location: `${redirectTo}/api/v1/whoami` },
+          });
+        case DOCUMENT_VERSION:
+          return url.searchParams.get("download") === "true"
+            ? fileVersion(new TextEncoder().encode(MARKDOWN), "text/markdown; charset=utf-8")
+            : Response.json(DOCUMENT);
+        case PICTURE_VERSION:
+          return fileVersion(PNG, "image/png");
+        case DATA_VERSION:
+          return fileVersion(DATA_JSON, JSON_FILE_TYPE);
+        case STRING_VERSION:
+          return fileVersion(STRING_JSON, JSON_FILE_TYPE);
+        case LIST_VERSION:
+          return fileVersion(LIST_JSON, JSON_FILE_TYPE);
+        case BINARY_VERSION:
+          return fileVersion(BINARY, "application/octet-stream");
+        case "/api/v1/cut":
+          return new Response(CUT_JSON, { headers: { "Content-Type": "application/json" } });
+        case "/api/v1/duplicate-top":
+          return new Response('{"kind":"user","kind":"agent"}', {
+            headers: { "Content-Type": "application/json" },
+          });
+        case "/api/v1/duplicate-nested":
+          return new Response('{"actors":[{"kind":"user","k\\u0069nd":"agent"}]}', {
+            headers: { "Content-Type": "application/json" },
+          });
+        case "/api/v1/duplicate-long":
+          return new Response(`{"label":"${"x".repeat(8 * 1024 * 1024)}","kind":1,"kind":2}`, {
+            headers: { "Content-Type": "application/json" },
+          });
+        case "/api/v1/duplicate-control":
+          return new Response('{"kind":"agent"}', {
+            headers: { "Content-Type": "application/json" },
+          });
+        case "/api/v1/duplicate-scopes":
+          return new Response('{"kind":"agent","actors":[{"kind":"user"},{"kind":"agent"}]}', {
+            headers: { "Content-Type": "application/json" },
+          });
+        case "/api/v1/duplicate-proof": {
+          const key = JSON.stringify(request.headers.get("DPoP"));
+          return new Response(`{${key}:1,${key}:2}`, {
+            status: 400,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        case "/api/v1/duplicate-write":
+          return new Response('{"kind":"user","kind":"agent"}', {
+            status: Number(url.searchParams.get("status")),
+            headers: { "Content-Type": "application/json" },
+          });
+        case "/api/v1/duplicate-escaped-proof": {
+          const proof = JSON.stringify(request.headers.get("DPoP")).replace("e", "\\u0065");
+          return new Response(`{"proof":${proof},"kind":"user","kind":"agent"}`, {
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        case "/api/v1/empty":
+          return new Response("", { headers: { "Content-Type": "application/json" } });
+        case "/api/v1/accepted":
+          return new Response(ACCEPTED, { headers: { "Content-Type": "text/plain" } });
+        case "/api/v1/echo-token": {
+          const token = request.headers.get("Authorization")?.split(" ")[1];
+          return new Response(`echoed request token: ${token}`, {
+            headers: { "Content-Type": "text/plain" },
+          });
+        }
+        case "/api/v1/echo-proof":
+          return new Response(`you sent DPoP: ${request.headers.get("DPoP")}`, {
+            headers: { "Content-Type": "text/plain" },
+          });
+        default:
+          return Response.json({ method: request.method, path: url.pathname });
       }
-      return response;
     },
   });
-  const answerTo = async (request: Request): Promise<Response> => {
-    const url = new URL(request.url);
-    sent.push({
-      method: request.method,
-      url,
-      headers: new Headers(request.headers),
-      body: await request.text(),
-    });
-    switch (url.pathname) {
-      case "/api/v1":
-        return Response.json({ routes: ["GET /api/v1/whoami"] });
-      case "/api/v1/whoami":
-        return Response.json(WHOAMI);
-      case "/api/v2/me":
-        return Response.json(WHOAMI);
-      case "/api/v2/misspelled":
-        return Response.json(
-          {
-            title: "Bad Request",
-            status: 400,
-            code: "INVALID_INPUT",
-            error: "this route does not declare ops[2].titel, and nothing was written",
-            undeclared: ["ops[2].titel"],
-          },
-          { status: 400, headers: { "Content-Type": "application/problem+json" } }
-        );
-      case "/api/v2/nothing":
-        return new Response(null, { status: 204 });
-      case "/api/v2/no-such-issue":
-        return Response.json(
-          { title: "Not Found", status: 404, code: "ISSUE_NOT_FOUND", error: "issue not found" },
-          { status: 404, headers: { "Content-Type": "application/problem+json" } }
-        );
-      case "/api/v1/signed-out":
-        return Response.json(NO_IDENTITY, { status: 401 });
-      case "/api/v1/no-such-route":
-        return Response.json(NO_ROUTE, { status: 404 });
-      case "/api/v1/proxied":
-        return new Response(PROXY_PAGE, {
-          status: 502,
-          headers: { "Content-Type": "text/html" },
-        });
-      case "/api/v2/session-moves": {
-        const body = sent.at(-1)?.body;
-        if (reservationStatus !== undefined) {
-          return Response.json(
-            { ...JSON.parse(body ?? "{}"), error: body, code: "OVERLOADED" },
-            { status: reservationStatus }
-          );
-        }
-        return Response.json({ session_id: "example", sandbox_uid: "example" }, { status: 201 });
-      }
-      case "/api/v1/outside-its-schema":
-        return Response.json(
-          { code: "DOC_SCHEMA", error: "the stored tree is outside its schema" },
-          { status: 409 }
-        );
-      case "/api/v1/schema-failed":
-        return Response.json(
-          { code: "DOC_SCHEMA", error: "the stored tree is outside its schema" },
-          { status: 500 }
-        );
-      case "/api/v1/foreign":
-        return Response.json(FOREIGN_JSON, { status: 503 });
-      case "/api/v1/nothing":
-        return new Response(null, { status: 204 });
-      case "/api/v1/moved":
-        return new Response(null, {
-          status: 307,
-          headers: { Location: `${redirectTo}/api/v1/whoami` },
-        });
-      case DOCUMENT_VERSION:
-        return url.searchParams.get("download") === "true"
-          ? fileVersion(new TextEncoder().encode(MARKDOWN), "text/markdown; charset=utf-8")
-          : Response.json(DOCUMENT);
-      case PICTURE_VERSION:
-        return fileVersion(PNG, "image/png");
-      case DATA_VERSION:
-        return fileVersion(DATA_JSON, JSON_FILE_TYPE);
-      case STRING_VERSION:
-        return fileVersion(STRING_JSON, JSON_FILE_TYPE);
-      case LIST_VERSION:
-        return fileVersion(LIST_JSON, JSON_FILE_TYPE);
-      case BINARY_VERSION:
-        return fileVersion(BINARY, "application/octet-stream");
-      case "/api/v1/cut":
-        return new Response(CUT_JSON, { headers: { "Content-Type": "application/json" } });
-      case "/api/v1/duplicate-top":
-        return new Response('{"kind":"user","kind":"agent"}', {
-          headers: { "Content-Type": "application/json" },
-        });
-      case "/api/v1/duplicate-nested":
-        return new Response('{"actors":[{"kind":"user","k\\u0069nd":"agent"}]}', {
-          headers: { "Content-Type": "application/json" },
-        });
-      case "/api/v1/duplicate-long":
-        return new Response(`{"label":"${"x".repeat(8 * 1024 * 1024)}","kind":1,"kind":2}`, {
-          headers: { "Content-Type": "application/json" },
-        });
-      case "/api/v1/duplicate-control":
-        return new Response('{"kind":"agent"}', {
-          headers: { "Content-Type": "application/json" },
-        });
-      case "/api/v1/duplicate-scopes":
-        return new Response('{"kind":"agent","actors":[{"kind":"user"},{"kind":"agent"}]}', {
-          headers: { "Content-Type": "application/json" },
-        });
-      case "/api/v1/duplicate-proof": {
-        const key = JSON.stringify(request.headers.get("DPoP"));
-        return new Response(`{${key}:1,${key}:2}`, {
-          status: 400,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      case "/api/v1/duplicate-write":
-        return new Response('{"kind":"user","kind":"agent"}', {
-          status: Number(url.searchParams.get("status")),
-          headers: { "Content-Type": "application/json" },
-        });
-      case "/api/v1/duplicate-escaped-proof": {
-        const proof = JSON.stringify(request.headers.get("DPoP")).replace("e", "\\u0065");
-        return new Response(`{"proof":${proof},"kind":"user","kind":"agent"}`, {
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      case "/api/v1/empty":
-        return new Response("", { headers: { "Content-Type": "application/json" } });
-      case "/api/v1/accepted":
-        return new Response(ACCEPTED, { headers: { "Content-Type": "text/plain" } });
-      case "/api/v1/echo-token": {
-        const token = request.headers.get("Authorization")?.split(" ")[1];
-        return new Response(`echoed request token: ${token}`, {
-          headers: { "Content-Type": "text/plain" },
-        });
-      }
-      case "/api/v1/echo-proof":
-        return new Response(`you sent DPoP: ${request.headers.get("DPoP")}`, {
-          headers: { "Content-Type": "text/plain" },
-        });
-      default:
-        return Response.json({ method: request.method, path: url.pathname });
-    }
-  };
   servers.push(server);
   return { url: `http://127.0.0.1:${server.port}`, sent };
 }
@@ -443,26 +434,43 @@ describe("a request", () => {
     }
   );
 
-  test.each([400, 429, 201])(
-    "a reservation response with status %d cannot disclose its body",
-    async (status) => {
-      const broker = stubBroker(300);
-      const server = stubDispatch(undefined, status);
-      const env = sessionEnvironment(broker.url, server.url, tempDir());
-      const canary = "unprinted_reservation_proof_canary_12345678";
-      const body = JSON.stringify({ sandbox_uid: "example", registration_proof: canary });
-      const ran = await dispatch(
-        ["api", "--method", "POST", "--path", "/api/v2/session-moves", "--body-file", "-"],
-        env,
-        body
-      );
-      expect(ran.code).toBe(status === 201 ? 0 : 1);
-      expect(server.sent.at(-1)?.body === body).toBe(true);
-      const output = ran.stdout + ran.stderr;
-      expect(output.includes(canary)).toBe(false);
-      expect(output).toContain(String(status));
-    }
-  );
+  test.each(
+    RESERVATIONS.flatMap(([method, path]) =>
+      [400, 404, 429, 201].map((status) => [method, path, status] as const)
+    )
+  )("the answer of %s %s with status %d cannot disclose its body", async (method, path, status) => {
+    const broker = stubBroker(300);
+    const server = stubDispatch(undefined, status);
+    const env = sessionEnvironment(broker.url, server.url, tempDir());
+    const canary = "unprinted_reservation_proof_canary_12345678";
+    const body = JSON.stringify({ sandbox_uid: "example", registration_proof: canary });
+    const ran = await dispatch(
+      ["api", "--method", method, "--path", path, "--body-file", "-"],
+      env,
+      body
+    );
+    expect(ran.code).toBe(status === 201 ? 0 : 1);
+    expect(server.sent.map((sent) => sent.body)).toEqual([body]);
+    const output = ran.stdout + ran.stderr;
+    expect(output.includes(canary)).toBe(false);
+    expect(output).toContain(String(status));
+    expect(output).not.toContain("NO_ROUTE");
+  });
+
+  test("a reservation at an address that the server does not serve yet says NO_ROUTE", async () => {
+    const broker = stubBroker(300);
+    const server = stubDispatch(undefined, 404, NO_MOVE_ROUTE);
+    const ran = await dispatch(
+      ["api", "--method", "PUT", "--path", MOVE_OF_SESSION, "--body-file", "-"],
+      sessionEnvironment(broker.url, server.url, tempDir()),
+      "{}"
+    );
+    expect(ran.code).toBe(1);
+    expect(ran.stdout.trim()).toBe(
+      "Dispatch session move reservation response body omitted (HTTP 404 NO_ROUTE)"
+    );
+    expect(server.sent).toHaveLength(1);
+  });
 
   test("a note of the command's own goes to standard error, so standard output holds the answer alone", async () => {
     const broker = stubBroker(300);
@@ -481,34 +489,43 @@ describe("a request", () => {
     chmodSync(unwritable, 0o700);
   });
 
-  test("POST /api/v2/session-moves carries stdin and the caller's Dispatch credential", async () => {
+  test.each(RESERVATIONS)(
+    "%s %s carries stdin and the caller's Dispatch credential",
+    async (method, path) => {
+      const broker = stubBroker(300);
+      const server = stubDispatch();
+      const env = sessionEnvironment(broker.url, server.url, tempDir());
+      const body = '{"sandbox_uid":"019a0000-1234-7000-8000-000000000003"}';
+      const ran = await dispatch(
+        ["api", "--method", method, "--path", path, "--body-file", "-"],
+        env,
+        body
+      );
+      expect(ran.code, ran.stdout).toBe(0);
+      expect(ran.stdinReads).toBe(1);
+      expect(server.sent.map((sent) => [sent.method, sent.url.pathname, sent.body])).toEqual([
+        [method, path, body],
+      ]);
+      const [sent] = server.sent;
+      expect(sent?.headers.get("Authorization")).toStartWith("DPoP ");
+      expect(sent?.headers.has("Idempotency-Key")).toBe(false);
+      expect(claimsOf(sent?.headers.get("DPoP") ?? null)["htu"]).toBe(`${server.url}${path}`);
+    }
+  );
+
+  test.each([
+    ["POST", "/api/v2/session-moves/consume"],
+    ["PATCH", MOVE_OF_SESSION],
+    ["GET", "/api/internal/search-coverage"],
+  ] as const)("%s %s is not sent", async (method, path) => {
     const broker = stubBroker(300);
     const server = stubDispatch();
-    const env = sessionEnvironment(broker.url, server.url, tempDir());
-    const body = '{"sandbox_uid":"019a0000-1234-7000-8000-000000000003"}';
     const ran = await dispatch(
-      ["api", "--method", "POST", "--path", "/api/v2/session-moves", "--body-file", "-"],
-      env,
-      body
+      ["api", ...(method === "GET" ? [] : ["--method", method]), "--path", path],
+      sessionEnvironment(broker.url, server.url, tempDir())
     );
-    expect(ran.code, ran.stdout).toBe(0);
-    expect(ran.stdinReads).toBe(1);
-    expect(server.sent.map((sent) => [sent.url.pathname, sent.body])).toEqual([
-      ["/api/v2/session-moves", body],
-    ]);
-    const [sent] = server.sent;
-    expect(sent?.method).toBe("POST");
-    expect(sent?.headers.get("Authorization")).toStartWith("DPoP ");
-    expect(claimsOf(sent?.headers.get("DPoP") ?? null)["htu"]).toBe(
-      `${server.url}/api/v2/session-moves`
-    );
-    const consume = await dispatch(
-      ["api", "--method", "POST", "--path", "/api/v2/session-moves/consume", "--body-file", "-"],
-      env,
-      body
-    );
-    expect(consume.code).toBe(2);
-    expect(server.sent).toHaveLength(1);
+    expect(ran.code).toBe(2);
+    expect(server.sent).toHaveLength(0);
   });
 
   test("a GET with a query sends the query and signs the URL without it", async () => {
@@ -1081,26 +1098,23 @@ describe("with no host", () => {
     expect(broker.trades).toHaveLength(0);
   });
 
-  test.each([
-    ["a session", sessionEnvironment],
-    ["a job", jobEnvironment],
-  ] as const)(
-    "reservation --dry-run cannot disclose the request body of %s",
-    async (_caller, environment) => {
+  test.each(
+    RESERVATIONS.flatMap(([method, path]) =>
+      (
+        [
+          ["a session", sessionEnvironment],
+          ["a job", jobEnvironment],
+        ] as const
+      ).map(([caller, environment]) => [method, path, caller, environment] as const)
+    )
+  )(
+    "%s %s --dry-run cannot disclose the request body of %s",
+    async (method, path, _caller, environment) => {
       const broker = stubBroker(300);
       const server = stubDispatch();
       const canary = "unprinted_reservation_dry_run_canary_123456";
       const ran = await dispatch(
-        [
-          "api",
-          "--method",
-          "POST",
-          "--path",
-          "/api/v2/session-moves",
-          "--body-file",
-          "-",
-          "--dry-run",
-        ],
+        ["api", "--method", method, "--path", path, "--body-file", "-", "--dry-run"],
         environment(broker.url, server.url, tempDir()),
         JSON.stringify({ sandbox_uid: "example", registration_proof: canary })
       );
@@ -1311,66 +1325,6 @@ describe("each write method", () => {
     expect(server.sent.map((sent) => ({ method: sent.method, path: sent.url.pathname }))).toEqual([
       { method, path },
     ]);
-  });
-});
-
-describe("unknown members of a write's body", () => {
-  const UNCHECKED =
-    "dispatch: warning: this server did not check the body for unknown members. If the name of a member is misspelled, the server ignored that member.\n";
-  const WRITES = [
-    ["an object", "PATCH", "/api/v2/issues/ACME-1"],
-    ["a 204", "DELETE", "/api/v2/nothing"],
-    ["bytes that are no JSON", "POST", "/api/v1/accepted"],
-    ["a reservation", "POST", "/api/v2/session-moves"],
-  ] as const;
-
-  test.each(WRITES)(
-    "every write asks for the strict reading, and one line says where the server did not do it: %s",
-    async (_, method, path) => {
-      const ran = async (readsStrictly: boolean) => {
-        const broker = stubBroker(300);
-        const server = stubDispatch(undefined, undefined, readsStrictly);
-        const written = await dispatch(
-          ["api", "--method", method, "--path", path, "--body-file", "-"],
-          jobEnvironment(broker.url, server.url, tempDir()),
-          "{}"
-        );
-        expect(server.sent.map((sent) => preferencesOf(sent.headers).includes(STRICT))).toEqual([
-          true,
-        ]);
-        return written;
-      };
-      const [current, older] = [await ran(true), await ran(false)];
-      expect({ code: current.code, stderr: current.stderr }).toEqual({ code: 0, stderr: "" });
-      expect({ code: older.code, stderr: older.stderr }).toEqual({ code: 0, stderr: UNCHECKED });
-      expect(older.stdout).toBe(current.stdout);
-    }
-  );
-
-  test("a refusal that names the member exits 1 with its words and no such line", async () => {
-    const broker = stubBroker(300);
-    const server = stubDispatch();
-    const ran = await dispatch(
-      ["api", "--method", "POST", "--path", "/api/v2/misspelled", "--body-file", "-"],
-      jobEnvironment(broker.url, server.url, tempDir()),
-      '{"ops":[{},{},{"titel":"x"}]}'
-    );
-    expect(ran.code).toBe(1);
-    expect(ran.stdout).toBe(
-      "INVALID_INPUT: this route does not declare ops[2].titel, and nothing was written\n"
-    );
-    expect(ran.stderr).toBe("dispatch: status: 400\n");
-  });
-
-  test("a read does not ask for it", async () => {
-    const broker = stubBroker(300);
-    const server = stubDispatch(undefined, undefined, false);
-    const ran = await dispatch(
-      ["api", "--path", "/api/v2/me"],
-      jobEnvironment(broker.url, server.url, tempDir())
-    );
-    expect({ code: ran.code, stderr: ran.stderr }).toEqual({ code: 0, stderr: "" });
-    expect(server.sent.map((sent) => sent.headers.get("Prefer"))).toEqual([null]);
   });
 });
 

@@ -70,6 +70,7 @@ func newRemarks(t *testing.T) *remarks {
 		Policy: routing.Policy{
 			Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightPath, Kind: routing.KindCollection,
 			Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject, Versions: routing.OnlyV2,
+			Refusals: []apicode.Refusal{{Condition: apicode.ProjectMissing, Code: apicode.ProjectNotFound}},
 		},
 	})
 	served.server = apptest.New(t, apptest.WithDatabase(served.database),
@@ -174,7 +175,7 @@ func TestARefusalOfTheHandlerKeepsItsKey(t *testing.T) {
 		{"answered", http.StatusConflict, apicode.AskAnswered},
 		{"answered, as a problem", http.StatusConflict, apicode.AskAnswered},
 		{"gone", http.StatusNotFound, apicode.NotFound},
-		{"unfit", http.StatusBadRequest, apicode.InvalidBody},
+		{"unfit", http.StatusBadRequest, apicode.InvalidInput},
 	} {
 		key := "a-refusal-of-" + strings.ReplaceAll(strings.ReplaceAll(refusal.text, ",", ""), " ", "-")
 		code := codeOf(refusal.code.Name())
@@ -269,6 +270,24 @@ func TestEachWriteThatHumaReadsKeepsItsKey(t *testing.T) {
 			response := httptest.NewRecorder()
 			server.Mux.ServeHTTP(response, request)
 			remarkAnswered(t, method, response, http.StatusOK, fmt.Sprintf(`"runs":%d`, index+1), replayed)
+		}
+	}
+}
+
+// TestANameThatCannotBeStoredIsAnUnknownNameToHumaToo names a project that no project can be named, at an
+// operation that declares its refusal of an unknown project.
+func TestANameThatCannotBeStoredIsAnUnknownNameToHumaToo(t *testing.T) {
+	t.Parallel()
+	served := newRemarks(t)
+	for _, project := range []string{"AC%00ME", "AC%FFME"} {
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v2/projects/"+project+"/scratch-remarks", strings.NewReader(`{"text":"a remark"}`))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set(identity.UserHeader, "alice")
+		response := httptest.NewRecorder()
+		served.server.Mux.ServeHTTP(response, request)
+		remarkAnswered(t, project, response, http.StatusNotFound, codeOf(apicode.ProjectNotFound.Name()), false)
+		if strings.Contains(response.Body.String(), `"input"`) {
+			t.Errorf("%s: the refusal names an input: %s", project, response.Body)
 		}
 	}
 }

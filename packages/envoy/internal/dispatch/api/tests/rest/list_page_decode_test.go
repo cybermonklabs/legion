@@ -3,6 +3,7 @@
 package rest_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -101,6 +102,44 @@ func TestTheV2DecoderOpensThePageOfAListThatDeclaresItsOrders(t *testing.T) {
 		_, err := api.DecodeV2RequestForTest(httptest.NewRequest(http.MethodGet, target, nil), route)
 		if code := refusalCodeOf(err); code != want.Name() {
 			t.Errorf("GET %s: %v, want %s", target, err, want.Name())
+		}
+	}
+}
+
+// TestAListThatFollowsTheCasesRefusesABadPageInTheirCodes holds what a list that pages by next answers
+// where it follows the cases: a limit or an offset that does not fit is INVALID_INPUT with the key's
+// name, and a page_token that does not fit keeps the code of its own case.
+func TestAListThatFollowsTheCasesRefusesABadPageInTheirCodes(t *testing.T) {
+	t.Parallel()
+	route := pagedWidgetRoute(func(row *core.RouteRowForTest) {
+		row.Refusals = []apicode.Refusal{
+			{Condition: apicode.OffsetBesideContinuation, Code: apicode.PageTokenOffset},
+			{Condition: apicode.PageTokenUnreadable, Code: apicode.PageTokenInvalid},
+			{Condition: apicode.ContinuationOfOtherFilters, Code: apicode.PageTokenFilters},
+		}
+	})
+	handler := api.WithMountedRouteForTest(route, core.LoneCRWarnerForTest{}, api.ServerReadV2QueryForTest(
+		&api.ServerForTest{Server: &core.Server{}}, usecases.MustV2DecoderForTest(route),
+		func(_ http.ResponseWriter, r *http.Request) { t.Errorf("GET %s: the handler ran", r.URL) }))
+	next := nextWidgetPage(t, route, "/api/v2/widgets", keyset.Place{keyset.TextValue("b"), keyset.TextValue("W-1")})
+	for target, want := range map[string]struct {
+		code  apicode.Code
+		input string
+	}{
+		"/api/v2/widgets?limit=x":                 {apicode.InvalidInput, "limit"},
+		"/api/v2/widgets?offset=x":                {apicode.InvalidInput, "offset"},
+		"/api/v2/widgets?page_token=bad&offset=0": {apicode.InvalidInput, "offset"},
+		"/api/v2/widgets?page_token=bad":          {apicode.PageTokenInvalid, ""},
+		next + "&project=B":                       {apicode.PageTokenFilters, ""},
+	} {
+		response := httptest.NewRecorder()
+		handler(response, httptest.NewRequest(http.MethodGet, target, nil))
+		var refused struct{ Code, Input string }
+		if err := json.Unmarshal(response.Body.Bytes(), &refused); err != nil {
+			t.Fatalf("GET %s answered %d %s: %v", target, response.Code, response.Body, err)
+		}
+		if response.Code != http.StatusBadRequest || refused.Code != want.code.Name() || refused.Input != want.input {
+			t.Errorf("GET %s answered %d %s with the input %q, want 400 %s with %q", target, response.Code, refused.Code, refused.Input, want.code.Name(), want.input)
 		}
 	}
 }

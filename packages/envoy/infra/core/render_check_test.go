@@ -44,6 +44,14 @@ func deliveryFaultRows() []deliveryFaultRow {
 	firstHoldInto := func(to, from, subject string) func(*testing.T, *natslayout.Layout, *core.Authorization) {
 		return firstHold(func(t *testing.T, l *natslayout.Layout) { layoutServiceImport(t, l, to, from, subject) })
 	}
+	native := func(change func(*testing.T, *natslayout.Layout)) func(*testing.T, *natslayout.Layout, *core.Authorization) {
+		return func(t *testing.T, l *natslayout.Layout, a *core.Authorization) {
+			*a, *l = nativeRenderInput(), declaredStep(t, natslayout.StepNative, productionInputs(t, nil))
+			if change != nil {
+				change(t, l)
+			}
+		}
+	}
 	const (
 		authorityPass     = "notifications.envoy.authority.pass"
 		directGet         = "$JS.API.DIRECT.GET.KV_envoy_role_outcomes.$KV.envoy_role_outcomes.c1"
@@ -68,6 +76,11 @@ func deliveryFaultRows() []deliveryFaultRow {
 		{name: "first-hold/pull-next-same-name", layout: firstHoldInto(jetStream, serving, pullNext)},
 		{"first-hold/service-pair", firstHoldInto(clients, jetStream, notificationsInfo), verify.RuleDoubleDelivery, "service-pair", clients, notificationsInfo},
 		{"first-hold/server-import-reset", firstHoldInto(jetStream, serving, outcomesReset), verify.RuleDoubleDelivery, "server-import", jetStream, outcomesReset},
+
+		{name: "native/declaration", layout: native(nil)},
+		{"native/service-pair-from-a-third-account", native(func(t *testing.T, l *natslayout.Layout) {
+			layoutServiceImport(t, l, clients, natslayout.MailboxesAccount, natslayout.ReadServiceAnswers)
+		}), verify.RuleDoubleDelivery, "service-pair", clients, natslayout.ReadServiceAnswers},
 
 		{"server-import-reset", serviceInto(outcomesReset), verify.RuleDoubleDelivery, "server-import", jetStream, outcomesReset},
 		{"server-import-by-wildcard", serviceInto("$JS.>"), verify.RuleDoubleDelivery, "server-import", jetStream, "$JS.>"},

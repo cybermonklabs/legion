@@ -118,6 +118,9 @@
                   "$ref": "#/components/schemas/ProblemWithInvocationSteps"
                 },
                 {
+                  "$ref": "#/components/schemas/InputRefusedBodyProblemWithInvocationSteps"
+                },
+                {
                   "$ref": "#/components/schemas/UndeclaredMembersBodyProblemWithInvocationSteps"
                 }
               ]

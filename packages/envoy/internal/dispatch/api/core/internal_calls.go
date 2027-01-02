@@ -51,8 +51,10 @@ func (route ApiRoute) KeyedAddress() (method, pattern string) {
 }
 
 // AtInternal says that the route is its row's mount under InternalPrefix.
-func (route ApiRoute) AtInternal() bool {
-	return route.Pattern == InternalPrefix || strings.HasPrefix(route.Pattern, InternalPrefix+"/")
+func (route ApiRoute) AtInternal() bool { return atInternal(route.Pattern) }
+
+func atInternal(pattern string) bool {
+	return pattern == InternalPrefix || strings.HasPrefix(pattern, InternalPrefix+"/")
 }
 
 // AtSecondAddress says that the route is the internal address of a row that has a public one too.

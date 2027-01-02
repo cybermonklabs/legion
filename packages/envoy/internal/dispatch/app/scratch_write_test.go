@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchops"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
@@ -46,7 +47,7 @@ func TestTheScratchWriteProvesTheForm(t *testing.T) {
 			forms.answers(t, why+" with a body that is no JSON", send("", `{"name"`), http.StatusBadRequest, `{"code":"`)
 			forms.answers(t, why+" that its handler refuses", send("", map[string]string{
 				"/projects/ACME/scratch-coats": `{"state":"dry","hours":-1}`, "/projects/ACME/scratch-varnishes": `{"name":""}`,
-			}[write.path]), http.StatusBadRequest, `{"code":"INVALID_BODY",`)
+			}[write.path]), http.StatusBadRequest, unfit(prefix, apicode.InvalidBody))
 
 			key := "a-key" + strings.ReplaceAll(prefix+write.path, "/", "-")
 			first := forms.answers(t, why+" under a key", send("", write.body, "Idempotency-Key", key), http.StatusCreated, write.answer)
@@ -63,7 +64,7 @@ func TestTheScratchWriteProvesTheForm(t *testing.T) {
 			return scratchRequest{method: http.MethodPost, path: prefix + "/projects/ACME/scratch-coats" + query, person: "alice", body: body}
 		}
 		forms.answers(t, prefix+", the other arm", coat("?tags=a,b", dryCoat), http.StatusCreated, `{"state":"dry","name":"","finish":{"gloss":false},"hours":3,"tags":["a","b"],`)
-		forms.answers(t, prefix+", a state of no arm", coat("", `{"state":"damp"}`), http.StatusBadRequest, `{"code":"STATE_INVALID",`)
+		forms.answers(t, prefix+", a state of no arm", coat("", `{"state":"damp"}`), http.StatusBadRequest, unfit(prefix, apicode.StateInvalid))
 		forms.same(t, prefix+", an arm with a member missing", coat("", `{"state":"dry"}`))
 	}
 
@@ -97,7 +98,7 @@ func TestThePolicyLayerRunsTodaysOrder(t *testing.T) {
 			{"another project's credential", send(others, ofACME, wetCoat), http.StatusForbidden, `{"code":"PROJECT_SCOPE",`},
 			{"an unknown query key", send(own+"?colour=red", ofACME, wetCoat), http.StatusBadRequest, `{"code":"QUERY_KEY_UNKNOWN",`},
 			{"an unknown query key with another project's credential", send(others+"?colour=red", ofACME, wetCoat), http.StatusBadRequest, `{"code":"QUERY_KEY_UNKNOWN",`},
-			{"a refused body", send(own, ofACME, `{"state":"damp"}`), http.StatusBadRequest, `{"code":"STATE_INVALID",`},
+			{"a refused body", send(own, ofACME, `{"state":"damp"}`), http.StatusBadRequest, unfit(prefix, apicode.StateInvalid)},
 			{"a refused body with another project's credential", send(others, ofACME, `{"state":"damp"}`), http.StatusForbidden, `{"code":"PROJECT_SCOPE",`},
 			{"a read-only token", send(own, readOnly, wetCoat), http.StatusForbidden, `{"code":"READ_ONLY_TOKEN",`},
 			{"a read-only token with an unknown query key", send(own+"?colour=red", readOnly, wetCoat), http.StatusForbidden, `{"code":"READ_ONLY_TOKEN",`},
@@ -107,7 +108,7 @@ func TestThePolicyLayerRunsTodaysOrder(t *testing.T) {
 		}
 		key := []string{"Idempotency-Key", "a-key" + strings.ReplaceAll(prefix, "/", "-")}
 		forms.answers(t, prefix+", an unknown query key under a key", send(own+"?colour=red", ofACME, wetCoat, key...), http.StatusBadRequest, `{"code":"QUERY_KEY_UNKNOWN",`)
-		forms.answers(t, prefix+", a refused body under the same key", send(own, ofACME, `{"state":"damp"}`, key...), http.StatusBadRequest, `{"code":"STATE_INVALID",`)
+		forms.answers(t, prefix+", a refused body under the same key", send(own, ofACME, `{"state":"damp"}`, key...), http.StatusBadRequest, unfit(prefix, apicode.StateInvalid))
 		admitted := forms.answers(t, prefix+", a good request under the same key", send(own, ofACME, wetCoat, key...), http.StatusCreated, `{"state":"wet",`)
 		if admitted.Header().Get("Idempotency-Replayed") != "" {
 			t.Errorf("%s: the row replayed an answer under a key that only refused requests had sent: %v", prefix, admitted.Header())

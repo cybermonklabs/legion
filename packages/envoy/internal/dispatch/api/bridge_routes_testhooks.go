@@ -13,6 +13,7 @@ import (
 	"github.com/swaggest/openapi-go/openapi31"
 
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -150,6 +151,15 @@ var ServerReadPressTimeForTest = func(s *server, arg0 context.Context, arg1 time
 	return (&conversations.Server{Server: s.Server}).ReadPressTime(arg0, arg1)
 }
 
+// CodesWithCasesForTest is each code that the document names for route, with those of its cases.
+func CodesWithCasesForTest(route core.ApiRoute) []apicode.Code { return codesOf(route, operationCodes) }
+
+// SharedLayerCodesForTest is each code that a layer before route's handler refuses with. The form of the
+// answer there can send the partner of one in its place (apirefusal.CodeIn).
+func SharedLayerCodesForTest(route core.ApiRoute) []apicode.Code {
+	return layerCodes(mountedPolicy(route), routeFactsOf(route))
+}
+
 var ServerReadV2BodyForTest = func(s *server, decoder *usecases.V2Decoder, handler apihttp.HandlerFunc) apihttp.HandlerFunc {
 	return usecases.Of(s.Server).ReadV2Body(decoder, handler)
 }
@@ -207,7 +217,7 @@ func ServerWhoamiFuncForTest(v *server) func(w http.ResponseWriter, r *http.Requ
 func ServerWriteConflictsForTest(v *server) **metrics.Counter { return &v.WriteConflicts }
 
 var ServerWithinGoingRunForTest = func(s *server, handler apihttp.HandlerFunc, keyed bool) apihttp.HandlerFunc {
-	return apigoing.Of(s.Server).WithinGoingRun(handler, keyed)
+	return apigoing.Of(s.Server).WithinGoingRun(handler, keyed, nil)
 }
 
 var ServerWriteRefreshedForTest = (*server).WriteRefreshed

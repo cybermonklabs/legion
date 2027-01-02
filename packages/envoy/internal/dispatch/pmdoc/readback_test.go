@@ -399,6 +399,26 @@ func TestAHeadingsIDLeavesTheBlocksPairedAsTheyWere(t *testing.T) {
 	}
 }
 
+func TestARefusedUploadReadsAlikeWithAndWithoutTheIDThatAPageGaveAHeading(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ name, live, upload string }{
+		{"a heading of the document", "# Plan\n\nText.\n", "# Plan\n\nx <!a\nz>\n===\n"},
+		{"a heading in a quote", "> # Plan\n>\n> Text.\n", "> # Plan\n>\n> x <!a\n> z>\n> ===\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			live := parsedDoc(t, test.live)
+			_, bare := ParseForWrite(test.upload, live)
+			if !errors.Is(bare, ErrMisreadRendering) {
+				t.Fatalf("ParseForWrite(%q) = %v, want %v", test.upload, bare, ErrMisreadRendering)
+			}
+			if _, err := ParseForWrite(test.upload, nameHeadings(live, "plan")); err == nil || err.Error() != bare.Error() {
+				t.Errorf("over a heading that a page named, ParseForWrite(%q) = %v, want %v", test.upload, err, bare)
+			}
+		})
+	}
+}
+
 func TestAPartOfEmptyParagraphsAloneReadsBack(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

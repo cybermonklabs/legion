@@ -21,7 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:     routing.RequestBody{Kind: routing.BodyJSON, Type: core.ActorInput{}, Optional: true},
 		Shape:    core.RouteShape{Status: http.StatusNoContent},
 		Scope:    routing.ScopeDeployment,
-		IDs:      &routing.IDRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
+		IDs:      &routing.IDRoute{Reason: "a priority id, a slug of its own and no uuid at all", NotFound: apicode.PriorityNotFound},
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, priorityMissingRefusal},
 	}
 })
