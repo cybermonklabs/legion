@@ -107,7 +107,7 @@ func TestAPrivateProjectsMessageToAPublicRoleIsDroppedOnce(t *testing.T) {
 	g.claim(t, infra, roleGiveBackPublicRole)
 	g.requireRoleHolder(t, roleGiveBackPublicRole, roleGiveBackHolder)
 
-	data := dispatchComment(t, "PRIV", "for INFRA's tester", contracts.RoleSubject("INFRA", roleGiveBackPublicRole), "")
+	data := deliberateFrame(t, dispatchComment(t, "PRIV", "for INFRA's tester", contracts.RoleSubject("INFRA", roleGiveBackPublicRole), ""))
 	var item contracts.Envelope
 	if err := json.Unmarshal(data, &item); err != nil {
 		t.Fatalf("UNKNOWN: decode the Dispatch comment of PRIV: %v", err)
@@ -162,7 +162,7 @@ func TestAPrivateProjectsMessageToAPrivateRoleTheSessionReceivesIsDroppedOnce(t 
 	g.awaitScope(t, "the claim with a token of INFRA and PRIV", "INFRA", "PRIV")
 	g.step("%s holds %s (PRIV private, received by the session; OTHER private, not named by its token)", g.session, g.key)
 
-	data := dispatchComment(t, "OTHER", "for PRIV's tester", contracts.RoleSubject("PRIV", roleGiveBackRole), "")
+	data := deliberateFrame(t, dispatchComment(t, "OTHER", "for PRIV's tester", contracts.RoleSubject("PRIV", roleGiveBackRole), ""))
 	var item contracts.Envelope
 	if err := json.Unmarshal(data, &item); err != nil {
 		t.Fatalf("UNKNOWN: decode the Dispatch comment of OTHER: %v", err)
