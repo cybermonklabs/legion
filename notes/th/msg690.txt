@@ -1,0 +1,3 @@
+test(dispatch): the hidden tab's document has no heading, so no write of the page waits (INFRA-7364)
+
+The test of a document in a hidden tab moves the page's clock on by a minute. The page writes the id of a document's heading by itself at the opening, and where the server's answer to that write had not come yet, the page took its live connection for a dead one and opened a second. The test then failed, although it is about a page with nothing to send. Its document now has no heading, so the page writes nothing by itself.

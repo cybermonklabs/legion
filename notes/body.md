@@ -12,13 +12,13 @@
 
 | Run | Commit | Result |
 | --- | --- | --- |
-| The whole `docs` package with the test hooks, and the document API tests | `d24ca0af8de4` | passed |
+| The whole `docs` package with the test hooks, the document API tests and the new tests, on `main` at `81a9b21091d0` with #17019 on it | `af104b8602ac` | passed |
 | `TestWaitingEditsOfSeveralPartsLandAtAnOpening`, `TestWaitingEditsOfSeveralPartsLandOnceTheMissingOnesArrive`, `TestReadyPartsAreJudgedInOneLanding`, all new, twice each | `d24ca0af8de4` | passed |
 | `TestAWaitingPasteAndItsReplacementAreJudgedTogether`, new, twice, at an opening, in a stored copy and in an open document | `d24ca0af8de4` | passed |
 | `TestACopyJoinsDeletedTextOnlyWhereItStillHoldsTooManyItems`, with a new case, twice | `0640c7d120a9` | passed |
 | Control: only the first part is restored | `d24ca0af8de4` | the test of the opening fails |
 | Control: the parts land one by one | `d24ca0af8de4` | the paste test fails in all three places, and the count of landings fails |
 | Control: the copy joins its deleted text in each case | `0640c7d120a9` | the new case fails |
-| `go vet` of the `docs` package, with and without the test hooks | `d24ca0af8de4` | clean |
+| `go vet` of `internal/dispatch/...` with the test hooks, and of the `docs` package without them | `af104b8602ac` | clean |
 
 Checks: `dispatch results --issue INFRA-7364` at `HEAD_COMMIT`.

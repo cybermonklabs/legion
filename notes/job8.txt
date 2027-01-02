@@ -1,0 +1,8 @@
+cd packages/envoy || exit 1; mkdir -p /work/out; bad=0; echo "HEAD $(git rev-parse HEAD)"; D=internal/dispatch/docs
+show() { grep -aE '\.go:[0-9]+:[0-9]+: ' $1 | head -n 5; grep -aE '_test\.go:[0-9]+: ' $1 | grep -av 'cloned from' | cut -c1-330 | sort | uniq -c | head -n 30; grep -aE '^(--- |FAIL|ok|panic)|^ +--- ' $1 | head -n 40; }
+run() { local name=$1 want=$2; shift 2; "$@" >/work/out/$name.log 2>&1 && got=green || got=red; echo "RUN $name $got, want $want"; [ "$got" = "$want" ] || { bad=1; echo "BAD: $name"; }; show /work/out/$name.log; }
+go vet ./$D >/work/out/vet-plain.log 2>&1 && go vet -tags testhooks ./internal/dispatch/... >/work/out/vet.log 2>&1 && echo "VET green" || { bad=1; echo "BAD: vet"; tail -n 20 /work/out/vet*.log | cut -c1-300; }
+run plain green go test -count=1 -timeout 15m -run '^(TestADocumentRestoresItsWaitingEditsRowByRow|TestWaitingEditsOfSeveralPartsLandAtAnOpening|TestWaitingEditsOfSeveralPartsLandOnceTheMissingOnesArrive)$' ./$D
+run docs green go test -tags testhooks -count=1 -timeout 60m ./$D
+run api-documents green go test -tags testhooks -count=1 -timeout 30m ./internal/dispatch/api/tests/documents/...
+echo "DRY done, bad=$bad"; exit $bad
