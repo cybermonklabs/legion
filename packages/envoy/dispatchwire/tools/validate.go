@@ -50,6 +50,9 @@ func Validate(decls []Declaration) []error {
 			key := strings.Join(cmd.Path, " ")
 			claims[key] = append(claims[key], claim{tool: name, targets: cmd.Targets})
 			errs = append(errs, validateBindings(where, cmd)...)
+			if cmd.Right != "" && (cmd.Right == decl.Right || !slices.Contains(Rights(), cmd.Right)) {
+				fault("%s: the command's right %q is none of %s other than the declaration's right %q", where, cmd.Right, strings.Join(Rights(), ", "), decl.Right)
+			}
 			if len(cmd.Examples) == 0 {
 				fault("%s: the command has no example", where)
 			}
