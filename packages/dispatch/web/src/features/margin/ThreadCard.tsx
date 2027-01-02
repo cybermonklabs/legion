@@ -751,7 +751,7 @@ export function ThreadCard({
   const failureUnderWords =
     decisionFailed &&
     (expanded
-      ? !editing(root) && rootSuggestion !== null && root.anchor !== null
+      ? sentence !== null || (!editing(root) && rootSuggestion !== null && root.anchor !== null)
       : showSuggestionDiff);
   const failureLine =
     offer.failure === undefined ? null : (
@@ -859,6 +859,7 @@ export function ThreadCard({
             {editing(root) ? (
               <>
                 {sentence === null ? null : <div className="mb-2">{sentence}</div>}
+                {failureUnderWords ? failureLine : null}
                 {elementtiming === undefined ? null : (
                   <CommentByline
                     comment={root}

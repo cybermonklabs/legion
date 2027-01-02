@@ -2175,6 +2175,41 @@ test.each([
   }
 );
 
+test.each([
+  ["under the sentence", () => openWithSentences(root), ["del", "ins"]],
+  ["under the head of a card that shows no words", () => {}, []],
+] as const)(
+  "while the comment is edited, a refused Accept stands once, %s and above the editor",
+  async (_where, open, words) => {
+    const readBody = spyOn(api, "getCommentBody").mockResolvedValue({
+      answer: { blocks: [], body: "Say when.", id: root.id, indexed: false },
+      etag: '"0"',
+    });
+    open();
+    const view = renderCard(suggestionThread(), {
+      actionFailure: REFUSED,
+      editingCommentId: "root-1",
+    });
+    try {
+      expect(await screen.findByRole("button", { name: "Save" })).toBeVisible();
+      const card = screen.getByTestId("margin-comment-root-1");
+      const [refusal = null, ...more] = within(card).getAllByRole("alert");
+      expect(more).toHaveLength(0);
+      expect(
+        inDrawnOrder(
+          within(card).getByRole("button", { name: "Reject suggestion" }),
+          ...words.map((word) => card.querySelector(word)),
+          refusal,
+          within(card).getByRole("textbox", { name: "Edit comment" })
+        )
+      ).toBe(true);
+    } finally {
+      view.unmount();
+      readBody.mockRestore();
+    }
+  }
+);
+
 test("on a closed card a refused Accept stands once, between the words it changes and the link to the document", () => {
   const queryClient = newQueryClient();
   queryClient.setQueryData(issueQuery("CORE-1").queryKey, {
