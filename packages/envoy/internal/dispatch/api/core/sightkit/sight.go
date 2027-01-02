@@ -86,8 +86,8 @@ func ProjectSeen(ctx context.Context) func(project string) bool {
 }
 
 func IssueKeySeen(ctx context.Context) func(key string) bool {
-	seen := ProjectSeen(ctx)
-	return func(key string) bool { return seen(wirekit.LegionProjectOf(key)) }
+	viewer, held := ViewerFrom(ctx)
+	return func(key string) bool { return !held || key == "" || access.ShowsIssueKey(viewer, key) }
 }
 
 // SeenProjects narrows a read's project filter, nil for every project, to the projects the caller
