@@ -203,7 +203,15 @@ test("under 1024 px the row offers the conversation's list on the conversation a
     view.unmount();
     return offers;
   };
-  const tabs = ["dashboard", "conversation", "spec", "verification", "decisions", "plan"] as const;
+  const tabs = [
+    "dashboard",
+    "conversation",
+    "spec",
+    "verification",
+    "decisions",
+    "plan",
+    "graph",
+  ] as const;
   const others = ["threads", "artifacts"] as const;
   expect(tabs.filter((tab) => offered(1023, tab))).toEqual(tabs.slice(1));
   expect(others.filter((tab) => offered(1023, tab))).toEqual([]);
