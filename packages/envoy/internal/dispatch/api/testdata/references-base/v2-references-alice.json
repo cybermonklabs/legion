@@ -603,7 +603,7 @@
       "source_seq": 5
     },
     {
-      "kind": "blocked_by",
+      "kind": "needs",
       "direction": "in",
       "node": {
         "kind": "issue",
@@ -639,7 +639,7 @@
       "source_seq": null
     },
     {
-      "kind": "child_of",
+      "kind": "part_of",
       "direction": "in",
       "node": {
         "kind": "issue",
@@ -680,7 +680,7 @@
       "source_seq": null
     },
     {
-      "kind": "attached_to",
+      "kind": "part_of",
       "direction": "in",
       "node": {
         "kind": "artifact",

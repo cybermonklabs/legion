@@ -158,7 +158,7 @@ func seedSpeedCorpus(t *testing.T) speedCorpusShape {
 		for _, statement := range []string{
 			`alter table issues ` + action + ` trigger issues_priority_members_insert`,
 			`alter table issues ` + action + ` trigger issues_issue_resolved_insert`,
-			`alter table priority_tuples ` + action + ` trigger priority_tuples_priority_members`,
+			`alter table graph_tuples ` + action + ` trigger graph_priority_members`,
 		} {
 			if _, err := database.Pool.Exec(ctx, statement); err != nil {
 				t.Fatalf("%s: %v", statement, err)
@@ -169,11 +169,11 @@ func seedSpeedCorpus(t *testing.T) speedCorpusShape {
 	apitest.CopySeededRows(t, database, "projects", apitest.SeededProjectColumns, projects)
 	apitest.CopySeededRows(t, database, "issues", apitest.SeededIssueColumns, issues)
 	apitest.CopySeededEvents(t, database, events)
-	apitest.CopySeededRows(t, database, "priority_nodes", apitest.SeededNodeColumns, priorities)
-	apitest.CopySeededRows(t, database, "priority_tuples", apitest.SeededTupleColumns, tuples)
+	apitest.CopySeededRows(t, database, "graph_nodes", apitest.SeededNodeColumns, priorities)
+	apitest.CopySeededRows(t, database, "graph_tuples", apitest.SeededTupleColumns, tuples)
 	setTriggers("enable")
 	recomputePriorityProjections(t, database)
-	if err := testdb.ExecSetupMaintenance(context.Background(), database.Pool, "ANALYZE projects, issues, events, priority_nodes, priority_tuples"); err != nil {
+	if err := testdb.ExecSetupMaintenance(context.Background(), database.Pool, "ANALYZE projects, issues, events, graph_nodes, graph_tuples"); err != nil {
 		t.Fatalf("analyze the speed corpus: %v", err)
 	}
 	assertSpeedCorpus(t, database)
@@ -208,8 +208,8 @@ func assertSpeedCorpus(t *testing.T, database *store.Store) {
 		{"projects", "projects", `select count(*) from projects`, speedCorpusProjects},
 		{"open issues", "issues", `select count(*) from issues where closed_at is null`, speedCorpusIssues},
 		{"events", "events", `select count(*) from events`, speedCorpusEvents},
-		{"priorities", "priority_nodes", `select count(*) from priority_nodes`, speedCorpusPriorities},
-		{"advances relations", "priority_tuples", `select count(*) from priority_tuples`, speedCorpusRelations},
+		{"priorities", "graph_nodes", `select count(*) from graph_nodes where kind = 'priority'`, speedCorpusPriorities},
+		{"advances relations", "graph_tuples", `select count(*) from graph_tuples where from_kind = 'priority' or to_kind = 'priority'`, speedCorpusRelations},
 	} {
 		got := 0
 		if err := database.Pool.QueryRow(context.Background(), counted.query).Scan(&got); err != nil {
@@ -222,8 +222,12 @@ func assertSpeedCorpus(t *testing.T, database *store.Store) {
 		if err := database.Pool.QueryRow(context.Background(), `select reltuples::bigint from pg_class where oid = $1::regclass`, counted.table).Scan(&estimated); err != nil {
 			t.Fatalf("read the corpus planner statistics for %s: %v", counted.what, err)
 		}
-		if estimated != int64(counted.want) {
-			t.Fatalf("the planner sees %d of the corpus's %s, want %d; analyze the seeded corpus before timing it", estimated, counted.what, counted.want)
+		var stored int64
+		if err := database.Pool.QueryRow(context.Background(), `select count(*) from `+counted.table).Scan(&stored); err != nil {
+			t.Fatalf("count the rows of %s: %v", counted.table, err)
+		}
+		if estimated != stored {
+			t.Fatalf("the planner sees %d rows of %s, which holds the corpus's %s, want %d; analyze the seeded corpus before timing it", estimated, counted.table, counted.what, stored)
 		}
 	}
 }

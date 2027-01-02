@@ -554,8 +554,8 @@ func TestFinishedPlansKeepSelectionsAndPageTheirIssues(t *testing.T) {
 		})
 	}
 	tag, err := database.Pool.Exec(t.Context(), `
-		update workflow_tuples set at = $2 where seq = (
-			select max(seq) from workflow_tuples
+		update graph_tuples set at = $2 where seq = (
+			select max(seq) from graph_tuples
 			where from_kind = 'plan' and from_id = $1 and kind = 'tasks' and asserted
 		)`, id, apitest.At(0))
 	if err != nil || tag.RowsAffected() != 1 {

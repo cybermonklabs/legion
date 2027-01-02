@@ -214,7 +214,7 @@ func growSpeedPriorities(t *testing.T, corpus speedCorpusShape) speedPriorityGro
 	before := faults()
 	growth.body[0], growth.summary[0] = speedPriorityAllocs(t, corpus, false), speedPriorityAllocs(t, corpus, true)
 
-	apitest.CopySeededRows(t, corpus.database, "priority_tuples", apitest.SeededTupleColumns, corpus.moreRelations)
+	apitest.CopySeededRows(t, corpus.database, "graph_tuples", apitest.SeededTupleColumns, corpus.moreRelations)
 	keys, _ := issuestest.ReadPriorityWalkStarts(t, corpus.database, corpus.priorities)
 	if len(keys) != speedCorpusRelations+speedCorpusMoreRelations {
 		t.Fatalf("the store answers %d advances relations once %d more are written, want %d",
@@ -497,7 +497,7 @@ func speedScanAllocs(t *testing.T, corpus speedCorpusShape, keys []string, reads
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if !readsRelation {
-		for _, table := range []string{"priority_members", "priority_tuples"} {
+		for _, table := range []string{"priority_members", "graph_tuples"} {
 			if _, err := tx.Exec(ctx, "create temp table "+table+" (like public."+table+") on commit drop"); err != nil {
 				t.Fatalf("put an empty table before %s: %v", table, err)
 			}

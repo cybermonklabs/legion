@@ -72,8 +72,8 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 	}
 	// A default plan states no document, so its version reads 0 (PlanWrite.Document).
 	version := write.Document.Version
-	written, set, err := putNode(ctx, tx, nodeWrite{
-		kind: KindPlan, id: id, issue: write.Issue, stated: stated, makes: true, actor: actor, at: at,
+	written, _, set, err := putNode(ctx, tx, nodeWrite{
+		node: graphstore.TypePlan, id: id, issue: write.Issue, stated: stated, makes: true, actor: actor, at: at,
 		replaces: func(held map[string]json.RawMessage) ([]string, error) {
 			heldVersion := 0
 			if raw, holds := held[AttributeVersion]; holds {
@@ -123,7 +123,7 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 	case err != nil:
 		return Plan{}, nil, err
 	}
-	plan, err := planFrom(id, written.attributes)
+	plan, err := planFrom(id, written.Attributes)
 	if err != nil {
 		return Plan{}, nil, err
 	}

@@ -75,13 +75,13 @@ func ReadRawRows(t testing.TB, q store.Queryer) RawRows {
 			raw.Issues[issue.Key] = issue
 		})
 	var id, state string
-	eachRow(t, q, "priority nodes", `select id, state from public.priority_nodes where kind = '`+prioritystore.KindPriority+`'`,
+	eachRow(t, q, "priority nodes", `select id, state from public.graph_nodes where kind = '`+prioritystore.KindPriority+`'`,
 		[]any{&id, &state}, func() {
 			raw.PriorityStates[id] = state
 		})
 	var tuple advanceTuple
 	eachRow(t, q, "advances tuples", `
-		select from_id, to_id, seq, asserted from public.priority_tuples
+		select from_id, to_id, seq, asserted from public.graph_tuples
 		where from_kind = '`+prioritystore.KindIssue+`' and kind = '`+prioritystore.RelationAdvances+`'
 		  and to_kind = '`+prioritystore.KindPriority+`'`,
 		[]any{&tuple.issue, &tuple.priority, &tuple.seq, &tuple.asserted}, func() {

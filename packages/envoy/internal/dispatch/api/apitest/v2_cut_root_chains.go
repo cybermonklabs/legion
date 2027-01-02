@@ -148,7 +148,7 @@ func WriteCutChains(t *testing.T, database *store.Store) {
 		select r.key, r.project, r.number, 'Cut chain ' || r.key, 'todo', r.parent, r.priority, $7::jsonb, r.rank
 		from unnest($1::text[], $2::text[], $3::int[], $4::text[], $5::smallint[], $6::text[]) r (key, project, number, parent, priority, rank)`,
 		keys, projects, numbers, parents, priorities, ranks, SeededWriter)
-	CopySeededRows(t, database, "priority_nodes", SeededNodeColumns, [][]any{
+	CopySeededRows(t, database, "graph_nodes", SeededNodeColumns, [][]any{
 		SeededPriorityNode(t, CutChainA, "Cut chain A", "What chain A is for.", "alice", "c01", at),
 		SeededPriorityNode(t, CutChainB, "Cut chain B", "What chain B is for.", "alice", "c02", at),
 	})
@@ -158,7 +158,7 @@ func WriteCutChains(t *testing.T, database *store.Store) {
 			tuples = append(tuples, SeededAdvancesTuple(issue.Key, id, at.Add(time.Minute)))
 		}
 	}
-	CopySeededRows(t, database, "priority_tuples", SeededTupleColumns, tuples)
+	CopySeededRows(t, database, "graph_tuples", SeededTupleColumns, tuples)
 }
 
 func CutChainLevel(priority *int16) string {

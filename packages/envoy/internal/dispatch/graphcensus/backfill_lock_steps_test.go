@@ -214,44 +214,36 @@ func requireTheCommentBatchLockOrder(t *testing.T) {
 }
 
 func requireTheRoleBatchLockOrder(t *testing.T) {
-	const role = "lock-steps-role"
+	const first, second = "lock-steps-role-1", "lock-steps-role-2"
 	writes := newAddressingWrites(t)
 	database := writes.database
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	writes.createIssue(t, "CENS-1", 1, "U", alice)
-	routed := writes.route(t, "CENS-1", role, alice)
-	page := graphstore.RolePageID(role)
-	if graphstore.KindPage >= graphstore.KindRole {
-		t.Fatalf("the page kind %q does not sort below the role kind %q; the test needs the order the batch lists its nodes in and ascending order to disagree",
-			graphstore.KindPage, graphstore.KindRole)
+	causes := map[string]int64{
+		first:  writes.route(t, "CENS-1", first, alice).ID,
+		second: writes.route(t, "CENS-1", second, alice).ID,
 	}
-	now := time.Now()
 
-	owner := lockstep.HoldOwner(t, database, &lockstep.Hold{Name: "issue CENS-1's owner lock", Step: lockstep.StepOwner},
-		store.IssueOwner("CENS-1"))
-	project := lockstep.HoldRow(t, database, &lockstep.Hold{Name: "project CENS's row", Step: lockstep.StepEvent},
-		`select 1 from projects where key = $1 for update`, "CENS")
-	pageNode := holdWrite(t, database, &lockstep.Hold{
-		Name: "the role's page's node row", Step: lockstep.StepNode, Taken: true, Kind: graphstore.KindPage, ID: page,
-		Statement: "with graph_nodes_written as (",
-	}, []graphstore.Node{graphstore.PageNode(page, backfillActor, now, graphstore.NoEvent)}, nil)
-	roleNode := holdWrite(t, database, &lockstep.Hold{
-		Name: "the role's node row", Step: lockstep.StepNode, Taken: true, Kind: graphstore.KindRole, ID: role,
-		Statement: "with graph_nodes_written as (",
-	}, []graphstore.Node{graphstore.RoleNode(role, backfillActor, now, graphstore.NoEvent)}, nil)
-	partOf := holdWrite(t, database, &lockstep.Hold{
-		Name: "the page's part_of tuple", Step: lockstep.StepTuple, Taken: true,
-		Statement: "with graph_nodes_written as (",
-	}, nil, []graphstore.Tuple{{
-		FromKind: graphstore.KindPage, FromID: page, Kind: graphstore.LinkPartOf, ToKind: graphstore.KindRole, ToID: role,
-		At: now, Who: backfillActor, SourceEvent: routed.ID, Asserted: true,
-	}})
+	holds := []*lockstep.Hold{
+		lockstep.HoldOwner(t, database, &lockstep.Hold{Name: "issue CENS-1's owner lock", Step: lockstep.StepOwner},
+			store.IssueOwner("CENS-1")),
+		lockstep.HoldRow(t, database, &lockstep.Hold{Name: "project CENS's row", Step: lockstep.StepEvent},
+			`select 1 from projects where key = $1 for update`, "CENS"),
+	}
+	for _, role := range []string{first, second} {
+		holds = append(holds, holdWrite(t, database, &lockstep.Hold{
+			Name: "the node row of " + role, Step: lockstep.StepNode, Taken: true, Kind: graphstore.KindRole, ID: role,
+			Statement: "with graph_nodes_written as (",
+		}, []graphstore.Node{graphstore.RoleNode(role, backfillActor, time.Now(), graphstore.NoEvent)}, nil))
+	}
 
-	report := followTheBackfill(t, database, "writeRoleBatch", []*lockstep.Hold{owner, project, pageNode, roleNode, partOf})
+	report := followTheBackfill(t, database, "writeRoleBatch", holds)
 
-	requireBackfilledRole(t, database, role, routed.ID)
-	if done := reportedKind(t, report, graphstore.KindRole); done.Rows != 1 || done.Nodes != 2 || !done.Complete {
-		t.Errorf("the backfill reports %#v for roles, want 1 row, 2 nodes and every role complete", done)
+	for role, cause := range causes {
+		requireBackfilledRole(t, database, role, cause)
+	}
+	if done := reportedKind(t, report, graphstore.KindRole); done.Rows != 2 || done.Nodes != 2 || !done.Complete {
+		t.Errorf("the backfill reports %#v for roles, want 2 rows, 2 nodes and every role complete", done)
 	}
 }
 

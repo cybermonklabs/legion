@@ -349,9 +349,9 @@ func TestE4PlanAuthorityHidesAnExistingPrivateBlocker(t *testing.T) {
 	e4RequirePlanCounts(t, db, id, e4PlanCounts{1, 1, 1})
 	e4RequireRunHidden(t, mux, id, "bob", hidden)
 
-	keepPlanWithNeeds(t, db, id)
+	keepPlanWithBlockedBy(t, db, id)
 	saved = read()
-	var needs struct {
+	var earlier struct {
 		Rows []struct {
 			Now struct {
 				Needs     []string
@@ -359,9 +359,9 @@ func TestE4PlanAuthorityHidesAnExistingPrivateBlocker(t *testing.T) {
 			}
 		}
 	}
-	if err := json.Unmarshal(saved.Body, &needs); err != nil || len(needs.Rows) != 1 ||
-		!slices.Equal(needs.Rows[0].Now.Needs, []string{kept}) || needs.Rows[0].Now.BlockedBy != nil || strings.Contains(string(saved.Body), hidden) {
-		t.Errorf("the replay of a plan kept with needs must use that name and leave out the private blocker %s: %s, %v", hidden, saved.Body, err)
+	if err := json.Unmarshal(saved.Body, &earlier); err != nil || len(earlier.Rows) != 1 ||
+		!slices.Equal(earlier.Rows[0].Now.BlockedBy, []string{kept}) || earlier.Rows[0].Now.Needs != nil || strings.Contains(string(saved.Body), hidden) {
+		t.Errorf("the replay of a plan kept with blocked_by must use that name and leave out the private blocker %s: %s, %v", hidden, saved.Body, err)
 	}
 
 	req.Step++
@@ -409,24 +409,24 @@ func TestE4PlanAuthorityHidesAnExistingPrivateBlocker(t *testing.T) {
 		e4RequireBlockers(t, response.surface+" before", view.Rows[0].Before, kept)
 		e4RequireBlockers(t, response.surface+" after", view.Rows[0].After, kept, added)
 	}
-	keepPlanWithNeeds(t, db, later)
+	keepPlanWithBlockedBy(t, db, later)
 	get = apitest.DispatchRequest(t, mux, http.MethodGet, path+"/plan", nil, "bob")
 	var renamed struct {
 		Rows []struct {
-			Fields                   []string
-			Arguments, Before, After struct {
+			Fields        []string
+			Before, After struct {
 				Needs     []string
 				BlockedBy []string `json:"blocked_by"`
 			}
 		}
 	}
 	if get.Code != http.StatusOK || json.Unmarshal(get.Body.Bytes(), &renamed) != nil || len(renamed.Rows) != 1 {
-		t.Fatalf("opening a plan kept with needs: %d %s", get.Code, get.Body)
+		t.Fatalf("opening a plan kept with blocked_by: %d %s", get.Code, get.Body)
 	}
-	if row := renamed.Rows[0]; !slices.Equal(row.Fields, []string{"needs"}) || !slices.Equal(row.Arguments.Needs, []string{added}) ||
-		!slices.Equal(row.Before.Needs, []string{kept}) || !slices.Equal(row.After.Needs, []string{kept, added}) ||
-		row.Arguments.BlockedBy != nil || row.Before.BlockedBy != nil || row.After.BlockedBy != nil {
-		t.Errorf("a plan kept with needs must be answered under that name: %s", get.Body)
+	if row := renamed.Rows[0]; !slices.Equal(row.Fields, []string{"blocked_by"}) ||
+		!slices.Equal(row.Before.BlockedBy, []string{kept}) || !slices.Equal(row.After.BlockedBy, []string{kept, added}) ||
+		row.Before.Needs != nil || row.After.Needs != nil {
+		t.Errorf("a plan kept with blocked_by must be answered under that name: %s", get.Body)
 	}
 	var before, after, arguments []byte
 	if err := db.Pool.QueryRow(t.Context(), `select shown->'before', shown->'after', change->'arguments'
@@ -435,21 +435,25 @@ func TestE4PlanAuthorityHidesAnExistingPrivateBlocker(t *testing.T) {
 	}
 	e4RequireBlockers(t, "stored before", before, kept)
 	e4RequireBlockers(t, "stored after", after, kept, added)
-	e4RequireBlockers(t, "stored delta arguments, not the visible replacement list", arguments, added)
+	var delta struct {
+		BlockedBy []string `json:"blocked_by"`
+	}
+	if err := json.Unmarshal(arguments, &delta); err != nil || !slices.Equal(delta.BlockedBy, []string{added}) {
+		t.Errorf("the stored arguments = %s, want the added blocker %s alone: %v", arguments, added, err)
+	}
 }
 
-func keepPlanWithNeeds(t *testing.T, db *store.Store, run string) {
+func keepPlanWithBlockedBy(t *testing.T, db *store.Store, run string) {
 	t.Helper()
-	apitest.SeedExec(t, db, "keep the plan with needs", `update going_plan_rows
-		set change = replace(change::text, '"blocked_by"', '"needs"')::json,
-			shown = replace(shown::text, '"blocked_by"', '"needs"')::json
+	apitest.SeedExec(t, db, "keep the plan as an earlier build does", `update going_plan_rows
+		set shown = replace(shown::text, '"needs"', '"blocked_by"')::json
 		where run_id = $1::uuid`, run)
 }
 
 func e4RequireBlockers(t *testing.T, surface string, value json.RawMessage, want ...string) {
 	t.Helper()
 	var fields struct {
-		Blockers []string `json:"blocked_by"`
+		Blockers []string `json:"needs"`
 	}
 	if err := json.Unmarshal(value, &fields); err != nil {
 		t.Errorf("%s did not return a blocker observation: %s, %v", surface, value, err)

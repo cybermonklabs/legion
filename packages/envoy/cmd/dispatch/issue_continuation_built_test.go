@@ -160,7 +160,7 @@ func arrangeWalkProject(t *testing.T, database *store.Store, owner, reader, adva
 		t.Fatalf("pin issues for %s: %v", reader, err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
-		insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		select $1, 'WALK-' || n, $2, $3, $4, now(), jsonb_build_object('kind', 'user', 'id', $5::text), $6, true
 		from generate_series(82, 97) as n
 	`, prioritystore.KindIssue, prioritystore.RelationAdvances, prioritystore.KindPriority, advances, owner, prioritystore.NoEvent); err != nil {

@@ -19,8 +19,8 @@ import (
 
 var SpeedCountedTables = []string{
 	"access_group_members", "artifacts", "asks", "components", "delivery_rank_issue_revisions", "events",
-	"issue_component_members", "issue_components", "issue_links", "issue_resolved", "issues",
-	"merge_window_repositories", "people", "priority_members", "priority_nodes", "priority_tuples",
+	"graph_nodes", "graph_tuples", "issue_component_members", "issue_components", "issue_links", "issue_resolved", "issues",
+	"merge_window_repositories", "people", "priority_members",
 	"project_access", "projects", "pull_request_heads",
 	"workflow_merge_inclusions", "workflow_run_launches", "workflow_run_reports",
 	"workflow_task_carried_heads", "workflow_task_pull_requests", "workflow_task_slots",

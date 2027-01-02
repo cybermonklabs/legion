@@ -863,7 +863,6 @@ func TestAnIssueSubscriptionConcealsPrivateRelationships(t *testing.T) {
 				Parent            *string     `json:"parent"`
 				Ancestors         []string    `json:"ancestors"`
 				BlockedBy         []string    `json:"blocked_by"`
-				Needs             []string    `json:"needs"`
 				ReferencesChanged []reference `json:"references_changed"`
 			} `json:"payload"`
 		}
@@ -884,14 +883,13 @@ func TestAnIssueSubscriptionConcealsPrivateRelationships(t *testing.T) {
 			{"parent", data.Parent != nil && *data.Parent == parent},
 			{"ancestors", slices.Contains(data.Ancestors, parent)},
 			{"blocked_by", slices.Contains(data.BlockedBy, blocker)},
-			{"needs", slices.Contains(data.Needs, blocker)},
 			{"references_changed", hasReference(cited)},
 		} {
 			if row.found != authorized {
 				t.Errorf("%s contains a private issue: %t, want %t", row.field, row.found, authorized)
 			}
 		}
-		if !slices.Contains(data.BlockedBy, public) || !slices.Contains(data.Needs, public) || !hasReference(public) {
+		if !slices.Contains(data.BlockedBy, public) || !hasReference(public) {
 			t.Errorf("public relationships missing: %s", raw)
 		}
 		return true

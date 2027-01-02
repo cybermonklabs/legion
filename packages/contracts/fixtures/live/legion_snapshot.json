@@ -32,14 +32,12 @@
             "waiting_place": 1,
             "roles": [],
             "blocked_by": [],
-            "needs": [],
             "waiting_on": null,
             "slot_use": null,
             "waiting": {
               "reason": "ready",
               "since": "2026-10-02T21:00:00Z",
-              "blocked_by": [],
-              "needs": []
+              "blocked_by": []
             },
             "tree": "ACME-3",
             "children": 0
@@ -74,7 +72,6 @@
               "implementer"
             ],
             "blocked_by": [],
-            "needs": [],
             "waiting_on": null,
             "slot_use": "working",
             "waiting": null,
@@ -136,18 +133,12 @@
             "blocked_by": [
               "ACME-2"
             ],
-            "needs": [
-              "ACME-2"
-            ],
             "waiting_on": null,
             "slot_use": null,
             "waiting": {
               "reason": "blocked",
               "since": "2026-10-02T20:00:00Z",
               "blocked_by": [
-                "ACME-2"
-              ],
-              "needs": [
                 "ACME-2"
               ]
             },
@@ -256,7 +247,7 @@
     "maps": {},
     "counts": {},
     "fields": {
-      "columns": "113dae9f3096328f",
+      "columns": "e224c03164ed085c",
       "header": "2bd549b4e6bb0f72",
       "project": "5d73b467ffbc21f7",
       "settings": "3e3a6a1dba64899c",

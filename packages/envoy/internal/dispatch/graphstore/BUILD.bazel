@@ -107,6 +107,7 @@ go_test(
         "sibling_rank_test.go",
         "statement_bounds_test.go",
         "store_copy_test.go",
+        "store_views_test.go",
         "stored_tuples_test.go",
         "supertag_check_test.go",
         "wider_than_parent_test.go",

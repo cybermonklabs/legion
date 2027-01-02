@@ -344,7 +344,7 @@ func (s *Store) compactSearchIndex(ctx context.Context, index string, due func(l
 	tx, err := pooled.BeginTx(ctx, pgx.TxOptions{BeginQuery: "begin; set local application_name = " + QuoteLiteral(SearchIndexStepApplicationName) +
 		"; " + searchIndexStepSession +
 		"; " + StatementTimeoutSetting(searchIndexStepStatementTimeout(limit)) +
-		"; " + lockTimeoutSetting(lockTimeout)})
+		"; " + LockTimeoutSetting(lockTimeout)})
 	if err != nil {
 		ReleaseAsNew(ctx, pooled)
 		return step, fmt.Errorf("begin a compaction step of %s: %w", index, err)
@@ -441,7 +441,7 @@ func (s *Store) beginSearchIndexStep(ctx context.Context, index, application, le
 	lockTimeout = cmp.Or(s.searchIndexStepLockTimeout, SearchIndexStepLockTimeout)
 	tx, err = s.Pool.BeginSet(ctx, pgx.TxOptions{}, "set local application_name = "+QuoteLiteral(application)+
 		"; "+StatementTimeoutSetting(cmp.Or(s.searchIndexStepTimeout, searchIndexWriteOutTimeout))+
-		"; "+lockTimeoutSetting(lockTimeout))
+		"; "+LockTimeoutSetting(lockTimeout))
 	if err != nil {
 		return nil, lockTimeout, fmt.Errorf("begin a step of %s: %w", index, err)
 	}
@@ -703,7 +703,7 @@ func (s *Store) leaveSearchIndexJoinsToSteps(ctx context.Context, index string) 
 	}
 	defer tx.Rollback(ctx)
 	lockTimeout = min(lockTimeout, searchIndexOptionLockTimeout)
-	if _, err := tx.Exec(ctx, lockTimeoutSetting(lockTimeout)+"; alter index "+pgx.Identifier{index}.Sanitize()+" set (compaction = 'manual')"); err != nil {
+	if _, err := tx.Exec(ctx, LockTimeoutSetting(lockTimeout)+"; alter index "+pgx.Identifier{index}.Sanitize()+" set (compaction = 'manual')"); err != nil {
 		var busy error
 		if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 			busy = ErrSearchIndexStepBusy
@@ -736,10 +736,6 @@ func (s *Store) writeOutSearchIndex(ctx context.Context, index string, besideSte
 		return fmt.Errorf("commit the write-out of %s: %w", index, err)
 	}
 	return nil
-}
-
-func lockTimeoutSetting(limit time.Duration) string {
-	return "set local lock_timeout = " + strconv.FormatInt(AtLeastMilliseconds(limit), 10)
 }
 
 // searchIndexStepEnd names the end of a step that failed with err. atLimit says that the step's own

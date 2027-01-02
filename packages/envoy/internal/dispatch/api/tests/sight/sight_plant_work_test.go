@@ -96,7 +96,7 @@ func (p sightPlanter) plantAgentsPriority() {
 		session, apitest.SightHidden) {
 		return
 	}
-	title := "A priority that an agent wrote." + p.f.PlantOf(sightPriorityKind, sightPriorityWord, "the title of a strategic priority that an agent at work in HIDDEN wrote", "priority_nodes")
+	title := "A priority that an agent wrote." + p.f.PlantOf(sightPriorityKind, sightPriorityWord, "the title of a strategic priority that an agent at work in HIDDEN wrote", "graph_nodes")
 	p.wrote("a priority that an agent at work in HIDDEN wrote", p.f.ServeAgent(p.t, testserver.TourCaller{Token: session, Broker: caller}, http.MethodPost, "/api/v2/priorities",
 		map[string]any{"id": "a-priority-an-agent-wrote", "title": title}, uuid.NewString()), http.StatusCreated)
 }

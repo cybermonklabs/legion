@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,14 +15,16 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
 const rollbackFloorBuildVariable = "DISPATCH_ROLLBACK_FLOOR_BUILD"
 
-const rollbackFloorRelease = "328134a6d8647e883f0ed6560cbe0c73fed35528"
+const rollbackFloorRelease = "0ac561cff8aa31918c8ae65d0e8c7f904b31683f"
 
 func openRollbackFloorBuild(t *testing.T) previousBuild {
 	t.Helper()
@@ -42,6 +45,24 @@ func unmigratedPair(t *testing.T, earlier previousBuild) *twoBuilds {
 	}
 }
 
+func runTheEarlierBuildsGraphCopy(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	var tables bool
+	if err := database.Pool.QueryRow(ctx, `select relkind = 'r' from pg_class where oid = 'public.workflow_nodes'::regclass`).Scan(&tables); err != nil {
+		t.Fatalf("read whether the old stores are tables: %v", err)
+	}
+	if !tables {
+		return
+	}
+	const short = 20 * time.Millisecond
+	graphstore.CopyStores(ctx, database.Pool, graphstore.StoreCopyWaits{First: short, Busy: short, Failed: short, Difference: short, Older: short}, slog.New(slog.DiscardHandler))
+	var proved bool
+	if err := database.Pool.QueryRow(ctx, `select proved_at is not null from table_copies where copy = 'graph_stores'`).Scan(&proved); err != nil || !proved {
+		t.Fatalf("the copy of the old stores is proved: %t (%v)", proved, err)
+	}
+}
+
 const laneReadProjects = "/api/v1/projects"
 
 //nolint:paralleltest // it starts this tree's process while the earlier build's runs, with no slots reserved (dispatchSlots.reserve), which processSlots.poolSlot allows only a test that runs alone.
@@ -56,6 +77,7 @@ func TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe(t *testing.
 		earlyStart := time.Now().UTC().Truncate(time.Second).Add(-2 * time.Minute)
 		issue := seedLaneStepIssue(t, old, earlyStart.Add(time.Minute))
 		requireLaneStepReads(t, old, issue, laneRunBeforeMigration)
+		runTheEarlierBuildsGraphCopy(t, b.database)
 
 		unlock := holdReleaseAssetLock(t, b.database)
 		page := lanePage(t)
@@ -92,6 +114,7 @@ func TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated(t *testi
 		earlyStart := time.Now().UTC().Truncate(time.Second).Add(-2 * time.Minute)
 		issue := seedLaneStepIssue(t, old, earlyStart.Add(time.Minute))
 		stop(t, old)
+		runTheEarlierBuildsGraphCopy(t, b.database)
 		b.migrateLane(t, b.executable)
 		current := b.startCurrent(t, nil)
 		current.createProject(t, "BACK", "Written by the candidate")

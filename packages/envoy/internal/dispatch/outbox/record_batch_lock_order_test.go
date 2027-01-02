@@ -21,6 +21,7 @@ func TestRecordBatchTakesAPrefixOfTheStoreLockOrder(t *testing.T) {
 	const (
 		key    = "T-1"
 		role   = "lock-order-role"
+		named  = "a-lock-order-role"
 		holder = roleHolder
 	)
 	database := storetest.Open(t)
@@ -35,15 +36,16 @@ func TestRecordBatchTakesAPrefixOfTheStoreLockOrder(t *testing.T) {
 		IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.MessageEventPayload{Message: model.Message{ID: "0f9c2d2b-6a16-4b2f-9b2a-7c5a1a6d4f20", IssueKey: new(key), Body: "for the role"}},
 	})
+	target := "role:" + named
+	appendEvent(t, database, broker, model.Event{
+		IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: model.MessageEventPayload{Message: model.Message{
+			ID: "0f9c2d2b-6a16-4b2f-9b2a-7c5a1a6d4f21", IssueKey: new(key), Body: "for the other role alone", Target: &target,
+		}},
+	})
 	outbox := holding(t, deps)
 
 	at := fixtureTime
-	page := graphstore.PageNode(graphstore.RolePageID(role), graphWriter, at, event.ID)
-	roleNode := graphstore.RoleNode(role, graphWriter, at, event.ID)
-	if page.Type.Kind() >= roleNode.Type.Kind() {
-		t.Fatalf("the page node %s/%s does not sort below the role node %s/%s; the test needs the batch's input order and ascending order to disagree",
-			page.Type.Kind(), page.ID, roleNode.Type.Kind(), roleNode.ID)
-	}
 	heldBy := graphstore.Tuple{
 		FromKind: graphstore.KindRole, FromID: role, Kind: graphstore.LinkHeldBy,
 		ToKind: graphstore.KindSession, ToID: holder,
@@ -59,12 +61,12 @@ func TestRecordBatchTakesAPrefixOfTheStoreLockOrder(t *testing.T) {
 			t.Fatalf("hold the owner rows of %s: %v", key, err)
 		}
 	}
-	lower := beginRecordHold(t, ctx, database, "the page's node row")
-	if err := graphstore.Write(ctx, lower.tx, []graphstore.Node{page}, nil); err != nil {
-		t.Fatalf("write the page's node in a transaction left open: %v", err)
+	lower := beginRecordHold(t, ctx, database, "the node row of the role that only an event names")
+	if err := graphstore.Write(ctx, lower.tx, []graphstore.Node{graphstore.RoleNode(named, graphWriter, at, event.ID)}, nil); err != nil {
+		t.Fatalf("write the named role's node in a transaction left open: %v", err)
 	}
-	upper := beginRecordHold(t, ctx, database, "the role's node row")
-	if err := graphstore.Write(ctx, upper.tx, []graphstore.Node{roleNode}, nil); err != nil {
+	upper := beginRecordHold(t, ctx, database, "the node row of the role that the batch routes to")
+	if err := graphstore.Write(ctx, upper.tx, []graphstore.Node{graphstore.RoleNode(role, graphWriter, at, event.ID)}, nil); err != nil {
 		t.Fatalf("write the role's node in a transaction left open: %v", err)
 	}
 	tuple := beginRecordHold(t, ctx, database, "the held_by tuple")
@@ -85,14 +87,14 @@ func TestRecordBatchTakesAPrefixOfTheStoreLockOrder(t *testing.T) {
 		t.Errorf("the record queued behind %s (in order: %v): recordBatch takes no owner row and no project row, since it runs on a pooled connection with no transaction of its own and appends no event, so the steps it takes are a subset of the order's with the owner row left out",
 			owner.name, names)
 	}
-	pageAt, roleAt, tupleAt := slices.Index(queued, lower), slices.Index(queued, upper), slices.Index(queued, tuple)
-	if pageAt < 0 || roleAt < 0 || pageAt > roleAt {
+	namedAt, roleAt, tupleAt := slices.Index(queued, lower), slices.Index(queued, upper), slices.Index(queued, tuple)
+	if namedAt < 0 || roleAt < 0 || namedAt > roleAt {
 		t.Errorf("the record queued behind %v, want %s before %s: a write over several nodes takes their rows in ascending (kind, id), whatever order its caller lists them in",
 			names, lower.name, upper.name)
 	}
 	if tupleAt < 0 {
 		t.Errorf("the record queued behind %v and never behind %s: the tuple append is a step the record takes", names, tuple.name)
-	} else if tupleAt < pageAt || tupleAt < roleAt {
+	} else if tupleAt < namedAt || tupleAt < roleAt {
 		t.Errorf("the record queued behind %v, want %s after both node rows: the tuple append comes after the node rows in the store's lock order, and a record that appends first holds a tuple's repeat key while it waits for a node another writer holds",
 			names, tuple.name)
 	}

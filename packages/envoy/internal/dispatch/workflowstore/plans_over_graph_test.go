@@ -14,20 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-func readWorkflowFromTheGraph(t *testing.T, pool *store.Pool) {
-	t.Helper()
-	const kinds = `('step', 'plan', 'attestation', 'attestation_run', 'pull_request_attestation', 'milestone')`
-	if err := storetest.RunScript(t.Context(), pool, `
-		alter table workflow_nodes rename to old_workflow_nodes;
-		alter table workflow_tuples rename to old_workflow_tuples;
-		create view workflow_nodes with (security_invoker = true) as select * from graph_nodes where coalesce(kind in `+kinds+`, false);
-		create view workflow_tuples with (security_invoker = true) as select * from graph_tuples where from_kind in `+kinds+`;
-		analyze graph_nodes, graph_tuples;
-	`); err != nil {
-		t.Fatalf("put views of the graph in place of the workflow tables: %v", err)
-	}
-}
-
 func seedPlannedIssues(t *testing.T, pool *store.Pool, planned, unplanned, steps int) {
 	t.Helper()
 	ctx := t.Context()
@@ -48,11 +34,11 @@ func seedPlannedIssues(t *testing.T, pool *store.Pool, planned, unplanned, steps
 			from generate_series(1, $2::int) n, generate_series(0, $3::int) place
 			order by place, n
 		), nodes as (
-			insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 			select kind, id, kind, $6, $7, jsonb_build_object('issue', issue, 'kind', 'step', 'generation', 1), at, '{}', $8
 			from record
 		)
-		insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 		select kind, id, $9, $10, issue, at, '{}'::jsonb, $8::bigint from record
 		union all
 		select kind, id, $11, $12, '1', at, '{}', $8 from record where kind = $5
@@ -60,7 +46,7 @@ func seedPlannedIssues(t *testing.T, pool *store.Pool, planned, unplanned, steps
 		AttributeGeneration, KindValue); err != nil {
 		t.Fatalf("seed a plan and its later steps for each planned issue: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `analyze issues, workflow_nodes, workflow_tuples`); err != nil {
+	if _, err := pool.Exec(ctx, `analyze issues, graph_nodes, graph_tuples`); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -114,40 +100,35 @@ func TestTheReadsOfPlansAndStepsReadNoRecordOfAnotherIssue(t *testing.T) {
 			return err
 		}, 0, 2 * records, false},
 	}
-	require := func(nodes, links, linksIndex string) {
-		t.Helper()
-		for _, read := range reads {
-			tx, err := pool.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
+	const nodes, links, linksIndex = "graph_nodes", "graph_tuples", "graph_tuples_moved_links_in"
+	for _, read := range reads {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		recorded := &explaintest.RecordedTx{Tx: tx}
+		err = read.read(recorded)
+		tx.Rollback(context.WithoutCancel(ctx))
+		if err != nil {
+			t.Fatalf("%s over %s: %v", read.name, nodes, err)
+		}
+		for _, mode := range explaintest.PlanCacheModes {
+			plan := explaintest.ExplainBuffered(t, ctx, pool, recorded.Sent[0], mode, "json")
+			rows, indexes := map[string]float64{}, map[string]bool{}
+			for _, scan := range explaintest.ScanReads(t, plan) {
+				if scan.Node.Type != "Bitmap Index Scan" {
+					rows[scan.Relation] += scan.RowsRead
+				}
+				indexes[scan.Node.Index] = true
 			}
-			recorded := &explaintest.RecordedTx{Tx: tx}
-			err = read.read(recorded)
-			tx.Rollback(context.WithoutCancel(ctx))
-			if err != nil {
-				t.Fatalf("%s over %s: %v", read.name, nodes, err)
+			if read.byKind && !indexes[linksIndex] {
+				t.Errorf("%s under %s searches %s without %s, the index that has the kind of a link's source:\n%s",
+					read.name, mode, links, linksIndex, explaintest.Outline(t, plan))
 			}
-			for _, mode := range explaintest.PlanCacheModes {
-				plan := explaintest.ExplainBuffered(t, ctx, pool, recorded.Sent[0], mode, "json")
-				rows, indexes := map[string]float64{}, map[string]bool{}
-				for _, scan := range explaintest.ScanReads(t, plan) {
-					if scan.Node.Type != "Bitmap Index Scan" {
-						rows[scan.Relation] += scan.RowsRead
-					}
-					indexes[scan.Node.Index] = true
-				}
-				if read.byKind && !indexes[linksIndex] {
-					t.Errorf("%s under %s searches %s without %s, the index that has the kind of a link's source:\n%s",
-						read.name, mode, links, linksIndex, explaintest.Outline(t, plan))
-				}
-				if rows[nodes] > read.nodes || rows[links] > read.links {
-					t.Errorf("%s under %s reads %.0f rows of %s and %.0f of %s, want at most %.0f and %.0f:\n%s",
-						read.name, mode, rows[nodes], nodes, rows[links], links, read.nodes, read.links, explaintest.Outline(t, plan))
-				}
+			if rows[nodes] > read.nodes || rows[links] > read.links {
+				t.Errorf("%s under %s reads %.0f rows of %s and %.0f of %s, want at most %.0f and %.0f:\n%s",
+					read.name, mode, rows[nodes], nodes, rows[links], links, read.nodes, read.links, explaintest.Outline(t, plan))
 			}
 		}
 	}
-	require("workflow_nodes", "workflow_tuples", "workflow_tuples_inbound")
-	readWorkflowFromTheGraph(t, pool)
-	require("graph_nodes", "graph_tuples", "graph_tuples_moved_links_in")
 }

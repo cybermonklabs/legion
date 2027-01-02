@@ -109,12 +109,6 @@ func TestE3TranslateFieldCalls(t *testing.T) {
 			"PATCH", "/api/v2/issues/DSP-17", `{"needs_add":["DSP-8"]}`},
 		{"remove named blocker without replacing the list", "dispatch_issue_blocker_remove", `{"issue":"DSP-17","blocked_by":["DSP-8"]}`,
 			"PATCH", "/api/v2/issues/DSP-17", `{"needs_remove":["DSP-8"]}`},
-		{"add a blocker kept as needs", "dispatch_issue_blocker_add", `{"issue":"DSP-17","needs":["DSP-8"]}`,
-			"PATCH", "/api/v2/issues/DSP-17", `{"needs_add":["DSP-8"]}`},
-		{"remove a blocker kept as needs", "dispatch_issue_blocker_remove", `{"issue":"DSP-17","needs":["DSP-8"]}`,
-			"PATCH", "/api/v2/issues/DSP-17", `{"needs_remove":["DSP-8"]}`},
-		{"create an issue whose blockers are kept as needs", "dispatch_issue", `{"project":"DSP","title":"New parent","needs":["DSP-7"]}`,
-			"POST", "/api/v2/issues", `{"project":"DSP","title":"New parent","blocked_by":["DSP-7"]}`},
 		{"claim as the person", "dispatch_claim", `{"issue":"acme/worker#42"}`,
 			"PUT", "/api/v2/issues/DSP-17/claim", `{}`},
 		{"release as the person", "dispatch_claim", `{"issue":"acme/worker#42","release":true}`,
@@ -125,7 +119,7 @@ func TestE3TranslateFieldCalls(t *testing.T) {
 			"DELETE", "/api/v2/asks/" + e3AskID + "/followers/" + e3Session, `null`},
 		{"create plain issue with initial metadata", "dispatch_issue",
 			`{"project":"DSP","title":"New parent","parent":"DSP-8","blocked_by":["DSP-7"],"advances":["delivery"],"labels":["worker"],"priority":2,"assignee":"owner@example.test","repo":"acme/worker","due_date":"2027-01-08"}`,
-			"POST", "/api/v2/issues", `{"project":"DSP","title":"New parent","parent":"DSP-8","blocked_by":["DSP-7"],"advances":["delivery"],"labels":["worker"],"priority":2,"assignee":"owner@example.test","repo":"acme/worker","due_date":"2027-01-08"}`},
+			"POST", "/api/v2/issues", `{"project":"DSP","title":"New parent","parent":"DSP-8","needs":["DSP-7"],"advances":["delivery"],"labels":["worker"],"priority":2,"assignee":"owner@example.test","repo":"acme/worker","due_date":"2027-01-08"}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -151,7 +145,7 @@ func e3Context(t *testing.T) context.Context {
 func e3ReadFixtures() map[e3ReadKey]any {
 	issue := model.Issue{
 		Key: "DSP-17", Number: 17, Project: "DSP", Title: "Original title", Status: "todo", Rank: "h",
-		LastSeq: 73, Labels: []string{"kept"}, Parent: new("DSP-4"), BlockedBy: []string{"DSP-5"},
+		LastSeq: 73, Labels: []string{"kept"}, Parent: new("DSP-4"), Needs: []string{"DSP-5"},
 		PriorityFrom: new("DSP-4"), ResolvedPriority: new(2), AdvancesRevision: 81,
 		Advances:      []model.IssueAdvance{{ID: "cleanup"}, {ID: "inherited", Inherited: true}},
 		ExternalLinks: []model.ExternalLink{{URL: "https://example.test/held", Kind: "pull_request"}},

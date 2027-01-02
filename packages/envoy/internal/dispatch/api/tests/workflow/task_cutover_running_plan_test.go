@@ -62,7 +62,7 @@ func TestTaskCutoverImportedPlanKeepsRunningWhenAnEquivalentSelectionIsRefused(t
 		t.Fatalf("the refused selection changed the imported workflow: before %+v, after %+v", before, after)
 	}
 	var stored bool
-	if err := rig.Database.Pool.QueryRow(t.Context(), `select exists (select from workflow_nodes where kind = 'plan' and id = $1)`,
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select exists (select from graph_nodes where kind = 'plan' and id = $1)`,
 		fresh).Scan(&stored); err != nil || stored {
 		t.Fatalf("the refused selection stored plan %s: %t, %v", fresh, stored, err)
 	}

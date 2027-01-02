@@ -124,16 +124,16 @@ func PutAttestation(ctx context.Context, tx pgx.Tx, write AttestationWrite, acto
 		return Attestation{}, err
 	}
 	runID := fmt.Sprintf("%s/%d/%d", id, write.Attempt, write.Entry)
-	if _, _, err := putNode(ctx, tx, nodeWrite{
-		kind: KindAttestationRun, id: runID, issue: write.Issue, stated: stated, makes: true, actor: actor, at: at,
+	if _, _, _, err := putNode(ctx, tx, nodeWrite{
+		node: graphstore.TypeAttestationRun, id: runID, issue: write.Issue, stated: stated, makes: true, actor: actor, at: at,
 		replaces: func(held map[string]json.RawMessage) ([]string, error) {
 			return differingAttestationFact(stated, held)
 		},
 	}); err != nil {
 		return Attestation{}, err
 	}
-	if _, _, err := putNode(ctx, tx, nodeWrite{
-		kind: write.kind(), id: id, issue: write.Issue, stated: stated, makes: true, actor: actor, at: at,
+	if _, _, _, err := putNode(ctx, tx, nodeWrite{
+		node: write.node(), id: id, issue: write.Issue, stated: stated, makes: true, actor: actor, at: at,
 		replaces: func(held map[string]json.RawMessage) ([]string, error) {
 			attempt, found, err := heldNumber(held, AttributeAttempt)
 			if err != nil {
@@ -162,11 +162,11 @@ func PutAttestation(ctx context.Context, tx pgx.Tx, write AttestationWrite, acto
 	return read[0], nil
 }
 
-func (write AttestationWrite) kind() string {
+func (write AttestationWrite) node() graphstore.NodeType {
 	if write.PullRequest != nil {
-		return KindPullRequestAttestation
+		return graphstore.TypePullRequestAttestation
 	}
-	return KindAttestation
+	return graphstore.TypeAttestation
 }
 
 func differingAttestationFact(stated []attribute, held map[string]json.RawMessage) ([]string, error) {
@@ -197,8 +197,8 @@ func readAttestations(ctx context.Context, q store.Queryer, issue string, only, 
 		with latest_plans as (
 			select distinct on (p.attributes->>'`+AttributeGeneration+`')
 				p.attributes->>'`+AttributeGeneration+`' as generation, p.attributes->'`+AttributeTasks+`' as tasks
-			from workflow_tuples t
-			join workflow_nodes p on p.kind = t.from_kind and p.id = t.from_id
+			from graph_tuples t
+			join graph_nodes p on p.kind = t.from_kind and p.id = t.from_id
 			where t.to_kind = '`+KindIssue+`' and t.to_id = $1 and t.kind = '`+RelationPartOf+`'
 				and t.from_kind = '`+KindPlan+`' and t.asserted and $2::text is null
 			order by p.attributes->>'`+AttributeGeneration+`', p.made_at desc, p.id desc
@@ -210,11 +210,11 @@ func readAttestations(ctx context.Context, q store.Queryer, issue string, only, 
 			group by p.generation
 		)
 		select n.kind, n.id, n.attributes, written.who, written.at, written.seq
-		from workflow_tuples t
-		join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+		from graph_tuples t
+		join graph_nodes n on n.kind = t.from_kind and n.id = t.from_id
 		left join task_blocks p on p.generation = n.attributes->>'`+AttributeGeneration+`'
 		cross join lateral (
-			select v.who, v.at, v.seq from workflow_tuples v
+			select v.who, v.at, v.seq from graph_tuples v
 			where v.from_kind = n.kind and v.from_id = n.id and v.to_kind = '`+KindValue+`' and v.asserted
 			order by v.seq desc
 			limit 1

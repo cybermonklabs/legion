@@ -23,10 +23,10 @@ const baseIssuesPlansStatement = `
 			n.attributes || coalesce(jsonb_build_object('tasks', v.to_id::jsonb), '{}'::jsonb)
 				|| coalesce(jsonb_build_object('version', w.to_id::bigint), '{}'::jsonb),
 			coalesce(v.at, n.made_at)
-		from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
-		left join workflow_tuples v on v.from_kind = n.kind and v.from_id = n.id and v.kind = 'tasks'
+		from graph_tuples t join graph_nodes n on n.kind = t.from_kind and n.id = t.from_id
+		left join graph_tuples v on v.from_kind = n.kind and v.from_id = n.id and v.kind = 'tasks'
 			and v.to_kind = 'value' and v.asserted
-		left join workflow_tuples w on w.from_kind = n.kind and w.from_id = n.id and w.kind = 'version'
+		left join graph_tuples w on w.from_kind = n.kind and w.from_id = n.id and w.kind = 'version'
 			and w.to_kind = 'value' and w.asserted and w.at = v.at
 		where t.to_kind = 'issue' and t.to_id = any($1) and t.kind = 'part_of'
 			and t.from_kind = 'plan' and t.asserted
@@ -122,7 +122,7 @@ func TestIssuesPlansAnswersTheBasesVersionsAndCounts(t *testing.T) {
 	tuple := func(plan, kind, toKind, toID string, at time.Time) {
 		t.Helper()
 		exec("append a "+kind+" tuple of plan "+plan, `
-			insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, true)
 		`, KindPlan, plan, kind, toKind, toID, at, string(who), NoEvent)
 	}
@@ -158,7 +158,7 @@ func TestIssuesPlansAnswersTheBasesVersionsAndCounts(t *testing.T) {
 	tuple(second, RelationReports, KindHandoff, uuid.NewString(), minute(95))
 	third := uuid.NewString()
 	exec("make LEG-1's third plan", `
-		insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 		values ($1, $2, $1, $3, $4, $5::jsonb, $6, $7::jsonb, $8)
 	`, KindPlan, third, VisibilityProject, StateLive, `{"issue":"LEG-1","generation":3,"source":"default"}`,
 		minute(100), string(who), NoEvent)

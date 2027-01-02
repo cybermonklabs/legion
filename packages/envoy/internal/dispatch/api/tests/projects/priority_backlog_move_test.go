@@ -218,8 +218,8 @@ func seedBacklogMoveCorpus(t *testing.T) backlogMoveCorpus {
 	apitest.CopySeededRows(t, database, "projects", apitest.SeededProjectColumns, [][]any{apitest.SeededProject(backlogMoveProject, len(issues), base)})
 	apitest.CopySeededRows(t, database, "issues", apitest.SeededIssueColumns, issues)
 	apitest.CopySeededEvents(t, database, eventRows)
-	apitest.CopySeededRows(t, database, "priority_nodes", apitest.SeededNodeColumns, nodes)
-	apitest.CopySeededRows(t, database, "priority_tuples", apitest.SeededTupleColumns, tuples)
+	apitest.CopySeededRows(t, database, "graph_nodes", apitest.SeededNodeColumns, nodes)
+	apitest.CopySeededRows(t, database, "graph_tuples", apitest.SeededTupleColumns, tuples)
 	recorded := 0
 	for _, key := range corpus.backlog {
 		if _, moved := corpus.moves[key]; moved {

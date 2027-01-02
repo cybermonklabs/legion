@@ -168,20 +168,20 @@ func TestCIRequestWritesKeepHiddenCheckMaintenance(t *testing.T) {
 	for _, test := range []struct{ name, seed, write, changes string }{
 		{
 			name: "plan update",
-			seed: `insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			seed: `insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 				values ('plan', 'ci-maintenance-plan', 'plan', 'project', 'live',
 					'{"issue":"KEYCASE-1","generation":1}', now(), '{"kind":"user","id":"carol"}', 0)`,
-			write: `update workflow_nodes set attributes = attributes || '{"generation":2}'::jsonb
+			write: `update graph_nodes set attributes = attributes || '{"generation":2}'::jsonb
 				where kind = 'plan' and id = 'ci-maintenance-plan'`,
 			changes: "KEYCASE-1:result:ci-maintenance-plan,KEYCASE-2:result:ci-maintenance-plan",
 		},
 		{
 			name: "step update",
-			seed: `insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			seed: `insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 				values ('step', 'ci-maintenance-step', 'step', 'project', 'live',
 					'{"issue":"KEYCASE-1","generation":1,"task":"default","step":1,"kind":"agent","role":"tester","type":"testing","session":"previous-worker"}',
 					now(), '{"kind":"user","id":"carol"}', 0)`,
-			write: `update workflow_nodes set attributes = attributes || '{"session":"next-worker"}'::jsonb
+			write: `update graph_nodes set attributes = attributes || '{"session":"next-worker"}'::jsonb
 				where kind = 'step' and id = 'ci-maintenance-step'`,
 			changes: "KEYCASE-2:result:ci-maintenance-step",
 		},
@@ -268,7 +268,7 @@ func TestCheckMaintenanceDoesNotGrantDirectRequestWorkAccess(t *testing.T) {
 	contentWant(t, database, `select count(*)::text from check_states_owed`, "0")
 	for _, function := range []string{
 		"check_states_owe_ci_attesters(text[])",
-		"merge_window_workflow_rows()",
+		"graph_merge_window_rows()",
 		"check_states_owe_ci_role_holders()",
 	} {
 		var definer, pinned, public, request bool

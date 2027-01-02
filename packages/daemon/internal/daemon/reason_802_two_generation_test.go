@@ -829,7 +829,7 @@ func TestImportChecksCarriedCompletionAuthority(t *testing.T) {
 		if err := conn.QueryRow(t.Context(), `select
 			exists (select 1 from workflow_run_reports where issue_key = $1 and run_id = $2::uuid and id = $3::uuid),
 			exists (select 1 from workflow_task_imports where issue_key = $1),
-			exists (select 1 from workflow_nodes where kind = 'plan' and id = $4),
+			exists (select 1 from graph_nodes where kind = 'plan' and id = $4),
 			exists (select 1 from workflow_task_slots where issue_key = $1),
 			exists (select 1 from workflow_task_attempts where issue_key = $1 and id = $2::uuid)`,
 			issue, attempt.ID, attempt.Report.ID, input.Plan.ID).

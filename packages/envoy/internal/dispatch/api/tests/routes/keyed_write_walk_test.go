@@ -1352,7 +1352,7 @@ func keyedColumns(t *testing.T, database *store.Store) (map[keyedColumn]keyedCol
 	readSeq := keyedColumn{"ci_check_map_heads", "read_seq"}
 	serials := map[keyedColumn]keyedColumn{
 		readSeq:                         readSeq,
-		{"workflow_step_order", "edge"}: {"workflow_tuples", "seq"},
+		{"workflow_step_order", "edge"}: {"graph_tuples", "seq"},
 		{"event_delivery_state", "id"}:  {"events", "id"},
 	}
 	xids := map[keyedColumn]bool{}

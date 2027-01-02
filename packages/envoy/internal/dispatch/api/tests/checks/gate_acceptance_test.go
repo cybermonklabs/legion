@@ -523,7 +523,7 @@ func TestTheMergeBotLeavesOutAHeadWhenItsAcceptanceReadFails(t *testing.T) {
 
 	pool := api.ServerDepsForTest(r.served).Store.Pool
 	tag, err := pool.Exec(t.Context(), `
-		update workflow_nodes set attributes = jsonb_set(attributes, '{role}', '17'::jsonb)
+		update graph_nodes set attributes = jsonb_set(attributes, '{role}', '17'::jsonb)
 		where kind = 'step' and id = $1`, id)
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("make acceptance step %s unreadable: rows=%d error=%v", id, tag.RowsAffected(), err)

@@ -342,8 +342,8 @@ func TestNeedsChangesOfOneIssueAtOnceEachKeepTheirChange(t *testing.T) {
 			t.Errorf("event %d is %s with blocked_by %v and changed %v, want an issue.updated naming blocked_by whose list is %v with one change",
 				event.Seq, event.Type, event.Payload.BlockedBy, event.Payload.Changed, previous)
 		}
-		if event.Payload.Needs == nil || !sameBlockerKeys(*event.Payload.Needs, event.Payload.BlockedBy) {
-			t.Errorf("event %d needs does not carry its blocked_by list %v: %v", event.Seq, event.Payload.BlockedBy, event.Payload.Needs)
+		if event.Payload.Needs != nil {
+			t.Errorf("event %d holds needs %v beside blocked_by %v, want blocked_by alone", event.Seq, *event.Payload.Needs, event.Payload.BlockedBy)
 		}
 		previous = event.Payload.BlockedBy
 	}
@@ -489,8 +489,8 @@ func requireOneBlockerEvent(t *testing.T, handler http.Handler, key string, seq 
 	if len(events) != 1 || events[0].Type != "issue.updated" {
 		t.Fatalf("the events on %s after %d are %+v, want one issue.updated", key, seq, events)
 	}
-	if payload := events[0].Payload; !sameBlockerKeys(payload.BlockedBy, links) || payload.Needs == nil || !sameBlockerKeys(*payload.Needs, links) || !slices.Contains(payload.Changed, "blocked_by") {
-		t.Errorf("the issue.updated on %s holds needs %v, blocked_by %v and changed %v, want both lists %v and blocked_by in changed",
+	if payload := events[0].Payload; !sameBlockerKeys(payload.BlockedBy, links) || payload.Needs != nil || !slices.Contains(payload.Changed, "blocked_by") {
+		t.Errorf("the issue.updated on %s holds needs %v, blocked_by %v and changed %v, want no needs, the list %v and blocked_by in changed",
 			key, payload.Needs, payload.BlockedBy, payload.Changed, links)
 	}
 }

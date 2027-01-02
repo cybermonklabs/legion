@@ -80,7 +80,7 @@ var v2PageRelations = []v2PageRelation{
 	{name: "events", key: "issue_key"},
 	{name: "issue_components", key: "issue_key", chained: true},
 	{name: "issue_component_members", key: "issue_key", chained: true},
-	{name: "priority_tuples", key: "from_id", chained: true},
+	{name: "graph_tuples", key: "from_id", chained: true},
 }
 
 func v2PageRelationNamed(name string) (v2PageRelation, bool) {
@@ -123,13 +123,13 @@ func v2PageForms(corpus issuelistseed.Corpus) []v2PageForm {
 	const issues = `select count(*) from issues i where i.project_key = any($1::text[])`
 	stated := `with recursive stated as (
 		select distinct on (t.from_id) t.from_id as key, t.asserted
-		from priority_tuples t
+		from graph_tuples t
 		where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority' and t.to_id = $2
 		order by t.from_id, t.seq desc
 	), seeds as (
 		select s.key from stated s
 		where s.asserted and exists (
-			select 1 from priority_nodes n where n.kind = 'priority' and n.id = $2 and n.state = 'live')
+			select 1 from graph_nodes n where n.kind = 'priority' and n.id = $2 and n.state = 'live')
 	)`
 	return []v2PageForm{
 		{name: "plain", count: issues},
@@ -814,7 +814,7 @@ func everyV2FormsTotal(t *testing.T, profile issuelistseed.Profile, readers []st
 // DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests).
 //
 // At the base, every form's statement reads issue_links, issue_components, issue_component_members
-// and priority_tuples whole on production's corpus, and route_status reads every match's summary.
+// and graph_tuples whole on production's corpus, and route_status reads every match's summary.
 // At 917a2f790a, a page past the end of ancestor=, key= or ref= reads the summary, chain and
 // components of a filtered issue it then drops, which carried the total of the page.
 func TestNoV2PageStatementReadsAnIssueOutsideItsPage(t *testing.T) {

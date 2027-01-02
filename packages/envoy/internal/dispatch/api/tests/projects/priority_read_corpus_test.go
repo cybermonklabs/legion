@@ -357,11 +357,11 @@ const readCorpusCensusQuery = `with recursive stated as (
 	select newest.from_id as key, newest.to_id as priority
 	from (
 		select distinct on (t.from_id, t.to_id) t.from_id, t.to_id, t.asserted
-		from priority_tuples t
+		from graph_tuples t
 		where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority'
 		order by t.from_id, t.to_id, t.seq desc
 	) newest
-	join priority_nodes live on live.kind = 'priority' and live.id = newest.to_id and live.state = 'live'
+	join graph_nodes live on live.kind = 'priority' and live.id = newest.to_id and live.state = 'live'
 	where newest.asserted
 ), spread as (
 	select key, priority, 0 as depth from stated
@@ -379,12 +379,12 @@ const readCorpusCensusQuery = `with recursive stated as (
 ), kept as (
 	select m.issue_key as key, m.priority_id as priority, m.own
 	from priority_members m
-	join priority_nodes live on live.kind = 'priority' and live.id = m.priority_id and live.state = 'live'
+	join graph_nodes live on live.kind = 'priority' and live.id = m.priority_id and live.state = 'live'
 	join issues i on i.key = m.issue_key
 )
 select (select count(*) from issues),
-       (select count(*) from priority_nodes where kind = 'priority' and state = 'live'),
-       (select count(*) from priority_nodes where kind = 'priority' and state <> 'live'),
+       (select count(*) from graph_nodes where kind = 'priority' and state = 'live'),
+       (select count(*) from graph_nodes where kind = 'priority' and state <> 'live'),
        (select count(distinct key) from pairs),
        (select count(distinct key) from stated),
        (select count(*) from stated),

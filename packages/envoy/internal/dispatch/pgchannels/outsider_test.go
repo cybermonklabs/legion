@@ -183,9 +183,9 @@ func TestALoginWithNoRightsHearsNoKey(t *testing.T) {
 			return err
 		})
 	}
-	first = hearsANewNumber("a run's start", workflowstore.RunsChannel, "workflow_tuples", "seq", putRun)
+	first = hearsANewNumber("a run's start", workflowstore.RunsChannel, "graph_tuples", "seq", putRun)
 	run.Result, run.EndedAt = new(workflowstore.ResultPassed), new(started.Add(time.Minute))
-	if second := hearsANewNumber("the same run's end", workflowstore.RunsChannel, "workflow_tuples", "seq", putRun); second == first {
+	if second := hearsANewNumber("the same run's end", workflowstore.RunsChannel, "graph_tuples", "seq", putRun); second == first {
 		t.Errorf("two writes of one run both sent %d, so the number says which issue it is", first)
 	}
 

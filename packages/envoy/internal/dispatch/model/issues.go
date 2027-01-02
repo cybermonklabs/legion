@@ -135,12 +135,16 @@ type IssueRouteReach struct {
 // empty list when the check did not answer. A forced create the refusal would not have stopped
 // carries no Forced at all, so the three states are told apart (dispatch://INFRA-1160/spec#b-r3).
 //
+// BlockedBy is every issue that the issue needs, done ones included. Needs is that list again in an
+// event that an older build wrote, and a new event has none: this field hides the one of Issue.
+//
 // NoTitle marks a payload read from a stored one whose title is absent or null, and
 // NoResolvedPriority one that names no resolved_priority at all: null is an issue with none.
 type IssueEventPayload struct {
 	Issue
-	NoTitle            bool `json:"-"`
-	NoResolvedPriority bool `json:"-"`
+	Needs              []string `json:"needs,omitzero"`
+	NoTitle            bool     `json:"-"`
+	NoResolvedPriority bool     `json:"-"`
 	ReferenceChangesPayload
 	Changed                  []string                `json:"changed,omitzero"`
 	Reason                   *string                 `json:"reason,omitempty"`

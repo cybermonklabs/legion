@@ -912,7 +912,7 @@ func TestAProjectedReplacementRefusesTheOlderLaunchBeforeBinding(t *testing.T) {
 			apitest.WantStatus(t, "project the replacement's start before the old run's end",
 				daemon.Send(t, http.MethodPut, prefix+"/steps/"+newRun, replacement), http.StatusOK)
 
-			if got := apitest.CountRows(t, rig.Database, `select count(*) from workflow_nodes
+			if got := apitest.CountRows(t, rig.Database, `select count(*) from graph_nodes
 				where kind = 'step' and id in ($1, $2) and attributes ? 'started_at' and not attributes ? 'ended_at'`, oldRun, newRun); got != 2 {
 				t.Fatalf("projected open runs = %d, want 2", got)
 			}

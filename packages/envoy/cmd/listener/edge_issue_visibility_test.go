@@ -47,7 +47,6 @@ func TestTheEdgeProjectsIssueRelationshipsForItsReader(t *testing.T) {
 			} `json:"forced"`
 			Ancestors         []string `json:"ancestors"`
 			BlockedBy         []string `json:"blocked_by"`
-			Needs             []string `json:"needs"`
 			ReferencesChanged []struct {
 				ID string `json:"id"`
 			} `json:"references_changed"`
@@ -60,7 +59,7 @@ func TestTheEdgeProjectsIssueRelationshipsForItsReader(t *testing.T) {
 	if p.Key != "ALPHA-1" || p.Title != "The reader's issue" || p.Status != "todo" || p.Parent != nil ||
 		p.PriorityFrom != nil || p.ResolvedPriority == nil || *p.ResolvedPriority != priority || p.Cause != nil || p.Forced == nil ||
 		!slices.Equal(p.Forced.Past, []string{visible}) || !slices.Equal(p.Ancestors, []string{visible}) ||
-		!slices.Equal(p.BlockedBy, []string{visible}) || !slices.Equal(p.Needs, []string{visible}) ||
+		!slices.Equal(p.BlockedBy, []string{visible}) ||
 		len(p.ReferencesChanged) != 1 || p.ReferencesChanged[0].ID != visible {
 		t.Errorf("the event's own fields or public relationships changed: %s", envelope.Payload)
 	}

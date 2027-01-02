@@ -40,9 +40,19 @@ const INVERSE_KINDS: ReadonlyMap<GraphEdgeKind, string> = new Map([
   ["followed_by", "follows"],
 ]);
 
-export function inboundWords(kinds: readonly GraphEdgeKind[]): string {
-  const words = kinds.map((kind) => INVERSE_KINDS.get(kind) ?? kind).join(",");
-  return kinds.some((kind) => !INVERSE_KINDS.has(kind)) ? `${words} from` : words;
+const INVERSE_KINDS_OF_ISSUES: ReadonlyMap<GraphEdgeKind, string> = new Map([
+  ["needs", "blocks"],
+  ["part_of", "parent of"],
+]);
+
+export function inboundWords(kinds: readonly GraphEdgeKind[], source?: GraphNode["kind"]): string {
+  const inverses = kinds.map(
+    (kind) =>
+      INVERSE_KINDS.get(kind) ??
+      (source === "issue" ? INVERSE_KINDS_OF_ISSUES.get(kind) : undefined)
+  );
+  const words = kinds.map((kind, index) => inverses[index] ?? kind).join(",");
+  return inverses.includes(undefined) ? `${words} from` : words;
 }
 
 function isItemKind(kind: string | undefined): kind is ItemKind {
@@ -53,7 +63,7 @@ export function edgeLine(edge: GraphEdge, direction: EdgeDirection): string {
   const { node } = edge;
   const relation =
     edge.dependency_kind === undefined ? edge.kind : `${edge.kind} (${edge.dependency_kind})`;
-  const words = direction === "out" ? relation : inboundWords([relation]);
+  const words = direction === "out" ? relation : inboundWords([relation], node.kind);
   const head = edge.excerpt === undefined ? "" : `${textHead(edge.excerpt.text)} · `;
   const excerpt =
     node.deleted_at == null

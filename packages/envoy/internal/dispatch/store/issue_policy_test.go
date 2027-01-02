@@ -130,8 +130,8 @@ func TestIssuePolicyEnforcesUnfilteredReadsAndWrites(t *testing.T) {
 		want int
 	}{{outsider, 0}, {member, 1}} {
 		var edges int
-		if err := request.QueryRow(row.ctx, `select count(*) from graph_edges where from_kind = 'issue' and from_id = 'PRIV-1' and kind = 'child_of'`).Scan(&edges); err != nil || edges != row.want {
-			t.Fatalf("hidden child_of edges=%d, want %d: %v", edges, row.want, err)
+		if err := request.QueryRow(row.ctx, `select count(*) from graph_edges where from_kind = 'issue' and from_id = 'PRIV-1' and to_kind = 'issue' and kind = 'part_of'`).Scan(&edges); err != nil || edges != row.want {
+			t.Fatalf("hidden links to the parent=%d, want %d: %v", edges, row.want, err)
 		}
 	}
 	if _, err := request.Exec(outsider, `insert into issues (key, project_key, number, title, created_by, rank) values ('PUB-2', 'PUB', 2, 'Allowed', '{"kind":"user","id":"alice"}', '00000003')`); err != nil {
@@ -216,11 +216,11 @@ func seedHiddenInheritance(t *testing.T, system *Store) {
 			('PUB-1', 1, 'issue.created', '{"kind":"user","id":"alice"}', '{"parent":"PRIV-1"}', false, '2026-12-25 10:00:00+00'),
 			('PRIV-1', 2, 'issue.updated', '{"kind":"user","id":"alice"}', '{"priority":2,"repo":"example/hidden-after"}', false, '2026-12-25 12:00:00+00')`)
 	execFixture(t, ctx, system, "seed inherited advances", `
-		insert into priority_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event) values
+		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event) values
 			('priority', 'inherited-goal', 'priority', 'project', 'live', '2026-12-25 10:00:00+00', '{"kind":"user","id":"alice"}', 0),
 			('priority', 'own-goal', 'priority', 'project', 'live', '2026-12-25 10:00:00+00', '{"kind":"user","id":"alice"}', 0),
 			('priority', 'old-goal', 'priority', 'project', 'gone', '2026-12-25 10:00:00+00', '{"kind":"user","id":"alice"}', 0);
-		insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) values
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) values
 			('priority', 'inherited-goal', 'state', 'value', 'live', '2026-12-25 10:00:00+00', '{"kind":"user","id":"alice"}', 0, true),
 			('priority', 'own-goal', 'state', 'value', 'live', '2026-12-25 10:00:00+00', '{"kind":"user","id":"alice"}', 0, true),
 			('priority', 'old-goal', 'state', 'value', 'live', '2026-12-25 10:00:00+00', '{"kind":"user","id":"alice"}', 0, true),
@@ -296,7 +296,7 @@ func TestIssueInheritanceFunctionWalksHiddenAncestorsOnlyForVisibleSubjects(t *t
 			Scan(&ids, &revision, &inherited, &origins); err != nil {
 			t.Fatal(err)
 		}
-		if err := system.Pool.QueryRow(ctx, `select max(seq) from priority_tuples
+		if err := system.Pool.QueryRow(ctx, `select max(seq) from graph_tuples
 			where from_kind='issue' and from_id='PUB-1' and kind='advances' and to_kind='priority'
 				and ($1::timestamptz is null or at <= $1)`, test.cut).Scan(&wantRevision); err != nil {
 			t.Fatal(err)

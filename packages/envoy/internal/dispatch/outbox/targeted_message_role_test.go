@@ -11,15 +11,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestARoleTargetedMessageGivesItsRoleANodeAndAPage is this change's R19 for a message
+// TestARoleTargetedMessageGivesItsRoleANode is this change's R19 for a message
 // aimed at a role. POST /api/v1/issues/{key}/messages with target "role:X" stores messages.target
 // role:X, which the store census holds role X to (graphcensus's addressedRoles). Its event is a
 // targeted message, which reaches no route (eventDestinations), so no destination of its batch
 // names the role and no resolution reads the role's claim. The batch that records the message
-// writes role X's node, its page and the page's part_of the role all the same, each caused by the
-// message's event, and no held_by, since nothing read who holds the role (deliveredGraph,
+// writes role X's node all the same, caused by the message's event, and no held_by, since nothing read who holds the role (deliveredGraph,
 // addressedRoles).
-func TestARoleTargetedMessageGivesItsRoleANodeAndAPage(t *testing.T) {
+func TestARoleTargetedMessageGivesItsRoleANode(t *testing.T) {
 	t.Parallel()
 	const role = "targeted-message-reader"
 	database := storetest.Open(t)
@@ -35,17 +34,16 @@ func TestARoleTargetedMessageGivesItsRoleANodeAndAPage(t *testing.T) {
 
 	holding(t, Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker}).scan(context.Background(), unfenced{})
 	requirePublished(t, database, message, true)
-	requireRoleNodeAndPage(t, database, role, message.ID)
+	requireRoleNode(t, database, role, message.ID)
 	if claims := claimTuples(t, database, role); len(claims) != 0 {
 		t.Fatalf("the role a targeted message names holds the claims %+v, want no held_by: nothing read its claim", claims)
 	}
 }
 
-// TestARoleAnEventNamesGetsANodeAndAPageWithoutARoute is the same rule for the two other places an
+// TestARoleAnEventNamesGetsANodeWithoutARoute is the same rule for the two other places an
 // event names a role, and for the route a batch never resolves. Each case appends what the API
-// appends and runs one batch over it, and requires the role the event names to hold its node, its
-// page and the page's part_of, caused by that event, whether or not the batch routed anything to
-// the role.
+// appends and runs one batch over it, and requires the role the event names to hold its node,
+// caused by that event, whether or not the batch routed anything to the role.
 //
 //   - An agent's route change: patchIssue records the route in its issue.updated event, and a
 //     session's write wakes nobody (events.Broker.Notify), so no destination names the role.
@@ -61,7 +59,7 @@ func TestARoleTargetedMessageGivesItsRoleANodeAndAPage(t *testing.T) {
 //   - A role a targeted message names that a later event of the same batch routes to: the route
 //     resolves the role's holder, and the message's naming of it, read first, does not take that
 //     resolution away, so the role keeps its held_by.
-func TestARoleAnEventNamesGetsANodeAndAPageWithoutARoute(t *testing.T) {
+func TestARoleAnEventNamesGetsANodeWithoutARoute(t *testing.T) {
 	t.Parallel()
 	const first, second = "first-route-of-the-issue", "second-route-of-the-issue"
 	routeEvent := func(t *testing.T, database *store.Store, broker *events.Broker, actor model.Actor, role string) model.Event {
@@ -86,7 +84,7 @@ func TestARoleAnEventNamesGetsANodeAndAPageWithoutARoute(t *testing.T) {
 		holding(t, withHeldRoles(Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker})).
 			scan(context.Background(), unfenced{})
 		requirePublished(t, database, routed, true)
-		requireRoleNodeAndPage(t, database, first, routed.ID)
+		requireRoleNode(t, database, first, routed.ID)
 		if claims := claimTuples(t, database, first); len(claims) != 0 {
 			t.Fatalf("a role no batch routed to holds the claims %+v, want none", claims)
 		}
@@ -105,12 +103,11 @@ func TestARoleAnEventNamesGetsANodeAndAPageWithoutARoute(t *testing.T) {
 			scan(context.Background(), unfenced{})
 		requirePublished(t, database, routedFirst, true)
 		requirePublished(t, database, routedSecond, true)
-		requireRoleNodeAndPage(t, database, first, routedFirst.ID)
+		requireRoleNode(t, database, first, routedFirst.ID)
 		if claims := claimTuples(t, database, first); len(claims) != 0 {
 			t.Fatalf("the first route, which the batch did not resolve, holds the claims %+v, want none", claims)
 		}
 		requireLiveNode(t, database, graphstore.KindRole, second)
-		requireLiveNode(t, database, graphstore.KindPage, graphstore.RolePageID(second))
 		requireTuple(t, database, graphstore.KindRole, second, graphstore.TupleHeldBy, graphstore.KindSession, roleHolder, true)
 	})
 
@@ -133,7 +130,7 @@ func TestARoleAnEventNamesGetsANodeAndAPageWithoutARoute(t *testing.T) {
 
 		holding(t, Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker}).scan(context.Background(), unfenced{})
 		requirePublished(t, database, created, true)
-		requireRoleNodeAndPage(t, database, mentioned, created.ID)
+		requireRoleNode(t, database, mentioned, created.ID)
 		if claims := claimTuples(t, database, mentioned); len(claims) != 0 {
 			t.Fatalf("the role a mention names holds the claims %+v, want none: nothing read its claim", claims)
 		}
@@ -166,7 +163,7 @@ func TestARoleAnEventNamesGetsANodeAndAPageWithoutARoute(t *testing.T) {
 		holding(t, Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker}).scan(context.Background(), unfenced{})
 		requirePublished(t, database, created, true)
 		requirePublished(t, database, edited, true)
-		requireRoleNodeAndPage(t, database, added, edited.ID)
+		requireRoleNode(t, database, added, edited.ID)
 		if claims := claimTuples(t, database, added); len(claims) != 0 {
 			t.Fatalf("the role an edit's mention names holds the claims %+v, want none: nothing read its claim", claims)
 		}
@@ -197,25 +194,16 @@ func TestARoleAnEventNamesGetsANodeAndAPageWithoutARoute(t *testing.T) {
 		requirePublished(t, database, targeted, true)
 		requirePublished(t, database, untargeted, true)
 		requireLiveNode(t, database, graphstore.KindRole, routed)
-		requireLiveNode(t, database, graphstore.KindPage, graphstore.RolePageID(routed))
 		requireTuple(t, database, graphstore.KindRole, routed, graphstore.TupleHeldBy, graphstore.KindSession, roleHolder, true)
 	})
 }
 
-// requireRoleNodeAndPage fails unless the store holds role's node and its page live, and the
-// page's one part_of the role, all three caused by the event cause.
-func requireRoleNodeAndPage(t *testing.T, database *store.Store, role string, cause int64) {
+// requireRoleNode fails unless the store holds role's node live, caused by the event cause, and no
+// page beside it.
+func requireRoleNode(t *testing.T, database *store.Store, role string, cause int64) {
 	t.Helper()
 	if node := requireLiveNode(t, database, graphstore.KindRole, role); node.SourceEvent != cause {
 		t.Fatalf("the node of role %s was caused by event %d, want %d", role, node.SourceEvent, cause)
 	}
-	page := graphstore.RolePageID(role)
-	if node := requireLiveNode(t, database, graphstore.KindPage, page); node.SourceEvent != cause {
-		t.Fatalf("the page %s was caused by event %d, want %d", page, node.SourceEvent, cause)
-	}
-	partOf := history(t, database, graphstore.KindPage, page, graphstore.TuplePartOf)
-	if len(partOf) != 1 || partOf[0].ToKind != graphstore.KindRole || partOf[0].ToID != role ||
-		!partOf[0].Asserted || partOf[0].SourceEvent != cause {
-		t.Fatalf("the page %s hangs under %+v, want the role %s alone, caused by event %d", page, partOf, role, cause)
-	}
+	requireNoNode(t, database, graphstore.KindPage, graphstore.RolePageID(role))
 }

@@ -160,31 +160,6 @@ func TestAPullRequestsNewIssueReachesItsRows(t *testing.T) {
 	})
 }
 
-func TestAWorkflowNodesNewPlaceReachesItsTuples(t *testing.T) {
-	t.Parallel()
-	database, classes := openKeyedStore(t, "workflow_nodes", "workflow_tuples")
-	ctx := context.Background()
-	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
-	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
-	plant(t, database, "workflow_nodes", map[string]any{"kind": "step", "id": "s1", "made_by": map[string]any{"kind": "session", "id": "maker"}})
-	plant(t, database, "workflow_tuples", map[string]any{"from_kind": "step", "from_id": "s1", "kind": "role", "to_kind": "value", "to_id": "tester"})
-	keyRows(t, database, classes, "workflow_nodes", "workflow_tuples")
-	wantBelongings(t, database, classes, map[string]string{
-		"workflow_nodes where id = 's1'":      "- session:maker {}",
-		"workflow_tuples where kind = 'role'": "- session:maker {} {} false {}",
-	})
-
-	plant(t, database, "workflow_tuples", map[string]any{"from_kind": "step", "from_id": "s1", "kind": "part_of", "to_kind": "issue", "to_id": "ALPHA-1", "asserted": true})
-	changeRow(t, database, `update workflow_nodes set project_key = 'ALPHA', owner = null, parties = null where id = 's1'`)
-	if err := classes.copyKeys(ctx, database.Pool, "workflow_nodes", map[string]string{"kind": "step", "id": "s1"}); err != nil {
-		t.Fatalf("give the node's tuples its new place: %v", err)
-	}
-	wantBelongings(t, database, classes, map[string]string{
-		"workflow_tuples where kind = 'role'":    "ALPHA - - {} false {}",
-		"workflow_tuples where kind = 'part_of'": "ALPHA - - {ALPHA} false {}",
-	})
-}
-
 func TestTheFactsOfAWorkRecordFollowItsNodeInTheGraph(t *testing.T) {
 	t.Parallel()
 	database, classes := openKeyedStore(t, "graph_nodes", "graph_tuples")

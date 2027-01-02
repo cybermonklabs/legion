@@ -324,6 +324,13 @@ describe("the reading of GET /api/v1/references' answer", () => {
 });
 
 describe("the reading's timing verdict", () => {
+  const [shape] = SHAPE_EDGES as [GraphEdge, ...GraphEdge[]];
+  const waiting: GraphEdge = {
+    ...shape,
+    kind: "blocked_by",
+    node: { ...shape.node, id: "ACME-14", kind: "issue", ref: "dispatch://ACME-14" },
+  };
+
   test("accepts a p90 at the bound despite a slower last read, and rejects a p90 just over it", () => {
     const atBound = [10, 10, 10, 10, 10, 10, 10, 10, 200, 900];
     expect(p90Failure("FIRST-PAGE", "ACME-12 header", atBound, 200)).toBeUndefined();
@@ -437,12 +444,13 @@ describe("the reading's timing verdict", () => {
             `time=2026-12-18T12:00:01.000Z level=INFO msg="dispatch: request" method=GET route=${url.pathname} path=${url.pathname} user_agent="${agent}" status=200 elapsed_ms=${elapsed} bytes=100 db_ms=1 db_calls=1 db_wait_ms=0 roster_wait_ms=0\n`
           );
           if (url.pathname === "/api/v2/reference-row-count") {
-            return Response.json({ count: 0 });
+            return Response.json({ count: 1 });
           }
           if (url.pathname === "/api/v2/reference-rows") {
-            return Response.json({ items: [], more: false, sources: [] });
+            const { more, sources } = expectedFirstPage([waiting], 20);
+            return Response.json({ items: [{ ...waiting, kind: "needs" }], more, sources });
           }
-          if (url.pathname === "/api/v1/references") return Response.json({ edges: [] });
+          if (url.pathname === "/api/v1/references") return Response.json({ edges: [waiting] });
           return new Response(null, { status: 404 });
         },
       });

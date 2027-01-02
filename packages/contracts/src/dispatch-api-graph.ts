@@ -10,6 +10,7 @@ export type GraphEdge = Omit<GraphEdgeWithTrees, "excerpt"> & { readonly excerpt
 
 export type GraphEdgeKind =
   | "mentions"
+  | "needs"
   | "child_of"
   | "blocked_by"
   | "attached_to"

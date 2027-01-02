@@ -3,13 +3,13 @@
 package delivery_test
 
 import (
-	"context"
 	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const (
@@ -18,43 +18,27 @@ const (
 	originPriority     = "docs"
 )
 
-func collatePriorityIDsAsADeploymentDoes(t *testing.T, database *store.Store) {
+func requireADeploymentsOrderOfPriorityIDs(t *testing.T, database *store.Store) {
 	t.Helper()
-	ctx := context.Background()
-	var icu bool
-	if err := database.Pool.QueryRow(ctx, `select count(*) > 0 from pg_collation where collprovider = 'i'`).Scan(&icu); err != nil {
-		t.Fatalf("ask whether this Postgres was built with ICU: %v", err)
-	}
-	if !icu {
-		t.Skip("a PostgreSQL built with ICU must serve this test: ICU is what holds the priority ids under one known collation weighing punctuation last, an order the Go merge of the advances lists does not follow")
-	}
-	for _, statement := range []string{
-		`create collation punctuation_last (provider = icu, locale = 'en-US-u-ka-shifted')`,
-		`alter table priority_tuples alter column to_id type text collate punctuation_last`,
-		`alter table priority_nodes alter column id type text collate punctuation_last`,
-	} {
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("hold the priority ids under a deployment's own collation (%s): %v", statement, err)
-		}
-	}
 	var lettersFirst bool
-	if err := database.Pool.QueryRow(ctx, `select $1::text collate punctuation_last < $2::text collate punctuation_last`,
+	if err := database.Pool.QueryRow(t.Context(), `select min(id) = $1 from graph_nodes where kind = 'priority' and id in ($1, $2)`,
 		letteredPriority, punctuatedPriority).Scan(&lettersFirst); err != nil {
-		t.Fatalf("compare the two ids under the collation: %v", err)
+		t.Fatalf("compare the two ids under the collation of the graph: %v", err)
 	}
 	if !lettersFirst {
-		t.Fatalf("punctuation_last does not sort %q before %q, so it is not the order the defect turns on", letteredPriority, punctuatedPriority)
+		testdb.SkipOutsideCI(t, "this server's databases sort %q before %q, as the bytes do. The test needs production's collation en_US.UTF-8, which weighs punctuation last, an order the Go merge of the advances lists does not follow",
+			punctuatedPriority, letteredPriority)
 	}
 }
 
 func TestAdvancesListEachPriorityOnceHoweverTheDatabaseCollatesTheIDs(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
-	collatePriorityIDsAsADeploymentDoes(t, database)
 	apitest.CreateTestProject(t, handler, "COLL")
 	for _, id := range []string{punctuatedPriority, letteredPriority, originPriority} {
 		apitest.CreateTestPriority(t, handler, map[string]any{"id": id, "title": id}, "alice")
 	}
+	requireADeploymentsOrderOfPriorityIDs(t, database)
 	parent := apitest.SeedPriorityIssue(t, handler, "COLL", "The parent stating both", "", "",
 		[]string{punctuatedPriority, letteredPriority})
 	child := apitest.SeedPriorityIssue(t, handler, "COLL", "The child stating two", "backlog", parent,

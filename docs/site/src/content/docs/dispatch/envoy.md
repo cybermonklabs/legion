@@ -629,7 +629,7 @@ Dispatch stores both lists in the build's row of `server_build_announcements`.
 A row without the lists is a build that publishes none of these records and adds no field.
 While a release rolls, a process of the release before that holds the outbox reads a record row as a row with no owner and settles it unpublished, so the writes it settles reach no message; after a rollback it settles so every record row the newer build wrote and had not yet published.
 A build is announced only once every process with a current heartbeat serves it, so the writes of a roll forward come before the newer build's `announced_at`, and a rollback in the middle of a roll announces nothing; a process whose heartbeat has lapsed can still write after that time.
-A reader that needs every write therefore reads the tables `workflow_nodes` and `workflow_tuples`.
+A reader that needs every write therefore reads the tables `graph_nodes` and `graph_tuples`.
 
 All of them are kept in the stream. Some are also delivered straight to an agent:
 

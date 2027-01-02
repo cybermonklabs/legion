@@ -171,7 +171,7 @@ func rankOf(issue string) string {
 			select pn.id, pn.attributes->>'` + prioritystore.AttributeTitle + `' as title,
 			       pn.attributes->>'` + prioritystore.AttributeRank + `' as rank
 			from priority_members pm
-			join priority_nodes pn on pn.kind = '` + prioritystore.KindPriority + `' and pn.id = pm.priority_id
+			join graph_nodes pn on pn.kind = '` + prioritystore.KindPriority + `' and pn.id = pm.priority_id
 			     and pn.state = '` + prioritystore.StateLive + `'
 			where pm.issue_key = ` + issue + ` and (pm.own or case when ` + access.EveryRowSeen(viewer) + ` then true
 				else pm.priority_id not in (

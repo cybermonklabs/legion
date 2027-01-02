@@ -245,7 +245,7 @@ func (w *windowFixture) seed(t *testing.T, q *store.Pool) {
 				values ($1, $2::uuid, 1, $3, $4, 1, $5, $6, gen_random_uuid(), $7)`, is.key, a.id, a.task, a.kind, n+1, session, a.ended)
 		}
 		for _, st := range is.steps {
-			batch.Queue(`insert into workflow_nodes (kind, id, supertag, state, visibility, attributes, made_at, made_by, source_event)
+			batch.Queue(`insert into graph_nodes (kind, id, supertag, state, visibility, attributes, made_at, made_by, source_event)
 				values ('step', gen_random_uuid()::text, 'step', 'live', 'project',
 					jsonb_build_object('issue', $1::text, 'generation', 1, 'task', $2::text, 'kind', 'step', 'step', $3::int,
 						'role', $4::text, 'started_at', $5::timestamptz, 'ended_at', $6::timestamptz, 'result', 'passed'),
@@ -256,9 +256,9 @@ func (w *windowFixture) seed(t *testing.T, q *store.Pool) {
 	if err := q.SendBatch(ctx, batch).Close(); err != nil {
 		t.Fatal(err)
 	}
-	exec(`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+	exec(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 		select n.kind, n.id, 'part_of', 'issue', n.attributes->>'issue', n.made_at, n.made_by, 0
-		from workflow_nodes n where n.kind = 'step' and n.attributes->>'issue' like 'WIN-%'`)
+		from graph_nodes n where n.kind = 'step' and n.attributes->>'issue' like 'WIN-%'`)
 }
 
 func (w *windowFixture) expect(seesTeam func(string) bool) []core.FinishedTask {

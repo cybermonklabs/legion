@@ -531,7 +531,7 @@ func TestTheRunOfAStepEventIsReadOnlyWhileAProjectIsHiddenFromTheReader(t *testi
 			plan := explaintest.ExplainBuffered(t, t.Context(), rig.Database.Pool, explaintest.Statement(sent[0]), mode, "json")
 			runs := 0.0
 			for _, scan := range explaintest.ScanReads(t, plan) {
-				if scan.Relation == "workflow_nodes" {
+				if scan.Relation == "graph_nodes" {
 					runs += scan.RowsRead
 				}
 			}
@@ -633,7 +633,7 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 	public := rig.Issue(t, apitest.BrokerTestProject, "A seen issue", nil)
 	testserver.CreateProjectDocument(t, rig.Handler, apitest.BrokerTestProject, "Seen notes", "# Seen notes\n")
 	apitest.SeedExec(t, rig.Database, "the run of the step events", `
-		insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 		values ('step', 'a-seeded-run', 'step', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0)
 	`)
 	first := apitest.EventHead(t, rig.Database) + 1

@@ -40,7 +40,7 @@ func TestAPlanCannotGiveATaskAGeneratedKey(t *testing.T) {
 			}
 			stored := func() (rows int) {
 				t.Helper()
-				if err := rig.Database.Pool.QueryRow(t.Context(), `select (select count(*) from workflow_nodes) + (select count(*) from workflow_task_imports)
+				if err := rig.Database.Pool.QueryRow(t.Context(), `select (select count(*) from graph_nodes) + (select count(*) from workflow_task_imports)
 					+ (select count(*) from workflow_task_slots) + (select count(*) from events)`).Scan(&rows); err != nil {
 					t.Fatal(err)
 				}

@@ -3,36 +3,32 @@ package goingplan
 import "encoding/json"
 
 const (
-	blockersField     = "blocked_by"
-	keptBlockersField = "needs"
+	needsField     = "needs"
+	keptNeedsField = "blocked_by"
 )
 
-var blockersWords = [...]string{blockersField, keptBlockersField}
+var needsWords = [...]string{needsField, keptNeedsField}
 
-// IssueField is the field of an issue that a kept plan names by word. A later build keeps needs for
-// blocked_by in the plans it stores, and this one reads and answers them as they stand.
+// IssueField is the field of an issue that word names in a plan. A plan that an earlier build kept
+// holds blocked_by where a new one holds needs, and each read takes it as it stands.
 func IssueField(word string) string {
-	if word == keptBlockersField {
-		return blockersField
+	if word == keptNeedsField {
+		return needsField
 	}
 	return word
 }
 
-func nameIssueFields(held map[string]json.RawMessage) (renamed bool) {
-	value, kept := held[keptBlockersField]
-	if _, both := held[blockersField]; !kept || both {
-		return false
-	}
-	held[blockersField] = value
-	delete(held, keptBlockersField)
-	return true
-}
-
 func inIssueFields(observed json.RawMessage) json.RawMessage {
 	var held map[string]json.RawMessage
-	if json.Unmarshal(observed, &held) != nil || !nameIssueFields(held) {
+	if json.Unmarshal(observed, &held) != nil {
 		return observed
 	}
+	value, kept := held[keptNeedsField]
+	if _, both := held[needsField]; !kept || both {
+		return observed
+	}
+	held[needsField] = value
+	delete(held, keptNeedsField)
 	named, err := json.Marshal(held)
 	if err != nil {
 		return observed

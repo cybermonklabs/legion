@@ -1,6 +1,7 @@
 import { parseArgs } from "node:util";
 
 import type { GraphEdge } from "@legion/contracts";
+import { edgeCase } from "../web/src/features/refs/edge-names";
 import {
   citesFromIssueConversation,
   edgesBySource,
@@ -249,9 +250,10 @@ interface PageShape {
 }
 
 function pageShape(items: readonly GraphEdge[], sources: unknown, more: boolean): PageShape {
+  const named = items.map((edge) => ({ ...edge, kind: edgeCase(edge.kind, edge.node.kind) }));
   return {
-    labels: items.map((edge) => `${edge.kind}:${edge.node.kind}:${edge.node.id}`),
-    shape: canonical({ items, more, sources }),
+    labels: named.map((edge) => `${edge.kind}:${edge.node.kind}:${edge.node.id}`),
+    shape: canonical({ items: named, more, sources }),
   };
 }
 

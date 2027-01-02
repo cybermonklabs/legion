@@ -351,12 +351,12 @@ const (
 
 var issueListLabelFilter = `($5::text[] = '{}' or ` + labelfold.CarriesEvery("i.labels", "$5", "$16::text", "$17::text") + `)`
 
-const PriorityMembersLive = `join priority_nodes live on live.kind = '` + prioritystore.KindPriority + `' and live.id = m.priority_id
+const PriorityMembersLive = `join graph_nodes live on live.kind = '` + prioritystore.KindPriority + `' and live.id = m.priority_id
 			and live.state = '` + prioritystore.StateLive + `'`
 
 const IssueListAdvancesJoin = issuekit.IssueAdvancesJoin + ` collate "C"`
 
-const advancesLiveNow = `priority_nodes n on n.kind = '` + prioritystore.KindPriority + `' and n.id = newest.to_id
+const advancesLiveNow = `graph_nodes n on n.kind = '` + prioritystore.KindPriority + `' and n.id = newest.to_id
 			and n.state = '` + prioritystore.StateLive + `'`
 
 func issueAdvancesFilterTermsJoining(live string, seen func(alias string) string) string {

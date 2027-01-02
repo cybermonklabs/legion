@@ -704,9 +704,9 @@ func (a graphViewArm) String() string {
 
 var graphViewArms = []graphViewArm{
 	{table: "refs"},
-	{table: "issues", fromKind: "issue", kind: "child_of", toKind: "issue"},
-	{table: "issue_links", fromKind: "issue", kind: "blocked_by", toKind: "issue"},
-	{table: "artifacts", fromKind: "artifact", kind: "attached_to", toKind: "issue"},
+	{table: "issues", fromKind: "issue", kind: "part_of", toKind: "issue"},
+	{table: "issue_links", fromKind: "issue", kind: "needs", toKind: "issue"},
+	{table: "artifacts", fromKind: "artifact", kind: "part_of", toKind: "issue"},
 	{table: "asks", fromKind: "ask", kind: "anchored_to", toKind: "artifact"},
 	{table: "comments", fromKind: "comment", kind: "anchored_to", toKind: "artifact"},
 	{table: "asks", fromKind: "ask", kind: "owned_by", toKind: "artifact"},
@@ -717,7 +717,7 @@ var graphViewArms = []graphViewArm{
 	{table: "messages", fromKind: "message", kind: "replies_to", toKind: "message"},
 	{table: "ask_followers", fromKind: "ask", kind: "followed_by", toKind: "session"},
 	{table: "components", fromKind: "component", kind: "part_of", toKind: "component"},
-	{table: "component_depends", fromKind: "component", kind: "depends_on", toKind: "component"},
+	{table: "component_depends", fromKind: "component", kind: "needs", toKind: "component"},
 	{table: "issue_component_members", fromKind: "issue", kind: "affects", toKind: "component"},
 	{table: "block_refs", fromKind: "block"},
 	{table: "graph_tuples"},

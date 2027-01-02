@@ -351,6 +351,33 @@ In the release of that code, do not drop or rename a table or column, change a c
   The row policies go with the table to its new name, so where its class changes, the same migration replaces them with those of `rowSecurityPolicySQL`.
   A test runs a shipped build on the view: its statements are prepared before the migration, it writes while the migration runs, and no write fails or waits over 3 seconds (`TestThePreviousReleaseAgreesAcrossTheMigration`, for `answer_agreements`).
 
+- A table that running builds write may also become a view of another table that stands already, if that table can hold each of its rows.
+  The item above holds for the view, and these points besides.
+  Each row is in the table that stays before the migration that makes the view: a release before copies the rows, and its triggers copy each write of the builds that run.
+  Each transaction that was open when the last copied row was committed has ended before that migration runs, because such a transaction would read none of the copied rows and get no error.
+  Either the copy job waits for them before it records that the copy is complete, or a migration that stands before this one waits for a limited time and then refuses.
+  Both find them in `pg_locks` (`virtualxid`, `ExclusiveLock`), which every login can read.
+  `pg_stat_activity` hides `xact_start` of other logins from a login without `pg_read_all_stats`, so a check on it would find none and pass.
+  An empty table needs none of this.
+
+  `ANALYZE` runs on the table that stays after the copy and before the view.
+
+  The migration takes the old table first, in `access exclusive` mode, and then each other table with `nowait`.
+  If the old table is in `busy_tables.txt`, it waits for that table alone, for at most 500 ms.
+  In one transaction it checks the record that the copy is complete, compares the rows that can change, drops the table and makes the view.
+  A long change of other rows does not belong there, because every write of the old table waits for it: start a fill again that does it in small parts.
+  The migrations of two tables that one save writes keep the writes waiting one after the other, so their times count together.
+
+  The view gives each column of the old table under its old name, also one that only a past time reads, with a constant of the same type where the table that stays has no such column.
+  A number that the table that stays gives by itself has no default in the view.
+  Where the table that stays has a column that the view does not give, such as the project of a node, a trigger fills it for the writes of the release before.
+  Each role that reads the view has the right to every column that the view names, not only to those that its query asks for.
+  A role that may not read one of these columns gets no grant on the view: it reads the new columns, and the change names who read the old name with this role and how they go on.
+
+  No older build reads `xmin` or `ctid` of the old table, copies into it with `COPY` or locks the whole table.
+  The triggers, the foreign keys and the functions of the database that name the old table work on the table that stays, and each such trigger has a condition for the rows of the old table.
+  The previous release and the build at the rollback floor pass their own reads and writes through the view.
+
 - An old place may go in the release after the one that stops using it, if production cannot go back behind that first release, the program of the first release neither reads nor writes the place, and no job or login outside the server names it.
   The key fill of the first release may still list the place, if no fill runs from the merge of the release that deletes it until every server runs that release.
 
@@ -364,7 +391,7 @@ In the release of that code, do not drop or rename a table or column, change a c
 
 Split a change that cannot be made this way across releases that can; do not add stop-the-world exceptions.
 
-**The release that reads a new attribute of a node in `graph_nodes` or `priority_nodes` ships before anything writes it.**
+**The release that reads a new attribute of a node in `graph_nodes` ships before anything writes it.**
 A read into a Go struct refuses a node that holds a name the struct does not have (`TestReadNodeRefusesAnUnknownAttribute`), except in a block schema newer than the server's own, and servers of the earlier release still run while a migration applies.
 A new supertag in `graph_nodes` also needs one struct that declares it (`TestEverySupertagHasATypedStruct`) and a `supertag` node: without that node `graphstore.Write` and `QueueNodes` refuse its nodes (`ErrSupertagNotHeld`), and `WriteArms` does not.
 
@@ -413,6 +440,10 @@ Leave the rows of `check_ins`, `embedding_issue_sources` and `search_coverage_is
 In the first case the migration also ends the table's row there: it sets `done_at`, inserts the row where there is none, and leaves `started_at` empty.
 It does not delete the row, because an older server adds a missing one again at each start (`NameKeyFillSteps`), and a row without a `done_at` keeps the fill from being done.
 From the merge until every server runs the new build, start no fill and let no paused one go on: a server of the release before still lists the table, and its fill would stop with SQLSTATE 42P01.
+
+**A migration that turns such a table into a view of another table that the fill walks waits for no step.**
+The fill gives the rows their keys in the table that stays, so the migration sets `done_at` in the row of the old table also where its step has begun.
+Pause the fill from the merge until every server runs the release, because the step of an older server reads the table by `ctid`, which a view does not have.
 
 **A table that takes keys from another one leaves the key fill a release before the one that drops it.**
 Its entry in `RowSecurityClasses` names that release's migration in `Leaving`, and the key fill and the propagations then pass it by.
@@ -1101,7 +1132,7 @@ The retirement's session carries `dispatch-index-build`, so a migration that nee
 Retirement takes a marked build's index out of the set that can be owed (`Store.OwableIndexes`, [Background index builds](background-index-builds.md)), and so does a newest baseline that covers its migration.
 `store.RetiredIndexes` lists, beside `embeddings_cosine`, four indexes of marked builds that migrations of the newest baseline drop: `issues_in_flight`, `delivery_run_jobs_failed`, `embeddings_window_embedded` and `embeddings_window_unembedded`.
 So the background job builds none of them again.
-It also names the index of each marked build whose table a later migration drops (`indexesOfDroppedTables`): of such an index only its row in `index_build_declarations` is left, which `store.RetireIndexes` deletes.
+It also names the index of each marked build whose table a later migration drops or replaces with a view (`indexesOfDroppedTables`): of such an index only its row in `index_build_declarations` is left, which `store.RetireIndexes` deletes.
 It lists four indexes of the older search upkeep too, which no landed migration drops: `embeddings_pending`, `embeddings_window_unembedded_since` (built by `20261124011835`), `embeddings_window_embedded_since` (`20261124011836`) and `embeddings_dead_model` (`20261204071105`).
 `store.RetireIndexes` leaves these four in place, because the coverage report reads two of them until the database has switched; `store.RetireSearchUpkeep` drops them ([Removing the older search upkeep](#removing-the-older-search-upkeep)).
 It also lists the narrow Inbox indexes `user_threads_unread` and `user_threads_dismissed`, which no marked build makes: each names its covering replacement, and the retirement drops it only once that replacement matches its definition and is valid, ready and live ([Retire the narrow Inbox indexes](#retire-the-narrow-inbox-indexes)).

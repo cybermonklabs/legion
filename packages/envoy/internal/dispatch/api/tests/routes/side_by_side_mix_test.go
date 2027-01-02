@@ -95,7 +95,7 @@ var mixItems = map[string]struct {
 	"issues/{key}/handoffs/{phase}": {of: []string{"key"},
 		list: `select phase from handoffs where issue_key = $1 group by phase order by min(created_at), phase`},
 	"definitions/{id}": {list: `select id::text from definitions where person = 'alice' order by id`},
-	"priorities/{id}":  {list: `select id from priority_nodes where kind = 'priority' order by made_at, id`},
+	"priorities/{id}":  {list: `select id from graph_nodes where kind = 'priority' order by made_at, id`},
 	"artifacts/{id}/blocks/{block_id}": {of: []string{"id"},
 		list: `select block_id from document_blocks where artifact_id::text = $1 order by created_at, block_id`},
 	"/ws/doc/{room}": {list: `select id::text from artifacts where kind = 'doc' and (issue_key is not null or project_key is not null) order by created_at, id`},

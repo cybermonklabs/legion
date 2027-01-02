@@ -44,7 +44,7 @@ var dependencyKindEdges = map[string]string{
 // Each row reads the edges as its reader answers them, by SQL or from the JSON of the HTTP answer
 // decoded into maps, and fails when an edge is missing, or when its kind is missing or wrong:
 //
-//   - the depends_on arm of the view graph_edges, its column dependency_kind;
+//   - the needs of a component in the view graph_edges, its column dependency_kind;
 //   - GET /api/v1/projects/{key}/architecture and GET /api/v2/projects/{key}/architecture, each
 //     component's dependencies, [{"id", "kind"}];
 //   - GET /api/v1/references and GET /api/v2/references with kind=depends_on, from the source and
@@ -69,10 +69,10 @@ func TestEveryReaderOfADependencyReturnsItsKind(t *testing.T) {
 		name string
 		read func(t *testing.T) map[string]string
 	}{
-		{"the depends_on arm of graph_edges", func(t *testing.T) map[string]string {
+		{"the needs of a component in graph_edges", func(t *testing.T) map[string]string {
 			rows, err := database.Pool.Query(context.Background(), `
 				select from_id, to_id, dependency_kind from graph_edges
-				where from_kind = 'component' and kind = 'depends_on'
+				where from_kind = 'component' and kind = 'needs'
 			`)
 			if err != nil {
 				t.Fatalf("read graph_edges: %v", err)
@@ -286,15 +286,16 @@ func referenceEdgeLines(t *testing.T, answer map[string]any, list string) []stri
 }
 
 // TestTheReferencesReadKeepsOneDependencyKind holds dependency_kind on GET /api/v1/references and
-// GET /api/v2/references: build or runtime keeps the depends_on edges of that kind alone, out and
-// in, and drops every edge of another relation, as the affects edge of an issue that names the
-// component; on /api/v2 the page and its total count the kept edges alone, so a page of one still
-// totals every kept edge. A value that is not exactly build or runtime is refused, one with spaces
-// around it and the empty value among them, 400 INVALID_QUERY naming the parameter and the value,
-// and so is the key given twice, naming the parameter and how many times it is given. A query that
-// names dependency_kind, as sent or decoded, and holds a pair that does not decode is refused 400
-// INVALID_QUERY too, on /api/v1 naming the parameter, since the pair dropped can be the kind; on
-// /api/v1 a query that names no dependency_kind still drops such a pair and answers every edge.
+// GET /api/v2/references: build or runtime keeps the edges of that kind between components alone,
+// out and in, and drops every edge of another relation, as the affects edge of an issue that names
+// the component. /api/v2 names them needs where the request asks no kind, and its page and total
+// count the kept edges alone, so a page of one still totals every kept edge. A value that is not
+// exactly build or runtime is refused, one with spaces around it and the empty value among them, 400
+// INVALID_QUERY naming the parameter and the value, and so is the key given twice, naming the
+// parameter and how many times it is given. A query that names dependency_kind, as sent or decoded,
+// and holds a pair that does not decode is refused 400 INVALID_QUERY too, on /api/v1 naming the
+// parameter, since the pair dropped can be the kind; on /api/v1 a query that names no
+// dependency_kind still drops such a pair and answers every edge.
 func TestTheReferencesReadKeepsOneDependencyKind(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newDependencyKindServer(t, map[string]string{
@@ -317,6 +318,11 @@ func TestTheReferencesReadKeepsOneDependencyKind(t *testing.T) {
 			{"to", "store", url.Values{"dependency_kind": {"build"}}, []string{"depends_on in CORE/api build", "depends_on in CORE/delivery build"}},
 		} {
 			target := referencesTarget(read.path, row.direction, row.id, row.query)
+			if read.list == "items" && !row.query.Has("kind") {
+				for index := range row.want {
+					row.want[index] = strings.Replace(row.want[index], "depends_on ", "needs ", 1)
+				}
+			}
 			t.Run(target, func(t *testing.T) {
 				answer := getJSONObject(t, handler, target)
 				if got := referenceEdgeLines(t, answer, read.list); !slices.Equal(got, row.want) {
