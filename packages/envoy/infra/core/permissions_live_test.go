@@ -42,77 +42,33 @@ func init() {
 }
 
 const (
-	liveMachineID    = "example-host-a"
-	liveHubMachineID = "example-hub"
-	liveSession      = "s1"
-	liveRole         = "example-role"
+	liveMachineID = "example-host-a"
+	liveSession   = "s1"
+	liveRole      = "example-role"
 )
 
 var serverViolation = regexp.MustCompile(`(Publish|Subscription) Violation - .*?Subject "([^"]*)"`)
 
-func TestHostPermissionsOnRealServers(t *testing.T) {
+func TestAListenerNeverReachesHealthyWithoutItsDurablesConsumerCreate(t *testing.T) {
 	t.Parallel()
 	listener := buildTestListener(t)
-	t.Run("the listener reaches healthy and every session registration is refused by name", func(t *testing.T) {
-		t.Parallel()
-		seed, server, uri := startHostGrantServer(t, listener, core.HostPermissions(liveMachineID))
-		held := cmdtest.HoldPort(t)
-		port := held.Port
-		process := startListenerConfig(t, listener, uri, seed, held, core.ListenerConfig{
-			MachineID: liveMachineID, HostListener: true,
-		})
-		t.Logf("healthy /healthz body: %s", requireHealthy(t, process, port, listenerHealthy))
+	const removed = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-host-a"
+	grant := core.ListenerHostPermissions(liveMachineID)
+	held := len(grant.Publish.Allow)
+	grant.Publish.Allow = slices.DeleteFunc(grant.Publish.Allow, func(entry string) bool { return entry == removed })
+	require.Len(t, grant.Publish.Allow, held-1, "the grant does not hold %s", removed)
 
-		conn, errs := connect(t, uri, seed)
-		_, err := conn.SubscribeSync(contracts.AgentStreamControlSubject(liveSession))
-		require.NoError(t, err)
-		require.NoError(t, conn.Publish(contracts.AgentStreamFramesSubject(liveSession), []byte(`[]`)))
-		require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
-
-		refusedStatus, refusal := postListenerHost(t, port, "/v1/interests/subscribe",
-			`{"session_id":"`+liveSession+`","topics":["notifications.team.deploy-squad"],"self_subscribed":true,"delivery":{"consumer":true,"epoch":"live-epoch"}}`,
-			"127.0.0.1:"+strconv.Itoa(port))
-		require.Equal(t, http.StatusServiceUnavailable, refusedStatus,
-			"the registration's answer: %s\n%s", refusal, process.Output.String())
-		require.Contains(t, refusal, `"reason":"no_grant"`, "the registration's answer: %s", refusal)
-		entryStatus, entry := getListener(t, port, "/v1/registry/"+liveSession)
-		require.Equal(t, http.StatusNotFound, entryStatus,
-			"the refused registration left %s in the registry: %s", liveSession, entry)
-
-		adhoc, err := conn.SubscribeSync("notifications.team.>")
-		require.NoError(t, err)
-		require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
-		postListener(t, process, port, "/v1/messages/publish", `{"topic":"notifications.team.deploy-squad","message":"example ad-hoc message"}`)
-		team, _ := nextEnvelope(t, process, adhoc)
-		require.Equal(t, "notifications.team.deploy-squad", team.Topic)
-		require.NoError(t, conn.Publish("outside.example", nil))
-		requireViolation(t, conn, errs, `Publish to "outside.example"`)
-		for _, v := range violationsOnceLogged(t, server, "outside.example") {
-			require.True(t, v[2] == "outside.example" || sessionConsumerCall(v[2]),
-				"the server refused what the grant should allow: %s", v[0])
-		}
-	})
-	t.Run("without its durable's consumer create the listener never reaches healthy", func(t *testing.T) {
-		t.Parallel()
-		const removed = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-host-a"
-		grant := core.HostPermissions(liveMachineID)
-		held := len(grant.Publish.Allow)
-		grant.Publish.Allow = slices.DeleteFunc(grant.Publish.Allow, func(entry string) bool { return entry == removed })
-		require.Len(t, grant.Publish.Allow, held-1, "the grant does not hold %s", removed)
-
-		seed, server, uri := startHostGrantServer(t, listener, grant)
-		served := cmdtest.HoldPort(t)
-		process := startListenerConfig(t, listener, uri, seed, served, core.ListenerConfig{MachineID: liveMachineID, HostListener: true})
-		requireRetryingNeverHealthy(t, process, served.Port)
-		output := process.Output.String()
-		require.NotContains(t, output, "subscribe refused, shutting down")
-		logged := violationsOnceLogged(t, server, removed)
-		for _, v := range logged {
-			require.Equal(t, []string{"Publish", removed}, v[1:], "the server refused something else too: %s", v[0])
-		}
-		t.Logf("server violation (%d alike): %s", len(logged), logged[0][0])
-		require.Contains(t, output, `bus: NATS denied the publish to \"`+removed)
-	})
+	seed, server, uri := startGrantServer(t, grant)
+	process, port := startListener(t, listener, uri, seed)
+	requireRetryingNeverHealthy(t, process, port)
+	output := process.Output.String()
+	require.NotContains(t, output, "subscribe refused, shutting down")
+	logged := violationsOnceLogged(t, server, removed)
+	for _, v := range logged {
+		require.Equal(t, []string{"Publish", removed}, v[1:], "the server refused something else too: %s", v[0])
+	}
+	t.Logf("server violation (%d alike): %s", len(logged), logged[0][0])
+	require.Contains(t, output, `bus: NATS denied the publish to \"`+removed)
 }
 
 func TestListenerAndCredentialFreeSessionsOnRealServers(t *testing.T) {
@@ -368,19 +324,6 @@ func startGrantServer(t *testing.T, grant core.Permissions, extra ...core.User) 
 	return seed, server, uri
 }
 
-func startHostGrantServer(t *testing.T, listener string, grant core.Permissions) (string, *releaseServer, string) {
-	t.Helper()
-	hubSeed, hubPublic := testnats.User(t)
-	hub := core.ListenerPermissions(liveHubMachineID)
-	seed, server, uri := startGrantServer(t, grant, core.User{Name: liveHubMachineID, NKey: hubPublic, Publish: &hub.Publish, Subscribe: &hub.Subscribe, HasSeed: true})
-	held := cmdtest.HoldPort(t)
-	owner := startListenerConfig(t, listener, uri, hubSeed, held, core.ListenerConfig{MachineID: liveHubMachineID})
-	requireHealthy(t, owner, held.Port, listenerHealthy)
-	owner.Terminate(t)
-	owner.WaitExit(t, "SIGTERM")
-	return seed, server, uri
-}
-
 func liveOperator(t *testing.T) (string, core.User) {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -545,22 +488,6 @@ func postListenerHost(t *testing.T, port int, path, body, host string) (int, str
 	return resp.StatusCode, string(answer)
 }
 
-func getListener(t *testing.T, port int, path string) (int, string) {
-	t.Helper()
-	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(port)+path, nil)
-	require.NoError(t, err)
-	resp, err := http.DefaultClient.Do(req)
-	require.NoError(t, err)
-	defer func() {
-		if err := resp.Body.Close(); err != nil {
-			t.Errorf("close the listener's response: %v", err)
-		}
-	}()
-	answer, err := io.ReadAll(resp.Body)
-	require.NoError(t, err)
-	return resp.StatusCode, string(answer)
-}
-
 func nextEnvelope(t *testing.T, process *cmdtest.Process, sub *natsgo.Subscription) (contracts.Envelope, *natsgo.Msg) {
 	t.Helper()
 	return nextEnvelopeAfter(t, process, sub, "")
@@ -593,20 +520,6 @@ func violationsOnceLogged(t *testing.T, server *releaseServer, subject string) [
 		return log, slices.ContainsFunc(logged, func(v []string) bool { return v[2] == subject })
 	})
 	return logged
-}
-
-func sessionConsumerCall(subject string) bool {
-	durable := bus.ListenerDurable(liveMachineID)
-	for _, call := range []string{"CREATE", "INFO", "DELETE", "MSG.NEXT"} {
-		if rest, ok := strings.CutPrefix(subject, "$JS.API.CONSUMER."+call+"."+bus.Stream+"."); ok {
-			return rest != durable && !strings.HasPrefix(rest, durable+".")
-		}
-	}
-	if subject == "$JS.API.CONSUMER.LIST."+bus.Stream {
-		return true
-	}
-	rest, ok := strings.CutPrefix(subject, "$JS.ACK."+bus.Stream+".")
-	return ok && !strings.HasPrefix(rest, durable+".")
 }
 
 func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {

@@ -40,11 +40,6 @@ func TestListenerHostPermissionsHoldTheConsumerCallsAndEveryTopic(t *testing.T) 
 	grant := core.ListenerHostPermissions("example-host-a")
 	require.Subset(t, grant.Publish.Allow, sessionConsumerPublish)
 	require.Contains(t, grant.Subscribe.Allow, "notifications.>")
-	host := core.HostPermissions("example-host-a")
-	require.Contains(t, host.Subscribe.Allow, "notifications.>")
-	for _, entry := range sessionConsumerPublish {
-		require.NotContains(t, host.Publish.Allow, entry, "the host set publishes %q", entry)
-	}
 }
 
 // If this test fails because it is brittle, delete it.
@@ -96,8 +91,8 @@ func TestSessionPermissionsRefuseASubscribeToReplyInboxes(t *testing.T) {
 	for _, entry := range subscribe {
 		require.False(t, admitsInbox(entry), "the session's subscribe entry %q admits a reply inbox", entry)
 	}
-	_, host := renderedRules(t, core.HostPermissions("example-host-a"))
-	require.True(t, slices.ContainsFunc(host, admitsInbox), "the host's set subscribes to the inboxes, for its listener")
+	_, listener := renderedRules(t, core.ListenerHostPermissions("example-host-a"))
+	require.True(t, slices.ContainsFunc(listener, admitsInbox), "the listener's set subscribes to the inboxes")
 }
 
 func renderedRules(t *testing.T, p core.Permissions) (publish, subscribe []string) {
@@ -150,10 +145,9 @@ func TestNoRenderedSetSubscribesTheCILane(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestHostPermissionsKeepTheSubscribeToEveryTopicTheSessionsLost(t *testing.T) {
+func TestListenerHostPermissionsKeepTheSubscribeToEveryTopicTheSessionsLost(t *testing.T) {
 	t.Parallel()
 	require.NotContains(t, core.SessionPermissions().Subscribe.Allow, "notifications.>")
-	require.Contains(t, core.HostPermissions("example-host-a").Subscribe.Allow, "notifications.>")
 	require.Contains(t, core.ListenerHostPermissions("example-host-a").Subscribe.Allow, "notifications.>")
 }
 
@@ -169,7 +163,6 @@ func permissionSets(t *testing.T) map[string]core.Permissions {
 		"listener host":         core.ListenerHostPermissions("example-host-a"),
 		"webhook listener host": core.WebhookListenerHostPermissions("example-host-a"),
 		"session":               core.SessionPermissions(),
-		"host":                  core.HostPermissions("example-host-a"),
 		"daemon":                core.DaemonPermissions(),
 		"dispatch":              core.DispatchPermissions("example-host-a"),
 		"edge":                  edgePermissions(t, "example-host-a", "OTHER", "PRIV"),
@@ -243,7 +236,6 @@ func TestOnlyTheListenersOwnSetsHoldTheSessionConsumersCalls(t *testing.T) {
 	require.Subset(t, core.WebhookListenerHostPermissions("example-host-a").Publish.Allow, sessionConsumerPublish)
 	require.Subset(t, edgePermissions(t, "example-host-a", "PRIV").Publish.Allow, sessionConsumerPublish)
 	for name, p := range map[string]core.Permissions{
-		"host":     core.HostPermissions("example-host-a"),
 		"dispatch": core.DispatchPermissions("example-host-a"),
 		"session":  core.SessionPermissions(),
 	} {
@@ -255,11 +247,11 @@ func TestOnlyTheListenersOwnSetsHoldTheSessionConsumersCalls(t *testing.T) {
 
 func TestASetIsTheCallersToChange(t *testing.T) {
 	t.Parallel()
-	first := core.HostPermissions("example-host-a")
+	first := core.ListenerHostPermissions("example-host-a")
 	first.Publish.Allow[0] = "edited"
 	first.Publish.Deny[0] = "edited"
 	first.Subscribe.Allow[0] = "edited"
-	second := core.HostPermissions("example-host-a")
+	second := core.ListenerHostPermissions("example-host-a")
 	require.Equal(t, "notifications.>", second.Publish.Allow[0])
 	require.Equal(t, "notifications.dispatch.>", second.Publish.Deny[0])
 	require.Equal(t, "_INBOX.>", second.Subscribe.Allow[0])
@@ -375,12 +367,6 @@ func TestListenerPermissionsHoldNoTaskBucketGrant(t *testing.T) {
 			requireNoTaskBucketGrant(t, p)
 		})
 	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestHostPermissionsHoldNoTaskBucketGrant(t *testing.T) {
-	t.Parallel()
-	requireNoTaskBucketGrant(t, core.HostPermissions("example-host-a"))
 }
 
 // If this test fails because it is brittle, delete it.

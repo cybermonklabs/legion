@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -315,40 +314,5 @@ func publishAnswer(t *testing.T, conn *nats.Conn, errs <-chan error, subject, va
 		case <-give.Done():
 			t.Fatalf("%s publishes %s with no refusal and no answer: %v", value, subject, context.Cause(give))
 		}
-	}
-}
-
-func TestHostWakeLaneServerRefusesTheHostUser(t *testing.T) {
-	grant := natsgrant.Host("host-a")
-	control := grant
-	control.PublishDeny = slices.DeleteFunc(slices.Clone(grant.PublishDeny), func(subject string) bool {
-		return subject == "notifications.legion.*.wake" || strings.HasPrefix(subject, "private.*.notifications.legion.")
-	})
-	control.Publish = append(slices.Clone(grant.Publish), bus.PrivateLegionWakeSubjects())
-	seed, public := testnats.User(t)
-	controlSeed, controlPublic := testnats.User(t)
-	server := testnats.StartGranted(t,
-		testnats.GrantedUser{Public: public, Grant: intakeTestGrant(grant)},
-		testnats.GrantedUser{Public: controlPublic, Grant: intakeTestGrant(control)},
-	)
-	bustest.ProvisionStream(t, []string{server.AdminURL}, testnatsstream.Settings{})
-	admin := testnats.Connect(t, server.AdminURL)
-	js, err := admin.JetStream(testnats.MaxWait(t))
-	require.NoError(t, err)
-	host, errs := intakeSeedConnection(t, server.URL(), seed)
-	unprotected, _ := intakeSeedConnection(t, server.URL(), controlSeed)
-	for _, subject := range []string{"notifications.legion.infra.wake", "private.INFRA.notifications.legion.wake"} {
-		require.Nil(t, publishAnswer(t, host, errs, subject, "Host"), "Host publishes %s", subject)
-		_, err := js.GetLastMsg(bus.Stream, subject, nats.Context(testnats.Context(t)))
-		require.ErrorIs(t, err, nats.ErrMsgNotFound)
-	}
-	controlJS, err := unprotected.JetStream(testnats.MaxWait(t))
-	require.NoError(t, err)
-	for _, subject := range []string{"notifications.legion.infra.wake", "private.INFRA.notifications.legion.wake"} {
-		_, err = controlJS.Publish(subject, []byte("control"), nats.Context(testnats.Context(t)))
-		require.NoError(t, err)
-		stored, err := js.GetLastMsg(bus.Stream, subject, nats.Context(testnats.Context(t)))
-		require.NoError(t, err)
-		require.Equal(t, "control", string(stored.Data))
 	}
 }

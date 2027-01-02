@@ -379,7 +379,6 @@ func hubUsers(t *testing.T) []core.User {
 		keyed("example-listener-host", "UBERXOSHFHFLL7YEXXH7RYEJLK455TF4BOZLIHD5R6NF5FFISNHEXIZO", rendered(t, core.KindListenerHost, "example-listener-host", false)),
 		keyed("example-webhook", "UCYF4CJJNU55NFRALQXGPOAZRM5R5JBXI6OAZB2BHWJ4QTTB5XHFENDG", rendered(t, core.KindListenerHost, "example-webhook", true)),
 		keyed("example-dispatch", "UAUK2YFQ7SM5YNV4VH6NPEKN3UZVY43S4JUE5767FR4CX76R7E7JTWYJ", rendered(t, core.KindDispatch, "example-dispatch", false)),
-		keyed("example-host", "UDCQRANOFSHHJXENVBTXNFSRUDIUXGXPNWC5ABJFJ7GBPO27F7UIBVXD", rendered(t, core.KindHost, "example-host", false)),
 		keyed("example-daemon", "UBHS7ZOUV24G5LDHYM4H4PBRLBEYK62JIFJVBMFBRCY63D3XC45MCRKF", core.DaemonPermissions()),
 		keyed("example-edge", "UD466L6EBCM3YY5HEGHJANNTN4LSKTSUXTH7RILHCKEQMQHTBNLHJJXT", edge),
 		{Name: "example-sessions", NKey: "UAZUULVPMGDGSEXFS26DBYEAMLBGWFX6HKOCQGIWTDBZARXTK3VRF5W5", Publish: &sessions.Publish, Subscribe: &sessions.Subscribe},
@@ -438,7 +437,7 @@ func levelMark(level int) string { return fmt.Sprintf(`"%s": "%d"`, natslevel.Me
 
 func heldRender(t *testing.T) string {
 	t.Helper()
-	kinds := map[string]core.UserKind{"example-listener": core.KindListener, "example-listener-host": core.KindListenerHost, "example-webhook": core.KindListenerHost, "example-dispatch": core.KindDispatch, "example-host": core.KindHost, "example-daemon": core.KindDaemon, "example-edge": core.KindPermissions, "example-sessions": core.KindSession, "example-auth": core.KindPermissions}
+	kinds := map[string]core.UserKind{"example-listener": core.KindListener, "example-listener-host": core.KindListenerHost, "example-webhook": core.KindListenerHost, "example-dispatch": core.KindDispatch, "example-daemon": core.KindDaemon, "example-edge": core.KindPermissions, "example-sessions": core.KindSession, "example-auth": core.KindPermissions}
 	a := hubAuthorization(t)
 	for i, u := range a.Users {
 		a.Users[i].Kind = kinds[u.Name]

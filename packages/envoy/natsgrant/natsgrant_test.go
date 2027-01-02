@@ -79,8 +79,7 @@ func TestEachStoreAGrantNamesIsAStoreOfTheLayout(t *testing.T) {
 
 // The records of moves are read at their stream's leader by the six listener sets, Dispatch's
 // and the read service's: each names the bucket in the two leader reads and in nothing else. The move
-// tool's set writes the records. No other set that natsgrant builds names the bucket, Host's among
-// them, although it is built on the grant the listeners' sets are built on. No entry of any set's
+// tool's set writes the records. No other set that natsgrant builds names the bucket. No entry of any set's
 // publish, less its denies, reaches a write of a record, a direct get or another call on the stream,
 // with a wildcard either, but for two: the sets that may ask for every stream's info can list the
 // bucket's keys, and the operator that holds the writers can delete the stream.
@@ -104,7 +103,6 @@ func TestTheRecordsOfMovesAreReadByWhoGoesByThemAndWrittenByTheMoveToolAlone(t *
 	}
 	grants, err := natsgrant.Grants("ses_a", []string{"m"}, []string{"PRIV"}, storeWords, jetStreamWord, tableDaemonAccount)
 	require.NoError(t, err)
-	require.Contains(t, grants, "Host(m)")
 	listsEveryStream := []string{"JSRead()", "Measure()"}
 	deletesStreams := []string{"Operator(held)", "OperatorHeldIn(" + bus.Stream + ")"}
 	for _, name := range slices.Concat(slices.Collect(maps.Keys(want)), listsEveryStream, deletesStreams) {
@@ -178,7 +176,6 @@ func TestOnlyTheListenerSetsPurgeTheMergeStateBucket(t *testing.T) {
 		require.Contains(t, grant.Publish, mergeStatePurge, "%s", name)
 	}
 	for name, grant := range map[string]natsgrant.Permissions{
-		"Host":     natsgrant.Host("m"),
 		"Dispatch": natsgrant.Dispatch("m", storeWords),
 		"Edge":     edge(t, "m", "PRIV"),
 	} {
@@ -209,13 +206,11 @@ func TestTheListenerWritesTheSelectionBucketAndCannotCreateIt(t *testing.T) {
 			"Listener":     natsgrant.Listener("example-host-a", storeWords),
 			"ListenerHost": natsgrant.ListenerHost("example-host-a", storeWords),
 			"Dispatch":     natsgrant.Dispatch("example-host-a", storeWords),
-			"Host":         natsgrant.Host("example-host-a"),
 		} {
 			require.NotContains(t, grant.Publish, refused, "%s may create or update the selection bucket", name)
 		}
 	}
 	require.NotContains(t, natsgrant.Dispatch("example-host-a", storeWords).Publish, "$KV."+consumernames.SessionBucket+".>")
-	require.NotContains(t, natsgrant.Host("example-host-a").Publish, "$KV."+consumernames.SessionBucket+".>")
 }
 
 func TestTheMeasurementGrantReadsASessionsRecordAndNothingElseOfTheBucket(t *testing.T) {
@@ -549,7 +544,6 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"listener", natsgrant.Listener("m", storeWords), "", []string{"_INBOX.>"}},
 		{"listener host", natsgrant.ListenerHost("m", storeWords), "", []string{"_INBOX.>"}},
 		{"dispatch", natsgrant.Dispatch("m", storeWords), natsgrant.DispatchOutboxInbox("m"), []string{"_INBOX.>"}},
-		{"host", natsgrant.Host("m"), "", []string{"_INBOX.>"}},
 		{"daemon", natsgrant.Daemon(), "", []string{"_INBOX.>"}},
 		{"session pattern", natsgrant.SessionPattern(), "", nil},
 		{"session", session, "", nil},
@@ -748,26 +742,20 @@ func TestTheLastSeenRecordsAreGrantedInTheirOwnBucketAlone(t *testing.T) {
 	require.Len(t, natsgrant.LastSeen(), 5)
 	for _, id := range []string{"m", "example-hub"} {
 		require.Len(t, natsgrant.ListenerState(id), 13, "ListenerState(%q)", id)
-		for name, row := range map[string]struct {
-			grant      natsgrant.Permissions
-			configures bool
-		}{
-			"Listener":     {natsgrant.Listener(id, storeWords), true},
-			"ListenerHost": {natsgrant.ListenerHost(id, storeWords), true},
-			"Dispatch":     {natsgrant.Dispatch(id, storeWords), true},
-			"Host":         {natsgrant.Host(id), false},
+		for name, grant := range map[string]natsgrant.Permissions{
+			"Listener":     natsgrant.Listener(id, storeWords),
+			"ListenerHost": natsgrant.ListenerHost(id, storeWords),
+			"Dispatch":     natsgrant.Dispatch(id, storeWords),
 		} {
-			grant := row.grant
 			for _, subject := range []string{
 				"$JS.API.STREAM.INFO.KV_envoy_last_seen",
+				"$JS.API.STREAM.CREATE.KV_envoy_last_seen",
+				"$JS.API.STREAM.UPDATE.KV_envoy_last_seen",
 				"$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.ses_a",
 				"$KV.envoy_last_seen.seen.ses_a",
 				"$KV.envoy_last_seen.seen.=0123456789abcdef0123456789abcdef",
 			} {
 				require.True(t, admits(grant.Publish, subject), "%s(%q) does not publish %s", name, id, subject)
-			}
-			for _, subject := range []string{"$JS.API.STREAM.CREATE.KV_envoy_last_seen", "$JS.API.STREAM.UPDATE.KV_envoy_last_seen"} {
-				require.Equal(t, row.configures, admits(grant.Publish, subject), "whether %s(%q) publishes %s", name, id, subject)
 			}
 			for _, subject := range []string{
 				"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.seen.ses_a",
@@ -784,7 +772,6 @@ func TestTheLastSeenRecordsAreGrantedInTheirOwnBucketAlone(t *testing.T) {
 	}
 }
 
-// A host user is shared with sessions, so only a dedicated listener user may provision the bucket.
 // Removing ListenerState from a full grant is the control: no broader entry may cover its calls.
 func TestEveryListenerGrantButTheEdgesAdmitsTheDeliveryLeasesCalls(t *testing.T) {
 	stream, keys := "KV_"+bus.ListenerStateBucket, "$KV."+bus.ListenerStateBucket+"."
@@ -808,7 +795,7 @@ func TestEveryListenerGrantButTheEdgesAdmitsTheDeliveryLeasesCalls(t *testing.T)
 		for name, grant := range map[string]natsgrant.Permissions{
 			"Listener": natsgrant.Listener(id, storeWords), "ListenerHost": natsgrant.ListenerHost(id, storeWords),
 			"WebhookListener": natsgrant.WebhookListener(id, storeWords), "WebhookListenerHost": natsgrant.WebhookListenerHost(id, storeWords),
-			"Dispatch": natsgrant.Dispatch(id, storeWords), "Host": natsgrant.Host(id),
+			"Dispatch": natsgrant.Dispatch(id, storeWords),
 		} {
 			for _, subject := range calls {
 				require.True(t, admits(grant.Publish, subject), "%s(%q) does not publish %s", name, id, subject)
@@ -816,7 +803,7 @@ func TestEveryListenerGrantButTheEdgesAdmitsTheDeliveryLeasesCalls(t *testing.T)
 			}
 			require.True(t, admits(grant.Subscribe, "_INBOX.reply.1"), "%s(%q) does not subscribe the reply inboxes", name, id)
 			for _, subject := range streamConfig {
-				require.Equal(t, name != "Host", admits(grant.Publish, subject), "whether %s(%q) publishes %s", name, id, subject)
+				require.True(t, admits(grant.Publish, subject), "%s(%q) does not publish %s", name, id, subject)
 				require.False(t, admits(grant.PublishDeny, subject), "%s(%q) denies %s", name, id, subject)
 			}
 		}
@@ -857,7 +844,6 @@ func TestTheRefusalRecordsAreGrantedInTheirOwnBucketForTheMachineAlone(t *testin
 			{"WebhookListener", natsgrant.WebhookListener(machine.id, storeWords), true, true},
 			{"WebhookListenerHost", natsgrant.WebhookListenerHost(machine.id, storeWords), true, true},
 			{"Dispatch", natsgrant.Dispatch(machine.id, storeWords), true, true},
-			{"Host", natsgrant.Host(machine.id), true, false},
 			{"Edge", edge(t, machine.id, "PRIV"), false, false},
 		} {
 			for _, subject := range []string{info, own, direct + own} {
@@ -1073,8 +1059,7 @@ func listenerStreamOwners() []string {
 // and updates from serving grants in production and in the grant table. The held operator keeps
 // those calls: after the cut it alone makes and changes such a stream, inside a writer hold that
 // refuses every other client. Topology() keeps its stream calls too. Of these it holds the log's update
-// alone, for the lanes that it adds, and it reads no message of any stream. Host() holds none at all
-// (TestOnlyAStreamsOwnersMayCreateUpdateOrRestoreIt). So a grant that gains such a call, or one that
+// alone, for the lanes that it adds, and it reads no message of any stream. So a grant that gains such a call, or one that
 // loses its last, fails here, naming it. It asserts no read: whether a read through such a source
 // succeeds is no claim of it. The control is the reader itself: a wildcard over the JetStream API or
 // over the stream token, and an undeclared stream's name, count; a declared stream's create, a
@@ -1365,7 +1350,7 @@ func TestOnlyWritePathAndReadGrantsHoldStreamNames(t *testing.T) {
 	for name, grant := range grantTable(t) {
 		fn, _, _ := strings.Cut(name, "(")
 		want := fn == "Listener" || fn == "ListenerHost" || fn == "WebhookListener" ||
-			fn == "WebhookListenerHost" || fn == "Edge" || fn == "Dispatch" || fn == "DispatchListener" || fn == "Host" ||
+			fn == "WebhookListenerHost" || fn == "Edge" || fn == "Dispatch" || fn == "DispatchListener" ||
 			fn == "Measure" || fn == "JSRead" || name == "Operator(held)" || fn == "OperatorHeldIn"
 		require.Equal(t, want, admits(grant.Publish, streamNames), "%s publish reach of %s", name, streamNames)
 	}

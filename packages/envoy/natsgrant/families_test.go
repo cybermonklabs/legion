@@ -139,9 +139,9 @@ func TestEarlyFamilyListenerLanesAreLostByTheStatedGrantsAlone(t *testing.T) {
 		"notifications.envoy.exceptions.notifications.agent.>", "notifications.envoy.exceptions.notifications.team.>",
 		"notifications.envoy.exceptions.notifications.role.>", "notifications.envoy.deliver.>", relayReceipts, "notifications.legion.wake",
 	} {
-		want := []string{"Host"}
+		var want []string
 		if lane == relayReceipts {
-			want = []string{"Dispatch", "DispatchListener", "Host", "Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost"}
+			want = []string{"Dispatch", "DispatchListener", "Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost"}
 		}
 		var lost []string
 		for label, grant := range grants {
@@ -221,7 +221,6 @@ func TestEarlyFamilyGrants(t *testing.T) {
 		"Dispatch":            natsgrant.Dispatch(machine, storeWords),
 		"DispatchListener":    natsgrant.DispatchListener(machine, storeWords),
 	}
-	host := natsgrant.Host(machine)
 	for name, built := range listeners {
 		class := natsgrant.FamilyGrantListener
 		switch name {
@@ -232,7 +231,6 @@ func TestEarlyFamilyGrants(t *testing.T) {
 		}
 		requireEarlyFamilyDenies(t, name, built, natsgrant.FamilyDeny(built, class))
 	}
-	requireEarlyFamilyDenies(t, "Host", host, natsgrant.FamilyDeny(host, natsgrant.FamilyGrantHost))
 
 	golden, err := os.ReadFile("testdata/edge.golden.json")
 	require.NoError(t, err)
@@ -256,7 +254,7 @@ func TestEarlyFamilyGrants(t *testing.T) {
 	for label, grant := range grants {
 		name := earlyFamilyName(label)
 		exported := earlyFamilyBuilder(t, name)
-		if _, listener := listeners[name]; listener || slices.Contains([]string{"Host", "Edge", "kind:role-storage", "kind:catchup-store", "kind:session-move"}, name) {
+		if _, listener := listeners[name]; listener || slices.Contains([]string{"Edge", "kind:role-storage", "kind:catchup-store", "kind:session-move"}, name) {
 			requireEarlyFamilyDenies(t, name, grant, exported)
 			continue
 		}
@@ -332,7 +330,7 @@ func TestEarlyFamilyExports(t *testing.T) {
 		"AuditDrill", "AuditDrillControl", "AuditRead",
 		"CaptureRead", "CatchupAnswer", "ClickHouse", "ConnectionCut", "ConsumerAge", "ConsumerDrill", "Daemon",
 		"Dispatch", "DispatchListener", "Edge", "FanoutAnswer",
-		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldClientsOperator", "HeldDaemon", "HeldSession", "HoldCensus", "HoldProbe", "Host",
+		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldClientsOperator", "HeldDaemon", "HeldSession", "HoldCensus", "HoldProbe",
 		"IntakeReceiver", "JSRead", "Listener", "ListenerHost", "Measure", "NativeSession",
 		"Operator(held)", "Operator(prepare)", "Operator(released)", "OperatorHeldIn", "OperatorReleasedIn", "Program",
 		"RoleDispatch", "RoleListener", "RolePassListener", "RoleService", "RoleSession", "Session", "SessionPattern", "SessionWatch",
@@ -365,7 +363,6 @@ func TestEarlyFamilyExports(t *testing.T) {
 		{"notifications.envoy.mailbox.>", "notifications.envoy.mailbox.role.>", []string{
 			"notifications.envoy.mailbox.>", "notifications.envoy.mailbox.session.>", "notifications.envoy.mailbox.fence.>", "notifications.envoy.mailbox.hold.barrier",
 		}},
-		{"notifications.envoy.notice.>", "notifications.envoy.notice._.*", []string{"notifications.envoy.notice.>"}},
 	} {
 		wantDenied := slices.DeleteFunc(earlyFamilyCaptures(), func(capture string) bool { return slices.Contains(narrow.open, capture) })
 		require.ElementsMatch(t, wantDenied, natsgrant.DeniedFamilies(natsgrant.ProtectedFamilies(), narrowedBuilders(narrow.deny, narrow.narrower)))
@@ -475,7 +472,7 @@ func TestEarlyFamilyDenyWritesInNoListOfItsCaller(t *testing.T) {
 	t.Parallel()
 	publish, subscribe := append(make([]string, 0, 64), "a.>", "unread"), append(make([]string, 0, 64), "b.>", "unread")
 	grant := natsgrant.Permissions{Subscribe: []string{"notifications.>"}, PublishDeny: publish[:1], SubscribeDeny: subscribe[:1]}
-	denied := natsgrant.FamilyDeny(grant, natsgrant.FamilyGrantHost)
+	denied := natsgrant.FamilyDeny(grant, natsgrant.FamilyGrantListener)
 	require.Greater(t, len(denied.PublishDeny), 1)
 	require.Greater(t, len(denied.SubscribeDeny), 1)
 	require.Equal(t, []string{"a.>", "unread"}, publish)

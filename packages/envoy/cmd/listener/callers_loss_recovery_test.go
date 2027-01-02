@@ -190,7 +190,7 @@ func TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers(t *testing.T)
 		}
 	})
 
-	t.Run("streamReader.present", func(t *testing.T) {
+	t.Run("edgeStreamPresent", func(t *testing.T) {
 		t.Parallel()
 		uri := testnats.URL(t)
 		owner, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
@@ -205,11 +205,11 @@ func TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers(t *testing.T)
 			t.Fatalf("connect the edge client through the hold: %v", err)
 		}
 		t.Cleanup(client.Close)
-		listenerLostWhileCut(t, hold, client, "streamReader.present", "$JS.API.STREAM.INFO."+bus.Stream, false, func() error {
-			return edgeReader.present(client, clock.Real(), streamRead)
+		listenerLostWhileCut(t, hold, client, "edgeStreamPresent", "$JS.API.STREAM.INFO."+bus.Stream, false, func() error {
+			return edgeStreamPresent(client, clock.Real(), streamRead)
 		})
-		if err := edgeReader.present(client, clock.Real(), streamRead); err != nil {
-			t.Fatalf("streamReader.present once reconnected = %v, want nil", err)
+		if err := edgeStreamPresent(client, clock.Real(), streamRead); err != nil {
+			t.Fatalf("edgeStreamPresent once reconnected = %v, want nil", err)
 		}
 	})
 }

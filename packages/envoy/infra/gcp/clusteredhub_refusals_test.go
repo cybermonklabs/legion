@@ -275,8 +275,8 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 			a.ProtectedConsumers.ListenerMachineIDs = append(a.ProtectedConsumers.ListenerMachineIDs, "envoy.hub")
 		}, "tailnet.listener",
 			[]string{`listener "envoy.hub": name must match ^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$`}},
-		{"a machine id taking a user's durable", func(a *A) { listener(a).MachineID = str("example host a") }, "users[0].machineId",
-			[]string{"users[0]: machineId gives the same durable name as the hub's own listener"}},
+		{"a machine id taking a user's durable", func(a *A) { listener(a).MachineID = str("example host a") }, "users[0].listenerMachineId",
+			[]string{"users[0]: listenerMachineId gives the same durable name as the hub's own listener"}},
 		{"no listener nkey", func(a *A) { listener(a).NKey = "" }, "tailnet.listener.nkey", []string{"tailnet.listener.nkey is required"}},
 		{"a listener nkey that is no user key", func(a *A) { listener(a).NKey = "example-key" }, "tailnet.listener", []string{`listener "envoy-hub"`}},
 		{"a seed secret name with an underscore", func(a *A) { listener(a).SeedSecretName = "seed_secret" }, "tailnet.listener.seedSecretName",
@@ -354,21 +354,19 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 
 		{"no users and no tailnet", func(a *A) { withoutTailnet(a).Users = nil }, "users", []string{"at least one user is required"}},
 		{"a user with no nkey", func(a *A) { a.Users[1].NKey = "" }, "users", []string{"users[1]: nkey is required"}},
-		{"a user naming no grant", func(a *A) { a.Users[1].Permissions = nil }, "users", []string{"users[1]: name machineId"}},
-		{"a user naming both a machine id and clickHouse", func(a *A) { a.Users[0].ClickHouse = true }, "users",
-			[]string{"users[0]: machineId and clickHouse are both set; name one"}},
+		{"a user naming no grant", func(a *A) { a.Users[1].Permissions = nil }, "users", []string{"users[1]: name listenerMachineId"}},
 		{"a user naming both a listener machine id and clickHouse", func(a *A) { a.Users[3].ClickHouse = true }, "users",
 			[]string{"users[3]: listenerMachineId and clickHouse are both set; name one"}},
 		{"a user naming both Dispatch and clickHouse", func(a *A) { a.Users[2].ClickHouse = true }, "users",
 			[]string{"users[2]: dispatchMachineId and clickHouse are both set; name one"}},
 		{"a user naming both daemon and clickHouse", func(a *A) {
-			a.Users[0].MachineID, a.Users[0].Daemon, a.Users[0].ClickHouse = nil, true, true
+			a.Users[0].ListenerMachineID, a.Users[0].Daemon, a.Users[0].ClickHouse = nil, true, true
 		}, "users", []string{"users[0]: daemon and clickHouse are both set; name one"}},
 		{"a user naming both clickHouse and permissions", func(a *A) { a.Users[1].ClickHouse = true }, "users",
 			[]string{"users[1]: clickHouse and permissions are both set; name one"}},
-		{"a user's machine id holding the escape character", func(a *A) { a.Users[0].MachineID = str("a%2Fb") }, "users[0].machineId", []string{"users[0].machineId holds '%'"}},
-		{"githubWebhook beside a machine id", func(a *A) { a.Users[0].GitHubWebhook = true }, "users[0].githubWebhook",
-			[]string{"users[0].githubWebhook is set beside machineId"}},
+		{"a user's machine id holding the escape character", func(a *A) { a.Users[0].ListenerMachineID = str("a%2Fb") }, "users[0].listenerMachineId", []string{"users[0].listenerMachineId holds '%'"}},
+		{"githubWebhook beside a Dispatch machine id", func(a *A) { a.Users[2].GitHubWebhook = true }, "users[2].githubWebhook",
+			[]string{"users[2].githubWebhook is set beside dispatchMachineId"}},
 		{"a session user with no nkey", func(a *A) { a.SessionUser.NKey = "" }, "sessionUser", []string{"sessionUser.nkey is required"}},
 		{"a session user named as a user", func(a *A) { a.SessionUser.Name = "example-host-a" }, "sessionUser", []string{"name repeats users[0]"}},
 		{"a user named after the listener's machine id", func(a *A) { a.Users[1].Name = "envoy-hub" }, "tailnet.listener",
@@ -419,7 +417,7 @@ func clusteredSeedRows() []clusteredSeedRow {
 		{"websocket.tlsSecretName", "websocket.tlsSecretName", "websocket.tlsSecretName", func(a *A, s string) {
 			a.Websocket = &gcp.ClusteredHubWebsocketArgs{Hostname: "nats.internal.example", TLSSecretName: s}
 		}},
-		{"a user's machine id", "users[0].machineId", "users[0].machineId", func(a *A, s string) { a.Users[0].MachineID = str("host-" + s) }},
+		{"a user's listener machine id", "users[0].listenerMachineId", "users[0].listenerMachineId", func(a *A, s string) { a.Users[0].ListenerMachineID = str("host-" + s) }},
 		{"a user's Dispatch machine id", "users[2].dispatchMachineId", "users[2].dispatchMachineId", func(a *A, s string) {
 			a.Users[2].DispatchMachineID = str(splitSeed(s, " "))
 		}},

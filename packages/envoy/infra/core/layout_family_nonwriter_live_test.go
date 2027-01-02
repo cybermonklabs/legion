@@ -30,7 +30,6 @@ func (g clientsGrant) admits(subject string) bool {
 var rigStaticIdentities = map[string][]string{
 	rigListener:     {reviewed.IdentityListener},
 	rigListenerHost: {reviewed.IdentityListener},
-	rigHost:         nil,
 	rigWebhook:      {reviewed.IdentityWebhookListener},
 	rigDispatch:     {reviewed.IdentityDispatchListener, reviewed.IdentityDispatchOutbox},
 	rigDaemon:       {reviewed.IdentityDaemon},

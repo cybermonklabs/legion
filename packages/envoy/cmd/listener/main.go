@@ -1224,7 +1224,7 @@ func main() {
 		slog.String("role_claim_reap_interval", roleClaimReapInterval.String()))
 
 	if maxAge := sessions.TTL(); maxAge <= sessionGoneHorizon {
-		logger.Warn("session store keeps a record no longer than the gone horizon; a stalled session's record ends before it reads gone; "+bucketAgeAdvice(cfg.HostListener),
+		logger.Warn("session store keeps a record no longer than the gone horizon; a stalled session's record ends before it reads gone; raise ENVOY_SESSION_MAX_AGE",
 			slog.String("session_max_age", maxAge.String()),
 			slog.String("session_gone_horizon", sessionGoneHorizon.String()))
 	}
@@ -1299,11 +1299,9 @@ func main() {
 	start.exit = reports.leave
 	passesCtx, stopPasses := context.WithCancel(context.Background())
 	pushesCtx, stopPushes := context.WithCancel(context.Background())
-	wakeStorage := wakeStore{sharedOnly: cfg.HostListener}
 	var wakes *wakeReporter
 	if edge == nil {
 		wakes = newWakeReporter(reports, client)
-		wakes.store = wakeStorage
 	}
 
 	var handoff *legionHandoff
@@ -1359,7 +1357,6 @@ func main() {
 
 		fanoutUnresponsiveSkips: fanoutUnresponsiveSkips,
 		wakesWithoutProject:     wakesWithoutProject,
-		wakeStore:               wakeStorage,
 
 		unplaceableRetryWindow: unplaceableRetryWindow,
 		consumerHold:           consumerCopyHold,
@@ -1395,9 +1392,7 @@ func main() {
 			delivery.interestRowHeld = interestRowHeld
 			delivery.consumerCounts = deliverySeries.consumers
 			delivery.outcomes = deliverySeries.outcomes
-			if !cfg.HostListener {
-				delivery.followRecords(passesCtx, sessionpath.New(sessionpath.Options{API: readTransfers(client, edge != nil), Clock: clock.Real(), Logger: logger.Slog()}))
-			}
+			delivery.followRecords(passesCtx, sessionpath.New(sessionpath.Options{API: readTransfers(client, edge != nil), Clock: clock.Real(), Logger: logger.Slog()}))
 			relays, err := startSessionRelays(delivery, deliveryConfig, bindings)
 			if err != nil {
 				delivery.close()
@@ -1424,7 +1419,7 @@ func main() {
 		client.Connection().Close()
 		reports.leave(1)
 	}
-	asked, unread := ensureClickHouseDurable(context.Background(), logger.Slog(), edge, cfg.HostListener, delivery.holdsConsumerGrant, client)
+	asked, unread := ensureClickHouseDurable(context.Background(), logger.Slog(), edge, delivery.holdsConsumerGrant, client)
 	if asked || unread {
 		client.HoldRetention()
 	}
@@ -1932,11 +1927,4 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 
 	parts.records.stopping(shutdownErr, parts.sockets)
 	logger.Info("envoy-listener shutdown complete")
-}
-
-func bucketAgeAdvice(hostListener bool) string {
-	if hostListener {
-		return "a host's listener may not change the bucket: set ENVOY_SESSION_MAX_AGE on a listener with a NATS user of its own"
-	}
-	return "raise ENVOY_SESSION_MAX_AGE"
 }

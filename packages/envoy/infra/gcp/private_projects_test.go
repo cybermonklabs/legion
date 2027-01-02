@@ -71,12 +71,12 @@ func privateProjectsRefusals() []privateProjectsRefusal {
 			want: "privateProjects: a project can be private only while the server admits each client through the auth service, and the authorization has no callout",
 		},
 		{
-			name: "with a host user as the auth service's user", who: `the host user "example-host-a" as the auth service's user`,
+			name: "with a listener's user as the auth service's user", who: `the listener's user "example-host-a" as the auth service's user`,
 			edit: func(users *[]gcp.NATSUserArgs, _ **gcp.SessionUserArgs, callout **nats.AuthCalloutArgs) {
 				*users = []gcp.NATSUserArgs{exampleArgs().Users[0]}
 				(*callout).ServiceUser = "example-host-a"
 			},
-			want: `privateProjects: authCallout.serviceUser "example-host-a" names users[0], a machineId user, whose seed its client stores; the auth service connects as a permissions user of its own`,
+			want: `privateProjects: authCallout.serviceUser "example-host-a" names users[0], a listenerMachineId user, whose seed its client stores; the auth service connects as a permissions user of its own`,
 		},
 		{
 			name: "with a service user granted everything", who: `the service user "example-auth" granted everything`,

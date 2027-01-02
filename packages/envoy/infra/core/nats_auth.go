@@ -32,13 +32,11 @@ type User struct {
 // builders, or a user the component adds itself. Each builder kind's value is that input's name.
 type UserKind string
 
-// The kinds of a hub's users: the six schema inputs of gcp:NatsHub's users, a host's set
-// (machineId), a listener's own user (listenerMachineId, the webhook listener's set with
-// githubWebhook), Dispatch's (dispatchMachineId), a daemon's (daemon), the event store's reader's
+// The kinds of a hub's users: the five schema inputs of gcp:NatsHub's users, a listener's own user
+// (listenerMachineId, the webhook listener's set with githubWebhook), Dispatch's (dispatchMachineId), a daemon's (daemon), the event store's reader's
 // (clickHouse) and an explicit set (permissions); then the users a component adds itself, its own
 // listener's and the session user.
 const (
-	KindHost         UserKind = "machineId"
 	KindListenerHost UserKind = "listenerMachineId"
 	KindDispatch     UserKind = "dispatchMachineId"
 	KindDaemon       UserKind = "daemon"
@@ -49,10 +47,10 @@ const (
 )
 
 // UserKindOfInput is the kind the schema input named input selects, and whether input is one of
-// the six that select a user's kind.
+// the five that select a user's kind.
 func UserKindOfInput(input string) (UserKind, bool) {
 	switch kind := UserKind(input); kind {
-	case KindHost, KindListenerHost, KindDispatch, KindDaemon, KindClickHouse, KindPermissions:
+	case KindListenerHost, KindDispatch, KindDaemon, KindClickHouse, KindPermissions:
 		return kind, true
 	}
 	return "", false
@@ -65,8 +63,6 @@ func UserKindOfInput(input string) (UserKind, bool) {
 // own rules, and for a kind no builder holds.
 func KindGrant(kind UserKind, machineID string, githubWebhook bool) (Permissions, bool) {
 	switch kind {
-	case KindHost:
-		return withFamilyDenies(HostPermissions(machineID), natsgrant.FamilyGrantHost), true
 	case KindListenerHost:
 		if githubWebhook {
 			return withFamilyDenies(WebhookListenerHostPermissions(machineID), natsgrant.FamilyGrantListener), true

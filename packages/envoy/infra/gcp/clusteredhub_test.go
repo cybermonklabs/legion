@@ -185,17 +185,13 @@ func TestClusteredNatsHubUsersHoldTheBucketRaise(t *testing.T) {
 	raise := func(bucket string) string { return `"$JS.API.STREAM.UPDATE.KV_` + bucket + `"` }
 	listenerBuckets := []string{bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket, bus.CIStateBucket}
 	for _, user := range []struct{ name, nkey string }{
-		{"the tailnet listener", keyListener}, {"Dispatch's user", keyC},
+		{"the tailnet listener", keyListener}, {"a listener's user", keyA}, {"Dispatch's user", keyC},
 	} {
 		for _, bucket := range listenerBuckets {
 			require.Contains(t, userLine(user.nkey), raise(bucket), "%s raises %s", user.name, bucket)
 		}
 	}
 	require.Contains(t, userLine(keyC), raise(bus.WebhookRedeliveryBucket), "Dispatch's user raises its redelivery bucket")
-	require.Contains(t, userLine(keyA), `"$KV.`+bus.InterestBucket+`.>"`, "the host user's line is not the host's grant")
-	for _, call := range []string{"$JS.API.STREAM.CREATE.", "$JS.API.STREAM.UPDATE."} {
-		require.NotContains(t, userLine(keyA), call, "the host user, whose listener owns no stream, holds %s", call)
-	}
 	for _, nkey := range []string{keyB, keySessions} {
 		require.NotContains(t, userLine(nkey), "$JS.API.STREAM.UPDATE.KV_", "a user whose grant names no bucket raises none")
 	}

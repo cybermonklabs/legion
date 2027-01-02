@@ -24,11 +24,7 @@ const (
 	stopTimeout          = 30
 )
 
-// ListenerArgs are the inputs of an envoy-infra:host:Listener. HostUser is true only for a listener
-// that signs in as the user its host's sessions share. That user may publish on no lane that only
-// listeners write. Its listener keeps no role message, takes over no role and reports no wake, no
-// undelivered message and no expiry of a kept role message. It counts a stopped session as
-// connected. Prefer a NATS user of the listener's own.
+// ListenerArgs are the inputs of an envoy-infra:host:Listener.
 type ListenerArgs struct {
 	MachineID               string                  `pulumi:"machineId"`
 	NatsUrls                pulumi.StringArrayInput `pulumi:"natsUrls"`
@@ -41,7 +37,6 @@ type ListenerArgs struct {
 	SenderMessagesPerMinute *int                    `pulumi:"senderMessagesPerMinute,optional"`
 	SenderMessageBurst      *int                    `pulumi:"senderMessageBurst,optional"`
 	WaitForHealthy          *bool                   `pulumi:"waitForHealthy,optional"`
-	HostUser                *bool                   `pulumi:"hostUser,optional"`
 }
 
 type WatchdogArgs struct {
@@ -82,7 +77,7 @@ func resolveListener(name string, args *ListenerArgs) (listenerPlan, error) {
 	}
 	plan := listenerPlan{
 		containerName: defaultContainerName,
-		plain:         core.ListenerConfig{MachineID: args.MachineID, Port: core.DefaultListenerPort, HostListener: args.HostUser != nil && *args.HostUser},
+		plain:         core.ListenerConfig{MachineID: args.MachineID, Port: core.DefaultListenerPort},
 		packages:      []string{"docker"},
 	}
 	if args.ContainerName != nil {

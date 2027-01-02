@@ -176,10 +176,10 @@ func exampleArgs() *gcp.NatsHubArgs {
 	return &gcp.NatsHubArgs{
 		ProtectedConsumers: &gcp.ProtectedConsumersArgs{
 			Projects:           []string{"INFRA"},
-			ListenerMachineIDs: []string{"example-hub", "envoy-hub", "example-dispatch", "example-listener-a"},
+			ListenerMachineIDs: []string{"example-hub", "envoy-hub", "example-dispatch", "example-host-a", "example-listener-a"},
 		},
 		Users: []gcp.NATSUserArgs{
-			{Name: "example-host-a", NKey: keyA, MachineID: pulumi.StringRef("example-host-a")},
+			{Name: "example-host-a", NKey: keyA, ListenerMachineID: pulumi.StringRef("example-host-a")},
 			{Name: "example-operator", NKey: keyB, Permissions: &gcp.PermissionsArgs{
 				Publish:   nats.RulesArgs{Allow: []string{">"}, Deny: core.RequiredDenySubjects()},
 				Subscribe: nats.RulesArgs{Allow: []string{">"}, Deny: []string{"$SYS.>"}},

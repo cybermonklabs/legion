@@ -180,7 +180,7 @@ func startDispatchServer(t *testing.T, grant core.Permissions) (dispatchSeeds, *
 }
 
 func testClientPermissions() core.Permissions {
-	client := core.HostPermissions(testClientMachineID)
+	client := core.ListenerHostPermissions(testClientMachineID)
 	client.Publish.Deny = slices.DeleteFunc(client.Publish.Deny, func(lane string) bool { return lane == contracts.GithubTopicPrefix+">" })
 	redelivery := "KV_" + bus.WebhookRedeliveryBucket
 	client.Publish.Allow = append(client.Publish.Allow,

@@ -266,7 +266,7 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 						owner, kind, key = natsgrant.SessionListenerOwner(machine), "session-listener", machine
 					case "WebhookListener(" + machine + ")", "WebhookListenerHost(" + machine + ")":
 						owner, kind, key = natsgrant.WebhookListenerOwner(machine), "webhook-listener", machine
-					case "Host(" + machine + ")", "Edge(" + machine + ", AB2, INFRA)":
+					case "Edge(" + machine + ", AB2, INFRA)":
 						owner, kind, key = natsgrant.ListenerPairOwner(machine), "listener-pair", machine
 					case "Dispatch(" + machine + ")":
 						owner, kind, key = natsgrant.DispatchOwner(machine), "dispatch", machine
@@ -466,19 +466,4 @@ func TestThePrivateWakeFamilyTakesTheSubjectOfAPrivateProjectsWakes(t *testing.T
 	require.NoError(t, err)
 	require.True(t, bus.TokensContain(strings.Split(bus.PrivateLegionWakeSubjects(), "."), strings.Split(subject, ".")),
 		"%s does not take %s", bus.PrivateLegionWakeSubjects(), subject)
-}
-
-func TestHostWakeLaneGrantDeniesEachProjectsLane(t *testing.T) {
-	grant := natsgrant.Host("hub-a")
-	require.Contains(t, grant.PublishDeny, "notifications.legion.*.wake")
-	require.Contains(t, grant.PublishDeny, bus.PrivateLegionWakeSubjects())
-	for _, private := range []bool{false, true} {
-		subject, err := listenerwire.ProjectWakeSubject("INFRA", private)
-		require.NoError(t, err)
-		every := strings.NewReplacer("INFRA", "*", "infra", "*").Replace(subject)
-		require.True(t, natsgrant.PassesFamily(grant, every), "Host publishes a subject of %s", every)
-	}
-	for _, deny := range grant.PublishDeny {
-		require.False(t, natsserver.SubjectMatchesFilter("notifications.legion.wake", deny), "%s", deny)
-	}
 }

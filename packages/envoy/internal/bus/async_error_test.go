@@ -44,9 +44,9 @@ func TestAConsumerNotActiveReportIsAWarning(t *testing.T) {
 
 // The grant probe (SessionConsumers.ProbeConsumerCalls) asks the notification stream's consumer
 // list ($JS.API.CONSUMER.LIST.<stream>) to learn whether the connection's user holds the session
-// consumers' calls, which Dispatch's and every host's user do not (natsgrant.Dispatch,
-// natsgrant.Host): their listener's probe draws the server's refusal, as the listener's sweep
-// list does on such a user, and each caller reads that refusal from its own answer
+// consumers' calls, which Dispatch's user does not (natsgrant.Dispatch): its listener's probe draws
+// the server's refusal, as the listener's sweep list does on that user, and each caller reads that
+// refusal from its own answer
 // (ErrConsumerNotGranted) and logs its episode once (cmd/listener's grantRefusal). The async error
 // report of that refusal restated it as an ERROR, about six an hour on Dispatch's listener. It is
 // a DEBUG. Every other permissions violation stays an ERROR: the list of another stream, another

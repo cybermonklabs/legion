@@ -6,8 +6,8 @@
 @@ -137,6 +137,6 @@
  			Subscribe: u.Subscribe.Allow, SubscribeDeny: u.Subscribe.Deny,
  		})), true
--	case KindListener, KindListenerHost, KindHost, KindDispatch, KindClickHouse:
-+	case KindListener, KindListenerHost, KindHost, KindDispatch:
+-	case KindListener, KindListenerHost, KindDispatch, KindClickHouse:
++	case KindListener, KindListenerHost, KindDispatch:
  		return kept, true
  	}
  	return Permissions{}, false

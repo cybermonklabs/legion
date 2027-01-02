@@ -217,34 +217,6 @@ func TestListenerWaitForHealthy(t *testing.T) {
 	})
 }
 
-// If this test fails because it is brittle, delete it.
-func TestListenerRendersTheHostRoleOnlyForAHostUser(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name     string
-		hostUser *bool
-		role     bool
-	}{
-		{name: "unset renders no role"},
-		{name: "false renders no role", hostUser: pulumi.BoolRef(false)},
-		{name: "true renders the host role", hostUser: pulumi.BoolRef(true), role: true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			args := exampleArgs()
-			args.HostUser = row.hostUser
-			m, err := run(t, args, nil, "docker")
-			require.NoError(t, err)
-			envs, _ := envsOf(t, m.One(t, containerType))
-			want := slices.Clone(exampleEnvs)
-			if row.role {
-				want = append(want, "ENVOY_LISTENER_ROLE=host")
-				require.Equal(t, "ENVOY_LISTENER_ROLE=host", envs[len(envs)-1], "the role is rendered last")
-			}
-			require.ElementsMatch(t, want, envs)
-		})
-	}
-}
-
 func TestListenerAdoptAliasesEachChildToItsRootLevelName(t *testing.T) {
 	t.Parallel()
 	args := exampleArgs()

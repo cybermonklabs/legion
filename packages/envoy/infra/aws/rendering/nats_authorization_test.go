@@ -108,24 +108,24 @@ func TestEachAWSRefusalNamesTheAuthorizationKeysOfItsRemedy(t *testing.T) {
 				u.Publish, u.Subscribe = nil, nil
 			})}},
 			remedy: rendering.NatsAuthorization{Users: []rendering.NatsUser{host()}},
-			want: "authorization: users[0]: name machineId, for its host's permission set, listenerMachineId, for a listener's own user, " +
-				"dispatchMachineId, for Dispatch's, daemon, for the daemon's, clickHouse, for the event store's reader's, or publish and subscribe",
+			want: "authorization: users[0]: name listenerMachineId, for a listener's own user, dispatchMachineId, for Dispatch's, " +
+				"daemon, for the daemon's, clickHouse, for the event store's reader's, or publish and subscribe; a machineId selects no permission set",
 		},
 		{
-			name: "a machine id beside publish",
+			name: "a listener machine id beside publish",
 			refused: rendering.NatsAuthorization{Users: []rendering.NatsUser{beside(func(u *rendering.NatsUser) {
-				u.MachineID, u.Subscribe = &u.Name, nil
+				u.ListenerMachineID, u.Subscribe = &u.Name, nil
 			})}},
 			remedy: rendering.NatsAuthorization{Users: []rendering.NatsUser{host()}},
-			want:   "authorization: users[0]: machineId and publish are both set; name one",
+			want:   "authorization: users[0]: listenerMachineId and publish are both set; name one",
 		},
 		{
-			name: "a machine id beside subscribe",
+			name: "a listener machine id beside subscribe",
 			refused: rendering.NatsAuthorization{Users: []rendering.NatsUser{beside(func(u *rendering.NatsUser) {
-				u.MachineID, u.Publish = &u.Name, nil
+				u.ListenerMachineID, u.Publish = &u.Name, nil
 			})}},
 			remedy: rendering.NatsAuthorization{Users: []rendering.NatsUser{host()}},
-			want:   "authorization: users[0]: machineId and subscribe are both set; name one",
+			want:   "authorization: users[0]: listenerMachineId and subscribe are both set; name one",
 		},
 		{
 			name: "githubWebhook beside publish and subscribe",
@@ -148,10 +148,10 @@ func TestEachAWSRefusalNamesTheAuthorizationKeysOfItsRemedy(t *testing.T) {
 			want: "authorization: users[1].githubWebhook is set on a pending user (no nkey); it names the listener that receives GitHub's webhook, so only a listenerMachineId user takes it",
 		},
 		{
-			name:    "private projects with a machineId user as the callout's service user",
-			refused: private(rendering.NatsUser{Name: "example-auth", NKey: authKey, HasSeed: true, MachineID: &callout.ServiceUser}),
+			name:    "private projects with a dispatchMachineId user as the callout's service user",
+			refused: private(rendering.NatsUser{Name: "example-auth", NKey: authKey, HasSeed: true, DispatchMachineID: &callout.ServiceUser}),
 			remedy:  private(authService),
-			want: `authorization: privateProjects: callout.serviceUser "example-auth" names users[0], a machineId user, whose seed its client stores; ` +
+			want: `authorization: privateProjects: callout.serviceUser "example-auth" names users[0], a dispatchMachineId user, whose seed its client stores; ` +
 				"the auth service connects as a user of its own that sets publish and subscribe",
 		},
 		{

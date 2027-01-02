@@ -26,7 +26,6 @@ func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 	}{
 		{"ListenerPermissions", core.ListenerPermissions(machineID)},
 		{"ListenerHostPermissions", core.ListenerHostPermissions(machineID)},
-		{"HostPermissions", core.HostPermissions(machineID)},
 		{"DispatchPermissions", core.DispatchPermissions(machineID)},
 	} {
 		t.Run(row.name, func(t *testing.T) {

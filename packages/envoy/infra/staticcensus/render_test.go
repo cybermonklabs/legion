@@ -31,7 +31,7 @@ func hub(t *testing.T) core.Authorization {
 	require.NoError(t, err)
 	users := []core.User{user(t, "edge", edge)}
 	for _, kind := range []core.UserKind{
-		core.KindHost, core.KindListenerHost, core.KindDispatch, core.KindDaemon, core.KindClickHouse, core.KindListener, core.KindSession,
+		core.KindListenerHost, core.KindDispatch, core.KindDaemon, core.KindClickHouse, core.KindListener, core.KindSession,
 	} {
 		grant, ok := core.KindGrant(kind, machine, false)
 		require.True(t, ok, kind)

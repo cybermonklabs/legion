@@ -30,13 +30,13 @@ func plainInputs() map[string]property.Value {
 	return map[string]property.Value{
 		"protectedConsumers": property.New(property.NewMap(map[string]property.Value{
 			"projects":           stringArray("INFRA"),
-			"listenerMachineIds": stringArray("example-hub", "envoy-hub", "example-dispatch", "example-listener-a"),
+			"listenerMachineIds": stringArray("example-hub", "envoy-hub", "example-dispatch", "example-host-a", "example-listener-a"),
 		})),
 		"users": property.New(property.NewArray([]property.Value{
 			property.New(property.NewMap(map[string]property.Value{
-				"name":      property.New("example-host-a"),
-				"nkey":      property.New(keyA),
-				"machineId": property.New("example-host-a"),
+				"name":              property.New("example-host-a"),
+				"nkey":              property.New(keyA),
+				"listenerMachineId": property.New("example-host-a"),
 			})),
 			property.New(property.NewMap(map[string]property.Value{
 				"name": property.New("example-operator"),
@@ -148,6 +148,29 @@ func TestConstructRefusesASeedAsTheTailnetAuthKey(t *testing.T) {
 					require.NotContains(t, strings.ToUpper(s), seed, "%s %s holds the seed", r.Type, r.Name)
 				}
 			}
+		})
+	}
+}
+
+func TestConstructRefusesAUserOfAPlainMachineId(t *testing.T) {
+	t.Parallel()
+	for _, hub := range []string{"vm", "clustered"} {
+		t.Run(hub, func(t *testing.T) {
+			inputs, invoke := plainInputs(), construct
+			if hub == "clustered" {
+				inputs, invoke = clusteredPlainInputs(), constructClustered
+				inputs["kubeconfig"] = property.New(kubeconfig).WithSecret(true)
+			}
+			inputs["tailnetAuthKey"] = property.New(authKey).WithSecret(true)
+			inputs["users"] = property.New(property.NewArray([]property.Value{property.New(property.NewMap(map[string]property.Value{
+				"name":      property.New("example-host-a"),
+				"nkey":      property.New(keyA),
+				"machineId": property.New("example-host-a"),
+			}))}))
+			m, _, err := invoke(t, inputs, false)
+			require.ErrorContains(t, err, "users[0]: name listenerMachineId, for a listener's own user")
+			require.ErrorContains(t, err, "a machineId selects no permission set")
+			require.Empty(t, m.Types())
 		})
 	}
 }

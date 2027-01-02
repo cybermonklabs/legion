@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-func TestOnlyTheWebhookListenersAndDispatchsUsersPublishOnTheCILaneAndAHostSubscribesToNoneOfIt(t *testing.T) {
+func TestOnlyTheWebhookListenersAndDispatchsUsersPublishOnTheCILaneAndAListenerHostSubscribesToNoneOfIt(t *testing.T) {
 	t.Parallel()
 	subject := contracts.GithubCISubject("acme", "widgets", contracts.GithubWorkflowJob)
 	edge, err := natsgrant.Edge("edge-a", []string{"PRIV"})
@@ -35,7 +35,6 @@ func TestOnlyTheWebhookListenersAndDispatchsUsersPublishOnTheCILaneAndAHostSubsc
 		{role: "listener", grant: natsgrant.Listener("box-a", storeWords)},
 		{role: "listener host", grant: natsgrant.ListenerHost("box-b", storeWords)},
 		{role: "edge listener", grant: edge},
-		{role: "host", grant: natsgrant.Host("box-c")},
 		{role: "webhook listener", grant: natsgrant.WebhookListener("hook-a", storeWords), stored: true},
 		{role: "webhook listener host", grant: natsgrant.WebhookListenerHost("hook-b", storeWords), stored: true},
 		{role: "dispatch", grant: natsgrant.Dispatch("example-dispatch", storeWords), stored: true},
@@ -61,13 +60,13 @@ func TestOnlyTheWebhookListenersAndDispatchsUsersPublishOnTheCILaneAndAHostSubsc
 	for _, u := range users {
 		conns[u.role], refusals[u.role] = streamNamesConnection(t, server.URL(), u.seed, u.role)
 	}
-	host := conns["host"]
+	host := conns["listener host"]
 	notifications, err := host.SubscribeSync("notifications.>")
 	if err != nil {
-		t.Fatalf("host: subscribe notifications.>: %v", err)
+		t.Fatalf("listener host: subscribe notifications.>: %v", err)
 	}
 	if err := host.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("host: flush: %v", err)
+		t.Fatalf("listener host: flush: %v", err)
 	}
 
 	var want []string
@@ -123,20 +122,20 @@ func TestOnlyTheWebhookListenersAndDispatchsUsersPublishOnTheCILaneAndAHostSubsc
 	}
 	taken, err := notifications.NextMsgWithContext(testnats.Context(t))
 	if err != nil || taken.Subject != agent {
-		t.Fatalf("the host's notifications.> subscription took %v (%v) first, want %s and no CI message before it", taken, err, agent)
+		t.Fatalf("the listener host's notifications.> subscription took %v (%v) first, want %s and no CI message before it", taken, err, agent)
 	}
 	if _, err := host.SubscribeSync(contracts.CITopicPrefix + ">"); err != nil {
-		t.Fatalf("host: subscribe %s>: %v", contracts.CITopicPrefix, err)
+		t.Fatalf("listener host: subscribe %s>: %v", contracts.CITopicPrefix, err)
 	}
 	if err := host.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("host: flush: %v", err)
+		t.Fatalf("listener host: flush: %v", err)
 	}
 	for {
-		err := testwait.Receive(t, "the host's refusal of "+contracts.CITopicPrefix+">", refusals["host"])
+		err := testwait.Receive(t, "the listener host's refusal of "+contracts.CITopicPrefix+">", refusals["listener host"])
 		if errors.Is(err, natsgo.ErrPermissionViolation) && strings.Contains(err.Error(), `Subscription to "`+contracts.CITopicPrefix+`>"`) {
 			break
 		}
-		t.Logf("host: another asynchronous error: %v", err)
+		t.Logf("listener host: another asynchronous error: %v", err)
 	}
 }
 
@@ -158,7 +157,6 @@ func TestOnlyWebhookListenersPublishPrivateCICopies(t *testing.T) {
 		publishes bool
 	}{
 		{"session", session, false},
-		{"host", natsgrant.Host("copy-test-host"), false},
 		{"listener", natsgrant.Listener("copy-test-listener", storeWords), false},
 		{"edge", edge, false},
 		{"dispatch", natsgrant.Dispatch("copy-test-dispatch", storeWords), false},
@@ -225,7 +223,7 @@ func TestOnlyWebhookListenersPublishPrivateCICopies(t *testing.T) {
 				}
 				requireRefusal("Publish to", pull)
 			}
-			if user.name == "session" || user.name == "host" || user.name == "dispatch" {
+			if user.name == "session" || user.name == "dispatch" {
 				for _, get := range []string{"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES", "$JS.API.DIRECT.GET.ENVOY_CI_COPIES"} {
 					if err := conn.Publish(get, []byte(`{"seq":1}`)); err != nil {
 						t.Fatal(err)
@@ -247,7 +245,7 @@ func TestTheCopyGetIsAListenerGrantNotABaseGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	host, dispatch := natsgrant.Host("copy-get-host"), natsgrant.Dispatch("copy-get-dispatch", storeWords)
+	dispatch := natsgrant.Dispatch("copy-get-dispatch", storeWords)
 	withBaseGrantFault := func(grant natsgrant.Permissions) natsgrant.Permissions {
 		grant.Publish = append(slices.Clone(grant.Publish), get)
 		return grant
@@ -260,9 +258,7 @@ func TestTheCopyGetIsAListenerGrantNotABaseGrant(t *testing.T) {
 		{"listener", natsgrant.Listener("copy-get-listener", storeWords), true},
 		{"static listener", natsgrant.ListenerHost("copy-get-static", storeWords), true},
 		{"edge", edge, true},
-		{"host", host, false},
 		{"dispatch", dispatch, false},
-		{"host with base row fault", withBaseGrantFault(host), true},
 		{"dispatch with base row fault", withBaseGrantFault(dispatch), true},
 	}
 	seeds := make([]string, len(users))
@@ -344,7 +340,6 @@ func TestCopyMetadataIsReadableOnlyBySessionServingListenersAndExistingReaders(t
 		{"webhook", natsgrant.WebhookListener("copy-info-webhook", storeWords), true},
 		{"static webhook", natsgrant.WebhookListenerHost("copy-info-webhook-static", storeWords), true},
 		{"dispatch", natsgrant.Dispatch("copy-info-dispatch", storeWords), true},
-		{"host", natsgrant.Host("copy-info-host"), false},
 		{"session", session, false},
 		{"daemon", natsgrant.Daemon(), false},
 	}

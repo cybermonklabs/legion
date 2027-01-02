@@ -20,7 +20,7 @@ func TestTwoStaticDispatchUsersCannotClaimTheSameDurables(t *testing.T) {
 	require.Equal(t, "users[1].dispatchMachineId", refused.Input)
 	require.ErrorContains(t, err, "users[1]: dispatchMachineId gives the same durable name as users[0].dispatchMachineId")
 
-	second.DispatchMachineID, second.MachineID = nil, &secondID
+	second.DispatchMachineID, second.ClickHouse = nil, true
 	_, err = authorization([]NATSUserArgs{first, second}, nil, nil, nil, false, nil, nil)
 	require.NoError(t, err)
 }

@@ -350,7 +350,6 @@ var staticUserKinds = map[string]string{
 	"example-listener-host": natsgrant.KindListener,
 	"example-webhook":       natsgrant.KindWebhookListener,
 	"example-dispatch":      natsgrant.KindDispatch,
-	"example-host":          natsgrant.KindListener,
 	"example-daemon":        natsgrant.KindDaemon,
 	"example-edge":          natsgrant.KindEdgeListener,
 	"example-sessions":      natslayout.KindSession,

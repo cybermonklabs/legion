@@ -20,10 +20,10 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// TestAHostReachesNoAddressOfARecordOfAMove: the server's answers to a listener, to Dispatch, to the listener beside it
-// and to an edge listener about a record reach no subscription that a host may make. The read that asks on the ordinary inbox shows what a host hears there.
-// Control: give listenerGrant the subscription to bus.TransferReplyPrefix.
-func TestAHostReachesNoAddressOfARecordOfAMove(t *testing.T) {
+// TestTheDaemonReachesNoAddressOfARecordOfAMove: the server's answers to a listener, to Dispatch, to the listener beside it
+// and to an edge listener about a record reach no subscription that the Legion daemon may make. The read that asks on the ordinary inbox shows what the daemon hears there.
+// Control: give Daemon the subscription to bus.TransferReplyPrefix.
+func TestTheDaemonReachesNoAddressOfARecordOfAMove(t *testing.T) {
 	t.Parallel()
 	const (
 		machine = "watched-record"
@@ -36,7 +36,7 @@ func TestAHostReachesNoAddressOfARecordOfAMove(t *testing.T) {
 	seeds := map[string]string{}
 	var users []testnats.GrantedUser
 	for name, grant := range map[string]natsgrant.Permissions{
-		"host": natsgrant.Host(machine), "listener": natsgrant.Listener(machine, storeWords), "dispatch": natsgrant.Dispatch(machine, storeWords),
+		"daemon": natsgrant.Daemon(), "listener": natsgrant.Listener(machine, storeWords), "dispatch": natsgrant.Dispatch(machine, storeWords),
 		"dispatch-listener": natsgrant.DispatchListener(machine, storeWords), "edge": edgeGrant,
 	} {
 		seed, public := testnats.User(t)
@@ -53,18 +53,18 @@ func TestAHostReachesNoAddressOfARecordOfAMove(t *testing.T) {
 	_, err = records.Put("ses_a", []byte(record))
 	require.NoError(t, err)
 
-	host, refusals := streamNamesConnection(t, server.URL(), seeds["host"], "host")
+	daemon, refusals := streamNamesConnection(t, server.URL(), seeds["daemon"], "daemon")
 	for what, attempt := range map[string]func() error{
-		"publish on one address":     func() error { return host.Publish(known, []byte("forged")) },
-		"subscribe to every address": func() error { _, err := host.SubscribeSync(bus.TransferReplyPrefix + ">"); return err },
+		"publish on one address":     func() error { return daemon.Publish(known, []byte("forged")) },
+		"subscribe to every address": func() error { _, err := daemon.SubscribeSync(bus.TransferReplyPrefix + ">"); return err },
 	} {
 		require.NoError(t, attempt())
-		require.NoError(t, host.Flush())
-		require.ErrorContains(t, testwait.Receive(t, "the host's denied "+what, refusals), "Permissions Violation", what)
+		require.NoError(t, daemon.Flush())
+		require.ErrorContains(t, testwait.Receive(t, "the daemon's denied "+what, refusals), "Permissions Violation", what)
 	}
-	seen, err := host.SubscribeSync("_INBOX.>")
+	seen, err := daemon.SubscribeSync("_INBOX.>")
 	require.NoError(t, err)
-	require.NoError(t, host.Flush())
+	require.NoError(t, daemon.Flush())
 
 	const key = "$KV." + native.TransfersBucket + "."
 	reads := []struct{ what, subject, body string }{
@@ -106,10 +106,10 @@ func TestAHostReachesNoAddressOfARecordOfAMove(t *testing.T) {
 			require.Equal(t, record, string(got.Message.Data), "%s asks for %s", asker.login, read.what)
 		}
 		require.NoError(t, conn.Flush())
-		require.NoError(t, host.Flush())
+		require.NoError(t, daemon.Flush())
 		count, _, err := seen.Pending()
 		require.NoError(t, err)
-		require.Equal(t, asker.hears, count, "the answers to %s on %s that the host heard", asker.login, asker.reply)
+		require.Equal(t, asker.hears, count, "the answers to %s on %s that the daemon heard", asker.login, asker.reply)
 	}
 }
 
@@ -135,7 +135,7 @@ func TestEachListenerReadsTheRecordsOfMoves(t *testing.T) {
 		{name: "edge", grant: edge, reads: bus.TransferReadsOnOwnInbox, options: []bus.ConnectOption{
 			bus.WithInboxPrefix(natsgrant.EdgeInboxPrefix(machine)), bus.WithStreamMessageReads(),
 		}},
-		{name: "host", grant: natsgrant.Host(machine), reads: bus.TransferReadsOnOwnInbox, refused: true},
+		{name: "daemon", grant: natsgrant.Daemon(), reads: bus.TransferReadsOnOwnInbox, refused: true},
 	}
 	seeds := make([]string, len(rows))
 	users := make([]testnats.GrantedUser, len(rows))
@@ -182,7 +182,7 @@ func TestEachListenerReadsTheRecordsOfMoves(t *testing.T) {
 	}
 }
 
-func TestTheSharedLoginHearsNoReadOfARecordOfAMove(t *testing.T) {
+func TestTheDaemonHearsNoReadOfARecordOfAMove(t *testing.T) {
 	t.Parallel()
 	const (
 		machine = "reads-records"
@@ -191,7 +191,7 @@ func TestTheSharedLoginHearsNoReadOfARecordOfAMove(t *testing.T) {
 	)
 	edge, err := natsgrant.Edge(machine, []string{"ACME"})
 	require.NoError(t, err)
-	shared := natsgrant.Host(machine)
+	daemonGrant := natsgrant.Daemon()
 	listeners := []struct {
 		name    string
 		grant   natsgrant.Permissions
@@ -204,8 +204,8 @@ func TestTheSharedLoginHearsNoReadOfARecordOfAMove(t *testing.T) {
 			bus.WithInboxPrefix(natsgrant.EdgeInboxPrefix(machine)), bus.WithStreamMessageReads(),
 		}},
 	}
-	hostSeed, hostKey := testnats.User(t)
-	users, seeds := []testnats.GrantedUser{{Public: hostKey, Grant: streamNamesServerGrant(shared)}}, make([]string, len(listeners))
+	daemonSeed, daemonKey := testnats.User(t)
+	users, seeds := []testnats.GrantedUser{{Public: daemonKey, Grant: streamNamesServerGrant(daemonGrant)}}, make([]string, len(listeners))
 	for i, listener := range listeners {
 		seed, public := testnats.User(t)
 		seeds[i], users = seed, append(users, testnats.GrantedUser{Public: public, Grant: streamNamesServerGrant(listener.grant)})
@@ -220,18 +220,18 @@ func TestTheSharedLoginHearsNoReadOfARecordOfAMove(t *testing.T) {
 	_, err = records.Put("ses_a", []byte("one"))
 	require.NoError(t, err)
 
-	host, _ := streamNamesConnection(t, server.URL(), hostSeed, "host")
+	daemon, _ := streamNamesConnection(t, server.URL(), daemonSeed, "daemon")
 	heard := make(chan *natsgo.Msg, 1024)
-	for _, rule := range shared.Subscribe {
+	for _, rule := range daemonGrant.Subscribe {
 		subject, queue, queued := strings.Cut(rule, " ")
 		if queued {
-			_, err = host.ChanQueueSubscribe(subject, queue, heard)
+			_, err = daemon.ChanQueueSubscribe(subject, queue, heard)
 		} else {
-			_, err = host.ChanSubscribe(subject, heard)
+			_, err = daemon.ChanSubscribe(subject, heard)
 		}
 		require.NoError(t, err, rule)
 	}
-	require.NoError(t, host.Flush())
+	require.NoError(t, daemon.Flush())
 	hears := func(from *natsgo.Conn) (subjects []string) {
 		t.Helper()
 		const marks = "_INBOX.mark."
@@ -263,9 +263,9 @@ func TestTheSharedLoginHearsNoReadOfARecordOfAMove(t *testing.T) {
 		require.NoError(t, err, listener.name)
 		_, err = bus.ReadStreamSummary(ctx, api, stream)
 		require.ErrorIs(t, err, bus.ErrNoStreamID, listener.name)
-		require.Empty(t, hears(client.Conn), "what the shared login heard while the %s read", listener.name)
+		require.Empty(t, hears(client.Conn), "what the daemon heard while the %s read", listener.name)
 	}
 	_, err = admin.RequestWithContext(testnats.Context(t), "$JS.API.STREAM.INFO."+stream, nil)
 	require.NoError(t, err)
-	require.NotEmpty(t, hears(admin), "a read on the ordinary inbox reaches the shared login, so it listens")
+	require.NotEmpty(t, hears(admin), "a read on the ordinary inbox reaches the daemon, so it listens")
 }

@@ -485,7 +485,6 @@ func presenceRowGrants(t *testing.T) {
 		{name: "WebhookListener", grant: natsgrant.WebhookListener(machine, storeWords), writes: true},
 		{name: "WebhookListenerHost", grant: natsgrant.WebhookListenerHost(machine, storeWords), writes: true},
 		{name: "Edge", grant: edge, options: []bus.ConnectOption{bus.WithInboxPrefix(natsgrant.EdgeInboxPrefix(machine)), bus.WithStreamMessageReads()}, writes: true},
-		{name: "Host", grant: natsgrant.Host(machine)},
 		{name: "Dispatch", grant: natsgrant.Dispatch(machine, storeWords)},
 	}
 	seeds, granted := make([]string, len(users)), make([]testnats.GrantedUser, len(users))

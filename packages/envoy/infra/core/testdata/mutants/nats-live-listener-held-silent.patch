@@ -16,8 +16,8 @@
  			Publish: u.Publish.Allow, PublishDeny: u.Publish.Deny,
  			Subscribe: u.Subscribe.Allow, SubscribeDeny: u.Subscribe.Deny,
  		})), true
--	case KindListener, KindListenerHost, KindHost, KindDispatch, KindClickHouse:
-+	case KindListenerHost, KindHost, KindDispatch, KindClickHouse:
+-	case KindListener, KindListenerHost, KindDispatch, KindClickHouse:
++	case KindListenerHost, KindDispatch, KindClickHouse:
  		return kept, true
  	}
  	return Permissions{}, false

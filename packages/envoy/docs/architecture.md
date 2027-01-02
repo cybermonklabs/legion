@@ -478,7 +478,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   A broker of a build before the table sends its own wakes at once and reads no row, so during a roll each request's wake is sent by the broker that ended it, or by a later one of the new build.
 
 - Session replies: each relay frame's reply subject is the listener's reply inbox, then the session's id, then a random token (`bus.SessionReplySubject`, `crypto/rand.Text`), so no session can work out the token of a frame sent to another from its own. The relay moves a frame only on a reply whose subject names the session the frame was sent to: a reply that names another session, on the frame's token, moves nothing (`sessionRelays.onReply`). The first such reply is logged at WARN, then at most one each `relayRefusedReplyLogEvery`, each line counting in `held` the replies held back before it. The send route's connection probe and Dispatch's agent stream replay (`agentstream.NATS.Replay`), the other two requests a session answers, ask on such a subject too, each on a reply inbox of its own, so neither reaches the relay's reply handler.
-- Session trust: a session the NATS auth service admits holds a grant of its own, `natsgrant.Session`, or `natsgrant.NativeSession` on the mail path `native`. It answers the viewers of its own session on the ACP relay (package `acprelay`, `envoy.acp.<session>.*`); only Dispatch's grant opens a viewer, and no machine's grant reaches those subjects. A holder of the shared session user (`core.SessionPermissions`, a `gcp:NatsHub`'s `sessionUser`) or of a host user (`core.HostPermissions`) can still read any session's relay subject and publish `done` to the reply subject a frame carries, which acknowledges that session's message away, since the relay reads the session the subject names and not who published the reply. That stays open while a hub renders either user.
+- Session trust: a session the NATS auth service admits holds a grant of its own, `natsgrant.Session`, or `natsgrant.NativeSession` on the mail path `native`. It answers the viewers of its own session on the ACP relay (package `acprelay`, `envoy.acp.<session>.*`); only Dispatch's grant opens a viewer, and no machine's grant reaches those subjects. A holder of the shared session user (`core.SessionPermissions`, a `gcp:NatsHub`'s `sessionUser`) can still read any session's relay subject and publish `done` to the reply subject a frame carries, which acknowledges that session's message away, since the relay reads the session the subject names and not who published the reply. That stays open while a hub renders that user.
 - Each shared listener creates and reconciles `ENVOY_NOTIFICATIONS` and sets the replica count of its KV buckets (`ENVOY_NATS_REPLICAS`, read by `bus.ParseNATSReplicas`, which holds its default and bounds; more than one copy needs a clustered NATS).
   Its start uses `ENVOY_STREAM_MAX_BYTES` for the notification stream when set.
   It creates the stream at that count and limit, and the buckets it manages at that count, including `envoy_merge_state` on a listener with the GitHub route.
@@ -4150,7 +4150,6 @@ A shared listener's grant publishes every project's report subject.
 An edge listener's grant publishes report subjects for the projects it serves alone (`natsgrant.Edge`).
 A frame the edge stores for a shared listener's session can make that listener send a receipt to any project.
 Session grants allow no report subjects (`natsgrant.Session`), and the publish route refuses them to every caller, as it does wake subjects (`bus.IsLegionReportSubject`).
-A host user its sessions share can write reports and wakes.
 A takeover of an unanswered frame copies it to the role's kept lane.
 The relay validates the daemon's session as one subject token (`deadLetterRefusal`).
 For an anonymous forward it builds that token from the proved project in `Envoy-Receipt-Project`.
@@ -4812,7 +4811,7 @@ the age limit removes an older message from its subject. The record ages out wit
 The sweep does not read the kept lane for a role absent from its walk unless a takeover pass
 may have written a copy there. A copy stored after the walk's bound remains for the next sweep
 if no handover reaches it first. The claim route still drains the kept lane after its passes.
-A host's listener, whose NATS user holds none of the session consumers' calls, runs no pass and
+A listener whose NATS user holds none of the session consumers' calls runs no pass and
 reads no record. Its grant probe uses a bounded consumer list, and it retries a refusal after ten
 minutes. The listener beside Dispatch, whose configuration says that its user holds none of them
 (`ENVOY_NO_SESSION_CONSUMER_GRANT`), runs no pass, reads no record and sends no probe. A role
@@ -5877,8 +5876,7 @@ it creates on the stream itself, `legion-go-<P>-kept`, filtered on
 ### Wake subjects
 
 The listener reports each wake of a released Legion pod on the shared wake subject, `notifications.legion.wake` (`bus.LegionWakeTopic`), which every Legion daemon reads.
-Except under `ENVOY_LISTENER_ROLE=host`, it stores each report of a known project on that project's wake subject too, `notifications.legion.<project token>.wake`.
-The host listener shares its publishing grant with sessions and stores only the shared copy, so a refusal on the project subject cannot make it redeliver work it already woke.
+It stores each report of a known project on that project's wake subject too, `notifications.legion.<project token>.wake`.
 The shared copy goes first, with the report's key as its logical publication id and dedupe key.
 When the listener stores a project copy, it goes second, with logical publication id `<key>:<project subject>` (`bus.ForwardMsgID`).
 The bus derives each stored `Nats-Msg-Id` from that copy's operation kind and logical id when the key is configured, and otherwise uses its clear logical id.
@@ -5908,7 +5906,7 @@ While the last one waits to be stored, the listener makes no new one.
 The route's role wake and each `listener_ready` take a key of their own (`freshWakeID`), the sweep's role wake the role and its five-minute interval (`sweptRoleWakeID`), and the followed-topic wake the session, the subject, the interval and the `last_seen` of the session's known-session record, where there is one (`followedWakeID`).
 An agent wake's key is `legion.wake.agent.<session>.<base>`, where `base` is `bus.MsgIDKey` of the message to the session (`agentWakeID`).
 The send route, a repeat of its send and Dispatch's queued copy use that same rule.
-So the send route and the durable of every listener that decides one message store one agent wake of it on each subject, without a caller's key occupying the wake of Dispatch's message, and a host listener stores its wake on the shared subject alone.
+So the send route and the durable of every listener that decides one message store one agent wake of it on each subject, without a caller's key occupying the wake of Dispatch's message.
 The route derives the base from the request envelope at each answer that reports a wake: a stored send, a repeat, `404`, the delivery-mode `403`, connected-only `409` and a failed publish.
 A repeat reads no stored copy for its wake key; `requestRecord.held` identifies only the copy returned in its answer.
 The key is never the message's own stream message id (`bus.ForwardMsgID`): the wake subjects and the agent subjects are one stream, which would drop the wake as a duplicate of the message.
@@ -5924,7 +5922,7 @@ The publish route refuses every wake subject to its callers (`bus.IsLegionWakeSu
 
 ### Followed-topic wakes
 
-A shared listener also publishes a `followed_topic` report for a gone session that follows the message's subject, on `notifications.legion.wake` and on the wake subject of the project the session's Legion agent registry entry names ("Wake subjects" above); under `ENVOY_LISTENER_ROLE=host` it stores the shared copy alone.
+A shared listener also publishes a `followed_topic` report for a gone session that follows the message's subject, on `notifications.legion.wake` and on the wake subject of the project the session's Legion agent registry entry names ("Wake subjects" above).
 It finds both gone sessions whose interest rows still name this listener and sessions whose rows the reaper has stopped.
 A session's own publishes and messages on private stream subjects raise no followed-topic wake.
 Edge listeners raise none, and earlier listener releases do not report this wake.

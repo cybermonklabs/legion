@@ -251,28 +251,21 @@ func TestAListenerThatServesNoSessionWritesNoRecordOfTheListeners(t *testing.T) 
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
-	for setting, cfg := range map[string]config.Service{
-		bus.NoSessionConsumerGrantEnvVar: {NoSessionConsumerGrant: true},
-		bus.ListenerRoleEnvVar:           {HostListener: true},
-	} {
-		t.Run(setting, func(t *testing.T) {
-			logs := &logtest.Buffer{}
-			done := startListenersRecord(t.Context(), cfg, client, s.clock, logging.NewWithWriter("test-machine", logs))
-			testwait.Eventually(t, "the listener to write the record or to leave it", func() bool {
-				select {
-				case <-done:
-					return true
-				default:
-					return s.record(t).Revision != 0
-				}
-			})
-			if record := s.record(t); record.Revision != 0 {
-				t.Fatalf("the listener wrote %+v", record)
-			}
-			if lines := logLines(logs.String(), recordNotWrittenLine); len(lines) != 1 || !strings.Contains(lines[0], setting) {
-				t.Fatalf("the listener logged %q, want one line that names %s", lines, setting)
-			}
-		})
+	logs := &logtest.Buffer{}
+	done := startListenersRecord(t.Context(), config.Service{NoSessionConsumerGrant: true}, client, s.clock, logging.NewWithWriter("test-machine", logs))
+	testwait.Eventually(t, "the listener to write the record or to leave it", func() bool {
+		select {
+		case <-done:
+			return true
+		default:
+			return s.record(t).Revision != 0
+		}
+	})
+	if record := s.record(t); record.Revision != 0 {
+		t.Fatalf("the listener wrote %+v", record)
+	}
+	if lines := logLines(logs.String(), recordNotWrittenLine); len(lines) != 1 || !strings.Contains(lines[0], bus.NoSessionConsumerGrantEnvVar) {
+		t.Fatalf("the listener logged %q, want one line that names %s", lines, bus.NoSessionConsumerGrantEnvVar)
 	}
 }
 

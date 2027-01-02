@@ -53,7 +53,6 @@ const (
 	rigListenerHost = "layout-listener-host"
 	rigWebhook      = "layout-webhook"
 	rigDispatch     = "layout-dispatch"
-	rigHost         = "layout-host"
 	rigDaemon       = "layout-daemon"
 	rigSessions     = "layout-sessions"
 	rigEdge         = "layout-edge"
@@ -84,7 +83,6 @@ func newRigHub(t *testing.T, step natslayout.Step) *rigHub {
 			keyed(rigListenerHost, core.KindListenerHost, rigListenerHost, false),
 			keyed(rigWebhook, core.KindListenerHost, rigWebhook, true),
 			keyed(rigDispatch, core.KindDispatch, rigDispatch, false),
-			keyed(rigHost, core.KindHost, rigHost, false),
 			keyed(rigDaemon, core.KindDaemon, "", false),
 			keyed(rigSessions, core.KindSession, "", false),
 			{

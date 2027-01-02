@@ -30,12 +30,11 @@ func TestRenderedCILaneGrants(t *testing.T) {
 	edge, err := core.EdgePermissions("example-edge", []string{"PRIV"})
 	require.NoError(t, err)
 	listener := &ciLaneUser{name: "example-listener", grant: core.ListenerPermissions("example-listener")}
-	host := &ciLaneUser{name: "example-host-a", grant: core.HostPermissions("example-host-a")}
+	edgeUser := &ciLaneUser{name: "example-edge", grant: edge}
 	users := []*ciLaneUser{
 		listener,
 		{name: "example-listener-host", grant: core.ListenerHostPermissions("example-listener-host")},
-		{name: "example-edge", grant: edge},
-		host,
+		edgeUser,
 		{name: "example-webhook", grant: core.WebhookListenerHostPermissions("example-webhook"), stored: true},
 		{name: "example-dispatch", grant: core.DispatchPermissions("example-dispatch"), stored: true},
 	}
@@ -60,9 +59,9 @@ func TestRenderedCILaneGrants(t *testing.T) {
 		})
 		checkCILanePublishes(t, uri, js, users)
 	})
-	t.Run("the host cannot republish onto the CI lane", func(t *testing.T) {
+	t.Run("the edge listener cannot republish onto the CI lane", func(t *testing.T) {
 		makeCIEventsStream(t, js)
-		checkCILaneRepublish(t, uri, admin, js, host.seed, listener.seed)
+		checkCILaneRepublish(t, uri, admin, js, edgeUser.seed, listener.seed)
 	})
 }
 
@@ -110,11 +109,11 @@ func checkCILanePublishes(t *testing.T, uri string, js natsgo.JetStreamContext, 
 		require.NoError(t, conns[u.name].FlushWithContext(ctx), "%s: flush", u.name)
 		requireSubscribeRefused(t, refusals[u.name], subject)
 	}
-	host := conns["example-host-a"]
-	_, err := host.SubscribeSync(contracts.CITopicPrefix + ">")
+	listenerHost := conns["example-listener-host"]
+	_, err := listenerHost.SubscribeSync(contracts.CITopicPrefix + ">")
 	require.NoError(t, err)
-	require.NoError(t, host.FlushWithContext(ctx))
-	requireSubscribeRefused(t, refusals["example-host-a"], contracts.CITopicPrefix+">")
+	require.NoError(t, listenerHost.FlushWithContext(ctx))
+	requireSubscribeRefused(t, refusals["example-listener-host"], contracts.CITopicPrefix+">")
 }
 
 func makeCIEventsStream(t *testing.T, js natsgo.JetStreamContext) {
@@ -147,7 +146,7 @@ func ciEventsBodies(ctx context.Context, js natsgo.JetStreamContext) ([]string, 
 	return held, true
 }
 
-func checkCILaneRepublish(t *testing.T, uri string, adminConn *natsgo.Conn, admin natsgo.JetStreamContext, hostSeed, listenerSeed string) {
+func checkCILaneRepublish(t *testing.T, uri string, adminConn *natsgo.Conn, admin natsgo.JetStreamContext, edgeSeed, listenerSeed string) {
 	t.Helper()
 	ctx := testnats.Context(t)
 	interests := "KV_" + bus.InterestBucket
@@ -163,15 +162,15 @@ func checkCILaneRepublish(t *testing.T, uri string, adminConn *natsgo.Conn, admi
 	body, err := json.Marshal(republishing)
 	require.NoError(t, err)
 
-	hostConn, hostRefusals := connectGranted(t, uri, hostSeed)
+	edgeConn, edgeRefusals := connectGranted(t, uri, edgeSeed)
 	update := "$JS.API.STREAM.UPDATE." + interests
-	require.NoError(t, hostConn.Publish(update, body))
-	require.NoError(t, hostConn.FlushWithContext(ctx))
-	requirePublishRefused(t, hostRefusals, update)
-	require.NoError(t, hostConn.Publish(keys+"host", []byte("written-by-host")))
-	require.NoError(t, hostConn.FlushWithContext(ctx))
-	testwait.Until(t, interests+" to hold the host's write, without which a republish would carry nothing", func() (struct{}, bool) {
-		_, err := admin.GetLastMsg(interests, keys+"host", natsgo.Context(ctx))
+	require.NoError(t, edgeConn.Publish(update, body))
+	require.NoError(t, edgeConn.FlushWithContext(ctx))
+	requirePublishRefused(t, edgeRefusals, update)
+	require.NoError(t, edgeConn.Publish(keys+"edge", []byte("written-by-edge")))
+	require.NoError(t, edgeConn.FlushWithContext(ctx))
+	testwait.Until(t, interests+" to hold the edge listener's write, without which a republish would carry nothing", func() (struct{}, bool) {
+		_, err := admin.GetLastMsg(interests, keys+"edge", natsgo.Context(ctx))
 		return struct{}{}, err == nil
 	})
 

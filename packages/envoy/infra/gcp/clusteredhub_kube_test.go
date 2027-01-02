@@ -780,7 +780,7 @@ func TestClusteredNatsHubRollsThePodsOnlyForASessionUserOrStoreChange(t *testing
 
 	_, added := testnats.User(t)
 	args := clusteredArgs()
-	args.Users = append(args.Users, gcp.NATSUserArgs{Name: "example-host-b", NKey: added, MachineID: pulumi.StringRef("example-host-b")})
+	args.Users = append(args.Users, gcp.NATSUserArgs{Name: "example-daemon", NKey: added, Daemon: true})
 	denied := chartValues(t, runClusteredHub(t, args))
 	require.Contains(t, chartAuthConf(denied), added, "the added user reaches auth.conf")
 	require.NotEqual(t, podAnnotations(before)["envoy-infra.sjawhar.dev/deny-render"], podAnnotations(denied)["envoy-infra.sjawhar.dev/deny-render"],

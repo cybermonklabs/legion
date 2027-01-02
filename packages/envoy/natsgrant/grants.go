@@ -103,7 +103,6 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, jetStre
 		grants["WebhookListenerHost("+id+")"] = WebhookListenerHost(id, storeWords)
 		grants["Dispatch("+id+")"] = Dispatch(id, storeWords)
 		grants["DispatchListener("+id+")"] = DispatchListener(id, storeWords)
-		grants["Host("+id+")"] = Host(id)
 		grants["Edge("+id+", "+list+")"] = edge
 		if roleDispatch, err := RoleDispatch(id); err == nil {
 			grants["RoleDispatch("+id+")"] = roleDispatch

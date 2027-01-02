@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/fixtureenv"
-	"github.com/sjawhar/envoy/internal/bus"
 )
 
 func TestLoadReadsTheConsumerNamingMode(t *testing.T) {
@@ -108,56 +107,39 @@ func TestProtectedConsumerListenerRefusesAReservedDurable(t *testing.T) {
 	}
 }
 
-func TestLoadReadsTheListenerRole(t *testing.T) {
-	for _, test := range []struct {
-		role, names, maxAge string
-		host                bool
-		refused             []string
-	}{
-		{role: "", host: false},
-		{role: "host", host: true},
-		{role: "host", names: "fixed", host: true},
-		{role: "", names: "fresh", host: false},
-		{role: "", maxAge: "24h", host: false},
-		{role: "Host", refused: []string{"ENVOY_LISTENER_ROLE", `"Host"`}},
-		{role: "hub", refused: []string{"ENVOY_LISTENER_ROLE", `"hub"`}},
-		{role: " host", refused: []string{"ENVOY_LISTENER_ROLE", `" host"`}},
-		{role: "host\n", refused: []string{"ENVOY_LISTENER_ROLE", `"host\n"`}},
-		{role: " ", refused: []string{"ENVOY_LISTENER_ROLE", `" "`}},
-		{role: "host", names: "fresh", refused: []string{"ENVOY_LISTENER_ROLE=host", consumernames.ModeEnvVar + "=fresh"}},
-		{role: "host", maxAge: "24h", refused: []string{"ENVOY_LISTENER_ROLE=host", bus.SessionMaxAgeEnvVar + "=24h"}},
-	} {
-		t.Run(fmt.Sprintf("role %q names %q max age %q", test.role, test.names, test.maxAge), func(t *testing.T) {
+func TestLoadRefusesAListenerRole(t *testing.T) {
+	for _, role := range []string{"host", "hub", " "} {
+		t.Run(fmt.Sprintf("role %q", role), func(t *testing.T) {
 			t.Setenv("ENVOY_MACHINE_ID", "test-machine")
 			t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
-			t.Setenv("ENVOY_LISTENER_ROLE", test.role)
-			t.Setenv(consumernames.ModeEnvVar, test.names)
-			t.Setenv(bus.SessionMaxAgeEnvVar, test.maxAge)
+			t.Setenv("ENVOY_LISTENER_ROLE", role)
 			service, err := Load(9020)
-			if test.refused != nil {
-				if err == nil {
-					t.Fatalf("Load = %+v; want a refusal naming %v", service, test.refused)
-				}
-				for _, part := range test.refused {
-					if !strings.Contains(err.Error(), part) {
-						t.Fatalf("Load's refusal %q does not name %s", err, part)
-					}
-				}
-				return
+			if err == nil {
+				t.Fatalf("Load = %+v; want a refusal", service)
 			}
-			if err != nil || service.HostListener != test.host {
-				t.Fatalf("Load = host listener %v, %v; want %v", service.HostListener, err, test.host)
+			for _, part := range []string{"ENVOY_LISTENER_ROLE=" + strconv.Quote(role), "unset it", "a NATS user of its own"} {
+				if !strings.Contains(err.Error(), part) {
+					t.Fatalf("Load's refusal %q does not hold %q", err, part)
+				}
 			}
 		})
 	}
+	t.Run("an empty role", func(t *testing.T) {
+		t.Setenv("ENVOY_MACHINE_ID", "test-machine")
+		t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
+		t.Setenv("ENVOY_LISTENER_ROLE", "")
+		if _, err := Load(9020); err != nil {
+			t.Fatalf("Load refused an empty ENVOY_LISTENER_ROLE: %v", err)
+		}
+	})
 }
 
 // ENVOY_NO_SESSION_CONSUMER_GRANT says the listener's NATS user holds no session-consumer grant:
 // true is that, unset, empty and false are not, and any other value refuses the start, naming the
 // variable and the value, since a misspelt true would leave the listener sending refused calls.
 // That user holds no read of the selection bucket either, so the listener runs fixed names for good:
-// the fresh naming mode is refused beside the setting, naming both variables, as beside a host's
-// listener (Service.NoSelectionRead). An edge listener's grant (natsgrant.Edge) holds the calls the
+// the fresh naming mode is refused beside the setting, naming both variables
+// (Service.NoSelectionRead). An edge listener's grant (natsgrant.Edge) holds the calls the
 // setting says its user does not, so edge mode is refused beside it, naming both variables.
 func TestLoadReadsTheNoSessionConsumerGrantSetting(t *testing.T) {
 	for _, test := range []struct {

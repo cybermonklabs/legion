@@ -29,7 +29,6 @@ type Service struct {
 	ListenSocket             *listenfd.Socket
 	AllowedHosts             []string
 	ConsumerNames            consumernames.Mode
-	HostListener             bool
 	NoSessionConsumerGrant   bool
 	EdgeProjects             []string
 	ProfileAddress           string
@@ -42,16 +41,12 @@ func (s Service) ListenAddress() string {
 }
 
 // NoSelectionRead names the setting that says the listener's NATS user holds no read of the
-// session consumers' selection bucket (consumernames.SessionBucket), and is empty where none does:
-// a host's listener (HostListener), whose user is the one its sessions share, and a listener whose
-// user holds no session-consumer grant (NoSessionConsumerGrant). Such a listener runs fixed names
+// session consumers' selection bucket (consumernames.SessionBucket), and is empty where none does.
+// A listener whose user holds no session-consumer grant (NoSessionConsumerGrant) runs fixed names
 // for good and reads no cutover marker (cmd/listener's guardFixedNaming), and Load refuses the
 // fresh naming mode beside it.
 func (s Service) NoSelectionRead() string {
-	switch {
-	case s.HostListener:
-		return bus.ListenerRoleEnvVar + "=" + bus.ListenerRoleHost
-	case s.NoSessionConsumerGrant:
+	if s.NoSessionConsumerGrant {
 		return bus.NoSessionConsumerGrantEnvVar + "=true"
 	}
 	return ""
@@ -131,8 +126,7 @@ func LoadFrom(defaultPort int, lookupEnv func(string) (string, bool)) (Service, 
 	if err != nil {
 		return Service{}, err
 	}
-	sessionMaxAgeValue := getenv(bus.SessionMaxAgeEnvVar)
-	sessionMaxAge, err := bus.ParseSessionMaxAge(sessionMaxAgeValue)
+	sessionMaxAge, err := bus.ParseSessionMaxAge(getenv(bus.SessionMaxAgeEnvVar))
 	if err != nil {
 		return Service{}, err
 	}
@@ -140,23 +134,19 @@ func LoadFrom(defaultPort int, lookupEnv func(string) (string, bool)) (Service, 
 	if err != nil {
 		return Service{}, err
 	}
-	hostListener, err := bus.ParseListenerRole(getenv(bus.ListenerRoleEnvVar))
-	if err != nil {
-		return Service{}, err
+	if role := getenv(listenerRoleEnvVar); role != "" {
+		return Service{}, fmt.Errorf("%s=%q names a role that no listener has: unset it, and give the listener a NATS user of its own (a listenerMachineId user of the hub, or a listener entry of BROKER_NATS_SERVICES)",
+			listenerRoleEnvVar, role)
 	}
 	noSessionConsumerGrant, err := bus.ParseNoSessionConsumerGrant(getenv(bus.NoSessionConsumerGrantEnvVar))
 	if err != nil {
 		return Service{}, err
 	}
-	if hostListener && sessionMaxAge > 0 {
-		return Service{}, fmt.Errorf("%s=%s with %s=%s: a host's listener owns no stream, so it may not set the session bucket's maximum age; it adopts the age the bucket carries, which a listener of a user of its own sets",
-			bus.ListenerRoleEnvVar, bus.ListenerRoleHost, bus.SessionMaxAgeEnvVar, sessionMaxAgeValue)
-	}
 	edgeProjects, err := parseEdgeProjects(getenv(EdgeProjectsEnvVar))
 	if err != nil {
 		return Service{}, err
 	}
-	if allowMsgTTL && (hostListener || len(edgeProjects) != 0) {
+	if allowMsgTTL && len(edgeProjects) != 0 {
 		return Service{}, fmt.Errorf("%s=true requires a shared stream-owning listener", bus.NotificationsAllowMsgTTLEnvVar)
 	}
 	if allowMsgTTL && interestRetention {
@@ -187,7 +177,6 @@ func LoadFrom(defaultPort int, lookupEnv func(string) (string, bool)) (Service, 
 		Port:                     port,
 		ListenSocket:             listenSocket,
 		ConsumerNames:            consumerNames,
-		HostListener:             hostListener,
 		NoSessionConsumerGrant:   noSessionConsumerGrant,
 		EdgeProjects:             edgeProjects,
 		ProfileAddress:           profileAddress,
@@ -268,6 +257,8 @@ func parseRelayLog(raw string) (bool, error) {
 }
 
 const EdgeProjectsEnvVar = "ENVOY_EDGE_PROJECTS"
+
+const listenerRoleEnvVar = "ENVOY_LISTENER_ROLE"
 
 func parseEdgeProjects(raw string) ([]string, error) {
 	projects, err := oauthwire.ParseProjects(strings.ReplaceAll(raw, ",", " "))

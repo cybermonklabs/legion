@@ -49,22 +49,6 @@ const (
 
 const MaxSenderMessagesPerMinute = 60000
 
-const (
-	ListenerRoleEnvVar = "ENVOY_LISTENER_ROLE"
-	ListenerRoleHost   = "host"
-)
-
-func ParseListenerRole(value string) (bool, error) {
-	switch value {
-	case "":
-		return false, nil
-	case ListenerRoleHost:
-		return true, nil
-	default:
-		return false, fmt.Errorf("invalid %s %q: want %s, or leave it unset", ListenerRoleEnvVar, value, ListenerRoleHost)
-	}
-}
-
 // NoSessionConsumerGrantEnvVar says, set to true, that envoy-listener's NATS user holds none of the
 // session consumers' calls and no read of their selection bucket, as Dispatch's user
 // (natsgrant.Dispatch) and the entry of the listener beside it (natsgrant.DispatchListener) hold none,

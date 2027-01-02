@@ -13,7 +13,6 @@ import (
 // HubUser selects the topology grant to build for a static NATS account.
 type HubUser struct {
 	User
-	MachineID         *string
 	ListenerMachineID *string
 	DispatchMachineID *string
 	Daemon            bool
@@ -236,7 +235,6 @@ func (u HubUser) selectKind(where string, allowPending bool, names HubInputNames
 		id   *string
 		set  bool
 	}{
-		{KindHost, u.MachineID, u.MachineID != nil},
 		{KindListenerHost, u.ListenerMachineID, u.ListenerMachineID != nil},
 		{KindDispatch, u.DispatchMachineID, u.DispatchMachineID != nil},
 		{KindDaemon, nil, u.Daemon},
@@ -255,7 +253,7 @@ func (u HubUser) selectKind(where string, allowPending bool, names HubInputNames
 		selected, machine = option.kind, option.id
 	}
 	if selected == "" && !(allowPending && u.NKey == "" && u.HasSeed) {
-		return "", nil, InputErrorf("users", "%s: name machineId, for its host's permission set, listenerMachineId, for a listener's own user, dispatchMachineId, for Dispatch's, daemon, for the daemon's, clickHouse, for the event store's reader's, or %s", where, names.ownRules())
+		return "", nil, InputErrorf("users", "%s: name listenerMachineId, for a listener's own user, dispatchMachineId, for Dispatch's, daemon, for the daemon's, clickHouse, for the event store's reader's, or %s; a machineId selects no permission set", where, names.ownRules())
 	}
 	return selected, machine, nil
 }
@@ -273,8 +271,6 @@ func topologyUser(user User, machineID string, githubWebhook bool, protected *na
 	if protected != nil {
 		var owner natsgrant.ConsumerOwner
 		switch user.Kind {
-		case KindHost:
-			owner = natsgrant.ListenerPairOwner(machineID)
 		case KindListener, KindListenerHost:
 			owner = natsgrant.SessionListenerOwner(machineID)
 			if githubWebhook {

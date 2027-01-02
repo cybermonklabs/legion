@@ -6,13 +6,13 @@
 @@ -137,6 +137,11 @@
  			Subscribe: u.Subscribe.Allow, SubscribeDeny: u.Subscribe.Deny,
  		})), true
--	case KindListener, KindListenerHost, KindHost, KindDispatch, KindClickHouse:
+-	case KindListener, KindListenerHost, KindDispatch, KindClickHouse:
 +	case KindClickHouse:
 +		return rules(natsgrant.HeldAPI(natsgrant.Permissions{
 +			Publish: u.Publish.Allow, PublishDeny: u.Publish.Deny,
 +			Subscribe: u.Subscribe.Allow, SubscribeDeny: u.Subscribe.Deny,
 +		})), true
-+	case KindListener, KindListenerHost, KindHost, KindDispatch:
++	case KindListener, KindListenerHost, KindDispatch:
  		return kept, true
  	}
  	return Permissions{}, false

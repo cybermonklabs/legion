@@ -143,7 +143,7 @@ func TestTheBarrierDenyRefusesNoLaneAClientPublishesToday(t *testing.T) {
 		"notifications.github.pr.1",
 		"notifications.ci.run.1",
 	}
-	for _, name := range []string{"Listener", "Dispatch", "WebhookListener", "Host", "Edge"} {
+	for _, name := range []string{"Listener", "Dispatch", "WebhookListener", "Edge"} {
 		grant := earlyFamilyBuilder(t, name)
 		before := grant
 		before.PublishDeny = slices.DeleteFunc(slices.Clone(grant.PublishDeny), func(entry string) bool {

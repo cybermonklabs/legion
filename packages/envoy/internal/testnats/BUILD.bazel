@@ -71,10 +71,7 @@ go_library(
         "timing.go",
         "unanswered_relay.go",
     ],
-    embedsrcs = [
-        "testdata/host-permissions.json",
-        "testdata/listener-permissions.json",
-    ],
+    embedsrcs = ["testdata/listener-permissions.json"],
     importpath = "github.com/sjawhar/envoy/internal/testnats",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [

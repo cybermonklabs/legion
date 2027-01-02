@@ -22,7 +22,6 @@ func TestTheHubSetsEachUsersKind(t *testing.T) {
 	t.Parallel()
 	_, clickHouseKey := testnats.User(t)
 	users := []gcp.NATSUserArgs{
-		{Name: "example-host-a", NKey: keyA, MachineID: pulumi.StringRef("example-host-a")},
 		{Name: "example-listener-a", NKey: keyD, ListenerMachineID: pulumi.StringRef("example-listener-a")},
 		{Name: "example-webhook", NKey: "UCYF4CJJNU55NFRALQXGPOAZRM5R5JBXI6OAZB2BHWJ4QTTB5XHFENDG", ListenerMachineID: pulumi.StringRef("example-webhook"), GitHubWebhook: true},
 		{Name: "example-dispatch", NKey: keyC, DispatchMachineID: pulumi.StringRef("example-dispatch")},
@@ -42,7 +41,6 @@ func TestTheHubSetsEachUsersKind(t *testing.T) {
 		machineID     string
 		githubWebhook bool
 	}{
-		{"example-host-a", core.KindHost, "example-host-a", false},
 		{"example-listener-a", core.KindListenerHost, "example-listener-a", false},
 		{"example-webhook", core.KindListenerHost, "example-webhook", true},
 		{"example-dispatch", core.KindDispatch, "example-dispatch", false},

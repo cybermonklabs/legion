@@ -102,7 +102,7 @@ func Presence() []string {
 // Listener is the grant envoy-listener needs as machine machineID: the listener grant
 // (listenerGrant), then the merge-state bucket's purge, which retires a record's earlier
 // generations without leaving a tombstone in that unexpiring bucket (internal/mergestate), and which
-// no Host, Dispatch or session set holds, then the session consumers' calls (sessionConsumerCalls)
+// no Dispatch or session set holds, then the session consumers' calls (sessionConsumerCalls)
 // and the read of the stream's consumer names (migrationNames), with which a start that owns the
 // stream lists its consumers before it moves the role lanes off a stream an older listener made
 // with them. Only a listener's start owns the stream, and the listener beside envoy-dispatch
@@ -110,21 +110,19 @@ func Presence() []string {
 // Then come the session consumers' selection bucket's leader read and key writes (KVRecordStore of
 // consumernames.SessionBucket), which the fresh consumer naming mode keeps and the operator alone
 // creates, then the repair claims' calls (ConsumerRepairs), then those of the sessions' presence
-// records and of the one record that says that the listeners run (Presence), of which Host holds none
-// and Dispatch the two reads alone: the role service judges a role's holder by its record, so a user a
-// host's sessions share may write none, and a listener under either set registers no session. The direct
-// Send
+// records and of the one record that says that the listeners run (Presence), of which Dispatch holds
+// the two reads alone: the role service judges a role's holder by its record, and a listener under
+// Dispatch's set registers no session. The direct Send
 // receipts' two subjects follow, then the two leader reads of the records of moves (TransferReads),
 // and last the listener's one call to the role service, the read of the successors of a role's holder
-// (native.RoleChainSubject) under its own machine id in the listener's spelling. The reads of the
-// records and the subscription to their own reply addresses (bus.TransferReplyPrefix) are here and
-// not in listenerGrant, since Host is built on that and a host's sessions share Host's user, and who
-// sees an address can answer on it. Edge reads the records on its own machine's inbox.
-// ListenerHost, WebhookListener and WebhookListenerHost hold these calls too, and Host and Dispatch
-// hold no call of the successors. Edge narrows the selection writes to the sessions' records, holds no
+// (native.RoleChainSubject) under its own machine id in the listener's spelling. It subscribes the
+// reply addresses of the reads of the records (bus.TransferReplyPrefix), since who sees an address
+// can answer on it. Edge reads the records on its own machine's inbox.
+// ListenerHost, WebhookListener and WebhookListenerHost hold these calls too, and Dispatch
+// holds no call of the successors. Edge narrows the selection writes to the sessions' records, holds no
 // repair-bucket create, and takes out the read of the names.
 // A hub that renders this set for its own listener gives that listener consumer delivery.
-// A listener connecting as a host or Dispatch user has none, and has no session of its own registered
+// A listener connecting as Dispatch's user has none, and has no session of its own registered
 // at all: every registration it cannot give a consumer is refused by name and writes nothing.
 // It keeps the listener grant's deny of Dispatch's lane, GitHub's lane and the CI lane.
 // The listener that receives GitHub's webhook takes WebhookListener instead.
@@ -138,7 +136,7 @@ func Presence() []string {
 // No listener reads the Legion task bucket, and this grant holds no subject of it.
 //
 // Listener holds the exact $JS.API.STREAM.INFO.ENVOY_CI_COPIES beside the copy GET, and supplies it to ListenerHost and
-// Edge, not to the base shared by Host and Dispatch.
+// Edge, not to the base shared with Dispatch.
 func Listener(machineID string, storeWords []string) Permissions {
 	grant := listenerGrant(machineID)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
@@ -480,7 +478,7 @@ func LastSeen() []string {
 // Refusals grants the refusal bucket's stream info, create and update, and direct gets and writes
 // on refusal.<machine durable>.<message digest>.<session token> for this machine only. The
 // key scope does not restrict stream configuration or access to replies on shared inboxes.
-// Host strips stream create and update; Edge holds none of these calls.
+// Edge holds none of these calls.
 func Refusals(machineID string) []string {
 	return keyedBucketCalls(bus.RefusalsBucket, bus.RefusalPrefix(bus.ListenerDurable(machineID))+"*.*")
 }
@@ -521,7 +519,7 @@ func DispatchDurables() []string {
 // answered by the stream's leader: its info, whose subjects are the keys, and its stored-message get.
 // A direct get is no part of them: a replica answers one, and its answer to a missing key can be
 // older than a record that the leader holds. Listener, DispatchListener and Dispatch ask on addresses
-// under bus.TransferReplyPrefix, since Host hears the ordinary inbox.
+// under bus.TransferReplyPrefix, since other users, such as Daemon's, hear the ordinary inbox.
 func TransferReads() []string { return KVRead(native.TransfersBucket) }
 
 func DispatchReservedDurables() []string {
@@ -773,8 +771,8 @@ func liveView(sessionID, replies string) Permissions {
 
 func viewers(sessionID string) Permissions {
 	grant := liveView(sessionID, bus.SessionReplies(sessionID))
-	// Not in liveView: Host has the rights of SessionPattern, and a machine's login must not read or
-	// answer the viewers of every session.
+	// Not in liveView: SessionPattern has its rights for every session, and the user that holds it must
+	// not read or answer the viewers of every session.
 	grant.Publish = append(grant.Publish, acprelay.Subject(sessionID, "up.*"))
 	grant.Subscribe = append(grant.Subscribe, acprelay.Subject(sessionID, "open"), acprelay.Subject(sessionID, "down.*"))
 	return grant
@@ -849,20 +847,6 @@ func Daemon() Permissions {
 }
 
 const githubRateLane = contracts.GithubRateTopicPrefix + ">"
-
-func Host(machineID string) Permissions {
-	listener, agent := listenerGrant(machineID), SessionPattern()
-	subscribe := union(listener.Subscribe, []string{bus.NotificationTopicPrefix + ">"})
-	outside := slices.DeleteFunc(agent.Subscribe, func(entry string) bool {
-		return strings.HasPrefix(entry, bus.NotificationTopicPrefix)
-	})
-	return built(Permissions{
-		Publish:       slices.DeleteFunc(union(listener.Publish, agent.Publish), configuresStream),
-		Subscribe:     union(subscribe, outside),
-		PublishDeny:   append(union(listener.PublishDeny, agent.PublishDeny), contracts.LegionWakeSubject("*"), levelOnePrivateWakes, bus.PrivateLegionWakeSubjects()),
-		SubscribeDeny: listener.SubscribeDeny,
-	})
-}
 
 func configuresStream(entry string) bool {
 	return strings.HasPrefix(entry, jsAPI+"STREAM.CREATE.") || strings.HasPrefix(entry, jsAPI+"STREAM.UPDATE.")

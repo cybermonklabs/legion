@@ -198,24 +198,6 @@ func TestNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 			err:   []string{"users: at least one user is required, or a listener"},
 		},
 		{
-			name:  "a user naming both a machine id and permissions",
-			input: "users",
-			edit: func(a *gcp.NatsHubArgs) {
-				a.Users[0].Permissions = &gcp.PermissionsArgs{
-					Publish: nats.RulesArgs{Allow: []string{">"}}, Subscribe: nats.RulesArgs{Allow: []string{">"}},
-				}
-			},
-			err: []string{"users[0]: machineId and permissions are both set; name one"},
-		},
-		{
-			name:  "a user naming both machine ids",
-			input: "users",
-			edit: func(a *gcp.NatsHubArgs) {
-				a.Users[0].DispatchMachineID = pulumi.StringRef("example-dispatch")
-			},
-			err: []string{"users[0]: machineId and dispatchMachineId are both set; name one"},
-		},
-		{
 			name:  "a user naming Dispatch and explicit permissions",
 			input: "users",
 			edit: func(a *gcp.NatsHubArgs) {
@@ -224,12 +206,6 @@ func TestNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 				}
 			},
 			err: []string{"users[2]: dispatchMachineId and permissions are both set; name one"},
-		},
-		{
-			name:  "a user naming both a machine id and daemon",
-			input: "users",
-			edit:  func(a *gcp.NatsHubArgs) { a.Users[0].Daemon = true },
-			err:   []string{`users[0]: machineId and daemon are both set`},
 		},
 		{
 			name:  "a user naming both Dispatch and daemon",
@@ -244,10 +220,18 @@ func TestNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 			err:   []string{`users[1]: daemon and permissions are both set`},
 		},
 		{
-			name:  "a user naming both a machine id and clickHouse",
+			name:  "a user naming both a listener machine id and a Dispatch machine id",
 			input: "users",
-			edit:  func(a *gcp.NatsHubArgs) { a.Users[0].ClickHouse = true },
-			err:   []string{"users[0]: machineId and clickHouse are both set; name one"},
+			edit: func(a *gcp.NatsHubArgs) {
+				a.Users[3].DispatchMachineID = pulumi.StringRef("example-dispatch")
+			},
+			err: []string{"users[3]: listenerMachineId and dispatchMachineId are both set; name one"},
+		},
+		{
+			name:  "a user naming both a listener machine id and daemon",
+			input: "users",
+			edit:  func(a *gcp.NatsHubArgs) { a.Users[3].Daemon = true },
+			err:   []string{"users[3]: listenerMachineId and daemon are both set; name one"},
 		},
 		{
 			name:  "a user naming both a listener machine id and clickHouse",
@@ -265,7 +249,7 @@ func TestNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 			name:  "a user naming both daemon and clickHouse",
 			input: "users",
 			edit: func(a *gcp.NatsHubArgs) {
-				a.Users[0].MachineID, a.Users[0].Daemon, a.Users[0].ClickHouse = nil, true, true
+				a.Users[0].ListenerMachineID, a.Users[0].Daemon, a.Users[0].ClickHouse = nil, true, true
 			},
 			err: []string{"users[0]: daemon and clickHouse are both set; name one"},
 		},
@@ -276,28 +260,16 @@ func TestNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 			err:   []string{"users[1]: clickHouse and permissions are both set; name one"},
 		},
 		{
-			name:  "a user naming neither a machine id nor permissions",
+			name:  "a user that selects no permission set",
 			input: "users",
 			edit:  func(a *gcp.NatsHubArgs) { a.Users[1].Permissions = nil },
-			err:   []string{`users[1]: name machineId, for its host's permission set, listenerMachineId, for a listener's own user, dispatchMachineId, for Dispatch's, daemon, for the daemon's, clickHouse, for the event store's reader's, or permissions`},
-		},
-		{
-			name:  "a user with an empty machine id",
-			input: "users[0].machineId",
-			edit:  func(a *gcp.NatsHubArgs) { a.Users[0].MachineID = pulumi.StringRef("") },
-			err:   []string{`users[0].machineId is empty`},
+			err:   []string{`users[1]: name listenerMachineId, for a listener's own user, dispatchMachineId, for Dispatch's, daemon, for the daemon's, clickHouse, for the event store's reader's, or permissions; a machineId selects no permission set`},
 		},
 		{
 			name:  "a user with an empty Dispatch machine id",
 			input: "users[2].dispatchMachineId",
 			edit:  func(a *gcp.NatsHubArgs) { a.Users[2].DispatchMachineID = pulumi.StringRef("") },
 			err:   []string{`users[2].dispatchMachineId is empty`},
-		},
-		{
-			name:  "a user naming both a machine id and a listener machine id",
-			input: "users",
-			edit:  func(a *gcp.NatsHubArgs) { a.Users[0].ListenerMachineID = pulumi.StringRef("example-listener-b") },
-			err:   []string{"users[0]: machineId and listenerMachineId are both set; name one"},
 		},
 		{
 			name:  "a user naming both a listener machine id and permissions",
@@ -352,11 +324,6 @@ func TestNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 func TestNatsHubRefusesAMachineIdItsDurableCannotCarry(t *testing.T) {
 	t.Parallel()
 	const escape = " holds '%', which starts an escape in the listener's NATS names, so another machine id can give the same names"
-	t.Run("machineId", func(t *testing.T) {
-		args := exampleArgs()
-		args.Users[0].MachineID = pulumi.StringRef("a%2Eb")
-		requireMachineIDRefusal(t, args, "users[0].machineId", "users[0].machineId"+escape)
-	})
 	t.Run("dispatchMachineId", func(t *testing.T) {
 		args := exampleArgs()
 		args.Users[2].DispatchMachineID = pulumi.StringRef("a%2Eb")
@@ -369,15 +336,13 @@ func TestNatsHubRefusesAMachineIdItsDurableCannotCarry(t *testing.T) {
 	})
 	t.Run("an id with an interior ordinary space is accepted", func(t *testing.T) {
 		args := exampleArgs()
-		args.Users[0].MachineID = pulumi.StringRef("example host a")
 		args.Users[2].DispatchMachineID = pulumi.StringRef("example dispatch host")
 		args.Users[3].ListenerMachineID = pulumi.StringRef("example listener host")
-		args.ProtectedConsumers.ListenerMachineIDs = []string{"example-hub", "example dispatch host", "example listener host"}
+		args.ProtectedConsumers.ListenerMachineIDs = []string{"example-hub", "example-host-a", "example dispatch host", "example listener host"}
 		require.NoError(t, gcp.ResolveNatsHub(args))
 	})
 	t.Run("a fully qualified host name is accepted", func(t *testing.T) {
 		args := exampleArgs()
-		args.Users[0].MachineID = pulumi.StringRef("host-a.example.internal")
 		args.Users[3].ListenerMachineID = pulumi.StringRef("listener.example.internal")
 		args.ProtectedConsumers.ListenerMachineIDs = append(args.ProtectedConsumers.ListenerMachineIDs, "listener.example.internal")
 		require.NoError(t, gcp.ResolveNatsHub(args))
@@ -391,29 +356,24 @@ func TestNatsHubRefusesMachineIdsWhoseDurablesCollide(t *testing.T) {
 		name, input, want string
 		edit              func(*gcp.NatsHubArgs)
 	}{
-		{"two machineIds of one durable", "users[4].machineId",
-			"users[4]: machineId gives the same durable name as users[0].machineId",
+		{"two listenerMachineIds of one durable", "users[4].listenerMachineId",
+			"users[4]: listenerMachineId gives the same durable name as users[0].listenerMachineId",
 			func(a *gcp.NatsHubArgs) {
-				a.Users = append(a.Users, gcp.NATSUserArgs{Name: "example-host-b", NKey: key, MachineID: pulumi.StringRef("example-host-a")})
+				a.Users = append(a.Users, gcp.NATSUserArgs{Name: "example-host-b", NKey: key, ListenerMachineID: pulumi.StringRef("example-host-a")})
 			}},
-		{"a dispatchMachineId repeating a machineId", "users[2].dispatchMachineId",
-			"users[2]: dispatchMachineId gives the same durable name as users[0].machineId",
+		{"a dispatchMachineId repeating a listenerMachineId", "users[2].dispatchMachineId",
+			"users[2]: dispatchMachineId gives the same durable name as users[0].listenerMachineId",
 			func(a *gcp.NatsHubArgs) { a.Users[2].DispatchMachineID = pulumi.StringRef("example-host-a") }},
-		{"a listenerMachineId repeating a machineId", "users[3].listenerMachineId",
-			"users[3]: listenerMachineId gives the same durable name as users[0].machineId",
-			func(a *gcp.NatsHubArgs) { a.Users[3].ListenerMachineID = pulumi.StringRef("example-host-a") }},
 		{"a listenerMachineId on the hub's own listener's durable", "users[3].listenerMachineId",
 			"users[3]: listenerMachineId gives the same durable name as the hub's own listener",
 			func(a *gcp.NatsHubArgs) { a.Users[3].ListenerMachineID = pulumi.StringRef("example-hub") }},
 		{"a space and a hyphen that hyphenate alike", "users[2].dispatchMachineId",
-			"users[2]: dispatchMachineId gives the same durable name as users[0].machineId",
+			"users[2]: dispatchMachineId gives the same durable name as users[0].listenerMachineId",
 			func(a *gcp.NatsHubArgs) {
-				a.Users[0].MachineID = pulumi.StringRef("a b")
+				a.ProtectedConsumers.ListenerMachineIDs = append(a.ProtectedConsumers.ListenerMachineIDs, "a b")
+				a.Users[0].ListenerMachineID = pulumi.StringRef("a b")
 				a.Users[2].DispatchMachineID = pulumi.StringRef("a-b")
 			}},
-		{"a machineId on the hub's own listener's durable", "users[0].machineId",
-			"users[0]: machineId gives the same durable name as the hub's own listener",
-			func(a *gcp.NatsHubArgs) { a.Users[0].MachineID = pulumi.StringRef("example-hub") }},
 		{"a dispatchMachineId on the hub's own listener's durable", "users[2].dispatchMachineId",
 			"users[2]: dispatchMachineId gives the same durable name as the hub's own listener",
 			func(a *gcp.NatsHubArgs) { a.Users[2].DispatchMachineID = pulumi.StringRef("example-hub") }},
@@ -432,7 +392,7 @@ func TestNatsHubRefusesMachineIdsWhoseDurablesCollide(t *testing.T) {
 	t.Run("the hostname is accepted without the hub's listener", func(t *testing.T) {
 		args := exampleArgs()
 		args.Listener = nil
-		args.Users[0].MachineID = pulumi.StringRef("example-hub")
+		args.Users[0].ListenerMachineID = pulumi.StringRef("example-hub")
 		require.NoError(t, gcp.ResolveNatsHub(args))
 	})
 }
@@ -445,7 +405,7 @@ func TestNatsHubTakesGitHubWebhookBesideAListenerMachineIdAlone(t *testing.T) {
 	for _, row := range []struct {
 		kind string
 		user int
-	}{{"machineId", 0}, {"permissions", 1}, {"dispatchMachineId", 2}, {"daemon", 4}, {"clickHouse", 5}} {
+	}{{"permissions", 1}, {"dispatchMachineId", 2}, {"daemon", 4}, {"clickHouse", 5}} {
 		t.Run("refused beside "+row.kind, func(t *testing.T) {
 			args := exampleArgs()
 			args.Users = append(args.Users, gcp.NATSUserArgs{Name: "example-daemon", NKey: daemonKey, Daemon: true},
@@ -542,9 +502,6 @@ func TestNatsHubRefusesASeedInAnyPlainInput(t *testing.T) {
 		{"a seed in the Tailscale image", "tailscaleImage", "tailscaleImage", func(a *gcp.NatsHubArgs) {
 			a.TailscaleImage = "example.invalid/" + seed + digest
 		}},
-		{"a seed inside a machine id", "users[0].machineId", "users[0].machineId", func(a *gcp.NatsHubArgs) {
-			a.Users[0].MachineID = pulumi.StringRef(inside)
-		}},
 		{"a seed inside a Dispatch machine id", "users[2].dispatchMachineId", "users[2].dispatchMachineId", func(a *gcp.NatsHubArgs) {
 			a.Users[2].DispatchMachineID = pulumi.StringRef(inside)
 		}},
@@ -583,11 +540,11 @@ func TestNatsHubRefusesASeedInAnyPlainInput(t *testing.T) {
 		{"a Tailscale image split by a hyphen", "tailscaleImage", "tailscaleImage", func(a *gcp.NatsHubArgs) {
 			a.TailscaleImage = "example.invalid/" + splitSeed(lower, "-") + digest
 		}},
-		{"a lowercase machine id", "users[0].machineId", "users[0].machineId", func(a *gcp.NatsHubArgs) {
-			a.Users[0].MachineID = pulumi.StringRef(lower)
+		{"a lowercase listener machine id", "users[3].listenerMachineId", "users[3].listenerMachineId", func(a *gcp.NatsHubArgs) {
+			a.Users[3].ListenerMachineID = pulumi.StringRef(lower)
 		}},
-		{"a machine id split by a space", "users[0].machineId", "users[0].machineId", func(a *gcp.NatsHubArgs) {
-			a.Users[0].MachineID = pulumi.StringRef(splitSeed(seed, " "))
+		{"a listener machine id split by a space", "users[3].listenerMachineId", "users[3].listenerMachineId", func(a *gcp.NatsHubArgs) {
+			a.Users[3].ListenerMachineID = pulumi.StringRef(splitSeed(seed, " "))
 		}},
 		{"a lowercase Dispatch machine id", "users[2].dispatchMachineId", "users[2].dispatchMachineId", func(a *gcp.NatsHubArgs) {
 			a.Users[2].DispatchMachineID = pulumi.StringRef(lower)
@@ -630,15 +587,15 @@ func TestNatsHubPassesOnCoresSeedRefusalOfUsers(t *testing.T) {
 		{"a seed as the name of a user with no nkey", func(a *gcp.NatsHubArgs) {
 			a.Users[1].Name, a.Users[1].NKey = seed, ""
 		}, "users[1]: nkey is required", "users"},
-		{"a seed as the name of a user naming both a machine id and permissions", func(a *gcp.NatsHubArgs) {
-			a.Users[1].Name, a.Users[1].MachineID = seed, pulumi.StringRef("example-host-b")
-		}, "users[1]: machineId and permissions are both set; name one", "users"},
+		{"a seed as the name of a user naming both a listener machine id and permissions", func(a *gcp.NatsHubArgs) {
+			a.Users[1].Name, a.Users[1].ListenerMachineID = seed, pulumi.StringRef("example-host-b")
+		}, "users[1]: listenerMachineId and permissions are both set; name one", "users"},
 		{"a seed as the name of a user naming neither", func(a *gcp.NatsHubArgs) {
 			a.Users[1].Name, a.Users[1].Permissions = lower, nil
-		}, "users[1]: name machineId, for its host's permission set, listenerMachineId, for a listener's own user, dispatchMachineId, for Dispatch's, daemon, for the daemon's, clickHouse, for the event store's reader's, or permissions", "users"},
+		}, "users[1]: name listenerMachineId, for a listener's own user, dispatchMachineId, for Dispatch's, daemon, for the daemon's, clickHouse, for the event store's reader's, or permissions; a machineId selects no permission set", "users"},
 		{"a seed as the name of a user with an empty machine id", func(a *gcp.NatsHubArgs) {
-			a.Users[0].Name, a.Users[0].MachineID = seed, pulumi.StringRef("")
-		}, "users[0].machineId is empty", "users[0].machineId"},
+			a.Users[0].Name, a.Users[0].ListenerMachineID = seed, pulumi.StringRef("")
+		}, "users[0].listenerMachineId is empty", "users[0].listenerMachineId"},
 		{"a seed as the session user's name", func(a *gcp.NatsHubArgs) { a.SessionUser.Name = lower },
 			"sessionUser: name holds an nkey seed (not echoed)", "sessionUser"},
 	} {

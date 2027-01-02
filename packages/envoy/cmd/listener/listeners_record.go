@@ -39,21 +39,11 @@ type listenersRecord struct {
 	refused rolePassLifetime
 }
 
-func servesNoSession(cfg config.Service) string {
-	switch {
-	case cfg.NoSessionConsumerGrant:
-		return bus.NoSessionConsumerGrantEnvVar + " says that this is the listener beside Dispatch"
-	case cfg.HostListener:
-		return bus.ListenerRoleEnvVar + "=" + bus.ListenerRoleHost + " says that this is a host's listener"
-	}
-	return ""
-}
-
 func startListenersRecord(ctx context.Context, cfg config.Service, client *bus.Client, clk clock.Clock, logger *logging.Logger) <-chan struct{} {
 	done := make(chan struct{})
-	if why := servesNoSession(cfg); why != "" {
-		logger.Info("listeners' record not written: " + why +
-			", which serves no session, and its record would hide a stop of the listeners that do")
+	if cfg.NoSessionConsumerGrant {
+		logger.Info("listeners' record not written: " + bus.NoSessionConsumerGrantEnvVar +
+			" says that this is the listener beside Dispatch, which serves no session, and its record would hide a stop of the listeners that do")
 		close(done)
 		return done
 	}

@@ -1,7 +1,6 @@
 # nats-today-stream-ack-import-dropped: at the containment cut CLIENTS imports no acknowledgement of a store's messages, so no client acknowledges a message of its durable: Dispatch's delivery-events and merge-bot-runner-events, the daemon's and the listeners', and no push consumer's delivery is acknowledged.
 # package: ./infra/core/
 # must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/family-layout-dispatch/notifications
-# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/family-layout-host/notifications
 # must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/family-layout-listener-host/notifications
 # must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/family-layout-listener/notifications
 # must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/family-layout-webhook/notifications

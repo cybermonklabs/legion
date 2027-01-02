@@ -220,7 +220,7 @@ func TestOnlyTheHeldOperatorStoresABarrier(t *testing.T) {
 			require.Equal(t, before, streamMsgs(t, stream), "a refused publish of %s was stored", barrier)
 		}
 	}
-	for _, name := range []string{rigListener, rigListenerHost, rigWebhook, rigDispatch, rigHost, rigDaemon} {
+	for _, name := range []string{rigListener, rigListenerHost, rigWebhook, rigDispatch, rigDaemon} {
 		t.Run(name, func(t *testing.T) { refused(t, static(t, s.url, name, h.seeds[name])) })
 	}
 	t.Run(rigSessions, func(t *testing.T) { refused(t, mustConnect(t, s.url, rigSessions)) })

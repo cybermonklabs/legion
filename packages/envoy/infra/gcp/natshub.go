@@ -94,7 +94,6 @@ type NatsHubArgs struct {
 type NATSUserArgs struct {
 	Name              string           `pulumi:"name"`
 	NKey              string           `pulumi:"nkey"`
-	MachineID         *string          `pulumi:"machineId,optional"`
 	ListenerMachineID *string          `pulumi:"listenerMachineId,optional"`
 	GitHubWebhook     bool             `pulumi:"githubWebhook,optional"`
 	DispatchMachineID *string          `pulumi:"dispatchMachineId,optional"`
@@ -419,15 +418,15 @@ func refuseSeedInSecret(value pulumi.StringInput, hub, input string) pulumi.Stri
 	})).(pulumi.StringOutput)
 }
 
-func userMachineIDs(u NATSUserArgs) [3]struct {
+func userMachineIDs(u NATSUserArgs) [2]struct {
 	name  string
 	value *string
 } {
-	return [3]struct {
+	return [2]struct {
 		name  string
 		value *string
 	}{
-		{"machineId", u.MachineID}, {"listenerMachineId", u.ListenerMachineID}, {"dispatchMachineId", u.DispatchMachineID},
+		{"listenerMachineId", u.ListenerMachineID}, {"dispatchMachineId", u.DispatchMachineID},
 	}
 }
 
@@ -450,7 +449,7 @@ func authorization(users []NATSUserArgs, l *listenerUser, session *SessionUserAr
 			user.Subscribe = entry.Permissions.Subscribe.Core()
 		}
 		inputs.Users[i] = core.HubUser{
-			User: user, MachineID: entry.MachineID, ListenerMachineID: entry.ListenerMachineID,
+			User: user, ListenerMachineID: entry.ListenerMachineID,
 			DispatchMachineID: entry.DispatchMachineID, Daemon: entry.Daemon, GitHubWebhook: entry.GitHubWebhook,
 		}
 	}

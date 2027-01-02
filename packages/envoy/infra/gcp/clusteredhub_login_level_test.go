@@ -46,7 +46,6 @@ func TestLoginLevelClusteredHubRendersCoresText(t *testing.T) {
 				args := accountLayoutArgs()
 				args.ProtectedConsumers, args.SessionUser = nil, nil
 				args.Users = []gcp.NATSUserArgs{
-					{Name: "example-host-a", NKey: keyA, MachineID: pulumi.StringRef("example-host-a")},
 					{Name: "example-dispatch", NKey: keyC, DispatchMachineID: pulumi.StringRef("example-dispatch")},
 					authServiceUser(),
 				}
@@ -54,12 +53,10 @@ func TestLoginLevelClusteredHubRendersCoresText(t *testing.T) {
 				hub, err := gcp.ResolveClusteredNatsHub(args)
 				require.NoError(t, err)
 
-				host, _ := core.KindGrant(core.KindHost, "example-host-a", false)
 				dispatch, _ := core.KindGrant(core.KindDispatch, "example-dispatch", false)
 				header, _, _ := strings.Cut(hub.AuthConf, "\n")
 				want, err := core.Authorization{
 					Users: []core.User{
-						{Name: "example-host-a", NKey: keyA, HasSeed: true, Kind: core.KindHost, Publish: &host.Publish, Subscribe: &host.Subscribe},
 						{Name: "example-dispatch", NKey: keyC, HasSeed: true, Kind: core.KindDispatch, Publish: &dispatch.Publish, Subscribe: &dispatch.Subscribe},
 						{Name: "example-auth", NKey: keyAuth, HasSeed: true, Kind: core.KindPermissions,
 							Publish: &core.Rules{Allow: []string{"$SYS._INBOX.>"}}, Subscribe: &core.Rules{Allow: []string{"$SYS.REQ.USER.AUTH"}}},

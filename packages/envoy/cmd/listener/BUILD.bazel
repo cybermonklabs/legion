@@ -1270,7 +1270,6 @@ go_test(
         "held_exits_test.go",
         "hidden_target_hooks_test.go",
         "hidden_target_test.go",
-        "host_stream_test.go",
         "hub_entrance_test.go",
         "intake_ack_test.go",
         "intake_lifecycle_test.go",

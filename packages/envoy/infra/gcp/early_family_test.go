@@ -26,7 +26,7 @@ func TestEarlyFamilyHub(t *testing.T) {
 		"notifications.envoy.mark.*.*", "notifications.envoy.mark.owner.>", "notifications.envoy.ownerwake.>",
 		"notifications.envoy.kept.session.>", "notifications.envoy.kept.daemon.>",
 	}
-	hostOnly := []string{"notifications.envoy.kept.fence.>", "notifications.envoy.notice.>"}
+	listenerWritten := []string{"notifications.envoy.kept.fence.>", "notifications.envoy.notice.>"}
 	const unheard = "notifications.envoy.list.>"
 	for _, hub := range []struct {
 		name     string
@@ -64,11 +64,10 @@ func TestEarlyFamilyHub(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				users := []gcp.NATSUserArgs{
-					{Name: "host", NKey: keyA, MachineID: pulumi.StringRef("example-host-a")},
 					{Name: "dispatch", NKey: keyB, DispatchMachineID: pulumi.StringRef("example-dispatch")},
 					{Name: "clickhouse", NKey: keyC, ClickHouse: true},
 				}
-				listeners, others, hearsAll := []string{keyB}, []string{keyC, keySessions}, []string{keyA}
+				listeners, others, hearsAll := []string{keyB}, []string{keyC, keySessions}, []string{}
 				if inventory {
 					_, daemon := testnats.User(t)
 					_, webhook := testnats.User(t)
@@ -80,7 +79,7 @@ func TestEarlyFamilyHub(t *testing.T) {
 					hearsAll = append(hearsAll, keyD, webhook)
 				}
 				rules := userRules(t, hub.authConf(t, users, inventory))
-				require.Len(t, rules, 1+len(listeners)+len(others))
+				require.Len(t, rules, len(listeners)+len(others))
 				denied := make(map[string][]string)
 				var deaf []string
 				for key, user := range rules {
@@ -91,16 +90,15 @@ func TestEarlyFamilyHub(t *testing.T) {
 					}
 				}
 				require.ElementsMatch(t, hearsAll, deaf, "the users that hold the subscribe deny %s", unheard)
-				require.Subset(t, denied[keyA], slices.Concat(families, hostOnly))
 				for _, key := range listeners {
 					require.Subset(t, denied[key], families, key)
-					for _, family := range hostOnly {
+					for _, family := range listenerWritten {
 						require.NotContains(t, denied[key], family, key)
 					}
 				}
 				for _, key := range others {
 					require.Contains(t, denied, key)
-					for _, family := range slices.Concat(families, hostOnly) {
+					for _, family := range slices.Concat(families, listenerWritten) {
 						require.NotContains(t, denied[key], family, key)
 					}
 				}

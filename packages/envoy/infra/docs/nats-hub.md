@@ -174,7 +174,7 @@ and `instanceGroup`, the group's name.
 | Input | Default | What it is |
 | --- | --- | --- |
 | `users` | none | The NATS server's nkey users. See [The hub's users](#the-hubs-users). At least one is required unless the hub has a `listener`. |
-| `protectedConsumers` | required with a consumer-naming user | `{projects, listenerMachineIds}`, two nonempty lists used to deny protected consumer calls that a static user's owner does not keep. Required beside a `listenerMachineId` user, a `daemon` user or the hub's own seeded listener. Where present, every listener and dispatch machine id, including the hub's own listener, must be listed; a host's `machineId` user is exempt. An invalid or repeated entry is refused. The denies grow with each project and listener machine id, and this hub carries its configuration in one instance metadata value, of which Compute Engine takes at most 256 KB; a hub that would pass that limit uses `gcp:ClusteredNatsHub`. |
+| `protectedConsumers` | required with a consumer-naming user | `{projects, listenerMachineIds}`, two nonempty lists used to deny protected consumer calls that a static user's owner does not keep. Required beside a `listenerMachineId` user, a `daemon` user or the hub's own seeded listener. Where present, every listener and dispatch machine id, including the hub's own listener, must be listed. An invalid or repeated entry is refused. The denies grow with each project and listener machine id, and this hub carries its configuration in one instance metadata value, of which Compute Engine takes at most 256 KB; a hub that would pass that limit uses `gcp:ClusteredNatsHub`. |
 | `tailnetAuthKey` | required | A secret: the Tailscale auth key the VM joins the tailnet with. Use a single-use, pre-approved key: the hub's service account can read it for as long as the hub exists, and so can root on the VM, the NATS container included, until the node has joined, so a reusable key would let either add devices with the hub's tags. The tailnet must let it advertise `tags`. May come from another resource or stack. |
 | `hostname` | required | The VM's name on the tailnet and `natsUrl`'s host: 2 to 26 lowercase letters, digits and hyphens, starting with a letter and not ending with a hyphen (`^[a-z][a-z0-9-]{0,24}[a-z0-9]$`). It also names every child. |
 | `tags` | required | The tailnet tags the VM advertises when it joins, each `tag:<name>`. At least one. |
@@ -198,7 +198,7 @@ Every other input takes a value the program knows when it runs. The plugin refus
 The hub refuses these before it registers anything. Each refusal of an input is a
 `core.InputError` naming it: an entry of a list of strings by the list's own name, with its index
 in the message (`tags` for `tags[1] "…" must match …`); a user of `users` as `users`, or by the
-field's own path for its machine id (`users[0].machineId`) and for its `githubWebhook`
+field's own path for its machine id (`users[0].listenerMachineId`) and for its `githubWebhook`
 (`users[0].githubWebhook`); and the authorization's refusals of
 the listener's user as `listener`, with an empty `listener.nkey` as `listener.nkey` and a user of
 `users` named after `hostname` as `users`, and of the session user as `sessionUser`. A seed in the
@@ -209,11 +209,11 @@ It refuses:
 - an nkey seed, found as `envoy-infra seed` finds one (`bus.HoldsSeed`: any type, either case,
   whole, inside a longer value, split by `.`, `-`, `_` or whitespace, or percent-encoded), in the
   hub's own name or an input it carries into the user data, a child or a refusal: `hostname`,
-  `tailnetDnsName`, a tag, `zone`, `machineType`, `diskType`, an image, a user's `machineId`,
+  `tailnetDnsName`, a tag, `zone`, `machineType`, `diskType`, an image, a user's
   `listenerMachineId` or `dispatchMachineId`, or the listener's `image`, `seedSecret`,
   `agentSecretsUrl`, `agentSecretsAudience`, `publicUrl` or one of its `allowedHosts`. The
   error names the input by its path and never its value, as
-  `users[0].machineId: an nkey user seed, which is never an input of the hub (not echoed)`, and a
+  `users[0].listenerMachineId: an nkey user seed, which is never an input of the hub (not echoed)`, and a
   seed in the hub's own name as `envoy-infra:gcp:NatsHub: the component's name holds an nkey seed
   (not echoed)`. `network`, `subnetwork` and `tailnetAuthKey` may come from another resource, so a
   seed in any of them fails the preview or update once it resolves, with the same error, before
@@ -277,21 +277,14 @@ It refuses:
 `users` holds the NATS server's nkey users, and `listener` and `sessionUser` add one each. Each of
 `users` is `name`, `nkey` and exactly one of:
 
-- `machineId`: the user of one host, whose listener and sessions all connect as it, granted
-  `HostPermissions(machineId)`. Give it the
-  listener's own `machineId`: the set names that machine's durable consumer and queue group. The set
-  holds no stream's create or update, so that listener (`ENVOY_LISTENER_ROLE=host`) creates and
-  raises no stream or bucket: a listener of a user of its own (`listener` or `listenerMachineId`)
-  makes them first.
 - `listenerMachineId`: the user of one listener alone, which no session shares, granted
   `ListenerHostPermissions(listenerMachineId)`: the listener's own set, the session consumers'
   calls included, with a plain `notifications.>` subscribe nothing
   uses any more. Give it that
-  listener's `machineId`. Use it where the listener's process is the only one holding the seed,
-  so it keeps its sessions' consumers; a host whose sessions connect as the same user takes
-  `machineId` instead, since a session holding this set could create, pull and delete any
-  session's consumer. Set `githubWebhook: true` beside it on the user of the one listener that
-  receives GitHub's webhook (its `ENVOY_WEBHOOKS` names `github`). That user is granted
+  listener's `machineId`. Keep the seed with the listener's process alone, since a session holding
+  this set could create, pull and delete any session's consumer. Set `githubWebhook: true` beside
+  it on the user of the one listener that receives GitHub's webhook (its `ENVOY_WEBHOOKS` names
+  `github`). That user is granted
   `WebhookListenerHostPermissions(listenerMachineId)`: the same set, which may also publish
   GitHub's lane, `notifications.github.>`, and the CI lane, `notifications.ci.>`, and read and
   create the `ENVOY_CI_EVENTS` stream and ClickHouse's durable on it, `clickhouse-ci`. Every other
@@ -354,7 +347,7 @@ On AWS, `authorization.heldRender` removes a static topology user's JetStream ac
 For a topology job on a held hub, configure `authorization.callout` and use `topology.natsAudience` with `topology.taskRoleArn`.
 
 `ListenerPermissions`, and through it `ListenerHostPermissions`, `WebhookListenerHostPermissions`,
-`EdgePermissions`, `HostPermissions` and `DispatchPermissions`, holds the notification stream's
+`EdgePermissions` and `DispatchPermissions`, holds the notification stream's
 stored-message get, `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` (a read-only read of one stored
 message at a time; it can create, change or delete nothing), and `$JS.API.STREAM.NAMES` (read from
 the meta leader after a stream-not-found answer to `STREAM.INFO` on a bucket write or stored
@@ -371,7 +364,6 @@ The lookup uses these rights, which `ListenerPermissions` held before it:
 - `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` reads that one entry from the stream's leader, so the answer is never an older one of a lagging server.
 - `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` shows that the stream holds no message on the subject.
 - The two leader reads of `KV_envoy_transfers` show whether a session with a list is back on the old path, where the list no longer says who it is.
-  A host's listener holds neither and goes by the list alone.
 
 For a caller from whom it may have to hide a session, the listener reads no list.
 
@@ -399,7 +391,7 @@ the stream's consumer names, `$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`
 moves the role lanes off a stream an older listener created with them lists the stream's consumers.
 `DispatchPermissions` holds it for the listener beside `envoy-dispatch`, which connects as
 Dispatch's user; `envoy-dispatch` itself owns no stream.
-A `machineId` or `sessionUser` user holds none of it, and an edge listener's grant takes it out.
+A `sessionUser` user holds none of it, and an edge listener's grant takes it out.
 Render the hubs' users with that read first, and, where listeners connect through the auth
 callout, move the auth service to a release that grants it
 (`packages/envoy/internal/cipher/natscallout/decide.go`), and only then deploy a listener that
@@ -415,7 +407,7 @@ probe waits only on the subject it made for that session, and the relay moves a 
 reply whose subject names the session the frame was sent to.
 It needs no rule of its own.
 
-The listener, listener-host, webhook-listener, host, Dispatch, dispatch-listener, session and edge
+The listener, listener-host, webhook-listener, Dispatch, dispatch-listener, session and edge
 grants hold no subject of the task bucket `legion_tasks`.
 The topology service keeps its declared store's provisioning calls.
 
@@ -444,13 +436,13 @@ is on the bus.
 A `listener` opens a second door, port 9020, with or without a session user, and it grants far
 more ([The hub's listener](#the-hubs-listener)).
 
-A user is refused when it names more than one of `machineId`, `listenerMachineId`,
-`dispatchMachineId`, `daemon: true`, `clickHouse: true` and `permissions`, or none, or when its
+A user is refused when it names more than one of `listenerMachineId`, `dispatchMachineId`,
+`daemon: true`, `clickHouse: true` and `permissions`, or none, or when its
 `nkey` is empty, named by its index alone, as `users[1]: nkey is required`, since these come before
 the authorization has checked the names. `githubWebhook: true` beside any kind but
 `listenerMachineId` is refused, naming it, as
-`users[0].githubWebhook is set beside machineId; it names the listener that receives GitHub's webhook, so only a listenerMachineId user takes it`.
-A `machineId`, `listenerMachineId` or `dispatchMachineId` names the durable consumer
+`users[0].githubWebhook is set beside dispatchMachineId; it names the listener that receives GitHub's webhook, so only a listenerMachineId user takes it`.
+A `listenerMachineId` or `dispatchMachineId` names the durable consumer
 `listener-<id>` and queue group `envoy-listener-<id>`, spelled as the listener spells them: an
 ordinary space, accepted only inside the id, becomes a hyphen, and each `.`, `*`, `>`, `/` or `\`
 becomes `%` and two hex digits, so `host.example.internal` names
@@ -466,7 +458,7 @@ The refusal names the field itself, as
 two machines one: their listeners would share one durable, one queue group and one delivery lease
 (`lease.listener-<id>` in the `envoy_listener` bucket), so one listener would silently become the
 other's standby rather than deliver for its own machine. The later one is refused, as
-`users[2]: dispatchMachineId gives the same durable name as users[0].machineId` or
+`users[2]: dispatchMachineId gives the same durable name as users[0].listenerMachineId` or
 `… as the hub's own listener`.
 Every `dispatchMachineId` user also reserves Dispatch's fixed durables
 (`core.DispatchReservedDurables()`): `delivery-events`, `delivery-jobs`, `legion-state-events`,
@@ -743,7 +735,7 @@ clientNamespaces serves /v1 with no credential (ENVOY_API_ALLOW_UNAUTHENTICATED)
 listener given `natsAudience` that requires every caller's token is taken; with an
 `authCallout.serviceUser` that names an entry of `users` other than a `permissions` entry
 (`privateProjects: authCallout.serviceUser "<name>" names users[<i>], a
-<machineId|listenerMachineId|dispatchMachineId|daemon|clickHouse> user, whose seed its client stores; the auth
+<listenerMachineId|dispatchMachineId|daemon|clickHouse> user, whose seed its client stores; the auth
 service connects as a permissions user of its own`); and with a service user granted more than
 the auth service's own grant, which subscribes `$SYS.REQ.USER.AUTH`, alone or with a queue group,
 and publishes only its replies, under `$SYS._INBOX.` (`privateProjects: callout.serviceUser
@@ -2467,11 +2459,11 @@ resources:
       tailscaleImage: example.invalid/tailscale@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210
       protectedConsumers:
         projects: [INFRA]
-        listenerMachineIds: [example-hub, envoy-hub, example-dispatch, example-listener-a]
+        listenerMachineIds: [example-hub, envoy-hub, example-dispatch, example-host-a, example-listener-a]
       users:
         - name: example-host-a
           nkey: UBERXOSHFHFLL7YEXXH7RYEJLK455TF4BOZLIHD5R6NF5FFISNHEXIZO
-          machineId: example-host-a
+          listenerMachineId: example-host-a
         - name: example-operator
           nkey: UCYF4CJJNU55NFRALQXGPOAZRM5R5JBXI6OAZB2BHWJ4QTTB5XHFENDG
           permissions:
@@ -2953,7 +2945,7 @@ A login that moves to another account of this layout needs a new name of the lay
 - A `permissions` user whose publish allow overlaps `$JS.API.>` or `$JS.ACK.>`, as an allow of `>` does, holds `natsgrant.HeldAPI` of its rules: each allow entry under either prefix removed, the denies `$JS.API.>` and `$JS.ACK.>` added after its own, and every other entry kept.
   An edge listener rendered as such a user is held too, though its supervisor could stop it: its kind does not tell it apart.
 
-- A `listener`, `machineId`, `listenerMachineId` or `dispatchMachineId` user keeps its grant, since the hold stops those clients another way, and so does a `permissions` user whose allow overlaps neither prefix.
+- A `listener`, `listenerMachineId` or `dispatchMachineId` user keeps its grant, since the hold stops those clients another way, and so does a `permissions` user whose allow overlaps neither prefix.
 
 - A `clickHouse` user keeps its grant, `ClickHousePermissions()`, the grant the auth service gives the reader's broker-minted credential in every phase, held included.
 
@@ -3422,7 +3414,7 @@ To raise the hub to level 5, deploy the `envoy-infra` release that holds its rec
 A hub below level 5 can run the intake with the current Dispatch grant.
 Its login policy can still admit an older auth service whose grants lack the durable's protections.
 
-An auth service says which levels it offers in two places: in the name of its connection, as in `envoy-broker-callout levels=0-8`, and in its image's label `org.cybermonklabs.envoy.login-levels`.
+An auth service says which levels it offers in two places: in the name of its connection, as in `envoy-broker-callout levels=0-9`, and in its image's label `org.cybermonklabs.envoy.login-levels`.
 The label also names the broker setting that a level needs.
 An image without the label offers level 0 alone.
 An auth service follows the hub without a restart of its own.
@@ -3523,6 +3515,7 @@ Below that level the hub can sign in an auth service without the kind, a release
 On a hub that has ENVOY_NOTIFICATIONS, the check always fails for a step from level 4 or higher to a level below 4 and for a step from any level to 0.
 Never take one there.
 A step over several levels has the conditions and the costs of each step between them.
+From level 9 to 8 it passes, since both deny the same subjects and level 8 only exempts more grants.
 From level 8 to 7 it passes, since both deny the same subjects.
 Below level 8 an auth service of an earlier release can answer a sign-in again.
 It refuses the topology step the consumer `catchup-old-mail`, and the read service each of its consumers.

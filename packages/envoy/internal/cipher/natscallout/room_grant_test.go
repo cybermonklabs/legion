@@ -22,11 +22,9 @@ func TestOnlyDispatchsUserMayUseTheRoomSubjects(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
 	sharedSeed, sharedKey := testnats.User(t)
-	hostSeed, hostKey := testnats.User(t)
-	shared, host := natsgrant.SessionPattern(), natsgrant.Host("example-host-a")
+	shared := natsgrant.SessionPattern()
 	url := startPatientCallout(t, keys,
 		testnats.StaticUser{NKey: sharedKey, Publish: shared.Publish, Subscribe: shared.Subscribe},
-		testnats.StaticUser{NKey: hostKey, Publish: host.Publish, Subscribe: host.Subscribe},
 	)
 	session := newSession(t, "ses_a", 15*time.Minute)
 	now := time.Now()
@@ -127,9 +125,6 @@ func TestOnlyDispatchsUserMayUseTheRoomSubjects(t *testing.T) {
 			}},
 			{"webhook listener", func(t *testing.T, errs chan<- error) *nats.Conn {
 				return connectService(t, "webhook-listener-token", errs)
-			}},
-			{"host", func(t *testing.T, errs chan<- error) *nats.Conn {
-				return connectStatic(t, hostSeed, errs)
 			}},
 		} {
 			t.Run(row.name, func(t *testing.T) {

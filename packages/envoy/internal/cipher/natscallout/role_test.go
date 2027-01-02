@@ -84,10 +84,9 @@ func roleSubjects(t testing.TB, s *session) (send, reply string) {
 }
 
 type roleHub struct {
-	url      string
-	admin    *nats.Conn
-	hostSeed string
-	oldSeed  string
+	url     string
+	admin   *nats.Conn
+	oldSeed string
 }
 
 func startRoleHub(t *testing.T, widened natsgrant.Permissions, sessions ...*session) roleHub {
@@ -106,12 +105,10 @@ func startChangedRoleHub(t *testing.T, change func(natsgrant.Permissions) natsgr
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	adminSeed, adminKey := testnats.User(t)
-	hostSeed, hostKey := testnats.User(t)
 	oldSeed, oldKey := testnats.User(t)
-	host, old := change(natsgrant.Host("example-host-a")), change(natsgrant.SessionPattern())
+	old := change(natsgrant.SessionPattern())
 	url := startPatientCallout(t, keys,
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
-		testnats.StaticUser{NKey: hostKey, Publish: host.Publish, Subscribe: host.Subscribe},
 		testnats.StaticUser{NKey: oldKey, Publish: old.Publish, Subscribe: old.Subscribe},
 	)
 	settings := serviceSettings(t, url, keys).withReplica(replicaBudget(patientTimeout(t)))
@@ -135,7 +132,7 @@ func startChangedRoleHub(t *testing.T, change func(natsgrant.Permissions) natsgr
 	admin, err := testnats.ConnectSeed(t, url, adminSeed)
 	require.NoError(t, err)
 	t.Cleanup(admin.Close)
-	return roleHub{url: url, admin: admin, hostSeed: hostSeed, oldSeed: oldSeed}
+	return roleHub{url: url, admin: admin, oldSeed: oldSeed}
 }
 
 func (h roleHub) roleService(t *testing.T) *nats.Conn {
@@ -154,11 +151,6 @@ func (h roleHub) session(t *testing.T, s *session) *nats.Conn {
 	conn, err := connectSession(t, h.url, s, make(chan error, 64))
 	require.NoError(t, err)
 	return conn
-}
-
-func (h roleHub) host(t *testing.T) *nats.Conn {
-	t.Helper()
-	return h.static(t, h.hostSeed)
 }
 
 func (h roleHub) oldSharedLogin(t *testing.T) *nats.Conn {
@@ -549,7 +541,6 @@ func TestOnlyAnAllProjectListenerTakesAHandOver(t *testing.T) {
 				"dispatch":          hub.service(t, roleDispatchAccount),
 				"dispatch-listener": hub.service(t, dispatchListenerAccount),
 				"daemon":            hub.service(t, daemonAccount),
-				"host":              hub.host(t),
 				"old-shared-login":  hub.oldSharedLogin(t),
 				"session":           hub.session(t, a),
 			} {
@@ -870,7 +861,6 @@ func TestNobodyElseHoldsAListenersRoleRights(t *testing.T) {
 			t.Parallel()
 			hub := startRoleHub(t, row.widened, a)
 			for name, conn := range map[string]*nats.Conn{
-				"host":             hub.host(t),
 				"old-shared-login": hub.oldSharedLogin(t),
 				"session":          hub.session(t, a),
 				"dispatch":         hub.service(t, roleDispatchAccount),

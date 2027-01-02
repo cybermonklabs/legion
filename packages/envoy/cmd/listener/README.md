@@ -40,9 +40,9 @@ Every pod of a machine id, active or standby:
 - takes the role sends that the role service hands over, unless it is an edge listener or signs in to NATS with no service credential (`takesNoRolePass`, `role_pass.go`):
   it starts once its `/v1` is open, whether or not it holds the delivery lease, answers each as its own publish route answers one, and leaves the queue group (`native.RolePassQueue`), of which NATS gives each send to one pod, before its HTTP server stops;
 
-- writes the record that says that the listeners of its stack run (key `_listeners` in the bucket `envoy_presence`, `listeners_record.go`), unless it is the listener beside Dispatch or a host's (`ENVOY_LISTENER_ROLE=host`):
+- writes the record that says that the listeners of its stack run (key `_listeners` in the bucket `envoy_presence`, `listeners_record.go`), unless it is the listener beside Dispatch:
   from the moment its `/v1` is open it writes every 15 seconds while it reaches the store, also with no session, and all listeners share the one record, so a stop shows only once none of them has written for 90 seconds;
-  those two serve no session, so their record would hide a stop of the others, and a host's NATS user holds no right to it;
+  that one serves no session, so its record would hide a stop of the others;
   a pod whose NATS grant lacks the key logs `listeners' record refused` once, stays ready, and tries again when it signs in to NATS again;
 
 - runs the self-health monitor over its caches and its own role lane; an inactive role lane is logged at each probe and is never a reason to rebuild or restart the pod (`isUnrecoverableSelfHealthFailure`);
@@ -183,7 +183,7 @@ Queued messages that it never began are dropped on lease loss, or handed back wi
 The listener's own durable always uses `listener-<machine id>`, independently of `ENVOY_CONSUMER_NAMES`.
 Its create, read, policy correction and subscription neither read the sessions' selection bucket nor wait for its cutover marker.
 A start with fixed session names still waits for that marker before it receives, since the sessions need it.
-A host's listener and one with `ENVOY_NO_SESSION_CONSUMER_GRANT=true` read no marker, and a read that the NATS grant refuses means that there is none, so neither waits.
+A listener with `ENVOY_NO_SESSION_CONSUMER_GRANT=true` reads no marker, and a read that the NATS grant refuses means that there is none, so neither waits.
 `ENVOY_CONSUMER_NAMES` selects session consumer names alone.
 Fixed session consumers still read the marker before consumer calls and refuse a converted store.
 Fresh session consumers still require an admitted selection, which `/healthz` reads at each probe whose earlier checks passed.
@@ -431,7 +431,7 @@ Each kind of refusal backs off on a wait of its own, so a refusal of one kind th
   A credential the server refuses ends the start only once the start has waited it out: a hub's servers refuse a new nkey until each has reloaded a configuration that names it, so each connect of the start, the main client's (`connectListener`), the session consumers', an edge listener's relay sockets' and the role lane's (`openStartConnection`), tries again after 1 s, each wait doubling up to 10 s, for up to 180 s counted from the start's first try (`listenerCredentialWait`, `bus.WithCredentialWait`).
   An edge listener reads the stream in place of the reconcile, inside the same wait: a refusal of that read, an authorization one or the grant's, is waited out the same way.
   An authorization refusal of the read that outlasts the wait ends the start as a refused connect does, the read wrapping it beside its own error (`startCredentialRefused`).
-  Every other failure of the read is the start rule's below, since the grant, another program or NATS lifts it: a grant that still refuses the read once the wait is over, a stream the server does not hold, and a read that did not answer (`streamReader.present`, `connectListener`).
+  Every other failure of the read is the start rule's below, since the grant, another program or NATS lifts it: a grant that still refuses the read once the wait is over, a stream the server does not hold, and a read that did not answer (`edgeStreamPresent`, `connectListener`).
   Each refusal is logged at WARN with the wait that follows it (`envoy nats credential refused at start; trying again`), `/healthz` answers `503` `unhealthy` with the error `nats credential refused: <refusal>` meanwhile, and `/livez` `204`; `/healthz` stops naming the refusal once that whole connect step has passed, the stream's reconcile included.
   A refusal that outlasts the 180 s ends the process, exit 1, its last line naming the credential (`nkey user <public key>`) and the refusal: `connect to NATS and reconcile the ENVOY_NOTIFICATIONS stream: ...; the NATS credential: ...` for the main client (`startFailureLine`), and the step's ERROR with `nats_credential` for a later connect (`natsStart.stepFailed`).
   So does a connect begun once the 180 s have passed, which waits no refusal out, when the last of its ten dials, a second apart, is refused: its last line names the credential the same way (`connectListener` and `openStartConnection` record the refusal).
@@ -842,7 +842,7 @@ A rollback that stops every pod of this build before starting the old one avoids
 
 ## Without the grant: no-lease mode
 
-The listener's NATS user needs the `envoy_listener` bucket in its grant (`infra/core` `ListenerPermissions`, `DispatchPermissions` and `HostPermissions`, and the NATS auth service's answer to a listener or Dispatch connection, carry it).
+The listener's NATS user needs the `envoy_listener` bucket in its grant (`infra/core` `ListenerPermissions` and `DispatchPermissions`, and the NATS auth service's answer to a listener or Dispatch connection, carry it).
 That grant names only the machine's own keys, `lease.listener-<machine id>`, `handback.listener-<machine id>.*`, `standby.listener-<machine id>.*`, `delivery.listener-<machine id>.*.*` and `renewal.listener-<machine id>.*` (each `listener-<machine id>` in the key spelling "The delivery lease" gives), and lets the listener write each of them and read each by key ("State the pods share" says what the renewal keys hold).
 The listener's other calls on the bucket are the bucket stream's info, create and update, which the open and the raises send (`natsgrant.ListenerState` names the call behind each subject);
 that is a subject's reach.

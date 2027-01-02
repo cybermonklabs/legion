@@ -288,7 +288,7 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 				}
 			}
 			learns("the ClickHouse durable's create", func() {
-				if asked, unread := ensureClickHouseDurable(ctx, slog.New(slog.DiscardHandler), nil, false, l.deps.consumers.holdsConsumerGrant, l.deps.client); asked || unread {
+				if asked, unread := ensureClickHouseDurable(ctx, slog.New(slog.DiscardHandler), nil, l.deps.consumers.holdsConsumerGrant, l.deps.client); asked || unread {
 					t.Errorf("the ClickHouse durable's create asked %t, read no grant %t; want neither", asked, unread)
 				}
 			})

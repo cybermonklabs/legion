@@ -56,8 +56,6 @@ func TestProtectedConsumerHubDeniesEachNatsgrantUser(t *testing.T) {
 	daemon.Daemon = true
 	dispatch := protectedHubUser(t, "dispatch")
 	dispatch.DispatchMachineID = pulumi.StringRef("dispatch")
-	host := protectedHubUser(t, "host-a")
-	host.MachineID = pulumi.StringRef("host-a")
 	clickhouse := protectedHubUser(t, "clickhouse")
 	clickhouse.ClickHouse = true
 	explicit := protectedHubUser(t, "explicit")
@@ -67,7 +65,7 @@ func TestProtectedConsumerHubDeniesEachNatsgrantUser(t *testing.T) {
 	}
 	_, seedKey := testnats.User(t)
 	_, sessionKey := testnats.User(t)
-	users := []NATSUserArgs{listener, plainListener, daemon, dispatch, host, clickhouse, explicit}
+	users := []NATSUserArgs{listener, plainListener, daemon, dispatch, clickhouse, explicit}
 	auth, err := authorization(users, &listenerUser{path: "listener", machineID: "envoy-hub", nkey: seedKey},
 		&SessionUserArgs{Name: "sessions", NKey: sessionKey}, nil, false, nil, protectedHubArgs())
 	require.NoError(t, err)
@@ -109,7 +107,6 @@ func TestProtectedConsumerHubDeniesEachNatsgrantUser(t *testing.T) {
 	}
 	for name, want := range map[string]core.Permissions{
 		"dispatch":   protectedHubKind(t, core.KindDispatch, "dispatch"),
-		"host-a":     protectedHubKind(t, core.KindHost, "host-a"),
 		"clickhouse": core.ClickHousePermissions(),
 		"explicit":   {Publish: *explicit.Permissions.Publish.Core(), Subscribe: *explicit.Permissions.Subscribe.Core()},
 	} {
@@ -140,15 +137,13 @@ func TestProtectedConsumerHubRefusesAConsumerNamingUserWithout(t *testing.T) {
 			requireProtectedHubInput(t, err, "protectedConsumers")
 		})
 	}
-	for _, kind := range []string{"dispatchMachineId", "machineId", "clickHouse", "permissions"} {
+	for _, kind := range []string{"dispatchMachineId", "clickHouse", "permissions"} {
 		t.Run(kind, func(t *testing.T) {
 			user := protectedHubUser(t, "example")
 			var want core.Permissions
 			switch kind {
 			case "dispatchMachineId":
 				user.DispatchMachineID, want = pulumi.StringRef("dispatch"), protectedHubKind(t, core.KindDispatch, "dispatch")
-			case "machineId":
-				user.MachineID, want = pulumi.StringRef("host-a"), protectedHubKind(t, core.KindHost, "host-a")
 			case "clickHouse":
 				user.ClickHouse, want = true, core.ClickHousePermissions()
 			case "permissions":
@@ -216,13 +211,6 @@ func TestProtectedConsumerHubRefusesAnInputItCannotRead(t *testing.T) {
 			requireProtectedHubInput(t, err, "protectedConsumers.listenerMachineIds")
 		})
 	}
-	t.Run("an unlisted host is exempt", func(t *testing.T) {
-		user := protectedHubUser(t, "host-b")
-		user.MachineID = pulumi.StringRef("host-b")
-		auth, err := authorization([]NATSUserArgs{user}, nil, nil, nil, false, nil, protectedHubArgs())
-		require.NoError(t, err)
-		require.Equal(t, protectedHubKind(t, core.KindHost, "host-b"), protectedHubRules(t, auth, "host-b"))
-	})
 	for id, durable := range map[string]string{
 		"example host": "listener-example-host",
 		"example/host": "listener-example%2Fhost",
@@ -243,10 +231,10 @@ func TestProtectedConsumerHubRefusesAnInputItCannotRead(t *testing.T) {
 	for _, id := range []string{"ci-repairs", "ci repairs"} {
 		for _, inventory := range []*ProtectedConsumersArgs{nil, protectedHubArgs()} {
 			t.Run(fmt.Sprintf("reserved durable %q inventory %t", id, inventory != nil), func(t *testing.T) {
-				user := protectedHubUser(t, "host")
-				user.MachineID = pulumi.StringRef(id)
+				user := protectedHubUser(t, "listener")
+				user.ListenerMachineID = pulumi.StringRef(id)
 				_, err := authorization([]NATSUserArgs{user}, nil, nil, nil, false, nil, inventory)
-				requireProtectedHubInput(t, err, "users[0].machineId")
+				requireProtectedHubInput(t, err, "users[0].listenerMachineId")
 				require.ErrorContains(t, err, "listener-ci-repairs")
 			})
 		}

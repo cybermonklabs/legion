@@ -20,7 +20,6 @@ var renderKinds = map[string]core.UserKind{
 	"example-listener-host": core.KindListenerHost,
 	"example-webhook":       core.KindListenerHost,
 	"example-dispatch":      core.KindDispatch,
-	"example-host":          core.KindHost,
 	"example-daemon":        core.KindDaemon,
 	"example-edge":          core.KindPermissions,
 	"example-sessions":      core.KindSession,
@@ -78,7 +77,7 @@ func renderedGrants(t *testing.T, a core.Authorization) map[string]natsgrant.Per
 // and each explicit permissions user whose publish allow overlaps the JetStream API or the
 // acknowledgements HeldAPI of its rules: the daemon configured through explicit permissions, the
 // measuring job's and the edge listener's user, which the component cannot tell from a writer of
-// no stop path, among them. A listener's, a host's and Dispatch's users, which have a stop path,
+// no stop path, among them. A listener's and Dispatch's users, which have a stop path,
 // and the auth service's, which overlaps neither, keep the release render's grants. Row
 // wildcard-allow: the user publishing > with the four protected denies is selected by overlap and
 // gets HeldAPI. Row ack-writer: the user whose allow reaches the acknowledgements and no JetStream
@@ -118,7 +117,6 @@ func TestTheHeldRenderReplacesOnlyWritersWithNoStopPath(t *testing.T) {
 		{"listener-host", "example-listener-host", keeps},
 		{"webhook", "example-webhook", keeps},
 		{"dispatch", "example-dispatch", keeps},
-		{"host", "example-host", keeps},
 		{"auth-service", "example-auth", keeps},
 	} {
 		t.Run(row.name, func(t *testing.T) {

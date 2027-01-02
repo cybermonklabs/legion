@@ -49,7 +49,6 @@ type snapshotStack struct {
 type snapshotUser struct {
 	Name              string `json:"name"`
 	NKey              string `json:"nkey"`
-	MachineID         string `json:"machineId,omitempty"`
 	ListenerMachineID string `json:"listenerMachineId,omitempty"`
 	DispatchMachineID string `json:"dispatchMachineId,omitempty"`
 	Daemon            bool   `json:"daemon,omitempty"`
@@ -71,7 +70,6 @@ func (u snapshotUser) kindOf() (core.UserKind, string, bool) {
 		name, id string
 		set      bool
 	}{
-		{"machineId", u.MachineID, u.MachineID != ""},
 		{"listenerMachineId", u.ListenerMachineID, u.ListenerMachineID != ""},
 		{"dispatchMachineId", u.DispatchMachineID, u.DispatchMachineID != ""},
 		{"daemon", "", u.Daemon},
