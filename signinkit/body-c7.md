@@ -21,17 +21,17 @@
 
 | What | Where | Result |
 | --- | --- | --- |
-| The name from the token's own issuer, the 10 minutes, both labels of an ended pod and account | `TestAProgramSignsInUnderTheNameThatItsOwnTokenGives` | pass, run `@@RUN@@` |
-| 18 refusals: agents' accounts, AWS roles, other projects, shared accounts, an ended pod, an end that nobody can read, a server of the old set and more | `TestWhoeverIsNoProgramOfOursGetsNoProgramsName` | pass, run `@@RUN@@` |
-| No start where an agent could be a program: 9 wrong settings, each named in the error | `TestTheServiceStartsWithProgramsOnlyWhereNoAgentCanBeOne` | pass, run `@@RUN@@` |
-| A server whose layout has no account for programs | `TestAProgramIsRefusedWhereTheLayoutHasNoAccountForIt` | pass, run `@@RUN@@` |
-| The log line of a program's sign-in, let in and refused: its kind, its name and no token | `TestEachAnswerHasItsLine`, `TestNoLineHoldsASecret` | pass, run `@@RUN@@` |
-| A session id that begins with `program_` | `TestRefusals` | pass, run `@@RUN@@` |
-| `cipherd` refuses a program on the new servers | `cmd/cipherd`, `TestAKindWithoutAnAccountIsRefusedOnTheNewServersAlone` | pass, run `@@RUN@@` |
-| The command on real servers | `cmd/envoy-follow:follow_live_test` | pass, run `@@RUN@@` |
-| 14 stored faults, each against the tests it names | `scripts/airlock-mutants.sh` | each caught, run `@@FAULTS@@` |
-| Two layout tests that read past NATS's "no responders", on `main` since #22492 | `infra/core:layoutlive_test` | pass, run `@@RUN@@` |
-| Vets, `//:gazelle_test` and `//:changelog_fragments_test` | build cluster | pass, run `@@RUN@@` |
+| The name from the token's own issuer, the 10 minutes, both labels of an ended pod and account | `TestAProgramSignsInUnderTheNameThatItsOwnTokenGives` | pass, run `20270102T063226Z-f5b42845872a-d76e` |
+| 18 refusals: agents' accounts, AWS roles, other projects, shared accounts, an ended pod, an end that nobody can read, a server of the old set and more | `TestWhoeverIsNoProgramOfOursGetsNoProgramsName` | pass, run `20270102T063226Z-f5b42845872a-d76e` |
+| No start where an agent could be a program: 9 wrong settings, each named in the error | `TestTheServiceStartsWithProgramsOnlyWhereNoAgentCanBeOne` | pass, run `20270102T063226Z-f5b42845872a-d76e` |
+| A server whose layout has no account for programs | `TestAProgramIsRefusedWhereTheLayoutHasNoAccountForIt` | pass, run `20270102T063226Z-f5b42845872a-d76e` |
+| The log line of a program's sign-in, let in and refused: its kind, its name and no token | `TestEachAnswerHasItsLine`, `TestNoLineHoldsASecret` | pass, run `20270102T063226Z-f5b42845872a-d76e` |
+| A session id that begins with `program_` | `TestRefusals` | pass, run `20270102T063226Z-f5b42845872a-d76e` |
+| `cipherd` refuses a program on the new servers | `cmd/cipherd`, `TestAKindWithoutAnAccountIsRefusedOnTheNewServersAlone` | pass, run `20270102T063226Z-f5b42845872a-d76e` |
+| The command on real servers | `cmd/envoy-follow:follow_live_test` | pass, run `20270102T063226Z-f5b42845872a-d76e` |
+| 14 stored faults, each against the tests it names | `scripts/airlock-mutants.sh` | each caught, run `20270102T063111Z-f5b42845872a-3cd7` |
+| Two layout tests that read past NATS's "no responders", on `main` since #22492 | `infra/core:layoutlive_test` | pass, run `20270102T063226Z-f5b42845872a-d76e` |
+| Vets, `//:gazelle_test` and `//:changelog_fragments_test` | build cluster | pass, run `20270102T063226Z-f5b42845872a-d76e` |
 
 ## Contract change census
 

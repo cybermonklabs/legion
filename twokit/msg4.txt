@@ -1,0 +1,23 @@
+fix(envoy): envoy-follow counts a copy by its start, and a topic that another copy changed
+
+A copy made its id after its first sign-in. So an older copy that waited for its
+token file counted as the newer one, and the copy that started last stood back.
+The id is made before the sign-in now.
+
+Where the answer to a change came in the same news as another copy's change of
+that topic, the command took the topic as refused without a reason, or as one
+that Envoy keeps. So it never followed it or ended it again. It leaves such a
+topic to the next comparison now.
+
+A sign-in lasts for ten minutes, and its end was written as a warning each time.
+The library logs it as INFO now, so a healthy program warns of nothing.
+
+From the test: a test for each of five guards that could be taken out with no test
+noticing. And from the review: a topic counts as the command's own in its newer form too;
+"changed_elsewhere" has one name, nativeclient.ChangedElsewhere; NewerProcess and
+readSession list the keys by one loop; the live test starts fan-out and the read
+service by internal/testnats/ownmail/mailservices; and the package says when a
+copy hands on messages without an answer, and when not.
+
+Legion-Role: implementer
+Omp-Session: 01a2afd6-344d-70c1-98d7-9dd0e9d7af92
