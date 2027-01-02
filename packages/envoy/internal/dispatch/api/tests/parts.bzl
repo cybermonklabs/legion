@@ -648,6 +648,10 @@ _PARTS = {
         ["task_custody"],
         check = _SKIPS_CHECK,
     ),
+    "outside_review_publication_test": _part(
+        ["outside_review_publication"],
+        check = _SKIPS_CHECK,
+    ),
     "unreadable_rows_test": _part(
         ["unreadable_rows"],
         check = _SKIPS_CHECK,
