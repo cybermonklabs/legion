@@ -187,7 +187,7 @@ func (c *campaign) readCatalogSnapshot(ctx context.Context, source, name string)
 	return store.object(ctx, &http.Client{Timeout: campaignStoreTimeout}, c.storage, tokens, store.snapshots()+name)
 }
 
-var campaignFileFlags = []string{"--mix", "--phase-mix", headroomMixFlag, "--mix-top-up", "--" + mixItemsFlag, "--search-profile", "--schedule", "--plan", "--reuse-copy", "--copy-record", "--chat-sample", "--gateway-sample", "--merge-window-sample", "--identity-sample", "--broker-sample",
+var campaignFileFlags = []string{"--mix", "--phase-mix", headroomMixFlag, "--mix-top-up", "--" + mixItemsFlag, "--" + mixAgentSessionsFlag, "--search-profile", "--schedule", "--plan", "--reuse-copy", "--copy-record", "--chat-sample", "--gateway-sample", "--merge-window-sample", "--identity-sample", "--broker-sample",
 	"--embed-sample", "--legion-sample", "--file-store-sample", "--github-fake-graphql-costs", "--webhook-rates", "--background-base", "--production-peak", "--hot-set-relations", "--graph-kinds",
 	"--embed-query-delays", "--production-answers", "--production-tables", "--before-multiply-sql", "--neighbour-profile", "--neighbour-schema", "--instance-file", "--command-file", "--check-input", "--mark-sql", "--guard-sql",
 	"--seed-manifest", "--prepare-record", "--production-flags", "--public-projects", "--accept-private-projects", "--ci-backfill-check"}

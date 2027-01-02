@@ -650,6 +650,7 @@ func TestTheReplaySendsEachFormThatARequestLineNames(t *testing.T) {
 			}
 			if c.route == "/api/v1/references" {
 				query.Del("to")
+				query.Del("from")
 			}
 			if got := query.Encode(); got != c.query {
 				t.Fatalf("%s in the form %s went out with the query %q, want %q", c.route, c.form, got, c.query)

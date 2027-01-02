@@ -183,13 +183,13 @@ func TestTheOutboxsOwedEventsAreCountedWhereTheDeliveriesStand(t *testing.T) {
 			sleep: func(_ context.Context, d time.Duration) bool { clock = clock.Add(d); return true },
 			lg:    newLogger("seed-finish", io.Discard),
 		}
-		if err := finisher.waitPublished(t.Context(), f.database.Pool); err == nil || !strings.Contains(err.Error(), "still holds 3 unpublished events") {
-			t.Errorf("seed-finish's outbox wait ended with %v, want it refused at 3 unpublished events, the pending one among them", err)
+		if err := finisher.waitPublished(t.Context(), f.database.Pool); err == nil || !strings.Contains(err.Error(), "still holds 2 unpublished events") {
+			t.Errorf("seed-finish's outbox wait ended with %v, want it refused at 2 unpublished events, the pending one not among them", err)
 		}
 		if got := f.shell(t, `source "$here/replay.sh"
 owed_work dispatch
-printf '%s\n' "$OWED_WHAT"`); got != "3 unpublished events" {
-			t.Errorf("replay.sh's owed_work names %q, want 3 unpublished events", got)
+printf '%s\n' "$OWED_WHAT"`); got != "2 unpublished events" {
+			t.Errorf("replay.sh's owed_work names %q, want 2 unpublished events", got)
 		}
 	})
 }

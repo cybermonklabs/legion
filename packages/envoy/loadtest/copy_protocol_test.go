@@ -210,20 +210,20 @@ func TestH26GoingRunIsReadWithoutItsFramesInTheCopy(t *testing.T) {
 	writeSmallCopySource(t, database, "GOP", 1)
 	var run, noModel string
 	t.Run("write", func(t *testing.T) {
-		if err := database.Pool.QueryRow(ctx, `insert into going_requests (author, project, words, ends_at)
-			values ('{"kind":"user","id":"alice"}'::jsonb, '', $1, now() + interval '1 hour') returning id::text`, question).Scan(&run); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := database.Pool.Exec(ctx, `insert into going_events (request_id, sequence, name, data) values
-			($1::uuid, 1, 'text', jsonb_build_object('text', $2::text)),
-			($1::uuid, 2, 'end', jsonb_build_object('words', 4, 'items', 0))`, run, answer); err != nil {
-			t.Fatal(err)
-		}
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
+		if err := tx.QueryRow(ctx, `insert into going_requests (author, project, words, ends_at)
+			values ('{"kind":"user","id":"alice"}'::jsonb, '', $1, now() + interval '1 hour') returning id::text`, question).Scan(&run); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `insert into going_events (request_id, sequence, name, data) values
+			($1::uuid, 1, 'text', jsonb_build_object('text', $2::text)),
+			($1::uuid, 2, 'end', jsonb_build_object('words', 4, 'items', 0))`, run, answer); err != nil {
+			t.Fatal(err)
+		}
 		if written, err := graphstore.WriteRun(ctx, tx, run); err != nil || !written.Held || written.Nodes == 0 {
 			t.Fatalf("WriteRun = %+v, %v", written, err)
 		}

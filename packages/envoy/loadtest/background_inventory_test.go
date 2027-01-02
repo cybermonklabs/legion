@@ -2,10 +2,12 @@ package main
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -15,6 +17,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/gosource"
 )
 
@@ -203,6 +206,19 @@ func literalString(expr ast.Expr) (string, error) {
 	return strconv.Unquote(lit.Value)
 }
 
+const graphCopyLoop = "graph copy"
+
+const graphCopyMigration = "migrations/20270101054000_table_copies.up.sql"
+
+func graphCopyIsOfThisTree(t *testing.T) bool {
+	t.Helper()
+	_, err := fs.Stat(store.Migrations(), graphCopyMigration)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+	return err == nil
+}
+
 var backgroundDrains = []struct {
 	name, loop, pkg, function string
 }{
@@ -307,6 +323,15 @@ func TestEveryBackgroundLoopOfTheServerHasOneClass(t *testing.T) {
 			t.Errorf("%s has %d classes in background_loops.go, %q: a loop has exactly one", loop, len(of), of)
 		}
 	}
+	texts := backgroundTexts()
+	if !graphCopyIsOfThisTree(t) {
+		t.Logf("this tree is older than the loop %s: it holds no %s", graphCopyLoop, graphCopyMigration)
+		if started[graphCopyLoop] != nil {
+			t.Errorf("%s is started or leased at %v in a tree with no %s: correct the migration that brought the loop", graphCopyLoop, started[graphCopyLoop], graphCopyMigration)
+		}
+		delete(classes, graphCopyLoop)
+		delete(texts, graphCopyLoop+" out")
+	}
 	for _, loop := range slices.Sorted(maps.Keys(classes)) {
 		if started[loop] == nil {
 			t.Errorf("background_loops.go classes %s, which no start or lease of %s names", loop, serverCommand)
@@ -326,7 +351,7 @@ func TestEveryBackgroundLoopOfTheServerHasOneClass(t *testing.T) {
 			t.Errorf("%s is out of R20 with a reason that cites no code: %q", loop, reasons[loop])
 		}
 	}
-	for _, problem := range citationProblems(backgroundTexts(), "..") {
+	for _, problem := range citationProblems(texts, "..") {
 		t.Error(problem)
 	}
 	for _, drain := range backgroundDrains {

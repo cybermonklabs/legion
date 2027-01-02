@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,21 +18,21 @@ func TestCopySearchFillReportsTimesAndRates(t *testing.T) {
 		t.Run(fmt.Sprintf("items=%d", items), func(t *testing.T) {
 			db := openFillCompatibilityDatabase(t, "f860341")
 			if err := pgx.BeginFunc(t.Context(), db.Pool, func(tx pgx.Tx) error {
-				_, err := tx.Exec(t.Context(), `set local session_replication_role=replica;
+				_, err := tx.Exec(t.Context(), strings.ReplaceAll(`set local session_replication_role=replica;
 				insert into public.issues(key,project_key,number,title,created_by,rank,created_at)
-				select 'FILL-'||n,'FILL',n,'orchard survey','{"kind":"user","id":"fixture@example.invalid"}',lpad(n::text,8,'0'),'2026-12-01' from generate_series(3,$1::int) n;
+				select 'FILL-'||n,'FILL',n,'orchard survey','{"kind":"user","id":"fixture@example.invalid"}',lpad(n::text,8,'0'),'2026-12-01' from generate_series(3,$1) n;
 				insert into public.artifacts(id,issue_key,project_key,slug,name,kind,is_primary,created_by,ref_key)
-				select md5('document'||n)::uuid,'FILL-'||n,'FILL','survey-'||n,'Survey.md','doc',true,'{"kind":"user","id":"fixture@example.invalid"}','FILL-'||n||'/survey-'||n from generate_series(3,$1::int) n;
+				select md5('document'||n)::uuid,'FILL-'||n,'FILL','survey-'||n,'Survey.md','doc',true,'{"kind":"user","id":"fixture@example.invalid"}','FILL-'||n||'/survey-'||n from generate_series(3,$1) n;
 				insert into public.artifact_versions(id,artifact_id,number,markdown,created_at)
-				select md5('version'||n)::uuid,md5('document'||n)::uuid,1,'glacier orchard survey','2026-12-01' from generate_series(3,$1::int) n;
+				select md5('version'||n)::uuid,md5('document'||n)::uuid,1,'glacier orchard survey','2026-12-01' from generate_series(3,$1) n;
 				insert into public.document_search(artifact_id,number,created_at,search)
-				select md5('document'||n)::uuid,1,'2026-12-01','orchard'::tsvector from generate_series(3,$1::int) n;
+				select md5('document'||n)::uuid,1,'2026-12-01','orchard'::tsvector from generate_series(3,$1) n;
 				insert into public.comments(id,issue_key,author,body)
-				select md5('comment'||n)::uuid,'FILL-'||n,'{"kind":"user","id":"fixture@example.invalid"}','harbour comment' from generate_series(3,$1::int) n;
+				select md5('comment'||n)::uuid,'FILL-'||n,'{"kind":"user","id":"fixture@example.invalid"}','harbour comment' from generate_series(3,$1) n;
 				insert into public.asks(id,issue_key,author,question)
-				select md5('ask'||n)::uuid,'FILL-'||n,'{"kind":"user","id":"fixture@example.invalid"}','orchard question' from generate_series(3,$1::int) n;
+				select md5('ask'||n)::uuid,'FILL-'||n,'{"kind":"user","id":"fixture@example.invalid"}','orchard question' from generate_series(3,$1) n;
 				insert into public.messages(id,issue_key,author,body)
-				select md5('message'||n)::uuid,'FILL-'||n,'{"kind":"user","id":"fixture@example.invalid"}','violin message' from generate_series(3,$1::int) n`, pgx.QueryExecModeSimpleProtocol, items/5)
+				select md5('message'||n)::uuid,'FILL-'||n,'{"kind":"user","id":"fixture@example.invalid"}','violin message' from generate_series(3,$1) n`, "$1", strconv.Itoa(items/5)))
 				return err
 			}); err != nil {
 				t.Fatal(err)

@@ -547,6 +547,22 @@ func (r *reader) ident(name string, visiting map[ast.Node]bool) []alt {
 	return holeAlt
 }
 
+func (r *reader) localFunc(expr ast.Expr) *ast.FuncLit {
+	id, ok := expr.(*ast.Ident)
+	if !ok || r.fn == nil {
+		return nil
+	}
+	if _, _, isParam := r.paramOf(id.Name); isParam || len(r.fn.locals[id.Name]) != 1 {
+		return nil
+	}
+	held := r.fn.locals[id.Name][0]
+	if held.opaque {
+		return nil
+	}
+	lit, _ := held.expr.(*ast.FuncLit)
+	return lit
+}
+
 func (r *reader) call(call *ast.CallExpr, index int, visiting map[ast.Node]bool) ([]alt, bool) {
 	if fun, ok := call.Fun.(*ast.SelectorExpr); ok && fun.Sel.Name == "String" && len(call.Args) == 0 && index == 0 {
 		return r.eval(fun.X, visiting), true
@@ -996,6 +1012,11 @@ func (d *derivation) usesOf(call *ast.CallExpr, r *reader, flows map[*ast.FuncTy
 		return holeAlt
 	}
 	var uses []use
+	if lit := r.localFunc(call.Fun); lit != nil {
+		for _, f := range flows[lit.Type] {
+			uses = append(uses, use{texts: fill(f.text, lit.Type, args), method: f.method, via: "a func of its own"})
+		}
+	}
 	if d.kind == "url" && r.fn.pkg.client {
 		if url := requestURLArg(external); arg(url) != nil {
 			uses = append(uses, use{texts: args(url), methodExpr: arg(url - 1), via: external})
@@ -1164,6 +1185,16 @@ func requestPath(text alt) (string, bool) {
 	return "/" + strings.Join(segments, "/"), true
 }
 
+func twinOfAQueryMark(text alt, texts []alt) bool {
+	path := altText(text)
+	i := strings.IndexAny(path, "?&")
+	if i < 0 || path[i] != '&' {
+		return false
+	}
+	twin := path[:i] + "?" + path[i+1:]
+	return slices.ContainsFunc(texts, func(other alt) bool { return altText(other) == twin })
+}
+
 type serverCall struct {
 	method, path string
 	sites        []string
@@ -1177,7 +1208,7 @@ func serverCalls(code *serverCode) (calls []serverCall, unread map[string][]stri
 		read := false
 		for _, text := range s.texts {
 			path, ok := requestPath(text)
-			if !ok {
+			if !ok || twinOfAQueryMark(text, s.texts) {
 				continue
 			}
 			read = true

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha512"
 	"fmt"
 	"io"
 	"maps"
@@ -27,8 +28,9 @@ func TestAListIsReadWithTheQueriesWhoseAnswersHaveProductionsSizes(t *testing.T)
 	t.Parallel()
 	c := writeTargetCopy(t)
 	for i := range 24 {
+		title := sha512.Sum512([]byte{byte(i)})
 		editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues", "alice",
-			map[string]any{"project": "ED", "title": fmt.Sprintf("Child %d of the drain", i), "parent": "ED-1", "force": true, "spec": "# Spec\n\nThe lane drains.\n"})
+			map[string]any{"project": "ED", "title": fmt.Sprintf("%x", title), "parent": "ED-1", "force": true, "spec": "# Spec\n\nThe lane drains.\n"})
 	}
 	answered := map[string]any{"kind": "session", "id": "ses-answered"}
 	editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/ED-3/asks", "", map[string]any{"question": "Is the lane named?", "urgency": "low",

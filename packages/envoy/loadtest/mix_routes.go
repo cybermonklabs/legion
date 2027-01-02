@@ -84,6 +84,7 @@ var mixUUIDTables = map[string]mixIDTable{
 	"signins":             {Why: "a sign-in, which the secrets broker holds outside Dispatch's database"},
 	"steps":               workflowNode(workflowstore.KindStep),
 	"threads":             {Table: "user_threads", Column: "thread_id"},
+	"tokens":              {Table: "agent_tokens", Column: "id"},
 	"waits":               {Table: "workflow_people_waits", Column: "id"},
 	"{kind}":              {Why: "an item of whatever kind the path's {kind} names"},
 }
@@ -478,7 +479,6 @@ var mixReadQueries = map[string]mixReadQuery{
 	"GET /api/v2/merge-bot/shadow":                                       {Subject: []string{"repo", "day"}},
 	"GET /api/v2/merge-bot/staging":                                      {Subject: []string{"repo", "day"}},
 	"GET /api/v2/merge-bot/target-reports":                               {Subject: []string{"repo", "commit"}},
-	"GET /api/v2/merge-bot/tree-checks":                                  {Subject: []string{"repo", "day"}},
 	"GET /api/v2/merge-window/decisions":                                 {Subject: []string{"repo", "day"}},
 	"GET /api/v2/merge-window/labels":                                    {Subject: []string{"repo", "day"}},
 	"GET /api/v2/merge-window/tail":                                      {Subject: []string{"repo"}},

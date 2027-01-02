@@ -83,7 +83,6 @@ var endedRoutes = []string{
 	"GET /api/v1/words",
 	"POST /api/v2/issues/{key}/runs/{run}/launches/{number}/task-text",
 	"POST /api/v2/me/capability-checks",
-	"GET /api/v2/merge-bot/tree-checks",
 	"GET /api/v2/source-maps/{file}",
 }
 

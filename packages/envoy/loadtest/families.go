@@ -676,7 +676,6 @@ var familyTable = []struct {
 		"GET /api/v2/merge-bot/journal",
 		"GET /api/v2/merge-bot/shadow",
 		"GET /api/v2/merge-bot/staging",
-		"GET /api/v2/merge-bot/tree-checks",
 		"GET /api/v2/merge-window/decisions",
 		"GET /api/v2/merge-window/labels",
 		"GET /api/v2/openapi",
