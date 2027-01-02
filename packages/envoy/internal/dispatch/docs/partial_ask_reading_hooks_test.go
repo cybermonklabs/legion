@@ -4,9 +4,13 @@ package docs
 
 import (
 	"fmt"
+	"maps"
 	"testing"
 	"time"
 
+	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -88,6 +92,97 @@ func TestAQuestionWithAnIDIsItsTypistsWhereTheDocumentCannotBeRead(t *testing.T)
 				if author := askAuthorByQuestion(t, service, artifactID, asked); author != want {
 					t.Errorf("%q is by %s, want %s", asked, author.ID, want.ID)
 				}
+			}
+		})
+	}
+}
+
+func TestAQuestionThatAWriteStoresKeepsItsAuthorWhereTheRoomTakesItUnread(t *testing.T) {
+	t.Parallel()
+	const (
+		asked    = "Which region goes last?"
+		question = ":::ask{#shared urgency=\"med\" multiple=\"false\"}\n" + asked + "\n:::\n"
+	)
+	bob, carol := model.Actor{Kind: "user", ID: "bob"}, model.Actor{Kind: "user", ID: "carol"}
+	agent := model.Actor{Kind: "session", ID: "session-agent-writer"}
+	for _, test := range []struct {
+		name   string
+		before func(t *testing.T, service *Service, artifactID string)
+		edit   func(held string) model.EditOp
+		known  map[string]struct{}
+		author model.Actor
+	}{
+		{
+			name:   "a question that the agent adds",
+			before: func(*testing.T, *Service, string) {},
+			edit: func(held string) model.EditOp {
+				return model.EditOp{Op: "insert", After: "block:" + held, Markdown: question}
+			},
+			author: agent,
+		},
+		{
+			name: "bob's question that the agent's edit gives a new id",
+			before: func(t *testing.T, service *Service, artifactID string) {
+				editAsBrowserPeer(t, service, artifactID, 1, bob, func(tree *pmdoc.Node) *pmdoc.Node {
+					holder := tree.Children[0]
+					holder.Children = append(holder.Children, askNodeOf(t, question))
+					return prependParagraphWithID(t, "Bob's preface.", "shared")(tree)
+				})
+			},
+			edit: func(string) model.EditOp {
+				return model.EditOp{Op: "insert", After: "end", Markdown: "The agent's line.\n"}
+			},
+			known:  map[string]struct{}{"shared": {}},
+			author: bob,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, "::::callout{#holder kind=\"note\" title=\"\"}\nHeld.\n::::\n")
+			settleCurrentGeneration(t, service, artifactID)
+			if err := service.warmLiveDocument(t.Context(), artifactID); err != nil {
+				t.Fatal(err)
+			}
+			test.before(t, service, artifactID)
+			waitForLandedAppends(t, service, artifactID)
+			room := service.srv.GetDoc(artifactID)
+			carolEdits := func(updates ...[]byte) {
+				service.addConnection(artifactID, 2, carol)
+				defer service.removeConnection(artifactID, 2)
+				for _, update := range updates {
+					if err := crdt.ApplyUpdateV1(room, update, "peer"); err != nil {
+						t.Fatalf("apply carol's edit to the room: %v", err)
+					}
+				}
+			}
+			var repair []byte
+			service.beforePublish = func(*liveWrite) {
+				peer, line := peerEdit(t, room, appendBlocks(t, "Carol's line.\n"))
+				held := firstPageText(t, elementOfType(t, peer.GetXmlFragment(fragmentName), "callout"))
+				unreadable := docspeer.Transact(peer, func(tx *crdt.Transaction) {
+					held.InsertEmbed(tx, 0, map[string]any{"unreadable": true}, nil)
+				})
+				repair = docspeer.Transact(peer, func(tx *crdt.Transaction) { held.Delete(tx, 0, 1) })
+				carolEdits(line, unreadable)
+			}
+			edit := test.edit(blockIDOfText(t, liveTree(t, service, artifactID), "Held."))
+			if _, err := joinedApplyOps(service, artifactID, []model.EditOp{edit}, agent, nil); err != nil {
+				t.Fatalf("the agent's edit: %v", err)
+			}
+			service.beforePublish = nil
+			state := service.lockState(artifactID)
+			known := maps.Clone(state.askBlocks)
+			service.unlockState(artifactID, state)
+			if repair == nil || !maps.Equal(known, test.known) {
+				t.Fatalf("after the agent's edit the room knows the questions %v, want %v: it read the new id, so nothing here is tested", known, test.known)
+			}
+
+			carolEdits(repair)
+			settleCurrentGeneration(t, service, artifactID)
+			if author := askAuthorByQuestion(t, service, artifactID, asked); author != test.author {
+				t.Errorf("the question is by %s once carol made its block readable, want %s", author.ID, test.author.ID)
 			}
 		})
 	}

@@ -2,6 +2,7 @@ package pmdoc
 
 import (
 	"encoding/json"
+	"slices"
 	"sort"
 	"testing"
 )
@@ -96,9 +97,9 @@ type tokenRepresentationNode struct {
 }
 
 func tokenRepresentation(n *Node) *tokenRepresentationNode {
-	out := &tokenRepresentationNode{Type: n.Type, Attrs: jsonSafeAttrs(tokenAttrs(n.Type, n.Attrs)), Text: n.Text}
+	out := &tokenRepresentationNode{Type: n.Type, Attrs: withoutNegativeZero(jsonSafeAttrs(tokenAttrs(n.Type, n.Attrs))).(map[string]any), Text: n.Text}
 	for _, mark := range n.Marks {
-		out.Marks = append(out.Marks, tokenMark{Type: mark.Type, Attrs: canonicalAttrs(mark.Attrs.asMap(mark.Type, false))})
+		out.Marks = append(out.Marks, tokenMark{Type: mark.Type, Attrs: withoutNegativeZero(canonicalAttrs(mark.Attrs.asMap(mark.Type, false))).(map[string]any)})
 	}
 	sort.Slice(out.Marks, func(left, right int) bool {
 		leftJSON, _ := json.Marshal(out.Marks[left])
@@ -109,4 +110,28 @@ func tokenRepresentation(n *Node) *tokenRepresentationNode {
 		out.Content = append(out.Content, tokenRepresentation(child))
 	}
 	return out
+}
+
+func withoutNegativeZero(value any) any {
+	switch v := value.(type) {
+	case float64:
+		if v == 0 {
+			return 0.0
+		}
+	case []float64:
+		out := slices.Clone(v)
+		for index, number := range out {
+			out[index] = withoutNegativeZero(number).(float64)
+		}
+		return out
+	case []any:
+		for index, item := range v {
+			v[index] = withoutNegativeZero(item)
+		}
+	case map[string]any:
+		for name, item := range v {
+			v[name] = withoutNegativeZero(item)
+		}
+	}
+	return value
 }

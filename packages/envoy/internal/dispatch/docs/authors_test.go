@@ -5,6 +5,7 @@ package docs
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -583,10 +584,10 @@ func TestARefusedGrowthDoesNotLeaveACarriedAskAuthorPending(t *testing.T) {
 
 	state := service.room(artifactID)
 	state.mu.Lock()
-	leaked := len(state.pendingAskAuthors)
+	blocks, authors := maps.Clone(state.askBlocks), maps.Clone(state.askAuthors)
 	state.mu.Unlock()
-	if leaked != 0 {
-		t.Errorf("pendingAskAuthors holds %d entr(y/ies) after a refused write, want none: the refused edit's own id-repair stamp must not have registered its carried author", leaked)
+	if !maps.Equal(blocks, map[string]struct{}{"x\x00": {}}) || !maps.Equal(authors, map[string]model.Actor{"x\x00": bob}) {
+		t.Errorf("after a refused write the room knows the questions %q by %v, want bob's alone under the id he gave it: the refused edit's own id repair must leave no trace", sortedIDs(blocks), authors)
 	}
 }
 
@@ -618,12 +619,8 @@ func TestACopiedAskBlocksAuthorIsKeptForTheAskItOpensOnceItsSourceIsRetracted(t 
 		t.Fatalf("bob's edit: %v", err)
 	}
 	settleCurrentGeneration(t, service, copied)
-	state := service.room(copied)
-	state.mu.Lock()
-	owed, recorded := state.askAuthors["shared"]
-	state.mu.Unlock()
-	if !recorded || owed != session {
-		t.Fatalf("the copy's room owes the block to %#v (recorded %v), want the session", owed, recorded)
+	if owed := recordedAskAuthors(t, service.store, copied)["shared"]; owed != session {
+		t.Fatalf("the copy's block is recorded as written by %#v, want the session", owed)
 	}
 
 	editLiveTree(t, service, original, func(tree *pmdoc.Node) *pmdoc.Node {
@@ -632,12 +629,7 @@ func TestACopiedAskBlocksAuthorIsKeptForTheAskItOpensOnceItsSourceIsRetracted(t 
 	})
 	settleCurrentGeneration(t, service, original)
 	requireOneOpenAskOn(t, service, "shared", copied)
-	state.mu.Lock()
-	_, still := state.askAuthors["shared"]
-	state.mu.Unlock()
-	if still {
-		t.Errorf("the copy's room still owes the block's author after its ask opened")
-	}
+	requireNoRecordedAskAuthors(t, service.store, copied)
 	if author := blockAskAuthor(t, service, copied, "shared"); author != session {
 		t.Errorf("the copy's own ask names %#v, want the session that wrote the block", author)
 	}

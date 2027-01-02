@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A document has one token whether an attribute of it is `0` or `-0`. An edit that named the token
+  could be refused for that difference alone.
+time: 2027-01-02T04:02:00Z
+custom:
+  Issue: INFRA-7430

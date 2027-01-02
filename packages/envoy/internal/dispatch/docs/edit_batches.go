@@ -393,8 +393,9 @@ func (s *Service) registerStampedAskBlocks(ctx context.Context, room string, sta
 	for _, ask := range stamped {
 		renamed[ask.minted] = struct{}{}
 	}
+	bound := s.readCreditBound(ctx, room, write.forkSeq, write.point)
 	state := s.lockState(room)
-	unstored := state.unstoredAskAuthors()
+	unstored := state.unstoredAskAuthors(write.forkSeq, state.takenCreditsLocked(bound))
 	s.unlockState(room, state)
 	carried, err := carriedAskAuthors(ctx, ledger.tx, room, stamped, unstored)
 	if err != nil {

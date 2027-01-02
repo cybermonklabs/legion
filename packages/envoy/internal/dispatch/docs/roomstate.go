@@ -27,7 +27,7 @@ type roomState struct {
 	creditSeq         atomic.Uint64
 	askBlocks         map[string]struct{}
 	askAuthors        map[string]model.Actor
-	pendingAskAuthors map[string]model.Actor
+	unlandedAskBlocks map[string]struct{}
 	updateClasses     []*queuedClass
 	pendingUpdates    int
 	queuedBytes       int
@@ -118,7 +118,7 @@ func newRoomState() *roomState {
 		inflight:          make(map[uint64]*inflightCredit),
 		askBlocks:         make(map[string]struct{}),
 		askAuthors:        make(map[string]model.Actor),
-		pendingAskAuthors: make(map[string]model.Actor),
+		unlandedAskBlocks: make(map[string]struct{}),
 		unrecorded:        make(map[pmdoc.MarkRef]time.Time),
 		departed:          make(map[string]time.Time),
 	}

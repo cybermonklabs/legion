@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A question that somebody writes in a document under the block id of an earlier question names its
+  writer as its author. It could name the earlier writer, or whoever edited the document last.
+time: 2027-01-02T04:00:00Z
+custom:
+  Issue: INFRA-7430

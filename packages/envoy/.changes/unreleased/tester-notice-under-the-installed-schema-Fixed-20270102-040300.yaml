@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The notice to an architect about a tester report that still waits for its decision is stored again
+  when a block schema is installed at that moment. Its blocks could stay indexed under the schema
+  before.
+time: 2027-01-02T04:03:00Z
+custom:
+  Issue: INFRA-7430

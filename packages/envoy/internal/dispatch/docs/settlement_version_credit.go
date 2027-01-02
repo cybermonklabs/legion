@@ -89,9 +89,3 @@ func settlementAuthors(state *roomState, owed map[string]model.Actor, recorded *
 	credit.actor = SettlementActor
 	return credit
 }
-
-func (credit settlementVersionCredit) consumeAskAuthorsLocked(blockIDs []string) {
-	for _, blockID := range blockIDs {
-		delete(credit.state.askAuthors, blockID)
-	}
-}

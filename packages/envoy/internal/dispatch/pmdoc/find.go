@@ -152,13 +152,14 @@ func (d ValidDocument) BlockQuoteRange(id string, from, to int, quote string) (R
 }
 
 type QuoteFinder struct {
-	doc      *Node
-	valid    bool
-	prepared bool
-	err      error
-	text     flattenedText
-	textRead bool
-	parts    *blockParts
+	doc            *Node
+	valid          bool
+	inOneTextblock bool
+	prepared       bool
+	err            error
+	text           flattenedText
+	textRead       bool
+	parts          *blockParts
 }
 
 func NewQuoteFinder(doc *Node) *QuoteFinder {
@@ -172,10 +173,7 @@ func (d ValidDocument) QuoteFinder() *QuoteFinder {
 // EditQuoteFinder answers a finder for an edit, which changes the text of one textblock: a match that
 // spans textblocks counts only where no other match does.
 func (d ValidDocument) EditQuoteFinder() *QuoteFinder {
-	if d.parts == nil {
-		d = d.ForEdits()
-	}
-	return &QuoteFinder{doc: d.doc, valid: true, parts: d.parts}
+	return &QuoteFinder{doc: d.doc, valid: true, inOneTextblock: true, parts: d.parts}
 }
 
 func (f *QuoteFinder) Find(quote string, occurrence *int) (Range, error) {
@@ -411,17 +409,18 @@ func (f *QuoteFinder) cascade(readings []quoteReading, quote string, kept matchF
 }
 
 func (f *QuoteFinder) stepMatches(step quoteStep, kept matchFilter) (matches []quoteMatch, across bool) {
-	if f.parts == nil {
+	if !f.inOneTextblock {
 		return keptMatches(kept, f.doc, f.whole(), step.match(f.whole())), false
 	}
-	held := f.parts.holding(step.form, step.needle)
+	parts := f.blocks()
+	held := parts.holding(step.form, step.needle)
 	if !held.across || !strings.HasSuffix(step.needle, " ") {
-		matches = matchesIn(f.parts.textblockPlaces(held.textblocks), step, kept)
+		matches = matchesIn(parts.textblockPlaces(held.textblocks), step, kept)
 		if len(matches) > 0 || !held.across {
 			return matches, false
 		}
 	}
-	matches = matchesIn(f.parts.blockPlaces(held.blocks), step, kept)
+	matches = matchesIn(parts.blockPlaces(held.blocks), step, kept)
 	inside := make([]quoteMatch, 0, len(matches))
 	for _, match := range matches {
 		if match.place.inOneTextblock(match.Range) {
@@ -466,11 +465,14 @@ func (f *QuoteFinder) spelling(match quoteMatch) Spelling {
 }
 
 func (f *QuoteFinder) SpansBlocks(r Range) bool {
-	parts := f.parts
-	if parts == nil {
-		parts = newBlockParts(f.doc.Children, nil)
+	return !f.blocks().inOneTextblock(r)
+}
+
+func (f *QuoteFinder) blocks() *blockParts {
+	if f.parts == nil {
+		f.parts = newBlockParts(f.doc.Children, nil)
 	}
-	return !parts.inOneTextblock(r)
+	return f.parts
 }
 
 func (f *QuoteFinder) prepare() error {
