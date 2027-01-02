@@ -34,7 +34,7 @@ func (s *boundariesRun) bindAdmitAndPark(t *testing.T) {
 
 	unfiled := s.project + "-9999"
 	filed := bindIssueCount(t, db, s.project)
-	held := readTypedPlan(t, s.client, s.root).Plan
+	held := bindJSON(t, readTypedPlan(t, s.client, s.root).Plan)
 	status, answer := s.bindRegister(t, s.architect, s.root, s.bindUpload(t, s.root, "plan-unfiled.md", bindRootPlan(unfiled)))
 	if status == http.StatusOK || !strings.Contains(answer, unfiled) {
 		t.Fatalf("%s's architect selects a plan whose task names %s, an issue Dispatch does not hold: wanted plan refusal naming %q, got %d %s",
@@ -46,8 +46,8 @@ func (s *boundariesRun) bindAdmitAndPark(t *testing.T) {
 	if status, _ := s.person(t, http.MethodGet, "/api/v1/issues/"+unfiled, nil); status != http.StatusNotFound {
 		t.Fatalf("GET %s after the refused selection = %d, want 404", unfiled, status)
 	}
-	if kept := readTypedPlan(t, s.client, s.root).Plan; fmt.Sprint(kept) != fmt.Sprint(held) {
-		t.Fatalf("the refused selection moved %s's plan from %+v to %+v", s.root, held, kept)
+	if kept := bindJSON(t, readTypedPlan(t, s.client, s.root).Plan); kept != held {
+		t.Fatalf("the refused selection moved %s's plan from %s to %s", s.root, held, kept)
 	}
 
 	before := bindRowOf(t, db, s.child)
@@ -137,6 +137,15 @@ func (s *boundariesRun) bindAdmitAndPark(t *testing.T) {
 		_, releases := processEnds(r.rt, custody.token)
 		return releases > 0 && r.d.state().Issues[s.child].Phase == phase.Done
 	})
+}
+
+func bindJSON(t *testing.T, value any) string {
+	t.Helper()
+	raw, err := json.Marshal(value)
+	if err != nil {
+		t.Fatalf("encode %T: %v", value, err)
+	}
+	return string(raw)
 }
 
 func bindRootPlan(child string) string {

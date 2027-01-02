@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -71,24 +70,11 @@ type boundariesEvidence struct {
 
 func (s *boundariesRun) parkTheRootUnderAWorkingChild(t *testing.T) {
 	r := s.r
-	planned := s.worker != nil
+	if s.worker == nil {
+		t.Fatalf("the earlier parts left no worker of %s's own task, want %s admitted and parked with its task held", s.child, s.child)
+	}
 	from := s.unparkChild(t)
-	if !planned {
-		architect := s.childArchitect(t, from, true)
-		if status, body := r.d.request(http.MethodPost, "/legion/v1/tasks/take", api.TaskTakeRequest{
-			GrantID: architect.grant(), Issue: s.child, Task: "@plan"}, false); status != http.StatusOK {
-			t.Fatalf("the child's architect takes the child's plan task = %d %s, want 200", status, body)
-		}
-		plan := r.documentOf(s.child, "tasks.md", ":::plan_task{#a role=\"implementer\" merges=\"false\"}\nMake the child's change.\n:::\n")
-		if status, body := r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
-			GrantID: architect.grant(), Issue: s.child, ArtifactID: plan, Version: 1}, false); status != http.StatusOK {
-			t.Fatalf("the child's architect registers the child's plan = %d %s, want 200", status, body)
-		}
-	}
-	worker, identity := s.childTaskTurn(t)
-	if planned {
-		s.childArchitect(t, from, false)
-	}
+	worker, identity := s.childTaskTurn(t, from)
 	s.worker = worker
 	before := s.childEvidence(t, worker, identity)
 
@@ -202,33 +188,30 @@ func (s *boundariesRun) unparkChild(t *testing.T) int {
 	return from
 }
 
-func (s *boundariesRun) childArchitect(t *testing.T, from int, wait bool) *stepClaimant {
-	t.Helper()
+func (s *boundariesRun) attachChildArchitect(from int) {
 	r := s.r
 	token := r.tokenOf(s.child, claim.RoleArchitect)
-	c, known := r.claims[token]
 	launches := launchesSince(r.rt, token, from)
-	switch {
-	case !known && (wait || len(launches) != 0):
-		return r.workerOf(s.child, claim.RoleArchitect)
-	case !known:
-		return nil
-	case len(launches) != 0:
-		c.attach(launches[len(launches)-1].Spec)
+	if len(launches) == 0 {
+		return
 	}
-	return c
+	spec := launches[len(launches)-1].Spec
+	switch c, known := r.claims[token]; {
+	case !known:
+		r.agentOf(spec)
+	case c.bootToken != spec.BootToken:
+		c.attach(spec)
+	}
 }
 
-func (s *boundariesRun) childTaskTurn(t *testing.T) (*stepClaimant, reportTaskIdentity) {
+func (s *boundariesRun) childTaskTurn(t *testing.T, from int) (*stepClaimant, reportTaskIdentity) {
 	t.Helper()
 	r := s.r
-	role := claim.RoleImplementer
-	if s.worker != nil {
-		role = s.worker.role
-	}
+	role := s.worker.role
 	var worker *stepClaimant
 	var brief shimwire.Prompt
-	testwait.WithinPolling(t, boundariesStopWait, 100*time.Millisecond, "the brief of a task of the child", func() bool {
+	testwait.WithinPolling(t, boundariesStopWait, 100*time.Millisecond, "the brief of the child's task after its todo", func() bool {
+		s.attachChildArchitect(from)
 		r.attach(role)
 		for token, c := range r.claims {
 			if c.issue != s.child || c.role != role || r.ended[token] {

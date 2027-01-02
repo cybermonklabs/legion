@@ -54,14 +54,16 @@ func (s *boundariesRun) takes(t *testing.T) {
 		outside.team(t, "the first outside team", "session-architect-first"),
 		outside.team(t, "the second outside team", "session-architect-second"),
 	}
-	before := s.boundaryStateOf(t, s.child)
+	s.outsideChild = s.secondChild(t)
+	child := s.outsideChild
+	before := s.boundaryStateOf(t, child)
 	if before.planAttempt != "" || !before.planReady || before.parent != s.root || before.project != s.project {
-		t.Fatalf("%s is not unheld work under %s in %s before the takes: %+v", s.child, s.root, s.project, before)
+		t.Fatalf("%s is not unheld work under %s in %s before the takes: %+v", child, s.root, s.project, before)
 	}
-	revision := readTypedPlan(t, s.client, s.child).PlanTask.ReadinessRevision
+	revision := readTypedPlan(t, s.client, child).PlanTask.ReadinessRevision
 	bodies := []map[string]any{teams[0].take(revision, "planner"), teams[1].take(revision, "planner")}
-	codes, answers := outside.takeAtOnce(t, s.child, "@plan", bodies)
-	won, grant, childRace := oneBoundaryTakeHolds(teams, codes, answers, s.child)
+	codes, answers := outside.takeAtOnce(t, child, "@plan", bodies)
+	won, grant, childRace := oneBoundaryTakeHolds(teams, codes, answers, child)
 	root := s.rootRace(t, outside, teams)
 	for _, failure := range []string{childRace, root.failure} {
 		if failure != "" {
@@ -72,9 +74,9 @@ func (s *boundariesRun) takes(t *testing.T) {
 		t.FailNow()
 	}
 	holder, next := teams[won], teams[1-won]
-	s.requireGrantKeepsWork(t, s.child, "@plan", before, holder, grant)
+	s.requireGrantKeepsWork(t, child, "@plan", before, holder, grant)
 
-	closed := outside.want(t, holder.name+" closes its plan grant", http.MethodPost, "/api/v2/issues/"+s.child+"/tasks/@plan/release/close",
+	closed := outside.want(t, holder.name+" closes its plan grant", http.MethodPost, "/api/v2/issues/"+child+"/tasks/@plan/release/close",
 		map[string]any{"team_run": holder.run, "attempt": grant.Attempt}, http.StatusOK)
 	var release struct {
 		ID string `json:"release_id"`
@@ -82,21 +84,21 @@ func (s *boundariesRun) takes(t *testing.T) {
 	if err := json.Unmarshal(closed, &release); err != nil || release.ID == "" {
 		t.Fatalf("%s closed its grant with no release: %s (%v)", holder.name, closed, err)
 	}
-	outside.want(t, holder.name+" opens the released plan", http.MethodPost, "/api/v2/issues/"+s.child+"/tasks/@plan/release/open",
+	outside.want(t, holder.name+" opens the released plan", http.MethodPost, "/api/v2/issues/"+child+"/tasks/@plan/release/open",
 		map[string]any{"team_run": holder.run, "release_id": release.ID, "ended": []any{}}, http.StatusOK)
-	replacedAt := readTypedPlan(t, s.client, s.child).PlanTask.ReadinessRevision
+	replacedAt := readTypedPlan(t, s.client, child).PlanTask.ReadinessRevision
 	var replacement struct {
 		Attempt string `json:"attempt"`
 		TeamRun string `json:"team_run"`
 	}
-	taken := outside.want(t, next.name+" takes the released plan", http.MethodPost, "/api/v2/issues/"+s.child+"/tasks/@plan/take",
+	taken := outside.want(t, next.name+" takes the released plan", http.MethodPost, "/api/v2/issues/"+child+"/tasks/@plan/take",
 		next.take(replacedAt, "planner"), http.StatusOK)
 	if err := json.Unmarshal(taken, &replacement); err != nil || replacement.Attempt == "" || replacement.Attempt == grant.Attempt || replacement.TeamRun != next.run {
 		t.Fatalf("%s took the released plan as %s (%v), want a new attempt for its run %s", next.name, taken, err, next.run)
 	}
-	held := s.boundaryStateOf(t, s.child)
+	held := s.boundaryStateOf(t, child)
 	if held.planAttempt != replacement.Attempt || held.planTeam != next.run || held.parent != s.root || held.project != s.project {
-		t.Fatalf("%s does not hold %s's plan under %s after the replacement: %+v", next.name, s.child, s.root, held)
+		t.Fatalf("%s does not hold %s's plan under %s after the replacement: %+v", next.name, child, s.root, held)
 	}
 
 	refused := func(what string, status int, answer []byte, wantStatus int, code, text string) {
@@ -109,40 +111,60 @@ func (s *boundariesRun) takes(t *testing.T) {
 		if status != wantStatus || problem.Code != code || !strings.Contains(problem.Error, text) {
 			t.Fatalf("the replaced holder %s: %s answered %d %s, want %d %s naming %q", holder.name, what, status, answerNote(answer), wantStatus, code, text)
 		}
-		if after := s.boundaryStateOf(t, s.child); !after.same(held) {
-			t.Fatalf("the refused request of the replaced holder (%s) changed %s: %+v, was %+v", what, s.child, after, held)
+		if after := s.boundaryStateOf(t, child); !after.same(held) {
+			t.Fatalf("the refused request of the replaced holder (%s) changed %s: %+v, was %+v", what, child, after, held)
 		}
 	}
-	status, answer := outside.send(t, http.MethodPost, "/api/v2/issues/"+s.child+"/tasks/@plan/take", bodies[won])
+	status, answer := outside.send(t, http.MethodPost, "/api/v2/issues/"+child+"/tasks/@plan/take", bodies[won])
 	refused("sends its winning take again", status, answer, http.StatusConflict, "RUN_REPORT_CONFLICT", "no longer current")
-	status, answer = outside.send(t, http.MethodPost, "/api/v2/issues/"+s.child+"/tasks/@plan/take", holder.take(readTypedPlan(t, s.client, s.child).PlanTask.ReadinessRevision, "planner"))
+	status, answer = outside.send(t, http.MethodPost, "/api/v2/issues/"+child+"/tasks/@plan/take", holder.take(readTypedPlan(t, s.client, child).PlanTask.ReadinessRevision, "planner"))
 	refused("takes the plan again", status, answer, http.StatusConflict, "RUN_REPORT_CONFLICT", "held by team run "+next.run)
 	plan := map[string]any{"source": "default", "generation": 1, "tasks": []map[string]any{{"id": "work", "role": "implementer"}}}
 	plan["plan_attempt"] = grant.Attempt
-	status, answer = outside.send(t, http.MethodPut, "/api/v2/issues/"+s.child+"/plans/"+uuid.NewString(), plan)
+	status, answer = outside.send(t, http.MethodPut, "/api/v2/issues/"+child+"/plans/"+uuid.NewString(), plan)
 	refused("selects a plan on its old grant", status, answer, http.StatusConflict, "RUN_REPORT_CONFLICT", "not current")
 	delete(plan, "plan_attempt")
-	status, answer = s.as(t, holder.architect, s.other, http.MethodPut, "/api/v2/issues/"+s.child+"/plans/"+uuid.NewString(), plan)
+	status, answer = s.as(t, holder.architect, s.other, http.MethodPut, "/api/v2/issues/"+child+"/plans/"+uuid.NewString(), plan)
 	refused("selects a plan as its architect", status, answer, http.StatusForbidden, "RUN_REPORT_FORBIDDEN", "current architect")
-	status, answer = s.as(t, holder.architect, s.other, http.MethodPatch, "/api/v2/issues/"+s.child, map[string]any{"parent": nil})
+	status, answer = s.as(t, holder.architect, s.other, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"parent": nil})
 	refused("clears the parent as its architect", status, answer, http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED", "keeps its parent")
-	status, answer = s.as(t, holder.architect, s.other, http.MethodPatch, "/api/v2/issues/"+s.child, map[string]any{"parent": holder.issue})
+	status, answer = s.as(t, holder.architect, s.other, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"parent": holder.issue})
 	refused("moves the work under its own team as its architect", status, answer, http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED", "keeps its parent")
 
-	closed = outside.want(t, next.name+" closes its plan grant", http.MethodPost, "/api/v2/issues/"+s.child+"/tasks/@plan/release/close",
+	closed = outside.want(t, next.name+" closes its plan grant", http.MethodPost, "/api/v2/issues/"+child+"/tasks/@plan/release/close",
 		map[string]any{"team_run": next.run, "attempt": replacement.Attempt}, http.StatusOK)
 	release.ID = ""
 	if err := json.Unmarshal(closed, &release); err != nil || release.ID == "" {
 		t.Fatalf("%s closed its grant with no release: %s (%v)", next.name, closed, err)
 	}
-	outside.want(t, next.name+" opens the released plan", http.MethodPost, "/api/v2/issues/"+s.child+"/tasks/@plan/release/open",
+	outside.want(t, next.name+" opens the released plan", http.MethodPost, "/api/v2/issues/"+child+"/tasks/@plan/release/open",
 		map[string]any{"team_run": next.run, "release_id": release.ID, "ended": []any{}}, http.StatusOK)
-	after := s.boundaryStateOf(t, s.child)
+	after := s.boundaryStateOf(t, child)
 	if after.planAttempt != "" || !after.planReady || after.project != before.project || after.parent != before.parent ||
 		after.status != before.status || !slices.Equal(after.siblings, before.siblings) || after.plan != before.plan {
-		t.Fatalf("%s is not unheld work with its links after both grants were released: %+v, was %+v", s.child, after, before)
+		t.Fatalf("%s is not unheld work with its links after both grants were released: %+v, was %+v", child, after, before)
 	}
 	s.finishRootRace(t, outside, teams, root)
+}
+
+func (s *boundariesRun) secondChild(t *testing.T) string {
+	t.Helper()
+	var created struct {
+		Key               string `json:"key"`
+		PrimaryArtifactID string `json:"primary_artifact_id"`
+	}
+	status, answer := s.person(t, http.MethodPost, "/api/v1/issues", map[string]string{"project": s.project, "title": "A second child made before any plan",
+		"spec": "The second child's change, as its owner states it.\n", "parent": s.root})
+	if status != http.StatusCreated || json.Unmarshal(answer, &created) != nil || created.Key == "" || created.PrimaryArtifactID == "" {
+		t.Fatalf("create a second child of %s: %d %s", s.root, status, answerNote(answer))
+	}
+	if status, answer := s.person(t, http.MethodPost, "/api/v1/artifacts/"+created.PrimaryArtifactID+"/reviews", map[string]string{"state": "approved"}); status != http.StatusCreated {
+		t.Fatalf("approve the spec of %s: %d %s", created.Key, status, answerNote(answer))
+	}
+	if status, answer := s.person(t, http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"labels": []string{"legion"}}); status != http.StatusOK {
+		t.Fatalf("label %s for Legion: %d %s", created.Key, status, answerNote(answer))
+	}
+	return created.Key
 }
 
 func (s *boundariesRun) outsideDaemon(t *testing.T) boundaryOutside {

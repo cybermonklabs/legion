@@ -53,6 +53,7 @@ type boundariesRun struct {
 
 	root               string
 	child              string
+	outsideChild       string
 	architect          *stepClaimant
 	unrelated          string
 	unrelatedArchitect *stepClaimant
