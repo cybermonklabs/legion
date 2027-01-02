@@ -164,7 +164,7 @@ func carriedFirstRead(t *testing.T, r *airlockRereadRig, sent, answered time.Tim
 		if err := r.db.QueryRow(t.Context(), `select exists (
 			select 1 from pg_stat_activity where datname=current_database()
 			and $1=any(pg_blocking_pids(pid)) and query like $2)`,
-			pid, "%where p.placeholder_sha256 = $1%").Scan(&blocked); err != nil {
+			pid, "select p.grant_id, g.enrollment_id,%").Scan(&blocked); err != nil {
 			t.Fatal(err)
 		}
 		return blocked, blocked

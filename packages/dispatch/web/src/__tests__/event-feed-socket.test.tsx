@@ -1,4 +1,10 @@
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
+import type {
+  AuthenticatedUser,
+  DispatchEvent,
+  LegionIssueResponse,
+  LiveServerFrame,
+} from "@legion/contracts";
 import {
   focusManager,
   QueryClient,
@@ -16,7 +22,6 @@ import {
   within,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
-
 import { checkInThreadsKey, issueCheckInQuery, threadRemindersQuery } from "../api/check-ins";
 import { api } from "../api/client";
 import { credentialPendingQuery } from "../api/credential-pending";
@@ -29,12 +34,6 @@ import * as queryClientModule from "../api/query-client";
 import { DispatchQueryClient } from "../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS } from "../api/query-refresh";
 import { issueReferenceCountsQuery } from "../api/reference-reads";
-import type {
-  AuthenticatedUser,
-  DispatchEvent,
-  LegionIssueResponse,
-  LiveServerFrame,
-} from "../api/types";
 import planningBody from "../features/dashboard/fixtures/legion-issue/planning.json";
 import { issueAsk } from "../features/inbox/inbox-fixture";
 import { referencesOfKindQuery, referencesQuery } from "../features/refs/reference-queries";

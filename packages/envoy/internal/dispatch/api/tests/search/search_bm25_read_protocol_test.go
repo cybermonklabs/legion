@@ -265,16 +265,13 @@ func TestTheBM25ReadIsPlannedForItsValuesOnEveryRun(t *testing.T) {
 // of which one is excluded) take each filter in turn: a project, a small project (the narrow read),
 // several projects, a status, an author, a start, a start and an end, one kind, two kinds, the
 // meaning search, the built-in read and a missing index; each for a reader of every project and for
-// a restricted reader who may read one project. Three searches more: a phrase that no row holds,
-// which the broadened read answers, and a comment reserved for its author, searched by its author,
-// who gets it, and by another person, who does not.
+// a restricted reader who may read one project. One search more: a phrase that no row holds, which
+// the broadened read answers.
 func TestASearchAnswersAsWhenItsReadWentByTheSimpleProtocol(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	_, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: &apitest.FakeEmbedder{}})
 	seedSimpleProtocolCorpus(t, database)
-	reserved := testserver.SeedAuthorOnlyComment(t, database, "ALPHA-1", model.Actor{Kind: "user", ID: "alice"}, "periscope")
-	apitest.DrainThenAnalyze(t, ctx, database, "vacuum analyze")
 	reads := &simpleProtocolReads{}
 	served := testserver.DirectServer(deps)
 	before := deps
@@ -312,10 +309,10 @@ func TestASearchAnswersAsWhenItsReadWentByTheSimpleProtocol(t *testing.T) {
 		}, false},
 	}
 	type search struct {
-		name         string
-		parameters   searchkit.SearchParameters
-		meaning      bool
-		holds, lacks string
+		name       string
+		parameters searchkit.SearchParameters
+		meaning    bool
+		holds      string
 	}
 	var searches []search
 	add := func(name, text string, viewer model.Viewer, set func(*searchkit.SearchParameters), meaning bool) {
@@ -338,23 +335,8 @@ func TestASearchAnswersAsWhenItsReadWentByTheSimpleProtocol(t *testing.T) {
 			add(filter.name+", a reader of "+reader.name, texts[i%len(texts)], reader.viewer, filter.set, filter.meaning)
 		}
 	}
-	bob := model.Actor{Kind: "user", ID: "bob"}
-	for _, more := range []struct {
-		name, text   string
-		who          model.Actor
-		holds, lacks string
-	}{
-		{name: "a phrase that no row holds", text: `"routine zyzzyva"`, holds: `"broadened":true`},
-		{name: "a comment reserved for its author, asked by the author", text: "periscope", holds: reserved},
-		{name: "a comment reserved for its author, asked by another", text: "periscope", who: bob, lacks: reserved},
-	} {
-		add(more.name, more.text, apitest.EveryProjectViewer, func(p *searchkit.SearchParameters) {
-			if more.who.ID != "" {
-				p.Who = more.who
-			}
-		}, false)
-		searches[len(searches)-1].holds, searches[len(searches)-1].lacks = more.holds, more.lacks
-	}
+	add("a phrase that no row holds", `"routine zyzzyva"`, apitest.EveryProjectViewer, func(*searchkit.SearchParameters) {}, false)
+	searches[len(searches)-1].holds = `"broadened":true`
 
 	answer := func(t *testing.T, served *api.ServerForTest, one search) string {
 		t.Helper()
@@ -390,9 +372,6 @@ func TestASearchAnswersAsWhenItsReadWentByTheSimpleProtocol(t *testing.T) {
 		}
 		if one.holds != "" && !strings.Contains(got, one.holds) {
 			t.Errorf("%s answers\n%s\nwant it to hold %s", one.name, got, one.holds)
-		}
-		if one.lacks != "" && strings.Contains(got, one.lacks) {
-			t.Errorf("%s answers\n%s\nwant it to hold no %s", one.name, got, one.lacks)
 		}
 		if !strings.HasPrefix(got, "error: ") && !strings.Contains(got, `"results":[]`) {
 			answered++

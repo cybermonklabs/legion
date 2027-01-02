@@ -1,5 +1,3 @@
-import { http, type RequestHandler } from "msw";
-
 import type {
   Artifact,
   ArtifactText,
@@ -7,8 +5,9 @@ import type {
   GraphReferences,
   IssueCoverage,
   IssueReferences,
-  IssueTimeline,
-} from "../api/types";
+} from "@legion/contracts";
+import type { IssueTimeline } from "@legion/contracts/dispatch-api-v2";
+import { http, type RequestHandler } from "msw";
 import { documentReadHandler } from "./document-rows";
 import { type GraphNode, graphNode } from "./graph-fixture";
 import { answerRequests } from "./network";

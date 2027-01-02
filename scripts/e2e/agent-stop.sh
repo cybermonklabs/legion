@@ -66,10 +66,10 @@ self_test() {
       faults=1
     }
   }
-  outer='101:7 /bin/bash -c eval '\''sh -c "while :; do date >>\"$1\"; done" agent-stop-turn "$PWD/agent-stop-turn.log"'\'''
+  outer='101:7 /bin/bash -c eval '\''/bin/sh -c "while :; do date >>\"$1\"; done" agent-stop-turn "$PWD/agent-stop-turn.log"'\'''
   listed=$(printf '%s\n' "$outer" \
-    '102:8 sh -c while :; do date +%s.%N >>"$1"; sleep 1; done agent-stop-turn /legion/workspaces/o/r/t-1/agent-stop-turn.log ' \
-    '103:9 sh -c while :; do date +%s.%N >>"$1"; sleep 1; done agent-stop-job /legion/workspaces/o/r/t-1.b/agent-stop-job.log ' \
+    '102:8 /bin/sh -c while :; do date +%s.%N >>"$1"; sleep 1; done agent-stop-turn /legion/workspaces/o/r/t-1/agent-stop-turn.log ' \
+    '103:9 /bin/sh -c while :; do date +%s.%N >>"$1"; sleep 1; done agent-stop-job /legion/workspaces/o/r/t-1.b/agent-stop-job.log ' \
     '104:9 sh -c true agent-stop-turned /tmp/other.log ')
   same "the turn's writer" "$(writer_of agent-stop-turn <<<"$listed")" /legion/workspaces/o/r/t-1/agent-stop-turn.log
   same "the job's writer" "$(writer_of agent-stop-job <<<"$listed")" /legion/workspaces/o/r/t-1.b/agent-stop-job.log
@@ -81,6 +81,9 @@ self_test() {
   same "one implementer runs another program" "$(runs claude-code "[$claude,{\"role\":\"implementer\",\"program\":\"codex\"}]")" no
   same "an architect and an implementer" "$(runs claude-code "[$claude,{\"role\":\"architect\",\"program\":\"claude-code\"}]")" no
   same "nothing runs" "$(runs claude-code '[]')" no
+  local omp='{"role":"implementer","program":"omp"}'
+  same "two implementers on Oh My Pi" "$(runs omp "[$omp,$omp]")" yes
+  same "one implementer is not on Oh My Pi" "$(runs omp "[$omp,$claude]")" no
   local left='1 processes of T-1 are left'
   same "the writer wrote on" "$(control_verdict "job wrote 41.2 seconds after the stop; $left" here)" \
     "PASS: the check failed on the writer that the stop could not reach: job wrote 41.2 seconds after the stop; $left"
