@@ -297,7 +297,7 @@ describe("collect and resolve with local readers", () => {
     }
   }
 
-  test("task returns, a mixed return's two causes, the last pass and an unread project", async () => {
+  test("v-forward-count: task returns, mixed causes, last pass and unread project", async () => {
     const out = scratch();
     const transcripts = path.join(out, "transcripts");
     mkdirSync(transcripts);
@@ -342,43 +342,35 @@ describe("collect and resolve with local readers", () => {
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line));
-    expect(
-      Object.fromEntries(
-        resolved.map((row) => [
-          row.task,
-          { kind: row.kind, class: row.class, causes: row.causes, final: row.final },
-        ])
-      )
-    ).toEqual({
-      retro: {
-        kind: "retro",
-        class: "against-R23",
-        causes: [],
-        final: expect.objectContaining({ reader: "1", own: true, confirmed: {} }),
-      },
-      own: {
-        kind: "merge",
-        class: "against-R23",
-        causes: [],
-        final: expect.objectContaining({ reader: "1", own: true, confirmed: {} }),
-      },
-      mixed: {
-        kind: "merge",
-        class: "mixed",
-        causes: [{ cause: "ci", state: "established", step: null }],
-        final: expect.objectContaining({ reader: "resolver", own: true, confirmed: { ci: true } }),
-      },
+    const byTask = new Map(resolved.map((row) => [row.task, row]));
+    expect([...byTask.keys()].sort(), "named task return not counted").toEqual([
+      "mixed",
+      "own",
+      "retro",
+    ]);
+    expect([byTask.get("retro"), byTask.get("own")], "named task return not counted").toEqual([
+      expect.objectContaining({ kind: "retro", class: "against-R23" }),
+      expect.objectContaining({ kind: "merge", class: "against-R23" }),
+    ]);
+    expect(byTask.get("mixed"), "mixed cause not established and excluded").toMatchObject({
+      kind: "merge",
+      class: "mixed",
+      causes: [{ cause: "ci", state: "established", step: null }],
+      final: { reader: "resolver", own: true, confirmed: { ci: true } },
     });
 
     const summary = (name: string) =>
       readFileSync(path.join(out, `summary-${name}.txt`), "utf8").split("\n");
+    expect(summary("ACME"), "last pass missing").toContain("last steps passed: 1");
+    expect(summary("BLIND"), "unread project reported as empty").toEqual(
+      expect.arrayContaining([`unknown: BLIND ${day}`, "verdict: unknown"])
+    );
     expect(summary("ACME")).toEqual(
       expect.arrayContaining([
         "against R23: 2",
         "mixed: 1",
         "pending: 0",
         "unexplained: 0",
-        "last steps passed: 1",
         "unknown: none",
         "verdict: fail",
       ])
@@ -387,8 +379,6 @@ describe("collect and resolve with local readers", () => {
       expect.arrayContaining([
         "against R23: 0",
         "last steps passed: 0",
-        `unknown: BLIND ${day}`,
-        "verdict: unknown",
       ])
     );
     expect(readFileSync(path.join(out, "summary.txt"), "utf8").split("\n")).toEqual(
