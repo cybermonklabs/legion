@@ -3,9 +3,10 @@
 // limit and a window: delivery's commit-pulls reads of one GitHub App installation are the share
 // commit-pulls:<installation>, with 2,000 in 63 minutes (delivery.CommitPullShare).
 //
-// A use is one request of one share. Take adds a use where the share has room for it, Count adds one
-// without a limit, and GiveBack takes one back. A refusal is an answer, not an SQL error, so the
-// caller's transaction stays usable.
+// A use is one request of one share, or what the share's owner counts in its place: a use of the CI
+// repair's share ci-repair-passes is a pass that sends. Take adds a use where the share has room for
+// it, Count adds one without a limit, and GiveBack takes one back. A refusal is an answer, not an SQL
+// error, so the caller's transaction stays usable.
 //
 // Each write runs in the caller's own transaction and first takes the advisory lock of its share,
 // held to the end of that transaction, so the writes of one share are ordered across processes. A

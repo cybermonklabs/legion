@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
@@ -25,7 +26,7 @@ import (
 const driveRowsVariable = "DISPATCH_READ_DRIVE_ROWS"
 
 func driveOf(name string) (apitest.RowDrive, bool) {
-	for _, drives := range []map[string]apitest.RowDrive{testserver.ReadRowDrives, apitest.GetWriteDrives} {
+	for _, drives := range []map[string]apitest.RowDrive{routedrives.ReadRowDrives, apitest.GetWriteDrives} {
 		if drive, ok := drives[name]; ok {
 			return drive, true
 		}
@@ -190,8 +191,8 @@ const driveWorlds = 2
 func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 	t.Parallel()
 	rows, drives, visits := drivenRows(t, core.ReadWritesStateForTest)
-	worlds := map[string]*testserver.DriveWorld{}
-	stored := func(t *testing.T, world *testserver.DriveWorld, drive apitest.RowDrive) int {
+	worlds := map[string]*routedrives.DriveWorld{}
+	stored := func(t *testing.T, world *routedrives.DriveWorld, drive apitest.RowDrive) int {
 		t.Helper()
 		var count int
 		if err := world.Raw.Pool.QueryRow(context.Background(), world.Fill(t, drive.Stored)).Scan(&count); err != nil {
@@ -203,7 +204,7 @@ func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 		version, _, _ := strings.Cut(strings.TrimPrefix(name, "GET /api/"), "/")
 		world := worlds[version]
 		if world == nil {
-			world = testserver.NewDriveRigServing(t, apptest.RegisterModules)
+			world = routedrives.NewDriveRigServing(t, apptest.RegisterModules)
 			apitest.CreateTestProject(t, world.Rig.Handler, apitest.DriveProject)
 			world.SeedWrites(t)
 			api.ServerDepsForTest(world.Rig.Served).PodView = testserver.AgentPodDemandReader(t, world.Rig.Database.Pool)
