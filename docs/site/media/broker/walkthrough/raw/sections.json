@@ -2,82 +2,82 @@
   {
     "file": "t1-login.cast",
     "marks": {
-      "typing": 1.496,
-      "code": 4.739
+      "typing": 1.263,
+      "code": 3.355
     },
-    "wallSeconds": 10.202
+    "wallSeconds": 7.529
   },
   {
-    "actSeconds": 17.521,
+    "actSeconds": 15.759,
     "file": "b1-machine.webm",
     "marks": {
-      "page": 0.636,
-      "typing": 3.086,
-      "record": 6.386,
-      "approve": 11.028,
-      "result": 11.336
+      "page": 0.68,
+      "typing": 2.807,
+      "record": 5.62,
+      "approve": 10.04,
+      "result": 10.107
     },
-    "resultSimilarityAtEnd": 0.99556,
-    "resultSimilarityBeforeEnd": 0.995614,
-    "wallSeconds": 20.431
+    "resultSimilarityAtEnd": 0.983208,
+    "resultSimilarityBeforeEnd": 0.983017,
+    "wallSeconds": 17.075
   },
   {
     "file": "t2-session.cast",
     "marks": {
-      "status-typing": 1.298,
-      "issued": 5.018,
-      "register-typing": 6.518,
-      "self-typing": 12.667,
-      "self": 14.799
+      "status-typing": 1.225,
+      "issued": 3.717,
+      "register-typing": 5.218,
+      "self-typing": 9.729,
+      "self": 11.179
     },
-    "wallSeconds": 22.004
+    "wallSeconds": 17.779
   },
   {
     "file": "t3-request.cast",
     "marks": {
-      "typing": 1.531,
-      "waiting": 11.797
+      "typing": 1.23,
+      "waiting": 8.29
     },
-    "wallSeconds": 15.661
+    "wallSeconds": 11.884
   },
   {
-    "actSeconds": 25.065,
+    "actSeconds": 24.251,
     "file": "b2-approve.webm",
     "marks": {
-      "inbox": 0.944,
-      "record": 8.802,
-      "approve": 19.049,
-      "result": 19.23
+      "inbox": 0.562,
+      "record": 6.588,
+      "approve": 18.52,
+      "result": 18.606
     },
-    "resultSimilarityAtEnd": 0.995991,
-    "resultSimilarityBeforeEnd": 0.995638,
-    "wallSeconds": 27.018
+    "resultSimilarityAtEnd": 0.995611,
+    "resultSimilarityBeforeEnd": 0.9958,
+    "wallSeconds": 25.084
   },
   {
     "file": "t4-ran.cast",
     "marks": {
-      "approve": 20.787,
-      "key": 32.507,
-      "status-typing": 37.013,
-      "status-word": 38.982,
-      "status-typed": 41.988,
-      "decided": 42.628
+      "approve": 19.775,
+      "key": 20.384,
+      "status-typing": 26.639,
+      "status-word": 27.805,
+      "status-typed": 29.937,
+      "decided": 30.404
     },
-    "wallSeconds": 47.117
+    "wallSeconds": 34.006
   },
   {
-    "actSeconds": 17.81,
+    "actSeconds": 16.886,
     "file": "b3-grants.webm",
     "marks": {
-      "inbox": 0.726,
-      "settings": 3.404,
-      "grants": 3.627,
-      "row": 4.879,
-      "revoke": 8.42,
-      "result": 12.076
+      "inbox": 0.494,
+      "settings": 2.951,
+      "grants": 3.298,
+      "row": 4.451,
+      "revoke": 7.879,
+      "result": 11.292
     },
-    "resultSimilarityAtEnd": 0.995324,
-    "resultSimilarityBeforeEnd": 0.995469,
-    "wallSeconds": 20.253
+    "resultSimilarityAtEnd": 0.994366,
+    "resultSimilarityBeforeEnd": 0.994396,
+    "wallSeconds": 18.139
   }
 ]
