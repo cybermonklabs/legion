@@ -40,6 +40,7 @@ MODEL_TOKEN_COMMAND prints the key of the model; the copy runs it again every te
 
   --program PROGRAM        omp or claude-code, for every role of an issue but the architect (omp)
   --settings FILE          a piece of legion.yaml, laid over the copy's own
+  --without-plugins        the pods do not have the Envoy and Legion plugins of the image
   --model URL              the base URL of Anthropic's messages API ($MODEL_GATEWAY_URL)
   --model-name NAME        the model of every agent (claude-sonnet-5-6)
   --services-only          start PostgreSQL, NATS, the listener and Dispatch alone
@@ -59,6 +60,7 @@ const { values, positionals } = parseArgs({
   options: {
     binaries: text,
     settings: text,
+    "without-plugins": { type: "boolean" },
     program: { ...text, default: "omp" },
     model: { ...text, default: process.env.MODEL_GATEWAY_URL ?? "http://127.0.0.1:1" },
     "model-name": { ...text, default: "claude-sonnet-5-6" },
@@ -85,8 +87,12 @@ if (values.help || !backend || !values.binaries || !existsSync(join(values.binar
 
 function settingsOf(file?: string): Settings {
   if (!file) return {};
-  const lines = readFileSync(file, "utf8").split("\n").filter((line) => /^[A-Z_]+=/.test(line));
-  return Object.fromEntries(lines.map((line) => [line.replace(/=.*/, ""), line.replace(/^[^=]*=/, "")]));
+  const lines = readFileSync(file, "utf8")
+    .split("\n")
+    .filter((line) => /^[A-Z_]+=/.test(line));
+  return Object.fromEntries(
+    lines.map((line) => [line.replace(/=.*/, ""), line.replace(/^[^=]*=/, "")])
+  );
 }
 
 const built = resolve(values.binaries);
@@ -111,6 +117,14 @@ function builtOver(): Record<string, string> {
   return Object.fromEntries(places.map((place) => [`/opt/legion/${place}`, join(legion, place)]));
 }
 
+/** With --without-plugins, no pod has the plugins for whose tools an agent has the commands dispatch and envoy. */
+function pluginsOver(): Record<string, string> {
+  const names = values["without-plugins"]
+    ? ["pi-envoy", "pi-legion", "claude-envoy", "codex-envoy"]
+    : [];
+  return Object.fromEntries(names.map((name) => [`/opt/legion/${name}`, ""]));
+}
+
 const imageEnv = {
   PATH: "/opt/legion/bin:/opt/omp/bin:/opt/codegraph/bin:/usr/local/bin:/usr/bin:/bin",
   HOME: "/home/legion",
@@ -131,11 +145,15 @@ type Broker = Awaited<ReturnType<typeof startBroker>>;
 async function writeTokens({ api }: Cluster, broker: Broker) {
   for (const { namespace: at, account, audience, file, pod } of broker.tokens) {
     if (pod || at === namespace) continue;
-    const asked = await api.call("POST", `/api/v1/namespaces/${at}/serviceaccounts/${account}/token`, {
-      apiVersion: "authentication.k8s.io/v1",
-      kind: "TokenRequest",
-      spec: { audiences: [audience], expirationSeconds: 3600 },
-    });
+    const asked = await api.call(
+      "POST",
+      `/api/v1/namespaces/${at}/serviceaccounts/${account}/token`,
+      {
+        apiVersion: "authentication.k8s.io/v1",
+        kind: "TokenRequest",
+        spec: { audiences: [audience], expirationSeconds: 3600 },
+      }
+    );
     keep(`${file}.new`, asked.status.token);
     renameSync(`${file}.new`, file);
   }
@@ -151,7 +169,11 @@ async function start() {
   const secret = values["webhook-secret"];
   const { project, person, repository } = values;
   const daemonOwn = ownAddress();
-  const { doors, host: doorsHost, ...planned } = await planDoors(namespace, {
+  const {
+    doors,
+    host: doorsHost,
+    ...planned
+  } = await planDoors(namespace, {
     dispatch: `http://${dispatchName}:${ports.dispatch}`,
     envoy: `http://${listenerName}:${ports.listener}`,
     model: values.model,
@@ -193,7 +215,10 @@ async function start() {
     },
   });
   if (values["services-only"])
-    return { addresses: described(await startServices(settings, await startStores(settings))), env: {} };
+    return {
+      addresses: described(await startServices(settings, await startStores(settings))),
+      env: {},
+    };
 
   const github = await startGithub(processes, {
     directory,
@@ -205,7 +230,7 @@ async function start() {
     processes,
     built,
     directory,
-    over: { ...builtOver(), ...doorsOver(built), ...github.over },
+    over: { ...builtOver(), ...doorsOver(built), ...github.over, ...pluginsOver() },
     podEnv: { ...imageEnv, ...github.podEnv },
     hosts: outside,
   };
@@ -238,7 +263,10 @@ async function start() {
   });
   atEnd.push(() => broker.stop());
   await writeTokens(cluster, broker);
-  setInterval(() => writeTokens(cluster, broker).catch((error) => tell("tokens:", error)), 1_200_000);
+  setInterval(
+    () => writeTokens(cluster, broker).catch((error) => tell("tokens:", error)),
+    1_200_000
+  );
   const services = await startServices(
     {
       ...settings,
@@ -289,6 +317,7 @@ async function start() {
       ...cluster.env,
       PATH: `${bin}:${process.env.PATH}`,
       AGENT_STAGING: join(import.meta.dir, "agent-staging.ts"),
+      AGENT_STAGING_CONTEXT: "kind-agent-system",
       AGENT_STAGING_NAMESPACE: namespace,
       AGENT_STAGING_DAEMON: daemonName,
       AGENT_STAGING_DISPATCH_HOST: dispatchName,
@@ -301,6 +330,7 @@ async function start() {
       STAGING_RUN_DISPATCH_URL: services.dispatch,
       STAGING_RUN_DISPATCH_BIN: join(built, "legion/pi-envoy/bin/dispatch"),
       STAGING_RUN_SCRATCH_TOKEN: services.dispatchToken,
+      STAGING_RUN_PERSON: person,
       STAGING_RUN_GITHUB_URL: github.url,
       STAGING_RUN_BROKER_URL: broker.url,
     },

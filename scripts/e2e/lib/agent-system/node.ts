@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -29,7 +30,7 @@ export type NodeSettings = {
   directory: string;
   /** The port and certificate at which the API server reads the logs of containers. */
   logs: { port: number; cert: string; key: string };
-  /** Files and directories that stand over those of the image: path to source. */
+  /** Files and directories that stand over those of the image: path to source. A path to "" is not there. */
   over: Record<string, string>;
   env: Record<string, string>;
   /** Names of programs outside the cluster, which run on this machine too. */
@@ -63,7 +64,19 @@ function childrenOf(parent: number): { pid: number; name: string }[] {
 }
 
 type State = { waiting?: Kube; running?: Kube; terminated?: Kube };
-type Held = { holder: number; env: Record<string, string>; cwd: string };
+/** The first process of a container, once it has become the container's command. */
+function commandUnder(top: number): number | undefined {
+  const [first] = childrenOf(top);
+  const users = (pid: number) => readlinkSync(`/proc/${pid}/ns/user`);
+  try {
+    return first && users(first.pid) !== users(top) ? first.pid : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Top is the unshare above the first process of a container. */
+type Held = { top: number; first: number; env: Record<string, string>; cwd: string };
 
 class Container {
   state: State = { waiting: { reason: "PodInitializing" } };
@@ -116,13 +129,21 @@ class Container {
 
   private mounts(): string {
     const { volumes, settings, directory } = this.pod;
-    const over = Object.entries(settings.over).map(([path, source]) => ({ path, source, how: "ro" }));
+    const over = Object.entries(settings.over).map(([path, source]) => ({
+      path,
+      source: source || "-",
+      how: source ? "ro" : "gone",
+    }));
     const own = (this.spec.volumeMounts ?? []).map((mount: Kube) => {
       const root = volumes.paths.get(mount.name);
       if (!root) throw new Error(`the pod has no volume ${mount.name}`);
       const source = mount.subPath ? join(root, mount.subPath) : root;
       if (!existsSync(source)) mkdirSync(source, { recursive: true });
-      return { path: mount.mountPath, source: realpathSync(source), how: mount.readOnly ? "ro" : "rw" };
+      return {
+        path: mount.mountPath,
+        source: realpathSync(source),
+        how: mount.readOnly ? "ro" : "rw",
+      };
     });
     const depth = ({ path }: { path: string }) => path.split("/").filter(Boolean).length;
     return [
@@ -167,13 +188,16 @@ class Container {
       { env, stdin: null, stdout: "pipe", stderr: "pipe" }
     );
     this.process = child;
-    const logs = Promise.all([this.keep(child.stdout, "stdout"), this.keep(child.stderr, "stderr")]);
-    while (!existsSync(join(at, "ready")) && child.exitCode === null && !child.signalCode)
+    const logs = Promise.all([
+      this.keep(child.stdout, "stdout"),
+      this.keep(child.stderr, "stderr"),
+    ]);
+    const begun = () => (existsSync(join(at, "ready")) ? commandUnder(child.pid) : undefined);
+    let first = begun();
+    for (; !first && child.exitCode === null && !child.signalCode; first = begun())
       await Bun.sleep(20);
     const startedAt = now();
-    const [top] = childrenOf(child.pid);
-    const holder = top && childrenOf(top.pid).find(({ name }) => name === "sleep");
-    this.held = holder && { holder: holder.pid, env, cwd };
+    if (first) this.held = { top: child.pid, first, env, cwd };
     this.first ||= Date.now();
     this.state = { running: { startedAt } };
     this.ready = !this.spec.readinessProbe;
@@ -215,7 +239,10 @@ class Container {
           socket.end();
           good = true;
         } else if (exec && this.held) {
-          const inside = Bun.spawn(entering(this.held, exec.command), { env: this.held.env, stdio: ["ignore", "ignore", "ignore"] });
+          const inside = Bun.spawn(entering(this.held, exec.command), {
+            env: this.held.env,
+            stdio: ["ignore", "ignore", "ignore"],
+          });
           good = (await inside.exited) === 0;
         }
       } catch {}
@@ -277,7 +304,8 @@ class Container {
         this.last = { terminated: this.state.terminated };
         this.state = { waiting: { reason: "CrashLoopBackOff", message: `back-off ${pause} ms` } };
         await this.pod.tell();
-        for (const end = Date.now() + pause; Date.now() < end && !this.pod.ending; ) await Bun.sleep(100);
+        for (const end = Date.now() + pause; Date.now() < end && !this.pod.ending; )
+          await Bun.sleep(100);
       }
       if (this.pod.ending) return code;
       if (this.state.terminated) this.last = { terminated: this.state.terminated };
@@ -297,9 +325,17 @@ const osSignals: Record<string, number> = {
 };
 
 /** The words that start a command in a running container. */
-export function entering({ holder, cwd }: Held, command: string[]): string[] {
+export function entering({ top, first, cwd }: Held, command: string[]): string[] {
+  const inside = [
+    "-t",
+    `${top}`,
+    "-U",
+    "--preserve-credentials",
+    "-m",
+    `--pid=/proc/${first}/ns/pid`,
+  ];
   return [
-    ...["/usr/bin/nsenter", "-t", `${holder}`, "-U", "--preserve-credentials", "-m", "-p", "--"],
+    ...["/usr/bin/nsenter", ...inside, "--"],
     ...["/usr/bin/nsenter", "-t", "1", "-U", "--preserve-credentials", "--"],
     ...["/usr/bin/env", "-C", cwd, "--", ...command],
   ];
@@ -341,7 +377,9 @@ class PodRun {
   /** Writes the names that the pod knows and opens a relay for each Service that needs one. */
   meetServices() {
     const services = [...this.services.values()];
-    const direct = services.filter(({ relays }) => relays.length === 0).flatMap(({ names }) => names);
+    const direct = services
+      .filter(({ relays }) => relays.length === 0)
+      .flatMap(({ names }) => names);
     const own = services.filter(({ relays }) => relays.length > 0);
     const text = [
       "127.0.0.1 localhost",
@@ -411,7 +449,11 @@ class PodRun {
       const { metadata } = this.pod;
       const all = [...this.init, ...this.main];
       const held = Object.fromEntries(all.flatMap((c) => (c.held ? [[c.spec.name, c.held]] : [])));
-      const file = join(this.settings.directory, "running", `${metadata.namespace}_${metadata.name}.json`);
+      const file = join(
+        this.settings.directory,
+        "running",
+        `${metadata.namespace}_${metadata.name}.json`
+      );
       const main = this.main[0].spec.name;
       writeFileSync(file, JSON.stringify({ uid: metadata.uid, main, held }), { mode: 0o600 });
       const ready = this.main.every((container) => container.ready);
@@ -472,7 +514,10 @@ class PodRun {
     for (const relay of this.relays.values()) relay.close();
     const { metadata } = this.pod;
     await this.tell();
-    rmSync(join(this.settings.directory, "running", `${metadata.namespace}_${metadata.name}.json`), { force: true });
+    rmSync(
+      join(this.settings.directory, "running", `${metadata.namespace}_${metadata.name}.json`),
+      { force: true }
+    );
     if (!gone)
       await this.settings.api
         .call("DELETE", `/api/v1/namespaces/${metadata.namespace}/pods/${metadata.name}`, {
@@ -499,7 +544,9 @@ class PodRun {
 }
 
 async function remove(directory: string) {
-  const open = Bun.spawn(["chmod", "-R", "u+rwX", directory], { stdio: ["ignore", "ignore", "ignore"] });
+  const open = Bun.spawn(["chmod", "-R", "u+rwX", directory], {
+    stdio: ["ignore", "ignore", "ignore"],
+  });
   await open.exited;
   rmSync(directory, { recursive: true, force: true });
 }
@@ -549,7 +596,11 @@ export class Node {
       kind: "Node",
       metadata: {
         name: nodeName,
-        labels: { "kubernetes.io/hostname": nodeName, "kubernetes.io/os": "linux", "kubernetes.io/arch": "amd64" },
+        labels: {
+          "kubernetes.io/hostname": nodeName,
+          "kubernetes.io/os": "linux",
+          "kubernetes.io/arch": "amd64",
+        },
       },
     });
     const at = now();
@@ -560,7 +611,13 @@ export class Node {
         addresses: [{ type: "InternalIP", address: "127.0.0.1" }],
         daemonEndpoints: { kubeletEndpoint: { Port: logs.port } },
         conditions: [
-          { type: "Ready", status: "True", reason: "KubeletReady", lastHeartbeatTime: at, lastTransitionTime: at },
+          {
+            type: "Ready",
+            status: "True",
+            reason: "KubeletReady",
+            lastHeartbeatTime: at,
+            lastTransitionTime: at,
+          },
         ],
         nodeInfo: {
           architecture: "amd64",
@@ -576,7 +633,11 @@ export class Node {
         },
       },
     });
-    await api.patch(`/api/v1/nodes/${nodeName}`, { spec: { taints: null } }, "application/merge-patch+json");
+    await api.patch(
+      `/api/v1/nodes/${nodeName}`,
+      { spec: { taints: null } },
+      "application/merge-patch+json"
+    );
     this.serveLogs();
     void api.follow("/api/v1/services", (service, gone) => {
       const { uid, name, namespace } = service.metadata;
@@ -587,7 +648,11 @@ export class Node {
       }));
       const differs = ports.some(({ port, to }: { port: number; to: number }) => port !== to);
       if (gone) this.services.delete(uid);
-      else this.services.set(uid, { names: [long, `${long}.cluster.local`], relays: differs ? ports : [] });
+      else
+        this.services.set(uid, {
+          names: [long, `${long}.cluster.local`],
+          relays: differs ? ports : [],
+        });
       for (const pod of this.pods.values()) pod.meetServices();
     });
     void api.follow(`/api/v1/pods?fieldSelector=spec.nodeName%3D${nodeName}`, (pod, gone) =>
@@ -600,7 +665,10 @@ export class Node {
       void api.follow(`/api/v1/${path}`, ({ metadata }, gone) => {
         if (gone) return;
         for (const own of this.pods.values())
-          if (own.pod.metadata.namespace === metadata.namespace && own.volumes.uses(kind, metadata.name))
+          if (
+            own.pod.metadata.namespace === metadata.namespace &&
+            own.volumes.uses(kind, metadata.name)
+          )
             void own.refresh();
       });
     void api.follow("/api/v1/persistentvolumeclaims", (claim, gone) => {
@@ -612,7 +680,8 @@ export class Node {
         await api.call("DELETE", `/api/v1/persistentvolumes/${disk.metadata.name}`).catch(() => {});
     });
     setInterval(() => {
-      for (const pod of this.pods.values()) if (pod.volumes.renewAt() < Date.now()) void pod.refresh();
+      for (const pod of this.pods.values())
+        if (pod.volumes.renewAt() < Date.now()) void pod.refresh();
     }, 5000);
   }
 
@@ -638,12 +707,18 @@ export class Node {
   private async makeDisk(claim: Kube) {
     const { api, directory } = this.settings;
     const { namespace, name, uid, annotations } = claim.metadata;
-    if (claim.spec.volumeName || annotations?.["volume.kubernetes.io/storage-provisioner"] !== provisioner)
+    if (
+      claim.spec.volumeName ||
+      annotations?.["volume.kubernetes.io/storage-provisioner"] !== provisioner
+    )
       return;
     await api.make("/api/v1/persistentvolumes", {
       apiVersion: "v1",
       kind: "PersistentVolume",
-      metadata: { name: `disk-${uid}`, annotations: { "pv.kubernetes.io/provisioned-by": provisioner } },
+      metadata: {
+        name: `disk-${uid}`,
+        annotations: { "pv.kubernetes.io/provisioned-by": provisioner },
+      },
       spec: {
         accessModes: claim.spec.accessModes,
         capacity: { storage: claim.spec.resources.requests.storage },

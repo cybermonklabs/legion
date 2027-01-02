@@ -7,7 +7,16 @@ import { run } from "./processes";
 const real = process.env.AGENT_SYSTEM_KUBECTL ?? "";
 const node = process.env.AGENT_SYSTEM_NODE ?? "";
 const argv = process.argv.slice(2);
-const valued = new Set(["--context", "--kubeconfig", "--namespace", "-n", "--container", "-c", "--request-timeout", "--pod-running-timeout"]);
+const valued = new Set([
+  "--context",
+  "--kubeconfig",
+  "--namespace",
+  "-n",
+  "--container",
+  "-c",
+  "--request-timeout",
+  "--pod-running-timeout",
+]);
 
 function parts() {
   const cut = argv.indexOf("--");
@@ -32,7 +41,9 @@ async function podNamed(name: string, namespace: string): Promise<string> {
   const labels = Object.entries(spec.selector.matchLabels).map(([key, text]) => `${key}=${text}`);
   const { items } = await get("pods", "--selector", labels.join(","));
   const [pod] = items
-    .filter(({ metadata }: { metadata: { deletionTimestamp?: string } }) => !metadata.deletionTimestamp)
+    .filter(
+      ({ metadata }: { metadata: { deletionTimestamp?: string } }) => !metadata.deletionTimestamp
+    )
     .filter(({ status }: { status: { phase: string } }) => status.phase === "Running");
   if (!pod) throw new Error(`no pod of ${name} runs`);
   return pod.metadata.name;
@@ -46,7 +57,10 @@ if (words[0] !== "exec") {
 try {
   const namespace = options["-n"] ?? options["--namespace"] ?? "default";
   const pod = await podNamed(words[1], namespace);
-  let entry: { main: string; held: Record<string, Parameters<typeof entering>[0] & { env: Record<string, string> }> };
+  let entry: {
+    main: string;
+    held: Record<string, Parameters<typeof entering>[0] & { env: Record<string, string> }>;
+  };
   try {
     entry = JSON.parse(readFileSync(join(node, "running", `${namespace}_${pod}.json`), "utf8"));
   } catch {
