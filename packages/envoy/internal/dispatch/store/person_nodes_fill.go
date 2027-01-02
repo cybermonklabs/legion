@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -123,8 +124,11 @@ type PersonNodesOfPerson struct{ Rows, Added, Changed, Removed, Direct, Left int
 // writes each one that differs, and counts them for each person. Each batch commits by itself and a
 // later run starts from what is missing, so a run that stops halfway loses at most one batch. The
 // triggers keep every write beside it, and once a run has ended no release runs it again: they alone
-// write the tables from then on. It ends with a vacuum, because the read of a page can take an
-// hour's rows from the table's index alone only where the table's pages are marked visible.
+// write the tables from then on. A deletion can hold the comment of an attempt that has no access keys
+// yet and wait for that attempt, while the batch that holds the attempt reads the keys from the
+// comment. PostgreSQL then ends one of the two, and a batch that it ended wrote nothing and is taken
+// again. It ends with a vacuum, because the read of a page can take an hour's rows from the table's
+// index alone only where the table's pages are marked visible.
 func FillPersonNodes(ctx context.Context, pool *Pool) (PersonNodesFilled, error) {
 	var filled PersonNodesFilled
 	marked, err := fillReachedAttempts(ctx, pool)
@@ -161,6 +165,10 @@ func fillReachedAttempts(ctx context.Context, pool *Pool) (int64, error) {
 			var batch, reached int64
 			err := pool.QueryRow(ctx, markReachedAttempts, comment, target, attempt, reachedAttemptsBatch).Scan(&comment, &target, &attempt, &batch, &reached)
 			if errors.Is(err, pgx.ErrNoRows) {
+				break
+			}
+			if ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
+				passedOver++
 				break
 			}
 			if err != nil {
