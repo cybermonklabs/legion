@@ -7,7 +7,7 @@ import { expectClearPresses } from "./press-areas";
 import { refuseLabelSave } from "./refused-label-write";
 import {
   answeredPost,
-  MESSAGE_REFUSED,
+  DIRECT_POST_REFUSED,
   navigateInApp,
   refusePosts,
   WRITE_REFUSED,
@@ -70,7 +70,7 @@ test("an Agents row send refused while the reader is on the Inbox is there on th
     await openAgents(page);
     const row = agentRow(page, plannerSession.session_id);
     const field = row.getByRole("textbox", { name: "Comment" });
-    const refuse = await refusePosts(page, "**/api/v1/agents/*/messages", MESSAGE_REFUSED);
+    const refuse = await refusePosts(page, "**/api/v2/agents/*/comments", DIRECT_POST_REFUSED);
     await page.keyboard.press("j");
     await page.keyboard.press("Enter");
     await expect(field).toBeFocused();
@@ -83,15 +83,15 @@ test("an Agents row send refused while the reader is on the Inbox is there on th
     const refused = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
-        response.url().includes("/api/v1/agents/") &&
-        response.status() === MESSAGE_REFUSED.status
+        response.url().includes("/api/v2/agents/") &&
+        response.status() === DIRECT_POST_REFUSED.status
     );
     refuse();
     await refused;
     await openFromSidebar(page, "Agents");
     const planner = row.getByRole("button", { exact: true, name: "Planner" });
     if ((await expandedState("the Planner row", planner)) === "shut") await planner.click();
-    await expect(row.getByText(`Couldn't send — ${MESSAGE_REFUSED.error}`)).toBeVisible();
+    await expect(row.getByText(`Couldn't send — ${DIRECT_POST_REFUSED.error}`)).toBeVisible();
     await expect(field).toHaveValue("Status please");
   } finally {
     await alice.close();
@@ -192,7 +192,7 @@ test("a thread's own reply refused after the reader left it past the deadline is
 });
 
 const LONG_REFUSAL = {
-  ...MESSAGE_REFUSED,
+  ...DIRECT_POST_REFUSED,
   error:
     "the session has not answered since it was last seen, and Dispatch keeps the message until it does or until you discard it here",
 };
@@ -210,7 +210,7 @@ test("the held send's buttons keep their press areas off its words at 1280 px by
     await expect(input).toBeVisible();
     const refuse = await refusePosts(
       page,
-      `**/api/v1/agents/${plannerSession.session_id}/messages`,
+      `**/api/v2/agents/${plannerSession.session_id}/comments`,
       LONG_REFUSAL
     );
     await input.fill("and this one is refused");

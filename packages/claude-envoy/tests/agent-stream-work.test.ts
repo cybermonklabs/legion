@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test"
 import { readdirSync, readFileSync } from "node:fs"
 import * as fs from "node:fs/promises"
-import { appendFile, mkdir, writeFile } from "node:fs/promises"
+import { appendFile, mkdir, rename, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import {
   type AgentStreamFrame,
@@ -172,6 +172,7 @@ test("a restarted Claude Code host sends the newest list and shows an unended su
     )
     expect(shown(workFrames(live.nats, SESSION)).subagents?.[1]).toEqual({
       agent: "general-purpose",
+      endedAt: AFTER_ROWS,
       id: "toolu_msg_007_1",
       startedAt: Date.parse("2026-12-28T21:24:14.169Z"),
       state: "incomplete",
@@ -220,7 +221,7 @@ test("a new Claude Code session sends both frames empty, and a moved session dro
   }
 })
 
-test("a Claude Code host that stops, or whose session moves, sends each subagent still running as incomplete", async () => {
+test("a Claude Code host that stops sends each subagent still running as incomplete, and a moved session leaves it running, since Claude Code runs it on", async () => {
   const lines = fixture("claude/work-2.1.311-tasks.jsonl")
   const launched = lines.findIndex((line) => line.includes('"tool_use_id": "toolu_msg_007_1"'))
   const configDir = await claudeConfig(claudeRows((_line, index) => index <= launched))
@@ -237,11 +238,11 @@ test("a Claude Code host that stops, or whose session moves, sends each subagent
       )
       if (how === "stops") live.runner.stop()
       else live.mod.moveSession(CLEARED)
-      expect(shown(workFrames(live.nats, SESSION)).subagents?.[1]).toMatchObject({
-        endedAt: BEFORE_ROWS,
-        id: "toolu_msg_007_1",
-        state: "incomplete",
-      })
+      expect(shown(workFrames(live.nats, SESSION)).subagents?.[1]).toMatchObject(
+        how === "stops"
+          ? { endedAt: BEFORE_ROWS, id: "toolu_msg_007_1", state: "incomplete" }
+          : { id: "toolu_msg_007_1", state: "running" },
+      )
     } finally {
       live.runner.stop()
       live.mod.close()
@@ -249,7 +250,7 @@ test("a Claude Code host that stops, or whose session moves, sends each subagent
   }
 })
 
-test("a Claude Code host that moves back to an earlier session shows a subagent with no recorded end as incomplete", async () => {
+test("a Claude Code host that moves back to an earlier session shows a subagent with no recorded end as running, since Claude Code runs it on over the switch", async () => {
   const lines = fixture("claude/work-2.1.311-tasks.jsonl")
   const launched = lines.findIndex((line) => line.includes('"tool_use_id": "toolu_msg_007_1"'))
   const configDir = await claudeConfig(claudeRows((_line, index) => index <= launched))
@@ -277,7 +278,7 @@ test("a Claude Code host that moves back to an earlier session shows a subagent 
       agent: "general-purpose",
       id: "toolu_msg_007_1",
       startedAt: Date.parse("2026-12-28T21:24:14.169Z"),
-      state: "incomplete",
+      state: "running",
       title: "Check the summary",
       toolCallId: "toolu_msg_007_1",
     })
@@ -749,7 +750,9 @@ test("a Claude Code host that reads its transcript while a viewer watches sends 
     await live.control(SESSION, watchRequest)
     await until("the lists before the read", () => shown(workFrames(live.nats, SESSION)).subagents)
     const watched = live.nats.published.length - 1
-    await writeFile(join(project, `${SESSION}.jsonl`), claudeRows())
+    const transcript = join(project, `${SESSION}.jsonl`)
+    await writeFile(`${transcript}.whole`, claudeRows())
+    await rename(`${transcript}.whole`, transcript)
     await until(
       "the to-do list after the read",
       () =>

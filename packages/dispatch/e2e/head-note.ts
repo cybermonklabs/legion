@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page } from "@playwright/test";
+import { headMenu } from "./inbox-pane";
 
 export interface Box {
   readonly bottom: number;
@@ -129,9 +130,7 @@ export async function expectNoteOverTheHead(
     `${at} what stands over More, with the refusal at ${JSON.stringify(box)}`
   ).toBeNull();
   await more.click();
-  const copy = card
-    .locator("[data-ask-more-menu]")
-    .getByRole("menuitem", { name: /^Copy reference / });
+  const copy = headMenu(card.page()).getByRole("menuitem", { name: /^Copy reference / });
   await expect(copy, `${at} More's Copy reference`).toBeVisible();
   expect(await drawnOver(copy), `${at} what stands over More's Copy reference`).toBeNull();
   await copy.click({ trial: true });

@@ -1,8 +1,12 @@
+-- replaces: 20261229185330_workflow_task_slot_cancellation.up.sql sha256:34e5c13fdca1a24467bc121f518aa010f49aa472ce76a1dadb12b0c05be5d69d
 -- workflow_task_slots.cancellation_plan_id and cancellation_plan_version name the plan write that
 -- cancelled the slot: the plan whose selection removed the slot's task (workflowstore.SyncTaskPlan
 -- stamps them in the statement that cancels the slot) and that plan's version, zero for a default
 -- plan. A plan node changes its tasks only at a higher version, and the plan an issue selects only
--- moves to a newer node, so no two removals of one slot name the same pair, and a replay of the
+-- moves to a newer node, so two removals of one slot name the same pair only where the daemon's
+-- write that passes over an owner's plan puts the default plan back on the same node at version
+-- zero, which the plan route allows only while the issue holds no task attempt and no recorded step
+-- (workflowstore.SyncTaskPlan). A replay of the
 -- write, which changes no slot, names the pair again. For a cancellation the write named, the pair
 -- is the key of its answer in workflow_plan_cancellation_answers. The task workflow's v2 read
 -- answers the pair as the slot's `cancellation`.

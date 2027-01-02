@@ -1,8 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
-import type { MessageDelivery } from "@legion/contracts";
+import type { CommentDelivery, MessageDelivery } from "@legion/contracts";
 import { cleanup, render } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { messageDeliveryFields } from "../agents/delivery-fixture";
+
 import { AgentParts } from "../refs/AgentName";
 import { StoredReplies, useUnsentReply } from "./reply-delivery";
 
@@ -10,21 +10,26 @@ afterEach(cleanup);
 
 const TARGET = "role:implementer";
 
-function reply(fields: Partial<MessageDelivery>) {
-  const attempt: MessageDelivery = {
-    ...messageDeliveryFields(),
+function attempt(fields: Partial<CommentDelivery> = {}): CommentDelivery {
+  return {
     attempt: 1,
+    comment_id: "reply-1",
     created_at: "2026-10-12T01:00:00Z",
     delivery: "steer",
+    duplicate: false,
     envelope_id: null,
     error: null,
-    message_id: "reply-1",
     reply_id: null,
+    resolve_error: null,
     session_id: "",
     state: "sent",
+    target: TARGET,
     ...fields,
   };
-  return { deliveries: [attempt], id: "reply-1", in_reply_to: "message-1", target: TARGET };
+}
+
+function reply(...attempts: Partial<CommentDelivery>[]) {
+  return { deliveries: attempts.map(attempt), id: "reply-1" };
 }
 
 function Words({ answer }: { answer: unknown }): ReactNode {
@@ -65,6 +70,16 @@ test.each([
   }
 );
 
+test("a reply to several agents reads as the newest attempt at each that is not sent, and names the agent of a failed one", () => {
+  const failed = { error: "no holder for role", state: "failed" } as const;
+  const other = "role:planner";
+  expect(wordsOf(reply(failed, { target: other }))).toBe(`${TARGET}: Failed: no holder for role`);
+  expect(wordsOf(reply(failed, { state: "pending", target: other }))).toBe(
+    `${TARGET}: Failed: no holder for role · Sending to ${other} (Send)`
+  );
+  expect(wordsOf(reply(failed, { target: other }, { attempt: 2 }))).toBe("sent");
+});
+
 test("the thread's stored reply goes before the answer the send got", () => {
   expect(wordsOf(reply({ state: "pending" }), [reply({})])).toBe("sent");
   expect(wordsOf(reply({}), [reply({ error: "listener closed", state: "failed" })])).toBe(
@@ -72,7 +87,29 @@ test("the thread's stored reply goes before the answer the send got", () => {
   );
 });
 
-test("a comment and an answer Dispatch gave no body for name no attempt", () => {
-  expect(wordsOf({ deliveries: [], id: "comment-1", mentions: [] })).toBe("sent");
+test.each([
+  ["sent", {}, "sent"],
+  ["failed", { error: "no holder for role", state: "failed" }, "Failed: no holder for role"],
+  ["on its way", { state: "pending" }, `Sending to ${TARGET} (Send)`],
+] as const)(
+  "the message route's answer, which names the agent on the post alone, reads as %s",
+  (_, fields, words) => {
+    const { comment_id: messageId, target, ...sent } = attempt(fields);
+    const delivery: MessageDelivery = {
+      ...sent,
+      accepted_as: sent.accepted_as ?? null,
+      accepted_at: sent.accepted_at ?? null,
+      message_id: messageId,
+      requested_by: sent.requested_by ?? null,
+      session_id: sent.session_id ?? "",
+    };
+    expect(wordsOf({ deliveries: [delivery], id: messageId, in_reply_to: "old-1", target })).toBe(
+      words
+    );
+  }
+);
+
+test("a comment that goes to no agent and an answer Dispatch gave no body for name no attempt", () => {
+  expect(wordsOf(reply())).toBe("sent");
   expect(wordsOf(null)).toBe("sent");
 });

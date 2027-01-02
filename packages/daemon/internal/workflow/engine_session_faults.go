@@ -142,6 +142,9 @@ func claimWriteRefusedReason(issue string, fact intake.ClaimWriteRefused, tellsA
 	case fact.SQLState == "" && fact.Constraint == supervise.RuleOtherDelivery:
 		fmt.Fprintf(&out, "The store found that the claim's row holds another delivery than the one the daemon retired, so there is no SQLSTATE, and the constraint is the store's rule %s. ",
 			strconv.Quote(fact.Constraint))
+	case fact.SQLState == "" && fact.Constraint == supervise.RuleStaleWriter:
+		fmt.Fprintf(&out, "The store found that the claim's row is of a later launch generation, or that the claim's issue is in another tree than the write says, so there is no SQLSTATE, and the constraint is the store's rule %s. ",
+			strconv.Quote(fact.Constraint))
 	case fact.SQLState == "":
 		fmt.Fprintf(&out, "The store refused the write before it sent a statement, so there is no SQLSTATE, and the constraint is the store's rule %s. ",
 			strconv.Quote(fact.Constraint))

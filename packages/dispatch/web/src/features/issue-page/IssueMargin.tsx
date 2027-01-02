@@ -3,12 +3,13 @@ import { PersonAvatar, Sign } from "@legion/design/forms";
 import { type QueryClient, type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, type RefCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { apiErrorMessage } from "../../api/client";
+import { apiErrorMessage, isAgentListRefilling } from "../../api/client";
 import { type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../api/queries";
 import { PriorityDetails } from "../../components/list/priority";
 import { StatusDetails } from "../../components/list/status";
 import { ListMoreControl } from "../../components/ShowMore";
 import { useRetryHandOff } from "../../hooks/useFocusHandOff";
+import { focusOnDocument } from "../../lib/roving";
 import { pageFailedText, pageRowHoverBg } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { artifactSign } from "../artifacts/artifact-signs";
@@ -33,7 +34,6 @@ import { buildIssuePath } from "../refs/page-routes";
 import { EVENT_FRESH, referencesOfKindQuery } from "../refs/reference-queries";
 import { standsFailed } from "../refs/reference-target";
 import { buildDispatchReference } from "../refs/routes";
-import { focusOnDocument } from "../shell/roving";
 import { doubtedNote } from "../writes/keyed-write";
 import { BlockedByControl } from "./BlockedByControl";
 import { DetailsErrorLine, retryRead, useSaidFailure, useTitlesRetry } from "./details-error";
@@ -562,7 +562,7 @@ export function IssueMarginPanel({
           {}
           {routeFailureShown ? (
             <DetailsErrorLine
-              error={fieldFailure.error}
+              error={isAgentListRefilling(fieldFailure.error) ? fieldFailure.error : undefined}
               failure={fieldFailure.count}
               message={
                 closedStoppedNote(
