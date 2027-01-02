@@ -179,6 +179,7 @@ web_test_shards(
         "web/src/features/conversation-tree",
         "web/src/features/conversation-tree/views",
         "web/src/features/inbox/check-ins",
+        "web/src/features/issue-page/timeline",
         "web/src/features/issue-threads",
         "web/src/features/push",
         "web/src/features/refs/model-access-change",

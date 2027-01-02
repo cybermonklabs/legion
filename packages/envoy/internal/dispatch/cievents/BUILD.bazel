@@ -8,6 +8,7 @@ go_library(
         "apply.go",
         "awaited_receipts.go",
         "build_target_reports.go",
+        "compare_queries.go",
         "copy_shape.go",
         "copy_token.go",
         "dispatch_checks.go",

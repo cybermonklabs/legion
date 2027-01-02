@@ -359,6 +359,7 @@ go_test(
         "plan_graph_test.go",
         "server_stand_ins_test.go",
         "timeline_child_runs_test.go",
+        "timeline_done_rules_test.go",
         "timeline_outside_writes_test.go",
         "timeline_test.go",
         "timeline_write_types_test.go",
