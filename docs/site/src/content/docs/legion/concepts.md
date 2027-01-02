@@ -164,7 +164,7 @@ A worker can keep its saved session across assignments and pod replacements: a l
 Pod deletion does not save the working copy, so durable work belongs in pushed commits or Dispatch.
 When a claim is over, it is `queued` and no longer holds its role.
 
-An architect can ask the Legion tool to `take_task` on another issue by giving the original issue key and task key.
+An architect can take a task of another issue with `dispatch task take`, giving the original issue key and task key.
 The taking team uses its existing capacity, and the task, worker reports and results stay on the original issue.
 The daemon checks that team's repository access and tools, and Dispatch checks the task's original approval and custody.
 Use `@plan` as the task key when taking the issue's plan.
@@ -229,7 +229,7 @@ Leave `workspace` and `pull_request` out of authored plans until the deployment 
 
 This example adds JSON output to the `inventory list` command.
 Substitute your issue key for `WIDGETS-42` in the references.
-Publish it to Dispatch as Markdown named `plan.md` and select that version with the `legion` tool's `register_plan`.
+Publish it to Dispatch as Markdown named `plan.md` and select that version with `dispatch plan register`.
 
 ```markdown
 :::plan_task{#a role="implementer" agent="inventory-json" merges="false" size="45"}
@@ -261,7 +261,7 @@ B stays done, and J, T and R use the corrected work when A reports again.
 Each named test and review has to stand at merge. Each included implementation task needs a current pass from an agent who wrote none of that task's implementation.
 Only the architect-only experiment group waives independence. Architect acceptance does not supply a test or review attestation.
 When the architect holds the plan task, Dispatch refuses to select a new version if no other task's `attests` names an unfinished local implementation or joining task.
-This applies even to work without a separate merge. `register_plan` names the work that needs a check.
+This applies even to work without a separate merge. `dispatch plan register` names the work that needs a check.
 The architect-only experiment and tasks delegated to child issues are exempt from this check.
 
 Publishing a version leaves the selected plan in place until the architect selects the new version.
@@ -666,7 +666,7 @@ can lag behind the base: the merger first tests the head on the tip of the base 
 `git merge-tree`. A clean merge keeps the entry in the queue, and the merger pushes nothing.
 For a confirmed conflict, the merger reports a retained entry and waits, as the rule below says, and merges the base once the queue has taken the entry out.
 It may ask the implementer, the tester or the reviewer what they know over
-Envoy. For the merge itself, it sends the issue back with `request_backward_move` only for a
+Envoy. For the merge itself, it returns the work with a failing task report only for a
 conflict it cannot resolve, or for a check the repository requires that the change itself fails,
 where the fix is a change to the change's own logic that no merge of the base resolves, saying why.
 A design change that makes the head stale still sends it back under the design gate's rule.
@@ -823,7 +823,7 @@ on the issue resumes verification, and so does the controller's `todo` on a chil
 other status of the workflow leaves verification paused.
 A session with a claim in the tree can change the Dispatch status within the workflow while
 verification stays paused.
-The daemon also asks Dispatch for verified close when the architect calls `close_root` on a root or a child.
+The daemon also asks Dispatch for verified close when the architect runs `dispatch issue close` on a root or a child.
 The operation queues the close request.
 Dispatch checks delivery, results, defects and asks, and refuses `CLOSE_CHILD_OPEN` while any issue
 beneath it, at every depth, is not `done`. The daemon leaves the workflow when it receives the close
@@ -910,7 +910,7 @@ The retro's task says that the issue is closed. The retro moves the closed issue
 daemon refuses a backward move of a closed issue. A requirement that the retro finds unmet goes to
 the architect of the tree's root, which puts it to you as one decision. A requirement that another
 open child of the same parent carries is pending and goes to no one. If the issue is still open but
-its pull request merged, the retro uses `report_defect` to record the requirement for the issue's
+its pull request merged, the retro records the requirement in its task report for the issue's
 next change.
 
 The retro ends when its agent reports, its claim fails, or the issue moves to another run.

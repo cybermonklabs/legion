@@ -6,7 +6,6 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/reviewround",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
-        "//packages/daemon/internal/runtime/shellprefix",
         "//packages/envoy/commitid",
     ],
 )
