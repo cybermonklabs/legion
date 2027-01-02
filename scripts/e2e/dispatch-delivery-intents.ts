@@ -112,8 +112,7 @@ const holdLineWaitMs = 30_000;
  *  run has taken the publisher hold from it (`/healthz`'s `outbox_publisher`): its renewal, which
  *  runs every second, is what finds the hold another holder's. */
 const publisherHoldWaitMs = 30_000;
-/** How long a process has to answer /healthz once it is started: it migrates the database on its
- *  first boot. */
+/** How long a process has to answer /healthz once it is started. */
 const healthyWaitMs = 120_000;
 /** How long a process has to exit once it is sent SIGTERM: an idle server's shutdown hands its
  *  outbox hold back and closes its pools within seconds. */
