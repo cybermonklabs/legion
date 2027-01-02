@@ -40,8 +40,8 @@ func (rig SweepRig) StrandKeyedSends(issue string, count int, ago string) []stri
 	rig.T.Helper()
 	rows, err := rig.Database.Pool.Query(context.Background(), `
 		with made as (
-			insert into messages (issue_key, author, body, target)
-			select $1, '{"kind":"user","id":"alice"}', 'Keyed ' || n, 'session:s1' from generate_series(1, $2) n
+			insert into comments (issue_key, author, body, moved)
+			select $1, '{"kind":"user","id":"alice"}', 'Keyed ' || n, true from generate_series(1, $2) n
 			returning id
 		)
 		insert into request_keys (login, idempotency_key, request_digest, method, path, leased_at, recovery, created_at)

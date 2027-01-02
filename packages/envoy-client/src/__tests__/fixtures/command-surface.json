@@ -151,7 +151,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/whoami",
+          "path": "/api/v2/me",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -552,6 +552,7 @@
                 "session_title": "Record the command surface"
               }
             },
+            "authored_question": "Release 4.2 is due Friday. The migration still needs review. When should it ship?",
             "comparison": "<id>",
             "options": [
               {
@@ -586,6 +587,7 @@
                 "session_title": "Record the command surface"
               }
             },
+            "authored_question": "Release 4.2 is due Friday. The migration still needs review. When should it ship?",
             "comparison": "<id>",
             "options": [
               {
@@ -1214,7 +1216,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/delivery-rank",
+          "path": "/api/v2/delivery-rank",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1474,7 +1476,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/whoami",
+          "path": "/api/v2/me",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1532,8 +1534,8 @@
       "text": [
         "dispatch edit-ask was not called: 1 problem",
         "- dispatch://DSP-1/artifact/spec/ask/01234567-0000-4000-8000-000000000001 names an ask through its document, which Dispatch does not address; name it dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001",
-        "- Allowed flags: --ask, --ask-file, --question, --question-file, --option, --options-json, --clear-options, --multiple, --no-multiple, --urgency, --urgency-file, --delete-count, --help, --dry-run",
-        "- Example: dispatch edit-ask --ask 01234567-0000-4000-8000-000000000001 --question 'The release 4.2 migration review is scheduled for Monday. When should it ship?' --option 'Hold to Monday: Release three days late, after a migration review.' --option 'Ship Friday: Release on time, with an unreviewed migration.'"
+        "- Allowed flags: --ask, --ask-file, --question, --question-file, --ref, --ref-file, --clear-ref, --image, --clear-images, --option, --options-json, --clear-options, --multiple, --no-multiple, --urgency, --urgency-file, --delete-count, --help, --dry-run",
+        "- Example: dispatch edit-ask --ask 01234567-0000-4000-8000-000000000001 --question 'The release 4.2 migration review is scheduled for Monday. When should it ship?' --ref dispatch://DSP-1/artifact/release-checklist --option 'Hold to Monday: Release three days late, after a migration review.' --option 'Ship Friday: Release on time, with an unreviewed migration.'"
       ]
     },
     {
@@ -1548,8 +1550,8 @@
       "text": [
         "dispatch edit-ask was not called: 1 problem",
         "- ask must be a bare ask id or a dispatch://.../ask/<id> reference",
-        "- Allowed flags: --ask, --ask-file, --question, --question-file, --option, --options-json, --clear-options, --multiple, --no-multiple, --urgency, --urgency-file, --delete-count, --help, --dry-run",
-        "- Example: dispatch edit-ask --ask 01234567-0000-4000-8000-000000000001 --question 'The release 4.2 migration review is scheduled for Monday. When should it ship?' --option 'Hold to Monday: Release three days late, after a migration review.' --option 'Ship Friday: Release on time, with an unreviewed migration.'"
+        "- Allowed flags: --ask, --ask-file, --question, --question-file, --ref, --ref-file, --clear-ref, --image, --clear-images, --option, --options-json, --clear-options, --multiple, --no-multiple, --urgency, --urgency-file, --delete-count, --help, --dry-run",
+        "- Example: dispatch edit-ask --ask 01234567-0000-4000-8000-000000000001 --question 'The release 4.2 migration review is scheduled for Monday. When should it ship?' --ref dispatch://DSP-1/artifact/release-checklist --option 'Hold to Monday: Release three days late, after a migration review.' --option 'Ship Friday: Release on time, with an unreviewed migration.'"
       ]
     },
     {
@@ -1567,7 +1569,8 @@
             "label": "Ship Friday"
           }
         ],
-        "question": "The release 4.2 migration review is scheduled for Monday. When should it ship?"
+        "question": "The release 4.2 migration review is scheduled for Monday. When should it ship?",
+        "ref": "dispatch://DSP-1/artifact/release-checklist"
       },
       "requests": [
         {
@@ -1600,6 +1603,7 @@
                 "session_title": "Record the command surface"
               }
             },
+            "authored_question": "The release 4.2 migration review is scheduled for Monday. When should it ship?",
             "options": [
               {
                 "description": "Release three days late, after a migration review.",
@@ -1610,7 +1614,8 @@
                 "label": "Ship Friday"
               }
             ],
-            "question": "The release 4.2 migration review is scheduled for Monday. When should it ship?"
+            "question": "The release 4.2 migration review is scheduled for Monday. When should it ship?\n\nRef: dispatch://DSP-1/artifact/release-checklist",
+            "ref": "dispatch://DSP-1/artifact/release-checklist"
           }
         }
       ],
@@ -1922,7 +1927,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/whoami",
+          "path": "/api/v2/me",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2161,7 +2166,7 @@
       "outcome": "error",
       "text": [
         "dispatch issues was not called: 1 problem",
-        "- --all takes every matching issue in one unpaged read, so it cannot be combined with --limit or --offset: name --all on its own, or page with --limit and --offset",
+        "- --all takes every matching issue, so it cannot be combined with --limit or --offset: name --all on its own, or page with --limit and --offset",
         "- Allowed flags: --project, --project-file, --status, --status-file, --parent, --parent-file, --label, --label-file, --priority, --updated-since, --updated-since-file, --route-status, --route-status-file, --limit, --offset, --all, --no-all, --json, --no-json, --help, --dry-run",
         "- Example: dispatch issues --project PROJ --limit 250 --offset 250"
       ]
@@ -2177,7 +2182,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues?limit=250&offset=250&project=PROJ",
+          "path": "/api/v2/issues?limit=250&offset=250&project=PROJ",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2406,7 +2411,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v2/projects/CORE/issues?limit=200&offset=0&status=todo",
+          "path": "/api/v2/issues?limit=200&offset=0&project=CORE&status=todo",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2426,7 +2431,7 @@
         },
         {
           "method": "POST",
-          "path": "/api/v1/delivery-rank",
+          "path": "/api/v2/delivery-rank",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2452,7 +2457,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/whoami",
+          "path": "/api/v2/me",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2817,7 +2822,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/whoami",
+          "path": "/api/v2/me",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2897,7 +2902,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1/coverage",
+          "path": "/api/v2/issues/DSP-1/coverage",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3590,7 +3595,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/whoami",
+          "path": "/api/v2/me",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3600,7 +3605,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1/results",
+          "path": "/api/v2/issues/DSP-1/checks?limit=200&offset=0",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3694,7 +3699,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/whoami",
+          "path": "/api/v2/me",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3791,7 +3796,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/projects/CORE/spec-sources",
+          "path": "/api/v2/projects/CORE/spec-sources?limit=200&offset=0",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3990,7 +3995,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/whoami",
+          "path": "/api/v2/me",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -4001,7 +4006,7 @@
       ],
       "outcome": "result",
       "text": [
-        "Session session-1 acts for person@example.com: issues you create without an assignee are assigned to person@example.com."
+        "Session session-1 acts for person@example.com: issues you create without an assignee are assigned to person@example.com. Its credential holds the scope person."
       ]
     }
   ]

@@ -14,9 +14,10 @@ import { focusableIn, focusNoScroll } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
-import { RowWindow, useWindowRow, WINDOW_ROW_ATTRIBUTE } from "../../components/RowWindow";
+import { RowWindow, useWindowRow } from "../../components/RowWindow";
 import { ONE_POPULATION, queryContinuation } from "../../components/row-paging";
 import { TruncatedText } from "../../components/TruncatedText";
+import { WINDOW_ROW_ATTRIBUTE } from "../../components/window-row";
 import { useNextPageFocus } from "../../hooks/useNextPageFocus";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
