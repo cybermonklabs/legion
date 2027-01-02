@@ -12,31 +12,21 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	wire "github.com/sjawhar/envoy/dispatchwire/legion"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
-type IssueRoleHolderSetEntry struct {
-	Role      string `json:"role" required:"true" pattern:"^[a-z][a-z0-9-]{0,31}$"`
-	Session   string `json:"session" required:"true"`
-	Claim     string `json:"claim,omitempty"`
-	WorksStep bool   `json:"works_step,omitempty"`
-}
+type IssueRoleHolderSetEntry = wire.IssueRoleHolderSetEntry
 
-type IssueRoleHolderSetRecord struct {
-	Role         string    `json:"role" pattern:"^[a-z][a-z0-9-]{0,31}$"`
-	Session      string    `json:"session"`
-	Claim        string    `json:"claim"`
-	WorksStep    bool      `json:"works_step"`
-	RecordedAt   time.Time `json:"recorded_at"`
-	DaemonProven bool      `json:"-" dispatch:"private"`
-}
+type IssueRoleHolderSetRecord = wire.IssueRoleHolderSetRecord
 
 type IssueRoleHolderSet struct {
-	Issue   string                     `json:"issue"`
-	Holders []IssueRoleHolderSetRecord `json:"holders"`
+    Issue string `json:"issue"`
+    Holders []IssueRoleHolderSetRecord `json:"holders"`
 }
 
 type IssueRoleHolderSetInput struct {
