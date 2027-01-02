@@ -78,9 +78,6 @@ type delivery struct {
 	stored time.Time
 }
 
-// copying is a rig with the stores as provisioning makes them, on one or two sets of servers. Each set has
-// three, since the session records count only with three copies. The program signs in to them with the grants
-// that it has in production, and the test with every right.
 type copying struct {
 	*rig
 	logJS    nats.JetStreamContext

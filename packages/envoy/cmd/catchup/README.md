@@ -542,10 +542,16 @@ A store that stays too slow for 90 seconds therefore counts as a break: every ab
 It writes on the version that it read, and where another replica was faster it reads again after 5 seconds.
 It finds no break itself. It writes when the last record was stored, and the reader compares that with the time at which the server stored the new one, so a late write cannot hide a break.
 
+## The copies of the records
+
+The program takes `envoy_session_records` with three copies, and with one copy where a single NATS server stands alone.
+In a cluster it refuses one copy, since the store would then go away, or come back older, with one of the servers.
+So a ready replica proves three copies only in a cluster.
+
 ## Observations
 
 - `GET /healthz`: 200 while the process runs; its body is `listenerwire.Health`.
-- `GET /readyz`: 200 once the heartbeats are subscribed and the replica has read the service's own record, or that there is none yet. 503 before that, so also while the store does not answer that first read or refuses it. 503 too while a login has no connection, while the bucket is missing or allows no direct get and until it has been read again, while the build of a NATS server is refused or cannot be read, while `envoy_session_records` has other settings than `topology.SessionRecords`, and during a stop. Its body says why, and names the bucket, or the login and the kind of its connection's last error.
+- `GET /readyz`: 200 once the heartbeats are subscribed and the replica has read the service's own record, or that there is none yet. 503 before that, so also while the store does not answer that first read or refuses it. 503 too while a login has no connection, while the bucket is missing or allows no direct get and until it has been read again, while the build of a NATS server is refused or cannot be read, while `envoy_session_records` has [other settings](#the-copies-of-the-records) than `topology.SessionRecords`, and during a stop. Its body says why, and names the bucket, or the login and the kind of its connection's last error.
   Both answer within a second whatever the servers do. While a login tries a server that hangs, the NATS client gives no answer about its connection for seconds, so after half a second the page says "waits for a NATS server that does not answer": `/healthz` with 200, `/readyz` with 503.
 - `GET /metrics`: Prometheus text.
 
@@ -581,7 +587,7 @@ The cases are:
 | `list_number_too_high` | A program named a list number more than a million above every number that Envoy knows |
 | `number_went_back` | A store shows a lower number than one that was seen before |
 | `build_refused` | The build of a NATS server is refused or cannot be read |
-| `store_settings` | `envoy_session_records` has other settings than `topology.SessionRecords` |
+| `store_settings` | `envoy_session_records` has [other settings](#the-copies-of-the-records) than `topology.SessionRecords` |
 | `move_unknown` | The record of a session's move says "unknown", or is missing although the list or the sign-in names a move |
 | `replaced_unread` | A session that another one replaced cannot be read, so a heartbeat of the newer one calls the mail unknown |
 | `left_out_stays` | A session has replaced more than 1,000 others, and the handover of one beyond the newest 1,000 could not be ended. The mail of that one still comes to it |
