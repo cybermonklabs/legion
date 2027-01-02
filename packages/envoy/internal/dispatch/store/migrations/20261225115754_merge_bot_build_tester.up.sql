@@ -4,6 +4,7 @@
 -- and writes queued behind its ACCESS EXCLUSIVE request no longer; the runner tries again after
 -- its pause. A database that ran the first text holds the same schema.
 set local lock_timeout = '500ms';
+select from public.search_coverage_counts limit 1;
 -- A replacement process must use the same tester for a staging in flight.
 alter table merge_bot_stagings add column tester text not null default 'github';
 alter table merge_bot_stagings add constraint merge_bot_stagings_tester check (tester in ('github', 'build')) not valid;
