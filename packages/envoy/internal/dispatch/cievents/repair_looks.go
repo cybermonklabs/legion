@@ -30,24 +30,25 @@ const needsReadWhole = `(10, 12)`
 
 func isReadWhole(need int) bool { return need == 10 || need == 12 }
 
+// needScope lists each head that the looks cover: the current and recent heads of pull requests and the former
+// heads of open ones, each under its row's repository and under its head repository
+// (pull_request_head_repository, as the view ci_repair_needs keys a fork's head), the merge-group and
+// default-branch heads of 3 days, and the heads whose look owes a read. One scan of pull_request_heads gives both
+// keys of a head through unnest, as the view does, and the group merges the two rows where the keys are the same.
+// Each unnest is in a subquery of its own: a set-returning function in one arm of a union keeps a filter on that
+// column out of every arm, and endLooks filters the scope on repo and head_sha.
 const needScope = `select repo, head_sha, bool_or(open) as open, bool_or(quiet) and not bool_or(former) as quiet, bool_or(askable) as askable from (
-		select lower(h.repo) as repo, h.head_sha, h.state = 'open' as open, true as quiet, false as former, true as askable from pull_request_heads h
-		where h.state = 'open' or (h.state = 'merged' and coalesce(h.merged_at, h.event_at) > now() - interval '30 days')
+		select k.repo, k.head_sha, k.open, true as quiet, false as former, true as askable from (
+			select unnest(array[lower(h.repo), lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via))]) as repo, h.head_sha, h.state = 'open' as open
+			from pull_request_heads h
+			where h.state = 'open' or (h.state = 'merged' and coalesce(h.merged_at, h.event_at) > now() - interval '30 days')
+		) k
 		union all
-		select lower(h.head_repo), h.head_sha, h.state = 'open', true, false, true from pull_request_heads h
-		where (h.state = 'open' or (h.state = 'merged' and coalesce(h.merged_at, h.event_at) > now() - interval '30 days'))
-			and h.head_repo is not null and lower(h.head_repo) <> lower(h.repo)
-		union all
-		select lower(h.read_via), h.head_sha, h.state = 'open', true, false, true from pull_request_heads h
-		where (h.state = 'open' or (h.state = 'merged' and coalesce(h.merged_at, h.event_at) > now() - interval '30 days'))
-			and h.read_via is not null and h.head_repo is null and lower(h.read_via) <> lower(h.repo)
-		union all
-		select lower(f.repo), f.head_sha, false, false, true, true from pull_request_former_heads f
-		join pull_request_heads h on h.repo = f.repo and h.number = f.number and h.state = 'open'
-		union all
-		select lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)), f.head_sha, false, false, true, true from pull_request_former_heads f
-		join pull_request_heads h on h.repo = f.repo and h.number = f.number and h.state = 'open'
-		where lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)) <> lower(h.repo)
+		select k.repo, k.head_sha, false, false, true, true from (
+			select unnest(array[lower(f.repo), lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via))]) as repo, f.head_sha
+			from pull_request_former_heads f
+			join pull_request_heads h on h.repo = f.repo and h.number = f.number and h.state = 'open'
+		) k
 		union all
 		select lower(w.repo), w.head_sha, false, true, false, false from ci_workflow_runs w
 		where (w.event = 'merge_group' or w.on_default_branch) and (w.event = 'merge_group' or w.event = 'push')
