@@ -50,20 +50,13 @@ func TestLinePendingAfterMerge(t *testing.T) {
 	t.Setenv("UPGRADE_OUT", left)
 	unpackDispatchPrograms(t, filepath.Join(inputs, linePrograms), programs)
 	dsn := restoreStore(t, left, row)
-	stages := dispatchStages
-	home := t.TempDir()
-	climb := func(part []dispatchStage) {
-		t.Helper()
-		dispatchStages = part
-		defer func() { dispatchStages = stages }()
-		if err := climbDispatch(ctx, programs, home, row, dsn, io.Discard); err != nil {
-			t.Fatal(err)
-		}
+	if err := climbDispatch(ctx, programs, t.TempDir(), row, dsn, io.Discard); err != nil {
+		t.Fatal(err)
 	}
-	climb(stages[:1])
-	seedProgram := filepath.Join(programs, stages[0].release)
-	old := startScratchDispatchOn(t, scratchDispatchOptions{binary: filepath.Join(seedProgram, "envoy-dispatch"), database: dsn,
-		env: []string{"DISPATCH_WEB_DIST=" + filepath.Join(seedProgram, "dispatch-web")}})
+	const writerRelease = "102.0.0"
+	writerProgram := filepath.Join(programs, writerRelease)
+	writer := startScratchDispatchOn(t, scratchDispatchOptions{binary: filepath.Join(writerProgram, "envoy-dispatch"), database: dsn,
+		env: []string{"DISPATCH_WEB_DIST=" + filepath.Join(writerProgram, "dispatch-web")}})
 	var facts struct {
 		upgradeFacts
 		Runs []lineRun
@@ -75,15 +68,31 @@ func TestLinePendingAfterMerge(t *testing.T) {
 	if err := json.Unmarshal(bytes, &facts); err != nil {
 		t.Fatal(err)
 	}
-	before := &personHandoverRig{t: t, baseURL: old.base}
-	verification := before.uploadDocument(facts.Issue, "verification.md", `:::check{#protected-revision when="after_merge" surface="api" run="Read the pull request and the main ref through the repository API. Require a merged pull request whose merge SHA equals the main head under test." negative_control="Use the unmerged pull head as the revision under test. The comparison must fail."}
+	before := &personHandoverRig{t: t, baseURL: writer.base}
+	verification := before.uploadDocument(facts.Issue, "verification.md", `:::check{#`+pendingAfterMergeCheck+` when="after_merge" surface="api" run="Read the pull request and the main ref through the repository API. Require a merged pull request whose merge SHA equals the main head under test." negative_control="Use the unmerged pull head as the revision under test. The comparison must fail."}
 The protected main ref matches the recorded merge.
 :::
 `)
-	before.approve(verification)
-	t.Logf("Dispatch %s approved the pending %s check on the restored old issue", stages[0].release, pendingAfterMergeCheck)
-	old.stop()
-	climb(stages[1:])
+	review := before.approve(verification)
+	var checks struct {
+		Issue      string `json:"issue"`
+		ArtifactID string `json:"verification_artifact_id"`
+		Items      []struct {
+			ID      string            `json:"block_id"`
+			When    string            `json:"when"`
+			Results []json.RawMessage `json:"results"`
+		} `json:"items"`
+	}
+	dispatchCallAs(t, writer.base, http.MethodGet, "/api/v2/issues/"+facts.Issue+"/checks?check="+pendingAfterMergeCheck, nil, &checks, asPerson)
+	if checks.Issue != facts.Issue || checks.ArtifactID != verification || len(checks.Items) != 1 ||
+		checks.Items[0].ID != pendingAfterMergeCheck || checks.Items[0].When != "after_merge" || len(checks.Items[0].Results) != 0 {
+		t.Fatal("the released Dispatch did not read back the approved after-merge check without a result on the restored issue")
+	}
+	t.Logf("After the complete Dispatch release ladder, Dispatch %s recorded approval by %s %s at verification version %d and read back %s without a result, before daemon boot.",
+		writerRelease, review.Actor.Kind, review.Actor.ID, review.Version, pendingAfterMergeCheck)
+	if !writer.stop() {
+		t.Fatal("the released Dispatch did not stop cleanly before daemon boot")
+	}
 
 	var architect liveWorker
 	for _, worker := range facts.Live {
