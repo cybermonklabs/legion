@@ -714,6 +714,7 @@ func scanMyReplyRow(ctx context.Context, scanned pgx.Row, origins text.Origins) 
 	}
 	row.Project = &projectKey
 	row.ReadThrough = &readThrough
+	muted = true
 	row.Version, row.Muted = &version, &muted
 	if replyID != nil {
 		row.Reply.ID = *replyID
