@@ -1936,6 +1936,7 @@ test("a reading sits under the ask or the decision it reads", () => {
     artifact_id: spec.id,
     authored_by: { id: "planner", kind: "session" },
     block_id: blockId,
+    created_at: "2027-01-02T10:00:00Z",
     node: { id: `${spec.ref_key}#${blockId}`, kind: "block" },
     text: `The planner's reading ${blockId}.`,
   });

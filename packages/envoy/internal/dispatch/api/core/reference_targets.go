@@ -4,10 +4,11 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 func BlockTextContent(whole string, document bool, prefix string) string {
-	whole = WithoutPrefix(whole, prefix)
+	whole = refs.WithoutPrefix(whole, prefix)
 	opening, rest, _ := strings.Cut(whole, "\n")
 	columns := 0
 	if !document {

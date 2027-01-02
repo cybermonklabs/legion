@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -92,6 +93,7 @@ type decisionEntryDocument struct {
 type decisionReading struct {
 	Node       decisionEntryNode        `json:"node"`
 	State      string                   `json:"state,omitempty" enum:"live,gone,proposed,settled,overtaken"`
+	CreatedAt  time.Time                `json:"created_at,omitzero"`
 	ArtifactID *string                  `json:"artifact_id"`
 	BlockID    string                   `json:"block_id"`
 	Text       *string                  `json:"text"`
@@ -114,9 +116,13 @@ var decisionEntriesOnSpec = `
 		select 1 from (` + graphstore.CurrentTupleRead(
 	`t.to_kind, t.to_id`, `t.asserted`,
 	`t.from_kind = m.kind and t.from_id = m.id and t.kind = '`+graphstore.TupleShaped+`'
-				and t.to_kind = '`+refs.BlockNodeKind+`' and split_part(t.to_id, '#', 1) = $5`,
+				and t.to_kind = '`+refs.BlockNodeKind+`' and split_part(t.to_id, '#', 1) = $6`,
 ) + `) links where links.asserted
 	)`
+
+func seenDocument(alias string) string {
+	return refs.VisibleKind(graphstore.KindArtifact, alias+".ref_key", "$2") + ` and ` + access.DocumentClause(alias, "$5")
+}
 
 func decisionEntriesSQL(scope string) string {
 	return `
@@ -125,6 +131,7 @@ func decisionEntriesSQL(scope string) string {
 			       not exists (select 1 from document_block_versions v where v.artifact_id = a.id and v.version is not null) as owed
 			from artifacts a where a.issue_key = $1 and a.kind = 'doc'
 			  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
+			  and ` + seenDocument("a") + `
 		),
 		decision_nodes as (
 			select held.id from documents doc
@@ -177,14 +184,15 @@ func decisionEntriesSQL(scope string) string {
 		        where f.asserted),
 		       (select coalesce(json_agg(json_build_object(
 		                 'id', r.id, 'state', r.state, 'artifact_id', rd.artifact_id, 'block_id', rd.block_id,
+		                 'made_at', to_char(r.made_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
 		                 'text', (select x.text from document_block_history x
 		                          where x.artifact_id = rd.artifact_id and x.block_id = rd.block_id
 		                          order by x.version desc limit 1),
-		                 'author_kind', author.to_kind, 'author_id', author.to_id) order by r.id), '[]'::json)
+		                 'author_kind', author.to_kind, 'author_id', author.to_id) order by r.made_at, r.id), '[]'::json)
 		        from (` + graphstore.CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
 		`t.to_kind = m.kind and t.to_id = m.id and t.kind = '`+graphstore.TuplePartOf+`' and t.to_kind <> '`+graphstore.KindValue+`'`) + `) part
 		        cross join lateral (
-		        	select r.kind, r.id, r.state from graph_nodes r
+		          select r.kind, r.id, r.state, r.made_at from graph_nodes r
 		        	where r.kind = part.from_kind and r.id = part.from_id
 		        	  and r.supertag = '` + refs.ReadingSupertag + `' and r.state <> '` + graphstore.StateGone + `'
 		        	  and ` + refs.VisibleRow("r", "$2") + `
@@ -198,9 +206,11 @@ func decisionEntriesSQL(scope string) string {
 		        	where held.asserted order by held.seq desc limit 1
 		        ) author on true
 		        where part.asserted
-		          and not exists (select 1 from artifacts reading_document
-		                          join artifact_deletions reading_deletion on reading_deletion.artifact_id = reading_document.id
-		                          where reading_document.ref_key = split_part(r.id, '#', 1) and reading_deletion.deleted_at is not null)),
+		          and exists (select 1 from artifacts reading_document
+		                      where reading_document.ref_key = split_part(r.id, '#', 1)
+		                        and not exists (select 1 from artifact_deletions reading_deletion
+		                                        where reading_deletion.artifact_id = reading_document.id and reading_deletion.deleted_at is not null)
+		                        and ` + seenDocument("reading_document") + `)),
 		       ` + refs.ScopeColumn("ask", "q.id", "$2") + `
 		from members m
 		left join ` + askrows.Judged(askrows.ID, askrows.Question, askrows.Options, askrows.Urgency, askrows.Multiple, askrows.CreatedAt, askrows.BlockID, askrows.BlockArtifactID) + ` q on m.kind = '` + graphstore.KindAsk + `' and q.id = case when m.kind = '` + graphstore.KindAsk + `' then m.id::uuid end
@@ -220,13 +230,21 @@ func (s *Server) DecisionEntries(ctx context.Context, who model.Actor, key strin
 }
 
 func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, key string, reader *texttrees.Reader, specRefKey string) ([]decisionEntry, []displaymodel.Decision, error) {
+	viewer := who.Viewer
+	if viewer == nil {
+		read, err := s.ViewerAt(ctx, who)
+		if err != nil {
+			return nil, nil, fmt.Errorf("read who may see the documents of %s: %w", key, err)
+		}
+		viewer = &read
+	}
 	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open the read of the decisions of %s: %w", key, err)
 	}
 	defer tx.Rollback(ctx)
 	query := decisionEntriesRead()
-	args := []any{key, refs.VisibilityArg(who), entryFactKinds, pmdoc.WaitingTypes()}
+	args := []any{key, refs.VisibilityArg(who), entryFactKinds, pmdoc.WaitingTypes(), access.VisibilityArgument(*viewer)}
 	if specRefKey != "" {
 		query = decisionEntriesSQL(decisionEntriesOnSpec)
 		args = append(args, specRefKey)
@@ -374,9 +392,13 @@ func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 		texttrees.RegisterSelectedLabels(reader, entry.Selected, &entry.SelectedTrees)
 		for at := range entry.Readings {
 			reading := &entry.Readings[at]
+			if reading.Text != nil {
+				words := refs.ReadingWords(refs.WithoutPrefix(*reading.Text, prefixes[reading.Node]))
+				reading.Text = &words
+			}
 			source := called[reading.Node]
 			source.Piece = true
-			core.RegisterBlockTree(reader, pmdoc.DisplayLatest, &reading.TextTree, core.WithoutPrefix(core.Deref(reading.Text), prefixes[reading.Node]), source)
+			core.RegisterBlockTree(reader, pmdoc.DisplayLatest, &reading.TextTree, core.Deref(reading.Text), source)
 		}
 	}
 	texttrees.ShapeBuilt(reader != nil, func(cuts *texttrees.Reader) {
@@ -412,9 +434,6 @@ func linkedNode(link displaymodel.DecisionLink) decisionEntryNode {
 func (s *Server) entryBlockSources(
 	ctx context.Context, entries []decisionEntry, reader *texttrees.Reader,
 ) (map[decisionEntryNode]core.BlockTreeSource, map[decisionEntryNode]string, error) {
-	if reader == nil {
-		return nil, nil, nil
-	}
 	var readings []decisionEntryNode
 	var blocks []refs.DocumentBlock
 	var wholes []string
@@ -428,6 +447,9 @@ func (s *Server) entryBlockSources(
 			wholes = append(wholes, *reading.Text)
 		}
 	}
+	if reader == nil && len(readings) == 0 {
+		return nil, nil, nil
+	}
 	placements, err := graphkit.Of(s.Server).DocumentBlockPlacements(ctx, blocks, wholes)
 	if err != nil {
 		return nil, nil, err
@@ -435,7 +457,8 @@ func (s *Server) entryBlockSources(
 	var keys []decisionEntryNode
 	var texts map[decisionEntryNode]graphkit.DrawnText
 	hold := func(node decisionEntryNode, text graphkit.DrawnText) {
-		if _, held := texts[node]; held || !text.Ambiguous && !text.Unplaced && !strings.Contains(text.Text, "[^") {
+		placing := text.Ambiguous || text.Unplaced
+		if _, held := texts[node]; held || !placing && (reader == nil || !strings.Contains(text.Text, "[^")) {
 			return
 		}
 		if texts == nil {
@@ -594,13 +617,14 @@ func (s *Server) decisionDeciderTitles(ctx context.Context, tx pgx.Tx, entries [
 
 func (entry *decisionEntry) readReadings(encoded []byte) error {
 	var readings []struct {
-		ID         string  `json:"id"`
-		State      string  `json:"state"`
-		ArtifactID *string `json:"artifact_id"`
-		BlockID    *string `json:"block_id"`
-		Text       *string `json:"text"`
-		AuthorKind *string `json:"author_kind"`
-		AuthorID   *string `json:"author_id"`
+		ID         string    `json:"id"`
+		State      string    `json:"state"`
+		MadeAt     time.Time `json:"made_at"`
+		ArtifactID *string   `json:"artifact_id"`
+		BlockID    *string   `json:"block_id"`
+		Text       *string   `json:"text"`
+		AuthorKind *string   `json:"author_kind"`
+		AuthorID   *string   `json:"author_id"`
 	}
 	if err := json.Unmarshal(encoded, &readings); err != nil {
 		return err
@@ -610,6 +634,7 @@ func (entry *decisionEntry) readReadings(encoded []byte) error {
 		reading := decisionReading{
 			Node:       decisionEntryNode{Kind: refs.BlockNodeKind, ID: held.ID},
 			State:      held.State,
+			CreatedAt:  held.MadeAt.UTC(),
 			ArtifactID: held.ArtifactID, Text: held.Text,
 		}
 		if held.BlockID != nil {

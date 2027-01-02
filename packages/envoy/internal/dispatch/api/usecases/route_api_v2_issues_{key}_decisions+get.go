@@ -15,7 +15,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: core.SightPathForAPI,
 		Read:  core.ReadNoHistoryNoted(core.DocsCompactionNote),
 		Description: "The issue's decisions, read from the store: " +
-			"each live `decision` block node of any of its documents and each answered ask the issue " +
+			"each live `decision` block node of any of its documents that the caller may see and each answered ask the issue " +
 			"asked, in the order of entries (below), with its block, ref and text, its text_sha256 (a decision's " +
 			"own words, none of the readings it closes with), kind agent for a decision and person for an answered ask " +
 			"or a decision a person decided that nobody kept, the asks it came from, its uncertainty, whether it is " +
@@ -29,7 +29,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"include=entries adds entries beside them, always whole: limit and offset page items alone, so a caller that " +
 			"wants entries only sends limit=1. entries holds the issue's decision records, the open and the declined asks " +
 			"that items leaves out among them: one entry for each ask node of a question the issue asked, on any of its " +
-			"documents or on the issue itself, and each `decision` block node of any of its documents, each at any state " +
+			"documents or on the issue itself, and each `decision` block node of any of its documents that the caller may see, each at any state " +
 			"but gone, found by its node and not by a block-index row, so a document that still owes its block index lists " +
 			"its decisions; a copy of an answered ask is no entry. Open asks come first, oldest first, then every other " +
 			"entry by its time (an answer's, a resolution's, or the version its words last changed in). Each entry names the " +
@@ -47,7 +47,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"event, the event that wrote the version the node's text last changed in, text_changed_event, stale, true when " +
 			"the decision's own words changed after the tuple and the node's text has not changed since they did, and " +
 			"changed_since_tie, true when the node's text changed after the tuple), and readings (each reading node, at any " +
-			"state but gone, whose part_of reaches it, with its state and its authored_by, null where it holds none). An " +
+			"state but gone, whose part_of reaches it and whose document the caller may see, in the order the readings were made, each with its state, its " +
+			"created_at, the time its node was made, which a server of an earlier build leaves out, its text, the reading's own words without its fence lines, null " +
+			"where the block index holds no text of it, and its authored_by, null where it holds none). An " +
 			"entry whose stored value does not parse is left out and logged. " +
 			"view=spec-marks narrows items, total and entries to the decisions and the answered asks that shaped a block of " +
 			"the issue's spec, each with every link it holds, and an issue with no spec answers none; it changes neither " +

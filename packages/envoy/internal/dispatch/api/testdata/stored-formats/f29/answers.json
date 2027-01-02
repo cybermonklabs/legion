@@ -3899,12 +3899,13 @@
                 "kind": "person"
               },
               "block_id": "tb-reading",
+              "created_at": "<time 4>",
               "node": {
                 "id": "FMT-1/notes-md#tb-reading",
                 "kind": "block"
               },
               "state": "live",
-              "text": ":::reading{#tb-reading}\nThe reading block says one thing.\n:::"
+              "text": "The reading block says one thing."
             }
           ],
           "ref": "dispatch://FMT-1/artifact/notes-md#b-tb-decision",

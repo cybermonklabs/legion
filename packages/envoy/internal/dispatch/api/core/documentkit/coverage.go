@@ -188,7 +188,7 @@ func visitTypedBlocks(tree *pmdoc.Node, blockType string, texts map[string]strin
 			source := core.BlockTreeSource{Labels: pmdoc.CalledFootnoteLabels(node), Piece: true}
 			var content string
 			if whole, held := texts[id]; held {
-				content = core.BlockTextContent(whole, true, core.FencePrefix(whole))
+				content = core.BlockTextContent(whole, true, refs.FencePrefix(whole))
 			} else {
 				content = blockContent(node)
 			}

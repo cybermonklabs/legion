@@ -212,7 +212,7 @@ func blockTextReads(t *testing.T, database *store.Store, document refstest.Seede
 					}
 				}
 				return "no reading"
-			}, nodes.DecisionEntriesReadForTest(), "BHP-1", refs.VisibilityArg(model.Actor{Kind: "user", ID: "alice"}), nodes.EntryFactKindsForTest, pmdoc.WaitingTypes()),
+			}, nodes.DecisionEntriesReadForTest(), "BHP-1", refs.VisibilityArg(model.Actor{Kind: "user", ID: "alice"}), nodes.EntryFactKindsForTest, pmdoc.WaitingTypes(), access.VisibilityArgument(*model.ServerViewer)),
 			Want:  kept + ": " + document.Item(3, latest),
 			Takes: takesKept,
 		},

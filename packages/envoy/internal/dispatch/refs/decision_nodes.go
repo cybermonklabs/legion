@@ -220,6 +220,65 @@ func DecisionWords(decision *pmdoc.Node) (string, error) {
 	return pmdoc.Render(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{&own}})
 }
 
+// ReadingWords is a reading's own words. whole is the stored text of the reading's block, with the
+// prefix of the containers it stands in taken off each line after its first; its words are the lines
+// between its opening fence and the fence that closes it, without the blank lines at either end,
+// joined by line feeds alone. A line of colons closes the fence as the parser reads one: indented
+// fewer than four columns (pmdoc's typed directive). A text whose first line opens no typed block is
+// its own words, and one whose last line closes no fence keeps each line after its opening fence.
+func ReadingWords(whole string) string {
+	opening, rest, found := strings.Cut(whole, "\n")
+	opening = strings.TrimLeft(strings.TrimSuffix(opening, "\r"), " ")
+	if _, _, typed := pmdoc.ParseTypedDirectiveOpen(opening); !typed {
+		return whole
+	}
+	if !found {
+		return ""
+	}
+	lines := strings.Split(rest, "\n")
+	for at, line := range lines {
+		lines[at] = strings.TrimSuffix(line, "\r")
+	}
+	lines = withoutBlankLast(lines)
+	if last := len(lines) - 1; last >= 0 && closesFence(lines[last], text.ColonRun(opening)) {
+		lines = withoutBlankLast(lines[:last])
+	}
+	for len(lines) > 0 && blankLine(lines[0]) {
+		lines = lines[1:]
+	}
+	return strings.Join(lines, "\n")
+}
+
+func closesFence(line string, fence int) bool {
+	return indentColumns(line) < 4 && text.ClosingColons(line) >= fence
+}
+
+func indentColumns(line string) int {
+	columns := 0
+	for _, char := range []byte(line) {
+		switch char {
+		case ' ':
+			columns++
+		case '\t':
+			columns += 4 - columns%4
+		default:
+			return columns
+		}
+	}
+	return columns
+}
+
+func withoutBlankLast(lines []string) []string {
+	for len(lines) > 0 && blankLine(lines[len(lines)-1]) {
+		lines = lines[:len(lines)-1]
+	}
+	return lines
+}
+
+func blankLine(line string) bool {
+	return strings.Trim(line, " \t") == ""
+}
+
 func TypedBlockID(node *pmdoc.Node) string {
 	return storedBlockID(node.ID())
 }

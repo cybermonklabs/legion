@@ -9,6 +9,4 @@ var BlockTextContentForTest = BlockTextContent
 
 var HeldRequestKeyStateForTest = HeldRequestKey.State
 
-var WithoutPrefixForTest = WithoutPrefix
-
 var WriteAmbiguousIDForTest = writeAmbiguousID

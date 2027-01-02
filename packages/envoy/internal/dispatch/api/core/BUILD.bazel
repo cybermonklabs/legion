@@ -33,7 +33,6 @@ go_library(
         "ask_compare.go",
         "ask_historical_people.go",
         "ask_uses.go",
-        "block_containers.go",
         "block_footnotes.go",
         "body_drain.go",
         "body_members.go",

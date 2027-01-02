@@ -861,3 +861,65 @@ func TestAWholeIndexPlannedOverAQueuedTypedPlanLeavesWhatTwoTransactionsLeave(t 
 			strings.Join(together, "\n"), strings.Join(apart, "\n"))
 	}
 }
+
+func TestAReadingsWordsAreTheLinesBetweenItsFences(t *testing.T) {
+	t.Parallel()
+	const words = "The agent reads it as **Friday**.\n\nIt ships that day."
+	for name, markdown := range map[string]string{
+		"in a decision": "::::decision{#d1}\nWe ship on Friday.\n\n:::reading{#r1}\n" + words + "\n:::\n::::\n",
+		"in an ask":     "::::ask{#a1}\nWhich day?\n\n- Friday\n- Monday\n\n:::reading{#r1}\n" + words + "\n:::\n::::\n",
+	} {
+		version := renderTypedVersion(t, markdown)
+		at := slices.IndexFunc(version.blocks, func(block pmdoc.BlockOffset) bool { return block.Type == readingType })
+		if at < 0 {
+			t.Fatalf("%s: the version %q holds no reading block among %v", name, version.markdown, version.blocks)
+		}
+		stored := version.markdown[version.blocks[at].From:version.blocks[at].To]
+		if got := ReadingWords(stored); got != words {
+			t.Errorf("%s: the reading stored as %q reads the words %q, want %q", name, stored, got, words)
+		}
+	}
+	for stored, want := range map[string]string{
+		":::reading{#r1}\n\nThe words.\n\n:::":     "The words.",
+		":::reading{#r1}\r\nThe words.\r\n:::\r\n": "The words.",
+		":::reading{#r1}\nThe words.\n:::\n":       "The words.",
+		":::reading{#r1}\nThe words.\n::::":        "The words.",
+		":::reading{#r1}\n:::":                     "",
+		":::reading{#r1}":                          "",
+		":::reading{#r1}\nThe words.":              "The words.",
+		"::::reading{#r1}\nThe words.\n:::":        "The words.\n:::",
+		"The words alone.\n:::":                    "The words alone.\n:::",
+		":::reading{#r1}\nThe words.\n :::":        "The words.",
+		":::reading{#r1}\nThe words.\n   :::":      "The words.",
+		":::reading{#r1}\nThe words.\n    :::":     "The words.\n    :::",
+		":::reading{#r1}\nThe words.\n\t:::":       "The words.\n\t:::",
+		":::reading{#r1}\nThe words.\n  \t:::":     "The words.\n  \t:::",
+	} {
+		if got := ReadingWords(stored); got != want {
+			t.Errorf("ReadingWords(%q) = %q, want %q", stored, got, want)
+		}
+	}
+}
+
+func TestAQuotedReadingWithCarriageReturnsKeepsItsPrefixAndWords(t *testing.T) {
+	t.Parallel()
+	version := renderTypedVersion(t, "> ::::decision{#d1}\n> We ship on Friday.\n>\n> :::reading{#r1}\n> Words\n> :::\n> ::::\n")
+	at := slices.IndexFunc(version.blocks, func(block pmdoc.BlockOffset) bool { return block.Type == readingType })
+	if at < 0 {
+		t.Fatalf("the version %q holds no reading block among %v", version.markdown, version.blocks)
+	}
+	stored := version.markdown[version.blocks[at].From:version.blocks[at].To]
+	for name, whole := range map[string]string{
+		"with line feeds":                    stored,
+		"with carriage returns":              strings.ReplaceAll(stored, "\n", "\r\n") + "\r",
+		"with carriage returns but the last": strings.ReplaceAll(stored, "\n", "\r\n"),
+	} {
+		prefix := FencePrefix(whole)
+		if prefix != "> " {
+			t.Errorf("%s: FencePrefix(%q) = %q, want %q", name, whole, prefix, "> ")
+		}
+		if got := ReadingWords(WithoutPrefix(whole, prefix)); got != "Words" {
+			t.Errorf("%s: the reading stored as %q reads the words %q, want %q", name, whole, got, "Words")
+		}
+	}
+}

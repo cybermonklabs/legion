@@ -19,6 +19,10 @@
     "block_id": {
       "type": "string"
     },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
     "node": {
       "$ref": "#/components/schemas/DecisionEntryNode"
     },

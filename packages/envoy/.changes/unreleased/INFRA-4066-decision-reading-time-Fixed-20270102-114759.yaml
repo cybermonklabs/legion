@@ -1,0 +1,23 @@
+kind: Fixed
+body: |-
+  `GET /api/v1/issues/{key}/decisions` and `GET /api/v2/issues/{key}/decisions` give each reading of a
+  decision or an answered ask its `created_at`, the time its node was made, and list the readings in
+  the order they were made. Before, a reading carried no time, and the readings came in the order of
+  their node ids. The server always sends `created_at`, but both OpenAPI documents mark it optional,
+  because a server of the previous build sends none while a release rolls: a reader must accept a
+  reading without it.
+
+  A reading's `text` and `text_tree` now hold only the reading's own words, the lines inside its
+  `:::reading` fence. Before, `text` held the block's whole stored text with its fence lines, and
+  `text_tree` drew those fence lines as literal text and showed the words without their formatting.
+  A caller that took the fence lines off `text` itself must stop: `text` holds no fence lines now.
+
+  The reads now list a decision written inside a quote. Before, they left it out, because they
+  read its stored text with the quote's `>` marks still on its lines and found it unreadable.
+
+  The reads now leave out a decision or a reading whose document the caller may not see, such as a
+  document reserved for its author. Before, they gave such a decision or reading, with its words, to
+  every reader of the issue.
+time: 2027-01-02T11:47:59Z
+custom:
+    Issue: INFRA-4066

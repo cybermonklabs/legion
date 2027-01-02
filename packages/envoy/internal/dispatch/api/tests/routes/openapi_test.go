@@ -1034,3 +1034,36 @@ func TestNoDocumentRequiresAMemberThatAnEmbeddedPointerCarries(t *testing.T) {
 		}
 	})
 }
+
+func TestTheDecisionReadingSchemasTakeAReadingWithOrWithoutItsTime(t *testing.T) {
+	t.Parallel()
+	const previous = `{"artifact_id":"0b0e5c4e-0000-4000-8000-000000000001","authored_by":{"id":"alice","kind":"person"},` +
+		`"block_id":"tb-reading","node":{"id":"FMT-1/notes-md#tb-reading","kind":"block"},"state":"live",` +
+		`"text":":::reading{#tb-reading}\nThe reading block says one thing.\n:::"}`
+	current := strings.Replace(previous, `"block_id"`, `"created_at":"2027-01-02T10:00:00.123456Z","block_id"`, 1)
+	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
+		contract, err := testserver.TourContractOf(fmt.Sprintf("https://example.com/dispatch-v%d.json", version), testserver.CommittedOpenAPIOf(t, version))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if member := apitest.OpenAPIAt(contract.Document, "components", "schemas", "DecisionReading", "properties", "created_at"); member["format"] != "date-time" {
+			t.Errorf("the committed v%d DecisionReading declares created_at as %v, want a date-time", version, member)
+		}
+		schema, err := contract.CompileAt("components", "schemas", "DecisionReading")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, reading := range map[string]string{
+			"a reading of the previous build, with no created_at": previous,
+			"a reading of this build, with its created_at":        current,
+		} {
+			value, err := jsonschema.UnmarshalJSON(strings.NewReader(reading))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := schema.Validate(value); err != nil {
+				t.Errorf("the committed v%d DecisionReading refuses %s, %s: %v", version, name, reading, err)
+			}
+		}
+	})
+}
