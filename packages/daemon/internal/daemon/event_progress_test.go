@@ -579,9 +579,6 @@ func (h *eventProgressRequest) pending(ctx context.Context) error {
 	if err := context.Cause(ctx); err != nil {
 		return fmt.Errorf("the daemon's model totals request ended: %w", err)
 	}
-	if h.returned.Load() {
-		return errTotalsTransportReturned
-	}
 	return nil
 }
 
