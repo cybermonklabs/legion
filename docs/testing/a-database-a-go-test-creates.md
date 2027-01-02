@@ -127,7 +127,7 @@ A run of one test by name looks for the template even if the test opens no datab
 The listener's `TestMain` requests lazy templates so parts that open no database build no template.
 The reference excerpt comparisons clone a solo starting schema by the executable's content, so identical builds share migration work, not test writes.
 
-Under Bazel's `postgres_dispatch` service (`DISPATCH_TEST_BAZEL_TEMPLATE=1`) the server already holds the template ([how it is made](bazel-test-services.md)), so what follows about a process that makes or drops a server template does not apply.
+Under Bazel's `postgres_dispatch` and `postgres_large` services (`DISPATCH_TEST_BAZEL_TEMPLATE=1`) the server already holds the template ([how it is made](bazel-test-services.md)), so what follows about a process that makes or drops a server template does not apply.
 There a run that finds no template of its own digest, closed to connections, fails before its first test, a lazy suite too, and never makes one; `go test -list` skips the check.
 
 A process that finds the template uses it at once.
@@ -203,6 +203,7 @@ The size split applies to every open: a test's tables stay at or below the bound
 `DISPATCH_TEST_WITHOUT_OWABLE_INDEXES=1` gives a test a database as a deployment's is while the background job still owes the indexes of the marked builds (`store.Store.OwableIndexes`), so the server's reads of their tables, and the migrations after them, run without those indexes.
 Only a test binary built with `-tags testhooks` honours it, as every Bazel target of the module is; one built without the tag ends at its start when the variable is set.
 Under it each template `storetest` builds drops each of those indexes once it is built: Open's after its search indexes and retirements, the store package's newest (`storetest.ServerTemplate`) after its search indexes, and each `OpenFrom`, `Filled` and `Built` template after its migrate, `Fill` or `Build`.
+Where such an index replaces a retired one (`store.RetiredIndexes`), the retired one is built again first, since a deployment's stands until its replacement is built.
 Each writes one line to stderr, `storetest: dropped <n> of the <m> owable indexes from <name>`.
 The name of each such template of Open's and of the store package's newest version ends in `_no_owable`, so it never stands in for one that holds the indexes, and neither kind's sweep drops the other.
 Each database `Open`, `OpenFrom`, `OpenFilled` and `OpenBuilt` hand out is read once opened, and its test fails, naming the index, where an owable index stands on it; `storetest.DropOwableIndexes` drops them again after a test applies more migrations.

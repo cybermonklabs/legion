@@ -2105,7 +2105,7 @@ test("an Agent reply on a phone keeps its row, drawn read, and its reading view,
     expect(inboxThreadReads()).toBe(1);
     await user.click(shortRow("agent:message-1"));
     const view = within(await screen.findByTestId("inbox-reading-view"));
-    const box = await view.findByRole("textbox", { name: "Comment" });
+    const box = await view.findByRole("textbox", { name: "Reply" });
     await user.click(box);
     await user.paste("Another thought");
     const send = view.getByRole("button", { name: "Send" });
