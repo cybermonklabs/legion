@@ -2793,6 +2793,10 @@ func asPublished(event model.Event) (published model.Event, asksUnfollow bool) {
 }
 
 func ownerSubjects(event model.Event, item contracts.Envelope) []string {
+	if feed, err := model.ControllerFeed.Payload(event); event.Type == model.ControllerFeedEventType && err == nil && event.Project == "FEEDA" &&
+		len(feed.Changes) > 0 && feed.Changes[0].Kind == "created" && strings.HasSuffix(feed.Text, ": Publish the integration report") {
+		return []string{contracts.DispatchIssueSubject(event.Project, feed.Changes[0].Issue, event.Type)}
+	}
 	if event.Type == model.ControllerFeedEventType || event.Type == model.CheckInChanged {
 		return nil
 	}
