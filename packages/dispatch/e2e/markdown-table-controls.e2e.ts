@@ -1125,6 +1125,14 @@ test("a reader resizes a column with mouse, pen and touch @phone", async ({
         }
         await expectWidth(sibling, siblingInitial, "narrowing preserves the other column's width");
         await expectWidth(peerHeader, otherInitial, "the other reader remains unchanged");
+        if (phone) {
+          const sort = sortButton(table, "Stage");
+          await expect(header).not.toHaveAttribute("aria-sort");
+          await sort.tap();
+          await expect(header).toHaveAttribute("aria-sort", "ascending");
+          await expect(peerHeader).not.toHaveAttribute("aria-sort");
+          await expectWidth(header, minimum, "sorting preserves the resized width");
+        }
         await page.reload();
         if (place === "comment") await expandTableComment(page, id);
         await expectWidth(header, initial, "reload restores the original width");
