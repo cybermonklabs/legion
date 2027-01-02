@@ -26,7 +26,7 @@ func (c targetCopy) answerBytes(t *testing.T, path string) int64 {
 func TestAListIsReadWithTheQueriesWhoseAnswersHaveProductionsSizes(t *testing.T) {
 	t.Parallel()
 	c := writeTargetCopy(t)
-	for i := range 24 {
+	for i := range 60 {
 		editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues", "alice",
 			map[string]any{"project": "ED", "title": fmt.Sprintf("Child %d of the drain", i), "parent": "ED-1", "force": true, "spec": "# Spec\n\nThe lane drains.\n"})
 	}
@@ -50,7 +50,7 @@ func (c targetCopy) wantProductionsSizes(t *testing.T, mount, smallPath, largePa
 	route := itemsRoute(mount)
 	route.Requests, route.Answers = 100, mixItemAnswers{Lines: 100, P50: small, P90: large, P95: large}
 	mr, d := c.drawerWith(t, itemsOptions(itemsOf(t, route)), itemsMix(mount),
-		copyRecord{Multiple: 1, ProjectSpans: []copyProjectSpan{{Project: "ED", Issues: 27}}})
+		copyRecord{Multiple: 1, ProjectSpans: []copyProjectSpan{{Project: "ED", Issues: 63}}})
 	if err := d.s.measureSizedReads(t.Context(), newAPI(c.server.URL, mixAgentToken, 1), []string{traceSession}, newLogger("test", io.Discard)); err != nil {
 		t.Fatal(err)
 	}

@@ -224,9 +224,13 @@ func (s *mixSetup) referenceQuery(r *rand.Rand) string {
 	return query
 }
 
+// referencesInForm gives the query of a read in one form. Only the web app names a view, and it asks for the links to a node, of every kind.
 func referencesInForm(query, form string) string {
-	if strings.HasPrefix(form, "view=") {
-		return strings.TrimSuffix(query, mixReferencedIssueKinds)
+	if !strings.HasPrefix(form, "view=") {
+		return query
 	}
-	return query
+	if node, from := strings.CutPrefix(query, "from="); from {
+		return "to=" + node
+	}
+	return strings.TrimSuffix(query, mixReferencedIssueKinds)
 }
