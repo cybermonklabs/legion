@@ -7,9 +7,15 @@ export interface ListPage<Row> {
   readonly total: number;
 }
 
+export interface LinkedListPage<Row> extends ListPage<Row> {
+  readonly next: string | null;
+}
+
 export class WholeListUnread extends Error {}
 
 type ReadPage<Row> = (page: { limit: number; offset: number }) => Promise<ListPage<Row>>;
+
+type ReadLinkedPage<Row> = (next: string | undefined) => Promise<LinkedListPage<Row>>;
 
 async function readOnce<Row>(
   readPage: ReadPage<Row>,
@@ -42,14 +48,47 @@ async function readOnce<Row>(
   }
 }
 
-export async function everyRow<Row>(
+async function followOnce<Row>(
+  readPage: ReadLinkedPage<Row>,
+  keyOf: (row: Row) => string
+): Promise<Row[] | undefined> {
+  const first = await readPage(undefined);
+  const rows = [...(first.items ?? [])];
+  for (let { next } = first; next; ) {
+    const page = await readPage(next);
+    const items = page.items ?? [];
+    rows.push(...items);
+    if (page.total !== first.total || items.length === 0 || rows.length > page.total) {
+      return undefined;
+    }
+    next = page.next;
+  }
+  return new Set(rows.map(keyOf)).size === first.total ? rows : undefined;
+}
+
+async function wholeReading<Row>(
+  readOnceMore: () => Promise<Row[] | undefined>,
+  keptChanging: string
+): Promise<Row[]> {
+  for (let reading = 0; reading < WHOLE_LIST_READINGS; reading += 1) {
+    const rows = await readOnceMore();
+    if (rows !== undefined) return rows;
+  }
+  throw new WholeListUnread(keptChanging);
+}
+
+export function everyRow<Row>(
   readPage: ReadPage<Row>,
   keyOf: (row: Row) => string,
   keptChanging: string
 ): Promise<Row[]> {
-  for (let reading = 0; reading < WHOLE_LIST_READINGS; reading += 1) {
-    const rows = await readOnce(readPage, keyOf);
-    if (rows !== undefined) return rows;
-  }
-  throw new WholeListUnread(keptChanging);
+  return wholeReading(() => readOnce(readPage, keyOf), keptChanging);
+}
+
+export function everyLinkedRow<Row>(
+  readPage: ReadLinkedPage<Row>,
+  keyOf: (row: Row) => string,
+  keptChanging: string
+): Promise<Row[]> {
+  return wholeReading(() => followOnce(readPage, keyOf), keptChanging);
 }

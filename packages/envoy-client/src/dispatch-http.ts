@@ -194,7 +194,12 @@ import { lazySchema } from "@legion/contracts/lazy-schema";
 import { errorClass, isCleanUrl, requestForText, urlForText } from "@legion/contracts/log-text";
 import { canonicalRepo } from "@legion/contracts/repo";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
-import { everyRow, type ListPage } from "@legion/contracts/whole-list";
+import {
+  everyLinkedRow,
+  everyRow,
+  type LinkedListPage,
+  type ListPage,
+} from "@legion/contracts/whole-list";
 import { z } from "zod";
 import { version as envoyClientVersion } from "../package.json" with { type: "json" };
 import { type ApproveRoute, credentialDeadline, type RequestCredential } from "./bearer";
@@ -674,6 +679,13 @@ export function listMoved(path: readonly string[]): string {
   return (
     `The list /${path.join("/")} changed during each of ${LIST_READINGS} readings, ` +
     "so this command did not read all of it. Run the command again."
+  );
+}
+
+function queryOf(next: string): Record<string, string[]> {
+  const { searchParams } = new URL(next, "http://dispatch");
+  return Object.fromEntries(
+    [...searchParams.keys()].map((name) => [name, searchParams.getAll(name)])
   );
 }
 
@@ -1557,15 +1569,17 @@ export async function tokenNotLive(response: Response): Promise<boolean> {
   }
 }
 
-function whyNotAPage(answer: unknown): string | undefined {
+type PageCount = "total" | "limit" | "offset";
+
+function whyNotAPage(answer: unknown, counts: readonly PageCount[]): string | undefined {
   let what: string;
   if (answer === null || typeof answer !== "object") {
     what = answer === null ? "null" : `a ${typeof answer}`;
   } else {
     const fields = answer as Partial<Record<keyof IssueListPageV2, unknown>>;
     const lacking = [
-      ...(Array.isArray(fields.items) ? [] : ["an items array"]),
-      ...(["total", "limit", "offset"] as const)
+      ...(fields.items === null || Array.isArray(fields.items) ? [] : ["an items array"]),
+      ...counts
         .filter((name) => typeof fields[name] !== "number")
         .map((name) => `a numeric ${name}`),
     ];
@@ -1905,27 +1919,25 @@ export class DispatchClient {
     page: IssuePageRequest,
     read: AsOfRead = {}
   ): Promise<CountedIssuePage> {
-    const path = ["api", "v2", "issues"];
-    const query = { ...options, limit: page.limit, offset: page.offset };
-    const answer: unknown = await this.#read(path, query, read);
-    const refusal = whyNotAPage(answer);
-    if (refusal === undefined) return answer as CountedIssuePage;
-    const url = requestForText(
-      this.#baseUrl,
-      this.#url(path, query, read.asOf),
-      DISPATCH_URL_SETTING
-    );
-    throw new Error(
-      `GET ${url} asked for a page ({items, total, limit, offset}) and got ${refusal}`
-    );
+    const { limit, offset } = page;
+    return this.#listPage(["api", "v2", "issues"], { ...options, limit, offset }, read, [
+      "total",
+      "limit",
+      "offset",
+    ]);
   }
 
   async listAllIssues(options: ListIssuesOptions, read: AsOfRead = {}): Promise<IssueListItemV2[]> {
-    return this.#everyRow<IssueListItemV2>(
-      ["api", "v2", "issues"],
+    const path = ["api", "v2", "issues"];
+    return everyLinkedRow<IssueListItemV2>(
+      (next) =>
+        this.#listPage<LinkedListPage<IssueListItemV2>>(
+          path,
+          next === undefined ? { ...options, limit: LIST_PAGE } : queryOf(next),
+          read
+        ),
       ({ key }) => key,
-      options,
-      read
+      listMoved(path)
     );
   }
 
@@ -3767,8 +3779,12 @@ export class DispatchClient {
   async #everyHolderByNext(first: HoldersPagedByNext): Promise<LinkHolder[]> {
     const holders = [...(first.items ?? [])];
     for (let { next } = first; next; ) {
-      const query = Object.fromEntries(new URL(next, this.#baseUrl).searchParams);
-      const page = await this.#json<HoldersPagedByNext>("GET", LINKS_PATH, undefined, query);
+      const page = await this.#json<HoldersPagedByNext>(
+        "GET",
+        LINKS_PATH,
+        undefined,
+        queryOf(next)
+      );
       holders.push(...(page.items ?? []));
       next = page.next;
     }
@@ -3887,7 +3903,7 @@ export class DispatchClient {
     read: AsOfRead = {}
   ): Promise<T[]> {
     return everyRow(
-      ({ offset }) => this.#listPage<T>(path, query, offset, read),
+      (page) => this.#listPage<ListPage<T>>(path, { ...query, ...page }, read),
       keyOf,
       listMoved(path)
     );
@@ -3898,7 +3914,10 @@ export class DispatchClient {
     let listed: number | undefined;
     for (let reading = 1; reading <= LIST_READINGS; reading++) {
       for (let offset = 0; offset === 0 || offset < (listed ?? 0); offset += LIST_PAGE) {
-        const { items, total } = await this.#listPage<Subscriber>(path, {}, offset);
+        const { items, total } = await this.#listPage<ListPage<Subscriber>>(path, {
+          limit: LIST_PAGE,
+          offset,
+        });
         if (total !== listed || found.size > total) found.clear();
         listed = total;
         for (const row of items ?? []) found.set(row.session_id, row);
@@ -3913,8 +3932,23 @@ export class DispatchClient {
     throw new Error(listMoved(path));
   }
 
-  #listPage<T>(path: readonly string[], query: object, offset: number, read: AsOfRead = {}) {
-    return this.#read<ListPage<T>>(path, { ...query, limit: LIST_PAGE, offset }, read);
+  async #listPage<Page>(
+    path: readonly string[],
+    query: object,
+    read: AsOfRead = {},
+    counts: readonly PageCount[] = ["total"]
+  ): Promise<Page> {
+    const answer: unknown = await this.#read(path, query, read);
+    const refusal = whyNotAPage(answer, counts);
+    if (refusal === undefined) return answer as Page;
+    const url = requestForText(
+      this.#baseUrl,
+      this.#url(path, query, read.asOf),
+      DISPATCH_URL_SETTING
+    );
+    throw new Error(
+      `GET ${url} asked for a page ({items, total, limit, offset}) and got ${refusal}`
+    );
   }
 
   async specCheckResults(

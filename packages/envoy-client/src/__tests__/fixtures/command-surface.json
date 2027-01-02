@@ -2404,7 +2404,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v2/issues?limit=200&offset=0&project=CORE&status=todo",
+          "path": "/api/v2/issues?limit=200&project=CORE&status=todo",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",

@@ -406,11 +406,9 @@ describe("DispatchClient", () => {
     );
 
     expect(read.map(({ key }) => key)).toEqual(rows.map(({ key }) => key));
-    const list = "/api/v2/issues?project=DSP&status=needs_review&limit=200";
-    expect(urls).toEqual([
-      `${list}&offset=0&as_of=2026-11-10T12%3A00%3A00Z`,
-      `${list}&offset=199&as_of=2026-11-10T12%3A00%3A00Z`,
-    ]);
+    const first =
+      "/api/v2/issues?project=DSP&status=needs_review&limit=200&as_of=2026-11-10T12%3A00%3A00Z";
+    expect(urls).toEqual([first, `${first}&page_token=200`]);
     expect(cuts).toEqual(["2026-11-10T12:00:00Z", "2026-11-10T12:00:00Z"]);
   });
 
@@ -1754,14 +1752,14 @@ describe("DispatchClient", () => {
     expect(requests.map((request) => request.url)).toEqual([
       `${configured}/api/v2/issues/DSP-1?exclude=artifacts`,
       `${configured}/api/v2/issues?limit=2&offset=0`,
-      `${configured}/api/v2/issues?limit=200&offset=0`,
+      `${configured}/api/v2/issues?limit=200`,
       `${configured}/api/v2/issues/DSP-1/messages`,
       `${configured}/api/v2/artifacts/a-1/reviews`,
     ]);
     const shown = `the configured Dispatch URL ${URL_NOT_PRINTED}`;
     expect(messages[0]).toStartWith(`GET ${shown} answered 502 Bad Gateway with a body`);
     expect(messages[1]).toStartWith(`GET ${shown} asked for a page`);
-    expect(messages[2]).toBe("Dispatch returned an invalid list.");
+    expect(messages[2]).toStartWith(`GET ${shown} asked for a page`);
     expect(messages[3]).toStartWith(`POST ${shown} was made, but its answer was lost`);
     expect(messages[4]).toStartWith(
       `Dispatch at ${shown} answered no route for ` +
