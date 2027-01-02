@@ -225,7 +225,9 @@ def campaign(args):
                                       plain_states, trace=True)
         assert modes <= events.keys(), (mode, events)
         for kind in sorted(events):
-            points = ordinals(events[kind], args.all_points)
+            points = ordinals(events[kind], args.all_points)[args.part_index::args.part_count]
+            if not points:
+                continue
             ks = set()
             for point in points:
                 _, _, k = run_case(loader, base, args.directory / "injected", args.hooks, mode, plain_states,
@@ -239,8 +241,9 @@ def campaign(args):
         # timer after the child has finished and logged its first transaction.
         ks = set()
         misses = 0
-        for _ in range(args.external):
-            delay = rng.uniform(0.00005, elapsed / 2_000_000_000)
+        delays = [rng.uniform(0.00005, elapsed / 2_000_000_000) for _ in range(args.external)]
+        delays = delays[args.part_index::args.part_count]
+        for delay in delays:
             for _ in range(4):
                 _, _, k = run_case(loader, base, args.directory / "external", args.production, mode,
                                    plain_states, delay=delay)
@@ -251,8 +254,7 @@ def campaign(args):
                 delay /= 4
             else:
                 raise AssertionError(f"{mode}: driver finished before four successive external kills")
-        assert args.external > 0
-        print(f"{mode} external SIGKILL: {args.external} recovered; commit logs {sorted(ks)}; "
+        print(f"{mode} external SIGKILL: {len(delays)} recovered; commit logs {sorted(ks)}; "
               f"finished before signal: {misses}", flush=True)
     loader.close()
     assert initial_hash == file_digest(base)
@@ -476,6 +478,8 @@ def main():
     test.add_argument("--journal", choices=("wal", "delete"))
     test.add_argument("--external", type=int, default=8)
     test.add_argument("--all-points", action="store_true")
+    test.add_argument("--part-index", type=int, default=0)
+    test.add_argument("--part-count", type=int, default=1)
     test = sub.add_parser("control")
     test.add_argument("extension", type=Path)
     test.add_argument("directory", type=Path)
@@ -495,6 +499,8 @@ def main():
     drive.add_argument("journal", choices=("wal", "delete"))
     drive.add_argument("commit_log", type=Path)
     args = parser.parse_args()
+    if args.command == "campaign" and not 0 <= args.part_index < args.part_count <= args.external:
+        parser.error("the partition index must start at zero and the partition count must fit the external kills")
     if args.command == "drive":
         driver(args)
     elif args.command == "coherence-child":
