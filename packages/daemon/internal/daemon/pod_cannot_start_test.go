@@ -1024,7 +1024,7 @@ func TestAnIssuePodWaitingForCapacityTellsTheControllerOnce(t *testing.T) {
 	}
 }
 
-func TestCapacityWaitsCountWithoutRepeatingThePodNotice(t *testing.T) {
+func TestCapacityWaitsTellTheProjectControllerAfterEachStreak(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	const issue = "LEGION-1"
@@ -1077,11 +1077,11 @@ func TestCapacityWaitsCountWithoutRepeatingThePodNotice(t *testing.T) {
 	}
 	lastNotice := func(detail string) {
 		t.Helper()
-		var reason string
-		err := r.pool.QueryRow(ctx, `select payload->>'reason' from outbox where payload->>'kind' = $1 order by id desc limit 1`,
-			record.InfrastructureFailuresNotice).Scan(&reason)
-		if err != nil || !strings.Contains(reason, detail) || strings.Contains(reason, "Insufficient cpu") {
-			t.Fatalf("general notice=%q, %v; want the non-capacity failure %q", reason, err, detail)
+		var gotIssue, reason string
+		err := r.pool.QueryRow(ctx, `select issue, payload->>'reason' from outbox where payload->>'kind' = $1 order by id desc limit 1`,
+			record.InfrastructureFailuresNotice).Scan(&gotIssue, &reason)
+		if err != nil || gotIssue != issue || !strings.Contains(reason, detail) {
+			t.Fatalf("general notice for %q: %q, %v; want issue %q and reason containing %q", gotIssue, reason, err, issue, detail)
 		}
 	}
 	fail("an older registration refused")
@@ -1090,9 +1090,9 @@ func TestCapacityWaitsCountWithoutRepeatingThePodNotice(t *testing.T) {
 	wait()
 	wait()
 	want(5, 0)
-	wait()
+	fail("the sixth failure was a registration refusal")
 	want(6, 1)
-	lastNotice("the latest registration refused")
+	lastNotice("the sixth failure was a registration refusal")
 	fail("a later failure after the notice")
 	want(6, 1)
 
@@ -1102,13 +1102,16 @@ func TestCapacityWaitsCountWithoutRepeatingThePodNotice(t *testing.T) {
 	c.State, c.LastReady, c.InfrastructureChanged = supervise.StateReady, r.now.Add(time.Second), true
 	put()
 	c.State = supervise.StateQueued
-	for range 6 {
+	want(0, 1)
+	for range 5 {
 		wait()
 	}
-	want(6, 1)
-	fail("the first non-capacity failure after Ready")
+	want(5, 1)
+	wait()
 	want(6, 2)
-	lastNotice("the first non-capacity failure after Ready")
+	lastNotice("Insufficient cpu")
+	wait()
+	want(6, 2)
 	fail("a second failure after the notice")
 	want(6, 2)
 	if got := controllerNoticeRows(t, r.pool); got != 3 {

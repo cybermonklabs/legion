@@ -1874,7 +1874,7 @@ func (r *Runtime) createSandbox(ctx context.Context, l launch) (*sandbox, error)
 		"value", classValue(want.high()), "counter", strconv.FormatInt(want.counter(), 10), "cause", want.cause())
 	if err != nil {
 		r.warnMarkRefusal(err, fields)
-		return nil, &createAnswer{err: err}
+		return nil, &createAnswer{err: launchRequestError(ctx, fault.KubeSandboxCreate, err)}
 	}
 	if want.high() {
 		r.log.Info(markWrittenLine, fields...)
@@ -2121,7 +2121,7 @@ func (r *Runtime) setLaunchRunning(ctx context.Context, l launch, last *sandbox,
 	backs, backFenced := 0, false
 	for {
 		if !backFenced {
-			patched, err := resend(ctx, r, "patch sandboxes "+last.Name, func() (*sandbox, error) {
+			patched, err := resend(ctx, r, fault.KubeSandboxPatch, "patch sandboxes "+last.Name, func() (*sandbox, error) {
 				return r.sendMark(ctx, fence, runningOps(fence, settled))
 			})
 			if err == nil {

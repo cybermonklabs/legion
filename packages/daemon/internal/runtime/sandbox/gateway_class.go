@@ -375,12 +375,13 @@ func (r *Runtime) sendMark(ctx context.Context, s *sandbox, ops []jsonPatchOp) (
 	if err != nil {
 		return nil, err
 	}
-	return markAnswered(r.marks.Patch(types.JSONPatchType).Namespace(r.namespace).Resource(sandboxGVR.Resource).Name(s.Name).
+	written, err := markAnswered(r.marks.Patch(types.JSONPatchType).Namespace(r.namespace).Resource(sandboxGVR.Resource).Name(s.Name).
 		Body(body).MaxRetries(0).Do(ctx))
+	return written, launchRequestError(ctx, fault.KubeSandboxPatch, err)
 }
 
 func (r *Runtime) readMarkSandbox(ctx context.Context, name string) (*sandbox, bool, error) {
-	s, err := resend(ctx, r, "get sandboxes "+name, func() (*sandbox, error) {
+	s, err := resend(ctx, r, fault.KubeSandboxGet, "get sandboxes "+name, func() (*sandbox, error) {
 		return markAnswered(r.marks.Get().Namespace(r.namespace).Resource(sandboxGVR.Resource).Name(name).MaxRetries(0).Do(ctx))
 	})
 	if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {

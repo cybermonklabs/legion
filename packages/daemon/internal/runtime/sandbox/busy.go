@@ -28,8 +28,16 @@ func isLaunch(ctx context.Context) bool {
 	return ctx.Value(apiRetryKey{}) == "launch"
 }
 
-func resend[T any](ctx context.Context, r *Runtime, what string, send func() (T, error)) (T, error) {
-	answer, err := send()
+func launchRequestError(ctx context.Context, op fault.Op, err error) error {
+	if !isLaunch(ctx) {
+		return err
+	}
+	return fault.KubernetesLaunchError(op, err)
+}
+
+func resend[T any](ctx context.Context, r *Runtime, op fault.Op, what string, send func() (T, error)) (answer T, err error) {
+	defer func() { err = launchRequestError(ctx, op, err) }()
+	answer, err = send()
 	operation, _ := ctx.Value(apiRetryKey{}).(string)
 	if operation == "" || !fault.Kubernetes(fault.KubeResend, err).RecognizedTransient() {
 		return answer, err
@@ -87,37 +95,37 @@ type patientObjects struct {
 }
 
 func (p patientObjects) Get(ctx context.Context, name string, opts metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-	return resend(ctx, p.r, "get "+p.resource+" "+name, func() (*unstructured.Unstructured, error) {
+	return resend(ctx, p.r, fault.KubeSandboxGet, "get "+p.resource+" "+name, func() (*unstructured.Unstructured, error) {
 		return p.ResourceInterface.Get(ctx, name, opts, subresources...)
 	})
 }
 
 func (p patientObjects) List(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
-	return resend(ctx, p.r, "list "+p.resource, func() (*unstructured.UnstructuredList, error) {
+	return resend(ctx, p.r, fault.KubeSandboxList, "list "+p.resource, func() (*unstructured.UnstructuredList, error) {
 		return p.ResourceInterface.List(ctx, opts)
 	})
 }
 
 func (p patientObjects) Create(ctx context.Context, obj *unstructured.Unstructured, opts metav1.CreateOptions, subresources ...string) (*unstructured.Unstructured, error) {
-	return resend(ctx, p.r, "create "+p.resource+" "+obj.GetName(), func() (*unstructured.Unstructured, error) {
+	return resend(ctx, p.r, fault.KubeSandboxCreate, "create "+p.resource+" "+obj.GetName(), func() (*unstructured.Unstructured, error) {
 		return p.ResourceInterface.Create(ctx, obj, opts, subresources...)
 	})
 }
 
 func (p patientObjects) Update(ctx context.Context, obj *unstructured.Unstructured, opts metav1.UpdateOptions, subresources ...string) (*unstructured.Unstructured, error) {
-	return resend(ctx, p.r, "update "+p.resource+" "+obj.GetName(), func() (*unstructured.Unstructured, error) {
+	return resend(ctx, p.r, fault.KubeSandboxUpdate, "update "+p.resource+" "+obj.GetName(), func() (*unstructured.Unstructured, error) {
 		return p.ResourceInterface.Update(ctx, obj, opts, subresources...)
 	})
 }
 
 func (p patientObjects) Patch(ctx context.Context, name string, pt types.PatchType, data []byte, opts metav1.PatchOptions, subresources ...string) (*unstructured.Unstructured, error) {
-	return resend(ctx, p.r, "patch "+p.resource+" "+name, func() (*unstructured.Unstructured, error) {
+	return resend(ctx, p.r, fault.KubeSandboxPatch, "patch "+p.resource+" "+name, func() (*unstructured.Unstructured, error) {
 		return p.ResourceInterface.Patch(ctx, name, pt, data, opts, subresources...)
 	})
 }
 
 func (p patientObjects) Delete(ctx context.Context, name string, opts metav1.DeleteOptions, subresources ...string) error {
-	_, err := resend(ctx, p.r, "delete "+p.resource+" "+name, func() (struct{}, error) {
+	_, err := resend(ctx, p.r, fault.KubeSandboxDelete, "delete "+p.resource+" "+name, func() (struct{}, error) {
 		return struct{}{}, p.ResourceInterface.Delete(ctx, name, opts, subresources...)
 	})
 	return err
@@ -151,25 +159,25 @@ type patientSecrets struct {
 }
 
 func (s patientSecrets) Get(ctx context.Context, name string, opts metav1.GetOptions) (*corev1.Secret, error) {
-	return resend(ctx, s.r, "get secrets "+name, func() (*corev1.Secret, error) {
+	return resend(ctx, s.r, fault.KubeSecretGet, "get secrets "+name, func() (*corev1.Secret, error) {
 		return s.SecretInterface.Get(ctx, name, opts)
 	})
 }
 
 func (s patientSecrets) Create(ctx context.Context, secret *corev1.Secret, opts metav1.CreateOptions) (*corev1.Secret, error) {
-	return resend(ctx, s.r, "create secrets "+secret.Name, func() (*corev1.Secret, error) {
+	return resend(ctx, s.r, fault.KubeSecretCreate, "create secrets "+secret.Name, func() (*corev1.Secret, error) {
 		return s.SecretInterface.Create(ctx, secret, opts)
 	})
 }
 
 func (s patientSecrets) Update(ctx context.Context, secret *corev1.Secret, opts metav1.UpdateOptions) (*corev1.Secret, error) {
-	return resend(ctx, s.r, "update secrets "+secret.Name, func() (*corev1.Secret, error) {
+	return resend(ctx, s.r, fault.KubeSecretUpdate, "update secrets "+secret.Name, func() (*corev1.Secret, error) {
 		return s.SecretInterface.Update(ctx, secret, opts)
 	})
 }
 
 func (s patientSecrets) Delete(ctx context.Context, name string, opts metav1.DeleteOptions) error {
-	_, err := resend(ctx, s.r, "delete secrets "+name, func() (struct{}, error) {
+	_, err := resend(ctx, s.r, fault.KubeSecretDelete, "delete secrets "+name, func() (struct{}, error) {
 		return struct{}{}, s.SecretInterface.Delete(ctx, name, opts)
 	})
 	return err
@@ -181,7 +189,17 @@ type patientPods struct {
 }
 
 func (p patientPods) Get(ctx context.Context, name string, opts metav1.GetOptions) (*corev1.Pod, error) {
-	return resend(ctx, p.r, "get pods "+name, func() (*corev1.Pod, error) {
+	return resend(ctx, p.r, fault.KubePodGet, "get pods "+name, func() (*corev1.Pod, error) {
 		return p.PodInterface.Get(ctx, name, opts)
 	})
+}
+
+func (p patientPods) List(ctx context.Context, opts metav1.ListOptions) (*corev1.PodList, error) {
+	pods, err := p.PodInterface.List(ctx, opts)
+	return pods, launchRequestError(ctx, fault.KubePodList, err)
+}
+
+func (p patientPods) Patch(ctx context.Context, name string, pt types.PatchType, data []byte, opts metav1.PatchOptions, subresources ...string) (*corev1.Pod, error) {
+	pod, err := p.PodInterface.Patch(ctx, name, pt, data, opts, subresources...)
+	return pod, launchRequestError(ctx, fault.KubePodUpdate, err)
 }

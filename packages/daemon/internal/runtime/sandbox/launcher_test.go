@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -17,15 +18,18 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func TestTheLauncherResolverAcceptsOnlyTheBoundRoleOfTheCurrentPod(t *testing.T) {
@@ -176,6 +180,92 @@ func TestABindingWriteConflictedTwiceFailsTheLaunch(t *testing.T) {
 	}
 	if served.Load() != 2 {
 		t.Fatalf("the conflict reactor served %d conflicts, want the write and its one retry", served.Load())
+	}
+}
+
+func TestASecondLauncherSecretConflictRetriesTheClaimWithoutCharging(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	spec := workerSpec(t)
+	name := SandboxName(spec.Claim)
+	secret := roleSecretName(name, spec.Role)
+	conflictSecretUpdates(g, secret, 2, func(*corev1.Secret) {})
+	g.launcher(spec.Claim)
+	machine, retry := sandboxRelaunchMachine(t, g, spec, supervise.Claim{
+		Token: spec.Claim, Project: spec.Project, Tree: spec.Tree, Issue: spec.Issue, Role: spec.Role, State: supervise.StateQueued,
+	}, time.Minute)
+
+	err := machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim})
+	if !apierrors.IsConflict(err) || !strings.Contains(err.Error(), "bind its role launchers to the new pod") {
+		t.Fatalf("start = %v, want the Secret binding conflict", err)
+	}
+	got := machine.Claim()
+	f := got.InfrastructureFailure
+	if got.State != supervise.StateLaunching || got.Budgets != (supervise.Budgets{}) || got.Locator != nil ||
+		f == nil || f.Stage != fault.LaunchWorker || f.Boundary != fault.KubernetesBoundary ||
+		f.Class != fault.Transient.String() || f.Code != "Conflict" || f.Cause != supervise.CauseLaunchRefused ||
+		!strings.Contains(f.Detail, "the object has been modified") {
+		t.Fatalf("start left state %s, budgets %+v, locator %+v, failure %+v; want a transient Secret conflict with no charge", got.State, got.Budgets, got.Locator, f)
+	}
+	if retry.fire == nil {
+		t.Fatal("no relaunch is scheduled after the second Secret update conflict")
+	}
+
+	retry.fire()
+	got = machine.Claim()
+	if got.Locator == nil || got.Locator.Sandbox == nil || got.Budgets != (supervise.Budgets{}) ||
+		commandsOf(g.sent(spec.Claim)) != "start 2" {
+		t.Fatalf("retry left locator %+v, budgets %+v, launcher commands %q; want generation 2 started without a charge",
+			got.Locator, got.Budgets, commandsOf(g.sent(spec.Claim)))
+	}
+	if bound := g.secret(secret).Annotations[launcherPodUIDAnnotation]; bound != got.Locator.Sandbox.PodUID {
+		t.Fatalf("the retried Secret binds pod %q, want %q", bound, got.Locator.Sandbox.PodUID)
+	}
+}
+
+func TestALauncherSecretAPIRefusalRecordsAnUnchargedInfrastructureFailure(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		err  error
+		code string
+	}{
+		{"Unauthorized", apierrors.NewUnauthorized("the daemon's Kubernetes login was refused"), "Unauthorized"},
+		{"Unknown status", &apierrors.StatusError{ErrStatus: metav1.Status{
+			Status: metav1.StatusFailure, Code: http.StatusTeapot, Message: "the API returned an unrecognized failure",
+		}}, "418"},
+		{"Unrecognized client error", errors.New("the Kubernetes client failed before reading a response"), "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil)
+			spec := workerSpec(t)
+			secret := roleSecretName(SandboxName(spec.Claim), spec.Role)
+			g.kube.PrependReactor("update", "secrets", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+				if a.(k8stesting.UpdateAction).GetObject().(*corev1.Secret).Name == secret {
+					return true, nil, tc.err
+				}
+				return false, nil, nil
+			})
+			g.launcher(spec.Claim)
+			machine, retry := sandboxRelaunchMachine(t, g, spec, supervise.Claim{
+				Token: spec.Claim, Project: spec.Project, Tree: spec.Tree, Issue: spec.Issue, Role: spec.Role, State: supervise.StateQueued,
+			}, time.Minute)
+
+			err := machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim})
+			got := machine.Claim()
+			f := got.PermanentInfrastructureFailure()
+			if !errors.Is(err, tc.err) || got.State != supervise.StateFailed || got.Budgets != (supervise.Budgets{}) ||
+				got.Locator != nil || retry.fire != nil || f == nil {
+				t.Fatalf("start = %v, state %s, budgets %+v, locator %+v, retry scheduled %t, failure %+v; want an uncharged permanent failure",
+					err, got.State, got.Budgets, got.Locator, retry.fire != nil, got.InfrastructureFailure)
+			}
+			if f.Stage != fault.LaunchWorker || f.Boundary != fault.KubernetesBoundary ||
+				f.Class != fault.Permanent.String() || f.Code != tc.code || f.Cause != supervise.CauseLaunchRefused ||
+				!strings.Contains(f.Detail, tc.err.Error()) || !strings.Contains(got.LastStartFailure, "secret_update") {
+				t.Fatalf("recorded failure %+v, last start failure %q; want the Secret update, class, code %s and cause of the launch failure", f, got.LastStartFailure, tc.code)
+			}
+		})
 	}
 }
 

@@ -1,6 +1,7 @@
 package fault
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"slices"
@@ -113,11 +114,11 @@ var kubeOperations = [...]ruleRow[error]{
 	{KubeProbePodLog, Log, kubeProbeRefusals},
 }
 
-var kubeResendOperations = [...]ruleRow[metav1.Status]{
-	{KubeResend, Architect, []rule[metav1.Status]{
-		{input: "admission_denied", class: Permanent, matches: func(s metav1.Status) bool {
-			return strings.Contains(s.Message, "denied the request")
-		}},
+var (
+	kubeAdmissionDenied = rule[metav1.Status]{input: "admission_denied", class: Permanent, matches: func(s metav1.Status) bool {
+		return strings.Contains(s.Message, "denied the request")
+	}}
+	kubeAPIOutages = []rule[metav1.Status]{
 		{input: "408, 429 or 500 and above without a reason", class: Transient, matches: func(s metav1.Status) bool {
 			return s.Reason == metav1.StatusReasonUnknown && httpoutage.Is(int(s.Code))
 		}, codeFrom: func(s metav1.Status) string { return strconv.Itoa(int(s.Code)) }},
@@ -126,12 +127,17 @@ var kubeResendOperations = [...]ruleRow[metav1.Status]{
 		kubeResendReason(metav1.StatusReasonServerTimeout, Transient, 0),
 		kubeResendReason(metav1.StatusReasonTimeout, Transient, 0),
 		kubeResendReason(metav1.StatusReasonServiceUnavailable, Transient, 0),
+	}
+)
+
+var kubeResendOperations = [...]ruleRow[metav1.Status]{
+	{KubeResend, Architect, slices.Concat([]rule[metav1.Status]{kubeAdmissionDenied}, kubeAPIOutages, []rule[metav1.Status]{
 		kubeResendReason(metav1.StatusReasonForbidden, Permanent, http.StatusForbidden),
 		kubeResendReason(metav1.StatusReasonNotFound, Gone, http.StatusNotFound),
 		kubeResendReason(metav1.StatusReasonConflict, Permanent, http.StatusConflict),
 		kubeResendReason(metav1.StatusReasonAlreadyExists, Permanent, 0),
 		kubeResendReason(metav1.StatusReasonInvalid, CallerFault, http.StatusUnprocessableEntity),
-	}},
+	})},
 }
 
 func kubeResendReason(reason metav1.StatusReason, class Class, fallback int32) rule[metav1.Status] {
@@ -157,12 +163,61 @@ func Kubernetes(op Op, err error) Error {
 	return classifyErrorValue(KubernetesBoundary, op, err, kubeOperations[:], err)
 }
 
-func KubernetesCode(err error) int32 {
+// KubernetesLaunchError classifies a Kubernetes request that prevented a worker launch.
+// The request's operation and the API outage rules determine whether it can be retried.
+// An unrecognized reply or request error is a permanent infrastructure failure.
+func KubernetesLaunchError(op Op, err error) error {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return err
+	}
+	var known *Error
+	if errors.As(err, &known) {
+		return err
+	}
+	return kubernetesLaunchFailure(op, err)
+}
+
+func kubernetesLaunchFailure(op Op, err error) *Error {
+	result := Kubernetes(op, err)
+	if status, ok := kubernetesStatus(err); ok {
+		if kubeAdmissionDenied.matches(status) {
+			result = classifyRuleValue(KubernetesBoundary, op, err, &kubeAdmissionDenied, status)
+		} else if result.Code == UnknownCode {
+			for _, outage := range kubeAPIOutages {
+				if outage.matches(status) {
+					result = classifyRuleValue(KubernetesBoundary, op, err, &outage, status)
+					break
+				}
+			}
+			if result.Code == UnknownCode {
+				if status.Reason != metav1.StatusReasonUnknown {
+					result.Code = string(status.Reason)
+				} else if status.Code != 0 {
+					result.Code = strconv.Itoa(int(status.Code))
+				}
+				result.Class = Permanent
+			}
+		}
+	} else if errors.Is(err, context.DeadlineExceeded) {
+		result.Class, result.Code = Transient, "DeadlineExceeded"
+	}
+	if !result.RecognizedTransient() {
+		result.Class = Permanent
+	}
+	return &result
+}
+
+func kubernetesStatus(err error) (metav1.Status, bool) {
 	var status apierrors.APIStatus
 	if errors.As(err, &status) {
-		return status.Status().Code
+		return status.Status(), true
 	}
-	return 0
+	return metav1.Status{}, false
+}
+
+func KubernetesCode(err error) int32 {
+	status, _ := kubernetesStatus(err)
+	return status.Code
 }
 
 func kubernetesOperations() []Operation {

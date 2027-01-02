@@ -50,15 +50,15 @@ func recordInfrastructureOutcome(ctx context.Context, tx pgx.Tx, c supervise.Cla
 	if issue == "" {
 		issue = project
 	}
-	reason := fmt.Sprintf("Six infrastructure failures in a row prevented workers from starting, registering or stopping. The last non-capacity failure was %s during %s (%s, %s, %s, %s): %s",
+	reason := fmt.Sprintf("The latest failure was %s during %s (%s, %s, %s, %s): %s",
 		c.Token, f.Stage, f.Boundary, f.Class, f.Code, f.Cause, f.Detail)
 	_, err = recordInfrastructureRunOutcome(ctx, tx, project, issue, reason, f.At)
 	return err
 }
 
 // RecordPodCapacityInfrastructureOutcome counts a capacity wait and returns the issue of any new general notice.
-func RecordPodCapacityInfrastructureOutcome(ctx context.Context, tx pgx.Tx, project string, at time.Time) (string, error) {
-	return recordInfrastructureRunOutcome(ctx, tx, strings.ToUpper(project), "", "", at)
+func RecordPodCapacityInfrastructureOutcome(ctx context.Context, tx pgx.Tx, project, issue, reason string, at time.Time) (string, error) {
+	return recordInfrastructureRunOutcome(ctx, tx, strings.ToUpper(project), issue, reason, at)
 }
 
 func recordInfrastructureRunOutcome(ctx context.Context, tx pgx.Tx, project, issue, reason string, at time.Time) (string, error) {
@@ -80,7 +80,7 @@ func recordInfrastructureRunOutcome(ctx context.Context, tx pgx.Tx, project, iss
 	}
 	body, err := json.Marshal(map[string]string{
 		"kind":   workerevent.InfrastructureFailureRunNotice,
-		"reason": reason,
+		"reason": "Six infrastructure failures in a row prevented workers from starting, registering or stopping. " + reason,
 	})
 	if err != nil {
 		return "", err
