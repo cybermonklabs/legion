@@ -601,10 +601,7 @@ create function verification_published(p_repo text, p_head text)
 returns table (check_run_id bigint, conclusion text, revision bigint, app_id bigint, completed_at timestamptz, posted boolean)
 language sql stable as $$
   select v.check_run_id, v.conclusion, v.decision_revision, v.app_id, v.posted_at,
-         exists (
-           select from verification_writer_scope s
-           where s.app_id = v.app_id and lower(p_repo) = any(s.repos))
-         and not exists (
+         not exists (
            select from pull_request_heads h
            join verification_owed o on o.issue_key = verification_pr_issue(h.repo, h.number)
            where lower(h.repo) = lower(p_repo) and h.head_sha = p_head and h.state = 'open')
