@@ -127,9 +127,9 @@ For rollback, read the journal with `drain_ids=true`. The newest row (greatest `
 `drained`, give this drain's `drain_id`, and have an `intended_at` at or after the start of this drain.
 If the row for that ID predates this drain or a later row has superseded it, set `drain:<id>`
 with a fresh ID and record when the new drain starts.
-The two reads that show what is in flight take
-`?repo=<owner/name>&day=<YYYY-MM-DD>` and answer for that one UTC day:
-`GET /api/v2/merge-bot/staging` and `GET /api/v2/merge-bot/journal`. Read them for each repository
+The two reads that show what is in flight answer for one repository and one UTC day:
+`dispatch merge-bot-staging --repo <owner/name> --day <YYYY-MM-DD> --json` and
+`GET /api/v2/merge-bot/journal?repo=<owner/name>&day=<YYYY-MM-DD>`. Read them for each repository
 the bot serves, for every UTC day it ran there in `stage`, `drain` or `land` mode. Nothing is in
 flight when no staging has a null `ended_at` and the journal's newest row is the drain's own
 `drained` row.
@@ -1230,7 +1230,7 @@ Staging records preserve ordered members, builds, pushes, cancellations, retries
 `merge_bot_stagings.departure_issues` records the issues selected for departure notices.
 Departure/comment records preserve their reporting outcome. Each member's stored endings derive its
 infrastructure retry deadline; the current staging API does not return those deadlines.
-`GET /api/v2/merge-bot/staging` returns GitHub base comparisons in each push's `base_runs`, with the run and attempt numbers.
+`dispatch merge-bot-staging --json` prints GitHub base comparisons in each push's `base_runs`, with the run and attempt numbers.
 For a build-service comparison, `build.result.base_runs` names each source by staging UUID and push number.
 An absent build-result list or an empty GitHub list means the verdict compared no base evidence.
 Each push also gives how it ended.
@@ -1257,7 +1257,7 @@ The tester keeps the last version of each Job that the manager's watch delivered
 A version in which the Job is complete or failed stays against a later version of the same Job that is neither, since a watch that opens again after a read can first deliver older changes.
 From the start of the manager's watch until the tester has read from the journal the runs that have no result, it also keeps the last version of each Job that the manager deletes, and after that read it keeps those versions only for the runs it read.
 A Job that the manager places on a cluster that `workers` does not name is refused: the tester journals `job_refused` with a reason that names that cluster and the workers, deletes the Job, and the run has no result, so the bot tests again.
-`GET /api/v2/merge-bot/staging` shows such a Job with `end` `lost` and that reason in `lost_reason`.
+`dispatch merge-bot-staging --json` shows such a Job with `end` `lost` and that reason in `lost_reason`.
 The tester journals the worker's copy of the Job, each pod it sees with the unique identifier of the pod's owner, and each pod's end with its containers' exit codes and termination messages, and journals the end again at each later change of the pod's phase or of its `test` container's end, so the record outlives the worker's cleanup.
 PostgreSQL's `jsonb` holds no NUL character, so the journal keeps each NUL in the text of an event's payload, such as a termination message or the log a cause copies, as U+FFFD.
 A pod's end that differs from the journaled one only there is the same end.
@@ -1284,7 +1284,7 @@ Without `native_platform`, the plan's query and the native parts' tests pass no 
 Each platform must name a `platform` target: Bazel refuses a config setting such as rules_go's `@rules_go//go/platform:linux_amd64` as a platform, and the Job fails.
 Each Bazel command of a plan or part Job starts Bazel's server with a 4 GiB heap, the heap main's CI gives the full CI graph: with the 1 GiB heap of the workspace's `.bazelrc`, the plan's query runs out of memory.
 The plan reads each target's label from `str(target)` in its compatibility query, because cquery's `target.label` names the target an alias names: an alias runs on a part by its own label, and a part runs only targets that the plan's queries listed.
-For each build-service push, `GET /api/v2/merge-bot/staging` returns the journaled Jobs, their accepted evidence and the verdict's `recorded_at` time.
+For each build-service push, `dispatch merge-bot-staging --json` prints the journaled Jobs, their accepted evidence and the verdict's `recorded_at` time.
 
 `merge_bot_merges` is the merge journal, with a row for each unit the bot lands, a pull request or
 a GitHub stack's unit. The bot writes the row before it posts `merge-bot` success on the unit's
@@ -1299,20 +1299,20 @@ The loop reads the staging it just advanced by repository and staging id, not by
 completed history. Ref retention walks a partial index of ended stagings with undeleted refs,
 ordered by repository, ending time and id.
 
-All four routes are read-only with respect to GitHub. Their `repo` is `owner/name`; `day` is a real
-UTC date in `YYYY-MM-DD` form.
+These reads write nothing to GitHub. Their `repo` is `owner/name`; `day` is a real UTC date in
+`YYYY-MM-DD` form.
 The [HTTP API reference](/legion/dispatch/reference/api/) describes each operation and its response.
 
 - `GET /api/v2/merge-bot/groups` reads proposals on that day, oldest first, including N and fixed
   reasons for omitted pull requests. For `stack_not_proven`, `own_readiness` gives `ready` or a
   readiness reason such as `ci_ok_not_passed`. Older rows omit the field. Issue rank and check
   details require access to the linked project.
-- `GET /api/v2/merge-bot/shadow` compares proposals with actual merge-group runs and queue reads.
+- `dispatch merge-bot-shadow` compares proposals with actual merge-group runs and queue reads.
   A run's cause comes from its run-cause record. Agreement needs the same base and ordered member
   heads. Missing membership, entry evidence or tests does not imply agreement. A reader who does not
   see every project reads no test name there: no record proves which pull requests a run tested.
-  Both `/groups` and `/shadow` return HTTP 410 `MERGE_BOT_DAY_NOT_KEPT` for a UTC day wholly before the
-  cutoff.
+  The groups and the shadow report answer HTTP 410 `MERGE_BOT_DAY_NOT_KEPT` for a UTC day wholly
+  before the cutoff.
 - `GET /api/internal/merge-bot/first-readiness`, for `merge-bot-check` alone, reads retained
   first-readiness evidence in `repo` for 1 to 100 comma-separated pull request `numbers`; both keys
   are required. The answer is `{items, total, next}`: one item for each requested pull request with
@@ -1321,12 +1321,14 @@ The [HTTP API reference](/legion/dispatch/reference/api/) describes each operati
   in `repo` at `at`, an RFC 3339 time (both keys required): the first group's pass time, the
   proposal at that time and the stagings in progress. A time before the cutoff returns HTTP 410
   `MERGE_BOT_DAY_NOT_KEPT`.
-- `GET /api/v2/merge-bot/staging` reads stagings started on that day, including later pushes and
-  terminal updates; with `by=ended` it reads instead the stagings that ended on that day, whatever
-  day they started. It returns an empty list when none started (or ended). Departure test details
+- `dispatch merge-bot-staging` reads stagings started on that day, including later pushes and
+  terminal updates. `merge-bot-check` also reads the stagings that ended on a day, whatever day they
+  started, with `by=ended`. The list is empty when none
+  started (or ended). Departure test details
   and comment links for an issue require access to that issue's project, even if the pull request
   claimed another issue when staging began. This does not redact retry target or key fields. The operator's
-  `dispatch merge-bot-staging --repo acme/widgets --day 2026-12-07 --json` prints the wire answer.
+  `dispatch merge-bot-staging --repo acme/widgets --day 2026-12-07 --json` prints every staging of the
+  day as `{"stagings": [...]}`.
 - `GET /api/internal/merge-bot/staging`, for Dispatch's own programs alone, reads the same stagings
   page by page. The answer is `{items, total, next}`: `limit` stagings on a page (50 unless given, at
   most 200), the number of all the day's stagings, and the address of the next page, null on the last.
@@ -1606,4 +1608,4 @@ retains the collected evidence, including an unsuccessful check.
   unchanged verdicts included.
 
 `dispatch merge-bot-shadow` and `dispatch merge-bot-staging` read one repository and UTC day.
-Their `--json` option prints the complete wire record. These commands write nothing to GitHub.
+Their `--json` option prints the complete record of the day. These commands write nothing to GitHub.

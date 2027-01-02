@@ -28,12 +28,9 @@ type mergeBotStagingQuery struct {
 }
 
 func (s *Server) mergeBotDayViewer(w http.ResponseWriter, r *http.Request, query mergeBotDayQuery) (repo string, day time.Time, viewer model.Viewer, ok bool) {
-	if s.Deps.MergeBot == nil {
-		core.WriteError(w, r, apicode.FeatureOff, "this Dispatch holds no merge bot records")
-		return
-	}
-	repo, day, ok = parseMergeBotDayQuery(w, r, query)
-	if !ok {
+	repo, day, err := s.mergeBotRecordDay(query.Repo, query.Day)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	caller, _, ok := s.AdmittedCaller(w, r)
@@ -41,7 +38,6 @@ func (s *Server) mergeBotDayViewer(w http.ResponseWriter, r *http.Request, query
 		return
 	}
 	ok = false
-	var err error
 	if _, err = s.ReadyPool(); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
