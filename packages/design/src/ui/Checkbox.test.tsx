@@ -11,6 +11,12 @@ test("a checkbox is named by its label and draws the state it is given", () => {
   expect(box.getAttribute("aria-checked")).toBe("true");
 });
 
+test("a checkbox is the button of its label that carries the choice mark, as the theme's floor rule reads it", () => {
+  render(<Checkbox label="Notify" />);
+  const box = screen.getByRole("checkbox", { name: "Notify" });
+  expect(box.matches("label > button[data-design-choice]")).toBe(true);
+});
+
 test("a checkbox keeps the fuller name its caller gives it beside its label", () => {
   render(<Checkbox aria-label="Approve (new token)" label="Approve" />);
   expect(screen.getByRole("checkbox", { name: "Approve (new token)" })).toBeDefined();

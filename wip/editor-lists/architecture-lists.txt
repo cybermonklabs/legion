@@ -1,2 +1,0 @@
-
-- In a quote, the parser counts a blank line below a list as a blank line of that list, so the writer leaves it out where the next block opens without it (`src/quoted-list-spacing.ts`).

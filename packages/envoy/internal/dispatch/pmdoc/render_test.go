@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -12,7 +13,7 @@ import (
 
 var orderedMarker = regexp.MustCompile(`(?m)^\d+\.\s*`)
 var spanTag = regexp.MustCompile(`</?span(?:\s[^>]*)?>`)
-var linkDestination = regexp.MustCompile(`\]\\?\([^)]*\)`)
+var linkWithDestination = regexp.MustCompile(`(\\?\[(?:[^\[\]\\]|\\.)*\])\([^)]*\)`)
 var setextEquals = regexp.MustCompile(`(?m)^([ >]*)=+[ \t]*$`)
 var emptyAttribute = regexp.MustCompile(`(\s[A-Za-z][\w-]*)=""`)
 
@@ -252,7 +253,12 @@ func plain(markdown string) string {
 	markdown = html.UnescapeString(markdown)
 	markdown = orderedMarker.ReplaceAllString(markdown, "")
 	markdown = spanTag.ReplaceAllString(markdown, "")
-	markdown = linkDestination.ReplaceAllString(markdown, "]")
+	markdown = linkWithDestination.ReplaceAllStringFunc(markdown, func(link string) string {
+		if strings.HasPrefix(link, `\`) {
+			return link
+		}
+		return linkWithDestination.ReplaceAllString(link, "$1")
+	})
 	markdown = strings.NewReplacer("\\", "", "*", "", "_", "", "~", "", "`", "", "#", "", ">", "", "<", "", "-", "", "|", "", "[", "", "]", "", "(", "", ")", "").Replace(markdown)
 	return strings.Join(strings.Fields(markdown), " ")
 }
@@ -1035,6 +1041,84 @@ func TestRenderIsTheSameWhereverAnAnchorMarkSplitsText(t *testing.T) {
 			}
 			if markdown != test.want {
 				t.Fatalf("Render() = %q, want %q", markdown, test.want)
+			}
+		})
+	}
+}
+
+func TestTwoTreesRenderAsOneWhereOnlyAnchorMarksTellThemApart(t *testing.T) {
+	t.Parallel()
+	tree := parsedDoc(t, "# Plan\n\nSay **bold words** and `code words` of [a link](https://u.test/a), then\\\n<b>stop</b> here.\n\n- one item\n- two items\n\n| key | value |\n| --- | --- |\n| snake_case | 2 |\n")
+	marked := func(markType string) *Node {
+		twin := cloneNode(tree)
+		Walk(twin, func(node *Node) bool {
+			var runs []*Node
+			for _, child := range node.Children {
+				if child.Type != "text" || len(child.Text) < 3 {
+					runs = append(runs, child)
+					continue
+				}
+				for at, text := range []string{child.Text[:1], child.Text[1 : len(child.Text)-1], child.Text[len(child.Text)-1:]} {
+					run := &Node{Type: "text", Attrs: child.Attrs, Text: text, Marks: slices.Clone(child.Marks)}
+					if at == 1 {
+						AddMarks(run, []Mark{{Type: markType, Attrs: decodeMarkAttrs(markType, map[string]any{"id": "m1", "by": "user:alice"}, false)}})
+					}
+					runs = append(runs, run)
+				}
+			}
+			node.Children = runs
+			return true
+		})
+		return twin
+	}
+	changed := func(change func(tree *Node)) *Node {
+		twin := cloneNode(tree)
+		change(twin)
+		return twin
+	}
+	paragraph := func(tree *Node) []*Node { return tree.Children[1].Children }
+	for _, test := range []struct {
+		name string
+		twin *Node
+		one  bool
+	}{
+		{name: "a comment in each text", twin: marked("proofComment"), one: true},
+		{name: "a question in each text", twin: marked("dispatchAsk"), one: true},
+		{name: "a suggestion in each text", twin: marked("proofSuggestion"), one: true},
+		{name: "another block id", twin: changed(func(tree *Node) { tree.Children[1].SetID("another") })},
+		{name: "an id that a page gave a heading", twin: changed(func(tree *Node) { nameHeadings(tree, "plan") })},
+		{name: "another word", twin: changed(func(tree *Node) { paragraph(tree)[0].Text = "Write " })},
+		{name: "words that are not bold", twin: changed(func(tree *Node) { paragraph(tree)[1].Marks = nil })},
+		{name: "a link to another page", twin: changed(func(tree *Node) {
+			for _, run := range paragraph(tree) {
+				if HasMark(run, "link") {
+					run.Marks = []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://u.test/b")}}}}
+				}
+			}
+		})},
+		{name: "a loose list", twin: changed(func(tree *Node) { setListSpread(tree.Children[2], Some(true)) })},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			if tree.EqualWithBlockIDs(test.twin) {
+				t.Fatal("the twin is the tree itself")
+			}
+			if one, back := tree.RendersAs(test.twin), test.twin.RendersAs(tree); one != test.one || back != test.one {
+				t.Fatalf("the tree renders as its twin: %t, and the twin as the tree: %t, want %t", one, back, test.one)
+			}
+			if !test.one {
+				return
+			}
+			markdown, offsets, layout, err := RenderWithLayout(tree)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gotMarkdown, gotOffsets, gotLayout, err := RenderWithLayout(test.twin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if gotMarkdown != markdown || !reflect.DeepEqual(gotOffsets, offsets) || !reflect.DeepEqual(gotLayout, layout) {
+				t.Errorf("the twin renders as %q with the offsets %v and the layout %+v, want %q, %v and %+v", gotMarkdown, gotOffsets, gotLayout, markdown, offsets, layout)
 			}
 		})
 	}
