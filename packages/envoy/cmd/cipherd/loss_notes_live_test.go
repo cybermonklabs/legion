@@ -4,13 +4,11 @@ package main
 
 import (
 	"crypto/ecdsa"
-	_ "embed"
+	"embed"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -38,21 +36,9 @@ const (
 )
 
 //go:embed loss_notes_live_test.go
-var thisFile string
+var lossFiles embed.FS
 
-func init() {
-	runCases = func(m *testing.M) int {
-		if listed := strings.Fields(os.Getenv("CIPHERD_LOSS_TESTS")); len(listed) > 0 {
-			for _, test := range regexp.MustCompile(`(?m)^func ((?:Test|Fuzz|Example)\w*)\(`).FindAllStringSubmatch(thisFile, -1) {
-				if !slices.Contains(listed, test[1]) {
-					fmt.Fprintf(os.Stderr, "%s runs nowhere: no list of BUILD.bazel for loss_notes_live_test.go names it\n", test[1])
-					return 1
-				}
-			}
-		}
-		return testwait.Run(m)
-	}
-}
+func init() { runCases = listed(lossFiles) }
 
 // lossStand is the hub and the broker with Dispatch beside them. Its copies of the broker are not started.
 type lossStand struct {

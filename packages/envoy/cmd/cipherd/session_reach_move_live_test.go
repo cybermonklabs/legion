@@ -46,7 +46,7 @@ func TestTheMoveToolTakesASessionOverAndBack(t *testing.T) {
 					t.Fatalf("the session gets %q on native, want %q", got.Envelope.PayloadSummary, want)
 				}
 			}
-			onNative.client.Close()
+			onNative.library.Close()
 
 			run := m.run(t, back...)
 			testwait.Until(t, "the listener to serve the session again", func() (string, bool) {
