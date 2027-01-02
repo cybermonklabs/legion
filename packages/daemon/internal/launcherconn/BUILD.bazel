@@ -4,7 +4,6 @@ go_library(
     name = "launcherconn",
     srcs = [
         "actorlink.go",
-        "actorseed.go",
         "agentorders.go",
         "agentruns.go",
         "agents.go",
@@ -25,7 +24,6 @@ go_test(
     timeout = "short",
     srcs = [
         "actorlink_test.go",
-        "actorseed_test.go",
         "agentorders_test.go",
         "agentrecord_test.go",
         "agentruns_test.go",

@@ -1,10 +1,7 @@
 package actors
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"slices"
 	"strings"
@@ -17,20 +14,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// fakeMoveIn is the daemon's move of the project's old Sandboxes. At each issue's move it reads
-// whether the issue's actor has an owner record yet.
+// fakeMoveIn is the daemon's move of the project's old Sandboxes. At each move it reads whether the
+// actor of the issue, or of the controller, has an owner record yet.
 type fakeMoveIn struct {
 	g *rig
 
-	mu              sync.Mutex
-	issues          []string
-	actorAtMove     bool
-	issueErr        error
-	controllers     int
-	archive         []byte
-	seeded          string
-	controllerErr   error
-	controllerSteps []string
+	mu            sync.Mutex
+	issues        []string
+	actorAtMove   bool
+	issueErr      error
+	controllerKey string
+	controllers   int
+	controllerErr error
 }
 
 func (f *fakeMoveIn) Issue(ctx context.Context, issue string) error {
@@ -42,19 +37,16 @@ func (f *fakeMoveIn) Issue(ctx context.Context, issue string) error {
 	return f.issueErr
 }
 
-func (f *fakeMoveIn) Controller(ctx context.Context, seed Seeder) error {
+func (f *fakeMoveIn) Controller(ctx context.Context) error {
 	f.mu.Lock()
+	key := f.controllerKey
+	f.mu.Unlock()
+	_, live, err := f.g.owners.Live(ctx, OwnerController, key)
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.controllers++
-	archive, failure := f.archive, f.controllerErr
-	f.mu.Unlock()
-	if failure != nil {
-		return failure
-	}
-	sha, _, err := seed.Seed(ctx, bytes.NewReader(archive))
-	f.mu.Lock()
-	f.seeded = sha
-	f.mu.Unlock()
-	return err
+	f.actorAtMove = f.actorAtMove || live || err != nil
+	return f.controllerErr
 }
 
 func (f *fakeMoveIn) moved() ([]string, bool) {
@@ -188,14 +180,15 @@ func TestAMovingRuntimeMovesTheIssuesOldSandboxBeforeItsActorAndHoldsTheStartOnA
 	}
 }
 
-// Before the controller's first adoption in its actor, the runtime copies the controller's old
-// Sandbox into the actor through the actor's launcher, so that no role runs while its /legion is
-// written; a copy that fails holds the start before the adoption. The control is a relaunch that
-// copies after the adoption: the launcher takes the adoption first and this test fails.
-func TestAMovingRuntimeSeedsTheControllersActorBeforeItsAdoption(t *testing.T) {
+// Before the controller's first start in an actor, the runtime moves the controller's old Sandbox,
+// before it makes the controller's actor, and copies nothing of it: the actor starts fresh and
+// continues the conversation the spec names from the session store. A move that fails holds the
+// start, with no actor made and no process started. The control is a relaunch that moves the
+// controller's old Sandbox after it made the actor, as the cut seed did: the move finds the
+// actor's owner record and this test fails.
+func TestAMovingRuntimeMovesTheControllersOldSandboxBeforeItsActorAndHoldsTheStartOnAFailure(t *testing.T) {
 	t.Parallel()
 	g, move := movingRig(t)
-	g.seeds = true
 	project, err := claim.ProjectToken(testProject)
 	if err != nil {
 		t.Fatal(err)
@@ -205,57 +198,34 @@ func TestAMovingRuntimeSeedsTheControllersActorBeforeItsAdoption(t *testing.T) {
 	spec.ResumeSession = "0194c3a0-7e21-7f00-8000-0000000c0001"
 	spec.Repository, spec.DefaultBranch = ghrepo.Repository{}, ""
 	prev := sandboxProcess(spec.Claim, "pod-old-controller", 2)
+	kind, key, err := ownerOf(g.r.project, spec.Claim)
+	if err != nil || kind != OwnerController {
+		t.Fatalf("the controller's owner is %v %q, %v", kind, key, err)
+	}
 
 	move.mu.Lock()
+	move.controllerKey = key
 	move.controllerErr = errors.New("the session store does not hold the controller's conversation")
 	move.mu.Unlock()
-	if _, err := g.r.Resume(g.ctx, &prev, spec); err == nil || !strings.Contains(err.Error(), "does not hold the controller's conversation") {
-		t.Fatalf("Resume while the copy fails = %v, want its failure", err)
+	_, err = g.r.Resume(g.ctx, &prev, spec)
+	if err == nil || !strings.Contains(err.Error(), "does not hold the controller's conversation") || !errors.Is(err, runtime.ErrNoProcessStarted) {
+		t.Fatalf("Resume while the move holds = %v, want the move's hold, with no process started", err)
 	}
-	if adoptions := g.allSteps("adopt"); adoptions != 0 {
-		t.Fatalf("the controller's actor took %d adoptions while its copy failed, want none", adoptions)
+	if _, live, err := g.owners.Live(g.ctx, OwnerController, key); err != nil || live {
+		t.Fatalf("the controller's actor has an owner record (%t, %v) while its move holds, want none", live, err)
 	}
 
-	archive := []byte("the controller's /legion, as a tar stream")
 	move.mu.Lock()
-	move.controllerErr, move.archive = nil, archive
+	move.controllerErr = nil
 	move.mu.Unlock()
-	if _, err := g.r.Resume(g.ctx, &prev, spec); err != nil {
-		t.Fatalf("Resume after the copy = %v", err)
+	loc, err := g.r.Resume(g.ctx, &prev, spec)
+	if err != nil || loc.Runtime != runtime.RuntimeActors {
+		t.Fatalf("Resume after the move = %+v, %v; want a start in an actor", loc, err)
 	}
-	sum := sha256.Sum256(archive)
 	move.mu.Lock()
-	seeded := move.seeded
-	move.mu.Unlock()
-	if seeded != hex.EncodeToString(sum[:]) {
-		t.Fatalf("the copy answered sha256 %q, want the launcher's digest of the archive %x", seeded, sum)
+	defer move.mu.Unlock()
+	if move.controllers != 2 || move.actorAtMove || len(move.issues) != 0 {
+		t.Fatalf("%d controller moves, %v issue moves, the actor made before one: %t; want two controller moves, each before its actor",
+			move.controllers, move.issues, move.actorAtMove)
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	for uid, steps := range g.steps {
-		if len(steps) < 2 || steps[0] != "seed" || steps[1] != "adopt" {
-			t.Fatalf("the controller's actor %s took %v, want the seed and then the adoption", uid, steps)
-		}
-		if got := g.seeded[uid]; len(got) != 1 || !bytes.Equal(got[0], archive) {
-			t.Fatalf("the controller's actor %s was seeded %q, want the archive once", uid, got)
-		}
-	}
-	if len(g.steps) == 0 {
-		t.Fatal("no actor of the controller took a seed or an adoption")
-	}
-}
-
-// allSteps counts the steps named step that every actor took.
-func (g *rig) allSteps(step string) int {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	n := 0
-	for _, steps := range g.steps {
-		for _, s := range steps {
-			if s == step {
-				n++
-			}
-		}
-	}
-	return n
 }

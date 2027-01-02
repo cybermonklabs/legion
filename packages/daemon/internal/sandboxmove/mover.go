@@ -75,12 +75,6 @@ type WorkSaver interface {
 	Save(ctx context.Context, root, issue string, at time.Time) (Work, error)
 }
 
-// Seeder writes the controller's /legion archive into the controller actor's volume and answers
-// the sha256 of what it read and the number of regular files it wrote.
-type Seeder interface {
-	Seed(ctx context.Context, archive io.Reader) (sha string, files int, err error)
-}
-
 // SessionConfirmer answers the controller's recorded session and whether the session store holds it.
 type SessionConfirmer func(ctx context.Context) (session string, held bool, err error)
 
@@ -88,8 +82,10 @@ type SessionConfirmer func(ctx context.Context) (session string, held bool, err 
 // homes, where the saved reports are.
 var IssuePaths = []string{"repos", "workspaces", "scratch/state"}
 
-// ControllerPaths are what the controller's copy reads: all of /legion.
-var ControllerPaths = []string{"."}
+// ControllerPaths are what the controller's move reads of its old disk: the roles' state homes,
+// where the saved reports are. Nothing of it is copied into the controller actor, which starts
+// fresh and continues its conversation from the session store.
+var ControllerPaths = []string{"scratch/state"}
 
 // Mover moves the project's old Sandboxes. It is safe for concurrent use: each Sandbox moves under
 // its own lock, and one copy runs at a time.
@@ -445,10 +441,12 @@ func (m *Mover) deleteSandbox(ctx context.Context, rec *Record) error {
 	return m.write(ctx, rec, next)
 }
 
-// Controller moves the controller's old Sandbox into the controller actor: fence it, copy /legion
-// into the actor through seed, confirm the copy and the conversation, delete it. ErrNoSandbox is a
-// project with no old controller Sandbox and no unfinished record.
-func (m *Mover) Controller(ctx context.Context, seed Seeder, session SessionConfirmer) (Record, error) {
+// Controller moves the controller off its old Sandbox: fence it, read its saved reports, confirm
+// that the session store holds the controller's conversation, and delete it once each saved report
+// has its answer. The controller actor starts fresh and continues that conversation; nothing of the
+// old disk is copied into it. ErrNoSandbox is a project with no old controller Sandbox and no
+// unfinished record.
+func (m *Mover) Controller(ctx context.Context, session SessionConfirmer) (Record, error) {
 	s, err := m.find(ctx, KindController, "")
 	if err != nil {
 		return Record{}, err
@@ -467,51 +465,42 @@ func (m *Mover) Controller(ctx context.Context, seed Seeder, session SessionConf
 		if err := m.fence(ctx, &rec); err != nil {
 			return rec, err
 		}
-		if err := m.copyController(ctx, &rec, seed, session); err != nil {
+		if err := m.settleController(ctx, &rec, session); err != nil {
 			return rec, err
 		}
 	}
 	if rec.Phase == PhaseSaved {
-		if err := m.deleteSandbox(ctx, &rec); err != nil {
+		if err := m.finish(ctx, &rec); err != nil {
 			return rec, err
 		}
 	}
 	return rec, nil
 }
 
-func (m *Mover) copyController(ctx context.Context, rec *Record, seed Seeder, session SessionConfirmer) error {
-	c, err := m.copyOut(ctx, *rec, ControllerPaths)
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(c.dir)
+// settleController reads the controller's saved reports and the newest write of its state homes,
+// and confirms its conversation in the session store.
+func (m *Mover) settleController(ctx context.Context, rec *Record, session SessionConfirmer) error {
 	next := *rec
-	next.NewestWrite, next.NewestPath = c.Newest.UTC(), c.NewestPath
-	if next.Reports, err = SavedReports(c.root); err != nil {
+	c, err := m.copyOut(ctx, *rec, ControllerPaths)
+	switch {
+	case errors.Is(err, ErrNoDisk):
+	case err != nil:
 		return err
-	}
-	if next.WriteAfterMove() {
-		return m.hold(ctx, rec, next, fmt.Sprintf("the old execution wrote %s after its fence", c.NewestPath))
-	}
-	archive, err := os.Open(c.archive)
-	if err != nil {
-		return err
-	}
-	defer archive.Close()
-	seeded, files, err := seed.Seed(ctx, archive)
-	if err != nil {
-		return fmt.Errorf("copy the controller's /legion into its actor: %w", err)
-	}
-	next.Copy = &Copy{Bytes: c.Bytes, Files: c.Files, SHA256: c.SHA256, SeededSHA256: seeded, SeededFiles: files}
-	if seeded != c.SHA256 || files != c.Files {
-		return m.hold(ctx, rec, next, fmt.Sprintf("the controller actor wrote %d files of sha256 %s, and the copy holds %d files of sha256 %s",
-			files, seeded, c.Files, c.SHA256))
+	default:
+		defer os.RemoveAll(c.dir)
+		next.NewestWrite, next.NewestPath = c.Newest.UTC(), c.NewestPath
+		if next.Reports, err = SavedReports(c.root); err != nil {
+			return err
+		}
+		if next.WriteAfterMove() {
+			return m.hold(ctx, rec, next, fmt.Sprintf("the old execution wrote %s after its fence", c.NewestPath))
+		}
 	}
 	id, held, err := session(ctx)
 	if err != nil {
 		return fmt.Errorf("read whether the session store holds the controller's conversation: %w", err)
 	}
-	next.Copy.Session, next.Copy.SessionConfirmed = id, held
+	next.Conversation = &Conversation{Session: id, Confirmed: held}
 	if !held {
 		return m.hold(ctx, rec, next, fmt.Sprintf("the session store does not hold the controller's conversation %q", id))
 	}

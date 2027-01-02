@@ -101,10 +101,8 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 		return fail("find its actor", fmt.Errorf("its slot %s is none of the slots its actor serves (%v): an issue actor's slots are its issue's roles and each plan agent, claim or start whose role names a GitHub App", slot, slots))
 	}
 	defer r.lock(key)()
-	if kind == OwnerIssue {
-		if err := r.moveIssue(ctx, key); err != nil {
-			return fail("move its old Sandbox off the Agent Sandbox runtime", err)
-		}
+	if err := r.moveOut(ctx, kind, key); err != nil {
+		return fail("move its old Sandbox off the Agent Sandbox runtime", err)
 	}
 
 	provisioning, cancel := context.WithTimeout(ctx, r.provisionBound)
@@ -128,9 +126,6 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 	link, err := r.ensureRunning(provisioning, owner)
 	if err != nil {
 		return fail("run its actor", err)
-	}
-	if err := r.moveController(ctx, kind, link); err != nil {
-		return fail("copy the controller's old Sandbox into its actor", err)
 	}
 	if err := r.adopt(provisioning, link, owner, spec, slots); err != nil {
 		return fail("adopt its actor for "+key, err)

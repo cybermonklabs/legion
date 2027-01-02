@@ -3,11 +3,9 @@ package actors
 import (
 	"context"
 	"fmt"
-	"io"
 	"slices"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -15,29 +13,22 @@ import (
 // sandboxmove.Mover, over the old cluster that `runtime.actors.move_from` names. A runtime with a
 // MoveIn takes over each claim whose process the Agent Sandbox runtime recorded: it reports that
 // process displaced, stops nothing of it, and before the claim's first start in an actor moves the
-// old Sandbox of its issue, or of the controller, so that the actor starts with its work.
+// old Sandbox of its issue, or of the controller. The actor starts fresh: an issue's work reaches
+// it through GitHub, and each role continues its conversation from the session store.
 type MoveIn interface {
 	// Issue moves the issue's old Sandbox, when one stands: it stops its execution, saves its work
 	// by a push or a rescue, waits for its saved reports, and deletes it. It answers nil when the
 	// issue has no old Sandbox or its move is done, and an error that holds the issue's start
 	// otherwise, with the old Sandbox and its disk kept.
 	Issue(ctx context.Context, issue string) error
-	// Controller moves the controller's old Sandbox, when one stands: it stops its execution, copies
-	// its /legion into the controller actor through seed, confirms the copy and the controller's
-	// conversation in the session store, and deletes it. nil and an error as Issue.
-	Controller(ctx context.Context, seed Seeder) error
+	// Controller moves the controller's old Sandbox, when one stands: it stops its execution, waits
+	// for its saved reports, confirms the controller's conversation in the session store, and
+	// deletes it. Nothing of its disk is copied into the controller actor. nil and an error as Issue.
+	Controller(ctx context.Context) error
 }
-
-// Seeder writes a tar stream into an actor's volume and answers the stream's sha256 and the
-// regular files written: launcherconn.Link.Seed.
-type Seeder interface {
-	Seed(ctx context.Context, archive io.Reader) (sha string, files int, err error)
-}
-
-var _ Seeder = (*launcherconn.Link)(nil)
 
 // moveBound bounds one move of an old Sandbox before the start it holds fails and is tried again:
-// the stop, the copy of its disk and the push or rescue of its work.
+// the stop, the read of its disk and the push or rescue of its work.
 const moveBound = 30 * time.Minute
 
 // foreign says whether loc is a process that the Agent Sandbox runtime recorded and this runtime
@@ -98,24 +89,19 @@ func (r *Runtime) forgetDisplaced(loc runtime.Locator) {
 	}
 }
 
-// moveIssue moves the issue's old Sandbox before its actor is made or started.
-func (r *Runtime) moveIssue(ctx context.Context, issue string) error {
+// moveOut moves the old Sandbox of the issue, or of the controller, before its actor is made or
+// started.
+func (r *Runtime) moveOut(ctx context.Context, kind OwnerKind, key string) error {
 	if r.moveIn == nil {
 		return nil
 	}
 	moving, cancel := context.WithTimeout(ctx, moveBound)
 	defer cancel()
-	return r.moveIn.Issue(moving, issue)
-}
-
-// moveController copies the controller's old Sandbox into its running actor before the adoption,
-// so that no role of the actor runs while its /legion is written, and the adoption's files replace
-// the old ones.
-func (r *Runtime) moveController(ctx context.Context, kind OwnerKind, link *launcherconn.Link) error {
-	if r.moveIn == nil || kind != OwnerController {
-		return nil
+	switch kind {
+	case OwnerIssue:
+		return r.moveIn.Issue(moving, key)
+	case OwnerController:
+		return r.moveIn.Controller(moving)
 	}
-	moving, cancel := context.WithTimeout(ctx, moveBound)
-	defer cancel()
-	return r.moveIn.Controller(moving, link)
+	return nil
 }

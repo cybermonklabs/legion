@@ -6,8 +6,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -199,11 +197,6 @@ type rig struct {
 	options      Options
 	tokens       *fakeTokens
 	leakCheckTag string
-	// seeds makes each actor's PID 1 say seeds in its hello; seeded holds, by actor UID, the bytes
-	// of each launcher_seed stream it took, and steps the seeds and adoptions in the order it took them.
-	seeds  bool
-	seeded map[string][][]byte
-	steps  map[string][]string
 }
 
 type fakeTokens struct {
@@ -350,7 +343,7 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 		launched: map[string]bool{}, adoptions: map[string][]shimwire.LauncherAdopt{}, commands: map[claim.Token][]shimwire.Frame{},
 		holds: map[string]shimwire.LauncherSavedListResult{}, workspace: map[string]shimwire.WorkspaceWorkResult{},
 		drains: map[string][]string{}, deleted: map[string]bool{}, rolesUp: map[string]chan struct{}{},
-		firstRoles: map[string][]claim.Token{}, seeded: map[string][][]byte{}, steps: map[string][]string{},
+		firstRoles: map[string][]claim.Token{},
 	}
 	g.runtimeConn, err = grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithChainUnaryInterceptor(g.countReads))
@@ -426,7 +419,7 @@ func (g *rig) launch(actor substrate.Actor) {
 	g.mu.Unlock()
 	token := g.issuer.actorToken(g.t, actor, g.actors.LauncherAudience())
 	conn, refusal := g.hello(shimwire.LauncherHello{Token: token, Sandbox: actor.Name, PodUID: actor.UID, LauncherID: "pid1-" + actor.UID, Actor: true,
-		ActivationUID: actor.ActivationUID, AdoptedRoles: g.adoptedRoles, Seeds: g.seeds})
+		ActivationUID: actor.ActivationUID, AdoptedRoles: g.adoptedRoles})
 	if refusal != "" {
 		g.t.Errorf("the actor hello of %s was refused: %s", actor.Name, refusal)
 		return
@@ -434,7 +427,6 @@ func (g *rig) launch(actor substrate.Actor) {
 	go func() {
 		writer, reader := shimwire.NewWriter(conn), shimwire.NewReader(conn)
 		adopted, started := false, map[string]bool{}
-		var seed []byte
 		for {
 			line, err := reader.ReadLine()
 			if err != nil {
@@ -448,7 +440,6 @@ func (g *rig) launch(actor substrate.Actor) {
 			case shimwire.LauncherAdopt:
 				g.mu.Lock()
 				g.adoptions[actor.UID] = append(g.adoptions[actor.UID], frame)
-				g.steps[actor.UID] = append(g.steps[actor.UID], "adopt")
 				g.mu.Unlock()
 				_ = writer.WriteFrame(shimwire.LauncherAdoptResult{ID: frame.ID, Issue: frame.Issue, OK: true})
 				for _, slot := range slices.Sorted(maps.Keys(frame.Roles)) {
@@ -468,18 +459,6 @@ func (g *rig) launch(actor substrate.Actor) {
 					g.mu.Unlock()
 					close(rolesUp)
 				}
-			case shimwire.LauncherSeed:
-				seed = append(seed, frame.Data...)
-				if !frame.Last {
-					continue
-				}
-				sum := sha256.Sum256(seed)
-				g.mu.Lock()
-				g.seeded[actor.UID] = append(g.seeded[actor.UID], seed)
-				g.steps[actor.UID] = append(g.steps[actor.UID], "seed")
-				g.mu.Unlock()
-				_ = writer.WriteFrame(shimwire.LauncherSeedResult{ID: frame.ID, OK: true, SHA256: hex.EncodeToString(sum[:]), Files: 1, Bytes: int64(len(seed))})
-				seed = nil
 			case shimwire.LauncherSavedList:
 				g.mu.Lock()
 				answer := g.holds[actor.UID]

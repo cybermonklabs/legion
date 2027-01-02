@@ -750,7 +750,7 @@ var nestedKeys = []memberGroup{
 		{Name: "copy_placement", Default: "the cluster's scheduler places the copy pod", RequiredBy: "no",
 			Description: "Where the copy pod runs, with its `node_selector` and `tolerations`: on nodes that can attach the old disks, such as the nodes of a Hyperdisk's machine series."},
 		{Name: "work_dir", Default: "the daemon's temporary directory", RequiredBy: "no",
-			Description: "A clean absolute path in the daemon's pod where the daemon unpacks one disk's copy at a time while it rescues the work or seeds the controller's actor; it needs room for the largest disk's repositories and working copies."},
+			Description: "A clean absolute path in the daemon's pod where the daemon unpacks one disk's copy at a time while it rescues an issue's work or reads the controller's saved reports; it needs room for the largest disk's repositories and working copies."},
 	}},
 	{Path: actorsMovePlacementKey, Members: []member{
 		{Name: "node_selector", Default: "none: a placement that names no node selector is refused", RequiredBy: "yes",

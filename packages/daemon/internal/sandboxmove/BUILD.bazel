@@ -37,8 +37,5 @@ go_test(
     size = "medium",
     srcs = ["mover_test.go"],
     embed = [":sandboxmove"],
-    deps = [
-        "//packages/daemon/internal/volumetar",
-        "//packages/envoy/launcherwire",
-    ],
+    deps = ["//packages/envoy/launcherwire"],
 )

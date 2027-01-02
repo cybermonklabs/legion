@@ -49,10 +49,8 @@ type Link struct {
 	ActivationUID string
 	AdoptedIssue  string
 	actorFrames   bool
-	// seeds is whether the launcher's hello says it takes launcher_seed (Seed).
-	seeds   bool
-	adopted chan struct{}
-	done    chan struct{}
+	adopted       chan struct{}
+	done          chan struct{}
 
 	mu      sync.Mutex
 	conn    net.Conn
@@ -73,7 +71,7 @@ type Link struct {
 // does the link take launcher_saved_list_result and launcher_drain.
 func (l *Links) Accept(key string, hello shimwire.LauncherHello, actorFrames bool) *Link {
 	link := &Link{links: l, Key: key, PodUID: hello.PodUID, LauncherID: hello.LauncherID, ActivationUID: hello.ActivationUID,
-		AdoptedIssue: hello.AdoptedIssue, actorFrames: actorFrames, seeds: hello.Seeds, roles: slices.Clone(hello.AdoptedRoles),
+		AdoptedIssue: hello.AdoptedIssue, actorFrames: actorFrames, roles: slices.Clone(hello.AdoptedRoles),
 		waiters: map[string]chan shimwire.Frame{}, served: make(chan struct{}), adopted: make(chan struct{}), done: make(chan struct{})}
 	l.mu.Lock()
 	old := l.links[key]
@@ -170,11 +168,6 @@ func (k *Link) ServeLauncher(conn net.Conn, reader *bufio.Reader, writer *shimwi
 			k.deliver(value.ID, value)
 		case shimwire.LauncherSavedListResult:
 			if !k.actorFrames {
-				return
-			}
-			k.deliver(value.ID, value)
-		case shimwire.LauncherSeedResult:
-			if !k.TakesSeed() || value.Validate() != nil {
 				return
 			}
 			k.deliver(value.ID, value)

@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "shimwire",
     srcs = [
-        "actorseed.go",
         "agentpreload.go",
         "chunks.go",
         "dedupe.go",
@@ -30,7 +29,6 @@ go_library(
 go_test(
     name = "shimwire_test",
     srcs = [
-        "actorseed_test.go",
         "adopt_test.go",
         "agentpreload_test.go",
         "chunks_test.go",

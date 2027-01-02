@@ -167,43 +167,35 @@ func (a *actorMove) Issue(ctx context.Context, issue string) error {
 	return a.settle(issue, rec, err)
 }
 
-func (a *actorMove) Controller(ctx context.Context, seed actors.Seeder) error {
+func (a *actorMove) Controller(ctx context.Context) error {
 	if a.finished("") {
 		return nil
 	}
-	rec, err := a.mover.Controller(ctx, seed, a.controllerSession)
+	rec, err := a.mover.Controller(ctx, a.controllerSession)
 	return a.settle("", rec, err)
 }
 
 // controllerSession reads the controller's recorded session and whether the session store holds
-// it: the controller actor continues that conversation, which its old disk does not hold.
+// it: the controller actor starts fresh and continues that conversation. A controller whose claim
+// records no session has no conversation to continue, and its fresh actor starts a new one.
 func (a *actorMove) controllerSession(ctx context.Context) (string, bool, error) {
 	c, found, err := a.store.ReadClaim(ctx, a.controller)
 	if err != nil {
 		return "", false, fmt.Errorf("read the controller's claim: %w", err)
 	}
 	if !found || c.Session == "" {
-		return "", false, nil
+		return "", true, nil
 	}
 	conn, err := ompsessions.Connect(ctx, a.dsnFile)
 	if err != nil {
 		return c.Session, false, fmt.Errorf("open the session store: %w", err)
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
-	listed, err := ompsessions.List(ctx, conn)
+	_, held, _, err := ompsessions.FindByID(ctx, conn, c.Session)
 	if err != nil {
-		return c.Session, false, fmt.Errorf("list the session store: %w", err)
+		return c.Session, false, fmt.Errorf("find the controller's conversation %s in the session store: %w", c.Session, err)
 	}
-	for _, session := range listed {
-		d, ok, err := ompsessions.DescribeHead(ctx, conn, session.Path)
-		if err != nil {
-			return c.Session, false, fmt.Errorf("read the head of %s in the session store: %w", session.Path, err)
-		}
-		if ok && d.ID == c.Session {
-			return c.Session, true, nil
-		}
-	}
-	return c.Session, false, nil
+	return c.Session, held, nil
 }
 
 // sweep moves every old Sandbox of the project but the controller's, and tries again after

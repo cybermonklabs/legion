@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/launcherwire"
-	"github.com/sjawhar/legion/daemon/internal/volumetar"
 )
 
 // memStore is a Store in memory that compares and sets as the store's table does.
@@ -87,6 +86,8 @@ type fakeCluster struct {
 	deletes int
 	// early is set when a Sandbox was deleted before its record was saved.
 	early []string
+	// paths are the paths each copy read, in order.
+	paths [][]string
 }
 
 func (c *fakeCluster) box(uid string) *fakeSandbox {
@@ -130,6 +131,7 @@ func (c *fakeCluster) Copy(_ context.Context, s Sandbox, pod string, paths []str
 	c.event("copy " + s.Name)
 	c.mu.Lock()
 	b := c.box(s.UID)
+	c.paths = append(c.paths, slices.Clone(paths))
 	c.mu.Unlock()
 	if b == nil || b.deleted {
 		return ErrNoDisk
@@ -416,50 +418,57 @@ func TestNegativeControlNoFenceLetsTheOldPodWriteAfterTheMoveAndTheReadFails(t *
 	}
 }
 
-// fakeSeeder is the controller actor's launcher: it unpacks the archive into the actor's volume.
-type fakeSeeder struct{ volume string }
-
-func (s fakeSeeder) Seed(_ context.Context, archive io.Reader) (string, int, error) {
-	summary, err := volumetar.Extract(archive, s.volume)
-	return summary.SHA256, summary.Files, err
-}
-
-func controllerWorld(t *testing.T) (*memStore, *fakeCluster, string, string) {
+// controllerWorld is a project whose controller's old disk holds notes outside the roles' state
+// homes and, with saved set, one saved report with no answer under them.
+func controllerWorld(t *testing.T, saved bool) (*memStore, *fakeCluster, string) {
 	t.Helper()
-	disk, volume := t.TempDir(), t.TempDir()
-	notes := filepath.Join(disk, "scratch", "data", "notes.md")
-	if err := os.MkdirAll(filepath.Dir(notes), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(notes, []byte("the controller's notes\n"), 0o644); err != nil {
-		t.Fatal(err)
+	disk := t.TempDir()
+	files := map[string][]byte{filepath.Join("scratch", "data", "notes.md"): []byte("the controller's notes\n")}
+	if saved {
+		data, err := json.Marshal(launcherwire.SavedReport{Key: "k1", Method: "PUT", Path: "/api/v2/issues/INFRA-12/runs/a1/reports", Body: "{}",
+			Issue: "INFRA-12", Attempt: "a1", Launch: 1, BindingID: "b1", Session: "s-controller", SavedAt: time.Now().Add(-2 * time.Hour)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[filepath.Join("scratch", "state", "controller", "agent", "saved", "k1.json")] = data
 	}
 	old := time.Now().Add(-time.Hour)
-	for _, p := range []string{notes, filepath.Dir(notes), filepath.Dir(filepath.Dir(notes)), disk} {
-		_ = os.Chtimes(p, old, old)
+	for rel, data := range files {
+		path := filepath.Join(disk, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for p := path; p != filepath.Dir(disk); p = filepath.Dir(p) {
+			_ = os.Chtimes(p, old, old)
+		}
 	}
 	store := &memStore{}
 	cluster := &fakeCluster{t: t, store: store, boxes: []*fakeSandbox{{
 		Sandbox: Sandbox{Name: "legion-infra-controller", UID: "uid-c", Kind: KindController, Claim: "issue-legion-infra-controller", PodUID: "pod-c"},
 		disk:    disk,
 	}}}
-	return store, cluster, volume, filepath.Join("scratch", "data", "notes.md")
+	return store, cluster, disk
 }
 
 func heldSession(context.Context) (string, bool, error) { return "s-controller", true, nil }
 
-func TestTheMoveCopiesTheControllersLegionIntoItsActorBeforeItDeletesTheSandbox(t *testing.T) {
-	store, cluster, volume, notes := controllerWorld(t)
+// The controller actor starts fresh and continues its conversation from the session store, so the
+// move reads only the roles' state homes, for saved reports, and copies nothing into the actor.
+func TestTheControllersMoveConfirmsItsConversationReadsOnlyItsStateHomesAndDeletesTheSandbox(t *testing.T) {
+	store, cluster, _ := controllerWorld(t, false)
 	m := newMover(store, cluster, nil)
-	rec, err := m.Controller(context.Background(), fakeSeeder{volume: volume}, heldSession)
+	rec, err := m.Controller(context.Background(), heldSession)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := os.ReadFile(filepath.Join(volume, notes)); err != nil || string(got) != "the controller's notes\n" {
-		t.Fatalf("the actor's volume holds %q, %v", got, err)
+	if rec.Phase != PhaseDeleted || rec.Conversation == nil || rec.Conversation.Session != "s-controller" || !rec.Conversation.Confirmed {
+		t.Fatalf("record %+v, conversation %+v", rec, rec.Conversation)
 	}
-	if rec.Phase != PhaseDeleted || rec.Copy == nil || rec.Copy.SeededSHA256 != rec.Copy.SHA256 || !rec.Copy.SessionConfirmed || rec.Copy.Files != 1 {
-		t.Fatalf("record %+v, copy %+v", rec, rec.Copy)
+	if !slices.EqualFunc(cluster.paths, [][]string{{"scratch/state"}}, slices.Equal) {
+		t.Fatalf("the move read %q of the old disk, want only scratch/state", cluster.paths)
 	}
 	if faults := read(t, m).Faults(); len(faults) != 0 {
 		t.Fatalf("faults %v", faults)
@@ -467,27 +476,39 @@ func TestTheMoveCopiesTheControllersLegionIntoItsActorBeforeItDeletesTheSandbox(
 }
 
 func TestTheControllersMoveHoldsWhileTheSessionStoreLacksItsConversation(t *testing.T) {
-	store, cluster, volume, _ := controllerWorld(t)
+	store, cluster, _ := controllerWorld(t, false)
 	m := newMover(store, cluster, nil)
-	_, err := m.Controller(context.Background(), fakeSeeder{volume: volume}, func(context.Context) (string, bool, error) { return "s-controller", false, nil })
-	if !errors.Is(err, ErrHeld) || cluster.deletes != 0 {
-		t.Fatalf("err %v and %d deletes, want a hold and none", err, cluster.deletes)
+	rec, err := m.Controller(context.Background(), func(context.Context) (string, bool, error) { return "s-controller", false, nil })
+	if !errors.Is(err, ErrHeld) || cluster.deletes != 0 || rec.Phase != PhaseFenced || !strings.Contains(rec.Held, "s-controller") {
+		t.Fatalf("err %v, record %+v and %d deletes, want a hold at fenced naming the session and none", err, rec, cluster.deletes)
 	}
 }
 
-// Negative control 3 of v-cutover: a move that deletes the controller's Sandbox before the copy is
-// confirmed loses the file from /legion, and the read reports the delete.
-func TestNegativeControlTheControllerDeletedBeforeTheCopyLosesItsFileAndTheReadFails(t *testing.T) {
-	store, cluster, volume, notes := controllerWorld(t)
-	m := newMover(store, cluster, nil)
-	m.plant = plantDeleteFirst
-	_, _ = m.Controller(context.Background(), fakeSeeder{volume: volume}, heldSession)
-	if _, err := os.Stat(filepath.Join(volume, notes)); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("the plant did not lose the file: %v", err)
-	}
-	faults := read(t, m).Faults()
-	if !slices.ContainsFunc(faults, func(f string) bool { return strings.Contains(f, "deleted with no confirmed copy record") }) {
-		t.Fatalf("faults %v, want the delete with no confirmed copy", faults)
+// Negative control 3 of v-cutover: only the old pod's launcher can send a saved report, so a move
+// that deletes the controller's Sandbox before it reads the disk and confirms the conversation
+// loses the report, and the read reports the delete. With no plant the move holds and keeps it.
+func TestNegativeControlTheControllerDeletedBeforeItsMoveLosesItsSavedReportAndTheReadFails(t *testing.T) {
+	report := filepath.Join("scratch", "state", "controller", "agent", "saved", "k1.json")
+	for _, plant := range []bool{false, true} {
+		t.Run(fmt.Sprintf("plant=%t", plant), func(t *testing.T) {
+			store, cluster, disk := controllerWorld(t, true)
+			m := newMover(store, cluster, nil)
+			if plant {
+				m.plant = plantDeleteFirst
+			}
+			rec, err := m.Controller(context.Background(), heldSession)
+			_, statErr := os.Stat(filepath.Join(disk, report))
+			faults := read(t, m).Faults()
+			lost := slices.ContainsFunc(faults, func(f string) bool {
+				return strings.Contains(f, "deleted with no confirmed conversation in the session store")
+			})
+			switch {
+			case !plant && (!errors.Is(err, ErrHeld) || rec.Phase != PhaseSaved || cluster.deletes != 0 || statErr != nil || !strings.Contains(rec.Held, "controller/k1")):
+				t.Fatalf("with no plant: %v, record %+v, %d deletes, the report %v; want a hold at saved naming controller/k1", err, rec, cluster.deletes, statErr)
+			case plant && (!errors.Is(statErr, fs.ErrNotExist) || !lost):
+				t.Fatalf("with the plant: the report %v, faults %v; want the report gone and the delete reported", statErr, faults)
+			}
+		})
 	}
 }
 

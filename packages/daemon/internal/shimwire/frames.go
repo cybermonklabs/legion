@@ -172,9 +172,6 @@ type LauncherHello struct {
 	ActivationUID     string   `json:"activationUid,omitempty"`
 	AdoptedIssue      string   `json:"adoptedIssue,omitempty"`
 	AdoptedRoles      []string `json:"adoptedRoles,omitempty"`
-	// Seeds says that this actor's launcher takes launcher_seed on its actor link: the copy of the
-	// controller's old Sandbox disk into its volume.
-	Seeds bool `json:"seeds,omitempty"`
 }
 
 // LauncherAdopt binds a warm pod to Issue and hands its launcher what the issue's pod would
@@ -1729,10 +1726,6 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherDrain](trimmed)
 	case TypeLauncherDrainTaken:
 		return decodeInto[LauncherDrainTaken](trimmed)
-	case TypeLauncherSeed:
-		return decodeInto[LauncherSeed](trimmed)
-	case TypeLauncherSeedResult:
-		return decodeInto[LauncherSeedResult](trimmed)
 	case TypeModelTotals:
 		return decodeInto[ModelTotals](trimmed)
 	case TypeModelTotalsResult:

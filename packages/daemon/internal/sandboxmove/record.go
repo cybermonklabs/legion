@@ -5,8 +5,10 @@
 // until its launchers have sent each saved report, and fences the pod, which keeps its disk. Boot B
 // runs `runtime: actors` with `move_from`: it finds the project's old Sandboxes, fences any that
 // boot A did not, carries each issue's unpushed work out of its disk and pushes it to the issue's
-// branch, copies the controller's /legion into the controller actor, and deletes each old Sandbox
-// and its disk only after the push, the rescue or the copy is confirmed.
+// branch, confirms that the session store holds the controller's conversation, and deletes each
+// old Sandbox and its disk only after the push or the rescue is recorded and each saved report on
+// it has its answer. Nothing of an old disk is copied into an actor: each actor starts fresh, and
+// its roles continue their conversations from the session store.
 //
 // Each old Sandbox has one Record, which the store keeps. A Record moves through the phases in
 // order, and each phase is recorded before the next act, so a daemon that restarts in the middle
@@ -91,8 +93,8 @@ type Record struct {
 	DrainedReports []string `json:",omitempty"`
 	// Work is what the move found of an issue's work and what it pushed.
 	Work *Work `json:",omitempty"`
-	// Copy is the controller's copy.
-	Copy *Copy `json:",omitempty"`
+	// Conversation is the controller's conversation as the move found it in the session store.
+	Conversation *Conversation `json:",omitempty"`
 	// Reports are the saved reports on the disk, each with whether it has its final answer.
 	Reports []Report `json:",omitempty"`
 	// NewestWrite is the newest modification time of any file the copy read; after FencedAt it
@@ -139,19 +141,11 @@ type CopyWork struct {
 	Head string
 }
 
-// Copy is the controller's copy of /legion into the controller actor.
-type Copy struct {
-	Bytes  int64
-	Files  int
-	SHA256 string
-	// Seeded is the digest and file count the controller actor's launcher answered for what it
-	// wrote; the copy is confirmed only when they equal the move's own.
-	SeededSHA256 string
-	SeededFiles  int
-	// Session is the controller's recorded session, and SessionConfirmed says the session store
-	// holds it.
-	Session          string `json:",omitempty"`
-	SessionConfirmed bool
+// Conversation is the controller's recorded session and whether the session store holds it. The
+// controller actor starts fresh and continues this conversation; nothing of the old disk is copied.
+type Conversation struct {
+	Session   string `json:",omitempty"`
+	Confirmed bool
 }
 
 // Report is one saved report on the disk that has no final answer from Dispatch, or, with no
@@ -178,8 +172,8 @@ func (r Record) Check() error {
 				errs = append(errs, errors.New("deleted with no push or rescue record"))
 			}
 		case KindController:
-			if r.Copy == nil || r.Copy.SHA256 == "" || r.Copy.SeededSHA256 != r.Copy.SHA256 || !r.Copy.SessionConfirmed {
-				errs = append(errs, errors.New("deleted with no confirmed copy record"))
+			if r.Conversation == nil || !r.Conversation.Confirmed {
+				errs = append(errs, errors.New("deleted with no confirmed conversation in the session store"))
 			}
 		}
 		for _, report := range r.Reports {
