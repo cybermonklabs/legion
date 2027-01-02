@@ -21,8 +21,7 @@ const sourceEnvoy = "envoy"
 var quarantineWait = time.Minute
 
 var finalRefusals = []string{
-	legionacp.ErrSessionEnded, legionacp.ErrSessionNotFound, legionacp.ErrInvalidParams, legionacp.ErrPromptTooLarge,
-	legionacp.ErrDeliveryTaken, legionacp.ErrUnsupportedEvent, legionacp.ErrMethodNotFound,
+	legionacp.ErrInvalidParams, legionacp.ErrPromptTooLarge, legionacp.ErrDeliveryTaken, legionacp.ErrUnsupportedEvent,
 }
 
 // Submitter puts messages into one conversation of Legion's harness, by the submit method of the harness's gateway.
@@ -32,10 +31,11 @@ var finalRefusals = []string{
 // turn in an idle conversation, and goes into the turn that runs while that turn still takes input.
 //
 // A message that the gateway does not take now waits and goes again, without holding up the later ones: a
-// conversation set aside, a refusal that the gateway does not call final, a call that gets no answer in time, and
-// forbidden, which the gateway also answers while the conversation's tree has no free slot for a waking input. A
-// message that stalls the gateway, or whose submit loses the connection a second time, goes behind the others. A
-// message whose pictures the gateway refuses, as invalid or too large, goes again once with a line of text for each.
+// conversation set aside, a refusal that the gateway does not call final, a call that gets no answer in time, a
+// gateway with no submit method, and forbidden, which the gateway also answers while the conversation's tree has no
+// free slot for a waking input. A message that stalls the gateway, or whose submit loses the connection a second
+// time, goes behind the others and waits some seconds. A message whose pictures the gateway refuses, as invalid or
+// too large, goes again once with a line of text for each.
 type Submitter struct {
 	dial    func(context.Context) (io.ReadWriteCloser, error)
 	token   string
@@ -63,9 +63,6 @@ func NewSubmitter(dial func(context.Context) (io.ReadWriteCloser, error), token,
 
 // Session answers the conversation's ID, which the Submitter knows from the start.
 func (s *Submitter) Session(context.Context) (string, error) { return s.session, nil }
-
-// FirstTurn returns at once: the relay service does not read the conversation.
-func (s *Submitter) FirstTurn(context.Context) error { return nil }
 
 // Sources says that the Submitter does not know the conversation's sources.
 func (s *Submitter) Sources() json.RawMessage {
@@ -116,7 +113,7 @@ func (s *Submitter) Forget(id string) bool {
 // Run logs in at the gateway, and again after each lost connection, and submits the messages in the order of the
 // calls of Put, until ctx ends; a message that waits or goes behind the others, as the Submitter's comment says, goes
 // after later ones. It ends with ErrSessionEnded when the gateway says that the conversation has ended or that it
-// holds no such conversation.
+// holds no such conversation, and settles no message then, so Envoy keeps them.
 func (s *Submitter) Run(ctx context.Context) error {
 	wait := firstWait
 	for {
@@ -196,7 +193,7 @@ var gatewayCallWait = 30 * time.Second
 
 var errGatewayStalled = errors.New("the gateway did not answer in time")
 
-var stallWait = longestWait
+var failedWait = longestWait
 
 func bounded(ctx context.Context, rw io.Closer, call func(context.Context) error) error {
 	ctx, stop := context.WithTimeout(ctx, gatewayCallWait)
@@ -247,26 +244,30 @@ func (s *Submitter) notTaken(one *submission, err error) error {
 		s.log.Warn("the harness refuses a message's pictures, and the message goes again without them", "session", s.session, "message", one.ID, "error", err)
 		s.later(one, 0)
 		return nil
+	case code == legionacp.ErrSessionEnded || code == legionacp.ErrSessionNotFound:
+		s.later(one, 0)
+		return fmt.Errorf("%w: the gateway says %s", ErrSessionEnded, code)
 	case slices.Contains(finalRefusals, code):
 		s.log.Warn("the harness refuses a message for good", "session", s.session, "message", one.ID, "code", code, "error", err)
 		s.settle(one, code)
-		if code == legionacp.ErrSessionEnded || code == legionacp.ErrSessionNotFound {
-			return fmt.Errorf("%w: the gateway says %s", ErrSessionEnded, code)
-		}
 		return nil
 	case code == legionacp.ErrForbidden:
 		s.later(one, quarantineWait)
 		s.log.Warn("the harness forbids a message now, and it waits", "session", s.session, "message", one.ID, "error", err)
+		return nil
+	case code == legionacp.ErrMethodNotFound:
+		s.later(one, quarantineWait)
+		s.log.Error("the harness's gateway has no submit method, and the message waits", "session", s.session, "message", one.ID, "error", err)
 		return nil
 	case answered:
 		s.later(one, longestWait)
 		s.log.Warn("the harness does not take a message now", "session", s.session, "message", one.ID, "code", code, "error", err)
 		return nil
 	case errors.Is(err, errGatewayStalled):
-		s.failed(one, stallWait, true)
+		s.failed(one, true)
 		return err
 	}
-	s.failed(one, 0, false)
+	s.failed(one, false)
 	return err
 }
 
@@ -331,15 +332,16 @@ func (s *Submitter) next() (*submission, time.Duration) {
 	return nil, soonest
 }
 
-func (s *Submitter) failed(one *submission, wait time.Duration, back bool) {
+func (s *Submitter) failed(one *submission, stalled bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	one.sending = false
-	one.after = time.Now().Add(wait)
 	one.failures++
-	if !back && one.failures < 2 {
+	if !stalled && one.failures < 2 {
+		one.after = time.Now()
 		return
 	}
+	one.after = time.Now().Add(failedWait)
 	s.open = slices.DeleteFunc(s.open, func(each *submission) bool { return each == one })
 	s.open = append(s.open, one)
 }

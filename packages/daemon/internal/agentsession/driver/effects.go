@@ -166,17 +166,14 @@ func (s *session) runTool(call core.CallID) error {
 	if err != nil {
 		return fmt.Errorf("resolve executor %q: %w", s.workspace.ExecutorID, err)
 	}
-	run := tools.ExecutorRun(s.id, s.lease.epoch, plan, s.workspace.Dir, s.toolEnv())
+	env, secret := s.runEnv()
+	run := tools.ExecutorRun(s.id, s.lease.epoch, plan, s.workspace.Dir, env)
+	run.SecretEnv = secret
 	for _, planned := range s.state.Calls {
 		if planned.ID == call {
 			run.Reply = planned.Opened
 			break
 		}
-	}
-	if len(s.d.cfg.ToolSecrets) != 0 {
-		maps.Copy(run.Env, s.d.cfg.ToolSecrets)
-		run.SecretEnv = slices.Sorted(maps.Keys(s.d.cfg.ToolSecrets))
-		s.ownSession(run.Env)
 	}
 	runErr := ex.Run(s.ctx(), run)
 	switch {
@@ -250,10 +247,25 @@ func (s *session) toolEnv() map[string]string {
 	return env
 }
 
-func (s *session) ownSession(env map[string]string) {
-	if env[dispatchHostVar] != "" {
-		env[dispatchSessionVar] = s.id.String()
+func (s *session) runEnv() (map[string]string, []string) {
+	env := s.toolEnv()
+	if len(s.d.cfg.ToolSecrets) == 0 {
+		return env, nil
 	}
+	maps.Copy(env, s.d.cfg.ToolSecrets)
+	secret := slices.Sorted(maps.Keys(s.d.cfg.ToolSecrets))
+	if s.ownSession(env) {
+		secret = slices.DeleteFunc(secret, func(name string) bool { return name == dispatchSessionVar })
+	}
+	return env, secret
+}
+
+func (s *session) ownSession(env map[string]string) bool {
+	if env[dispatchHostVar] == "" {
+		return false
+	}
+	env[dispatchSessionVar] = s.id.String()
+	return true
 }
 
 const (

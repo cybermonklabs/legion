@@ -8,12 +8,15 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/legionacp"
 )
@@ -328,9 +331,9 @@ func TestAForbiddenMessageWaitsAndGoesAgain(t *testing.T) {
 func TestAMessageThatStallsTheGatewayHoldsUpNoOther(t *testing.T) {
 	was := gatewayCallWait
 	gatewayCallWait = 200 * time.Millisecond
-	stalled := stallWait
-	stallWait = 0
-	t.Cleanup(func() { gatewayCallWait, stallWait = was, stalled })
+	failing := failedWait
+	failedWait = 0
+	t.Cleanup(func() { gatewayCallWait, failedWait = was, failing })
 	g := startGateway(t)
 	g.stall["m1"] = true
 	s, o := runSubmitter(t, g, relayToken)
@@ -371,6 +374,9 @@ func TestAMessageWhosePicturesTheGatewayRefusesGoesAsText(t *testing.T) {
 }
 
 func TestAMessageThatCutsEveryConnectionHoldsUpNoOther(t *testing.T) {
+	failing := failedWait
+	failedWait = time.Hour
+	t.Cleanup(func() { failedWait = failing })
 	g := startGateway(t)
 	g.cutEvery["m1"] = true
 	s, o := runSubmitter(t, g, relayToken)
@@ -382,6 +388,10 @@ func TestAMessageThatCutsEveryConnectionHoldsUpNoOther(t *testing.T) {
 	})
 	if _, ok := o.get("m1"); ok {
 		t.Fatal("the message that cuts every connection was settled")
+	}
+	time.Sleep(300 * time.Millisecond)
+	if got := slices.DeleteFunc(g.delivered(), func(id string) bool { return id != "m1" }); len(got) != 2 {
+		t.Fatalf("the gateway had m1 %d times, want 2: after its second lost connection it waits", len(got))
 	}
 }
 
@@ -477,9 +487,9 @@ func TestAnAnswerThatNamesNoInputSettlesNothing(t *testing.T) {
 func TestAGatewayThatDoesNotAnswerIsLeftAndTheMessageGoesAgain(t *testing.T) {
 	was := gatewayCallWait
 	gatewayCallWait = 200 * time.Millisecond
-	stalled := stallWait
-	stallWait = 300 * time.Millisecond
-	t.Cleanup(func() { gatewayCallWait, stallWait = was, stalled })
+	failing := failedWait
+	failedWait = 300 * time.Millisecond
+	t.Cleanup(func() { gatewayCallWait, failedWait = was, failing })
 	g := startGateway(t)
 	g.hold["m1"] = true
 	s, o := runSubmitter(t, g, relayToken)
@@ -529,25 +539,33 @@ func TestTheEndOfTheConversationEndsTheRun(t *testing.T) {
 			if err := s.Run(ctx); !errors.Is(err, ErrSessionEnded) {
 				t.Fatalf("Run = %v, want ErrSessionEnded", err)
 			}
-			if refused, _ := o.get("m1"); refused != code {
-				t.Fatalf("m1 settled with %q, want %q", refused, code)
+			if refused, ok := o.get("m1"); ok {
+				t.Fatalf("m1 settled with %q, want it kept for Envoy", refused)
 			}
 		})
 	}
 }
 
-func TestAMethodThatTheGatewayDoesNotServeIsFinal(t *testing.T) {
+func TestAGatewayWithNoSubmitMethodKeepsTheMessage(t *testing.T) {
 	g := startGateway(t)
 	g.bare["m1"] = -32601
 	s, o := runSubmitter(t, g, relayToken)
 	s.Put(Message{ID: "m1", Blocks: textBlocks("hello")}, o.record("m1"))
-	waitFor(t, func() bool {
-		_, ok := o.get("m1")
-		return ok
-	})
-	if refused, _ := o.get("m1"); refused != legionacp.ErrMethodNotFound {
-		t.Fatalf("m1 settled with %q, want %q", refused, legionacp.ErrMethodNotFound)
+	waitFor(t, func() bool { return slices.Contains(g.delivered(), "m1") })
+	if _, ok := o.get("m1"); ok {
+		t.Fatal("a message was settled by a gateway with no submit method")
 	}
+	g.mu.Lock()
+	delete(g.bare, "m1")
+	g.mu.Unlock()
+	s.mu.Lock()
+	s.open[0].after = time.Time{}
+	s.change()
+	s.mu.Unlock()
+	waitFor(t, func() bool {
+		refused, ok := o.get("m1")
+		return ok && refused == ""
+	})
 }
 
 func TestALostConnectionSubmitsTheMessageAgainWithTheSameDeliveryID(t *testing.T) {
@@ -603,4 +621,37 @@ func TestAMessageThatIsNotSentCanBeTakenBack(t *testing.T) {
 	if session, _ := s.Session(t.Context()); session != gatewaySession {
 		t.Fatalf("Session = %q, want %q", session, gatewaySession)
 	}
+}
+
+func TestAHarnessProgramLeavesTheAgentsSocketAlone(t *testing.T) {
+	path := testtmp.Socket(t, "agent")
+	own, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = own.Close() })
+	accepted := make(chan struct{}, 1)
+	go func() {
+		if c, err := own.Accept(); err == nil {
+			_ = c.Close()
+			accepted <- struct{}{}
+		}
+	}()
+	err = Run(t.Context(), Settings{
+		AgentSocket: path, Log: slog.New(slog.DiscardHandler),
+		Harness: &HarnessSettings{Gateway: "127.0.0.1:1", Token: relayToken, Session: gatewaySession},
+		Login: func(string) (http.RoundTripper, []bus.DialOption, error) {
+			time.Sleep(500 * time.Millisecond)
+			return nil, nil, errors.New("no login in this test")
+		},
+	})
+	if err == nil || err.Error() != "no login in this test" {
+		t.Fatalf("Run = %v, want the login's error", err)
+	}
+	c, err := net.Dial("unix", path)
+	if err != nil {
+		t.Fatalf("the agent's socket does not answer: %v", err)
+	}
+	_ = c.Close()
+	testwait.Receive(t, "the agent's own listener to take the call", accepted)
 }

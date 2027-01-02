@@ -1,5 +1,5 @@
-// Command envoy-agent runs beside an agent that Legion's launcher runs. It carries the agent's Envoy
-// messages into the conversation (package beside).
+// Command envoy-agent runs beside an agent of Legion: one that Legion's launcher runs, or a conversation
+// of Legion's harness. It carries the agent's Envoy messages into the conversation (package beside).
 package main
 
 import (
