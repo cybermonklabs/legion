@@ -5,9 +5,9 @@ body: |-
   without a node, and the database refuses it. Deploy that release or a later one to every serving
   Dispatch process before you deploy this version, and do not roll back past it.
 
-  On a database that no such release has served yet, run legion-envoy-v102.0.0 first and then that
-  release, and let it finish its work: step 7 of the upgrade steps under Migrations in Running
-  Dispatch names the query that shows the end of it.
+  Let that release finish its work first: step 7 of the upgrade steps under Migrations in Running
+  Dispatch names the query that shows the end of it. A database that no release from
+  legion-envoy-v102.0.0 on has served yet runs legion-envoy-v102.0.0 before it.
 time: 2027-01-02T06:46:16Z
 custom:
   Issue: INFRA-10253
