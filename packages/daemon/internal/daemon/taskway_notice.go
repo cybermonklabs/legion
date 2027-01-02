@@ -179,6 +179,7 @@ func (h noticeEvents) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (in
 	case intake.ListenerWake:
 		if fact.Kind == intake.ListenerWakeReady {
 			again = func(n *taskwayNotices) { n.reached(fact.Session, fact.At) }
+			pg.OnCommit(ctx, func() { h.w.endTaskWaitsAtDelivery(context.WithoutCancel(ctx), fact.Session) })
 		}
 	}
 	if again != nil {

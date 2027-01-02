@@ -81,6 +81,40 @@ func (w *workflowRuntime) endTaskWaits(ctx context.Context, snapshot dispatch.Wo
 	return snapshot, failures
 }
 
+// endTaskWaitsAtDelivery ends each standing wait of the session as interrupted once messages reach it again.
+func (w *workflowRuntime) endTaskWaitsAtDelivery(ctx context.Context, session string) {
+	client, ok := w.dispatch.(dispatch.TaskWaitClient)
+	if !ok || w.agentRuns == nil {
+		return
+	}
+	_, registry, _ := w.agentRuns.held()
+	if registry == nil {
+		return
+	}
+	for token, run := range registry.Runs() {
+		launches, err := w.bootStore.TaskProcessLaunches(ctx, token, run.Generation)
+		if err != nil {
+			continue
+		}
+		for _, launch := range launches {
+			if launch.Session != session || launch.EndedAt != nil {
+				continue
+			}
+			snapshot, err := client.WorkflowSnapshot(ctx, launch.Issue)
+			if err != nil {
+				continue
+			}
+			for _, taskWait := range snapshot.TaskWaits() {
+				if taskWait.Current && taskWait.Session == session && taskWait.Task == launch.Task &&
+					taskWait.Attempt == launch.Attempt && taskWait.Launch == launch.Launch {
+					_, _ = client.EndTaskWait(ctx, launch.Issue, taskWait.ID,
+						report.TaskWaitEnd{TaskWaitProof: launch.TaskWaitProof(), EndReason: report.WaitEndInterrupted})
+				}
+			}
+		}
+	}
+}
+
 // endTaskWaitThatIsOver ends a standing wait whose agent has started a turn since the turn that declared it, or is gone. An
 // agent that is gone leaves a wait for its own job at once, and another wait at its time. So does a launch whose scope
 // Dispatch ended.
