@@ -13,6 +13,7 @@ import { renderInbound } from "@legion/envoy-client/delivery"
 import type { UnsubscribeRequest } from "@legion/envoy-client/dispatch-http"
 import { readEnvoyConfig } from "@legion/envoy-client/envoy-config"
 import { envoySettings, type PathServers, pathServers } from "@legion/envoy-client/envoy-settings"
+import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import { type PlacedWork, place } from "@legion/envoy-client/host/placed"
 import { wssServers } from "@legion/envoy-client/test/path-token"
@@ -26,11 +27,13 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { MOD_TURN_PROMPT_CLAUDE_VERSION } from "../hooks/mod-protocol"
+import { claudeMailHarness } from "../src/claude-mail-harness"
 import { claudeHostRecordsFile } from "../src/claude-session"
 import { controlSubscription } from "../src/control-subscription"
 import { ModRequestLateError } from "../src/mod-link"
 import { nativeDial } from "../src/native-dial"
 import { NO_CONNECTION } from "../src/native-stream"
+import type { MailHarnessHost } from "../src/session-mail-harness"
 import { noInterest, recordingClient, settled } from "./channel-session-harness"
 import { ISSUE_MESSAGE_TOPIC } from "./dispatch-frames"
 import { FakeNatsServer } from "./fake-nats-server"
@@ -47,6 +50,7 @@ import { StandInEnvoy } from "./stand-in-envoy"
 import type { RoleDesk } from "./stand-in-library"
 import {
   ELSEWHERE,
+  type Harness,
   Machine,
   MESSAGE,
   personMail,
@@ -2032,6 +2036,116 @@ test("a person's card that waits behind another agent's is not written once its 
   expect(await process.entered()).toBe("refused")
   expect(await machine.shown(wordsOf("card-ahead"))).toBe(1)
   expect(await machine.shown()).toBe(0)
+})
+
+const SENDINGS = [
+  ["steer", "aside"],
+  ["aside", "steer"],
+] as const
+
+test.each(
+  [
+    {
+      card: "that Claude Code has",
+      as: ["wrote it behind a busy reply", "wrote it behind a busy reply"],
+      ends: ["withdrawn", "stop-not-known"],
+      shown: 2,
+    },
+    {
+      card: "that a request has",
+      as: ["wrote it behind a busy reply", "wrote it as a step began"],
+      ends: ["stop-not-known", "stop-not-known"],
+      shown: 2,
+    },
+    {
+      card: "that waits behind it",
+      as: ["has not written it", "has not written it"],
+      ends: ["withdrawn", "withdrawn"],
+      shown: 0,
+    },
+    {
+      card: "that waits with it behind another agent's",
+      as: ["has not written it", "has not written it"],
+      ends: ["withdrawn", "withdrawn"],
+      shown: 0,
+    },
+  ].flatMap((row) => SENDINGS.map(([first, second]) => ({ ...row, first, second }))),
+)("a Stop gives a message sent as $first its own end, and another one to its card, sent as $second, $card", async (row) => {
+  const { machine, process, envoy } = await startNative()
+  const mails = [row.first, row.second].map((mode, at) => personMail({ attempt: at + 1, mode }))
+  for (const mail of mails) machine.dispatch.stores(mail)
+  const ahead = process.holdLine(wordsOf("card-ahead"))
+  if (row.card.endsWith("another agent's")) {
+    void envoy.library.give("m-0", agentMail("card-ahead"))
+    await ahead.reached
+  }
+  const words: Promise<unknown>[] = []
+  for (const [at, mail] of mails.entries()) {
+    const before = process.writtenFor.length
+    process.harness(row.as[at] as Harness)
+    words.push(envoy.library.give(`m-${at + 1}`, mail))
+    await until("the mod to have it", () => process.writtenFor.length > before)
+    await settled()
+  }
+  await until("the rows to stand", async () => (await machine.shown()) === row.shown)
+
+  const isTaken = row.shown === 0
+  expect(await process.stop()).toEqual(isTaken ? [MESSAGE] : [])
+  expect(await Promise.all(words)).toEqual(["handled", "handled"])
+  expect([await machine.outcome(1), await machine.outcome(2)]).toEqual([...row.ends])
+  const told = (): object =>
+    Object.fromEntries(machine.dispatch.replies.map(({ body }) => [body.attempt, body.error]))
+  const [turnEnd, cardEnd] = row.ends.map((end) =>
+    end === "withdrawn" ? STOP_WITHDREW : CLAUDE_STOP_NOT_KNOWN,
+  )
+  const expected = isTaken ? { 1: turnEnd } : { 1: turnEnd, 2: cardEnd }
+  await until("the sender to hear", () =>
+    Object.keys(expected).every((attempt) => attempt in told()),
+  )
+  expect(told()).toEqual(expected)
+
+  process.harness("writes its row")
+  ahead.letIn()
+  process.startTurn()
+  await settled()
+  await process.endTurn()
+  expect(await machine.shown()).toBe(row.shown)
+})
+
+test.each([
+  { sent: "once", attempts: [1], word: "taken" },
+  { sent: "twice", attempts: [1, 2], word: "not-known" },
+] as const)("a card of a message sent $sent is $word where a pod's bridge names the message", async ({
+  attempts,
+  word,
+}) => {
+  const host = {
+    notifier: { notification: () => new Promise<never>(() => undefined) },
+    runtime: {
+      binding: { sessionId: SESSION },
+      card: async (_: unknown, text: string) => text,
+      handOver: async () => undefined,
+      isHeld: async () => false,
+      wasCarried: () => false,
+    },
+    stopEnds: async () => [MESSAGE],
+    listed: () => undefined,
+  } as unknown as MailHarnessHost
+  const harness = claudeMailHarness({
+    showLine: () => new Promise<never>(() => undefined),
+    takeBack: async () => "not-known",
+  })(host)
+  const subject = legacyAgentSubject(SESSION)
+  const cards = attempts.map((attempt) => {
+    const rendered = renderInbound(personMail({ attempt, mode: "aside" }), SESSION, subject)
+    const identity = frameIdentity(SESSION, rendered)
+    const message = { identity, rendered, subject, lines: [], startsTurn: true }
+    return harness.show({ ...message, isDaemonInstruction: false }, async () => undefined)
+  })
+  await settled()
+  expect(await Promise.all(cards.map((card) => card.takeBack(true)))).toEqual(
+    attempts.map(() => word),
+  )
 })
 
 test.each([

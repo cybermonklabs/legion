@@ -1238,9 +1238,16 @@ describe("a Stop where a message was sent twice", () => {
     arm("turn")
     const stopped = writer.turnEnded("turn", "aborted")
     await pass()
-    release()
-    await Promise.all([entering, second])
     expect(await stopped).toEqual(ended)
+    let isNoted = false
+    const noted = writer.notePending()?.then(() => {
+      isNoted = true
+    })
+    await settled()
+    expect(isNoted).toBe(false)
+    release()
+    await Promise.all([entering, second, noted])
+    expect(isNoted).toBe(true)
     expect(appends.slice(1)).toEqual([
       expect.stringContaining(words),
       expect.stringContaining("The person withdrew 1 message"),
