@@ -10,13 +10,3 @@
 --
 -- The way back is an image rollback alone: the release before reads no owed mark of the writer.
 set local lock_timeout = '3s';
-
-create trigger verification_owe_issue_role_session_holders_insert after insert on issue_role_session_holders
-  referencing new table as next_holders
-  for each statement execute function verification_owe_on_issue_role_session_holders();
-create trigger verification_owe_issue_role_session_holders_update after update on issue_role_session_holders
-  referencing old table as previous_holders new table as next_holders
-  for each statement execute function verification_owe_on_issue_role_session_holders();
-create trigger verification_owe_issue_role_session_holders_delete after delete on issue_role_session_holders
-  referencing old table as previous_holders
-  for each statement execute function verification_owe_on_issue_role_session_holders();
