@@ -304,3 +304,5 @@ func TestAKeptReadBackAnswersAsANewOne(t *testing.T) {
 		t.Errorf("of %d edits %d store the kept text, %d change after the read-back, %d are refused and the changed blocks answer for %d; want half, a quarter, one and a fifth", cases, shared, changed, refused, byBlocks)
 	}
 }
+
+func plantedTestRead() int { return plantedForTests }
