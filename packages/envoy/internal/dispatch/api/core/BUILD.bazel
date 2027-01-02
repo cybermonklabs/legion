@@ -74,6 +74,7 @@ go_library(
         "controller_rule.go",
         "credential_requests.go",
         "database_test_hooks.go",
+        "decision_recovery.go",
         "decode_v2.go",
         "definition_run.go",
         "definitions.go",

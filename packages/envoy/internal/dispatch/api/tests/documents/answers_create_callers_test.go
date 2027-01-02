@@ -100,6 +100,53 @@ func TestAKeptDecisionIsReadOnlyWhileItsCallerSeesIt(t *testing.T) {
 	rig.MakePrivate(t)
 }
 
+// TestARepeatedRequestDecidesNothingAgain gives a newer decision between a request and its repeat. The newer one has to stand, and the
+// repeat gets the decision of its own request, also where that request had found it standing and wrote nothing.
+func TestARepeatedRequestDecidesNothingAgain(t *testing.T) {
+	t.Parallel()
+	const key = "a-decision-sent-again"
+	for _, c := range []struct{ on, outcome, newer string }{
+		{"question", "answered", "answered"}, {"request", "approved", "changes_requested"}, {"", "approved", "changes_requested"},
+	} {
+		for status, first := range map[int]string{http.StatusCreated: "recorded it", http.StatusOK: "found it standing"} {
+			for kept, answer := range map[bool]string{true: "kept", false: "lost"} {
+				t.Run(strings.TrimSpace(c.on+" "+c.outcome)+", the request "+first+", its answer "+answer, func(t *testing.T) {
+					t.Parallel()
+					handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+					d := newDecided(t, handler, database, c.on)
+					body := d.body(t, c.outcome, nil)
+					if status == http.StatusOK {
+						requireDecided(t, "the decision before the request", d.send(t, body), http.StatusCreated)
+					}
+					send := func() *httptest.ResponseRecorder {
+						response := httptest.NewRecorder()
+						handler.ServeHTTP(response, decisionOf(t, apitest.BrokerTestPerson, key, body))
+						return response
+					}
+					given := requireDecided(t, "the request", send(), status)
+					correction := map[string]any{"replaces": given.ID, "artifacts": left}
+					if c.newer == "answered" {
+						correction["text"] = "The newer words."
+					}
+					newer := requireDecided(t, "the newer decision", d.send(t, d.body(t, c.newer, correction)), http.StatusCreated)
+					held, gate := d.written(t), d.gate(t)
+					if !kept {
+						apitest.LoseAnswer(t, database, key)
+					}
+					repeat := send()
+					again := requireDecided(t, "the repeat", repeat, status)
+					if again.ID != given.ID || again.Outcome != c.outcome || again.ID == newer.ID || repeat.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
+						t.Errorf("the repeat answered %s with %v, want the decision %s as a replay", repeat.Body, repeat.Header(), given.ID)
+					}
+					if after := d.written(t); after != held || d.gate(t) != gate {
+						t.Errorf("after the repeat the decisions are %s and the document is %s, want %s and %s", after, d.gate(t), held, gate)
+					}
+				})
+			}
+		}
+	}
+}
+
 func TestADecisionThatFailedIsWrittenOnceUnderItsKey(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})

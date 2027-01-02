@@ -278,7 +278,7 @@ func (f approvalTransactionFixture) correct(t *testing.T, editedAt *string) pers
 }
 
 func (f approvalTransactionFixture) act(ctx context.Context, act personsAct) (asking.Acted, error) {
-	return f.uses.Act(ctx, act.Act, act.by, func(context.Context, store.Tx, string) error { return nil })
+	return f.uses.Act(ctx, act.Act, act.by, func(context.Context, store.Tx, asking.Acted) error { return nil })
 }
 
 func (f approvalTransactionFixture) plantUnsettledSibling(t *testing.T) {

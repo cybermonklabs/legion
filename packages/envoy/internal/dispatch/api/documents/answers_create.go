@@ -54,12 +54,12 @@ func bindCreateAnswer(server func() *core.Server) routing.Binding {
 			if err := json.Unmarshal(stored, &given); err != nil {
 				return nil, fmt.Errorf("decode a kept decision: %w", err)
 			}
-			documents := make([]string, len(given.Artifacts))
-			for index, document := range given.Artifacts {
-				documents[index] = document.ID
-			}
-			return stored, (&Server{Server: server()}).seesDecided(ctx, request.Callers, core.Deref(given.AskID), documents)
+			return stored, (&Server{Server: server()}).seesGiven(ctx, request.Callers, given)
 		},
+		Recovery: routing.Recover(func(ctx context.Context, request *routing.Request, point core.DecisionRecovery) (*answers.CreateOutput, error) {
+			given, err := (&Server{Server: server()}).decisionAgain(ctx, request.Callers, point)
+			return given, answerRefusal(err)
+		}, routing.ReplaysEach),
 	})
 }
 
@@ -111,13 +111,19 @@ func (s *Server) createAnswer(ctx context.Context, in *answers.CreateInput) (*an
 		}
 	}
 	output := &answers.CreateOutput{Status: http.StatusCreated}
-	acted, err := conversationkit.Of(s.Server).AskUses().Act(ctx, act, writer, func(ctx context.Context, tx store.Tx, id string) (err error) {
-		output.Body, err = s.answerByID(ctx, tx, id)
-		return err
+	acted, err := conversationkit.Of(s.Server).AskUses().Act(ctx, act, writer, func(ctx context.Context, tx store.Tx, acted asking.Acted) (err error) {
+		if output.Body, err = s.answerByID(ctx, tx, acted.ID); err != nil {
+			return err
+		}
+		point := core.DecisionRecovery{AnswerID: acted.ID, AskID: act.AskID, Stood: acted.Repeated, ArtifactID: acted.Owner.ArtifactID}
+		if key := acted.Owner.IssueKey; key != nil {
+			point.Issue = &core.PointIssue{Key: *key}
+		}
+		return core.RecoveryHandle[core.DecisionRecovery]{}.Bind(ctx, tx, point)
 	})
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		return nil, missingDecided(act)
+		return nil, missingDecided(act.AskID)
 	case err != nil:
 		return nil, err
 	case acted.Repeated:
@@ -137,9 +143,41 @@ func (s *Server) createAnswer(ctx context.Context, in *answers.CreateInput) (*an
 	return output, nil
 }
 
-func missingDecided(act asking.Act) error {
-	if act.AskID != "" {
-		return askroutes.NoAsk(act.AskID)
+// decisionAgain is the answer of a request that gave the decision of point, or found it standing. A later decision changes what it
+// says of itself, and never which decision it is.
+func (s *Server) decisionAgain(ctx context.Context, callers routing.Callers, point core.DecisionRecovery) (*answers.CreateOutput, error) {
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return nil, err
+	}
+	given, err := s.answerByID(ctx, pool, point.AnswerID)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil, missingDecided(point.AskID)
+	case err != nil:
+		return nil, err
+	}
+	if err := s.seesGiven(ctx, callers, given); err != nil {
+		return nil, err
+	}
+	output := &answers.CreateOutput{Status: http.StatusCreated, Body: given}
+	if point.Stood {
+		output.Status = http.StatusOK
+	}
+	return output, nil
+}
+
+func (s *Server) seesGiven(ctx context.Context, callers routing.Callers, given answers.GivenAnswer) error {
+	documents := make([]string, len(given.Artifacts))
+	for index, document := range given.Artifacts {
+		documents[index] = document.ID
+	}
+	return s.seesDecided(ctx, callers, core.Deref(given.AskID), documents)
+}
+
+func missingDecided(ask string) error {
+	if ask != "" {
+		return askroutes.NoAsk(ask)
 	}
 	return core.ArtifactNotFound()
 }

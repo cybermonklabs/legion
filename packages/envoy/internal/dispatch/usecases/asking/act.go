@@ -2,7 +2,6 @@ package asking
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"maps"
 	"slices"
@@ -44,21 +43,18 @@ type Act struct {
 	ApproveOnly bool
 }
 
-// Acted is the act that stands now, by its id. Repeated says that the person had given the same one before, so that nothing was
-// written.
+// Acted is the act that stands now, by its id, with what it decides belongs to. Repeated says that the person had given the same
+// one before, so that nothing was written.
 type Acted struct {
 	ID          string
+	Owner       Owner
 	Repeated    bool
 	Events      []model.Event
 	CommittedAt time.Time
 }
 
-// ReadAct reads the act with the id in the transaction that wrote it or found it, before the commit.
-type ReadAct func(ctx context.Context, tx store.Tx, id string) error
-
-type standing string
-
-func (id standing) Error() string { return "the act " + string(id) + " stands already" }
+// ReadAct reads the act in the transaction that wrote it or found that it stands already, before the commit.
+type ReadAct func(ctx context.Context, tx store.Tx, acted Acted) error
 
 // Act records a decision of who, whom the caller lets make it and who sees what it names. It settles the documents first: a
 // refusal then names the version that an edit made, and an edit that was put back refuses nothing.
@@ -80,34 +76,36 @@ func (a *Asks) Act(ctx context.Context, act Act, who model.Actor, read ReadAct) 
 	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (Acted, error) { return decide(ctx, act, who, read) })
 }
 
-type deciding func(ctx context.Context, tx store.Tx, ledger *docs.Ledger, dismissed *Dismissal) (id func() string, appended []*model.Event, err error)
+// decision is what a request came to. It has no events where the act stands already, and otherwise its id is known once they are stored.
+type decision struct {
+	id       func() string
+	owner    Owner
+	events   []*model.Event
+	repeated bool
+}
+
+func standing(id string, owner Owner) decision {
+	return decision{id: func() string { return id }, owner: owner, repeated: true}
+}
+
+type deciding func(ctx context.Context, tx store.Tx, ledger *docs.Ledger, dismissed *Dismissal) (decision, error)
 
 func (a *Asks) record(ctx context.Context, hold func(context.Context, store.Tx) error, read ReadAct, decide deciding) (Acted, error) {
 	var acted Acted
-	var id func() string
-	var appended []*model.Event
+	var made decision
 	var dismissed Dismissal
-	var stands standing
 	committed, err := a.withDocuments(ctx, hold, func(ctx context.Context, tx store.Tx) error {
-		acted.ID = id()
-		return read(ctx, tx, acted.ID)
+		acted.ID, acted.Owner, acted.Repeated = made.id(), made.owner, made.repeated
+		return read(ctx, tx, acted)
 	}, func(joined context.Context, tx store.Tx, ledger *docs.Ledger) (err error) {
-		id, appended, err = decide(joined, tx, ledger, &dismissed)
-		if errors.As(err, &stands) {
-			if failed := read(joined, tx, string(stands)); failed != nil {
-				return failed
-			}
-		}
+		made, err = decide(joined, tx, ledger, &dismissed)
 		return err
 	})
-	switch {
-	case errors.As(err, &stands):
-		return Acted{ID: string(stands), Repeated: true}, nil
-	case err != nil:
+	if err != nil {
 		return Acted{}, err
 	}
 	dismissed.Note(ctx)
-	acted.Events, acted.CommittedAt = stored(appended), committed
+	acted.Events, acted.CommittedAt = stored(made.events), committed
 	return acted, nil
 }
 
@@ -115,42 +113,46 @@ func (a *Asks) decideAsk(ctx context.Context, act Act, who model.Actor, read Rea
 	var lock store.OwnerLock
 	return a.record(ctx, a.holding(act.AskID, ToChange, &lock), read, func(
 		ctx context.Context, tx store.Tx, ledger *docs.Ledger, dismissed *Dismissal,
-	) (func() string, []*model.Event, error) {
+	) (decision, error) {
 		current, err := a.heldAsk(ctx, ledger, lock, act.AskID)
 		if err != nil {
-			return nil, nil, err
+			return decision{}, err
 		}
 		ask, act := current.Ask, act
+		owner := Owner{IssueKey: ask.IssueKey}
+		if owner.IssueKey == nil {
+			owner.ArtifactID = ask.ArtifactID
+		}
 		if act.Replaces != "" {
 			act.Versions = versionsOf(ask)
 		}
 		if err := act.refuseKind(ask, who); err != nil {
-			return nil, nil, err
+			return decision{}, err
 		}
 		decisions, err := asks.DecisionsUnchecked(ctx, tx, ask.ID)
 		if err != nil {
-			return nil, nil, err
+			return decision{}, err
 		}
 		switch given, err := act.standsIn(ctx, tx, ask, decisions, who); {
 		case err != nil:
-			return nil, nil, err
+			return decision{}, err
 		case given != nil:
-			return nil, nil, standing(given.ID())
+			return standing(given.ID(), owner), nil
 		}
 		replaced, err := act.replacedIn(ctx, tx, ask, decisions, who)
 		if err != nil {
-			return nil, nil, err
+			return decision{}, err
 		}
 		if err := a.refuseAct(ctx, tx, ledger, lock, act, ask, replaced); err != nil {
-			return nil, nil, err
+			return decision{}, err
 		}
 		if act.Outcome == Declined {
 			now, err := ledger.Now(ctx)
 			if err != nil {
-				return nil, nil, err
+				return decision{}, err
 			}
 			_, event, err := a.end(ctx, ledger, lock, ask, asks.Resolution(model.AskResolutionDeclined, act.words(), who, now), who, dismissed)
-			return idOf(event), []*model.Event{event}, err
+			return decision{id: idOf(event), owner: owner, events: []*model.Event{event}}, err
 		}
 		answer := act.answer()
 		if replaced != nil {
@@ -158,9 +160,9 @@ func (a *Asks) decideAsk(ctx context.Context, act Act, who model.Actor, read Rea
 		}
 		_, appended, err := a.give(ctx, tx, ledger, lock, ask, answer, who, dismissed, new([]string))
 		if err != nil {
-			return nil, nil, err
+			return decision{}, err
 		}
-		return idOf(appended[0]), appended, nil
+		return decision{id: idOf(appended[0]), owner: owner, events: appended}, nil
 	})
 }
 

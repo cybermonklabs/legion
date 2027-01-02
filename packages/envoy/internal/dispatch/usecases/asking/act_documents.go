@@ -25,12 +25,12 @@ func (a *Asks) decideDocument(ctx context.Context, act Act, who model.Actor, rea
 	for document.ID, version = range act.Versions {
 	}
 	var lock store.OwnerLock
+	var owner Owner
 	hold := func(ctx context.Context, tx store.Tx) (err error) {
 		if document, err = docs.ArtifactMetadata(ctx, tx, document.ID); err != nil {
 			return err
 		}
-		owner := Owner{IssueKey: document.IssueKey}
-		if owner.IssueKey == nil {
+		if owner = (Owner{IssueKey: document.IssueKey}); owner.IssueKey == nil {
 			owner.ArtifactID = &document.ID
 		}
 		lock, _, err = a.Server.HoldOwner(ctx, tx, owner)
@@ -38,54 +38,54 @@ func (a *Asks) decideDocument(ctx context.Context, act Act, who model.Actor, rea
 	}
 	return a.record(ctx, hold, read, func(
 		ctx context.Context, tx store.Tx, ledger *docs.Ledger, _ *Dismissal,
-	) (func() string, []*model.Event, error) {
+	) (decision, error) {
 		if err := RefuseAnswerer("approval", who, act.ApproveOnly); err != nil {
-			return nil, nil, err
+			return decision{}, err
 		}
 		held := *store.OwnerOf(document.IssueKey, &document.ID)
 		document, err := docs.ArtifactMetadata(ctx, tx, document.ID)
 		switch {
 		case err != nil:
-			return nil, nil, err
+			return decision{}, err
 		case document.Kind != "doc":
-			return nil, nil, apicode.RefuseInput("artifacts", apicode.InvalidInput, "%s is a file or an image, and only a document is reviewed", document.Name)
+			return decision{}, apicode.RefuseInput("artifacts", apicode.InvalidInput, "%s is a file or an image, and only a document is reviewed", document.Name)
 		case document.DeletedAt != nil:
-			return nil, nil, apicode.Refuse(apicode.ArtifactDeleted, "%s was deleted", document.Name)
+			return decision{}, apicode.Refuse(apicode.ArtifactDeleted, "%s was deleted", document.Name)
 		case document.Retired:
-			return nil, nil, apicode.Refuse(apicode.DocumentRetired, "%s was retired, and a retired document is not reviewed: its versions stay readable", document.Name)
+			return decision{}, apicode.Refuse(apicode.DocumentRetired, "%s was retired, and a retired document is not reviewed: its versions stay readable", document.Name)
 		case *store.OwnerOf(document.IssueKey, &document.ID) != held:
-			return nil, nil, apicode.Refuse(apicode.ReviewVersionMoved, "%s was moved to another owner while this decision was recorded: read it again", document.Name)
+			return decision{}, apicode.Refuse(apicode.ReviewVersionMoved, "%s was moved to another owner while this decision was recorded: read it again", document.Name)
 		}
 		open, err := asks.OpenRequest(ctx, ledger.Asks, lock, document.ID)
 		if err != nil {
-			return nil, nil, err
+			return decision{}, err
 		}
 		if open != nil {
-			return nil, nil, apicode.Refuse(apicode.ApprovalRequestMoved,
+			return decision{}, apicode.Refuse(apicode.ApprovalRequestMoved,
 				"%s has an open approval request, %s: read it and decide on it in ask", document.Name, open.ID)
 		}
 		newest, err := docs.NewestPersonReview(ctx, tx, document.ID)
 		if err != nil {
-			return nil, nil, err
+			return decision{}, err
 		}
 		if newest != nil && newest.AskID == nil && newest.CarriesVersion == nil && newest.State == act.Outcome && newest.Version == version &&
 			sameText(newest.Reason, act.Text) && isLogin(newest.Actor.ID, who) {
 			text, err := docs.LockDecidedText(ctx, tx, document.ID)
 			if err != nil {
-				return nil, nil, err
+				return decision{}, err
 			}
 			if text.Newest == version && !text.Edited {
-				return nil, nil, standing(newest.ID)
+				return standing(newest.ID, owner), nil
 			}
 		}
 		if err := refuseReplacedReview(ctx, tx, act, document.ID, newest, who); err != nil {
-			return nil, nil, err
+			return decision{}, err
 		}
 		if err := refuseMovedText(ctx, tx, document, version); err != nil {
-			return nil, nil, err
+			return decision{}, err
 		}
 		review, appended, err := a.Server.ReviewUnasked(ctx, tx, ledger, document, version, act.Outcome, act.Text, who)
-		return func() string { return review.ID }, appended, err
+		return decision{id: func() string { return review.ID }, owner: owner, events: appended}, err
 	})
 }
 

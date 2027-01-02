@@ -21,7 +21,7 @@ const RecoveryPointAdmits = `request_keys.recovery->>'admission_issue'`
 // point of its own adds the type here, and to keptPoint in the test of the projects that a request key names.
 type RecoveryPoint interface {
 	MessageRecovery | BroadcastRecovery | CommentRecovery | StatusChangeRecovery | IssueStateRecovery | UploadRecovery | DefinitionRecovery | OutageRecovery | RunReportRecovery | IssueAdmissionRecovery |
-		NodeOperationsRecovery | AskRecovery | InterruptRecovery
+		NodeOperationsRecovery | AskRecovery | DecisionRecovery | InterruptRecovery
 }
 
 type RecoveryHandle[T RecoveryPoint] struct{}
