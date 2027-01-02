@@ -125,7 +125,7 @@
       "type": "string"
     },
     "tested_commit": {
-      "description": "For a testing task's report: the commit whose checks decide it. That is the commit the report names, or else the head of the task's pull request when the report arrived.",
+      "description": "For a testing task's report: the commit whose checks decide it. A live report without a commit uses the head of its bound pull request when that head is known, or the launch revision when it has no bound pull request.",
       "type": "string"
     }
   },

@@ -9,7 +9,6 @@ import (
 
 // TestingWait says what keeps a tester's launch waiting at the head it tested.
 type TestingWait struct {
-	// Head is the tested revision, empty where neither the report nor the launch names one.
 	Head string
 	// Bound is false where the launch's checks cannot all be placed yet: the work it attests
 	// names no pull request at Head, or a result of that work is not known.
@@ -25,7 +24,7 @@ type TestingWait struct {
 // check alone by the rule it applies (testingCheckVerdicts), so a target whose scope is not known
 // still leaves the checks known elsewhere named. It reads the commit the report's decision reads.
 func (w *TaskWorkflow) TestingWaitOf(a *TaskAttempt, placement *report.Placement) TestingWait {
-	wait := TestingWait{Head: testedHead(a, placement)}
+	wait := TestingWait{Head: w.testedHead(a, placement)}
 	wait.Bound = w.visitTestingCheckTargets(a, placement, wait.Head, func(repo string, pull *TaskPull, number int) {
 		target := repo
 		if number > 0 {

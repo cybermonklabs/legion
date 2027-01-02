@@ -20,9 +20,9 @@ func TestedHead(placement *report.Placement, commit string) string {
 	return placement.Revision
 }
 
-// CompletionHead is the commit whose checks decide a testing report that arrives now: the commit
-// it names, or else the current head of the launch's own pull request. A pull request that a
-// repository rename or reuse put under the launch's name is not the launch's own.
+// CompletionHead uses the commit a live testing report names. If the report omits it, Dispatch
+// uses the current head of the launch's own pull request, or the launch revision when no pull
+// is bound. An unavailable pull head leaves the report waiting.
 func (w *TaskWorkflow) CompletionHead(placement *report.Placement, commit string) string {
 	if commit == "" && placement.PullRequest > 0 {
 		if pull := w.Pull(placement.Repository, placement.PullRequest); pull != nil && commitid.Valid(pull.Head) && !commitid.Zero(pull.Head) {
@@ -31,15 +31,17 @@ func (w *TaskWorkflow) CompletionHead(placement *report.Placement, commit string
 				return pull.Head
 			}
 		}
+		return ""
 	}
 	return TestedHead(placement, commit)
 }
 
-// testedHead is the commit whose checks decide a's stored report. A report stored before Dispatch
-// recorded that commit falls back to TestedHead.
-func testedHead(a *TaskAttempt, placement *report.Placement) string {
+func (w *TaskWorkflow) testedHead(a *TaskAttempt, placement *report.Placement) string {
 	if a.TestedCommit != "" {
 		return a.TestedCommit
+	}
+	if a.Report.Status == report.Accepted && w.byAttempt[a.ID].decision == report.TaskWaiting && w.TaskForAttempt(a).Testing() {
+		return w.CompletionHead(placement, a.Report.Commit)
 	}
 	return TestedHead(placement, a.Report.Commit)
 }
@@ -131,7 +133,7 @@ func (w *TaskWorkflow) protectedTestBasis(a *TaskAttempt) (protectedTestEvidence
 		return protectedTestEvidence{}, nil, nil
 	}
 	placement := launch.Placement
-	head := testedHead(a, placement)
+	head := w.testedHead(a, placement)
 	if head == "" {
 		return protectedTestEvidence{}, nil, nil
 	}
@@ -296,7 +298,7 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
 		}
 		placement := latest.Placement
 		repository := placement.Repository
-		head := testedHead(a, placement)
+		head := w.testedHead(a, placement)
 		if pull := w.Pull(repository, placement.PullRequest); pull != nil {
 			repository = w.pullCheckRepository(pull)
 		}
@@ -368,7 +370,7 @@ func (w *TaskWorkflow) testReadsClosedPulls(a *TaskAttempt) bool {
 		!w.TaskForAttempt(a).Testing() {
 		return false
 	}
-	return w.testedPullsClosed(a, latest.Placement, testedHead(a, latest.Placement))
+	return w.testedPullsClosed(a, latest.Placement, w.testedHead(a, latest.Placement))
 }
 
 //carry:part task_review_checks.go

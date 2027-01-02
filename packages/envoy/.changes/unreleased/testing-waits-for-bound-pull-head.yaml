@@ -1,0 +1,4 @@
+kind: Fixed
+body: >-
+  When a tester omits the commit and its assigned pull request has no recorded head, Dispatch keeps the report in testing and tells the issue owner once. Testing resumes when Dispatch receives the head of that pull request.
+time: 2027-01-02T06:42:32Z

@@ -185,7 +185,7 @@ func testerWaitNoticeBody(workflow *workflowstore.TaskWorkflow, a *workflowstore
 	var missing []string
 	switch {
 	case wait.Head == "":
-		missing = append(missing, "the report and its launch name no tested revision")
+		missing = append(missing, "Dispatch has no usable tested revision from the report, the launch or its assigned pull request")
 	case !wait.Bound:
 		missing = append(missing, fmt.Sprintf("Dispatch cannot yet tell which pull requests the tested revision `%s` belongs to", wait.Head))
 	}
