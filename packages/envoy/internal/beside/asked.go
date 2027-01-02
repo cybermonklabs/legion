@@ -36,6 +36,7 @@ type asked struct {
 	Closing       map[string]pullClose    `json:"closing_pulls,omitempty"`
 	Reopened      map[string]pullDelivery `json:"reopened_pulls,omitempty"`
 	OptedOut      []string                `json:"pr_base_opt_outs,omitempty"`
+	OptedOutAt    map[string]int64        `json:"pr_base_opt_out_times,omitempty"`
 }
 
 type pullDelivery struct {
@@ -58,7 +59,11 @@ func (p pullDelivery) after(previous pullDelivery) bool {
 }
 
 func reopenedAfterClose(reopened, closed int64, merged bool) bool {
-	return reopened > closed || reopened == closed && !merged
+	return !merged && (reopened == 0 || closed == 0 || reopened >= closed)
+}
+
+func followRequestedAfterClose(since, issuedAt int64) bool {
+	return issuedAt != 0 && since > issuedAt
 }
 
 type savedFollow struct {
@@ -183,7 +188,7 @@ func (a asked) followsIn(registered []string) followSnapshot {
 			followed = append(followed, topic)
 		}
 	}
-	return followSnapshot{topics: followed, local: a.Topics, reopened: a.Reopened}
+	return followSnapshot{topics: followed, local: a.Topics, since: a.Since, reopened: a.Reopened}
 }
 
 func (a asked) topicForms() []string {
@@ -216,6 +221,7 @@ func (l *link) change(edit func(*asked)) error {
 	next.Conversations, next.Removals, next.Since = slices.Clone(next.Conversations), slices.Clone(next.Removals), maps.Clone(next.Since)
 	next.Closing, next.Reopened = maps.Clone(next.Closing), maps.Clone(next.Reopened)
 	next.OptedOut = slices.Clone(next.OptedOut)
+	next.OptedOutAt = maps.Clone(next.OptedOutAt)
 	edit(&next)
 	maps.DeleteFunc(next.Since, func(topic string, _ int64) bool { return !slices.Contains(next.Topics, topic) })
 	if len(next.Reopened) != 0 {
@@ -374,7 +380,7 @@ func (l *link) endFollows(pull string, topics []string, delivery pullDelivery) e
 			return
 		}
 		closed, pending := a.Closing[pull]
-		if pending && (!delivery.after(closed.Delivery) || delivery.At == closed.Delivery.At && closed.Delivery.Merged && !delivery.Merged) ||
+		if pending && (closed.Delivery.Merged && !delivery.Merged || closed.Delivery.Merged == delivery.Merged && !delivery.after(closed.Delivery)) ||
 			!pending && len(topics) == 0 {
 			return
 		}
@@ -390,7 +396,7 @@ func (l *link) endFollows(pull string, topics []string, delivery pullDelivery) e
 		}
 		a.Topics = slices.DeleteFunc(a.Topics, func(topic string) bool {
 			since := a.Since[topic]
-			if !listedAs(topic, topics) || delivery.At != 0 && since > delivery.At {
+			if !listedAs(topic, topics) || followRequestedAfterClose(since, delivery.IssuedAt) {
 				return false
 			}
 			closed.Restore = append(closed.Restore, savedFollow{Topic: topic, Since: since})

@@ -70,6 +70,7 @@ type Mail struct {
 	sentGap        *listenerwire.GapKey
 	recent         []*Received
 	pulls          pullRequests
+	checksChanged  chan struct{}
 }
 
 // Received is a message as the agent's inbox shows it.
@@ -242,17 +243,33 @@ func (m *Mail) take(d *delivery, data []byte) {
 	m.show(d)
 }
 
+func (m *Mail) currentFollows() followSnapshot {
+	if m.cfg.CurrentFollows != nil {
+		return m.cfg.CurrentFollows(m.follows)
+	}
+	return followSnapshot{topics: m.follows}
+}
+
+func (m *Mail) closeWasReopened(view pullRequestView, follows followSnapshot) bool {
+	reopened, known := follows.reopened[view.Pull]
+	return m.pulls.reopenedSince(view.Pull, view.Position, view.Merged) ||
+		known && reopenedAfterClose(reopened.At, view.Position.at, view.Merged)
+}
+
+func (m *Mail) closeText(d *delivery, follows followSnapshot) string {
+	if m.closeWasReopened(d.pullView, follows) {
+		return cardText(d.envelope, d.topic)
+	}
+	return closeCardText(d.envelope, d.topic, d.pullView.Unfollow, follows)
+}
+
 func (m *Mail) show(d *delivery) {
 	e := d.envelope
 	var follows followSnapshot
 	if e.Source == "github" {
-		follows = followSnapshot{topics: m.follows}
-		if m.cfg.CurrentFollows != nil {
-			follows = m.cfg.CurrentFollows(follows.topics)
-		}
+		follows = m.currentFollows()
 		d.pullView = viewPullRequest(&m.pulls, e, d.topic, follows)
-		if reopened, known := follows.reopened[d.pullView.Pull]; d.pullView.Closed && known &&
-			reopenedAfterClose(reopened.At, d.pullView.Position.at, d.pullView.Merged) {
+		if d.pullView.Closed && m.closeWasReopened(d.pullView, follows) {
 			d.pullView = pullRequestView{}
 		}
 		d.reopenPending = d.pullView.Reopened && m.cfg.ReopenFollows != nil
@@ -279,23 +296,52 @@ func (m *Mail) show(d *delivery) {
 	}
 	d.prepareClose = false
 	if len(d.pullView.Unfollow) != 0 {
-		d.pullView.Text = closeCardText(e, d.topic, d.pullView.Unfollow, follows.local)
+		d.pullView.Text = m.closeText(d, follows)
 	}
 	text := d.pullView.Text
 	if text == "" {
 		text = cardText(e, d.topic)
 	}
 	message := Message{ID: id, Blocks: textBlocks(text), Quiet: d.event.removal()}
-	if d.pullView.Checks {
-		message.canWrite = func() bool {
+	if len(d.pullView.Unfollow) != 0 {
+		message.textForWrite = func() string {
 			m.mu.Lock()
 			defer m.mu.Unlock()
-			return !m.names.settlementShown(id) && m.pulls.beforeWrite(d.pullView, id)
+			text := m.closeText(d, m.currentFollows())
+			for _, received := range m.recent {
+				if received.ID == id {
+					received.Text = text
+					break
+				}
+			}
+			return text
+		}
+	}
+	if d.pullView.Checks {
+		message.canWrite = func() (bool, <-chan struct{}) {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if m.names.settlementShown(id) {
+				return false, nil
+			}
+			switch m.pulls.beforeWrite(d.pullView, id) {
+			case checksShow:
+				return true, nil
+			case checksWait:
+				if m.checksChanged == nil {
+					m.checksChanged = make(chan struct{})
+				}
+				return false, m.checksChanged
+			default:
+				return false, nil
+			}
 		}
 		message.writeFailed = func() {
 			m.mu.Lock()
 			defer m.mu.Unlock()
-			m.pulls.failedWrite(d.pullView, id)
+			if m.pulls.failedWrite(d.pullView, id) {
+				m.wakeChecks()
+			}
 		}
 	}
 	switch {
@@ -319,6 +365,7 @@ func (m *Mail) put(d *delivery, message Message) {
 				d.checksPending = message.ID
 			} else {
 				m.pulls.finished(d.pullView, message.ID, false)
+				m.wakeChecks()
 			}
 		}
 		if e := d.envelope; refused != "" && refused != "taken_back" && refused != checksSuperseded {
@@ -343,6 +390,13 @@ func (m *Mail) put(d *delivery, message Message) {
 	})
 }
 
+func (m *Mail) wakeChecks() {
+	if m.checksChanged != nil {
+		close(m.checksChanged)
+		m.checksChanged = nil
+	}
+}
+
 func (m *Mail) checksSaved(d *delivery) bool {
 	if d.checksPending == "" {
 		return true
@@ -353,6 +407,7 @@ func (m *Mail) checksSaved(d *delivery) bool {
 		return false
 	}
 	m.pulls.finished(d.pullView, d.checksPending, first)
+	m.wakeChecks()
 	d.checksPending = ""
 	return true
 }
@@ -362,14 +417,15 @@ func (m *Mail) finishUnfollow(d *delivery) bool {
 		return true
 	}
 	view := d.pullView
-	if m.pulls.reopenedSince(view.Pull, view.Position, view.Merged) {
+	follows := m.currentFollows()
+	if m.closeWasReopened(view, follows) {
 		return true
 	}
 	if err := m.cfg.EndFollows(view.Pull, view.Unfollow, d.pullDelivery()); err != nil {
 		m.cfg.Log.Warn("a pull request's follows could not be saved as ended", "topic", d.topic, "error", err)
 		return false
 	}
-	m.follows = without(m.follows, view.Unfollow)
+	m.follows = without(m.follows, follows.removedByClose(view.Unfollow, d.envelope.IssuedAt))
 	return true
 }
 

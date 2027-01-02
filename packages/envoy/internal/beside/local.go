@@ -236,8 +236,9 @@ func (l *link) subscribe(ctx context.Context, topics []string) (any, error) {
 			if !ok {
 				base, ok = namedPullRequestBase(topic)
 			}
-			if ok {
+			if ok && now > a.OptedOutAt[base] {
 				a.OptedOut = without(a.OptedOut, []string{base})
+				delete(a.OptedOutAt, base)
 			}
 		}
 		a.forgetClosing(func(follow savedFollow) bool { return slices.Contains(topics, follow.Topic) })
