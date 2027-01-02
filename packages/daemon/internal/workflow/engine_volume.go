@@ -110,16 +110,28 @@ func volumeNoticeReason(issue string, report record.VolumeNearFull) string {
 		}
 	}
 	for _, size := range report.Sizes {
-		if size.Refused == "" {
-			fmt.Fprintf(&out, "; %q holds %d bytes (%d older than an hour, %d older than a day)",
-				size.Path, size.Bytes, size.BytesOverHour, size.BytesOverDay)
-			continue
+		switch {
+		case size.HardLinkLimitReached:
+			fmt.Fprintf(&out, "; %q has %d bytes counted", size.Path, size.Bytes)
+		case size.Refused == "":
+			fmt.Fprintf(&out, "; %q holds %d bytes", size.Path, size.Bytes)
+		default:
+			fmt.Fprintf(&out, "; %q holds at least %d bytes", size.Path, size.Bytes)
 		}
-		fmt.Fprintf(&out, "; %q holds at least %d bytes (%d older than an hour, %d older than a day, of what the walk could read): the walk could not make %d of its reads under it, the first at %q",
-			size.Path, size.Bytes, size.BytesOverHour, size.BytesOverDay, size.Refusals, size.Refused)
+		fmt.Fprintf(&out, " (%d older than an hour, %d older than a day", size.BytesOverHour, size.BytesOverDay)
+		if size.Refused != "" {
+			out.WriteString(", of what the walk could read")
+		}
+		if size.HardLinkLimitReached {
+			out.WriteString(", additional links counted separately after reaching the hard-link limit")
+		}
+		out.WriteByte(')')
+		if size.Refused != "" {
+			fmt.Fprintf(&out, ": the walk could not make %d of its reads under it, the first at %q", size.Refusals, size.Refused)
+		}
 	}
 	if len(report.Sizes) > 0 {
-		out.WriteString("; each size is the apparent size of the files at or under its path, with a file linked under more than one name counted under each name, so the sizes can sum past the bytes the volume uses")
+		out.WriteString(". A file with multiple links can count in more than one size or under more than one name")
 	}
 	if report.SizesOmitted > 0 {
 		fmt.Fprintf(&out, "; %d more sizes are left out of this report", report.SizesOmitted)
