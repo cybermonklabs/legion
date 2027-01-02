@@ -78,7 +78,7 @@ func TestRowSnapshotAndMoveUseOnePhaseRule(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	operator := identity.Account{Kind: "kubernetes", Address: "system:serviceaccount:example:operator"}
-	api.Register(mux, api.Deps{Enroll: &enroll.Service{Store: &cipherstore.Store{Pool: pool}}, NATSHold: api.NATSHold{
+	api.Register(mux, api.Deps{Enroll: &enroll.Service{Store: cipherstore.Over(pool)}, NATSHold: api.NATSHold{
 		Store: store, Keys: []ed25519.PublicKey{public}, OperatorAccount: operator,
 		OperatorToken: func(context.Context, string) (identity.Caller, error) {
 			return identity.Caller{Account: operator, IssuedAt: at, Expiry: at.Add(10 * time.Minute)}, nil

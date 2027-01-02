@@ -68,7 +68,7 @@ func TestASignInFindsItsRowsByTheirKeysAfterTheTablesFilled(t *testing.T) {
 			require.NoError(t, err)
 			t.Cleanup(mainPool.Close)
 			withoutAHub := sessionpath.Store{Pool: mainPool, Schema: login.Schema, Writes: logindb.NewWrites(mainPool)}
-			tokens, persons := oauthstore.New(mainPool), &store.Store{Pool: mainPool}
+			tokens, persons := oauthstore.New(mainPool), store.Over(mainPool)
 			newSession := func() oauth2.Session { return oauthstore.NewExchangeSession() }
 			orNone := func(err error) error {
 				if errors.Is(err, oauth2.ErrNotFound) {
