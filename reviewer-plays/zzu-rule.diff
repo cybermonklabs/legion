@@ -1,0 +1,23 @@
+--- a/packages/envoy-client/src/host/session-mail-news.ts
++++ b/packages/envoy-client/src/host/session-mail-news.ts
+@@ -227,7 +227,9 @@
+   const newest = newestChanges(view);
+   for (const removal of news.takenOff) {
+     const { topic, reason } = removal;
+-    const isOwnEnd = newest.get(topic)?.kind === "unfollow";
++    const isOwnEnd =
++      newest.get(topic)?.kind === "unfollow" &&
++      !normalized(saved?.topics ?? []).has(normalizeSubscriptionTopic(topic));
+     if (!isOwnEnd && (reason === "changed_elsewhere" || !staysFollowed(topic)))
+       add(refusedWords(removal), aboutTopic(topic) + newId());
+   }
+@@ -359,7 +361,8 @@
+   };
+   const isAskedAgain = (topic: string): boolean =>
+     !isAskOver(topic) &&
+-    savedBefore.leftSinceListed.has(topic) &&
++    (savedBefore.leftSinceListed.has(topic) ||
++      newestChanges(view).get(topic)?.kind === "unfollow") &&
+     topicForms(normalizeSubscriptionTopic(topic)).some((form) => isFollowed.has(form));
+   const news: SessionNews = {
+     ...heard,

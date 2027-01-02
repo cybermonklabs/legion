@@ -1,0 +1,76 @@
+  const zr = (c: readonly TopicChange[]) => c.map(({ kind, topic, id }) => `${kind} ${topic} ${id.slice(-4)}`);
+  const FD = [{ topic: "deploys", kind: "follow" }] as const;
+  const UD = [{ topic: "deploys", kind: "unfollow" }] as const;
+  const ids = (c: readonly TopicChange[]) => c.map(({ id }) => id);
+  const openOf = async (world: World) => zr([...(await world.view()).native.changes.values()]);
+  async function zzTwo(...topics: string[]) {
+    const world = new World(follows(...topics));
+    const handed: TopicChange[] = [];
+    const { mail } = await world.start({ handOn: (c) => void handed.push(...c) });
+    return { world, handed, mail, other: (await world.openBeside()).mail };
+  }
+
+  const zs = async (world: World) => `saved ${(await topicsOf(world))?.join(" ")} | open ${JSON.stringify(await openOf(world))} | told ${JSON.stringify([...world.read, ...[...(await world.view()).native.notices.values()].map(({ text }) => text.slice(0, 90))])}`;
+  test("ZZU 1 both libraries have the follow, B unsubscribes natively and settles both first", async () => {
+    const { world, handed, mail, other } = await zzTwo("alerts");
+    await mail.host.save(news({ list: list("alerts") }));
+    await other.host.save(news({ list: list("alerts") }));
+    const f = ids(await handedOn(mail, FD));
+    await registryOf(world, other).follow(["alerts", "deploys"]);
+    console.log("ZZU 1 | 1 both have it: A", zr(handed), "B", zr(world.handed), "|", await zs(world));
+    const u = ids(await handedOn(other, UD));
+    console.log("ZZU 1 | 2 B unsubscribed |", await zs(world));
+    await other.host.save(news({ list: later(1n, "alerts"), answered: [...f, ...u] }));
+    console.log("ZZU 1 | 3 B's answer without it |", await zs(world));
+    const before = handed.length;
+    await mail.host.save(news({ list: later(2n, "alerts", "deploys"), answered: f }));
+    await world.settle();
+    console.log("ZZU 1 | 4 A's late follow is listed |", await zs(world), "| A was handed", zr(handed.slice(before)));
+  });
+  test("ZZU 2 a registration that read the topic before another process unsubscribed", async () => {
+    const { world, handed, mail, other } = await zzTwo("alerts");
+    await mail.host.save(news({ list: list("alerts") }));
+    await other.host.save(news({ list: list("alerts") }));
+    const f = ids(await handedOn(other, FD));
+    const stale = await world.view();
+    const u = ids(await handedOn(other, UD));
+    await other.host.save(news({ list: later(1n, "alerts"), answered: [...f, ...u] }));
+    console.log("ZZU 2 | 1 B followed and unsubscribed |", await zs(world));
+    await registryOf(world, mail, handed).follow(["alerts", "deploys"], stale);
+    await world.settle();
+    console.log("ZZU 2 | 2 A's registration from the older read |", await zs(world), "| A was handed", zr(handed));
+  });
+  test.each(["B hears it first", "A hears it first"] as const)("ZZU 4 an older unfollow of A is sent after B's newer follow was accepted: %s", async (order) => {
+    const { world, handed, mail, other } = await zzTwo("alerts");
+    await mail.host.save(news({ list: list("alerts") }));
+    const f0 = ids(await handedOn(mail, FD));
+    await mail.host.save(news({ list: later(1n, "alerts", "deploys"), answered: f0 }));
+    await other.host.save(news({ list: later(1n, "alerts", "deploys") }));
+    const u = ids(await handedOn(mail, UD));
+    const f1 = ids(await handedOn(other, FD));
+    console.log("ZZU 4", order, "| 1 A left, B followed again |", await zs(world), "| B", zr(world.handed));
+    await other.host.save(news({ list: later(2n, "alerts", "deploys"), answered: f1 }));
+    console.log("ZZU 4", order, "| 2 Envoy took B's follow |", await zs(world));
+    const gone = { list: later(3n, "alerts"), takenOff: [{ topic: "deploys", reason: "changed_elsewhere" }] } as never;
+    if (order === "B hears it first") await other.host.save(news(gone));
+    else await mail.host.save(news({ list: later(3n, "alerts"), answered: u }));
+    await world.settle();
+    console.log("ZZU 4", order, "| 3 the first hears |", await zs(world), "| A", zr(handed), "B", zr(world.handed));
+    if (order === "B hears it first") await mail.host.save(news({ list: later(3n, "alerts"), answered: u }));
+    else await other.host.save(news(gone));
+    await world.settle();
+    console.log("ZZU 4", order, "| 4 both heard |", await zs(world), "| A", zr(handed), "B", zr(world.handed));
+  });
+  test("ZZU 5 the same stale unfollow beside a real removal by Envoy", async () => {
+    const { world, mail, other } = await zzTwo("alerts");
+    await mail.host.save(news({ list: list("alerts") }));
+    const f0 = ids(await handedOn(mail, FD));
+    await mail.host.save(news({ list: later(1n, "alerts", "deploys"), answered: f0 }));
+    await other.host.save(news({ list: later(1n, "alerts", "deploys") }));
+    await handedOn(mail, UD);
+    const f1 = ids(await handedOn(other, FD));
+    await other.host.save(news({ list: later(2n, "alerts", "deploys"), answered: f1 }));
+    await other.host.save(news({ list: later(3n, "alerts"), takenOff: [{ topic: "deploys", reason: "private_project" }] } as never));
+    await world.settle();
+    console.log("ZZU 5 | a private project took it off |", await zs(world));
+  });
