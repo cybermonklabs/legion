@@ -7,14 +7,17 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -139,6 +142,15 @@ func TestAMarkedRecomputeStoresNoRowOfATreeItDoesNotHold(t *testing.T) {
 		}},
 		{"a move of a root that holds only the tree that it joins", createUnderBelow, func(roles dependencyRoles) graphWrite {
 			return inOrder(marks("tree"), exclusive(roles.key("joined root")).take, roles.movesUnder("left root", "joined root"))
+		}},
+		{"a write of a priority of its own that holds no tree", createUnderBelow, func(roles dependencyRoles) graphWrite {
+			return inOrder(marks("tree"), statement(`update issues set priority = 1 where key = $1`, roles.key("below")))
+		}},
+		{"a write of a repository that holds no tree", createUnderBelow, func(roles dependencyRoles) graphWrite {
+			return inOrder(marks("tree"), statement(`update issues set repo = 'example/widget' where key = $1`, roles.key("below")))
+		}},
+		{"a write of components that holds no tree", createUnderBelow, func(roles dependencyRoles) graphWrite {
+			return inOrder(marks("tree"), statement(`insert into issue_components (issue_key, mode, project_key) values ($1, 'explicit', $2)`, roles.key("below"), roles.project))
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -389,6 +401,61 @@ func TestAMarkedRecomputeRefusesAStatusOrEventWriterBeforeCopyingItsFields(t *te
 				t.Errorf("the writer of the field answered %d %s", answer.Code, answer.Body)
 			}
 			apitest.WantStatus(t, "the same write sent again", rig.Serve(row.marked(roles)), http.StatusOK)
+			if now := deadlocks(t, rig.Database); now != ended {
+				t.Errorf("PostgreSQL ended %d writes as a deadlock", now-ended)
+			}
+			requireStoredRowsEqualTheWalk(t, rig.Database)
+		})
+	}
+}
+
+//nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.
+func TestAStatusChangesSecondUnlinkWithARealTargetWriterKeepsItsRecoveryPoint(t *testing.T) {
+	apitest.ExpectConflict(t)
+	rig := newDependencyRig(t)
+	for i, sent := range []struct{ name, key string }{{"without a key", ""}, {"with a key", uuid.NewString()}} {
+		t.Run(sent.name, func(t *testing.T) {
+			roles := planting("issue")(t, rig, fmt.Sprintf("UNLINK%d", i+1))
+			roles.t = t
+			roles.plant("first", "issue")
+			roles.plant("second", "issue")
+			roles.plant("target", "second")
+			roles.served("issue")
+			send := func() *httptest.ResponseRecorder {
+				request := requesting(http.MethodPost, "v1", "issue", "/status-change", func(dependencyRoles) map[string]any {
+					return map[string]any{"status": "done", "unlink_children": true}
+				})(roles)
+				if sent.key != "" {
+					keyed(request, sent.key)
+				}
+				return rig.Serve(request)
+			}
+			requireUnlinked := func(role string, want bool) {
+				t.Helper()
+				if got := apitest.CountRows(t, rig.Database, `select count(*) from issues where key = $1 and parent_key is null`, roles.key(role)) == 1; got != want {
+					t.Errorf("the %s child is unlinked = %t, want %t", role, got, want)
+				}
+			}
+
+			ended := deadlocks(t, rig.Database)
+			writer := hold(t, rig.Database, statement(`select from issues where key = $1 for no key update`, roles.key("target")))
+			answer := send()
+			wantConflict(t, answer)
+			if refusal := apitest.DecodeBody[core.StatusChangeRefusalForTest](t, answer); len(refusal.Changed) != 1 || refusal.Changed[0].Key != roles.key("first") {
+				t.Errorf("the refusal is %+v, want one that lists the change of %s, which stands", refusal, roles.key("first"))
+			}
+			requireUnlinked("first", true)
+			requireUnlinked("second", false)
+			requireStatusOf(t, roles, "issue", "todo")
+			events := eventsOf(t, rig.Database, roles.key("first"))
+
+			writer.release(t)
+			apitest.WantStatus(t, "the same request again", send(), http.StatusOK)
+			requireUnlinked("second", true)
+			requireStatusOf(t, roles, "issue", "done")
+			if again := eventsOf(t, rig.Database, roles.key("first")); again != events {
+				t.Errorf("the same request again wrote %d events of the first child, want none", again-events)
+			}
 			if now := deadlocks(t, rig.Database); now != ended {
 				t.Errorf("PostgreSQL ended %d writes as a deadlock", now-ended)
 			}
