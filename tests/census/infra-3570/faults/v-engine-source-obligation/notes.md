@@ -1,0 +1,1 @@
+- Faults 1.2 and 2 share 1.2.patch: fault 2 (the absent-architect case fails) is the assertion of fault 1; the absent-architect case TestAWorkerReportStartsTheReadySuccessorWhileTheArchitectIsStopped fails at line 91 when the daemon needs a live architect to advance the ready successor.

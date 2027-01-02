@@ -1,0 +1,11 @@
+Fault: The worker's repository role file is read from the issue branch instead of the issue repository's default branch
+Expect: read \[\{repo:acme/widgets branch:legion/S1-2 role:tester\}\], want the issue.s repository at its recorded default branch, never legion/S1-2
+diff --git a/packages/daemon/internal/daemon/specs.go b/packages/daemon/internal/daemon/specs.go
+index 48718df7b8f..8f0a39661c1 100644
+--- a/packages/daemon/internal/daemon/specs.go
++++ b/packages/daemon/internal/daemon/specs.go
+@@ -150,3 +150,3 @@ func (s specs) repositoryRole(ctx context.Context, c supervise.Claim, repo ghrep
+ 	case claim.IsBuiltin(c.Role) && s.roleFile != nil && !repo.IsZero():
+-		role, err = s.roleFile(ctx, repo, branch, c.Role)
++		role, err = s.roleFile(ctx, repo, claim.IssueBranch(c.Issue), c.Role)
+ 	}

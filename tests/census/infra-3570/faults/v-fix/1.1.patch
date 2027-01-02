@@ -1,0 +1,11 @@
+Fault: the daemon marks the CI failure told but never queues the notice, so the failure does not reach the implementer's agent
+Expect: told no one, want the implementer told
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index d7a27814f84..6fcf092a1fd 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -4165,3 +4165,3 @@ func queueTaskCheckFailure(ctx context.Context, tx pgx.Tx, records record.Store,
+ 		Check: check, Task: launched.Task, Attempt: launched.Attempt}
+-	return true, records.Enqueue(ctx, tx, row)
++	return true, nil
+ }

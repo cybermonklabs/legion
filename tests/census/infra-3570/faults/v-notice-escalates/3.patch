@@ -1,0 +1,10 @@
+Fault: The daemon drops the controller's notice that a root's architect cannot start
+Expect: -2 has 1 notice rows while the controller is vacant, want one for each role
+diff --git a/packages/daemon/internal/daemon/pod_cannot_start.go b/packages/daemon/internal/daemon/pod_cannot_start.go
+index 5a28a02bb325..c32bd60c0ae3 100644
+--- a/packages/daemon/internal/daemon/pod_cannot_start.go
++++ b/packages/daemon/internal/daemon/pod_cannot_start.go
+@@ -152,2 +152,3 @@ func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f run
+ func (w *workflowRuntime) tellRootArchitectCannotStart(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
++	return nil
+ 	failed := "its last start failed"

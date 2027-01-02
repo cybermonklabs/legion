@@ -1,0 +1,11 @@
+Fault: The start's parent-status repair reads closed issues over open ones in every project, not only the listed ones, so the done parent of the unlisted project reopens.
+Expect: ZETA-2001 is in_progress under no parent with labels \[\], want done under no parent
+diff --git a/packages/envoy/internal/dispatch/api/usecases/parent_status_repair.go b/packages/envoy/internal/dispatch/api/usecases/parent_status_repair.go
+index a950e7e19f3..df12ba04134 100644
+--- a/packages/envoy/internal/dispatch/api/usecases/parent_status_repair.go
++++ b/packages/envoy/internal/dispatch/api/usecases/parent_status_repair.go
+@@ -54,3 +54,3 @@ func readParentStatusRepairs(ctx context.Context, q core.Queryer, rule core.Pare
+ 		join issues o on o.key = up.open_key
+-		where i.status = 'done' and i.project_key = any($2)
++		where i.status = 'done' and cardinality($2::text[]) > 0
+ 		order by i.key, up.distance, o.project_key, o.number

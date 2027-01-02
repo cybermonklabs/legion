@@ -1,0 +1,3 @@
+- Fault 7 stands for the check's main sentence ("The authorized work starts once"): the daemon queues the start that a message asks for twice.
+- Fault 5: a mutant that held the message after the stop with no answer also failed the scenario, but only at the rig's generic wait for an answer, so it was not kept. Patch 5 answers the message as stopped, and the scenario's own assertion names the message after the stop ("the message report got no turn").
+- Fault 17: the patch fails all three stop subtests of TestAMessageDoesNotStartARootArchitectThatWasStopped, and its control subtest passes. Their names hold commas, which the comma-separated subtests column cannot carry, so the row names the whole test.

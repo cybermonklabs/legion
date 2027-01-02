@@ -1,0 +1,12 @@
+Fault: the stale-plugin lane refreshes every older-plugin session on release, not only one that owes work its process has not taken, so a process restarts with no work owed.
+Expect: (is launching at generation 2 on .*want idle at generation 1|was launched [0-9]+ times, want its process kept: an older plugin alone restarts no agent)
+diff --git a/packages/daemon/internal/daemon/daemon_reconciliation.go b/packages/daemon/internal/daemon/daemon_reconciliation.go
+index 031835e9bfb..c6563e06cef 100644
+--- a/packages/daemon/internal/daemon/daemon_reconciliation.go
++++ b/packages/daemon/internal/daemon/daemon_reconciliation.go
+@@ -92,4 +92,3 @@ func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervis
+ func staleForTheLane(c supervise.Claim, noPluginInstall func(supervise.Claim) bool) bool {
+-	if c.Session == "" || c.PluginContract == api.DaemonAPIVersion() || !supervise.HoldsCapability(c.State) || c.InPodRound() ||
+-		!supervise.PluginWorkOwed(c) {
++	if c.Session == "" || c.PluginContract == api.DaemonAPIVersion() || !supervise.HoldsCapability(c.State) || c.InPodRound() {
+ 		return false

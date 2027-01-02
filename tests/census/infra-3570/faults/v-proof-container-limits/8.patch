@@ -1,0 +1,14 @@
+Fault: Omit the cleanup CPU flag.
+Expect: FAIL: full run: one chown container gave the work directory back
+diff --git a/scripts/e2e/first-message-pod-kind.sh b/scripts/e2e/first-message-pod-kind.sh
+--- a/scripts/e2e/first-message-pod-kind.sh
++++ b/scripts/e2e/first-message-pod-kind.sh
+@@ -51,7 +51,7 @@
+   cluster_gone || kept=1
+   if [ -n "$kind_cluster" ]; then kind_sandbox_remove_container "$kind_cluster-driver" || kept=1; fi
+   kind_sandbox_remove_container "$pg" || kept=1
+-  if kind_sandbox_deadline 600 docker run --rm --name "$pg-cleanup" --cpus 1 --memory 512m --network none --user 0:0 -v "$work:$work" "$kind_busybox" \
++  if kind_sandbox_deadline 600 docker run --rm --name "$pg-cleanup" --memory 512m --network none --user 0:0 -v "$work:$work" "$kind_busybox" \
+       chown -R "$(id -u):$(id -g)" "$work" &&
+       chmod -R u+rwX "$work" && rm -rf "$work"; then
+     :

@@ -1,0 +1,11 @@
+Fault: the bounded cleanup container that gives the work directory back runs with no CPU and no memory limit
+Expect: FAIL: full run: one chown container gave the work directory back, with 1 CPU, 512 MiB
+diff --git a/scripts/e2e/first-message-pod-kind.sh b/scripts/e2e/first-message-pod-kind.sh
+index dacd9b57ff8..6309697e46d 100755
+--- a/scripts/e2e/first-message-pod-kind.sh
++++ b/scripts/e2e/first-message-pod-kind.sh
+@@ -53,3 +53,3 @@ cleanup() {
+   kind_sandbox_remove_container "$pg" || kept=1
+-  if kind_sandbox_deadline 600 docker run --rm --name "$pg-cleanup" --cpus 1 --memory 512m --network none --user 0:0 -v "$work:$work" "$kind_busybox" \
++  if kind_sandbox_deadline 600 docker run --rm --name "$pg-cleanup" --network none --user 0:0 -v "$work:$work" "$kind_busybox" \
+       chown -R "$(id -u):$(id -g)" "$work" &&

@@ -1,0 +1,13 @@
+Fault: the daemon names every worktree task of an issue by the issue alone, so A and B share one working directory
+Expect: native placement used shared directory .* want three distinct directories
+diff --git a/packages/daemon/internal/daemon/task_launch_spec.go b/packages/daemon/internal/daemon/task_launch_spec.go
+index 96212ffbfa33..00935d95b5c6 100644
+--- a/packages/daemon/internal/daemon/task_launch_spec.go
++++ b/packages/daemon/internal/daemon/task_launch_spec.go
+@@ -57,5 +57,5 @@ func (task taskLaunchSpec) taskWorktree(issue string) runtime.TaskWorktree {
+ 	}
+ 	if name == "" {
+-		name = workspace.NativeTaskWorktree(issue, task.Placement.PlaceKey)
++		name = workspace.NativeTaskWorktree(issue, issue)
+ 	}
+ 	return runtime.TaskWorktree{Name: name, Revision: task.Placement.Revision}

@@ -1,0 +1,11 @@
+Fault: the deadline of the architect's wait goes to the controller instead of the architect who declared it
+Expect: the deadline of [A-Z]+-[0-9]+'s architect went to "[^"]*controller[^"]*", want the architect's own @plan session
+diff --git a/packages/daemon/internal/daemon/task_wait.go b/packages/daemon/internal/daemon/task_wait.go
+index 19c03ce09ae..387767e92aa 100644
+--- a/packages/daemon/internal/daemon/task_wait.go
++++ b/packages/daemon/internal/daemon/task_wait.go
+@@ -276,3 +276,3 @@ func (r *outbox) deliverTaskWait(ctx context.Context, snapshot dispatch.Workflow
+ 	text := fmt.Sprintf("The time of your wait %s came.\nYou waited on this: %s\nContinue the work as it stands. If you must wait more, declare a new wait.", taskWait.ID, taskWait.WaitingOn)
+-	if err := r.reportSender(ctx, notify.Message{Target: taskWait.Session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
++	if err := r.reportSender(ctx, notify.Message{Target: string(claim.ControllerToken(r.project)), SourceSession: dispatch.DaemonSession(r.dispatchProject),
+ 		Text: text, IdempotencyKey: "legion-task-wait/" + taskWait.ID, LiveOnly: true}); err != nil {

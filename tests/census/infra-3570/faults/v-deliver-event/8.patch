@@ -1,0 +1,25 @@
+Fault: a task is held while another role's claim of the same issue has a task out in its turn, instead of going at once
+Expect: prompts sent = 0 .*want 1
+diff --git a/packages/daemon/internal/supervise/delivery.go b/packages/daemon/internal/supervise/delivery.go
+index 2b0dcfa6ea03..b24f6941585d 100644
+--- a/packages/daemon/internal/supervise/delivery.go
++++ b/packages/daemon/internal/supervise/delivery.go
+@@ -13,4 +13,5 @@ import (
+ 	"slices"
+ 	"strings"
++	"sync"
+ 	"time"
+ 
+@@ -825,7 +826,12 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
+ 		}
+ 	}
++	if other, out := issueSends.LoadOrStore(m.claim.Issue, m.claim.Token); out && other != m.claim.Token {
++		return nil
++	}
+ 	return deliver(ctx, conn)
+ }
+ 
++var issueSends sync.Map
++
+ var (
+ 	sendHoldUnanswered = storeFailureLines{

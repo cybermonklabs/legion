@@ -1,0 +1,27 @@
+Fault: a stop of the issue leaves the pod hold in place
+Expect: pod hold = true, err <nil>, want false
+diff --git a/packages/daemon/internal/record/store_issue_writes.go b/packages/daemon/internal/record/store_issue_writes.go
+index 92ba83759d4..9503ed35c70 100644
+--- a/packages/daemon/internal/record/store_issue_writes.go
++++ b/packages/daemon/internal/record/store_issue_writes.go
+@@ -289,7 +289,2 @@ func (s *Postgres) MarkStoppedBy(ctx context.Context, tx pgx.Tx, keys []string,
+ 	slices.Sort(changed)
+-	for _, key := range changed {
+-		if err := ForgetPodFailures(ctx, tx, key); err != nil {
+-			return nil, err
+-		}
+-	}
+ 	held := actor
+diff --git a/packages/daemon/internal/workflow/linger.go b/packages/daemon/internal/workflow/linger.go
+index 6ede36e68d8..e6d6023b093 100644
+--- a/packages/daemon/internal/workflow/linger.go
++++ b/packages/daemon/internal/workflow/linger.go
+@@ -162,4 +162,6 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue,
+ 	e.logOnCommit(ctx, "workflow: issue left the workflow", "issue", issue.Key, "tree", issue.Tree, "status", status)
+-	if err := record.ForgetPodFailures(ctx, tx, issue.Key); err != nil {
+-		return err
++	if status == record.DoneStatus {
++		if err := record.ForgetPodFailures(ctx, tx, issue.Key); err != nil {
++			return err
++		}
+ 	}

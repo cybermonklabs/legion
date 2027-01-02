@@ -1,0 +1,11 @@
+Fault: the daemon takes an older Dispatch admission answer as current, so an older ready answer starts an issue whose current answer is blocked
+Expect: an older answer that admits arrives after the current refusal: slots are held by \[.*LEGION-900.*\], want \[LEGION-902\]
+diff --git a/packages/daemon/internal/admit/admit.go b/packages/daemon/internal/admit/admit.go
+index fcaab0fa84e..e48899f38f4 100644
+--- a/packages/daemon/internal/admit/admit.go
++++ b/packages/daemon/internal/admit/admit.go
+@@ -229,3 +229,3 @@ func knownTaskAdmission(ctx context.Context, issue record.Issue) (taskAdmissionR
+ 	read, found := taskAdmissionReadOf(ctx, issue.Key)
+-	return read, found && (read.err != nil || read.revision >= issue.LastDispatchSeq)
++	return read, found
+ }

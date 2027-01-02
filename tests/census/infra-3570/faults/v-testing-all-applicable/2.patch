@@ -1,0 +1,11 @@
+Fault: a check set published for another pull request at the same commit decides the tester report of its own pull request
+Expect: has stored decision "pass" at cursor [0-9]+, want "waiting"
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go b/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
+index d227090afa8..56295c2ef84 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
+@@ -185,3 +185,3 @@ func (w *TaskWorkflow) scopedPullChecks(set *TaskCheckSet, facts taskCheckState,
+ func (w *TaskWorkflow) taskPullChecks(set *TaskCheckSet, facts taskCheckState, pull *TaskPull, number int) ([]string, bool) {
+-	if !scopeCurrent(set, facts) || !slices.Contains(facts.pullRequests, number) {
++	if !scopeCurrent(set, facts) {
+ 		return nil, false

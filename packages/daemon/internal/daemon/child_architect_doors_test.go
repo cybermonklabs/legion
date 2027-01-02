@@ -1193,14 +1193,23 @@ func TestAChildsStartTellsNoArchitectAboveIt(t *testing.T) {
 				t.Fatalf("the architect of %s is %s, want %s", parent, got.State, tc.state)
 			}
 
-			rig.personMoves("release", dispatch.Issue{Key: doorChild, Status: "todo", Title: doorChild, Parent: new(parent), Rank: "V",
-				ResolvedRepo: "acme/widgets", LastSeq: 2, HandedOver: true, Labels: []string{dispatch.LegionLabel}},
-				dispatch.Actor{Kind: "session", ID: "ses-parent-architect"})
+			release := dispatch.Issue{Key: doorChild, Status: "todo", Title: doorChild, Parent: new(parent), Rank: "V",
+				ResolvedRepo: "acme/widgets", LastSeq: 2, HandedOver: true, Labels: []string{dispatch.LegionLabel}}
+			token := mustClaimToken(t, doorChild, claim.RoleArchitect)
+			called := len(rig.rt.Calls())
+			rig.personMoves("release", release, dispatch.Actor{Kind: "session", ID: "ses-parent-architect"})
 			rig.drain()
-			if _, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where kind = 'notice' and issue in ($1, $2)`, doorChild, parent); err != nil {
-				t.Fatalf("bring the notices of %s and %s due: %v", doorChild, parent, err)
+			if got := readIssue(t, rig.pool, doorChild); got == nil || got.LastDispatchSeq < release.LastSeq || got.Parent == nil || *got.Parent != parent {
+				t.Fatalf("the admitted child = %+v, want it under %s after its Dispatch release at revision %d", got, parent, release.LastSeq)
+			}
+			if launches := launchesSince(rig.rt, token, called); len(launches) != 1 || launches[0].Method != "Spawn" {
+				t.Fatalf("the child's architect launches = %+v, want one first start for %s", launches, doorChild)
+			}
+			if _, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where kind = 'notice' and issue in ($1, $2, $3)`, doorChild, parent, doorRoot); err != nil {
+				t.Fatalf("bring the notices of %s and its ancestors due: %v", doorChild, err)
 			}
 			rig.wantChildsArchitectToldItsIssues([]string{doorChild})
+			rig.drain()
 
 			for _, above := range []string{parent, doorRoot} {
 				for _, notice := range rig.noticesTo(above) {
@@ -1210,7 +1219,7 @@ func TestAChildsStartTellsNoArchitectAboveIt(t *testing.T) {
 				}
 			}
 			for _, notice := range rig.noticesTo(doorChild)[1:] {
-				if notice.Kind == "child-status" || notice.Phase == phase.Admitted {
+				if notice.Kind == "catch-up" || notice.Kind == "child-status" || notice.Phase == phase.Admitted {
 					t.Fatalf("the child's own architect was published %+v after its catch-up, want no notice of its own start", notice)
 				}
 			}

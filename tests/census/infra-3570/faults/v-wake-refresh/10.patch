@@ -1,0 +1,11 @@
+Fault: the converted path (a Claude Code worker under Kubernetes, whose launch installs no Legion plugin) is treated as needing the current plugin, so the release restarts its agent.
+Expect: the Claude Code worker is launching, want it left running
+diff --git a/packages/daemon/internal/daemon/daemon_launch.go b/packages/daemon/internal/daemon/daemon_launch.go
+index f85ee9a77faa..e778bf140529 100644
+--- a/packages/daemon/internal/daemon/daemon_launch.go
++++ b/packages/daemon/internal/daemon/daemon_launch.go
+@@ -119,3 +119,3 @@ func noPluginInstall(cfg config.Config) func(supervise.Claim) bool {
+ 	return func(c supervise.Claim) bool {
+-		return stagedNoInstall(c) || cfg.Runtime.Name == "kubernetes" && runtime.Of(configuredBackend(cfg, c)) != runtime.BackendOmp
++		return stagedNoInstall(c)
+ 	}

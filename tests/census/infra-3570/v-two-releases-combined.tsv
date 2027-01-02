@@ -2,4 +2,4 @@ check_sha256	runner	target	test	subtests	role	fault_id	patch
 424bf70ac7fe14262ad939650917db945395f4d0f0fafb5cc98da3799a1b5399	bazel	//packages/daemon/internal/api:api_test_shard_6	TestRegisterPlanJudgesAgainstTheServersDeployment	-	treatment	-	-
 424bf70ac7fe14262ad939650917db945395f4d0f0fafb5cc98da3799a1b5399	bazel	//packages/daemon/internal/api:api_test_shard_5	TestRegisterPlanWithholdsTokenShapedConfiguredModels	-	treatment	-	-
 424bf70ac7fe14262ad939650917db945395f4d0f0fafb5cc98da3799a1b5399	bazel	//packages/daemon/internal/daemon:daemon_test_shard_95	TestASelectedTaskWhoseRoleCannotResolveFailsItsLaunchAndTellsTheArchitectWhy	-	treatment	-	-
-424bf70ac7fe14262ad939650917db945395f4d0f0fafb5cc98da3799a1b5399	bazel	//packages/envoy/cmd/dispatch:dispatch_test_shard_20	TestTwoBuildsAnswerEachOthersCLI	-	treatment	-	-
+424bf70ac7fe14262ad939650917db945395f4d0f0fafb5cc98da3799a1b5399	bazel	//packages/envoy/cmd/dispatch:dispatch_head_publisher_previous_order_test	TestTwoBuildsAnswerEachOthersCLI	-	treatment	-	-

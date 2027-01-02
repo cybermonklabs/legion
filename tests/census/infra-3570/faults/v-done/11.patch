@@ -1,0 +1,11 @@
+Fault: When a retained production verification run ends, the daemon queues no outstanding-checks notice for the architect.
+Expect: mailbox after retained-production-ended has 0 notices \[\], want 1 notices \["acme/widgets#43 at [0-9a-f]+ still needs a passing result for merge-storage."\]
+diff --git a/packages/daemon/internal/workflow/check.go b/packages/daemon/internal/workflow/check.go
+index c13f0cdc6cf2..fa630db9d9a6 100644
+--- a/packages/daemon/internal/workflow/check.go
++++ b/packages/daemon/internal/workflow/check.go
+@@ -184,3 +184,3 @@ func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.Produ
+ 	}
+-	if check.Repo != "" && check.Number > 0 && check.MergeSHA != "" && !slices.ContainsFunc(openChecks, func(open record.ProductionCheck) bool {
++	if check.Repo == "" && check.Number > 0 && check.MergeSHA != "" && !slices.ContainsFunc(openChecks, func(open record.ProductionCheck) bool {
+ 		return open.MergeSHA == check.MergeSHA && open.Number == check.Number && e.sameRepository(open.Repo, check.Repo)

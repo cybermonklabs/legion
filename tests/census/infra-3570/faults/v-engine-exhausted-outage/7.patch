@@ -1,0 +1,26 @@
+Fault: the root-start notice to the controller carries the issue's remedy obligation (the failing architect's failure payload) with it
+Expect: want an architect start alert without the issue's failure payload
+diff --git a/packages/daemon/internal/daemon/pod_cannot_start.go b/packages/daemon/internal/daemon/pod_cannot_start.go
+index 5a28a02bb32..c477391cd0e 100644
+--- a/packages/daemon/internal/daemon/pod_cannot_start.go
++++ b/packages/daemon/internal/daemon/pod_cannot_start.go
+@@ -148,3 +148,3 @@ func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f run
+ 	slot, _ := f.Claim.Slot()
+-	return w.tellController(ctx, tx, f.Issue, f.At, unlessAfter, claim.Role(slot), notice)
++	return w.tellController(ctx, tx, f.Issue, f.At, unlessAfter, claim.Role(slot), nil, notice)
+ }
+@@ -156,3 +156,3 @@ func (w *workflowRuntime) tellRootArchitectCannotStart(ctx context.Context, tx p
+ 	}
+-	return w.tellController(ctx, tx, c.Issue, w.clockNow(), &c.LastReady, c.Role, fmt.Sprintf(
++	return w.tellController(ctx, tx, c.Issue, w.clockNow(), &c.LastReady, c.Role, architectFailingNotice(c, w.limits).Failure, fmt.Sprintf(
+ 		"The architect of %s cannot start: %s. No other architect hears of it. The last error: %s\n\n"+
+@@ -165,3 +165,3 @@ func (w *workflowRuntime) tellRootArchitectCannotStart(ctx context.Context, tx p
+ 
+-func (w *workflowRuntime) tellController(ctx context.Context, tx pgx.Tx, issue string, at time.Time, unlessAfter *time.Time, role claim.Role, reason string) error {
++func (w *workflowRuntime) tellController(ctx context.Context, tx pgx.Tx, issue string, at time.Time, unlessAfter *time.Time, role claim.Role, failure *record.NoticeFailure, reason string) error {
+ 	if first, err := record.PodTroubleTold(ctx, tx, issue, at, unlessAfter); err != nil || !first {
+@@ -169,3 +169,3 @@ func (w *workflowRuntime) tellController(ctx context.Context, tx pgx.Tx, issue s
+ 	}
+-	row, err := record.NewOutboxRow(issue, record.ControllerNotice{Kind: "worker-died", Role: role, Reason: reason}, w.clockNow())
++	row, err := record.NewOutboxRow(issue, record.ControllerNotice{Kind: "worker-died", Role: role, Reason: reason, Failure: failure}, w.clockNow())
+ 	if err != nil {

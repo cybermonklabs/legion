@@ -1,0 +1,2 @@
+3 mutant: the hidden-project record is the run's conversation that began on an issue of a project the reader may not see; the Steps read treats the reader as one who sees every project and names that conversation.
+4 mutant: the revocation keeps the reader's row on the access list; only the read after the revocation fails, the reads before it pass. Its Expect text equals that of 3, since the same assertion reads the same list; the red log of 4 fails at the post-revocation read alone.

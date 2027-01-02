@@ -1,0 +1,11 @@
+Fault: On a pull request whose destination is another branch, a merge of the default branch is judged against the default branch, so the earlier approvals are kept for a merge of a branch other than the destination.
+Expect: join.s receipt [0-9a-f-]+ is "pass" after the head moved to [0-9a-f]{40}; want stale
+diff --git a/packages/envoy/internal/dispatch/api/delivery/gate_task_ordinary_head.go b/packages/envoy/internal/dispatch/api/delivery/gate_task_ordinary_head.go
+index d5ff0ff56a7..0e00eff3f84 100644
+--- a/packages/envoy/internal/dispatch/api/delivery/gate_task_ordinary_head.go
++++ b/packages/envoy/internal/dispatch/api/delivery/gate_task_ordinary_head.go
+@@ -61,3 +61,3 @@ func (g *GateReader) returnUncarriedTaskHeads(ctx context.Context, issue string)
+ 	rows, err := g.S.Deps.Store.Pool.Query(ctx, `
+-		select h.repo, h.head_sha, case when b.default_branch = h.base_ref then b.base_sha else '' end, h.base_ref, h.number
++		select h.repo, h.head_sha, case when b.default_branch = h.base_ref then b.base_sha else '' end, b.default_branch, h.number
+ 		from pull_request_heads h

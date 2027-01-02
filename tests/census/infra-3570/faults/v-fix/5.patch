@@ -1,0 +1,11 @@
+Fault: a reviewer's failing report that arrives while the CI fix runs is not sent to the fix
+Expect: manual report .* owed one direct finding to
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependent_notices.go b/packages/envoy/internal/dispatch/workflowstore/task_dependent_notices.go
+index f3ded62..d243546 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_dependent_notices.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_dependent_notices.go
+@@ -267,3 +267,3 @@ func (w *TaskWorkflow) ActiveCIFixTargets(attempt, receipt string) []*TaskAttemp
+ 	stated := PlanTask(a.Definition).Testing() && a.Report.Verdict == "fail"
+-	if w.byAttempt[a.ID].decision != report.TaskFail && !stated {
++	if !stated {
+ 		return nil

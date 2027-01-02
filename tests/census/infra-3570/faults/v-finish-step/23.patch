@@ -1,0 +1,11 @@
+Fault: The launcher takes a temporary failure of Dispatch (key in flight, 401, 408, 429) for a final answer, so it stops retrying and the next start no longer waits.
+Expect: the next start waits: false \(""\), want true
+diff --git a/packages/daemon/internal/launcher/agentdispatch.go b/packages/daemon/internal/launcher/agentdispatch.go
+index 87bb8a7f76f..6c1aa57b600 100644
+--- a/packages/daemon/internal/launcher/agentdispatch.go
++++ b/packages/daemon/internal/launcher/agentdispatch.go
+@@ -168,3 +168,3 @@ func undecidedAnswer(answer dispatch.ReportAnswer) error {
+ 		answer.Status == http.StatusRequestTimeout, answer.Status == http.StatusTooManyRequests:
+-		return why
++		return nil
+ 	case answer.Status == http.StatusForbidden && said.Code != "", said.Code == dispatch.IdempotencyAnswerNotKept:

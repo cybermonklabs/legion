@@ -1,10 +1,10 @@
 check_sha256	runner	target	test	subtests	role	fault_id	patch
 e25f4a5c7a9232e17880e747bbd92880be02ec7571d5af8e28318fa94199aacf	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskPlanRefusesTransitiveMergeWaitCycles	-	treatment	-	-
 e25f4a5c7a9232e17880e747bbd92880be02ec7571d5af8e28318fa94199aacf	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestUnselectedTaskPlanWriteStillRefusesDependencyCycle	-	treatment	-	-
-e25f4a5c7a9232e17880e747bbd92880be02ec7571d5af8e28318fa94199aacf	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test	TestPlanDependencyRefusesUnavailableTaskEndpoints	-	treatment	-	-
+e25f4a5c7a9232e17880e747bbd92880be02ec7571d5af8e28318fa94199aacf	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test_shard_1	TestPlanDependencyRefusesUnavailableTaskEndpoints	-	treatment	-	-
 e25f4a5c7a9232e17880e747bbd92880be02ec7571d5af8e28318fa94199aacf	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test_shard_2	TestQualifiedTaskDependencyUsesOriginalAttempt	-	treatment	-	-
 e25f4a5c7a9232e17880e747bbd92880be02ec7571d5af8e28318fa94199aacf	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test_shard_2	TestDelegatedPlanTaskUsesExistingChild	-	treatment	-	-
-e25f4a5c7a9232e17880e747bbd92880be02ec7571d5af8e28318fa94199aacf	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test	TestChildRunWithoutMergeReleasesParentOnVerifiedClose	-	treatment	-	-
+e25f4a5c7a9232e17880e747bbd92880be02ec7571d5af8e28318fa94199aacf	bazel	//packages/envoy/internal/dispatch/api/tests/asks:child_views_test	TestChildRunWithoutMergeReleasesParentOnVerifiedClose	-	treatment	-	-
 e25f4a5c7a9232e17880e747bbd92880be02ec7571d5af8e28318fa94199aacf	bazel	//packages/daemon/internal/api:api_test_shard_8	TestRegisterPlanTakesARoleARepositorysFileDefines	-	treatment	-	-
 e25f4a5c7a9232e17880e747bbd92880be02ec7571d5af8e28318fa94199aacf	bazel	//packages/daemon/internal/daemon:daemon_test_shard_55	TestFailedTaskLaunchNotifiesItsArchitect	-	treatment	-	-
 e25f4a5c7a9232e17880e747bbd92880be02ec7571d5af8e28318fa94199aacf	bazel	//packages/envoy/internal/dispatch/api/tests/rest:rest_test_shard_2	TestCustomPlanWithoutReviewStillNeedsAnIndependentPassToMerge	-	treatment	-	-
@@ -21,8 +21,8 @@ e25f4a5c7a9232e17880e747bbd92880be02ec7571d5af8e28318fa94199aacf	bazel	//package
 e25f4a5c7a9232e17880e747bbd92880be02ec7571d5af8e28318fa94199aacf	none	no func at this commit	TestIndependentReviewsAndJoinedChecksAttestTheirNamedInputs	-	treatment	-	-
 e25f4a5c7a9232e17880e747bbd92880be02ec7571d5af8e28318fa94199aacf	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestFinishingAChangeWithNoMergeTaskDeliversNothingAndCloseNamesIt	-	treatment	-	-
 e25f4a5c7a9232e17880e747bbd92880be02ec7571d5af8e28318fa94199aacf	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestARoleEditAfterLaunchCannotReassignTheRetainedReport	-	treatment	-	-
-e25f4a5c7a9232e17880e747bbd92880be02ec7571d5af8e28318fa94199aacf	bazel	//packages/daemon/internal/api:api_test	TestRegisterPlanTakesAPlanAndRefusesWithReasons	-	treatment	-	-
-e25f4a5c7a9232e17880e747bbd92880be02ec7571d5af8e28318fa94199aacf	bazel	//packages/daemon/internal/api:api_test	TestRegisterPlanRefusesACycleOfNeedsNamingIt	-	treatment	-	-
+e25f4a5c7a9232e17880e747bbd92880be02ec7571d5af8e28318fa94199aacf	bazel	//packages/daemon/internal/api:api_test_shard_7	TestRegisterPlanTakesAPlanAndRefusesWithReasons	-	treatment	-	-
+e25f4a5c7a9232e17880e747bbd92880be02ec7571d5af8e28318fa94199aacf	bazel	//packages/daemon/internal/api:api_test_shard_7	TestRegisterPlanRefusesACycleOfNeedsNamingIt	-	treatment	-	-
 e25f4a5c7a9232e17880e747bbd92880be02ec7571d5af8e28318fa94199aacf	bazel	//packages/daemon/internal/plan:plan_test	TestValidateRefusesOneAgentOnRolesOfTwoModels	-	treatment	-	-
 e25f4a5c7a9232e17880e747bbd92880be02ec7571d5af8e28318fa94199aacf	bazel	//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_3	TestMergeEvidenceNamesEachMissingItemWithItsRevisions	-	treatment	-	-
 e25f4a5c7a9232e17880e747bbd92880be02ec7571d5af8e28318fa94199aacf	bazel	//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_3	TestTheMergeBotCountsNoAcceptanceAPersonRecorded	-	treatment	-	-
