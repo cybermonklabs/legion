@@ -14,8 +14,8 @@ import { KeymapProvider } from "../../components/KeymapProvider";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { ShellSearch } from "../shell/ShellDialogs";
 import { stoppedWriteNote } from "../writes/keyed-write";
+import { ShellSearch } from "./ShellSearch";
 import { searchAnswer } from "./search-fixture";
 
 beforeAll(async () => {

@@ -1,25 +1,12 @@
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 
 import { PANEL_ATTRIBUTE, WAITING_PANEL_ATTRIBUTE } from "../components/panel-attribute";
+import type { KeymapScope } from "../contributions/ids.generated";
 import { MODIFIER_KEYS } from "../lib/modifier-keys";
 import { valueStore } from "../lib/value-store";
 import { inputMethodKey } from "./inputMethodKey";
 
-export type KeymapScope =
-  | "global"
-  | "dialog"
-  | "inbox"
-  | "project"
-  | "architecture"
-  | "board"
-  | "issue"
-  | "document"
-  | "agents"
-  | "agent-live"
-  | "answers"
-  | "ask"
-  | "threads"
-  | "tree";
+export type { KeymapScope };
 
 export type ShortcutEffect = "moves the reader" | "moves nothing";
 
@@ -27,6 +14,7 @@ export interface KeyBinding {
   id: string;
   keys: string | readonly string[];
   label: string;
+  order?: number;
   run: (event: KeyboardEvent) => void;
   effect: ShortcutEffect;
   when?: () => boolean;
@@ -112,6 +100,10 @@ interface Registration {
   chords: readonly (readonly KeyCombo[])[];
   scope: KeymapScope;
   texts: readonly { prefixes: readonly string[]; whole: string }[];
+}
+
+function inHelpOrder(a: Registration, b: Registration): number {
+  return (a.binding.order ?? Number.MAX_VALUE) - (b.binding.order ?? Number.MAX_VALUE);
 }
 
 function parseCombo(text: string): KeyCombo {
@@ -536,7 +528,7 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
     },
     describe() {
       const described = new Map<string, KeyBindingDescription>();
-      for (const { binding, scope } of registrations) {
+      for (const { binding, scope } of [...registrations].sort(inHelpOrder)) {
         if (binding.help === false) continue;
         const enabled = binding.when?.() !== false;
         const key = `${scope}\u0000${binding.id}`;

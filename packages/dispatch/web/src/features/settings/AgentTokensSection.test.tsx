@@ -15,7 +15,7 @@ import {
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
 } from "@legion/contracts";
 import type { AgentToken, CreatedAgentToken } from "@legion/contracts/dispatch-api-v2";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { dehydrate, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the submit site below is a form submitted with no control pressed, which user-event has no form for
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
@@ -462,6 +462,67 @@ async function shownPanel(value: string): Promise<HTMLElement> {
   if (panel === null) throw new Error(`${value} stands in no status panel`);
   return panel;
 }
+
+function answered<T>(request: IDBRequest<T>): Promise<T> {
+  const { promise, reject, resolve } = Promise.withResolvers<T>();
+  request.onsuccess = () => resolve(request.result);
+  request.onerror = () => reject(request.error);
+  return promise;
+}
+
+async function everyDatabaseRow(): Promise<string> {
+  const rows: unknown[] = [];
+  for (const { name } of await indexedDB.databases()) {
+    if (name === undefined) continue;
+    const database = await answered(indexedDB.open(name));
+    for (const store of database.objectStoreNames) {
+      const entries = database.transaction(store).objectStore(store);
+      rows.push(await answered(entries.getAllKeys()), await answered(entries.getAll()));
+    }
+    database.close();
+  }
+  return JSON.stringify(rows);
+}
+
+async function keepInADatabase(value: string): Promise<void> {
+  const request = indexedDB.open("read-by-the-token-test");
+  request.onupgradeneeded = () => request.result.createObjectStore("rows").put(value, "row");
+  (await answered(request)).close();
+}
+
+test("a new token's value is in no query cache entry and no browser storage", async () => {
+  const user = userEvent.setup();
+  const plaintext = "dsp_abcdefghijklmnopqrstuvwxyz0123456789-ABCDEFG";
+  const reads = [
+    spyOn(api, "listAgentTokens").mockResolvedValue([token]),
+    spyOn(api, "createAgentToken").mockResolvedValue({ ...token, token: plaintext }),
+  ];
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <AgentTokensSection />
+    </QueryClientProvider>
+  );
+  try {
+    await screen.findByRole("cell", { name: "dsp_AbCdEf12" });
+    await openNewToken(user);
+    await writeLabel(user, "reviewer");
+    await user.click(screen.getByRole("button", { name: "Create token" }));
+    await screen.findByText(plaintext);
+    const cached = JSON.stringify(dehydrate(queryClient, { shouldDehydrateQuery: () => true }));
+    expect(cached).toContain(token.id);
+    expect(cached).not.toContain(plaintext);
+    expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain(plaintext);
+    await keepInADatabase("words that the test reads back");
+    const kept = await everyDatabaseRow();
+    expect(kept).toContain("words that the test reads back");
+    expect(kept).not.toContain(plaintext);
+  } finally {
+    view.unmount();
+    await answered(indexedDB.deleteDatabase("read-by-the-token-test"));
+    for (const read of reads) read.mockRestore();
+  }
+});
 
 test("a new token's value stands under New token and above the token list, as a table and as cards", async () => {
   const user = userEvent.setup();

@@ -42,6 +42,7 @@ import { buildIssuePath } from "./features/refs/page-routes";
 import { SendStoppedError } from "./features/writes/keyed-write";
 import { writesOf } from "./features/writes/useWrites";
 import { plainWrite } from "./features/writes/write-kind";
+import { appKeymap } from "./hooks/keymap";
 import { MD_VIEWPORT_QUERY } from "./hooks/useDialog";
 import { userPreferenceStorageKey } from "./hooks/userPreference";
 import * as browserTimings from "./lib/browser-timings";
@@ -1664,5 +1665,49 @@ test("a live view stays mounted when the route changes", async () => {
     sockets.restore();
     for (const read of reads) read.mockRestore();
     window.matchMedia = originalMatchMedia;
+  }
+});
+
+test("? lists the Global bindings in the order that each gives itself", async () => {
+  const user = userEvent.setup();
+  const registered = spyOn(appKeymap, "register");
+  const reads = [
+    spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
+    spyOn(api, "getInbox").mockResolvedValue([]),
+    spyOn(api, "getMyState").mockResolvedValue({}),
+    spyOn(api, "listIssues").mockResolvedValue([]),
+    spyOn(api, "listProjects").mockResolvedValue([]),
+    spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
+  ];
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter initialEntries={["/projects/CORE/issues"]}>
+      <QueryClientProvider client={queryClient}>
+        <AuthGate />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await screen.findByTestId("app-shell");
+    await user.keyboard("?");
+    const global = await screen.findByRole("region", { name: "Global" });
+    const labels = within(global)
+      .getAllByRole("listitem")
+      .map((row) => row.firstElementChild?.textContent ?? "");
+    const ordered = new Map(
+      registered.mock.calls
+        .filter(([scope]) => scope === "global")
+        .flatMap(([, bindings]) => bindings)
+        .flatMap(({ id, label, order }) =>
+          order === undefined ? [] : [[id, { label, order }] as const]
+        )
+    );
+    const order = [...ordered.values()].sort((a, b) => a.order - b.order);
+    expect(order.length).toBeGreaterThan(1);
+    expect(labels.slice(0, order.length)).toEqual(order.map(({ label }) => label));
+  } finally {
+    view.unmount();
+    registered.mockRestore();
+    for (const read of reads) read.mockRestore();
   }
 });

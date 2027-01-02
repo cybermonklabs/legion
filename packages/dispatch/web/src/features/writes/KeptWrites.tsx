@@ -2,6 +2,7 @@ import { Button } from "@legion/design/ui";
 import { type ReactNode, type RefCallback, useCallback } from "react";
 
 import { focusableIn } from "../../components/focus-place";
+import { SIGN_IN_NOTE_ID } from "../../contributions/mount";
 import { useHandOn } from "../../hooks/useFocusHandOff";
 import {
   dangerText,
@@ -133,7 +134,7 @@ function WriteList({
   );
 }
 
-export function KeptWrites({ notKeptWordsId }: { readonly notKeptWordsId?: string }): ReactNode {
+export function KeptWrites(): ReactNode {
   const rowRef = useRowFocusKept();
   const rows = useWriteSelection("kept-while-signed-out", [EVERY_WRITE], keptWrites);
   return (
@@ -145,7 +146,7 @@ export function KeptWrites({ notKeptWordsId }: { readonly notKeptWordsId?: strin
         words={(login) =>
           `Leaving this page drops this. Check it after you sign in as ${login}, and do it again if needed:`
         }
-        wordsId={notKeptWordsId}
+        wordsId={SIGN_IN_NOTE_ID}
       />
       <WriteList
         name="Kept changes"
