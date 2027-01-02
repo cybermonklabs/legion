@@ -2113,8 +2113,7 @@ This version does none of the work that they finish, and reads what that work wr
 
 4. Run `legion-envoy-v79.6.0` on every server until its one-time work is done.
 
-   If a later release last served the database, run the query below first: where it answers `0`, only the command of the last item below is left.
-   Each later release before this one has it too, so run it with the release that serves, as below, and go on with step 5.
+   If a later release last served the database, run the query below first: where it answers `0`, this work is done, so go on with step 5.
 
    Before `legion-envoy-v79.6.0` migrates the database, stop every server of a release before `legion-envoy-v64.4.0`.
    Those servers learn from a trigger that an issue closed or reopened, and `legion-envoy-v79.6.0` drops that trigger.
