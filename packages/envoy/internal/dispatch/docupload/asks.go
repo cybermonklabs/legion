@@ -20,7 +20,7 @@ func (r reader) withoutBrokenAsks(text string) (string, []heldAsk) {
 	}
 	var held []heldAsk
 	for index, block := range top.blocks {
-		if !pmdoc.TypeWaitsOnPerson(block.Type) || pmdoc.AskContentError(block) == nil {
+		if !pmdoc.TypeWaitsOnPerson(block.Type) || pmdoc.AskWrittenContentError(block) == nil {
 			continue
 		}
 		stored := top.text[top.places[index].Start:top.places[index].End]

@@ -136,6 +136,17 @@ func TestAnUploadStoresTheDocumentOfItsWholeText(t *testing.T) {
 			if upload.Needs != uploadtest.More && reading.Why == "a changed part does not read as it does in the document" {
 				t.Errorf("the whole text was read, since %s; the upload needs %s", reading.Why, upload.Needs)
 			}
+			document := upload.Document
+			want, _, _, err := pmdoc.ParseWritten(upload.Uploaded, stored.Tree)
+			if err == nil && pmdoc.UploadTakesOut(want) {
+				pmdoc.StripServerOwnedAttrs(want)
+				if document != "" {
+					document, err = pmdoc.Render(want)
+				}
+			}
+			if err != nil && upload.Refusal == "" {
+				t.Fatal(err)
+			}
 			refusal := refusalOf(reading)
 			var tree *pmdoc.Node
 			var text string
@@ -144,15 +155,14 @@ func TestAnUploadStoresTheDocumentOfItsWholeText(t *testing.T) {
 					refusal = err.Error()
 				}
 			}
-			if refusal != upload.Refusal || text != upload.Document {
-				t.Fatalf("stores %q and refuses with %q, want %q and %q", text, refusal, upload.Document, upload.Refusal)
+			if refusal != upload.Refusal || text != document {
+				t.Fatalf("stores %q and refuses with %q, want %q and %q", text, refusal, document, upload.Refusal)
 			}
 			if refusal != "" {
 				return
 			}
-			want, _, _, err := pmdoc.ParseWritten(upload.Uploaded, stored.Tree)
-			if err != nil || !want.Equal(tree) {
-				t.Errorf("the blocks are not those of the whole text (%v)", err)
+			if !want.Equal(tree) {
+				t.Error("the blocks are not those of the whole text")
 			}
 		})
 	}

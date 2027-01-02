@@ -37,6 +37,16 @@ func (s *StandIns) GivePageIDs() { s.givePageIDs() }
 // writes.
 func UploadContentError(blocks []*Node) error {
 	doc := &Node{Type: "doc", Children: blocks}
+	var broken error
+	Walk(doc, func(node *Node) bool {
+		if broken == nil && IsTypedBlock(node.Type) {
+			broken = validateContent(node)
+		}
+		return broken == nil
+	})
+	if broken != nil {
+		return broken
+	}
 	if err := writtenContentError(doc); err != nil {
 		return err
 	}

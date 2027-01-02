@@ -334,7 +334,7 @@ const largeBlock = 1024
 
 func (l *level) lettered(block int) bool {
 	place := l.places[block]
-	return l.table == nil && place.Kind != "footnote_definition" && (l.large(block) || pmdoc.AskContentError(l.blocks[block]) != nil)
+	return l.table == nil && place.Kind != "footnote_definition" && (l.large(block) || pmdoc.AskWrittenContentError(l.blocks[block]) != nil)
 }
 
 func (l *level) large(block int) bool { return l.places[block].End-l.places[block].Start >= largeBlock }

@@ -36,6 +36,8 @@ func storedOf(markdown string) (*pmdoc.RenderedDocument, bool) {
 	return &pmdoc.RenderedDocument{Tree: tree, Markdown: text, Offsets: offsets, Layout: layout}, true
 }
 
+var needless int
+
 var listMarker = regexp.MustCompile(`(?m)^([> ]*(?:(?:[-*+]|[0-9]+[.)]) +)*)[*+](\s)`)
 
 func oneMarker(text string) string {
@@ -235,6 +237,9 @@ func compared(t *testing.T, codec doctext.Codec, stored *pmdoc.RenderedDocument,
 	}
 	if got.Whole != nil {
 		if got.Why == "a changed part does not read as it does in the document" && got.Whole.Refused == nil {
+			if needless++; needless <= 4 {
+				t.Logf("needless whole\nstored %q\nnew    %q", stored.Markdown, text)
+			}
 			return "needless whole", ""
 		}
 		return "whole: " + got.Why, ""
