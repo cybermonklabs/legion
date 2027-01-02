@@ -49,7 +49,7 @@ export function PropertyGroup({ children, fold, id, marks, title }: PropertyGrou
             label={title}
             onOpenChange={fold.onOpenChange}
             open={fold.open}
-            variant="property"
+            variant="heading"
           />
         )}
       </h2>
