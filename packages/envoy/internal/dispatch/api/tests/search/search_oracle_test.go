@@ -528,9 +528,12 @@ func readMeaningReferences(t *testing.T, ctx context.Context, database *store.St
 				t.Fatalf("open the savepoint of reference %d of group %d: %v", index, at, err)
 			}
 			answer := apitest.StatementAnswer{Rows: []string{}}
-			done := scratchTime("refs: read " + read.scratch)
+			started := time.Now()
 			apitest.RunSearchStatementIn(t, ctx, savepoint, read.statement, read.arguments, read.settings, answer.Read)
-			done()
+			scratchLog("REFREAD %.3fs %s", time.Since(started).Seconds(), read.scratch)
+			if at == 0 && index == 0 {
+				scratchExplain(t, ctx, savepoint, read.statement, read.arguments, read.settings)
+			}
 			if err := store.RollbackAndRelease(ctx, savepoint); err != nil {
 				t.Fatalf("end the savepoint of reference %d of group %d: %v", index, at, err)
 			}
@@ -724,7 +727,6 @@ func searchAnswersMainsRowsOnTheOneKeywordList(t *testing.T, fixture searchResul
 	done()
 	listOf := func(at form) apitest.StatementAnswer { return lists[slices.Index(forms, at)] }
 	references := make([]apitest.StatementAnswer, len(cases))
-	scratchShort := make([]apitest.StatementAnswer, len(cases))
 	var groups []searchReferenceGroup
 	var grouped [][]int
 	for at, key := range cases {
@@ -740,43 +742,25 @@ func searchAnswersMainsRowsOnTheOneKeywordList(t *testing.T, fixture searchResul
 			groups = append(groups, searchReferenceGroup{keep: kept})
 			grouped = append(grouped, nil)
 		}
-		for _, limit := range []int{1 << 20, 50 + searchkit.SearchDefaultLimit} {
-			through := parametersOf(key.project, key.filter)
-			(*searchkit.SearchParametersLimitForTest(&through)) = limit
-			name, slot := "full", at
-			if limit != 1<<20 {
-				name, slot = "short", -1-at
-			}
-			groups[group].reads = append(groups[group].reads, searchReferenceRead{
-				statement: statement.selectText(mainAt4975Statements(mainKindsWithoutMessages((*searchkit.SearchParametersKindsForTest(&through))))),
-				arguments: apitest.MainAt4975Arguments(bindOf(key.statement)(through), true),
-				settings:  append(settingsOf(key.statement, key.project), "set local statement_timeout = 0"),
-				scratch:   name,
-			})
-			grouped[group] = append(grouped[group], slot)
-		}
+		through := parametersOf(key.project, key.filter)
+		(*searchkit.SearchParametersLimitForTest(&through)) = 1 << 20
+		groups[group].reads = append(groups[group].reads, searchReferenceRead{
+			statement: statement.selectText(mainAt4975Statements(mainKindsWithoutMessages((*searchkit.SearchParametersKindsForTest(&through))))),
+			arguments: apitest.MainAt4975Arguments(bindOf(key.statement)(through), true),
+			settings:  append(settingsOf(key.statement, key.project), "set local statement_timeout = 0"),
+			scratch:   nameOf(key),
+		})
+		grouped[group] = append(grouped[group], at)
 	}
 	if len(groups) > 0 {
 		done := scratchTime("phase: references")
 		for group, answers := range readMeaningReferences(t, ctx, fixture.database, groups) {
 			for index, answer := range answers {
-				if at := grouped[group][index]; at >= 0 {
-					references[at] = answer
-				} else {
-					scratchShort[-1-at] = answer
-				}
+				references[grouped[group][index]] = answer
 			}
 		}
 		done()
 		scratchLog("%s groups=%d", t.Name(), len(groups))
-		for at, key := range cases {
-			if !statements[key.statement].meaning {
-				continue
-			}
-			full, short := references[at], scratchShort[at]
-			same := full.Total == short.Total && full.Reachable == short.Reachable && slices.Equal(full.Items[:min(len(full.Items), len(short.Items))], short.Items) && len(short.Items) == min(len(full.Items), 50+searchkit.SearchDefaultLimit)
-			scratchLog("SHORTREF %s same=%v full total=%d reachable=%d items=%d short total=%d reachable=%d items=%d", nameOf(key), same, full.Total, full.Reachable, len(full.Items), short.Total, short.Reachable, len(short.Items))
-		}
 	}
 	type wholeAnswer struct {
 		bind  func(searchkit.SearchParameters) []any
