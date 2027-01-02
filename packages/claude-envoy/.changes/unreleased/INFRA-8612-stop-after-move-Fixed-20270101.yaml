@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  In Claude Code, a Stop that comes soon after a session went back from Envoy's native path to the
+  relay also takes back the messages that came on the native path, and names each of them once.
+time: 2027-01-01T18:00:00Z
+custom:
+  Issue: INFRA-8612
