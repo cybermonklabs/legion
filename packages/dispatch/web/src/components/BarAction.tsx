@@ -18,6 +18,7 @@ export interface BarActionProps {
   readonly more?: boolean;
   readonly onPress: (opener?: HTMLElement) => void;
   readonly panel?: ViewPanelProps["children"];
+  readonly pending?: boolean;
   readonly refusal?: BarActionRefusal;
 }
 
@@ -72,7 +73,7 @@ export function BarAction({
   readonly iconOnly?: boolean;
   readonly size?: ControlSize;
 }): ReactNode {
-  const { icon, label, onPress, panel, refusal } = action;
+  const { icon, label, onPress, panel, pending = false, refusal } = action;
   if (panel !== undefined) {
     return (
       <PanelAction
@@ -88,6 +89,7 @@ export function BarAction({
   }
   return (
     <ToolbarButton
+      aria-busy={pending || undefined}
       aria-describedby={refusal?.id}
       aria-pressed={action.checked}
       data-control={CONTROL.barAction}
@@ -97,7 +99,7 @@ export function BarAction({
       size={size}
       title={refusal?.words}
       tone={filled ? "filled" : "quiet"}
-      {...heldPress(refusal !== undefined, onPress)}
+      {...heldPress(pending || refusal !== undefined, onPress)}
     />
   );
 }

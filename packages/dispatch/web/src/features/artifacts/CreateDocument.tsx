@@ -1,14 +1,11 @@
-import { Button } from "@legion/design/ui";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { api, apiErrorMessage } from "../../api/client";
-import { projectDocumentHolding } from "../../api/project-documents";
 import type { Artifact } from "../../api/types";
 import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
 import { PLUS_GLYPH } from "../../components/bar-look";
-import { armHeldClick } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { doubtedNote } from "../writes/keyed-write";
@@ -42,7 +39,7 @@ type TitleHolder = Pick<Artifact, "kind" | "name">;
 
 type TitleCheck = (title: string) => Promise<TitleHolder | undefined>;
 
-function loadedTitleCheck(
+export function loadedTitleCheck(
   documents: readonly Pick<Artifact, "kind" | "name" | "slug">[]
 ): TitleCheck {
   return async (title) =>
@@ -76,17 +73,15 @@ export function DocumentForm({ unanswered, ...form }: DocumentFormProps): ReactN
   );
 }
 
-function useDocumentCreate({
+export function useNewDocument({
   check,
   owner,
   refusal,
-  refusalShownBy,
 }: {
   readonly check: TitleCheck;
   readonly owner: DocumentOwner;
-  readonly refusal: string | null;
-  readonly refusalShownBy: string | undefined;
-}): { readonly form: DocumentFormProps; readonly press: () => void } {
+  readonly refusal?: BarActionRefusal;
+}): { readonly action: BarActionProps; readonly form: DocumentFormProps } {
   const [creating, setCreating] = useState(false);
   const titleCheck = useMutation(
     useStableMutationOptions({ mutationFn: check, networkMode: "always" })
@@ -108,7 +103,7 @@ function useDocumentCreate({
     },
   });
   const submit = (name: string) => {
-    if (name === "" || refusal !== null) {
+    if (name === "" || refusal !== undefined) {
       return;
     }
     titleCheck.mutate(name, {
@@ -135,6 +130,20 @@ function useDocumentCreate({
   };
 
   return {
+    action: {
+      icon: PLUS_GLYPH,
+      label: NEW_DOCUMENT_LABEL,
+      onPress: () => {
+        if (creating) {
+          close();
+          return;
+        }
+        setCreating(true);
+        create.forgetUnanswered();
+      },
+      pending: create.isPending,
+      refusal,
+    },
     form: {
       checking: titleCheck.isPending,
       onCancel: close,
@@ -143,74 +152,9 @@ function useDocumentCreate({
       open: creating,
       pending: create.isPending,
       problem,
-      refusal,
-      refusalShownBy,
+      refusal: refusal?.words ?? null,
+      refusalShownBy: refusal?.id,
       unanswered: create.unanswered?.variables,
     },
-    press: () => {
-      if (creating) {
-        close();
-        return;
-      }
-      setCreating(true);
-      create.forgetUnanswered();
-    },
   };
-}
-
-export function useNewDocument({
-  documents,
-  owner,
-  refusal,
-}: {
-  readonly documents: readonly Pick<Artifact, "kind" | "name" | "slug">[];
-  readonly owner: DocumentOwner;
-  readonly refusal: BarActionRefusal | undefined;
-}): { action: BarActionProps; form: DocumentFormProps } {
-  const { form, press } = useDocumentCreate({
-    check: loadedTitleCheck(documents),
-    owner,
-    refusal: refusal?.words ?? null,
-    refusalShownBy: refusal?.id,
-  });
-  return {
-    action: {
-      icon: PLUS_GLYPH,
-      label: NEW_DOCUMENT_LABEL,
-      onPress: press,
-      refusal,
-    },
-    form,
-  };
-}
-
-export function CreateProjectDocument({ project }: { readonly project: string }): ReactNode {
-  const opener = useRef<HTMLButtonElement>(null);
-  const { form, press } = useDocumentCreate({
-    check: (title) => projectDocumentHolding(project, title),
-    owner: { project },
-    refusal: null,
-    refusalShownBy: undefined,
-  });
-  return (
-    <>
-      <div className="flex w-full items-center md:ml-auto md:min-h-12 md:w-auto">
-        <Button
-          onClick={(event) => {
-            armHeldClick(event);
-            press();
-          }}
-          ref={opener}
-          variant="secondary-compact"
-        >
-          {NEW_DOCUMENT_LABEL}
-        </Button>
-      </div>
-      <div
-        className={form.open || form.unanswered !== undefined ? "w-full md:order-last" : "hidden"}
-      >
-        <DocumentForm {...form} opener={() => opener.current} />
-      </div>
-    </>
-  );
 }

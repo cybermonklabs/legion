@@ -38,7 +38,7 @@ export function MorePanelItem({ "aria-disabled": held, ref, ...props }: PanelIte
 }
 
 export interface MoreMenuItemProps
-  extends Pick<BarActionProps, "checked" | "label" | "onPress" | "refusal"> {
+  extends Pick<BarActionProps, "checked" | "label" | "onPress" | "pending" | "refusal"> {
   readonly children: ReactNode;
 }
 
@@ -47,9 +47,10 @@ export function MoreMenuItem({
   children,
   label,
   onPress,
+  pending = false,
   refusal,
 }: MoreMenuItemProps): ReactNode {
-  const held = refusal !== undefined;
+  const held = pending || refusal !== undefined;
   const own: Omit<MenuItemProps, "children"> = {
     "aria-describedby": refusal?.id,
     "aria-label": held ? label : undefined,
