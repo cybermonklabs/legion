@@ -196,6 +196,30 @@ func TestADelayedRootStopLeavesAMemberThatJoinedItsTreeAfterItRunning(t *testing
 	}
 }
 
+func TestAParentStopUsesDispatchWhenBothChildrenChangedTrees(t *testing.T) {
+	t.Parallel()
+	r := newGCRig(t, gcLocal, gcShapes[0], gcParent, "")
+	r.runningMember(sjsJoined, gcUnrelated, "Y9")
+	r.runningMember(sjsLater, gcParent, "Y8")
+	r.board.reparent(sjsJoined, gcStopped)
+	r.board.reparent(sjsLater, gcUnrelated)
+	r.board.setStatus(gcParent, "backlog")
+	move := r.board.store(gcParent, "issue.updated", gcPerson, map[string]any{
+		"key": gcParent, "title": gcParent, "status": "backlog", "rank": "T",
+		"labels": []string{dispatch.LegionLabel}, "resolved_repo": gcRepo, "changed": []string{"status"},
+	})
+	r.readAll([]intake.IssueHint{move})
+
+	if ends := r.sessionEnds(sjsJoined, 0); ends != 1 {
+		t.Errorf("end-session requests for the child moved into Dispatch's subtree: got %d, want 1", ends)
+	}
+	for _, key := range []string{sjsLater, gcUnrelated} {
+		if ends := r.sessionEnds(key, 0); ends != 0 {
+			t.Errorf("end-session requests for %s outside Dispatch's subtree: got %d, want 0", key, ends)
+		}
+	}
+}
+
 func (r *gcRig) runLingerClose(root string, retrosEnded *time.Time) time.Time {
 	r.t.Helper()
 	var row record.OutboxRow

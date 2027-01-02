@@ -12,52 +12,29 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-type stopJoinedAfterKey struct{}
+type dispatchStopKey struct{}
 
-type stopJoinedAfter struct {
-	issue string
-	keys  map[string]bool
+type dispatchStop struct {
+	source  string
+	actor   string
+	seq     int64
+	targets []string
+	members map[string]bool
 }
 
-// WithStopJoinedAfter carries the descendants of issue that the stop this fact applies to issue
-// leaves as they stand, however this daemon's records place them now. Those that took their place
-// beneath issue after the move that stops it: Dispatch's log of each shows its creation after that
-// move, or a later change of its parent, or of a parent above it, that brought it in from outside
-// issue's subtree. Dispatch's stop reached the tree as it stood when the move committed, so none of
-// them is a recipient. And those the records still place beneath issue that Dispatch no longer shows
-// there: one that left before the move is no recipient, and one that left after it takes the stop
-// from its own notice.
-func WithStopJoinedAfter(ctx context.Context, issue string, keys []string) context.Context {
-	joined := make(map[string]bool, len(keys))
-	for _, key := range keys {
-		joined[key] = true
+// WithDispatchStop carries Dispatch's complete target set, including an empty set.
+// Local issue rows identify the processes to stop, not which issues the stop reaches.
+func WithDispatchStop(ctx context.Context, source, actor string, seq int64, targets []string) context.Context {
+	members := make(map[string]bool, len(targets))
+	for _, key := range targets {
+		members[key] = true
 	}
-	return context.WithValue(ctx, stopJoinedAfterKey{}, stopJoinedAfter{issue: issue, keys: joined})
+	return context.WithValue(ctx, dispatchStopKey{}, dispatchStop{source, actor, seq, targets, members})
 }
 
-func stopLeavesJoined(ctx context.Context, named string, issues []record.Issue) []record.Issue {
-	joined, ok := ctx.Value(stopJoinedAfterKey{}).(stopJoinedAfter)
-	if !ok || joined.issue != named || len(joined.keys) == 0 {
-		return issues
-	}
-	return slices.DeleteFunc(slices.Clone(issues), func(issue record.Issue) bool { return joined.keys[issue.Key] })
-}
-
-// stopWalked says whether the issue worker walked Dispatch's subtree of named for the stop this fact
-// applies to it (WithStopJoinedAfter), so that the stop knows what joined after it.
 func stopWalked(ctx context.Context, named string) bool {
-	joined, ok := ctx.Value(stopJoinedAfterKey{}).(stopJoinedAfter)
-	return ok && joined.issue == named
-}
-
-func stopJoinedKeys(ctx context.Context, named string) map[string]bool {
-	keys := map[string]bool{}
-	if joined, ok := ctx.Value(stopJoinedAfterKey{}).(stopJoinedAfter); ok && joined.issue == named {
-		for key := range joined.keys {
-			keys[key] = true
-		}
-	}
-	return keys
+	stop, ok := ctx.Value(dispatchStopKey{}).(dispatchStop)
+	return ok && stop.source == named
 }
 
 type StopWalkReader interface {
@@ -65,9 +42,8 @@ type StopWalkReader interface {
 	EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error)
 }
 
-// StopWalk walks Dispatch's subtree of source. recorded names the issues this daemon's records place
-// beneath source.
-func StopWalk(ctx context.Context, reader StopWalkReader, project, source string, marksSource bool, move int64, recorded ...string) (targets, walked, joined []string, err error) {
+// StopWalk walks Dispatch's subtree of source and uses Dispatch's history when the stop has an event.
+func StopWalk(ctx context.Context, reader StopWalkReader, project, source string, marksSource bool, move int64) (targets, walked, joined []string, err error) {
 	if marksSource {
 		targets = append(targets, source)
 	}
@@ -94,9 +70,7 @@ func StopWalk(ctx context.Context, reader StopWalkReader, project, source string
 	for _, key := range walk[1:] {
 		inside := true
 		if move > 0 {
-			if inside = places.inside[places.parents[key]]; !inside {
-				places.inside[key] = false
-			} else if inside, err = places.insideAt(ctx, key); err != nil {
+			if inside, err = places.insideAt(ctx, key); err != nil {
 				return nil, nil, nil, err
 			}
 		}
@@ -107,13 +81,6 @@ func StopWalk(ctx context.Context, reader StopWalkReader, project, source string
 		walked = append(walked, key)
 		if open[key] {
 			targets = append(targets, key)
-		}
-	}
-	if move > 0 {
-		for _, key := range recorded {
-			if _, seen := places.parents[key]; !seen {
-				joined = append(joined, key)
-			}
 		}
 	}
 	return targets, walked, joined, nil

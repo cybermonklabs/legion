@@ -82,6 +82,19 @@ func TestTheStopWalkWithNoMoveEventMarksWhatDispatchShows(t *testing.T) {
 	}
 }
 
+func TestTheStopWalkUsesTheParentAtTheStopAfterBothIssuesMove(t *testing.T) {
+	t.Parallel()
+	board, move := joinedAfterBoard()
+	board.reparent(sjaEarly, sjaLate)
+	targets, _, joined, err := workflow.StopWalk(t.Context(), board, "LEGION", gcStopped, false, move)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(targets, sjaEarly) || !slices.Contains(joined, sjaLate) {
+		t.Fatalf("targets = %v, joined after the stop = %v; want %s targeted and its newer parent %s spared", targets, joined, sjaEarly, sjaLate)
+	}
+}
+
 func sortedKeys(keys []string) []string {
 	sorted := slices.Clone(keys)
 	slices.Sort(sorted)

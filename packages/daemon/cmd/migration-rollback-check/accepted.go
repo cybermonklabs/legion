@@ -58,10 +58,12 @@ var acceptedMigrations = []acceptedMigration{{
 		"3edb37077e595d5da284f8fb5f11a424e41bb80b", "4387d391b34da667e8043167521bb1b10d9b7fab",
 		"05d81a8b1ce1220d7fdedc67efd3f5ff7c5bbedc", "0ac561cff8aa31918c8ae65d0e8c7f904b31683f",
 		"1fa43df4aac76f2b7f6b3053e8e7335e5fea6238", "ed1e51c4ebf423f6ce3f1c486f0706ac49ff6424",
+		"8cb167e785c52954d9a8638c13e8686293668d9c",
 	},
 	findings: []string{"DO sha256:35eb4441e476772cd0b5c42d052cb6ce09e8757cbd7bad950648b306f34856fd"},
 	reason: "The block reads issues and experiment_assignments and changes no row, object or setting. " +
-		"It rejects a carried memory mark without a matching assignment on the same issue before either column can be dropped.",
+		"It rejects a carried memory mark without a matching assignment on the same issue before either column can be dropped. " +
+		"The published v61.4.1 predecessor reads refilled_at and the memory assignment's carried field, not either removed column.",
 }}
 
 type recordMatch struct {
