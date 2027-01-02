@@ -22,14 +22,13 @@ import (
 func TestAuthLoginKeepsApprovedRights(t *testing.T) {
 	t.Parallel()
 	var starts, polls atomic.Int32
-	var brokerURL string
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/v1/oauth/device_authorization":
 			starts.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"device_code": "private-grant-fixture", "user_code": "E5F6", "verification_uri": brokerURL + "/approve", "interval": 1, "expires_in": 90,
+				"device_code": "private-grant-fixture", "user_code": "E5F6", "verification_uri": "http://" + r.Host + "/approve", "interval": 1, "expires_in": 90,
 			})
 		case "/v1/oauth/token":
 			polls.Add(1)
@@ -43,7 +42,6 @@ func TestAuthLoginKeepsApprovedRights(t *testing.T) {
 		}
 	}))
 	t.Cleanup(broker.Close)
-	brokerURL = broker.URL
 	path := filepath.Join(t.TempDir(), "device-login.json")
 	x := &cmdtest.Exec{
 		Cmd: newAuthLoginCommand(), Now: time.Now(),
