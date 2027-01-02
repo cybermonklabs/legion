@@ -15,11 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/answertreetest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -594,7 +594,7 @@ var scopedReadInventoryByModule apitest.ModuleRows[[]scopedRead]
 func requireScopedReadCoverage(t *testing.T, reads []scopedRead) {
 	t.Helper()
 	mounted := map[string]bool{}
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+	for _, route := range apptest.Table(false) {
 		if route.Method == http.MethodGet {
 			mounted[route.Method+" "+route.Pattern] = true
 		}

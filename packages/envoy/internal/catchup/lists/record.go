@@ -96,6 +96,24 @@ func (r *reading) openLoss() (bool, error) {
 	}), err
 }
 
+func (k *Keeper) lossSince(c *call, r *reading, before stores.Session) (*mailrules.Gap, error) {
+	known, err := stores.DecodeGaps(before.Gaps)
+	if err != nil {
+		return nil, k.failed(r.Session, "the session's record is not readable", err)
+	}
+	now, err := forms.Numbers(r.Session, r.Record)
+	if err != nil {
+		return nil, k.failed(r.Session, "the session's record is not readable", err)
+	}
+	for _, gap := range slices.Backward(now.Gaps) {
+		if gap.Kind == native.SessionMailGapKindLost && gap.Session == r.Session && gap.MailboxID == r.Mailboxes.Name &&
+			!slices.ContainsFunc(known, func(old stores.StoredGap) bool { return old.ID == gap.ID }) {
+			return &gap, nil
+		}
+	}
+	return c.gap, nil
+}
+
 func (r *reading) begun() stores.Session {
 	if !stands(r.RecordAt) {
 		return stores.Session{MailboxID: r.Mailboxes.Name, LogID: r.Log.Name, RecordsID: r.RecordAt.StoreID, FanoutID: r.FanoutID}
@@ -185,7 +203,7 @@ func (k *Keeper) record(ctx context.Context, c *call, r *reading, next stores.Se
 }
 
 func (k *Keeper) copyStands(ctx context.Context, store *stores.Store, session string, read stores.Record) error {
-	now, _, err := store.ReadListCopy(ctx, session)
+	now, _, err := store.ReadListCopyAgain(ctx, session)
 	if err != nil {
 		return k.failed(session, "the copy of the list was not read again", err)
 	}
@@ -251,8 +269,11 @@ func (k *Keeper) present(c *call, r *reading, old stores.Session) (stores.Sessio
 		since, open := c.start(named && previous == old.LogID, r.Log)
 		finds = append(finds, *r.lost(since, open || mailrules.LostNewest(r.Newest, previous, through)))
 	}
-	if records || fanout {
-		finds = append(finds, *r.lost(mailrules.LostGapStart(c.now, nil)))
+	if records {
+		finds = append(finds, *r.lost(c.recovered(old.RecordsID, r.RecordAt.Recovery)))
+	}
+	if fanout {
+		finds = append(finds, *r.lost(c.recovered(old.FanoutID, r.FanoutRecovery)))
 	}
 	numbers, err := forms.Numbers(r.Session, old)
 	if err != nil {
@@ -280,6 +301,13 @@ func (k *Keeper) present(c *call, r *reading, old stores.Session) (stores.Sessio
 func (c *call) start(known bool, now stores.Identity) (since int64, openStart bool) {
 	if known {
 		return int64(now.Loss.At), false
+	}
+	return mailrules.LostGapStart(c.now, nil)
+}
+
+func (c *call) recovered(before string, now stores.Recovery) (since int64, openStart bool) {
+	if before != "" && before == now.Before {
+		return now.At.UnixMilli(), false
 	}
 	return mailrules.LostGapStart(c.now, nil)
 }

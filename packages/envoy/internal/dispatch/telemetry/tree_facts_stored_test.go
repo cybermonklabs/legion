@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
@@ -173,7 +174,7 @@ VALUES (%d, 'issue.updated', 'FS', '%s', '', 'session', '%s', '%s', '%s', '', 'F
 	start(liveEvents, 9700082, "FS-2", "2026-12-16 09:00:00.250", "live-copy")
 	refreshTreeFacts(t, store)
 
-	read := func(t *testing.T, login telemetry.Login, query string) string {
+	read := func(t *testing.T, login eventstoreaccess.Login, query string) string {
 		t.Helper()
 		return store.Query(t, login, query)
 	}
@@ -198,7 +199,7 @@ VALUES (%d, 'issue.updated', 'FS', '%s', '', 'session', '%s', '%s', '%s', '', 'F
 				}
 			}
 		}
-		answer := func(login telemetry.Login, query string) (string, error) {
+		answer := func(login eventstoreaccess.Login, query string) (string, error) {
 			got, err := store.Client(login).Query(t.Context(), query+" FORMAT TabSeparated")
 			return strings.TrimSuffix(got, "\n"), err
 		}
@@ -234,7 +235,7 @@ VALUES (%d, 'issue.updated', 'FS', '%s', '', 'session', '%s', '%s', '%s', '', 'F
 		const at = "2026-12-23 00:00:00"
 		for _, wrapper := range []struct {
 			view, scope string
-			login       telemetry.Login
+			login       eventstoreaccess.Login
 		}{{"issue_roots", "all", telemetrytest.DispatchReader}, {"issue_roots_public", "public", telemetrytest.Reader}} {
 			stored := read(t, wrapper.login, rootsQuery(wrapper.view, "ST-%", at))
 			if want := read(t, telemetrytest.Admin, paths("control", "ST-%", at, wrapper.scope)); stored != want {
@@ -332,7 +333,7 @@ VALUES ('%[4]s', '%[1]s', %[2]d, '', '', 0, 0, '', '', 0, []),
 	t.Run("NoSnapshot", func(t *testing.T) {
 		exec(t, "TRUNCATE TABLE events.tree_fact_rows")
 		for _, read := range []struct {
-			login telemetry.Login
+			login eventstoreaccess.Login
 			query string
 		}{
 			{telemetrytest.DispatchReader, rootsQuery("issue_roots", "ST-%", t4)},
@@ -343,7 +344,7 @@ VALUES ('%[4]s', '%[1]s', %[2]d, '', '', 0, 0, '', '', 0, []),
 			{telemetrytest.Reader, "SELECT * FROM events.first_starts_public WHERE project = 'ST' AND issue_key = 'ST-2'"},
 		} {
 			_, err := store.Client(read.login).Query(t.Context(), read.query)
-			if !telemetry.IsCode(err, throwIfValueIsNonZero) || !strings.Contains(err.Error(), "holds no whole snapshot") {
+			if !eventstoreaccess.IsCode(err, throwIfValueIsNonZero) || !strings.Contains(err.Error(), "holds no whole snapshot") {
 				t.Errorf("with no stored snapshot, %s as %s = %v, want the error that names the missing snapshot", read.query, read.login.User, err)
 			}
 		}
@@ -376,7 +377,7 @@ func TestTheStoredTreeFactsReadRightWithTheQueryConditionCacheOn(t *testing.T) {
 			t.Fatalf("%s: %v", sql, err)
 		}
 	}
-	probe := telemetry.Login{User: "tree_cache_probe", Password: "probe"}
+	probe := eventstoreaccess.Login{User: "tree_cache_probe", Password: "probe"}
 	t.Cleanup(func() {
 		if err := admin.Exec(context.Background(), "DROP USER IF EXISTS "+probe.User); err != nil {
 			t.Errorf("drop %s: %v", probe.User, err)
@@ -384,7 +385,7 @@ func TestTheStoredTreeFactsReadRightWithTheQueryConditionCacheOn(t *testing.T) {
 	})
 	exec(t, "CREATE USER "+probe.User+" IDENTIFIED WITH sha256_password BY '"+probe.Password+"' SETTINGS readonly = 1")
 	exec(t, "GRANT SELECT ON events.issue_roots_public, SELECT ON events.first_starts_public TO "+probe.User)
-	read := func(t *testing.T, login telemetry.Login, query string) string {
+	read := func(t *testing.T, login eventstoreaccess.Login, query string) string {
 		t.Helper()
 		return store.Query(t, login, query)
 	}

@@ -68,6 +68,27 @@ func TestWhatDoesNotLeaveTheDaemonIsARefusalOfTheMessage(t *testing.T) {
 	}
 }
 
+// TestTheBrokersRefusalOfALongMessageIsTheWaysRefusalForItsSize publishes, through the role
+// service's client, a message longer than the NATS server of the daemon's connection takes. The
+// NATS client refuses it before it leaves the daemon, so the role service has refused nothing:
+// the refusal is ErrRequestTooLarge, as a 413 with no reason of the listener's is on the
+// listener's side. The control is a message past the contract's longest request, which no role
+// service takes: it is a refusal of the message and no ErrRequestTooLarge.
+func TestTheBrokersRefusalOfALongMessageIsTheWaysRefusalForItsSize(t *testing.T) {
+	service := rolestandin.New(t, "demo", rolestandin.Delivers("ses_a", 0))
+	_, err := service.Client().Publish(t.Context(), testerTopic, "a message", strings.Repeat("a", rolestandin.MaxPayload), "k-1")
+	if !errors.Is(err, notify.ErrRequestTooLarge) || !errors.Is(err, notify.ErrPublishRefused) || undecided(err) {
+		t.Errorf("a message that the NATS client refuses = %v, want a refusal of the way for its size", err)
+	}
+	_, err = service.Client().Publish(t.Context(), testerTopic, "a message", strings.Repeat("a", native.RoleServiceRequestMaxBytes), "k-2")
+	if errors.Is(err, notify.ErrRequestTooLarge) || !errors.Is(err, notify.ErrPublishRefused) {
+		t.Errorf("control: a message past the contract's longest request = %v, want a refusal of the message, no refusal of the way", err)
+	}
+	if sends := service.Sends(); len(sends) != 0 {
+		t.Fatalf("the service got %d sends, want none", len(sends))
+	}
+}
+
 func TestWhatDecidesNothingKeepsTheSendOpen(t *testing.T) {
 	unheard, another := rolestandin.Delivers("ses_a", 7), rolestandin.Delivers("ses_a", 7)
 	unheard.Unheard, another.About = true, "k-0"

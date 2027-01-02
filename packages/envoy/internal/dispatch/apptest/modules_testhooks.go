@@ -81,8 +81,16 @@ func tableOf(composed []app.ComposedRoute) []core.ApiRouteForTest {
 // its own table, since the caller walk deals its lanes by position, and then each route that table
 // does not hold.
 func ReadOnlyTable() []core.ApiRouteForTest {
+	table := Table(true)
+	SortAsServed(table, api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}))
+	return table
+}
+
+// SortAsServed puts routes in the order of package api's own table on server. A route that table
+// does not hold comes last.
+func SortAsServed(routes []core.ApiRouteForTest, server *api.ServerForTest) {
 	own := map[string]int{}
-	for index, route := range api.ServerRoutesForTest(api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})) {
+	for index, route := range api.ServerRoutesForTest(server) {
 		own[RouteName(route)] = index
 	}
 	position := func(route core.ApiRouteForTest) int {
@@ -91,9 +99,19 @@ func ReadOnlyTable() []core.ApiRouteForTest {
 		}
 		return len(own)
 	}
-	table := Table(true)
-	slices.SortStableFunc(table, func(a, b core.ApiRouteForTest) int { return cmp.Compare(position(a), position(b)) })
-	return table
+	slices.SortStableFunc(routes, func(a, b core.ApiRouteForTest) int { return cmp.Compare(position(a), position(b)) })
+}
+
+// TableRoute is the composed route of name, as RouteName spells it, bound to no server.
+func TableRoute(t *testing.T, name string) core.ApiRouteForTest {
+	t.Helper()
+	for _, route := range Table(false) {
+		if RouteName(route) == name {
+			return route
+		}
+	}
+	t.Fatalf("the composition holds no route %s", name)
+	return core.ApiRouteForTest{}
 }
 
 // Visits is the routes a walk has reached.

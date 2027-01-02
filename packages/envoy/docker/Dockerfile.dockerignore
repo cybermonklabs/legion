@@ -31,6 +31,7 @@ packages/design/src/**/*.test.ts
 packages/design/src/**/*.test.tsx
 packages/design/src/fonts/inter/subset*
 
+dispatch/**/*_test.go
 packages/envoy/**/*_test.go
 packages/envoy/internal/integration/
 packages/envoy/internal/smoke/
