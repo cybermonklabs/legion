@@ -210,9 +210,11 @@ func (s *reachStand) requireOwnMailAlone(t *testing.T, transport, address string
 			subject(native.RoleServiceReplyPrefix(native.RoleCallerSession, other.name, other.contextID)) + ".1",
 			contracts.LegacyAgentSubject(other.name),
 		} {
-			if reach.hears(t, from, "") {
-				t.Errorf("the session hears %s", from)
+			if _, err := reach.session.SubscribeSync(from); err != nil {
+				t.Fatal(err)
 			}
+			flushAll(t, reach.session)
+			reach.requireRefusal(t, "Subscription", from)
 		}
 		s.awaitCopied(t, other, mailbox)
 	})
