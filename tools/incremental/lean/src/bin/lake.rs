@@ -28,6 +28,10 @@ const LAKE: &str = "LAKE_PACK_LAKE";
 /// does not read them here.
 const OF_TOOLCHAINS: [&str; 3] = ["LEAN_SYSROOT", "LEAN", "LAKE_HOME"];
 
+/// The variable with the file in which Lake notes what it kept in this one build. `leanplug` notes nothing there, so a `lake` inside
+/// its build may not take the file for its own: who reads it would count that build for this one.
+const DECISIONS: &str = "LAKE_USAGE_DECISIONS";
+
 /// A `lake build` that `leanplug` can do.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Build {
@@ -293,6 +297,7 @@ fn leanplug(command: &[&str], here: &Path, lake: &Path, root: &Path) -> Result<C
         process.env_remove(name);
     });
     as_from_lake(&mut process, lake.as_os_str());
+    process.env_remove(DECISIONS);
     Ok(process)
 }
 
