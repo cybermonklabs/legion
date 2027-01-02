@@ -490,7 +490,28 @@ func (s *productionStory) replay(issues ...string) {
 	if err := conn.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	pending := map[uint64]string{}
+	consumer := "legion-go-" + r.cfg.Project + "-dispatch"
+	deadline := time.NewTimer(stepRecordsWait)
+	defer deadline.Stop()
+	acknowledged := func(seq uint64, event string) {
+		for {
+			select {
+			case ack := <-acks:
+				tokens := strings.Split(ack.Subject, ".")
+				at := slices.Index(tokens, consumer)
+				if at < 0 || at+2 >= len(tokens) {
+					continue
+				}
+				got, err := strconv.ParseUint(tokens[at+2], 10, 64)
+				if body := string(ack.Data); err == nil && got == seq && (body == "" || strings.HasPrefix(body, "+ACK") || strings.HasPrefix(body, "+TERM")) {
+					return
+				}
+			case <-deadline.C:
+				t.Fatalf("the daemon acknowledged no replay of the stored report %s at stream message %d within %s", event, seq, stepRecordsWait)
+			}
+		}
+	}
+	replayed := 0
 	for _, issue := range issues {
 		events, err := s.client.EventsAfter(t.Context(), issue, 0)
 		if err != nil {
@@ -515,27 +536,8 @@ func (s *productionStory) replay(issues ...string) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			pending[message.Sequence] = intake.DispatchEventID(event.ID)
-		}
-	}
-	consumer := "legion-go-" + r.cfg.Project + "-dispatch"
-	replayed := len(pending)
-	deadline := time.NewTimer(stepRecordsWait)
-	defer deadline.Stop()
-	for len(pending) != 0 {
-		select {
-		case ack := <-acks:
-			tokens := strings.Split(ack.Subject, ".")
-			at := slices.Index(tokens, consumer)
-			if at < 0 || at+2 >= len(tokens) {
-				continue
-			}
-			seq, err := strconv.ParseUint(tokens[at+2], 10, 64)
-			if body := string(ack.Data); err == nil && (body == "" || strings.HasPrefix(body, "+ACK") || strings.HasPrefix(body, "+TERM")) {
-				delete(pending, seq)
-			}
-		case <-deadline.C:
-			t.Fatalf("the daemon acknowledged no replay of the stored reports %v within %s", pending, stepRecordsWait)
+			acknowledged(message.Sequence, intake.DispatchEventID(event.ID))
+			replayed++
 		}
 	}
 	s.stage(fmt.Sprintf("replay of %d reports", replayed))
