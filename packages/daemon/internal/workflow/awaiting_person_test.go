@@ -864,7 +864,7 @@ func TestAWithdrawnApprovalRequestPassesItsWaitToNoOlderQuestion(t *testing.T) {
 	request := record.RootAsk{Issue: "LEGION-208", Ask: "ask-approval", Kind: record.AskApproval, Artifact: gateDoc, Open: true,
 		Seq: 6, WaitingOn: "human", WaitingOnSeq: 7, ByTree: true}
 	withdrawn := request
-	withdrawn.Open, withdrawn.WaitingOn, withdrawn.ClosedBy, withdrawn.ClosedSeq = false, "", record.ClosedByTree, 8
+	withdrawn.Open, withdrawn.ClosedBy, withdrawn.ClosedSeq = false, record.ClosedByTree, 8
 	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().PutRootAsk(ctx, tx, withdrawn) })
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
