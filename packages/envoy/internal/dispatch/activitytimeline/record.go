@@ -25,7 +25,7 @@ import (
 // inside the window and not after the cut; sessions, when not nil, keeps only those. The holders of
 // the roles come from the holders Dispatch keeps now and, for the holders a change replaced, from
 // the issue's issue.role_holders_changed events, each hold lasting from the holder's recorded_at to
-// the change. Those events name one session for each role, so a second session of one role that
+// the change, or open where the change came after the cut. Those events name one session for each role, so a second session of one role that
 // gave the role up before the read is not known. Withheld answers which of
 // sessions the scope's viewer may not know by name (activity.WithheldSessions), and Titles the
 // stored title of each of sessions. Events answers the events of issues inside the window, and not
