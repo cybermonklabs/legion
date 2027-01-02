@@ -280,14 +280,20 @@ func newBootedRuns(t *testing.T) *bootedRuns {
 		t.Fatal(err)
 	}
 	r := &bootedRuns{t: t, sup: sup, st: st, w: w, worker: worker, machine: machine, conn: conn, pod: "pod-1", reads: reads}
-	r.boots(registry, newTaskwayRuns())
+	r.boots(registry, newTaskwayRuns(), nil)
 	return r
 }
 
-func (r *bootedRuns) boots(registry *taskway.Registry, runs *taskwayRuns) {
+// boots takes the daemon through its start as far as decideAgentRuns. What a launcher says early comes before that.
+func (r *bootedRuns) boots(registry *taskway.Registry, runs *taskwayRuns, early func()) {
 	r.t.Helper()
+	r.runs = runs
 	runs.serve(taskway.NewAgents(), registry, r.sup.post, r.st, time.Now, quietLogger())
 	r.w.outbox = &outbox{supervisor: r.sup, reportSender: func(context.Context, notify.Message) error { return nil }}
+	if early != nil {
+		early()
+	}
+	r.dated += len(runs.datesOwed)
 	if err := decideAgentRuns(r.t.Context(), plan{agentRuns: runs}, r.sup, r.w, r.st); err != nil {
 		r.t.Fatal(err)
 	}
@@ -298,10 +304,14 @@ func (r *bootedRuns) boots(registry *taskway.Registry, runs *taskwayRuns) {
 		r.dated++
 		date(token)
 	}
-	r.runs = runs
 }
 
 func (r *bootedRuns) restarts() {
+	r.t.Helper()
+	r.restartsWhile(nil)
+}
+
+func (r *bootedRuns) restartsWhile(early func()) {
 	r.t.Helper()
 	ctx := r.t.Context()
 	r.taken()
@@ -324,15 +334,16 @@ func (r *bootedRuns) restarts() {
 	r.sup = newSupervisor(ctx, r.st, old.project, "LEGION", r.t.TempDir(), quietLogger())
 	r.sup.deps = old.deps
 	r.t.Cleanup(r.sup.stop)
-	if _, err := r.sup.restore(ctx, claims); err != nil {
-		r.t.Fatal(err)
-	}
-	r.machine, _ = r.sup.supervisedMachine(r.worker)
 	registry, runs := taskway.NewRegistry(), newTaskwayRuns()
 	if err := restoreAgentRuns(ctx, r.st, claims, registry, runs); err != nil {
 		r.t.Fatal(err)
 	}
-	r.boots(registry, runs)
+	r.boots(registry, runs, early)
+	if _, err := r.sup.restore(ctx, claims); err != nil {
+		r.t.Fatal(err)
+	}
+	r.machine, _ = r.sup.supervisedMachine(r.worker)
+	runs.pumping()
 }
 
 func (r *bootedRuns) told(connection uint64, agent shimwire.LauncherAgent) {
@@ -515,11 +526,16 @@ func TestOnlyATurnInWhichTheAgentWorksMovesItsIssue(t *testing.T) {
 		}},
 		"a turn that first asks while no daemon runs, and the next one hears it before it can save times": {moves: true, dates: 1, do: func(r *bootedRuns) {
 			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", Unasked: true})
-			r.restarts()
-			date := r.runs.dateWork
-			r.runs.dateWork = nil
-			r.told(2, shimwire.LauncherAgent{Turn: "turn-1", LastUnasked: "turn-1"})
-			r.runs.dateWork = date
+			r.restartsWhile(func() { r.told(2, shimwire.LauncherAgent{Turn: "turn-1", LastUnasked: "turn-1"}) })
+			r.told(2, shimwire.LauncherAgent{LastUnasked: "turn-1"})
+			r.ended(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed})
+		}},
+		"a turn that asks and ends while no daemon runs, and the next one hears its end before it can save times": {moves: true, dates: 1, do: func(r *bootedRuns) {
+			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", Unasked: true})
+			r.restartsWhile(func() {
+				r.told(2, shimwire.LauncherAgent{EndsUnsent: true, LastUnasked: "turn-1"})
+				r.ended(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed})
+			})
 			r.told(2, shimwire.LauncherAgent{LastUnasked: "turn-1"})
 			r.ended(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed})
 		}},

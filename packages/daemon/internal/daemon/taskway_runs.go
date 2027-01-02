@@ -67,6 +67,7 @@ type taskwayRuns struct {
 	readIssues    func(claim.Token)
 	dateWork      func(claim.Token)
 	undated       map[claim.Token]string
+	datesOwed     map[claim.Token]bool
 	waiting       map[claim.Token]agentStateOfPod
 	started       map[claim.Token]startedTask
 	endsAtExit    map[claim.Token]string
@@ -392,12 +393,28 @@ func (t *taskwayRuns) readsIssuesOf(token claim.Token) {
 
 func (t *taskwayRuns) works(token claim.Token) {
 	t.mu.Lock()
+	delete(t.undated, token)
 	date := t.dateWork
-	if date != nil {
-		delete(t.undated, token)
+	if date == nil {
+		if t.datesOwed == nil {
+			t.datesOwed = map[claim.Token]bool{}
+		}
+		t.datesOwed[token] = true
 	}
 	t.mu.Unlock()
 	if date != nil {
+		date(token)
+	}
+}
+
+// datesWork sets what saves when an agent began to work. A launcher in a pod connects while the daemon still starts, so it
+// saves that at once for each agent of whose work this daemon heard before it could.
+func (t *taskwayRuns) datesWork(date func(claim.Token)) {
+	t.mu.Lock()
+	owed := t.datesOwed
+	t.dateWork, t.datesOwed = date, nil
+	t.mu.Unlock()
+	for token := range owed {
 		date(token)
 	}
 }
@@ -828,7 +845,9 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 			go w.wakeTaskClaimSlot(ctx, c)
 		}
 	}
-	p.agentRuns.dateWork = func(token claim.Token) {
+	p.agentRuns.refusals = &w.custodyRefusals
+	p.agentRuns.mu.Unlock()
+	p.agentRuns.datesWork(func(token claim.Token) {
 		startTaken := make(chan struct{})
 		sup.drained(token, startTaken)
 		go func() {
@@ -841,9 +860,7 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 				w.log.Warn("the daemon did not save when an agent began to work, so its issue looks quiet for longer than it is", "claim", token, "error", err)
 			}
 		}()
-	}
-	p.agentRuns.refusals = &w.custodyRefusals
-	p.agentRuns.mu.Unlock()
+	})
 	p.agentRuns.decide(st)
 	opening := agentOpening{publish: w.roleHoldersChanged, ready: func(_ context.Context, c supervise.Claim) { w.claimReady(c) }}
 	if w.taskIssues == nil {
