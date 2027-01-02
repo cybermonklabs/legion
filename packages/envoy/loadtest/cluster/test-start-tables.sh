@@ -65,7 +65,7 @@ part_start_tables_replay() {
 local args
 FAKE_MIGRATE=carries FAKE_BUILD_SETTINGS=DISPATCH_SEARCH_KEYWORD_LIST replay_mix_setup "$tmp/root-start-tables-replay" --dispatch-env DISPATCH_SEARCH_INDEX_JOINS=writes --dispatch-env DISPATCH_SEARCH_PAGES_WARM_BYTES=1
 jq -n '{items: [{metadata: {name: "listener"}, spec: {template: {spec: {containers: [{name: "envoy-listener", env: []}]}}}},
-  {metadata: {name: "dispatch"}, spec: {template: {spec: {containers: [{name: "envoy-dispatch", env: [{name: "DISPATCH_SEARCH_INDEX_JOINS", value: "steps"}]}]}}}}]}' >"$fake/deployments.json"
+  {metadata: {name: "dispatch"}, spec: {template: {spec: {containers: [{name: "envoy-dispatch", env: [{name: "DISPATCH_SEARCH_INDEX_JOINS", value: "steps"}, {name: "DISPATCH_SEARCH_ITEMS_WRITERS", value: "4"}]}]}}}}]}' >"$fake/deployments.json"
 FAKE_OBJECT_PASS=writes start_tables_replay ready
 ((RC == 0)) || fail "replay-mix exited $RC: $(cat "$tmp/out")"
 in_order "search-prepare=$(rline 'cat /work/logs/search-prepare-ready.rc')" "decisions-step=$(rline2 'server-log-read -dir /var/run/server-log -since-time=' ' -timestamps')" "object-pass=$(rline 'sh object-pass-ready sh -c')" "object-passed=$(rline 'cat /work/logs/object-pass-ready.rc')" "wait=$(rline 'sh start-tables-ready sh -c')" "waited=$(rline 'cat /work/logs/start-tables-ready.rc')" \
@@ -74,8 +74,8 @@ args=$(grep -A12 -- '^start-tables-ready ' "$fake/runner-starts")
 grep -qE -- ' -limit 1800s -worker-start /work/worker-start-tables\.json -server-settings /work/steps/ready/server-settings\.json -scope-questions -decisions-step /work/steps/ready/decisions-step\.json -search-read /work/steps/ready/search-read\.json -out /work/steps/ready/start-tables\.json -object-pass /work/steps/ready/object-pass\.json -object-pass-lines \{"lines": 2, "object_nodes": 435, "orphans_gone": 4, "stale_lenses_gone": 0\}$' <<<"$args" ||
   fail "the wait before the load has no limit, does not carry the worker's start or reads no document_scope_questions: $args"
 grep -qE -- '^replay-mix-ready .* -load-start-tables 60s( |$)' "$fake/runner-starts" || fail "the load does not read both tables once more at its start: $(grep '^replay-mix-ready ' "$fake/runner-starts")"
-jq -e '. == {deployments: [{name: "dispatch", settings: {DISPATCH_SEARCH_INDEX_JOINS: "steps", DISPATCH_SEARCH_PAGES_WARM_BYTES: "not set"}}]}' "$run_dir/steps/ready/server-settings.json" >/dev/null &&
-  grep -qF 'holds before the load: dispatch DISPATCH_SEARCH_INDEX_JOINS: steps, DISPATCH_SEARCH_PAGES_WARM_BYTES: not set' "$tmp/out" ||
+jq -e '. == {deployments: [{name: "dispatch", settings: {DISPATCH_SEARCH_INDEX_JOINS: "steps", DISPATCH_SEARCH_ITEMS_WRITERS: "4", DISPATCH_SEARCH_PAGES_WARM_BYTES: "not set"}}]}' "$run_dir/steps/ready/server-settings.json" >/dev/null &&
+  grep -qF 'holds before the load: dispatch DISPATCH_SEARCH_INDEX_JOINS: steps, DISPATCH_SEARCH_ITEMS_WRITERS: 4, DISPATCH_SEARCH_PAGES_WARM_BYTES: not set' "$tmp/out" ||
   fail "the run's record does not name the settings that the cluster's Deployment holds where they are not those that up was given: $(cat "$run_dir/steps/ready/server-settings.json")"
 jq -e '.servers | length > 0 and all(.[]; .runs_step and .finished_at != null)' "$run_dir/steps/ready/decisions-step.json" >/dev/null ||
   fail "the run's record does not say when each server finished a tick of its decisions step: $(cat "$run_dir/steps/ready/decisions-step.json")"
