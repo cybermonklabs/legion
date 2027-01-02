@@ -23,34 +23,36 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestTheNameTurnsAndTheListenerStopsAndStarts(t *testing.T) {
-	t.Parallel()
+// deployment is the cluster's side of the log: its name and the webhook listener.
+func deployment(t *testing.T) *fake.Clientset {
+	t.Helper()
 	kube := fake.NewClientset(
 		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "envoy-log", Namespace: "envoy"}, Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeExternalName, ExternalName: "old", Ports: []corev1.ServicePort{{Port: 4222}}}},
-		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "envoy-listener", Namespace: "envoy"}, Status: appsv1.DeploymentStatus{Replicas: 1, ReadyReplicas: 1}},
+		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "envoy-listener", Namespace: "envoy"}, Spec: appsv1.DeploymentSpec{Replicas: new(int32(2))}, Status: appsv1.DeploymentStatus{Replicas: 2, ReadyReplicas: 2}},
 	)
 	deployments := appsv1.SchemeGroupVersion.WithResource("deployments")
 	kube.PrependReactor("patch", "deployments", func(action kubetesting.Action) (bool, runtime.Object, error) {
-		patch := action.(kubetesting.PatchAction)
-		require.Equal(t, "scale", patch.GetSubresource())
-		pods := int32(1)
-		if string(patch.GetPatch()) == `{"spec":{"replicas":0}}` {
-			pods = 0
-		} else {
-			require.JSONEq(t, `{"spec":{"replicas":1}}`, string(patch.GetPatch()))
+		_, after, err := kubetesting.ObjectReaction(kube.Tracker())(action)
+		if err != nil {
+			return true, nil, err
 		}
-		after := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "envoy-listener", Namespace: "envoy"}, Status: appsv1.DeploymentStatus{Replicas: pods, ReadyReplicas: pods}}
-		return true, after, kube.Tracker().Update(deployments, after, "envoy")
+		is := after.(*appsv1.Deployment)
+		is.Status = appsv1.DeploymentStatus{Replicas: *is.Spec.Replicas, ReadyReplicas: *is.Spec.Replicas}
+		return true, is, kube.Tracker().Update(deployments, is, "envoy")
 	})
-	c := &Cluster{Kube: kube, Namespace: "envoy", Service: "envoy-log", OldName: "old", NewName: "new", Webhooks: "envoy-listener", Pods: 1}
-	pods := func() int32 {
+	return kube
+}
+
+func TestTheNameTurnsAndTheListenerStopsAndStarts(t *testing.T) {
+	t.Parallel()
+	kube := deployment(t)
+	c := &Cluster{Kube: kube, Namespace: "envoy", Service: "envoy-log", OldName: "old", NewName: "new", Webhooks: "envoy-listener"}
+	for _, on := range []bool{true, false, false, true, true} {
+		require.NoError(t, (&Cluster{Kube: kube, Namespace: "envoy", Webhooks: "envoy-listener"}).Listener(t.Context(), on))
 		stands, err := kube.AppsV1().Deployments("envoy").Get(t.Context(), "envoy-listener", metav1.GetOptions{})
 		require.NoError(t, err)
-		return stands.Status.ReadyReplicas
-	}
-	for _, on := range []bool{false, false, true, true} {
-		require.NoError(t, c.Listener(t.Context(), on))
-		require.Equal(t, on, pods() == 1)
+		require.Equal(t, map[bool]int32{true: 2, false: 0}[on], stands.Status.ReadyReplicas)
+		require.Equal(t, map[bool]map[string]string{true: nil, false: {podsNote: "2"}}[on], stands.Annotations)
 	}
 	for _, toNew := range []bool{true, true, false} {
 		require.NoError(t, c.Name(t.Context(), toNew))

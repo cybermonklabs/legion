@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,6 +24,11 @@ import (
 const (
 	listWait  = time.Second
 	listLimit = 1 << 16
+	// fieldManager must not begin with "kubectl": a Pulumi provider takes over what such a manager wrote, and
+	// turns it back.
+	fieldManager = "envoy-infra-log-move"
+	// podsNote is the annotation of the stopped webhook listener that holds how many pods it had.
+	podsNote = "envoy-infra-log-move/pods"
 	// sessionUser begins the user of an agent's own connection. Agents have left the old servers before the
 	// log moves, and one that is too old to leave stays there.
 	sessionUser = "session/"
@@ -36,9 +42,8 @@ type Cluster struct {
 	// Service is a Service of the type ExternalName, whose name leads to OldName before the switch and to
 	// NewName after it.
 	Service, OldName, NewName string
-	// Webhooks is the Deployment of the webhook listener, and Pods how many it has.
+	// Webhooks is the Deployment of the webhook listener.
 	Webhooks string
-	Pods     int32
 	// System is a connection to the old servers that may list and end their connections.
 	System *nats.Conn
 	// Health are the health pages of the new servers.
@@ -49,8 +54,8 @@ type Cluster struct {
 	Say                  func(format string, args ...any)
 }
 
-func (c *Cluster) patch(value any) []byte {
-	raw, err := json.Marshal(map[string]any{"spec": value})
+func patch(change map[string]any) []byte {
+	raw, err := json.Marshal(change)
 	if err != nil {
 		panic(err)
 	}
@@ -79,18 +84,42 @@ func (c *Cluster) Healthy(ctx context.Context) error {
 	return nil
 }
 
-// Listener sets how many pods the webhook listener has and waits until it has them.
+// Listener stops the webhook listener or starts it with the pods that it had, and waits until it is so. The
+// number stands in the Deployment meanwhile, since the command that starts it can be another than the one that
+// stopped it.
 func (c *Cluster) Listener(ctx context.Context, on bool) error {
-	deployments, pods := c.Kube.AppsV1().Deployments(c.Namespace), int32(0)
-	if on {
-		pods = c.Pods
-	}
-	if _, err := deployments.Patch(ctx, c.Webhooks, types.MergePatchType, c.patch(map[string]any{"replicas": pods}), metav1.PatchOptions{}, "scale"); err != nil {
+	deployments := c.Kube.AppsV1().Deployments(c.Namespace)
+	stands, err := deployments.Get(ctx, c.Webhooks, metav1.GetOptions{})
+	if err != nil {
 		return kubeclient.WithoutAddress(err)
 	}
-	for ; ; _ = pause(ctx, readPause) {
-		stands, err := deployments.Get(ctx, c.Webhooks, metav1.GetOptions{})
+	pods := int32(1)
+	if stands.Spec.Replicas != nil {
+		pods = *stands.Spec.Replicas
+	}
+	noted, stopped := stands.Annotations[podsNote]
+	var change map[string]any
+	switch {
+	case on && stopped:
+		had, err := strconv.ParseInt(noted, 10, 32)
 		if err != nil {
+			return fmt.Errorf("the annotation %s of the Deployment %s: %w", podsNote, c.Webhooks, err)
+		}
+		pods = int32(had)
+		change = map[string]any{"metadata": map[string]any{"annotations": map[string]any{podsNote: nil}}, "spec": map[string]any{"replicas": pods}}
+	case !on && !stopped:
+		change = map[string]any{"metadata": map[string]any{"annotations": map[string]any{podsNote: strconv.Itoa(int(pods))}}, "spec": map[string]any{"replicas": 0}}
+	}
+	if !on {
+		pods = 0
+	}
+	if change != nil {
+		if _, err := deployments.Patch(ctx, c.Webhooks, types.MergePatchType, patch(change), metav1.PatchOptions{FieldManager: fieldManager}); err != nil {
+			return kubeclient.WithoutAddress(err)
+		}
+	}
+	for ; ; _ = pause(ctx, readPause) {
+		if stands, err = deployments.Get(ctx, c.Webhooks, metav1.GetOptions{}); err != nil {
 			return kubeclient.WithoutAddress(err)
 		}
 		if s := stands.Status; s.ObservedGeneration >= stands.Generation && s.Replicas == pods && s.ReadyReplicas == pods {
@@ -108,7 +137,7 @@ func (c *Cluster) Name(ctx context.Context, toNew bool) error {
 	if toNew {
 		to = c.NewName
 	}
-	_, err := c.Kube.CoreV1().Services(c.Namespace).Patch(ctx, c.Service, types.MergePatchType, c.patch(map[string]any{"externalName": to}), metav1.PatchOptions{})
+	_, err := c.Kube.CoreV1().Services(c.Namespace).Patch(ctx, c.Service, types.MergePatchType, patch(map[string]any{"spec": map[string]any{"externalName": to}}), metav1.PatchOptions{FieldManager: fieldManager})
 	return kubeclient.WithoutAddress(err)
 }
 

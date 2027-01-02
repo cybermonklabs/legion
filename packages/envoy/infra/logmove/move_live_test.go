@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -182,4 +183,43 @@ func TestACommandThatDiedGoesOnOrGoesBack(t *testing.T) {
 			}
 		}
 	}
+}
+
+// A wait that passes its limit opens the old stores again, and the next switch needs a new copy.
+func TestASwitchThatTakesTooLongGoesBack(t *testing.T) {
+	s := startHubs(t).copied(t)
+	m := s.move(&life{})
+	m.Limit = quiet + readPause
+	require.ErrorContains(t, m.Switch(t.Context()), "the switch went back: the wait passed its limit")
+	require.False(t, s.toNew.Load(), "the log's name leads to the old servers")
+	pairs, err := m.look(t.Context())
+	require.NoError(t, err)
+	for _, p := range pairs {
+		require.False(t, p.oldHeld(), "%s is held on the old servers", p.Stream)
+	}
+	m.Limit = time.Minute
+	require.NoError(t, m.Copy(t.Context(), ""))
+	require.NoError(t, m.Switch(t.Context()))
+	s.requireOnTheNewServers()
+}
+
+// The server that leads the old log dies while the log takes nothing. The others go on, and so does the switch.
+func TestTheOldLeaderDiesInTheWait(t *testing.T) {
+	h := startHubs(t)
+	s := h.copied(t)
+	log, err := readStream(t.Context(), h.oldAt, s.name("LOG"))
+	require.NoError(t, err)
+	l := &life{}
+	var once sync.Once
+	l.done = func(what string) {
+		if what == "old STREAM.UPDATE."+s.name("LOG") {
+			once.Do(func() { h.old.Servers[h.old.Member(log.Cluster.Leader)].Stop(t) })
+		}
+	}
+	m := s.move(l)
+	m.Limit = time.Minute
+	began := time.Now()
+	require.NoError(t, m.Switch(t.Context()))
+	t.Logf("the switch took %s", time.Since(began))
+	s.requireOnTheNewServers()
 }

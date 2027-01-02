@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,41 +23,53 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
-const (
-	linkAPI   = "$JS.OLD.API"
-	storeRoom = testnats.FileStoreLimit(64 << 30)
-)
+const storeRoom = testnats.FileStoreLimit(8 << 40)
 
 // user is a login of the rig's servers that may do no more than grant.
-func user(t *testing.T, name string, grant natsgrant.Permissions) string {
+func user(t *testing.T, name, password string, grant natsgrant.Permissions) string {
 	t.Helper()
 	list := func(subjects []string) string {
 		raw, err := json.Marshal(subjects)
 		require.NoError(t, err)
 		return string(raw)
 	}
-	return fmt.Sprintf(`{user: %s, password: %s, permissions: {publish: {allow: %s, deny: %s}, subscribe: {allow: %s}}}`, name, name, list(grant.Publish), list(grant.PublishDeny), list(grant.Subscribe))
+	return fmt.Sprintf(`{user: %s, password: %s, permissions: {publish: {allow: %s, deny: %s}, subscribe: {allow: %s}}}`, name, password, list(grant.Publish), list(grant.PublishDeny), list(grant.Subscribe))
 }
 
-const newServers = `
-accounts {
-  PLAIN { jetstream: enabled, users: [{user: plain, password: plain}] }
-  MOVED { jetstream: enabled, users: [{user: moved, password: moved}, %s], imports: [
-    {service: {account: HUB_LINK, subject: "$JS.OLD.API.CONSUMER.CREATE.*"}}
-    {service: {account: HUB_LINK, subject: "$JS.OLD.API.CONSUMER.DELETE.*.*"}}
+// newServers has the accounts of the real stores, each with the link, and the account of the scenes.
+func newServers(t *testing.T) string {
+	t.Helper()
+	var all strings.Builder
+	account := func(name string, users ...string) {
+		fmt.Fprintf(&all, `  %s { jetstream: enabled, users: [%s], imports: [
+    {service: {account: HUB_LINK, subject: "%[3]s.CONSUMER.CREATE.*"}}
+    {service: {account: HUB_LINK, subject: "%[3]s.CONSUMER.DELETE.*.*"}}
     {service: {account: HUB_LINK, subject: "$JS.FC.*.*.*"}}
     {stream: {account: HUB_LINK, subject: "MIRROR.>"}}
   ]}
-  HUB_LINK { exports: [
-    {service: "$JS.OLD.API.CONSUMER.CREATE.*"}, {service: "$JS.OLD.API.CONSUMER.DELETE.*.*"}, {service: "$JS.FC.*.*.*"}, {stream: "MIRROR.>"}
+`, name, strings.Join(users, ", "), oldAPI)
+	}
+	for name, streams := range accounts {
+		operator := natslayout.OperatorUser(name)
+		account(name, user(t, operator, natscred.ServiceUser, natsgrant.LogMoveTarget(streams)), fmt.Sprintf("{user: %[1]s, password: %[1]s}", name))
+	}
+	account("MOVED", "{user: moved, password: moved}", user(t, "mover", "mover", natsgrant.LogMoveTarget([]string{"*"})))
+	return fmt.Sprintf(`
+accounts {
+  PLAIN { jetstream: enabled, users: [{user: plain, password: plain}] }
+%s  HUB_LINK { exports: [
+    {service: "%[2]s.CONSUMER.CREATE.*"}, {service: "%[2]s.CONSUMER.DELETE.*.*"}, {service: "$JS.FC.*.*.*"}, {stream: "MIRROR.>"}
   ]}
 }
 no_auth_user: plain
 leafnodes { listen: "127.0.0.1:-1", authorization { user: link, password: link, account: HUB_LINK } }
-`
+`, all.String(), oldAPI)
+}
 
 // hubs are today's servers and the new ones, three of each, with the link between them.
 type hubs struct {
@@ -68,17 +81,20 @@ type hubs struct {
 
 func startHubs(t *testing.T) *hubs {
 	t.Helper()
-	h := &hubs{new: storeRoom.StartNamedCluster(t, "new-native", 3, fmt.Sprintf(newServers, user(t, "mover", natsgrant.LogMoveTarget([]string{"*"}))), "")}
+	h := &hubs{new: storeRoom.StartNamedCluster(t, "new-native", 3, newServers(t), "")}
 	var remotes []string
 	for _, server := range h.new.Servers {
 		remotes = append(remotes, fmt.Sprintf("%q", "nats-leaf://link:link@127.0.0.1:"+strconv.Itoa(varz(t, server).LeafNode.Port)))
 	}
 	h.old = storeRoom.StartNamedCluster(t, "old", 3, fmt.Sprintf(`
-mappings { "%s.>": "$JS.API.>" }
-leafnodes { remotes: [ { urls: [%s] } ] }
-authorization { users: [{user: plain, password: plain}, %s] }
+accounts {
+  ALL { jetstream: enabled, mappings: { "%s.>": "$JS.API.>" }, users: [{user: plain, password: plain}, %s, %s] }
+  $SYS { users: [%s] }
+}
+leafnodes { remotes: [ { urls: [%s], account: ALL } ] }
 no_auth_user: plain
-`, linkAPI, strings.Join(remotes, ", "), user(t, "mover", natsgrant.LogMoveSource([]string{"*"}))), "")
+`, oldAPI, user(t, "mover", "mover", natsgrant.LogMoveSource([]string{"*"})), user(t, natscred.ServiceUser, natscred.ServiceUser, natsgrant.LogMoveSource(slices.Concat(slices.Collect(maps.Values(accounts))...))),
+		user(t, natscred.ConnectionCutUser, natscred.ServiceUser, natsgrant.ConnectionCut()), strings.Join(remotes, ", ")), "")
 	h.oldAt, h.newAt = connect(t, h.old, "plain", ""), connect(t, h.new, "moved", "")
 	h.source, h.target = connect(t, h.old, "mover", natsgrant.OperatorInbox), connect(t, h.new, "mover", natsgrant.OperatorInbox)
 	testwait.Until(t, "each of the old servers to link with the new ones", func() (string, bool) {
@@ -129,6 +145,7 @@ type life struct {
 	dieAt   int
 	after   bool
 	dead    bool
+	done    func(what string)
 }
 
 func (l *life) through(what string, do func() error) error {
@@ -147,6 +164,9 @@ func (l *life) through(what string, do func() error) error {
 	err := do()
 	if dies {
 		return errDied
+	}
+	if l.done != nil {
+		l.done(what)
 	}
 	return err
 }
@@ -231,9 +251,10 @@ func (h *hubs) scene(t *testing.T) *scene {
 		require.NoError(t, createStream(t.Context(), h.oldAt, config))
 		s.stores = append(s.stores, Store{Stream: s.name(store.name), To: h.target, MaxBytes: store.room})
 	}
-	s.reader("LOG", "all", "all")
-	s.reader("LOG", "newest", "new")
-	s.reader("COPIES", "copies", "all")
+	s.reader("LOG", "all", "all", "")
+	s.reader("LOG", "newest", "new", "")
+	s.reader("COPIES", "copies", "all", "copies."+s.tag+".one")
+	s.put("copies."+s.tag+".other", "not for the reader")
 	for range 3 {
 		s.put("$KV."+s.name("empty")+".key", "gone")
 	}
@@ -242,9 +263,12 @@ func (h *hubs) scene(t *testing.T) *scene {
 	return s
 }
 
-func (s *scene) reader(store, name, policy string) {
+func (s *scene) reader(store, name, policy, subject string) {
 	s.t.Helper()
 	config := settings{"durable_name": name, "deliver_policy": policy, "ack_policy": "explicit", "ack_wait": int64(2 * time.Second), "max_deliver": -1, "max_ack_pending": 50, "replay_policy": "instant"}
+	if subject != "" {
+		config["filter_subject"] = subject
+	}
 	require.NoError(s.t, call(s.t.Context(), s.oldAt, "CONSUMER.CREATE."+s.name(store)+"."+name, settings{"stream_name": s.name(store), "config": config}, nil))
 	s.read[name] = map[string]int{}
 }
@@ -366,7 +390,7 @@ func (w world) Leave(context.Context) error {
 
 func (s *scene) move(l *life) *Move {
 	m := &Move{
-		Old: mortal{s.source, l, "old"}, World: world{s, l}, API: linkAPI, Deliver: func(stream string) string { return "MIRROR." + stream },
+		Old: mortal{s.source, l, "old"}, World: world{s, l}, API: oldAPI, Deliver: func(stream string) string { return mirrorPrefix + stream },
 		Limit: 30 * time.Second, Say: func(format string, args ...any) { s.t.Logf("%s: "+format, append([]any{s.tag}, args...)...) },
 	}
 	for _, store := range s.stores {

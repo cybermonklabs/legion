@@ -26,7 +26,6 @@ const (
 	oldAPI        = "$JS.OLD.API"
 	mirrorPrefix  = "MIRROR."
 	longestWait   = time.Minute
-	listenerPods  = 1
 	dialWait      = 10 * time.Second
 	reconnectWait = 250 * time.Millisecond
 	// leaveFor is twice the 30 seconds for which a cluster's name servers keep an answer.
@@ -59,8 +58,8 @@ const usageText = `usage: envoy-infra log-move copy    <servers> [--again <store
     be lost. After it, the next switch needs copy first.
 
   A command that died is started again, with switch to go on or with back. It reads in the stores how
-  far the last one came. Two commands must not run at once, and no deploy that changes the listener's
-  Deployment may run during a switch.
+  far the last one came, and in the listener's Deployment how many pods that had. Two commands must not
+  run at once, and no deploy that changes the listener's Deployment may run during a switch.
 
   After a switch, restart the new servers one by one: until then they do not know the message ids from
   before it, so a message that is sent again is stored twice.
@@ -81,6 +80,7 @@ type options struct {
 	maxBytes                                  map[string]int64
 	namespace, service, oldName, newName      string
 	listener, health                          string
+	leaveFor                                  time.Duration
 }
 
 // Command runs the envoy-infra log-move command that args start with, and returns its exit code. kube opens
@@ -113,7 +113,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, kube 
 }
 
 func parse(word string, args []string) (o options, err error) {
-	o.maxBytes = map[string]int64{}
+	o.maxBytes, o.leaveFor = map[string]int64{}, leaveFor
 	flags := flag.NewFlagSet(word, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.StringVar(&o.oldServers, "old-servers", "", "")
@@ -248,8 +248,8 @@ func (o options) run(ctx context.Context, word string, kube func() (kubernetes.I
 		return err
 	}
 	m.World = &Cluster{
-		Kube: cluster, Namespace: o.namespace, Service: o.service, OldName: o.oldName, NewName: o.newName, Webhooks: o.listener, Pods: listenerPods,
-		System: system.Conn, Health: strings.Split(o.health, ","), LeaveFor: leaveFor, LeaveEvery: leaveEvery, Say: say,
+		Kube: cluster, Namespace: o.namespace, Service: o.service, OldName: o.oldName, NewName: o.newName, Webhooks: o.listener,
+		System: system.Conn, Health: strings.Split(o.health, ","), LeaveFor: o.leaveFor, LeaveEvery: leaveEvery, Say: say,
 	}
 	if word == "back" {
 		return m.Back(ctx)

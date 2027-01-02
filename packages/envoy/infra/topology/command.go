@@ -75,6 +75,8 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     auth service of an earlier release that refuses these calls: then one line on standard error says
     so.
   Beside those readers, those lanes and that stream, apply and check act only on the selected rows.
+  A store that envoy-infra log-move has in hand, a mirror that fills or a store that takes no message,
+    apply leaves as it is, with a line that says so, and check finds no difference in it.
   list prints the selected rows as one JSON object without connecting: fileStore (the bytes
     each hub member's file store needs: the byte limits of the stores that have one, with a tenth
     more for Raft; an unbounded bucket adds nothing), each store's name, kind, byte and
