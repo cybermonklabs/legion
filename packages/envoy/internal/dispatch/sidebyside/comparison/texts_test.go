@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -121,6 +122,66 @@ func TestAnAnswerMayRepeatThePathValueItsOwnSideWasSent(t *testing.T) {
 		}
 		namedOnly(t, found, "body /error")
 	}
+	split := func(id string) string {
+		value := id + "." + strings.Repeat("x", 33)
+		return value[:len(value)/2] + "/" + value[len(value)/2:]
+	}
+	run.SetRequest("GET /comments/{id}", 0)
+	run.SetPathValues(split(left), split(right))
+	t.Log("a word that ends as the id does")
+	found, err := run.Answers(said("v1"), said("vd"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	namedOnly(t, found, "body /error")
 	t.Log("at the next request")
 	namedOnly(t, answered(t, run, 0, said(short[0]), said(short[1])), "body /error")
+}
+
+// A build that writes an id in another form than it was sent, or another id in that form, answers otherwise, also
+// where no answer before named the id. The id itself is compared as before after it.
+func TestAnIDInAnotherFormIsADifference(t *testing.T) {
+	t.Parallel()
+	const left, right, other = "5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01", "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "9d7e3b14-21c3-4a6f-8e2d-77c1b0a4f902"
+	said := func(id string) Answer { return jsonAnswer(http.StatusNotFound, `{"error":"no comment is `+id+`"}`) }
+	noDashes := func(id string) string { return strings.ReplaceAll(id, "-", "") }
+	plain := func(id string) string { return id }
+	for form, write := range map[string]func(string) string{
+		"in upper case":                     strings.ToUpper,
+		"with its first part in upper case": func(id string) string { return strings.ToUpper(id[:8]) + id[8:] },
+		"with no dashes":                    noDashes,
+		"in upper case with no dashes":      func(id string) string { return strings.ToUpper(noDashes(id)) },
+		"in braces":                         func(id string) string { return "{" + id + "}" },
+		"after urn:uuid:":                   func(id string) string { return "urn:uuid:" + id },
+	} {
+		for ids, of := range map[string][2]string{"the same id": {left, left}, "each side its own id": {left, right}} {
+			for _, before := range []bool{false, true} {
+				for how, sides := range map[string]struct {
+					base, head func(string) string
+					want       []string
+				}{
+					"the base alone":      {write, plain, []string{"body /error"}},
+					"the head alone":      {plain, write, []string{"body /error"}},
+					"both":                {write, write, nil},
+					"the base another id": {func(string) string { return write(other) }, write, []string{"body /error"}},
+					"the head another id": {write, func(string) string { return write(other) }, []string{"body /error"}},
+				} {
+					t.Run(form+"/"+ids+"/"+how+"/compared before "+strconv.FormatBool(before), func(t *testing.T) {
+						run := onePlainRequest()
+						if before {
+							namedOnly(t, answered(t, run, 0, said(of[0]), said(of[1])))
+						}
+						run.SetRequest("GET /comments/{id}", 0)
+						run.SetPathValues(write(of[0]), write(of[1]))
+						found, err := run.Answers(said(sides.base(of[0])), said(sides.head(of[1])))
+						if err != nil {
+							t.Fatal(err)
+						}
+						namedOnly(t, found, sides.want...)
+						namedOnly(t, answered(t, run, 0, said(of[0]), said(of[1])))
+					})
+				}
+			}
+		}
+	}
 }

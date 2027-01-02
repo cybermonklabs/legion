@@ -184,12 +184,20 @@ func blockPlace(value any) (from, to int, ok bool) {
 	return int(begins), int(ends), beginErr == nil && endErr == nil
 }
 
-var idText = regexp.MustCompile(`[0-9A-Za-z_-]+`)
+var idText = regexp.MustCompile(`[0-9A-Za-z_-]{8,}`)
 
 // SetPathValues gives the value of a path form (sidebyside.PathForm) that each side was sent, until the next
-// SetRequest. Only the runs of an id's characters in it are paired, and not the character between two of
-// them, since an answer may write that one as it is, as %2F, as \x00 or as U+FFFD.
+// SetRequest. The ids in the two values are a pair for the rest of the run. Of the other text only the long
+// runs of an id's characters are paired: a short one stands in other texts too, and an answer may write the
+// character between two runs as it is, as %2F, as \x00 or as U+FFFD.
 func (c *Context) SetPathValues(left, right string) {
+	if ids, heads := Segments(left), Segments(right); len(ids) == len(heads) {
+		for k := range ids {
+			if ids[k].Kind == idKind && heads[k].Kind == idKind && formOf(ids[k].Text) == formOf(heads[k].Text) {
+				c.match(ids[k].Text, heads[k].Text)
+			}
+		}
+	}
 	l, r := idText.FindAllString(left, -1), idText.FindAllString(right, -1)
 	if len(l) != len(r) {
 		return
