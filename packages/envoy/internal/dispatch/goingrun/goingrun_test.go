@@ -710,8 +710,8 @@ func TestTheRunsOfAnAgentThatDiedAreClaimedEachAloneUntilItSavesAStep(t *testing
 	t.Parallel()
 	ctx, pool := t.Context(), storetest.Open(t).Pool
 	first, second := createTestRun(t, pool, "alice").ID, createTestRun(t, pool, "bob").ID
-	execTest(t, pool, `update going_runs set created_at = statement_timestamp() - interval '2 minutes' where id = $1`, first)
-	execTest(t, pool, `update going_runs set created_at = statement_timestamp() - interval '1 minute' where id = $1`, second)
+	facts.Exec(t, pool, `update going_runs set created_at = now() - interval '2 minutes' where id = $1`, first)
+	facts.Exec(t, pool, `update going_runs set created_at = now() - interval '1 minute' where id = $1`, second)
 	claim := func(instance, want string) *Claimed {
 		t.Helper()
 		claimed, err := Claim(ctx, pool, instance, 8)
