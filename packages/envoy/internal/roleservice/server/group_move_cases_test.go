@@ -228,6 +228,7 @@ func (m *groupMover) awaitNothingUnconfirmed(t *testing.T) {
 
 type traffic struct {
 	lines   []*line
+	single  []*line
 	stop    chan struct{}
 	ended   sync.Once
 	done    sync.WaitGroup
@@ -316,20 +317,36 @@ func (f *traffic) sends(t *testing.T, by *programs, role string) {
 	t.Helper()
 	l := &line{role: role, name: fmt.Sprintf("line %d", len(f.lines))}
 	f.lines = append(f.lines, l)
-	f.repeats(func() bool {
-		item := messageOf(by.open)(t, role)
-		item.PayloadSummary = l.words(l.accepted.Load())
-		status, body, answered := f.call(func() (int, []byte) { return by.publish(t, by.open, item) })
-		if !answered {
-			return false
-		}
-		if status != http.StatusOK && status != http.StatusAccepted {
-			t.Errorf("a send to %s answered %d %s", role, status, body)
-			return false
-		}
-		l.accepted.Add(1)
-		return true
-	})
+	f.repeats(func() bool { return f.sendsNext(t, by, l) })
+}
+
+func (f *traffic) sendsNext(t *testing.T, by *programs, l *line) (accepted bool) {
+	t.Helper()
+	item := messageOf(by.open)(t, l.role)
+	item.PayloadSummary = l.words(l.accepted.Load())
+	status, body, answered := f.call(func() (int, []byte) { return by.publish(t, by.open, item) })
+	if !answered {
+		return false
+	}
+	if status != http.StatusOK && status != http.StatusAccepted {
+		t.Errorf("a send to %s answered %d %s", l.role, status, body)
+		return false
+	}
+	l.accepted.Add(1)
+	return true
+}
+
+const burst = 32
+
+func (f *traffic) sendsAtOnce(t *testing.T, by *programs, roles ...string) {
+	t.Helper()
+	answers := make(chan bool, burst)
+	for n := range burst {
+		l := &line{role: roles[n%len(roles)], name: fmt.Sprintf("single %d", len(f.single))}
+		f.single = append(f.single, l)
+		f.done.Go(func() { answers <- f.sendsNext(t, by, l) })
+	}
+	require.True(t, testwait.Receive(t, "the first answer to messages that were sent at once", answers))
 }
 
 func (f *traffic) watches(t *testing.T, a *agent, by ...*programs) {
@@ -429,7 +446,7 @@ func (f *traffic) reads(t *testing.T, a *agent, openings []opening) reading {
 
 func (f *traffic) wanted(a *agent) map[string]bool {
 	want := map[string]bool{}
-	for _, l := range f.lines {
+	for _, l := range slices.Concat(f.lines, f.single) {
 		if l.role == a.role {
 			for n := range l.accepted.Load() {
 				want[l.words(n)] = true

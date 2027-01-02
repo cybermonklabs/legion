@@ -37,7 +37,7 @@ func TestAMoveHoldsWhenAListenerStops(t *testing.T) {
 			next.startsOnSecondMachine(t)
 			runs = next.listener.Process
 		}
-	})
+	}, duringTheCopying, insideTheStop)
 }
 
 func TestAMoveHoldsWhenAReplicaStops(t *testing.T) {
@@ -55,13 +55,13 @@ func TestAMoveHoldsWhenAReplicaStops(t *testing.T) {
 			time.Sleep(away)
 			first, second = second, startsReplica()
 		}
-	})
+	}, duringTheCopying, insideTheStop)
 }
 
 func TestAMoveHoldsWhenAListenerStandsStill(t *testing.T) {
 	t.Parallel()
 	b := startMoveBench(t, startSingleHub(t), smallGroup)
-	b.outlives(t, []*programs{b.p}, func(rolemove.Action) func() { return standsStill(t, b.second.listener.Process) })
+	b.outlives(t, []*programs{b.p}, func(rolemove.Action) func() { return b.standsStill(t, b.second, b.second.listener.Process) }, duringTheCopying, rightBeforeTheStop)
 }
 
 func TestAMoveHoldsWhenAReplicaStandsStill(t *testing.T) {
@@ -70,7 +70,7 @@ func TestAMoveHoldsWhenAReplicaStandsStill(t *testing.T) {
 	first := b.p.service
 	next := *b.p
 	next.startRoleService(t, next.tokenFile(t, roleServiceAccount, hubAudience, ""))
-	b.outlives(t, b.helper.listeners, func(rolemove.Action) func() { return standsStill(t, first) })
+	b.outlives(t, b.helper.listeners, func(rolemove.Action) func() { return b.standsStill(t, b.p, first) }, duringTheCopying, rightBeforeTheStop)
 }
 
 func TestAMoveHoldsWhenTheLeaderOfAStoreStops(t *testing.T) {
@@ -99,7 +99,7 @@ func TestAMoveHoldsWhenTheLeaderOfAStoreStops(t *testing.T) {
 			p.awaitReady(t, "the listener", p.listener.URL)
 			p.awaitReady(t, "the second listener", b.second.listener.URL)
 		}
-	})
+	}, duringTheCopying, insideTheStop)
 }
 
 // TestAGroupServesAgainWhenItsMoverDiesInTheStop starts no other mover until the group serves again. The replicas of the
@@ -165,8 +165,9 @@ func kills(t *testing.T, process *cmdtest.Process) {
 	testwait.Receive(t, "the killed process to end", process.Exited)
 }
 
-func standsStill(t *testing.T, process *cmdtest.Process) (goesOn func()) {
+func (b *moveBench) standsStill(t *testing.T, by *programs, process *cmdtest.Process) (goesOn func()) {
 	t.Helper()
+	b.traffic.sendsAtOnce(t, by, b.here.role, b.there.role)
 	require.NoError(t, process.Cmd.Process.Signal(syscall.SIGSTOP))
 	return func() {
 		time.Sleep(away)
@@ -190,24 +191,31 @@ func streamOf(a rolemove.Action) string {
 	return "KV_" + bus.RoleLeasesBucket
 }
 
-var placesOfAnOutage = []struct {
+type placeOfAnOutage struct {
 	name string
 	is   func(rolemove.Decision) bool
-}{
-	{"during the copying", func(d rolemove.Decision) bool {
-		return d.State.Step == rolemove.StepAhead && d.Actions[0].Kind == rolemove.ActionCopy
-	}},
-	{"inside the stop", func(d rolemove.Decision) bool {
-		return d.State.Own.Side == roles.GroupMoving && d.Actions[0].Kind == rolemove.ActionCutoff
-	}},
 }
 
-func (b *moveBench) outlives(t *testing.T, others []*programs, stops func(next rolemove.Action) (comesBack func())) {
+var (
+	duringTheCopying = placeOfAnOutage{"during the copying", func(d rolemove.Decision) bool {
+		return d.State.Step == rolemove.StepAhead && d.Actions[0].Kind == rolemove.ActionCopy
+	}}
+	rightBeforeTheStop = placeOfAnOutage{"right before the stop", beginsTheStop}
+	insideTheStop      = placeOfAnOutage{"inside the stop", func(d rolemove.Decision) bool {
+		return d.State.Own.Side == roles.GroupMoving && d.Actions[0].Kind == rolemove.ActionCutoff
+	}}
+)
+
+func beginsTheStop(d rolemove.Decision) bool {
+	return d.Actions[0].Kind == rolemove.ActionNote && d.Actions[0].Note.Record.Side == roles.GroupMoving
+}
+
+func (b *moveBench) outlives(t *testing.T, others []*programs, stops func(next rolemove.Action) (comesBack func()), at ...placeOfAnOutage) {
 	t.Helper()
 	every := b.helper.listeners
 	for _, goal := range bothWays {
 		b.goesOn(t)
-		places := placesOfAnOutage
+		places := at
 		for end := (rolemove.Decision{}); end.End != rolemove.EndDone; {
 			b.awaitBack(t)
 			b.helper.listeners = every
@@ -216,7 +224,7 @@ func (b *moveBench) outlives(t *testing.T, others []*programs, stops func(next r
 				case len(d.Actions) == 0 || len(places) == 0:
 					return false
 				case b.back != nil:
-					return d.Actions[0].Kind == rolemove.ActionNote && d.Actions[0].Note.Record.Side == roles.GroupMoving
+					return beginsTheStop(d)
 				case places[0].is(d):
 					t.Logf("on the way to the %s, the part stops %s at %s", goal, places[0].name, time.Now().UTC().Format("05.000"))
 					b.helper.listeners = others
