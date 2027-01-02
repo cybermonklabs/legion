@@ -82,6 +82,29 @@ func (f *SightFixture) sightQueryValue(key string, of apitest.ProjectFixture) (s
 	return "", false
 }
 
+func SightSearch(route core.ApiRouteForTest) bool {
+	return slices.Contains([]string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"}, route.Pattern)
+}
+
+func (f *SightFixture) kindSearches(route core.ApiRouteForTest, of apitest.ProjectFixture) []apitest.SightCall {
+	if !SightSearch(route) {
+		return nil
+	}
+	modes := []string{""}
+	if slices.Contains(SightQueryKeys(route), "keywords_only") {
+		modes = append(modes, "&keywords_only=true")
+	}
+	words := sightProjectNames[of.Key]
+	var calls []apitest.SightCall
+	for _, kind := range slices.Concat(searchkit.SearchIndexedKinds[:], []string{"message"}) {
+		query := url.Values{"q": {words}, "kind": {kind}, "limit": {strconv.Itoa(searchkit.SearchMaxLimit)}}.Encode()
+		for _, mode := range modes {
+			calls = append(calls, apitest.SightCall{Target: f.Path(route, of, false) + "?" + query + mode, Sent: []string{words}})
+		}
+	}
+	return calls
+}
+
 func (f *SightFixture) Calls(route core.ApiRouteForTest, of apitest.ProjectFixture) []apitest.SightCall {
 	sent := func() []string {
 		var values []string
@@ -150,6 +173,7 @@ func (f *SightFixture) Calls(route core.ApiRouteForTest, of apitest.ProjectFixtu
 		}
 		calls = append(calls, apitest.SightCall{Target: file, Sent: values, File: true})
 	}
+	calls = append(calls, f.kindSearches(route, of)...)
 	return append(calls, f.plantedCalls(route, of, calls)...)
 }
 

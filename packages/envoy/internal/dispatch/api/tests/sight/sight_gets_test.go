@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
@@ -411,6 +412,29 @@ func (g *sightGets) closedPart(route core.ApiRouteForTest, reader sightCaller, f
 	})
 }
 
+func sightCut(body string) string {
+	var page struct {
+		Results  []json.RawMessage `json:"results"`
+		Items    []json.RawMessage `json:"items"`
+		Total    int               `json:"total"`
+		Limit    int               `json:"limit"`
+		Degraded string            `json:"degraded"`
+	}
+	if err := json.Unmarshal([]byte(body), &page); err != nil {
+		return fmt.Sprintf("cannot be read: %v", err)
+	}
+	rows := len(page.Results) + len(page.Items)
+	switch {
+	case page.Total > page.Limit:
+		return fmt.Sprintf("is cut: total %d, limit %d", page.Total, page.Limit)
+	case rows != page.Total:
+		return fmt.Sprintf("holds %d rows, not all it counts: total %d, limit %d", rows, page.Total, page.Limit)
+	case page.Degraded != "":
+		return fmt.Sprintf("is degraded, %s: total %d, limit %d", page.Degraded, page.Total, page.Limit)
+	}
+	return ""
+}
+
 func (g *sightGets) gives(route core.ApiRouteForTest, reader sightCaller, call apitest.SightCall, member, response *httptest.ResponseRecorder) {
 	name := sightRouteName(route)
 	if sightCallersOwn(call) {
@@ -423,6 +447,18 @@ func (g *sightGets) gives(route core.ApiRouteForTest, reader sightCaller, call a
 	seesHidden := g.inside == nil && reader.seesHidden()
 	if !seesHidden && slices.ContainsFunc(g.hidden, func(name string) bool { return strings.Contains(call.Target, name) }) {
 		return
+	}
+	if routedrives.SightSearch(route) && taken(response) {
+		if sightSentQuery(call).Get("kind") == "" {
+			return
+		}
+		for _, page := range []struct{ of, body string }{{sightMember, member.Body.String()}, {reader.who, response.Body.String()}} {
+			if cut := sightCut(page.body); cut != "" {
+				key := fmt.Sprintf("%s as %s: no row is compared at %s, since the page of %s %s", name, reader.who, call.Target, page.of, cut)
+				g.lacks[key] = &sightLack{calls: 1, call: call.Target}
+				return
+			}
+		}
 	}
 	whole, got := member.Body.String(), ""
 	if taken(response) {
@@ -457,6 +493,10 @@ func (g *sightGets) report(t *testing.T, world sightWorld, mine map[string]bool,
 	t.Helper()
 	for _, key := range slices.Sorted(maps.Keys(g.lacks)) {
 		one := g.lacks[key]
+		if one.fields == nil {
+			t.Error(key)
+			continue
+		}
 		t.Errorf("%s, lacks what the full member gets of SEEN at %d calls, such as %s: %v", key, one.calls, one.call, one.fields)
 	}
 	for _, name := range slices.Sorted(maps.Keys(mine)) {
@@ -564,6 +604,88 @@ func TestAReaderWhoLacksAVisibleRowFailsTheWalk(t *testing.T) {
 		slices.Sort(lacks)
 		if !slices.Equal(lacks, row.lacks) {
 			t.Errorf("%s: the full member gets %s and the reader %d %s, and the walk misses %q, want %q", row.name, row.whole, row.code, row.got, lacks, row.lacks)
+		}
+	}
+}
+
+// TestASearchIsComparedKindByKindOnWholePages judges made-up answers to the calls that the walk makes of each search. A page over
+// every kind shows no row missing, since a row that one reader alone may see moves another to a later page. On the page of one kind
+// a row or a key less fails, and so does a page, the full member's or the reader's, that holds less than it counts or is degraded.
+func TestASearchIsComparedKindByKindOnWholePages(t *testing.T) {
+	t.Parallel()
+	const found, keyed = `{"id":"message-1","snippet":""}`, `{"id":"message-1","snippet":"See HIDDEN-50"}`
+	type asks struct {
+		Q            string `query:"q"`
+		KeywordsOnly bool   `query:"keywords_only"`
+	}
+	reader := sightCaller{who: "limited", login: "limited", limited: true}
+	for _, search := range []struct {
+		pattern, list, broad string
+		query                any
+		modes                []string
+	}{
+		{"/api/v1/search", "results", "?limit=50&q=Hidden", nil, []string{""}},
+		{"/api/v1/search/results", "results", "?limit=50&q=Hidden", asks{}, []string{"", "&keywords_only=true"}},
+		{"/api/v2/search-results", "items", "?q=Hidden", asks{}, []string{"", "&keywords_only=true"}},
+	} {
+		route := core.ApiRouteForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: search.pattern, Sight: routing.SightFiltered, Query: search.query}}
+		calls := (&routedrives.SightFixture{}).Calls(route, apitest.ProjectFixture{Key: apitest.SightHidden})
+		targets := []string{search.pattern + search.broad}
+		for _, kind := range []string{"issue", "document", "ask", "comment", "message"} {
+			for _, mode := range search.modes {
+				targets = append(targets, search.pattern+"?kind="+kind+"&limit=50&q=Hidden"+mode)
+			}
+		}
+		for _, target := range targets {
+			if !slices.ContainsFunc(calls, func(call apitest.SightCall) bool { return call.Target == target }) {
+				t.Errorf("the walk does not ask %s", target)
+			}
+		}
+		page := func(total int, rows ...string) string {
+			return fmt.Sprintf(`{%q:[%s],"total":%d,"limit":50}`, search.list, strings.Join(rows, ","), total)
+		}
+		degraded := strings.TrimSuffix(page(1, found), "}") + `,"degraded":"embedder_unavailable"}`
+		for _, judged := range []struct {
+			name, member, got string
+			want              []string
+		}{
+			{"the same row", page(1, found), page(1, found), nil},
+			{"a row less", page(1, found), page(0), []string{"as limited", "message-1"}},
+			{"a key less in a row", page(1, keyed), page(1, found), []string{"as limited", "HIDDEN-50"}},
+			{"a page of the full member that is cut", page(51, found), page(1, found), []string{"as limited", "kind=message", "page of member", "total 51", "limit 50"}},
+			{"a page of the reader that is cut", page(1, found), page(51, found), []string{"as limited", "kind=message", "page of limited", "total 51", "limit 50"}},
+			{"a page of the full member with fewer rows than it counts", page(2, found), page(1, found), []string{"as limited", "kind=message", "page of member", "1 rows", "total 2"}},
+			{"a page of the reader with fewer rows than it counts", page(1, found), page(2, found), []string{"as limited", "kind=message", "page of limited", "1 rows", "total 2"}},
+			{"a page of the full member that is degraded", degraded, page(1, found), []string{"as limited", "kind=message", "page of member", "embedder_unavailable", "total 1", "limit 50"}},
+			{"a page of the reader that is degraded", page(1, found), degraded, []string{"as limited", "kind=message", "page of limited", "embedder_unavailable", "total 1", "limit 50"}},
+		} {
+			gets := newSightGets([]string{"message-1", "HIDDEN-50"}, nil, nil)
+			for _, call := range calls {
+				member, got := page(0), page(0)
+				switch sightSentQuery(call).Get("kind") {
+				case "":
+					member = page(1, found)
+				case "message":
+					member, got = judged.member, judged.got
+				}
+				gets.gives(route, reader, call, sightAnswerOf(http.StatusOK, member), sightAnswerOf(http.StatusOK, got))
+			}
+			failed, want := 0, 0
+			if judged.want != nil {
+				want = len(search.modes)
+			}
+			for said, one := range gets.lacks {
+				failed += one.calls
+				if one.fields != nil {
+					said = fmt.Sprint(said, one.fields)
+				}
+				if slices.ContainsFunc(judged.want, func(part string) bool { return !strings.Contains(said, part) }) {
+					t.Errorf("%s, %s: the walk says %q, want each of %q in it", search.pattern, judged.name, said, judged.want)
+				}
+			}
+			if failed != want {
+				t.Errorf("%s, %s: %d calls fail, want %d: %v", search.pattern, judged.name, failed, want, slices.Sorted(maps.Keys(gets.lacks)))
+			}
 		}
 	}
 }
