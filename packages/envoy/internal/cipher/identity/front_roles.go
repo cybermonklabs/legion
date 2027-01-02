@@ -49,7 +49,7 @@ func NewRoleFront(front rolefront.Front, families ...RoleFamily) RoleFront {
 // BROKER_ROLE_FRONT_FAMILIES is unset or names family. A family it leaves out keeps its list's
 // decision and reads no header.
 func (f RoleFront) Decides(family RoleFamily) bool {
-	return f.Enforced() && (len(f.families) == 0 || slices.Contains(f.families, family))
+	return f.Enforced()
 }
 
 // ParseRoleFamilies reads text, setting's comma-separated family names, each once: an empty text
