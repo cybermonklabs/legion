@@ -75,6 +75,22 @@ func seedHandBack(t *testing.T, pool *pgxpool.Pool, issue, ask string, seq int64
 	})
 }
 
+func seedRequestHandBack(t *testing.T, pool *pgxpool.Pool, issue string, seq int64) {
+	t.Helper()
+	artifact := "artifact-" + strings.TrimPrefix(issue, "LEGION-")
+	seedGate(t, pool, record.DesignGate{Issue: issue, ArtifactID: artifact, LatestVersion: 3})
+	inTx(t, pool, func(tx pgx.Tx) {
+		records := record.NewStore()
+		if err := records.PutRootAsk(context.Background(), tx, record.RootAsk{Issue: issue, Ask: "ask-approval", Kind: record.AskApproval,
+			Artifact: artifact, Open: true, Seq: seq, WaitingOn: "human", WaitingOnSeq: seq, ByTree: true}); err != nil {
+			t.Fatalf("record the approval request of %s: %v", issue, err)
+		}
+		if err := records.Declare(context.Background(), tx, issue, record.EventMark{Seq: seq}); err != nil {
+			t.Fatalf("declare the hand-back of %s: %v", issue, err)
+		}
+	})
+}
+
 func seedDispatchClaim(t *testing.T, pool *pgxpool.Pool, issue, holder string) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -94,7 +110,7 @@ func awaitingRig(t *testing.T, pool *pgxpool.Pool, cap int) *Admission {
 	seedSlotted(t, pool, "LEGION-208", "U")
 	seedWaiting(t, pool, "LEGION-300", "V")
 	seedArchitectClaim(t, pool, "LEGION-208", true)
-	seedHandBack(t, pool, "LEGION-208", "ask-q", 5)
+	seedRequestHandBack(t, pool, "LEGION-208", 5)
 	return newAdmission(t, cap, nil)
 }
 
@@ -119,8 +135,9 @@ func TestARootWaitingOnAPersonKeepsItsRow(t *testing.T) {
 	tick(t, pool, admission, "tick-1")
 
 	root := issue(t, pool, "LEGION-208")
-	if root.Phase != phase.AwaitingPerson || root.Awaiting == nil || root.Awaiting.Ask != "ask-q" || root.Awaiting.Since.Seq != 5 {
-		t.Fatalf("root = %+v (awaiting %+v), want it waiting on ask-q from 5", root, root.Awaiting)
+	if root.Phase != phase.AwaitingPerson || root.Awaiting == nil || root.Awaiting.GateVersion != 3 || root.Awaiting.Artifact != "artifact-208" ||
+		root.Awaiting.Since.Seq != 5 {
+		t.Fatalf("root = %+v (awaiting %+v), want it waiting on the approval request of version 3 from 5", root, root.Awaiting)
 	}
 	if root.Awaiting.AnsweredAt != nil {
 		t.Fatalf("awaiting = %+v, want it unanswered", root.Awaiting)
@@ -159,7 +176,7 @@ func TestAnAnsweredRootResumesOnTheNextReadAndKeepsItsRow(t *testing.T) {
 		t.Fatalf("rows = %#v, want the cap's two, the waiting root holding one of them", held)
 	}
 
-	answerWait(t, pool, "LEGION-208", record.AnsweredByAsk, "ask-q")
+	answerWait(t, pool, "LEGION-208", record.AnsweredByReply, "ask-approval")
 	assertWaiting(t, pool, []string{"LEGION-300", "LEGION-208"})
 
 	tick(t, pool, admission, "tick-2")
@@ -179,7 +196,7 @@ func TestAnAnsweredRootResumesOnTheNextReadAndKeepsItsRow(t *testing.T) {
 	if len(requests) != 1 || requests[0].Op != "start" || requests[0].Role != claim.RoleArchitect {
 		t.Fatalf("supervise requests = %+v, want the live architect's resume task", requests)
 	}
-	if task := startText(t, pool, "LEGION-208", config.DesignGateRootIssues, requests[0]); !strings.Contains(task, "ask-q") {
+	if task := startText(t, pool, "LEGION-208", config.DesignGateRootIssues, requests[0]); !strings.Contains(task, "ask-approval") {
 		t.Fatalf("resume task %q, want it to name the ask that was answered", task)
 	}
 	if !runQueuedArchitectStarts(t, pool, "LEGION-208") {
@@ -189,7 +206,7 @@ func TestAnAnsweredRootResumesOnTheNextReadAndKeepsItsRow(t *testing.T) {
 	if err := pool.QueryRow(context.Background(), `select task from pending_task_deliveries where claim_token = $1`, string(awaitingArchitect(t, "LEGION-208"))).Scan(&delivered); err != nil {
 		t.Fatalf("read the live architect's delivered task: %v", err)
 	}
-	if !strings.Contains(delivered, "ask-q") {
+	if !strings.Contains(delivered, "ask-approval") {
 		t.Fatalf("delivered task %q, want it to name the ask that was answered", delivered)
 	}
 	for _, e := range effects(t, pool) {
@@ -205,7 +222,7 @@ func TestAnAnsweredHandBackDoesNotStartTheNextWait(t *testing.T) {
 		name    string
 		guarded bool
 	}{
-		{name: "decided on the pass that opens the second question"},
+		{name: "decided on the pass after the request is handed back"},
 		{name: "decided once the guard clears", guarded: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -227,7 +244,7 @@ func TestAnAnsweredHandBackDoesNotStartTheNextWait(t *testing.T) {
 					t.Fatalf("record the answered question: %v", err)
 				}
 			})
-			seedHandBack(t, pool, "LEGION-208", "ask-q2", 9)
+			seedRequestHandBack(t, pool, "LEGION-208", 9)
 			if tc.guarded {
 				tick(t, pool, admission, "tick-guarded")
 				if got := issue(t, pool, "LEGION-208").Phase; got != phase.Admitted {
@@ -239,8 +256,8 @@ func TestAnAnsweredHandBackDoesNotStartTheNextWait(t *testing.T) {
 			}
 			tick(t, pool, admission, "tick-1")
 			root := issue(t, pool, "LEGION-208")
-			if root.Phase != phase.AwaitingPerson || root.Awaiting == nil || root.Awaiting.Ask != "ask-q2" {
-				t.Fatalf("root = %+v (awaiting %+v), want it waiting on the second question", root, root.Awaiting)
+			if root.Phase != phase.AwaitingPerson || root.Awaiting == nil || root.Awaiting.GateVersion != 3 || root.Awaiting.Ask != "" {
+				t.Fatalf("root = %+v (awaiting %+v), want it waiting on the approval request handed back after the answered question", root, root.Awaiting)
 			}
 			if root.Awaiting.AnsweredAt != nil {
 				t.Fatalf("awaiting = %+v, want the earlier answer to end no wait", root.Awaiting)
@@ -311,7 +328,7 @@ func TestAWaitHeldByUntakenWorkStartsOnTheOwedPass(t *testing.T) {
 	pool := migratedPool(t)
 	seedSlotted(t, pool, "LEGION-208", "U")
 	seedArchitectClaim(t, pool, "LEGION-208", false)
-	seedHandBack(t, pool, "LEGION-208", "ask-q", 5)
+	seedRequestHandBack(t, pool, "LEGION-208", 5)
 	admission := newAdmission(t, 1, nil)
 	tick(t, pool, admission, "tick-1")
 	if got := issue(t, pool, "LEGION-208").Phase; got != phase.Admitted {
