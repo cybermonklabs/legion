@@ -135,7 +135,8 @@ func TestACriterionStandsUnderAnAskOrACommentInItsWritersOwnWords(t *testing.T) 
 // A criterion stands under an ask or a comment of its own issue that every reader sees, and under
 // nothing else: a requirement, a check, a constraint, another criterion, the issue itself, a deleted
 // comment, a post of another issue and a missing ask are each 400 NODE_NEEDS_SOURCE; it takes no
-// serves, informed_by or fields and no blank words; and a refused write stores no criterion.
+// serves, informed_by or fields, not even an empty one, and no blank words; and a refused write
+// stores no criterion.
 func TestACriterionUnderAnyOtherNodeIsRefusedAndStoresNothing(t *testing.T) {
 	t.Parallel()
 	rig := newNodeOperationsRig(t)
@@ -172,10 +173,13 @@ func TestACriterionUnderAnyOtherNodeIsRefusedAndStoresNothing(t *testing.T) {
 		map[string]any{"op": "create", "kind": "criterion", "text": "A rule.", "under": source},
 		map[string]any{"op": "create", "kind": "criterion", "text": "Another.", "under": "op:1"}), http.StatusBadRequest, "NODE_NEEDS_SOURCE")
 	for name, extra := range map[string]map[string]any{
-		"serves":      {"serves": []string{requirement.Address}},
-		"informed_by": {"informed_by": []string{source}},
-		"fields":      {"fields": map[string]string{"when": "after_merge"}},
-		"blank words": {"text": " \n"},
+		"serves":            {"serves": []string{requirement.Address}},
+		"informed_by":       {"informed_by": []string{source}},
+		"fields":            {"fields": map[string]string{"when": "after_merge"}},
+		"empty fields":      {"fields": map[string]string{}},
+		"empty serves":      {"serves": []string{}},
+		"empty informed_by": {"informed_by": []string{}},
+		"blank words":       {"text": " \n"},
 	} {
 		op := map[string]any{"op": "create", "kind": "criterion", "text": "A rule.", "under": source}
 		for key, value := range extra {

@@ -353,6 +353,9 @@ func (b *batch) create(ctx context.Context, op NodeOperation) (nodeKey, error) {
 	if op.Node != "" || op.Revision != "" {
 		return nodeKey{}, refuse(apicode.NodeOperationInput, "create takes no node and no revision")
 	}
+	if op.Kind == graphstore.KindCriterion && (op.Fields != nil || op.Serves != nil || op.InformedBy != nil) {
+		return nodeKey{}, refuse(apicode.NodeOperationInput, "a create of a criterion takes kind, text, under and after alone: no fields, serves or informed_by")
+	}
 	words, err := nodeText(op.Text)
 	if err != nil {
 		return nodeKey{}, err
