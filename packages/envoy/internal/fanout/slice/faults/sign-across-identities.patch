@@ -9,7 +9,7 @@ diff --git a/packages/envoy/internal/fanout/slice/lists.go b/packages/envoy/inte
 +		if named == nil || named.RecordsID != cfg.RecordsID || s.reads(session, *named) {
  			continue
  		}
--		known := look.Known{LogID: named.LogID, Seq: named.LogSeq, StoredAt: named.StoredAt, Write: named.WriteID}
+-		known := knownList(*named)
 +		known := look.Known{LogID: s.Place.LogID, Seq: named.LogSeq, StoredAt: named.StoredAt, Write: named.WriteID}
  		verdict, err := judge.Number(ctx, known)
  		switch {
