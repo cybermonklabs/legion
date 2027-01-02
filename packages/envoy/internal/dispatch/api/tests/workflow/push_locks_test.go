@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -134,7 +135,7 @@ func (g pushLockGit) commit(message string) string {
 	return g.must("rev-parse", "HEAD")
 }
 
-func newPushLockGit(t *testing.T, r ciFixRound, callers map[string]testserver.TourCaller) pushLockGit {
+func newPushLockGit(t *testing.T, r ciFixRound, callers map[string]testserver.TourCaller, beforeAnswer func(session string)) pushLockGit {
 	t.Helper()
 	git, err := exec.LookPath("git")
 	if err != nil {
@@ -172,6 +173,9 @@ func newPushLockGit(t *testing.T, r ciFixRound, callers map[string]testserver.To
 			return
 		}
 		answer := r.Serve(r.Request(t, route, testserver.TourRequest{As: caller, Query: request.URL.Query()}, ""))
+		if beforeAnswer != nil {
+			beforeAnswer(request.Header.Get(pushLockSession))
+		}
 		w.WriteHeader(answer.Code)
 		_, _ = w.Write(answer.Body.Bytes())
 	}))
@@ -200,7 +204,7 @@ func TestOnlyTheCIFixAgentPushesToTheFixedBranch(t *testing.T) {
 		map[string]any{"id": "test", "role": "tester", "attests": []string{"work"}}), "test")
 	checker := r.checkers["test"]
 	fixer, checkerSession := r.implementer, checker.Token
-	g := newPushLockGit(t, r, map[string]testserver.TourCaller{fixer.Token: fixer, checkerSession: checker})
+	g := newPushLockGit(t, r, map[string]testserver.TourCaller{fixer.Token: fixer, checkerSession: checker}, nil)
 	t.Run("Dispatch names the fix's lock and whose it is", func(t *testing.T) {
 		for _, tc := range []struct {
 			who    string
@@ -260,6 +264,58 @@ func TestOnlyTheCIFixAgentPushesToTheFixedBranch(t *testing.T) {
 		}
 		if got := g.remoteAt(pushLockBranch); got != after {
 			t.Fatalf("the checker's push after the fix left %s at %q, want %s", pushLockBranch, got, after)
+		}
+	})
+}
+
+// TestAPushThatReadNoLockBeforeTheFixBeganDoesNotLand reads the push locks as the checker of work while no fix runs,
+// and Dispatch starts the CI fix of work after that read and before the checker's push writes legion/work. From the
+// moment the fix begins, legion/work must not move for any writer but the fix agent: the checker's push must not land,
+// the fix agent's push goes, and the checker's push to a branch of its own goes.
+func TestAPushThatReadNoLockBeforeTheFixBeganDoesNotLand(t *testing.T) {
+	r := newCIFixRoundBeforeTheFailure(t, testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "work", "role": "implementer", "merges": true},
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"work"}}), "test")
+	checker := r.checkers["test"]
+	fixer, checkerSession := r.implementer, checker.Token
+	var atFixStart string
+	var g pushLockGit
+	var once sync.Once
+	g = newPushLockGit(t, r, map[string]testserver.TourCaller{fixer.Token: fixer, checkerSession: checker}, func(session string) {
+		if session == checkerSession {
+			once.Do(func() {
+				r.failTheBuild(t)
+				atFixStart = g.remoteAt(pushLockBranch)
+			})
+		}
+	})
+	g.commit("the checker's change")
+	t.Run("the checker's push that read no lock does not move the branch after the fix began", func(t *testing.T) {
+		code, out := g.run(g.wrapper, g.env(checkerSession), "push", "origin", "HEAD:"+pushLockBranch)
+		once.Do(func() {})
+		if atFixStart == "" {
+			t.Fatalf("UNKNOWN: the fix did not begin between the checker's read of the locks and its push (exit %d):\n%s", code, out)
+		}
+		if got := g.remoteAt(pushLockBranch); got != atFixStart {
+			t.Fatalf("the checker's push = %d moved %s from %s, its value when the fix began, to %s:\n%s", code, pushLockBranch, atFixStart, got, out)
+		}
+	})
+	t.Run("the checker's push to its own branch goes", func(t *testing.T) {
+		mine := g.commit("the checker's notes")
+		if code, out := g.run(g.wrapper, g.env(checkerSession), "push", "origin", "HEAD:refs/heads/checker/notes"); code != 0 {
+			t.Fatalf("the checker's push of its own branch = %d:\n%s", code, out)
+		}
+		if got := g.remoteAt("refs/heads/checker/notes"); got != mine {
+			t.Fatalf("refs/heads/checker/notes is %q, want %s", got, mine)
+		}
+	})
+	t.Run("the fix agent's push to the fixed branch goes", func(t *testing.T) {
+		fixCommit := g.commit("the fix")
+		if code, out := g.run(g.wrapper, g.env(fixer.Token), "push", "origin", "HEAD:"+pushLockBranch); code != 0 {
+			t.Fatalf("the fix agent's push = %d:\n%s", code, out)
+		}
+		if got := g.remoteAt(pushLockBranch); got != fixCommit {
+			t.Fatalf("the fix agent's push left %s at %q, want %s", pushLockBranch, got, fixCommit)
 		}
 	})
 }

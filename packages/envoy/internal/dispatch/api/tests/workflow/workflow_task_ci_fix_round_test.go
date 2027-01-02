@@ -31,9 +31,17 @@ type ciFixRound struct {
 	checks, checkBindings map[string]string
 	checkers              map[string]testserver.TourCaller
 	opened                workflowstore.TaskWorkflow
+	produced              report.Receipt
 }
 
 func newCIFixRound(t *testing.T, f testserver.TaskSettlementFixture, checks ...string) ciFixRound {
+	t.Helper()
+	r := newCIFixRoundBeforeTheFailure(t, f, checks...)
+	r.failTheBuild(t)
+	return r
+}
+
+func newCIFixRoundBeforeTheFailure(t *testing.T, f testserver.TaskSettlementFixture, checks ...string) ciFixRound {
 	t.Helper()
 	r := ciFixRound{TaskSettlementFixture: f, checks: map[string]string{}, checkBindings: map[string]string{}, checkers: map[string]testserver.TourCaller{}}
 	// A task of a plan document is taken by its stable key; a default plan's key works as well.
@@ -50,8 +58,15 @@ func newCIFixRound(t *testing.T, f testserver.TaskSettlementFixture, checks ...s
 		r.checkers[check] = f.Worker(t, "session-ci-fix-"+check)
 		r.checkBindings[check] = f.ConfirmAt(t, r.checks[check], r.checkers[check], apitest.TaskWorkflowHead)
 	}
+	r.produced = produced
+	return r
+}
+
+func (r *ciFixRound) failTheBuild(t *testing.T) {
+	t.Helper()
+	f := r.TaskSettlementFixture
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, testserver.FailedBuild())
-	f.TaskWorkflowRig.TakeReturned(t, "work", "", produced, nil, "build")
+	f.TaskWorkflowRig.TakeReturned(t, "work", "", r.produced, nil, "build")
 	r.opened = f.Workflow(t)
 	if len(r.opened.CIFailures) != 1 || r.opened.CIFailures[0].Source != r.work || len(r.opened.FailureRounds) != 1 {
 		t.Fatalf("UNKNOWN: the failed job did not start one fix of %s: failures=%+v rounds=%+v", r.work, r.opened.CIFailures, r.opened.FailureRounds)
@@ -63,7 +78,6 @@ func newCIFixRound(t *testing.T, f testserver.TaskSettlementFixture, checks ...s
 		}
 	}
 	r.fixBinding = f.ConfirmAt(t, r.fix, r.implementer, apitest.TaskWorkflowHead)
-	return r
 }
 
 func (r ciFixRound) reportCheck(t *testing.T, check, verdict string) report.Receipt {
