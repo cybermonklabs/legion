@@ -253,10 +253,11 @@ function drawThreadsTab({
     return listed;
   };
   let commentList = async () => cached("in");
+  const commentLists = spyOn(api, "listCommentThreads").mockImplementation(
+    async (_key, narrowing) => (narrowing?.person === "none" ? cached("none") : commentList())
+  );
   const reads = [
-    spyOn(api, "listCommentThreads").mockImplementation(async (_key, narrowing) =>
-      narrowing?.person === "none" ? cached("none") : commentList()
-    ),
+    commentLists,
     spyOn(api, "listAskThreads").mockImplementation(async () => {
       const listed = client.getQueryData(issueAskThreadsQuery(ISSUE.key).queryKey)?.pages[0];
       if (listed === undefined) throw absent();
@@ -293,14 +294,14 @@ function drawThreadsTab({
     </MemoryRouter>
   );
   const drawn = render(routeFor(0));
-  const [commentLists, , , , commentReads] = reads;
+  const [, , , , commentReads] = reads;
   return {
     answerComments: (answer: () => Promise<CommentThreadPage>) => {
       commentList = answer;
     },
     client,
     commentLists: () =>
-      commentLists?.mock.calls.filter(([, narrowing]) => narrowing?.person !== "none").length ?? 0,
+      commentLists.mock.calls.filter(([, narrowing]) => narrowing?.person !== "none").length,
     commentReadsOf: (id: string) =>
       commentReads?.mock.calls.filter(([read]) => read === id).length ?? 0,
     listAgain: (threads: readonly string[], listedAsks: readonly string[] = []) =>
