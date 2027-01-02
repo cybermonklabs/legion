@@ -1944,8 +1944,9 @@ With a plain lookup of the `id`, an empty queue and no statistics on `embeddings
 Keep these tests beside the hiding triggers, because a changed text keeps its old copy until its new vector replaces it, and a write can run with the triggers disabled.
 Keep `meaningVectorTestNeutral` around a test that compares two columns and around the test of a document's deleted mark: the planner takes the bare test to pass few rows, and then reads and sorts every window in place of the walk, which took 798 ms of a document arm's 1,328 ms.
 
-The default partition can hold multiple projects, a private project's vectors among them, and has no HNSW graph, so no arm walks it: a project's issue, ask and message copies there are read exactly at any number (in a filtered search, after a list of the filter's items that passed its bound; within the bound the list replaces that read), and its comment or document copies up to their kind's exact bound (`MeaningGraphKind.ExactBound`).
-Above that bound a search leaves the project's copies of the kind out and is marked `meaning_partial`, except a filtered search whose complete count is small enough to read the passing windows by their ids.
+The default partition can hold multiple projects, a private project's vectors among them, and has no HNSW graph, so no arm walks it: a project's issue and ask copies there are read exactly at any number (in a filtered search, after a list of the filter's items that passed its bound; within the bound the list replaces that read).
+A search with the header `Dispatch-Meaning-Vector-Arms: all` reads the project's comment or document copies there up to their kind's exact bound (`MeaningGraphKind.ExactBound`).
+Above that bound such a search leaves the project's copies of the kind out and is marked `meaning_partial`, except a filtered search whose complete count is small enough to read the passing windows by their ids.
 After a move to another project an owner's vectors stay in the old partition at least until the owner repair, or until a write of their source copies them, so until then an indexed search of the new project does not find them.
 
 Every database login can read the names, bounds and constraints of all tables, and those of a partition hold its project's key.
@@ -2190,7 +2191,6 @@ To drop a graph, for instance to free its disk or to have it built again:
 To deploy a migration that rewrites the table, such as `20270101053000`, where the fill is done:
 
 1. Where `DISPATCH_MEANING_VECTOR_ARMS` is on, turn it off in a deployment of its own and let that finish, because the servers of the release before still answer searches while the migration runs.
-   Until step 6, a search does not find a comment or a document that shares no word with it, and its answer does not say so.
    A search by meaning at a past time reads the table with the arms off too, so it waits while the migration runs.
 
 2. Do steps 1 to 3 of dropping a graph, above, for the large graphs.
@@ -2207,8 +2207,8 @@ To deploy a migration that rewrites the table, such as `20270101053000`, where t
 6. Turn the arms on again, where step 1 turned them off.
    With the arms on before the graphs are warm, a search can run out of its time for walks of cold graphs, leave large slices of issues or asks out and mark its answer `meaning_partial`.
 
-While a document or comment graph is missing and the arms are on, a search that would walk it leaves that slice out and marks its answer `meaning_partial`.
-It reads a slice whose issue, ask or message graph is missing exactly instead, which takes longer.
+While an issue or ask graph is missing and the arms are on, a search reads that slice exactly, which takes longer.
+A search with the header `Dispatch-Meaning-Vector-Arms: all` that would walk a missing document or comment graph leaves that slice out and marks its answer `meaning_partial`.
 
 ### The test of a search's condition
 

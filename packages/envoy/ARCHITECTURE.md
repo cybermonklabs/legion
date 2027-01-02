@@ -5875,6 +5875,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Until it does, `api.Register` refuses to start the server and names each index, node kind and visibility that splits a project's readers (`IndexesSplittingReaders`, `internal/dispatch/api/core/requestkit/split_readers.go`).
 
 - With `DISPATCH_MEANING_VECTOR_ARMS` on and the `meaning_vectors` fill done, the meaning arms of a search, of the related-item check and of its cross-project leg read only the rows of `meaning_vectors` of the projects that their reader may read (`meaningVectorReadProjects`), and walk only graphs of one project and one kind (`store.MeaningGraphKinds`), so a row the reader may not read changes no meaning result.
+  The setting leaves comments and documents out, because a search with all four kinds in `meaning_vectors` ranked worse than one with the setting off, and these two kinds are the likely cause; the header `Dispatch-Meaning-Vector-Arms: all` runs all four for one search.
   The default partition holds the vectors of several projects, each private project's among them: no arm walks it, and each exact read of it names the project keys.
   This rests on the fact that the word counts rest on: a row of a project is readable by exactly the readers of the project.
   A search at a past time walks no graph, whatever the setting or its header says: it compares every embedded text, because a walk can miss one.

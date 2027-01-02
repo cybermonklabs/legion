@@ -596,6 +596,7 @@ Turn it on only once the `meaning_vectors` fill is done and the graphs are built
 Until the fill is done, a search of the present reads `embeddings` whatever the setting says, because `meaning_vectors` lacks every vector written before it existed.
 With the setting on, a search of the present finds issues and asks by meaning through `meaning_vectors`.
 It finds comments and documents as with the setting off: by their words, and ranks them by the meaning of their own windows too.
+In a search over several kinds, a comment or a document can stand at another place than with the setting off, because the issues and asks found by meaning can differ; on a page with a limit it can drop off the end.
 So a search of comments or documents alone runs no arm over `meaning_vectors`, and takes a meaning slot only if one is free.
 The header `Dispatch-Meaning-Vector-Arms` asks for arms for its own search of the present.
 `on` does for that search what the setting does for every search.
