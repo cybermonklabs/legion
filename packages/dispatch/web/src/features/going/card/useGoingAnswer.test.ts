@@ -17,6 +17,7 @@ import {
   GOING_STREAM_REOPENS,
   type ShortGoingEvent,
   streamGoingAnswer,
+  timedFrame,
   withFrame,
 } from "./useGoingAnswer";
 
@@ -88,6 +89,20 @@ function serve(...bodies: (string | Error)[]) {
 const textFrame = 'id: 1\nevent: text\ndata: {"text":"Two"}\n\n';
 const itemFrame = `id: 2\nevent: item\ndata: ${JSON.stringify(item)}\n\n`;
 const endFrame = 'id: 3\nevent: end\ndata: {"words":1,"items":1}\n\n';
+
+test("an end frame keeps how long the answer took since the question, and other frames keep no time", () => {
+  const asked = freshAnswer("what is open in DEMO?", "run-1");
+  const said = timedFrame(asked, { data: { text: "Two." }, event: GOING_EVENT_TEXT }, 1_000, 2_500);
+  expect(said.tookMs).toBeUndefined();
+  const ended = timedFrame(
+    said,
+    { data: { items: 2, words: 1 }, event: GOING_EVENT_END },
+    1_000,
+    5_200
+  );
+  expect(ended.state).toBe("ended");
+  expect(ended.tookMs).toBe(4_200);
+});
 
 test("the card reads its run's stream from the first frame and hands on each frame until its end", async () => {
   const { opens, spy } = serve(textFrame + itemFrame + endFrame);

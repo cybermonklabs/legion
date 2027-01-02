@@ -32,6 +32,7 @@ export function emptyStateMessage({
   failed,
   fields,
   more,
+  plans,
   selection,
   show,
   viewer,
@@ -46,6 +47,8 @@ export function emptyStateMessage({
   fields: boolean;
   /** Whether another page of the rows drawn is still to read (`InboxThreadRows.rowsRead`). */
   more: boolean;
+  /** The command bar's plans that wait for the reader, undefined until their read answers. */
+  plans: readonly unknown[] | undefined;
   /** Who the list is filtered to, as `?assignee=` reads: empty is the cleared filter. */
   selection: readonly string[];
   show: InboxShow;
@@ -71,6 +74,7 @@ export function emptyStateMessage({
   if (credentials.status !== "listed" || credentials.requests.some(awaitsDecision)) {
     return undefined;
   }
+  if (plans === undefined || plans.length > 0) return undefined;
   return selection.length === 0 ? "Nothing needs anyone" : "Nothing needs you";
 }
 

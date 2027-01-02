@@ -1,14 +1,16 @@
 /**
- * The Inbox page's two layouts, split at one window width (`INBOX_PHONE_VIEWPORT_QUERY`): from
- * 1024 px the list and the reading pane stand side by side (`columns`), and below it the phone
- * layout draws the list, or an opened item in the list's place (`PhoneReadingView`). The drawer
- * is neither: its list is a list of cards at every width.
+ * The Inbox page's two layouts: from 1024 px of window (`INBOX_PHONE_VIEWPORT_QUERY`) the list
+ * and the reading pane stand side by side (`columns`), and below it the phone layout draws the
+ * list, or an opened item in the list's place (`PhoneReadingView`). The page's own box has the
+ * last word: where it cannot hold both (`holdsBothPanes`), as beside a docked side panel, the
+ * page draws the phone layout at any window. The drawer is neither: its list is a list of cards
+ * at every width.
  *
  * Beside the list, the list column has a width of its own in pixels and the pane takes all the
  * width the list leaves, so a wider window widens the pane, where the item's words are, and
  * leaves no column standing empty. The list starts at `DEFAULT_LIST_WIDTH`, and wherever the
  * reader drags the divider (`PaneDivider`) the list keeps `LIST_MIN_WIDTH` and the pane
- * `PANE_MIN_WIDTH`: the grid holds both at every width from the split (`columnTemplate`).
+ * `PANE_MIN_WIDTH`: the grid holds both in every box from `SPLIT_WIDTH` (`columnTemplate`).
  */
 
 import { type RefObject, useLayoutEffect, useRef, useState } from "react";
@@ -31,6 +33,13 @@ export const DEFAULT_LIST_WIDTH = 520;
 /** The narrowest the list and the reading pane may be. */
 export const LIST_MIN_WIDTH = 320;
 export const PANE_MIN_WIDTH = 480;
+
+/** The room the divider between the list and the pane takes, with its grip. */
+export const DIVIDER_ROOM = 32;
+
+/** The narrowest box that holds the list beside the reading pane: each at its minimum, and the
+ *  divider between them. */
+export const SPLIT_WIDTH = LIST_MIN_WIDTH + PANE_MIN_WIDTH + DIVIDER_ROOM;
 
 export const BAR_STEPS_LIST_WIDTH = 420;
 
@@ -84,9 +93,50 @@ export function useListWidth(): [number, (next: number) => void] {
   );
 }
 
+/** Whether a page's own box `width` px wide holds the list beside the reading pane
+ *  (`SPLIT_WIDTH`). The box decides, not the window: beside a docked side panel the page has
+ *  less room than the window. Undefined where the box has no width to read: before its first
+ *  layout, or in a document that lays nothing out. */
+export function holdsBothPanes(width: number | undefined): boolean | undefined {
+  return width === undefined || width === 0 ? undefined : width >= SPLIT_WIDTH;
+}
+
+/** The width of a page's own box (`box`) inside its padding, read from its layout and kept as
+ *  the box changes size; undefined until the box is there. `holdsBothPanes` reads it. */
+export function useBoxWidth(box: HTMLElement | null): number | undefined {
+  const [width, setWidth] = useState<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (box === null) return;
+    const measure = () => {
+      const { paddingLeft, paddingRight } = getComputedStyle(box);
+      setWidth(
+        box.clientWidth -
+          (Number.parseFloat(paddingLeft) || 0) -
+          (Number.parseFloat(paddingRight) || 0)
+      );
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, [box]);
+  return width;
+}
+
+/** Whether the Inbox page draws its phone layout: below the split window width, as on a phone,
+ *  and at any window where the page's column (`main-content`) cannot hold the list beside the
+ *  reading pane, as beside a docked side panel. The page's layout and the shell's way of
+ *  scrolling it (`useInboxFillsViewport`) read this one answer. */
+export function useInboxPhonePage(): boolean {
+  const phone = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY);
+  const [column, setColumn] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => setColumn(document.getElementById("main-content")), []);
+  return holdsBothPanes(useBoxWidth(column)) === false || phone;
+}
+
 /** The layout of an Inbox that draws a reading pane (`pane`, the page) or none (the drawer). */
 export function useInboxLayout(pane: boolean): InboxLayout {
-  const phone = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY);
+  const phone = useInboxPhonePage();
   const middle = useMediaQuery(INBOX_TIGHT_HEAD_QUERY);
   const [listWidth, setListWidth] = useListWidth();
   return {
@@ -94,7 +144,7 @@ export function useInboxLayout(pane: boolean): InboxLayout {
     listWidth,
     phonePage: pane && phone,
     setListWidth,
-    tightHead: pane && middle,
+    tightHead: pane && !phone && middle,
   };
 }
 

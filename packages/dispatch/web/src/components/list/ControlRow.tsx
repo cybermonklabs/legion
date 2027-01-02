@@ -218,11 +218,13 @@ function triggerOf(root: Element): HTMLElement | null {
   return controlIn(root, CONTROL.panelTrigger) ?? controlIn(root, CONTROL.searchBox);
 }
 
-function PanelChips({
+export function PanelChips({
   chips,
+  clearance = XL_CLEARANCE_FOR_32,
   size,
 }: {
   chips: readonly FilterChip[];
+  clearance?: string;
   size: ControlSize;
 }): ReactNode {
   const list = useRef<HTMLDivElement>(null);
@@ -233,7 +235,7 @@ function PanelChips({
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which chip of the list took the focus, for the hand-off when a commit takes that chip away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the list (`armOnPress`), so the list needs no role of its own.
     <div
-      className={`flex w-full flex-col items-start gap-2 ${XL_CLEARANCE_FOR_32}`}
+      className={`flex w-full flex-col items-start gap-2 ${clearance}`}
       {...ARM_ON_PRESS}
       onFocus={noteFocus}
       ref={list}

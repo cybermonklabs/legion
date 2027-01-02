@@ -703,6 +703,38 @@ html[data-issue-page-drawn]
   overflow-x: auto;
 }
 
+[data-plan-words] .dispatch-markdown pre {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--tw-prose-pre-code) 45%, transparent) transparent;
+}
+
+[data-plan-words] .dispatch-markdown pre[data-more="right"] {
+  mask-image: linear-gradient(to left, transparent, #000 2.5rem);
+}
+
+[data-plan-words] .dispatch-markdown pre[data-more="left"] {
+  mask-image: linear-gradient(to right, transparent, #000 2.5rem);
+}
+
+@media (width < 80rem) and (any-pointer: coarse) {
+  [data-plan-row] button[data-plan-edit] {
+    min-width: revert-layer;
+    min-height: revert-layer;
+  }
+}
+
+[data-plan-words] .dispatch-markdown pre[data-more="left right"] {
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    #000 2.5rem,
+    #000 calc(100% - 2.5rem),
+    transparent
+  );
+}
+
 :is(.dispatch-doc .milkdown, .dispatch-markdown) [data-github-snippet] > pre {
   border-radius: 0;
 }

@@ -299,7 +299,6 @@
     "GOING_MODEL_CALL_MAX": "constant",
     "GOING_REQUEST_RUNE_MAX": "constant",
     "GOING_REQUEST_TTL_MS": "constant",
-    "GOING_RUN_MS": "constant",
     "GOING_SEARCH_MAX": "constant",
     "GOING_WORDS_MAX": "constant",
     "GatedStep": "type",

@@ -191,6 +191,7 @@ export const myInbox: Endpoint = {
       asks_waiting: world.asksWaiting,
       by_type: byType,
       needs_you: world.asksWaiting + threadsUnread,
+      plans_waiting: 0,
       threads_unread: threadsUnread,
     };
     const items: MeInboxEntry[] =

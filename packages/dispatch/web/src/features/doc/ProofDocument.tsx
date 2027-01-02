@@ -115,7 +115,7 @@ import { AnchoredThread } from "./AnchoredThread";
 import { AskBlockCard } from "./AskBlockCard";
 import { aDialogIsOpen, afterTheLastDialog } from "./after-dialogs";
 import type { RequirementBlockHost } from "./ask-block";
-import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";
+import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR, DOCUMENT_REF_ATTRIBUTE } from "./block-id";
 import { watchBlockPlaces } from "./block-places";
 import { useBuildBehind } from "./build-behind";
 import { ChangeView } from "./ChangeView";
@@ -1631,7 +1631,10 @@ export function ProofDocument({
         aria-label="Document"
         // biome-ignore lint/plugin/literal-style: not a gap: the room of a block count, a button 44 px wide with 4 px before it
         className={`dispatch-doc relative${!page || hasBlockReferences ? " pr-12" : ""}`}
-        {...{ [DOCUMENT_DRAWN_ATTRIBUTE]: editorHandle !== undefined || undefined }}
+        {...{
+          [DOCUMENT_DRAWN_ATTRIBUTE]: editorHandle !== undefined || undefined,
+          [DOCUMENT_REF_ATTRIBUTE]: version === undefined ? documentRef : undefined,
+        }}
         data-read-only={isClosed || schemaReadOnly}
         hidden={version !== undefined || admissionHidesEditor}
       >

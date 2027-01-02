@@ -691,7 +691,7 @@ function renderInboxReply(
       ...myInboxCountQuery(),
       queryFn: async () => {
         countReads += 1;
-        return { asks_waiting: 0, by_type: {}, needs_you: 0, threads_unread: 0 };
+        return { asks_waiting: 0, by_type: {}, needs_you: 0, plans_waiting: 0, threads_unread: 0 };
       },
     });
     return null;

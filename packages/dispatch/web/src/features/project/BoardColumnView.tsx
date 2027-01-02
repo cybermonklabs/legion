@@ -20,6 +20,7 @@ import {
   surfaceMutedBg,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { PlannedChanges } from "../refs/Planned";
 import { useBoardCellRead } from "./board-cell-read";
 import {
   type BoardColumn,
@@ -95,7 +96,7 @@ function BoardRow({
 }): ReactNode {
   return (
     <li {...useWindowRow()} onFocus={() => onFocus(card.issue.key)}>
-      <IssueCard {...card} />
+      <IssueCard {...card} planned={<PlannedChanges item={card.issue.key} />} />
     </li>
   );
 }

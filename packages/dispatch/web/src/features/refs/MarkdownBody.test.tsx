@@ -19,6 +19,7 @@ import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { type PageTasks, stepPageTasks } from "../../__tests__/page-tasks";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { ApiError, api } from "../../api/client";
+import { relativeTimeLabel } from "../../components/list/relative-time";
 import { TextAskBlockCard } from "../doc/TextAskBlockCard";
 import { selectionMarkdown } from "../threads/selection-markdown";
 import { MarkdownBody } from "./MarkdownBody";
@@ -3833,6 +3834,37 @@ test("a body drawn with chips keeps the punctuation after a chip against it, on 
   }
 });
 
+test("a chip that a possessive follows draws its key without the title and keeps the 's against it", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [],
+    key: "DEMO-1",
+    project: "DEMO",
+    status: "in_progress",
+    title: "Board redesign",
+  });
+  const view = render(
+    <MarkdownBody
+      chips
+      taskComments={WHOLE_TEXT}
+      markdown="The table shows each of [DEMO-1](/issues/DEMO-1)'s open sub-issues."
+      referenceText=""
+    />
+  );
+  try {
+    const chip = await view.findByTestId("item-chip");
+    await waitFor(() => expect(chip.title).toBe("Board redesign"));
+    expect(chip.querySelector('[data-testid="item-chip-title"]')).toBeNull();
+    const line = chip.closest("[data-chip-line]");
+    expect(line?.textContent).toBe("DEMO-1In progress's");
+    expect(view.container.textContent).toBe(
+      "The table shows each of DEMO-1In progress's open sub-issues."
+    );
+  } finally {
+    view.unmount();
+    getIssueSummary.mockRestore();
+  }
+});
+
 test("a time link draws as a time showing its words with the full date on hover, and a bad one as its words", async () => {
   await warmMarkdownRenderer();
   const view = render(
@@ -3853,6 +3885,32 @@ test("a time link draws as a time showing its words with the full date on hover,
     expect(view.container.querySelectorAll("time")).toHaveLength(1);
     expect(view.container.querySelector("a")).toBeNull();
     expect(view.container.textContent).toBe("Bob wrote 5 days ago, then later.");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a time link that asks for how long ago draws that, counted from now, with the full date on hover", async () => {
+  await warmMarkdownRenderer();
+  const instant = new Date(Math.floor((Date.now() - 3 * 24 * 3_600_000) / 60_000) * 60_000)
+    .toISOString()
+    .replace(".000Z", "Z");
+  const view = render(
+    <MarkdownBody
+      chips
+      taskComments={WHOLE_TEXT}
+      markdown={`It moved to review [28 December, 08:30 UTC](dispatch-time:${instant}?ago).`}
+      referenceText=""
+      softBreaks="line"
+    />
+  );
+  try {
+    const ago = relativeTimeLabel(new Date(instant), Date.now());
+    await waitFor(() => expect(view.container.querySelector("time")?.textContent).toBe(ago));
+    const time = view.container.querySelector("time");
+    expect(time?.getAttribute("datetime")).toBe(instant);
+    expect(time?.getAttribute("title")).toBe(new Date(instant).toLocaleString());
+    expect(view.container.textContent).toBe(`It moved to review ${ago}.`);
   } finally {
     view.unmount();
   }

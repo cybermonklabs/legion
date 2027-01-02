@@ -39,6 +39,22 @@ export function layRowsOutWithScroll(
   };
 }
 
+export function layPlanRowsApart(apart: number, rows: number): () => void {
+  const real = Element.prototype.getBoundingClientRect;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    if (this.getAttribute("data-testid") === "plan-run") {
+      return new DOMRect(0, 0, 600, (rows + 1) * apart + 400);
+    }
+    if (this.hasAttribute("data-plan-foot")) return new DOMRect(0, 200 + rows * apart, 600, 60);
+    const row = this.getAttribute("data-plan-row");
+    if (row === null) return real.call(this);
+    return new DOMRect(0, 200 + Number(row) * apart, 600, ROW_PX);
+  });
+  return () => rect.mockRestore();
+}
+
 export function drawOver(
   chrome: Element,
   px: number,

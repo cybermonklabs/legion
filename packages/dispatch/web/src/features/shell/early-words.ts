@@ -28,10 +28,10 @@ export function useEarlyWords(open = true): [EarlyWords, SayEarly] {
 
 export function useLeaveCaret(
   { caret }: EarlyWords,
-  field: RefObject<HTMLInputElement | null>
-): RefCallback<HTMLInputElement> {
+  field: RefObject<HTMLInputElement | HTMLTextAreaElement | null>
+): RefCallback<HTMLInputElement | HTMLTextAreaElement> {
   return useCallback(
-    (input: HTMLInputElement | null) => {
+    (input: HTMLInputElement | HTMLTextAreaElement | null) => {
       const left = field.current;
       field.current = input;
       if (input !== null || left === null) return;
@@ -44,11 +44,11 @@ export function useLeaveCaret(
 
 export function useTakeCaret(
   early: EarlyWords | undefined,
-  field: RefObject<HTMLInputElement | null>
-): RefCallback<HTMLInputElement> {
+  field: RefObject<HTMLInputElement | HTMLTextAreaElement | null>
+): RefCallback<HTMLInputElement | HTMLTextAreaElement> {
   const caret = early?.caret;
   return useCallback(
-    (input: HTMLInputElement | null) => {
+    (input: HTMLInputElement | HTMLTextAreaElement | null) => {
       field.current = input;
       const left = caret?.current;
       if (caret === undefined || left == null || input === null) return;

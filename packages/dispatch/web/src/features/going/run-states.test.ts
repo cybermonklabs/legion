@@ -1,14 +1,14 @@
 import { expect, test } from "bun:test";
-import { GOING_ERROR_AGENT_UNAVAILABLE, GOING_ERROR_NO_MODEL_CONFIGURED } from "@legion/contracts";
+import { GOING_ERROR_NO_MODEL_CONFIGURED, GOING_GRANT_END_CODES } from "@legion/contracts";
 
 import { NO_MODEL_WORDS } from "./answer-status";
-import { endWords, providerRefused, reasonCode, withdrawalOf } from "./run-states";
+import { endWords, providerRefused, reasonCode, signInEnded, withdrawalOf } from "./run-states";
 
 test("a bound reads as a pause at the run's level with what it did so far, and offers Continue", () => {
   expect(
     endWords(
       "stopped_bound",
-      "TIME_BUDGET: this run worked the 5m0s a standard run may; Continue starts a follow-up with a new budget",
+      "CALL_BUDGET: this run made the 24 model calls a standard run may; Continue starts a follow-up",
       "standard",
       "read 14 items"
     )
@@ -16,27 +16,25 @@ test("a bound reads as a pause at the run's level with what it did so far, and o
     action: "continue",
     continueInDeep: true,
     noModel: false,
-    text: "Stopped at Standard's time limit · read 14 items so far",
+    text: "Stopped at Standard's step limit · read 14 items so far",
   });
   expect(
     endWords(
       "stopped_bound",
-      "TIME_BUDGET: this run worked the 1m30s a fast run may, and the model was busy for 52s of it; Continue starts a follow-up with a new budget",
+      "AGENT_LOST: this run's agent stopped holding it, and no agent took it up within 3m0s; Continue starts a follow-up",
       "fast",
       "read 3 items"
-    )?.text
-  ).toBe("Stopped at Fast's time limit · the model was busy for 52s of it · read 3 items so far");
-  expect(
-    endWords(
-      "stopped_bound",
-      "TIME_BUDGET: this run worked the 1m30s a fast run may, and the model was busy for 1m5s of it; Continue starts a follow-up with a new budget",
-      "fast",
-      ""
-    )?.text
-  ).toBe("Stopped at Fast's time limit · the model was busy for 1m5s of it");
+    )
+  ).toEqual({
+    action: "continue",
+    continueInDeep: false,
+    noModel: false,
+    text: "Stopped: the server working on it stopped, and no other server took it up · read 3 items so far",
+  });
   expect(endWords("stopped_bound", "CALL_BUDGET: …", "fast", "")?.text).toBe(
     "Stopped at Fast's step limit"
   );
+  expect(endWords("stopped_bound", "CALL_BUDGET: …", "standard", "")?.continueInDeep).toBe(true);
   expect(endWords("stopped_bound", "OUTPUT_TOKEN_BUDGET: …", "deep", "searched twice")).toEqual({
     action: "continue",
     continueInDeep: false,
@@ -46,6 +44,19 @@ test("a bound reads as a pause at the run's level with what it did so far, and o
   expect(endWords("stopped_bound", "", "standard", "")?.text).toBe(
     "Stopped at a limit of Standard"
   );
+  expect(
+    endWords(
+      "stopped_bound",
+      "MODEL_CALL_TIME: the model did not answer in time; Continue starts a new run with a new budget",
+      "fast",
+      "read 2 items"
+    )
+  ).toEqual({
+    action: "continue",
+    continueInDeep: false,
+    noModel: false,
+    text: "Stopped: the model did not answer in time · read 2 items so far",
+  });
 });
 
 test("a Stop says what the run did before it, offers Continue, and never repeats the reason's code", () => {
@@ -61,14 +72,73 @@ test("a Stop says what the run did before it, offers Continue, and never repeats
   expect(
     endWords("stopped_person", "SESSION_ENDED: the person this run acts for signed out", "fast", "")
   ).toEqual({
+    action: "continue",
+    continueInDeep: false,
+    noModel: false,
+    text: "Stopped because your sign-in ended",
+  });
+  expect(
+    endWords(
+      "stopped_person",
+      "SESSION_ENDED: the person this run acts for signed out",
+      "fast",
+      "Made 0 of 8 changes"
+    )?.text
+  ).toBe("Stopped because your sign-in ended. Made 0 of 8 changes.");
+  expect(endWords("stopped_person", "SIGN_IN_EXPIRED: …", "fast", "Made 1 of 3 changes")).toEqual({
+    action: "continue",
+    continueInDeep: false,
+    noModel: false,
+    text: "Stopped because your sign-in ended. Made 1 of 3 changes.",
+  });
+  expect(signInEnded("SESSION_ENDED: the person this run acts for signed out")).toBe(true);
+  expect(signInEnded("SIGN_IN_EXPIRED: …")).toBe(true);
+  expect(signInEnded("MEMBERSHIP_ENDED: …")).toBe(false);
+  expect(signInEnded("STOPPED: its person stopped it")).toBe(false);
+  expect(endWords("stopped_person", "MEMBERSHIP_ENDED: …", "fast", "Made 1 of 3 changes")).toEqual({
     action: undefined,
     continueInDeep: false,
     noModel: false,
-    text: "Stopped because you signed out · kept what it did",
+    text: "Stopped because you may no longer use Dispatch · kept what it did",
   });
-  expect(endWords("stopped_person", "SIGN_IN_EXPIRED: …", "fast", "")?.text).toBe(
-    "Stopped because your sign-in expired · kept what it did"
+  expect(endWords("stopped_person", "TOKEN_REVOKED: …", "fast", "")).toEqual({
+    action: "continue",
+    continueInDeep: false,
+    noModel: false,
+    text: "Stopped because the agent token it acted with was revoked · kept what it did",
+  });
+  expect(endWords("stopped_person", "TOKEN_EXPIRED: …", "fast", "")?.action).toBe("continue");
+  expect(endWords("stopped_person", "SOURCE_LOST: …", "fast", "Made 1 of 3 changes")).toEqual({
+    action: undefined,
+    continueInDeep: false,
+    noModel: false,
+    text: "Stopped because you may no longer see something it read · kept what it did",
+  });
+  expect(
+    endWords(
+      "stopped_person",
+      "SCOPE_MISSING: the agent token this run acts with does not hold the scope p0; give the token that scope, or Continue with your sign-in to go on",
+      "fast",
+      "Made 1 of 3 changes"
+    )
+  ).toEqual({
+    action: "continue",
+    continueInDeep: false,
+    noModel: false,
+    text: "Stopped because the agent token it acted with does not hold the scope p0: give it that scope, or Continue with your sign-in · kept what it did",
+  });
+  expect(endWords("stopped_person", "SCOPE_MISSING: …", "fast", "")?.text).toBe(
+    "Stopped because the agent token it acted with does not hold a scope this needs: give it the scope, or Continue with your sign-in · kept what it did"
   );
+});
+
+test("every code the server stops a run with for its credential has its own words", () => {
+  for (const code of GOING_GRANT_END_CODES) {
+    expect({ code, text: endWords("stopped_person", `${code}: …`, "fast", "")?.text }).not.toEqual({
+      code,
+      text: "Stopped · kept what it did",
+    });
+  }
 });
 
 test("a stop the model's provider refused says so, with Continue where its end offers it, else Ask in other words", () => {
@@ -144,28 +214,13 @@ test("a run that failed because the Dispatch has no answering model says the one
   expect(NO_MODEL_WORDS).toBe("Answers are off on this Dispatch: it has no answering model.");
 });
 
-test("a quota-unavailable agent shows the capability reason and offers no retry", () => {
-  for (const detail of [
-    "DISPATCH_CHAT_TOKENS_PER_MINUTE is missing. Set it to the chat model's tokens a minute",
-    "DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE=2000 leaves a 25% share of 500, not more than the answerer's least charge of 1000. Set it to at least 4004",
-  ]) {
-    const reason = `${GOING_ERROR_AGENT_UNAVAILABLE}: ${detail}`;
-    expect(endWords("failed", reason, "standard", "")).toEqual({
-      action: undefined,
-      continueInDeep: false,
-      noModel: false,
-      text: reason,
-    });
-  }
-});
-
 test("a run that has not stopped or failed has no end words, and a reason's code is its first word", () => {
   for (const state of ["idle", "working", "waiting", "done"] as const) {
     expect(endWords(state, "PLAN_REJECTED: the person rejected the plan", "standard", "")).toBe(
       undefined
     );
   }
-  expect(reasonCode("TIME_BUDGET: this run worked")).toBe("TIME_BUDGET");
+  expect(reasonCode("AGENT_LOST: this run's agent stopped")).toBe("AGENT_LOST");
   expect(reasonCode("NO_MODEL")).toBe("NO_MODEL");
   expect(reasonCode("the run failed: why")).toBe("");
   expect(reasonCode("")).toBe("");

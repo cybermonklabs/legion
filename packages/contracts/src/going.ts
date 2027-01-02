@@ -1,3 +1,4 @@
+import type { SearchOwner } from "./dispatch-api.generated";
 import type { DisplayTree } from "./dispatch-api-core";
 
 export const GOING_EVENT_TEXT = "text";
@@ -23,8 +24,6 @@ export const GOING_EVENT_BLOCK = "block";
 export const GOING_ERROR_ANSWER_DID_NOT_ARRIVE = "ANSWER_DID_NOT_ARRIVE";
 
 export const GOING_ERROR_NO_MODEL_CONFIGURED = "NO_MODEL_CONFIGURED";
-
-export const GOING_ERROR_AGENT_UNAVAILABLE = "AGENT_UNAVAILABLE";
 
 export const GOING_ERROR_ANSWER_FAILED = "ANSWER_FAILED";
 export const GOING_ERROR_ANSWER_STOPPED = "ANSWER_STOPPED";
@@ -61,8 +60,6 @@ export const GOING_MODEL_CALL_MAX = 2;
 
 export const GOING_WORDS_MAX = 2000;
 
-export const GOING_RUN_MS = 1_200_000;
-
 export const GOING_RUN_HEADER = "Dispatch-Going-Run";
 
 export const GOING_REQUEST_TTL_MS = 3_600_000;
@@ -79,6 +76,7 @@ export interface GoingItemEvent {
     readonly id: string;
     readonly href: string;
     readonly title: string;
+    readonly owner?: SearchOwner;
   };
 }
 
