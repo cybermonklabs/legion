@@ -9,7 +9,6 @@ import type { Locator, Page } from "@playwright/test";
 
 import { getComment } from "./api";
 import { openCardMore, openFootConversation } from "./inbox-pane";
-import { replyRowId } from "./inbox-threads";
 import { phase } from "./issue-page";
 import {
   allThreads,
@@ -22,27 +21,15 @@ import {
   SELECTORS,
   type ServerThread,
   seedThreads,
+  shippedList,
+  shippedPane,
+  shippedRow,
+  shippedTurn,
   threadRow,
 } from "./issue-page-threads";
 import { expect, test } from "./test";
 
 test.use({ conversation: "rule" });
-
-function shippedList(page: Page): Locator {
-  return page.locator("#issue-threads-panel").getByRole("list", { exact: true, name: "Threads" });
-}
-
-function shippedRow(page: Page, id: string): Locator {
-  return shippedList(page).locator(`[data-inbox-row="${replyRowId(id)}"]`);
-}
-
-function shippedPane(page: Page): Locator {
-  return page.locator("#issue-threads-panel [data-testid='inbox-pane']");
-}
-
-function turnOf(page: Page, id: string): Locator {
-  return shippedPane(page).locator(`[data-inbox-thread-turn="${id}"]`);
-}
 
 function treeRowOf(page: Page, id: string): Locator {
   return page.getByTestId("tree-tab").locator(`[data-tree-row="comment/${id}"]`);
@@ -65,7 +52,7 @@ async function drawAllRows(page: Page, key: string): Promise<void> {
 
 async function expectFirstTurn(page: Page, id: string): Promise<void> {
   await expect(
-    turnOf(page, id),
+    shippedTurn(page, id),
     `the thread of ${id} draws no turn of its first entry`
   ).toHaveCount(1);
 }
@@ -124,7 +111,7 @@ test("a reply with a quote is a turn of its post's thread in Threads, drawn once
       await openThread(page, key, post);
       if (foot) await openFootConversation(shippedPane(page).locator("[data-held-foot]"));
       for (const entry of thread.entries.filter((one) => !one.id.includes("#"))) {
-        const turn = turnOf(page, entry.id);
+        const turn = shippedTurn(page, entry.id);
         await expect(turn, `${entry.id} is not one turn of the thread of ${post}`).toHaveCount(1);
         await expect
           .poll(
@@ -160,7 +147,7 @@ test("a reply with a quote is a turn of its post's thread in Threads, drawn once
     const sent = (await replyId()) ?? "";
     await page.reload();
     await expect(
-      turnOf(page, sent),
+      shippedTurn(page, sent),
       "the reply sent from the thread's box is not drawn in it after a reload"
     ).toHaveCount(1);
 
@@ -178,7 +165,7 @@ test("a reply with a quote is a turn of its post's thread in Threads, drawn once
       page,
       "Open page of the thread on text, whose comment is no row of Conversation, leaves its thread in Threads"
     ).toHaveURL(new RegExp(`/issues/${key}/threads/${comments.text}(\\?|$)`));
-    await expect(turnOf(page, comments.text)).toHaveCount(1);
+    await expect(shippedTurn(page, comments.text)).toHaveCount(1);
   });
 });
 

@@ -22,7 +22,7 @@ import { listTrigger } from "./filters";
 import { inboxPane, selectRow } from "./inbox-pane";
 import { agentRowId } from "./inbox-threads";
 import { withIssuePage } from "./issue-page-option";
-import { openedRecord, recordBox, threadsPath } from "./issue-page-threads";
+import { loadShippedThreads, shippedPane } from "./issue-page-threads";
 import { messageRouteRequests } from "./message-routes";
 import { pickReference } from "./ref-picker";
 import { expect, type Locator, type Page, test } from "./test";
@@ -278,9 +278,8 @@ const DRIVERS: Record<Composer, Driver> = {
     },
     send: async (page, world, row) => {
       const root = seeded(world.root, "thread root");
-      await page.goto(threadsPath(world.issue.key, root));
-      await expect(openedRecord(page)).toHaveAttribute("data-thread-record", root);
-      const box = recordBox(page, "foot");
+      await loadShippedThreads(page, world.issue.key, root);
+      const box = shippedPane(page);
       await box.getByRole("textbox", { exact: true, name: CONTROL_LABELS.reply }).fill(row.body);
       return posted(page, `/api/v1/issues/${world.issue.key}/comments`, row, () =>
         box.getByRole("button", { exact: true, name: CONTROL_LABELS.send }).click()

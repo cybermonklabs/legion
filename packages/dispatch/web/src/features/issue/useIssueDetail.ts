@@ -8,7 +8,6 @@ import { artifactQueryOptions, pageIssueQuery, userStateQuery } from "../../api/
 import { type IssueRoute, isPrimaryDocumentArtifactRoute } from "../refs/page-routes";
 import { firstHighlightTerm } from "../search/search-model";
 import { issueDocuments } from "./issue-documents";
-import { useWholeReadHeld } from "./whole-read-held";
 
 const artifactAtSlugQuery = (key: string, slug = "") =>
   queryOptions({
@@ -25,10 +24,7 @@ export function useIssueDetail(route: IssueRoute, whole: boolean) {
   const askId = queryItem?.kind === "ask" ? queryItem.id : undefined;
   const highlightTerm =
     route.kind === "artifacts" ? undefined : firstHighlightTerm(query.get("q") ?? "");
-  const issue = useQuery({
-    ...pageIssueQuery(route.key, whole),
-    placeholderData: useWholeReadHeld(route.key, whole),
-  });
+  const issue = useQuery(pageIssueQuery(route.key, whole));
   const state = useQuery(userStateQuery());
   const slug = artifactRoute?.slug;
   const listed = slug === undefined ? undefined : artifactAtAddress(issue.data?.artifacts, slug);
