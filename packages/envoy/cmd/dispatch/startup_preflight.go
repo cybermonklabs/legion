@@ -37,6 +37,11 @@ func prepareStartup(build buildOptions) *startupState {
 	slog.Info("dispatch: starting", "processor", processor.Name())
 	memory, goLimit := memorybudget.SetGoLimit(env.get("GOMEMLIMIT"))
 	slog.Info("dispatch: memory limits", "memory_bytes", memory, "go_memory_limit_bytes", goLimit)
+	editorCode, err := startEditorCode(context.Background(), env.get("DISPATCH_EDITOR_CODE"), memory, goLimit)
+	if err != nil {
+		slog.Error("dispatch: the editor's code", "error", err)
+		os.Exit(1)
+	}
 	boot, err := resolveBootConfig(env)
 	if err != nil {
 		slog.Error("dispatch: resolve boot config", "error", err)
@@ -118,6 +123,7 @@ func prepareStartup(build buildOptions) *startupState {
 		leases:          leases,
 		declaredCallers: declaredCallers,
 		met:             metrics.New(),
+		editorCode:      editorCode,
 		log:             log,
 		natsLog:         slog.Default(),
 		stopping:        stopProgress{clock: clock.Real()},

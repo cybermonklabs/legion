@@ -1,0 +1,74 @@
+name: Engine trial
+on:
+  push:
+    branches: ['infra-8402/engine-trial**']
+permissions:
+  contents: read
+jobs:
+  zig:
+    if: ${{ contains(github.event.head_commit.message, '[zig]') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    name: V8 with Zig alone (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: packages/envoy/go.mod, cache: false, token: ''}
+      - run: sudo mkdir -p /work && sudo chown "$USER" /work && bash .github/engine-trial-zig.sh
+  image:
+    if: ${{ !contains(github.event.head_commit.message, '[bazel only]') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    name: The server's image (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - run: time docker buildx build --load --provenance=false -f packages/envoy/docker/Dockerfile --build-arg LEGION_COMMIT=${{ github.sha }} -t engine-trial .
+      - if: success() || failure()
+        run: |
+          docker image inspect engine-trial --format 'bytes {{.Size}}'
+          docker save engine-trial | gzip -6 | wc -c
+          docker run --rm --entrypoint sh engine-trial -c 'ls -l /usr/local/bin; ldd /usr/local/bin/envoy-dispatch; grep -c v8go /usr/share/doc/legion/THIRD_PARTY_NOTICES'
+          id=$(docker create engine-trial); mkdir bins; docker cp "$id":/usr/local/bin/. bins
+          for program in bins/*; do printf '%s %s\n' "$(go version -m "$program" | grep -c tommie/v8go || true)" "$program"; done
+          for value in on off wrong; do
+            echo "== DISPATCH_EDITOR_CODE=$value"
+            docker run --rm --cpus 3 --memory 8g -e DISPATCH_EDITOR_CODE=$value --entrypoint envoy-dispatch engine-trial 2>&1 | head -8 || true
+          done
+  bazel:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    name: The Bazel targets (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/setup-bazel
+      - run: bazel test --test_output=all //packages/envoy/internal/dispatch/editorengine:all
+      - if: success() || failure()
+        run: |
+          bazel build //packages/envoy/cmd/dispatch:dispatch_editor
+          ls -lL bazel-bin/packages/envoy/cmd/dispatch/dispatch_editor_/dispatch_editor
+          DISPATCH_EDITOR_CODE=on bazel-bin/packages/envoy/cmd/dispatch/dispatch_editor_/dispatch_editor 2>&1 | head -8
+      - if: success() || failure()
+        run: |
+          bazel test --keep_going --test_output=errors //:gazelle_test //bazel/go:all //bazel:configured_tags_test //packages/envoy:go_vet_linux //packages/envoy:go_vet_linux_tag_sets //packages/envoy:go_vet_darwin_tag_sets //packages/envoy/checks/dead-code:all
+          bazel run //tools/uncomment -- --help || true
