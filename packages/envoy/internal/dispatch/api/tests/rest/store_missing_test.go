@@ -5,11 +5,9 @@ package rest_test
 import (
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -35,12 +33,8 @@ func TestAStoreLessServerAnswersDatabaseUnavailable(t *testing.T) {
 
 	t.Run("the index answers 200 with its printed routes", func(t *testing.T) {
 		t.Parallel()
-		routes := slices.Concat(api.Bindings(core.Deps{}), api.V1LegacyBindings(core.Deps{}))
-		if faults := api.StampRoutes(routes); len(faults) > 0 {
-			t.Fatal(strings.Join(faults, "; "))
-		}
 		var printed strings.Builder
-		if err := api.WriteRouteIndexOf(&printed, int(core.ApiV2ForTest), routes); err != nil {
+		if err := app.WriteRouteIndex(&printed, int(core.ApiV2ForTest)); err != nil {
 			t.Fatal(err)
 		}
 		response := httptest.NewRecorder()
