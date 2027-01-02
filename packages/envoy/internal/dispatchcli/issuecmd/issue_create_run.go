@@ -188,7 +188,7 @@ func architectureGuidance(ctx context.Context, x dispatchcli.Exec, project strin
 	}
 	sources, err := wholelist.Read(ctx, read, func(s issues.ArchitectureSource) string { return s.Repo }, wholelist.KeptChanging)
 	if err != nil {
-		return fmt.Sprintf("Could not check whether project %s has an architecture model: %s. %s", project, err.Error(), architectureComponentsAction)
+		return fmt.Sprintf("Could not check whether project %s has an architecture model: %s. %s", project, strings.TrimSuffix(err.Error(), "."), architectureComponentsAction)
 	}
 	if len(sources) == 0 {
 		return ""
