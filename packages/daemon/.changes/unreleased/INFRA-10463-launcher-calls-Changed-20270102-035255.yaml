@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
   The launcher keeps a saved report or wait that Dispatch answers with `404 NO_ROUTE`, and sends it again until Dispatch serves the address.
-  Until then the end of the turn that saved it does not go to the daemon, and in a pod the next start of the role waits for a saved report, as while Dispatch is down.
+  Until then the end of the turn that saved it does not go to the daemon, and the next start of the role waits for a saved report, as while Dispatch is down.
   Before, neither waited, and after the next start nobody sent the report again.
 time: 2027-01-02T03:52:55Z
 custom:

@@ -99,7 +99,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A program keeps a prompt that it took in its memory for as long as it lives, so the text of that message is written again only after the program has ended without showing it.
 
 - The end of a turn goes to the daemon after each report that the turn saved has Dispatch's final answer, or an answer of Dispatch that can still change, and later ends wait behind it.
-  `404 NO_ROUTE` counts as no answer, because it says nothing about the report: the end, and in a pod the next start, wait until Dispatch serves the address.
+  `404 NO_ROUTE` counts as no answer, because it says nothing about the report: the end and the next start wait until Dispatch serves the address.
   A report without an answer goes to Dispatch in the middle of the turn too, one to two minutes after it was saved.
 
 - A saved wait holds the end of its turn back in the same way until it is over.

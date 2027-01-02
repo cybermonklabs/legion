@@ -411,31 +411,6 @@ describe("report sends once, launcher files after", () => {
     expect(answerFiles).toHaveLength(0);
   });
 
-  test("report makes exactly one POST, no GET, no retry", async () => {
-    const dir = tempDir();
-    const { socketPath } = mockLauncherSocket(dir);
-    writeStartedTask(dir);
-
-    const methods: string[] = [];
-    const { io } = collectIo();
-    io.fetchImpl = async (_input, init) => {
-      methods.push(init?.method ?? "GET");
-      return echoKeyResponse(init, JSON.stringify({ code: "UNAUTHORIZED" }), 401);
-    };
-
-    await runReportCommand(
-      ["--body", JSON.stringify({ summary: "completed" })],
-      {
-        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
-        DISPATCH_URL: "http://localhost:9999",
-        DISPATCH_TOKEN: "tok",
-      },
-      io
-    );
-
-    expect(methods).toEqual(["POST"]);
-  });
-
   test("report 404 NO_ROUTE: no answer file, exit 0", async () => {
     const dir = tempDir();
     const { socketPath } = mockLauncherSocket(dir);

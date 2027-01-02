@@ -677,11 +677,11 @@ export type LauncherWaitRefused = z.infer<typeof LauncherWaitRefusedSchema>;
  * with an answer file is finished. The file is written to a temporary name, synced and renamed.
  *
  * retriesUnderKey in packages/contracts/src/dispatch-api-constants.ts says which answers of
- * Dispatch are not final. A connection error and a 401 are not final either. Three more answers are
- * not final: a 409 with the code KEY_COMMITTED, a repeat with ANSWER_NOT_KEPT, and an answer that
- * does not name the key of the request in its header Idempotency-Key. A receipt with the status
- * historical is not final for the dispatch command, which leaves that report to the launcher. For
- * the launcher it is final.
+ * Dispatch are not final. A connection error and a 401 are not final either. Five more answers are
+ * not final: a 403 with a code, a 404 with the code NO_ROUTE, a 409 with the code KEY_COMMITTED, a
+ * repeat with ANSWER_NOT_KEPT, and an answer that does not name the key of the request in its
+ * header Idempotency-Key. A receipt with the status historical is not final for the dispatch
+ * command, which leaves that report to the launcher. For the launcher it is final.
  */
 export const LauncherSavedAnswerSchema = /* @__PURE__ */ lazySchema("LauncherSavedAnswerSchema", () =>
   z.object({
