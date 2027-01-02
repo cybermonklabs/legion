@@ -453,6 +453,7 @@ func TestTheBackfillStep(t *testing.T) {
 }
 
 func TestTheBackfillReadsOnlyTheParentOfAForkPullRequest(t *testing.T) {
+	t.Parallel()
 	const forkRepo = "contributor/fork"
 	const ciContext = "ci/build"
 	for _, mode := range []struct {
@@ -464,6 +465,7 @@ func TestTheBackfillReadsOnlyTheParentOfAForkPullRequest(t *testing.T) {
 		{name: "statuses-only", args: []string{"--statuses-only"}, wantRequests: 3},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newBackfillRig(t, time.Now().UTC().Truncate(time.Second))
 			rig.forgetActivation()
 			rig.startIntake()
@@ -516,6 +518,7 @@ func TestTheBackfillReadsOnlyTheParentOfAForkPullRequest(t *testing.T) {
 }
 
 func TestTheFullBackfillCompletesWithAnUninstalledFork(t *testing.T) {
+	t.Parallel()
 	const (
 		forkRepo    = "contributor/fork"
 		siblingRepo = "contributor/tools"
@@ -539,6 +542,7 @@ func TestTheFullBackfillCompletesWithAnUninstalledFork(t *testing.T) {
 		{name: "installation lookup fails", wantExit: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newBackfillRig(t, time.Now().UTC().Truncate(time.Second))
 			rig.forgetActivation()
 			rig.startIntake()
