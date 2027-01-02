@@ -623,6 +623,31 @@ go_test_part(
 )
 
 # keep
+go_test_part(
+    name = "repository_recovery_at_scale_live_test",
+    size = "medium",
+    timeout = "long",
+    of = "step_records_writer_live_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheStartupRecoveryOfThreeHundredFiftyThousandClosedIssuesLive"]),
+        "-test.v",
+    ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/repository_recovery_at_scale_live_test.tsv",
+    data = _DAEMON_TEST_DATA,
+    deadline = 600,
+    env = _DAEMON_TEST_ENV,
+    images = [],
+    services = [
+        "nats_jetstream_pool",
+        "postgres_dispatch",
+    ],
+    shared = True,
+    tags = ["manual"],
+    tools = ["jj"],
+)
+
+# keep
 go_tagged_inner(
     name = "rig_binary",
     of = "daemon_test",
