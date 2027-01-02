@@ -191,10 +191,12 @@ func managerGivesNoAnswer(t *testing.T, tester *mergebot.BuildTester) *mergebot.
 }
 
 // A GitHub staging run that started, and whose reads then fail at every pass, waits until its test
-// limit: 30 minutes for the run to bind after its push's send, then the 6 hours after which GitHub
-// stops a job on its own runners. 6 hours 29 minutes after the send it still waits; 6 hours 31
-// minutes after it, the run ends as lost with no result and its push runs again at once. The bot
-// then reads the lost run no more.
+// limit, 6 hours 30 minutes after its push's send: the 6 hours after which GitHub stops a job on its
+// own runners, and 30 minutes more. A push binds its run up to 40 minutes after its send, so a run
+// that binds after minute 30 has less than 6 hours from its bind. 31 minutes after the send, where
+// a push whose run the bot never saw has no result, it still waits, and 6 hours 29 minutes after
+// it too; 6 hours 31 minutes after it, the run ends as lost with no result and its push runs again
+// at once. The bot then reads the lost run no more.
 func TestStagingStartedGitHubRunWhoseReadsFailRunsAgainAtItsLimit(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
@@ -209,9 +211,11 @@ func TestStagingStartedGitHubRunWhoseReadsFailRunsAgainAtItsLimit(t *testing.T) 
 	}
 	reads := &failingRunReads{StagingReads: r.g, failing: true, reads: map[int64]int{}}
 	r.b.StagingGitHub = reads
-	r.ageSend(t, s, 1, "6 hours 29 minutes")
-	r.step(t)
-	wantWaiting(t, r, "6 hours 29 minutes after the send")
+	for _, age := range []string{"31 minutes", "6 hours 29 minutes"} {
+		r.ageSend(t, s, 1, age)
+		r.step(t)
+		wantWaiting(t, r, age+" after the send")
+	}
 	if reads.readsOf(100) == 0 || !strings.Contains(r.logs.String(), "GitHub gave no answer to the run read") {
 		t.Fatalf("the bot did not read the bound run, or the read did not fail; logs %s", r.logs.String())
 	}

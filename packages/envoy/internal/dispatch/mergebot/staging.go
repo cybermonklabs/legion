@@ -402,7 +402,9 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 			err = endErr
 		}
 	}
-	if limit, ok := b.testLimit(s); ok && !dbNow.Before(limit) {
+	// A pass that failed on the write of a failure's cause had its verdict: the next pass writes it,
+	// and the test limit does not lose the run on that failure.
+	if limit, ok := b.testLimit(s); ok && !dbNow.Before(limit) && !causeWrite(err) {
 		if lost, lossErr := b.loseUnendedTest(ctx, s, dbNow); lost || lossErr != nil {
 			return lost, lossErr
 		}
@@ -600,8 +602,9 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	// waits (unseenEnded). A failed status, or a failed check run of another App, fails the group
 	// there without that evidence, and at the test limit. Any other end with no verdict keeps the
 	// push and its run: a judgment of the window that has not come, a peer read that is pending, or
-	// a store write that failed waits for the next step, and the stall bounds and the test limit
-	// still apply.
+	// a store write that failed waits for the next step, and the stall bounds still apply. A failed
+	// write of a failure's cause (causeWriteError) fails the pass, and the test limit does not lose
+	// the run on it: the next pass gives the verdict.
 	judge := func(jobs []RunJob, failedJobs []FailedJob) (bool, error) {
 		moved, err := b.judgeStagingChecksRun(ctx, s, push, checks, jobs, failedJobs, storedTimeout, ended() || unseenEnded, dbNow, cache)
 		if moved || !readLost() && !unseenEnded || !unreadEvidence(err) {
@@ -619,10 +622,14 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	if unseen && readable && !wait {
 		// The checks decide without the push's run once they all ended, on a later push too: its
 		// checks leave out the earlier push's (pushChecks). A verdict whose evidence the bot cannot
-		// read yet falls to the deadlines of an unseen run; any other end with no verdict waits.
+		// read yet falls to the deadlines of an unseen run; any other end with no verdict waits, and
+		// a listing that failed still fails the pass, so a bound run still meets its test limit.
 		moved, err := judge(nil, nil)
-		if moved || !unreadEvidence(err) {
-			return moved, err
+		if moved {
+			return true, err
+		}
+		if !unreadEvidence(err) {
+			return false, errors.Join(err, completionErr)
 		}
 		judgeErr = err
 	}
@@ -782,9 +789,10 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	}
 	if push.CompletedAt.IsZero() || !readable {
 		// The run runs, or the bot cannot read the checks of the list: it waits, for the run up to
-		// its test limit, and after the run's completion for both waits. A read that fails before the
-		// run's completion fails the pass, and the test limit loses the run (loseUnendedTest).
-		if ended() && (checksErr == nil || readLost()) {
+		// its test limit, and after the run's completion for both waits. At the test limit, reads
+		// that answer ended the run above (runLimit); a read that fails before the run's completion
+		// fails the pass, and the test limit loses the run (loseUnendedTest).
+		if readLost() {
 			return lostWork(lostChecks()...)
 		}
 		return false, checksErr
@@ -805,6 +813,21 @@ func (e unreadEvidenceError) Unwrap() error { return e.err }
 func unreadEvidence(err error) bool {
 	var unread unreadEvidenceError
 	return errors.As(err, &unread)
+}
+
+// causeWriteError is a write of a failure's cause that the store refused in
+// judgeStagingChecksRun, after the listed checks gave their verdict. The next pass writes it
+// again, so the test limit does not lose the run on it, as on a read that fails (loseUnendedTest).
+type causeWriteError struct{ err error }
+
+func (e causeWriteError) Error() string { return e.err.Error() }
+
+func (e causeWriteError) Unwrap() error { return e.err }
+
+// causeWrite is whether err is a write of a failure's cause that failed (causeWriteError).
+func causeWrite(err error) bool {
+	var write causeWriteError
+	return errors.As(err, &write)
 }
 
 // unreadChecksWork, unreadJobsWork and unreadEvidenceWork are the lost work of a push whose listed
@@ -955,7 +978,7 @@ func (b *Bot) judgeStagingChecksRun(ctx context.Context, s Staging, push Staging
 		// A cause read with no Actions run behind it, where the bot saw no push run, has no run
 		// to be recorded under.
 		if _, err := b.Store.RecordRunCause(ctx, record); err != nil {
-			return false, err
+			return false, causeWriteError{err}
 		}
 	}
 	switch verdict {

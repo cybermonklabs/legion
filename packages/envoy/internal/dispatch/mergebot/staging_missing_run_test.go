@@ -333,7 +333,7 @@ func TestStagingUnboundPushAtTheLongestCheckWaitHasNoResultBeforeItStalls(t *tes
 // check that it lost. That holds for a bound run that GitHub no longer lists, which does not wait
 // for the test limit, and for a push whose run the listing never named, which does not lose its
 // start. A bound run whose listing fails is a started run whose reads fail: it still waits then,
-// for its test limit (TestStagingAnUnreadableBoundRunWaitsForItsTestLimit).
+// for its test limit (TestStagingStartedGitHubRunWhoseReadsFailRunsAgainAtItsLimit).
 func TestStagingAnUnseenRunWhoseFailureEvidenceCannotBeReadHasNoResultAfterBothWaits(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

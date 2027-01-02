@@ -17,7 +17,9 @@ body: |-
   tested head, for its own. A push whose run stays unbound has no result, and the commit
   is tested again: once the start grace ends where GitHub lists no run of the push's ref and no
   listed check runs, else once the start grace and both check waits end. The staging stalls only
-  40 minutes after the send, 30 minutes past the start grace.
+  40 minutes after the send, 30 minutes past the start grace. At the test limit, a failed write of
+  a failed check's cause loses no run, and a bound run whose listing fails ends there also while
+  its verdict waits for the window.
 time: 2027-01-01T08:59:26Z
 custom:
     Issue: INFRA-7964

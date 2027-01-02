@@ -841,7 +841,10 @@ started. This rule does not end a started build whose reads fail.
 A test that started has a test limit. A pass that failed ends the test there as a lost run. A pass
 whose reads answer does not; for a GitHub run, the listed checks decide at that limit (above): a
 listed check that has not ended has no result, and the lost work names it, and a failed status or
-a failed check run of another App fails the group without the Actions evidence.
+a failed check run of another App fails the group without the Actions evidence. A pass that failed
+only to write the cause of a failed check has its verdict, so it does not end the test: the next
+pass writes the verdict. A pass of a bound GitHub run whose listing fails fails also where its
+verdict waits for the window's judgment, so such a run still ends at its limit.
 A GitHub run bound to its push that the bot has not observed complete has **6 hours 30 minutes**
 from its push's stored send time: the 6 hours after which GitHub stops a job on its own runners,
 and 30 minutes more. A push binds its run up to 40 minutes after its send: a push whose run is

@@ -54,33 +54,6 @@ func TestMergeBotListedChecksDecideBeforeTheWorkflowRun(t *testing.T) {
 	})
 }
 
-// A push whose run the bot bound, and whose runs GitHub then cannot list, is a started run whose
-// reads fail: it does not end when the start grace and both waits for a check end, as a push whose
-// run the bot never saw does, but waits for its test limit, 6 hours 30 minutes after its send. Then
-// the run is lost with no result (UnendedRunWork), and the bot tests the same commit again
-// (TestStagingStartedGitHubRunWhoseReadsFailRunsAgainAtItsLimit).
-func TestStagingAnUnreadableBoundRunWaitsForItsTestLimit(t *testing.T) {
-	t.Parallel()
-	r := newStagingRig(t)
-	r.g.everyRun([]mergebot.RunJob{{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "in_progress"}})
-	s := r.steps(t, 4)
-	if len(s.Pushes) != 1 || s.Pushes[0].Run != 100 || !s.Pushes[0].CompletedAt.IsZero() || s.Verdict != "" {
-		t.Fatalf("staging = %+v; want a bound run that runs", s)
-	}
-	r.b.StagingGitHub = &unreadableRunListing{StagingReads: r.g, listingErr: errors.New("listing unavailable")}
-	for _, minutes := range []int{31, 6*60 + 29} {
-		sentAgo(t, r, s, minutes)
-		if got := r.steps(t, 2); got.Verdict != "" || len(got.Pushes) != 1 || len(got.Cancels) != 0 {
-			t.Fatalf("staging = %+v; want the push to wait %d minutes after its send, before its test limit", got, minutes)
-		}
-	}
-	sentAgo(t, r, s, 6*60+31)
-	got := r.steps(t, 1)
-	if got.Verdict != "" || len(got.Pushes) != 2 || got.Pushes[1].Reason != mergebot.PushOutsideCancel || got.Cancels[mergebot.UnendedRunWork] != 1 {
-		t.Fatalf("staging = %+v; want the run lost at its test limit as %q, and the same commit tested again", got, mergebot.UnendedRunWork)
-	}
-}
-
 // A later push tests the same commit again, whose checks still hold the earlier push's ends: a
 // check run that completed before the push was sent is not the push's, so the earlier push's
 // failure neither fails nor holds the later push. A failure that ends after the send decides it,
@@ -402,8 +375,9 @@ func TestStagingAnUnreadableFailureEvidenceEndsAtTheDeadline(t *testing.T) {
 // there whether the bot's reads answer or not. Where they answer, the listed checks decide: a
 // listed check that still runs has no result, named as the lost work, and a failed status fails
 // the group though the Actions evidence of its other failed check cannot be read. Where the read of
-// the run fails, the pass fails, and the run is lost as UnendedRunWork. Each waits 6 hours 29
-// minutes after the send.
+// the run fails, the pass fails, and the run is lost as UnendedRunWork
+// (TestStagingStartedGitHubRunWhoseReadsFailRunsAgainAtItsLimit). Each waits 6 hours 29 minutes
+// after the send.
 func TestStagingARunNotCompleteAtItsTestLimit(t *testing.T) {
 	t.Parallel()
 	failed := mergewindow.CommitStatus{Context: verdictStatus.Context, State: "failure"}
@@ -411,14 +385,13 @@ func TestStagingARunNotCompleteAtItsTestLimit(t *testing.T) {
 		name   string
 		title  string
 		status mergewindow.CommitStatus
-		// unread refuses the run's listing; evidence refuses the Actions runs behind failed checks.
-		unread, evidence bool
-		red              bool
-		lost             string
+		// evidence refuses the Actions runs behind failed checks.
+		evidence bool
+		red      bool
+		lost     string
 	}{
 		{name: "a_listed_check_that_runs_has_no_result", status: verdictStatus, lost: "pr-title"},
 		{name: "a_failed_status_fails_without_the_actions_evidence", title: "success", status: failed, evidence: true, red: true},
-		{name: "control_a_read_that_fails_loses_the_run", status: verdictStatus, unread: true, lost: mergebot.UnendedRunWork},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -440,9 +413,6 @@ func TestStagingARunNotCompleteAtItsTestLimit(t *testing.T) {
 			s := r.steps(t, 2)
 			if s.Verdict != "" || len(s.Pushes) != 1 || s.Pushes[0].Run != 100 || !s.Pushes[0].CompletedAt.IsZero() {
 				t.Fatalf("staging = %+v; want one push whose bound run runs", s)
-			}
-			if row.unread {
-				r.b.StagingGitHub = &unreadableRunListing{StagingReads: reads, listingErr: errors.New("listing unavailable")}
 			}
 			sentAgo(t, r, s, 6*60+29)
 			if s = r.steps(t, 1); s.Verdict != "" || len(s.Pushes) != 1 || len(s.Cancels) != 0 {
