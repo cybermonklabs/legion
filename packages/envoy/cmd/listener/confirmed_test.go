@@ -352,9 +352,9 @@ func TestPublishRouteStoresOneCopyOfARoleForwardSentTwice(t *testing.T) {
 	if first := answers[0]; first.Holder != "ses_one_copy" || first.Duplicate {
 		t.Fatalf("UNKNOWN: the first send answered holder %q duplicate %t, want a forward to ses_one_copy", first.Holder, first.Duplicate)
 	}
-	if again := answers[1]; again.Holder != "ses_one_copy" || !again.Duplicate || again.EventID != answers[0].EventID {
-		t.Fatalf("the second listener answered holder %q duplicate %t event %s, want a repeat of the copy %s that ses_one_copy holds",
-			again.Holder, again.Duplicate, again.EventID, answers[0].EventID)
+	if again := answers[1]; again.Holder != "ses_one_copy" || !again.Duplicate || again.DedupeKey != "publish.stored-once-1" {
+		t.Fatalf("the second listener answered holder %q duplicate %t under %q, want a repeat of the copy that ses_one_copy holds under publish.stored-once-1",
+			again.Holder, again.Duplicate, again.DedupeKey)
 	}
 	for i, frame := range expectFrames(t, frames, 1) {
 		if frame.DedupeKey != roleForwardDedupePrefix+"publish.stored-once-1" {
