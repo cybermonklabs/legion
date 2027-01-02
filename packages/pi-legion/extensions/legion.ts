@@ -943,7 +943,13 @@ export default function legionExtension(pi: PiApi): void {
             signal,
           });
           if (dispatch === undefined) throw new Error("this session has no Dispatch configuration");
-          return await readGoalContext({ root, ...goal, dispatch, now: Date.now });
+          return await readGoalContext({
+            root,
+            ...goal,
+            dispatch,
+            now: Date.now,
+            byCommand: launcherRuns,
+          });
         }, GOAL_CONTEXT_DEADLINE_MS),
     });
     return context.sessionManager.getSessionId() === sessionID ? result : undefined;
