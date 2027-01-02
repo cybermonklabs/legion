@@ -49,16 +49,17 @@ type Querier interface {
 // that needs the text, such as a tracked batch or a test's wait in pg_stat_activity, reads the
 // statement the take sends from the take (SQL), and an embed reads the row's statement (Fragment).
 type Take struct {
-	row           *Row
-	statement     Statement
-	args          []any
-	key           string
-	keys          []string
-	owners        ownerKeys
-	firstRefused  bool
-	answersGrants bool
-	embedded      bool
-	embeddedHold  Mode
+	row            *Row
+	statement      Statement
+	args           []any
+	key            string
+	keys           []string
+	owners         ownerKeys
+	firstRefused   bool
+	answersGrants  bool
+	embedded       bool
+	embeddedHold   Mode
+	answersIfTaken bool
 }
 
 func take(row *Row, mode Mode, scope Scope, key string, args ...any) Take {
@@ -126,6 +127,16 @@ func placeholders(sql string) int {
 func (t Take) Embed(sql string, args ...any) Take {
 	t.embeddedHold = t.holdMode()
 	t.statement.sql, t.args, t.embedded = sql, args, true
+	return t
+}
+
+// EmbedIfAnswered is Embed for a statement that takes the lock only where it answers a row, as one
+// that embeds the fragment in a case of its where does. Read it through Scan, which answers
+// pgx.ErrNoRows where the statement answered none: such a statement records no wait, no hold and no
+// take. One that fails records its wait, as any embed does.
+func (t Take) EmbedIfAnswered(sql string, args ...any) Take {
+	t = t.Embed(sql, args...)
+	t.answersIfTaken = true
 	return t
 }
 
@@ -334,6 +345,13 @@ func LockDutyLease(lease string) Take {
 // ends.
 func TryDutyLeaseForTransaction(lease string) Take {
 	return take(&DutyLease, Tried, Transaction, lease, LeaseNamespace, lease)
+}
+
+// LockDutyLeaseShared waits for the duty lease named lease shared until the transaction it is sent
+// in ends, as the end of a search index compaction step does, only once it cancelled the step, in
+// the statement that cancels it (EmbedIfAnswered).
+func LockDutyLeaseShared(lease string) Take {
+	return take(&DutyLease, Shared, Transaction, lease, LeaseNamespace, lease)
 }
 
 func LockSearchCoverageCounts() Take { return take(&SearchCoverageCounts, Exclusive, Transaction, "") }
@@ -654,7 +672,14 @@ func (t Take) Scan(ctx context.Context, q RowSender, dest ...any) error {
 	}
 	a := newAttempt(t)
 	err := q.QueryRow(a.context(ctx), t.statement.sql, t.args...).Scan(dest...)
-	a.untraced(err)
+	failure := err
+	if t.answersIfTaken {
+		a.granted = err == nil
+		if errors.Is(err, pgx.ErrNoRows) {
+			failure = nil
+		}
+	}
+	a.untraced(failure)
 	return err
 }
 

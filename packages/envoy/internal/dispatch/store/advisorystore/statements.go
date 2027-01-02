@@ -106,6 +106,7 @@ const (
 	documentRoomUnlock       = `select pg_advisory_unlock(hashtext($1))`
 	dutyLeaseSQL             = `select pg_try_advisory_lock($1, hashtext($2))`
 	dutyTransactionLeaseSQL  = `select pg_try_advisory_xact_lock($1, hashtext($2))`
+	dutyLeaseSharedWait      = `select pg_advisory_xact_lock_shared($1, hashtext($2))`
 	dutyLeaseUnlock          = `select pg_advisory_unlock($1, hashtext($2))`
 	searchCoverageCountsSQL  = `select pg_advisory_xact_lock(hashtext('search-coverage-counts'))`
 	filesBackfillSQL         = `select pg_try_advisory_lock($1)`

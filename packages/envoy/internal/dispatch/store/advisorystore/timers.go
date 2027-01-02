@@ -166,7 +166,7 @@ func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection,
 	a.done = true
 	ok := err == nil
 	t := &a.take
-	if !a.pollStarted.IsZero() && !a.granted {
+	if !a.granted && (!a.pollStarted.IsZero() || ok && t.answersIfTaken) {
 		return
 	}
 	waitStart, waitEnd, timers := a.started, at, a.metrics
@@ -541,6 +541,9 @@ func (tracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.Trac
 func (tracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
 	s := tracked(conn)
 	if a, _ := ctx.Value(attemptKey{}).(*attempt); a != nil && a.take.statement.sql == s.querySQL {
+		if a.take.answersIfTaken {
+			a.granted = data.CommandTag.RowsAffected() > 0
+		}
 		a.finish(ctx, conn, s, time.Now(), data.Err, false)
 	}
 	if data.Err == nil {

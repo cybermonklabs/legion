@@ -203,7 +203,10 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &DocumentRoom:
 		return LockDocumentRoom(in["room"], mode, scope)
 	case &DutyLease:
-		if statement.Scope == Transaction {
+		switch {
+		case mode == Shared:
+			return LockDutyLeaseShared(in["lease"])
+		case statement.Scope == Transaction:
 			return TryDutyLeaseForTransaction(in["lease"])
 		}
 		return LockDutyLease(in["lease"])

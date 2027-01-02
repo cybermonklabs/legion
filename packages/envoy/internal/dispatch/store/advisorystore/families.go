@@ -202,11 +202,11 @@ var (
 		StatementCaptures: []StatementCapture{{Tried, Transaction, "300595b2"}},
 	}
 	DutyLease = Row{
-		Name: "duty-lease", Key: pair(literal(int64(LeaseNamespace)), hashInput("")), Modes: Tried, Scopes: Session | Transaction, Extent: PerEntity,
-		Guards: "One pass of a named background duty, including work done outside transactions, or one transaction of a duty whose every unit is one transaction (duty.TryTransactionLease).",
-		Why:    "Each lease name is one pass that one process runs at a time; other processes skip that pass rather than run it late.", ChanceMeeting: chance32,
-		Statements: []Statement{{Tried, Session, dutyLeaseSQL}, {Tried, Transaction, dutyTransactionLeaseSQL}}, unlockSQL: dutyLeaseUnlock,
-		StatementCaptures: []StatementCapture{{Tried, Transaction, "f620396c"}},
+		Name: "duty-lease", Key: pair(literal(int64(LeaseNamespace)), hashInput("")), Modes: Tried | Shared, Scopes: Session | Transaction, Extent: PerEntity,
+		Guards: "One pass of a named background duty, including work done outside transactions, or one transaction of a duty whose every unit is one transaction (duty.TryTransactionLease). The end of a search index compaction step, by a worker's look or an operator's command, waits for the steps' lease shared, in the statement that cancels the running step and only where it cancelled it, and holds it to its transaction's end, so it answers once that step has ended (store's endSearchIndexStepQuery).",
+		Why:    "Each lease name is one pass that one process runs at a time; other processes skip that pass rather than run it late. The end of a step waits shared because a repack of search_items queues for the steps' lease shared and then holds it for its whole run: an exclusive wait behind it would last until the repack ends.", ChanceMeeting: chance32,
+		Statements: []Statement{{Tried, Session, dutyLeaseSQL}, {Tried, Transaction, dutyTransactionLeaseSQL}, {Shared, Transaction, dutyLeaseSharedWait}}, unlockSQL: dutyLeaseUnlock,
+		StatementCaptures: []StatementCapture{{Tried, Transaction, "f620396c"}, {Shared, Transaction, "68343542"}},
 	}
 	SearchCoverageCounts = Row{
 		Name: "search-coverage-counts", Key: single(hashName("search-coverage-counts")), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
