@@ -23,9 +23,10 @@ const (
 var stateKinds = []string{
 	"available_commands_update", optionsUpdate, modeUpdate,
 	"plan", "plan_update", "session_info_update", subagentUpdate, "usage_update", legionacp.UpdateProgramState,
+	legionacp.UpdateSessionRewound,
 }
 
-type topic struct{ session, kind, subagent string }
+type topic struct{ session, kind, id string }
 
 type standing struct {
 	line   int64
@@ -42,8 +43,18 @@ type aboutLine struct {
 		State    struct {
 			State string `json:"state"`
 		} `json:"state"`
-		Compaction string `json:"compactionId"`
-		Status     string `json:"status"`
+		Compaction   string `json:"compactionId"`
+		Status       string `json:"status"`
+		Message      string `json:"messageId"`
+		Cursor       string `json:"cursorId"`
+		Capabilities struct {
+			Rewind *struct{} `json:"rewind"`
+		} `json:"capabilities"`
+		Anchor struct {
+			Kind     string `json:"type"`
+			Message  string `json:"messageId"`
+			Position string `json:"position"`
+		} `json:"anchor"`
 	} `json:"update"`
 }
 
@@ -78,8 +89,11 @@ func (h *Hub) change(line aboutLine, params json.RawMessage) (name topic, now st
 		return topic{}, standing{}, true
 	}
 	name = topic{session: line.Session, kind: line.Update.Kind}
-	if name.kind == subagentUpdate {
-		name.subagent = line.Update.Subagent
+	switch name.kind {
+	case subagentUpdate:
+		name.id = line.Update.Subagent
+	case legionacp.UpdateSessionRewound:
+		name.id = line.Update.Cursor
 	}
 	now = h.state[name]
 	update := make(fields, len(now.update)+len(sent.Update))
