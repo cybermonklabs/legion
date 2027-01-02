@@ -53,6 +53,12 @@
     "requested_by": {
       "$ref": "#/components/schemas/Actor"
     },
+    "review_documents": {
+      "items": {
+        "$ref": "#/components/schemas/AskApprovalDocument"
+      },
+      "type": "array"
+    },
     "review_version": {
       "type": "integer"
     },
