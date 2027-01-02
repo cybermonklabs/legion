@@ -888,6 +888,47 @@ func TestALowerLayersQueuePlaceAtAnOlderHeadStaysNamedBesideAReplay(t *testing.T
 	requireHolderOrFact(t, "the required checks of #4", h, v, mergewindow.NotJudged, 4, "the required checks of #4")
 }
 
+// TestAStackNamesTheQueuePlaceOfEachLowerLayerAtOnce: #2 ranks above #1, conflicts with it, and
+// the merge bot takes #2. #2 is stacked on two lower layers. The merge bot answered that it does
+// not take one of them, whose queue place is unread. The queue has the other at an older commit,
+// whose head the bot excluded, a place that the replay of unread facts does not try. Each read
+// decides whether the bot takes #2, so #1 is Not judged, and its line names both queue places with
+// #2 as the pull request they may make hold #1, whichever layer is lower and whichever has the
+// lower number. A line that names one place, and the other only once the first is read, tells a
+// reader of the second wait late.
+func TestAStackNamesTheQueuePlaceOfEachLowerLayerAtOnce(t *testing.T) {
+	t.Parallel()
+	unreadPlace := func(p *mergewindow.PullRequest) { p.Unread = append(p.Unread, mergewindow.UnreadQueue) }
+	olderPlace := func(p *mergewindow.PullRequest) {
+		queued(p)
+		p.Unread, p.QueueHead = []string{mergewindow.UnreadQueue}, "older"
+	}
+	for _, row := range []struct {
+		name          string
+		unread, older int
+	}{
+		{"the layer whose place is unread is below the other and has the lower number", 3, 4},
+		{"the layer whose place is unread is below the other and has the higher number", 4, 3},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := window(
+				pull(1, issueAt("ACME", 30)),
+				pull(2, issueAt("ACME", 10), layerOf(7, fmt.Sprintf("b%d", row.older))),
+				pull(row.older, issueAt("ACME", 50), layerOf(7, fmt.Sprintf("b%d", row.unread)), olderPlace),
+				pull(row.unread, issueAt("ACME", 40), layerOf(7, "main"), unreadPlace),
+			)
+			s.Bot = &mergewindow.BotFacts{
+				Takes:    map[int]mergewindow.BotTake{1: {Take: true}, 2: {Take: true}, row.unread: {}},
+				Excluded: []mergewindow.HeadRef{{Number: row.older, Head: headOf(row.older)}},
+			}
+			h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, conflictEdges(headOf(1), headOf(2))...)).Heads, 1)
+			requireHolderOrFact(t, row.name+", the unread place", h, v, mergewindow.NotJudged, 2, fmt.Sprintf("the queue of #%d", row.unread))
+			requireHolderOrFact(t, row.name+", the place at an older commit", h, v, mergewindow.NotJudged, 2, fmt.Sprintf("the queue of #%d", row.older))
+		})
+	}
+}
+
 // TestTheReplayTriesTheMergeBotsUnreadAnswerForALowerLayerOnce: #2 and #3 rank above #1 and
 // conflict with it, and #2 is stacked on #3. The merge bot takes #2, and its answer for #3 waits
 // on the results of #3's issue. #3's required checks are reported only at an older head. #3's own
