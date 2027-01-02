@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -70,6 +71,9 @@ var runtimeControls = map[string]runtimeControl{
 	"inactive-held-step":        {"inactive", "", "server", []runtimeMutation{{runtimeBot + "bot.go", "inserted, err := b.Store.RecordGroup(ctx, group)", "inserted, err := b.Store.RecordGroup(ctx, group)\n\tif err == nil && inserted && len(group.Members) == 3 { slog.Info(\"runtime held after group record\"); <-ctx.Done() }"}}},
 	"inactive-late-completion":  {"inactive", "", "server", []runtimeMutation{{runtimeBot + "bot.go", "inserted, err := b.Store.RecordGroup(ctx, group)", "inserted, err := b.Store.RecordGroup(ctx, group)\n\tif err == nil && inserted && len(group.Members) == 3 { time.Sleep(3 * time.Second); slog.Info(\"runtime inactive bot step completed\"); <-ctx.Done() }"}}},
 	"wrong-staging-run-verdict": {"push-ci", "failure", "server", []runtimeMutation{{runtimeBot + "staging.go", "return b.endStaging(ctx, s, push.N, push.Run, StagingSplits, nil, halves)", "return b.endStaging(ctx, s, push.N, push.Run, StagingPassed, nil, halves)"}}},
+	"migration-number-unchecked": {"land", "migration-number", "server", []runtimeMutation{
+		{runtimeBot + "landing.go", "if stop, err := l.landingNumbers(ctx, unit, mainAt, seen.snapshot.DefaultBranch, workflows); err != nil || stop {", "if stop, err := false, error(nil); err != nil || stop {"},
+	}},
 	"inactive-print-stager": {"inactive", "", "server", []runtimeMutation{
 		{runtimeBot + "bot.go", "if (mode == ModeStage || finishesLanding(mode)) && b.Stagings != nil {\n\t\t\tclaimed, err := b.claimStagingStep(", "if (mode == ModeStage || finishesLanding(mode) || mode == ModePrint) && b.Stagings != nil {\n\t\t\tclaimed, err := b.claimStagingStep("},
 		{runtimeBot + "staging.go", "if mode := b.Modes.Of(repo); mode != ModeStage && !finishesLanding(mode) {", "if mode := b.Modes.Of(repo); mode != ModeStage && !finishesLanding(mode) && mode != ModePrint {"},
@@ -371,6 +375,14 @@ func runtimeLand(t *testing.T) {
 			runtimeLandOpenGatesOnly(t)
 		})
 	}
+	for _, tc := range runtimeMigrationCases {
+		if runtimeSelect(t, "land", tc.name) {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				runtimeLandMigrationNumber(t, tc)
+			})
+		}
+	}
 }
 
 func runtimeLandTestedHeads(t *testing.T) {
@@ -442,6 +454,174 @@ func runtimeLandOpenGatesOnly(t *testing.T) {
 	}
 	h.assert("open-gate-lands-alone", "c-staging-runtime", nil, len(landed) == 1 && landed[0].Number == 1 && landed[0].Head == h.pulls[0].Head && !closed.Merged && len(asked) == 0,
 		map[string]any{"landed": landed, "merge_requests_for_2": asked})
+}
+
+const runtimeMigrations = "db/migrations"
+
+type runtimeMigrationCase struct {
+	name         string
+	pulls        int
+	compare      bool
+	merged, left []int
+}
+
+var runtimeMigrationCases = []runtimeMigrationCase{
+	{name: "migration-number", pulls: 2, compare: true, merged: []int{1}, left: []int{2}},
+	{name: "migration-number-unset", pulls: 2, compare: false, merged: []int{1, 2}},
+	{name: "migration-number-middle", pulls: 3, compare: true, merged: []int{1, 3}, left: []int{2}},
+}
+
+func runtimeMigration(number int) string {
+	return fmt.Sprintf("%s/20270102020000_%s.up.sql", runtimeMigrations, []string{"one", "two"}[number-1])
+}
+
+func runtimeLandMigrationNumber(t *testing.T, tc runtimeMigrationCase) {
+	scenario := runtimeScenario{Name: tc.name, BuildService: true, Pulls: tc.pulls, Adds: map[int]map[string]string{
+		1: {runtimeMigration(1): "create table one ();\n"},
+		2: {runtimeMigration(2): "create table two ();\n"},
+	}}
+	if tc.compare {
+		scenario.Migrations = `{"` + runtimeRepo + `": {"dir": "` + runtimeMigrations + `", "number": "^\\d{14}_"}}`
+	}
+	h := startMergeBotRuntime(t, "land", scenario)
+	unchecked := []string{}
+	if tc.compare {
+		unchecked = []string{"migration-number-unchecked"}
+	}
+	check := func(name string, controls []string, ok bool, observed any) {
+		t.Helper()
+		h.expect(name, "c-migration-number", controls, ok, observed)
+		t.Logf("assertion %s: passed=%t observed=%+v", name, ok, observed)
+	}
+	migrationsAt := func(treeish string) []string {
+		out, err := h.bareGit("ls-tree", "-r", "--name-only", treeish)
+		if err != nil {
+			return []string{"error: " + err.Error()}
+		}
+		found := []string{}
+		for path := range strings.SplitSeq(out, "\n") {
+			if strings.HasPrefix(path, runtimeMigrations+"/") {
+				found = append(found, path)
+			}
+		}
+		return found
+	}
+	h.releaseWholeGroup()
+	staging := h.acceptBuildPassForLanding()
+	tested := migrationsAt(staging.SHA)
+	check("staging-tests-both-migrations-of-one-number", nil, len(staging.Members) == tc.pulls && slices.Equal(tested, []string{runtimeMigration(1), runtimeMigration(2)}),
+		map[string]any{"members": staging.Members, "staging": staging.SHA, "migrations": tested})
+
+	ctx := testwait.ReadingContext(t)
+	var ended, discarded bool
+	var failure string
+	var readErr error
+	settled := testwait.Holds(testwait.Bounded(t, time.Minute, testwait.Margin()), testwait.Poll, func() bool {
+		readErr = h.database.Pool.QueryRow(ctx, `select ended_at is not null, discarded_at is not null, landing_failure from merge_bot_stagings where repo=$1 and id=$2`,
+			runtimeRepo, staging.ID).Scan(&ended, &discarded, &failure)
+		return readErr == nil && (ended || discarded || failure != "")
+	})
+	check("landing-ends-landed", nil, settled && ended && !discarded && failure == "",
+		map[string]any{"settled": settled, "ended": ended, "discarded": discarded, "landing_failure": failure, "error": readErr})
+
+	h.mu.Lock()
+	pulls := slices.Clone(h.pulls)
+	h.mu.Unlock()
+	merged := []int{}
+	for _, p := range pulls {
+		if p.Merged {
+			merged = append(merged, p.Number)
+		}
+	}
+	check("merged-members", unchecked, slices.Equal(merged, tc.merged), map[string]any{"merged": merged, "want": tc.merged})
+
+	asked := []int{}
+	for _, call := range h.recorder.all() {
+		path := strings.SplitN(call.URL, "?", 2)[0]
+		for _, p := range pulls {
+			if call.Method == http.MethodPut && path == fmt.Sprintf("%s/pulls/%d/merge", runtimeRepoPath, p.Number) {
+				asked = append(asked, p.Number)
+			}
+		}
+	}
+	check("merge-requests-of-the-merged-alone", unchecked, slices.Equal(asked, tc.merged), map[string]any{"merge_requests": asked, "want": tc.merged})
+
+	type departure struct {
+		Number             int
+		Head, Reason, Test string
+	}
+	departures := []departure{}
+	rows, err := h.database.Pool.Query(ctx, `select number, head, reason, test from merge_bot_staging_left where repo=$1 and staging=$2 order by number`, runtimeRepo, staging.ID)
+	if err == nil {
+		var d departure
+		_, err = pgx.ForEachRow(rows, []any{&d.Number, &d.Head, &d.Reason, &d.Test}, func() error {
+			departures = append(departures, d)
+			return nil
+		})
+	}
+	left := err == nil && len(departures) == len(tc.left)
+	for i, number := range tc.left {
+		if !left {
+			break
+		}
+		d := departures[i]
+		left = d.Number == number && d.Head == pulls[number-1].Head && d.Reason == mergebot.LeftConflict &&
+			strings.Contains(d.Test, runtimeMigration(number)) && strings.Contains(d.Test, runtimeMigration(1)) && strings.Contains(d.Test, "take a new number")
+	}
+	check("clashing-member-leaves-as-a-conflict-naming-both-files", unchecked, left, map[string]any{"departures": departures, "error": err, "want_left": tc.left})
+
+	want := []string{runtimeMigration(1)}
+	if !tc.compare {
+		want = append(want, runtimeMigration(2))
+	}
+	onMain := migrationsAt("refs/heads/main")
+	check("main-holds-the-migrations-of-the-merged", unchecked, slices.Equal(onMain, want), map[string]any{"main": onMain, "want": want})
+
+	type numberClash struct {
+		Number             int
+		Added, Held, Value string
+	}
+	comparisons, clashed := []string{}, false
+	for _, call := range h.workerRecorder.all() {
+		if call.Method != http.MethodPost || strings.SplitN(call.URL, "?", 2)[0] != "/v1/staging" {
+			continue
+		}
+		var request struct {
+			Base    string
+			Push    bool
+			Members []struct{ Number int }
+			Numbers *struct{ Dir, Pattern string }
+		}
+		var answer struct {
+			Numbers *struct {
+				Compared int
+				Clash    *numberClash
+			}
+		}
+		if json.Unmarshal([]byte(call.Body), &request) != nil || request.Numbers == nil {
+			continue
+		}
+		_ = json.Unmarshal([]byte(call.Answer), &answer)
+		numbers := []int{}
+		for _, m := range request.Members {
+			numbers = append(numbers, m.Number)
+		}
+		line := fmt.Sprintf("status=%d base=%s members=%v push=%t numbers=%+v", call.Status, request.Base, numbers, request.Push, *request.Numbers)
+		if answer.Numbers != nil {
+			line += fmt.Sprintf(" compared=%d", answer.Numbers.Compared)
+			if c := answer.Numbers.Clash; c != nil {
+				line += fmt.Sprintf(" clash=%+v", *c)
+				clashed = clashed || !request.Push && request.Numbers.Dir == runtimeMigrations && request.Numbers.Pattern == `^\d{14}_` &&
+					slices.Equal(numbers, []int{2}) && *c == numberClash{Number: 2, Added: runtimeMigration(2), Held: runtimeMigration(1), Value: "20270102020000_"}
+			}
+		}
+		comparisons = append(comparisons, line)
+	}
+	if tc.compare {
+		check("worker-finds-the-clash-of-2-with-main", unchecked, clashed, comparisons)
+	} else {
+		check("worker-asked-no-comparison", nil, len(comparisons) == 0, comparisons)
+	}
 }
 
 func runtimeGroupDecided(g mergebot.Group, heads int) bool {

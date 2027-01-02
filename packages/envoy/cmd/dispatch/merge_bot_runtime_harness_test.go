@@ -156,6 +156,8 @@ type runtimeScenario struct {
 	Overflowed                []int
 	NoRecordRow               []int
 	CompletedReadAgo          time.Duration
+	Adds                      map[int]map[string]string
+	Migrations                string
 }
 type mergeBotRuntime struct {
 	t                                                                *testing.T
@@ -350,9 +352,12 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 			head = h.pulls[other-1].Head
 			file = h.pullFile(other)
 		} else {
-			head = h.origin.Commit(t, h.work, parent, fmt.Sprintf("member %d", i+1), map[string]string{file: fmt.Sprintf("changed %d\n", i+1)})
+			changes := map[string]string{file: fmt.Sprintf("changed %d\n", i+1)}
+			maps.Copy(changes, scenario.Adds[i+1])
+			head = h.origin.Commit(t, h.work, parent, fmt.Sprintf("member %d", i+1), changes)
 		}
-		h.pulls = append(h.pulls, runtimePull{Number: i + 1, Head: head, BaseRef: baseRef, Files: []string{file}})
+		files := append([]string{file}, slices.Sorted(maps.Keys(scenario.Adds[i+1]))...)
+		h.pulls = append(h.pulls, runtimePull{Number: i + 1, Head: head, BaseRef: baseRef, Files: files})
 		run := runtimeRun{ID: int64(100 + i), SHA: head, Branch: h.headRef(i + 1), Event: "pull_request", Title: "pull request CI", Status: "completed", Conclusion: "success", Attempt: 1,
 			PullNumber: i + 1, BaseRef: baseRef, BaseSHA: parent}
 		h.runs[run.ID] = run
@@ -678,6 +683,9 @@ func (h *mergeBotRuntime) startServer() {
 	}
 	if h.scenario.CreateStaged {
 		env["DISPATCH_TEST_CREATE_STAGED"] = "1"
+	}
+	if h.scenario.Migrations != "" {
+		env["DISPATCH_MERGE_BOT_MIGRATIONS"] = h.scenario.Migrations
 	}
 	h.process = startDispatchProcessWith(h.t, h.database.Pool.Config().ConnString(), dispatchOptions{NATSURL: h.nats, SigningKey: "merge-bot-runtime-signing-key", Binary: h.binary, Env: env})
 	h.processes = append(h.processes, h.process)

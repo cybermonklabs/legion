@@ -546,7 +546,11 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			if len(parts) == 2 && parts[1] == "files" && method == http.MethodGet {
 				files := []any{}
 				for _, f := range p.Files {
-					files = append(files, map[string]any{"filename": f, "status": "modified"})
+					status := "modified"
+					if _, added := h.scenario.Adds[p.Number][f]; added {
+						status = "added"
+					}
+					files = append(files, map[string]any{"filename": f, "status": status})
 				}
 				return encode(files)
 			}
