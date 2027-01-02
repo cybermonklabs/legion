@@ -1698,6 +1698,7 @@ func (r *stepModelsLive) workflowOf(issue *stepModelsIssue, into any) {
 	if err != nil {
 		r.t.Fatal(err)
 	}
+	request.Header.Set("X-Dispatch-Test-Call", "1")
 	request.Header.Set("X-Dispatch-User", handoffRecordsUser)
 	status, answer := r.dispatch.do(request)
 	if status != http.StatusOK {
@@ -1963,6 +1964,7 @@ func (r *stepModelsLive) readWorkflow(ctx context.Context, issue *stepModelsIssu
 	if err != nil {
 		return err
 	}
+	request.Header.Set("X-Dispatch-Test-Call", "1")
 	request.Header.Set("X-Dispatch-User", handoffRecordsUser)
 	response, err := r.dispatch.client.Do(request)
 	if err != nil {

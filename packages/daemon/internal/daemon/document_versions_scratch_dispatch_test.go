@@ -187,6 +187,7 @@ func convertPlanFile(t *testing.T, baseURL, issueKey, plan, contentType string, 
 	if err != nil {
 		t.Fatalf("seed: build the upload onto %s: %v", issueKey, err)
 	}
+	request.Header.Set("X-Dispatch-Test-Call", "1")
 	request.Header.Set("Content-Type", contentType)
 	request.Header.Set("X-Dispatch-User", "smoke")
 	response, err := scratchDispatchClient.Do(request)
@@ -223,6 +224,7 @@ func scratchVersionAnswer(t *testing.T, d *scratchDispatch, artifactID string, n
 	if err != nil {
 		t.Fatalf("build the read of version %d of %s: %v", number, artifactID, err)
 	}
+	request.Header.Set("X-Dispatch-Test-Call", "1")
 	request.Header.Set("Authorization", "Bearer "+d.token)
 	response, err := scratchDispatchClient.Do(request)
 	if err != nil {

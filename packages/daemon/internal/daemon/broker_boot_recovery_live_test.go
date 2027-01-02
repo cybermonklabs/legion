@@ -307,6 +307,7 @@ func (r *bootRun) direct(method, path string, person bool, body any, want int) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	request.Header.Set("X-Dispatch-Test-Call", "1")
 	request.Header.Set("Content-Type", "application/json")
 	if person {
 		request.Header.Set("X-Dispatch-User", bootOperator)

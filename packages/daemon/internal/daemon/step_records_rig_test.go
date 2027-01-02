@@ -638,6 +638,7 @@ func (r *stepRecordsRig) dispatchRequest(method, path string, body any, header, 
 	if err != nil {
 		t.Fatal(err)
 	}
+	request.Header.Set("X-Dispatch-Test-Call", "1")
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set(header, value)
 	return r.send(request)
@@ -728,6 +729,7 @@ func personGet(client *http.Client, base, user, path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	request.Header.Set("X-Dispatch-Test-Call", "1")
 	request.Header.Set("X-Dispatch-User", user)
 	response, err := client.Do(request)
 	if err != nil {

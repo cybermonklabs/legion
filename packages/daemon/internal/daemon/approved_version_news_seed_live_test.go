@@ -415,6 +415,7 @@ func dispatchExchange(client *http.Client, base, method, path string, body any, 
 	if err != nil {
 		return 0, nil, err
 	}
+	request.Header.Set("X-Dispatch-Test-Call", "1")
 	request.Header.Set("Content-Type", "application/json")
 	identify(request)
 	response, err := client.Do(request)

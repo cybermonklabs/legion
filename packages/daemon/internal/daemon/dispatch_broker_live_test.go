@@ -341,6 +341,7 @@ func (r *dispatchBrokerRig) call(method, path string, person bool, body any, wan
 	if err != nil {
 		r.t.Fatal(err)
 	}
+	request.Header.Set("X-Dispatch-Test-Call", "1")
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}

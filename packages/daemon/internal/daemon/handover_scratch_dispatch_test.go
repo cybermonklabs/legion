@@ -88,6 +88,7 @@ func TestAHandOverReachesScratchDispatchAsOneEventCarryingTheTodoAndTheLabel(t *
 	if err != nil {
 		t.Fatal(err)
 	}
+	eventsRequest.Header.Set("X-Dispatch-Test-Call", "1")
 	eventsRequest.Header.Set("Authorization", "Bearer "+token)
 	eventsResponse, err := scratchDispatchClient.Do(eventsRequest)
 	if err != nil {

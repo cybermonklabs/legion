@@ -105,6 +105,7 @@ func dumpRead(base, path string, into any) error {
 	if err != nil {
 		return err
 	}
+	request.Header.Set("X-Dispatch-Test-Call", "1")
 	bearing(scratchAgentToken)(request)
 	response, err := scratchDispatchClient.Do(request)
 	if err != nil {

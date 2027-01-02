@@ -39,6 +39,7 @@ func (f *composedOutside) planRequest(label string, team composedTeam, issue, id
 	if err != nil {
 		f.t.Fatal(err)
 	}
+	request.Header.Set("X-Dispatch-Test-Call", "1")
 	request.Header.Set("Content-Type", "application/json")
 	return composedPlanWrite{label: label, request: request, client: f.clients[team.rig]}
 }
@@ -196,6 +197,7 @@ func (f *composedOutside) racePlanTakes(source scratchIssue, revision int64, fir
 		if err != nil {
 			f.t.Fatal(err)
 		}
+		request.Header.Set("X-Dispatch-Test-Call", "1")
 		request.Header.Set("Content-Type", "application/json")
 		pending[i] = make(chan composedPlanResponse, 1)
 		go (composedPlanWrite{request: request, client: f.clients[team.rig]}).send(pending[i])

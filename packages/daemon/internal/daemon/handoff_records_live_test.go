@@ -1966,6 +1966,7 @@ func (d *handoffDispatch) user(method, path string, body any, want int, into any
 	if err != nil {
 		d.t.Fatal(err)
 	}
+	request.Header.Set("X-Dispatch-Test-Call", "1")
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Dispatch-User", handoffRecordsUser)
 	status, answer := d.do(request)
@@ -1989,6 +1990,7 @@ func (d *handoffDispatch) agentPost(path string, body any) (int, []byte) {
 	if err != nil {
 		d.t.Fatal(err)
 	}
+	request.Header.Set("X-Dispatch-Test-Call", "1")
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer "+d.token)
 	return d.do(request)
@@ -2000,6 +2002,7 @@ func (d *handoffDispatch) agentGet(path string, into any) {
 	if err != nil {
 		d.t.Fatal(err)
 	}
+	request.Header.Set("X-Dispatch-Test-Call", "1")
 	request.Header.Set("Authorization", "Bearer "+d.token)
 	status, answer := d.do(request)
 	if status != http.StatusOK {

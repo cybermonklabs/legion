@@ -200,6 +200,7 @@ func TestOutboxPostsDespiteAnEditedCutDaemonMarkerAgainstScratchDispatch(t *test
 			if err != nil {
 				t.Fatal(err)
 			}
+			edit.Header.Set("X-Dispatch-Test-Call", "1")
 			edit.Header.Set("Authorization", "Bearer "+scratch.token)
 			edit.Header.Set("Content-Type", "application/json")
 			res, err := scratchDispatchClient.Do(edit)
@@ -1398,6 +1399,7 @@ func postEvents(t *testing.T, baseURL, token, issue string) []postEvent {
 	if err != nil {
 		t.Fatalf("create the events request: %v", err)
 	}
+	request.Header.Set("X-Dispatch-Test-Call", "1")
 	request.Header.Set("Authorization", "Bearer "+token)
 	response, err := scratchDispatchClient.Do(request)
 	if err != nil {
@@ -1771,6 +1773,7 @@ func createScratchDispatchIssue(t *testing.T, baseURL string, labels ...string) 
 		if err != nil {
 			t.Fatalf("create %s request: %v", path, err)
 		}
+		req.Header.Set("X-Dispatch-Test-Call", "1")
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Dispatch-User", "smoke")
 		response, err := scratchDispatchClient.Do(req)

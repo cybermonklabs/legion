@@ -494,6 +494,7 @@ func (f *composedOutside) callKeyedWith(client *http.Client, label, method, path
 	if err != nil {
 		f.t.Fatal(err)
 	}
+	request.Header.Set("X-Dispatch-Test-Call", "1")
 	request.Header.Set("Content-Type", "application/json")
 	if key != "" {
 		request.Header.Set("Idempotency-Key", key)

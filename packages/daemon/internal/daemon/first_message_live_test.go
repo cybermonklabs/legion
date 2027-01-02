@@ -329,6 +329,7 @@ func postFirstMessageComment(t *testing.T, base, issue string, role claim.Token,
 	if err != nil {
 		t.Fatal(err)
 	}
+	req.Header.Set("X-Dispatch-Test-Call", "1")
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Dispatch-User", "smoke")
 	res, err := http.DefaultClient.Do(req)

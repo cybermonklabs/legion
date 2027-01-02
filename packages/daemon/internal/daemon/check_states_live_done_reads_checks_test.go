@@ -147,6 +147,7 @@ func (d *statesDoneRun) mint(login string) string {
 	if err != nil {
 		d.t.Fatal(err)
 	}
+	req.Header.Set("X-Dispatch-Test-Call", "1")
 	req.Header.Set("X-Dispatch-User", login)
 	req.Header.Set("Content-Type", "application/json")
 	status, body := d.dispatch.do(req)

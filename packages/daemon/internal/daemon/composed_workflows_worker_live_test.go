@@ -878,6 +878,7 @@ func composedWorkerProcess(t *testing.T, output *json.Encoder) error {
 			if err != nil {
 				return 0, nil, nil, err
 			}
+			req.Header.Set("X-Dispatch-Test-Call", "1")
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set(dispatch.IdempotencyKeyHeader, key)
 			res, err := client.Do(req)

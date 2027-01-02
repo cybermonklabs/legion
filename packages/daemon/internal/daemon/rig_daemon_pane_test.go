@@ -192,6 +192,7 @@ func (d rigDispatch) call(method, path string, body, into any, want int) error {
 	if err != nil {
 		return err
 	}
+	request.Header.Set("X-Dispatch-Test-Call", "1")
 	request.Header.Set("Content-Type", "application/json")
 	if d.cookie == nil {
 		request.Header.Set("Authorization", "Bearer "+d.token)

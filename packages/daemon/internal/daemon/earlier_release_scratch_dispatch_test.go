@@ -83,6 +83,7 @@ func (r *earlierRelease) send(t *testing.T, method, path, key string, body map[s
 	if err != nil {
 		t.Fatal(err)
 	}
+	request.Header.Set("X-Dispatch-Test-Call", "1")
 	request.Header.Set("Content-Type", "application/json")
 	if key != "" {
 		request.Header.Set("Idempotency-Key", key)

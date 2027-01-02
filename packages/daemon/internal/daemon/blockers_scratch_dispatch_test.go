@@ -1057,6 +1057,7 @@ func dispatchCall(t *testing.T, baseURL, method, path string, body, into any) {
 	if err != nil {
 		t.Fatalf("build %s %s: %v", method, path, err)
 	}
+	request.Header.Set("X-Dispatch-Test-Call", "1")
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Dispatch-User", "smoke")
 	response, err := scratchDispatchClient.Do(request)

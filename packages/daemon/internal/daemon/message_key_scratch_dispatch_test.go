@@ -702,6 +702,7 @@ func daemonPostRequest(t *testing.T, d *scratchDispatch, issue, route, body, key
 	if err != nil {
 		t.Fatal(err)
 	}
+	request.Header.Set("X-Dispatch-Test-Call", "1")
 	request.Header.Set("Content-Type", "application/json")
 	if key != "" {
 		request.Header.Set("Idempotency-Key", key)
