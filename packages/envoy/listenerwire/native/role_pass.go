@@ -10,9 +10,10 @@ import (
 // answer a RoleLeaseRead.
 const RolePassReadSubject = "envoy.roles.v1.pass.read"
 
-// RolePassMailSubject is the subject on which the role service tells every listener that mail waits for a
-// role whose holder claimed it through a listener. Each of them hears it, and the one that delivers to
-// that session reads the mailbox. The word is a RolePassMail, and nobody answers it.
+// RolePassMailSubject is the subject on which the role service tells every listener of every project that mail
+// waits for a role whose holder claimed it through a listener. Each of them hears it, and the one that delivers
+// to that session reads the mailbox. An edge listener and the listener beside Dispatch do not hear it. The word
+// is a RolePassMail, and nobody answers it.
 const RolePassMailSubject = "envoy.roles.v1.pass.mail"
 
 // RolePassMail says that mail waits for a role, and which session holds it. It names no other project
