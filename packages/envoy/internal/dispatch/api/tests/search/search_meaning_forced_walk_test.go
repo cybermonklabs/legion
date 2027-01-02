@@ -367,6 +367,9 @@ func TestAColdGraphsWalkEndsAtItsShare(t *testing.T) {
 				defer mu.Unlock()
 				if core.MeaningItemSeenColdForTest(&seen) {
 					coldConn, coldShare = core.MeaningItemSeenConnForTest(&seen), core.MeaningItemSeenShareForTest(&seen)
+					mu.Unlock()
+					time.Sleep(500 * time.Millisecond)
+					mu.Lock()
 					return []string{fmt.Sprintf("select pg_sleep(%.3f)", (core.MeaningItemSeenShareForTest(&seen) + time.Second).Seconds())}
 				}
 				if core.MeaningItemSeenConnForTest(&seen) == coldConn && !coldTaken {
