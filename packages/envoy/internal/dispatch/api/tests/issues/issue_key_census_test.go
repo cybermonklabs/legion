@@ -59,8 +59,10 @@ var issueKeyPathAnswers = map[string]issueKeyPathAnswer{}
 // that POST /api/v2/going-runs records. The window waits for the detached work of the servers that
 // answered, and for the relay and the outbox; work they do not track is not judged. The path parts
 // cover the wildcards of the routes' paths, test hooks' included, and the body parts the fields of
-// their bodies, each part every eighth of its cases; TestTheIssueKeyCensusPartsHoldEveryRow
-// checks that the parts together run each case once and every row of the census.
+// their bodies, each part every eighth of its cases; TestTheIssueKeyCensusPartsHoldEveryRow builds
+// the cases again for each part, as the parts do, and checks that every build lists them in one
+// order under distinct names, that the parts together run each case once and that they hold every
+// row of the census.
 func TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart1(t *testing.T) {
 	runIssueKeyCensusPart(t, issueKeyPathCases, 1)
 }
@@ -182,22 +184,37 @@ func TestTheIssueKeyCensusPartsHoldEveryRow(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	held := map[string]bool{}
-	for _, cases := range [][]issueKeyCase{issueKeyPathCases(t, tour), issueKeyBodyCases(t, tour)} {
-		ran := make([]int, len(cases))
+	for _, build := range []func(*testing.T, *testserver.RouteTour) []issueKeyCase{issueKeyPathCases, issueKeyBodyCases} {
+		first := issueKeyCaseNames(build(t, tour))
+		ran := make(map[string]int, len(first))
+		for _, name := range first {
+			if _, twice := ran[name]; twice {
+				t.Errorf("two census cases are named %s", name)
+			}
+			ran[name] = 0
+		}
 		for part := 1; part <= issueKeyCensusParts; part++ {
-			for index := range cases {
+			cases := build(t, tour)
+			if names := issueKeyCaseNames(cases); !slices.Equal(names, first) {
+				at := 0
+				for at < min(len(names), len(first)) && names[at] == first[at] {
+					at++
+				}
+				t.Errorf("part %d built %d cases in another order than the first build of %d, from case %d on", part, len(names), len(first), at)
+			}
+			for index, c := range cases {
 				if issueKeyCensusPartOf(index) != part {
 					continue
 				}
-				ran[index]++
-				for _, row := range cases[index].rows {
+				ran[c.name]++
+				for _, row := range c.rows {
 					held[row] = true
 				}
 			}
 		}
-		for index, times := range ran {
-			if times != 1 {
-				t.Errorf("the census parts run the case %s %d times, want once", cases[index].name, times)
+		for _, name := range slices.Sorted(maps.Keys(ran)) {
+			if ran[name] != 1 {
+				t.Errorf("the census parts run the case %s %d times, want once", name, ran[name])
 			}
 		}
 	}
@@ -217,6 +234,14 @@ func TestTheIssueKeyCensusPartsHoldEveryRow(t *testing.T) {
 			t.Errorf("a census part runs a row for %s, which the census does not record as taking an issue key", name)
 		}
 	}
+}
+
+func issueKeyCaseNames(cases []issueKeyCase) []string {
+	names := make([]string, len(cases))
+	for index, c := range cases {
+		names[index] = c.name
+	}
+	return names
 }
 
 const issueKeyCensusParts = 8
@@ -348,7 +373,7 @@ func issueKeyPathCases(t *testing.T, tour *testserver.RouteTour) []issueKeyCase 
 		}})
 	}
 	for _, row := range pathRows {
-		cases = append(cases, issueKeyCase{name: row.Name(), rows: []string{row.Name()}, run: func(t *testing.T, issues *unbornIssues) {
+		cases = append(cases, issueKeyCase{name: row.caseName(), rows: []string{row.Name()}, run: func(t *testing.T, issues *unbornIssues) {
 			if row.base != nil {
 				issues.RunOnBase(t, row)
 				return
@@ -367,7 +392,7 @@ func issueKeyBodyCases(t *testing.T, _ *testserver.RouteTour) []issueKeyCase {
 		route: "PUT /api/v2/going-runs/{id}/plan-review", field: "rows[].values{}",
 		status: http.StatusBadRequest, code: "GOING_PLAN_REVIEW_INPUT",
 	}
-	cases := []issueKeyCase{{name: reviewRow.Name(), rows: []string{reviewRow.Name()}, run: func(t *testing.T, issues *unbornIssues) {
+	cases := []issueKeyCase{{name: reviewRow.caseName(), rows: []string{reviewRow.Name()}, run: func(t *testing.T, issues *unbornIssues) {
 		tour := issues.tour
 		w := testserver.NewCookieCommandWitness(t, tour.Database, false)
 		issue, blocker, replacement := tour.Issue(t), tour.Issue(t), tour.Issue(t)
@@ -407,7 +432,7 @@ func issueKeyBodyCases(t *testing.T, _ *testserver.RouteTour) []issueKeyCase {
 		}
 	}}}
 	for _, row := range issueKeyBodyRows() {
-		cases = append(cases, issueKeyCase{name: row.Name(), rows: []string{row.Name()}, run: func(t *testing.T, issues *unbornIssues) {
+		cases = append(cases, issueKeyCase{name: row.caseName(), rows: []string{row.Name()}, run: func(t *testing.T, issues *unbornIssues) {
 			issues.RunOnBase(t, row)
 		}})
 	}
@@ -602,7 +627,7 @@ type issueKeyRow struct {
 }
 
 func (row issueKeyRow) caseName() string {
-	return row.Name() + " " + row.code + " " + row.sender + " " + row.variant
+	return strings.TrimSpace(row.Name() + " " + row.code + " " + row.sender + " " + row.variant)
 }
 
 func (row issueKeyRow) Name() string { return row.route + " " + row.field }
