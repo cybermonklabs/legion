@@ -3,14 +3,18 @@
 package store
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
 func openOldCatalog(t *testing.T) oldCatalog {
@@ -29,10 +33,12 @@ func openOldCatalog(t *testing.T) oldCatalog {
 	changeRow(t, catalog.database, `update delivery_intents set post_kind = 'comment', post_id = (select id from comments order by id limit 1)`)
 	changeRow(t, catalog.database, `update word_questions set person = 'carol'`)
 	phase("special-rows")
+	measureWaits := recordFillWaits(t, catalog.database)
 	if err := catalog.database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
 	phase("initial-fill")
+	measureWaits()
 	for _, fill := range rowSecurityKeyFills() {
 		if !slices.Contains(stamped, fill.table) || slices.Contains(catalog.tables, fill.table) {
 			continue
@@ -376,5 +382,43 @@ func TestTheKeyFillCountsTheRowsWithoutTheirSourceAndNoneThatTookTheirMark(t *te
 	var took bool
 	if err := database.Pool.QueryRow(t.Context(), `select $2 = any(target_project_keys) from message_deliveries where message_id = $1`, reviewed, NobodyTarget).Scan(&took); err != nil || !took {
 		t.Errorf("the delivery took the mark of its message: %t (%v), want true, or the count of 0 says nothing", took, err)
+	}
+}
+
+type fillWaitProbe struct {
+	clock.Clock
+	mu           sync.Mutex
+	polls, other int
+	poll, wait   time.Duration
+}
+
+func (probe *fillWaitProbe) Sleep(ctx context.Context, duration time.Duration) error {
+	began := time.Now()
+	err := probe.Clock.Sleep(ctx, duration)
+	elapsed := time.Since(began)
+	probe.mu.Lock()
+	defer probe.mu.Unlock()
+	if duration == keyFillXidPoll {
+		probe.polls++
+		probe.poll += elapsed
+	} else {
+		probe.other++
+		probe.wait += elapsed
+	}
+	return err
+}
+
+func recordFillWaits(t *testing.T, database *Store) func() {
+	t.Helper()
+	previous := database.locking.Clock
+	probe := &fillWaitProbe{Clock: database.clk()}
+	database.locking.Clock = probe
+	began := time.Now()
+	return func() {
+		database.locking.Clock = previous
+		probe.mu.Lock()
+		defer probe.mu.Unlock()
+		t.Logf("FILL_WAITS wall=%s xid_polls=%d xid_wait=%s other_waits=%d other_time=%s",
+			time.Since(began), probe.polls, probe.poll, probe.other, probe.wait)
 	}
 }

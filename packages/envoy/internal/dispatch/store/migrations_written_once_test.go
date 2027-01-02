@@ -75,8 +75,10 @@ func TestARowWrittenBeforeItsTableIsStampedEndsWithTheLastKeys(t *testing.T) {
 	}
 	stamps("enable")
 	phase("enabled")
+	measureWaits := recordFillWaits(t, database)
 	fillRowSecurityKeys(t, database)
 	phase("filled")
+	measureWaits()
 	requireRowSecurityExpectedKeys(t, database, tables)
 	phase("expected-keys")
 	contentWant(t, database, `select string_agg(coalesce(subject_project, array_to_string(target_project_keys, ',')), ' ' order by seq) from events where seq in (900001, 900002)`, "SEEDB *")
