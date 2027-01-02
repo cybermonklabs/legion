@@ -394,6 +394,24 @@ go_test_part(
 )
 
 # keep
+go_test_part(
+    name = "daemon_drain_measure_test",
+    size = "medium",
+    of = "daemon_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheConsumerDrainsCommentsWhileItsAgentInATurnHoldsItsAnswer"]),
+        "-drain-facts=60",
+    ],
+    deadline = 600,
+    shared = True,
+    tools = [
+        "jj",
+        "tmux",
+    ],
+)
+
+# keep
 go_tagged_inner(
     name = "rig_binary",
     of = "daemon_test",
