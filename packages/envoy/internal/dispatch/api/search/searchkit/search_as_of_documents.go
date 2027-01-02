@@ -13,8 +13,6 @@ const searchAsOfPhrase = `(
          where regexp_replace(querytree(q.tsq), '''(?:[^'']|'''')*''', '', 'g') !~ '\|'
          order by regexp_count(found[1], ' <') limit 1)`
 
-// searchAsOfDocumentWords reads the documents that hold the words of the question, each with those words and their
-// places. It names the phrase with the fewest words, if every answer must hold one: a question with OR names none.
 func searchAsOfDocumentWords(cut string) string {
 	return `(select v.* from q cross join lateral dispatch_document_words(
         ` + searchAsOfWordsOf("q.tsq::text") + `,

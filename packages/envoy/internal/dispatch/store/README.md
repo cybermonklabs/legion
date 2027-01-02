@@ -1814,6 +1814,8 @@ End the savepoint of a failed statement with `store.RollbackAndRelease`, because
 `document_words` holds a row for each word of a document's newest version, with the places of the word there.
 A search at a past time that needs the places of a few words in thousands of documents reads the rows of those words alone, where `document_search.search` gives it the whole word list of each document.
 The index of `document_search` still finds the documents, for the whole question at once, and the rows give the places of its words in those documents only (`dispatch_document_words`).
+Where every answer must hold a phrase, the rows of the phrase's words are read first, and those of the other words only for the documents that hold it.
+With several phrases it is the one with the fewest words, and a question with OR names none.
 A document whose rows do not count is answered with its own word list, so no answer waits for the background step.
 
 - The rows of a document share a number, `no`, which `document_search.words_no` names.
