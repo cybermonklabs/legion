@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/rows"
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 )
@@ -42,10 +43,11 @@ var errUnwritten = errors.New("Oh My Pi did not say that it has written the turn
 // RoleText is the file with the role's text. Model is the model, or empty for the one of Oh My Pi's own
 // settings. ToolServers are the tool servers that the agent gets beside those of its own settings.
 //
-// Oh My Pi keeps its conversation in the sessions database, because the launcher does not see the files in the
-// home of a role. Sessions is the URL by which the launcher itself reaches that database, where the launcher
-// serves the role's way to it. Without it, the launcher reads the URL from the file that the environment
-// names for Oh My Pi.
+// The environment says whether Oh My Pi keeps its conversation in the sessions database or in a file. SeesFiles is
+// true where the launcher sees the files in the home of the role, as in a tmux pane. In a pod it does not, so there
+// the conversation must be in the database. Sessions is the URL by which the launcher itself reaches that database,
+// where the launcher serves the role's way to it. Without it, the launcher reads the URL from the file that the
+// environment names for Oh My Pi.
 type Settings struct {
 	Program     []string
 	Environment []string
@@ -55,15 +57,18 @@ type Settings struct {
 	Model       string
 	ToolServers []acp.McpServer
 	Sessions    string
+	SeesFiles   bool
 }
 
 // OhMyPi is Oh My Pi, for one run. The launcher reaches the sessions database by databaseURL, or by the URL in
-// databaseFile when that is empty.
+// databaseFile when that is empty. When sessionsDir is not empty, the conversation is in a file below it instead.
 type OhMyPi struct {
 	settings     Settings
 	agentDir     string
 	databaseURL  string
 	databaseFile string
+	sessionsDir  string
+	disk         rows.Disk
 
 	mu        sync.Mutex
 	conn      *acpclient.Conn
@@ -98,14 +103,23 @@ func Prepare(settings Settings) (*OhMyPi, error) {
 	if err != nil {
 		return nil, err
 	}
-	file := env[ompsessions.DSNFileVariable]
+	o := &OhMyPi{settings: settings, agentDir: agentDir, disk: rows.Disk{Sync: rows.Sync}, read: map[string]bool{}, paid: map[string]bool{}}
+	storage := env[ompsessions.StorageVariable]
+	if storage == ompsessions.FileStorage && settings.SeesFiles {
+		if o.sessionsDir, err = ompdirs.SessionsDir(env, settings.Directory); err != nil {
+			return nil, err
+		}
+		return o, nil
+	}
+	o.databaseURL, o.databaseFile = settings.Sessions, env[ompsessions.DSNFileVariable]
 	switch {
-	case env[ompsessions.StorageVariable] != ompsessions.SQLStorage:
-		return nil, fmt.Errorf("the launcher reads a conversation of Oh My Pi only in the sessions database, and this start does not have %s=%s", ompsessions.StorageVariable, ompsessions.SQLStorage)
-	case settings.Sessions == "" && file == "":
+	case storage != ompsessions.SQLStorage:
+		return nil, fmt.Errorf("the launcher cannot read the conversation of Oh My Pi where this start keeps it, %s=%s: it needs %s, or in a tmux pane also %s",
+			ompsessions.StorageVariable, storage, ompsessions.SQLStorage, ompsessions.FileStorage)
+	case o.databaseURL == "" && o.databaseFile == "":
 		return nil, fmt.Errorf("%s=%s, and %s names no file", ompsessions.StorageVariable, ompsessions.SQLStorage, ompsessions.DSNFileVariable)
 	}
-	return &OhMyPi{settings: settings, agentDir: agentDir, databaseURL: settings.Sessions, databaseFile: file, read: map[string]bool{}, paid: map[string]bool{}}, nil
+	return o, nil
 }
 
 // Skills names Oh My Pi's own directory of skills.
@@ -180,13 +194,43 @@ func (o *OhMyPi) Settle(ctx context.Context) error {
 // Capabilities ask for the turns that Oh My Pi starts itself. Without the flag it holds each of them back
 // until the next prompt.
 func (o *OhMyPi) Capabilities() acp.ClientCapabilities {
-	return acp.ClientCapabilities{Meta: acp.Meta{"omp": json.RawMessage(`{"agentTurns":true}`)}}
+	return acp.ClientCapabilities{Meta: acp.Meta{"omp": json.RawMessage(`{"agentTurns":true,"agentMessageCalls":true}`)}}
+}
+
+// Forks is true for an Oh My Pi that can answer a side question aside. An older one offers session/fork too, and opens
+// a whole second agent with it.
+func (o *OhMyPi) Forks(offered *acp.SessionForkCapabilities) bool {
+	return offered != nil && aside(offered.Meta)
+}
+
+// Fork gives an aside, which answers as /btw does in the terminal: the same model, with tools that only read. Oh My Pi
+// saves nothing of it.
+func (o *OhMyPi) Fork(ctx context.Context, session *acpclient.Session) (*acpclient.Session, acp.UnstableForkSessionResponse, error) {
+	meta, err := acp.NewMeta(map[string]any{"omp": map[string]any{"aside": true}})
+	if err != nil {
+		return nil, acp.UnstableForkSessionResponse{}, err
+	}
+	copied, answer, err := session.Fork(ctx, acp.UnstableForkSessionRequest{Cwd: o.settings.Directory, McpServers: []acp.McpServer{}, Meta: meta})
+	if err != nil || aside(answer.Meta) {
+		return copied, answer, err
+	}
+	return nil, answer, errors.Join(errors.New("Oh My Pi opened a whole session for a side question"), copied.Close(ctx))
+}
+
+func aside(meta acp.Meta) bool {
+	var omp struct {
+		Aside bool `json:"aside"`
+	}
+	return meta.Get("omp", &omp) == nil && omp.Aside
 }
 
 // Withholds names /plan, which turns the plan mode of Oh My Pi 19 on. Oh My Pi 18 has no such command.
 func (o *OhMyPi) Withholds() map[string]string {
 	return map[string]string{"plan": legionacp.ReasonPlanMode}
 }
+
+// PlanSetting names the mode, which has the plan mode as one of its values.
+func (o *OhMyPi) PlanSetting() acp.SessionConfigId { return "mode" }
 
 // Asks is false: Oh My Pi does not say when it asks the model, so each of its turns counts as asking it.
 func (o *OhMyPi) Asks() bool { return false }
@@ -200,6 +244,11 @@ func (o *OhMyPi) Takes(block acp.ContentBlock) bool {
 // it right behind that prompt. After a command of its own, it asks the model with it at once, and sends no client the
 // answer.
 func (o *OhMyPi) Keeps() bool { return true }
+
+// Joins is true: Oh My Pi keeps one text of each request, and its pictures behind that. Under session/load it gives each
+// message a new ID, and names the runner's own ID beside it. An older Oh My Pi does not. One with cursors then still says
+// which message it is, by its row (SentAt), except for a message that went into a turn that ran: that has no cursor.
+func (o *OhMyPi) Joins() bool { return true }
 
 // Update says nothing: the lines of Oh My Pi say which turns it starts itself and which jobs run.
 func (o *OhMyPi) Update(acpclient.Update) agentrun.Signal { return agentrun.Signal{} }

@@ -125,7 +125,7 @@ func TestAnEventOnDispatchsFormThatNamesNoItemLeavesTheOthers(t *testing.T) {
 			{"at the present", t.Context()},
 			{"at a cut", asof.WithCut(t.Context(), asof.CutAt(at.Add(time.Minute)))},
 		} {
-			items, err := List(read.ctx, f.database.Pool, *model.ServerViewer, answersReader, at.Add(-time.Minute), false)
+			items, err := List(read.ctx, f.database.Pool, *model.ServerViewer, answersReader, at.Add(-time.Minute), false, false)
 			if err != nil {
 				t.Fatalf("list the reader's answers %s: %v", read.name, err)
 			}
@@ -192,7 +192,7 @@ func TestACommentOnDispatchsFormThatMentionsItsSessionKeepsThatRelation(t *testi
 	f.commentCreated(onForm, form)
 	f.send()
 
-	items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, f.now.Add(-72*time.Hour), false)
+	items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, f.now.Add(-72*time.Hour), false, false)
 	if err != nil {
 		t.Fatal(err)
 	}

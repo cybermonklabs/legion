@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -292,7 +291,7 @@ func atCommitDrivers() map[string]func(t *testing.T) testserver.AtCommitCase {
 					apitest.SessionAddressee(apitest.AtCommitRouted): "route",
 					apitest.SessionAddressee(atCommitAsker):          "follower",
 				}},
-				{Event: w.Written(t, "message.created", since), Want: map[apitest.AtCommitAddressee]string{apitest.SessionAddressee(apitest.AtCommitRouted): "route"}},
+				{Event: w.Written(t, "comment.created", since), Want: map[apitest.AtCommitAddressee]string{apitest.SessionAddressee(apitest.AtCommitRouted): "route"}},
 			}}
 		},
 		"a close that opens and withdraws a question of its unsettled spec": func(t *testing.T) testserver.AtCommitCase {
@@ -442,25 +441,11 @@ func atCommitClaimed(eventType string) func(t *testing.T) testserver.AtCommitCas
 		case "ask.handed_back":
 			w.RequestApproval(t, spec, "alice")
 			event = w.HandBack(t, key, spec, "alice")
-		case "message.created":
-			since := w.Since(t)
-			w.Message(t, key, map[string]any{"body": "Status, please."}, "alice")
-			event = w.Written(t, eventType, since)
+		case "message.created", "message.edited", "message.deleted":
+			event = atCommitMessage(t, w, key, eventType, nil)
 		case "message.answered":
 			root := w.Message(t, key, map[string]any{"body": "Status, please."}, "alice")
-			since := w.Since(t)
-			w.Message(t, key, map[string]any{"body": "And the date.", "in_reply_to": root}, "alice")
-			event = w.Written(t, eventType, since)
-		case "message.edited":
-			message := w.Message(t, key, map[string]any{"body": "Status, please."}, "alice")
-			since := w.Since(t)
-			w.Must(t, http.MethodPatch, "/api/v1/messages/"+message, map[string]any{"body": "Status and date, please."}, "alice")
-			event = w.Written(t, eventType, since)
-		case "message.deleted":
-			message := w.Message(t, key, map[string]any{"body": "Status, please."}, "alice")
-			since := w.Since(t)
-			w.Must(t, http.MethodDelete, "/api/v1/messages/"+message, nil, "alice")
-			event = w.Written(t, eventType, since)
+			event = atCommitMessage(t, w, key, eventType, &root)
 		default:
 			event = w.ActOnComment(t, eventType, func() string {
 				return w.Comment(t, comments, map[string]any{"body": "Is this on track?"}, "alice")
@@ -523,10 +508,10 @@ func atCommitNodeOperation(t *testing.T, w *testserver.AtCommitWorld, key string
 
 func atCommitProposal(t *testing.T, w *testserver.AtCommitWorld, key, actor string) (event int64, node atCommitNode) {
 	t.Helper()
-	source := w.Message(t, key, map[string]any{"body": "Every write keeps its order."}, "alice")
+	source := w.Comment(t, "/api/v1/issues/"+key+"/comments", map[string]any{"body": "Every write keeps its order."}, "alice")
 	since := w.Since(t)
 	node = atCommitNodeOperation(t, w, key, map[string]any{
-		"op": "create", "kind": "requirement", "text": "Writes keep their order.", "under": "dispatch://" + key + "/message/" + source,
+		"op": "create", "kind": "requirement", "text": "Writes keep their order.", "under": "dispatch://" + key + "/comment/" + source,
 	}, actor)
 	return w.Written(t, "node.changed", since), node
 }
@@ -578,37 +563,21 @@ func atCommitRootAuthor(eventType string) func(t *testing.T) testserver.AtCommit
 	}
 }
 
-// No route writes a replying message.created, so this fixture uses the server's broker.
+// No route writes a message event, so this fixture uses the server's broker.
+func atCommitMessage(t *testing.T, w *testserver.AtCommitWorld, key, eventType string, inReplyTo *string) int64 {
+	t.Helper()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	return w.BrokerAppend(t, core.OwnerEventForTest(core.IssueOwnerForTest(key), eventType, alice, model.MessageEventPayload{Message: model.Message{
+		ID: uuid.NewString(), IssueKey: &key, Author: alice, Body: "Thanks.", InReplyTo: inReplyTo, CreatedAt: time.Now().UTC(),
+	}}))
+}
+
 func atCommitRepliedMessage(eventType string) func(t *testing.T) testserver.AtCommitCase {
 	return func(t *testing.T) testserver.AtCommitCase {
 		w := newAtCommitWorld(t, testserver.TestServerOptions{})
 		key, _ := w.Issue(t)
 		root := w.Message(t, key, map[string]any{"body": "Status: green."}, atCommitAuthor)
-		reply := map[string]any{"body": "Thanks.", "in_reply_to": root}
-		var event int64
-		switch eventType {
-		case "message.created":
-			alice := model.Actor{Kind: "user", ID: "alice"}
-			message := model.Message{
-				ID: uuid.NewString(), IssueKey: &key, Author: alice, Body: "Thanks.", InReplyTo: &root, CreatedAt: time.Now().UTC(),
-			}
-			event = w.BrokerAppend(t, conversationkit.MessageEvent(message, model.MessageCreated, alice,
-				conversationkit.MessageReplyThread{ReplyBody: conversationkit.MessageReplyPreview("Status: green.")}.Payload(message, model.ReferenceChanges{})))
-		case "message.answered":
-			since := w.Since(t)
-			w.Message(t, key, reply, "alice")
-			event = w.Written(t, eventType, since)
-		case "message.edited":
-			id := w.Message(t, key, reply, "alice")
-			since := w.Since(t)
-			w.Must(t, http.MethodPatch, "/api/v1/messages/"+id, map[string]any{"body": "Thanks, noted."}, "alice")
-			event = w.Written(t, eventType, since)
-		case "message.deleted":
-			id := w.Message(t, key, reply, "alice")
-			since := w.Since(t)
-			w.Must(t, http.MethodDelete, "/api/v1/messages/"+id, nil, "alice")
-			event = w.Written(t, eventType, since)
-		}
+		event := atCommitMessage(t, w, key, eventType, &root)
 		return w.Of(event, map[apitest.AtCommitAddressee]string{apitest.SessionAddressee(atCommitAuthor): "author"})
 	}
 }

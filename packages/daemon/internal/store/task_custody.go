@@ -524,6 +524,12 @@ func (s *Store) TaskLaunches(ctx context.Context, issue, task string) ([]SavedTa
 	return taskLaunchList(ctx, s.pool, `where l.issue = $1 and l.task_key = $2`, issue, task)
 }
 
+// OwedTurnLaunches reads the launches of the issue's tasks that name the process of a turn that their agent still owes.
+func (s *Store) OwedTurnLaunches(ctx context.Context, issue string, tasks []string) ([]SavedTaskLaunch, error) {
+	return taskLaunchList(ctx, s.pool, `where l.issue = $1 and l.task_key = any($2) and exists (select 1 from claims c
+		where c.token = l.claim_token and (c.session_run->>'owedTurnGeneration')::bigint = l.process_generation)`, issue, tasks)
+}
+
 // PodPlaceLaunches reads the issue's launches whose claim has the name of a free place of its pod (claim.PodPlace),
 // the newest launch of each claim first.
 func (s *Store) PodPlaceLaunches(ctx context.Context, issue string) ([]SavedTaskLaunch, error) {
@@ -701,6 +707,42 @@ func (s *Store) TaskClaimsHeld(ctx context.Context, tokens []claim.Token) (map[c
 	})
 }
 
+// RetroAgent names the agent of an open retro on one issue.
+type RetroAgent struct {
+	Issue string
+	Agent claim.Token
+}
+
+// OpenRetroAgents reads which of tokens are the agent of an open retro, a retro after the close or the retro of a plan
+// task that has not ended, on each issue, from the open retros the workflow reads (retro_lifecycles). It maps each
+// such issue and agent to the time that its first open retro there opened. Only the failure fact of the agent's claim
+// ends such a retro without its report, and the workflow ends only the open retros of the claim's own issue
+// (endRetroOfFailedClaim).
+func (s *Store) OpenRetroAgents(ctx context.Context, tokens []claim.Token) (map[RetroAgent]time.Time, error) {
+	names := make([]string, len(tokens))
+	for i, token := range tokens {
+		names[i] = string(token)
+	}
+	return ReadOnly(ctx, s.pool, "read the claims that work an open retro", func(ctx context.Context, tx pgx.Tx) (map[RetroAgent]time.Time, error) {
+		rows, err := tx.Query(ctx, `select issue, agent, min(opened_at) from retro_lifecycles
+			where agent = any($1::text[]) and opened_at is not null and ended_at is null group by issue, agent`, names)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		agents := map[RetroAgent]time.Time{}
+		for rows.Next() {
+			var issue, agent string
+			var opened time.Time
+			if err := rows.Scan(&issue, &agent, &opened); err != nil {
+				return nil, err
+			}
+			agents[RetroAgent{Issue: issue, Agent: claim.Token(agent)}] = opened
+		}
+		return agents, rows.Err()
+	})
+}
+
 func (s *Store) AdmitTaskClaim(ctx context.Context, c supervise.Claim) error {
 	_, err := s.PutClaim(ctx, c)
 	return err
@@ -743,7 +785,8 @@ func (s *Store) ClearUnstartedTaskProcess(ctx context.Context, saved SavedTaskLa
 // FollowTaskSession moves a launch that has no recorded process to the generation and process its
 // claim now holds the launch's session at, and returns the launch as stored. An import leaves a
 // launch at generation 0 where the previous daemon recorded no process for it, and the process that
-// resumes its session has a generation of its own.
+// resumes its session has a generation of its own. A launch at generation 0 stays there while its claim has no
+// process: bound to a generation without a process, it would wait for an end that nothing can prove.
 func (s *Store) FollowTaskSession(ctx context.Context, saved SavedTaskLaunch) (SavedTaskLaunch, error) {
 	var followed SavedTaskLaunch
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -752,6 +795,7 @@ func (s *Store) FollowTaskSession(ctx context.Context, saved SavedTaskLaunch) (S
 			) update task_agent_launches l set process_generation = c.generation, process_locator = c.locator, prepared_pod = null
 			from worker c where c.token = l.claim_token and c.issue = l.issue and c.session = l.session and l.session <> ''
 			and l.process_generation < c.generation and l.process_locator is null and l.ended_at is null
+			and (l.process_generation > 0 or c.locator is not null)
 			and l.issue = $1 and l.attempt = $2::uuid and l.launch = $3 and l.binding_id = $4::uuid`,
 			saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, saved.Claim); err != nil {
 			return err
@@ -1176,6 +1220,13 @@ func saveTaskClaimProcess(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bo
 		err := tx.QueryRow(ctx, `select token from claims where token = $1 and generation = $2 and locator is null for update`,
 			c.Token, c.Generation).Scan(&held)
 		if errors.Is(err, pgx.ErrNoRows) {
+			stored, err := lockedClaim(ctx, tx, c)
+			if err != nil {
+				return false, err
+			}
+			if c.Generation < stored.generation {
+				return false, staleWriter(c, stored)
+			}
 			return false, ErrTaskCustodyChanged
 		}
 		if err != nil {

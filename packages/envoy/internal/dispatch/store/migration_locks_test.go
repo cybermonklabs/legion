@@ -23,7 +23,7 @@ import (
 // holds: at the end of its transaction, or while it waits for a holder where it builds or drops an index concurrently,
 // which no transaction may. None takes ACCESS EXCLUSIVE on a relation of the held list, the tables that long reads hold,
 // but those that testdata/lock_form_migrations.txt names. Each of these also runs behind a holder of each relation whose
-// saves or reads it holds up, and has to show one of the two lock forms (lockTrace).
+// saves or reads it holds up, and has to show one of the lock forms (lockTrace).
 func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -33,6 +33,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Fatal(err)
 	}
 	lockForms := readBusyTables(string(formList))
+	var refusedAtOnce []string
+	for line := range strings.Lines(string(formList)) {
+		if fields := strings.Fields(line); len(fields) == 2 && fields[1] == "nowait" {
+			refusedAtOnce = append(refusedAtOnce, fields[0])
+		}
+	}
 
 	allMigrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
 	if err != nil {
@@ -62,6 +68,21 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		},
 		"20261230231800_merge_window_repairs_read_owed": {
 			"merge_window_repairs": {"AccessExclusiveLock"},
+		},
+		"20261229071434_document_block_text_ranges": {
+			"document_block_history":    {"AccessExclusiveLock"},
+			"document_block_text_store": {"ShareUpdateExclusiveLock"},
+		},
+		"20261229071433_document_block_texts_kept_text": {
+			"document_block_texts": {"AccessExclusiveLock", "ShareRowExclusiveLock", "ShareUpdateExclusiveLock"},
+		},
+		"20261229071435_document_block_text_version_key": {
+			"artifact_versions":    {"ShareRowExclusiveLock"},
+			"document_block_texts": {"ShareRowExclusiveLock"},
+		},
+		"20261229071436_document_block_text_validate_key": {
+			"artifact_versions":    {"RowShareLock"},
+			"document_block_texts": {"ShareUpdateExclusiveLock"},
 		},
 		"20261231234500_event_actor_reader": {},
 		"20261231202300_graph_edges_block_membership": {
@@ -124,6 +145,35 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"events": {"AccessExclusiveLock", "ShareRowExclusiveLock"},
 		},
 		"20270101230813_drop_event_delivery_rollout": {},
+		"20270102051855_graph_tuples_moved_links_in": {
+			"graph_tuples": {"ShareUpdateExclusiveLock"},
+		},
+	}
+
+	wantAboveAccessRead["20261230200008_comments_broadcast_id_fkey"] = map[string][]string{
+		"broadcasts": {"ShareRowExclusiveLock"},
+		"comments":   {"ShareRowExclusiveLock"},
+	}
+	wantAboveAccessRead["20261230200016_comments_moved"] = map[string][]string{
+		"comments": {"AccessExclusiveLock"},
+	}
+	wantAboveAccessRead["20261230200017_comments_answer_target"] = map[string][]string{
+		"comments": {"AccessExclusiveLock"},
+	}
+	wantAboveAccessRead["20270101182000_comment_note"] = map[string][]string{
+		"comments": {"AccessExclusiveLock", "ShareUpdateExclusiveLock"},
+	}
+	wantAboveAccessRead["20261230200104_message_bridge"] = map[string][]string{
+		"ask_rewrites":                {"ShareRowExclusiveLock"},
+		"comment_deliveries":          {"ShareRowExclusiveLock"},
+		"comments":                    {"ShareRowExclusiveLock"},
+		"going_request_posts":         {"ShareRowExclusiveLock"},
+		"item_person_mentions":        {"ShareRowExclusiveLock"},
+		"message_deliveries":          {"ShareRowExclusiveLock"},
+		"message_send_request_keys":   {"ShareRowExclusiveLock"},
+		"messages":                    {"ShareRowExclusiveLock"},
+		"post_body_history":           {"ShareRowExclusiveLock"},
+		"user_agent_thread_dismissed": {"ShareRowExclusiveLock"},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))
@@ -251,7 +301,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := heldRelationLockErrors(controlLocks, existingRelations, heldRelations); !slices.Equal(got, []string{"comments"}) {
+	if got := heldRelationLockErrors(controlLocks, existingRelations, nil, heldRelations); !slices.Equal(got, []string{"comments"}) {
 		t.Fatalf("a transaction that alters comments and reads messages violates the rule on %v, want [comments]; its locks: %v", got, controlLocks)
 	}
 	if err := control.Rollback(ctx); err != nil {
@@ -276,7 +326,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		for relation := range standing {
 			existing[relation] = true
 		}
-		for _, relation := range heldRelationLockErrors(locks, existing, heldRelations) {
+		dropped := droppedRelations(t, ctx, runnerConn, standing)
+		for _, relation := range heldRelationLockErrors(locks, existing, dropped, heldRelations) {
 			t.Errorf("%s took AccessExclusiveLock on held relation %s beside another existing relation", name, relation)
 		}
 		aboveRead := map[string][]string{}
@@ -331,6 +382,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 
 		if !m.NonTransactional {
 			if slices.Contains(lockForms, m.Name) {
+				probe.atOnce = slices.Contains(refusedAtOnce, m.Name)
 				failures := probe.failures(t, m.SQL, standing)
 				for _, failure := range failures[:min(len(failures), 3)] {
 					t.Errorf("%s %s", m.Name, failure)

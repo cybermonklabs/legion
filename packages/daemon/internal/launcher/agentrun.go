@@ -323,13 +323,15 @@ func (h *agentHost) runIn(directory string) func(ctx context.Context, argv, env 
 	}
 }
 
-// modelRoute makes the model route of a role on Claude Code, and the environment that belongs to it. The file of
-// its settings lies in dir, the private directory of the generation, which the next start clears.
+// modelRoute makes the model route of a role on Claude Code, and the environment that belongs to it. The files of
+// its settings lie in dir, the private directory of the generation, which the next start clears.
 func (h *agentHost) modelRoute(ctx context.Context, settings agentrun.Settings, dir string) (claudelaunch.ModelRouteSettings, []string, error) {
 	route, env, err := claudelaunch.PrepareModelRouteOfRole(
 		ctx, settings.Environment, onRealRoot(cmp.Or(h.m.cfg.RolesDir, h.m.private), dir), h.runIn(settings.Directory))
-	if route.File != "" {
-		route.File = filepath.Join(h.m.roleDir(h.generation, dir), filepath.Base(route.File))
+	for _, file := range []*string{&route.File, &route.QuietFile} {
+		if *file != "" {
+			*file = filepath.Join(h.m.roleDir(h.generation, dir), filepath.Base(*file))
+		}
 	}
 	return route, env, err
 }
@@ -494,7 +496,8 @@ func (d *agentDaemon) Changed(state agentrun.State) {
 		d.active.agentRun = nil
 	} else {
 		d.active.agentRun = &shimwire.LauncherAgent{Session: state.Conversation, Conversation: state.Conversation, Turn: state.Turn,
-			EndsUnsent: state.EndsUnsent, Compacting: state.Compacting, Unasked: state.Unasked, Unsaved: d.active.unsaved}
+			EndsUnsent: state.EndsUnsent, Compacting: state.Compacting, Unasked: state.Unasked, Stopped: state.Stopped,
+			Unsaved: d.active.unsaved}
 	}
 	d.active.keeper.follow(state.Conversation)
 	d.active.agentOpened = true
@@ -687,6 +690,7 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 		SkillInstaller: order.SkillInstaller,
 		RoleType:       order.RoleType,
 		NewTries:       order.NewTries,
+		CutTurn:        order.CutTurn,
 		Limits: agentrun.CallLimits{
 			Tool:  time.Duration(order.CallLimits.ToolSeconds) * time.Second,
 			Wait:  time.Duration(order.CallLimits.WaitSeconds) * time.Second,
@@ -761,6 +765,7 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 			Model:       order.Model,
 			ToolServers: servers,
 			Sessions:    sessions,
+			SeesFiles:   m.inPane(),
 		})
 	default:
 		err = fmt.Errorf("this launcher runs no agent program %q; it runs %q", order.Program, agentPrograms)

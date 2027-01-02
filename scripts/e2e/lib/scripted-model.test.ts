@@ -124,6 +124,16 @@ test("the place in the list is in the conversation, so a restart of the model lo
   ]);
 });
 
+test("a step with `until` is given again only until those words came", async () => {
+  const { agent } = world({
+    implementer: [{ say: "idle", times: 1000, until: "Plan version 2" }, { bash: "b" }],
+  });
+  const one = agent(roleText("implementer"));
+  expect((await one.prompt("Go.")).text).toStartWith("idle");
+  expect((await one.prompt("Another message.")).text).toStartWith("idle");
+  expect((await one.prompt("Plan version 2: do it.")).input).toEqual({ command: "b" });
+});
+
 test("a slot, a role and an agent without a role each have a list, and a new list counts at once", async () => {
   const { agent, write } = world({
     "tester-2": [{ say: "the second tester" }],
