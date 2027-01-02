@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `dispatch plan register --help` says that each cancellation gives the task ID and the reason,
+  and that the new version can have no tasks. The cancellation help explains which commit the
+  archive must retain, including pushed work before a report or pull request exists. It also says
+  who can register the version before and after a team takes the issue's task @plan.
+time: 2027-01-02T07:27:59Z
+custom:
+  Issue: INFRA-3570

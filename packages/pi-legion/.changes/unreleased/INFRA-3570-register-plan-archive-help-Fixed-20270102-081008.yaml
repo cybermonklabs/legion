@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The cancellation help of `register_plan` explains which commit the archive must retain,
+  including pushed work before a report or pull request exists.
+time: 2027-01-02T08:10:08Z
+custom:
+  Issue: INFRA-3570

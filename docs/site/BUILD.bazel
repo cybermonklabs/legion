@@ -175,6 +175,7 @@ exports_files(
 exports_files(
     [
         "src/content/docs/dispatch/for-agents.md",
+        "src/content/docs/legion/troubleshooting.md",
     ],
     visibility = [
         "//packages/envoy-client:__pkg__",
