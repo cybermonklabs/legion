@@ -167,6 +167,10 @@ _STANDING_WAITS = {
     "daemon_standing_waits_live_sequence_test": "TestStandingWaitsLiveSequence",
 }
 
+_RETAINED_WAIT_END_LOG = {
+    "daemon_retained_wait_deadline_end_log_test": "TestARetainedWaitEndedAtItsDeadlineAfterTheImportLogsItsEndOnce",
+}
+
 PART_TESTS = (
     _PLUGIN_PACK
     + _KEPT_PROPERTY
@@ -193,6 +197,7 @@ PART_TESTS = (
     + sorted(_ATTESTATION.values())
     + sorted(_STOPPED_WAITS.values())
     + sorted(_STANDING_WAITS.values())
+    + sorted(_RETAINED_WAIT_END_LOG.values())
     + sorted(_MSGID_CLOSURE.values())
 )
 
@@ -681,6 +686,33 @@ def daemon_test_parts(daemon_test_env):
         )
 
     for name, test in _STANDING_WAITS.items():
+        go_test_part(
+            name = name,
+            size = "small",
+            timeout = "short",
+            of = "daemon_test",
+            args = [
+                "-test.run",
+                anchored([test]),
+            ],
+            deadline = 60,
+            images = [],
+            services = [
+                "nats_jetstream_pool",
+                "postgres",
+            ],
+            shared = True,
+            tags = [
+                "cpu:4",
+                "x86_64",
+            ],
+            tools = [
+                "jj",
+                "tmux",
+            ],
+        )
+
+    for name, test in _RETAINED_WAIT_END_LOG.items():
         go_test_part(
             name = name,
             size = "small",
