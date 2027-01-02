@@ -27,6 +27,7 @@ const SCOPE_LABELS: Record<KeymapScope, string> = {
   project: "Project",
   threads: "Threads",
   tree: "Tree",
+  graph: "Graph",
 };
 
 const SCOPE_ORDER: readonly KeymapScope[] = [
@@ -43,6 +44,7 @@ const SCOPE_ORDER: readonly KeymapScope[] = [
   "agent-live",
   "answers",
   "tree",
+  "graph",
   "dialog",
 ];
 

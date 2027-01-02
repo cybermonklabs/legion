@@ -893,6 +893,25 @@ html[data-issue-page-drawn] {
   text-transform: capitalize;
 }
 
+[data-tree-row^="graph/block/"]
+  .dispatch-markdown
+  > [data-proof-block-type]
+  > [data-proof-block-summary]
+  > [data-proof-block-name],
+[data-tree-row^="graph/block/"]
+  .dispatch-markdown
+  > [data-proof-block-type]
+  > [data-proof-block-summary]:not(:has(> :nth-child(2))),
+[data-tree-row^="graph/block/"]
+  [data-proof-block-type]
+  [data-proof-block-type]:not(
+    [data-proof-block-type="component"],
+    [data-proof-block-type="conclusion"],
+    [data-proof-block-type="plan_role"]
+  ) {
+  display: none;
+}
+
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-badge] {
   /* biome-ignore lint/plugin: the theme has no variable for a full round. */
   border-radius: 9999px;

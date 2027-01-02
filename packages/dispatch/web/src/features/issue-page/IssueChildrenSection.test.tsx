@@ -70,6 +70,7 @@ const ISSUE_TABS_DRAWN: readonly IssueTab[] = [
   "children",
   "activity",
   "collaborators",
+  "graph",
 ];
 
 const tabPath = (kind: IssueTab) => buildIssuePath({ key: KEY, kind });
@@ -259,7 +260,15 @@ test("the section stands over the conversation and the four documents, and over 
     page.unmount();
     return drawn;
   });
-  expect(over).toEqual(["conversation", "spec", "verification", "decisions", "plan", "children"]);
+  expect(over).toEqual([
+    "conversation",
+    "spec",
+    "verification",
+    "decisions",
+    "plan",
+    "children",
+    "graph",
+  ]);
 });
 
 test("the children's address opens a folded section for the visit, with the focus on its first row, and keeps the fold", async () => {

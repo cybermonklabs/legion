@@ -91,7 +91,7 @@ export function IssueActionsMenu({ actions }: { actions: readonly IssueAction[] 
 
 export interface IssueAction {
   readonly disabled?: boolean;
-  readonly id: "agents" | "check-in" | "copy" | "parent" | "reopen";
+  readonly id: "agents" | "check-in" | "copy" | "graph" | "parent" | "reopen";
   readonly marked?: boolean;
   readonly opensField?: boolean;
   readonly refused?: string;

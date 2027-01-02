@@ -70,7 +70,14 @@ import { TreeFoot } from "./TreeFoot";
 import { type LineHands, TreeLineItem } from "./TreeLine";
 import { TreeMap } from "./TreeMap";
 import { TreeRefreshLine } from "./TreeRefreshLine";
-import { READING_PAPER, type RowAct, type RowHands, rowDomId, TreeRowItem } from "./TreeRow";
+import {
+  READING_PAPER,
+  type RowAct,
+  type RowHands,
+  rowDomId,
+  TREE_STEPS,
+  TreeRowItem,
+} from "./TreeRow";
 import { withAnswered } from "./tree-answered";
 import { useReaderFirst, useTreeAfterAsks } from "./tree-first-paint";
 import {
@@ -1485,7 +1492,7 @@ function ReadersTree({
             data-testid="tree-tab"
             ref={setTab}
           >
-            <div className="flex items-stretch [--tree-cap:3] [--tree-step:8px] @min-[400px]/tab:[--tree-cap:64] @min-[400px]/tab:[--tree-step:14px] @min-[600px]/tab:[--tree-step:22px]">
+            <div className={`flex items-stretch ${TREE_STEPS}`}>
               <aside
                 className={`hidden shrink-0 border-r border-page-line bg-page-pane ${contents.beside}`}
               >

@@ -4,6 +4,7 @@ import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import { storedReading } from "../decision-card/stored-reading";
 import { firstSentenceOf } from "../issue-page/first-line";
 import { chipWords } from "../issue-page/node-row-chip";
+import { withoutDirectiveLines } from "../issue-page/RowText";
 import { parseDispatchReference } from "../refs/routes";
 import { firstWordedBlock, linkedWordsOf } from "../refs/tree-fragment";
 import {
@@ -15,7 +16,25 @@ import {
 import { readNode } from "./read-node";
 import { rowIdOf } from "./row-id";
 
-export type RowKind = "question" | "answer" | "post" | "constraint" | "requirement" | "check";
+export type RowKind =
+  | "question"
+  | "answer"
+  | "post"
+  | "constraint"
+  | "requirement"
+  | "check"
+  | "node";
+
+export interface RowSign {
+  readonly glyph: string;
+  readonly name: string;
+}
+
+export interface TreeLook {
+  readonly prefix: string;
+  kindOf(node: ConversationNode): RowKind;
+  signOf(node: ConversationNode): RowSign | undefined;
+}
 
 export interface TreeRow {
   readonly id: string;
@@ -33,6 +52,7 @@ export interface TreeRow {
   readonly chosenTrees: readonly DisplayTree[] | undefined;
   readonly state: NodeState;
   readonly address: string | undefined;
+  readonly sign?: RowSign | undefined;
 }
 
 export function isRemoved(state: NodeState): boolean {
@@ -90,18 +110,24 @@ interface Draft {
   answer: boolean;
 }
 
-function draftOf(node: ConversationNode): Draft {
+const CONVERSATION_LOOK: TreeLook = {
+  kindOf: (node) => rowKindOf(node.kind),
+  prefix: "",
+  signOf: () => undefined,
+};
+
+function draftOf(node: ConversationNode, look: TreeLook): Draft {
   return {
     answer: false,
     children: [],
-    id: rowIdOf(node.kind, node.id),
-    kind: rowKindOf(node.kind),
+    id: `${look.prefix}${rowIdOf(node.kind, node.id)}`,
+    kind: look.kindOf(node),
     node,
     parent: null,
   };
 }
 
-function finish(draft: Draft, depth: number): TreeRow {
+function finish(draft: Draft, depth: number, look: TreeLook): TreeRow {
   const { node } = draft;
   if (draft.answer) {
     const answer = node.answer;
@@ -125,7 +151,7 @@ function finish(draft: Draft, depth: number): TreeRow {
   }
   const by = node.author[0];
   return {
-    address: isProposalKind(draft.kind) ? nodeAddress(node) : undefined,
+    address: isProposalKind(draft.kind) ? storedNodeAddress(node) : undefined,
     at: node.made_at,
     by,
     children: draft.children,
@@ -137,10 +163,15 @@ function finish(draft: Draft, depth: number): TreeRow {
     node,
     parent: draft.parent,
     person: by?.kind === "user",
+    sign: look.signOf(node),
     state: node.state,
     text: node.text,
     tree: node.text_tree,
   };
+}
+
+function storedNodeAddress(node: ConversationNode): string {
+  return node.kind === "block" ? `dispatch://${node.id}` : nodeAddress(node);
 }
 
 function madeAfterAnswer(draft: Draft, answeredAt: string): boolean {
@@ -149,7 +180,10 @@ function madeAfterAnswer(draft: Draft, answeredAt: string): boolean {
   return compareTimestamps(made, answeredAt) >= 0;
 }
 
-export function assembleTree(nodes: readonly ConversationNode[]): AssembledTree {
+export function assembleTree(
+  nodes: readonly ConversationNode[],
+  look: TreeLook = CONVERSATION_LOOK
+): AssembledTree {
   const drafts = new Map<string, Draft>();
   const roots: string[] = [];
   const childrenOf = (parent: string | null): string[] =>
@@ -158,13 +192,13 @@ export function assembleTree(nodes: readonly ConversationNode[]): AssembledTree 
   const answers: Draft[] = [];
   for (const given of nodes) {
     const node = readNode(given);
-    const draft = draftOf(node);
+    const draft = draftOf(node, look);
     if (drafts.has(draft.id)) continue;
     drafts.set(draft.id, draft);
     read.push(draft);
     if (draft.kind === "question" && node.answer !== undefined) {
       const answer: Draft = {
-        ...draftOf(node),
+        ...draftOf(node, look),
         answer: true,
         children: [],
         id: answerRowId(draft.id),
@@ -179,7 +213,7 @@ export function assembleTree(nodes: readonly ConversationNode[]): AssembledTree 
     const above =
       node.parent === null || node.parent.kind === "issue"
         ? null
-        : rowIdOf(node.parent.kind, node.parent.id);
+        : `${look.prefix}${rowIdOf(node.parent.kind, node.parent.id)}`;
     let parent = above !== null && drafts.has(above) && above !== draft.id ? above : null;
     const answer = parent === null ? undefined : drafts.get(parent)?.node.answer;
     const first = answer?.first_at;
@@ -206,7 +240,7 @@ export function assembleTree(nodes: readonly ConversationNode[]): AssembledTree 
     for (const id of ids) {
       const draft = drafts.get(id);
       if (draft === undefined || rows.has(id)) continue;
-      const row = finish(draft, depth);
+      const row = finish(draft, depth, look);
       rows.set(id, row);
       order.push(id);
       if (row.address !== undefined) byAddress.set(row.address, id);
@@ -266,7 +300,7 @@ export function chosenWords({ chosen, chosenTrees }: WordedRow): string {
 }
 
 function firstLineOfRow(row: WordedRow): string {
-  const words = firstWordsOf(row.tree ?? storedReading(row.text, row));
+  const words = firstWordsOf(row.tree ?? storedReading(withoutDirectiveLines(row.text), row));
   return firstSentenceOf(words.trim() === "" ? chosenWords(row) : words);
 }
 

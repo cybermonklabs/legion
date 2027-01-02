@@ -14,10 +14,12 @@ import {
   pageMutedText,
 } from "../../theme/shell-classes";
 import { checkInThreadPath, useIssueCheckIn } from "../issue/check-in-thread";
+import { keptConversationSwitch } from "../issue/conversation-switch";
 import { IssueStatusNotes } from "../issue/parent-status/IssueStatusNotes";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
+import { buildIssuePath } from "../refs/page-routes";
 import { buildDispatchReference } from "../refs/routes";
-import { isEditableTarget } from "../shell/keymap";
+import { isEditableTarget, useKeymap } from "../shell/keymap";
 import { useMediaQuery } from "../shell/useDialog";
 import { doubtedNote, writeFailure } from "../writes/keyed-write";
 import { standingDetailsControl } from "./DetailsControl";
@@ -121,6 +123,20 @@ export function IssueHeader({
   const checkIn = useIssueCheckIn(issue.key);
   const { search } = useLocation();
   const navigate = useNavigate();
+  const openGraph = () =>
+    navigate({
+      pathname: buildIssuePath({ key: issue.key, kind: "graph" }),
+      search: keptConversationSwitch(search),
+    });
+  useKeymap("issue", [
+    {
+      effect: "moves the reader",
+      id: "tab-graph",
+      keys: "t g",
+      label: CONTROL_LABELS.graph,
+      run: openGraph,
+    },
+  ]);
   const actions: IssueAction[] = [
     {
       id: "parent",
@@ -158,6 +174,7 @@ export function IssueHeader({
       run: () => copy.copy(buildDispatchReference({ key: issue.key, kind: "issue" })),
       text: CONTROL_LABELS.copy_reference,
     },
+    { id: "graph", opensField: true, run: openGraph, text: CONTROL_LABELS.graph },
   ];
 
   const { route: routeWrite, title: titleWrite } = writes.fieldWrites;

@@ -98,6 +98,7 @@ const ActivityTab = React.lazy(() =>
 const DashboardTab = React.lazy(() => import("../dashboard/DashboardTab"));
 const ThreadsTab = React.lazy(() => import("../issue-threads/ThreadsTab"));
 const ConversationTreeTab = React.lazy(() => import("../conversation-tree/ConversationTreeTab"));
+const GraphTab = React.lazy(() => import("../conversation-tree/GraphTab"));
 const TreeViewTab = React.lazy(() => import("../conversation-tree/TreeViewTab"));
 const PlanPanel = React.lazy(() => import("../plan/PlanPanel"));
 
@@ -522,6 +523,7 @@ function IssueDetail({
     conversation: activeTab === "conversation",
     dashboard: activeTab === "dashboard",
     decisions: activeTab === "decisions",
+    graph: activeTab === "graph",
     plan: activeTab === "plan",
     spec: activeTab === "spec",
     threads: activeTab === "threads",
@@ -959,6 +961,27 @@ function IssueDetail({
                 }}
                 record={route.kind === "threads" ? route.record : undefined}
                 title={issue.data.title}
+              />
+            </React.Suspense>
+          </KeptPanel>
+        ) : null}
+        {activatedTabs.graph ? (
+          <KeptPanel aria-label="Graph" id="issue-graph-panel" shown={activeTab === "graph"}>
+            <React.Suspense fallback={null}>
+              <GraphTab
+                issueKey={issueKey}
+                node={route.kind === "graph" ? (route.node ?? null) : null}
+                onZoom={(node) =>
+                  navigate({
+                    pathname: buildIssuePath({
+                      key: issueKey,
+                      kind: "graph",
+                      ...(node === undefined ? {} : { node }),
+                    }),
+                    search: keptConversationSwitch(search),
+                  })
+                }
+                visible={activeTab === "graph"}
               />
             </React.Suspense>
           </KeptPanel>
