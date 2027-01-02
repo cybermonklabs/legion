@@ -302,6 +302,7 @@ type headPlan struct {
 	marks      map[string]markVersion
 	issues     []string
 	stable     bool
+	superseded bool
 }
 
 type openHead struct {
@@ -563,13 +564,19 @@ func sameDeciders(deciding []openPull, prs []DecidedPR) bool {
 	return true
 }
 
-// publishRepo stores the decisions of repo's stable heads, hands the publisher each head whose
-// run differs from the one it posted last, and then logs each planned head's run that the journal
-// holds as posted and the writer has not logged (logPosted).
 func (w *Writer) publishRepo(ctx context.Context, lease *pgxpool.Conn, repo string, plans map[openHead]*headPlan, byIssue map[string]*issueWork) error {
-	var planned, posts []headPost
-	var served []*headPlan
-	for _, key := range sortedHeads(plans, repo) {
+	keys := sortedHeads(plans, repo)
+	heads := make([]string, len(keys))
+	for i, key := range keys {
+		heads[i] = key.head
+	}
+	published, err := readPublishedRuns(ctx, lease, repo, heads)
+	if err != nil {
+		return err
+	}
+	var posts []headPost
+	var handed []string
+	for _, key := range keys {
 		plan := plans[key]
 		if !plan.stable {
 			for _, issue := range plan.issues {
@@ -611,44 +618,60 @@ func (w *Writer) publishRepo(ctx context.Context, lease *pgxpool.Conn, repo stri
 			plan.prs[i].Private = pull.private
 		}
 		conclusion, title, summary := CheckRunText(w.Origin, plan.prs)
+		check := current(repo, plan.head, plan.prs, plan.marks)
 		post := mergewindow.HeadPost{Head: plan.head, Conclusion: conclusion, Title: title, Summary: summary, Revision: revision,
-			Current: current(repo, plan.head, plan.prs, plan.marks)}
-		unchanged, err := w.posted(ctx, lease, repo, post)
-		if err != nil {
-			return err
+			Current: func(ctx context.Context, q store.Queryer) (bool, error) {
+				ok, err := check(ctx, q)
+				plan.superseded = !ok && err == nil
+				return ok, err
+			}}
+		run := published[plan.head]
+		if err := w.logPosted(ctx, lease, repo, plan.head, run); err != nil {
+			w.log().Warn("dispatch: verification: record the earlier run", "repository", repo, "head", plan.head, "error", err)
+			for _, issue := range plan.issues {
+				byIssue[issue].failed = true
+			}
+			continue
 		}
-		head := headPost{HeadPost: post, PRs: pullRevisions(plan.prs)}
-		planned = append(planned, head)
-		if !unchanged {
-			posts = append(posts, head)
-			served = append(served, plan)
+		if !run.carries(w.AppID, post) {
+			posts = append(posts, headPost{HeadPost: post, PRs: pullRevisions(plan.prs)})
+			handed = append(handed, plan.head)
 		}
 	}
-	out, err := w.publish(ctx, lease, repo, posts)
-	if err != nil || !out.Complete || !out.RetryAt.IsZero() {
-		if err != nil {
-			w.log().Warn("dispatch: verification: publish", "repository", repo, "error", err)
+	if len(posts) == 0 {
+		return nil
+	}
+	out, publishErr := w.publish(ctx, lease, repo, posts)
+	if publishErr != nil {
+		w.log().Warn("dispatch: verification: publish", "repository", repo, "error", publishErr)
+	}
+	var confirmed map[string]loggedRun
+	err = w.logReadFault()
+	if err == nil {
+		confirmed, err = readPublishedRuns(ctx, lease, repo, handed)
+	}
+	if err != nil {
+		w.log().Warn("dispatch: verification: read the posted runs", "repository", repo, "error", err)
+	}
+	for _, post := range posts {
+		plan := plans[openHead{repo: repo, head: post.Head}]
+		run := confirmed[post.Head]
+		logErr := w.logPosted(ctx, lease, repo, post.Head, run)
+		if logErr != nil {
+			w.log().Warn("dispatch: verification: record the posted run", "repository", repo, "head", post.Head, "error", logErr)
 		}
-		for _, plan := range served {
-			for _, issue := range plan.issues {
-				work := byIssue[issue]
+		for _, issue := range plan.issues {
+			work := byIssue[issue]
+			if plan.superseded && out.Superseded > 0 {
+				work.again = true
+				continue
+			}
+			if !run.carries(w.AppID, post.HeadPost) || logErr != nil {
 				work.failed = true
 				if out.RetryAt.After(work.retryAt) {
 					work.retryAt = out.RetryAt
 				}
 			}
-		}
-	}
-	if out.Superseded > 0 {
-		for _, plan := range served {
-			for _, issue := range plan.issues {
-				byIssue[issue].again = true
-			}
-		}
-	}
-	for _, head := range w.logPosted(ctx, lease, repo, planned) {
-		for _, issue := range plans[openHead{repo: repo, head: head}].issues {
-			byIssue[issue].failed = true
 		}
 	}
 	return nil
@@ -671,26 +694,6 @@ func pullRevisions(prs []DecidedPR) []pullRevision {
 		out = append(out, pullRevision{Number: pr.Number, Revision: pr.Revision})
 	}
 	return out
-}
-
-// posted answers whether the confirmed run of this App at the head already carries post's
-// conclusion, title, summary and revision, so the writer hands the publisher nothing for it: an
-// output-only patch goes out only when the decision's text changes.
-func (w *Writer) posted(ctx context.Context, q store.Queryer, repo string, post mergewindow.HeadPost) (bool, error) {
-	var same bool
-	err := q.QueryRow(ctx, `
-		select exists (
-			select 1 from check_run_verdicts v
-			where v.repo = $1 and v.head_sha = $2 and v.check_name = $3 and v.app_id = $4 and v.confirmed
-			  and v.conclusion = $5 and v.title = $6 and v.summary_sha256 = $7 and v.decision_revision = $8
-			  and not exists (
-				select 1 from check_run_post_attempts a
-				where a.repo = v.repo and a.head_sha = v.head_sha and a.check_name = v.check_name and a.unresolved))`,
-		repo, post.Head, checknames.DispatchVerificationCheck, w.AppID, post.Conclusion, post.Title, summarySHA256(post.Summary), post.Revision).Scan(&same)
-	if err != nil {
-		return false, fmt.Errorf("read the posted run at %s: %w", post.Head, err)
-	}
-	return same, nil
 }
 
 // settleMarks settles each mark a round read, where its row still holds the identity and the
