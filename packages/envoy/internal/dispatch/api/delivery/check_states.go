@@ -310,6 +310,11 @@ func (c *checkStatesSettler) settleRoundUnderSchema(ctx, outsideSchema context.C
 			// A held return is decided again after the retry delay: the base move it waits for
 			// owes no issue without a stored task input.
 			computed.retry = computed.retry || held || err != nil
+			open, err := c.taskGate.settleMergeInclusions(outsideSchema, issue)
+			if err != nil {
+				slog.Warn("dispatch: settle whether merged pull requests hold the reports of an issue", "issue", issue, "error", err)
+			}
+			computed.retry = computed.retry || open || err != nil
 		}
 		if computed.ciReadErr != nil && ctx.Err() == nil {
 			slog.Warn("dispatch: check states CI read failed", "issue", issue, "error", computed.ciReadErr)

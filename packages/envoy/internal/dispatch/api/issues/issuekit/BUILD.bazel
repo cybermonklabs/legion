@@ -64,6 +64,7 @@ go_library(
         "issue_write_decide.go",
         "issue_write_scope.go",
         "list_answers.go",
+        "merge_inclusions.go",
         "named_people_payload.go",
         "node_state.go",
         "opening_pull_request.go",

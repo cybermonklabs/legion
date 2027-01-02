@@ -317,8 +317,7 @@ func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) (missing, re
 			}
 			absent = append(absent, task.ID)
 		case known:
-			reasons = append(reasons, fmt.Sprintf("Task %s reported commit %s, which is not part of the history of finalized pull request head %s. The protected merge is %s.",
-				task.ID, inclusion.Reported, inclusion.Head, inclusion.Merge))
+			reasons = append(reasons, reportOutsideMerge(task, inclusion))
 		default:
 			reasons = append(reasons, fmt.Sprintf("For task %s, inclusion of commit %s at finalized pull request head %s is not yet known. The protected merge is %s.",
 				task.ID, inclusion.Reported, inclusion.Head, inclusion.Merge))
