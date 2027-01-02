@@ -447,7 +447,7 @@ func TestAMovedIssueKeepsItsVectorsAndEmbedsAgainOnlyATextWithoutOne(t *testing.
 	} {
 		t.Run(text.name, func(t *testing.T) {
 			t.Parallel()
-			db := openLabelTestStore(t)
+			db := openProjectMoveTestStore(t)
 			ctx := testwait.Context(t)
 			execFixture(t, ctx, db, "create the other project", `insert into projects (key, name, default_assignee) values ('MVTO', 'Destination', 'alice@example.test')`)
 			execFixture(t, ctx, db, "write a comment", `insert into comments (id, issue_key, author, body) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Comment')`, item)
