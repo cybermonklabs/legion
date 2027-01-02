@@ -165,7 +165,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   A handler that acts on the selection from before the click deletes what was selected then, so `src/caret-before-input.ts` has ProseMirror read it in a capture listener, before every handler.
 
 - A selection stays through another page's change only while each end stands in the block that it stood in (`restoreRelativeSelection` in the patch of `y-prosemirror`).
-  That holds for a block or a picture selected whole, and for text.
+  That holds for text and for a picture selected whole; a block selected whole is known by its own `blockId` alone, because the block around it can get another id.
   Selected table cells are not selected again: after any change of another page, only the text of the cell where the selection ended stays selected, under the same rule.
   The Yjs item at an end does not tell, because a move inside one list is written into the items that are there already, so the `blockId` decides.
   Where another page deleted or moved that block, a caret goes near the place, in text, so the next letter replaces no block that the person did not select.
@@ -194,7 +194,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   While the text is being drawn there is no binding of y-prosemirror's own, so the place is read and found by the mapping that the build keeps of the blocks that it has drawn (`src/progressive-build.ts`).
   The place is a pair of Yjs relative positions with the id of the block at each (`src/cursor-place.ts`): a number would point elsewhere once others have written, and an upload writes other blocks into the elements that are there, so that a position alone can stand in another block.
   For a selected node the place names the node itself, because the position before a picture that follows a word names the end of that word, which stays where the picture is deleted.
-  A selected node without an id of its own, such as a picture, comes back only where a node of its type and attributes stands (`leaf`); an attribute that is `null` counts as empty, because Yjs stores no `null`.
+  A selected node without an id of its own, such as a picture, comes back only where a node of its type and attributes stands (`leaf`); an attribute that is `null` counts as empty, because y-prosemirror writes no `null`.
   A selection comes back only as what it was, a block as that block, cells as cells and the whole document while nothing stands before or after what was selected.
   Else, and where its block is deleted or never reached the new copy, the place is gone, and the editor takes no focus.
   The editor takes the focus before the selection, because ProseMirror scrolls to no selection in an editor without it.
