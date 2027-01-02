@@ -72,6 +72,29 @@ func TestAParentIsTheSessionOfTheSpanTheSubagentsFirstSpanNames(t *testing.T) {
 	}
 }
 
+func TestASubagentIsActiveInEachBucketThatOneOfItsSpansTouches(t *testing.T) {
+	root := span("R", "r1", SpanTool, "task", 0, 200)
+	run := sub(span("C", "c1", SpanAgent, "scout", 90, 150), "scout", "r1")
+	d, err := Session(context.Background(), readOf(sourceOf(root, run), acme), "R")
+	if err != nil || len(d.Subagents) != 1 {
+		t.Fatalf("subagents = %+v (%v), want C", d.Subagents, err)
+	}
+	if got := d.Subagents[0].ActiveBuckets; !reflect.DeepEqual(got, []int{1, 2}) {
+		t.Errorf("C's active buckets = %v, want [1 2]: its run span alone touches the hours from 90 to 150 minutes", got)
+	}
+	issue, err := IssueAgents(context.Background(), readOf(sourceOf(root, run), acme), "ACME-1", "")
+	if err != nil || len(issue.Items) != 1 || issue.Items[0].Subagents == nil {
+		t.Fatalf("issue agents = %+v (%v), want R with its subagents", issue.Items, err)
+	}
+	var counted []int
+	for _, bucket := range issue.Items[0].Subagents.Activity {
+		counted = append(counted, bucket.Bucket)
+	}
+	if !reflect.DeepEqual(counted, d.Subagents[0].ActiveBuckets) {
+		t.Errorf("the issue read counts C in buckets %v, the session read %v: want the same", counted, d.Subagents[0].ActiveBuckets)
+	}
+}
+
 func TestALinkFromARootToAChildMakesNoParent(t *testing.T) {
 	root := []Span{span("R", "r1", SpanTool, "task", 0, 30), span("R", "r2", SpanModel, "claude", 30, 31)}
 	root[1].ParentSpanID = "c1"

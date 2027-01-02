@@ -36,7 +36,6 @@ type (
 	BrokerSocketKept            = sightkit.BrokerSocketKept
 	BrokerSocketKeptKey         = sightkit.BrokerSocketKeptKey
 	ClosedWrite                 = sightkit.ClosedWrite
-	CommentBodyCheckKey         = sightkit.CommentBodyCheckKey
 	DeletedDocument             = sightkit.DeletedDocument
 	FencedWrite                 = sightkit.FencedWrite
 	FencedWriteKey              = sightkit.FencedWriteKey
@@ -136,10 +135,11 @@ const (
 
 var (
 	ErrIssueClosed                = sightkit.ErrIssueClosed
-	ErrLaterPost                  = sightkit.ErrLaterPost
 	ErrNoAdmittedCaller           = sightkit.ErrNoAdmittedCaller
 	ErrServiceTokenOffItsRoute    = sightkit.ErrServiceTokenOffItsRoute
 	ErrStaleResolution            = sightkit.ErrStaleResolution
+	OwnMessageMarkAtStart         = sightkit.OwnMessageMarkAtStart
+	OwnMessageMarkPrior           = sightkit.OwnMessageMarkPrior
 	PersonCredential              = sightkit.PersonCredential
 	PersonNodeKindsBesideComments = sightkit.PersonNodeKindsBesideComments
 	PersonNodeProof               = sightkit.PersonNodeProof
@@ -190,6 +190,10 @@ func AdmittedCallerOf(r *http.Request) (model.Actor, bool, bool) {
 
 func AdvanceTaskApprovalBasis(ctx context.Context, tx pgx.Tx, artifact string, change sightkit.TaskApprovalReadinessChange) error {
 	return sightkit.AdvanceTaskApprovalBasis(ctx, tx, artifact, change)
+}
+
+func AgentConversationRootClause(alias string, sessionExpr string, viewerParam string) string {
+	return sightkit.AgentConversationRootClause(alias, sessionExpr, viewerParam)
 }
 
 func AgentsHiddenFrom(viewer model.Viewer, seen map[string]bool) func(contracts.DispatchWorkflowActor) bool {
@@ -392,10 +396,6 @@ func MissesProject(ctx context.Context, q store.Queryer, reader model.Viewer) (b
 	return sightkit.MissesProject(ctx, q, reader)
 }
 
-func MissingMessageRefusal(ctx context.Context, q wirekit.Queryer, id string, missing error) (error, error) {
-	return sightkit.MissingMessageRefusal(ctx, q, id, missing)
-}
-
 func NamesDaemonTo(viewer model.Viewer) func(string) bool {
 	return sightkit.NamesDaemonTo(viewer)
 }
@@ -438,10 +438,6 @@ func OwnerOf(issueKey *string, artifactID *string) sightkit.Owner {
 
 func OwnerStatus(ctx context.Context, owner sightkit.Owner, read sightkit.OwnerRead, deleted sightkit.DeletedDocument) (*string, bool, error) {
 	return sightkit.OwnerStatus(ctx, owner, read, deleted)
-}
-
-func OwnerlessCommentRefusal(id string) error {
-	return sightkit.OwnerlessCommentRefusal(id)
 }
 
 func PersonMentionRefusal(unknown *string) error {
@@ -556,8 +552,8 @@ func RepositoryPullRequestSights(ctx context.Context, q store.Queryer, viewer mo
 	return sightkit.RepositoryPullRequestSights(ctx, q, viewer, repository, numbers)
 }
 
-func RequestSessionID(r *http.Request) (string, error) {
-	return sightkit.RequestSessionID(r)
+func RequestSessionID(path wirekit.PathValues) (string, error) {
+	return sightkit.RequestSessionID(path)
 }
 
 func RequireActiveTaskIssue(ctx context.Context, q store.Queryer, issue string) error {

@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The Activity chart (`view=hours`) has a new field, `hours.coverage`. It is always
+  `listed_sessions`, whatever the scope, the reader or the data, and a page shows it as "not all
+  agents are counted".
+time: 2027-01-02T11:08:42Z

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
@@ -49,7 +50,7 @@ func TestTheActivityIssueHoursReadDecodesTheStoreViewAsLegionDispatch(t *testing
 	scope := telemetry.Scope{Project: "HRS", Visible: []string{"HRS"}}
 	since := time.Date(2027, 1, 2, 0, 30, 0, 0, time.UTC)
 	until := time.Date(2027, 1, 2, 2, 0, 0, 0, time.UTC)
-	read := func(login telemetry.Login, scope telemetry.Scope) ([]telemetry.ActivityIssueHour, error) {
+	read := func(login eventstoreaccess.Login, scope telemetry.Scope) ([]telemetry.ActivityIssueHour, error) {
 		return telemetry.NewReader(telemetry.Config{URL: store.URL, Read: login}).ActivityProjectHours(t.Context(), scope, since, until)
 	}
 	published := time.Date(2027, 1, 1, 5, 0, 0, 123456000, time.UTC)
@@ -68,11 +69,11 @@ func TestTheActivityIssueHoursReadDecodesTheStoreViewAsLegionDispatch(t *testing
 		t.Errorf("legion_dispatch reads %+v (%v), want %+v", got, err, want)
 	}
 
-	revoke := "REVOKE ON CLUSTER events SELECT ON events.activity_issue_hours_public FROM " + telemetry.RoleDispatchReader
+	revoke := "REVOKE ON CLUSTER events SELECT ON events.activity_issue_hours_public FROM " + eventstoreaccess.RoleDispatchReader
 	if err := store.Client(telemetrytest.Schema).Exec(t.Context(), revoke); err != nil {
 		t.Fatalf("%s: %v", revoke, err)
 	}
-	if _, err := read(telemetrytest.DispatchReader, scope); !telemetry.IsCode(err, accessDenied) {
+	if _, err := read(telemetrytest.DispatchReader, scope); !eventstoreaccess.IsCode(err, accessDenied) {
 		t.Errorf("control: with the grant revoked legion_dispatch reads the view: %v, want ACCESS_DENIED", err)
 	}
 	migrations, err := telemetry.EmbeddedSchema()
@@ -101,7 +102,7 @@ func TestTheActivityIssueHoursReadDecodesTheStoreViewAsLegionDispatch(t *testing
 	if got, err := read(telemetrytest.DispatchReader, scope); err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("once the migration's statements ran again, legion_dispatch reads %+v (%v), want %+v", got, err, want)
 	}
-	if _, err := read(telemetrytest.Reader, scope); !telemetry.IsCode(err, accessDenied) {
+	if _, err := read(telemetrytest.Reader, scope); !eventstoreaccess.IsCode(err, accessDenied) {
 		t.Errorf("legion_read reads the view: %v, want ACCESS_DENIED", err)
 	}
 	bad := telemetry.Scope{Project: "HRS') OR 1=1 --", Visible: []string{"HRS"}}

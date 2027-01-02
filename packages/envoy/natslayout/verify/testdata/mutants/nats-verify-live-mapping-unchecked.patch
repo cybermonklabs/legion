@@ -6,12 +6,12 @@
 # must fail: TestTheLiveNamesHaveExactlyOneCrossing/containment/another-subject-mapped-onto-a-live-name
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -1122,7 +1122,7 @@
+@@ -946,7 +946,7 @@
  				continue
  			}
  			switch {
 -			case !natsgrant.SubjectsOverlap(i.Subject, live) && !natsgrant.SubjectsOverlap(local, live):
 +			case !natsgrant.SubjectsOverlap(i.Subject, live):
- 			case a.Name == sessions && i.From == holder && i.Subject == crossing && local == crossing:
- 				crossings++
+ 			case slices.Contains(readers, a.Name) && i.From == holder && i.Subject == crossing && local == crossing:
+ 				crossings[a.Name]++
  			default:

@@ -206,7 +206,7 @@ export class Relay {
     await this.offers(session, mode);
     const sent = await this.post(
       this.rig.dispatch,
-      `/api/v1/agents/${session}/messages`,
+      `/api/v2/agents/${session}/comments`,
       { body, delivery: mode },
       true
     );
@@ -217,7 +217,7 @@ export class Relay {
   retryPerson(messageId: string, mode = "steer"): Promise<Json> {
     return this.post(
       this.rig.dispatch,
-      `/api/v1/messages/${messageId}/deliveries`,
+      `/api/v1/comments/${messageId}/deliveries`,
       { delivery: mode },
       true
     );
@@ -248,7 +248,7 @@ export class Relay {
     };
   }
   messageThread(messageId: string): Promise<Json> {
-    return this.get(this.rig.dispatch, `/api/v1/messages/${messageId}`, true);
+    return this.get(this.rig.dispatch, `/api/v1/comments/${messageId}`, true);
   }
   async repliesTo(messageId: string): Promise<string[]> {
     const { replies = [] } = await this.messageThread(messageId);

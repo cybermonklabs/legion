@@ -15,11 +15,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/activity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
@@ -485,11 +485,11 @@ func TestARefusedReadIsMadeAgainInHalvesOnWholeHours(t *testing.T) {
 // row, time, memory, byte and row-or-byte limit codes, wrapped or not.
 func TestTheTelemetryStoreSplitsOnlyOnItsReadLimits(t *testing.T) {
 	for _, code := range []int{158, 159, 241, 307, 396} {
-		if err := fmt.Errorf("reading the hour rows: %w", &telemetry.Error{Status: 500, Code: code}); !(telemetryStore{}).IsReadLimit(err) {
+		if err := fmt.Errorf("reading the hour rows: %w", &eventstoreaccess.Error{Status: 500, Code: code}); !(telemetryStore{}).IsReadLimit(err) {
 			t.Errorf("code %d is no read limit, want one", code)
 		}
 	}
-	for _, err := range []error{&telemetry.Error{Status: 404, Code: 60}, errors.New("MEMORY_LIMIT_EXCEEDED"), nil} {
+	for _, err := range []error{&eventstoreaccess.Error{Status: 404, Code: 60}, errors.New("MEMORY_LIMIT_EXCEEDED"), nil} {
 		if (telemetryStore{}).IsReadLimit(err) {
 			t.Errorf("%v is a read limit, want none", err)
 		}

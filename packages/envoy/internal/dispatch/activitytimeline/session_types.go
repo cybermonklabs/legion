@@ -66,11 +66,14 @@ type SessionDetail struct {
 }
 
 // SessionSubagent is one session below another inside the window: its ID, its parent, its agent's
-// name, and the figures of work of its own spans.
+// name, the figures of work of its own spans, and ActiveBuckets, the buckets that one of its spans
+// of any kind touches, by number in order, which is how the issue read counts a subagent active in
+// a bucket.
 type SessionSubagent struct {
 	SessionID       string              `json:"session_id"`
 	ParentSessionID string              `json:"parent_session_id"`
 	AgentName       string              `json:"agent_name"`
+	ActiveBuckets   []int               `json:"active_buckets" nullable:"false"`
 	StartedAt       *time.Time          `json:"started_at"`
 	LastEventAt     *time.Time          `json:"last_event_at"`
 	LastStep        *SessionStep        `json:"last_step"`

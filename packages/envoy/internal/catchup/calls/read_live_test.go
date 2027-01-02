@@ -252,7 +252,8 @@ func TestAReaderGetsWhatItMaySeeOfATopic(t *testing.T) {
 		now := testwait.Now()
 		return now, now.UnixMilli() > stored.Time.UnixMilli()
 	})
-	cut := r.put(alphaIssue, issueText(t, alphaIssue, "ALPHA", `{"blocked_by":["PRIV-2","ALPHA-2"]}`))
+	text := issueText(t, alphaIssue, "ALPHA", `{"blocked_by":["PRIV-2","ALPHA-2"]}`)
+	cut := r.put(alphaIssue, text)
 	end := r.put("notifications.dispatch.issue.BETA.BETA-1.issue.updated", []byte("no envelope"))
 
 	first := r.page(s, native.SessionReadRequest{Topic: readTopic, Limit: 1})
@@ -305,4 +306,17 @@ func TestAReaderGetsWhatItMaySeeOfATopic(t *testing.T) {
 	require.Empty(t, waits.Result.Messages)
 	require.Equal(t, whole-1, waits.Result.Reached)
 	require.True(t, waits.Result.More)
+
+	r.damages(text)
+	r.listsPrivate("PRIV")
+	first = r.page(s, native.SessionReadRequest{Topic: readTopic, Limit: 1})
+	require.Equal(t, []uint64{whole}, numbersIn(first))
+	came := r.put(alphaIssue, issueText(t, alphaIssue, "ALPHA", `{}`))
+	end = r.put(privIssue, issueText(t, privIssue, "PRIV", `{}`))
+	rest = r.page(s, native.SessionReadRequest{Topic: readTopic, After: &native.SessionLogPlace{LogID: logIdentity, LogSeq: first.Result.Reached}})
+	require.Equal(t, []uint64{came}, numbersIn(rest))
+	require.Equal(t, []native.SessionLogRange{{From: cut, To: cut}}, rest.Result.Unreadable)
+	require.Equal(t, map[LeftOut]int{LeftWithheld: 3}, rest.LeftOut)
+	require.Equal(t, end, rest.Result.Reached)
+	require.False(t, rest.Result.More)
 }

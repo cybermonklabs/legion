@@ -31,7 +31,7 @@ func TestDeliveredEndRecoveryCountsTheLastIssueAfterThreeHTTPTimeouts(t *testing
 		{"605d47c9-89ee-55be-8799-b8af898d4e20", "fixture/slow-three", 9},
 		{"705d47c9-89ee-55be-8799-b8af898d4e20", "fixture/healthy", 3},
 	}
-	stepPath := func(issue string) string { return "/api/v1/issues/" + issue + "/steps" }
+	stepPath := func(issue string) string { return "/api/v2/issues/" + issue + "/runs" }
 	var outage atomic.Bool
 	var healthyReads atomic.Int64
 	var healthyPath string

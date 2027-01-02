@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/activity"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
@@ -25,7 +26,7 @@ var readLimitCodes = []int{158, 159, 241, 307, 396}
 
 func (telemetryStore) IsReadLimit(err error) bool {
 	for _, code := range readLimitCodes {
-		if telemetry.IsCode(err, code) {
+		if eventstoreaccess.IsCode(err, code) {
 			return true
 		}
 	}

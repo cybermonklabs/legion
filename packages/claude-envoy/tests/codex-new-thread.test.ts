@@ -456,10 +456,17 @@ test("without a role, a notice that waits for the end of a turn stays with its o
     expect.stringContaining("messages may be missing"),
   ])
 
-  first.append(turnEnded)
+  expect(left[0]?.item.status).toBe(true)
+  first.append(toolResultRow("done"), turnEnded)
   await run.record(first)
-  expect(await shows(run, first)).toContain("messages may be missing")
-  expect(run.queuedRuns()).toBe(2)
+  await run.until("the original session to register again", () => run.subscribed(FIRST))
+  expect(run.queuedRuns()).toBe(1)
+  first.append(turnStarted, toolCallRow())
+  const context = await run.postToolUse()
+  expect(context).toContain("messages may be missing")
+  first.append(hookContextRow(context), toolResultRow("done"), turnEnded)
+  expect(await waitingItems(codexInboxDirectory(run.state, FIRST))).toHaveLength(0)
+  expect(run.queuedRuns()).toBe(1)
 })
 
 test("with a role, a card that waits in the queue of an interrupted thread stays there after a /new, and its copy does not show in the next session", async () => {

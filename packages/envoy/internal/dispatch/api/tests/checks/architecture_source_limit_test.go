@@ -46,8 +46,8 @@ func TestAKeyedSourceWriteThatMetGitHubsLimitRunsOnceUnderItsKeyLater(t *testing
 	if err != nil || !found || !limit.RESTOnly || limit.Cause != githubrate.CausePrimaryLimit {
 		t.Fatalf("the installation's limit = %+v, found %t, %v; want a primary limit of REST alone", limit, found, err)
 	}
-	if limited.Code != http.StatusInternalServerError {
-		t.Errorf("the request that met the limit: status=%d, want 500", limited.Code)
+	if limited.Code != http.StatusBadGateway {
+		t.Errorf("the request that met the limit: status=%d, want 502", limited.Code)
 	}
 	requireStored("after the limited request", 0)
 

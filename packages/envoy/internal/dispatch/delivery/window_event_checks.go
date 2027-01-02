@@ -19,7 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func windowView(head cievents.Head, verdictAppID string) cievents.WindowChecks {
+// WindowView is cievents.WindowView of head as the merge window judges it: with no check the merge
+// window writes itself (mergewindow.IsMergeOutputCheck) in any of the four sets or in AppRuns, and
+// with no run of the merge bot's check by another App whose name a gap of the record touches.
+func WindowView(head cievents.Head, verdictAppID string) cievents.WindowChecks {
 	view := cievents.WindowView(head, verdictAppID)
 	for _, set := range []map[string]string{view.Passed, view.Failed, view.Running, view.NotPassed} {
 		maps.DeleteFunc(set, func(name, _ string) bool { return mergewindow.IsMergeOutputCheck(name) })
@@ -58,7 +61,7 @@ func readWindowRecord(ctx context.Context, pool *store.Pool, reader cievents.Rea
 	if err != nil || !head.Known {
 		return head, cievents.WindowChecks{}, err
 	}
-	view := windowView(head, verdictAppID)
+	view := WindowView(head, verdictAppID)
 	view.Evidence = evidence
 	return head, view, tx.Commit(ctx)
 }
