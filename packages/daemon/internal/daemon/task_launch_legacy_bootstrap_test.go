@@ -516,7 +516,13 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				log: quietLogger(), outbox: &outbox{supervisor: r.sup}}
 			w.overSupervisor.Store(r.sup)
 			starts := func() int { return len(r.rt.CallsOf("Spawn")) + len(r.rt.CallsOf("Resume")) }
-			task := dispatch.WorkflowTask{ID: "build", Role: "implementer", Agent: "owner", Repository: repository}
+			// A worker row's task is the worker's own. A live session takes only a task of its own role
+			// (taskSessionMismatch), and a task of the owner runs as the architect.
+			agent := "owner"
+			if tc.worker {
+				agent = string(claim.RoleImplementer)
+			}
+			task := dispatch.WorkflowTask{ID: "build", Role: "implementer", Agent: agent, Repository: repository}
 			slot := dispatch.WorkflowTaskSlot{ID: task.ID, Key: "build", TeamRun: team, Attempt: custodyTestAttempt, LaunchReady: true,
 				ReadinessRevision: 6}
 			snapshot := dispatch.WorkflowSnapshot{Issue: owner.Issue, Project: "LEGION", Status: "in_progress", Revision: 1, Open: true,
