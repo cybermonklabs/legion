@@ -250,33 +250,39 @@ func TestAChangeToTheOwnerOfAMergeTargetMarksThePullRequestsThatLandedThroughIt(
 	}
 }
 
+var pullOwnerForms = []struct {
+	name string
+	owns string
+}{
+	{name: "bound to its task", owns: `insert into workflow_task_pull_requests (repo, number, issue_key, task_key) values (lower($1), $3, $2, 'build')`},
+	{name: "a launch placed on it", owns: `insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, placement)
+		values ($2, gen_random_uuid(), 1, 'build', 'implementer', 0, 1, 'session-1', gen_random_uuid(),
+			jsonb_build_object('repository', upper($1), 'pull_request', $3::int))`},
+	{name: "a report whose result it is", owns: `insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
+			values ($2, md5($1::text || $3::int)::uuid, 1, 'build', 'implementer', 0, 1, 'session-1', gen_random_uuid());
+		insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, result_pull_request)
+			values ($2, md5($1::text || $3::int)::uuid, 1, 'done', 'pass', '` + head1 + `', '{}', jsonb_build_object('repository', upper($1), 'number', $3::int))`},
+	{name: "a link to it", owns: `insert into issue_external_links (issue_key, url, kind) values ($2, 'https://github.com/' || upper($1) || '/pull/' || $3::int, 'github_pr')`},
+}
+
+func (r *writerRig) own(form string, issue string, number int) {
+	r.t.Helper()
+	for statement := range strings.SplitSeq(form, ";") {
+		r.exec(statement, wRepo, issue, number)
+	}
+}
+
 // TestEachIssueThatReadsAPullRequestAsItsOwnOwnsIt: ACME-1's #22, whose head row names no issue,
 // landed through #21 and ACME-2's #20. ACME-1 reads #22 as its own where #22 is bound to its task,
 // a launch of its task run is placed on it, a report of its task run names it as its result, or
 // ACME-1 links it; in each, a launch of ACME-2's task run marks ACME-1.
 func TestEachIssueThatReadsAPullRequestAsItsOwnOwnsIt(t *testing.T) {
 	t.Parallel()
-	cases := []struct {
-		name string
-		owns string
-	}{
-		{name: "bound to its task", owns: `insert into workflow_task_pull_requests (repo, number, issue_key, task_key) values (lower($1), 22, $2, 'build')`},
-		{name: "a launch placed on it", owns: `insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, placement)
-			values ($2, gen_random_uuid(), 1, 'build', 'implementer', 0, 1, 'session-1', gen_random_uuid(),
-				jsonb_build_object('repository', upper($1), 'pull_request', 22))`},
-		{name: "a report whose result it is", owns: `insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
-				values ($2, md5($1::text)::uuid, 1, 'build', 'implementer', 0, 1, 'session-1', gen_random_uuid());
-			insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, result_pull_request)
-				values ($2, md5($1::text)::uuid, 1, 'done', 'pass', '` + head1 + `', '{}', jsonb_build_object('repository', upper($1), 'number', 22))`},
-		{name: "a link to it", owns: `insert into issue_external_links (issue_key, url, kind) values ($2, 'https://github.com/' || upper($1) || '/pull/22', 'github_pr')`},
-	}
-	for _, c := range cases {
+	for _, c := range pullOwnerForms {
 		t.Run(c.name, func(t *testing.T) {
 			r := newWriterRig(t)
 			r.landThrough("")
-			for statement := range strings.SplitSeq(c.owns, ";") {
-				r.exec(statement, wRepo, issue1)
-			}
+			r.own(c.owns, issue1, 22)
 			r.clearMarks()
 			r.launch(issue2)
 			if n := r.marks(issue1); n != 1 {
@@ -284,6 +290,43 @@ func TestEachIssueThatReadsAPullRequestAsItsOwnOwnsIt(t *testing.T) {
 					issue2, issue1, n, issue1)
 			}
 		})
+	}
+}
+
+// TestAHeadChangeOfABoundPullRequestMarksItsTasksIssue: ACME-1 reads the open pull request #5,
+// whose head row names no issue, as its own: #5 is bound to its task, a launch of its task run is
+// placed on it, a report of its task run names it as its result, or ACME-1 links it. Each change
+// to #5's head row that the row's own trigger reads marks ACME-1: the row comes or goes, or its
+// head, state, head branch or check time moves.
+func TestAHeadChangeOfABoundPullRequestMarksItsTasksIssue(t *testing.T) {
+	t.Parallel()
+	changes := []struct {
+		name, given, change string
+	}{
+		{name: "its head moves", change: `update pull_request_heads set head_sha = '` + head3 + `' where repo = $1 and number = 5`},
+		{name: "it closes", change: `update pull_request_heads set state = 'closed' where repo = $1 and number = 5`},
+		{name: "its head branch moves", change: `update pull_request_heads set head_ref = 'feature/moved' where repo = $1 and number = 5`},
+		{name: "its check time moves", change: `update pull_request_heads set checked_at = now() where repo = $1 and number = 5`},
+		{name: "it goes", change: `delete from pull_request_heads where repo = $1 and number = 5`},
+		{name: "it comes", given: `delete from pull_request_heads where repo = $1 and number = 5`,
+			change: `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state) values ($1, 5, '` + head3 + `', 'feature/5', 'main', 'open')`},
+	}
+	for _, owner := range pullOwnerForms {
+		for _, c := range changes {
+			t.Run(owner.name+"/"+c.name, func(t *testing.T) {
+				r := newWriterRig(t)
+				r.pull(5, head1, "")
+				r.own(owner.owns, issue1, 5)
+				if c.given != "" {
+					r.exec(c.given, wRepo)
+				}
+				r.clearMarks()
+				r.exec(c.change, wRepo)
+				if n := r.marks(issue1); n != 1 {
+					t.Fatalf("after %q of #5, which %s reads as its own, %s has %d marks, want one", c.name, issue1, issue1, n)
+				}
+			})
+		}
 	}
 }
 
