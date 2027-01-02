@@ -32,7 +32,7 @@ func TestTheBrokerDeliversCIUpdatesOnlyToTheirOwnLane(t *testing.T) {
 		t.Fatal(err)
 	}
 	dispatch := bus.DispatchCIDurableConfig()
-	if err := owner.CreateCIDurable(ctx, dispatch); err != nil {
+	if _, err := js.AddConsumer(bus.Stream, &dispatch); err != nil {
 		t.Fatalf("create %s: %v", dispatch.Durable, err)
 	}
 	for _, lane := range []struct{ stream, durable, filter, subject string }{

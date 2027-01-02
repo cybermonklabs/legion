@@ -2,7 +2,6 @@ import type { Agent, AgentPodRow } from "@legion/contracts";
 import {
   Checkbox,
   Chip,
-  ChipText,
   CopyWordsButton,
   DisclosureButton,
   XL_CLEARANCE_FOR_28,
@@ -12,6 +11,7 @@ import { Link } from "react-router-dom";
 import { CappedGroup } from "../../components/CappedGroup";
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
+import { LabelPill } from "../../components/Pill";
 import { PinButton } from "../../components/PinButton";
 import { TruncatedText } from "../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -83,7 +83,7 @@ export function AgentRow({
   agent: Agent;
   /** Whether the row shows its conversation and its composer. The page holds this, not the row:
    *  the list is windowed, and the rows it keeps drawn wherever they have scrolled to are the
-   *  ones a reader has opened (`RowWindow`, `kept`). */
+   *  ones a reader has opened (`rowWindow.ts`, D1). */
   expanded: boolean;
   /** A row a closed fold or the filters hide, which the page draws only while the reader has it
    *  open: hidden, so what that row holds survives the fold and the filter, as it survives a
@@ -235,14 +235,18 @@ export function AgentRow({
         </span>
         {(agent.roles ?? []).length === 0 ? null : (
           <CappedGroup
-            className={`flex min-w-0 max-w-full flex-wrap items-center gap-1 ${pressClearanceAroundMore}`}
+            className={`flex min-w-0 max-w-full flex-wrap items-center gap-1 [&>span]:min-w-0 [&>span]:max-w-full ${pressClearanceAroundMore}`}
             label="roles"
             name="roles"
             onOpenChange={onRolesOpen}
             open={rolesOpen}
           >
             {(agent.roles ?? []).map((role) => (
-              <ChipText key={role} label={role} title={role} tone="label" />
+              <LabelPill key={role}>
+                <TruncatedText className="min-w-0" title={role}>
+                  {role}
+                </TruncatedText>
+              </LabelPill>
             ))}
           </CappedGroup>
         )}

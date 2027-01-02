@@ -1,7 +1,6 @@
 """Tests of the URLs that bazel/dispatch_release_sources.bzl gives a download, with a mirror and without one."""
 
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts", "unittest")
-load("//bazel/sh:command_result.bzl", "command_rule_test")
 load(":download_mirror.bzl", "mirror_base", "mirrored_urls")
 
 _NAME = "LEGION_DOWNLOAD_MIRROR_PREFIX"
@@ -43,9 +42,7 @@ _refusal_test = analysistest.make(_refusal_test_impl, expect_failure = True, att
 
 def mirror_base_refusal_tests(name, values, **kwargs):
     """For each case of `values`, a test `<name>_<case>_test` that mirror_base refuses its value."""
-
-    # The analysis test's script writes no report, so command_rule_test runs it and writes a command report.
     for case, value in values.items():
         subject = "%s_%s_subject" % (name, case)
         _mirror_base_subject(name = subject, value = value, tags = ["manual"])
-        command_rule_test(_refusal_test, name = "%s_%s_test" % (name, case), target_under_test = ":" + subject, value = value, **kwargs)
+        _refusal_test(name = "%s_%s_test" % (name, case), target_under_test = ":" + subject, value = value, **kwargs)

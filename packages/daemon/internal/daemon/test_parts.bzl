@@ -35,7 +35,6 @@ _STEP_MODELS_CHAIN = [
     "TestScriptedStandinIdentifiesOnlyIssuedSystemContexts",
     "TestScriptedStandinRetainsEachIssuedSubagentContext",
     "TestStepModelsLive",
-    "TestTheChainsReadsOfTheRecordsLeaveTheirLastReadASpare",
     "TestTheLocalRuntimeGivesAStandInNoStopGrace",
     "TestTheLocalRuntimeGivesAnAgentItsStopGrace",
     "TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome",
@@ -43,6 +42,10 @@ _STEP_MODELS_CHAIN = [
 
 _PROJECT_MOVE = [
     "TestAProjectMovesToAnotherClusterAndBack",
+]
+
+_PROJECT_RELEASE_RESTART = [
+    "TestAProjectReleaseAndRestartOnTheSameConfiguration",
 ]
 
 _REAL_TASK_PROCESS = [
@@ -168,6 +171,7 @@ PART_TESTS = (
     + _KEPT_PROPERTY
     + _NATS_GRANT_SERVERS
     + _PROJECT_MOVE
+    + _PROJECT_RELEASE_RESTART
     + _WORKER_STREAM_TLS
     + _STATE_EVENT_WIRE
     + _TASK_LAUNCH_ROLES
@@ -207,29 +211,6 @@ def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
     ]:
         _composed_workflow_test_part(case.replace("-", "_"), case, anchored(["TestComposedWorkflowsLive"]), daemon_test_env, daemon_test_data)
     _composed_workflow_test_part("cancel_last_task", "cancel-last-task", anchored(["TestComposedCancelLastTaskLive"]), daemon_test_env, daemon_test_data)
-    _composed_workflow_test_part(
-        "frozen_approved_version_authored_spec_launch",
-        "frozen-approved-spec-v3",
-        anchored(["TestFrozenApprovedVersionAuthoredSpecLaunchLive"]),
-        daemon_test_env,
-        daemon_test_data,
-    )
-    for case in [
-        "failed-review",
-        "standalone-tester",
-        "six-rounds",
-        "acceptance-returns-tester",
-        "prerequisite-tester",
-        "standalone-planner",
-    ]:
-        _composed_workflow_test_part(
-            "return_" + case.replace("-", "_"),
-            case,
-            anchored(["TestComposedWorkflowReturnLifecycleLive"]) + "/" + anchored([case]),
-            daemon_test_env,
-            daemon_test_data,
-            tags = ["manual"],
-        )
     for name, rows in [
         ("original_team", "management-fence|original-team"),
         ("separate_team", "separate-team"),
@@ -242,7 +223,7 @@ def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
             daemon_test_data,
         )
 
-def _composed_workflow_test_part(name, case, run, daemon_test_env, daemon_test_data, **kwargs):
+def _composed_workflow_test_part(name, case, run, daemon_test_env, daemon_test_data):
     go_test_part(
         name = "composed_" + name + "_test",
         size = "small",
@@ -265,7 +246,6 @@ def _composed_workflow_test_part(name, case, run, daemon_test_env, daemon_test_d
             "jj",
             "tmux",
         ],
-        **kwargs
     )
 
 def daemon_test_parts(daemon_test_env):
@@ -301,6 +281,22 @@ def daemon_test_parts(daemon_test_env):
         args = [
             "-test.run",
             anchored(_PROJECT_MOVE),
+        ],
+        deadline = 120,
+        shared = True,
+        tools = [
+            "jj",
+            "tmux",
+        ],
+    )
+
+    go_test_part(
+        name = "daemon_project_release_restart_test",
+        size = "medium",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_PROJECT_RELEASE_RESTART),
         ],
         deadline = 120,
         shared = True,

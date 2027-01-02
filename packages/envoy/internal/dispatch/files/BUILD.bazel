@@ -10,10 +10,7 @@ go_library(
         "store.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/files",
-    visibility = [
-        "//dispatch:__subpackages__",
-        "//packages/envoy:__subpackages__",
-    ],
+    visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/awsbody",
         "//packages/envoy/internal/dispatch/duty",

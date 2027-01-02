@@ -12,12 +12,12 @@ import (
 
 const forgedLineEvery = time.Minute
 
-type countByReason struct {
+type forgedCount struct {
 	mu       sync.Mutex
 	byReason map[string]int64
 }
 
-func (f *countByReason) add(reason string) {
+func (f *forgedCount) add(reason string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.byReason == nil {
@@ -26,7 +26,7 @@ func (f *countByReason) add(reason string) {
 	f.byReason[reason]++
 }
 
-func (f *countByReason) all() map[string]int64 {
+func (f *forgedCount) all() map[string]int64 {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return maps.Clone(f.byReason)

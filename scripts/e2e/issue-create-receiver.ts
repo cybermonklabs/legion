@@ -286,20 +286,21 @@ async function whoami(
 ) {
   const answer =
     client === undefined
-      ? await browser("GET", "/api/v2/me")
-      : await authenticated(client, "GET", "/api/v2/me");
+      ? await browser("GET", "/api/v1/whoami")
+      : await authenticated(client, "GET", "/api/v1/whoami");
   const identity = z
     .object({
       kind: z.enum(["user", "agent"]),
-      person: z.string().nullable(),
+      login: z.string().optional(),
+      owner: z.string().nullable().optional(),
       scopes: z.array(z.string()),
-      session: z.string().nullable(),
-      project: z.string().nullable(),
-      project_scope: z.string().nullable(),
+      session: z.string().nullable().optional(),
+      project: z.string().nullable().optional(),
+      project_scope: z.string().nullable().optional(),
     })
     .parse(answer.data);
   const scopes = [...identity.scopes].sort();
-  const samePerson = identity.person === input.person;
+  const samePerson = (identity.kind === "user" ? identity.login : identity.owner) === input.person;
   const exactScopes =
     expected === undefined || JSON.stringify(scopes) === JSON.stringify([...expected].sort());
   const ownProject = pod === undefined || identity.project === pod.project;
@@ -307,7 +308,7 @@ async function whoami(
   record(`${label}-whoami`, ok, {
     status: answer.response.status,
     kind: identity.kind,
-    person: identity.person,
+    person: identity.kind === "user" ? identity.login : identity.owner,
     scopes,
     session: identity.session,
     project: identity.project,

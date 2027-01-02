@@ -9,7 +9,6 @@ import type { HeartbeatAnswer } from "./heartbeat";
 import type { MailHost, MailStatus, RoleName, SessionMailHost, TopicChange } from "./host";
 import type { Definite } from "./lease";
 import type { TakeOrder } from "./mail-agent-stream";
-import type { SessionSends } from "./own-sends";
 import type { RoleActorOptions } from "./role-actor";
 import type { SessionActorOptions } from "./session-actor";
 
@@ -55,7 +54,6 @@ export interface Ended {
 
 export interface SessionMail {
   readonly ready: Promise<void>;
-  readonly sends: SessionSends;
   change(changes: readonly TopicChange[]): void;
   status(): MailStatus;
   close(withinMs?: number): Promise<void>;

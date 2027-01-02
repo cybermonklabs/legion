@@ -26,9 +26,6 @@ usage: release-smoke.sh <tag> <row>... [--earlier <build directory> [--no-earlie
   --no-earlier-page  a negative control: Dispatch B serves Dispatch A's page.
   --serve-digest     a negative control: the stack runs the image of this digest.
 
-The harness builds the stack's fake broker with Go, unless DISPATCH_E2E_BROKER_BIN_DIR names a
-directory that holds cipher-fake.
-
 exit statuses: 0 every reading matches and every row passed; 1 another image served, or a row
 failed; 2 nothing is proved.
 USAGE

@@ -29,7 +29,6 @@ import {
   replyToDirectPost,
 } from "./api";
 import { controlRow, listTrigger } from "./filters";
-import { PANELS } from "./first-opening";
 import { describeFocus, frameAndTask, holdsFocus } from "./focus";
 import { heldFrameCount, holdFrames, releaseFrames } from "./held-frames";
 import { holdRequests } from "./held-press";
@@ -1534,6 +1533,8 @@ test("after Escape in a message to one agent and Cancel, Keep answers Discard dr
     await alice.close();
   }
 });
+
+const PANELS = /\/assets\/panel-parts-[\w-]+\.js$/;
 
 for (const script of ["has come", "is still to come"] as const) {
   // SLOW(>=2s): a project's page is drawn, and the drawer and New message are opened over it.

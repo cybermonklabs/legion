@@ -471,10 +471,10 @@ async function main(): Promise<void> {
   const cutWhat = "machine login's read token with a cut";
   await introspects(cutWhat, brokerUrl, brokerDir, cut, "machine-login-with-a-cut");
   const cutPresents = heldToken(cut.token, cut.key);
-  const whoami = await present(cutPresents, "GET", "/api/v2/me");
+  const whoami = await present(cutPresents, "GET", "/api/v1/whoami");
   const named = whoami.body.cut;
   report(
-    `GET /api/v2/me [${cutWhat}]`,
+    `GET /api/v1/whoami [${cutWhat}]`,
     whoami.status === 200 && named === goldenCut,
     `${whoami.status} cut ${typeof named === "string" ? named : "none"}`,
     `200 cut ${goldenCut}`

@@ -59,21 +59,10 @@ func (c change) unreadRelabel() bool {
 }
 
 func (c change) halfBound(named bool) bool {
-	if c.grouped() {
+	if c.group || c.verdict.mergeGroup() {
 		return false
 	}
 	return c.unreadRelabel() || (!c.create && !c.update && !c.stay) || (named && c.create)
-}
-
-// grouped is whether the change writes the run of a merge group's commit.
-func (c change) grouped() bool {
-	return c.group || c.verdict.mergeGroup()
-}
-
-// firstRun is whether the change creates the first run at its head: the journal records no run
-// there.
-func (c change) firstRun() bool {
-	return c.create && c.row.id == 0
 }
 
 func writeOrder(a, b change, named bool) int {
@@ -198,7 +187,7 @@ func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[
 			}
 		}
 		if len(v.waitsFor) > 0 {
-			if !stale && (ok || unread[v.Head] || !v.waitedBound) {
+			if !stale {
 				waiting++
 				continue
 			}

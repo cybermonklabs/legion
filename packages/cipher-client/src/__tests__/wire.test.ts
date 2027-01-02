@@ -49,7 +49,6 @@ const TOKEN_FIELD_NAMES = {
   pathPlace: "envoy_path_place",
   pathProblem: "envoy_path_problem",
   listDiffers: "envoy_list_differs",
-  sends: "envoy_sends",
   authority: "authority",
 } as const satisfies Record<keyof BrokerToken, string>;
 
@@ -341,8 +340,7 @@ function tokenAsCorpus(token: BrokerToken): Record<string, unknown> {
       ((name === "scope" ||
         name === "envoy_path" ||
         name === "envoy_path_problem" ||
-        name === "envoy_list_differs" ||
-        name === "envoy_sends") &&
+        name === "envoy_list_differs") &&
         value === "") ||
       ((name === "authority" || name === "envoy_path_place") && value === null)
     ) {

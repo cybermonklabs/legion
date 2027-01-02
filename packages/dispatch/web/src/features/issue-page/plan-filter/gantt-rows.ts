@@ -85,9 +85,8 @@ export function childTask(child: TimelineChildIssue, tasks: readonly TimelineTas
   const estimates =
     own.length < child.tasks ? [] : own.flatMap((task) => task.estimate_minutes ?? []);
   const runs = childRuns(child, own);
-  const done = child.status === "done" || child.closed_at !== null;
   return {
-    done,
+    done: child.status === "done" || child.closed_at !== null,
     done_at: child.closed_at,
     estimate_minutes: estimates.length === 0 ? null : estimates.reduce((sum, one) => sum + one, 0),
     in_plan: true,
@@ -96,7 +95,6 @@ export function childTask(child: TimelineChildIssue, tasks: readonly TimelineTas
     needs: [],
     outputs: own.flatMap((task) => task.outputs),
     runs: [...runs],
-    under_way: !done && own.some((task) => task.under_way),
   };
 }
 

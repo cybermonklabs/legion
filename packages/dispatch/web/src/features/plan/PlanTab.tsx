@@ -118,7 +118,7 @@ function RunDisclosure({
     addressPosition: RunAddress | undefined;
     readerMoved: boolean;
   } | null>(null);
-  const { expanded, openedBy, press } = useRunsFold(addressPosition?.arrival, addressReplaced);
+  const { expanded, openedBy, press } = useRunsFold(addressPosition, addressReplaced);
   useEffect(() => {
     if (expanded) onOpen();
   }, [expanded, onOpen]);

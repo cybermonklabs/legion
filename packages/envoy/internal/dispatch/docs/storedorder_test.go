@@ -729,7 +729,7 @@ func (s *soakStore) AppendUpdateTx(ctx context.Context, tx pgx.Tx, room string, 
 func (s *Service) unstoredRoomUpdates(room string) int {
 	state := s.room(room)
 	state.mu.Lock()
-	unstored := int(state.pendingUpdates.Load())
+	unstored := state.pendingUpdates
 	state.mu.Unlock()
 	unstored += int(state.durableAppends.Load())
 	if live := s.srv.GetDoc(room); live != nil {

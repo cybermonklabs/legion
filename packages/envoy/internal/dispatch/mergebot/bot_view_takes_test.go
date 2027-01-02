@@ -658,16 +658,16 @@ func TestWouldTakeLeavesOutAKnownRefusalWhileMergeabilityIsUnread(t *testing.T) 
 	}
 }
 
-func TestWouldTakeCountsOwnCIAsRunningAfterCutover(t *testing.T) {
+func TestWouldTakeCountsOwnCIForRunningHoldersAfterCutover(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name                    string
-		check                   mergewindow.CheckRun
-		ownCI                   mergebot.OwnCI
-		required, take, running bool
+		name                  string
+		check                 mergewindow.CheckRun
+		ownCI                 mergebot.OwnCI
+		required, take, holds bool
 	}{
-		{name: "queued ci", check: mergewindow.CheckRun{Name: "ci", App: actionsApp, Running: true}, ownCI: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Why: "unfinished"}, running: true},
-		{name: "eligible substitute", check: mergewindow.CheckRun{Name: "other-workflow", App: actionsApp, Running: true}, ownCI: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Why: "no_run"}, running: true},
+		{name: "queued ci", check: mergewindow.CheckRun{Name: "ci", App: actionsApp, Running: true}, ownCI: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Why: "unfinished"}, holds: true},
+		{name: "eligible substitute", check: mergewindow.CheckRun{Name: "other-workflow", App: actionsApp, Running: true}, ownCI: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Why: "no_run"}, holds: true},
 		{name: "other App", check: mergewindow.CheckRun{Name: "ci", App: actionsApp + 1, Running: true}, ownCI: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Why: "unfinished"}},
 		{name: "timeout before cutover", check: mergewindow.CheckRun{Name: "ci", App: actionsApp, Conclusion: "failure"}, ownCI: mergebot.OwnCI{State: mergebot.OwnCIStoppedAtLimit}, required: true},
 		{name: "timeout after cutover", check: mergewindow.CheckRun{Name: "ci", App: actionsApp, Conclusion: "failure"}, ownCI: mergebot.OwnCI{State: mergebot.OwnCIStoppedAtLimit}, take: true},
@@ -698,8 +698,8 @@ func TestWouldTakeCountsOwnCIAsRunningAfterCutover(t *testing.T) {
 				OwnCI: func(context.Context, string, int, string, string) mergebot.OwnCI { return row.ownCI },
 			}
 			got := (mergebot.View{Bot: bot}).WouldTake(t.Context(), s, pr, botBaseSHA)
-			if got.Take != row.take || got.Running != row.running || got.Unread != "" {
-				t.Fatalf("WouldTake = %+v, want take=%t and running=%t", got, row.take, row.running)
+			if got.Take != row.take || got.Running != row.holds || got.Unread != "" {
+				t.Fatalf("WouldTake = %+v, want take=%t and running=%t", got, row.take, row.holds)
 			}
 		})
 	}

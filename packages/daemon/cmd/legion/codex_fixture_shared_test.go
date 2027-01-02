@@ -126,20 +126,9 @@ func startCodexFixtureWorker(t *testing.T, ctx context.Context, worker *exec.Cmd
 func stopCodexFixtureWorker(t *testing.T, rig *nativeBridgeRig) {
 	t.Helper()
 	rig.send(map[string]string{"type": "shutdown"})
-	var after bytes.Buffer
-	drained := make(chan struct{})
-	go func() {
-		_, _ = io.Copy(&after, rig.conn)
-		close(drained)
-	}()
-	// The worker's context bounds this wait: it kills a worker that does not stop.
-	err := <-rig.done
 	_ = rig.conn.Close()
-	<-drained
-	if after.Len() > 0 {
-		t.Logf("the native worker wrote after the shutdown: %s", after.String())
-	}
-	if err != nil {
+	// The worker's context bounds this wait: it kills a worker that does not stop.
+	if err := <-rig.done; err != nil {
 		t.Fatalf("shut down native worker: %v", err)
 	}
 }

@@ -17,7 +17,6 @@ import {
   isKeyInFlight,
   isNotOfferedYet,
   isPreconditionFailed,
-  isThreadMute,
   isUnauthorized,
   NetworkError,
   RequestTimeoutError,
@@ -110,13 +109,6 @@ export class SendExpiredError extends SendAnewError {
     } else super(EXPIRED_CHANGE_NOTE, UNCONFIRMED_CHANGE);
     this.name = "SendExpiredError";
   }
-}
-
-export function isExpiredMute(
-  request: { readonly body?: unknown; readonly path: string } | null | undefined,
-  refusal: unknown
-): boolean {
-  return request != null && isThreadMute(request) && refusal instanceof SendExpiredError;
 }
 
 export class WriteBoundError extends SendStoppedError {

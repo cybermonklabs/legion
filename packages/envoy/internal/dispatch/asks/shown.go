@@ -424,14 +424,10 @@ func Waiting(credential []byte, project string, of *string, nobody bool) Case {
 		s.resolved = true
 		in := s.arg(project)
 		waiting := `a.open and a.issue_open and (` + in + ` = '' or a.project_key = ` + in + `)`
-		if s.cut != `` {
-			sees += `, ` + asof.OpenThen(s.cut)
-			waiting += ` and a.id = ` + asof.AnyOpenThen
-		}
 		s.with = `with recursive ` + sees + `,
 		subjects as (
 			select distinct a.issue_key as key
-			from ` + rows.Seen(s.viewer, rows.ID, rows.IssueKey, rows.ProjectKey, rows.Open, rows.IssueOpen) + ` a
+			from ` + rows.Seen(s.viewer, rows.IssueKey, rows.ProjectKey, rows.Open, rows.IssueOpen) + ` a
 			where a.issue_key is not null and ` + waiting + `
 		), ` + refs.IssuePriorityTerms + `
 	`
@@ -463,7 +459,6 @@ type statement struct {
 	joins      string
 	order      string
 	viewer     string
-	cut        string
 	resolved   bool
 	open       bool
 }
@@ -636,14 +631,11 @@ func (r *Reads) Queue(ctx context.Context, b *pgx.Batch, reader Reader, c Case) 
 		return nil, ErrNone
 	}
 	var s statement
-	cut, atCut := asof.CutFrom(ctx)
-	if atCut {
-		s.cut = cut.Literal()
-	}
 	c.write(&s)
 	if c.page != nil {
 		s.count(b, answer)
 	}
+	_, atCut := asof.CutFrom(ctx)
 	statement := s.list(reader, c, atCut)
 	b.Queue(statement, s.args...).Query(func(found pgx.Rows) error {
 		for found.Next() {

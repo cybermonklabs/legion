@@ -207,12 +207,7 @@ export function ThreadShortRow({
               />
             );
           case "end":
-            return inIssue ? (
-              <>
-                <CheckInMark checkIn={thread.check_in} />
-                {copy()}
-              </>
-            ) : null;
+            return inIssue ? copy() : null;
           case "owner":
             return (
               <ThreadOwnerLine

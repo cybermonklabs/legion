@@ -129,11 +129,11 @@ func TestScopeOfAndScopeSourcesAgree(t *testing.T) {
 		returning id::text
 	`)
 	issueMessage := insertScopeRow(t, tx, "issue message", `
-		insert into comments (issue_key, author, body, moved) values ('ACME-1', '{"kind":"session","id":"s1"}', 'hello', true)
+		insert into messages (issue_key, author, body) values ('ACME-1', '{"kind":"session","id":"s1"}', 'hello')
 		returning id::text
 	`)
 	directMessage := insertScopeRow(t, tx, "direct message", `
-		insert into comments (author, body, direct_session_id, moved) values ('{"kind":"user","id":"alice"}', 'hello', 's1', true)
+		insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'hello', 'session:s1')
 		returning id::text
 	`)
 
@@ -216,8 +216,8 @@ func insertScopeComment(t *testing.T, tx pgx.Tx, comment scopeComment) string {
 func insertScopeMessage(t *testing.T, tx pgx.Tx, issueKey string) string {
 	t.Helper()
 	return insertScopeRow(t, tx, "message", `
-		insert into comments (issue_key, author, body, direct_session_id, moved)
-		values (nullif($1, ''), '{"kind":"user","id":"alice"}', 'hello', case when $1 = '' then 's1' end, true)
+		insert into messages (issue_key, author, body, target)
+		values (nullif($1, ''), '{"kind":"user","id":"alice"}', 'hello', case when $1 = '' then 'session:s1' end)
 		returning id::text
 	`, issueKey)
 }

@@ -26,7 +26,6 @@ const natsTopologyTokenDir = "/var/run/secrets/envoy-topology"
 type NatsTopologyArgs struct {
 	Image         string             `pulumi:"image"`
 	Stores        []string           `pulumi:"stores"`
-	AddLanes      []string           `pulumi:"addLanes,optional"`
 	SeedSecretArn pulumi.StringInput `pulumi:"seedSecretArn,optional"`
 	NatsAudience  string             `pulumi:"natsAudience,optional"`
 	TaskRoleArn   pulumi.StringInput `pulumi:"taskRoleArn,optional"`
@@ -47,9 +46,6 @@ func (a *NatsTopologyArgs) validate(args *NatsServiceArgs, storeGb int) error {
 	rows, err := topology.SelectStores(a.Stores)
 	if err != nil {
 		return core.InputErrorf("topology.stores", "%v", err)
-	}
-	if err := topology.CheckLanes("topology.addLanes", a.AddLanes); err != nil {
-		return core.InputErrorf("topology.addLanes", "%w", err)
 	}
 	if need := reconcile.FileStore(rows); need >= int64(storeGb)<<30 {
 		return core.InputErrorf("topology.stores", "the selected declarations need at least %d bytes per member including Raft headroom, above maxFileStoreGb", need)
@@ -199,9 +195,6 @@ func natsTopologyDefinitions(a *NatsTopologyArgs, urls []string, seed, logGroup,
 		{Key: "name", Value: natsTopologyContainer}, {Key: "image", Value: a.Image}, {Key: "essential", Value: true},
 		{Key: "entryPoint", Value: []string{"/bin/sh", "-c"}},
 		{Key: "logConfiguration", Value: awslogs(logGroup, region, natsTopologyContainer)},
-	}
-	if len(a.AddLanes) > 0 {
-		main = append(main, core.Field{Key: "environment", Value: []core.Object{environment(topology.AddLanesVariable, strings.Join(a.AddLanes, ","))}})
 	}
 	script := "set -eu\n" + wait
 	var containers []core.Object

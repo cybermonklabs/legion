@@ -1,4 +1,7 @@
 import {
+  AlertDialog,
+  AlertDialogPopup,
+  AlertDialogTrigger,
   Button,
   Dialog,
   DialogClose,
@@ -11,9 +14,9 @@ import {
   ListboxAction,
   ListboxFoot,
   ListboxHead,
+  ListboxNote,
   ListboxOption,
   ListboxSearch,
-  ListboxStatus,
   Menu,
   MenuItem,
   MenuPopup,
@@ -35,7 +38,7 @@ import {
   Tooltip,
   useListbox,
 } from "@legion/design/ui";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 export const title = "Popups";
 
@@ -52,27 +55,26 @@ function LabelRows() {
     setSelected((was) =>
       was.includes(label) ? was.filter((other) => other !== label) : [...was, label]
     );
-  const list = useListbox({
-    id: "label",
-    labelOf: itself,
-    normalize: fold,
-    onPick: toggle,
-    options: LABELS,
-  });
+  const list = useListbox({ labelOf: itself, normalize: fold, onPick: toggle, options: LABELS });
   return (
     <>
-      <ListboxHead htmlFor={list.searchProps.id}>
+      <ListboxHead htmlFor="label-search">
         <ListboxSearch
-          {...list.searchProps}
+          aria-activedescendant={list.active === undefined ? undefined : `label-${list.active}`}
+          aria-controls="label-rows"
           aria-label="Search labels"
+          id="label-search"
+          onChange={(event) => list.search(event.target.value)}
+          onKeyDown={(event) => list.keys(event)}
           placeholder="Search labels"
+          value={list.query}
         />
       </ListboxHead>
-      <Listbox aria-label="Labels" id={list.optionsId} multiple>
+      <Listbox aria-label="Labels" id="label-rows" multiple>
         {list.visible.map((label) => (
           <ListboxOption
             active={label === list.active}
-            id={list.rowId(label)}
+            id={`label-${label}`}
             key={label}
             mark="box"
             onClick={() => toggle(label)}
@@ -83,7 +85,7 @@ function LabelRows() {
           </ListboxOption>
         ))}
       </Listbox>
-      <ListboxStatus>{list.visible.length > 0 ? undefined : "No matching labels"}</ListboxStatus>
+      {list.visible.length > 0 ? null : <ListboxNote>No matching labels</ListboxNote>}
       <ListboxFoot>
         <ListboxAction afterMark onClick={() => setSelected([])}>
           Clear labels
@@ -115,6 +117,25 @@ function Preferences() {
         <DialogClose>Close preferences</DialogClose>
       </DialogPopup>
     </Dialog>
+  );
+}
+
+function Removal() {
+  const cancel = useRef<HTMLButtonElement>(null);
+  const [removed, setRemoved] = useState(false);
+  return (
+    <AlertDialog>
+      <AlertDialogTrigger>Remove project</AlertDialogTrigger>
+      <output data-testid="project-state">{removed ? "Project removed" : "Project kept"}</output>
+      <AlertDialogPopup cancelRef={cancel} className="flex flex-col gap-3">
+        <DialogTitle>Remove project?</DialogTitle>
+        <DialogDescription>This permanently removes the project.</DialogDescription>
+        <div className="flex flex-wrap justify-end gap-2">
+          <DialogClose onClick={() => setRemoved(true)}>Remove permanently</DialogClose>
+          <DialogClose ref={cancel}>Cancel</DialogClose>
+        </div>
+      </AlertDialogPopup>
+    </AlertDialog>
   );
 }
 
@@ -185,7 +206,7 @@ export function Page() {
         </SelectPopup>
       </Select>
       <Popover>
-        <PopoverTrigger>Labels</PopoverTrigger>
+        <PopoverTrigger aria-haspopup="listbox">Labels</PopoverTrigger>
         <PopoverPopup align="start" aria-label="Labels" className="w-48">
           <LabelRows />
         </PopoverPopup>
@@ -196,7 +217,10 @@ export function Page() {
           <PopoverClose>Close popover</PopoverClose>
         </PopoverPopup>
       </Popover>
-      <Preferences />
+      <div className="flex flex-wrap items-center gap-2 md:any-pointer-coarse:gap-4">
+        <Preferences />
+        <Removal />
+      </div>
       <Tabs defaultValue="overview">
         <TabList aria-label="Sections">
           <Tab value="overview">Overview</Tab>

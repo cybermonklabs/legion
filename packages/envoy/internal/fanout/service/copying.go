@@ -60,9 +60,6 @@ func newCopying(settings Values, wakes clock.Clock) *copying {
 	if !settings.InstructionsFrom.IsZero() {
 		c.routing = append(c.routing, route.InstructionsFrom(settings.InstructionsFrom))
 	}
-	if settings.SourceCheck {
-		c.routing = append(c.routing, route.CheckSources())
-	}
 	return c
 }
 

@@ -38,13 +38,34 @@ func readSession(ctx context.Context, js jetstream.JetStream, sid, op string) (e
 	if !native.ValidNativeSessionID(sid) {
 		return nil, last, &Refused{Op: op, Err: fmt.Errorf("%q is not a session id of the native path", sid)}
 	}
+	ctx, cancel := withinDefault(bus.ShareLeaderAsks(ctx), js)
+	defer cancel()
+	conn := js.Conn()
+	before := conn.LastError()
+	prefix := apiPrefix(js.Options())
+	info := prefix + "STREAM.INFO." + presenceStream
+	legacy, err := bus.JetStreamOn(conn, nats.APIPrefix(prefix))
+	if err != nil {
+		return nil, last, failure(op, err, nil, nil)
+	}
 	entries = []PresenceEntry{}
-	err = eachListing(ctx, js, sid, op, func(ctx context.Context, legacy nats.JetStreamContext, subjects []string, listedTo uint64) (unread []string, stoppedSince bool, err error) {
+	var unread []string
+	for {
+		subjects, listedTo, err := processSubjects(ctx, conn, info, keyPrefix+sid+".*")
+		if err != nil {
+			return entries, last, failure(op+": read the session's keys from the stream's leader", err, conn, before, info)
+		}
+		for _, subject := range unread {
+			if slices.Contains(subjects, subject) {
+				return entries, last, listedUnread(op, subject)
+			}
+		}
 		messages, err := leaderMessages(ctx, legacy, subjects)
 		if err != nil {
-			return nil, false, err
+			return entries, last, failure(op, err, conn, before, prefix+"STREAM.MSG.GET."+presenceStream)
 		}
-		entries, last = []PresenceEntry{}, time.Time{}
+		entries, last, unread = []PresenceEntry{}, time.Time{}, nil
+		stoppedSince := false
 		for i, message := range messages {
 			if message == nil {
 				unread = append(unread, subjects[i])
@@ -59,41 +80,14 @@ func readSession(ctx context.Context, js jetstream.JetStream, sid, op string) (e
 				stoppedSince = true
 			}
 		}
-		return unread, stoppedSince, nil
-	})
-	return entries, last, err
+		if !stoppedSince && len(unread) == 0 {
+			return entries, last, nil
+		}
+	}
 }
 
-func eachListing(ctx context.Context, js jetstream.JetStream, sid, op string, reads func(ctx context.Context, legacy nats.JetStreamContext, subjects []string, listedTo uint64) (unread []string, again bool, err error)) error {
-	ctx, cancel := withinDefault(bus.ShareLeaderAsks(ctx), js)
-	defer cancel()
-	conn := js.Conn()
-	before := conn.LastError()
-	prefix := apiPrefix(js.Options())
-	info := prefix + "STREAM.INFO." + presenceStream
-	legacy, err := bus.JetStreamOn(conn, nats.APIPrefix(prefix))
-	if err != nil {
-		return failure(op, err, nil, nil)
-	}
-	var unread []string
-	for {
-		subjects, listedTo, err := processSubjects(ctx, conn, info, keyPrefix+sid+".*")
-		if err != nil {
-			return failure(op+": read the session's keys from the stream's leader", err, conn, before, info)
-		}
-		for _, subject := range unread {
-			if slices.Contains(subjects, subject) {
-				return &Outage{Op: op, Err: fmt.Errorf("the stream's leader lists %s and reads no message of it: %w", strings.TrimPrefix(subject, keyPrefix), nats.ErrMsgNotFound)}
-			}
-		}
-		again := false
-		if unread, again, err = reads(ctx, legacy, subjects, listedTo); err != nil {
-			return failure(op, err, conn, before, prefix+"STREAM.MSG.GET."+presenceStream)
-		}
-		if !again && len(unread) == 0 {
-			return nil
-		}
-	}
+func listedUnread(op, subject string) error {
+	return &Outage{Op: op, Err: fmt.Errorf("the stream's leader lists %s and reads no message of it: %w", strings.TrimPrefix(subject, keyPrefix), nats.ErrMsgNotFound)}
 }
 
 func entryOf(message *nats.RawStreamMsg) (entry PresenceEntry, ok bool) {

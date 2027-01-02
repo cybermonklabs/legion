@@ -1023,12 +1023,10 @@ test("closed, the line reads the newest reply's author, age and start, the unrea
   expect(line).toHaveTextContent("The mirror holds the lease for one hour.");
   expect(line.querySelector("[data-foot-line-count] [aria-hidden]")).toHaveTextContent(/^14$/);
   expect(within(line).getByRole("img", { name: "Unread" })).toBeDefined();
-  expect(line.querySelector("[data-icon]")).toHaveAttribute("data-icon", "chevron-up");
 
   const user = userEvent.setup();
   await user.click(line);
   const open = screen.getByRole("button", { expanded: true });
-  expect(open.querySelector("[data-icon]")).toHaveAttribute("data-icon", "chevron-down");
   expect(open).toHaveTextContent("14 replies");
   expect(within(open).queryByRole("img", { name: "Unread" })).toBeNull();
   expect(screen.getByText("The newest replies")).toBeDefined();

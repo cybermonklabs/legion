@@ -26,13 +26,14 @@ type BotFacts struct {
 	Takes     map[int]BotTake `json:"-"`
 }
 
-// BotTake reports whether the bot would take the pull request (Take), or would once the CI that
-// still runs at its head passes (Running).
+// BotTake reports whether the bot would take the pull request or let it hold while its CI runs.
 // Unread names a fact it could not read. ResultsUnread marks a failed read of the issue's
 // results. The evaluator schedules a retry because recovery does not change a window input.
 // Other unread facts wait for a window input to change.
 type BotTake struct {
 	Take, Running bool
+	Checks        []string
+	OwnCI         RunningCheck
 	Unread        string
 	ResultsUnread bool
 }

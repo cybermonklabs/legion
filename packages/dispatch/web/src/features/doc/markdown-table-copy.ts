@@ -1,5 +1,4 @@
-import type { ProseMirrorNode } from "@legion/proof-editor";
-import { TABLE_FRAME_MARKS, type TableFrameHost } from "@legion/proof-editor/table-frame-dom";
+import type { EditorTableFrame, ProseMirrorNode } from "@legion/proof-editor";
 import {
   absoluteAddresses,
   cloneSelected,
@@ -16,6 +15,7 @@ const FORMATTING: Readonly<Record<string, true>> = {
   strike_through: true,
   strong: true,
 };
+const PROJECTED_INDEX = "data-markdown-table-row";
 
 function tableCopyContent(node: ProseMirrorNode): ProseMirrorNode {
   const marks = node.marks.filter((mark) => FORMATTING[mark.type.name] === true);
@@ -31,7 +31,7 @@ export function removeTableBlockIds(element: Element): void {
 }
 
 export function tableProjection(
-  frame: TableFrameHost,
+  frame: EditorTableFrame,
   indexes: readonly number[],
   engine: Pick<MarkdownEngine, "serializer">
 ): DocumentFragment {
@@ -43,7 +43,7 @@ export function tableProjection(
     const element = engine.serializer.serializeNode(tableCopyContent(row), { document });
     if (!(element instanceof Element)) continue;
     removeTableBlockIds(element);
-    element.setAttribute(TABLE_FRAME_MARKS.row, String(index));
+    element.setAttribute(PROJECTED_INDEX, String(index));
     rows.append(element);
   }
   return rows;
@@ -54,8 +54,8 @@ interface ClipboardTable {
   readonly html: HTMLElement;
 }
 
-function isFirstPage({ frame, projected }: TableFrameHost): boolean {
-  return projected.hidden && frame.hasAttribute(TABLE_FRAME_MARKS.firstPage);
+function isFirstPage({ frame, projected }: EditorTableFrame): boolean {
+  return projected.hidden && frame.hasAttribute("data-markdown-table-first-page");
 }
 
 function containsRange(outer: Range, inner: Range): boolean {
@@ -66,7 +66,7 @@ function containsRange(outer: Range, inner: Range): boolean {
 }
 
 function clipboardTable(
-  frame: TableFrameHost,
+  frame: EditorTableFrame,
   range: Range,
   engine: Pick<MarkdownEngine, "serialize" | "serializer">,
   order: readonly number[] | undefined
@@ -90,7 +90,7 @@ function clipboardTable(
       : Array.from(projected.children);
     selected = rows.flatMap((row, index) => {
       if (!range.intersectsNode(row)) return [];
-      return node.maybeChild(Number(row.getAttribute(TABLE_FRAME_MARKS.row) ?? index) + 1) ?? [];
+      return node.maybeChild(Number(row.getAttribute(PROJECTED_INDEX) ?? index) + 1) ?? [];
     });
   }
   const header = node.firstChild;
@@ -108,9 +108,9 @@ function clipboardTable(
 
 export function copyVisibleTables(
   event: ClipboardEvent,
-  frames: readonly TableFrameHost[],
+  frames: readonly EditorTableFrame[],
   engine: Pick<MarkdownEngine, "serialize" | "serializer">,
-  orders: WeakMap<TableFrameHost, readonly number[]>
+  orders: WeakMap<EditorTableFrame, readonly number[]>
 ): void {
   const { clipboardData, target } = event;
   if (event.defaultPrevented || clipboardData === null) return;

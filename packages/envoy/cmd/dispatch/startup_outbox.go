@@ -74,7 +74,6 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		deps.Undelivered = startup.background.Undelivered
 		deps.TaskPlanDependents = workflowstore.DependentTaskPlanIssueKeysOfSources
 		deps.PostIssueMessage = startup.background.PostSystemMessage
-		deps.OwnSubjectEvents = startup.background.OwnSubjectEvents
 		deps.PublishFailures = outboxPublishFailures
 		deps.RoleForwardsHeld = outboxRoleForwardsHeld
 		deps.Windows = outboxWindows

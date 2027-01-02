@@ -43,12 +43,7 @@ const IssueGateRoot = `(i.parent_key is null or split_part(i.parent_key, '-', 1)
 // VerificationApprovalApplies uses issue i and its project p.
 const VerificationApprovalApplies = "(not " + IssueGateRoot + " or cardinality(p.gated_steps) > 0)"
 
-// VerificationApprovalSQL selects the approved version of the Verification document a. It computes the document's id in a
-// subquery of its own, because under a row policy PostgreSQL searches the index only for a value that is already computed.
-var VerificationApprovalSQL = `
-	select standing.version
-	from (select case when ` + VerificationApprovalApplies + ` then a.id end as id offset 0) decides
-	cross join lateral (` + docs.StandingDesignVersionSQL("decides.id") + `) standing`
+var VerificationApprovalSQL = docs.StandingDesignVersionSQL("(case when " + VerificationApprovalApplies + " then a.id end)")
 
 // VerificationInputVersion selects the same document input as the merge
 // checks, in queries with artifact a and a lateral VerificationApprovalSQL.

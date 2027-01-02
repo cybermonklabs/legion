@@ -39,7 +39,12 @@ func TestResultForChildCheckSkipsUnindexedApprovedAncestor(t *testing.T) {
 		t.Fatalf("the parent's approved version was indexed = %t (%v), want only the draft indexed", indexed, err)
 	}
 
-	child := apitest.CreateIssue(t, handler, map[string]any{"project": project, "title": "Child", "parent": parent.Key, "force": true}, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": project, "title": "Child", "parent": parent.Key, "force": true}, "alice")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create child of %s: status=%d body=%s", parent.Key, response.Code, response.Body.String())
+	}
+	child := apitest.DecodeBody[model.Issue](t, response)
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+child.Key, "verification.md",
 		apitest.CheckStatesBlock("child", apitest.CiCheckOrdinary, "The child check runs."))
 	recorded := testserver.RecordStored(t, handler, child.Key, "child", apitest.HeadCommit)

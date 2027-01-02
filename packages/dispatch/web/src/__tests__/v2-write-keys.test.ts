@@ -156,14 +156,12 @@ const DELETES: Readonly<Record<DeleteRoute, Send>> = {
   "/api/v1/artifacts/{id}": (api, bounds) =>
     api.send({ method: "DELETE", path: "/api/v1/artifacts/artifact-1" }, bounds),
   "/api/v1/asks/{id}/followers/{session_id}": (api, bounds) =>
-    api.send({ method: "DELETE", path: "/api/v1/asks/ask-1/followers/planner" }, bounds),
+    api.send(askFollowerRequest("ask-1", "planner"), bounds),
   "/api/v1/issues/{key}/claim": (api, bounds) => api.releaseIssueClaim("CORE-1", bounds),
   "/api/v1/projects/{key}/legion/daemon": (api, bounds) => api.deleteLegionDaemon("CORE", bounds),
   "/api/v2/artifacts/{id}": (api, bounds) => api.deleteArtifact("artifact-1", bounds),
   "/api/v2/artifacts/{id}/subscribers/{session_id}": (api, bounds) =>
     api.unsubscribeArtifactSession("artifact-1", "planner", bounds),
-  "/api/v2/asks/{id}/followers/{session_id}": (api, bounds) =>
-    api.send(askFollowerRequest("ask-1", "planner"), bounds),
   "/api/v2/comments/{id}": (api, bounds) => api.send(deleteCommentRequest("comment-1"), bounds),
   "/api/v2/credential-grants/{id}": (api, bounds) => api.revokeCredentialGrant("grant-1", bounds),
   "/api/v2/issues/{key}/subscribers/{session_id}": (api, bounds) =>
@@ -203,15 +201,11 @@ const CHANGES: Readonly<Record<string, Send>> = {
     api.putArchitectureSource("CORE", "acme/infra", { branch: "main" }, bounds),
 };
 
-const REPEATED_FROM_A_KEPT_WRITE_ONLY = [
-  "DELETE /api/v1/artifacts/{}",
-  "DELETE /api/v1/asks/{}/followers/{}",
-];
+const REPEATED_FROM_A_KEPT_WRITE_ONLY = ["DELETE /api/v1/artifacts/{}"];
 
 const PASSED_ON = [
   "? ? in api/client.ts",
   "? ? in api/client.ts",
-  "? ? in features/writes/useKeyedWrite.ts",
   "? ? in features/writes/write-storage.ts",
   "? ? in features/writes/write-storage.ts",
   "? ? in features/writes/write-store.ts",

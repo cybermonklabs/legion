@@ -128,11 +128,9 @@ type rigRelay struct {
 	resolve  func(string) (claim.Token, uint64, bool)
 	ln       net.Listener
 
-	mu       sync.Mutex
-	links    []*relayLink
-	stubborn map[string]bool
-	held     map[string]bool
-	seq      int
+	mu    sync.Mutex
+	links []*relayLink
+	seq   int
 }
 
 type relayConn struct {
@@ -143,12 +141,8 @@ type relayConn struct {
 	known      bool
 	opened     time.Time
 	helloAt    time.Time
-	held       bool
 	ackAt      time.Time
-	closedAt   time.Time
-	cut        bool
 	toShim     []relayFrame
-	toDaemon   []relayFrame
 }
 
 type relayLink struct {
@@ -159,11 +153,8 @@ type relayLink struct {
 }
 
 type relayFrame struct {
-	at      time.Time
-	typ     string
-	id      string
-	command string
-	dropped bool
+	at  time.Time
+	typ string
 }
 
 func (c relayConn) label() string {
@@ -180,7 +171,7 @@ func newRigRelay(t *testing.T) *rigRelay {
 	if err != nil {
 		t.Fatalf("listen for the rig's worker-stream relay: %v", err)
 	}
-	r := &rigRelay{address: "unix://" + path, ln: ln, stubborn: map[string]bool{}, held: map[string]bool{}}
+	r := &rigRelay{address: "unix://" + path, ln: ln}
 	r.upstream.Store("")
 	t.Cleanup(r.close)
 	go r.accept()
@@ -245,7 +236,7 @@ func (r *rigRelay) carry(shim net.Conn) {
 	hello, err := fromShim.ReadBytes('\n')
 	_ = shim.SetReadDeadline(time.Time{})
 	if err != nil {
-		r.finish(c)
+		c.end()
 		return
 	}
 	token := ""
@@ -260,38 +251,32 @@ func (r *rigRelay) carry(shim net.Conn) {
 	claimToken, generation, known := r.resolve(token)
 	r.mu.Lock()
 	c.rec.bootToken, c.rec.claim, c.rec.generation, c.rec.known, c.rec.helloAt = token, claimToken, generation, known, time.Now()
-	held := r.held[token]
-	c.rec.held = held
 	r.mu.Unlock()
-	if held {
-		r.finish(c)
-		return
-	}
 	address, _ := r.upstream.Load().(string)
 	network, at, ok := strings.Cut(address, "://")
 	if !ok {
-		r.finish(c)
+		c.end()
 		return
 	}
 	daemon, err := net.DialTimeout(network, at, 10*time.Second)
 	if err != nil {
-		r.finish(c)
+		c.end()
 		return
 	}
 	if !c.withDaemon(daemon) {
 		_ = daemon.Close()
-		r.finish(c)
+		c.end()
 		return
 	}
 	if _, err := daemon.Write(hello); err != nil {
-		r.finish(c)
+		c.end()
 		return
 	}
 	done := make(chan struct{}, 2)
 	go func() { r.copyLines(c, bufio.NewReaderSize(daemon, 64*1024), shim, true); done <- struct{}{} }()
 	go func() { r.copyLines(c, fromShim, daemon, false); done <- struct{}{} }()
 	<-done
-	r.finish(c)
+	c.end()
 	<-done
 }
 
@@ -299,22 +284,17 @@ func (r *rigRelay) copyLines(c *relayLink, from *bufio.Reader, to net.Conn, toSh
 	for {
 		line, err := from.ReadBytes('\n')
 		if len(line) > 0 {
-			frame := relayFrameOf(line)
-			r.mu.Lock()
 			if toShim {
+				frame := relayFrameOf(line)
+				r.mu.Lock()
 				if frame.typ == shimwire.TypeHelloAck && c.rec.ackAt.IsZero() {
 					c.rec.ackAt = frame.at
 				}
-				frame.dropped = frame.typ == shimwire.TypeShutdown && !c.rec.ackAt.IsZero() && r.stubborn[c.rec.bootToken]
 				c.rec.toShim = append(c.rec.toShim, frame)
-			} else {
-				c.rec.toDaemon = append(c.rec.toDaemon, frame)
+				r.mu.Unlock()
 			}
-			r.mu.Unlock()
-			if !frame.dropped {
-				if _, werr := to.Write(line); werr != nil {
-					return
-				}
+			if _, werr := to.Write(line); werr != nil {
+				return
 			}
 		}
 		if err != nil {
@@ -325,60 +305,10 @@ func (r *rigRelay) copyLines(c *relayLink, from *bufio.Reader, to net.Conn, toSh
 
 func relayFrameOf(line []byte) relayFrame {
 	var head struct {
-		Type    string `json:"type"`
-		ID      any    `json:"id"`
-		Command string `json:"command"`
+		Type string `json:"type"`
 	}
 	_ = json.Unmarshal(line, &head)
-	id := ""
-	if head.ID != nil {
-		id = fmt.Sprint(head.ID)
-	}
-	return relayFrame{at: time.Now(), typ: head.Type, id: id, command: head.Command}
-}
-
-func (r *rigRelay) finish(c *relayLink) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if c.rec.closedAt.IsZero() {
-		c.rec.closedAt = time.Now()
-	}
-	c.end()
-}
-
-func (r *rigRelay) makeStubborn(bootToken string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.stubborn[bootToken] = true
-}
-
-func (r *rigRelay) hold(bootToken string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.held[bootToken] = true
-}
-
-func (r *rigRelay) release(bootToken string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	delete(r.held, bootToken)
-}
-
-func (r *rigRelay) cut(bootToken string) (time.Time, int) {
-	r.mu.Lock()
-	var open []*relayLink
-	for _, c := range r.links {
-		if c.rec.bootToken == bootToken && c.rec.closedAt.IsZero() {
-			c.rec.cut = true
-			open = append(open, c)
-		}
-	}
-	r.mu.Unlock()
-	at := time.Now()
-	for _, c := range open {
-		r.finish(c)
-	}
-	return at, len(open)
+	return relayFrame{at: time.Now(), typ: head.Type}
 }
 
 func (r *rigRelay) connsOf(bootToken string) []relayConn {
@@ -389,7 +319,6 @@ func (r *rigRelay) connsOf(bootToken string) []relayConn {
 		if c.rec.bootToken == bootToken {
 			copied := c.rec
 			copied.toShim = slices.Clone(c.rec.toShim)
-			copied.toDaemon = slices.Clone(c.rec.toDaemon)
 			conns = append(conns, copied)
 		}
 	}
@@ -403,21 +332,6 @@ func (c relayConn) firstFrame(typ string) (relayFrame, bool) {
 		}
 	}
 	return relayFrame{}, false
-}
-
-func (c relayConn) typesToShim() string {
-	var types []string
-	for _, f := range c.toShim {
-		word := f.typ
-		if f.dropped {
-			word += "(dropped)"
-		}
-		types = append(types, word)
-	}
-	if len(types) == 0 {
-		return "none"
-	}
-	return strings.Join(types, ",")
 }
 
 type rigFront struct {

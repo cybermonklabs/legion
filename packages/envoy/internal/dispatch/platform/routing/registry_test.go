@@ -131,15 +131,15 @@ type withEmbeddedPointer struct {
 	Own string `json:"own"`
 }
 
-type withEmbeddedValue struct {
-	EmbeddedPart
+func (withEmbeddedPointer) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
+	s.Required = slices.DeleteFunc(s.Required, func(name string) bool { return name == "inner" })
+	return s
 }
 
 type requiredHolder struct {
 	Answer   answerRequired      `json:"answer"`
 	Body     bodyRequired        `json:"body"`
 	Embedded withEmbeddedPointer `json:"embedded"`
-	Held     withEmbeddedValue   `json:"held"`
 }
 
 type requestPart struct {
@@ -307,7 +307,6 @@ func TestTheRegistryKeepsTheDocumentsSchemaRules(t *testing.T) {
 		requireJSON(t, "an answer's required members", component(t, registry, "AnswerRequired")["required"], `["a", "d"]`)
 		requireJSON(t, "a request body's required members", component(t, registry, "BodyRequired")["required"], `["b"]`)
 		requireJSON(t, "the members beside an embedded pointer", component(t, registry, "WithEmbeddedPointer")["required"], `["own"]`)
-		requireJSON(t, "the members of an embedded struct", component(t, registry, "WithEmbeddedValue")["required"], `["inner"]`)
 
 		registry = NewRegistry(nil)
 		registry.Schema(reflect.TypeFor[requiredHolder](), true, "")

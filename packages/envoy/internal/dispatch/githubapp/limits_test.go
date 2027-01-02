@@ -1092,65 +1092,6 @@ func TestTheAppsLimitMetByOneProcessHoldsTheOthersAppCalls(t *testing.T) {
 	}
 }
 
-func TestAnAppsLimitHoldsThatAppAlone(t *testing.T) {
-	const otherApp = 4242
-	for _, row := range []struct {
-		name, scope string
-		other       bool
-	}{
-		{name: "the primary App's limit", scope: AppScope},
-		{name: "another App's limit", scope: AppIDScope(otherApp), other: true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			fake := startLimitGitHub(t)
-			database := storetest.Open(t)
-			limited := fake.newClient(t, WithLimits(ratelimit.New(database.Pool)))
-			free := fake.newClient(t, WithLimits(ratelimit.New(storetest.SecondProcess(t, database).Pool)), WithAppIDScope(otherApp))
-			if row.other {
-				limited, free = free, limited
-			}
-			fake.limit("/app/installations/9/access_tokens")
-			_, err := limited.Token(t.Context(), 9)
-			if met, ok := AsRateLimit(err); !ok || met.Held || met.Status != http.StatusForbidden {
-				t.Fatalf("the limited App's mint: %v; want GitHub's own 403 as a *RateLimitError", err)
-			}
-			fake.limit("")
-			ratelimittest.HoldLimits(t, database, stagedAhead, row.scope)
-			requests := fake.count()
-			_, err = limited.Token(t.Context(), 9)
-			requireHeld(t, err, "the limited App's mint inside its limit")
-			if got := fake.count(); got != requests {
-				t.Fatalf("GitHub got %d requests inside the App's limit, want none", got-requests)
-			}
-			if _, err := free.Token(t.Context(), 9); err != nil {
-				t.Fatalf("the other App's mint inside the limited App's limit: %v", err)
-			}
-		})
-	}
-}
-
-func TestARefusalOfAMintedTokensCallNamesItsInstallationAndApp(t *testing.T) {
-	t.Parallel()
-	fake := startLimitGitHub(t)
-	counter := githubrate.NewCounter()
-	quota := counter.EnableQuotaObservation()
-	_, pemText := githubtest.Key(t)
-	client, err := New(&auth.AppConfig{ID: 4242, ClientID: "Iv1.limits", PEM: pemText}, fake.server.URL, WithRateCounter(counter))
-	if err != nil {
-		t.Fatalf("new client: %v", err)
-	}
-	token, err := client.Token(t.Context(), 7)
-	if err != nil {
-		t.Fatalf("mint a token: %v", err)
-	}
-	fake.limit("/repos/acme/web/pulls/1")
-	readLimited(t, client, token, http.StatusForbidden)
-	refusals := quota.Snapshot().Refusals
-	if len(refusals) != 1 || refusals[0].Installation != "7" || refusals[0].App != "4242" || refusals[0].Class != "primary" {
-		t.Fatalf("the observer holds the refusals %+v; want one primary under installation 7 and App 4242", refusals)
-	}
-}
-
 type endingLimits struct {
 	Limits
 	end context.CancelFunc

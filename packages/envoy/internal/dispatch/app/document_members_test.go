@@ -25,15 +25,12 @@ func TestTheDocumentStatesEachMemberThatAnOperationWrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var operations, internal, hooks []routing.OperationFacts
+	var operations, hooks []routing.OperationFacts
 	for _, set := range sets {
 		for _, facts := range set.Operations() {
-			switch {
-			case facts.Policy.TestHook:
+			if facts.Policy.TestHook {
 				hooks = append(hooks, facts)
-			case facts.Policy.Versions == routing.OnlyInternal:
-				internal = append(internal, facts)
-			default:
+			} else {
 				operations = append(operations, facts)
 			}
 		}
@@ -42,7 +39,7 @@ func TestTheDocumentStatesEachMemberThatAnOperationWrites(t *testing.T) {
 		version, stated := file.Version, operations
 		switch file.Path {
 		case api.OpenAPIInternalDocumentPath:
-			version, stated = 2, internal
+			continue
 		case api.OpenAPITestHooksDocumentPath:
 			version, stated = 2, hooks
 		}

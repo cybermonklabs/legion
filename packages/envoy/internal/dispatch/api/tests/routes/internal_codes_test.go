@@ -12,13 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
-	"github.com/sjawhar/envoy/internal/dispatch/app"
 )
 
 func TestACodeOfTheInternalCallsAloneIsNotInThePublicDocument(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
-	app.MountForTest(mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: true}})
+	api.RegisterForTest(mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: true}})
 	read := func(path string) apitest.OpenAPIDocumentForTest {
 		response := httptest.NewRecorder()
 		mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))

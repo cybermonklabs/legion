@@ -31,10 +31,7 @@ go_library(
         "worker.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts",
-    visibility = [
-        "//dispatch:__subpackages__",
-        "//packages/envoy:__subpackages__",
-    ],
+    visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchsettings",
@@ -61,7 +58,6 @@ go_test(
         "sha256_test.go",
         "stage_push_again_test.go",
         "stage_test.go",
-        "stage_workflows_test.go",
         "staging_refs_test.go",
         "stall_test.go",
         "step3_compare_test.go",

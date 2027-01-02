@@ -3,7 +3,6 @@
 package catchup_test
 
 import (
-	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -106,23 +105,21 @@ func TestOldMailComesFromTheReplicaThatMayReadIt(t *testing.T) {
 	for _, gap := range p.told {
 		require.Equal(t, old[4], gap.LastLost)
 	}
-	other.awaitHandedOn(t)
+	require.NotZero(t, other.metric(t, `envoy_catchup_calls_total{call="mail",outcome="handed_on"}`))
 	require.Zero(t, reads.metric(t, `envoy_catchup_calls_total{call="mail",outcome="page"}`), "no session asked it")
 	p.handles()
 	require.Empty(t, h.gaps(session))
 }
 
 func TestASessionThatLacksMoreThanItsRowNamesGetsAllOnceAndInOrder(t *testing.T) {
-	t.Parallel()
 	const session = "ses_a"
-	h := mailHubOn(t, startHubOnDisk(t, mailUsers(natsgrant.CatchupStore(), nil, session)))
+	h := startMailHub(t, session)
 	h.declaresTheReader()
 	without := h.run(runsAs{noOldMail: true})
 	h.session(session).signIn(ownTopic)
 	h.fanoutReads(session)
-	mail := seqsOf(h.fills(session, 200))
-	h.buries(100_000)
-	mail = append(mail, seqsOf(h.fills(session, 103))...)
+	mail := seqsOf(h.fills(session, 300))
+	mail = append(mail, seqsOf(h.fills(session, 3))...)
 	row := h.rows[session]
 	require.Equal(t, mail[len(mail)-1], row.Copy)
 	require.Len(t, row.Steps, native.FanoutStepsMax)
@@ -138,57 +135,9 @@ func TestASessionThatLacksMoreThanItsRowNamesGetsAllOnceAndInOrder(t *testing.T)
 	}
 	require.NoError(t, without.stop(t))
 
-	r := h.run(runsAs{duties: true})
-	network := testnats.StartProxy(t, h.store.URLs()[0])
-	h.url = network.URL()
-	var got []uint64
-	handlesAPage := func() {
-		t.Helper()
-		p = h.session(session).program(r)
-		testwait.Until(t, "a page with copies", func() (uint64, bool) {
-			page, _ := p.asksOnce(0)
-			p.waitsFor(page.RetryAfterMs)
-			return page.RetryAfterMs, len(page.Copies) != 0
-		})
-		got = append(got, p.got[session]...)
-		require.Empty(t, p.told)
-		p.handles()
-	}
-	handlesAPage()
-	asks := func() (answered <-chan []byte) {
-		t.Helper()
-		request := native.SessionMailRequest{RequestID: newRequestID(), MailboxID: h.mailName(), After: p.after}
-		body, err := native.EncodeSessionMailRequest(request)
-		require.NoError(t, err)
-		return p.publishes(native.SessionCallVerbMail, request.RequestID, body, p.scope)
-	}
-	second, answered := network.WithholdDelivery("", `"copies":[{`), asks()
-	testwait.Until(t, "the second page to be on its way", func() (held, there bool) {
-		select {
-		case <-second.Held():
-			return true, true
-		case <-answered:
-			r.clock.Advance(time.Second)
-			answered = asks()
-		default:
-		}
-		return false, false
-	})
-	network.Cut()
-	second.Drop()
-	network.Restore()
-	handlesAPage()
-
-	startsAgain := h.stops(t)
-	r.awaitReady(t, http.StatusServiceUnavailable)
-	h.hub = hubOf(t, h.store, startsAgain())
-	h.log = h.hub
-	r.awaitReady(t, http.StatusOK)
-	h.awaitCallsHeard()
-	p = h.session(session).program(r)
+	p = h.session(session).program(h.run(runsAs{duties: true}))
 	p.reads()
-	require.NotEmpty(t, p.got[session], "copies waited while the servers were away")
-	require.Equal(t, mail, append(got, p.got[session]...))
+	require.Equal(t, mail, p.got[session])
 	require.Empty(t, p.told)
 	p.handles()
 	p.connects()

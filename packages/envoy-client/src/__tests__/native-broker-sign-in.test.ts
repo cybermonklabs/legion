@@ -37,7 +37,7 @@ function rig(about: { readonly expiresInMs?: number; readonly renewsAtOnce?: boo
   const hub = new MemoryHub(clock);
   let made = 0;
   let onTrade = () => {};
-  const next = (authority: BrokerToken["authority"], sends = ""): NatsToken => {
+  const next = (authority: BrokerToken["authority"]): NatsToken => {
     made += 1;
     return {
       token: {
@@ -52,7 +52,6 @@ function rig(about: { readonly expiresInMs?: number; readonly renewsAtOnce?: boo
         pathPlace: null,
         pathProblem: "",
         listDiffers: "",
-        sends,
         authority,
       },
       key,
@@ -83,8 +82,8 @@ function rig(about: { readonly expiresInMs?: number; readonly renewsAtOnce?: boo
       warn: () => {},
       clock,
     },
-    change: (authority: BrokerToken["authority"] = rightsTo("ACME", "OPS"), sends = "") => {
-      inHand = next(authority, sends);
+    change: (authority: BrokerToken["authority"] = rightsTo("ACME", "OPS")) => {
+      inHand = next(authority);
     },
     trades: (run: () => void) => {
       onTrade = run;
@@ -127,18 +126,6 @@ test("A10: changed token during dial closes its connection before returning the 
   expect(signed.current()).toBe(true);
   r.change(rightsTo("OPS"));
   expect(signed.current()).toBe(false);
-  await signed.connection.close();
-});
-
-test("the present token says whether the session stores its own messages, on the same connection", async () => {
-  const r = rig();
-  const signed = await brokerSignIn({ ...r.options, dial: async () => r.hub.connect() })();
-  expect(signed.ownSends?.()).toBe(false);
-  r.change(rightsTo("ACME"), "own");
-  expect(signed.ownSends?.()).toBe(true);
-  expect(signed.current()).toBe(true);
-  r.change(rightsTo("ACME"), "a word of a newer broker");
-  expect(signed.ownSends?.()).toBe(false);
   await signed.connection.close();
 });
 

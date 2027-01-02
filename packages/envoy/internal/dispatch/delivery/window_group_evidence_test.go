@@ -2,36 +2,12 @@ package delivery
 
 import (
 	"encoding/json"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 )
-
-const queueRefPrefix = "refs/heads/gh-readonly-queue/"
-
-func mergeGroupFields(repo, action, head string) map[string]string {
-	return map[string]string{
-		"kind": "merge_group", "action": action, "repo": repo, "head_sha": head,
-		"head_ref": queueRefPrefix + "main/pr-7-" + head, "base_sha": "base-" + head, "base_ref": "refs/heads/main",
-	}
-}
-
-func mergeGroupEnvelope(t *testing.T, guid string, fields map[string]string) *contracts.Envelope {
-	t.Helper()
-	payload, err := json.Marshal(fields)
-	if err != nil {
-		t.Fatalf("encode the merge group payload: %v", err)
-	}
-	owner, name, _ := strings.Cut(strings.ToLower(fields["repo"]), "/")
-	return &contracts.Envelope{
-		EventID: fmt.Sprintf("event-%s-%d", guid, time.Now().UnixNano()), Source: "github", SourceEventID: guid,
-		DedupeKey: "github." + guid, Topic: contracts.GithubSubject(owner, name, "merge_group"), Payload: string(payload),
-		PayloadSummary: "merge_group " + fields["action"], TraceID: "trace-" + guid, IssuedAt: time.Now().UnixMilli(),
-	}
-}
 
 func TestTheIndexOfMergeGroupsHoldsThePullRequestThatTheBranchNames(t *testing.T) {
 	t.Parallel()
@@ -42,8 +18,8 @@ func TestTheIndexOfMergeGroupsHoldsThePullRequestThatTheBranchNames(t *testing.T
 		t.Fatal(err)
 	}
 	for _, group := range []struct{ head, ref, number string }{
-		{"ref", queueRefPrefix + "main/pr-7-base", "7"},
-		{"branch", strings.TrimPrefix(queueRefPrefix, "refs/heads/") + "main/pr-8-base", "8"},
+		{"ref", cancel.QueueRefPrefix + "main/pr-7-base", "7"},
+		{"branch", strings.TrimPrefix(cancel.QueueRefPrefix, "refs/heads/") + "main/pr-8-base", "8"},
 		{"other", "refs/heads/feature/pr-9-base", ""},
 	} {
 		payload, err := json.Marshal(map[string]string{"kind": "merge_group", "action": "checks_requested", "repo": "acme/widgets",

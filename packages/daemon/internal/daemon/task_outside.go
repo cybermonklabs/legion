@@ -175,7 +175,7 @@ func (w *workflowRuntime) releaseUnstartedOutsideTasks(ctx context.Context, clie
 	for _, launch := range launches {
 		source := launch.Issue
 		snapshot, err := readOutsideTaskSnapshot(ctx, client.WorkflowSnapshot, source)
-		if dispatch.Missing(err) {
+		if dispatch.Missing(err) && !dispatch.NoRoute(err) {
 			continue
 		}
 		if err != nil {
@@ -316,7 +316,7 @@ func (w *workflowRuntime) releaseExecutingTeamTasks(ctx context.Context, row rec
 	}
 	for _, source := range sources {
 		snapshot, err := readOutsideTaskSnapshot(ctx, client.WorkflowSnapshot, source)
-		if dispatch.Missing(err) {
+		if dispatch.Missing(err) && !dispatch.NoRoute(err) {
 			continue
 		}
 		if err != nil {

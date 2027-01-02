@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -15,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
-
-const shutdownCursorWait = 100 * time.Millisecond
-
-var errDocumentRoomHeld = errors.New("another write held the document's lock for the whole wait")
 
 type stampedDocument struct {
 	tree    *pmdoc.Node
@@ -110,34 +105,37 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 	return advanced, nil
 }
 
-func lockDocumentRoomWithin(ctx context.Context, tx pgx.Tx, room string, within time.Duration) error {
+func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room string) error {
+	if !s.shuttingDown(room) {
+		return lockDocumentRoom(ctx, tx, room)
+	}
 	savepoint, err := tx.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("open the savepoint of the document cursor lock's wait: %w", err)
+		return fmt.Errorf("open the savepoint of the document cursor lock's wait during shutdown: %w", err)
 	}
 	var previous string
 	wait := &pgx.Batch{}
 	wait.Queue(`select current_setting('lock_timeout')`).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&previous)
 	})
-	wait.Queue(`select set_config('lock_timeout', $1, true)`, fmt.Sprintf("%dms", within.Milliseconds()))
+	wait.Queue(`select set_config('lock_timeout', '100ms', true)`)
 	var locks advisorystore.Batch
 	locks.Queue(wait, advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Transaction))
 	err = locks.Send(ctx, savepoint, wait).Close()
 	if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		if err := store.RollbackAndRelease(ctx, savepoint); err != nil {
-			return fmt.Errorf("leave the document cursor lock's wait: %w", err)
+			return fmt.Errorf("leave the document cursor lock's wait during shutdown: %w", err)
 		}
-		return errDocumentRoomHeld
+		return errors.New("document cursor lock remained held during shutdown")
 	}
 	if err != nil {
-		return fmt.Errorf("lock document cursor: %w", err)
+		return fmt.Errorf("lock document cursor during shutdown: %w", err)
 	}
 	if _, err := savepoint.Exec(ctx, `select set_config('lock_timeout', $1, true)`, previous); err != nil {
 		return fmt.Errorf("restore lock_timeout after the document cursor lock: %w", err)
 	}
 	if err := savepoint.Commit(ctx); err != nil {
-		return fmt.Errorf("release the savepoint of the document cursor lock's wait: %w", err)
+		return fmt.Errorf("release the savepoint of the document cursor lock's wait during shutdown: %w", err)
 	}
 	return nil
 }

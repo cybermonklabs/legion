@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
-import type { CheckBasis, CheckCI, CheckResult } from "@legion/contracts";
-import type { CheckV2 } from "@legion/contracts/dispatch-api-v2";
+import type { CheckBasis, CheckBlock, CheckCI, CheckResult } from "@legion/contracts";
 import { formatCheckResults } from "../dispatch-commands/check-results";
 
 const repo = "acme/widgets";
@@ -56,7 +55,7 @@ const derivedPass: CheckResult = {
   actor: { kind: "github_app", id: "github-actions" },
   created_at: "2026-11-28T19:00:00Z",
 };
-const check: CheckV2 = {
+const check: CheckBlock = {
   issue_key: "DSP-1",
   artifact_id: "verification",
   block_id: "gone",
@@ -81,7 +80,7 @@ const check: CheckV2 = {
   results: [derivedPass],
 };
 
-function render(changes: Partial<CheckV2>): string {
+function render(changes: Partial<CheckBlock>): string {
   return formatCheckResults({
     issue: "DSP-1",
     verification_artifact_id: "verification",
@@ -241,7 +240,7 @@ test("a pass and a fail at one head that names no result read as both, with no i
   );
 });
 
-function checkLineAt(at: string, changes: Partial<CheckV2>): string | undefined {
+function checkLineAt(at: string, changes: Partial<CheckBlock>): string | undefined {
   return formatCheckResults(
     {
       issue: "DSP-1",

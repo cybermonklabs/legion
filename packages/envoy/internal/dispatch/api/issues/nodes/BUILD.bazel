@@ -55,10 +55,7 @@ go_library(
         "v2_nodes.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes",
-    visibility = [
-        "//dispatch:__subpackages__",
-        "//packages/envoy:__subpackages__",
-    ],
+    visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/dispatchbody/lineending",

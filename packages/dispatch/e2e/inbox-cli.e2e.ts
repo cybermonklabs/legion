@@ -125,23 +125,14 @@ function badgeNumber(text: string): number {
   return digits === null ? 0 : Number(digits[1]);
 }
 
-function withToken(
-  path: string,
-  token: string,
-  body: object,
-  method: "POST" | "PUT" = "POST"
-): Promise<Response> {
+function withToken(path: string, token: string, body: object): Promise<Response> {
   const url = new URL(path, baseUrl);
   url.searchParams.set("session", cliSession);
   return fetch(url, {
     body: JSON.stringify(body),
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    method,
+    method: "POST",
   });
-}
-
-function answerWithToken(id: string, token: string, answer: object): Promise<Response> {
-  return withToken(`/api/v2/asks/${id}/state`, token, { ...answer, state: "answered" }, "PUT");
 }
 
 interface SeededInbox {
@@ -352,7 +343,7 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
 
     const card = await askCard(page, seeded.ordinaryAsk);
     await card.getByLabel("Your answer").fill("Drafting my own words here");
-    const answered = await answerWithToken(seeded.ordinaryAsk, token, {
+    const answered = await withToken(`/api/v1/asks/${seeded.ordinaryAsk}/answer`, token, {
       expected_edited_at: null,
       selected: [],
       text: "Read DISPATCH_INBOX_FLAG.",
@@ -378,7 +369,7 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
     await expect(result).toContainText("Read DISPATCH_INBOX_FLAG.");
 
     const reviewed = await withToken(
-      `/api/v2/artifacts/${seeded.reviewedArtifact}/reviews`,
+      `/api/v1/artifacts/${seeded.reviewedArtifact}/reviews`,
       token,
       { state: "approved" }
     );
@@ -428,7 +419,11 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
     await expect(tokenScopes).toHaveText(["Act as you"]);
 
     const approvalBody = { expected_edited_at: null, selected: ["Approve"] };
-    const refused = await answerWithToken(seeded.approvalAsk, token, approvalBody);
+    const refused = await withToken(
+      `/api/v1/asks/${seeded.approvalAsk}/answer`,
+      token,
+      approvalBody
+    );
     expect(refused.status).toBe(403);
     expect(await refused.json()).toMatchObject({ code: "OAUTH_SCOPE_REQUIRED" });
     expect(refused.headers.get("WWW-Authenticate")).toBe(
@@ -445,7 +440,11 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
     await edit.getByRole("button", { name: "Save" }).click();
     await expect(edit).toHaveCount(0);
     await expect(tokenScopes).toHaveText(["Act as you", "Approve"]);
-    const approvedNow = await answerWithToken(seeded.approvalAsk, token, approvalBody);
+    const approvedNow = await withToken(
+      `/api/v1/asks/${seeded.approvalAsk}/answer`,
+      token,
+      approvalBody
+    );
     expect(approvedNow.status, await approvedNow.text()).toBe(200);
     await page.goto(`/issues/${seeded.gateIssue}`);
     await expect(page.getByRole("button", { name: "Approved v1" })).toBeVisible();

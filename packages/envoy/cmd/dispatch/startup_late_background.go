@@ -71,9 +71,5 @@ func (state *startupState) startEventStoreMigrations() {
 		return
 	}
 	slog.Info("dispatch: starting the event store migrations")
-	copies := max(len(state.boot.ClickHouse.ReplicaURLs), 1)
-	gauges := registerStoreCheckGauges(state.met, copies)
-	state.runner.startJob(jobEventStoreMigrations, func() {
-		runEventStore(state.ctx, state.boot.ClickHouse, state.database, state.wakes.eventStore, gauges)
-	})
+	state.runner.startJob(jobEventStoreMigrations, func() { runEventStore(state.ctx, state.boot.ClickHouse, state.database, state.wakes.eventStore) })
 }

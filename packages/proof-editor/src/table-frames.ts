@@ -1,3 +1,4 @@
+import { createButton } from "@legion/design/dom";
 import { DOMSerializer, type Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { Plugin, Selection, type Transaction } from "@milkdown/kit/prose/state";
 import {
@@ -16,17 +17,6 @@ import { domObserverOf } from "./progressive-build";
 import { resizeObserverOf } from "./scroller-names";
 import { isADocumentLoad } from "./table-editing";
 import {
-  applyWidths,
-  frameHeaderCell,
-  frameParts,
-  markScrollStop,
-  measureColumns,
-  TABLE_FRAME_MARKS,
-  type TableFrameHeader,
-  type TableFrameHost,
-  tableParts,
-} from "./table-frame-dom";
-import {
   type ChangedRanges,
   fromPeer,
   keepPageSelection,
@@ -37,18 +27,46 @@ import {
 import { FIRST_PAGE_ATTR, REVEAL_ROWS_EVENT, TABLE_PAGE_SIZE } from "./table-rows";
 import { type AnchoredBlock, portalSlot } from "./typed-block-views";
 
+export interface TableFrameHeader {
+  readonly cell: HTMLTableCellElement;
+  readonly sort: HTMLButtonElement;
+  readonly filters: HTMLElement;
+}
+
+export interface EditorTableFrame {
+  readonly key: number;
+  readonly frame: HTMLElement;
+  readonly table: HTMLTableElement;
+  readonly contentDOM: HTMLTableSectionElement;
+  readonly projected: HTMLTableSectionElement;
+  readonly bar: HTMLElement;
+  readonly resting: HTMLElement;
+  readonly search: HTMLButtonElement;
+  readonly scrollBox: HTMLElement;
+  readonly headers: readonly TableFrameHeader[];
+  readonly node: ProseMirrorNode;
+  readonly editable: boolean;
+  readonly index: number;
+  readonly pageSize: number;
+  readonly pager: HTMLElement;
+  showRows(rows: DocumentFragment | null): void;
+  readPaging(): void;
+}
+
 export type TableFramePress =
   | { readonly kind: "all-rows" }
   | { readonly kind: "search" }
   | { readonly kind: "sort"; readonly column: number };
 
 export interface TableFrameOptions {
-  readonly allRows: (frame: TableFrameHost) => boolean;
-  readonly onChange: (frames: readonly TableFrameHost[]) => void;
-  readonly onPress: (frame: TableFrameHost, press: TableFramePress) => void;
+  readonly allRows: (frame: EditorTableFrame) => boolean;
+  readonly onChange: (frames: readonly EditorTableFrame[]) => void;
+  readonly onPress: (frame: EditorTableFrame, press: TableFramePress) => void;
   readonly anchor?: AnchoredBlock;
 }
 
+const HEADER_TEXT = "data-markdown-table-header-text";
+const SORT = "data-markdown-table-sort";
 const MENU_GUTTER = 44 + 4;
 const NO_CHANGES: ChangedRanges = [];
 
@@ -82,6 +100,17 @@ function keepTableMenuRoom(frame: HTMLElement, enabled: boolean): void {
 
 let nextKey = 0;
 const headers = new WeakMap<Element, TableFrameHeader>();
+
+function appendSlot<K extends keyof HTMLElementTagNameMap>(
+  parent: Element,
+  tag: K,
+  attribute: string
+): HTMLElementTagNameMap[K] {
+  const slot = parent.ownerDocument.createElement(tag);
+  slot.setAttribute(attribute, "");
+  parent.append(slot);
+  return slot;
+}
 
 function drawn(node: ProseMirrorNode, doc: Document): HTMLElement {
   const output = node.type.spec.toDOM?.(node);
@@ -117,12 +146,18 @@ class TableHeaderView implements NodeView {
     private node: ProseMirrorNode,
     document: Document
   ) {
-    const parts = frameHeaderCell(drawn(node, document) as HTMLTableCellElement);
-    this.dom = parts.cell;
-    this.contentDOM = parts.text;
-    this.controls = parts.controls;
-    this.button = parts.sort;
-    headers.set(this.dom, parts);
+    this.dom = drawn(node, document) as HTMLTableCellElement;
+    this.dom.scope = "col";
+    const line = appendSlot(this.dom, "div", "data-markdown-table-header");
+    this.contentDOM = appendSlot(line, "div", HEADER_TEXT);
+    this.controls = appendSlot(line, "span", "data-markdown-table-header-controls");
+    this.controls.contentEditable = "false";
+    this.controls.className = "not-prose";
+    this.button = createButton(document, { icon: "chevron-down", name: "Sort", look: "ghost" });
+    this.button.setAttribute(SORT, "");
+    this.controls.append(this.button);
+    const filters = appendSlot(this.controls, "span", "data-markdown-table-filter-slot");
+    headers.set(this.dom, { cell: this.dom, filters, sort: this.button });
     this.name();
   }
 
@@ -294,14 +329,15 @@ class TableFrames {
     const menus = editable && insertMenusOf(view);
     for (const [frame, overflows] of sides) {
       const box = frame.scrollBox;
-      if (editable && overflows && this.label !== undefined) {
-        box.removeAttribute("tabindex");
+      if (editable) box.removeAttribute("tabindex");
+      if (read && overflows && this.label !== undefined) {
+        if (!editable) box.tabIndex = 0;
         box.setAttribute("role", "region");
         box.setAttribute("aria-label", this.label);
       } else if (read) {
-        markScrollStop(box, this.label, overflows);
-      } else {
         box.removeAttribute("tabindex");
+        box.removeAttribute("role");
+        box.removeAttribute("aria-label");
       }
       keepTableMenuRoom(frame.dom, menus);
     }
@@ -418,19 +454,16 @@ class TableFrames {
   }
 }
 
-class TableFrameView implements NodeView, TableFrameHost {
+class TableFrameView implements NodeView, EditorTableFrame {
   readonly key = nextKey++;
-  readonly revision = this.key;
   readonly pageSize = TABLE_PAGE_SIZE;
   readonly pager: HTMLElement;
   readonly dom: HTMLElement;
   readonly bar: HTMLElement;
   readonly resting: HTMLElement;
-  readonly columns: HTMLElement;
   readonly search: HTMLButtonElement;
   readonly scrollBox: HTMLElement;
   readonly table: HTMLTableElement;
-  readonly colgroup: HTMLTableColElement;
   readonly contentDOM: HTMLTableSectionElement;
   readonly projected: HTMLTableSectionElement;
   private readonly count: HTMLElement;
@@ -445,22 +478,27 @@ class TableFrameView implements NodeView, TableFrameHost {
   ) {
     const doc = view.dom.ownerDocument;
     this.doc = doc;
-    const parts = frameParts(doc);
-    this.dom = parts.frame;
-    this.bar = parts.bar;
-    this.resting = parts.resting;
-    this.count = parts.count;
-    this.columns = parts.columns;
-    this.search = parts.search;
-    this.scrollBox = parts.scrollBox;
-    this.pager = parts.pager;
-    const table = tableParts(doc, drawn(node, doc) as HTMLTableElement);
-    this.table = table.table;
-    this.colgroup = table.colgroup;
-    this.contentDOM = table.contentDOM;
-    this.projected = table.projected;
-    this.scrollBox.append(this.table);
+    this.dom = doc.createElement("div");
     this.dom.addEventListener(REVEAL_ROWS_EVENT, () => this.revealRows());
+    this.dom.setAttribute("data-markdown-table-frame", "");
+    this.bar = appendSlot(this.dom, "div", "data-markdown-table-bar");
+    this.bar.className = "not-prose";
+    this.bar.contentEditable = "false";
+    this.resting = appendSlot(this.bar, "div", "data-markdown-table-resting");
+    this.count = appendSlot(this.resting, "span", "data-markdown-table-count");
+    this.search = createButton(doc, { label: "Search and filter", look: "secondary" });
+    this.resting.append(this.search);
+    this.scrollBox = appendSlot(this.dom, "div", "data-markdown-table-scroll");
+    this.table = drawn(node, doc) as HTMLTableElement;
+    this.scrollBox.append(this.table);
+    this.table.replaceChildren();
+    this.contentDOM = appendSlot(this.table, "tbody", "data-markdown-table-content");
+    this.projected = appendSlot(this.table, "tbody", "data-markdown-table-projected");
+    this.projected.hidden = true;
+    this.projected.contentEditable = "false";
+    this.pager = appendSlot(this.dom, "div", "data-markdown-table-pager");
+    this.pager.className = "not-prose";
+    this.pager.contentEditable = "false";
     this.dom.addEventListener("click", this.pressed);
     this.dom.addEventListener(
       "mousedown",
@@ -522,14 +560,6 @@ class TableFrameView implements NodeView, TableFrameHost {
     );
   }
 
-  setWidths(widths: readonly number[] | null): void {
-    applyWidths(this, widths);
-  }
-
-  measureColumns(): readonly number[] {
-    return measureColumns(this);
-  }
-
   private countRows(): void {
     const count = Math.max(0, this.node.childCount - 1);
     this.count.textContent = `${count} ${count === 1 ? "row" : "rows"}`;
@@ -564,7 +594,7 @@ class TableFrameView implements NodeView, TableFrameHost {
     }
     const target = event.target;
     if (!(target instanceof Element)) return;
-    const button = target.closest(`[${TABLE_FRAME_MARKS.sort}]`);
+    const button = target.closest(`[${SORT}]`);
     if (button === null) return;
     const cell = button.closest<HTMLTableCellElement>("th");
     const row = this.contentDOM.firstElementChild;
@@ -586,7 +616,7 @@ class TableFrameView implements NodeView, TableFrameHost {
       this.projected.replaceChildren(rows);
     }
     this.projected.hidden = !active;
-    this.dom.toggleAttribute(TABLE_FRAME_MARKS.active, active);
+    this.dom.toggleAttribute("data-markdown-table-active", active);
     if (wasActive !== active) this.view.dom.dispatchEvent(new Event("proof-table-view-change"));
     if (wasActive && !active) this.frames.revealSelected(this.view, [this]);
   }

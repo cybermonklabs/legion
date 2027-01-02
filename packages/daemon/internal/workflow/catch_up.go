@@ -51,25 +51,12 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 			return intake.Result{}, err
 		}
 	}
-	input := fact.CatchUpInput
-	if fact.CatchUpClaim != "" {
-		input = fmt.Sprintf("%s:%d:%d", fact.CatchUpClaim, fact.Launch, issue.Generation)
+	var hold func(id int64, issue string)
+	if fact.Paced {
+		hold = e.cfg.HoldCatchUp
 	}
-	send := true
-	if input != "" {
-		send, err = e.store.MarkProcessed(ctx, tx, "architect-catch-up-input", input)
-		if err != nil {
-			return intake.Result{}, err
-		}
-	}
-	if send {
-		var hold func(id int64, issue string)
-		if fact.Paced {
-			hold = e.cfg.HoldCatchUp
-		}
-		if err := queueCatchUp(ctx, tx, e.store, e.cfg.Steps, *issue, fact.Launch, fact.Relaunch, e.now(), hold); err != nil {
-			return intake.Result{}, err
-		}
+	if err := queueCatchUp(ctx, tx, e.store, e.cfg.Steps, *issue, fact.Launch, fact.Relaunch, e.now(), hold); err != nil {
+		return intake.Result{}, err
 	}
 	return intake.Result{}, e.tellOwedAfterCatchUp(ctx, tx, *issue, fact.Launch, toldByCatchUp)
 }

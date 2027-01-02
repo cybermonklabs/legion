@@ -14,7 +14,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/frameprojects"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
@@ -22,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/frameprojects"
 )
 
 type EventCut struct {
@@ -76,7 +76,7 @@ func (s *Server) ReadablePosts(ctx context.Context, q Queryer, viewer model.View
 	return EventNames{Results: results, Answered: answered, Cited: cited, Attempts: attempts}, errors.Join(unread, unasked, unplaced, uncounted)
 }
 
-func (s *Server) cutEventPayloads(ctx context.Context, viewer model.Viewer, cuts []EventCut, seesEveryProject func() bool) error {
+func (s *Server) cutEventPayloads(ctx context.Context, viewer model.Viewer, cuts []EventCut) error {
 	names, err := s.ReadablePosts(ctx, s.Deps.Store.Pool, viewer, cuts)
 	if err != nil {
 		return err
@@ -93,6 +93,7 @@ func (s *Server) cutEventPayloads(ctx context.Context, viewer model.Viewer, cuts
 	names.SeesSession = func(session string) bool {
 		return !hides(contracts.DispatchWorkflowActor{Kind: "session", ID: session})
 	}
+	seesEveryProject := s.EventSeesUnknownReplySource(ctx, viewer)
 	for _, cut := range cuts {
 		if err := cut.apply(viewer, seesEveryProject, names); err != nil {
 			return fmt.Errorf("cut what event %d names: %w", cut.event.ID, err)
@@ -303,23 +304,16 @@ func citedItem(reference contracts.DispatchReference) (id, table string) {
 	return "", ""
 }
 
-func (cut EventCut) references() (references []contracts.DispatchReference, err error) {
-	raw := cut.payload["references_changed"]
-	if raw == nil {
-		return nil, nil
-	}
-	if err := json.Unmarshal(raw, &references); err != nil {
-		return nil, fmt.Errorf("decode the items that event %d cites: %w", cut.event.ID, err)
-	}
-	return references, nil
-}
-
 func (s *Server) readableCitedItems(ctx context.Context, q Queryer, viewer model.Viewer, cuts []EventCut) (map[string]bool, error) {
 	cited := map[string][]string{}
 	for _, cut := range cuts {
-		references, err := cut.references()
-		if err != nil {
-			return nil, err
+		raw := cut.payload["references_changed"]
+		if raw == nil {
+			continue
+		}
+		var references []contracts.DispatchReference
+		if err := json.Unmarshal(raw, &references); err != nil {
+			return nil, fmt.Errorf("decode the items that event %d cites: %w", cut.event.ID, err)
 		}
 		for _, reference := range references {
 			if !slices.Contains(reference.NamedProjects(), "") {
@@ -358,26 +352,19 @@ func (s *Server) readableIDs(ctx context.Context, q Queryer, query string, argum
 	return readable, err
 }
 
-func (cut EventCut) results() (named []string, err error) {
-	switch cut.event.Type {
-	case model.CheckStateChangedEventType:
-		if raw := cut.payload["results"]; raw != nil {
-			if err := json.Unmarshal(raw, &named); err != nil {
-				return nil, fmt.Errorf("decode the results that event %d names: %w", cut.event.ID, err)
-			}
-		}
-	case resultSuperseded:
-		named = []string{cut.text("result_id"), cut.text("supersedes")}
-	}
-	return named, nil
-}
-
 func (s *Server) readableResultRoles(ctx context.Context, q Queryer, viewer model.Viewer, cuts []EventCut) (map[string]string, error) {
 	var ids []string
 	for _, cut := range cuts {
-		named, err := cut.results()
-		if err != nil {
-			return nil, err
+		var named []string
+		switch cut.event.Type {
+		case model.CheckStateChangedEventType:
+			if raw := cut.payload["results"]; raw != nil {
+				if err := json.Unmarshal(raw, &named); err != nil {
+					return nil, fmt.Errorf("decode the results that event %d names: %w", cut.event.ID, err)
+				}
+			}
+		case resultSuperseded:
+			named = []string{cut.text("result_id"), cut.text("supersedes")}
 		}
 		for _, id := range named {
 			if apiform.CanonicalUUID(id) {

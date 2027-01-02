@@ -60,7 +60,7 @@ export interface RoleName {
   readonly project: string;
 }
 
-export interface HeldRole extends RoleName {
+interface HeldRole extends RoleName {
   readonly holder_epoch: bigint;
 }
 
@@ -269,7 +269,7 @@ export function readRoleName(reader: RecordReader): RoleName {
   return name;
 }
 
-export function readHeldRole(reader: RecordReader): HeldRole {
+function readHeld(reader: RecordReader): HeldRole {
   return { ...readRoleName(reader), holder_epoch: positive(reader, "holder_epoch") };
 }
 
@@ -347,7 +347,7 @@ export function encodeRoleClaimAnswer(answer: RoleClaimAnswer): string {
 
 export function decodeRoleCatchupRequest(body: string | Uint8Array): RoleCatchupRequest {
   const reader = readRequest("role catch-up", body, [...HELD_FIELDS, "after"]);
-  return { ...readHeldRole(reader), after: BigInt(reader.integer("after")) };
+  return { ...readHeld(reader), after: BigInt(reader.integer("after")) };
 }
 
 export function encodeRoleCatchupRequest(request: RoleCatchupRequest): string {
@@ -464,7 +464,7 @@ const RECEIPT_FIELDS = [...HELD_FIELDS, "copy", "seq"] as const;
 
 function readReceipt(reader: RecordReader): RoleReceiptRequest {
   return {
-    ...readHeldRole(reader),
+    ...readHeld(reader),
     copy: reader.matching("copy", isDigestHex, DIGEST),
     seq: positive(reader, "seq"),
   };
@@ -506,7 +506,7 @@ export function encodeRoleRefuseRequest(request: RoleRefuseRequest): string {
 
 export function decodeRoleReleaseRequest(body: string | Uint8Array): RoleReleaseRequest {
   const reader = readRequest("role release", body, [...HELD_FIELDS, "mode"]);
-  return { ...readHeldRole(reader), mode: reader.oneOf("mode", ROLE_RELEASE_MODES) };
+  return { ...readHeld(reader), mode: reader.oneOf("mode", ROLE_RELEASE_MODES) };
 }
 
 export function encodeRoleReleaseRequest(request: RoleReleaseRequest): string {
@@ -546,7 +546,7 @@ export function encodeRoleHoldersRequest(request: RoleHoldersRequest): string {
 function readHeldBy(reader: RecordReader): RoleHeldBy {
   reader.keys(HOLDER_FIELDS);
   return {
-    ...readHeldRole(reader),
+    ...readHeld(reader),
     session: reader.session("session"),
     client_instance_id: readInstance(reader),
   };

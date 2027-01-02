@@ -182,9 +182,6 @@ func effectiveStoredBranchAnswer(row BranchCommit, found bool, now time.Time) Br
 // write records none. A read-only caller records newly learned repository metadata in carry rather
 // than updating the process cache. It also passes answers (HeadAnswers), where a merge it learned
 // supplies the same membership answer as the row a writer would have stored (UpsertPullRequestHead).
-//
-// fetched is GitHub's answer where the caller asked for it earlier (PrefetchDefaultBranchCommit). Its
-// row carries the time of that question, so an answer that waited stands no longer than one that did not.
 func (c *Branches) ObserveCommitOnBranch(
 	ctx context.Context, write *BranchWrite, pool *store.Pool, client *githubapp.Client, answers HeadAnswers,
 	carry *BranchCarry, repoFull, branch, sha string, now time.Time, fetched *BranchComparison,
@@ -192,7 +189,7 @@ func (c *Branches) ObserveCommitOnBranch(
 	var observation StoredBranchObservation
 	read := c.readCommitOnBranch(ctx, write, pool, client, answers, carry, repoFull, branch, sha, now, fetched, &observation)
 	if carry == nil && read.asked {
-		if err := recordBranchComparison(ctx, pool, repoFull, read.branch, sha, read.onBranch, read.askedAt); err != nil {
+		if err := recordBranchComparison(ctx, pool, repoFull, read.branch, sha, read.onBranch, now); err != nil {
 			slog.Warn("dispatch: record a commit's branch answer", append([]any{"repo", repoFull, "branch", read.branch, "commit", sha}, apirefusal.LogFields(err)...)...)
 		} else {
 			observation = StoredBranchObservation{branch: read.branch, answer: read.answer}
@@ -204,7 +201,6 @@ func (c *Branches) ObserveCommitOnBranch(
 type BranchComparison struct {
 	onBranch bool
 	err      error
-	askedAt  time.Time
 }
 
 func (b BranchCommit) stands(now time.Time) bool {
@@ -225,13 +221,12 @@ func (c *Branches) PrefetchDefaultBranchCommit(
 		return nil
 	}
 	onBranch, err := askGitHubCommitOnBranch(ctx, client, repoFull, branch, sha)
-	return &BranchComparison{onBranch: onBranch, err: err, askedAt: now}
+	return &BranchComparison{onBranch: onBranch, err: err}
 }
 
 type branchRead struct {
 	answer   BranchAnswer
 	asked    bool
-	askedAt  time.Time
 	branch   string
 	onBranch bool
 }
@@ -272,9 +267,8 @@ func (c *Branches) readCommitOnBranch(
 		return branchRead{answer: BranchUnknown}
 	}
 	var answer bool
-	askedAt := now
 	if fetched != nil && ctx.Err() == nil {
-		answer, err, askedAt = fetched.onBranch, fetched.err, fetched.askedAt
+		answer, err = fetched.onBranch, fetched.err
 	} else {
 		answer, err = askGitHubCommitOnBranch(ctx, client, repoFull, branch, sha)
 	}
@@ -292,7 +286,7 @@ func (c *Branches) readCommitOnBranch(
 		}
 		return branchRead{answer: BranchUnseen}
 	}
-	return branchRead{answer: branchAnswerOf(answer), asked: true, askedAt: askedAt, branch: branch, onBranch: answer}
+	return branchRead{answer: branchAnswerOf(answer), asked: true, branch: branch, onBranch: answer}
 }
 
 func branchAnswerOf(onBranch bool) BranchAnswer {

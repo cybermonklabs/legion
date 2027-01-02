@@ -52,7 +52,7 @@ func (hub *dispatchHub) users(t *testing.T, listener natsgrant.Permissions) []te
 	if err != nil {
 		t.Fatal(err)
 	}
-	calls, err := natsgrant.RoleDispatchListener(endpointsMachine, scope)
+	calls, err := natsgrant.RoleListener(endpointsMachine, scope)
 	if err != nil {
 		t.Fatal(err)
 	}

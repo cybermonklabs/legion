@@ -8,10 +8,7 @@ go_library(
         "terms.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/issuelist",
-    visibility = [
-        "//dispatch:__subpackages__",
-        "//packages/envoy:__subpackages__",
-    ],
+    visibility = ["//packages/envoy:__subpackages__"],
 )
 
 go_test(

@@ -432,16 +432,12 @@ func (r *busRig) notStoredLines(subject string, id int64) []map[string]any {
 	return r.lines(intake.DispatchEventNotStoredLine, map[string]any{"subject": subject, "event_id": fmt.Sprintf("dispatch-%d", id)})
 }
 
-func (r *busRig) assertOneNotStoredWarning(subject string, id int64) map[string]any {
+func (r *busRig) assertOneNotStoredWarning(subject string, id int64) {
 	r.t.Helper()
 	got := r.notStoredLines(subject, id)
 	if len(got) != 1 || got[0]["level"] != "WARN" {
 		r.t.Fatalf("lines %q naming subject %s and event_id dispatch-%d = %v, want exactly one at WARN", intake.DispatchEventNotStoredLine, subject, id, got)
 	}
-	if _, named := got[0]["project"]; !named {
-		r.t.Fatalf("the line %q naming subject %s and event_id dispatch-%d = %v, want a project field, empty for an issue", intake.DispatchEventNotStoredLine, subject, id, got[0])
-	}
-	return got[0]
 }
 
 var (

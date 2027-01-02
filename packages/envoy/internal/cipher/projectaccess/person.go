@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"time"
 
-	projectswire "github.com/sjawhar/envoy/dispatchwire/projects"
 	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
@@ -238,7 +237,12 @@ func (c *Client) settleLocked(person string, answer cachedPerson, err error) {
 func (c *Client) readPerson(ctx context.Context, person string) (cachedPerson, error) {
 	counts := c.counts(ctx, accesscount.Person(person))
 	asked := c.now()
-	var answer projectswire.PersonAnswer
+	var answer struct {
+		MemberKind   string    `json:"member_kind"`
+		Held         *bool     `json:"held"`
+		AsOf         time.Time `json:"as_of"`
+		NotHeldUntil time.Time `json:"not_held_until"`
+	}
 	status, err := c.get(ctx, personPath, url.Values{"person": {person}}, &answer)
 	if err != nil {
 		return cachedPerson{}, err
@@ -246,9 +250,5 @@ func (c *Client) readPerson(ctx context.Context, person string) (cachedPerson, e
 	if status == http.StatusNotFound {
 		return cachedPerson{}, fmt.Errorf("projectaccess: dispatch answered %d with no answer for %s", status, person)
 	}
-	read := cachedPerson{kind: answer.MemberKind, held: answer.Held, asOf: answer.AsOf, at: asked, counts: counts}
-	if answer.NotHeldUntil != nil {
-		read.until = *answer.NotHeldUntil
-	}
-	return read, nil
+	return cachedPerson{kind: answer.MemberKind, held: answer.Held, asOf: answer.AsOf, until: answer.NotHeldUntil, at: asked, counts: counts}, nil
 }

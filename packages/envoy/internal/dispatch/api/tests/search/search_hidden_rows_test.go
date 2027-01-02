@@ -190,7 +190,7 @@ func hiddenRowsKeyedWrites() []hiddenRowsKeyedWrite {
 
 func hiddenRowsBaseFilled(t testing.TB) storetest.Filled {
 	t.Helper()
-	testserver.RequireEagerUser(t, hiddenRowsBaseUsers)
+	requireEagerUser(t, hiddenRowsBaseUsers)
 	return storetest.Filled{
 		Key: "the readable rows every hidden-rows fixture and its twin copy (writeHiddenRowsBase)",
 		Fill: func(_ context.Context, database *store.Store) error {
@@ -206,7 +206,7 @@ func hiddenRowsBaseFilled(t testing.TB) storetest.Filled {
 
 func hiddenRowsVectorBaseFilled(t testing.TB, base storetest.Filled) storetest.Filled {
 	t.Helper()
-	testserver.RequireEagerUser(t, hiddenRowsVectorUsers)
+	requireEagerUser(t, hiddenRowsVectorUsers)
 	return storetest.Filled{
 		Key:  "the hidden-rows base with its meaning vector fill done and graphs built",
 		From: &base,

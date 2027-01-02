@@ -45,7 +45,6 @@ type sideEvidence struct {
 	Changes   []comparison.Change  `json:"changes"`
 	Published sidebyside.Published `json:"published"`
 	Unsettled string               `json:"unsettled,omitempty"`
-	Refused   string               `json:"refused,omitempty"`
 }
 
 type sentRequest struct {
@@ -79,7 +78,7 @@ func evidenceOf(at int, request sidebyside.Request, sides [2]served, differences
 	}
 	for which, into := range map[comparison.Side]*sideEvidence{comparison.Base: &kept.Base, comparison.Head: &kept.Head} {
 		done := sides[which]
-		*into = sideEvidence{List: done.list.Items, Changes: done.changes, Published: done.published, Unsettled: done.unsettled, Refused: done.refused}
+		*into = sideEvidence{List: done.list.Items, Changes: done.changes, Published: done.published, Unsettled: done.unsettled}
 		if into.Changes == nil {
 			into.Changes = []comparison.Change{}
 		}

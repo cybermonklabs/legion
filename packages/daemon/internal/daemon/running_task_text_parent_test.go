@@ -26,11 +26,10 @@ func addDoneChildForParentTesting(r *ownerStepsRig) {
 	t := r.t
 	t.Helper()
 	var child createdIssue
-	r.person(http.MethodPost, "/api/v2/issues", map[string]any{
-		"force":   true,
+	r.person(http.MethodPost, "/api/v1/issues", map[string]string{
 		"project": r.cfg.Project, "title": "Finished prerequisite", "parent": r.key,
 	}, http.StatusCreated, &child)
-	r.person(http.MethodPatch, "/api/v2/issues/"+child.Key, map[string]string{"status": "done"}, http.StatusOK, nil)
+	r.person(http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]string{"status": "done"}, http.StatusOK, nil)
 
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the Dispatch mirror to hold "+child.Key+" as a done child of "+r.key, func() bool {
 		var done bool

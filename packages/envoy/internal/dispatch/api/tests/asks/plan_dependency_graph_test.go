@@ -178,7 +178,8 @@ func TestPlanDependencyRefusesUnavailableTaskEndpoints(t *testing.T) {
 	apitest.ActivateQualifiedNeedFixture(t, tour.Database)
 	consumer := testserver.NewDependencyPlanIssue(t, tour, "work")
 	target := testserver.NewDependencyPlanIssue(t, tour, "work")
-	blocks := apitest.DocumentBlocks(t, tour.Handler, target.Issue.Document, "alice")
+	blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.WantStatus(t, "read the ordinary prose in the plan document",
+		apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v1/artifacts/"+target.Issue.Document+"/blocks", nil, "alice"), http.StatusOK))
 	var prose string
 	for _, block := range blocks {
 		if block.Type == "heading" {

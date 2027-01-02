@@ -7,11 +7,10 @@
 # must fail: TestTheHeldRenderRefusesEachHeldWritersRequests/explicit-daemon
 --- a/packages/envoy/natsgrant/held_static.go
 +++ b/packages/envoy/natsgrant/held_static.go
-@@ -56,6 +56,6 @@
+@@ -55,5 +55,5 @@
  }
  
  func heldCut(entry string) bool {
--	return strings.HasPrefix(entry, jsAPI) || strings.HasPrefix(entry, jsAck) || strings.HasPrefix(entry, contracts.GithubRateTopicPrefix) ||
-+	return strings.HasPrefix(entry, jsAPI) || strings.HasPrefix(entry, jsAck) || entry == contracts.GithubRateTopicPrefix ||
- 		bus.SubjectContains(daemonStateLane, entry) || bus.SubjectContains(daemonWorkerLane, entry)
+-	return strings.HasPrefix(entry, jsAPI) || strings.HasPrefix(entry, jsAck) || strings.HasPrefix(entry, contracts.GithubRateTopicPrefix)
++	return strings.HasPrefix(entry, jsAPI) || strings.HasPrefix(entry, jsAck) || entry == contracts.GithubRateTopicPrefix
  }

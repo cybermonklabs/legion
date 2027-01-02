@@ -36,14 +36,12 @@ func (visible scopeVisibility) and(kind, address string) string {
 
 func askScopeFrom(id string, visible scopeVisibility) string {
 	return `from asks k ` + askScopeJoin + `
-			cross join lateral (select ` + askScope + ` as id offset 0) scope_key
-			left join artifacts s on s.id = scope_key.id
+			left join artifacts s on s.id = ` + askScope + `
 			where k.id = ` + id + visible.and("ask", `k.id::text`) + visible.and("artifact", `s.ref_key`)
 }
 
 var commentStepJoins = commentOwnScopeJoin + ` ` + commentSpecJoin + `
-		cross join lateral (select ` + commentOwnScope + ` as id offset 0) own_key
-		left join artifacts own on own.id = own_key.id`
+		left join artifacts own on own.id = ` + commentOwnScope
 
 func commentStepTests(visible scopeVisibility) (own, spec, comment string) {
 	return visible.of("artifact", `own.ref_key`), visible.of("artifact", `cs.ref_key`), visible.and("comment", `c.id::text`)
@@ -86,7 +84,7 @@ func sourceByKind(kind, id, name string, arm func(scoped string) string) string 
 	for _, scoped := range scopedKinds {
 		arms.WriteString(` when '` + scoped + `' then ` + arm(scoped))
 	}
-	return `(select case scope_source.kind` + arms.String() + ` end` + name + ` from (select ` + kind + ` as kind, ` + id + ` as id offset 0) scope_source)`
+	return `(select case scope_source.kind` + arms.String() + ` end` + name + ` from (select ` + kind + ` as kind, ` + id + ` as id) scope_source)`
 }
 
 func sourceScope(kind string, visible scopeVisibility) string {
@@ -145,7 +143,7 @@ func sourceScope(kind string, visible scopeVisibility) string {
 // the column its inner select reads (a document's is scope_source.id, so `id`), and a read that
 // orders by a column of its own named id would find two.
 func ScopeColumn(kind, id, param string) string {
-	return `(select ` + sourceScope(kind, scopeVisibleAt(param)) + ` as text_scope from (select ` + id + ` as id offset 0) scope_source)`
+	return `(select ` + sourceScope(kind, scopeVisibleAt(param)) + ` as text_scope from (select ` + id + ` as id) scope_source)`
 }
 
 // ScopeColumnByKind is ScopeColumn for a read whose rows are sources of more than one kind: kind

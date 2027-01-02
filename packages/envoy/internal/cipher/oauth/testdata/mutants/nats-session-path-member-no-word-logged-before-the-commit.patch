@@ -19,5 +19,5 @@
  	logSessionClaim(decided.Session, session.Principal, session.Registrar, decided.SandboxUID, taken, fixed)
 -	logNoWord(ctx, decided.Session, noWord)
  	if placeholderTrade {
- 		if resultTrade(decided) {
- 			p.tellLogin(ctx, decided)
+ 		writeOAuthJSON(w, http.StatusOK, placeholderAnswer)
+ 		return

@@ -1,7 +1,6 @@
 import { useDroppable } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import type { IssueSummary, UserState } from "@legion/contracts";
-import { ChipText } from "@legion/design/ui";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import type { ReactNode, RefObject } from "react";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -10,6 +9,7 @@ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { IssueCard } from "../../components/list/IssueCard";
 import { StatusPill } from "../../components/list/status";
 import { issueIsUnread } from "../../components/list/UnreadDot";
+import { Pill } from "../../components/Pill";
 import { type RowHeights, RowWindow, useWindowRow } from "../../components/RowWindow";
 import { type IssueStatus, statusLabel } from "../../lib/issue-status";
 import { selectedCardBorder, textMutedOnCanvas } from "../../theme/classes";
@@ -172,7 +172,7 @@ export const BoardColumnView = memo(function BoardColumnView({
       >
         <div className="flex items-center justify-between gap-2">
           <StatusPill status={column.status}>{statusLabel(column.status)}</StatusPill>
-          <ChipText label={String(column.total ?? "–")} tone="label" />
+          <Pill>{column.total ?? "–"}</Pill>
         </div>
       </header>
       {column.total !== 0 && column.issues.length === 0 ? (
@@ -257,12 +257,7 @@ export const BoardLaneRow = memo(function BoardLaneRow({
         className={`mb-2 flex items-center gap-2 text-xs font-semibold ${textSecondaryOnSurface}`}
       >
         {laneLabel(boardLane.lane)}
-        <ChipText
-          label={
-            boardLane.columns.every((column) => column.total !== undefined) ? String(count) : "–"
-          }
-          tone="label"
-        />
+        <Pill>{boardLane.columns.every((column) => column.total !== undefined) ? count : "–"}</Pill>
       </h2>
       <div
         className={`overflow-x-auto pb-3 ${dragging ? "" : "snap-x snap-mandatory"}`}

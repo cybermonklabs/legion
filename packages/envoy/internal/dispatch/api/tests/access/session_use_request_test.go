@@ -384,14 +384,9 @@ func TestAnUnrecordedSessionUseIsRefusedOnlyWhereItsRecordHidesTheAgent(t *testi
 			name, sent, attempt, field, stored string
 		}{
 			{"the error of a delivery", `
-				with post as (
-					insert into comments (issue_key, author, body)
-					values ($1, '{"kind":"user","id":"alice"}', 'Can this ship?') returning id
-				)
-				insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
-				select id, 'session:' || $2::text, 'steer', $2 from post returning comment_id::text`,
-				`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, queues_unknown_session)
-				values ($1, 'session:' || $2::text, 1, 'steer', $2, 'sent', true)`,
+				insert into messages (issue_key, author, body, target)
+				values ($1, '{"kind":"user","id":"alice"}', 'Can this ship?', 'session:' || $2::text) returning id::text`,
+				`insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 1, 'steer', $2, 'sent')`,
 				"error", `select count(*) from comment_deliveries where comment_id = $1 and error = $2`},
 			{"the answer to a definition", `
 				with ask as (

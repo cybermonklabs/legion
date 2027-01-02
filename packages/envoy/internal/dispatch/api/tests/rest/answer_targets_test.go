@@ -161,9 +161,11 @@ func TestARetryOfAnAnswerByTheBuildBeforeDatesItsMention(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
-			database, carry := storetest.Open(t), func() {}
+			var database *store.Store
 			if copied {
-				carry = storetest.BeforeTheBridge(t, database)
+				database = apitest.OpenMovedPostsBase(t)
+			} else {
+				database = storetest.Open(t)
 			}
 			resttest.ExecAll(t, database, "write the build before's issue", []any{`insert into projects (key, name, default_assignee) values ('DATED', 'Dated mentions', 'alice')`},
 				[]any{`insert into issues (key, project_key, number, title, created_by, rank)
@@ -192,7 +194,12 @@ func TestARetryOfAnAnswerByTheBuildBeforeDatesItsMention(t *testing.T) {
 					t.Fatalf("write %s: %v", row.name, err)
 				}
 			}
-			carry()
+			if copied {
+				if err := database.Migrate(ctx); err != nil {
+					t.Fatalf("migrate the build before's posts: %v", err)
+				}
+				storetest.CopyMovedPosts(t, database)
+			}
 			for index, row := range rows {
 				var dated bool
 				if err := database.Pool.QueryRow(ctx, `
@@ -271,9 +278,11 @@ func TestACarriedAnswerWithNoDeliveryKeepsItsTarget(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
-			database, carry := storetest.Open(t), func() {}
+			var database *store.Store
 			if copied {
-				carry = storetest.BeforeTheBridge(t, database)
+				database = apitest.OpenMovedPostsBase(t)
+			} else {
+				database = storetest.Open(t)
 			}
 			resttest.ExecAll(t, database, "write the older build's issue", []any{`insert into projects (key, name, default_assignee) values ('ANSWER', 'Carried answers', 'alice')`},
 				[]any{`insert into issues (key, project_key, number, title, created_by, rank)
@@ -292,7 +301,12 @@ func TestACarriedAnswerWithNoDeliveryKeepsItsTarget(t *testing.T) {
 			resttest.ExecAll(t, database, "write the answered attempt", []any{`
 				insert into message_deliveries (message_id, attempt, delivery, session_id, state, reply_id, requested_by)
 				values ($1, 1, 'steer', 'ses_carried_answer', 'sent', $2, '{"kind":"user","id":"alice"}')`, root, answer})
-			carry()
+			if copied {
+				if err := database.Migrate(ctx); err != nil {
+					t.Fatalf("migrate the older build's answer: %v", err)
+				}
+				storetest.CopyMovedPosts(t, database)
+			}
 			listener := apitest.NewRoleRouteListener(t)
 			listener.Claim("carried-answer", "ses_carried_answer", true)
 			handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, EnvoyURL: listener.Server.URL, Relay: true})

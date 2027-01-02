@@ -50,7 +50,6 @@ const (
 	agentSavedDir    = "agent/saved"
 	agentConfigDir   = "claude"
 	codexHomeDir     = "codex"
-	paneRoleFilesDir = "legion"
 )
 
 // agentEndBound is how long the launcher waits, after an order to end the run, for the runner to send
@@ -497,7 +496,8 @@ func (d *agentDaemon) Changed(state agentrun.State) {
 		d.active.agentRun = nil
 	} else {
 		d.active.agentRun = &shimwire.LauncherAgent{Session: state.Conversation, Conversation: state.Conversation, Turn: state.Turn,
-			EndsUnsent: state.EndsUnsent, Compacting: state.Compacting, Unasked: state.Unasked, Unsaved: d.active.unsaved}
+			EndsUnsent: state.EndsUnsent, Compacting: state.Compacting, Unasked: state.Unasked, Stopped: state.Stopped,
+			Unsaved: d.active.unsaved}
 	}
 	d.active.keeper.follow(state.Conversation)
 	d.active.agentOpened = true
@@ -690,6 +690,7 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 		SkillInstaller: order.SkillInstaller,
 		RoleType:       order.RoleType,
 		NewTries:       order.NewTries,
+		CutTurn:        order.CutTurn,
 		Limits: agentrun.CallLimits{
 			Tool:  time.Duration(order.CallLimits.ToolSeconds) * time.Second,
 			Wait:  time.Duration(order.CallLimits.WaitSeconds) * time.Second,
@@ -755,17 +756,12 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 			ToolServers: servers,
 		})
 	case shimwire.AgentProgramOhMyPi:
-		var roleFiles string
-		if m.inPane() && order.SkillInstaller != "" {
-			roleFiles = filepath.Join(state, paneRoleFilesDir)
-		}
 		program, err = ohmypi.Prepare(ohmypi.Settings{
 			Program:     command.Argv,
 			Environment: env,
 			Directory:   order.Directory,
 			Socket:      roleSocket,
 			RoleText:    order.RoleTextFile,
-			RoleFiles:   roleFiles,
 			Model:       order.Model,
 			ToolServers: servers,
 			Sessions:    sessions,
@@ -940,9 +936,6 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	}
 	started := make(chan error, 1)
 	running = true
-	if program, ok := program.(savesItself); ok {
-		go m.followSaves(active, program)
-	}
 	beside := m.startBeside(life, command, own, settings)
 	m.mu.Lock()
 	active.beside = beside

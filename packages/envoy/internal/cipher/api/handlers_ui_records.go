@@ -107,7 +107,6 @@ func (s *server) decideRecord(w http.ResponseWriter, r *http.Request, approve bo
 		return
 	}
 	var body decideBody
-	// arch: receives id=dispatch-broker-approvals at="Secrets broker"
 	if !readJSON(w, r, &body, "INVALID_DECISION") {
 		return
 	}

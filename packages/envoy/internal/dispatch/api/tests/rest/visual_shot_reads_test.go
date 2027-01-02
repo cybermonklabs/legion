@@ -46,6 +46,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -204,6 +205,7 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/me/state":                            "/api/v1/me/state",
 		"/api/v1/projects":                            "/api/v1/projects",
 		"/api/v1/projects/{key}/architecture-sources": "/api/v1/projects/" + c.project + "/architecture-sources",
+		"/api/v1/projects/{key}/artifacts/{slug}":     "/api/v1/projects/" + c.project + "/artifacts/" + c.runbookSlug,
 		"/api/v1/reference-targets":                   apitest.ReferenceTargetsOf(c.statements...),
 		"/api/v1/references":                          "/api/v1/references?to=dispatch://" + c.issue,
 		"/api/v1/whoami":                              "/api/v1/whoami",
@@ -301,7 +303,7 @@ func buildShotCorpus(t *testing.T, handler http.Handler) shotCorpus {
 	if corpus.spec == "" {
 		t.Fatalf("%s holds no spec", full.Key)
 	}
-	for _, block := range apitest.DocumentBlocks(t, handler, corpus.spec, "alice") {
+	for _, block := range apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+corpus.spec+"/blocks", nil, "alice")) {
 		corpus.statements = append(corpus.statements, refs.BlockRef("dispatch://"+corpus.issue+"/spec", block.ID))
 	}
 	slices.Sort(corpus.statements)
@@ -486,7 +488,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 			t.Errorf("GET %s: status=%d body=%s, want 200: the read must answer for its statements to be its handler's", target, response.Code, response.Body.String())
 			continue
 		}
-		if pattern == "/api/v2/reference-reads" {
+		if pattern == "/api/v1/reference-reads" {
 			requireEveryMemberAnswered(t, target, response)
 		}
 		violations, seen := shotWriteViolations(shotReadChannel, "GET "+pattern, ran)

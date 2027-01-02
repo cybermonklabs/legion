@@ -503,26 +503,30 @@ func (l *losses) resume(ctx context.Context, stores Stores) (uint64, error) {
 // copy can be of a session that was behind alone, and of two that count alike the one stored last counts. A copy under a
 // log that the present one does not name counts as of the log's first message.
 func (l *losses) behindAt(ctx context.Context, stores Stores) (uint64, error) {
-	var own []copywrite.Result
+	var own []*nats.RawStreamMsg
 	if err := l.newestEntries(ctx, min(stores.Mailboxes.LossThrough, l.mailboxes.info.Last), func(raw *nats.RawStreamMsg) bool {
 		name, ok := mailboxSession(raw.Subject)
-		r, err := resultOf(raw)
-		ok = ok && topology.FanoutSliceOf(name) == l.cfg.Slice && err == nil && ofMessage(r.Header.Kind)
+		ok = ok && topology.FanoutSliceOf(name) == l.cfg.Slice
 		if ok {
-			own = append(own, r)
+			own = append(own, raw)
 		}
 		return ok
 	}); err != nil {
 		return 0, err
 	}
-	slices.SortFunc(own, func(a, b copywrite.Result) int { return cmp.Compare(b.Answer.Seq, a.Answer.Seq) })
+	slices.SortFunc(own, func(a, b *nats.RawStreamMsg) int { return cmp.Compare(b.Sequence, a.Sequence) })
 	var highest uint64
 	var late time.Duration
-	for i, r := range own[:min(len(own), wholeCopies)] {
-		log, _ := look.ParseIdentity(r.Header.LogID)
+	found := false
+	for _, raw := range own[:min(len(own), wholeCopies)] {
+		header, err := native.ParseCopyHeader(raw.Header)
+		if err != nil || !ofMessage(header.Kind) {
+			continue
+		}
+		log, _ := look.ParseIdentity(header.LogID)
 		through, _ := stores.Log.Bound(log)
-		if seq := min(max(r.Header.LogSeq, 1)-1, through); i == 0 || seq > highest {
-			highest, late = seq, time.Duration(r.At-r.Header.LogTime)
+		if seq := min(max(header.LogSeq, 1)-1, through); !found || seq > highest {
+			found, highest, late = true, seq, raw.Time.Sub(time.Unix(0, header.LogTime))
 		}
 	}
 	if late <= l.cfg.LossMargin {
@@ -532,29 +536,26 @@ func (l *losses) behindAt(ctx context.Context, stores Stores) (uint64, error) {
 }
 
 // newestEntries gives take the entries of the mailboxes up to last, the newest first by the hundred, until it has
-// counted wholeCopies of them, and at the end those among them that the server did not give out at first.
+// counted wholeCopies of them.
 func (l *losses) newestEntries(ctx context.Context, last uint64, take func(*nats.RawStreamMsg) bool) error {
 	mail, err := newEntries(l.d.Mailboxes, l.cfg.Slice)
 	if err != nil {
 		return err
 	}
 	counted := 0
-	count := func(raw *nats.RawStreamMsg) {
-		if take(raw) {
-			counted++
-		}
-	}
-	var missing []uint64
 	floor := max(l.mailboxes.info.First, last-min(last, wholeReads)+1)
 	for counted < wholeCopies && last >= floor {
 		first := max(floor, last-min(last, wholeCopies)+1)
-		left, err := mail.once(ctx, numbers(first, last), count)
-		if err != nil {
+		if _, err := mail.once(ctx, numbers(first, last), func(raw *nats.RawStreamMsg) {
+			if take(raw) {
+				counted++
+			}
+		}); err != nil {
 			return err
 		}
-		missing, last = append(missing, left...), first-1
+		last = first - 1
 	}
-	return mail.again(ctx, missing, count)
+	return nil
 }
 
 func (s *lossOf) under(key native.FanoutLoss) Store {

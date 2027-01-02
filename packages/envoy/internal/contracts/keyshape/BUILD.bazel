@@ -4,10 +4,7 @@ go_library(
     name = "keyshape",
     srcs = ["keyshape_generated.go"],
     importpath = "github.com/sjawhar/envoy/internal/contracts/keyshape",
-    visibility = [
-        "//dispatch:__subpackages__",
-        "//packages/envoy:__subpackages__",
-    ],
+    visibility = ["//packages/envoy:__subpackages__"],
 )
 
 # keep

@@ -9,11 +9,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func applyEdits(t *testing.T, handler http.Handler, artifactID string, body map[string]any) {
+func applyEdits(t *testing.T, handler http.Handler, artifactID string, ops []map[string]any) {
 	t.Helper()
-	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", body, "alice")
+	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{"ops": ops}, "alice")
 	if edited.Code != http.StatusOK {
 		t.Fatalf("edit: status=%d body=%s", edited.Code, edited.Body.String())
 	}
@@ -44,17 +45,14 @@ func TestDocumentEditsKeepEmojiWhenRowsAreReplacedInPlace(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Emoji table rows", emojiTable)
 
-	blocks := apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice")
+	blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
 	table := apitest.TableBlockOf(t, blocks).ID
-	applyEdits(t, handler, issue.PrimaryArtifactID, map[string]any{
-		"ops": []map[string]any{
-			{"op": "delete_row", "block": table, "index": 4},
-			{"op": "delete_row", "block": table, "index": 3},
-			{"op": "delete_row", "block": table, "index": 2},
-			{"op": "delete_row", "block": table, "index": 1},
-			{"op": "insert", "after": "title", "markdown": "| n1 | b1 | 🚰 PIPE: task pipeline |\n| n2 | b2 | 🔍 VERIF: oss verifier |\n| n3 | b3 | 📋 TASK: task workflow |\n| n4 | b4 | 📊 GRADE: grading tool |"},
-		},
-		"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
+	applyEdits(t, handler, issue.PrimaryArtifactID, []map[string]any{
+		{"op": "delete_row", "block": table, "index": 4},
+		{"op": "delete_row", "block": table, "index": 3},
+		{"op": "delete_row", "block": table, "index": 2},
+		{"op": "delete_row", "block": table, "index": 1},
+		{"op": "insert", "after": "title", "markdown": "| n1 | b1 | 🚰 PIPE: task pipeline |\n| n2 | b2 | 🔍 VERIF: oss verifier |\n| n3 | b3 | 📋 TASK: task workflow |\n| n4 | b4 | 📊 GRADE: grading tool |"},
 	})
 
 	requireStored(t, testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID),
@@ -72,14 +70,11 @@ func TestDocumentEditsKeepEmojiInRowsNoOperationNames(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Emoji shifted rows", emojiTable)
 
-	blocks := apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice")
+	blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
 	table := apitest.TableBlockOf(t, blocks).ID
-	applyEdits(t, handler, issue.PrimaryArtifactID, map[string]any{
-		"ops": []map[string]any{
-			{"op": "delete_row", "block": table, "index": 1},
-			{"op": "insert", "after": "📈 TREND: trends", "markdown": "| s7 | a7 | 🏉 SCRUM: scrum master |"},
-		},
-		"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
+	applyEdits(t, handler, issue.PrimaryArtifactID, []map[string]any{
+		{"op": "delete_row", "block": table, "index": 1},
+		{"op": "insert", "after": "📈 TREND: trends", "markdown": "| s7 | a7 | 🏉 SCRUM: scrum master |"},
 	})
 
 	requireStored(t, testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID),
@@ -105,10 +100,8 @@ func TestDocumentEditsKeepEmojiWhenOneReplacesAnotherSharingASurrogate(t *testin
 		t.Run(name, func(t *testing.T) {
 			handler := testserver.NewTestHandler(t)
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Emoji replace", "before "+test.was+" after\n")
-			applyEdits(t, handler, issue.PrimaryArtifactID, map[string]any{
-				"ops": []map[string]any{
-					{"op": "replace", "find": test.was, "with": test.now},
-				},
+			applyEdits(t, handler, issue.PrimaryArtifactID, []map[string]any{
+				{"op": "replace", "find": test.was, "with": test.now},
 			})
 			requireStored(t, testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID), "before "+test.now+" after")
 		})

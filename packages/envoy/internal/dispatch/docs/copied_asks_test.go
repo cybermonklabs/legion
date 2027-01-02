@@ -4,6 +4,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -220,13 +221,15 @@ func settlementBarrier(t *testing.T, service *Service, n int) func(string) {
 		mu.Lock()
 		arrived++
 		mu.Unlock()
+		var unread error
 		if err := testwait.InHelper(t.Name(), "every settlement to reach the barrier or the copy lock", func() bool {
-			givingWay, placed := service.store.Pool.StepsWaitingForLockForTest(projectCopiesLock("DOC"))
+			var waiting int
+			waiting, unread = storetest.CountLockWaits(context.Background(), service.store, copyLockWait)
 			mu.Lock()
 			defer mu.Unlock()
-			return arrived+givingWay+placed >= n
-		}); err != nil {
-			t.Errorf("settlements never all reached the barrier or the copy lock: %v", err)
+			return unread != nil || arrived+waiting >= n
+		}); err != nil || unread != nil {
+			t.Errorf("settlements never all reached the barrier or the copy lock: %v", errors.Join(err, unread))
 		}
 	}
 }

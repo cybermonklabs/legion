@@ -112,12 +112,6 @@ claude-envoy is the same design for Claude Code.
   A hold whose hand-back got no answer is not taken back without a call: the pass claims the role again, and that claim first repeats the hand-back.
   Each hand-back names the process that gave the role up, and the listener frees only that process's claim, so a session id that another process has resumed keeps its role and the refusal stands.
 
-- A live process does not read what another live process of its session saves, so an order that needs a turn of the agent in both is not handled.
-  By Oh My Pi's guide (`session.md`), a process never writes a session that another live process holds: its first write moves it to a new session id, or ends it under `OMP_SESSION_EXCLUSIVE=1`.
-  With SQL storage, a second process does not even start under the held id.
-  With file storage and without that variable, a second process can run under the same id until its first write: it registers, and it can carry out a person's request.
-  Two processes with different home or state directories do not see each other's hold, and nothing here covers them.
-
 - Every registration goes through the extension's one `registrationLane` (`packages/envoy-client/ARCHITECTURE.md`).
   A pass's registration is checked against its pass each time it is sent, so a pass that may no longer act sends nothing.
   Each pass and its inbound-open state belong to the lane's visit, not the session id, so leaving and returning to an id reopens its relay and cannot revive an old pass.
@@ -532,10 +526,14 @@ claude-envoy is the same design for Claude Code.
 - A Legion controller is told every event delivered to its conversation, on the native path from the moment that the program is one (`showsEveryEvent`); a person's Dispatch post to it is first checked against Dispatch's stored copy.
   Private record frames use the shared client's validated canonical interest matching for both the parent conversation and task subagents.
 
-- Every path that runs per model request, per watch or per history page follows pi-shared's read-once rule (`packages/pi-shared/ARCHITECTURE.md`): a typed turn's tag and a card's details are read once per process, and the projection of a card names the entry it wraps (`STORED_SOURCE`), so its readers share that read.
+- Every path that runs per model request, per watch, per history page or per message to a subagent follows pi-shared's read-once rule (`packages/pi-shared/ARCHITECTURE.md`): a typed turn's tag and a card's details are read once per process, and the projection of a card names the entry it wraps (`STORED_SOURCE`), so its readers share that read.
   A model request's card ages and failed replies, and a history page's handled deliveries and history start, are walked only over the entries the session gained since the last walk (pi-shared's grown fold).
   Before a main-loop request reads its branch, the walks of its cards' ages and of its tools' start times are advanced over what the branch gained in slices that yield the event loop, one request after another so each still decides in the order it came (`readCardTimesAhead`, `readToolStartsAhead`): the first request after a resume would otherwise read every entry of a long session in one block.
   A request whose host moved to another session while it waited on that walk writes nothing into the session the host moved to.
+  A message to a subagent looks for its copies among every line of the subagent's conversation, so each line's identity, and the identity that an older release's card prints without details, is read once per process, from one read of the line's details and its text (`cardIdentity`, `src/subagent-inbox.ts`).
+  Before a message decides, the lines it has not read are read in slices that yield the event loop, one conversation after another for all subagents of the process, because a message to nine subagents would otherwise start nine walks whose slices run back to back; a message still decides after the one that came to its subagent before it, and a read stops when its message stops.
+  An event card keeps its order only behind earlier event cards and may wait for room, so it lets later messages decide first.
+  The subagent's copies of each message and its last answer are kept in an index that grows with its conversation, so a decision or a save reads only the lines added since the last one.
 
 - The agent stream's history source hands the same array of the active branch's messages, and only appends to it, while the branch only grows at its tip, as the publisher's page index needs; a branch move, a cut, or a runtime note that goes after a message it names hands a new array.
   The first watch's projection of the branch is made as the stream's walk of the whole transcript reads it, so the walk's slices of the event loop hold its work too.

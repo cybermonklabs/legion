@@ -195,8 +195,7 @@ func requireGuardsByWhatWasJustRead(t *testing.T, mounts []string, refused map[s
 			if mount.Name() == deliveries {
 				mount.Pattern += unread
 			}
-			built := build(t)
-			rec.guarded(t, w, mount, sideBySideCaller(t, "cookie"), sideBySideTemplate(t, built.Send), builtFirst(built, build))
+			rec.guarded(t, w, mount, sideBySideCaller(t, "cookie"), sideBySideTemplate(t, build(t).Send), build)
 		})
 	got := map[string]string{}
 	for _, line := range lines {
@@ -288,8 +287,7 @@ func requireWriteGuards(t *testing.T, mounts []string, refusedAs map[string]stri
 				}
 			}
 			build := callerWorldBuilds(w, request(t, w, mount))
-			built := build(t)
-			rec.guarded(t, w, mount, sideBySideCaller(t, "cookie"), sideBySideTemplate(t, built.Send), builtFirst(built, build))
+			rec.guarded(t, w, mount, sideBySideCaller(t, "cookie"), sideBySideTemplate(t, build(t).Send), build)
 		})
 	got := map[string]int{}
 	codes := map[string]string{}
@@ -341,17 +339,6 @@ func requireWriteGuards(t *testing.T, mounts []string, refusedAs map[string]stri
 		if got[stale] != http.StatusOK || fmt.Sprint(answers[stale][stands.member]) != stands.value {
 			t.Errorf("%s: stale answered %d with the %s %v, want 200 with %s", at, got[stale], stands.member, answers[stale][stands.member], stands.value)
 		}
-	}
-}
-
-func builtFirst(built callerfixture.CallerBuilt, build func(t *testing.T) callerfixture.CallerBuilt) func(t *testing.T) callerfixture.CallerBuilt {
-	used := false
-	return func(t *testing.T) callerfixture.CallerBuilt {
-		if used {
-			return build(t)
-		}
-		used = true
-		return built
 	}
 }
 

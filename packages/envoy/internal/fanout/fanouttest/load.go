@@ -25,13 +25,14 @@ import (
 // at another number or gave no answer.
 var ErrAnswer = errors.New("the log failed the load")
 
-// LoadConfig is how Load writes a window. Shared is a log that others write to as well, so Load takes the numbers that
-// it gives, and leaves the sessions' lists to the read service. AnswerWithin is how long the log's answer to one
-// message can take, which is a minute where it is 0. Began, where it is not nil, hears when the window's first record
-// is due, before that record goes out.
+// LoadConfig is how Load writes a window. Began, where it is not nil, hears when the window's first record is due,
+// before that record goes out.
 type LoadConfig struct {
-	Shared       bool
-	InFlight     int
+	// Shared is a log that others write to as well, so Load takes the numbers that it gives, and leaves the
+	// sessions' lists to the read service.
+	Shared   bool
+	InFlight int
+	// AnswerWithin is how long the log's answer to one message can take. Load waits a minute where it is 0.
 	AnswerWithin time.Duration
 	Standing     func(ctx context.Context, last uint64) error
 	Began        func(at time.Time)
@@ -41,10 +42,6 @@ type LoadConfig struct {
 // messages in order, the log number of its first set, which the other sets' follow. In a log that is Shared
 // they need not follow it, so Seqs then holds the number of each set of each message. ListSeqs holds that of each
 // set of each of the window's lists where the read service wrote them, and 0 for one that is not there.
-//
-// Judge takes a Shared load for a play beside services, where no harness asks fan-out anything: only the log and the
-// mailboxes tell what it did. Fan-out has not just started there, so the time before the window counts as the window
-// does, but for CopyWithin.
 type Loaded struct {
 	Shared            bool     `json:",omitempty"`
 	ListSeqs          []uint64 `json:",omitempty"`
@@ -300,7 +297,8 @@ func (l *loader) writeDown(future jetstream.PubAckFuture, seq uint64) {
 	}
 }
 
-// countRest is not for a missing answer: the numbers after that say nothing of which message they are.
+// countRest takes what has come for the messages after a refused one. It is not for a missing answer: the numbers after
+// that say nothing of which message they are.
 func (l *loader) countRest() {
 	until := time.After(restWithin)
 	for _, future := range l.queue {
@@ -503,7 +501,9 @@ func dayHeader(m ReplayMessage, id string, last uint64, noConditions bool) (nats
 	return header, nil
 }
 
-// dispatchEvent is here since fan-out takes a message's project from its event, and not from its topic.
+// dispatchEvent is the event that Dispatch's message on topic carries, by which fan-out tells whose project the
+// message is of. The topic says all of it: an event of two issues names its own one twice, and a topic of no
+// project gets none.
 func dispatchEvent(topic string) (string, error) {
 	rest, ofDispatch := strings.CutPrefix(topic, "notifications.dispatch.")
 	tokens, project, typeAt := strings.Split(rest, "."), "", 3

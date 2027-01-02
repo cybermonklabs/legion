@@ -19,7 +19,6 @@ import { inlineWarningText } from "../web/src/theme/classes";
 import { baseUrl, createIssue, createProject, e2eAgentToken, getIssue, userHeaders } from "./api";
 import { pressFaults } from "./design-audits";
 import { type CliRun, runDispatch } from "./dispatch-cli";
-import { PANELS } from "./first-opening";
 import { dismissBanner, offerReload, serveNextBuild } from "./foot-floats";
 import { answerTo, keyedWrite } from "./keyed-writes";
 import { expect, type Locator, type Page, test } from "./test";
@@ -27,7 +26,7 @@ import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
 async function createAskWithToken(issue: string, token: string): Promise<Response> {
-  return fetch(new URL(`/api/v2/issues/${issue}/asks`, baseUrl), {
+  return fetch(new URL(`/api/v1/issues/${issue}/asks`, baseUrl), {
     body: JSON.stringify({
       actor: { id: "architect-session", kind: "session", origin: { session_title: "Architect" } },
       question: "Which release gate should we use?",
@@ -38,7 +37,7 @@ async function createAskWithToken(issue: string, token: string): Promise<Respons
 }
 
 async function whoamiWithToken(token: string): Promise<Response> {
-  return fetch(new URL("/api/v2/me", baseUrl), {
+  return fetch(new URL("/api/v1/whoami", baseUrl), {
     headers: { Authorization: `Bearer ${token}` },
   });
 }
@@ -206,7 +205,7 @@ test("read-only tokens made in Settings list their scopes, read whoami, and are 
     ["Personal reader", personalReader, ["person", "read"]],
   ] as const) {
     const whoami = await whoamiWithToken(token);
-    expect(whoami.status, `GET /api/v2/me with ${label}`).toBe(200);
+    expect(whoami.status, `GET /api/v1/whoami with ${label}`).toBe(200);
     expect(await whoami.json(), `the scopes whoami names for ${label}`).toMatchObject({
       scopes: [...scopes],
     });
@@ -362,7 +361,7 @@ test("Settings gives p0 only where its box is ticked, and the command sets P0 on
     ["shared token", e2eAgentToken, false],
   ] as const) {
     const whoami = await whoamiWithToken(token);
-    expect(whoami.status, `GET /api/v2/me with ${label}`).toBe(200);
+    expect(whoami.status, `GET /api/v1/whoami with ${label}`).toBe(200);
     const { scopes } = (await whoami.json()) as { scopes: string[] };
     expect(scopes.includes("p0"), `whoami scopes for ${label}: ${scopes.join(",")}`).toBe(holdsP0);
   }
@@ -424,7 +423,7 @@ test("Settings gives p0 only where its box is ticked, and the command sets P0 on
   ).toHaveText(["Act as you", "Approve", "Set P0"]);
 
   const widenedWhoami = await whoamiWithToken(withoutP0);
-  expect(widenedWhoami.status, "GET /api/v2/me after widening Without P0").toBe(200);
+  expect(widenedWhoami.status, "GET /api/v1/whoami after widening Without P0").toBe(200);
   const widened = (await widenedWhoami.json()) as { scopes: string[] };
   expect(widened.scopes, `widened scopes of Without P0: ${widened.scopes.join(",")}`).toContain(
     "p0"
@@ -772,7 +771,7 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
     ["Eight days left", tokens.eightDays, false],
   ] as const) {
     const read = await whoamiWithToken(minted.token);
-    const run = await runDispatch(["api", "--path", "/api/v2/me"], home, {
+    const run = await runDispatch(["api", "--path", "/api/v1/whoami"], home, {
       token: minted.token,
     });
     reads.push({ label, minted, read, run, warns });
@@ -785,9 +784,9 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
         return [
           label,
           `  expires_at: ${minted.expires_at}`,
-          `  GET /api/v2/me: ${read.status}`,
+          `  GET /api/v1/whoami: ${read.status}`,
           `  Dispatch-Token-Expires: ${read.headers.get("Dispatch-Token-Expires") ?? "(none)"}`,
-          `  dispatch api --path /api/v2/me: exit code ${run.code}`,
+          `  dispatch api --path /api/v1/whoami: exit code ${run.code}`,
           ...(stderr.length === 0
             ? ["  stderr: (none)"]
             : stderr.map((line) => `  stderr: ${line}`)),
@@ -1992,7 +1991,7 @@ async function holdExpiryChoices(
 ): Promise<{ asks: () => number; end: (as: ChoicesEnd) => void }> {
   const ends = [Promise.withResolvers<ChoicesEnd>()];
   let asks = 0;
-  await page.route(PANELS, async (route) => {
+  await page.route(/\/assets\/panel-parts-[\w-]+\.js$/, async (route) => {
     const end = ends[asks];
     asks += 1;
     ends.push(Promise.withResolvers());

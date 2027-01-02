@@ -18,15 +18,6 @@ type RoleChainRow struct {
 	State       string
 }
 
-// Ends are the session that the row goes on from and the one that it names, whose state it has: under
-// RoleChainKindReplacedBy the one that came after, else the one that was replaced.
-func (row RoleChainRow) Ends(kind string) (from, named string) {
-	if kind == RoleChainKindReplacedBy {
-		return row.Predecessor, row.Successor
-	}
-	return row.Successor, row.Predecessor
-}
-
 type RoleChainAnswer struct {
 	Outcome      string
 	Rows         []RoleChainRow
@@ -99,7 +90,7 @@ func DecodeRoleChainRequest(raw []byte) (RoleChainRequest, error) {
 }
 
 func EncodeRoleChainRequest(req RoleChainRequest) ([]byte, error) {
-	if !slices.Contains(roleChainKinds, req.Kind) {
+	if req.Kind != RoleChainKindChain {
 		return nil, fmt.Errorf("native: role chain request: kind %q", req.Kind)
 	}
 	out := strconv.AppendInt([]byte(`{"protocol":`), RoleChainProtocol, 10)
@@ -126,21 +117,20 @@ func checkRoleChainPage(r *recordReader, a RoleChainAnswer, req RoleChainRequest
 		r.fail("a continuation beside no row")
 		return
 	}
-	seen := map[string]bool{req.Session: true}
+	named := map[string]bool{req.Session: true}
 	for i, row := range a.Rows {
-		from, named := row.Ends(req.Kind)
-		if !seen[from] {
+		if !named[row.Successor] {
 			if req.Continuation == "" {
-				r.fail("row %d goes on from %s, which neither the request nor an earlier row names", i, from)
+				r.fail("row %d goes on from %s, which neither the request nor an earlier row names", i, row.Successor)
 				return
 			}
-			seen[from] = true
+			named[row.Successor] = true
 		}
-		if seen[named] {
-			r.fail("row %d names %s again", i, named)
+		if named[row.Predecessor] {
+			r.fail("row %d names %s again", i, row.Predecessor)
 			return
 		}
-		seen[named] = true
+		named[row.Predecessor] = true
 	}
 }
 

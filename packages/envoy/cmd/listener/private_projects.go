@@ -174,8 +174,7 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 			var kept []string
 			kept, failure = keepNewerTopics(ctx, d, hold, held, removal, mutation)
 			failedStep, rowChanged = "keep the topics of a newer registration", true
-			warnStartsFromCopy(logger, sessionID, kept, unread)
-			restored = d.restoredTopics(kept, before)
+			restored = d.restoredTopics(sessionID, kept, before, unread, logger)
 		}
 	}
 	if failure == nil {
@@ -711,7 +710,6 @@ func (p *privateProjects) read(ctx context.Context, conn *nats.Conn, asked time.
 		}
 	}
 	p.fullAt = time.Time{}
-	// arch: receives id=dispatch-listener-project-privacy at="Envoy listener"
 	held, err := p.kv.HeldEntriesFrom(ctx, ">", state)
 	if err != nil {
 		return nil, nil, err

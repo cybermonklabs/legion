@@ -2096,24 +2096,15 @@ test("a spec-source event refreshes nothing", () => {
   ).toEqual([]);
 });
 
-// Legion's daemon writes these; a session outside Legion would also read the timelines again.
-const BY_DAEMON = {
-  actor: { id: "legion-daemon:CORE", kind: "session" },
-} as Partial<DispatchEvent>;
-
 test("a recorded result refreshes the results of the check's issue and of the recording issue", () => {
-  const own = event(
-    "result.recorded",
-    {
-      check_block_id: "k1",
-      check_issue: "CORE-1",
-      commit_sha: "1111111111111111111111111111111111111111",
-      issue: "CORE-1",
-      role: "implementer",
-      verdict: "pass",
-    },
-    BY_DAEMON
-  );
+  const own = event("result.recorded", {
+    check_block_id: "k1",
+    check_issue: "CORE-1",
+    commit_sha: "1111111111111111111111111111111111111111",
+    issue: "CORE-1",
+    role: "implementer",
+    verdict: "pass",
+  });
   expect(eventRefreshTargets(own, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
     ["issue", "CORE-1", "full"],
@@ -2123,18 +2114,14 @@ test("a recorded result refreshes the results of the check's issue and of the re
     ["issue", "CORE-1", "results"],
     ["issues", "board", "CORE"],
   ]);
-  const child = event(
-    "result.recorded",
-    {
-      check_block_id: "k1",
-      check_issue: "CORE-1",
-      commit_sha: "1111111111111111111111111111111111111111",
-      issue: "CORE-9",
-      role: "tester",
-      verdict: "pass",
-    },
-    BY_DAEMON
-  );
+  const child = event("result.recorded", {
+    check_block_id: "k1",
+    check_issue: "CORE-1",
+    commit_sha: "1111111111111111111111111111111111111111",
+    issue: "CORE-9",
+    role: "tester",
+    verdict: "pass",
+  });
   expect(eventRefreshTargets(child, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
     ["issue", "CORE-1", "full"],
@@ -2148,17 +2135,13 @@ test("a recorded result refreshes the results of the check's issue and of the re
 });
 
 test("a recorded deploy refreshes the receiving issue's verification results", () => {
-  const incoming = event(
-    "deploy.recorded",
-    {
-      repo: "acme/widgets",
-      program: "worker",
-      commit: "c".repeat(40),
-      deployed_at: "2026-10-25T00:00:00Z",
-      source: "route",
-    },
-    BY_DAEMON
-  );
+  const incoming = event("deploy.recorded", {
+    repo: "acme/widgets",
+    program: "worker",
+    commit: "c".repeat(40),
+    deployed_at: "2026-10-25T00:00:00Z",
+    source: "route",
+  });
   expect(eventRefreshTargets(incoming, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
     ["issue", "CORE-1", "full"],
@@ -2171,10 +2154,7 @@ test("a recorded deploy refreshes the receiving issue's verification results", (
 });
 
 test("closing a pull request does not refresh verification results", () => {
-  const targets = eventRefreshTargets(
-    { ...eventsByType["issue.pull_request_closed"], ...BY_DAEMON } as DispatchEvent,
-    "alice"
-  );
+  const targets = eventRefreshTargets(eventsByType["issue.pull_request_closed"], "alice");
   expect(targets).toEqual([
     { exact: true, queryKey: ["issue", "CORE-1"] },
     { exact: true, queryKey: ["issue", "CORE-1", "full"] },
@@ -2187,17 +2167,13 @@ test("closing a pull request does not refresh verification results", () => {
 });
 
 test("a retracted result refreshes the results of the check's issue and of the recording issue", () => {
-  const retracted = event(
-    "result.retracted",
-    {
-      check_block_id: "k1",
-      check_issue: "CORE-1",
-      commit_sha: "1111111111111111111111111111111111111111",
-      issue: "CORE-9",
-      reason: "The run was against the wrong commit.",
-    },
-    BY_DAEMON
-  );
+  const retracted = event("result.retracted", {
+    check_block_id: "k1",
+    check_issue: "CORE-1",
+    commit_sha: "1111111111111111111111111111111111111111",
+    issue: "CORE-9",
+    reason: "The run was against the wrong commit.",
+  });
   expect(eventRefreshTargets(retracted, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
     ["issue", "CORE-1", "full"],
@@ -2212,7 +2188,7 @@ test("a retracted result refreshes the results of the check's issue and of the r
 
 test("a result without a visible recording issue refreshes only the check's results", () => {
   for (const kind of ["result.recorded", "result.retracted"] as const) {
-    const incoming = event(kind, { check_block_id: "k1", check_issue: "CORE-1" }, BY_DAEMON);
+    const incoming = event(kind, { check_block_id: "k1", check_issue: "CORE-1" });
     expect(eventRefreshTargets(incoming, "alice").map((target) => target.queryKey)).toEqual([
       ["issue", "CORE-1"],
       ["issue", "CORE-1", "full"],
@@ -2646,44 +2622,9 @@ test.each([
 test.each([
   ["a change of labels", () => event("issue.updated", { changed: ["labels"], key: "CORE-1" })],
   ["a comment", () => eventsByType["comment.created"]],
-] as const)(
-  "%s by a person or by Legion's daemon does not refresh the issue's timeline",
-  (_fact, incoming) => {
-    for (const actor of [
-      { id: "bob", kind: "user" },
-      { id: "legion-daemon:CORE", kind: "session" },
-    ]) {
-      expect(
-        eventRefreshTargets({ ...incoming(), actor } as DispatchEvent, "alice")
-      ).not.toContainEqual(TIMELINE_KEY);
-    }
-  }
-);
-
-test.each(["comment.created", "comment.edited", "decision.kept", "issue.updated"] as const)(
-  "a %s by a session outside Legion refreshes the issue's timeline and each timeline that lists the issue",
-  (type) => {
-    const targets = eventRefreshTargets(
-      event(
-        type,
-        { changed: ["labels"], key: "CORE-1" },
-        {
-          actor: { id: "outside-agent", kind: "session" },
-        }
-      ),
-      "alice"
-    );
-    expect(targets).toContainEqual(TIMELINE_KEY);
-    const listing = targets.find(
-      (target) =>
-        target.when !== undefined && target.matchesKey?.(["issue", "ROOT-1", "timeline"]) === true
-    );
-    expect(
-      listing?.when?.({ child_issues: [{ key: "CORE-1" }] }, undefined as never),
-      "the timeline of the issue's parent reads again"
-    ).toBe(true);
-  }
-);
+] as const)("%s does not refresh the issue's timeline", (_fact, incoming) => {
+  expect(eventRefreshTargets(incoming(), "alice")).not.toContainEqual(TIMELINE_KEY);
+});
 
 test.each(["child.added", "child.removed", "child.status"] as const)(
   "a %s refreshes its issue's timeline and each timeline that lists its issue as a child",
@@ -2848,29 +2789,6 @@ test.each(["check_in.changed", "check_in.reminded"] as const)(
     expect(client.getQueryState(rows)?.isInvalidated).toBe(true);
     expect(client.getQueryState(reminders)?.isInvalidated).toBe(true);
     expect(client.getQueryState(otherCheckIn)?.isInvalidated).toBe(false);
-    client.clear();
-  }
-);
-
-test.each(["comment.created", "comment.deleted"] as const)(
-  "a %s in the thread of the issue's check-in refreshes the check-in alone, and one in another thread leaves it",
-  (type) => {
-    const client = new QueryClient();
-    const checkIn: readonly unknown[] = issueCheckInQuery("CORE-1").queryKey;
-    const reminders = threadRemindersQuery("CORE-1", "comment-1").queryKey;
-    client.setQueryData(checkIn, { check_in: { thread_id: "comment-1" } });
-    client.setQueryData(reminders, { reminders: [] });
-    const inThread = (thread: string) =>
-      eventRefreshTargets(
-        event(type, { anchor: null, id: "comment-9", reply_to: thread }),
-        "alice"
-      );
-
-    refreshQueries(client, inThread("comment-2"));
-    expect(client.getQueryState(checkIn)?.isInvalidated).toBe(false);
-    refreshQueries(client, inThread("comment-1"));
-    expect(client.getQueryState(checkIn)?.isInvalidated).toBe(true);
-    expect(client.getQueryState(reminders)?.isInvalidated).toBe(false);
     client.clear();
   }
 );

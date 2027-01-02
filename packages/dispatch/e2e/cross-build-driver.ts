@@ -40,7 +40,7 @@ export async function runWithPrivateStack(
     detached: true,
     stdio: ["ignore", "inherit", "inherit", "ipc"],
   });
-  const reportedExit = Promise.withResolvers<[number | null, NodeJS.Signals | null]>();
+  const reportedExit = Promise.withResolvers<[number, null]>();
   let closeTimer: NodeJS.Timeout | undefined;
   const exit = Promise.race([
     once(browser, "close") as Promise<[number | null, NodeJS.Signals | null]>,
@@ -122,10 +122,10 @@ export async function runWithPrivateStack(
       const state = pid === undefined || procStat(pid)?.ended !== false ? "had ended" : "still ran";
       console.error(
         `cross-build-run: Playwright exited ${code}, and its process ${state} ` +
-          `${browserCloseGraceMs} ms later without closing`
+          `${browserCloseGraceMs} ms later without closing; the run ends with that code`
       );
-      const ended = browser.exitCode !== null || browser.signalCode !== null;
-      reportedExit.resolve(ended ? [browser.exitCode, browser.signalCode] : [code, null]);
+      signalGroup("SIGKILL");
+      reportedExit.resolve([code, null]);
     }, browserCloseGraceMs);
   };
   browser.on("message", (value) => {

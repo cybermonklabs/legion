@@ -72,7 +72,6 @@ type postgresProxy struct {
 	stopped                         chan struct{}
 	closeArmed                      atomic.Uint32
 	closeAnswerDropped              chan struct{}
-	cancelDials                     atomic.Uint32
 	mu                              sync.Mutex
 	open                            []net.Conn
 	served                          sync.WaitGroup
@@ -102,10 +101,7 @@ func newPostgresProxy(t *testing.T, database *store.Store) *postgresProxy {
 	return proxy
 }
 
-func (p *postgresProxy) dial(ctx context.Context, _, address string) (net.Conn, error) {
-	if address == p.listener.Addr().String() {
-		p.cancelDials.Add(1)
-	}
+func (p *postgresProxy) dial(ctx context.Context, _, _ string) (net.Conn, error) {
 	var dialer net.Dialer
 	return dialer.DialContext(ctx, "tcp", p.listener.Addr().String())
 }

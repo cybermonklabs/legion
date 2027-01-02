@@ -1,6 +1,5 @@
-import { type ChangeEvent, type KeyboardEvent, useLayoutEffect, useRef, useState } from "react";
+import { type KeyboardEvent, useLayoutEffect, useRef, useState } from "react";
 import { isInputMethodKey } from "./layers";
-import { showRow } from "./panel-scroll";
 
 export interface UseListboxRowsOptions {
   readonly hold?: boolean | undefined;
@@ -30,12 +29,6 @@ export interface ListboxRowsState {
 }
 
 const ENDS: readonly string[] = ["Home", "End"];
-
-export function listboxOpeningWords(event: KeyboardEvent<HTMLElement>): string | undefined {
-  if (event.ctrlKey || event.metaKey || isInputMethodKey(event.nativeEvent)) return undefined;
-  if (event.key === "ArrowDown" || event.key === "ArrowUp") return "";
-  return !event.altKey && event.key.length === 1 && event.key !== " " ? event.key : undefined;
-}
 
 function rowAfter(key: string, at: number, within: number, ends: boolean): number | undefined {
   if (within === 0) return undefined;
@@ -90,7 +83,6 @@ export function useListboxRows({
 
 export interface UseListboxOptions {
   readonly extraRow?: (words: string) => string | undefined;
-  readonly id: string;
   readonly labelOf: (option: string) => string;
   readonly normalize: (words: string) => string;
   readonly onMark?: (row: string) => void;
@@ -101,29 +93,17 @@ export interface UseListboxOptions {
 }
 
 export interface ListboxState extends ListboxRowsState {
-  readonly activeId: string | undefined;
   readonly extra: string | undefined;
   readonly matches: (label: string) => boolean;
-  readonly optionsId: string;
   readonly query: string;
-  readonly rowId: (row: string) => string;
   readonly rows: readonly string[];
-  readonly search: (text: string, mark?: string) => void;
-  readonly searchProps: {
-    readonly "aria-activedescendant": string | undefined;
-    readonly "aria-controls": string;
-    readonly id: string;
-    readonly onChange: (event: ChangeEvent<HTMLInputElement>) => void;
-    readonly onKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void;
-    readonly value: string;
-  };
+  readonly search: (text: string) => void;
   readonly setQuery: (text: string) => void;
   readonly visible: readonly string[];
 }
 
 export function useListbox({
   extraRow,
-  id,
   labelOf,
   normalize,
   onMark,
@@ -132,13 +112,6 @@ export function useListbox({
   startOn,
   startQuery,
 }: UseListboxOptions): ListboxState {
-  const rowId = (row: string) => `${id}-option-${encodeURIComponent(row)}`;
-  const optionsId = `${id}-options`;
-  const showMarked = (row: string) => {
-    const drawn = document.getElementById(rowId(row));
-    if (drawn !== null) showRow(drawn);
-  };
-  const show = onMark ?? showMarked;
   const [query, setQuery] = useState(startQuery ?? "");
   const words = query.trim();
   const needle = normalize(words);
@@ -147,7 +120,7 @@ export function useListbox({
   const extra = extraRow?.(words);
   const rows = extra === undefined ? visible : [...visible, extra];
   const list = useListboxRows({
-    onMark: show,
+    onMark,
     onPick,
     rowOf: (marked) => rows.find((row) => normalize(row) === normalize(marked)),
     rows,
@@ -158,33 +131,18 @@ export function useListbox({
   useLayoutEffect(() => {
     if (!typed.current) return;
     typed.current = false;
-    if (list.active !== undefined) show(list.active);
+    if (list.active !== undefined) onMark?.(list.active);
   });
-  const search = (text: string, mark?: string) => {
-    typed.current = true;
-    setQuery(text);
-    list.setActive(mark);
-  };
-  const activeId = list.active === undefined ? undefined : rowId(list.active);
   return {
     ...list,
-    activeId,
     extra,
     matches,
-    optionsId,
     query,
-    rowId,
     rows,
-    search,
-    searchProps: {
-      "aria-activedescendant": activeId,
-      "aria-controls": optionsId,
-      id: `${id}-search`,
-      onChange: (event) => search(event.target.value),
-      onKeyDown: (event) => {
-        list.keys(event);
-      },
-      value: query,
+    search: (text) => {
+      typed.current = true;
+      setQuery(text);
+      list.setActive(undefined);
     },
     setQuery,
     visible,

@@ -117,10 +117,7 @@ export interface SessionTransportSetup extends NativePath {
 
 export interface NativeSession {
   readonly ready: Promise<void>;
-  change(
-    wanted: readonly Pick<TopicChange, "topic" | "kind">[],
-    when?: "unless-asked"
-  ): ReturnType<MailHost["change"]>;
+  change(wanted: readonly Pick<TopicChange, "topic" | "kind">[]): ReturnType<MailHost["change"]>;
   saveAsked(asked: readonly string[]): Promise<void>;
   stop(): Promise<readonly StoppedMessage[]>;
   wantRole(role: RoleName, previous?: string): void;
@@ -291,7 +288,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
   ): NativeSession => ({
     ready,
     hasRights,
-    change: (wanted, when) => mail.change(wanted, (changes) => session.change(changes), when),
+    change: (wanted) => mail.change(wanted, (changes) => session.change(changes)),
     saveAsked: (asked) => mail.saveAsked(asked),
     stop: () => mail.stop(),
     wantRole(role, previous) {
@@ -481,8 +478,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
       clock,
       clockOffset: setup.clockOffset,
       log: (line) => log("warn", line),
-      handOn: (changes) => session?.change(changes),
-      removals: setup.removals,
+      removals: { ...setup.removals, handOn: (changes) => session?.change(changes) },
       mailTimes: () => session?.status(),
       takes: given.takes,
       opening: given.signal,

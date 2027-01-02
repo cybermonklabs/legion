@@ -225,46 +225,6 @@ func coreAttrsWeight(value any) int64 {
 	return 0
 }
 
-func coreAttrsHoldNul(value any) bool {
-	switch core := value.(type) {
-	case HeadingAttrs:
-		return anyHoldsNul(core.ID)
-	case CodeBlockAttrs:
-		return anyHoldsNul(core.Language)
-	case ImageAttrs:
-		return anyHoldsNul(core.Src, core.Alt, core.Title, core.Link, core.LinkTitle)
-	case HTMLAttrs:
-		return anyHoldsNul(core.Value)
-	case ListItemAttrs:
-		return anyHoldsNul(core.Label, core.ListType)
-	case TableCellAttrs:
-		return anyHoldsNul(core.Alignment)
-	case FootnoteAttrs:
-		return anyHoldsNul(core.Label)
-	case LinkAttrs:
-		return anyHoldsNul(core.Href, core.Title)
-	case StrongAttrs:
-		return anyHoldsNul(core.Marker)
-	case EmphasisAttrs:
-		return anyHoldsNul(core.Marker)
-	case RecordMarkAttrs:
-		return anyHoldsNul(core.ID, core.By)
-	case SuggestionMarkAttrs:
-		return anyHoldsNul(core.ID, core.Kind, core.By, core.Content, core.Status, core.CreatedAt, core.RunID,
-			core.FocusAreaID, core.FocusAreaName, core.AgentID, core.ProposalID, core.DebugAutoFixedQuotesReason)
-	}
-	return false
-}
-
-func anyHoldsNul(attrs ...Attr[string]) bool {
-	for _, attr := range attrs {
-		if text, held := attr.Get(); held && strings.IndexByte(text, 0) >= 0 {
-			return true
-		}
-	}
-	return false
-}
-
 const (
 	treeMapOverhead   = 48
 	treeGroupOverhead = 8 + 8*int64(unsafe.Sizeof("")+unsafe.Sizeof(any(nil)))
@@ -498,6 +458,7 @@ const (
 	mapAttrs
 	fillAttrs
 	rewriteAttrs
+	checkNul
 	matchAttrs
 )
 
@@ -593,9 +554,11 @@ func visitAttr[T any](v *attrVisit, decl attrDecl, attr *Attr[T], decode func(an
 		if _, carried := v.carried[decl.name]; !carried && decl.omit && attr.state == attrAbsent {
 			setDecodedAttr(attr, decl.editorDefault, decode)
 		}
-	case rewriteAttrs:
+	case rewriteAttrs, checkNul:
 		if text, ok := any(attr.value).(string); ok && attr.state == attrHeld {
-			if rewritten := v.change(text); rewritten != text {
+			if v.action == checkNul {
+				v.found = v.found || strings.IndexByte(text, 0) >= 0
+			} else if rewritten := v.change(text); rewritten != text {
 				attr.value = any(rewritten).(T)
 				v.found = true
 			}
@@ -835,6 +798,11 @@ func (c attrCodec[I]) fill(core I, carried carriedAttrs) I {
 func (c attrCodec[I]) mapStrings(core I, change func(string) string) (I, bool) {
 	core, v := c.visit(core, attrVisit{action: rewriteAttrs, change: change})
 	return core, v.found
+}
+
+func (c attrCodec[I]) holdsNul(core I) bool {
+	_, v := c.visit(core, attrVisit{action: checkNul})
+	return v.found
 }
 
 func nodeCodec[C CoreAttrs](fields func(C, attrVisit) (C, attrVisit)) attrCodec[CoreAttrs] {

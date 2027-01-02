@@ -5,7 +5,6 @@ import { type ReactNode, useLayoutEffect, useMemo, useState } from "react";
 import { artifactBlocksQuery, issueStepsQuery } from "../../api/queries";
 import { conversationTreeQuery } from "../conversation-tree/useConversationTree";
 import type { ViewStep } from "../conversation-tree/views/view-parts";
-import { blockExcerpt } from "../refs/block-reference";
 import { documentSourceOf } from "../refs/text-references";
 import { planRuns } from "./plan-runs";
 import { planTaskNamesQuery, planTasks } from "./plan-tasks";
@@ -48,15 +47,14 @@ export function ServingSteps({
     return tasks.flatMap((task) => {
       const target = targets.get(task.reference);
       if (target === undefined && namesComing) return [];
-      const name = blockExcerpt({ text: target?.name, text_tree: target?.text_tree });
       return [
         {
           id: task.id,
           runs: cardRuns.get(task.id),
           serves: task.serves,
           source,
-          text: name.markdown || task.id,
-          tree: name.tree,
+          text: target?.name || task.id,
+          tree: target?.text_tree,
         },
       ];
     });

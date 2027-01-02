@@ -20,8 +20,7 @@ import (
 )
 
 const daemon = "packages/daemon"
-const migrationsDir = daemon + "/internal/store/migrations"
-const migrationFiles = ":(glob)" + migrationsDir + "/*.up.sql"
+const migrationFiles = ":(glob)" + daemon + "/internal/store/migrations/*.up.sql"
 
 func main() {
 	replay := flag.Bool("replay", false, "run previous daemon storage tests after applying the candidate migrations")
@@ -119,19 +118,11 @@ func check(out io.Writer, previousRef, candidateRef string, run runKind) error {
 	if err != nil {
 		return err
 	}
-	files, err := previousMigrations(previous)
-	if err != nil {
-		return fmt.Errorf("read the store migrations of previous release %s: %w", previous, err)
-	}
-	var problems []error
-	existing, err := previousNames(files)
-	if err != nil {
-		problems = append(problems, err)
-	}
 	var loaded []migration
 	var targets []columnChange
 	var indexes []indexCheck
 	var added []string
+	var problems []error
 	var accepted strings.Builder
 	var lasting string
 	var checked map[column]string
@@ -141,7 +132,7 @@ func check(out io.Writer, previousRef, candidateRef string, run runKind) error {
 		if err != nil {
 			return err
 		}
-		part, err := classifyMigrationAfter(string(sql), lasting, checked, existing)
+		part, err := classifyMigrationAfter(string(sql), lasting, checked)
 		if lasting == "" && part.lasting != "" {
 			lasting = part.lasting + " in " + filename
 		}

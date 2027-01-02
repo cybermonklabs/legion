@@ -354,37 +354,12 @@ func compactSQL(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-type sqlTextWord struct {
-	name      string
-	wholeWord bool
-}
-
-var sqlTextWords = [...]sqlTextWord{
-	{name: "execute", wholeWord: true},
-	{name: "dblink"},
-	{name: "ts_stat"},
-	{name: "ts_rewrite"},
-	{name: "query_to_xml"},
-}
-
 var (
-	runsTextAsSQL    = regexp.MustCompile(sqlTextPattern())
+	runsTextAsSQL    = regexp.MustCompile(`(?i)\bexecute\b|dblink|ts_stat|ts_rewrite|query_to_xml`)
 	languageWord     = regexp.MustCompile(`(?i)\blanguage\b`)
 	readableLanguage = regexp.MustCompile(`\b[lL][aA][nN][gG][uU][aA][gG][eE]\s+(?:[pP][lL][pP][gG])?[sS][qQ][lL](?:[\s;]|$)`)
 	continuedString  = regexp.MustCompile(`'(?:[ \t\f\v]|--[^\n\r]*)*[\n\r](?:[ \t\f\v\n\r]|--[^\n\r]*[\n\r])*'`)
 )
-
-func sqlTextPattern() string {
-	patterns := make([]string, 0, len(sqlTextWords))
-	for _, word := range sqlTextWords {
-		pattern := regexp.QuoteMeta(word.name)
-		if word.wholeWord {
-			pattern = `\b` + pattern + `\b`
-		}
-		patterns = append(patterns, pattern)
-	}
-	return "(?i)" + strings.Join(patterns, "|")
-}
 
 // couldWriteAProjection says whether sql needs the parser to clear it. A statement that writes a
 // projected table names it, unless it runs from text: through EXECUTE, a function that takes SQL
@@ -403,9 +378,10 @@ func couldWriteAProjection(sql string) bool {
 		return true
 	}
 	const longS = 'ſ'
-	if (slices.ContainsFunc(sqlTextWords[:], func(word sqlTextWord) bool {
-		return strings.Contains(lower, word.name)
-	}) || strings.ContainsRune(sql, longS)) && runsTextAsSQL.MatchString(sql) {
+	if (strings.Contains(lower, "execute") || strings.Contains(lower, "dblink") ||
+		strings.Contains(lower, "ts_stat") || strings.Contains(lower, "ts_rewrite") ||
+		strings.Contains(lower, "query_to_xml") || strings.ContainsRune(sql, longS)) &&
+		runsTextAsSQL.MatchString(sql) {
 		return true
 	}
 	return strings.Contains(lower, "language") &&
@@ -1091,9 +1067,8 @@ func TestSQLProjectionGuardJudgesTheStatementsOfABaselineByTheirText(t *testing.
 }
 
 // TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone: both files of the item vector alter each table that
-// the catalog names meaning_vectors_p_ and a project's key, and the two search files run a select that they build over
-// search_items. The guard can't read such a statement, so it holds each file to the text that was read. One more text
-// stands here, since a baseline takes each file away.
+// the catalog names meaning_vectors_p_ and a project's key, and no tuple projects such a table. The guard can't read the
+// catalog, so it holds each file to the text that was read. One more text stands here, since a baseline takes each file away.
 func TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone(t *testing.T) {
 	t.Parallel()
 	const standing, fromTheCatalog = "a text that stands here", `do $$

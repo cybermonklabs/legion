@@ -32,7 +32,8 @@ func Retire(ctx context.Context, pool *store.Pool, client dispatch.RunReports, l
 }
 
 func Cancel(ctx context.Context, pool *store.Pool, client dispatch.RunReports, launch record.ReportLaunch) error {
-	if err := client.CancelReportLaunch(ctx, launch.Issue, launch.Run, launch.Launch); err != nil && !dispatch.Missing(err) {
+	if err := client.CancelReportLaunch(ctx, launch.Issue, launch.Run, launch.Launch); err != nil &&
+		(!dispatch.Missing(err) || dispatch.NoRoute(err)) {
 		return err
 	}
 	return MarkRetired(ctx, pool, launch)

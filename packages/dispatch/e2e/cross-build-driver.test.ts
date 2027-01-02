@@ -99,19 +99,18 @@ const staysAfterItsExitEvent = `
   import { writeFileSync } from "node:fs";
   const { receivePrivateStack } = await import(process.argv[1]);
   writeFileSync(process.argv[2], String(process.pid));
-  await receivePrivateStack(["TEST_CONTROL_PORT"]).catch(() => {});
+  await receivePrivateStack(["TEST_CONTROL_PORT"]);
   process.on("SIGINT", () => {});
   process.on("exit", () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0));
   process.exit(Number(process.argv[3]));
 `;
 
 test.each([
-  ["passed", { TEST_CONTROL_PORT: "14033" }, 0, false],
-  ["failed", { TEST_CONTROL_PORT: "14033" }, 1, true],
-  ["refused its stack", {}, 9, true],
+  ["passed", 0, false],
+  ["failed", 1, true],
 ] as const)(
   "a browser command that %s and then does not close ends the run with its own exit code",
-  async (_name, ports, exitCode, expectedKeepLogs) => {
+  async (_name, exitCode, expectedKeepLogs) => {
     const temporary = await mkdtemp(join(tmpdir(), "cross-build-supervisor-"));
     const pidFile = join(temporary, "browser-pid");
     let stopped: boolean | undefined;
@@ -128,7 +127,7 @@ test.each([
         ],
         async () => ({
           index: 0,
-          env: Object.assign({ DATABASE_URL: "the private database" }, ports),
+          env: { DATABASE_URL: "the private database", TEST_CONTROL_PORT: "14033" },
         }),
         async (keepLogs) => {
           stopped = keepLogs;

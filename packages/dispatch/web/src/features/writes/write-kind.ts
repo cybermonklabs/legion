@@ -2,7 +2,6 @@ import type { QueryClient } from "@tanstack/react-query";
 
 import type { ApiError, WriteMethod, WriteRequest } from "../../api/client";
 import { isConflict } from "./conflicts";
-import { movedToV2 } from "./earlier-conversation-write";
 import { adoptEarlierDocumentWrite } from "./earlier-document-write";
 import type { Attempt, RetryWords } from "./keyed-write";
 import type { Shape } from "./tab-storage";
@@ -121,10 +120,8 @@ export function refusalNote(write: Write): string | undefined {
   return kinds.get(write.kind)?.refusalNote;
 }
 
-const adoptEarlierIssueCreate = movedToV2("POST", /^\/api\/v1\/issues$/u);
-
 export const plainWrite = defineWriteKind<null>({
-  adopts: (kept) => adoptEarlierDocumentWrite(kept) ?? adoptEarlierIssueCreate(kept),
+  adopts: adoptEarlierDocumentWrite,
   kept: (value): value is null => value === null,
   name: "write",
 });

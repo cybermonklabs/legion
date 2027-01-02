@@ -104,6 +104,7 @@ go_test(
 
 test_parts(
     capped_parts = [
+        "alone_test",
         "cut_bounds_test",
     ],
     long_parts = [

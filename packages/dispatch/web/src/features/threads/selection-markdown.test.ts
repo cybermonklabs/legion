@@ -1,10 +1,15 @@
 import { afterEach, expect, test } from "bun:test";
-import { escapeLineStart, escapeMarkdownText } from "../../lib/markdown-text";
+
 import { scanReferences } from "../doc/drawn-titles";
 import { createDoc, createEditor } from "../doc/editor";
 import { compiledBlockSchema } from "../doc/schema";
 import { collectReferenceAnchors } from "../refs/RefLink";
-import { readSelectionMarkdown, selectionMarkdown } from "./selection-markdown";
+import {
+  escapeLineStart,
+  escapeMarkdownText,
+  readSelectionMarkdown,
+  selectionMarkdown,
+} from "./selection-markdown";
 
 afterEach(() => {
   document.body.replaceChildren();

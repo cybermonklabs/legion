@@ -110,26 +110,22 @@ export function FieldChoices({
     field.kind === "one"
       ? field.value === value
       : field.selected.some((picked) => listed.normalize(picked) === listed.normalize(value));
+  const optionId = (value: string) => `${listId}-option-${encodeURIComponent(value)}`;
   const startQuery = searchable ? typed : undefined;
   const input = useRef<HTMLInputElement>(null);
   const head = useRef<HTMLLabelElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const {
     active,
-    activeId,
     keys: walk,
-    optionsId,
     query,
-    rowId,
     search,
-    searchProps,
     setActive,
     visible,
   } = useListbox({
-    id: listId,
     labelOf,
     normalize: listed.normalize,
-    onMark: (value) => showRow(rowId(value), list.current, head.current),
+    onMark: (value) => showRow(optionId(value), list.current, head.current),
     onPick: (value) => pick(value),
     options: listed.options,
     startOn: startQuery === undefined ? listed.options.find(chosen) : undefined,
@@ -137,7 +133,7 @@ export function FieldChoices({
   });
   const heldRow = useRef<Element | null>(null);
   const shown = useRef<string | undefined>(undefined);
-  shown.current = activeId;
+  shown.current = active === undefined ? undefined : optionId(active);
   useLayoutEffect(() => {
     (input.current ?? list.current)?.focus({ preventScroll: true });
     const view = list.current === null ? null : nearestClip(list.current);
@@ -206,11 +202,13 @@ export function FieldChoices({
   return (
     <div className="pb-1" id={listId}>
       {searchable ? (
-        <ListboxHead htmlFor={searchProps.id} inline ref={head}>
+        <ListboxHead htmlFor={`${listId}-search`} inline ref={head}>
           <ListboxSearch
-            {...searchProps}
+            aria-activedescendant={active === undefined ? undefined : optionId(active)}
+            aria-controls={`${listId}-options`}
             aria-describedby={listed.error === null ? undefined : errorId}
             aria-label={field.searchLabel ?? field.label}
+            id={`${listId}-search`}
             onChange={(event) => {
               search(event.target.value);
               if (field.kind === "many") field.onQueryChange?.(event.target.value);
@@ -218,6 +216,7 @@ export function FieldChoices({
             onKeyDown={keys}
             placeholder={field.searchLabel}
             ref={input}
+            value={query}
           />
         </ListboxHead>
       ) : null}
@@ -226,10 +225,11 @@ export function FieldChoices({
         detailOf={field.kind === "many" ? field.optionDetail : undefined}
         labelOf={labelOf}
         list={{
-          "aria-activedescendant": searchable ? undefined : activeId,
+          "aria-activedescendant":
+            searchable || active === undefined ? undefined : optionId(active),
           "aria-label": `${field.label} options`,
           className: "outline-none",
-          id: optionsId,
+          id: `${listId}-options`,
           multiple: many,
           onFocus: noteFocus,
           onKeyDown: searchable ? undefined : keys,
@@ -239,7 +239,7 @@ export function FieldChoices({
         mark={many ? "box" : "check"}
         note={note}
         onChoose={pick}
-        optionId={rowId}
+        optionId={optionId}
         optionTabIndex={-1}
         picked={chosen}
         spokenDetailOf={field.kind === "many" ? field.optionDetailLabel : undefined}

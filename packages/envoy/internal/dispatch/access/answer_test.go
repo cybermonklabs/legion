@@ -5,7 +5,6 @@ import (
 	"errors"
 	"testing"
 
-	projectswire "github.com/sjawhar/envoy/dispatchwire/projects"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -38,7 +37,7 @@ func TestTheMembershipAnswerReadsTheRule(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Answer(PRIV, %s): %v", test.person, err)
 		}
-		want := projectswire.AccessAnswer{
+		want := model.AccessAnswer{
 			Project: "PRIV", Visibility: model.ProjectPrivate, Owner: olga, Person: model.CanonicalLogin(test.person),
 			MemberKind: test.answer, Visible: test.sees,
 		}

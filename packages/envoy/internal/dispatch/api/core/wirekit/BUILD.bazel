@@ -85,10 +85,7 @@ go_library(
         "write_queue.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit",
-    visibility = [
-        "//dispatch:__subpackages__",
-        "//packages/envoy:__subpackages__",
-    ],
+    visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/dispatchbody/lineending",

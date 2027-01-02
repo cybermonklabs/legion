@@ -631,7 +631,7 @@ export function ProofDocument({
       setIsNameDialogOpen(false);
       if (created === null) return;
       replaceQueryData<Artifact>(queryClient, ["artifact", artifact.id], (current) => {
-        const source = current ?? (versionCount === undefined ? withVersions : undefined);
+        const source = current ?? withVersions;
         return (
           source && {
             ...source,

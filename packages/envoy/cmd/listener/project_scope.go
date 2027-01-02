@@ -80,7 +80,7 @@ func (e *edgeRefusal) write(w http.ResponseWriter) {
 }
 
 func (e *edgeRefusal) writeRegistration(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, cause refusal.Cause) {
-	refusals.refuse(r, cause, e.status)
+	refusals.count(r, cause)
 	e.write(w)
 }
 
@@ -933,8 +933,7 @@ func (d *listenerDeps) removeGithubTopics(ctx context.Context, sessionID string,
 	}
 	defer removal.End()
 	left, restored, err := d.keepGithubTopicsAllowedSince(removeCtx, sessionID, removal, mutation)
-	warnStartsFromCopy(logger, sessionID, restored, unread)
-	warnTopicsUnrecorded(logger, sessionID, reconcileFollowedTopics(removeCtx, d, sessionID, mutation.sent, true, d.restoredTopics(restored, before)))
+	warnTopicsUnrecorded(logger, sessionID, reconcileFollowedTopics(removeCtx, d, sessionID, mutation.sent, true, d.restoredTopics(sessionID, restored, before, unread, logger)))
 	d.consumers.refollow(ctx, d, sessionID)
 	return left, err
 }

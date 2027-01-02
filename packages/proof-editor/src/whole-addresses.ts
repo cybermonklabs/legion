@@ -57,10 +57,6 @@ function keepWhole(node: MdastNode, source: string, shown: string[]): void {
   for (const child of children) keepWhole(child, source, shown);
 }
 
-export function keepAddressesWhole(tree: MdastNode, source: string): void {
-  keepWhole(tree, source, []);
-}
-
 export function remarkKeepAddressesWhole() {
   return (tree: MdastNode, file: { value?: unknown; toString(): string }) => {
     if (typeof file.value !== "string") {
@@ -71,6 +67,6 @@ export function remarkKeepAddressesWhole() {
       }
       return;
     }
-    keepAddressesWhole(tree, markdownSource(file));
+    keepWhole(tree, markdownSource(file), []);
   };
 }

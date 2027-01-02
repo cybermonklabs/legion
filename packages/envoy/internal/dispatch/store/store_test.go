@@ -26,7 +26,6 @@ import (
 	pgparser "github.com/wasilibs/go-pgquery/parser"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/statements/kindstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -58,7 +57,7 @@ func openEmptyTestStore(t *testing.T) *Store {
 	t.Helper()
 	ctx := context.Background()
 	adminURL := adminDatabaseURL(t)
-	store, err := Open(ctx, isolatedDatabase(t, adminURL, ""))
+	store, err := Open(ctx, testdb.DatabaseOn(t, adminURL.String(), "", "dispatch_test"))
 	if err != nil {
 		t.Fatalf("open isolated database: %v", err)
 	}
@@ -375,6 +374,11 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"events_person_words_with_declines",
 		"events_post_text_changes",
 		"comment_deliveries_session",
+		"comment_deliveries_send_due",
+		"comment_deliveries_send_event",
+		"comment_deliveries_send_key",
+		"comment_deliveries_send_target",
+		"comment_deliveries_queued_no_session",
 		"message_deliveries_session_taken",
 		"delivery_intents_attempt",
 		"delivery_intents_dedupe_id",
@@ -415,7 +419,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"comments_artifact_created",
 		"refs_to_source",
 		"comment_block_refs_to_source",
-		"comments_check_in_report_due",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select indexname
@@ -616,11 +619,24 @@ func TestEveryMigrationFileIsEmbedded(t *testing.T) {
 }
 
 // The runner's textual reading of which tables a migration touches is held to the real set: every
-// name it finds is a table the set itself creates.
+// name it finds is a table or a view the set itself creates.
 func TestTouchedTablesOfEveryMigrationAreTablesTheSetCreates(t *testing.T) {
 	t.Parallel()
 	if err := pgmigratetest.CheckTouchedTablesAreKnown(migrationFiles, "migrations"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestTheTouchedTablesCheckRefusesAViewNoEarlierMigrationCreates(t *testing.T) {
+	t.Parallel()
+	create := &fstest.MapFile{Data: []byte("create table things (id integer); create or replace view public.things_seen as select id from things;")}
+	lock := &fstest.MapFile{Data: []byte("lock table public.things_seen in access exclusive mode nowait;")}
+	if err := pgmigratetest.CheckTouchedTablesAreKnown(fstest.MapFS{"migrations/0001_create.up.sql": create, "migrations/0002_lock.up.sql": lock}, "migrations"); err != nil {
+		t.Errorf("a migration that locks a view of an earlier one: %v", err)
+	}
+	err := pgmigratetest.CheckTouchedTablesAreKnown(fstest.MapFS{"migrations/0001_lock.up.sql": lock, "migrations/0002_create.up.sql": create}, "migrations")
+	if err == nil || !strings.Contains(err.Error(), `0001_lock.up.sql touches "things_seen"`) {
+		t.Errorf("a migration that locks a view before one creates it: %v, want a refusal that names both", err)
 	}
 }
 
@@ -918,7 +934,7 @@ func TestMigrateRecordsTheVersionUnderTheValuesResetGives(t *testing.T) {
 func openIsolatedStoreWithPool(t *testing.T, configure func(*pgxpool.Config)) *Store {
 	t.Helper()
 	admin := adminDatabaseURL(t)
-	return storeWithPool(t, isolatedDatabase(t, admin, ""), configure)
+	return storeWithPool(t, testdb.DatabaseOn(t, admin.String(), "", "dispatch_test"), configure)
 }
 
 // openTestStoreWithPool is openTestStore on a pool built as openIsolatedStoreWithPool builds its
@@ -929,7 +945,7 @@ func openTestStoreWithPool(t *testing.T, configure func(*pgxpool.Config)) *Store
 	t.Helper()
 	admin := adminDatabaseURL(t)
 	template := migratedTemplates.template(t, admin, latestVersion)
-	databaseURL := isolatedDatabase(t, admin, template)
+	databaseURL := copyOfTemplate(t, admin, template)
 	if withoutOwableIndexes {
 		checked, err := Open(context.Background(), databaseURL)
 		if err != nil {
@@ -1384,6 +1400,17 @@ func shippedMigrations(t testing.TB) []pgmigrate.Migration {
 	return shipped.migrations
 }
 
+func shippedMigration(t *testing.T, version int) pgmigrate.Migration {
+	t.Helper()
+	for _, m := range shippedMigrations(t) {
+		if m.Version == version {
+			return m
+		}
+	}
+	t.Fatalf("migration %d is missing", version)
+	return pgmigrate.Migration{}
+}
+
 func newestBaseline(t testing.TB, migrations []pgmigrate.Migration) pgmigrate.Migration {
 	t.Helper()
 	newest, ok := pgmigrate.NewestBaseline(migrations)
@@ -1554,8 +1581,8 @@ func execScript(t *testing.T, ctx context.Context, database *Store, what, script
 // deadline less testwait's margin (testdb.WithConnectDeadline): so each admin connect of the
 // template ladder (execOnAdmin), and each pool a template opens on a URL built from it
 // (databaseOn), ends at the shared give-up rather than after pgx's own two minutes or never.
-// testdb.DatabaseOn, which makes each test's database (isolatedDatabase), bounds the connects to
-// that database the same way.
+// testdb.DatabaseOn, which makes each copy (copyOfTemplate), bounds the copy's connects the same
+// way.
 func adminDatabaseURL(t *testing.T) url.URL {
 	t.Helper()
 	admin, err := url.Parse(testdb.WithConnectDeadline(t, testDatabaseURL(t)))
@@ -1713,10 +1740,10 @@ func (l *templateLadder) dropAll(admin url.URL, deadline time.Time) error {
 }
 
 // openTemplateCopy is a store on a copy of template under a name of the test's own,
-// dispatch_test_<random> (isolatedDatabase).
+// dispatch_test_<random> (copyOfTemplate).
 func openTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
 	t.Helper()
-	store, err := Open(context.Background(), isolatedDatabase(t, admin, template))
+	store, err := Open(context.Background(), copyOfTemplate(t, admin, template))
 	if err != nil {
 		t.Fatalf("open the copy of %s: %v", template, err)
 	}
@@ -1727,15 +1754,11 @@ func openTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
 	return withTestDeadline(t, letSitIdle(t, store))
 }
 
-// isolatedDatabase creates a database with JIT off, a copy of template's files or an empty one where
-// template is "", and returns its URL. When the test ends, it reads the kinds that the test left
-// (kindstest.Check) and drops the database.
-// testdb.DatabaseOn bounds its connections and cleanup as every test's are.
-func isolatedDatabase(t testing.TB, admin url.URL, template string) string {
+// copyOfTemplate creates a copy of template's files with JIT off, drops it when the test ends,
+// and returns its URL. testdb.DatabaseOn bounds its connections and cleanup as every test's are.
+func copyOfTemplate(t *testing.T, admin url.URL, template string) string {
 	t.Helper()
-	databaseURL := testdb.DatabaseOn(t, admin.String(), template, "dispatch_test")
-	kindstest.Check(t, databaseURL)
-	return databaseURL
+	return testdb.DatabaseOn(t, admin.String(), template, "dispatch_test")
 }
 
 // databaseOn is the server admin names with its path set to database.

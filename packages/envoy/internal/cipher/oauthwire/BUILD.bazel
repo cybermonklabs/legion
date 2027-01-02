@@ -7,7 +7,6 @@ go_library(
         "claims.go",
         "connection.go",
         "delegation.go",
-        "issued_login.go",
         "oauthwire.go",
         "principal.go",
     ],

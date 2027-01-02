@@ -685,14 +685,7 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 		}
 		appended = append(appended, written)
 	}
-	workflow, err := workflowstore.ReadTaskWorkflow(legionkit.TaskDependencyContext(ctx, write.caller), tx, write.issue)
-	if err != nil {
-		return nil, nil, err
-	}
-	if err := workflow.ValidateRecordedMergeWaits(); err != nil {
-		return nil, nil, err
-	}
-	settled, err := legionkit.Of(s.Server).SettleReadHeldCI(ctx, tx, workflow, write.author, "")
+	settled, err := legionkit.Of(s.Server).SettleHeldCI(ctx, tx, write.issue, write.caller, write.author, "")
 	if err != nil {
 		return nil, nil, err
 	}

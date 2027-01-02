@@ -113,7 +113,6 @@ type sessionDelivery struct {
 	gaps                   *gapNotices
 	moves                  *relayMoveMarks
 	looks                  *consumerLooks
-	newPath                newPathLooks
 	heldStream             atomic.Pointer[heldStreamFront]
 	registrationsUnderWay  *relayRegistrations
 	marks                  atomic.Uint64
@@ -750,12 +749,11 @@ func (m *sessionDelivery) register(ctx context.Context, d *listenerDeps, body li
 	if m != nil && m.beforeRegister != nil {
 		m.beforeRegister()
 	}
-	outcome, refused, unlock := m.consumerFor(ctx, d, body, plan, told, asked)
-	if refused == nil && m != nil && m.afterRegisterFilter != nil {
+	outcome, refusal, unlock := m.consumerFor(ctx, d, body, plan, told, asked)
+	if refusal == nil && m != nil && m.afterRegisterFilter != nil {
 		m.afterRegisterFilter()
 	}
-	m.countRefusedPath(body.SessionID, refused)
-	return outcome, refused, unlock
+	return outcome, refusal, unlock
 }
 
 func noUnlock() {}
@@ -1880,16 +1878,13 @@ func (d *listenerDeps) followedBeforeRemoval(ctx context.Context, sessionID stri
 	return before, unread
 }
 
-func warnStartsFromCopy(logger *logging.Logger, sessionID string, topics []string, unread error) {
-	if len(topics) > 0 && unread != nil {
-		logger.Warn("listener gives topics back to a known-session record with the starts that its own copy holds, because the bucket's leader did not answer before they were taken off",
-			slog.String("session_id", sessionID), slog.Any("topics", topics), slog.String("error", unread.Error()))
-	}
-}
-
-func (d *listenerDeps) restoredTopics(topics []string, before session.KnownSession) *session.RestoredTopics {
+func (d *listenerDeps) restoredTopics(sessionID string, topics []string, before session.KnownSession, unread error, logger *logging.Logger) *session.RestoredTopics {
 	if len(topics) == 0 {
 		return nil
+	}
+	if unread != nil {
+		logger.Warn("listener gives topics back to a known-session record with the starts that its own copy holds, because the bucket's leader did not answer before they were taken off",
+			slog.String("session_id", sessionID), slog.Any("topics", topics), slog.String("error", unread.Error()))
 	}
 	return &session.RestoredTopics{Allowed: d.allowedByRecord(topics), Before: before}
 }

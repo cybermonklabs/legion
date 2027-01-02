@@ -9,6 +9,7 @@ import { shape } from "../../writes/tab-storage";
 import { useWriteSelection, writesOf } from "../../writes/useWrites";
 import { defineWriteKind, ofKind } from "../../writes/write-kind";
 import { firstPress, isLive, type Write } from "../../writes/write-rows";
+import { TIMELINE_WORDS } from "./timeline-words";
 
 export interface MilestoneDue {
   readonly issueKey: string;
@@ -147,10 +148,8 @@ export function useMilestonesShown(
 ): readonly MilestoneRead[] | undefined {
   const store = storeOf(useQueryClient());
   const accepted = useSyncExternalStore(store.subscribe, () => store.accepted.get(issueKey));
-  const writes = useWriteSelection(
-    `milestone-due:${issueKey}`,
-    [{ kind: milestoneDueWrite.name }],
-    (rows) => dueWritesOf(rows, issueKey)
+  const writes = useWriteSelection(`milestone-due:${issueKey}`, [{ kind: DUE_KIND }], (rows) =>
+    dueWritesOf(rows, issueKey)
   );
   return useMemo(() => laid(milestones, writes, accepted), [accepted, milestones, writes]);
 }
@@ -187,19 +186,21 @@ function accepted(client: QueryClient, write: Write<MilestoneDue>): void {
   settle(client, issueKey);
 }
 
-export const milestoneDueWrite = defineWriteKind<MilestoneDue>({
+const DUE_KIND = "milestone-due";
+
+const milestoneDueWrite = defineWriteKind<MilestoneDue>({
   kept: shape.record({
     issueKey: shape.string,
     milestoneId: shape.string,
     value: shape.nullable(shape.string),
   }),
   landed: (client, write) => accepted(client, write),
-  name: "milestone-due",
+  name: DUE_KIND,
   refused: (client, write) => settle(client, write.detail.issueKey),
   undone: (client, write) => settle(client, write.detail.issueKey),
 });
 
-export function writeMilestoneDue(client: QueryClient, detail: MilestoneDue, label: string): void {
+export function writeMilestoneDue(client: QueryClient, detail: MilestoneDue, name: string): void {
   const { issueKey, milestoneId, value } = detail;
   const queryKey = issueMilestonesQuery(issueKey).queryKey;
   const release = holdBackReads(client, { keys: [queryKey] });
@@ -208,7 +209,7 @@ export function writeMilestoneDue(client: QueryClient, detail: MilestoneDue, lab
       detail,
       issue: issueKey,
       kind: milestoneDueWrite,
-      label,
+      label: TIMELINE_WORDS.milestone_due_write(name, issueKey),
       presentation: "indicator",
       request: writeRequest(
         "patch",

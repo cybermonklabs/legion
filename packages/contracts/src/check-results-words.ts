@@ -64,9 +64,7 @@ export function subjectStateWords(subject: PassStandsSubject): string {
   return "not known.";
 }
 
-export function mergedPullRequestsWords(
-  check: Partial<Pick<CheckBlock, "compared_with" | "pass_stands">>
-): string | undefined {
+export function mergedPullRequestsWords(check: CheckBlock): string | undefined {
   const open = (check.pass_stands?.subjects ?? []).some(
     (subject) => subject.basis.kind === "pull_request" && subject.basis.merged !== true
   );

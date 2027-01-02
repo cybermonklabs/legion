@@ -7,7 +7,7 @@ import { Link } from "react-router-dom";
 import { Timestamp } from "../../components/list/age";
 import { QueryError, type QueryErrorProps } from "../../components/QueryError";
 import { ListMoreControl, type ListMoreValue, ShowMore } from "../../components/ShowMore";
-import { pageRowAct, textPrimaryOnSurface } from "../../theme/classes";
+import { pageRowAct } from "../../theme/classes";
 import {
   borderDefault,
   linkHoverText,
@@ -20,7 +20,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { useReadAgainFocus } from "../doc/read-again-focus";
-import { blockExcerpt, blockFragment } from "./block-reference";
+import { blockFragment } from "./block-reference";
 import { edgeCase } from "./edge-names";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
@@ -233,44 +233,52 @@ function Excerpt({
   );
 }
 
-const TOGGLE_LOOKS = {
-  app: `text-sm ${textPrimaryOnSurface}`,
-  page: `text-sm ${pageInkText}`,
-  quiet: `text-xs ${textMutedOnSurface}`,
-} as const;
-
 export function ReferencedByToggle({
   controls,
   count,
   expanded,
-  look = "app",
+  look = "link",
   onToggle,
   ref,
 }: {
   controls: string;
   count?: number;
   expanded: boolean;
-  look?: keyof typeof TOGGLE_LOOKS;
+  look?: "link" | "page" | "quiet";
   onToggle: () => void;
   ref?: Ref<HTMLButtonElement>;
 }): ReactNode {
-  const fold = (
-    <DisclosureButton
+  const words = count === undefined ? "Referenced by" : `Referenced by (${count})`;
+  if (look === "quiet") {
+    return (
+      <div className={`text-xs font-medium ${textMutedOnSurface}`}>
+        <DisclosureButton
+          aria-controls={controls}
+          dense
+          onClick={onToggle}
+          open={expanded}
+          ref={ref}
+        >
+          {words}
+        </DisclosureButton>
+      </div>
+    );
+  }
+  const control = (
+    <Button
       aria-controls={controls}
+      aria-expanded={expanded}
       data-page-chrome={look === "page" ? "" : undefined}
       onClick={onToggle}
-      open={expanded}
       ref={ref}
-      size="page"
+      variant="link"
     >
-      {count === undefined ? "Referenced by" : `Referenced by (${count})`}
-    </DisclosureButton>
+      {words}
+    </Button>
   );
   return (
-    <div
-      className={`flex items-center font-medium any-pointer-coarse:min-h-11 ${TOGGLE_LOOKS[look]}`}
-    >
-      {look === "page" ? <PaletteScope name="page">{fold}</PaletteScope> : fold}
+    <div className="flex items-center xl:any-pointer-coarse:min-h-11">
+      {look === "page" ? <PaletteScope name="page">{control}</PaletteScope> : control}
     </div>
   );
 }
@@ -474,7 +482,6 @@ export function ListDrawing({
                       : referencePath(edge.node.ref, edge.excerpt?.block_id);
                   const cited = referencePath(edge.block?.ref);
                   const deleted = postDeletion(edge.node);
-                  const shown = blockExcerpt(edge.excerpt, edge.excerpt?.block_id !== undefined);
                   return (
                     <li
                       data-reference-row={referencedByRowKey(edge)}
@@ -515,13 +522,13 @@ export function ListDrawing({
                       </div>
                       {deleted !== null ? (
                         <DeletedBody className="mt-1 block text-sm" deleted={deleted} />
-                      ) : shown.markdown === "" ? null : (
+                      ) : edge.excerpt === undefined || edge.excerpt.text === "" ? null : (
                         <Excerpt
                           rendered={excerptIsBody(edge)}
                           source={excerptSource(edge.node)}
-                          text={shown.markdown}
+                          text={edge.excerpt.text}
                           tokens={tokens}
-                          tree={shown.tree}
+                          tree={edge.excerpt.text_tree}
                           whole={page}
                           wholeText={excerptIsWholeText(edge)}
                         />

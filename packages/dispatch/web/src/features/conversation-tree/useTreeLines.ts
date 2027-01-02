@@ -27,7 +27,6 @@ import {
   saysMore,
   unsaved,
 } from "./tree-lines";
-import { linesShape } from "./tree-lines-shape";
 
 export {
   type LiftPlace,
@@ -41,7 +40,7 @@ export interface TreeLines {
   readonly lines: readonly Line[];
   readonly live: string | null;
   readonly sending: ReadonlySet<string>;
-  readonly store: Pick<TreeLineStore, "lineOf" | "snapshot" | "subscribe" | "sync">;
+  readonly store: Pick<TreeLineStore, "snapshot" | "subscribe" | "sync">;
   open(place: LinePlace, kind?: LineKind, respondsTo?: string): string;
   reopen(key: string): void;
   type(key: string, text: string): void;
@@ -74,6 +73,7 @@ export function useTreeLines({
 }): TreeLines {
   const client = useQueryClient();
   const store = treeLineStore(login, issueKey);
+  const shown = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
   const [live, setLive] = useState<string | null>(() => {
     const waiting = store
       .snapshot()
@@ -103,8 +103,6 @@ export function useTreeLines({
   };
   const page = useRef(now);
   page.current = now;
-  const shape = useMemo(() => linesShape(store.snapshot, live), [live, store]);
-  const shown = useSyncExternalStore(store.subscribe, shape, shape);
 
   useEffect(() => store.attach(page), [store]);
 
