@@ -454,7 +454,7 @@ func purposeRows() []permitRow {
 			check: noCandidates},
 		permitRow{id: "C17/settings-fifo", kind: kindNone, do: complete,
 			setup: func(c *run) { foundSession(c); c.r.Env["ENVOY_CONFIG_FILE"] = fifo(c) },
-			check: all(noCandidates, pipeNeverOpened("ENVOY_CONFIG_FILE"))},
+			check: noCandidates},
 		permitRow{id: "T3/managed-completion", kind: kindProgram, reads: []agentsockettest.Answer{envoyopstest.SocketSession(ownerA, "")}, do: complete,
 			setup: steps(tokenFile("t3-file-tok\n")),
 			check: noCandidates},

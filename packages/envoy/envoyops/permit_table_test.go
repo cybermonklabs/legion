@@ -130,7 +130,7 @@ func permitRows() []permitRow {
 			do:    sendTo(recipientX, ""),
 			want:  permitWant{exit: 0, sends: 1},
 			check: func(t *testing.T, c *run) {
-				if got := c.bodies("/v1/messages/send")[0]["source_session"]; got != ownerA {
+				if got := firstBody(c, "/v1/messages/send")["source_session"]; got != ownerA {
 					t.Errorf("source_session = %v; want %s", got, ownerA)
 				}
 				onlyTrades(t, c, ownerA)
@@ -288,7 +288,7 @@ func permitRows() []permitRow {
 			do:    sendTo(recipientX, ""),
 			want:  permitWant{exit: 0, sends: 1},
 			check: func(t *testing.T, c *run) {
-				if got := c.bodies("/v1/messages/send")[0]["source_session"]; got != ownerA {
+				if got := firstBody(c, "/v1/messages/send")["source_session"]; got != ownerA {
 					t.Errorf("source_session = %v; want the owner %s", got, ownerA)
 				}
 				onlyTrades(t, c, ownerA)
@@ -324,7 +324,7 @@ func permitRows() []permitRow {
 			},
 			want: permitWant{exit: 0, sends: 1},
 			check: func(t *testing.T, c *run) {
-				body := c.bodies("/v1/messages/send")[0]
+				body := firstBody(c, "/v1/messages/send")
 				source, named := body["source_session"]
 				if tc.source == "" && named || tc.source != "" && source != tc.source {
 					t.Errorf("source_session = %v (present %t); want %q", source, named, tc.source)
@@ -332,7 +332,7 @@ func permitRows() []permitRow {
 				if self := c.value.(envoyops.Self); self.ReplyAddress != tc.source {
 					t.Errorf("session view --self reply address = %q; want %q", self.ReplyAddress, tc.source)
 				}
-				if auth := c.r.Requests("/v1/messages/send")[0].Header.Get("Authorization"); !strings.HasPrefix(auth, "DPoP ") {
+				if auth := firstHeader(c, "/v1/messages/send").Get("Authorization"); !strings.HasPrefix(auth, "DPoP ") {
 					t.Errorf("the send went with %q; want the owner's login", auth)
 				}
 				onlyTrades(t, c, ownerA)
@@ -365,7 +365,7 @@ func permitRows() []permitRow {
 			do:    publishTo(teamTopic, ""),
 			want:  permitWant{exit: 0, publishes: 1},
 			check: func(t *testing.T, c *run) {
-				if got := c.bodies("/v1/messages/publish")[0]["source_session"]; got != ownerA {
+				if got := firstBody(c, "/v1/messages/publish")["source_session"]; got != ownerA {
 					t.Errorf("publish source_session = %v; want the owner %s", got, ownerA)
 				}
 			},
@@ -383,7 +383,7 @@ func permitRows() []permitRow {
 			permitRow{id: "B16/send/" + tc.name, kind: kindTerminal, reads: reads,
 				do: sendTo(recipientX, ""), want: permitWant{exit: 0, sends: 1},
 				check: func(t *testing.T, c *run) {
-					source, named := c.bodies("/v1/messages/send")[0]["source_session"]
+					source, named := firstBody(c, "/v1/messages/send")["source_session"]
 					if tc.source == "" && named || tc.source != "" && source != tc.source {
 						t.Errorf("source_session = %v (present %t); want the fresh read's %q", source, named, tc.source)
 					}
@@ -392,7 +392,7 @@ func permitRows() []permitRow {
 			permitRow{id: "B16/publish/" + tc.name, kind: kindTerminal, reads: reads,
 				do: publishTo(teamTopic, ""), want: permitWant{exit: 0, publishes: 1},
 				check: func(t *testing.T, c *run) {
-					if got := c.bodies("/v1/messages/publish")[0]["source_session"]; got != ownerA {
+					if got := firstBody(c, "/v1/messages/publish")["source_session"]; got != ownerA {
 						t.Errorf("publish source_session = %v; want %s", got, ownerA)
 					}
 				},
@@ -628,7 +628,7 @@ func bearerBesideSocketRows() []permitRow {
 			do:    sendTo(recipientX, ""),
 			want:  permitWant{exit: 0, sends: 1},
 			check: func(t *testing.T, c *run) {
-				if auth := c.r.Requests("/v1/messages/send")[0].Header.Get("Authorization"); auth != "DPoP "+brokerJWT {
+				if auth := firstHeader(c, "/v1/messages/send").Get("Authorization"); auth != "DPoP "+brokerJWT {
 					t.Errorf("the send went with %q; want the owner's login", auth)
 				}
 				onlyTrades(t, c, ownerA)
@@ -641,7 +641,7 @@ func bearerBesideSocketRows() []permitRow {
 		do:    sendTo(recipientX, ""),
 		want:  permitWant{exit: 0, sends: 1},
 		check: func(t *testing.T, c *run) {
-			if auth := c.r.Requests("/v1/messages/send")[0].Header.Get("Authorization"); auth != "Bearer TOKEN_B" {
+			if auth := firstHeader(c, "/v1/messages/send").Get("Authorization"); auth != "Bearer TOKEN_B" {
 				t.Errorf("the standalone send went with %q; want its bearer", auth)
 			}
 		},
@@ -725,7 +725,7 @@ func harnessRows() []permitRow {
 	topicKey := referenceGrantKey("envoy.publish", teamTopic, "delivery-1")
 	keyed := func(path, want string) func(t *testing.T, c *run) {
 		return func(t *testing.T, c *run) {
-			got := fmt.Sprint(c.bodies(path)[0]["idempotency_key"])
+			got := fmt.Sprint(firstBody(c, path)["idempotency_key"])
 			if got != want || !grantKeyForm.MatchString(got) {
 				t.Errorf("idempotency_key = %s; want the grant's key %s (32 lower-case hex digits)", got, want)
 			}
@@ -752,7 +752,7 @@ func harnessRows() []permitRow {
 			do:    sendTo(recipientY, ""),
 			want:  permitWant{exit: 0, sends: 1},
 			check: func(t *testing.T, c *run) {
-				if key := fmt.Sprint(c.bodies("/v1/messages/send")[0]["idempotency_key"]); key == sendKey || !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-`).MatchString(key) {
+				if key := fmt.Sprint(firstBody(c, "/v1/messages/send")["idempotency_key"]); key == sendKey || !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-`).MatchString(key) {
 					t.Errorf("idempotency_key = %s; want an ordinary UUID key", key)
 				}
 			},
@@ -795,7 +795,7 @@ func retryRows() []permitRow {
 				if len(w) != 2 || w[1].gets <= w[0].gets {
 					t.Fatalf("attempts %+v; want a fresh GET /session between the failed attempt and the second", w)
 				}
-				if got := fmt.Sprint(c.bodies("/v1/messages/send")[0]["idempotency_key"]); got != tc.wantK {
+				if got := fmt.Sprint(firstBody(c, "/v1/messages/send")["idempotency_key"]); got != tc.wantK {
 					t.Errorf("the second attempt's key = %s; want %s", got, tc.wantK)
 				}
 			},
@@ -868,7 +868,7 @@ func retryRows() []permitRow {
 			do: sendTo(recipientX, ""), want: permitWant{exit: 75, sends: 1},
 			check: func(t *testing.T, c *run) {
 				p := c.problem()
-				sent := fmt.Sprint(c.bodies("/v1/messages/send")[0]["idempotency_key"])
+				sent := fmt.Sprint(firstBody(c, "/v1/messages/send")["idempotency_key"])
 				if tc.grant {
 					if p.IdempotencyKey != "" || strings.Contains(p.Hint, sent) || strings.Contains(p.Hint, "--idempotency-key") {
 						t.Errorf("problem %s; want no caller recovery for the grant key", problemText(p))

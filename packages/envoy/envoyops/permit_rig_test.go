@@ -331,6 +331,24 @@ func (c *run) bodies(path string) []map[string]any {
 	return out
 }
 
+func firstBody(c *run, path string) map[string]any {
+	bodies := c.bodies(path)
+	if len(bodies) == 0 {
+		c.t.Errorf("no %s request reached the listener", path)
+		return map[string]any{}
+	}
+	return bodies[0]
+}
+
+func firstHeader(c *run, path string) http.Header {
+	requests := c.r.Requests(path)
+	if len(requests) == 0 {
+		c.t.Errorf("no %s request reached the listener", path)
+		return http.Header{}
+	}
+	return requests[0].Header
+}
+
 func (c *run) localPosts() int {
 	if c.r.Socket == nil {
 		return 0
