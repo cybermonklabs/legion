@@ -55,6 +55,9 @@ func (reader markdownReader) parse(source []byte, unclosedFrontmatter bool, budg
 	if err, _ := pc.Get(tablePaddingErrorKey).(error); err != nil {
 		return nil, err
 	}
+	if reader.plainPastMarks {
+		plainPastMarkBound(root, source)
+	}
 	if !reader.written {
 		return root, nil
 	}
@@ -86,6 +89,9 @@ func (reader markdownReader) readContext(unclosedFrontmatter bool, budget *Write
 	}
 	if reader.written {
 		pc.Set(writtenTextKey, true)
+	}
+	if reader.boundedMarks {
+		pc.Set(boundedMarksKey, true)
 	}
 	pc.Set(writeBudgetKey, budget)
 	return pc, budget.elements.countParse(pc, server)

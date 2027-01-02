@@ -712,6 +712,11 @@ The six share one module, which pins their dependency versions, and one image; t
   Where the upload writes what the server owns, such as a question's state or the span of a comment, the document is written again without it.
   Where the document is too large with its image links, it is written again without them.
 
+- A Markdown write permits at most 100 inline marks open at one place, counting annotation spans together with nested formatting.
+  A field's text and a display read refuse none: a paragraph, a heading or a table cell above that bound is read as the text it is written with, and every other block as before.
+  So a field keeps its blocks and its words, and the split into blocks, a quote and the display read the same tree.
+  Reading stored document text for an edit or a version keeps its existing interpretation.
+
 - A peer can write a copy of marked text with its mark, so one mark can cover several places.
   `pmdoc.PlaceFinder` gives the one place of a comment, a suggestion or an ask, or none, from the marked text, the row's quote, the block that the row names and the row's record of torn words.
   Where only other blocks hold the quote, the marked text of the named block is the place if it and the quote share more than half of the words of each.

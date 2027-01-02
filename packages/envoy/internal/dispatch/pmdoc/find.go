@@ -991,7 +991,7 @@ func normalizedQuoteMatches(text flattenedText, needle []rune) []quoteMatch {
 }
 
 func renderedMarkdownQuote(quote string) (flattenedText, bool) {
-	parsed, err := parseStampedAt(quote, fromStart, keepLeadingMark, quoteBudget(), MintBlockID)
+	parsed, err := parseStampedBy(boundedReader, quote, fromStart, keepLeadingMark, quoteBudget(), MintBlockID)
 	if err != nil {
 		return flattenedText{}, false
 	}

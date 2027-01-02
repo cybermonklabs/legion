@@ -10,6 +10,7 @@ import (
 	"sort"
 
 	"github.com/yuin/goldmark/ast"
+	extensionast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/parser"
 	gmtext "github.com/yuin/goldmark/text"
 )
@@ -84,6 +85,97 @@ func inlineNesting(root ast.Node, source []byte, measured map[*ast.Image]int) (r
 		return ast.WalkSkipChildren, nil
 	})
 	return refusal, found
+}
+
+func openMarksRefusal(root ast.Node, source []byte) (refusal nestingError, found bool) {
+	eachTextblock(root, func(block ast.Node) bool {
+		if opensPastMarkBound(block, source, 0, 0) {
+			refusal, found = nestingError{line: textblockLine(block, source), inline: true}, true
+		}
+		return !found
+	})
+	return refusal, found
+}
+
+func plainPastMarkBound(root ast.Node, source []byte) {
+	eachTextblock(root, func(block ast.Node) bool {
+		if opensPastMarkBound(block, source, 0, 0) {
+			leaveAsWritten(block, source)
+		}
+		return true
+	})
+}
+
+func leaveAsWritten(block ast.Node, source []byte) {
+	box, task := block.FirstChild().(*extensionast.TaskCheckBox)
+	block.RemoveChildren(block)
+	if task {
+		block.AppendChild(block, box)
+	}
+	lines := block.Lines()
+	for index := range lines.Len() {
+		line := lines.At(index)
+		if task && index == 0 {
+			line = line.WithStart(line.Start + len("[ ]"))
+			line = line.TrimLeftSpace(source)
+		}
+		written := ast.NewTextSegment(line.TrimRightSpace(source))
+		written.SetRaw(true)
+		written.SetSoftLineBreak(index+1 < lines.Len())
+		block.AppendChild(block, written)
+	}
+}
+
+func eachTextblock(root ast.Node, visit func(ast.Node) bool) {
+	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering || !holdsInline(node) {
+			return ast.WalkContinue, nil
+		}
+		if !visit(node) {
+			return ast.WalkStop, nil
+		}
+		return ast.WalkSkipChildren, nil
+	})
+}
+
+func holdsInline(node ast.Node) bool {
+	first := node.FirstChild()
+	return node.Type() != ast.TypeInline && first != nil && first.Type() == ast.TypeInline
+}
+
+func opensPastMarkBound(parent ast.Node, source []byte, nesting, anchors int) bool {
+	for child := parent.FirstChild(); child != nil; child = child.NextSibling() {
+		if link, ok := child.(*ast.Link); ok {
+			if _, whole := wholeImage(link); whole {
+				continue
+			}
+		}
+		switch current := child.(type) {
+		case *ast.Image:
+		case *ast.AutoLink:
+			if nesting+1+anchors > maxInlineNesting {
+				return true
+			}
+		case *ast.RawHTML:
+			value := segmentsText(current.Segments, source)
+			if closesAnchor(value) {
+				anchors = max(0, anchors-1)
+			} else if _, opens := parseAnchorMark(value); opens {
+				anchors++
+			}
+			if nesting+anchors > maxInlineNesting {
+				return true
+			}
+		default:
+			if child.FirstChild() == nil {
+				continue
+			}
+			if nesting+1+anchors > maxInlineNesting || opensPastMarkBound(child, source, nesting+1, anchors) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type imageNesting struct {
@@ -198,6 +290,8 @@ func markNesting(root ast.Node, measured map[*ast.Image]int) int {
 
 var displayParseKey = parser.NewContextKey()
 
+var boundedMarksKey = parser.NewContextKey()
+
 func nestingRefusal(root ast.Node, source []byte, pc parser.Context) error {
 	if refused, ok := pc.Get(nestingRefusalKey).(nestingError); ok && pc.Get(displayParseKey) == nil {
 		return refused
@@ -205,6 +299,11 @@ func nestingRefusal(root ast.Node, source []byte, pc parser.Context) error {
 	measured, _ := pc.Get(imageNestingKey).(map[*ast.Image]int)
 	if found, ok := inlineNesting(root, source, measured); ok {
 		return found
+	}
+	if pc.Get(boundedMarksKey) != nil {
+		if found, ok := openMarksRefusal(root, source); ok {
+			return found
+		}
 	}
 	return nil
 }

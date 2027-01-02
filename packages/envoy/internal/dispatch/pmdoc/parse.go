@@ -22,11 +22,13 @@ import (
 var anchorAttribute = regexp.MustCompile(`([a-zA-Z0-9_-]+)="([^"]*)"`)
 
 type markdownReader struct {
-	md          goldmark.Markdown
-	display     bool
-	stored      bool
-	written     bool
-	definitions *linkDefinitions
+	md             goldmark.Markdown
+	display        bool
+	stored         bool
+	written        bool
+	boundedMarks   bool
+	plainPastMarks bool
+	definitions    *linkDefinitions
 }
 
 var blockReader = markdownReader{md: goldmark.New(
@@ -47,7 +49,11 @@ var blockReader = markdownReader{md: goldmark.New(
 	),
 )}
 
-var writtenReader = markdownReader{md: blockReader.md, written: true}
+var writtenReader = markdownReader{md: blockReader.md, written: true, boundedMarks: true}
+
+var boundedReader = markdownReader{md: blockReader.md, boundedMarks: true}
+
+var fieldReader = markdownReader{md: blockReader.md, plainPastMarks: true}
 
 func blockParsers() []util.PrioritizedValue {
 	parsers := parser.DefaultBlockParsers()
@@ -90,8 +96,19 @@ func ParseWithBlockIDs(markdown string, mint func() string) (*Node, error) {
 	return parseStampedAt(markdown, fromStart, dropLeadingMark, NewWriteBudget(), mint)
 }
 
+// ParseField is Parse for the text of a comment, a message or another field: a text block with more marks open at one
+// place than a document nests is read as the text it is written with.
+func ParseField(markdown string) (*Node, error) {
+	return parseStampedBy(fieldReader, markdown, fromStart, dropLeadingMark, NewWriteBudget(), MintBlockID)
+}
+
 func ParseRendering(markdown string) (*Node, error) {
 	return parseRenderingWithBlockIDs(markdown, MintBlockID)
+}
+
+// ParseFieldRendering is ParseRendering for the text that ParseField reads.
+func ParseFieldRendering(markdown string) (*Node, error) {
+	return parseStampedBy(fieldReader, markdown, fromStart, dropLeadingMark, readBackBudget(), MintBlockID)
 }
 
 func parseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, error) {
@@ -115,7 +132,7 @@ func ParseVersionRendering(markdown, artifactID string) (*Node, error) {
 
 func ParseWithSourceStarts(markdown string) (*Node, []int, error) {
 	var starts []int
-	doc, err := parseMarkdown(blockReader, markdown, fromStart, keepLeadingMark, true, "", NewWriteBudget(), func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
+	doc, err := parseMarkdown(fieldReader, markdown, fromStart, keepLeadingMark, true, "", NewWriteBudget(), func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
 		starts = startsInMarkdown(sourceStarts(doc, root, rest), offsets)
 	})
 	if err != nil {
@@ -126,7 +143,11 @@ func ParseWithSourceStarts(markdown string) (*Node, []int, error) {
 }
 
 func parseStampedAt(markdown string, at origin, leading leadingMark, budget *WriteBudget, mint func() string) (*Node, error) {
-	doc, err := parseMarkdown(blockReader, markdown, at, leading, true, "", budget, nil)
+	return parseStampedBy(blockReader, markdown, at, leading, budget, mint)
+}
+
+func parseStampedBy(reader markdownReader, markdown string, at origin, leading leadingMark, budget *WriteBudget, mint func() string) (*Node, error) {
+	doc, err := parseMarkdown(reader, markdown, at, leading, true, "", budget, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -428,7 +449,6 @@ func parseMarkdownSource(
 	if len(doc.Children) == 0 {
 		doc.Children = []*Node{{Type: "paragraph"}}
 	}
-	sortNodeMarks(doc)
 	if err := validateWithin(doc, within); err != nil {
 		return nil, withTypedContentLocation(err, root, source, at.line)
 	}
@@ -555,7 +575,6 @@ func parseInlineWithDefinitions(markdown string, labels []string, reader inlineR
 	if err != nil {
 		return nil, diverged, err
 	}
-	sortNodeMarks(paragraph)
 	return paragraph.Children, diverged, nil
 }
 
@@ -573,7 +592,9 @@ func referencedLabels(nodes []*Node) []string {
 }
 
 func ParseInline(markdown string, budget *WriteBudget) (nodes []*Node, err error) {
-	if nodes, err = readInline(markdown, inlineMarkdown.run, parser.NewContext(), budget); err != nil {
+	context := parser.NewContext()
+	context.Set(boundedMarksKey, true)
+	if nodes, err = readInline(markdown, inlineMarkdown.run, context, budget); err != nil {
 		return nil, err
 	}
 	if err := refuseUncreatableFragment(nodes, nil); err != nil {
@@ -612,7 +633,6 @@ func readInline(markdown string, inline parser.Parser, context parser.Context, b
 	if err != nil {
 		return nil, err
 	}
-	sortNodeMarks(paragraph)
 	return paragraph.Children, nil
 }
 
@@ -724,7 +744,7 @@ func parseTableRows(markdown string, width int, labels []string, budget *WriteBu
 	header := syntheticTableHeader(width)
 	firstLine := 1 + strings.Count(markdown[:start], "\n") - strings.Count(header, "\n")
 	parse := func(rows string, budget *WriteBudget) (*Node, error) {
-		return parseStampedAt(header+rows+"\n", origin{line: firstLine, server: len(header)}, keepLeadingMark, budget, MintBlockID)
+		return parseStampedBy(boundedReader, header+rows+"\n", origin{line: firstLine, server: len(header)}, keepLeadingMark, budget, MintBlockID)
 	}
 	before := *budget
 	parsed, err := parse(markdown[start:end], budget)
@@ -846,19 +866,19 @@ func parseBlock(node ast.Node, source []byte, footnotes map[int]string, depth in
 		}
 		return &Node{Type: blockType(current), Children: children}, nil
 	case *ast.Paragraph:
-		children, err := parseInline(current, source, nil, footnotes)
+		children, err := parseInline(current, source, footnotes)
 		if err != nil {
 			return nil, err
 		}
 		return &Node{Type: blockType(current), Children: children}, nil
 	case *ast.TextBlock:
-		children, err := parseInline(current, source, nil, footnotes)
+		children, err := parseInline(current, source, footnotes)
 		if err != nil {
 			return nil, err
 		}
 		return &Node{Type: blockType(current), Children: children}, nil
 	case *ast.Heading:
-		children, err := parseInline(current, source, nil, footnotes)
+		children, err := parseInline(current, source, footnotes)
 		if err != nil {
 			return nil, err
 		}
@@ -1074,7 +1094,7 @@ func parseTableRow(row ast.Node, header bool, source []byte, footnotes map[int]s
 		if !ok {
 			panic(fmt.Sprintf("conversion reached a table row holding a %s block, which parseTableRow does not convert", child.Kind()))
 		}
-		content, err := parseInline(cell, source, nil, footnotes)
+		content, err := parseInline(cell, source, footnotes)
 		if err != nil {
 			return nil, err
 		}
@@ -1095,7 +1115,7 @@ func parseTableRow(row ast.Node, header bool, source []byte, footnotes map[int]s
 }
 
 func parseImage(image *ast.Image, source []byte, footnotes map[int]string) (*Node, error) {
-	alt, err := parseInline(image, source, nil, footnotes)
+	alt, err := parseInline(image, source, footnotes)
 	if err != nil {
 		return nil, err
 	}
@@ -1146,19 +1166,19 @@ func linkedImage(link *ast.Link, href string, source []byte, footnotes map[int]s
 	return node, nil
 }
 
-func parseInline(parent ast.Node, source []byte, initial []Mark, footnotes map[int]string) ([]*Node, error) {
-	children, _, err := parseInlineMarks(parent, source, initial, footnotes)
+func parseInline(parent ast.Node, source []byte, footnotes map[int]string) ([]*Node, error) {
+	children, _, err := parseInlineMarks(parent, source, nil, footnotes)
 	return children, err
 }
 
-func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes map[int]string) (children []*Node, ended []Mark, err error) {
+func parseInlineMarks(parent ast.Node, source []byte, initial openMarks, footnotes map[int]string) (children []*Node, ended []Mark, err error) {
 	trimLineSuffixes(parent, source)
-	active := append([]Mark(nil), initial...)
+	active := slices.Clone(initial)
 	within := func(node ast.Node, marks ...Mark) ([]*Node, error) {
-		next := append([]Mark(nil), active...)
+		next := slices.Clone(active)
 		for _, mark := range marks {
-			if !containsSameMark(active, mark) {
-				next = append(next, mark)
+			if !active.has(mark) {
+				next = next.open(mark)
 			}
 		}
 		content, inner, err := parseInlineMarks(node, source, next, footnotes)
@@ -1166,14 +1186,14 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 			return nil, err
 		}
 		for _, mark := range marks {
-			if containsSameMark(active, mark) {
-				active = withoutSameMark(active, mark)
+			if active.has(mark) {
+				active = active.without(mark)
 				ended = append(ended, mark)
 			}
 		}
 		for _, mark := range inner {
-			if !containsSameMark(marks, mark) && containsSameMark(active, mark) {
-				active = withoutSameMark(active, mark)
+			if !containsSameMark(marks, mark) && active.has(mark) {
+				active = active.without(mark)
 				ended = append(ended, mark)
 			}
 		}
@@ -1192,7 +1212,7 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 					soft = !hard
 				}
 			}
-			children = appendTextPiece(children, parseTextValue(current, raw, active), active)
+			children = active.appendText(children, parseTextValue(current, raw, active))
 			if soft && keepsLineBreak(current) && !insideImage(current) {
 				hard, soft = true, false
 			}
@@ -1201,13 +1221,13 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 			}
 			if soft {
 				if insideImage(current) {
-					children = appendTextPiece(children, "\n", active)
+					children = active.appendText(children, "\n")
 				} else {
-					children = appendTextPiece(children, " ", active)
+					children = active.appendText(children, " ")
 				}
 			}
 		case *ast.String:
-			children = appendTextPiece(children, parseTextValue(current, current.Value, active), active)
+			children = active.appendText(children, parseTextValue(current, current.Value, active))
 		case *ast.Emphasis:
 			var marks []Mark
 			if current.Level >= 2 {
@@ -1223,7 +1243,7 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 			children = append(children, content...)
 		case *ast.CodeSpan:
 			if value, ok := multilineCodeSpanText(current, source); ok {
-				children = appendTextPiece(children, value, append(append([]Mark(nil), active...), Mark{Type: "inlineCode"}))
+				children = slices.Clone(active).open(Mark{Type: "inlineCode"}).appendText(children, value)
 				continue
 			}
 			content, err := within(current, Mark{Type: "inlineCode"})
@@ -1249,7 +1269,8 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 		case *ast.AutoLink:
 			label, href := autolinkText(current, source)
 			link := Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(href), Title: Null[string]()}}}
-			children = appendTextPiece(children, label, append(withoutMark(slices.Clone(active), "link"), link))
+			beside := slices.DeleteFunc(slices.Clone(active), func(open *sortedMark) bool { return open.mark.Type == "link" })
+			children = beside.open(link).appendText(children, label)
 		case *extensionast.Strikethrough:
 			content, err := within(current, Mark{Type: "strike_through"})
 			if err != nil {
@@ -1281,15 +1302,15 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 		case *ast.RawHTML:
 			value := segmentsText(current.Segments, source)
 			if !insideImage(current) {
-				if strings.EqualFold(strings.TrimSpace(value), "</span>") {
+				if closesAnchor(value) {
 					var removed bool
-					active, removed = closeAnchorMark(active)
+					active, removed = active.closeAnchor()
 					if removed {
 						continue
 					}
 				}
 				if anchor, ok := parseAnchorMark(value); ok {
-					active = append(active, anchor)
+					active = active.open(anchor)
 					continue
 				}
 			}
@@ -1301,9 +1322,9 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 	return joinTexts(children), ended, nil
 }
 
-func parseTextValue(node ast.Node, value []byte, marks []Mark) string {
-	for _, mark := range marks {
-		if mark.Type == "inlineCode" {
+func parseTextValue(node ast.Node, value []byte, marks openMarks) string {
+	for _, open := range marks {
+		if open.mark.Type == "inlineCode" {
 			return string(value)
 		}
 	}
@@ -1409,11 +1430,47 @@ func parseAnchorMark(value string) (Mark, bool) {
 	return Mark{}, false
 }
 
-func closeAnchorMark(marks []Mark) ([]Mark, bool) {
-	for index := len(marks) - 1; index >= 0; index-- {
-		if strings.HasPrefix(marks[index].Type, "proof") || marks[index].Type == "dispatchAsk" {
-			return append(marks[:index], marks[index+1:]...), true
+func closesAnchor(value string) bool { return strings.EqualFold(strings.TrimSpace(value), "</span>") }
+
+type openMarks []*sortedMark
+
+func (o openMarks) open(mark Mark) openMarks { return append(o, &sortedMark{mark: mark}) }
+
+func (o openMarks) has(mark Mark) bool {
+	return slices.ContainsFunc(o, func(open *sortedMark) bool { return sameMark(open.mark, mark) })
+}
+
+func (o openMarks) without(mark Mark) openMarks {
+	return slices.DeleteFunc(o, func(open *sortedMark) bool { return sameMark(open.mark, mark) })
+}
+
+func (o openMarks) closeAnchor() (openMarks, bool) {
+	for index := len(o) - 1; index >= 0; index-- {
+		if kind := o[index].mark.Type; strings.HasPrefix(kind, "proof") || kind == "dispatchAsk" {
+			return slices.Delete(o, index, index+1), true
 		}
 	}
-	return marks, false
+	return o, false
+}
+
+func (o openMarks) appendText(nodes []*Node, value string) []*Node {
+	if value == "" {
+		return nodes
+	}
+	return append(nodes, &Node{Type: "text", Text: value, Marks: o.inOrder()})
+}
+
+func (o openMarks) inOrder() []Mark {
+	if len(o) == 0 {
+		return nil
+	}
+	if len(o) > 1 {
+		o = slices.Clone(o)
+		slices.SortFunc(o, compareMarks)
+	}
+	marks := make([]Mark, len(o))
+	for index, open := range o {
+		marks[index] = open.mark
+	}
+	return marks
 }

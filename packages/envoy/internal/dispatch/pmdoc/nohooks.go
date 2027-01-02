@@ -22,6 +22,8 @@ func countTreeWork(int) {}
 
 func countToken() {}
 
+func countMarkText() {}
+
 func countParseWork(int) {}
 
 func countRenderSearch(length, found int) {}

@@ -135,6 +135,7 @@ func displayChildren(body []byte, root ast.Node, context parser.Context, mode Di
 	if err := browserListSpacing(root, body); err != nil {
 		return nil, err
 	}
+	plainPastMarkBound(root, body)
 	drawDisplayBlocks(root, body, mode)
 	if mode == DisplayAnswer {
 		keepLineBreaks(root)
@@ -146,7 +147,6 @@ func displayChildren(body []byte, root ast.Node, context parser.Context, mode Di
 	if err != nil {
 		return nil, err
 	}
-	sortNodeMarks(doc)
 	for _, child := range doc.Children {
 		if !isBlockNodeType(child.Type) {
 			return nil, errUnreadableForDisplay

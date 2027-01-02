@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Document uploads and edits allow at most 100 inline marks open at one place, including annotation spans and nested formatting.
+  A comment, a message or a display read shows a text above the limit as it is written and keeps every block and the formatting of the others.
+  A reading of Markdown encodes the attributes of each open mark once.
+time: 2027-01-02T10:55:00Z
+custom:
+  Issue: INFRA-8402

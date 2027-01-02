@@ -121,6 +121,44 @@ func TestEveryMarkListKeepsTheExchangeSortsOrder(t *testing.T) {
 	}
 }
 
+func TestEachReadingGivesTheMarksOfATextInOrder(t *testing.T) {
+	t.Parallel()
+	texts := corpusMarkdown(t)
+	tags := []string{
+		`<span data-proof="comment" data-id="c2">`, `<span data-proof="suggestion" data-by="b">`, `<span data-dispatch="ask" data-id="q">`,
+		`<span data-proof="comment" data-by="&">`, `<span data-proof="comment" data-by="a">`, `<span data-proof="suggestion" data-by="a">`, "</span>",
+	}
+	random := rand.New(rand.NewPCG(8402, 1))
+	for index := range 200 {
+		markdown := "a"
+		for range 1 + random.IntN(40) {
+			markdown += " " + tags[random.IntN(len(tags))] + []string{"b", "**c** d", "*e `f`*", "[g ~~h~~](i)", "<https://j.example>"}[random.IntN(5)]
+		}
+		texts = append(texts, namedMarkdown{name: "generated " + strconv.Itoa(index), markdown: markdown})
+	}
+	marked := 0
+	for _, text := range texts {
+		for _, reader := range append(displayReaders(), callerReader{name: "document", parse: Parse}) {
+			doc, err := reader.parse(text.markdown)
+			if err != nil {
+				t.Fatalf("%s, %s: %v", text.name, reader.name, err)
+			}
+			Walk(doc, func(node *Node) bool {
+				sorted := slices.Clone(node.Marks)
+				sortMarks(sorted)
+				if !reflect.DeepEqual(node.Marks, sorted) {
+					t.Fatalf("%s, %s: the text %q is under %v, want %v", text.name, reader.name, node.Text, node.Marks, sorted)
+				}
+				marked += max(0, len(node.Marks)-1)
+				return true
+			})
+		}
+	}
+	if marked == 0 {
+		t.Fatal("no text is under two marks")
+	}
+}
+
 // visibleMarks sorts a text's marks by type name (sortMarks) before it orders them by rank, so a
 // list of one kind, or of kinds whose names already sort by rank, reorders no tie, and a stable sort
 // in place of orderByRank gives the exchange sort's order there. Marks cycling strong, emphasis and
@@ -565,10 +603,10 @@ func staircaseShape() countedShape {
 var manyMarksReadings = map[string]linearReading{
 	"a text under marks alternating emphasis and strong/RenderWithLayout":                                                  {2048, countedReading{past: 700.3799525669643, most: 693.5208740234375, pastMost: 2801.5198102678572, bytesPastMost: 3050.825892857143, targetC: 8.5, bytesTargetC: 8.5}},
 	"a text under marks cycling strong, emphasis and strike_through/RenderWithLayout":                                      {2048, countedReading{past: 933.8142438616071, most: 919.9650268554688, pastMost: 3735.2569754464284, bytesPastMost: 3251.6071428571428, targetC: 9.66552734375, bytesTargetC: 9.66552734375}},
-	"two texts under marks alternating emphasis and strong, the second with a strike_through more/RenderWithLayout":        {256, countedReading{past: 11605.1875, most: 11446.97412109375, scanMost: 9.078125, pastMost: 17825, bytesPastMost: 20569, targetC: 3, bytesTargetC: 3}},
-	"three texts under marks alternating emphasis and strong, the middle without one strong/RenderWithLayout":              {128, countedReading{past: 45973.0859375, most: 45754.2763671875, scanMost: 16.3125, pastMost: 72410, bytesPastMost: 108760, targetC: 25.5, bytesTargetC: 25.5}},
-	"two texts under marks alternating emphasis and strong, each with a value of its own/RenderWithLayout":                 {64, countedReading{past: 14020.92857142857, most: 13979.966796875, scanMost: 9.3125, pastMost: 22858, bytesPastMost: 151346.41255967083, targetC: 17.046875, bytesTargetC: 21.88559508506713}},
-	"two texts under marks alternating emphasis and strong, valued a nested int64 1 or float64 1 in turn/RenderWithLayout": {32, countedReading{past: 60406.25446428572, most: 59893.65625, scanMost: 38.6875, pastMost: 64836, bytesPastMost: 743467.359539777, targetC: 17.09375, bytesTargetC: 19.85344250578883}},
+	"two texts under marks alternating emphasis and strong, the second with a strike_through more/RenderWithLayout":        {256, countedReading{past: 9950.6875, most: 9785.89453125, scanMost: 9.078125, pastMost: 16171.4875, bytesPastMost: 22668.04642857143, targetC: 3, bytesTargetC: 3}},
+	"three texts under marks alternating emphasis and strong, the middle without one strong/RenderWithLayout":              {128, countedReading{past: 37566.36272321428, most: 37260.46484375, scanMost: 16.3125, pastMost: 64004.76272321428, bytesPastMost: 118728.51428571428, targetC: 25.5, bytesTargetC: 25.5}},
+	"two texts under marks alternating emphasis and strong, each with a value of its own/RenderWithLayout":                 {64, countedReading{past: 10353.375, most: 10260.5390625, scanMost: 9.3125, pastMost: 19190.475, bytesPastMost: 59327.27507234179, targetC: 17.046875, bytesTargetC: 21.88559508506713}},
+	"two texts under marks alternating emphasis and strong, valued a nested int64 1 or float64 1 in turn/RenderWithLayout": {32, countedReading{past: 39108.9375, most: 38854.2890625, scanMost: 38.6875, pastMost: 43539.6375, bytesPastMost: 235335.16172476232, targetC: 17.09375, bytesTargetC: 19.85344250578883}},
 	"one-character texts under one strong mark/RenderWithLayout":                                                           {2048, countedReading{past: 108, most: 108.3662109375, pastMost: 432, bytesPastMost: 56.504464285714285, targetC: 0.5, bytesTargetC: 0.5}},
-	"a staircase of texts ordered by reach/orderMarks":                                                                     {512, countedReading{past: 1774.5384114583333, most: 1730.117431640625, pastMost: 5691.338411458333, bytesPastMost: 23348.937036609637, targetC: 0.5, bytesTargetC: 0.6293130246870966}},
+	"a staircase of texts ordered by reach/orderMarks":                                                                     {512, countedReading{past: 764.0565104166667, most: 756.9678955078125, pastMost: 3056.226041666667, bytesPastMost: 7070.728286834525, targetC: 0.5, bytesTargetC: 0.6293130246870966}},
 }

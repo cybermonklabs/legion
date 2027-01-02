@@ -77,6 +77,37 @@ func TestCheckPassesABodyInsideBothBounds(t *testing.T) {
 	requirePasses(t, "the most blocks a body may hold", paragraphBody(contracts.DispatchItemBlocks, 1))
 }
 
+func TestABlockWithMoreMarksOpenThanADocumentNestsLeavesTheSplitAsItIs(t *testing.T) {
+	first := func(marks int) string { return "a " + strings.Repeat(`<span data-proof="comment">`, marks) + "b" }
+	const callout = ":::callout{kind=\"note\"}\nA note.\n:::"
+	for name, rest := range map[string]string{
+		"a paragraph":                            "**after**",
+		"a callout":                              callout,
+		"headings and lines with no blank lines": strings.TrimSuffix(strings.Repeat("# A heading\nA line of text.\n", 1500), "\n"),
+		"four code blocks full of blank lines":   strings.TrimSuffix(strings.Repeat("```\n"+strings.Repeat("a\n\n", 10_000)+"```\n", 4), "\n"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := func(marks int) string { return first(marks) + "\n\n" + rest }
+			requirePasses(t, "101 marks open at one place", body(101))
+			requirePasses(t, "the body behind a byte-order mark", "\ufeff"+body(101))
+			requirePasses(t, "the body in lone carriage returns", strings.ReplaceAll(body(101), "\n", "\r"))
+			want, got := Split(body(100)), Split(body(101))
+			if want[0].Text != first(100) || got[0].Text != first(101) || got[0].Type != want[0].Type {
+				t.Fatalf("the first block is %s %q, want %s as it is written", got[0].Type, got[0].Text, want[0].Type)
+			}
+			if len(got) != len(want) {
+				t.Fatalf("Split makes %d blocks with 101 marks open at one place, want the %d it makes with 100", len(got), len(want))
+			}
+			for index := 1; index < len(want); index++ {
+				if got[index].Type != want[index].Type || got[index].Text != want[index].Text {
+					t.Fatalf("block %d is %s %q, want %s %q", index+1, got[index].Type, got[index].Text, want[index].Type, want[index].Text)
+				}
+			}
+		})
+	}
+	requireRefusal(t, "the body and an ask behind a byte-order mark", "\ufeff"+theAsk+"\n\n"+first(101), decisionRefusal("body", 1, "ask"))
+}
+
 func TestCheckRefusesABlockOverTheBlockBound(t *testing.T) {
 	body := "a\n\n" + strings.Repeat("x", contracts.DispatchBlockUnits+1)
 	err := requireRefusal(t, "a second paragraph one character over", body,
