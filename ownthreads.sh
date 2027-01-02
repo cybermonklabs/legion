@@ -1,0 +1,10 @@
+cd /
+H=87c446bc619ebee5285268c3cca31772960ed01c
+ans(){ gh api "repos/cybermonklabs/legion/pulls/22321/comments/$2/replies" -f body="$3" --jq .id; gh api graphql -f query='mutation($t:ID!){resolveReviewThread(input:{threadId:$t}){thread{isResolved}}}' -f t="$1" --jq .data.resolveReviewThread.thread.isResolved; }
+ans PRRT_kwDORFy7ds7LSA3q 5120985773 "Repaired in $H. A message is formed under the rights of the connection that it goes out on, and not under those of the one before. While no connection stands it waits unformed. Only a message that may be stored already goes out again with the bytes that it had. Your case is a test in \`native-own-sends.test.ts\`."
+ans PRRT_kwDORFy7ds7LSA3r 5120985774 "Repaired in $H. A keyed message's identity is its kind, receiver and key, so the order of the target's properties no longer counts. A key that is still being sent is never dropped. The last 1,000 keyed messages that are or may be stored are remembered with their end, and a repeat gets that end."
+ans PRRT_kwDORFy7ds7LSA3t 5120985776 "Repaired in $H. When the mail closes, the live and the control subscriptions end at once, and the connection stays for the kept messages alone. The closed session answers no order any more."
+ans PRRT_kwDORFy7ds7LSA3u 5120985779 "Repaired in $H. The subject of a denial is decoded before it is compared. \`native-own-sends-hub.test.ts\` has a real server refuse subjects with quotes, backslashes and characters that don't print."
+ans PRRT_kwDORFy7ds7LSA3v 5120985782 "Repaired in $H. \`close\` returns each message that was given up, also one that was given up before \`close\` began."
+ans PRRT_kwDORFy7ds7LSA3x 5120985784 "Repaired in $H. The encoded size is checked when a message is formed for the first time. A message that no longer fits then is refused, and it isn't kept over the limit."
+ans PRRT_kwDORFy7ds7LSA3z 5120985786 "Repaired in $H. \`close\` takes at most 660,000 ms, whatever the caller names, and \`Infinity\` and \`NaN\` count as that limit."
