@@ -1,0 +1,18 @@
+Fault: the tmux runtime starts a task that has a copy of its own in the issue's shared copy and never opens the task's copy, so the tmux route leaves no trace of the task's copy
+Expect: the tmux start is not the tmux way: .*directory "[^"]*/legion-209", pod worktree on record ""
+diff --git a/packages/daemon/internal/runtime/tmux/spawn.go b/packages/daemon/internal/runtime/tmux/spawn.go
+index cd71681..167aae7 100644
+--- a/packages/daemon/internal/runtime/tmux/spawn.go
++++ b/packages/daemon/internal/runtime/tmux/spawn.go
+@@ -484,11 +484,2 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start
+ 	workDir := issueDir
+-	if spec.TaskWorktree != nil {
+-		if r.provisionTask == nil {
+-			return runtime.Locator{}, fmt.Errorf("spawn %s: the tmux runtime has no task workspace provisioner", spec.Claim)
+-		}
+-		workDir, err = r.provisionTask(ctx, spec.Issue, spec.Repository, spec.DefaultBranch, *spec.TaskWorktree)
+-		if err != nil {
+-			return runtime.Locator{}, fmt.Errorf("spawn %s: provision the task workspace: %w", spec.Claim, err)
+-		}
+-	}
+ 	resumedByID := spec.ResumeSession
