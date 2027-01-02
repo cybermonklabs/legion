@@ -772,7 +772,7 @@ func TestASearchByMeaningAtACutFindsItsDocumentsByTheWordIndex(t *testing.T) {
 	cut := w.Cut(t)
 	w.Fill(t, cut)
 	apitest.AwaitDatabasePast(t, w.database, cut.Time().Add(time.Millisecond))
-	apitest.SeedExec(t, w.database, "documents of which most hold the words", documentsMostlyOfTheSameWords, "ASWO", 1500, cut.Time().Add(-10*time.Minute), 94)
+	apitest.SeedExec(t, w.database, "documents of which most hold the words", documentsMostlyOfTheSameWords, "ASWO", 4000, cut.Time().Add(-10*time.Minute), 94)
 	apitest.SeedExec(t, w.database, "a few documents that all hold the words", documentsMostlyOfTheSameWords, "ASWS", 5, cut.Time().Add(-10*time.Minute), 100)
 	apitest.SeedExec(t, w.database, "the words of those documents", `
 		with made as (
