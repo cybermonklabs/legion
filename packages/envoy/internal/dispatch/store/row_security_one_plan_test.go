@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -514,8 +515,13 @@ func dearerWrites(t *testing.T, state, table string, owner, fixed pgx.Tx, writes
 // functions that it calls.
 func openOnePlanStore(t *testing.T, part int) (*Store, []onePlanTable) {
 	t.Helper()
+	started := time.Now()
+	phase := func(name string) { t.Logf("PLAN_OPEN_PHASE %s %s", name, time.Since(started)) }
+	defer phase("catalog")
 	database := openTestStore(t)
+	phase("database")
 	seedStampSources(t, database)
+	phase("seed")
 	changeRow(t, database, `do $$ declare held regclass; begin
 		for held in select c.oid from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind = 'r' loop
 			execute format('alter table %s set (autovacuum_enabled = false)', held);
@@ -524,6 +530,7 @@ func openOnePlanStore(t *testing.T, part int) (*Store, []onePlanTable) {
 		for held in select g.tgrelid from pg_trigger g where g.tgname = 'zz_row_security_stamp' loop
 			execute format('alter table %s enable trigger zz_row_security_stamp', held);
 		end loop; end $$`)
+	phase("triggers")
 	return database, onePlanTables(t, database, part)
 }
 

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -234,6 +235,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 
 	probe := lockProbe{ctx: ctx, db: db, runner: runnerConn, locks: readRelationLocks}
 	var standing map[string]standingRelation
+	var catalog, forms, transaction, sql, locksRead, record, concurrent time.Duration
+	var normalCount, formCount, concurrentCount int
+	defer func() {
+		t.Logf("MIGRATION_PHASE catalog=%s forms=%s transaction=%s sql=%s locks=%s record=%s concurrent=%s migrations=%d form_checks=%d concurrent_runs=%d",
+			catalog, forms, transaction, sql, locksRead, record, concurrent, normalCount, formCount, concurrentCount)
+	}()
 	checkLocks := func(m pgmigrate.Migration, locks, wantAbove map[string][]string, hasWant bool) {
 		t.Helper()
 		name := m.Name
@@ -292,11 +299,17 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	for _, m := range pending {
 		stem := strings.TrimSuffix(m.Name, ".up.sql")
 		wantAbove, hasWant := wantAboveAccessRead[stem]
+		started := time.Now()
 		standing = readStandingRelations(t, ctx, db)
+		catalog += time.Since(started)
 
 		if !m.NonTransactional {
+			normalCount++
 			if slices.Contains(lockForms, m.Name) {
+				formCount++
+				started = time.Now()
 				failures := probe.failures(t, m.SQL, standing)
+				forms += time.Since(started)
 				for _, failure := range failures[:min(len(failures), 3)] {
 					t.Errorf("%s %s", m.Name, failure)
 				}
@@ -304,7 +317,10 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 					t.Errorf("%s breaks the lock forms %d more times", m.Name, more)
 				}
 			}
+			started = time.Now()
 			tx, err := runnerConn.Begin(ctx)
+			transaction += time.Since(started)
+			started = time.Now()
 			if err != nil {
 				t.Fatalf("begin %s: %v", m.Name, err)
 			}
@@ -312,22 +328,31 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 				_ = tx.Rollback(ctx)
 				t.Fatalf("apply %s: %v", m.Name, err)
 			}
+			sql += time.Since(started)
+			started = time.Now()
 			locks, err := readRelationLocks(runnerPID)
+			locksRead += time.Since(started)
 			if err != nil {
 				_ = tx.Rollback(ctx)
 				t.Fatalf("read pg_locks during %s: %v", m.Name, err)
 			}
 			checkLocks(m, locks, wantAbove, hasWant)
+			started = time.Now()
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatalf("commit %s: %v", m.Name, err)
 			}
+			transaction += time.Since(started)
+			started = time.Now()
 			if err := pgmigrate.Record(ctx, runnerConn, versionTable, m); err != nil {
 				t.Fatalf("record applied %s: %v", m.Name, err)
 			}
+			record += time.Since(started)
 			continue
 		}
 
 		t.Logf("%s builds or drops an index concurrently, and holds up no save and no read", m.Name)
+		concurrentCount++
+		started = time.Now()
 		// A non-transactional migration builds or drops an index concurrently. A third connection
 		// holds ROW EXCLUSIVE on the migration's table, which a drop names only through its index,
 		// so the statement waits on that transaction after it takes its own lock. The test reads
@@ -414,6 +439,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		if err := pgmigrate.Record(ctx, runnerConn, versionTable, m); err != nil {
 			t.Fatalf("record applied %s: %v", m.Name, err)
 		}
+		concurrent += time.Since(started)
 	}
 }
 

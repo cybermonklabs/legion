@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -48,8 +49,13 @@ const (
 
 func seedStampSources(t *testing.T, database *Store) {
 	t.Helper()
+	started := time.Now()
+	phase := func(name string) { t.Logf("STAMP_SEED_PHASE %s %s", name, time.Since(started)) }
+	defer phase("complete")
 	seedContentProjects(t, database)
+	phase("projects")
 	seedContentCatalog(t, database, stampedTables())
+	phase("catalog")
 	changeRow(t, database, `do $$
 declare held record;
 begin
@@ -60,6 +66,7 @@ begin
 end $$;
 alter table comment_list_marks disable trigger comment_list_marks_guard;
 alter table comment_watermarks disable trigger comment_watermarks_guard`)
+	phase("constraints")
 	for _, statement := range []string{
 		`update agent_sessions set seen_before = false`,
 		`update delivery_intents set post_kind = 'comment', post_id = (select id from comments order by ctid limit 1)`,
@@ -69,6 +76,7 @@ alter table comment_watermarks disable trigger comment_watermarks_guard`)
 		contentExec(t, database, statement)
 	}
 	const writer = `{"kind":"user","id":"dave"}`
+	phase("updates")
 	const other = `{"kind":"user","id":"dave","project":"SEEDB"}`
 	for _, row := range []struct {
 		table string
@@ -106,6 +114,7 @@ alter table comment_watermarks disable trigger comment_watermarks_guard`)
 		}
 	}
 	contentExec(t, database, `delete from going_requests where id = $1`, unusedID)
+	phase("clones")
 	contentExec(t, database, `delete from search_coverage_issues where key = 'KEYCASE-2'`)
 }
 
