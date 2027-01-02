@@ -487,8 +487,6 @@ var releaseOneRetiredTables = []string{
 	"embedding_issue_sources", "embeddings", "search_coverage_counts", "search_coverage_deltas", "search_coverage_issues",
 }
 
-// releaseOneLeaseTables are the tables that a server writes when it takes, keeps or serves a lease. It does so at a time of
-// its own, and one of them can stand still for a whole span and change after it.
 var releaseOneLeaseTables = []string{"duty_holds", "duty_lease_generations", "duty_passes"}
 
 func releaseOneQuietTables(t *testing.T, database *store.Store, span time.Duration) map[string]string {
