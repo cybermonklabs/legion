@@ -67,8 +67,8 @@ func readActors(cfg config.Config) (actorReads, error) {
 }
 
 // readActorModelRoutes reads the operator's Oh My Pi model-routes file that the block names, which
-// each Oh My Pi start in an actor copies; none where the block names none, which config allows only
-// while no role runs Oh My Pi.
+// each Oh My Pi start in an actor copies. Config refuses an actors block that names none; a block
+// built in code with none gets none, and its Oh My Pi starts write no models.yml.
 func readActorModelRoutes(block *config.Actors) (actorstart.OMPModels, error) {
 	if block.ModelRoutesFile == "" {
 		return actorstart.OMPModels{}, nil
