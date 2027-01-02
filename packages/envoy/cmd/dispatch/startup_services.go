@@ -171,6 +171,7 @@ func (startup *startupState) configureRuntime() {
 		App:            appCfg,
 		GitHubRate:     gitHubCalls,
 		AgentStream:    agentStream,
+		AgentRelay:     startup.agentRelay,
 		PostsDepsInput: startup.postsDeps(),
 		Files:          fileStore,
 		Lifetime:       ctx,
