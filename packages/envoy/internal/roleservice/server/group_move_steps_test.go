@@ -231,8 +231,11 @@ func (b *moveBench) finishes(t *testing.T, m *rolemove.Mover) {
 func (b *moveBench) runs(t *testing.T, m *rolemove.Mover, stops func(rolemove.Decision) bool) rolemove.Decision {
 	t.Helper()
 	ctx, paced, stoppedAt := testwait.Context(t), uint64(0), time.Time{}
+	round := &aidRound{}
 	for {
+		began := time.Now()
 		d := m.Decide(ctx, time.Now)
+		round.decided(t, m, d, time.Since(began))
 		require.NoError(t, ctx.Err(), "the mover to the %s has not ended, and is at step %d", m.State.Goal, m.State.Step)
 		if d.End != "" {
 			b.open = false
@@ -264,7 +267,9 @@ func (b *moveBench) runs(t *testing.T, m *rolemove.Mover, stops func(rolemove.De
 			b.passes(t, m, wait)
 		}
 		if len(d.Actions) > 0 {
+			acted := time.Now()
 			m.Act(ctx)
+			round.wrote(d, time.Since(acted))
 		}
 		switch moving := m.State.Own.Side == roles.GroupMoving; {
 		case moving && stoppedAt.IsZero():
@@ -334,4 +339,34 @@ func (b *moveBench) diesAtEachWrite(t *testing.T, goal rolelease.Side, late bool
 			arrive()
 		}
 	}
+}
+
+type aidRound struct {
+	writes, looks int
+	kinds         map[string]int
+	took, longest time.Duration
+	busy          int
+}
+
+func (r *aidRound) wrote(d rolemove.Decision, took time.Duration) {
+	if r.kinds == nil {
+		r.kinds = map[string]int{}
+	}
+	r.writes += len(d.Actions)
+	r.took, r.longest = r.took+took, max(r.longest, took)
+	r.kinds[fmt.Sprintf("%d to the %s", d.Actions[0].Kind, d.Actions[0].Side)] += len(d.Actions)
+}
+
+func (r *aidRound) decided(t *testing.T, m *rolemove.Mover, d rolemove.Decision, took time.Duration) {
+	if m.State.Busy > 0 {
+		r.busy++
+	}
+	if r.looks++; r.writes > 0 && len(d.Actions) > 0 {
+		return
+	}
+	if took > time.Millisecond || r.writes > 0 {
+		t.Logf("AID %s step %d of %d: wrote %d in %v, longest %v, %d busy, %v; this decision took %v and has %d actions",
+			time.Now().Format("05.000"), m.State.Step, m.State.Own.Number, r.writes, r.took.Round(time.Millisecond), r.longest.Round(time.Millisecond), r.busy, r.kinds, took.Round(time.Millisecond), len(d.Actions))
+	}
+	*r = aidRound{}
 }
