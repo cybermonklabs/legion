@@ -142,11 +142,12 @@ const controllerFeedEventsText = " The log leaves out every controller.feed even
 const directConversationSessionSQL = `coalesce(nullif(e.payload->>'direct_session_id', ''),
 	substring(coalesce(nullif(e.payload->>'thread_target', ''), e.payload->>'target') from '^session:(.+)$'))`
 
-// directConversationReader is the person rule of a direct conversation's read
-// (RefuseNamedConversationSession) for a reader of the event log or the live socket's events: a
-// credential that names a person and lacks the person scope - a personal token without it, or a
-// broker-issued token that names a person and holds no person scope - is judged, as login, the
-// canonical login of its person. own is the session the credential proved, a broker-issued
+// directConversationReader is the person rule of a direct conversation for a reader of the event
+// log or the live socket's events. It asks who proved the session, and not who used it, as the
+// conversation's own read does too (RefuseNamedConversationSession): a credential that names a
+// person and lacks the person scope - a personal token without it, or a broker-issued token that
+// names a person and holds no person scope - is judged, as login, the canonical login of its
+// person. own is the session the credential proved, a broker-issued
 // token's, "" for any other. A credential with the person scope, a browser's and a person-scoped
 // broker token's among them, reads every direct conversation, and the shared token and a
 // service-account token name no person: none of them is judged.
