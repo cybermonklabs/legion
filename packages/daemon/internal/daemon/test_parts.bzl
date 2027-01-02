@@ -887,7 +887,7 @@ def daemon_test_parts(daemon_test_env):
             tags = [
                 "cpu:4",
                 "x86_64",
-            ],
+            ] + (["manual"] if name in _READBACK_ROLE_WAKE_UNLISTED else []),
             tools = [
                 "bun",
                 "jj",

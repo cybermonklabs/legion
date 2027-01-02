@@ -160,6 +160,7 @@ func TestReadbackARetryingNoticeHoldsNoLaterUnrelatedAdmission(t *testing.T) {
 	r.seedRoot(queued)
 	r.board.feed(forgedKey, 1)
 	r.board.feed(held, 2)
+	r.board.listing()
 	forged := r.issueUpdated(forgedKey, "in_progress", 50)
 	holding := make(chan struct{})
 	var holdingOnce sync.Once

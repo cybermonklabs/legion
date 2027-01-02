@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 const readbackQuietWindow = 3 * time.Second
@@ -39,7 +40,14 @@ func readbackParentChange(t *testing.T, storedChange bool) {
 		queued := r.rootAt(root.key, phase.Admitted)
 		queued.Status, queued.DispatchStatus = "todo", "todo"
 		queued.Parent, queued.Ancestry = record.ParentOf(root.parent), []string{root.parent}
-		r.seedRoot(queued)
+		r.board.show(queued.Key, queued.Status)
+		r.seed("the queued root "+queued.Key, func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := seedIssueAt(ctx, tx, r.records, queued, queued.Phase); err != nil {
+				return err
+			}
+			_, err := r.records.OpenTreeLifecycle(ctx, tx, r.project, queued.Key, treelifecycle.AuthorityWorkflow)
+			return err
+		})
 	}
 	roots, err := store.ReadOnly(t.Context(), r.st.Pool(), "read the queued roots under "+changed, func(ctx context.Context, tx pgx.Tx) ([]record.Issue, error) {
 		return r.records.QueuedRootsUnder(ctx, tx, changed)
