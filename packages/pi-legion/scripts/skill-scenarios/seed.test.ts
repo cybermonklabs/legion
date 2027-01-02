@@ -219,13 +219,14 @@ class FakeDispatch {
             : json({ code: "PROJECT_NOT_FOUND" }, 404),
       ],
       [
-        /^GET \/api\/v1\/issues$/,
+        /^GET \/api\/v2\/issues$/,
         () =>
-          json(
-            this.boardOrder
+          json({
+            items: this.boardOrder
               .map((key) => this.issues.get(key))
-              .filter((issue) => issue?.key.startsWith(`${url.searchParams.get("project")}-`))
-          ),
+              .filter((issue) => issue?.key.startsWith(`${url.searchParams.get("project")}-`)),
+            next: null,
+          }),
       ],
       [
         /^POST \/api\/v1\/issues$/,
