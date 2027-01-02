@@ -86,29 +86,13 @@ func (s *Server) putSpecSourceFrom(w http.ResponseWriter, r *http.Request, input
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	actorJSON, err := core.EncodeJSON(actor)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	tx, err := s.BeginProjectWrite(r.Context(), key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	source, err := scanSpecSource(tx.QueryRow(r.Context(), `
-		insert into spec_sources (project_key, repo, branch, enabled, created_by)
-		values ($1, $2, $3, true, $4)
-		on conflict (project_key, repo) do update set branch = excluded.branch, enabled = true, updated_at = now()
-		returning `+specSourceColumns, key, repo, input.Branch, actorJSON))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	event, err := s.AppendEvent(r.Context(), tx, model.SpecSourceUpdated.New(
-		model.Event{ProjectKey: &key}, actor, model.SpecSourceEventPayload{Source: source},
-	))
+	source, event, err := s.saveSpecSource(r.Context(), tx, actor, key, repo, input.Branch)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -120,6 +104,38 @@ func (s *Server) putSpecSourceFrom(w http.ResponseWriter, r *http.Request, input
 	s.Publish(r.Context(), event)
 	source.CreatedBy = core.VisibleActor(r.Context(), source.Project, source.CreatedBy)
 	routing.WriteJSON(w, http.StatusOK, source)
+}
+
+func (s *Server) saveSpecSource(ctx context.Context, tx pgx.Tx, actor model.Actor, key, repo, branch string) (model.SpecSource, model.Event, error) {
+	actorJSON, err := core.EncodeJSON(actor)
+	if err != nil {
+		return model.SpecSource{}, model.Event{}, err
+	}
+	source, err := scanSpecSource(tx.QueryRow(ctx, `
+		insert into spec_sources (project_key, repo, branch, enabled, created_by)
+		values ($1, $2, $3, true, $4)
+		on conflict (project_key, repo) do update set branch = excluded.branch, enabled = true, updated_at = now()
+		returning `+specSourceColumns, key, repo, branch, actorJSON))
+	if err != nil {
+		return model.SpecSource{}, model.Event{}, err
+	}
+	event, err := s.AppendEvent(ctx, tx, model.SpecSourceUpdated.New(
+		model.Event{ProjectKey: &key}, actor, model.SpecSourceEventPayload{Source: source},
+	))
+	return source, event, err
+}
+
+// removeSpecSource answers pgx.ErrNoRows where the project has no such source.
+func (s *Server) removeSpecSource(ctx context.Context, tx pgx.Tx, actor model.Actor, key, repo string) (model.Event, error) {
+	source, err := scanSpecSource(tx.QueryRow(ctx, `
+		delete from spec_sources where project_key = $1 and repo = $2
+		returning `+specSourceColumns, key, repo))
+	if err != nil {
+		return model.Event{}, err
+	}
+	return s.AppendEvent(ctx, tx, model.SpecSourceUpdated.New(
+		model.Event{ProjectKey: &key}, actor, model.SpecSourceEventPayload{Source: source, Deleted: true},
+	))
 }
 
 func querySpecSources(ctx context.Context, q core.Queryer, clause string, args ...any) ([]model.SpecSource, error) {
@@ -173,20 +189,11 @@ func (s *Server) deleteSpecSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(r.Context())
-	source, err := scanSpecSource(tx.QueryRow(r.Context(), `
-		delete from spec_sources where project_key = $1 and repo = $2
-		returning `+specSourceColumns, key, repo))
+	event, err := s.removeSpecSource(r.Context(), tx, actor, key, repo)
 	if errors.Is(err, pgx.ErrNoRows) {
 		core.WriteError(w, r, apicode.SourceNotFound, "no spec source from "+repo+" configured for "+key)
 		return
 	}
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	event, err := s.AppendEvent(r.Context(), tx, model.SpecSourceUpdated.New(
-		model.Event{ProjectKey: &key}, actor, model.SpecSourceEventPayload{Source: source, Deleted: true},
-	))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

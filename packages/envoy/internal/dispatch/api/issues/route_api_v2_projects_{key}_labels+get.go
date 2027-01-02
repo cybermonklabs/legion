@@ -1,6 +1,7 @@
 package issues
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
@@ -34,7 +35,17 @@ func (s *Server) listProjectLabels(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	rows, err := pool.Query(r.Context(), `
+	labels, err := ProjectLabels(r.Context(), pool, key)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	routing.WriteJSON(w, http.StatusOK, projectLabelsAnswer{Labels: labels})
+}
+
+// ProjectLabels is each label of an issue of project key once, in the order of the project's issue list.
+func ProjectLabels(ctx context.Context, q core.Queryer, key string) ([]string, error) {
+	rows, err := q.Query(ctx, `
 		select i.label
 		from (
 			select distinct on (item.label collate "C")
@@ -46,13 +57,7 @@ func (s *Server) listProjectLabels(w http.ResponseWriter, r *http.Request) {
 		) i
 		order by `+IssueListOrder+`, i.position`, key)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
-	labels, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, projectLabelsAnswer{Labels: labels})
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }

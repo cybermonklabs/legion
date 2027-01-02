@@ -134,19 +134,39 @@ func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	actorJSON, err := core.EncodeJSON(actor)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	tx, err := s.beginSourceWrite(r.Context(), key, owner+"/"+name)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
+	source, event, keepImport, err := s.saveArchitectureSource(r.Context(), tx, actor, key, repo, input.Branch, access, branchHead)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.Publish(r.Context(), event)
+	if !keepImport {
+		s.Deps.Architecture.Wake()
+	}
+	routing.WriteJSON(w, http.StatusOK, source)
+}
+
+// saveArchitectureSource stores branch as the one that project key imports repo from. check and branchHead are
+// GitHub's answer for it. kept says that the stored import is of branchHead already, so that none is owed.
+func (s *Server) saveArchitectureSource(
+	ctx context.Context, tx pgx.Tx, actor model.Actor, key, repo, branch string, check githubapp.Source, branchHead string,
+) (source model.ArchitectureSource, event model.Event, kept bool, err error) {
+	actorJSON, err := core.EncodeJSON(actor)
+	if err != nil {
+		return model.ArchitectureSource{}, model.Event{}, false, err
+	}
 	saveSource := func(allowReuse bool) (model.ArchitectureSource, error) {
-		return architecture.ScanSource(tx.QueryRow(r.Context(), `
+		return architecture.ScanSource(tx.QueryRow(ctx, `
 			insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by,
 				read_owed_at, read_marks, read_retry_at)
 			values ($1, $2, $3, true, $4, $5, now(), 1, now() + interval '5 minutes')
@@ -174,12 +194,11 @@ func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 				and architecture_sources.read_claim is null
 			)
 			returning `+architecture.SourceColumns,
-			key, repo, input.Branch, access.InstallationID, actorJSON, branchHead, allowReuse))
+			key, repo, branch, check.InstallationID, actorJSON, branchHead, allowReuse))
 	}
-	source, err := saveSource(access.DefaultBranch == input.Branch)
-	keepImport := false
+	source, err = saveSource(check.DefaultBranch == branch)
 	if errors.Is(err, pgx.ErrNoRows) {
-		source, err = architecture.ScanSource(tx.QueryRow(r.Context(), `
+		source, err = architecture.ScanSource(tx.QueryRow(ctx, `
 			update architecture_sources
 			set created_by = $3, settings_saves = settings_saves + 1
 			where project_key = $1 and repo = $2
@@ -192,31 +211,38 @@ func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 				  and d.kind is null)
 			returning `+architecture.SourceColumns,
 			key, repo, actorJSON, refs.RepoKey(repo), branchHead))
-		keepImport = err == nil
+		kept = err == nil
 		if errors.Is(err, pgx.ErrNoRows) {
 			source, err = saveSource(false)
 		}
 	}
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.ArchitectureSource{}, model.Event{}, false, err
 	}
-	event, err := s.AppendEvent(r.Context(), tx, model.ArchitectureSourceUpdated.New(
+	event, err = s.AppendEvent(ctx, tx, model.ArchitectureSourceUpdated.New(
 		model.Event{ProjectKey: &key}, actor, model.ArchitectureSourceEventPayload{Source: source},
 	))
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.ArchitectureSource{}, model.Event{}, false, err
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	return source, event, kept, nil
+}
+
+// removeArchitectureSource deletes the source and its components. It answers pgx.ErrNoRows where there is none.
+func (s *Server) removeArchitectureSource(ctx context.Context, tx pgx.Tx, actor model.Actor, key, repo string) (model.Event, error) {
+	source, err := architecture.ScanSource(tx.QueryRow(ctx, `
+		delete from architecture_sources where project_key = $1 and repo = $2
+		returning `+architecture.SourceColumns,
+		key, repo))
+	if err != nil {
+		return model.Event{}, err
 	}
-	s.Publish(r.Context(), event)
-	if !keepImport {
-		s.Deps.Architecture.Wake()
+	if err := architecture.DeleteOrphanComponentFacts(ctx, tx, source.Project); err != nil {
+		return model.Event{}, err
 	}
-	routing.WriteJSON(w, http.StatusOK, source)
+	return s.AppendEvent(ctx, tx, model.ArchitectureSourceUpdated.New(
+		model.Event{ProjectKey: &key}, actor, model.ArchitectureSourceEventPayload{Source: source, Deleted: true},
+	))
 }
 
 func (s *Server) beginSourceWrite(ctx context.Context, project, repo string) (pgx.Tx, error) {
@@ -289,26 +315,12 @@ func (s *Server) deleteArchitectureSourceAs(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	defer tx.Rollback(r.Context())
-	source, err := architecture.ScanSource(tx.QueryRow(r.Context(), `
-		delete from architecture_sources where project_key = $1 and repo = $2
-		returning `+architecture.SourceColumns,
-		key, repo))
+	event, err := s.removeArchitectureSource(r.Context(), tx, actor, key, repo)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			s.WriteHandlerError(w, r, sourceNotFoundError(key, repo))
 			return
 		}
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if err := architecture.DeleteOrphanComponentFacts(r.Context(), tx, source.Project); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	event, err := s.AppendEvent(r.Context(), tx, model.ArchitectureSourceUpdated.New(
-		model.Event{ProjectKey: &key}, actor, model.ArchitectureSourceEventPayload{Source: source, Deleted: true},
-	))
-	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

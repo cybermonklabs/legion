@@ -12,6 +12,7 @@ go_library(
         "deps_checks.go",
         "display_trees.go",
         "handler_errors.go",
+        "project_sources.go",
         "results_retract.go",
         "results_supersession.go",
         "route_api_v1_projects_{key}_architecture+get.go",
