@@ -2292,17 +2292,18 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         if (asked.length === 0) return 0;
         const { step, changes } = stepOfWishes(current, asked, newId);
         let left = asked;
-        const isSaved = await appendWhile((now) => {
+        const isWhole = (now: RecordView): boolean => {
           left = standing(now, asked);
           return left.length === asked.length;
-        }, step);
-        if (!isSaved) return saveAsks(left);
+        };
+        const canEnd = asked.some(({ wasSaved }) => wasSaved === true);
+        if (!(await appendWhile(canEnd ? isWhole : undefined, step))) return saveAsks(left);
         showOwed();
         handOn(changes);
         return asked.length;
       };
-      const isWhole = (await saveAsks(wishes)) === wishes.length;
-      return isWhole ? { refused } : { refused, isCut: true };
+      const count = await saveAsks(wishes);
+      return count === wishes.length ? { refused } : { refused, isCut: true };
     });
   if (setup.removals !== undefined) {
     const { handOn, ...removalHost } = setup.removals;
