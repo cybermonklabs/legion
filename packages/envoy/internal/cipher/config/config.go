@@ -3276,6 +3276,23 @@ func LoadDatabase(getenv func(string) string) (Config, error) {
 
 var lookupStore = backends.Lookup
 
+// wholeNumber is a setting that is a whole number from min to max, and def where it is not set.
+type wholeNumber struct {
+	name     string
+	dst      *int
+	def      int
+	min, max int
+}
+
+func (n wholeNumber) read(getenv func(string) string) (err error) {
+	*n.dst, err = settingsfields.WholeNumber(getenv, n.name, n.def, n.min, n.max)
+	return err
+}
+
+func natsPathPoolSize(nats *NATSCallout) wholeNumber {
+	return wholeNumber{"BROKER_NATS_PATH_POOL_SIZE", &nats.PathPoolSize, 8, 1, 64}
+}
+
 func Load(getenv func(string) string) (Config, error) {
 	for _, removed := range removedVars {
 		if getenv(removed.name) != "" {
@@ -3723,12 +3740,7 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	var sessionSeconds int
-	ints := []struct {
-		name     string
-		dst      *int
-		def      int
-		min, max int
-	}{
+	ints := []wholeNumber{
 		{"BROKER_LEASE_SECONDS", &cfg.LeaseSeconds, 900, 1, 3600},
 		{"BROKER_SESSION_CARRY_SECONDS", &cfg.SessionCarrySeconds, 43200, 0, 86400},
 		{"BROKER_PROOF_SKEW_SECONDS", &cfg.ProofSkewSeconds, 60, 1, 300},
@@ -3740,14 +3752,12 @@ func Load(getenv func(string) string) (Config, error) {
 		{"BROKER_SIGNIN_SESSION_SECONDS", &sessionSeconds, 86400, 1, 86400},
 		{"BROKER_RESULT_GRANT_TEST_SECONDS", &cfg.ResultGrantTestSeconds, 0, 1, 900},
 		{"BROKER_NATS_HOLD_POOL_SIZE", &cfg.NATS.HoldPoolSize, 2, 1, 64},
+		natsPathPoolSize(&cfg.NATS),
 	}
 	for _, i := range ints {
-		if *i.dst, err = settingsfields.WholeNumber(getenv, i.name, i.def, i.min, i.max); err != nil {
+		if err := i.read(getenv); err != nil {
 			return Config{}, err
 		}
-	}
-	if cfg.NATS.PathPoolSize, err = settingsfields.NATSPathPoolSize(getenv); err != nil {
-		return Config{}, err
 	}
 	if raw := getenv("BROKER_TEST_SECOND"); raw != "" {
 		if cfg.kubernetesServiceHost != "" {
