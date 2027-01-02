@@ -19,22 +19,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-func searchAsOfVersions(versions store.TextVersions, ranksFirst bool, seen int, kinds SearchKinds) string {
+func searchAsOfVersions(versions store.TextVersions, ranksFirst bool, seen int, kinds SearchKinds, pairs searchWordPairs) string {
 	posts := searchAsOfPosts
 	if ranksFirst {
 		posts = searchAsOfRankedTexts(searchAsOfLiteral(versions), seen, "$7", kinds.candidateKinds()) + ",\n" + searchAsOfKeptTexts
 	}
-	return searchAsOfMatchedTexts(versions, ranksFirst, kinds) + posts + searchAsOfIssues(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds())
+	return searchAsOfMatchedTexts(versions, ranksFirst, kinds, pairs.condition(seen+searchParamsFromSeen)) + posts + searchAsOfIssues(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds())
 }
 
-func searchAsOfMeaningTexts(versions store.TextVersions, ranksFirst bool, kinds SearchKinds) string {
+func searchAsOfMeaningTexts(versions store.TextVersions, ranksFirst bool, kinds SearchKinds, pairs searchWordPairs) string {
 	if !ranksFirst {
-		return searchAsOfVersions(versions, false, searchMeaningSeenParam, kinds)
+		return searchAsOfVersions(versions, false, searchMeaningSeenParam, kinds, pairs)
 	}
 	return "text_versions as not materialized " + versions.SQL() + ",\n" + searchAsOfWordsHeld + searchAsOfKeptTexts + searchAsOfIssues(searchAsOfLiteral(versions), true, kinds.candidateKinds())
 }
 
-func searchAsOfMatchedTexts(versions store.TextVersions, ranksFirst bool, kinds SearchKinds) string {
+func searchAsOfMatchedTexts(versions store.TextVersions, ranksFirst bool, kinds SearchKinds, holdsWords string) string {
 	columns := "v.kind, v.id, "
 	if ranksFirst {
 		columns = "v.kind, v.id, v.issue_key, v.project_key, "
@@ -55,7 +55,7 @@ func searchAsOfMatchedTexts(versions store.TextVersions, ranksFirst bool, kinds 
 		"text_matched as materialized (\n" +
 		"  " + matched + "\n" +
 		"    from (select " + columns + "v.search from text_versions v, q\n" +
-		"           where " + searchAsOfQueryTree + " <> 'T' and v.match_search @@ " + searchAsOfQueryWords + wanted + ordinary + "\n" +
+		"           where " + searchAsOfQueryTree + " <> 'T' and " + holdsWords + wanted + ordinary + "\n" +
 		"          offset 0) v, q\n" +
 		"   where v.search @@ q.tsq\n" +
 		"  union all\n" +
@@ -191,15 +191,19 @@ func searchAsOfKept(kind, columns, posts, alias string) string {
    where w.kind = '` + kind + `'`
 }
 
-const searchWordsDepthParam = "$3"
+const (
+	searchWordsDepthParam = "$3"
+	searchWordsSeenParam  = 9
+	searchWordsPairsParam = searchWordsSeenParam + 2
+)
 
-func searchAsOfWordsQuery(versions store.TextVersions, kinds SearchKinds) string {
+func searchAsOfWordsQuery(versions store.TextVersions, kinds SearchKinds, pairs searchWordPairs) string {
 	documents := "'[]'"
 	if kinds&(1<<searchDocumentKind) == 0 {
 		documents = `(select coalesce(json_agg(d), '[]') from document_matched d where d.id::text in (select w.id from text_kept w where w.kind = 'document'))`
 	}
-	cut, seen := searchAsOfLiteral(versions), 9
-	return searchQOpener(5, true) + searchAsOfMatchedTexts(versions, true, kinds) +
+	cut, seen := searchAsOfLiteral(versions), searchWordsSeenParam
+	return searchQOpener(5, true) + searchAsOfMatchedTexts(versions, true, kinds, pairs.condition(searchWordsPairsParam)) +
 		searchAsOfRankedTexts(cut, seen, searchWordsDepthParam, kinds.candidateKinds()) + ",\n" + searchAsOfTiedTexts(cut, seen, searchWordsDepthParam) + `
 select (select coalesce(json_agg(w), '[]') from text_kept w),
        (select coalesce(json_agg(b), '[]') from text_bounds b where b.r is not null),
@@ -285,7 +289,7 @@ func (s *Server) rankWordsAtACut(ctx context.Context, tx pgx.Tx, parameters Sear
 	var words rankedWords
 	batch := &pgx.Batch{}
 	batch.Queue(SearchWordsMemory)
-	batch.Queue(searchAsOfWordsQuery(*parameters.Versions, kinds), searchAsOfWordsArguments(parameters)...).QueryRow(func(row pgx.Row) error {
+	batch.Queue(searchAsOfWordsQuery(*parameters.Versions, kinds, parameters.pairs), searchAsOfWordsArguments(parameters)...).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&words.standing, &words.bounds, &words.documents, &words.others)
 	})
 	batch.Queue(SearchWordsMemoryReset)
@@ -296,7 +300,7 @@ func (s *Server) rankWordsAtACut(ctx context.Context, tx pgx.Tx, parameters Sear
 func searchAsOfWordsArguments(parameters SearchParameters) []any {
 	arguments := append([]any{parameters.Text, parameters.projectArgument(), contracts.SearchKindDepth, parameters.queryReading().FirstTerm()},
 		searchQOpenerArguments(parameters)...)
-	return append(arguments, refs.VisibilityArg(parameters.Who), access.VisibilityArgument(parameters.Viewer))
+	return parameters.pairs.addedTo(append(arguments, refs.VisibilityArg(parameters.Who), access.VisibilityArgument(parameters.Viewer)))
 }
 
 var searchAsOfWordsHeld = `text_standing as materialized (
@@ -565,16 +569,16 @@ page as (
     ) shown_comment on true
 )`
 
-func searchAsOfQuery(versions store.TextVersions, ranksFirst bool, kinds SearchKinds) string {
-	return searchAsOfKeywordQuery(versions, ranksFirst, kinds, false)
+func searchAsOfQuery(versions store.TextVersions, ranksFirst bool, kinds SearchKinds, pairs searchWordPairs) string {
+	return searchAsOfKeywordQuery(versions, ranksFirst, kinds, false, pairs)
 }
 
-func searchAsOfKeywordQuery(versions store.TextVersions, ranksFirst bool, kinds SearchKinds, inline bool) string {
+func searchAsOfKeywordQuery(versions store.TextVersions, ranksFirst bool, kinds SearchKinds, inline bool, pairs searchWordPairs) string {
 	legs := searchAsOfKeywordLegs(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds())
 	if ranksFirst {
 		legs = "select * from (" + legs + ") kept\n  union all\n" + searchAsOfBoundedTail
 	}
-	return searchQOpener(9, inline) + searchAsOfVersions(versions, ranksFirst, searchSeenParam, kinds) +
+	return searchQOpener(9, inline) + searchAsOfVersions(versions, ranksFirst, searchSeenParam, kinds, pairs) +
 		searchQueryBodyReading(legs, searchFusedSQL, kinds.exclusion(), searchAsOfTexts, searchAsOfShown, searchSeenParam)
 }
 

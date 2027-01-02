@@ -44,6 +44,7 @@ type SearchParameters struct {
 	Display        bool        `json:"-" dispatch:"private"`
 	ownKeys        []string
 	stopWordsOnly  bool
+	pairs          searchWordPairs
 	Reading        *searchReading      `json:"-" dispatch:"private"`
 	Engine         *searchEngine       `json:"-" dispatch:"private"`
 	Versions       *store.TextVersions `json:"-" dispatch:"private"`
@@ -308,7 +309,7 @@ func searchQOpenerArguments(parameters SearchParameters) []any {
 func searchQueryArguments(ctx context.Context, parameters SearchParameters) []any {
 	arguments := append(searchQueryBase(parameters), searchQOpenerArguments(parameters)...)
 	arguments = append(arguments, refs.VisibilityArg(parameters.Who), access.VisibilityArgument(parameters.Viewer))
-	return appendSearchOrigins(ctx, arguments, parameters.Trees)
+	return parameters.pairs.addedTo(appendSearchOrigins(ctx, arguments, parameters.Trees))
 }
 
 func searchMeaningQueryArguments(ctx context.Context, parameters SearchParameters, vector []float32, identity string) []any {

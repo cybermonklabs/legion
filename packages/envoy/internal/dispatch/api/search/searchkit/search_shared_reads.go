@@ -271,6 +271,6 @@ func searchAsOfHeldPageQuery(versions store.TextVersions, kinds SearchKinds) str
 `)
 		}
 	}
-	return searchQOpener(searchOwnKeysParam, true) + searchAsOfMeaningTexts(versions, true, kinds) + held.String() +
+	return searchQOpener(searchOwnKeysParam, true) + searchAsOfMeaningTexts(versions, true, kinds, nil) + held.String() +
 		searchAsOfMeaningPage(searchAsOfLiteral(versions), true, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
 }

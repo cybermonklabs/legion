@@ -207,7 +207,34 @@ var SearchAsOfLiteralForTest = searchAsOfLiteral
 
 var SearchAsOfPostFiltersForTest = searchAsOfPostFilters
 
-var SearchAsOfQueryForTest = searchAsOfQuery
+func SearchAsOfQueryForTest(versions store.TextVersions, ranksFirst bool, kinds SearchKinds) string {
+	return searchAsOfQuery(versions, ranksFirst, kinds, nil)
+}
+
+// SearchAsOfQueryByPairsForTest is the statement of a search whose text PostgreSQL reads as the tsquery query, where the
+// index of the word pairs stands.
+func SearchAsOfQueryByPairsForTest(versions store.TextVersions, ranksFirst bool, kinds SearchKinds, query string) string {
+	return searchAsOfQuery(versions, ranksFirst, kinds, searchWordPairsOf(query))
+}
+
+// SearchWordPairsForTest is the condition by which a search for the tsquery query takes the rows of v, with its one
+// argument at param. It answers false where the search does not use the pairs.
+func SearchWordPairsForTest(query string, param int) (condition string, arguments []any, paired bool) {
+	pairs := searchWordPairsOf(query)
+	return pairs.condition(param), pairs.addedTo(nil), pairs != nil
+}
+
+func SearchAsOfMeaningQueryForTest(versions store.TextVersions, ranksFirst bool, kinds SearchKinds) string {
+	return searchAsOfMeaningQuery(versions, ranksFirst, kinds, nil)
+}
+
+func SearchAsOfMeaningScopedQueryForTest(versions store.TextVersions, ranksFirst bool, kinds SearchKinds) string {
+	return searchAsOfMeaningScopedQuery(versions, ranksFirst, kinds, nil)
+}
+
+func SearchAsOfWordsQueryForTest(versions store.TextVersions, kinds SearchKinds) string {
+	return searchAsOfWordsQuery(versions, kinds, nil)
+}
 
 const SearchAsOfRankedPageForTest = searchAsOfRankedPage
 
@@ -633,10 +660,7 @@ var (
 	RelatedTermSetSQLForTest                 = relatedTermSetSQL
 	RelatedTermShownCountsSQLForTest         = relatedTermShownCountsSQL
 	RelatedTermShownSetSQLForTest            = relatedTermShownSetSQL
-	SearchAsOfMeaningQueryForTest            = searchAsOfMeaningQuery
-	SearchAsOfMeaningScopedQueryForTest      = searchAsOfMeaningScopedQuery
 	SearchAsOfWordsArgumentsForTest          = searchAsOfWordsArguments
-	SearchAsOfWordsQueryForTest              = searchAsOfWordsQuery
 	SearchProjectScopeOfOwnedReadableForTest = searchProjectScope.ofOwnedReadable
 	SearchReadsAfterPageForTest              = searchReads.afterPage
 	SearchTraceEmbedCallsForTest             = (*SearchTrace).embedCalls

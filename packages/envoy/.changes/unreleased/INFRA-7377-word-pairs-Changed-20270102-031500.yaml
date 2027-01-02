@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  A search at a past time for words in quotes, or for a word with a hyphen, opens fewer texts. A new index,
+  `search_text_versions_word_pairs`, finds the comments, asks and messages whose neighbouring words are those of
+  the phrase. Before, the search opened every text that held the words anywhere. The answers stay the same.
+  Issues and documents are found as before. Where `search_text_versions` is larger than the migration builds in
+  place, a process with the `worker` role builds the index after the release, and searches use it once it is
+  built. Each new comment, ask or message then writes its pairs of words into the index, and the index takes
+  space of its own in the database.
+time: 2027-01-02T03:15:00Z
+custom:
+  Issue: INFRA-7377

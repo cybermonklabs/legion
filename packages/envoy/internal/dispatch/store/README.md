@@ -1711,6 +1711,15 @@ A search with quotes, an OR or an excluded word keeps the rows that meet its con
 Where it ranks by every word that the condition asks for, a row that meets the condition holds such a word, and PostgreSQL drops the second test while it plans.
 That test opens the stored word list of each row. A condition without an order of words is answered by the index by words alone, and a phrase has opened the list once already.
 
+### A phrase at a past time
+
+A search at a past time finds the comments, asks and messages that can hold a phrase by their pairs of neighbouring words (`search_text_versions_word_pairs`, `word_pairs`), and then tests each of them by the whole query, as without that index.
+It asks the index only once the catalog reads it as built, and until then opens every text that holds the words, with the same answer.
+Do not replace `word_pairs` in place: the index holds the numbers that the function gave when each row was written, so a search would lose answers without an error.
+The statement that asks the index runs with 64 MB of `work_mem`.
+Where the list of found rows does not fit in that memory, PostgreSQL keeps only their pages and computes `word_pairs` again for every text on them, and such a search can take minutes.
+64 MB holds the rows of about 1,000,000 pages, which are 8 GB of the table without its long texts.
+
 ### The pages of a phrase after a restart
 
 A search with quotes tests the words of every row that holds them all, and long texts lie apart from the table, so it can read hundreds of thousands of pages.

@@ -4,11 +4,15 @@ package search_test
 
 import (
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"text/tabwriter"
 
@@ -19,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -132,6 +138,291 @@ func TestAQueryWithNoIndexablePartAtACutFindsTheVersionsThenWithoutTheWord(t *te
 	requirePhraseHits(t, w, query, &cut, cases)
 }
 
+type wordPairsCase struct {
+	name, q string
+	paired  bool
+}
+
+var wordPairsCases = []wordPairsCase{
+	{"a phrase", `"copper lantern whistle"`, true},
+	{"two phrases", `"copper lantern" "quay steps"`, true},
+	{"a phrase and a word", `"copper lantern" harbor`, true},
+	{"phrases with OR", `"lantern whistle" OR "quay steps"`, true},
+	{"a phrase OR a word", `"copper lantern" OR harbor`, true},
+	{"a phrase without another", `"copper lantern" -"quay steps"`, true},
+	{"only an excluded phrase", `-"copper lantern"`, false},
+	{"a phrase OR an excluded one", `"quay steps" OR -"copper lantern"`, false},
+	{"a small word left out", `"lantern of whistle"`, false},
+	{"a word with a hyphen", `north-west`, true},
+	{"one word twice in a row", `"knock knock"`, true},
+	{"a word at more than 255 places", `"landing ferry"`, true},
+	{"a place above 16,383", `"anchor buoy"`, true},
+	{"from an issue's title into its spec", `"rusty hinge squeaks"`, true},
+	{"in a replaced version of an issue", `"gilded compass"`, true},
+}
+
+type wordPairsSearch struct {
+	target string
+	cut    asof.Cut
+}
+
+func (w *searchAtCutWorld) answersOf(t *testing.T, searches map[string]wordPairsSearch) map[string]map[string]any {
+	t.Helper()
+	const atOnce = 2
+	names := slices.Sorted(maps.Keys(searches))
+	responses := make([]*httptest.ResponseRecorder, len(names))
+	var searching sync.WaitGroup
+	for first := range atOnce {
+		searching.Go(func() {
+			for index := first; index < len(names); index += atOnce {
+				responses[index] = apitest.DispatchRequest(t, w.handler, http.MethodGet, searches[names[index]].target, nil, "alice")
+			}
+		})
+	}
+	searching.Wait()
+	answers := map[string]map[string]any{}
+	for index, name := range names {
+		answer := answerAtCut(t, searches[name].target, searches[name].cut, responses[index]).raw
+		delete(answer, "took_ms")
+		delete(answer, "search_id")
+		answers[name] = answer
+	}
+	return answers
+}
+
+func answersThatDiffer(answers, want map[string]map[string]any) []string {
+	var differ []string
+	for _, name := range slices.Sorted(maps.Keys(answers)) {
+		if !reflect.DeepEqual(answers[name], want[name]) {
+			differ = append(differ, name)
+		}
+	}
+	return differ
+}
+
+// TestASearchAtACutAnswersTheSameByTheWordPairs: an answer that the word pairs lose shows no error.
+//
+// The index of the word pairs brings only texts that can hold the phrase. So each search is compared with the same one
+// after the index is dropped. Three changed functions show that the comparison finds a lost answer, and which searches
+// ask the pairs at all.
+func TestASearchAtACutAnswersTheSameByTheWordPairs(t *testing.T) {
+	t.Parallel()
+	w := newSearchAtCutWorld(t, "PAIRS", "Mend the rusty hinge", "Squeaks by night.\n\nThe gilded compass turns north.\n")
+	elsewhere := apitest.CreateInteractionIssue(t, w.handler, "PAIRSB", "Polish the copper lantern", "Whistle on the quay steps.\n").Key
+	apitest.AsOfWrite(t, w.handler, http.MethodPost, "/api/v1/issues/"+elsewhere+"/comments",
+		map[string]any{"body": "The copper lantern whistle of the other harbor."}, "alice")
+	const shifts = 10
+	var shifted []string
+	for before := range shifts {
+		shifted = append(shifted, w.Comment(t, strings.Repeat("drift ", before)+"copper lantern whistle"))
+	}
+	for _, body := range []string{
+		"The whistle, the lantern and then copper.",
+		"Quay steps hold a copper lantern.",
+		"A copper lantern by the harbor.",
+		"The harbor has quay steps.",
+		"A lantern of whistle wood, and no lantern whistle.",
+		"The north-west gate.",
+		"The west gate, north of here.",
+		"Knock knock at the door.",
+		"Knock at the door, then knock.",
+		"The rusty hinge squeaks.",
+		"A gilded compass.",
+		"landing " + strings.Repeat("ferry ", 300) + "landing",
+	} {
+		w.Comment(t, body)
+	}
+	const lastPlace = 16383
+	long := w.Comment(t, strings.Repeat("zz ", lastPlace-2)+"anchor beacon buoy")
+	message := w.Message(t, "A copper lantern whistle on the quay steps.")
+	apitest.CreateSearchAsk(t, w.handler, w.issue, "Should the copper lantern whistle go?", "Yes", "No")
+
+	var cuts []asof.Cut
+	cut := func() {
+		t.Helper()
+		cuts = append(cuts, w.Cut(t))
+		apitest.AwaitDatabasePast(t, w.database, cuts[len(cuts)-1].Time())
+	}
+	cut()
+	w.Edit(t, "/api/v1/comments/"+shifted[0], "The lantern, the whistle and the copper.")
+	w.Edit(t, "/api/v1/messages/"+message, "The quay steps and a copper whistle.")
+	testserver.EditSpec(t, w.handler, w.issue, []map[string]any{{"op": "replace", "find": "gilded compass", "with": "wooden sextant"}})
+	cut()
+	w.Edit(t, "/api/v1/comments/"+shifted[0], "Quay steps, and a copper lantern whistle.")
+	apitest.AsOfWrite(t, w.handler, http.MethodPatch, "/api/v1/issues/"+w.issue, map[string]any{"title": "Mend the hinge"}, "alice")
+	cut()
+	w.Comment(t, "Another copper lantern whistle.")
+	testserver.EditSpec(t, w.handler, w.issue, []map[string]any{{"op": "replace", "find": "wooden sextant", "with": "gilded compass"}})
+	cut()
+	w.Fill(t, cuts[len(cuts)-1])
+	if _, err := textversions.SweepToEnd(t.Context(), w.database); err != nil {
+		t.Fatalf("take the places of the specs' words out of the replaced versions: %v", err)
+	}
+	var narrowed, pastLast bool
+	if err := w.database.Pool.QueryRow(t.Context(), `select
+		exists (select from public.search_text_versions v where v.kind = 'issue' and v.id = $1
+		          and v.search @@ 'gild & compass' and not v.search @@ 'gild <-> compass'),
+		(select string_agg(word.positions::text, ' ' order by word.lexeme) = '{16382} {16383} {16383}'
+		   from public.search_text_versions v cross join unnest(v.search) word
+		  where v.kind = 'comment' and v.id = $2 and word.lexeme in ('anchor', 'beacon', 'buoy'))`, w.issue, long).Scan(&narrowed, &pastLast); err != nil {
+		t.Fatal(err)
+	}
+	if !narrowed || !pastLast {
+		t.Fatalf("a replaced version of %s lost the places of its spec's words: %t; the last words of %s stand from place 16,382 on: %t; want both",
+			w.issue, narrowed, long, pastLast)
+	}
+
+	search := func(query url.Values, at int) wordPairsSearch {
+		return wordPairsSearch{testserver.WithAsOf(t, "/api/v1/search/results?"+query.Encode(), cuts[at]), cuts[at]}
+	}
+	searches, first := map[string]wordPairsSearch{}, map[string]wordPairsSearch{}
+	var paired []string
+	for _, item := range wordPairsCases {
+		first[item.name] = search(apitest.Keywords(item.q), 0)
+		if item.paired {
+			paired = append(paired, item.name)
+		}
+		for at := range cuts {
+			for _, project := range []string{"", "PAIRS"} {
+				query := apitest.Keywords(item.q)
+				query.Set("project", project)
+				searches[fmt.Sprintf("%s, at cut %d, in project %q", item.name, at+1, project)] = search(query, at)
+			}
+		}
+	}
+	ofAlice := func(query url.Values) url.Values {
+		query.Set("author", "alice")
+		return query
+	}
+	for _, item := range wordPairsCases[:5] {
+		searches[item.name+", of an author"] = search(ofAlice(apitest.Keywords(item.q)), 0)
+		searches[item.name+", by meaning"] = search(meaning(item.q), 0)
+		searches[item.name+", by meaning, of an author"] = search(ofAlice(meaning(item.q)), 0)
+	}
+
+	var function, index string
+	if err := w.database.Pool.QueryRow(t.Context(), `select pg_get_functiondef('public.word_pairs(tsvector, text)'::regprocedure),
+		pg_get_indexdef('public.search_text_versions_word_pairs'::regclass)`).Scan(&function, &index); err != nil {
+		t.Fatal(err)
+	}
+	byPairs := w.answersOf(t, searches)
+	apitest.SeedExec(t, w.database, "no index of the word pairs", `drop index public.search_text_versions_word_pairs`)
+	byWords := w.answersOf(t, searches)
+	for _, name := range answersThatDiffer(byPairs, byWords) {
+		t.Errorf("%s: by the word pairs the answer is\n%v\nwant, as without them,\n%v", name, byPairs[name], byWords[name])
+	}
+	want := w.answersOf(t, first)
+	for name, answer := range want {
+		if found, _ := answer["results"].([]any); len(found) == 0 {
+			t.Errorf("%s: the search at the first cut finds nothing, so it compares nothing", name)
+		}
+	}
+
+	apitest.SeedExec(t, w.database, "the index of the word pairs again", index)
+	for _, control := range []struct {
+		name, old, new string
+		loses          []string
+		only           bool
+	}{
+		{"an issue has its pairs in place of -1", "kind = 'issue'", "false", []string{"in a replaced version of an issue"}, false},
+		{"every tenth pair is left out", "first.place + 1", "first.place + 1 and first.place % 10 <> 0", []string{"a phrase"}, false},
+		{"each text has a number that no other text has", "else array(", "else hashtext(search::text) || array(", paired, true},
+	} {
+		changed := strings.Replace(function, control.old, control.new, 1)
+		if changed == function {
+			t.Fatalf("word_pairs does not hold %q, so the control %q changes nothing:\n%s", control.old, control.name, function)
+		}
+		apitest.SeedExec(t, w.database, control.name, changed)
+		apitest.SeedExec(t, w.database, "its index", `reindex index public.search_text_versions_word_pairs`)
+		lost := answersThatDiffer(w.answersOf(t, first), want)
+		for _, name := range control.loses {
+			if !slices.Contains(lost, name) {
+				t.Errorf("where %s, the search for %s answers the same, so a lost pair does not show", control.name, name)
+			}
+		}
+		if slices.Sort(control.loses); control.only && !slices.Equal(lost, control.loses) {
+			t.Errorf("where %s, the searches %q answer otherwise, want %q: the searches that ask the word pairs", control.name, lost, control.loses)
+		}
+	}
+}
+
+// TestTheWordPairsBringEachTextThatASearchMatches: no list of cases holds each way in which words can stand together.
+//
+// So it asks random questions of random texts of a few words. Each text that matches must be among those that the
+// condition of the word pairs takes, and the condition must leave out texts that hold the words apart.
+func TestTheWordPairsBringEachTextThatASearchMatches(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	const texts, questions, seed = 300, 200, 20
+	random := rand.New(rand.NewPCG(seed, 1))
+	vocabulary := []string{"anchor", "beacon", "quay", "steps", "of", "the", "north-west", "ferry-landing", "o'neil"}
+	some := func(most int) string {
+		words := make([]string, 1+random.IntN(most))
+		for index := range words {
+			words[index] = vocabulary[random.IntN(len(vocabulary))]
+		}
+		return strings.Join(words, " ")
+	}
+	kinds, bodies := make([]string, texts), make([]string, texts)
+	for index := range texts {
+		kinds[index], bodies[index] = []string{"comment", "ask", "message", "issue"}[index%4], some(14)
+	}
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(t.Context()) }()
+	if _, err := tx.Exec(t.Context(), `create temporary table texts (kind text, search tsvector, match_search tsvector) on commit drop`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(t.Context(), `insert into texts
+		select kind, made, case when kind = 'issue' and n % 8 = 0 then strip(made) else made end
+		  from unnest($1::text[], $2::text[]) with ordinality as t (kind, body, n) cross join lateral to_tsvector('english', body) made`, kinds, bodies); err != nil {
+		t.Fatal(err)
+	}
+	var asked, matched, leftOut int
+	for range questions {
+		var q strings.Builder
+		for part := range 1 + random.IntN(3) {
+			if part > 0 {
+				q.WriteString([]string{" ", " OR "}[random.IntN(2)])
+			}
+			if random.IntN(4) == 0 {
+				q.WriteByte('-')
+			}
+			if random.IntN(4) == 0 {
+				q.WriteString(vocabulary[random.IntN(len(vocabulary))])
+			} else {
+				q.WriteString(`"` + some(4) + `"`)
+			}
+		}
+		var query string
+		if err := tx.QueryRow(t.Context(), `select websearch_to_tsquery('english', $1)::text`, q.String()).Scan(&query); err != nil {
+			t.Fatal(err)
+		}
+		condition, arguments, paired := searchkit.SearchWordPairsForTest(query, 2)
+		if !paired {
+			continue
+		}
+		asked++
+		var matches, lost, spared int
+		if err := tx.QueryRow(t.Context(), `select count(*) filter (where matches), count(*) filter (where matches and not brought), count(*) filter (where holds and not brought)
+			from (select v.search @@ q.tsq as matches, `+condition+` as brought,
+			             v.match_search @@ regexp_replace(querytree(q.tsq), '<[0-9]*-?>', '&', 'g')::tsquery as holds
+			        from texts v, (select $1::text::tsquery as tsq) q) v`, slices.Concat([]any{query}, arguments)...).Scan(&matches, &lost, &spared); err != nil {
+			t.Fatalf("%s, which PostgreSQL reads as %s: %v", q.String(), query, err)
+		}
+		if lost != 0 {
+			t.Errorf("%s, which PostgreSQL reads as %s, matches %d texts, and the word pairs leave out %d of them", q.String(), query, matches, lost)
+		}
+		matched, leftOut = matched+matches, leftOut+spared
+	}
+	t.Logf("%d of %d questions ask the word pairs; %d texts match them, and the pairs leave out %d that hold the words", asked, questions, matched, leftOut)
+	if asked < questions/4 || matched == 0 || leftOut == 0 {
+		t.Error("the questions decide nothing: want many that ask the pairs, texts that match, and texts that the pairs leave out")
+	}
+}
+
 const (
 	phraseBoundChaff         = 20
 	phraseBoundNeedles       = 1
@@ -224,7 +515,8 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 
 	phrase := `"` + strings.Join(phraseBoundWords[:], " ") + `"`
 	target := "/api/v1/search/results?" + apitest.Keywords(phrase).Encode()
-	atTheCut, err := asof.Bind(searchkit.SearchAsOfQueryForTest(store.TextVersions{Cut: cut.Time()}, true, searchkit.SearchKinds(0)), cut)
+	atTheCut, err := asof.Bind(searchkit.SearchAsOfQueryByPairsForTest(store.TextVersions{Cut: cut.Time()}, true, searchkit.SearchKinds(0),
+		`'copper' <-> 'lantern' <-> 'whistl'`), cut)
 	if err != nil {
 		t.Fatalf("bind searchAsOfQuery to the cut: %v", err)
 	}

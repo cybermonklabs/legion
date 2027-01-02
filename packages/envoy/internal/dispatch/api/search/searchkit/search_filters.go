@@ -44,7 +44,8 @@ const (
 	searchSeenParamUntil        = searchSeenParam + 1
 	searchMeaningSeenParam      = 16
 	searchMeaningSeenParamUntil = searchMeaningSeenParam + 1
-	searchWordsParam            = searchMeaningSeenParam + 4
+	searchParamsFromSeen        = 4
+	searchWordsParam            = searchMeaningSeenParam + searchParamsFromSeen
 )
 
 func searchQOpener(base int, inline bool) string {

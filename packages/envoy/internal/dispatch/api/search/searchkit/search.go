@@ -161,17 +161,19 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 	}
 	parameters.rerank = s.searchMayRerank(parameters) && !parameters.Engine.keysAlone
 	if len(keys) == 0 {
-		const nodesSQL = "select numnode(websearch_to_tsquery('english', " + searchWebsearchText + "))"
 		var nodes int
 		step := trace.start(searchStepNumnode)
 		if parameters.Versions == nil {
 			nodes = parameters.Engine.nodes
 		} else {
-			var lexemes bool
-			err = reads.QueryRow(ctx,
-				nodesSQL+", exists (select from unnest($2::text[]) w where numnode(plainto_tsquery('english', w)) > 0)",
-				parameters.Text, parameters.queryReading().words).Scan(&nodes, &lexemes)
+			var lexemes, pairsStand bool
+			var query string
+			err = reads.QueryRow(ctx, searchAsOfReadingSQL, parameters.Text, parameters.queryReading().words).
+				Scan(&nodes, &lexemes, &query, &pairsStand)
 			parameters.stopWordsOnly = !lexemes
+			if pairsStand {
+				parameters.pairs = searchWordPairsOf(query)
+			}
 		}
 		step.endWith(ctx, err)
 		if err != nil {
@@ -382,7 +384,7 @@ func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParamete
 	pageStarted := clock.Now()
 	var rows pgx.Rows
 	if parameters.Versions != nil {
-		rows, err = s.queryAtACut(ctx, tx, bound, statement, arguments)
+		rows, err = s.queryAtACut(ctx, tx, bound, parameters.pairs != nil, statement, arguments)
 	} else {
 		rows, err = querySearchPage(ctx, tx, parameters, read, statement, arguments, 0)
 	}
@@ -408,10 +410,10 @@ func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParamete
 
 func (p SearchParameters) keywordStatement() string {
 	if p.wordsAloneAtACut() && !p.KeywordsOnly {
-		return searchAsOfKeywordQuery(*p.Versions, p.ranksFirstAtACut(), p.Kinds, true)
+		return searchAsOfKeywordQuery(*p.Versions, p.ranksFirstAtACut(), p.Kinds, true, p.pairs)
 	}
 	if p.Versions != nil {
-		return searchAsOfQuery(*p.Versions, p.ranksFirstAtACut(), p.Kinds)
+		return searchAsOfQuery(*p.Versions, p.ranksFirstAtACut(), p.Kinds, p.pairs)
 	}
 	statements := p.pageStatements()
 	switch several, until := p.projectScope() == searchSeveralProjects, p.Until != nil; {
@@ -571,6 +573,8 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 			}
 			if ranksFirst {
 				arguments = append(arguments, words.encoded())
+			} else {
+				arguments = parameters.pairs.addedTo(arguments)
 			}
 		}
 		if queue != nil {
@@ -603,7 +607,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	case meaning && shared != nil:
 		rows, err = shared.readPage(ctx, words)
 	case parameters.Versions != nil:
-		rows, err = s.queryAtACut(ctx, tx, left, statement, arguments)
+		rows, err = s.queryAtACut(ctx, tx, left, parameters.pairs != nil && !(meaning && ranksFirst), statement, arguments)
 	default:
 		var statementLimit time.Duration
 		if meaning {
@@ -643,14 +647,22 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	return response, nil
 }
 
-func (s *Server) queryAtACut(ctx context.Context, tx pgx.Tx, bound time.Duration, statement string, arguments []any) (pgx.Rows, error) {
+func (s *Server) queryAtACut(ctx context.Context, tx pgx.Tx, bound time.Duration, readsPairs bool, statement string, arguments []any) (pgx.Rows, error) {
+	settings := []string{store.StatementTimeoutSetting(bound)}
+	if readsPairs {
+		settings = append(settings, SearchWordsMemory)
+	}
 	batch := &pgx.Batch{}
-	batch.Queue(store.StatementTimeoutSetting(bound))
+	for _, setting := range settings {
+		batch.Queue(setting)
+	}
 	batch.Queue(statement, arguments...)
 	results := s.SendInOneTrip(ctx, tx, batch)
-	if _, err := results.Exec(); err != nil {
-		_ = results.Close()
-		return nil, err
+	for range settings {
+		if _, err := results.Exec(); err != nil {
+			_ = results.Close()
+			return nil, err
+		}
 	}
 	rows, err := results.Query()
 	if err != nil {
@@ -693,9 +705,9 @@ func meaningShapeAtACut(parameters SearchParameters) string {
 func meaningStatementAtACut(parameters SearchParameters) (statement, shape string) {
 	versions, ranksFirst, shape := *parameters.Versions, parameters.ranksFirstAtACut(), meaningShapeAtACut(parameters)
 	if parameters.Project != "" {
-		return searchAsOfMeaningScopedQuery(versions, ranksFirst, parameters.Kinds), shape
+		return searchAsOfMeaningScopedQuery(versions, ranksFirst, parameters.Kinds, parameters.pairs), shape
 	}
-	return searchAsOfMeaningQuery(versions, ranksFirst, parameters.Kinds), shape
+	return searchAsOfMeaningQuery(versions, ranksFirst, parameters.Kinds, parameters.pairs), shape
 }
 
 //carry:part search_rows.go

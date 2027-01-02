@@ -505,7 +505,7 @@ func (m *searchMemory) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data
 		if set, found := strings.CutPrefix(queued.SQL, "set local work_mem = "); found {
 			given = strings.Trim(set, "'")
 		}
-		for _, statement := range []struct{ name, part string }{{"the words", wordsStatement}, {"the page", "::json->'standing'"}} {
+		for _, statement := range []struct{ name, part string }{{"the words", wordsStatement}, {"the page", "::json->'standing'"}, {"the word pairs", "word_pairs(v.match_search"}} {
 			if strings.Contains(queued.SQL, statement.part) {
 				m.mu.Lock()
 				m.given = append(m.given, statement.name+" with "+given)
@@ -535,6 +535,40 @@ func TestASearchAtACutGivesItsLargerMemoryToItsWordsAlone(t *testing.T) {
 	defer memory.mu.Unlock()
 	if want := []string{"the words with 64MB", "the page with " + usual}; usual == "64MB" || !slices.Equal(memory.given, want) {
 		t.Errorf("a search at a cut ran %q on a server that gives %s, want %q", memory.given, usual, want)
+	}
+}
+
+// TestASearchAtACutReadsTheWordPairsWithItsLargerMemory: where the rows that an index brings do not fit in memory,
+// PostgreSQL computes the word pairs of each text on their pages again, and the search then takes minutes.
+func TestASearchAtACutReadsTheWordPairsWithItsLargerMemory(t *testing.T) {
+	t.Parallel()
+	memory := &searchMemory{StatementCounter: &apitest.StatementCounter{}}
+	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: memory}, "ASPAIR", "Trim "+searchAtCutQuery, "The trimming notes.")
+	cut := w.Cut(t)
+	w.Fill(t, cut)
+	apitest.AwaitDatabasePast(t, w.database, cut.Time().Add(time.Millisecond))
+	var usual string
+	if err := w.database.Pool.QueryRow(t.Context(), "show work_mem").Scan(&usual); err != nil {
+		t.Fatal(err)
+	}
+	phrase := `"trim ` + searchAtCutQuery + `"`
+	for name, query := range map[string]url.Values{
+		"by keywords alone":        apitest.Keywords(phrase),
+		"by meaning, of an author": {"q": {phrase}, "author": {"alice"}},
+	} {
+		memory.mu.Lock()
+		memory.given = nil
+		memory.mu.Unlock()
+		target := testserver.WithAsOf(t, "/api/v1/search/results?"+query.Encode(), cut)
+		if response := apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, "alice"); response.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%.600s", target, response.Code, response.Body.String())
+		}
+		memory.mu.Lock()
+		given := slices.Clone(memory.given)
+		memory.mu.Unlock()
+		if want := []string{"the word pairs with 64MB"}; usual == "64MB" || !slices.Equal(given, want) {
+			t.Errorf("a search for a phrase at a cut %s ran %q on a server that gives %s, want %q", name, given, usual, want)
+		}
 	}
 }
 

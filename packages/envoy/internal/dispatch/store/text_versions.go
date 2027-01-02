@@ -90,7 +90,9 @@ func (p TextVersionParts) Whole() string {
 // query's querytree with each phrase operator made & (lexemes, & and |), as the whole one does: a
 // search at a past time matches match_search by the words alone through the index
 // (api.searchAsOfQueryWords) and keeps and ranks the rows whose search matches the query, unless
-// its querytree is T, which it tests on search with no index read. The mark and av.search are
+// its querytree is T, which it tests on search with no index read. For a phrase it asks match_search
+// for the phrase's pairs of neighbouring words too (word_pairs, migration 20270102031500), but never
+// of an issue: a narrowed row has lost the places of its spec's words. The mark and av.search are
 // each read by a unique key in the select list, as deleted_at is, so a statement that never reads
 // search reads neither, and one that reads it for only some rows (those the index matched, say)
 // reads them for those rows alone. The mark, its row and the vector it names are read in one

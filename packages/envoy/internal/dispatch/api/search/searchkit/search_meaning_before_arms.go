@@ -215,16 +215,16 @@ func relatedOtherProjectsArguments(vector []float32, project, identity string, v
 		refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer)}
 }
 
-func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, kinds SearchKinds) string {
-	return searchAsOfMeaningQueryWithin(versions, ranksFirst, meaningEveryProject, kinds)
+func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, kinds SearchKinds, pairs searchWordPairs) string {
+	return searchAsOfMeaningQueryWithin(versions, ranksFirst, meaningEveryProject, kinds, pairs)
 }
 
-func searchAsOfMeaningScopedQuery(versions store.TextVersions, ranksFirst bool, kinds SearchKinds) string {
-	return searchAsOfMeaningQueryWithin(versions, ranksFirst, meaningOneProject, kinds)
+func searchAsOfMeaningScopedQuery(versions store.TextVersions, ranksFirst bool, kinds SearchKinds, pairs searchWordPairs) string {
+	return searchAsOfMeaningQueryWithin(versions, ranksFirst, meaningOneProject, kinds, pairs)
 }
 
-func searchAsOfMeaningQueryWithin(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, kinds SearchKinds) string {
-	return searchQOpener(12, true) + searchAsOfMeaningTexts(versions, ranksFirst, kinds) +
+func searchAsOfMeaningQueryWithin(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, kinds SearchKinds, pairs searchWordPairs) string {
+	return searchQOpener(12, true) + searchAsOfMeaningTexts(versions, ranksFirst, kinds, pairs) +
 		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
 }
 
