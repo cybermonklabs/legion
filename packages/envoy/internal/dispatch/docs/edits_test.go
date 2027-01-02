@@ -91,7 +91,7 @@ func TestApplyOpsReportsABatchThatWroteUpdatesAndNoMarkdownAsUnchanged(t *testin
 
 func TestABatchCountsAnOperationThatOnlyDropsAnAnchorMarkAsAChange(t *testing.T) {
 	t.Parallel()
-	tree, err := parseInput("Keep anchored words here, and anchored words there.\n\nA block of the same id.\n")
+	tree, err := parseInput("- Keep anchored words here, and anchored words there.\n- A block of the same id.\n")
 	if err != nil {
 		t.Fatal(err)
 	}

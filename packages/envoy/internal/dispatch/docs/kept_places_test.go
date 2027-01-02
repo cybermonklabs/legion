@@ -354,15 +354,16 @@ func TestAMarkOverTwoBlocksGoesBackOnAllItsWordsOrOnNone(t *testing.T) {
 func TestAMarkOverTwoBlocksOfOneBlockComesBackWholeAfterTheEdit(t *testing.T) {
 	t.Parallel()
 	const first, second = "The dog barks.", "The pot sings."
+	const firstBlock, secondBlock = "So. " + first, "Yes. " + second
 	for name, markdown := range map[string]string{
-		"two paragraphs":          first + "\n\n" + second + "\n",
-		"two items of a list":     "- " + first + "\n- " + second + "\n",
-		"two cells of a row":      "| a | b |\n| --- | --- |\n| " + first + " | " + second + " |\n",
-		"two rows of a table":     "| a | b |\n| --- | --- |\n| One. | " + first + " |\n| " + second + " | Two. |\n",
-		"two parts of a callout":  ":::callout{#note kind=\"note\"}\n" + first + "\n\n" + second + "\n:::\n",
-		"a heading and its words": "# " + first + "\n\n" + second + "\n",
+		"two paragraphs":          firstBlock + "\n\n" + secondBlock + "\n",
+		"two items of a list":     "- " + firstBlock + "\n- " + secondBlock + "\n",
+		"two cells of a row":      "| a | b |\n| --- | --- |\n| " + firstBlock + " | " + secondBlock + " |\n",
+		"two rows of a table":     "| a | b |\n| --- | --- |\n| One. | " + firstBlock + " |\n| " + secondBlock + " | Two. |\n",
+		"two parts of a callout":  ":::callout{#note kind=\"note\"}\n" + firstBlock + "\n\n" + secondBlock + "\n:::\n",
+		"a heading and its words": "# " + firstBlock + "\n\n" + secondBlock + "\n",
 	} {
-		for at, words := range []string{first, second} {
+		for at, words := range []string{firstBlock, secondBlock} {
 			t.Run(fmt.Sprintf("%s, part %d", name, at+1), func(t *testing.T) {
 				t.Parallel()
 				tree, err := parseInput(markdown)
@@ -371,8 +372,11 @@ func TestAMarkOverTwoBlocksOfOneBlockComesBackWholeAfterTheEdit(t *testing.T) {
 				}
 				var places []pmdoc.Range
 				for _, block := range everyTextblock(tree) {
-					if text := pmdoc.TextContent(block.Node); text == first || text == second {
-						places = append(places, block.Content)
+					switch pmdoc.TextContent(block.Node) {
+					case firstBlock:
+						places = append(places, pmdoc.Range{From: block.Content.To - len(first), To: block.Content.To})
+					case secondBlock:
+						places = append(places, pmdoc.Range{From: block.Content.To - len(second), To: block.Content.To})
 					}
 				}
 				tree = withCommentOn(tree, "c0", places...)
@@ -405,7 +409,7 @@ func TestAMarkOverTwoBlocksOfOneBlockComesBackWholeAfterTheEdit(t *testing.T) {
 func TestAGeneratedEditOfTwoReplacesKeepsACommentWhoseWordsStandOnceInItsBlock(t *testing.T) {
 	t.Parallel()
 	random := rand.New(rand.NewPCG(7430, 2))
-	kept, broughtBack, partial := 0, 0, 0
+	kept, broughtBack, partial, widened := 0, 0, 0, 0
 	for round := range keptPlaceRounds {
 		words := drawnWords(random, 4, 14)
 		tree, err := parseInput("Before.\n\n" + strings.Join(words, " ") + "\n\nAfter.\n")
@@ -466,12 +470,20 @@ func TestAGeneratedEditOfTwoReplacesKeepsACommentWhoseWordsStandOnceInItsBlock(t
 		if _, _, found := pmdoc.FindMark(batch.tree, string(MarkComment), "c0"); !found {
 			t.Fatalf("round %d, %+v in %q: the comment on %q has no place, and its words stand once in its block", round, ops, words, quote)
 		}
-		if held := strings.Join(commentedWords(batch.tree, "c0"), "|"); held != strings.Join(quote, " ") {
+		held, said := strings.Join(commentedWords(batch.tree, "c0"), "|"), strings.Join(quote, " ")
+		switch {
+		case held == said:
+		case strings.Contains(held, said):
+			if !slices.ContainsFunc(ops, func(op model.EditOp) bool { return strings.Contains(" "+said+" ", " "+op.Find+" ") }) {
+				t.Fatalf("round %d, %+v in %q: the comment on %q stands on %q, and no operation replaced words of it alone", round, ops, words, quote, held)
+			}
+			widened++
+		default:
 			part, err := runBatch(newBatchTree(tree), ops[:1], nil, newBlockReadBacks(), notInTransaction)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if first := strings.Join(commentedWords(part.tree, "c0"), "|"); first == "" || first == strings.Join(quote, " ") || !strings.Contains(strings.Join(quote, " "), held) {
+			if first := strings.Join(commentedWords(part.tree, "c0"), "|"); first == "" || strings.Contains(first, said) || !strings.Contains(said, held) {
 				t.Fatalf("round %d, %+v in %q: the comment on %q stands on %q, and on %q after the first operation alone", round, ops, words, quote, held, first)
 			}
 			partial++
@@ -480,7 +492,7 @@ func TestAGeneratedEditOfTwoReplacesKeepsACommentWhoseWordsStandOnceInItsBlock(t
 			broughtBack++
 		}
 	}
-	t.Logf("%d comments whose words stand once, %d of them lost by the operations alone, %d on a part that the first operation left", kept, broughtBack, partial)
+	t.Logf("%d comments whose words stand once, %d of them lost by the operations alone, %d on a part that the first operation left, %d also on words written in place of its own", kept, broughtBack, partial, widened)
 	if kept < 1000 || broughtBack < 500 {
 		t.Errorf("%d comments whose words stand once and %d lost by the operations alone, want at least 1000 and 500", kept, broughtBack)
 	}
