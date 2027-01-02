@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  The secrets broker has a new route, `POST /v1/harness-enrollments/{claim}/{nonce}`. A service
+  calls it with its ServiceAccount token and relays one `Proof` header that a pod signed for this
+  exact URL. The broker answers which live pod enrollment signed the proof: the pod uid, the
+  ServiceAccount and the issuer URL that the pod's token proved, the key thumbprint and the
+  enrollment's epoch (its creation time in Unix microseconds). A later enrollment of the same pod
+  has a higher epoch. The proof is single-use, and its `iat` must be inside the proof skew. The
+  route reads no body. A caller must be in `BROKER_SERVICE_LOGINS` and in the new setting
+  `BROKER_HARNESS_ENROLLMENT_VERIFIERS`, whitespace-separated
+  `system:serviceaccount:<namespace>:<name>` subjects. When that setting is unset, the route refuses
+  every caller with 403 `HARNESS_VERIFIER_NOT_LISTED`. Other refusals: 400 `REQUEST_INVALID`
+  (path shape, a body, or not exactly one `Proof`), 400 `PROOF_INVALID`, 409 `PROOF_REPLAYED`,
+  409 `PROOF_STALE`, 410 `ENROLLMENT_NOT_LIVE` and 410 `ENROLLMENT_NOT_A_POD`.
+time: 2027-01-02T05:26:17Z
+custom:
+  Issue: harness-enrollment-verifier
