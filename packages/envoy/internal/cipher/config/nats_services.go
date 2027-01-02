@@ -42,6 +42,7 @@ const (
 	NATSConsumerAge       NATSServiceKind = natsgrant.KindConsumerAge
 	NATSConsumerDrill     NATSServiceKind = natsgrant.KindConsumerDrill
 	NATSWakeAdvisories    NATSServiceKind = natsgrant.KindWakeAdvisories
+	NATSCutoverOperator   NATSServiceKind = natsgrant.KindCutoverOperator
 	NATSCatchupStore      NATSServiceKind = natsgrant.KindCatchupStore
 	NATSCatchupAnswer     NATSServiceKind = natsgrant.KindCatchupAnswer
 	NATSCaptureRead       NATSServiceKind = natsgrant.KindCaptureRead
@@ -63,7 +64,7 @@ var natsServiceMachines = map[NATSServiceKind]bool{
 	NATSCatchupStore: false, NATSCatchupAnswer: false, NATSFanout: false, NATSFanoutAnswer: false,
 	NATSProofFrontier: false, NATSStepDown: false, NATSOSSVFind: false, NATSOSSVFindConsumers: false,
 	NATSOperator: false, NATSProbe: false, NATSTopology: false, NATSConsumerAge: false,
-	NATSConsumerDrill: false, NATSWakeAdvisories: false, NATSCaptureRead: false, NATSSessionMove: false, NATSRoleService: false,
+	NATSConsumerDrill: false, NATSWakeAdvisories: false, NATSCutoverOperator: false, NATSCaptureRead: false, NATSSessionMove: false, NATSRoleService: false,
 	NATSRoleStorage: false, NATSConnectionCut: false,
 	NATSAuditRead: false, NATSAuditDrill: false, NATSAuditDrillControl: false,
 	NATSBrokerWake: false, NATSSessionWatch: false,
@@ -83,7 +84,7 @@ func (kind NATSServiceKind) RequiresKubernetes() bool {
 
 func onlyOne(kind NATSServiceKind) bool {
 	switch kind {
-	case NATSOperator, NATSProbe, NATSProofFrontier, NATSConsumerDrill, NATSFanout, NATSFanoutAnswer, NATSSessionWatch:
+	case NATSOperator, NATSProbe, NATSProofFrontier, NATSConsumerDrill, NATSFanout, NATSFanoutAnswer, NATSSessionWatch, NATSCutoverOperator:
 		return true
 	}
 	return false
@@ -307,6 +308,8 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 			return NATSService{}, fmt.Errorf("%s entry %q scopes fan-out to exchange projects; it serves every project's sessions, so write *", NATSServicesVariable, text)
 		case NATSSessionWatch:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the session watch to its exchange projects, which its grant cannot be held to: its durable reads the shared wake subject, which carries every project's wakes, and it reads which projects are private, so write *", NATSServicesVariable, text)
+		case NATSCutoverOperator:
+			return NATSService{}, fmt.Errorf("%s entry %q holds the cutover operator to its exchange projects, which its grant cannot be held to: it asks each Dispatch worker, which serves every project, so write *", NATSServicesVariable, text)
 		case NATSOperator, NATSProbe:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the %s to its exchange projects, which its grant cannot be held to: it reaches no project's messages and no project scope can hold a stream create, so write *", NATSServicesVariable, text, entry.Kind)
 		}

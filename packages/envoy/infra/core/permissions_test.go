@@ -408,3 +408,33 @@ func TestListenerBucketsHoldNoTaskBucket(t *testing.T) {
 	t.Parallel()
 	require.NotContains(t, bus.ListenerBuckets(), legiontasks.Bucket)
 }
+
+// TestTheStaticDispatchUserHoldsTheStagedRights: the hub's static dispatch user holds what the auth
+// service gives a dispatch entry beyond Dispatch (natsgrant.DispatchStaged), among them the marked
+// expiry notice, which the listener beside Dispatch writes when it signs in with Dispatch's seed, the
+// reads of the notices' durable and the question about a mailbox's floor with its answers, and it reads
+// no other service's consumer: neither the info of every consumer on the notifications stream nor the
+// session consumers' bucket.
+func TestTheStaticDispatchUserHoldsTheStagedRights(t *testing.T) {
+	t.Parallel()
+	p := core.DispatchPermissions("example-dispatch")
+	staged := natsgrant.DispatchStaged()
+	require.Empty(t, absent(p.Publish.Allow, staged.Publish), "the static dispatch user publishes none of these")
+	require.Empty(t, absent(p.Subscribe.Allow, staged.Subscribe), "the static dispatch user subscribes to none of these")
+	require.Contains(t, p.Publish.Allow, "envoy.dispatch.marked-expiry.v1")
+	require.Contains(t, p.Publish.Allow, "envoy.dispatch.historical-mail-floor.v1")
+	require.Contains(t, p.Subscribe.Allow, "envoy.dispatch.historical-mail-floor-reply.*")
+	for _, read := range []string{"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*", "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers"} {
+		require.NotContains(t, p.Publish.Allow, read, "the static dispatch user reads another service's consumer")
+	}
+}
+
+func absent(have, want []string) []string {
+	var missing []string
+	for _, entry := range want {
+		if !slices.Contains(have, entry) {
+			missing = append(missing, entry)
+		}
+	}
+	return missing
+}
