@@ -5,6 +5,7 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -59,6 +60,10 @@ var (
 	storedHeadsTables = []string{
 		"branch_commits", "commit_holds", "commit_pull_reads", "merge_bot_pull_request_claims", "pull_request_former_heads", "pull_request_heads", "pull_request_link_reads",
 	}
+	refusedTables = []string{
+		"applied_deliveries", "branch_commits", "check_states_owed", "commit_holds", "commit_pull_reads", "merge_window_repositories", "project_repository_ids",
+		"pull_request_link_reads", "repository_default_branches", "workflow_task_pull_requests",
+	}
 )
 
 type storedHeadsRig struct {
@@ -82,6 +87,9 @@ func newStoredHeadsRig(t *testing.T, at time.Time) *storedHeadsRig {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
 	storetest.CloseTables(t, &store.Store{Pool: pool}, storedHeadsTables...)
+	if _, err := pool.Exec(ctx, "revoke all on "+strings.Join(refusedTables, ", ")+" from "+store.RequestRole+", "+store.OpenRole); err != nil {
+		t.Fatal(err)
+	}
 	rig := &storedHeadsRig{pool: pool, own: seedHeadIssue(t, ctx, pool, 6), at: at, broker: events.NewBroker(), branches: &Branches{}, attributor: NewAttributor()}
 	seedProjectRepository(t, ctx, pool, hiddenHeadProject, "Private", deliveryRepo)
 	for _, statement := range []string{
@@ -221,6 +229,21 @@ func storedHeadsSteps() []storedHeadsStep {
 		}},
 		{name: "the id of an issue's repository", run: func(ctx context.Context, rig *storedHeadsRig, pool *store.Pool) (any, error) {
 			return IssueRepositoryID(ctx, pool, rig.own)
+		}},
+		{name: "that an issue's project holds the id of its repository", run: func(ctx context.Context, rig *storedHeadsRig, pool *store.Pool) (any, error) {
+			return inTransaction(ctx, pool, func(tx pgx.Tx) (any, error) {
+				held, reason, err := RepositoryIDHeld(ctx, tx, rig.own, testRepositoryID(deliveryRepo))
+				if err == nil && !held {
+					err = errors.New(reason)
+				}
+				return held, err
+			})
+		}},
+		{name: "why an issue's project doesn't hold the id of another repository", run: func(ctx context.Context, rig *storedHeadsRig, pool *store.Pool) (any, error) {
+			return inTransaction(ctx, pool, func(tx pgx.Tx) (any, error) {
+				_, reason, err := RepositoryIDHeld(ctx, tx, rig.own, testRepositoryID(openHeadRepo))
+				return reason, err
+			})
 		}},
 		{name: "whether GitHub's events arrive", run: func(ctx context.Context, _ *storedHeadsRig, pool *store.Pool) (any, error) {
 			return PullRequestEventsArrive(ctx, pool)
@@ -373,9 +396,9 @@ func runStoredHeadsSteps(t *testing.T, ctx context.Context, rig *storedHeadsRig,
 // TestStoredHeadsAnswerAndStoreTheSameOnTheRequestPool runs each function that reads or writes the stored pull request heads
 // and commit pulls for three viewers in each state of row security, and wants the answers and the rows that the system pool
 // gives. One repository is a hidden project's and holds pull requests of the viewer's own issue and of a hidden one. The other
-// is a project's that the viewer sees. Only the functions marked with namesHidden may name the hidden issue, and their callers
-// put that name into no answer. The comparison leaves out the three columns of an event that say whose request wrote it, which
-// no reader of an issue's event depends on.
+// is a project's that the viewer sees. Requests have no right on refusedTables. Only the functions marked with namesHidden may
+// name the hidden issue, and their callers put that name into no answer. The comparison leaves out the three columns of an
+// event that say whose request wrote it, which no reader of an issue's event depends on.
 func TestStoredHeadsAnswerAndStoreTheSameOnTheRequestPool(t *testing.T) {
 	t.Parallel()
 	at := time.Now().UTC().Truncate(time.Second)
