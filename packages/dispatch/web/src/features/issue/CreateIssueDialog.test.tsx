@@ -15,7 +15,7 @@ import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError, type WriteBounds } from "../../api/client";
-import type { CreateIssueInput, Issue, Project } from "../../api/types";
+import type { CreateIssueInput, Issue, ProjectV2 } from "../../api/types";
 import { pressIsArmedOwn } from "../../components/focus-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -26,7 +26,7 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-const projects: Project[] = [
+const projects: ProjectV2[] = [
   {
     created_at: "2026-09-10T00:00:00Z",
     key: "CORE",
@@ -79,7 +79,7 @@ function renderDialog(
   create: (input: CreateIssueInput, bounds: WriteBounds) => Promise<Issue>,
   path = "/",
   onClose = () => {},
-  readProjects: () => Promise<Project[]> = () => Promise.resolve(projects)
+  readProjects: () => Promise<ProjectV2[]> = () => Promise.resolve(projects)
 ): RenderedDialog {
   const listProjects = spyOn(api, "listProjects").mockImplementation(readProjects);
   const relatedItems = spyOn(api, "relatedItems").mockResolvedValue({
@@ -575,7 +575,7 @@ test("the Create issue dialog's Project list holds a text box that narrows the p
 });
 
 test("the Create issue dialog's Project list says its projects are loading, then that they could not be loaded, and never that there are none", async () => {
-  const read = Promise.withResolvers<Project[]>();
+  const read = Promise.withResolvers<ProjectV2[]>();
   const view = renderDialog(
     userEvent.setup(),
     async (input) => issue(input, "CORE-9"),
@@ -604,7 +604,7 @@ test("the Create issue dialog's Project list says its projects are loading, then
 
 test("with no project picked, Create refuses and the dialog files nothing", async () => {
   for (const [state, readProjects] of [
-    ["still being read", () => new Promise<Project[]>(() => {})],
+    ["still being read", () => new Promise<ProjectV2[]>(() => {})],
     ["failed", () => Promise.reject(new Error("projects unreachable"))],
     ["empty", () => Promise.resolve([])],
   ] as const) {

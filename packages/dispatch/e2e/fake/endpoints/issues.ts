@@ -7,7 +7,7 @@ import { frontmatter } from "micromark-extension-frontmatter";
 import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
 
 import type { Result } from "../../../web/src/api/paths";
-import type { ArtifactWithTrees, IssueAskRow, IssueSummary } from "../../../web/src/api/types";
+import type { ArtifactWithTrees, IssueAskRow } from "../../../web/src/api/types";
 import { compareTimestamps } from "../../../web/src/lib/timestamps";
 import {
   type Answer,
@@ -37,6 +37,7 @@ import { issueThreadReads } from "./issue-threads";
 import { issueAskRow, repliesOf } from "./threads";
 
 type IssueMark = Result<"/api/v1/me/issues/{key}/state", "put">;
+type IssueRow = NonNullable<Result<"/api/v2/issues", "get">["items"]>[number];
 
 const issueMarks = new WeakMap<World, Map<string, IssueMark>>();
 
@@ -105,7 +106,7 @@ function tasksOf(text: string | undefined): { done: number; total: number } | nu
 
 const unrouted = { route_holder: null, route_status: null, route_status_reason: null } as const;
 
-type SharedFields = Omit<IssueSummary, "open_asks" | "progress" | keyof typeof unrouted>;
+type SharedFields = Omit<IssueRow, "open_asks" | "progress" | keyof typeof unrouted>;
 
 function sharedFields(world: World, issue: Issue, state: IssueState): SharedFields {
   return {
@@ -175,10 +176,10 @@ function statusPlace(status: string): number {
   return (ISSUE_STATUSES as readonly string[]).indexOf(status);
 }
 
-export function pinnedIssues(world: World): IssueSummary[] {
+export function pinnedIssues(world: World): IssueRow[] {
   return [...marksOf(world)]
     .filter(([, mark]) => mark.pinned)
-    .map(([key]): IssueSummary => {
+    .map(([key]): IssueRow => {
       const issue = heldIssue(world, key);
       return {
         ...sharedFields(world, issue, stateOf(world, issue)),

@@ -12,7 +12,7 @@ import type {
   IssueSummary,
   MyRepliesResponse,
   PrioritiesV2,
-  Project,
+  ProjectV2,
 } from "../api/types";
 import { useAgentWorkspace } from "../features/agent-view/agent-workspace";
 import { AgentWorkspaceNavigation } from "../features/refs/WorkspaceLink";
@@ -86,7 +86,7 @@ function issue(overrides: Partial<IssueSummary> = {}): IssueSummary {
   };
 }
 
-function project(overrides: Partial<Project> = {}): Project {
+function project(overrides: Partial<ProjectV2> = {}): ProjectV2 {
   return {
     created_at: "2026-09-10T00:00:00Z",
     key: "CORE",

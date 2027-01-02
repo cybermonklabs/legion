@@ -9,12 +9,7 @@ import { api, apiErrorMessage, type WriteBounds } from "../../api/client";
 import { findMutations, useKeyedMutationState } from "../../api/pending-writes";
 import { projectDefaultAssigneesQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type {
-  CreateProjectInput,
-  Project,
-  ProjectDefaultAssignee,
-  ProjectV2,
-} from "../../api/types";
+import type { CreateProjectInput, ProjectDefaultAssignee, ProjectV2 } from "../../api/types";
 import { heldField, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { listFieldLabel } from "../../components/list-field-look";
@@ -135,7 +130,7 @@ export function ProjectsSection(): ReactNode {
                     <TableCell>
                       <DefaultRepositoryCell
                         project={candidate.key}
-                        stored={candidate.default_repo ?? null}
+                        stored={candidate.default_repository ?? null}
                       />
                     </TableCell>
                     <TableCell tone="muted">
@@ -538,7 +533,7 @@ function DefaultRepositoryCell({
 }
 
 function useDefaultRepositoryWrite(project: string): ProjectSettingWrite<string | null> {
-  return useProjectSettingWrite<string | null, Project[]>({
+  return useProjectSettingWrite<string | null, ProjectV2[]>({
     label: (repo) =>
       repo === null
         ? `${project}'s default repository cleared`
@@ -549,13 +544,13 @@ function useDefaultRepositoryWrite(project: string): ProjectSettingWrite<string 
     setting: "default-repository",
     store: (rows, saved) =>
       rows?.map((row) =>
-        row.key === saved.key ? withDefaultRepo(row, saved.default_repository) : row
+        row.key === saved.key ? withDefaultRepository(row, saved.default_repository) : row
       ),
     what: "the default repository",
   });
 }
 
-function withDefaultRepo(project: Project, repo: string | undefined): Project {
-  const { default_repo: _previous, ...rest } = project;
-  return repo === undefined ? rest : { ...rest, default_repo: repo };
+function withDefaultRepository(project: ProjectV2, repo: string | undefined): ProjectV2 {
+  const { default_repository: _previous, ...rest } = project;
+  return repo === undefined ? rest : { ...rest, default_repository: repo };
 }

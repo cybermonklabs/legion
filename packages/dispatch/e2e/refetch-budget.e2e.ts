@@ -534,8 +534,8 @@ test("sidebar: an issue event while the sidebar's first reads are in flight disc
     const traffic = watchTraffic(page);
     const reads = {
       pinned: (url: URL) =>
-        url.pathname === "/api/v1/issues" && url.searchParams.get("pinned") === "true",
-      projects: (url: URL) => url.pathname === "/api/v1/projects",
+        url.pathname === "/api/v2/issues" && url.searchParams.get("pinned") === "true",
+      projects: (url: URL) => url.pathname === "/api/v2/projects",
       waitingCount: isCountRead,
     };
     type Read = keyof typeof reads;
@@ -605,7 +605,7 @@ test("pin: a pin from another tab shows in this tab's sidebar within 2 s with on
       const url = new URL(request.url());
       if (
         request.method() === "GET" &&
-        url.pathname === "/api/v1/issues" &&
+        url.pathname === "/api/v2/issues" &&
         url.searchParams.get("pinned") === "true"
       ) {
         pinnedReads += 1;
@@ -818,7 +818,7 @@ test("project default: a project's default moved to this reader reads her Inbox 
 
 // The Board draws each column from `GET /api/v2/projects/{key}/issues`, one read for a cell's
 // page and one for its count (`web/src/api/board-reads.ts`). The project page's table reads
-// `GET /api/v1/issues?project=`, which no Board column sends, so a counter on that path counts
+// `GET /api/v2/issues?project=`, which no Board column sends, so a counter on that path counts
 // none of the Board's reads whatever the Board does. The floor below, not the ceiling, is what
 // keeps this row able to fail: the two controls under it move the counter off the Board's path
 // and take the Board off the page, and each must break that floor.

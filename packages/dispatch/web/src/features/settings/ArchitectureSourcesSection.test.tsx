@@ -13,7 +13,7 @@ import { TABLE_SHELL } from "../../__tests__/table-shell";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { projectsQuery } from "../../api/queries";
-import type { ArchitectureSource, Project } from "../../api/types";
+import type { ArchitectureSource, ProjectV2 } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -36,7 +36,7 @@ const architectureSource: ArchitectureSource = {
   repo: "legion/arch",
 };
 
-const core: Project = {
+const core: ProjectV2 = {
   created_at: "2026-09-01T00:00:00Z",
   gated_steps: [],
   key: "CORE",
@@ -509,7 +509,7 @@ async function sourcesOf(
   list: typeof api.listProjectArchitectureSources,
   put: typeof api.putArchitectureSource,
   remove: typeof api.deleteArchitectureSource,
-  projects: Project[] = [core]
+  projects: ProjectV2[] = [core]
 ) {
   const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
   const mocks = [
@@ -822,7 +822,7 @@ test("a refused removal or refresh names its source, and goes once that source l
   }
 });
 
-const ops: Project = { ...core, key: "OPS", name: "Operations" };
+const ops: ProjectV2 = { ...core, key: "OPS", name: "Operations" };
 const opsSource: ArchitectureSource = {
   ...architectureSource,
   project: "OPS",

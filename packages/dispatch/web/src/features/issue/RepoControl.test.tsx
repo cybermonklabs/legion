@@ -17,7 +17,7 @@ import { listOf, openList, pick, pickNamed, rows, textBoxes } from "../../__test
 import { rowsAsTyped, serverTakes } from "../../__tests__/repository-rows";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import type { Issue, IssueDetails, IssueSummary, Project } from "../../api/types";
+import type { Issue, IssueDetails, IssueSummary, ProjectV2 } from "../../api/types";
 import { NOT_OWNER_NAME } from "../../theme/settings-classes";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { NoTooltips } from "../issue-page/NoTooltips";
@@ -93,10 +93,10 @@ const summary: IssueSummary = {
   created_at: issue.created_at,
 };
 
-const projects: Project[] = [
+const projects: ProjectV2[] = [
   {
     created_at: "2026-10-01T00:00:00Z",
-    default_repo: "acme/widgets",
+    default_repository: "acme/widgets",
     gated_steps: [],
     key: "CORE",
     name: "Core",
@@ -105,7 +105,7 @@ const projects: Project[] = [
   },
   {
     created_at: "2026-10-01T00:00:00Z",
-    default_repo: "other/thing",
+    default_repository: "other/thing",
     gated_steps: [],
     key: "OTHER",
     name: "Other",
@@ -114,8 +114,8 @@ const projects: Project[] = [
   },
 ];
 
-const noCoreDefault: Project[] = projects.map(({ default_repo, ...project }) =>
-  project.key === "CORE" ? project : { ...project, default_repo }
+const noCoreDefault: ProjectV2[] = projects.map(({ default_repository, ...project }) =>
+  project.key === "CORE" ? project : { ...project, default_repository }
 );
 
 const detailKey = ["issue", issue.key] as const;
@@ -144,7 +144,7 @@ function CachedControl({ commits }: { commits: Commits<string | null> }): ReactN
 
 function renderControl(
   own: { repo: string | null; resolvedRepo: string | null },
-  listed: Project[] = projects,
+  listed: ProjectV2[] = projects,
   { failFirstRead = false }: { failFirstRead?: boolean } = {}
 ) {
   const listProjects = spyOn(api, "listProjects").mockResolvedValue(listed);
@@ -717,7 +717,7 @@ test("RepoControl shows the item for an issue whose project has no default repos
   );
   try {
     await waitFor(() =>
-      expect(queryClient.getQueryData<Project[]>(["projects"])).toEqual(noCoreDefault)
+      expect(queryClient.getQueryData<ProjectV2[]>(["projects"])).toEqual(noCoreDefault)
     );
     await act(async () => {});
     expect(screen.queryByText("Repository:")).toBeNull();

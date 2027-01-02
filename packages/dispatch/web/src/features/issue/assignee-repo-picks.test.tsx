@@ -20,7 +20,7 @@ import { answerIssuePatches } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import type { DispatchQueryClient } from "../../api/query-client";
-import type { Issue, IssueDetails, Project, UpdateIssueInput } from "../../api/types";
+import type { Issue, IssueDetails, ProjectV2, UpdateIssueInput } from "../../api/types";
 import { writesOf } from "../writes/useWrites";
 import { AssigneeControl } from "./AssigneeControl";
 import { RepoControl } from "./RepoControl";
@@ -30,10 +30,10 @@ const details: IssueDetails = { ...issueDetails, ...issue };
 
 const detailKey = issueQuery(issue.key).queryKey;
 
-const projects: Project[] = [
+const projects: ProjectV2[] = [
   {
     created_at: "2026-10-01T00:00:00Z",
-    default_repo: "acme/widgets",
+    default_repository: "acme/widgets",
     gated_steps: [],
     key: "CORE",
     name: "Core",

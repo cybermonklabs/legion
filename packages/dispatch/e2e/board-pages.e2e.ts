@@ -36,7 +36,9 @@ test("the Board's first load reads pages and counts, not the entire project @pho
       const url = new URL(response.url());
       if (
         url.pathname === "/api/v2/projects/BOARD/issues" ||
-        (url.pathname === "/api/v1/issues" && url.searchParams.get("project") === "BOARD")
+        (url.pathname === "/api/v2/issues" &&
+          url.searchParams.get("project") === "BOARD" &&
+          url.searchParams.get("limit") !== "1")
       ) {
         lists.push({
           path: url.pathname + url.search,

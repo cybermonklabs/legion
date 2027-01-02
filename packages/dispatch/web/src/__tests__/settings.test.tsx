@@ -8,7 +8,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
-import type { CreatedProject, Project, ProjectDefaultAssignee, ProjectV2 } from "../api/types";
+import type { CreatedProject, ProjectDefaultAssignee, ProjectV2 } from "../api/types";
 import { App } from "../app";
 import "../features/settings/SettingsPage";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
@@ -22,7 +22,7 @@ beforeAll(async () => {
 // If this test fails because it is brittle, delete it.
 test("a human creates a project from Settings and it appears in the project pickers", async () => {
   const user = userEvent.setup();
-  const core: Project = {
+  const core: ProjectV2 = {
     created_at: "2026-09-01T00:00:00Z",
     key: "CORE",
     name: "Core",
@@ -30,7 +30,7 @@ test("a human creates a project from Settings and it appears in the project pick
     gated_steps: [],
     proven_sessions: false,
   };
-  const listed: Project = {
+  const listed: ProjectV2 = {
     created_at: "2026-09-10T00:00:00Z",
     key: "QA",
     name: "Quality",
@@ -130,7 +130,7 @@ test("a human creates a project from Settings and it appears in the project pick
 // If this test fails because it is brittle, delete it.
 test("creating a project with a taken key shows the server's error inline", async () => {
   const user = userEvent.setup();
-  const core: Project = {
+  const core: ProjectV2 = {
     created_at: "2026-09-01T00:00:00Z",
     key: "CORE",
     name: "Core",
