@@ -87,9 +87,10 @@ func TestAThreadMovesAndTheKeyFillEndsWithNoTableOfFollows(t *testing.T) {
 func TestTheKeyFillEndsWhereverTheStepsOfItStand(t *testing.T) {
 	t.Parallel()
 	for name, statement := range map[string]string{
-		"every row is gone":                `delete from key_fills`,
-		"a restore opened every row again": `update key_fills set next_block = 0, stale = 0, done_at = null`,
-		"only thread follows were begun":   `update key_fills set started_at = now(), done_at = null where table_name = 'comment_thread_follows'`,
+		"every row is gone":                  `delete from key_fills`,
+		"a restore opened every row again":   `update key_fills set next_block = 0, stale = 0, done_at = null`,
+		"an older server began a gone table": `insert into key_fills (table_name, started_at) values ('decision_keeps', now())`,
+		"only thread follows were begun":     `update key_fills set started_at = now(), done_at = null where table_name = 'comment_thread_follows'`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
