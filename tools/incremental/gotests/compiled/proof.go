@@ -237,6 +237,28 @@ func (v *proof) fits(n int, at uint64, deep int) bool {
 			return false
 		}
 	}
+	return !o.isText(i) || v.fitTables(o, i, at, deep)
+}
+
+// fitTables says the same of what stands beside a function.
+func (v *proof) fitTables(o *object, i int, at uint64, deep int) bool {
+	f, _, ok := v.l.functions.at(at)
+	if !ok {
+		return false
+	}
+	k := -1
+	for what, r := range o.lines(i) {
+		if len(what) != 1 {
+			continue
+		}
+		k++
+		far, is := f.table(k)
+		if next := o.node(r); r.pkg != 0 && is && next >= 0 && deep > 0 {
+			if q, j := v.p.at(next); v.same(q, j, v.l.tables+uint64(far)) != nil {
+				return false
+			}
+		}
+	}
 	return true
 }
 
@@ -264,16 +286,29 @@ func (v *proof) copyAt(name *name, at uint64, table bool) error {
 		}
 		return name.against
 	}
-	for _, n := range name.copies {
-		if len(name.copies) > 1 && !v.fits(int(n), at, steps) {
-			continue
-		}
-		name.node = n
-		name.against = v.stands(int(n), at, table)
-		return name.against
+	fits := name.copies
+	if len(fits) > 1 {
+		fits = slices.DeleteFunc(slices.Clone(fits), func(n int32) bool { return !v.fits(int(n), at, steps) })
 	}
-	name.against = errCopies
-	return errCopies
+	if len(fits) == 0 {
+		name.against = errCopies
+		return errCopies
+	}
+	name.node, name.more = fits[0], fits[1:]
+	name.against = v.stands(int(name.node), at, table)
+	return name.against
+}
+
+// several finds the copies that count together, because the program does not show which one it has. Now that all is known that can be, some are out.
+func (v *proof) several() {
+	v.p.others = map[int][]int32{}
+	for i := range v.p.names {
+		n := &v.p.names[i]
+		n.more = slices.DeleteFunc(slices.Clone(n.more), func(other int32) bool { return !v.fits(int(other), n.at, steps) })
+		if len(n.more) > 0 {
+			v.p.others[int(n.node)] = n.more
+		}
+	}
 }
 
 // stands notes where a symbol stands, and says what speaks against that at once.

@@ -87,6 +87,8 @@ type name struct {
 	// copies are the symbols that the files have by that name, and node is the one that counts.
 	copies []int32
 	node   int32
+	// more are the other copies that the program can have as well: it does not show which one it took.
+	more []int32
 	// at is where that stands in the program, or 0, and against what speaks against it.
 	at      uint64
 	against error
@@ -122,6 +124,8 @@ type Program struct {
 	// proof holds all that against the program. strangers are functions of the project in the program that no file has.
 	proof     *proof
 	strangers []string
+	// others are, for a copy that the program can have, the other ones that it can have as well.
+	others map[int][]int32
 }
 
 // Function is one function that the compiler made. A declaration can have many: those without a name in it, and one for each kind of type that a
@@ -161,6 +165,7 @@ func (p *Program) hold(l *linked, own func(pkg string) bool, whole bool) (err er
 		}
 	}()
 	p.proof = p.prove(l, whole)
+	p.proof.several()
 	p.strangers = p.proof.strangers(own)
 	return nil
 }
@@ -529,6 +534,8 @@ type Said struct {
 	// functions of the project in the program that no file has, and then nothing is known of it.
 	Unproven  []string `json:"unproven,omitempty"`
 	Strangers []string `json:"strangers,omitempty"`
+	// Copies are things of which several packages have a copy of their own, and the program does not show which of two that differ it has. All of them count.
+	Copies []string `json:"copies,omitempty"`
 	// Functions are those with a declaration, and Without those with none.
 	Functions int `json:"functions"`
 	Without   int `json:"without"`
@@ -656,8 +663,10 @@ func (p *Program) Say(home Home) (said *Said, err error) {
 			err := readable(func() error {
 				o, at := p.at(node)
 				for _, r := range o.lines(at) {
-					if to := o.node(r); to >= 0 && w.known[to] == 0 {
-						w.visit(to)
+					for to := range p.to(o.node(r)) {
+						if w.known[to] == 0 {
+							w.visit(to)
+						}
 					}
 				}
 				text = w.sum(node, nil)
@@ -689,6 +698,12 @@ func (p *Program) Say(home Home) (said *Said, err error) {
 			said.Starts[o.pkg] = hex.EncodeToString(w.digests[o.first+i][:])
 		}
 	}
+	for node, more := range p.others {
+		if slices.ContainsFunc(more, func(other int32) bool { return w.alone(int(other)) != w.alone(node) }) {
+			said.Copies = append(said.Copies, p.title(node))
+		}
+	}
+	slices.Sort(said.Copies)
 	slices.Sort(said.Unproven)
 	return said, nil
 }
@@ -720,7 +735,7 @@ func (p *Program) elsewhere(node int) bool {
 		return false
 	}
 	name := o.entry(i)
-	return name != nil && name.at != 0 && int(name.node) != node
+	return name != nil && name.at != 0 && int(name.node) != node && !slices.Contains(name.more, int32(node))
 }
 
 // sum is the beginning of a digest.
@@ -750,6 +765,20 @@ const (
 	ran  = 2
 )
 
+// to gives what a line leads to: one symbol, or each copy of which the program does not show that it is not the one.
+func (p *Program) to(to int) iter.Seq[int] {
+	return func(yield func(int) bool) {
+		if to < 0 || !yield(to) || len(p.others) == 0 {
+			return
+		}
+		for _, other := range p.others[to] {
+			if !yield(int(other)) {
+				return
+			}
+		}
+	}
+}
+
 // walk finds the digests of what counts with its content. Such things can name each other in a circle, as types do, and then each of them has the
 // digest of the whole circle in its own (Tarjan).
 type walk struct {
@@ -760,6 +789,17 @@ type walk struct {
 	count      int32
 	stack      []int
 	text       []byte
+}
+
+// alone is what a copy comes to, where something led to it. A function that counts by its name for others is looked at again.
+func (w *walk) alone(node int) (own sum) {
+	if w.known[node] != done || w.p.of[node] == 0 || w.p.proof.against[node] != nil {
+		return w.digests[node]
+	}
+	if readable(func() error { own = w.sum(node, nil); return nil }) != nil {
+		return w.p.unproven(node)
+	}
+	return own
 }
 
 // drop ends a walk that came to something which its file does not have. All on the way there counts as changed.
@@ -773,6 +813,22 @@ func (w *walk) drop() {
 // named lets a function count by its name.
 func (w *walk) named(f *Function) {
 	w.digests[f.node], w.known[f.node] = sumOf([]byte("the function "+f.label)), done
+}
+
+// copies is what all copies that the program can have come to, where a symbol leads to them. That it leads to itself by its name says nothing more.
+func (w *walk) copies(node, to int, more []int32, inside map[int]sum) string {
+	if to == node || slices.Contains(more, int32(node)) {
+		return "itself"
+	}
+	all := []sum{}
+	for one := range w.p.to(to) {
+		if w.known[one] == done {
+			all = append(all, w.digests[one])
+		} else {
+			all = append(all, inside[one])
+		}
+	}
+	return together(all)
 }
 
 // sum is what a symbol comes to. Of those that stand in a circle with it, inside says what to take.
@@ -790,6 +846,10 @@ func (w *walk) sum(node int, inside map[int]sum) sum {
 	b = append(binary.LittleEndian.AppendUint32(b, uint32(len(content))), content...)
 	for what, r := range o.lines(i) {
 		to := o.node(r)
+		if more := w.p.others[to]; len(more) > 0 {
+			b = append(append(append(b, what...), 'm'), w.copies(node, to, more, inside)...)
+			continue
+		}
 		switch {
 		case to < 0:
 			// The linker makes it, or the C compiler, or it has a number that the version of Go fixes.
@@ -822,16 +882,16 @@ func (w *walk) visit(node int) {
 	w.stack = append(w.stack, node)
 	o, i := w.p.at(node)
 	for _, r := range o.lines(i) {
-		to := o.node(r)
-		if to < 0 || w.known[to] != 0 {
-			continue
-		}
-		if w.index[to] == 0 {
-			if w.visit(to); w.known[to] == 0 {
-				w.low[node] = min(w.low[node], w.low[to])
+		for to := range w.p.to(o.node(r)) {
+			switch {
+			case w.known[to] != 0:
+			case w.index[to] == 0:
+				if w.visit(to); w.known[to] == 0 {
+					w.low[node] = min(w.low[node], w.low[to])
+				}
+			default:
+				w.low[node] = min(w.low[node], w.index[to])
 			}
-		} else {
-			w.low[node] = min(w.low[node], w.index[to])
 		}
 	}
 	if w.low[node] != w.index[node] {

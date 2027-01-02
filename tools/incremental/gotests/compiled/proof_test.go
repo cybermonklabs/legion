@@ -292,6 +292,55 @@ func TestWhatTheReaderTakesWronglyIsNamedAndCountsAsChanged(t *testing.T) {
 	}
 }
 
+// Two packages can have copies that differ in what no program keeps. Then a change of either counts, and copies that are the same count as one.
+func TestEachCopyThatTheProgramCanHaveCounts(t *testing.T) {
+	work, program, _ := built(t, "amd64", "ex/a")
+	p := held(t, work, program, false, nil)
+	say := func() *Said {
+		t.Helper()
+		said, err := p.Say(func(f *Function) []string {
+			if strings.HasPrefix(f.Name, "ex") && !strings.Contains(f.Name, ".init") {
+				return []string{f.Name}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return said
+	}
+	right := say()
+	if len(right.Copies) > 0 {
+		t.Errorf("of these the program is said not to show which it has: %q", right.Copies)
+	}
+	tried, shown := 0, 0
+	for node, more := range p.others {
+		for _, one := range append([]int32{int32(node)}, more...) {
+			o, i := p.at(int(one))
+			if !o.own || !o.isText(i) || tried == 200 {
+				continue
+			}
+			tried++
+			// What its place has to be a multiple of.
+			s := o.symbol(i)
+			s[17] ^= 64
+			said := say()
+			s[17] ^= 64
+			if len(said.Copies) == 0 {
+				// Nothing here leads to it.
+				continue
+			}
+			if shown++; !slices.Contains(said.Copies, p.title(node)) || maps.Equal(said.Code, right.Code) {
+				t.Errorf("one copy of %s is another one, and %q is said of it", p.title(node), said.Copies)
+			}
+		}
+	}
+	t.Logf("%d things have several copies that fit; of %d copies changed, %d count", len(p.others), tried, shown)
+	if shown < 2 {
+		t.Error("UNKNOWN: too few copies were changed")
+	}
+}
+
 // spoilStart gives a size to the first line of a package's start that names another package's start.
 func (p *Program) spoilStart(t *testing.T, pkg string) {
 	t.Helper()

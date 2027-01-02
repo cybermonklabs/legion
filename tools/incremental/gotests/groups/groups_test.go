@@ -71,7 +71,15 @@ import (
 
 var later = func() string { return "later" }
 
-func init() { fmt.Sprint("start") }
+func init() {
+	fmt.Sprint("start")
+	if len(low.Wrapped) > 5 {
+		spare()
+	}
+}
+
+//go:noinline
+func spare() string { return "spare" }
 
 func Gone() error          { return low.Wrapped[0] }
 func Show(k low.Kind) string { return shown(k) }
@@ -259,6 +267,9 @@ func TestAProcessHoldsOnlyWhileNothingItRanMoved(t *testing.T) {
 		{"nothing", "m.go", "package m", "package m // a comment", both},
 		{"a function that one ran", "m.go", "return low.Wrapped[0]", "return nil", holds{false, true}},
 		{"a function that none ran", "low/low.go", `return "never"`, `return "ever"`, both},
+		// What the start names and did not run can only run once something that did run has changed.
+		{"a function that the start names and does not run", "m.go", `return "spare"`, `return "other"`, both},
+		{"that function, and what lets the start run it", "m.go", "> 5 {\n\t\tspare()\n\t}\n}\n\n//go:noinline\nfunc spare() string { return \"spare\" }", "> 0 {\n\t\tspare()\n\t}\n}\n\n//go:noinline\nfunc spare() string { return \"other\" }", neither},
 		{"a constant behind a function", "low/low.go", "Limit = 3", "Limit = 1", holds{true, false}},
 		{"a function literal in a variable", "m.go", `return "later"`, `return "now"`, holds{true, false}},
 		{"a first value that one uses through another variable", "low/low.go", `New("gone")`, `New("lost")`, neither},
