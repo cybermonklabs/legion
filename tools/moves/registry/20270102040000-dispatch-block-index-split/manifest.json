@@ -3,10 +3,11 @@
   "kind": "file_split",
   "sources": ["packages/envoy/internal/dispatch/refs/blocks.go"],
   "destinations": [
+    "packages/envoy/internal/dispatch/refs/block_first_versions.go",
     "packages/envoy/internal/dispatch/refs/block_indexing.go",
     "packages/envoy/internal/dispatch/refs/block_links.go",
     "packages/envoy/internal/dispatch/refs/block_targets.go",
-    "packages/envoy/internal/dispatch/refs/document_window_rows.go",
+    "packages/envoy/internal/dispatch/refs/embedding_window_rows.go",
     "packages/envoy/internal/dispatch/refs/owed_blocks.go"
   ],
   "splitter": [
@@ -31,17 +32,20 @@
   ],
   "reads": [
     "packages/envoy/internal/dispatch/refs/blocks.go",
-    "packages/envoy/internal/dispatch/refs/BUILD.bazel"
+    "packages/envoy/internal/dispatch/refs/BUILD.bazel",
+    "packages/envoy/ARCHITECTURE.md"
   ],
   "writes": [
     "packages/envoy/internal/dispatch/refs/blocks.go",
+    "packages/envoy/internal/dispatch/refs/block_first_versions.go",
     "packages/envoy/internal/dispatch/refs/block_indexing.go",
     "packages/envoy/internal/dispatch/refs/block_links.go",
     "packages/envoy/internal/dispatch/refs/block_targets.go",
-    "packages/envoy/internal/dispatch/refs/document_window_rows.go",
+    "packages/envoy/internal/dispatch/refs/embedding_window_rows.go",
     "packages/envoy/internal/dispatch/refs/owed_blocks.go",
-    "packages/envoy/internal/dispatch/refs/BUILD.bazel"
+    "packages/envoy/internal/dispatch/refs/BUILD.bazel",
+    "packages/envoy/ARCHITECTURE.md"
   ],
-  "patches": ["diffs/build.diff"],
-  "patches_base": "be922da588722cc1b4b8533f7a65957045383d3a"
+  "patches": ["diffs/build.diff", "diffs/references.diff"],
+  "patches_base": "fc89d94ba3581dc8e21ed20d194fd38efba77490"
 }

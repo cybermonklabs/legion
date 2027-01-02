@@ -454,10 +454,18 @@ export function auditHarness({ repository = true }: { repository?: boolean } = {
         const document = docs.answer(path);
         if (document !== undefined) return document;
         const url = new URL(path, "https://dispatch.example");
-        if (url.pathname === "/api/v1/events/log") {
+        if (url.pathname === "/api/v2/events") {
           const after = Number(url.searchParams.get("after"));
           const limit = Number(url.searchParams.get("limit"));
-          return { status: 200, body: events.filter((e) => e.id > after).slice(0, limit) };
+          const sort = url.searchParams.get("sort");
+          if (sort !== "id" && sort !== "-id") throw new Error(`unexpected event sort ${sort}`);
+          const rows = events.filter((e) => e.id > after);
+          if (sort === "-id") rows.reverse();
+          const page = rows.slice(0, limit);
+          return {
+            status: 200,
+            body: { items: page.length === 0 ? null : page, limit, offset: 0, total: null },
+          };
         }
         const query = url.searchParams;
         const asOf = query.get("as_of");

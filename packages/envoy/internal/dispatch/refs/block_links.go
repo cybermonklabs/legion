@@ -16,30 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// QueueStandingTexts records the text of each block of the document once more, at version, where the newest text that
-// is recorded of the block is another one, or its deletion. The pass of the release before leaves that: it dates a
-// text by the first version that held it, although a batch of a pass that did not end has recorded a later text.
-func QueueStandingTexts(b *store.WriteBatch, artifactID string, version int) {
-	b.Queue(fmt.Sprintf("record the texts that stand at version %d of %s over later ones", version, artifactID), `
-		insert into document_block_text_store (artifact_id, block_id, version, kept_text)
-		select d.artifact_id, d.block_id, $2::int, stands.text
-		from document_blocks d
-		cross join lateral (
-			select t.version from document_block_history t
-			where t.artifact_id = d.artifact_id and t.block_id = d.block_id
-			order by t.version desc
-			limit 1
-		) newest
-		join document_block_history stands
-		  on stands.artifact_id = d.artifact_id and stands.block_id = d.block_id and stands.version = d.changed_version
-		join document_block_history latest
-		  on latest.artifact_id = d.artifact_id and latest.block_id = d.block_id and latest.version = newest.version
-		where d.artifact_id = $1::uuid and newest.version > d.changed_version
-		  and latest.text_sha256 is distinct from stands.text_sha256
-		on conflict (artifact_id, block_id, version) do update set kept_text = excluded.kept_text
-	`, artifactID, version)
-}
-
 // CurrentPreventionsSQL is the read of every prevented_by tuple the store asserts now at a block
 // whose id is one of the SQL array blocks, each a check that covers a risk, as checked: the newest
 // tuple of each relation into those blocks, kept while it asserts (graphstore.CurrentTupleRead).

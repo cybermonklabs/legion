@@ -9,8 +9,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -413,45 +411,6 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origin
 	return blockTexts{held: held, respellable: respellable, nodeless: nodeless, written: written, changed: changed}
 }
 
-// KeepUnchangedVersion gives node, a block of a document whose block index is owed as
-// OwedBlockNode built it, whose Text the caller set to its whole text at the owed version, the
-// last change the block-index reconciliation records for it when it indexes that version, by
-// the rule planBlockTexts keeps a row's changed version by: where the index holds a row of the
-// block (document_blocks) whose text_sha256 is that text's sha256 (BlockTextSum), the block answers
-// the row's changed version, that change's time and that version's authors, and belongs to its
-// document at that version; a block the index holds no row of, or one whose text the owed version
-// moved, keeps the owed version OwedBlockNode gave it. The reconciliation also keeps the changed
-// version of a block whose text only another renderer version's spelling moved (KeepRespelled), by
-// reading both texts' trees (pmdoc.FragmentReadsAs) and the earlier version's whole markdown; this
-// read makes neither, so such a block answers the owed version while the index is owed.
-// Authors that do not decode (storedActors) fail.
-func KeepUnchangedVersion(ctx context.Context, q store.Queryer, node *model.GraphNode) error {
-	var sum string
-	var changed int
-	var changedAt time.Time
-	var authors []byte
-	err := q.QueryRow(ctx, `
-		select b.text_sha256, b.changed_version, b.changed_at, v.authors
-		from document_blocks b
-		left join artifact_versions v on v.artifact_id = b.artifact_id and v.number = b.changed_version
-		where b.artifact_id = $1::uuid and b.block_id = $2`, node.Parent.ID, node.BlockID).Scan(&sum, &changed, &changedAt, &authors)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("read the indexed row of block %s: %w", node.ID, err)
-	}
-	if sum != BlockTextSum(node.Text) {
-		return nil
-	}
-	changers, err := storedActors(authors)
-	if err != nil {
-		return fmt.Errorf("decode the authors of version %d of block %s: %w", changed, node.ID, err)
-	}
-	node.ChangedVersion, node.ChangedAt, node.ChangedBy, node.ParentVersion = changed, &changedAt, changers, &changed
-	return nil
-}
-
 // planTextSince is the step of a pass that dates the texts planBlockTexts recorded: a changed
 // block's row and its text are recorded at the version its text stands since (textSince), and a
 // deleted block's text at this version, so the text a reader reads at an indexed version is the
@@ -755,6 +714,30 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 	batch.Queue(fmt.Sprintf("record version %d of %s indexed", version, artifactID), `
 		insert into document_indexed_versions (artifact_id, version) values ($1, $2)
 		on conflict (artifact_id, version) do nothing
+	`, artifactID, version)
+}
+
+// QueueStandingTexts records the text of each block of the document once more, at version, where the newest text that
+// is recorded of the block is another one, or its deletion. The pass of the release before leaves that: it dates a
+// text by the first version that held it, although a batch of a pass that did not end has recorded a later text.
+func QueueStandingTexts(b *store.WriteBatch, artifactID string, version int) {
+	b.Queue(fmt.Sprintf("record the texts that stand at version %d of %s over later ones", version, artifactID), `
+		insert into document_block_text_store (artifact_id, block_id, version, kept_text)
+		select d.artifact_id, d.block_id, $2::int, stands.text
+		from document_blocks d
+		cross join lateral (
+			select t.version from document_block_history t
+			where t.artifact_id = d.artifact_id and t.block_id = d.block_id
+			order by t.version desc
+			limit 1
+		) newest
+		join document_block_history stands
+		  on stands.artifact_id = d.artifact_id and stands.block_id = d.block_id and stands.version = d.changed_version
+		join document_block_history latest
+		  on latest.artifact_id = d.artifact_id and latest.block_id = d.block_id and latest.version = newest.version
+		where d.artifact_id = $1::uuid and newest.version > d.changed_version
+		  and latest.text_sha256 is distinct from stands.text_sha256
+		on conflict (artifact_id, block_id, version) do update set kept_text = excluded.kept_text
 	`, artifactID, version)
 }
 

@@ -348,9 +348,13 @@ type VersionBlocks struct {
 
 //carry:part block_indexing.go
 
+//carry:part owed_blocks.go
+
+//carry:part block_indexing.go
+
 //carry:part block_links.go
 
-//carry:part document_window_rows.go
+//carry:part embedding_window_rows.go
 
 //carry:part block_indexing.go
 
@@ -491,7 +495,11 @@ func storedBlocks(ctx context.Context, q store.Queryer, artifactID string) (map[
 
 //carry:part block_targets.go
 
+//carry:part block_first_versions.go
+
 //carry:part owed_blocks.go
+
+//carry:part block_first_versions.go
 
 // uniqueBlocks keeps the nodes of blocks (versionNodes.node), in order: the first block of each
 // id, as the node GET …/blocks addresses by that id: a rendered version can repeat an id
