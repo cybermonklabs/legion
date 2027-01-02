@@ -1,0 +1,3 @@
+acp_roles: [architect, planner, implementer, tester, reviewer, merger]
+worker_backends:
+  architect: claude
