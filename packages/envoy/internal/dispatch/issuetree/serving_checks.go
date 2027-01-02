@@ -16,7 +16,10 @@ func conversationNodeSeenAt(alias, actorParam, viewerParam string) string {
 
 var servingChecksSQL = `
 	select served.to_id, n.id, below.key, coalesce(placed.kind, ''), coalesce(placed.id, ''),
-		coalesce(` + visibleTreePosition("placed", "below.key", "$2", "$3") + `, false)
+		coalesce(case when placed.kind in ('` + graphstore.KindRequirement + `', '` + graphstore.KindCheck + `') then exists (
+			select from graph_nodes above where above.kind = placed.kind and above.id = placed.id
+			  and ` + conversationNodeSeenAt("above", "$2", "$3") + `)
+		else ` + visibleTreePosition("placed", "below.key", "$2", "$3") + ` end, false)
 	from (
 		` + graphstore.CurrentTupleRead(`t.from_id, t.to_id`, `t.from_id, t.to_id, t.asserted`,
 	`t.kind = '`+graphstore.TupleServes+`' and t.to_kind = '`+graphstore.KindRequirement+`'
