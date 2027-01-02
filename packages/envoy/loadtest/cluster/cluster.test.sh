@@ -2814,12 +2814,12 @@ case $verb in
           fi
         fi
         # FAKE_RC_HOLD='JOBS|FILE|TEXT': no runner job whose name matches JOBS has an exit status before FILE holds TEXT, or in 300 reads,
-        # which count from the stop on where FAKE_TERM_ON asks for one.
+        # which count from the stop on where FAKE_TERM_ON asks for one; until then each pauses, so that the held wait leaves the rest its time.
         if [ -n "${FAKE_RC_HOLD:-}" ]; then
           IFS='|' read -r hold_jobs hold_file hold_text <<<"$FAKE_RC_HOLD"
           # shellcheck disable=SC2053 # a pattern
           if [[ $rc_job == $hold_jobs ]] && ! grep -qF -- "$hold_text" "$hold_file" && (($(cat "$FAKE_DIR/rc-held" 2>/dev/null | wc -l) < 300)); then
-            { [ -n "${FAKE_TERM_ON:-}" ] && [ ! -e "$FAKE_DIR/term-sent" ]; } || echo "$rc_job" >>"$FAKE_DIR/rc-held"
+            if [ -n "${FAKE_TERM_ON:-}" ] && [ ! -e "$FAKE_DIR/term-sent" ]; then sleep 0.2; else echo "$rc_job" >>"$FAKE_DIR/rc-held"; fi
             exit 1
           fi
         fi
