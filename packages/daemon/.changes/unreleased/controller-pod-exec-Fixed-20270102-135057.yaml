@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  The daemon-launched Kubernetes controller mounts its API token so it can exec into pods in its project while the daemon is offline. The documented admission policy restricts exec by the target pod's project label.
+time: 2027-01-02T13:50:57Z
+custom:
+  Issue: INFRA-3570

@@ -656,7 +656,8 @@ Dispatch read them, delete the files, then install every App from
   Without the key, that daemon reads each Sandbox the limit made without a kept claim as one that `keep_volume: true` replaces, so each such issue's next launch that can replace its Sandbox does, and its new pod gets a kept claim and an empty volume.
   It does not read the annotations `legion.dev/kept-volume-refused` and `legion.dev/kept-volume-refusal-told`.
 - **Pod Security.** Pods run under the `restricted` profile: user 1000, no privilege escalation, all
-  capabilities dropped, the `RuntimeDefault` seccomp profile, and no automounted API token.
+  capabilities dropped and the `RuntimeDefault` seccomp profile.
+  Only the daemon-launched controller pod automounts its Kubernetes API token.
 - **A ServiceAccount for the agents' pods**, named in `runtime.kubernetes.pod.service_account`
   (the namespace's `default` otherwise). It needs no permissions of its own; the model route can
   use its projected token as a credential.
@@ -713,6 +714,46 @@ Dispatch read them, delete the files, then install every App from
 
   - The parameter cache: a pod made in the last 10 to 25 ms can be missing from the API server's cache of parameters, so the policy lets its eviction through, and only the API server's own UID precondition then stops an eviction that names another pod's UID.
   - The empty namespace: in a namespace where the API server caches no pod, the policy finds no parameter and refuses every eviction with a 422 that says "no params found".
+- **A ServiceAccount for controller exec**, named in `runtime.kubernetes.pod.controller_service_account`.
+  Use a dedicated account for each project, distinct from the account its issue pods use.
+  Apply the admission policy and binding before granting its Role.
+  Substitute the project label, namespace and ServiceAccount name for `<PROJECT>`, `<NAMESPACE>` and `<CONTROLLER_ACCOUNT>`.
+  The Role allows the controller to open WebSocket or SPDY exec streams, including while the daemon is offline.
+  Admission checks the target pod's project label.
+  A newly created or just replaced pod may be missing from the policy's cache briefly, so an exec request can pass the label check during that window.
+
+  ```yaml
+  apiVersion: admissionregistration.k8s.io/v1
+  kind: ValidatingAdmissionPolicy
+  metadata: {name: legion-controller-<PROJECT>-exec}
+  spec:
+    failurePolicy: Fail
+    paramKind: {apiVersion: v1, kind: Pod}
+    matchConstraints: {resourceRules: [{apiGroups: [""], apiVersions: ["v1"], resources: ["pods/exec"], operations: ["CONNECT"]}]}
+    matchConditions: [{name: controller-identity, expression: "request.userInfo.username == 'system:serviceaccount:<NAMESPACE>:<CONTROLLER_ACCOUNT>'"}]
+    variables:
+    - {name: target, expression: "params.metadata.name == request.name"}
+    validations:
+    - {reason: Forbidden, expression: "request.namespace == '<NAMESPACE>'", message: "the <PROJECT> controller may exec only in namespace <NAMESPACE>"}
+    - {reason: Forbidden, expression: "!variables.target || (has(params.metadata.labels) && 'legion.dev/project' in params.metadata.labels && params.metadata.labels['legion.dev/project'] == '<PROJECT>')", message: "the <PROJECT> controller may exec only into pods labelled legion.dev/project=<PROJECT>"}
+  ---
+  apiVersion: admissionregistration.k8s.io/v1
+  kind: ValidatingAdmissionPolicyBinding
+  metadata: {name: legion-controller-<PROJECT>-exec}
+  spec: {policyName: legion-controller-<PROJECT>-exec, validationActions: [Deny], paramRef: {selector: {}, parameterNotFoundAction: Deny}}
+  ---
+  apiVersion: rbac.authorization.k8s.io/v1
+  kind: Role
+  metadata: {name: legion-controller-<PROJECT>-exec, namespace: <NAMESPACE>}
+  rules:
+  - {apiGroups: [""], resources: ["pods/exec"], verbs: ["get", "create"]}
+  ---
+  apiVersion: rbac.authorization.k8s.io/v1
+  kind: RoleBinding
+  metadata: {name: legion-controller-<PROJECT>-exec, namespace: <NAMESPACE>}
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: legion-controller-<PROJECT>-exec}
+  subjects: [{kind: ServiceAccount, name: <CONTROLLER_ACCOUNT>, namespace: <NAMESPACE>}]
+  ```
 - **A grant for the caller record**, only where `legion.yaml` sets the top-level `caller_records`
   block: `configmaps` get and update, with `resourceNames: [<project>-callers]`, in the namespace
   `model-gateway-callers`, in the cluster where the model gateway reads it.

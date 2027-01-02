@@ -2000,8 +2000,12 @@ func TestTheControllersPodAloneRunsAsTheControllersServiceAccount(t *testing.T) 
 				t.Fatal(err)
 			}
 			for pod, spec := range map[string]runtime.SpawnSpec{"controller": controllerSpec(t), "resuming controller": resume} {
-				if got := podOf(t, r, spec).ServiceAccountName; got != tc.wantController {
-					t.Errorf("the %s's pod runs as %q, want %q", pod, got, tc.wantController)
+				template := podOf(t, r, spec)
+				if template.ServiceAccountName != tc.wantController {
+					t.Errorf("the %s's pod runs as %q, want %q", pod, template.ServiceAccountName, tc.wantController)
+				}
+				if auto := template.AutomountServiceAccountToken; auto == nil || !*auto {
+					t.Errorf("the %s's pod does not automount its Kubernetes API token", pod)
 				}
 			}
 			others := map[string]corev1.PodSpec{
@@ -2014,6 +2018,9 @@ func TestTheControllersPodAloneRunsAsTheControllersServiceAccount(t *testing.T) 
 			for pod, spec := range others {
 				if spec.ServiceAccountName != tc.pods {
 					t.Errorf("the %s pod runs as %q, want pod.service_account %q", pod, spec.ServiceAccountName, tc.pods)
+				}
+				if auto := spec.AutomountServiceAccountToken; auto == nil || *auto {
+					t.Errorf("the %s pod must disable Kubernetes API token automount", pod)
 				}
 			}
 		})

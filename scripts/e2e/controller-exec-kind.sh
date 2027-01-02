@@ -36,12 +36,23 @@ fi
 k() { kind_k -n legion "$@"; }
 controller_user=system:serviceaccount:legion:controller
 k create serviceaccount controller
-k create role controller-exec --verb=get,create --resource=pods/exec --resource-name=issue
-k create rolebinding controller-exec --role=controller-exec --serviceaccount=legion:controller
+awk '
+  /^  ```yaml$/ { collecting = 1; policy = ""; found = 0; next }
+  /^  ```$/ { if (collecting && found) printf "%s", policy; collecting = 0; next }
+  collecting {
+    if ($0 ~ /name: legion-controller-<PROJECT>-exec/) found = 1
+    sub(/^  /, "")
+    policy = policy $0 "\n"
+  }
+' "$root/docs/site/src/content/docs/legion/running-legion.md" |
+  sed -e 's/<PROJECT>/example/g' -e 's/<NAMESPACE>/legion/g' -e 's/<CONTROLLER_ACCOUNT>/controller/g' |
+  k apply -f -
 for pod in issue foreign; do
-  k run "$pod" --image="$kind_busybox" --restart=Never --overrides='{"spec":{"automountServiceAccountToken":false}}' --command -- sleep 600
+  project=example
+  if [ "$pod" = foreign ]; then project=other; fi
+  k run "$pod" --labels="legion.dev/project=$project" --image="$kind_busybox" --restart=Never --overrides='{"spec":{"automountServiceAccountToken":false}}' --command -- sleep 600
 done
-k run controller --image="$kind_busybox" --restart=Never --overrides='{"spec":{"serviceAccountName":"controller"}}' --command -- sleep 600
+k run controller --image="$kind_busybox" --restart=Never --overrides='{"spec":{"serviceAccountName":"controller","automountServiceAccountToken":true}}' --command -- sleep 600
 k wait --for=condition=Ready pod/controller pod/issue pod/foreign --timeout=180s
 k cp "$work/legion" controller:/tmp/legion
 
@@ -50,13 +61,8 @@ for verb in get list; do
     fail "controller can $verb pods"
   fi
 done
-if refusal=$(k --as="$controller_user" exec issue -c issue -- true 2>&1); then
-  fail 'kubectl exec succeeded with the restricted identity'
-fi
-[[ $refusal == *'cannot get resource "pods"'* ]] || fail "$refusal"
-note "kubectl control: $refusal"
 
-client() { k exec -i controller -- /tmp/legion controller exec --namespace legion --pod "$@"; }
+client() { k --request-timeout=5s exec -i controller -- /tmp/legion controller exec --namespace legion --pod "$@"; }
 status=0
 output=$(printf 'from stdin\n' | client issue --container issue -- sh -c 'cat; echo from-stderr >&2; exit 42' 2>"$work/stderr") || status=$?
 [[ $status == 42 && $output == 'from stdin' ]] || fail "stream returned $status and wrote $output; stderr: $(cat "$work/stderr")"
@@ -65,10 +71,10 @@ stderr=$(cat "$work/stderr")
 note 'stdin reached stdout, stderr remained separate, and exit status was 42'
 
 if refusal=$(client foreign --container foreign -- true 2>&1); then
-  fail 'Legion exec reached a forbidden pod'
+  fail 'Kubernetes admission allowed the controller to exec into a pod of another project'
 fi
-[[ $refusal == *'cannot get resource "pods/exec"'* || $refusal == *'cannot create resource "pods/exec"'* ]] || fail "$refusal"
-note "foreign pod control: $refusal"
+[[ $refusal == *'is forbidden'* && $refusal == *'may exec only into pods labelled legion.dev/project=example'* ]] || fail "$refusal"
+note "Kubernetes admission refusal: $refusal"
 
 k exec controller -- timeout 15 sh -ec '
   /tmp/legion controller exec --namespace legion --pod issue --container issue -- \
@@ -89,3 +95,23 @@ k exec controller -- timeout 15 sh -ec '
   exit 1
 '
 note 'SIGTERM cancelled the active stream and returned exit status 143'
+
+k run controller-no-token --image="$kind_busybox" --restart=Never --overrides='{"spec":{"serviceAccountName":"controller","automountServiceAccountToken":false}}' --command -- sleep 600
+k wait --for=condition=Ready pod/controller-no-token --timeout=180s
+k cp "$work/legion" controller-no-token:/tmp/legion
+if refusal=$(k exec controller-no-token -- /tmp/legion controller exec --namespace legion --pod issue --container issue -- true 2>&1); then
+  fail 'Legion exec succeeded without the controller ServiceAccount token'
+fi
+[[ $refusal == *"load the pod's Kubernetes credentials"* && $refusal == *'/serviceaccount/token'* ]] || fail "$refusal"
+note "missing-token control: $refusal"
+
+k delete validatingadmissionpolicybinding legion-controller-example-exec
+for ((attempt = 0; attempt < 30; attempt++)); do
+  if output=$(client foreign --container foreign -- echo without-admission 2>&1); then
+    [ "$output" = without-admission ] || fail "unexpected command output: $output"
+    note 'the same Kubernetes identity could exec into the foreign pod after the admission binding was removed'
+    break
+  fi
+  sleep 0.2
+done
+[ "$attempt" -lt 30 ] || fail "foreign exec stayed forbidden without the admission binding: $output"

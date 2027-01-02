@@ -29,7 +29,7 @@
         }
       },
       "spec": {
-        "automountServiceAccountToken": false,
+        "automountServiceAccountToken": true,
         "containers": [
           {
             "command": [
