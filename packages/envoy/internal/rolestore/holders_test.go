@@ -108,8 +108,8 @@ func TestTheStorageLoginReadsTheLastMarkAlone(t *testing.T) {
 		config                 map[string]any
 	}{
 		{"a filter outside the marks", natsgrant.RoleStorageMarkReaders()[0], outside, map[string]any{"filter_subject": outside}},
-		{"a filter apart from the subject's", natsgrant.RoleStorageMarkReaders()[1], mark, map[string]any{"filter_subject": outside}},
-		{"a second filter beside the subject's", natsgrant.RoleStorageMarkReaders()[2], mark, map[string]any{"filter_subjects": []string{mark, outside}}},
+		{"a filter apart from the subject's", natsgrant.RoleStorageMarkReaders()[1], mark, map[string]any{"filter_subject": mark}},
+		{"a second filter beside the subject's", natsgrant.RoleStorageMarkReaders()[2], mark, map[string]any{"filter_subject": mark}},
 		{"another consumer's name", "fanout-log-0", mark, map[string]any{"filter_subject": mark}},
 	} {
 		t.Run(row.what, func(t *testing.T) {

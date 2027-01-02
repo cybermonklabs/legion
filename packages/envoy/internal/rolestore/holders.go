@@ -43,7 +43,7 @@ func (m holderMarks) Last(ctx context.Context, role string) (roleservice.HolderM
 		if err == nil {
 			return mark, nil
 		}
-		if !errors.Is(err, errReadersInUse) {
+		if err != nil {
 			return roleservice.HolderMark{}, fmt.Errorf("read the last mark of the holder of role %s: %w", role, err)
 		}
 		select {
@@ -89,7 +89,7 @@ func lastMark(ctx context.Context, conn *nats.Conn, role string) (roleservice.Ho
 		name = names[(turn+k)%len(names)]
 		request, err := json.Marshal(markRead{Stream: bus.Stream, Action: "create", Config: markReadConfig{
 			Name: name, DeliverSubject: deliver, DeliverPolicy: "last_per_subject", AckPolicy: "none", FilterSubject: subject,
-			InactiveThreshold: markReadIdle, Direct: true,
+			Direct: true,
 		}})
 		if err != nil {
 			return roleservice.HolderMark{}, err

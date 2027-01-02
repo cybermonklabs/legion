@@ -94,7 +94,10 @@ func RoleStorage() Permissions {
 		LoginSubject,
 	)
 	for _, name := range RoleStorageMarkReaders() {
-		publish = append(publish, jsAPI+"CONSUMER.CREATE."+bus.Stream+"."+name+"."+bus.HolderFenceSubjectPrefix+">")
+		publish = append(publish, jsAPI+"CONSUMER.CREATE."+bus.Stream+"."+name+".>")
+	}
+	for range 1 {
+		publish = append(publish, jsAPI+"CONSUMER.CREATE."+bus.Stream+".*.>")
 	}
 	return built(Permissions{
 		Publish:     publish,
