@@ -197,6 +197,11 @@ func SearchStatementTextsForTest(kinds SearchKinds, missing store.SearchIndexSet
 	return reads, keywordPages, meaningPages
 }
 
+func SearchReferencesTextsForTest() []string {
+	statements := searchReferencesByScope[searchOneProject]()
+	return []string{statements.issue, statements.items, searchReferencesPage}
+}
+
 var SearchAsOfEditedAtForTest = searchAsOfEditedAt
 
 var SearchAsOfEntryIssueAtCutForTest = searchAsOfEntryIssueAtCut
@@ -512,6 +517,8 @@ const SearchStepMeaningSlotForTest = searchStepMeaningSlot
 const SearchStepNumnodeForTest = searchStepNumnode
 
 const SearchStepPostMarksForTest = searchStepPostMarks
+
+const SearchStepReferencesForTest = searchStepReferences
 
 const SearchStepStatementForTest = searchStepStatement
 

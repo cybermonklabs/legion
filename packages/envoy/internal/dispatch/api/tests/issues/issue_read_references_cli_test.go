@@ -40,6 +40,7 @@ type referencesReadCLI struct {
 
 func newReferencesReadCLI(t *testing.T) *referencesReadCLI {
 	t.Helper()
+	apitest.DispatchCLI(t)
 	read := &referencesReadCLI{rig: testserver.NewReasoningRig(t)}
 	create := func(title string, more map[string]any) string {
 		t.Helper()

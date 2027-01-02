@@ -20,3 +20,5 @@ func LockInboxThreadsForTest(ctx context.Context, tx pgx.Tx, login, thread, proj
 	read.threads, read.projects[thread] = []string{thread}, project
 	return lockInboxThreads(ctx, tx, login, read)
 }
+
+var MarkedAgentStatesForTest = markedAgentStates

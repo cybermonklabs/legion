@@ -151,7 +151,12 @@ afterEach(resetFormRefusals);
 afterEach(resetTreeLineStores);
 
 const madeStores = new Set<Writes>();
-watchWriteStores((store) => madeStores.add(store));
+watchWriteStores({
+  name: "tests",
+  opened: (store) => {
+    madeStores.add(store);
+  },
+});
 afterEach(() => {
   for (const store of madeStores) store.clear();
   madeStores.clear();

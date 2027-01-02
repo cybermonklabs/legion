@@ -35,7 +35,7 @@ import (
 )
 
 // Form is the version of the files. A binary refuses a file of another form.
-const Form = 9
+const Form = 10
 
 // The flags and tests of the test binary of api/tests/routes.
 const (
@@ -145,6 +145,7 @@ type Request struct {
 	Server  string      `json:"server,omitempty"`
 	Method  string      `json:"method"`
 	Target  string      `json:"target"`
+	Form    *PathForm   `json:"path_form,omitempty"`
 	Host    string      `json:"host,omitempty"`
 	Header  http.Header `json:"header,omitempty"`
 	Body    []byte      `json:"body,omitempty"`

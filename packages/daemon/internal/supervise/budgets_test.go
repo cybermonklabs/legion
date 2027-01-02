@@ -468,6 +468,20 @@ func taskProcessHarness(t *testing.T) (h *harness, dies func(), told *[]RoleFail
 	return h, dies, told
 }
 
+func TestAStartOfATaskProcessIsRecordedOnceWithItsGenerationAndProcess(t *testing.T) {
+	t.Parallel()
+	h, dies, _ := taskProcessHarness(t)
+	var recorded []Claim
+	h.m.deps.LaunchStarted = func(c Claim) bool {
+		recorded = append(recorded, c)
+		return true
+	}
+	dies()
+	if len(recorded) != 1 || recorded[0].Generation != h.claim().Generation || recorded[0].Locator == nil {
+		t.Fatalf("recorded launches = %+v, want one at generation %d with its process", recorded, h.claim().Generation)
+	}
+}
+
 func TestATaskProcessThatDiesBeforeItsAgentIsReadyIsAFailedStart(t *testing.T) {
 	t.Parallel()
 	h, dies, told := taskProcessHarness(t)
