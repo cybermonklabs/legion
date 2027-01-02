@@ -1,14 +1,22 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import type { IssueSummary } from "@legion/contracts";
+import type { DispatchEvent, IssueSummary } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
 import { api } from "../../api/client";
+import { eventRefreshTargets } from "../../api/event-refresh";
+import type { IssueFilters, IssuePageQuery } from "../../api/issue-pages";
+import { issueListingQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import { issuePageOf } from "./issue-page-fixture";
-import { answeredWhole, type IssueListing, useListingRead } from "./issues-table-data";
+import {
+  answeredWhole,
+  type IssueListing,
+  useIssueTableItems,
+  useListingRead,
+} from "./issues-table-data";
 
 const restores: (() => void)[] = [];
 afterEach(() => {
@@ -76,20 +84,33 @@ function answerReads(wholes: WholeRead[], firstRows = rows) {
   const unexpected: WholeRead = async () => {
     throw new Error("no more whole reads were expected");
   };
-  const listing = spyOn(api, "listIssues").mockImplementation(() =>
-    (wholes.shift() ?? unexpected)()
-  );
-  const pages = spyOn(api, "listIssuePage").mockImplementation(async (options) =>
-    issuePageOf(firstRows, options)
-  );
+  const whole: IssueFilters[] = [];
+  const first: IssuePageQuery[] = [];
+  let latest: readonly IssueSummary[] = [];
+  const readWhole = async (asked: IssueFilters) => {
+    whole.push(asked);
+    const answer = await (wholes.shift() ?? unexpected)();
+    latest = answer;
+    return [...answer];
+  };
+  const listing = spyOn(api, "listIssues").mockImplementation(readWhole);
+  const pages = spyOn(api, "listIssuePage").mockImplementation(async (options) => {
+    const { key, limit, sort, ...asked } = options;
+    if (sort !== "created") {
+      first.push(options);
+      return issuePageOf(firstRows, options);
+    }
+    const items =
+      key === undefined
+        ? await readWhole(asked)
+        : latest.filter((listed) => key.includes(listed.key));
+    return { ...issuePageOf(items, options), items, next: null };
+  });
   restores.push(() => {
     listing.mockRestore();
     pages.mockRestore();
   });
-  return () => ({
-    first: pages.mock.calls.map(([options]) => options),
-    whole: listing.mock.calls.map(([options]) => options),
-  });
+  return () => ({ first: [...first], whole: [...whole] });
 }
 
 const refused = () => Promise.reject(new Error("refused"));
@@ -260,3 +281,67 @@ test("several events while a whole read is out lead to one more whole read, and 
     expect(asked().whole).toEqual([filters, filters]);
   });
 });
+
+function renderTable(client: QueryClient, wantsDone: boolean) {
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(QueryClientProvider, { client }, children);
+  const hook = renderHook(
+    (props: { wantsDone: boolean }) =>
+      useIssueTableItems({ project: "CORE" }, { openRead: undefined, readsNames: false, ...props }),
+    { initialProps: { wantsDone }, wrapper }
+  );
+  restores.push(() => {
+    hook.unmount();
+    client.clear();
+  });
+  return hook;
+}
+
+test("the open rows follow their events while the closed issues load, and are not read whole again", async () => {
+  const open = [...rows];
+  const every = Promise.withResolvers<IssueSummary[]>();
+  const asked = answerReads([async () => open, () => every.promise]);
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  await onFakeClock(async () => {
+    const { rerender, result } = renderTable(client, false);
+    await onRealTurns(() => result.current.issues.allIn, "every open row");
+    rerender({ wantsDone: true });
+    await onRealTurns(() => asked().whole.length === 2, "the read of every issue");
+    open[6] = { ...row(7), last_seq: 2, title: "Renamed" };
+    const event = {
+      issue_key: "CORE-7",
+      payload: { ancestors: [], changed: ["title"], key: "CORE-7" },
+      project: "CORE",
+      type: "issue.updated",
+    } as unknown as DispatchEvent;
+    act(() => refreshQueries(client, [], eventRefreshTargets(event, "alice")));
+    await tick(1_000);
+    await onRealTurns(() => result.current.issues.data?.[6]?.title === "Renamed", "the new title");
+    expect(result.current.doneLoaded).toBe(false);
+    expect(asked().whole).toEqual([{ open: true, project: ["CORE"] }, { project: ["CORE"] }]);
+  });
+});
+
+test.each([
+  { name: "while its closed issues load", takesDoneAway: false },
+  { name: "when Done is taken away before its closed issues are in", takesDoneAway: true },
+])(
+  "a table that opens with Done chosen brings the open rows it holds from before up to date $name",
+  async ({ takesDoneAway }) => {
+    const open = [{ ...row(1), last_seq: 2, title: "Renamed" }, ...rows.slice(1)];
+    const every = Promise.withResolvers<IssueSummary[]>();
+    const asked = answerReads([() => every.promise, async () => open]);
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    await onFakeClock(async () => {
+      client.setQueryData(issueListingQuery({ project: "CORE" }, true).queryKey, rows, {
+        updatedAt: Date.now() - 60_000,
+      });
+      const { rerender, result } = renderTable(client, true);
+      if (takesDoneAway) rerender({ wantsDone: false });
+      await tick(1_000);
+      await onRealTurns(() => result.current.issues.data?.[0]?.title === "Renamed", "the title");
+      expect(result.current.doneLoaded).toBe(false);
+      expect(asked().whole).toEqual([{ project: ["CORE"] }, { open: true, project: ["CORE"] }]);
+    });
+  }
+);

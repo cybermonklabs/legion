@@ -58,7 +58,7 @@ test("sidebar shows Inbox, Pinned, one row per project with its open-ask badge, 
     await expect(navigation.locator('a[href="/projects/OPS"]')).toContainText("1");
     await expect(navigation.getByRole("link", { name: "Settings" })).toBeVisible();
     await expect(navigation.getByRole("link", { name: /^(CORE|OPS)-\d+/ })).toHaveCount(0);
-    await expect.poll(() => issueRequests).toEqual(["?pinned=true"]);
+    await expect.poll(() => issueRequests).toEqual(["?pinned=true&sort=created&limit=250"]);
     await page.screenshot({ path: testInfo.outputPath("projects-sidebar.png"), fullPage: true });
   } finally {
     await context.close();

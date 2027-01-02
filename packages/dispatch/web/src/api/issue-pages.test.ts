@@ -279,13 +279,75 @@ test.each(moves)(
   }
 );
 
-test("an issue that two pages hold stands in the list as its newest page gave it", async () => {
-  const dispatch = server(spread({ todo: 400, in_progress: 400 }));
-  dispatch.afterAnswer(1, () => dispatch.put(issue(1, { last_seq: 5, title: "Renamed" })));
-  const issues = await everyIssue(dispatch.pages, { open: true });
-  expect(issues.find(({ key }) => key === "CORE-1")?.title).toBe("Renamed");
-  expect(issues).toHaveLength(800);
-});
+const entering = {
+  "is created": issue(9_000, { created_at: new Date(NOW).toISOString() }),
+  "moves into it from another status": issue(9_001, { last_seq: 2 }),
+};
+
+test.each(
+  [749, 750, 751, 998, 1_000].flatMap((count) => [
+    ["is created", count] as const,
+    ["moves into it from another status", count] as const,
+  ])
+)(
+  "when one issue %s while a status of %i is read, each issue that did not change is in the list, with no event",
+  async (how, count) => {
+    const entered = entering[how];
+    const unchanged = spread({ todo: count });
+    const start = () =>
+      server([
+        ...unchanged,
+        ...(how === "is created" ? [] : [{ ...entered, last_seq: 1, status: "retro" as const }]),
+      ]);
+    const quiet = start();
+    await everyIssue(quiet.pages, { open: true });
+    for (let after = 1; after <= quiet.asked.length; after += 1) {
+      const dispatch = start();
+      dispatch.afterAnswer(after, () => dispatch.put(entered));
+      const keys = new Set(keysOf(await everyIssue(dispatch.pages, { open: true })));
+      expect(keysOf(unchanged).filter((key) => !keys.has(key))).toEqual([]);
+    }
+  }
+);
+
+test.each(["older", "newer"])(
+  "an issue that two pages hold stands in the list as it last changed when the %s page lands last",
+  async (last) => {
+    const dispatch = server(spread({ todo: 600 }));
+    const middle = issueListAnswer(
+      dispatch.rows(),
+      "/api/v2/issues?sort=created&limit=1&offset=400"
+    ).items[0];
+    if (middle === undefined) throw new Error("no issue in both pages");
+    dispatch.afterAnswer(2, () => dispatch.put({ ...middle, last_seq: 5, title: "Renamed" }));
+    const landed = Promise.withResolvers<void>();
+    const land = async (isNewer: boolean) => {
+      if (isNewer === (last === "older")) return landed.resolve();
+      await landed.promise;
+      await turn();
+    };
+    const holding: string[] = [];
+    const pages: IssuePages = {
+      first: async (query, signal) => {
+        const page = await dispatch.pages.first(query, signal);
+        if (query.sort !== "-created") return page;
+        holding.push(...keysOf(page.items ?? []));
+        await land(true);
+        return page;
+      },
+      next: async (address, signal) => {
+        const page = await dispatch.pages.next(address, signal);
+        holding.push(...keysOf(page.items ?? []));
+        await land(false);
+        return page;
+      },
+    };
+    const issues = await everyIssue(pages, { status: ["todo"] });
+    expect(holding.filter((key) => key === middle.key)).toHaveLength(2);
+    expect(issues.find(({ key }) => key === middle.key)?.title).toBe("Renamed");
+    expect(issues).toHaveLength(600);
+  }
+);
 
 function heldServer() {
   const { asked, pages } = server(spread(mixed));

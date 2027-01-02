@@ -774,7 +774,14 @@ const rules: Record<string, Rule> = {
   "a board drag refreshes the work lists ordered by rank that hold the issue, and no priority read":
     {
       event: event("issue.updated", issue({ ancestors: ["CORE-0"], changed: ["rank"] })),
-      refreshes: ["detail", "pinned", "advancesWork", "parkedWork", "noPriorityWork"],
+      refreshes: [
+        "detail",
+        "pinned",
+        "advancesWork",
+        "parkedWork",
+        "noPriorityWork",
+        "agentsPicker",
+      ],
       spares: ["priorities", "prioritySummary", "summary", "steps"],
     },
   "a board drag leaves a Pinned list without the issue alone": {

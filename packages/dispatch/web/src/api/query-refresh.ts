@@ -108,8 +108,11 @@ type Reach = RowNames | "whole";
  * body, such as a 404 a later event cannot change (`answeredNotFound`). For a query with a fetch
  * out - a first load or a refetch - it runs on the response that lands, not on the data that
  * response replaces, which is then fetched again if `when` accepts it; a body composed after the
- * event is not. With `discardData`, a query it reaches drops its data and any fetch out before it
- * fetches again, so no answer read before the refresh is shown.
+ * event is not. With `rows`, on a list that holds rows (`meta.readsRows`), it runs on those rows at
+ * once, also while a fetch is out or a whole read is owed. If it accepts them, `rows` are read by
+ * name: beside a whole read that is out or owed, else by a fetch of their own. With `discardData`,
+ * a query it reaches drops its data and any fetch out before it fetches again, so no answer read
+ * before the refresh is shown.
  */
 export interface RefreshTarget {
   readonly queryKey: QueryKey;
@@ -454,14 +457,21 @@ function lackAll(state: SchedulerState, hash: string): void {
   state.wanted.delete(hash);
 }
 
+const holdsRows = (query: Query): boolean =>
+  query.meta?.readsRows === true && query.state.data !== undefined;
+
 function acceptedReaches(checks: readonly ReachCheck[], data: unknown, query: Query): Reach[] {
   const accepted: Reach[] = [];
   for (const { rows, when } of checks) {
-    if (!when(data, query)) continue;
-    accepted.push(rows);
-    if (rows === "whole") break;
+    if (accepted.includes("whole") && !holdsRows(query)) break;
+    if (when(data, query)) accepted.push(rows);
   }
   return accepted;
+}
+
+function checksOfShownRows(checks: readonly ReachCheck[], query: Query): ReachCheck[] {
+  if (!holdsRows(query)) return [];
+  return checks.filter(({ rows, when }) => rows !== "whole" && when(query.state.data, query));
 }
 
 function beginPaying(state: SchedulerState, hash: string, named: RowNames | undefined): void {
@@ -487,7 +497,7 @@ function settlePaying(
   if (paid === undefined) return;
   state.paying.delete(hash);
   const lacked = state.lacks.get(hash);
-  if (paid !== "whole") healLater(state, queryClient, query);
+  if (paid !== "whole" || (!landed && holdsRows(query))) healLater(state, queryClient, query);
   if (!landed) {
     state.lacks.set(hash, joinedReach(lacked === undefined ? [paid] : [lacked, paid]));
     want(state, hash, [paid]);
@@ -557,11 +567,17 @@ function readBeside(
   const reader = state.readers.get(hash);
   const rows = state.wanted.get(hash);
   if (reader === undefined || rows === undefined) return;
+  const query = queryClient.getQueryCache().get(hash);
   state.wanted.delete(hash);
   reader.out = true;
   const next = Date.now() + MIN_REFETCH_INTERVAL_MS;
   void readingAs(context, () => reader.read(rows))
-    .catch(() => undefined)
+    .catch(() => {
+      const kept = query !== undefined && queryClient.getQueryCache().get(hash) === query;
+      if (!kept || !holdsRows(query)) return;
+      want(state, hash, [rows]);
+      driveBeside(state, queryClient, hash);
+    })
     .then(() => {
       window.setTimeout(
         () => {
@@ -742,7 +758,7 @@ function fetchOwed(
   const lacked = state.lacks.get(query.queryHash) ?? "whole";
   forgive(state, query.queryHash);
   const meta = {};
-  if (lacked !== "whole" && query.meta?.readsRows === true && query.state.data !== undefined) {
+  if (lacked !== "whole" && holdsRows(query)) {
     namedFetches.set(meta, lacked);
   }
   readingAs(context, () => {
@@ -1005,17 +1021,24 @@ export function refreshQueries(
       if (isLiveQuery(query)) {
         continue;
       }
-      if (checks.length > 0 && !reaches.includes("whole")) {
-        // A fetch is out: its response replaces the data here, so the test waits for it.
-        if (query.state.fetchStatus !== "idle") {
+      const readWhole = reaches.includes("whole");
+      if (query.state.fetchStatus === "idle") {
+        if (!readWhole || holdsRows(query)) {
+          reaches.push(...acceptedReaches(checks, query.state.data, query));
+        }
+      } else {
+        const shown = checksOfShownRows(checks, query);
+        reaches.push(...shown.map(({ rows }) => rows));
+        const waiting = checks.filter((check) => !shown.includes(check));
+        // A fetch is out: its response replaces the data here, so the test waits for it, unless the
+        // query is owed a fetch anyway. A list of rows also reads the accepted ones by name.
+        if (waiting.length > 0 && (!readWhole || query.meta?.readsRows === true)) {
           const pending = state.deferred.get(query.queryHash);
           state.deferred.set(query.queryHash, {
-            checks: [...(pending?.checks ?? []), ...checks],
+            checks: [...(pending?.checks ?? []), ...waiting],
             named: byEvent || pending?.named === true,
             requestedAt: Math.max(pending?.requestedAt ?? requestedAt, requestedAt),
           });
-        } else {
-          reaches.push(...acceptedReaches(checks, query.state.data, query));
         }
       }
       if (reaches.length > 0) due.set(query, reaches);
@@ -1023,7 +1046,7 @@ export function refreshQueries(
     return due;
   };
   // Judge all checks ready now before any mark or fetch, so this refresh's marks decide none.
-  // A check with a fetch out is judged on its answer, after this refresh's marks.
+  // With a fetch out, a check that no shown row meets is judged on its answer, after these marks.
   const ofEvents = judged(named, true);
   const ofOthers = judged(targets, false);
   const accepted = [...new Set([...ofEvents.keys(), ...ofOthers.keys()])];
@@ -1041,6 +1064,7 @@ export function refreshQueries(
   for (const query of accepted) {
     if (!discard.has(query)) continue;
     state.deferred.delete(query.queryHash);
+    state.wanted.delete(query.queryHash);
     const started = state.started.get(query.queryHash);
     if (started !== undefined) state.started.set(query.queryHash, Math.min(started, dropped));
     const dataUpdateCount = Math.max(query.state.dataUpdateCount, Number(query.isFetched()));

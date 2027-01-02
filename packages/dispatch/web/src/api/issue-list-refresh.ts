@@ -6,7 +6,7 @@ import { inIssueListOrder } from "../lib/issue-order";
 import { api } from "./client";
 import type { IssueFilters, IssuePageQuery } from "./issue-pages";
 import { namedRowsToRead, type RowNames, readNamedBeside } from "./query-refresh";
-import { sameRead } from "./read-purpose";
+import { readContext, sameRead } from "./read-purpose";
 
 type Answers = ReadonlyMap<string, IssueSummary | undefined>;
 
@@ -21,41 +21,59 @@ export function issueRowsIn(data: unknown): readonly IssueSummary[] {
   ];
 }
 
+async function followPages(
+  same: ReturnType<typeof sameRead>,
+  query: IssuePageQuery,
+  signal: AbortSignal
+): Promise<IssueSummary[]> {
+  const rows: IssueSummary[] = [];
+  let page = await same(() => api.listIssuePage(query, { signal }));
+  for (;;) {
+    rows.push(...(page.items ?? []));
+    const { next } = page;
+    if (next === null) return rows;
+    page = await same(() => api.nextIssuePage(next, { signal }));
+  }
+}
+
 async function readNamed(
   filters: IssueFilters,
   { keys, roots }: RowNames,
   signal: AbortSignal
 ): Promise<Answers> {
   const same = sameRead();
-  const everyRow = async (query: IssuePageQuery): Promise<IssueSummary[]> => {
-    const rows: IssueSummary[] = [];
-    let page = await same(() => api.listIssuePage(query, { signal }));
-    for (;;) {
-      rows.push(...(page.items ?? []));
-      const { next } = page;
-      if (next === null) return rows;
-      page = await same(() => api.nextIssuePage(next, { signal }));
-    }
-  };
   const byKey = async (named: readonly string[], within: IssueFilters): Promise<IssueSummary[]> => {
     const batches = Array.from(
       { length: Math.ceil(named.length / MAX_ISSUE_PAGE_LIMIT) },
       (_, at) => named.slice(at * MAX_ISSUE_PAGE_LIMIT, (at + 1) * MAX_ISSUE_PAGE_LIMIT)
     );
     const answered = await Promise.all(
-      batches.map((key) => everyRow({ ...within, key, limit: key.length, sort: "created" }))
+      batches.map((key) =>
+        followPages(same, { ...within, key, limit: key.length, sort: "created" }, signal)
+      )
     );
     return answered.flat();
   };
 
   const named = new Set([...keys, ...roots]);
-  const below = async (): Promise<IssueSummary[]> => {
+  const below = async (inList: readonly IssueSummary[]): Promise<IssueSummary[]> => {
     const { advances, moved, own, ...others } = filters;
-    const parents = (await byKey(roots, {})).filter(({ progress }) => progress.children !== null);
+    const held = new Set(inList.map(({ key }) => key));
+    const outside = roots.filter((key) => !held.has(key));
+    const changed = [
+      ...inList.filter(({ key }) => roots.includes(key)),
+      ...(await byKey(outside, {})),
+    ];
     const rows = await Promise.all(
-      parents.map(({ key: ancestor }) =>
-        everyRow({ ...others, ancestor, limit: MAX_ISSUE_PAGE_LIMIT, sort: "created" })
-      )
+      changed
+        .filter(({ progress }) => progress.children !== null)
+        .map(({ key: ancestor }) =>
+          followPages(
+            same,
+            { ...others, ancestor, limit: MAX_ISSUE_PAGE_LIMIT, sort: "created" },
+            signal
+          )
+        )
     );
     const found = new Map(rows.flat().map((row) => [row.key, row]));
     for (const key of named) found.delete(key);
@@ -67,8 +85,8 @@ async function readNamed(
   const answers = new Map<string, IssueSummary | undefined>(
     [...named].map((key) => [key, undefined])
   );
-  const answered = await Promise.all([byKey([...named], filters), below()]);
-  for (const row of answered.flat()) answers.set(row.key, row);
+  const inList = await byKey([...named], filters);
+  for (const row of [...inList, ...(await below(inList))]) answers.set(row.key, row);
   return answers;
 }
 
@@ -88,6 +106,8 @@ export async function readIssueList(
   filters: IssueFilters,
   partsAfter?: Promise<void>
 ): Promise<IssueSummary[]> {
+  const same = sameRead();
+  const inBackground = readContext().purpose === "background";
   const query = client.getQueryCache().find({ exact: true, queryKey });
   const held = client.getQueryData<IssueSummary[]>(queryKey);
   if (query === undefined || held === undefined)
@@ -112,7 +132,18 @@ export async function readIssueList(
     );
   });
   try {
-    return withAnswers(await api.listIssues(filters, { signal }), shown);
+    if (!inBackground) return withAnswers(await api.listIssues(filters, { signal }), shown);
+    const walked = await followPages(
+      same,
+      { ...filters, limit: MAX_ISSUE_PAGE_LIMIT, sort: "created" },
+      signal
+    );
+    const answers = new Map<string, IssueSummary | undefined>(walked.map((row) => [row.key, row]));
+    const current = () => client.getQueryData<IssueSummary[]>(queryKey) ?? held;
+    const keys = current().flatMap(({ key }) => (answers.has(key) ? [] : [key]));
+    for (const [key, row] of await same(() => readNamed(filters, { keys, roots: [] }, ends)))
+      answers.set(key, row);
+    return withAnswers(withAnswers(current(), answers), shown);
   } finally {
     stop();
     landed.abort();

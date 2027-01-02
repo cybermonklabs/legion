@@ -1012,7 +1012,7 @@ function issueWriteTargets(
     targets.push(issueSummaryOf(key, event));
   }
   if (created) targets.push(issueDocumentsOf(key));
-  if (created || closed || titleOrStatus) {
+  if (created || closed || titleOrStatus || moved("rank")) {
     targets.push({ queryKey: ["agents", "issue-picker"] });
   }
   if (!created && (titleOrStatus || moved("rank"))) {
@@ -1537,6 +1537,7 @@ export const lostConnectionReads: readonly RefreshTarget[] = [
 
 export const accessChangeReads: readonly RefreshTarget[] = [
   ...lostConnectionReads,
+  { queryKey: ["issues", "advances"], discardData: true },
   { queryKey: checkInsKey, discardData: true },
   { queryKey: checkInThreadsKey, discardData: true },
   { queryKey: ["referenced-by"], discardData: true },

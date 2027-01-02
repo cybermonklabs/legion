@@ -54,6 +54,8 @@ export interface ListingRead {
   readonly refetch: () => Promise<unknown>;
 }
 
+const holdsData = (query: { state: { data: unknown } }) => query.state.data !== undefined;
+
 export function useListingRead(
   listing: IssueListing,
   open: boolean,
@@ -66,7 +68,7 @@ export function useListingRead(
 ): ListingRead {
   const whole = useQuery({
     ...issueListingQuery(listing, open, partsAfter),
-    enabled: enabled && readsWhole,
+    enabled: enabled && (readsWhole || holdsData),
   });
   const first = useInfiniteQuery({
     ...listingFirstPageQuery(listing, open),
@@ -132,7 +134,9 @@ export function useIssueTableItems(
   const label = readsNames ? text.label : actorLabelText;
   const agents = useMemo(() => (readsNames ? agentsOf(all) : []), [all, readsNames]);
   const names = useAgentRegistry({ sessions: agents }, readsNames);
-  const registry = useIssueListClaimRoster(issueListingQuery(listing).queryKey, all);
+  const holders = useMemo(() => claimHolders(all), [all]);
+  const registry = useAgentRegistry({ sessions: holders });
+  useIssueListClaimRoster(issueListingQuery(listing).queryKey, all, registry);
   const allItems = useMemo(
     () =>
       buildItems(

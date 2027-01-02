@@ -19,6 +19,22 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
   The browser does not load Zod or configure its schema compiler.
   The editor is `@legion/proof-editor`, whose live edits reach the server's document room over Hocuspocus.
 
+- Markdown tables in live and earlier document versions draw inside a scroll box owned by the proof editor's table node view.
+  Text that needs to wrap contributes at most 24 em to a column's minimum width, and header controls add their width separately.
+  Short columns keep their natural width.
+  Wrapping columns use the remaining pane width.
+  The table scrolls sideways in its box when its minimum widths exceed that space.
+  The node views supply slots for the shared search field, column filters, chips and pager.
+  A table of more than 50 rows opens on its first page: the node view marks the frame and a style rule hides the later source rows, so that page needs no row model.
+  A writer can show all rows to edit them, and that choice lasts until Read by page or a page reload.
+  A writer's caret, selection or edit that reaches a hidden row shows all rows the same way, and so does any reader's jump to a mark or block in one.
+  Read by page moves a writer's selection out of the rows that the first page hides.
+  The authenticated app keeps each table's view in memory across editor remounts.
+  The first press on Sort or Search and filter loads its row model.
+  With a sort, a search, a filter or a page the reader chose shown, the editor keeps the source rows in document order, refuses local changes to the table and draws the shown rows in a separate body.
+  A cut or a writer's copy goes to the editor unless such a table is in the selection.
+  A copy of a whole table gives its matching rows in the order shown.
+
 - The edits a browser saved of a document and cannot send are kept until the person discards them: no page deletes such a row.
   A row is kept when its document is gone (the by-id text read answers `404 ARTIFACT_TEXT_NOT_FOUND`, or `404 ARTIFACT_NOT_FOUND` from a server of a build before that code) or deleted (`410 ARTIFACT_DELETED`), when it was stamped below the document's count of deletes, and when it parks on a writable restore.
   `features/kept-edits/` shows them, by artifact id, at `/unsent-edits`, which the Inbox's line, a document's connection dot and a document address's not-found branch open.
@@ -54,20 +70,32 @@ Each concern goes through one module (paths under `web/src/`):
 - Issue lists: `api/issue-pages.ts` reads every page of `GET /api/v2/issues` for projects, priorities, pinned issues, document queries and interrupted table actions.
   It follows `next` as the server gives it, without computing a page's place.
   Large lists are read by status in parallel, in fixed creation order from both ends; done issues are read in close-time windows.
-  A read that a person waits for asks for the bare total first, so that a large list starts its parts without a page whose rows they would read again; a background read leaves that out to spare its budget, and so does the read of the pinned issues, which are few.
+  The two walks through a status end only at its end, or at an issue that the other one has read, so that they leave no gap between them.
+  A number of rows that equals the status's total does not show that, because an issue that enters the status meanwhile makes up for one between the walks.
+  Where a person waits for a list of several statuses, the read asks for the bare total first, so that a large list starts its parts without a page whose rows they would read again.
+  A list of one status, the pinned issues, which are few, and a background read, which spares its budget, have no such opening total.
   A priority's page starts these parts once its table is drawn, or after two seconds, because their answers would hold up its first row while the page's scripts still run.
-  The walks that a person waits for share eight page slots in one tab, and background walks share four of their own, so that background reads without an answer hold up no person's list.
-  A background read claims its request budget before it takes a slot.
   The combined rows are deduplicated and restored to status, rank, exact creation time and key order.
-  Their unique row count must agree with the undivided list's total from before the parts, or else with a second read of that total after them.
+  Their unique row count must agree with the undivided list's opening total, or else with a read of that total after the parts.
   A disagreement restarts from the fixed creation order, and three failed walks report an error instead of publishing a partial list.
-  Equal counts do not prove equal issues: one that moves into a status already read cancels out with one that closes after it was read, or with one that opens during the read.
-  The events of both are kept during the walk and read again after it, so such a list is right about a second later.
+  Equal counts do not prove equal issues.
+  With the opening total, one issue that opens or closes during the read can be missing from the list or still in it.
+  With either total, an issue that moves into a status already read cancels out with one that closes after it was read; with the opening total, also with one that opens during the read.
+  Since the walks leave no gap, only an issue that changed during the read can be wrong in such a list.
+  Its event is kept during the walk and the issue is read again after it, so the list is right about a second later.
+  This holds on the first load too, because no list is read before the sign-in answer, and the event stream starts from the event head in that answer, however late it connects.
+  It does not hold for the list that finishes an interrupted table action, which is read outside any query, so that no event repairs it.
   A board column has the same limit: when issues behind its first page move ahead of that page's last card before the next page is read, the column ends below its count until the events of those moves refresh it.
   The table draws its first page while the complete list loads, and holds filters, counts and actions that require the rest.
   A project's first rows also read the front of its Todo queue, so its default queue order stays correct before the complete list arrives.
-  A table that shows done issues draws the open front meanwhile, because done issues come last, and reads no second complete list beside the one with every status.
+  A table that shows done issues draws the open front meanwhile, because done issues come last.
+  A project's table that holds no open rows yet reads no second complete list beside the one with every status; a priority's page does, since its links to each project need every open issue.
+  A table that already shows its open rows keeps them up to date while its closed issues load, as it does for any list on the screen.
   Keeping a complete walk in one query lets the refresh scheduler finish it before reading again and keeps the previous complete rows visible meanwhile.
+
+- Page slots of issue lists: the reads in parts that a person waits for share eight page slots in one tab, and those in the background share four of their own, so that background reads without an answer hold up no person's list.
+  A background read in parts claims its request budget before it takes a slot.
+  Only the pinned issues and a list that holds no rows are read in parts in the background: the background walk of a shown list asks for one page at a time and takes no slot.
 
 - Refreshes of whole issue lists: `api/issue-list-refresh.ts` reads again only the rows that events name, with the list's filters, since a whole list takes many requests.
   `api/query-refresh.ts` keeps which rows each list still owes, and starts the whole read that follows.
@@ -75,11 +103,20 @@ Each concern goes through one module (paths under `web/src/`):
   These reads take none of the walks' page slots.
   A row leaves the list only after every request of that read answered without it.
   While a whole read is out, the named rows are also read beside it and shown at once, and they are read again after it lands, so that it cannot put older rows over them.
+  In the background, the whole read of a list that is shown is one walk in creation order.
+  Parts would take more of the budget of background reads, and while issues open and close, their number of rows would hardly ever agree with a total.
+  The walk takes over each row that it reads, and the rows that the list shows and the walk did not find are read again by key, because they have left the list or came in behind the walk.
+  So this read compares no total and never starts over.
+  An answer by name that came during the walk wins, also one that took an issue out of the list.
+  A change that cannot bring an issue into a priority's list or a document's table, such as a new title or claim, is read beside the whole read only for an issue that they show.
+  For any other issue it waits for the whole read, because that answer says whether they hold the issue.
   No event names the descendants whose inherited strategic priorities change.
   So a change of an issue's strategic priorities, parent, repository or components also reads everything below it, with one `ancestor` read of up to 250 rows a page for each changed issue that has children, because the route takes one ancestor in a request.
   On a priority's list that read leaves the priority out and reads the found issues again by key, so that an issue which no longer matches leaves the list.
   No event tells that a claim's agent ended either, so a row is read again when the agents' roster contradicts its holder's state (`features/project/issue-list-claim-roster.ts`).
   One whole read follows the named ones, also those that failed, at the earliest a minute after the last whole read began, so that nothing stays wrong.
+  After a whole read that failed, a list that shows its earlier rows is read whole again a minute after that read began, or at once with the next event that reaches the list.
+  A list that holds no rows is not read again by itself, because its first read has retries of its own and then shows its error.
 
 - The names of links: `features/refs/reference-reads-together.ts` gathers the reads that the links of a page need, so that a page with many links sends few requests.
   Some parts of a page, such as the Conversation, gather no other reads, but the names of their links are gathered there too.

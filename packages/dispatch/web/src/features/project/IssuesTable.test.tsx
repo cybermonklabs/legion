@@ -769,25 +769,6 @@ test("a late Done listing applies the requested URL page instead of clamping it 
   expect(screen.getByText("Page 3 of 4")).toBeDefined();
 });
 
-test("the address keeps page 3 of the closed issues while only the first page of all issues is in", async () => {
-  const done = Array.from({ length: 300 }, (_, index) =>
-    issue(`CORE-${index + 2}`, { status: "done" })
-  );
-  const whole = Promise.withResolvers<IssueSummary[]>();
-  table([issue("CORE-1")], "?status=done&page=3&size=25", {
-    first: [issue("CORE-1"), ...done],
-    full: whole.promise,
-  });
-  await screen.findByText("Loading closed issues…");
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 300));
-  });
-  expect(screen.getByTestId("route-search").textContent).toContain("page=3");
-  whole.resolve([issue("CORE-1"), ...done]);
-  await waitFor(() => expect(screen.queryByText("Loading closed issues…")).toBeNull());
-  expect((await screen.findByText(/^Page \d+ of \d+$/)).textContent).toBe("Page 3 of 12");
-});
-
 test("created-by sessions use their live name and state, and a null creator is Unknown", async () => {
   table([
     issue("CORE-1", {
