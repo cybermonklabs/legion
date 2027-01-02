@@ -1,5 +1,6 @@
 import type { GraphEdge } from "@legion/contracts";
 import { compiledBlockSchema } from "../doc/schema";
+import { REPLACED_NAMES } from "./edge-names";
 
 export const NODE_LABELS: Record<GraphEdge["node"]["kind"], string> = {
   artifact: "Artifact",
@@ -63,7 +64,9 @@ export function drawsEdge(edge: GraphEdge): boolean {
 
 const EDGE_KINDS: readonly string[] = [
   ...new Set([...Object.keys(RENDERED_EDGE_KINDS), ...MANIFEST_EDGE_KINDS]),
-].sort();
+]
+  .filter((kind) => !REPLACED_NAMES.has(kind))
+  .sort();
 const NODE_KINDS: readonly string[] = Object.keys(NODE_LABELS).sort();
 
 export function drawnKinds(): { edgeKinds: string[]; nodeKinds: string[] } {
