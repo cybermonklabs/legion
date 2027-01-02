@@ -18,7 +18,7 @@ class JUnitTest(unittest.TestCase):
         output = directory / "test.xml"
         output.write_text("<testsuite><testcase name='stale'/></testsuite>", encoding="utf-8")
         result = subprocess.run(
-            ["bash", HARNESS, "--junit", ".", "fixture"],
+            ["bash", HARNESS, "--junit-xml", ".", "fixture"],
             env=dict(os.environ, TEST_SRCDIR=str(runfiles), TEST_TMPDIR=str(directory), XML_OUTPUT_FILE=str(output)),
             capture_output=True,
             text=True,

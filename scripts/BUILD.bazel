@@ -508,7 +508,7 @@ harness_test(
     timeout = "short",
     src = "//bazel/sh:python-unittest.sh",
     args = [
-        "--junit",
+        "--junit-xml",
         "scripts",
         "proof_selection_test",
     ],
