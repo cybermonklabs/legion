@@ -184,6 +184,11 @@ pub struct Today {
     began: Option<Moment>,
     /// When the plug-in was last asked: what it answered may rest on what it read after then ([`World::anew_since`]).
     asked_at: Cell<Option<SystemTime>>,
+    /// The same as a moment, for what a layer rests on that only the end of the pass looks at.
+    asked_from: Cell<Option<Moment>>,
+    /// The layers found since [`Today::take_on_views`] that rest on lists, each with such a list, by its digest, and the moment of the
+    /// question.
+    on_views: Vec<(Key, String, Moment)>,
     /// The number of the looks with which it was last asked ([`Plugin::look`]).
     asked_with: Cell<Option<u64>>,
     /// What the layers did.
@@ -592,7 +597,7 @@ impl Today {
 
     fn ask_many(&mut self, from: &mut Sources, asks: Vec<(AskerNo, Vec<Ask>)>) -> Result<()> {
         let Some(plugin) = from.plugin.as_deref_mut().filter(|_| !asks.is_empty()) else { return Ok(()) };
-        self.asked_at.set(Some(from.world.now()));
+        self.asks_now(from.world);
         self.say_looks(from.world, plugin);
         let mut given = Vec::with_capacity(asks.len());
         for (asker, asks) in &asks {
@@ -841,7 +846,7 @@ impl Today {
         let values = values.collect();
         let questions = asks.iter().map(|(question, _)| from.store.facts.questions.get(*question).clone()).collect();
         let asker = asker.map(|asker| self.askers.get(asker).as_str());
-        self.asked_at.set(Some(from.world.now()));
+        self.asks_now(from.world);
         match from.plugin.as_deref_mut() {
             Some(plugin) => {
                 self.say_looks(from.world, plugin);
@@ -849,6 +854,13 @@ impl Today {
             }
             None => Err(Error::new("there is no plug-in to ask")),
         }
+    }
+
+    /// The plug-in is asked now.
+    fn asks_now(&self, world: &World) {
+        let now = world.now();
+        self.asked_at.set(Some(now));
+        self.asked_from.set(Some(Moment::now(now)));
     }
 
     /// Says to the plug-in with which looks the next answers go.
@@ -917,8 +929,31 @@ impl Today {
             if !is_layer {
                 continue;
             }
+            for note in &notes {
+                let note = from.store.facts.notes.get(*note);
+                if let (Question::View(_), Answer::Found(digest)) =
+                    (from.store.facts.questions.get(note.question), &note.answer)
+                    && let Some(at) = self.asked_from.get().or(self.began)
+                {
+                    self.on_views.push((key, digest.clone(), at));
+                }
+            }
             self.layers.insert(key, Layer { found, notes });
             self.has_learned = true;
+        }
+    }
+
+    /// The layers found since this was called last that rest on a list, each with the digest of the list and the moment of the question.
+    /// The plug-in can have read an output in it that somebody had changed after its unit was settled, and the list says nothing of that.
+    pub fn take_on_views(&mut self) -> Vec<(Key, String, Moment)> {
+        std::mem::take(&mut self.on_views)
+    }
+
+    /// This answer counts in this run alone: the next one asks again.
+    pub fn is_no_layer(&mut self, key: Key, facts: &Facts) {
+        if let Some(layer) = self.layers.remove(&key) {
+            let rests_on = layer.notes.iter().map(|note| facts.notes.get(*note).question);
+            self.unlayered.entry(key).or_default().extend(rests_on);
         }
     }
 
