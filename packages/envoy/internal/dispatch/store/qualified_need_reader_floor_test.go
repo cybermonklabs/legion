@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -191,10 +192,50 @@ func TestAnEarlierBuildRegistersWhileNoPlanNeedsAnotherIssue(t *testing.T) {
 func TestAPlanNeedIntoItsOwnIssueLeavesTheReaderFloorOpen(t *testing.T) {
 	t.Parallel()
 	pool := store.OpenLatestMigratedTestStore(t).Pool
+	shared := store.OpenTestStore(t).Pool
+	readSchema := func(pool *store.Pool) string {
+		text, err := dbcompare.Dump(t.Context(), pool.Config().ConnString(), "--schema-only", "--strict-names",
+			"--table=public.server_process*", "--table=public.qualified_need_*", "--table=public.workflow_*", "--table=public.issues", "--table=public.projects", "--table=public.agent_sessions")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return text
+	}
+	readState := func(pool *store.Pool) string {
+		var state string
+		if err := pool.QueryRow(t.Context(), `select jsonb_build_object(
+			'activation', (select jsonb_agg(to_jsonb(a) order by singleton) from public.qualified_need_activation a),
+			'legacy', (select jsonb_agg(instance order by instance) from public.qualified_need_legacy_instances),
+			'processes', (select jsonb_agg(to_jsonb(s) order by instance) from public.server_processes s),
+			'plans', (select count(*) from public.workflow_nodes where kind = 'plan'),
+			'issues', (select jsonb_agg(key order by key) from public.issues),
+			'projects', (select jsonb_agg(key order by key) from public.projects),
+			'plan and issue trigger functions', (select jsonb_agg(pg_get_functiondef(g.tgfoid) order by c.relname, g.tgname)
+				from pg_trigger g join pg_class c on c.oid = g.tgrelid
+				where c.relnamespace = 'public'::regnamespace and (c.relname = 'issues' or c.relname like 'workflow_%') and not g.tgisinternal),
+			'begin', pg_get_functiondef('public.begin_qualified_need_activation(uuid)'::regprocedure),
+			'insert and prune trigger functions', (select jsonb_agg(pg_get_functiondef(tgfoid) order by tgname)
+				from pg_trigger where tgrelid = 'public.server_processes'::regclass and not tgisinternal)
+		)::text`).Scan(&state); err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	if diff := dbcompare.SchemaDiff(readSchema(pool), readSchema(shared)); diff != "" {
+		t.Fatalf("the shared registry fixture has a different schema from the numeric migration rung:\n%s", diff)
+	}
+	if want, got := readState(pool), readState(shared); got != want {
+		t.Fatalf("the shared registry fixture has different initial state or function bodies:\n%s", dbcompare.SchemaDiff(want, got))
+	}
+	t.Log("the shared and numeric registry fixtures have the same scoped schema, functions and initial rows")
 	const reference = "dispatch://LEG-1/tasks/default/web"
 	putPlan(t, pool, taskPlanWith("LEG-1", reference, workflowstore.TaskNeed{Reference: reference, Issue: "LEG-1", TaskKey: "default/web"}))
 	requireRegisters(t, pool, 22)
 	requireRegisters(t, pool, 24)
+	putPlan(t, shared, taskPlanWith("LEG-1", reference, workflowstore.TaskNeed{Reference: reference, Issue: "LEG-1", TaskKey: "default/web"}))
+	requireRegisters(t, shared, 22)
+	requireRegisters(t, shared, 24)
+	t.Log("the shared and numeric templates stored the self-plan and registered both original reader versions")
 }
 
 // TestTheReaderFloorRefusesAnEarlierBuildOnceAPlanNeedsAnotherIssue: once a plan of LEG-1 needs
