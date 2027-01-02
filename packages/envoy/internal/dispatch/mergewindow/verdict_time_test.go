@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -482,6 +483,9 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 		t.Fatalf("the worker answered for the pushed head of #350 against %d other pull requests, want %d", peers, open-1)
 	}
 	t.Logf("the worker answered for the pushed head of #350 against %d other pull requests", peers)
+	if cold && open == verdictTimePRCount {
+		profileVerdictEvidenceContext(t, r, statements, event, false)
+	}
 
 	if _, verdict, holders := decisionOf(t, r, 51); verdict != "held" || holders != "1" {
 		t.Fatalf("before #1's results failed, #51's decision is %s by %s; want held by #1", verdict, holders)
@@ -503,6 +507,9 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	}
 	if cold {
 		requireVerdictTimeStats(t, r, false)
+		if open == verdictTimePRCount {
+			profileVerdictEvidenceContext(t, r, statements, event, true)
+		}
 	}
 }
 
@@ -633,4 +640,116 @@ func decisionOf(t *testing.T, r *verdictRig, number int) (head, verdict, holders
 		words[i] = strconv.Itoa(n)
 	}
 	return head, verdict, strings.Join(words, ",")
+}
+
+const verdictEvidenceContext = `), verdict_evidence_context as materialized (
+    select r.id as alias_id, coalesce(r.id, 0) as repository_id,
+        coalesce((select max(generation) from ci_lane_controls), 0) as lane_generation,
+        (select max(gap_to) from ci_event_gaps) as gap_to,
+        coalesce((
+            select p.stream_epoch from ci_event_positions p
+            where p.durable in ('dispatch-ci-copies', 'dispatch-ci') and p.worker = 0
+            order by (p.durable = 'dispatch-ci-copies') desc limit 1
+        ), 0) as stream_epoch
+    from mode cross join lateral ci_evidence_repository_id($1) as r(id)
+    where mode.serving
+)`
+
+const verdictEvidencePredicate = `(select coalesce(
+        (selected.settlement #>> '{evidence,generation}')::bigint = (coalesce(named.generation, 0) + coalesce(aliased.generation, 0))
+        and (selected.settlement #>> '{evidence,repository_id}')::bigint = e.repository_id
+        and (selected.settlement #>> '{evidence,lane_generation}')::bigint = e.lane_generation
+        and e.stream_epoch <= coalesce((selected.settlement ->> 'stream_epoch')::bigint, 0)
+        and not exists (
+            select from ci_commit_statuses s where lower(s.repo) = lower($1) and s.head_sha = selected.head_sha
+                and ((selected.settlement -> 'passed') ? s.context or (selected.settlement -> 'failed') ? s.context or (selected.settlement -> 'running') ? s.context)
+                and e.gap_to is not null
+                and coalesce(ci_status_proved_at(s.newer_at, s.status_read_at, exists (
+                    select from pull_request_heads h
+                    where lower(h.repo) = lower($1) and h.head_sha = selected.head_sha and h.state = 'open')) < e.gap_to, true))
+        and not exists (select from ci_receipt_uncovered d where d.repo = lower($1) and d.head_sha = selected.head_sha),
+        false)
+    from verdict_evidence_context e
+    left join ci_head_evidence named on named.repo = lower($1) and named.head_sha = selected.head_sha
+    left join ci_head_evidence aliased on aliased.repo = 'id:' || e.alias_id and aliased.head_sha = selected.head_sha)`
+
+func profileVerdictEvidenceContext(t *testing.T, r *verdictRig, trace *windowStatements, event int64, alternateFirst bool) {
+	t.Helper()
+	const oldCheck = "ci_window_evidence_current($1, head_sha, settlement)"
+	const oldCTE = ")\n\t\tselect h.repo, h.number, h.head_sha"
+	statements, _ := trace.deciding(event)
+	var original explaintest.Statement
+	for _, statement := range statements {
+		if strings.Contains(statement.SQL, oldCheck) {
+			if original.SQL != "" {
+				t.Fatalf("event %d sent more than one head snapshot", event)
+			}
+			original = statement
+		}
+	}
+	if strings.Count(original.SQL, oldCheck) != 1 || strings.Count(original.SQL, oldCTE) != 1 {
+		t.Fatalf("event %d: head snapshot shape unknown", event)
+	}
+	alternate := original
+	alternate.SQL = strings.Replace(alternate.SQL, oldCheck, verdictEvidencePredicate, 1)
+	alternate.SQL = strings.Replace(alternate.SQL, oldCTE, verdictEvidenceContext+"\n\t\tselect h.repo, h.number, h.head_sha", 1)
+	ctx := t.Context()
+	tx, err := r.h.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatalf("begin snapshot comparison: %v", err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	read := func(statement explaintest.Statement) [][][]byte {
+		rows, err := tx.Query(ctx, statement.SQL, statement.Args...)
+		if err != nil {
+			t.Fatalf("read head snapshot: %v", err)
+		}
+		out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([][]byte, error) {
+			values := row.RawValues()
+			held := make([][]byte, len(values))
+			for column, value := range values {
+				held[column] = slices.Clone(value)
+			}
+			return held, nil
+		})
+		if err != nil {
+			t.Fatalf("collect head snapshot: %v", err)
+		}
+		return out
+	}
+	type measurement struct {
+		ns, blocks int64
+	}
+	measure := func(statement explaintest.Statement) measurement {
+		started := time.Now()
+		plan := explaintest.ExplainBuffered(t, ctx, tx, statement, "force_custom_plan", "json")
+		elapsed := time.Since(started)
+		nodes := explaintest.Nodes(t, plan)
+		if len(nodes) == 0 || nodes[0].Rows != verdictTimePRCount {
+			t.Fatalf("event %d: explain did not return all %d heads", event, verdictTimePRCount)
+		}
+		return measurement{elapsed.Nanoseconds(), int64(nodes[0].SharedHitBlocks + nodes[0].SharedReadBlocks)}
+	}
+	var baseline, variant measurement
+	if alternateFirst {
+		variant, baseline = measure(alternate), measure(original)
+	} else {
+		baseline, variant = measure(original), measure(alternate)
+	}
+	before, after := read(original), read(alternate)
+	if len(before) != verdictTimePRCount || !reflect.DeepEqual(before, after) {
+		t.Fatalf("event %d: changed head projection (original %d rows, alternate %d)", event, len(before), len(after))
+	}
+	controlRows := 0
+	if !alternateFirst {
+		control := alternate
+		control.SQL += " limit 699"
+		short := read(control)
+		if len(short) != verdictTimePRCount-1 || !reflect.DeepEqual(before[:len(short)], short) || reflect.DeepEqual(before, short) {
+			t.Fatalf("event %d: deliberately omitted head did not exercise projection comparison", event)
+		}
+		controlRows = len(short)
+	}
+	t.Logf("verdict evidence context: event=%d alternate_first=%t rows=%d columns=%d omitted_control_rows=%d baseline_ns=%d alternate_ns=%d baseline_blocks=%d alternate_blocks=%d",
+		event, alternateFirst, len(before), len(before[0]), controlRows, baseline.ns, variant.ns, baseline.blocks, variant.blocks)
 }
