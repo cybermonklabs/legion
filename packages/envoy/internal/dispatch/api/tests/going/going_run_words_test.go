@@ -17,9 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -110,7 +110,7 @@ func (writerThatFails) Write(context.Context, changeplan.Bound, string, string) 
 
 func TestARunsWordsAreShownOnlyWhileTheirReaderMaySeeAllTheyWereMadeFrom(t *testing.T) {
 	t.Parallel()
-	asked := func(words, line string, decisions *apitest.ScriptedDecisions, writer core.ChangeWriter, ends string) func(*testing.T, testserver.CommandWitness) string {
+	asked := func(words, line string, decisions *apitest.ScriptedDecisions, writer goingagent.Writer, ends string) func(*testing.T, testserver.CommandWitness) string {
 		return func(t *testing.T, w testserver.CommandWitness) string {
 			testserver.StartChangePlanner(t, w.Server, decisions, "", testserver.AgentWrites(writer))
 			run := testserver.StartBarRun(t, w.Bob, apiMoveGoing.GoingRunInputForTest{Words: words, Line: line})

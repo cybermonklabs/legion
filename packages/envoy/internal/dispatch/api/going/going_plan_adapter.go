@@ -331,27 +331,6 @@ func goingRowsWait(plan *goingplan.Plan) bool {
 	return false
 }
 
-const (
-	goingPartShape  = "shape"
-	goingPartWords  = "words"
-	goingPartPlaced = "placed"
-)
-
-var goingRowParts = map[string]string{
-	"run": goingPartShape, "plan": goingPartShape, "mode": goingPartShape, "state": goingPartShape, "version": goingPartShape,
-	"summary": goingPartWords, "titles": goingPartWords,
-	"rows.row": goingPartShape, "rows.tool": goingPartShape, "rows.class": goingPartShape, "rows.state": goingPartShape,
-	"rows.needs": goingPartShape, "rows.created": goingPartShape, "rows.item": goingPartShape, "rows.issue": goingPartShape,
-	"rows.fields": goingPartShape, "rows.undoable": goingPartShape, "rows.editable": goingPartShape, "rows.also": goingPartShape,
-	"rows.unchanged": goingPartShape, "rows.leaves": goingPartShape, "rows.delivered.outcome": goingPartShape, "rows.delivered.count": goingPartShape, "rows.retry": goingPartShape, "rows.outcome_unknown": goingPartShape, "rows.changed_since_approval": goingPartShape, "rows.tries": goingPartShape,
-	"rows.review.outcome": goingPartShape, "rows.review.reason": goingPartShape, "rows.review.needs_row": goingPartShape,
-	"rows.claim.kind": goingPartShape, "rows.claim.id": goingPartShape,
-	"rows.values.in": goingPartShape, "rows.values.name": goingPartShape, "rows.values.label": goingPartShape, "rows.values.type": goingPartShape,
-	"rows.values.allowed": goingPartShape, "rows.values.editable": goingPartShape, "rows.values.head": goingPartShape, "rows.source.field": goingPartShape,
-	"rows.arguments": goingPartPlaced, "rows.before": goingPartPlaced, "rows.after": goingPartPlaced, "rows.values.value": goingPartPlaced, "rows.was": goingPartPlaced,
-	"rows.reason": goingPartWords, "rows.says": goingPartWords, "rows.values.shown": goingPartWords, "rows.source.record": goingPartWords, "rows.source.words": goingPartWords,
-}
-
 // PlanWithoutWords is the plan as a reader who lost a source of its run reads it: the summary is
 // Dispatch's own, it names no title, and each row is as RowWithoutWords gives it.
 func PlanWithoutWords(catalogue goingapi.Catalogue, plan *goingplan.Plan) *goingplan.Plan {

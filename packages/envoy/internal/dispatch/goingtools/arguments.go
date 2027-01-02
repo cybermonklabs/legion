@@ -119,12 +119,6 @@ func ArgumentObject(raw json.RawMessage) (Arguments, bool) {
 	return members, err == nil
 }
 
-// ArgumentString is text as a value of Arguments.
-func ArgumentString(text string) json.RawMessage {
-	raw, _ := json.Marshal(text)
-	return raw
-}
-
 // ArgumentArray is items as a value of Arguments.
 func ArgumentArray(items ...json.RawMessage) json.RawMessage {
 	raw, _ := json.Marshal(append([]json.RawMessage{}, items...))

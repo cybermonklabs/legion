@@ -173,8 +173,8 @@ func endRun(ctx context.Context, tx pgx.Tx, id string, end End) (modelrun.Record
 	return record, nil
 }
 
-// Recover stops working runs whose lease ran out more than TakeUpWindow ago and that no agent
-// took up again. A lease that ran out within TakeUpWindow remains available for Claim.
+// Recover puts back in the queue each working run whose lease ran out, however long ago, and
+// counts that stop of its work as Claim does. Claim ends a run at its third stop.
 func Recover(ctx context.Context, pool *store.Pool) error {
 	const reapBatch = 32
 	tx, err := pool.Begin(ctx)
@@ -185,12 +185,12 @@ func Recover(ctx context.Context, pool *store.Pool) error {
 	rows, err := tx.Query(ctx, `
 		select r.id::text
 		from going_runs r
-		where r.state = 'working' and r.shape <= $1 and `+abandonedUntil+` <= statement_timestamp()
+		where r.state = 'working' and r.shape <= $1 and r.lease_ends_at <= statement_timestamp()
 		order by r.lease_ends_at, r.id
 		limit $2 for no key update skip locked
 	`, Shape, reapBatch)
 	if err != nil {
-		return fmt.Errorf("read runs no agent took up again: %w", err)
+		return fmt.Errorf("read runs whose lease ran out: %w", err)
 	}
 	runs, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
@@ -199,24 +199,11 @@ func Recover(ctx context.Context, pool *store.Pool) error {
 	if len(runs) == 0 {
 		return nil
 	}
-	lost := fmt.Sprintf(agentLostWords, TakeUpWindow)
-	records := make([]modelrun.Record, 0, len(runs))
-	for _, id := range runs {
-		reason, err := withUnmadeChanges(ctx, tx, id, lost)
-		if err != nil {
-			return err
-		}
-		record, err := endRun(ctx, tx, id, End{State: "stopped", Reason: reason + agentLostNext, Offers: []string{offerContinue}})
-		if err != nil {
-			return err
-		}
-		records = append(records, record)
+	if _, err := tx.Exec(ctx, `update going_runs set kills = kills + 1 where id = any($1::uuid[])`, runs); err != nil {
+		return fmt.Errorf("count the stops of runs whose lease ran out: %w", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := requeueRuns(ctx, tx, runs); err != nil {
 		return err
 	}
-	for _, record := range records {
-		logRecord(ctx, record)
-	}
-	return nil
+	return tx.Commit(ctx)
 }

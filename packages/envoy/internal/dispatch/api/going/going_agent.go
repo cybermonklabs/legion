@@ -389,7 +389,7 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 	if err := ctx.Err(); err != nil {
 		return nil, a.finishRefusedClaim(ctx, run, Of(a.S).GoingAgentFailed(agentwire.CallClaim, err))
 	}
-	rows, err := a.pendingGoingRows(ctx, caller, run.ID)
+	rows, wait, err := a.pendingGoingRows(ctx, caller, run.ID)
 	if err != nil {
 		var refusal *apirefusal.AgentRefusal
 		var ended GoingGrantEnded
@@ -413,7 +413,7 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 		LeaseToken: run.LeaseToken, LeaseEndsAt: run.LeaseEndsAt, CallLimit: run.CallLimit,
 		BudgetUsed: agentwire.Budget{Calls: run.Used.Calls, WorkingMS: run.Used.WorkingMS, Tokens: run.Used.Tokens,
 			ModelMS: run.Used.ModelMS, PaceMS: run.Used.PaceMS, ToolMS: run.Used.ToolMS},
-		History: make([]agentwire.SavedStep, 0, len(run.History)), Turns: []agentwire.Turn{}, Rows: rows}
+		History: make([]agentwire.SavedStep, 0, len(run.History)), Turns: []agentwire.Turn{}, Rows: rows, RowsWait: wait}
 	if run.Line != nil {
 		claimed.Line = *run.Line
 	}
@@ -458,7 +458,7 @@ func (a *AgentListener) finishRefusedClaim(ctx context.Context, run *goingrun.Cl
 	case apicode.AgentSignInUnavailable:
 		err = goingrun.HoldClaim(ctx, pool, run.ID, run.LeaseToken, goingSignInHold)
 	default:
-		err = goingrun.ReleaseClaim(ctx, pool, run.ID, run.LeaseToken)
+		err = goingrun.HoldClaim(ctx, pool, run.ID, run.LeaseToken, 0)
 	}
 	if err != nil {
 		return Of(a.S).GoingWorkerError(agentwire.CallClaim, run.ID, err)
@@ -618,8 +618,7 @@ var GoingEndWords = map[string]string{
 	goingAgentKilled:                          "planning the change panicked",
 }
 
-var GoingGrantEndCodes = []string{goingGrantSessionEnded, goingGrantSignInExpired, goingGrantTokenRevoked, goingGrantTokenExpired, goingGrantMembershipEnded,
-	goingGrantSourceLost}
+var GoingGrantEndCodes = goingGrantEndCodes()
 
 func GoingEndReason(code, level string) (string, bool) {
 	if _, known := goingrun.Levels[level]; !known {

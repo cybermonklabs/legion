@@ -18,12 +18,22 @@ import (
 
 const decidePath = "/v1/systemone"
 
+// MaxChoices is the most options that one choice question may offer: the System One service
+// refuses a choice with more ("at most 255 items"), so Decide refuses it before the call, and
+// Parts asks a longer one in parts.
+const MaxChoices = 255
+
 const answerLimit = 8 << 20
 
+// Question is one typed question of a decision. On a choice that Parts may ask in parts, Kept names
+// the options that every part offers beside its own, and None the option that says that the
+// question names none of a part's options. Neither is sent to the model.
 type Question struct {
 	Type         string          `json:"type"`
 	Instructions string          `json:"instructions,omitempty"`
 	Criteria     json.RawMessage `json:"criteria,omitempty"`
+	Kept         []string        `json:"-"`
+	None         string          `json:"-"`
 }
 
 type DecideRequest struct {
@@ -163,8 +173,13 @@ func (req DecideRequest) validate() error {
 		return errors.New("agentloop: the request asks no question")
 	}
 	for _, name := range slices.Sorted(maps.Keys(req.Questions)) {
-		if req.Questions[name].Type == "" {
+		question := req.Questions[name]
+		var options map[string]json.RawMessage
+		switch {
+		case question.Type == "":
 			return fmt.Errorf("agentloop: question %s has no type", name)
+		case question.Type == "choice" && json.Unmarshal(question.Criteria, &options) == nil && len(options) > MaxChoices:
+			return fmt.Errorf("agentloop: question %s offers %d options, more than the %d that one choice takes", name, len(options), MaxChoices)
 		}
 	}
 	return nil
