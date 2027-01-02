@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-const hour = time.Hour
+const anHour = time.Hour
 
 type issueWorld struct {
 	seeded
@@ -26,7 +26,7 @@ func newIssueWorld(t *testing.T) issueWorld {
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	project := seed.project("STK")
 	seed.exec("the project's age", `update projects set created_at = $2 where key = $1`,
-		project, now.Add(-90*24*hour))
+		project, now.Add(-90*24*anHour))
 	return issueWorld{seeded: seed, project: project, now: now,
 		viewer: model.Viewer{Person: "reader@example.test", Sees: []string{project}, Open: true}}
 }
@@ -153,7 +153,7 @@ func (w issueWorld) lineOf(keys []string, key string) *activity.StuckLine {
 	return nil
 }
 
-func lineOf(found []issueFacts, key string) *activity.StuckLine {
+func issueLineOf(found []issueFacts, key string) *activity.StuckLine {
 	for _, issue := range found {
 		if issue.Key == key {
 			return issue.Line
@@ -162,14 +162,14 @@ func lineOf(found []issueFacts, key string) *activity.StuckLine {
 	return nil
 }
 
-func text(value *string) string {
+func issueText(value *string) string {
 	if value == nil {
 		return "<null>"
 	}
 	return *value
 }
 
-func when(value *time.Time) string {
+func issueWhen(value *time.Time) string {
 	if value == nil {
 		return "<null>"
 	}
@@ -182,20 +182,20 @@ func when(value *time.Time) string {
 func TestTheStuckListReadsTheIssuesOfTheScopeAtOneCutWhateverTheWindow(t *testing.T) {
 	t.Parallel()
 	w := newIssueWorld(t)
-	inside := w.open("STK-1", "todo", w.now.Add(-30*hour), nil)
-	outside := w.open("STK-2", "todo", w.now.Add(-30*hour), nil)
+	inside := w.open("STK-1", "todo", w.now.Add(-30*anHour), nil)
+	outside := w.open("STK-2", "todo", w.now.Add(-30*anHour), nil)
 	found, facts := w.list([]string{inside}, nil)
 	if len(found) != 1 || found[0].Key != inside || found[0].Line == nil {
 		t.Fatalf("the scope of one issue answers %v, want the line of %s alone", found, inside)
 	}
-	if lineOf(found, outside) != nil {
+	if issueLineOf(found, outside) != nil {
 		t.Errorf("%s is in the answer, and it is outside the scope", outside)
 	}
 	if len(facts.notes()) != 0 {
 		t.Errorf("the page notes %v, want none", facts.notes())
 	}
 	read := w.read([]string{inside})
-	read.Request.Window = activity.Window{From: w.now.Add(-7 * 24 * hour), To: w.now}
+	read.Request.Window = activity.Window{From: w.now.Add(-7 * 24 * anHour), To: w.now}
 	week, err := readIssues(context.Background(), read, w.now, nil, &pageFacts{})
 	if err != nil {
 		t.Fatalf("read the issues over a week: %v", err)
@@ -211,12 +211,12 @@ func TestTheStuckListReadsTheIssuesOfTheScopeAtOneCutWhateverTheWindow(t *testin
 func TestARecordedStepOneMillisecondInsideTwoHoursTakesTheIssueOffTheList(t *testing.T) {
 	t.Parallel()
 	w := newIssueWorld(t)
-	key := w.open("STK-1", "todo", w.now.Add(-30*hour), nil)
+	key := w.open("STK-1", "todo", w.now.Add(-30*anHour), nil)
 	step := w.now.Add(-activity.StuckInactivity)
 	w.event(key, "comment.created", "user", "writer@example.test", `{"id":"c-1"}`, step)
 	line := w.lineOf([]string{key}, key)
 	if line == nil || !line.LastMovedAt.Equal(step) || line.LastMovedBy != "Comment in Dispatch" {
-		t.Fatalf("a step exactly two hours before the cut gives the line %+v, want it at %s by a comment", line, when(&step))
+		t.Fatalf("a step exactly two hours before the cut gives the line %+v, want it at %s by a comment", line, issueWhen(&step))
 	}
 	w.exec("the step one millisecond later", `update events set created_at = $1 where type = 'comment.created'`,
 		step.Add(time.Millisecond))
@@ -231,7 +231,7 @@ func TestARecordedStepOneMillisecondInsideTwoHoursTakesTheIssueOffTheList(t *tes
 func TestANonMovementIssueUpdateLeavesTheIssueOnTheList(t *testing.T) {
 	t.Parallel()
 	w := newIssueWorld(t)
-	created := w.now.Add(-30 * hour)
+	created := w.now.Add(-30 * anHour)
 	key := w.open("STK-1", "todo", created, nil)
 	w.event(key, "issue.updated", "user", "writer@example.test",
 		w.body(key, "todo", map[string]any{"changed": []string{"title", "labels"}, "title": "Renamed"}),
@@ -241,7 +241,7 @@ func TestANonMovementIssueUpdateLeavesTheIssueOnTheList(t *testing.T) {
 		t.Fatalf("a title change took %s off the list, and it moves no issue", key)
 	}
 	if !line.LastMovedAt.Equal(created) || line.LastMovedBy != "Issue created in Dispatch" {
-		t.Errorf("the line moved at %s by %q, want the creation at %s", when(&line.LastMovedAt), line.LastMovedBy, when(&created))
+		t.Errorf("the line moved at %s by %q, want the creation at %s", issueWhen(&line.LastMovedAt), line.LastMovedBy, issueWhen(&created))
 	}
 }
 
@@ -250,14 +250,14 @@ func TestANonMovementIssueUpdateLeavesTheIssueOnTheList(t *testing.T) {
 func TestARecordAfterTheCutMovesNoIssue(t *testing.T) {
 	t.Parallel()
 	w := newIssueWorld(t)
-	created := w.now.Add(-30 * hour)
+	created := w.now.Add(-30 * anHour)
 	key := w.open("STK-1", "todo", created, nil)
 	w.event(key, "comment.created", "user", "writer@example.test", `{"id":"c-1"}`, w.now.Add(time.Minute))
 	w.moved(key, "needs_review", w.now.Add(2*time.Minute), nil)
 	found, _ := w.list([]string{key}, nil)
-	line := lineOf(found, key)
+	line := issueLineOf(found, key)
 	if line == nil || !line.LastMovedAt.Equal(created) {
-		t.Fatalf("records after the cut gave the line %+v, want the creation at %s", line, when(&created))
+		t.Fatalf("records after the cut gave the line %+v, want the creation at %s", line, issueWhen(&created))
 	}
 	if found[0].State != "todo" || line.WaitsOn.Kind != activity.WaitNone {
 		t.Errorf("the issue reads state %q and waits on %q, want todo and no wait", found[0].State, line.WaitsOn.Kind)
@@ -269,8 +269,8 @@ func TestARecordAfterTheCutMovesNoIssue(t *testing.T) {
 func TestAClosedIssueHasNoLineOfItsOwn(t *testing.T) {
 	t.Parallel()
 	w := newIssueWorld(t)
-	key := w.open("STK-1", "todo", w.now.Add(-30*hour), nil)
-	w.closed(key, w.now.Add(-20*hour))
+	key := w.open("STK-1", "todo", w.now.Add(-30*anHour), nil)
+	w.closed(key, w.now.Add(-20*anHour))
 	found, _ := w.list([]string{key}, nil)
 	if len(found) != 1 || found[0].State != "done" {
 		t.Fatalf("the closed issue reads %v, want one row in state done", found)
@@ -287,7 +287,7 @@ func TestAClosedIssueHasNoLineOfItsOwn(t *testing.T) {
 func TestAnIssueCreatedAfterTheCutIsLeftOutAndOneWithNoRecordMakesTheCountUnknown(t *testing.T) {
 	t.Parallel()
 	w := newIssueWorld(t)
-	stuck := w.open("STK-1", "todo", w.now.Add(-30*hour), nil)
+	stuck := w.open("STK-1", "todo", w.now.Add(-30*anHour), nil)
 	later := w.open("STK-2", "todo", w.now.Add(time.Minute), nil)
 	found, facts := w.list([]string{stuck, later}, nil)
 	if len(found) != 1 || found[0].Key != stuck {
@@ -298,7 +298,7 @@ func TestAnIssueCreatedAfterTheCutIsLeftOutAndOneWithNoRecordMakesTheCountUnknow
 	}
 	w.issue(w.project, "STK-3", "todo")
 	w.exec("the age of the issue with no record", `update issues set created_at = $1 where key = 'STK-3'`,
-		w.now.Add(-30*hour))
+		w.now.Add(-30*anHour))
 	found, facts = w.list([]string{stuck, "STK-3"}, nil)
 	if len(found) != 1 {
 		t.Fatalf("an issue with no record answers %v, want the one recorded issue", found)
@@ -319,27 +319,27 @@ func TestAnIssueCreatedAfterTheCutIsLeftOutAndOneWithNoRecordMakesTheCountUnknow
 func TestALineThatWaitsOnAPrerequisiteNamesThePrerequisitesHolderElseItsAssignee(t *testing.T) {
 	t.Parallel()
 	w := newIssueWorld(t)
-	opened := w.now.Add(-40 * hour)
+	opened := w.now.Add(-40 * anHour)
 	waiting := w.open("STK-1", "todo", opened, map[string]any{"blocked_by": []string{"STK-2"}})
 	blocker := w.open("STK-2", "todo", opened, map[string]any{"assignee": "owner@example.test"})
 	w.blocks(waiting, blocker, opened)
-	w.claimed(blocker, "todo", "session", "holder-two", w.now.Add(-35*hour))
+	w.claimed(blocker, "todo", "session", "holder-two", w.now.Add(-35*anHour))
 	line := w.lineOf([]string{waiting, blocker}, waiting)
 	if line == nil || line.WaitsOn.Kind != activity.WaitBlocker || line.WaitsOn.Label != "Blocked by STK-2" {
 		t.Fatalf("the line waits on %+v, want the prerequisite STK-2", line)
 	}
-	if text(line.WaitsOn.Issue) != blocker || line.WaitsOn.Since == nil || !line.WaitsOn.Since.Equal(opened) {
+	if issueText(line.WaitsOn.Issue) != blocker || line.WaitsOn.Since == nil || !line.WaitsOn.Since.Equal(opened) {
 		t.Errorf("the wait names %q since %s, want %s since %s",
-			text(line.WaitsOn.Issue), when(line.WaitsOn.Since), blocker, when(&opened))
+			issueText(line.WaitsOn.Issue), issueWhen(line.WaitsOn.Since), blocker, issueWhen(&opened))
 	}
-	if line.NextActor.Kind != activity.ActorSession || text(line.NextActor.Session) != "holder-two" ||
-		text(line.NextActor.Basis) != "Holds the claim on STK-2." {
+	if line.NextActor.Kind != activity.ActorSession || issueText(line.NextActor.Session) != "holder-two" ||
+		issueText(line.NextActor.Basis) != "Holds the claim on STK-2." {
 		t.Fatalf("the next actor is %+v, want the session that holds STK-2", line.NextActor)
 	}
-	w.released(blocker, "todo", "session", "holder-two", w.now.Add(-34*hour))
+	w.released(blocker, "todo", "session", "holder-two", w.now.Add(-34*anHour))
 	actor := w.lineOf([]string{waiting, blocker}, waiting).NextActor
-	if actor.Kind != activity.ActorPerson || text(actor.Login) != "owner@example.test" ||
-		text(actor.Basis) != "Assignee of STK-2. No recorded claim names a holder." {
+	if actor.Kind != activity.ActorPerson || issueText(actor.Login) != "owner@example.test" ||
+		issueText(actor.Basis) != "Assignee of STK-2. No recorded claim names a holder." {
 		t.Errorf("after the release the next actor is %+v, want the assignee of STK-2", actor)
 	}
 }
@@ -350,20 +350,20 @@ func TestALineThatWaitsOnAPrerequisiteNamesThePrerequisitesHolderElseItsAssignee
 func TestAPrerequisiteWaitStartsWhenTheIssueItsPrerequisiteAndTheLinkAreAllOpen(t *testing.T) {
 	t.Parallel()
 	w := newIssueWorld(t)
-	waiting := w.open("STK-1", "todo", w.now.Add(-40*hour), map[string]any{"blocked_by": []string{"STK-2"}})
-	blocker := w.open("STK-2", "todo", w.now.Add(-38*hour), nil)
-	linked := w.now.Add(-36 * hour)
+	waiting := w.open("STK-1", "todo", w.now.Add(-40*anHour), map[string]any{"blocked_by": []string{"STK-2"}})
+	blocker := w.open("STK-2", "todo", w.now.Add(-38*anHour), nil)
+	linked := w.now.Add(-36 * anHour)
 	w.blocks(waiting, blocker, linked)
 	keys := []string{waiting, blocker}
 	if since := w.lineOf(keys, waiting).WaitsOn.Since; since == nil || !since.Equal(linked) {
-		t.Fatalf("the wait starts at %s, want the link at %s", when(since), when(&linked))
+		t.Fatalf("the wait starts at %s, want the link at %s", issueWhen(since), issueWhen(&linked))
 	}
-	w.closed(blocker, w.now.Add(-30*hour))
-	reopened := w.now.Add(-20 * hour)
+	w.closed(blocker, w.now.Add(-30*anHour))
+	reopened := w.now.Add(-20 * anHour)
 	w.exec("the reopening of the prerequisite", `update issues set status = 'todo', closed_at = null where key = $1`, blocker)
 	w.moved(blocker, "todo", reopened, nil)
 	if since := w.lineOf(keys, waiting).WaitsOn.Since; since == nil || !since.Equal(reopened) {
-		t.Errorf("after the reopening the wait starts at %s, want %s", when(since), when(&reopened))
+		t.Errorf("after the reopening the wait starts at %s, want %s", issueWhen(since), issueWhen(&reopened))
 	}
 }
 
@@ -372,14 +372,14 @@ func TestAPrerequisiteWaitStartsWhenTheIssueItsPrerequisiteAndTheLinkAreAllOpen(
 func TestAPrerequisiteThatIsDoneIsNoWait(t *testing.T) {
 	t.Parallel()
 	w := newIssueWorld(t)
-	opened := w.now.Add(-40 * hour)
+	opened := w.now.Add(-40 * anHour)
 	waiting := w.open("STK-1", "todo", opened, map[string]any{"blocked_by": []string{"STK-2"}})
 	blocker := w.open("STK-2", "todo", opened, nil)
 	w.blocks(waiting, blocker, opened)
 	if kind := w.lineOf([]string{waiting, blocker}, waiting).WaitsOn.Kind; kind != activity.WaitBlocker {
 		t.Fatalf("an open prerequisite gives the wait %q, want a blocker", kind)
 	}
-	w.closed(blocker, w.now.Add(-30*hour))
+	w.closed(blocker, w.now.Add(-30*anHour))
 	if kind := w.lineOf([]string{waiting, blocker}, waiting).WaitsOn.Kind; kind != activity.WaitNone {
 		t.Errorf("a prerequisite that is done gives the wait %q, want none", kind)
 	}
@@ -393,8 +393,8 @@ func TestAPrerequisiteInAProjectTheViewerDoesNotReadIsNotNamed(t *testing.T) {
 	w := newIssueWorld(t)
 	other := w.seeded.project("OTH")
 	w.exec("the age of the other project", `update projects set created_at = $2 where key = $1`,
-		other, w.now.Add(-90*24*hour))
-	opened := w.now.Add(-40 * hour)
+		other, w.now.Add(-90*24*anHour))
+	opened := w.now.Add(-40 * anHour)
 	waiting := w.open("STK-1", "todo", opened, map[string]any{"blocked_by": []string{"OTH-1"}})
 	w.issue(other, "OTH-1", "todo")
 	w.exec("the creation time of OTH-1", `update issues set created_at = $1 where key = 'OTH-1'`, opened)
@@ -422,8 +422,8 @@ func TestAPrerequisiteInAProjectTheViewerDoesNotReadIsNotNamed(t *testing.T) {
 func TestAnOpenAskWaitsOnThePersonDispatchRoutesItTo(t *testing.T) {
 	t.Parallel()
 	w := newIssueWorld(t)
-	opened := w.now.Add(-30 * hour)
-	asked := w.now.Add(-5 * hour)
+	opened := w.now.Add(-30 * anHour)
+	asked := w.now.Add(-5 * anHour)
 	named := w.open("STK-1", "todo", opened, map[string]any{"assignee": "owner@example.test"})
 	assigned := w.open("STK-2", "todo", opened, map[string]any{"assignee": "owner@example.test"})
 	bare := w.open("STK-3", "todo", opened, nil)
@@ -431,20 +431,20 @@ func TestAnOpenAskWaitsOnThePersonDispatchRoutesItTo(t *testing.T) {
 	w.asked(assigned, "22222222-2222-4222-8222-222222222222", "", asked, "human")
 	w.asked(bare, "33333333-3333-4333-8333-333333333333", "", asked, "human")
 	found, _ := w.list([]string{named, assigned, bare}, nil)
-	line := lineOf(found, named)
+	line := issueLineOf(found, named)
 	if line == nil || line.WaitsOn.Kind != activity.WaitAsk || line.WaitsOn.Label != "Open ask" {
 		t.Fatalf("the line of %s waits on %+v, want an open ask", named, line)
 	}
 	if line.WaitsOn.Since == nil || !line.WaitsOn.Since.Equal(asked) ||
-		text(line.WaitsOn.SinceBasis) != "When the ask opened." {
+		issueText(line.WaitsOn.SinceBasis) != "When the ask opened." {
 		t.Errorf("the ask wait starts at %s by %q, want %s when the ask opened",
-			when(line.WaitsOn.Since), text(line.WaitsOn.SinceBasis), when(&asked))
+			issueWhen(line.WaitsOn.Since), issueText(line.WaitsOn.SinceBasis), issueWhen(&asked))
 	}
-	if text(line.WaitsOn.Ask) != "11111111-1111-4111-8111-111111111111" || text(line.WaitsOn.Issue) != named {
-		t.Errorf("the wait links to ask %q of issue %q, want the ask of %s", text(line.WaitsOn.Ask), text(line.WaitsOn.Issue), named)
+	if issueText(line.WaitsOn.Ask) != "11111111-1111-4111-8111-111111111111" || issueText(line.WaitsOn.Issue) != named {
+		t.Errorf("the wait links to ask %q of issue %q, want the ask of %s", issueText(line.WaitsOn.Ask), issueText(line.WaitsOn.Issue), named)
 	}
 	if !line.LastMovedAt.Equal(asked) || line.LastMovedBy != "Ask opened in Dispatch" {
-		t.Errorf("the line moved at %s by %q, want the ask at %s", when(&line.LastMovedAt), line.LastMovedBy, when(&asked))
+		t.Errorf("the line moved at %s by %q, want the ask at %s", issueWhen(&line.LastMovedAt), line.LastMovedBy, issueWhen(&asked))
 	}
 	for _, c := range []struct {
 		key, login, basis string
@@ -453,8 +453,8 @@ func TestAnOpenAskWaitsOnThePersonDispatchRoutesItTo(t *testing.T) {
 		{assigned, "owner@example.test", "Assignee of STK-2. The ask names no recipient, so it waits on the issue's assignee."},
 		{bare, "nobody@example.test", "The default assignee of project STK. The ask names no recipient and STK-3 has no assignee."},
 	} {
-		actor := lineOf(found, c.key).NextActor
-		if actor.Kind != activity.ActorPerson || text(actor.Login) != c.login || text(actor.Basis) != c.basis {
+		actor := issueLineOf(found, c.key).NextActor
+		if actor.Kind != activity.ActorPerson || issueText(actor.Login) != c.login || issueText(actor.Basis) != c.basis {
 			t.Errorf("%s: the next actor is %+v, want %s because %q", c.key, actor, c.login, c.basis)
 		}
 	}
@@ -465,8 +465,8 @@ func TestAnOpenAskWaitsOnThePersonDispatchRoutesItTo(t *testing.T) {
 func TestAHandBackOrAHandOnStartsThePersonsWaitAgain(t *testing.T) {
 	t.Parallel()
 	w := newIssueWorld(t)
-	opened := w.now.Add(-30 * hour)
-	asked, handed := w.now.Add(-10*hour), w.now.Add(-4*hour)
+	opened := w.now.Add(-30 * anHour)
+	asked, handed := w.now.Add(-10*anHour), w.now.Add(-4*anHour)
 	back := w.open("STK-1", "todo", opened, map[string]any{"assignee": "owner@example.test"})
 	on := w.open("STK-2", "todo", opened, map[string]any{"assignee": "owner@example.test"})
 	backID, onID := "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
@@ -484,15 +484,15 @@ func TestAHandBackOrAHandOnStartsThePersonsWaitAgain(t *testing.T) {
 		{back, "When the ask was handed back to the person asked.", "asked@example.test"},
 		{on, "When the ask was handed to its current recipient.", "other@example.test"},
 	} {
-		line := lineOf(found, c.key)
+		line := issueLineOf(found, c.key)
 		if line == nil || line.WaitsOn.Since == nil || !line.WaitsOn.Since.Equal(handed) ||
-			text(line.WaitsOn.SinceBasis) != c.basis {
+			issueText(line.WaitsOn.SinceBasis) != c.basis {
 			t.Errorf("%s: the wait starts at %s by %q, want %s by %q",
-				c.key, when(line.WaitsOn.Since), text(line.WaitsOn.SinceBasis), when(&handed), c.basis)
+				c.key, issueWhen(line.WaitsOn.Since), issueText(line.WaitsOn.SinceBasis), issueWhen(&handed), c.basis)
 			continue
 		}
-		if text(line.NextActor.Login) != c.login {
-			t.Errorf("%s: the next actor is %s, want %s", c.key, text(line.NextActor.Login), c.login)
+		if issueText(line.NextActor.Login) != c.login {
+			t.Errorf("%s: the next actor is %s, want %s", c.key, issueText(line.NextActor.Login), c.login)
 		}
 	}
 }
@@ -502,14 +502,14 @@ func TestAHandBackOrAHandOnStartsThePersonsWaitAgain(t *testing.T) {
 func TestAnAnsweredAskIsNoWait(t *testing.T) {
 	t.Parallel()
 	w := newIssueWorld(t)
-	opened := w.now.Add(-30 * hour)
+	opened := w.now.Add(-30 * anHour)
 	key := w.open("STK-1", "todo", opened, map[string]any{"assignee": "owner@example.test"})
 	id := "11111111-1111-4111-8111-111111111111"
-	w.asked(key, id, "asked@example.test", w.now.Add(-10*hour), "human")
+	w.asked(key, id, "asked@example.test", w.now.Add(-10*anHour), "human")
 	if kind := w.lineOf([]string{key}, key).WaitsOn.Kind; kind != activity.WaitAsk {
 		t.Fatalf("an open ask gives the wait %q, want an ask: the control of this rule", kind)
 	}
-	w.answered(key, id, w.now.Add(-6*hour))
+	w.answered(key, id, w.now.Add(-6*anHour))
 	line := w.lineOf([]string{key}, key)
 	if line.WaitsOn.Kind != activity.WaitNone {
 		t.Errorf("an answered ask gives the wait %q, want none", line.WaitsOn.Kind)
@@ -525,21 +525,21 @@ func TestAnAnsweredAskIsNoWait(t *testing.T) {
 func TestDispatchsTurnDecidesWhoActsNextOnAnOpenAsk(t *testing.T) {
 	t.Parallel()
 	w := newIssueWorld(t)
-	opened := w.now.Add(-30 * hour)
+	opened := w.now.Add(-30 * anHour)
 	key := w.open("STK-1", "todo", opened, map[string]any{"assignee": "owner@example.test"})
-	w.claimed(key, "todo", "session", "worker-one", w.now.Add(-20*hour))
+	w.claimed(key, "todo", "session", "worker-one", w.now.Add(-20*anHour))
 	id := "11111111-1111-4111-8111-111111111111"
-	w.asked(key, id, "asked@example.test", w.now.Add(-10*hour), "agent")
+	w.asked(key, id, "asked@example.test", w.now.Add(-10*anHour), "agent")
 	actor := w.lineOf([]string{key}, key).NextActor
-	if actor.Kind != activity.ActorSession || text(actor.Session) != "worker-one" {
+	if actor.Kind != activity.ActorSession || issueText(actor.Session) != "worker-one" {
 		t.Fatalf("with the turn on the agent the next actor is %+v, want the session that holds the claim", actor)
 	}
 	const turn = "Dispatch records the turn of the open ask as the agent's, so the issue's side acts next."
-	if text(actor.Basis) != turn+" Holds the claim on STK-1." {
-		t.Errorf("the basis reads %q, want it to say the turn is the agent's", text(actor.Basis))
+	if issueText(actor.Basis) != turn+" Holds the claim on STK-1." {
+		t.Errorf("the basis reads %q, want it to say the turn is the agent's", issueText(actor.Basis))
 	}
 	w.exec("the turn of the ask", `update asks set turn = null where id = $1::uuid`, id)
-	if actor := w.lineOf([]string{key}, key).NextActor; text(actor.Login) != "asked@example.test" {
+	if actor := w.lineOf([]string{key}, key).NextActor; issueText(actor.Login) != "asked@example.test" {
 		t.Errorf("with the turn on the person the next actor is %+v, want the person asked", actor)
 	}
 }
@@ -549,8 +549,8 @@ func TestDispatchsTurnDecidesWhoActsNextOnAnOpenAsk(t *testing.T) {
 func TestAnIssueInReviewWaitsOnReviewAndNamesNoReviewer(t *testing.T) {
 	t.Parallel()
 	w := newIssueWorld(t)
-	key := w.open("STK-1", "todo", w.now.Add(-30*hour), map[string]any{"assignee": "owner@example.test"})
-	entered := w.now.Add(-6 * hour)
+	key := w.open("STK-1", "todo", w.now.Add(-30*anHour), map[string]any{"assignee": "owner@example.test"})
+	entered := w.now.Add(-6 * anHour)
 	w.exec("the status of "+key, `update issues set status = 'needs_review' where key = $1`, key)
 	w.moved(key, "needs_review", entered, nil)
 	line := w.lineOf([]string{key}, key)
@@ -558,16 +558,16 @@ func TestAnIssueInReviewWaitsOnReviewAndNamesNoReviewer(t *testing.T) {
 		t.Fatalf("the line waits on %+v, want review", line.WaitsOn)
 	}
 	if line.WaitsOn.Since == nil || !line.WaitsOn.Since.Equal(entered) ||
-		text(line.WaitsOn.SinceBasis) != "When the issue entered review." {
+		issueText(line.WaitsOn.SinceBasis) != "When the issue entered review." {
 		t.Errorf("the review wait starts at %s by %q, want %s when the issue entered review",
-			when(line.WaitsOn.Since), text(line.WaitsOn.SinceBasis), when(&entered))
+			issueWhen(line.WaitsOn.Since), issueText(line.WaitsOn.SinceBasis), issueWhen(&entered))
 	}
 	if !line.LastMovedAt.Equal(entered) || line.LastMovedBy != "Status change in Dispatch" {
 		t.Errorf("the line moved at %s by %q, want the status change at %s",
-			when(&line.LastMovedAt), line.LastMovedBy, when(&entered))
+			issueWhen(&line.LastMovedAt), line.LastMovedBy, issueWhen(&entered))
 	}
 	if line.NextActor.Kind != activity.ActorNone ||
-		text(line.NextActor.Reason) != "Dispatch records no requested reviewer of an issue in review." {
+		issueText(line.NextActor.Reason) != "Dispatch records no requested reviewer of an issue in review." {
 		t.Errorf("the next actor is %+v, want nobody with the reason", line.NextActor)
 	}
 }
@@ -578,33 +578,33 @@ func TestAnIssueInReviewWaitsOnReviewAndNamesNoReviewer(t *testing.T) {
 func TestAnIssueWhoseClaimHolderIsASessionWaitsOnThatSession(t *testing.T) {
 	t.Parallel()
 	w := newIssueWorld(t)
-	claimed := w.now.Add(-9 * hour)
-	key := w.open("STK-1", "todo", w.now.Add(-30*hour), map[string]any{"assignee": "owner@example.test"})
+	claimed := w.now.Add(-9 * anHour)
+	key := w.open("STK-1", "todo", w.now.Add(-30*anHour), map[string]any{"assignee": "owner@example.test"})
 	w.claimed(key, "todo", "session", "stopped-agent", claimed)
-	wrote := w.now.Add(-5 * hour)
+	wrote := w.now.Add(-5 * anHour)
 	w.event(key, "comment.created", "session", "stopped-agent", `{"id":"c-1"}`, wrote)
 	found, facts := w.list([]string{key}, nil)
-	line := lineOf(found, key)
+	line := issueLineOf(found, key)
 	if line == nil || line.WaitsOn.Kind != activity.WaitAgent ||
 		line.WaitsOn.Label != "Claimed by session stopped-agent; transcript not read" {
 		t.Fatalf("the line waits on %+v, want the session that holds the claim", line)
 	}
 	if line.WaitsOn.Since == nil || !line.WaitsOn.Since.Equal(wrote) ||
-		text(line.WaitsOn.SinceBasis) != "The session's last Dispatch record on this issue." {
+		issueText(line.WaitsOn.SinceBasis) != "The session's last Dispatch record on this issue." {
 		t.Errorf("the wait starts at %s by %q, want the holder's newest record at %s",
-			when(line.WaitsOn.Since), text(line.WaitsOn.SinceBasis), when(&wrote))
+			issueWhen(line.WaitsOn.Since), issueText(line.WaitsOn.SinceBasis), issueWhen(&wrote))
 	}
-	if text(line.WaitsOn.Session) != "stopped-agent" {
-		t.Errorf("the wait names the session %q, want stopped-agent", text(line.WaitsOn.Session))
+	if issueText(line.WaitsOn.Session) != "stopped-agent" {
+		t.Errorf("the wait names the session %q, want stopped-agent", issueText(line.WaitsOn.Session))
 	}
 	want := "A transcript step of session stopped-agent, which holds the claim, may be missing. " + transcriptUnread
-	if text(line.LastMovedReason) != want {
-		t.Errorf("the line's reason reads %q, want %q", text(line.LastMovedReason), want)
+	if issueText(line.LastMovedReason) != want {
+		t.Errorf("the line's reason reads %q, want %q", issueText(line.LastMovedReason), want)
 	}
 	if notes := facts.notes(); len(notes) != 1 || notes[0] != transcriptNote {
 		t.Errorf("the page notes %v, want the one note about transcript steps", notes)
 	}
-	if line.NextActor.Kind != activity.ActorSession || text(line.NextActor.Session) != "stopped-agent" {
+	if line.NextActor.Kind != activity.ActorSession || issueText(line.NextActor.Session) != "stopped-agent" {
 		t.Errorf("the next actor is %+v, want the session that holds the claim", line.NextActor)
 	}
 }
@@ -617,8 +617,8 @@ func TestAClaimHolderTheViewerMayNotSeeIsNamedByNoLine(t *testing.T) {
 	w := newIssueWorld(t)
 	w.exec("the private project", `insert into projects (key, name, default_assignee, visibility)
 		values ('PRV', 'Private', 'nobody@example.test', 'private') on conflict (key) do nothing`)
-	key := w.open("STK-1", "todo", w.now.Add(-30*hour), nil)
-	w.claimed(key, "todo", "session", "hidden-agent", w.now.Add(-9*hour))
+	key := w.open("STK-1", "todo", w.now.Add(-30*anHour), nil)
+	w.claimed(key, "todo", "session", "hidden-agent", w.now.Add(-9*anHour))
 	if actor := w.lineOf([]string{key}, key).NextActor; actor.Kind != activity.ActorSession {
 		t.Fatalf("a session no project places is %+v, want it named: the control of this rule", actor)
 	}
@@ -638,24 +638,24 @@ func TestAClaimHolderTheViewerMayNotSeeIsNamedByNoLine(t *testing.T) {
 func TestAnIssueWhoseClaimWasReleasedWaitsForAClaim(t *testing.T) {
 	t.Parallel()
 	w := newIssueWorld(t)
-	key := w.open("STK-1", "todo", w.now.Add(-30*hour), map[string]any{"assignee": "owner@example.test"})
-	released := w.now.Add(-7 * hour)
-	w.claimed(key, "todo", "session", "gone-agent", released.Add(-hour))
+	key := w.open("STK-1", "todo", w.now.Add(-30*anHour), map[string]any{"assignee": "owner@example.test"})
+	released := w.now.Add(-7 * anHour)
+	w.claimed(key, "todo", "session", "gone-agent", released.Add(-anHour))
 	w.released(key, "todo", "session", "gone-agent", released)
 	line := w.lineOf([]string{key}, key)
 	if line.WaitsOn.Kind != activity.WaitUnclaimed || line.WaitsOn.Label != "No claim recorded" {
 		t.Fatalf("the line waits on %+v, want an unclaimed issue", line.WaitsOn)
 	}
 	if line.WaitsOn.Since == nil || !line.WaitsOn.Since.Equal(released) ||
-		text(line.WaitsOn.SinceBasis) != "When the last claim was released." {
+		issueText(line.WaitsOn.SinceBasis) != "When the last claim was released." {
 		t.Errorf("the wait starts at %s by %q, want the release at %s",
-			when(line.WaitsOn.Since), text(line.WaitsOn.SinceBasis), when(&released))
+			issueWhen(line.WaitsOn.Since), issueText(line.WaitsOn.SinceBasis), issueWhen(&released))
 	}
 	if !line.LastMovedAt.Equal(released) || line.LastMovedBy != "Claim released in Dispatch" {
-		t.Errorf("the line moved at %s by %q, want the release", when(&line.LastMovedAt), line.LastMovedBy)
+		t.Errorf("the line moved at %s by %q, want the release", issueWhen(&line.LastMovedAt), line.LastMovedBy)
 	}
-	if text(line.NextActor.Login) != "owner@example.test" ||
-		text(line.NextActor.Basis) != "Assignee of STK-1. No recorded claim names a holder." {
+	if issueText(line.NextActor.Login) != "owner@example.test" ||
+		issueText(line.NextActor.Basis) != "Assignee of STK-1. No recorded claim names a holder." {
 		t.Errorf("the next actor is %+v, want the assignee", line.NextActor)
 	}
 }
@@ -666,11 +666,11 @@ func TestAnIssueWhoseClaimWasReleasedWaitsForAClaim(t *testing.T) {
 func TestAnIssueWithNoRecordedWaitNamesItsHolderElseItsAssigneeElseTheReason(t *testing.T) {
 	t.Parallel()
 	w := newIssueWorld(t)
-	opened := w.now.Add(-30 * hour)
+	opened := w.now.Add(-30 * anHour)
 	held := w.open("STK-1", "todo", opened, map[string]any{"assignee": "owner@example.test"})
 	assigned := w.open("STK-2", "todo", opened, map[string]any{"assignee": "owner@example.test"})
 	bare := w.open("STK-3", "todo", opened, nil)
-	w.claimed(held, "todo", "user", "person@example.test", w.now.Add(-25*hour))
+	w.claimed(held, "todo", "user", "person@example.test", w.now.Add(-25*anHour))
 	found, _ := w.list([]string{held, assigned, bare}, nil)
 	for _, c := range []struct {
 		key, kind, label, basis, reason string
@@ -679,24 +679,24 @@ func TestAnIssueWithNoRecordedWaitNamesItsHolderElseItsAssigneeElseTheReason(t *
 		{assigned, activity.ActorPerson, "owner@example.test", "Assignee of STK-2. No recorded claim names a holder.", ""},
 		{bare, activity.ActorNone, "", "", "STK-3 has no recorded claim and no assignee."},
 	} {
-		line := lineOf(found, c.key)
+		line := issueLineOf(found, c.key)
 		if line == nil || line.WaitsOn.Kind != activity.WaitNone ||
-			text(line.WaitsOn.Reason) != "The issue records do not establish a current wait." {
+			issueText(line.WaitsOn.Reason) != "The issue records do not establish a current wait." {
 			t.Errorf("%s: the wait is %+v, want no wait with its reason", c.key, line)
 			continue
 		}
 		if line.WaitsOn.Since != nil || line.WaitsOn.SinceUnknown == nil {
-			t.Errorf("%s: the wait starts at %s, want no start beside the reason", c.key, when(line.WaitsOn.Since))
+			t.Errorf("%s: the wait starts at %s, want no start beside the reason", c.key, issueWhen(line.WaitsOn.Since))
 		}
 		actor := line.NextActor
-		if actor.Kind != c.kind || text(actor.Label) != orNull(c.label) ||
-			text(actor.Basis) != orNull(c.basis) || text(actor.Reason) != orNull(c.reason) {
+		if actor.Kind != c.kind || issueText(actor.Label) != issueOrNull(c.label) ||
+			issueText(actor.Basis) != issueOrNull(c.basis) || issueText(actor.Reason) != issueOrNull(c.reason) {
 			t.Errorf("%s: the next actor is %+v, want %s %q", c.key, actor, c.kind, c.label+c.reason)
 		}
 	}
 }
 
-func orNull(value string) string {
+func issueOrNull(value string) string {
 	if value == "" {
 		return "<null>"
 	}
@@ -709,25 +709,25 @@ func orNull(value string) string {
 func TestAnIssueLineMovesWhenAPullRequestCreditedToItMoves(t *testing.T) {
 	t.Parallel()
 	w := newIssueWorld(t)
-	created := w.now.Add(-30 * hour)
+	created := w.now.Add(-30 * anHour)
 	key := w.open("STK-1", "todo", created, nil)
-	reviewed := w.now.Add(-3 * hour)
+	reviewed := w.now.Add(-3 * anHour)
 	behind := "The saved records of example/one#12 are behind GitHub, so a newer step may be missing."
 	moves := map[string]Move{key: {At: reviewed, By: "Review on example/one#12", Reason: &behind}}
 	found, _ := w.list([]string{key}, moves)
-	line := lineOf(found, key)
+	line := issueLineOf(found, key)
 	if line == nil || !line.LastMovedAt.Equal(reviewed) || line.LastMovedBy != "Review on example/one#12" {
-		t.Fatalf("the line moved at %+v, want the credited review at %s", line, when(&reviewed))
+		t.Fatalf("the line moved at %+v, want the credited review at %s", line, issueWhen(&reviewed))
 	}
-	if text(line.LastMovedReason) != behind {
-		t.Errorf("the line's reason reads %q, want the pull request half's %q", text(line.LastMovedReason), behind)
+	if issueText(line.LastMovedReason) != behind {
+		t.Errorf("the line's reason reads %q, want the pull request half's %q", issueText(line.LastMovedReason), behind)
 	}
 	inside := map[string]Move{key: {At: w.now.Add(-time.Minute), By: "Check on example/one#12"}}
-	if found, _ := w.list([]string{key}, inside); lineOf(found, key) != nil {
-		t.Errorf("a credited record one minute before the cut leaves the line %+v, want none", lineOf(found, key))
+	if found, _ := w.list([]string{key}, inside); issueLineOf(found, key) != nil {
+		t.Errorf("a credited record one minute before the cut leaves the line %+v, want none", issueLineOf(found, key))
 	}
-	if found, _ := w.list([]string{key}, nil); lineOf(found, key) == nil {
-		t.Errorf("with no credited record the issue left the list, and its own creation is at %s", when(&created))
+	if found, _ := w.list([]string{key}, nil); issueLineOf(found, key) == nil {
+		t.Errorf("with no credited record the issue left the list, and its own creation is at %s", issueWhen(&created))
 	}
 }
 
@@ -737,30 +737,30 @@ func TestAnIssueLineMovesWhenAPullRequestCreditedToItMoves(t *testing.T) {
 func TestTheWaitOfALineIsTheFirstOfTheOrder(t *testing.T) {
 	t.Parallel()
 	w := newIssueWorld(t)
-	opened := w.now.Add(-40 * hour)
+	opened := w.now.Add(-40 * anHour)
 	key := w.open("STK-1", "needs_review", opened, map[string]any{"blocked_by": []string{"STK-2"}})
 	blocker := w.open("STK-2", "todo", opened, nil)
 	w.blocks(key, blocker, opened)
 	w.exec("the status of "+key, `update issues set status = 'needs_review' where key = $1`, key)
-	w.claimed(key, "needs_review", "session", "worker-one", w.now.Add(-30*hour))
+	w.claimed(key, "needs_review", "session", "worker-one", w.now.Add(-30*anHour))
 	id := "11111111-1111-4111-8111-111111111111"
-	w.asked(key, id, "asked@example.test", w.now.Add(-20*hour), "human")
+	w.asked(key, id, "asked@example.test", w.now.Add(-20*anHour), "human")
 	keys := []string{key, blocker}
 	if kind := w.lineOf(keys, key).WaitsOn.Kind; kind != activity.WaitBlocker {
 		t.Fatalf("with every record the wait is %q, want the prerequisite first", kind)
 	}
-	w.closed(blocker, w.now.Add(-35*hour))
+	w.closed(blocker, w.now.Add(-35*anHour))
 	if kind := w.lineOf(keys, key).WaitsOn.Kind; kind != activity.WaitAsk {
 		t.Fatalf("with the prerequisite done the wait is %q, want the open ask", kind)
 	}
-	w.answered(key, id, w.now.Add(-15*hour))
+	w.answered(key, id, w.now.Add(-15*anHour))
 	if kind := w.lineOf(keys, key).WaitsOn.Kind; kind != activity.WaitReview {
 		t.Fatalf("with the ask answered the wait is %q, want review", kind)
 	}
 	w.exec("the status of "+key, `update issues set status = 'in_progress' where key = $1`, key)
-	w.moved(key, "in_progress", w.now.Add(-14*hour), map[string]any{
+	w.moved(key, "in_progress", w.now.Add(-14*anHour), map[string]any{
 		"claim": map[string]any{"actor": map[string]any{"kind": "session", "id": "worker-one"},
-			"at": w.now.Add(-30 * hour).Format(time.RFC3339Nano)}})
+			"at": w.now.Add(-30 * anHour).Format(time.RFC3339Nano)}})
 	if kind := w.lineOf(keys, key).WaitsOn.Kind; kind != activity.WaitAgent {
 		t.Errorf("out of review the wait is %q, want the session that holds the claim", kind)
 	}
