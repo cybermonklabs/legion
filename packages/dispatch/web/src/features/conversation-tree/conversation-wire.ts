@@ -53,7 +53,7 @@ export interface IssueTreeServingCheck {
   readonly text_tree?: DisplayTree;
   readonly author: readonly Actor[];
   readonly made_at: string | null;
-  readonly state: "proposed" | "settled";
+  readonly state: "proposed" | "settled" | "live";
   readonly revision: string;
   readonly serves: readonly string[];
   readonly attributes: Readonly<Record<string, string>>;

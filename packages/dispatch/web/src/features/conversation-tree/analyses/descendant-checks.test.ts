@@ -226,10 +226,33 @@ test("the check's lenses stand once, under the place its address lands on, and n
 test("Lens on a child issue's check posts to that issue, on the check's address, and reads this issue's tree again", () => {
   const tree = drawn(both());
   const [first] = placed(tree);
-  const { issueKey, on, tree: reads } = lensTargetOf(rowOf(tree, first), KEY, () => {});
-  expect({ issueKey, on, reads }).toEqual({ issueKey: CHILD_KEY, on: CHILD_CHECK, reads: KEY });
+  const target = lensTargetOf(rowOf(tree, first), KEY, () => {});
+  expect({ issueKey: target?.issueKey, on: target?.on, reads: target?.tree }).toEqual({
+    issueKey: CHILD_KEY,
+    on: CHILD_CHECK,
+    reads: KEY,
+  });
   const own = lensTargetOf(rowOf(tree, C1_ROW), KEY, () => {});
-  expect({ issueKey: own.issueKey, reads: own.tree }).toEqual({ issueKey: KEY, reads: KEY });
+  expect({ issueKey: own?.issueKey, reads: own?.tree }).toEqual({ issueKey: KEY, reads: KEY });
+});
+
+test("a child's Verification-document check stands under each statement it serves, as one row a place, with its document address and no Lens", () => {
+  const address = `dispatch://${CHILD_KEY}/artifact/verification-md#b-c-run`;
+  const tree = drawn(both({ address, lenses: [lensRead(2, address)], state: "live" }));
+  const rows = tree.order.filter((id) => tree.rows.get(id)?.address === address);
+  expect(rows.map((id) => rowOf(tree, id).parent)).toEqual([R1_ROW, R3_ROW]);
+  expect(tree.byAddress.get(address)).toBe(rows[0] ?? "");
+  expect(rows.map((id) => lensTargetOf(rowOf(tree, id), KEY, () => {}))).toEqual([
+    undefined,
+    undefined,
+  ]);
+  expect(tree.order.filter((id) => tree.rows.get(id)?.analysis !== undefined)).toEqual([]);
+  for (const entry of verificationEntries(tree).filter((each) =>
+    [R1_ROW, R3_ROW].includes(each.requirement)
+  )) {
+    expect(entry.checks.filter((id) => rows.includes(id))).toHaveLength(1);
+  }
+  expect(placed(drawn(both({ state: "live" })))).toEqual([]);
 });
 
 test("rejecting a statement takes no child issue's check with it", () => {

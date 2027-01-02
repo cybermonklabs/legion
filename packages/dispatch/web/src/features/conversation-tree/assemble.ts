@@ -177,7 +177,7 @@ function rowAddress(
   analysis: Analysis | undefined
 ): string | undefined {
   if (analysis !== undefined) return analysisAddress(analysis);
-  return isProposalKind(kind) ? nodeAddress(node) : undefined;
+  return isProposalKind(kind) ? (descendantOf(node)?.address ?? nodeAddress(node)) : undefined;
 }
 
 function madeAfterAnswer(draft: Draft, answeredAt: string): boolean {

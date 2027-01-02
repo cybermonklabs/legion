@@ -26,6 +26,7 @@ import { AnalysisLines, AnalysisWords } from "./analyses/AnalysisRow";
 import { DescendantIssue } from "./analyses/DescendantIssue";
 import { descendantOf } from "./analyses/descendant-checks";
 import { lensTargetOf } from "./analyses/LensMenu";
+import { ServedElsewhere } from "./analyses/ServedElsewhere";
 import {
   closedOf,
   isProposalKind,
@@ -243,9 +244,7 @@ function CheckLines({
         <Field name={fieldLabel("serves")}>
           {serves.map((served) =>
             served.id === undefined ? (
-              <div className="min-w-0" data-tree-serves-elsewhere="" key={served.words}>
-                {served.words}
-              </div>
+              <ServedElsewhere address={served.words} key={served.words} />
             ) : (
               <span className="block" key={served.id}>
                 <a

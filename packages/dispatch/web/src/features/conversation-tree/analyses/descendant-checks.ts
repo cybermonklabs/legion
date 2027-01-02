@@ -7,6 +7,8 @@ import {
 import { rowIdOf } from "../row-id";
 
 export interface Descendant {
+  readonly address: string;
+  readonly document: boolean;
   readonly issue: string;
   readonly row: string;
   readonly others: readonly string[];
@@ -18,7 +20,11 @@ interface DescendantNode extends ConversationNode {
 
 type Given = { readonly [Field in keyof IssueTreeServingCheck]?: unknown };
 
-const CHECK = "dispatch://check/";
+const SCHEME = "dispatch://";
+
+const CHECK = `${SCHEME}check/`;
+
+const DOCUMENT = /^dispatch:\/\/[A-Z][A-Z0-9]*-\d+\/artifact\/[^#/\s]+#b-\S+$/u;
 
 function isDescendantNode(node: ConversationNode): node is DescendantNode {
   return "descendant" in node && typeof node.descendant === "object" && node.descendant !== null;
@@ -41,9 +47,18 @@ function placed(
   const { address, attributes, author, issue, lenses, made_at, revision, serves, state } =
     given as Given;
   const { text, text_tree } = given as Given;
-  const id = isString(address) && address.startsWith(CHECK) ? address.slice(CHECK.length) : "";
+  const document = isString(address) && DOCUMENT.test(address);
+  const id = !isString(address)
+    ? ""
+    : document
+      ? address.slice(SCHEME.length)
+      : address.startsWith(CHECK)
+        ? address.slice(CHECK.length)
+        : "";
   if (id === "" || !isString(issue) || issue === "" || !isString(text)) return undefined;
-  if (state !== "proposed" && state !== "settled") return undefined;
+  if (state !== "proposed" && state !== "settled" && !(document && state === "live")) {
+    return undefined;
+  }
   const here = nodeAddress(statement);
   const listed = Array.isArray(serves) ? serves.filter(isString) : [];
   return {
@@ -51,13 +66,17 @@ function placed(
     author: Array.isArray(author) ? author : [],
     child_count: 0,
     descendant: {
+      address: isString(address) ? address : "",
+      document,
       issue,
       others: [...new Set(listed)].filter((each) => each !== here),
       row: `${rowIdOf("check", id)}/${rowIdOf(statement.kind, statement.id)}`,
     },
     id,
     issue,
-    ...(first && Array.isArray(lenses) ? { lenses: lenses as ConversationNode["lenses"] } : {}),
+    ...(first && !document && Array.isArray(lenses)
+      ? { lenses: lenses as ConversationNode["lenses"] }
+      : {}),
     kind: "check",
     made_at: isString(made_at) ? made_at : null,
     parent: {

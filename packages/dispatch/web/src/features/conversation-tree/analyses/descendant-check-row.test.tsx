@@ -106,7 +106,10 @@ test("the row draws the check's words whole, its issue's key linked to that issu
   expect(drawnHere?.getAttribute("href")).toMatch(/^#tree-row-/);
   const r3 = tree.rows.get(R3_ROW);
   expect(drawnHere?.textContent).toBe(r3 === undefined ? "" : firstLineIn(tree, r3, 60));
-  expect(serves?.querySelector("[data-tree-serves-elsewhere]")?.textContent).toBe(ABOVE);
+  expect(
+    serves?.querySelector(`[data-tree-serves-elsewhere="${ABOVE}"]`)?.textContent,
+    "drawn through the page's reference names"
+  ).not.toBe("");
   expect(serves?.querySelector(`a[data-tree-select="${R1_ROW}"]`), "its own parent").toBeNull();
 });
 

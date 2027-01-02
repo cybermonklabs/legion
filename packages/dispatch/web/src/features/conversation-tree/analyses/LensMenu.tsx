@@ -30,7 +30,8 @@ export function lensTargetOf(
   row: TreeRow,
   issueKey: string,
   show: (row: string) => void
-): LensTarget {
+): LensTarget | undefined {
+  if (descendantOf(row.node)?.document === true) return undefined;
   const on =
     row.analysis !== undefined && row.address !== undefined
       ? row.address
