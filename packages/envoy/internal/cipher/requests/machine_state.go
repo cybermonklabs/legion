@@ -1868,6 +1868,9 @@ func (r newRequest) gitHubAppReadOnly() *bool {
 	return &r.narrowing.ReadOnly
 }
 
+// unexplainedDenial is the fixed text of a deny the policy cannot name, in a denial's detail.
+const unexplainedDenial = "policy denies at least one requested secret"
+
 // decisionDetail is the row's decision_detail, which Create also answers as the request's own
 // Detail: for a denied request, each denied name a reason was named for as
 // "<NAME>: <reason>", several joined with "; " in the request's own name order, and the fixed
@@ -1884,7 +1887,7 @@ func (r newRequest) decisionDetail() string {
 		parts = append(parts, d.name+": "+d.reason)
 	}
 	if r.unexplained || len(parts) == 0 {
-		parts = append(parts, "policy denies at least one requested secret")
+		parts = append(parts, unexplainedDenial)
 	}
 	return strings.Join(parts, "; ")
 }

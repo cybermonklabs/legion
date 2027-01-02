@@ -142,7 +142,8 @@ func TestAReleaseLogsTheGrantsReasonAndItsCommand(t *testing.T) {
 // they are the same or the session sent none, as a client from before the field does; each records
 // the committed policy revision it was released under. The broker holds the call's reason to a
 // request's own rules (record.Sanitize), dropping the runes no reason may carry and cutting it to
-// record.MaxReasonRunes, since nothing refused it before the release.
+// record.MaxReasonRunes, since nothing refused it before the release, and replaces each
+// credential the detector finds in it with [redacted], since nothing checked it for one either.
 func TestAReleaseLogsTheReasonItsOwnCallGave(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
@@ -164,6 +165,7 @@ func TestAReleaseLogsTheReasonItsOwnCallGave(t *testing.T) {
 		{"the grant's own reason", ReleaseCall{Reason: reason, Command: []string{"make"}}, "", []string{"make"}},
 		{"no reason of its own", ReleaseCall{}, "", []string{}},
 		{"a reason no request could sign", ReleaseCall{Reason: "fix\u202eit" + strings.Repeat("é", 500)}, "fixit" + strings.Repeat("é", 395), []string{}},
+		{"a reason that quotes a credential", ReleaseCall{Reason: "retry with auth=" + "Xk29" + "Lm7Qa4" + "Zr81Vw" + ",mode=fast"}, "retry with auth=[redacted],mode=fast", []string{}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if _, err := m.Values(t.Context(), grantID, enr, row.call); err != nil {
@@ -184,6 +186,63 @@ func TestAReleaseLogsTheReasonItsOwnCallGave(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAReleaseRecordsNoPieceOfACredentialInItsCallsReason: the reason a session's call gave is
+// read through the detector whole, as sent and again with the runes the broker deletes gone, before
+// the broker cuts it to record.MaxReasonRunes (callReasonOf), so neither the grant.used row nor the
+// release record holds 8 bytes of a credential in it, the whole credential or either half of a
+// split one: a curl login after a line break or a tab, which the cleaning deletes; a GitHub token
+// the cut runs through, which 361 runes before it leave 35 characters after its prefix; and a
+// GitHub token whose 36-character body a tab or an invisible rune (U+200B) splits after 18
+// characters, which the cleaning joins, in a short reason and, for the invisible rune, where the
+// cut runs through it too. The control is a reason of readable words longer than the cut, recorded
+// as the cut leaves it, with no mark. (The values are fixtures.)
+func TestAReleaseRecordsNoPieceOfACredentialInItsCallsReason(t *testing.T) {
+	t.Parallel()
+	m, enr, key, _ := newFixture(t)
+	capture := captureRecords(m)
+	_, grantID := grantOf(t, m, enr, key, "publish the docs site", "AUTO_TOKEN")
+	token := credentialstest.SecretOf("a GitHub token")
+	splitBy := func(blank string) string { return token[:4+18] + blank + token[4+18:] }
+	lastCallReason := func(t *testing.T, said string) (row, logged string) {
+		t.Helper()
+		if _, err := m.Values(t.Context(), grantID, enr, ReleaseCall{Reason: said}); err != nil {
+			t.Fatalf("Values: %v", err)
+		}
+		details := grantUsedDetails(t, m, grantID)
+		records := releasedRecords(t, capture)
+		if len(records) == 0 {
+			t.Fatalf("the release logged no record")
+		}
+		row, _ = details[len(details)-1]["call_reason"].(string)
+		logged, _ = records[len(records)-1]["call_reason"].(string)
+		return row, logged
+	}
+	for _, c := range []struct{ name, said, secret string }{
+		{"a curl login after a line break", "run this\ncurl -u joe:" + "demo12345" + " https://example.com/a", "demo12345"},
+		{"a curl login after a tab", "run curl\t-u joe:" + "demo12345" + " https://example.com/a", "demo12345"},
+		{"a GitHub token the cut runs through", padded(record.MaxReasonRunes+1, token), token},
+		{"a GitHub token whose body a tab splits", "retry with " + splitBy("\t"), token},
+		{"a GitHub token whose body an invisible rune splits", "retry with " + splitBy("\u200b"), token},
+		{"a GitHub token whose body an invisible rune splits, which the cut runs through", strings.Replace(padded(record.MaxReasonRunes+1, token), token, splitBy("\u200b"), 1), token},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			row, logged := lastCallReason(t, c.said)
+			for _, text := range []string{row, logged} {
+				if piece := pieceOf(text, c.secret, 8); piece != "" || !strings.Contains(text, "[redacted]") {
+					t.Errorf("the recorded call reason is %q; want the credential as [redacted] and none of its pieces (%q)", text, piece)
+				}
+			}
+		})
+	}
+	t.Run("a reason of readable words longer than the cut", func(t *testing.T) {
+		said := padded(record.MaxReasonRunes+1, "docs")
+		want := record.Sanitize(said, record.MaxReasonRunes)
+		if row, logged := lastCallReason(t, said); row != want || logged != want {
+			t.Errorf("the recorded call reason is %q in the row and %q in the record; want both as the cut leaves it, %q", row, logged, want)
+		}
+	})
 }
 
 // TestAReleaseCommandHoldingAValueIsRedacted: a command that holds a value the release handed out

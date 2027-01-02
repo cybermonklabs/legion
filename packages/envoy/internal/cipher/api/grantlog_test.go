@@ -1,8 +1,10 @@
 package api_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -302,8 +304,9 @@ func TestGrantLog(t *testing.T) {
 		if ev.State != "denied" {
 			t.Errorf("the refused request's state = %q, want denied", ev.State)
 		}
-		if !strings.Contains(ev.Detail, policy.ReasonRequesterNotListed) {
-			t.Errorf("the refused request's detail = %q, want it to carry %q: the review reads why a request was refused", ev.Detail, policy.ReasonRequesterNotListed)
+		if !strings.Contains(ev.Detail, policy.ReasonRequesterNotListed) || strings.Contains(ev.Detail, "[redacted]") || ev.Redacted {
+			t.Errorf("the refused request's detail = %q, redacted %t; want it to carry %q as written and redacted false: the review reads why a request was refused, and a secret's name before a colon is not a credential",
+				ev.Detail, ev.Redacted, policy.ReasonRequesterNotListed)
 		}
 		want := []store.GrantLogSecret{{Name: "LISTED_KEY", Decision: "deny"}}
 		if !slices.Equal(ev.Secrets, want) {
@@ -606,4 +609,137 @@ func TestGrantLogPagesByPrimaryKey(t *testing.T) {
 	t.Log(fmt.Sprintf("explain (analyze, buffers), FIRST page of the period (%d rows before it, %d inside, %d after):\n%s",
 		2000, inside, 2000, tracer.plans[0]))
 	t.Log(fmt.Sprintf("explain (analyze, buffers), LAST page of the period:\n%s", tracer.plans[len(tracer.plans)-1]))
+}
+
+// TestGrantLogHidesACredentialInAnAuditRowsFreeText: the grant log answers each audit row's free
+// text with each credential replaced by [redacted], and each event says in redacted whether this
+// read replaced anything in it. A judged row whose reason and answers quote a token, a judged row
+// whose not_applied quotes one, a judged row whose model answer a deleted line break joined to a
+// curl login (the judge's write deletes the \n between DENY and curl, so DENYcurl -u joe:… is
+// stored), and a release whose call reason and command hold credentials (a #21764 assignment
+// before a comma, a #21980 cookie after an escaped quote), answer none of them and true. A clean
+// judged row answers its detail as stored, in the order of the database's keys, and false, and so
+// does a release whose call reason the write already redacted. The audit rows keep what was
+// written. (The credentials are fixtures.)
+func TestGrantLogHidesACredentialInAnAuditRowsFreeText(t *testing.T) {
+	t.Parallel()
+	ts, reviewToken, _ := newGrantLogServer(t)
+	token := "Xk29" + "Lm7Qa4" + "Zr81Vw"
+	quoted, hidden := "auth="+token+",mode=fast", "auth=[redacted],mode=fast"
+	at := time.Now().Add(-10 * 24 * time.Hour).UTC().Truncate(time.Second)
+	cookie := "Zq81" + "LmPw" + "Hk3q"
+	login := "Wq27" + "pL9x" + "Tn4d"
+	insert := func(kind, detail string) int64 {
+		t.Helper()
+		var id int64
+		if err := ts.Store.Pool.QueryRow(t.Context(),
+			`insert into audit (at, kind, actor, detail) values ($1, $2, 'broker', $3::jsonb) returning id`, at, kind, detail).Scan(&id); err != nil {
+			t.Fatalf("insert a %s row: %v", kind, err)
+		}
+		return id
+	}
+	quotedID := insert("request.judged", `{"verdict":"deny","reason":"it asked for `+quoted+`","raw_answer":"DENY `+quoted+`","calls":[{"key":"AUTO_TOKEN","verdict":"deny","raw_answer":"`+quoted+`"}]}`)
+	cleanID := insert("request.judged", `{"verdict":"allow","reason":"the request names its own repository","raw_answer":"ALLOW","calls":[{"key":"AUTO_TOKEN","verdict":"allow","raw_answer":"ALLOW"}]}`)
+	usedID := insert("grant.used", `{"names":["AUTO_TOKEN"],"reason":"publish the docs site","call_reason":"retry with `+quoted+`","command":["sh","-c","curl -u joe:p\\\"q -b \"a=1; sid=`+cookie+`\" https://x.test"]}`)
+	notAppliedID := insert("request.judged", `{"verdict":"grant","applied":false,"not_applied":"the decision was refused: `+quoted+`"}`)
+	joinedID := insert("request.judged", `{"verdict":"deny","raw_answer":"DENYcurl -u joe:`+login+` https://x.test"}`)
+	writtenID := insert("grant.used", `{"names":["AUTO_TOKEN"],"reason":"publish the docs site","call_reason":"retry with [redacted]","command":["make","docs"]}`)
+
+	status, body := ts.grantLog(t, reviewToken, grantLogPeriod{since: at.Add(-time.Hour), until: at.Add(time.Hour)}.params())
+	if status != http.StatusOK {
+		t.Fatalf("GET /v1/grant-log = %d %s, want 200", status, body)
+	}
+	if strings.Contains(string(body), token) || strings.Contains(string(body), cookie) || strings.Contains(string(body), login) {
+		t.Errorf("the grant log answers a credential: %s", body)
+	}
+	var page struct {
+		Events []map[string]json.RawMessage `json:"events"`
+	}
+	if err := json.Unmarshal(body, &page); err != nil {
+		t.Fatalf("decode the grant log: %v", err)
+	}
+	events := map[int64]map[string]json.RawMessage{}
+	for _, event := range page.Events {
+		var id int64
+		if err := json.Unmarshal(event["id"], &id); err != nil {
+			t.Fatalf("decode an event's id: %v", err)
+		}
+		events[id] = event
+	}
+	for id, want := range map[int64]bool{quotedID: true, cleanID: false, usedID: true, notAppliedID: true, joinedID: true, writtenID: false} {
+		var redacted *bool
+		if err := json.Unmarshal(events[id]["redacted"], &redacted); err != nil || redacted == nil || *redacted != want {
+			t.Errorf("event %d's redacted = %s, want %t", id, events[id]["redacted"], want)
+		}
+	}
+
+	var judged struct {
+		Reason    string `json:"reason"`
+		RawAnswer string `json:"raw_answer"`
+		Calls     []struct {
+			Key       string `json:"key"`
+			RawAnswer string `json:"raw_answer"`
+		} `json:"calls"`
+	}
+	if err := json.Unmarshal(events[quotedID]["raw"], &judged); err != nil {
+		t.Fatalf("decode the judged row's detail: %v", err)
+	}
+	if judged.Reason != "it asked for "+hidden || judged.RawAnswer != "DENY "+hidden || len(judged.Calls) != 1 || judged.Calls[0].Key != "AUTO_TOKEN" || judged.Calls[0].RawAnswer != hidden {
+		t.Errorf("the judged row's detail = %s, want each %q as %q and the call's key AUTO_TOKEN", events[quotedID]["raw"], quoted, hidden)
+	}
+
+	var used struct {
+		CallReason string   `json:"call_reason"`
+		Command    []string `json:"command"`
+	}
+	if err := json.Unmarshal(events[usedID]["raw"], &used); err != nil {
+		t.Fatalf("decode the release's detail: %v", err)
+	}
+	if used.CallReason != "retry with "+hidden || len(used.Command) != 3 || used.Command[0] != "sh" || !strings.Contains(used.Command[2], "[redacted]") {
+		t.Errorf("the release's detail = %s, want its call reason's credential and its command's cookie as [redacted]", events[usedID]["raw"])
+	}
+
+	var notApplied struct {
+		NotApplied string `json:"not_applied"`
+	}
+	if err := json.Unmarshal(events[notAppliedID]["raw"], &notApplied); err != nil {
+		t.Fatalf("decode the not-applied row's detail: %v", err)
+	}
+	if notApplied.NotApplied != "the decision was refused: "+hidden {
+		t.Errorf("the not-applied row's detail = %s, want its not_applied as %q", events[notAppliedID]["raw"], "the decision was refused: "+hidden)
+	}
+
+	var joined struct {
+		RawAnswer string `json:"raw_answer"`
+	}
+	if err := json.Unmarshal(events[joinedID]["raw"], &joined); err != nil {
+		t.Fatalf("decode the joined row's detail: %v", err)
+	}
+	if want := "DENYcurl -u [redacted] https://x.test"; joined.RawAnswer != want {
+		t.Errorf("the joined row's detail = %s, want its raw_answer as %q", events[joinedID]["raw"], want)
+	}
+
+	for _, id := range []int64{cleanID, writtenID} {
+		var stored string
+		if err := ts.Store.Pool.QueryRow(t.Context(), `select detail::text from audit where id = $1`, id).Scan(&stored); err != nil {
+			t.Fatalf("read row %d: %v", id, err)
+		}
+		var want bytes.Buffer
+		if err := json.Compact(&want, []byte(stored)); err != nil {
+			t.Fatalf("compact row %d: %v", id, err)
+		}
+		if got := string(events[id]["raw"]); got != want.String() {
+			t.Errorf("row %d's detail = %s, want it as stored: %s", id, got, want.String())
+		}
+	}
+
+	for id, key := range map[int64]string{quotedID: "raw_answer", notAppliedID: "not_applied"} {
+		var kept string
+		if err := ts.Store.Pool.QueryRow(t.Context(), `select detail->>$2 from audit where id = $1`, id, key).Scan(&kept); err != nil {
+			t.Fatalf("read row %d: %v", id, err)
+		}
+		if want := map[int64]string{quotedID: "DENY " + quoted, notAppliedID: "the decision was refused: " + quoted}[id]; kept != want {
+			t.Errorf("row %d's %s = %q, want it as written, %q", id, key, kept, want)
+		}
+	}
 }

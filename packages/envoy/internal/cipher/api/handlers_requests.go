@@ -501,10 +501,12 @@ type grantValuesBody struct {
 	Command []string `json:"command"`
 	// Optional: the reason this call of the session gave, which can differ from the reason of the
 	// request the grant came of when the call got a live grant back. The broker logs it beside the
-	// grant's reason where the two differ, held to a request's rules: the runes a request's
-	// reason may not carry dropped and the rest cut to 400 runes. It decides nothing about the
-	// release. A broker from before this field refuses a body that holds it, as
-	// INVALID_NARROWING naming the unknown field, and releases nothing.
+	// grant's reason where the two differ, held to a request's rules (the runes a request's
+	// reason may not carry dropped and the rest cut to 400 runes), with `[redacted]` in place of
+	// each credential of a known form (credentialform) or that the detector finds
+	// (credentials.Spans). It decides nothing about the release. A broker from before this field
+	// refuses a body that holds it, as INVALID_NARROWING naming the unknown field, and releases
+	// nothing.
 	Reason string `json:"reason"`
 	// Optional: the narrowing of a stored github-app secret an agent-secrets of a release before
 	// --target sends. The grant's one GitHub profile, whose target must be this narrowing's, is

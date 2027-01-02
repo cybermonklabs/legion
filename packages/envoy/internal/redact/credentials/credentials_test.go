@@ -223,10 +223,12 @@ func TestSpansFindsATokenThatAnUnderscoreGluesToAWord(t *testing.T) {
 // a cluster that holds a digit or a # (-4b, -sS4u); a value attached to the first letter of a
 // cluster that takes one, as curl and the broker's reader of an argument vector read it
 // (-u<token>:, whose letters may hold b or x); the options on a line that a \ at the end of a curl
-// line continues, with either line break; and each --cookie of a line with no curl, after a quoted
-// one, at the start of a later line of the text, and whole where its value holds the word curl.
-// The controls: a -b after another command is no cookie, and neither is a -b on the line after a
-// curl line that ends in no \.
+// line continues, with either line break; each --cookie of a line with no curl, after a quoted
+// one, at the start of a later line of the text, and whole where its value holds the word curl;
+// and the options after a curl that a word runs into, as a writer that deletes line breaks leaves
+// a command on the line after a word (DENY, a line break, then curl reads DENYcurl). The controls:
+// a -b after another command is no cookie, and neither is a -b on the line after a curl line that
+// ends in no \.
 func TestSpansFindsEachCurlOptionOfALine(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -256,6 +258,7 @@ func TestSpansFindsEachCurlOptionOfALine(t *testing.T) {
 		{"curl -s \\\r\n-u me:pw1 h", []string{"me:pw1"}},
 		{`curl -b "sid=a\" bQ81" https://x.test`, []string{`sid=a\" bQ81`}},
 		{`curl -b a=1\;\ sid=Zq81LmPw https://x.test`, []string{`a=1\;\ sid=Zq81LmPw`}},
+		{"DENYcurl -u me:pw1 https://h", []string{"me:pw1"}},
 	} {
 		var want [][]int
 		for _, secret := range row.secrets {

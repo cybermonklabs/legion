@@ -10,6 +10,7 @@ import (
 	_ "github.com/sjawhar/envoy/agentloop/protocols"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
@@ -20,9 +21,10 @@ const (
 
 const modelBound = 20 * time.Second
 
+// maxRawAnswer is requests.JudgeAnswerRunes, which the grant log reads an answer back by.
 const (
 	maxReasonRunes = record.MaxReasonRunes
-	maxRawAnswer   = 2000
+	maxRawAnswer   = requests.JudgeAnswerRunes
 )
 
 type Verdict struct {

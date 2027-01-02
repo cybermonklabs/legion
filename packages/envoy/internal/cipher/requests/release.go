@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -163,11 +164,11 @@ func (m *Machine) logMinted(grantID, enrollmentID, name, way string, released re
 // is written, followed by grant=, request=, enrollment= and the fields grantUse.recorded answers,
 // which the row's detail holds too: names=<the names it released>, reason=<the reason the grant's
 // request gave> and then, for the session's release (Values), call_reason=<the reason the
-// session's own call gave, as record.Sanitize leaves it> where that says something the grant's
-// reason does not, and command=<the argument vector the session said the release starts, as
-// loggedCommand records it: empty from a client from before the field>; or, for the proxy's
-// (AirlockValues), airlock=true, since that release starts no command. It is the operator's line
-// for what each grant was spent on and why.
+// session's own call gave, as callReasonOf records it, each credential in it redacted> where that
+// says something the grant's reason does not, and command=<the argument vector the session said
+// the release starts, as loggedCommand records it: empty from a client from before the field>; or,
+// for the proxy's (AirlockValues), airlock=true, since that release starts no command. It is the
+// operator's line for what each grant was spent on and why.
 //
 // What the command does not hold is what loggedCommand redacts (redact.go): each value this
 // release handed out of eight bytes or more, each string of eight bytes or more inside a stored
@@ -250,15 +251,23 @@ func (u grantUse) recorded(reason string) []recordedField {
 }
 
 // callReasonOf is the reason a session's call gave (said) as its release records it, beside
-// granted, the reason of the request the grant came of: held to a request's own rules by
-// record.Sanitize, since nothing refused it before the release and a field of the log must not
-// stop one. It answers "" when that leaves nothing or leaves granted itself, so the row and the
-// line name a call's reason only where it says something the grant's does not.
+// granted, the reason of the request the grant came of: with each credential in it replaced by
+// credentialform.Mark (redactedText), since nothing checked it for one, and then held to a
+// request's own rules by record.Sanitize, since nothing refused it before the release and a field
+// of the log must not stop one. The detector reads it twice, both times whole, before the cut to
+// record.MaxReasonRunes: once as sent, since deleting its line breaks and tabs joins a curl command
+// to the word before it, and once with the runes Sanitize deletes gone, since a credential that an
+// invisible rune (U+200B) split is whole only then; and a credential that runs over the cut is
+// whole in both reads, where the cut would leave a piece no rule finds. It answers "" when
+// Sanitize leaves nothing or leaves granted itself, so the row and the line name a call's reason
+// only where it says something the grant's does not.
 func callReasonOf(said, granted string) string {
-	if cleaned := record.Sanitize(said, record.MaxReasonRunes); cleaned != granted {
-		return cleaned
+	cleaned := record.Sanitize(said, record.MaxReasonRunes)
+	if cleaned == granted {
+		return ""
 	}
-	return ""
+	whole := record.Sanitize(redactedText(said), math.MaxInt)
+	return record.Sanitize(redactedText(whole), record.MaxReasonRunes)
 }
 
 // releaseRead is what one caller wants of the shared read. The session's release asks for every
