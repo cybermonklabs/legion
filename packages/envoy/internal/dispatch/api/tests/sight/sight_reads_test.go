@@ -9,6 +9,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
+	"runtime/trace"
 	"slices"
 	"strings"
 	"sync"
@@ -175,7 +178,11 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 			}
 		}
 	}
-	sideBySide(requests)
+	if w.t.Name() == "TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart10" && (name == "GET /api/v1/reference-reads" || name == "GET /api/v2/reference-reads") {
+		w.traceReferenceReads(name, requests)
+	} else {
+		sideBySide(requests)
+	}
 	w.sound(name)
 	answered, last := 0, ""
 	unread := map[string]string{}
@@ -249,6 +256,41 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 		w.besideSilent(route)
 	}
 	w.covered(name, fmt.Sprintf("%d of %d calls answer the member 2xx%s", answered, len(asked), last))
+}
+
+func (w *sightWalk) traceReferenceReads(name string, requests []func()) {
+	w.t.Helper()
+	output := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if output == "" {
+		w.t.Fatal("the reference-read trace needs TEST_UNDECLARED_OUTPUTS_DIR")
+	}
+	artifact := "sight-" + strings.ReplaceAll(strings.TrimPrefix(name, "GET /api/"), "/", "-") + ".trace"
+	file, err := os.Create(filepath.Join(output, artifact))
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	defer func() {
+		if err := file.Close(); err != nil {
+			w.t.Error(err)
+		}
+	}()
+	if err := trace.Start(file); err != nil {
+		w.t.Fatal(err)
+	}
+	defer trace.Stop()
+	pool := w.f.Rig.Database.Pool
+	before := pool.Stat()
+	started := time.Now()
+	sideBySide(requests)
+	elapsed := time.Since(started)
+	after := pool.Stat()
+	acquireTime := after.AcquireDuration() - before.AcquireDuration()
+	emptyWait := after.EmptyAcquireWaitTime() - before.EmptyAcquireWaitTime()
+	w.t.Logf("sight-reference-trace route=%q artifact=%q calls=%d elapsed_ns=%d pool_max=%d pool_acquires=%d pool_wait_ns=%d pool_empty_acquires=%d pool_empty_wait_ns=%d pool_canceled=%d",
+		name, artifact, len(requests), elapsed.Nanoseconds(), after.MaxConns(),
+		after.AcquireCount()-before.AcquireCount(), acquireTime.Nanoseconds(),
+		after.EmptyAcquireCount()-before.EmptyAcquireCount(), emptyWait.Nanoseconds(),
+		after.CanceledAcquireCount()-before.CanceledAcquireCount())
 }
 
 func (w *sightWalk) checkInListRefusals(route core.ApiRouteForTest) {
