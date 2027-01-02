@@ -287,6 +287,78 @@ func TestADocumentStoresNoMorePartsThatSendersKeepThanItsLimit(t *testing.T) {
 	}
 }
 
+// The filler leaves space for one row with 246 deletions.
+func TestADocumentStoresTheRowsOfWaitingDeletionsWithinTheSameLimit(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		deletions int
+		fits      bool
+	}{{246, true}, {247, false}} {
+		t.Run(fmt.Sprintf("%d deletions", row.deletions), func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			db, p, room, f := storeWaitingBase(t)
+			owedFiller(t, db, room, 1)
+			ranges, err := insertedRanges(f.update)
+			if err != nil {
+				t.Fatal(err)
+			}
+			deletes := make([]guardedRange, row.deletions)
+			for index := range deletes {
+				deletes[index] = guardedRange{client: 1310, clock: uint64(2 * index), length: 1}
+			}
+			_, _, err = p.AppendGuardedUpdate(ctx, room, f.update, arrivedMessage(ranges, deletes, &messageSize{}).record)
+			if !row.fits {
+				if !errors.Is(err, ErrRoomBehindHead) {
+					t.Fatalf("a message past the limit: %v, want ErrRoomBehindHead", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("a message within the limit: %v", err)
+			}
+			var stored owedCost
+			if err := db.Pool.QueryRow(ctx, owedCostSQL(""), room).Scan(&stored.cells, &stored.bytes); err != nil {
+				t.Fatal(err)
+			}
+			if want := owedCostOf(262, 4000).plus(owedCostOf(1, 0)).plus(owedCostOf(len(ranges), row.deletions)); stored != want || stored.bytes != maxOwedBytes {
+				t.Fatalf("the stored rows cost %+v, want %+v, which fills the limit", stored, want)
+			}
+		})
+	}
+}
+
+func TestAPagesMessageWaitsOnlyWhileTheRowsOfItsDeletionsFit(t *testing.T) {
+	t.Parallel()
+	const client crdt.ClientID = 1311
+	for _, row := range []struct{ deletions, rows int }{{246, 1}, {247, 0}} {
+		t.Run(fmt.Sprintf("%d deletions", row.deletions), func(t *testing.T) {
+			t.Parallel()
+			r := storeSizeRoom(t, "Earlier.\n", nil)
+			owedFiller(t, r.service.store, r.room, 1)
+			r.url = newTestServer(t, r.service).URL
+			page := r.dial(t, currentPageCapabilities)
+			text, deletion := page.writeAndThin(row.deletions)
+			writer := copyPageDocument(t, mergedEdits(t, r.state(), text), client)
+			typed := editedText(t, writer)
+			insert := docspeer.Transact(writer, func(tx *crdt.Transaction) { typed.Insert(tx, 1, "z", nil) })
+			answered := len(page.statuses)
+			page.sendSync(ygsync.EncodeUpdate(mergedEdits(t, deletion, insert)))
+			page.awaitAnsweredZero(answered, "the message that waits for a text")
+			waitForLandedAppends(t, r.service, r.room)
+			var rows int
+			if err := r.service.store.Pool.QueryRow(context.Background(),
+				`select count(*) from doc_guarded_ranges where artifact_id = $1 and client = $2`, r.room, int64(client)).Scan(&rows); err != nil {
+				t.Fatal(err)
+			}
+			if rows != row.rows {
+				t.Fatalf("the document stores %d rows of the message, want %d", rows, row.rows)
+			}
+			requireWaitingDeletions(t, r.service.srv.GetDoc(r.room), row.rows*row.deletions)
+		})
+	}
+}
+
 func TestARoomIsChargedForPartsThatSendersKeep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

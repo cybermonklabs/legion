@@ -72,6 +72,52 @@ func TestADeletionWithNoRoomToWaitComesAgainOnceItHasRoom(t *testing.T) {
 	}
 }
 
+// Each writer's character is a row of the message, and each row holds every deletion of it.
+func TestAMessageWithTooManyRowsForItsDeletionsComesAgainOnceTheyLand(t *testing.T) {
+	t.Parallel()
+	const writers, deletions = 600, 8000
+	ctx := context.Background()
+	s, room, a, b, f, _ := openGuardedPageRoom(t, false)
+	live := s.srv.GetDoc(room)
+	other, caughtUp := openInAnotherProcess(t, sizeRoom{service: s, room: room})
+
+	text, deletion := a.writeAndThin(deletions)
+	typed, edits := mergedEdits(t, f.base, text), [][]byte{deletion}
+	for index := range writers {
+		writer := copyPageDocument(t, typed, crdt.ClientID(2000+index))
+		run := editedText(t, writer)
+		edits = append(edits, docspeer.Transact(writer, func(tx *crdt.Transaction) { run.Insert(tx, 2*index+1, "z", nil) }))
+	}
+	message := mergedEdits(t, edits...)
+	if err := crdt.ApplyUpdateV1(a.doc, message, nil); err != nil {
+		t.Fatal(err)
+	}
+	a.sendSync(ygsync.EncodeUpdate(message))
+	a.awaitAnsweredZero(1, "the message with too many rows")
+	waitForLandedAppends(t, s, room)
+
+	requireSaved(t, b, "another page's edit", docspeer.Transact(b.doc, typeParagraph(b.doc, "Newer.")))
+	waitForLandedAppends(t, s, room)
+	if _, err := other.catchUpRoom(ctx, other.store.Pool, room, caughtUp); err != nil {
+		t.Fatalf("another process reads the newer rows: %v", err)
+	}
+	if got := docMarkdown(caughtUp); !strings.Contains(got, "Newer.") {
+		t.Fatalf("another process reads %q, want the newer edit in it", got)
+	}
+	if rows := guardedMarkerCount(t, s.store, room); rows != 0 {
+		t.Fatalf("the document stores %d rows of the message, want none", rows)
+	}
+	requireWaitingDeletions(t, live, 0)
+
+	b.sendOwnEdit(text)
+	a.requireResyncedTo1(1, "the arrival of the text that the message waits for")
+	waitForLandedAppends(t, s, room)
+	got, want := replayedMarkdown(t, s.store, room), docMarkdown(live)
+	if got != want || strings.Count(got, "y") != deletions || strings.Count(got, "z") != writers || strings.Contains(got, "x") || !strings.Contains(got, "Newer.") {
+		t.Fatalf("the stored document holds %d bytes and the room %d, or a part of an edit is missing", len(got), len(want))
+	}
+}
+
 func TestADocumentPastTheLimitOfWaitingDeletionsTakesWhatAddsNone(t *testing.T) {
 	t.Parallel()
 	const waits = maxWaitingDeletions + 8
