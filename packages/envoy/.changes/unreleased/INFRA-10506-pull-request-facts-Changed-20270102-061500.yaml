@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Each part of Dispatch takes three facts of a pull request from one place: whether its branch is in a fork, the issue that its text names, and the commit at which Dispatch saw it closed. Before, the merge window, the merge bot and the checks could each hold another answer.
+  The merge bot takes no pull request while Dispatch does not know the repository of its branch for its newest commit. It leaves such a pull request out as `fact_not_read` with the new fact `head_repository`, and the merge window's next read asks GitHub for it. Before, the bot took it as a pull request of the repository's own branch.
+time: 2027-01-02T06:15:00Z
+custom:
+  Issue: INFRA-10506

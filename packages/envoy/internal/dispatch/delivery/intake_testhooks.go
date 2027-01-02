@@ -5,10 +5,15 @@ package delivery
 import (
 	"cmp"
 	"context"
+	"errors"
 	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type intakeHooks struct {
@@ -220,4 +225,17 @@ func failingHook(hook *atomic.Pointer[func() error]) error {
 		return (*run)()
 	}
 	return nil
+}
+
+// RouteEnvelope routes envelope through an intake of the merge window of windowRepos, as a running
+// intake routes each envelope delivered to it.
+func RouteEnvelope(ctx context.Context, pool *store.Pool, client *githubapp.Client, attributor *Attributor, windowRepos []string, envelope *contracts.Envelope) error {
+	in := newIntake(newIntakeTuning(), nil, pool, nil, client, events.NewBroker(), nil, attributor)
+	in.windowRepos = windowRepos
+	_, failures := in.routeWithinHold(ctx, ctx, nil, envelope)
+	var failed error
+	for _, failure := range failures {
+		failed = errors.Join(failed, failure.err)
+	}
+	return failed
 }

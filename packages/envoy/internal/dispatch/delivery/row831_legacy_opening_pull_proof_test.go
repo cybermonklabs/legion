@@ -117,3 +117,19 @@ func TestLegacyOpeningPullRejectsRepositoryProofFromAReplacedPull(t *testing.T) 
 		t.Fatalf("the signed deletion did not defeat the opening pull's repository proof: %+v", replacement)
 	}
 }
+
+func TestAPullRequestReadBeforeAnyEventHasItsRepositoryProven(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo, number = "acme/widgets", 8342
+	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+		Repo: repo, Number: number, HeadSHA: strings.Repeat("a", 40), HeadRef: "work", BaseRef: "main", State: "open",
+		VerifiedHeadRepository: repo, PullRepositoryID: testRepositoryID(repo), PullRequestID: testPullRequestID(repo, number),
+	}); err != nil {
+		t.Fatalf("write the row as a read of GitHub does: %v", err)
+	}
+	current, err := workflowstore.ReadTaskPullHead(ctx, pool, repo, number)
+	if err != nil || current.EventAt != nil || current.InRepository == nil || !*current.InRepository {
+		t.Fatalf("a pull request with no time of an event, read at its present commit = %+v, %v; want its branch proven in the repository", current, err)
+	}
+}
