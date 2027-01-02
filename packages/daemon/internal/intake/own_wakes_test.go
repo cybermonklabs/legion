@@ -257,6 +257,9 @@ func TestEndedWakesWriteTheirPlaceOnceASecond(t *testing.T) {
 	createWrites(t, pool)
 	// A claim holds the session of the wake whose handler fails, so its failure keeps its record.
 	seedClaimOf(t, pool, "CAPTURE-3", "architect", "fails")
+	// A claim holds nobody-7 too, though KnowsSession does not know it, so the failed write of that
+	// ended wake's place keeps an open failure and the wake comes again, rather than being dropped.
+	seedClaimOf(t, pool, "CAPTURE-4", "architect", "nobody-7")
 	clock := clocktest.New(time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC))
 	run := productionRun(t, pool, &lockedBuffer{}, clock)
 	run.spec.KnowsSession = func(_ context.Context, _ pgx.Tx, session string) (bool, error) {
