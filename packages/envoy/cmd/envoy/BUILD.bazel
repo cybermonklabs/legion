@@ -402,12 +402,13 @@ go_test_part(
         "-test.run",
         anchored(["TestContractReadsForbidigo"]),
     ],
-    deadline = 120,
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/envoy/envoy_forbidigo_test.tsv",
     data = _ENVOY_TEST_DATA + [
         "//:.golangci.yml",
         "//:go_work",
         "//packages/envoy:go_tree",
     ],
+    deadline = 120,
     tools = [
         "go",
         "golangci_lint",
