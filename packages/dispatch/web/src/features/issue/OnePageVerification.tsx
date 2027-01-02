@@ -7,8 +7,10 @@ import { focusLost, focusOwnStop } from "../../components/focus-place";
 import { QueryError } from "../../components/QueryError";
 import { checkWhenWords } from "../issue-page/attribute-words";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
+import { FramedReference } from "../refs/DispatchPicture";
 import {
   type ChecksPlace,
+  type ScreenshotProps,
   type UnreadableProps,
   VerificationTab,
   type WhenProps,
@@ -18,6 +20,14 @@ const ServedChecks = lazy(() => import("./ServedChecks"));
 
 function WhenWords({ when }: WhenProps): ReactNode {
   return checkWhenWords(when);
+}
+
+function ScreenshotPicture({ reference }: ScreenshotProps): ReactNode {
+  return (
+    <span className="block w-full" data-testid="verification-result-picture">
+      <FramedReference reference={reference} />
+    </span>
+  );
 }
 
 function RetryLine({ error, failure, held, retry, retrying }: UnreadableProps): ReactNode {
@@ -70,6 +80,7 @@ export function OnePageVerification(props: RoleDocumentTabProps): ReactNode {
       <VerificationTab
         {...props}
         Run={CopiedRun}
+        Screenshot={ScreenshotPicture}
         Unreadable={RetryLine}
         When={WhenWords}
         documentSettled={settled}
@@ -79,6 +90,7 @@ export function OnePageVerification(props: RoleDocumentTabProps): ReactNode {
       <Suspense fallback={null}>
         <ServedChecks
           Run={CopiedRun}
+          Screenshot={ScreenshotPicture}
           When={WhenWords}
           active={active}
           issueKey={props.issueKey}

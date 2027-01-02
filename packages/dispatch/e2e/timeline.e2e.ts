@@ -32,7 +32,7 @@ import { whileStagedElementsAreCreated } from "./block-schema";
 import { expectRootFont, setDefaultFont } from "./default-font";
 import { nextFrames, settledScrollTop } from "./frames";
 import { gotoIssue, iconRail, marginShell, openDetails } from "./issue-page";
-import { DESKTOP, expectOpeningLanded, focusThePage, PHONE } from "./issue-page-g";
+import { DESKTOP, focusThePage, PHONE } from "./issue-page-g";
 import { onScreen } from "./issue-page-i";
 import { planView } from "./issue-page-k";
 import { composerField } from "./issue-page-l";
@@ -1215,7 +1215,7 @@ test("t p lands on the first task row, and on an issue with no plan keeps the fo
   const { context, page } = await readerOn(browser, "alice");
   try {
     await gotoIssue(page, presetPath(key, "conversation"));
-    await expectOpeningLanded(page);
+    await expect(page.locator("#issue-conversation-panel")).toBeVisible();
     await focusThePage(page);
     await pressChord(page, "t", "p");
     await expect(page).toHaveURL(new RegExp(`${presetPath(key, "plan")}$`));

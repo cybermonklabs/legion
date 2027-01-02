@@ -2,6 +2,7 @@ import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import type {
   Artifact,
   CheckBlock,
+  CheckResult,
   IssueCheckResults,
   IssueCoverage,
   IssueDetails,
@@ -10,6 +11,7 @@ import type {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
+import { issueSummary, pictureDocument } from "../../__tests__/document-rows";
 import { ApiError, api } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -285,4 +287,68 @@ test("an issue whose own checks all stand under its statements draws no list of 
   expect(screen.queryByRole("list", { name: "Checks" })).toBeNull();
   expect(screen.queryByTestId("verification-no-checks")).toBeNull();
   expect(wordsOf(screen.getByTestId("verification-statement"))).toEqual(["Check c1 of CORE-1"]);
+});
+
+function withScreenshot(block: CheckBlock): CheckBlock {
+  const issue = block.issue_key;
+  const shown: CheckResult = {
+    actor: { id: "alice", kind: "user" },
+    check_artifact_id: block.artifact_id,
+    check_block_id: block.block_id,
+    check_issue_key: issue,
+    check_sha256: "sha256",
+    check_version: 1,
+    check_words_moved: false,
+    commit_sha: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+    commit_stands: { answer: "at_basis" },
+    created_at: "2026-10-20T10:00:00Z",
+    excluded: 0,
+    failed: 0,
+    id: `result-${block.block_id}`,
+    issue_key: issue,
+    negative_control: "Delete the list and the check fails.",
+    observed: "1 passed",
+    role: "tester",
+    run: "bun test web/src",
+    screenshots: [`dispatch://${issue}/artifact/shot-png`],
+    session: "session-1",
+    skipped: 0,
+    surface: "cli",
+    verdict: "pass",
+  };
+  return { ...block, results: [shown] };
+}
+
+test("a child's check draws its result's screenshot as its picture in a kept frame, under the statement it serves and in its issue's own list", async () => {
+  const summary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
+    ...issueSummary([pictureDocument("shot-png")]),
+    key,
+  }));
+  const serving = withScreenshot(check("CORE-2", "k1", [FIRST]));
+  const loose = withScreenshot(check("CORE-2", "k2"));
+  renderPage(
+    coverageOf([statement("first", "The page draws the first statement.", 1, [servedBy(serving)])]),
+    { "CORE-1": [], "CORE-2": [serving, loose] },
+    ["CORE-2"]
+  );
+  const pictures = (place: HTMLElement | undefined) =>
+    place?.querySelectorAll("[data-testid='verification-result-picture'] .h-48 img").length ?? 0;
+  try {
+    await waitFor(() => {
+      expect(
+        pictures(screen.getByTestId("verification-statement")),
+        "a child's check under a statement draws no framed picture of its screenshot"
+      ).toBe(1);
+      expect(
+        pictures(
+          screen
+            .getAllByTestId("verification-child")
+            .find((group) => group.closest("[data-testid='verification-statement']") === null)
+        ),
+        "a child's check in its issue's own list draws no framed picture of its screenshot"
+      ).toBe(1);
+    });
+  } finally {
+    summary.mockRestore();
+  }
 });

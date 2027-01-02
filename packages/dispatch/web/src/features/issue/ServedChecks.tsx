@@ -10,11 +10,17 @@ import { blockFragment } from "../refs/block-reference";
 import { buildIssuePath } from "../refs/page-routes";
 import { renderPlainHeadline, usePlainHeadline } from "../refs/plain-text";
 import { blockTextScope } from "../refs/task-comments";
-import { Check, type RunProps, type WhenProps } from "../verification/VerificationTab";
+import {
+  Check,
+  type RunProps,
+  type ScreenshotProps,
+  type WhenProps,
+} from "../verification/VerificationTab";
 import { issuesNamedBelow, placeChecks, type ServedStatement } from "./served-checks";
 
 interface CheckParts {
   readonly Run: ComponentType<RunProps>;
+  readonly Screenshot: ComponentType<ScreenshotProps>;
   readonly When: ComponentType<WhenProps>;
   readonly active: boolean;
 }
@@ -28,6 +34,7 @@ interface ChecksRead {
 
 function CheckList({
   Run,
+  Screenshot,
   When,
   active,
   checks,
@@ -39,6 +46,7 @@ function CheckList({
       {checks.map((check) => (
         <Check
           Run={Run}
+          Screenshot={Screenshot}
           When={When}
           active={active}
           check={check}

@@ -23,8 +23,11 @@ export function IssuePageFrame({ contents, part }: IssueLoadingProps): ReactNode
   const shown = useLoadingHold(part !== "tab");
   return (
     <PaletteScope name="page">
-      <div aria-busy={part === "head" ? undefined : true}>
-        {!shown ? null : part === "head" ? (
+      <div
+        aria-busy={part === "head" ? undefined : true}
+        className={shown ? undefined : "invisible"}
+      >
+        {part === "head" ? (
           <HeadBars />
         ) : part === "body" ? (
           <BodyBars contents={contents} />

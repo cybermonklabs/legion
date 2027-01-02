@@ -51,6 +51,7 @@ import type { EditorHandle } from "../doc/editor";
 import type { DocumentToolbar, ProofDocumentProps } from "../doc/ProofDocument";
 import { FocusedNodeProvider } from "../issue-page/focused-node";
 import { IssueLoadError } from "../issue-page/IssueLoadError";
+import { useInShortReads } from "../issue-page/in-short-reads";
 import { ContinuedRedirect, FollowingReaderActsProvider } from "../issue-page/reader-acts";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { PlanTab } from "../plan/PlanTab";
@@ -83,7 +84,7 @@ import { DecisionsPanel } from "./DecisionsPanel";
 import { useDocumentsDrawn } from "./documents-drawn";
 import { ItemMatchList } from "./ItemMatchList";
 import { issueDocuments } from "./issue-documents";
-import type { DecisionsParts, IssueHead, PageFrame } from "./issue-frame";
+import type { DecisionsParts, IssueHead, PageFrame, VerificationTreeProps } from "./issue-frame";
 import { type ItemTabLanding, useItemTabLanding } from "./item-tab-landing";
 import { stateForIssue } from "./pins";
 import { useQueriedInView } from "./queried-in-view";
@@ -390,6 +391,10 @@ function useBodyUnderDetails(address: IssueRoute, detailsHoldHistory: boolean): 
   return under;
 }
 
+function PlainTree({ children }: VerificationTreeProps): ReactNode {
+  return children;
+}
+
 function IssueDetail({
   Decisions,
   Frame,
@@ -397,6 +402,7 @@ function IssueDetail({
   OverPanels,
   TabRow,
   Verification = VerificationTab,
+  VerificationTree = PlainTree,
   body,
   contentsInSheet,
   dashboard,
@@ -459,6 +465,7 @@ function IssueDetail({
     route.kind === "conversation" && opensIssueDocumentQuote(navigation)
       ? false
       : conversationPage.tree;
+  useInShortReads(issue.data, conversationTree === true && activeTab === "conversation");
   const treeViews = conversationPage.views;
   const blockLanding = useBlockLanding(address, issue.data, conversationTree, whole);
   const pushed = useNavigationType() === NavigationType.Push;
@@ -911,7 +918,11 @@ function IssueDetail({
           onVersionChange={selectDocumentVersion}
           tab="verification"
         >
-          {documentsDrawn.verificationWithoutTree ? null : treeView("verification")}
+          {documentsDrawn.verificationWithoutTree ? null : (
+            <VerificationTree active={activeTab === "verification"}>
+              {treeView("verification")}
+            </VerificationTree>
+          )}
         </RoleDocumentPanel>
         {planChart ? (
           <KeptPanel

@@ -14,6 +14,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { inABrowser } from "../../__tests__/app-query-client";
 import { disarm } from "../../__tests__/armed-press";
+import { issueSummary, pictureDocument } from "../../__tests__/document-rows";
 import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -898,6 +899,39 @@ test("a result shows how it ran, what was seen, its counts, its role and its scr
     "/issues/CORE-1/artifacts/shot-png"
   );
   expect(within(row).queryByTestId("verification-result-retracted")).toBeNull();
+});
+
+test("a result's screenshot on the one page is drawn as its picture, in a frame whose height does not wait for the picture", async () => {
+  const shot = "dispatch://CORE-1/artifact/shot-png";
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
+    issueSummary([pictureDocument("shot-png")])
+  );
+  const onePage = renderTab(
+    verification,
+    [check("c1", [result({ screenshots: [shot] })])],
+    [],
+    undefined,
+    ONE_PAGE
+  );
+  restore = () => {
+    getIssueSummary.mockRestore();
+    onePage.getIssueResults.mockRestore();
+    onePage.view.unmount();
+    onePage.client.clear();
+  };
+  const drawn = await screen.findByTestId("verification-result-picture");
+  await waitFor(() =>
+    expect(
+      drawn.querySelector("img"),
+      "the one page draws no picture of the screenshot"
+    ).not.toBeNull()
+  );
+  expect(drawn.querySelector("img")?.getAttribute("alt")).toStartWith("Screenshot ");
+  expect(
+    drawn.firstElementChild?.className.split(" "),
+    "the picture's frame has no height of its own, so the page moves when the picture loads"
+  ).toContain("h-48");
+  expect(screen.queryByTestId("verification-result-screenshot")).toBeNull();
 });
 
 test("a result that counts for nothing says why, and a result that counts says nothing of it", async () => {

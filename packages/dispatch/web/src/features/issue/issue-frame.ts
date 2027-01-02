@@ -54,6 +54,11 @@ export interface IssueFrameProps {
   readonly route: IssueRoute;
 }
 
+export interface VerificationTreeProps {
+  readonly active: boolean;
+  readonly children: ReactNode;
+}
+
 export interface PageFrame {
   readonly Decisions?: ComponentType<DecisionsPartsSourceProps>;
   readonly Frame: ComponentType<IssueFrameProps>;
@@ -61,6 +66,7 @@ export interface PageFrame {
   readonly OverPanels?: ComponentType<IssueOverPanelsProps>;
   readonly TabRow: ComponentType<IssueTabRowProps>;
   readonly Verification?: typeof VerificationTab;
+  readonly VerificationTree?: ComponentType<VerificationTreeProps>;
   readonly body?: {
     readonly attributes: Readonly<Record<string, string>>;
     readonly className: string;
