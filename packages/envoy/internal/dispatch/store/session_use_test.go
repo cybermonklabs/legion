@@ -4,6 +4,8 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -394,6 +396,7 @@ func TestCanonicalSessionMutationAnnouncesOnlyAfterCommit(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	use := SessionUse{Session: "announced", Person: "carol"}
+	named := fmt.Sprintf("%x", sha256.Sum256([]byte(use.Session)))
 	if _, err := RecordSessionUse(ctx, tx, use); err != nil {
 		t.Fatal(err)
 	}
@@ -404,8 +407,8 @@ func TestCanonicalSessionMutationAnnouncesOnlyAfterCommit(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := next(); got != "" {
-		t.Fatalf("committed session change announced %q, want empty payload", got)
+	if got := next(); got != named {
+		t.Fatalf("committed session change announced %q, want the session's hash %q", got, named)
 	}
 	if _, err := RecordSessionUse(ctx, database.Pool, use); err != nil {
 		t.Fatal(err)
@@ -417,8 +420,8 @@ func TestCanonicalSessionMutationAnnouncesOnlyAfterCommit(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `update agent_sessions set person = null where id = 'announced'`); err != nil {
 		t.Fatal(err)
 	}
-	if got := next(); got != "" {
-		t.Fatalf("old writer metadata change announced %q, want empty payload", got)
+	if got := next(); got != named {
+		t.Fatalf("old writer metadata change announced %q, want the session's hash %q", got, named)
 	}
 }
 

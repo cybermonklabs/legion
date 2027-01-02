@@ -84,30 +84,27 @@ func (s *Server) recordSessionUse(ctx context.Context, use store.SessionUse, who
 	if use.Session == "" || len(use.Session) > store.MaxSessionIDBytes || s.SessionRecords.Recorded(use) {
 		return nil
 	}
-	request := ctx
-	ctx = store.WithSystemWork(store.AsideFromRequest(asof.WithoutCut(ctx)))
+	return s.SessionRecords.Write(use.Session, func() (bool, error) { return s.settleSessionUse(ctx, use, wholeUnrecorded) },
+		func(record *sessionRecord) { record.Use = use })
+}
+
+func (s *Server) settleSessionUse(request context.Context, use store.SessionUse, wholeUnrecorded func(context.Context) (bool, error)) (bool, error) {
+	ctx := store.WithSystemWork(store.AsideFromRequest(asof.WithoutCut(request)))
 	settled, err := s.writeSessionUseBriefly(ctx, use)
-	if err != nil {
-		if _, stale := errors.AsType[*legion.StaleEpochError](err); stale {
-			return err
-		}
-		_, heldByFence := errors.AsType[*store.BeforeCommitError](err)
-		if !heldByFence && s.mayGoUnrecorded(ctx, s.Deps.Store.Pool, use) && s.readsWhole(request, wholeUnrecorded) {
-			reason := missedRecordReason(err)
-			s.Log().Warn("dispatch: a session's use was not recorded, so the request goes on without the record",
-				"session", use.Session, "reason", reason, "count", s.SessionRecords.Miss("use", reason), "error", err)
-			return nil
-		}
-		if settled, err = s.writeSessionUseBounded(ctx, use); err != nil {
-			return err
-		}
+	if err == nil {
+		return settled, nil
 	}
-	if settled {
-		s.SessionRecords.Mu.Lock()
-		s.SessionRecords.Remember(use.Session).Use = use
-		s.SessionRecords.Mu.Unlock()
+	if _, stale := errors.AsType[*legion.StaleEpochError](err); stale {
+		return false, err
 	}
-	return nil
+	_, heldByFence := errors.AsType[*store.BeforeCommitError](err)
+	if !heldByFence && s.mayGoUnrecorded(ctx, s.Deps.Store.Pool, use) && s.readsWhole(request, wholeUnrecorded) {
+		reason := missedRecordReason(err)
+		s.Log().Warn("dispatch: a session's use was not recorded, so the request goes on without the record",
+			"session", use.Session, "reason", reason, "count", s.SessionRecords.Miss("use", reason), "error", err)
+		return false, nil
+	}
+	return s.writeSessionUseBounded(ctx, use)
 }
 
 func (s *Server) mayGoUnrecorded(ctx context.Context, q store.Queryer, use store.SessionUse) bool {

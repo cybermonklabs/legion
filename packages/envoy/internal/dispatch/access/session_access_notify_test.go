@@ -44,8 +44,8 @@ func TestATokensTieAnnouncesItself(t *testing.T) {
 	}
 	announced := func(what string) {
 		t.Helper()
-		if payload := next(); payload != "" {
-			t.Fatalf("%s announced %q, want the empty payload", what, payload)
+		if payload, want := next(), events.SessionAccessName("ses_token"); payload != want {
+			t.Fatalf("%s announced %q, want the session's hash %q", what, payload, want)
 		}
 		silent(what + "'s second notification")
 	}
