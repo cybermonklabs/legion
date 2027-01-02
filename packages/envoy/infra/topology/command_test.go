@@ -160,6 +160,7 @@ func madeLines() []string {
 		"made stream KV_envoy_merge_state",
 		"made stream KV_envoy_webhook_redelivery",
 		"made stream KV_envoy_presence",
+		"made stream KV_envoy_transfers",
 		"made stream ENVOY_CI_COPIES",
 		"made consumer dispatch-ci on stream ENVOY_CI_COPIES",
 		"made stream ENVOY_CI_RECEIPTS",

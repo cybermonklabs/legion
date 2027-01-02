@@ -2,6 +2,7 @@ package checkkit
 
 import (
 	"context"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -32,19 +33,21 @@ func ReadsTheLiveDeploy(check displaymodel.CheckBlock) bool {
 		(check.When == CheckWhenAfterMerge || check.When == CheckWhenDefaultBranch)
 }
 
-func (c *ComparisonReader) withLiveDeploy(ctx context.Context, check displaymodel.CheckBlock, compared comparison) comparison {
-	if !ReadsTheLiveDeploy(check) {
-		return compared
-	}
-	compared.live = true
+type runningBuild struct {
+	program    string
+	deploy     *displaymodel.CheckDeploy
+	commitRepo *string
+	reason     string
+}
+
+func (c *ComparisonReader) runningBuildOf(ctx context.Context, check displaymodel.CheckBlock) runningBuild {
 	repo, answered := c.RepositoryOf(ctx, check.IssueKey)
 	if !answered || repo == nil {
-		compared.deployReason = "read_failed"
-		return compared
+		return runningBuild{reason: "read_failed"}
 	}
-	var commitRepo *string
+	var build runningBuild
 	if scope := CiRepoScope(check); scope != "" {
-		repo, commitRepo = &scope, &scope
+		repo, build.commitRepo = &scope, &scope
 	}
 	if c.Deploys == nil {
 		c.Deploys = map[string]CurrentDeploysAnswer{}
@@ -55,23 +58,32 @@ func (c *ComparisonReader) withLiveDeploy(ctx context.Context, check displaymode
 		c.Deploys[*repo] = answer
 	}
 	if answer.Err != nil {
-		compared.deployReason = "read_failed"
-		return compared
+		build.reason = "read_failed"
+		return build
 	}
-	compared.program, compared.deployReason = programOf(check, answer.Deploys)
-	if compared.deployReason != "" {
-		return compared
+	if build.program, build.reason = programOf(check, answer.Deploys); build.reason != "" {
+		return build
 	}
-	for _, deploy := range answer.Deploys {
-		if deploy.Program == compared.program {
-			compared.deploy = &displaymodel.CheckDeploy{Program: deploy.Program, Commit: deploy.Commit, DeployedAt: deploy.DeployedAt}
-			compared.deployHolds = c.commitStands(ctx, check, compared, displaymodel.CheckResult{
-				CommitSHA: deploy.Commit, CheckIssueKey: check.IssueKey, CommitRepo: commitRepo,
-			})
-			return compared
-		}
+	at := slices.IndexFunc(answer.Deploys, func(deploy model.Deploy) bool { return deploy.Program == build.program })
+	if at < 0 {
+		build.reason = "no_deploy"
+		return build
 	}
-	compared.deployReason = "no_deploy"
+	deploy := answer.Deploys[at]
+	build.deploy = &displaymodel.CheckDeploy{Program: deploy.Program, Commit: deploy.Commit, DeployedAt: deploy.DeployedAt}
+	return build
+}
+
+func (b runningBuild) asResult(issueKey string) displaymodel.CheckResult {
+	return displaymodel.CheckResult{CommitSHA: b.deploy.Commit, CheckIssueKey: issueKey, CommitRepo: b.commitRepo}
+}
+
+func (c *ComparisonReader) withLiveDeploy(ctx context.Context, check displaymodel.CheckBlock, compared comparison) comparison {
+	build := c.runningBuildOf(ctx, check)
+	compared.program, compared.deploy, compared.deployReason = build.program, build.deploy, build.reason
+	if build.deploy != nil {
+		compared.deployHolds = c.commitStands(ctx, check, compared, build.asResult(check.IssueKey))
+	}
 	return compared
 }
 

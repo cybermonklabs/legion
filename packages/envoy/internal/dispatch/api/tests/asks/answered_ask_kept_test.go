@@ -32,15 +32,16 @@ func TestAnAgentCannotDropAnAnsweredAsk(t *testing.T) {
 		name    string
 		path    func(issueKey, artifactID string) string
 		body    map[string]any
-		upload  bool
+		named   bool
 		refusal string
 		taken   int
 		holds   string
 	}{
 		{
 			name:    "an edit that drops the block",
-			path:    func(_, artifactID string) string { return "/api/v1/artifacts/" + artifactID + "/edits" },
+			path:    func(_, artifactID string) string { return "/api/v2/artifacts/" + artifactID + "/edits" },
 			body:    map[string]any{"ops": []map[string]any{{"op": "delete", "block": "chosen"}}},
+			named:   true,
 			refusal: "an agent cannot remove its ask block %s from this document",
 			taken:   http.StatusOK,
 			holds:   keptAskContext,
@@ -49,17 +50,18 @@ func TestAnAgentCannotDropAnAnsweredAsk(t *testing.T) {
 			name:    "a whole-document replacement that leaves the block out",
 			path:    func(issueKey, _ string) string { return "/api/v1/issues/" + issueKey + "/artifacts" },
 			body:    map[string]any{"name": "spec.md", "content": keptAskContext},
-			upload:  true,
+			named:   true,
 			refusal: "an agent cannot remove its ask block %s from this document",
 			taken:   http.StatusCreated,
 			holds:   keptAskContext,
 		},
 		{
 			name: "a retype of the block",
-			path: func(_, artifactID string) string { return "/api/v1/artifacts/" + artifactID + "/edits" },
+			path: func(_, artifactID string) string { return "/api/v2/artifacts/" + artifactID + "/edits" },
 			body: map[string]any{"ops": []map[string]any{{
 				"op": "retype", "block": "chosen", "type": "callout", "attributes": map[string]any{"kind": "note", "title": "Old choice"},
 			}}},
+			named:   true,
 			refusal: "an agent cannot retype its ask block %s to callout",
 			taken:   http.StatusOK,
 			holds:   `:::callout{#chosen kind="note" title="Old choice"}`,
@@ -93,7 +95,7 @@ func TestAnAgentCannotDropAnAnsweredAsk(t *testing.T) {
 				for name, value := range write.body {
 					body[name] = value
 				}
-				if write.upload {
+				if write.named {
 					body["precondition"] = apitest.UploadBase(t, handler, issue.PrimaryArtifactID)
 				}
 
