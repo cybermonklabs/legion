@@ -22,6 +22,9 @@
     "path": {
       "type": "string"
     },
+    "short_walks": {
+      "$ref": "#/components/schemas/SearchShortWalks"
+    },
     "us": {
       "format": "int64",
       "type": "integer"

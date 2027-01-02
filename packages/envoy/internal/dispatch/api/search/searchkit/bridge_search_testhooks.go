@@ -710,6 +710,8 @@ var MeaningPrewarmPassSessionForTest = (*meaningPrewarmPass).session
 
 func MeaningQueueArmsFieldForTest(v *meaningQueue) []*meaningVectorArmKind { return v.arms }
 
+var MeaningQueueAnswersForTest = (*meaningQueue).answers
+
 var MeaningQueueBuildForTest = (*meaningQueue).build
 
 func MeaningQueueCancelsForTest(v *meaningQueue) *[]context.CancelFunc { return &v.cancels }
@@ -827,10 +829,13 @@ type MeaningItemFieldsForTest struct {
 	Project string
 	Copies  int64
 	Cold    bool
+	// Untested makes a walk or an exact read that runs no test on its rows, and Rows are what an item of a part reads.
+	Untested bool
+	Rows     []meaningRow
 }
 
 func NewMeaningItemForTest(f MeaningItemFieldsForTest) *meaningItem {
-	return &meaningItem{kind: f.Kind, arm: f.Arm, project: f.Project, copies: f.Copies, cold: f.Cold}
+	return &meaningItem{kind: f.Kind, arm: f.Arm, project: f.Project, copies: f.Copies, cold: f.Cold, untested: f.Untested, rows: f.Rows}
 }
 
 type MeaningItemAnswerFieldsForTest struct {
@@ -1057,6 +1062,8 @@ const MeaningVectorRowsBatchForTest = meaningVectorRowsBatch
 
 const MeaningWalkItemForTest = meaningWalkItem
 
+const MeaningRowsItemForTest = meaningRowsItem
+
 var MeaningWalkVectorForTest = meaningWalkVector
 
 var RelatedKeywordsOnlyNoteForTest = relatedKeywordsOnlyNote
@@ -1066,6 +1073,8 @@ type RelatedMeaningSlotForTest = relatedMeaningSlot
 type SearchColdDropsForTest = searchColdDrops
 
 type SearchHelpersForTest = searchHelpers
+
+type SearchShortWalksForTest = searchShortWalks
 
 var SearchMeaningUnreadBoundForTest = searchMeaningUnreadBound
 
