@@ -3,6 +3,7 @@ package rolelease
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -33,31 +34,35 @@ func LinksOf(session string) string { return linkPrefix + session + ".*" }
 func (l Link) Over(now time.Time) bool { return now.Sub(l.At) >= linkAge }
 
 // Chain follows the links from a session to every one that it replaced, directly or through another,
-// each once. It takes every link of the session itself, and behind each of them it ends where the
-// principal changes. links reads the links of one session. If one read fails, there is no chain: a part
-// of it would look like the whole.
+// each once. It takes only links of one principal, the one that the newest link of the session names.
+// links reads the links of one session. If one read fails, there is no chain: a part of it would look
+// like the whole.
 func Chain(session string, now time.Time, links func(session string) ([]Link, error)) ([]Link, error) {
 	var chain []Link
+	var principal string
 	named := map[string]bool{session: true}
-	var follow func(session, principal string) error
-	follow = func(session, principal string) error {
+	var follow func(session string) error
+	follow = func(session string) error {
 		found, err := links(session)
 		if err != nil {
 			return err
 		}
+		if principal == "" && len(found) > 0 {
+			principal = slices.MaxFunc(found, func(a, b Link) int { return a.At.Compare(b.At) }).Principal
+		}
 		for _, l := range found {
-			if l.Over(now) || named[l.Replaced] || principal != "" && l.Principal != principal {
+			if l.Over(now) || named[l.Replaced] || l.Principal != principal {
 				continue
 			}
 			named[l.Replaced] = true
 			chain = append(chain, l)
-			if err := follow(l.Replaced, l.Principal); err != nil {
+			if err := follow(l.Replaced); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
-	if err := follow(session, ""); err != nil {
+	if err := follow(session); err != nil {
 		return nil, err
 	}
 	return chain, nil
