@@ -127,6 +127,18 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20270102051855_graph_tuples_moved_links_in": {
 			"graph_tuples": {"ShareUpdateExclusiveLock"},
 		},
+		"20270102062300_agreements_old_places_cut": {
+			"answer_agreements": {"AccessExclusiveLock"},
+			"decision_keeps":    {"AccessExclusiveLock"},
+			"key_fills":         {"RowExclusiveLock"},
+		},
+		"20270102062301_drop_decision_keeps": {
+			"artifacts":      {"AccessExclusiveLock"},
+			"decision_keeps": {"AccessExclusiveLock"},
+		},
+		"20270102062302_graph_tuples_old_agreements": {
+			"graph_tuples": {"RowExclusiveLock"},
+		},
 	}
 
 	wantAboveAccessRead["20261230200008_comments_broadcast_id_fkey"] = map[string][]string{

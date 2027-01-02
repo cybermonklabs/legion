@@ -112,7 +112,7 @@ func TestAStepPutAsideHoldsEachTableWhoseStampReadsIt(t *testing.T) {
 
 func stepsOfTheReleaseBefore() []string {
 	steps := slices.DeleteFunc(keyFillSteps(), func(step string) bool { return strings.HasPrefix(step, "direct_posts") })
-	for name, table := range withLeftTables(RowSecurityClasses, droppedTables) {
+	for name, table := range withLeftTables(RowSecurityClasses) {
 		if table.Leaving != "" {
 			steps = append(steps, name)
 		}
@@ -124,7 +124,8 @@ func stepsOfTheReleaseBefore() []string {
 // start. Of those that have begun, the walk goes on at block next.
 func setKeyFillSteps(t *testing.T, database *Store, begun []string, next int, ended []string) {
 	t.Helper()
-	changeRow(t, database, `insert into key_fills (table_name) select unnest($1::text[]) on conflict (table_name) do nothing`, stepsOfTheReleaseBefore())
+	steps := slices.DeleteFunc(stepsOfTheReleaseBefore(), func(step string) bool { _, dropped := droppedTables[step]; return dropped })
+	changeRow(t, database, `insert into key_fills (table_name) select unnest($1::text[]) on conflict (table_name) do nothing`, steps)
 	changeRow(t, database, `insert into key_fills (table_name, started_at, next_block) select unnest($1::text[]), now(), $2::int
 		on conflict (table_name) do update set started_at = now(), next_block = excluded.next_block, done_at = null`, begun, next)
 	changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) select unnest($1::text[]), now(), now()
