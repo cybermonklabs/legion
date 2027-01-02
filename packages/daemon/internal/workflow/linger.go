@@ -1301,12 +1301,19 @@ func (e *Engine) applyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 
 // treeStops answers the separate trees beneath a stop's issue that it reaches and the keys it marks
 // there. A root the stop reaches, held by another stop or not, takes the claim, and the stop goes
-// into its tree only on a won claim: a lost one means this stop already reached that tree.
+// into its tree only on a won claim: a lost one means this stop already reached that tree. A root
+// the stop leaves as it stands (stopJoinedKeys) takes no claim and no mark, and the stop still goes
+// into its tree: an issue beneath it can have stood there, open, when the stop was made.
 func (e *Engine) treeStops(ctx context.Context, tx pgx.Tx, roots []record.Issue, in record.StopInput) ([]treeStop, []string, error) {
-	roots = stopLeavesJoined(ctx, in.Issue, roots)
 	reaches, err := e.walkReaches(ctx, tx, roots...)
 	if err != nil {
 		return nil, nil, err
+	}
+	joined := stopJoinedKeys(ctx, in.Issue)
+	for _, below := range roots {
+		if joined[below.Key] {
+			reaches[below.Key] = stopDoesNotReach
+		}
 	}
 	trees := make([]treeStop, 0, len(roots))
 	var keys []string
