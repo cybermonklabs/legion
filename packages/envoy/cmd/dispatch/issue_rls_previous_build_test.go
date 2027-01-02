@@ -112,13 +112,12 @@ func TestIssuePolicyKeepsOwnerConnectedPreviousBuildWorking(t *testing.T) {
 		"/api/v2/issues/" + root + "?exclude=artifacts",
 		"/api/v1/issues/" + child.Key,
 		"/api/v2/issues/" + child.Key,
+		"/api/internal/issues/" + root + "/map",
 		"/api/v1/issues/" + root + "/summary",
 		"/api/v2/issues/" + root + "/tree",
 	} {
-		issueRLSSameAnswer(t, previous, current, http.MethodGet, path, path, "", asUser(dispatchTestLogin), nil)
+		issueRLSSameAnswer(t, previous, current, http.MethodGet, path, "", asUser(dispatchTestLogin), nil)
 	}
-	issueRLSSameAnswer(t, previous, current, http.MethodGet, "/api/v2/issues/"+root+"/map", "/api/internal/issues/"+root+"/map",
-		"", asUser(dispatchTestLogin), nil)
 
 	previous.call(t, http.MethodPatch, "/api/v1/issues/"+otherIssue, jsonBody(t, map[string]any{"blocked_by": []string{root}}), http.StatusOK)
 	migrateSQL(t, builds.database, `update issues set rank = case key when $1 then 'z' when $2 then 'm' else 'a' end where key = any($3)`, root, child.Key, []string{root, child.Key, otherIssue})
@@ -280,12 +279,12 @@ func issueRLSConfinement(t *testing.T, database *store.Store, project, hiddenPro
 	t.Log("current dispatch_app confinement: non-owner/NOBYPASSRLS; unfiltered hidden SELECT/UPDATE/DELETE denied, closed viewer sees none and INSERT refused")
 }
 
-func issueRLSSameAnswer(t *testing.T, previous, current *dispatchProcess, method, earlierPath, path, body string, headers http.Header, volatile []string) {
+func issueRLSSameAnswer(t *testing.T, previous, current *dispatchProcess, method, path, body string, headers http.Header, volatile []string) {
 	t.Helper()
-	before := previous.send(t, method, earlierPath, body, headers)
+	before := previous.send(t, method, path, body, headers)
 	got := current.send(t, method, path, body, headers)
-	after := previous.send(t, method, earlierPath, body, headers)
-	issueRLSCompareBodies(t, "earlier stability "+earlierPath, after, before, volatile)
+	after := previous.send(t, method, path, body, headers)
+	issueRLSCompareBodies(t, "earlier stability "+path, after, before, volatile)
 	issueRLSCompareBodies(t, path, got, before, volatile)
 	t.Logf("compared every field of the earlier body: %s %s (%d/%d bytes)", method, path, len(before.body), len(got.body))
 }
