@@ -37,6 +37,9 @@ const CALLERS = ["a person", "an agent", "a daemon", "a reader bound to a past t
 
 type Caller = (typeof CALLERS)[number];
 
+type OldOpenAsk = NonNullable<OpenAsksResponse["asks"]>[number] & OpenAsk;
+type OldOpenAsks = Omit<OpenAsksResponse, "asks"> & { readonly asks: OldOpenAsk[] | null };
+
 const directories = useDispatchCliDirectories();
 
 describe.skipIf(!dispatchStackEnabled)("the asks of a real Dispatch by both addresses", () => {
@@ -233,7 +236,7 @@ describe.skipIf(!dispatchStackEnabled)("the asks of a real Dispatch by both addr
         const [oldCut, newCut] = cuts();
         const client = clientOf(caller);
 
-        const old = await oldRead<OpenAsksResponse>(caller, `/api/v1/asks/open?${filter}`, oldCut);
+        const old = await oldRead<OldOpenAsks>(caller, `/api/v1/asks/open?${filter}`, oldCut);
         const read = await (project === undefined
           ? client.openAsks(ASKER, newCut)
           : client.openAsksForProject(project, newCut));
@@ -301,11 +304,7 @@ describe.skipIf(!dispatchStackEnabled)("the asks of a real Dispatch by both addr
       [[], `author_session=${ASKER}`, undefined],
     ] as const) {
       const open = await runAs(ASKER, "open-asks", [...flags]);
-      const old = await oldRead<OpenAsksResponse>(
-        "a daemon",
-        `/api/v1/asks/open?${filter}`,
-        undefined
-      );
+      const old = await oldRead<OldOpenAsks>("a daemon", `/api/v1/asks/open?${filter}`, undefined);
       const oldOpen = { as_of: old.as_of, count: old.count, asks: old.asks ?? [] };
       expect(open.code).toBe(0);
       expect(withoutAges(open.stdout.trimEnd())).toBe(
