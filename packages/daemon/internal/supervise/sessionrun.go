@@ -44,6 +44,9 @@ type SessionRun struct {
 
 	CodexFreshGeneration uint64 `json:"codexFreshGeneration,omitempty"`
 	CodexHomeGeneration  uint64 `json:"codexHomeGeneration,omitempty"`
+
+	OwesTurn bool   `json:"owesTurn,omitempty"`
+	LastTurn string `json:"lastTurn,omitempty"`
 }
 
 func (s *SessionRun) resetCodexHome(generation uint64) {

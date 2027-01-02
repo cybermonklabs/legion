@@ -44,6 +44,7 @@ type StreamTurnStart struct {
 	Again      bool
 	NoWork     bool
 	Stopped    bool
+	Turn       string
 }
 
 // StreamTurnEnd is the end of the claim's turn the shim reported. Number is the shim's number of
@@ -52,6 +53,8 @@ type StreamTurnEnd struct {
 	Claim      claim.Token
 	Number     uint64
 	Generation uint64
+	NoWork     bool
+	Saved      string
 }
 
 type ProjectReleaseCleared struct{ Claim claim.Token }
@@ -245,6 +248,7 @@ type RequestEnd struct {
 	Reason         string
 	Pause          int64
 	CutsTurn       bool
+	TaskStopped    bool
 	Release        bool
 	ProjectRelease bool
 	PodUID         string
