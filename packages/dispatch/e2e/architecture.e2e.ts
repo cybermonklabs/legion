@@ -311,7 +311,7 @@ test("Component dependency diagram shows and follows build and runtime arrows", 
   const traffic = watchApiRequests(page);
   const architecture = "/projects/CORE/architecture";
   const treePath = `/api/v2${architecture}`;
-  const sourcesPath = `/api/v1${architecture}-sources`;
+  const sourcesPath = `/api/v2${architecture}-sources?limit=200&offset=0`;
   const architectureReads = () =>
     traffic.requests
       .filter(({ method, path }) => method === "GET" && /\/architecture(?:[-/?]|$)/.test(path))
