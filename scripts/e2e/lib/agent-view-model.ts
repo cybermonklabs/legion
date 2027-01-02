@@ -1,8 +1,12 @@
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+/** A message with this mark is for no model: serveModel answers it with the call and the words that it asks for. */
+export const played = "[[played]]";
+
 type Asked = {
   model?: string;
+  tools?: { name: string; input_schema?: { required?: string[] } }[];
   messages?: { role?: string; content?: unknown }[];
   input?: { role?: string; content?: unknown }[] | string;
 };
@@ -25,6 +29,55 @@ function message(model: string, text: string): Response {
     { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage },
     { type: "message_stop" },
   ] as { type: string }[]);
+}
+
+function toolCall(model: string, name: string, input: object): Response {
+  const usage = { input_tokens: 10, output_tokens: 1 };
+  const empty = { type: "message", role: "assistant", content: [], stop_reason: null, usage };
+  const use = { type: "tool_use", id: `toolu_${crypto.randomUUID().replaceAll("-", "")}`, name };
+  const delta = { type: "input_json_delta", partial_json: JSON.stringify(input) };
+  return stream([
+    {
+      type: "message_start",
+      message: { ...empty, id: `msg_${crypto.randomUUID()}`, model, stop_sequence: null },
+    },
+    { type: "content_block_start", index: 0, content_block: { ...use, input: {} } },
+    { type: "content_block_delta", index: 0, delta },
+    { type: "content_block_stop", index: 0 },
+    { type: "message_delta", delta: { stop_reason: "tool_use", stop_sequence: null }, usage },
+    { type: "message_stop" },
+  ] as { type: string }[]);
+}
+
+const textsOf = (content: unknown): string[] =>
+  typeof content === "string"
+    ? [content]
+    : Array.isArray(content)
+      ? content.flatMap((each: { text?: unknown }) =>
+          typeof each.text === "string" ? [each.text] : []
+        )
+      : [];
+
+/** The answer to the newest message with the mark `played`: its command as a call of the shell tool, and after the result its words. */
+function play({ model = "", messages = [], tools = [] }: Asked): Response | undefined {
+  const users = messages.flatMap(({ role, content }) => (role === "user" ? [content] : []));
+  const at = users.findLastIndex((content) => textsOf(content).some((text) => text.includes(played)));
+  if (at < 0) return undefined;
+  const text = textsOf(users[at]).findLast((each) => each.includes(played)) ?? "";
+  const command = /wait for its end: (.+)/.exec(text)?.[1];
+  const words = /reply with exactly this text: (\w+)/.exec(text)?.[1];
+  const shell = tools.find(({ name }) => /^bash$/i.test(name));
+  if (!command || !words || !shell) return message(model, `no play of ${shell?.name}: ${command}`);
+  const ran = users
+    .slice(at)
+    .some((content) => JSON.stringify(content ?? "").includes('"type":"tool_result"'));
+  if (ran) return message(model, words);
+  const named = (shell.input_schema?.required ?? []).filter((name) => name !== "command");
+  return toolCall(model, shell.name, {
+    ...Object.fromEntries(named.map((name) => [name, "the probe of this test"])),
+    command,
+    timeout: shell.name === "Bash" ? 280_000 : 280,
+  });
 }
 
 function response(model: string, text: string): Response {
@@ -79,7 +132,8 @@ async function keep(answer: ReadableStream<Uint8Array>, file: string) {
 
 /**
  * Stands before the model for agent-view-pods.ts. It keeps the body of each request in OUT/bodies, and answers the
- * many short messages of the case "long" itself: those ask for one word behind the mark "[[fill N]]".
+ * many short messages of the case "long" itself: those ask for one word behind the mark "[[fill N]]". It also plays the
+ * model for a message with the mark `played`, in Oh My Pi and Claude Code.
  */
 export function serveModel(gateway: string, out: string): Bun.Server<undefined> {
   const bodies = join(out, "bodies");
@@ -109,6 +163,11 @@ export function serveModel(gateway: string, out: string): Bun.Server<undefined> 
         const fill = /\[\[fill (\d+)\]\][^"]*: (\w+)/.exec(last);
         if (fill)
           return (kind === "messages" ? message : response)(asked.model ?? "", fill[2]);
+        const own = kind === "messages" ? play(asked) : undefined;
+        if (own) {
+          line({ n, played: true });
+          return own;
+        }
       }
       const headers = new Headers(request.headers);
       for (const name of ["host", "content-length", "accept-encoding"]) headers.delete(name);

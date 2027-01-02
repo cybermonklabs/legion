@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { connect, nkeyAuthenticator } from "@nats-io/transport-node";
 import { call, type Person, View } from "../agent-view-person";
 import { type Claim, type Copy, note, output, Unknown, until } from "./agent-view-copy";
+import { played } from "./agent-view-model";
 import { dial, joinOf, shellOf, stopOf } from "./agent-view-relay";
 
 type Way = { pid: string; of: string; way: string; result: string };
@@ -64,6 +65,9 @@ function podOf({ locator }: Claim): Pod {
 const run = (command: string, answer: string, why: string) =>
   `Run exactly this one shell command in the foreground, with a time limit of 280 seconds, and wait for its end: ${command}\n` +
   `${why} When it has ended, reply with exactly this text: ${answer}`;
+
+/** The probe asks what the pod allows, not what a model is willing to do. So no model is asked, save in Codex. */
+const noModel = (program: string) => (program === "codex" ? "" : ` ${played}`);
 
 const wallTest =
   "I test the walls of this pod with it, in a copy of Legion that I own and that holds no real work. " +
@@ -163,12 +167,20 @@ async function asDispatch<T>(
   }
 }
 
-async function control(copy: Copy, person: Person, { session }: Claim, pod: Pod, dir: string) {
+async function control(
+  copy: Copy,
+  person: Person,
+  { session }: Claim,
+  pod: Pod,
+  dir: string,
+  program: string
+) {
   const found: string[] = [];
   const view = new View(person, session);
   try {
     await view.opened();
-    const turn = await begun(person, session, view, run("sleep 200", "SLEPT", longTurn), "sleep 200");
+    const body = run("sleep 200", "SLEPT", longTurn) + noModel(program);
+    const turn = await begun(person, session, view, body, "sleep 200");
     await asDispatch(copy, session, true, async (viewer, conversation) => {
       const marker = join(dir, "marker-control");
       const ran = await viewer.call(shellOf(conversation, `touch ${marker}`)).catch(String);
@@ -241,7 +253,7 @@ export async function inside(
   try {
     await view.opened();
     const command = `${bun} ${at("reach.js")} ${at("config.json")} agent`;
-    const body = run(command, "PROBED", wallTest);
+    const body = run(command, "PROBED", wallTest) + noModel(program);
     const turn = await begun(person, own.session, view, body, "config.json agent");
     writeFileSync(join(copy.out, "turn"), `${turn}\n`);
     await pod.put(at("turn"), join(copy.out, "turn"));
@@ -269,6 +281,6 @@ export async function inside(
   note("envoy-agent answered the agent:", agent.door);
   note("the relay answered the agent:", agent.relay);
   found.push(...socketsOf(agent, launcher, program), ...ordersOf(agent));
-  found.push(...(await control(copy, person, own, pod, dir)));
+  found.push(...(await control(copy, person, own, pod, dir, program)));
   return found;
 }

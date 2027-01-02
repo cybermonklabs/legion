@@ -1,5 +1,5 @@
 import { chmodSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type { Person } from "../agent-view-person";
 
 const scripts = resolve(import.meta.dir, "..");
@@ -93,11 +93,14 @@ export function agents(): Live[] {
 export class Copy {
   issue = "";
   readonly system: System;
+  /** The logs of the copy's pods, while the copy runs. */
+  readonly logs: string;
 
   constructor(readonly out: string) {
     const file = process.env.AGENT_SYSTEM;
     if (!file) throw new Unknown("AGENT_SYSTEM names no copy");
     this.system = JSON.parse(readFileSync(file, "utf8")) as System;
+    this.logs = join(dirname(file), "node/logs");
   }
 
   runner(...words: string[]) {

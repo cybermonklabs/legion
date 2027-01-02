@@ -13,9 +13,9 @@ const rounds = 8;
 const answerWait = 300_000;
 const never = "UNKNOWN no start that a message asked for had to wait";
 
-function linesOf(out: string, claim: string, from: string): Line[] {
-  const logs = new Bun.Glob("system/node/logs/legion_legion-daemon-*/daemon.log").scanSync(out);
-  const lines = [...logs].flatMap((path) => readFileSync(join(out, path), "utf8").split("\n"));
+function linesOf(pods: string, claim: string, from: string): Line[] {
+  const logs = new Bun.Glob("legion_legion-daemon-*/daemon.log").scanSync(pods);
+  const lines = [...logs].flatMap((path) => readFileSync(join(pods, path), "utf8").split("\n"));
   if (lines.length === 0) throw new Unknown("the copy has no log of the daemon");
   return lines.flatMap((text) => {
     const at = text.indexOf('{"time"');
@@ -69,7 +69,7 @@ export async function asked(
       note(`round ${n}:`, { ended: from, wrote, answered, view: view.state });
       return answered ? sent.id : undefined;
     });
-    const lines = linesOf(copy.out, own.token, from);
+    const lines = linesOf(copy.logs, own.token, from);
     const first = (what: string) => lines.find(({ msg }) => msg.includes(what));
     for (const { time, msg, error = "" } of lines)
       if ([askedFor, waited, launched, byItself].some((what) => msg.includes(what)))
