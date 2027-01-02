@@ -854,6 +854,12 @@
   {
     "rule": "feature-cycle",
     "from": "issue-page",
+    "to": "artifacts",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue-page",
     "to": "ask-body",
     "owner": "INFRA-1196"
   },

@@ -307,7 +307,7 @@ export function titleOf(words: string, length: number): string {
     .padEnd(length, "x");
 }
 
-export const SPEC_WORDS = "The ledger moves first, and the mirror follows it.";
+const SPEC_WORDS = "The ledger moves first, and the mirror follows it.";
 
 export interface DrawerScene {
   readonly blocked: string;

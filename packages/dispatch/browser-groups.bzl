@@ -917,34 +917,6 @@ BROWSER_SPLIT_SPECS = {
             2062,
         ],
     },
-    "e2e/issue-page-i.e2e.ts": {
-        "seconds": 215,
-        "shards": [
-            2063,
-            2064,
-            2065,
-            2066,
-            2067,
-            2068,
-            2069,
-        ],
-    },
-    "e2e/issue-page-j.e2e.ts": {
-        "seconds": 62,
-        "shards": [
-            2070,
-            2071,
-        ],
-    },
-    "e2e/issue-page-l.e2e.ts": {
-        "seconds": 133,
-        "shards": [
-            2072,
-            2073,
-            2074,
-            2075,
-        ],
-    },
     "e2e/issue-page-m.e2e.ts": {
         "seconds": 247,
         "shards": [

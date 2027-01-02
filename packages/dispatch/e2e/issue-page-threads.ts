@@ -18,7 +18,7 @@ import { isViewer } from "../web/src/features/refs/actor";
 import { partyOfAddress } from "../web/src/features/refs/party-mention";
 import { mentionOptions, stoppedRoleOptions } from "../web/src/features/refs/party-options";
 import { compareTimestamps } from "../web/src/lib/timestamps";
-import { type FakeSession, setLiveSessions } from "./agents";
+import type { FakeSession } from "./agents";
 import {
   answerAsk,
   baseUrl,
@@ -33,7 +33,6 @@ import {
   getMyState,
   listAgents,
   listMyReplies,
-  putIssueRoleHolders,
   putIssueState,
   replyToCommentBlock,
   replyToMessageBlock,
@@ -276,7 +275,7 @@ const FILLERS = {
   between: ["comment", "ask", "message", "text", "comment", "ask", "message", "comment", "ask"],
 } as const satisfies Record<string, readonly Filler[]>;
 
-export interface ThreadsSeed {
+interface ThreadsSeed {
   readonly key: string;
   readonly project: string;
   readonly second: { readonly key: string; readonly note: string } | null;
@@ -697,11 +696,6 @@ export const LIVE_PLANNER: FakeSession = {
   session_id: PLANNER.id,
   title: PLANNER.origin?.session_title ?? PLANNER.id,
 };
-
-export async function seedParties(seed: ThreadsSeed): Promise<void> {
-  await setLiveSessions([{ ...LIVE_PLANNER, last_seen: Date.now() - 5_000 }]);
-  await putIssueRoleHolders(seed.key, [{ role: "reviewer", session: REVIEWER.id }]);
-}
 
 export async function readAs<T>(path: string, login: string = READER): Promise<T> {
   const response = await fetch(new URL(path, baseUrl), { headers: await userHeaders(login) });

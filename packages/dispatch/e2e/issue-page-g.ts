@@ -13,7 +13,6 @@ import {
   GLYPH_TOKENS,
   NODE_TYPE_NAMES,
   type NodeType,
-  type Preset,
 } from "../web/src/features/issue-page/page-words";
 import { FAILED_READ_RETRY, TAB_STOP_ROW } from "../web/src/features/issue-page/tree-focus";
 import { buildDispatchReference } from "../web/src/features/refs/routes";
@@ -35,7 +34,6 @@ import {
   userHeaders,
 } from "./api";
 import { withIssuePage } from "./issue-page-option";
-import { threadsView } from "./issue-page-threads";
 import type { Box } from "./layout";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { asUser } from "./users";
@@ -113,20 +111,6 @@ export async function expectIssuePageDrawn(page: Page): Promise<void> {
       .or(shown.locator('section[aria-label="Conversation"]')),
     "Conversation draws neither its tree nor today's conversation"
   ).toBeVisible();
-}
-
-export async function expectViewDrawn(page: Page, preset: Preset): Promise<void> {
-  if (preset === "conversation") {
-    await expectIssuePageDrawn(page);
-    return;
-  }
-  const own =
-    preset === "dashboard"
-      ? issuePage(page).locator("[data-dashboard]").getByTestId("dashboard-waiting-count")
-      : preset === "threads"
-        ? threadsView(page)
-        : issuePage(page).locator(`[data-${preset}-body]`);
-  await expect(own, `the ${preset} view drew nothing of its own`).toBeVisible();
 }
 
 export function issuePage(page: Page): Locator {
@@ -269,33 +253,6 @@ export async function unfoldEveryBranch(page: Page): Promise<void> {
     await first.click();
   }
   expect(await controls.count(), STILL_FOLDED).toBe(0);
-}
-
-export async function unfoldInPage(page: Page): Promise<void> {
-  const left = await issuePage(page).evaluate(
-    async (root, { branchMore, label, nodeRow, openings }) => {
-      const controls = `${nodeRow} button[aria-label="${label}"], ${branchMore}`;
-      for (let opened = 0; opened < openings; opened += 1) {
-        const shut = [...root.querySelectorAll<HTMLElement>(controls)].find((control) =>
-          control.checkVisibility()
-        );
-        if (shut === undefined) return 0;
-        shut.click();
-        const drawn = Promise.withResolvers<void>();
-        requestAnimationFrame(() => drawn.resolve());
-        await drawn.promise;
-      }
-      return root.querySelectorAll(controls).length;
-    },
-    {
-      branchMore: SELECTORS.branchMore,
-      label: CONTROL_LABELS.unfold,
-      nodeRow: SELECTORS.nodeRow,
-      openings: BRANCHES_OPENED_AT_MOST,
-    }
-  );
-  expect(left, STILL_FOLDED).toBe(0);
-  await focusThePage(page);
 }
 
 const SEED_DRAWN_MS = 30_000;
@@ -909,9 +866,9 @@ export function blockNode(slug: string, block: string): string {
 
 const CHANGED_DECISION_WORDS = "One read names every node the rows draw.";
 
-export const ONE_LINE_WORDS = "The page draws one row per node.";
+const ONE_LINE_WORDS = "The page draws one row per node.";
 
-export interface RowSeed {
+interface RowSeed {
   readonly key: string;
   readonly slugs: {
     readonly notes: string;

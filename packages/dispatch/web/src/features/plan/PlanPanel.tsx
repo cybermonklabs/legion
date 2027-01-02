@@ -663,12 +663,10 @@ export default function PlanPanel({
       ) : null}
       {drawsViews ? (
         <>
-          {/* biome-ignore lint/a11y/useSemanticElements: two toggles of one control; a fieldset would draw a frame the picture has none of. */}
-          <div
+          <fieldset
             aria-label={PRESET_NAMES.plan}
-            className={`mb-3 flex min-w-0 flex-wrap gap-2 ${pressClearance}`}
+            className={`m-0 mb-3 flex min-w-0 flex-wrap gap-2 border-0 p-0 ${pressClearance}`}
             data-plan-switch=""
-            role="group"
           >
             <PageButton
               aria-pressed={view === "chart"}
@@ -686,7 +684,7 @@ export default function PlanPanel({
             >
               {PLAN_WORDS.tasks}
             </PageButton>
-          </div>
+          </fieldset>
           {view === "chart" ? chartView : stepsView}
         </>
       ) : null}
