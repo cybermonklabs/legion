@@ -92,9 +92,10 @@ var contentPolicies = tableStage{
 // RowSecurityPolicyMigrations renders. A released file never changes, so a table that a later one closes is named here.
 var closedAfterContentPolicies = []string{
 	"agreements",
-	"podview_metric_cache", "push_deliveries", "push_subscriptions", "route_roster_session_projects", "search_term_stats",
-	"search_term_totals", "search_upkeep_counts", "search_upkeep_issues", "session_moves", "session_projects",
-	"session_reached_projects",
+	"podview_metric_cache", "push_deliveries", "push_subscriptions", "request_key_steps", "request_keys",
+	"route_roster_session_projects", "search_term_stats", "search_term_totals", "search_upkeep_counts",
+	"search_upkeep_issues", "session_moves", "session_projects", "session_reached_projects",
+	"search_term_queue", "search_upkeep_mark_texts", "search_upkeep_marks", "search_upkeep_state", "search_upkeep_window_ages",
 }
 
 // RowSecurityPolicyMigrations renders the policies of the content tables, but for those that ClosedLater leaves open and

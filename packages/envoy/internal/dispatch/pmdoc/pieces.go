@@ -209,7 +209,7 @@ func (form PieceForm) readRefused(markdown string, read *PieceReading) {
 	if form.atDocumentStart() {
 		front, rest, unclosed = parseFrontmatterBlock(source)
 	}
-	root, err := blocksOf(source[rest:], unclosed, form.budget())
+	root, err := refusedBlocksOf(source[rest:], unclosed, form.budget())
 	if err != nil {
 		read.Open = !form.Whole && unclosed
 		return
@@ -239,7 +239,7 @@ func (form PieceForm) readRefused(markdown string, read *PieceReading) {
 	}
 }
 
-func blocksOf(source []byte, unclosedFrontmatter bool, budget *WriteBudget) (root ast.Node, err error) {
+func refusedBlocksOf(source []byte, unclosedFrontmatter bool, budget *WriteBudget) (root ast.Node, err error) {
 	defer recoverPanic(&root, &err, "reading the blocks of a refused text")
 	root, _, _, err = blockReader.read(source, unclosedFrontmatter, budget, 0)
 	return root, err
@@ -286,7 +286,9 @@ func readableBlock(block ast.Node, source []byte, labels map[int]string) (node *
 }
 
 // WritePiece writes blocks as form says. before holds the lists right before blocks, which decide
-// the marker of a list that blocks start with. They are not written.
+// the marker of a list that blocks start with. They are not written. A rule that a piece opens the
+// document with is written as ***: what follows the piece can hold a ---, and the text up to there
+// would read as front matter.
 func WritePiece(blocks, before []*Node, form PieceForm) PieceWriting {
 	doc := documentOf(blocks)
 	if !form.Whole && len(blocks) == 0 {
@@ -307,6 +309,9 @@ func WritePiece(blocks, before []*Node, form PieceForm) PieceWriting {
 	written := r.b.String()
 	from := r.layout.start(len(lead))
 	markdown := written[from:min(int(r.layout.ends[len(lead)+len(blocks)-1])+1, len(written))]
+	if form.Opens && blocks[0].Type == "hr" {
+		markdown = "***" + markdown[len("---"):]
+	}
 	writing := PieceWriting{Markdown: markdown, Starts: make([]int, len(blocks)), Offsets: r.blockOffsets}
 	for index := range blocks {
 		writing.Starts[index] = r.layout.start(len(lead)+index) - from
