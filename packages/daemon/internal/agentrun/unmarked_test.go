@@ -3,6 +3,7 @@ package agentrun_test
 import (
 	"fmt"
 	"slices"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/fromfile"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -89,22 +91,22 @@ func TestTheWorkOfAProgramWithoutMessageIDsProvesItsMessage(t *testing.T) {
 	}
 }
 
-func TestACommandThatFailsAtOnceGoesInAgainForAProgramWithoutMessageIDs(t *testing.T) {
+func TestACommandThatFailsIsNotGivenAgainToAProgramWithoutMessageIDs(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := unmarked(t)
 		r.agent.Commands = []string{"check"}
-		turns := 0
-		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-			if turns++; turns == 1 {
-				return agentruntest.Overloaded()
-			}
-			turn.Say("Done.")
-			return agentruntest.Outcome{}
-		}
+		r.agent.Play = func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Overloaded() }
 		r.launch()
 		r.turn("m-1", "/check it")
 		pass(time.Hour)
-		wantPrompts(t, r, "/check it", "/check it")
+		wantPrompts(t, r, "/check it")
+		kept, err := r.readJournal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if state := kept.Message("m-1").State; state != journal.MessageStarted {
+			t.Errorf("the journal says %q of the command, want %q: what it did cannot be seen", state, journal.MessageStarted)
+		}
 	})
 }
 
@@ -112,10 +114,11 @@ func TestTheFirstWorkOfAProgramWithoutMessageIDsIsSavedAtOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := unmarked(t)
 		worked := make(chan struct{})
+		once := sync.OnceFunc(func() { close(worked) })
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 			if turn.Text() == "Do it." {
 				turn.Call("make")
-				close(worked)
+				once()
 				return turn.Hold()
 			}
 			turn.Say("Done.")

@@ -92,11 +92,10 @@ func expand(value string, environment []string) (string, error) {
 		if name == "$" {
 			return name
 		}
-		found := shimwire.EnvValue(environment, name)
-		if found == "" {
+		if !slices.ContainsFunc(environment, func(entry string) bool { return strings.HasPrefix(entry, name+"=") }) {
 			missing = append(missing, name)
 		}
-		return found
+		return shimwire.EnvValue(environment, name)
 	})
 	if len(missing) > 0 {
 		return "", fmt.Errorf("%q names variables that the role does not have: %s", value, strings.Join(missing, ", "))
@@ -205,6 +204,9 @@ func (p *Program) Asks() bool { return false }
 
 // Keeps is false: no message goes into a turn that runs.
 func (p *Program) Keeps() bool { return false }
+
+// Joins is false: a program sends an earlier message again with nothing of Legion's in it.
+func (p *Program) Joins() bool { return false }
 
 // Busy is false: ACP tells of no background job.
 func (p *Program) Busy() bool { return false }

@@ -50,6 +50,15 @@ var acceptedMigrations = []acceptedMigration{{
 		"The check's classifier reads no CREATE TRIGGER, so each trigger is a finding that only an audit can accept; the replay then runs the previous release's TestEveryTableCarriesTheWriteFenceOrIsOpenWithAReason, which needs both triggers on the table. " +
 		"No earlier release knows the table: none of 55.2.0 (8325873f), 55.3.0 (003ec7da), 55.4.0 (65532ff1), 56.0.0 (d32d78ca), 57.0.0 (c484c760), 58.0.0 (8bf5efed), 58.1.0 (b9da5401), 58.2.0 (13c555a1), 58.3.0 (89c1dd2d) and 59.0.0 (aa881450) names project_pause_task_starts, so no write of theirs reaches the triggers. " +
 		"INFRA-10310: PR #17642 deletes this record once its check accepts this migration on its own.",
+}, {
+	version:    20270102111500,
+	path:       daemon + "/internal/store/migrations/20270102111500_agent_conversations_programs.up.sql",
+	fileSHA256: "789c785d9b7c14920387eb2d751845d1762dc2c3ae026adca779b94c880d3dc3",
+	previous:   []string{"8cb167e785c52954d9a8638c13e8686293668d9c", "c6949d6b015932c3c6a7d9e18ba8b613a96d874f", "a8446718f29aca8c88675b47cda82103f4bad78b"},
+	findings:   []string{"ALTER TABLE sha256:3c3ebb925321bafc3133fa1cb6abaa7b9d7f5fc2c6b511a55e12ca943b196794"},
+	reason: "the statement only drops agent_conversations_harness_check, a CHECK on a text column, so it refuses no row that an earlier release writes, and it scans and rewrites no row. " +
+		"61.4.1 (8cb167e7), 61.5.0 (c6949d6b) and 61.5.1 (a8446718) have the same agent_conversations.go and agenthistory: RegisterConversation and ScanConversations write every column of theirs, and read harness as text. " +
+		"After a rollback a row with another harness stays: the mirror of these releases logs and skips it, and for a stopped agent their answer loop opens only a conversation of omp and answers any other with a fault.",
 }}
 
 type recordMatch struct {

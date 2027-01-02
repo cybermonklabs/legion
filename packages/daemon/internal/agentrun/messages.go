@@ -94,6 +94,7 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.St
 		}
 		steered := &message{actor: m.Actor, blocks: m.Blocks, turn: t, going: true, steered: true}
 		a.messages[m.ID], a.gave[sent] = steered, t
+		a.sends(sent, nil, m.Blocks)
 		a.hears(m)
 		a.steering++
 		session := a.session

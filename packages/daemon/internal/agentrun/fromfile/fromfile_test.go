@@ -68,6 +68,16 @@ func TestTheProgramStartsWithWhatItsFileSays(t *testing.T) {
 	}
 }
 
+func TestTheSkillsOfAFileCanNameAnEmptyVariableOfIt(t *testing.T) {
+	t.Parallel()
+	of := settings()
+	of.File.Environment["HELPER_PREFIX"] = ""
+	of.File.Skills = "$HELPER_PREFIX/opt/skills"
+	if _, directory := prepare(t, of).Skills(); directory != "/opt/skills" {
+		t.Errorf("the skills go to %s, want /opt/skills", directory)
+	}
+}
+
 func TestAFileThatNamesWhatTheRoleLacksStopsTheStart(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
