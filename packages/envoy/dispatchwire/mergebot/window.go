@@ -1,6 +1,10 @@
 package mergebot
 
-import "time"
+import (
+	"time"
+
+	"github.com/sjawhar/envoy/dispatchwire"
+)
 
 type MergeWindowDecisionsV2 struct {
 	Events          []MergeWindowDecisionEventV2 `json:"events" nullable:"false"`
@@ -9,9 +13,7 @@ type MergeWindowDecisionsV2 struct {
 
 // MergeWindowDecisionListV2 is a page of the events of MergeWindowDecisionsV2.
 type MergeWindowDecisionListV2 struct {
-	Items           []MergeWindowDecisionEventV2 `json:"items" nullable:"false"`
-	Total           int                          `json:"total" doc:"How many events the day holds."`
-	Next            *string                      `json:"next" doc:"The address of the next page, to be sent as it stands. It is null on the last page and with limit=0."`
+	dispatchwire.List[MergeWindowDecisionEventV2]
 	RepositoryReads MergeWindowRepositoryReadsV2 `json:"repository_reads"`
 }
 

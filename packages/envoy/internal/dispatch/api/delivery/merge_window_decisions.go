@@ -56,7 +56,7 @@ func readMergeWindowRepositoryReads(ctx context.Context, tx pgx.Tx, repo string)
 }
 
 const (
-	mergeWindowDecisionsSelect = `select id, number, head, kind, source, source_id, event_at, decided_at, verdict, changed, mergeable, holders, peer_read_until`
+	mergeWindowDecisionsSelect = `select number, head, kind, source, source_id, event_at, decided_at, verdict, changed, mergeable, holders, peer_read_until`
 	mergeWindowDecisionsDay    = `from merge_window_events where repo = $1 and event_at >= $2 and event_at < $3`
 )
 
@@ -65,17 +65,15 @@ func mergeWindowDecisionEvents(ctx context.Context, tx pgx.Tx, repo string, day 
 	if err != nil {
 		return nil, err
 	}
-	events, err := pgx.CollectRows(rows, scanMergeWindowDecision)
-	return windowRows(events), err
+	return pgx.CollectRows(rows, scanMergeWindowDecision)
 }
 
-func scanMergeWindowDecision(row pgx.CollectableRow) (windowRow[mergeWindowDecisionEventV2], error) {
-	var stored windowRow[mergeWindowDecisionEventV2]
-	event := &stored.row
-	err := row.Scan(&stored.id, &event.Number, &event.Head, &event.Kind, &event.Source, &event.SourceID, &event.EventAt, &event.DecidedAt,
+func scanMergeWindowDecision(row pgx.CollectableRow) (mergeWindowDecisionEventV2, error) {
+	var event mergeWindowDecisionEventV2
+	err := row.Scan(&event.Number, &event.Head, &event.Kind, &event.Source, &event.SourceID, &event.EventAt, &event.DecidedAt,
 		&event.Verdict, &event.Changed, &event.Mergeable, &event.Holders, &event.PeerReadUntil)
 	if event.Holders == nil {
 		event.Holders = []mergeWindowHolderV2{}
 	}
-	return stored, err
+	return event, err
 }

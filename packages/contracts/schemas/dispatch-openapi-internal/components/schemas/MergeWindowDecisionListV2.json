@@ -18,7 +18,7 @@
       "$ref": "#/components/schemas/MergeWindowRepositoryReadsV2"
     },
     "total": {
-      "description": "How many events the day holds.",
+      "description": "How many things the filters keep, of those that the caller may see.",
       "type": "integer"
     }
   },
