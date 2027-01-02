@@ -23,3 +23,7 @@ From the sixth spec review of v27 (architect, 09:10Z):
 
 14. The early take in later tries (turn.go:558, 578-602, 838-849) records no first ask and no grant today (only takeTimed does, tree_locks.go:91-109): it must keep the first ask and record at the grant (same as item 12).
 15. KeepPlaceForRepeat: a write that ends without a grant while an install overtakes it keeps its place (turn.go:376-381, turn_repeat.go:22-29, 43-54); the repeat is a new write whose wait starts at its own first ask, and the first write's wait ends when it ends (a give-up). Also advisorystore/README.md:255-256 need edits beside 221-223.
+
+From the architect, 09:17Z (spec v27 written, waiting for INFRA-7166's approval; build part C to it meanwhile, and drop the extra before the pull request opens if INFRA-7166 declines):
+
+16. packages/envoy/loadtest/tables_help.go:485-486 defines the wait as "from the take's start to its answer"; edit it beside the advisorystore/README.md edits.
