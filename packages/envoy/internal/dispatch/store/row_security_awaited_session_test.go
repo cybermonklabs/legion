@@ -136,7 +136,7 @@ var sessionEntries = []sessionEntry{
 			`insert into workflow_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key)
 				values ('step', '{id}', 'step', 'project', 'live', now(), '` + carolWrites + `', 0, 'SEEDB')`,
 			`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-				values ('step', '{id}', 'by', 'session', '{session}', now(), '` + carolWrites + `', 0)`,
+				values ('step', '{id}', 'invented_by', 'session', '{session}', now(), '` + carolWrites + `', 0)`,
 		}},
 	{name: "a message's block that names the agent", table: "message_block_refs", where: "t.message_id = '{id}'", reached: true,
 		inserts: []string{
