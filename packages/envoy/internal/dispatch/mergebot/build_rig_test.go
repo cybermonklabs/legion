@@ -41,6 +41,7 @@ type fakeManager struct {
 	beforeWorkload   func()
 	beforeGet        func()
 	getError         error
+	deleteError      error
 }
 
 func newFakeManager() *fakeManager {
@@ -170,6 +171,10 @@ func (m *fakeManager) DeleteJob(_ context.Context, name, uid string) error {
 	}
 	m.mu.Lock()
 	m.deletes = append(m.deletes, name+"/"+uid)
+	if err := m.deleteError; err != nil {
+		m.mu.Unlock()
+		return err
+	}
 	j, ok := m.jobs[name]
 	if !ok {
 		m.mu.Unlock()
@@ -591,7 +596,7 @@ func (j *memJournal) BuildJobEvents(_ context.Context, repo, job string) ([]Buil
 	}
 	key := job
 	for _, e := range j.events {
-		if e.Repo == repo && e.Kind == BuildJobCreated && e.Name == job {
+		if e.Repo == repo && (e.Kind == BuildJobCreated || e.Kind == BuildJobLost) && e.Name == job {
 			key = e.Job
 			break
 		}
