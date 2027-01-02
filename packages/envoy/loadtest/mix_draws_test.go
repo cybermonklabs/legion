@@ -98,9 +98,7 @@ func TestVersionReadsNameVersionNumbersAtTheDaysWeights(t *testing.T) {
 	database, handler, keys := copyWithIssues(t, 2)
 	ctx := context.Background()
 	for _, key := range keys {
-		for n := range 3 {
-			copyTestPost(t, handler, "/api/v1/issues/"+key+"/artifacts", fmt.Sprintf(`{"name":"notes.md","content":"# Notes\n\nVersion %d.\n"}`, n+1))
-		}
+		uploadTexts(t, handler, "/api/v1/issues/"+key+"/artifacts", "", "notes.md", "", "# Notes\n\nVersion 1.\n", "# Notes\n\nVersion 2.\n", "# Notes\n\nVersion 3.\n")
 	}
 	rows, err := database.Pool.Query(ctx, `select a.id::text, a.slug from artifacts a where a.name = 'notes.md'
 		and (select count(*) from artifact_versions v where v.artifact_id = a.id) = 3 order by a.issue_key`)

@@ -290,10 +290,15 @@ func (c targetCopy) readsAtMost(t *testing.T, name string, limit float64, read f
 	if err := read(conn); err != nil {
 		t.Fatalf("%s: %v", name, err)
 	}
-	if len(statements.sent) == 0 {
+	// PostgreSQL makes no plan of a statement that controls the transaction.
+	planned := slices.DeleteFunc(slices.Clone(statements.sent), func(statement pgx.TraceQueryStartData) bool {
+		word, _, _ := strings.Cut(statement.SQL, " ")
+		return slices.Contains([]string{"begin", "set", "commit", "rollback"}, word)
+	})
+	if len(planned) == 0 {
 		t.Fatalf("%s sent no statement", name)
 	}
-	for i, statement := range slices.Clone(statements.sent) {
+	for i, statement := range planned {
 		var raw []byte
 		if err := conn.QueryRow(ctx, "explain (analyze, timing off, format json) "+statement.SQL, statement.Args...).Scan(&raw); err != nil {
 			t.Fatalf("the plan of statement %d of %s: %v", i+1, name, err)

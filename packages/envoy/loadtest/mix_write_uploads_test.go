@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"log"
 	"math/rand/v2"
@@ -12,9 +13,11 @@ import (
 	"net/textproto"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const (
@@ -24,13 +27,52 @@ const (
 	dayBytes = 2345
 )
 
+func documentTokenOf(t *testing.T, handler http.Handler, id string) string {
+	t.Helper()
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/"+id+"/text", nil)
+	request.Header.Set("X-Dispatch-User", "alice")
+	answer := httptest.NewRecorder()
+	handler.ServeHTTP(answer, request)
+	var read struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(answer.Body.Bytes(), &read); answer.Code != http.StatusOK || err != nil || read.Token == "" {
+		t.Fatalf("the read of document %s was answered %d %s (%v), want its token", id, answer.Code, answer.Body, err)
+	}
+	return read.Token
+}
+
+func uploadTexts(t *testing.T, handler http.Handler, path, replaced, name, session string, texts ...string) (id string) {
+	t.Helper()
+	id = replaced
+	person := ""
+	if session == "" {
+		person = "alice"
+	}
+	for _, text := range texts {
+		body := mixActor(map[string]any{"name": name, "content": text}, session)
+		if id != "" {
+			body["precondition"] = model.EditPrecondition{Document: documentTokenOf(t, handler, id)}
+		}
+		var made struct {
+			Artifact struct {
+				ID string `json:"id"`
+			} `json:"artifact"`
+		}
+		if answer := editTestOK(t, handler, http.MethodPost, path, person, body); json.Unmarshal(answer, &made) != nil || made.Artifact.ID == "" {
+			t.Fatalf("the upload of %s on %s was answered %s, want its document", name, path, answer)
+		}
+		id = made.Artifact.ID
+	}
+	return id
+}
+
 func dayOfUploads(t *testing.T) targetCopy {
 	t.Helper()
 	c := writeTargetCopy(t)
-	writer := map[string]any{"kind": "session", "id": "ses-writer"}
-	for _, up := range [][2]string{{"notes.md", dayNote}, {"plan.md", dayPlan2}, {"plan.md", dayPlan3}} {
-		editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/ED-1/artifacts", "", map[string]any{"name": up[0], "content": up[1], "actor": writer})
-	}
+	const path, writer = "/api/v1/issues/ED-1/artifacts", "ses-writer"
+	uploadTexts(t, c.handler, path, "", "notes.md", writer, dayNote)
+	uploadTexts(t, c.handler, path, c.document(t, "ED-1", "plan.md"), "plan.md", writer, dayPlan2, dayPlan3)
 	var form bytes.Buffer
 	mw := multipart.NewWriter(&form)
 	_ = mw.WriteField("name", "drain.log")
@@ -71,12 +113,15 @@ func TestTheReplaySendsEachKindOfTheDaysUploads(t *testing.T) {
 			t.Fatalf("draw %d of %s named no issue", i+1, mixIssueUploadRoute)
 		}
 		number, newest := newestVersion(t, c.database.Pool, plan)
-		tag := markerTag(d.nonce, req.marker)
+		tag, token := markerTag(d.nonce, req.marker), documentTokenOf(t, c.handler, plan)
 		if status := c.send(t, mr, req); status != http.StatusCreated {
 			t.Fatalf("the upload %#v on %s was answered %d, want 201", req.body, req.path, status)
 		}
 		if version, ok := req.body.(*mixNewVersion); ok {
 			seen[mixKindNewVersion]++
+			if version.upload.Replaces != token || version.repeated {
+				t.Fatalf("the new version names the token %q of its document and was sent again: %t; want the server's %q and one request", version.upload.Replaces, version.repeated, token)
+			}
 			after, now := newestVersion(t, c.database.Pool, plan)
 			at, was := slices.IndexFunc(texts, func(text string) bool { return sameText(text, now) }), slices.IndexFunc(texts, func(text string) bool { return sameText(text, newest) })
 			if after != number+1 || at < 0 || (at-was != 1 && was-at != 1) {
@@ -114,6 +159,55 @@ func TestTheReplaySendsEachKindOfTheDaysUploads(t *testing.T) {
 	}
 	if days[mixKindFile] != 1 || days[mixKindNewDocument] != 2 || days[mixKindNewVersion] != 3 {
 		t.Errorf("the record holds the day's uploads %v, want 1 file, 2 new documents and the 3 later versions, as the mix holds no edit", days)
+	}
+}
+
+func TestAnUploadOverADocumentThatChangedIsSentAgainOnceWithItsNewToken(t *testing.T) {
+	t.Parallel()
+	h := writeEditHistory(t, 0, "# Spec\n\nThe service reads the queue.\n\nIt keeps no state.\n", []map[string]any{{"op": "replace", "find": "reads", "with": "drains"}})
+	const path = "/api/v1/issues/ED-2/artifacts"
+	var requests atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == path {
+			requests.Add(1)
+		}
+		h.handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	s := &mixSetup{edits: newMixEditWalks(h.url)}
+	t.Cleanup(s.edits.close)
+	mr, a := newMixRun(s, newLogger("test", io.Discard)), newAPI(server.URL, mixAgentToken, 1)
+	name := copyValue(t, h.database, `select name from artifacts where id = $1::uuid`, h.doc)
+	upload := func(marker int64) {
+		t.Helper()
+		before, _ := newestVersion(t, h.database.Pool, h.doc)
+		recs := newCollector[reqRec](1)
+		mr.send(t.Context(), a, mixRequest{method: http.MethodPost, path: path, caller: accesslog.KindSession, credential: accesslog.KindSharedToken, marker: marker,
+			entry: &mixEntry{Name: mixIssueUploadRoute, Method: http.MethodPost, Route: "/api/v1/issues/{key}/artifacts", Kind: kindWrite},
+			body: &mixNewVersion{walks: s.edits, id: h.doc, unsent: func() { t.Error("the new version was not sent") },
+				upload: mixUpload{Name: name, Type: mixMarkdownType, Summary: markerTag(7159, marker), Actor: sessionActor(traceSession)}}}, true, &requestLoad{recs: recs})
+		if sent := recs.snapshot(); len(sent) != 1 || sent[0].status != http.StatusCreated {
+			t.Fatalf("upload %d was recorded as %+v, want one answer of 201", marker, sent)
+		}
+		if after, _ := newestVersion(t, h.database.Pool, h.doc); after != before+1 {
+			t.Fatalf("upload %d left version %d after %d, want the next one", marker, after, before)
+		}
+	}
+
+	if status := h.replay(t, s, h.replayed(t, s, 1)); status != http.StatusOK || s.edits.slot(h.doc).token != documentTokenOf(t, h.handler, h.doc) {
+		t.Fatalf("UNKNOWN: the replayed edit was answered %d and left the token %q, want 200 and the document's", status, s.edits.slot(h.doc).token)
+	}
+	editTestOK(t, h.handler, http.MethodPost, "/api/v1/artifacts/"+h.doc+"/edits", "alice", map[string]any{"ops": []map[string]any{{"op": "replace", "find": "no state", "with": "one lock"}}})
+	upload(2)
+	if requests.Load() != 2 || mr.uploadsRepeated.Load() != 1 {
+		t.Errorf("an upload over a document that changed took %d requests and counts %d repeats, want 2 and 1", requests.Load(), mr.uploadsRepeated.Load())
+	}
+	upload(3)
+	if requests.Load() != 3 || mr.uploadsRepeated.Load() != 1 {
+		t.Errorf("with the next upload the server got %d requests and the run counts %d repeats, want 3 and 1", requests.Load(), mr.uploadsRepeated.Load())
+	}
+	if got := s.uploadCounts(mr.uploads.Load(), mr.uploadBytes.Load(), mr.uploadsRepeated.Load()); got.Sent != 2 || got.Repeated != 1 {
+		t.Errorf("the record counts the uploads as %+v, want 2 sent and 1 of them repeated", got)
 	}
 }
 

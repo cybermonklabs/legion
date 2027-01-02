@@ -24,6 +24,8 @@ func declaredMounts() map[string]bool {
 	return out
 }
 
+func routesOfTheServer() routeSet { return newRouteSet(sortedKeys(declaredMounts())...) }
+
 func serverWithoutTheOldAddresses() routeSet {
 	kept := slices.DeleteFunc(sortedKeys(declaredMounts()), func(mount string) bool {
 		return strings.Contains(mount, " /api/v1") && len(mixAddresses[mount]) > 0
@@ -33,7 +35,7 @@ func serverWithoutTheOldAddresses() routeSet {
 
 func TestEachNewAddressIsARouteOfTheServer(t *testing.T) {
 	t.Parallel()
-	declared := newRouteSet(sortedKeys(declaredMounts())...)
+	declared := routesOfTheServer()
 	for _, old := range sortedKeys(mixAddresses) {
 		if old == mountPattern(rumForward) {
 			continue
@@ -67,8 +69,23 @@ func drawnOldReads(t *testing.T, s *mixSetup) []*sentRead {
 	return out
 }
 
-// The server has the old addresses and the new ones, so its answer to the old request is the
-// measure of the new one. A query that the new address does not know is answered 400 there.
+// inboxOfNobody is refused at its old address, which is one person's inbox. The list at the new
+// address is the same for each reader.
+const inboxOfNobody = "GET /api/v1/inbox as " + accesslog.KindSharedToken
+
+func statusesAtTheNewAddress(old *sentRead) []int {
+	switch ended := old.got.status == http.StatusGone; {
+	case ended && old.caller == mixAnonymousKind:
+		return []int{http.StatusOK, http.StatusUnauthorized}
+	case ended, old.entry.Name+" as "+old.caller == inboxOfNobody:
+		return []int{http.StatusOK}
+	}
+	return []int{old.got.status}
+}
+
+// Where the server still has the old address, its answer there is the measure of the new one. Where
+// the old address ended, each caller with a credential gets its answer at the new one. A query that
+// the new address does not know is answered 400 there.
 func TestTheServerTakesEachReadAtItsNewAddress(t *testing.T) {
 	t.Parallel()
 	database, _, rec := seedAsTheFlowDoes(t)
@@ -100,18 +117,18 @@ func TestTheServerTakesEachReadAtItsNewAddress(t *testing.T) {
 	mr := newMixRun(s, newLogger("test", io.Discard))
 	finder := newAPI(base, mixAgentToken, 1)
 	finder.client.Transport = namedSender{finder.client.Transport, 0}
-	declared, answered := newRouteSet(sortedKeys(declaredMounts())...), map[string]bool{}
+	declared, answered := routesOfTheServer(), map[string]bool{}
 	var was, now []*sentRead
 	for i, read := range moved {
 		if at := mountOf(read.mount); !declared.has(at.Method, at.Pattern) {
 			continue
 		}
 		if read.req.find != nil {
-			found := false
-			got := keeper.answerTo(0, func(ctx context.Context) { found = mr.findItem(ctx, finder, &read.req, true) })
+			found, signedIn := false, read.caller != mixAnonymousKind
+			got := keeper.answerTo(0, func(ctx context.Context) { found = mr.findItem(ctx, finder, &read.req, signedIn) })
 			if !found {
-				if old[i].got.status == http.StatusOK {
-					t.Errorf("%s as %s was answered 200 at its old address, and GET %s gave no item (%d): %.300q", read.entry.Name, read.caller, read.req.find.path, got.status, got.text)
+				if was := old[i].got.status; was == http.StatusOK || was == http.StatusGone && signedIn {
+					t.Errorf("%s as %s was answered %d at its old address, and GET %s gave no item (%d): %.300q", read.entry.Name, read.caller, was, read.req.find.path, got.status, got.text)
 				}
 				continue
 			}
@@ -124,8 +141,9 @@ func TestTheServerTakesEachReadAtItsNewAddress(t *testing.T) {
 		if strings.Contains(read.mount, " /api/v1") {
 			t.Errorf("%s was sent to %s", read.entry.Name, read.mount)
 		}
-		if want := was[i].got.status; read.got.status != want {
-			t.Errorf("%s as %s was answered %d at GET %s and %d at GET %s: %.300q", read.entry.Name, read.caller, want, was[i].req.path, read.got.status, read.req.path, read.got.text)
+		if want := statusesAtTheNewAddress(was[i]); !slices.Contains(want, read.got.status) {
+			t.Errorf("%s as %s was answered %d at GET %s and %d at %s %s, want one of %v: %.300q", read.entry.Name, read.caller, was[i].got.status, was[i].req.path,
+				read.got.status, read.req.method, read.req.path, want, read.got.text)
 		}
 		answered[read.entry.Name] = answered[read.entry.Name] || read.got.status == http.StatusOK
 	}

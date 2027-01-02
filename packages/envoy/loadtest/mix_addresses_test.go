@@ -116,13 +116,16 @@ func TestAWriteWithoutATargetIsNotSent(t *testing.T) {
 	t.Parallel()
 	const commits = "PUT /api/v1/issues/{key}/steps/{id}/commit-set"
 	for name, s := range map[string]*mixSetup{"old": planOfOldAddresses(t), "new": planOnTheNewServer(t)} {
+		// A plan without a database finds no item for a write. A run leaves out each route whose items it does not find.
+		run := *s
+		run.pools.read = true
 		drawn := 0
 		for i, req := range drawnOf(s) {
 			if req.entry.Name == commits {
 				drawn++
 			}
-			if path, _, _ := strings.Cut(req.path, "?"); req.held && req.entry.Kind == kindWrite && strings.Contains(path+"/", "//") {
-				t.Fatalf("at the %s addresses request %d is %s %s, which names no item", name, i, req.method, path)
+			if path, _, _ := strings.Cut(req.path, "?"); req.held && req.entry.Kind == kindWrite && strings.Contains(path+"/", "//") && run.gap(req.entry) == "" {
+				t.Fatalf("at the %s addresses request %d is %s %s, which names no item, and a run does not leave the route out", name, i, req.method, path)
 			}
 			if req.held && req.entry.Name == commits {
 				t.Fatalf("at the %s addresses request %d, %s %s, is sent, and the plan holds no step", name, i, req.method, req.path)
@@ -208,6 +211,8 @@ func TestEachFormOfAnOldRequestHasItsNewForm(t *testing.T) {
 		{mount: "GET /api/v1/projects/{key}/artifacts/{slug}/blocks", path: "/api/v1/projects/FIXT/artifacts/a%20b-md/blocks", want: "GET /api/v2/projects/FIXT/artifacts?issue=none&slug=a+b-md&include=blocks"},
 		{mount: "GET /api/v1/issues/{key}/handoffs/{phase}/latest", path: "/api/v1/issues/FIXT-1/handoffs/plan/latest", want: "GET /api/v2/issues/FIXT-1/handoffs?phase=plan&sort=-version&limit=1&include=body"},
 		{mount: "GET /api/v1/people/{login}/nodes", path: "/api/v1/people/someone/nodes?limit=50&offset=0", want: "GET /api/v2/nodes?person=someone&limit=50&offset=0"},
+		{mount: "GET /api/v1/priorities", path: "/api/v1/priorities?summary=true", want: "GET /api/v2/priorities?limit=0"},
+		{mount: "GET /api/v1/priorities", path: "/api/v1/priorities", want: "GET /api/v2/priorities?limit=200", pages: true},
 		{mount: "GET /api/v1/credential-requests", path: "/api/v1/credential-requests?approver=me", want: "GET /api/v2/credential-requests?limit=200", pages: true},
 		{mount: "PUT /api/v1/issues/{key}/design-gates", path: "/api/v1/issues/FIXT-1/design-gates", body: map[string]any{"gates": []any{}, "open": true, "actor": actor},
 			want: `PATCH /api/v2/issues/FIXT-1 application/json {"actor":{"id":"ses-1","kind":"session"},"design_gates":[],"design_gates_open":true}`},
@@ -448,7 +453,8 @@ func TestTheReportCountsTheRequestsOfAMovedAddress(t *testing.T) {
 	if e := record.Entries[i]; e.Method+" "+e.Route != "GET /api/v2/issues/{key}" || mountPattern(e.inMix()) != addressTestLegion || e.Sent != 12 {
 		t.Errorf("the entry is %s %s, from %s, with %d requests sent, want the new address, the old one and 12", e.Method, e.Route, mountPattern(e.inMix()), e.Sent)
 	}
-	if want := []routeAnswerSize{{Method: http.MethodGet, Route: "/api/v2/issues/{key}", Answers: 1, P50: 50, DecodedP50: 90, ProductionP50: 200}}; !slices.Equal(record.AnswerSizes, want) {
+	if want := []routeAnswerSize{{Method: http.MethodGet, Route: "/api/v2/issues/{key}", MovedFrom: addressTestLegion, Answers: 1, P50: 50, DecodedP50: 90, ProductionP50: 200,
+		Succeeded: succeededSizes{Answers: 1, P50: 50, P90: 50, P95: 50, DecodedP50: 90, DecodedP90: 90, DecodedP95: 90}}}; !slices.Equal(record.AnswerSizes, want) {
 		t.Errorf("the answer sizes are %+v, want %+v", record.AnswerSizes, want)
 	}
 	dir := judgeInputFixture(t)

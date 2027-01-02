@@ -163,6 +163,7 @@ func TestTheKeptDayPlansOverACopyOfTheSeedWithNoRefusal(t *testing.T) {
 		t.Fatalf("the step's plan of the kept day over a copy of the seed refuses: %v", err)
 	}
 	t.Cleanup(s.edits.close)
+	s.moveAddresses(routesOfTheServer())
 	for _, name := range []string{seedPlanReviews, seedRetracts, seedDeploys, "POST /api/v1/asks/{id}/answer", "PUT /api/v1/me/threads/{id}/read",
 		"POST /api/v1/me/inbox/dismiss", "POST /api/v1/issues/{key}/artifacts", "POST /api/v1/projects/{key}/artifacts"} {
 		if s.entry(name) == nil {
@@ -407,13 +408,10 @@ func checkSeedDeployWrite(t *testing.T, database *store.Store, handler http.Hand
 		t.Fatalf("the deploy with an invalid program answered %d: %s", answer.Code, answer.Body.String())
 	}
 	answer := sendAsTheReplay(t, ctx, handler, req)
-	var written struct {
-		Deploy model.Deploy `json:"deploy"`
-	}
-	if answer.Code != http.StatusCreated || json.Unmarshal(answer.Body.Bytes(), &written) != nil {
+	var deploy model.Deploy
+	if answer.Code != http.StatusCreated || json.Unmarshal(answer.Body.Bytes(), &deploy) != nil {
 		t.Fatalf("the replayed deploy answered %d: %s", answer.Code, answer.Body.String())
 	}
-	deploy := written.Deploy
 	if deploy.ID == 0 || deploy.Repo != "example/loadtest" || deploy.Program != "seed-worker" || deploy.Commit != body["commit"] {
 		t.Fatalf("the replayed deploy wrote %+v, want the generated seed repository, program and commit", deploy)
 	}

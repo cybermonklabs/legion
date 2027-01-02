@@ -365,7 +365,7 @@ type deliverySettings struct {
 }
 
 func deliverySettingsOf(ctx context.Context, a *api) (deliverySettings, error) {
-	res := a.call(ctx, http.MethodGet, "/api/v1/settings/delivery", who{person: mergeActor}, nil)
+	res := a.call(ctx, http.MethodGet, "/api/v2/settings/delivery", who{person: mergeActor}, nil)
 	if res.err != nil {
 		return deliverySettings{}, fmt.Errorf("read the delivery settings: %w", res.err)
 	}

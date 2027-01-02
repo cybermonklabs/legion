@@ -144,7 +144,7 @@ func TestTheRecordCountsTheSentEditsByTheirOperations(t *testing.T) {
 func TestTheFilesEditsLandOnDocumentsOfTheirSize(t *testing.T) {
 	t.Parallel()
 	c := writeTargetCopy(t)
-	paragraph := strings.TrimSpace(strings.Repeat("The queue holds each message until a worker takes it. ", 20)) + "\n\n"
+	paragraph := strings.TrimSpace(strings.Repeat("The queue holds each message until a worker takes it. ", 20))
 	written := func(issue string, lanes, paragraphs int) string {
 		var lines strings.Builder
 		var ops []map[string]any
@@ -152,8 +152,11 @@ func TestTheFilesEditsLandOnDocumentsOfTheirSize(t *testing.T) {
 			fmt.Fprintf(&lines, "Lane %02d reads the queue.\n\n", i+1)
 			ops = append(ops, map[string]any{"op": "replace", "find": fmt.Sprintf("Lane %02d reads", i+1), "with": fmt.Sprintf("Lane %02d drains", i+1)})
 		}
+		for i := range paragraphs {
+			fmt.Fprintf(&lines, "Part %03d. %s\n\n", i+1, paragraph)
+		}
 		editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", "", map[string]any{"name": "lanes.md",
-			"content": "# Lanes\n\n" + lines.String() + strings.Repeat(paragraph, paragraphs), "actor": map[string]any{"kind": "session", "id": "ses-writer"}})
+			"content": "# Lanes\n\n" + lines.String(), "actor": map[string]any{"kind": "session", "id": "ses-writer"}})
 		id := c.document(t, issue, "lanes.md")
 		editTestOK(t, c.handler, http.MethodPost, "/api/v1/artifacts/"+id+"/edits", "alice", map[string]any{"ops": ops})
 		return id

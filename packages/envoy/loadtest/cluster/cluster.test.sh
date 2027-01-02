@@ -2125,7 +2125,7 @@ case $verb in
       *"/work/loadgen delivery-settings "*)
         printf '%s\n' "$c" >>"$FAKE_DIR/delivery-settings-runs"
         if [ -n "${FAKE_DELIVERY_SETTINGS_FAIL:-}" ]; then
-          echo 'loadgen delivery-settings: PUT /api/v1/settings/delivery refused the delivery settings of theorem-labs/agent-infra: 409 {"code":"DELIVERY_SETTINGS_ACCESS"}' >&2
+          echo 'loadgen delivery-settings: PUT /api/v2/settings/delivery refused the delivery settings of theorem-labs/agent-infra: 409 {"code":"DELIVERY_SETTINGS_ACCESS"}' >&2
           exit 1
         fi
         echo 'delivery-settings: the copy held no delivery settings: gave those of theorem-labs/agent-infra' >&2

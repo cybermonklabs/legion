@@ -683,6 +683,7 @@ type mixEdit struct {
 	actor   map[string]any
 	refused bool
 	guarded bool
+	moved   bool
 }
 
 // mixGuardedEdits is the share of edits that name the token of the document they were made for. A
@@ -846,7 +847,17 @@ func (e *mixEdit) writeTo(ctx context.Context, call func(body any) callResult) (
 		down = !down
 	}
 	req := e.request(slot, body)
-	if e.guarded && slot.token != "" {
+	named := e.guarded || e.moved && slices.ContainsFunc(req.Ops, func(op replayEditOp) bool { return op.Op == "delete" })
+	if named && e.moved && slot.token == "" {
+		token, err := ws.storedToken(ctx, e.id)
+		if err != nil {
+			ws.unread.Add(1)
+			ws.madeNoEdit(mixEditUnread)
+			return callResult{err: err}, false
+		}
+		slot.token = token
+	}
+	if named && slot.token != "" {
 		req.Precondition = &model.EditPrecondition{Document: slot.token}
 		ws.guarded.Add(1)
 	}

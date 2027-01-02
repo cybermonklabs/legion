@@ -317,7 +317,7 @@ func TestTheServerServesEachItemThatTheReplayDraws(t *testing.T) {
 		{"GET /api/v1/artifacts/{id}/text", "/api/v1/artifacts/" + plan + "/text", []string{plan}, [][]string{{old}, {private}, {"no-id"}, {"00000000-0000-4000-8000-000000000001"}}},
 		{bodies, "/api/v1/issues/ED-2/handoffs/bodies?ids=" + handoff, []string{"ED-2"}, [][]string{{"ED-1"}, {"GONE-1"}}},
 		{"POST /api/v1/issues/{key}/comments", "/api/v1/issues/ED-2/comments", []string{"ED-2"}, [][]string{{"PR-1"}, {"GONE-1"}}},
-		{"PUT /api/v1/issues/{key}/role-holders", "/api/v1/issues/ED-2/role-holders", []string{"ED-2"}, [][]string{{"PR-1"}, {"GONE-1"}}},
+		{roleSessionsMount, "/api/v2/issues/ED-2/role-holder-session-set", []string{"ED-2"}, [][]string{{"PR-1"}, {"GONE-1"}}},
 	} {
 		t.Run(tc.mount, func(t *testing.T) {
 			items := []mixItem{itemOf(20, 100, tc.held...)}
@@ -335,8 +335,8 @@ func TestTheServerServesEachItemThatTheReplayDraws(t *testing.T) {
 			r := rand.New(rand.NewPCG(5, 7))
 			for i := range 20 {
 				req, drawn := d.draw(r)
-				if !drawn || req.path != tc.want {
-					t.Fatalf("draw %d is %s (drawn %t), want %s", i, req.path, drawn, tc.want)
+				if path := req.drawnPath(); !drawn || path != tc.want {
+					t.Fatalf("draw %d is %s (drawn %t), want %s", i, path, drawn, tc.want)
 				}
 				if i > 0 || tc.mount == bodies {
 					continue
@@ -357,7 +357,7 @@ func TestAnIssueTakesNoMoreWritesThanInItsHour(t *testing.T) {
 	}
 	const limit, writes = 4, 40
 	rec := copyRecord{Multiple: 1, ProjectSpans: []copyProjectSpan{{Project: "ED", Issues: 9}}}
-	for _, mount := range []string{"POST /api/v1/issues/{key}/messages", "PUT /api/v1/issues/{key}/role-holders"} {
+	for _, mount := range []string{"POST /api/v1/issues/{key}/messages", roleSessionsMount} {
 		t.Run(mount, func(t *testing.T) {
 			doc := itemsMix(mount)
 			doc.Routes[0].Keys = []mixKeySpread{spreadOf("key", []string{"ED-6", "ED-7"})}
@@ -373,7 +373,7 @@ func TestAnIssueTakesNoMoreWritesThanInItsHour(t *testing.T) {
 				if status := c.send(t, mr, req); status/100 != 2 {
 					t.Fatalf("the server answers %s with %d", req.path, status)
 				}
-				sent[pathID(mountPath(mount), req.path)]++
+				sent[pathID(mountPath(mount), req.drawnPath())]++
 				if named := sent["ED-4"] + sent["ED-5"] + sent["ED-6"] + sent["ED-7"]; i < 3*limit && named != i+1 {
 					t.Fatalf("the first %d writes go to %v, want the file's issues and then those that the mix names", i+1, sent)
 				}

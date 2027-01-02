@@ -321,7 +321,7 @@ func genArtifactEdit(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any,
 		id, refused = in.target.id, in.target.refused
 	}
 	edit := newMixEdit(s.edits, id, in.marker, actor, refused)
-	edit.guarded = r.Float64() < mixGuardedEdits
+	edit.guarded, edit.moved = r.Float64() < mixGuardedEdits, e.served != nil
 	return edit, ""
 }
 

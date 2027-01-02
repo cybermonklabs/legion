@@ -861,8 +861,8 @@ func TestMixFetchCountsAWholeHourByClient(t *testing.T) {
 	if info.Mode().Perm() != 0o600 {
 		t.Errorf("the items' file has the mode %v, want it readable by its owner alone", info.Mode())
 	}
-	if polls := items.doc.AnsweredPolls; polls == nil || *polls != (mixAnsweredPolls{OverBytes: 200, Share: 0.5}) {
-		t.Errorf("the items hold the answered polls as %+v, want half of the four answers over 200 bytes", polls)
+	if polls := items.doc.AnsweredPolls; polls == nil || *polls != (mixAnsweredPolls{OverBytes: 200, Share: 0.3333}) {
+		t.Errorf("the items hold the answered polls as %+v, want two of the six answers over 200 bytes", polls)
 	}
 	if items.doc.Lines != 26 || !items.doc.Hour.Equal(agentsTestHour) || items.doc.NoGzip == nil || items.doc.NoGzip.Ratio != 3 {
 		t.Errorf("the items are of %d lines of %s with the ratio %+v, want the hour's 26 and the 3 of the issue that both kinds of client read", items.doc.Lines, items.doc.Hour, items.doc.NoGzip)

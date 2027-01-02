@@ -181,6 +181,7 @@ func (c targetCopy) drawerWith(t *testing.T, o mixReplayOptions, doc mixDocument
 	t.Helper()
 	ctx := context.Background()
 	routes := doc.Routes
+	o.served = routesOfTheServer()
 	s, err := planMixSetup(o, doc, "", rec, "", dryMixPools(16))
 	if err != nil {
 		t.Fatal(err)
@@ -1479,6 +1480,8 @@ func TestTheRowsThatAJSONColumnNamesAreFoundInAFixedNumberOfPasses(t *testing.T)
 				'documents', jsonb_build_array(k.approval->'documents'->0 || jsonb_build_object('artifact_id', a.id)))
 			from asks k join artifacts a on a.slug like 'bulk-%' and split_part(a.slug, '-', 2)::integer > 800 where k.kind = 'approval';
 		analyze issues; analyze workflow_nodes; analyze artifacts; analyze artifact_versions; analyze asks`)
+	// The access rule calls functions that the migrations let the server's own role alone call.
+	c.exec(t, `grant execute on all functions in schema public to pg_read_all_data`)
 	const written = 800 + 3*800 + 1600 + 1600 + 800
 	for _, mount := range []string{"PUT /api/v1/issues/{key}/plans/{id}", "PUT /api/v1/issues/{key}/steps/{id}", "PUT /api/v1/issues/{key}/steps/{id}/commit-set",
 		"PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}", "POST /api/v1/artifacts/{id}/approval-requests"} {

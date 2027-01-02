@@ -311,7 +311,7 @@ func TestTheReplayWritesAnIssuesDaemonRecordsAsThatDaemon(t *testing.T) {
 	copyTestPost(t, handler, "/api/v1/projects", fmt.Sprintf(`{"key":%q,"name":"Trace"}`, traceProject))
 	copyTestPost(t, handler, "/api/v1/issues", fmt.Sprintf(`{"project":%q,"title":"Write as the daemon","spec":"# Spec\n\nText.\n"}`, traceProject))
 	setup := mixTestSetup(t, mixReplayOptions{})
-	daemon := legionDaemonSessionOf(traceIssue)
+	daemon, served := legionDaemonSessionOf(traceIssue), routesOfTheServer()
 	checked := 0
 	for i, mount := range sortedKeys(mixBodyGens) {
 		method, pattern, _ := strings.Cut(mount, " ")
@@ -325,7 +325,10 @@ func TestTheReplayWritesAnIssuesDaemonRecordsAsThatDaemon(t *testing.T) {
 		replays := writeSession(mount, traceSession, traceIssue, accesslog.KindSharedToken)
 		for _, session := range []string{traceSession, daemon, replays} {
 			if answers[session] == nil {
-				answers[session] = sendAsTheReplay(t, t.Context(), handler, traceWrite(t, setup, route, path, session))
+				write := traceWrite(t, setup, route, path, session)
+				write.entry.served = served
+				write.move()
+				answers[session] = sendAsTheReplay(t, t.Context(), handler, write)
 			}
 		}
 		own, daemons := answers[traceSession], answers[daemon]
@@ -478,6 +481,7 @@ func TestDispatchTakesEachCredentialTheReplayPresents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	planned.moveAddresses(routesOfTheServer())
 	planned.credentials = creds
 	if err := planned.credentialGaps(creds); err != nil {
 		t.Fatal(err)
@@ -504,7 +508,7 @@ func TestDispatchTakesEachCredentialTheReplayPresents(t *testing.T) {
 		}
 		line := testwait.Until(t, "daemon credential access line", func() (string, bool) {
 			for _, line := range credentialLogLines(&lines)[before:] {
-				if accessLineField(line, "route") == req.entry.Route && accessLineField(line, "msg") == accesslog.Message {
+				if accessLineField(line, "route") == req.sentRoute().Pattern && accessLineField(line, "msg") == accesslog.Message {
 					return line, true
 				}
 			}

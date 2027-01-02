@@ -137,7 +137,7 @@ var mixAddresses = map[string][]mixSuccessor{
 	"GET /api/v1/messages/{id}/history":                                            {{To: "GET /api/v2/messages/{id}/corrections"}},
 	"GET /api/v1/people":                                                           {{To: "GET /api/v2/people"}},
 	"GET /api/v1/people/{login}/nodes":                                             {{To: "GET /api/v2/nodes", Query: "person={login}"}},
-	"GET /api/v1/priorities":                                                       {{To: "GET /api/v2/priorities", Pages: mixListPage}},
+	"GET /api/v1/priorities":                                                       {{To: "GET /api/v2/priorities", Fields: map[string]string{"summary=true": "limit=0"}, Pages: mixListPage}},
 	"GET /api/v1/priorities/{id}/history":                                          {{To: "GET /api/v2/priorities/{id}/acts", Pages: mixListPage}},
 	"GET /api/v1/projects":                                                         {{To: "GET /api/v2/projects", Pages: mixListPage}},
 	"GET /api/v1/projects/{key}/access":                                            {{To: "GET /api/v2/projects/{key}/access"}},

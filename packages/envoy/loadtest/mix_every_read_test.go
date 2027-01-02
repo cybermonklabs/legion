@@ -61,15 +61,15 @@ var refusedPairs = func() map[string]refusedRead {
 		{refusedRead{mixAnonymousKind + " " + accesslog.KindSession, http.StatusFound, "its answer is the way to the sign-in page"},
 			[]string{"/auth/start"}},
 		{refusedRead{accesslog.KindSession, http.StatusForbidden, "it asks for a person's sign-in in a browser, and no session of a day sends it"},
-			[]string{"/api/v1/me/github-account", "/api/v2/me/github-account", "/api/v1/me/push", "/api/v2/me/push"}},
+			[]string{"/api/v1/me/github-account", "/api/v2/me/github-account", "/api/v2/me/push"}},
 		{refusedRead{accesslog.KindSharedToken, http.StatusForbidden, "it is a person's own, and a shared token acts for no person"},
 			[]string{"/api/v1/agents/{session_id}/messages", "/api/v1/credential-requests", "/api/v1/inbox", "/api/v1/me/agent-tokens", "/api/v1/me/answers",
 				"/api/v1/me/replies", "/api/v1/settings/project-default-assignees"}},
 		{refusedRead{agentAndPerson, http.StatusForbidden, "only an administrator reads it, and a copy names none"},
-			[]string{"/api/v1/members", "/api/v2/members"}},
+			[]string{"/api/v2/members"}},
 		{refusedRead{agentAndPerson, http.StatusForbidden, "only a service account that the server's settings name reads it"},
-			[]string{"/api/v1/projects/{key}/membership", "/api/v2/projects/{key}/membership", "/api/v1/projects/{key}/privacy-state", "/api/v2/projects/{key}/privacy-state",
-				"/api/v1/covered-repositories", "/api/v2/covered-repositories", "/api/v2/projects/{key}/exclusion-roster", "/api/v2/access/projects/{key}/repositories"}},
+			[]string{"/api/v1/projects/{key}/membership", "/api/v2/projects/{key}/membership", "/api/v2/projects/{key}/privacy-state",
+				"/api/v2/covered-repositories", "/api/v2/projects/{key}/exclusion-roster", "/api/v2/access/projects/{key}/repositories"}},
 		{refusedRead{agentAndPerson, http.StatusForbidden, "only the worker of a task that the daemon launched reads it"},
 			[]string{"/api/v2/projects/{key}/outside-task-grants"}},
 		{refusedRead{mixPersonKind, http.StatusForbidden, "only the session itself reads it"},
@@ -85,9 +85,13 @@ var refusedPairs = func() map[string]refusedRead {
 		{refusedRead{agentAndPerson, http.StatusNotFound, "the seed sets no architecture source"},
 			[]string{"/api/v2/projects/{key}/architecture"}},
 		{refusedRead{"anonymous session shared-token", http.StatusNotFound, noSuchRoute},
-			[]string{"/api/v1/delivery/measures", "/api/v1/delivery/pipeline", "/api/v2/delivery/timeline"}},
-		{refusedRead{"anonymous session shared-token token", http.StatusNotFound, noSuchRoute},
+			[]string{"/api/v2/delivery/timeline"}},
+		{refusedRead{"anonymous session shared-token", http.StatusGone, noSuchRoute},
+			[]string{"/api/v1/delivery/measures", "/api/v1/delivery/pipeline"}},
+		{refusedRead{"anonymous session shared-token token", http.StatusGone, noSuchRoute},
 			[]string{"/api/v1/delivery/timeline"}},
+		{refusedRead{"anonymous " + agentAndPerson, http.StatusGone, "the route ended, and the replay knows no address that took its place"},
+			[]string{"/api/v1/signins"}},
 		{refusedRead{"session shared-token token", http.StatusBadRequest, "the document belongs to an issue, whose own route answers it; about one request a day"},
 			[]string{"/api/v1/artifacts/{id}/events"}},
 		{refusedRead{agentAndPerson, http.StatusBadRequest, "the document belongs to an issue, whose own route answers it; a few requests a day"},
@@ -116,17 +120,17 @@ var notSentReads = map[string][]string{
 	},
 	documentSocketWhy: {"GET /ws/doc/{room}"},
 	"builds no such query": {
-		"GET /api/v1/access/person", "GET /api/v1/agents/known", "GET /api/v1/agents/{session_id}/stream/history", "GET /api/v1/ci-verification", "GET /api/v1/lenses",
-		"GET /api/v1/projects/{key}/legion/observations", "GET /api/v1/projects/{key}/results", "GET /api/v1/repositories/{owner}/{repo}/snippet", "GET /api/v1/words",
+		"GET /api/v1/access/person", "GET /api/v1/agents/known", "GET /api/v1/agents/{session_id}/stream/history", "GET /api/v1/lenses",
+		"GET /api/v1/projects/{key}/results", "GET /api/v1/repositories/{owner}/{repo}/snippet",
 		"GET /api/v2/access/person", "GET /api/v2/agents/{session_id}/stream/history", "GET /api/v2/ci-verification", "GET /api/v2/design-gate-changes",
 		"GET /api/v2/issues/{key}/runs/{run}/launches/{number}", "GET /api/v2/known-sessions", "GET /api/v2/lenses", "GET /api/v2/merge-bot/groups",
-		"GET /api/v2/merge-bot/journal", "GET /api/v2/merge-bot/shadow", "GET /api/v2/merge-bot/staging", "GET /api/v2/merge-bot/tree-checks",
+		"GET /api/v2/merge-bot/journal", "GET /api/v2/merge-bot/shadow", "GET /api/v2/merge-bot/staging",
 		"GET /api/v2/merge-window/decisions", "GET /api/v2/merge-window/labels", "GET /api/v2/nodes", "GET /api/v2/projects/{key}/legion/observations",
 		"GET /api/v2/repositories/{owner}/{repo}/snippet", "GET /api/v2/words", "GET /api/v2/workflow-changes",
 	},
 	"has no resolver": {
 		"GET /api/v1/merge-window/repos/{owner}/{name}/tail", "GET /api/v2/issues/{key}/runs/{run}/report", "GET /api/v2/issues/{key}/runs/{run}/reports/{receipt}",
-		"GET /api/v2/me/marks/{kind}/{id}", "GET /api/v2/source-maps/{file}",
+		"GET /api/v2/me/marks/{kind}/{id}",
 	},
 	"no workload route": {
 		"GET /api/v1/settings/repo-projects", "GET unmatched",
@@ -135,8 +139,7 @@ var notSentReads = map[string][]string{
 		"GET /api/v2/repositories/{owner}/{repo}/forward-merge",
 	},
 	"the copy holds none": {
-		"GET /api/v1/block-links", "GET /api/v1/broadcasts/{id}", "GET /api/v1/definitions/{id}", "GET /api/v1/definitions/{id}/stream",
-		"GET /api/v1/priorities/{id}/history", "GET /api/v1/search-records", "GET /api/v2/block-links", "GET /api/v2/broadcasts/{id}", "GET /api/v2/definitions/{id}",
+		"GET /api/v1/block-links", "GET /api/v1/priorities/{id}/history", "GET /api/v2/block-links", "GET /api/v2/broadcasts/{id}", "GET /api/v2/definitions/{id}",
 		"GET /api/v2/definitions/{id}/stream", "GET /api/v2/going-requests/{id}/stream", "GET /api/v2/going-runs/{id}", "GET /api/v2/going-runs/{id}/events",
 		"GET /api/v2/going-runs/{id}/plan", "GET /api/v2/me/invocations/{id}", "GET /api/v2/priorities/{id}/acts", "GET /api/v2/search-records",
 	},
@@ -568,6 +571,7 @@ func TestTheServerAnswersEveryReadThatTheReplaySends(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(s.edits.close)
+	s.moveAddresses(routesOfTheServer())
 	drawOnlyDocumentsThatTheSeedHolds(s)
 	notSent := checkReadsNotSent(t, s)
 	const embedKey = "read-test-key"

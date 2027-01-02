@@ -252,9 +252,7 @@ func populateIssueCopy(t *testing.T, handler http.Handler, n int) {
 			t.Fatal(err)
 		}
 	}
-	for _, content := range []string{"# Charter\n\nOne.\n", "# Charter\n\nTwo.\n"} {
-		copyTestPost(t, handler, "/api/v1/projects/ACME/artifacts", fmt.Sprintf(`{"name":"charter.md","content":%q}`, content))
-	}
+	uploadTexts(t, handler, "/api/v1/projects/ACME/artifacts", "", "charter.md", "", "# Charter\n\nOne.\n", "# Charter\n\nTwo.\n")
 }
 
 func spreadOf(hole string, values []string) mixKeySpread {

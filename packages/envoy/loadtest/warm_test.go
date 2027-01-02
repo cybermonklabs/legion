@@ -17,8 +17,8 @@ func TestTheReadsBeforeMigrateAndTheListsReachEachRowOnce(t *testing.T) {
 	for _, title := range []string{"Hold the line", "Count every parcel", "Paint a fence"} {
 		editTestOK(t, c.handler, "POST", "/api/v1/issues", "alice", map[string]any{"project": "ED", "title": title, "spec": "# Spec\n\nThe service reads the queue.\n"})
 	}
-	for _, name := range []string{"notes.md", "plan.md", "log.md", "facts.md"} {
-		editTestOK(t, c.handler, "POST", "/api/v1/issues/ED-1/artifacts", "", map[string]any{"name": name, "content": "# " + name + "\n\nA line.\n", "actor": map[string]any{"kind": "session", "id": "ses-writer"}})
+	for name, replaced := range map[string]string{"notes.md": "", "plan.md": c.document(t, "ED-1", "plan.md"), "log.md": "", "facts.md": ""} {
+		uploadTexts(t, c.handler, "/api/v1/issues/ED-1/artifacts", replaced, name, "ses-writer", "# "+name+"\n\nA line.\n")
 	}
 	c.exec(t, `update graph_nodes set state = 'gone' where kind = 'issue' and id = 'ED-2'`)
 	count := func(sql string) string { return c.value(t, `select count(*)::text from `+sql) }

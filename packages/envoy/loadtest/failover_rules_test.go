@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -115,23 +115,17 @@ func writeFailoverDay(t *testing.T, database *store.Store, handler http.Handler)
 	write := func(method, path string, body map[string]any) string {
 		t.Helper()
 		var made struct {
-			ID       string `json:"id"`
-			Artifact struct {
-				ID string `json:"id"`
-			} `json:"artifact"`
+			ID string `json:"id"`
 		}
 		if answer := editTestOK(t, handler, method, path, "", mixActor(body, writer)); json.Unmarshal(answer, &made) != nil {
 			t.Fatalf("read the answer of %s %s: %s", method, path, answer)
 		}
-		return cmp.Or(made.Artifact.ID, made.ID)
+		return made.ID
 	}
 	day := failoverDay{issue: open[0], edited: map[string]bool{}}
-	document := func(name string, texts ...string) (id string) {
+	document := func(name string, texts ...string) string {
 		t.Helper()
-		for _, text := range texts {
-			id = write(http.MethodPost, "/api/v1/issues/"+day.issue+"/artifacts", map[string]any{"name": name, "content": text})
-		}
-		return id
+		return uploadTexts(t, handler, "/api/v1/issues/"+day.issue+"/artifacts", "", name, writer, texts...)
 	}
 	const drained = "# Design\n\nThe service drains the queue.\n"
 	day.walked = document("design.md", "# Design\n\nThe service reads the queue.\n", drained)
@@ -179,9 +173,8 @@ func writeFailoverDay(t *testing.T, database *store.Store, handler http.Handler)
 	for _, key := range open[8:11] {
 		editTestOK(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", "", mixActor(map[string]any{}, "ses-holder"))
 	}
-	for _, text := range versions("The slow lane", "# Lanes\n\nThe slow lane holds four.\n", failoverDayProjectVersions) {
-		write(http.MethodPost, "/api/v1/projects/"+project+"/artifacts", map[string]any{"name": "lanes.md", "content": text})
-	}
+	uploadTexts(t, handler, "/api/v1/projects/"+project+"/artifacts", "", "lanes.md", writer,
+		versions("The slow lane", "# Lanes\n\nThe slow lane holds four.\n", failoverDayProjectVersions)...)
 	if answer := sendAsTheReplay(t, ctx, handler, mixRequest{method: http.MethodPost, path: "/api/v1/projects/" + project + "/artifacts",
 		body: mixUpload{Name: "lanes.bin", Actor: sessionActor(writer), Size: 987}}); answer.Code != http.StatusCreated {
 		t.Fatalf("the project's file was answered %d: %s", answer.Code, answer.Body)
@@ -234,9 +227,7 @@ func matchEachWriteOfTheMix(t *testing.T, served routeSet) *failoverMatched {
 		t.Fatal(err)
 	}
 	t.Cleanup(setup.edits.close)
-	if served != nil {
-		setup.moveAddresses(served)
-	}
+	setup.moveAddresses(served)
 	phase("kept day")
 	ctx := t.Context()
 	cfg, err := pgx.ParseConfig(isolatedTestDatabaseURL(t, ctx, database))
@@ -319,7 +310,7 @@ func matchEachWriteOfTheMix(t *testing.T, served routeSet) *failoverMatched {
 
 func TestTheFailoverMatchFindsEachWriteOfTheMixAndMissesItInAnEarlierCopy(t *testing.T) {
 	t.Parallel()
-	m := matchEachWriteOfTheMix(t, nil)
+	m := matchEachWriteOfTheMix(t, routesOfTheServer())
 	ctx := t.Context()
 	control, err := matchWithDouble(ctx, m.cfg, m.writes, m.base, m.proof, m.whole, failoverDoubleWait)
 	if err != nil {
@@ -359,14 +350,14 @@ func TestTheFailoverMatchFindsEachWriteOfTheMixAtItsNewAddress(t *testing.T) {
 // The writes with no answer are checked here because this half of the damage takes the fewest matches.
 func TestTheFailoverMatchFindsDamageToEachEvenRoute(t *testing.T) {
 	t.Parallel()
-	m := matchEachWriteOfTheMix(t, nil)
+	m := matchEachWriteOfTheMix(t, routesOfTheServer())
 	checkFailoverMatchOfRouteDamage(t, m, 0)
 	checkFailoverMatchOfWritesWithNoAnswer(t, m)
 }
 
 func TestTheFailoverMatchFindsDamageToEachOddRoute(t *testing.T) {
 	t.Parallel()
-	m := matchEachWriteOfTheMix(t, nil)
+	m := matchEachWriteOfTheMix(t, routesOfTheServer())
 	checkFailoverMatchOfRouteDamage(t, m, 1)
 	checkFailoverMatchOfUploadAnswers(t, m)
 }
@@ -374,7 +365,7 @@ func TestTheFailoverMatchFindsDamageToEachOddRoute(t *testing.T) {
 // The kept mix has no request of these writes, so they are sent here, each checked as the mix's own are.
 func TestTheFailoverMatchFindsEachWriteOfTheDaemon(t *testing.T) {
 	t.Parallel()
-	for name, served := range map[string]routeSet{"old addresses": nil, "new addresses": serverWithoutTheOldAddresses()} {
+	for name, served := range map[string]routeSet{"old addresses": routesOfTheServer(), "new addresses": serverWithoutTheOldAddresses()} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			matchEachWriteOfTheDaemon(t, served)
@@ -406,9 +397,7 @@ func matchEachWriteOfTheDaemon(t *testing.T, served routeSet) {
 		for _, mount := range []string{roleSessionsMount, attestationMount, stepCommitsMount, rankMount} {
 			method, route, _ := strings.Cut(mount, " ")
 			mr, drawer := c.drawer(t, method, route, accesslog.KindSession, landing)
-			if served != nil {
-				mr.setup.moveAddresses(served)
-			}
+			mr.setup.moveAddresses(served)
 			r := rand.New(rand.NewPCG(7170, 1))
 			for range failoverTestRounds {
 				req, drawn := drawer.draw(r)
@@ -625,8 +614,12 @@ func sendEachWriteOfTheMix(t *testing.T, handler http.Handler, setup *mixSetup, 
 			}
 		}
 	}
-	if made := setup.edits.counts(); made.Walked != 2 || made.Fallback != 2 || made.Guarded != 2 {
-		t.Errorf("the edits of the fixture count %+v, want two of its text and two of its blocks, one of each under a token", made)
+	guarded := int64(2)
+	if setup.opt.served != nil {
+		guarded = 3
+	}
+	if made := setup.edits.counts(); made.Walked != 2 || made.Fallback != 2 || made.Guarded != guarded {
+		t.Errorf("the edits of the fixture count %+v, want two of its text and two of its blocks, %d of them under a token", made, guarded)
 	}
 	own := func() string { marker++; return markerTag(7170, marker) }
 	for _, w := range []struct {
@@ -637,6 +630,9 @@ func sendEachWriteOfTheMix(t *testing.T, handler http.Handler, setup *mixSetup, 
 		{"/api/v1/artifacts/" + day.pair + "/approval-requests", map[string]any{"summary": own()}},
 		{"/api/v1/issues/" + day.issue + "/artifacts", map[string]any{"name": failoverDayPair, "content": failoverDayPairText, "summary": own()}},
 	} {
+		if w.body["content"] != nil {
+			w.body["precondition"] = model.EditPrecondition{Document: documentTokenOf(t, handler, day.pair)}
+		}
 		if res := a.call(ctx, http.MethodPost, w.path, who{}, mixActor(w.body, setup.sessionIDs()[1])); !res.ok() {
 			t.Fatalf("%s was answered %d %s (%v)", w.path, res.status, res.body, res.err)
 		}
@@ -1413,6 +1409,15 @@ func TestTheFailoverMatchFindsAnUploadThatTheServerStoredTwice(t *testing.T) {
 		}
 		return mixActor(body, uploader)
 	}
+	replacing := func(artifact string, body any) any {
+		upload, ok := body.(map[string]any)
+		if !ok {
+			return body
+		}
+		upload = maps.Clone(upload)
+		upload["precondition"] = model.EditPrecondition{Document: documentTokenOf(t, handler, artifact)}
+		return upload
+	}
 	unjournaled := func(name, path string, body any) {
 		t.Helper()
 		if answer := sendAsTheReplay(t, ctx, handler, mixRequest{method: http.MethodPost, path: path, body: body}); answer.Code/100 != 2 {
@@ -1423,6 +1428,7 @@ func TestTheFailoverMatchFindsAnUploadThatTheServerStoredTwice(t *testing.T) {
 	editTestOK(t, handler, http.MethodPost, "/api/v1/issues", "alice", map[string]any{"project": "ED", "title": "Drain the queue", "spec": "# Spec\n"})
 	unjournaled("the day's file", issue, file("trace.bin", ""))
 	unjournaled("the day's document", issue, document("notes.md", "", text))
+	notes := copyValue(t, database, `select id::text from artifacts where name = 'notes.md'`)
 	base, err := readEarlierCopy(ctx, cfg, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1476,7 +1482,7 @@ func TestTheFailoverMatchFindsAnUploadThatTheServerStoredTwice(t *testing.T) {
 		if err := database.Pool.QueryRow(ctx, `select name from artifacts where id = $1::uuid`, artifact).Scan(&name); err != nil {
 			t.Fatal(err)
 		}
-		send(issue, document(name, own(), text))
+		send(issue, replacing(artifact, document(name, own(), text)))
 	}
 	newFile := func(marker string) any { return file(marker+".bin", "") }
 	newDocument := func(content string) func(string) any {
@@ -1492,7 +1498,7 @@ func TestTheFailoverMatchFindsAnUploadThatTheServerStoredTwice(t *testing.T) {
 		{"a new file, sent again", issue, newFile, nil, true, outcomeDoubled},
 		{"a new file of a project, sent again", project, newFile, nil, true, outcomeDoubled},
 		{"a further version of a file, sent again", issue, func(marker string) any { return file("trace.bin", marker) }, nil, true, outcomeDoubled},
-		{"a further version of a document, sent again", issue, func(marker string) any { return document("notes.md", marker, text) }, nil, true, outcomeDoubled},
+		{"a further version of a document, sent again", issue, func(marker string) any { return replacing(notes, document("notes.md", marker, text)) }, nil, true, outcomeDoubled},
 		{"a new document, sent again", issue, newDocument(text), nil, true, outcomeDoubled},
 		{"a new document, edited and sent again", issue, newDocument(text), []func(string){edited(editor, "reads", "drains", "Drain it")}, true, outcomeDoubled},
 		{"a new document with an ask, settled and sent again", issue, newDocument(asking), []func(string){settled}, true, outcomeDoubled},
@@ -1515,7 +1521,7 @@ func TestTheFailoverMatchFindsAnUploadThatTheServerStoredTwice(t *testing.T) {
 		}
 		if c.again {
 			repeated++
-			unjournaled(c.name, c.path, body)
+			unjournaled(c.name, c.path, replacing(artifacts[i], body))
 		}
 	}
 	if err := journal.finish(); err != nil {

@@ -86,7 +86,7 @@ func putMergesE2ESettings(t *testing.T, base string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := http.NewRequest(http.MethodPut, base+"/api/v1/settings/delivery", bytes.NewReader(settings))
+	request, err := http.NewRequest(http.MethodPut, base+"/api/v2/settings/delivery", bytes.NewReader(settings))
 	if err != nil {
 		t.Fatal(err)
 	}

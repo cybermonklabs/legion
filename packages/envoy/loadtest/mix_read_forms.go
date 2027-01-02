@@ -441,7 +441,8 @@ func checkMovedRoutes(ctx context.Context, a *api, changes []mixChange) error {
 		if res.err != nil {
 			return fmt.Errorf("-mix-change %q: ask the server whether it has %s %s: %w", c.Text, c.method, c.route, res.err)
 		}
-		if res.status == http.StatusNotFound && strings.Contains(string(res.body), "no route for "+c.method) {
+		why := notServedBy(res.status, res.body)
+		if why == notServedNoRoute || why == notServedEnded && len(mixAddresses[c.method+" "+c.route]) == 0 {
 			return fmt.Errorf("-mix-change %q: the server has no route %s %s, so the run sends no load; give a build that has the route, or leave the line out", c.Text, c.method, c.route)
 		}
 	}

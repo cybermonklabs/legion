@@ -411,18 +411,49 @@ func TestEverySocketRouteOfTheServerIsHeldOrLeftOut(t *testing.T) {
 
 // Every write the server mounts either has a body generator whose bodies its declared request
 // body holds, each field one the route declares, or is left out by name; and every generator and
-// body target is of a write the server mounts. The bodies are held to the server's own route rows
-// (the OpenAPI documents it renders), not to a mix.
+// body target is of a write the server mounts, or of an ended one whose new address takes the body as
+// the replay moves it. The bodies are held to the server's own route rows (the OpenAPI documents it
+// renders), not to a mix.
 func TestEveryWriteOfTheServerHasABodyItsSchemaHoldsOrIsLeftOut(t *testing.T) {
 	t.Parallel()
 	s := mixTestSetup(t, mixReplayOptions{})
+	entryOf := func(method, pattern string) *mixEntry {
+		return &mixEntry{Name: method + " " + pattern, Method: method, Route: pattern, Kind: kindWrite, Family: classifyRoute(method, pattern).Family,
+			source: &mixRoute{Method: method, Route: pattern, AnswerBytes: mixBytes{P50: 200, P95: 4000}}}
+	}
+	holds := func(mount string, schema *jsonschema.Schema, fields []string, draw func(r *rand.Rand, in mixBodyIn) any) {
+		r := rand.New(rand.NewPCG(17, 19))
+		for i := range 20 {
+			session := ""
+			if i%2 == 1 {
+				session = sessionID(i)
+			}
+			raw, err := json.Marshal(draw(r, mixBodyIn{marker: markerTag(20261130, int64(i+1)), session: session}))
+			if err != nil {
+				t.Fatalf("%s drew a body that does not marshal: %v", mount, err)
+			}
+			value, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := schema.Validate(value); err != nil {
+				t.Errorf("%s's body %s is not one its declared body holds: %v", mount, raw, err)
+				return
+			}
+			if object, ok := value.(map[string]any); ok && len(fields) > 0 {
+				for _, field := range sortedKeys(object) {
+					if !slices.Contains(fields, field) {
+						t.Errorf("%s's body names %s, a field the route does not declare (%v)", mount, field, fields)
+					}
+				}
+			}
+		}
+	}
 	writes := map[string]bool{}
 	for _, route := range serverWrites() {
 		mount := route.Method + " " + route.Pattern
 		writes[mount] = true
-		e := &mixEntry{Name: mount, Method: route.Method, Route: route.Pattern, Kind: kindWrite,
-			Family: classifyRoute(route.Method, route.Pattern).Family,
-			source: &mixRoute{Method: route.Method, Route: route.Pattern, AnswerBytes: mixBytes{P50: 200, P95: 4000}}}
+		e := entryOf(route.Method, route.Pattern)
 		gen := mixBodyGens[mount]
 		if gen == nil {
 			if why := s.gap(e); why == "" {
@@ -454,41 +485,34 @@ func TestEveryWriteOfTheServerHasABodyItsSchemaHoldsOrIsLeftOut(t *testing.T) {
 			}
 			continue
 		}
-		r := rand.New(rand.NewPCG(17, 19))
-		for i := range 20 {
-			session := ""
-			if i%2 == 1 {
-				session = sessionID(i)
-			}
-			body, _ := gen(s, e, r, mixBodyIn{marker: markerTag(20261130, int64(i+1)), session: session})
-			raw, err := json.Marshal(body)
-			if err != nil {
-				t.Fatalf("%s drew a body that does not marshal: %v", mount, err)
-			}
-			value, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := schema.Validate(value); err != nil {
-				t.Errorf("%s's body %s is not one its declared body holds: %v", mount, raw, err)
-				break
-			}
-			if object, ok := value.(map[string]any); ok && len(fields) > 0 {
-				for _, field := range sortedKeys(object) {
-					if !slices.Contains(fields, field) {
-						t.Errorf("%s's body names %s, a field the route does not declare (%v)", mount, field, fields)
-					}
-				}
-			}
-		}
+		holds(mount, schema, fields, func(r *rand.Rand, in mixBodyIn) any {
+			body, _ := gen(s, e, r, in)
+			return body
+		})
 	}
 	if len(writes) < 150 {
 		t.Fatalf("UNKNOWN: the server mounts %d workload writes", len(writes))
 	}
-	for mount := range mixBodyGens {
-		if !writes[mount] {
-			t.Errorf("mixBodyGens holds %s, which is no workload write the server mounts", mount)
+	served := routesOfTheServer()
+	for mount, gen := range mixBodyGens {
+		if writes[mount] {
+			continue
 		}
+		at := served.request(mount, mountPath(mount), nil).sentRoute()
+		if !writes[mountPattern(at)] {
+			t.Errorf("mixBodyGens holds %s, and the server mounts neither it nor an address that takes its place as a workload write", mount)
+			continue
+		}
+		schema, fields := requestBody(t, at.Method, at.Pattern)
+		if schema == nil {
+			t.Errorf("%s takes the place of %s and declares no JSON body", mountPattern(at), mount)
+			continue
+		}
+		e := entryOf(mountOf(mount).Method, mountOf(mount).Pattern)
+		holds(mount+" at "+mountPattern(at), schema, fields, func(r *rand.Rand, in mixBodyIn) any {
+			body, _ := gen(s, e, r, in)
+			return served.request(mount, mountPath(mount), body).body
+		})
 	}
 	for mount := range mixBodyTargets {
 		if mixBodyGens[mount] == nil {

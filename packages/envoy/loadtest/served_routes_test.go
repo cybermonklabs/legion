@@ -56,6 +56,19 @@ func TestAStartIsRefusedForEachPlannedRouteThatTheServerLacks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	older := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(`{"items":[{"method":"GET","path":"/api/v2/issues"}],"total":1}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"code":"NO_ROUTE","error":"no route for POST"}`))
+	}))
+	t.Cleanup(older.Close)
+	withoutForward, err := servedRoutes(t.Context(), newAPI(older.URL, "", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
 	ended := newRouteSet("GET /api/v2/issues/{key}")
 	for _, c := range []struct {
 		served        routeSet
@@ -66,7 +79,8 @@ func TestAStartIsRefusedForEachPlannedRouteThatTheServerLacks(t *testing.T) {
 		{current, http.MethodGet, "/api/v2/issues/{key}", true, true},
 		{current, http.MethodDelete, "/api/v2/issues/{key}/no-such-write", true, false},
 		{current, http.MethodPost, "/api/v2/rum/forward", true, true},
-		{current, http.MethodPost, "/api/internal/rum/forward", true, false},
+		{current, http.MethodPost, "/api/internal/rum/forward", true, true},
+		{withoutForward, http.MethodPost, "/api/internal/rum/forward", true, false},
 		{current, http.MethodGet, "/ws/live", false, false},
 		{ended, http.MethodGet, "/api/v1/issues/{key}", true, false},
 		{ended, http.MethodGet, "/api/v2/issues/{key}", true, true},
