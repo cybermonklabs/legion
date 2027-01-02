@@ -1,5 +1,5 @@
 Fault: the four restored owner_steps_client targets are dropped (the OWNER_STEPS_CLIENT_PARTS loop leaves live_proofs) while owner-steps-client.sh and its test source stay
-Expect: TestOwnerStepsClientLive \(//scripts:owner_steps_client_planned_test\)'\] : no Bazel target selects these any more while their source remains|restored proof selection missing: TestOwnerStepsClientLive \(//scripts:owner_steps_client_planned_test\)
+Expect: TestOwnerStepsClientLive \(//scripts:owner_steps_client_planned_test\)'\] : no Bazel target selects these any more while their source remains|restored proof selection missing: TestOwnerStepsClientLive \(//scripts:owner_steps_client_cancelled_test\), expected part cancelled
 diff --git a/scripts/e2e/lib/proofs.bzl b/scripts/e2e/lib/proofs.bzl
 --- a/scripts/e2e/lib/proofs.bzl
 +++ b/scripts/e2e/lib/proofs.bzl
