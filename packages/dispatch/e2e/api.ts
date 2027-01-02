@@ -1025,8 +1025,13 @@ export function getEventLog(
   );
 }
 
-export function listAskFollowers(id: string, options: ApiOptions = {}) {
-  return get("/api/v1/asks/{id}/followers", { params: { id } }, options);
+export async function listAskFollowers(id: string, options: ApiOptions = {}) {
+  const { thread } = await get(
+    "/api/v2/asks/{id}",
+    { params: { id }, query: { include: ["thread"] } },
+    options
+  );
+  return { followers: thread?.followers };
 }
 
 export function followAsk(id: string, sessionID: string, actor: Actor) {
