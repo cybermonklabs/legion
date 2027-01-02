@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/sjawhar/envoy/ciphertoken"
@@ -26,6 +27,16 @@ func (s *Server) CallerProject(r *http.Request) (ProjectTie, error) {
 		return ProjectTie{}, ErrNoAdmittedCaller
 	}
 	return ProjectOfCaller(r, actor), nil
+}
+
+// CallerProjectIn is CallerProject for the caller that ctx carries: of all credentials, only a broker
+// token gives its actor a project.
+func CallerProjectIn(ctx context.Context) (ProjectTie, error) {
+	actor, _, ok := AdmittedCallerIn(ctx)
+	if !ok {
+		return ProjectTie{}, ErrNoAdmittedCaller
+	}
+	return TieOf(actor), nil
 }
 
 func (s *Server) CallerSession(r *http.Request) (string, bool, error) {
