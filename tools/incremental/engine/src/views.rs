@@ -225,12 +225,13 @@ impl Views {
         self.met(digest)
     }
 
-    /// Whether this holds of one of all the notes that the run of this record saw: those of the record, and those of the list that
-    /// its unit saw in part then, with all lists that this one names. `None` where it holds of no note of the record and nobody took
-    /// that list in ([`Views::find`]). Each question of a list counts, whoever gives its answer, and also where it comes again.
+    /// Whether this holds of one of all the notes that the run of this record saw: those of the record, and those of the list
+    /// that its unit saw in part then, with all lists that this one names. `None` where it holds of no note of the record and
+    /// nobody took that list in ([`Views::find`]). Each question of a list counts, whoever gives its answer, and also where it
+    /// comes again.
     ///
-    /// `known` keeps what was found of each list, so one that many records name is gone through once. `is` has to say the same of a
-    /// note each time.
+    /// `known` keeps what was found of each list, so one that many records name is gone through once. `is` has to say the same
+    /// of a note each time.
     ///
     /// What the unit rests on as it is asked today has the list of now in place of that one: `Sight::notes_now` in the engine.
     pub fn any_then(
@@ -244,6 +245,12 @@ impl Views {
         }
         let Some(sees) = &record.sees else { return Some(false) };
         let view = self.met(&sees.view)?;
+        Some(self.any_in(view, known, is))
+    }
+
+    /// Whether this holds of one of the notes of this list, with all lists that it names. `known` and `is` as in
+    /// [`Views::any_then`].
+    pub fn any_in(&self, view: ViewNo, known: &mut Map<ViewNo, bool>, mut is: impl FnMut(NoteNo) -> bool) -> bool {
         // Each of these names the one after it.
         let mut open = if known.contains_key(&view) { Vec::new() } else { vec![(view, 0)] };
         while let Some((at, place)) = open.last_mut() {
@@ -268,7 +275,7 @@ impl Views {
                 *place += 1;
             }
         }
-        Some(known[&view])
+        known[&view]
     }
 
     /// Every list below these, themselves included, each after those that it names.
