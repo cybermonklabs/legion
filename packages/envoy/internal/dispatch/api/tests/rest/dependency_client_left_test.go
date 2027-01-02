@@ -160,7 +160,7 @@ func TestADependencyHeldAsItsClientLeavesIsNoFaultOfTheDependency(t *testing.T) 
 			api.ServerWriteBrokerUnansweredForTest(s, w, r, err)
 		})},
 		{"the registration of a session that moves", "ENVOY_UNAVAILABLE", 0, move(http.MethodPost, "/api/v2/session-moves")},
-		{"the registration of a session that moves, at the session's address", "ENVOY_UNAVAILABLE", 0, move(http.MethodPut, "/api/internal/session-moves/"+apitest.BrokerTestSession)},
+		{"the registration of a session that moves, at the session's address", "ENVOY_UNAVAILABLE", 1, move(http.MethodPut, "/api/internal/session-moves/"+apitest.BrokerTestSession)},
 		{"the issuer of a service token", "OIDC_ISSUER_UNAVAILABLE", 0, presenting(func(s *api.ServerForTest, r *http.Request, token string) error {
 			_, _, err := s.ServiceTokenActor(r, token)
 			return err
