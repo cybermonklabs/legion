@@ -1211,16 +1211,28 @@ Implement the dependent change.
 
 func TestDependencySwapKeepsAttestationTargetsWhenXNeedsTheReport(t *testing.T) {
 	t.Parallel()
-	dependencySwapKeepsAttestationTargets(t, "x", "y")
+	dependencySwapKeepsAttestationTargets(t, "x", "y", false)
 }
 
 func TestDependencySwapKeepsAttestationTargetsWhenYNeedsTheReport(t *testing.T) {
 	t.Parallel()
-	dependencySwapKeepsAttestationTargets(t, "y", "x")
+	dependencySwapKeepsAttestationTargets(t, "y", "x", false)
+}
+
+// TestTheImplementerThatNeedsAStartsOnAsReportedRevision repeats the dependency swap in both runs and requires
+// that the first launch of the implementer that needs A is placed on the commit A reported.
+func TestTheImplementerThatNeedsAStartsOnAsReportedRevision(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct{ onA, onM string }{{"x", "y"}, {"y", "x"}} {
+		t.Run(run.onA, func(t *testing.T) {
+			t.Parallel()
+			dependencySwapKeepsAttestationTargets(t, run.onA, run.onM, true)
+		})
+	}
 }
 
 // dependencySwapKeepsAttestationTargets makes onA need the report of a, and onM the protected merge of m.
-func dependencySwapKeepsAttestationTargets(t *testing.T, onA, onM string) {
+func dependencySwapKeepsAttestationTargets(t *testing.T, onA, onM string, onReported bool) {
 	r, client := newAttestationRig(t, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=1s")
 	base := r.repo.Head(t, "main")
 	link := "dispatch://" + r.key + "/artifact/plan-md#b-"
@@ -1310,7 +1322,11 @@ func dependencySwapKeepsAttestationTargets(t *testing.T, onA, onM string) {
 	provider, pull := attestationPull(r, "work-m", mHead, base)
 	merging := reportWork(m, mHead, pull)
 	review("m", merging, pull)
-	finishTwin(onA, aHead, firstAssignment(onA, "", reported))
+	first := firstAssignment(onA, "", reported)
+	if onReported && first.placement.Revision != reported.Commit {
+		t.Fatalf("the implementer that needs A started on %s, want A's reported commit %s", first.placement.Revision, reported.Commit)
+	}
+	finishTwin(onA, aHead, first)
 	requireTaskNotStarted(r, view(), onM)
 
 	r.repo.Commit(t, "intermediate", map[string]string{"intermediate.txt": "unprotected branch\n"}, "Advance the intermediate branch")
