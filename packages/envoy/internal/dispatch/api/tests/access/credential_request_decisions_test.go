@@ -5,6 +5,7 @@ package access_test
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -35,6 +36,14 @@ func relayedTo(rig *apitest.FakeBrokerRig, route string) int {
 		}
 	}
 	return relayed
+}
+
+// decidedMembers is the answer without write_recipients, which Dispatch adds to the answer of every write.
+func decidedMembers(t *testing.T, response *httptest.ResponseRecorder) map[string]any {
+	t.Helper()
+	members := apitest.DecodeBody[map[string]any](t, response)
+	delete(members, "write_recipients")
+	return members
 }
 
 func TestADecisionAnswersInItsDeclaredMembersAlone(t *testing.T) {
@@ -82,7 +91,7 @@ func TestADecisionAnswersInItsDeclaredMembersAlone(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("status = %d, want 200: %s", response.Code, response.Body)
 			}
-			if got := apitest.DecodeBody[map[string]any](t, response); !reflect.DeepEqual(got, tc.want) {
+			if got := decidedMembers(t, response); !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("the answer = %v, want %v and no other member", got, tc.want)
 			}
 		})
@@ -96,7 +105,7 @@ func TestADecisionThatStandsIsAnsweredWithNoSecondOne(t *testing.T) {
 	handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
 	response := apitest.DispatchRequest(t, handler, http.MethodPatch, decisionPath, map[string]any{"state": "approved", "code": "ABCD-1234"}, "alice")
 	want := map[string]any{"record_id": "rec1", "state": "approved", "decided_at": "2026-11-19T00:00:00Z", "credential_id": "cred1"}
-	if got := apitest.DecodeBody[map[string]any](t, response); response.Code != http.StatusOK || !reflect.DeepEqual(got, want) {
+	if got := decidedMembers(t, response); response.Code != http.StatusOK || !reflect.DeepEqual(got, want) {
 		t.Errorf("the answer = %d %v, want 200 %v", response.Code, got, want)
 	}
 	if relayed := relayedTo(rig, decisionRelay("approved")); relayed != 0 {

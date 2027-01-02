@@ -65,12 +65,12 @@ func settles(decision string) routing.AuthorityRule {
 type DecideInput struct {
 	routing.Chain
 	ID   string `path:"id"`
-	Body Decision
+	Body CredentialRequestDecision
 }
 
 type DecideAnswer struct{ Body Decided }
 
-type Decision struct {
+type CredentialRequestDecision struct {
 	State  string    `json:"state" required:"true" enum:"approved,denied,dismissed"`
 	Code   *string   `json:"code" doc:"The confirmation code as the person typed it, for an approval and a denial. The broker checks it on both."`
 	Scopes *[]string `json:"scopes" doc:"The scopes that the approval of a Dispatch sign-in grants, of those it asked for; [] grants none. The approval of a box sign-in names approve alone. A machine login takes none, and no state but approved takes any."`
