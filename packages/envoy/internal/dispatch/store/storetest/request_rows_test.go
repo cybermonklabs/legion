@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -31,12 +32,16 @@ func laterTablesClosed() []string {
 func checkConnection(t *testing.T, statements ...string) (context.Context, *pgx.Conn) {
 	t.Helper()
 	ctx := testwait.Context(t)
+	p0 := time.Now()
 	database := Open(t)
+	probeSince("checkConnection Open", p0)
+	p0 = time.Now()
 	for _, statement := range statements {
 		if err := RunScript(ctx, database.Pool, statement); err != nil {
 			t.Fatalf("%s: %v", excerpt(statement), err)
 		}
 	}
+	probeSince("checkConnection statements", p0)
 	connection, err := database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -52,10 +57,12 @@ func prepared(t *testing.T, ctx context.Context, conn *pgx.Conn) (pgx.Tx, checkC
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(ctx)) })
+	p0 := time.Now()
 	catalog, err := prepareTables(ctx, tx, nil)
 	if err != nil {
 		t.Fatalf("prepare the tables: %v", err)
 	}
+	probeSince("prepared prepareTables", p0)
 	return tx, catalog
 }
 

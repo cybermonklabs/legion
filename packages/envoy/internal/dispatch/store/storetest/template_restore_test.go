@@ -22,7 +22,11 @@ import (
 // arms its guarded restore bound and the build succeeds after the delayed restore.
 func TestATemplateBuildOutlastsTheRunnersOneSecondRestoreBound(t *testing.T) {
 	t.Parallel()
-	config, err := pgxpool.ParseConfig(Empty(t))
+	p0 := time.Now()
+	empty := Empty(t)
+	probeSince("template Empty", p0)
+	p0 = time.Now()
+	config, err := pgxpool.ParseConfig(empty)
 	if err != nil {
 		t.Fatalf("parse the empty database's pool configuration: %v", err)
 	}
@@ -56,11 +60,15 @@ func TestATemplateBuildOutlastsTheRunnersOneSecondRestoreBound(t *testing.T) {
 	default:
 		t.Fatalf("the template migration returned before its first session restore: %v", <-result)
 	}
+	probeSince("template to first restore", p0)
+	p0 = time.Now()
 	testwait.Span(t, 2*time.Second, "the restore must run past pgmigrate's one-second cleanup bound on the wall clock, which no event visible to the test marks")
 	release()
+	p0 = time.Now()
 	if err := testwait.Receive(t, "the template migration to finish", result); err != nil {
 		t.Fatalf("migrate the template: %v", err)
 	}
+	probeSince("template after release", p0)
 }
 
 // firstRestoreGate holds the first deferred restore of session_authorization until release

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -943,10 +944,15 @@ func proveOwnerFunctions(ctx context.Context, conn *pgx.Conn, proofs map[string]
 		return nil, fmt.Errorf("begin the catalogue proof transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	p0 := time.Now()
 	catalog, err := prepareTables(ctx, tx, nil)
 	if err != nil {
 		return nil, err
 	}
+	probeSince("proveOwnerFunctions prepareTables", p0)
+	p0 = time.Now()
+	proven := 0
+	defer func() { probeSince(fmt.Sprintf("proveOwnerFunctions loop proven=%d", proven), p0) }()
 	var faults []OwnerFunctionFault
 	for _, key := range slices.Sorted(maps.Keys(catalog.bodies)) {
 		body := catalog.bodies[key]
@@ -987,6 +993,7 @@ func proveOwnerFunctions(ctx context.Context, conn *pgx.Conn, proofs map[string]
 			continue
 		}
 		required := slices.DeleteFunc(unionSorted(tables, proof.Tables), func(table string) bool { return proof.Unread[table] != "" })
+		proven++
 		fnFaults, err := proveOneOwnerFunction(ctx, tx, body.Name, required, proof, catalog)
 		if err != nil {
 			return nil, err

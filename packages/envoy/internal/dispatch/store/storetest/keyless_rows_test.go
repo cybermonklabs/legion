@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -127,6 +128,7 @@ func TestAFullMemberReachesARowWithoutKeysOnEveryTableAndALimitedMemberOnNone(t 
 	t.Parallel()
 	ctx, conn := checkConnection(t)
 	tx, catalog := prepared(t, ctx, conn)
+	p0 := time.Now()
 
 	rows, err := tx.Query(ctx, requestTables, store.RequestRole)
 	if err != nil {
@@ -156,6 +158,8 @@ func TestAFullMemberReachesARowWithoutKeysOnEveryTableAndALimitedMemberOnNone(t 
 		tables = append(tables, table)
 	}
 
+	probeSince(fmt.Sprintf("keyless list+empty tables=%d", len(tables)), p0)
+	p0 = time.Now()
 	var projects []string
 	if err := tx.QueryRow(ctx, `select array_agg(key order by key) from public.projects`).Scan(&projects); err != nil {
 		t.Fatal(err)
@@ -180,6 +184,8 @@ func TestAFullMemberReachesARowWithoutKeysOnEveryTableAndALimitedMemberOnNone(t 
 		}
 	}
 
+	probeSince("keyless full+limited", p0)
+	p0 = time.Now()
 	demanding := slices.DeleteFunc(slices.Clone(tables), func(table requestTable) bool {
 		return !table.ReadDemandsKeys && !table.InsertDemandsKeys
 	})
@@ -194,6 +200,8 @@ func TestAFullMemberReachesARowWithoutKeysOnEveryTableAndALimitedMemberOnNone(t 
 			t.Errorf("%s: a full member reaches %+v of the rows without keys that copy words, want %+v", table.Name, got, want)
 		}
 	}
+	probeSince(fmt.Sprintf("keyless demanding n=%d", len(demanding)), p0)
+	p0 = time.Now()
 	for _, control := range []struct{ policy, relation, clause, demand string }{
 		{store.RowSecurityPolicyName, "going_request_sources", "using", `target_project_keys is not null`},
 		{"dispatch_search_opened_hits_insert", "search_opened_hits", "with check", `maker_key = 'person:' || (select public.dispatch_viewer_person())`},
@@ -219,6 +227,9 @@ func TestAFullMemberReachesARowWithoutKeysOnEveryTableAndALimitedMemberOnNone(t 
 		}
 	}
 
+	probeSince("keyless controls", p0)
+	p0 = time.Now()
+	defer probeSince("keyless misses", p0)
 	if _, err := tx.Exec(ctx, `update public.projects set visibility = 'private' where key = $1`, projects[0]); err != nil {
 		t.Fatal(err)
 	}

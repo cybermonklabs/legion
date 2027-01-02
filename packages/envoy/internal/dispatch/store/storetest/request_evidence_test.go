@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -139,7 +140,11 @@ func TestTheEvidenceOfAFunctionHoldsItsArgumentsAndReads(t *testing.T) {
 	SkipWithoutDatabase(t)
 	directory := t.TempDir()
 
-	if passed, exits, output := evidenceChild(t, "TestTheEvidenceOfAFunctionChild", directory, functionEvidenceChildEnv+"=1"); !passed || exits != 0 {
+	p0 := time.Now()
+	passed, exits, output := evidenceChild(t, "TestTheEvidenceOfAFunctionChild", directory, functionEvidenceChildEnv+"=1")
+	probeSince("evidence child", p0)
+	t.Logf("PROBE child output:\n%s", output)
+	if !passed || exits != 0 {
 		t.Fatalf("the child ended with %d, its test passed: %t, want a pass and 0:\n%s", exits, passed, output)
 	}
 
@@ -165,5 +170,10 @@ func TestTheEvidenceOfAFunctionChild(t *testing.T) {
 	if os.Getenv(functionEvidenceChildEnv) == "" {
 		t.Skip(functionEvidenceChildEnv + " is not set: this test is the child of TestTheEvidenceOfAFunctionHoldsItsArgumentsAndReads")
 	}
-	sentOwnerRunControls(t).LostIndexes(t, issuesToSearch, ownerRunControls)
+	p0 := time.Now()
+	sent := sentOwnerRunControls(t)
+	probeSince("evidence child sentOwnerRunControls", p0)
+	p0 = time.Now()
+	sent.LostIndexes(t, issuesToSearch, ownerRunControls)
+	probeSince("evidence child LostIndexes", p0)
 }

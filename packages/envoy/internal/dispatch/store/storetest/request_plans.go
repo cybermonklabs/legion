@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -75,6 +76,7 @@ var judgementSettings = []string{
 const onePrivateProject = `update public.projects set visibility = 'private' where key = (select min(key) from public.projects)`
 
 func prepareTables(ctx context.Context, tx pgx.Tx, rows []string) (checkCatalog, error) {
+	p0 := time.Now()
 	for _, sql := range rows {
 		if _, err := tx.Exec(ctx, sql); err != nil {
 			return checkCatalog{}, fmt.Errorf("store the test's rows: %w", err)
@@ -85,14 +87,20 @@ func prepareTables(ctx context.Context, tx pgx.Tx, rows []string) (checkCatalog,
 			return checkCatalog{}, fmt.Errorf("check the test's rows: %w", err)
 		}
 	}
+	probeSince("prepareTables rows", p0)
+	p0 = time.Now()
 	oneRow, err := oneRowTables(ctx, tx)
 	if err != nil {
 		return checkCatalog{}, err
 	}
+	probeSince("prepareTables oneRowTables", p0)
+	p0 = time.Now()
 	protected, err := seedProtectedTables(ctx, tx, oneRow)
 	if err != nil {
 		return checkCatalog{}, err
 	}
+	probeSince("prepareTables seedProtectedTables", p0)
+	p0 = time.Now()
 	if _, err := tx.Exec(ctx, onePrivateProject); err != nil {
 		return checkCatalog{}, fmt.Errorf("make one project private: %w", err)
 	}
@@ -107,9 +115,12 @@ func prepareTables(ctx context.Context, tx pgx.Tx, rows []string) (checkCatalog,
 	if err := tx.QueryRow(ctx, catalogNames, store.RequestRole).Scan(&catalog.partial, &catalog.projects, &catalog.policies, &catalog.closed, &catalog.closedRevoked); err != nil {
 		return checkCatalog{}, fmt.Errorf("read the partial indexes, the projects and the policies: %w", err)
 	}
+	probeSince("prepareTables private+large+names", p0)
+	p0 = time.Now()
 	if catalog.bodies, err = readBodies(ctx, tx); err != nil {
 		return checkCatalog{}, err
 	}
+	probeSince("prepareTables readBodies", p0)
 	for _, setting := range judgementSettings {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			return checkCatalog{}, fmt.Errorf("%s: %w", setting, err)

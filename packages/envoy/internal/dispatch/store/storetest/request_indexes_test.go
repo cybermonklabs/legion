@@ -1524,7 +1524,10 @@ func TestAStatementOfATransactionNamesWhoSentIt(t *testing.T) {
 
 func TestPromotingATestStatementToAProductionSenderKeepsProductionPlaceAndArguments(t *testing.T) {
 	t.Parallel()
+	p0 := time.Now()
 	request := requestStoreWithOwnerRunControls(t)
+	probeSince("promoting requestStoreWithOwnerRunControls", p0)
+	p0 = time.Now()
 	ctx, sent := WithOwnRequestStatements(requestContext(t.Context()))
 	testRouted := store.WithOwnerRules(ctx, silentRoute, nil)
 	prodRouted := store.WithOwnerRules(ctx, sendingRoute, nil)
@@ -1571,7 +1574,10 @@ func TestPromotingATestStatementToAProductionSenderKeepsProductionPlaceAndArgume
 		}
 	}
 
+	probeSince("promoting calls", p0)
+	p0 = time.Now()
 	report := sent.judge(t, []string{issuesToSearch, ownerRunControls})
+	probeSince("promoting judge", p0)
 	if got := faultsOf(report.faults, "arch_good"); len(got) != 0 {
 		t.Errorf("arch_good answered %v, want no fault: production argument %q must not be lost or poisoned by the earlier test call", got, searchedWord)
 	}

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -84,14 +85,19 @@ func pullRequestOf(fullName, id string) contracts.Envelope {
 }
 
 func TestLegionReaderReadsNoCICopyOfAPrivateRepository(t *testing.T) {
+	p0 := time.Now()
+	mark := func(label string) { t.Logf("PROBE %s %.3fs", label, time.Since(p0).Seconds()); p0 = time.Now() }
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	mark("start")
 	ctx := t.Context()
 	applied, err := telemetrytest.MigrateBefore(ctx, store.Client(telemetrytest.Schema), namedRepositoryVersion)
 	if err != nil {
 		t.Fatalf("apply the migrations before %d: %v", namedRepositoryVersion, err)
 	}
+	mark("MigrateBefore")
 	t.Logf("the store before the fix: migrations %v", applied)
 	store.GrantReaders(t)
+	mark("GrantReaders")
 	if err := store.Client(telemetrytest.Admin).Exec(ctx, mainGithubDeliveriesPublic); err != nil {
 		t.Fatalf("control: make events.github_deliveries_public as main made it: %v", err)
 	}
@@ -116,7 +122,9 @@ func TestLegionReaderReadsNoCICopyOfAPrivateRepository(t *testing.T) {
 		return store.Query(t, telemetrytest.Reader, "SELECT arraySort(groupArray(event_id)) FROM events.github_deliveries_public")
 	}
 
+	mark("view+snapshot+insert")
 	before := seen()
+	mark("seen before")
 	for _, leaked := range []string{"'private-copy'", "'private-marker'", "'installation'"} {
 		if !strings.Contains(before, leaked) {
 			t.Errorf("control: before the fix legion_reader reads %s, without %s, so the check cannot fail", before, leaked)
@@ -130,11 +138,17 @@ func TestLegionReaderReadsNoCICopyOfAPrivateRepository(t *testing.T) {
 	if applied := migrateThrough(t, store, namedRepositoryVersion); !slices.Equal(applied, []int{namedRepositoryVersion}) {
 		t.Fatalf("the fix's run applied %v, want %d alone", applied, namedRepositoryVersion)
 	}
+	mark("migrateThrough")
+	t.Cleanup(func() { mark("cleanup reader stop") })
 	store.StartReader(t)
+	mark("StartReader")
+	t.Cleanup(func() { mark("body end") })
 	insert(telemetrytest.Connect, ciCopyOf(t, "check_suite", "Acme/Private", "private-copy-after", false), ciCopyOf(t, "check_run", "Acme/Private", "private-marker-after", true),
 		ciCopyOf(t, "check_suite", "acme/public", "public-copy-after", false), ciCopyOf(t, "check_run", "acme/public", "public-marker-after", true))
 
+	mark("insert after")
 	named := store.Query(t, telemetrytest.Admin, "SELECT event_id, repository, named_repository FROM events.github_deliveries FINAL ORDER BY event_id")
+	mark("named query")
 	want := strings.Join([]string{
 		"installation\t\t",
 		"private-copy\t\tacme/private", "private-copy-after\t\tacme/private",
@@ -188,7 +202,10 @@ func TestLegionReaderReadsAPublicRepositorysDeliveriesAlone(t *testing.T) {
 // The first snapshot row opens the public views, and their first form shows the CI copies of a
 // private repository.
 func TestAStoreWithoutASnapshotShowsNoPrivateRowWhileItsMigrationsWait(t *testing.T) {
+	p0 := time.Now()
+	mark := func(label string) { t.Logf("PROBE %s %.3fs", label, time.Since(p0).Seconds()); p0 = time.Now() }
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	mark("start")
 	ctx := t.Context()
 	if applied, err := telemetrytest.MigrateBefore(ctx, store.Client(telemetrytest.Schema), secondMigration); err != nil || len(applied) != 1 {
 		t.Fatalf("a new store whose second migration waits applied %v, %v; want the first migration alone", applied, err)
@@ -214,7 +231,9 @@ func TestAStoreWithoutASnapshotShowsNoPrivateRowWhileItsMigrationsWait(t *testin
 		return store.Query(t, telemetrytest.Reader, "SELECT arraySort(groupArray(event_id)) FROM events.github_deliveries_public")
 	}
 
+	mark("first migration+grant+insert")
 	pass("while the second migration waits", false, 0)
+	mark("pass 1")
 	if got := seen(); got != "[]" {
 		t.Errorf("after a pass while the second migration waits, legion_reader reads %s, want no row", got)
 	}
@@ -222,8 +241,11 @@ func TestAStoreWithoutASnapshotShowsNoPrivateRowWhileItsMigrationsWait(t *testin
 	if got := seen(); !strings.Contains(got, "'private-copy'") || !strings.Contains(got, "'private-marker'") {
 		t.Errorf("control: with the views open in their first form legion_reader reads %s, without the private repository's CI copies, so the check cannot fail", got)
 	}
+	mark("seen+pass 2+seen")
 	migrateThrough(t, store, namedRepositoryVersion)
+	mark("migrateThrough")
 	pass("on a store that holds a snapshot", false, 0)
+	mark("pass 3")
 	if got := seen(); got != "['public-pr']" {
 		t.Errorf("after the migrations legion_reader reads %s, want the public repository's row alone", got)
 	}

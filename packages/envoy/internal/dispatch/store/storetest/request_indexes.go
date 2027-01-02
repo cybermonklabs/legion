@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -427,6 +428,7 @@ func judgeRequestStatements(ctx context.Context, statements []requestStatement, 
 }
 
 func askClone(ctx context.Context, template string, statements []requestStatement, rows []string, end time.Time, bounded bool) (askedStatements, error) {
+	probeClone := time.Now()
 	name, err := runDatabaseName(testDatabasePrefix)
 	if err != nil {
 		return askedStatements{}, err
@@ -456,6 +458,7 @@ func askClone(ctx context.Context, template string, statements []requestStatemen
 		return askedStatements{}, fmt.Errorf("connect to the request index check's database: %w", err)
 	}
 	defer closeWithin(conn)
+	probeSince("askClone clone+settings+connect", probeClone)
 	return askDatabase(ctx, conn, statements, rows)
 }
 
@@ -481,22 +484,34 @@ func beginCheck(ctx context.Context, conn *pgx.Conn) (pgx.Tx, error) {
 	return conn.BeginTx(ctx, pgx.TxOptions{BeginQuery: "begin; set local idle_in_transaction_session_timeout = 0"})
 }
 
+func probeSince(label string, start time.Time) {
+	fmt.Fprintf(os.Stderr, "PROBE %s %.3fs\n", label, time.Since(start).Seconds())
+}
+
 func askDatabase(ctx context.Context, conn *pgx.Conn, statements []requestStatement, rows []string) (askedStatements, error) {
+	probeStart := time.Now()
+	defer probeSince(fmt.Sprintf("askDatabase total n=%d", len(statements)), probeStart)
 	tx, err := beginCheck(ctx, conn)
 	if err != nil {
 		return askedStatements{}, fmt.Errorf("begin the check's transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	asked := askedStatements{server: conn.PgConn().ParameterStatus("server_version")}
+	p0 := time.Now()
 	if asked.catalog, err = prepareTables(ctx, tx, rows); err != nil {
 		return askedStatements{}, err
 	}
+	probeSince("askDatabase prepareTables", p0)
+	p0 = time.Now()
 	if asked.proved, asked.notApplicable, err = proveControls(ctx, tx, asked.catalog); err != nil {
 		return askedStatements{}, err
 	}
+	probeSince("askDatabase proveControls", p0)
+	p0 = time.Now()
 	if asked.answers, err = askStatements(ctx, tx, statements, asked.catalog, true); err != nil {
 		return askedStatements{}, err
 	}
+	probeSince("askDatabase askStatements", p0)
 	if evidenceDirectory() != "" {
 		if asked.settings, err = evidenceSettings(ctx, tx); err != nil {
 			return askedStatements{}, err
