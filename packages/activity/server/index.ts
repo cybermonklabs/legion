@@ -56,7 +56,18 @@ const backgroundSteadyMs = 60_000;
 /** The file that the service's child processes run, and the surfaces that every process serves. */
 export type ServiceEntry = { path: string; surfaces: readonly SurfaceModule[] };
 
-export async function start(env: NodeJS.ProcessEnv = process.env, entry?: ServiceEntry) {
+/** What a test may change in a service it starts. */
+export type StartOptions = {
+  /** The wait before a background surface process that stopped starts again, after `failures`
+   * stops in a row. */
+  backgroundRestartMs?: (failures: number) => number;
+};
+
+export async function start(
+  env: NodeJS.ProcessEnv = process.env,
+  entry?: ServiceEntry,
+  { backgroundRestartMs = restartDelayMs }: StartOptions = {}
+) {
   checkSurfaceLauncher();
   const settings = config.parse(env);
   const web = resolve(settings.ACTIVITY_WEB_DIST);
@@ -187,7 +198,7 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
         if (lifetime.signal.aborted) return;
         const inRow = performance.now() - startedAt < backgroundSteadyMs ? failures + 1 : 1;
         console.error("An Activity background process stopped.", name);
-        setTimeout(() => runInBackground(name, inRow), restartDelayMs(inRow)).unref();
+        setTimeout(() => runInBackground(name, inRow), backgroundRestartMs(inRow)).unref();
       });
     };
     for (const { name } of registry.backgroundProcesses()) runInBackground(name);

@@ -1,9 +1,16 @@
+import { afterEach } from "bun:test";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { defineRoute, type Route } from "../../http";
 import { openReadModel } from "../../model";
-import { type ReadLane, serveReads } from "../../read-pool";
+import {
+  type ReadLane,
+  type ReadPool,
+  type ReadPoolOptions,
+  serveReads,
+  startReadPool,
+} from "../../read-pool";
 import { fixtureRoutes } from "../../read-pool.fixture";
 import type { StoreReader } from "../../sources/store";
 import { routes } from "./index";
@@ -65,6 +72,33 @@ export function laneReader(config: LaneConfig) {
       stdio: ["ignore", "inherit", "inherit"],
       ipc: (message) => receive(message),
     });
+}
+
+/**
+ * Starts read pools that close when their row ends, also when Bun ends the row at its timeout
+ * without its `finally`. A pool left open starts its workers again after the row, and once the
+ * row's directory is removed each new worker fails to open the read model, for the rest of the
+ * run. Call it at the top of the test file, before `temporaryDirectories`: Bun runs `afterEach`
+ * hooks in the order they were made, so each pool closes before its directory is removed.
+ */
+export function lanePools(): (options: Omit<ReadPoolOptions, "signal">) => Promise<ReadPool> {
+  const open: { stop: AbortController; start: Promise<ReadPool> }[] = [];
+  afterEach(async () => {
+    const rows = open.splice(0);
+    // The abort ends a start that still waits for its first loaded worker, and stops its workers.
+    for (const row of rows) row.stop.abort();
+    await Promise.allSettled(rows.map(({ start }) => start.then((pool) => pool.close())));
+  });
+  return (options) => {
+    const stop = new AbortController();
+    const start = startReadPool({ ...options, signal: stop.signal });
+    open.push({ stop, start });
+    // A start aborted at the row's end leaves the ended row waiting: Bun would report its error
+    // between tests.
+    return start.catch((cause) =>
+      stop.signal.aborted ? new Promise<never>(() => {}) : Promise.reject(cause)
+    );
+  };
 }
 
 if (import.meta.main) {
