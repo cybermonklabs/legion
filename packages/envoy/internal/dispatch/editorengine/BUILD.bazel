@@ -1,0 +1,142 @@
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
+load("//bazel/bun:defs.bzl", "bun_build")  # keep
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_inner", "go_tagged_test", "go_test")
+
+# gazelle:build_tags editorengine
+
+# keep
+config_setting(
+    name = "linked",
+    constraint_values = ["@platforms//os:linux"],
+    flag_values = {
+        "@rules_go//go/config:pure": "False",
+        "@rules_go//go/config:tags": "editorengine",
+    },
+)
+
+# keep
+bun_build(
+    name = "answers",
+    srcs = [
+        "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+        "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",
+        "//packages/envoy/internal/dispatch/pmdoc:testdata/splices.json",
+        "//packages/proof-editor:scripts/build-engine-bundle.ts",
+        "//packages/proof-editor:scripts/engine-answers.ts",
+        "//packages/proof-editor:srcs",
+    ],
+    command = [
+        "sh",
+        "-euc",
+        "bun scripts/build-engine-bundle.ts --out engine.js; bun scripts/engine-answers.ts --engine engine.js --out answers/answers.json ../envoy/internal/dispatch/pmdoc/testdata/fixtures.json ../envoy/internal/dispatch/pmdoc/testdata/splices.json",
+    ],
+    directory = "packages/proof-editor",
+    out_dir = "answers",
+)
+
+go_library(
+    name = "editorengine",
+    srcs = [
+        "engine.go",
+        "engine_stub.go",
+        "engine_v8.go",
+        "instance.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/editorengine",
+    visibility = ["//packages/envoy:__subpackages__"],
+    # keep
+    deps = select({
+        ":linked": [
+            "//packages/envoy/internal/dispatch/editorengine/bundle",
+            "@com_github_tommie_v8go//:v8go",
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+go_test(
+    name = "editorengine_test",
+    size = "small",
+    srcs = [
+        "answers_test.go",
+        "engine_test.go",
+        "limits_test.go",
+    ],
+    embed = [":editorengine"],
+    shards = 1,  # keep
+    # keep
+    deps = select({
+        ":linked": [
+            "//packages/envoy/internal/dispatch/editorengine/bundle",
+            "//packages/envoy/internal/dispatch/pmdoc",
+            "//packages/envoy/internal/testwait",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+# keep
+go_tagged_test(
+    name = "editorengine_v8_test",
+    timeout = "short",
+    of = "editorengine_test",
+    data = [":answers"],
+    tag = "editorengine",
+    tags = [
+        "cpu:4",
+        "resources:memory:5500",
+    ],
+)
+
+# keep
+go_tagged_inner(
+    name = "faults_program",
+    of = "editorengine_test",
+    data = [],
+    standalone = True,
+    tag = "editorengine",
+)
+
+_FAULTS = {
+    "one-limit-per-instance": (
+        "TestEnginesShareTheRoomOfTheProcess",
+        "7 instances of 128 MiB, which can hold 3.5 GiB, are taken",
+    ),
+    "passed-memory-limit-not-reported": (
+        "TestEveryInstancePassesItsMemoryLimitAtOneTime/one_parse_that_passes_the_limit",
+        "past its memory limit answers \"5592405\", <nil>",
+    ),
+    "stopped-instance-not-replaced": (
+        "TestAStoppedInstanceIsReplacedWithNoCallThatWaitsForIt",
+        "no instance took the place of the stopped one, and no call asked for it",
+    ),
+    "turbofan-on": (
+        "TestAHeapStaysInItsRoomUntilItsCallEnds",
+        "a call ends when its list holds 762 MiB, and its memory limit is 128 MiB",
+    ),
+}
+
+# keep
+[go_control_run_test(
+    name = "control_" + fault.replace("-", "_"),
+    size = "small",
+    timeout = "short",
+    deadline = 60,
+    filter = filter,
+    library = ":editorengine",
+    message = message,
+    patch = "faults/" + fault + ".patch",
+    services = [],
+    test = ":faults_program",
+) for fault, (filter, message) in _FAULTS.items()]
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    timeout = "short",
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/internal/dispatch/editorengine/faults/"],
+    runs = [":control_" + fault.replace("-", "_") for fault in _FAULTS],
+)

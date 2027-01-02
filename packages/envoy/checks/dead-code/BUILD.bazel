@@ -37,6 +37,8 @@ _PENDING = [
     "internal/dispatch/model",
     # keep: mergewindow
     "internal/dispatch/mergebot",
+    # keep: editor-code
+    "internal/dispatch/editorengine",
     # keep: server-command
     # keep: api
     # keep: apirefusal
@@ -46,6 +48,7 @@ _PROGRAMS = [
     "cmd/architecture-check",
     "cmd/ci-report",
     "cmd/dispatch",
+    "cmd/dispatch-seed",
     "cmd/event-jobs",
     "cmd/merge-bot-check",
     "cmd/merge-groups",

@@ -52,6 +52,9 @@ RUN bun run gen:go:envoy-web
 WORKDIR /repo/packages/dispatch
 ARG DISPATCH_TEST_HOOKS=
 RUN DISPATCH_TEST_HOOKS="$DISPATCH_TEST_HOOKS" bun run build:web
+WORKDIR /repo/packages/proof-editor
+RUN bun scripts/build-engine-bundle.ts --out /engine/engine.js \
+    && bun scripts/engine-answers.ts --engine /engine/engine.js --out /engine/start.json
 
 FROM docker.io/library/golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 
@@ -60,6 +63,27 @@ WORKDIR /src
 ENV GOPROXY=https://proxy.golang.org|direct
 
 RUN apk add --no-cache bash git
+
+ARG ZIG_VERSION=0.17.1
+RUN set -eu; \
+    machine="$(uname -m)"; \
+    case "$machine" in \
+      x86_64) sum=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a ;; \
+      aarch64) sum=a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795 ;; \
+      *) echo "no Zig archive is pinned for $machine" >&2; exit 1 ;; \
+    esac; \
+    archive="zig-$machine-linux-$ZIG_VERSION.tar.xz"; \
+    for from in https://ziglang.org/download/$ZIG_VERSION https://pkg.hexops.org/zig; do \
+      if wget -q -T 60 -O /tmp/zig.tar.xz "$from/$archive" && echo "$sum  /tmp/zig.tar.xz" | sha256sum -c -; then break; fi; \
+    done; \
+    echo "$sum  /tmp/zig.tar.xz" | sha256sum -c -; \
+    mkdir /opt/zig; \
+    tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1; \
+    rm /tmp/zig.tar.xz; \
+    for tool in cc c++; do \
+      printf '#!/bin/sh\nexec /opt/zig/zig %s -target %s-linux-gnu.2.36 "$@"\n' "$tool" "$machine" > "/usr/local/bin/zig-$tool"; \
+      chmod +x "/usr/local/bin/zig-$tool"; \
+    done
 
 COPY scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh /usr/local/bin/
 COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
@@ -73,10 +97,11 @@ COPY dispatch /dispatch/
 RUN cd infra && go work init . ..
 COPY --from=web /repo/packages/envoy/internal/contracts/generated.go ./internal/contracts/generated.go
 COPY --from=web /repo/packages/envoy/listenerwire/envelope_generated.go ./listenerwire/envelope_generated.go
+COPY --from=web /engine/ ./internal/dispatch/editorengine/bundle/
 
 COPY --from=web /repo/packages/dispatch/web/dist/THIRD_PARTY_NOTICES.txt /tmp/dispatch-web-notices
 RUN mkdir -p /out \
-    && CGO_ENABLED=0 go-third-party-notices.sh /tmp/go-notices \
+    && CGO_ENABLED=1 CC=zig-cc CXX=zig-c++ CGO_CXXFLAGS='-O2 -g -nostdinc++' GOFLAGS=-tags=editorengine,netgo,osusergo go-third-party-notices.sh /tmp/go-notices \
       ./cmd/listener ./cmd/envoy-probe ./cmd/envoy-follow ./cmd/envoy-admin ./cmd/dispatch ./cmd/cipherd ./cmd/cipher ./cmd/event-jobs ./cmd/role-service ./cmd/audit-reader ./cmd/catchup ./cmd/fanout ./cmd/merge-bot-fault-proxy \
     && (cd infra && CGO_ENABLED=0 go-third-party-notices.sh /tmp/infra-notices ./cmd/envoy-infra) \
     && assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES \
@@ -101,8 +126,8 @@ RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0
     && go version -m /out/envoy-follow | grep -F -- "buildversion.commit=${LEGION_COMMIT}" >/dev/null \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "$build" -o /out/envoy-admin ./cmd/envoy-admin \
-    && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
-    go build -ldflags "-X main.buildCommit=${LEGION_COMMIT} $build" -o /out/envoy-dispatch ./cmd/dispatch \
+    && CGO_ENABLED=1 CC=zig-cc CXX=zig-c++ CGO_CXXFLAGS='-O2 -g -nostdinc++' CGO_LDFLAGS='-O2 -g -nostdlib++ -lunwind' GOOS=linux GOARCH=$(go env GOARCH) \
+    go build -tags editorengine,netgo,osusergo -ldflags "-X main.buildCommit=${LEGION_COMMIT} $build" -o /out/envoy-dispatch ./cmd/dispatch \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "-X main.buildCommit=${LEGION_COMMIT} $build" -o /out/envoy-broker ./cmd/cipherd \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
