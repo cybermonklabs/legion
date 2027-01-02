@@ -2904,8 +2904,8 @@ describe("a person's message", () => {
       world.replyRoute = route;
       await route.during(() => answered(world, target, from));
       const request = {
-        path: `/api/v1/messages/${POST}/reply?follow_up=true`,
-        key: [...world.keys][0] ?? "no key",
+        path: `/api/v2/messages/${POST}/replies?follow_up=true`,
+        key: `${[...world.keys][0] ?? "no key"}:v2`,
         body: { actor: { kind: "session", id: SESSION }, attempt: 1, body: COMMAND_NOT_RUN },
       };
       expect(world.keys.size).toBe(1);
@@ -2922,7 +2922,7 @@ describe("a person's message", () => {
     await route.during(() => answered(world, "old-b", "old-b", ["why?", "btw"]));
     expect(route.requests.map(({ path, body }) => ({ path, body }))).toEqual([
       {
-        path: `/api/v1/messages/${POST}/reply?follow_up=true`,
+        path: `/api/v2/messages/${POST}/replies?follow_up=true`,
         body: { actor: { kind: "session", id: SESSION }, attempt: 1, body: "answer to why?" },
       },
     ]);

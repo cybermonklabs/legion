@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  The client sends the answer to a delivery to Dispatch's `/api/v2`: `messageReply` and
+  `deliveryReply` for a message to `POST /api/v2/messages/{id}/replies`, `deliveryReply` for the
+  comment of an issue or a document to `POST /api/v2/comments/{id}/replies`, and `directReply` and
+  `deliveryReply` for a direct post to `POST /api/v2/comments/{id}/direct-replies`.
+  `acceptMessageDelivery` sends `PUT /api/v2/messages/{id}/deliveries/{attempt}/state` with the
+  state `accepted`. The answer can carry `already_accepted: true`: an earlier request of the session
+  accepted the attempt.
+  `dispatch message --in-reply-to` and `dispatch comment --reply-to` print what they printed before.
+  Only an error line that names the request shows the new address.
+time: 2027-01-02T03:40:00Z
+custom:
+  Issue: INFRA-10465

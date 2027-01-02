@@ -5,8 +5,10 @@ import {
   DISPATCH_ASKS_HEADER,
   type GraphEdge,
   type GraphNode,
+  IDEMPOTENCY_KEY_HEADER,
   type IssueSummary,
   type ItemBlocks,
+  NO_ROUTE_RETRY_DELAYS_MS,
   type Sleep,
   sleep,
   TRANSACTION_OUTCOME_UNKNOWN,
@@ -2209,6 +2211,34 @@ test("a take with a first-handling proof sends its token at /api/v2, under its k
   }
 });
 
+test.each(["NO_ROUTE", "NOT_FOUND"])(
+  "an answer to a direct post that no build serves ends after its tries with the older build's words, under %s",
+  async (code) => {
+    const path = "/api/v2/comments/comment-1/direct-replies";
+    const sent: string[] = [];
+    const keys = new Set<string | null>();
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      sent.push(`${init?.method} ${new URL(String(input)).pathname}`);
+      keys.add(new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER));
+      return jsonResponse({ code, error: `no route for POST ${path}` }, 404);
+    }) as typeof fetch;
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl,
+      { sleep: noWait }
+    );
+
+    const error = await client
+      .directReply("comment-1", { body: "On it.", attempt: 1, actor }, { followUp: true })
+      .catch((thrown: unknown) => thrown);
+
+    expect(error).toBeInstanceOf(DispatchNoRouteError);
+    expect(sent).toEqual(Array(NO_ROUTE_RETRY_DELAYS_MS.length + 1).fill(`POST ${path}`));
+    expect(keys.size).toBe(1);
+  }
+);
+
 // If this test fails because it is brittle, delete it.
 test("a take whose check before its first send throws sends nothing", async () => {
   const { fetchImpl, requests } = fakeFetch([]);
@@ -2225,7 +2255,7 @@ test("a take whose check before its first send throws sends nothing", async () =
 for (const [name, noRoute, answered, take] of [
   [
     "a direct message's take",
-    "no route for POST /api/v1/messages/post-1/deliveries/1/accept",
+    "no route for PUT /api/v2/messages/post-1/deliveries/1/state",
     { message_id: "post-1", body: "Ship it.", delivery: "steer" },
     (client: DispatchClient, check: () => void) =>
       client.acceptMessageDelivery("post-1", 1, { actor }, check),

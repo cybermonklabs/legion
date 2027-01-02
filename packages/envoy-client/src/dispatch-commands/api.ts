@@ -76,6 +76,7 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
     commands: ["message", "issue-update"],
   },
   { method: "POST", pattern: "/api/v1/messages/{id}/reply", commands: ["message"] },
+  { method: "POST", pattern: "/api/v2/messages/{id}/replies", commands: ["message"] },
   {
     method: "POST",
     pattern: "/api/v1/agents/{session}/artifacts",
@@ -86,6 +87,7 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
     pattern: "/api/v2/agents/{session}/artifacts",
     commands: ["message", "comment"],
   },
+  { method: "POST", pattern: "/api/v2/comments/{id}/direct-replies", commands: ["comment"] },
   { method: "POST", pattern: "/api/v1/comments/{id}/direct-replies", commands: ["comment"] },
   { method: "POST", pattern: "/api/v2/agents/{session}/messages", commands: ["send-to-agent"] },
   { method: "POST", pattern: "/api/v1/artifacts/{id}/edits", commands: ["doc-edit"] },

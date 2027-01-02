@@ -300,7 +300,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "messageReply",
-    route: "POST /api/v1/messages/{id}/reply",
+    route: "POST /api/v2/messages/{id}/replies",
     call: (client) =>
       client.messageReply("message-1", { body: "A reply", attempt: 1, actor }, { followUp: true }),
     never: {
@@ -321,19 +321,19 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "deliveryReply",
-    route: "POST /api/v1/messages/{id}/reply",
+    route: "POST /api/v2/messages/{id}/replies",
     call: (client) =>
       client.deliveryReply("message", "message-1", { reason: "busy", attempt: 1, actor }),
   },
   {
     method: "deliveryReply",
-    route: "POST /api/v1/comments/{id}/reply",
+    route: "POST /api/v2/comments/{id}/replies",
     call: (client) =>
       client.deliveryReply("comment", "comment-1", { reason: "busy", attempt: 1, actor }),
   },
   {
     method: "acceptMessageDelivery",
-    route: "POST /api/v1/messages/{id}/deliveries/{attempt}/accept",
+    route: "PUT /api/v2/messages/{id}/deliveries/{attempt}/state",
     call: (client) => client.acceptMessageDelivery("message-1", 1, { actor }),
   },
   {
@@ -389,7 +389,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "directReply",
-    route: "POST /api/v1/comments/{id}/direct-replies",
+    route: "POST /api/v2/comments/{id}/direct-replies",
     call: (client) =>
       client.directReply("comment-1", { body: "A reply", attempt: 1, actor }, { followUp: true }),
     never: {
@@ -553,13 +553,13 @@ function strictPaths(schema: z.core.$ZodType, at: string): string[] {
   }
 }
 
-test("accept sends optional timing as flat fields on the existing v1 request", async () => {
-  const route = "POST /api/v1/messages/{id}/deliveries/{attempt}/accept";
+test("accept sends the state, and optional timing as flat fields", async () => {
+  const route = "PUT /api/v2/messages/{id}/deliveries/{attempt}/state";
   const sent: unknown[] = [];
   const fetchImpl = keyedLayer(async (input: Request | string | URL, init?: RequestInit) => {
     const request = new Request(input, init);
-    expect(request.method).toBe("POST");
-    expect(new URL(request.url).pathname).toBe("/api/v1/messages/message-1/deliveries/1/accept");
+    expect(request.method).toBe("PUT");
+    expect(new URL(request.url).pathname).toBe("/api/v2/messages/message-1/deliveries/1/state");
     sent.push(await request.json());
     return Response.json(
       routeAnswer(route, { message_id: "message-1", body: "Ship it.", delivery: "steer" })
@@ -574,7 +574,10 @@ test("accept sends optional timing as flat fields on the existing v1 request", a
   await client.acceptMessageDelivery("message-1", 1, { actor }, undefined, timing);
   await client.acceptMessageDelivery("message-1", 1, { actor });
 
-  expect(sent).toEqual([{ actor, ...timing }, { actor }]);
+  expect(sent).toEqual([
+    { state: "accepted", actor, ...timing },
+    { state: "accepted", actor },
+  ]);
 });
 
 describe("every keyed write reads Dispatch's declared answer as its row, by the key it names back", () => {

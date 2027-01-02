@@ -187,7 +187,7 @@ describe("a Stop meets a person's message that waits as a card", () => {
       const held = Promise.withResolvers<void>();
       let sent = 0;
       dispatch.answer = (url, init) => {
-        if (!url.pathname.endsWith("/reply")) return answer(url, init);
+        if (!url.pathname.endsWith("/replies")) return answer(url, init);
         sent += 1;
         return held.promise.then(() => answer(url, init) ?? Response.error());
       };
@@ -705,7 +705,7 @@ describe("a Stop says only what it knows", () => {
         const queued = "queued by Oh My Pi";
         const { inbox } = await bringTo(queued, host, 1, personMail(), RECORDED_MESSAGE);
         const lost = end === UNANSWERED ? loseAccept(dispatch, 2) : undefined;
-        const held = lost === undefined ? holdRequest(dispatch, "/accept") : undefined;
+        const held = lost === undefined ? holdRequest(dispatch, "/state") : undefined;
         const answerTake = (): void => {
           lost?.lose();
           held?.letGo();
@@ -1062,7 +1062,7 @@ describe("a Stop says only what it knows", () => {
         const label = `stop-command-asked-${isKilled}`;
         const host = await bootRecordedHost(label, new ConfirmedJournal(), { cwd, dispatch });
         await host.startTurn();
-        const held = holdRequest(dispatch, "/accept");
+        const held = holdRequest(dispatch, "/state");
         const inbox = host.relay(1, raw);
         await until("Dispatch to be asked for the command", rowProbe(held.isAsked));
 
@@ -1444,7 +1444,7 @@ describe("a Stop says only what it knows", () => {
       expect(host.settled(inbox)).toEqual(["done"]);
       expect(withdrawn()).toEqual([]);
       expect(host.dispatch.replies.map(({ path }) => path)).toEqual([
-        `/api/v1/messages/${RECORDED_MESSAGE}/reply`,
+        `/api/v2/messages/${RECORDED_MESSAGE}/replies`,
       ]);
 
       const again = host.relay(1, raw, { delivered: 2 });

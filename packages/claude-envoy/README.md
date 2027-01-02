@@ -238,7 +238,7 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   terminal. This needs a hook of more than about 10 seconds, and ends once the mod has the id.
 - A targeted Dispatch delivery the shared renderer rejects is never shown to the model: when it
   names a message, the server posts `Invalid Dispatch targeted delivery frame` to
-  `POST /api/v1/messages/{id}/reply` so the attempt fails visibly; otherwise it is logged and dropped.
+  `POST /api/v2/messages/{id}/replies` so the attempt fails visibly; otherwise it is logged and dropped.
 - A resumed server rebuilds the interests its session id already registered. `envoy_list` reports
   the union of live NATS subscriptions and registry interests with each topic's `source` (`live`,
   `registry`, `both`).

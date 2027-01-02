@@ -1,4 +1,8 @@
-import { DELIVERY_DUPLICATE_WINDOW_MS, USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/contracts";
+import {
+  DELIVERY_DUPLICATE_WINDOW_MS,
+  IDEMPOTENCY_KEY_REUSED,
+  USER_TURN_ACCEPT_TIMEOUT_MS,
+} from "@legion/contracts";
 import { AGENT_STREAM_LIMITS } from "@legion/contracts/agent-stream";
 import { lazySchema } from "@legion/contracts/lazy-schema";
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
@@ -6,6 +10,7 @@ import type { DispatchDelivery } from "@legion/envoy-client/delivery";
 import {
   type DispatchClient,
   DispatchServiceError,
+  DispatchWriteLandedError,
   refusedForGood,
 } from "@legion/envoy-client/dispatch-http";
 import { messageFor } from "@legion/envoy-client/errors";
@@ -26,6 +31,8 @@ import { z } from "zod";
 import {
   type AcceptedUserTurnDelivery,
   acceptUserTurn,
+  isUserTurnCandidate,
+  takeRefusal,
   type UserTurnAcceptFrame,
   type UserTurnAcceptOptions,
   type UserTurnRefusal,
@@ -245,12 +252,26 @@ export function isBeforeStop(madeAt: number | undefined, stoppedAt: number | und
 function mayHideAStop(refusal: UserTurnRefusal, options: StopAwareAcceptOptions): boolean {
   if (refusal.reason === "handled")
     return isBeforeStop(options.rendered.envelope?.issued_at, options.stoppedAt());
+  if (refusal.reason === "already-accepted") return true;
   if (refusal.reason !== "failed") return false;
   const { error } = refusal;
   return refusedForGood(error)
     ? error instanceof DispatchServiceError && Object.hasOwn(MAY_HIDE_A_STOP, error.code)
     : options.frame?.late !== false ||
         isBeforeStop(options.rendered.envelope?.issued_at, options.stoppedAt());
+}
+
+function needsClient(dispatch: DispatchSource): DispatchSource {
+  return async (timeoutMs) => {
+    const client = await dispatch(timeoutMs);
+    if (client === undefined) throw new Error("the session no longer has Dispatch settings");
+    return client;
+  };
+}
+
+function takenBefore(delivery: DispatchDelivery, { body }: ShownAttempt): AcceptedUserTurnDelivery {
+  const mode = delivery.mode === "aside" ? "aside" : "steer";
+  return { delivery, turn: { body, messageId: delivery.id, mode } };
 }
 
 export async function acceptUnlessStopped(
@@ -266,21 +287,49 @@ export async function acceptUnlessStopped(
   });
   if (accepted === "withdrawn") return { stopped: WITHDRAWN_AT_DISPATCH };
   if (refused === undefined) return accepted;
-  const dispatch: DispatchSource = async (timeoutMs) => {
-    const client = await options.dispatch(timeoutMs);
-    if (client === undefined) throw new Error("the session no longer has Dispatch settings");
-    return client;
-  };
   const { delivery } = refused;
-  const shown = await readAttempt(dispatch, options.actorId, delivery);
+  const shown = await readAttempt(needsClient(options.dispatch), options.actorId, delivery);
   const stopped = shown && stopOutcome(shown, options.actorId, delivery);
   if (stopped !== undefined) return { stopped };
   if (shown?.delivery.accepted_at != null && (await options.resumesTake?.()) === true) {
-    const mode = delivery.mode === "aside" ? "aside" : "steer";
-    return { delivery, turn: { body: shown.body, messageId: delivery.id, mode } };
+    return takenBefore(delivery, shown);
   }
   options.warn(refused);
   return undefined;
+}
+
+function keyGivesNoAnswer(error: unknown): boolean {
+  return (
+    error instanceof DispatchWriteLandedError ||
+    (error instanceof DispatchServiceError &&
+      error.fromDispatch &&
+      error.code === IDEMPOTENCY_KEY_REUSED)
+  );
+}
+
+export async function acceptOrResume(
+  options: UserTurnAcceptOptions
+): Promise<AcceptedUserTurnDelivery | "withdrawn" | undefined> {
+  const { actorId, rendered, retained, warn } = options;
+  try {
+    return await acceptUserTurn(options);
+  } catch (error) {
+    if (!isUserTurnCandidate(rendered) || !keyGivesNoAnswer(error)) throw error;
+    const { delivery } = rendered;
+    const shown = await attemptShown(needsClient(options.dispatch), actorId, delivery);
+    options.checkRecipient();
+    const stopped = shown && stopOutcome(shown, actorId, delivery);
+    if (shown?.delivery.accepted_at != null && stopped === undefined) {
+      return takenBefore(delivery, shown);
+    }
+    await retained?.forget(delivery);
+    if (stopped?.kind === "withdrawn") {
+      warn({ delivery, reason: "withdrawn" });
+      return "withdrawn";
+    }
+    warn(takeRefusal(delivery, error));
+    return undefined;
+  }
 }
 
 export interface UntoldWithdrawalsHost {

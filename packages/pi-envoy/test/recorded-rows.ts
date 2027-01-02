@@ -56,7 +56,7 @@ export const names = (row: JournalRow, id: string): boolean => JSON.stringify(ro
 
 export type Reached = "nothing" | "stored" | "answered";
 
-export function dispatchReaching(step: "accept" | "state" | "reply", reached: Reached) {
+export function dispatchReaching(step: "state" | "replies", reached: Reached) {
   const dispatch = new RecordedDispatch();
   const answer = dispatch.answer.bind(dispatch);
   const asked = Promise.withResolvers<void>();
@@ -200,7 +200,7 @@ export async function bringTo(
 }
 
 const replyPath = (id: string, post: boolean): string =>
-  post ? `/api/v1/comments/${id}/direct-replies` : `/api/v1/messages/${id}/reply`;
+  post ? `/api/v2/comments/${id}/direct-replies` : `/api/v2/messages/${id}/replies`;
 
 export const toldNotKnown = (id = RECORDED_MESSAGE, post = false, attempt = 1) => ({
   path: replyPath(id, post),

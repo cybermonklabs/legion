@@ -397,7 +397,7 @@ export function referenceRoutes(
           waiting_on_agent: 0,
           asks: [],
         })
-      const accept = /^\/api\/v1\/messages\/([^/]+)\/deliveries\/(\d+)\/accept$/.exec(url.pathname)
+      const accept = /^\/api\/v2\/messages\/([^/]+)\/deliveries\/(\d+)\/state$/.exec(url.pathname)
       if (accept !== null) {
         const id = accept[1] ?? ""
         await heldAccepts.get(id)?.promise
@@ -411,7 +411,7 @@ export function referenceRoutes(
           attempt: Number(accept[2]),
         })
       }
-      if (url.pathname.endsWith("/reply")) {
+      if (url.pathname.endsWith("/replies")) {
         console.log(`real Dispatch reply ${url.pathname}${url.search}: ${JSON.stringify(body)}`)
         return Response.json({}, { status: 201 })
       }
