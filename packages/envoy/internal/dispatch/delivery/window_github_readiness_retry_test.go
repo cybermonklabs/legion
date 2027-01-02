@@ -509,3 +509,70 @@ func TestATestMergeOfAnOlderCommitOfAnotherBaseBranchStaysPending(t *testing.T) 
 		t.Fatalf("a test merge of an older commit of release counted as a conflict result: %v", got)
 	}
 }
+
+// GitHub keeps a CONFLICTING answer from the base it last computed the pull request's test merge
+// on, and computes again only later: after the default branch moves, it can answer CONFLICTING
+// with baseRefOid at a commit that the branch has left and no test merge at the tip. On 2027-01-01
+// such answers made 17 members of 8 stagings leave as not_mergeable, though each head merged clean
+// on main as it stood when its staging ended. A CONFLICTING answer counts only at the tip that the
+// read saw: GitHub names that tip as baseRefOid, or as the first parent of its test merge. Any
+// other CONFLICTING answer is pending, as UNKNOWN is: the sweep covers the pull request, the repair
+// asks again within seconds, and GitHub's answer at the tip decides.
+//
+// Fails where the read stores each CONFLICTING answer as a conflict at the tip that it read.
+func TestAConflictGitHubAnsweredAtAnOlderBaseIsPending(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		baseRefOID, mergeParent string
+		pending                 bool
+	}{
+		"older_base_and_no_test_merge":    {baseRefOID: "older-base", pending: true},
+		"older_base_and_older_test_merge": {baseRefOID: "older-base", mergeParent: "older-base", pending: true},
+		"tip_as_base":                     {baseRefOID: "base"},
+		"test_merge_on_the_tip":           {baseRefOID: "older-base", mergeParent: "base"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			clk := clocktest.New(windowTestStart)
+			r, fake := newReadinessTestReconcileWithClock(t, clk)
+			pull := readinessTestPull("CONFLICTING", c.mergeParent)
+			if c.mergeParent == "" {
+				pull["potentialMergeCommit"] = nil
+			}
+			pull["baseRefOid"] = c.baseRefOID
+			fake.pulls = []map[string]any{pull}
+			primeReadiness(t, r)
+			got := readGitHubReadinessTest(t, r)
+			_, admission := readinessSnapshotOfSeven(t, ctx, r)
+			if !c.pending {
+				if got["conflict"] != "CONFLICTING" || got["mergeability_pending"] != nil || got["base"] != "base" ||
+					admission.Reason != "GitHub answers that #7 conflicts with main" {
+					t.Fatalf("GitHub's CONFLICTING at the tip that the read saw did not keep #7 out as a conflict: %v, %+v", got, admission)
+				}
+				return
+			}
+			if got["conflict"] != "UNKNOWN" || got["mergeability_pending"] != true || got["base"] != "base" ||
+				admission.Ready || admission.Fact != mergewindow.UnreadMergeability {
+				t.Fatalf("GitHub's CONFLICTING at an older base counted as a conflict at the tip: %v, %+v", got, admission)
+			}
+			reads := readinessReadsOfSeven(fake)
+			wait := readinessConflictAsked(t, r, clk)
+			if wait <= 0 || wait > 5*time.Second || readinessReadsOfSeven(fake) != reads {
+				t.Fatalf("after a CONFLICTING answer at an older base the repair asks again in %v, with %d reads at once; want within 5s and none at once",
+					wait, readinessReadsOfSeven(fake)-reads)
+			}
+			fake.mu.Lock()
+			maps.Copy(pull, readinessTestPull("MERGEABLE", "base"))
+			pull["baseRefOid"] = "base"
+			fake.mu.Unlock()
+			clk.Advance(wait)
+			if again := readinessConflictAsked(t, r, clk); again != 0 {
+				t.Errorf("after GitHub's answer at the tip the repair asks again in %v, want never", again)
+			}
+			if got := readGitHubReadinessTest(t, r); got["conflict"] != "MERGEABLE" || got["mergeability_pending"] != nil {
+				t.Fatalf("GitHub's answer at the tip did not replace the pending one: %v", got)
+			}
+		})
+	}
+}

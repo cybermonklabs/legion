@@ -216,6 +216,7 @@ go_test(
         "staging_job_timeout_test.go",
         "staging_lost_cas_test.go",
         "staging_missing_run_test.go",
+        "staging_own_merge_test.go",
         "staging_pause_test.go",
         "staging_push_again_test.go",
         "staging_push_run_test.go",
