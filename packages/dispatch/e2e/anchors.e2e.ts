@@ -1,6 +1,7 @@
 /** @stack real live document edits with the server's anchor state read back */
+
+import type { Comment } from "@legion/contracts";
 import type { Browser, Locator, Page } from "@playwright/test";
-import type { Comment } from "../web/src/api/types";
 
 import {
   createComment,
