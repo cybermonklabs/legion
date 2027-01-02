@@ -409,11 +409,11 @@ So keep the read from the sources for them, with its tests and its time limits.
 A step has begun once its row has a `started_at` that differs from its `done_at`.
 The migration that makes a table can set both to one time, because a new table has no row to fill, and that is no beginning.
 `select table_name from key_fills` in production and `keyFills()` (`key_fill.go`) in the release that runs name the tables that it walks; read both again right before the merge.
-Leave the rows of `check_ins`, `embedding_issue_sources` and `search_coverage_issues` out of the first condition, because each has a `started_at` also where the fill has not begun: the migration of `check_ins` writes its row, and [the removal of the older search upkeep](#removing-the-older-search-upkeep) writes the other two.
+Leave the rows of `check_ins`, `comment_thread_follows`, `issue_role_holders`, `embedding_issue_sources` and `search_coverage_issues` out of the first condition, because each has a `started_at` also where the fill has not begun: migrations write the rows of the first three, and [the removal of the older search upkeep](#removing-the-older-search-upkeep) writes the other two.
 In the first case the migration also ends the table's row there: it sets `started_at` and `done_at` to one time where they are empty, and inserts the row where there is none.
 It sets both, because the fill of an earlier release passes over a step at once only where the row has both.
 It does not delete the row, because an older server adds a missing one again at each start (`NameKeyFillSteps`), and a row without a `done_at` keeps the fill from being done.
-From the merge until every server runs the new build, start no fill and let no paused one go on: a server of the release before still lists the table, and its fill would stop with SQLSTATE 42P01.
+From the merge until every server runs the new build, start no fill and let no paused one go on, except for `issue_role_holders`, below: a server of the release before still lists the table, and its fill would stop with SQLSTATE 42P01.
 
 **A table that takes keys from another one leaves the key fill a release before the one that drops it.**
 Its entry in `RowSecurityClasses` names that release's migration in `Leaving`, and the key fill and the propagations then pass it by.
@@ -427,6 +427,7 @@ No trigger of another table writes keys into it, and the fill of a release befor
 Only if that fill was at this step when the table went, and its server ends in the one second before it tries again, does it stay paused with SQLSTATE 42P01.
 Then no row is lost: `envoy-dispatch key-fill clear-stop --stop '<the text of stopped_because>' --repair '<what was repaired>'` and after it `update key_fill_control set paused = false;` let it go on.
 The row in `key_fills` stays, because a server of the release before adds a missing one again, and `endStepsOfLeavingTables` (`key_fill.go`) ends it wherever a restore has opened it.
+Once no server below the release that drops the table can start any more, a migration can delete the row, and the name leaves that function.
 
 A statement that finds rows by a list of two or more columns takes the table's whole key from the list, also a column that is the same for each entry, such as the document's id, as `namedLinks` in `internal/dispatch/refs` does.
 After five executions on one connection PostgreSQL can keep one plan for lists of every length, which expects ten entries and, where most documents have few rows, one stored row.
