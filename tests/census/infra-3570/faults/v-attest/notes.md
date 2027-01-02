@@ -25,3 +25,45 @@ Each fault has one patch under this directory. Both files use that patch.
   - TestComposedWorkflowReturnLifecycleLive checks it. It has the e2e build tag, and BUILD.bazel declares no target for it, so CI does not run it.
   - TestOwnerStepsClientLive checks it in its planned part. Its target is a proof test under scripts/e2e. That script runs bazel test when it runs outside Bazel, so I could not run it here. It may catch a daemon mutant in CI. I did not test this.
   - If that proof test cannot be used, fault 2 stays green.
+# v-attest and v-attest-combined, faults 9 to 18 (worker at2)
+The approved words of the negative control split, after the eight faults of the other worker, into
+ten clauses. Each of the ten has its own patch, its own failing assertion and a green clean run.
+The two checks are twins: one patch each, and a row in each check's own rows file.
+## Readings I had to choose
+- Fault 11, "accept its old output as current": the mapped test for the notice faults has no
+  dependent that reports, so its scenario cannot show a dependent keeping an old output. I read the
+  clause as a dependent whose pass stays standing after an input it needs goes stale, and showed it
+  on the ordinary-new-head test, case1, where the acceptance task needs its input but attests
+  nothing. The mutant is limited to inputs that are needed and not attested, so it does not overlap
+  the checker faults of faults 1 to 8.
+- Fault 13, "require a final reviewer to have its next pass before starting": the guess list gives
+  no mapped test. I read it as the reviewer's own waiting pass, which can never settle once its
+  input changed, still holding its slot, so the reviewer cannot start again. It fails at the rerun
+  assertion of the repeat-review test. Fault 12 is the standing assertion of that same test, at a
+  different line and from a different product change.
+- Fault 14, twin rows: the combined check's census has no row for the daemon test that catches this
+  fault. I added a treatment row beside the control row, with the target the combined census uses
+  for its own daemon test of the same package (shard 13). The base check uses the target its own
+  census gives (shard 12).
+- Fault 16, "remove the approved check on cancellation": the approved check is the Verification
+  check whose recorded result at the head is a failure. The mutant drops every failure that is not
+  task evidence once any slot is cancelled.
+- Fault 17, "refuse the authorized cancellation before it commits": the one authorized cancellation
+  in the mapped test is the plan write of the daemon. The mutant refuses every cancellation at the
+  plan input, so the write that the test expects to succeed is refused.
+- Faults 15 and 18 both concern what the merge gate reads after a cancellation. The words name them
+  separately, and each has its own subtest and its own assertion, so they stay separate.
+## Patches that show several faults
+None. Each of the ten faults has one product change and one failing assertion of its own.
+## Faults that stay green
+None. Every fault in this scope fails a named test case by its own assertion.
+## Added faults
+None. The approved words name ten clauses after fault 8, which are faults 9 to 18. There is no
+fault the lists miss, so no number after 18 was added.
+## The three groups
+- Guesses struck or merged into another fault: none; each of faults 9 to 18 is one clause of the
+  approved words.
+- Faults the approved words require: ten, faults 9 to 18.
+- Of those, seen failing at the right assertion: ten.
+The words I worked from are the negative control of the check file in the faults checks directory;
+its version field reads 163.
