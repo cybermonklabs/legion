@@ -18,7 +18,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	recovery.Keyed.ReadsRow = (&Server{Server: s}).canReplayCheckInReport
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/check-in/reports", Caller: routing.Caller{Kind: routing.CallerBearer, Refusal: apicode.CheckInOtherSession}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
+		Sight: routing.SightPath, TargetsPathIssue: true,
 		Description: "Write the agent session's report at the check-in: a comment in the check-in's thread whose text Dispatch " +
 			"writes from fields, and which stays a comment like any other. check_in_id names the check-in of the issue in the path. " +
 			"Under a bearer credential, by the named session alone: it names itself in actor where its credential proves none, and a " +

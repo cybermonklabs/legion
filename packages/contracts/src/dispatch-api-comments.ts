@@ -88,7 +88,7 @@ const checkInReportFieldsFields = /* @__PURE__ */ lazySchema("checkInReportField
   finished: z.array(z.string()),
   doing: z.array(z.string()),
   blocked: z.array(z.strictObject({ what: z.string(), cause: z.string() }).readonly()),
-  from_you: z.string(),
+  from_you: z.array(z.string()),
   tasks: z.array(z.strictObject({ task: z.string(), line: z.string() }).readonly()),
 }));
 
