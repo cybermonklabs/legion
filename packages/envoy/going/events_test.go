@@ -33,6 +33,12 @@ func TestEventsAreTheContractsFramesAndEndOnlyOnEndAndError(t *testing.T) {
 		{going.Wait(time.Time{}), contracts.GoingEventWait, `{}`, false},
 		{going.End(42, 2), contracts.GoingEventEnd, `{"words":42,"items":2}`, true},
 		{
+			going.Event{Name: contracts.GoingEventEnd, Data: going.EndData{Words: 42, Items: 2, Given: 12}},
+			contracts.GoingEventEnd,
+			`{"words":42,"items":2,"given":12}`,
+			true,
+		},
+		{
 			going.Fault(contracts.GoingErrorAnswerFailed),
 			contracts.GoingEventError,
 			`{"code":"ANSWER_FAILED"}`,

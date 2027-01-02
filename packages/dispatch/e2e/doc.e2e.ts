@@ -95,8 +95,10 @@ test("the spec opens as a formatted, editable document with no source pane", asy
     expect(headerWeight).toBeGreaterThanOrEqual(600);
     expect(borderWidth).toBeGreaterThan(0);
     expect(paddingLeft).toBeGreaterThan(0);
+    const scroller = editor.locator("[data-markdown-table-scroll]");
+    await expect(scroller).toHaveCount(1);
     expect(
-      await table.evaluate((element) => element.scrollWidth - element.clientWidth)
+      await scroller.evaluate((element) => element.scrollWidth - element.clientWidth)
     ).toBeLessThanOrEqual(1);
     await page.setViewportSize({ width: 1800, height: 1000 });
     const [editorWidth, articleWidth] = await Promise.all([

@@ -18,7 +18,7 @@ import (
 func TestAnAskHitAtACutLinksItsBlockAsTheGraphStoodThen(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASAL", "Ask block links", "Context paragraph.")
-	if written := apitest.SessionRequest(t, w.handler, http.MethodPost, "/api/v1/artifacts/"+w.spec+"/edits", map[string]any{
+	if written := apitest.SessionRequest(t, w.handler, http.MethodPost, "/api/v2/artifacts/"+w.spec+"/edits", map[string]any{
 		"actor": apitest.SessionActor(),
 		"ops": []map[string]string{{"op": "insert", "after": "end",
 			"markdown": ":::ask{#kept urgency=\"med\" multiple=\"false\"}\nShip the astrolabe?\n:::\n"}},
@@ -65,8 +65,9 @@ func TestAnAskHitAtACutLinksItsBlockAsTheGraphStoodThen(t *testing.T) {
 	}); resolved.Code != http.StatusOK {
 		t.Fatalf("retract the ask: status=%d body=%s", resolved.Code, resolved.Body.String())
 	}
-	if deleted := apitest.DispatchRequest(t, w.handler, http.MethodPost, "/api/v1/artifacts/"+w.spec+"/edits", map[string]any{
-		"ops": []map[string]string{{"op": "delete", "block": "kept"}},
+	if deleted := apitest.DispatchRequest(t, w.handler, http.MethodPost, "/api/v2/artifacts/"+w.spec+"/edits", map[string]any{
+		"ops":          []map[string]string{{"op": "delete", "block": "kept"}},
+		"precondition": apitest.UploadBase(t, w.handler, w.spec),
 	}, "alice"); deleted.Code != http.StatusOK {
 		t.Fatalf("delete the ask's block: status=%d body=%s", deleted.Code, deleted.Body.String())
 	}
