@@ -670,15 +670,17 @@ func TestAReceiptRefusedWhereAnotherSendCouldHaveDrawnTheRefusalIsSentAgainOrCou
 		level      string
 		counted    []string
 		acks, naks int32
+		term       *relayTerm
 	}{
-		{"a refusal another send could have drawn before the last delivery", stored, 1, roleReceiptAgainLine, "WARN", nil, 0, 1},
-		{"a refusal another send could have drawn at the last delivery", stored, relayReceiptDeliveries, roleReceiptNotStoredLine, "WARN", []string{"not_stored"}, 1, 0},
-		{"control: a receipt the grant denies", denied, 1, roleReceiptRefusedLine, "ERROR", []string{"refused"}, 1, 0},
+		{"a refusal another send could have drawn before the last delivery", stored, 1, roleReceiptAgainLine, "WARN", nil, 0, 1, endlessTerm()},
+		{"a refusal another send could have drawn at the last delivery", stored, relayReceiptDeliveries, roleReceiptNotStoredLine, "WARN", []string{"not_stored"}, 1, 0, endlessTerm()},
+		{"control: a receipt the grant denies", denied, 1, roleReceiptRefusedLine, "ERROR", []string{"refused"}, 1, 0, endlessTerm()},
+		{"a refusal another send could have drawn before the last delivery on a pod with no hand-over time left", stored, 1, roleReceiptLeftLine, "WARN", nil, 0, 0, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			logs := &lockedBuffer{}
-			m := &sessionRelays{nakDelay: relayNakDelay, logger: logging.NewWithWriter("test", logs)}
+			m := &sessionRelays{nakDelay: relayNakDelay, logger: logging.NewWithWriter("test", logs), term: row.term}
 			m.cfg.roleReceipts = metrics.New().NewCounter("test_role_receipts", "test")
 			m.cfg.publishDeadLetter = func(context.Context, string, contracts.Envelope, string) error { return row.err }
 			item, _, receiptID := owedFrame(role, receiptDaemon, holder, key, true)
