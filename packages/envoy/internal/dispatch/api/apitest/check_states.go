@@ -76,6 +76,7 @@ type CheckStatesRigOptions struct {
 	DeferBlockIndexBlocks int
 	CiVerify              bool
 	NoSummaryLoop         bool
+	SeededCIProject       bool
 }
 
 const CiJobProject = "ACME"

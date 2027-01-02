@@ -13,8 +13,8 @@ body: |-
   modes. `/healthz` no longer lists `github.ci_reconcile`, the metric
   `envoy_dispatch_ci_unread_undated_heads` is gone, and while the legacy readers answer
   `envoy_dispatch_ci_oldest_unread_head_seconds` has no sample. A results read asks for no whole read of
-  a head any more. The lease `ci-reconcile` is gone, so a process that runs `worker` needs 51 lease
-  connections, 1 fewer, and a process that runs all roles opens at most 141 database connections. The
+  a head any more. The lease `ci-reconcile` is gone, so a process that runs `worker` needs 50 lease
+  connections, 1 fewer, and a process that runs all roles opens at most 140 database connections. The
   `ci_reconcile_passes` table and the route `GET /api/v2/ci-reconcile-passes` stay for the release
   before; no process of this one writes a pass. The log lines of the CI verify
   loop's record writer and of its watch carry the name `ci-verify`, no longer `ci-reconcile`. The test-only settings

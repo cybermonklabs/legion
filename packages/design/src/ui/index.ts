@@ -6,7 +6,7 @@ export {
   type InlineButtonProps,
 } from "./Button";
 export { ButtonLink, type ButtonLinkProps } from "./ButtonLink";
-export { LINK_ROW_LOOK } from "./button-look";
+export { CARD_HEAD_LOOK, LINK_ROW_LOOK } from "./button-look";
 export { Checkbox, type CheckboxProps } from "./Checkbox";
 export type { StatedTone } from "./Chip";
 export {
@@ -88,7 +88,7 @@ export {
 } from "./Dialog";
 export { DisclosureButton, type DisclosureButtonProps } from "./DisclosureButton";
 export { DragHandle, type DragHandleProps } from "./DragHandle";
-export { type DialogPlacement, dialogTitleLook } from "./dialog-look";
+export { type DialogPlacement, type DialogWidth, dialogTitleLook } from "./dialog-look";
 export { EarlyDialogPopup, type EarlyDialogPopupProps } from "./EarlyDialogPopup";
 export { EarlyPopoverPopup, type EarlyPopoverPopupProps } from "./EarlyPopoverPopup";
 export {
@@ -101,6 +101,7 @@ export {
   Textarea,
   type TextareaProps,
 } from "./Field";
+export { FIELD_LABEL, FIELD_STACK } from "./field-look";
 export { GrowingTextarea, type GrowingTextareaProps } from "./GrowingTextarea";
 export { Icon } from "./Icon";
 export { IconButton, type IconButtonProps } from "./IconButton";
@@ -162,6 +163,7 @@ export {
 } from "./Menu";
 export { holdModal, innermostModal, moveAcrossModal, watchModals } from "./modals";
 export { PaletteScope, type PaletteScopeProps, usePaletteMark } from "./PaletteScope";
+export { PickerFace } from "./PickerFace";
 export { PickerTrigger, type PickerTriggerLook, type PickerTriggerProps } from "./PickerTrigger";
 export {
   Popover,
@@ -177,6 +179,7 @@ export {
 export { PreviewCard, type PreviewCardProps } from "./PreviewCard";
 export { holdPageModal } from "./page-modal";
 export {
+  nearestClip,
   scrollPanelToShow,
   scrollToShow,
   shownSpan,

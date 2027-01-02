@@ -1,4 +1,4 @@
-import type { HandoffSummary } from "../../api/types";
+import type { HandoffSummary } from "@legion/contracts";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { TrackStep } from "./phase-track";
 

@@ -356,6 +356,7 @@ func checkTransferredCIFix(t *testing.T, f taskRepairTransferFixture) {
 		t.Fatalf("the same CI failure on a different revision allocated a repair: %+v", failures)
 	}
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, failure)
+	f.TaskWorkflowRig.TakeReturned(t, "continued", "", *f.source.Report, nil, "build")
 	after := f.Workflow(t)
 	fix := f.requireRepair(t, after, plan)
 	if len(after.CIFailures) != 1 || len(after.FailureRounds) != 1 || fix.FixCheck != "build" ||
@@ -399,6 +400,7 @@ func checkTransferredRoundRepair(t *testing.T, f taskRepairTransferFixture) {
 	plan := f.transfer(t)
 	checkOpenRound()
 	completed := f.ReportReview(t, owed, owedBinding, other, "pass")
+	f.TaskWorkflowRig.TakeReturned(t, "continued", "", *f.source.Report, []string{finding.ID})
 	finished := f.Workflow(t)
 	fix := f.requireRepair(t, finished, plan)
 	if len(finished.FailureRounds) != 0 || len(finished.CIFailures) != 0 || fix.FixCheck != "" ||
@@ -620,7 +622,7 @@ func TestOutsideTeamTransferredLaunchRequiresCurrentCitedApproval(t *testing.T) 
 				":::requirement{#scope}\nReturn only the archive titles.\n:::\n")
 			testserver.AwaitSettled(t, source.Database, named.ID)
 			apitest.ApproveVersion(t, source.Handler, named.ID, "alice", 1)
-			apitest.WantStatus(t, "hold the source work on its primary Spec", source.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
+			apitest.WantStatus(t, "hold the source work on its primary Spec", source.Call(t, http.MethodPatch, "", source.Daemon,
 				map[string]any{"design_gates": []map[string]any{{"step": "spec", "artifact_id": source.Issue.Document, "holds": true}}}), http.StatusOK)
 			serves := "dispatch://" + source.Issue.Key + "/spec#b-limit@v2 dispatch://" + source.Issue.Key + "/artifact/" + named.Slug + "#b-scope@v1"
 			markdown := func(task string) string {

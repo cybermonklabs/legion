@@ -222,7 +222,8 @@ func WithCICopySizeHistogram(histogram *metrics.Histogram) GitHubOption {
 			return
 		}
 		o.ciCopySizes = map[string][2]*metrics.HistogramSeries{}
-		for _, family := range []string{"workflow_job", "workflow_run", "check_run", "check_suite", "merge_group", "status", "pull_request"} {
+		for _, kind := range contracts.GitHubCICopyKinds() {
+			family := kind.Event
 			o.ciCopySizes[family] = [2]*metrics.HistogramSeries{
 				histogram.Series([2]string{"family", family}, [2]string{"kind", "copy"}),
 				histogram.Series([2]string{"family", family}, [2]string{"kind", "marker"}),
