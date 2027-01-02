@@ -590,7 +590,8 @@ func TestTheChangeSetAnswersAMissingVersionNotFound(t *testing.T) {
 	}
 }
 
-// A picture read as a document is 400 INVALID_INPUT on /api/v2, and NOT_DOCUMENT on /api/v1.
+// A picture read as a document is 400 INVALID_INPUT on /api/v2, and NOT_DOCUMENT on /api/v1. A prefix
+// of a block id is looked up before that, so it is 404 BLOCK_NOT_FOUND.
 func TestAPictureReadAsADocumentAnswersTheCodeOfItsAPI(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
@@ -605,6 +606,8 @@ func TestAPictureReadAsADocumentAnswersTheCodeOfItsAPI(t *testing.T) {
 	} {
 		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice"), http.StatusBadRequest, code)
 	}
+	prefix := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+picture+"/blocks/deadbeef", nil, "alice")
+	apitest.RequireRefused(t, prefix, http.StatusNotFound, "BLOCK_NOT_FOUND")
 }
 
 // GET /api/v2/artifacts/{id}/changes answers the change set GET /api/v1/artifacts/{id}/changes

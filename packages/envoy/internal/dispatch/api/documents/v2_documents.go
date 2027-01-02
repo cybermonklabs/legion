@@ -125,6 +125,7 @@ type projectArtifactsV2Query struct {
 }
 
 type agentArtifactsV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	core.PageQuery `dispatch:"private"`
 	Slug           string            `query:"slug"`
 	Sort           routing.QuerySort `query:"sort" enum:"created_at" default:"created_at"`
@@ -333,13 +334,8 @@ type ApprovalRequestV2 struct {
 }
 
 func (s *Server) getArtifactBlockPathV2(w http.ResponseWriter, r *http.Request) {
-	artifact, err := documentkit.LoadLiveArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if artifact.Kind != "doc" {
-		core.WriteError(w, r, apicode.InvalidInput, "artifact is not a document")
+	artifact, ok := s.changedDocument(w, r, apicode.InvalidInput)
+	if !ok {
 		return
 	}
 	blockID := r.PathValue("block_id")
@@ -630,6 +626,7 @@ func (s *Server) createNamedVersionV2(w http.ResponseWriter, r *http.Request) {
 }
 
 type artifactVersionV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	Download       bool     `query:"download"`
 	Include        []string `query:"include,comma" enum:"blocks"`
 	TaskIdentities bool     `query:"task-identities"`
