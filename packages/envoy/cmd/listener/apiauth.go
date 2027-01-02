@@ -851,20 +851,20 @@ func describeListenerAPIAuth(auth listenerAPIAuth, issuer string) string {
 	}
 	if issuer != "" {
 		described := "oidc " + redact.URL(issuer)
-		if len(auth.accounts) > 0 {
+		if len(auth.accounts) > 0 && !auth.roleFront.Enforced() {
 			described += " for " + strings.Join(auth.accounts, ", ")
 		}
 		named = append(named, described)
 	}
 	if auth.google != nil {
 		described := "google " + auth.google.audience
-		if len(auth.google.accounts) > 0 {
+		if len(auth.google.accounts) > 0 && !auth.roleFront.Enforced() {
 			described += " for " + strings.Join(auth.google.accounts, ", ")
 		}
 		named = append(named, described)
 	}
 	if auth.roleFront.Enforced() {
-		named = append(named, "an identity token alone with a role of "+roleGroupSetting+" from the role front ("+roleFrontSetting+"=enforce)")
+		named = append(named, "identity tokens only beside a role that the role front gives, with no account list deciding ("+roleFrontSetting+"=enforce)")
 	}
 	if described := auth.brokers.describe(); described != "" {
 		if len(auth.edgeProjects) > 0 {

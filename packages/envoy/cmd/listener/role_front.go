@@ -30,35 +30,39 @@ func (d *listenerDeps) dispatchIdentity() dispatchIdentity {
 }
 
 func (id dispatchIdentity) admits(r *http.Request) bool {
-	return id.fieldRefusal(r, "") == ""
+	principal := verifiedPrincipal(r)
+	if !id.front.Enforced() {
+		return id.principal != "" && principal == id.principal
+	}
+	if principal == "" {
+		return false
+	}
+	roles, err := id.front.Roles(r.Header)
+	return err == nil && roles.Holds(dispatchRole)
 }
 
 func (id dispatchIdentity) fieldRefusal(r *http.Request, field string) string {
+	if id.admits(r) {
+		return ""
+	}
 	principal := verifiedPrincipal(r)
 	if id.front.Enforced() {
 		taken := fmt.Sprintf("%s is taken from a caller that the role front gives the role %s (%s) alone", field, dispatchRole, id.front.Group(dispatchRole))
 		if principal == "" {
 			return taken + ", and this request's credential proves no principal"
 		}
-		roles, err := id.front.Roles(r.Header)
-		switch {
-		case err != nil:
+		if _, err := id.front.Roles(r.Header); err != nil {
 			return taken + ", and " + err.Error()
-		case !roles.Holds(dispatchRole):
-			return fmt.Sprintf("%s, and it gives %s no such role", taken, principal)
 		}
-		return ""
+		return fmt.Sprintf("%s, and it gives %s no such role", taken, principal)
 	}
-	if id.principal == "" {
+	switch {
+	case id.principal == "":
 		return field + " is taken from Dispatch's own principal alone, and this listener names none (ENVOY_DISPATCH_PRINCIPAL)"
+	case principal == "":
+		return field + " is taken from Dispatch's own principal alone, and this request's credential proves no principal"
 	}
-	if principal != id.principal {
-		if principal == "" {
-			return field + " is taken from Dispatch's own principal alone, and this request's credential proves no principal"
-		}
-		return fmt.Sprintf("%s is taken from Dispatch's own principal alone, and this request's credential proves %s", field, principal)
-	}
-	return ""
+	return fmt.Sprintf("%s is taken from Dispatch's own principal alone, and this request's credential proves %s", field, principal)
 }
 
 func (id dispatchIdentity) describe() string {

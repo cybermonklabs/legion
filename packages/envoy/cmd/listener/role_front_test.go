@@ -83,6 +83,21 @@ func TestTheListenerRoleFrontIsReadFromItsTwoSettingsAtStart(t *testing.T) {
 	if err != nil || audience != listenerGoogleAudience || accounts != nil {
 		t.Fatalf("under enforce, a Google audience with no accounts: %q, %q, %v; want the audience alone, since the role front decides who is admitted", audience, accounts, err)
 	}
+
+	listed := listenerAPIAuth{accounts: []string{listenerListedSubject}, google: &googleIdentities{audience: listenerGoogleAudience, accounts: []string{listenerGoogleAccount}}}
+	if got := describeListenerAPIAuth(listed, "https://issuer.example"); !strings.Contains(got, " for "+listenerListedSubject) || !strings.Contains(got, " for "+listenerGoogleAccount) || strings.Contains(got, roleFrontSetting) {
+		t.Fatalf("with the role front off, the start line %q, want the account lists of today and no role front", got)
+	}
+	if got := (dispatchIdentity{principal: rigDispatchPrincipal}).describe(); !strings.Contains(got, rigDispatchPrincipal) || strings.Contains(got, roleFrontSetting) {
+		t.Fatalf("with the role front off, the role-mark line %q, want the named principal alone", got)
+	}
+	listed.roleFront = enforcedListenerFront(t)
+	if got := describeListenerAPIAuth(listed, "https://issuer.example"); strings.Contains(got, listenerListedSubject) || strings.Contains(got, listenerGoogleAccount) || !strings.Contains(got, roleFrontSetting+"=enforce") {
+		t.Fatalf("under enforce, the start line %q, want the role front and no account list, which decides nothing", got)
+	}
+	if got := (dispatchIdentity{principal: rigDispatchPrincipal, front: listed.roleFront}).describe(); strings.Contains(got, rigDispatchPrincipal) || !strings.Contains(got, listenerDispatchRole) {
+		t.Fatalf("under enforce, the role-mark line %q, want the group of the role %s and not the named principal", got, dispatchRole)
+	}
 }
 
 func TestDispatchIsTheRoleFrontsDispatchRoleUnderEnforceAndTheNamedPrincipalOtherwise(t *testing.T) {
