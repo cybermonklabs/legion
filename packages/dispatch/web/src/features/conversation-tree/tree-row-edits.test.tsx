@@ -3,7 +3,7 @@ import { act, waitFor, within } from "@testing-library/react";
 import { ApiError } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError } from "../writes/keyed-write";
-import "../writes/kinds";
+import "../../writes.generated";
 import { KEY, READER } from "./tree-fixtures";
 import { forgetTreeLineStores, resetTreeLineStores } from "./tree-line-store";
 import { readLines } from "./tree-lines";
