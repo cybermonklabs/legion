@@ -49,6 +49,7 @@ func testCrossRankScalePlan(t *testing.T) {
 	for _, statement := range []string{
 		`select set_config('statement_timeout', '0', true)`,
 		`set local session_replication_role = replica`,
+		`alter table issues set (autovacuum_enabled = false)`,
 		`insert into issues (key, project_key, number, title, created_by, rank, created_at, route)
 		select p.key || '-' || ((g - 1) / $2 + 1), p.key, (g - 1) / $2 + 1, 'Scale issue ' || g,
 		       '{"kind":"user","id":"alice"}', lpad(((g * 7919) % 1000003)::text, 7, '0'),
