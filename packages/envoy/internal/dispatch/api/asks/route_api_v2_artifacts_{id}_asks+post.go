@@ -15,7 +15,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Going: goingapi.Declared{Row: "Ask about", Words: goingAskWords, Example: "ask a question about the project charter document"},
+		Going: goingapi.Declared{Row: "Ask about", Words: goingAskWords, Unfilled: goingAskUnfilled, Example: "ask a question about the project charter document"},
 
 		Method: http.MethodPost, Pattern: "/artifacts/{id}/asks", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
