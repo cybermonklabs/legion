@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 
 const processExit = fileURLToPath(new URL("./process-exit.ts", import.meta.url));
+const playwrightConfig = fileURLToPath(new URL("./playwright.config.ts", import.meta.url));
 
 const exitWhileBackgroundWorkRuns = `
   import { pbkdf2 } from "node:crypto";
@@ -28,3 +29,28 @@ test.each([0, 1, 130])(
   },
   15_000
 );
+
+const endlessBackgroundWork = `data:text/javascript,
+  import { pbkdf2 } from "node:crypto";
+  pbkdf2("password", "salt", 2 ** 31 - 1, 64, "sha512", () => {});
+`;
+
+test("a run of the shared Playwright config ends while a background thread of Node still works", async () => {
+  const child = Bun.spawn(
+    [
+      "node",
+      `--import=${encodeURI(endlessBackgroundWork)}`,
+      Bun.resolveSync("@playwright/test/cli", import.meta.dir),
+      "test",
+      `--config=${playwrightConfig}`,
+      "--reporter=line",
+      "--list",
+      "no-such-file",
+    ],
+    { stdout: "pipe", stderr: "pipe", timeout: 20_000, killSignal: "SIGKILL" }
+  );
+  const [exitCode, output] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+  expect(child.signalCode).toBeNull();
+  expect(output).toContain("No tests found");
+  expect(exitCode).toBe(1);
+}, 25_000);

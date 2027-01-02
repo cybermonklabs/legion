@@ -252,6 +252,14 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
       [
         ["the stop of its processes", () => supervisor.stop()],
         [
+          "the last output of its processes",
+          () =>
+            Promise.race([
+              Promise.all(processes.map(({ drained }) => drained)),
+              sleep(1000, undefined, { ref: false }),
+            ]),
+        ],
+        [
           "the removal of its port keepers' directory",
           () => {
             if (keeperDir === undefined) return;
