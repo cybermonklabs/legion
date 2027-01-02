@@ -54,6 +54,8 @@ func (c *clock) stays(name string, work func()) {
 
 func (c *clock) count(name string) { c.notes[name]++ }
 
+func (c *clock) size(name string, bytes int) { c.notes[name] += bytes }
+
 func timed(work func(c *clock)) sample {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()

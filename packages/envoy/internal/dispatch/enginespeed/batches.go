@@ -1,13 +1,11 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"math/rand/v2"
 	"runtime"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mdengine"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -59,17 +57,13 @@ func measureBatches(one, four *mdengine.Engine, plan bool, changes, around, coun
 			took := timed(func(c *clock) {
 				switch arm {
 				case "engine, one instance":
-					texts[arm], trees[arm] = s.engineEdits(one, 1, batch, c)
+					texts[arm], trees[arm], _ = s.blockEdits(one, 1, true, batch, c)
 				case "engine, four instances":
-					texts[arm], trees[arm] = s.engineEdits(four, 4, batch, c)
+					texts[arm], trees[arm], _ = s.blockEdits(four, 4, true, batch, c)
 				case "engine, pieces":
-					var why []string
-					texts[arm], trees[arm], why = s.pieceEdits(one, batch, c)
-					for _, reason := range why {
-						if reason != "" {
-							whole[reason]++
-						}
-					}
+					var pieces int
+					texts[arm], trees[arm], pieces = s.blockEdits(one, 1, false, batch, c)
+					whole["changes with no piece"] += len(batch) - pieces
 				default:
 					var next *pmdoc.Node
 					texts[arm], next = s.goEdits(batch, c)
@@ -96,68 +90,5 @@ func measureBatches(one, four *mdengine.Engine, plan bool, changes, around, coun
 	for _, arm := range arms {
 		report(name, arm, samples[arm])
 	}
-	fmt.Printf("ANSWERS %s: of %d edits, other than the Go copy: %v; changes with no piece: %v\n", name, count+warm, differ, whole)
-}
-
-func (s *subject) engineEdits(engine *mdengine.Engine, shares int, batch []change, c *clock) (string, []*pmdoc.Node) {
-	requests := make([]request, shares)
-	sizes := make([]int, shares)
-	places := make([][]int, shares)
-	order := make([]int, len(batch))
-	for index := range order {
-		order[index] = index
-	}
-	slices.SortFunc(order, func(a, b int) int { return len(s.text(batch[b].block)) - len(s.text(batch[a].block)) })
-	for _, index := range order {
-		least := 0
-		for share := range sizes {
-			if sizes[share] < sizes[least] {
-				least = share
-			}
-		}
-		ch := batch[index]
-		text := s.text(ch.block)
-		sizes[least] += len(text)
-		requests[least].Op = "edit"
-		requests[least].Parts = append(requests[least].Parts, part{Markdown: text, Opens: ch.block == 0, Find: ch.find, With: ch.with})
-		places[least] = append(places[least], index)
-	}
-	written := make([]string, len(batch))
-	blocks := make([]*pmdoc.Node, len(batch))
-	c.part("engine", func() {
-		var calls sync.WaitGroup
-		for share, r := range requests {
-			if len(r.Parts) == 0 {
-				continue
-			}
-			calls.Go(func() {
-				text, err := engine.Call(context.Background(), encode(r))
-				check(err)
-				got, err := decodeAnswer(text)
-				check(err)
-				for index, part := range got.Parts {
-					if !part.Same {
-						panic("the engine's text does not read back as its block")
-					}
-					written[places[share][index]] = part.Markdown
-					blocks[places[share][index]] = blocksOf(part.Content)[0]
-				}
-			})
-		}
-		calls.Wait()
-	})
-	var markdown string
-	c.part("splice", func() {
-		var out strings.Builder
-		out.Grow(len(s.rendered.Markdown) + 1024)
-		at := 0
-		for index, ch := range batch {
-			out.WriteString(s.rendered.Markdown[at:s.tops[ch.block].from])
-			out.WriteString(written[index])
-			at = s.tops[ch.block].to
-		}
-		out.WriteString(s.rendered.Markdown[at:])
-		markdown = out.String()
-	})
-	return markdown, blocks
+	fmt.Printf("ANSWERS %s: of %d edits, other than the Go copy: %v; %v\n", name, count+warm, differ, whole)
 }

@@ -9,12 +9,13 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mdengine"
 )
 
 func main() {
-	mode := flag.String("mode", "paragraph", "paragraph, batches, pieces")
+	mode := flag.String("mode", "paragraph", "paragraph, batches, blocks, parts, real edits")
 	sizes := flag.String("sizes", "2000,10000,27000,50000,100000,640000", "paragraph sizes in bytes")
 	around := flag.Int("document", 1<<20, "document size in bytes")
 	count := flag.Int("n", 200, "changes for each case")
@@ -22,14 +23,22 @@ func main() {
 	seed := flag.Uint64("seed", 1, "seed of the generated uploads")
 	show := flag.Int("show", 3, "differing texts to print")
 	raw := flag.String("raw", "", "file of every time taken")
+	start := flag.Int("start", 0, "the running number of this start of the process")
+	repeat := flag.Int("repeat", 1, "how many times each real change is timed")
+	goTimes := flag.Int("go", 0, "how many real changes of each document the Go copy also makes")
+	compare := flag.Bool("compare", false, "hold each answer against the whole block and the whole document")
+	plant := flag.Bool("plant", false, "spoil each answer before it is compared")
+	heap := flag.Uint64("heap", 128, "the heap limit of one instance in MiB")
 	flag.Parse()
+	private = strings.HasPrefix(*mode, "real")
+	defer guarded()
 	if *raw != "" {
 		var err error
 		rawFile, err = os.Create(*raw)
 		check(err)
 		defer rawFile.Close()
 	}
-	engine := newEngine(mdengine.Config{Instances: 1, HeapLimit: 2 << 30, Clock: true})
+	engine := newEngine(mdengine.Config{Instances: 1, HeapLimit: *heap << 20, CPULimit: 5 * time.Minute, Clock: true})
 	defer engine.Close()
 	switch *mode {
 	case "paragraph":
@@ -42,9 +51,9 @@ func main() {
 		}
 	case "batches":
 		engine.Close()
-		one := newEngine(mdengine.Config{Instances: 1, HeapLimit: 512 << 20, Clock: true})
+		one := newEngine(mdengine.Config{Instances: 1, HeapLimit: *heap << 20, Clock: true})
 		defer one.Close()
-		four := newEngine(mdengine.Config{Instances: 4, HeapLimit: 512 << 20, Clock: true})
+		four := newEngine(mdengine.Config{Instances: 4, HeapLimit: *heap << 20, Clock: true})
 		defer four.Close()
 		for _, plan := range []bool{false, true} {
 			for _, changes := range []int{20, 60} {
@@ -53,8 +62,15 @@ func main() {
 		}
 	case "parts":
 		compareUploads(engine, *count, *skip, *seed, *show)
-	case "pieces":
-		comparePieces(engine, *count)
+	case "real edits":
+		firstCall(engine, *start)
+		measureParagraph(engine, true, 2000, 200_000, 200)
+		r := &realEdits{engine: engine, start: *start, repeat: *repeat, check: *compare, plant: *plant, goTimes: *goTimes, docs: map[int]*docEdits{}}
+		r.run(versionsOf(os.Stdin))
+	case "heap":
+		measureHeap()
+	case "blocks":
+		compareBlocks(engine, *count, *seed, *show)
 	default:
 		panic("no such mode " + *mode)
 	}
@@ -104,10 +120,12 @@ func measureParagraph(engine *mdengine.Engine, plan bool, size, around, count in
 			why := ""
 			took := timed(func(c *clock) {
 				switch arm {
-				case "engine, whole paragraph":
-					results[arm] = s.engineEdit(engine, ch, c)
-				case "engine, a piece":
-					results[arm], why = s.pieceEdit(engine, ch, c)
+				case "engine, whole paragraph", "engine, a piece":
+					text, blocks, pieces := s.blockEdits(engine, 1, arm == "engine, whole paragraph", []change{ch}, c)
+					results[arm] = edited{text, blocks[0]}
+					if arm == "engine, a piece" && pieces == 0 {
+						why = "the whole paragraph is read"
+					}
 				default:
 					results[arm] = s.goEdit(ch, c)
 				}

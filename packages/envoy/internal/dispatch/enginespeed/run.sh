@@ -21,10 +21,15 @@ export CGO_CXXFLAGS='-O2 -g -nostdinc++' CGO_LDFLAGS='-O2 -g -fuse-ld=lld -nostd
   git -C "$here" rev-parse HEAD || true
 } | tee "$OUT/machine.txt"
 cd "$here/../../.."
+sha256sum internal/dispatch/mdengine/engine.js | tee -a "$OUT/machine.txt"
 go build -o "$work/enginespeed" ./internal/dispatch/enginespeed
+if [[ ${1:-} == limits ]]; then
+  shift
+  go test ./internal/dispatch/mdengine -count=1 -v 2>&1 | tee "$OUT/limits.txt"
+fi
 number=0
 for flags in "$@"; do
   number=$((number + 1))
   echo "=== run $number: $flags"
-  "$work/enginespeed" $flags -raw "$OUT/raw-$number.tsv" 2>&1 | tee "$OUT/run-$number.txt"
+  eval "\"$work/enginespeed\" $flags -raw \"$OUT/raw-$number.tsv\"" 2>&1 | tee "$OUT/run-$number.txt"
 done

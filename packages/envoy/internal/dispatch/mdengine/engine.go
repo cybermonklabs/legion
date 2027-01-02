@@ -16,6 +16,8 @@ var (
 	ErrCPULimit = errors.New("mdengine: the call passed its CPU time limit")
 	// ErrMemoryLimit is the answer of a call whose isolate's heap passed Config.HeapLimit.
 	ErrMemoryLimit = errors.New("mdengine: the call passed its heap limit")
+	// ErrRequestLimit is the answer of a call whose request is longer than Config.RequestLimit.
+	ErrRequestLimit = errors.New("mdengine: the request is longer than its limit")
 	// ErrClosed is the answer of a call after Close.
 	ErrClosed = errors.New("mdengine: the engine is closed")
 )
@@ -23,14 +25,17 @@ var (
 const (
 	// DefaultCPULimit is the CPU time one call may take.
 	DefaultCPULimit = 33 * time.Second
-	// DefaultHeapLimit is the heap, in bytes, that one isolate may grow to.
-	DefaultHeapLimit = 512 << 20
+	// DefaultHeapLimit is the heap, in bytes, at which a call in one isolate is stopped.
+	DefaultHeapLimit = 128 << 20
+	// DefaultRequestLimit is the size, in bytes, of the largest request that a call takes.
+	DefaultRequestLimit = 16 << 20
 )
 
 // Config sets up an Engine. A zero field takes its default.
 type Config struct {
-	Instances int
-	CPULimit  time.Duration
-	HeapLimit uint64
-	Clock     bool
+	Instances    int
+	CPULimit     time.Duration
+	HeapLimit    uint64
+	RequestLimit int
+	Clock        bool
 }

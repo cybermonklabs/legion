@@ -18,6 +18,8 @@ type part struct {
 	Find      string   `json:"find,omitempty"`
 	With      string   `json:"with,omitempty"`
 	Whole     bool     `json:"whole,omitempty"`
+	From      int      `json:"from,omitempty"`
+	To        int      `json:"to,omitempty"`
 }
 
 type request struct {
@@ -25,6 +27,7 @@ type request struct {
 	Markdown string          `json:"markdown,omitempty"`
 	Doc      json.RawMessage `json:"doc,omitempty"`
 	Parts    []part          `json:"parts,omitempty"`
+	Blocks   []changedBlock  `json:"blocks,omitempty"`
 }
 
 type writtenPart struct {
@@ -33,6 +36,7 @@ type writtenPart struct {
 	Content  []json.RawMessage `json:"content"`
 	Open     bool              `json:"open"`
 	Same     bool              `json:"same"`
+	Piece    *cutPiece         `json:"piece"`
 }
 
 type answer struct {
@@ -98,6 +102,9 @@ func blocksOf(content []json.RawMessage) []*pmdoc.Node {
 }
 
 func check(err error) {
+	if err != nil && private {
+		panic("an error, whose words stay here")
+	}
 	if err != nil {
 		panic(fmt.Sprintf("%+v", err))
 	}

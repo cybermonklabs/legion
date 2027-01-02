@@ -1,6 +1,6 @@
 import "./engine-polyfills.js";
 import type { BlockSchema } from "./block-schema.js";
-import { EngineHost, type EngineRequest } from "./engine-host.js";
+import { clock, EngineHost, type EngineRequest } from "./engine-host.js";
 
 let host: EngineHost | undefined;
 let failure: unknown;
@@ -31,7 +31,8 @@ Object.assign(globalThis, {
     call(requestJSON: string): string {
       try {
         if (host === undefined) throw new Error("no block schema is installed");
-        return JSON.stringify(host.call(JSON.parse(requestJSON) as EngineRequest));
+        const began = clock();
+        return JSON.stringify(host.call(JSON.parse(requestJSON) as EngineRequest, began));
       } catch (error) {
         return problem(error);
       }

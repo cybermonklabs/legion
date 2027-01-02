@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"math/rand/v2"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -13,12 +14,24 @@ import (
 
 type reader interface {
 	read(text string, c *clock) readPart
+	readAll(texts []string, c *clock) []readPart
+	pieces(given []blockGiven, c *clock) []writtenBlock
 	name() string
 }
 
 type goReader struct{}
 
 func (goReader) name() string { return "go" }
+
+func (goReader) pieces([]blockGiven, *clock) []writtenBlock { return nil }
+
+func (r goReader) readAll(texts []string, c *clock) []readPart {
+	out := make([]readPart, len(texts))
+	for index, text := range texts {
+		out[index] = r.read(text, c)
+	}
+	return out
+}
 
 func (goReader) read(text string, c *clock) readPart {
 	var tree *pmdoc.Node
@@ -56,49 +69,82 @@ type engineReader struct{ engine *mdengine.Engine }
 func (engineReader) name() string { return "engine" }
 
 func (r engineReader) read(text string, c *clock) readPart {
+	return r.readAll([]string{text}, c)[0]
+}
+
+// pieces answers the changes inside one block that the engine makes from a piece of it. The others
+// have no block.
+func (r engineReader) pieces(given []blockGiven, c *clock) []writtenBlock {
+	out := make([]writtenBlock, len(given))
+	all := make([]int, len(given))
+	for index := range all {
+		all[index] = index
+	}
+	check(callBlocks(r.engine, "upload blocks", given, all, out, c))
+	return out
+}
+
+func (r engineReader) readAll(texts []string, c *clock) []readPart {
+	asked := request{Op: "upload"}
+	for _, text := range texts {
+		asked.Parts = append(asked.Parts, part{Markdown: text, Whole: true})
+	}
 	var encoded []byte
-	c.part("request", func() { encoded = encode(request{Op: "upload", Parts: []part{{Markdown: text, Whole: true}}}) })
+	c.part("request", func() { encoded = encode(asked) })
+	c.size("request bytes", len(encoded))
 	var answered string
 	c.part("engine", func() {
 		var err error
 		answered, err = r.engine.Call(c.ctx(), encoded)
 		check(err)
 	})
-	var out readPart
+	out := make([]readPart, len(texts))
 	c.part("decode", func() {
 		got, err := decodeAnswer(answered)
 		if err != nil {
-			out.err = err
+			for index := range out {
+				out[index].err = err
+			}
 			return
 		}
 		c.steps(got.Steps)
-		written := got.Parts[0]
-		if !written.Same {
-			out.err = fmt.Errorf("the engine's text reads back otherwise")
-			return
-		}
-		if len(written.Content) == 0 {
-			return
-		}
-		out.blocks = blocksOf(written.Content)
-		lines := lineStarts(written.Markdown)
-		for index, line := range written.Lines {
-			end := len(written.Markdown)
-			if index+1 < len(written.Lines) {
-				end = lines[written.Lines[index+1]]
-			}
-			out.texts = append(out.texts, strings.TrimRight(written.Markdown[lines[line]:end], "\n"))
+		for index, written := range got.Parts {
+			out[index] = partOfAnswer(written)
 		}
 	})
 	return out
 }
 
+func partOfAnswer(written writtenPart) readPart {
+	out := readPart{}
+	if !written.Same {
+		out.err = errReadsOtherwise
+		return out
+	}
+	if len(written.Content) == 0 {
+		return out
+	}
+	out.blocks = blocksOf(written.Content)
+	lines := lineStarts(written.Markdown)
+	for index, line := range written.Lines {
+		end := len(written.Markdown)
+		if index+1 < len(written.Lines) {
+			end = lines[written.Lines[index+1]]
+		}
+		out.texts = append(out.texts, strings.TrimRight(written.Markdown[lines[line]:end], "\n"))
+	}
+	return out
+}
+
 type uploaded struct {
-	blocks []*pmdoc.Node
-	texts  []string
-	err    error
-	whole  string
-	grown  int
+	blocks   []*pmdoc.Node
+	texts    []string
+	markdown string
+	err      error
+	whole    string
+	grown    int
+	cut      int
+	places   int
 }
 
 func (s *subject) uploadWhole(r reader, text string, c *clock) uploaded {
@@ -106,7 +152,41 @@ func (s *subject) uploadWhole(r reader, text string, c *clock) uploaded {
 	return uploaded{blocks: got.blocks, texts: got.texts, err: got.err}
 }
 
-func (s *subject) uploadParts(r reader, text string, stand bool, skip string, c *clock) uploaded {
+// smallBlock is the size in bytes up to which a block is read whole, with its neighbours, rather
+// than searched for a piece.
+const smallBlock = 1024
+
+// insideBlock is a stretch that changes the text inside one stored block and no line around it.
+func (s *subject) insideBlock(text string, place stretch) (blockGiven, bool) {
+	if place.end != place.first+1 || len(s.text(place.first)) <= smallBlock {
+		return blockGiven{}, false
+	}
+	next := text[place.from:place.to]
+	lead, tail := "\n\n", "\n\n"
+	if place.first == 0 {
+		lead = s.rendered.Markdown[:s.tops[0].from]
+	}
+	if place.end == len(s.tops) {
+		tail = s.rendered.Markdown[s.tops[place.first].to:]
+	}
+	next, before := strings.CutPrefix(next, lead)
+	next, after := strings.CutSuffix(next, tail)
+	if !before || !after {
+		return blockGiven{}, false
+	}
+	old := s.text(place.first)
+	from, to, end := textChange(old, next)
+	change := changedBlock{With: next[from:end], Footnotes: s.notesOf(next), PieceOnly: true}
+	if isASCII(old) {
+		change.From, change.To = from, to
+	} else {
+		change.From = units(old[:from])
+		change.To = change.From + units(old[from:to])
+	}
+	return blockGiven{s.tree.Children[place.first], old, change}, true
+}
+
+func (s *subject) uploadParts(r reader, text string, letterFrom int, skip string, c *clock) uploaded {
 	var places []stretch
 	var why string
 	c.part("find the change", func() { places, why = s.findStretches(text, skip) })
@@ -115,55 +195,99 @@ func (s *subject) uploadParts(r reader, text string, stand bool, skip string, c 
 		out.whole = why
 		return out
 	}
-	out := uploaded{}
-	type piece struct {
-		first, end int
-		blocks     []*pmdoc.Node
-		texts      string
+	out := uploaded{places: len(places)}
+	type done struct {
+		blocks []*pmdoc.Node
+		texts  []string
 	}
-	var pieces []piece
-	for _, place := range places {
-		before, after := 1, 1
-		for {
-			p := s.partOf(text, place, before, after, stand && before == 1 && after == 1, skip)
-			got := r.read(p.text, c)
-			lead, tail, blocks, texts := s.holds(p, got)
+	read := make([]*done, len(places))
+	var inside []blockGiven
+	var insideOf []int
+	c.part("find the change", func() {
+		if _, whole := r.(goReader); whole {
+			return
+		}
+		for index, place := range places {
+			if given, ok := s.insideBlock(text, place); ok {
+				inside, insideOf = append(inside, given), append(insideOf, index)
+			}
+		}
+	})
+	if len(inside) > 0 {
+		for at, written := range r.pieces(inside, c) {
+			if written.cut {
+				out.cut++
+				read[insideOf[at]] = &done{[]*pmdoc.Node{written.block}, []string{written.text}}
+			}
+		}
+	}
+	type around struct{ before, after int }
+	reach := make([]around, len(places))
+	for index := range reach {
+		reach[index] = around{1, 1}
+	}
+	for {
+		var open []int
+		var parts []given
+		var texts []string
+		c.part("cut the parts", func() {
+			for index, place := range places {
+				if read[index] != nil {
+					continue
+				}
+				near := reach[index]
+				p := s.partOf(text, place, near.before, near.after, letterFrom, skip)
+				open, parts, texts = append(open, index), append(parts, p), append(texts, p.text)
+			}
+		})
+		if len(open) == 0 {
+			break
+		}
+		for at, got := range r.readAll(texts, c) {
+			index, p := open[at], parts[at]
+			lead, tail, blocks := s.holds(p, got)
+			if p.opening && len(got.texts) > 0 {
+				got.texts = got.texts[1:]
+			}
 			if lead && tail || skip == "neighbours" && got.err == nil && blocks != nil {
-				pieces = append(pieces, piece{place.first, place.end, blocks, texts})
-				break
+				read[index] = &done{blocks, got.texts[p.lead : p.lead+len(blocks)]}
+				continue
 			}
 			out.grown++
-			if p.first-p.lead == 0 && p.end+p.tail == len(s.tops) || got.err != nil {
+			if got.err != nil || !lead && p.lead == p.first || !tail && p.end+p.tail == len(s.tops) {
 				whole := s.uploadWhole(r, text, c)
 				whole.whole, whole.grown = "a part does not hold", out.grown
 				return whole
 			}
 			if !lead {
-				before = p.lead*2 + 1
+				reach[index].before = p.lead*2 + 1
 			}
 			if !tail {
-				after = p.tail*2 + 1
+				reach[index].after = p.tail*2 + 1
 			}
 		}
 	}
 	c.part("put together", func() {
 		at := 0
-		for _, p := range pieces {
-			for ; at < p.first; at++ {
+		for index, place := range places {
+			for ; at < place.first; at++ {
 				out.blocks, out.texts = append(out.blocks, s.tree.Children[at]), append(out.texts, s.text(at))
 			}
-			out.blocks = append(out.blocks, p.blocks...)
-			if len(p.blocks) > 0 {
-				out.texts = append(out.texts, p.texts)
-			}
-			at = p.end
+			out.blocks = append(out.blocks, read[index].blocks...)
+			out.texts = append(out.texts, read[index].texts...)
+			at = place.end
 		}
 		for ; at < len(s.tops); at++ {
 			out.blocks, out.texts = append(out.blocks, s.tree.Children[at]), append(out.texts, s.text(at))
 		}
+		out.markdown = strings.Join(out.texts, "\n\n") + "\n"
 	})
 	return out
 }
+
+var mintedID = regexp.MustCompile(`\{#e-\d+ `)
+
+func withoutIDs(text string) string { return mintedID.ReplaceAllString(text, "{#e- ") }
 
 func sameUpload(a, b uploaded) string {
 	switch {
@@ -179,7 +303,7 @@ func sameUpload(a, b uploaded) string {
 			return fmt.Sprintf("block %d, a %s, differs", index, a.blocks[index].Type)
 		}
 	}
-	if strings.Join(a.texts, "\n\n") != strings.Join(b.texts, "\n\n") {
+	if withoutIDs(strings.Join(a.texts, "\n\n")) != withoutIDs(strings.Join(b.texts, "\n\n")) {
 		return "the written text differs"
 	}
 	return ""
@@ -286,7 +410,7 @@ func (w *writer) mutate(text string) string {
 func compareUploads(engine *mdengine.Engine, count int, skip string, seed uint64, show int) {
 	w := &writer{random: rand.New(rand.NewPCG(seed, 7))}
 	silent := func() *clock { return newClock() }
-	type tally struct{ uploads, parts, whole, grown, differ int }
+	type tally struct{ uploads, parts, whole, grown, differ, cut int }
 	tallies := map[string]*tally{}
 	whys := map[string]int{}
 	for _, r := range []reader{goReader{}, engineReader{engine}} {
@@ -305,15 +429,15 @@ func compareUploads(engine *mdengine.Engine, count int, skip string, seed uint64
 			}
 			text := w.mutate(s.rendered.Markdown)
 			whole := s.uploadWhole(r, text, silent())
-			for _, stand := range []bool{false, true} {
-				key := r.name() + map[bool]string{false: ", with the neighbours", true: ", with a letter for a neighbour"}[stand]
+			for _, letterFrom := range []int{1 << 30, 0} {
+				key := r.name() + map[bool]string{false: ", with the neighbours", true: ", with a letter for a paragraph beside it"}[letterFrom == 0]
 				t := tallies[key]
 				if t == nil {
 					t = &tally{}
 					tallies[key] = t
 				}
 				t.uploads++
-				got := s.uploadParts(r, text, stand, skip, silent())
+				got := s.uploadParts(r, text, letterFrom, skip, silent())
 				if got.whole != "" {
 					t.whole++
 					whys[key+": "+got.whole]++
@@ -322,6 +446,9 @@ func compareUploads(engine *mdengine.Engine, count int, skip string, seed uint64
 				}
 				if got.grown > 0 {
 					t.grown++
+				}
+				if got.cut > 0 {
+					t.cut++
 				}
 				if difference := sameUpload(whole, got); difference != "" {
 					t.differ++
@@ -334,7 +461,7 @@ func compareUploads(engine *mdengine.Engine, count int, skip string, seed uint64
 	}
 	for _, key := range slices.Sorted(maps.Keys(tallies)) {
 		t := tallies[key]
-		fmt.Printf("UPLOADS %s, without rule %q: %d; read in parts %d, as a whole %d; a part grew in %d; differ from the whole %d\n", key, skip, t.uploads, t.parts, t.whole, t.grown, t.differ)
+		fmt.Printf("UPLOADS %s, without rule %q: %d; read in parts %d, as a whole %d; a part grew in %d; a piece in %d; differ from the whole %d\n", key, skip, t.uploads, t.parts, t.whole, t.grown, t.cut, t.differ)
 	}
 	for _, why := range slices.Sorted(maps.Keys(whys)) {
 		fmt.Printf("WHY %s: %d\n", why, whys[why])

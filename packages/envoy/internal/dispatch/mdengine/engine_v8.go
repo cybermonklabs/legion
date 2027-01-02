@@ -38,10 +38,15 @@ type Engine struct {
 	closed  bool
 }
 
+// heapOfOne is the heap that one isolate can hold before a call in it ends. V8 raises the limit to
+// twice itself when a call reaches it, so that it can throw the error, and a call that reaches the
+// second limit too raises it once more.
+const heapOfOne = 4
+
 // New makes an Engine. It makes no isolate until a call needs one. It refuses more isolates than
-// the cage holds at HeapLimit each.
+// fit in the memory that every isolate of the process shares.
 func New(config Config) (*Engine, error) {
-	if config.Instances < 0 || config.CPULimit < 0 {
+	if config.Instances < 0 || config.CPULimit < 0 || config.RequestLimit < 0 {
 		return nil, fmt.Errorf("mdengine: a negative limit in %+v", config)
 	}
 	if config.CPULimit == 0 {
@@ -50,12 +55,15 @@ func New(config Config) (*Engine, error) {
 	if config.HeapLimit == 0 {
 		config.HeapLimit = DefaultHeapLimit
 	}
-	fit := int(cageBytes / config.HeapLimit)
+	if config.RequestLimit == 0 {
+		config.RequestLimit = DefaultRequestLimit
+	}
+	fit := int(roomBytes / (heapOfOne * config.HeapLimit))
 	if config.Instances == 0 {
 		config.Instances = max(min(runtime.GOMAXPROCS(0), fit), 1)
 	}
 	if config.Instances > fit {
-		return nil, fmt.Errorf("mdengine: %d isolates of a %d-byte heap limit pass the %d bytes of heap every isolate of the process shares", config.Instances, config.HeapLimit, uint64(cageBytes))
+		return nil, fmt.Errorf("mdengine: %d isolates that can each reach %d times the heap limit of %d bytes pass the %d bytes that the isolates of a process may hold together", config.Instances, heapOfOne, config.HeapLimit, roomBytes)
 	}
 	return &Engine{
 		config: config,
@@ -134,6 +142,9 @@ func (e *Engine) Call(ctx context.Context, request []byte) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	if len(request) > e.config.RequestLimit {
+		return "", fmt.Errorf("%w: %d bytes, and the limit is %d", ErrRequestLimit, len(request), e.config.RequestLimit)
+	}
 	inst, err := e.acquire(ctx)
 	if err != nil {
 		return "", err
@@ -153,9 +164,11 @@ func (e *Engine) Call(ctx context.Context, request []byte) (string, error) {
 	return text, err
 }
 
-const cageBytes = 4 << 30
+// roomBytes is what the isolates of the process may hold together. Their heaps share one
+// reservation of 4 GiB, and V8 ends the process when it is full.
+var roomBytes uint64 = 3 << 30
 
-var cage = &heapRoom{free: cageBytes, freed: make(chan struct{})}
+var cage = &heapRoom{free: roomBytes, freed: make(chan struct{})}
 
 type heapRoom struct {
 	mu    sync.Mutex
@@ -200,10 +213,10 @@ func (e *Engine) acquire(ctx context.Context) (*instance, error) {
 			return inst, nil
 		case e.slots <- struct{}{}:
 			var room bool
-			if room, freed = cage.take(e.config.HeapLimit); room {
+			if room, freed = cage.take(heapOfOne * e.config.HeapLimit); room {
 				inst, err := e.newInstance()
 				if err != nil {
-					cage.give(e.config.HeapLimit)
+					cage.give(heapOfOne * e.config.HeapLimit)
 					<-e.slots
 					return nil, err
 				}
@@ -235,7 +248,7 @@ func (e *Engine) release(inst *instance, broken bool) {
 
 func (e *Engine) discard(inst *instance) {
 	inst.dispose()
-	cage.give(e.config.HeapLimit)
+	cage.give(heapOfOne * e.config.HeapLimit)
 	<-e.slots
 }
 
@@ -246,6 +259,7 @@ type instance struct {
 	installFn, readyFn, callFn *v8.Function
 	script                     *v8.UnboundScript
 	version                    int
+	heapLimit                  uint64
 }
 
 func (e *Engine) newInstance() (*instance, error) {
@@ -254,7 +268,7 @@ func (e *Engine) newInstance() (*instance, error) {
 	e.mu.Unlock()
 
 	iso := v8.NewIsolate(v8.WithResourceConstraints(0, e.config.HeapLimit))
-	inst := &instance{iso: iso, ctx: v8.NewContext(iso)}
+	inst := &instance{iso: iso, ctx: v8.NewContext(iso), heapLimit: iso.GetHeapStatistics().HeapSizeLimit}
 	err := inst.setClock(e.config.Clock)
 	if err == nil {
 		err = inst.load(cache)
@@ -403,6 +417,9 @@ func (inst *instance) run(ctx context.Context, limit time.Duration, request []by
 		return "", fmt.Errorf("mdengine: the engine threw: %w", err)
 	}
 	defer result.Release()
+	if raised := inst.iso.GetHeapStatistics().HeapSizeLimit; raised > inst.heapLimit {
+		return "", fmt.Errorf("%w: V8 raised the limit from %d to %d bytes and the call went on", ErrMemoryLimit, inst.heapLimit, raised)
+	}
 	return result.String(), nil
 }
 

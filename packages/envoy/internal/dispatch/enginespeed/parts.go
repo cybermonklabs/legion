@@ -174,6 +174,9 @@ func (s *subject) findStretches(text string, skip string) ([]stretch, string) {
 	if head == len(stored) && head == len(text) {
 		return nil, ""
 	}
+	if skip != "opening" && (opensWithDashes(stored) || opensWithDashes(text)) {
+		return nil, "the text opens with ---"
+	}
 	matched := matchLines(old, next)
 	back := make([]bool, len(next))
 	for index, at := range matched {
@@ -246,6 +249,10 @@ func (s *subject) findStretches(text string, skip string) ([]stretch, string) {
 	return out, ""
 }
 
+func opensWithDashes(text string) bool {
+	return strings.HasPrefix(strings.TrimPrefix(text, "\ufeff"), "---")
+}
+
 func commonPrefix(a, b string) int {
 	size := min(len(a), len(b))
 	at := 0
@@ -265,13 +272,23 @@ type given struct {
 	standLead  bool
 	standTail  bool
 	notes      int
+	opening    bool
 }
 
-func standsIn(block *pmdoc.Node) bool { return !isList(block) && block.Type != "footnote_definition" }
+// largeNeighbour is the size in bytes from which a letter stands for an unchanged paragraph beside
+// a part, since reading it would cost more than the part.
+const largeNeighbour = 4096
+
+// standsIn says whether a letter can stand for the block: a paragraph ends and begins by itself,
+// and one that calls no footnote reads the same whatever becomes of a definition.
+func (s *subject) standsIn(block, from int) bool {
+	text := s.text(block)
+	return s.tree.Children[block].Type == "paragraph" && len(text) >= from && !strings.Contains(text, "[^")
+}
 
 // partOf is a stretch with its neighbours: whole blocks as the stored text has them, or a paragraph
 // of one letter that stands for a neighbour which ends and begins by itself.
-func (s *subject) partOf(text string, place stretch, before, after int, stand bool, skip string) given {
+func (s *subject) partOf(text string, place stretch, before, after, letterFrom int, skip string) given {
 	p := given{first: place.first, end: place.end}
 	middle := text[place.from:place.to]
 	var out strings.Builder
@@ -282,7 +299,7 @@ func (s *subject) partOf(text string, place stretch, before, after int, stand bo
 		}
 	}
 	if p.lead > 0 {
-		if stand && p.lead == 1 && standsIn(s.tree.Children[place.first-1]) {
+		if before == 1 && p.lead == 1 && s.standsIn(place.first-1, letterFrom) {
 			out.WriteString("z")
 			p.standLead = true
 		} else {
@@ -298,7 +315,7 @@ func (s *subject) partOf(text string, place stretch, before, after int, stand bo
 		}
 	}
 	if p.tail > 0 {
-		if stand && p.tail == 1 && standsIn(s.tree.Children[place.end]) {
+		if after == 1 && p.tail == 1 && s.standsIn(place.end, letterFrom) {
 			out.WriteString("z")
 			p.standTail = true
 		} else {
@@ -306,6 +323,10 @@ func (s *subject) partOf(text string, place stretch, before, after int, stand bo
 		}
 	}
 	p.text = out.String()
+	if skip != "opening" && p.lead > 0 && opensWithDashes(p.text) {
+		p.text = "z\n\n" + p.text
+		p.opening = true
+	}
 	if strings.Contains(p.text, "[^") && len(s.notes) > 0 {
 		var named []string
 		for _, found := range reference.FindAllStringSubmatch(p.text, -1) {
@@ -328,10 +349,16 @@ type readPart struct {
 }
 
 // holds says whether the neighbours of the part came out as they are stored, and the blocks between.
-func (s *subject) holds(p given, got readPart) (lead, tail bool, blocks []*pmdoc.Node, text string) {
+func (s *subject) holds(p given, got readPart) (lead, tail bool, blocks []*pmdoc.Node) {
+	if p.opening && got.err == nil {
+		if len(got.blocks) == 0 || !isStand(got.blocks[0]) {
+			return false, false, nil
+		}
+		got.blocks, got.texts = got.blocks[1:], got.texts[1:]
+	}
 	count := len(got.blocks)
 	if got.err != nil || count < p.lead+p.tail+p.notes {
-		return false, false, nil, ""
+		return false, false, nil
 	}
 	lead, tail = true, true
 	for index := range p.lead {
@@ -355,7 +382,7 @@ func (s *subject) holds(p given, got readPart) (lead, tail bool, blocks []*pmdoc
 			tail = false
 		}
 	}
-	return lead, tail, got.blocks[p.lead:own], strings.Join(got.texts[p.lead:own], "\n\n")
+	return lead, tail, got.blocks[p.lead:own]
 }
 
 func isStand(block *pmdoc.Node) bool {
