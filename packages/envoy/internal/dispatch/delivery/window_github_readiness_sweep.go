@@ -265,10 +265,7 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx, sweep context.Cont
 	readBatch := func(numbers []int, expected map[int]windowReadinessCensusHead) error {
 		missing, err := r.readReadinessBatch(ctx, scope, numbers, expected, cost)
 		maps.Copy(uncovered, missing)
-		_, wakeErr := r.pool.Exec(ctx, `select pg_notify($3, '') where exists (select from pull_request_window_facts
-			where repo = $1 and number = any($2::int[]) and github_readiness_fence->>'retry' = 'true')`,
-			repo.full, numbers, MergeWindowRefreshChannel)
-		return errors.Join(err, wakeErr)
+		return err
 	}
 	census, err := r.readReadinessCensus(ctx, scope, cost, windowReadinessSubjectSelection, func(pulls []windowGitHubPull, started time.Time) error {
 		observations := make([]windowReadinessSubject, 0, len(pulls))
@@ -330,8 +327,19 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx, sweep context.Cont
 	if membershipConfirmed {
 		numbers = append([]int{}, slices.Sorted(maps.Keys(uncovered))...)
 	}
+	stampErr := r.stampReadinessCoverage(write, repo, queue.started, numbers, cost)
+	return errors.Join(err, readinessCoverageError(uncovered), unheld, stampErr)
+}
+
+func (r *WindowReconcile) stampReadinessCoverage(ctx context.Context, repo windowRepo, started time.Time, numbers []int, cost *windowPassCost) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	var renewed bool
 	var invalidated int
-	stampErr := r.pool.QueryRow(write, `
+	if err := tx.QueryRow(ctx, `
 		with covered as (
 			update merge_window_repositories set github_readiness_complete_at = $2
 			where repo = $1 and (github_readiness_complete_at is null or github_readiness_complete_at < $2)
@@ -351,15 +359,22 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx, sweep context.Cont
 			returning f.number
 		)
 		select exists (select from covered), (select count(*) from invalidated)`,
-		repo.full, queue.started, numbers).Scan(&cost.readinessRenewed, &invalidated)
-	cost.readinessInvalidated = invalidated
-	switch {
-	case stampErr == nil && !cost.readinessRenewed:
-		stampErr = fmt.Errorf("%w: no repository row accepted the completion clock", errReadinessIncomplete)
-	case stampErr == nil && invalidated > 0:
-		_, stampErr = r.pool.Exec(write, `select pg_notify($1, '')`, MergeWindowRefreshChannel)
+		repo.full, started, numbers).Scan(&renewed, &invalidated); err != nil {
+		return err
 	}
-	return errors.Join(err, readinessCoverageError(uncovered), unheld, stampErr)
+	if !renewed {
+		return fmt.Errorf("%w: no repository row accepted the completion clock", errReadinessIncomplete)
+	}
+	if invalidated > 0 {
+		if _, err := tx.Exec(ctx, `select pg_notify($1, '')`, MergeWindowRefreshChannel); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	cost.readinessRenewed, cost.readinessInvalidated = true, invalidated
+	return nil
 }
 
 func (r *WindowReconcile) confirmReadinessMembership(ctx context.Context, scope windowReadinessRepo, census windowReadinessCensus,
@@ -1030,6 +1045,11 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	}
 	if !checksUnchanged {
 		return false, tx.Commit(ctx)
+	}
+	if fence != nil && fence.Retry {
+		if _, err := tx.Exec(ctx, `select pg_notify($1, '')`, MergeWindowRefreshChannel); err != nil {
+			return false, err
+		}
 	}
 	return covered, tx.Commit(ctx)
 }

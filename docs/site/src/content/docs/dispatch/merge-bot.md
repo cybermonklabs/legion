@@ -362,7 +362,9 @@ target branch's current commit.
 The bot waits for a complete readiness read of a repository before it accepts
 that repository's snapshot.
 There is no per-process startup cutoff. After an `UNKNOWN` the readiness repair
-asks GitHub again 5 seconds later. An observation on another head or target
+asks GitHub again 5 seconds later: the readiness read that stores the `UNKNOWN`
+wakes the repair in the same transaction, so a read that its sweep cuts short
+does not lose that wake. An observation on another head or target
 branch cannot authorize work. A complete
 read can be of any age. Events keep each pull request’s facts current.
 The readiness sweep reads each repository of the merge window on its own, at
