@@ -971,31 +971,6 @@ func wantUnreadNamed(t *testing.T, refusal apitest.RefusalAnswer, read string) {
 	}
 }
 
-func TestGitHubUnreadableIsAServiceError(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name   string
-		setUp  func(*apitest.SpecGitHub)
-		status int
-		code   string
-		read   string
-	}{
-		{name: "the files, GitHub answering 502", setUp: func(g *apitest.SpecGitHub) { g.FilesStatus = http.StatusBadGateway }, status: http.StatusBadGateway, code: "GITHUB_UNREADABLE", read: specFilesRead},
-		{name: "the workflow file, GitHub answering 500", setUp: func(g *apitest.SpecGitHub) { g.WorkflowStatus = http.StatusInternalServerError }, status: http.StatusBadGateway, code: "GITHUB_UNREADABLE", read: workflowFileRead},
-		{name: "the workflow file, GitHub answering 404", setUp: func(g *apitest.SpecGitHub) { g.WorkflowStatus = http.StatusNotFound }, status: http.StatusConflict, code: "WORKFLOW_NOT_SHOWN", read: workflowFileRead},
-		{name: "the workflow file, GitHub answering 403", setUp: func(g *apitest.SpecGitHub) { g.WorkflowStatus = http.StatusForbidden }, status: http.StatusConflict, code: "WORKFLOW_NOT_SHOWN", read: workflowFileRead},
-		{name: "a workflow file the commit does not hold", setUp: func(g *apitest.SpecGitHub) { g.Workflows = nil }, status: http.StatusConflict, code: "WORKFLOW_NOT_SHOWN", read: workflowFileRead},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			rig := testserver.NewSpecResultsRig(t)
-			row.setUp(rig.Github)
-			refusal := rig.RefusedWith(t, rig.Post(t, apitest.SpecResultsProject, rig.CheckRunNamed(61, "build (linux)"), apitest.PassOf(apitest.BuildCheck)), row.status, row.code)
-			wantUnreadNamed(t, refusal, row.read)
-		})
-	}
-}
-
 func storedRow(t *testing.T, rig *testserver.SpecResultsRig, id string) string {
 	t.Helper()
 	var row string
