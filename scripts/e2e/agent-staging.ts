@@ -687,6 +687,7 @@ async function filesOf(pod: Pod, find: string): Promise<[string, string][]> {
 
 type Workflow = {
   attempts: {
+    task_key?: string;
     definition: { role: string };
     launches: { agent_key?: string; session?: string; ended_at?: string | null }[];
   }[];
@@ -732,9 +733,12 @@ async function workOf(issue: string): Promise<Workflow> {
   return JSON.parse(await dispatch("api", "--path", `/api/v2/issues/${issue}/workflow`));
 }
 
+// The default plan can start this task before the architect's plan replaces it; its agent is cancelled within seconds.
+const replaced = "default/implementer";
+
 function agentsIn(work: Workflow, role: string): string[] {
   const keys = work.attempts
-    .filter((attempt) => attempt.definition.role === role)
+    .filter((attempt) => attempt.definition.role === role && attempt.task_key !== replaced)
     .flatMap((attempt) => attempt.launches.map((launch) => launch.agent_key ?? ""));
   const found = [...new Set([role, ...keys])].filter((key) => key !== "");
   if (found.some((key) => !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(key)))
@@ -2981,6 +2985,11 @@ async function selfTest() {
         attempts: [
           { definition: { role: "implementer" }, launches: [{ agent_key: "task-1f" }, {}] },
           { definition: { role: "tester" }, launches: [{ agent_key: "task-2f" }] },
+          {
+            task_key: "default/implementer",
+            definition: { role: "implementer" },
+            launches: [{ agent_key: "task-3f", session: "s3" }],
+          },
         ],
       },
       "implementer"
