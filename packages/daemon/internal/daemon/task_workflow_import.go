@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -111,6 +113,24 @@ func (w *workflowRuntime) convertStagedTasks(ctx context.Context, issue, team st
 	bindings, err := store.ReadLegacyTaskBindings(ctx, w.pool, issue)
 	if err != nil {
 		return dispatch.TaskWorkflowImport{}, nil, err
+	}
+	if reader, ok := w.dispatch.(dispatch.TaskImportStepReader); askDispatch && ok && source.NeedsDeliveredEarlierWork(stage.Generation) {
+		steps, err := reader.ReadTaskImportSteps(ctx, issue)
+		if err != nil {
+			return dispatch.TaskWorkflowImport{}, nil, fmt.Errorf("read original completed Steps of %s: %w", issue, err)
+		}
+		source.LegacyTaskSource, err = source.WithDeliveredWork(issue, stage.Generation, steps, bindings, func(from, to string) bool {
+			repo, err := ghrepo.Parse("legacy Step repository", from)
+			if err != nil {
+				return false
+			}
+			moved, configured := w.renames().MovedTo(repo)
+			return configured && strings.EqualFold(moved.String(), to) &&
+				strings.EqualFold(w.currentRepository(ctx, repo).String(), to)
+		})
+		if err != nil {
+			return dispatch.TaskWorkflowImport{}, nil, err
+		}
 	}
 	input, err := convertTaskWorkflow(issue, *stage, team, source, bindings)
 	if err != nil {
@@ -512,35 +532,37 @@ func convertTaskWorkflow(issue string, stage store.TaskWorkflowImportStage, team
 			}
 		}
 	}
-	source.selectEarlierImportResults(converted, input.Attempts, source.latestEarlierTaskWork(stage.Generation, selected))
+	source.selectEarlierImportResults(converted, input.Attempts, source.latestTaskWork(stage.Generation, selected), plan.Source)
 	if len(input.Plan.Tasks) == 0 {
 		input.Plan = nil
 	}
 	return input, nil
 }
 
-func (s legacyTaskWorkflow) latestEarlierTaskWork(generation int64, selected map[string]legacyTaskDefinition) map[string]int64 {
+func (s legacyTaskWorkflow) latestTaskWork(generation int64, selected map[string]legacyTaskDefinition) map[string]int64 {
 	latest := make(map[string]int64)
-	remember := func(task, block string, earlier int64) {
+	remember := func(task, block string, workGeneration int64) {
 		definition, found := selected[task]
-		if earlier < generation && found && definition.LegacyTask == task && definition.BlockID == block {
-			latest[definition.ID] = max(latest[definition.ID], earlier)
+		if found && definition.LegacyTask == task && definition.BlockID == block {
+			latest[definition.ID] = max(latest[definition.ID], workGeneration)
 		}
 	}
 	for _, task := range s.Tasks {
-		if task.PassedHead != "" {
+		if task.Generation < generation && task.PassedHead != "" {
 			remember(task.Task, task.BlockID, task.Generation)
 		}
 	}
 	for _, run := range s.Runs {
-		if earlierWorkStep(run) && run.Counted() && (run.Record.Result == "passed" || run.Record.Result == "failed") {
+		earlierResult := run.Generation < generation && earlierWorkStep(run) && run.Counted() &&
+			(run.Record.Result == "passed" || run.Record.Result == "failed" || run.AmbiguousCompletion)
+		if earlierResult || run.DeliveredFailure {
 			remember(run.Task, run.BlockID, run.Generation)
 		}
 	}
 	return latest
 }
 
-func (s legacyTaskWorkflow) selectEarlierImportResults(runs []importedTaskRun, attempts []dispatch.TaskImportAttempt, generations map[string]int64) {
+func (s legacyTaskWorkflow) selectEarlierImportResults(runs []importedTaskRun, attempts []dispatch.TaskImportAttempt, generations map[string]int64, planSource string) {
 	results := make(map[string]int)
 	for i, attempt := range attempts {
 		if attempt.Current && attempt.Report != nil {
@@ -552,9 +574,10 @@ func (s legacyTaskWorkflow) selectEarlierImportResults(runs []importedTaskRun, a
 			continue
 		}
 		run := runs[i].run
-		if !slices.ContainsFunc(s.Tasks, func(task store.LegacyTaskState) bool {
+		implicitDefault := planSource == "default" && run.Task == stepplan.DefaultTask
+		if run.BlockID == "" && !implicitDefault || !slices.ContainsFunc(s.Tasks, func(task store.LegacyTaskState) bool {
 			return task.Generation == run.Generation && task.Task == run.Task && task.BlockID == run.BlockID &&
-				task.State == "done" && task.PassedHead == attempt.Report.Commit
+				(run.BlockID != "" || task.PlanVersion == nil) && task.State == "done" && task.PassedHead == attempt.Report.Commit
 		}) {
 			continue
 		}

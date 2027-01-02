@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  Task import keeps an earlier pass as history when newer counted work on
+  the same plan block failed or has conflicting completion records. An exact
+  retry can identify a published failure without creating a report for it.
+time: 2027-01-02T00:36:00Z
+custom:
+    Issue: INFRA-3570
