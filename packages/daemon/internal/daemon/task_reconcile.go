@@ -328,6 +328,7 @@ func (q *taskIssueQueue) workflowSnapshot(ctx context.Context, issue string) (di
 }
 
 func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.IssueHint, snapshot dispatch.WorkflowSnapshot, events *reconcileEvents, stopThrough int64) (result error) {
+	fmt.Printf("DBG reconcile %s kind=%q event=%d rev=%d reload=%t life=%t through=%d shown=%d status=%s\n", hint.Issue, hint.Kind, hint.Event, hint.Revision, hint.Reload, hint.Lifecycle, stopThrough, snapshot.Revision, snapshot.Status)
 	orderedReplay := stopThrough != 0
 	if !orderedReplay {
 		stopThrough = snapshot.Revision
@@ -905,6 +906,11 @@ func (q *taskIssueQueue) takeStopNotice(ctx context.Context, event int64, fact i
 	recipient, err := q.readTaskIssue(ctx, "read the recipient of a stop notice", fact.Issue)
 	if err != nil {
 		return false, err
+	}
+	if recipient == nil {
+		fmt.Printf("DBG notice %s seq=%d: no record\n", fact.Issue, fact.Seq)
+	} else {
+		fmt.Printf("DBG notice %s seq=%d: cursor=%d readmitted=%d todo=%d phase=%s status=%s\n", fact.Issue, fact.Seq, recipient.LastDispatchSeq, recipient.ReadmittedSeq, recipient.TodoMoveSeq, recipient.Phase, recipient.Status)
 	}
 	var moved int64
 	if recipient != nil {

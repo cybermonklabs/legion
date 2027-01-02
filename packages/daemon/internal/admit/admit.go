@@ -1043,6 +1043,7 @@ func (a *Admission) putNewRoot(ctx context.Context, tx pgx.Tx, observation intak
 		}
 		return nil
 	}
+	fmt.Printf("DBG new root %s seq=%d todoMove=%d label=%d listed=%t type=%s\n", observation.Key, observation.Seq, observation.TodoMoveSeq, observation.FirstLabelSeq, observation.Listed, observation.Type)
 	issue := record.Issue{
 		Key:             observation.Key,
 		Tree:            observation.Key,
