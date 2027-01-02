@@ -182,6 +182,26 @@ function containersOf(
   return containers;
 }
 
+export class ContainerLines {
+  readonly #source: LineFeedText;
+  readonly #built = new Map<MarkdownNode, Container | null>();
+
+  constructor(markdown: string) {
+    this.#source = lineFeedText(markdown);
+  }
+
+  contentOf(
+    line: number,
+    ancestors: readonly MarkdownNode[]
+  ): { readonly offset: number; readonly indent: number } {
+    const { text } = this.#source;
+    const containers = containersOf(this.#source, this.#built, ancestors);
+    const cursor = pastContainers(text, line, containers);
+    const indent = pastIndent(text, cursor);
+    return { offset: indent.offset, indent: indent.column - cursor.column };
+  }
+}
+
 export const TYPED_OPENING = /^:::[A-Za-z0-9_-]+\{[^\u2028\u2029]*\}$/;
 
 const TYPED_OPENING_THEN_BLANKS = new RegExp(`^(${TYPED_OPENING.source.slice(1, -1)})[ \\t]+$`);
@@ -245,15 +265,15 @@ interface ParagraphLines {
   readonly directives: number;
 }
 
-interface LineRefusal {
+export interface LineRefusal {
   readonly offset: number;
   readonly reason: string;
 }
 
-function paragraphLineReader(
+export function paragraphLineReader(
   source: LineFeedText,
   lineReason: (line: string, directives: number) => string | undefined,
-  counts: (reason: string) => boolean
+  counts: (reason: string) => boolean = () => true
 ): (paragraph: ParagraphLines) => LineRefusal | undefined {
   const { text } = source;
   const built = new Map<MarkdownNode, Container | null>();

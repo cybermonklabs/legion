@@ -14,10 +14,20 @@ export interface PartReading {
 
 export const LAST = "z";
 
+function isEmpty(cell: ProseMirrorNode): boolean {
+  return cell.children.every(({ childCount }) => childCount === 0);
+}
+
 function evenRows(rows: readonly ProseMirrorNode[]): ProseMirrorNode[] {
   const headings = rows[0].children;
   return rows.map((row) => {
-    if (row.childCount === 0 || row.childCount >= headings.length) return row;
+    if (row.childCount === 0 || row.childCount === headings.length) return row;
+    if (row.childCount > headings.length) {
+      const surplus = row.children.slice(headings.length);
+      return surplus.every(isEmpty)
+        ? row.copy(Fragment.from(row.children.slice(0, headings.length)))
+        : row;
+    }
     const missing = headings.slice(row.childCount).map(({ attrs: { alignment } }) => {
       return row.type.schema.nodes.table_cell.createAndFill({ alignment }) as ProseMirrorNode;
     });

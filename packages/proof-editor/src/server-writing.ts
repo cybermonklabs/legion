@@ -32,6 +32,46 @@ const writeTable: Handle = (node: TableNode, _parent, state, info) => {
   return [line(rows[0] ?? []), line(delimiters), ...rows.slice(1).map(line)].join("\n");
 };
 
+type Join = NonNullable<RemarkStringifyOptions["join"]>[number];
+type Item = Extract<Parameters<Join>[1], { type: "listItem" }>;
+type List = Extract<Parameters<Join>[1], { type: "list" }>;
+
+function opensEmpty({ checked, children: [first] }: Item): boolean {
+  if (typeof checked === "boolean") return false;
+  return first === undefined || (first.type === "paragraph" && !first.children?.length);
+}
+
+function opensWithItsSecondBlock(item: Item): boolean {
+  return opensEmpty(item) && item.children.length > 1 && item.children[1].type !== "paragraph";
+}
+
+const blankLineUnderTable: Join = (left, right) => {
+  if (left.type !== "table") return;
+  if (right.type === "paragraph") return 1;
+  if (right.type !== "list") return;
+  if (right.ordered && (right.start ?? 1) !== 1) return 1;
+  const [first] = right.children;
+  if (opensEmpty(first) && !opensWithItsSecondBlock(first)) return 1;
+};
+
+function listUnderTable(write: Handle): Handle {
+  return (node: List, parent, state, info) => {
+    const before = parent?.children[parent.children.indexOf(node) - 1];
+    const [first] = node.children;
+    const isTight = parent?.type === "listItem" && !parent.spread;
+    if (!isTight || before?.type !== "table" || !opensWithItsSecondBlock(first)) {
+      return write(node, parent, state, info);
+    }
+    const { children } = first;
+    first.children = children.slice(1);
+    try {
+      return write(node, parent, state, info);
+    } finally {
+      first.children = children;
+    }
+  };
+}
+
 export class ServerWriting {
   readonly trace = new BlockTrace();
   #everyEscape = false;
@@ -46,18 +86,20 @@ export class ServerWriting {
   }
 
   settings(editor: RemarkStringifyOptions): RemarkStringifyOptions {
-    const { root, paragraph, heading } = { ...defaultHandlers, ...editor.handlers };
+    const { root, paragraph, heading, list } = { ...defaultHandlers, ...editor.handlers };
     const escaped = (every: Handle, own: Handle): Handle => {
       return (...args) => (this.#everyEscape ? every : own)(...args);
     };
     return {
       ...editor,
       bullet: "-",
+      join: [...(editor.join ?? []), blankLineUnderTable],
       handlers: {
         ...editor.handlers,
         root: this.trace.root(root),
         paragraph: escaped(everyEscapeHandlers.paragraph, paragraph),
         heading: escaped(everyEscapeHandlers.heading, heading),
+        list: listUnderTable(list),
         table: tableHandler(writeTable),
       },
     };
