@@ -1133,6 +1133,11 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Oh My Pi can store that blob after the write, and a `gc` that reads the references in place of the transcripts can delete a stored blob that none of them names.
   The write locks the stored blobs that the session names or named before, since a `gc` locks a blob before it reads whether a reference names it.
 
+- An issue pod's executor (`legion-harness executor --harness-address`, in `cmd/legion-harness/harness_executor_pod_linux.go`) holds no database credential.
+  It dials the central harness's executor listener over TLS 1.3 on two links, proves each with an enrolment proof bound to that connection (`internal/agentsession/executor/tunnel`), and the harness writes the harness log for it.
+  The pod's key and its enrolment stay in a directory only the executor's user can open, on a pod volume, so a container restart needs no second enrolment; tools run as another user and cannot read the key, the projected token or the records.
+  Each incarnation is a line of the container's termination message before it registers, and a registration whose line cannot be written does not happen, so a deleted pod's final status names every incarnation that could have run in it.
+
 ### Credentials, the controller and prompts
 
 - The daemon serves a repository once the reads of its installations find both role Apps installed there.
