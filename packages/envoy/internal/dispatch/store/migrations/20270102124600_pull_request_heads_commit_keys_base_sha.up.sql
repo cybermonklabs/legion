@@ -1,4 +1,4 @@
--- 20270102054600_pull_request_heads_commit_keys_base_sha.up.sql: the base commit that the stored
+-- 20270102124600_pull_request_heads_commit_keys_base_sha.up.sql: the base commit that the stored
 -- commit keys of a pull request's head belong to.
 --
 -- commit_keys_base_sha is the commit that GitHub counted the commits of commit_keys from, where the

@@ -1,4 +1,4 @@
--- 20270102060000_merge_window_complete_read_wait.up.sql: how long the merge window waits after a
+-- 20270102124700_merge_window_complete_read_wait.up.sql: how long the merge window waits after a
 -- complete read of a repository that failed.
 --
 -- complete_read_failures counts the complete reads of the repository that failed in a row.

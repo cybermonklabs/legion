@@ -5,4 +5,4 @@ update public.pull_request_heads
 set commit_keys_head = null, commit_keys_base = null, commit_keys = null, commit_trailer_keys = null, commit_keys_version = null
 where commit_keys_base_sha is not null;
 alter table public.pull_request_heads drop column commit_keys_base_sha;
-delete from schema_migrations where version = 20270102054600;
+delete from schema_migrations where version = 20270102124600;

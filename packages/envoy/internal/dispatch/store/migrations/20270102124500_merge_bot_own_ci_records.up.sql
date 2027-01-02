@@ -1,4 +1,4 @@
--- 20270102054500_merge_bot_own_ci_records.up.sql: what the merge bot read from GitHub about a pull
+-- 20270102124500_merge_bot_own_ci_records.up.sql: what the merge bot read from GitHub about a pull
 -- request's own ci, kept past the end of a process, so that a server that starts does not pay GitHub
 -- for it again.
 --

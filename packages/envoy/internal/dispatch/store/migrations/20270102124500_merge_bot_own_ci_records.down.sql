@@ -2,4 +2,4 @@
 -- as the release before did. The rows are copies of what GitHub holds, so nothing is lost.
 drop table public.merge_bot_own_ci_attempts;
 drop table public.merge_bot_own_ci_lists;
-delete from schema_migrations where version = 20270102054500;
+delete from schema_migrations where version = 20270102124500;
