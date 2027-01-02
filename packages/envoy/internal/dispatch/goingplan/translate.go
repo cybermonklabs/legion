@@ -18,6 +18,8 @@ import (
 // Sights never ask it, so an approval reads no more than the target's record. ListOf, ReadList and
 // FindListed page a list and read it through read: they are question.ListOf, question.ReadList and
 // question.FindListed, which the caller gives, so that this package does not import the planner.
+// Lists, where set, keeps each list read once for the pass over a plan it belongs to; nil reads each
+// list anew.
 type Lookups struct {
 	Person    Holder
 	Read      func(ctx context.Context, kind, reference string) (json.RawMessage, error)
@@ -29,6 +31,7 @@ type Lookups struct {
 	ListOf     func(list goingapi.Operation, path string, values url.Values) goingapi.PagedList[map[string]any]
 	ReadList   func(ctx context.Context, read func(ctx context.Context, path string, into any) (bool, error), list goingapi.PagedList[map[string]any]) ([]map[string]any, bool, error)
 	FindListed func(ctx context.Context, read func(ctx context.Context, path string, into any) (bool, error), list goingapi.PagedList[map[string]any], id string) (map[string]any, bool, bool, error)
+	Lists      *ListReads
 }
 
 // Call describes a request; Translate never sends it. A nil Body means no body. Keyed says the

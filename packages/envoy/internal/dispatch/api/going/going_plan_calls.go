@@ -780,6 +780,7 @@ func (a *AgentListener) goingRowSights(ctx context.Context, request agentwire.Ca
 	if err != nil {
 		return sights
 	}
+	backend.Lookups.Lists = &goingplan.ListReads{}
 	row := plan.Rows[request.Row.Row]
 	rows := []goingplan.Row{row}
 	if resolved, err := goingplan.ResolveCreates(row, goingCreatedRecords(plan.Number, landings)); err == nil {

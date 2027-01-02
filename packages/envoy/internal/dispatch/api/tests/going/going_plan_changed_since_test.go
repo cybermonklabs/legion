@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -453,6 +454,8 @@ func TestARowWhoseItemLiesPastThePagesItsPlanReadsIsJudgedByItsWrite(t *testing.
 		t.Fatalf("the priorities list %d items past the first %d (%v), want some of the %d seeded", len(past.Items), question.ListedRows, err, seeded)
 	}
 	id, was := past.Items[0].ID, past.Items[0].Title
+	var pages atomic.Int64
+	w.DuringEachReadOf("/api/v2/priorities", func() { pages.Add(1) })
 	path, client := w.Propose(t, "rename a pier priority", apitest.CommandCall(t, http.MethodPatch, "/api/v2/priorities/"+id, map[string]any{"title": "Pier timetable"}))
 	shown := w.ReadPlan(t, path)
 	if len(shown.Rows) != 1 || shown.Rows[0].State != "waiting" || string(shown.Rows[0].Before) != "null" ||
@@ -467,5 +470,10 @@ func TestARowWhoseItemLiesPastThePagesItsPlanReadsIsJudgedByItsWrite(t *testing.
 	apitest.ApplyCommandRows(t, client, shown.Run, []int{0})
 	if title := apitest.ReadTestPriority(t, w.Alice, id).Title; title != "Pier timetable" {
 		t.Errorf("the priority past the pages read is called %q after the approved rename, want Pier timetable", title)
+	}
+	if read, want := pages.Load(), int64(7*question.ListedRows/question.ListedPage); read != want {
+		t.Errorf("the plan read %d pages of the priorities, want %d: the whole list once in each of seven passes over the plan, its build, "+
+			"the write the run tries before the approval, the read of the plan, its approval, the read of the approved plan, the listing "+
+			"of the rows to run and the check before the write", read, want)
 	}
 }
