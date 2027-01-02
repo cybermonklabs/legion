@@ -41,6 +41,7 @@ type host struct {
 	mu        sync.Mutex
 	list      *topicList
 	heldSince time.Time
+	heldFor   native.SessionMailCopy
 	goesOn    bool
 	gapAt     time.Time
 	gapBy     time.Time
@@ -87,10 +88,11 @@ func (h *host) holds(mail native.SessionMailCopy) (why string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	now := h.clock.Now()
-	if why = h.list.lacksFor(mail); why == "" {
-		h.heldSince = time.Time{}
-	} else if h.heldSince.IsZero() {
-		h.heldSince = now
+	if why = h.list.lacksFor(mail); why != "" {
+		h.heldFor = mail
+		if h.heldSince.IsZero() {
+			h.heldSince = now
+		}
 	}
 	switch {
 	case why == "":
@@ -138,7 +140,7 @@ func (h *host) Save(_ context.Context, n nativeclient.SessionNews, stored func(e
 	h.mu.Lock()
 	didOwe := h.list.owesGap
 	bringsAGap := h.list.takes(n)
-	if n.List != nil && h.list.lacksFor(native.SessionMailCopy{}) == "" {
+	if h.list.lacksFor(h.heldFor) == "" {
 		h.heldSince = time.Time{}
 	}
 	h.waitsWithTheGap(didOwe)
