@@ -44,6 +44,7 @@ const nobodysSession = "ses_nobody"
 type nativeRecipient struct {
 	path   recipientPath
 	asked  bool
+	unread bool
 	logged bool
 	last   *loggedEntry
 	entry  session.SessionEntry
@@ -91,27 +92,29 @@ func (n *nativeRecipients) look(ctx context.Context, sessionID string, entry ses
 	ctx, cancel := clock.WithShownTimeout(n.clock, ctx, sendRequestBound(sendSessionReadTimeout))
 	defer cancel()
 	cameBack := side.Moved && side.Side == sessionpath.Old
-	asked := cameBack || side.Side == sessionpath.NotKnown && side.Lack == sessionpath.LacksRead
-	if asked {
+	var found nativeRecipient
+	if cameBack || side.Side == sessionpath.NotKnown && side.Lack == sessionpath.LacksRead {
 		side = n.delivery.askSide(ctx, sessionID, nil)
+		found.asked, found.unread = true, side.Lack == sessionpath.LacksRead
 	}
 	if side.Moved && side.Side == sessionpath.Old {
-		return nativeRecipient{asked: asked}
+		return found
 	}
 	last, err := n.lastEntry(ctx, sessionID)
+	found.logged = true
 	switch {
 	case err != nil:
 		return n.pathUnread(sessionID, err)
 	case side.Moved:
 	case last != nil && last.Kind() == listentry.MoveEnd:
-		return nativeRecipient{asked: asked, logged: true}
+		return found
 	case last != nil, side.Side == sessionpath.NotOld && !side.Word, side.Side == sessionpath.NotKnown && side.Lack == sessionpath.LacksSide:
 	case side.Side == sessionpath.NotKnown:
 		return n.pathUnread(sessionID, &sideNotKnownError{lack: side.Lack})
 	default:
-		return nativeRecipient{asked: asked, logged: true}
+		return found
 	}
-	found := nativeRecipient{path: onNewPath, asked: asked, logged: true, last: last}
+	found.path, found.last = onNewPath, last
 	if last != nil {
 		if found.entry, err = last.registration(sessionID, n.clock.Now()); err != nil {
 			return n.pathUnread(sessionID, err)
@@ -127,11 +130,13 @@ func (n *nativeRecipients) asUnknown(ctx context.Context, sessionID string, away
 	ctx, cancel := clock.WithShownTimeout(n.clock, ctx, sendRequestBound(sendSessionReadTimeout))
 	defer cancel()
 	side := sessionpath.Answer{Side: sessionpath.Old}
-	if !away.asked {
-		side = n.delivery.lastSide(nobodysSession, nil)
-	}
-	if side.Side == sessionpath.NotKnown && side.Lack == sessionpath.LacksRead {
-		side = n.delivery.askSide(ctx, nobodysSession, nil)
+	switch {
+	case away.unread:
+		side = sessionpath.Answer{Side: sessionpath.NotKnown, Lack: sessionpath.LacksRead}
+	case !away.asked:
+		if side = n.delivery.lastSide(nobodysSession, nil); side.Side == sessionpath.NotKnown && side.Lack == sessionpath.LacksRead {
+			side = n.delivery.askSide(ctx, nobodysSession, nil)
+		}
 	}
 	if !away.logged {
 		if _, err := n.client.LastStoredMessage(ctx, native.SessionListPrefix+sessionID); err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
