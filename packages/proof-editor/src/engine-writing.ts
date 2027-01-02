@@ -152,7 +152,8 @@ export async function createEngineWriting(
     };
     state.handle = Object.assign(traced, handle) as unknown as State["handle"];
     try {
-      return (defaultHandlers.root as unknown as WriterHandle)(node, parent, state, info);
+      const text = (defaultHandlers.root as unknown as WriterHandle)(node, parent, state, info);
+      return text.replace(/^\ufeff/, "&#xFEFF;");
     } finally {
       state.handle = handle as unknown as State["handle"];
       written = lines;

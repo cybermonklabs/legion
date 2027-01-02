@@ -305,6 +305,14 @@ describe("upload", () => {
     expect(again).toMatchObject({ markdown: written.markdown, content: written.content });
   });
 
+  test("keeps the sign U+FEFF at the start of a document, where a reader drops the bare sign", () => {
+    for (const markdown of ["&#xFEFF;one", "&#xFEFF;one\n\n\ufefftwo"]) {
+      const written = upload({ markdown, opens: true, whole: true });
+      expect(written).toMatchObject({ same: true, markdown });
+      expect(texts(written.content)[0]).toBe("\ufeffone");
+    }
+  });
+
   test("reads a label that no footnote has as plain text", () => {
     const unnamed = upload({ markdown: "See this[^a].", opens: false });
     expect(texts(unnamed.content)).toEqual(["See this[^a]."]);
