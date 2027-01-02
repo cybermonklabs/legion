@@ -239,23 +239,6 @@ func (s *Server) readCloseChecksUnderSchema(
 		}
 	}
 	results, reader, err := checkkit.Of(s.Server).DiscoverIssueChecks(ctx, key, checkkit.NoCommitNamed, readOnly, nil, nil, checkkit.ResultsView{EveryResult: true}, projection)
-	if reader != nil && len(reader.WholeReads) > 0 {
-		flushErr := func() error {
-			tx, beginErr := pool.Begin(ctx)
-			if beginErr != nil {
-				return beginErr
-			}
-			defer func() { _ = tx.Rollback(ctx) }()
-			if execErr := delivery.RequestCIWholeReads(ctx, tx, reader.WholeReads); execErr != nil {
-				return execErr
-			}
-			return tx.Commit(ctx)
-		}()
-		if flushErr != nil {
-			read.Refusal = flushErr
-			return read, nil
-		}
-	}
 	if err != nil {
 		read.Refusal = err
 		return read, nil

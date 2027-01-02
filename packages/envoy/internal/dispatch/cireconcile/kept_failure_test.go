@@ -57,7 +57,6 @@ func TestTheEventOfARerunKeepsAFailureBesideAnotherWorkflowsJobOfItsName(t *test
 			h := newHarnessBeforeTheListener(t, verdictAppID)
 			h.verify = verify
 			h.startListener()
-			h.pass()
 			h.listHead()
 			settlements := h.subscribe()
 			h.workflowsListed(one, two)
@@ -98,7 +97,6 @@ func TestTwoWorkflowsRerunInPartSettleWhereAnEarlierJobsEndWasLost(t *testing.T)
 			h := newHarnessBeforeTheListener(t, verdictAppID)
 			h.verify = verify
 			h.startListener()
-			h.pass()
 			h.listHead()
 			settlements := h.subscribe()
 			h.workflowDelivered(ci)
@@ -127,7 +125,6 @@ func TestAPassOfAnotherWorkflowRunHidesNoFailureOfARerunThatNothingTold(t *testi
 			h := newHarnessBeforeTheListener(t, verdictAppID)
 			h.verify = verify
 			h.startListener()
-			h.pass()
 			h.listHead()
 			settlements := h.subscribe()
 			h.workflowDelivered(older)
@@ -141,8 +138,7 @@ func TestAPassOfAnotherWorkflowRunHidesNoFailureOfARerunThatNothingTold(t *testi
 				if want := (cirecord.RunCounts{Passed: 1, Failed: 2}); !published || sum.RunCounts == nil || *sum.RunCounts != want {
 					t.Fatalf("published %t, counting %+v with %v replaced; want %+v while nothing told of the older run's second attempt", published, sum.RunCounts, sum.SupersededRunIDs, want)
 				}
-				h.askWholeRead(fakePull{number: 7, sha: headSHA})
-				h.pass()
+				h.readHead()
 			}
 			sum, _, published := h.rerunSettlement(settlements, rerunSettlesIn)
 			if !published || sum.RunCounts == nil || *sum.RunCounts != told {
@@ -161,7 +157,6 @@ func TestAReadEndsTheWaitForAWorkflowWithNoJobWhoseEndWasLost(t *testing.T) {
 			h := newHarnessBeforeTheListener(t, verdictAppID)
 			h.verify = verify
 			h.startListener()
-			h.pass()
 			h.listHead()
 			settlements := h.subscribe()
 			h.workflowsListed(ci)
@@ -204,13 +199,11 @@ func TestAReadThatFailsOnceStillBringsTheStartThatAnEventPastItsBoundWaitsFor(t 
 			h := newHarnessBeforeTheListener(t, verdictAppID)
 			h.verify = verify
 			h.startListener()
-			h.pass()
 			h.listHead()
 			settlements := h.subscribe()
 			h.workflowsListed(workflows[:replaced]...)
 			h.workflowDelivered(workflows[0])
-			h.askWholeRead(fakePull{number: 7, sha: headSHA})
-			h.pass()
+			h.readHead()
 			if sum, _, published := h.rerunSettlement(settlements, rerunSettlesIn); !published || *sum.RunCounts != (cirecord.RunCounts{Passed: 1}) {
 				t.Fatalf("published %t, counting %+v; want the newest of %d runs of one name", published, sum.RunCounts, replaced)
 			}
@@ -235,7 +228,7 @@ func TestAReadConfirmsAReplacementBetweenWorkflowRunsBeforeTheEvent(t *testing.T
 	h := newHarnessBeforeTheListener(t, verdictAppID)
 	h.verify = true
 	h.startListener()
-	h.pass()
+	h.readHead()
 	h.listHead()
 	settlements := h.subscribe()
 	older := listedWorkflow{run: rerunRun, suite: rerunSuite, path: rerunWorkflow, attempt: attemptAt(1, "10", "13")}

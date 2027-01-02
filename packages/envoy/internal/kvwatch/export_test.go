@@ -5,12 +5,19 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
 func ScanFilteredKeysOn(ctx context.Context, kv bus.KeyValue, keys []string, what string, idle time.Duration, idleClock clock.Clock, log *slog.Logger, visitLive func(Entry) error, opts ...ScanOption) (KeyScan, error) {
 	return drainScan(ctx, kv, keys, true, what, idle, idleClock, log, visitLive, opts)
+}
+
+func ScanDelivery(ctx context.Context, watch func(context.Context) jetstream.KeyWatcher, what string, idle time.Duration, log *slog.Logger, visitLive func(Entry) error) (KeyScan, error) {
+	watchCtx, cancel := context.WithCancel(ctx)
+	return scanFirstDelivery(ctx, watch(watchCtx), cancel, what, idle, nil, log, visitLive, func(Entry) {})
 }
 
 func WatchOn(w *Watcher, kv bus.KeyValue) error {

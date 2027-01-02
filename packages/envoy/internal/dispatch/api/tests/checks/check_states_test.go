@@ -37,7 +37,7 @@ func newCheckStatesRigWith(t *testing.T, verification string, options apitest.Ch
 	t.Helper()
 	listener := apitest.NewListenerCIRig(t, cirecordtest.WithVerify(options.CiVerify))
 	listener.Reader = listener.Open(listener.Conn)
-	return testserver.NewCheckStatesRigOf(t, verification, options, apitest.SettlerServerOptions{CiRecords: listener.Reader, CurrentHeadExpiry: options.CurrentHeadExpiry}, listener)
+	return testserver.NewCheckStatesRigOf(t, verification, options, apitest.SettlerServerOptions{CiRecords: listener.Reader}, listener)
 }
 
 func markIDs(marks []apitest.CheckStateMark) []int64 {

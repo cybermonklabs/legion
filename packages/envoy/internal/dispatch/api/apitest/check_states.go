@@ -69,13 +69,11 @@ func (g *GitHubTrap) Logged() []string {
 }
 
 type SettlerServerOptions struct {
-	CiRecords         delivery.CIRecords
-	CurrentHeadExpiry bool
+	CiRecords delivery.CIRecords
 }
 
 type CheckStatesRigOptions struct {
 	DeferBlockIndexBlocks int
-	CurrentHeadExpiry     bool
 	CiVerify              bool
 	NoSummaryLoop         bool
 	SeededCIProject       bool
@@ -213,6 +211,14 @@ func WantRetryDuring(t *testing.T, marks []CheckStateMark, began, ended time.Tim
 	t.Helper()
 	if len(marks) != 1 || marks[0].Failures != 1 || marks[0].DueAt.Before(began.Add(retry)) || marks[0].DueAt.After(ended.Add(retry)) {
 		t.Fatalf("the retry marks are %+v, want one with failures 1 due between %s and %s", marks, began.Add(retry), ended.Add(retry))
+	}
+}
+
+func WantExpiryMark(t *testing.T, what string, marks []CheckStateMark, expires time.Time) {
+	t.Helper()
+	due := expires.Add(time.Second)
+	if len(marks) != 1 || marks[0].Failures != 0 || marks[0].DueAt.Sub(due).Abs() > time.Microsecond {
+		t.Fatalf("%s: the marks are %+v, want one, due at %s, a second after the CI record expires", what, marks, due)
 	}
 }
 

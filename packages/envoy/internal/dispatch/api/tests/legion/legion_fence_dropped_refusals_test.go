@@ -136,56 +136,43 @@ func TestACloseWhoseSettlementTheFenceRefusedAnswersThatRefusal(t *testing.T) {
 }
 
 // TestACloseWhoseReadOfCITheFenceRefusedAnswersThatRefusal: a keyed close by FENCEA's daemon at
-// FENCEA/2 reads the checks of the issue's Verification document, and GitHub lists a run at an open
-// pull request's head that no record holds, so the read asks for a whole read of CI in a
+// FENCEA/2 reads the checks of the issue's Verification document, and GitHub answers the listing of
+// the runs at an open pull request's head with a rate limit, which the read records in a
 // transaction of its own. A raise to 3 overtakes that transaction while GitHub answers. A status
-// write then finds the issue changed by another writer, and a state write plans again and finds the
-// issue closed by the daemon at FENCEA/3, which has the same session. A verified close asks for no
-// whole read: GitHub answers it a rate limit, whose record the raise overtakes, and it finds the
-// record that the daemon at FENCEA/3 left under the same request_id once the pull requests had
-// merged. Each answers 409 STALE_EPOCH, not 409 ISSUE_CHANGED and not 200 with nothing committed,
-// and keeps no answer under its key.
+// write then has no answer of its checks. A verified close finds the record that the daemon at
+// FENCEA/3 left under the same request_id once the pull requests had merged. Each answers 409
+// STALE_EPOCH, not 503 ISSUE_CHECKS_UNREADABLE and not 200 with nothing committed, and keeps no
+// answer under its key.
 func TestACloseWhoseReadOfCITheFenceRefusedAnswersThatRefusal(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name            string
-		closed, limited bool
-		write           func(issue string, sequence int) (method, path string, body map[string]any)
+		name   string
+		closed bool
+		write  func(issue string, sequence int) (method, path string, body map[string]any)
 	}{
-		{name: "another writer changed the issue", write: func(issue string, sequence int) (string, string, map[string]any) {
+		{name: "a status write", write: func(issue string, sequence int) (string, string, map[string]any) {
 			return http.MethodPatch, "/api/v1/issues/" + issue, map[string]any{
 				"status": "done", "expected_sequence": sequence, "actor": apitest.DaemonSessionOf(fenceTestProject),
 			}
 		}},
-		{name: "the daemon at the new epoch closed the issue", closed: true, write: func(issue string, _ int) (string, string, map[string]any) {
-			return http.MethodPut, "/api/v2/issues/" + issue + "/state", map[string]any{"state": "done"}
-		}},
-		{name: "the daemon at the new epoch made the same verified close", closed: true, limited: true, write: func(issue string, sequence int) (string, string, map[string]any) {
+		{name: "a verified close that the daemon at the new epoch made too", closed: true, write: func(issue string, sequence int) (string, string, map[string]any) {
 			return http.MethodPost, "/api/v2/issues/" + issue + "/close", map[string]any{"request_id": uuid.NewString(), "expected_revision": sequence}
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			ci := newFenceCIRig(t)
-			if row.limited {
+			if row.closed {
 				ci.approveChecks(t)
 			}
 			requireFenceAnswer(t, "the raise to 2", ci.Serve(ci.raiseBy(t, fenceTestProject, 2)), fenceTestProject, 2)
 			method, path, body := row.write(ci.issue, apitest.IssueLastSeq(t, ci.Database, ci.issue))
-			ci.runs.Set(ci.head, ci.passed, apitest.CompletedRun(32, apitest.CiCheckRun, "success"))
 			reached := make(chan struct{})
 			released, release := apitest.HeldUntilReleased(t)
-			ci.onList(func(w http.ResponseWriter, r *http.Request) {
-				listed := httptest.NewRecorder()
-				ci.runs.Serve(listed, r)
+			ci.onList(func(w http.ResponseWriter, _ *http.Request) {
 				close(reached)
 				<-released
-				if row.limited {
-					apitest.DiscoveryRateLimited.Write(w)
-					return
-				}
-				w.WriteHeader(listed.Code)
-				_, _ = w.Write(listed.Body.Bytes())
+				apitest.DiscoveryRateLimited.Write(w)
 			})
 			const key = "a-close-a-raise-overtook"
 			request := ci.daemonWrite(t, method, path, 2, body)
@@ -195,19 +182,11 @@ func TestACloseWhoseReadOfCITheFenceRefusedAnswersThatRefusal(t *testing.T) {
 			testwait.Receive(t, "GitHub to be asked for the runs", reached)
 			requireFenceAnswer(t, "the raise to 3 while GitHub lists the runs", ci.Serve(ci.raiseBy(t, fenceTestProject, 3)), fenceTestProject, 3)
 			if row.closed {
-				ci.runs.Set(ci.head, ci.passed)
-				if row.limited {
-					ci.mergePulls(t)
-				}
+				ci.mergePulls(t)
 				apitest.WantStatus(t, "the close by the daemon at FENCEA/3", ci.Serve(ci.daemonWrite(t, method, path, 3, body)), http.StatusOK)
-			} else {
-				apitest.WantStatus(t, "another writer's title", ci.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+ci.issue, map[string]any{"title": "A title of another writer"}), http.StatusOK)
 			}
 			release()
 			ci.requireOvertaken(t, "the close whose read of CI the fence refused", testwait.Receive(t, "the close", answered), checks, key)
-			if asked := apitest.CiReadWholeSHA(t, ci.Database, fenceCIRepo, fenceCIPull); asked != "" {
-				t.Errorf("the refused read left a request for a whole read of %s, want none", asked)
-			}
 			ci.requireDone(t, ci.issue, row.closed)
 		})
 	}

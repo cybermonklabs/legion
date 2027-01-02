@@ -1,14 +1,12 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"log/slog"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -26,13 +24,10 @@ func (startup *startupState) buildAppContext() bool {
 		slog.Error("dispatch: read the projects of the parent status rule", "error", err)
 		startup.exitBoot()
 	}
-	ciReconcileInterval := cmp.Or(boot.CIReconcileInterval, cireconcile.Interval)
-	ciPollingAvailable := natsClient != nil && appCfg != nil && appCfg.PEM != ""
 	windowRecords, settlerRecords := ciRecordReaders(natsClient)
 	if natsClient != nil {
 		built.CIRecords = settlerRecords
 		built.CIStamps = ciRecordStamps{records: windowRecords}
-		built.CheckStatesCurrentHeadExpiry = !ciPollingAvailable
 	}
 	built.ParentStatusRule = parentStatusRule
 	built.StagedCI = true
@@ -75,9 +70,7 @@ func (startup *startupState) buildAppContext() bool {
 		}
 	}
 	startup.appCtx = appCtx
-	startup.ciReconcileInterval = ciReconcileInterval
-	startup.ciInstance = &registeredInstance{}
-	startup.ciPollingAvailable = ciPollingAvailable
+	startup.ciVerifyAvailable = natsClient != nil && appCfg != nil && appCfg.PEM != ""
 	startup.windowRecords = windowRecords
 	startup.windowReconcileRecords = windowRecords.BoundedHeadReads()
 	return true

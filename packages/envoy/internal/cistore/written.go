@@ -44,7 +44,7 @@ type writtenRecord struct {
 // runs decoded a record at its bound twice for every run.
 //
 // The state is the one decoding the bytes gives: the store encodes every field of State but the
-// ones a reader sets (ExpiresAt, LastExpiresAt, MultiKey, HeadRecords), which it clears, and
+// ones a reader sets (ExpiresAt, LastExpiresAt, HeadRecords), which it clears, and
 // applies decodeWire's rule of the settled count (settledCount); State.encode applies its rule of the
 // packed run list. encoding/json replaces each invalid UTF-8 byte of a string with U+FFFD, so bytes
 // that hold U+FFFD may decode to a state with strings other than the ones encoded, and such a record
@@ -66,7 +66,7 @@ func (w *writtenRecords) keep(key string, replaces uint64, buf []byte, sealed *s
 		return nil
 	}
 	st := sealed.State
-	st.ExpiresAt, st.LastExpiresAt, st.MultiKey, st.HeadRecords = time.Time{}, time.Time{}, false, nil
+	st.ExpiresAt, st.LastExpiresAt, st.HeadRecords = time.Time{}, time.Time{}, nil
 	st.settledCount(false)
 	record := &writtenRecord{revision: replaces, sent: true, buf: buf, state: &st, evidence: sealed.evidence}
 	if key == Key(st.Owner, st.Repo, st.Number, st.SHA) {

@@ -58,7 +58,6 @@ type checkStatesComputed struct {
 	recheckJoined     bool
 	ciReadErr         error
 	expiries          []checkStateExpiry
-	wholeReads        []checkStateWholeReads
 	expiresAt         time.Time
 	offCI             *checksVersion
 }
@@ -67,11 +66,6 @@ type standaloneCheckInputs struct {
 	ownRepo             string
 	checks              []displaymodel.CheckBlock
 	verificationVersion int
-}
-
-type checkStateWholeReads struct {
-	repo, head string
-	reads      ciWholeReads
 }
 
 type checkStateExpiry struct {
@@ -200,13 +194,9 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			cis, err = checkStatesCIAt(ctx, c.evidence, c.dispatch, head)
 		default:
 			var expiry ciExpiry
-			var whole ciWholeReads
-			cis, expiry, whole, err = checkStatesListenerCIAt(ctx, c.ciRecords, head)
+			cis, expiry, err = checkStatesListenerCIAt(ctx, c.ciRecords, head)
 			if len(expiry.byPR) > 0 {
 				computed.expiries = append(computed.expiries, checkStateExpiry{repo: subject.Repo, head: subject.Head, byPR: expiry.byPR})
-			}
-			if len(whole.ask) > 0 || len(whole.clear) > 0 {
-				computed.wholeReads = append(computed.wholeReads, checkStateWholeReads{repo: subject.Repo, head: subject.Head, reads: whole})
 			}
 		}
 		if !ciReadSettles(err) {

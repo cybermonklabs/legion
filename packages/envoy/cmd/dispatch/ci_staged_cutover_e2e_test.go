@@ -19,11 +19,9 @@ import (
 	"github.com/sjawhar/envoy/cirecord/cirecordtest"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -33,8 +31,6 @@ import (
 // sources must disagree so reading the wrong source cannot pass the test.
 func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T) {
 	s := newBootReadsServer(t, []string{productionGitHubLoopsFile})
-	s.env["DISPATCH_TEST_CI_RECONCILE_AT_START"] = "1"
-	s.env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"] = "2s"
 	s.env["DISPATCH_PPROF_PORT"] = "0"
 	legacy := makeCIStateBucket(t, s.natsURL)
 	t.Cleanup(legacy.StopWatch)
@@ -86,44 +82,17 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 			append([]string{"ci-lane"}, args...)...).CombinedOutput()
 		return string(out), err
 	}
-	passes := func() int {
+	bucket := ciStateBucket(t, s.natsURL)
+	answersRead := func(when string) {
 		t.Helper()
-		var n int
-		if err := s.database.Pool.QueryRow(t.Context(), `select count(*) from ci_reconcile_passes`).Scan(&n); err != nil {
-			t.Fatal(err)
+		request := "read." + cirecord.Key(bootReadsOwner, bootReadsName, strconv.Itoa(pull.number), pull.head)
+		if _, err := bucket.Create(request, fmt.Appendf(nil, `{"kind":"read","owner":%q,"repo":%q,"number":"%d","sha":%q}`,
+			bootReadsOwner, bootReadsName, pull.number, pull.head)); err != nil {
+			t.Fatalf("write the listener's read request %s: %v", when, err)
 		}
-		return n
-	}
-	reconciling := func() []string {
-		t.Helper()
-		return process.goroutinesIn(t, functionName((*startupState).runCIPolling), functionName(duty.RunLeasedFenced))
-	}
-	waitPass := func(before int) {
-		t.Helper()
-		testwait.Until(t, "the legacy CI reconcile to record another pass", func() (string, bool) {
-			n := passes()
-			return fmt.Sprintf("%d passes, was %d", n, before), n > before
-		})
-	}
-	conn := testnats.Connect(t, s.natsURL)
-	t.Cleanup(conn.Close)
-	newVerifyWatch := func(before string) (name string) {
-		t.Helper()
-		const stream = "KV_" + cievidence.BucketName
-		if _, err := s.lane.js.StreamInfo(stream); err != nil {
-			t.Fatalf("read the legacy CI bucket's stream: %v", err)
-		}
-		return testwait.Until(t, fmt.Sprintf("a watch of the listener's verify requests other than %q", before), func() (string, bool) {
-			consumers, err := envoybustest.ListConsumers(t.Context(), conn, stream)
-			if err != nil {
-				return err.Error(), false
-			}
-			for _, info := range consumers {
-				if strings.HasSuffix(info.Config.FilterSubject, "."+cievidence.BucketName+".verify.*.*.*.*") && info.Name != before {
-					return info.Name, true
-				}
-			}
-			return "no such consumer", false
+		testwait.Until(t, "the CI verify to answer the listener's read request "+when, func() (string, bool) {
+			_, err := bucket.Get(request)
+			return fmt.Sprintf("read of the request: %v", err), errors.Is(err, nats.ErrKeyNotFound)
 		})
 	}
 	wantWindow := func(passed bool) {
@@ -150,12 +119,8 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	}
 
 	wantResults("success")
-	waitPass(0)
-	legacyWatch := newVerifyWatch("")
+	answersRead("before the switch")
 	wantWindow(true)
-	if len(reconciling()) == 0 {
-		t.Fatalf("no goroutine of the server runs the legacy CI reconcile before activation:\n%s", strings.Join(process.goroutines(t), "\n\n"))
-	}
 	bootReadsLaneControl(t, s.binary, s.database.Pool, s.databaseURL, s.natsURL, contracts.LaneActivate, 1, "staged-cutover")
 	l := s.lane
 	l.awaitApplied(l.publishWhole([]map[string]any{bootReadsRunObject(bootReadsH1, bootReadsRunR2, bootReadsSuiteU, bootReadsWorkflowU,
@@ -176,21 +141,12 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	}
 	wantResults("failure")
 	wantWindow(false)
-	servingWatch := newVerifyWatch(legacyWatch)
-	before := passes()
-	testwait.Until(t, "the server to end its legacy CI reconcile in event-serving mode", func() ([]string, bool) {
-		running := reconciling()
-		return running, len(running) == 0
-	})
-	if n := passes(); n != before {
-		t.Fatalf("the legacy CI reconcile recorded %d passes, %d of them once the server served events, want none then", n, n-before)
-	}
+	answersRead("while the event-fed record serves")
 	if out, err := lane("legacy"); err != nil {
 		t.Fatalf("ci-lane legacy: %v\n%s", err, out)
 	}
 	wantResults("success")
-	waitPass(before)
-	newVerifyWatch(servingWatch)
+	answersRead("after the return to the legacy readers")
 	wantWindow(true)
 }
 
@@ -200,8 +156,6 @@ func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
 	delete(s.env, "DISPATCH_CANCEL_APP_PEM_B64")
 	s.env["DISPATCH_APP_CLIENT_ID"] = "Iv1.keyless-login"
 	s.env["DISPATCH_APP_ID"] = "123"
-	s.env["DISPATCH_TEST_CI_RECONCILE_AT_START"] = "1"
-	s.env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"] = "2s"
 
 	conn := testnats.Connect(t, s.natsURL)
 	t.Cleanup(conn.Close)
@@ -298,9 +252,4 @@ func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
 		awaitExpiry(t)
 		awaitState(t, "unknown")
 	})
-
-	var reconciled int
-	if err := s.database.Pool.QueryRow(ctx, `select count(*) from ci_reconcile_passes`).Scan(&reconciled); err != nil || reconciled != 0 {
-		t.Fatalf("CI reconcile on keyless login: %d passes, %v; want no passes", reconciled, err)
-	}
 }

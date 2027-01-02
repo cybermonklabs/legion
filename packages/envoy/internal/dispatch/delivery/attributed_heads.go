@@ -33,10 +33,7 @@ import (
 // MergedAt is when a merged pull request merged, as GitHub gave it (pull_request_heads.merged_at),
 // and nil where Dispatch holds no time of its merge; AttributionRule is the rule that last judged
 // the row (AttributionRuleVersion). The results read orders an issue's merged pull requests by the
-// two (MergeTime): the newest is the one that merged last. CIReadWholeSHA is the commit the row's
-// whole-read request names (pull_request_heads.ci_read_whole_sha, RequestCIWholeReads), "" where it
-// names none: a request names the head only where it equals HeadSHA. CIReadWholeAsks is how many
-// such requests the row has had, which a clear of the request names (ClearCIWholeRead).
+// two (MergeTime): the newest is the one that merged last.
 type AttributedHead struct {
 	Repo            string
 	Number          int
@@ -53,8 +50,6 @@ type AttributedHead struct {
 	MergedAt        *time.Time
 	AttributionRule int
 	MergeRank       int
-	CIReadWholeSHA  string
-	CIReadWholeAsks int64
 }
 
 // ApplicabilityBranch is the branch a check can name in the pull request's repository.
@@ -88,13 +83,11 @@ func (head AttributedHead) MergeTime() MergeTime {
 	return MergeTime{Repo: head.RowRepo(), Number: head.Number, MergedAt: head.MergedAt, AttributionRule: head.AttributionRule}
 }
 
-const headCIReadWholeColumns = `ci_read_whole_sha, ci_read_whole_asks`
-
 // storedHeadsRelation and answeredHeadsRelation end with pull_repository_id and pull_request_id,
 // GitHub's ids of the pull request's repository and of the pull request as a write of the row leaves
 // them (MergedPullRequest.RepositoryID, and headForRefresh, whose stamp carries both).
-const storedHeadsRelation = `pull_request_heads (repo, number, ` + headLaidColumns + `, ` + headCIReadWholeColumns + `, pull_repository_id, pull_request_id) as not materialized (
-		select repo, number, ` + headLaidColumns + `, ` + headCIReadWholeColumns + `, pull_repository_id, pull_request_id from public.pull_request_heads)`
+const storedHeadsRelation = `pull_request_heads (repo, number, ` + headLaidColumns + `, pull_repository_id, pull_request_id) as not materialized (
+		select repo, number, ` + headLaidColumns + `, pull_repository_id, pull_request_id from public.pull_request_heads)`
 
 const storedHeadsWith = "with recursive " + storedHeadsRelation + "\n"
 
@@ -107,18 +100,18 @@ const CIRecordRepo = `coalesce(h.read_via, h.repo)`
 var headsAttributedQuery = `
 	select repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, pull_repo, merged_at, attribution_rule,
 		row_number() over (partition by is_open order by ` + NewestMergeFirst + `, pull_repo) as merge_rank,
-		pull_request_head_in_repo(coalesce(nullif(pull_repo, ''), repo), number) as in_repo, coalesce(ci_read_whole_sha, ''), ci_read_whole_asks from (
+		pull_request_head_in_repo(coalesce(nullif(pull_repo, ''), repo), number) as in_repo from (
 		select distinct on (lower(repo), number, head_sha, checked_at, event_at, pull_repo)
-			repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, pull_repo, merged_at, attribution_rule, ci_read_whole_sha, ci_read_whole_asks
+			repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, pull_repo, merged_at, attribution_rule
 		from (
 			select ` + CIRecordRepo + ` as repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.merge_commit_sha, h.state = 'open' as is_open,
 				h.checked_at, h.event_at, '' as linked_repo,
-				case when h.read_via is null then '' else h.repo end as pull_repo, h.merged_at, h.attribution_rule, h.ci_read_whole_sha, h.ci_read_whole_asks
+				case when h.read_via is null then '' else h.repo end as pull_repo, h.merged_at, h.attribution_rule
 			from pull_request_heads h
 			where h.issue_key = $1 and h.state in ('open', 'merged') and ` + HeadWinsItsSpellings + `
 			union all
 			select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.merge_commit_sha, h.state = 'open', h.checked_at, h.event_at, l.repo, '',
-				h.merged_at, h.attribution_rule, h.ci_read_whole_sha, h.ci_read_whole_asks
+				h.merged_at, h.attribution_rule
 			from linked_pulls l
 			` + linkedHeadJoin + `
 			where h.state in ('open', 'merged') and ` + HeadWinsItsSpellings + `
@@ -222,7 +215,7 @@ func scanAttributedHeads(rows pgx.Rows, err error, issueKey string) ([]Attribute
 	for rows.Next() {
 		var head AttributedHead
 		if err := rows.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef, &head.BaseRef, &head.MergeCommitSHA, &head.Open, &head.CheckedAt, &head.EventAt,
-			&head.LinkedRepo, &head.PullRepo, &head.MergedAt, &head.AttributionRule, &head.MergeRank, &head.InRepo, &head.CIReadWholeSHA, &head.CIReadWholeAsks); err != nil {
+			&head.LinkedRepo, &head.PullRepo, &head.MergedAt, &head.AttributionRule, &head.MergeRank, &head.InRepo); err != nil {
 			return nil, fmt.Errorf("read the pull request heads of %s: %w", issueKey, err)
 		}
 		heads = append(heads, head)

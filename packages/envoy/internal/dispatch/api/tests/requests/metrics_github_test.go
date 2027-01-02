@@ -88,11 +88,11 @@ func TestMetricsServeEachGitHubCountByInstallationBudgetAndCaller(t *testing.T) 
 		}
 	}
 	api := githubrate.WithCaller(context.Background(), "api")
-	ciReconcile := githubrate.WithCaller(context.Background(), "ci_reconcile")
+	ciRepair := githubrate.WithCaller(context.Background(), "ci_repair")
 	get(api, http.MethodGet, "/repos/acme/widgets/pulls/1", "Bearer ghs_first")
 	get(githubrate.WithApp(githubrate.WithCaller(context.Background(), "webhook_redelivery"), "4242"), http.MethodGet, "/app/hook/deliveries?per_page=100", "Bearer app-jwt")
-	get(ciReconcile, http.MethodPost, "/graphql", "Bearer ghs_first")
-	get(ciReconcile, http.MethodPost, "/graphql", "Bearer ghs_first")
+	get(ciRepair, http.MethodPost, "/graphql", "Bearer ghs_first")
+	get(ciRepair, http.MethodPost, "/graphql", "Bearer ghs_first")
 	get(api, http.MethodGet, "/search/issues?q=repo%3Aacme%2Fwidgets", "Bearer ghs_first")
 
 	scraped := httptest.NewRecorder()
@@ -101,14 +101,14 @@ func TestMetricsServeEachGitHubCountByInstallationBudgetAndCaller(t *testing.T) 
 	for _, want := range []string{
 		`envoy_dispatch_github_requests_total{installation="101",resource="core",caller="api",status_class="2xx"} 1`,
 		`envoy_dispatch_github_requests_total{installation="app-4242",resource="core",caller="webhook_redelivery",status_class="2xx"} 1`,
-		`envoy_dispatch_github_requests_total{installation="101",resource="graphql",caller="ci_reconcile",status_class="2xx"} 2`,
+		`envoy_dispatch_github_requests_total{installation="101",resource="graphql",caller="ci_repair",status_class="2xx"} 2`,
 		`envoy_dispatch_github_requests_total{installation="101",resource="search",caller="api",status_class="2xx"} 1`,
 		`envoy_dispatch_github_request_seconds_count{resource="core",caller="api"} 1`,
 		`envoy_dispatch_github_request_seconds_count{resource="core",caller="webhook_redelivery"} 1`,
-		`envoy_dispatch_github_request_seconds_count{resource="graphql",caller="ci_reconcile"} 2`,
+		`envoy_dispatch_github_request_seconds_count{resource="graphql",caller="ci_repair"} 2`,
 		`envoy_dispatch_github_request_seconds_count{resource="search",caller="api"} 1`,
-		`envoy_dispatch_github_request_seconds_bucket{resource="graphql",caller="ci_reconcile",le="20"} 2`,
-		`envoy_dispatch_github_graphql_points_total{installation="101",caller="ci_reconcile"} 12`,
+		`envoy_dispatch_github_request_seconds_bucket{resource="graphql",caller="ci_repair",le="20"} 2`,
+		`envoy_dispatch_github_graphql_points_total{installation="101",caller="ci_repair"} 12`,
 	} {
 		if !strings.Contains(text, want+"\n") {
 			t.Errorf("/metrics holds no line %s:\n%s", want, text)

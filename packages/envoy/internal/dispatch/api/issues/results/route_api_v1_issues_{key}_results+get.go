@@ -223,10 +223,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"Dispatch asks GitHub for the commit's pull requests using GET " +
 		"/repos/{owner}/{repo}/commits/{sha}/pulls. It uses the stored result repository, or the check " +
 		"issue's repository if none is stored. A writer's read stores the heads GitHub returns. A read-only " +
-		"caller uses them only for that request. In legacy mode, at an open pull request's current head where GitHub lists " +
-		"a GitHub Actions run of a check's name whose check suite holds no run in the listener's CI record, " +
-		"a writer's read also asks the CI reconcile for a whole read of that head " +
-		"(pull_request_heads.ci_read_whole_sha); a read-only caller's read asks none, and the merge gate's one read at a head asks none.\n\n" +
+		"caller uses them only for that request.\n\n" +
 		"The result write itself tries this lookup only once. A later read can learn a head that did not " +
 		"exist then or whose webhook Dispatch missed.\n\n" +
 		"A writer claims each repository and commit for a " + core.CountWord(core.WholeDurationUnits(delivery.CommitPullReadStaleAfter, time.Minute)) + "-minute interval before applying its answer. " +

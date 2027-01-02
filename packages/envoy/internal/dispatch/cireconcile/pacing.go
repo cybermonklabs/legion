@@ -10,15 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
-const RequestPace = 500 * time.Millisecond
-
 const VerifyRequestPace = 200 * time.Millisecond
-
-func (r *Reconciler) pace(ctx context.Context, c *counts) {
-	if c.paced && r.Pace > 0 && c.restRequests+c.queries > 0 {
-		_ = r.deadlineClock().Sleep(ctx, r.Pace)
-	}
-}
 
 func (r *Reconciler) verifyTurn(ctx context.Context) {
 	if r.VerifyPace <= 0 {

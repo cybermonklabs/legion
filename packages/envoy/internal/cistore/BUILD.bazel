@@ -21,7 +21,6 @@ go_library(
         "held_notes.go",
         "legacy_apps.go",
         "loop.go",
-        "marks.go",
         "nohooks.go",
         "packed_runs.go",
         "pending_jobs.go",

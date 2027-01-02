@@ -755,30 +755,7 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 			t.Fatalf("%s left %d marks of %s and %d of %s, want %d each", what, attributed, rig.Issue, links, linked, want)
 		}
 	}
-	for _, exit := range []struct {
-		name   string
-		answer func(standIn *reconcileStandIn)
-	}{
-		{"the CI reconcile's give-up of a head GitHub refuses for good", func(standIn *reconcileStandIn) { standIn.Answer(apitest.EachHeadH1, http.StatusNotFound) }},
-		{"a CI reconcile pass whose read of a head with no record failed", func(standIn *reconcileStandIn) {
-			standIn.Answer(apitest.EachHeadH1, http.StatusInternalServerError)
-		}},
-		{"a CI reconcile pass GitHub answered no run of a head with no record", func(standIn *reconcileStandIn) { standIn.Set(apitest.EachHeadH1) }},
-	} {
-		t.Run(exit.name, func(t *testing.T) {
-			t.Parallel()
-			rig, linked := ciRecordWrites(t, apitest.CheckStatesRigOptions{})
-			standIn, client := newReconcileStandIn(t)
-			rig.ageHead(t, 70)
-			rig.ageHead(t, 99)
-			exit.answer(standIn)
-			rig.reconcilePass(t, client)
-			if standIn.runsRead(apitest.EachHeadH1) == 0 {
-				t.Fatal("the pass read nothing of #70's head")
-			}
-			wantEachMarked(t, rig, linked, 1, "the pass")
-		})
-	}
+
 	t.Run("a verify pass's permanent refusal at a current head", func(t *testing.T) {
 		t.Parallel()
 		rig, linked := ciRecordWrites(t, apitest.CheckStatesRigOptions{CiVerify: true})

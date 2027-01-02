@@ -31,8 +31,7 @@ the grammar re-index's xid window (`Measure` needs the process to itself), the s
 
 `internal/dispatch/cireconcile` also runs 4 at once through `storetest.SetDefaultParallel`.
 Each harness has its own database, GitHub stand-in and NATS server.
-A test that needs to advance a pass deadline gives the reconciler a `clocktest.Fake` through its unexported `passClock` (`clock.Clock`) field.
-The harness's wrapper checks the configured `PassTimeout`; the fake preserves `context.DeadlineExceeded`.
+A test that needs to advance a pass deadline of the CI verify gives the reconciler a `clocktest.Fake` through its unexported `passClock` (`clock.Clock`) field; the fake preserves `context.DeadlineExceeded`.
 The listener's summary loop runs on the harness's `ciClock` at `cmd/listener`'s 5 s debounce and 1 s tick, and a test that waits for what the loop writes moves that clock (`driveLoop`, `drivenUntil`).
 Settlement tests wait for a scheduling decision from a completed pass that matches each durable record of the pull request's subject, which the witness lists through `subjectRecords` over `bus.KeyValue.HeldEntries` (nats.go's `Keys` can leave out a key written again while it lists), then check NATS.
 Filing alone precedes verify-mode publication and is not an absence witness.

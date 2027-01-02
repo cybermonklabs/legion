@@ -108,8 +108,7 @@ A healthy server often reads a little above 0, because every message waits a mom
 The age leaves them out, since one lost message would otherwise raise it for days and hide a real delay.
 A receipt whose repair request is under way is in that count until its answer is applied.
 Every process reads both in one read, apart from its other database samples, and serves neither once its last good read is more than 3 minutes old.
-While the legacy readers answer, the age comes from the [CI reconcile](/legion/dispatch/server/ci-reconcile/) passes instead, and the count has no sample.
-That same read finds which of the two applies, so without a good one the age has no sample then either.
+While the legacy readers answer, neither has a sample.
 
 `envoy-dispatch ci-purge (--seq <n> | --all) --token-file <file>` purges `ENVOY_CI_COPIES` by stream sequence, not by subject, under a writer hold, which no command of this build of `envoy-infra` starts: a purge is a rare operator act.
 The hub refuses it, also under a hold, where the broker's `BROKER_NATS_HOLD_READ` is not `true` or the hub has a layout step.

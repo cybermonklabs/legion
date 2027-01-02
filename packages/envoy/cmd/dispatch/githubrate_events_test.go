@@ -217,7 +217,7 @@ func TestAMessageEveryMinutePerScopeAlsoWhenQuiet(t *testing.T) {
 	for minute := 1; minute <= 10; minute++ {
 		if minute <= 3 {
 			for range minute {
-				callAs(t, counter, github, "/repos/acme/widgets/actions/runs", "ghs_acme", "ci_reconcile")
+				callAs(t, counter, github, "/repos/acme/widgets/actions/runs", "ghs_acme", "delivery_reconcile")
 			}
 			callAs(t, counter, github, "/graphql", "ghs_octo", "merge_window")
 		}
@@ -225,7 +225,7 @@ func TestAMessageEveryMinutePerScopeAlsoWhenQuiet(t *testing.T) {
 			callIn(t, githubrate.WithApp(githubrate.WithCaller(t.Context(), string(githubreads.WebhookRedelivery)), "4242"),
 				counter, github, "/app/hook/deliveries", "an-app-jwt")
 			callAs(t, counter, github, "/user", "a-persons-token", core.GitHubCaller)
-			counter.Refused(githubrate.WithCaller(t.Context(), "ci_reconcile"), "Bearer ghs_acme", githubrate.Core)
+			counter.Refused(githubrate.WithCaller(t.Context(), "delivery_reconcile"), "Bearer ghs_acme", githubrate.Core)
 		}
 		if minute == 2 {
 			counter.Accumulator().AddHold("101", githubrate.Hold{
@@ -309,12 +309,17 @@ func TestAMessageEveryMinutePerScopeAlsoWhenQuiet(t *testing.T) {
 					t.Errorf("%s seq %d lists no caller %s", key, seq, caller)
 				}
 			}
+			for _, command := range []string{ciBackfillCaller, ciCompareCaller} {
+				if listed[command] {
+					t.Errorf("%s seq %d lists the caller %s, whose calls a command makes and no server", key, seq, command)
+				}
+			}
 			want := map[string]int{}
 			switch {
 			case key == "installation/101" && seq <= 3:
-				want["ci_reconcile/core/2xx"] = int(seq)
+				want["delivery_reconcile/core/2xx"] = int(seq)
 				if seq == 1 {
-					want["ci_reconcile/core/refused"] = 1
+					want["delivery_reconcile/core/refused"] = 1
 				}
 			case key == "installation/202" && seq <= 3:
 				want["merge_window/graphql/2xx"] = 1

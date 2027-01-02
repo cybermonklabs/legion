@@ -719,15 +719,15 @@ func TestEachKindOfCIChangePublishesTheNewStateInLegacyMode(t *testing.T) {
 		apitest.WantEvents(t, "the bus is down", testserver.SettleOwed(t, rig))
 		ended := testserver.DatabaseNow(t, rig.Database.Pool)
 		wantPublished(t, "the bus is down", rig, "k3", apitest.CiJobRepository, apitest.EachHeadH1, pass)
-		apitest.WantRetryDuring(t, apitest.MarksHeld(t, rig.Database, rig.Issue), began, ended, (*core.CheckStatesScheduleRetryForTest(delivery.CheckStatesSettlerScheduleForTest(rig.Settler))))
+		marks, expires := apitest.MarksHeld(t, rig.Database, rig.Issue), rig.Listener.ExpiresAt(owner, name, 70, apitest.EachHeadH1)
+		apitest.WantExpiryMark(t, "the bus is down", marks[:min(1, len(marks))], expires)
+		apitest.WantRetryDuring(t, marks[1:], began, ended, (*core.CheckStatesScheduleRetryForTest(delivery.CheckStatesSettlerScheduleForTest(rig.Settler))))
 
 		(*delivery.CheckStatesSettlerCiRecordsForTest(rig.Settler)) = records
 		rig.Exec(t, `update check_states_owed set due_at = now() where issue_key = $1`, rig.Issue)
 		apitest.WantEvents(t, "the bus is back with the same record", testserver.SettleOwed(t, rig))
 		wantPublished(t, "the bus is back with the same record", rig, "k3", apitest.CiJobRepository, apitest.EachHeadH1, pass)
-		if left := apitest.MarksOf(t, rig.Database, rig.Issue); left != 0 {
-			t.Fatalf("the completed read left %d marks, want none", left)
-		}
+		apitest.WantExpiryMark(t, "the bus is back with the same record", apitest.MarksHeld(t, rig.Database, rig.Issue), expires)
 
 		rig.Listener.Webhook(owner, name, 70, apitest.EachHeadH1, apitest.CheckStatesJob, 902, "completed", "failure",
 			apitest.CiTime(t, apitest.CiRunCompletedAt).Add(5*time.Minute).Format(time.RFC3339))

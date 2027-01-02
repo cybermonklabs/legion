@@ -5,5 +5,5 @@ import "github.com/sjawhar/envoy/internal/dispatch/githubreads"
 
 // Reads is every read whose attempts Dispatch records.
 func Reads() []githubreads.Read {
-	return []githubreads.Read{githubreads.WebhookRedelivery, githubreads.ArchitectureImport, githubreads.DeliveryReconcile, githubreads.CIReconcile}
+	return []githubreads.Read{githubreads.WebhookRedelivery, githubreads.ArchitectureImport, githubreads.DeliveryReconcile}
 }

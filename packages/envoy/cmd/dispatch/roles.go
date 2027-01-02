@@ -88,7 +88,6 @@ const (
 	jobIssueAskRepair
 	jobGitHubReadsCopy
 	jobWebhookRedelivery
-	jobCIReconcile
 	jobCIVerify
 	jobKeptCounts
 	jobTableSizes
@@ -194,7 +193,6 @@ var jobs = [...]struct {
 	jobIssueAskRepair:                 {"issue ask repair", workerRole, []string{"issue ask repair"}, []string{"issue-ask-repair"}},
 	jobGitHubReadsCopy:                {"GitHub reads copy", workerRole, nil, nil},
 	jobWebhookRedelivery:              {"webhook redelivery sweep", workerRole, []string{"webhook redelivery"}, []string{"webhook-redelivery"}},
-	jobCIReconcile:                    {"CI reconcile", workerRole, []string{"CI reconcile"}, []string{cireconcile.Lease}},
 	jobCIVerify:                       {"CI verify", workerRole, []string{"CI verify"}, []string{cireconcile.VerifyLease}},
 	jobKeptCounts:                     {"kept backlink counts", workerRole, nil, nil},
 	jobTableSizes:                     {"table sizes", workerRole, nil, nil},

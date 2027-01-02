@@ -30,9 +30,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cirecord"
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -70,7 +68,7 @@ const rulesNegativeControl = "Broke the check's command and watched its run fail
 const rulesEmptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 var rulesBackgroundLeases = []string{
-	"ci-reconcile", "ci-verify", "delivery-reconcile", "merge-window-reconcile", "webhook-redelivery",
+	"ci-verify", "delivery-reconcile", "merge-window-reconcile", "webhook-redelivery",
 }
 
 var rulesInstallations = map[string]int64{
@@ -545,7 +543,6 @@ type rulesServer struct {
 	listener  *rulesListener
 	natsURL   string
 	publisher *envoybustest.Client
-	leases    *pgx.Conn
 
 	env      map[string]string
 	bun, cli string
@@ -560,12 +557,10 @@ func startRulesServer(t *testing.T) *rulesServer {
 	github := newRulesGitHub(t)
 	githubURL := githubtest.Server(t, githubtest.Spec{Record: github.record, Handle: github.serve})
 	database := storetest.Open(t)
-	leases := holdBackgroundLeases(t, database.Pool.Config().ConnString())
+	holdBackgroundLeases(t, database.Pool.Config().ConnString())
 	_, natsURL := testnats.Start(t)
 	envoybustest.ProvisionURL(t, natsURL, 1)
 	env := githubAppEnv(t, githubURL)
-	env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"] = "1s"
-	env["DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env, SigningKey: rulesSigningKey})
 	logOutputOnFailure(t, "envoy-dispatch", process)
 	process.waitHealthy(t)
@@ -577,36 +572,8 @@ func startRulesServer(t *testing.T) *rulesServer {
 	t.Cleanup(publisher.Close)
 	return &rulesServer{
 		process: process, database: database, github: github, listener: listener, natsURL: natsURL,
-		publisher: publisher, leases: leases, env: env, bun: bun, cli: cli,
+		publisher: publisher, env: env, bun: bun, cli: cli,
 	}
-}
-
-func (s *rulesServer) reconcileOnce(t *testing.T) string {
-	t.Helper()
-	passLine := logLine("ci reconcile pass")
-	before := len(s.process.linesMatching(passLine))
-	if _, err := s.leases.Exec(t.Context(), `select pg_advisory_unlock($1, hashtext($2))`, advisorystore.LeaseNamespace, "ci-reconcile"); err != nil {
-		t.Fatalf("give back the lease ci-reconcile: %v", err)
-	}
-	testwait.Eventually(t, "the CI reconcile loop to take its lease", func() bool {
-		var taken bool
-
-		err := s.database.Pool.QueryRow(t.Context(), `select exists (select 1 from pg_locks
-			where locktype = 'advisory' and granted and objsubid = 2 and classid = $1::int4::oid and objid = hashtext($2)::oid
-			and database = (select oid from pg_database where datname = current_database()))`,
-			advisorystore.LeaseNamespace, "ci-reconcile").Scan(&taken)
-		return err == nil && taken || len(s.process.linesMatching(passLine)) > before
-	})
-	if _, err := s.leases.Exec(t.Context(), `select pg_advisory_lock($1, hashtext($2))`, advisorystore.LeaseNamespace, "ci-reconcile"); err != nil {
-		t.Fatalf("take the lease ci-reconcile again: %v", err)
-	}
-	var lines []dispatchlog.Line
-	testwait.Eventually(t, "the CI reconcile pass to log its line", func() bool {
-		lines = s.process.linesMatching(passLine)
-		return len(lines) > before
-	})
-	t.Logf("the CI reconcile pass: %s", lines[before].Raw)
-	return lines[before].Raw
 }
 
 func attemptsRecord(t *testing.T, records natsgo.KeyValue, number int, head string) (cirecord.State, bool) {
@@ -933,7 +900,7 @@ func logOutputOnFailure(t *testing.T, label string, process *dispatchProcess) {
 	})
 }
 
-func holdBackgroundLeases(t *testing.T, databaseURL string) *pgx.Conn {
+func holdBackgroundLeases(t *testing.T, databaseURL string) {
 	t.Helper()
 	conn, err := pgx.Connect(t.Context(), databaseURL)
 	if err != nil {
@@ -946,7 +913,6 @@ func holdBackgroundLeases(t *testing.T, databaseURL string) *pgx.Conn {
 			t.Fatalf("take the lease %s: taken %v, %v", name, taken, err)
 		}
 	}
-	return conn
 }
 
 type rulesCLIRun struct {

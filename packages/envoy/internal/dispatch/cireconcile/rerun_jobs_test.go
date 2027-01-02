@@ -256,7 +256,7 @@ func (h *harness) rerunHarnessSettled(verify bool, attempt rerunAttempt) *nats.S
 	h.t.Helper()
 	h.verify = verify
 	h.startListener()
-	h.pass()
+	h.readHead()
 	h.listHead()
 	settlements := h.subscribe()
 	h.rerunListed(attempt)
@@ -531,7 +531,7 @@ func TestAFirstAttemptThatIsShortSettlesWithoutTheListOfJobs(t *testing.T) {
 			h := newHarnessBeforeTheListener(t, verdictAppID)
 			h.verify = verify
 			h.startListener()
-			h.pass()
+			h.readHead()
 			h.listHead()
 			settlements := h.subscribe()
 			h.rerunListed(rerunFirst())
@@ -919,7 +919,6 @@ func TestAReadThatLearnsTheRunOfAnOldRerunListsItsJobsToo(t *testing.T) {
 				h := newHarnessBeforeTheListener(t, verdictAppID)
 				h.verify = verify
 				h.startListener()
-				h.pass()
 				h.listHead()
 				settlements := h.subscribe()
 				h.stopLoop()
@@ -962,14 +961,14 @@ func (h *harness) editRecord(change func(*cirecord.State)) {
 
 func TestAReadOfAFullRecordAsksGitHubForNoListItCannotKeep(t *testing.T) {
 	t.Parallel()
-	const byWholeRead, byVerifyRequest = "whole read", "verify request"
+	const byReadRequest, byVerifyRequest = "read request", "verify request"
 	for _, tc := range []struct {
 		name       string
 		rerun      rerunAttempt
 		asked      string
 		runs, jobs int
 	}{
-		{"an ended re-run with no end on record", rerunAllJobs("success").withoutEnd(), byWholeRead, 1, 0},
+		{"an ended re-run with no end on record", rerunAllJobs("success").withoutEnd(), byReadRequest, 1, 0},
 		{"an ended re-run with no end on record", rerunAllJobs("success").withoutEnd(), byVerifyRequest, 1, 0},
 		{"a re-run short of jobs", rerunFailedJobs("success"), byVerifyRequest, 0, 1},
 	} {
@@ -987,9 +986,8 @@ func TestAReadOfAFullRecordAsksGitHubForNoListItCannotKeep(t *testing.T) {
 				pull := fakePull{number: pullOfRerun, sha: headSHA}
 				head := contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA}
 				sent := h.github.count()
-				if tc.asked == byWholeRead {
-					h.askWholeRead(pull)
-					h.pass()
+				if tc.asked == byReadRequest {
+					h.readHead(pull)
 				} else {
 					h.requestVerify(head)
 					h.verifyPass()
@@ -1006,8 +1004,6 @@ func TestAReadOfAFullRecordAsksGitHubForNoListItCannotKeep(t *testing.T) {
 				}
 				if tc.asked == byVerifyRequest {
 					h.requireNoVerifyRequest(head, "after the verify pass")
-				} else if left := h.wholeReadAsked(pull); left != "" {
-					t.Fatalf("the read left the request for %.7s, want it answered", left)
 				}
 			})
 		}

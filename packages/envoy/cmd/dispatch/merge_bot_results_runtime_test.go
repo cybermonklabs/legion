@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -153,7 +152,6 @@ func runtimeResultsReads(t *testing.T) {
 		storeRuntimeCIChecksMap(h)
 		runtimeSeedResultsFallbacks(h, gateGap, gateOverflow, gateBranchGap, gateBranchOverflow)
 		holdRuntimeLease(h, fmt.Sprintf("check-states:ACME-%d", gateIssue))
-		holdRuntimeLease(h, cireconcile.Lease)
 		conn := testnats.Connect(t, h.nats)
 		defer conn.Close()
 		js, err := conn.JetStream(testnats.MaxWait(t))
@@ -334,7 +332,6 @@ func runtimeResultsWarmRecord(t *testing.T) {
 		},
 		BeforePublish: func(h *mergeBotRuntime) {
 			holdRuntimeLease(h, "check-states:ACME-1")
-			holdRuntimeLease(h, cireconcile.Lease)
 			listings = followRuntimeHeadListings(h)
 		},
 	}

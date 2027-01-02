@@ -59,7 +59,6 @@ type bootTestSettings struct {
 	MigrateWaitOnce          bool
 	SearchIndexBackground    bool
 	ReconcileAtStart         bool
-	CIReconcileAtStart       bool
 	MergeBotFast             bool
 	SearchFillShortHold      bool
 	ListenerRosterUncached   bool
@@ -142,12 +141,8 @@ var testSettingRows = []setting{
 		Description: "Set to `1` so a test process's merge bot ticks every second, claims its staging step every 2 seconds and cancels a staging whose run has not started after 10 seconds, in place of a deployment's minute, 2 minutes and 10 minutes, for an end-to-end test whose holds, verdicts and recoveries need repeated polls."},
 	{Name: "DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST", Required: "no",
 		Description: "Set to `1` so a test process renders each of its OpenAPI documents (`/api/v2` and `/api/internal`) on the first request for it, rather than during startup before it serves its application routes, for an end-to-end test that starts many processes and never reads them. Such a process starts when a render would fail, and the request answers the failure."},
-	{Name: "DISPATCH_TEST_CI_RECONCILE_INTERVAL", Default: "`5m`", Required: "no",
-		Description: "How often the legacy CI reconcile runs in a test process; a positive Go duration."},
-	{Name: "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", Default: "the CI reconcile interval after the pass starts", Required: "no",
-		Description: "When a legacy CI reconcile pass ends in a test process. Accepts an RFC 3339 moment or `none` for no end."},
 	{Name: "DISPATCH_TEST_DB_SAMPLE_INTERVAL", Default: "`1m`", Required: "no",
-		Description: "How often a test process's database sampler reads the transaction ids, the WAL position and the CI reconcile's oldest owed head that `/metrics` serves, in place of the minute a deployment reads them at; a positive Go duration, for an end-to-end test only and never a real deployment."},
+		Description: "How often a test process's database sampler reads the transaction ids and the WAL position that `/metrics` serves, in place of the minute a deployment reads them at; a positive Go duration, for an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_DB_SIZE_INTERVAL", Default: "`24h`", Required: "no",
 		Description: "How often a test process reads the size of each table and index of its schema that `/metrics` serves, in place of the day a deployment reads them at; a positive Go duration, for an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_DB_SIZE_RETRY", Default: "`1m`", Required: "no",
@@ -212,8 +207,6 @@ var testSettingRows = []setting{
 		Description: "The stop grace a test process's shutdown fits in, in place of the thirty seconds a deployment's runtime allows between SIGTERM and SIGKILL. It sets two things: the exit deadline, five seconds before the grace ends, that the shutdown work which takes one is given (the NATS exit, the lease exit, the events outbox wait and the access log drain), and, unless `DISPATCH_TEST_HTTP_DRAIN` is set, how long the process waits for the requests in flight: what the grace leaves after the document service's fourteen-second budget and that reserve. Nothing in the process stops it when the grace ends; that is the runtime's SIGKILL, which a test process does not get. A positive Go duration longer than `19s` and at most `30s`, so a longer one, or one that leaves the drain no time, is refused at boot; for an end-to-end test that holds a write through the shutdown, which waits the grace out."},
 	{Name: "DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT", Default: "`5s` for the keyword fill, `2s` for search upkeep and the embedding queue", Required: "no",
 		Description: "How long a test process's search holds may each take to be released as the process stops: the keyword fill's, in place of the five seconds (the hold's renewal interval) a deployment allows, and search upkeep's and the embedding queue's, in place of the two seconds a deployment allows each, a longer value being cut to two seconds for them; a positive Go duration of at most `5s`, so a longer one is refused at boot. The renewal interval of the keyword fill's hold bounds each release of it whatever the value, and `DISPATCH_TEST_SEARCH_FILL_SHORT_HOLD` shortens that interval below five seconds; for an end-to-end test whose database stops answering at shutdown, which waits the releases out."},
-	{Name: "DISPATCH_TEST_CI_RECONCILE_AT_START", Required: "no",
-		Description: "Set to `1` to run the first legacy CI reconcile pass at startup."},
 	{Name: "DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY", Default: "`10s`", Required: "no",
 		Description: "How often a test process's keyword fill, standing by, tries for the fill's hold with no wake, in place of the ten seconds a deployment waits; a positive Go duration of at most `10s`, so a test shortens the retry and never lengthens it, for an end-to-end test that watches a process over several retries."},
 	{Name: "DISPATCH_TEST_SEARCH_FILL_SHORT_HOLD", Required: "no",
@@ -310,7 +303,6 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_TABLE_COPY_INTERVAL", &boot.TableCopyInterval},
 		{"DISPATCH_TEST_REDELIVERY_INTERVAL", &boot.RedeliveryInterval},
 		{"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", &boot.DeliveryReconcileInterval},
-		{"DISPATCH_TEST_CI_RECONCILE_INTERVAL", &boot.CIReconcileInterval},
 		{"DISPATCH_TEST_CI_OVERDUE_AFTER", &boot.CIOverdueAfter},
 		{"DISPATCH_TEST_CI_REPAIR_PASS_LIMIT", &boot.CIRepairPassLimit},
 		{"DISPATCH_TEST_LEASE_INTERVAL", &boot.LeaseInterval},
@@ -358,7 +350,6 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	threshold, _, err := integerSetting(env, "DISPATCH_TEST_HNSW_FREEZE_THRESHOLD")
 	problems.invalid("DISPATCH_TEST_HNSW_FREEZE_THRESHOLD", err)
 	boot.HNSWFreezeThreshold = threshold
-	problems.invalid("DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", &boot.CIReconcilePassDeadline))
 	problems.invalid("DISPATCH_TEST_INTAKE_TAKE_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_INTAKE_TAKE_DEADLINE", &boot.IntakeTakeDeadline))
 	problems.invalid("DISPATCH_TEST_ROOM_QUERY_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_ROOM_QUERY_DEADLINE", &boot.RoomQueryDeadline))
 	boot.RoomFaults.RereadOff, err = fillOff(env, "DISPATCH_TEST_ROOM_REREAD")
@@ -488,7 +479,6 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_CREATE_STAGED", &boot.CreateStaged},
 		{"DISPATCH_TEST_RECONCILE_AT_START", &boot.ReconcileAtStart},
 		{"DISPATCH_TEST_MIGRATE_WAIT_ONCE", &boot.MigrateWaitOnce},
-		{"DISPATCH_TEST_CI_RECONCILE_AT_START", &boot.CIReconcileAtStart},
 		{"DISPATCH_TEST_MERGE_BOT_FAST", &boot.MergeBotFast},
 		{"DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST", &boot.OpenAPIOnFirstRequest},
 		{"DISPATCH_TEST_DELIVERY_SHORT_HOLDS", &boot.DeliveryShortHolds},

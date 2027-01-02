@@ -166,11 +166,10 @@ func TestTheOwedCountCountsEachObjectOnce(t *testing.T) {
 }
 
 // A process that stops after the broker stored a read's answer costs no second read of the object,
-// however long the answer waits to be applied: the fourth crash run of proof 2 in the CI lane's
-// runbook (docs/site/src/content/docs/dispatch/server/ci-lane.md) asks one GitHub read in all. acme's one
-// object is read, its answer stored, and the process stops there. The answer is not applied before
-// a pass runs with the claim 31 minutes old; then the CI intake applies it, and a last pass runs.
-// Neither pass sends GitHub anything, the answer settles the receipt, and the object was read once.
+// however long the answer waits to be applied. acme's one object is read, its answer stored, and the
+// process stops there. The answer is not applied before a pass runs with the claim 31 minutes old;
+// then the CI intake applies it, and a last pass runs. Neither pass sends GitHub anything, the answer
+// settles the receipt, and the object was read once.
 // The control: a step that clears the claim's time only after the publish releases the claim once
 // the lease lapses and reads the object again.
 func TestAStoredAnswerWhoseProcessStoppedIsNotReadAgain(t *testing.T) {

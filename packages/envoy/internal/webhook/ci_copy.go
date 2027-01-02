@@ -126,7 +126,7 @@ func (o githubOptions) storeCICopy(ctx context.Context, failures *failedDeliveri
 	}
 	if epoch <= 0 {
 		if err == nil {
-			err = errors.New("CI copy stream identity is unavailable")
+			err = fmt.Errorf("the identity of the CI copy stream %s is unavailable", cievidence.CopiesStream)
 		}
 		return failed(err, item.Topic)
 	}

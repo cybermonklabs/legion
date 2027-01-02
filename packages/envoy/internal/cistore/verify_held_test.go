@@ -186,7 +186,7 @@ func TestAHoldWritesOnlyANewerHoldOnARecordTheBucketHolds(t *testing.T) {
 	if marked, err := writer.MarkHeld(ctx, verifyHead, 4, stream); err != nil || marked {
 		t.Fatalf("a hold of the earlier request 4 a minute later: marked %v, %v; want nothing written", marked, err)
 	}
-	if _, err := writer.MarkHeld(ctx, verifyHead, 6, stream+1); !IsStreamChanged(err) {
+	if _, err := writer.MarkHeld(ctx, verifyHead, 6, stream+1); !errors.Is(err, errStreamChanged) {
 		t.Fatalf("a hold read in another stream answered %v, want the stream's refusal", err)
 	}
 	if st, _ := recordRunsStored(t, s); st.VerifyHeldRev != 5 || st.VerifyHeldAt != held {
@@ -564,7 +564,7 @@ func TestAHoldReadInABucketSinceCreatedAgainBlocksNoLaterHold(t *testing.T) {
 				r.holdAcrossRecreate(t, func() { recreateCIBucket(t, r.conn, s) })
 			} else {
 				recreateCIBucket(t, r.conn, s)
-				if _, err := writer.MarkHeld(ctx, verifyHead, stale.Revision, stale.Stream); !IsStreamChanged(err) {
+				if _, err := writer.MarkHeld(ctx, verifyHead, stale.Revision, stale.Stream); !errors.Is(err, errStreamChanged) {
 					t.Fatalf("a hold read in the old bucket after the recreate answered %v, want the stream's refusal", err)
 				}
 			}

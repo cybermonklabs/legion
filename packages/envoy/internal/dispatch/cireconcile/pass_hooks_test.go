@@ -8,20 +8,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-func setAfterExpiryCheck(_ testing.TB, r *Reconciler, hook func()) {
-	r.hooks.afterExpiryCheck = hook
-}
-
-func setAfterHeadsListed(_ testing.TB, r *Reconciler, hook func([]unreadHead)) {
-	r.hooks.afterHeadsListed = hook
-}
-
 func setAfterHeadLocked(_ testing.TB, r *Reconciler, hook func(string, int, string)) {
 	r.hooks.afterHeadLocked = hook
-}
-
-func setBeforeClear(_ testing.TB, r *Reconciler, hook func(unreadHead)) {
-	r.hooks.beforeClear = hook
 }
 
 func setBeforeAnswerWait(_ testing.TB, r *Reconciler, hook func(int)) {

@@ -1804,7 +1804,7 @@ var abortInventory = map[string]struct {
 	"event-wakes":             {noRequestStatement, "the read of the event log's newest id (events.LogWaker), on the process's context"},
 	"text-trees":              {noRequestStatement, "the display tree fill (texttreefill.Run)"},
 	"index-builds":            {noRequestStatement, "the background index builds of a worker process: the owed, the search and the meaning-vector index build, each with its lock watch"},
-	"github-graphql-bulk":     {noRequestStatement, "the GitHub GraphQL slot (TakeGraphQLSlot) of the CI reconcile's rollups and the merge window's and merge bot's reads, background passes"},
+	"github-graphql-bulk":     {noRequestStatement, "the GitHub GraphQL slot (TakeGraphQLSlot) of the merge window's and merge bot's reads, background passes"},
 	"github-graphql-targeted": {noRequestStatement, "the GitHub GraphQL slot (TakeGraphQLSlot) of the CI repairs' and the merge window's reads, background passes"},
 }
 

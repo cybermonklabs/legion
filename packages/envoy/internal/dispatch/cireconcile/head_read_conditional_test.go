@@ -56,34 +56,3 @@ func TestTheVerifyLoopsHeadReadIsConditional(t *testing.T) {
 		t.Fatalf("the second verify pass's head reads were answered %d times 200 and %d times 304 (%d with an old ETag), want each of the first pass's %d reads 304", ok[1], notModified[1], stale[1], ok[0])
 	}
 }
-
-func TestTheReconcilePassHeadReadIsConditional(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t, verdictAppID)
-	advance := h.clockAt(h.ciClock.Now())
-	h.besideAListenerThatMarksRecords()
-	h.listHead()
-	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-12-01T00:05:00Z"))
-	h.github.setCheckSuites(gitHubRepository, headSHA, checkSuite(900, "completed", "success", otherApp, "2026-12-01T00:05:00Z"))
-
-	var ok, notModified, stale [2]int
-	for i := range 2 {
-		from := h.github.count()
-
-		h.pass()
-
-		ok[i], notModified[i], stale[i] = headReadAnswers(h.github, from, headSHA)
-		if read := h.ciReadSHA(gitHubRepository, 7); read != "" {
-			t.Fatalf("after pass %d the head no webhook marked is stamped read at %s, want it left to read again", i+1, read)
-		}
-		advance(UnrecordedRetry)
-	}
-	t.Logf("GitHub's answers to the head reads of two reconcile passes over an unchanged head: first pass %d 200, %d 304; second pass %d 200, %d 304",
-		ok[0]+stale[0], notModified[0], ok[1]+stale[1], notModified[1])
-	if ok[0] < 2 || notModified[0] != 0 || stale[0] != 0 {
-		t.Fatalf("the first pass's head reads were answered %d times 200 and %d times 304 (%d with an old ETag), want its check runs and check suites 200", ok[0], notModified[0], stale[0])
-	}
-	if ok[1] != 0 || stale[1] != 0 || notModified[1] != ok[0] {
-		t.Fatalf("the second pass's head reads were answered %d times 200 and %d times 304 (%d with an old ETag), want each of the first pass's %d reads 304", ok[1], notModified[1], stale[1], ok[0])
-	}
-}

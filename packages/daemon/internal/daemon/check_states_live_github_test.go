@@ -30,7 +30,6 @@ const (
 	statesMakerIntake     = "dispatch-api-client"
 	statesMakerDaemon     = "daemon"
 	statesMakerNobody     = "unattributed"
-	statesMakerLegacyCI   = "legacy-ci-reconcile"
 )
 
 const (
@@ -124,15 +123,14 @@ type statesGitHub struct {
 	t   *testing.T
 	url string
 
-	mu           sync.Mutex
-	logged       []statesGitHubRequest
-	minted       int
-	runs         map[string][]statesRun
-	pulls        map[statesPullKey]statesPull
-	branches     map[string]string
-	window       *rankWindowGitHub
-	land         *statesLandGitHub
-	legacyCIHead string
+	mu       sync.Mutex
+	logged   []statesGitHubRequest
+	minted   int
+	runs     map[string][]statesRun
+	pulls    map[statesPullKey]statesPull
+	branches map[string]string
+	window   *rankWindowGitHub
+	land     *statesLandGitHub
 }
 
 func startStatesGitHub(t *testing.T) *statesGitHub {
@@ -147,12 +145,6 @@ func (g *statesGitHub) holds(head string, runs ...statesRun) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.runs[head] = slices.Clone(runs)
-}
-
-func (g *statesGitHub) allowLegacyCIHead(head string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.legacyCIHead = head
 }
 
 func (g *statesGitHub) pull(pull statesPull) {
@@ -264,8 +256,6 @@ func (g *statesGitHub) makerLocked(token, agent, path string) string {
 		return statesMakerNobody
 	case statesCIResultsListing.MatchString(path):
 		return statesMakerReconcile
-	case g.legacyCIHead != "" && strings.HasPrefix(path, "/repos/"+liveRepo+"/commits/"+g.legacyCIHead+"/"):
-		return statesMakerLegacyCI
 	case statesCIEvidence.MatchString(path):
 		return statesMakerSettlement
 	}
@@ -360,7 +350,7 @@ func (g *statesGitHub) answer(maker, token, method, path string, query url.Value
 		return http.StatusInternalServerError, map[string]any{"message": "the check states proof's stand-in answers every read attributable to state settlement 500"}
 	case statesIsJWT(token):
 		return g.appAnswer(method, path, body)
-	case maker == statesMakerReconcile, maker == statesMakerRepair, maker == statesMakerBackfill, maker == statesMakerIntake, maker == statesMakerLegacyCI:
+	case maker == statesMakerReconcile, maker == statesMakerRepair, maker == statesMakerBackfill, maker == statesMakerIntake:
 		return g.installationAnswer(method, path, query)
 	case maker == statesMakerDaemon:
 		return g.daemonAnswer(method, path)

@@ -282,10 +282,10 @@ func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha strin
 	}
 	if overflowed {
 		return State{}, false, &OverflowError{Owner: owner, Repo: repo, Number: number, SHA: sha,
-			ExpiresAt: expiresAt, LastExpiresAt: lastExpiresAt, MultiKey: len(states) > 1}
+			ExpiresAt: expiresAt, LastExpiresAt: lastExpiresAt}
 	}
 	merged := MergeStates(states...)
-	merged.ExpiresAt, merged.LastExpiresAt, merged.MultiKey = expiresAt, lastExpiresAt, len(states) > 1
+	merged.ExpiresAt, merged.LastExpiresAt = expiresAt, lastExpiresAt
 	merged.HeadRecords = states
 	return merged, true, nil
 }

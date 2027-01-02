@@ -288,15 +288,15 @@ func TestRecordRevisionsAndTheSettlersReadLeaveOutARecordPastItsMaxAge(t *testin
 		_, held := st.Checks[name]
 		return held
 	}
-	if st, held := read(recordRunsNumber); !held || !st.MultiKey || !folded(st, "build") || !folded(st, "lint") {
-		t.Fatalf("before any record's MaxAge the settler's read of #%s answered held %t, several keys %t, build %t, lint %t; want both records folded",
-			recordRunsNumber, held, st.MultiKey, folded(st, "build"), folded(st, "lint"))
+	if st, held := read(recordRunsNumber); !held || len(st.HeadRecords) != 2 || !folded(st, "build") || !folded(st, "lint") {
+		t.Fatalf("before any record's MaxAge the settler's read of #%s answered held %t, %d records, build %t, lint %t; want both records folded",
+			recordRunsNumber, held, len(st.HeadRecords), folded(st, "build"), folded(st, "lint"))
 	}
 
 	fake.Set(alonePut.Add(time.Hour - time.Nanosecond))
-	if st, held := read(recordRunsNumber); !held || st.MultiKey || folded(st, "build") || !folded(st, "lint") || !st.ExpiresAt.Equal(newerPut.Add(time.Hour)) {
-		t.Fatalf("past the older record's MaxAge the settler's read of #%s answered held %t, several keys %t, build %t, lint %t, expiring at %s; want the younger record alone, expiring at %s",
-			recordRunsNumber, held, st.MultiKey, folded(st, "build"), folded(st, "lint"), st.ExpiresAt, newerPut.Add(time.Hour))
+	if st, held := read(recordRunsNumber); !held || len(st.HeadRecords) != 1 || folded(st, "build") || !folded(st, "lint") || !st.ExpiresAt.Equal(newerPut.Add(time.Hour)) {
+		t.Fatalf("past the older record's MaxAge the settler's read of #%s answered held %t, %d records, build %t, lint %t, expiring at %s; want the younger record alone, expiring at %s",
+			recordRunsNumber, held, len(st.HeadRecords), folded(st, "build"), folded(st, "lint"), st.ExpiresAt, newerPut.Add(time.Hour))
 	}
 	if version, _, _ := revisions.Revisions([]string{pair}); version == both {
 		t.Fatalf("past the older record's MaxAge the version of #%s stayed %s, the version that names both records", recordRunsNumber, both)
@@ -341,9 +341,9 @@ func TestRecordRevisionsAndTheSettlersReadLeaveOutARecordPastItsMaxAge(t *testin
 	setMaxAge(t, conn, primed.Sub(olderPut))
 	probedMaxAge(t, timers, revisions, primed.Sub(olderPut), 0)
 	fake.Set(primed)
-	if st, held := read(recordRunsNumber); !held || st.MultiKey || folded(st, "build") || !folded(st, "lint") {
-		t.Fatalf("under a MaxAge that ends at the older record's put the settler's read of #%s answered held %t, several keys %t, build %t, lint %t; want the younger record alone",
-			recordRunsNumber, held, st.MultiKey, folded(st, "build"), folded(st, "lint"))
+	if st, held := read(recordRunsNumber); !held || len(st.HeadRecords) != 1 || folded(st, "build") || !folded(st, "lint") {
+		t.Fatalf("under a MaxAge that ends at the older record's put the settler's read of #%s answered held %t, %d records, build %t, lint %t; want the younger record alone",
+			recordRunsNumber, held, len(st.HeadRecords), folded(st, "build"), folded(st, "lint"))
 	}
 	revisions.mu.Lock()
 	attached := revisions.generation

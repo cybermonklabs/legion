@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -21,8 +20,6 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/cipherwire"
-	"github.com/sjawhar/envoy/cirecord"
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
@@ -128,7 +125,6 @@ var workerTakeovers = []workerTakeover{
 	{name: docs.RefsFormsLease, doneSQL: `select not exists (select from refs_forms_owed where kind = 'artifact' and id = ` + takeoverFormsDoc + `)`},
 	{name: "issue-ask-repair", doneSQL: `select exists (select from asks where issue_key = 'TAKE-3' and state = 'resolved')`},
 	{name: "webhook-redelivery"},
-	{name: cireconcile.Lease, fenced: true},
 	{name: cireconcile.VerifyLease},
 	{name: mergeStateHold, otherTest: "TestMergeStateHoldHasOneHolder"},
 	{name: "merge-window-reconcile", unitTest: "TestARunOfAHolderThatLostItsLeaseKeepsItsSuccessorsQueue"},
@@ -247,13 +243,12 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	maps.Copy(options.Env, listener.processEnv())
 	maps.Copy(options.Env, pushSenderEnv(t, push))
 	for _, name := range []string{
-		"DISPATCH_TEST_LEASE_INTERVAL", "DISPATCH_TEST_CI_RECONCILE_INTERVAL",
+		"DISPATCH_TEST_LEASE_INTERVAL",
 		"DISPATCH_TEST_REDELIVERY_INTERVAL", "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL",
 		"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", "DISPATCH_TEST_PROCESS_HEARTBEAT", "DISPATCH_TEST_HNSW_FREEZE_INTERVAL",
 	} {
 		options.Env[name] = "2s"
 	}
-	options.Env["DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
 	options.Env["DISPATCH_MEANING_FILL_DUTY"] = "1"
 	options.Env["DISPATCH_TEXT_FILL_PAUSE_BACKENDS"] = "100"
 	options.SettleDelay = resumingSettleDelay
@@ -297,10 +292,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 				testwait.Eventually(t, "C to log a completed pass", func() bool {
 					return c.loggedLine(row.passRan())
 				})
-				switch row.name {
-				case cireconcile.Lease:
-					awaitCIReconcileHeadRecord(t, rig.ci, cirecord.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA))
-				case cireconcile.VerifyLease:
+				if row.name == cireconcile.VerifyLease {
 					testwait.Eventually(t, "C to answer the first verify request", func() bool { return rig.verified(firstRevision) })
 				}
 			}
@@ -321,10 +313,6 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	rig.cancelStagedWaiters(testwait.Context(t), seed, c, takeoverWorkerC)
 	if err := seed.Commit(testwait.Context(t)); err != nil {
 		t.Fatalf("commit the work C leaves behind: %v", err)
-	}
-	ciKey := cirecord.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
-	if err := rig.ci.Purge(ciKey); err != nil {
-		t.Fatalf("purge C's CI reconcile record before SIGKILL: %v", err)
 	}
 	fail := webhook.Record(githubtest.Attempt{GUID: "takeover-redelivery", Event: "push", Payload: []byte(`{}`)},
 		"", 7, http.StatusServiceUnavailable, time.Now().Add(-time.Minute))
@@ -365,9 +353,6 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 			t.Fatalf("%s: its work was already done before SIGKILL", row.name)
 		}
 	}
-	if _, err := rig.ci.Get(ciKey); !errors.Is(err, natsgo.ErrKeyNotFound) {
-		t.Fatalf("ci-reconcile record %s was not absent before SIGKILL: %v", ciKey, err)
-	}
 	if rig.verified(revision) || len(webhook.Requests()) != 0 {
 		t.Fatal("the verify or redelivery work was already done before SIGKILL")
 	}
@@ -379,7 +364,6 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	rig.requireHoldsAfterKill(d, killed)
 	d.waitHealthy(t)
 	roleProcessID(t, d)
-	dInstance := roleRegistryInstance(t, database, d)
 	rig.appendClose()
 	for _, row := range workerTakeovers {
 		if row.fill != "" {
@@ -411,11 +395,6 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 					t.Fatalf("the live push sender hold after the send is %q, want D's and not C's %q", holder, rig.pushC)
 				}
 				return
-			case row.name == cireconcile.Lease:
-				awaitCIReconcileHeadRecord(t, rig.ci, ciKey)
-				testwait.Eventually(t, "D to record a completed CI reconcile pass", func() bool {
-					return rig.sqlBool(`select exists (select from ci_reconcile_passes where instance = $1 and outcome = 'complete' and heads >= 1)`, dInstance)
-				})
 			case row.name == "webhook-redelivery":
 				testwait.Eventually(t, "D to request exactly the failed delivery", func() bool {
 					return slices.Equal(webhook.Requests(), []int64{fail.ID})
@@ -584,7 +563,6 @@ var workerAloneWork = []workerAloneRow{
 		select from asks where issue_key = 'ACME-3' and state = 'resolved' and resolution->>'kind' = 'withdrawn')`)},
 	{job: jobGitHubReadsCopy, seed: (*workerAloneRig).seedGitHubReads, check: (*workerAloneRig).checkGitHubReads},
 	{job: jobWebhookRedelivery, wait: 2 * time.Second, seed: (*workerAloneRig).seedRedelivery, check: (*workerAloneRig).checkRedelivery},
-	{job: jobCIReconcile, wait: 2 * time.Second, seed: (*workerAloneRig).seedCI, check: (*workerAloneRig).checkCI},
 	{job: jobCIVerify, unitTests: []string{
 		"TestAReadyHeadIsPublishedByTheFirstVerifyPassAfterItsRequest",
 		"TestTheVerifyLoopTakesItsLeaseAtEveryPassToListTheReadRequests",
@@ -694,7 +672,7 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	ctx, cancel := context.WithTimeout(testwait.Context(t), time.Minute)
 	defer cancel()
 	r := workerAloneRig{
-		t: t, ctx: ctx, db: db, listener: listener, conn: conn, js: js, ci: ciStateBucket(t, natsURL),
+		t: t, ctx: ctx, db: db, listener: listener, conn: conn, js: js,
 		natsServer: natsServer, webhook: webhook, pulls: pulls, push: webpushtest.New(t),
 		told: new(atomic.Pointer[cipherwire.AccessLosses]),
 	}
@@ -709,25 +687,22 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	maps.Copy(env, pushSenderEnv(t, r.push))
 	maps.Copy(env, r.serveAccessLosses())
 	for _, name := range []string{
-		"DISPATCH_TEST_LEASE_INTERVAL", "DISPATCH_TEST_CI_RECONCILE_INTERVAL", "DISPATCH_TEST_REDELIVERY_INTERVAL",
+		"DISPATCH_TEST_LEASE_INTERVAL", "DISPATCH_TEST_REDELIVERY_INTERVAL",
 		"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD", "DISPATCH_TEST_INDEX_BUILD_RETRY", "DISPATCH_TEST_VERSION_PASS_INTERVAL",
 		"DISPATCH_TEST_TABLE_COPY_INTERVAL",
 	} {
 		env[name] = "2s"
 	}
-	env["DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
 	env["DISPATCH_MEANING_FILL_DUTY"] = "1"
 	env["DISPATCH_SEARCH_KEYWORD_MEAN"] = "live"
 	env["DISPATCH_TEXT_FILL_PAUSE_BACKENDS"] = "100"
-	for _, name := range []string{"DISPATCH_TEST_RECONCILE_AT_START", "DISPATCH_TEST_CI_RECONCILE_AT_START"} {
-		env[name] = "1"
-	}
+	env["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
 	r.p = startTaggedRole(t, db, "worker-alone", "worker", dispatchOptions{Binary: binary, NATSURL: natsURL, Env: env, SettleDelay: resumingSettleDelay})
 	r.p.waitHealthy(t)
 	if fields := roleLogFields(t, r.p, roleBootLog); fields["roles"] != "worker" {
 		t.Fatalf("started roles %q, want worker alone", fields["roles"])
 	}
-	r.instance = roleRegistryInstance(t, db, r.p)
+	roleRegistryInstance(t, db, r.p)
 	t.Run(jobs[jobGitHubReadsCopy].name, func(t *testing.T) {
 		r := r.forRow(t, 0)
 		defer r.cancel()
@@ -791,12 +766,10 @@ type workerAloneRig struct {
 	cancel     context.CancelFunc
 	db         *store.Store
 	p          *dispatchProcess
-	instance   string
 	listener   *fakeListener
 	conn       *natsgo.Conn
 	natsServer *testnats.Server
 	js         natsgo.JetStreamContext
-	ci         natsgo.KeyValue
 	webhook    *githubtest.Webhook
 	pulls      *mergedPullRequestFake
 	push       *webpushtest.Service

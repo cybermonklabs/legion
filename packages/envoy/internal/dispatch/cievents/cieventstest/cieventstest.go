@@ -132,9 +132,6 @@ func ServeForTest(t testing.TB, pool *store.Pool) {
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("cieventstest: select event serving for the active generation: %v (%d rows)", err, tag.RowsAffected())
 	}
-	if _, err := pool.Exec(t.Context(), `select pg_notify($1, '')`, cievents.ServingChannel); err != nil {
-		t.Fatalf("cieventstest: wake the CI polling loops: %v", err)
-	}
 }
 
 func (w *Writer) createdAt(repo, sha string, id int64, start time.Time) time.Time {

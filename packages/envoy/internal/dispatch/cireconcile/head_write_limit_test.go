@@ -81,15 +81,15 @@ func TestAHeadsRecordsAreAllWrittenUnderItsLock(t *testing.T) {
 	h.slowHeads(func(context.Context, int) error {
 		testwait.Span(t, time.Second, "the lock's transaction has to sit idle past its session's idle_in_transaction_session_timeout, which would end it and let the push through")
 		if len(pushed) != 0 {
-			t.Fatal("the push no longer waits on the head's lock while the pass writes the head's records")
+			t.Fatal("the push no longer waits on the head's lock while the read writes the head's records")
 		}
 		return nil
 	})
 
-	h.pass()
+	h.readHead()
 
 	if early {
-		t.Fatal("the push committed while the pass held the lock of the pull request's head")
+		t.Fatal("the push committed while the read held the lock of the pull request's head")
 	}
 	if err := testwait.Receive(t, "the push that waited on the lock", pushed); err != nil {
 		t.Fatalf("the push after the records: %v", err)
@@ -97,7 +97,7 @@ func TestAHeadsRecordsAreAllWrittenUnderItsLock(t *testing.T) {
 	h.requireBothSuites()
 }
 
-func TestAHeadsRecordsStopAtTheirLimitAndTheNextPassTakesTheHead(t *testing.T) {
+func TestAHeadsRecordsStopAtTheirLimitAndTheNextReadWritesThem(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
 	advance := h.clockAt(h.ciClock.Now())
@@ -110,22 +110,19 @@ func TestAHeadsRecordsStopAtTheirLimitAndTheNextPassTakesTheHead(t *testing.T) {
 		return ctx.Err()
 	})
 
-	h.pass()
+	h.readHead()
 
 	if slow.writes != 1 || slow.statuses != 0 {
-		t.Errorf("the pass wrote the head's runs and suites %d times and %d statuses, want nothing after the write its limit ended", slow.writes, slow.statuses)
-	}
-	if read := h.ciReadSHA(gitHubRepository, 7); read != "" {
-		t.Errorf("a head whose records stopped at their limit is stamped read at %s", read)
+		t.Errorf("the read wrote the head's runs and suites %d times and %d statuses, want nothing after the write its limit ended", slow.writes, slow.statuses)
 	}
 	if !h.logged("reached its own limit") {
-		t.Errorf("the pass did not log that the records reached their limit:\n%s", h.logs.String())
+		t.Errorf("the read did not log that the records reached their limit:\n%s", h.logs.String())
 	}
 
 	slow.wait = func(context.Context, int) error { return nil }
 	h.reconciler.headWriteLimit = 0
 	advance(verifyRetryAfter(1))
-	h.pass()
+	h.readHead()
 	h.requireBothSuites()
 	if state, _, _ := h.record(); len(state.Statuses) != 1 {
 		t.Errorf("the next pass left statuses %+v, want the head's one", state.Statuses)
@@ -268,21 +265,16 @@ func TestAHeadWhoseLockEndsDuringItsWriteFailsAndIsReadAgain(t *testing.T) {
 		return nil
 	})
 
-	h.pass()
+	failed := h.readHead()
 
 	h.requireBothSuites()
-	if line := h.passLine(); number(t, line, "heads_failed") != 1 {
-		t.Fatalf("the pass whose lock ended during the write is %v, want the head counted failed", line)
-	}
-	if !h.logged("ci reconcile did not hold the lock of the pull request's head through the write of a head it read") {
-		t.Errorf("the pass did not log that the lock ended:\n%s", h.logs.String())
+	if failed.err == nil {
+		t.Fatalf("the read whose lock ended during the write answers %+v, want it failed", failed)
 	}
 
 	advance(verifyRetryAfter(1))
-	h.pass()
-
-	if line := h.passLine(); number(t, line, "heads") != 1 || number(t, line, "heads_failed") != 0 {
-		t.Fatalf("the pass after the wait is %v, want the head read again and nothing failed", line)
+	if again := h.readHead(); again.err != nil || again.stopped {
+		t.Fatalf("the read after the wait answers %+v, want the head read again and nothing failed", again)
 	}
 	h.requireBothSuites()
 }

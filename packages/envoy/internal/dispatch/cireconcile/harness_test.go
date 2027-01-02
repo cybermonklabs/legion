@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -40,9 +39,6 @@ import (
 )
 
 const (
-	rowOwner         = "acme"
-	rowName          = "widgets"
-	rowRepository    = rowOwner + "/" + rowName
 	gitHubOwner      = "Acme"
 	gitHubName       = "Widgets"
 	gitHubRepository = gitHubOwner + "/" + gitHubName
@@ -166,7 +162,6 @@ func newHarnessOn(t *testing.T, verdict, uri string, options ...envoybustest.Con
 			Limits:       limits,
 			VerdictAppID: verdict,
 			Logger:       slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
-			Pace:         0,
 			now:          ciClock.Now,
 		},
 		giveUp:     testwait.Context(t),
@@ -191,40 +186,6 @@ func (h *harness) openWriter(now func() time.Time, watchOptions ...cirecordtest.
 			return nil, err
 		}
 		return writer, nil
-	}
-}
-
-func (h *harness) boundByTheTest() {
-	h.bound = clocktest.New(harnessStart)
-	h.reconciler.passClock = checkedPassClock{Clock: h.bound, h: h}
-}
-
-type checkedPassClock struct {
-	clock.Clock
-	h *harness
-}
-
-func (c checkedPassClock) WithTimeout(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
-	if want := c.h.reconciler.PassTimeout; timeout != want {
-		c.h.t.Errorf("the pass bound itself at %s, want its PassTimeout, %s", timeout, want)
-	}
-	return c.Clock.WithTimeout(ctx, timeout)
-}
-
-func (h *harness) boundEndsAtTheStall() {
-	h.boundByTheTest()
-	h.github.atStall(h.endBound)
-}
-
-func (h *harness) endBound() {
-	armed, moved := h.bound.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-		if len(armed) != 1 {
-			return now, false
-		}
-		return armed[0], true
-	})
-	if !moved {
-		h.t.Errorf("the test ended the pass's bound with %d deadlines pending, want the one its pass armed: %v", len(armed), armed)
 	}
 }
 
@@ -325,16 +286,8 @@ func (h *harness) replica() *Reconciler {
 		Open:         h.openWriter(h.ciClock.Now),
 		VerdictAppID: h.verdict,
 		Logger:       slog.New(slog.NewJSONHandler(&syncBuffer{}, &slog.HandlerOptions{Level: slog.LevelDebug})),
-		Pace:         0,
 		now:          h.ciClock.Now,
 	}
-}
-
-func (h *harness) restart() {
-	h.t.Helper()
-	fresh := h.replica()
-	fresh.Logger, fresh.now = h.reconciler.Logger, h.reconciler.now
-	h.reconciler = fresh
 }
 
 var longAgo = time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
@@ -360,18 +313,6 @@ func (h *harness) seedHead(repository string, number int64, sha, state string, e
 	}
 }
 
-func (h *harness) ciReadSHA(repository string, number int64) string {
-	h.t.Helper()
-	var sha *string
-	if err := h.pool.QueryRow(h.ctx, `select ci_read_sha from pull_request_heads where repo = $1 and number = $2`, repository, number).Scan(&sha); err != nil {
-		h.t.Fatalf("read the CI read of %s#%d: %v", repository, number, err)
-	}
-	if sha == nil {
-		return ""
-	}
-	return *sha
-}
-
 func (h *harness) listHead() {
 	h.listHeads(fakePull{number: 7, sha: headSHA})
 }
@@ -387,14 +328,6 @@ func head(number int64) fakePull {
 	return fakePull{number: number, sha: fmt.Sprintf("%040x", number)}
 }
 
-func heads(count int64) []fakePull {
-	made := make([]fakePull, 0, count)
-	for number := int64(1); number <= count; number++ {
-		made = append(made, head(number))
-	}
-	return made
-}
-
 func runsOf(pull fakePull) string {
 	return "/repos/" + gitHubRepository + "/commits/" + pull.sha + "/check-runs"
 }
@@ -403,31 +336,22 @@ func suitesOf(pull fakePull) string {
 	return "/repos/" + gitHubRepository + "/commits/" + pull.sha + "/check-suites"
 }
 
-func (h *harness) firstRunReads(from int, pulls ...fakePull) []int64 {
+// readHead reads each head whole, #7 where it names none, and records it, as the answer of a read request does.
+func (h *harness) readHead(pulls ...fakePull) (read requestedRead) {
 	h.t.Helper()
-	unread := make(map[string]int64, len(pulls))
+	writer, err := h.reconciler.Open()
+	if err != nil {
+		h.t.Fatalf("open the record's writer: %v", err)
+	}
+	if len(pulls) == 0 {
+		pulls = []fakePull{{number: 7, sha: headSHA}}
+	}
 	for _, pull := range pulls {
-		unread[runsOf(pull)] = pull.number
+		var c counts
+		read = h.reconciler.readRequested(h.ctx, writer, contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: strconv.FormatInt(pull.number, 10), SHA: pull.sha},
+			h.ciClock.Now(), nil, false, &c, nil)
 	}
-	var order []int64
-	for _, request := range h.github.received()[from:] {
-		path, _, _ := strings.Cut(request.url, "?")
-		if number, ok := unread[path]; ok {
-			order = append(order, number)
-			delete(unread, path)
-		}
-	}
-	return order
-}
-
-func (h *harness) pass() {
-	h.t.Helper()
-	h.reconciler.Pass(h.ctx)
-}
-
-func (h *harness) clearLimits() {
-	h.t.Helper()
-	ratelimittest.ClearLimits(h.t, &store.Store{Pool: h.pool})
+	return read
 }
 
 func (h *harness) subscribe() *nats.Subscription {
@@ -571,113 +495,6 @@ func (h *harness) completedRecord() cirecord.State {
 	}
 }
 
-const runningRunID = 3000
-
-func (h *harness) runningRecord() cirecord.State {
-	return cirecord.State{
-		RunsWhole: true,
-		Checks: map[string]cirecord.Check{
-			"ci-ok": {Name: "ci-ok", CheckRunID: runningRunID, URL: fmt.Sprintf("https://github.com/%s/runs/%d", gitHubRepository, runningRunID), Status: "in_progress", ObservedAt: "2026-11-05T03:01:00Z"},
-		},
-		Suites:      map[string]cirecord.Suite{},
-		LastEventAt: h.ciClock.Now().UnixMilli(),
-	}
-}
-
-func (h *harness) approvalRecord() cirecord.State {
-	return cirecord.State{
-		RunsWhole: true,
-		Checks:    map[string]cirecord.Check{},
-		Suites: map[string]cirecord.Suite{
-			"900": {ID: "900", AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "action_required", ObservedAt: "2026-11-05T02:55:00Z", NoPullRequest: true},
-		},
-		LastEventAt: h.ciClock.Now().UnixMilli(),
-	}
-}
-
-func (h *harness) marked(st cirecord.State) cirecord.State {
-	st.Webhook, st.WebhookAt = true, h.ciClock.Now().UnixMilli()
-	return st
-}
-
-const (
-	startMissingLine = "ci reconcile start: no record for head"
-	startSummaryLine = "ci reconcile start: records read"
-	startRollupsLine = "ci reconcile start: rollups read"
-	repairedLine     = "ci reconcile repaired a head's CI record"
-)
-
-func startSummary(t *testing.T, h *harness) map[string]any {
-	t.Helper()
-	lines := h.lines(startSummaryLine)
-	if len(lines) != 1 {
-		t.Errorf("the process logged %d start summaries, want one:\n%s", len(lines), h.logs.String())
-		return nil
-	}
-	return lines[0]
-}
-
-func wantStartCounts(t *testing.T, summary map[string]any, inspected, missing, uncarried int, complete bool) {
-	t.Helper()
-	if summary == nil {
-		return
-	}
-	got := [3]int{number(t, summary, "heads_inspected"), number(t, summary, "records_missing"), number(t, summary, "records_uncarried")}
-	if got != [3]int{inspected, missing, uncarried} || summary["complete"] != complete {
-		t.Errorf("the start summary is %v, want heads_inspected %d, records_missing %d, records_uncarried %d, complete %t",
-			summary, inspected, missing, uncarried, complete)
-	}
-}
-
-func wantStartMissing(t *testing.T, h *harness, numbers ...int64) {
-	t.Helper()
-	lines := h.lines(startMissingLine)
-	named := map[float64]bool{}
-	for _, line := range lines {
-		pr, _ := line["pr"].(float64)
-		named[pr] = true
-	}
-	ok := len(lines) == len(numbers)
-	for _, n := range numbers {
-		ok = ok && named[float64(n)]
-	}
-	if !ok {
-		t.Errorf("the start read named %d heads missing: %v; want exactly pull requests %v", len(lines), lines, numbers)
-	}
-}
-
-type rollupCounts struct {
-	heads, queries, concluded, pending, none, unread int
-}
-
-func startRollups(t *testing.T, h *harness) map[string]any {
-	t.Helper()
-	lines := h.lines(startRollupsLine)
-	if len(lines) != 1 {
-		t.Errorf("the process logged %d rollups lines, want one", len(lines))
-		return nil
-	}
-	return lines[0]
-}
-
-func wantRollups(t *testing.T, line map[string]any, want rollupCounts) {
-	t.Helper()
-	if line == nil {
-		return
-	}
-	got := rollupCounts{
-		heads:     number(t, line, "heads"),
-		queries:   number(t, line, "queries"),
-		concluded: number(t, line, "concluded"),
-		pending:   number(t, line, "pending"),
-		none:      number(t, line, "none"),
-		unread:    number(t, line, "unread"),
-	}
-	if got != want {
-		t.Errorf("the rollups line is %v, want %+v", line, want)
-	}
-}
-
 func (h *harness) post(event, body, delivery string) {
 	h.t.Helper()
 	if code, answer := h.serve(event, body, delivery); code != http.StatusOK {
@@ -716,15 +533,6 @@ func (h *harness) lines(msg string) []map[string]any {
 		}
 	}
 	return found
-}
-
-func (h *harness) passLine() map[string]any {
-	h.t.Helper()
-	lines := h.lines("ci reconcile pass")
-	if len(lines) == 0 {
-		h.t.Fatalf("no pass line was logged:\n%s", h.logs.String())
-	}
-	return lines[len(lines)-1]
 }
 
 func (h *harness) logged(text string) bool {

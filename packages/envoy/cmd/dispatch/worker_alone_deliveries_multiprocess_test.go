@@ -24,7 +24,6 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/cipherwire"
-	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -394,35 +393,6 @@ func (r *workerAloneRig) checkRedelivery() {
 	})
 	if got := r.webhook.Requests(); !slices.Equal(got, []int64{r.redelivery}) {
 		r.t.Errorf("webhook redelivery requests = %v, want only %d", got, r.redelivery)
-	}
-}
-
-func (r *workerAloneRig) seedCI() {
-	seedCIReconcileHead(r.t, r.db)
-}
-
-func (r *workerAloneRig) checkCI() {
-	r.waitFor("a CI reconcile pass with one unread head and two requests", func() bool {
-		return slices.ContainsFunc(ciReconcilePasses(r.p), func(pass map[string]string) bool {
-			return pass["heads_unread"] == "1" && pass["heads"] == "1" && pass["requests"] == "2" && pass["heads_failed"] == "0"
-		})
-	})
-	r.waitSQL(`select exists (select from ci_reconcile_passes where instance = $1 and outcome = 'complete')`, r.instance)
-	key := cirecord.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
-	entry, err := r.ci.Get(key)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	var state cirecord.State
-	if err := json.Unmarshal(entry.Value(), &state); err != nil {
-		r.t.Fatal(err)
-	}
-	suite := false
-	for _, s := range state.Suites {
-		suite = suite || (s.ID == "21" && s.Conclusion == "success")
-	}
-	if state.Checks["build"].Conclusion != "success" || state.Checks["tester"].Conclusion != "success" || !suite {
-		r.t.Errorf("CI state lacks the two checks and the successful suite: %s", entry.Value())
 	}
 }
 

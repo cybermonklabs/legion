@@ -43,7 +43,6 @@ var bootReadsVerifyPassLine = logLine("dispatch duty: leased pass ran", "lease",
 
 func bootReadsBackfillTestSettings() map[string]string {
 	return map[string]string{
-		"DISPATCH_TEST_CI_RECONCILE_INTERVAL":       "2s",
 		"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "2s",
 		"DISPATCH_TEST_LEASE_INTERVAL":              "2s",
 	}
@@ -316,7 +315,7 @@ func bootReadsBackfillStep(t *testing.T) {
 	seed := func(i int) {
 		t.Helper()
 		number, sha := 201+i, bootReadsBackfillSHA(i)
-		state, eventAt, mergedAt := "open", time.Now().Add(-2*cireconcile.UnreadGrace), any(nil)
+		state, eventAt, mergedAt := "open", time.Now().Add(-20*time.Minute), any(nil)
 		if i == 4 {
 			eventAt = time.Now().Add(-31 * 24 * time.Hour)
 			state, mergedAt = "merged", eventAt
@@ -688,10 +687,10 @@ func bootReadsBackfillStep(t *testing.T) {
 	bootReadsBackfillLine(t, "the third run", thirdOutput, thirdRequests, 11, -1)
 
 	passes.awaitEachLoop(t)
-	t.Run("each periodic loop ended a pass after the second activation, and the CI reconcile took up every open head", func(t *testing.T) {
+	t.Run("each periodic loop ended a pass after the second activation, and the delivery reconcile read every open pull request", func(t *testing.T) {
 		passes.assert(t, github.counter.Requests(), heads)
 	})
-	t.Run("the server of the backfill step runs its three test settings, and no other", func(t *testing.T) {
+	t.Run("the server of the backfill step runs its two test settings, and no other", func(t *testing.T) {
 		bootReadsOnlyTestSettings(t, process, bootReadsBackfillTestSettings())
 	})
 	// The merge window has no repository here: the production and with-approval-check steps run its reads per repository.
@@ -734,12 +733,6 @@ func newBootReadsBackfillPasses(t *testing.T, pool *store.Pool, process *dispatc
 
 func (p *bootReadsBackfillPasses) ended(ctx context.Context) (map[string]int, error) {
 	ended := map[string]int{cireconcile.VerifyLease: max(0, len(p.process.linesMatching(bootReadsVerifyPassLine))-p.verifications-1)}
-	var reconciles int
-	if err := p.pool.QueryRow(ctx, `select count(*) from ci_reconcile_passes
-		where started_at > $1 and ended_at is not null and outcome = 'complete' and owed_read_at is not null`, p.from).Scan(&reconciles); err != nil {
-		return nil, fmt.Errorf("count the CI reconcile's passes: %w", err)
-	}
-	ended[cireconcile.Lease] = reconciles
 	for _, lease := range []string{"delivery-reconcile", "merge-window-reconcile"} {
 		var passes int
 		if err := p.pool.QueryRow(ctx, `select count(*) from duty_passes where lease = $1 and boundary > $2`, lease, p.from).Scan(&passes); err != nil {
@@ -781,14 +774,6 @@ func (p *bootReadsBackfillPasses) assert(t *testing.T, requests []githubtest.Req
 	for _, head := range heads {
 		if head.merged || head.number == 0 {
 			continue
-		}
-		var taken bool
-		if err := p.pool.QueryRow(testwait.Context(t), `select ci_read_sha is not distinct from head_sha from pull_request_heads where head_sha = $1`,
-			head.sha).Scan(&taken); err != nil {
-			t.Fatalf("read whether the CI reconcile took up %s: %v", head.name, err)
-		}
-		if !taken {
-			t.Errorf("the CI reconcile never took up %s, so it says nothing of whether it reads the head's CI", head.name)
 		}
 		pull := fmt.Sprintf("%s/pulls/%d", bootReadsRepoPath, head.number)
 		if !slices.ContainsFunc(requests, func(r githubtest.Request) bool { return r.Path == pull }) {

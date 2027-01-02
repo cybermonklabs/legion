@@ -592,19 +592,6 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStatesInLegacyMode(t *testing.T) 
 			t.Fatalf("k3 at H1 after the run at H2 passed is %s/%s (held %v), want no for %s", row.State, row.CiCase, held, checkkit.CiCaseNotCompletedForTest)
 		}
 
-		h1 := rig.Listener.Revision(owner, name, 70, apitest.EachHeadH1)
-		standIn, client := newReconcileStandIn(t)
-		rig.Reconciler(t, client, nil).Pass(t.Context())
-		if asked := standIn.askedAbout(apitest.EachHeadH1); asked != 0 {
-			t.Fatalf("the CI reconcile asked GitHub %d times about H1, which no open pull request is at", asked)
-		}
-		if after := rig.Listener.Revision(owner, name, 70, apitest.EachHeadH1); after != h1 {
-			t.Fatalf("the CI reconcile wrote H1's record (revision %d to %d), which no open pull request is at", h1, after)
-		}
-		rig.Owe(t, rig.Issue)
-		if at := eventsAt(testserver.SettleOwed(t, rig), apitest.CiJobRepository, apitest.EachHeadH1); len(at) != 0 {
-			t.Fatalf("after the CI reconcile's pass, H1 published %v, want nothing", apitest.EventLines(at))
-		}
 	})
 	t.Run("3 a run at the tested head that never ends after a move, with verification on and a read request", func(t *testing.T) {
 		t.Parallel()
@@ -621,7 +608,6 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStatesInLegacyMode(t *testing.T) 
 		standIn.concluded(eachHeadH2, 702, "success")
 		rig.Record(70, eachHeadH2, apitest.CheckStatesJob, 702, "completed", "success")
 		reconciler := rig.Reconciler(t, client, nil)
-		reconciler.Pass(t.Context())
 		verifyRead(t, reconciler, standIn, eachHeadH2, 0)
 		testwait.Until(t, "the read request of H1 deleted", func() (bool, bool) {
 			reconciler.Verify(t.Context())
@@ -634,46 +620,25 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStatesInLegacyMode(t *testing.T) 
 			t.Fatalf("the reconcile's stand-in was asked %d times about H1, which no open pull request is at", asked)
 		}
 		if after := rig.Listener.Revision(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, apitest.EachHeadH1); after != h1 {
-			t.Fatalf("the CI reconcile wrote H1's record (revision %d to %d), want it as it was", h1, after)
+			t.Fatalf("the CI verify loop wrote H1's record (revision %d to %d), want it as it was", h1, after)
 		}
 		if row, held := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, apitest.EachHeadH1, "k3"); !held || row.State != "no" || row.CiCase != checkkit.CiCaseNotCompletedForTest {
 			t.Fatalf("k3 at H1 is %s/%s (held %v), want no for %s", row.State, row.CiCase, held, checkkit.CiCaseNotCompletedForTest)
 		}
 	})
-	t.Run("3b(i) a move while the pass reads a head it listed before H1", func(t *testing.T) {
-		t.Parallel()
-		rig, standIn, client := formerHeadsRig(t, apitest.CheckStatesRigOptions{})
-		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 69, settledH7, "open", "")
-		rig.Exec(t, `update pull_request_heads set event_at = now() - interval '1 hour' where repo = $1 and number in (69, 70)`, apitest.CiJobRepository)
-		arrived, release := standIn.Hold(settledH7)
-		done := goPass(t, rig.Reconciler(t, client, nil))
-		awaitClosed(t, "the pass's read of #69", arrived)
-		rig.awaitAcked(t, rig.pushed(t, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, time.Now()), "the intake acknowledging the move to H2")
-		release()
-		awaitClosed(t, "the pass to end", done)
-		if asked := standIn.askedAbout(apitest.EachHeadH1); asked != 0 {
-			t.Fatalf("the pass asked GitHub %d times about H1 after the move, want none", asked)
-		}
-		wantNoRecord(t, rig, 70, apitest.EachHeadH1)
-	})
-	for _, read := range []string{"the pass's", "a read request's", "a verify request's"} {
+	for _, read := range []string{"a read request's", "a verify request's"} {
 		t.Run("3b(ii) a move while "+read+" read of H1 waits on GitHub", func(t *testing.T) {
 			t.Parallel()
 			verify := read == "a verify request's"
 			rig, standIn, client := formerHeadsRig(t, apitest.CheckStatesRigOptions{CiVerify: verify})
 			reconciler := rig.Reconciler(t, client, nil)
 			arrived, release := standIn.Hold(apitest.EachHeadH1)
-			var done <-chan struct{}
-			switch read {
-			case "the pass's":
-				done = goPass(t, reconciler)
-			case "a read request's":
-				rig.readRequest(t, 70, apitest.EachHeadH1)
-				done = goVerify(t, reconciler, arrived)
-			default:
+			if verify {
 				rig.Record(70, apitest.EachHeadH1, apitest.CheckStatesJob, 701, "completed", "success")
-				done = goVerify(t, reconciler, arrived)
+			} else {
+				rig.readRequest(t, 70, apitest.EachHeadH1)
 			}
+			done := goVerify(t, reconciler, arrived)
 			awaitClosed(t, read+" read of H1", arrived)
 			rig.awaitAcked(t, rig.pushed(t, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, time.Now()), "the intake acknowledging the move to H2")
 			release()
@@ -687,14 +652,15 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStatesInLegacyMode(t *testing.T) 
 			}
 		})
 	}
-	t.Run("3b(iii) a move while the pass writes what it read of H1", func(t *testing.T) {
+	t.Run("3b(iii) a move while the answer of a read request writes what it read of H1", func(t *testing.T) {
 		t.Parallel()
 		rig, _, client := formerHeadsRig(t, apitest.CheckStatesRigOptions{})
 		gate := &gatedWriter{entered: make(chan struct{}), release: make(chan struct{})}
 		gate.letGo = sync.OnceFunc(func() { close(gate.release) })
-		done := goPass(t, rig.Reconciler(t, client, gate.Wrap))
+		rig.readRequest(t, 70, apitest.EachHeadH1)
+		done := goVerify(t, rig.Reconciler(t, client, gate.Wrap), gate.entered)
 		testcleanup.Add(t, gate.letGo)
-		awaitClosed(t, "the pass's write of H1's record", gate.entered)
+		awaitClosed(t, "the write of H1's record", gate.entered)
 		moved := rig.pushed(t, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, time.Now())
 		testwait.Until(t, "the move waiting on the lock of #70's head", func() (int, bool) {
 			if waiting := storetest.WritersInMemory(t, rig.Database.Pool); waiting > 0 {
@@ -704,16 +670,16 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStatesInLegacyMode(t *testing.T) 
 			return waiting, waiting > 0
 		})
 		if head := rig.headOf(t, 70); head != apitest.EachHeadH1 {
-			t.Fatalf("#70 is at %.7s while the pass writes what it read of H1, want H1: the move did not wait", head)
+			t.Fatalf("#70 is at %.7s while the answer writes what it read of H1, want H1: the move did not wait", head)
 		}
 		gate.letGo()
-		awaitClosed(t, "the pass to end", done)
+		awaitClosed(t, "the verify pass to end", done)
 		rig.awaitAcked(t, moved, "the intake acknowledging the move to H2")
 		if head := rig.headOf(t, 70); head != eachHeadH2 {
 			t.Fatalf("#70 is at %.7s after the move, want H2", head)
 		}
 		if st := rig.Listener.State(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, apitest.EachHeadH1); len(st.Checks) == 0 {
-			t.Fatalf("the pass's write of H1, made before the move committed, left no record: %+v", st)
+			t.Fatalf("the write of H1, made before the move committed, left no record: %+v", st)
 		}
 	})
 	for _, verify := range []bool{false, true} {

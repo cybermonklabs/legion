@@ -34,8 +34,6 @@ func (bootTestSettings) beforeDeliveryReconcile(context.Context, *delivery.Recon
 
 func (bootTestSettings) takeOptions() []delivery.IntakeOption { return nil }
 
-func (bootTestSettings) firstCIReconcileTick(tick duty.FirstTick) duty.FirstTick { return tick }
-
 func (bootTestSettings) ciRepairWaits() cievents.Waits { return cievents.DefaultWaits }
 
 func (bootTestSettings) mergeBotIntervals() mergebot.Intervals { return mergebot.Intervals{} }

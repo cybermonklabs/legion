@@ -76,10 +76,9 @@ func CallerKindFactsRefusesUnlistedForTest(v *CallerKindFacts) bool { return v.R
 var CallerRuleRefusalCodeForTest = CallerRuleRefusalCode
 
 type CheckStatePullRequestFieldsForTest struct {
-	IsFormer  bool
-	Number    int
-	RowRepo   string
-	WholeRead string
+	IsFormer bool
+	Number   int
+	RowRepo  string
 }
 
 func CheckStatesHooksAfterComputeForTest(v *CheckStatesHooks) *func(issue string) {

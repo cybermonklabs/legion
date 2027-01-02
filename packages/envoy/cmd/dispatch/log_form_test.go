@@ -98,12 +98,12 @@ func TestTheServersLinesHoldNoSlugOfADocument(t *testing.T) {
 }
 
 //nolint:paralleltest // it replaces the process's default logger (setDefaultLogger).
-func TestTheDefaultLoggerAndTheCIReconcilersWriteNoSlugOfADocument(t *testing.T) {
+func TestTheDefaultLoggerAndTheCIVerifyLoopsWriteNoSlugOfADocument(t *testing.T) {
 	logtest.Keep(t)
 	var logged logtest.Buffer
 	setDefaultLogger(&logged)
 	slog.Warn("read ACME-1/quillwort", "error", "read dispatch://ACME-1/artifact/quillwort: timeout")
-	ciReconcileLogger().Warn("read ACME-1/quillwort", slog.String("error", "read dispatch://ACME-1/artifact/quillwort: timeout"))
+	ciVerifyLogger().Warn("read ACME-1/quillwort", slog.String("error", "read dispatch://ACME-1/artifact/quillwort: timeout"))
 	const start = `"severity":"WARNING","message":"read ACME-1/{slug}"`
 	if got := strings.Count(logged.String(), start); got != 2 || strings.Contains(logged.String(), "quillwort") {
 		t.Errorf("%d lines hold %s, want 2 and no slug:\n%s", got, start, logged.String())

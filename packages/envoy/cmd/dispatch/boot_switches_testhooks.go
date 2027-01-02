@@ -94,13 +94,6 @@ func (s bootTestSettings) takeOptions() []delivery.IntakeOption {
 	return []delivery.IntakeOption{delivery.WithTakeDeadline(s.IntakeTakeDeadline)}
 }
 
-func (s bootTestSettings) firstCIReconcileTick(tick duty.FirstTick) duty.FirstTick {
-	if s.CIReconcileAtStart {
-		return duty.TickAtStart
-	}
-	return tick
-}
-
 func (s bootTestSettings) ciRepairWaits() cievents.Waits {
 	waits := cievents.DefaultWaits
 	if after := s.CIOverdueAfter; after > 0 {

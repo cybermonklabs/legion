@@ -80,8 +80,6 @@ func CiExpiryByPRForTest(v *ciExpiry) map[checkStatePRRow]prExpiry { return v.by
 
 var CiReadSettlesForTest = ciReadSettles
 
-type CiWholeReadsForTest = ciWholeReads
-
 const DeployFingerprintMaxForTest = deployFingerprintMax
 
 var DeployImageDigestForTest = deployImageDigest
@@ -118,7 +116,7 @@ func NewCheckStatesSettlerForTest2(f CheckStatesSettlerFieldsForTest) *checkStat
 }
 
 func NewPrExpiryForTest(f PrExpiryFieldsForTest) *prExpiry {
-	return &prExpiry{earliest: f.Earliest, isFormer: f.IsFormer, latest: f.Latest, multiKey: f.MultiKey}
+	return &prExpiry{earliest: f.Earliest, isFormer: f.IsFormer, latest: f.Latest}
 }
 
 var PlacedDerivedForTest = placedDerived
@@ -129,7 +127,6 @@ type PrExpiryFieldsForTest struct {
 	Earliest time.Time
 	IsFormer bool
 	Latest   time.Time
-	MultiKey bool
 }
 
 type PrExpiryForTest = prExpiry
@@ -137,8 +134,6 @@ type PrExpiryForTest = prExpiry
 func PrExpiryIsFormerForTest(v *prExpiry) bool { return v.isFormer }
 
 func PrExpiryLatestForTest(v *prExpiry) time.Time { return v.latest }
-
-func PrExpiryMultiKeyForTest(v *prExpiry) bool { return v.multiKey }
 
 var RefusedIssuesHoldsForTest = (*refusedIssues).holds
 

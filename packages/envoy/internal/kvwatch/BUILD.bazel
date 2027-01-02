@@ -81,7 +81,6 @@ go_test(
         "waitcomplete_test.go",
         "warmup_test.go",
         "window_write_test.go",
-        "writes_since_test.go",
         "written_before_read_test.go",
     ],
     deadline = 60,  # keep

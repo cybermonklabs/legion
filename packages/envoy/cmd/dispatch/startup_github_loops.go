@@ -27,7 +27,7 @@ import (
 )
 
 func (startup *startupState) startGitHubLoops() func() {
-	stopCIPolling := func() {}
+	stopCIVerify := func() {}
 	ctx, database, appCfg := startup.ctx, startup.database, startup.appCfg
 	boot, natsClient, gitHubCalls := startup.boot, startup.natsClient, startup.gitHubCalls
 	appCtx, mergeWindow, attributor, broker := startup.appCtx, startup.mergeWindow, startup.attributor, startup.broker
@@ -88,21 +88,8 @@ func (startup *startupState) startGitHubLoops() func() {
 		}
 	}
 
-	if startup.ciPollingAvailable && recordCIPollingJobs(runner) {
-		pollCtx, cancel := context.WithCancel(ctx)
-		stopped := make(chan struct{})
-		var endWatch func(time.Time)
-		go func() {
-			defer close(stopped)
-			endWatch = startup.runCIPolling(pollCtx, recordGitHubRead)
-		}()
-		stopCIPolling = func() {
-			cancel()
-			<-stopped
-			if endWatch != nil {
-				endWatch(startup.exitDeadline)
-			}
-		}
+	if startup.ciVerifyAvailable && runner.recordJob(jobCIVerify) {
+		stopCIVerify = startup.startCIVerify(ctx)
 	}
 	var mergeReadsStopped <-chan struct{}
 	if runner.allows(jobMergeStateReads) {
@@ -258,7 +245,7 @@ func (startup *startupState) startGitHubLoops() func() {
 	startup.recordGitHubRead = recordGitHubRead
 	startup.gitHubReadCopy = gitHubReadCopy
 	startup.sweeper = sweeper
-	return stopCIPolling
+	return stopCIVerify
 }
 
 func (boot *bootConfig) mergeGroupCancelClient(limits githubapp.Limits, counted *githubrate.Counter, conditional *githubapp.ConditionalReads) (*githubapp.CancelClient, error) {

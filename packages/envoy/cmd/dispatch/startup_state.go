@@ -141,11 +141,8 @@ type startupState struct {
 	recordGitHubRead       githubreads.Recorder
 	gitHubReadCopy         *githubreads.Copy
 	sweeper                *redeliver.Sweeper
-	ciReconcileInterval    time.Duration
 	ciRecordClock          clock.Clock
-	ciInstance             *registeredInstance
-	ciPollingAvailable     bool
-	ciPollingActive        atomic.Bool
+	ciVerifyAvailable      bool
 	windowRecords          delivery.CIRecords
 	windowReconcileRecords delivery.CIRecords
 	reconcile              *delivery.Reconcile
@@ -174,7 +171,6 @@ type startupState struct {
 type startupWakes struct {
 	upkeep                                            <-chan struct{}
 	embeddings, settings, legionSettings, gitHubReads <-chan struct{}
-	ciServing                                         <-chan struct{}
 	gitHubAuthority                                   <-chan struct{}
 	excerpts, editNotices, events, checkStates        <-chan struct{}
 	leftBlockIndexes                                  *docs.LeftBlockIndexes

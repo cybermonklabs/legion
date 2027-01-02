@@ -264,13 +264,13 @@ func TestAnotherKindsAnswerDoesNotKeepALapsedClaim(t *testing.T) {
 }
 
 // A claim the pass releases behind its range's cursor is read in that pass: the release moves the
-// cursor back to the released receipt and gives the range the first turn, so the first pass after a
-// lease lapses reads the object again, as the crash runs of proof 2 in the CI lane's runbook
-// (docs/site/src/content/docs/dispatch/server/ci-lane.md) count on. acme's 15 objects are one range, and the
-// pass may read 5. GitHub cuts off the answer to the first object's read, so its claim stays, and two
-// passes leave the range's cursor past the first object with receipts still owed. With the first
-// object's claim 31 minutes old, the next pass reads it again. The control: a release that leaves the
-// cursor where it was reads later objects in that pass, and the first only once the range comes round.
+// cursor back to the released receipt and gives the range the first turn. So where a process ends
+// between a read's request and its stored answer, the first pass after the claim's lease lapses reads
+// the object again. acme's 15 objects are one range, and the pass may read 5. GitHub cuts off the
+// answer to the first object's read, so its claim stays, and two passes leave the range's cursor past
+// the first object with receipts still owed. With the first object's claim 31 minutes old, the next
+// pass reads it again. The control: a release that leaves the cursor where it was reads later objects
+// in that pass, and the first only once the range comes round.
 func TestAClaimReleasedBehindTheCursorIsReadInThatPass(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

@@ -264,10 +264,6 @@ func (w *Writer) VerifyRequest(head contracts.CIHead) (request contracts.CIVerif
 
 var errStreamChanged = errors.New("cistore: the CI bucket was created again since the verify request or stop was read")
 
-func IsStreamChanged(err error) bool {
-	return errors.Is(err, errStreamChanged)
-}
-
 func (w *Writer) checkStream(ctx context.Context, kv bus.KeyValue, stream int64) (bus.StreamState, error) {
 	read, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
@@ -414,46 +410,6 @@ func stopOf(st State, revision uint64) VerifyStop {
 func stoppedAt(st State, now int64) bool {
 	return st.VerifyStopped != "" && st.Claim == nil && !st.SettledEmitted &&
 		(st.VerifyRetryAt == 0 || now < st.VerifyRetryAt)
-}
-
-func (w *Writer) ClearVerifyStop(ctx context.Context, head contracts.CIHead, stop VerifyStop, stream int64) (bool, error) {
-	kv := w.store.kv()
-	if _, err := w.checkStream(ctx, kv, stream); err != nil {
-		return false, err
-	}
-	if stop.Revision == 0 || stop.VerifyStopped == "" {
-		return false, nil
-	}
-	key := Key(head.Owner, head.Repo, head.Number, head.SHA)
-	read, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
-	defer cancel()
-	entry, err := kv.GetListedFromLeader(read, key)
-	if errors.Is(err, nats.ErrKeyNotFound) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if entry.Revision() != stop.Revision {
-		return false, nil
-	}
-	var state State
-	if err := json.Unmarshal(entry.Value(), &state); err != nil {
-		return false, err
-	}
-	if state.Claim != nil || state.SettledEmitted || stopOf(state, entry.Revision()) != stop {
-		return false, nil
-	}
-	state.VerifyStopped, state.VerifyStops, state.VerifyRetryAt = "", 0, 0
-	buf, err := json.Marshal(&state)
-	if err != nil {
-		return false, err
-	}
-	_, err = kv.UpdateWithin(read, key, buf, stop.Revision)
-	if errors.Is(err, nats.ErrKeyNotFound) || bus.IsCASConflict(err) {
-		return false, nil
-	}
-	return err == nil, err
 }
 
 type verifyWait struct {

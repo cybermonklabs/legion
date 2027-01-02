@@ -75,8 +75,7 @@ const (
 
 	// VerifyCaller is the caller kind of every call to GitHub the verify loop makes to answer its
 	// requests (githubrate.WithCaller), the verify requests' and the read requests' alike, which
-	// answer tags: the rate reading and the GitHub series on /metrics count them apart from the
-	// reconcile pass's own (githubreads.CIReconcile).
+	// answer tags: the rate reading and the GitHub series on /metrics count them under it.
 	VerifyCaller = "ci_verify"
 	// actionsSuiteQuiet is how long the verify loop still holds its answer after the newest change
 	// of a GitHub Actions check suite that has not completed and whose runs on the head all have
@@ -1006,7 +1005,7 @@ func (r *Reconciler) verifyFormer(ctx context.Context, writer Writer, request co
 		return false
 	}
 	if !retirementStopped(outcome) {
-		if err := r.markPullRequest(ctx, r.Pool, head.Owner+"/"+head.Repo, number, ""); err != nil {
+		if err := r.markPullRequest(ctx, head.Owner+"/"+head.Repo, number, ""); err != nil {
 			failedStorageOperation(ctx)
 			r.Logger.Warn("ci verify did not mark the issues that hold a pull request of a former head; it marks them at its next pass", append(fields, "error", err)...)
 			return false
@@ -1045,7 +1044,7 @@ func (r *Reconciler) markGivenUp(ctx context.Context, request contracts.CIVerify
 	if err != nil {
 		return true
 	}
-	if err := r.markPullRequest(ctx, r.Pool, head.Owner+"/"+head.Repo, number, head.SHA); err != nil {
+	if err := r.markPullRequest(ctx, head.Owner+"/"+head.Repo, number, head.SHA); err != nil {
 		failedStorageOperation(ctx)
 		r.Logger.Warn("ci verify did not mark the issues that hold a pull request whose verification it gave up; it marks them at its next pass", append(fields, "error", err)...)
 		return false
@@ -1073,10 +1072,6 @@ func (p namedPullRead) fields() []any {
 // No ETag or SHA-wide pull-request listing can supply currentness evidence. Only a 200 with
 // every required field is usable; every refusal, missing field or mismatched number is an error.
 func (r *Reconciler) readNamedPull(ctx context.Context, pull pullHead, c *counts) (evidence namedPullRead, at *stop, err error) {
-	if err := ctx.Err(); err != nil {
-		return evidence, nil, err
-	}
-	r.pace(ctx, c)
 	if err := ctx.Err(); err != nil {
 		return evidence, nil, err
 	}
@@ -1302,7 +1297,6 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 	}
 	var c counts
 	read := r.readRequested(ctx, writer, head, request.Created, &standing, failed.failures+1 >= rerunJobsTries, &c, nil)
-	r.readRequestCalls.Add(int64(c.restRequests))
 	if !read.stopped && read.err == nil {
 		decided = true
 		r.verifyMu.Lock()
@@ -1321,7 +1315,6 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 		fail(read.what, read.err)
 		return true
 	}
-	r.readRequestsRead.Add(1)
 	r.doneReading(ctx, writer, request)
 	result.answered = !result.storageFailed && !read.changed
 	if read.changed {
@@ -1329,8 +1322,6 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 			append(fields, "requests", c.restRequests)...)
 		return true
 	}
-	// Its requests are on this line too: a process that answers read requests and runs no pass
-	// writes no pass line to count them on.
 	r.Logger.Info("ci verify read a held head from GitHub", append(fields, "requests", c.restRequests)...)
 	return true
 }

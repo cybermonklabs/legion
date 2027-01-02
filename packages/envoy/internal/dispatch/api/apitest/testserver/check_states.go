@@ -33,7 +33,7 @@ func NewSettlerServerWith(t *testing.T, database *store.Store, options apitest.S
 	trap, base := apitest.NewGitHubTrap(t)
 	_, _, _, served := NewRegisteredTestServer(t, TestServerOptions{
 		Store: database, App: &auth.AppConfig{ClientID: "Iv1.check-states", PEM: apitest.FixtureAppPEM(t)}, GithubAPIBase: base,
-		StagedCI: options.CiRecords != nil, CiRecords: options.CiRecords, checkStatesCurrentHeadExpiry: options.CurrentHeadExpiry,
+		StagedCI: options.CiRecords != nil, CiRecords: options.CiRecords,
 	})
 	return served, trap
 }

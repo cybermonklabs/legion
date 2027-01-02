@@ -640,18 +640,6 @@ func (f *fakeGitHub) refuseStatuses(repository, sha string) {
 	f.refusedStatuses[repository+"@"+sha] = struct{}{}
 }
 
-func (f *fakeGitHub) allowStatuses(repository, sha string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	delete(f.refusedStatuses, repository+"@"+sha)
-}
-
-func (f *fakeGitHub) rateLimitEverything() {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.limitEverything = true
-}
-
 func (f *fakeGitHub) rateLimitNext(path string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -680,24 +668,6 @@ func (f *fakeGitHub) onRequest(path string, step func()) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.arrived[path] = step
-}
-
-func (f *fakeGitHub) atGraphQL(queried func()) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.queried = queried
-}
-
-func (f *fakeGitHub) refuseRollup(repository, sha string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.refusedRollups[repository+"@"+sha] = struct{}{}
-}
-
-func (f *fakeGitHub) answerGraphQL(answer map[string]any) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.graphQLAnswer = answer
 }
 
 func (f *fakeGitHub) answerStatus(path string, status int) {
@@ -756,26 +726,8 @@ func (f *fakeGitHub) etagOf(requestURI string) string {
 	return f.etags[requestURI]
 }
 
-func (f *fakeGitHub) hideRepository(name string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.repos[name] = fakeRepository{unreadable: true}
-}
-
 func (f *fakeGitHub) installationID() int64 {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.installID
-}
-
-func (f *fakeGitHub) refuseInstallationMint(id int64, account string, suspended bool) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.unmintable[strconv.FormatInt(id, 10)] = unmintableInstallation{account, suspended}
-}
-
-func (f *fakeGitHub) forgetRequests() {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.requests = nil
 }
