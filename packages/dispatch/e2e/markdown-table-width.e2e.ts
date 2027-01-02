@@ -4,7 +4,6 @@ import {
   createComment,
   createIssue,
   createIssueArtifact,
-  createMessage,
   createProject,
   getArtifactText,
   listComments,
@@ -170,7 +169,7 @@ const WIDE_TABLE = [
   `| ${WIDE_HEADINGS.map((_, index) => `short ${index}`).join(" | ")} |`,
 ].join("\n");
 
-const WIDE_PLACES = ["document", "ask", "comment", "message"] as const;
+const WIDE_PLACES = ["document", "ask", "comment"] as const;
 
 async function openTableComment(page: Page, id: string): Promise<Locator> {
   if (!isPhone(page)) return expandedComment(page, id);
@@ -195,14 +194,10 @@ async function openWideTable(page: Page, place: (typeof WIDE_PLACES)[number]): P
     const ask = await seedAskWithQuestion(issue.key, { question: `Which?\n\n${WIDE_TABLE}` });
     await page.goto(`/issues/${issue.key}/asks/${ask.id}`);
     scope = page.getByTestId("main-content").getByTestId(`ask-${ask.id}`);
-  } else if (place === "comment") {
+  } else {
     const comment = await createComment(issue.key, { body: WIDE_TABLE });
     await page.goto(`/issues/${issue.key}/conversation`);
     scope = await openTableComment(page, comment.id);
-  } else {
-    const message = await createMessage(issue.key, { body: WIDE_TABLE });
-    await page.goto(`/issues/${issue.key}/conversation`);
-    scope = conversationTurn(page, "message", message.id);
   }
   const selector = place === "document" ? "table" : POST_TABLE;
   const table = scope.locator(selector).filter({ hasText: "Heading12" }).first();

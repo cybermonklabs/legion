@@ -24,7 +24,7 @@ function drawPostTables() {
       createElement(PostBody, {
         deleted: null,
         markdown: MANY_TABLES,
-        surface: "conversation-message",
+        surface: "inbox-thread-turn",
         taskComments: WHOLE_TEXT,
         wholeText: true,
       })

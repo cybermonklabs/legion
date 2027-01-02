@@ -69,6 +69,7 @@ export interface HeldPlace {
   id: string;
   inner: { element: Element; top: number } | null;
   offset: number;
+  owed: number;
   top: number;
 }
 

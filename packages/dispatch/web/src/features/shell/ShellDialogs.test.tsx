@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
-import type { Issue, IssueDetails, Message, Project } from "@legion/contracts";
+import type { CommentWithTrees, Issue, IssueDetails, Project } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -682,7 +682,7 @@ test("Search: Enter before its code has come runs no action, and the next Enter 
 });
 
 test("Search: Enter before its code has come makes no issue and sends nothing to an agent, also when only those are offered", async () => {
-  const send = spyOn(api, "createAgentMessage").mockResolvedValue({} as Message);
+  const send = spyOn(api, "createDirectPost").mockResolvedValue({} as CommentWithTrees);
   const settings = spyOn(api, "getNewIssueSettings").mockResolvedValue({} as never);
   try {
     const { address, client, user } = openPage("Search", "/issues/CORE-1");

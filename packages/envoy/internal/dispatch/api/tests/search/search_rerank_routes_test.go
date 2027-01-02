@@ -608,7 +608,6 @@ func TestSearchRerankerReceivesNothingOfAProjectItsCallerMayNotRead(t *testing.T
 		key := rig.Issue(t, project, "Kestrel census "+place, map[string]any{"spec": "Count each kestrel " + place + "."})
 		for part, body := range map[string]map[string]any{
 			"comments": {"body": "A kestrel comment " + place + "."},
-			"messages": {"body": "A kestrel message " + place + "."},
 			"asks":     {"question": "Which kestrel " + place + "?", "options": []map[string]string{{"label": "Male"}, {"label": "Female"}}},
 		} {
 			apitest.RequireTaken(t, "add "+part+" to "+key, rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+key+"/"+part, body), http.StatusCreated)
@@ -633,7 +632,7 @@ func TestSearchRerankerReceivesNothingOfAProjectItsCallerMayNotRead(t *testing.T
 		slices.Sort(kinds)
 		return kinds
 	}
-	every := []string{"ask", "comment", "document", "issue", "message"}
+	every := []string{"ask", "comment", "document", "issue"}
 	apitest.RequireTaken(t, "a search by the project's owner", rig.AsPerson(t, http.MethodGet, path, nil), http.StatusOK)
 	if got := kindsOf(hidden, "behind the wall"); !slices.Equal(got, every) {
 		t.Fatalf("control: the reranker got %v of the private project for its owner, want %v: %+v", got, every, sent)

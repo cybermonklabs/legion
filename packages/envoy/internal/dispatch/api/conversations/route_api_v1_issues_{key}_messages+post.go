@@ -30,6 +30,6 @@ var RoutePostV1IssuesKeyMessages = core.DeclareRoute(core.RouteDecl{
 	WriteClass: routing.ScopeProject,
 	Delegation: routing.DelegationIssueMessage,
 	Shape: core.RouteShape{
-		Status: http.StatusCreated, Response: issueMessageResponse{}, Request: core.CreateMessageInput{}, Advice: displaymodel.WriteAdvice{},
+		Status: http.StatusCreated, Response: core.IssueMessageResponse{}, Request: core.CreateMessageInput{}, Advice: displaymodel.WriteAdvice{},
 	},
 })
