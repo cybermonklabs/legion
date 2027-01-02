@@ -6,6 +6,7 @@ import { CappedGroup } from "../../components/CappedGroup";
 import { EmptyState } from "../../components/EmptyState";
 import { Timestamp } from "../../components/list/age";
 import { StatusPill } from "../../components/list/status";
+import { statusText } from "../../lib/issue-status";
 import {
   card,
   linkHoverText,
@@ -13,7 +14,6 @@ import {
   pressClearanceMore,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { statusText } from "../project/board-model";
 import { buildIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { GitHubLink } from "./GitHubLink";

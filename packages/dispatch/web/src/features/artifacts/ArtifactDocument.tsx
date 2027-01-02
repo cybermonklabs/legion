@@ -165,7 +165,7 @@ export function ArtifactDocument({
         onFirstText={onFirstText}
         highlight={highlight}
         highlightTerm={highlightTerm}
-        insertMenus
+        insertions="menus"
         isClosed={isClosed}
         onToolbarChange={onToolbarChange}
         owner={owner}
