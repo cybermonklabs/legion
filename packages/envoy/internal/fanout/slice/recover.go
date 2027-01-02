@@ -43,7 +43,7 @@ func (s *Start) resumePlace(ctx context.Context, cfg Config, d Takeover) error {
 	if place.Began == nil {
 		place.Began = &native.FanoutBegan{LogID: place.LogID}
 	}
-	start := lookStart(s.Place)
+	start := look.StartOf(s.Place)
 	from := min(start.Seq, seq)
 	switch {
 	case from == through:
@@ -111,7 +111,7 @@ func (s *Start) readEarlierLists(ctx context.Context, cfg Config, d Takeover) er
 	if d.History == nil {
 		return nil
 	}
-	place := lookStart(s.Place).Seq
+	place := look.StartOf(s.Place).Seq
 	passed := newestPassed(s.Lists, place)
 	for session, row := range s.Rows {
 		if _, ok := passed[session]; ok || row.Row.List == nil || row.Row.List.LogID == s.Place.LogID && row.Row.List.LogSeq <= place {
@@ -153,8 +153,9 @@ func (c *core) underPresent(row native.FanoutRow) native.FanoutRow {
 		}
 		row.Gap, row.LogSeq, row.LogTime, row.GapAt = true, through, 0, gapAt
 	}
-	row.RemovalSeq = min(row.RemovalSeq, through)
-	if row.FromListLogSeq > through {
+	again := min(through, c.stores.Resume)
+	row.RemovalSeq = min(row.RemovalSeq, again)
+	if row.FromListLogSeq > again {
 		row.FromChange, row.FromListLogSeq = 0, 0
 	}
 	row.LogID = c.logID
