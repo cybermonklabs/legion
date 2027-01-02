@@ -42,7 +42,7 @@ import { createUserTurnRouter } from "../src/user-turn-router"
 import { userTurnState, userTurnStateFile } from "../src/user-turn-state"
 import { openDelivery, settled } from "./channel-session-harness"
 import { type StoredVersion, storedRow } from "./claude-stored-rows"
-import { personSendFrame } from "./dispatch-frames"
+import { personPostFrame } from "./dispatch-frames"
 import { NO_TRANSCRIPT } from "./no-transcript"
 import { heldClock, holdsRequest, startMod, untilItComes } from "./started-mod"
 import { wholeLines } from "./whole-lines"
@@ -332,16 +332,16 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
     session,
     dispatch: async () =>
       ({
-        acceptMessageDelivery: async (message_id: string) => {
-          const body = bodies.get(message_id) ?? ""
-          if (at.accepted.has(message_id)) {
+        acceptCommentDelivery: async (comment_id: string) => {
+          const body = bodies.get(comment_id) ?? ""
+          if (at.accepted.has(comment_id)) {
             throw new DispatchServiceError("ACCEPT_ALREADY_ACCEPTED", 409, "accepted before")
           }
-          at.accepted.set(message_id, body)
-          return { message_id, body, delivery: "steer" }
+          at.accepted.set(comment_id, body)
+          return { comment_id, body, delivery: "steer" }
         },
-        getMessageThread: async (id: string) => ({
-          message: {
+        getComment: async (id: string) => ({
+          comment: {
             id,
             body: at.accepted.get(id) ?? "",
             deliveries: at.accepted.has(id)
@@ -415,13 +415,13 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
     send(
       messageId: string,
       words = WORDS,
-      sent: Partial<Parameters<typeof personSendFrame>[0]> = {},
+      sent: Partial<Parameters<typeof personPostFrame>[0]> = {},
     ) {
       bodies.set(messageId, words)
-      const raw = personSendFrame({
+      const raw = personPostFrame({
         session: sessionId,
         eventId: `event-${messageId}`,
-        messageId,
+        postId: messageId,
         body: words,
         ...sent,
       })

@@ -137,12 +137,15 @@ export async function count(
     await readLists(options.now),
     await readLists(options.saved)
   );
-  const read = async (window: TimeWindow, after: boolean) => ({
-    window,
-    after,
-    comments: await readComments(connect, window, after),
-    posts: await readDirectPosts(connect, window, after),
-  });
+  const read = async (window: TimeWindow, after: boolean) => {
+    const comments = await readComments(connect, window, after);
+    if (comments.length === 0) {
+      throw new Error(
+        `Dispatch's database gave no comment that was sent to a session from ${window.from} to ${window.to}, so there is nothing to count. Was the day empty, or can the login in ${DATABASE_VARIABLE} not see the rows?`
+      );
+    }
+    return { window, after, comments, posts: await readDirectPosts(connect, window, after) };
+  };
   type Read = Awaited<ReturnType<typeof read>>;
   const readAfter = options.after === null ? null : await read(options.after, true);
   const readBefore = await read(options.before, false);

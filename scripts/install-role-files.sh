@@ -11,6 +11,7 @@ roles_source=""
 role_dest=""
 skill_table=""
 target_dir=""
+shared_skills=""
 declare -A community_roots
 
 while [ $# -gt 0 ]; do
@@ -22,6 +23,7 @@ while [ $# -gt 0 ]; do
     --roles-source) roles_source="$2"; shift 2 ;;
     --role-dest) role_dest="$2"; shift 2 ;;
     --skill-table) skill_table="$2"; shift 2 ;;
+    --shared-skills) shared_skills="$2"; shift 2 ;;
     --community-root)
       key="${2%%=*}"
       value="${2#*=}"
@@ -78,6 +80,7 @@ install_skill() {
   local source_key=$1 name=$2 source_dir
   case "$source_key" in
     legion) source_dir="$skills_source/$name" ;;
+    shared) source_dir="$shared_skills/$name" ;;
     *)
       local root="${community_roots[$source_key]:-}"
       [ -n "$root" ] || refuse "no community root for $source_key; use --community-root $source_key=<dir>"
@@ -121,6 +124,22 @@ for source_key in legion superpowers compound-engineering; do
     install_skill "$source_key" "$name"
   done
 done
+
+if [ -n "$shared_skills" ]; then
+  [ -d "$shared_skills" ] || refuse "no directory of shared skills at $shared_skills"
+  for entry in "$shared_skills"/*/; do
+    [ -d "$entry" ] || refuse "$shared_skills holds no skill"
+    name=$(basename "$entry")
+    case "$role/$name" in
+      reviewer/*) ;;
+      */thermonuclear-*) continue ;;
+    esac
+    if jq -e --arg name "$name" 'any(.[]; index($name) != null)' <<< "$row" > /dev/null; then
+      refuse "the shared skill $name has the name of a skill in the row of $role"
+    fi
+    install_skill shared "$name"
+  done
+fi
 
 role_file="$roles_source/$role.md"
 if [ -f "$role_file" ]; then

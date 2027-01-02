@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `dispatch issue-update --status done --reason` sends the reason with the close, in one write, after
+  the call's other changes. The issue's Threads list the reason under All, and not only under Agents.
+  A refused close stores no reason, and the command names the changes that it wrote before. A link to
+  an agent in a closing reason no longer wakes that agent. Against a Dispatch older than
+  legion-envoy-v63.1.0, whose state write does not exist, the command leaves the issue open and says so.
+time: 2027-01-01T18:30:00Z
+custom:
+    Issue: INFRA-10495

@@ -199,7 +199,6 @@ describe("readInboundCard", () => {
       from: "dispatch",
       words: { text: "Reply with the single word fromweb and nothing else." },
     });
-    expect(read?.words?.line).toBeGreaterThan(12);
     expect(lineOf(text, read?.words?.line)).toBe(
       "      body: Reply with the single word fromweb and nothing else."
     );
@@ -357,6 +356,17 @@ describe("readInboundCard", () => {
     const text = `${storedText(card({ source_session: sender, payload_summary: "Hi." }), "2026-11-22T13:00:00Z")}\n[picture: image/png]`;
 
     expect(readInboundCard(text)?.words?.text).toBe("Hi.");
+  });
+
+  test.each([
+    ["the card of a post", "attempt: 1\n    payload:\n      id: post-1", "post-1"],
+    ["the short card of a reply on an ask", "attempt: 1\n    comment: post-1", "post-1"],
+    ["a card that shows no payload", "attempt: 1\n    message: post-1", "post-1"],
+    ["an ordinary copy of a post", "payload:\n      id: post-1", undefined],
+  ])("reads the post that a targeted delivery names: %s", (_, fields, postId) => {
+    const text = `envoy:\n  from: dispatch\n  id: event-1\n  dispatch:\n    ${fields}`;
+
+    expect(readInboundCard(text)?.postId).toBe(postId);
   });
 
   test("reads nothing from text that is no card", () => {

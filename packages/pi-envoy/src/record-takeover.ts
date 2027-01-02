@@ -69,11 +69,12 @@ function personIdentity(
     source: "dispatch",
     dedupeKey: `agent.${sessionId}.${id}:${mode}`,
     person: {
-      resource: "message",
+      resource: "comment",
       id,
       attempt,
       mode,
       target: `session:${sessionId}`,
+      direct: true,
       ...(editedAt === undefined ? {} : { edited_at: editedAt }),
     },
   };
@@ -204,7 +205,7 @@ function olderCommands(
               state: "answered",
               answer: {
                 kind: "dispatch-answer",
-                resource: "message",
+                resource: "comment",
                 id,
                 attempt,
                 mode,

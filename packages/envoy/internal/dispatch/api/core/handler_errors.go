@@ -112,14 +112,9 @@ func shownTurnRefusal(r *http.Request, refused *store.TurnRefusedError) *store.T
 
 const indexedBytes = 2500
 
-const recipientBytes = 2000
-
-func longValueOf(pattern string, path PathValues, body any, human bool) *longValue {
+func longValueOf(body any, human bool) *longValue {
 	if actor := bodyField[*model.Actor](body, "Actor"); !human && actor != nil && len(actor.ID) > indexedBytes {
 		return &longValue{Name: "actor.id", Code: apicode.ActorKind}
-	}
-	if pattern == http.MethodPost+" /api/v2/agents/{session_id}/messages" && len(path.PathValue("session_id")) > recipientBytes {
-		return &longValue{Name: "the session id", Code: apicode.MessageInput}
 	}
 	if message, ok := body.(CreateMessageInput); ok && message.Target != nil && len(*message.Target) > indexedBytes {
 		return &longValue{Name: "target", Code: apicode.MessageInput}
@@ -158,7 +153,7 @@ func refusedLongValue(r *http.Request, err error) *longValue {
 		return nil
 	}
 	_, human, _ := AdmittedCallerOf(r)
-	return longValueOf(r.Pattern, r, decoded.Body, human)
+	return longValueOf(decoded.Body, human)
 }
 
 func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err error) {

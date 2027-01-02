@@ -6,7 +6,11 @@ import { PATH_ASK_EVERY_MS } from "@legion/cipher-client/token-client";
 import { legacyDispatchIssueSubject, uncapturedTopicWarning } from "@legion/contracts";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity";
-import { HELD_REPORT_AFTER_MS, HELD_REPORT_GAP_MS } from "@legion/envoy-client/host/held-messages";
+import {
+  HELD_REPORT_AFTER_MS,
+  HELD_REPORT_DEADLINE_MS,
+  HELD_REPORT_GAP_MS,
+} from "@legion/envoy-client/host/held-messages";
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
 import { hostRecord } from "@legion/envoy-client/host/records";
 import type { HostWord } from "@legion/envoy-client/host/session-transport";
@@ -17,6 +21,7 @@ import { envoyPluginInterface } from "@legion/pi-shared/interface";
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { lateCopy } from "@legion/test-fixtures/late-message";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import {
@@ -642,6 +647,58 @@ describe("mail on the native path", () => {
     })
   );
 
+  test.each([{ end: "stops" }, { end: "is left" }, { end: "moves to a new id with no notice" }])(
+    "a session that $end while a person's message waits for the record leaves Dispatch's 1",
+    async ({ end }) =>
+      await inRow(async () => {
+        const dispatch = new RecordedDispatch();
+        const answer = dispatch.answer.bind(dispatch);
+        const counts: number[] = [];
+        dispatch.answer = (url, init) => {
+          if (init?.method !== "PATCH" || !url.pathname.endsWith(`/agents/${RECORDED_SESSION}`)) {
+            return answer(url, init);
+          }
+          const { held_messages: held } = JSON.parse(init.body?.toString() ?? "{}");
+          if (held !== undefined) counts.push(held.count);
+          return Response.json({ outcome: "changed" });
+        };
+        const { host, envoy } = await start(`held-${end}`, new StandInEnvoy(), { dispatch });
+        const raw = personMail({ body: WORDS });
+        dispatch.stores(raw);
+        const journal = host.journal();
+        journal.hold((row) => names(row, RECORDED_MESSAGE));
+        const { elapse } = holdPlainTimeouts();
+        const passes = async (ms: number): Promise<void> => {
+          setSystemTime(new Date(Date.now() + ms));
+          await elapse();
+        };
+        void envoy.library.give("m-1", raw);
+        await until(
+          "the message to wait for the record",
+          rowProbe(() => journal.waiting().length > 0)
+        );
+        await passes(HELD_REPORT_AFTER_MS);
+        await until(
+          "the report of the held message",
+          rowProbe(() => counts.at(-1) === 1)
+        );
+        await passes(HELD_REPORT_GAP_MS);
+
+        if (end === "stops") await host.shutDown();
+        else if (end === "is left") {
+          await host.switchTo(new ConfirmedJournal([], NEXT_SESSION), "resume");
+        } else {
+          host.moveTo(new ConfirmedJournal([], NEXT_SESSION));
+          await passes(HELD_REPORT_GAP_MS);
+          await settle();
+          await host.beat();
+        }
+        await passes(HELD_REPORT_DEADLINE_MS);
+        await settle();
+        expect(counts).toEqual([0, 1]);
+      })()
+  );
+
   test(
     "a person's message that this session took, with no end and no line in its record, is typed once",
     inRow(async () => {
@@ -655,15 +712,16 @@ describe("mail on the native path", () => {
   );
 
   test.each([
-    { first: "was handled", change: "a later edit time", isBusy: false, post: false },
-    { first: "waits in a busy turn", change: "a later edit time", isBusy: true, post: false },
-    { first: "was handled", change: "another recipient", isBusy: false, post: true },
+    { first: "was handled", change: "a later edit time", isBusy: false },
+    { first: "waits in a busy turn", change: "a later edit time", isBusy: true },
+    { first: "was handled", change: "another recipient", isBusy: false },
   ])(
     "a frame that names a person's message that $first, with $change, is a card and no second turn",
-    async ({ isBusy, post }) =>
+    async ({ isBusy, change }) =>
       await inRow(async () => {
-        const { host, envoy } = await start(`changed-frame-${isBusy}-${post}`);
-        const raw = personMail({ body: WORDS, post });
+        const isForAnother = change === "another recipient";
+        const { host, envoy } = await start(`changed-frame-${isBusy}-${isForAnother}`);
+        const raw = personMail({ body: WORDS });
         host.dispatch.stores(raw);
         if (isBusy) await host.startTurn();
         const first = envoy.library.give("m-1", raw);
@@ -676,8 +734,8 @@ describe("mail on the native path", () => {
 
         const body = "words of the later frame";
         const editedAt = new Date(Date.now() + 1_000).toISOString();
-        const changed = post
-          ? personMail({ body, post, event: "later" })
+        const changed = isForAnother
+          ? personMail({ body, event: "later" })
               .replaceAll(`session:${RECORDED_SESSION}`, "session:ses_other")
               .replace(`agent.${RECORDED_SESSION}.`, "agent.ses_other.")
           : personMail({ body, editedAt, event: "later" });
@@ -962,6 +1020,31 @@ describe("a skill sent as an Aside that waits while the session compacts", () =>
 describe("an outage of the session's mail", () => {
   const linesOf = (host: RecordedTestHost): number =>
     host.journal().cards("").filter(isLine).length;
+
+  test(
+    "is not told while a message waits for the end of a tool call",
+    inRow(async () => {
+      const { host, envoy } = await start("waits-for-a-tool");
+      const library = envoy.library.options.host;
+      await host.startTurn();
+      const word = envoy.library.give("m-1", sessionMail("during the call"));
+      await until(
+        "Oh My Pi to queue the message",
+        rowProbe(() => host.queuedCards() === 1)
+      );
+      library.tellSession({ kind: "mail-silent", since: Date.now() });
+      await settle();
+      await host.beat();
+      expect(host.queuedCards()).toBe(1);
+      library.tellSession({ kind: "mail-answers" });
+      await host.endTurn();
+      expect(await word).toBe("handled");
+      expect(await envoy.library.give("m-2", sessionMail("after the call"))).toBe("handled");
+      await host.beat();
+      expect(host.shown("words during the call")).toHaveLength(1);
+      expect(linesOf(host)).toBe(2);
+    })
+  );
   const savesEnd = (row: Readonly<Record<string, unknown>>): boolean =>
     (hostRecordsFromEntry(row) ?? []).some((record) =>
       JSON.stringify(record).includes('"outage:over:')
@@ -1537,6 +1620,39 @@ describe("a topic followed before Envoy has given a list", () => {
 });
 
 describe("a move from the relay to the native path", () => {
+  const lost = hostRecord(
+    { sessionId: RECORDED_SESSION, journalId: RECORDED_SESSION },
+    "native-session",
+    { recordLostAt: 1 },
+    1
+  );
+  test.each([
+    { of: "followed nothing", records: [], given: [] },
+    { of: "lost its records", records: [lost], given: "not-known" as const },
+  ])(
+    "the whole list of a session that $of is $given",
+    async ({ of, records, given }) =>
+      await inRow(async () => {
+        const earlier = new ConfirmedJournal([
+          earlierRow("custom", { customType: HOST_RECORD_ENTRY, data: { records } }),
+        ]);
+        earlier.append("message", { message: { role: "user", content: "earlier words" } });
+        const envoy = new StandInEnvoy("legacy");
+        const { host } = await start(of.replaceAll(" ", "-"), envoy, {}, earlier.reopened("all"));
+        await settlement(host, host.relay(1, sessionMail("from the relay")));
+        await until(
+          "the record to hold the relay's position",
+          rowProbe(() => host.journal().rows.some((row) => names(row, '"kind":"relay-position"')))
+        );
+        await envoy.moveToNative();
+        await until(
+          "the session to open its mail",
+          rowProbe(() => envoy.libraries.length > 0)
+        );
+        expect(await envoy.library.options.host.wholeList()).toEqual(given);
+      })()
+  );
+
   const runsAcrossTheMove = [
     { kind: "a side question", mail: { mode: "btw", body: "Which branch is this?" }, reports: 0 },
     {
@@ -1548,11 +1664,13 @@ describe("a move from the relay to the native path", () => {
   ] as const;
   test.each(
     (["native", "relay"] as const).flatMap((next) =>
-      runsAcrossTheMove.map((work) => ({ ...work, next }))
+      runsAcrossTheMove.flatMap((work) =>
+        ["in time", "late"].map((comes) => ({ ...work, next, comes }))
+      )
     )
   )(
-    "$kind that runs as the path moves to the $next path is done once and has one answer",
-    async ({ kind, mail, reports, next }) =>
+    "$kind that runs as the path moves to the $next path, and comes again there $comes, is done once and has one answer",
+    async ({ kind, mail, reports, next, comes }) =>
       await inRow(async () => {
         const cwd = workDirectory();
         const runs = join(cwd, "runs");
@@ -1562,7 +1680,7 @@ describe("a move from the relay to the native path", () => {
           await finished.promise;
         };
         const envoy = new StandInEnvoy(next === "native" ? "legacy" : "native");
-        const label = `${kind.replaceAll(" ", "-")}-to-${next}`;
+        const label = `${kind.replaceAll(" ", "-")}-to-${next}-${comes.replace(" ", "-")}`;
         const { host } = await start(label, envoy, {
           cwd,
           runEphemeralTurn: async () => {
@@ -1597,10 +1715,11 @@ describe("a move from the relay to the native path", () => {
         }
 
         let isAnswered = false;
-        const inbox = next === "relay" ? host.relay(1, raw) : undefined;
+        const again = comes === "late" ? lateCopy(raw) : raw;
+        const inbox = next === "relay" ? host.relay(1, again) : undefined;
         const word = (
           inbox === undefined
-            ? envoy.library.give("m-1", raw)
+            ? envoy.library.give("m-1", again)
             : settlement(host, inbox).then(() => host.settled(inbox).join())
         ).finally(() => {
           isAnswered = true;
@@ -1726,6 +1845,55 @@ describe("a move from the relay to the native path", () => {
       })()
   );
 
+  test(
+    "a new conversation runs a command that was sent before its records opened, once",
+    inRow(async () => {
+      const cwd = workDirectory();
+      const startedAt = Date.now() - 30_000;
+      const activation = earlierRow("custom", { customType: "session_activation" }, startedAt);
+      const journal = new ConfirmedJournal([activation]);
+      const { host, envoy } = await start("sent-before", new StandInEnvoy(), { cwd }, journal);
+      const raw = personMail({ body: "!echo run >> runs", issuedAt: startedAt + 10_000 });
+      host.dispatch.stores(raw);
+      expect(await envoy.library.give("m-1", raw)).toBe("handled");
+      await until(
+        "its person to be answered",
+        rowProbe(() => host.dispatch.replies.length > 0)
+      );
+      expect(host.dispatch.replies.map(({ body }) => body.command_outcome)).toEqual(["ran"]);
+      expect(readFileSync(join(cwd, "runs"), "utf8")).toBe("run\n");
+    })
+  );
+
+  test.each([
+    { state: "has not read the first line", since: "nothing", lines: 1 },
+    { state: "has read the first line", since: "an answer", lines: 2 },
+    { state: "no longer sees the first line", since: "a-clear", lines: 2 },
+  ])(
+    "one loss that Envoy tells twice is told $lines times to an agent that $state",
+    async ({ since, lines }) =>
+      await inRow(async () => {
+        const { host, envoy } = await start(`loss-after-${since}`);
+        const at = Date.now() - HOUR;
+        const tell = (gap_id: string) => {
+          const word = Promise.withResolvers<HostWord>();
+          const gap = { gap_id, kind: "lost", session: RECORDED_SESSION, since: at } as const;
+          envoy.library.options.host.give({
+            kind: "gap",
+            gap: { ...gap, mailbox_id: "mailbox-a" },
+            answer: word.resolve,
+          });
+          return word.promise;
+        };
+        expect(await tell("a".repeat(32))).toBe("handled");
+        if (since === "an answer")
+          host.journal().append("message", { message: { role: "assistant", stopReason: "stop" } });
+        if (since === "a-clear") host.journal().append("reset_boundary", {});
+        expect(await tell("b".repeat(32))).toBe(lines === 1 ? "handled-before" : "handled");
+        expect(host.shown("may be missing")).toHaveLength(lines);
+      })()
+  );
+
   const queuedAtTheMove = async (label: string, body = WORDS) => {
     const envoy = new StandInEnvoy("legacy");
     const { host } = await start(label, envoy);
@@ -1762,7 +1930,7 @@ describe("a move from the relay to the native path", () => {
           await host.endTurn();
           await settle();
         }
-        const accept = isDispatchSlow ? holdRequest(host.dispatch, "/accept") : undefined;
+        const accept = isDispatchSlow ? holdRequest(host.dispatch, "/state") : undefined;
         const word = envoy.library.give("m-1", personMail({ body: WORDS, mode }));
         await settleUntil(() => host.typed.length > 1 || accept?.isAsked() === true);
         if (isBusy) await host.endTurn();
@@ -1779,7 +1947,7 @@ describe("a move from the relay to the native path", () => {
     "a Stop after Oh My Pi wrote a message that had waited as the path moved does not say that it did not run",
     inRow(async () => {
       const { host, envoy, raw } = await queuedAtTheMove("stopped-after-the-move");
-      const accept = holdRequest(host.dispatch, "/accept");
+      const accept = holdRequest(host.dispatch, "/state");
       const word = envoy.library.give("m-1", raw);
       await settle();
       await host.step();
@@ -2086,6 +2254,99 @@ test(
     expect(envoy.library.options.start.replaced).toEqual([{ session: RECORDED_SESSION }]);
   })
 );
+test.each([
+  { kept: "on the disk", went: "a person has gone back to", hasReturned: true },
+  { kept: "on the disk", went: "nobody has gone back to", hasReturned: false },
+  { kept: "in a database", went: "a person has gone back to", hasReturned: true },
+  { kept: "in a database", went: "nobody has gone back to", hasReturned: false },
+])(
+  "a new conversation that Envoy has not answered, kept $kept and opened again, names the one before it only where nobody went back: $went it",
+  ({ kept, hasReturned }) =>
+    inRow(async () => {
+      const stored = new Map<string, string>();
+      const options = {
+        sessionDirectory: configDirectory,
+        ...(kept === "in a database" ? { database: stored } : {}),
+      };
+      const { host, envoy } = await start("went-back", new StandInEnvoy(), options);
+      let older = host.journal();
+      const keep = (): void => {
+        const text = older.rows.map((row) => JSON.stringify(row)).join("\n");
+        const path = join(configDirectory, `${RECORDED_SESSION}.jsonl`);
+        if (kept === "in a database") stored.set(path, text);
+        else writeFileSync(path, text);
+      };
+      const go = async (journal: ConfirmedJournal, reason: "new" | "resume"): Promise<void> => {
+        const asked = envoy.requests.length + 1;
+        keep();
+        await host.switchTo(journal, reason);
+        await until(
+          "the conversation to ask for its path",
+          rowProbe(() => envoy.requests.length === asked)
+        );
+        await settle();
+      };
+      const next = new ConfirmedJournal([], NEXT_SESSION);
+      await go(next, "new");
+      expect(envoy.requests.at(-1)?.replaces).toEqual([RECORDED_SESSION]);
+      expect(JSON.stringify(older.rows)).toContain('"leftId"');
+      if (hasReturned) {
+        older = older.reopened("all");
+        await go(older, "resume");
+        await go(next.reopened("all"), "resume");
+        await until(
+          "the newer conversation to open its mail",
+          rowProbe(() => envoy.libraries.at(-1)?.options.session === NEXT_SESSION)
+        );
+        expect(envoy.library.options.start.replaced).toEqual([]);
+      }
+      keep();
+      const { envoy: later } = await startAgain(
+        "went-back-again",
+        host,
+        undefined,
+        undefined,
+        options
+      );
+      expect(later.library.options.start.replaced).toEqual(
+        hasReturned ? [] : [{ session: RECORDED_SESSION }]
+      );
+    })()
+);
+
+const typed = { message: { role: "user", content: [{ type: "text", text: WORDS }] } };
+test.each([
+  { first: "on the native path", path: "native", isNew: true, topics: [] },
+  { first: "on the relay", path: "legacy", isNew: false, topics: "not-known" },
+] as const)(
+  "a session whose first start, $first, ended before Envoy had stored a list is new at its next start: $isNew",
+  async ({ path, isNew, topics }) =>
+    await inRow(async () => {
+      const { host } = await start(`first-${path}`, new StandInEnvoy(path));
+      if (path === "legacy")
+        await until(
+          "the registration at the listener",
+          rowProbe(() => host.registrations.length > 0)
+        );
+      host.journal().append("message", typed);
+      const { envoy } = await startAgain(`first-${path}-again`, host, undefined, "all");
+      const { host: asked, start: given } = envoy.library.options;
+      expect(given.isNew).toBe(isNew);
+      expect(await asked.wholeList()).toEqual(topics);
+    })()
+);
+
+test(
+  "a session with a conversation and without a record has lost its list",
+  inRow(async () => {
+    const journal = new ConfirmedJournal([earlierRow("message", typed)]);
+    const { envoy } = await start("no-record", undefined, {}, journal);
+    const { host: asked, start: given } = envoy.library.options;
+    expect(given.isNew).toBe(false);
+    expect(await asked.wholeList()).toBe("not-known");
+  })
+);
+
 test(
   "a new conversation gets what the one before it left open or unread, and nothing that it handled",
   inRow(async () => {

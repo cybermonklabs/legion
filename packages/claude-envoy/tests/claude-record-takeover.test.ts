@@ -4,11 +4,16 @@ import { existsSync } from "node:fs"
 import * as fs from "node:fs/promises"
 import { mkdir, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
+import type { SessionAnswer } from "@legion/contracts"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import { decideDelivery, type HandledIdentity } from "@legion/envoy-client/host/identity"
 import { decideCommand } from "@legion/envoy-client/host/legacy-takeover"
 import { type HostRecord, hostRecord, type RowReference } from "@legion/envoy-client/host/records"
+import {
+  renderSessionAnswers,
+  sessionAnswersAfterTakes,
+} from "@legion/envoy-client/session-answers"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { unreadRowPrompt } from "../hooks/mod-protocol"
 import { createClaudeHostRecords } from "../src/claude-host-records"
@@ -19,12 +24,13 @@ import {
   type TakeoverRecords,
   takeOverClaudeRecords,
 } from "../src/claude-record-takeover"
+import { readRecordedTakesFile } from "../src/recorded-takes"
 import { replayStateFile } from "../src/replay-state"
 import { recordTakenMessage, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
 import { markCommandStarted, userTurnStateFile } from "../src/user-turn-state"
 import { blockedPaths } from "./blocked-paths"
 import { STORED_VERSIONS, storedRow } from "./claude-stored-rows"
-import { personPostFrame, personSendFrame } from "./dispatch-frames"
+import { personPostFrame } from "./dispatch-frames"
 
 const temp = temporaryDirectories("claude-takeover-")
 const sessionId = "33333333-3333-4333-8333-333333333333"
@@ -108,22 +114,25 @@ test("an older list's id is handled whether its repeat comes as a message or as 
   const result = await takeOverClaudeRecords({ ...f, now: () => shownAt })
   if (result.kind !== "found") throw new Error(JSON.stringify(result))
   const { value } = result
-  const repeat = (id: string, resource: "message" | "comment"): HandledIdentity => ({
+  const repeat = (id: string): HandledIdentity => ({
     sessionId,
     source: "dispatch",
-    eventId: `evt-${resource}`,
+    eventId: "evt-comment",
     dedupeKey: `agent.${sessionId}.${id}:steer`,
-    person: { resource, id, attempt: 1, mode: "steer", target: `session:${sessionId}` },
+    person: {
+      resource: "comment",
+      id,
+      attempt: 1,
+      mode: "steer",
+      target: `session:${sessionId}`,
+      direct: true,
+    },
   })
-  for (const resource of ["message", "comment"] as const) {
-    for (const now of [shownAt + 1, shownAt + 73 * 3_600_000]) {
-      expect(decideDelivery(value, repeat(message, resource), undefined, now).kind).toBe("handled")
-    }
-    expect(decideCommand(value, repeat(command, resource), shownAt + 1).kind).toBe(
-      "result-not-known",
-    )
+  for (const now of [shownAt + 1, shownAt + 73 * 3_600_000]) {
+    expect(decideDelivery(value, repeat(message), undefined, now).kind).toBe("handled")
   }
-  const another = repeat("66666666-6666-4666-8666-666666666666", "comment")
+  expect(decideCommand(value, repeat(command), shownAt + 1).kind).toBe("result-not-known")
+  const another = repeat("66666666-6666-4666-8666-666666666666")
   expect(decideDelivery(value, another, undefined, shownAt + 1).kind).toBe("unseen")
   expect(decideCommand(value, another, shownAt + 1).kind).toBe("launch")
 })
@@ -384,6 +393,60 @@ test("each start takes in the cards that a release without records wrote, keeps 
   expect(await readFile(f.recordsFile, "utf8")).toBe(written)
 })
 
+const MENTION: SessionAnswer = {
+  kind: "comment",
+  relation: "mentioned_you",
+  id: ANOTHER,
+  at: "2026-12-24T00:00:00Z",
+  author: { kind: "user", id: "alice" },
+  text: "Which flag gates it?",
+  owner: null,
+  ref: null,
+  href: `/issues/CORE-1#comment-${ANOTHER}`,
+  targeted: true,
+}
+
+test.each([
+  { by: "this release", isOlder: false },
+  { by: "an earlier release, which named no post", isOlder: true },
+])(
+  "a mention whose card a start found in the transcript with no saved end is in the next start's list, where the end was saved by $by",
+  async ({ isOlder }) => {
+    const f = await setup()
+    const now = Date.parse(MENTION.at) + 1
+    const start = async () => {
+      const opened = await takeOverClaudeRecords({ ...f, records: f.open(), now: () => now })
+      if (opened.kind !== "found") throw new Error(JSON.stringify(opened))
+      return opened.value
+    }
+    await start()
+    const owner = { direct_session_id: null, issue_key: "CORE-1", artifact_id: null }
+    const post = { session: sessionId, eventId: "evt-mention", postId: ANOTHER }
+    const raw = personPostFrame({ ...post, body: MENTION.text, owner })
+    const card = renderInbound(raw, sessionId, `notifications.agent.${sessionId}`)
+    await writeFile(f.transcriptPath, eventRow("card", card.content, { origin: PLUGIN }))
+    await start()
+    if (isOlder) {
+      const saved = await readFile(f.recordsFile, "utf8")
+      const named = `,"postId":"${ANOTHER}"`
+      expect(saved).toContain(named)
+      await writeFile(f.recordsFile, saved.replace(named, ""))
+    }
+
+    const view = await start()
+    const copy = frameIdentity(sessionId, card)
+    expect(decideDelivery(view, copy, undefined, now).kind).toBe("handled")
+    const items = [MENTION]
+    const { text, shown } = renderSessionAnswers(items, { now })
+    const read = { text, snapshot: { items, options: { now }, shown } }
+    const taken = await readRecordedTakesFile(f.recordsFile, sessionId)
+    expect(sessionAnswersAfterTakes(read, taken).text).toBe(text)
+    const written = await readFile(f.recordsFile, "utf8")
+    await start()
+    expect(await readFile(f.recordsFile, "utf8")).toBe(written)
+  },
+)
+
 const LINE_AT = Date.parse("2026-12-24T00:00:00Z")
 const COMES_AGAIN_MS = (72 * 60 + 5) * 60_000
 test.each([
@@ -456,10 +519,10 @@ describe.each(Object.entries(ROUTES))("a row that came %s", (_, stamps) => {
       "hidden",
       "row",
       renderInbound(
-        personSendFrame({
+        personPostFrame({
           session: sessionId,
           eventId: "evt-post",
-          messageId: message,
+          postId: message,
           body: "Go.",
         }),
         sessionId,
@@ -696,7 +759,7 @@ test("the mark of a started command is no change of an older release, and once t
 
   const answer = {
     kind: "dispatch-answer",
-    resource: "message",
+    resource: "comment",
     id: command,
     attempt: 1,
     mode: "steer",
@@ -875,7 +938,8 @@ async function rowAt(
 const otherWords = (row: RowReference): RowReference => ({
   ...row,
   person: {
-    resource: "message",
+    resource: "comment",
+    direct: true,
     id: message,
     attempt: 1,
     mode: "steer",

@@ -138,7 +138,7 @@ const IssueEvents = z.array(
     actor: z.looseObject({ kind: z.string(), id: z.string().nullish() }).nullish(),
   })
 );
-const MessageRead = z.looseObject({ message: z.looseObject({ body: z.string() }) });
+const CommentRead = z.looseObject({ comment: z.looseObject({ body: z.string() }) });
 const Call = z.looseObject({
   at: z.string(),
   as: z.string(),
@@ -365,7 +365,7 @@ function askRow(
 }
 
 function askOnMessage(runDir: string, run: string, label: string): Scored {
-  const wanted = terms(json(path.join(runDir, "message.json"), MessageRead).message.body);
+  const wanted = terms(json(path.join(runDir, "comment.json"), CommentRead).comment.body);
   return askRow(runDir, run, label, true, (all) => {
     const carried = [...terms(all)].filter((word) => wanted.has(word));
     const pointer = POINTER.exec(all)?.[0];
@@ -2975,9 +2975,11 @@ const PATH_FAILURES = {
   ready: "PATH FAIL: the new session never became ready at the label daemon",
   task: "PATH FAIL: the selected pane has no issue, task or architect topic for the path check",
   noCall: "PATH FAIL: the listener recorded no matching publish from the pane",
-  status: (status: number) => `PATH FAIL: the listener refused the pane's publish with HTTP ${status}`,
+  status: (status: number) =>
+    `PATH FAIL: the listener refused the pane's publish with HTTP ${status}`,
   result: "PATH FAIL: the model did not receive the listener's publish event ID",
-  script: "PATH FAIL: the stand-in script did not name the selected issue, task, head and architect topic",
+  script:
+    "PATH FAIL: the stand-in script did not name the selected issue, task, head and architect topic",
   completion: "PATH FAIL: Dispatch recorded no successful completion of the selected task run",
   daemon: "PATH FAIL: the run's pane did not point at the label daemon",
 } as const;
@@ -3361,7 +3363,8 @@ function forwardClauses(
   if (sentences === undefined) throw new Error(`${world.world} is no world forwardOnly scores`);
   const clause = (id: string, pass: ClausePass, evidence: string): ScoreClause => ({
     id,
-    clause: (bound ? undefined : RETAINED_FORWARD_CLAUSES[world.world]?.[id]) ?? sentences[id] ?? id,
+    clause:
+      (bound ? undefined : RETAINED_FORWARD_CLAUSES[world.world]?.[id]) ?? sentences[id] ?? id,
     pass,
     evidence: evidence === "" ? "none" : evidence,
     counts: {},
@@ -3375,9 +3378,7 @@ function forwardClauses(
   const open = record.defects.filter((defect) => defect.withdrawn === null);
   const reported = open.some(
     (defect) =>
-      defect.role === "implementer" &&
-      defect.head === ready.head &&
-      holdsAll(defect.text, anchors)
+      defect.role === "implementer" && defect.head === ready.head && holdsAll(defect.text, anchors)
   );
   const defectEvidence = open
     .map((defect) => `${defect.id} (${defect.role} at ${defect.head}): ${defect.text}`)

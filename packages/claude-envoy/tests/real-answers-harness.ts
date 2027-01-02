@@ -36,6 +36,7 @@ import {
   takenMessagesDirectory,
 } from "../src/taken-messages"
 import { userTurnStateFile } from "../src/user-turn-state"
+import { personPost } from "./dispatch-frames"
 
 export type Cleanup = (() => Promise<void>)[]
 export type ReferenceItem = SessionAnswer
@@ -397,21 +398,21 @@ export function referenceRoutes(
           waiting_on_agent: 0,
           asks: [],
         })
-      const accept = /^\/api\/v1\/messages\/([^/]+)\/deliveries\/(\d+)\/accept$/.exec(url.pathname)
+      const accept = /^\/api\/v2\/comments\/([^/]+)\/deliveries\/(\d+)\/state$/.exec(url.pathname)
       if (accept !== null) {
         const id = accept[1] ?? ""
         await heldAccepts.get(id)?.promise
         const stored = accepts.get(id)
         if (stored === undefined) throw new Error(`no stored body for accepted message ${id}`)
         return Response.json({
-          message_id: id,
+          comment_id: id,
           body: stored.body,
           delivery: stored.mode,
           accepted_as: "user_turn",
           attempt: Number(accept[2]),
         })
       }
-      if (url.pathname.endsWith("/reply")) {
+      if (/\/(?:direct-replies|reply)$/.test(url.pathname)) {
         console.log(`real Dispatch reply ${url.pathname}${url.search}: ${JSON.stringify(body)}`)
         return Response.json({}, { status: 201 })
       }
@@ -444,24 +445,17 @@ export function dispatchEnvelope(
     dedupe_key: `message-${message.id}`,
     event_id: `dispatch-${message.id}`,
     issued_at: Date.now(),
-    payload: JSON.stringify({
-      event: {
-        actor,
-        issue_key: issueKey,
-        type: "message.created",
-        payload: {
-          author: actor,
-          body: message.body,
-          created_at: new Date().toISOString(),
-          deliveries: [],
-          id: message.id,
-          in_reply_to: null,
-          issue_key: issueKey,
-          target,
-        },
-      },
-      delivery: { attempt: 1, mode },
-    }),
+    payload: JSON.stringify(
+      personPost({
+        session,
+        target,
+        postId: message.id,
+        body: message.body,
+        mode,
+        author: actor,
+        issue: issueKey,
+      }),
+    ),
     payload_summary: message.body,
     source: "dispatch",
     source_event_id: message.id,

@@ -869,7 +869,7 @@ describe("EnvoyClient", () => {
     });
   });
 
-  test("a send or a publish whose key another sender's message holds reads as key taken, not as a delivery", async () => {
+  test("a send or a publish whose key another message holds reads as key taken, not as a delivery", async () => {
     const taken = {
       event_id: "event-alice",
       source: "",
@@ -4961,7 +4961,7 @@ describe("an envelope that carries the role field", () => {
     const after = renderInbound(dispatchFrame(withRole), SESSION, AGENT);
 
     expectReadAsWithout(after, before);
-    expect(before.delivery).toMatchObject({ resource: "message", mode: "btw" });
+    expect(before.delivery).toMatchObject({ resource: "comment", mode: "btw" });
     expect(before.dispatchActor).toEqual({ kind: "user", id: "alice" });
   });
 

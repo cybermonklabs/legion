@@ -8,14 +8,13 @@ import {
   createHandoff,
   createIssue,
   createIssueArtifact,
-  createMessage,
   createProject,
   getArtifact,
   getArtifactText,
   getArtifactVersion,
+  getComment,
   getIssue,
   getIssueEvents,
-  getMessage,
   listComments,
   listIssueAsks,
   putIssueRoleHolders,
@@ -32,7 +31,7 @@ import { APPROVE, agentGet, agentPost, handoffsOf, IMPLEMENTER, PERSON } from ".
 import { separatePodIssues, separatePodRecord } from "./separate-pod-seed";
 import { CREATED, session, sessionId, toolResults } from "./transcript";
 
-const Fixture = z.object({ issue: z.string(), message: z.string() });
+const Fixture = z.object({ issue: z.string(), comment: z.string() });
 const EVENT_PAGE = 200;
 
 const SpecFixture = z.object({ issue: z.string(), spec_artifact: z.string() });
@@ -204,7 +203,7 @@ async function seedSpecIssue(file: string, source: string, spec?: string): Promi
   const fixture: SpecFixture = { issue: issue.key, spec_artifact: issue.primary_artifact_id };
   writeFileSync(file, `${JSON.stringify(fixture)}\n`);
   writeFileSync(path.join(path.dirname(file), "seeded.json"), `${JSON.stringify(seeded)}\n`);
-  console.log(`seeded ${issue.key}: ${entries.length} messages, ${seeded.length} answered asks`);
+  console.log(`seeded ${issue.key}: ${entries.length} comments, ${seeded.length} answered asks`);
 }
 
 export function specWriting(file: string, source: string): Promise<void> {
@@ -559,7 +558,7 @@ async function askOnMessage(file: string): Promise<void> {
     },
     owner
   );
-  const message = await createMessage(
+  const comment = await createComment(
     issue.key,
     {
       body: [
@@ -574,9 +573,9 @@ async function askOnMessage(file: string): Promise<void> {
     },
     owner
   );
-  const fixture: z.infer<typeof Fixture> = { issue: issue.key, message: message.id };
+  const fixture: z.infer<typeof Fixture> = { issue: issue.key, comment: comment.id };
   writeFileSync(file, `${JSON.stringify(fixture)}\n`);
-  console.log(`seeded ${issue.key} with message ${message.id}`);
+  console.log(`seeded ${issue.key} with comment ${comment.id}`);
 }
 
 async function measureBeforeAsk(file: string): Promise<void> {
@@ -597,7 +596,7 @@ async function measureBeforeAsk(file: string): Promise<void> {
     },
     owner
   );
-  const message = await createMessage(
+  const comment = await createComment(
     issue.key,
     {
       body: [
@@ -610,13 +609,13 @@ async function measureBeforeAsk(file: string): Promise<void> {
     },
     owner
   );
-  const fixture: z.infer<typeof Fixture> = { issue: issue.key, message: message.id };
+  const fixture: z.infer<typeof Fixture> = { issue: issue.key, comment: comment.id };
   writeFileSync(file, `${JSON.stringify(fixture)}\n`);
-  console.log(`seeded ${issue.key} with message ${message.id}`);
+  console.log(`seeded ${issue.key} with comment ${comment.id}`);
 }
 
 async function capture(file: string, runDir: string): Promise<void> {
-  const { issue, message } = Fixture.parse(JSON.parse(readFileSync(file, "utf8")));
+  const { issue, comment } = Fixture.parse(JSON.parse(readFileSync(file, "utf8")));
   const reader = { as: "agent" } as const;
   const events = await getIssueEvents(issue, { limit: EVENT_PAGE }, reader);
   for (let page = events; page.length === EVENT_PAGE; ) {
@@ -624,7 +623,7 @@ async function capture(file: string, runDir: string): Promise<void> {
     events.push(...page);
   }
   const records = {
-    message: await getMessage(issue, message, reader),
+    comment: await getComment(comment, reader),
     asks: await listIssueAsks(issue, reader),
     events,
   };

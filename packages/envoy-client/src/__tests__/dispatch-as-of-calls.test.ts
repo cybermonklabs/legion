@@ -21,12 +21,12 @@ import {
   artifactBody,
   askBody,
   askReadBody,
+  checksPageBody,
   commentBody,
   coverageBody,
   ISSUE,
   issueReadBody,
   issueResultsBody,
-  messageBody,
   versionBody,
 } from "./dispatch-command-surface-responses";
 import { fakeSearchResponse } from "./fake-search-response";
@@ -125,6 +125,7 @@ function showing(name: string, address: string): string {
 
 const ISSUE_COMMENTS = [
   comment(COMMENT),
+  comment(MESSAGE),
   comment(ISSUE_PICTURE_COMMENT, {
     body: showing("shot.png", `dispatch://${ISSUE}/artifact/shot-png@v1`),
   }),
@@ -137,8 +138,6 @@ const ISSUE_COMMENTS = [
 ];
 const PROJECT_COMMENT = comment(DOCUMENT_COMMENT, { issue_key: null, artifact_id: RUNBOOK });
 const COMMENTS = [...ISSUE_COMMENTS, PROJECT_COMMENT];
-
-const MESSAGE_READ = { message: { ...messageBody(), id: MESSAGE }, replies: [] };
 
 const EVENTS = [
   { type: "issue.created", payload: { status: "todo" } },
@@ -330,6 +329,7 @@ const TABLE: readonly TableRow[] = [
     kind: "answers",
     calledBy: [
       "read: an issue's comment by an id prefix",
+      "read: --history of a message by an id prefix",
       "read: an issue's comments",
       "doc-read: an issue's primary document",
       "doc-read: an issue named owner/repo#n",
@@ -353,47 +353,22 @@ const TABLE: readonly TableRow[] = [
       "read: an issue's log, with bodies its events cut",
       "read: an issue's comment by its whole id",
       "read: an issue's comment by an id prefix",
+      "read: an issue's message",
       "read: a project document's comment by its whole id",
       "read: a project document's comment by an id prefix",
       "read: a picture at an issue address",
       "read: a picture at a project address",
       "read: a picture at an agent address",
       "read: --history of a comment",
-    ],
-  },
-  {
-    routes: ["GET /api/v1/issues/{key}/messages"],
-    kind: "answers",
-    calledBy: ["read: --history of a message by an id prefix"],
-  },
-  {
-    routes: ["GET /api/v1/comments/{id}/history"],
-    kind: "answers",
-    calledBy: ["read: --history of a comment"],
-  },
-  {
-    routes: ["GET /api/v1/messages/{id}/history"],
-    kind: "answers",
-    calledBy: [
       "read: --history of a message by its whole id",
       "read: --history of a message by an id prefix",
     ],
   },
   {
-    routes: ["GET /api/v1/issues/{key}/messages/{id}"],
+    routes: ["GET /api/v1/comments/{id}/history"],
     kind: "answers",
     calledBy: [
-      "read: an issue a session claims and routes",
-      "read: an issue named owner/repo#n",
-      "read: an issue's log, with bodies its events cut",
-      "read: an issue's message",
-    ],
-  },
-  {
-    routes: ["GET /api/v1/messages/{id}"],
-    kind: "answers",
-    calledBy: [
-      "read: --message",
+      "read: --history of a comment",
       "read: --history of a message by its whole id",
       "read: --history of a message by an id prefix",
     ],
@@ -500,7 +475,12 @@ const TABLE: readonly TableRow[] = [
   {
     routes: ["GET /api/v1/issues/{key}/results"],
     kind: "answers",
-    calledBy: ["results: an issue named owner/repo#n"],
+    calledAtACutBy: ["results: an issue named owner/repo#n"],
+  },
+  {
+    routes: ["GET /api/v2/issues/{key}/checks"],
+    kind: "no history",
+    calledAtThePresentBy: ["results: an issue named owner/repo#n"],
   },
   {
     routes: ["GET /api/v1/search", "GET /api/v1/search/results"],
@@ -550,7 +530,6 @@ const ROWS: readonly Row[] = [
   },
   { form: "read: an issue's children", argv: ["read", "--ref", `dispatch://${ISSUE}/children`] },
   { form: "read: an issue's comments", argv: ["read", "--ref", `dispatch://${ISSUE}/comments`] },
-  { form: "read: --message", argv: ["read", "--message", MESSAGE] },
   {
     form: "read: an issue's ask by its whole id",
     argv: ["read", "--ref", `dispatch://${ISSUE}/ask/${ASK}`],
@@ -777,13 +756,6 @@ function answerFor(
     }
     case "GET /api/v1/comments/{id}/history":
       return answer(COMMENTS.some((candidate) => candidate.id === id) ? HISTORY : undefined);
-    case "GET /api/v1/issues/{key}/messages":
-      return Response.json([MESSAGE_READ]);
-    case "GET /api/v1/issues/{key}/messages/{id}":
-    case "GET /api/v1/messages/{id}":
-      return answer(id === MESSAGE ? MESSAGE_READ : undefined);
-    case "GET /api/v1/messages/{id}/history":
-      return answer(id === MESSAGE ? HISTORY : undefined);
     case "GET /api/v1/issues/{key}/asks":
       return Response.json([ISSUE_ASK]);
     case "GET /api/v1/artifacts/{id}/asks":
@@ -865,6 +837,8 @@ function answerFor(
       return Response.json([RUNBOOK_BLOCK]);
     case "GET /api/v1/issues/{key}/results":
       return Response.json(issueResultsBody());
+    case "GET /api/v2/issues/{key}/checks":
+      return Response.json(checksPageBody(issueResultsBody()));
     case "GET /api/v1/search":
     case "GET /api/v1/search/results":
       return Response.json(fakeSearchResponse([]));

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `dispatch comment --session <id>`, and each other post to `POST /api/v2/agents/{session_id}/comments`,
+  answers `400 MENTION_INPUT` when the session id is longer than 1,024 bytes, and its text names that bound.
+  Before, it answered `500 INTERNAL` to an id that was too long for Dispatch to store. A refused post is
+  not stored.
+time: 2027-01-01T08:15:00Z
+custom:
+  Issue: INFRA-10495

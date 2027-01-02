@@ -11,7 +11,6 @@
 ["TestAQuestionIsAnsweredOnThePinnedOhMyPiAndPosted"]	300
 ["TestAQuestionWhoseIssueNamesNoRepositoryIsPassedOnAndTheNextIsAnswered"]	300
 ["TestAQuestionsAskerIsTheLoginOrTheSessionWithItsTitle"]	300
-["TestAQuestionsIdentityIsItsMessageOrDedupeKey"]	300
 ["TestARefusedReplyIsPassedOnWithItsReasonWrittenFirst"]	300
 ["TestAReleasedAskerGetsTheLoopsOwnAnswerThroughItsWake"]	300
 ["TestAReplyARetryMayPostIsKeptForALaterPass"]	300

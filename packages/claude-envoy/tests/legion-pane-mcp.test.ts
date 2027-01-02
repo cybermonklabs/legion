@@ -21,7 +21,7 @@ import pkg from "../package.json" with { type: "json" }
 import { claudeHostRecordsFile } from "../src/claude-session"
 import { PHASE_HOOK_TOOL_NAME } from "../src/legion-phase-hook"
 import { waitFor } from "./channel-session-harness"
-import { personSendFrame } from "./dispatch-frames"
+import { personPostFrame } from "./dispatch-frames"
 import { FakeNatsServer } from "./fake-nats-server"
 import { connectedBeforeTheDeadline, toolAnswer, toolList } from "./mcp-connect"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -886,10 +886,10 @@ for (const bridge of ["current", "older"] as const) {
       const marker = join(pane.root, "unexpected-shell")
       const body = `!printf x > ${marker}`
       const messageId = crypto.randomUUID()
-      const payload = personSendFrame({
+      const payload = personPostFrame({
         session: SESSION,
         eventId: `evt-${messageId}`,
-        messageId,
+        postId: messageId,
         body,
         issuedAt: Date.now(),
       })

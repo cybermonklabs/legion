@@ -2,8 +2,13 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type { Comment, IssueCoverage, MessageRead, StepRecord } from "@legion/contracts";
-import type { PageOfStepTask, StepTask } from "@legion/contracts/dispatch-api-v2";
+import type { Comment, IssueCoverage, StepRecord } from "@legion/contracts";
+import type {
+  CheckV2,
+  IssueChecksV2,
+  PageOfStepTask,
+  StepTask,
+} from "@legion/contracts/dispatch-api-v2";
 import { COMMIT_ID_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { everyRow } from "@legion/contracts/whole-list";
 import { bearerCredential } from "@legion/envoy-client/bearer";
@@ -559,21 +564,13 @@ export async function requestRead(
     asksForReturn: null,
   };
   if (ref === null) return none;
-  const parts = /^dispatch:\/\/([A-Z][A-Z0-9]*-\d+)(?:\/(comment|message)\/([0-9a-f-]+))?$/.exec(
-    ref
-  );
-  if (parts === null || parts[2] === undefined) return none;
-  const [, key, what, id] = parts;
+  const parts = /^dispatch:\/\/([A-Z][A-Z0-9]*-\d+)\/(?:comment|message)\/([0-9a-f-]+)$/.exec(ref);
+  if (parts === null) return none;
+  const [, key, id] = parts;
   if (key !== issue) return none;
   let found: Pick<Comment, "id" | "body" | "created_at" | "author"> | undefined;
   try {
-    const route = `/api/v1/issues/${issue}`;
-    const read =
-      what === "comment"
-        ? await dispatch.get<Comment[]>(`${route}/comments`)
-        : (await dispatch.get<MessageRead[]>(`${route}/messages`)).flatMap(
-            ({ message, replies }) => [message, ...(replies ?? [])]
-          );
+    const read = await dispatch.get<Comment[]>(`/api/v1/issues/${issue}/comments`);
     found = read.find((one) => one.id === id);
   } catch (error) {
     return { ...none, state: "unread", why: messageOf(error) };
@@ -1089,14 +1086,6 @@ interface EventRead {
   payload: Record<string, unknown>;
 }
 
-interface ResultsRead {
-  checks: {
-    block_id: string;
-    ci_check?: string;
-    pass_stands: { answer: string; reason?: string };
-  }[];
-}
-
 interface Batch {
   from: string;
   to: string;
@@ -1352,21 +1341,14 @@ async function lineOf(input: {
   let checks: CheckRead[] | null = null;
   if (head !== null) {
     try {
-      const read = await dispatch.get<ResultsRead>(
-        `/api/v1/issues/${row.issue}/results?at=${head}`
-      );
-      checks = read.checks.map((check) => ({
+      checks = (await issueChecksAt(dispatch, row.issue, head)).map((check) => ({
         blockId: check.block_id,
         ciCheck:
           check.ci_check === undefined || check.ci_check.trim() === ""
             ? null
             : check.ci_check.trim(),
-        passStands: (check.pass_stands.answer === "yes"
-          ? "yes"
-          : check.pass_stands.answer === "no"
-            ? "no"
-            : "unknown") as CheckRead["passStands"],
-        passReason: check.pass_stands.reason ?? "",
+        passStands: check.pass_stands?.answer ?? "unknown",
+        passReason: check.pass_stands?.reason ?? "",
       }));
     } catch (error) {
       process.stderr.write(`${row.issue}: the results did not answer: ${messageOf(error)}\n`);
@@ -1473,16 +1455,26 @@ function issueStepTasks(dispatch: DispatchReader, issue: string): Promise<StepTa
   );
 }
 
+function issueChecksAt(dispatch: DispatchReader, issue: string, head: string): Promise<CheckV2[]> {
+  const route = ["api", "v2", "issues", issue, "checks"];
+  return everyRow<CheckV2>(
+    ({ limit, offset }) =>
+      dispatch.get<IssueChecksV2>(`/${route.join("/")}?at=${head}&limit=${limit}&offset=${offset}`),
+    ({ block_id }) => block_id,
+    listMoved(route)
+  );
+}
+
 async function issueEvents(dispatch: DispatchReader, issue: string): Promise<EventRead[]> {
   const events: EventRead[] = [];
   const limit = 200;
   for (let after = 0; ; ) {
-    const page = await dispatch.get<EventRead[]>(
-      `/api/v1/issues/${issue}/events?after=${after}&limit=${limit}`
+    const { items } = await dispatch.get<{ items: EventRead[] }>(
+      `/api/v2/issues/${issue}/events?after=${after}&limit=${limit}`
     );
-    events.push(...page);
-    if (page.length < limit) return events;
-    after = page[page.length - 1]?.seq ?? after + limit;
+    events.push(...items);
+    if (items.length < limit) return events;
+    after = items[items.length - 1]?.seq ?? after + limit;
   }
 }
 
@@ -1602,11 +1594,7 @@ export async function reasonOf(
   record: { role: string },
   at: string
 ): Promise<string | null> {
-  const route = `/api/v1/issues/${issue}`;
-  const posts = [
-    ...(await dispatch.get<Comment[]>(`${route}/comments`)),
-    ...(await dispatch.get<MessageRead[]>(`${route}/messages`)).map(({ message }) => message),
-  ];
+  const posts = await dispatch.get<Comment[]>(`/api/v1/issues/${issue}/comments`);
   const moment = timeOf(at);
   const form =
     /^Legion moved this issue from (\S+) back to (\S+) at the ([a-z]+)'s request(?::\s*|,\s*)?([\s\S]*)$/;

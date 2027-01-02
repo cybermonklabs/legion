@@ -10,6 +10,7 @@ import {
 import type { Owner } from "../dispatch-owner";
 import { messageFor } from "../errors";
 import { type DryRunContext, optionalString } from "./context";
+import { NO_STATE_WRITE } from "./older-server";
 import { withWriteRecipients } from "./results";
 
 export function refusalWithCode(error: unknown, ...clauses: string[]): unknown {
@@ -170,40 +171,28 @@ export function dispatchAnswered(error: unknown, status: number): error is Dispa
   return error instanceof DispatchServiceError && error.fromDispatch && error.status === status;
 }
 
-const OLDER_COMMENT_EDIT_ACTOR = 'invalid JSON body: json: unknown field "actor"';
-
 export async function throughPostCorrections<T>(
-  tool: string,
   url: string,
   call: Promise<T>,
-  post?: { readonly kind: "comment" | "message"; readonly id: string }
+  id?: string
 ): Promise<T> {
   try {
     return await call;
   } catch (error) {
-    const commentEditIsAge =
-      tool === "dispatch_edit_comment" &&
-      ((dispatchAnswered(error, 403) && error.code === "OAUTH_SCOPE_REQUIRED") ||
-        (dispatchAnswered(error, 400) &&
-          error.code === "INVALID_JSON" &&
-          error.message === OLDER_COMMENT_EDIT_ACTOR));
-    if (!(error instanceof DispatchNoRouteError) && !commentEditIsAge) {
-      throw post === undefined ? error : refuseMissingPost(error, post);
+    if (!(error instanceof DispatchNoRouteError)) {
+      throw id === undefined ? error : refuseMissingComment(error, id);
     }
     throw new Error(
-      `This Dispatch (${url}) predates post corrections: it has no route by which an agent edits ` +
-        "or deletes a post or reads the bodies one replaced. Until it is deployed with this " +
-        "release's server, leave the post as it is."
+      `This Dispatch (${url}) is older than this dispatch command: it has no route by which the ` +
+        "command edits or deletes a post or reads the bodies one replaced. Until it is deployed " +
+        "with this release's server, leave the post as it is."
     );
   }
 }
 
-export function refuseMissingPost(
-  error: unknown,
-  post: { readonly kind: "comment" | "message"; readonly id: string }
-): unknown {
-  return dispatchNotFound(error, post.kind)
-    ? refusalWithCode(error, `this Dispatch holds no ${post.kind} ${post.id}`)
+export function refuseMissingComment(error: unknown, id: string): unknown {
+  return dispatchNotFound(error, "comment")
+    ? refusalWithCode(error, `this Dispatch holds no comment ${id}`)
     : error;
 }
 
@@ -212,45 +201,48 @@ export function writeMayHaveLanded(error: unknown): boolean {
   return !(error instanceof DispatchServiceError) || mayHaveReachedServer(error.status);
 }
 
-export interface ClosingNote {
-  readonly id: string;
-  readonly ref: string;
-  readonly answer?: unknown;
+export function issueAlreadyClosed(account: string): unknown {
+  return refusalWithCode(new DispatchServiceError("ISSUE_CLOSED", 409, "issue is closed"), account);
 }
 
-/**
- * The account of a close whose reason landed and whose write failed. `stepsFirst`: the write
- * commits steps on other issues before Dispatch decides the named issue's close (a status change
- * with include_children or unlink_children), so it can fail after issues it reached changed, and
- * Dispatch's `changed` leaves out the issues the caller cannot see: whom it reached is not known.
- */
+export interface WrittenChanges {
+  readonly changes: readonly string[];
+  readonly answer: unknown;
+}
+
+export function afterWrittenChanges(
+  outcome: string,
+  written: WrittenChanges | undefined,
+  uncertain = false
+): string {
+  if (written === undefined) return outcome;
+  const text = `this call's other changes are already written (${written.changes.join("; ")}); ${outcome}`;
+  return withWriteRecipients({ text, details: {} }, written.answer, {
+    additional: uncertain ? [undefined] : [],
+  }).text;
+}
+
 export function closeAccount(
   error: unknown,
-  closingNote: ClosingNote,
-  { stepsFirst = false }: { readonly stepsFirst?: boolean } = {}
+  issueKey: string,
+  written: WrittenChanges | undefined
 ): string {
-  const refusedClose =
+  if (error instanceof DispatchNoRouteError) return afterWrittenChanges(NO_STATE_WRITE, written);
+  const refused =
     error instanceof DispatchServiceError &&
     error.fromDispatch &&
     isIssueCloseRefusal(error.status, error.code);
-  const posted = `the reason already landed as comment ${closingNote.id} (${closingNote.ref})`;
-  const fix =
-    error instanceof DispatchGatewayError && error.transient
-      ? ""
-      : "fix what refused the close, then ";
-  const uncertain = !refusedClose && writeMayHaveLanded(error);
-  let account: string;
-  if (refusedClose) {
-    const remedy = error.status === 409 ? "fix what refused the close, then " : "";
-    account = `the reason was posted; the issue stayed open. Retrying this call posts its reason again, so ${remedy}retry with a reason that points at comment ${closingNote.id} (${closingNote.ref})`;
-  } else if (uncertain) {
-    account = `${posted}, and the close may or may not have taken effect. Read the issue's status before retrying: done means it closed; otherwise retry with a reason that points at comment ${closingNote.id}, since retrying this call posts its reason again`;
-  } else {
-    account = `${posted} but the issue did not close. Retrying this call posts its reason again, so ${fix}retry with a reason that points at comment ${closingNote.id}`;
+  if (refused || !writeMayHaveLanded(error)) {
+    return afterWrittenChanges(
+      "the close did not take effect and this call stored no reason",
+      written
+    );
   }
-  return withWriteRecipients({ text: account, details: {} }, closingNote.answer, {
-    additional: uncertain || stepsFirst ? [undefined] : [],
-  }).text;
+  return afterWrittenChanges(
+    `the close and its reason are one write, so ${issueKey} has both or neither. Read the issue: if it is not done, this call stored no reason and the close can be sent again`,
+    written,
+    true
+  );
 }
 
 export function unsettledWithAccount(
@@ -272,7 +264,6 @@ export function withAccount(error: unknown, account: string): Error {
 const MISSING_CODES = {
   ask: "ASK_NOT_FOUND",
   comment: "COMMENT_NOT_FOUND",
-  message: "MESSAGE_NOT_FOUND",
   issue: "ISSUE_NOT_FOUND",
 } as const;
 
@@ -291,7 +282,7 @@ export class DocumentNotFoundError extends Error {}
 
 export async function refuseMissingOfRef(
   error: unknown,
-  kind: "ask" | "comment" | "message",
+  kind: "ask" | "comment",
   id: string,
   owner: Owner,
   ownerName: string,

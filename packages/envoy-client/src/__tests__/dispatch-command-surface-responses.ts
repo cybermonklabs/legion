@@ -155,7 +155,7 @@ export function commentBody() {
     author: actor,
     body: "Looks good.",
     anchor: null,
-    state: "open",
+    resolved: false,
     reply_to: null,
     created_at: AT,
     updated_at: AT,
@@ -168,18 +168,6 @@ export function commentFollowersBody() {
       { session_id: SESSION, title: "Record the command surface", how: "writer" },
       { session_id: "session-2", title: "", how: "explicit" },
     ],
-  };
-}
-
-export function messageBody() {
-  return {
-    id: UUID,
-    issue_key: ISSUE,
-    author: actor,
-    body: "Implementation started.",
-    to: [],
-    created_at: AT,
-    deliveries: [],
   };
 }
 
@@ -305,6 +293,14 @@ export function issueResultsBody() {
       },
     ],
   };
+}
+
+export type ChecksBody = Readonly<Record<string, unknown>> & {
+  readonly checks: readonly unknown[];
+};
+
+export function checksPageBody({ checks, ...around }: ChecksBody) {
+  return { ...around, items: checks, total: checks.length, limit: 200, offset: 0 };
 }
 
 export function checkResultRecordedBody() {

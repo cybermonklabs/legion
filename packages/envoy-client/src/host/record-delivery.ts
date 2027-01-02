@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import type { HandledIdentity, LiveDelivery } from "./identity";
-import { decideDelivery, HandledIdentitySchema, joins } from "./identity";
+import { decideDelivery, HandledIdentitySchema, joins, postOf } from "./identity";
 import { decideCommand, hasStarted, starterOf, wasTakenBack } from "./legacy-takeover";
 import type {
   Binding,
@@ -70,6 +70,7 @@ export type DeliveryRequest<Outcome> = {
   };
   readonly recoverCommand?: (command: CommandPayload) => DeliveryWork<Outcome>;
   readonly tellHidden?: () => Promise<unknown>;
+  readonly tellFound?: () => Promise<unknown>;
   readonly facts?: () => CompletionFacts;
   readonly waitsForRecords?: (asks: "records" | "rows") => () => void;
 };
@@ -571,6 +572,10 @@ export function createDeliveryCoordinator(
                   await retryRow("Recovered row changed during confirmation");
                   continue;
                 }
+                if (request.tellFound !== undefined) {
+                  admit();
+                  await until(request.tellFound());
+                }
                 completion.resolve(
                   await persist({ kind: "conversation", shown: true, effect: confirmed.value })
                 );
@@ -651,7 +656,7 @@ export function createDeliveryCoordinator(
                 completion.resolve(
                   await persist({ kind: "answered-command", shown: false, answer: command.answer })
                 );
-              } else if (identity.person === undefined) {
+              } else if (postOf(identity) === undefined) {
                 admit();
                 completion.resolve(
                   await persist({

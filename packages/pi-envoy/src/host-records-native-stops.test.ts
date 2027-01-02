@@ -261,7 +261,7 @@ describe("a person's message at a Stop on the native path", () => {
       ]);
       expect(host.dispatch.replies).toEqual([
         {
-          path: `/api/v1/messages/${RECORDED_MESSAGE}/reply`,
+          path: `/api/v1/comments/${RECORDED_MESSAGE}/direct-replies`,
           body: expect.objectContaining({
             actor: { kind: "session", id: NEXT_SESSION },
             attempt: 1,

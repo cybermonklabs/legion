@@ -7,6 +7,7 @@ import {
   digestOfWords,
   isSameAttempt,
   namesOf,
+  postOf,
   wordsKey,
 } from "./identity";
 import type {
@@ -27,7 +28,11 @@ import { hostRecord, sameBinding } from "./records";
 export function identityFromCard(binding: Binding, content: string): HandledIdentity | undefined {
   const card = readInboundCard(content);
   if (card?.id === undefined) return undefined;
-  if (card.dispatch) return { sessionId: binding.sessionId, source: "dispatch", eventId: card.id };
+  if (card.dispatch) {
+    const { id: eventId, postId } = card;
+    const identity = { sessionId: binding.sessionId, source: "dispatch", eventId };
+    return postId === undefined ? identity : { ...identity, postId };
+  }
   if (card.from === undefined) return undefined;
   if (card.sessionId === undefined && card.from !== "agent" && card.from !== "envoy") {
     return { sessionId: binding.sessionId, source: card.from, eventId: card.id };
@@ -276,15 +281,17 @@ export type CommandDecision =
 
 function startedCopy(
   view: RecordView,
-  { person }: HandledIdentity,
+  identity: HandledIdentity,
   attempt: number | undefined
 ): CommandPayload | undefined {
-  if (person === undefined) return undefined;
+  const post = postOf(identity);
+  if (post === undefined) return undefined;
   for (const command of view.commands.values()) {
+    const started = postOf(command.identity);
     if (
       command.state !== "queued" &&
-      command.identity.person?.id === person.id &&
-      (attempt === undefined || command.identity.person.attempt === attempt)
+      started?.id === post.id &&
+      (attempt === undefined || started.attempt === attempt)
     )
       return command;
   }
@@ -346,7 +353,7 @@ export function decideCommand(
     const taken = commandAt(view.commandsByName.get(text)?.key);
     return taken !== undefined && taken.state !== "queued";
   });
-  const hasAttemptStarted = startedCopy(view, identity, identity.person?.attempt) !== undefined;
+  const hasAttemptStarted = startedCopy(view, identity, postOf(identity)?.attempt) !== undefined;
   if (hasSameKey || hasAttemptStarted) return { kind: "result-not-known" };
   const boundary = view.initialization?.firstUpgradedAt;
   if (
