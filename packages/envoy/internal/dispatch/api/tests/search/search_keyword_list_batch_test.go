@@ -121,10 +121,13 @@ func TestACountedBatchChangesNoRowOfTheKeywordList(t *testing.T) {
 	}
 	before := compare("without hidden rows")
 	for _, reader := range readers {
-		once := readBatched(t, database, recorder, reader.fields, "borealis", true)
+		once := readBatched(t, database, recorder, reader.fields, "quartz", false)
+		if len(once.scans) != 1 {
+			t.Fatalf("%s: quartz made the scans %q with pg_textsearch's guess, want one", reader.name, once.scans)
+		}
 		for _, text := range searches {
 			if answer := before[reader.name+": "+text]; once.passes == 0 || answer.passes != once.passes*len(answer.scans) {
-				t.Errorf("%s: %s looked at the indexes %d times in the scans %q with the batches %q, want %d times for each scan, as for a word that no row holds", reader.name, text, answer.passes, answer.scans, answer.batches, once.passes)
+				t.Errorf("%s: %s looked at the indexes %d times in the scans %q with the batches %q, want %d times for each scan, as quartz with pg_textsearch's guess", reader.name, text, answer.passes, answer.scans, answer.batches, once.passes)
 			}
 		}
 	}

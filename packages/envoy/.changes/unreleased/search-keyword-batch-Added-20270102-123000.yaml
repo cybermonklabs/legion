@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `DISPATCH_SEARCH_KEYWORD_BATCH=counted` takes the number of rows that a search looks for in the
+  keyword index at first from the kept word counts, in place of pg_textsearch's own guess. The hits,
+  their order and the total stay the same. The default, `extension`, changes nothing.
+time: 2027-01-02T12:30:00Z
+custom:
+  Issue: search-keyword-batch
