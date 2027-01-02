@@ -36,6 +36,7 @@ export function logNatsOutages(
   connection: Pick<NatsConnection, "status">,
   { session, log, clock = PROCESS_CLOCK }: NatsOutageOptions
 ): () => void {
+  if (process.env.MEASURE_LINES === "off") return () => {};
   let outage: Outage | undefined;
   const end = (): void => {
     outage?.disarm();

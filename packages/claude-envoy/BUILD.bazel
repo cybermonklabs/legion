@@ -1070,3 +1070,18 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+[
+    bun_test(
+        name = "measure_native_%s_%d" % (lines, n),
+        size = "small",
+        srcs = _NATIVE_TESTS["bun_test_native"] + _NATIVE_TESTS["bun_test_native_mail"],
+        data = _TEST_MAIN_DATA,
+        env = {"MEASURE_LINES": lines},
+        script = "test:main",
+        tags = ["cpu:4"],
+        tmpdir_left_empty = True,
+    )
+    for n in range(8)
+    for lines in ["on", "off"]
+]
