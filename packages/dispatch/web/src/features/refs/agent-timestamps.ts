@@ -45,6 +45,12 @@ export function* readAgentTimestamps(value: string): Iterable<TimestampMatch> {
   }
 }
 
+/** Whether `readAgentTimestamps` finds at least one time in `value`. */
+export function holdsAgentTimestamp(value: string): boolean {
+  for (const _found of readAgentTimestamps(value)) return true;
+  return false;
+}
+
 export function timestampDisplay({ canonicalDate, datetime, literal }: TimestampMatch) {
   const text = timeInReaderZone(datetime);
   return {
@@ -80,6 +86,7 @@ function replaceProseTimestamps(
 }
 
 export function drawAgentTimestamps(body: ParentNode): void {
+  if ((body.textContent ?? "").search(UTC_LITERAL) === -1) return;
   const rawBlocks = new Set(
     Array.from(body.querySelectorAll(RAW_HTML), (html) => html.closest(PROSE_BLOCK) ?? body)
   );
