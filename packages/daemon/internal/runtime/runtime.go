@@ -850,7 +850,6 @@ type SpawnSpec struct {
 	PhaseCommits PhaseCommits
 
 	AgentProgram string
-	// ProgramFile is what a file of the deployment says of the program, where Backend is none of Backends.
 	ProgramFile *ProgramFile
 
 	CodexFreshGeneration uint64

@@ -34,7 +34,7 @@ func TestEachRoleRunsTheProgramOfAFileInAPod(t *testing.T) {
 	for _, role := range claim.RolesByCommand {
 		spec := helperSpec(t, role)
 		spec.ResumeSession = "20270102_7"
-		if err := runtime.ValidateSpawnSpec(spec); err != nil {
+		if err := runtime.ValidateSpawnSpec(spec, runtimeOwned); err != nil {
 			t.Fatalf("the spec of the %s: %v", role, err)
 		}
 		l := launchOf(t, r, spec)
