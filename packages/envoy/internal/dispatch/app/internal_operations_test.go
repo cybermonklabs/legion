@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 const stockPath = "/scratch/stock/{name}"
@@ -83,9 +82,8 @@ func TestAnOperationForDispatchsOwnProgramsStandsUnderTheInternalRootAlone(t *te
 		}
 	}
 
-	listening := httptest.NewServer(server.Mux)
-	testcleanup.Add(t, listening.Close)
-	called, err := apptest.Call(t.Context(), read, &http.Client{Transport: signedIn{"alice"}}, listening.URL, scratchops.ReadPaintInput{Name: "blue"})
+	client, address := calledAs(t, "alice", server.Mux)
+	called, err := apptest.Call(t.Context(), read, client, address, scratchops.ReadPaintInput{Name: "blue"})
 	if err != nil || called.Status != http.StatusOK || called.Output.Body.Name != "blue" {
 		t.Errorf("the client's call answered %d %+v (%v), want 200 and the paint blue", called.Status, called.Output, err)
 	}

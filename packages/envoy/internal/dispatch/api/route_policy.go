@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"slices"
+	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -77,6 +78,30 @@ func routeRefusalPolicy(route core.ApiRoute) *apirefusal.RoutePolicy {
 		CheckLayer:   true,
 		Hooks:        routePolicyHooks(),
 	}
+}
+
+// declaredPolicies holds the refusal policy of each route that a server's registries declare. A policy
+// follows from the declaration alone and nothing writes one, so the servers of a process over the same
+// registries share it: a test package starts hundreds of servers.
+var declaredPolicies sync.Map
+
+type declaredRoute struct {
+	registries      core.RouteRegistries
+	ref             core.RouteRef
+	version         core.ApiVersion
+	method, pattern string
+}
+
+func (s *server) refusalPolicy(route core.ApiRoute) *apirefusal.RoutePolicy {
+	if route.Ref.NamesOperation() {
+		return routeRefusalPolicy(route)
+	}
+	name := declaredRoute{s.Registries(), route.Ref, route.Version, route.Method, route.Pattern}
+	if policy, held := declaredPolicies.Load(name); held {
+		return policy.(*apirefusal.RoutePolicy)
+	}
+	policy, _ := declaredPolicies.LoadOrStore(name, routeRefusalPolicy(route))
+	return policy.(*apirefusal.RoutePolicy)
 }
 
 func planWritePolicy(route core.ApiRoute, policy *apirefusal.RoutePolicy) *apirefusal.RoutePolicy {

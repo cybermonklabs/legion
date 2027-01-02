@@ -20,6 +20,7 @@ type hookItemInput struct {
 }
 
 func TestATestHookIsServedAtItsTwinUnderV2(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct{ path, v1, v2, id string }{
 		{"/github/_test/age", "/api/v1/github/_test/age", "/api/v2/_test/github/age", "postApiV2TestGithubAge"},
 		{"/artifacts/{id}/_test/block-cut", "/api/v1/artifacts/{id}/_test/block-cut", "/api/v2/_test/artifacts/{id}/block-cut", "postApiV2TestArtifactsByIdBlockCut"},
@@ -57,6 +58,7 @@ func composeHooks(t *testing.T, hooks bool, bindings ...Binding) (*http.ServeMux
 }
 
 func TestATestHookIsServedOnlyWithTheTestHooksFlag(t *testing.T) {
+	t.Parallel()
 	hook := hookOperation[hookItemInput]("/artifacts/{id}/_test/window")
 	answers := func(_ context.Context, in *hookItemInput) (*windowOutput, error) {
 		output := &windowOutput{}
@@ -86,6 +88,7 @@ func TestATestHookIsServedOnlyWithTheTestHooksFlag(t *testing.T) {
 }
 
 func TestATestHookThatTakesInputNeedsAReader(t *testing.T) {
+	t.Parallel()
 	type queriedInput struct {
 		Format string `query:"format"`
 	}

@@ -157,11 +157,12 @@ func NewCallers(optional func() (any, bool, error), from func(supplied any) (any
 //
 // AuthorizeBeforeRun, AuthorizeRequestKey and AuthorizeStoredSuccess hold a keyed write to what its caller may do
 // now, before the server answers it from what it stored under the key. The first runs before the check of the
-// command bar's run that the write names, and not at all where it names none. The second runs before the key is
-// looked up. The third gets the body of the stored success, before it is answered again, and answers what this
-// caller gets: that body, or a cut of it. An error of any refuses the request, and a nil hook checks nothing,
-// but for a Recovery under ReplaysEach: there a stored success with no recovery point is answered again only by
-// AuthorizeStoredSuccess, and is refused where that is nil.
+// command bar's run that the write names, and not at all where it names none or where the project's own daemon
+// proves the write. The second runs before the key is looked up. The third gets the body of the stored success,
+// before it is answered again, and answers what this caller gets: that body, or a cut of it. An error of any
+// refuses the request, and a nil hook checks nothing, but for a Recovery under ReplaysEach: there a stored
+// success with no recovery point is answered again only by AuthorizeStoredSuccess, and is refused where that is
+// nil.
 //
 // KeepsDecision says whether the module keeps, under the key of owner, a decision about the write that the server
 // did not store. A write whose run is over, or is another person's, is answered from that decision.
@@ -612,7 +613,8 @@ type Answer[O any] struct {
 	WriteRecipients json.RawMessage
 }
 
-// Decode decodes one answer of op: a refusal (status 400 and above) as a *Problem error; a JSON
+// Decode decodes one answer of op: a refusal as a *Problem error, which is an answer of status 400 and above
+// or a problem of any status, as a repeat is answered whose first answer is not kept; a JSON
 // answer into O's Body, refusing a member that Body's type lacks, but for the recipients of a
 // write; a raw answer's bytes into a Body of []byte with its content type; a Body of either by its
 // content type; a Body that is an any into the first of the forms that op states for the status that has
@@ -624,7 +626,7 @@ func (op Operation[I, O]) Decode(status int, header http.Header, body []byte) (A
 
 func (op Operation[I, O]) decode(status int, header http.Header, body []byte, strict bool) (Answer[O], error) {
 	answer := Answer[O]{Status: status, Header: header}
-	if status >= http.StatusBadRequest {
+	if media, _, _ := mime.ParseMediaType(header.Get("Content-Type")); status >= http.StatusBadRequest || media == "application/problem+json" {
 		var refusal refusalform.ErrorBody
 		if err := json.Unmarshal(body, &refusal); err != nil {
 			return answer, fmt.Errorf("%s %s answered %d with no refusal body: %w", op.Huma.Method, op.Huma.Path, status, err)

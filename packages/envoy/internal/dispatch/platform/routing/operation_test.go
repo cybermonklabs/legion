@@ -39,6 +39,7 @@ func scratchItem(method, path string, policy Policy) Operation[scratchItemInput,
 }
 
 func TestTheSetSealsOnItsFirstRead(t *testing.T) {
+	t.Parallel()
 	set := NewSet("scratch", Policy{})
 	first := Declare(set, scratchItem(http.MethodGet, "/scratch/{id}", Policy{}))
 	read := set.Operations()
@@ -71,6 +72,24 @@ func TestAnOperationStatesNoFieldThatIsOverwritten(t *testing.T) {
 		if said := refusalOf(func() { Declare(NewSet("scratch", Policy{}), op) }); !strings.Contains(said, "states "+field) {
 			t.Errorf("an operation that states %s is declared with %q, want a refusal that names the field", field, said)
 		}
+	}
+}
+
+func TestAUnionDoesNotSayThatItsHandlerChecksTheText(t *testing.T) {
+	t.Parallel()
+	type opened struct {
+		State string `json:"state"`
+	}
+	union := Operation[struct{ Body any }, scratchOutput]{
+		Huma: huma.Operation{Method: http.MethodPost, Path: "/scratch"},
+		Body: BodyForm{Kind: BodyStateUnion, Arms: map[string]reflect.Type{"open": reflect.TypeFor[opened]()}},
+	}
+	if said := refusalOf(func() { union.Facts() }); said != "" {
+		t.Errorf("a body of several types is refused: %s", said)
+	}
+	union.Body.TextChecked = true
+	if said := refusalOf(func() { union.Facts() }); !strings.Contains(said, "says TextChecked") {
+		t.Errorf("a body of several types whose handler checks the text is declared with %q, want a refusal that names TextChecked", said)
 	}
 }
 
@@ -113,6 +132,7 @@ func TestAHeaderOfAnOutputIsInTheDocument(t *testing.T) {
 }
 
 func TestAModuleDefaultFillsOnlyWhatAnOperationLeavesOut(t *testing.T) {
+	t.Parallel()
 	defaults := Policy{Caller: Caller{Kind: CallerPerson}, Scope: WriteScope("project"), Freshness: 2}
 	set := NewSet("scratch", defaults)
 	declared := Declare(set, scratchOperation(http.MethodPost, "/scratch", Policy{Scope: WriteScope("issue")}))
@@ -131,6 +151,7 @@ func TestAModuleDefaultFillsOnlyWhatAnOperationLeavesOut(t *testing.T) {
 // The composition refuses a module default that only an operation's own declaration may state, so
 // it reads the defaults apart from the policy they filled.
 func TestAnOperationCarriesItsModulesDefaultsApartFromItsPolicy(t *testing.T) {
+	t.Parallel()
 	defaults := Policy{Caller: Caller{Kind: CallerPerson}, Scope: WriteScope("project")}
 	set := NewSet("scratch", defaults)
 	declared := Declare(set, scratchOperation(http.MethodPost, "/scratch", Policy{Scope: WriteScope("issue")}))
@@ -170,6 +191,7 @@ func TestDeclareAddsTheRefusalOfAnUndeclaredQueryKey(t *testing.T) {
 }
 
 func TestTheOperationIDIsTodaysRule(t *testing.T) {
+	t.Parallel()
 	set := NewSet("scratch", Policy{})
 	both := Declare(set, scratchItem(http.MethodGet, "/scratch/{id}/as-of", Policy{}))
 	onlyV2 := Declare(set, scratchItem(http.MethodPut, "/scratch/{id}", Policy{Versions: OnlyV2}))

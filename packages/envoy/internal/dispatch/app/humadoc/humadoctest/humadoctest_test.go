@@ -264,6 +264,7 @@ func operationOf(method string, body routing.RequestBody, answers routing.Answer
 }
 
 func TestAMemberThatTheDocumentStatesOtherwiseIsNamed(t *testing.T) {
+	t.Parallel()
 	read := func(answer any) []routing.OperationFacts {
 		return operationOf(http.MethodGet, routing.RequestBody{}, routing.AnswerSet{Status: http.StatusOK, Response: answer})
 	}
@@ -392,6 +393,7 @@ func TestAMemberThatTheDocumentStatesOtherwiseIsNamed(t *testing.T) {
 }
 
 func TestASchemaAllowsNullWhereEachPartOfItDoes(t *testing.T) {
+	t.Parallel()
 	schemas := map[string]json.RawMessage{
 		"Closed": json.RawMessage(`{"type":"object"}`), "Open": json.RawMessage(`{"type":["object","null"]}`),
 	}
