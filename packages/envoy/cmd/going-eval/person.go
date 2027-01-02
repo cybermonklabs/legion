@@ -32,6 +32,7 @@ type driven struct {
 	Blocks      []json.RawMessage
 	Reviews     []string
 	Rows        []int
+	Planned     [][]string
 	Tokens      int
 	Outcome     string
 	Error       string
@@ -302,10 +303,11 @@ func (p person) drive(ctx context.Context, asked runRequest) driven {
 		case waiting && asked.leave:
 			// The run's events go on while its plan waits, so a turn that leaves the plan waiting
 			// reads none of them.
-			d.Rows = append(d.Rows, len(view.Plan.Rows))
+			d.Rows, d.Planned = append(d.Rows, len(view.Plan.Rows)), append(d.Planned, plannedOf(*view.Plan))
 			return d
 		case waiting && len(d.Reviews) < mostReviews:
 			d.Reviews, d.Rows = append(d.Reviews, p.review(ctx, run, *view.Plan, asked.approve)), append(d.Rows, len(view.Plan.Rows))
+			d.Planned = append(d.Planned, plannedOf(*view.Plan))
 			waitingSince = time.Time{}
 		case view.State == "waiting":
 			if waitingSince.IsZero() {
@@ -331,6 +333,22 @@ func (p person) drive(ctx context.Context, asked runRequest) driven {
 	}
 	return p.finish(ctx, d)
 }
+
+// plannedOf is each row of plan as a try records it: its number, tool, state and arguments.
+func plannedOf(plan goingplan.Plan) []string {
+	rows := make([]string, 0, len(plan.Rows))
+	for _, row := range plan.Rows {
+		arguments := strings.Join(strings.Fields(string(row.Arguments)), " ")
+		if runes := []rune(arguments); len(runes) > plannedArgumentsMost {
+			arguments = string(runes[:plannedArgumentsMost]) + "…"
+		}
+		rows = append(rows, fmt.Sprintf("row %d %s %s %s", row.Number, row.Tool, row.State, arguments))
+	}
+	return rows
+}
+
+// plannedArgumentsMost is how many characters of a row's arguments a try records.
+const plannedArgumentsMost = 400
 
 func (p person) review(ctx context.Context, run string, plan goingplan.Plan, approve bool) string {
 	decision := "reject"
