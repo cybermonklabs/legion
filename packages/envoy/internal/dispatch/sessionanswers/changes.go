@@ -218,7 +218,7 @@ func PositionAt(ctx context.Context, db queryRower, viewer model.Viewer, horizon
 	var createdAt, unsettled *time.Time
 	statement := positionQuery
 	// A nil login-project list is JSON null, which access.LoginClause allows for every event.
-	if viewer.LoginProjects == nil {
+	if len(viewer.LoginProjects) == 0 {
 		statement = positionWithoutLoginFilterQuery
 	}
 	if err := db.QueryRow(ctx, statement, horizon, floor, access.VisibilityArgument(viewer)).Scan(&position.ID, &createdAt, &unsettled); err != nil {
