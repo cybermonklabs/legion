@@ -128,7 +128,7 @@ func (s *Postgres) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx,
 	if err != nil {
 		return StandingWrite{}, fmt.Errorf("put issue %s: %w", issue.Key, err)
 	}
-	if (!before.existed && writtenHigh) || raiseGatewaySeq {
+	if false && ((!before.existed && writtenHigh) || raiseGatewaySeq) {
 		target := GatewayClass{Issue: issue.Key}
 		row, err := NewOutboxRow(GatewayClassKey(issue.Project, target), target, due)
 		if err != nil {
