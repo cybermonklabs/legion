@@ -15,10 +15,11 @@ import (
 // A bot judges that a started test reached its limit from a read of the staging and of the push's
 // journal, and another bot can write between that read and the loss. The loss refuses each write
 // that makes the test not due when its transaction runs: a good read of the build within 30
-// minutes, the admission of a Job that still runs, a passing verdict of a staging that lands, and a
+// minutes, the admission of a Job that still runs, a passing verdict of a staging that lands, a
 // result written within 30 minutes, whatever time its payload gives, or written before with a good
-// read of the build since. With none of these, the loss stores the lost work, and keeps a result in
-// place of the result of none.
+// read of the build since, and a pass or a failure of any age, which a bot with a build tester acts
+// on. With none of these, the loss stores the lost work, and keeps a result of none in place of its
+// own.
 func TestAnUnendedTestsLossRefusesWhatAnotherBotWroteAfterItsRead(t *testing.T) {
 	t.Parallel()
 	limits := &mergebot.BuildJobLimits{AdmitLimit: time.Hour, Deadline: 3 * time.Hour, EndGrace: 15 * time.Minute}
@@ -37,11 +38,14 @@ func TestAnUnendedTestsLossRefusesWhatAnotherBotWroteAfterItsRead(t *testing.T) 
 			}
 		}
 	}
-	passed := func(written string) func(*testing.T, *mergebotstore.Store, *store.Pool, mergebot.Staging) {
+	result := func(outcome, written string) func(*testing.T, *mergebotstore.Store, *store.Pool, mergebot.Staging) {
 		return func(t *testing.T, s *mergebotstore.Store, p *store.Pool, g mergebot.Staging) {
 			t.Helper()
-			appendAged(t, p, mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: 1, Kind: mergebot.BuildResult, Result: "passed"}, written)
+			appendAged(t, p, mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: 1, Kind: mergebot.BuildResult, Result: outcome}, written)
 		}
+	}
+	passed := func(written string) func(*testing.T, *mergebotstore.Store, *store.Pool, mergebot.Staging) {
+		return result("passed", written)
 	}
 	read := func(t *testing.T, s *mergebotstore.Store, _ *store.Pool, g mergebot.Staging) {
 		t.Helper()
@@ -90,7 +94,9 @@ func TestAnUnendedTestsLossRefusesWhatAnotherBotWroteAfterItsRead(t *testing.T) 
 			passed("31 minutes")(t, s, p, g)
 			read(t, s, p, g)
 		}, results: []string{"passed"}},
-		{name: "a result written 31 minutes ago", write: passed("31 minutes"), lost: true, results: []string{"passed"}},
+		{name: "a pass written 31 minutes ago", write: passed("31 minutes"), results: []string{"passed"}},
+		{name: "a failure written 31 minutes ago", write: result("failed", "31 minutes"), results: []string{"failed"}},
+		{name: "a result of none written 31 minutes ago", write: result("none", "31 minutes"), lost: true, results: []string{"none"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

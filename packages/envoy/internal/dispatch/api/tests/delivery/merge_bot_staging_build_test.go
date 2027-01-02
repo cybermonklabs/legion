@@ -121,6 +121,31 @@ func TestMergeBotStagingShowsARefusedJobAsLost(t *testing.T) {
 	}
 }
 
+// A Job that the bot deleted, or a Job of a run whose result is none, does not show as running: it
+// shows as lost, with a reason.
+func TestMergeBotStagingShowsADeletedJobAsLost(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		last mergebot.BuildEvent
+	}{
+		{"deleted", mergebot.BuildEvent{Kind: mergebot.BuildJobDeleted, Job: "plan", Name: "plan-x", UID: "uid-m"}},
+		{"result_of_none", mergebot.BuildEvent{Kind: mergebot.BuildResult, Result: "none", Reason: "the build had no result within its test limit"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			events := []mergebot.BuildEvent{
+				{Kind: mergebot.BuildJobIntent, Job: "plan", Token: "t", Role: mergebot.BuildRolePlan, Arch: "amd64"},
+				{Kind: mergebot.BuildJobCreated, Job: "plan", Name: "plan-x", UID: "uid-m"},
+				row.last,
+			}
+			if job := delivery.MergeBotBuildRunOfForTest(events, nil).Jobs[0]; job.End != "lost" || job.LostReason == "" {
+				t.Fatalf("the Job projects as %+v; want it lost with a reason", job)
+			}
+		})
+	}
+}
+
 func TestMergeBotStagingProjectsOnlyTheAdmittedWorkerJobAndItsPods(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)

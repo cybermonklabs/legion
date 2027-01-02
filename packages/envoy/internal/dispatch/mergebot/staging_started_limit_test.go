@@ -300,18 +300,26 @@ func (failingCompletionRecord) RecordStagingCompletion(context.Context, string, 
 // the run failed and no bot read it well for 30 minutes. A pass that read the run as in progress
 // stamps its good read, and the run gets the second wait, also where the read of its jobs then
 // fails. A pass that failed before it read the run (the last group), or that read the run complete
-// and could not record the completion, did not find the run unreadable, and loses nothing.
+// and could not record the completion, did not find the run unreadable, and loses nothing; the next
+// pass records that end and passes the staging.
 func TestStagingStartedGitHubRunIsLostOnlyWhereItsOwnReadFails(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name   string
 		break_ func(*stagingRig)
+		then   func(*testing.T, *stagingRig)
 	}{
-		{"read_in_progress_and_the_jobs_read_fails", func(r *stagingRig) { r.b.StagingGitHub = failingRunJobs{r.g} }},
-		{"the_last_group_read_fails", func(r *stagingRig) { r.b.Store = failingLastGroup{r.s} }},
-		{"read_complete_and_the_completion_record_fails", func(r *stagingRig) {
+		{name: "read_in_progress_and_the_jobs_read_fails", break_: func(r *stagingRig) { r.b.StagingGitHub = failingRunJobs{r.g} }},
+		{name: "the_last_group_read_fails", break_: func(r *stagingRig) { r.b.Store = failingLastGroup{r.s} }},
+		{name: "read_complete_and_the_completion_record_fails", break_: func(r *stagingRig) {
 			r.g.jobs[100] = greenStagingJobs()
 			r.b.Stagings = failingCompletionRecord{r.s}
+		}, then: func(t *testing.T, r *stagingRig) {
+			r.b.Stagings = r.s
+			r.step(t)
+			if got := r.first(t); got.Verdict != mergebot.StagingPassed || len(got.Pushes) != 1 || got.Pushes[0].CompletedAt.IsZero() {
+				t.Fatalf("the next pass did not record the run's end and pass the staging: %+v; logs %s", got, r.logs.String())
+			}
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -328,6 +336,9 @@ func TestStagingStartedGitHubRunIsLostOnlyWhereItsOwnReadFails(t *testing.T) {
 			r.step(t)
 			if got := r.first(t); got.Verdict != "" || len(got.Pushes) != 1 || len(got.Pushes[0].Cancelled) != 0 {
 				t.Fatalf("6 hours 31 minutes after the send the run was lost: %+v; logs %s", got, r.logs.String())
+			}
+			if row.then != nil {
+				row.then(t, r)
 			}
 		})
 	}
@@ -531,6 +542,37 @@ func TestStagingStartedBuildWhoseResultTheJournalHoldsIsLostOnlyOnceNoBotActsOnI
 			}
 			if !slices.Equal(results, []string{row.result}) {
 				t.Fatalf("the journal's results of the push are %q, want the %s result alone", results, row.result)
+			}
+		})
+	}
+}
+
+// A pass that the journal holds, and that no bot acted on for 31 minutes, 9 hours 31 minutes after
+// the send, waits on a bot with no build tester, and the next bot with a tester acts on it: the
+// staging passes on its one push. A tester with no worker reader acts on it too, as the pass needs
+// no read of a worker.
+func TestStagingStartedBuildPassTheJournalHoldsWaitsForABotWithATester(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		edit func(*mergebot.BuildTester)
+	}{
+		{"tester", nil},
+		{"tester_with_no_worker_reader", func(tester *mergebot.BuildTester) { tester.Workers = nil }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, tester, _, s := sentBuildRig(t)
+			r.b.BuildTester = nil
+			r.appendAgedBuildEvent(t, mergebot.BuildEvent{Repo: stagingRepo, Staging: s.ID, Push: 1,
+				Kind: mergebot.BuildResult, Result: "passed", TargetReportsDigest: strings.Repeat("a", 64)}, "31 minutes")
+			r.ageSend(t, s, 1, "9 hours 31 minutes")
+			r.step(t)
+			wantWaiting(t, r, "on a bot with no build tester, 9 hours 31 minutes after the send and 31 minutes after the pass,")
+			r.b.BuildTester = mergebot.RestartBuildTesterWithForTest(t, tester, row.edit)
+			r.step(t)
+			if got := r.first(t); got.Verdict != mergebot.StagingPassed || len(got.Pushes) != 1 || len(got.Cancels) != 0 {
+				t.Fatalf("the bot with a tester did not act on the pass the journal holds: %+v; logs %s", got, r.logs.String())
 			}
 		})
 	}
