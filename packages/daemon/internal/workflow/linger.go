@@ -1133,9 +1133,6 @@ func (e *Engine) fenceStops(ctx context.Context, tx pgx.Tx, in record.StopInput,
 	reached = stopLeavesJoined(ctx, in.Issue, reached)
 	open := make([]record.Issue, 0, len(reached))
 	fenced := stopJoinedKeys(ctx, in.Issue)
-	for key := range stopWalkClosedKeys(ctx, in.Issue) {
-		fenced[key] = true
-	}
 	for _, issue := range reached {
 		won, err := e.fenceStop(ctx, tx, issue.Key, in)
 		if err != nil {
