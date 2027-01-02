@@ -50,12 +50,17 @@ create table if not exists loadtest_fills.search_items_kinds (
 
 var copySearchFillPauses = []string{"search_items.search_items_word_counts_insert", "search_items.search_items_bm25_terms_insert"}
 
+// The server counts the workers of every session against the asking session's limit, and two walk graphs beside the
+// fill take the eight that PostgreSQL allows by default.
+var copySearchOwnWorkers = fmt.Sprintf("set local max_parallel_workers = %d", copySearchServerWorkers)
+
 var copySearchFillWordSteps = []struct {
 	name       string
 	statements []string
 }{
 	{copyStepSearchFillCounts, []string{
 		`set local work_mem = '1GB'`,
+		copySearchOwnWorkers,
 		`create unlogged table loadtest_fills.search_words as select s.project_key, w.word, count(*)::integer as items
 			from public.search_items s cross join lateral unnest(tsvector_to_array(s.search)) as w (word) where s.project_key is not null group by 1, 2`,
 		`insert into public.search_word_counts (project_key, word, items) select project_key, word, items from loadtest_fills.search_words order by 1, 2`,
@@ -64,6 +69,7 @@ var copySearchFillWordSteps = []struct {
 		`drop table loadtest_fills.search_words`,
 	}},
 	{copyStepSearchFillStored, []string{
+		copySearchOwnWorkers,
 		`create unlogged table loadtest_fills.search_terms as select s.kind, s.id, c.lexemes, c.counts, c.length
 			from public.search_items s cross join lateral public.search_items_bm25_terms_of(s.text) c where octet_length(s.text) > public.search_items_bm25_min_bytes()`,
 		`insert into public.search_items_bm25_terms (kind, id, lexemes, counts, length, stamp) select t.kind, t.id, t.lexemes, t.counts, t.length, f.stamp
@@ -99,6 +105,7 @@ func runCopyFills(args []string) error {
 	var copyID, out, plan string
 	var imageMigrated, markServing, beforeMultiply, checkScores bool
 	var fillWorkers int
+	var fillGraphs bool
 	fs := newCommandFlagSet("copy-fills", "-dsn-file FILE -target cloudsql|incluster -image-migrated -after-copy-fill search_items {-copy-id ID -out DIR | -mark-serving} [target flags], or -dsn-file FILE -target cloudsql|incluster -before-multiply [target flags]",
 		"Rebuild search_items with the harness's compiled fill after the copy completes. Keep the target server stopped until the fill succeeds, then use -mark-serving before any server starts. A count mismatch requires a fresh copy; repeat calls return the same refusal. After serving starts, a recorded success is accepted without recounting. This command runs no migrations and changes no server-owned progress row. Before the multiply, -before-multiply writes nothing: it prints the rows of search_items by kind, the live items that ought to have one and those still queued, and refuses only a database whose search_items holds a kind that the copy does not fill.")
 	copyTargetFlags(fs, &cfg, "cloudsql")
@@ -113,6 +120,7 @@ func runCopyFills(args []string) error {
 	fs.IntVar(&cfg.tupleIndexMemory, "index-memory-gib", copyDefaultTupleIndexMemoryGiB, "maintenance_work_mem, in GiB, of the session that builds the indexes of search_items after the fill, which a build's workers share; 1 to 2047")
 	fs.IntVar(&cfg.tupleIndexWorkers, "index-workers", copyDefaultTupleIndexWorkers, "max_parallel_maintenance_workers of that session, 0 to 1024; the server starts no more than its max_worker_processes and max_parallel_workers leave")
 	fs.IntVar(&fillWorkers, "fill-workers", 1, fmt.Sprintf("how many sessions write the rows of search_items at once, each of them another range of keys; 1 to %d", copyWriteWorkers))
+	fs.BoolVar(&fillGraphs, "build-graphs", false, "build the walk graphs of meaning_vectors beside the fill, as the server's own pass does")
 	fs.StringVar(&cfg.publicProjects, "public-projects", "", "the list that the multiply was given, of any age by now: the fill ends with an error if a row of search_items belongs to a project that is neither on it, nor accepted, nor under a key that the scrub made up")
 	acceptPrivateFlags(fs)
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -175,7 +183,7 @@ func runCopyFills(args []string) error {
 	if err := checkCopySchemaWithPauses(ctx, db.Pool, []string{plan}, paused); err != nil {
 		return err
 	}
-	if err := runCopySearchFill(ctx, db, copyOptions{CopyID: copyID, FillWorkers: fillWorkers, TupleIndexMemoryGiB: cfg.tupleIndexMemory, TupleIndexWorkers: cfg.tupleIndexWorkers, PublicProjects: cfg.publicProjects, AcceptPrivate: accepted}, out); err != nil {
+	if err := runCopySearchFill(ctx, db, copyOptions{CopyID: copyID, FillWorkers: fillWorkers, FillGraphs: fillGraphs, TupleIndexMemoryGiB: cfg.tupleIndexMemory, TupleIndexWorkers: cfg.tupleIndexWorkers, PublicProjects: cfg.publicProjects, AcceptPrivate: accepted}, out); err != nil {
 		return err
 	}
 	if checkScores {
@@ -296,7 +304,11 @@ func runCopySearchFill(ctx context.Context, db *store.Store, opts copyOptions, o
 				return err
 			}
 		}
-		if err := mp.fillSearchItems(ctx, logger, files, opts.FillWorkers, indexes); err != nil {
+		fill := func() error { return mp.fillSearchItems(ctx, logger, files, opts.FillWorkers, indexes) }
+		if opts.FillGraphs {
+			fill = besideWalkGraphs(ctx, db, logger, fill)
+		}
+		if err := fill(); err != nil {
 			return fmt.Errorf("fill search_items: %w", err)
 		}
 	}
