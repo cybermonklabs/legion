@@ -16,7 +16,7 @@ import (
 func brokerIssuePath(issue string) string { return "/api/v2/issues/" + issue + "?exclude=artifacts" }
 
 func brokerSpecPath(issue string) string {
-	return "/api/v2/issues/" + issue + "/artifacts?slug=spec&include=text"
+	return "/api/v2/artifacts?issue=" + issue + "&slug=spec&include=text"
 }
 
 func brokerAskPath(ask string) string { return "/api/v2/asks/" + ask }
@@ -34,7 +34,7 @@ func (f judgeDispatchFixture) issueExchange(t *testing.T, issue string) brokerEx
 
 func (f judgeDispatchFixture) specExchange(t *testing.T, issue string) brokerExchange {
 	t.Helper()
-	return f.judgeExchange(t, brokerSpecPath(issue), readMembers{"items": {"slug": nil, "kind": nil, "markdown": nil}})
+	return f.judgeExchange(t, brokerSpecPath(issue), readMembers{"items": {"issue_key": nil, "slug": nil, "kind": nil, "markdown": nil}})
 }
 
 func (f judgeDispatchFixture) askExchange(t *testing.T, ask string) brokerExchange {

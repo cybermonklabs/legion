@@ -285,7 +285,7 @@ func TestAccessAccountReadsRunWithNoGiveUpSet(t *testing.T) {
 	}
 	want := map[string]int{
 		"GET /api/v2/issues/EX-42":                 1,
-		"GET /api/v2/issues/EX-42/artifacts":       1,
+		"GET /api/v2/artifacts":                    1,
 		"GET /api/v2/asks/" + ask:                  1,
 		"GET /api/internal/projects/EX/membership": 1,
 	}

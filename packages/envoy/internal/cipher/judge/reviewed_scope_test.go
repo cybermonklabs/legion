@@ -66,7 +66,7 @@ func TestAJudgeDecisionOfAScopeThatChangedAfterItsReviewWritesNothing(t *testing
 			enr, key := ciphertest.InsertSession(t, st.Pool, testApprover)
 			var p requests.PendingRequest
 			m.Judge = func(pending requests.PendingRequest) { p = pending }
-			signed, err := record.Sign(key, m.Audience, []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: keyName, Actions: []string{"inject"}}}, "ACME-12 needs this token", "", new(600), time.Now())
+			signed, err := record.Sign(key, m.Audience, []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: keyName, Actions: []string{"inject"}}}, testIssue+" needs this token", "", new(600), time.Now())
 			if err != nil {
 				t.Fatal(err)
 			}

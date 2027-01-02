@@ -125,7 +125,7 @@ func judgeReads(issue, ask string) map[string]string {
 		"GET /api/v1/issues/{key}/artifacts/{slug}/text": "/api/v1/issues/" + issue + "/artifacts/spec/text",
 		"GET /api/v1/asks/{id}":                          "/api/v1/asks/" + ask,
 		"GET /api/v2/issues/{key}":                       brokerIssuePath(issue),
-		"GET /api/v2/issues/{key}/artifacts":             brokerSpecPath(issue),
+		"GET /api/v2/issues/{key}/artifacts":             "/api/v2/issues/" + issue + "/artifacts?slug=spec&include=text",
 		"GET /api/v2/asks/{id}":                          brokerAskPath(ask),
 	}
 }
