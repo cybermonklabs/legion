@@ -359,7 +359,10 @@ export function openSavedCards(setup: SavedCardsSetup): SavedCards {
       return (await Promise.all(ended)).flat();
     },
     async close() {
-      await Promise.allSettled([lines.close(), ...[...open].map(({ placed }) => placed?.takeBack())]);
+      await Promise.allSettled([
+        lines.close(),
+        ...[...open].map(({ placed }) => placed?.takeBack()),
+      ]);
     },
   };
 }

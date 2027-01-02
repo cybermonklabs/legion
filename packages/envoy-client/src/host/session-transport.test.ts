@@ -13,12 +13,7 @@ import { encodeProjectRecord } from "../project-record";
 import { createNativeRegistry, type NativeRegistry } from "./native-registry";
 import type { RecordRuntime } from "./record-runtime";
 import type { Binding } from "./records";
-import {
-  movedDebt,
-  type NativeSessionPayload,
-  PATH_LOSS,
-  replacedChain,
-} from "./records-native";
+import { movedDebt, type NativeSessionPayload, PATH_LOSS, replacedChain } from "./records-native";
 import { BINDING, T0 } from "./records-test-fixtures";
 import type { SessionGiven, SessionMailOpening } from "./session-mail";
 import {
