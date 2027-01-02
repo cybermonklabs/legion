@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -93,11 +92,11 @@ func (r *roomRendering) insertedItems(view *crdt.ApplyView, pending []guardedRan
 	view.EachInserted(func(item crdt.InsertedItem) bool {
 		r.paths.limitItems.Add(1)
 		share, size := edit.clients[item.ID.Client], insertedBytes(item)
-		share.all += size
+		share.all += size + nameBytes(item.Type)
 		if mark := repeatedMark(item); mark != nil {
 			edit.different.add(mark.Key, mark.Val)
 			share.repeating += size
-		} else if isBlockID(item, size) {
+		} else if isBlockID(item.Key, size) {
 			share.repeating += size
 		}
 		edit.clients[item.ID.Client] = share
@@ -151,7 +150,7 @@ func measureBlock(view *crdt.ApplyView, block crdt.SharedType, edit *insertedIDs
 					edit.withheld += measureBlock(view, last, nil)
 					continue
 				}
-				edit.add(id.Client, 1, 1)
+				edit.add(id.Client, 1, 1+nameBytes(last))
 			}
 		}
 		switch node := last.(type) {
@@ -182,17 +181,27 @@ func measureAttributes(view *crdt.ApplyView, node *crdt.YXmlElement, edit *inser
 	text := 0
 	for key, value := range view.XMLAttributes(node) {
 		size := shownAttributeBytes(node.NodeName, key, value)
-		if size == 0 {
+		if size == 0 || key == "linkTitle" && !linked(view, node) {
 			continue
 		}
 		if held, ok := value.(string); ok {
 			text += len(held)
 		}
 		if client, ok := written[key]; ok {
-			edit.add(client, size, len(key)+jsonBytes(value))
+			shown := len(key) + jsonBytes(value)
+			if isBlockID(key, shown) {
+				shown = 0
+			}
+			edit.add(client, size, shown)
 		}
 	}
 	return text
+}
+
+func linked(view *crdt.ApplyView, image *crdt.YXmlElement) bool {
+	link, _ := view.XMLAttribute(image, "link")
+	target, _ := link.(string)
+	return target != ""
 }
 
 type waitingMark struct {
@@ -289,13 +298,8 @@ var shownAttributes = map[string][]string{
 	"footnote_reference":  {"label"},
 }
 
-func markType(mark string) string {
-	typ, _, _ := strings.Cut(mark, "--")
-	return typ
-}
-
 func shownMarkBytes(mark string, value any) int {
-	typ := markType(mark)
+	typ := pmdoc.MarkTypeOf(mark)
 	fields, shown := shownMarks[typ]
 	if !shown {
 		return 0
@@ -314,7 +318,7 @@ func unshownFieldBytes(mark string, value any) int {
 	size := 0
 	held, _ := value.(map[string]any)
 	for field, content := range held {
-		if _, text := content.(string); !text || !slices.Contains(shownMarks[markType(mark)], field) {
+		if _, text := content.(string); !text || !slices.Contains(shownMarks[pmdoc.MarkTypeOf(mark)], field) {
 			size += len(field) + jsonBytes(content)
 		}
 	}
@@ -337,11 +341,23 @@ func shownAttributeBytes(node, key string, value any) int {
 	return len(text)
 }
 
+const unmeasuredName = maxHiddenInsertBytes + 1
+
+func nameBytes(kind crdt.SharedType) int {
+	switch kind := kind.(type) {
+	case *crdt.YXmlElement:
+		return len(kind.NodeName)
+	case nil, *crdt.YXmlText, *crdt.YXmlFragment, *crdt.YText, *crdt.YMap, *crdt.YArray:
+		return 0
+	}
+	return unmeasuredName
+}
+
 func insertedBytes(item crdt.InsertedItem) int {
 	size := len(item.Key)
 	switch content := item.Content.(type) {
 	case *crdt.ContentDeleted:
-		return 0
+		return size
 	case *crdt.ContentString:
 		return size + len(content.Str)
 	case *crdt.ContentFormat:

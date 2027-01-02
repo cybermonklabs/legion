@@ -304,7 +304,7 @@ func (s *Service) refuseWholeMessage(room string, judge *roomRendering, check fu
 		items := slices.Concat(refused.Items, firstClocks(message.ranges))
 		judge.messages.mu.Unlock()
 		stored := s.refuseMessages(room, judge, judge.refusedBy(refused.Items, message),
-			refusalDecision{items: refused.Items, cause: refused, applied: clocksBefore(view)})
+			refusalDecision{items: refused.Items, cause: refused, applied: clocksBefore(view), sender: judge.instance.senderOf(origin)})
 		return &crdt.RefusedItemsError{Items: items, Cause: &decidedRefusal{error: refused.Cause, stored: stored}}
 	}
 }
@@ -348,6 +348,16 @@ func (r *roomRendering) refusedBy(items []crdt.ID, message *waitingMessage) []*w
 		})
 	}
 	return refused
+}
+
+func (r *roomRendering) waitingRanges() [][]guardedRange {
+	r.messages.mu.Lock()
+	defer r.messages.mu.Unlock()
+	waiting := make([][]guardedRange, len(r.messages.waiting))
+	for index, message := range r.messages.waiting {
+		waiting[index] = slices.Clone(message.ranges)
+	}
+	return waiting
 }
 
 func (s *Service) refuseMessages(room string, judge *roomRendering, messages []*waitingMessage, decision refusalDecision) <-chan error {

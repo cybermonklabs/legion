@@ -21,6 +21,33 @@ type refusalDecision struct {
 	rest     []guardedRange
 	waits    map[crdt.ID][]guardedRange
 	applied  crdt.StateVector
+	repeats  []guardedRange
+	sender   *schemaAdmission
+}
+
+func itemsBesideWaiting(repeats []guardedRange, holds crdt.StateVector, waiting [][]guardedRange) []crdt.ID {
+	kept := make(crdt.StateVector, len(holds))
+	maps.Copy(kept, holds)
+	for {
+		items, split := firstClocks(rangesFrom(repeats, kept)), false
+		from := refusedClocks(items)
+		for _, ranges := range waiting {
+			if !takesAPart(from, repeats, ranges) {
+				continue
+			}
+			for _, span := range ranges {
+				kept[span.client] = max(kept[span.client], span.clock+span.length)
+			}
+			split = true
+		}
+		if !split {
+			return items
+		}
+	}
+}
+
+func takesAPart(from map[crdt.ClientID]uint64, repeats, waiting []guardedRange) bool {
+	return anyRefused(from, waiting) && len(withoutRanges(waiting, commonRanges(repeats, refusedRanges(from)))) > 0
 }
 
 func (d refusalDecision) refused(messages []waitingMessage, landed crdt.StateVector) map[crdt.ClientID]uint64 {
@@ -149,6 +176,9 @@ func (p *PgVersioned) refuseDecided(ctx context.Context, room string, decision r
 	if err := lockDocumentRoom(ctx, tx, room); err != nil {
 		return storedRefusal{}, err
 	}
+	if err := checkSocketProjectAccess(ctx, tx, room, nil, []BrowserUpdate{{admission: decision.sender}}); err != nil {
+		return storedRefusal{}, err
+	}
 	_, known, err := readRefusedSuffixes(ctx, tx, room)
 	if err != nil {
 		return storedRefusal{}, err
@@ -168,7 +198,16 @@ func (p *PgVersioned) refuseDecided(ctx context.Context, room string, decision r
 	if err != nil {
 		return storedRefusal{}, err
 	}
+	older := slices.Clone(waiting)
 	from := decision.refused(waiting, landedClocks(held))
+	if decision.repeats != nil {
+		for _, message := range older {
+			if takesAPart(from, decision.repeats, rangesFrom(message.ranges, decision.applied)) {
+				return storedRefusal{}, fmt.Errorf("%w: room %s refuses a message that repeats a part of document update %d, which waits and which the room has not read",
+					ErrRoomBehindHead, room, message.version)
+			}
+		}
+	}
 	var won []crdt.ID
 	for _, client := range slices.Sorted(maps.Keys(from)) {
 		clock, why := max(from[client], heldClock(held, client)), withThem
