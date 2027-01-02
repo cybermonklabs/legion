@@ -33,8 +33,8 @@ func TestUnderAnEnforcingFrontAWorkloadPrincipalsGoogleCallerTokenIsRefused(t *t
 	enforcing := callerVerifier{issuer: issuer.URL(), tokens: verifier, front: workloadFront(t)}
 	_, err := enforcing.VerifyCaller(context.Background(), token(workloadAccount))
 	var none *identity.NoAccountError
-	if !errors.As(err, &none) || !strings.Contains(none.Reason, workloadAccount) || none.Brief != workloadPrincipalCaller {
-		t.Errorf("VerifyCaller(a workload principal's Google identity token, under enforce) = %v, want a NoAccountError naming the account", err)
+	if !errors.As(err, &none) || none.Reason != workloadPrincipalReason || none.Brief != workloadPrincipalCaller {
+		t.Errorf("VerifyCaller(a workload principal's Google identity token, under enforce) = %v, want the workload principal's NoAccountError", err)
 	}
 	if got, err := enforcing.VerifyCaller(context.Background(), token(strings.ToUpper(workloadAccount[:1])+workloadAccount[1:])); !errors.As(err, &none) {
 		t.Errorf("VerifyCaller(a workload principal's token in another case) = %+v, %v; want it refused", got, err)
