@@ -775,7 +775,7 @@ func TestAReleasedTemplateMovesASuspendedActorToTheCurrentTemplate(t *testing.T)
 // A release leaves a running actor on its template, and the actor's next suspend moves it to the
 // released template, which its next resume boots.
 func TestARunningActorMovesToTheReleasedTemplateAtItsNextSuspend(t *testing.T) {
-	g, owners, _ := newRecoveryRig(t)
+	g, owners, _ := newRecoveryRig(t, func(o *Options) { o.OwnJobWaits = func(string) bool { return false } })
 	actor := spawnTester(t, g, owners)
 	g.r.actors.IssueTemplate, g.r.actors.IssueColdTemplate = releasedTemplate, releasedColdTemplate
 	from := len(g.callLog())
