@@ -180,16 +180,32 @@ func (w *workflowRuntime) missedStopBefore(recorded record.Issue, events []json.
 	return intake.StoppedBetween(events, recorded.LastDispatchSeq, move)
 }
 
+func listingLogThrough(key string, events []json.RawMessage, through int64) ([]json.RawMessage, error) {
+	for i, raw := range events {
+		var position struct {
+			Seq int64 `json:"seq"`
+		}
+		if err := json.Unmarshal(raw, &position); err != nil {
+			return nil, &dispatch.EventLogError{Event: i + 1, Err: fmt.Errorf("read the sequence of event %d of %s through %d: %w", i+1, key, through, err)}
+		}
+		if position.Seq > through {
+			return events[:i], nil
+		}
+	}
+	return events, nil
+}
+
 func stopsAfterTodo(recorded record.Issue, events []json.RawMessage, move, upTo int64) ([]intake.IssueHint, error) {
+	events, err := listingLogThrough(recorded.Key, events, upTo)
+	if err != nil {
+		return nil, err
+	}
 	var todo *intake.IssueHint
 	var replay []intake.IssueHint
 	for i, raw := range events {
 		var head dispatch.Event
 		if err := json.Unmarshal(raw, &head); err != nil {
 			return nil, fmt.Errorf("read event %d of %d of %s for the stops after its todo at %d: %w", i+1, len(events), recorded.Key, move, err)
-		}
-		if head.Seq > upTo {
-			break
 		}
 		switch {
 		case head.Seq == move && move > recorded.LastDispatchSeq:
@@ -211,7 +227,7 @@ func stopsAfterTodo(recorded record.Issue, events []json.RawMessage, move, upTo 
 }
 
 // todoOutdatesStops answers whether a re-admission at the issue's move back to todo at seq may
-// outdate each stop notice (issue.stopped) in its event log after the record and below that move.
+// outdate an inherited stop notice or the root's own stop in its unread event log.
 // The listing records that move as the re-admission's sequence (TodoMoveSeq, then ReadmittedSeq),
 // and settleStopReached refuses a notice below it on the sequence alone. So the move must carry the
 // authority the workflow asks of a todo that resumes a stopped issue (workflow.StoppedTodoEvent: a
@@ -220,6 +236,15 @@ func stopsAfterTodo(recorded record.Issue, events []json.RawMessage, move, upTo 
 // asked for answers no here: the listing re-admits nothing and reads the issue again, and the stop
 // and the todo each apply on their own events.
 func (w *workflowRuntime) todoOutdatesStops(recorded record.Issue, events []json.RawMessage, seq int64) (bool, error) {
+	events, err := listingLogThrough(recorded.Key, events, seq)
+	if err != nil {
+		return false, err
+	}
+	root := claim.IsTreeRoot(recorded.Key, recorded.Tree)
+	status, labeled := recorded.DispatchStatus, recorded.HandedOver
+	if status == "" {
+		status = recorded.Status
+	}
 	var stoppedBy string
 	var move *intake.DispatchIssue
 	for i, raw := range events {
@@ -227,7 +252,7 @@ func (w *workflowRuntime) todoOutdatesStops(recorded record.Issue, events []json
 		if err := json.Unmarshal(raw, &head); err != nil {
 			return false, fmt.Errorf("read event %d of %d of %s for the stops before its todo at %d: %w", i+1, len(events), recorded.Key, seq, err)
 		}
-		if head.Seq <= recorded.LastDispatchSeq || head.Seq > seq {
+		if head.Seq <= recorded.LastDispatchSeq {
 			continue
 		}
 		if head.Seq == seq {
@@ -238,7 +263,28 @@ func (w *workflowRuntime) todoOutdatesStops(recorded record.Issue, events []json
 			move = entries[0].issue
 			continue
 		}
-		if head.Type != intake.StopReachedEventType || stoppedBy != "" {
+		if stoppedBy != "" {
+			continue
+		}
+		if root && head.Type == "issue.closed" {
+			status = record.DoneStatus
+			continue
+		}
+		if root && head.Type == "issue.updated" {
+			fact, _, err := intake.DecodeDispatchEvent(w.dispatchProject, recorded.Key, raw)
+			if err != nil {
+				return false, fmt.Errorf("decode the issue event at %d of %s before its todo at %d: %w", head.Seq, recorded.Key, seq, err)
+			}
+			if issue, ok := fact.(intake.DispatchIssue); ok {
+				enteredPark := issue.StatusChanged && intake.TaskIssueParked(issue.Status) && !intake.TaskIssueParked(status)
+				if labeled && !issue.HandedOver || enteredPark && (labeled || issue.HandedOver) {
+					stoppedBy = recorded.Key
+				}
+				status, labeled = issue.Status, issue.HandedOver
+			}
+			continue
+		}
+		if head.Type != intake.StopReachedEventType {
 			continue
 		}
 		fact, _, err := intake.DecodeDispatchEvent(w.dispatchProject, recorded.Key, raw)

@@ -524,7 +524,7 @@ func (r *reader) issues(read *storedKeys) {
 			{"NewestRunRetro", func(ctx context.Context, tx pgx.Tx) error { return got(s.NewestRunRetro(ctx, tx, key)) }},
 			{"NewestRetroAfterClose", func(ctx context.Context, tx pgx.Tx) error { return got(s.NewestRetroAfterClose(ctx, tx, key)) }},
 			{"OpenRetrosOfIssue", func(ctx context.Context, tx pgx.Tx) error { return got(s.OpenRetrosOfIssue(ctx, tx, key)) }},
-			{"PersonHandoverPending", func(ctx context.Context, tx pgx.Tx) error { return got(s.PersonHandoverPending(ctx, tx, key)) }},
+			{"PersonHandoverPending", func(ctx context.Context, tx pgx.Tx) error { return got(s.PersonHandoverPending(ctx, tx, key, 0)) }},
 			{"HasDispatchChildren", func(ctx context.Context, tx pgx.Tx) error { return got(s.HasDispatchChildren(ctx, tx, key)) }},
 			{"DispatchClaim", func(ctx context.Context, tx pgx.Tx) error { return got(s.DispatchClaim(ctx, tx, key)) }},
 			{"DispatchIssueApplied", func(ctx context.Context, tx pgx.Tx) error { return got(s.DispatchIssueApplied(ctx, tx, key)) }},

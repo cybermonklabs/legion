@@ -49,6 +49,20 @@ func TestUnobservedTaskCloseRequiresTheStoredVerifiedRootClosure(t *testing.T) {
 	}
 }
 
+func TestTodoPeriodWithoutProofIgnoresEventsAfterTheListing(t *testing.T) {
+	t.Parallel()
+	events := []json.RawMessage{
+		issueLogEvent(3, "issue.created", "user"),
+		json.RawMessage(`{"seq":4,"type":17}`),
+	}
+	if got, err := TodoPeriodOpenedUpTo(events, 3); err != nil || got != 0 {
+		t.Errorf("Todo period through 3 = %d, %v, want no proven Todo move", got, err)
+	}
+	if _, err := TodoPeriodOpenedUpTo(events, 4); err == nil {
+		t.Error("Todo period through 4 accepted a malformed event in the listing")
+	}
+}
+
 func TestVerifiedTaskChildClosureRequiresItsStoredStatusEvent(t *testing.T) {
 	at := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	const verified = `{"id":115,"seq":15,"type":"issue.closed","issue_key":"ACME-2","created_at":"2026-12-10T12:00:00Z","actor":{"kind":"session","id":"legion-daemon:ACME"},"payload":{"key":"ACME-2","parent":"ACME-1","status":"done","closed_at":"2026-12-10T12:00:00Z","close":{"disposition":"verified","request_id":"a45df778-7cbd-44bf-88a8-904d3f019d26"}}}`

@@ -84,6 +84,72 @@ func TestANativeListingReadmitsARootOnlyOnATodoThatMayOutdateTheStopBeforeIt(t *
 	}
 }
 
+func TestANativeListingDoesNotReadmitARootOnAnUnauthorizedTodoAfterItsOwnPark(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		mover    dispatch.Actor
+		readmits bool
+		unlabels bool
+	}{
+		{name: "daemon Todo", mover: dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(nativeReadmitKey)}},
+		{name: "direct person Todo", mover: nativeReadmitPerson, readmits: true},
+		{name: "controller Todo after removing the legion label", mover: nativeReadmitController, unlabels: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stop := nativeStatusMove(nativeReadmitKey, nativeReadmitEarlySeq, nativeReadmitPerson, "backlog", nil)
+			var moveFields map[string]any
+			if tc.unlabels {
+				stop = nativeStatusMove(nativeReadmitKey, nativeReadmitEarlySeq, nativeReadmitPerson, record.DoneStatus,
+					map[string]any{"labels": []string{}, "changed": []string{"labels"}, "legion_label_change": "removed"})
+				moveFields = nativeReadmitControllerFields()
+				moveFields["changed"] = []string{"status", "labels"}
+				moveFields["legion_label_change"] = "added"
+			}
+			r := newNativeReadmitRig(t, []json.RawMessage{
+				stop,
+				nativeStatusMove(nativeReadmitKey, nativeReadmitMoveSeq, tc.mover, "todo", moveFields),
+				nativeReadmitNote(nativeReadmitListedSeq),
+			}, nil)
+			r.list()
+			got := r.issue()
+			if tc.readmits {
+				r.requireReadmitted(got)
+				return
+			}
+			if got.Generation != 1 || got.ReadmittedSeq != 0 || record.InWorkflow(got) {
+				t.Fatalf("listing resumed the root at revision %d, generation %d past its own unread stop; want generation 1 held out of the workflow",
+					got.ReadmittedSeq, got.Generation)
+			}
+			if owed := r.readOwed(); owed != nativeReadmitListedSeq {
+				t.Fatalf("the issue worker owes revision %d after the listing, want %d", owed, nativeReadmitListedSeq)
+			}
+		})
+	}
+}
+
+func TestAListingTodoProofIgnoresEventFieldsAfterItsRevision(t *testing.T) {
+	t.Parallel()
+	recorded := record.Issue{Key: nativeReadmitKey, Tree: nativeReadmitKey, Project: "LEGION",
+		Phase: phase.Done, Status: record.DoneStatus, HandedOver: true, LastDispatchSeq: 1}
+	events := []json.RawMessage{
+		nativeReadmitStop(2, 14),
+		nativeStatusMove(nativeReadmitKey, 3, nativeReadmitPerson, "todo", nil),
+		json.RawMessage(`{"seq":4,"type":17}`),
+	}
+	w := &workflowRuntime{dispatchProject: "LEGION"}
+	if resumes, err := w.todoOutdatesStops(recorded, events, 3); err != nil || !resumes {
+		t.Errorf("the person's Todo at 3 must outdate the known stop: resumes = %t, err = %v", resumes, err)
+	}
+	if replay, err := stopsAfterTodo(recorded, events, 3, 3); err != nil || len(replay) != 0 {
+		t.Errorf("the listing at 3 must ignore event 4: replay = %+v, err = %v", replay, err)
+	}
+	if _, err := stopsAfterTodo(recorded, events, 3, 4); err == nil {
+		t.Error("the listing at 4 accepted the malformed event at its own revision")
+	}
+}
+
 // TestAListingTodoOutdatesAStopBeforeItOnlyWithTheAuthorityToResumeIt is todoOutdatesStops on its
 // own: a stop notice after the record and below the move back to todo is outdated only by a todo
 // that resumes a stopped issue (workflow.StoppedTodoEvent): a person's move, or the controller's
@@ -134,6 +200,27 @@ func TestAListingTodoOutdatesAStopBeforeItOnlyWithTheAuthorityToResumeIt(t *test
 				t.Fatalf("todoOutdatesStops(%s at %d, todo at 3) = %t, %v; want %t", recorded.Key, recorded.LastDispatchSeq, got, err, tc.want)
 			}
 		})
+	}
+}
+
+func TestAListingTreatsReopeningAClosedRootIntoBacklogAsAnotherStop(t *testing.T) {
+	t.Parallel()
+	const root = nativeReadmitKey
+	recorded := record.Issue{Key: root, Tree: root, Project: "LEGION", Phase: phase.Done,
+		Status: "backlog", DispatchStatus: "backlog", LastDispatchSeq: 1, HandedOver: true}
+	log := []json.RawMessage{
+		issueEvent(root, 2, "issue.closed", nativeReadmitPerson,
+			map[string]any{"key": root, "status": record.DoneStatus, "labels": []string{dispatch.LegionLabel}}),
+		nativeStatusMove(root, 3, nativeReadmitPerson, "backlog", map[string]any{"changed": []string{"status", "closed_at"}}),
+		nativeStatusMove(root, 4, nativeReadmitController, "todo", nativeReadmitControllerFields()),
+	}
+	w := &workflowRuntime{dispatchProject: "LEGION"}
+	if allowed, err := w.todoOutdatesStops(recorded, log, 4); err != nil || allowed {
+		t.Fatalf("the controller's Todo after a close and a new park outruns the stop = %t, error = %v", allowed, err)
+	}
+	log[2] = nativeStatusMove(root, 4, nativeReadmitPerson, "todo", nil)
+	if allowed, err := w.todoOutdatesStops(recorded, log, 4); err != nil || !allowed {
+		t.Fatalf("the person's Todo after a close and a new park resumes the root = %t, error = %v", allowed, err)
 	}
 }
 

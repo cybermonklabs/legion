@@ -3,6 +3,7 @@ package intake
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -201,12 +202,9 @@ func TodoPeriodOpenedUpTo(events []json.RawMessage, upTo int64) (int64, error) {
 		}
 		return 0, err
 	}
-	for event, err := range walkIssueEvents(events) {
+	for event, err := range walkIssueEventsWhere(events, &eventBounds{after: math.MinInt64, upTo: upTo}) {
 		if err != nil {
 			return 0, err
-		}
-		if event.Seq > upTo {
-			break
 		}
 		if event.Type == issueCreatedType && event.Status == "todo" {
 			return event.Seq, nil
@@ -272,17 +270,24 @@ func (a DispatchArtifact) NeedsEventLog() bool {
 }
 
 func (a DispatchArtifact) WithStatusChange(events []json.RawMessage) (DispatchArtifact, error) {
-	changed, err := statusChangedAfter(events, a.Mark.Seq)
+	through := int64(math.MaxInt64)
+	if a.Issue != nil && a.Issue.LastSeq > 0 {
+		through = a.Issue.LastSeq
+	}
+	changed, err := statusChangedAfter(events, a.Mark.Seq, through)
 	if err != nil {
 		return a, err
 	}
 	a.StatusChangedSeq = changed
-	return a, nil
+	if a.StatusChangedSeq == 0 && a.MayQueueHandover() {
+		a.HandoverStopSeq, err = HandoverStopAt(events, through)
+	}
+	return a, err
 }
 
-func statusChangedAfter(events []json.RawMessage, seq int64) (int64, error) {
+func statusChangedAfter(events []json.RawMessage, seq, through int64) (int64, error) {
 	status, known := "", false
-	for event, err := range walkIssueEvents(events) {
+	for event, err := range walkIssueEventsWhere(events, &eventBounds{after: math.MinInt64, upTo: through}) {
 		if err != nil {
 			return 0, err
 		}

@@ -989,6 +989,12 @@ func (e *statusWriteFailure) Error() string { return e.err.Error() }
 
 func (e *statusWriteFailure) Unwrap() error { return e.err }
 
+type statusReadFailure struct{ err error }
+
+func (e *statusReadFailure) Error() string { return e.err.Error() }
+
+func (e *statusReadFailure) Unwrap() error { return e.err }
+
 func statusWriteRefused(issue string, payload record.StatusWrite, cause error, wrote statusWrites) record.Notice {
 	told := fmt.Sprintf("Dispatch refused a write Legion was making on %s and the daemon will not make it again. Dispatch answered: %s.", issue, storetext.FarSideError(cause.Error()))
 	if wrote.status {
@@ -1184,6 +1190,10 @@ func noticeFailsForItself(row record.OutboxRow, err error) bool {
 }
 
 func permanentRefusal(row record.OutboxRow, err error) bool {
+	var readFailure *statusReadFailure
+	if errors.As(err, &readFailure) {
+		return false
+	}
 	if messageRefused(row.Kind, err) {
 		return true
 	}
@@ -1566,7 +1576,7 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 	if payload.Kind == record.CloseStatusRow {
 		return r.requestVerifiedClose(ctx, row, payload)
 	}
-	issue, err := r.readIssueForStatus(ctx, row, payload.Status)
+	issue, err := r.readIssueForStatus(ctx, row, payload)
 	if err != nil {
 		return fmt.Errorf("read Dispatch issue %s before status write: %w", row.Issue, err)
 	}
@@ -1592,7 +1602,7 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 			}
 			refused = err
 		}
-		if issue, err = r.readIssueForStatus(ctx, row, payload.Status); err != nil {
+		if issue, err = r.readIssueForStatus(ctx, row, payload); err != nil {
 			return fmt.Errorf("read Dispatch issue %s after posting the reason of its status write: %w", row.Issue, err)
 		}
 	}
@@ -1843,7 +1853,7 @@ func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload 
 		if err != nil || !changed {
 			return err
 		}
-		if read, err = r.readIssueForStatus(ctx, row, payload.Status); err != nil {
+		if read, err = r.readIssueForStatus(ctx, row, payload); err != nil {
 			return fmt.Errorf("read Dispatch issue %s again after it changed under the status write: %w", row.Issue, err)
 		}
 		if read.Status == payload.Status {
@@ -1920,11 +1930,11 @@ func (r *outbox) patchStatus(ctx context.Context, row record.OutboxRow, payload 
 		}
 	}
 	person := ""
-	if payload.Kind == record.PersonHandoverStatusRow && payload.ApprovalSeq > 0 {
+	if payload.Kind == record.PersonHandoverStatusRow && (payload.ApprovalSeq != 0 || payload.ObservedStatus != "triage") {
 		var err error
 		person, err = r.handoverApprover(ctx, row, payload.ApprovalSeq, read)
 		if err != nil {
-			return false, err
+			return false, &statusReadFailure{err: err}
 		}
 		if person == "" {
 			r.log.Info("outbox: the approval no longer authorizes the handover", "row", row.ID, "issue", row.Issue, "approval", payload.ApprovalSeq)
@@ -1972,12 +1982,15 @@ func (r *outbox) landUnkeyedWrite(ctx context.Context, asker record.OwnWriteAske
 	return nil
 }
 
-func (r *outbox) readIssueForStatus(ctx context.Context, row record.OutboxRow, status string) (dispatch.Issue, error) {
+func (r *outbox) readIssueForStatus(ctx context.Context, row record.OutboxRow, payload record.StatusWrite) (dispatch.Issue, error) {
 	issue, err := r.dispatch.IssueRow(ctx, row.Issue)
-	if err != nil || issue.Status != status {
+	if err != nil && payload.Kind == record.PersonHandoverStatusRow {
+		return issue, &statusReadFailure{err: err}
+	}
+	if err != nil || issue.Status != payload.Status {
 		return issue, err
 	}
-	return issue, r.landEarlierReadings(ctx, row, status, issue.LastSeq)
+	return issue, r.landEarlierReadings(ctx, row, payload.Status, issue.LastSeq)
 }
 
 func (r *outbox) earlierReadings(ctx context.Context, row record.OutboxRow, status string, below int64) ([]record.OwnWriteAsker, error) {
@@ -1994,7 +2007,9 @@ func (r *outbox) earlierReadings(ctx context.Context, row record.OutboxRow, stat
 		return nil, fmt.Errorf("read the earlier status writes of %s below sequence %d: %w", row.Issue, below, err)
 	}
 	return slices.DeleteFunc(earlier, func(asker record.OwnWriteAsker) bool {
-		return (asker.Operation != operation && !strings.HasPrefix(asker.Operation, operation+":")) || asker.Status != status
+		sameOperation := asker.Operation == operation ||
+			asker.Requester == record.RequesterPerson && asker.Operation == fmt.Sprintf("%s:%d", operation, asker.ReadingSeq)
+		return !sameOperation || asker.Status != status
 	}), nil
 }
 
@@ -2157,24 +2172,32 @@ func (r *outbox) handoverApprover(ctx context.Context, row record.OutboxRow, seq
 	if seq > read.LastSeq {
 		return "", fmt.Errorf("read %s at sequence %d before applying its approval at %d", row.Issue, read.LastSeq, seq)
 	}
-	events, err := r.dispatch.EventsAfter(ctx, row.Issue, seq-1)
-	if err != nil {
-		return "", fmt.Errorf("read the approval of %s at sequence %d: %w", row.Issue, seq, err)
-	}
-	if len(events) == 0 || read.PrimaryArtifactID == "" {
+	if read.PrimaryArtifactID == "" || read.LastSeq < 1 || seq < 0 {
 		return "", nil
 	}
-	fact, _, err := intake.DecodeDispatchEvent(r.dispatchProject, row.Issue, events[0])
-	if err != nil {
+	var events []json.RawMessage
+	if err := dispatch.EachEventBetween(ctx, r.dispatch, row.Issue, max(0, seq-1), read.LastSeq, func(_ int64, raw json.RawMessage) (bool, error) {
+		events = append(events, raw)
+		return true, nil
+	}); err != nil {
+		return "", fmt.Errorf("read the approval history of %s before its handover: %w", row.Issue, err)
+	}
+	approval, later, err := intake.LatestArtifactReviewThrough(r.dispatchProject, row.Issue, read.PrimaryArtifactID, events, read.LastSeq)
+	if err != nil || !approval.PersonApproval() || seq > 0 && approval.Mark.Seq != seq {
 		return "", err
 	}
-	approval, ok := fact.(intake.DispatchArtifact)
-	if !ok || approval.Mark.Seq != seq || approval.ArtifactID != read.PrimaryArtifactID || !approval.PersonApproval() {
-		return "", nil
-	}
-	change, err := intake.NewestStatusChange(events[1:], read.LastSeq)
+	change, err := intake.NewestStatusChange(later, read.LastSeq)
 	if err != nil || change != nil {
 		return "", err
+	}
+	current, err := r.dispatch.Approval(ctx, approval.ArtifactID)
+	if err != nil {
+		return "", fmt.Errorf("read the current approval of %s before its handover: %w", row.Issue, err)
+	}
+	if current.Seq != 0 && current.Seq != approval.Mark.Seq ||
+		!current.Stands() || !current.ByPerson() || current.By != approval.Actor ||
+		current.ApprovedLatest() != approval.Version || current.CarriesVersion != nil {
+		return "", nil
 	}
 	return approval.Actor.ID, nil
 }

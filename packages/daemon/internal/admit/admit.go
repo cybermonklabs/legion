@@ -51,6 +51,7 @@ type Admission struct {
 	taskWorkNeedsSlot func(context.Context, dispatch.WorkflowSnapshot) (bool, error)
 	taskWaitOwned     func(context.Context, dispatch.WorkflowSnapshot) (bool, error)
 	taskGrantCurrent  func(context.Context, record.SlotReservation) (int64, error)
+	taskGrantReview   func(ctx context.Context, reservation record.SlotReservation, revision, personResume int64) (*record.ParkedDecision, error)
 	judgedTaskReads   atomic.Pointer[map[string]taskAdmissionRead]
 
 	mu                             sync.Mutex
@@ -135,6 +136,11 @@ func (a *Admission) UseTaskGrantFence(check func(context.Context, record.SlotRes
 	a.taskGrantCurrent = check
 }
 
+// UseTaskGrantReview reads the standing review before the checked root takes its slot.
+func (a *Admission) UseTaskGrantReview(read func(ctx context.Context, reservation record.SlotReservation, revision, personResume int64) (*record.ParkedDecision, error)) {
+	a.taskGrantReview = read
+}
+
 func (a *Admission) readsTaskAdmission(candidate record.LineEntry) bool {
 	return a.taskAdmission != nil &&
 		(candidate.Kind == record.LineQueuedRoot || candidate.Kind == record.LineFirstPhase ||
@@ -157,6 +163,7 @@ type taskAdmissionRead struct {
 	approved         bool
 	entryPlan        *dispatch.WorkflowPlan
 	canResumeInSlot  bool
+	personResume     int64
 	rereadsAsked     uint64
 	err              error
 }
@@ -217,12 +224,33 @@ func (a *Admission) ReadTaskAdmission(ctx context.Context, keys []string) contex
 			snapshot.Plan.ID == workflow.PlanID(key, uint64(snapshot.Plan.Generation)) {
 			entryPlan = snapshot.Plan
 		}
+		var personResume int64
+		if lifecycle := snapshot.Lifecycle; err == nil && lifecycle != nil && lifecycle.Holding == nil {
+			if resumed := lifecycle.Resumed; resumed != nil && resumed.Actor.Kind == "user" && resumed.Actor.ID != "" &&
+				resumed.ClearsSeq > 0 && resumed.ClearsSeq < resumed.Seq && resumed.Seq <= snapshot.Revision {
+				personResume = resumed.Seq
+			}
+		}
 		readings[key] = taskAdmissionRead{facts: snapshot.Admission, visibleBlockers: visible, revision: snapshot.Revision, status: snapshot.Status,
 			parent: parent, boundParent: boundParent, readyTaskWork: readyTaskWork, positionalPlan: positional, entryPlan: entryPlan, err: err,
 			ownsStandingWait: ownsWait, waitKnown: waitKnown, approved: err == nil && snapshot.Approval.Required && snapshot.Approval.Approved,
-			canResumeInSlot: snapshot.Open && snapshot.Labeled && inFlightStatus(snapshot.Status), rereadsAsked: rereadsAsked}
+			canResumeInSlot: snapshot.Open && snapshot.Labeled && inFlightStatus(snapshot.Status), personResume: personResume, rereadsAsked: rereadsAsked}
 	}
 	return context.WithValue(ctx, taskAdmissionReadKey{}, readings)
+}
+
+func (a *Admission) keepCheckedPrimaryReview(ctx context.Context, tx pgx.Tx, issue record.Issue, review record.ParkedDecision) error {
+	read, _ := taskAdmissionReadOf(ctx, issue.Key)
+	allowFirst := false
+	if resumed := issue.Readmitted(); resumed != nil && read.personResume > 0 &&
+		resumed.Seq == read.personResume && review.Seq > resumed.Seq {
+		gates, err := a.store.GatesOf(ctx, tx, issue.Key)
+		if err != nil {
+			return err
+		}
+		allowFirst = len(gates) == 0
+	}
+	return a.store.KeepPrimaryReview(ctx, tx, review, allowFirst)
 }
 
 func knownTaskAdmission(ctx context.Context, issue record.Issue) (taskAdmissionRead, bool) {
@@ -722,7 +750,7 @@ func (a *Admission) applyReread(ctx context.Context, tx pgx.Tx, reread map[strin
 }
 
 func (a *Admission) queuePersonHandover(ctx context.Context, tx pgx.Tx, key string, seq int64, observedStatus, source string) error {
-	pending, err := a.store.PersonHandoverPending(ctx, tx, key)
+	pending, err := a.store.PersonHandoverPending(ctx, tx, key, 0)
 	if err != nil || pending {
 		return err
 	}
@@ -1038,6 +1066,11 @@ func parentsFirst(summaries []intake.DispatchIssue) []intake.DispatchIssue {
 }
 
 func (a *Admission) putNewRoot(ctx context.Context, tx pgx.Tx, observation intake.DispatchIssue, logOrphan bool) error {
+	if observation.AdmissionStopSeq > 0 {
+		a.logOnCommit(ctx, "admission: the root is stopped in Dispatch and awaits a person's Todo",
+			"issue", observation.Key, "stop_seq", observation.AdmissionStopSeq, "dispatch_seq", observation.Seq)
+		return nil
+	}
 	resolution, err := a.engine.ResolveIssueRepository(observation)
 	if err != nil {
 		return fmt.Errorf("resolve the repository of %s: %w", observation.Key, err)
@@ -1081,6 +1114,11 @@ func (a *Admission) putNewRoot(ctx context.Context, tx pgx.Tx, observation intak
 	}
 	if err := a.engine.WriteIssue(ctx, tx, issue); err != nil {
 		return fmt.Errorf("record admitted root %s: %w", observation.Key, err)
+	}
+	if review := observation.AdmissionReview; review != nil {
+		if err := a.store.AddParkedDecision(ctx, tx, *review); err != nil {
+			return err
+		}
 	}
 	a.engine.HearRepository(ctx, issue.GitHubRepo)
 	if err := a.drawExperiments(ctx, tx, issue.Key, config.ExperimentIssue, observation.CreatedAt); err != nil {
@@ -2613,7 +2651,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err != nil {
 		return 0, nil, err
 	}
-	checked, _ := ctx.Value(taskGrantChecksKey{}).(map[string]int64)
+	checked, _ := ctx.Value(taskGrantChecksKey{}).(map[string]taskGrantCheck)
 	if err := a.observePendingRank(ctx, tx); err != nil {
 		return 0, nil, err
 	}
@@ -2830,10 +2868,11 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					continue
 				}
 			}
+			grant := checked[reservation.ID]
 			if reserved {
 				read, known := knownTaskAdmission(ctx, issue)
-				if !takes || !canonical || !known || read.err != nil || checked[reservation.ID] <= 0 ||
-					read.revision != checked[reservation.ID] ||
+				if !takes || !canonical || !known || read.err != nil || grant.revision <= 0 ||
+					read.revision != grant.revision || candidate.Kind == record.LineQueuedRoot && grant.reviewUnread ||
 					(reservation.MoveToActive && (read.status != "in_progress" || !read.canResumeInSlot)) {
 					moves.pass(candidate, place, record.PassedHeldKey)
 					continue
@@ -3014,6 +3053,11 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				}
 				opened = opened || facts.MembersEnter(issue.Tree)
 			case record.LineQueuedRoot:
+				if reserved && grant.review != nil {
+					if err := a.keepCheckedPrimaryReview(ctx, tx, issue, *grant.review); err != nil {
+						return admitted, released, err
+					}
+				}
 				carriedSlot := candidate.Holds && issue.HandedOverFrom != "" && issue.Phase == phase.Implementing
 				issue.Status = "in_progress"
 				issue.Ancestry = nil

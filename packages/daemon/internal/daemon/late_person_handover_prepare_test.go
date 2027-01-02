@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -49,6 +50,11 @@ func TestAnApprovalAppliedAfterThePersonParkedTheRootAgainQueuesNoHandover(t *te
 		{name: "no change of status after the approval queues the handover",
 			order: []intake.Fact{event(5, "icebox"), approval}, want: 1,
 			log: []json.RawMessage{issueEvent(1, "issue.created", "triage", key), issueEvent(5, "issue.updated", "icebox", key), approvalEvent,
+				issueEvent(11, "issue.updated", "icebox", key+", renamed")}},
+		{name: "the stop committed before the approval has not reached intake",
+			order: []intake.Fact{approval},
+			log: []json.RawMessage{issueEvent(1, "issue.created", "todo", key),
+				logEvent(5, "issue.updated", `{"key":"LEGION-755","status":"icebox","title":"LEGION-755","labels":["legion"],"changed":["status"]}`), approvalEvent,
 				issueEvent(11, "issue.updated", "icebox", key+", renamed")}},
 		{name: "the todo applies after the second park, then the approval",
 			order: []intake.Fact{event(5, "icebox"), event(11, "icebox"), event(10, "todo"), approval}, log: parkedAgain},
@@ -101,6 +107,57 @@ func TestAnApprovalAppliedAfterThePersonParkedTheRootAgainQueuesNoHandover(t *te
 			if handovers != tc.want {
 				t.Fatalf("the approval at sequence 9 queued %d person's handovers of %s, want %d (the prepared approval's StatusChangedSeq is %d)",
 					handovers, key, tc.want, preparedApproval.StatusChangedSeq)
+			}
+		})
+	}
+}
+
+func TestApprovalWithoutLocalRecordDoesNotQueueHandoverForStoppedRoot(t *testing.T) {
+	t.Parallel()
+	for _, wasRunnable := range []bool{false, true} {
+		name := "first handover"
+		if wasRunnable {
+			name = "unapplied stop"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newPersonHandoverRig(t, 1)
+			root := r.create(asPerson, "Review the filing schedule", nil)
+			if wasRunnable {
+				r.addLabel(root.Key, asPerson, dispatch.LegionLabel)
+				r.setStatus(root.Key, "todo")
+			}
+			r.setStatus(root.Key, "backlog")
+			if !wasRunnable {
+				r.addLabel(root.Key, asPerson, dispatch.LegionLabel)
+			}
+			r.approve(root.PrimaryArtifactID)
+			approved := r.newestEvent(root.Key, "artifact.approved", nil)
+			ctx := t.Context()
+			client := dispatch.New(r.baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, r.cfg.Project, nil))
+			raw, found, err := client.IssueEvent(ctx, root.Key, approved.ID)
+			if err != nil || !found {
+				t.Fatalf("read the committed approval: found=%t, err=%v", found, err)
+			}
+			decoded, _, err := intake.DecodeDispatchEvent(r.cfg.Project, root.Key, raw)
+			approval, ok := decoded.(intake.DispatchArtifact)
+			if err != nil || !ok || !approval.PersonApproval() {
+				t.Fatalf("decode the person's approval: %+v, %v", decoded, err)
+			}
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			work := &workflowRuntime{dispatch: client, dispatchProject: r.cfg.Project, pool: pool, records: records, log: quietLogger()}
+			approval, err = work.prepareArtifact(ctx, approval)
+			if err != nil {
+				t.Fatalf("prepare the person's approval: %v", err)
+			}
+			engine := workflow.New(records, workflow.Config{Project: r.cfg.Project, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+			applyFact(t, pool, "dispatch", approved.factID(), approval, engine)
+			rows := textRows(t, pool, `select payload::text from outbox where issue = $1 and kind = 'dispatch_status' and payload->>'kind' = 'person-handover'`, root.Key)
+			want := 1
+			if wasRunnable {
+				want = 0
+			}
+			if len(rows) != want {
+				t.Fatalf("approval %s queued %d status writes with no local record, want %d: %v", approved.factID(), len(rows), want, rows)
 			}
 		})
 	}

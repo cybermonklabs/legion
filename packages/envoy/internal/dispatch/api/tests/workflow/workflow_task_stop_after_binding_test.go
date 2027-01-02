@@ -5,6 +5,7 @@ package workflow_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"testing"
 
@@ -14,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 // TestAStopAfterALaunchIsBoundRefusesThatLaunchAfterTheIssueResumes holds a native task's bound
@@ -242,6 +245,132 @@ func TestACancelledCloseAfterALaunchIsBoundRefusesThatLaunchAfterTheIssueReopens
 	if after := issueTaskRows(t, rig); after != before {
 		t.Fatalf("the refused launch changed task rows:\nbefore %v\nafter  %v", before, after)
 	}
+}
+
+func TestVerifiedReopenRefusesThePreviousTaskLaunch(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer", "merges": false})
+	team := uuid.NewString()
+	worker := rig.Worker(t, "session-before-verified-close")
+	attempt := rig.Take(t, "work", team)
+	binding := rig.Confirm(t, attempt, team, worker)
+	run := "/runs/" + attempt + "/launches/"
+	path := run + "1?task=work"
+	asDaemon := func() *httptest.ResponseRecorder {
+		request := rig.RequestFor(t, http.MethodGet, path, rig.Daemon, nil)
+		request.Header.Set("X-Dispatch-Task-Session", worker.Token)
+		request.Header.Set("X-Dispatch-Task-Team", team)
+		request.Header.Set("X-Dispatch-Task-Binding", binding)
+		return rig.Serve(request)
+	}
+	apitest.WantStatus(t, "the bound worker gets its launch before the close", rig.Call(t, http.MethodGet, path, worker, nil), http.StatusOK)
+	apitest.WantStatus(t, "the daemon can assign the original launch", asDaemon(), http.StatusOK)
+
+	restoreTaskIssueClose(t, rig, model.IssueCloseVerified)
+	apitest.WantStatus(t, "the person reopens the verified close in Todo", rig.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
+		map[string]string{"status": "todo"}), http.StatusOK)
+
+	before := issueTaskRows(t, rig)
+	responses := []struct {
+		name     string
+		response *httptest.ResponseRecorder
+	}{
+		{"worker", rig.Call(t, http.MethodGet, path, worker, nil)},
+		{"daemon", asDaemon()},
+	}
+	for _, caller := range responses {
+		if caller.response.Code != http.StatusConflict || apitest.ResponseCode(t, caller.response) != "RUN_REPORT_CONFLICT" {
+			t.Errorf("%s's old launch answered HTTP %d %s, want RUN_REPORT_CONFLICT", caller.name, caller.response.Code, caller.response.Body)
+		}
+	}
+	if after := issueTaskRows(t, rig); after != before {
+		t.Fatalf("the refused lookups changed task rows:\nbefore %v\nafter  %v", before, after)
+	}
+
+	apitest.WantStatus(t, "retire the old binding after its process stops",
+		rig.Call(t, http.MethodDelete, run+"1?cancel=true", rig.Daemon, nil), http.StatusOK)
+	replacement := rig.Worker(t, "session-after-verified-reopen")
+	apitest.WantStatus(t, "bind a fresh launch after the verified reopen",
+		rig.Call(t, http.MethodPut, run+"2"+apitest.DurableReportBind, rig.Daemon, map[string]any{
+			"team_run": team, "session": replacement.Token, "binding_id": uuid.NewString(), "agent_key": replacement.Token,
+			"readiness_revision": rig.LaunchRevision(t, attempt),
+		}), http.StatusOK)
+	apitest.WantStatus(t, "the replacement worker gets its launch",
+		rig.Call(t, http.MethodGet, run+"2?task=work", replacement, nil), http.StatusOK)
+}
+
+func TestAVerifiedReopenFencesARetrospectiveBoundWhileClosed(t *testing.T) {
+	t.Parallel()
+	for _, disposition := range []string{model.IssueCloseVerified, model.IssueCloseOrdinary} {
+		t.Run(disposition, func(t *testing.T) {
+			t.Parallel()
+			f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("review"))
+			join := f.Take(t, "join", f.Team)
+			f.ReportJoin(t, join, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
+			review := f.Take(t, "review", f.Team)
+			reviewer := f.Worker(t, "session-retro-launch-reviewer")
+			f.ReportReview(t, review, f.ConfirmAt(t, review, reviewer, apitest.TaskWorkflowHead), reviewer, "pass")
+			slots := generatedRoleSlots(f.Workflow(t), "join", "review")
+			index := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == "retro" && slot.Ready })
+			if index < 0 {
+				t.Fatalf("the reviewed work did not yield a ready retrospective: %+v", slots)
+			}
+			slot := slots[index]
+			attempt := testserver.TakeGeneratedRolesTask(t, f, slot)
+			reopen := func() {
+				t.Helper()
+				apitest.WantStatus(t, "a person reopens the closed issue", f.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
+					map[string]string{"status": "todo"}), http.StatusOK)
+			}
+			if disposition == model.IssueCloseOrdinary {
+				restoreTaskIssueClose(t, f.TaskWorkflowRig, model.IssueCloseVerified)
+				reopen()
+			}
+			restoreTaskIssueClose(t, f.TaskWorkflowRig, disposition)
+			worker := f.Worker(t, "session-bound-while-closed")
+			binding := f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead)
+			path := "/runs/" + attempt + "/launches/1?task=" + url.QueryEscape(slot.Key)
+			asDaemon := func() *httptest.ResponseRecorder {
+				request := f.RequestFor(t, http.MethodGet, path, f.Daemon, nil)
+				request.Header.Set("X-Dispatch-Task-Session", worker.Token)
+				request.Header.Set("X-Dispatch-Task-Team", f.Team)
+				request.Header.Set("X-Dispatch-Task-Binding", binding)
+				return f.Serve(request)
+			}
+			apitest.WantStatus(t, "the worker can read the retrospective bound while closed", f.Call(t, http.MethodGet, path, worker, nil), http.StatusOK)
+			apitest.WantStatus(t, "the daemon can assign the retrospective bound while closed", asDaemon(), http.StatusOK)
+			reopen()
+			before := issueTaskRows(t, f.TaskWorkflowRig)
+			for _, result := range []struct {
+				caller   string
+				response *httptest.ResponseRecorder
+			}{{"worker", f.Call(t, http.MethodGet, path, worker, nil)}, {"daemon", asDaemon()}} {
+				if disposition == model.IssueCloseVerified {
+					if result.response.Code != http.StatusConflict || apitest.ResponseCode(t, result.response) != apicode.RunReportConflict.Name() {
+						t.Errorf("%s's launch after the verified reopen answered HTTP %d %s, want RUN_REPORT_CONFLICT",
+							result.caller, result.response.Code, result.response.Body)
+					}
+				} else {
+					apitest.WantStatus(t, result.caller+" can use a binding newer than the verified reopen", result.response, http.StatusOK)
+				}
+			}
+			if after := issueTaskRows(t, f.TaskWorkflowRig); after != before {
+				t.Fatalf("reading the retrospective launch changed task custody:\nbefore %v\nafter  %v", before, after)
+			}
+		})
+	}
+}
+
+func restoreTaskIssueClose(t *testing.T, rig testserver.TaskWorkflowRig, disposition string) {
+	t.Helper()
+	apitest.SeedExec(t, rig.Database, "restore the issue's close", `with closed as (
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		select key, last_seq + 1, 'issue.closed', jsonb_build_object('kind', 'session', 'id', $2::text),
+			jsonb_build_object('key', key, 'status', 'done', 'closed_at', now(),
+				'close', jsonb_build_object('disposition', $3::text, 'request_id', gen_random_uuid())), false
+		from issues where key = $1 returning seq
+	) update issues set status = 'done', closed_at = now(), last_seq = closed.seq from closed where key = $1`, rig.Issue.Key, rig.Daemon.Token, disposition)
 }
 
 func issueTaskRows(t *testing.T, rig testserver.TaskWorkflowRig) [3]string {

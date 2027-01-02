@@ -29,8 +29,8 @@ questions, approve the spec, and review the pull request. Everything happens in
    whole handover: your label is queued by the daemon, and the issue moves to `todo` itself. A new
    child under a parent of its own project needs the label and an explicit move to **`todo`** as
    well. To start an issue in `backlog` or `icebox`, set its status to **`todo`**.
-   When Legion has no stop recorded for a labelled root, your approval of its primary spec can
-   also [hand it over](/legion/legion/concepts/#admission-and-the-legion-label).
+   If a labelled root has no active stop in Dispatch, your approval of its primary spec can also
+   [hand it over](/legion/legion/concepts/#admission-and-the-legion-label).
 
 When a slot is free the daemon admits the issue and the status changes to `in_progress`; when
 every slot is taken, the issue waits in `todo` for a free slot, in the order the line gives it ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).

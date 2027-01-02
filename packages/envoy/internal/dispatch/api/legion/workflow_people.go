@@ -265,7 +265,8 @@ func requireUnstoppedWaitSession(ctx context.Context, tx pgx.Tx, issue, session 
 		select l.run_id::text, l.launch, coalesce(nullif(a.task->>'team_issue', ''), l.issue_key)
 		from workflow_run_launches l
 		left join workflow_task_attempts a on a.issue_key = l.issue_key and a.id = l.run_id
-		where l.issue_key = $1 and l.session = $2`, issue, session)
+		where l.issue_key = $1 and l.session = $2
+		order by l.retired fetch first row with ties`, issue, session)
 	if err != nil {
 		return err
 	}

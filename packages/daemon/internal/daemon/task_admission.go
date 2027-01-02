@@ -273,6 +273,12 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 		keys[summary.Key] = struct{}{}
 		prepared, err := w.prepareListed(ctx, records, ancestry, fact, boot)
 		if err != nil {
+			if w.taskIssues != nil && ctx.Err() == nil && errors.Is(err, errUnrecordedRootAdmissionRead) {
+				w.log.Warn("the unrecorded root's Dispatch admission could not be confirmed; the issue is read again",
+					"issue", fact.Key, "dispatch_seq", fact.Seq, "error", err)
+				w.taskIssues.deferAdmissionRead(fact.Key)
+				continue
+			}
 			return fmt.Errorf("prepare admission of %s: %w", summary.Key, err)
 		}
 		summaries = append(summaries, summary)
@@ -787,6 +793,63 @@ func (w *workflowRuntime) readAdmittedTask(issue string) {
 	if !queue.offer(w.life, hint, queue.retryAfter(w.life, hint)) && w.life.Err() == nil {
 		queue.deferRead(hint)
 	}
+}
+
+var errUnrecordedRootAdmissionRead = errors.New("read the unrecorded root's admission")
+
+func (w *workflowRuntime) readUnrecordedRootAdmission(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
+	reader, ok := w.dispatch.(dispatch.WorkflowSnapshotReader)
+	if !ok {
+		return issue, nil
+	}
+	snapshot, err := reader.WorkflowSnapshot(ctx, issue.Key)
+	if dispatch.NoRouteAtV2(err) {
+		return issue, nil
+	}
+	if err != nil {
+		return issue, err
+	}
+	if snapshot.Issue != issue.Key || snapshot.Project != claim.ProjectOfKey(issue.Key) ||
+		snapshot.Revision != issue.Seq || snapshot.Status != issue.Status || !snapshot.Open || !snapshot.Labeled {
+		return issue, fmt.Errorf("the workflow of %s in %s at %d (%s) disagrees with the admission read of %s at %d (%s)",
+			snapshot.Issue, snapshot.Project, snapshot.Revision, snapshot.Status, issue.Key, issue.Seq, issue.Status)
+	}
+	lifecycle := snapshot.Lifecycle
+	if lifecycle == nil {
+		return issue, nil
+	}
+	if held := lifecycle.Holding; held != nil {
+		seq := lifecycle.HoldSeq
+		if seq < 1 || seq > snapshot.Revision {
+			return issue, fmt.Errorf("the workflow of %s at %d has a stop with revision %d", issue.Key, issue.Seq, seq)
+		}
+		if held.Cause == "backlog" && held.By == issue.Key && !held.ExplicitStop {
+			seq, err = w.labelledRootParkAt(ctx, issue.Key, seq)
+		}
+		issue.AdmissionStopSeq = seq
+		return issue, err
+	}
+	resumed := lifecycle.Resumed
+	if resumed == nil || resumed.Actor.Kind != "user" || resumed.Actor.ID == "" ||
+		resumed.ClearsSeq <= 0 || resumed.ClearsSeq >= resumed.Seq || resumed.Seq > snapshot.Revision {
+		return issue, nil
+	}
+	if last := lifecycle.Last; last != nil && last.Cause == "backlog" && last.By == issue.Key && !last.ExplicitStop {
+		park, err := w.labelledRootParkAt(ctx, issue.Key, resumed.ClearsSeq)
+		if err != nil || park == 0 {
+			return issue, err
+		}
+	}
+	issue.AdmissionReview, err = w.readFirstRootReview(ctx, issue, snapshot.Project)
+	return issue, err
+}
+
+func (w *workflowRuntime) labelledRootParkAt(ctx context.Context, issue string, through int64) (int64, error) {
+	events, err := w.dispatch.EventsAfter(ctx, issue, 0)
+	if err != nil {
+		return 0, err
+	}
+	return intake.LabelledParkAt(events, through)
 }
 
 func (w *workflowRuntime) listedPersonHandover(ctx context.Context, fact intake.DispatchIssue) (intake.DispatchIssue, bool, error) {

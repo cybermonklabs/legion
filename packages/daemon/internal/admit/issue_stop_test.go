@@ -851,6 +851,7 @@ func TestAStoppedRootNeedsAnAuthorizedTodoEvenAfterSpecApproval(t *testing.T) {
 			t.Parallel()
 			const artifact = "artifact-root"
 			rig := seedStopTree(t, nil)
+			rig.mirrored = true
 			rig.personMove(ownerRoot, status, true)
 			settleOwedPasses(t, rig.pool, rig.admission)
 			before := issue(t, rig.pool, ownerRoot)
@@ -929,15 +930,42 @@ func TestAStoppedRootNeedsAnAuthorizedTodoEvenAfterSpecApproval(t *testing.T) {
 				requireApproval()
 			}
 
-			rig.personMoveAt(ownerRoot, "todo", true, approval.Seq+1)
+			editSeq := approval.Seq + 1
+			const editedTitle = "Root edited while parked"
+			rig.applyEvent("title-edited-while-parked", intake.DispatchIssue{Key: ownerRoot, Seq: editSeq,
+				Type: "issue.updated", Status: status, Title: editedTitle, Rank: before.Rank, Priority: before.Priority,
+				ResolvedRepo: before.Repo, Parent: deref(before.Parent), HandedOver: before.HandedOver, PersonActor: "alice"})
 			settleOwedPasses(t, rig.pool, rig.admission)
-			if root := issue(t, rig.pool, ownerRoot); root.Lingers() || root.Generation != before.Generation+1 || root.StoppedBy != "" {
-				t.Fatalf("%s after the person's todo = %+v; want generation %d with no stop", ownerRoot, root, before.Generation+1)
+			edited := issue(t, rig.pool, ownerRoot)
+			if edited.Title != editedTitle || edited.LastDispatchSeq != editSeq || edited.Status != status ||
+				edited.DispatchStatus != status || edited.Phase != before.Phase || edited.StoppedBy != ownerRoot ||
+				edited.StopSeq != before.StopSeq || edited.Generation != before.Generation {
+				t.Fatalf("the title edit left the root at %+v; want the title and sequence updated while the original park holds", edited)
+			}
+			for _, row := range parkedAnswerRows(t, rig.pool, mark) {
+				if row.kind != record.OutboxKindDesignGatesPublish {
+					t.Fatalf("the title edit at %s queued %s row %d for %s; want only gate publication", status, row.kind, row.id, row.issue)
+				}
+			}
+			if !reflect.DeepEqual(slots(t, rig.pool), priorSlots) {
+				t.Fatalf("the title edit at %s changed the slots of the stopped tree", status)
+			}
+			requireApproval()
+
+			todoSeq := editSeq + 1
+			rig.personMoveAt(ownerRoot, "todo", true, todoSeq)
+			settleOwedPasses(t, rig.pool, rig.admission)
+			if root := issue(t, rig.pool, ownerRoot); root.Lingers() || root.Generation != before.Generation+1 ||
+				root.StoppedBy != "" || root.ReadmittedSeq != todoSeq {
+				t.Fatalf("%s after the person's todo = %+v; want generation %d and readmission at %d with no stop", ownerRoot, root, before.Generation+1, todoSeq)
 			}
 			starts := 0
 			for _, start := range architectStartRows(t, rig.pool) {
 				if start.Tree == ownerRoot && start.Generation == before.Generation+1 {
 					starts++
+					if want := (record.Readmission{Issue: ownerRoot, Seq: todoSeq}); start.Readmission == nil || *start.Readmission != want {
+						t.Fatalf("the new architect's readmission is %+v, want %+v", start.Readmission, want)
+					}
 					kept := start.Kept
 					ref := "dispatch://" + ownerRoot + "/spec"
 					if kept == nil || !slices.ContainsFunc(kept.Decisions, func(decision record.DecisionMark) bool {

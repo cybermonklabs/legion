@@ -32,7 +32,35 @@ func approvalOf(actor dispatch.Actor, view *dispatch.Issue) intake.DispatchArtif
 }
 
 func personHandoverWrite(status string) record.StatusWrite {
-	return record.PersonHandoverStatusWrite("todo", status)
+	write := record.PersonHandoverStatusWrite("todo", status)
+	write.ApprovalSeq = 9
+	return write
+}
+
+func TestANewerApprovalKeepsItsOwnPendingHandover(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	view := parkedRootView("backlog")
+	view.LastSeq = 9
+	first := approvalOf(askPerson, view)
+	apply("approval", first)
+	laterView := *view
+	laterView.LastSeq = 10
+	later := approvalOf(dispatch.Actor{Kind: "user", ID: "second-reviewer"}, &laterView)
+	later.Mark = askSeq(10)
+	apply("newer approval", later)
+	apply("redelivered newer approval", later)
+
+	var sequences []int64
+	for _, write := range statusWrites(t, pool, view.Key) {
+		if write.Kind == record.PersonHandoverStatusRow {
+			sequences = append(sequences, write.ApprovalSeq)
+		}
+	}
+	if !slices.Equal(sequences, []int64{9, 10}) {
+		t.Fatalf("queued handover approval sequences = %v, want one row for each approval at [9 10]", sequences)
+	}
 }
 
 func statusWrites(t *testing.T, pool *pgxpool.Pool, issue string) []record.StatusWrite {

@@ -131,6 +131,9 @@ type DispatchIssue struct {
 	TodoMoveSeq        int64
 	ListedTodoByPerson bool
 
+	AdmissionStopSeq int64
+	AdmissionReview  *record.ParkedDecision
+
 	LabelSetter string
 
 	// ControllerStatusMove is a status move Dispatch itself attributed to the project's controller
@@ -389,6 +392,8 @@ type DispatchArtifact struct {
 	Issue *dispatch.Issue
 
 	StatusChangedSeq int64
+	HandoverStopSeq  int64
+	LabelStopSeq     int64
 
 	DigestOwed     *bool
 	Verdict        *bool
@@ -518,8 +523,23 @@ func (a DispatchArtifact) Carry() bool {
 	return a.CarriesVersion != nil
 }
 
+// DirectReviewDecision identifies the recorded decision made by a person on this document.
+func (a DispatchArtifact) DirectReviewDecision() record.DecisionKind {
+	if a.Mark.Seq <= 0 || a.Mark.At.IsZero() || a.Version <= 0 || a.Carry() || !dispatch.ByPerson(a.Actor, a.ReviewKind) {
+		return ""
+	}
+	switch a.Kind {
+	case DispatchArtifactApproved:
+		return record.DecisionDesignApproved
+	case DispatchArtifactChangesRequested:
+		return record.DecisionDesignChangesRequested
+	default:
+		return ""
+	}
+}
+
 func (a DispatchArtifact) MayQueueHandover() bool {
-	if a.Issue == nil || !a.PersonApproval() {
+	if a.Issue == nil || a.HandoverStopSeq > 0 || a.LabelStopSeq > 0 || !a.PersonApproval() {
 		return false
 	}
 	view := a.Issue
@@ -1982,6 +2002,15 @@ func takeOwnWriteAsker(ctx context.Context, tx pgx.Tx, writes *store.InFlight, a
 	case asker.LandedSeq == 0 && writes.Active(asker.Operation):
 		return nil, &RetryLater{After: ownWriteSettleWait, Waiting: true, Err: fmt.Errorf(
 			"the event of %s at sequence %d waits for the daemon's status write of it at sequence %d to %s to settle", event.Key, event.Seq, asker.ReadingSeq, asker.Status)}
+	}
+	if asker.Requester == record.RequesterPerson && issue.Status == "todo" {
+		recorded, err := records.Issue(ctx, tx, event.Key)
+		if err != nil {
+			return nil, err
+		}
+		if recorded != nil && asker.ReadingSeq < recorded.StopSeq {
+			return settled, nil
+		}
 	}
 	issue.Requester, issue.StatusMoveSeq = asker.Requester, issue.Seq
 	if asker.Person != "" {

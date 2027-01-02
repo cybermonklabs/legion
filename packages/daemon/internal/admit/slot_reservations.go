@@ -14,13 +14,19 @@ import (
 
 type taskGrantChecksKey struct{}
 
+type taskGrantCheck struct {
+	revision     int64
+	review       *record.ParkedDecision
+	reviewUnread bool
+}
+
 // ReadTaskGrantChecks checks persisted reservations before an admission transaction opens.
 func (a *Admission) ReadTaskGrantChecks(ctx context.Context, reservations []record.SlotReservation) (context.Context, error) {
 	if a.taskGrantCurrent == nil || len(reservations) == 0 {
 		return ctx, nil
 	}
-	checked := make(map[string]int64, len(reservations))
-	advanced := make(map[string]int64)
+	checked := make(map[string]taskGrantCheck, len(reservations))
+	advanced := make(map[string]record.SlotReservation)
 	var changed []string
 	for _, reservation := range reservations {
 		if reservation.Project != a.project {
@@ -34,21 +40,32 @@ func (a *Admission) ReadTaskGrantChecks(ctx context.Context, reservations []reco
 			a.log.Warn("could not check the Dispatch revision of a reserved slot", "issue", reservation.Issue, "error", err)
 			continue
 		}
-		checked[reservation.ID] = revision
+		checked[reservation.ID] = taskGrantCheck{revision: revision}
 		if reservation.MoveToActive && revision > 0 {
-			advanced[reservation.Issue] = revision
+			advanced[reservation.Issue] = reservation
 			changed = append(changed, reservation.Issue)
 		}
 	}
 	if len(changed) != 0 {
 		ctx = a.ReadTaskAdmission(ctx, changed)
 		readings, _ := ctx.Value(taskAdmissionReadKey{}).(map[string]taskAdmissionRead)
-		for key, revision := range advanced {
-			read := readings[key]
-			if read.err == nil && read.revision == revision && read.status == "in_progress" && read.canResumeInSlot {
+		for key, reservation := range advanced {
+			read, grant := readings[key], checked[reservation.ID]
+			if read.err == nil && read.revision == grant.revision && read.status == "in_progress" && read.canResumeInSlot {
 				read.facts.Eligible = true
 				read.parent = read.boundParent
 				readings[key] = read
+				if a.taskGrantReview != nil {
+					review, err := a.taskGrantReview(ctx, reservation, grant.revision, read.personResume)
+					if err != nil {
+						if ctx.Err() != nil {
+							return ctx, ctx.Err()
+						}
+						a.log.Warn("could not read the primary review for a reserved slot", "issue", key, "error", err)
+					}
+					grant.review, grant.reviewUnread = review, err != nil
+					checked[reservation.ID] = grant
+				}
 			}
 		}
 	}
@@ -56,13 +73,13 @@ func (a *Admission) ReadTaskGrantChecks(ctx context.Context, reservations []reco
 }
 
 func (a *operation) projectCheckedPromotions(ctx context.Context, issues []record.Issue, pending slotReservations) ([]record.Issue, map[string]record.Issue) {
-	checked, _ := ctx.Value(taskGrantChecksKey{}).(map[string]int64)
+	checked, _ := ctx.Value(taskGrantChecksKey{}).(map[string]taskGrantCheck)
 	readings, _ := ctx.Value(taskAdmissionReadKey{}).(map[string]taskAdmissionRead)
 	var moved map[string]record.Issue
 	projected := issues
 	for i, issue := range issues {
 		reservation, held := pending[issue.Key]
-		revision, read := checked[reservation.ID], readings[issue.Key]
+		revision, read := checked[reservation.ID].revision, readings[issue.Key]
 		if !held || !reservation.MoveToActive || revision <= 0 || issue.LastDispatchSeq > revision ||
 			issue.Status != "in_progress" || read.err != nil || read.revision != revision ||
 			read.status != "in_progress" || !read.canResumeInSlot {
@@ -113,7 +130,7 @@ func (a *operation) settleSlotReservations(ctx context.Context, tx pgx.Tx) (slot
 	if err != nil {
 		return nil, nil, err
 	}
-	checked, _ := ctx.Value(taskGrantChecksKey{}).(map[string]int64)
+	checked, _ := ctx.Value(taskGrantChecksKey{}).(map[string]taskGrantCheck)
 	readings, _ := ctx.Value(taskAdmissionReadKey{}).(map[string]taskAdmissionRead)
 	refused := make(map[string]bool)
 	for key, r := range before {
@@ -124,7 +141,8 @@ func (a *operation) settleSlotReservations(ctx context.Context, tx pgx.Tx) (slot
 			refused[key] = true
 			continue
 		}
-		revision, known := checked[r.ID]
+		grant, known := checked[r.ID]
+		revision := grant.revision
 		observed := readings[key]
 		if known && (revision == 0 || r.LocalRevision > revision || observed.err == nil && observed.revision > revision) {
 			if err := a.store.ReleaseAdmissionReservation(ctx, tx, r); err != nil {

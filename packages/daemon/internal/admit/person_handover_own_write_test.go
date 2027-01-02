@@ -147,8 +147,8 @@ type handoverReadBarrier struct {
 	afterRead func()
 }
 
-func (s *handoverReadBarrier) PersonHandoverPending(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
-	pending, err := s.Store.PersonHandoverPending(ctx, tx, issue)
+func (s *handoverReadBarrier) PersonHandoverPending(ctx context.Context, tx pgx.Tx, issue string, approvalSeq int64) (bool, error) {
+	pending, err := s.Store.PersonHandoverPending(ctx, tx, issue, approvalSeq)
 	s.after(issue, err)
 	return pending, err
 }

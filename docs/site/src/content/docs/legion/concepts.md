@@ -456,8 +456,9 @@ The architect reads the decision and uses the approval if it still stands for th
 If it has lapsed, the architect asks for approval of the current version.
 A reply an agent session writes stays on the ask for the person who asked it.
 
-If a root in `backlog` or `icebox` has no stop recorded, approving its primary spec can hand it over to Legion.
-The daemon sets it to `todo` if it has the `legion` label, its status has not changed since the approval, and it has no parent or its parent is in another project.
+Approving the primary spec can hand over a root in `backlog` or `icebox` when the root has no active stop.
+The daemon sets it to `todo` if the approval still stands, the root has the `legion` label, its status has stayed the same since approval, and it has no parent or its parent is in another project.
+An active stop can already appear in Dispatch before the daemon records it.
 Dispatch marks a carried approval with the version you approved (`carries_version`).
 A carry with that mark does not queue a handover.
 

@@ -32,6 +32,25 @@ func (s *Postgres) AddParkedDecision(ctx context.Context, tx pgx.Tx, decision Pa
 	return keepDecision(ctx, tx, decision, true)
 }
 
+// KeepPrimaryReview replaces an older free review of this document, or inserts the first when allowed.
+func (s *Postgres) KeepPrimaryReview(ctx context.Context, tx pgx.Tx, review ParkedDecision, allowFirst bool) error {
+	if _, err := tx.Exec(ctx, `with replaced as (
+		update parked_decisions set decision = $3, actor = $4, at = $5, seq = $6, version = $8
+		where issue = $1 and ref = $2 and artifact = $7 and seq > 0 and seq < $6
+		and decision in ($10, $11) and claimed_by is null and held_by_claim is null and held_by_delivery is null
+		returning 1
+	)
+	insert into parked_decisions (issue, ref, decision, actor, at, seq, artifact, version)
+	select $1, $2, $3, $4, $5, $6, $7, $8
+	where $9 and not exists (select 1 from replaced)
+	on conflict (issue, ref) do nothing`,
+		review.Issue, review.Ref, string(review.Decision), review.Actor, review.At, review.Seq, review.Artifact, review.Version,
+		allowFirst, string(DecisionDesignApproved), string(DecisionDesignChangesRequested)); err != nil {
+		return fmt.Errorf("keep the primary review of %s at revision %d: %w", review.Issue, review.Seq, err)
+	}
+	return nil
+}
+
 // OweDecisionAgain keeps a decision that a catch-up told and nobody read. Where the same decision is
 // kept again already, it stays as it is, with the row that claims it or the start that holds it.
 func (s *Postgres) OweDecisionAgain(ctx context.Context, tx pgx.Tx, decision ParkedDecision) error {

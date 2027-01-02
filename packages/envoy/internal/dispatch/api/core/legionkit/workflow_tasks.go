@@ -156,7 +156,19 @@ func RequireUnstoppedTaskLaunch(ctx context.Context, tx pgx.Tx, target core.RunR
 		), lifecycle as (`+workflowstore.TaskLaunchLifecycleSQL+`)
 		select (team.closed_at is not null or coalesce((select not stops_work from lifecycle order by seq desc limit 1), true))
 			and (l.launch is null or (l.team_lifecycle_event_id is not null
-				and not exists (select 1 from lifecycle where stops_work and id > l.team_lifecycle_event_id)))
+				and not exists (select 1 from lifecycle where stops_work and id > l.team_lifecycle_event_id)
+				and not exists (
+					select from (
+						select e.id, e.type, lag(case when e.type = 'issue.closed' then e.payload #>> '{close,disposition}' end)
+							over (order by e.seq) as previous_close
+						from events e
+						where e.issue_key = team.key
+							and (e.type in ('issue.closed', 'issue.reopened') or e.type = 'issue.updated'
+								and e.payload->'changed' @> '["status", "closed_at"]'::jsonb and e.payload->>'status' <> 'done')
+					) boundary
+					where boundary.type <> 'issue.closed' and boundary.previous_close = 'verified'
+						and boundary.id > l.team_lifecycle_event_id
+				)))
 		from issues team left join workflow_run_launches l on l.issue_key = $1 and l.run_id = $2 and l.launch = $3
 		where team.key = $4`,
 		target.Issue, target.Run, number, teamIssue).Scan(&eligible)

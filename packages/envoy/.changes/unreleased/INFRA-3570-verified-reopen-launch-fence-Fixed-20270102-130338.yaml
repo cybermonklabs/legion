@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  After an issue reopens from a verified close, Dispatch refuses task launches bound before the reopen.
+  A confirmed replacement can declare an ask wait even if it uses the same architect session.
+time: 2027-01-02T13:03:38Z
+custom:
+  Issue: INFRA-3570

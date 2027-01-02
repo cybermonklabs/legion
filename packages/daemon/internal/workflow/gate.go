@@ -551,6 +551,11 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 	if err != nil {
 		return intake.Result{}, err
 	}
+	if !slices.ContainsFunc(gates, func(gate record.DesignGate) bool { return gate.Issue == fact.Key }) {
+		if err := e.keepUngatedPrimaryReview(ctx, tx, fact); err != nil {
+			return intake.Result{}, err
+		}
+	}
 	var step record.DesignStep
 	for _, gate := range gates {
 		carried := gate.Issue != fact.Key
@@ -572,7 +577,7 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 	case handoverHeld, handoverRefused:
 		return intake.Result{}, e.keepHandoverApproval(ctx, tx, fact, handover, step)
 	case handoverQueued:
-		pending, err := e.store.PersonHandoverPending(ctx, tx, fact.Key)
+		pending, err := e.store.PersonHandoverPending(ctx, tx, fact.Key, fact.Mark.Seq)
 		if err != nil || pending {
 			return intake.Result{}, err
 		}
@@ -581,6 +586,7 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 			return intake.Result{}, err
 		}
 		write := record.PersonHandoverStatusWrite("todo", fact.Issue.Status)
+		write.ApprovalSeq = fact.Mark.Seq
 		if err := e.enqueue(ctx, tx, fact.Key, write); err != nil {
 			return intake.Result{}, err
 		}
@@ -668,12 +674,15 @@ func gateFactOf(fact intake.DispatchArtifact) classify.GateFact {
 }
 
 func (e *Engine) personHandover(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact) (handoverDecision, error) {
-	if !fact.MayQueueHandover() {
+	if !fact.MayQueueHandover() && fact.HandoverStopSeq == 0 {
 		return handoverDecision{}, nil
 	}
 	stored, err := e.store.Issue(ctx, tx, fact.Key)
 	if err != nil {
 		return handoverDecision{}, err
+	}
+	if fact.HandoverStopSeq > 0 {
+		return handoverDecision{kind: handoverHeld, root: stored}, nil
 	}
 	if stored != nil {
 		if stored.StoppedBy != "" || parkedVerificationRoot(*stored) {

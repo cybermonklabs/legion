@@ -11,8 +11,63 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
+
+func (e *Engine) keepUngatedPrimaryReview(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact) error {
+	decision := fact.DirectReviewDecision()
+	if decision == "" {
+		return nil
+	}
+	review := record.ParkedDecision{
+		Issue: fact.Key, Ref: dispatch.DocumentRef(fact.Key, true, ""), Decision: decision,
+		Actor: fact.Actor.Name(), At: fact.Mark.At, Seq: fact.Mark.Seq, Artifact: fact.ArtifactID, Version: fact.Version,
+	}
+	if fact.LabelStopSeq > 0 {
+		return e.keepLabelStoppedPrimaryReview(ctx, tx, fact.LabelStopSeq, review)
+	}
+	view := fact.Issue
+	if view == nil || view.Key != fact.Key || view.Status != "todo" || !view.HandedOver ||
+		view.PrimaryArtifactID != fact.ArtifactID || view.LastSeq < fact.Mark.Seq {
+		return nil
+	}
+	root, err := e.recordedRoot(ctx, tx, fact.Key)
+	if err != nil || root == nil || root.Status != "todo" || root.StoppedBy != "" {
+		return err
+	}
+	if err := e.store.KeepIssue(ctx, tx, *root); err != nil {
+		return err
+	}
+	waiting, err := record.WaitsForSlot(ctx, tx, e.store, *root, e.cfg.Steps)
+	if err != nil || !waiting {
+		return err
+	}
+	return e.ReplaceUnclaimedPrimaryReview(ctx, tx, review)
+}
+
+func (e *Engine) keepLabelStoppedPrimaryReview(ctx context.Context, tx pgx.Tx, stopSeq int64, review record.ParkedDecision) error {
+	if review.Seq <= stopSeq {
+		return nil
+	}
+	root, err := e.recordedRoot(ctx, tx, review.Issue)
+	if err != nil || root == nil || root.StoppedBy != root.Key || root.StopSeq != stopSeq {
+		return err
+	}
+	if err := e.store.KeepIssue(ctx, tx, *root); err != nil {
+		return err
+	}
+	root, err = e.recordedRoot(ctx, tx, review.Issue)
+	if err != nil || root == nil || root.StoppedBy != review.Issue || root.StopSeq != stopSeq {
+		return err
+	}
+	return e.store.KeepPrimaryReview(ctx, tx, review, true)
+}
+
+// ReplaceUnclaimedPrimaryReview updates a retained review while its root is locked.
+func (e *Engine) ReplaceUnclaimedPrimaryReview(ctx context.Context, tx pgx.Tx, review record.ParkedDecision) error {
+	return e.store.KeepPrimaryReview(ctx, tx, review, false)
+}
 
 func (e *Engine) relayParkedDecision(ctx context.Context, tx pgx.Tx, key, ask string, decision record.ParkedDecision) error {
 	root, err := treeRootOf(ctx, tx, e.store, key)
