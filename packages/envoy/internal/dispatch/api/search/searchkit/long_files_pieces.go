@@ -209,16 +209,17 @@ windows as materialized (
    cross join generate_series(0, (length(piece.text) - 1) / 1000) as g(n)
    cross join lateral (select substr(piece.text, g.n * 1000 + 1, 1300) as text offset 0) w
    cross join lateral (select coalesce(sum(s.weight), 0) as weight from sought s where ` + longFilesMayHold("w.text", "s.pattern") + `) may
-   order by may.weight desc, g.n
 ),
 src as materialized (
   select search_document_text(w.text) as text, 1 as window_start
-    from (select w.text from windows w where w.weight > 0 and ` + longFilesWindowWeight + ` >= w.weight limit 1) w
-   union all
-  select search_document_text(w.text), 1
-    from (select w.text from windows w cross join lateral (select ` + longFilesWindowWeight + ` as weight offset 0) held
-           order by held.weight desc, w.n limit 1) w
-   limit 1
+    from (select read.best
+            from (select max(array[held.weight, -w.n]) over likely_first as best, lead(w.weight) over likely_first as next
+                    from (select * from windows order by weight desc, n) w
+                   cross join lateral (select ` + longFilesWindowWeight + ` as weight offset 0) held
+                  window likely_first as (order by w.weight desc, w.n rows unbounded preceding)) read
+           where coalesce(read.best[1] >= read.next, true)
+           limit 1) found
+    join windows w on w.n = -found.best[2]
 )
 select a.issue_key, i.title, i.status, a.project_key, a.slug, a.name, a.is_primary,
        p.headline, p.text, p.start_sel, p.stop_sel, p.is_free, p.window_start, p.origin_text, p.origin_pieces,

@@ -100,7 +100,8 @@ func (rig longFilesRig) requireNames(t *testing.T, q, filters string, want ...st
 
 // TestALongFileIsFoundByTheTextBehindItsFirstPart: a file stands in the list for a searched word that its
 // first 64 KiB lack, also where they hold another one, with its name, its issue, a passage of that later
-// text and its link. It does not stand there for words that its first 64 KiB hold already.
+// text and its link. It does not stand there for words that its first 64 KiB hold already. The passage holds
+// the word that they lack, also where a later one holds another searched word and this one only its start.
 func TestALongFileIsFoundByTheTextBehindItsFirstPart(t *testing.T) {
 	t.Parallel()
 	rig := newLongFilesRig(t)
@@ -129,6 +130,14 @@ func TestALongFileIsFoundByTheTextBehindItsFirstPart(t *testing.T) {
 	rig.requireNames(t, "marmoset", "")
 	rig.requireNames(t, "wallaby", "")
 	rig.requireNames(t, "the", "")
+
+	rig.upload(t, "shard.log", longText("disk full on shard 3", "calling function flush(): quota exceeded for shard 7\n"+strings.Repeat("a line of padding between the two\n", 100)+"the disk is full again"))
+	for _, q := range []string{"quota", "quota full", "full quota exceeded"} {
+		results := rig.requireNames(t, q, "", "shard.log")
+		if len(results.Items) == 1 && !strings.Contains(results.Items[0].Snippet, "<mark>quota</mark>") {
+			t.Errorf("the snippet of %q is %q, want the passage with quota, which the first 64 KiB lack", q, results.Items[0].Snippet)
+		}
+	}
 }
 
 // TestALongFilesSearchOrdersByWordsThenByAge: the file with more of the searched words stands first, a
