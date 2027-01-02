@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { render, screen } from "@testing-library/react";
+import { KIND_SIGNS, type KindName } from "../ui/kind-signs";
 import { Kind } from "./Kind";
-import { KIND_SIGNS, type KindName } from "./kind-signs";
 
 test("a kind stands in its own colour and its word is read once", () => {
   const { container } = render(
@@ -9,7 +9,9 @@ test("a kind stands in its own colour and its word is read once", () => {
   );
   expect(container.textContent).toBe("question");
   expect(container.querySelector("[data-word]")?.textContent).toBe("question");
-  expect(container.querySelector('svg[data-kind-mark="question"]')).not.toBeNull();
+  expect(container.querySelector('svg[data-sign="question"]')?.getAttribute("aria-hidden")).toBe(
+    "true"
+  );
   expect(screen.queryByRole("img")).toBeNull();
   expect(container.querySelector(".text-page-question")).not.toBeNull();
 });
@@ -23,9 +25,7 @@ test("a quiet kind keeps its sign and word and drops its colour", () => {
 
 test("a sign without its word is an image with the word as its name", () => {
   const { container } = render(<Kind markOnly value={{ kind: "document", word: "Document" }} />);
-  expect(screen.getByRole("img", { name: "Document" }).getAttribute("data-kind-mark")).toBe(
-    "document"
-  );
+  expect(screen.getByRole("img", { name: "Document" }).getAttribute("data-sign")).toBe("document");
   expect(container.textContent).toBe("");
 });
 

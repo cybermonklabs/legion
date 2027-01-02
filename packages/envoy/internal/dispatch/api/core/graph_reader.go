@@ -149,7 +149,7 @@ func (s *Server) RequestViewer(ctx context.Context) (model.Viewer, error) {
 // wait held back and that needs nothing more from the database. So where that read fails, the one before it stands while the
 // caller saw every row and its access epoch stands. Any other answer asks CallerAfterWait, and a failed read ends it.
 func (s *Server) ViewerAfterWait(ctx context.Context) (context.Context, model.Viewer, error) {
-	again, viewer, err := SnapshotViewerOf(ctx, s.Database())
+	again, viewer, err := s.readCallerAgain(ctx)
 	if err == nil {
 		return again, viewer, heldMemberRefusal(again, viewer)
 	}

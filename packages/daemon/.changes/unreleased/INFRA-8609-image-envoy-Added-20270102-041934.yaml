@@ -1,0 +1,5 @@
+kind: Added
+body: The worker image has the command `envoy` in `/opt/legion/bin`, on every agent's `PATH`.
+time: 2027-01-02T04:19:34Z
+custom:
+  Issue: INFRA-8609

@@ -6,6 +6,7 @@ exports_files(
         "//packages/envoy/internal/dispatch/outbox:__pkg__",
         "//packages/envoy/internal/mergestate:__pkg__",
         "//packages/envoy/modelreplay/roleepoch:__pkg__",
+        "//packages/envoy/modelreplay/waya:__pkg__",
     ],
 )
 

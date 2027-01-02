@@ -83,7 +83,7 @@ func (p *program) requireWaits(got ...uint64) {
 }
 
 func TestNoAnswerHoldsWhatTheSessionMayNotSee(t *testing.T) {
-	const loses, limited, turned = "ses_loses", "ses_limited", "ses_turned"
+	const loses, limited, turned, entitled = "ses_loses", "ses_limited", "ses_turned", "ses_entitled"
 	h := startMailHub(t, everyone)
 	h.private("ALPHA", "PRIV")
 	l := h.login(everyone)
@@ -143,8 +143,13 @@ func TestNoAnswerHoldsWhatTheSessionMayNotSee(t *testing.T) {
 
 	c := l.of(turned).with(ofAFullMember)
 	c.signIn(ownTopic)
-	h.fanoutReads(turned)
+	withRight := ofAFullMember
+	withRight.Projects = []string{"ALPHA", "LATER"}
+	k := l.of(entitled).with(withRight)
+	k.signIn(ownTopic)
+	h.fanoutReads(turned, entitled)
 	waits := h.keeps(turned, issueEvent("LATER", `{"title":"`+secret+`"}`)).Seq
+	stays := h.keeps(entitled, issueEvent("LATER", `{"title":"open"}`)).Seq
 	require.NoError(t, first.stop(t))
 	full := h.run(runsAs{old: h.box})
 	d := c.program(full)
@@ -156,6 +161,9 @@ func TestNoAnswerHoldsWhatTheSessionMayNotSee(t *testing.T) {
 	d.hides(waits)
 	d.requireNoSecret(d.reads())
 	require.Empty(t, d.got[turned], "the project has turned private while its copy waited")
+	still := k.program(full)
+	still.reads()
+	require.Equal(t, []uint64{stays}, still.got[entitled], "with the right to the project its copy still comes")
 
 	require.NoError(t, full.stop(t))
 	h.public("LATER")

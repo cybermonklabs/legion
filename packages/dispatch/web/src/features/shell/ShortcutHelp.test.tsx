@@ -3,10 +3,9 @@ import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { type KeyBindingDescription, useKeymap } from "../../hooks/keymap";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
-import { KeymapProvider } from "./KeymapProvider";
-import { type KeyBindingDescription, useKeymap } from "./keymap";
 import { SHORTCUT_LIST, ShortcutHelp } from "./ShortcutHelp";
 
 const snapshot: KeyBindingDescription[] = [

@@ -1,8 +1,8 @@
-import type { MessageDelivery, MyReplyRow } from "@legion/contracts";
+import type { MyReplyRow } from "@legion/contracts";
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import type { MeInbox } from "@legion/contracts/dispatch-api-v2";
 import { answers, type Endpoint, getEndpoint } from "../endpoint";
-import { agentConversation, sessionMessage } from "../endpoints/agent-messages";
+import { agentConversation, type DirectPostInput, directPost } from "../endpoints/agent-messages";
 import { agentEndpoints, agentStates } from "../endpoints/agents";
 import { shellEndpoints } from "../endpoints/shell";
 import { tree } from "../endpoints/threads";
@@ -18,7 +18,7 @@ const PLANNER = agentSession({
 });
 const BUILDER = "01a2c0de-0000-7000-8000-000000000012";
 
-const SENDS: readonly (readonly [string, readonly Partial<MessageDelivery>[]])[] = [
+const SENDS: readonly (readonly [string, DirectPostInput["attempts"]])[] = [
   [
     "Accepted here, answered by another session",
     [{ accepted_as: "user_turn" }, { reply_id: "r-other", session_id: BUILDER }],
@@ -27,7 +27,7 @@ const SENDS: readonly (readonly [string, readonly Partial<MessageDelivery>[]])[]
   ["Failed before the accept", [{ error: "the session did not answer", state: "failed" }]],
   [
     "Withdrawn here, then kept for the role",
-    [{ withdrawn_at: "2027-01-01T12:00:00Z" }, { session_id: "", state: "queued" }],
+    [{ withdrawn_at: "2027-01-01T12:00:00Z" }, { session_id: null, state: "queued" }],
   ],
 ];
 
@@ -37,23 +37,24 @@ export function agentSendScenario(): Scenario {
   const alice = { id: "alice", kind: "user", proven: true } as const;
   const planner = { id: PLANNER.session_id, kind: "session" } as const;
   const sent = SENDS.map(([body, attempts], index) =>
-    sessionMessage({
+    directPost({
       at: at(40 - index),
       attempts,
       author: alice,
       body,
       id: `m${index}`,
-      inReplyTo: index === 0 ? null : "m0",
       session: PLANNER.session_id,
+      ...(index === 0 ? {} : { replyTo: "m0" }),
     })
   );
-  const answer = sessionMessage({
+  const answer = directPost({
+    answers: "m1",
     at: at(2),
     attempts: [],
     author: planner,
     body: "On it.",
     id: "r1",
-    inReplyTo: "m1",
+    replyTo: "m0",
     session: PLANNER.session_id,
   });
   const thread = {
@@ -100,11 +101,11 @@ export function agentSendScenario(): Scenario {
     ["issue", "kind", "limit", "state"]
   );
   const [first, ...later] = sent;
-  const reads = first === undefined ? [] : [{ message: first, replies: [...later, answer] }];
+  const rows = first === undefined ? [] : [{ ...first, replies: [...later, answer], unread: true }];
   return {
     description: "a conversation with an agent in the Inbox, whose Sends met four fates",
     endpoints: [
-      agentConversation(() => reads),
+      agentConversation(() => rows),
       ...replacing(shellEndpoints, inbox, replies),
       ...agentEndpoints,
       agentStates,

@@ -78,7 +78,7 @@ async function seedItems(key: string): Promise<readonly Item[]> {
     { address: `asks/${question}`, row: `ask/${question}` },
     { address: `comments/${post}`, row: `comment/${post}` },
     { address: `comments/${reply}`, row: `comment/${reply}` },
-    { address: `messages/${message.id}`, row: `message/${message.id}` },
+    { address: `messages/${message.id}`, row: `comment/${message.id}` },
   ];
 }
 

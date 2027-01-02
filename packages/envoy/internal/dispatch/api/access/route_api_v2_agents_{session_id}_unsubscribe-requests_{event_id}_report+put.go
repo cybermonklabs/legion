@@ -36,7 +36,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: routing.ScopeSession, SessionPath: "session_id",
 		NoCommand: "program-only:unsubscribe-requests",
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.SessionIDMalformedRefusal, unsubscribeRequestMissingRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.SessionIDMalformedRefusal, unsubscribeRequestMissingRefusal,
 			unsubscribeRequestNotTheSessionRefusal,
 		},
 	}
