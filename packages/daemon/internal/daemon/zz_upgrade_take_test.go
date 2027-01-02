@@ -138,6 +138,7 @@ type lineTakeRun struct {
 	turns     map[claim.Token]*lineTakeTurn
 	live      *lineTakeLive
 	prompts   []lineTakePrompt
+	alone     []string
 	answers   []lineTakeAnswer
 	others    map[claim.Role]int
 	lastEnd   time.Duration
@@ -910,7 +911,29 @@ func (k *lineTakeRun) serve(l *lineTakeLaunch) string {
 	return ""
 }
 
+func (k *lineTakeRun) readAlone(c *stepClaimant) {
+	if c == nil || c.role != claim.RoleArchitect {
+		return
+	}
+	c.mu.Lock()
+	alone, session := slices.Clone(c.alone), c.session
+	c.mu.Unlock()
+	for _, delivery := range alone {
+		if slices.ContainsFunc(k.prompts, func(p lineTakePrompt) bool { return p.delivery == delivery }) || slices.Contains(k.alone, delivery) {
+			continue
+		}
+		attempts := textRows(k.t, k.r.st.Pool(), `select coalesce(task_launch->>'attempt', '') from pending_task_deliveries
+			where claim_token = $1 and delivery_id = $2 and task_launch is not null`, string(c.token), delivery)
+		k.alone = append(k.alone, delivery)
+		k.note("ALONE the architect worked %s in %s by itself; stored for attempt %q", delivery, session, attempts)
+		if len(attempts) == 1 && attempts[0] != "" {
+			k.prompts = append(k.prompts, lineTakePrompt{at: k.since(), token: string(c.token), session: session, class: "task", delivery: delivery, attempt: attempts[0], binding: delivery})
+		}
+	}
+}
+
 func (k *lineTakeRun) readPrompts(c *stepClaimant) {
+	k.readAlone(c)
 	for c != nil && !(k.holding && c.role == claim.RoleArchitect) {
 		select {
 		case prompt := <-c.prompts:
