@@ -44,12 +44,7 @@ function allOf<U extends string>() {
   ): L => list;
 }
 
-const SNAPSHOT_KEYS = allOf<keyof DeliveryLiveSnapshot>()([
-  "type",
-  "sub",
-  "body",
-  "revs",
-]);
+const SNAPSHOT_KEYS = allOf<keyof DeliveryLiveSnapshot>()(["type", "sub", "body", "revs"]);
 const DELTA_KEYS = allOf<keyof DeliveryLiveDelta>()([
   "type",
   "sub",
