@@ -9,7 +9,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const searchTermQueueOff = 20270101032000
+const (
+	searchTermQueueOff   = 20270101032000
+	searchTermTablesGone = 20270102040007
+)
 
 func TestAWriteQueuesNoSearchTermChangeOnceTheQueueIsOff(t *testing.T) {
 	t.Parallel()
@@ -17,11 +20,8 @@ func TestAWriteQueuesNoSearchTermChangeOnceTheQueueIsOff(t *testing.T) {
 	store := openMigratedTestStore(t, searchTermQueueOff-1)
 	seedCoreWithADefaultAssignee(t, store)
 
-	writeEveryKind := func(number int) map[string]int {
+	writeEveryKind := func(number int) {
 		t.Helper()
-		if _, err := store.Pool.Exec(ctx, `delete from search_term_queue`); err != nil {
-			t.Fatalf("empty the queue: %v", err)
-		}
 		key := seedIssueWithSpec(t, ctx, store, number, "Tide tables", "The lighthouse keeper logs the tide.\n")
 		for _, write := range []string{
 			`insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'The keeper sleeps.')`,
@@ -39,6 +39,11 @@ func TestAWriteQueuesNoSearchTermChangeOnceTheQueueIsOff(t *testing.T) {
 				t.Fatalf("%s: %d rows, %v", write, tag.RowsAffected(), err)
 			}
 		}
+	}
+	queuedByWrites := func(number int) map[string]int {
+		t.Helper()
+		contentExec(t, store, `delete from search_term_queue`)
+		writeEveryKind(number)
 		rows, err := store.Pool.Query(ctx, `select kind, count(*)::int from search_term_queue group by kind`)
 		if err != nil {
 			t.Fatalf("read the queue: %v", err)
@@ -67,17 +72,28 @@ func TestAWriteQueuesNoSearchTermChangeOnceTheQueueIsOff(t *testing.T) {
 	}
 
 	before := functions()
-	kinds := slices.Sorted(maps.Keys(writeEveryKind(1)))
+	kinds := slices.Sorted(maps.Keys(queuedByWrites(1)))
 	if want := []string{"ask", "comment", "document", "issue", "message"}; !slices.Equal(kinds, want) || len(before) != len(want) {
 		t.Fatalf("before the migration the writes queue %q through the functions %q, want %q, one function for each", kinds, before, want)
 	}
 	if err := store.migrate(ctx, migrationsThrough(t, searchTermQueueOff)); err != nil {
 		t.Fatalf("turn the queue off: %v", err)
 	}
-	if queued := writeEveryKind(2); len(queued) != 0 {
+	if queued := queuedByWrites(2); len(queued) != 0 {
 		t.Errorf("after the migration the writes queue %v, want nothing", queued)
 	}
 	if after := functions(); !slices.Equal(after, before) {
 		t.Errorf("the migration left the trigger functions as\n%q, want their owner, rights, search path and grants as they were\n%q", after, before)
 	}
+
+	const named = `select concat_ws(' ',
+		(select count(*) from pg_class where relkind = 'r' and relname like 'search\_term\_%'), 'tables',
+		(select count(*) from pg_trigger where not tgisinternal and tgname like '%\_search\_term\_queue'), 'triggers',
+		(select count(*) from pg_proc where pronamespace = 'public'::regnamespace and concat_ws(' ', proname, prosrc) like '%search\_term\_%'), 'functions')`
+	contentWant(t, store, named, "3 tables 5 triggers 5 functions")
+	if err := store.migrate(ctx, migrationsThrough(t, searchTermTablesGone)); err != nil {
+		t.Fatalf("drop the older count of words: %v", err)
+	}
+	contentWant(t, store, named, "0 tables 0 triggers 0 functions")
+	writeEveryKind(3)
 }

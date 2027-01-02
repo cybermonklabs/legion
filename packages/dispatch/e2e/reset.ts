@@ -135,7 +135,6 @@ const tables = [
   "search_items_unwritten",
   "search_item_lengths",
   "file_text_search_owed",
-  "search_term_queue",
   "document_search",
   "search_records",
   "embeddings",

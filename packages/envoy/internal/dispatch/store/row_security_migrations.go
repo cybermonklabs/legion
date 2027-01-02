@@ -341,6 +341,9 @@ var declaredRowSecurityClasses = cloneRowSecurityClasses(RowSecurityClasses)
 
 var droppedTables = RowSecurityList{
 	"search_builtin_ranking": {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
+	"search_term_queue":      {Class: RowSecurityServer, Holds: "the words of an item's former text", Surface: "content", Activated: true},
+	"search_term_stats":      {Class: RowSecurityServer, Holds: "a word of a project's items", Surface: "content", Activated: true},
+	"search_term_totals":     {Class: RowSecurityServer, Holds: "how many items of a project its words are counted from", Surface: "content", Activated: true},
 	"word_records_cursor":    {Class: RowSecurityServer, Holds: "the event that a pass reached", Surface: "content", Activated: true},
 }
 

@@ -459,11 +459,11 @@ func TestALeftOutFieldIsStillHeldToItsPresenceItsCountAndItsKind(t *testing.T) {
 	}
 	t.Run("a column an update turned null", func(t *testing.T) {
 		t.Parallel()
-		shapes := map[string]Table{"search_term_totals": {Name: "search_term_totals", Key: []string{"project_key"}}}
-		was := row("project_key", "ACME", "snapshot", "700:701:")
+		shapes := map[string]Table{"artifact_versions": {Name: "artifact_versions", Key: []string{"id"}}}
+		was := row("id", "one", "doc_update_row", "700")
 		namedOnly(t, stored(onePlainRequest(), 0, shapes,
-			[]Change{{Table: "search_term_totals", Op: "UPDATE", Old: was, New: row("project_key", "ACME", "snapshot", "771:772:")}},
-			[]Change{{Table: "search_term_totals", Op: "UPDATE", Old: was, New: row("project_key", "ACME", "snapshot", nil)}}),
-			"table search_term_totals column snapshot")
+			[]Change{{Table: "artifact_versions", Op: "UPDATE", Old: was, New: row("id", "one", "doc_update_row", "771")}},
+			[]Change{{Table: "artifact_versions", Op: "UPDATE", Old: was, New: row("id", "one", "doc_update_row", nil)}}),
+			"table artifact_versions column doc_update_row")
 	})
 }

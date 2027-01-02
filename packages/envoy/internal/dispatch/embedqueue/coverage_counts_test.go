@@ -450,7 +450,7 @@ func testEveryWriteKeepsTheCounts(t *testing.T, dropped, running bool) {
 	})
 	checkWrite("a primary document's removal, its versions first, in the statements a build before the deleted mark removes a document with", func(tx pgx.Tx) int64 {
 		for _, table := range []string{"artifact_versions", "doc_updates", "doc_snapshots", "doc_checkpoints", "document_search",
-			"doc_compaction_owed", "search_term_queue", "user_threads"} {
+			"doc_compaction_owed", "user_threads"} {
 			mustExec(t, tx, `delete from `+table+` where artifact_id = $1`, spec)
 		}
 		mustExec(t, tx, `delete from artifacts where id = $1`, spec)

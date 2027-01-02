@@ -266,7 +266,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"comment_block_refs",
 		"message_block_refs",
 		"document_search",
-		"search_term_queue",
 		"search_items",
 		"search_items_queue",
 		"handoffs",

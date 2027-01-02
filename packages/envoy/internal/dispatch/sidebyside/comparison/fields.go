@@ -137,8 +137,6 @@ var leftOutColumns = map[string]string{
 		"as the rows of document_blocks and document_block_texts",
 	"artifact_versions.doc_update_row": "the id of the transaction that wrote the version's doc_updates row, drawn from the one database " +
 		"server both sides share",
-	"search_term_totals.snapshot": "a snapshot of transaction ids (the oldest running, the next to come, those running), drawn from the one " +
-		"database server both sides share",
 	"related_checks.keyword_ms": measured,
 	"related_checks.total_ms":   measured,
 	"near_copy_checks.read_ms":  measured,

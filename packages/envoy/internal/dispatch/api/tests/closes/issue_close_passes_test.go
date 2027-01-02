@@ -660,7 +660,7 @@ func copyArtifacts(t *testing.T, database *store.Store, sources, names []string)
 			from pg_attribute join pg_class on pg_class.oid = attrelid
 			where relkind in ('r', 'p') and not relispartition and relnamespace = 'public'::regnamespace
 				and attname = 'artifact_id' and atttypid = 'uuid'::regtype
-				and relname <> all ('{events,search_term_queue,user_threads}')`)
+				and relname <> all ('{events,user_threads}')`)
 		if err != nil {
 			return err
 		}
