@@ -8,9 +8,9 @@ type SchemaLimits struct {
 	Limits json.RawMessage `json:"limits"`
 }
 
-// LimitSet is the limits object of GET /api/v2/schema. Fields named Units count UTF-16 code
-// units, and fields named Bytes count bytes. FileTooLarge is the text Dispatch refuses a larger
-// upload with.
+// LimitSet is the bounds Dispatch holds each write to: the limits object of GET /api/v2/schema and
+// the answer of GET /api/v2/limit-set. Fields named Units count UTF-16 code units, and fields named
+// Bytes count bytes. FileTooLarge is the text Dispatch refuses a larger upload with.
 type LimitSet struct {
 	BlockUnits           int64  `json:"block_units"`
 	ItemBlocks           int64  `json:"item_blocks"`

@@ -37,12 +37,6 @@ type MarkdownRoundTrip struct {
 	Markdown string `json:"markdown"`
 }
 
-// LimitSet is the file bound of a Dispatch deployment and the words it refuses a larger file with.
-type LimitSet struct {
-	FileBytes    int64  `json:"file_bytes"`
-	FileTooLarge string `json:"file_too_large"`
-}
-
 // ArtifactActor is who wrote an artifact or one of its versions, with the service a session acts
 // as when it acts as one.
 type ArtifactActor struct {
