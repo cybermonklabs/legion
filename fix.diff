@@ -1,0 +1,11 @@
+--- a/packages/envoy-client/src/host/session-mail-host.ts	2027-01-02 03:28:44.672375369 +0000
++++ b/packages/envoy-client/src/host/session-mail-host.ts	2027-01-02 03:28:44.673375368 +0000
+@@ -1449,6 +1449,8 @@
+   };
+ 
+   const heldBy = async (identity: HandledIdentity, entry?: OpenMail): Promise<Held> => {
++    if (entry?.person !== undefined && heldMail?.rowsInRecords === false)
++      await counted(entry, view());
+     const row = await counted(
+       entry,
+       ask(() => records.findRepeat(binding, identity, now())),
