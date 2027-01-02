@@ -459,7 +459,7 @@ func TestAConnectToAURLThatDoesNotParsePrintsNoPartOfIt(t *testing.T) {
 
 func TestThisMachineIsQueriedHereWithNoSSH(t *testing.T) {
 	uri, _ := server(t)
-	query := "sh -c " + hostQuery(fence{}.writerProcesses())
+	query := "sh -c " + hostQuery(fence{dispatch: true}.writerProcesses())
 	for _, c := range []struct {
 		name    string
 		answer  string

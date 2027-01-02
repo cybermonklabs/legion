@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats-server/v2/server"
+	natsserver "github.com/nats-io/nats-server/v2/server"
 
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -15,7 +15,7 @@ import (
 // checks no token: every login has all rights, and one that names no service user has no end.
 func StartEndingServiceLogins(t testing.TB) string {
 	t.Helper()
-	hub, err := server.NewServer(&server.Options{Host: "127.0.0.1", Port: server.RANDOM_PORT, NoLog: true, NoSigs: true,
+	hub, err := natsserver.NewServer(&natsserver.Options{Host: "127.0.0.1", Port: natsserver.RANDOM_PORT, NoLog: true, NoSigs: true,
 		JetStream: true, StoreDir: t.TempDir(), CustomClientAuthentication: endingServiceLogins{}})
 	if err != nil {
 		t.Fatalf("make the NATS server that ends the logins of services: %v", err)
@@ -33,9 +33,9 @@ func StartEndingServiceLogins(t testing.TB) string {
 
 type endingServiceLogins struct{}
 
-func (endingServiceLogins) Check(login server.ClientAuthentication) bool {
+func (endingServiceLogins) Check(login natsserver.ClientAuthentication) bool {
 	if natscred.IsServiceUser(login.GetOpts().Username) {
-		login.RegisterUser(&server.User{ConnectionDeadline: time.Now().Add(natsgrant.MailLoginLife)})
+		login.RegisterUser(&natsserver.User{ConnectionDeadline: time.Now().Add(natsgrant.MailLoginLife)})
 	}
 	return true
 }
