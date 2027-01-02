@@ -1,0 +1,24 @@
+Fault: the close commits on the check read it made before its lock, without confirming at commit the revision or the check inputs, so a pass retracted while the request is in flight still gives a verified close.
+Expect: the close answered 200 .*"outcome":"closed".*, want 409 CLOSE_REVISION_STALE, outcome refused, with a reason
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+index c5998787ae1a..f7deca6b7725 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+@@ -83,7 +83,7 @@ func (s *Server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model
+ 	switch {
+ 	case c.AlreadyClosed(before):
+ 		record.Outcome = closeOutcomeAlreadyClosed
+-	case c.Expected != record.Revision:
++	case c.Expected != record.Revision && false:
+ 		record.Refuse(apicode.CloseRevisionStale, core.CloseRevisionStaleReason(before, c.Expected))
+ 	default:
+ 		blockers, err := s.VerifiedCloseBlockers(ctx, tx, before, read, c.Sees, c.Inclusions, nil)
+@@ -674,7 +674,7 @@ func (s *Server) confirmVerifiedCloseInputs(ctx context.Context, q core.Queryer,
+ 	if err != nil {
+ 		return err
+ 	}
+-	if !read.inputs.Equal(inputs) {
++	if !read.inputs.Equal(inputs) && false {
+ 		return core.ErrStaleCloseChecks
+ 	}
+ 	return nil
