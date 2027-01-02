@@ -112,6 +112,7 @@ CONTRACTS_BUN_ROWS = {
                 "line": 7,
                 "literal": None,
                 "map": None,
+                "order": 232,
                 "plain": False,
                 "preloadMode": None,
                 "raw": None,
@@ -122,6 +123,12 @@ CONTRACTS_BUN_ROWS = {
             }
         ],
         "computedNames": True,
+        "helpers": {
+            "exports": {},
+            "functions": {},
+            "sites": [],
+            "stars": []
+        },
         "problems": [],
         "setterValue": False,
         "staticRows": []
@@ -139,6 +146,7 @@ CONTRACTS_BUN_ROWS = {
                 "line": 5,
                 "literal": None,
                 "map": None,
+                "order": 122,
                 "plain": True,
                 "preloadMode": None,
                 "raw": None,
@@ -149,6 +157,12 @@ CONTRACTS_BUN_ROWS = {
             }
         ],
         "computedNames": False,
+        "helpers": {
+            "exports": {},
+            "functions": {},
+            "sites": [],
+            "stars": []
+        },
         "problems": [],
         "setterValue": False,
         "staticRows": [
