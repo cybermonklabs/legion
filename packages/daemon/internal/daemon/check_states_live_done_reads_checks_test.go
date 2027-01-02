@@ -119,27 +119,16 @@ func (r *statesProof) doneReadsChecks() {
 	d.parent = d.create("Parent whose children must pass")
 	d.sibling = d.create("Sibling eligible to close before the refusing child")
 	d.issue = d.create("Merged work whose checks must pass")
-	failed := len(r.failed)
-	for _, row := range []struct {
-		name string
-		run  func()
-	}{
-		{"failing-check", d.failingCheck},
-		{"all-pass", d.allPass},
-		{"no-merge", d.noMerge},
-		{"edited", d.edited},
-		{"after-merge", d.afterMerge},
-		{"open-pr", d.openPR},
-		{"no-state", d.noState},
-		{"include-children", d.includeChildren},
-	} {
-		r.row(row.name, row.run)
-	}
-	if len(r.failed) != failed {
-		fmt.Printf("FAIL %s: the rows %s failed\n", statesDoneGroup, strings.Join(r.failed[failed:], ", "))
-		return
-	}
-	fmt.Printf("ok %s (%ds)\n", statesDoneGroup, int(time.Since(started).Seconds()))
+	r.rows(statesDoneGroup, started,
+		statesRow{"failing-check", d.failingCheck},
+		statesRow{"all-pass", d.allPass},
+		statesRow{"no-merge", d.noMerge},
+		statesRow{"edited", d.edited},
+		statesRow{"after-merge", d.afterMerge},
+		statesRow{"open-pr", d.openPR},
+		statesRow{"no-state", d.noState},
+		statesRow{"include-children", d.includeChildren},
+	)
 }
 
 func (d *statesDoneRun) mint(login string) string {

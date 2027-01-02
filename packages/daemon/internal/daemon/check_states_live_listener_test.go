@@ -70,6 +70,7 @@ func (l *statesListener) start() {
 		"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET=" + statesWebhookSecret, "ENVOY_REVIEWER_APP_ID=1",
 		"ENVOY_GITHUB_CI_COPIES=on",
 		"ENVOY_MERGE_WINDOW_APP_ID=" + strconv.Itoa(statesWindowAppID),
+		"ENVOY_VERIFICATION_APP_ID=" + strconv.Itoa(statesVerificationAppID),
 	}
 	command.ExtraFiles = []*os.File{l.socket}
 	command.Stdout, command.Stderr = l.log, l.log

@@ -4,7 +4,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -20,8 +19,6 @@ import (
 )
 
 const statesCIFromEventsGroup = "ci-from-events"
-
-var statesCIFromEventsRows = []string{"failure-from-lane", "late-suite", "no-evidence", "status-from-app-hook", "repaired-through-lane", "two-workflows"}
 
 var statesCIFromEventsIssues = []statesIssueSpec{
 	{row: "failure-from-lane", title: "A failed run fed through the CI lane reads failed in every reader"},
@@ -73,23 +70,14 @@ func (r *statesProof) ciFromEvents() {
 		lane:         watchCILane(r),
 		daemonClient: dispatch.New(r.dispatch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(r.dispatch.token, nil)),
 	}
-	failed := len(r.failed)
-	rows := map[string]func(){
-		"failure-from-lane":     g.failureFromLane,
-		"late-suite":            g.lateSuite,
-		"no-evidence":           g.noEvidence,
-		"status-from-app-hook":  g.statusFromAppHook,
-		"repaired-through-lane": g.repairedThroughLane,
-		"two-workflows":         g.twoWorkflows,
-	}
-	for _, name := range statesCIFromEventsRows {
-		r.row(name, rows[name])
-	}
-	if len(r.failed) > failed {
-		fmt.Printf("FAIL %s: the rows %s failed\n", statesCIFromEventsGroup, strings.Join(r.failed[failed:], ", "))
-		return
-	}
-	fmt.Printf("ok %s (%ds)\n", statesCIFromEventsGroup, int(time.Since(started).Seconds()))
+	r.rows(statesCIFromEventsGroup, started,
+		statesRow{"failure-from-lane", g.failureFromLane},
+		statesRow{"late-suite", g.lateSuite},
+		statesRow{"no-evidence", g.noEvidence},
+		statesRow{"status-from-app-hook", g.statusFromAppHook},
+		statesRow{"repaired-through-lane", g.repairedThroughLane},
+		statesRow{"two-workflows", g.twoWorkflows},
+	)
 }
 
 func withOutput(hook map[string]any, title string) map[string]any {
@@ -427,25 +415,12 @@ func inWorkflow(hook map[string]any, path string) map[string]any {
 
 func (g *ciEventsRows) listenerCheck(number int, head, name string) (id, conclusion string, found bool) {
 	g.t.Helper()
-	owner, repo, _ := strings.Cut(liveRepo, "/")
-	entry, err := g.ciRecords.Get(fmt.Sprintf("%s.%s.pr%d.%s", owner, repo, number, head))
-	if err != nil {
+	rec, held := g.ciRecord(number, head)
+	check, found := rec.Checks[name]
+	if !held || !found {
 		return "", "", false
 	}
-	var record struct {
-		Checks map[string]struct {
-			CheckRunID json.RawMessage `json:"check_run_id"`
-			Conclusion string          `json:"conclusion"`
-		} `json:"checks"`
-	}
-	if err := json.Unmarshal(entry.Value(), &record); err != nil {
-		g.t.Fatalf("decode the listener's record of #%d at %s: %v", number, head, err)
-	}
-	check, held := record.Checks[name]
-	if !held {
-		return "", "", false
-	}
-	return strings.Trim(string(check.CheckRunID), `"`), check.Conclusion, true
+	return recordRunID(check), check.Conclusion, true
 }
 
 func (g *ciEventsRows) twoWorkflows() {

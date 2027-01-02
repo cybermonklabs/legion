@@ -1,0 +1,9 @@
+# INFRA-4843 rename checks: each test below passes at this head and is red at main: it fails there
+# (RED), or it does not compile there because it needs code main lacks (BUILD-FAILED).
+# Run as bash scripts/red-at-base.sh --base origin/main --list scripts/e2e/rename-checks.red.txt
+# Not listed: the rename-readers case group of scripts/e2e/check-states.sh is first decidable at the
+# final head of INFRA-4843. It is red at main and at this head, since their role texts read
+# merge-window; it passes on a commit that renames the window's check to Legion merge order in the
+# role texts and the docs site (scripts/e2e/docs/check-states/rename-readers.md).
+go packages/envoy/cmd/dispatch ^TestCIReconcileReadsUnderItsOwnUserAgent$ packages/envoy/cmd/dispatch/cireconcile_user_agent_test.go
+e2e scripts/e2e/check-states.sh rename-filters packages/daemon/internal/daemon/check_states_live_rename_filters_test.go packages/daemon/internal/daemon/check_states_live_github_test.go packages/daemon/internal/daemon/check_states_live_reads_test.go packages/daemon/internal/daemon/check_states_live_listener_test.go

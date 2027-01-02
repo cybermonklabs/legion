@@ -93,11 +93,7 @@ func (r *statesProof) applicability() {
 		}()
 		r.finishStatesTesterPane()
 	}()
-	if len(r.failed) != failed {
-		fmt.Printf("FAIL %s: the rows %s failed\n", statesApplicabilityGroup, strings.Join(r.failed[failed:], ", "))
-		return
-	}
-	fmt.Printf("ok %s (%ds)\n", statesApplicabilityGroup, int(time.Since(started).Seconds()))
+	r.groupEnd(statesApplicabilityGroup, started, failed)
 }
 
 func statesAppNumber(issue *statesIssue, index int) (int, error) {
@@ -143,7 +139,6 @@ func (r *statesProof) appOpen(issue *statesIssue, repo, suffix string, index int
 			"submitted_at": pull.updatedAt.UTC().Format(time.RFC3339Nano), "user": map[string]any{"login": "alice", "type": "User"}},
 		"sender": map[string]any{"login": "alice", "type": "User"},
 	})
-	// An Actions check is not complete evidence without its workflow attempt and completed suite.
 	now := time.Now()
 	run := statesRun{id: int64(pull.number)*100 + 1, name: statesWindowCIJob, status: "completed", conclusion: "success", startedAt: now, completedAt: now}
 	repository := statesRepository(repo)
