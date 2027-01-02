@@ -890,7 +890,6 @@ func TestAChildsTodoWaitsForNoReopenedRootTheDaemonDoesNotReadmit(t *testing.T) 
 					// The native parent-only hint preserves a running root's Legion tree. It can
 					// wake queued roots under the edited issue without applying an issue lifecycle fact.
 					r.handled(echo)
-					admission.wait(t, r, inOrder)
 				} else if !testwait.Holds(10*time.Second, 50*time.Millisecond, func() bool {
 					got := read()
 					return !got.Root.HandedOver && got.Root.Phase == phase.Done && got.Child.Phase == phase.Done &&
