@@ -17,12 +17,8 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import {
-  type MilestoneAsk,
-  type MilestoneSign,
-  SignGlyph,
-  signLook,
-} from "../issue-page/timeline/milestone-entry";
+import type { MilestoneAsk } from "../issue-page/timeline/milestone-asks";
+import { type MilestoneSign, SignGlyph, signLook } from "../issue-page/timeline/milestone-sign";
 import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import { type MilestoneLine, PRIORITY_ISSUE_WORDS, type StatePiece } from "./priority-issue-lines";
