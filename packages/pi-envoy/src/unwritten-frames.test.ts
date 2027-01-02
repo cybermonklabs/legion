@@ -2815,6 +2815,78 @@ describe("the room that Envoy cards take in a context", () => {
   });
 
   test.each([
+    ["the untagged host accepts only after it", false],
+    ["the untagged host accepted before it", true],
+  ] as const)(
+    "a context clear frees the inert room of retired sends %s before the next request",
+    async (_what, acceptedFirst) => {
+      const { frames, state, handed } = harness();
+      const sending = Promise.withResolvers<void>();
+      const fresh = githubOf(1);
+      state.rejectHand = (identity) => (identity === fresh ? undefined : sending.promise);
+      const claims = Array.from({ length: 33 }, () => notingClaim());
+      for (const [n, { claim }] of claims.entries()) {
+        let relayOpen = true;
+        frames.sendCard(
+          "s1",
+          "a".repeat(CARD_MAX),
+          "inert",
+          githubOf(1000 + n),
+          claim,
+          undefined,
+          false,
+          { isCurrent: () => relayOpen }
+        );
+        relayOpen = false;
+        frames.handBackWithdrawn();
+      }
+      if (acceptedFirst) {
+        sending.resolve();
+        await settled();
+      }
+      state.lines = [RESET];
+      frames.contextCleared("s1");
+      sending.resolve();
+      await settled();
+      frames.sendCard("s1", "b".repeat(CARD_MAX), "inert", fresh, notingClaim().claim);
+
+      expect(handed.map(({ identity }) => identity)).toEqual([fresh]);
+      expect(bytesOf(handed[0]?.content)).toBe(CARD_MAX);
+      expect(claims.every(({ became }) => became.join() === "released")).toBe(true);
+      expect(frames.waitingForRequest()).toEqual([]);
+    }
+  );
+
+  test("a context clear keeps the inert room of retired sends whose lines the journal holds", async () => {
+    const { frames, state, handed } = harness();
+    const fresh = githubOf(1);
+    const retired = Array.from({ length: 33 }, (_, n) => githubOf(1000 + n));
+    state.rejectHand = (identity) => (identity === fresh ? undefined : Promise.resolve());
+    for (const identity of retired) {
+      let relayOpen = true;
+      frames.sendCard(
+        "s1",
+        "a".repeat(CARD_MAX),
+        "inert",
+        identity,
+        notingClaim().claim,
+        undefined,
+        false,
+        { isCurrent: () => relayOpen }
+      );
+      relayOpen = false;
+      frames.handBackWithdrawn();
+    }
+    await settled();
+    state.lines = [...retired.map((card) => ({ card })), RESET];
+    frames.contextCleared("s1");
+    frames.sendCard("s1", "b".repeat(CARD_MAX), "inert", fresh, notingClaim().claim);
+
+    expect(handed.map(({ identity }) => identity)).toEqual([]);
+    expect(frames.waitingForRequest().map(({ identity }) => identity)).toEqual([fresh]);
+  });
+
+  test.each([
     ["has no line, is handed again", "after", false, ["gh-1"], [], 1],
     ["has its line, ends as written", "after", true, [], ["conversation"], 0],
     ["was handed after the reset entry, stays with the host", "before", false, [], [], 1],

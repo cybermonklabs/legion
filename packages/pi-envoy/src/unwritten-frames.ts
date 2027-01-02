@@ -71,6 +71,7 @@ interface UnwrittenCard extends Unwritten {
         readonly at: number;
         readonly resetSeen: { readonly id: unknown } | undefined;
         readonly bytes: number;
+        readonly inertRoom: { bytes: number } | undefined;
         readonly orderUntilPass: number;
         pending: boolean;
         isCleared: boolean;
@@ -583,6 +584,7 @@ export class UnwrittenFrames {
         this.#settleShown(card);
         return;
       }
+      if (card.handed?.inertRoom !== undefined) card.handed.inertRoom.bytes -= card.handed.bytes;
       if (card.claim === RESERVED || card.isCurrent?.() === false) {
         this.#stopAwaitingWrite(card);
         card.claim.release();
@@ -887,18 +889,19 @@ export class UnwrittenFrames {
       { eventId: card.identity.eventId, topic: card.topic, sender: card.identity.sender }
     );
     const budget = eventBudget(card);
+    const inertRoom =
+      budget === "inert" ? (this.#inertSinceRun.get(card.sessionID) ?? { bytes: 0 }) : undefined;
     const placement = {
       at: this.#moments,
       resetSeen: this.#host.takesCardsBack()
         ? undefined
         : { id: newestResetBoundary(this.#host.linesUnder(undefined)) },
       bytes: content === card.content ? card.bytes : cardBytes(content),
+      inertRoom,
       orderUntilPass: this.#handBackPass + ORDER_WAIT_PASSES,
       pending: budget !== undefined,
       isCleared: false,
     };
-    const inertRoom =
-      budget === "inert" ? (this.#inertSinceRun.get(card.sessionID) ?? { bytes: 0 }) : undefined;
     if (inertRoom !== undefined) {
       inertRoom.bytes += placement.bytes;
       this.#inertSinceRun.set(card.sessionID, inertRoom);
