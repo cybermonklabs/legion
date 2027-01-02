@@ -448,6 +448,25 @@ func TestOnlyTheNewestRunOfACheckNameHoldsThePullRequest(t *testing.T) {
 	requireHold(t, seed.one(answer, held).Hold, holdCheck)
 }
 
+// TestACancelledCheckIsNoFailedCheck holds the check hold to failures: the newest run of a check
+// name that was cancelled does not hold the pull request, and a failed one is the control.
+func TestACancelledCheckIsNoFailedCheck(t *testing.T) {
+	seed := openSeeded(t)
+	key := seed.scope("PUL-30")
+	held := seed.issue("PUL", "PUL-31", "in_progress")
+	seed.pull(pullSeed{Number: 62, Issue: key})
+	seed.pull(pullSeed{Number: 63, Issue: held})
+	at := before(5)
+	seed.check(checkSeed{ID: 6011, Name: "build", Conclusion: "cancelled", StartedAt: &at, CompletedAt: &at, SuiteID: 7013})
+	seed.check(checkSeed{ID: 6012, Repo: otherRepo, Name: "build", Conclusion: "failure", StartedAt: &at, CompletedAt: &at, SuiteID: 7014})
+	seed.exec("credit the second pull request to the other repository", `
+		update pull_request_heads set repo = $1 where number = 63`, otherRepo)
+
+	answer, _ := seed.holds(key, held)
+	requireHold(t, seed.one(answer, key).Hold, holdReview)
+	requireHold(t, seed.one(answer, held).Hold, holdCheck)
+}
+
 // TestAFailingCheckHoldsFromWhenItFailed: a failing check holds from its completion, the moment it
 // failed, not from its start; one with no completion time has no time of its own, is ordered by its
 // receipt, and moves nothing.

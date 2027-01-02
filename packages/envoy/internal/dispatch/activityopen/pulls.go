@@ -442,12 +442,7 @@ func failingCheck(head cievents.Head, saved map[int64]time.Time, cut time.Time) 
 	}
 	var held *hold
 	for _, run := range named {
-		if run.CompletedAt.After(cut) {
-			continue
-		}
-		switch run.Conclusion.Class() {
-		case cievidence.ClassFail, cievidence.ClassCancelled:
-		default:
+		if run.CompletedAt.After(cut) || run.Conclusion.Class() != cievidence.ClassFail {
 			continue
 		}
 		stands := checkHold(run, saved)
