@@ -35,9 +35,9 @@ import {
   prioritiesBody,
   projectBody,
   reviewBody,
+  runsBody,
   SESSION,
   specSourceBody,
-  stepsBody,
   UUID,
   versionBody,
 } from "./dispatch-command-surface-responses";
@@ -341,10 +341,7 @@ function answerFor(
       return response({ items: [handoffBody()], total: 1, limit: 1, offset: 0 });
     }
     if (rest === "handoffs") return response({ items: [], total: 0, limit: 200, offset: 0 });
-    if (rest === "step-tasks") {
-      const items = stepsBody().tasks;
-      return response({ items, limit: 200, offset: 0, total: items.length });
-    }
+    if (rest === "runs") return response(runsBody());
   }
   if (segments[2] === "artifacts" && segments.length >= 4) {
     if (segments[1] === "v2" && rest === "" && method === "GET")
