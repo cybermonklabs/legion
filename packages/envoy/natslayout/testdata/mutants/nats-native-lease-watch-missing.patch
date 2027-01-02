@@ -3,10 +3,10 @@
 # must fail: TestNativeLayoutIsTheReviewedOne/crossings
 --- a/packages/envoy/natslayout/native.go
 +++ b/packages/envoy/natslayout/native.go
-@@ -155,7 +155,6 @@
- 	for _, asked := range []string{contracts.AgentStreamControlSubject("*"), acprelay.Subject("*", "open"), acprelay.Subject("*", "down.*")} {
- 		n.stream(ClientsAccount, SessionAccount, asked)
+@@ -157,7 +157,6 @@
  	}
+ 	n.stream(MoveToolAccount, ClientsAccount, natsgrant.CatchupMoveEnds)
+ 	n.service(MoveToolAccount, ClientsAccount, natsgrant.CatchupSessionMoveInbox+".>", Response{})
 -	n.stream(RoleLeasesAccount, RoleAccount, natsgrant.RoleStorageInbox+".>")
  	for _, account := range nativeStoreAccounts {
  		n.streamAs(account, ClientsAccount, natsgrant.AuditSubject, natsgrant.AuditAccountSubject(AccountWord(account)))
