@@ -173,7 +173,7 @@ async function prints(host: PiHost, words: string, slowMs: number): Promise<Json
   }
   const ran = agent.rows.find((row) => row.printed === true);
   if (ended && ran === undefined) throw new Refusal(`The print run told nothing: ${JSON.stringify(agent.observed()).slice(0, 900)}`);
-  const said = { ...(ran ?? { exited: null, out: "", err: "" }), steps: jsonl(present(join(host.root, "proof", "slow-start.jsonl"))) };
+  const said: Json = { ...(ran ?? { exited: null, out: "", err: "" }), steps: jsonl(present(join(host.root, "proof", "slow-start.jsonl"))) };
   writeFileSync(join(host.dir, "print-run.json"), JSON.stringify(said), { mode: 0o600 });
   return { ...said, out: String(said.out).slice(-600), err: String(said.err).slice(-1_200) };
 }
