@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/blockcut"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/textparts"
 )
@@ -121,6 +122,46 @@ func TestAParagraphHasEveryBackslashWhereTheEditorsCodeWroteItLong(t *testing.T)
 		written := []string{"abc", strings.Repeat("a", blockcut.Large-40-len("abc")+spare), ""}
 		if got := blockcut.StayLong(text, cuts, written); got != want {
 			t.Errorf("a paragraph with %d bytes more than it needs stays long: %t, want %t", spare, got, want)
+		}
+	}
+}
+
+func TestStandingAreTheLongTextsThatAreWrittenAsTheyStand(t *testing.T) {
+	t.Parallel()
+	first, bare, item := longText("A word."), longText("A word.")+" And a [ alone.", "- "+longText("Another one.")
+	blocks := []string{"Small.", first, bare, "- a small item\n" + item}
+	reading := func(written ...string) doctext.Reading {
+		startsOf := func(blocks []string) (starts []int) {
+			at := 0
+			for _, block := range blocks {
+				starts = append(starts, at)
+				at += len(block) + 2
+			}
+			return starts
+		}
+		return doctext.Reading{Starts: startsOf(blocks), Written: &doctext.Writing{Markdown: strings.Join(written, "\n\n") + "\n", Starts: startsOf(written), Same: true}}
+	}
+	escaped := strings.Replace(bare, "[", "\\[", 1)
+	other, refused := reading(blocks...), reading(blocks...)
+	other.Written.Same, refused.Refused = false, errors.New("refused")
+	for _, test := range []struct {
+		name    string
+		reading doctext.Reading
+		want    []string
+	}{
+		{"all of it stands", reading(blocks...), []string{first, bare, item}},
+		{"a sign without its backslash", reading("Small.", first, escaped, blocks[3]), []string{first, item}},
+		{"a small item that is written otherwise", reading("Little.", first, bare, "- A small item.\n"+item), []string{first, bare, item}},
+		{"another document", other, nil},
+		{"a refusal", refused, nil},
+		{"a reading without its text", doctext.Reading{Starts: []int{0}}, nil},
+	} {
+		var want [][]byte
+		for _, text := range test.want {
+			want = append(want, blockcut.Sum(text))
+		}
+		if got := blockcut.Standing(strings.Join(blocks, "\n\n")+"\n", test.reading); fmt.Sprintf("%x", got) != fmt.Sprintf("%x", want) {
+			t.Errorf("%s: %d texts stand, want %d: %x", test.name, len(got), len(want), got)
 		}
 	}
 }
