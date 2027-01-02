@@ -14,6 +14,8 @@ export function freeze<T>(value: T): T {
   return Object.freeze(value);
 }
 
+export const STAGE_COLUMN = "mx-auto w-full max-w-[1000px] min-w-0";
+
 export const pressLine =
   "xl:any-pointer-coarse:flex xl:any-pointer-coarse:min-h-11 xl:any-pointer-coarse:items-center";
 

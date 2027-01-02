@@ -9,6 +9,9 @@ Then it changes the setting, and the daemon starts again.
 An agent changes its way only when it starts.
 So after each move the script has each program that started before it ended between two turns, and the daemon starts it again when it has work.
 At the end it puts back the `acp_roles` that it found.
+It does that also after INT, TERM or HUP, and before it reads and cleans up the two issues, because whoever stops a run may soon kill it.
+It writes the setting at once, and waits at most two minutes for a daemon that serves with it.
+When it does not see that, it prints at once which value `acp_roles` must have.
 
 ## The result
 
@@ -50,6 +53,31 @@ The agent then reads the same text a second time, without a mark, and nothing is
 
 What is special to a deployment is in one executable, `AGENT_ROLLOUT_SITE`: it reads and writes the setting, holds answers back, ends a program between two turns, and prints what Dispatch, the daemon and the pods say.
 `agent-rollout.sh --help` lists its calls.
+Without that setting the script uses [`agent-rollout-staging.ts`](../agent-rollout-staging.ts), which makes each call with [`agent-staging.ts`](agent-staging.md) and holds no call to the cluster of its own.
+It needs the settings of `agent-staging.ts`.
+
+What it adds to the readings of `agent-staging.ts` is this:
+
+- It keeps each start that it saw in `seen.json`, beside the run, because the cluster has only the starts that live.
+  A start that began and ended between two looks is not in it.
+  A start whose conversation cannot be read now keeps the last one that was read.
+
+- It gives each agent the name of its claim, `legion-<project>-<issue>-<slot>`, also in Dispatch's workflow.
+  There an agent has only its name in the plan, such as `implementer`, which two issues can share.
+
+- A report that was on the disk and is not there any more, while the pod lives, gets the answer `gone from the disk`.
+  The script then asks Dispatch whether that report counts.
+
+- Two programs of one start that live at the same time stay two in the reading, so that the script sees them.
+
+Only a role that runs Claude Code can move.
+Before the script makes anything, it asks for the roles of the run that do not, and prints UNKNOWN with their names.
+So `--roles all` needs a project whose every role runs Claude Code.
+
+`agent-rollout.runs` has the run that staging makes, with the two texts in `agent-rollout-texts/`.
+Every task of both issues is for one agent, `implementer`, because tasks for different agents run side by side and none of them waits.
+The busy issue has six tasks and not four, because each move needs the end of one task.
+When the script misses the time between two turns there, it must wait for the end of the next task.
 
 Two things about staging must be true before a run, and the script cannot see them:
 
@@ -64,8 +92,16 @@ Two things about staging must be true before a run, and the script cannot see th
 ## Controls
 
 Two controls must each make the run fail.
-`--control open-task` has the daemon forget the open tasks of the busy issue when it goes back, and the script prints that a task is lost.
+`--control open-task` has the daemon forget the open tasks of the busy issue when it goes back.
+The daemon then starts the same attempt once more, so the script prints that the attempt was started more than once.
 `--control every-role`, with `--roles implementer`, gives every role to the launcher, and the script prints the agents that started in the wrong way.
+The check `c-rollout` of INFRA-8609 counts as passed only after both controls have run and made the run fail.
+
+`--control every-role` belongs to stage 2, when the other roles of the staging project run Claude Code too.
+Until then the script prints UNKNOWN for it, with the roles that do not, and makes no issue.
+
+`--control open-task` needs a login for the daemon's database, `AGENT_STAGING_DATABASE` of [`agent-staging.ts`](agent-staging.md).
+Without it that run ends as UNKNOWN at its second move.
 
 `agent-rollout.sh --self-test` needs no deployment.
 It gives the judge good runs and one run for each fault.
