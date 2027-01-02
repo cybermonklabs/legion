@@ -28,7 +28,7 @@ export class Bench {
 
   constructor() {
     const hub = this.hub.connect();
-    this.service = new StandInRoleService({ calls: hub, pushes: hub, heartbeats: hub }, this.clock);
+    this.service = new StandInRoleService({ calls: hub, heartbeats: hub }, this.clock);
   }
 
   async run(seconds: number): Promise<void> {

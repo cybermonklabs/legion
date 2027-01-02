@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A message that wakes an architect whose issue has a task now starts it even when that start has to wait first, as it does for a pod whose launchers have not connected yet.
+  Before, the start was refused once, no later try was made, and the architect stayed in `launching` without a process.
+time: 2027-01-02T11:02:06Z
+custom:
+  Issue: INFRA-8609

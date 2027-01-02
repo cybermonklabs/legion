@@ -42,12 +42,14 @@ import { refreshQueries } from "../../api/query-refresh";
 import { CONTROL } from "../../components/control-names";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { appKeymap } from "../../hooks/keymap";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { issue as issueFixture, specArtifact } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { COMMENT, formTree, withoutFormComments } from "../refs/task-form-drawing-fixture";
 import { ShellSearch } from "../shell/ShellDialogs";
 import { ANSWER_PREVIEW_CHARS } from "./AskHitStatus";
+import { readRecents, recordRecent } from "./recents";
 import { searchAnswer } from "./search-fixture";
 import { optionId } from "./search-model";
 import { KEYSTROKE_DEBOUNCE_MS, MEANING_PAUSE_MS } from "./useTieredSearch";
@@ -2804,4 +2806,33 @@ test("with the answer card preview off, links in a hit's snippet and in its ask'
 
 test("with the answer card preview on, links in a hit's snippet and in its ask's answer read as text", async () => {
   expect(await linkLooks(true)).toEqual({ answer: "text", snippet: "text" });
+});
+
+test("with the box empty, Recent lists the five items read last, and the store keeps the older ones", async () => {
+  const stored = userPreferenceStorageKey("alice", "search.recents");
+  window.localStorage.removeItem(stored);
+  for (const at of [1, 2, 3, 4, 5, 6, 7]) {
+    recordRecent("alice", { label: `CORE-${at} Item ${at}`, path: `/issues/CORE-${at}` });
+  }
+  const view = renderPalette({ queryClient: signedInClient() });
+  const prefix = "search-option-recent-";
+  const listed = () =>
+    [...document.querySelectorAll<HTMLElement>(`[id^="${prefix}"]`)].map((option) =>
+      option.id.slice(prefix.length)
+    );
+  try {
+    await waitFor(() => expect(listed().length).toBeGreaterThan(0));
+    expect(listed()).toEqual([
+      "/issues/CORE-7",
+      "/issues/CORE-6",
+      "/issues/CORE-5",
+      "/issues/CORE-4",
+      "/issues/CORE-3",
+    ]);
+    expect(readRecents("alice").map((item) => item.path)).toContain("/issues/CORE-2");
+  } finally {
+    view.unmount();
+    view.queryClient.clear();
+    window.localStorage.removeItem(stored);
+  }
 });
