@@ -88,7 +88,7 @@ func TestDerivedApprovalMoveEditedAtIsTheRowsEditedAt(t *testing.T) {
 			ID string `json:"id"`
 		} `json:"ask"`
 	}](t, requested).Ask.ID
-	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "replace", "find": "A spec", "with": "A revised spec"}},
 		"summary": "revise", "actor": apitest.SessionActor(),
 	})

@@ -52,7 +52,7 @@ func TestAnAgentsEditKeepsAPagesWriteBetweenItsLoadAndItsLock(t *testing.T) {
 			testcleanup.Add(t, func() { _, _ = documents.ReleaseLiveWritePause(artifactID, docs.PauseBeforeLock) })
 			edited := make(chan *httptest.ResponseRecorder, 1)
 			go func() {
-				edited <- apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+				edited <- apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 					"actor": apitest.SessionActor(), "ops": []map[string]string{{"op": "replace", "find": "before", "with": "after"}},
 				})
 			}()
@@ -144,7 +144,7 @@ func TestAnEmptyUnconditionalEditSkipsThePreloadAndKeepsItsToken(t *testing.T) {
 			body["precondition"] = map[string]any{"document": token}
 		}
 		before := watch.loads.Load()
-		response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", body)
+		response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", body)
 		if response.Code != http.StatusOK {
 			t.Fatalf("the empty edit conditional=%t answered %d %s", conditional, response.Code, response.Body.String())
 		}
