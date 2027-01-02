@@ -2665,6 +2665,44 @@ test.each(
 )
 
 test.each([
+  ["steer", "btw"],
+  ["aside", "btw"],
+  ["btw", "steer"],
+] as const)("PROOF a Stop where a person sent a message as %s and again as %s", async (first, second) => {
+  const { machine, process, envoy } = await startNative()
+  const asking = Promise.withResolvers<void>()
+  machine.answersWaitFor = asking.promise
+  const words: Promise<unknown>[] = []
+  for (const [at, mode] of [first, second].entries()) {
+    const mail = personMail({ attempt: at + 1, mode })
+    machine.dispatch.stores(mail)
+    process.harness("wrote it behind a busy reply")
+    words.push(envoy.library.give(`m-${at + 1}`, mail))
+    const asked = machine.asked.length
+    const written = process.writtenFor.length
+    for (let turn = 0; turn < 40; turn += 1) {
+      await settled()
+      if (machine.asked.length > asked || process.writtenFor.length > written) break
+      await Bun.sleep(25)
+    }
+    await settled()
+  }
+  const name = `PROOF ${first}, then ${second}`
+  console.log(`${name}: before the Stop: ${machine.asked.length} side questions run, ${await machine.shown()} rows`)
+  const named = await process.stop()
+  const told = () => machine.dispatch.replies.map(({ body }) => [body.attempt, body.error ?? body.body])
+  await settled()
+  await Bun.sleep(300)
+  console.log(`${name}: the Stop names ${JSON.stringify(named)}, ends ${JSON.stringify([await machine.outcome(1), await machine.outcome(2)])}, told ${JSON.stringify(told())}`)
+  asking.resolve()
+  await Bun.sleep(300)
+  await settled()
+  console.log(`${name}: after the answer: ends ${JSON.stringify([await machine.outcome(1), await machine.outcome(2)])}, told ${JSON.stringify(told())}`)
+  if (second === "btw") expect(named).toEqual([])
+  void words
+})
+
+test.each([
   { sent: "once", attempts: [1], word: "taken" },
   { sent: "twice", attempts: [1, 2], word: "not-known" },
 ] as const)(
