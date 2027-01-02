@@ -212,7 +212,7 @@ type buildRunState struct {
 	order  []string
 	lost   string
 	lostAt time.Time
-	full   bool
+	full   string
 }
 
 func (r buildRunState) plan() *buildJobState {
@@ -292,7 +292,10 @@ func foldBuildEvents(events []BuildEvent) buildRunState {
 					verdict = "refused"
 				}
 				r.lost = fmt.Sprintf("job %s is %s: %s", e.Job, verdict, e.Reason)
-				r.lostAt, r.full = e.At, e.ServiceFull
+				r.lostAt = e.At
+			}
+			if e.ServiceFull && r.full == "" {
+				r.full = fmt.Sprintf("the build service is full: job %s is lost: %s", e.Job, e.Reason)
 			}
 		case BuildJobDeleted:
 			j.deleted = true

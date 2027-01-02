@@ -724,15 +724,18 @@ with no result, counted from the staging's pushes whichever jobs it names, ends
 `cancelled_three_times` and records the affected work names for all members. This does not create
 an own-failure exclusion, but it starts an infrastructure cooldown.
 A build Job that the build service does not admit within `admit_limit` (default 60 minutes) of its
-creation is the exception, and so is a Job that the service admits later than that: the service is
-full, and a second try meets the same queue. The tester journals that loss with `service_full`, and
-the push's result of none carries it, so a bot that reads that result again, after a restart or an
-end that did not commit, ends the staging the same way. The staging ends `stalled` at once, with no
-second push and no member blamed, and its members wait the infrastructure cooldown below. Its
-reason, which each member's comment gives, starts with `the build service is full: `. The bot
-logs ERROR `dispatch: merge bot: the build service is full` (`BuildServiceFullMessage`), which the
-merge bot's alert matches. The end checks the push and its run, as the verdict of a run does, and
-not the push's progress, which each good read of the build stamps (`EndFullStaging`).
+creation is the exception, and so is a Job that the service admits later than that, also where the
+Job then failed: the service is full, and a second try meets the same queue. The tester journals that
+loss with `service_full` before it deletes the Job. Where any Job of the push has such a loss, the
+push's result of none carries the mark and a reason that starts with `the build service is full: `,
+which `GET /api/v2/merge-bot/staging` shows, so a bot that reads that result again, after a restart
+or an end that did not commit, ends the staging the same way. The staging ends `stalled` at once,
+with no second push and no member blamed, and its members wait the infrastructure cooldown below.
+The staging's reason, which each member's comment gives, is that result's reason. After the end
+commits, the bot logs ERROR `dispatch: merge bot: the build service is full`
+(`BuildServiceFullMessage`) once, which the merge bot's alert matches. The end checks the push and
+its run, as the verdict of a run does, and not the push's progress, which each good read of the
+build stamps (`EndFullStaging`).
 If no matching run appears more than **10 database-time minutes** after a sent push, that run has
 no result and is recorded for the work `start`. A selected run that a successfully read answer no
 longer holds on its ref takes the same path, retaining its selected run id, once that grace has
