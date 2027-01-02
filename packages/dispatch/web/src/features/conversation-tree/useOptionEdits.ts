@@ -102,15 +102,17 @@ function optionHands(
 
   const page = () => now.current.cut.page.current;
   const lineOf = (key: string): Line | undefined =>
-    now.current.lines.lines.find((line) => line.key === key);
+    now.current.lines.store.snapshot().lines.find((line) => line.key === key);
   const asks = () =>
     now.current.client.getQueryData<IssueAskRow[]>(issueAsksQuery(now.current.issueKey).queryKey);
   const askOf = (id: string) => asks()?.find((ask) => ask.id === id);
   const rowOfAsk = (id: string) => now.current.treeNow.current.rows.get(rowIdOf("ask", id));
   const lineOfAsk = (id: string) =>
-    now.current.lines.lines.find(
-      (line) => line.kind === "question" && line.stored?.kind === "ask" && line.stored.id === id
-    );
+    now.current.lines.store
+      .snapshot()
+      .lines.find(
+        (line) => line.kind === "question" && line.stored?.kind === "ask" && line.stored.id === id
+      );
   const baseOf = (list: string): readonly OptionWords[] =>
     isLineKey(list) ? [] : (askOf(list)?.options ?? []).map(wordsOfAsk);
   const revisionNow = (list: string): string | undefined =>

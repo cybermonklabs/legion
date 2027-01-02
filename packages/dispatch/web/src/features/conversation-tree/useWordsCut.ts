@@ -152,7 +152,10 @@ export function useWordsCut({
   const sending = useRef(new Set<string>());
 
   const held = () => now.current.lines;
-  const lineOf = (key: string) => held().lines.find((line) => line.key === key);
+  const lineOf = (key: string) =>
+    held()
+      .store.snapshot()
+      .lines.find((line) => line.key === key);
   const changeDrops = (change: (before: readonly Drop[]) => readonly Drop[]) => {
     const { entry: name } = now.current;
     const after = change(readDrops(name));
@@ -167,7 +170,7 @@ export function useWordsCut({
   const cuts = useRef<Omit<WordsCut, "gone" | "page"> | null>(null);
   cuts.current ??= (() => {
     const drawnTree = () =>
-      withoutRows(withAnswered(treeNow.current, held().answered), goneNow.current);
+      withoutRows(withAnswered(treeNow.current, held().store.snapshot().answered), goneNow.current);
     const textOf = (key: string, tree: AssembledTree): string => {
       const row = rowOf(key);
       return lineOf(key)?.text ?? (row === undefined ? "" : (tree.rows.get(row)?.text ?? ""));
