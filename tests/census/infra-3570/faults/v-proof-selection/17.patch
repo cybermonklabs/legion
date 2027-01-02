@@ -1,0 +1,11 @@
+Fault: driver-junit.py accepts an empty case list, so a live proof part that ran no case publishes no report and passes
+Expect: AssertionError: 0 != 1 : b''
+diff --git a/scripts/e2e/lib/driver-junit.py b/scripts/e2e/lib/driver-junit.py
+index 87da0243f5d..60d6ea11135 100644
+--- a/scripts/e2e/lib/driver-junit.py
++++ b/scripts/e2e/lib/driver-junit.py
+@@ -12,3 +12,3 @@ def publish(directory, output, status):
+         names = ledger.read_text(encoding="utf-8").splitlines()
+-        if not names or len(names) != len(set(names)):
++        if len(names) != len(set(names)):
+             raise ValueError("expected at least one case and no duplicate case names")

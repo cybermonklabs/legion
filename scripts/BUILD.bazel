@@ -519,6 +519,7 @@ harness_test(
         "//packages/daemon/internal/runtime/sandbox:all_files",
         "//packages/daemon/internal/runtime/tmux:all_files",
         "//packages/envoy/cmd/dispatch:all_files",
+        "//packages/envoy/internal/dispatch/pmdoc:all_files",
         "//scripts/e2e/lib:all_files",
     ],
 )
