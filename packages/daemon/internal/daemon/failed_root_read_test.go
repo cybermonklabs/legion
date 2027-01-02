@@ -380,7 +380,15 @@ func TestAStopAndAPersonsTodoOfALinkedRootNeedNoLogBeforeThem(t *testing.T) {
 			{name: "a stop from above read after a person's later todo", steps: []rootStep{stopFromAbove, todoRoot}, order: "late", ends: "runs", restarts: true},
 			{name: "a stop from above read after a listing that shows a person's later todo", steps: []rootStep{stopFromAbove, todoRoot}, order: "late to a listing", ends: "runs", restarts: true},
 			{name: "a stop from above and a person's later todo by a listing", steps: []rootStep{stopFromAbove, todoRoot}, order: "listed at the last", ends: "runs", restarts: true},
-			{name: "a stop from above and the daemon's later todo that a person asked for by a listing", steps: []rootStep{stopFromAbove, askedTodo}, order: "listed at the last", ends: "runs"},
+			{name: "a stop from above and the daemon's later todo that a person asked for", steps: []rootStep{stopFromAbove, askedTodo}, ends: "runs", restarts: true},
+			{name: "a missed stop from above and the daemon's later todo that a person asked for", steps: []rootStep{stopFromAbove, askedTodo}, order: "only the last", ends: "runs", restarts: true},
+			{name: "a stop from above and, by a listing, the daemon's later todo that a person asked for", steps: []rootStep{stopFromAbove, askedTodo}, order: "last by a listing", ends: "runs", restarts: true},
+			{name: "a stop from above and the daemon's later todo that a person asked for by a listing", steps: []rootStep{stopFromAbove, askedTodo}, order: "listed at the last", ends: "runs", restarts: true},
+			{name: "a stop from above and the daemon's later todo that a person asked for after a restart", steps: []rootStep{stopFromAbove, askedTodo}, order: "restarted", ends: "runs", restarts: true},
+			{name: "a stop from above and the daemon's later todo that nobody asked for", steps: []rootStep{stopFromAbove, unaskedTodo}, ends: "stopped"},
+			{name: "a close with proof and the daemon's later todo that a person asked for", steps: []rootStep{provenClose, askedTodo}, ends: "stopped"},
+			{name: "a close with proof, a stop from above and, by its event, the daemon's later todo that a person asked for", steps: []rootStep{provenClose, stopFromAbove, askedTodo}, order: "only the last"},
+			{name: "a close with proof, a person's todo, a stop from above and the daemon's later todo that a person asked for", steps: []rootStep{provenClose, todoRoot, stopFromAbove, askedTodo}, order: "the last two", ends: "runs", restarts: true},
 			{name: "a stop from above and the controller's later todo by a listing", steps: []rootStep{stopFromAbove, controlTodo}, order: "listed at the last", ends: "stopped"},
 			{name: "a person's park, a session's park and an edit by a listing, and the session's todo", hidden: rootStep{status: "icebox"}, steps: []rootStep{sessionPark.withEdit(), editRoot, sessionTodo}, order: "listed until the last", ends: "stopped"},
 			{name: "a person's todo and a park", steps: []rootStep{todoRoot, parkRoot}, ends: "stopped"},
@@ -406,9 +414,10 @@ func TestAStopAndAPersonsTodoOfALinkedRootNeedNoLogBeforeThem(t *testing.T) {
 					hint := h.store(step)
 					order, last := tc.order, i == len(tc.steps)-1
 					switch {
-					case order == "listed until the last" && i == 0, order == "listed at the last" && !last:
+					case order == "listed until the last" && i == 0, order == "listed at the last" && !last,
+						order == "only the last" && !last, order == "restarted" && !last, order == "the last two" && i < len(tc.steps)-2:
 						continue
-					case order == "listed until the last" && !last, order == "listed at the last":
+					case order == "listed until the last" && !last, order == "listed at the last", order == "last by a listing" && last:
 						order = "listed"
 					case order == "late to a listing" && !last:
 						order = "late"
@@ -420,6 +429,9 @@ func TestAStopAndAPersonsTodoOfALinkedRootNeedNoLogBeforeThem(t *testing.T) {
 						late = append([]intake.IssueHint{hint}, late...)
 					case "listed":
 						h.list(false)
+						h.admit()
+					case "restarted":
+						h.restart()
 						h.admit()
 					default:
 						h.deliver(hint)
@@ -443,13 +455,16 @@ func TestTheDaemonsOlderTodoLeavesARootThatIsStoppedAgain(t *testing.T) {
 		name string
 		stop rootStep
 		by   string
+		log  bool
 	}{
 		{name: "a park", stop: parkRoot, by: xpRoot},
 		{name: "a stop from above", stop: stopFromAbove, by: liveParent},
+		{name: "a stop from above, by a Dispatch that gives no lifecycle", stop: stopFromAbove, by: liveParent, log: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHistoryRig(t, renameOfAFreeRoot)
+			h.served.omitLifecycle = tc.log
 			h.deliver(h.store(parkRoot))
 			h.admit()
 			older := h.store(askedTodo)
@@ -464,7 +479,7 @@ func TestTheDaemonsOlderTodoLeavesARootThatIsStoppedAgain(t *testing.T) {
 			if stopped.StoppedBy != tc.by {
 				t.Fatalf("premise: the root is stopped by %q, want %q", stopped.StoppedBy, tc.by)
 			}
-			if tc.by == liveParent {
+			if tc.log {
 				h.w.dispatch = unreadableLogBoard{h.served}
 				h.deliver(older)
 				if len(h.failing) == 0 {
@@ -560,5 +575,44 @@ func TestAClosedRootKeepsTheReadErrorClassificationAfterFindingItsVerifiedClose(
 				t.Fatalf("listing fallback sees unusable history %t, want %t: %v", got, tc.refused, err)
 			}
 		})
+	}
+}
+
+func TestAPersonsTodoStartsARootThatAStopFromAboveReachedAfterAListingShowedItsLostLink(t *testing.T) {
+	t.Parallel()
+	for _, stop := range []string{"its event", "a listing"} {
+		for _, todo := range []string{"its event", "a listing"} {
+			if stop == todo && stop == "a listing" {
+				continue
+			}
+			t.Run("the stop by "+stop+", the todo by "+todo, func(t *testing.T) {
+				t.Parallel()
+				h := newHistoryRig(t, rootEdit{field: "parent", before: liveParent})
+				h.deliver(h.store(begunByPerson))
+				h.admit()
+				board := gapLogBoard{h.served, h.store(rootStep{}).Revision}
+				h.w.dispatch, h.queue.client = board, board
+				take := func(step rootStep, way string) {
+					hint := h.store(step)
+					if way == "a listing" {
+						h.list(false)
+					} else {
+						h.deliver(hint)
+					}
+					h.admit()
+				}
+				take(editRoot, "a listing")
+				if got := h.issue(); got.Parent != nil {
+					t.Fatalf("premise: the listing left the root its parent: %+v", got)
+				}
+				take(stopFromAbove, stop)
+				take(todoRoot, todo)
+				h.list(false)
+				h.admit()
+				if got, root := h.end(), h.issue(); got.Ends != "runs" || root.ReadmittedSeq == 0 {
+					t.Errorf("after a person's todo the root ends at\n%+v\n%+v\nwant it started again", got, root)
+				}
+			})
+		}
 	}
 }
