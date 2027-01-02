@@ -52,7 +52,6 @@ func (m *manager) besideEnvironment(env []string, settings agentrun.Settings) []
 	for name, value := range map[string]string{
 		legionacp.SocketVariable:   settings.Clients,
 		legionacp.StateVariable:    m.besideState(settings),
-		besideSocketVariable:       filepath.Join(filepath.Dir(settings.Socket), besideSocketFile),
 		agentSecretsKeyDirVariable: roleKeyDirOf(m.cfg, m.role),
 	} {
 		env = append(shimwire.WithoutEnv(env, name), name+"="+value)
@@ -69,7 +68,7 @@ func (m *manager) besideState(settings agentrun.Settings) string {
 
 func (m *manager) makeBesideState(settings agentrun.Settings, generation uint64) error {
 	state, earlier := m.besideState(settings), besideStateOf(settings)
-	if err := rolefile.MakeDirectories(state, 0o700); err != nil || state == earlier || generation == 1 {
+	if err := rolefile.MakeDirectories(state, 0o700); err != nil || state == earlier {
 		return err
 	}
 	err := syscall.Rename(earlier, state)
