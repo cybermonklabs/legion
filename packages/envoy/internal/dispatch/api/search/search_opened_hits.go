@@ -78,10 +78,11 @@ func (s *Server) storeSearchOpenedHit(ctx context.Context, caller model.Actor, s
 
 func (s *Server) requireOpenedHitAtRank(ctx context.Context, caller model.Actor, search string, input searchOpenedHitInput) error {
 	callerKind, callerID := searchorigin.Caller(ctx)
-	pool, err := s.ReadyPool()
-	if err != nil {
-		return err
+	held := s.StoreOf(ctx)
+	if held == nil || held.Pool == nil {
+		return core.Errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}
+	pool := held.Pool
 	tx, err := pool.Snapshot(ctx)
 	if err != nil {
 		return fmt.Errorf("begin the read of search record %s: %w", search, err)

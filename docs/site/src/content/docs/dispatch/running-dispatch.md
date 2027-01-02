@@ -1815,7 +1815,7 @@ The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
 A server divides its shared pool into a request pool and a system pool.
 The request pool runs callers' statements: today, what an open page shows in its events and in its live views of Legion, to every full member while a project is private, and to a limited member at any time.
 It has four connections in a process whose roles include `api` or `rooms`, fewer in a shared pool of less than seven, and two in any other process.
-The system pool has the rest, at least three, and runs every other statement, those of the searches too.
+The system pool has the rest, at least three, and runs every other statement, those of the searches too; the hit that a person opens from a search's answer is stored on the request pool.
 Once row security is on or a person is limited, the statements of the request pool run in the database role of requests, which the row policies hold.
 In a process whose roles include `worker`, the background index builds have a pool of six connections of their own: the owed and search index builds take their sessions and lock watches from it, and the meaning graph pass takes its one session from it, while the graph builds that the pass starts run on the system pool and leave two of its connections to all other callers.
 `DISPATCH_POOL_SIZE_SHARED` counts those six, whether it is set or left at its default: the shared pool is the size less six, so the two pools together hold the size the shared pool alone holds in any other process, and the size's floor there is 11: 5 for the shared pool and those six.

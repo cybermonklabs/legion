@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The report of a hit opened from a search (`POST /api/v2/search-records/{id}/opened-hits`, and its internal address) runs on the server's request pool, so the row policies hold the search record that it reads and the hit that it stores. No answer changes. A route that takes an `Idempotency-Key` no longer has to stay on the tables' owner's pool.
+time: 2027-01-02T05:06:16Z
+custom:
+  Issue: INFRA-8556
