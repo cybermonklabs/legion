@@ -1132,7 +1132,7 @@ test("a first read of the checks that was refused offers Retry on the one page, 
   );
 });
 
-test("a check's command on the one page has a control that copies it whole, and a check CI proves has none", async () => {
+test("a check's command on the one page is drawn as code with a control that copies it whole, its when reads as words, and a check CI proves has no copy control", async () => {
   const user = userEvent.setup();
   const writeText = spyOn({ writeText: async (_text: string) => undefined }, "writeText");
   const clipboard = navigator.clipboard;
@@ -1167,6 +1167,14 @@ test("a check's command on the one page has a control that copies it whole, and 
   const [manual, ci] = await screen.findAllByTestId("verification-check");
   if (manual === undefined || ci === undefined) throw new Error("the two checks are not drawn");
   const run = within(manual).getByTestId("verification-check-run");
+  expect(
+    within(run).getByText("bun test web/src").tagName,
+    "the one page draws the check's command as other than code"
+  ).toBe("CODE");
+  expect(
+    within(manual).getByTestId("verification-check-when").textContent,
+    "the one page draws the check's when as its schema token"
+  ).toBe("before the merge");
   await user.click(within(run).getByRole("button", { name: "Copy the command" }));
   await waitFor(() => expect(writeText).toHaveBeenCalledWith("bun test web/src"));
   expect(writeText).toHaveBeenCalledTimes(1);

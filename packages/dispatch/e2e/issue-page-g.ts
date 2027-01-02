@@ -120,16 +120,12 @@ export function nodeRow(page: Page, id: string): Locator {
   return nodeRows(page).filter({ has: page.locator(`:scope[data-node-id="${cssValue(id)}"]`) });
 }
 
-export function rowBody(row: Locator): Locator {
+function rowBody(row: Locator): Locator {
   return row.locator(SELECTORS.nodeBody);
 }
 
 export function rowWords(row: Locator): Locator {
   return row.locator(SELECTORS.nodeWords).first();
-}
-
-export function rowMore(row: Locator): Locator {
-  return row.locator("[data-node-more]");
 }
 
 export function rowAct(row: Locator, act: "answer" | "change-answer" | "reply"): Locator {

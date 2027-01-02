@@ -123,14 +123,23 @@ export interface ChecksPlace {
   readonly rows: RefObject<HTMLUListElement | null>;
 }
 
+export interface WhenProps {
+  readonly when: string;
+}
+
 export interface VerificationParts {
   readonly Run?: ComponentType<RunProps>;
   readonly Unreadable?: ComponentType<UnreadableProps>;
+  readonly When?: ComponentType<WhenProps>;
   readonly useLanding?: (place: ChecksPlace) => void;
 }
 
 function PlainRun({ run }: RunProps): ReactNode {
   return run;
+}
+
+function PlainWhen({ when }: WhenProps): ReactNode {
+  return when;
 }
 
 function LoadingChecks(): ReactNode {
@@ -360,11 +369,13 @@ function Heads({ check }: { check: CheckBlock }): ReactNode {
 
 export function Check({
   Run,
+  When,
   active,
   check,
   issueKey,
 }: {
   Run: ComponentType<RunProps>;
+  When: ComponentType<WhenProps>;
   active: boolean;
   check: CheckBlock;
   issueKey: string;
@@ -402,7 +413,7 @@ export function Check({
       <Heads check={check} />
       <dl className="grid gap-x-6 gap-y-1 sm:grid-cols-2">
         <Fact label="When" testId="verification-check-when">
-          {check.when}
+          {check.when === "" ? undefined : <When when={check.when} />}
         </Fact>
         {check.branches?.length ? (
           <Fact label="Branches" testId="verification-check-branches">
@@ -505,6 +516,7 @@ function CheckResults({
 function Checks({
   Run,
   Unreadable,
+  When,
   active,
   issueKey,
   markEmpty,
@@ -512,6 +524,7 @@ function Checks({
 }: {
   Run: ComponentType<RunProps>;
   Unreadable: ComponentType<UnreadableProps>;
+  When: ComponentType<WhenProps>;
   active: boolean;
   issueKey: string;
   markEmpty: boolean;
@@ -555,6 +568,7 @@ function Checks({
           {checks.map((check) => (
             <Check
               Run={Run}
+              When={When}
               active={active}
               check={check}
               issueKey={issueKey}
@@ -570,6 +584,7 @@ function Checks({
 export function VerificationTab({
   Run = PlainRun,
   Unreadable = UnreadableLine,
+  When = PlainWhen,
   active = true,
   artifact,
   children,
@@ -598,6 +613,7 @@ export function VerificationTab({
       <Checks
         Run={Run}
         Unreadable={Unreadable}
+        When={When}
         active={active}
         issueKey={issueKey}
         markEmpty={documentHasWords === false}

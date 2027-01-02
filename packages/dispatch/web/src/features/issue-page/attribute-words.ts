@@ -6,6 +6,11 @@ export const CHECK_WHEN_TEXT = Object.freeze({
   default_branch: "on the default branch",
 } as const satisfies Record<CheckWhen, string>);
 
+export function checkWhenWords(when: string): string {
+  const words: Readonly<Record<string, string>> = CHECK_WHEN_TEXT;
+  return Object.hasOwn(words, when) ? (words[when] ?? when) : when;
+}
+
 export const BLOCK_ATTRIBUTE_TEXT = Object.freeze({
   about: "about",
   agent: "agent",

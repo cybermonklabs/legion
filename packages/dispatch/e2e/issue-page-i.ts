@@ -195,17 +195,6 @@ export function treeText(page: Page): Promise<string> {
   }, SELECTORS);
 }
 
-export function activePreset(page: Page): Promise<string | null> {
-  return page.evaluate((selectors) => {
-    const row = document.querySelector(selectors.presetRow);
-    if (row === null) return null;
-    const pressed = row.querySelector('button[aria-pressed="true"] [data-preset-name]');
-    if (pressed !== null) return (pressed.textContent ?? "").trim();
-    const chooser = row.querySelector(`${selectors.presetChooser} [data-preset-name]`);
-    return chooser === null ? null : (chooser.textContent ?? "").trim();
-  }, SELECTORS);
-}
-
 export async function openPreset(page: Page, key: string, preset: Preset): Promise<void> {
   await gotoIssue(page, presetPath(key, preset));
 }

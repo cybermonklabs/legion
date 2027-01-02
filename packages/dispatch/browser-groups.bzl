@@ -628,7 +628,6 @@ BROWSER_REAL_GROUPS = [
     {
         "seconds": 35,
         "specs": [
-            "e2e/issue-page-v.e2e.ts",
             "e2e/margin-thread-reply.e2e.ts",
         ],
     },

@@ -11,6 +11,7 @@ import {
   createProject,
   getIssueCoverage,
   getIssueResults,
+  putIssueRoleHolders,
   recordCheckResult,
   recordDeploy,
 } from "./api";
@@ -142,8 +143,11 @@ test("with the browser's font at 32 px the line that opens a check's earlier res
 });
 
 // SLOW(>=2s): the whole issue seeded with a second pass, the one page loaded and walked by the
-test("the Verification tab is worked by the keyboard alone, on the one page", async ({ page }) => {
+test("the Verification tab is worked by the keyboard alone, and a check draws its when in words, its command as code and its result's role, on the one page", async ({
+  page,
+}) => {
   const seeded = await seedWholeIssue();
+  await putIssueRoleHolders(seeded.key, [{ role: "tester", session: recorderActor.id }]);
   await recordCheckResult(
     seeded.key,
     {
@@ -178,6 +182,20 @@ test("the Verification tab is worked by the keyboard alone, on the one page", as
     new RegExp(`/issues/${seeded.key}/verification\\?issue_page=new$`)
   );
   await expect(rows.first(), "t k left the focus off the first check").toBeFocused();
+  await expect(
+    row.getByTestId("verification-check-when"),
+    "the passed check draws its when as a schema token"
+  ).toHaveText("before the merge");
+  const run = row.getByTestId("verification-check-run").locator("code");
+  await expect(run, "the passed check draws its command as other than code").toHaveText(command);
+  expect(
+    await run.evaluate((element) => getComputedStyle(element).fontFamily),
+    "the passed check's command is drawn in no monospace face"
+  ).toMatch(/mono/i);
+  await expect(
+    row.getByTestId("verification-result-role").first(),
+    "the passed check's newest result does not name its agent by the role it holds"
+  ).toHaveText("tester");
 
   const walk = tabWalk(page, 60);
   await walk(
