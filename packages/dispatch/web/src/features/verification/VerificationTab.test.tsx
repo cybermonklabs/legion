@@ -24,7 +24,6 @@ import { NEW_FRAME } from "../issue-page/NewIssueFrame";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { VerificationTab } from "./VerificationTab";
 
-const TODAY = VerificationTab;
 const ONE_PAGE = NEW_FRAME.Verification ?? VerificationTab;
 
 beforeAll(async () => {
@@ -126,7 +125,7 @@ function renderTab(
   checks: CheckBlock[],
   history: CheckBlock[] = [],
   firstRefusal?: ApiError,
-  Tab: typeof VerificationTab = TODAY
+  Tab: typeof VerificationTab = VerificationTab
 ) {
   const getIssueResults = spyOn(api, "getIssueResults").mockImplementation(
     async (_issue, query) => ({
