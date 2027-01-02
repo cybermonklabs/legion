@@ -402,8 +402,11 @@ func (c *Client) ownFenceFrontier(ctx context.Context, permitSubject string, sea
 }
 
 // markDelivery stores the duplicate marker on subject for permit. A marker whose permit ended
-// canceled holds no effect, and permit's marker replaces it. Any other marker answers
-// ErrDeliveryPermitLost: the caller reads the effect that it marks (markedEffect).
+// canceled holds no effect, and permit's marker replaces it. A marker whose permit has no verdict
+// yet answers ErrAutomaticDeliveryNotStarted with ErrDeliveryPermitLost: permit sent nothing, and
+// the caller waits for that verdict, which voidMarker gives once no writer of the marker runs. Any
+// other marker answers ErrDeliveryPermitLost: the caller reads the effect that it marks
+// (markedEffect).
 func (c *Client) markDelivery(ctx context.Context, watch connWatch, subject string, permit DeliveryPermit) error {
 	expected := uint64(0)
 	for {
@@ -412,6 +415,9 @@ func (c *Client) markDelivery(ctx context.Context, watch connWatch, subject stri
 			return err
 		}
 		void, at, readErr := c.voidMarker(ctx, subject, permit)
+		if errors.Is(readErr, errPermitUnsettled) {
+			return fmt.Errorf("%w: %w: %w", ErrAutomaticDeliveryNotStarted, err, readErr)
+		}
 		if readErr != nil || !void || at == expected {
 			return err
 		}
