@@ -616,7 +616,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		defer charge.settle()
 		sender := senderOf(r, item)
 		if aliasSource {
-			registered, err := taskSubagentRegistered(ctx, d.registry, senderSession, sourceSession)
+			registered, err := d.sendsForSubagent(ctx, senderSession, sourceSession)
 			if err != nil {
 				record.refuseBusUnavailable(w, err)
 				return
@@ -708,16 +708,14 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		probe := func(ctx context.Context) (relayProbe, error) {
 			return stampWhileProbing(ctx, d, recipientSession, stampSession, &item, readers...)
 		}
-		var entryRead legionEntryRead
-		if !target.namesProjects() {
-			if _, _, answered := d.handoff.handOffSend(ctx, w, logger, record, sender, &item, legionHandoffTarget{session: targetSession, optedOut: true, read: &entryRead, hold: hold, unseen: target.unseen}); answered {
-				return
-			}
-			var needsList bool
-			if target.soughtSession, needsList = target.withAgent(entryRead, hold); needsList {
-				refuseWithoutList(w, record)
-				return
-			}
+		entryRead, needsList, err := d.handoff.placeAgent(ctx, &target, hold)
+		if err != nil {
+			refuseHandOff(w, logger, record, targetSession, err)
+			return
+		}
+		if needsList {
+			refuseWithoutList(w, record)
+			return
 		}
 		if item.Role == "" {
 			var answered bool
@@ -786,7 +784,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				arrived.Add(listenerSendRequestBudget-sendRequestBound(directSendPublishReserve)))
 		}
 		if target.hasEntry {
-			probed := target.judgeEntry(ctx, logger, probe)
+			probed := target.judgeEntry(ctx, logger.Slog(), probe)
 			if !probed {
 				item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, stampSession, readers...)
 			}
@@ -1842,7 +1840,8 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			if writeUnshownSession(ctx, w, scope, d.sessions, sessionID, entry) {
 				return
 			}
-			read, handsOff := d.handoff.handsOffSession(ctx, sessionID, sought, hold)
+			var read legionEntryRead
+			handsOff := d.handoff.handsOffSession(ctx, sessionID, sought, hold, &read)
 			sought, needsList := sought.withAgent(read, hold)
 			if needsList {
 				privateProjectsUnknownRefusal().write(w)

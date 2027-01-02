@@ -3,6 +3,7 @@ body: |-
   `GET /v1/registry/<session>?view=recipient` says what the listener's send route would do with a message
   to a session: its state, a session on the native path included, and whether Legion would take the
   message. A session that stores its own messages asks it first, so a wrong address still stores nothing.
+  A task subagent of a session on the native path may send through the listener under its own address.
 time: 2027-01-02T09:15:00Z
 custom:
   Issue: INFRA-7055

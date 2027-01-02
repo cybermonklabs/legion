@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/presence"
 )
 
 func taskSubagentOf(owner string) string {
@@ -212,6 +213,12 @@ func TestAHiddenTargetIsAnsweredAsAMissingOne(t *testing.T) {
 		{"the lookup of an unresponsive session", false, lookup, get("/v1/registry/{id}?include=unresponsive")},
 		{"the lookup of a stopped session", false, lookup, get("/v1/registry/{id}?include=unresponsive,stopped")},
 		{"the registration view", false, func(s statuses) int { return s.view }, get("/v1/registry/{id}?view=registration")},
+		{"the recipient view", false, func(s statuses) int {
+			if s.send == http.StatusNotFound {
+				return http.StatusOK
+			}
+			return s.send
+		}, get(recipientRoute("{id}"))},
 		{"the agent read", false, func(s statuses) int { return s.agentRead }, get("/v1/legion/agents/sessions/{id}")},
 		{"the successors", false, func(s statuses) int { return s.successors }, get("/v1/sessions/{id}/successors")},
 		{"the interests", false, func(s statuses) int { return s.interests }, get("/v1/interests/{id}")},
@@ -236,8 +243,22 @@ func TestAHiddenTargetIsAnsweredAsAMissingOne(t *testing.T) {
 		h.putListEntry(t, hiddenStopped, "PRIV", func(list *listentry.List) { list.Ended, list.LeftBy = "move", new(uint64(9)) })
 		h.moves.look(t)
 	}
+	runsWithoutAList := func(t *testing.T, h *hiddenTargetRig) {
+		h.moves.put(t, shownHiddenAgent, moveEnded(native.SideNative, false))
+		h.moves.look(t)
+		now := time.Now()
+		serves, err := native.EncodeReadServiceRecord(native.ReadServiceRecord{Since: now.Add(-time.Hour), Previous: now.Add(-time.Second)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.putReadServiceRecord(t, serves)
+		if _, err := presence.Write(testwait.Context(t), h.harness.client.Conn, shownHiddenAgent, native.Presence{SessionID: shownHiddenAgent, ClientInstanceID: "process-1"}); err != nil {
+			t.Fatalf("write the presence of %s: %v", shownHiddenAgent, err)
+		}
+	}
 	const unreadableMove, movesSeen, movesSeenThenLost = "a record of moves that does not decode", "every record of moves seen", "every record of moves seen, and then no answer"
-	readsApart := map[string][]string{unreadableMove: {hiddenOnNewPath}, movesSeen: {hiddenOnNewPath, hiddenStopped}, movesSeenThenLost: {hiddenOnNewPath, hiddenStopped}}
+	const runsUnlisted = "an agent that runs on the new path before its first list is stored"
+	readsApart := map[string][]string{runsUnlisted: {shownHiddenAgent}, unreadableMove: {hiddenOnNewPath}, movesSeen: {hiddenOnNewPath, hiddenStopped}, movesSeenThenLost: {hiddenOnNewPath, hiddenStopped}}
 	type fault = func(*testing.T, *hiddenTargetRig)
 	for _, state := range []struct {
 		name   string
@@ -281,6 +302,7 @@ func TestAHiddenTargetIsAnsweredAsAMissingOne(t *testing.T) {
 		{unreadableMove, []fault{damagedMove}, false, statuses{send: 404, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}},
 		{movesSeen, []fault{damagedMove, lookedAtMoves}, false, statuses{send: 404, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}},
 		{movesSeenThenLost, []fault{damagedMove, lookedAtMoves, movesUnanswered}, false, statuses{send: 404, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}},
+		{runsUnlisted, []fault{runsWithoutAList}, false, statuses{send: 404, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}},
 		{"no list of private projects", []fault{noList}, false, statuses{send: 503, lookup: 503, view: 503, agentRead: 503, successors: 503, interests: 503, child: 503}},
 		{"no list and the agent registry not open", []fault{noList, registryNotOpen}, false, statuses{send: 503, lookup: 503, view: 503, agentRead: 503, successors: 503, interests: 503, child: 503}},
 		{"no list and the session bucket without an answer", []fault{noList, sessionsUnanswered}, false, statuses{send: 503, lookup: 503, view: 503, agentRead: 503, successors: 503, interests: 503, child: 503}},

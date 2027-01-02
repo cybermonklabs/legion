@@ -36,14 +36,12 @@ describe("a message to one session", () => {
     const sends = sending();
     const sent = await sendFromSession({ sends, roles: ["_.reviewer"] }, live, {
       ...WORDS,
-      idempotency_key: "once",
       in_reply_to: "message-0",
     });
     expect(sends.asked).toEqual([
       {
         to: { kind: "agent", session: RECIPIENT },
         said: { text: "hello", in_reply_to: "message-0" },
-        key: "once",
         roles: ["_.reviewer"],
       },
     ]);
@@ -70,6 +68,28 @@ describe("a message to one session", () => {
     for (const state of ["unknown", "stopped"] as const)
       expect(await to({ state, isHandedOn: true })).toBeUndefined();
     expect(sends.asked).toEqual([]);
+  });
+
+  test("under a key that the listener gave for a repeat goes back to the listener, unasked", async () => {
+    const sends = sending();
+    const again = { ...WORDS, idempotency_key: "0f6c1e3a-7d2b-4c8e-9a51-3b7e2d4f6a80" };
+    expect(await sendFromSession({ sends }, unasked, again)).toBeUndefined();
+    expect(sends.asked).toEqual([]);
+  });
+
+  test("to a session where nothing takes it into the conversation says so", async () => {
+    const sent = await sendFromSession(
+      { sends: sending() },
+      knows({ state: "no_receiver" }),
+      WORDS
+    );
+    expect(sent?.text).toContain("takes no message into its conversation now");
+    expect(sent?.details).toEqual({
+      event_id: "send-1",
+      recipient: RECIPIENT,
+      confirmed: true,
+      state: "no_receiver",
+    });
   });
 
   test("is stored although the listener does not answer, and the agent reads that nobody looked", async () => {
@@ -125,34 +145,6 @@ describe("a message to one session", () => {
   });
 });
 
-describe("a message under a key that this session used before", () => {
-  const again = (answer: SendAnswer) => {
-    const sends = sending({ ...answer, repeat: true });
-    sends.repeats = (key) => key === "once";
-    return sendFromSession({ sends }, unasked, { ...WORDS, idempotency_key: "once" });
-  };
-
-  test("is told as the one message that it is, whatever became of its recipient", async () => {
-    const stored = await again({ id: "send-6", outcome: "stored" });
-    expect(stored?.text).toStartWith(`sent to ${RECIPIENT} once: `);
-    expect(stored?.details).toEqual({ recipient: RECIPIENT, duplicate: true });
-    const kept = await again({
-      id: "send-6",
-      outcome: "kept",
-      reason: "stream_full",
-      ...neverSent,
-    });
-    expect(kept?.text).toContain("This call sent nothing");
-    expect(kept?.details).toMatchObject({ event_id: "send-6", kept_by_session: true });
-  });
-
-  test("is told the same way where only Envoy knows the earlier one", async () => {
-    const sends = sending({ id: "send-6", outcome: "stored", repeat: true });
-    const sent = await sendFromSession({ sends }, live, { ...WORDS, idempotency_key: "once" });
-    expect(sent?.details).toEqual({ recipient: RECIPIENT, duplicate: true });
-  });
-});
-
 describe("a message to a topic", () => {
   const publish = (topic: string, sends = sending()) =>
     publishFromSession({ sends }, { topic, message: "hello" });
@@ -202,12 +194,12 @@ describe("a message that the session keeps", () => {
     }
   });
 
-  test("answers a later call under its key with its end, and says where it may have arrived", async () => {
+  test("is an error where the call's own answer says so, which names one that may have arrived", async () => {
     for (const end of [lost, { id: "send-5", outcome: "refused", reason: "project" } as const]) {
-      const again = (answer: SendAnswer) =>
+      const answered = (answer: SendAnswer) =>
         sendFromSession({ sends: sending(answer) }, live, WORDS);
-      await expect(again(end)).rejects.not.toThrow("Ask the recipient");
-      const inDoubt = expect(again({ ...end, may_be_stored: true })).rejects;
+      await expect(answered(end)).rejects.not.toThrow("Ask the recipient");
+      const inDoubt = expect(answered({ ...end, may_be_stored: true })).rejects;
       await inDoubt.toThrow(/may or may not have been sent.*Ask the recipient/);
     }
   });
@@ -218,7 +210,10 @@ describe("a message that the session keeps", () => {
     reason: "unavailable",
     later,
   });
-  const program = (answer: SendAnswer | Promise<SendAnswer>, isNoted = true) => {
+  const program = (
+    answer: SendAnswer | Promise<SendAnswer>,
+    isNoted: () => boolean = () => true
+  ) => {
     const logged: string[] = [];
     const noted: string[] = [];
     const told = Promise.withResolvers<void>();
@@ -228,17 +223,15 @@ describe("a message that the session keeps", () => {
     const open = sessions.open("ses_left", sends, async (text) => {
       noted.push(text);
       told.resolve();
-      return isNoted;
+      return isNoted();
     });
     return { sessions, sends, open, logged, noted, told: told.promise };
   };
   const request = { to, said: { text: "hello" } };
 
-  test("is told to its agent once, and no repeat tells it again", async () => {
+  test("is told to its agent once", async () => {
     const later = Promise.withResolvers<SendEnd>();
-    const { sessions, sends, open, logged, noted, told } = program(kept(later.promise));
-    await open.send(request);
-    sends.answer = () => ({ ...kept(later.promise), repeat: true });
+    const { sessions, open, logged, noted, told } = program(kept(later.promise));
     await open.send(request);
     later.resolve(lost);
     await told;
@@ -247,12 +240,28 @@ describe("a message that the session keeps", () => {
     expect(logged).toEqual([]);
   });
 
-  test("is named in the log where its agent could not read of it", async () => {
-    const { sessions, open, logged } = program(kept(Promise.resolve(lost)), false);
+  const failed = () => {
+    throw new Error("the note was not written");
+  };
+  test.each([
+    ["was not", () => false],
+    ["failed to be", failed],
+  ] as const)("is named in the log where the line to its agent %s written", async (_, isNoted) => {
+    const { sessions, open, logged } = program(kept(Promise.resolve(lost)), isNoted);
     await open.send(request);
     const lines = await sessions.finish(1_000);
     expect(lines).toEqual([expect.stringMatching(/^session ses_left: Your message send-5 /)]);
     expect(logged).toEqual([...lines]);
+  });
+
+  test("of a session that opens at the program's end gets no longer than the others", async () => {
+    const { sessions } = program(lost);
+    const late = new StandInSends();
+    late.keepUntilClosed("send-5");
+    const end = sessions.finish(1_000);
+    await sessions.open("ses_late", late, async () => true).send(request);
+    expect(await end).toEqual([expect.stringContaining("session ses_late: Your message send-5")]);
+    expect(late.closedWithin).toEqual([1_000]);
   });
 
   test("of a session that the program left is named at the program's end", async () => {

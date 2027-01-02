@@ -5,10 +5,9 @@ import { taskSubagentOwner } from "../task-subagent-address";
 import {
   type MessageMetadataArguments,
   publishConfirmationText,
-  STORED_ONCE,
   sendConfirmationText,
 } from "../tool-contract";
-import type { EnvoyClient, MessageRecipient } from "../transport";
+import type { EnvoyClient, MessageRecipient, SendTargetState } from "../transport";
 import {
   ASK_FIRST,
   doubtfulRefusalText,
@@ -31,7 +30,7 @@ import type { UnsavedNote } from "./session-mail-host";
 const RECIPIENT_READ_MS = 2_000;
 const TEAM_TOPICS = "notifications.team.";
 
-export type OwnSends = Pick<SessionSends, "isAllowed" | "isRepeat" | "send">;
+export type OwnSends = Pick<SessionSends, "isAllowed" | "send">;
 
 export interface OwnSendsAs {
   readonly sends: OwnSends;
@@ -52,44 +51,43 @@ export class SendingSessions {
   readonly #answers = new Set<Promise<unknown>>();
   readonly #noting = new Set<string>();
   readonly #unread: string[] = [];
-  #isEnding = false;
+  #endsWithinMs: number | undefined;
 
   constructor(readonly log: SessionMailOpening["log"]) {}
 
   open(session: string, sends: SessionSends, note: UnsavedNote): OpenSends {
     this.#open.add(sends);
+    if (this.#endsWithinMs !== undefined) void sends.close(this.#endsWithinMs);
     const tell = async (end: SendEnd, { to, subagent }: SendRequest): Promise<void> => {
       const text = lostSendText(end, to, subagent);
       if (text === undefined) return;
       const line = `session ${session}: ${text}`;
-      if (!this.#isEnding) {
+      if (this.#endsWithinMs === undefined) {
         this.#noting.add(line);
-        const isNoted = await note(text, { id: `own-send-${end.id}` });
+        const isNoted = await note(text, { id: `own-send-${end.id}` }).catch(() => false);
         if (!this.#noting.delete(line) || isNoted) return;
       }
       this.#keep(line);
     };
     const send = async (request: SendRequest): Promise<SendAnswer> => {
       const answer = await sends.send(request);
-      if (answer.repeat === true) return answer;
       if (answer.outcome === "kept") {
         void answer.later.then((end) => tell(end, request));
         void this.#track(answer.later);
-      } else if (this.#isEnding) void tell(answer, request);
+      } else if (this.#endsWithinMs !== undefined) void tell(answer, request);
       return answer;
     };
     return {
       get isAllowed() {
         return sends.isAllowed;
       },
-      isRepeat: (to, key) => sends.isRepeat(to, key),
       send: (request) => this.#track(send(request)),
       left: () => void sends.close().then(() => this.#open.delete(sends)),
     };
   }
 
   async finish(withinMs: number): Promise<readonly string[]> {
-    this.#isEnding = true;
+    this.#endsWithinMs = withinMs;
     await Promise.all([...this.#open].map((sends) => sends.close(withinMs)));
     await Promise.allSettled([...this.#answers]);
     for (const line of this.#noting) this.#keep(line);
@@ -136,7 +134,7 @@ async function sendTo(
       return stored(answer);
     case "kept":
       return {
-        text: `not confirmed yet: ${waitText(answer.reason)}. ${answer.repeat === true ? "This call sent nothing, since an earlier one used the same idempotency_key. " : ""}This session keeps the message ${answer.id} to ${target} and sends it by itself as soon as it can, so do not send it again. You hear of it only if it cannot be sent.`,
+        text: `not confirmed yet: ${waitText(answer.reason)}. This session keeps the message ${answer.id} to ${target} and sends it by itself as soon as it can, so do not send it again. You hear of it only if it cannot be sent.`,
         details: { event_id: answer.id, kept_by_session: true, reason: answer.reason },
       };
     case "refused":
@@ -161,64 +159,65 @@ export async function sendFromSession(
     readonly idempotency_key?: string;
   } & MessageMetadataArguments
 ): Promise<SentAnswer | undefined> {
+  if (args.idempotency_key !== undefined) return undefined;
   const session = args.session_id.trim();
   const { subagent } = as;
-  const key = args.idempotency_key;
-  const to: SendTarget = { kind: "agent", session };
   let found: MessageRecipient | undefined;
   let unread = "";
-  if (key === undefined || !as.sends.isRepeat(to, key)) {
-    try {
-      found = await client.findRecipient(taskSubagentOwner(session) ?? session, {
-        timeoutMs: RECIPIENT_READ_MS,
-      });
-    } catch (error) {
-      unread = messageFor(error);
-    }
-    if (found?.isHandedOn === true) return undefined;
-    if (found?.state === "unknown")
-      throw new LoggableError(`not sent: Envoy knows no session ${session}. Envoy stored nothing.`);
+  try {
+    found = await client.findRecipient(taskSubagentOwner(session) ?? session, {
+      timeoutMs: RECIPIENT_READ_MS,
+    });
+  } catch (error) {
+    unread = messageFor(error);
   }
+  if (found?.isHandedOn === true) return undefined;
+  if (found?.state === "unknown")
+    throw new LoggableError(`not sent: Envoy knows no session ${session}. Envoy stored nothing.`);
   const request = {
-    to,
+    to: { kind: "agent", session } as const,
     said: textOf(args.message, args),
-    ...(key === undefined ? {} : { key }),
     ...(subagent === undefined ? {} : { subagent }),
   };
-  return sendTo(as, request, ({ id, repeat }) => {
-    if (key !== undefined && repeat === true)
-      return {
-        text: `sent to ${session} once: ${STORED_ONCE}`,
-        details: { recipient: session, duplicate: true },
-      };
+  return sendTo(as, request, ({ id }) => {
     if (found === undefined || found.state === "unknown")
       return {
         text: `sent ${id} to ${session}. Whether that session exists or runs was not read: ${unread}`,
         details: { event_id: id, recipient: session, confirmed: false },
       };
     const { state, lastSeen } = found;
-    const seen = lastSeen === undefined ? {} : { lastSeen };
-    const result = {
-      envelope: { event_id: id },
-      recipient: session,
-      confirmed: true,
-      duplicate: false,
-      recipientState: state === "stopped" ? ("gone" as const) : state,
-      state: state === "stopped" ? ("stopped" as const) : ("connected" as const),
-      ...seen,
-    };
+    const target = targetState(state);
     return {
-      text: sendConfirmationText(result),
+      text: sendConfirmationText({
+        envelope: { event_id: id },
+        recipient: session,
+        confirmed: true,
+        duplicate: false,
+        ...target,
+        ...(lastSeen === undefined ? {} : { lastSeen }),
+      }),
       details: {
         event_id: id,
         recipient: session,
-        recipient_state: result.recipientState,
+        ...(target.recipientState === undefined ? {} : { recipient_state: target.recipientState }),
         confirmed: true,
-        state: result.state,
+        state: target.state,
         ...(lastSeen === undefined ? {} : { last_seen: lastSeen }),
       },
     };
   });
+}
+
+function targetState(state: Exclude<MessageRecipient["state"], "unknown">): SendTargetState {
+  switch (state) {
+    case "no_receiver":
+      return { state };
+    case "stopped":
+      return { recipientState: "gone", state };
+    case "live":
+    case "unresponsive":
+      return { recipientState: state, state: "connected" };
+  }
 }
 
 function publishTarget(topic: string): SendTarget {

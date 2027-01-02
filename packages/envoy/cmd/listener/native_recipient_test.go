@@ -320,6 +320,15 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 	for _, sessionID := range []string{began, agent} {
 		requireConnectedOnly("while the read service runs", sessionID, http.StatusConflict)
 	}
+	before, _ := handoffs(t, rig.harness.client, returned)
+	for parent, want := range map[string]int{running: http.StatusOK, "ses_never_there": http.StatusForbidden} {
+		answer := rig.call(t, http.MethodPost, rig.namedToken(parent, "INFRA"), sendRoute, fmt.Sprintf(
+			`{"target_session":%q,"source_session":%q,"message":"from a subagent"}`, returned, taskSubagentOf(parent)))
+		requireStatus(t, answer, want, "a message to an agent of Legion from a subagent of "+parent)
+	}
+	if handed, last := handoffs(t, rig.harness.client, returned); handed != before+1 || !strings.Contains(string(last), taskSubagentOf(running)) {
+		t.Errorf("the daemon of %s holds %d messages, the last %s, want %d and the last one from the subagent of %s", returned, handed, last, before+1, running)
+	}
 	rig.deps.delivery.recipients.clock = clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(session.LiveWindow + time.Minute) })
 	requireConnectedOnly("once its presence and the read service's record are old", running, http.StatusServiceUnavailable)
 

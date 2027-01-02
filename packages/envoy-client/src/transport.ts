@@ -113,7 +113,7 @@ const SessionWireSchema = /* @__PURE__ */ lazySchema("SessionWireSchema", () =>
 const RecipientWireSchema = /* @__PURE__ */ lazySchema("RecipientWireSchema", () =>
   z.object({
     session_id: z.string(),
-    state: z.enum(["live", "unresponsive", "stopped", "unknown"]),
+    state: z.enum(["live", "unresponsive", "stopped", "no_receiver", "unknown"]),
     last_seen: z.number().int().optional(),
     handoff: z.boolean().optional(),
   })
@@ -390,7 +390,7 @@ export function mergeInterestSources(
 export type SessionInfo = z.infer<typeof SessionWireSchema>;
 
 export interface MessageRecipient {
-  readonly state: "live" | "unresponsive" | "stopped" | "unknown";
+  readonly state: "live" | "unresponsive" | "stopped" | "no_receiver" | "unknown";
   readonly lastSeen?: number;
   readonly isHandedOn: boolean;
 }

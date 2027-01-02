@@ -2052,7 +2052,7 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
   It has two seconds for that.
   Without its answer the message is stored all the same, and the agent reads that nobody looked.
   A message to a session whose messages Legion takes on goes to the listener, whether Envoy knows that session or not.
-  A call under a key that the session used before for the same recipient goes to the library at once, which answers for the earlier message, so the two never go different ways.
+  A call with an `idempotency_key` goes to the listener too: only the listener hands such keys out, for a send that it may have stored, so the repeat takes the way of the first try.
   Of a message that the session keeps, the agent hears again only if it cannot be sent.
 
 - A session that closes still stores what it keeps, for as long as the library tries.

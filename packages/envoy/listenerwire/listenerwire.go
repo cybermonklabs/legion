@@ -508,7 +508,7 @@ type StoppedMoveOwner struct {
 const RecipientView = "recipient"
 
 // Recipient says what the send route would do with a message to a session. State is live, unresponsive,
-// stopped or ResolvedUnknown, and a session that the caller may not see reads as an unknown one. Handoff
+// stopped, SendNoReceiver or ResolvedUnknown, and a session that the caller may not see reads as an unknown one. Handoff
 // means that the send route hands the message to Legion instead of storing it for the session.
 type Recipient struct {
 	SessionID string `json:"session_id"`
