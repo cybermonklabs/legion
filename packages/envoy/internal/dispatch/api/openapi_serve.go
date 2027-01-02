@@ -24,6 +24,7 @@ type ServedOpenAPI struct {
 	render              func(routes []core.ApiRoute, invocationsDeclared bool) ([]byte, error)
 	routes              []core.ApiRoute
 	invocationsDeclared bool
+	join                func(rendered []byte) ([]byte, error)
 	once                sync.Once
 	plain               openAPIRepresentation
 	gzip                openAPIRepresentation
@@ -34,7 +35,7 @@ func (document *ServedOpenAPI) load() error {
 	document.once.Do(func() {
 		started := time.Now()
 		plain, compressed, err := servedOpenAPIRepresentations(document)
-		document.routes = nil
+		document.routes, document.join = nil, nil
 		if err != nil {
 			document.err = err
 			return
@@ -47,12 +48,27 @@ func (document *ServedOpenAPI) load() error {
 	return document.err
 }
 
-// renderOpenAPIRepresentations renders the document as JSON and as gzip, each with its strong ETag.
+// renderOpenAPIRepresentations renders the document, without the modules' operations that the
+// server's join adds, as JSON and as gzip, each with its strong ETag.
 func renderOpenAPIRepresentations(document *ServedOpenAPI) (plain, compressed openAPIRepresentation, err error) {
 	body, err := document.render(document.routes, document.invocationsDeclared)
 	if err != nil {
 		return plain, compressed, fmt.Errorf("emit the %s OpenAPI document: %w", document.root, err)
 	}
+	return openAPIRepresentationsOf(document, body)
+}
+
+// joinedOpenAPIRepresentations joins the modules' operations into the rendered document, as the
+// server's join states them, and answers the result as JSON and as gzip.
+func joinedOpenAPIRepresentations(document *ServedOpenAPI, rendered []byte) (plain, compressed openAPIRepresentation, err error) {
+	joined, err := document.join(rendered)
+	if err != nil {
+		return plain, compressed, fmt.Errorf("emit the %s OpenAPI document: %w", document.root, err)
+	}
+	return openAPIRepresentationsOf(document, joined)
+}
+
+func openAPIRepresentationsOf(document *ServedOpenAPI, body []byte) (plain, compressed openAPIRepresentation, err error) {
 	zipped, err := gzipOpenAPIDocument(body)
 	if err != nil {
 		return plain, compressed, fmt.Errorf("gzip the %s OpenAPI document: %w", document.root, err)

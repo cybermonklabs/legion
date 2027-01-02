@@ -4,9 +4,12 @@ package routes_test
 
 import (
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
 func composed(t *testing.T, options ...apptest.Option) []core.Route {
@@ -49,35 +52,54 @@ func TestEveryEventStreamIsAskedForItsCaller(t *testing.T) {
 
 // The TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen<Arm>Part<N> tests read the rows of
 // the as_of harness at a composed route, each one part with the meaning vector arms off or on
-// (everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenPart).
+// (everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenPart). Their world reserves a comment for its
+// author, which no server stores, so each runs where the reads keep that kind's test.
 
 func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenArmsOffPart1(t *testing.T) {
 	t.Parallel()
+	if !testserver.InAProcessWhoseGateKeeps(t, 5*time.Minute, graphstore.KindComment) {
+		return
+	}
 	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenPart(t, composedWithMadeUpCases(), false, 1)
 }
 
 func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenArmsOffPart2(t *testing.T) {
 	t.Parallel()
+	if !testserver.InAProcessWhoseGateKeeps(t, 5*time.Minute, graphstore.KindComment) {
+		return
+	}
 	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenPart(t, composedWithMadeUpCases(), false, 2)
 }
 
 func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenArmsOffPart3(t *testing.T) {
 	t.Parallel()
+	if !testserver.InAProcessWhoseGateKeeps(t, 5*time.Minute, graphstore.KindComment) {
+		return
+	}
 	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenPart(t, composedWithMadeUpCases(), false, 3)
 }
 
 func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenArmsOnPart1(t *testing.T) {
 	t.Parallel()
+	if !testserver.InAProcessWhoseGateKeeps(t, 5*time.Minute, graphstore.KindComment) {
+		return
+	}
 	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenPart(t, composedWithMadeUpCases(), true, 1)
 }
 
 func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenArmsOnPart2(t *testing.T) {
 	t.Parallel()
+	if !testserver.InAProcessWhoseGateKeeps(t, 5*time.Minute, graphstore.KindComment) {
+		return
+	}
 	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenPart(t, composedWithMadeUpCases(), true, 2)
 }
 
 func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenArmsOnPart3(t *testing.T) {
 	t.Parallel()
+	if !testserver.InAProcessWhoseGateKeeps(t, 5*time.Minute, graphstore.KindComment) {
+		return
+	}
 	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenPart(t, composedWithMadeUpCases(), true, 3)
 }
 

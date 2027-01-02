@@ -215,7 +215,7 @@ a run lacks the reads of run --commit
 an item may have lacked a current vector since before the first search
 cannot read /healthz
 cannot read the search coverage
-Dispatch answers the search coverage only to a credential that sees every project, and this credential does not: give one that does
+Dispatch answers the search coverage only to a credential that sees every project and is no restricted member's, and this credential is not such a one: give one that is
 cannot read the search records
 expected a plain request header
 expected another file than --out
