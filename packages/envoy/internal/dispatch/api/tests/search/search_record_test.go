@@ -26,6 +26,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -42,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -1795,7 +1797,9 @@ func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 // status and no HTTP status: an answered one (ok); one whose statement the 15 s bound ends, as
 // endSearchStatementsAt makes it end (timed_out, the status a route's search records with its 503
 // SEARCH_TIMEOUT); and one whose statement fails (failed). The two whose statement ended or failed
-// answered no hits, and their records hold none.
+// answered no hits, and their records hold none. The record's transaction, and not the one that
+// keeps the answer's sources, turns synchronous_commit off. The database of the tests can have it
+// off for every session, so the check is that the transaction itself set it.
 func TestAnAnswerersSearchStoresItsRecordWhenRunSearchReturns(t *testing.T) {
 	t.Parallel()
 	answerer := &testserver.ScriptedAnswerer{Searches: map[string][]string{
@@ -1804,7 +1808,7 @@ func TestAnAnswerersSearchStoresItsRecordWhenRunSearchReturns(t *testing.T) {
 		"is the lighthouse broken?": {"lighthouse broken"},
 	}}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Answerer: answerer})
-	apitest.CreateInteractionIssue(t, handler, "ANSWERS", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
+	lighthouse := apitest.CreateInteractionIssue(t, handler, "ANSWERS", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	ask := func(t *testing.T, question, words, agent, status string) {
 		t.Helper()
 		before := time.Now()
@@ -1823,7 +1827,32 @@ func TestAnAnswerersSearchStoresItsRecordWhenRunSearchReturns(t *testing.T) {
 		requireSearchRecordFields(t, "the answerer's search of "+words, record, answerer.WantRecord("alice", agent, "", words), before, after)
 	}
 	t.Run("answered", func(t *testing.T) {
+		if err := storetest.RunScript(t.Context(), database.Pool, `
+			create table asynchronous_writes (written text, asynchronous boolean);
+			create function note_asynchronous_write() returns trigger language plpgsql as $$ begin
+				insert into asynchronous_writes select tg_table_name, setting = 'off' and source = 'session'
+				  from pg_settings where name = 'synchronous_commit';
+				return null;
+			end $$;
+			create trigger note_asynchronous_write after insert on search_records for each row execute function note_asynchronous_write();
+			create trigger note_asynchronous_write after insert on going_request_sources for each row execute function note_asynchronous_write()`); err != nil {
+			t.Fatalf("note which writes turn synchronous_commit off: %v", err)
+		}
 		ask(t, "is the lighthouse lit?", "lighthouse", "dispatch/1.4.0 (answerer-answered)", core.SearchOutcomeOK)
+		var request string
+		if err := database.Pool.QueryRow(t.Context(), `select id::text from going_request_facts`).Scan(&request); err != nil {
+			t.Fatalf("read the question's id: %v", err)
+		}
+		if err := api.ServerRecordGoingSourcesForTest(served, t.Context(), request, []going.Hit{{Kind: "issue", ID: lighthouse.Key}}, nil, nil); err != nil {
+			t.Fatalf("keep the answer's source: %v", err)
+		}
+		var writes string
+		if err := database.Pool.QueryRow(t.Context(), `select string_agg(written || ' ' || asynchronous, ', ' order by written) from asynchronous_writes`).Scan(&writes); err != nil {
+			t.Fatalf("read which writes turned synchronous_commit off: %v", err)
+		}
+		if want := "going_request_sources false, search_records true"; writes != want {
+			t.Errorf("the writes whose transaction turned synchronous_commit off: %s, want %s", writes, want)
+		}
 	})
 	t.Run("a statement its bound ended", func(t *testing.T) {
 		testserver.EndSearchStatementsAt(t, served, 100*time.Millisecond)
