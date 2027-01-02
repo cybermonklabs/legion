@@ -26,8 +26,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"A newer version replaces the plan; a write of the same version can fill missing attesters and block identities without overwriting held values. " +
 		"A default plan counts as version 0. The first write sets the generation. An unchanged write appends nothing. " +
 		"A task-form plan uses the same tasks array, but gives each task one role, and no steps or attesters. Before Dispatch records the issue's plan task, the issue's proven " +
-		"daemon selects it, naming no plan_attempt (403 ROLE_HOLDER_FORBIDDEN if it names one). So does, through its own proven session, the issue's current architect while the issue runs " +
-		"or, for an issue without an architect of its own, the nearest architect above it. Dispatch refuses any other writer that the route's earlier checks admit with 403 STEP_WRITER. Once it records the plan task, only the task's current " +
+		"daemon selects it, naming no plan_attempt (403 ROLE_HOLDER_FORBIDDEN if it names one). So does, through its own proven session, the current architect " +
+		"of the nearest issue that runs: the issue itself or, while the issue is open, an issue above it in its project. Dispatch refuses any other writer that the route's earlier checks admit with 403 STEP_WRITER. Once it records the plan task, only the task's current " +
 		"holder can: the holding team's " +
 		"proven daemon, relaying the current plan_attempt and architect_session, or that architect's own proven session in the holding " +
 		"team's project. The holding team needs a proven current architect and, when it is this issue's own team, an active Legion issue; " +

@@ -4,9 +4,10 @@ package api
 // plan that no planning attempt holds now relays the redeemed architect's session to Dispatch, as it already did for
 // a plan under a planning attempt. Dispatch records that session as the verified selector of the plan's
 // plan.recorded event in its authorized event log only when the session is the architect that owns the plan and the
-// submitted tasks are the document's task graph. The owner is the daemon-proven current architect of the nearest issue
-// that runs, counting the issue itself and then each issue above it in its project. With no such architect, or with
-// another graph, the plan is selected with no selector. Dispatch refuses the selection with 403 when an owner exists
+// submitted tasks are the tasks Dispatch reads from the document version, as it reads them for tasks_from_document. The
+// owner is the daemon-proven current architect of the nearest issue that runs, counting the issue itself and then
+// each issue above it in its project. With no such architect, or with other tasks, the plan is selected with no
+// selector. Dispatch refuses the selection with 403 when an owner exists
 // and the session is not it, or when the owner is above an issue that is closed; under a planning attempt it refuses
 // with 403 when the session is not the plan holder's current architect, for example after Dispatch replaced it. A
 // task-plan registration relays the architect's session with or without a planning attempt, and the daemon answers a
