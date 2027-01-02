@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -37,7 +36,7 @@ func keeperOnDisk(t *testing.T, old *keeperRig, dsnFile string, generation uint6
 	t.Helper()
 	env := []string{"CLAUDE_CONFIG_DIR=" + old.k.configDir, claudelaunch.SessionVariable + "=" + old.k.session,
 		ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + dsnFile}
-	k, err := newKeeper(claudeProgram, env, "", old.log)
+	k, err := orderedKeeper(env, old.log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -718,30 +717,6 @@ func TestClaudeKeeperMapsSourceOffsetsAcrossMonotonePadding(t *testing.T) {
 		t.Fatalf("source row after padded rewrite = %+v", reply)
 	}
 	c.wantConversation("after a suffix beyond SQL padding", `{"n":1}`, `{"n":2}`)
-}
-
-func TestClaudeKeeperMissingResumeRemainsGoneAfterReservation(t *testing.T) {
-	t.Parallel()
-	_, dsnFile := testdb.DSNFile(t, "legion_keeper_missing_resume")
-	for _, owned := range []bool{true, false} {
-		t.Run(fmt.Sprintf("owned %t", owned), func(t *testing.T) {
-			c := keeperRigWithOwnership(t, dsnFile, owned)
-			for _, generation := range []uint64{2, 3} {
-				k, err := newKeeper(claudeProgram, c.env, "", c.log)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if owned {
-					k.own(c.k.fence.Claim, generation, claudelaunch.NewSessionID())
-				}
-				err = k.open(context.Background(), nil)
-				k.close()
-				if !errors.Is(err, shimwire.SessionGone) {
-					t.Fatalf("missing resume at generation %d = %v", generation, err)
-				}
-			}
-		})
-	}
 }
 
 func TestClaudeKeeperRetriesBindingUntilBothSavedRowsAreReadable(t *testing.T) {

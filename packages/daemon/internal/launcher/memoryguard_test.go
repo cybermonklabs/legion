@@ -835,7 +835,7 @@ func TestMemoryGuardMayEndTheCodeGraphWarmUp(t *testing.T) {
 		guardProcess{pid: agentLocked, ppid: testerAgent, exe: python, args: []string{"python3", "-I", lockHelper, cli, "index"}, ns: testerNamespace},
 		// The launcher runs the warm-up beside the agent, under a role-init of its own. The image's codegraph execs its lock
 		// helper for init and index, and the helper runs the CLI as its child.
-		guardProcess{pid: buildInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "tester"}, ns: buildNamespace},
+		guardProcess{pid: buildInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--" + OwnHomeFlag, "--role", "tester"}, ns: buildNamespace},
 		guardProcess{pid: warmUp, ppid: buildInit, exe: exe, args: []string{exe, paneHostArgument, "warm-codegraph-pod-run", "/legion/workspaces/acme/widgets/legion-209"}, ns: buildNamespace},
 		guardProcess{pid: lockedWarmUp, ppid: warmUp, exe: python, args: []string{"python3", "-I", lockHelper, cli, "init", "-i"}, ns: buildNamespace},
 		guardProcess{pid: lockedWarmUpNode, ppid: lockedWarmUp, exe: node, args: []string{node, "--liftoff-only", codegraphJS, "init", "-i"}, ns: buildNamespace, anon: 400 * guardMiB},
@@ -860,7 +860,7 @@ func TestMemoryGuardMayEndTheCodeGraphWarmUp(t *testing.T) {
 		want memoryguard.Class
 		what string
 	}{
-		{testerAgent, memoryguard.Class{Role: "tester", Protected: true, Session: true}, "Oh My Pi, whose arguments name the CodeGraph plugin"},
+		{testerAgent, memoryguard.Class{Role: "tester", Protected: true, Session: true, Agent: true}, "Oh My Pi, whose arguments name the CodeGraph plugin"},
 		{testerHelper, memoryguard.Class{Role: "tester", Protected: true}, "an Oh My Pi helper"},
 		{buildInit, memoryguard.Class{Role: "tester", Protected: true}, "the role-init of the warm-up"},
 		{warmUp, memoryguard.Class{Role: "tester", Protected: true}, "the launcher's own program that runs the warm-up and writes its record"},
@@ -870,13 +870,13 @@ func TestMemoryGuardMayEndTheCodeGraphWarmUp(t *testing.T) {
 		{agentCodegraph, memoryguard.Class{Role: "tester"}, "the agent's own codegraph command"},
 		{agentCodegraphNode, memoryguard.Class{Role: "tester"}, "the agent's own node command on codegraph.js"},
 		{agentLocked, memoryguard.Class{Role: "tester"}, "the agent's own codegraph index, through the lock helper"},
-		{reviewerAgent, memoryguard.Class{Role: "reviewer", Protected: true, Session: true}, "the reviewer's Oh My Pi"},
+		{reviewerAgent, memoryguard.Class{Role: "reviewer", Protected: true, Session: true, Agent: true}, "the reviewer's Oh My Pi"},
 		{copyBuild, memoryguard.Class{Role: "reviewer", WarmUp: copyBuild}, "a task's working copy's build that the reviewer's role-init took over, a set of its own"},
 		{copyBuildNode, memoryguard.Class{Role: "reviewer", WarmUp: copyBuild}, "that build's codegraph"},
 		{copyBuildGit, memoryguard.Class{Role: "reviewer", WarmUp: copyBuild}, "a process that build's codegraph started"},
 		{workingCopy, memoryguard.Class{Role: "tester"}, "the tester's legion working-copy, which started a build"},
 		{startingBuild, memoryguard.Class{Role: "tester", WarmUp: startingBuild}, "a build still under the legion working-copy that started it"},
-		{checkerAgent, memoryguard.Class{Role: "checker", Protected: true, Session: true}, "Oh My Pi started on the model x/codegraph.js"},
+		{checkerAgent, memoryguard.Class{Role: "checker", Protected: true, Session: true, Agent: true}, "Oh My Pi started on the model x/codegraph.js"},
 	} {
 		if got := classes[tc.pid]; got != tc.want {
 			t.Errorf("%s (pid %d): %+v, want %+v", tc.what, tc.pid, got, tc.want)
@@ -1457,7 +1457,7 @@ func controllerTree(t *testing.T, sizes map[int]uint64) *guardPod {
 
 func controllerManager() (*manager, *lockedBuffer) {
 	log := &lockedBuffer{}
-	return &manager{role: "controller", stderr: log, log: &roleLog{stdout: log, stderr: log}, child: &child{pid: ctlRoleInit}}, log
+	return &manager{role: "controller", stderr: log, log: &roleLog{stdout: log, stderr: log}, child: &child{pid: ctlRoleInit, agent: controllerOmp}}, log
 }
 
 func serveControllerGuard(t *testing.T, m *manager, pids *pidGuard) {
@@ -1657,7 +1657,7 @@ func TestControllerPodMemoryGuardSparesItsOwnProcessesByTheirPlaceInTheTree(t *t
 		{ctlOmpCopy, false, false, "a copy of omp with a helper's argument under Oh My Pi"},
 		{ctlFakeHelper, false, false, "a helper's argument under another executable"},
 	} {
-		want := memoryguard.Class{Role: "controller", Protected: tc.protected, Session: tc.session}
+		want := memoryguard.Class{Role: "controller", Protected: tc.protected, Session: tc.session, Agent: tc.pid == ctlOmp}
 		if slices.Contains(ctlOutsideTheRole, tc.pid) {
 			want.Role = ""
 		}
@@ -3313,7 +3313,7 @@ func TestControllerPodMemoryGuardRunsOnlyInTheContainersFirstProcess(t *testing.
 
 func TestControllerPodMemoryGuardRunsAtTheDefaultsUntilAnAcknowledgementsSettings(t *testing.T) {
 	t.Parallel()
-	const first, second, third = 1650, 1651, 1652
+	const program, first, second, third = 1649, 1650, 1651, 1652
 	pod := newGuardPod(t)
 	pod.add(
 		guardProcess{pid: first, ppid: guardSelf, exe: "/usr/bin/python3.13", args: []string{"python3", "first.py"}, anon: 900 * guardMiB},
@@ -3359,6 +3359,7 @@ func TestControllerPodMemoryGuardRunsAtTheDefaultsUntilAnAcknowledgementsSetting
 	roleInit := conn.latest.Child.PID
 	pod.add(
 		guardProcess{pid: roleInit, ppid: guardSelf, exe: "/bin/sleep", args: []string{"sleep", "600"}, ns: controllerNamespace},
+		guardProcess{pid: program, ppid: roleInit, exe: "/bin/sleep", args: []string{"sleep", "600"}, ns: controllerNamespace},
 		guardProcess{pid: second, ppid: roleInit, exe: "/usr/bin/python3.13", args: []string{"python3", "second.py"}, ns: controllerNamespace, anon: 800 * guardMiB},
 		guardProcess{pid: third, ppid: roleInit, exe: "/usr/bin/python3.13", args: []string{"python3", "third.py"}, ns: controllerNamespace, anon: 700 * guardMiB},
 	)
@@ -3448,7 +3449,7 @@ func rolesDirController(t *testing.T, token, connect string) (Config, []*manager
 	}
 	m := managers[0]
 	m.mu.Lock()
-	m.child = &child{generation: 1, pid: rolesDirCtlInit}
+	m.child = &child{generation: 1, pid: rolesDirCtlInit, agent: controllerOmp}
 	m.mu.Unlock()
 	return cfg, managers, pids, stderr
 }

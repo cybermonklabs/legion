@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/procchildren"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"golang.org/x/sys/unix"
@@ -90,6 +91,8 @@ func TestMemoryGuardOnRealRoleNamespaces(t *testing.T) {
 		memoryGuardRoleInit(t, true)
 	case "microvm-init":
 		memoryGuardRoleInit(t, false)
+	case "program":
+		memoryGuardProgram(t)
 	case "hold":
 		memoryGuardHold(t)
 	}
@@ -154,11 +157,15 @@ func guardEndsARealRolesHolder(t *testing.T, microVM bool) {
 	if line, err := bufio.NewReader(readyRead).ReadString('\n'); err != nil || line != "ready\n" {
 		t.Fatalf("the holder said %q (%v), want ready; the role's output: %s", line, err, output.String())
 	}
-	holder := childOf(t, roleInitPID)
-	if holder == 0 {
+	program := childOf(t, roleInitPID)
+	if program == 0 {
 		t.Fatalf("the role-init %d has no child after its holder said it was ready; the role's output: %s", roleInitPID, output.String())
 	}
-	pids := []int{os.Getpid(), roleInitPID, holder}
+	holder := childOf(t, program)
+	if holder == 0 {
+		t.Fatalf("the role's program %d has no child after its holder said it was ready; the role's output: %s", program, output.String())
+	}
+	pids := []int{os.Getpid(), roleInitPID, program, holder}
 	stray := 0
 	if microVM {
 		sleeper := exec.Command("sleep", "600")
@@ -184,7 +191,7 @@ func guardEndsARealRolesHolder(t *testing.T, microVM bool) {
 	writeTestFile(t, filepath.Join(cgroup, "memory.limit_in_bytes"), strconv.Itoa(limit)+"\n")
 	writeTestFile(t, filepath.Join(cgroup, "memory.usage_in_bytes"), strconv.Itoa(limit/2)+"\n")
 
-	classifier := newPodClassifier(t.TempDir(), []*manager{{role: "tester", child: &child{pid: roleInitPID}}}, &pidGuard{}, os.Getpid())
+	classifier := newPodClassifier(t.TempDir(), []*manager{{role: "tester", child: &child{pid: roleInitPID, agent: self}}}, &pidGuard{}, os.Getpid())
 	var mu sync.Mutex
 	var read, launcherRead, strayRead *memoryguard.Process
 	var classes map[int]memoryguard.Class
@@ -229,19 +236,21 @@ func guardEndsARealRolesHolder(t *testing.T, microVM bool) {
 		t.Fatalf("the guard ended %+v, want the holder %d of the tester, at least %d bytes; its log:\n%s", kill, holder, memoryGuardHeld, lines.String())
 	}
 	mu.Lock()
-	holderRead, holderClass, initClass := read, classes[holder], classes[roleInitPID]
+	holderRead, holderClass, initClass, programClass := read, classes[holder], classes[roleInitPID], classes[program]
 	launcherAt, strayAt, strayClass := launcherRead, strayRead, classes[stray]
 	mu.Unlock()
 	switch {
 	case holderRead == nil:
 		t.Fatal("the guard's scan did not read the holder")
-	case holderRead.PPID != roleInitPID || holderRead.Exe != self || !slices.Contains(holderRead.Args, "-test.run=^TestMemoryGuardOnRealRoleNamespaces$") ||
+	case holderRead.PPID != program || holderRead.Exe != self || !slices.Contains(holderRead.Args, "-test.run=^TestMemoryGuardOnRealRoleNamespaces$") ||
 		!strings.HasPrefix(holderRead.PIDNamespace, "pid:["):
-		t.Fatalf("the guard's scan read the holder as %+v, want the role-init %d's child running %s in a PID namespace", holderRead, roleInitPID, self)
+		t.Fatalf("the guard's scan read the holder as %+v, want the child of the role's program %d running %s in a PID namespace", holderRead, program, self)
 	case holderClass != (memoryguard.Class{Role: "tester"}):
 		t.Fatalf("the classifier says %+v of the holder, want the tester's by its role-init ancestor, not protected", holderClass)
 	case initClass != (memoryguard.Class{Role: "tester", Protected: true, Session: true}):
 		t.Fatalf("the classifier says %+v of the role-init, want the tester's, protected, a process of its session", initClass)
+	case programClass != (memoryguard.Class{Role: "tester", Protected: true, Session: true, Agent: true}):
+		t.Fatalf("the classifier says %+v of the role's program, want the tester's agent, protected, a process of its session", programClass)
 	}
 	if microVM {
 		switch {
@@ -292,23 +301,43 @@ func memoryGuardRoleInit(t *testing.T, ownProc bool) {
 			os.Exit(1)
 		}
 	}
-	hold := exec.Command(self, reentry(t, "TestMemoryGuardOnRealRoleNamespaces")...)
-	hold.Env = append(os.Environ(), memoryGuardRoleEnv+"=hold")
-	hold.ExtraFiles = []*os.File{ready}
-	hold.Stdout, hold.Stderr = os.Stdout, os.Stderr
-	if _, err := hold.StdinPipe(); err != nil {
-		fmt.Fprintln(os.Stderr, "role-init: the holder's pipe:", err)
-		os.Exit(1)
-	}
-	hold.SysProcAttr = &syscall.SysProcAttr{
+	program := exec.Command(self, reentry(t, "TestMemoryGuardOnRealRoleNamespaces")...)
+	program.Env = append(os.Environ(), memoryGuardRoleEnv+"=program")
+	program.ExtraFiles = []*os.File{ready, status}
+	program.Stdout, program.Stderr = os.Stdout, os.Stderr
+	program.SysProcAttr = &syscall.SysProcAttr{
 		Setpgid:                    true,
 		Cloneflags:                 syscall.CLONE_NEWUSER,
 		UidMappings:                []syscall.SysProcIDMap{{ContainerID: roleUID, HostID: 0, Size: 1}},
 		GidMappings:                []syscall.SysProcIDMap{{ContainerID: roleUID, HostID: 0, Size: 1}},
 		GidMappingsEnableSetgroups: false,
 	}
+	if err := program.Start(); err != nil {
+		fmt.Fprintln(os.Stderr, "role-init: start the role's program:", err)
+		os.Exit(1)
+	}
+	_, _ = ready.Close(), status.Close()
+	_ = program.Wait()
+	exitHelper(t)
+}
+
+func memoryGuardProgram(t *testing.T) {
+	ready, status := os.NewFile(3, "ready"), os.NewFile(4, "status")
+	self, err := os.Executable()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "the role's program:", err)
+		os.Exit(1)
+	}
+	hold := exec.Command(self, reentry(t, "TestMemoryGuardOnRealRoleNamespaces")...)
+	hold.Env = append(os.Environ(), memoryGuardRoleEnv+"=hold")
+	hold.ExtraFiles = []*os.File{ready}
+	hold.Stdout, hold.Stderr = os.Stdout, os.Stderr
+	if _, err := hold.StdinPipe(); err != nil {
+		fmt.Fprintln(os.Stderr, "the role's program: the holder's pipe:", err)
+		os.Exit(1)
+	}
 	if err := hold.Start(); err != nil {
-		fmt.Fprintln(os.Stderr, "role-init: start the holder:", err)
+		fmt.Fprintln(os.Stderr, "the role's program: start the holder:", err)
 		os.Exit(1)
 	}
 	_ = ready.Close()
@@ -398,17 +427,19 @@ func TestControllerPodMemoryGuardEndsEachKindOfCommand(t *testing.T) {
 		Env: []string{
 			controllerGuardEnv + "=agent", controllerGuardDirEnv + "=" + dir,
 			controllerGuardPythonEnv + "=" + python, "LEGION_WORKSPACE=" + filepath.Join(t.TempDir(), "workspace"),
+			ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + filepath.Join(dir, "dsn"),
 		},
 	})
 	if !result.OK || conn.latest.Child == nil {
 		t.Fatalf("the start is answered %+v with the state %+v, want the agent running; the launcher's log:\n%s", result, conn.latest, g.stderr.String())
 	}
-	agent := conn.latest.Child.PID
-	pids := controllerHelperPids(t, dir, agent, g.stderr)
+	roleInit := conn.latest.Child.PID
+	pids := controllerHelperPids(t, dir, roleInit, g.stderr)
+	agent := pids["agent"]
 	if exe, err := os.Readlink(filepath.Join("/proc", strconv.Itoa(agent), "exe")); err != nil || exe == launcher {
 		t.Fatalf("the agent runs %q (%v), want an executable apart from the launcher's %s", exe, err, launcher)
 	}
-	for _, pid := range []int{agent, pids["eval"], pids["python"], pids["shell"]} {
+	for _, pid := range []int{roleInit, agent, pids["eval"], pids["python"], pids["shell"]} {
 		if err := os.Symlink(filepath.Join("/proc", strconv.Itoa(pid)), filepath.Join(pod.proc, strconv.Itoa(pid))); err != nil {
 			t.Fatal(err)
 		}
@@ -490,8 +521,10 @@ func TestControllerPodMemoryGuardEndsEachKindOfCommand(t *testing.T) {
 		pod.setAnon(low)
 		rig.tick()
 	}
-	if err := syscall.Kill(agent, 0); err != nil || zombie(agent) {
-		t.Fatalf("the controller's agent, pid %d, is gone (%v); the guard's log:\n%s", agent, err, rig.log())
+	for _, pid := range []int{roleInit, agent} {
+		if err := syscall.Kill(pid, 0); err != nil || zombie(pid) {
+			t.Fatalf("the controller's own pid %d is gone (%v); the guard's log:\n%s", pid, err, rig.log())
+		}
 	}
 
 	nextLow, nextFirst, nextLater := uint64(10<<20), uint64(14<<20), uint64(18<<20)
@@ -571,7 +604,7 @@ func argumentParts(args []string) []string {
 	return parts
 }
 
-func controllerHelperPids(t *testing.T, dir string, agent int, log *lockedBuffer) map[string]int {
+func controllerHelperPids(t *testing.T, dir string, roleInit int, log *lockedBuffer) map[string]int {
 	t.Helper()
 	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
 		_, err := os.Stat(filepath.Join(dir, "ready"))
@@ -593,8 +626,9 @@ func controllerHelperPids(t *testing.T, dir string, agent int, log *lockedBuffer
 		t.Fatalf("pid %d has the children %v, want one with the argument %q", parent, children, argument)
 		return 0
 	}
+	agent := childWith(roleInit, "--mode")
 	return map[string]int{
-		"eval":   childWith(agent, ompEvalKernel),
+		"agent": agent, "eval": childWith(agent, ompEvalKernel),
 		"python": childWith(agent, filepath.Join(dir, "kernel.py")), "shell": childWith(agent, "/bin/sh"),
 	}
 }
@@ -693,7 +727,7 @@ func untilStdinEnds() {
 }
 
 func TestTheGuestWatchKeepsANonDumpableAgentsScore(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it sets PGPASSWORD for the process (sessionDatabaseAt).
 	if !inMicroVMStage(t) {
 		return
 	}

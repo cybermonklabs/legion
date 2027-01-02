@@ -181,7 +181,7 @@ func TestAMicroVMSessionPeerRefusesADumpableAgentNamingWhatItRead(t *testing.T) 
 }
 
 func TestARealMicroVMRolesAgentIsAdmittedAndItsChildIsRefused(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it sets PGPASSWORD for the process (sessionDatabaseAt).
 	if !inMicroVMStage(t) {
 		return
 	}

@@ -45,13 +45,12 @@ func issuePodCensus(t *testing.T, launcher, self, first int) {
 	t.Helper()
 	exe := launcherExe(t)
 	const omp = "/opt/omp/bin/omp"
-	roleInit, shim, agent, broker, mux, gopls, goList, goVet, command, commandChild := first, first+1, first+2, first+3, first+4, first+5, first+6, first+7, first+8, first+9
+	roleInit, agent, broker, mux, gopls, goList, goVet, command, commandChild := first, first+1, first+2, first+3, first+4, first+5, first+6, first+7, first+8
 	pod := newGuardPod(t)
 	pod.add(guardProcess{pid: launcher, exe: exe, args: []string{"legion", "launcher"}, anon: 50 * guardMiB})
 	pod.add(
 		guardProcess{pid: roleInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "tester"}, ns: testerNamespace},
-		guardProcess{pid: shim, ppid: roleInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}, ns: testerNamespace},
-		guardProcess{pid: agent, ppid: shim, exe: omp, args: []string{omp, "--extension", "/opt/legion/pi-envoy"}, ns: testerNamespace, anon: 2 * guardGiB},
+		guardProcess{pid: agent, ppid: roleInit, exe: omp, args: []string{omp, "acp"}, ns: testerNamespace, anon: 2 * guardGiB},
 		guardProcess{pid: broker, ppid: agent, exe: omp, args: []string{omp, "__omp_worker_daemon_broker"}, ns: testerNamespace},
 		guardProcess{pid: mux, ppid: broker, exe: omp, args: []string{omp, "__omp_worker_lsp_mux"}, ns: testerNamespace},
 		guardProcess{pid: gopls, ppid: mux, exe: "/usr/local/bin/gopls", args: []string{"/usr/local/bin/gopls", "serve"}, ns: testerNamespace},
@@ -73,7 +72,7 @@ func issuePodCensus(t *testing.T, launcher, self, first int) {
 	stderr := &lockedBuffer{}
 	log := &roleLog{stderr: stderr}
 	_, own := log.writers("tester")
-	tester := &manager{role: "tester", log: log, stderr: own, child: &child{pid: roleInit}}
+	tester := &manager{role: "tester", log: log, stderr: own, child: &child{pid: roleInit, agent: omp}}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := serveMemoryGuard(ctx, launcherFor(t, Config{RolesDir: t.TempDir(), selfPID: self}), []*manager{tester}, &pidGuard{})
 	t.Cleanup(func() {
@@ -86,7 +85,7 @@ func issuePodCensus(t *testing.T, launcher, self, first int) {
 	}
 	want := []string{
 		`launcher: memory guard: census window=2026-12-19T23:00:00Z at=2026-12-19T23:13:00Z role=- no_role=yes count=1 largest_tree=0 previous_count=- previous_largest_tree=- elapsed=0s hour_max_elapsed=0s dropped=0 root_pid=0 root=""`,
-		fmt.Sprintf(`launcher: memory guard: census window=2026-12-19T23:00:00Z at=2026-12-19T23:13:00Z role=tester no_role=no count=10 largest_tree=3 previous_count=- previous_largest_tree=- elapsed=0s hour_max_elapsed=0s dropped=0 root_pid=%d root="gopls"`, gopls),
+		fmt.Sprintf(`launcher: memory guard: census window=2026-12-19T23:00:00Z at=2026-12-19T23:13:00Z role=tester no_role=no count=9 largest_tree=3 previous_count=- previous_largest_tree=- elapsed=0s hour_max_elapsed=0s dropped=0 root_pid=%d root="gopls"`, gopls),
 	}
 	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool { return len(guardLines(stderr, "census ")) >= len(want) }) {
 		t.Fatalf("the census wrote the lines %q, want %q; the launcher's log:\n%s", guardLines(stderr, "census "), want, stderr.String())

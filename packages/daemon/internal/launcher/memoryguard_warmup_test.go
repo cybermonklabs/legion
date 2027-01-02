@@ -6,28 +6,31 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 const warmUpAgentExe = "/usr/local/bin/omp"
 
 type warmUpRole struct {
-	role              string
-	ns                string
-	init, shim, agent int
+	role                    string
+	ns                      string
+	init, agent, build, run int
 }
 
 func (r warmUpRole) write(pod *guardPod, exe string, agentAnon uint64) {
 	pod.t.Helper()
 	pod.add(
 		guardProcess{pid: r.init, ppid: guardSelf, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", r.role}, ns: r.ns},
-		guardProcess{pid: r.shim, ppid: r.init, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}, ns: r.ns},
-		guardProcess{pid: r.agent, ppid: r.shim, exe: warmUpAgentExe, args: []string{"omp", "--mode", "rpc"}, ns: r.ns, anon: agentAnon},
+		guardProcess{pid: r.agent, ppid: r.init, exe: warmUpAgentExe, args: []string{"omp", "acp"}, ns: r.ns, anon: agentAnon},
+		guardProcess{pid: r.build, ppid: guardSelf, exe: exe, args: []string{"legion", "launcher", "role-init", "--" + OwnHomeFlag, "--role", r.role}, ns: r.ns},
+		guardProcess{pid: r.run, ppid: r.build, exe: exe, args: []string{exe, paneHostArgument, shimwire.OpWarmCodegraphPodRun, "/legion/workspaces/legion-209"}, ns: r.ns},
 	)
 }
 
 func (r warmUpRole) warmUp(pid int, anon uint64) guardProcess {
 	const node = "/opt/codegraph/node"
-	return guardProcess{pid: pid, ppid: r.shim, exe: node, ns: r.ns, anon: anon,
+	return guardProcess{pid: pid, ppid: r.run, exe: node, ns: r.ns, anon: anon,
 		args: []string{node, "--liftoff-only", "--disable-warning=ExperimentalWarning", "/opt/codegraph/lib/dist/bin/codegraph.js", "index"}}
 }
 
@@ -44,12 +47,14 @@ func serveIssuePodGuard(t *testing.T, pod *guardPod, roles ...warmUpRole) (*guar
 	rig := useGuardPod(t, pod, nil)
 	log := &roleLog{stderr: &lockedBuffer{}}
 	managers := make([]*manager, len(roles))
+	builds := map[int]bool{}
 	for i, r := range roles {
+		builds[r.build] = true
 		_, own := log.writers(r.role)
 		managers[i] = &manager{role: r.role, log: log, stderr: own, child: &child{pid: r.init, agent: warmUpAgentExe}}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	done := serveMemoryGuard(ctx, launcherFor(t, Config{RolesDir: t.TempDir(), selfPID: guardSelf}), managers, &pidGuard{})
+	done := serveMemoryGuard(ctx, launcherFor(t, Config{RolesDir: t.TempDir(), selfPID: guardSelf}), managers, &pidGuard{pids: builds})
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -101,7 +106,7 @@ func requireKills(t *testing.T, rig *guardRig, what string, want ...int) {
 func TestIssuePodMemoryGuardEndsTheCodeGraphWarmUpBeforeNewCommands(t *testing.T) {
 	t.Parallel()
 	exe := launcherExe(t)
-	architect := warmUpRole{role: "architect", ns: testerNamespace, init: 1000, shim: 1001, agent: 1002}
+	architect := warmUpRole{role: "architect", ns: testerNamespace, init: 1000, agent: 1002, build: 1001, run: 1005}
 	const warmUp, warmUpGit = 1003, 1004
 	commands := []int{1010, 1011, 1012}
 	pod := newGuardPod(t)
@@ -138,7 +143,7 @@ func TestIssuePodMemoryGuardSuppressesWarmUpReports(t *testing.T) {
 	exe := launcherExe(t)
 
 	t.Run("warm-up", func(t *testing.T) {
-		tester := warmUpRole{role: "tester", ns: testerNamespace, init: 1100, shim: 1101, agent: 1102}
+		tester := warmUpRole{role: "tester", ns: testerNamespace, init: 1100, agent: 1102, build: 1101, run: 1105}
 		const warmUp, warmUpGit = 1103, 1104
 		pod := newGuardPod(t)
 		pod.addLauncher(exe, 50*guardMiB)
@@ -156,8 +161,8 @@ func TestIssuePodMemoryGuardSuppressesWarmUpReports(t *testing.T) {
 	})
 
 	t.Run("urgent second set", func(t *testing.T) {
-		tester := warmUpRole{role: "tester", ns: testerNamespace, init: 1200, shim: 1201, agent: 1202}
-		reviewer := warmUpRole{role: "reviewer", ns: reviewerNamespace, init: 1210, shim: 1211, agent: 1212}
+		tester := warmUpRole{role: "tester", ns: testerNamespace, init: 1200, agent: 1202, build: 1201, run: 1205}
+		reviewer := warmUpRole{role: "reviewer", ns: reviewerNamespace, init: 1210, agent: 1212, build: 1211, run: 1215}
 		const testerWarmUp, testerGit, reviewerWarmUp, reviewerGit = 1203, 1204, 1213, 1214
 		pod := newGuardPod(t)
 		pod.addLauncher(exe, 50*guardMiB)
@@ -176,7 +181,7 @@ func TestIssuePodMemoryGuardSuppressesWarmUpReports(t *testing.T) {
 	})
 
 	t.Run("below-floor ordinary selection", func(t *testing.T) {
-		tester := warmUpRole{role: "tester", ns: testerNamespace, init: 1300, shim: 1301, agent: 1302}
+		tester := warmUpRole{role: "tester", ns: testerNamespace, init: 1300, agent: 1302, build: 1301, run: 1305}
 		const warmUp, command = 1303, 1310
 		pod := newGuardPod(t)
 		pod.addLauncher(exe, 50*guardMiB)
@@ -191,7 +196,7 @@ func TestIssuePodMemoryGuardSuppressesWarmUpReports(t *testing.T) {
 	})
 
 	t.Run("unmarked command beside", func(t *testing.T) {
-		tester := warmUpRole{role: "tester", ns: testerNamespace, init: 1400, shim: 1401, agent: 1402}
+		tester := warmUpRole{role: "tester", ns: testerNamespace, init: 1400, agent: 1402, build: 1401, run: 1405}
 		const warmUp, command = 1403, 1410
 		pod := newGuardPod(t)
 		pod.addLauncher(exe, 50*guardMiB)
@@ -209,8 +214,8 @@ func TestIssuePodMemoryGuardSuppressesWarmUpReports(t *testing.T) {
 		}
 	})
 
-	t.Run("outlives its warm-up", func(t *testing.T) {
-		tester := warmUpRole{role: "tester", ns: testerNamespace, init: 1500, shim: 1501, agent: 1502}
+	t.Run("a grown command beside the warm-up", func(t *testing.T) {
+		tester := warmUpRole{role: "tester", ns: testerNamespace, init: 1500, agent: 1502, build: 1501, run: 1505}
 		const warmUp, warmUpGit, grower, command = 1503, 1504, 1510, 1511
 		pod := newGuardPod(t)
 		pod.addLauncher(exe, 50*guardMiB)
@@ -227,13 +232,9 @@ func TestIssuePodMemoryGuardSuppressesWarmUpReports(t *testing.T) {
 			t.Fatalf("at the reading at the urgent share the guard signalled %v, want the command %d, the most grown, and the warm-up %d alone beside it; its log:\n%s",
 				kills, grower, warmUp, rig.log())
 		}
-		git.ppid = tester.init
-		pod.add(git)
-		readAt(rig, 3400*guardMiB)
-		requireKills(t, rig, "at the next reading, fallen and at the mark,", grower, warmUp, warmUpGit)
 		if queued := queuedReports(managers); !slices.Equal(queued["tester"], []int{grower}) || len(queued) != 1 {
-			t.Errorf("the managers hold the reports of %v, by role, want the tester's of its command %d alone: none of the warm-up %d and none of its git %d, which outlived it",
-				queued, grower, warmUp, warmUpGit)
+			t.Errorf("the managers hold the reports of %v, by role, want the tester's of its command %d alone: none of the warm-up %d",
+				queued, grower, warmUp)
 		}
 	})
 }

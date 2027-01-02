@@ -480,7 +480,7 @@ func TestAWriterGenerationIsRefusedUnlessYamaForbidsTracingTheAgent(t *testing.T
 				}
 			}
 			r := newWriterRig(t, writerDatabase, &sessionDialer{addr: idleUpstream(t)})
-			proxy, _, err := r.session(t, shimwire.LauncherStart{Generation: 4}, nil)
+			proxy, _, err := r.session(t, shimwire.LauncherStart{Generation: 4, Agent: &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramOhMyPi, Executable: testExecutable(t)}}, nil)
 			if tc.want == "" {
 				if err != nil || proxy == nil {
 					t.Fatalf("startSession = %v; want the generation's proxy", err)
@@ -514,7 +514,7 @@ func TestOnlyAGVisorWriterGenerationReadsTheTraceScope(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newWriterRig(t, writerDatabase, &sessionDialer{addr: idleUpstream(t)})
 			r.m.cfg.MicroVM = tc.microVM
-			proxy, _, err := r.session(t, shimwire.LauncherStart{Generation: 4}, nil)
+			proxy, _, err := r.session(t, shimwire.LauncherStart{Generation: 4, Agent: &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramOhMyPi, Executable: testExecutable(t)}}, nil)
 			if tc.microVM {
 				if err != nil || proxy == nil {
 					t.Fatalf("startSession = %v; want the generation's proxy, with %s read as nothing", err, path)
