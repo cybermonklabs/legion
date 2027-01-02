@@ -54,6 +54,15 @@ func TestARunOfAnEarlierBuildComparesAddressesWithoutTheirKind(t *testing.T) {
 		t.Helper()
 		return apitest.ReadIssue(t, w.Alice, issue, apitest.CommandWitnessAlice).ExternalLinks
 	}
+	proposes := func(t *testing.T, plan goingplan.Plan, want ...model.ExternalLink) {
+		t.Helper()
+		var after struct {
+			ExternalLinks []model.ExternalLink `json:"external_links"`
+		}
+		if err := json.Unmarshal(plan.Rows[0].After, &after); err != nil || !slices.Equal(after.ExternalLinks, want) {
+			t.Fatalf("the plan proposes %s (%v), want the links %+v", plan.Rows[0].After, err, want)
+		}
+	}
 	recordedByAnEarlierBuild := func(t *testing.T, w testserver.CommandWitness, table, column, member string) {
 		t.Helper()
 		path := "array['" + member + "', 'external_links', '0', 'kind']"
@@ -70,6 +79,7 @@ func TestARunOfAnEarlierBuildComparesAddressesWithoutTheirKind(t *testing.T) {
 		issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
 		path, client := w.Propose(t, "Link the pull request", link(t, issue, pull))
 		plan := w.ReadPlan(t, path)
+		proposes(t, plan, model.ExternalLink{URL: pull, Kind: "github_pr"})
 		apitest.RequireCommandStatus(t, "approve the link", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
 		apitest.ApplyCommandRows(t, client, plan.Run, []int{0})
 		if got := links(t, w, issue); len(got) != 1 || got[0].URL != pull {
@@ -93,6 +103,7 @@ func TestARunOfAnEarlierBuildComparesAddressesWithoutTheirKind(t *testing.T) {
 		recordedByAnEarlierBuild(t, w, "going_plan_rows", "shown", "before")
 
 		plan := w.ReadPlan(t, path)
+		proposes(t, plan, model.ExternalLink{URL: pull, Kind: "github_pr"}, model.ExternalLink{URL: other, Kind: "url"})
 		apitest.RequireCommandStatus(t, "approve the second address", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
 		apitest.ApplyCommandRows(t, client, plan.Run, []int{0})
 		want := []model.ExternalLink{{URL: other, Kind: "url"}, {URL: pull, Kind: "github_pr"}}
