@@ -105,6 +105,8 @@ func TaskWriteError(err error) error {
 		return core.Errorf(apicode.IssueClosed, "%s", err)
 	case errors.Is(err, workflowstore.ErrTaskStale):
 		return core.Errorf(apicode.RunReportConflict, "%s", err)
+	case errors.Is(err, workflowstore.ErrTaskHandbackMismatch):
+		return core.Errorf(apicode.TaskHandbackMismatch, "%s", err)
 	case errors.Is(err, workflowstore.ErrTaskReportInput):
 		return core.Errorf(apicode.RunReportInput, "%s", err)
 	default:
@@ -167,21 +169,28 @@ func RequireUnstoppedTaskLaunch(ctx context.Context, tx pgx.Tx, target core.RunR
 	return nil
 }
 
+// AuthorizeTaskLaunchWorker admits the worker of one launch of attempt, and says nothing of whether the
+// launch is current.
+func AuthorizeTaskLaunchWorker(ctx context.Context, tx pgx.Tx, target core.RunReportTarget, number int64, writer core.IssueWriter,
+	attempt *workflowstore.TaskAttempt) error {
+	if attempt.TeamIssue != "" && !writer.CallerProject.Is(attempt.TeamProject) {
+		return core.ErrReportSession
+	}
+	launch, err := workflowstore.ReadTaskLaunch(ctx, tx, target.Issue, attempt.ID, number)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrReportMissing
+	}
+	if err != nil {
+		return err
+	}
+	return core.AuthorizeTaskWorker(writer, attempt.TeamProject, launch.Session, launch.WorkerKey)
+}
+
 func AuthorizeTaskLaunchSession(ctx context.Context, tx pgx.Tx, target core.RunReportTarget, number int64, writer core.IssueWriter,
 	attempt *workflowstore.TaskAttempt, latest *workflowstore.AttemptLaunch, launchReady bool, headers http.Header) error {
 	session := headers.Get("X-Dispatch-Task-Session")
 	team := headers.Get("X-Dispatch-Task-Team")
 	binding := headers.Get("X-Dispatch-Task-Binding")
-	if attempt.TeamIssue != "" && !writer.CallerProject.Is(attempt.TeamProject) {
-		return core.ErrReportSession
-	}
-	if session == "" && team == "" && binding == "" {
-		// The bound worker can still receive a notice that its inputs changed.
-		if latest.Session == "" || latest.Session != writer.Caller.ID {
-			return core.ErrReportSession
-		}
-		return nil
-	}
 	if !writer.ProvesProjectDaemon(attempt.TeamProject) || team == "" || attempt.TeamRun != team ||
 		session == "" || latest.Session != session || binding == "" {
 		return core.ErrReportSession

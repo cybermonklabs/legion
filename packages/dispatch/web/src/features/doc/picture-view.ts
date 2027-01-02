@@ -110,7 +110,7 @@ export function pictureView(
       img.addEventListener("click", (event) => {
         if (!isPlainClick(event)) return;
         event.preventDefault();
-        lightbox = openPictureLightbox(src, picture.caption) ?? lightbox;
+        lightbox = openPictureLightbox(src, picture.caption);
       });
     }
     link = undefined;

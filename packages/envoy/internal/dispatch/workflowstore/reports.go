@@ -70,6 +70,7 @@ type RunLaunch struct {
 	Placement               *report.Placement
 	EndResult               string
 	ReadinessRevision       int64
+	DefaultHead             string
 	WorkerKey               *string `json:"-" dispatch:"private"`
 }
 

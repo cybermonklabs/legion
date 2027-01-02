@@ -24,6 +24,15 @@ test("the top placement spans the width under 1280 px and caps it above", () => 
   expect(top).not.toContain("rounded-lg");
 });
 
+test("a dialog under the app's top bar leaves the bar in view under 1280 px and stands with the other dialogs above", () => {
+  const under = classesOf({ placement: "under-bar", width: "2xl" });
+  expect(under).toEqual(
+    expect.arrayContaining(["inset-x-0", "top-12", "w-full", "xl:top-20", "xl:max-w-2xl"])
+  );
+  expect(under).toContain("max-h-[calc(100dvh_-_var(--spacing)*12_-_var(--dialog-foot,0px))]");
+  expect(under).not.toContain("max-w-2xl");
+});
+
 test("a card near the top keeps its width and its corners at every size", () => {
   const card = classesOf({ placement: "top-card", width: "sm" });
   expect(card).toEqual(expect.arrayContaining(["top-20", "max-w-sm", "rounded-lg"]));
@@ -39,9 +48,14 @@ test("a full sheet covers the window, leaves the room at its edges to its parts,
 });
 
 test("a narrow side sheet leaves some of the page beside it at every size", () => {
-  const sheet = classesOf({ placement: "right", width: "2xs" });
-  expect(sheet).toContain("max-w-[min(var(--spacing)*60,100%_-_var(--spacing)*8)]");
-  expect(sheet.filter((name) => name.startsWith("md:"))).toEqual([]);
+  for (const [width, steps] of [
+    ["2xs", 60],
+    ["xs", 80],
+  ] as const) {
+    const sheet = classesOf({ placement: "right", width });
+    expect(sheet).toContain(`max-w-[min(var(--spacing)*${steps},100%_-_var(--spacing)*8)]`);
+    expect(sheet.filter((name) => name.startsWith("md:"))).toEqual([]);
+  }
 });
 
 test("a popup without the package's padding carries none of it", () => {

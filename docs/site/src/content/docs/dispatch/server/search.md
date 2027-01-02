@@ -152,6 +152,17 @@ The other, in a search for one word, is a text of more than 65,536 words: the in
 No row that is left unread can be better than the index says, so the hundred that count prove the place of the last one.
 So the scan reads the hundred rows, those that score as the last one does, and the rows of those two kinds that stand among them.
 The scan over every kind reads on to 1,001 rows instead, or to its end, because it also counts them.
+It reads 350 rows (`searchKeywordListShort`) where the total is known before it: where one word of the search stands in more than 1,000 rows, the total is "1,000 or more" whatever the other words hold.
+The search asks the kept word counts for that (`search_word_counts`, `searchTotalFilledSQL`), over the projects that the reader may read and the search asks for.
+Those counts can be too high by three sorts of row: one that waits for the search items worker, a deleted document, whose row stays in `search_items`, and a status comment, whose stored words can name an issue that the reader may not see.
+So the search first counts the rows of these sorts in the same projects, and the word must stand in more than 1,000 rows besides all of them.
+For a reader who sees every row, it counts the waiting rows and the deleted documents of every project, which costs less.
+Where there are more than 1,000 such rows (`searchKeywordListUnsure`), no total is known and the scan reads to 1,001.
+While a project's counts are being filled they are too low, never too high, so they can only send the scan to 1,001.
+`DISPATCH_SEARCH_KEYWORD_MEAN=live` changes neither scan: the index's mean length chooses the rows of the list, and the live mean only orders them.
+Both scans give the same list, and no row that the reader may not read chooses between them.
+They give the same total too, but for one case: the index cuts a text at 262,144 bytes that have no white space among them, and a word at that cut is in the counts and not in the index.
+A search with exactly 1,000 results can then answer "1,000 or more".
 Where a row that it did not reach could still belong to the list, the search scans once more, and that scan ends by the same rule.
 So a search whose last place falls among many thousands of rows of one score reads all of them.
 The scan of a kind names no limit to pg_textsearch, which then scores the 1,000 best rows first, and scores the whole index again for twice as many each time the scan goes on.
@@ -364,6 +375,29 @@ Where a kind lacks items and the report holds no age for them, the round writes 
 A round that `duty_passes` records can also be missing from the log: a full queue drops it whole, and a stop can end before the queue is written out.
 So an alert for a missing report asks for at least one whole report in a time that spans several rounds, and never for exactly one in each.
 A log rule cannot work out how long is too long, since that depends on the number of items, so the worker does and writes the window and its verdict in each line of a kind ([configuration reference](/legion/dispatch/reference/configuration/), `DISPATCH_SEARCH_COVERAGE_ITEMS_PER_MINUTE`).
+
+Each `worker` process writes to its log every five minutes how many segments each keyword index has, how many saved rows the indexes have not written out, and how the queue of changed items stands, for an operator's alerts.
+A search reads every segment of an index, so searches get slower where nobody joins them.
+A line `dispatch: segments of a search index` names the index, `joins` is the value of `DISPATCH_SEARCH_INDEX_JOINS`, and `small` counts its segments on the three lowest levels.
+`over_small=true` says that they are more than 100, and `over_minutes` for how long each report has found that.
+It is a warning from 20 minutes on: the joins do not keep up, or nobody makes any.
+Each worker counts for itself, so a restart or a release begins the count anew.
+For a shorter time more than 100 can gather beside one large join without a fault.
+After a build of an index its large segments count as `small` too, until their first join.
+`large` counts the segments on the levels above.
+A line `dispatch: too many large segments of a search index` is a warning that an index has more than 100 of them: no join brings their number down for good, so build the index anew ([how](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#repacking-search_items-after-a-bm25-index-build)).
+A line `dispatch: saved rows that the search indexes have not written out` has the number of `rows`, up to 5,000, and is a warning where two reports in a row found more than 2,000 (`stands=true`) and `DISPATCH_SEARCH_KEYWORD_LIST` is `one`: each search then scores every one of them itself.
+With `kinds` no search reads these rows, and up to 5,000 are normal.
+No search scores them either while a server with `one` still makes a list for each kind, because the index over every kind is missing or the fill of the stored terms is not done, but the warning can come all the same.
+No row leaves that number while `pg_repack` rebuilds `search_items`, or while a transaction that is older than its save stays open, so either can bring the warning although the worker does its work.
+A line `dispatch: the queue of changed search items` has the number of `rows` that wait in `search_items_queue` and the smallest id (`first`) that names no text file, and is a warning with `stands=true` where that id is the same as in the last round: of the changes that wait, the worker has written none since but those of text files, and search does not show the rest.
+One item that runs into a limit of the database server does not make the queue stand, since each try moves it to the queue's end, while any other error of an item does.
+The line says nothing of an uploaded text file that waits or cannot be written.
+The lines of a round reach the log together or not at all, so a round is whole when its last line, `dispatch: segments of the search indexes reported`, is written.
+On a database that ranks without `pg_textsearch` a round is the line of the queue and that last line, with `indexes=0`.
+A round that could not read the segments, or got no answer in 30 seconds, writes `dispatch: segments of the search indexes not reported` with the error instead.
+A full log queue drops a round whole, and a stop can end before the queue is written out.
+So an alert for a missing report asks for at least one whole report in half an hour, and never for one in each five minutes: none in that time says that no `worker` process runs this job, or that each of its reads failed, and then the error lines say why.
 
 A queue must start after its process registers so processes starting with different embedders agree on one active identity rather than dropping each other's vectors.
 A process with a different identity can return keyword-only results without a degradation mark because search compares only vectors of its own identity.
@@ -857,6 +891,7 @@ Keep `searchRecordsWindowMax` small, because each page tests every record of its
 Retry an opened-hit report that arrived before its search record under a new key so a stored `404` is not replayed.
 An opened hit of a search record that the caller may not list gets the same `404 SEARCH_RECORD_NOT_FOUND` as an id that no record has, so neither a `403` nor a `409` tells the caller that such a search exists or what it found.
 The hit's read also takes a search with no project filter, neither `project` nor `number_project`, when the caller is the session that made it, the person who made it at their own sign-in, or the personal token or service account that made it, though the list leaves that search out for a restricted member or while a private project is hidden from its maker, because its maker saw its answer; a search that read an issue key directly still has to name only projects the caller sees, and a search that named a project its maker may no longer see still gets the `404`.
+The row policy of search records gives such a search to a restricted member, and to their agent for its own search and for one that it made for them, as the hit's read does, so their hit is still recorded once the policies hold requests; it does not give a service account its own such search while a project is hidden from it, so that service's hit then gets the `404`.
 A record does not say which personal token made it, so another personal token of the same person can also record a hit on that search; each hit is still checked against what that token may read now.
 
 ### Snippets

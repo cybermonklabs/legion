@@ -82,7 +82,7 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 			}
 			r = requestkit.WithInvocation(r, invocation)
 		}
-		if route.Unkeyed && requestkit.InvocationOf(r) != nil {
+		if route.Unkeyed && !route.NeverKeyed && requestkit.InvocationOf(r) != nil {
 			route = base
 		}
 		if !present {
@@ -233,7 +233,7 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 }
 
 func replaysDecision(route core.KeyedRoute, mounted core.ApiRoute, prepared *requestkit.PreparedKeyedRequest) bool {
-	return route.ReplayBeforeClaim != nil && !prepared.RunRefused && prepared.InspectErr == nil &&
+	return route.ReplayBeforeClaim != nil && prepared.InspectErr == nil &&
 		prepared.Err == nil && prepared.Digest != "" && prepared.Size <= mounted.BodyLimit.Bytes
 }
 

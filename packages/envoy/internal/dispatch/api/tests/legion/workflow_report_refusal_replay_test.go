@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -527,5 +528,64 @@ func TestRunLaunchUsesCompletePullObservations(t *testing.T) {
 				t.Fatalf("stored placement = %+v, want repository ID %d, pull number %d and pull ID %d", placement, wantRepositoryID, wantPullNumber, wantPullID)
 			}
 		})
+	}
+}
+
+func TestACorrectionMayNameItsPredecessorAsAUUIDURN(t *testing.T) {
+	t.Parallel()
+	const pending, observed = apitest.SettlementPull + 4, apitest.SettlementPull + 5
+	f := testserver.NewReportObservationReplayFixture(t, pending, false)
+	workflow := (testserver.TaskSettlementFixture{TaskWorkflowRig: f.TaskWorkflowRig}).Workflow(t)
+	attempt := apitest.TaskSlotIn(t, workflow, "work").Attempt
+	var original report.Submission
+	if err := json.NewDecoder(f.Request(t, uuid.NewString()).Body).Decode(&original); err != nil {
+		t.Fatal(err)
+	}
+	send := func(key string, edit func(*report.Submission)) *httptest.ResponseRecorder {
+		t.Helper()
+		request := f.Request(t, key)
+		input := original
+		edit(&input)
+		body, err := json.Marshal(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Body.Close()
+		request.Body, request.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+		return f.Serve(request)
+	}
+	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, observed, apitest.TaskWorkflowHead, "open", f.Issue.Key)
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, observed)
+	returned := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "the first report names a recorded pull", send(uuid.NewString(), func(input *report.Submission) {
+		pull := *input.PullRequest
+		pull.Number = observed
+		pull.RepositoryID, pull.PullID = apitest.TestPullIDs(apitest.SettlementRepo, observed)
+		input.PullRequest = &pull
+	}), http.StatusOK))
+	apitest.SeedExec(t, f.Database, "return the first report", `update workflow_run_reports set state = 'returned', reason = 'the task needs a correction'
+		where id = $1::uuid and state = 'accepted'`, returned.ID)
+
+	key := uuid.NewString()
+	correct := func(input *report.Submission) { input.AfterReceipt = "urn:uuid:" + returned.ID }
+	apitest.RequireRefused(t, send(key, correct), http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+	kept := func(settled bool) int64 {
+		t.Helper()
+		return apitest.CountRows(t, f.Database, `select count(*) from workflow_run_report_notices where issue_key = $1 and run_id = $2::uuid
+			and request_key = $3 and pending and after_receipt = $4::uuid and (settled_at is not null) = $5`, f.Issue.Key, attempt, key, returned.ID, settled)
+	}
+	if got := kept(false); got != 1 {
+		t.Errorf("the pending correction kept %d open identities after receipt %s, want one", got, returned.ID)
+	}
+	f.ObservePull(t, original.PullRequest.RepositoryID, original.PullRequest.PullID)
+	accepted := apitest.WantStatus(t, "the same correction once its pull is recorded", send(key, correct), http.StatusOK)
+	if got := kept(true); got != 1 {
+		t.Errorf("the accepted correction settled %d pending identities, want one", got)
+	}
+	again := send(key, correct)
+	if again.Code != http.StatusOK || !apitest.Replayed(again) || !bytes.Equal(again.Body.Bytes(), accepted.Body.Bytes()) {
+		t.Errorf("the correction's repeat = %d %s, want the replay of %s", again.Code, again.Body, accepted.Body)
+	}
+	if got := apitest.CountRows(t, f.Database, `select count(*) from workflow_run_reports where issue_key = $1 and after_receipt = $2::uuid`, f.Issue.Key, returned.ID); got != 1 {
+		t.Errorf("the correction stored %d reports after %s, want one", got, returned.ID)
 	}
 }

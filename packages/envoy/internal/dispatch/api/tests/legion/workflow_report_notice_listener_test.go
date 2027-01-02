@@ -163,6 +163,14 @@ func TestHeldReportRefusalReachesTheNewExecutingArchitectOnceAfterLostAcknowledg
 	if count := listener.StoredForSession(t, architect.Token, messageID); count != 0 {
 		t.Fatalf("listener stored %d notices before the first send", count)
 	}
+	setArchitect(former)
+	if err := api.ServerSettleOwedDeliveriesForTest(firstServer, t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if addressed := testserver.IntentsOf(t, source.Database, messageID); len(addressed) != 1 || addressed[0].ID != firstOwed[0].ID ||
+		addressed[0].State != model.IntentPending {
+		t.Fatalf("a change of architect after the notice was addressed left %+v, want the one delivery to %s", addressed, architect.Token)
+	}
 	outcome, err := api.ServerBackgroundForTest(firstServer).RelayIntent(t.Context(), firstOwed[0], nil, model.Fence{})
 	if err != nil || outcome.Settled || !outcome.Retry || !dropped.Load() {
 		t.Fatalf("the first relay after the lost acknowledgement = %+v (%v), dropped=%v", outcome, err, dropped.Load())

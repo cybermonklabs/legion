@@ -54,6 +54,7 @@ type runReportWrite struct {
 	open                 bool
 	events               []model.Event
 	defaultHead          taskLaunchHead
+	outsideWindowHead    taskLaunchHead
 	readGitHub           bool
 	review               reviewLaunchProof
 	at                   time.Time
@@ -138,8 +139,7 @@ func (s *Server) commitRunReport(write runReportWrite, daemonOnly bool, run func
 	if daemonOnly && teamProject != "" && !writer.ProvesProjectDaemon(teamProject) {
 		return nil, nil, legionkit.ErrReportDaemon
 	}
-	err = store.LockOwnersAndRead(ctx, tx, legionkit.TaskTakeOwners(target.Issue, teamIssue),
-		`select project_key, closed_at is null from issues where key = $1`, []any{target.Issue}, &write.project, &write.open)
+	err = store.LockOwnersAndRead(ctx, tx, legionkit.TaskTakeOwners(target.Issue, teamIssue), store.IssueProjectAndOpenSQL, []any{target.Issue}, &write.project, &write.open)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = core.Errorf(apicode.IssueNotFound, "issue not found")
 	}
@@ -367,10 +367,7 @@ func reportSubmitter(r *http.Request, writer core.IssueWriter, project string, i
 		}
 		return model.Actor{Kind: "session", ID: session, Act: &model.ActorAct{Session: writer.Actor.ID, SessionProven: true}}, nil
 	}
-	if writer.Caller.ID != session {
-		return model.Actor{}, core.ErrReportSession
-	}
-	if err := core.AuthorizeTaskWorkerKey(writer, launch.WorkerKey); err != nil {
+	if err := core.AuthorizeTaskWorker(writer, project, session, launch.WorkerKey); err != nil {
 		return model.Actor{}, err
 	}
 	if decoded, ok := core.DecodedV2(r); ok {
@@ -439,6 +436,13 @@ func (s *Server) checkRunReportKeyCaller(r *http.Request, writer core.IssueWrite
 		}
 	}
 	return nil
+}
+
+func reportPredecessor(input report.Submission) (string, error) {
+	if input.AfterReceipt == "" {
+		return "", nil
+	}
+	return core.RunReportUUID("after_receipt", input.AfterReceipt)
 }
 
 func missingReport(ctx context.Context, writer core.IssueWriter, project string, missing error) error {
@@ -526,15 +530,12 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 		return write.keepRefusal(launch.Number, core.ErrReportStale)
 	}
 	write.directTask = launch.Placement != nil && !write.writer.ProvesProjectDaemon(project)
-	afterReceipt := input.AfterReceipt
-	if afterReceipt != "" {
-		afterReceipt, err = core.RunReportUUID("after_receipt", afterReceipt)
-		if err != nil {
-			if write.directTask {
-				return write.keepRefusal(launch.Number, err)
-			}
-			return nil, err
+	afterReceipt, err := reportPredecessor(input)
+	if err != nil {
+		if write.directTask {
+			return write.keepRefusal(launch.Number, err)
 		}
+		return nil, err
 	}
 	input.Body = pmdoc.LineFeeds(input.Body)
 	input.Summary = pmdoc.LineFeeds(input.Summary)
