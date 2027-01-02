@@ -429,17 +429,17 @@ func TestAStoppedAgentIsKilledAndStartedAgain(t *testing.T) {
 	if err := syscall.Kill(first.pid, syscall.SIGSTOP); err != nil {
 		t.Fatal(err)
 	}
-	stopped := time.Now()
-	second := listener.awaitHello(t)
-	after := second.at.Sub(stopped)
-	if after < bounds.renewalLimit-50*time.Millisecond {
-		t.Fatalf("the next agent started %v after the first was stopped, before the renewal limit %v", after, bounds.renewalLimit)
+	renewed := listener.LastRenewal()
+	awaitCondition(t, "the stopped agent's end", bounds.renewalLimit+10*time.Second, func() bool { return processGone(first.pid) })
+	after := time.Since(renewed)
+	if after < bounds.renewalLimit {
+		t.Fatalf("the stopped agent ended %v after its last renewal, before the renewal limit %v", after, bounds.renewalLimit)
 	}
 	if after > bounds.renewalLimit+4*time.Second {
-		t.Fatalf("the next agent started %v after the first was stopped, want the renewal limit %v and a restart", after, bounds.renewalLimit)
+		t.Fatalf("the stopped agent ended %v after its last renewal, want the renewal limit %v", after, bounds.renewalLimit)
 	}
-	if !processGone(first.pid) {
-		t.Fatalf("the stopped agent %d still exists", first.pid)
+	if second := listener.awaitHello(t); second.pid == first.pid {
+		t.Fatalf("the killed agent %d said hello again", first.pid)
 	}
 	if !strings.Contains(run.logs.String(), "agent killed for missing its renewals") {
 		t.Fatalf("no log line says why the agent was killed:\n%s", run.logs)
