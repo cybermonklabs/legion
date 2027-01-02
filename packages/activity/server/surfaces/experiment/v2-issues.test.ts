@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { absentShareSample } from "../../compare/issue-samples";
 import type { IssueContribution } from "../../compare/issues";
 import { design } from "../../compare/method";
@@ -813,83 +813,92 @@ const expectFedReady = (ready: Measures) => {
   ]);
 };
 
-// A limit of its own: its five comparisons through the route are the work it checks, about 0.6 s
-// alone, and on a CPU shared four ways they took 4.7 s, near Bun's 5 s default.
-test("until the store shows its stage visits complete through a window's end, each share the split weighs by issue has no issue difference, threshold or verdict, with that reason, and every other figure stays as it was", async () => {
-  using model = await everyPartModel();
-  // Control: complete through the compared window's end, each fed share has its issue figures.
-  visitsThrough(model, hourAt(8));
-  const qualifiedMeasures = await qualifiedReader(model);
-  const ready = await qualifiedMeasures();
-  expectFedReady(ready);
-  for (const [phase, through, expected] of [
-    ["no record of the lane", null, notReady(ready, "Baseline")],
-    [
-      "complete 1 ms short of the compared window's end",
-      hourAt(8) - 1,
-      notReady(ready, "Compared"),
-    ],
-    ["complete through the compared window's end", hourAt(8), ready],
-  ] as const) {
-    visitsThrough(model, through);
-    expect([phase, await qualifiedMeasures()]).toEqual([phase, expected]);
-  }
-}, 15_000);
-
-// A limit of its own, as the test above: the row runs a whole refresh through the store's source
-// reader and three comparisons through the route, which took up to 2.1 s at a load of 56 to 67, near
-// half of Bun's 5 s default.
-test("the stage visits coverage a refresh stores from the store's source reader leaves each share the split weighs by issue not ready", async () => {
-  // A whole refresh through the store's source reader, against a store with no rows, observed
-  // after the compared window's end; its published coverage is the writer's, not a fixture's.
-  const store = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch: withReplicaFixture(() => storeAnswer("")),
-  });
-  const refreshed = openModel(":memory:");
-  type Row = {
-    source: string;
-    host: string | null;
-    through: number | null;
-    state: string;
-    detail: string | null;
-    completeThrough: number | null;
+/**
+ * The model both rows below read, with the lane complete through the compared window's end, its
+ * measure reader and the measures it reads then. A comparison takes a few tenths of a second in a
+ * loaded run, so the model and its control comparisons are made once for both rows, not in each.
+ */
+describe("stage visits coverage", () => {
+  let shared: {
+    model: Awaited<ReturnType<typeof everyPartModel>>;
+    qualifiedMeasures: () => Promise<Measures>;
+    ready: Measures;
   };
-  let written: Row[];
-  try {
-    await refreshed.refresh(
-      createSources({ ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href }),
-      { from: day.to - hour, to: day.to, observedAt: day.to },
-      new AbortController().signal
-    );
-    written = refreshed.db
-      .query<Row, []>(
-        `SELECT source, host, through, state, detail, complete_through AS completeThrough
-         FROM coverage WHERE source = 'stage_visits'`
-      )
-      .all();
-  } finally {
-    refreshed.close();
-    await store.stop(true);
-  }
-  expect(written).toHaveLength(1);
+  beforeAll(async () => {
+    const model = await everyPartModel();
+    visitsThrough(model, hourAt(8));
+    const qualifiedMeasures = await qualifiedReader(model);
+    shared = { model, qualifiedMeasures, ready: await qualifiedMeasures() };
+  });
+  afterAll(() => shared?.model[Symbol.dispose]());
 
-  using model = await everyPartModel();
-  // Control: the same model with the lane complete through the end has every fed issue figure.
-  visitsThrough(model, hourAt(8));
-  const qualifiedMeasures = await qualifiedReader(model);
-  const ready = await qualifiedMeasures();
-  expectFedReady(ready);
-  visitsThrough(model, null);
-  for (const row of written)
-    model.db.run("INSERT INTO coverage VALUES (?, ?, ?, ?, ?, ?)", [
-      row.source,
-      row.host,
-      row.through,
-      row.state,
-      row.detail,
-      row.completeThrough,
-    ]);
-  expect(await qualifiedMeasures()).toEqual(notReady(ready, "Baseline"));
-}, 15_000);
+  test("until the store shows its stage visits complete through a window's end, each share the split weighs by issue has no issue difference, threshold or verdict, with that reason, and every other figure stays as it was", async () => {
+    const { model, qualifiedMeasures, ready } = shared;
+    // Control: complete through the compared window's end, each fed share has its issue figures.
+    expectFedReady(ready);
+    for (const [phase, through, expected] of [
+      ["no record of the lane", null, notReady(ready, "Baseline")],
+      [
+        "complete 1 ms short of the compared window's end",
+        hourAt(8) - 1,
+        notReady(ready, "Compared"),
+      ],
+      ["complete through the compared window's end", hourAt(8), ready],
+    ] as const) {
+      visitsThrough(model, through);
+      expect([phase, await qualifiedMeasures()]).toEqual([phase, expected]);
+    }
+  });
+
+  test("the stage visits coverage a refresh stores from the store's source reader leaves each share the split weighs by issue not ready", async () => {
+    // A whole refresh through the store's source reader, against a store with no rows, observed
+    // after the compared window's end; its published coverage is the writer's, not a fixture's.
+    const store = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: withReplicaFixture(() => storeAnswer("")),
+    });
+    const refreshed = openModel(":memory:");
+    type Row = {
+      source: string;
+      host: string | null;
+      through: number | null;
+      state: string;
+      detail: string | null;
+      completeThrough: number | null;
+    };
+    let written: Row[];
+    try {
+      await refreshed.refresh(
+        createSources({ ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href }),
+        { from: day.to - hour, to: day.to, observedAt: day.to },
+        new AbortController().signal
+      );
+      written = refreshed.db
+        .query<Row, []>(
+          `SELECT source, host, through, state, detail, complete_through AS completeThrough
+           FROM coverage WHERE source = 'stage_visits'`
+        )
+        .all();
+    } finally {
+      refreshed.close();
+      await store.stop(true);
+    }
+    expect(written).toHaveLength(1);
+
+    const { model, qualifiedMeasures, ready } = shared;
+    // Control: the same model with the lane complete through the end has every fed issue figure.
+    expectFedReady(ready);
+    visitsThrough(model, null);
+    for (const row of written)
+      model.db.run("INSERT INTO coverage VALUES (?, ?, ?, ?, ?, ?)", [
+        row.source,
+        row.host,
+        row.through,
+        row.state,
+        row.detail,
+        row.completeThrough,
+      ]);
+    expect(await qualifiedMeasures()).toEqual(notReady(ready, "Baseline"));
+  });
+});

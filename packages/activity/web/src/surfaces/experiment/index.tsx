@@ -530,7 +530,14 @@ const startNote = (graded: GraderCount | ExperimentItem["proofs"]["points"]) =>
       ]
     : [];
 
-export function ExperimentPage({ experiment }: { experiment: ExperimentItem }) {
+export function ExperimentPage({
+  experiment,
+  timelineWindow = experiment.window,
+}: {
+  experiment: ExperimentItem;
+  /** The shell's window, so the Timeline link keeps a rolling window rolling. */
+  timelineWindow?: Selection["window"];
+}) {
   const {
     merged_pulls: merged,
     proofs,
@@ -544,11 +551,11 @@ export function ExperimentPage({ experiment }: { experiment: ExperimentItem }) {
   const now = useNow(30_000);
   const ages = (...names: SourceName[]) =>
     names.map((name) => sourceAge(experiment.sources[name], now, sourceLabels[name]));
-  // The role drill-down opens the Timeline for this experiment over the read's own window, so a
+  // The role drill-down opens the Timeline for this experiment over the shell's window, so a
   // session's row needs no link of its own.
   const timelineHref = `/timeline?${selectionParams({
     scope: { kind: "experiments", ids: [experiment.experiment] },
-    window,
+    window: timelineWindow,
   })}`;
   const work = partOf(total, "work");
   const waiting = total.parts.waiting;
@@ -971,13 +978,27 @@ function ExperimentChooser({
     </section>
   );
 }
+/** Leaves a project or issue-tree scope for all projects, with the same window. */
+function AllProjects({
+  selection,
+  setSelection,
+}: Pick<SurfaceProps, "selection" | "setSelection">) {
+  return (
+    <Button
+      variant="secondary-compact"
+      onClick={() => setSelection({ ...selection, scope: { kind: "all" } })}
+    >
+      Switch to all projects
+    </Button>
+  );
+}
 
 /** The page for a scope that names no single experiment and no project. */
 function ChooseScope({
-  scope,
-  window,
+  selection,
   setSelection,
-}: Pick<SurfaceProps, "setSelection"> & { scope: Scope; window: Selection["window"] }) {
+}: Pick<SurfaceProps, "selection" | "setSelection">) {
+  const { scope, window } = selection;
   return (
     <section className={panel} aria-labelledby="experiment-choose">
       <h3 id="experiment-choose" className={heading}>
@@ -1005,10 +1026,15 @@ function ChooseScope({
           </ul>
         </>
       ) : (
-        <p className={textSecondaryOnSurface}>
-          The list of experiments is read for one project. Choose One project in the scope, or
-          Experiments to open one experiment by its ID.
-        </p>
+        <>
+          <p className={`mb-3 ${textSecondaryOnSurface}`}>
+            The list of experiments is read for one project. Choose One project in the scope, or
+            Experiments to open one experiment by its ID.
+          </p>
+          {scope.kind === "roots" && (
+            <AllProjects selection={selection} setSelection={setSelection} />
+          )}
+        </>
       )}
     </section>
   );
@@ -1036,17 +1062,19 @@ function ExperimentSurface({ selection, setSelection, onWindowRead }: SurfacePro
   }, [windowRead, onWindowRead, selection]);
   if (selection.scope.kind === "project")
     return (
-      <ExperimentChooser
-        key={JSON.stringify([selection.scope.project, selection.window])}
-        project={selection.scope.project}
-        listWindow={selection.window}
-        setSelection={setSelection}
-      />
+      <>
+        <div className="mb-3">
+          <AllProjects selection={selection} setSelection={setSelection} />
+        </div>
+        <ExperimentChooser
+          key={JSON.stringify([selection.scope.project, selection.window])}
+          project={selection.scope.project}
+          listWindow={selection.window}
+          setSelection={setSelection}
+        />
+      </>
     );
-  if (path === null)
-    return (
-      <ChooseScope scope={selection.scope} window={selection.window} setSelection={setSelection} />
-    );
+  if (path === null) return <ChooseScope selection={selection} setSelection={setSelection} />;
   if (!query.data)
     return (
       <main>
@@ -1059,7 +1087,7 @@ function ExperimentSurface({ selection, setSelection, onWindowRead }: SurfacePro
         )}
       </main>
     );
-  return <ExperimentPage experiment={query.data} />;
+  return <ExperimentPage experiment={query.data} timelineWindow={selection.window} />;
 }
 
 const surface: SurfaceDescriptor = {

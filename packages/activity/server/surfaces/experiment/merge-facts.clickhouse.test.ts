@@ -158,29 +158,41 @@ function readerOf(view: string): StoreReader {
   };
 }
 
+// Each statement is one request, and under load a case's time is mostly the requests it waits for
+// in turn. So the tables are made at once, and then the view and every table's rows at once: two
+// waits for a stand-in, whatever it holds.
 async function standUp(
   objects: Objects,
   publications: readonly Publication[],
   launches: readonly Launch[]
 ) {
-  for (const table of standinTables(objects).split(";")) await statement(table);
-  await statement(standinView(objects));
-  for (const launch of launches)
-    await statement(`INSERT INTO ${objects.launches} VALUES ('${launch.project ?? project}',
-      '${launch.experimentId ?? experiment}', '${launch.runKey ?? runKey}', 'proofs')`);
-  for (const publication of publications) {
-    const key = publication.runKey ?? runKey;
-    const repositoryId = publication.repositoryId ?? 4001;
-    await statement(`INSERT INTO ${objects.coverage} VALUES ('${key}', ${repositoryId},
+  await Promise.all(standinTables(objects).split(";").map(statement));
+  await Promise.all([statement(standinView(objects)), insert(objects, publications, launches)]);
+}
+
+/** Writes the rows of the publications and launches into a stand-in's tables, one request each. */
+async function insert(
+  objects: Objects,
+  publications: readonly Publication[],
+  launches: readonly Launch[]
+) {
+  const launchRows = launches.map(
+    (launch) => `('${launch.project ?? project}', '${launch.experimentId ?? experiment}',
+      '${launch.runKey ?? runKey}', 'proofs')`
+  );
+  const coverageRows = publications.map(
+    (publication) => `('${publication.runKey ?? runKey}', ${publication.repositoryId ?? 4001},
       '${repo}', '1', '${publication.version}', ${publication.committed ? 1 : 0},
       ${sqlTime(publication.coveredFrom ?? "2026-12-19T00:00:00Z")},
       ${sqlTime(publication.coveredUntil ?? "2026-12-27T06:00:00Z")}, NULL,
       ${sqlTime(publication.runAt)}, '${publication.state ?? "complete"}',
-      '${publication.reason ?? ""}')`);
-    // The view's evidence and file list are as the merge facts publisher writes them; the
-    // statement reads neither, so every merge carries the same ones.
-    for (const merge of publication.merges ?? [])
-      await statement(`INSERT INTO ${objects.facts} VALUES ('${key}', ${repositoryId},
+      '${publication.reason ?? ""}')`
+  );
+  // The view's evidence and file list are as the merge facts publisher writes them; the
+  // statement reads neither, so every merge carries the same ones.
+  const factRows = publications.flatMap((publication) =>
+    (publication.merges ?? []).map(
+      (merge) => `('${publication.runKey ?? runKey}', ${publication.repositoryId ?? 4001},
         '${repo}', '1', '${merge.sha}', '${merge.sha}^',
         '${merge.pushedAt === undefined ? "matched" : "direct"}', ${merge.pr ?? "NULL"},
         ${merge.mergedAt === null ? "NULL" : sqlTime(merge.mergedAt)},
@@ -188,8 +200,19 @@ async function standUp(
         'declarations_complete',
         [('Linux/A/Proof.lean', 'Linux/A/Proof.lean', 'modified', 1, 0, 1,
           [('before', 'theorem', 'Sample.proof', 1), ('after', 'theorem', 'Sample.proof', 0)], '')],
-        ${sqlTime(publication.runAt)}, '${publication.version}')`);
-  }
+        ${sqlTime(publication.runAt)}, '${publication.version}')`
+    )
+  );
+  const inserts: [string, string[]][] = [
+    [objects.launches, launchRows],
+    [objects.coverage, coverageRows],
+    [objects.facts, factRows],
+  ];
+  await Promise.all(
+    inserts
+      .filter(([, rows]) => rows.length > 0)
+      .map(([table, rows]) => statement(`INSERT INTO ${table} VALUES ${rows.join(",\n")}`))
+  );
 }
 
 async function published(

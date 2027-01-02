@@ -2,8 +2,8 @@ import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { until } from "@legion/test-fixtures/wait";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { z } from "zod";
-import type { ExperimentList } from "../../server/surfaces/experiment/contract";
 import { receiptSchema, selectionFrom } from "../../shared/contract";
+import type { experimentCollectionSchema } from "../../shared/experiment-api";
 import { registerDom } from "../test/dom";
 import { readActivity } from "./api";
 import type { SurfaceDescriptor, SurfaceProps } from "./surface";
@@ -200,7 +200,7 @@ test("clearing a narrowed scope from its menu keeps the selected window", async 
 
 test("the shared scope and window follow page links, Back, and header Ask", async () => {
   history.replaceState(null, "", "/probe?project=ORIOLE-17&hours=168");
-  fetchSpy.mockResolvedValueOnce(Response.json(experimentList));
+  fetchSpy.mockResolvedValueOnce(Response.json(experimentCollection));
   const page = renderShell();
   const [views] = page.getAllByRole("navigation", { name: "Activity views" });
   if (!views) throw new Error("The shell has no Activity views navigation.");
@@ -217,7 +217,8 @@ test("the shared scope and window follow page links, Back, and header Ask", asyn
     scope: "all",
     hours: "168",
   });
-  await page.findByRole("button", { name: "wren-one" });
+  // No route lists every project's experiments, so the page says so.
+  await page.findByText(/list of experiments is read for one project/i);
   await act(async () => history.back());
   await waitFor(() => {
     expect(location.pathname).toBe("/experiment");
@@ -334,14 +335,15 @@ test("widening Change effect keeps a linked pull request and its custom dates", 
 });
 
 const listWindow = { from: "2025-02-02T01:00:00.123Z", to: "2025-02-02T02:00:00.456Z" };
-const experimentList: ExperimentList = {
-  items: [{ label: "Wren", experiment: "wren-one", sessions: 4, sessions_unknown: null }],
+const experimentCollection: z.input<typeof experimentCollectionSchema> = {
+  items: [
+    { label: "experiment:wren-one", experiment: "wren-one", sessions: 4, sessions_unknown: null },
+  ],
   total: 1,
   limit: 50,
   offset: 0,
   window: listWindow,
   total_unknown: null,
-  sessions_partial: null,
 };
 
 test.each([
@@ -353,45 +355,43 @@ test.each([
     period: "custom dates",
   },
 ])(
-  "the shared scope changes explicitly when browsing and selecting experiments over $period",
+  "the shared scope changes only on an explicit choice when browsing experiments over $period",
   async ({ scope, search }) => {
     const window = Object.fromEntries(new URLSearchParams(search));
+    const project = new URLSearchParams(scope).get("project");
     history.replaceState(null, "", `/experiment?${scope}&${search}`);
     await fetchSpy.withImplementation(
       Object.assign(
         async (input: string | URL | Request) => {
           const url = new URL(String(input), location.href);
-          if (url.pathname.endsWith("/list")) return Response.json(experimentList);
+          if (url.pathname.endsWith("/activity/experiments"))
+            return Response.json(experimentCollection);
           return Response.json(experimentFixture());
         },
         { preconnect: globalThis.fetch.preconnect }
       ),
       async () => {
+        const reads = () =>
+          fetchSpy.mock.calls.map(([input]) => new URL(String(input), location.href).pathname);
         const page = renderShell();
-        expect(fetchSpy.mock.calls).toHaveLength(0);
-        expect(page.queryByRole("button", { name: "wren-one" })).toBeNull();
+        await act(async () => {});
+        // A project scope lists that project's experiments; an issue-tree scope reads nothing.
+        expect(reads()).toEqual(
+          project === null ? [] : [`/api/v2/projects/${project}/activity/experiments`]
+        );
+        expect(Object.fromEntries(new URLSearchParams(location.search))).toEqual({
+          ...Object.fromEntries(new URLSearchParams(scope)),
+          ...window,
+        });
         fireEvent.click(page.getByRole("button", { name: /switch to all projects/i }));
         expect(Object.fromEntries(new URLSearchParams(location.search))).toEqual({
           scope: "all",
           ...window,
         });
-        fireEvent.click(await page.findByRole("button", { name: "wren-one" }));
-        await page.findByRole("region", { name: "Summary" });
-        expect(Object.fromEntries(new URLSearchParams(location.search))).toEqual({
-          experiment: "wren-one",
-          ...window,
-        });
-        expect(
-          fetchSpy.mock.calls.map(([input]) => {
-            const url = new URL(String(input), location.href);
-            url.searchParams.delete("limit");
-            url.searchParams.delete("offset");
-            return [url.pathname, Object.fromEntries(url.searchParams)];
-          })
-        ).toEqual([
-          ["/api/experiment/list", { scope: "all", ...window }],
-          ["/api/experiment", { experiment: "wren-one", ...window }],
-        ]);
+        // No route lists every project's experiments, so the page says so and reads nothing more.
+        await page.findByText(/list of experiments is read for one project/i);
+        expect(page.queryByRole("button", { name: /wren-one/ })).toBeNull();
+        expect(reads()).toHaveLength(project === null ? 0 : 1);
       }
     );
   }
