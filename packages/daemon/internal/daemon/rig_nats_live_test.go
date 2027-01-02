@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
-	"github.com/sjawhar/legion/daemon/internal/testenvoy"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testport"
@@ -66,9 +65,13 @@ func readRigGrants(t *testing.T, path string) rigGrants {
 	if err := json.Unmarshal(body, &grants); err != nil {
 		t.Fatalf("%s names the rig's grants %s, which is not their JSON: %v", rigGrantsEnv, path, err)
 	}
-	if grants.Revision != testenvoy.PinnedGrantsRevision {
-		t.Fatalf("%s names the rig's grants %s, read at revision %q, not at %s (%s), the release production renders its users with",
-			rigGrantsEnv, path, grants.Revision, testenvoy.PinnedGrantsRevision, testenvoy.PinnedGrantsRelease)
+	want, release, err := rigGrantsWant(os.Getenv)
+	if err != nil {
+		t.Fatalf("%s names the rig's grants %s: %v", rigGrantsEnv, path, err)
+	}
+	if grants.Revision != want {
+		t.Fatalf("%s names the rig's grants %s, read at revision %q, not at %s (%s), the grants the rig renders its users with",
+			rigGrantsEnv, path, grants.Revision, want, release)
 	}
 	if grants.Machine == "" {
 		t.Fatalf("%s names the rig's grants %s, which name no machine for the listener's set", rigGrantsEnv, path)

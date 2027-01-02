@@ -29,6 +29,9 @@ if [ -e "$root/.git" ]; then
   LIVE_RIG_SOURCE_REVISION=$(git -C "$root" rev-parse --verify HEAD)
 fi
 export LIVE_RIG_LISTENER=checkout LIVE_RIG_DISPATCH=checkout
+# Task A's Dispatch reads ENVOY_CONTROLLER_FEED_RECEIPTS (natsgrant.Dispatch), a right envoy-infra-v10.130.0
+# does not grant: render the grants from the checkout itself.
+export LIVE_RIG_GRANTS=${LIVE_RIG_GRANTS:-checkout}
 export CONTROLLER_INBOUND_SESSION_LIVE_WINDOW=2m
 
 evidence_dir=${CONTROLLER_FEEDS_EVIDENCE_DIR:-}
