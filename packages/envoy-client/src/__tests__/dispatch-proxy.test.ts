@@ -2145,7 +2145,7 @@ function refusedRequests(): readonly RefusedRequest[] {
     {
       what: "POST /api/v2/artifacts/artifact-1/edits with an Idempotency-Key",
       send: sent("POST", "/api/v2/artifacts/artifact-1/edits", keyed(), body),
-      names: "api",
+      names: "doc-edit",
     },
     { what: "POST /healthz", send: sent("POST", "/healthz", json, body) },
     { what: "POST /metrics", send: sent("POST", "/metrics", json, body) },
