@@ -900,7 +900,7 @@ The six share one module, which pins their dependency versions, and one image; t
   `internal/dispatch/pmdoc/gen/differential.sh` compares them on the fixed texts of `testdata` and on new texts, which it makes from a seed that the compared builds give, so that the same builds always get the same texts.
   It compares what each side reads, what a page that only shows the text and a stored version hold, and what each side reads from the Markdown that each of the two writes.
   The new texts hold the form of each difference that was found before, and documents that a page can make and no Markdown gives: both sides write such a document, and both texts must make the same document again.
-  The headless engine writes for the editor, and the page's own editor writes a part of the texts beside it, so a change to the page alone does not pass unseen.
+  The headless engine writes for the editor, and the page's own editor writes each text beside it, so a change to the page alone does not pass unseen.
   The judge (`gen/judge.ts`) imports code of neither side: a rule that it took from one of them would excuse that side's own mistake.
   A change fails when it brings a difference that its comparison base does not have, or when it refuses a text that the base stores.
   A difference that the base has too passes, and CI shows it as a warning on the pull request.

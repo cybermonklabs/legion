@@ -1,5 +1,5 @@
 import { closeSync, openSync } from "node:fs";
-import { documentFromJSON } from "@legion/proof-editor/document-json";
+import { type DocumentJSON, documentFromJSON } from "@legion/proof-editor/document-json";
 import { parseScriptArgs } from "./args.ts";
 import { createMarkdownReader } from "./engine.ts";
 import { lines, writeRow } from "./lines.ts";
@@ -18,7 +18,7 @@ if (!input || !output || !field || more.length > 0) {
 const { schema, readMarkdown } = await createMarkdownReader(readOnly);
 const key = readOnly ? `${field}_readonly` : field;
 
-function read(record: Record<string, unknown>) {
+function read(record: Record<string, unknown> & { doc?: DocumentJSON }) {
   const markdown = record[field];
   if (field === "md" && record.doc) {
     return readOnly ? null : { pm: documentFromJSON(schema, record.doc).toJSON() };

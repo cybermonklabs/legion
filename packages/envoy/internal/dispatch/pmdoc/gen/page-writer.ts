@@ -7,25 +7,23 @@ import { window } from "./page-window.ts";
 
 export async function createWriter(blockSchema: BlockSchema) {
   const { schema } = await createHeadlessProof({ blockSchema });
-  return async (doc: DocumentJSON) => {
-    const ydoc = new Doc();
-    prosemirrorToYXmlFragment(documentFromJSON(schema, doc), ydoc.getXmlFragment("prosemirror"));
-    const root = window.document.createElement("div");
-    window.document.body.appendChild(root);
-    const handle = await createProofEditor(root as unknown as HTMLElement, {
-      heatMapMode: "hidden",
-      onMarkClick: () => {},
-      onMarkHover: () => {},
-      user: { color: "#0369a1", name: "writer" },
-      ydoc,
-      blockSchema,
+  const ydoc = new Doc();
+  const fragment = ydoc.getXmlFragment("prosemirror");
+  const root = window.document.createElement("div");
+  window.document.body.appendChild(root);
+  const handle = await createProofEditor(root as unknown as HTMLElement, {
+    heatMapMode: "hidden",
+    onMarkClick: () => {},
+    onMarkHover: () => {},
+    user: { color: "#0369a1", name: "writer" },
+    ydoc,
+    blockSchema,
+  });
+  return (doc: DocumentJSON) => {
+    ydoc.transact(() => {
+      fragment.delete(0, fragment.length);
+      prosemirrorToYXmlFragment(documentFromJSON(schema, doc), fragment);
     });
-    try {
-      return handle.getMarkdown();
-    } finally {
-      await handle.destroy();
-      root.remove();
-      ydoc.destroy();
-    }
+    return handle.getMarkdown();
   };
 }
