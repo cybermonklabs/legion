@@ -385,7 +385,7 @@ func (s *taskStart) endOtherLaunches(ctx context.Context) (err error) {
 				return nil
 			}
 		default:
-			if a, recorded := taskAttemptOf(s.snapshot, other.Attempt); recorded && a.Current && !taskReportReceipted(a, other) {
+			if a, recorded := taskAttemptOf(s.snapshot, other.Attempt); recorded && !taskOver(a, other) {
 				return nil
 			}
 		}

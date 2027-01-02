@@ -38,7 +38,6 @@ func (w *workflowRuntime) settleTaskDeliveries(ctx context.Context, snapshot dis
 			return err
 		}
 	}
-	replaced := func(a dispatch.WorkflowAttempt) bool { return !a.Current && a.Report == nil }
 	var tasks []string
 	for _, slot := range snapshot.Tasks {
 		if slot.Cancelled {
@@ -46,7 +45,7 @@ func (w *workflowRuntime) settleTaskDeliveries(ctx context.Context, snapshot dis
 		}
 	}
 	for _, a := range snapshot.Attempts {
-		if replaced(a) {
+		if !a.Current {
 			tasks = append(tasks, a.TaskKey)
 		}
 	}
@@ -55,12 +54,25 @@ func (w *workflowRuntime) settleTaskDeliveries(ctx context.Context, snapshot dis
 	}
 	return w.dropTurnsOf(ctx, snapshot, tasks, func(launch store.SavedTaskLaunch) bool {
 		a, found := taskAttemptOf(snapshot, launch.Attempt)
-		return taskLeftPlan(snapshot, launch) || found && replaced(a)
+		return taskLeftPlan(snapshot, launch) || found && !a.Current && (a.Report == nil || slices.ContainsFunc(snapshot.Attempts, func(next dispatch.WorkflowAttempt) bool {
+			return next.Current && next.TaskKey == a.TaskKey && taskAgentKey(snapshot, next) != launchedTaskAgent(snapshot, launch)
+		}))
 	})
 }
 
+func (w *workflowRuntime) hasOtherWork(ctx context.Context, snapshot dispatch.WorkflowSnapshot, launch store.SavedTaskLaunch, left func(store.SavedTaskLaunch) bool) (bool, error) {
+	if slot, _ := launch.Claim.Slot(); slot == claim.Agent(claim.RoleArchitect) {
+		return true, nil
+	}
+	beside, err := w.bootStore.TaskLaunchesBeside(ctx, launch)
+	return slices.ContainsFunc(beside, func(other store.SavedTaskLaunch) bool {
+		a, found := taskAttemptOf(snapshot, other.Attempt)
+		return other.Issue != snapshot.Issue || !left(other) && found && !taskOver(a, other)
+	}), err
+}
+
 func (w *workflowRuntime) dropTurnsOf(ctx context.Context, snapshot dispatch.WorkflowSnapshot, tasks []string, left func(store.SavedTaskLaunch) bool) error {
-	launches, err := w.bootStore.OwedTurnLaunches(ctx, snapshot.Issue, tasks)
+	launches, err := w.bootStore.UnstoppedTaskLaunches(ctx, snapshot.Issue, tasks)
 	if err != nil {
 		return err
 	}
@@ -68,17 +80,9 @@ func (w *workflowRuntime) dropTurnsOf(ctx context.Context, snapshot dispatch.Wor
 		if !left(launch) {
 			continue
 		}
-		held, err := w.bootStore.TaskClaimLaunches(ctx, launch.Claim)
-		if err != nil {
+		if other, err := w.hasOtherWork(ctx, snapshot, launch, left); err != nil {
 			return err
-		}
-		if slices.ContainsFunc(held, func(other store.SavedTaskLaunch) bool {
-			if other.Issue != snapshot.Issue {
-				return other.EndedAt == nil && !other.Settled
-			}
-			a, found := taskAttemptOf(snapshot, other.Attempt)
-			return other.EndedAt == nil && !left(other) && found && a.Current && !taskReportReceipted(a, other)
-		}) {
+		} else if other {
 			continue
 		}
 		m, unpin, exists, err := w.outbox.supervisor.MachineOf(ctx, launch.Claim)
@@ -168,7 +172,7 @@ func (w *workflowRuntime) markSettledTask(ctx context.Context, snapshot dispatch
 	if !found {
 		return nil
 	}
-	settled := !a.Current || taskReportReceipted(a, launch)
+	settled := taskOver(a, launch)
 	if settled == launch.Settled {
 		return nil
 	}
@@ -183,7 +187,7 @@ func (w *workflowRuntime) settleTaskDelivery(ctx context.Context, snapshot dispa
 	if taskLeftPlan(snapshot, launch) {
 		return w.endReleasedTaskLaunch(ctx, launch)
 	}
-	over := !a.Current || taskReportReceipted(a, launch)
+	over := taskOver(a, launch)
 	w.custodyRefusals.settle(launch.TaskLaunch, over, slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
 		return slot.Attempt == launch.Attempt && !slot.LaunchReady
 	}))
@@ -220,6 +224,10 @@ func (w *workflowRuntime) settleTaskDelivery(ctx context.Context, snapshot dispa
 func taskReportReceipted(attempt dispatch.WorkflowAttempt, launch store.SavedTaskLaunch) bool {
 	r := attempt.Report
 	return r != nil && r.Status != report.Returned && r.ForLaunch(launch.Issue, launch.Attempt, launch.Launch, launch.Session)
+}
+
+func taskOver(attempt dispatch.WorkflowAttempt, launch store.SavedTaskLaunch) bool {
+	return !attempt.Current || taskReportReceipted(attempt, launch)
 }
 
 // taskLeftPlan says that the plan cancelled the task of the launch's team run.
@@ -266,6 +274,9 @@ func (w *workflowRuntime) endMergerWithoutProcess(ctx context.Context, snapshot 
 			"attempt", launch.Attempt, "launch", launch.Launch, "reason", why)
 		s := &taskStart{w: w, snapshot: snapshot, launch: launch, byCommand: byCommand}
 		return s.wait(ctx, taskgraph.StartStep{Do: taskgraph.StartWaits, Missing: taskgraph.MissingReports})
+	}
+	if err := w.dropTurnsOf(ctx, snapshot, []string{launch.Task}, func(other store.SavedTaskLaunch) bool { return other.Attempt == launch.Attempt }); err != nil {
+		return err
 	}
 	if err := w.endReleasedTaskLaunch(ctx, launch); err != nil {
 		return err
@@ -337,7 +348,7 @@ func (e *taskEnds) read(snapshot dispatch.WorkflowSnapshot, launches []store.Sav
 		end := taskEndOfLaunch(launch)
 		end.ended = taskLeftPlan(snapshot, launch)
 		if a, found := taskAttemptOf(snapshot, launch.Attempt); found && !end.ended {
-			end.ended = !a.Current || taskReportReceipted(a, launch)
+			end.ended = taskOver(a, launch)
 		}
 		for _, wait := range snapshot.TaskWaits() {
 			if wait.Current && wait.Attempt == launch.Attempt && wait.Launch == launch.Launch && wait.Session == launch.Session {

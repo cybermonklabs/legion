@@ -266,10 +266,13 @@ func TestAnActorsCodexAsksTheTokenRouteForItsModelToken(t *testing.T) {
 func TestAnActorsAgentProgramStartsAsAPodsDoes(t *testing.T) {
 	t.Parallel()
 	spec := issueSpec(t, claim.RoleImplementer, runtime.BackendClaude)
-	spec.AgentProgram = shimwire.AgentProgramClaudeCode
+	spec.AgentProgram, spec.CutTurn, spec.StoppedGeneration = shimwire.AgentProgramClaudeCode, true, 4
 	frame := frameOf(t, input(t, spec))
 	if frame.Agent == nil {
 		t.Fatal("the agent program's start has no agent order")
+	}
+	if !frame.Agent.CutTurn || frame.Agent.StoppedGeneration != 4 {
+		t.Errorf("the order says that a turn was cut off: %t, and that the work up to run %d was stopped; want true and 4", frame.Agent.CutTurn, frame.Agent.StoppedGeneration)
 	}
 	if got := shimwire.EnvValue(frame.Env, shimwire.WarmCodegraphEnv); got != "1" {
 		t.Errorf("%s=%q, want 1: the launcher warms no CodeGraph index for the agent", shimwire.WarmCodegraphEnv, got)

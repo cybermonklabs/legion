@@ -571,10 +571,21 @@ func (s *Store) TaskLaunches(ctx context.Context, issue, task string) ([]SavedTa
 	return taskLaunchList(ctx, s.pool, `where l.issue = $1 and l.task_key = $2`, issue, task)
 }
 
-// OwedTurnLaunches reads the launches of the issue's tasks that name the process of a turn that their agent still owes.
-func (s *Store) OwedTurnLaunches(ctx context.Context, issue string, tasks []string) ([]SavedTaskLaunch, error) {
+// UnstoppedTaskLaunches reads the launches of the issue's tasks that had a process whose work nobody has stopped.
+func (s *Store) UnstoppedTaskLaunches(ctx context.Context, issue string, tasks []string) ([]SavedTaskLaunch, error) {
 	return taskLaunchList(ctx, s.pool, `where l.issue = $1 and l.task_key = any($2) and exists (select 1 from claims c
-		where c.token = l.claim_token and (c.session_run->>'owedTurnGeneration')::bigint = l.process_generation)`, issue, tasks)
+		where c.token = l.claim_token and l.process_generation > coalesce((c.session_run->>'stoppedGeneration')::bigint, 0))`, issue, tasks)
+}
+
+// TaskLaunchesBeside reads the newest launch of each attempt that the agent of launch worked on in the same process, or in
+// the earlier one of the turn that it owes.
+func (s *Store) TaskLaunchesBeside(ctx context.Context, launch SavedTaskLaunch) ([]SavedTaskLaunch, error) {
+	return taskLaunchList(ctx, s.pool, `where l.claim_token = $1
+		and exists (select 1 from task_agent_launches ran join claims c on c.token = ran.claim_token
+			where ran.claim_token = l.claim_token and ran.issue = l.issue and ran.attempt = l.attempt
+				and ran.process_generation in ($2::bigint, least($2::bigint, (c.session_run->>'owedTurnGeneration')::bigint)))
+		and not exists (select 1 from task_agent_launches later
+			where later.issue = l.issue and later.attempt = l.attempt and later.launch > l.launch)`, launch.Claim, launch.ProcessGeneration)
 }
 
 // PodPlaceLaunches reads the issue's launches whose claim has the name of a free place of its pod (claim.PodPlace),
