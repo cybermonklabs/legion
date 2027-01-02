@@ -1,0 +1,309 @@
+name: INFRA-3570 check proofs
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full SHA of the Legion commit to test
+        type: string
+        required: true
+      checks:
+        description: Comma-separated check IDs (or * for all)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'check-proofs-main' || format('check-proofs-{0}-{1}', github.run_id, github.run_attempt) }}
+  cancel-in-progress: false
+
+env:
+  CHECK_PROOFS_MAP: tests/census/infra-3570
+  CHECK_PROOFS_MAP_BRANCH: infra-3570/check-proofs
+  CHECK_PROOFS_TRIAL_MAP_HEAD: 71bf0d3ad43830da62b0391857d9bd6be0bb93a1
+  CHECK_PROOFS_DRIVER_HEAD: ${{ github.event_name == 'workflow_dispatch' && github.workflow_sha || github.sha }}
+  CHECK_PROOFS_TESTED_HEAD: ${{ github.event.pull_request.head.sha || inputs.commit || github.sha }}
+
+jobs:
+  plan:
+    if: >-
+      github.repository == 'cybermonklabs/legion' && (github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.pull_request.user.login != 'dependabot[bot]' &&
+       github.head_ref != 'fix/infra-3570-outbox-current' &&
+       (contains(github.head_ref, 'infra-3570') ||
+        contains(github.event.pull_request.title, 'INFRA-3570') ||
+        contains(github.event.pull_request.body, 'Dispatch: INFRA-3570') ||
+        contains(fromJSON('["fix/infra-7946-stale-working-copy","fix/task-github-review-notices"]'), github.head_ref))))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+      map-head: ${{ steps.fallback.outputs.head || env.CHECK_PROOFS_DRIVER_HEAD }}
+      name-prefix: ${{ steps.matrix.outputs.name-prefix }}
+      driver-changed: ${{ steps.matrix.outputs.driver-changed }}
+    steps:
+      - name: Check out proof maps and planner
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.CHECK_PROOFS_DRIVER_HEAD }}
+          persist-credentials: false
+          fetch-depth: 2
+          sparse-checkout: |
+            scripts/check-proofs
+            tests/census/infra-3570
+
+      - name: Resolve an unpublished map if this commit has none
+        id: fallback
+        env:
+          TOOL_TRIAL: ${{ github.event_name == 'pull_request' && github.head_ref == 'infra-3570/check-proofs-tool' }}
+        run: |
+          set -euo pipefail
+          if [[ $TOOL_TRIAL == true ]]; then
+            printf 'head=%s\n' "$CHECK_PROOFS_TRIAL_MAP_HEAD" >> "$GITHUB_OUTPUT"
+          elif [[ ! -d $CHECK_PROOFS_MAP ]]; then
+            ref=$(git ls-remote --heads origin "refs/heads/$CHECK_PROOFS_MAP_BRANCH")
+            if [[ -n $ref ]]; then
+              printf 'head=%s\n' "${ref%%$'\t'*}" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+      - name: Check out the unpublished map
+        if: steps.fallback.outputs.head != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ steps.fallback.outputs.head }}
+          path: proof-map
+          persist-credentials: false
+          sparse-checkout: tests/census/infra-3570
+
+      - name: Plan proof jobs
+        id: matrix
+        env:
+          HEAD_BRANCH: ${{ github.head_ref }}
+          TRIAL_CHECKS: ${{ inputs.checks }}
+          TOOL_TRIAL: ${{ github.event_name == 'pull_request' && github.head_ref == 'infra-3570/check-proofs-tool' }}
+        run: |
+          set -euo pipefail
+          if [[ ! $CHECK_PROOFS_TESTED_HEAD =~ ^[0-9a-f]{40}$ ]]; then
+            echo '::error::Enter a full 40-character commit SHA.'
+            exit 1
+          fi
+          map="$CHECK_PROOFS_MAP"
+          if [[ -d proof-map ]]; then map="proof-map/$map"; fi
+          event="$GITHUB_EVENT_NAME"
+          checks="$TRIAL_CHECKS"
+          prefix=''
+          if [[ $event == workflow_dispatch ]]; then prefix=manual; fi
+          if [[ $TOOL_TRIAL == true ]]; then
+            event=workflow_dispatch
+            checks=trial-v-steps
+            prefix=trial
+          fi
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            changed=$(git diff --name-only HEAD^1 HEAD -- .github/workflows/check-proofs.yaml scripts/check-proofs tests/census)
+            driver_changed=false
+            if [[ -n $changed ]]; then driver_changed=true; fi
+            printf 'driver-changed=%s\n' "$driver_changed" >> "$GITHUB_OUTPUT"
+          fi
+          printf 'name-prefix=%s\n' "$prefix" >> "$GITHUB_OUTPUT"
+          matrix=$(python3 -I scripts/check-proofs/check_proofs.py plan --map "$map" \
+            --event "$event" --branch "$HEAD_BRANCH" --checks "$checks")
+          printf '%s\n' "$matrix"
+          printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
+
+  proof:
+    name: >-
+      ${{ matrix.check != '' &&
+          format('{0}infra-3570/{1}', needs.plan.outputs.name-prefix != '' && format('{0}: ', needs.plan.outputs.name-prefix) || '', matrix.check) ||
+          format('unfinished checks ({0})', matrix.part) }}
+    needs: plan
+    if: needs.plan.outputs.matrix != '' && needs.plan.outputs.matrix != '{"include":[]}'
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      CHECK_PROOFS_MAP_HEAD: ${{ needs.plan.outputs.map-head }}
+      CHECK_PROOFS_JOB_NAME: >-
+        ${{ matrix.check != '' &&
+            format('{0}infra-3570/{1}', needs.plan.outputs.name-prefix != '' && format('{0}: ', needs.plan.outputs.name-prefix) || '', matrix.check) ||
+            format('unfinished checks ({0})', matrix.part) }}
+      CHECK_PROOFS_DRIVER_CHANGED: ${{ needs.plan.outputs.driver-changed }}
+    environment:
+      name: build-service
+      deployment: false
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - name: Check out the proof driver at the workflow commit
+        if: env.CHECK_PROOFS_DRIVER_HEAD != env.CHECK_PROOFS_TESTED_HEAD
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.CHECK_PROOFS_DRIVER_HEAD }}
+          path: proof-driver
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            scripts/check-proofs
+            tests/census/infra-3570
+
+      - name: Move the driver outside the tested checkout
+        if: env.CHECK_PROOFS_DRIVER_HEAD != env.CHECK_PROOFS_TESTED_HEAD
+        run: mv proof-driver "$RUNNER_TEMP/proof-driver"
+
+      - name: Check out the unpublished map at the planned commit
+        if: env.CHECK_PROOFS_MAP_HEAD != env.CHECK_PROOFS_DRIVER_HEAD
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.CHECK_PROOFS_MAP_HEAD }}
+          path: proof-map
+          persist-credentials: false
+          sparse-checkout: tests/census/infra-3570
+
+      - name: Move the map outside the tested checkout
+        if: env.CHECK_PROOFS_MAP_HEAD != env.CHECK_PROOFS_DRIVER_HEAD
+        run: mv proof-map "$RUNNER_TEMP/proof-map"
+
+      - name: Check out tested commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.CHECK_PROOFS_TESTED_HEAD }}
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Stage the comparison files for sandboxed tests
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          base=${PR_BASE:-$(git rev-parse HEAD^)}
+          if ! git cat-file -e "$base^{commit}"; then
+            git fetch --no-tags --depth=1 origin "$base"
+          fi
+          snapshots="$RUNNER_TEMP/change-base"
+          python3 -I bazel/stage-change-base.py "$base" "$snapshots" --fetch-missing-blobs
+          printf 'LEGION_BASE_SHA=%s\nLEGION_BASE_SNAPSHOTS=%s\n' "$base" "$snapshots" >> "$GITHUB_ENV"
+
+      - uses: ./.github/actions/setup-bazel
+        with:
+          host-go: 'true'
+          export-go-env: 'true'
+          restore-repository-cache: 'false'
+          tested-build-service: ${{ secrets.BUILD_SERVICE != '' }}
+
+      - name: Start isolated test Docker
+        id: test-docker
+        run: |
+          set -euo pipefail
+          settings=$(bash bazel/tools/test-docker.sh start)
+          printf '%s\n' "$settings" >> "$GITHUB_ENV"
+          net=$(sed -n 's/^LEGION_TEST_NET_CGROUP=//p' <<< "$settings")
+          echo "build --sandbox_writable_path=/sys/fs/cgroup${net:?test-docker.sh named no LEGION_TEST_NET_CGROUP}" >> "$HOME/.bazelrc"
+
+      - name: Read the build service's private network
+        id: tailnet
+        env:
+          BUILD_SERVICE: ${{ secrets.BUILD_SERVICE }}
+          BUILD_SERVICE_TAILNET: ${{ secrets.BUILD_SERVICE_TAILNET }}
+        run: |
+          set -euo pipefail
+          driver="$GITHUB_WORKSPACE"
+          if [[ $CHECK_PROOFS_DRIVER_HEAD != "$CHECK_PROOFS_TESTED_HEAD" ]]; then
+            driver="$RUNNER_TEMP/proof-driver"
+          fi
+          [[ -z $BUILD_SERVICE ]] || bash "$driver/.github/scripts/build-service.sh" tailnet >> "$GITHUB_OUTPUT"
+
+      - name: Join the build service's private network
+        if: steps.tailnet.outputs.join == 'true'
+        uses: tailscale/github-action@99a8333667fff04fdd6cffb46dfd409f8329a7bf
+        with:
+          oauth-client-id: ${{ fromJSON(secrets.BUILD_SERVICE_TAILNET).client }}
+          audience: ${{ fromJSON(secrets.BUILD_SERVICE_TAILNET).audience }}
+          tags: ${{ fromJSON(secrets.BUILD_SERVICE_TAILNET).tag }}
+          version: 1.104.2
+          sha256sum: 512f613ed7d04fc7282f7dc5bd76aa105aae28168fbb9357eb749ebcbc29f0ae
+          use-cache: 'false'
+          args: --accept-dns=false
+          log-mode: quiet
+
+      - name: Sign in to the build service
+        env:
+          BUILD_SERVICE: ${{ secrets.BUILD_SERVICE }}
+        run: |
+          set -euo pipefail
+          driver="$GITHUB_WORKSPACE"
+          if [[ $CHECK_PROOFS_DRIVER_HEAD != "$CHECK_PROOFS_TESTED_HEAD" ]]; then
+            driver="$RUNNER_TEMP/proof-driver"
+          fi
+          remote=$(bash "$driver/.github/scripts/build-service.sh" sign-in)
+          if [[ -n $remote ]]; then
+            umask 077
+            chmod 600 "$HOME/.bazelrc"
+            while IFS= read -r option; do
+              printf 'build:check-proofs-remote %s\n' "$option"
+            done <<< "$remote" >> "$HOME/.bazelrc"
+            echo 'CHECK_PROOFS_BAZEL_STARTUP=--host_jvm_args=-Xmx8g' >> "$GITHUB_ENV"
+          fi
+
+      - name: Run named cases and replay their faults
+        timeout-minutes: 60
+        env:
+          CHECK_PROOFS_PULL_REQUEST: ${{ github.event.pull_request.number }}
+          CHECK: ${{ matrix.check }}
+          PROBE: ${{ matrix.probe }}
+          PART: ${{ matrix.part }}
+          PARTS: ${{ matrix.parts }}
+        run: |
+          set -euo pipefail
+          [[ $(git rev-parse HEAD) == "$CHECK_PROOFS_TESTED_HEAD" ]]
+          driver="$GITHUB_WORKSPACE"
+          if [[ $CHECK_PROOFS_DRIVER_HEAD != "$CHECK_PROOFS_TESTED_HEAD" ]]; then
+            driver="$RUNNER_TEMP/proof-driver"
+          fi
+          [[ $(git -C "$driver" rev-parse HEAD) == "$CHECK_PROOFS_DRIVER_HEAD" ]]
+          map="$driver"
+          if [[ $CHECK_PROOFS_MAP_HEAD != "$CHECK_PROOFS_DRIVER_HEAD" ]]; then
+            map="$RUNNER_TEMP/proof-map"
+          fi
+          [[ $(git -C "$map" rev-parse HEAD) == "$CHECK_PROOFS_MAP_HEAD" ]]
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          export CHECK_PROOFS_BAZEL_FLAGS='--config=test-env --config=ci-test-env --test_timeout=60,300,900,4200 --package_path=%workspace% --repository_cache= --jobs=8'
+          CHECK_PROOFS_BAZEL_FLAGS+=" --repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA --repo_env=LEGION_BASE_SNAPSHOTS=$LEGION_BASE_SNAPSHOTS"
+          if [[ -n ${CHECK_PROOFS_BAZEL_STARTUP:-} ]]; then
+            export CHECK_PROOFS_BAZEL_FLAGS="$CHECK_PROOFS_BAZEL_FLAGS --config=check-proofs-remote"
+          fi
+          runner="$driver/scripts/check-proofs/check_proofs.py"
+          args=(--map "$map/$CHECK_PROOFS_MAP" --out "$RUNNER_TEMP/check-proofs")
+          if [[ -n $CHECK ]]; then
+            exec python3 -I -u "$runner" run "$CHECK" "${args[@]}" --patch-root "$map"
+          fi
+          exec python3 -I -u "$runner" probe "${args[@]}" --checks "$PROBE" --part "$PART" --parts "$PARTS"
+
+      - name: Upload proof evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: check-proofs-${{ github.run_attempt }}-${{ matrix.check || format('unfinished-{0}', matrix.part) }}
+          path: ${{ runner.temp }}/check-proofs/
+          if-no-files-found: warn
+
+      - name: Stop isolated test Docker
+        if: always() && steps.test-docker.outcome != 'skipped'
+        run: |
+          read -r -a startup <<< "${CHECK_PROOFS_BAZEL_STARTUP:-}"
+          if ! timeout --kill-after=5s 30s bazel "${startup[@]}" shutdown; then
+            echo '::warning::Bazel did not shut down; leaving isolated test Docker until runner cleanup.'
+            exit 0
+          fi
+          bash bazel/tools/test-docker.sh stop

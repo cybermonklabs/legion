@@ -372,7 +372,7 @@ export const LAYOUT_GLUE = {
         adviseRemovedPreconditionBlock:
           /^func adviseRemovedPreconditionBlock\(\w+ \*batchTree, \w+ \[\]model\.EditOp, \w+ error\) error/,
         refuseCICheckBlocks:
-          /^func refuseCICheckBlocks\(\w+ context\.Context, \w+ pgx\.Tx, \w+ string, (?:\w+, \w+ \*pmdoc\.Node|\w+ \[\]introducedCICheck)\) error/,
+          /^func refuseCICheckBlocks\(\w+ context\.Context, \w+ pgx\.Tx, \w+ string, (?:\w+, \w+ \*pmdoc\.Node|(?:\w+ \*pmdoc\.Node, )?\w+ \[\]introducedCICheck)\) error/,
       },
     },
     undeclared: { source: "dispatch-blocks-docs-without-layout.go", declares: {} },

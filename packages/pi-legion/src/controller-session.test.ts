@@ -703,6 +703,31 @@ for (const { name, run, failed } of [
   });
 }
 
+test("beside the launcher, a re-claim whose registration the daemon refuses shows a failure that names no legion tool", async () => {
+  const legionTool = /legion[`]* tool/;
+  const shown = async (launcher: boolean) => {
+    if (launcher) process.env[LAUNCHER_SOCKET_VARIABLE] = "/run/legion-launcher/agent.sock";
+    else delete process.env[LAUNCHER_SOCKET_VARIABLE];
+    const operator = operatorLaunchedController({ register: registerRefused });
+    try {
+      await operator.controller.reclaimAfterSessionChange(operator.context);
+      await turn();
+      expect(operator.shown).toHaveLength(1);
+      return operator.shown[0] ?? "";
+    } finally {
+      operator.stopSink();
+      delete process.env[LAUNCHER_SOCKET_VARIABLE];
+    }
+  };
+  expect(await shown(false)).toMatch(legionTool);
+  const launcher = await shown(true);
+  expect(launcher).toStartWith("legion: re-claiming the controller for this session failed (");
+  expect(launcher).toEndWith(
+    "Until a re-claim succeeds, controller wakes and merges will not reach this session."
+  );
+  expect(launcher).not.toMatch(legionTool);
+});
+
 const CHANGED_TO = "ses_controller_after_change";
 
 async function reclaimAfterChange(

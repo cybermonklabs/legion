@@ -15,6 +15,7 @@ go_library(
         "//packages/envoy:__subpackages__",
     ],
     deps = [
+        "//packages/envoy/internal/dispatch/checkinreport",
         "//packages/envoy/internal/dispatch/model",
         "@com_github_jackc_pgx_v5//:pgx",
     ],

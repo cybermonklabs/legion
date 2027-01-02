@@ -969,7 +969,7 @@ func TestALastSeenReadBackThatACopyBehindAnswersIsReadAgainFromTheLeader(t *test
 // (RenewWithin) moves it to the renewal's stamp: the mark says nothing of whether the session
 // answers, and a renewal stands for the heartbeats a repository outage refuses. The registry has
 // no last-seen bucket, as the edge listener's has none (it opens none), so once the session lapses
-// LastSeen answers the stamp of the last entry its copy held (lastSeenLocked), and the test reads
+// LastSeenEntry answers the stamp of the last entry its copy held (lastSeenLocked), and the test reads
 // that stamp from the entry the copy holds. Its clock moves on a second before each write, so a
 // write that stamped the entry would show. Control: with SetRepositoryGap stamping the entry as
 // RenewWithin does, the mark's write moves the last-seen time and the row fails.

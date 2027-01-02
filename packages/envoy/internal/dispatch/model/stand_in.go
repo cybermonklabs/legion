@@ -97,7 +97,7 @@ func standInEvent(event map[string]json.RawMessage, inDelivery bool) map[string]
 	if len(leftOut) > 0 && isPlacedComment(event) {
 		slices.Sort(leftOut)
 		kept["left_out"], _ = json.Marshal(strings.Join(leftOut, ", ") +
-			"; read the comment whole with GET /api/v1/comments/" + jsonText(kept["id"]))
+			"; read the comment whole with GET /api/v2/comments/" + jsonText(kept["id"]))
 	}
 	event["payload"] = encodedObject(kept)
 	if actor, named := event["actor"]; named {

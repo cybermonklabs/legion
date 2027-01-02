@@ -50,6 +50,7 @@ const (
 	searchStepDisplay         = "display"
 	searchStepColdDropped     = "cold_dropped"
 	searchStepFilteredPass    = "filtered_pass"
+	searchStepReferences      = "references"
 )
 
 const (
@@ -250,7 +251,7 @@ func (t *SearchTrace) take(origin searchorigin.Origin, parameters SearchParamete
 	t.words, t.wordsCut = searchRecordWords(parameters.Text)
 	t.filters = searchRecordFiltersOf(parameters)
 	t.keywordsOnly, t.limit, t.offset = parameters.KeywordsOnly, parameters.Limit, parameters.Offset
-	t.ownLine, t.vectorArms = parameters.LogKey != "", parameters.VectorArms && parameters.Versions == nil
+	t.ownLine, t.vectorArms = parameters.LogKey != "", parameters.VectorArms != core.MeaningVectorArmsOff && parameters.Versions == nil
 }
 
 func searchRecordWords(written string) (words string, cut bool) {

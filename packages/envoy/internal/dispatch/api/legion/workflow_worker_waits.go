@@ -235,7 +235,7 @@ func (s *Server) declareWorkerTaskWait(r *http.Request, issue, id string, writer
 		return reply, nil, tx.Commit(ctx)
 	}
 	latest := attempt.LatestLaunch()
-	if latest == nil || latest.Number != number || latest.Retired || latest.EndedAt != nil ||
+	if latest == nil || latest.Number != number || latest.Retired ||
 		latest.ScopeEndedAt != nil || attempt.Report != nil || !workflow.LaunchAllowed(attempt) {
 		return nil, nil, core.ErrReportStale
 	}
