@@ -21,11 +21,25 @@ func liveCatalogue(t *testing.T) *compat.Catalogue {
 	return catalogue
 }
 
+// specTableRows is the spec's migration table (the fixed file testdata/migration/table.json) as the
+// rows the compatibility diff reads, and as the rows a catalogue lists.
+func specTableRows(t *testing.T) ([]compat.Row, []clikit.MigrationRow) {
+	t.Helper()
+	var rows []compat.Row
+	var listed []clikit.MigrationRow
+	for _, row := range specMigration(t).Rows {
+		rows = append(rows, compat.Row{Old: row.Old, Class: compat.Class(row.Class), New: slices.Clone(row.New), Note: row.Note})
+		listed = append(listed, clikit.MigrationRow{Old: row.Old, Class: clikit.MigrationClass(row.Class), New: slices.Clone(row.New), Note: row.Note})
+	}
+	return rows, listed
+}
+
 // TestCompatibilityDiff is spec check c-review-gate part (1) for envoy. Before envoy's first Go
-// release it checks the live catalogue against the migration table. After that release, a CI step
-// passes the catalogue of each supported release in COMPAT_RELEASED_CATALOGUES (NAME=PATH entries
-// separated by the list separator), and the head is compared with each. The diff is logged and,
-// under Bazel, written to compat-diff-envoy.txt in the test's undeclared outputs.
+// release it checks the live catalogue against the spec's migration table, read from the fixed file
+// testdata/migration/table.json. After that release, a CI step passes the catalogue of each
+// supported release in COMPAT_RELEASED_CATALOGUES (NAME=PATH entries separated by the list
+// separator), and the head is compared with each. The diff is logged and, under Bazel, written to
+// compat-diff-envoy.txt in the test's undeclared outputs.
 //
 //	go test ./cmd/envoy -run '^TestCompatibilityDiff$' -v
 func TestCompatibilityDiff(t *testing.T) {
@@ -34,16 +48,15 @@ func TestCompatibilityDiff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	head := liveCatalogue(t)
+	table, _ := specTableRows(t)
 	results := compat.Verify(t, compat.Input{
-		Head: head, Table: compat.TableOf(head), Releases: releases,
+		Head: liveCatalogue(t), Table: table, Releases: releases,
 		RecordDir: os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"),
 	})
 	if len(releases) == 0 && len(results.Reports) == 1 {
-		spec := specMigration(t)
 		forms := 0
-		for _, row := range spec.Rows {
-			if row.Class == "unchanged" {
+		for _, row := range table {
+			if row.Class == compat.Unchanged {
 				forms++
 			}
 			for _, form := range row.New {
@@ -54,7 +67,7 @@ func TestCompatibilityDiff(t *testing.T) {
 			}
 		}
 		if checked := len(results.Reports[0].Checked); checked != forms {
-			t.Errorf("checked %d forms, and the spec's %d rows hold %d: UNKNOWN", checked, len(spec.Rows), forms)
+			t.Errorf("checked %d forms, and the spec's %d rows hold %d: UNKNOWN", checked, len(table), forms)
 		}
 	}
 }
@@ -77,106 +90,135 @@ func TestCompatibilityDiffReadsTheBuiltProgramsCatalogue(t *testing.T) {
 	}
 }
 
-// TestCompatibilityDiffTableControls breaks a promise of the migration table in a scratch copy of
-// envoy's catalogue: part (1) must fail and name the row.
+// TestCompatibilityDiffTableControls breaks a promise of the spec's migration table in a scratch
+// copy of envoy's catalogue, or adds a row to both: part (1) must fail and name what broke, and a
+// row whose new form is a whole call of the head passes (cases13-D rows D64, D66 and D67).
 func TestCompatibilityDiffTableControls(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		plant func(*compat.Catalogue)
+		row   string
 		want  string
 	}{
 		{"config view loses its path field", func(c *compat.Catalogue) {
-			view := c.Command("config", "view")
-			dropOutputField(view, "path")
-		}, `output-field-removed "config view" path`},
+			dropOutputField(c.Command("config", "view"), "path")
+		}, "", `output-field-removed "config view" path`},
 		{"session list gains a required flag", func(c *compat.Catalogue) {
 			list := c.Command("session", "list")
 			list.Flags = append(list.Flags, compat.Flag{Name: "planted", Type: "string", Required: true})
-		}, `flag-required "session list" --planted`},
+		}, "", `flag-required "session list" --planted`},
 		{"role view is gone", func(c *compat.Catalogue) {
 			c.Commands = slices.DeleteFunc(c.Commands, func(cmd compat.Command) bool { return strings.Join(cmd.Path, " ") == "role view" })
-		}, `path-removed "role view"`},
+		}, "", `path-removed "role view"`},
+		{"D66 a new form with a value its flag's type refuses", nil, "envoy session send SESSION --message-file - --expires-at abc", "NOT ACCEPTED"},
+		{"D67 a new form with neither SESSION nor --self", nil, "envoy session view", "NOT ACCEPTED"},
+		{"D67 control: a new form with the selector", nil, "envoy session view --self", ""},
+		{"D67 control: a new form with the operand", nil, "envoy session view SESSION", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			table, listed := specTableRows(t)
 			scratch := liveCatalogue(t).Clone()
-			tc.plant(scratch)
-			report := compat.CheckTable(scratch, nil)
-			var got []string
-			for _, change := range report.Breaking {
-				got = append(got, change.String())
+			if tc.plant != nil {
+				tc.plant(scratch)
 			}
-			if !report.Failed() || !slices.Contains(got, tc.want) {
-				t.Fatalf("the plant passed part (1) or missed %s:\n%s", tc.want, report.Text(nil))
+			if tc.row != "" {
+				added := compat.Row{Old: "envoy planted WORD", Class: compat.Retired, New: []string{tc.row}}
+				table = append(table, added)
+				scratch.Migration = append(listed, clikit.MigrationRow{Old: added.Old, Class: clikit.MigrationRetired, New: added.New})
 			}
-			t.Logf("caught %q", got)
+			report := compat.CheckTable(scratch, table)
+			text := report.Text(table)
+			if tc.want == "" {
+				if report.Failed() {
+					t.Fatalf("the control failed part (1):\n%s", text)
+				}
+				return
+			}
+			if !report.Failed() || !strings.Contains(text, tc.want) {
+				t.Fatalf("the plant passed part (1) or missed %s:\n%s", tc.want, text)
+			}
 		})
 	}
 }
 
 // TestCompatibilityDiffPartTwo is spec check c-review-gate part (2) on a scratch copy of envoy's
-// catalogue, with the head as the baseline. A new required flag, a smaller set of accepted values,
-// a removed output field and a changed exit code each fail when no row of the migration table names
-// them and pass when one does; a new optional flag passes. envoy declares no flag with listed
-// values, so the smaller set gives the free --machine of session list one accepted value. The
-// negative control plants the smaller set on a table with no row: the diff fails.
+// catalogue, with the head as the stand-in for a release. Each breaking plant of cases13-D rows D57
+// to D63 fails with the keys written here from parent R6, and passes when a row names those keys
+// (D65); a new optional flag passes (D61). The table is the spec's, from the fixed file.
 func TestCompatibilityDiffPartTwo(t *testing.T) {
 	t.Parallel()
-	head := liveCatalogue(t)
-	table := compat.TableOf(head)
+	table, _ := specTableRows(t)
 	for _, tc := range []struct {
 		name  string
 		plant func(*compat.Catalogue)
 		old   string
-		fails bool
+		keys  []compat.Key
 	}{
-		{"new required flag", func(c *compat.Catalogue) {
-			list := c.Command("session", "list")
-			list.Flags = append(list.Flags, compat.Flag{Name: "planted", Type: "string", Required: true})
-		}, "envoy session list", true},
-		{"smaller set of accepted values", func(c *compat.Catalogue) {
-			c.Command("session", "list").Flag("machine").Values = []string{"box-1"}
-		}, "envoy session list --machine ID", true},
-		{"removed output field", func(c *compat.Catalogue) {
-			view := c.Command("config", "view")
-			dropOutputField(view, "path")
-		}, "envoy config view --fields path", true},
-		{"changed exit code", func(c *compat.Catalogue) {
+		{"D57 new required flag", func(c *compat.Catalogue) {
+			send := c.Command("session", "send")
+			send.Flags = append(send.Flags, compat.Flag{Name: "planted", Type: "string", Required: true})
+		}, "envoy session send SESSION", []compat.Key{compat.Key{Kind: compat.FlagRequired, Path: "session send", Subject: "--planted"}}},
+		{"D58 smaller set of accepted values", func(c *compat.Catalogue) {
+			urgency := c.Command("session", "send").Flag("urgency")
+			urgency.Values = slices.DeleteFunc(slices.Clone(urgency.Values), func(v string) bool { return v == "blocking" })
+		}, "envoy session send SESSION --urgency blocking", []compat.Key{compat.Key{Kind: compat.ValuesNarrowed, Path: "session send", Subject: "--urgency=blocking"}}},
+		{"D59 removed output field", func(c *compat.Catalogue) {
+			dropOutputField(c.Command("session", "send"), "event_id")
+		}, "envoy session send SESSION --json", []compat.Key{compat.Key{Kind: compat.OutputFieldRemoved, Path: "session send", Subject: "event_id"}}},
+		{"D60 changed exit code", func(c *compat.Catalogue) {
 			send := c.Command("session", "send")
 			at := slices.IndexFunc(send.ExitCodes, func(exit clikit.Exit) bool { return exit.Code == 75 })
 			send.ExitCodes[at].Code = 76
-		}, "envoy session send SESSION --message-file -", true},
-		{"new optional flag", func(c *compat.Catalogue) {
+		}, "envoy session send SESSION", []compat.Key{compat.Key{Kind: compat.ExitCodeChanged, Path: "session send", Subject: "75"}, compat.Key{Kind: compat.ExitCodeChanged, Path: "session send", Subject: "76"}}},
+		{"D62 changed flag type", func(c *compat.Catalogue) {
+			c.Command("session", "send").Flag("expires-at").Type = "string"
+		}, "envoy session send SESSION --expires-at MS", []compat.Key{compat.Key{Kind: compat.FlagTypeChanged, Path: "session send", Subject: "--expires-at"}}},
+		{"D62 changed default", func(c *compat.Catalogue) {
+			c.Command("session", "send").Flag("urgency").Default = "planted"
+		}, "envoy session send SESSION --urgency U", []compat.Key{compat.Key{Kind: compat.FlagDefaultChanged, Path: "session send", Subject: "--urgency"}}},
+		{"D63 removed selector", func(c *compat.Catalogue) {
+			view := c.Command("session", "view")
+			view.Flags = slices.DeleteFunc(slices.Clone(view.Flags), func(flag compat.Flag) bool { return flag.Name == "self" })
+			view.Arguments = slices.Clone(view.Arguments)
+			for i := range view.Arguments {
+				view.Arguments[i].Selector = ""
+			}
+		}, "envoy session view --self", []compat.Key{compat.Key{Kind: compat.FlagRemoved, Path: "session view", Subject: "--self"}}},
+		{"D61 new optional flag", func(c *compat.Catalogue) {
 			list := c.Command("session", "list")
 			list.Flags = append(list.Flags, compat.Flag{Name: "planted", Type: "string"})
-		}, "", false},
+		}, "", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			scratch := head.Clone()
+			t.Parallel()
+			release := liveCatalogue(t)
+			scratch := release.Clone()
 			tc.plant(scratch)
-			bare := compat.Diff(head, scratch, table)
-			if bare.Failed() != tc.fails {
-				t.Fatalf("failed %t, want %t:\n%s", bare.Failed(), tc.fails, bare.Text(table))
+			bare := compat.Diff(release, scratch, table)
+			var got []string
+			for _, change := range bare.Unnamed() {
+				got = append(got, change.Key.String())
 			}
-			if !tc.fails {
-				t.Logf("passes; additive changes %d", len(bare.Additive))
+			slices.Sort(got)
+			var want []string
+			for _, key := range tc.keys {
+				want = append(want, key.String())
+			}
+			slices.Sort(want)
+			if !slices.Equal(got, want) || bare.Failed() != (len(tc.keys) > 0) {
+				t.Fatalf("unnamed breaking changes %q (failed %t), want %q:\n%s", got, bare.Failed(), want, bare.Text(table))
+			}
+			if len(tc.keys) == 0 {
 				return
 			}
 			named := append(slices.Clone(table), compat.Row{Old: tc.old, Class: compat.Retired, New: []string{tc.old + " --json"}})
-			for _, change := range bare.Breaking {
-				named[len(named)-1].Names = append(named[len(named)-1].Names, change.Key)
-			}
-			if report := compat.Diff(head, scratch, named); report.Failed() {
+			named[len(named)-1].Names = tc.keys
+			if report := compat.Diff(release, scratch, named); report.Failed() {
 				t.Fatalf("a row that names each change still fails:\n%s", report.Text(named))
 			}
-			t.Logf("fails with no row:\n%s", bare.Text(table))
 		})
-	}
-
-	scratch := head.Clone()
-	scratch.Command("session", "list").Flag("machine").Values = []string{"box-1"}
-	if negative := compat.Diff(head, scratch, nil); !negative.Failed() {
-		t.Fatalf("negative control: a smaller set of accepted values on a table with no row passed:\n%s", negative.Text(nil))
 	}
 }
 
