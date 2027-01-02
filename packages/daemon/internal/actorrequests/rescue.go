@@ -40,6 +40,9 @@ const (
 	// ActorStateDir is PID 1's state directory on /work, which holds its keys; a rescue copies
 	// none of it.
 	ActorStateDir = ".theorem-actor"
+	// DockerDataDir is the actor's dockerd data root (launcher.DockerDataRoot) on /work. A rescue
+	// copies none of it: its files belong to subordinate IDs, which the copy cannot always read.
+	DockerDataDir = ".docker"
 )
 
 // ClaimRequest names an actor by what its owner's record holds, and the work volume object Agent
@@ -224,7 +227,7 @@ func rescuePod(claim IssuedClaim, name, image string, placement Placement) (*cor
 type Exec func(ctx context.Context, pod, container string, command []string, out io.Writer) error
 
 // CopyClaim mounts the claim read-only in the rescue pod name, placed as placement says, writes
-// /work from it to out as a tar stream, less ActorStateDir, and deletes the pod. It creates only a pod: it never writes or
+// /work from it to out as a tar stream, less ActorStateDir and DockerDataDir, and deletes the pod. It creates only a pod: it never writes or
 // discovers a persistent volume or a claim. The caller records the pod's name before the call, so
 // that a pod whose removal is not confirmed is found again (RemovePod).
 func CopyClaim(ctx context.Context, pods coreclient.PodInterface, exec Exec, claim IssuedClaim, name, image string, placement Placement, out io.Writer) (err error) {
@@ -277,7 +280,7 @@ func CopyClaim(ctx context.Context, pods coreclient.PodInterface, exec Exec, cla
 	}); err != nil {
 		return err
 	}
-	return exec(ctx, pod.Name, rescueContainer, []string{"tar", "-C", "/work", "--exclude=./" + ActorStateDir, "-cf", "-", "."}, out)
+	return exec(ctx, pod.Name, rescueContainer, []string{"tar", "-C", "/work", "--exclude=./" + ActorStateDir, "--exclude=./" + DockerDataDir, "-cf", "-", "."}, out)
 }
 
 // KubernetesCopy copies a claim out through a rescue pod on the cluster that holds RescueNamespace.

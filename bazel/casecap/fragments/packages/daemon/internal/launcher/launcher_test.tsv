@@ -41,7 +41,6 @@
 ["TestAHeldReportWhoseResendPanicsInTheWaitIsTriedOnceOverOneRefusal"]	300
 ["TestAHeldReportWhoseResendPanicsLeavesTheSwitchedOffReportSent"]	300
 ["TestALaterAnswerAppliesToTheNextSweepAndNotOneInFlight"]	300
-["TestALauncherServesNoDockerdWhereTheImageHasNone"]	300
 ["TestALauncherServesNoWatchmanForAVirtualWorkspace"]	300
 ["TestALauncherServesNoWatchmanWhereThePodHasNoIssueWorkspace"]	300
 ["TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential"]	300
@@ -88,9 +87,6 @@
 ["TestAPauseIsSpentByAnIntervalWhoseReadingFailsOrPanics"]	300
 ["TestAPauseLineThatPanicsStillSpendsItsReading"]	300
 ["TestAPlantedPathCannotRedirectCredentials"]	300
-["TestAPrivilegedContainerOfTheActorsDockerdReachesNoRolesFiles"]	300
-["TestAPrivilegedContainerOfTheActorsDockerdReachesNoRolesFilesThroughADescriptor"]	300
-["TestAPrivilegedContainerOfTheActorsDockerdReachesNoRolesFilesThroughAnySocket"]	300
 ["TestAProcessHoldsEachRootOnceHoweverManyDescriptorsItHasOnIt"]	300
 ["TestAProcessLivesWhileAnyOfItsThreadsDoes"]	300
 ["TestAProcessReapedBetweenTheOpenAndTheReadOfItsStatIsGone"]	300
@@ -229,7 +225,6 @@
 ["TestAWriterGenerationIsRefusedUnlessYamaForbidsTracingTheAgent"]	300
 ["TestAZombieOfThePodIsNoRefusal"]	300
 ["TestAdminSignerHelper"]	300
-["TestAnActorLauncherRunWithDockerServesADockerd"]	300
 ["TestAnAgeAMinutePastTheGreatestIsRefusedAndSweepsNothing"]	300
 ["TestAnAgeThatCannotBeReadIsLoggedAtASizeItsDepthDoesNotSet"]	300
 ["TestAnAgeThatCannotBeReadIsLoggedWithTheRoleChosenNameQuoted"]	300
@@ -283,9 +278,6 @@
 ["TestControllerPodMemoryGuardTurnsOffOnAnAcknowledgementWithNoSettings"]	300
 ["TestControllerPodMemoryGuardTurnsOffWhereItCannotReadThePod"]	300
 ["TestDirectoriesReadInPartAreBoundedInTheReportAndTheLog"]	300
-["TestDockerdSeesNothingThatEveryRolesCoverHides"]	300
-["TestDockerdTakesNothingOfTheLaunchersEnvironmentButItsLocaleAndProxy"]	300
-["TestDockerdsInitStopsWhenWhatStartedItHasEnded"]	300
 ["TestEachRecoveryStartsAChainThatCanRiseAgain"]	300
 ["TestEachSizeCarriesItsTwoAgeSplits"]	300
 ["TestEveryGenerationIsToldTheDSNItsOwnLauncherServes"]	300
@@ -295,7 +287,6 @@
 ["TestEveryListOfAReportOneEntryPastItsCapIsCutToItAndOneAtItIsCarriedWhole"]	300
 ["TestEveryPathAMicroVMRolesNamespaceReplacesIsItsOwn"]	300
 ["TestEveryReportTheTrimmerBoundsIsOneTheDaemonTakes"]	300
-["TestEveryRoleIsToldTheActorsDockerSocket"]	300
 ["TestEveryStringOfAReportIsKeptWholeAtItsBoundAndCutAtOneRuneMore"]	300
 ["TestEveryTrimmerPathIsAnAbsoluteCleanPathOfThePodsVolume"]	300
 ["TestGuardReapsAHeldGroupsOrphanPIDOneHelper"]	300
@@ -347,9 +338,6 @@
 ["TestMicroVMRoleProbeHelper"]	300
 ["TestMicroVMRoleStageHelper"]	300
 ["TestMountOptionsReadsTheTypeAndSuperOptionsOfTheMountAtAPath"]	300
-["TestNoContainerOfTheActorsDockerdCanReplaceItsSocket"]	300
-["TestNoDockerdStartsUntilWhatTheLastOneLeftIsEnded"]	300
-["TestNoSecondDockerdStartsWhileAProcessOfTheLastOneLives"]	300
 ["TestNoSecondWalkIsMadeInsideTheHour"]	300
 ["TestNoSweepStartsWhileOneRunsAndTheNextReadingIsAnIntervalAfterItEnds"]	300
 ["TestNoTrimmerRunsWithoutSettingsOrInTheControllersPod"]	300
@@ -426,8 +414,6 @@
 ["TestStartUnderSQLStorageResumesOnlyASessionTheTableHolds"]	300
 ["TestStartsAreIdempotentAndRefusedBeforeWriting"]	300
 ["TestStartsOf86And91RaiseNothingAndAThirdOf92RaisesARise"]	300
-["TestTheActorsDockerdStartsAgainAfterAColdStartAndWhenItEnds"]	300
-["TestTheActorsDockerdStartsWithItsDataRootOnTheIssueVolumeOnceItIsMounted"]	300
 ["TestTheAgeGuardReadsTheNewestTimeAnywhereInAnEntry"]	300
 ["TestTheAnchorOfAnEpisodeNoRiseRaisedIsTheLowestStartOfItsReportedSweeps"]	300
 ["TestTheCacheTrimmerRunsOnlyInTheContainersFirstProcess"]	300
@@ -470,17 +456,12 @@
 ["TestTheGuestWatchKeepsANonDumpableAgentsScore"]	300
 ["TestTheHelloNamesTheLaunchersLeakCheckPin"]	300
 ["TestTheKindGuardReadsEveryEntryWithLstat"]	300
-["TestTheLauncherClearsNothingWhileAProcessOfTheLastDockerdHoldsItsLock"]	300
-["TestTheLauncherEndsADockerdThatNeverAnswersAndStartsAnother"]	300
 ["TestTheLauncherHelloSaysItResumesBySession"]	300
 ["TestTheLauncherHelloSaysItsGuardActsAgainAfterAGiveUp"]	300
-["TestTheLauncherHoldsNoNamespaceOfAProcessThatIsNoChildOfRootlesskit"]	300
 ["TestTheLauncherReadCountsAnUnrecordedEditInATasksWorkingCopy"]	300
 ["TestTheLauncherReadsAFallbackPodsCheckoutThroughItsWorkspaceLink"]	300
 ["TestTheLauncherReadsTheWorkspaceItRunsIn"]	300
 ["TestTheLauncherServesTheTestDatabaseBeforeAnyRoleAndKeepsAsking"]	300
-["TestTheLauncherStartsNoDockerdWhileWhatAnEarlierOneLeftCannotBeCleared"]	300
-["TestTheLauncherTakesNoLinkOrPipeForRootlesskitsChild"]	300
 ["TestTheLauncherTakesTheWorkspaceFromItsWorkingDirectory"]	300
 ["TestTheLaunchersFirstPassKeepsEveryLockWhileAGitItCannotReadRuns"]	300
 ["TestTheLaunchersMetadataExchangeRecordsATLSHandshakeTimeout"]	300

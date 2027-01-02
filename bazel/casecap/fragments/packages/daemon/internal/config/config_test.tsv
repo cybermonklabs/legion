@@ -213,7 +213,6 @@
 ["TestSessionEvidenceNeedsAnExactSessionIdentity"]	300
 ["TestSettledRequestFallsBackToTheDefaultsRequest"]	300
 ["TestTestPostgresSettlesFromTheFile"]	300
-["TestTheActorsEgressPassesThroughEachRegistryItNames"]	300
 ["TestTheCheckAcrossKeysSeesEveryKeyItJudges"]	300
 ["TestTheControllerKeyIsRefusedWhereTheDaemonCannotLaunchOne"]	300
 ["TestTheControllersPodIsSizedOnlyWhereTheDaemonLaunchesIt"]	300

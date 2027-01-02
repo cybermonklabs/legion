@@ -456,12 +456,10 @@
 ["TestTheLauncherCommandWritesNoPartOfAUserinfoCutBeforeItsAt"]	300
 ["TestTheLauncherCommandWritesNoURLCredentials"]	300
 ["TestTheLaunchersCommandLineForItsDeleterIsOneVolumeTrimDeleteReads"]	300
-["TestTheLaunchersCommandLineForItsDockerdIsOneDockerdReads"]	300
 ["TestTheLaunchersCommandLineForItsPackIsOnePackRefsReads"]	300
 ["TestTheLaunchersCommandLineForItsWatchmanIsOneWatchmanReads"]	300
 ["TestTheLaunchersCommandLineForItsWorkspaceReadIsOneWorkspaceReadReads"]	300
 ["TestTheLaunchersCommandLineForRoleInitIsOneRoleInitReads"]	300
-["TestTheLaunchersDockerFlagIsAnActorsAlone"]	300
 ["TestTheLaunchersWorkspaceFlagNamesTheWorkspaceItReads"]	300
 ["TestTheLineOfADryRunTheStepCannotReadNamesJJsError"]	300
 ["TestTheNextStoreReclaimsAKilledWriteOfTheRecordOfFinishedReads"]	300
