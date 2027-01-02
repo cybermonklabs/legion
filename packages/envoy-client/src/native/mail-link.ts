@@ -271,14 +271,13 @@ export class MailLink implements SendLink {
   }
 }
 
-const QUOTED = /\\(?:x([0-9a-f]{2})|u([0-9a-f]{4})|U([0-9a-f]{8})|(.))/g;
-const QUOTED_CONTROLS: Readonly<Record<string, string>> = { a: "\x07", b: "\b", v: "\v" };
+const QUOTED = /\\(?:u([0-9a-f]{4})|U([0-9a-f]{8})|(.))/g;
 
 function unquoted(subject: string): string {
-  return subject.replace(QUOTED, (_all, two, four, eight, letter) =>
-    letter === undefined
-      ? String.fromCodePoint(Number.parseInt(two ?? four ?? eight, 16))
-      : (QUOTED_CONTROLS[letter] ?? letter)
+  return subject.replace(
+    QUOTED,
+    (_all, four, eight, letter) =>
+      letter ?? String.fromCodePoint(Number.parseInt(four ?? eight, 16))
   );
 }
 

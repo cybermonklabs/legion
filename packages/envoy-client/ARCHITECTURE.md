@@ -1826,7 +1826,7 @@ An agent that sent a kept message again by itself would send it twice, so its ho
 
 - A second call with the key of an earlier one for the same receiver is that message.
   It gets that message's answer, also under other rights and without a connection, where that one waits, is stored or may be stored.
-  Otherwise nothing of it went out, and the call is a new message.
+  Otherwise nothing of it is stored, and the call is a new message.
   The library knows the last 1,000 keys of messages that are or may be stored, and a session that starts anew knows none.
   Then only the reader's own check of the key is left.
 
@@ -1839,9 +1839,13 @@ An agent that sent a kept message again by itself would send it twice, so its ho
 
 - Each try on one connection has the same reply address, so a late answer to an earlier one still counts.
 
-- A message gets its address and its bytes under the rights of the connection that it goes out on, and keeps them once a try of it may have been stored.
+- A message gets its address and its bytes under the rights of the connection that it goes out on.
+  One to an agent or a team keeps them once a try of it may have been stored.
   One that is said without a connection has none until then, since rights that have ended could put a private title on a topic that others read.
-  Its room is reserved for the longest body that it can have.
+  Where the session has lost a project since it said the message, the message carries the session's id alone, since the title can be about that project.
+
+- The room for a message is decided once, when it is said, and without a connection for the longest body that it can have.
+  So a message that was answered `kept` is never refused because the store is full.
 
 - The hub says on the connection that it refuses a subject, and names nothing but that subject.
   It ends each message that is on its way there, since a message that waited for an answer would wait forever.

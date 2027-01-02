@@ -137,13 +137,14 @@ function nameOf(to: SendTarget, key: string): string {
   }
 }
 
-function widestRights(to: SendTarget): CanonicalScope {
-  const project = to.kind === "team" ? undefined : to.project;
+function widestRights(to: SendTarget, saidUnder: readonly string[]): CanonicalScope {
+  const project = to.kind === "team" ? NO_PROJECT : to.project;
+  const own = saidUnder.length > 0 ? saidUnder : ["A".repeat(PROJECT_KEY_MAX_BYTES)];
   return {
     scope: "named",
     read_only: false,
     approve_only: false,
-    projects: project === NO_PROJECT ? [] : [project ?? "A".repeat(PROJECT_KEY_MAX_BYTES)],
+    projects: project === undefined ? own : project === NO_PROJECT ? [] : [project],
     binding_generation: 0,
     on_behalf_of: "x".repeat(TOKEN_ANSWER_LIMITS.on_behalf_of),
     member: "full",
@@ -158,6 +159,7 @@ export class OwnSends implements SessionSends {
   readonly #closed = Promise.withResolvers<readonly GivenUpSend[]>();
   #bytes = 0;
   #link: SendLink | undefined;
+  #lastProjects: readonly string[] = [];
   #hasNoRights = false;
   #closeBy: number | undefined;
   #cancelClose = nothing;
@@ -174,7 +176,8 @@ export class OwnSends implements SessionSends {
     return this.#open.size === 0;
   }
 
-  send = async (request: SendRequest): Promise<SendAnswer> => {
+  send = async (asked: SendRequest): Promise<SendAnswer> => {
+    const request = structuredClone(asked);
     const { to, key } = request;
     const id = randomToken();
     const name = key === undefined ? id : nameOf(to, key);
@@ -197,7 +200,7 @@ export class OwnSends implements SessionSends {
     const link = this.#link;
     let send: SessionSend;
     try {
-      send = form(link?.rights ?? widestRights(to));
+      send = form(link?.rights ?? widestRights(to, this.#lastProjects));
     } catch (error) {
       if (error instanceof SessionSendRefused) return refused(error.reason, error.message);
       throw error;
@@ -254,6 +257,7 @@ export class OwnSends implements SessionSends {
 
   connected(link: SendLink): void {
     this.#link = link;
+    this.#lastProjects = link.rights.projects;
     this.#hasNoRights = false;
     for (const open of [...this.#open.values()]) this.#try(open);
   }
@@ -289,22 +293,25 @@ export class OwnSends implements SessionSends {
   #formOf(id: string, { to, said, key, subagent, roles }: SendRequest): Open["form"] {
     const { session, presence, clock } = this.#options;
     const fitted = presence();
-    const about =
-      "unfit" in fitted
+    const about = {
+      ...("unfit" in fitted
         ? {}
         : {
             machine: fitted.presence.machine_id,
             cwd: fitted.presence.dir,
             title: fitted.presence.title,
-          };
+          }),
+      ...(roles === undefined ? {} : { roles }),
+    };
+    const saidUnder = this.#lastProjects;
     const names = { id, at: Math.floor(clock.now()), ...(key === undefined ? {} : { key }) };
     return (rights) => {
+      const hasAll = saidUnder.every((project) => rights.projects.includes(project));
       const sender = {
         session,
         rights,
-        ...about,
+        ...(hasAll ? about : {}),
         ...(subagent === undefined ? {} : { subagent }),
-        ...(roles === undefined ? {} : { roles }),
       };
       switch (to.kind) {
         case "agent":
@@ -347,10 +354,6 @@ export class OwnSends implements SessionSends {
     try {
       const send = open.form(rights);
       const bytes = sizeOf(send.body);
-      if (!sessionSendFits(this.#open.size - 1, this.#bytes - open.bytes, bytes)) {
-        this.#refuse(open, "full");
-        return undefined;
-      }
       this.#bytes += bytes - open.bytes;
       open.bytes = bytes;
       open.formed = { send, context };

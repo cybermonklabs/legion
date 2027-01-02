@@ -142,6 +142,45 @@ test("a message said while the session's rights change is formed under the new o
     expect(Object.keys(JSON.parse(body).sender)).toEqual(["session_id"]);
 });
 
+test.each(["the log is full", "the connection is gone"])(
+  "a message said under two projects while %s carries the session's id alone once one is lost",
+  async (why) => {
+    const b = new SendsBench();
+    b.rights = rightsTo("ACME", "OPS");
+    b.start();
+    await b.run(100);
+    if (why === "the log is full") b.turns.push("is full");
+    else {
+      b.isHubAway = true;
+      b.connection?.break();
+      await b.run(10);
+    }
+    const { said } = toPeer();
+    const to = { kind: "agent", session: PEER, project: "ACME" } as const;
+    const word = lastWord(await b.sent({ to, said, roles: ["reviewer"] }));
+    b.isHubAway = false;
+    b.change(rightsTo("ACME"));
+    await b.run(60_000);
+    expect(word.end?.outcome).toBe("stored");
+    expect(b.tries.length).toBeGreaterThan(0);
+    for (const { body } of b.tries)
+      expect(Object.keys(JSON.parse(body).sender)).toEqual(["session_id"]);
+  }
+);
+
+test("a message stays as it was said, whatever its caller does with the request", async () => {
+  const b = await started();
+  b.connection?.break();
+  await b.run(10);
+  const to = { kind: "agent" as const, session: PEER };
+  const word = lastWord(await b.sent({ to, said: { text: "hello" } }));
+  to.session = SESSION;
+  b.connection?.comeBack();
+  await b.run(50);
+  expect(word.end?.outcome).toBe("stored");
+  expect(b.tries.map(({ subject }) => subject)).toEqual([`notifications.agent.ACME.${PEER}`]);
+});
+
 test("a message kept for a project that the session loses is refused once it has other rights", async () => {
   const b = await started();
   b.turns.push("is silent");
@@ -352,6 +391,46 @@ test("a full store refuses the new message and loses none that it keeps", async 
   await b.run(1_000);
   expect(b.stored).toHaveLength(1_000);
   expect((await b.sent(toPeer())).outcome).toBe("stored");
+});
+
+test.each([
+  { name: "to a team in a break", to: toTeam().to, before: [], after: [], breaks: true },
+  {
+    name: "to an agent in a break",
+    to: toPeer().to,
+    before: ["ACME"],
+    after: ["ACME"],
+    breaks: true,
+  },
+  {
+    name: "to an agent while the log is full, and the session then loses a project",
+    to: toPeer().to,
+    before: ["ACME", "OPS"],
+    after: ["ACME"],
+    breaks: false,
+  },
+])("each of a thousand long messages that are kept is stored: $name", async (row) => {
+  const b = new SendsBench();
+  b.rights = { ...rightsTo(...row.before), member: "full" };
+  b.start();
+  await b.run(100);
+  if (row.breaks) {
+    b.isHubAway = true;
+    b.connection?.break();
+    await b.run(10);
+  } else b.otherwise = "is full";
+  const said = { text: "x".repeat(16_200) };
+  const sending = Array.from({ length: 1_000 }, () => b.links.sends.send({ to: row.to, said }));
+  await b.run(20);
+  const answers = await Promise.all(sending);
+  const words = answers.filter(({ outcome }) => outcome === "kept").map(lastWord);
+  expect(words.length).toBeGreaterThan(900);
+  expect(words.length).toBeLessThan(1_000);
+  b.otherwise = "stores";
+  b.isHubAway = false;
+  b.change({ ...rightsTo(...row.after), member: "full" });
+  await b.run(60_000);
+  expect(new Set(words.map(({ end }) => end?.outcome))).toEqual(new Set(["stored"]));
 });
 
 test("messages from before the first connection are kept only while their bodies fit", async () => {
