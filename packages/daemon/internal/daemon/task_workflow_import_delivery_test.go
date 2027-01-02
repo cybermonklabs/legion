@@ -13,13 +13,18 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 func TestTaskImportWakesTheEarlierWorkerAtItsRetainedDeadline(t *testing.T) {
@@ -197,4 +202,113 @@ func taskImportGatedOutboxPool(t *testing.T, source *store.Pool) *store.Pool {
 		t.Fatal(err)
 	}
 	return gated.Pool()
+}
+
+// The blockers that a worker waited for finish after Dispatch took its task over. The worker hears it in the session that
+// declared the wait, and a worker that is gone is not started: its next launch is Dispatch's to give.
+func TestTheWordOfARetainedWaitStartsNoWorkerOfAnImportedTask(t *testing.T) {
+	t.Parallel()
+	const (
+		waitID  = "waiting-for-another-issue"
+		attempt = "180439df-a631-48c0-be05-cb224e2e17e0"
+		blocker = "LEGION-310"
+	)
+	for _, tc := range []struct {
+		name  string
+		state supervise.ClaimState
+		lives bool
+	}{
+		{"a worker that stands idle hears it once", supervise.StateIdle, true},
+		{"a worker whose process ended is not started", supervise.StateQueued, false},
+		{"a failed worker is not started", supervise.StateFailed, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newNewsReconcileRig(t)
+			r.member(reconcileRoot, "", phase.Implementing)
+			token := r.holder(reconcileRoot, claim.RoleImplementer, tc.state, 1)
+			machine := r.machine(reconcileRoot, claim.RoleImplementer, tc.state, 1)
+			session := machine.Claim().Session
+			if _, err := r.pool.Exec(t.Context(), `update claims set session = $2 where token = $1`, string(token), session); err != nil {
+				t.Fatal(err)
+			}
+			run := openRunOf(t, r.pool, r.records, reconcileRoot, token)
+			at := time.Now().UTC().Truncate(time.Microsecond)
+			r.inTx(func(tx pgx.Tx) error {
+				return r.records.PutRunWait(r.ctx, tx, run.Ref, run.Claim, record.RunWait{ID: waitID, WaitingOn: "the other issue", Session: session,
+					DeclaredAt: at.Add(-time.Hour), WakeAt: at.Add(time.Hour), TakenEntry: run.Entry.Entry, Blockers: []string{blocker}})
+			})
+			if _, err := r.pool.Exec(t.Context(), `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy, payload)
+				values ($1, 'LEGION', 'a14636ce-54a0-4696-a656-8022d6d9bc70', 1, '[]', '{}', jsonb_build_object(
+					'import_id', 'a14636ce-54a0-4696-a656-8022d6d9bc70',
+					'plan', '{"id":"998a471d-b93f-4d7e-a643-1c20c096783b","source":"default","generation":1,"tasks":[{"id":"build","role":"implementer"}]}'::jsonb,
+					'attempts', jsonb_build_array(jsonb_build_object('id', $2::text, 'task', 'build', 'current', true,
+						'team_run', '50ddd799-9c34-4996-aee7-6d2a5168b77e', 'launches', jsonb_build_array(jsonb_build_object(
+							'number', 3, 'session', $3::text, 'binding_id', '30eee34c-24be-4803-b1b3-c4e997acaa46'))))))`,
+				reconcileRoot, attempt, session); err != nil {
+				t.Fatal(err)
+			}
+			var asked int
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				asked++
+				if req.Method != http.MethodGet || req.URL.Path != "/api/v2/issues/"+reconcileRoot+"/runs/"+attempt+"/launches/3" ||
+					req.Header.Get("X-Dispatch-Task-Session") != session {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]bool{"eligible": tc.lives})
+			}))
+			t.Cleanup(server.Close)
+			r.runner.dispatch = dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
+			var told []notify.Message
+			r.runner.reportSender = func(_ context.Context, msg notify.Message) error {
+				told = append(told, msg)
+				return nil
+			}
+
+			engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
+				Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+			applyFact(t, r.pool, "test", "the-other-issue-is-done", intake.ControllerTick{}, workflow.WaitReconciler{Engine: engine})
+			row := record.OutboxRow{Kind: record.OutboxKindSupervise, Issue: reconcileRoot}
+			if err := r.pool.QueryRow(t.Context(), `select id, payload, created_at, next_at from outbox
+				where issue = $1 and kind = 'supervise' and payload->>'waitId' = $2`, reconcileRoot, waitID).
+				Scan(&row.ID, &row.Payload, &row.CreatedAt, &row.NextAt); err != nil {
+				t.Fatalf("read the word of the wait whose blocker finished: %v", err)
+			}
+			nothingStarted := func(when string) {
+				t.Helper()
+				if calls := r.rt.CallsOf("Spawn"); len(calls) != 0 || machine.Claim().Pending != nil {
+					t.Fatalf("%s: %d processes started and the claim holds %+v, want neither", when, len(calls), machine.Claim().Pending)
+				}
+			}
+
+			if err := r.runner.runRow(t.Context(), row); err != nil {
+				t.Fatal(err)
+			}
+			nothingStarted("before the import")
+			if _, found := outboxRowOf(t, r.pool, row.ID); !found || asked != 0 || len(told) != 0 {
+				t.Fatalf("before the import the word stands %t, Dispatch was asked %d times and the worker was told %+v; want it to wait", found, asked, told)
+			}
+			if _, err := r.pool.Exec(t.Context(), `update task_workflow_imports set imported_at = now() where issue = $1`, reconcileRoot); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.runner.runRow(t.Context(), row); err != nil {
+				t.Fatal(err)
+			}
+			nothingStarted("after the import")
+			if _, found := outboxRowOf(t, r.pool, row.ID); found || asked != 1 {
+				t.Fatalf("after the import the word stands %t and Dispatch was asked %d times, want it gone after one question", found, asked)
+			}
+			if !tc.lives {
+				if len(told) != 0 {
+					t.Fatalf("a worker that Dispatch no longer launches was told %+v", told)
+				}
+				return
+			}
+			if len(told) != 1 || told[0].Target != session || !told[0].LiveOnly || !strings.Contains(told[0].Text, waitID) ||
+				!strings.Contains(told[0].Text, blocker) || told[0].IdempotencyKey != record.OutboxPublishKey(row.ID, row.CreatedAt) {
+				t.Fatalf("the waiting worker was told %+v, want the word of %s once in session %s", told, waitID, session)
+			}
+		})
+	}
 }
