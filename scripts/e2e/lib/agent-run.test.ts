@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -25,8 +25,9 @@ try {
   appendFileSync(calls, action + "\\n");
   if (action === "start") {
     console.log("started");
-    await new Promise(() => {});
+    if (!process.env.CAPTURE_DIES) await new Promise(() => {});
   }
+  if (action === "capture" && process.env.CAPTURE_DIES) process.kill(process.pid, "SIGKILL");
 } finally {
   rmdirSync(join(dir, ".lock"));
 }
@@ -38,24 +39,36 @@ root=$1 dir=$1/run spec=/dev/null
 begin_run agent-run-test
 `;
 
-async function stoppedDuringStart(signal: "SIGTERM" | "SIGINT" | "SIGHUP"): Promise<string[]> {
+// runInRoot gives the run a fresh root with the stand-in and removes the root afterwards. It
+// answers with the calls that the stand-in of staging-run.ts recorded, in their order.
+async function runInRoot(start: (root: string) => Promise<void>): Promise<string[]> {
   const root = mkdtempSync(join(tmpdir(), "agent-run-"));
-  mkdirSync(join(root, "scripts", "e2e"), { recursive: true });
-  writeFileSync(join(root, "scripts", "e2e", "staging-run.ts"), stagingRun);
-  writeFileSync(join(root, "run.sh"), run);
-  const child = Bun.spawn(["timeout", "120", "bash", join(root, "run.sh"), root, library], {
-    stdout: "pipe",
-    stderr: "ignore",
-  });
-  let said = "";
-  for await (const chunk of child.stdout.pipeThrough(new TextDecoderStream())) {
-    said += chunk;
-    if (said.includes("started\n")) break;
+  try {
+    mkdirSync(join(root, "scripts", "e2e"), { recursive: true });
+    writeFileSync(join(root, "scripts", "e2e", "staging-run.ts"), stagingRun);
+    writeFileSync(join(root, "run.sh"), run);
+    await start(root);
+    return readFileSync(join(root, "calls"), "utf8").trim().split("\n");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
-  expect(said).toContain("started\n");
-  child.kill(signal);
-  await child.exited;
-  return readFileSync(join(root, "calls"), "utf8").trim().split("\n");
+}
+
+function stoppedDuringStart(signal: "SIGTERM" | "SIGINT" | "SIGHUP"): Promise<string[]> {
+  return runInRoot(async (root) => {
+    const child = Bun.spawn(["timeout", "120", "bash", join(root, "run.sh"), root, library], {
+      stdout: "pipe",
+      stderr: "ignore",
+    });
+    let said = "";
+    for await (const chunk of child.stdout.pipeThrough(new TextDecoderStream())) {
+      said += chunk;
+      if (said.includes("started\n")) break;
+    }
+    expect(said).toContain("started\n");
+    child.kill(signal);
+    await child.exited;
+  });
 }
 
 for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
@@ -65,3 +78,15 @@ for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
     });
   }
 }
+
+test("a capture that is killed while it holds the lock still lets the clean-up run", async () => {
+  const said = await runInRoot(async (root) => {
+    const child = Bun.spawn(["bash", join(root, "run.sh"), root, library], {
+      env: { ...process.env, CAPTURE_DIES: "yes" },
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    expect(await child.exited).toBe(0);
+  });
+  expect(said).toEqual(["create", "start", "capture", "cleanup"]);
+});

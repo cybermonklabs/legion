@@ -1,8 +1,8 @@
-diff --git a/packages/dispatch/web/src/features/agents/AgentsPage.tsx b/packages/dispatch/web/src/features/agents/AgentsPage.tsx
-index aa79bad3977c1..fd7de017f1676 100644
---- a/packages/dispatch/web/src/features/agents/AgentsPage.tsx
-+++ b/packages/dispatch/web/src/features/agents/AgentsPage.tsx
-@@ -1076,14 +1076,6 @@ function AgentFilterBar({
+diff --git a/packages/dispatch/web/src/features/agents/ui/AgentFilterBar.tsx b/packages/dispatch/web/src/features/agents/ui/AgentFilterBar.tsx
+index 1a7464fd41601..1cab4ac17d84c 100644
+--- a/packages/dispatch/web/src/features/agents/ui/AgentFilterBar.tsx
++++ b/packages/dispatch/web/src/features/agents/ui/AgentFilterBar.tsx
+@@ -131,14 +131,6 @@ export function AgentFilterBar({
          open: filterOpen,
        }}
        keyScope="agents"

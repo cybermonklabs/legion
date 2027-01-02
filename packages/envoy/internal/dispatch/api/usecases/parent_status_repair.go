@@ -36,8 +36,8 @@ func RunParentStatusRepairAtBoot(ctx context.Context, deps core.Deps) error {
 }
 
 type parentStatusRepair struct {
-	key, project, open string
-	distance           int
+	key, open string
+	distance  int
 }
 
 func readParentStatusRepairs(ctx context.Context, q core.Queryer, rule core.ParentStatusRule) ([]parentStatusRepair, error) {
@@ -50,7 +50,7 @@ func readParentStatusRepairs(ctx context.Context, q core.Queryer, rule core.Pare
 			from up join issues i on i.key = up.key
 			where i.parent_key is not null and up.distance < $1
 		)
-		select distinct on (i.key) i.key, i.project_key, up.open_key, up.distance
+		select distinct on (i.key) i.key, up.open_key, up.distance
 		from up join issues i on i.key = up.key
 		join issues o on o.key = up.open_key
 		where i.status = 'done' and i.project_key = any($2)
@@ -61,7 +61,7 @@ func readParentStatusRepairs(ctx context.Context, q core.Queryer, rule core.Pare
 	}
 	repairs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (parentStatusRepair, error) {
 		var repair parentStatusRepair
-		err := row.Scan(&repair.key, &repair.project, &repair.open, &repair.distance)
+		err := row.Scan(&repair.key, &repair.open, &repair.distance)
 		return repair, err
 	})
 	if err != nil {
@@ -108,7 +108,7 @@ func (s *Server) repairParentStatuses(ctx context.Context) error {
 func (s *Server) repairParentStatus(ctx context.Context, repair parentStatusRepair) (issuekit.IssueWriteResult, error) {
 	for number := 1; ; number++ {
 		attemptCtx, attempt := store.WithAttempt(ctx)
-		written, err := issuekit.Of(s.Server).WriteParentStatusRepair(attemptCtx, repair.project, repair.call(attemptCtx))
+		written, err := issuekit.Of(s.Server).WriteParentStatusRepair(attemptCtx, repair.call(attemptCtx))
 		if number == parentStatusRepairAttempts || !lostToAnotherWrite(attempt, err) {
 			return written, err
 		}

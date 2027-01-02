@@ -2,7 +2,6 @@ package store
 
 import (
 	"cmp"
-	"maps"
 	"slices"
 )
 
@@ -27,7 +26,7 @@ type lockWait struct {
 
 func (w lockWait) stops(t *turn, lock turnLock) bool {
 	mode := t.known[lock]
-	return w.each || w.mode.conflicts(mode) || w.work.conflicts(mode) && !t.waitedRound || w.stepped && (mode == turnExclusive || t.found[lock])
+	return w.each || w.mode.conflicts(mode) || w.work.conflicts(mode) && !t.waitedRound || w.stepped && (mode == turnExclusive || t.foundBusy(lock))
 }
 
 type lockWaits struct{ ofWrites, ofSteps lockWait }
@@ -77,7 +76,7 @@ func (q *turnQueue) order() *turnOrder {
 		locks := slices.DeleteFunc(slices.Clone(t.order), func(lock turnLock) bool { return !before[lock].of(t).stops(t, lock) })
 		inMemory := len(locks) > 0
 		if !inMemory {
-			locks = slices.Collect(maps.Keys(t.found))
+			locks = t.found
 		}
 		o.waits[t] = turnWait{locks: locks, inMemory: inMemory, aside: o.waitsForARead(t)}
 		switch {
@@ -113,8 +112,10 @@ func (t *turn) keepsItsPlace() bool {
 }
 
 func (t *turn) standsAt(lock turnLock) bool {
-	return t.state == turnInLine && t.claims[lock] != 0 && t.found[lock]
+	return t.state == turnInLine && t.claims[lock] != 0 && t.stands == lock
 }
+
+func (t *turn) foundBusy(lock turnLock) bool { return slices.Contains(t.found, lock) }
 
 func (t *turn) stops(lock turnLock, mode turnMode) bool {
 	return t.claims[lock].conflicts(mode) || t.standsAt(lock)
@@ -142,7 +143,7 @@ func (o *turnOrder) passes(t, step *turn) bool {
 		return false
 	}
 	for _, lock := range wait.locks {
-		if mode := max(t.known[lock], t.released[lock]); mode == turnExclusive || mode == turnShared && (t.found[lock] || step.known[lock] == turnShared) {
+		if mode := max(t.known[lock], t.released[lock]); mode == turnExclusive || mode == turnShared && (t.foundBusy(lock) || step.known[lock] == turnShared) {
 			return false
 		}
 	}
@@ -181,7 +182,7 @@ func (o *turnOrder) stopsAt(t *turn, lock turnLock) bool {
 	return slices.ContainsFunc(o.queue.byLock[lock], func(other *turn) bool {
 		mode := t.known[lock]
 		return other != t && (other.stops(lock, mode) || o.holdsUp(other, t, lock) ||
-			(o.wantsBefore(other, t, lock, mode) || t.found[lock] && !other.yieldsAt(lock) && o.wantsBefore(other, t, lock, turnExclusive)) && other.goesBefore(t) && !o.isHeldUp(other))
+			(o.wantsBefore(other, t, lock, mode) || t.foundBusy(lock) && !other.yieldsAt(lock) && o.wantsBefore(other, t, lock, turnExclusive)) && other.goesBefore(t) && !o.isHeldUp(other))
 	})
 }
 

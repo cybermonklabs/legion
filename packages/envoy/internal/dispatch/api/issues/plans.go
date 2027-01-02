@@ -8,7 +8,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -89,30 +88,28 @@ func (s *Server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input core.PlanRecordInput, unchanged func(workflowstore.Plan) bool) {
-	gitHub := planGitHubReads{
-		archives: sync.OnceValues(func() (map[string]workflowstore.TaskArchive, error) {
-			return s.verifyTaskArchives(r.Context(), input.Archives)
-		}),
-		pulls: originalTaskPulls{},
-	}
+	gitHub := planGitHubReads{pulls: originalTaskPulls{}}
 	s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-		s.putIssuePlanUnderSchema(w, r, input, unchanged, gitHub)
+		s.putIssuePlanUnderSchema(w, r, input, unchanged, &gitHub)
 	})
 }
 
 type planGitHubReads struct {
-	archives func() (map[string]workflowstore.TaskArchive, error)
-	pulls    originalTaskPulls
+	checked    bool
+	initial    *workflowstore.Plan
+	archives   map[string]verifiedTaskArchive
+	archiveErr error
+	pulls      originalTaskPulls
 }
 
-func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request, input core.PlanRecordInput, unchanged func(workflowstore.Plan) bool, gitHub planGitHubReads) {
+func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request, input core.PlanRecordInput, unchanged func(workflowstore.Plan) bool, gitHub *planGitHubReads) {
 	key, planID := r.PathValue("key"), r.PathValue("id")
 	var actor model.Actor
 	ctx := r.Context()
 	var project string
 	var writer core.IssueWriter
 	var holder core.TaskPlanHolder
-	var archives map[string]workflowstore.TaskArchive
+	var archives map[string]verifiedTaskArchive
 	var pullReads taskPullReads
 	var pullReadErr error
 	document := input.Document()
@@ -187,16 +184,20 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			s.answerPlanDispositionReplay(w, r, s.Deps.Store.Pool, dispositionWrite, nil) {
 			return
 		}
-		archives, err = gitHub.archives()
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
 		current, err := workflowstore.NewestPlan(ctx, s.Deps.Store.Pool, key)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
+		if !gitHub.checked {
+			gitHub.checked, gitHub.initial = true, current
+			gitHub.archives, gitHub.archiveErr = s.verifyTaskArchives(ctx, key, current, input.Archives)
+		}
+		if gitHub.archiveErr != nil {
+			s.WriteHandlerError(w, r, gitHub.archiveErr)
+			return
+		}
+		archives = gitHub.archives
 		if err := s.bindPlanTaskIdentities(ctx, s.Deps.Store.Pool, key, document, tasks); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -205,7 +206,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		pullReads, pullReadErr = s.prepareTaskPullRequests(ctx, key, writer.CallerProject, tasks, gitHub.pulls, func(preview []workflowstore.PlanTask) {
+		pullReads, pullReadErr = s.prepareTaskPullRequests(ctx, key, writer.CallerProject, current, tasks, gitHub.pulls, func(preview []workflowstore.PlanTask) {
 			current.CarryTaskSlotKeys(planID, input.Source, input.Generation, preview)
 			_ = current.TransferTaskSlotKeys(preview, input.Transfers)
 		})
@@ -316,7 +317,48 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 	var reasons map[string]string
 	var passesOver bool
 	if taskForm {
-		if err := s.bindPlanTaskIdentities(ctx, tx, key, document, tasks); err != nil {
+		ownerPlan := previous != nil && previous.Source == workflowstore.PlanSourceOwner ||
+			input.Source != nil && *input.Source == workflowstore.PlanSourceOwner
+		if len(tasks) == 0 && len(input.Cancellations) != 0 && ownerPlan {
+			documentConflict := func() *apicode.Refused {
+				return core.Errorf(apicode.RunReportConflict,
+					"cancellation names document %s, and the selected plan uses %s", document.ArtifactID, previous.Document.ArtifactID)
+			}
+			initial := gitHub.initial
+			if (initial == nil) != (previous == nil) || initial != nil && (initial.ID != previous.ID ||
+				initial.Generation != previous.Generation || initial.Source != previous.Source ||
+				!reflect.DeepEqual(initial.Document, previous.Document)) {
+				err := core.Errorf(apicode.RunReportConflict, "the selected plan changed while its cancellation was being written")
+				if previous != nil && previous.Document != nil && previous.Document.ArtifactID != document.ArtifactID {
+					err = documentConflict()
+				}
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+			if !previous.TaskForm() || len(previous.Tasks) == 0 || previous.Source != workflowstore.PlanSourceOwner ||
+				input.Source == nil || *input.Source != workflowstore.PlanSourceOwner || previous.Document == nil {
+				core.WriteError(w, r, apicode.PlanInput, "an empty cancellation requires a selected authored plan with tasks")
+				return
+			}
+			if previous.ID != planID || input.Generation == nil || previous.Generation != *input.Generation {
+				s.WriteHandlerError(w, r, core.ErrReportStale)
+				return
+			}
+			if previous.Document.ArtifactID != document.ArtifactID {
+				s.WriteHandlerError(w, r, documentConflict())
+				return
+			}
+			if document.Version <= previous.Document.Version {
+				s.WriteHandlerError(w, r, core.Errorf(apicode.RunReportConflict,
+					"cancellation document %s version %d must be newer than the selected version %d",
+					document.ArtifactID, document.Version, previous.Document.Version))
+				return
+			}
+			if err := s.requireAuthoredCancellation(ctx, tx, key, previous, document); err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+		} else if err := s.bindPlanTaskIdentities(ctx, tx, key, document, tasks); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -584,7 +626,7 @@ type planSelection struct {
 	taskForm          bool
 	trees             *treelocks.Trees
 	reasons           map[string]string
-	archives          map[string]workflowstore.TaskArchive
+	archives          map[string]verifiedTaskArchive
 	pullReads         taskPullReads
 	carried           *workflowstore.TaskWorkflow
 	checkAttestations bool
@@ -618,7 +660,7 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 			return nil, nil, err
 		}
 	}
-	if err := guardRemovedTasks(ctx, tx, write.issue, write.previous, selected, write.reasons, write.archives); err != nil {
+	if err := guardRemovedTasks(ctx, tx, write.issue, write.previous, selected, write.reasons, write.archives, write.pullReads.removed); err != nil {
 		return nil, nil, err
 	}
 	appended, err := bindTaskPullRequests(ctx, tx, s.Deps.Events, selected, write.pullReads)

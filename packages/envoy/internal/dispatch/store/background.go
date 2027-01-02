@@ -22,8 +22,8 @@ import (
 // InBackground refuses each other name, since the counts could not tell which step it is.
 var BackgroundStepNames = []string{
 	"block-index", "check-states", "ci-head-records", "deleted-room", "delivery-sweep", "deploy-fan-out",
-	"deployed-event", "edit-notices", "event-cursor", "graph-repair", "issue-ask-repair", "item-blocks",
-	"item-windows", "link-read-parking", "meaning-graph-first-try", "meaning-vector-attach", "merge-bot-tell",
+	"deployed-event", "edit-notices", "event-cursor", "graph-repair", "graph-store-copy", "issue-ask-repair",
+	"item-blocks", "item-windows", "link-read-parking", "meaning-graph-first-try", "meaning-vector-attach", "merge-bot-tell",
 	"parent-pull-request-move", "parent-statuses", "project-order", "pull-request-close", "pull-request-heads",
 	"reference-excerpts", "references", "repository-branch", "role-copies", "search-windows", "settlement",
 	"staging-half-retirement", "stale-excerpts", "stored-attribution", "tester-wait-notices",
@@ -180,6 +180,11 @@ func (p *Pool) InBackground(ctx context.Context, step BackgroundStep) error {
 		pass.begin(step)
 	}
 	w := &turnWriter{pool: p, queue: p.turns, limits: p.TurnLimits(), options: BeginOptions{TxOptions: step.Options, Settings: step.Settings}, step: &stepWait{step: step, pass: pass}}
+	w.start = func(ctx context.Context, _ pgx.Tx) (context.Context, func(), error) {
+		bounded, end := context.WithCancelCause(ctx)
+		w.step.limit = &holdLimit{end: end}
+		return bounded, func() { end(nil) }, nil
+	}
 	w.opening = func(ctx context.Context, tx pgx.Tx) error { return step.Opening(ctx, tx, w.step.most) }
 	waiting := ctx
 	if step.Wait > 0 {
