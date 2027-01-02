@@ -45,7 +45,7 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 		}
 		var restarted bool
 		if err := tx.QueryRow(ctx, `select exists (
-			select 1 from claims where project = $1 and issue = $2 and last_start_row > $3)
+			select 1 from claims where project = $1 and issue = $2 and greatest(last_start_row, task_start_row) > $3)
 			or exists (select 1 from outbox where issue = $2 and id > $3 and kind = 'supervise'
 			and payload->>'op' = 'start' and (coalesce((payload->>'checkLook')::bigint, 0) > 0
 				or coalesce((payload->>'retroRun')::bigint, 0) > 0 or coalesce((payload->>'retroWake')::boolean, false)))`,
