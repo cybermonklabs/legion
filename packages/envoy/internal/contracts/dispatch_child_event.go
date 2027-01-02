@@ -33,7 +33,7 @@ func IsDispatchResultEvent(kind string) bool {
 // the session that it reached.
 func DispatchReceiptEventTypes() []string {
 	return []string{
-		"comment.delivery", "comment.accepted", "comment.withdrawn", "message.delivery", "message.accepted", "message.withdrawn",
+		"comment.delivery", "comment.accepted", "comment.withdrawn", "comment.written", "message.delivery", "message.accepted", "message.withdrawn",
 	}
 }
 

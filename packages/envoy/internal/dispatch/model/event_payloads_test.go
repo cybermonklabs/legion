@@ -277,3 +277,39 @@ func recordedJSON(t *testing.T, raw []byte) any {
 	}
 	return value
 }
+
+// TestAnEventThatNamesADeliverysSessionIsAReceipt reads every recorded payload: the types that name a delivery's target and the
+// session that it reached are the ones that Dispatch and the listener withhold from a reader who may not see that session.
+func TestAnEventThatNamesADeliverysSessionIsAReceipt(t *testing.T) {
+	t.Parallel()
+	files, err := filepath.Glob("testdata/event_payloads/*.*.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorded, named := map[string]bool{}, map[string]bool{}
+	for _, file := range files {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var event struct {
+			Type    string                     `json:"type"`
+			Payload map[string]json.RawMessage `json:"payload"`
+		}
+		if err := json.Unmarshal(raw, &event); err != nil {
+			t.Fatalf("read %s: %v", file, err)
+		}
+		recorded[event.Type] = true
+		if event.Payload["target"] != nil && event.Payload["session_id"] != nil {
+			named[event.Type] = true
+		}
+	}
+	for _, kind := range contracts.DispatchEventTypes {
+		if !recorded[kind] {
+			t.Errorf("%s has no recorded payload", kind)
+		}
+		if named[kind] != contracts.IsDispatchReceiptEvent(kind) {
+			t.Errorf("%s names a delivery's target and session: %t, and is a receipt: %t", kind, named[kind], contracts.IsDispatchReceiptEvent(kind))
+		}
+	}
+}
