@@ -19,6 +19,7 @@ import {
   useDialog,
   useMediaQuery,
 } from "../shell/useDialog";
+import { CardsBesideText } from "./card-stack";
 import {
   CommentsTab,
   type MarginComposer,
@@ -470,49 +471,51 @@ export function MarginSheet({
           !covered &&
           owner !== undefined &&
           visibleArtifact !== undefined ? (
-            <CommentsTab
-              actionFailures={actionFailures}
-              answeredAsksFailure={answeredAsksFailure}
-              answeredAsksPending={answeredAsksPending}
-              arriving={arriving}
-              artifactSlug={visibleArtifact.slug}
-              commentsError={commentsError}
-              commentsFetching={commentsFetching}
-              commentsPending={commentsPending}
-              decisions={decisions}
-              expandedThreadKey={selection.expandedThreadKey}
-              editingCommentId={selection.editingCommentId}
-              savingCommentEditId={selection.savingCommentEditId}
-              onEditingChange={actions.onEditingChange}
-              historicalAsks={historicalAsks}
-              hoveredItemId={selection.hoveredItemId}
-              hoveredMarkId={selection.hoveredMarkId}
-              isClosed={isClosed}
-              owner={owner}
-              markPlacements={placement.markPlacements}
-              blockPlacements={placement.blockPlacements}
-              needsYou={needsYou}
-              onAction={actions.onAction}
-              onEdit={actions.onEdit}
-              onRetryAction={actions.onRetryAction}
-              onRetryComments={actions.onRetryComments}
-              onSelectCard={(id, blockId) => {
-                threadCard.pressed(id);
-                onSelectCard(id, blockId);
-              }}
-              onToggleResolved={actions.onToggleResolved}
-              onToggleThread={(key) => {
-                threadCard.pressed(key);
-                actions.onToggleThread(key);
-              }}
-              pendingActions={pendingActions}
-              resolvedThreads={resolvedThreads}
-              foldedAskCount={foldedAskCount}
-              selectedItemId={selection.selectedItemId}
-              showResolved={selection.showResolved}
-              threads={threads}
-              viewerLogin={viewerLogin}
-            />
+            <CardsBesideText.Provider value={!compactSheet}>
+              <CommentsTab
+                actionFailures={actionFailures}
+                answeredAsksFailure={answeredAsksFailure}
+                answeredAsksPending={answeredAsksPending}
+                arriving={arriving}
+                artifactSlug={visibleArtifact.slug}
+                commentsError={commentsError}
+                commentsFetching={commentsFetching}
+                commentsPending={commentsPending}
+                decisions={decisions}
+                expandedThreadKey={selection.expandedThreadKey}
+                editingCommentId={selection.editingCommentId}
+                savingCommentEditId={selection.savingCommentEditId}
+                onEditingChange={actions.onEditingChange}
+                historicalAsks={historicalAsks}
+                hoveredItemId={selection.hoveredItemId}
+                hoveredMarkId={selection.hoveredMarkId}
+                isClosed={isClosed}
+                owner={owner}
+                markPlacements={placement.markPlacements}
+                blockPlacements={placement.blockPlacements}
+                needsYou={needsYou}
+                onAction={actions.onAction}
+                onEdit={actions.onEdit}
+                onRetryAction={actions.onRetryAction}
+                onRetryComments={actions.onRetryComments}
+                onSelectCard={(id, blockId) => {
+                  threadCard.pressed(id);
+                  onSelectCard(id, blockId);
+                }}
+                onToggleResolved={actions.onToggleResolved}
+                onToggleThread={(key) => {
+                  threadCard.pressed(key);
+                  actions.onToggleThread(key);
+                }}
+                pendingActions={pendingActions}
+                resolvedThreads={resolvedThreads}
+                foldedAskCount={foldedAskCount}
+                selectedItemId={selection.selectedItemId}
+                showResolved={selection.showResolved}
+                threads={threads}
+                viewerLogin={viewerLogin}
+              />
+            </CardsBesideText.Provider>
           ) : null}
         </SheetBody>
         <MarginThreadDialog

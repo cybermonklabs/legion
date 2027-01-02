@@ -262,6 +262,34 @@ for (const [width, height] of [
   });
 }
 
+// SLOW(>=2s): the document opens, and its sheet opens at four heights of the window.
+test("at 390 px the sheet opens where its list ends just below the text's own place, and its card stands at the top of the list", async ({
+  page,
+}) => {
+  const { key, suggestion } = await seedSuggestion(
+    `${"A line above.\n\n".repeat(8)}The port closes early.\n`,
+    ["early", "at noon"]
+  );
+  const width = 390;
+  const tall = 1_200;
+  await page.setViewportSize({ height: tall, width });
+  await page.goto(buildIssuePath({ key, kind: "spec" }));
+  const list = page.getByRole("region", { name: "Anchored comments" });
+  const card = marginCard(page, suggestion.id);
+  const topOf = (one: Locator) => one.evaluate((element) => element.getBoundingClientRect().top);
+  await setSheet(page, "iphone", true);
+  await expect(card).toBeVisible();
+  const text = documentEditor(page).getByText("early", { exact: true });
+  const meeting = Math.floor((await topOf(text)) + tall - (await topOf(list)));
+  for (const above of [1, 3, 5]) {
+    await setSheet(page, "iphone", false);
+    await page.setViewportSize({ height: meeting - above, width });
+    await setSheet(page, "iphone", true);
+    await expect(card.getByRole("button", ACCEPT)).toBeVisible();
+    expect((await topOf(card)) - (await topOf(list))).toBe(0);
+  }
+});
+
 // SLOW(>=2s): the document opens, and an accept changes it.
 test("two spaces that become one stand on the card as signs, and the accept leaves one space", async ({
   page,
