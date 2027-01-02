@@ -992,16 +992,17 @@ type reportCount struct {
 	unsent, unanswered int
 	unknown            string
 	late               string // The keys of the reports that the state names as late.
+	authorityRefused   string
 }
 
-func (m *manager) countReports() (count reportCount, late []shimwire.LauncherLateReport) {
+func (m *manager) countReports() (count reportCount, late []shimwire.LauncherLateReport, refused []shimwire.LauncherReportAuthorityRefusal) {
 	unsent, err := m.unsentReports()
 	if err != nil {
-		return reportCount{unknown: err.Error()}, nil
+		return reportCount{unknown: err.Error()}, nil, nil
 	}
 	waits, err := m.unsentWaits()
 	if err != nil {
-		return reportCount{unknown: err.Error()}, nil
+		return reportCount{unknown: err.Error()}, nil, nil
 	}
 	count.unsent = len(unsent)
 	m.mu.Lock()
@@ -1015,13 +1016,20 @@ func (m *manager) countReports() (count reportCount, late []shimwire.LauncherLat
 		if m.unanswered(report.Key) {
 			count.unanswered++
 		}
-		if failure := m.reportTries[report.Key]; failure != nil && time.Since(report.SavedAt) >= reportLateAfter {
+		failure := m.reportTries[report.Key]
+		if _, authorityRefused := errors.AsType[reportAuthorityRefused](failure); authorityRefused {
+			count.authorityRefused += report.Key + " "
+			refused = append(refused, shimwire.LauncherReportAuthorityRefusal{
+				Key: report.Key, Issue: report.Issue, Attempt: report.Attempt, Launch: report.Launch, BindingID: report.BindingID,
+			})
+		}
+		if failure != nil && time.Since(report.SavedAt) >= reportLateAfter {
 			count.late += report.Key + " "
 			late = append(late, shimwire.LauncherLateReport{Key: report.Key, Issue: report.Issue, Attempt: report.Attempt,
 				Launch: report.Launch, SavedAt: report.SavedAt, Why: failure.Error()})
 		}
 	}
-	return count, late
+	return count, late, refused
 }
 
 func (m *manager) watchReports(ctx context.Context) {
@@ -1029,7 +1037,7 @@ func (m *manager) watchReports(ctx context.Context) {
 		m.stateSend.Lock()
 		told := m.told
 		m.stateSend.Unlock()
-		if count, _ := m.countReports(); count != told {
+		if count, _, _ := m.countReports(); count != told {
 			_ = m.state()
 		}
 	}

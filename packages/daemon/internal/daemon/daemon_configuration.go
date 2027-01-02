@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fleetalert"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -166,6 +167,7 @@ type plan struct {
 	taskText                func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	reportTaskText          func(context.Context, supervise.Claim, supervise.Delivery) string
 	retireBoundReports      func(context.Context, supervise.Claim) (supervise.ReportRetirement, error)
+	reportWorkflows         dispatch.WorkflowSnapshotReader
 	readReportRetryStart    func(context.Context, supervise.Claim) (supervise.StartWork, error)
 	workingCopy             func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	treeClosable            func(ctx context.Context, c supervise.Claim) (bool, error)

@@ -533,6 +533,28 @@ func readLatestTaskLaunch(ctx context.Context, tx pgx.Tx, issue, task, attempt s
 		order by l.launch desc limit 1`, issue, task, attempt))
 }
 
+// TaskReportSender identifies the launch that saved a report and says whether a newer launch took over.
+func (s *Store) TaskReportSender(ctx context.Context, refused runtime.ReportAuthorityRefusal) (known, superseded bool, err error) {
+	type sender struct{ known, superseded bool }
+	found, err := ReadOnly(ctx, s.pool, "read the launch of a saved report", func(ctx context.Context, tx pgx.Tx) (sender, error) {
+		var found sender
+		err := tx.QueryRow(ctx, `with sender as (
+			select issue, task_key, attempt, launch, claim_token, process_generation from task_agent_launches
+			where issue = $1 and attempt = $2::uuid and launch = $3
+			  and binding_id = $4::uuid and claim_token = $5
+		)
+		select exists (select 1 from sender), exists (
+			select 1 from sender sent join task_agent_launches successor
+			  on successor.claim_token = sent.claim_token and successor.issue = sent.issue and successor.task_key = sent.task_key
+			where successor.session <> '' and successor.process_generation > 0
+			  and (successor.attempt = sent.attempt and successor.launch > sent.launch
+			    or successor.attempt <> sent.attempt and sent.process_generation > 0 and successor.process_generation > sent.process_generation)
+		)`, refused.Issue, refused.Attempt, refused.Launch, refused.BindingID, refused.Claim).Scan(&found.known, &found.superseded)
+		return found, err
+	})
+	return found.known, found.superseded, err
+}
+
 // TaskLaunchCanReleaseNotice locks the addressed launch until the outbox settles its notice.
 // The notice can move when the process ended or the launch retired and another launch took its process.
 func TaskLaunchCanReleaseNotice(ctx context.Context, tx pgx.Tx, sent SavedTaskLaunch) (bool, error) {

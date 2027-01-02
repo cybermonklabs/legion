@@ -484,6 +484,7 @@ const LauncherExitMissingCheckout = -3
 // saved and that have no final answer, and UnsentReportsUnknown is true when the launcher could not list them.
 // UnansweredReports counts those of them about which Dispatch has not said anything yet, and, when no agent runs, the
 // declared waits of its last launch of which the same is true.
+// ReportAuthorityRefusals identifies reports in UnsentReports whose latest reply said their sender lacks authority.
 type LauncherState struct {
 	Child                *LauncherChild `json:"child,omitempty"`
 	LastExit             *LauncherExit  `json:"lastExit,omitempty"`
@@ -491,7 +492,17 @@ type LauncherState struct {
 	UnansweredReports    int            `json:"unansweredReports,omitempty"`
 	UnsentReportsUnknown bool           `json:"unsentReportsUnknown,omitempty"`
 
-	LateReports []LauncherLateReport `json:"lateReports,omitempty"`
+	LateReports             []LauncherLateReport             `json:"lateReports,omitempty"`
+	ReportAuthorityRefusals []LauncherReportAuthorityRefusal `json:"reportAuthorityRefusals,omitempty"`
+}
+
+// LauncherReportAuthorityRefusal identifies an unsent report whose latest reply was Dispatch's refusal of its authority.
+type LauncherReportAuthorityRefusal struct {
+	Key       string `json:"key"`
+	Issue     string `json:"issue"`
+	Attempt   string `json:"attempt"`
+	Launch    uint64 `json:"launch"`
+	BindingID string `json:"bindingId"`
 }
 
 // LauncherLateReport is a report that the launcher still sends and that has no final answer 30 minutes after the

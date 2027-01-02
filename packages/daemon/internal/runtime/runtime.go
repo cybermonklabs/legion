@@ -426,8 +426,14 @@ type UnsentReportReader interface {
 // has one reason for each launcher whose reports are not in Count. It is empty again UnknownReportsBound after the
 // last moment at which a launcher of the pod could still tell.
 type UnsentReports struct {
-	Count   int
-	Unknown []string
+	Count             int
+	Unknown           []string
+	AuthorityRefusals []ReportAuthorityRefusal
+}
+
+type ReportAuthorityRefusal struct {
+	Claim claim.Token
+	shimwire.LauncherReportAuthorityRefusal
 }
 
 // Keeps says why the pod must stay for its reports, or nothing.

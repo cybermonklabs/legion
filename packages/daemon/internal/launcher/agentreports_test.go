@@ -286,12 +286,13 @@ func TestWhatAnAnswerMeansForTheReportAndForTheNextStart(t *testing.T) {
 		login             func(http.ResponseWriter)
 		answer            func(http.ResponseWriter, *http.Request)
 		final, holds, out bool
+		authorityRefused  bool
 		says              string // In the reason that the architect hears.
 	}{
 		"a receipt":              {answer: answers(http.StatusOK, receiptOfLeft), final: true},
 		"a late receipt":         {answer: answers(http.StatusOK, `{"id":"receipt-1","status":"historical"}`), final: true},
 		"a refusal":              {answer: answers(http.StatusConflict, fmt.Sprintf(refusedByDispatch, "RUN_REPORT_CONFLICT")), final: true},
-		"no right to the launch": {answer: answers(http.StatusForbidden, fmt.Sprintf(refusedByDispatch, "RUN_REPORT_FORBIDDEN"))},
+		"no right to the launch": {answer: unnamed(http.StatusForbidden, fmt.Sprintf(refusedByDispatch, "RUN_REPORT_FORBIDDEN")), authorityRefused: true, says: "403 RUN_REPORT_FORBIDDEN"},
 		"no identity of the pull request": {answer: answers(http.StatusServiceUnavailable, `{"code":"RUN_REPORT_PULL_IDENTITY_UNAVAILABLE","error":"Dispatch cannot confirm the identity of o/r#999999 yet: no event."}`),
 			says: "503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE: Dispatch cannot confirm the identity of o/r#999999 yet"},
 		"a receipt that names no key":       {answer: unnamed(http.StatusOK, receiptOfLeft), holds: true},
@@ -303,6 +304,14 @@ func TestWhatAnAnswerMeansForTheReportAndForTheNextStart(t *testing.T) {
 		"the login was released":            {login: refusesLogin(http.StatusBadRequest, `{"error":"invalid_grant","error_description":"The grant is invalid."}`)},
 		"the login ran out": {login: refusesLogin(http.StatusBadRequest,
 			`{"error":"invalid_grant","error_description":"pod_session_not_registered: no registration."}`), out: true},
+
+		"a coded refusal that echoes the key":        {answer: answers(http.StatusForbidden, fmt.Sprintf(refusedByDispatch, "RUN_REPORT_FORBIDDEN")), authorityRefused: true, says: "403 RUN_REPORT_FORBIDDEN"},
+		"the request timed out":                      {answer: unnamed(http.StatusRequestTimeout, ""), holds: true},
+		"Dispatch limited requests":                  {answer: unnamed(http.StatusTooManyRequests, ""), holds: true},
+		"a forbidden answer without a code":          {answer: unnamed(http.StatusForbidden, `{"error":"forbidden"}`), holds: true},
+		"a forbidden answer with only an echoed key": {answer: answers(http.StatusForbidden, `{"error":"forbidden"}`), holds: true},
+		"Dispatch cannot find the report":            {answer: unnamed(http.StatusNotFound, fmt.Sprintf(refusedByDispatch, "RUN_REPORT_NOT_FOUND"))},
+		"a different coded refusal":                  {answer: unnamed(http.StatusForbidden, fmt.Sprintf(refusedByDispatch, "OTHER_CODE"))},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -332,8 +341,16 @@ func TestWhatAnAnswerMeansForTheReportAndForTheNextStart(t *testing.T) {
 			if tc.holds {
 				unanswered = 1
 			}
-			if count, late := m.countReports(); count.unsent != waiting || count.unanswered != unanswered || count.unknown != "" || len(late) != waiting || waiting > 0 && (late[0].Why == "" || !strings.Contains(late[0].Why, tc.says)) {
+			count, late, refused := m.countReports()
+			if count.unsent != waiting || count.unanswered != unanswered || count.unknown != "" || len(late) != waiting || waiting > 0 && (late[0].Why == "" || !strings.Contains(late[0].Why, tc.says)) {
 				t.Errorf("the launcher counts %+v reports that wait and names %+v as late, want %d with the reason %q, and %d without an answer", count, late, waiting, tc.says, unanswered)
+			}
+			var expected []shimwire.LauncherReportAuthorityRefusal
+			if tc.authorityRefused {
+				expected = []shimwire.LauncherReportAuthorityRefusal{{Key: "r1", Issue: "LEG-7", Attempt: "a1", Launch: 1, BindingID: "b"}}
+			}
+			if !slices.Equal(refused, expected) {
+				t.Errorf("the launcher names authority refusals %+v, want %+v", refused, expected)
 			}
 		})
 	}
@@ -442,7 +459,7 @@ func TestTheLauncherOfAPaneSendsWithTheLoginOfItsPaneBeforeTheNextRun(t *testing
 	_, command, _, _, _ := agentOrder(t)
 	command.Env = []string{"XDG_STATE_HOME=" + filepath.Join(m.cfg.StateHome, m.role)}
 	m.cfg.StateHome = t.TempDir()
-	if count, _ := m.countReports(); count.unsent != 0 {
+	if count, _, _ := m.countReports(); count.unsent != 0 {
 		t.Fatalf("the launcher counts %+v before it knows where the agent keeps its files", count)
 	}
 	stopped := make(chan struct{})
@@ -450,7 +467,7 @@ func TestTheLauncherOfAPaneSendsWithTheLoginOfItsPaneBeforeTheNextRun(t *testing
 	if result := m.start(t.Context(), command, startMark{stopped: stopped}); !strings.Contains(result.WaitsFor, "DISPATCH_TOKEN_FILE") || len(board.reports()) != 0 {
 		t.Errorf("the start answered %+v and Dispatch got %q, want a wait that names the login", result, board.reports())
 	}
-	if count, _ := m.countReports(); count.unsent != 1 {
+	if count, _, _ := m.countReports(); count.unsent != 1 {
 		t.Errorf("the launcher counts %+v, want the report that waits", count)
 	}
 	m.takeReports(nil)
@@ -539,7 +556,7 @@ func TestTheStateNamesAReportThatWaitsForThirtyMinutes(t *testing.T) {
 				}
 				check := func(age time.Duration, want []shimwire.LauncherLateReport) reportCount {
 					t.Helper()
-					count, late := m.countReports()
+					count, late, _ := m.countReports()
 					if count.unsent != tc.unsent || count.unanswered != tc.unanswered || count.unknown != "" || !slices.Equal(late, want) {
 						t.Fatalf("at %v the launcher counts %+v and names %+v, want %d unsent, %d unanswered and %+v late",
 							age, count, late, tc.unsent, tc.unanswered, want)
@@ -611,8 +628,71 @@ func TestANewPodSendsNoReportOfTheOldOne(t *testing.T) {
 	if got := board.reports(); len(got) != 0 {
 		t.Errorf("Dispatch got %q from a pod that has no login of the run that saved it", got)
 	}
-	if count, late := m.countReports(); count != (reportCount{}) || len(late) != 0 {
+	if count, late, _ := m.countReports(); count != (reportCount{}) || len(late) != 0 {
 		t.Errorf("the launcher counts %+v and names %+v as late, want no report that waits", count, late)
+	}
+	request := filepath.Join(m.stateHome(), agentSavedDir, "r1"+launcherwire.SavedRequestSuffix)
+	if kept, err := os.ReadFile(request); err != nil || string(kept) != leftReport {
+		t.Errorf("the replacement's disk holds %q (%v), want the original saved report", kept, err)
+	}
+}
+
+func TestANewPodRunLeavesAReportThatDispatchCannotTakeYet(t *testing.T) {
+	t.Parallel()
+	board := newReportBoard(t)
+	board.answersWith(answers(http.StatusServiceUnavailable, `{"code":"RUN_REPORT_PULL_IDENTITY_UNAVAILABLE"}`))
+	m := managerWithReport(t, board.podWithLogin(t))
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+
+	if why := m.waitForReports(ctx, startMark{}); why != "" {
+		t.Fatalf("the successor waits: %s, want it to start after Dispatch answered", why)
+	}
+	m.takeReports(nil)
+	if count, _, _ := m.countReports(); count.unsent != 1 || count.unanswered != 0 {
+		t.Fatalf("the launcher counts %+v before a successor takes over, want one report that still holds the pod", count)
+	}
+
+	login, err := m.dispatchLogin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := &AgentLogin{keyDir: roleKeyDirOf(m.cfg, m.role), login: login}
+	if err := next.writeDispatchLogin(); err != nil {
+		t.Fatal(err)
+	}
+	if count, late, _ := m.countReports(); count != (reportCount{}) || len(late) != 0 {
+		t.Fatalf("the launcher counts %+v and names %+v as late after the next run took over, want no report that holds the pod", count, late)
+	}
+	before := board.reports()
+	m.sendReports(ctx)
+	testwait.Eventually(t, "the successor's sender has nothing to send", func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.sender == nil
+	})
+	if got := board.reports(); len(before) == 0 || !slices.Equal(got, before) {
+		t.Errorf("Dispatch got %q before the new login and %q after it, want no resend with the successor's login", before, got)
+	}
+	request := filepath.Join(m.stateHome(), agentSavedDir, "r1"+launcherwire.SavedRequestSuffix)
+	if kept, err := os.ReadFile(request); err != nil || string(kept) != leftReport {
+		t.Errorf("the successor's disk holds %q (%v), want the original saved report", kept, err)
+	}
+}
+
+func TestAnUnreadableReportHoldsNeitherThePodNorTheNextStart(t *testing.T) {
+	t.Parallel()
+	board := newReportBoard(t)
+	m := managerWithReport(t, board.podWithLogin(t))
+	file := filepath.Join(m.stateHome(), agentSavedDir, "r1"+launcherwire.SavedRequestSuffix)
+	if err := os.WriteFile(file, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if count, late, refused := m.countReports(); count != (reportCount{}) || len(late) != 0 || len(refused) != 0 {
+		t.Errorf("the launcher counts %+v, names %+v as late and %+v as refused with an unreadable file, want no report that holds the pod", count, late, refused)
+	}
+	if why := m.undecidedReport(); why != "" {
+		t.Errorf("the successor waits: %s, want it to start with an unreadable file", why)
 	}
 }
 
@@ -654,7 +734,7 @@ func TestAWaitThatTheLastAgentLeftGoesToDispatchAndHoldsNoStart(t *testing.T) {
 	if len(sessions) < 2 || sessions[0] != "s" || sessions[1] != "ses-1" {
 		t.Errorf("the launcher logged in as the sessions %q, want first the one of the report and then the one of the wait", sessions)
 	}
-	if count, late := m.countReports(); count != (reportCount{unanswered: 1}) || len(late) != 0 {
+	if count, late, _ := m.countReports(); count != (reportCount{unanswered: 1}) || len(late) != 0 {
 		t.Errorf("the launcher counts %+v and names %+v as late, want a wait that holds its launch open and no pod", count, late)
 	}
 	m.takeReports(nil)

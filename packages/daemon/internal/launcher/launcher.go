@@ -1062,7 +1062,7 @@ func (m *manager) state() error {
 	if login != nil {
 		state.Child.AgentSecrets, state.Child.ProcessKey = login.Identity(), login.ProcessKey()
 	}
-	m.told, state.LateReports = m.countReports()
+	m.told, state.LateReports, state.ReportAuthorityRefusals = m.countReports()
 	if m.told.unknown != "" {
 		m.logf("launcher: nobody knows how many reports of role %s wait on the disk: %s", m.role, m.told.unknown)
 	}
