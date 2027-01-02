@@ -1,4 +1,4 @@
-Fault: launch a merger for an unnamed delivery
+Fault: Launch a merger for an unnamed delivery
 Expect: an unnamed delivery launched a merger
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
 --- a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go

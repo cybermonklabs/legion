@@ -1,4 +1,4 @@
-Fault: let its ordinary consumer start on ready but undelivered work
+Fault: Let A's ordinary consumer start on ready but undelivered work
 Expect: N started on ready but undelivered work
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
 --- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go

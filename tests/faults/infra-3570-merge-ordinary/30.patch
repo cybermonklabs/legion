@@ -1,4 +1,4 @@
-Fault: open E's pull request without the join of its inputs
+Fault: Open E's pull request before it joins its inputs
 Expect: E's pull request opened without the joined commit of d
 diff --git a/packages/daemon/internal/daemon/task_launch_brief.go b/packages/daemon/internal/daemon/task_launch_brief.go
 --- a/packages/daemon/internal/daemon/task_launch_brief.go

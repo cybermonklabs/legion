@@ -1,4 +1,4 @@
-Fault: Block either unchanged result on a protected write (merge task result)
+Fault: Block the merge task's unchanged result on a protected write
 Expect: from-deliver did not start on the named deliver result without further delivery
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
 --- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go

@@ -1,4 +1,4 @@
-Fault: Block either unchanged result on a protected write (producer result)
+Fault: Block the producer's unchanged result on a protected write
 Expect: from-work did not start on the named work result without further delivery
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
 --- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go

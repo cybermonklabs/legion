@@ -411,6 +411,14 @@ _PARTS = {
         ["managing_close"],
         check = _SKIPS_CHECK,
     ),
+    "merge_ordinary_close_test": _part(
+        ["merge_ordinary_close"],
+        check = _SKIPS_CHECK,
+    ),
+    "merge_ordinary_test": _part(
+        ["merge_ordinary"],
+        check = _SKIPS_CHECK,
+    ),
     "no_database_test": _part(["no_database"], **_NO_DATABASE),
     "one_source_test": _part(
         ["one_source"],

@@ -1,4 +1,4 @@
-Fault: open a pull request for empty work
+Fault: Open a pull request for empty work
 Expect: unchanged work opened a pull request
 diff --git a/packages/daemon/internal/daemon/task_launch_brief.go b/packages/daemon/internal/daemon/task_launch_brief.go
 --- a/packages/daemon/internal/daemon/task_launch_brief.go

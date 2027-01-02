@@ -1,4 +1,4 @@
-Fault: Close the two-merge issue with one result missing
+Fault: Count A's post-merge pass toward B's delivery
 Expect: B's delivery did not stay unsettled with only A's post-merge pass
 diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/issue_close.go b/packages/envoy/internal/dispatch/api/core/checkkit/issue_close.go
 --- a/packages/envoy/internal/dispatch/api/core/checkkit/issue_close.go
