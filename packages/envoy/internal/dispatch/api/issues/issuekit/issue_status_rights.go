@@ -333,6 +333,9 @@ func parentWriteRefusal(step core.IssueWriteStep) error {
 }
 
 func refuseAgentStatus(ctx context.Context, q core.Queryer, step core.IssueWriteStep, status string, before, after core.ChildStatusScope, session string) error {
+	if status != "done" && defersOrCloses(status) && before.Architect && after.Architect {
+		return nil
+	}
 	if status != "todo" {
 		return core.StatusWriteRefusal(fmt.Sprintf("%s stays %s: only a person or the project's controller can move it to %s.", step.Key, step.StatusBefore, status))
 	}
