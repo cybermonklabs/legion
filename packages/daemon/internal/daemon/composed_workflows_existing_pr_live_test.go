@@ -62,21 +62,24 @@ func composedExistingPullRequest(t *testing.T) {
 	bump := r.botPull("deps/x")
 	authored := r.issueFor(bump, "Bump x to its next release")
 	bump.issue = authored.Key
-	steps := map[string]any{"id": "t", "steps": []string{"reviewer", "acceptance:owner"}, "repository": composedSourceRepo, "pull_request": bump.number}
-	if status, answer := r.selectOwnerPlan("authored-plan", authored.Key, f.document(authored.Key, "t"), steps); status != http.StatusOK {
-		t.Fatalf("Dispatch refused the owner's plan of one task that names %s#%d with the steps reviewer and acceptance:owner and no implementer: HTTP %d %s",
-			composedSourceRepo, bump.number, status, answer)
-	}
+	review := composedTaskAs("review", "reviewer")
+	review["repository"], review["pull_request"], review["merges"] = composedSourceRepo, bump.number, true
+	accept := composedTaskAs(composedReviewOwner, "acceptance", "review")
+	accept["agent"], accept["attests"] = "owner", []string{"review"}
+	authoredStatus, authoredAnswer := r.selectOwnerPlan("authored-plan", authored.Key, f.document(authored.Key, "review", composedReviewOwner), review, accept)
 
 	fix := f.issue(f.home, "Fix y through the contributor repository", "backlog", "")
 	person := r.openPull(f.gitHome, composedSourceRepo, "fix/y", existingPerson())
 	person.issue = fix.Key
 	f.home.patch(fix.Key, asPerson, map[string]any{"external_links": []map[string]string{{"url": existingPullURL(composedSourceRepo, person.number)}}})
 	r.observe(f.gitHome, composedSourceRepo, 81, "opened", person, existingPerson())
-	work := map[string]any{"id": "u", "steps": []string{"implementer", "reviewer", "acceptance:owner"}}
-	if status, answer := r.selectOwnerPlan("contributor-plan", fix.Key, f.document(fix.Key, "u"), work); status != http.StatusOK {
-		t.Fatalf("UNKNOWN: Dispatch refused the plan of one task with the steps implementer, reviewer and acceptance:owner: HTTP %d %s", status, answer)
-	}
+	work := composedOutsideTask("work")
+	work["repository"] = existingContributorRepo
+	check := composedTaskAs("review", "reviewer", "work")
+	check["attests"] = []string{"work"}
+	owned := composedTaskAs(composedReviewOwner, "acceptance", "review")
+	owned["agent"], owned["attests"] = "owner", []string{"review"}
+	contributorStatus, contributorAnswer := r.selectOwnerPlan("contributor-plan", fix.Key, f.document(fix.Key, "work", "review", composedReviewOwner), work, check, owned)
 
 	second := r.botPull("deps/y")
 	delivered := r.issueFor(second, "Bump y to its next release")
@@ -96,38 +99,62 @@ func composedExistingPullRequest(t *testing.T) {
 	for _, key := range []string{authored.Key, delivered.Key, moved.Key} {
 		owners[key] = r.ownerPrompts(key)
 	}
-	for _, pull := range []composedPull{second, third} {
-		r.requireDefaultStart(pull)
-	}
 
-	r.requireAttributed(person)
-	reviewer := r.check(authored.Key, claim.RoleReviewer, "review", composedSourceRepo, bump, true)
-	r.requireContributorRound(fix.Key, person)
-
-	var accepted []report.Receipt
-	for _, pull := range []composedPull{second, third} {
-		tester := r.check(pull.issue, claim.RoleTester, "tester", composedSourceRepo, pull, true)
-		technical := r.check(pull.issue, claim.RoleReviewer, "reviewer", composedSourceRepo, pull, true)
-		if tester.Session == technical.Session {
-			t.Fatalf("the default run of %s took its test and review from one session %s", pull.issue, tester.Session)
+	r.flow(t, "authored-plan", func(t *testing.T) {
+		if authoredStatus != http.StatusOK {
+			t.Fatalf("Dispatch refused the owner's plan of a review and an owner acceptance with no implementer: HTTP %d %s", authoredStatus, authoredAnswer)
 		}
-		accepted = append(accepted, r.accept(pull, "acceptance", owners[pull.issue], true))
-	}
-	ownerPass := r.accept(bump, composedReviewOwner, owners[authored.Key], false)
-	if ownerPass.Session == reviewer.Session {
-		t.Fatalf("the owner's acceptance of %s came from the reviewer's session %s", authored.Key, reviewer.Session)
-	}
+		reviewer := r.check(authored.Key, claim.RoleReviewer, "review", composedSourceRepo, bump, true)
+		ownerPass := r.accept(bump, composedReviewOwner, owners[authored.Key], false)
+		if ownerPass.Session == reviewer.Session {
+			t.Fatalf("the owner's acceptance of %s came from the reviewer's session %s", authored.Key, reviewer.Session)
+		}
+		r.requireDelivery(bump, "review", reviewer, f.landDeliveryPull(r.listener, "authored-merge", bump, true), ownerPass.Run)
+		r.requireNoWriter(authored.Key, claim.RolePlanner, claim.RoleImplementer)
+	})
 
-	later := r.push(third)
-	f.landDeliveryPull(r.listener, "later-head-merge", later, true)
-	r.requireDelivery(bump, "review", reviewer, f.landDeliveryPull(r.listener, "authored-merge", bump, true), ownerPass.Run)
-	r.requireDelivery(second, "acceptance", accepted[0], f.landDeliveryPull(r.listener, "default-merge", second, true))
-	r.requireNothingDelivered(later)
+	r.flow(t, "person-pull", func(t *testing.T) {
+		if contributorStatus != http.StatusOK {
+			t.Fatalf("UNKNOWN: Dispatch refused the plan of an implementer, a reviewer and the owner's acceptance: HTTP %d %s", contributorStatus, contributorAnswer)
+		}
+		r.requireAttributed(person)
+		r.requireContributorRound(fix.Key, person)
+	})
 
-	r.requireNoWriter(authored.Key, claim.RolePlanner, claim.RoleImplementer)
-	r.requireNoWriter(delivered.Key, claim.RolePlanner, claim.RoleImplementer)
-	r.requireNoWriter(moved.Key, claim.RolePlanner, claim.RoleImplementer)
-	f.finish(r.starts, r.reports)
+	r.flow(t, "default-run", func(t *testing.T) {
+		for _, pull := range []composedPull{second, third} {
+			r.requireDefaultStart(pull)
+		}
+		var accepted []report.Receipt
+		for _, pull := range []composedPull{second, third} {
+			tester := r.check(pull.issue, claim.RoleTester, "tester", composedSourceRepo, pull, true)
+			technical := r.check(pull.issue, claim.RoleReviewer, "reviewer", composedSourceRepo, pull, true)
+			if tester.Session == technical.Session {
+				t.Fatalf("the default run of %s took its test and review from one session %s", pull.issue, tester.Session)
+			}
+			accepted = append(accepted, r.accept(pull, "acceptance", owners[pull.issue], true))
+		}
+		later := r.push(third)
+		f.landDeliveryPull(r.listener, "later-head-merge", later, true)
+		r.requireDelivery(second, "acceptance", accepted[0], f.landDeliveryPull(r.listener, "default-merge", second, true))
+		r.requireNothingDelivered(later)
+		r.requireNoWriter(delivered.Key, claim.RolePlanner, claim.RoleImplementer)
+		r.requireNoWriter(moved.Key, claim.RolePlanner, claim.RoleImplementer)
+	})
+
+	if !t.Failed() {
+		f.finish(r.starts, r.reports)
+	}
+}
+
+func (r *existingRun) flow(t *testing.T, name string, body func(*testing.T)) {
+	t.Helper()
+	t.Run(name, func(t *testing.T) {
+		outer := r.t
+		r.t = t
+		defer func() { r.t = outer }()
+		body(t)
+	})
 }
 
 func (r *existingRun) botPull(branch string) composedPull {
