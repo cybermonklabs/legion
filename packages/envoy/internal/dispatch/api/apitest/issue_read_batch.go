@@ -48,7 +48,15 @@ func IsViewerResolve(statement string) bool {
 	return statement == access.VisibleProjectsSQL
 }
 
+// WithoutViewerResolve is WithoutViewerResolves for a request whose sight gate alone resolves the caller's viewer.
 func WithoutViewerResolve(t *testing.T, statements []string) []string {
+	t.Helper()
+	return WithoutViewerResolves(t, statements, 1)
+}
+
+// WithoutViewerResolves is statements without the reads that resolve the caller's viewer, which have to be want: the sight
+// gate's, and one in each snapshot whose rows the request lists.
+func WithoutViewerResolves(t *testing.T, statements []string, want int) []string {
 	t.Helper()
 	resolves := 0
 	for _, statement := range statements {
@@ -56,9 +64,9 @@ func WithoutViewerResolve(t *testing.T, statements []string) []string {
 			resolves++
 		}
 	}
-	if resolves != 1 {
-		t.Fatalf("the request resolved its caller's viewer %d times, want the sight gate's once:\n%s",
-			resolves, strings.Join(RoundTripLines(statements), "\n"))
+	if resolves != want {
+		t.Fatalf("the request resolved its caller's viewer %d times, want %d:\n%s",
+			resolves, want, strings.Join(RoundTripLines(statements), "\n"))
 	}
 	return slices.DeleteFunc(slices.Clone(statements), IsViewerResolve)
 }

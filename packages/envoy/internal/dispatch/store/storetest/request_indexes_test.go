@@ -345,6 +345,7 @@ func TestTheIndexCheckGivesAReasonForEachTextThatItSkips(t *testing.T) {
 		{"-- a comment; of its own line\nSET LOCAL lock_timeout = '1;s' -- and one at the end", []string{"set"}},
 		{"savepoint kept; set local statement_timeout = 5;", []string{"savepoint", "set"}},
 		{"fetch forward 500 from listed", []string{"fetch"}},
+		{"close listed", []string{"close"}},
 		{"/* only */ -- comments", []string{"no command"}},
 		{"-- a comment\nselect 1 -- and one at the end", nil},
 		{"set local statement_timeout = 5; select 1", nil},

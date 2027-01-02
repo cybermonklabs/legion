@@ -168,9 +168,9 @@ func searchesOf(ctx context.Context, tx pgx.Tx, statements []requestStatement, p
 	return planned, nil
 }
 
-// A fetch is among them because its cursor's query is judged where the cursor is declared.
+// A fetch and a close are among them because their cursor's query is judged where the cursor is declared.
 var sessionCommands = []string{
-	"set", "reset", "show", "lock", "notify", "listen", "unlisten", "savepoint", "release", "rollback", "fetch",
+	"set", "reset", "show", "lock", "notify", "listen", "unlisten", "savepoint", "release", "rollback", "fetch", "close",
 }
 
 var quotedOrComment = regexp.MustCompile(`(?s)'(?:[^']|'')*'|"(?:[^"]|"")*"|--[^\n]*|/\*.*?\*/`)

@@ -147,9 +147,9 @@ func measureSpeedCorpus(t *testing.T) speedReadings {
 		advancesUnread: countSpeedPage(t, corpus, "the same issues with the relation read taken out", factsWithoutAdvances(t), keys),
 		scanRead:       speedScanAllocs(t, corpus, keys, true),
 		scanUnread:     speedScanAllocs(t, corpus, keys, false),
-		pagedIssues:    countSpeedRequest(t, corpus, "the paged listing of every open issue", speedPagedListingTarget),
-		prioritiesFull: countSpeedRequest(t, corpus, speedPriorityFullName, "/api/v1/priorities"),
-		prioritiesLite: countSpeedRequest(t, corpus, "the priorities summary", "/api/v1/priorities?summary=true"),
+		pagedIssues:    countSpeedRequest(t, corpus, "the paged listing of every open issue", speedPagedListingTarget, 2),
+		prioritiesFull: countSpeedRequest(t, corpus, speedPriorityFullName, "/api/v1/priorities", 1),
+		prioritiesLite: countSpeedRequest(t, corpus, "the priorities summary", "/api/v1/priorities?summary=true", 1),
 	}
 	if read, unread := readings.advancesRead.Answered, readings.advancesUnread.Answered; read != unread+2 {
 		t.Fatalf("a run answers %.0f kinds of value with the advances relation read and %.0f without it, want the relation's two more", read, unread)
@@ -442,7 +442,7 @@ func (w speedRequestWork) total(generic bool) apitest.SpeedWork {
 	return total
 }
 
-func countSpeedRequest(t *testing.T, corpus speedCorpusShape, name, target string) speedRequestWork {
+func countSpeedRequest(t *testing.T, corpus speedCorpusShape, name, target string, resolves int) speedRequestWork {
 	t.Helper()
 	ctx := context.Background()
 	corpus.trace.Take()
@@ -455,7 +455,7 @@ func countSpeedRequest(t *testing.T, corpus speedCorpusShape, name, target strin
 	for index, statement := range sent {
 		texts[index] = statement.Sql
 	}
-	apitest.WithoutViewerResolve(t, texts)
+	apitest.WithoutViewerResolves(t, texts, resolves)
 	connection, err := corpus.database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("take a connection to count %s: %v", name, err)

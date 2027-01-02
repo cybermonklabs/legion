@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"slices"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -14,13 +13,12 @@ import (
 
 // ReadSnapshot shares BEGIN and COMMIT round trips with its first and last batches. Where a request's
 // viewer is resolved in the snapshot (TransactionViewerSource), the first batch takes a round trip of
-// its own. TakeReadSnapshot keeps the connection until Release, including after Commit.
+// its own.
 type ReadSnapshot struct {
-	tx            *classedTx
-	conn          *pgxpool.Conn
-	release       func()
-	rollbackBound time.Duration
-	releaseOnEnd  bool
+	tx       *classedTx
+	conn     *pgxpool.Conn
+	release  func()
+	outlives bool
 }
 
 // ReadSnapshot opens and runs first in one exchange, then releases its connection on Commit or Rollback.
@@ -49,17 +47,20 @@ func (p *Pool) ReadSnapshot(ctx context.Context, first *pgx.Batch) (*ReadSnapsho
 }
 
 func (p *Pool) openReadSnapshot(ctx context.Context, first *pgx.Batch, classes []Class, viewer *viewerSettings, source TransactionViewerSource) (*ReadSnapshot, error) {
-	snapshot, err := p.takeReadSnapshot(ctx, AbortedStatementBound, "ReadSnapshot")
+	if err := p.conn.CheckContext(ctx, "ReadSnapshot"); err != nil {
+		return nil, err
+	}
+	conn, err := checkedConn(ctx, p.pgxFor(ctx))
 	if err != nil {
 		return nil, err
 	}
+	snapshot := &ReadSnapshot{conn: conn, release: poolguard.Hold(ctx)}
 	opened := false
 	defer func() {
 		if !opened {
 			snapshot.Release(ctx)
 		}
 	}()
-	snapshot.releaseOnEnd = true
 	if err := snapshot.begin(ctx, first, classes, p.request, viewer, source); err != nil {
 		return nil, err
 	}
@@ -67,29 +68,8 @@ func (p *Pool) openReadSnapshot(ctx context.Context, first *pgx.Batch, classes [
 	return snapshot, nil
 }
 
-// TakeReadSnapshot takes and marks a checked connection without beginning a transaction.
-// Begin sends the opening batch; Commit ends the transaction but Release returns the connection.
-// A request pool refuses it.
-func (p *Pool) TakeReadSnapshot(ctx context.Context, rollbackBound time.Duration) (*ReadSnapshot, error) {
-	if err := p.guard(ctx); err != nil {
-		return nil, err
-	}
-	if err := p.refuseOnRequest("TakeReadSnapshot"); err != nil {
-		return nil, err
-	}
-	return p.takeReadSnapshot(ctx, rollbackBound, "TakeReadSnapshot")
-}
-
-func (p *Pool) takeReadSnapshot(ctx context.Context, rollbackBound time.Duration, method string) (*ReadSnapshot, error) {
-	if err := p.conn.CheckContext(ctx, method); err != nil {
-		return nil, err
-	}
-	conn, err := checkedConn(ctx, p.pgxFor(ctx))
-	if err != nil {
-		return nil, err
-	}
-	return &ReadSnapshot{conn: conn, release: poolguard.Hold(ctx), rollbackBound: rollbackBound}, nil
-}
+// HoldUntilRelease has Commit end only the transaction, so that the caller keeps the connection until Release.
+func (s *ReadSnapshot) HoldUntilRelease() { s.outlives = true }
 
 func prepareSnapshotBatch(ctx context.Context, first *pgx.Batch) (*pgx.Batch, []Class, error) {
 	if err := refuseBatchBegin(first); err != nil {
@@ -101,18 +81,6 @@ func prepareSnapshotBatch(ctx context.Context, first *pgx.Batch) (*pgx.Batch, []
 	}
 	classes, err := newSnapshotState().judgeBatch(copied)
 	return copied, classes, err
-}
-
-// Begin opens the Snapshot and runs first in the same exchange on its held connection.
-func (s *ReadSnapshot) Begin(ctx context.Context, first *pgx.Batch) error {
-	if s.conn == nil || s.tx != nil {
-		return pgx.ErrTxClosed
-	}
-	first, classes, err := prepareSnapshotBatch(ctx, first)
-	if err != nil {
-		return err
-	}
-	return s.begin(ctx, first, classes, nil, nil, nil)
 }
 
 func (s *ReadSnapshot) begin(ctx context.Context, first *pgx.Batch, classes []Class, request *requestPart, viewer *viewerSettings, source TransactionViewerSource) error {
@@ -165,7 +133,7 @@ func (s *ReadSnapshot) open(ctx context.Context, opening *pgx.Batch) error {
 
 var closedSnapshotTransaction = &classedTx{closed: true}
 
-// Tx is the snapshot's transaction, for a helper that takes one. Before Begin and after its end it answers
+// Tx is the snapshot's transaction, for a helper that takes one. After its end it answers
 // ErrTxClosed.
 func (s *ReadSnapshot) Tx() pgx.Tx {
 	if s.tx == nil {
@@ -186,7 +154,7 @@ func (s *ReadSnapshot) Commit(ctx context.Context, last *pgx.Batch) error {
 	if s.tx == nil {
 		return pgx.ErrTxClosed
 	}
-	if s.releaseOnEnd {
+	if !s.outlives {
 		defer s.Release(ctx)
 	}
 	if accesslog.ClientEnded(ctx) {
@@ -218,7 +186,7 @@ func (s *ReadSnapshot) Release(ctx context.Context) {
 		tx.state.end()
 		return
 	}
-	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.rollbackBound)
+	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), AbortedStatementBound)
 	defer cancel()
 	_ = tx.Rollback(rollback)
 }
