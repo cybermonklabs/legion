@@ -77,6 +77,8 @@ type Session struct {
 	TurnMode          string         `json:"turn_mode,omitempty"`
 	ReplyGrant        *ReplyGrant    `json:"reply_grant,omitempty"`
 	ReplyAddress      ReplyAddress   `json:"reply_address"`
+	Transport         string         `json:"transport,omitempty"`
+	Build             string         `json:"build,omitempty"`
 }
 
 // DirectSource is the reply address for a direct message. Publish and broker trade use Session.

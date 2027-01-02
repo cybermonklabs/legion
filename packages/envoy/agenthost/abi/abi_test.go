@@ -45,3 +45,37 @@ func TestTerminalReplyAddress(t *testing.T) {
 		t.Fatal("accepted a numeric reply_address")
 	}
 }
+
+func TestTerminalBuildAndTransport(t *testing.T) {
+	for _, tc := range []struct {
+		name, transport, build string
+		extra                  string
+	}{
+		{name: "older server"},
+		{name: "transport", transport: "relay", extra: `,"transport":"relay"`},
+		{name: "build", build: "legion@abcd", extra: `,"build":"legion@abcd"`},
+		{name: "both", transport: "relay", build: "legion@abcd", extra: `,"transport":"relay","build":"legion@abcd"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			view := abi.SessionView{
+				Session: "owner", Topics: []abi.Topic{}, Refused: []abi.TopicRefusal{},
+				Transport: tc.transport, Build: tc.build,
+			}
+			got, err := json.Marshal(view)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := `{"session":"owner","title":"","machine_id":"","dir":"","connected":false,"topics":[],"refused":[]` + tc.extra + `}`
+			if string(got) != want {
+				t.Fatalf("GET /session = %s, want %s", got, want)
+			}
+			var client agentsocket.Session
+			if err := json.Unmarshal(got, &client); err != nil {
+				t.Fatal(err)
+			}
+			if client.Transport != tc.transport || client.Build != tc.build || client.DirectSource() != view.Session {
+				t.Fatalf("client session = %+v", client)
+			}
+		})
+	}
+}

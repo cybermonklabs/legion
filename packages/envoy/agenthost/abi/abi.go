@@ -77,6 +77,8 @@ type SessionView struct {
 	Refused           []TopicRefusal `json:"refused"`
 	RegistrationError string         `json:"registration_error,omitempty"`
 	ReplyAddress      ReplyAddress   `json:"reply_address,omitzero"`
+	Transport         string         `json:"transport,omitempty"`
+	Build             string         `json:"build,omitempty"`
 }
 
 // ReplyAddress preserves whether a direct message uses the session, no address, or an alias.
