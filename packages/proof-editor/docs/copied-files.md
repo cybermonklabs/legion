@@ -421,6 +421,10 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
      `@legion/proof-editor/table-rows` exports those DOM-only helpers, the page size and the first page's attribute directly from `src/table-rows.ts`, without loading the editor modules.
      `src/dispatch-action-bar.ts` reads `frozenTableSelection` from `./table-frame-protection` before drawing or acting on a table selection, and refreshes its controls when a table freezes or thaws.
 
+106. `src/lib.ts` installs `proseFollowersPlugin` from `./prose-followers`, legion's own, right after `linkPreviewsPlugin` (86).
+     It puts `data-prose-marks-followers` on the editable when the view draws it, and `data-prose-follower` on each top-level block right after an hr or a heading of level 2 to 4, as node decorations, without changing document nodes.
+     `patches/@tailwindcss%2Ftypography@0.5.20.patch` reads both, so the typography rule for the block after an hr or a heading tests only the marked blocks of the editable, and an insertion in WebKit restyles only the blocks it touches.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

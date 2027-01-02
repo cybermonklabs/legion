@@ -1,5 +1,5 @@
-prosemirror-view 1.42.3 with five changes, each in both files the package loads. The first two are
-upstream commits that 1.43.0 carries. The other three are this repository's own, and no upstream
+prosemirror-view 1.42.3 with six changes, each in both files the package loads. The first two are
+upstream commits that 1.43.0 carries. The other four are this repository's own, and no upstream
 release replaces them.
 
 The focus handler of 1.42.9: upstream commit 2978d100a6, "Only sync selection on focus if it has
@@ -52,15 +52,40 @@ files, so `packages/proof-editor/src/transfers.ts` and `packages/proof-editor/sr
 read a paste or a drop as the view reads it, and paste a paste they put off as its event would
 have, without reaching into the view's private `input` field or `Dragging` or copying its code.
 
+The decoration set's build and its reading per child, this repository's own. Unpatched,
+`DecorationSet.create` offers each decoration to every child of a node to find those inside it, and
+checks each node decoration with `Fragment.findIndex`, which counts from the node's first child;
+`forChild`, which the view calls for each child of a node whenever it redraws that node, reads every
+decoration of the node to find the inline ones that reach into the child. So a node decoration on m
+of a document's n top-level blocks costs n × m steps to build and n × m steps at each redraw: with
+one on each of 4,392 blocks the build reads the decorations' positions and kinds 28,980,610 times,
+and in Chromium the 110 that `packages/proof-editor/src/prose-followers.ts` sets in the 4,392 blocks
+of `packages/dispatch/e2e/large-document-enter.e2e.ts` cost about 5 ms of each Enter. The patch
+sorts the decorations once, at the top, hands each child in order those that lie inside it, which
+stay sorted, and checks the node decorations in one walk over the children, so the build looks at
+each decoration a fixed number of times at each depth; each decoration that fails its check is
+still taken out of the list one at a time, as unpatched. A list with a missing entry, a position
+that is not a safe integer, or a decoration that ends before it starts takes the unpatched path
+unchanged, and a node decoration that starts outside its node goes to the unpatched check.
+`forChild` caches each set's inline decorations in their original order in a `WeakMap`. When
+their starts are ordered, it stops at the first that starts after the child. Otherwise it reads
+the whole cached list, preserving the order of ranges that tie after clipping. Once the list is
+built, a read pays nothing for node decorations. Inline decorations that cross children are
+still read for each later child. A set keeps and drops the same decorations as the unpatched
+package and calls `onRemove` in the same order. `mapInner` still uses `findIndex`.
+`packages/proof-editor/docs/upstream.md` names the rows of
+`packages/proof-editor/tests/decoration-set-cost.test.ts` that count this work.
+
 1.42.9 and later need prosemirror-model ^1.25.12, whose attribute check refuses Milkdown 7.22.1's
 image with no title, so the repository stays on 1.42.3 and takes these changes alone. On an upgrade
 to 1.43.0 or later, drop the focus and keydown changes, which that release carries. Keep the
 delayed selection sync until upstream holds an equivalent, keep the kept selection, adapted to the
 new release, until `packages/proof-editor/tests/key-reads-moved-caret.test.ts` passes without it,
-and keep the paste's and the drop's reads and the paste's export while the editor imports them.
+keep the paste's and the drop's reads and the paste's export while the editor imports them, and
+keep the decoration set's build and reading until upstream holds an equivalent.
 
 diff --git a/dist/index.cjs b/dist/index.cjs
-index 6ee53e1..17ee4f3 100644
+index 6ee53e1..7ac98b6 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
 @@ -2331,6 +2331,14 @@ function hasFocusAndSelection(view) {
@@ -168,7 +193,110 @@ index 6ee53e1..17ee4f3 100644
    }
  };
  handlers.blur = function (view, _event) {
-@@ -4378,10 +4399,13 @@ var DOMObserver = function () {
+@@ -3866,6 +3887,8 @@ var Decoration = function () {
+ }();
+ var none = [],
+   noSpec = {};
++var inlineLocals = new WeakMap();
++var emptyInlineLocals = { spans: none, ordered: true };
+ var DecorationSet = function () {
+   function DecorationSet(local, children) {
+     _classCallCheck(this, DecorationSet);
+@@ -3987,9 +4010,20 @@ var DecorationSet = function () {
+       }
+       var start = offset + 1,
+         end = start + node.content.size;
+-      for (var _i9 = 0; _i9 < this.local.length; _i9++) {
+-        var dec = this.local[_i9];
+-        if (dec.from < end && dec.to > start && dec.type instanceof InlineType) {
++      var cached = this.local.length ? inlineLocals.get(this) : emptyInlineLocals;
++      if (!cached) {
++        var spans = this.local.filter(function (dec) {
++          return dec.type instanceof InlineType;
++        });
++        var ordered = spans.every(function (dec, i) {
++          return i == 0 || Number(spans[i - 1].from) <= Number(dec.from);
++        });
++        inlineLocals.set(this, cached = { spans: spans, ordered: ordered });
++      }
++      var inline = cached.spans;
++      for (var _i9 = 0; _i9 < inline.length && (!cached.ordered || inline[_i9].from < end); _i9++) {
++        var dec = inline[_i9];
++        if ((cached.ordered || dec.from < end) && dec.to > start) {
+           var from = Math.max(start, dec.from) - start,
+             to = Math.min(end, dec.to) - start;
+           if (from < to) (local || (local = [])).push(dec.copy(from, to));
+@@ -4230,13 +4264,24 @@ function withoutNulls(array) {
+   return result;
+ }
+ function buildTree(spans, node, offset, options) {
++  if (!sweepable(spans)) return buildTreeByScan(spans, node, offset, options);
++  return buildSortedTree(spans.sort(byPos), node, offset, options);
++}
++function sweepable(spans) {
++  for (var i = 0; i < spans.length; i++) {
++    var span = spans[i];
++    if (!span || !Number.isSafeInteger(span.from) || !Number.isSafeInteger(span.to) || span.from > span.to) return false;
++  }
++  return true;
++}
++function buildTreeByScan(spans, node, offset, options) {
+   var children = [],
+     hasNulls = false;
+   node.forEach(function (childNode, localStart) {
+     var found = takeSpansForNode(spans, childNode, localStart + offset);
+     if (found) {
+       hasNulls = true;
+-      var subtree = buildTree(found, childNode, offset + localStart + 1, options);
++      var subtree = buildTreeByScan(found, childNode, offset + localStart + 1, options);
+       if (subtree != empty) children.push(localStart, localStart + childNode.nodeSize, subtree);
+     }
+   });
+@@ -4247,6 +4292,43 @@ function buildTree(spans, node, offset, options) {
+   }
+   return locals.length || children.length ? new DecorationSet(locals, children) : empty;
+ }
++function buildSortedTree(spans, node, offset, options) {
++  var children = [],
++    hasNulls = false,
++    next = 0;
++  node.forEach(function (childNode, localStart) {
++    var start = localStart + offset,
++      end = start + childNode.nodeSize,
++      found = null;
++    while (next < spans.length && (!spans[next] || spans[next].from <= start)) next++;
++    if (!childNode.isLeaf) for (var i = next; i < spans.length && spans[i].from < end; i++) if (spans[i].to < end) {
++      (found || (found = [])).push(spans[i]);
++      spans[i] = null;
++    }
++    if (found) {
++      hasNulls = true;
++      var subtree = buildSortedTree(found, childNode, offset + localStart + 1, options);
++      if (subtree != empty) children.push(localStart, localStart + childNode.nodeSize, subtree);
++    }
++  });
++  var locals = moveSpans(hasNulls ? withoutNulls(spans) : spans, -offset);
++  for (var i = 0, index = 0, pos = 0; i < locals.length; i++) {
++    var span = locals[i],
++      valid = void 0;
++    if (span.type instanceof NodeType && span.from >= 0 && span.from < node.content.size) {
++      while (pos + node.child(index).nodeSize <= span.from) pos += node.child(index++).nodeSize;
++      var child = node.child(index);
++      valid = pos == span.from && !child.isText && pos + child.nodeSize == span.to;
++    } else {
++      valid = span.type.valid(node, span);
++    }
++    if (!valid) {
++      if (options.onRemove) options.onRemove(span.spec);
++      locals.splice(i--, 1);
++    }
++  }
++  return locals.length || children.length ? new DecorationSet(locals, children) : empty;
++}
+ function byPos(a, b) {
+   return a.from - b.from || a.to - b.to;
+ }
+@@ -4378,10 +4460,13 @@ var DOMObserver = function () {
    }, {
      key: "forceFlush",
      value: function forceFlush() {
@@ -182,7 +310,7 @@ index 6ee53e1..17ee4f3 100644
        }
      }
    }, {
-@@ -5052,6 +5076,13 @@ function findDiff(a, b, pos, preferredPos, preferredSide) {
+@@ -5052,6 +5137,13 @@ function findDiff(a, b, pos, preferredPos, preferredSide) {
  }
  var __parseFromClipboard = parseFromClipboard;
  var __endComposition = endComposition;
@@ -196,7 +324,7 @@ index 6ee53e1..17ee4f3 100644
  var EditorView = function () {
    function EditorView(place, props) {
      var _this16 = this;
-@@ -5164,6 +5195,7 @@ var EditorView = function () {
+@@ -5164,6 +5256,7 @@ var EditorView = function () {
        if (updateSel) {
          this.domObserver.stop();
          var forceSelUpdate = updateDoc && (ie || chrome) && !this.composing && !prev.selection.empty && !state.selection.empty && selectionContextChanged(prev.selection, state.selection);
@@ -204,7 +332,7 @@ index 6ee53e1..17ee4f3 100644
          if (updateDoc) {
            var chromeKludge = chrome ? this.trackWrites = this.domSelectionRange().focusNode : null;
            if (this.composing) this.input.compositionNode = findCompositionNode(this);
-@@ -5175,7 +5207,9 @@ var EditorView = function () {
+@@ -5175,7 +5268,9 @@ var EditorView = function () {
            if (chromeKludge && (!this.trackWrites || !this.dom.contains(this.trackWrites))) forceSelUpdate = true;
          }
          var mouseDown = this.input.mouseDown;
@@ -215,7 +343,7 @@ index 6ee53e1..17ee4f3 100644
            selectionToDOM(this, forceSelUpdate);
          } else {
            syncNodeSelection(this, state.selection);
-@@ -5481,5 +5515,10 @@ function checkStateComponent(plugin) {
+@@ -5481,5 +5576,10 @@ function checkStateComponent(plugin) {
  exports.Decoration = Decoration;
  exports.DecorationSet = DecorationSet;
  exports.EditorView = EditorView;
@@ -227,7 +355,7 @@ index 6ee53e1..17ee4f3 100644
  exports.__parseFromClipboard = __parseFromClipboard;
 +exports.__prefersPlainPaste = __prefersPlainPaste;
 diff --git a/dist/index.d.cts b/dist/index.d.cts
-index 4fe007e..0e91939 100644
+index 4fe007e..614dea5 100644
 --- a/dist/index.d.cts
 +++ b/dist/index.d.cts
 @@ -1,4 +1,4 @@
@@ -279,7 +407,7 @@ index 4fe007e..0e91939 100644
 +
 +export { type DOMEventMap, Decoration, type DecorationAttrs, DecorationSet, type DecorationSource, type DirectEditorProps, type EditorProps, EditorView, type MarkView, type MarkViewConstructor, type NodeView, type NodeViewConstructor, type ViewMutationRecord, __capturesPasteAsText, __doPaste, __dragMoves, __draggedNode, __prefersPlainPaste };
 diff --git a/dist/index.d.ts b/dist/index.d.ts
-index 4fe007e..0e91939 100644
+index 4fe007e..614dea5 100644
 --- a/dist/index.d.ts
 +++ b/dist/index.d.ts
 @@ -1,4 +1,4 @@
@@ -331,7 +459,7 @@ index 4fe007e..0e91939 100644
 +
 +export { type DOMEventMap, Decoration, type DecorationAttrs, DecorationSet, type DecorationSource, type DirectEditorProps, type EditorProps, EditorView, type MarkView, type MarkViewConstructor, type NodeView, type NodeViewConstructor, type ViewMutationRecord, __capturesPasteAsText, __doPaste, __dragMoves, __draggedNode, __prefersPlainPaste };
 diff --git a/dist/index.js b/dist/index.js
-index 012237d..a250932 100644
+index 012237d..b0d7ecb 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -2408,6 +2408,19 @@ function hasFocusAndSelection(view) {
@@ -457,7 +585,113 @@ index 012237d..a250932 100644
      }
  };
  handlers.blur = (view, _event) => {
-@@ -4711,12 +4744,15 @@ class DOMObserver {
+@@ -4116,6 +4149,8 @@ class Decoration {
+     get widget() { return this.type instanceof WidgetType; }
+ }
+ const none = [], noSpec = {};
++const inlineLocals = new WeakMap;
++const emptyInlineLocals = { spans: none, ordered: true };
+ /**
+ A collection of [decorations](https://prosemirror.net/docs/ref/#view.Decoration), organized in such
+ a way that the drawing algorithm can efficiently use and compare
+@@ -4286,9 +4321,16 @@ class DecorationSet {
+                 break;
+             }
+         let start = offset + 1, end = start + node.content.size;
+-        for (let i = 0; i < this.local.length; i++) {
+-            let dec = this.local[i];
+-            if (dec.from < end && dec.to > start && (dec.type instanceof InlineType)) {
++        let cached = this.local.length ? inlineLocals.get(this) : emptyInlineLocals;
++        if (!cached) {
++            let spans = this.local.filter(dec => dec.type instanceof InlineType);
++            let ordered = spans.every((dec, i) => i == 0 || Number(spans[i - 1].from) <= Number(dec.from));
++            inlineLocals.set(this, cached = { spans, ordered });
++        }
++        let { spans, ordered } = cached;
++        for (let i = 0; i < spans.length && (!ordered || spans[i].from < end); i++) {
++            let dec = spans[i];
++            if ((ordered || dec.from < end) && dec.to > start) {
+                 let from = Math.max(start, dec.from) - start, to = Math.min(end, dec.to) - start;
+                 if (from < to)
+                     (local || (local = [])).push(dec.copy(from, to));
+@@ -4554,12 +4596,27 @@ function withoutNulls(array) {
+ // positions in the spans (so that we don't have to allocate new spans
+ // for recursive calls).
+ function buildTree(spans, node, offset, options) {
++    if (!sweepable(spans))
++        return buildTreeByScan(spans, node, offset, options);
++    return buildSortedTree(spans.sort(byPos), node, offset, options);
++}
++// Whether every span is there, starts at or before its end, and has
++// positions that are safe integers, so that sorting orders it fully.
++function sweepable(spans) {
++    for (let i = 0; i < spans.length; i++) {
++        let span = spans[i];
++        if (!span || !Number.isSafeInteger(span.from) || !Number.isSafeInteger(span.to) || span.from > span.to)
++            return false;
++    }
++    return true;
++}
++function buildTreeByScan(spans, node, offset, options) {
+     let children = [], hasNulls = false;
+     node.forEach((childNode, localStart) => {
+         let found = takeSpansForNode(spans, childNode, localStart + offset);
+         if (found) {
+             hasNulls = true;
+-            let subtree = buildTree(found, childNode, offset + localStart + 1, options);
++            let subtree = buildTreeByScan(found, childNode, offset + localStart + 1, options);
+             if (subtree != empty)
+                 children.push(localStart, localStart + childNode.nodeSize, subtree);
+         }
+@@ -4573,6 +4630,47 @@ function buildTree(spans, node, offset, options) {
+         }
+     return locals.length || children.length ? new DecorationSet(locals, children) : empty;
+ }
++// Takes spans sorted by `byPos`, and hands each child, in order, the
++// ones inside it, which stay sorted.
++function buildSortedTree(spans, node, offset, options) {
++    let children = [], hasNulls = false, next = 0;
++    node.forEach((childNode, localStart) => {
++        let start = localStart + offset, end = start + childNode.nodeSize, found = null;
++        while (next < spans.length && (!spans[next] || spans[next].from <= start))
++            next++;
++        if (!childNode.isLeaf)
++            for (let i = next; i < spans.length && spans[i].from < end; i++)
++                if (spans[i].to < end) {
++                    (found || (found = [])).push(spans[i]);
++                    spans[i] = null;
++                }
++        if (found) {
++            hasNulls = true;
++            let subtree = buildSortedTree(found, childNode, offset + localStart + 1, options);
++            if (subtree != empty)
++                children.push(localStart, localStart + childNode.nodeSize, subtree);
++        }
++    });
++    let locals = moveSpans(hasNulls ? withoutNulls(spans) : spans, -offset);
++    for (let i = 0, index = 0, pos = 0; i < locals.length; i++) {
++        let span = locals[i], valid;
++        if (span.type instanceof NodeType && span.from >= 0 && span.from < node.content.size) {
++            while (pos + node.child(index).nodeSize <= span.from)
++                pos += node.child(index++).nodeSize;
++            let child = node.child(index);
++            valid = pos == span.from && !child.isText && pos + child.nodeSize == span.to;
++        }
++        else {
++            valid = span.type.valid(node, span);
++        }
++        if (!valid) {
++            if (options.onRemove)
++                options.onRemove(span.spec);
++            locals.splice(i--, 1);
++        }
++    }
++    return locals.length || children.length ? new DecorationSet(locals, children) : empty;
++}
+ // Used to sort decorations so that ones with a low start position
+ // come first, and within a set with the same start position, those
+ // with an smaller end position come first.
+@@ -4711,12 +4809,15 @@ class DOMObserver {
          if (this.flushingSoon < 0)
              this.flushingSoon = window.setTimeout(() => { this.flushingSoon = -1; this.flush(); }, 20);
      }
@@ -474,7 +708,7 @@ index 012237d..a250932 100644
      }
      start() {
          if (this.observer) {
-@@ -5407,6 +5443,13 @@ const __parseFromClipboard = parseFromClipboard;
+@@ -5407,6 +5508,13 @@ const __parseFromClipboard = parseFromClipboard;
  @internal
  */
  const __endComposition = endComposition;
@@ -488,7 +722,7 @@ index 012237d..a250932 100644
  /**
  An editor view manages the DOM structure that represents an
  editable document. Its state and behavior are determined by its
-@@ -5578,6 +5621,9 @@ class EditorView {
+@@ -5578,6 +5686,9 @@ class EditorView {
              // #1011, #1013, #1035).
              let forceSelUpdate = updateDoc && (ie || chrome) && !this.composing &&
                  !prev.selection.empty && !state.selection.empty && selectionContextChanged(prev.selection, state.selection);
@@ -498,7 +732,7 @@ index 012237d..a250932 100644
              if (updateDoc) {
                  // If the node that the selection points into is written to,
                  // Chrome sometimes starts misreporting the selection, so this
-@@ -5599,7 +5645,14 @@ class EditorView {
+@@ -5599,7 +5710,14 @@ class EditorView {
              // can cause a spurious DOM selection update, disrupting mouse
              // drag selection.
              let mouseDown = this.input.mouseDown;
@@ -514,7 +748,7 @@ index 012237d..a250932 100644
                  !(mouseDown && this.domObserver.currentSelection.eq(this.domSelectionRange()) &&
                      anchorInRightPlace(this) && mouseDown.delaySelUpdate())) {
                  selectionToDOM(this, forceSelUpdate);
-@@ -5984,4 +6037,4 @@ function checkStateComponent(plugin) {
+@@ -5984,4 +6102,4 @@ function checkStateComponent(plugin) {
          throw new RangeError("Plugins passed directly to the view must not have a state component");
  }
  

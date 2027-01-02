@@ -1581,7 +1581,7 @@ html[data-issue-page-drawn]
   [data-dispatch-ask-footer]
   .dispatch-markdown
   blockquote
-  p:first-of-type::before {
+  p:where(:not([data-prose-marks-followers] > *)):first-of-type::before {
   content: open-quote;
 }
 
@@ -1590,7 +1590,7 @@ html[data-issue-page-drawn]
   [data-dispatch-ask-footer]
   .dispatch-markdown
   blockquote
-  p:last-of-type::after {
+  p:where(:not([data-prose-marks-followers] > *)):last-of-type::after {
   content: close-quote;
 }
 

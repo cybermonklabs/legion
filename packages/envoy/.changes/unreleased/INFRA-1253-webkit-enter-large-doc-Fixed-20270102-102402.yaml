@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  In Safari, Enter in a very long document draws its new paragraph within 200 ms: in a document of
+  4,392 blocks, in WebKit on an iPhone 13 (Playwright) on an idle machine, the first Enter takes about
+  90 ms in place of about 207 ms, and later ones about 74 ms in place of about 191 ms. Safari no
+  longer restyles every block of the document each time a block comes or goes. The space after a
+  heading or a rule and the quotation marks of a quote look as before.
+time: 2027-01-02T10:24:02Z
+custom:
+  Issue: INFRA-1253

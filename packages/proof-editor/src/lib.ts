@@ -177,6 +177,7 @@ import {
   readThePage,
 } from "./progressive-build";
 import { proofMarkHandler } from "./proof-mark-writer";
+import { proseFollowersPlugin } from "./prose-followers";
 import { quotePosition } from "./quote-anchor";
 import { copiedText, recordMarkCopiesPlugin } from "./record-mark-copies";
 import { recordMarkHistoryPlugin } from "./record-mark-history";
@@ -664,6 +665,7 @@ async function theConstruction(
     .use(opts.tableFrames === undefined ? scrollerNamesPlugin(opts.scrollerLabels) : [])
     .use(firstTextTimingPlugin(opts.firstTextTiming, opts.onFirstText))
     .use(linkPreviewsPlugin(opts.drawLinkPreview))
+    .use(proseFollowersPlugin)
     .use(marksPlugins)
     .use(tableKeyboardPlugin)
     .use(wholeTextInputPlugin)

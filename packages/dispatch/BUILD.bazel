@@ -1964,7 +1964,10 @@ bun_script_test(
         "e2e/sealed-browser-run.sh",
         "webkit-alone",
     ],
-    data = _SEALED_BROWSER_DATA + [_ENGINE_ALONE_SPEC],
+    data = _SEALED_BROWSER_DATA + [
+        _ENGINE_ALONE_SPEC,
+        "e2e/large-document-enter.e2e.ts",
+    ],
     directory = "packages/dispatch",
     env = _UTF8_LOCALE | _CHROMIUM_NETLINK_RUNFILE,
     overlay = API_GENERATED,
