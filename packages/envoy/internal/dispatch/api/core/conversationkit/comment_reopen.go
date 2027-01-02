@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func ReplyReopensRoot(root model.Comment) bool {
+func replyReopensRoot(root model.Comment) bool {
 	decided := root.Suggestion != nil && root.Suggestion.Accepted != nil
 	return root.Resolved && !decided
 }

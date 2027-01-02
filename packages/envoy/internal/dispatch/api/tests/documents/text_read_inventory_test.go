@@ -138,7 +138,7 @@ func scopedReadGroupOf(read scopedRead) (scopedReadGroup, bool) {
 	}
 	switch rel {
 	case "me/inbox", "inbox", "me/replies", "me/threads", "me/answers",
-		"agents/{session_id}/messages", "broadcasts/{id}",
+		"agents/{session_id}/comments", "agents/{session_id}/messages", "broadcasts/{id}",
 		"people/{login}/nodes", "nodes",
 		"issues/{key}", "issues/{key}/decisions":
 		return scopedReadGroupInboxAndPersonal, true
@@ -206,6 +206,8 @@ var (
 	scopedMeInboxThreads = []scopedTextAt{{path: "items[].thread", id: "thread_id"}, {path: "items[].thread", kind: scopedReadThreadReply}}
 	scopedMeInboxItems   = slices.Concat(scopedMeInboxAsks, scopedMeInboxThreads)
 
+	scopedConversationItems = []scopedTextAt{{path: "items[]", kind: "comment"}, {path: "items[].replies[]", kind: "comment"},
+		{path: "items[].reply_block", id: scopedReadHolder}, {path: "items[].replies[].reply_block", id: scopedReadHolder}}
 	scopedMessageRows = []scopedTextAt{{path: "[].message", kind: "message"}, {path: "[].replies[]", kind: "message"},
 		{path: "[].message.reply_block", id: scopedReadHolder}, {path: "[].replies[].reply_block", id: scopedReadHolder}}
 	scopedMessagePage = []scopedTextAt{{path: "threads[].message", kind: "message"}, {path: "threads[].replies[]", kind: "message"},
@@ -232,7 +234,7 @@ var (
 	scopedDocumentCandidates = []scopedTextAt{{path: "candidates[]", kind: scopedReadDocument}}
 )
 
-func scopedEveryKind() []string { return slices.Clone(scopedTextKinds) }
+func scopedEveryKind() []string { return []string{"comment", "ask"} }
 
 func scopedNames(names ...string) []string { return names }
 
@@ -372,7 +374,7 @@ func scopedReadInventory() []scopedRead {
 		{route: "/api/v1/issues/{key}/messages/{id}", form: "at a cut", kinds: message,
 			target: scopedAtCut(func(f *scopedReadFixture) string { return "/api/v1/issues/" + f.issue + "/messages/" + f.id("mS") }),
 			texts:  scopedMessageThread, expect: scopedNames("mS", "mSr"), asOf: true},
-		{route: "/api/v1/issues/{key}/messages/{id}", form: "a short id", kinds: message, status: http.StatusConflict,
+		{route: "/api/v1/issues/{key}/messages/{id}", form: "a short id", kinds: comment, status: http.StatusConflict,
 			target: issue("/messages/" + scopedReadMessagePrefix), texts: scopedCandidates, expect: scopedNames("pm1", "pm2")},
 		{route: "/api/v1/messages/{id}", form: "a thread on the spec", kinds: message,
 			target: scopedItem("/api/v1/messages/", "mS", ""), texts: scopedMessageThread, expect: scopedNames("mS", "mSr")},
@@ -384,9 +386,9 @@ func scopedReadInventory() []scopedRead {
 			target: scopedItem("/api/v1/messages/", "mX", ""), texts: scopedMessageThread, expect: scopedNames("mX", "mXr")},
 		{route: "/api/v1/messages/{id}", form: "at a cut", kinds: message,
 			target: scopedAtCut(scopedItem("/api/v1/messages/", "mS", "")), texts: scopedMessageThread, expect: scopedNames("mS", "mSr"), asOf: true},
-		{route: "/api/v1/messages/{id}", form: "a short id", kinds: message, status: http.StatusConflict,
+		{route: "/api/v1/messages/{id}", form: "a short id", kinds: comment, status: http.StatusConflict,
 			target: scopedFixed("/api/v1/messages/" + scopedReadMessagePrefix), texts: scopedCandidates, expect: scopedNames("pm1", "pm2")},
-		{route: "/api/v1/messages/{id}", form: "a reply to a block", kinds: message,
+		{route: "/api/v1/messages/{id}", form: "a reply to a block", kinds: comment,
 			target: scopedItem("/api/v1/messages/", "mSb", ""), texts: scopedMessageBlocks, expect: scopedNames("mS")},
 
 		{route: "/api/v1/inbox", kinds: askAndComment, target: scopedFixed("/api/v1/inbox"), texts: scopedAskRows,
@@ -421,7 +423,7 @@ func scopedReadInventory() []scopedRead {
 		{route: "/api/v1/references", form: "the texts linking to an issue", kinds: every(),
 			target: scopedTarget("/api/v1/references", ""), texts: scopedGraphNodes, expect: scopedMentioning()},
 		{route: "/api/v1/references", form: "the blocks of texts linking to an issue",
-			kinds: []string{"comment", "message"},
+			kinds: comment,
 			target: func(f *scopedReadFixture) string {
 				return "/api/v1/references?to=" + url.QueryEscape("dispatch://"+f.blockTarget)
 			},
@@ -432,15 +434,17 @@ func scopedReadInventory() []scopedRead {
 			target: scopedReferenceTo("/api/v1/references", "cD3", ""), texts: scopedGraphNodes, expect: scopedNames("cD3")},
 		{route: "/api/v1/references", form: "an ask", kinds: ask,
 			target: scopedReferenceTo("/api/v1/references", "aD2", ""), texts: scopedGraphNodes, expect: scopedNames("aD2")},
-		{route: "/api/v1/references", form: "a message", kinds: message,
-			target: scopedReferenceTo("/api/v1/references", "mS", ""), texts: scopedGraphNodes, expect: scopedNames("mS")},
+		{route: "/api/v1/references", form: "a message", kinds: comment,
+			target: func(f *scopedReadFixture) string {
+				return scopedShortReference("/api/v1/references", "message", f.id("mS"))(f)
+			}, texts: scopedGraphNodes, expect: scopedNames("mS")},
 		{route: "/api/v1/references", form: "a comment on a project document", kinds: comment,
 			target: scopedReferenceTo("/api/v1/references", "cP", ""), texts: scopedGraphNodes, expect: scopedNames("cP")},
 		{route: "/api/v1/references", form: "a short comment id", kinds: comment, status: http.StatusConflict,
 			target: scopedShortReference("/api/v1/references", "comment", scopedReadCommentPrefix), texts: scopedCandidates, expect: scopedNames("pc1", "pc2")},
 		{route: "/api/v1/references", form: "a short ask id", kinds: ask, status: http.StatusConflict,
 			target: scopedShortReference("/api/v1/references", "ask", scopedReadAskPrefix), texts: scopedCandidates, expect: scopedNames("pa1", "pa2")},
-		{route: "/api/v1/references", form: "a short message id", kinds: message, status: http.StatusConflict,
+		{route: "/api/v1/references", form: "a short message id", kinds: comment, status: http.StatusConflict,
 			target: scopedShortReference("/api/v1/references", "message", scopedReadMessagePrefix), texts: scopedCandidates, expect: scopedNames("pm1", "pm2")},
 
 		{route: "/api/v1/search", kinds: every(), target: scopedFixed("/api/v1/search?q=" + scopedReadTerm + "&limit=50"),
@@ -479,7 +483,7 @@ func scopedReadInventory() []scopedRead {
 			target: events("aRvr", "aPubr", "aSr"), texts: scopedQuotedAsks, expect: scopedNames("aRv", "aPub", "aS"), kept: true},
 		{route: "/api/v1/issues/{key}/events", form: "leaving a type out", kinds: every(),
 			target: issue("/events?exclude_types=artifact.version"), texts: scopedArrayOfEvents, expect: scopedNames("cS", "aS", "mS"), kept: true},
-		{route: "/api/v1/issues/{key}/events", form: "an issue whose spec is reserved", kinds: message,
+		{route: "/api/v1/issues/{key}/events", form: "an issue whose spec is reserved", kinds: comment,
 			target: scopedReserved("/api/v1/issues/", "/events"), texts: scopedArrayOfEvents, expect: scopedNames("mR", "mRr"), kept: true},
 		{route: "/api/v1/issues/{key}/events", form: "at a cut", kinds: every(), target: scopedAtCut(issue("/events")),
 			texts: scopedArrayOfEvents, expect: scopedNames("cS", "aS", "mS", "cOld"), asOf: true},
@@ -791,6 +795,17 @@ func (f *scopedReadFixture) ref(name string) string {
 	return cmp.Or(f.owners[name], "dispatch://"+f.issue) + "/" + f.kinds[name] + "/" + f.ids[name]
 }
 
+func (f *scopedReadFixture) tells(kind, name string) bool {
+	return scopedStoredKind(kind) == f.kinds[name]
+}
+
+func scopedStoredKind(kind string) string {
+	if kind == "message" {
+		return "comment"
+	}
+	return kind
+}
+
 func (f *scopedReadFixture) Add(name, kind, id string) {
 	f.ids[name] = id
 	f.kinds[name] = kind
@@ -866,12 +881,14 @@ func seedScopedReads(t *testing.T, handler http.Handler, database *store.Store) 
 
 	message := func(name, issueKey, login string, input map[string]any) {
 		t.Helper()
-		f.Add(name, "message", apitest.CreateIssueMessage(t, handler, issueKey, input, login).ID)
+		f.Add(name, "comment", apitest.CreateIssueMessage(t, handler, issueKey, input, login).ID)
 	}
 	message("mS", f.issue, "alice", map[string]any{"body": say("Ship #q1, "+scopedReadTerm+".") + mention})
 	message("mSr", f.issue, "bob", map[string]any{"body": say("Shipping #q2 too."), "in_reply_to": f.id("mS")})
 	message("mR", f.reservedIssue, "alice", map[string]any{"body": say("A note on the kept passage.")})
 	message("mRr", f.reservedIssue, "bob", map[string]any{"body": say("Kept."), "in_reply_to": f.id("mR")})
+	apitest.SeedExec(t, database, "the first posts of two threads as messages of the release before",
+		`update comments set moved = true where id = any($1::uuid[])`, []string{f.id("mS"), f.id("mR")})
 	comment("cB2", "alice", map[string]any{"body": say("A first paragraph on #n1.") + cites, "anchor": onNotes})
 	comment("cB3", "alice", map[string]any{"body": say("A first paragraph on the private passage.") + cites, "anchor": onPrivate})
 	message("mB", f.issue, "alice", map[string]any{"body": say("A first paragraph on #q1.") + cites})
@@ -992,7 +1009,16 @@ func seedScopedConversations(t *testing.T, database *store.Store, f *scopedReadF
 		`, issue, author, body, target, replyTo, broadcast, position).Scan(&id); err != nil {
 			t.Fatalf("seed the message %s: %v", name, err)
 		}
-		f.Add(name, "message", id)
+		f.Add(name, "comment", id)
+		if replyTo != nil {
+			return
+		}
+		if _, err := database.Pool.Exec(ctx, `
+			insert into message_deliveries (message_id, attempt, delivery, session_id, state, envelope_id, requested_by)
+			values ($1, 1, 'steer', $2, 'sent', $3, $4::jsonb)
+		`, id, strings.TrimPrefix(target, "session:"), "env-"+name, author); err != nil {
+			t.Fatalf("seed the first attempt of the message %s: %v", name, err)
+		}
 	}
 	issue, reserved := &f.issue, &f.reservedIssue
 	insert("mA", issue, alice, say("Look at #q1, please."), target, nil, nil, nil)
@@ -1037,7 +1063,7 @@ func seedScopedShortIDs(t *testing.T, database *store.Store, f *scopedReadFixtur
 		apitest.SeedExec(t, database, "a message sharing a short id", `
 			insert into messages (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, $4)
 		`, id, f.issue, apitest.IdPrefixAuthor, say(fmt.Sprintf("Shared note %d on #q1.", nth+1)))
-		f.Add(fmt.Sprintf("pm%d", nth+1), "message", id)
+		f.Add(fmt.Sprintf("pm%d", nth+1), "comment", id)
 	}
 	for nth := range 2 {
 		id := apitest.ChosenID(scopedReadDocumentPrefix, nth+1)

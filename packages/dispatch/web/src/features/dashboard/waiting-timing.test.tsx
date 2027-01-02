@@ -138,9 +138,6 @@ function serve(store: Store): void {
     spyOn(api, "listMyReplies").mockImplementation(async () => store.replies),
     spyOn(api, "getComment").mockImplementation(async () => {
       throw new Error("no thread read here");
-    }),
-    spyOn(api, "getMessage").mockImplementation(async () => {
-      throw new Error("no thread read here");
     })
   );
 }

@@ -38,31 +38,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-func publishedBy(t *testing.T, deps core.Deps) []contracts.Envelope {
-	t.Helper()
-	recorder, ok := deps.AgentPublisher.(*conversations.AgentPublishRecorder)
-	if !ok {
-		t.Fatalf("the test server publishes through %T, not a recorder", deps.AgentPublisher)
-	}
-	return recorder.Published()
-}
-
-func assertQueuedEnvelope(
-	t *testing.T, envelope contracts.Envelope, session string, message model.Message, attempt int, mode string,
-) {
-	t.Helper()
-	wantKey := contracts.AgentSendDedupeKey(session, message.ID+":"+mode)
-	if envelope.Topic != contracts.LegacyAgentSubject(session) || envelope.DedupeKey != wantKey || envelope.Source != "dispatch" {
-		t.Fatalf("queued envelope on %q under %q from %q, want %q under %q from dispatch",
-			envelope.Topic, envelope.DedupeKey, envelope.Source, contracts.LegacyAgentSubject(session), wantKey)
-	}
-	frame := decodeDeliveryFrame(t, map[string]any{"payload": envelope.Payload})
-	if frame.Event.Type != "message.created" || frame.Event.Payload.ID != message.ID ||
-		frame.Delivery.Attempt != attempt || frame.Delivery.Mode != mode {
-		t.Fatalf("queued frame = %s, want message %s's attempt %d in %s", envelope.Payload, message.ID, attempt, mode)
-	}
-}
-
 // A message the exiting process's relay could not queue before the exit deadline is left pending
 // with its delivery intent, and the next process's relay queues it under the same key: one
 // publish, the attempt queued with its envelope, and one receipt.
@@ -105,7 +80,7 @@ func TestASuccessorsRelayQueuesAMessageTheExitingProcessLeftPending(t *testing.T
 	if len(published) != 1 {
 		t.Fatalf("the successor published %d envelopes, want one", len(published))
 	}
-	assertQueuedEnvelope(t, published[0], "ghost", message, 1, "steer")
+	assertQueuedEnvelope(t, published[0], "ghost", message, "steer", 1, "steer")
 	if got := published[0]; got.PayloadSummary != message.Body || got.ExpectsReply != contracts.ExpectsReplyOptional {
 		t.Fatalf("queued envelope summary %q, expects_reply %q; want %q and optional", got.PayloadSummary, got.ExpectsReply, message.Body)
 	}
@@ -122,8 +97,7 @@ func TestASuccessorsRelayQueuesAMessageTheExitingProcessLeftPending(t *testing.T
 
 // A send the registry let through and the listener answered 404 is the same fact as the registry's
 // own 404, so it is queued too, as the very envelope the listener's route would have stored had
-// it held the record, and a repeat under the same key is the duplicate the stream reports rather
-// than a second copy.
+// it held the record. A Retry in the same mode is queued too, as an envelope of its own attempt.
 func TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch(t *testing.T) {
 	t.Parallel()
 	listener, sends := sendFindsNoSessionListener(t)
@@ -144,7 +118,7 @@ func TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch(t *testin
 		t.Fatalf("published %d envelopes after %d sends, want one after the sends the listener refused",
 			len(published), len(asked))
 	}
-	assertQueuedEnvelope(t, published[0], "s1", message, 1, "btw")
+	assertQueuedEnvelope(t, published[0], "s1", message, "btw", 1, "btw")
 	if want := asked[len(asked)-1].storedBy(t, published[0]); !reflect.DeepEqual(published[0], want) {
 		t.Fatalf("queued envelope = %#v, want the one the listener stores for Dispatch's own send %#v", published[0], want)
 	}
@@ -163,11 +137,13 @@ func TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch(t *testin
 	}
 	testserver.RelayOutOfItsRetries(t, database, message.ID)
 	repeated := testserver.SettledMessageDelivery(t, database, message.ID, 2)
-	if repeated.State != "queued" || !repeated.Duplicate || repeated.EnvelopeID != nil {
-		t.Fatalf("same-mode retry = %#v, want attempt 2 queued as a duplicate naming no envelope", repeated)
+	queued := publishedBy(t, deps)
+	if len(queued) != 2 {
+		t.Fatalf("the recorder holds %d envelopes after a Retry, want each attempt's", len(queued))
 	}
-	if got := len(publishedBy(t, deps)); got != 1 {
-		t.Fatalf("the recorder holds %d envelopes after a repeat, want the one", got)
+	assertQueuedEnvelope(t, queued[1], "s1", message, "btw", 2, "btw")
+	if repeated.State != "queued" || repeated.Duplicate || core.DerefForTest(repeated.EnvelopeID) != queued[1].EventID {
+		t.Fatalf("same-mode retry = %#v, want attempt 2 queued as its own envelope %s", repeated, queued[1].EventID)
 	}
 }
 
@@ -332,7 +308,7 @@ func TestATargetedMessageAnsweredBetweenItsTriesIsNotQueued(t *testing.T) {
 		if reads++; reads == 2 {
 			var messageID string
 			if err := database.Pool.QueryRow(context.Background(), `
-				select message_id::text from message_deliveries where session_id = 's1' and state = 'pending'
+				select comment_id::text from comment_deliveries where target = 'session:s1' and state = 'pending'
 			`).Scan(&messageID); err != nil {
 				t.Errorf("read the attempt the session was handed: %v", err)
 			} else {
@@ -423,7 +399,7 @@ func TestATargetedMessageDeletedDuringItsLastTryIsNotQueued(t *testing.T) {
 	testserver.AwaitIntentsSettled(t, database, messageID)
 	var backedOff int
 	if err := database.Pool.QueryRow(t.Context(), `
-		select attempt_count from delivery_intents where post_kind = 'message' and post_id = $1 and attempt = 1
+		select attempt_count from delivery_intents where post_kind = 'comment' and post_id = $1 and attempt = 1
 	`, messageID).Scan(&backedOff); err != nil || backedOff != 0 {
 		t.Fatalf("%d tries of the deleted message backed off (%v), want none: its one try is its last", backedOff, err)
 	}
@@ -574,7 +550,12 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 		refusal := errors.New("settlement refused")
 		observations, answered := 0, 0
 		_, err = api.ServerBackgroundForTest(served).RelayIntent(t.Context(), intents[0], nil, model.Fence{
-			Hold: func(context.Context, pgx.Tx) error { return refusal },
+			Hold: func(context.Context, pgx.Tx) error {
+				if answered == 0 {
+					return nil
+				}
+				return refusal
+			},
 			OnDelivered: func(destination string) {
 				observations++
 				if destination != "session" {
@@ -715,7 +696,12 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 			}
 			fake.Set(intents[0].DayEnd().Add(-time.Minute))
 			if tc.settleErr != nil {
-				fence.Hold = func(context.Context, pgx.Tx) error { return tc.settleErr }
+				fence.Hold = func(context.Context, pgx.Tx) error {
+					if answered == 0 {
+						return nil
+					}
+					return tc.settleErr
+				}
 			}
 			outcome, err := api.ServerBackgroundForTest(served).RelayIntent(context.Background(), intents[0], nil, fence)
 			if !errors.Is(err, tc.settleErr) {
@@ -762,7 +748,7 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 			var queued contracts.Envelope
 			if wantPublishes != 0 {
 				queued = <-published
-				assertQueuedEnvelope(t, queued, "ghost", message, 1, "steer")
+				assertQueuedEnvelope(t, queued, "ghost", message, "steer", 1, "steer")
 			}
 			attempt := testserver.ReadMessageDelivery(t, database, message.ID, 1)
 			wantAttemptFailure := tc.wantFailure
@@ -807,7 +793,7 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 
 		failedMsg := requireCreatedMessage(t, apitest.PostAgentMessage(t, handler, "s1", map[string]any{"body": "Will fail", "delivery": "steer"}, "alice"))
 		deletedMsg := requireCreatedMessage(t, apitest.PostAgentMessage(t, handler, "s1", map[string]any{"body": "Will delete", "delivery": "steer"}, "alice"))
-		if _, err := database.Pool.Exec(context.Background(), `update messages set deleted_at = now() where id = $1`, deletedMsg.ID); err != nil {
+		if _, err := database.Pool.Exec(context.Background(), `update comments set deleted_at = now(), deleted_by = author where id = $1`, deletedMsg.ID); err != nil {
 			t.Fatalf("delete message: %v", err)
 		}
 
@@ -876,8 +862,8 @@ func TestAQueuedMessageRefusedForItsSizeIsQueuedWithoutItsPayload(t *testing.T) 
 				t.Fatalf("Dispatch published %d copies, want the whole one and the small one", len(copies))
 			}
 			whole, small := <-copies, <-copies
-			assertQueuedEnvelope(t, whole, "ghost", message, 1, "steer")
-			assertQueuedEnvelope(t, small, "ghost", message, 1, "steer")
+			assertQueuedEnvelope(t, whole, "ghost", message, "steer", 1, "steer")
+			assertQueuedEnvelope(t, small, "ghost", message, "steer", 1, "steer")
 			want := whole
 			want.Payload = model.StandInFrame(whole.Payload)
 			if !reflect.DeepEqual(small, want) || small.Payload == whole.Payload {
@@ -937,13 +923,13 @@ func TestAQueueFallbackWhoseRenewalWaitsPastTheBoundPublishesNothing(t *testing.
 	testwait.UntilBeforeAnswer(t, "the relay's send at the listener", "the relay", relayed, func() (bool, bool) {
 		return sent.Load(), sent.Load()
 	})
-	const attemptLock = `select 1 from message_deliveries where message_id = $1 and attempt = $2 for update`
+	const attemptLock = `select 1 from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update`
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the transaction that holds the attempt: %v", err)
 	}
 	defer func() { _ = holder.Rollback(ctx) }()
-	if _, err := holder.Exec(ctx, attemptLock, message.ID, 1); err != nil {
+	if _, err := holder.Exec(ctx, attemptLock, message.ID, "session:s1", 1); err != nil {
 		t.Fatalf("hold the attempt's row: %v", err)
 	}
 	answerSend()

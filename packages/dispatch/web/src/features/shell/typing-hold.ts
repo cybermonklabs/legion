@@ -2,11 +2,11 @@ import type { CursorPlace } from "@legion/proof-editor";
 import { armListTabExit, armsListTabExit } from "@legion/proof-editor/list-tab-exit";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { appKeymap, takesText } from "../../hooks/keymap";
 import { type KeySend, startKeySend } from "../../lib/key-send";
 import { MODIFIER_KEYS } from "../../lib/modifier-keys";
 import { FIRST_LOAD_CAP_MS, readsAreQuiet } from "../../lib/read-observation";
 import { pageStorage, readEntry, removeEntry, type Shape, shape } from "../writes/tab-storage";
-import { appKeymap, takesText } from "./keymap";
 
 export const DOCUMENT_PLACE = "data-document-place";
 export const HELD_KEYS_LINE = "data-held-keys";
