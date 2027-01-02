@@ -20,7 +20,7 @@ const maxArtifactBlobSize = core.MaxArtifactBlobSize
 type (
 	artifactTarget       = core.ArtifactTarget
 	actorInput           = core.ActorInput
-	approvalRequestInput = apidocuments.ApprovalRequestInput
+	approvalRequestInput = apidocuments.SkillScenariosApprovalRequestInput
 	claimIssueInput      = apiissues.ClaimIssueInput
 	commentInput         = core.CommentInput
 	createIssueInput     = issuekit.CreateIssueInput

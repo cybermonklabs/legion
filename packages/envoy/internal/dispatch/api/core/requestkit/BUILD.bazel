@@ -58,6 +58,7 @@ go_library(
         "kept_refusal_replay.go",
         "legion_fence.go",
         "list_answers.go",
+        "operation_hooks.go",
         "policy.go",
         "policy_names.go",
         "project_repositories.go",
@@ -95,7 +96,10 @@ go_library(
         "write_recipients.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/ciphertoken",
         "//packages/envoy/clock",

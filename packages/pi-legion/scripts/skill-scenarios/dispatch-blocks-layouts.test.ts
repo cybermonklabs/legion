@@ -228,6 +228,41 @@ test("the parser plan opens api/documents once api/core gave the documents their
   });
 });
 
+test("the parser plan accepts the resource actor input alias in the kits layout", () => {
+  const core = `${CORE_API}/server.go`;
+  const lines = KITS_LAYOUT[core].map((line) =>
+    line === "type ActorInput struct{}" ? "type ActorInput = resource.ActorInput" : line
+  );
+  const module = plantedEnvoyModule({ ...DOCS_LAYOUT, ...KITS_LAYOUT, [core]: lines }, fresh());
+  expect(() => dispatchBlocksBuild(module, API_LAYOUT_COMMIT, fresh())).not.toThrow();
+});
+
+test("the parser plan takes the input of an approval request from the package that declares it", () => {
+  const documents = `${ROOT_API}/documents/artifacts.go`;
+  const moved = KITS_LAYOUT[documents].filter((line) => !line.includes("ApprovalRequestInput"));
+  const approvals = {
+    "dispatchops/approvals/approvals.go": [
+      "package approvals",
+      "type ApprovalRequestInput struct{}",
+    ],
+  };
+  const placed = (layout: Record<string, string[]>) => {
+    const module = plantedEnvoyModule({ ...DOCS_LAYOUT, ...KITS_LAYOUT, ...layout }, fresh());
+    const { replace } = dispatchBlocksBuild(module, API_LAYOUT_COMMIT, fresh());
+    return readFileSync(
+      replace[path.join(module, ROOT_API, "documents", "skill_scenarios_approval_input.go")],
+      "utf8"
+    );
+  };
+  expect(placed({})).toMatch(/^type SkillScenariosApprovalRequestInput = ApprovalRequestInput$/m);
+  expect(placed({ [documents]: moved, ...approvals })).toMatch(
+    /^type SkillScenariosApprovalRequestInput = approvals\.ApprovalRequestInput$/m
+  );
+  expect(() => placed({ [documents]: moved })).toThrow(
+    /approval-input glue.*ApprovalRequestInput.*it declares none/
+  );
+});
+
 test("the parser plan refuses a document package that lacks a name of its glue", () => {
   const kept = `${CORE_API}/documentkit/artifacts.go`;
   const lines = KITS_LAYOUT[kept].filter((line) => !line.includes("ReplaceFieldsRefusal"));

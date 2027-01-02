@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `GET /api/v2/me/answers` gives each answer its `event_id`, its `through_token` (null for an answer
+  given in the browser) and the caller's agree mark on it as `agreement`, null where they made none:
+  when they made it, the first answer the ask took after it, and the token or session it was made
+  through. Each item, answer or reply, carries `waiting_on_person`, the person its ask waits on as
+  `/api/v1` gives it, null where it names nobody. Each item is keyed by `kind`: an answer carries
+  `answer` and no `reply`, and a reply carries `reply` and no `answer`, `event_id`, `through_token` or
+  `agreement`. The marks of a page come from one read by the marks table's key, in the same snapshot
+  as the page's answers, so a page holds the same marks however it is cut.
+time: 2026-12-27T08:24:57Z
+custom:
+  Issue: INFRA-9398

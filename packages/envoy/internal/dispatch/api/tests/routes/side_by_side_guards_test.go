@@ -263,13 +263,12 @@ func TestTheRecorderReadsTheGuardsOfTheReviewsOfARun(t *testing.T) {
 		waits, approvals = "PUT /api/v2/issues/{key}/workflow/waits/{id}", "POST /api/v2/issues/{key}/parent-approvals"
 	)
 	requireWriteGuards(t, []string{close, review, waits, approvals}, map[string]string{
-		close + ": expected_revision": "CLOSE_REVISION_STALE",
-		review + ": version":          "GOING_PLAN_CHANGED",
-		waits + ": ask_revision":      "ASK_EDITED",
-	}, map[string]standing{
-		approvals + ": spec_version":         {"reviews", "[]"},
-		approvals + ": verification_version": {"reviews", "[]"},
-	})
+		close + ": expected_revision":        "CLOSE_REVISION_STALE",
+		review + ": version":                 "GOING_PLAN_CHANGED",
+		waits + ": ask_revision":             "ASK_EDITED",
+		approvals + ": spec_version":         "REVIEW_VERSION_MOVED",
+		approvals + ": verification_version": "REVIEW_VERSION_MOVED",
+	}, nil)
 }
 
 // A standing is the member and its value that the answer to a stale write has where the server answers what stands.

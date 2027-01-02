@@ -21,10 +21,16 @@
   },
   "properties": {
     "carries": {
-      "$ref": "#/components/schemas/ParentApprovalLinks"
+      "additionalProperties": {
+        "type": "string"
+      },
+      "type": "object"
     },
     "divides": {
-      "$ref": "#/components/schemas/ParentApprovalLinks"
+      "additionalProperties": {
+        "type": "string"
+      },
+      "type": "object"
     },
     "spec_version": {
       "minimum": 1,

@@ -5,6 +5,7 @@ package callerfixture
 import (
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -33,8 +34,9 @@ func (w *CallerWorld) Probe(t *testing.T, mount CallerMount, request *http.Reque
 	case !mount.Socket:
 		route := mount.Route
 		route.Handler = counter
-		if route.AuthorizeRequestKey != nil {
-			route.AuthorizeRequestKey = w.servedRoute(t, mount).AuthorizeRequestKey
+		if route.AuthorizeRequestKey != nil || !reflect.ValueOf(route.Hooks).IsZero() {
+			served := w.servedRoute(t, mount)
+			route.AuthorizeRequestKey, route.Hooks = served.AuthorizeRequestKey, served.Hooks
 		}
 		if mount.At != nil {
 			route = w.servedRoute(t, mount)

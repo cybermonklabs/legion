@@ -79,13 +79,15 @@ go_library(
         "transaction_deadline.go",
         "transaction_schema.go",
         "v1_successor.go",
-        "v2_documents.go",
         "v2_refusals.go",
         "workflow_reports.go",
         "write_queue.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/dispatchbody/lineending",
