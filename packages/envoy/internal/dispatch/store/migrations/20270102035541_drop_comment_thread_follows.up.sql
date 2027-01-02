@@ -14,7 +14,7 @@ lock table public.comments in access exclusive mode;
 lock table public.comment_thread_follows in access exclusive mode nowait;
 -- squawk-ignore ban-drop-function
 drop function public.comment_thread_follow_linked(public.comment_thread_follows);
--- legion-envoy-v107.9.0 stopped using comment_thread_follows.
+-- RELEASE_WITHOUT_THE_TABLE stopped using comment_thread_follows.
 -- squawk-ignore ban-drop-table
 drop table public.comment_thread_follows;
 -- squawk-ignore ban-drop-function
