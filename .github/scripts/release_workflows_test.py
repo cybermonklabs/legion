@@ -371,6 +371,10 @@ if [ -n "${DEPLOY_KEY+x}" ]; then event exposed "$program"; exit 1; fi
 case $program in
   release-plan.sh)
     printf '%q ' "$@" >> "$EVENTS.plans"; printf '\n' >> "$EVENTS.plans"
+    source_root=${RELEASE_SOURCE_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}
+    case " $* " in *' --pre-build '*)
+      [ -d "$source_root/$2" ] || { echo "release-plan.sh: $source_root holds no $2 to pack" >&2; exit 1; } ;;
+    esac
     if [ "${REAL_PLAN:-false}" = true ] && [ "$1" = pi-envoy-v ]; then
       cp "$REAL_SCRIPTS/release-plan.sh" "$(dirname "$0")/release-plan-real.sh"
       exec "$(dirname "$0")/release-plan-real.sh" "$@"
@@ -761,6 +765,7 @@ class ReleaseFixtures:
             "packages/envoy/docker/merge-proofs.Dockerfile",
             "packages/envoy/docker/intake-receiver.Dockerfile",
             "packages/envoy/docker/loadtest.Dockerfile",
+            "packages/claude-envoy/codex/package.json",
         ):
             target = repo / path
             target.parent.mkdir(parents=True, exist_ok=True)
