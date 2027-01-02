@@ -231,8 +231,7 @@ func (r *lostAnswerRig) backlogMove() {
 	select {
 	case <-entered:
 	case <-testwait.Context(t).Done():
-		t.Fatalf("no release of %s reached the launcher after the person's backlog move: its first process still runs %t", implementer.token,
-			r.launcher.alive(implementer.token))
+		r.firstProcessSurvives(implementer.token, "with no shutdown at the launcher")
 	}
 	lost := r.toDispatch.droppedAnswer(t)
 	before := sent.once()
@@ -248,9 +247,11 @@ func (r *lostAnswerRig) backlogMove() {
 	}
 	let()
 
-	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the end of the implementer's process", func() bool {
+	if !testwait.Holds(testwait.Bounded(t, stepRecordsWait, testwait.Margin()), 50*time.Millisecond, func() bool {
 		return r.launcher.endedOf(implementer.token) > 0
-	})
+	}) {
+		r.firstProcessSurvives(implementer.token, "after the launcher's hold let go")
+	}
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the start queued before the move to finish", func() bool {
 		var left int
 		if err := pool.QueryRow(ctx, `select count(*) from outbox where id = $1`, start).Scan(&left); err != nil {
@@ -294,6 +295,14 @@ func (r *lostAnswerRig) backlogMove() {
 	if got := len(launchesOf(r.rt, implementer.token)); got != 1 {
 		t.Fatalf("the implementer was launched %d times, want only its first launch", got)
 	}
+}
+
+// firstProcessSurvives fails the case: the person's backlog move did not end the implementer's first process.
+func (r *lostAnswerRig) firstProcessSurvives(token claim.Token, when string) {
+	r.t.Helper()
+	stops, releases := processEnds(r.rt, token)
+	r.t.Fatalf("the person's backlog move left the implementer's first process running %s: %d stops and %d releases at the launcher, %d children ended, the process alive %t",
+		when, stops, releases, r.launcher.endedOf(token), r.launcher.alive(token))
 }
 
 func (r *lostAnswerRig) queueLateStart(issue string, token claim.Token) int64 {

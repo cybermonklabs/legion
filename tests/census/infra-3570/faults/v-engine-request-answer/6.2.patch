@@ -1,0 +1,29 @@
+Fault: the daemon leaves out the Backlog shutdown of a task-form root's agent: the root's end_session and the task release's end of the launch
+Expect: the person's backlog move left the implementer's first process running
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index fb0a022..dde41cb 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -2551,4 +2551,7 @@ func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch stor
+ 		return w.endOutsideTaskScope(ctx, launch, nil)
+ 	}
++	if launch.ProcessGeneration != 0 {
++		return nil
++	}
+ 	var c supervise.Claim
+ 	if exists {
+diff --git a/packages/daemon/internal/workflow/linger.go b/packages/daemon/internal/workflow/linger.go
+index 6ede36e..7560b93 100644
+--- a/packages/daemon/internal/workflow/linger.go
++++ b/packages/daemon/internal/workflow/linger.go
+@@ -862,6 +862,8 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue,
+ 			request = record.SuperviseRequest{Op: "issue_close", Reason: leftReason(member.Key, record.DoneStatus)}
+ 		}
+-		if err := e.superviseIssueClaims(ctx, tx, member, request, holding && member.Key == root.Key, keep...); err != nil {
+-			return err
++		if !stops {
++			if err := e.superviseIssueClaims(ctx, tx, member, request, holding && member.Key == root.Key, keep...); err != nil {
++				return err
++			}
+ 		}
+ 		if len(keep) > 0 {
