@@ -118,6 +118,7 @@ type searchResultsV2 struct {
 	TookMS                                  int64                    `json:"took_ms"`
 	Degraded                                string                   `json:"degraded,omitempty"`
 	RerankFallback                          string                   `json:"rerank_fallback,omitempty" enum:"timed_out,failed"`
+	FileBytesSearched                       int                      `json:"file_bytes_searched,omitempty"`
 	Query                                   model.SearchQueryReading `json:"query"`
 	Filters                                 searchFiltersV2          `json:"filters"`
 	SearchID                                string                   `json:"search_id,omitempty"`
@@ -164,8 +165,8 @@ func (s *Server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 	answer := searchResultsV2{
 		LogPage: core.LogPage[displaymodel.SearchResult]{Items: response.Results, Limit: query.Limit, Offset: query.Offset},
 		TookMS:  response.TookMS, Degraded: response.Degraded,
-		RerankFallback: response.RerankFallback,
-		Query:          response.Query, Filters: filters, SearchID: response.SearchID,
+		RerankFallback: response.RerankFallback, FileBytesSearched: response.FileBytesSearched,
+		Query: response.Query, Filters: filters, SearchID: response.SearchID,
 	}
 	if !parameters.Uncounted {
 		answer.Total, answer.Reachable, answer.TotalCapped = &response.Total, &response.Reachable, response.TotalCapped
