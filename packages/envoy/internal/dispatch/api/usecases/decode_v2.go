@@ -265,6 +265,17 @@ func (d *V2Decoder) ReadBody(r *http.Request) (*http.Request, error) {
 		if err != nil {
 			return r, err
 		}
+		// Huma looks for the members that are required before it reads the body, so it would call a
+		// misspelt one missing.
+		if len(data) > 0 {
+			typ, err := d.armForHuma(r, data)
+			if err != nil {
+				return r, err
+			}
+			if err := routing.CheckLetterCase(typ, data); err != nil {
+				return r, routing.RefuseBody(err)
+			}
+		}
 		r.Body = io.NopCloser(bytes.NewReader(data))
 		decoded.Raw, decoded.BodyRead = data, true
 		return requestkit.WithDecodedV2(r, decoded), nil
@@ -364,12 +375,9 @@ func (d *V2Decoder) keepBody(path core.PathValues, data []byte) (*core.V2Request
 	if len(data) == 0 {
 		return nil, core.Errorf(apicode.InvalidInput, "body: the request has none, and this operation takes one")
 	}
-	typ := d.BodyType
-	if len(d.arms) > 0 {
-		var err error
-		if typ, err = (routing.RequestBody{Kind: d.BodyKind, Arms: d.arms}).Arm(d.Pattern, path, data); err != nil {
-			return nil, err
-		}
+	typ, err := d.armForHuma(path, data)
+	if err != nil {
+		return nil, err
 	}
 	value := reflect.New(typ)
 	read := routing.ReadJSON
@@ -384,6 +392,13 @@ func (d *V2Decoder) keepBody(path core.PathValues, data []byte) (*core.V2Request
 		return nil, routing.RefuseBody(err)
 	}
 	return decoded, nil
+}
+
+func (d *V2Decoder) armForHuma(path core.PathValues, data []byte) (reflect.Type, error) {
+	if len(d.arms) == 0 {
+		return d.BodyType, nil
+	}
+	return routing.RequestBody{Kind: d.BodyKind, Arms: d.arms}.Arm(d.Pattern, path, data)
 }
 
 func (d *V2Decoder) armOf(path core.PathValues, data []byte) (reflect.Type, error) {

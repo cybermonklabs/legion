@@ -58,7 +58,8 @@ func inDigits(format string, values ...any) string {
 // application/json alone, so each answer states application/json whatever the request accepts, and
 // each refusal the type of its own form (routing.Problem). A body's member is required only where its
 // tag says so, and a member that the type does not declare is passed over, as the server's decoder
-// does both. Huma refuses no unknown query key: routing refuses one before Huma reads.
+// does both, but for one that ReadJSON refuses for its letter case. Huma refuses no unknown query key:
+// routing refuses one before Huma reads.
 func New(registry huma.Registry) huma.Config {
 	if constructor == nil {
 		panic("humaconfig.New: no error constructor is set, and Huma would answer with refusals of its own: call SetErrors as the process's package loads")

@@ -571,7 +571,7 @@ func TestABodyIsReadOneWay(t *testing.T) {
 		Title string `json:"title"`
 	}
 	for sent, want := range map[string]string{
-		`{"title":"a \ud83d\ude00","other":1}`: "a 😀", `{"Title":"t"}`: "", `null`: "",
+		`{"title":"a \ud83d\ude00","other":1}`: "a 😀", `null`: "",
 		`{"title":"\ud800b"}`: "\ufffdb", "{\"title\":\"\xffb\"}": "\ufffdb",
 	} {
 		var into body
@@ -579,7 +579,7 @@ func TestABodyIsReadOneWay(t *testing.T) {
 			t.Errorf("%s read as %q, %v, want %q", sent, into.Title, err, want)
 		}
 	}
-	for _, sent := range []string{``, `{`, `{} {}`, `{"title":1}`, `{"title":"a","title":"b"}`, `{"other":{"a":1,"a":2}}`, `{"other":"\u0000"}`} {
+	for _, sent := range []string{``, `{`, `{} {}`, `{"title":1}`, `{"Title":"t"}`, `{"title":"a","title":"b"}`, `{"other":{"a":1,"a":2}}`, `{"other":"\u0000"}`} {
 		if err := ReadJSON([]byte(sent), new(body)); err == nil {
 			t.Errorf("%q is read, want it refused", sent)
 		}

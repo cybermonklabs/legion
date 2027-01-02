@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Where Huma reads the body of a Dispatch route, a member whose name differs from a declared one in letter
+  case alone is refused `400 INVALID_INPUT`, at every depth of the body, and the refusal names the member
+  as it was sent and as it is declared. Before, such a member was passed over, so the route answered as if
+  the caller had not sent it. The refused request writes nothing, and its `Idempotency-Key` stays free for
+  the repaired body. A route that takes the members of its body in any letter case still does.
+time: 2027-01-02T13:30:00Z
+custom:
+  Issue: INFRA-7182

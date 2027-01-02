@@ -18,10 +18,12 @@ import (
 )
 
 // ReadJSON is the one read of a JSON body where Huma reads the request, which Huma and the chain's own
-// look at the body both make. A member matches its name in the same case alone. A member given twice,
-// of which encoding/json takes the last, and U+0000 are refused. A byte that is not UTF-8 and half of a
-// surrogate pair are read as U+FFFD, as encoding/json reads them: a JavaScript text that is cut inside an
-// emoji holds such a half, and its writer does not know.
+// look at the body both make. A member matches its name in the same case alone, one whose name differs
+// from a declared one in case alone is refused (CheckLetterCase), and any other that the type does not
+// declare is passed over. A member given twice, of which encoding/json takes the last, and U+0000 are
+// refused. A byte that is not UTF-8 and half of a surrogate pair are read as U+FFFD, as encoding/json
+// reads them: a JavaScript text that is cut inside an emoji holds such a half, and its writer does not
+// know.
 func ReadJSON(data []byte, into any) error {
 	if err := ReadJSONWithNUL(data, into); err != nil {
 		return err
@@ -35,9 +37,12 @@ func ReadJSON(data []byte, into any) error {
 // ReadJSONWithNUL is ReadJSON for an operation whose handler checks the text (BodyForm.TextChecked): it
 // leaves U+0000 to the handler, whose refusal can say more than the read's.
 func ReadJSONWithNUL(data []byte, into any) error {
-	return jsonv2.Unmarshal(data, into, json.DefaultOptionsV1(),
+	if err := jsonv2.Unmarshal(data, into, json.DefaultOptionsV1(),
 		jsontext.AllowDuplicateNames(false), jsontext.AllowInvalidUTF8(true), jsonv2.MatchCaseInsensitiveNames(false),
-		json.ReportErrorsWithLegacySemantics(false))
+		json.ReportErrorsWithLegacySemantics(false)); err != nil {
+		return err
+	}
+	return CheckLetterCase(reflect.TypeOf(into), data)
 }
 
 // RefuseBody is the refusal of a body that ReadJSON refused with err, for the chain, which reads the body

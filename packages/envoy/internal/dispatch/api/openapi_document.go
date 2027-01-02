@@ -185,6 +185,9 @@ func openAPIInfo(version core.ApiVersion) openapi31.Info {
 				"server built with no store (DATABASE_UNAVAILABLE). " +
 				"The delivery and Legion rows of the INFRA-979 tree refuse no query key that they do " +
 				"not declare but as_of (AS_OF_NOT_SERVED), and their PUT and DELETE take no Idempotency-Key. " +
+				"A body member whose name differs from a declared one in letter case alone is never passed over: a " +
+				"route refuses it with INVALID_INPUT and names it, or, where the route is older, takes it as the " +
+				"declared member. " +
 				"components.x-refusal-codes lists every code /api/v2 can answer, once; every object a " +
 				"Go struct answers declares each member it can hold and, unless its type writes its own " +
 				"JSON (such as AskApproval), no other.")
