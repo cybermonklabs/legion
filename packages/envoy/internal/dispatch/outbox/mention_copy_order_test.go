@@ -66,7 +66,6 @@ func TestAnEarlierEventTheOutboxHasNotRecordedHoldsAMentionCopy(t *testing.T) {
 		{name: "recorded owing nothing with no owed_seq", state: `owed_keys = '{}'`, holds: true},
 		{name: "owes its topic family", state: `owed_keys = array['` + model.OwedTopicFamily + `'], ` + current, holds: true},
 		{name: "owes s1's own subject", state: `owed_keys = array['` + s1 + `'], ` + current, holds: true},
-		{name: "a recipient read failed", state: `owed_keys = array['` + model.OwedAnySession + `'], ` + current, holds: true},
 		{name: "control: published, never recorded", state: `owed_keys = null, published_at = now()`},
 		{name: "control: a pending subscription command", state: `owed_keys = null`, pending: true},
 	} {

@@ -189,12 +189,12 @@ type Arm struct {
 // admit, in the table's order, each value an arm reads bound through bind, which answers the
 // statement's placeholder for it. A controller feed takes arm 8 alone, its project's controller
 // role, whether it notifies or not. Of every other event, arms 1 to 4g apply only to one that
-// notifies and is not a targeted message, and arms 5 to 7, 9 and 10 to any, as eventDestinations
-// (internal/dispatch/outbox) applies them. The route, claimant and unrouted gates are SQL over
-// owner, so they read the routing at the commit, as arm 8 reads the event's project there, and
-// the leave, claim and mention rules are SQL inside each Select. A payload id that an arm reads as
-// a uuid and that is no uuid adds no arm, so no stored value can fail the statement; a session id
-// is no uuid and is read as text. It refuses rules that leave a rule out.
+// notifies and is not a targeted message, and arms 5 to 7, 9 and 10 to any. The route, claimant
+// and unrouted gates are SQL over owner, so they read the routing at the commit, as arm 8 reads
+// the event's project there, and the leave, claim and mention rules are SQL inside each Select. A
+// payload id that an arm reads as a uuid and that is no uuid adds no arm, so no stored value can
+// fail the statement; a session id is no uuid and is read as text. It refuses rules that leave a
+// rule out.
 func Arms(event Event, rules Rules, bind func(value any) string) ([]Arm, error) {
 	if err := rules.complete(); err != nil {
 		return nil, err
@@ -298,13 +298,12 @@ func (a *armBuilder) parsed(expr string) string {
 		('session', substring(` + expr + ` from ` + a.text(a.rules.SessionRoutePattern) + `)))`
 }
 
-// TellsClaimant reports whether event reaches the session that claims its issue, where a session
-// does: a person wrote it, it names an issue, and it is one of the answers, comments and messages a
-// claimant is told about, a change of the issue's requirements and checks that notifies, or a
-// question to the issue's agents, which is one written under a node of the issue's conversation
-// tree that asks no person. Whether a session claims the issue is the claimant each reads
-// (IssueSessionClaimantSQL).
-func TellsClaimant(event Event) bool {
+// A person's event that names an issue reaches the session that claims the issue where it is an
+// answer, a comment or a message, a change of the issue's requirements and checks that notifies, or
+// a question to the issue's agents, which is one written under a node of the issue's conversation
+// tree that asks no person.
+func (a *armBuilder) claims() bool {
+	event := a.event
 	if event.IssueKey == nil || event.ActorKind != "user" {
 		return false
 	}
@@ -323,10 +322,6 @@ func asksAgents(event Event) bool {
 	return event.Type == "ask.opened" && event.ActorKind == "user" && event.Payload.Under != "" && event.Payload.AskedOf == ""
 }
 
-func (a *armBuilder) claims() bool {
-	return TellsClaimant(a.event)
-}
-
 func (a *armBuilder) claimant() {
 	if !a.claims() {
 		return
@@ -337,12 +332,13 @@ func (a *armBuilder) claimant() {
 	where owner.claimant <> ''`)
 }
 
-// TellsSpecCredits reports whether event reaches the sessions its issue's primary document credits,
+// specCredits reports whether the event reaches the sessions its issue's primary document credits,
 // and whether it does so only where the issue's routing lets it (ReachesSpecCredits). Only an event
 // that names an issue and notifies does, which an agent's comment does not (events.Broker.Notify). A
-// comment's create, edit or delete and a question to the issue's agents (TellsClaimant) do where the
+// comment's create, edit or delete and a question to the issue's agents (claims) do where the
 // routing lets them, and a change of the issue's requirements and checks does whatever the routing is.
-func TellsSpecCredits(event Event) (tells, unrouted bool) {
+func (a *armBuilder) specCredits() (tells, unrouted bool) {
+	event := a.event
 	if !event.Notify || event.IssueKey == nil {
 		return false, false
 	}
@@ -357,11 +353,10 @@ func TellsSpecCredits(event Event) (tells, unrouted bool) {
 }
 
 // The routing gate reads owner alone in a subquery, which Postgres runs once as a
-// one-time filter before the credits read and so skips that read for a routed or claimed issue,
-// as the outbox's takesPrimaryAuthors skips its lookup; beside the read in a join, the order of
-// the two would be the planner's.
+// one-time filter before the credits read and so skips that read for a routed or claimed issue;
+// beside the read in a join, the order of the two would be the planner's.
 func (a *armBuilder) primaryCredits() {
-	tells, unrouted := TellsSpecCredits(a.event)
+	tells, unrouted := a.specCredits()
 	if !tells {
 		return
 	}
@@ -614,19 +609,19 @@ func (a *armBuilder) notActor(conditions []string, column string) []string {
 	return append(conditions, column+" <> "+a.text(a.event.ActorID))
 }
 
-// EventThread is the comment thread an event of eventType with payload p is in, for the read of
-// who left it (Leaves): a reply's ReplyTo, else the event's own comment, ID, for its edit, delete,
-// resolution or reopening. An event in an ask's thread (AskID) names none, since an ask's thread
-// is its followers', and so does a new comment that heads a thread, which nobody can have left
-// yet.
-func EventThread(eventType string, p Payload) string {
+// thread is the comment thread the event is in, for the read of who left it (Leaves): a reply's
+// ReplyTo, else the event's own comment, ID, for its edit, delete, resolution or reopening. An event
+// in an ask's thread (AskID) names none, since an ask's thread is its followers', and so does a new
+// comment that heads a thread, which nobody can have left yet.
+func (a *armBuilder) thread() string {
+	p := a.event.Payload
 	switch {
 	case p.AskID != "":
 		return ""
 	case p.ReplyTo != "":
 		return p.ReplyTo
 	}
-	switch eventType {
+	switch a.event.Type {
 	case "comment.edited", "comment.deleted", "comment.resolved", "comment.reopened":
 		return p.ID
 	}
@@ -642,7 +637,7 @@ func (a *armBuilder) stays(conditions []string, column string) []string {
 }
 
 func (a *armBuilder) left(column string) string {
-	id, ok := a.uuid(EventThread(a.event.Type, a.event.Payload))
+	id, ok := a.uuid(a.thread())
 	if !ok {
 		return ""
 	}

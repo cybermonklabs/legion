@@ -87,13 +87,6 @@ func undeclaredPayload(kind string) error {
 	return fmt.Errorf("event type %q has no declared payload", kind)
 }
 
-// DeclaresEventPayload reports whether this build declares a payload for the event type. A later build
-// can store an event of a type that it does not.
-func DeclaresEventPayload(kind string) bool {
-	_, exists := payloadDeclarations[kind]
-	return exists
-}
-
 // DecodeEventPayload decodes a stored payload into the type declared for its event, and keeps the
 // stored JSON beside it. An event of a type that this build does not declare, as a later build can store,
 // is refused like a payload that does not decode.
