@@ -243,8 +243,34 @@ func Seed(ctx context.Context, options Options) error {
 		return errors.New("the database has no column document_block_versions.texts_written_at, in which the seed writes when block texts were written; " +
 			"migrate it with the build that this seed comes from or a later one, or seed it without --no-migrate")
 	}
-	_, err = seed(ctx, database, options.Sizes, out)
-	return err
+	return withRuleColumn(ctx, database, func() error {
+		_, err := seed(ctx, database, options.Sizes, out)
+		return err
+	})
+}
+
+// withRuleColumn runs fill on a schema that holds refs_forms_owed.rule. Where the schema lacks the
+// column, it adds the column before fill and drops it afterwards.
+func withRuleColumn(ctx context.Context, database *store.Store, fill func() error) (err error) {
+	var held bool
+	if err := database.Pool.QueryRow(ctx, `select exists (select from pg_attribute
+		where attrelid = to_regclass('public.refs_forms_owed') and attname = 'rule' and not attisdropped)`).Scan(&held); err != nil {
+		return fmt.Errorf("look for the column rule of refs_forms_owed: %w", err)
+	}
+	if held {
+		return fill()
+	}
+	if _, err := database.Pool.Exec(ctx, `alter table public.refs_forms_owed add column rule bigint not null default 1`); err != nil {
+		return fmt.Errorf("add the column rule to refs_forms_owed for the seed: %w", err)
+	}
+	defer func() {
+		dropping, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if _, dropErr := database.Pool.Exec(dropping, `alter table public.refs_forms_owed drop column rule`); dropErr != nil {
+			err = errors.Join(err, fmt.Errorf("drop the seed's column rule of refs_forms_owed: %w", dropErr))
+		}
+	}()
+	return fill()
 }
 
 func flagSizes(profile string, scale float64, inboxReader string) (sizes, error) {

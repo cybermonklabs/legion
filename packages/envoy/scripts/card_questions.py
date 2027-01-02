@@ -310,12 +310,12 @@ def load_plan(args):
     ({"sql": ...}) or a document version ({"version": ...}). `envoy-dispatch load-card-corpus`
     writes it where the database has the version accessor, each version through it; plan-sql
     turns it into SQL for a database that has none. The loaded documents hold no Yjs state, so a
-    re-index deletes their blocks. A delete from refs_forms_owed relays its row into
-    refs_one_source_owed, so that queue is cleared after it. The seed's artifact cursor is ended,
-    or the next server would seed the loaded documents. --one-source-tables names those tables the
-    database has, since an older build migrates none. A block's text goes to
-    document_block_text_store, or to the table under it, document_block_texts, in a database from
-    before that view."""
+    re-index deletes their blocks. In a database the release before migrated, a
+    delete from refs_forms_owed relays its row into refs_one_source_owed, so that queue is cleared
+    after it, and the seed's artifact cursor is ended, or that release's server would seed the
+    loaded documents. --one-source-tables names those tables the database has, since an older
+    build migrates none. A block's text goes to document_block_text_store,
+    or to the table under it, document_block_texts, in a database from before that view."""
     block_texts = ("document_block_text_store (artifact_id, block_id, version, kept_text)" if args.text_store == "true"
                    else "document_block_texts (artifact_id, block_id, version, text)")
     items = jsonl(os.path.join(args.corpus, "items.jsonl"))

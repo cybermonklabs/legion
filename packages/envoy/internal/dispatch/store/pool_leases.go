@@ -37,9 +37,8 @@ import (
 //   - block-index: the block-index reconciliation.
 //   - object-nodes: the object pass (docs.ObjectNodesLease), apart from the block index because it can
 //     hold its lease for more than a minute.
-//   - refs-forms-one-source: the reference forms drain (docs.RefsFormsLease), at the block index's
-//     pace, on a goroutine of its own, one lease for its five live queues and two bootstrap
-//     queues and one pass of each active queue per tick.
+//   - refs-forms-scope: the reference forms drain (docs.RefsFormsLease), at the block index's
+//     pace, on a goroutine of its own.
 //   - search-term-stats: the term-statistics refresh.
 //   - issue-ask-repair: the repair of closed and reopened issues' asks (usecases.RunIssueAskRepair).
 //   - suggestion-outcomes: the keyed writes' maintenance sweep (usecases.RunMaintenanceSweep).

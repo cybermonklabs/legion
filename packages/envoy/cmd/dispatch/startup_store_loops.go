@@ -158,7 +158,7 @@ func (startup *startupState) startStoreLoops() {
 		documentService.RunEditNotices(ctx, leases.jobs[jobEditNotices], editNoticesWake, boot.LeaseInterval)
 	})
 	runner.startJob(jobBlockIndexReconciliation, func() {
-		if !wakes.blockIndexTest.run(ctx, documentService, leases.jobs[jobBlockIndexReconciliation]) {
+		if !wakes.blockIndexTest.runBlocks(ctx, documentService, leases.jobs[jobBlockIndexReconciliation]) {
 			documentService.RunBlockIndexReconciliation(ctx, leases.jobs[jobBlockIndexReconciliation], wakes.leftBlockIndexes, boot.LeaseInterval)
 		}
 	})
@@ -166,7 +166,9 @@ func (startup *startupState) startStoreLoops() {
 		documentService.RunObjectNodes(ctx, leases.jobs[jobObjectNodes], boot.LeaseInterval)
 	})
 	runner.startJob(jobRefsFormsReconciliation, func() {
-		documentService.RunRefsFormsReconciliation(ctx, leases.jobs[jobRefsFormsReconciliation], boot.LeaseInterval)
+		if !wakes.blockIndexTest.runForms(ctx, documentService, leases.jobs[jobRefsFormsReconciliation]) {
+			documentService.RunRefsFormsReconciliation(ctx, leases.jobs[jobRefsFormsReconciliation], boot.LeaseInterval)
+		}
 	})
 	runner.startJob(jobRecipientsCatchUp, func() {
 		runRecipientsCatchUp(poolguard.WithTransactionTracking(ctx), database)

@@ -82,6 +82,35 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261231213003_artifacts_person_nodes": {
 			"artifacts": {"ShareRowExclusiveLock"},
 		},
+		"20270101045900_refs_forms_owed_rule": {
+			"refs_forms_owed": {"AccessExclusiveLock"},
+		},
+		"20270101050001_refs_scopes_owe_both_queues": {},
+		"20270101050002_refs_forms_owed_takes_waiting_texts": {
+			"refs_forms_owed":   {"RowExclusiveLock"},
+			"refs_grammar_owed": {"ShareLock"},
+		},
+		"20270101050003_drop_block_refs_decisions_trigger": {
+			"block_refs": {"AccessExclusiveLock"},
+		},
+		"20270101050004_drop_comment_block_refs_decisions_trigger": {
+			"comment_block_refs": {"AccessExclusiveLock"},
+		},
+		"20270101050005_drop_ask_block_refs_decisions_trigger": {
+			"ask_block_refs": {"AccessExclusiveLock"},
+		},
+		"20270101050006_drop_message_block_refs_decisions_trigger": {
+			"message_block_refs": {"AccessExclusiveLock"},
+		},
+		"20270101050007_drop_comments_grammar_triggers": {
+			"comments": {"AccessExclusiveLock"},
+		},
+		"20270101050008_drop_messages_grammar_triggers": {
+			"messages": {"AccessExclusiveLock"},
+		},
+		"20270101050009_drop_asks_grammar_triggers": {
+			"asks": {"AccessExclusiveLock"},
+		},
 		"20270101054100_graph_supertags_work_records": {
 			"graph_nodes": {"RowExclusiveLock"}, "graph_tuples": {"RowExclusiveLock"},
 		},

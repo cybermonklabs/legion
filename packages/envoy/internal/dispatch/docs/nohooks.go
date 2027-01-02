@@ -13,7 +13,6 @@ import (
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -83,11 +82,6 @@ func (*deleteCloseSeams) afterDeleteCode(chosen deleteClose) deleteClose { retur
 type roundTripSeams struct{}
 
 func (*roundTripSeams) onRoundTrip(time.Time, time.Time, bool) {}
-
-// kept for one release: one-source-ref-repair
-type oneSourceSeams struct{}
-
-func (*oneSourceSeams) onSeedBatch(refs.OneSourceSeedBatch, *time.Duration) {}
 
 type awarenessWindows struct{}
 

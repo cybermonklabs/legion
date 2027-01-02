@@ -43,7 +43,7 @@ func (p movedWindowsProcess) settle(t *testing.T) {
 		}
 		moved := reconcileMovedPosts(t, p.service)
 		index := reconcileBlockIndex(t, p.service, "")
-		if embedded == 0 && moved == 0 && index.Windows == 0 && index.ItemBlocks == 0 && index.Items == 0 {
+		if embedded == 0 && moved == 0 && index.Windows == 0 && index.ItemBlocks == 0 {
 			return
 		}
 	}

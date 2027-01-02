@@ -374,7 +374,7 @@ reference_excerpt_owed duty | the documents whose quoted lines at other items ha
 refs link | the links that a whole item's text contains, one for each item that the text names, and since when | until one index holds the links of every text, then INFRA-10504 deletes it
 refs_decisions_forms_owed duty | the texts that are read again in case they hold a link to a decision | until refs_forms_owed names the rule, then INFRA-10507 deletes it | into refs_forms_owed
 refs_decisions_forms_seed_owed duty | the older texts whose links to decisions are read again | until refs_forms_owed names the rule, then INFRA-10507 deletes it | into refs_forms_owed
-refs_forms_owed duty | every text that was written or lost a link, whose links are read again under the present rules
+refs_forms_owed duty | every text that was written or lost a link, and the documents whose question blocks changed, whose links are read again under the present rules
 refs_grammar_owed duty | the texts whose links to single blocks are read again, and the documents whose question blocks changed so that the links around them are read again | until refs_forms_owed names the rule, then INFRA-10507 deletes it | into refs_forms_owed
 refs_one_source_owed duty | the texts whose links are read again because one link had two sources | until refs_forms_owed names the rule, then INFRA-10507 deletes it | into refs_forms_owed
 refs_one_source_seed_cursor duty | how far the search for older texts with a link of two sources is | until refs_one_source_seed_owed goes, then INFRA-10507 deletes it

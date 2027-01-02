@@ -11,7 +11,6 @@
 ["TestACachedVersionsQuestionBlocksHoldNoByteOfItsMarkdown"]	900
 ["TestAChangedOrMissingTriggerOrFunctionChangesTheStorageIdentity"]	900
 ["TestACommentIndexedAtNoBlockIsListedAndWindowed"]	900
-["TestACompleteIndexOfASourceOwedInBothDecisionsQueuesClearsBothDebts"]	900
 ["TestACountFromAnOlderSnapshotNeverReplacesANewerOne"]	900
 ["TestADataOnlyRestoreOfTheKeptCountsOwnTablesEmptiesTheStorageIdentity"]	900
 ["TestADeferralAfterARuleOneSkipAnswersAsMainWithoutItsRace"]	900
@@ -23,7 +22,6 @@
 ["TestADelayedPassRecordsTheLiveTextItReadsUntilTheNextVersionWrite"]	900
 ["TestADelayedRecordOfAnOlderReadHoldsItsCutUntilTheNextVersionWrite"]	900
 ["TestADeletedBlockTakesItsWindowRow"]	900
-["TestADocumentVersionLeavesItsScopeOwed"]	900
 ["TestADocumentWhoseVersionHoldsNoBlockIsListedAndWindowed"]	900
 ["TestADrainOfACommentWaitsForItsOwnerLock"]	900
 ["TestAFailedPrefixReadQuotesNothingAReferenceWrote"]	900
@@ -83,7 +81,6 @@
 ["TestAVersionWritesOnlyTheMentionRowsWhoseExcerptChanges"]	900
 ["TestAViewerThatSeesNoProjectReadsNoItemOfOne"]	900
 ["TestAWindowRecordsTheBlocksItCovers"]	900
-["TestAWriteLeavesNothingOwed"]	900
 ["TestAWriteLeavesNothingOwedInTheFormsQueue"]	900
 ["TestAWriteMarksTheAskWhereverItChangesItsCount"]	900
 ["TestAWriteOfANodeAgainKeepsTheValuesItDoesNotOwn"]	900
@@ -96,10 +93,6 @@
 ["TestAnItemBlocksLinkReachesItsItem"]	900
 ["TestAnOlderBuildSkipsItemBlockRows"]	900
 ["TestAnOlderBuildsAnswerLeavesTheAskOwed"]	900
-["TestAnOlderBuildsInsertOfTheRetiredDocumentsEdgeIsOwedWithNothingDeleted"]	900
-["TestAnOlderBuildsSettleLeavesTheTextOwedInTheResultFormsQueue"]	900
-["TestAnOlderBuildsSettleLeavesTheTextOwedInTheStoreFormsQueue"]	900
-["TestAnOlderBuildsSettleOfTheFormsQueueIsRelayedAndTheDecisionsDrainRestoresTheEdge"]	900
 ["TestAnOptionWhoseTextIsTheQuestionsTakesItsOwnPartID"]	900
 ["TestAnOwedDocumentIsReadAsOwedUntilARecordOfEitherBuildEndsIt"]	900
 ["TestAnsweringAnAskAddsAPartMadeByTheAnswerer"]	900
@@ -210,7 +203,6 @@
 ["TestTheClosureAnswersWhatMainsStatementDid"]	900
 ["TestTheClosureProbesDocumentBlocksThroughItsNodeIndex"]	900
 ["TestTheCommentScopeStatementAgreesWithTheWalk"]	900
-["TestTheDrainSortsEachQueueByItsTablesID"]	900
 ["TestTheDriftQueryAtAMomentReadsRefsThroughItsIndexesAlone"]	900
 ["TestTheDriftQueryReadsTheOwedRowsAndRefsThroughAnIndex"]	900
 ["TestTheExcerptStatementsAnswerAsMainOverEveryState"]	900
@@ -256,7 +248,6 @@
 ["TestTheWindowArmWaitsForTheItemsOwnerLockHoldingNoTransactionID"]	900
 ["TestTheWorkerWaitsAfterAUnitThatStoresNothing"]	900
 ["TestThisBuildsAskWritesSettleAfterTheirParts"]	900
-["TestThisBuildsDocumentWriteRestoresTheResultBlockEdge"]	900
 ["TestThisBuildsReconciliationLeavesTheRowsItCheckedAsMainAloneDoes"]	900
 ["TestTwoValuesOfOneBaseAttributeUnderOneEventAreBothHeld"]	900
 ["TestUniqueBlocksKeepsTheFirstHolderOfEachID"]	900
