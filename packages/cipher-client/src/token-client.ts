@@ -86,6 +86,7 @@ export interface BrokerToken {
   readonly pathPlace: number | null;
   readonly pathProblem: string;
   readonly listDiffers: string;
+  readonly sends: string;
   /** What this token may do. A renewed token brings its own, so take it, and whatever is computed
    *  from it, from one token. It is null where the answer named none, as an auth service of an earlier
    *  release does, or one outside the form: such a token serves everything but a role send through
@@ -699,6 +700,7 @@ export class BrokerTokenClient {
     config[customFetch] = (url, options) => this.#send(url, options, signal, raw, progress);
     let answered: TokenEndpointResponse;
     try {
+      // arch: sends id=agent-broker-identity in="Agents (their plugins and worker shim)" to="Secrets broker" via="HTTP or HTTPS" crosses="Agent or machine identity proofs and a short-lived session credential" direction="two-way" when="AGENT_SECRETS_URL"
       answered = await genericGrantRequest(config, GRANT_TYPE_TOKEN_EXCHANGE, form);
     } catch (error) {
       const failed = brokerRefusal(
@@ -845,6 +847,7 @@ export class BrokerTokenClient {
       pathPlace,
       pathProblem: told("envoy_path_problem"),
       listDiffers: knownListParts(told("envoy_list_differs")),
+      sends: told("envoy_sends"),
       authority: decodeSignInAuthority(raw.text) ?? null,
     };
   }

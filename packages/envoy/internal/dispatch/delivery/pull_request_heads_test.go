@@ -231,7 +231,7 @@ func TestALinkChangeLeavesThePullRequestsRowUnreadForOneRead(t *testing.T) {
 		mustEncode(t, w, payload)
 	})
 	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, []any{})
+		mustEncode(t, w, []any{map[string]any{"sha": head, "commit": map[string]any{"message": "feat: the work"}}})
 	})
 
 	now := time.Now()
@@ -2132,59 +2132,6 @@ func TestAWriteThatMovesTheHeadClearsItsCIRecordExpiry(t *testing.T) {
 	expect("the previous release's push to H0", formerH0, nil)
 }
 
-func TestAttributionAndAHeadRefreshAnswerWithRepoProjectsDropped(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	issue := seedGadgetsIssue(t, ctx, pool, 24)
-	if _, err := pool.Exec(ctx, `drop table repo_projects`); err != nil {
-		t.Fatalf("drop repo_projects: %v", err)
-	}
-	attributor := NewAttributor()
-
-	const head = "2424242424242424242424242424242424242424"
-	title := issue + ": the work, with repo_projects gone"
-	fake := newFakeGitHub(t)
-	fake.handle("GET /repos/acme/gadgets/pulls/524", func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, gadgetsPullPayload(524, title, head))
-	})
-	fake.handle("GET /repos/acme/gadgets/pulls/524/commits", func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, []any{})
-	})
-	fake.handle("GET /repos/acme/gadgets/commits/"+head+"/pulls", func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, []any{gadgetsPullPayload(524, title, head)})
-	})
-	client := fake.newTestClient()
-	now := time.Now()
-	if err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, nil, gadgetsRepo, 524, now); err != nil {
-		t.Fatalf("refresh %s#524: %v", gadgetsRepo, err)
-	}
-	if row := readHead(t, ctx, pool, gadgetsRepo, 524); row.IssueKey == nil || *row.IssueKey != issue {
-		t.Fatalf("%s#524 after the refresh = %+v, want %s, which resolves to %s through its project's default",
-			gadgetsRepo, row, issue, gadgetsRepo)
-	}
-	written, _, err := attributor.ReadThroughCommitPulls(ctx, pool, client, nil, gadgetsRepo, head, now)
-	if err != nil || written != 1 {
-		t.Fatalf("read through %s at %s = %d, %v; want one row written and no error", gadgetsRepo, head, written, err)
-	}
-
-	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
-	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
-		Repo: gadgetsRepo, Number: 525, Title: issue + ": the stored work",
-		URL: "https://github.com/" + gadgetsRepo + "/pull/525", Author: "octocat",
-		CreatedAt: &merged, MergedAt: &merged,
-		Attribution: ownHead(gadgetsRepo, AttributionInputs{TitleKeys: []string{issue}}),
-	}); err != nil {
-		t.Fatalf("store %s#525: %v", gadgetsRepo, err)
-	}
-	seedHeadRowIDs(t, ctx, pool, gadgetsRepo, 525, "")
-	if _, err := attributor.AttributePullRequests(ctx, pool, nil, 100); err != nil {
-		t.Fatalf("attribute the stored pull requests: %v", err)
-	}
-	if got := storedIssueKey(t, ctx, pool, gadgetsRepo, 525); got != issue {
-		t.Fatalf("the issue of %s#525 = %s, want %s", gadgetsRepo, got, issue)
-	}
-}
-
 func TestABranchAnswerAlreadyStoredSurvivesAnUnreadableRepository(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -2416,14 +2363,18 @@ func TestAMergeRecordedUnderGitHubsSpellingIsAnsweredForTheLowercasedName(t *tes
 	}
 }
 
-func withoutBranchCommits(t *testing.T, ctx context.Context, pool *store.Pool) (restore func()) {
+const branchCommitsRefusal = "branch commits refused"
+
+func refuseBranchCommits(t *testing.T, ctx context.Context, pool *store.Pool) (allow func()) {
 	t.Helper()
-	if _, err := pool.Exec(ctx, "alter table branch_commits rename to branch_commits_taken_away"); err != nil {
-		t.Fatalf("take branch_commits away: %v", err)
+	if _, err := pool.Exec(ctx, `create function refuse_branch_commits() returns trigger language plpgsql as $$
+		begin raise exception '`+branchCommitsRefusal+`'; end $$;
+		create trigger refuse_branch_commits before insert on branch_commits for each row execute function refuse_branch_commits()`); err != nil {
+		t.Fatalf("refuse the rows of branch_commits: %v", err)
 	}
 	return func() {
-		if _, err := pool.Exec(ctx, "alter table branch_commits_taken_away rename to branch_commits"); err != nil {
-			t.Fatalf("put branch_commits back: %v", err)
+		if _, err := pool.Exec(ctx, `drop trigger refuse_branch_commits on branch_commits; drop function refuse_branch_commits()`); err != nil {
+			t.Fatalf("take the rows of branch_commits again: %v", err)
 		}
 	}
 }
@@ -2431,14 +2382,14 @@ func withoutBranchCommits(t *testing.T, ctx context.Context, pool *store.Pool) (
 func TestAMergeWhoseBranchSeedCannotBeWrittenStoresNoHead(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	withoutBranchCommits(t, ctx, pool)
+	refuseBranchCommits(t, ctx, pool)
 	merged := PullRequestHead{
 		Repo: "acme/widgets", Number: 95, HeadSHA: landedCommit, HeadRef: "legion/INFRA-1691",
 		BaseRef: "integration/138", State: "merged", AttributionSource: "none", Title: "A change",
 		URL: "https://github.com/acme/widgets/pull/95", MergeCommitSHA: mergeCommit,
 	}
-	if err := UpsertPullRequestHead(ctx, pool, nil, merged); err == nil {
-		t.Fatal("storing a merged head whose branch seed could not be written = nil, want that write's error")
+	if err := UpsertPullRequestHead(ctx, pool, nil, merged); err == nil || !strings.Contains(err.Error(), branchCommitsRefusal) {
+		t.Fatalf("storing a merged head whose branch seed could not be written = %v, want that write's error", err)
 	}
 	var rows int
 	if err := pool.QueryRow(ctx, `
@@ -2463,7 +2414,7 @@ func TestAnEnvelopeWhoseHeadRowNeverStoresIsAcknowledgedAtTheCap(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	seedDeliveryProject(t, ctx, pool)
-	withoutBranchCommits(t, ctx, pool)
+	refuseBranchCommits(t, ctx, pool)
 	capHeadWriteDeliveriesAt(t, 2)
 	redeliverHeadWritesSoon(t)
 	ackWaitPastTheRun(t)
@@ -2748,7 +2699,8 @@ func TestOnePullRequestThatHeldBothCommitsIsReadFromStoredRowsAlone(t *testing.T
 	at := formerHeadsAt(0)
 	storeAttributedHead(t, ctx, pool, gadgetsRepo, 70, formerH1, issue, at)
 	storeAttributedHead(t, ctx, pool, deliveryRepo, 71, formerH2, issue, at.Add(time.Second))
-	if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha) values ($1, 70, $2), ($3, 71, $2), ($3, 71, $4)`,
+	if _, err := pool.Exec(ctx, `select pull_request_commit_left(repo, number, head, null, now())
+		from (values ($1::text, 70, $2::text), ($3, 71, $2), ($3, 71, $4)) former(repo, number, head)`,
 		gadgetsRepo, formerH0, deliveryRepo, formerH1); err != nil {
 		t.Fatal(err)
 	}
@@ -2760,12 +2712,12 @@ func TestOnePullRequestThatHeldBothCommitsIsReadFromStoredRowsAlone(t *testing.T
 	counter := &storetest.StatementCounter{}
 	traced := storetest.Traced(t, pool, counter, nil)
 	for _, row := range []struct {
-		commits [2]string
+		commits SharedCommits
 		repo    string
 		number  int
 	}{
-		{commits: [2]string{formerH0, formerH1}, repo: gadgetsRepo, number: 70},
-		{commits: [2]string{formerH1, formerH2}, repo: deliveryRepo, number: 71},
+		{commits: SharedCommits{From: formerH0, To: formerH1}, repo: gadgetsRepo, number: 70},
+		{commits: SharedCommits{From: formerH1, To: formerH2}, repo: deliveryRepo, number: 71},
 	} {
 		before := counter.Count()
 		heads, err = a.HeadsAttributedTo(ctx, traced, issue, HeadAnswers{}, nil, &row.commits)
@@ -2777,7 +2729,7 @@ func TestOnePullRequestThatHeldBothCommitsIsReadFromStoredRowsAlone(t *testing.T
 		}
 	}
 	before := counter.Count()
-	heads, err = a.HeadsAttributedTo(ctx, traced, issue, HeadAnswers{}, nil, &[2]string{formerH0, formerH3})
+	heads, err = a.HeadsAttributedTo(ctx, traced, issue, HeadAnswers{}, nil, &SharedCommits{From: formerH0, To: formerH3})
 	if err != nil || len(heads) != 0 {
 		t.Fatalf("heads holding an absent pair = %+v, %v, want none", heads, err)
 	}
@@ -2800,7 +2752,7 @@ func TestOnePullRequestThatHeldBothCommitsIsReadFromStoredRowsAlone(t *testing.T
 			t.Parallel()
 			counter := &storetest.StatementCounter{}
 			traced := storetest.Traced(t, pool, counter, nil)
-			heads, err := a.HeadsAttributedTo(ctx, traced, issue, row.answers, row.proposed, &[2]string{formerH0, formerH1})
+			heads, err := a.HeadsAttributedTo(ctx, traced, issue, row.answers, row.proposed, &SharedCommits{From: formerH0, To: formerH1})
 			if err == nil || heads != nil {
 				t.Fatalf("stored pair with %s = %+v, %v, want refusal", row.name, heads, err)
 			}

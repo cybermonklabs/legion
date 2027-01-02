@@ -82,14 +82,12 @@ func messageOf(column string) RowSecurityParent {
 
 func sessionOf(column string) RowSecurityParent { return rowOf("agent_sessions", "p.id = t."+column) }
 
-var repositoryOf = rowOf("repo_projects", "p.repo = lower(t.repo)")
-
 func pullRequestOf(number string) RowSecurityParent {
 	return secondProjectOf(rowOf("pull_request_heads", "p.number = t."+number+" and lower(p.repo) = lower(t.repo)"))
 }
 
 var headPullRequestsOf = secondProjectOf(rowOf("pull_request_heads", `lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
-	or p.number = any(array(select former.number from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.head_sha = t.head_sha)))`))
+	or p.number = any(array(select former.number from public.pull_request_item_heads former where former.left_at is not null and former.repo = lower(t.repo) and former.head_sha = lower(t.head_sha))))`))
 
 var treeCheckMembersOf = secondProjectOf(rowOf("pull_request_heads", `lower(p.repo) = lower(t.repo) and p.number = any(array(select
 	case when (member ->> 'number') ~ '^[0-9]{1,18}$' then (member ->> 'number')::bigint end

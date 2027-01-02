@@ -299,16 +299,18 @@ test("no key that acts on an issue page acts while the document is gone for ten 
   await typesOnInTheText(page, issue.primary_artifact_id, "Last line. Typed.");
 });
 
-const olderProcess = randomUUID();
+const nextProcess = randomUUID();
 
 test.afterEach(async () => {
-  await sql(`delete from server_processes where instance = '${olderProcess}'`);
+  await sql(`delete from server_processes where instance = '${nextProcess}'`);
 });
 
 async function admitReadOnly(page: Page, transport: DocumentTransport): Promise<void> {
   await sql(
-    `insert into server_processes (instance, signing_keys, heartbeat_at, owner_lock_protocol)
-     select '${olderProcess}', signing_keys, now() + interval '1 hour', owner_lock_protocol
+    `insert into server_processes
+       (instance, signing_keys, heartbeat_at, owner_lock_protocol, schema_version, schema_creatable)
+     select '${nextProcess}', signing_keys, now() + interval '1 hour', owner_lock_protocol,
+       schema_version + 1, schema_version + 1
      from server_processes order by heartbeat_at desc limit 1`
   );
   await transport.sever();
@@ -320,16 +322,16 @@ async function fallBehind(page: Page, transport: DocumentTransport): Promise<voi
   await admitReadOnly(page, transport);
 }
 
-// Once the older process is gone, the server's next check closes the page's read-only connection, and
-// the page comes back writable and without the line. So the process goes after the press, and before
-// the loaded page reaches the server.
+// Once the process of the next build is gone, the server's next check closes the page's read-only
+// connection, and the page comes back writable and without the line. So the process goes after the
+// press, and before the loaded page reaches the server.
 async function reloadByTheLine(page: Page, transport: DocumentTransport): Promise<void> {
   await page.unroute("**/api/v2/dashboard-builds");
   transport.hold();
   const loaded = page.waitForEvent("load");
   await heldLine(page).getByRole("button", { name: "Reload" }).click();
   await loaded;
-  await sql(`delete from server_processes where instance = '${olderProcess}'`);
+  await sql(`delete from server_processes where instance = '${nextProcess}'`);
   await transport.release();
 }
 
@@ -1423,7 +1425,7 @@ async function takeTextAgain(
   transport: DocumentTransport,
   reading?: PageReading
 ): Promise<void> {
-  await sql(`delete from server_processes where instance = '${olderProcess}'`);
+  await sql(`delete from server_processes where instance = '${nextProcess}'`);
   await transport.sever();
   await expect(documentEditor(page, reading)).toHaveAttribute("contenteditable", "true");
 }

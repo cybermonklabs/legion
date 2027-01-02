@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -33,7 +34,7 @@ func clearBuiltFirstTries(ctx context.Context, q *Pool) error {
 // holds. The rows of built indexes and of the graphs are each settled even where the other fails. It
 // changes no migration's declaration, and does nothing where the table does not stand.
 func (s *Store) SettleFirstTries(ctx context.Context) error {
-	if stands, err := runnerTableStands(ctx, s.Pool, declarationsTable); err != nil || !stands {
+	if stands, err := TableStands(ctx, s.Pool, declarationsTable); err != nil || !stands {
 		return err
 	}
 	return errors.Join(clearBuiltFirstTries(ctx, s.Pool), s.settleMeaningGraphFirstTries(ctx))
@@ -172,7 +173,7 @@ var errFirstTryNoConnection = errors.New("no connection of the shared pool came 
 func (s *Store) recordMeaningGraphFirstTry(ctx context.Context, project, partition, graph string) (recorded bool, err error) {
 	var opened bool
 	err = s.Pool.InBackground(ctx, BackgroundStep{
-		Name: "meaning-graph-first-try", Subject: graph, GiveWay: meaningVectorGiveWay, Wait: meaningGraphFirstTryWait,
+		Name: "meaning-graph-first-try", Subject: graph, GiveWay: meaningVectorGiveWay, Wait: cmp.Or(s.meaningGraphFirstTryWait, meaningGraphFirstTryWait),
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
 			opened = true
 			if project == "" {

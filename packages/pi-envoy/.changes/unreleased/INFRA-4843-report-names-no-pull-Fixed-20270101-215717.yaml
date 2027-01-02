@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A report that waits for Dispatch answers a new call that names the same pull request with the
+  same IDs, as before, and no longer a call whose pull request has other IDs. A task report that
+  Dispatch already took still answers each later call of the same launch, as Dispatch keeps one
+  report for each launch. A waiting report that a different one replaces keeps its request key: a later call
+  with its input and pull request takes it back, also from a checkout that has moved on and before a
+  later waiting report that names the same pull request, so Dispatch's answer to it can be read
+  again. Once Dispatch refuses such a replaced report for good, a call with it again gets the same
+  answer and leaves the report that replaced it waiting. The completion guidance now tells the agent
+  to name the open pull request of its task's branch at the reported head.
+time: 2027-01-01T21:57:17Z
+custom:
+    Issue: INFRA-4843

@@ -15,7 +15,6 @@
 \set artifact 00000000-0000-4000-8000-000000000001
 \set project ACME
 \set login alice
-\set email ' Alice@Example.com '
 \set group_name release-reviewers
 \set session fixture-session
 \set root ACME-2
@@ -119,18 +118,6 @@ select count(*), (select pg_notify('dispatch_session_access_changed', '') from w
 select 'session-owner', 'shared', 'transaction', 'login=' || :'login' || ';session=' || :'session', * from fixture_advisory_locks;
 rollback;
 
--- internal/dispatch/store/machine_login_revocations.go:53,62
-begin;
-select pg_advisory_xact_lock(hashtextextended('machine_login_approvals:' || lower(btrim(:'email')), 0)) \g /dev/null
-select 'machine-login-approvals', 'exclusive', 'transaction', 'email=' || :'email', * from fixture_advisory_locks;
-rollback;
-
--- internal/dispatch/store/machine_login_revocations.go:53,107
-begin;
-select pg_try_advisory_xact_lock(hashtextextended('machine_login_approvals:' || lower(btrim(:'email')), 0)) \g /dev/null
-select 'machine-login-approvals', 'tried', 'transaction', 'email=' || :'email', * from fixture_advisory_locks;
-rollback;
-
 -- internal/dispatch/access/store.go:101
 begin;
 select pg_advisory_xact_lock(hashtextextended('access_group:' || :'group_name', 0)) \g /dev/null
@@ -159,12 +146,6 @@ rollback;
 begin;
 select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies'), hashtext(:'project')) \g /dev/null
 select 'project-issue-dependencies', 'exclusive', 'transaction', 'project=' || :'project', * from fixture_advisory_locks;
-rollback;
-
--- internal/dispatch/api/issue_parent.go:209
-begin;
-select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0) \g /dev/null
-select 'deployment-issue-dependencies', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
 rollback;
 
 -- internal/dispatch/api/issue_rank.go:20
@@ -715,13 +696,6 @@ select pg_try_advisory_lock(0x44414E4E4F554E43) \g /dev/null
 select 'build-announce', 'tried', 'session', '', * from fixture_advisory_locks;
 select pg_advisory_unlock(0x44414E4E4F554E43) \g /dev/null
 
--- 4a975a39f108 internal/dispatch/api/core/issue_parent.go:120, the deployment's dependency lock, shared
-begin;
-select pg_advisory_xact_lock_shared(hashtext('dispatch-issue-dependencies-deployment'), 0) \g /dev/null
-\echo '# captured at 4a975a39f108 (source: internal/dispatch/api/core/issue_parent.go:120, which takes the key exclusive; standalone SQL capture on an isolated database)'
-select 'deployment-issue-dependencies', 'shared', 'transaction', '', * from fixture_advisory_locks;
-rollback;
-
 -- 4a975a39f108, the lock of one issue tree, named by its root, which that commit's code does not take
 begin;
 select pg_catalog.pg_advisory_xact_lock(0x54524545, pg_catalog.hashtext(:'root')) \g /dev/null
@@ -799,20 +773,6 @@ begin;
 select pg_try_advisory_xact_lock(hashtext('search-upkeep-recount')) \g /dev/null
 \echo '# captured at 969fb0aa (internal/dispatch/embedqueue/upkeep_recount.go:128)'
 select 'search-upkeep-recount', 'tried', 'transaction', '', * from fixture_advisory_locks;
-rollback;
--- 316a5f91 internal/dispatch/legion/fence.go:54-55,280,339, a raise's shared take of the fence's
--- activation lock
-begin;
-select pg_advisory_xact_lock_shared(0x46454E41, 0) \g /dev/null
-\echo '# captured at 316a5f91 (internal/dispatch/legion/fence.go:54-55,280,339)'
-select 'legion-fence-activation', 'shared', 'transaction', '', * from fixture_advisory_locks;
-rollback;
--- 316a5f91 internal/dispatch/store/migrations/20261202165325_legion_fences.up.sql:126,
--- legion_fence_activation's exclusive take of the activation lock
-begin;
-select pg_catalog.pg_advisory_xact_lock(1178947137, 0) \g /dev/null
-\echo '# captured at 316a5f91 (internal/dispatch/store/migrations/20261202165325_legion_fences.up.sql:126)'
-select 'legion-fence-activation', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
 rollback;
 -- 316a5f91 internal/dispatch/legion/fence.go:42,281,352, a raise's exclusive take of its project's
 -- gate
@@ -938,5 +898,18 @@ rollback;
 begin;
 select pg_advisory_xact_lock(hashtext('person-nodes-person'), hashtext(:'login') & 255) \g /dev/null
 select 'person-nodes-person', 'exclusive', 'transaction', 'value=' || :'login', * from fixture_advisory_locks;
+rollback;
+
+-- 27891442ab42, the lock of one issue's key by which a pull request finds the issue
+-- (internal/dispatch/store/migrations/20261229080704_pull_request_item_claims.up.sql), which that
+-- commit's code does not take
+begin;
+select pg_advisory_xact_lock(1397052244, (hashtext('issues') & -1024) | (hashtext(:'issue') & 1023)) \g /dev/null
+\echo '# captured at 27891442ab42 (standalone SQL capture on an isolated database)'
+select 'source-value', 'exclusive', 'transaction', 'issue=' || :'issue', * from fixture_advisory_locks;
+rollback;
+begin;
+select pg_advisory_xact_lock_shared(1397052244, (hashtext('issues') & -1024) | (hashtext(:'issue') & 1023)) \g /dev/null
+select 'source-value', 'shared', 'transaction', 'issue=' || :'issue', * from fixture_advisory_locks;
 rollback;
 \endif

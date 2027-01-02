@@ -278,6 +278,52 @@ func TestAWriteWhoseTokenEndsWhileItWaitsForALockStoresNothing(t *testing.T) {
 	}
 }
 
+// TestASlowWriteOfARequestAsksForItsSignInAsTheOwner: the question before the commit runs on the write's own transaction. The
+// test closes the person's sign-ins and the columns of their membership to requests. So without the owner rule at either read,
+// a slow write on the request pool is refused although its sign-in stands.
+func TestASlowWriteOfARequestAsksForItsSignInAsTheOwner(t *testing.T) {
+	t.Parallel()
+	const tokens = "/api/v2/me/agent-tokens"
+	for _, ends := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the sign-in ended meanwhile: %t", ends), func(t *testing.T) {
+			t.Parallel()
+			pair := testserver.NewCheckPair(t, 0)
+			handler := testserver.RoutesOnRequests(t, pair.Database, pair.B.Served, "DELETE "+tokens+"/{id}")
+			apitest.SeedExec(t, pair.Database, "close the sign-ins to requests", `revoke all on user_sessions from dispatch_app, dispatch_open`)
+			apitest.SeedExec(t, pair.Database, "close the membership to requests", `revoke all on people from dispatch_app, dispatch_open`)
+			apitest.SeedExec(t, pair.Database, "keep what a request may read of people", `grant select (email, name, member_kind) on people to dispatch_app, dispatch_open`)
+			revoked, _ := pair.Mint(t, map[string]any{"name": "is revoked"})
+			request := httptest.NewRequest(http.MethodDelete, tokens+"/"+revoked, http.NoBody)
+			request.Header = pair.Cookie.Clone()
+			holder, err := pair.Database.Pool.Begin(testwait.Context(t))
+			if err == nil {
+				testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+				_, err = holder.Exec(testwait.Context(t), `select 1 from agent_tokens where id = $1 for update`, revoked)
+			}
+			if err != nil {
+				t.Fatalf("hold what the write waits for: %v", err)
+			}
+			answer := apitest.StartResultRequest(handler, request)
+			testwait.Eventually(t, "the write to wait for the lock", func() bool { return apitest.LockWaiters(t, pair.Database) > 0 })
+			if ends {
+				pair.A.SignOut(t)
+			}
+			pair.B.Clock.Advance(apitest.RevokedWithin)
+			if err := holder.Rollback(context.Background()); err != nil {
+				t.Fatalf("let the write go on: %v", err)
+			}
+			late := testwait.Receive(t, "the write to be answered", answer)
+			stored := apitest.CountRows(t, pair.Database, `select count(*) from agent_tokens where id = $1 and revoked_at is not null`, revoked)
+			switch {
+			case ends && (late.Code != http.StatusUnauthorized || apitest.ResponseCode(t, late) != "NO_IDENTITY" || stored != 0):
+				t.Errorf("the write whose sign-in ended was answered %d %s with %d stored, want 401 NO_IDENTITY and none", late.Code, late.Body, stored)
+			case !ends && (late.Code != http.StatusNoContent || stored != 1):
+				t.Errorf("the write whose sign-in stands was answered %d %s with %d stored, want 204 and one", late.Code, late.Body, stored)
+			}
+		})
+	}
+}
+
 // TestATokenThatRevokesItselfBehindALockIsRevoked catches a revoke that its own transaction's
 // question undoes, which would leave the token live and its holder refused.
 func TestATokenThatRevokesItselfBehindALockIsRevoked(t *testing.T) {

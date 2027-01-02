@@ -419,10 +419,10 @@ func messageShapes(database *store.Store, rows ...answerRows) (map[string]messag
 		}
 	}
 	found, err := database.Pool.Query(context.Background(), `
-		select m.id::text, m.in_reply_to is not null, array(
-			select distinct coalesce(receipt.payload->>'session_id', '') from `+postReceipts("receipt", "m.id::text")+`
+		select c.id::text, c.answers is not null, array(
+			select distinct coalesce(receipt.payload->>'session_id', '') from `+postReceipts("receipt", "c.id::text")+`
 			  and receipt.type = 'message.delivery' and receipt.payload->>'state' in `+model.DeliveryTakenStatesSQL+`
-		) from messages m where m.id::text = any($1::text[])
+		) from comments c where c.moved and c.id::text = any($1::text[])
 	`, ids)
 	if err != nil {
 		return nil, fmt.Errorf("read the shapes of the messages: %w", err)
@@ -627,13 +627,12 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 	}
 }
 
-// requireKeyedAnswersPlan holds plan to reading every table under an index condition, but three that a rule asks whole: of a
-// direct message projects, with a row for each project, and session_projects_filled, with one at most, and of what a limited
-// member wrote people, with a row for each person.
+// requireKeyedAnswersPlan holds plan to reading every table under an index condition, but two that a rule asks whole: of a
+// direct message projects, with a row for each project, and of what a limited member wrote people, with a row for each person.
 func requireKeyedAnswersPlan(t testing.TB, plan json.RawMessage, subject string) {
 	t.Helper()
 	unkeyed := slices.DeleteFunc(explaintest.ScansWithoutIndexCond(t, plan), func(scan string) bool {
-		return scan == "Seq Scan on projects" || scan == "Seq Scan on session_projects_filled" || scan == "Seq Scan on people"
+		return scan == "Seq Scan on projects" || scan == "Seq Scan on people"
 	})
 	if len(unkeyed) > 0 {
 		t.Errorf("%s reads %v under no index condition:\n%s", subject, unkeyed, plan)

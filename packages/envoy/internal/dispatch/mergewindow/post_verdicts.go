@@ -11,12 +11,40 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
+// The classes of a create, in the order its installation's check writes are spent on them. A hold
+// that revokes a pass standing at its head goes first, so GitHub does not show passing both a pull
+// request that a change holds and one that it frees. A merge group's run follows: its entry is in
+// the queue already, and its check holds the queue. Then the first run at a head where none is
+// recorded, and last a run that changes the conclusion recorded at its head: one event can change
+// the verdicts of hundreds of heads that have a run, and those must not keep a head with no run
+// waiting for many passes.
+const (
+	revokeClass = iota
+	groupClass
+	firstRunClass
+	changeClass
+)
+
+func (c change) spendClass() int {
+	switch {
+	case c.revokes:
+		return revokeClass
+	case c.grouped():
+		return groupClass
+	case c.firstRun():
+		return firstRunClass
+	}
+	return changeClass
+}
+
+// comparePosts orders two creates by their class, and in a class successes before the other
+// verdicts. Merge groups then go by queue position, the placed ones first; other heads by delivery
+// rank, where a success that clears a failure or an action_required recorded at its head goes first.
 func comparePosts(a, b change) int {
-	aGroup, bGroup := a.verdict.mergeGroup(), b.verdict.mergeGroup()
-	if order := falseFirst(!aGroup, !bGroup); order != 0 {
+	if order := cmp.Or(cmp.Compare(a.spendClass(), b.spendClass()), falseFirst(a.holds(), b.holds())); order != 0 {
 		return order
 	}
-	if aGroup && bGroup {
+	if a.grouped() && b.grouped() {
 		return cmp.Or(falseFirst(a.queuePosition == 0, b.queuePosition == 0), cmp.Compare(a.queuePosition, b.queuePosition))
 	}
 	return cmp.Or(falseFirst(!a.clears(), !b.clears()), postOrder(a.verdict.Rank, b.verdict.Rank))
@@ -28,7 +56,7 @@ type publicationPost struct {
 }
 
 func installationOrder(pubs []*publication) []publicationPost {
-	var frees, holds []publicationPost
+	var order []publicationPost
 	for _, p := range pubs {
 		for _, c := range p.creates {
 			if c.unreadRelabel() {
@@ -37,37 +65,13 @@ func installationOrder(pubs []*publication) []publicationPost {
 			if c.verdict.mergeGroup() {
 				c.queuePosition = p.groupPosition(c.verdict.Head)
 			}
-			if c.holds() {
-				holds = append(holds, publicationPost{publication: p, create: c})
-			} else {
-				frees = append(frees, publicationPost{publication: p, create: c})
-			}
+			order = append(order, publicationPost{publication: p, create: c})
 		}
 	}
-	byOrder := func(a, b publicationPost) int {
+	slices.SortFunc(order, func(a, b publicationPost) int {
 		return cmp.Or(comparePosts(a.create, b.create), strings.Compare(a.publication.repo, b.publication.repo),
 			strings.Compare(a.create.verdict.Head, b.create.verdict.Head))
-	}
-	slices.SortFunc(frees, byOrder)
-	slices.SortFunc(holds, byOrder)
-	order := make([]publicationPost, 0, len(frees)+len(holds))
-	freeing := make(map[*publication]bool, len(pubs))
-	for _, f := range frees {
-		if !freeing[f.publication] {
-			freeing[f.publication] = true
-			for _, h := range holds {
-				if h.publication == f.publication && h.create.revokes {
-					order = append(order, h)
-				}
-			}
-		}
-		order = append(order, f)
-	}
-	for _, h := range holds {
-		if !h.create.revokes || !freeing[h.publication] {
-			order = append(order, h)
-		}
-	}
+	})
 	return order
 }
 
@@ -107,7 +111,7 @@ func (e *Evaluator) patch(publications []*publication) {
 		}
 	}
 	slices.SortStableFunc(all, func(a, b pending) int {
-		if order := writeOrder(a.c, b.c, a.p.journal.named()); order != 0 {
+		if order := writeOrder(a.c, b.c, a.p.journal.createsTakeHalf); order != 0 {
 			return order
 		}
 		if a.c.capWait != b.c.capWait {
@@ -149,14 +153,14 @@ func (e *Evaluator) renew(p *publication) {
 func (e *Evaluator) post(p *publication, c change) {
 	ctx, lease, log, repo := p.ctx, p.lease, p.log, p.repo
 	j := p.journal
-	group := c.group || c.verdict.mergeGroup()
+	group := c.grouped()
 	log = log.With("head", c.verdict.Head, "create", c.create, "conclusion", c.verdict.Conclusion,
 		"title", c.verdict.Title, "group", group)
-	if group && !j.named() {
+	if group && j.window() {
 		log = log.With("queue_position", p.groupPosition(c.verdict.Head))
 	}
 	perMinute, perHour := PostsPerMinute, PostsPerHour
-	if c.halfBound(j.named()) {
+	if c.halfBound(j.createsTakeHalf) {
 		perMinute, perHour = CapWaitPostsPerMinute, CapWaitPostsPerHour
 	}
 	clk := e.clock()
@@ -176,19 +180,19 @@ func (e *Evaluator) post(p *publication, c change) {
 		return
 	}
 	p.left--
-	holdsHead := j.named() || (c.create && c.verdict.Conclusion == "success")
+	holdsHead := j.everyWriteHolds || (c.create && c.verdict.Conclusion == "success")
 	var hold time.Time
 	if holdsHead {
 		hold = reservedAt.Add(createHeld)
 	}
-	invalidate := c.update || (c.create && !j.named())
-	if err := j.beginPublication(ctx, lease, reservation, repo, c.verdict.Head, c.create, invalidate, hold); err != nil {
-		_, _ = j.exec(ctx, e.Pool, `delete from merge_window_post_attempts where id=$1/*check*/`, reservation)
+	invalidate := c.update || (c.create && j.createsUnconfirm)
+	if err := j.beginPublication(ctx, lease, reservation, repo, c.verdict.Head, p.appID, c.create, invalidate, hold); err != nil {
+		_, _ = e.Pool.Exec(ctx, `delete from check_run_post_attempts where `+inTurn(`id=$1`), reservation)
 		log.Error(j.logPrefix+" journal the check-write intent", "error", err)
 		p.stop(time.Time{})
 		return
 	}
-	if j.named() && c.verdict.Conclusion == "success" {
+	if c.current != nil && c.verdict.Conclusion == "success" {
 		current, err := c.current(ctx, lease)
 		if err != nil || !current {
 			restoreErr := j.cancelUnsent(lease, reservation, invalidate, c.row.confirmed)
@@ -217,7 +221,7 @@ func (e *Evaluator) post(p *publication, c change) {
 	at := clk.Now()
 	limited, isLimited := githubapp.AsRateLimit(err)
 	if isLimited && limited.Held {
-		if _, releaseErr := j.exec(ctx, e.Pool, `delete from merge_window_post_attempts where id = $1/*check*/`, reservation); releaseErr != nil {
+		if _, releaseErr := e.Pool.Exec(ctx, `delete from check_run_post_attempts where `+inTurn(`id=$1`), reservation); releaseErr != nil {
 			log.Error(j.logPrefix+" release an unsent attempt", "error", releaseErr)
 		}
 	}
@@ -229,8 +233,8 @@ func (e *Evaluator) post(p *publication, c change) {
 			log.Error(j.logPrefix+" record a refused check write", "error", restoreErr)
 		}
 	} else if err != nil && holdsHead {
-		if _, holdErr := j.exec(ctx, lease, `update merge_window_post_attempts set success_held_until=$2, observe_after=$2
-			where id=$1 and unresolved and received_run_id=0/*check*/`, reservation, at.Add(createLands)); holdErr != nil {
+		if _, holdErr := lease.Exec(ctx, `update check_run_post_attempts set success_held_until=$2, observe_after=$2
+			where `+inTurn(`id=$1 and unresolved and received_run_id=0`), reservation, at.Add(createLands)); holdErr != nil {
 			log.Error(j.logPrefix+" hold the head of a lost create", "error", holdErr)
 		}
 	}
@@ -256,7 +260,7 @@ func (e *Evaluator) post(p *publication, c change) {
 				appID, _, appErr = e.GitHub.AppIdentity(ctx)
 			}
 			if readErr == nil && appErr == nil && appID > 0 && run.AppID > 0 && run.AppID != appID {
-				tag, deleteErr := j.exec(ctx, lease, `delete from merge_window_verdicts where repo = $1 and head_sha = $2 and check_run_id = $3/*check*/`, repo, c.verdict.Head, id)
+				tag, deleteErr := lease.Exec(ctx, `delete from check_run_verdicts where repo = $1 and head_sha = $2 and check_name = $3 and check_run_id = $4`, repo, c.verdict.Head, j.checkName, id)
 				if deleteErr != nil {
 					log.Error(j.logPrefix+" forget a run owned by another App", "check_run", id, "run_app_id", run.AppID, "app_id", appID, "error", deleteErr)
 				} else if tag.RowsAffected() > 0 {
@@ -266,7 +270,7 @@ func (e *Evaluator) post(p *publication, c change) {
 				log.Info(j.logPrefix+" retain a refused run", "check_run", id, "run_app_id", run.AppID, "app_id", appID, "error", errors.Join(readErr, appErr))
 			}
 		case hasStatus && !c.create && (status.Status == 404 || status.Status == 410):
-			if _, err := j.exec(ctx, lease, `delete from merge_window_verdicts where repo = $1 and head_sha = $2/*check*/`, repo, c.verdict.Head); err != nil {
+			if _, err := lease.Exec(ctx, `delete from check_run_verdicts where repo = $1 and head_sha = $2 and check_name = $3`, repo, c.verdict.Head, j.checkName); err != nil {
 				log.Error(j.logPrefix+" forget a run GitHub refused to patch", "error", err)
 			}
 		}

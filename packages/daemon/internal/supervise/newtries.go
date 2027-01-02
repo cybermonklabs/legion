@@ -8,33 +8,31 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
-// NewTriesSpent says that the launcher that runs the claim's agent program does not try again by itself
-// after a model error in run Generation: turn Turn failed, and either it used up the new tries or no new
-// try clears its error. Detail is that error. CannotClear says that the next message would meet the error
-// too, which fails the claim of each role. It is not set for a refusal of the content by the model. That
-// one and new tries that ran out end a worker as exhausted, and an architect keeps its process and its
-// state, so its next message gets a new try. The launcher sends the end of a turn again until the daemon
-// answers, so the same fact can come more than once.
+// NewTriesSpent says that the launcher that runs the claim's agent program used up its new tries after
+// a model error in run Generation: turn Turn failed, and the launcher does not try again by itself.
+// Detail is the error of that turn. The launcher sends the end of a turn again until the daemon answers,
+// so the same fact can come more than once.
 type NewTriesSpent struct {
-	Claim       claim.Token
-	Generation  uint64
-	Turn        string
-	Detail      string
-	CannotClear bool
+	Claim      claim.Token
+	Generation uint64
+	Turn       string
+	Detail     string
 }
 
 func (NewTriesSpent) isEvent() {}
 
+// newTriesSpent ends a worker whose launcher used up its new tries after a model error the way a worker
+// whose prompt retirements ran out ends: exhausted, with the cause provider_error and its process stopped.
+// The reconcile of its task then tells its architect, once for the launch. An architect does not run out
+// while its issue runs: it keeps its process and its state, and its next message gets a new try.
 func newTriesSpent(m *Machine, ctx context.Context, ev Event) error {
 	spent := ev.(NewTriesSpent)
-	state, why := StateExhausted, "the launcher tries no more after a model error"
-	if spent.CannotClear {
-		state, why = StateFailed, "a provider error that cannot clear ended a turn of this claim's agent"
-	} else if !m.exhausts() {
-		m.log.Warn("supervise: the launcher tries no more after a model error on the architect; an architect does not end for it",
+	if !m.exhausts() {
+		m.log.Warn("supervise: the launcher used up its new tries after a model error on the architect; an architect does not end for it",
 			"generation", spent.Generation, "turn", spent.Turn, "error", spent.Detail)
 		return nil
 	}
+	why := "the launcher's new tries after a model error ran out"
 	if spent.Detail != "" {
 		why += ": " + spent.Detail
 	}
@@ -44,10 +42,10 @@ func newTriesSpent(m *Machine, ctx context.Context, ev Event) error {
 		return err
 	}
 	if !task {
-		return m.endClaim(ctx, state, CauseProviderError, why)
+		return m.exhaust(ctx, CauseProviderError, why)
 	}
 	if err := m.endTaskProcessForRecovery(ctx, endFailed(why)); err != nil {
-		return fmt.Errorf("end the task process of %s after the last try of its launcher: %w", m.claim.Token, err)
+		return fmt.Errorf("end the task process of %s after its launcher's new tries ran out: %w", m.claim.Token, err)
 	}
-	return m.persistEndedClaim(ctx, state, CauseProviderError, why)
+	return m.persistEndedClaim(ctx, StateExhausted, CauseProviderError, why)
 }

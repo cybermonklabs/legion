@@ -5,6 +5,8 @@ import "encoding/json"
 const (
 	blockersField     = "blocked_by"
 	keptBlockersField = "needs"
+
+	externalLinksField = "external_links"
 )
 
 var blockersWords = [...]string{blockersField, keptBlockersField}
@@ -28,9 +30,40 @@ func nameIssueFields(held map[string]json.RawMessage) (renamed bool) {
 	return true
 }
 
+// SameField says whether a field of an issue has the same value in a and in b, of which either can come from a stored run.
+// An earlier build can have stored another kind beside an address, so external links compare by their addresses alone.
+func SameField(word string, a, b json.RawMessage) bool {
+	if word == externalLinksField {
+		a, b = addressesOf(a), addressesOf(b)
+	}
+	return SameValue(a, b)
+}
+
+func addressesOf(links json.RawMessage) json.RawMessage {
+	var held []struct {
+		URL string `json:"url"`
+	}
+	if json.Unmarshal(links, &held) != nil {
+		return links
+	}
+	addresses, err := json.Marshal(held)
+	if err != nil {
+		return links
+	}
+	return addresses
+}
+
 func inIssueFields(observed json.RawMessage) json.RawMessage {
 	var held map[string]json.RawMessage
-	if json.Unmarshal(observed, &held) != nil || !nameIssueFields(held) {
+	if json.Unmarshal(observed, &held) != nil {
+		return observed
+	}
+	renamed := nameIssueFields(held)
+	links, linked := held[externalLinksField]
+	if linked {
+		held[externalLinksField] = addressesOf(links)
+	}
+	if !renamed && !linked {
 		return observed
 	}
 	named, err := json.Marshal(held)

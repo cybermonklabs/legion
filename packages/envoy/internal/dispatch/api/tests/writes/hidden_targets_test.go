@@ -218,8 +218,6 @@ func newHiddenPairRig(t *testing.T, fixture storetest.Filled, className string) 
 	options.EnvoyURL = apitest.LiveSessionListener(t).URL
 	rig := testserver.NewWriteRigOn(t, fixture, options)
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
-	apitest.SeedExec(t, rig.Database, "mark session pairs filled",
-		`insert into session_projects_filled default values on conflict do nothing`)
 	apitest.SeedExec(t, rig.Database, "place the hidden session in the private project",
 		`insert into session_projects (session_id, project_key) values ($1, $2) on conflict do nothing`,
 		writePairHiddenSession, apitest.PrivateTestProject)
@@ -488,8 +486,8 @@ func writeTargetDrives(targets hiddenTargetFixtures) map[string]writeTargetDrive
 		},
 		"PATCH /api/v2/comments/{id}": {
 			tool:     "dispatch_edit_comment",
-			pathArgs: map[string]any{"body": "An edited comment."},
-			refused:  map[string]any{"body": apitest.TheDecisionBlock},
+			pathArgs: map[string]any{"body": "An edited comment.", "words_revision": nil},
+			refused:  map[string]any{"body": apitest.TheDecisionBlock, "words_revision": nil},
 		},
 		"DELETE /api/v2/comments/{id}": {
 			tool:    "dispatch_delete_comment",

@@ -99,8 +99,6 @@ export interface CitingDocument {
 
 async function awaitBlockIndexSettled(artifactId: string, what: string): Promise<void> {
   const id = sqlLiteral(artifactId);
-  const queued = (table: string, kinds: string) =>
-    `'${table}', exists (select 1 from ${table} where kind in (${kinds}) and id = ${id}::uuid)`;
   let seen = "no read";
   try {
     await expect
@@ -109,12 +107,8 @@ async function awaitBlockIndexSettled(artifactId: string, what: string): Promise
           seen = await sql(
             `select json_build_object('version', b.version, 'store_version', b.store_version,
                'store_owed_at', b.store_owed_at,
-               ${queued("refs_forms_owed", "'artifact'")},
-               ${queued("refs_decisions_forms_owed", "'artifact'")},
-               ${queued("refs_decisions_forms_seed_owed", "'artifact'")},
-               ${queued("refs_store_forms_owed", "'artifact'")},
-               ${queued("refs_result_forms_owed", "'artifact'")},
-               ${queued("refs_grammar_owed", "'artifact', 'scope'")})::text
+               'refs_forms_owed', exists (select 1 from refs_forms_owed
+                 where kind in ('artifact', 'scope') and id = ${id}::uuid))::text
              from document_block_versions b where b.artifact_id = ${id}::uuid`
           );
           if (seen !== "") {

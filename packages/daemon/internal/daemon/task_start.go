@@ -493,6 +493,9 @@ func (s *taskStart) wait(ctx context.Context, step taskgraph.StartStep) error {
 		later()
 		w.log.Info("a task waits until the broker confirms the key of its agent", "issue", launch.Issue, "task", launch.Task,
 			"attempt", launch.Attempt, "launch", launch.Launch, "worker", s.c.Token, "generation", s.c.Generation)
+		if refused, final := s.m.TaskWorkerKeyRefused(s.c); final {
+			return w.noticeTaskKeyRefused(ctx, s.snapshot.Issue, s.c.Role, launch, refused)
+		}
 	case taskgraph.MissingMessageEnd:
 		if step.Reason != "" {
 			s.m.TaskMessageBlocked(step.Reason)
@@ -553,7 +556,7 @@ func (s *taskStart) refusePlacement(ctx context.Context) error {
 	if allowed, err := s.w.taskLaunchAllowed(ctx, s.issue); !allowed || err != nil {
 		return err
 	}
-	return s.w.noticeTaskPlacementRefused(ctx, s.c.Role, s.launch, s.bindingErr)
+	return s.w.noticeTaskPlacementRefused(ctx, s.role, s.launch, s.bindingErr)
 }
 
 // confirm asks Dispatch to confirm the launch with the binding of the step's way, and checks that the answer

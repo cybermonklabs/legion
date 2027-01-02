@@ -45,9 +45,10 @@ var computedTimes = map[string]string{
 }
 
 var computedColumns = map[string]string{
-	"github_repository_visibility.validated_at": agedByHook,
-	"github_reader_proofs.validated_at":         agedByHook,
-	"github_pending_links.created_at":           agedByHook,
+	"github_repository_generations.visibility_checked_at": agedByHook,
+	"github_repository_visibility.validated_at":           agedByHook,
+	"github_reader_proofs.validated_at":                   agedByHook,
+	"github_pending_links.created_at":                     agedByHook,
 }
 
 const (
@@ -76,7 +77,6 @@ func timeOf(value any) (time.Time, bool) {
 
 var microsecondColumns = map[string]string{
 	"project_privacy_preparations.revision": privacyRevision,
-	"project_privacy_acks.revision":         privacyRevision,
 }
 
 const privacyRevision = "when the project's privacy was prepared, a part of the row's key"

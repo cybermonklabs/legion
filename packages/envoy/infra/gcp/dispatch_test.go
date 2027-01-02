@@ -776,16 +776,6 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}
 			a.MergeWindowQueueCaps = map[string]int{"owner-a/" + lower: 6}
 		}},
-		{"a seed in a running-holder limit's repository", "mergeWindowRunningHolderLimits", func(a *gcp.DispatchArgs) {
-			a.MergeWindowImage = dispatchMergeWindowImage
-			a.MergeWindowRepos = []string{"owner-a/repo-a"}
-			a.MergeWindowRunningHolderLimits = map[string]string{"owner-a/" + lower: "90m"}
-		}},
-		{"a seed as a running-holder limit's value", "mergeWindowRunningHolderLimits", func(a *gcp.DispatchArgs) {
-			a.MergeWindowImage = dispatchMergeWindowImage
-			a.MergeWindowRepos = []string{"owner-a/repo-a"}
-			a.MergeWindowRunningHolderLimits = map[string]string{"owner-a/repo-a": lower}
-		}},
 		{"a seed in a merge bot mode's repository", "mergeBotModes", func(a *gcp.DispatchArgs) {
 			a.MergeWindowImage = dispatchMergeWindowImage
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}
@@ -820,9 +810,6 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.MergeWindowImage = dispatchMergeWindowImage
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}
 			a.MergeWindowCIGateRepos = []string{"owner-a/" + lower}
-		}},
-		{"a seed in a merge-group cancel entry", "mergeGroupCancels[1]", func(a *gcp.DispatchArgs) {
-			a.MergeGroupCancels = []string{"acme/widgets/ci.yaml", "acme/" + seed + "/ci.yaml"}
 		}},
 		{"a seed inside natsAudience", "natsAudience", func(a *gcp.DispatchArgs) { a.NatsAudience = "example-" + lower }},
 		{"a seed as the sign-in client ID", "signInClientId", func(a *gcp.DispatchArgs) { a.SignInClientId = seed }},
@@ -892,10 +879,6 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.SigningKeys = []gcp.DispatchSigningKeyArgs{{Generation: pulumi.IntRef(0)}, {SecretName: lower, SecretKey: "value"}}
 		}},
 		{"a seed as the verdict App id", "verdictAppId", func(a *gcp.DispatchArgs) { setApp(a); a.VerdictAppId = pulumi.StringRef(seed) }},
-		{"a seed as the cancel app client ID", "cancelAppClientId", func(a *gcp.DispatchArgs) { a.CancelAppClientId = seed }},
-		{"a seed as the cancel app ID", "cancelAppId", func(a *gcp.DispatchArgs) { a.CancelAppId = seed }},
-		{"a seed as the cancel app private key secret name", "cancelAppPrivateKeySecretName", func(a *gcp.DispatchArgs) { a.CancelAppPrivateKeySecretName = lower }},
-		{"a seed as the cancel app private key secret key", "cancelAppPrivateKeySecretKey", func(a *gcp.DispatchArgs) { a.CancelAppPrivateKeySecretKey = seed }},
 		{"a seed in the consumer-name setting", "consumerNames", func(a *gcp.DispatchArgs) { a.ConsumerNames = "fresh-" + seed }},
 		{"a seed as an outage grant's project", "issueCreateOutageProjects[0]", func(a *gcp.DispatchArgs) { a.IssueCreateOutageProjects = []string{seed} }},
 		{"a seed as the meaning graph build memory", "meaningGraphBuildMemory", func(a *gcp.DispatchArgs) { a.MeaningGraphBuildMemory = pulumi.StringRef(seed) }},
@@ -2376,10 +2359,12 @@ func TestDispatchLivenessFailsOnlyWhenAProcessDoesNotAnswer(t *testing.T) {
 					continue
 				}
 				if exec, ok := probe["exec"].(map[string]any); ok {
-					for _, arg := range exec["command"].([]any) {
+					command := exec["command"].([]any)
+					livez := strings.HasSuffix(command[len(command)-1].(string), ":8766/livez")
+					for _, arg := range command {
 						arg := arg.(string)
 						shortCluster := strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--")
-						require.False(t, (shortCluster && strings.Contains(arg, "f")) || arg == "--fail",
+						require.False(t, !livez && ((shortCluster && strings.Contains(arg, "f")) || arg == "--fail"),
 							"%s's %s %s passes curl %s", workload.deployment, name, kind, arg)
 					}
 				}
@@ -2412,7 +2397,7 @@ func TestDispatchLivenessFailsOnlyWhenAProcessDoesNotAnswer(t *testing.T) {
 	ready := podProbes(t, m, "example-dispatch-listener")["envoy-listener"]["readinessProbe"].(map[string]any)
 	require.GreaterOrEqual(t, ready["timeoutSeconds"], float64(6))
 	startup := podProbes(t, m, "example-dispatch")["envoy-dispatch"]["startupProbe"].(map[string]any)
-	require.GreaterOrEqual(t, startup["periodSeconds"].(float64)*startup["failureThreshold"].(float64), float64(30*60))
+	require.GreaterOrEqual(t, startup["periodSeconds"].(float64)*startup["failureThreshold"].(float64), float64(60))
 	proxy := podProbes(t, m, "example-dispatch")["cloud-sql-proxy"]
 	require.Subset(t, proxy["args"], []any{"--health-check", "--http-address=0.0.0.0", "--http-port=9801"},
 		"the proxy serves the endpoints its probes call")

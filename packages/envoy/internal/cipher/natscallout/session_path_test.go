@@ -148,6 +148,11 @@ func TestASessionsPathIsAskedByWhatItsTokenSays(t *testing.T) {
 		}, sessionpath.Login{
 			Session: "ses_A", Holder: "person:person@example.com", Told: sessionpath.Told{Path: "native", Problem: "program_too_old"}, Programs: []sessionpath.Path{"legacy"},
 		}},
+		{"a token that names the old path's end alone", func(answer *oauthwire.Introspection) {
+			answer.Path = oauthwire.SessionPath{Problem: "old_path_ended", Programs: []string{"legacy", "native"}}
+		}, sessionpath.Login{
+			Session: "ses_A", Holder: "person:person@example.com", Told: sessionpath.Told{Problem: "old_path_ended"}, Programs: []sessionpath.Path{"legacy", "native"},
+		}},
 		{"a service's token without a path", func(answer *oauthwire.Introspection) {
 			answer.Person, answer.Service = "", "example-fleet"
 		}, sessionpath.Login{Session: "ses_A", Holder: "service:example-fleet"}},

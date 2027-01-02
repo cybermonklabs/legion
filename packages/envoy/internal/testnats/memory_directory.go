@@ -26,10 +26,10 @@ func memoryDirectoryOrDisk(t testing.TB) string {
 		dir, err = ownMemoryDirectory(t)
 	}
 	if err != nil {
-		t.Logf("testnats: the cluster's stores are on the disk, since %s %v", memoryRoot, err)
+		t.Logf("testnats: the stores are on the disk, since %s %v", memoryRoot, err)
 		return ""
 	}
-	t.Logf("testnats: the cluster's stores are in memory, in %s", dir)
+	t.Logf("testnats: the stores are in memory, in %s", dir)
 	return dir
 }
 

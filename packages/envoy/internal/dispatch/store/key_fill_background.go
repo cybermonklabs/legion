@@ -1,7 +1,6 @@
 package store
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -18,9 +17,6 @@ var (
 	ErrKeyFillPaused = errors.New("the key fill is paused")
 	// ErrKeyFillUnwatched is an ErrKeyFillPaused because key_fill_control.watched_until has passed.
 	ErrKeyFillUnwatched = fmt.Errorf("%w: its watch has ended", ErrKeyFillPaused)
-	// ErrKeyFillOlderServer is the key fill stopping before a batch because a server runs that does not record a session's
-	// use. What such a server writes behind the fill lacks the project of a session that nobody recorded.
-	ErrKeyFillOlderServer = errors.New("the key fill stopped itself, because a server runs that does not record a session's use")
 )
 
 const keyFillUnwatched = `coalesce(watched_until < now(), false)`
@@ -59,9 +55,10 @@ type KeyFillWait func(duty float64, walBytesPerSecond int64, elapsed time.Durati
 // nothing. It inserts the step's row in key_fills, with the name alone, so that no server takes the fill for done before
 // that step has ended. After the fill has ended key_fill_control is not paused, because the walk of later session tuple
 // marks needs that, so the servers of a release that adds a step can begin it without supervision. A release that takes a
-// step out of the fill ends the step's row in a migration: it sets done_at, inserts the row where there is none, and leaves
-// started_at empty, which would say that the fill has begun. Every row without a done_at keeps the fill from being done,
-// and an older server adds a missing row again at each start (NameKeyFillSteps), so the migration does not delete the row.
+// step out of the fill ends the step's row in a migration: it sets started_at and done_at, and inserts the row where there
+// is none. An older server passes over a step only where the row has both (prepareKeyFill). Every row without a done_at
+// keeps the fill from being done, and an older server adds a missing row again at each start (NameKeyFillSteps), so the
+// migration does not delete the row.
 //
 // The steps comment_deliveries_error_author and message_deliveries_error_author run just before the step of their table,
 // and so before events, which takes projects from the deliveries. The steps comment_deliveries_error_receipts and
@@ -128,7 +125,7 @@ func (s *Store) pausedAndPaced(c clock.Clock, wait KeyFillWait) aroundBatch {
 		}
 		began := c.Now()
 		done, batchErr := batch()
-		if stopsKeyFill(batchErr) {
+		if errors.Is(batchErr, ErrKeyFillStrayed) {
 			return false, batchErr
 		}
 		elapsed := c.Now().Sub(began)
@@ -145,39 +142,6 @@ func (s *Store) pausedAndPaced(c clock.Clock, wait KeyFillWait) aroundBatch {
 		}
 		return done, batchErr
 	}
-}
-
-func stopsKeyFill(err error) bool {
-	return errors.Is(err, ErrKeyFillStrayed) || errors.Is(err, ErrKeyFillOlderServer)
-}
-
-func (s *Store) besideRecordingServers(around aroundBatch) aroundBatch {
-	if around == nil {
-		around = func(_ context.Context, batch func() (bool, error)) (bool, error) { return batch() }
-	}
-	return func(ctx context.Context, batch func() (bool, error)) (bool, error) {
-		return around(ctx, func() (bool, error) {
-			if err := s.everyServerRecordsSessions(ctx); err != nil {
-				return false, err
-			}
-			return batch()
-		})
-	}
-}
-
-func (s *Store) everyServerRecordsSessions(ctx context.Context) error {
-	var instance, commit string
-	var started time.Time
-	err := s.Pool.QueryRow(ctx, `select p.instance::text, p.commit, p.started_at from public.server_processes p
-		where not exists (select from public.server_process_session_recording r where r.instance = p.instance and r.session_recording = 1)
-		order by p.started_at, p.instance limit 1`).Scan(&instance, &commit, &started)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return nil
-	case err != nil:
-		return fmt.Errorf("read whether every server records a session's use: %w", err)
-	}
-	return fmt.Errorf("%w: instance %s, commit %s, started at %s", ErrKeyFillOlderServer, instance, cmp.Or(commit, "unknown"), started.UTC().Format(time.RFC3339Nano))
 }
 
 func (s *Store) walkAttempt(ctx context.Context, walk blockWalk, step *blockStep) (bool, error) {

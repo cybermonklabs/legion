@@ -318,7 +318,7 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 		if err != nil {
 			t.Fatal(err)
 		}
-		status, answer := signed.provenAs(session, http.MethodPost, "/api/v2/issues/"+issue+"/results",
+		status, answer := signed.provenAs(session, http.MethodPost, issueResultsPath(issue),
 			map[string]any{"check": check, "verdict": verdict, "commit": commit, "observed": "The approved procedure ran on the named build.",
 				"negative_control": "Remove the storage round-trip and verify that the build no longer returns the stored widgets."})
 		var recorded struct {
@@ -993,7 +993,7 @@ func TestTheDaemonsCloseRequestIsAskedAgainOnScratchDispatchAfterAnEventOvertake
 
 			direct := dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil))
 			client := &interleaving{Client: direct, act: func() {
-				dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{"body": "any news?"}, nil)
+				dispatchCall(t, baseURL, http.MethodPost, "/api/v2/issues/"+issue+"/messages", map[string]any{"body": "any news?"}, nil)
 			}}
 			closes := scratchCloses(t, baseURL)
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -1148,16 +1148,7 @@ func testScratchDispatchRootReadmission(t *testing.T, controller, missed, direct
 	}
 	deliver := func(revision int64) {
 		t.Helper()
-		for _, event := range scratchEventsOf(t, board.base, issue) {
-			if event.Seq == revision {
-				if err := queue.reconcile(ctx, intake.IssueHint{Issue: issue, Event: event.ID, Revision: event.Seq,
-					Kind: event.Type, Lifecycle: true}); err != nil {
-					t.Fatalf("deliver %s at %d: %v", event.Type, revision, err)
-				}
-				return
-			}
-		}
-		t.Fatalf("Dispatch has no event at revision %d", revision)
+		deliverScratchEvent(t, queue, board.base, issue, revision)
 	}
 	if !missed {
 		deliver(closed.Revision)

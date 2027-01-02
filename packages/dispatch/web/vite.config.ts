@@ -14,6 +14,7 @@ import {
 } from "../../../scripts/third-party-notices";
 import { dispatchApiOrigin, dispatchProxy } from "./dev-proxy";
 import { contributionsIndex } from "./scripts/contributions/vite";
+import { preloadWhatIsMissing } from "./scripts/preload-lists";
 import { precompressAssets } from "./src/precompressed-assets";
 
 const proofEditor = createRequire(
@@ -149,6 +150,16 @@ const hiddenSourceMaps: Plugin = {
   },
 };
 
+const pageAsksBrowserForCharacterReferences: Plugin = {
+  name: "page-asks-browser-for-character-references",
+  apply: "build",
+  enforce: "pre",
+  resolveId(source) {
+    if (source !== characterReferenceDecoder) return undefined;
+    return join(dirname(characterReferenceDecoder), "index.dom.js");
+  },
+};
+
 const precompressedAssets: Plugin = {
   name: "precompressed-assets",
   apply: "build",
@@ -207,15 +218,19 @@ export const ${load} = () => import(/* @vite-ignore */ url);`,
   };
 }
 
+const preloads = preloadWhatIsMissing();
+
 export default defineConfig({
   root: "web",
   plugins: [
     contributionsIndex(),
+    preloads.plugin,
     react(),
     tailwindcss(),
     notices.page,
     hiddenSourceMaps,
     keptInFirstScript,
+    pageAsksBrowserForCharacterReferences,
     precompressedAssets,
     nativeImport(
       "./src/lib/rum-sdk-loader.ts",
@@ -279,6 +294,7 @@ export default defineConfig({
   },
   build: {
     outDir: "dist",
+    modulePreload: preloads.modulePreload,
     sourcemap: "hidden",
     rollupOptions: { output: sourceMapOutput },
     chunkSizeWarningLimit: 600,

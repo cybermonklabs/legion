@@ -293,19 +293,17 @@ type Settler interface {
 	Settle(ctx context.Context) error
 }
 
-// Renamer is a Program that sends a message again under another ID than the one under which the runner sent it, and
-// that can leave the runner's ID out of the update. SentAt reads the conversation, as the program keeps it on the disk,
-// and gives the runner's IDs of the messages that stand there, each under the cursor that the program names behind the
-// message (legionacp.UpdateCursor). The runner asks no more than once while the program sends a conversation again, and
-// only when such a cursor comes behind a message without the runner's ID.
-type Renamer interface {
-	SentAt(conversation string) (map[string]string, error)
-}
-
 // Compacter is a Program that shows a compaction only in its conversation, and sends no update of it.
 // Compacted says whether the turn of the last Ending compacted the conversation.
 type Compacter interface {
 	Compacted() bool
+}
+
+// Unanswerer is a Program that leaves a tool call without an answer out of the conversation that it sends again. Unanswered
+// gives those of the last turn, as the program keeps the conversation on the disk. The runner calls it before Open, when
+// that turn was interrupted.
+type Unanswerer interface {
+	Unanswered(conversation string) ([]journal.Call, error)
 }
 
 // Forker is a Program whose conversation can be copied for a side question. Fork gives a copy that can
@@ -348,6 +346,8 @@ type ToolCall struct {
 // Ended are background jobs of the agent that ended, where the program starts no turn for them itself. Died
 // says that the program behind the adapter died and starts again, without the results that only it had and
 // the jobs that ran, which Lost names. A Signal with one of the two says nothing of the turn.
+//
+// Call is a tool call that waits for a subagent, which the updates do not say. It says nothing of the turn either.
 type Signal struct {
 	Running bool
 	Idle    bool
@@ -357,6 +357,16 @@ type Signal struct {
 	Ended   []Job
 	Died    bool
 	Lost    []Job
+	Call    HiddenCall
+}
+
+// HiddenCall says that the tool call with this ID began to wait for a subagent, or with Over that it waits no more.
+// Where an update showed a call with this ID and it is still open, that call waits, and keeps its own name and title.
+type HiddenCall struct {
+	ID    string
+	Name  string
+	Title string
+	Over  bool
 }
 
 func (s Signal) says() bool {

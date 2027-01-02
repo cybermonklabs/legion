@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -58,7 +59,7 @@ var listsWithoutAFixedOrder = map[string]string{
 	"/api/v2/search-results":              "each page is ranked again",
 }
 
-var listsWithACursorOfTheirOwn = []string{"/api/v2/issues", "/api/v2/projects/{key}/issues"}
+var listsWithACursorOfTheirOwn = []string{"/api/v2/issues", "/api/v2/me/credential-requests", "/api/v2/projects/{key}/issues"}
 
 var listsWhoseDefaultOrderMoves = []string{"/api/v2/issues", "/api/v2/projects/{key}/issues"}
 
@@ -132,8 +133,6 @@ var listsPagedByOffsetAlone = []string{
 	"/api/v2/projects/{key}/near-copy-checks",
 	"/api/v2/projects/{key}/plans",
 	"/api/v2/projects/{key}/spec-check-results",
-	"/api/v2/projects/{key}/spec-check-run-reads",
-	"/api/v2/projects/{key}/spec-sources",
 	"/api/v2/reference-reads",
 	"/api/v2/reference-rows",
 	"/api/v2/reference-targets",
@@ -152,7 +151,7 @@ type declaredList struct {
 
 func declaredLists(t *testing.T) map[string]declaredList {
 	t.Helper()
-	return listsOf(t, requestkit.ServedAtForTest(core.ApiV2ForTest, api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}})))
+	return listsOf(t, requestkit.ServedAtForTest(core.ApiV2ForTest, apptest.Table(false)))
 }
 
 func listsOf(t *testing.T, served []core.ApiRouteForTest) map[string]declaredList {
@@ -162,7 +161,7 @@ func listsOf(t *testing.T, served []core.ApiRouteForTest) map[string]declaredLis
 		if route.Query == nil || !route.Decoded() {
 			return
 		}
-		query, err := core.CompileV2Query(route.Query)
+		query, err := route.QuerySchema()
 		if err != nil {
 			t.Fatalf("GET %s: %v", name, err)
 		}
@@ -204,7 +203,7 @@ func declaredListFaults(t *testing.T, lists map[string]declaredList, offsetAlone
 		listed := slices.Contains(offsetAlone, name) || slices.Contains(offsetAlone, list.address)
 		_, fixture := fixtures[name]
 		switch ordered := len(list.route.Orders) > 0; {
-		case !ordered && !listed:
+		case !ordered && !listed && list.route.OwnPage == nil:
 			faults = append(faults, fmt.Sprintf("GET %s takes a limit and declares no order to page it in: give its row Orders, and add its fixture to pagedLists", name))
 		case ordered && listed:
 			faults = append(faults, fmt.Sprintf("GET %s declares its orders: remove it from listsPagedByOffsetAlone", name))
@@ -329,6 +328,9 @@ func TestEachDeclaredListIsReadWholeByItsNextPages(t *testing.T) {
 	}
 	for _, name := range slices.Sorted(maps.Keys(lists)) {
 		route := lists[name].route
+		if own := slices.Contains(listsWithACursorOfTheirOwn, name); own != (route.OwnPage != nil) {
+			t.Errorf("GET %s reads a page of its own: %t, and listsWithACursorOfTheirOwn names it: %t", name, route.OwnPage != nil, own)
+		}
 		open, fixture := pagedLists[name]
 		if len(route.Orders) == 0 || !fixture {
 			continue
@@ -344,9 +346,6 @@ func TestEachDeclaredListIsReadWholeByItsNextPages(t *testing.T) {
 		}
 		if moves := slices.Contains(listsWhoseDefaultOrderMoves, name); moves == defaultOrderIsFixed(t, route) {
 			t.Errorf("GET %s: the order of a query that names none is fixed: %t, and listsWhoseDefaultOrderMoves names it: %t", name, !moves, moves)
-		}
-		if own := slices.Contains(listsWithACursorOfTheirOwn, name); own != (route.OwnPage != nil) {
-			t.Errorf("GET %s reads a page of its own: %t, and listsWithACursorOfTheirOwn names it: %t", name, route.OwnPage != nil, own)
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

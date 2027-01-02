@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1936,6 +1937,46 @@ func TestAVerifiedCloseDeliversDocumentOnlyWorkByItsChecks(t *testing.T) {
 			t.Errorf("GET close blockers = %+v, want none", state.Blockers)
 		}
 		testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
+	})
+	t.Run("a pass at a merged head only GitHub names delivers and stores no head", func(t *testing.T) {
+		t.Parallel()
+		const project = "VCLDG"
+		var named atomic.Bool
+		rig := testserver.NewCloseRig(t, project, apitest.GitHubRoute{
+			Pattern: "GET /repos/{owner}/{repo}/commits/{sha}/pulls",
+			Handler: func(w http.ResponseWriter, r *http.Request) {
+				pulls := []any{}
+				if named.Load() && r.PathValue("sha") == apitest.HeadCommit {
+					pulls = append(pulls, apitest.MergedPull(project+"-1", 70, apitest.HeadCommit, apitest.MergeCommit, "2026-11-20T10:00:00Z"))
+				}
+				core.WriteJSON(w, http.StatusOK, pulls)
+			},
+		})
+		apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{})
+		rig.Verification(t, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully."))
+		rig.Record(t, "k1", "pass", apitest.HeadCommit)
+		named.Store(true)
+		stored := func() string {
+			t.Helper()
+			var rows string
+			if err := rig.Database.Pool.QueryRow(t.Context(), `select jsonb_build_object(
+				'heads', (select count(*) from pull_request_heads), 'items', (select count(*) from pull_request_items),
+				'commit_reads', (select count(*) from commit_pull_reads), 'branch_commits', (select count(*) from branch_commits))::text`).Scan(&rows); err != nil {
+				t.Fatalf("count what a head's discovery stores: %v", err)
+			}
+			return rows
+		}
+		before := stored()
+		if state := rig.CloseState(t, rig.Daemon); len(state.Blockers) != 0 {
+			t.Errorf("GET close blockers = %+v, want none: k1 passed at the head of merged pull request 70", state.Blockers)
+		}
+		if after := stored(); after != before {
+			t.Errorf("GET close left %s, want %s as before it", after, before)
+		}
+		testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
+		if after := stored(); after != before {
+			t.Errorf("the close's check read left %s, want %s as before it", after, before)
+		}
 	})
 	t.Run("an unapproved standing pass does not deliver", func(t *testing.T) {
 		t.Parallel()

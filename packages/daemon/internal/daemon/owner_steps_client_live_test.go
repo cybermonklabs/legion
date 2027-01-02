@@ -495,7 +495,7 @@ func (l *ownerStepsClientLive) testerPull(issue string) int {
 a's change works at its reported head.
 :::
 `)
-	l.person(http.MethodPost, "/api/v1/artifacts/"+verification+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	l.person(http.MethodPost, documentReviewsPath(verification), map[string]string{"state": "approved"}, http.StatusCreated, nil)
 	l.note("t tests pull #%d of %s at %s, and the approved verification %s names the check %s", number, branch, head, verification, attestationCheck)
 	return number
 }

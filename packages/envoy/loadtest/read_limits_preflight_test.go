@@ -142,7 +142,6 @@ func TestTheReadLimitsPreflightPassesOnARealDispatch(t *testing.T) {
 		       array(select t.block_id from ask_block_texts t where t.ask_id = a.id and t.revision = 1 order by t.block_id),
 		       s.owed_at is not null
 		         or exists (select from refs_forms_owed f where f.kind = 'ask' and f.id = a.id)
-		         or exists (select from refs_grammar_owed g where g.kind = 'ask' and g.id = a.id)
 		from asks a join events e on e.type = 'ask.opened' and e.payload->>'id' = a.id::text
 		left join artifacts ar on ar.id = a.artifact_id
 		left join ask_block_state s on s.ask_id = a.id
@@ -173,7 +172,7 @@ func TestTheReadLimitsPreflightPassesOnARealDispatch(t *testing.T) {
 	}
 	for _, ask := range seeded {
 		if ask.owed {
-			t.Errorf("ask %s still owes its block index, references' forms or grammar after the seed", ask.id)
+			t.Errorf("ask %s still owes its block index or its references' forms after the seed", ask.id)
 		}
 		var keyword string
 		if err := database.Pool.QueryRow(t.Context(), `

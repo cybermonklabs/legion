@@ -30,6 +30,7 @@ var inSQL = map[string]string{
 	"legion.daemon:":               "daemon",
 	"legion.selected_claims.owner": "selected_claims.owner",
 	"legion.apply_fact":            globalLock,
+	"legion.kept_approvals":        "kept_approvals",
 }
 
 // globalLock has no place in the model's order: the model plants it as the fault

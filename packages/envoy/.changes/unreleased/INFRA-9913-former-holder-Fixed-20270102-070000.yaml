@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The role service's list of holders names a former holder for a minute at most. Where a NATS server
+  could not load a role's newer lease as the service's watch came back, the list kept the older one
+  until the service changed its connections. The service now reads all leases again every minute.
+time: 2027-01-02T07:00:00Z
+custom:
+  Issue: INFRA-9913

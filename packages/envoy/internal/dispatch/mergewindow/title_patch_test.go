@@ -107,7 +107,7 @@ func TestAHolderChangeWithTheSameConclusionPatchesTheRun(t *testing.T) {
 	t.Run("unconfirmed", func(t *testing.T) {
 		t.Parallel()
 		x := newHeldTwice(t)
-		x.h.Exec(`update merge_window_verdicts set confirmed = false where repo = $1 and head_sha = $2`, mergewindowtest.Repo, x.held)
+		x.h.Exec(`update check_run_verdicts set confirmed = false where repo = $1 and head_sha = $2`, mergewindowtest.Repo, x.held)
 		logged := logJSON(x.h.Evaluator)
 		x.h.Approve(7464, x.b)
 		x.h.Pass()
@@ -122,7 +122,7 @@ func TestAHolderChangeWithTheSameConclusionPatchesTheRun(t *testing.T) {
 		var id int64
 		var title, summary string
 		var confirmed bool
-		if err := x.h.Store.Pool.QueryRow(t.Context(), `select check_run_id, title, summary_sha256, confirmed from merge_window_verdicts
+		if err := x.h.Store.Pool.QueryRow(t.Context(), `select check_run_id, title, summary_sha256, confirmed from check_run_verdicts
 			where repo = $1 and head_sha = $2`, mergewindowtest.Repo, x.held).Scan(&id, &title, &summary, &confirmed); err != nil {
 			t.Fatalf("read H's posted verdict: %v", err)
 		}
@@ -158,10 +158,11 @@ func TestALostTitlePatchPatchesTheSameRunAgain(t *testing.T) {
 	requireDatabaseInCI(t)
 	x := newHeldTwice(t)
 	x.joinHold(t)
-	x.h.Exec(`update merge_window_verdicts set title = $3, summary_sha256 = $4 where repo = $1 and head_sha = $2`,
+	x.h.Exec(`update check_run_verdicts set title = $3, summary_sha256 = $4 where repo = $1 and head_sha = $2`,
 		mergewindowtest.Repo, x.held, oneHolder, fmt.Sprintf("%x", sha256.Sum256([]byte(x.run.Summary))))
-	if tag := x.h.Exec(`update merge_window_post_attempts set unresolved = true, observe_after = null
-		where repo = $1 and head_sha = $2 and not creates_run`, mergewindowtest.Repo, x.held); tag.RowsAffected() != 1 {
+	if tag := x.h.Exec(`update check_run_post_attempts set unresolved = true, observe_after = null
+		where id = any((select check_run_attempts_in_turn(array(select id from check_run_post_attempts
+			where repo = $1 and head_sha = $2 and not creates_run)))::bigint[])`, mergewindowtest.Repo, x.held); tag.RowsAffected() != 1 {
 		t.Fatalf("the patch of H left %d attempts, want one", tag.RowsAffected())
 	}
 	logged := logJSON(x.h.Evaluator)

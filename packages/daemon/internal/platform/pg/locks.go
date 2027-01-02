@@ -40,6 +40,7 @@ const takeLeaderShared = `select pg_advisory_xact_lock_shared(1208002, hashtext(
 
 const takeAgentSessionWorkspace = `select pg_advisory_xact_lock(hashtext('legion.agentsession.workspace'), hashtext($1::text))`
 const takeAgentSessionDescendants = `select pg_advisory_xact_lock(hashtext('legion.agentsession.descendants'), hashtext($1::text))`
+const takeKeptApprovals = `select pg_advisory_xact_lock(hashtext('legion.kept_approvals'), hashtext($1::text))`
 
 func TakeLock(ctx context.Context, q pgx.Tx, key Key, params ...any) error {
 	sql, err := takeSQL(key)
@@ -57,6 +58,8 @@ func takeSQL(key Key) (string, error) {
 	switch key {
 	case KeyTree, KeyBarrier:
 		return "", fmt.Errorf("pg: key %q is taken only by the tree_locks migration's functions (treelock.Take)", key.Name())
+	case KeyKeptApprovals:
+		return "", fmt.Errorf("pg: key %q is taken only by the kept_approvals migration's function", key.Name())
 	case KeyIntakeGiveUpNotice:
 		return takeGiveUp, nil
 	case KeyOutboxLifecycle:

@@ -77,6 +77,7 @@ import type {
   UserStateUpdatedEventPayload,
   UserThreadStateUpdatedEventPayload,
 } from "./dispatch-api-user";
+import type { MilestoneRead } from "./dispatch-api-v2.generated";
 import { STEP_KINDS, STEP_RESULTS } from "./dispatch-tools-constants";
 import type { PullRequestFinalizedPayload } from "./dispatch-verified-close";
 import { lazySchema } from "./lazy-schema";
@@ -113,7 +114,7 @@ export const StepRecordSchema = /* @__PURE__ */ lazySchema("StepRecordSchema", (
       .array(z.object({ model: z.string(), calls: z.number().int().positive() }))
       .nullable(),
     profile: z.string().nullable(),
-    generation: z.number().int().positive(),
+    generation: z.number().int().positive().nullable(),
     attempt: z.number().int().positive(),
     started_at: z.iso.datetime().nullable(),
     ended_at: z.iso.datetime().nullable(),
@@ -489,6 +490,11 @@ export type DispatchEvent =
         readonly expected_change?: {
           readonly before: string | null;
           readonly after: string | null;
+        };
+        readonly status_change?: {
+          readonly before: MilestoneRead["status"];
+          readonly after: MilestoneRead["status"];
+          readonly note_changed: boolean;
         };
       };
     })

@@ -1,14 +1,19 @@
 package mergebot
 
 import (
+	"bytes"
 	"crypto/rand"
+	"crypto/x509"
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -49,7 +54,12 @@ type WriterPin struct {
 }
 
 // BuildSettings names everything of the build service that the tester uses. Legion names none of
-// it; the deployment gives each value (plan task t-build-deploy).
+// it; the deployment gives each value (plan task t-build-deploy). RemoteExecutor
+// (grpcs://host:port), RemoteInstanceName, RemoteAudience (of the ID token that the Job's Google
+// identity signs), RemoteCA (PEM text) and RemoteExecImage (each action's container image) run the
+// Jobs' Bazel actions on the build service by remote execution, as main's full suite does: all are
+// set or none. MaxRunningParts bounds the tester's part Jobs that run on the manager at once, of
+// every run and staging; it is set with remote execution, and 0 is no bound.
 type BuildSettings struct {
 	Namespace                  string
 	TokenLabel                 string
@@ -64,8 +74,12 @@ type BuildSettings struct {
 	NativePlatform             string
 	ArmPlatform                string
 	BazelOptions               []string
-	RemoteCache                string
-	CacheCredentialHelper      string
+	RemoteExecutor             string
+	RemoteInstanceName         string
+	RemoteAudience             string
+	RemoteCA                   string
+	RemoteExecImage            string
+	MaxRunningParts            int
 	WriterPin                  map[string]WriterPin
 }
 
@@ -118,22 +132,96 @@ func (s BuildSettings) Validate() error {
 	if !strings.HasSuffix(s.Prefix, "/") {
 		return fmt.Errorf("build-service tester: prefix %q does not end in /", s.Prefix)
 	}
-	if s.RemoteCache == "" {
-		if s.CacheCredentialHelper != "" {
-			return errors.New("build-service tester: cache_credential_helper needs remote_cache")
+	return s.validateRemoteExecution()
+}
+
+var (
+	buildRemoteExecutor = regexp.MustCompile(`^grpcs://[A-Za-z0-9.-]+:([0-9]{1,5})$`)
+	buildRemoteInstance = regexp.MustCompile(`^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$`)
+	buildRemoteImage    = regexp.MustCompile(`^docker://[A-Za-z0-9][A-Za-z0-9._/:-]*@sha256:[0-9a-f]{64}$`)
+)
+
+func (s BuildSettings) validateRemoteExecution() error {
+	var unset []string
+	for _, v := range s.remoteVars() {
+		if v.value == "" {
+			unset = append(unset, v.setting)
+		}
+	}
+	if len(unset) == len(s.remoteVars()) {
+		if s.MaxRunningParts != 0 {
+			return errors.New("build-service tester: max_running_parts needs remote execution")
 		}
 		return nil
 	}
-	cache, err := url.Parse(s.RemoteCache)
-	if err != nil || cache.Hostname() == "" || cache.User != nil || cache.RawQuery != "" || cache.Fragment != "" {
-		return errors.New("build-service tester: remote_cache must be a Bazel cache URL without embedded credentials, query, or fragment")
+	if len(unset) > 0 {
+		return fmt.Errorf("build-service tester: remote execution needs %s", strings.Join(unset, ", "))
 	}
-	switch cache.Scheme {
-	case "http", "https", "grpc", "grpcs":
-	default:
-		return errors.New("build-service tester: remote_cache must use http, https, grpc, or grpcs")
+	if m := buildRemoteExecutor.FindStringSubmatch(s.RemoteExecutor); m == nil {
+		return fmt.Errorf("build-service tester: remote_executor %q is not grpcs://<host>:<port>", s.RemoteExecutor)
+	} else if port, _ := strconv.Atoi(m[1]); port < 1 || port > 65535 {
+		return fmt.Errorf("build-service tester: remote_executor %q has no port from 1 to 65535", s.RemoteExecutor)
+	}
+	if !buildRemoteInstance.MatchString(s.RemoteInstanceName) {
+		return fmt.Errorf("build-service tester: remote_instance_name %q is not an instance name", s.RemoteInstanceName)
+	}
+	audience, err := url.Parse(s.RemoteAudience)
+	if err != nil || audience.Scheme != "https" || audience.Hostname() == "" || audience.User != nil || audience.Fragment != "" ||
+		strings.ContainsAny(s.RemoteAudience, " \t\r\n") {
+		return fmt.Errorf("build-service tester: remote_audience %q is not an https URL", s.RemoteAudience)
+	}
+	if err := pemCertificates(s.RemoteCA); err != nil {
+		return fmt.Errorf("build-service tester: the remote_ca_file certificate authority: %w", err)
+	}
+	if !buildRemoteImage.MatchString(s.RemoteExecImage) {
+		return fmt.Errorf("build-service tester: remote_exec_image %q is not a docker:// image pinned by @sha256:<digest>", s.RemoteExecImage)
+	}
+	if s.MaxRunningParts < 1 || s.MaxRunningParts > s.Parts+1 {
+		return fmt.Errorf("build-service tester: max_running_parts %d, want 1 to %d with remote execution", s.MaxRunningParts, s.Parts+1)
 	}
 	return nil
+}
+
+func pemCertificates(text string) error {
+	rest := []byte(text)
+	n := 0
+	for {
+		rest = bytes.TrimLeft(rest, " \t\r\n")
+		if len(rest) == 0 {
+			break
+		}
+		if !bytes.HasPrefix(rest, []byte("-----BEGIN ")) {
+			return errors.New("it holds text that is not a PEM block")
+		}
+		block, after := pem.Decode(rest)
+		if block == nil {
+			return errors.New("a PEM block does not decode")
+		}
+		if block.Type != "CERTIFICATE" {
+			return fmt.Errorf("it holds a PEM block of type %q, not CERTIFICATE", block.Type)
+		}
+		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+			return fmt.Errorf("certificate %d does not parse: %w", n+1, err)
+		}
+		n++
+		rest = after
+	}
+	if n == 0 {
+		return errors.New("it holds no PEM certificate")
+	}
+	return nil
+}
+
+type buildRemoteVar struct{ name, setting, value string }
+
+func (s BuildSettings) remoteVars() []buildRemoteVar {
+	return []buildRemoteVar{
+		{"MB_REMOTE_EXECUTOR", "remote_executor", s.RemoteExecutor},
+		{"MB_REMOTE_INSTANCE_NAME", "remote_instance_name", s.RemoteInstanceName},
+		{"MB_REMOTE_AUDIENCE", "remote_audience", s.RemoteAudience},
+		{"MB_REMOTE_CA", "remote_ca_file", s.RemoteCA},
+		{"MB_REMOTE_EXEC_IMAGE", "remote_exec_image", s.RemoteExecImage},
+	}
 }
 
 func (s BuildSettings) object(job, name string) string { return s.Prefix + job + "/" + name }
@@ -239,8 +327,10 @@ func (s BuildSettings) command(req buildJobRequest) string {
 		{"MB_NATIVE_PLATFORM", s.NativePlatform}, {"MB_ARM_PLATFORM", s.ArmPlatform},
 		{"MB_MAX_OBJECT_BYTES", fmt.Sprint(s.MaxObjectBytes)}, {"MB_MAX_RUN_BYTES", fmt.Sprint(s.MaxRunBytes)},
 	}
-	if s.RemoteCache != "" {
-		vars = append(vars, [2]string{"MB_REMOTE_CACHE", s.RemoteCache}, [2]string{"MB_CACHE_CREDENTIAL_HELPER", s.CacheCredentialHelper})
+	if s.RemoteExecutor != "" {
+		for _, v := range s.remoteVars() {
+			vars = append(vars, [2]string{v.name, v.value})
+		}
 	}
 	if pin, ok := s.WriterPin[req.Arch]; ok {
 		vars = append(vars, [2]string{"MB_WRITER_URL", pin.URL}, [2]string{"MB_WRITER_SHA256", pin.SHA256})
@@ -325,14 +415,19 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
 	if _, ok := old["RT_STORE_KEY"]; ok {
 		set["RT_STORE_KEY"] = req.Name
 	}
+	remote := map[string]bool{}
+	for _, v := range s.remoteVars() {
+		remote[v.name] = true
+	}
 	if req.Arch == BuildArchKata {
 		args := []any{req.Ref, req.Commit, req.Base, req.Name, req.TargetsSHA256, fmt.Sprint(req.Part)}
 		for _, label := range req.Labels {
 			args = append(args, label)
 		}
 		test["args"] = args
-		set["MB_REMOTE_CACHE"] = s.RemoteCache
-		set["MB_CACHE_CREDENTIAL_HELPER"] = s.CacheCredentialHelper
+		for _, v := range s.remoteVars() {
+			set[v.name] = v.value
+		}
 	} else {
 		set["RT_CMD"] = s.command(req)
 	}
@@ -344,7 +439,7 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
 		if req.Arch == BuildArchKata && name == "RT_CMD" {
 			continue
 		}
-		if s.RemoteCache == "" && req.Arch != BuildArchKata && (name == "MB_REMOTE_CACHE" || name == "MB_CACHE_CREDENTIAL_HELPER") {
+		if req.Arch != BuildArchKata && remote[name] {
 			continue
 		}
 		if v, ok := set[name]; ok {
@@ -354,9 +449,14 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
 		}
 		kept = append(kept, e)
 	}
-	for _, name := range []string{"RT_REF", "RT_RUN", "RT_CMD", "MB_REMOTE_CACHE", "MB_CACHE_CREDENTIAL_HELPER"} {
+	for _, name := range []string{"RT_REF", "RT_RUN", "RT_CMD"} {
 		if v, ok := set[name]; ok {
 			kept = append(kept, map[string]any{"name": name, "value": strings.ReplaceAll(v, "$", "$$")})
+		}
+	}
+	for _, v := range s.remoteVars() {
+		if value, ok := set[v.name]; ok {
+			kept = append(kept, map[string]any{"name": v.name, "value": strings.ReplaceAll(value, "$", "$$")})
 		}
 	}
 	test["env"] = kept

@@ -132,10 +132,11 @@ func startOverdueCheck(t *testing.T, fake *clocktest.Fake, database *store.Store
 func startOverdueCheckOn(t *testing.T, fake *clocktest.Fake, settle func(context.Context) error, reads []func(context.Context) ([]store.OwedIndex, error), every, after time.Duration) (stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
+	done, prerequisites := make(chan struct{}), make(chan struct{})
+	close(prerequisites)
 	go func() {
 		defer close(done)
-		platform.RunIndexBuildOverdueCheckOnForTest(ctx, fake, settle, reads, every, after)
+		platform.RunIndexBuildOverdueCheckOnForTest(ctx, fake, prerequisites, settle, reads, every, after)
 	}()
 	stop = func() {
 		cancel()
@@ -788,7 +789,7 @@ func TestTheOverdueCheckReportsADeclarationBesideAFailedCleanUp(t *testing.T) {
 }
 
 // A database no migration run of this build has reached has no index_build_declarations, as a
-// step-on process finds it while it waits for its release prerequisites: the check reads no
+// process finds it while it waits for its release prerequisites: the check reads no
 // declaration and fails no read, and writes the overdue line of t1_k, owed 7 hours by the process's
 // own set, at each of two reads.
 //

@@ -40,7 +40,6 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			dsn := databaseURLOf(t, db)
 			env := migrateEnv(t, dsn)
 			delete(env, "DATABASE_URL")
-			env["DISPATCH_MIGRATE_STEP"] = "on"
 			env["DISPATCH_TEST_BOOT_REPAIR_RETRY"] = "100ms"
 			var issuer *oidctest.Issuer
 			if job.name == "retire-plain-refresh-tokens" {
@@ -77,6 +76,7 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			start := func(name string) *dispatchProcess {
 				return startDispatchProcessWith(t, releaseDSN(t, dsn, "application_name", name), dispatchOptions{
 					NATSURL: natsURL, SkipProvision: true, Env: env, SigningKey: multiprocessSigningKey,
+					WithoutStep: true, WebDist: env["DISPATCH_WEB_DIST"],
 				})
 			}
 			processes := map[string]*dispatchProcess{"repair-a": start("repair-a"), "repair-b": start("repair-b")}
@@ -252,6 +252,17 @@ var bootRepairTakeovers = []struct {
 		triggers: `create trigger repair_count after update of refresh_token on people for each row execute function record_boot_repair_update('email');`,
 		lock:     `select pg_backend_pid() from people where email = 'b@example.com' for no key update`,
 		done:     `select count(*) from people where email in ('a@example.com', 'b@example.com') and refresh_token is null and confirmed_at is null`,
+	},
+	{
+		name: "rewrite-links", first: 1,
+		seed: func(t *testing.T, db *store.Store) {
+			migrateSQL(t, db, bootRepairTwoIssues+`
+				insert into issue_external_links (issue_key, url, kind) values
+				('REL-1', 'https://github.com/acme/web/pull/1.diff', 'url'), ('REL-2', 'https://github.com/acme/web/pull/2.diff', 'url');`)
+		},
+		triggers: `create trigger repair_count after update of url on issue_external_links for each row execute function record_boot_repair_update('issue_key');`,
+		lock:     `select pg_backend_pid() from issue_external_links where issue_key = 'REL-2' for no key update`,
+		done:     `select count(*) from issue_external_links where url like 'https://github.com/acme/web/pull/_#%'`,
 	},
 	{
 		name: "issue-ask-repair", first: 1,

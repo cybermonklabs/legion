@@ -156,7 +156,7 @@ func TestAccessSendsTheAccountToken(t *testing.T) {
 	recorder := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests = append(requests, seen{r.URL.EscapedPath(), r.URL.Query().Get("person"), r.Header.Get("Authorization")})
 		w.Header().Set("Content-Type", "application/json")
-		if strings.HasPrefix(r.URL.Path, "/api/v2/access/person") {
+		if strings.HasPrefix(r.URL.Path, "/api/internal/access/person") {
 			_, _ = w.Write([]byte(`{"person":"carol@example.com","member_kind":"full"}`))
 			return
 		}
@@ -171,8 +171,8 @@ func TestAccessSendsTheAccountToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []seen{
-		{"/api/v2/projects/PRIV/membership", "carol@example.com", "Bearer the-broker-account-token-not-a-secret"},
-		{"/api/v2/access/person", "carol@example.com", "Bearer the-broker-account-token-not-a-secret"},
+		{"/api/internal/projects/PRIV/membership", "carol@example.com", "Bearer the-broker-account-token-not-a-secret"},
+		{"/api/internal/access/person", "carol@example.com", "Bearer the-broker-account-token-not-a-secret"},
 	}
 	if !reflect.DeepEqual(requests, want) {
 		t.Fatalf("the client asked %+v, want %+v: the base URL's trailing slash dropped, the person lowercased in the query and the account token as the bearer", requests, want)
@@ -384,7 +384,7 @@ func projectServer(t *testing.T, during func(project string, call int) bool) (*h
 	var mu sync.Mutex
 	calls := map[string]int{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		project := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v2/projects/"), "/membership")
+		project := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/internal/projects/"), "/membership")
 		mu.Lock()
 		calls[project]++
 		call := calls[project]
@@ -770,26 +770,36 @@ func TestAReadWhoseCallerEndedKeepsNoFailure(t *testing.T) {
 }
 
 func TestOnlyDispatchsProjectNotFoundIsAnAnswer(t *testing.T) {
-	calls := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		calls++
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"code":"NOT_FOUND","error":"no route"}`))
-	}))
-	t.Cleanup(server.Close)
-	client := projectaccess.New(server.URL, projectaccesstest.StaticAccount("token"), nil)
-	for range 2 {
-		_, err := client.Access(t.Context(), "PRIV", "carol@example.com")
-		if err == nil || errors.Is(err, projectaccess.ErrProjectNotFound) || !strings.Contains(err.Error(), "NOT_FOUND") {
-			t.Fatalf("Access answered by a router's 404 = %v, want a failure naming the code NOT_FOUND, not ErrProjectNotFound", err)
-		}
-	}
-	if calls != 2 {
-		t.Fatalf("Dispatch was asked %d times for two questions, want 2: a failure is never cached", calls)
-	}
-	if err := projectaccess.Visible(t.Context(), client, "carol@example.com", []string{"PRIV"}); errors.Is(err, projectaccess.ErrNotVisible) || err == nil {
-		t.Fatalf("Visible answered by a router's 404 = %v, want a failure that is no refusal", err)
+	for _, code := range []string{"NOT_FOUND", "NO_ROUTE"} {
+		t.Run(code, func(t *testing.T) {
+			calls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls++
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = fmt.Fprintf(w, `{"code":%q,"error":"no route"}`, code)
+			}))
+			t.Cleanup(server.Close)
+			client := projectaccess.New(server.URL, projectaccesstest.StaticAccount("token"), nil)
+			for range 2 {
+				_, err := client.Access(t.Context(), "PRIV", "carol@example.com")
+				if err == nil || errors.Is(err, projectaccess.ErrProjectNotFound) || !strings.Contains(err.Error(), code) {
+					t.Fatalf("Access answered by a router's 404 = %v, want a failure naming the code %s, not ErrProjectNotFound", err, code)
+				}
+			}
+			if calls != 2 {
+				t.Fatalf("Dispatch was asked %d times for two questions, want 2: a failure is never cached", calls)
+			}
+			if err := projectaccess.Visible(t.Context(), client, "carol@example.com", []string{"PRIV"}); errors.Is(err, projectaccess.ErrNotVisible) || err == nil {
+				t.Fatalf("Visible answered by a router's 404 = %v, want a failure that is no refusal", err)
+			}
+			if kind, err := client.MemberKind(t.Context(), "carol@example.com"); err == nil || !strings.Contains(err.Error(), code) {
+				t.Fatalf("MemberKind answered by a router's 404 = %q, %v, want a failure naming the code %s, not a person Dispatch does not hold", kind, err, code)
+			}
+			if person, err := client.Person(t.Context(), "carol@example.com"); err == nil || !strings.Contains(err.Error(), code) {
+				t.Fatalf("Person answered by a router's 404 = %+v, %v, want a failure naming the code %s, not a person whom nothing holds", person, err, code)
+			}
+		})
 	}
 }
 

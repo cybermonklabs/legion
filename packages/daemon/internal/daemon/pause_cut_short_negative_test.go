@@ -417,7 +417,7 @@ func rosterPassAfterAStopBeforeTheResume(t *testing.T, by supervise.Asker, stop,
 	}
 }
 
-// The project release is refused during a pause, and the database keeps a pause that still has a stop row.
+// A project release that names another pause is refused, and the database keeps a pause that still has a stop row.
 // After Resume, the claim's retry of the earlier daemon's end frees the worker to start once.
 func TestAStartAPauseStopCutShortStartsAgainOnceWhenAProjectReleaseOrARemovalOfThePauseIsTriedBeforeTheResume(t *testing.T) {
 	t.Parallel()
@@ -439,10 +439,10 @@ func TestAStartAPauseStopCutShortStartsAgainOnceWhenAProjectReleaseOrARemovalOfT
 		{name: "the release's own transaction", reads: pausePreCheckSkipped{releasingStore{r.st}}},
 	} {
 		releaser.store = try.reads
-		_, started, err := releaser.Start(r.ctx, time.Second, try.dryRun)
-		var refused *store.ProjectPausedError
-		if !errors.As(err, &refused) || started || refused.Pause.ID != n.held.ID {
-			t.Fatalf("a project release refused at %s, while pause %d stands, answered started %t, %v (%+v); want the pause's refusal naming pause %d",
+		_, started, err := releaser.StartFromPause(r.ctx, n.held.ID+1, time.Second, try.dryRun)
+		var refused *store.PauseMismatchError
+		if !errors.As(err, &refused) || started || refused.Standing.ID != n.held.ID {
+			t.Fatalf("a project release from another pause, refused at %s while pause %d stands, answered started %t, %v (%+v); want the refusal naming pause %d",
 				try.name, n.held.ID, started, err, refused, n.held.ID)
 		}
 	}
@@ -487,7 +487,8 @@ func TestAStartAPauseStopCutShortStartsAgainOnceWhenAProjectReleaseOrARemovalOfT
 	if got := len(loggedMessages(t, r.logs.String(), cutShortOwedLaunchLine)); got != 1 {
 		t.Fatalf("lines %q = %d, want one\nlog:\n%s", cutShortOwedLaunchLine, got, r.logs.String())
 	}
-	if err := r.st.PauseRefusesProjectRelease(r.ctx, "LEGION"); err != nil {
-		t.Fatalf("control: once pause %d was resumed the release's read of the pause answered %v, want no refusal", ended.ID, err)
+	var refused *store.PauseMismatchError
+	if err := r.st.PauseRefusesProjectReleaseFrom(r.ctx, "LEGION", ended.ID); !errors.As(err, &refused) || refused.Standing.ID != 0 {
+		t.Fatalf("control: once pause %d was resumed a release's read of it answered %v, want it refused with no pause standing", ended.ID, err)
 	}
 }

@@ -51,9 +51,9 @@ func (s *Server) LookUpRoleHolderReply(ctx context.Context, route string, attemp
 		holder, err := s.Deps.Envoy.Role(ctx, parsed.ID)
 		if errors.Is(err, dispatchenvoy.ErrUnavailable) {
 			refusal := Errorf(apicode.EnvoyUnavailable,
-				"the Envoy listener did not say who holds %s, so Dispatch cannot tell whether this session may answer this delivery", route)
+				"Envoy did not say who holds %s, so Dispatch cannot tell whether this session may answer this delivery", route)
 			return verdict, DependencyRefusal(ctx, err, refusal, func() {
-				s.Log().WarnContext(ctx, "dispatch: the Envoy listener did not say who holds a role",
+				s.Log().WarnContext(ctx, "dispatch: Envoy did not say who holds a role",
 					append([]any{"code", apicode.EnvoyUnavailable.Name(), "operation", RouteName(ctx)}, apirefusal.LogFields(err)...)...)
 			})
 		}

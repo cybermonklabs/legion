@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The merge bot's cause-finding reads a target whose input the remote cache lost (`execution.ACTION_INPUT_LOST`, `actionRewinding.LOST_INPUT_TOO_MANY_TIMES`) and that a member's change reaches as naming no member: its job has no result, so the run goes again within the limit of three runs, where before the cause was unknown and the group split. `merge-bot-check failed-targets` writes two optional fields to `failed-targets.json` (still version 2). `global_files` names each checkout file that a `.bazelrc` option, `MODULE.bazel` or a `.bzl` file it loads names, by its path, so a member reaches it only by that path; the base names stay in `global_names` for an older reader. `failed_targets_left_out` counts the failed targets the writer left out, and the reader decides by it where it is present. A failed target whose query names no `BUILD` file of its package is left out as unread. A base run's file is compared only where it reads as a cause of its own (`mergebot.BaseFile.Comparable`), in the bot and in `merge-bot-check goal`, which now reads every leg by the reader's own rules. The departure comment of a staging that ran 3 times with no result says so, in place of "cancelled 3 times".
+time: 2026-12-31T11:21:02Z
+custom:
+  Issue: INFRA-7964

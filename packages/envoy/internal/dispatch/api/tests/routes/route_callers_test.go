@@ -383,15 +383,6 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "the project's daemon on its own broker token", caller: daemonToken("ACME", true), dpop: true, path: issue, admitted: true},
 		}
 	}
-	privacyAckCases := []callerCase{
-		{why: "a caller that resolves to nobody", caller: unresolved, path: map[string]string{"store": "archive"}, refusal: apicode.Code{}},
-		{why: "a person at a browser", caller: person, path: map[string]string{"store": "archive"}, refusal: apicode.PrivacyStoreRequired},
-		{why: "a service account the stores do not list", caller: serviceAccount("system:serviceaccount:other:other"),
-			path: map[string]string{"store": "archive"}, refusal: apicode.PrivacyStoreRequired},
-		{why: "a listed store naming itself", caller: serviceAccount(listedReader), path: map[string]string{"store": "archive"}, admitted: true},
-		{why: "a listed store naming another listed store", caller: serviceAccount(listedReader), path: map[string]string{"store": "transcripts"},
-			refusal: apicode.PrivacyStoreRequired},
-	}
 	rules := []struct {
 		route string
 		cases []callerCase
@@ -587,11 +578,16 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "a service account the stores do not list", caller: serviceAccount("system:serviceaccount:other:other"), refusal: apicode.PrivacyStoreRequired},
 			{why: "a listed store", caller: serviceAccount(listedReader), admitted: true},
 		}},
-		{"PUT /api/v2" + access.ProjectPrivacyAckPatternForTest, privacyAckCases},
 		{"GET /api/v2/access/person", []callerCase{
 			{why: "a person at a browser", caller: person, refusal: apicode.AccessAccountRequired},
 			{why: "the shared token", caller: shared, refusal: apicode.AccessAccountRequired},
 			{why: "a personal token that holds person", caller: personToken, refusal: apicode.AccessAccountRequired},
+			{why: "a service account the access accounts do not list", caller: serviceAccount("system:serviceaccount:other:other"), refusal: apicode.AccessAccountRequired},
+			{why: "a service account the access accounts list", caller: serviceAccount(listedAccessAccount), admitted: true},
+		}},
+		{"POST /api/internal/access/logins", []callerCase{
+			{why: "a person at a browser", caller: person, refusal: apicode.AccessAccountRequired},
+			{why: "a session's own token", caller: session("s-1"), dpop: true, refusal: apicode.AccessAccountRequired},
 			{why: "a service account the access accounts do not list", caller: serviceAccount("system:serviceaccount:other:other"), refusal: apicode.AccessAccountRequired},
 			{why: "a service account the access accounts list", caller: serviceAccount(listedAccessAccount), admitted: true},
 		}},

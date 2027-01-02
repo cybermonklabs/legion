@@ -25,10 +25,10 @@ func TestTheReviewGateWaitsWhileABatchOfResultsIsStoredDuringItsRead(t *testing.
 	ciOK := func(head string) cieventstest.Run {
 		return cieventstest.Run{Repo: mergewindowtest.Repo, SHA: head, Name: "ci-ok", ID: runID, SuiteID: suiteID}
 	}
-	begin := func(t *testing.T) (joinedInputRig, string, *cieventstest.Writer, *storetest.CommitBetweenReads) {
+	begin := func(t *testing.T) (testserver.JoinedInputRig, string, *cieventstest.Writer, *storetest.CommitBetweenReads) {
 		t.Helper()
 		r := newJoinedInputRig(t)
-		head := r.Commit(t, r.base, "Contribute a", map[string]string{"a.txt": "a\n"})
+		head := r.Commit(t, r.Base, "Contribute a", map[string]string{"a.txt": "a\n"})
 		r.Open(t, pull, "input-a", head)
 		r.SetPlan(t, map[string]any{"id": "a", "role": "implementer"},
 			map[string]any{"id": "a-review", "role": "reviewer", "attests": []string{"a"}},
@@ -56,7 +56,7 @@ func TestTheReviewGateWaitsWhileABatchOfResultsIsStoredDuringItsRead(t *testing.
 		})
 		return r, head, ci, between
 	}
-	waits := func(t *testing.T, r joinedInputRig, review report.Receipt, between *storetest.CommitBetweenReads) {
+	waits := func(t *testing.T, r testserver.JoinedInputRig, review report.Receipt, between *storetest.CommitBetweenReads) {
 		t.Helper()
 		if !between.Fired() {
 			t.Fatal("the gate read no runs, so the batch was not stored")
@@ -77,7 +77,7 @@ func TestTheReviewGateWaitsWhileABatchOfResultsIsStoredDuringItsRead(t *testing.
 			t.Fatalf("before its CI ends the review is decided %q, want waiting", got.Decision)
 		}
 		ci.Runs(ended)
-		deps := r.deps
+		deps := r.Deps
 		deps.CIEvidence = cievents.StoreReader{Queryer: r.Database.Pool}
 		deps.Store = storetest.TracedStore(t, r.Database, between)
 		settler := delivery.NewCheckStatesSettlerForTest(deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})

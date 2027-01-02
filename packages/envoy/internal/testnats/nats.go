@@ -68,6 +68,20 @@ func init() {
 // later test.
 func URL(t testing.TB) string {
 	t.Helper()
+	return ownURL(t)
+}
+
+// URLInMemory is URL for a test whose result depends on how soon its server answers a write, as a
+// lease's renewal does: other work that keeps the disk busy can hold that answer back for seconds.
+// The server's store is in memory, or on the disk where /dev/shm has no room for it. That room is
+// small and every test of the Job shares it, so few tests that run beside others may use this.
+func URLInMemory(t testing.TB) string {
+	t.Helper()
+	return ownURL(t, inMemory)
+}
+
+func ownURL(t testing.TB, options ...StartOption) string {
+	t.Helper()
 	name := t.Name()
 	own.Lock()
 	server, held := own.servers[name]
@@ -84,7 +98,7 @@ func URL(t testing.TB) string {
 		})
 	}
 	server.once.Do(func() {
-		_, address := StartConfig(t, ownConfig, []string{"-js"}, false)
+		_, address := StartConfig(t, ownConfig, []string{"-js"}, false, options...)
 		server.uri = fmt.Sprintf("nats://%s:%s@%s", ownUser, ownUser, strings.TrimPrefix(address, "nats://"))
 	})
 	if server.uri == "" {
@@ -871,7 +885,8 @@ func (s *Server) Log() string { return s.log.String() }
 
 // CutStream stops the server, cuts stream's first block to keep's size, removes its index, starts the
 // server again and waits until the server lists each named client that it had. A member of a cluster
-// must have no named client, which could connect to another member. An unfinished shutdown fails t
+// must have no named client, which could connect to another member, so there it waits before the stop
+// until the server lists none: it still lists one that has just closed. An unfinished shutdown fails t
 // without calling keep or changing files, and returns zero for both sizes.
 func (s *Server) CutStream(t testing.TB, stream string, keep func(size int64) int64) (before, after int64) {
 	t.Helper()
@@ -924,7 +939,12 @@ func (s *Server) FlipStored(t testing.TB, stream string, bodies ...[]byte) {
 func (s *Server) restartForNamedClients(t testing.TB, change func()) {
 	t.Helper()
 	var connected map[string]int
-	if s.running() {
+	if srv := s.natsServer(); srv != nil && srv.ClusterAddr() != nil {
+		until(t, boundOf(t), fmt.Sprintf("the server at %s, a member of a cluster, to have no named client", s.url), func() (map[string]int, bool) {
+			named := s.namedClients(t)
+			return named, len(named) == 0
+		})
+	} else if srv != nil {
 		connected = s.namedClients(t)
 	}
 	if !s.whileStopped(t, change) {
@@ -1591,7 +1611,14 @@ func StartConfig(t testing.TB, config string, serverArgs []string, anonymous boo
 	for _, option := range options {
 		option(&settings)
 	}
-	server := startIn(t, "", config, serverArgs, settings)
+	var parent string
+	if settings.inMemory {
+		parent = memoryDirectoryOrDisk(t)
+	}
+	server := startIn(t, parent, config, serverArgs, settings)
+	if parent != "" {
+		t.Cleanup(func() { reportFullMemory(t, []*Server{server}) })
+	}
 	began := observeBegin()
 	if settings.seed != "" {
 		awaitSeed(t, server.URL(), settings.seed)
@@ -1617,7 +1644,10 @@ type startSettings struct {
 	keepShortFirstPing bool
 	announce           string
 	seed               string
+	inMemory           bool
 }
+
+func inMemory(settings *startSettings) { settings.inMemory = true }
 
 func KeepMonitorHost() StartOption {
 	return func(settings *startSettings) { settings.keepMonitorHost = true }

@@ -1,6 +1,6 @@
 ["TestACarriedApprovalIsRecordedAsACarryWhenThePreviousBuildWritesIt"]	120
 ["TestACloseWithItsChildrenLeavesItsReasonOnlyWhereTheIssueClosed"]	120
-["TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuildsTick"]	120
+["TestADecisionBlockThePreviousBuildAddsIsADecisionNode"]	120
 ["TestADecisionWhoseWordsHoldAByteOrderMarkKeptOnOneBuildReadsAsKeptOnTheOther"]	120
 ["TestAFailedMigrateStepLeavesTheEarlierBuildServingEveryRequest"]	120
 ["TestAMainProcessLoadsWhatTheHeadStoredWithAMarker"]	120
@@ -33,9 +33,11 @@
 ["TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll"]	120
 ["TestTwoBuildsAnswerEachOthersCLI"]	120
 ["TestTwoBuildsKeepADependencyBothWays"]	120
+["TestTwoBuildsKeepTheClaimsOfAPullRequest"]	120
 ["TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk"]	120
 ["TestTwoBuildsKeepThePriorityMembersEqualToTheWalk"]	120
 ["TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears"]	120
+["TestTwoBuildsNameTheEarlierCommitsOfAPullRequest"]	120
 ["TestTwoBuildsPassMessagesBothWays"]	120
 ["TestTwoBuildsReadEachOthersSendsToAStoppedLegionAgent"]	120
 ["TestTwoBuildsRemoveOnlyAnUntouchedDocumentAndRestoreNone"]	120

@@ -1048,7 +1048,7 @@ func TestAnEarlierDoubtReachesTheComment(t *testing.T) {
 			rig.age(t, 73*time.Hour)
 			rig.pass(t)
 			rig.requireCause(t, event, rig.failureCause())
-		}, func(rig *triedRig) []string { return []string{notDelivered, rig.failureWords(), sendAgain} }},
+		}, func(rig *triedRig) []string { return []string{notDelivered, rig.failureWords(), tellHolder} }},
 		{"a keep's lost answer, then the limit", func(t *testing.T, rig *triedRig, event model.Event) {
 			rig.told.tell(rolesend.Answer{Outcome: rolesend.Unavailable, Reason: rolesend.MaybeStored})
 			rig.bus.keep = fmt.Errorf("the answer was lost: %w", envoybustest.ErrNotAcknowledged)
@@ -1062,7 +1062,7 @@ func TestAnEarlierDoubtReachesTheComment(t *testing.T) {
 			if rig.service {
 				return doubt
 			}
-			return []string{notDelivered, inTheServersLog, sendAgain}
+			return []string{notDelivered, inTheServersLog, tellHolder}
 		}},
 		{"a process that stops between its first send and its record, then the third keep", func(t *testing.T, rig *triedRig, event model.Event) {
 			rig.keep(t)
@@ -1151,7 +1151,7 @@ func TestAnEarlierDoubtReachesTheComment(t *testing.T) {
 		})
 		rig.age(t, 73*time.Hour)
 		rig.keepAgain(t)
-		rig.requireEventTold(t, event, first, notDelivered, inTheServersLog, sendAgain)
+		rig.requireEventTold(t, event, first, notDelivered, inTheServersLog, tellHolder)
 		rig.requireCause(t, event, bus.ErrUnsent.Error())
 	})
 }

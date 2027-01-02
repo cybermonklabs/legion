@@ -447,25 +447,24 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 		}
 		return document
 	}
-	raced := &retiredDocument{name: "the seventh document", id: readable("retired-raced", 2), versions: 2}
+	raced := &retiredDocument{name: "the sixth document", id: readable("retired-raced", 2), versions: 2}
 	documents := []*retiredDocument{
-		{name: "the first document", id: windowed, versions: 1, typing: true, marked: true, forms: refs.RefsFormsOwed},
-		{name: "the second document", id: unindexed, versions: 2, typing: true, marked: true, forms: refs.RefsFormsOwed},
+		{name: "the first document", id: windowed, versions: 1, typing: true, marked: true, forms: true},
+		{name: "the second document", id: unindexed, versions: 2, typing: true, marked: true, forms: true},
 		{name: "the third document", id: readable("retired-marked", 1), versions: 1, marked: true},
 		{name: "the fourth document", id: readable("retired-version-unindexed", 2), versions: 2},
-		{name: "the fifth document", id: readable("retired-formless", 1), versions: 1, forms: refs.RefsFormsOwed},
-		{name: "the sixth document", id: readable("retired-store-forms", 1), versions: 1, forms: refs.RefsStoreFormsOwed},
+		{name: "the fifth document", id: readable("retired-formless", 1), versions: 1, forms: true},
 		raced,
 	}
 	oweForms := func(when string) {
 		t.Helper()
 		for _, document := range documents {
-			if document.forms.Table() == "" {
+			if !document.forms {
 				continue
 			}
-			if _, err := database.Pool.Exec(ctx, `insert into `+document.forms.Table()+` (kind, id) values ('artifact', $1::uuid) on conflict (kind, id) do nothing`,
+			if _, err := database.Pool.Exec(ctx, `insert into refs_forms_owed (kind, id) values ('artifact', $1::uuid) on conflict do nothing`,
 				document.id); err != nil {
-				t.Fatalf("owe %s to %s %s: %v", document.name, document.forms.Table(), when, err)
+				t.Fatalf("owe %s an index %s: %v", document.name, when, err)
 			}
 		}
 	}
@@ -486,8 +485,8 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 				t.Fatalf("before its retirement the pinned read of %s's block %s at version 1 answers %s, want its text", document.name, id, read)
 			}
 		}
-		if queues := formsQueuesHolding(t, database, document.id); document.forms.Table() != "" && !slices.Contains(queues, document.forms.Table()) {
-			t.Fatalf("before its retirement %s is owed in %v, want a row of %s", document.name, queues, document.forms.Table())
+		if document.forms && !formsOwe(t, database, document.id) {
+			t.Fatalf("before its retirement the forms queue holds no row of %s", document.name)
 		}
 
 		switch {
@@ -523,7 +522,7 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 			racedPass, raced.name, racedStand, stand)
 	}
 
-	blockless := &retiredDocument{name: "the eighth document",
+	blockless := &retiredDocument{name: "the seventh document",
 		id: createOwedDocument(t, database, service, "CORE-1", "", "retired-no-block-index", first, "")}
 	oweWindows(t, database, blockless.id, blockless.name)
 	retireAsItStands(t, database, blockless.id, blockless.name)
@@ -538,7 +537,6 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 		t.Errorf("the window pass over %s answered windowed=%t (%v), want nothing windowed and no error", blockless.name, windowed, err)
 	}
 	blockless.assertWindowSettled(t, database, blocklessWindows, "the window pass", false)
-	formsDocuments := append(slices.Clone(documents), blockless)
 
 	var marked []string
 	for _, document := range documents {
@@ -565,11 +563,11 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 		return stands
 	}
 	stands := standRows()
-	gone := formsRowsGone(t, database, formsDocuments)
-	assertFormsSettledAsGone(t, formsDutyPass(t, service), gone, "the forms duty's pass")
+	gone := len(formsOwedRows(t, database))
+	assertFormsSettledAsGone(t, reconcileRefsForms(t, service), gone, "the forms duty's pass")
 	for _, document := range documents {
-		if queues := formsQueuesHolding(t, database, document.id); len(queues) != 0 {
-			t.Errorf("after the forms drain %s is still owed in %v, want its rows settled", document.name, queues)
+		if formsOwe(t, database, document.id) {
+			t.Errorf("after the forms drain %s is still owed, want its rows settled", document.name)
 		}
 		if stand := blockStandRow(t, database, document.id); stand != stands[document.id] {
 			t.Errorf("the forms drain moved %s's document_block_versions row from %s to %s: it owed the retired document a block index",
@@ -589,8 +587,8 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 		if listed(t, service, document.id) {
 			t.Errorf("after three ticks %s is still listed owed a block index, want a retired document left out of the listing", document.name)
 		}
-		if queues := formsQueuesHolding(t, database, document.id); len(queues) != 0 {
-			t.Errorf("after the block index's ticks %s is owed in %v again, want its forms rows still settled", document.name, queues)
+		if formsOwe(t, database, document.id) {
+			t.Errorf("after the block index's ticks %s is owed again, want its forms rows still settled", document.name)
 		}
 	}
 	if tick.OwedDocuments != 0 || !tick.OldestOwedDocumentAt.IsZero() || debts != 0 {
@@ -608,11 +606,11 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 
 	stands = standRows()
 	oweForms("after its retirement")
-	gone = formsRowsGone(t, database, formsDocuments)
-	assertFormsSettledAsGone(t, formsDutyPass(t, service), gone, "the later forms duty's pass")
+	gone = len(formsOwedRows(t, database))
+	assertFormsSettledAsGone(t, reconcileRefsForms(t, service), gone, "the later forms duty's pass")
 	for _, document := range documents {
-		if queues := formsQueuesHolding(t, database, document.id); len(queues) != 0 {
-			t.Errorf("after the later forms pass %s is still owed in %v, want its rows settled", document.name, queues)
+		if formsOwe(t, database, document.id) {
+			t.Errorf("after the later forms pass %s is still owed, want its rows settled", document.name)
 		}
 		if stand := blockStandRow(t, database, document.id); stand != stands[document.id] {
 			t.Errorf("the later forms pass moved %s's document_block_versions row from %s to %s: it owed the retired document a block index again",
@@ -776,7 +774,7 @@ func windowEachRetiredState(t *testing.T, database *store.Store, service *Servic
 			if windowed, err := service.windowDocument(ctx, b.id); err != nil || !windowed {
 				t.Fatalf("the window pass over %s answered windowed=%t (%v), want its latest version's windows written", b.name, windowed, err)
 			}
-			b.assertWindowedByTheRule(t, database, bBefore, "the window pass", "")
+			b.assertWindowedByTheRule(t, database, bBefore, "the window pass")
 			live, liveBlocks, err := service.TextWithBlocks(ctx, b.id)
 			if err != nil || !strings.Contains(live, newerReadWords) {
 				t.Fatalf("%s reads %q (%v), want its latest version's text", b.name, live, err)
@@ -821,7 +819,7 @@ func windowEachRetiredState(t *testing.T, database *store.Store, service *Servic
 			if windowed, err := service.windowDocument(ctx, c.id); err != nil || !windowed {
 				t.Fatalf("the window pass over %s answered windowed=%t (%v), want its latest version's windows written", c.name, windowed, err)
 			}
-			c.assertWindowedByTheRule(t, database, cBefore, "the window pass", "2")
+			c.assertWindowedByTheRule(t, database, cBefore, "the window pass")
 			if windows := windowTextsOf(t, database, refs.DocumentWindowKind, c.id); len(windows) != 0 {
 				t.Errorf("after the window pass %s holds the windows %v, want none: its latest version holds no block, and version 1's windows are stale", c.name, windows)
 			}
@@ -877,12 +875,11 @@ func (s *answeredReads) readsOf(document string) int {
 type windowHeld struct {
 	listed, marked bool
 	row            string
-	stamp, stamped *string
 	windows        map[string]string
 }
 
 func (h windowHeld) String() string {
-	return fmt.Sprintf("listed %t, marked %t, row %s, stamp %v, window rows %v", h.listed, h.marked, h.row, derefOrNil(h.stamp), h.windows)
+	return fmt.Sprintf("listed %t, marked %t, row %s, window rows %v", h.listed, h.marked, h.row, h.windows)
 }
 
 func windowHeldOf(t *testing.T, database *store.Store, document string) windowHeld {
@@ -896,12 +893,10 @@ func windowHeldOf(t *testing.T, database *store.Store, document string) windowHe
 	held.listed = slices.Contains(owed, document)
 	if err := database.Pool.QueryRow(ctx, `
 		select v.windows_owed_at is not null, row(v.version, v.store_version, v.store_owed_at, v.store_owed_rule)::text,
-		       (select row(w.*)::text from embedding_window_states w where w.kind = $2::text and w.owner_key = $1::uuid::text),
-		       (select w.block_state from embedding_window_states w where w.kind = $2::text and w.owner_key = $1::uuid::text),
 		       (select coalesce(jsonb_object_agg(e.id, row(e.*)::text), '{}') from embeddings e
 		        where e.kind = $2::text and split_part(e.id, '#', 1) = $1::uuid::text)
 		from document_block_versions v where v.artifact_id = $1::uuid
-	`, document, refs.DocumentWindowKind).Scan(&held.marked, &held.row, &held.stamp, &held.stamped, &held.windows); err != nil {
+	`, document, refs.DocumentWindowKind).Scan(&held.marked, &held.row, &held.windows); err != nil {
 		t.Fatalf("read the window state of %s: %v", document, err)
 	}
 	return held
@@ -924,8 +919,8 @@ func retireOwingWindows(t *testing.T, database *store.Store, d *retiredDocument)
 	d.held = indexHeldOf(t, database, d.id)
 	d.stand = blockRowOf(t, database, d.id)
 	held := windowHeldOf(t, database, d.id)
-	if !held.listed || !held.marked || len(held.windows) == 0 || held.stamp == nil {
-		t.Fatalf("once retired %s holds %s; want it listed and marked, with window rows and an embedding_window_states row: this test proves nothing of its windows",
+	if !held.listed || !held.marked || len(held.windows) == 0 {
+		t.Fatalf("once retired %s holds %s; want it listed and marked, with window rows: this test proves nothing of its windows",
 			d.name, held)
 	}
 	return held
@@ -941,10 +936,6 @@ func (d *retiredDocument) assertWindowSettled(t *testing.T, database *store.Stor
 	if !maps.Equal(got.windows, before.windows) {
 		t.Errorf("after %s %s holds the windows %v, want %v, the ones it held: a window row of it was written or deleted",
 			pass, d.name, got.windows, before.windows)
-	}
-	if derefOrNil(got.stamp) != derefOrNil(before.stamp) {
-		t.Errorf("after %s %s's embedding_window_states row is %v, want %v, as it was",
-			pass, d.name, derefOrNil(got.stamp), derefOrNil(before.stamp))
 	}
 	switch {
 	case debtTaken:
@@ -964,16 +955,12 @@ func (d *retiredDocument) assertWindowsKept(t *testing.T, database *store.Store,
 	assertIndexHeldAsBefore(t, database, d.id, d.held, pass, d.name+"'s")
 }
 
-func (d *retiredDocument) assertWindowedByTheRule(t *testing.T, database *store.Store, before windowHeld, pass, stamped string) {
+func (d *retiredDocument) assertWindowedByTheRule(t *testing.T, database *store.Store, before windowHeld, pass string) {
 	t.Helper()
 	got := windowHeldOf(t, database, d.id)
 	if got.listed || got.marked {
 		t.Errorf("after %s %s is listed owed windows %t and its window marker stands %t, want neither: its windows are written",
 			pass, d.name, got.listed, got.marked)
-	}
-	if got.stamp == nil || derefOrNil(got.stamp) == derefOrNil(before.stamp) || got.stamped == nil || *got.stamped != stamped {
-		t.Errorf("after %s %s's embedding_window_states row is %v (it was %v), want it written again, stamping %q",
-			pass, d.name, derefOrNil(got.stamp), derefOrNil(before.stamp), stamped)
 	}
 	if got.row != before.row {
 		t.Errorf("after %s %s's document_block_versions row, its window marker aside, is %s, want %s, as it was",
@@ -1022,7 +1009,7 @@ type retiredDocument struct {
 	name, id       string
 	versions       int
 	typing, marked bool
-	forms          refs.OwedQueue
+	forms          bool
 	held           indexHeld
 	pinned         map[string]string
 	stand          blockRowState
@@ -1063,45 +1050,10 @@ func assertStandKept(t *testing.T, before, after blockRowState, pass, name strin
 	}
 }
 
-func formsRowsGone(t *testing.T, database *store.Store, documents []*retiredDocument) map[string]int {
+func assertFormsSettledAsGone(t *testing.T, pass RefsFormsTick, gone int, what string) {
 	t.Helper()
-	held := map[string]map[string]struct{}{}
-	hold := func(table, document string) {
-		if held[table] == nil {
-			held[table] = map[string]struct{}{}
-		}
-		held[table][document] = struct{}{}
-	}
-	for _, drain := range newFormsDuty().queues() {
-		table := drain.queue.Table()
-		owed := owedRowsOf(t, database, table)
-		for _, document := range documents {
-			if _, owes := owed["artifact "+document.id]; !owes {
-				continue
-			}
-			hold(table, document.id)
-			if table == refs.RefsFormsOwed.Table() {
-				hold(refs.RefsDecisionsFormsOwed.Table(), document.id)
-				hold(refs.RefsStoreFormsOwed.Table(), document.id)
-				hold(refs.RefsResultFormsOwed.Table(), document.id)
-				hold(refs.RefsOneSourceOwed.Table(), document.id)
-			}
-		}
-	}
-	gone := make(map[string]int, len(held))
-	for table, ids := range held {
-		gone[table] = len(ids)
-	}
-	return gone
-}
-
-func assertFormsSettledAsGone(t *testing.T, passes []RefsFormsTick, gone map[string]int, what string) {
-	t.Helper()
-	for index, drain := range newFormsDuty().queues() {
-		table := drain.queue.Table()
-		if pass := passes[index]; pass.Gone != gone[table] || pass.Documents != 0 || pass.Unindexed != 0 || pass.LiveAhead != 0 {
-			t.Errorf("%s over %s was %+v, want %d row(s) settled as gone, each retired document's with no index", what, table, pass, gone[table])
-		}
+	if gone == 0 || pass.Gone != gone || pass.Documents != 0 || pass.Unindexed != 0 || pass.LiveAhead != 0 {
+		t.Errorf("%s was %+v, want %d row(s) settled as gone, each retired document's with no index", what, pass, gone)
 	}
 }
 
@@ -1149,28 +1101,10 @@ func rowsHolding(t *testing.T, database *store.Store, document, text string) []s
 	return holding
 }
 
-func formsDutyPass(t *testing.T, service *Service) []RefsFormsTick {
+func formsOwe(t *testing.T, database *store.Store, document string) bool {
 	t.Helper()
-	var passes []RefsFormsTick
-	for _, drain := range newFormsDuty().queues() {
-		pass, err := service.ReconcileRefsForms(context.Background(), drain.queue, refs.Owed{}, newFormsLiveAhead())
-		if err != nil {
-			t.Fatalf("forms drain pass over %s: %v", drain.queue.Table(), err)
-		}
-		passes = append(passes, pass)
-	}
-	return passes
-}
-
-func formsQueuesHolding(t *testing.T, database *store.Store, document string) []string {
-	t.Helper()
-	var holding []string
-	for _, drain := range newFormsDuty().queues() {
-		if _, owed := owedRowsOf(t, database, drain.queue.Table())["artifact "+document]; owed {
-			holding = append(holding, drain.queue.Table())
-		}
-	}
-	return holding
+	_, owed := formsOwedRows(t, database)["artifact "+document]
+	return owed
 }
 
 func blockStandRow(t *testing.T, database *store.Store, document string) string {

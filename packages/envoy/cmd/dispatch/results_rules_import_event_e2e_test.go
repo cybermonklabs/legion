@@ -122,8 +122,8 @@ func rulesMalformedMapsEvent() []struct{ rule, text string } {
 // head, reads the map. A sync the loopback GitHub holds at its read of the file's blob until the
 // second process's sync of a later commit has ended stores no version of the file it read. A
 // source on release, which is not the repository's default branch, reads no file and stores no
-// version; beside the enabled source of main it leaves the head row as it is, and once the source
-// of main is disabled, or deleted, its sync retires the head row until a sync of main writes it
+// version; beside the source of main it leaves the head row as it is, and once the source
+// of main is deleted, its sync retires the head row until a sync of main writes it
 // again. The head's run reaches Dispatch's CI record whole, through the listener's CI copies
 // (serveHead), and the loopback GitHub is given none: the last step fails where a results read or
 // a settle, of either process, reads CI at GitHub.
@@ -293,7 +293,7 @@ func TestResultsRulesImportTheMapInEventMode(t *testing.T) {
 	server.project(t, "RRR", "")
 	server.importRepo(t, "RRR", rulesRepoEvent, "release")
 
-	t.Run("a sync of a source on release, beside the enabled source of main, reads no file and leaves the head row as it is", func(t *testing.T) {
+	t.Run("a sync of a source on release, beside the source of main, reads no file and leaves the head row as it is", func(t *testing.T) {
 		before := len(server.github.served())
 		server.syncRepo(t, "RRR", rulesRepoEvent, "release", releaseCommit)
 		server.requireMap(t, stored, freshVersion)
@@ -306,22 +306,6 @@ func TestResultsRulesImportTheMapInEventMode(t *testing.T) {
 		return len(server.process.linesMatching(logLine("dispatch: retired the CI checks map no source on its default branch refreshes",
 			"repo", rulesRepoEvent, "default_branch", "main")))
 	}
-	t.Run("once the source of main is disabled, a sync of release retires the head row until a sync of main writes it again", func(t *testing.T) {
-		before := retiredLines()
-		if _, err := server.database.Pool.Exec(t.Context(),
-			`update architecture_sources set enabled = false where project_key = 'RRI' and repo = $1`, rulesRepoEvent); err != nil {
-			t.Fatalf("disable RRI's source of %s: %v", rulesRepoEvent, err)
-		}
-		server.syncRepo(t, "RRR", rulesRepoEvent, "release", releaseCommit)
-		server.requireMap(t, stored, rulesStoredVersionEvent{blob: "(no version)"})
-		if retired := retiredLines() - before; retired != 1 {
-			t.Errorf("the process logged %d lines retiring the CI checks map of %s, want 1", retired, rulesRepoEvent)
-		}
-		server.importFrom(t, "RRI")
-		server.sync(t, "RRI", freshCommit)
-		server.requireMap(t, stored, freshVersion)
-	})
-
 	t.Run("once no source imports main, a sync of release retires the head row until a sync of main writes it again", func(t *testing.T) {
 		before := retiredLines()
 		server.process.call(t, http.MethodDelete, "/api/v2/projects/RRI/architecture-sources/"+rulesRepoEvent, "", http.StatusNoContent)

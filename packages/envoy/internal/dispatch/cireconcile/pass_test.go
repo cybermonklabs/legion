@@ -1365,13 +1365,13 @@ func (h *harness) requireHeadAtSameSecond(sha string) {
 }
 
 // requireFormerHead fails the test unless sha is a former head of repository's pull request number
-// (pull_request_former_heads), and the row holds another head.
+// (pull_request_item_heads.left_at), and the row holds another head.
 func (h *harness) requireFormerHead(repository string, number int64, sha string) {
 	h.t.Helper()
 	var former bool
 	if err := h.pool.QueryRow(h.ctx, `
-		select exists (select 1 from pull_request_former_heads f join pull_request_heads h using (repo, number)
-		               where f.repo = $1 and f.number = $2 and f.head_sha = $3 and h.head_sha <> $3)
+		select exists (select 1 from pull_request_item_heads i join pull_request_heads h on lower(h.repo) = i.repo and h.number = i.number
+		               where h.repo = $1 and h.number = $2 and i.head_sha = $3 and i.left_at is not null and h.head_sha <> $3)
 	`, repository, number, sha).Scan(&former); err != nil {
 		h.t.Fatalf("read the former heads of %s#%d: %v", repository, number, err)
 	}

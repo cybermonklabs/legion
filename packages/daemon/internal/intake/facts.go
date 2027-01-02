@@ -124,7 +124,8 @@ type DispatchIssue struct {
 
 	FoldedCloseSeq int64
 
-	Listed bool
+	Listed                 bool
+	ListedVerifiedCloseSeq int64
 
 	Recorded bool `json:"-"`
 
@@ -1179,7 +1180,9 @@ type ClaimReady struct {
 	Claim  claim.Token
 	Launch uint64
 
-	Paced bool
+	Paced        bool
+	CatchUpClaim claim.Token
+	CatchUpInput string
 
 	Relaunch string
 }

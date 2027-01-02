@@ -21,7 +21,7 @@
 // creates the partition of each project that may have one (expert-press has two private projects,
 // which have none) after creating its projects and before writing vectors, so the
 // server's first partition pass has no seeded vectors to move or owners to repair. The release
-// step (envoy-dispatch migrate, or a step-off boot) still runs, from their start, the release
+// step (envoy-dispatch migrate) still runs, from their start, the release
 // passes the seed does not settle. A serving process runs the text tree fill, the refs forms index,
 // the recount of the coverage counts and the activation of the search upkeep, whose state the seed
 // returns to inactive before its first write. None of them writes a document_search or search table
@@ -200,13 +200,13 @@ type Options struct {
 // Seed fills the database Options names and reports every row count, distribution and measurement
 // subject it wrote. It migrates the database with store.Migrate, the way cmd/dispatch's own
 // subcommands do (openMigrated), rather than by booting a server, whose loops would write to the
-// data set it is building, and then builds the search indexes and drops the retired indexes as a
-// server's boot does. --no-migrate leaves all three to the caller, which is what the two-commit
+// data set it is building, and then builds the search indexes and drops the retired indexes.
+// --no-migrate leaves all three to the caller, which is what the two-commit
 // measurement needs: the "before" side migrates from the release before this one and seeds with
 // this tool, and that release's schema may hold none of the indexes this release builds
 // (TestSeedWithoutMigratingBuildsNoSearchIndex). That schema must be the one of
 // legion-envoy-v88.0.0 or a later release: v88.0.0 is the first that holds each table, column and
-// function that this release's writers need.
+// function that this release's writers need, but for refs_forms_owed.rule (withRuleColumn).
 //
 // The refusal comes before the migration, so a --database-url that names a database in use by
 // mistake is refused with that database as it was found. Migrating it first would apply this
@@ -242,8 +242,34 @@ func Seed(ctx context.Context, options Options) error {
 		return errors.New("the database has no table event_delivery_state, in which the seed writes when each event was published; " +
 			"migrate it to legion-envoy-v88.0.0 or later, or seed it without --no-migrate")
 	}
-	_, err = seed(ctx, database, options.Sizes, out)
-	return err
+	return withRuleColumn(ctx, database, func() error {
+		_, err := seed(ctx, database, options.Sizes, out)
+		return err
+	})
+}
+
+// withRuleColumn runs fill on a schema that holds refs_forms_owed.rule. Where the schema lacks the
+// column, it adds the column before fill and drops it afterwards.
+func withRuleColumn(ctx context.Context, database *store.Store, fill func() error) (err error) {
+	var held bool
+	if err := database.Pool.QueryRow(ctx, `select exists (select from pg_attribute
+		where attrelid = to_regclass('public.refs_forms_owed') and attname = 'rule' and not attisdropped)`).Scan(&held); err != nil {
+		return fmt.Errorf("look for the column rule of refs_forms_owed: %w", err)
+	}
+	if held {
+		return fill()
+	}
+	if _, err := database.Pool.Exec(ctx, `alter table public.refs_forms_owed add column rule bigint not null default 1`); err != nil {
+		return fmt.Errorf("add the column rule to refs_forms_owed for the seed: %w", err)
+	}
+	defer func() {
+		dropping, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if _, dropErr := database.Pool.Exec(dropping, `alter table public.refs_forms_owed drop column rule`); dropErr != nil {
+			err = errors.Join(err, fmt.Errorf("drop the seed's column rule of refs_forms_owed: %w", dropErr))
+		}
+	}()
+	return fill()
 }
 
 func flagSizes(profile string, scale float64, inboxReader string) (sizes, error) {

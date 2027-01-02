@@ -261,12 +261,14 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"ItemOwnerClause":              ItemOwnerClause("c.issue_key", "c.artifact_id", "$1"),
 		"CommentClause":                CommentClause("c", "true", "$1"),
 		"ConversationClause":           ConversationClause("c", "$1"),
+		"ConversationClauseAmongAsked": ConversationClauseAmongAsked("c", "$1"),
 		"OwnedRowClause":               OwnedRowClause("p.key", "a.session_id", "$1"),
 		"ConversationFilePostClause":   ConversationFilePostClause("p.key", "a.session_id", "$1"),
 		"ItemClause":                   ItemClause("c", "$1"),
 		"DirectEventClause":            DirectEventClause("e.type", "e.payload->>'id'", "$1"),
 		"PersonClause":                 PersonClause("u.email", "$1"),
 		"SessionClause":                SessionClause("s.id", "$1"),
+		"SessionClauseAmongAsked":      SessionClauseAmongAsked("s.id", "$1"),
 		"SessionContentClause":         SessionContentClause("s.id", "$1"),
 		"RoleClause":                   RoleClause("r.id", "$1"),
 		"RoleProjectClause":            RoleProjectClause("p.key", "$1"),
@@ -407,7 +409,6 @@ func TestTheClausesOverTheSeededCallers(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
 	if _, err := database.Pool.Exec(ctx, `
-		insert into session_projects_filled default values;
 		insert into session_projects (session_id, project_key) values ('ses_priv', 'PRIV'), ('ses_pub', 'PUB'), ('ses_both', 'PUB'), ('ses_both', 'PRIV'),
 			('ses_priv_other', 'PRIV'), ('ses_priv_other', 'OTHER'), ('ses_pub_carol', 'PUB');
 		insert into agent_sessions (id, person) values ('ses_priv', 'bob@other.example');

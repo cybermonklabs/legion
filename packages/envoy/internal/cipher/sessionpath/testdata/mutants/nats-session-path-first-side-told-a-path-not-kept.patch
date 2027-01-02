@@ -3,10 +3,10 @@
 # must fail: TestAListenersWordUnderWayBringsNoOlderLinkBack
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
-@@ -235,7 +235,7 @@
- 			path = Legacy
- 			kept, err = s.storeFirst(ctx, l, path, logindb.NewID(), l.programs())
- 		case path == Legacy:
+@@ -298,7 +298,7 @@
+ 			h.path = Legacy
+ 			kept, err = s.storeFirst(ctx, l, h.path, logindb.NewID(), l.programs())
+ 		case h.path == Legacy:
 -			kept, err = s.note(ctx, l.Session, now.row, "", nil, false, true)
 +			_, err = s.note(ctx, l.Session, now.row, "", nil, false, true)
  		}

@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Dispatch builds one more index on `events`, `events_step_record`, which finds the newest
+  `step.recorded` of a run. On a large database the worker builds it in the background after the
+  start, and no read or write waits for it. Nothing reads it yet. In `step.recorded`, `generation` can
+  now be null, for the run of a task that no plan holds. No such event is sent yet.
+time: 2027-01-02T12:20:00Z
+custom:
+  Issue: INFRA-10506

@@ -30,6 +30,10 @@ type Config struct {
 	// Read is the login Dispatch's reads of the views run as (Reader), a user of the role
 	// legion_dispatch_reader; with no user, Dispatch reads no view and shows no flow number.
 	Read eventstoreaccess.Login
+	// ReplicaURLs are the base URLs of each copy's HTTP interface, in copy order
+	// (DISPATCH_CLICKHOUSE_REPLICA_URLS), which the worker's store check reads (StoreCheck); with
+	// none, the check reads URL alone as copy 0.
+	ReplicaURLs []string
 }
 
 // Enabled reports whether the deployment configures ClickHouse.
@@ -66,9 +70,8 @@ type Visibility struct {
 // Run applies the migrations through lock until a run applies every one (Migrate): a run that fails
 // pauses retry on clk and runs again. It reports whether the store is at its newest migration,
 // which is false only where ctx ended first.
-// Dispatch's server starts it in the background, a step-off server once its Postgres migrations
-// have run and a step-on server once its readiness gate has opened, so a ClickHouse that is down,
-// slow or refusing never stops the boot or holds readiness: each failed run is one ERROR
+// Dispatch's server starts it in the background once its readiness gate has opened, so a
+// ClickHouse that is down, slow or refusing never stops the boot or holds readiness: each failed run is one ERROR
 // line, FailedLine, and everything else serves.
 func Run(ctx context.Context, cfg Config, lock Lock, clk clock.Clock, retry time.Duration) bool {
 	client := eventstoreaccess.NewClient(cfg.URL, cfg.Schema)
@@ -213,6 +216,7 @@ func StoreSnapshot(ctx context.Context, client *eventstoreaccess.Client, project
 		rows.Write(row)
 		rows.WriteByte('\n')
 	}
+	// arch: sends id=dispatch-ch-visibility in="Dispatch server" to="ClickHouse" via="ClickHouse SQL over HTTP or HTTPS" crosses="Project keys, visibility and repository associations" direction="two-way" when="DISPATCH_CLICKHOUSE_URL"
 	if err := client.Exec(ctx, "INSERT INTO events.project_visibility (project_key, visibility, event_id, is_snapshot, repositories) FORMAT JSONEachRow\n"+rows.String()); err != nil {
 		return fmt.Errorf("store each project's visibility: %w", err)
 	}

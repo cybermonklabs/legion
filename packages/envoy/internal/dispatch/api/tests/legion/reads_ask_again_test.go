@@ -99,11 +99,10 @@ func requireReadsAskAgain(t *testing.T, version string) {
 	t.Helper()
 	const bindings, series, replay = "the bindings", "the series", "the replay"
 	const otherKind, otherProject, twoProjects = "the kind", "the project", "two projects"
-	each, comma := "id="+strings.Join([]string{againLeaves, againStays, againTwice, againUnplaced}, "&id="), strings.Join([]string{againLeaves, againStays, againTwice, againUnplaced}, ",")
+	each := "id=" + strings.Join([]string{againLeaves, againStays, againTwice, againUnplaced}, "&id=")
 	type read struct{ target, change, during string }
 	reads := []read{
 		{"/api/v1/agents/known?" + each, otherKind, bindings}, {"/api/v2/known-sessions?" + each, otherKind, bindings},
-		{"/api/v2/agents?include=pod&ids=" + comma, otherKind, bindings}, {"/api/v2/agents?include=pod&ids=" + comma, otherKind, series},
 	}
 	for _, target := range readsOfConversations {
 		reads = append(reads, read{target, otherKind, bindings}, read{target, otherKind, replay}, read{target, otherProject, bindings}, read{target, otherProject, replay})

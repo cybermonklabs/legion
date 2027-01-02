@@ -43,7 +43,7 @@ A limited member never sees every project, so these rules hold for them while no
 A repeat of a result answers `ANSWER_NOT_KEPT` too once its sender no longer sees the issue whose check it is, such as the parent.
 
 A 5xx other than `503 CHECK_STATES_UNSETTLED`, a 401, a 408, a 429, a `403 ISSUE_CREATE_SCOPE_REQUIRED`, or a 409 with the code `STALE_EPOCH`, `PARENT_CONTENDED`, `KEY_IN_FLIGHT` or `ANCHOR_MISSING` is not stored, and nor is the `403 THREAD_FORBIDDEN` described below, so the next attempt runs the request again.
-Nor is a 4xx of the graph writes: `POST /api/v2/issues/{key}/lenses`, under `/api/v1/issues/{key}` the `POST`s of `risks`, `constraints`, `nodes/{id}/findings`, `nodes/{id}/pointers`, `nodes/{id}/state`, `nodes/{id}/settle` and `artifacts/{slug}/premortem-convert`, and under `/api/v2/issues/{key}` the `POST`s of `risks`, `constraints`, `nodes/{id}/findings` and `nodes/{id}/pointers` and the `PUT` of `nodes/{id}/state`.
+Nor is a 4xx of the graph writes: `POST /api/v2/issues/{key}/lenses`, under `/api/v1/issues/{key}` the `POST`s of `risks`, `constraints`, `nodes/{id}/findings`, `nodes/{id}/pointers`, `nodes/{id}/state`, `nodes/{id}/settle` and `artifacts/{slug}/premortem-convert`, and under `/api/v2/issues/{key}` the `POST`s of `risks`, `constraints`, `nodes/{id}/findings`, `nodes/{id}/pointers` and `node-operations` and the `PUT` of `nodes/{id}/state`.
 A repeat of such a refusal runs again as its own caller and gets what a fresh request gets, and its answer still names the key.
 A 4xx that an earlier build stored under the key of one of these writes, for a request to the same method and path that committed nothing and holds no recovery point, is dropped when a repeat next finds it, so that repeat answers as for a key that holds nothing: it runs again, or, where its body arrived while the first request still ran, it is asked to send the request again.
 A 4xx stored under the key for another method or path stays, and the repeat answers `422 KEY_REUSED`.
@@ -61,7 +61,7 @@ These routes answer a repeat from the record they made rather than the stored bo
 
 - `POST /api/v1/issues/{key}/messages`
 
-- `POST /api/v1/issues/{key}/comments`
+- `POST /api/v2/issues/{key}/comments` and `POST /api/v1/issues/{key}/comments`
 
 - `POST /api/v1/artifacts/{id}/comments`
 
@@ -88,7 +88,6 @@ A post named only in a text (a citation) holds no part of it and ends nothing.
 A stored refusal is otherwise replayed as it was.
 A replayed issue or status change leaves out a parent or a priority source that the caller may not see, and a replayed parent-and-child status conflict leaves out such issues.
 
-The privacy acknowledgement, `PUT /api/v2/projects/{key}/privacy-state/acks/{store}`, runs unkeyed: each retry must check again whether the revision it names is still the project's open privacy preparation, and a stored answer would skip that check.
 A replay of a stored success of a command run's plan review or reversal checks ownership and visibility again, because the stored answer could show a part that has become hidden.
 A run that its caller may no longer read answers `GOING_RUN_NOT_FOUND`.
 A plan review whose row targets an issue that has become hidden answers `GOING_PLAN_NOT_FOUND`, as a fresh read of the plan does.

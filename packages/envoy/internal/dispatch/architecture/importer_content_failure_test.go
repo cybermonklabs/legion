@@ -407,7 +407,7 @@ func TestTheReadAfterAnUncoveredPushReadsNoNoteOfAnUnchangedFailingTree(t *testi
 		mark: func(t *testing.T, _ *Importer, database *store.Store) {
 			if _, err := database.Pool.Exec(context.Background(), `
 				update architecture_sources set succeeded_at = null
-				where enabled and lower(repo) = lower($1) and branch = $2
+				where lower(repo) = lower($1) and branch = $2
 			`, archRepo, "main"); err != nil {
 				t.Fatalf("mark the source as the release before does: %v", err)
 			}

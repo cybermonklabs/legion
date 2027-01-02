@@ -117,6 +117,7 @@ func TestEachRouteAnswersAOneIssuerTokenOfAnotherIssuer(t *testing.T) {
 		"POST /v1/machine-logins/lookup":                        "401 ACCOUNT_TOKEN_INVALID",
 		"POST /v1/nats-hold/restore":                            "403 not_operator",
 		"POST /v1/nats/ends":                                    "403 not_operator",
+		"POST /v1/nats/sessions/{session}/end":                  "403 not_operator",
 		"POST /v1/oauth/exchange/pod-sessions (pod token)":      "401 POD_TOKEN_INVALID",
 		"POST /v1/oauth/exchange/pod-sessions":                  "401 ACCOUNT_TOKEN_INVALID",
 		"POST /v1/oauth/exchange/pod-sessions/release":          "401 ACCOUNT_TOKEN_INVALID",
@@ -131,6 +132,7 @@ func TestEachRouteAnswersAOneIssuerTokenOfAnotherIssuer(t *testing.T) {
 		"PUT /v1/nats-hold":                                     "403 not_operator",
 		"PUT /v1/nats-hold/cutover":                             "403 not_operator",
 		"PUT /v1/nats-hold/records":                             "403 not_operator",
+		"PUT /v1/nats/old-path":                                 "403 not_operator",
 		"PUT /v1/nats/sessions/{session}/path":                  "403 not_operator",
 	}
 	got := otherIssuerAnswers(t)

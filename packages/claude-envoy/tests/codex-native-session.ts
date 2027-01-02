@@ -98,8 +98,8 @@ export async function runNext(run: NativeRun, journal: Rollout): Promise<QueueRu
   return queued
 }
 
-export async function moveToRelay(run: NativeRun): Promise<void> {
-  await run.native.call("moveTo", THREAD, "legacy")
+export async function moveToRelay(run: NativeRun, place: number | null = null): Promise<void> {
+  await run.native.call("moveTo", THREAD, "legacy", place)
   await run.until("the relay to serve the session", async () => {
     await run.native.look()
     return run.subscribed()

@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The `dispatch` command asks `GET /api/v2/me` who its credential acts for. What the command prints
+  stays the same.
+time: 2027-01-02T02:00:00Z
+custom:
+  Issue: INFRA-10470

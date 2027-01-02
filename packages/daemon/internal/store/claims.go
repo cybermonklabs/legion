@@ -477,6 +477,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		endedSignOff = c.SignOffMarkRow
 	}
 	var over bool
+	// arch: sends id=daemon-pg-claims in="Legion daemon" to="Postgres" via="Postgres wire protocol" crosses="Claims, role sessions, steps and workspace lifecycle state" direction="two-way"
 	err = tx.QueryRow(ctx, `with launched as (insert into claim_launches (claim, generation, role_profile)
 		select $1::text, $6::bigint, nullif($87::text, '') where $10::jsonb is not null and $6::bigint > 0 on conflict do nothing)
 		insert into claims (token, project, tree, issue, role, generation, operator_tree,
@@ -1355,12 +1356,14 @@ func (s *Store) claimWhere(ctx context.Context, where string, arg any) (supervis
 }
 
 func (s *Store) PutDelivery(ctx context.Context, token claim.Token, d supervise.Delivery) error {
-	return s.TransactTask(ctx, token, d.Kept, func(ctx context.Context, tx pgx.Tx) error {
-		if err := s.lookOnceTaken(ctx, tx, token, d); err != nil {
-			return err
-		}
-		return putDelivery(ctx, tx, token, d)
-	})
+	return s.TransactTask(ctx, token, d.Kept, func(ctx context.Context, tx pgx.Tx) error { return s.PutDeliveryTx(ctx, tx, token, d) })
+}
+
+func (s *Store) PutDeliveryTx(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.Delivery) error {
+	if err := s.lookOnceTaken(ctx, tx, token, d); err != nil {
+		return err
+	}
+	return putDelivery(ctx, tx, token, d)
 }
 
 type storedTaskLaunch struct {
@@ -1525,48 +1528,57 @@ func (s *Store) PutClaimAndDeliveryResultTx(ctx context.Context, tx pgx.Tx, c su
 
 func (s *Store) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryID string) (bool, error) {
 	var over bool
-	err := s.TransactTask(ctx, c.Token, nil, func(ctx context.Context, tx pgx.Tx) error {
-		if err := lockCompletionTarget(ctx, tx, &c); err != nil {
-			return err
-		}
-		var err error
-		if over, _, err = s.putClaimRow(ctx, tx, c, false); err != nil {
-			return err
-		}
-		var assignmentID, phaseName, planTask string
-		var assignmentRevision, issueGeneration, assignmentEntry int64
-		var untaken bool
-		err = tx.QueryRow(ctx,
-			`delete from pending_task_deliveries where claim_token=$1 and delivery_id=$2
-			 returning phase_assignment_id, phase_assignment_revision, generation, phase, plan_task, phase_assignment_entry, confirmed_at is null`,
-			string(c.Token), deliveryID,
-		).Scan(&assignmentID, &assignmentRevision, &issueGeneration, &phaseName, &planTask, &assignmentEntry, &untaken)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return fencedRefusal(ctx, tx, c.Token, fmt.Sprintf("retire delivery %s on %s", deliveryID, c.Token))
-		}
-		if err != nil {
-			return fmt.Errorf("retire delivery %s on %s: %w", deliveryID, c.Token, err)
-		}
-		if news := s.newsLookOf(c); news != nil && untaken {
-			if err := news(ctx, tx, c.Tree); err != nil {
-				return fmt.Errorf("retire delivery %s on %s: queue the look at the news of tree %s: %w", deliveryID, c.Token, c.Tree, err)
-			}
-		}
-		if completion := c.CompletionWrite; completion.Revision != 0 &&
-			(assignmentID != deliveryID || uint64(completion.Revision) != uint64(assignmentRevision) ||
-				issueGeneration < 0 || completion.Generation != uint64(issueGeneration) ||
-				string(completion.Phase) != phaseName || completion.PlanTask != planTask || completion.Entry != assignmentEntry) {
-			c.CompletionWrite = supervise.PhaseCompletion{}
-		}
-		if err := writePhaseCompletion(ctx, tx, c); err != nil {
-			return err
-		}
-		return releaseKeptDecisions(ctx, tx, c.Token, deliveryID)
+	err := s.TransactTask(ctx, c.Token, nil, func(ctx context.Context, tx pgx.Tx) (err error) {
+		over, _, err = s.RetireDeliveryTx(ctx, tx, c, deliveryID)
+		return err
 	})
 	if err != nil {
 		return false, err
 	}
 	return over, nil
+}
+
+// RetireDeliveryTx is RetireDelivery in the transaction tx. released says that the task held what a person
+// decided, which no message holds now.
+func (s *Store) RetireDeliveryTx(ctx context.Context, tx pgx.Tx, c supervise.Claim, deliveryID string) (over, released bool, err error) {
+	if err := lockCompletionTarget(ctx, tx, &c); err != nil {
+		return false, false, err
+	}
+	if over, _, err = s.putClaimRow(ctx, tx, c, false); err != nil {
+		return false, false, err
+	}
+	var assignmentID, phaseName, planTask string
+	var assignmentRevision, issueGeneration, assignmentEntry int64
+	var untaken bool
+	err = tx.QueryRow(ctx,
+		`delete from pending_task_deliveries where claim_token=$1 and delivery_id=$2
+			 returning phase_assignment_id, phase_assignment_revision, generation, phase, plan_task, phase_assignment_entry, confirmed_at is null`,
+		string(c.Token), deliveryID,
+	).Scan(&assignmentID, &assignmentRevision, &issueGeneration, &phaseName, &planTask, &assignmentEntry, &untaken)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, false, fencedRefusal(ctx, tx, c.Token, fmt.Sprintf("retire delivery %s on %s", deliveryID, c.Token))
+	}
+	if err != nil {
+		return false, false, fmt.Errorf("retire delivery %s on %s: %w", deliveryID, c.Token, err)
+	}
+	if news := s.newsLookOf(c); news != nil && untaken {
+		if err := news(ctx, tx, c.Tree); err != nil {
+			return false, false, fmt.Errorf("retire delivery %s on %s: queue the look at the news of tree %s: %w", deliveryID, c.Token, c.Tree, err)
+		}
+	}
+	if completion := c.CompletionWrite; completion.Revision != 0 &&
+		(assignmentID != deliveryID || uint64(completion.Revision) != uint64(assignmentRevision) ||
+			issueGeneration < 0 || completion.Generation != uint64(issueGeneration) ||
+			string(completion.Phase) != phaseName || completion.PlanTask != planTask || completion.Entry != assignmentEntry) {
+		c.CompletionWrite = supervise.PhaseCompletion{}
+	}
+	if err := writePhaseCompletion(ctx, tx, c); err != nil {
+		return false, false, err
+	}
+	if released, err = releaseKeptDecisions(ctx, tx, c.Token, deliveryID); err != nil {
+		return false, false, err
+	}
+	return over, released, nil
 }
 
 func (s *Store) MarkDeliveryRan(ctx context.Context, token claim.Token, deliveryID string) error {

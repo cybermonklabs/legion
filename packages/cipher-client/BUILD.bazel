@@ -21,6 +21,19 @@ _WORKSPACE_DEPS = [
 
 _REFUSAL_DESCRIPTIONS = "//packages/envoy/internal/cipher/oauth:testdata/refusal-descriptions.json"
 
+_SERVER_READS = [
+    "//packages/envoy/cmd/cipher:testdata/settings-file-keys.json",
+    "//packages/envoy/internal/cipher/api:testdata/unreadable-key-set-answers.json",
+    "//packages/envoy/internal/cipher/oauth:testdata/refusal-codes.json",
+    _REFUSAL_DESCRIPTIONS,
+    "//packages/envoy/internal/cipherclient:testdata/github-actions-token.json",
+    "//packages/envoy/internal/cipherclient:testdata/machine-identities.json",
+    "//packages/envoy/internal/cipherclient:testdata/renewal.json",
+    "//packages/envoy/internal/cipherclient:testdata/wire.json",
+    "//packages/envoy/internal/ciphertoken:testdata/connection-proof-go.json",
+    "//packages/envoy/internal/ciphertoken:testdata/connection-proof-ts.json",
+]
+
 bun_test(
     name = "bun_test_device_login",
     size = "small",
@@ -74,17 +87,13 @@ bun_test(
         "scripts/print-trade.ts",
         "tsconfig.json",
         "//packages/contracts:fixtures/envoy-native/token-answer.json",
-        "//packages/envoy/cmd/cipher:testdata/settings-file-keys.json",
-        "//packages/envoy/internal/cipher/api:testdata/unreadable-key-set-answers.json",
-        "//packages/envoy/internal/cipher/oauth:testdata/refusal-codes.json",
-        _REFUSAL_DESCRIPTIONS,
-        "//packages/envoy/internal/cipherclient:testdata/github-actions-token.json",
-        "//packages/envoy/internal/cipherclient:testdata/machine-identities.json",
-        "//packages/envoy/internal/cipherclient:testdata/renewal.json",
-        "//packages/envoy/internal/cipherclient:testdata/wire.json",
-        "//packages/envoy/internal/ciphertoken:testdata/connection-proof-go.json",
-        "//packages/envoy/internal/ciphertoken:testdata/connection-proof-ts.json",
-    ] + _WORKSPACE_DEPS,
+    ] + _SERVER_READS + _WORKSPACE_DEPS,
+)
+
+filegroup(
+    name = "reads_ci_selector",
+    srcs = _SERVER_READS,
+    visibility = ["//:__pkg__"],
 )
 
 filegroup(

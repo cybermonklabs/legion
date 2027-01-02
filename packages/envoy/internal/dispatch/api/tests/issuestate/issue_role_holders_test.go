@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/plans"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -216,8 +217,7 @@ func TestASessionThatMovesRolesTakesTheTimeOfTheMove(t *testing.T) {
 // Under a credential that proves no session, only the daemon's own session for the issue's project
 // writes the set. A role session, the daemon of another project and a person are each refused, and
 // no row is written. The daemon's publication then stores the set, and the same set
-// again, which changes nothing: neither marks the issue's project in
-// project_role_holder_marks, and no pair it stores has daemon_proven true.
+// again, which changes nothing. No pair it stores has daemon_proven true.
 func TestUnderACredentialThatProvesNoSessionOnlyTheIssuesDaemonNamesTheRoleHolders(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
@@ -251,7 +251,6 @@ func TestUnderACredentialThatProvesNoSessionOnlyTheIssuesDaemonNamesTheRoleHolde
 	if len(stored) == 0 {
 		t.Fatalf("the daemon's publication of %v stored no pair", holders)
 	}
-	requireNoRoleHolderMark(t, database, "ACME")
 	apitest.AwaitDatabasePast(t, database, stored[0].RecordedAt)
 	unchanged := apitest.BearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-set", map[string]any{
 		"holders": holders, "actor": apitest.DaemonSessionOf("ACME"),
@@ -259,14 +258,6 @@ func TestUnderACredentialThatProvesNoSessionOnlyTheIssuesDaemonNamesTheRoleHolde
 	apitest.RequireTaken(t, "the daemon's /api/v2 publication of the stored set", unchanged, http.StatusOK)
 	if after := apitest.ReadStoredRoleHolders(t, database, issue); !sameStoredRoleHolders(after, stored) {
 		t.Errorf("the daemon's /api/v2 publication of the stored set left %+v, want every pair and its time kept: %+v", after, stored)
-	}
-	requireNoRoleHolderMark(t, database, "ACME")
-}
-
-func requireNoRoleHolderMark(t *testing.T, database *store.Store, project string) {
-	t.Helper()
-	if marks := apitest.CountRows(t, database, `select count(*) from project_role_holder_marks where project_key = $1`, project); marks != 0 {
-		t.Errorf("project_role_holder_marks holds %d rows of %s, want none: no publication marks its project", marks, project)
 	}
 }
 
@@ -311,7 +302,6 @@ func TestOnlyTheDaemonsSessionPublishesRoleHolders(t *testing.T) {
 	if !sameStoredRoleHolders(kept, proven) {
 		t.Errorf("the daemon's own token's publication of the same set left %+v, want every pair and its time kept and the daemon's proof on each: %+v", kept, proven)
 	}
-	requireNoRoleHolderMark(t, rig.Database, apitest.BrokerTestProject)
 
 	for _, credential := range rig.Credentials {
 		if credential.Name == apitest.LegionDaemonToken || credential.Name == sharedAsTheDaemon {
@@ -513,7 +503,7 @@ func TestARoleThePlanDefinesHoldsARoleOfAnIssue(t *testing.T) {
 	})
 	want := []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-t"}, {Role: longest, Session: "ses-32"},
 		{Role: "checker", Session: "ses-c"}, {Role: "linter", Session: "ses-l"}}
-	pairs := func(answer issues.IssueRoleHoldersForTest) []issues.IssueRoleHolderForTest {
+	pairs := func(answer plans.IssueRoleHoldersForTest) []issues.IssueRoleHolderForTest {
 		got := []issues.IssueRoleHolderForTest{}
 		for _, holder := range answer.Holders {
 			got = append(got, issues.IssueRoleHolderForTest{Role: holder.Role, Session: holder.Session})
@@ -562,7 +552,7 @@ func TestTheRoleHoldersOfAnIssueReadInWorkflowOrder(t *testing.T) {
 	published := testserver.PublishRoleHolders(t, handler, issue, []issues.IssueRoleHolderForTest{{Role: "reviewer", Session: "ses-r"}, {Role: "implementer", Session: "ses-i"},
 		{Role: "tester", Session: "ses-t"}})
 	want := []issues.IssueRoleHolderForTest{{Role: "implementer", Session: "ses-i"}, {Role: "tester", Session: "ses-t"}, {Role: "reviewer", Session: "ses-r"}}
-	pairs := func(answer issues.IssueRoleHoldersForTest) []issues.IssueRoleHolderForTest {
+	pairs := func(answer plans.IssueRoleHoldersForTest) []issues.IssueRoleHolderForTest {
 		got := []issues.IssueRoleHolderForTest{}
 		for _, holder := range answer.Holders {
 			got = append(got, issues.IssueRoleHolderForTest{Role: holder.Role, Session: holder.Session})
@@ -579,7 +569,7 @@ func TestTheRoleHoldersOfAnIssueReadInWorkflowOrder(t *testing.T) {
 	if bearer.Code != http.StatusOK {
 		t.Fatalf("the bearer's read: status=%d body=%s", bearer.Code, bearer.Body.String())
 	}
-	if got := pairs(apitest.DecodeBody[issues.IssueRoleHoldersForTest](t, bearer)); !slices.Equal(got, want) {
+	if got := pairs(apitest.DecodeBody[plans.IssueRoleHoldersForTest](t, bearer)); !slices.Equal(got, want) {
 		t.Fatalf("the bearer's read answered %#v, want %#v", got, want)
 	}
 
@@ -636,7 +626,7 @@ func TestTwoPublicationsOfOneIssueAtOnceLeaveOneWholeSet(t *testing.T) {
 				response := apitest.PutRoleHoldersAs(t, handler, issue, map[string]any{"holders": set, "actor": apitest.DaemonSessionOf("ACME")})
 				codes[index] = response.Code
 				if response.Code == http.StatusOK {
-					answers[index] = sortedPairs(apitest.DecodeBody[issues.IssueRoleHoldersForTest](t, response).Holders)
+					answers[index] = sortedPairs(apitest.DecodeBody[plans.IssueRoleHoldersForTest](t, response).Holders)
 				}
 			}()
 		}
@@ -687,7 +677,7 @@ func TestASessionThatIsNoSessionIDIsRefused(t *testing.T) {
 		}
 	}
 
-	atBound := string(long[:issues.MaxRoleHolderSessionBytesForTest])
+	atBound := string(long[:plans.MaxRoleHolderSessionBytesForTest])
 	testserver.PublishRoleHolders(t, handler, issue, []issues.IssueRoleHolderForTest{{Role: "reviewer", Session: atBound}})
 	if stored := sortedPairs(testserver.ReadRoleHolders(t, handler, issue).Holders); len(stored) != 1 || stored[0].Session != atBound {
 		t.Fatalf("a session of %d bytes: the issue stores %v, want it stored", len(atBound), stored)

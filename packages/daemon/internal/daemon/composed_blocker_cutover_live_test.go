@@ -126,7 +126,7 @@ func TestComposedBlockerDeliveryCutover(t *testing.T) {
 		BlockedBy []string `json:"blocked_by"`
 	}
 	current := f.other.issue(deploy.waiter.Key)
-	dispatchCallAs(t, f.board.base, http.MethodPatch, "/api/v1/issues/"+deploy.waiter.Key,
+	dispatchCallAs(t, f.board.base, http.MethodPatch, "/api/v2/issues/"+deploy.waiter.Key,
 		map[string]any{"blocked_by": []string{}, "expected_sequence": current.LastSeq}, &removed, asPerson)
 	if removed.Key != deploy.waiter.Key || len(removed.BlockedBy) != 0 {
 		t.Fatalf("the cutover retained the legacy deploy-only hold of %s: %+v", deploy.waiter.Key, removed)

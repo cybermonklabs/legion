@@ -63,7 +63,6 @@ func newOriginRig(t *testing.T, serving testserver.TestServerOptions) *originRig
 	rig := &originRig{PrivateProjectRig: testserver.NewPrivateProjectRig(t, serving), failing: failing, comments: map[string]string{}}
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.ListedPerson, "full", apitest.PrivateTestProject)
-	apitest.SeedExec(t, rig.Database, "the agents' projects marked filled", `insert into session_projects_filled default values on conflict do nothing`)
 	for session, projects := range map[string][]string{
 		agentNamingPrivate: {apitest.PrivateTestProject}, agentOnceInPrivate: {apitest.PrivateTestProject}, agentThatReads: {apitest.PrivateTestProject},
 		agentOfOpen: {apitest.BrokerTestProject}, agentOfBoth: {apitest.BrokerTestProject, apitest.PrivateTestProject},
@@ -513,6 +512,9 @@ func (rig *originRig) pastTheOrigins(t *testing.T, target string) (with, without
 			if route.Method != http.MethodGet {
 				continue
 			}
+			if route.Ref.NamesOperation() {
+				route = api.ServerOperationsForTest(rig.Served)[route.Method+" "+route.Pattern]
+			}
 			chain := api.WithAPIVersionForTest(route.Version, api.ServerThroughLayersForTest(rig.Served, layers, route))
 			mux.HandleFunc(route.Method+" "+route.Pattern, func(w http.ResponseWriter, r *http.Request) {
 				chain(w, r.WithContext(context.WithValue(r.Context(), core.ResolvedCallerKeyForTest{}, caller)))
@@ -684,8 +686,14 @@ func TestAThreadsFollowersKeepTheReaderOfTitles(t *testing.T) {
 			}
 			listed := testserver.ListRead(t, rig.Handler, followers, apitest.ListReadOptions{Login: login})
 			apitest.RequireTaken(t, login+" lists the followers "+when, listed, http.StatusOK)
-			if got := apitest.DecodeBody[conversations.CommentThreadFollowersForTest](t, listed).Followers; !slices.Contains(got, want) {
+			got := apitest.DecodeBody[conversations.CommentThreadFollowersForTest](t, listed).Followers
+			if titled && !slices.Contains(got, want) {
 				t.Errorf("%s: the list names %+v to %s, want %+v in it", when, got, login, want)
+			}
+			if !titled && slices.ContainsFunc(got, func(follower conversations.CommentThreadFollowerForTest) bool {
+				return follower.SessionID == agent.session
+			}) {
+				t.Errorf("%s: the list names %+v to %s, who may not see %s", when, got, login, agent.session)
 			}
 		}
 		apitest.RequireTaken(t, login+" ends the follow of an agent that writes nothing there "+when,

@@ -12,7 +12,7 @@ import { surfaceMutedHoverBg } from "../../theme/classes";
 import { linkText, surfaceMutedBg } from "../../theme/shell-classes";
 import { ASK_LINK_WORDS } from "../ask-body/ask-body-words";
 import { ThreadCard } from "../margin/ThreadCard";
-import type { CommentActionFailure } from "../margin/useCommentActionQueue";
+import type { CommentActionFailure, PendingAction } from "../margin/useCommentActionQueue";
 import {
   type Thread as CommentThread,
   type ThreadComment,
@@ -202,7 +202,7 @@ export function CommentTurn({
   onPin: () => void;
   onReply: BeginReply;
   onRetryAction: () => void;
-  pendingAction: boolean;
+  pendingAction: PendingAction | undefined;
   pinned: boolean;
   register?: DwellRef;
   replyDisabled: boolean;
@@ -323,6 +323,7 @@ export function CommentTurn({
         pulseOrphanBlock={false}
         reopenControl="Expand thread"
         replyMutationKey={replySendKey}
+        showDocumentLink={false}
         showReference={false}
         thread={thread}
         viewerLogin={viewerLogin}

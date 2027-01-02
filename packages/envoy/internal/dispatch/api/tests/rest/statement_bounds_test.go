@@ -17,49 +17,37 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Each background transaction that runs a statement past the role's default carries a bound of its
-// own, read inside the transaction the code opens: a page of the suggestion outcome sweep
-// (beginSuggestionPage) and a project's refresh of its term statistics (beginSearchTermRefresh).
-// The pool's own is the role's default before and after each: `set local` leaves the pooled
-// connection as it found it.
-func TestTheBackgroundTransactionsRunUnderTheirOwnBounds(t *testing.T) {
+// A page of the suggestion outcome sweep (beginSuggestionPage) runs its statements under a bound of
+// its own, past the role's default. The pool's own is the role's default before and after it:
+// `set local` leaves the pooled connection as it found it.
+func TestASuggestionPageRunsUnderItsOwnBound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	for _, transaction := range []struct {
-		name  string
-		begin func(context.Context, *store.Pool) (pgx.Tx, error)
-		bound time.Duration
-	}{
-		{"a page of the suggestion outcome sweep", asks.BeginSuggestionPageForTest, asks.SuggestionPageStatementTimeoutForTest},
-		{"a project's refresh of its term statistics", search.BeginSearchTermRefreshForTest, search.SearchTermRefreshStatementTimeoutForTest},
-	} {
-		if before := storetest.StatementTimeoutIn(t, database.Pool, "on the pool before "+transaction.name); before != store.RoleStatementTimeout {
-			t.Fatalf("statement_timeout = %s on the pool before %s, want the role's default %s, or this test reads nothing",
-				before, transaction.name, store.RoleStatementTimeout)
-		}
-		tx, err := transaction.begin(ctx, database.Pool)
-		if err != nil {
-			t.Fatalf("begin %s: %v", transaction.name, err)
-		}
-		if inside := storetest.StatementTimeoutIn(t, tx, "inside "+transaction.name); inside != transaction.bound {
-			_ = tx.Rollback(ctx)
-			t.Fatalf("statement_timeout = %s inside %s, want its own bound, %s", inside, transaction.name, transaction.bound)
-		}
-		if err := tx.Rollback(ctx); err != nil {
-			t.Fatalf("end %s: %v", transaction.name, err)
-		}
-		if after := storetest.StatementTimeoutIn(t, database.Pool, "on the pool after "+transaction.name); after != store.RoleStatementTimeout {
-			t.Fatalf("statement_timeout = %s on the pool after %s, want the role's default %s: set local must not follow a pooled connection",
-				after, transaction.name, store.RoleStatementTimeout)
-		}
+	if before := storetest.StatementTimeoutIn(t, database.Pool, "on the pool before the page"); before != store.RoleStatementTimeout {
+		t.Fatalf("statement_timeout = %s on the pool before the page, want the role's default %s, or this test reads nothing",
+			before, store.RoleStatementTimeout)
+	}
+	tx, err := asks.BeginSuggestionPageForTest(ctx, database.Pool)
+	if err != nil {
+		t.Fatalf("begin the page: %v", err)
+	}
+	if inside := storetest.StatementTimeoutIn(t, tx, "inside the page"); inside != asks.SuggestionPageStatementTimeoutForTest {
+		_ = tx.Rollback(ctx)
+		t.Fatalf("statement_timeout = %s inside the page, want its own bound, %s", inside, asks.SuggestionPageStatementTimeoutForTest)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatalf("end the page: %v", err)
+	}
+	if after := storetest.StatementTimeoutIn(t, database.Pool, "on the pool after the page"); after != store.RoleStatementTimeout {
+		t.Fatalf("statement_timeout = %s on the pool after the page, want the role's default %s: set local must not follow a pooled connection",
+			after, store.RoleStatementTimeout)
 	}
 }
 

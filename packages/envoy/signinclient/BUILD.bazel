@@ -1,0 +1,25 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "signinclient",
+    srcs = [
+        "client.go",
+        "record.go",
+        "reply.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/signinclient",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "signinclient_test",
+    size = "small",  # keep
+    srcs = [
+        "client_test.go",
+        "record_test.go",
+    ],
+    deps = [
+        ":signinclient",
+        "//packages/envoy/signinclient/signinclienttest",
+    ],
+)

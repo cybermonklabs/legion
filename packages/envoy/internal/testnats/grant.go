@@ -86,6 +86,12 @@ func StartGranted(t testing.TB, users ...GrantedUser) *Granted {
 	return startGranted(t, grantedConfig(users), false)
 }
 
+// StartGrantedInMemory is StartGranted with the server's store where URLInMemory has it.
+func StartGrantedInMemory(t testing.TB, users ...GrantedUser) *Granted {
+	t.Helper()
+	return startGranted(t, grantedConfig(users), false, inMemory)
+}
+
 // StartGrantedAnonymously starts a server that gives grant to a client with no credential. It waits a
 // minute for a client's login, so a test can hold a connection back between the two.
 func StartGrantedAnonymously(t testing.TB, grant Grant) *Granted {
@@ -95,9 +101,9 @@ func StartGrantedAnonymously(t testing.TB, grant Grant) *Granted {
 		public, grantedEntries([]GrantedUser{{Public: public, Grant: grant}})), true)
 }
 
-func startGranted(t testing.TB, config string, anonymous bool) *Granted {
+func startGranted(t testing.TB, config string, anonymous bool, options ...StartOption) *Granted {
 	t.Helper()
-	server, uri := StartConfig(t, config, []string{"-js"}, anonymous)
+	server, uri := StartConfig(t, config, []string{"-js"}, anonymous, options...)
 	admin, err := url.Parse(uri)
 	if err != nil {
 		t.Fatalf("parse the server's URL %s: %v", uri, err)

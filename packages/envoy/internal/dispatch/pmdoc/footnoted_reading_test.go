@@ -201,7 +201,7 @@ func TestDefinitionsAreMeasuredBeforeTheyStandBesideAText(t *testing.T) {
 			block.Children = words
 			doc.Children[4*index] = &block
 		}
-		kept := ReadBacksOf(start.Tree, start)
+		kept := ValidDocument{doc: start.Tree}.ReadBacksOf(start)
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
 		proven := kept.proven.prove(&doc)
@@ -232,7 +232,7 @@ func TestTheOperationsOfAnEditIndexTheFootnotesOnce(t *testing.T) {
 		for index := range added {
 			added[index] = parsedDoc(t, fmt.Sprintf("Added %d%s.\n\n[^1]: Source.\n", index, mark)).Children[0]
 		}
-		doc, kept := start.Tree, ReadBacksOf(start.Tree, start)
+		doc, kept := start.Tree, ValidDocument{doc: start.Tree}.ReadBacksOf(start)
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
 		for _, block := range added {

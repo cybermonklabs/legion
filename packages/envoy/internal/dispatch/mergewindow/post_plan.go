@@ -10,9 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -58,15 +55,26 @@ func (c change) unreadRelabel() bool {
 		!strings.HasPrefix(c.row.title, queueCapPrefix) && !strings.HasPrefix(c.row.title, layerWaitPrefix)
 }
 
-func (c change) halfBound(named bool) bool {
-	if c.group || c.verdict.mergeGroup() {
+func (c change) halfBound(createsTakeHalf bool) bool {
+	if c.grouped() {
 		return false
 	}
-	return c.unreadRelabel() || (!c.create && !c.update && !c.stay) || (named && c.create)
+	return c.unreadRelabel() || (!c.create && !c.update && !c.stay) || (createsTakeHalf && c.create)
 }
 
-func writeOrder(a, b change, named bool) int {
-	aHalf, bHalf := a.halfBound(named), b.halfBound(named)
+// grouped is whether the change writes the run of a merge group's commit.
+func (c change) grouped() bool {
+	return c.group || c.verdict.mergeGroup()
+}
+
+// firstRun is whether the change creates the first run at its head: the journal records no run
+// there.
+func (c change) firstRun() bool {
+	return c.create && c.row.id == 0
+}
+
+func writeOrder(a, b change, createsTakeHalf bool) int {
+	aHalf, bHalf := a.halfBound(createsTakeHalf), b.halfBound(createsTakeHalf)
 	if order := falseFirst(aHalf, bHalf); order != 0 || !aHalf {
 		return order
 	}
@@ -187,7 +195,7 @@ func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[
 			}
 		}
 		if len(v.waitsFor) > 0 {
-			if !stale {
+			if !stale && (ok || unread[v.Head] || !v.waitedBound) {
 				waiting++
 				continue
 			}
@@ -269,26 +277,4 @@ func (e *Evaluator) plan(p *publication, verdicts []HeadVerdict, stays map[strin
 func summarySHA(summary string) string {
 	sum := sha256.Sum256([]byte(summary))
 	return hex.EncodeToString(sum[:])
-}
-
-func (j publicationJournal) readVerdicts(ctx context.Context, lease *pgxpool.Conn, repo string, appID int64, heads []string) (map[string]verdictRow, error) {
-	if j.named() {
-		return j.readNamedVerdicts(ctx, lease, repo, appID, heads)
-	}
-	rows, err := lease.Query(ctx, `select v.head_sha, v.check_run_id, v.conclusion, v.title, v.summary_sha256,
-		v.confirmed and not exists (select 1 from merge_window_post_attempts a
-			where a.repo=v.repo and a.head_sha=v.head_sha and a.unresolved and a.creates_run
-				and a.received_run_id>v.check_run_id), v.posted_at
-		from merge_window_verdicts v where v.repo=$1`, repo)
-	if err != nil {
-		return nil, err
-	}
-	byHead := map[string]verdictRow{}
-	var head string
-	var row verdictRow
-	_, err = pgx.ForEachRow(rows, []any{&head, &row.id, &row.conclusion, &row.title, &row.summary, &row.confirmed, &row.postedAt}, func() error {
-		byHead[head] = row
-		return nil
-	})
-	return byHead, err
 }

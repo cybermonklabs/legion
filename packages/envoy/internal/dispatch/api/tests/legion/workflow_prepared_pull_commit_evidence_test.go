@@ -58,9 +58,8 @@ func (*preparedCommitEvidenceRead) TraceQueryEnd(context.Context, *pgx.Conn, pgx
 func TestPreparedPullCheckRefusesWhenFinalAttributionNeedsUnreadCommits(t *testing.T) {
 	t.Parallel()
 	read := &preparedCommitEvidenceRead{}
-	tour := testserver.NewRouteTourTracing(t, read)
-	issue := tour.Issue(t)
-	rig := testserver.TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As}
+	rig := testserver.NewTaskWorkflowRigTracing(t, read)
+	tour, issue := rig.RouteTour, rig.Issue
 	read.issue = issue.Key
 	servePreparedRepositoryRead(rig)
 	testserver.SetDefaultRepository(t, tour.Handler, core.LegionProjectOfForTest(issue.Key), apitest.PreparedFixtureRepo)

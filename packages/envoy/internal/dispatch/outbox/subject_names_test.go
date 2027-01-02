@@ -90,8 +90,7 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 			Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "To no role."}},
 		})
 		for _, form := range legionForms {
-			var published, fallback, edited int64
-			comment := uuid.NewString()
+			var published int64
 			if err := database.Pool.QueryRow(ctx, `
 				with written as (
 					insert into events (type, actor, payload, notify, seq)
@@ -104,46 +103,8 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 			`, form).Scan(&published); err != nil {
 				t.Fatalf("plant the event routed to %s: %v", form, err)
 			}
-			if err := database.Pool.QueryRow(ctx, `
-				with written as (
-					insert into events (type, actor, payload, notify, seq)
-					values ('comment.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', $1::text), true, 0)
-					returning id
-				), delivered as (
-					insert into event_delivery_state (id, published_destinations) select id, '{}' from written
-				)
-				select id from written
-			`, comment).Scan(&fallback); err != nil {
-				t.Fatalf("plant the event of the fallback row of %s: %v", form, err)
-			}
-			if _, err := database.Pool.Exec(ctx, `
-				insert into comment_fallback_copies (comment_id, destination, event_id, session_id) values ($1, $2, $3, $4)
-			`, comment, form, fallback, namedSession); err != nil {
-				t.Fatalf("plant the fallback row of %s: %v", form, err)
-			}
-			if err := database.Pool.QueryRow(ctx, `
-				with written as (
-					insert into events (type, actor, payload, notify, seq)
-					values ('comment.edited', '{"kind":"user","id":"alice"}', jsonb_build_object('id', $1::text), true, 0)
-					returning id
-				), delivered as (
-					insert into event_delivery_state (id, published_destinations) select id, '{}' from written
-				)
-				select id from written
-			`, comment).Scan(&edited); err != nil {
-				t.Fatalf("plant the edit of the comment of the fallback row of %s: %v", form, err)
-			}
-			for _, id := range []int64{published, fallback} {
-				routed, err := routedIn(ctx, database, id, namedLegion)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if !routed {
-					t.Errorf("event %d, recorded routed to %s, reads as not routed to the role %s", id, form, namedLegion)
-				}
-			}
-			if routed, err := routedIn(ctx, database, edited, namedLegion); err != nil || routed {
-				t.Errorf("the edit %d of a comment whose event %d alone was routed to %s reads as routed to %s (%v)", edited, fallback, form, namedLegion, err)
+			if routed, err := routedIn(ctx, database, published, namedLegion); err != nil || !routed {
+				t.Errorf("event %d, recorded routed to %s, reads as not routed to the role %s (%v)", published, form, namedLegion, err)
 			}
 		}
 		if routed, err := routedIn(ctx, database, unrouted.ID, namedLegion); err != nil || routed {

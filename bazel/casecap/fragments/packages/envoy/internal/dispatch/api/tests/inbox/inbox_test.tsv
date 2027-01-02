@@ -3,7 +3,6 @@
 ["TestADismissedAgentThreadComesBackOnASessionReplyWhateverItsTime"]	300
 ["TestAHiddenAskWhoseIDPostgresDoesNotReadAnswersAsAMissingOne"]	300
 ["TestAMarkAllOverTwoProjectsTakesTheirLocksInLockKeyOrder"]	300
-["TestAPersonsOwnAgentReplyAndADismissOfItsRootNeitherWaitsOnTheOther"]	300
 ["TestAReplyThatMentionsASessionThatLeftTheThreadStillReachesIt"]	300
 ["TestASessionRejoinsAThreadItLeftByFollowingOrByWritingInIt"]	300
 ["TestASessionThatLeftACommentThreadIsNotSentItsLaterReplies"]	300

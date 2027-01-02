@@ -263,7 +263,6 @@ func TestPauseRouteGoldens(t *testing.T) {
 	since := apifixture.Pause(false).Since
 	running := store.ProjectRelease{ID: 3, Project: "legion", StartedAt: since.Add(-10 * time.Minute),
 		BoundAt: since.Add(20 * time.Minute)}
-	refusing := &store.ProjectPausedError{Project: "legion", Pause: apifixture.Pause(false)}
 	for name, tc := range map[string]struct {
 		opts   Options
 		target string
@@ -277,10 +276,13 @@ func TestPauseRouteGoldens(t *testing.T) {
 		"project-paused.json": {opts: Options{Pause: stubPauses{paused: 7, open: apifixture.Pause(false), openFound: true},
 			Pool: testStore(t).Pool()}, target: "/legion/v1/operator/claims",
 			body: SpawnRequest{Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer}},
-		"project-pause-releasing.json": {opts: Options{Pause: stubPauses{pauseErr: fmt.Errorf("pause LEGION: %w",
-			&store.ProjectReleasingError{Release: running})}}, target: pauseRoute, body: reason},
-		"project-release-paused.json": {opts: Options{ProjectRelease: &fakeProjectRelease{paused: fmt.Errorf("start the project release of legion: %w", refusing)}},
-			target: ProjectReleaseRoute, body: ProjectReleaseRequest{}},
+		"project-resume-releasing.json": {opts: Options{Pause: stubPauses{resumeErr: fmt.Errorf("resume LEGION: %w",
+			&store.ProjectReleasingError{Release: running})}}, target: resumeRoute},
+		"project-release-pause-mismatch.json": {opts: Options{ProjectRelease: &fakeProjectRelease{refused: fmt.Errorf("start the project release of legion: %w",
+			&store.PauseMismatchError{Project: "legion", Asked: 6, Standing: apifixture.Pause(false)})}},
+			target: ProjectReleaseRoute, body: ProjectReleaseRequest{Pause: new(int64(6))}},
+		"project-release-already-ran.json": {opts: Options{ProjectRelease: &fakeProjectRelease{refused: &ProjectReleaseAlreadyRanError{Release: 3, Pause: 7}}},
+			target: ProjectReleaseRoute, body: ProjectReleaseRequest{Pause: new(int64(7))}},
 	} {
 		var refused PauseFailure
 		operatorRouteAnswer(t, tc.opts, tc.target, tc.body, http.StatusConflict, &refused)

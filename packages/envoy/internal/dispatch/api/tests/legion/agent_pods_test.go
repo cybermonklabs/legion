@@ -268,20 +268,11 @@ func TestAgentReadsShowFreshUnprojectedPodSessionsToTheirOwner(t *testing.T) {
 			}
 		}
 	}
-	t.Run("backfill complete", func(t *testing.T) {
-		everyones := []string{public, byStoredOwner}
-		check(t, map[string][]string{
-			apitest.SightControl:  {public, byOwnerLabel, usedHidden, byStoredOwner},
-			apitest.SightOutsider: everyones, foreignOwner: everyones,
-			ownersAgent: everyones, ownersToken: everyones, ownersTokenToSeen: everyones,
-		})
-	})
-	apitest.SeedExec(t, f.Rig.Database, "remove the session-project backfill marker", `delete from session_projects_filled`)
-	t.Run("backfill unfinished", func(t *testing.T) {
-		check(t, map[string][]string{
-			apitest.SightControl:  {byOwnerLabel, byStoredOwner},
-			apitest.SightOutsider: nil, foreignOwner: nil, ownersAgent: nil, ownersToken: nil, ownersTokenToSeen: nil,
-		})
+	everyones := []string{public, byStoredOwner}
+	check(t, map[string][]string{
+		apitest.SightControl:  {public, byOwnerLabel, usedHidden, byStoredOwner},
+		apitest.SightOutsider: everyones, foreignOwner: everyones,
+		ownersAgent: everyones, ownersToken: everyones, ownersTokenToSeen: everyones,
 	})
 }
 
@@ -366,7 +357,6 @@ func TestEachReadThatWaitsOnThePodViewOutlivesTheDefault(t *testing.T) {
 		{"/api/v2/issues/" + f.Seen.Issue + "/subscribers", 1},
 		{"/api/v1/issues/" + f.Seen.Issue + "/steps", 1},
 		{"/api/v2/agents/pods?id=" + own, 2},
-		{"/api/v2/agents?include=pod&ids=" + own, 2},
 	} {
 		reader.waits = 0
 		response := apitest.ReadOnClock(f.Rig.Handler, reader.clock, apitest.NewDispatchRequest(t, http.MethodGet, row.target, nil, apitest.SightControl))
@@ -425,6 +415,18 @@ func TestAgentPodsRefusesWithoutLeakingTheUpstreamBody(t *testing.T) {
 		apitest.RequireOwnConversionLog(t, records, canary, "dispatch: cannot read the pod bindings for the pods' series",
 			apicode.PodViewUnavailable.Name(), http.StatusServiceUnavailable, "GET "+path)
 	}
+}
+
+func TestAFailedReadOfThePodsSeriesIsLoggedWithItsRefusal(t *testing.T) {
+	t.Parallel()
+	canary := apitest.PlantedCanary()
+	logs := new(logtest.Recorder)
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: apitest.PodsListener(t), Logger: slog.New(logs),
+		PodView: &apitest.FakePodReader{BindingsField: map[string]podview.Binding{"pod": {Pod: "example-pod-a"}}, Err: errors.New(canary)}})
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents/pods?id=pod", nil, "alice")
+	apitest.WantStatus(t, "GET /api/v2/agents/pods", response, http.StatusServiceUnavailable)
+	apitest.RequireOwnConversionLog(t, logs.Records(), canary, "dispatch: cannot read the bound pods' series",
+		apicode.PodViewUnavailable.Name(), http.StatusServiceUnavailable, "GET /api/v2/agents/pods")
 }
 
 func TestAgentsBindingFailureLogsNoRefusal(t *testing.T) {
@@ -673,17 +675,6 @@ func TestAgentReadsHoldAPrivateProjectsSessionToItsViewers(t *testing.T) {
 		page := apitest.DecodeBody[core.PageForTest[map[string]any]](t, response)
 		if page.Total != row.total || len(page.Items) != 1 || page.Items[0]["session_id"] != row.want {
 			t.Errorf("GET %s as %s answers %s, want session %s of %d", target, row.login, response.Body.String(), row.want, row.total)
-		}
-	}
-	apitest.SeedExec(t, f.Rig.Database, "remove the session-project backfill marker", `delete from session_projects_filled`)
-	for _, prefix := range []string{"/api/v1", "/api/v2"} {
-		for _, route := range []string{"/agents", "/agents/states", "/agents/pods"} {
-			for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
-				if got := answered(t, prefix+route, login); len(got) != 0 {
-					t.Errorf("GET %s%s as %s without the backfill marker: sessions %v, want none",
-						prefix, route, login, got)
-				}
-			}
 		}
 	}
 	reader.BindingErr = errors.New("Monitoring failed")

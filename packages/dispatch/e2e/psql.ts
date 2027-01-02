@@ -298,7 +298,7 @@ export async function createServerDatabase(server: string, name: string): Promis
   ]);
   if (migrated === "") {
     console.error(
-      `e2e/psql.ts: this Postgres holds no ${migratedDatabaseName}, so ${name} starts empty and its server migrates it`
+      `e2e/psql.ts: this Postgres holds no ${migratedDatabaseName}, so ${name} starts empty and its server's \`migrate\` fills it`
     );
     await sqlAt(server, [`create database ${name}`]);
     return;

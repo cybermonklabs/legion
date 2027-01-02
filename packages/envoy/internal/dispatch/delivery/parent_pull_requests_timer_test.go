@@ -143,7 +143,7 @@ func TestTheParentRowsStoredUnderTheForkMoveToTheirOwnRepository(t *testing.T) {
 
 	storeForkKeyedRow(t, ctx, pool, 22415, parentURL(22415), "open", moved, readAt)
 	if _, err := pool.Exec(ctx, `
-		insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, 22415, $2, $3);
+		select pull_request_commit_left($1, 22415, $2, $3, now());
 	`, forkRepo, fmt.Sprintf("%040x", 0xf000), readAt); err != nil {
 		t.Fatalf("store the former head of (%s, 22415): %v", forkRepo, err)
 	}
@@ -216,7 +216,7 @@ func TestTheParentRowsStoredUnderTheForkMoveToTheirOwnRepository(t *testing.T) {
 	}
 	var formers, texts int
 	if err := pool.QueryRow(ctx, `
-		select (select count(*) from pull_request_former_heads where repo = $1 and number = 22415),
+		select (select count(distinct head_sha) from pull_request_item_heads where repo = lower($1) and number = 22415 and left_at is not null),
 			(select count(*) from pull_request_texts where repo = $1 and number = 22415)
 	`, parentRepo).Scan(&formers, &texts); err != nil || formers != 1 || texts != 1 {
 		t.Fatalf("(%s, 22415) holds %d former heads and %d texts (%v), want one of each", parentRepo, formers, texts, err)
@@ -695,7 +695,7 @@ func TestTheMoveTakesASuspendedParentAsNotInstalled(t *testing.T) {
 
 func registerLiveProcess(t *testing.T, ctx context.Context, pool *store.Pool, commit string) func() {
 	t.Helper()
-	registration, err := processes.Register(ctx, pool, processes.Instance{Commit: commit, SigningKeys: []string{"k-delivery-test"}}, nil)
+	registration, err := processes.Register(ctx, pool, processes.Instance{SchemaVersion: 25, Commit: commit, SigningKeys: []string{"k-delivery-test"}}, nil)
 	if err != nil {
 		t.Fatalf("register a process serving %s: %v", commit, err)
 	}

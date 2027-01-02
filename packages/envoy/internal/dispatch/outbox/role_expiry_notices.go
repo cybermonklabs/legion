@@ -55,6 +55,7 @@ func (o *Outbox) readKeptExpiries(ctx context.Context, hold fence) (full, failed
 		return false, failed
 	}
 	for range batchSize {
+		// arch: receives id=listener-dispatch-kept-expiry at="Dispatch server"
 		stored, searched, err := deps.KeptLanes.NextKeptMessage(ctx, keptExpiryNotices, after, stream.searched)
 		further := searched.Through != stream.searched.Through
 		stream.searched = searched
@@ -434,9 +435,6 @@ func routedEventToRole(ctx context.Context, tx pgx.Tx, eventID int64, role strin
 	err = tx.QueryRow(ctx, `
 		select type,
 			exists (select 1 from unnest(published_destinations) as d(topic) where `+subjectnames.RoleClaimSQL("d.topic")+` = $2)
-			or exists (select 1 from comment_fallback_copies f
-				where f.comment_id = `+store.CastableUUID("payload ->> 'id'")+`
-					and f.event_id = $1 and `+subjectnames.RoleClaimSQL("f.destination")+` = $2)
 		from event_delivery where id = $1
 	`, eventID, role).Scan(&eventType, &routed)
 	if errors.Is(err, pgx.ErrNoRows) {

@@ -21,7 +21,11 @@ export type DispatchSetting =
       readonly field: string;
       readonly readOnlyReason: string;
     })
-  | (WritableSetting & { readonly shape: "source"; readonly field: string })
+  | (WritableSetting & {
+      readonly shape: "source";
+      readonly list: "sources";
+      readonly field: string;
+    })
   | (WritableSetting & {
       readonly shape: "boolean";
       readonly field: string;
@@ -104,15 +108,6 @@ export const DISPATCH_SETTINGS = {
     write: "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}",
     shape: "source",
     field: "branch",
-    noContentOnDelete: true,
-  },
-  "spec-sources": {
-    scope: "project",
-    read: "/api/v1/projects/{key}/spec-sources",
-    write: "/api/v1/projects/{key}/spec-sources/{owner}/{repo}",
-    shape: "source",
-    field: "branch",
-    sessionQuery: "unset",
     noContentOnDelete: true,
   },
   "new-issue": {
@@ -357,7 +352,6 @@ export const ArchitectureSourceSchema = /* @__PURE__ */ lazySchema("Architecture
       project: z.string(),
       repo: z.string(),
       branch: z.string(),
-      enabled: z.boolean(),
       created_by: ActorSchema,
       created_at: z.string(),
       last_sync_at: z.string().nullable(),
@@ -393,7 +387,18 @@ export type ProjectDefaultAssigneeUpdatedEventPayload = z.output<
 
 export const ArchitectureSourceUpdatedEventPayloadSchema = /* @__PURE__ */ lazySchema(
   "ArchitectureSourceUpdatedEventPayloadSchema",
-  () => z.strictObject({ source: ArchitectureSourceSchema, deleted: z.boolean() }).readonly()
+  () =>
+    z
+      .strictObject({
+        source: z
+          .strictObject({
+            ...ArchitectureSourceSchema.unwrap().shape,
+            enabled: z.boolean().optional(),
+          })
+          .readonly(),
+        deleted: z.boolean(),
+      })
+      .readonly()
 );
 
 export type ArchitectureSourceUpdatedEventPayload = z.output<

@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -1467,21 +1466,14 @@ func TestTaskTakeOnAnotherIssueCommitsWhileOneIssueWaits(t *testing.T) {
 		rig.Issue.Key).Scan(&pid); err != nil {
 		t.Fatal(err)
 	}
-	if err := issuekit.LockDeploymentIssueDependenciesForTest(t.Context(), held); err != nil {
-		t.Fatal(err)
-	}
-	waiters := func(backend int) int {
-		var count int
-		if err := rig.Database.Pool.QueryRow(t.Context(), `
-			select count(*) from pg_stat_activity where datname = current_database() and $1::int = any(pg_blocking_pids(pid))
-		`, backend).Scan(&count); err != nil {
+	for _, issue := range []string{rig.Issue.Key, b.Issue.Key} {
+		if err := core.LockIssueTreeForTest(t.Context(), held, issue); err != nil {
 			t.Fatal(err)
 		}
-		return count
 	}
 	aAnswer := make(chan *httptest.ResponseRecorder, 1)
 	go func() { aAnswer <- rig.Serve(aRequest) }()
-	aPID := testwait.UntilBeforeAnswer(t, "the first take to hold the issue lock and wait for its own task row", "the first take", aAnswer, func() (int, bool) {
+	testwait.UntilBeforeAnswer(t, "the first take to hold the issue lock and wait for its own task row", "the first take", aAnswer, func() (int, bool) {
 		var writer int
 		if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(min(pid), 0)
 			from pg_stat_activity where datname = current_database() and $1::int = any(pg_blocking_pids(pid))`, pid).Scan(&writer); err != nil {
@@ -1491,17 +1483,16 @@ func TestTaskTakeOnAnotherIssueCommitsWhileOneIssueWaits(t *testing.T) {
 	})
 	aSecondAnswer := make(chan *httptest.ResponseRecorder, 1)
 	go func() { aSecondAnswer <- rig.Serve(aSecond) }()
-	testwait.UntilBeforeAnswer(t, "the second take to wait behind the first issue writer", "the second take", aSecondAnswer, func() (int, bool) {
-		waiting := waiters(aPID)
-		return waiting, waiting > 0
-	})
+	if response, early := storetest.AwaitWriterInMemory(t, rig.Database, "the second take", aSecondAnswer); early {
+		t.Fatalf("the second take answered %d %s while the first take held the issue", response.Code, response.Body.String())
+	}
 	bAnswer := make(chan *httptest.ResponseRecorder, 1)
 	go func() { bAnswer <- b.Serve(bRequest) }()
 	select {
 	case response := <-bAnswer:
 		apitest.WantStatus(t, "the second issue's take while the first is locked", response, http.StatusOK)
 	case <-time.After(3 * time.Second):
-		t.Fatal("the second issue could not take while the first issue and the dependency lock were held")
+		t.Fatal("the second issue could not take while the first issue and both issue trees were held")
 	}
 	if err := held.Rollback(t.Context()); err != nil {
 		t.Fatal(err)

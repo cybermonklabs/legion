@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -84,7 +83,7 @@ func backDateRedeliveryClaim(t *testing.T, natsURL, guid string, by time.Duratio
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
 	}
-	state, err := redeliver.OpenState(t.Context(), nc, js, 1)
+	state, err := redeliver.OpenState(t.Context(), nc, js)
 	if err != nil {
 		t.Fatalf("open the redelivery bucket: %v", err)
 	}
@@ -244,149 +243,21 @@ func TestARateLimitOneProcessMetStopsTheOtherFromCallingGitHub(t *testing.T) {
 
 const rateLimitRetryAfterSeconds = 3600
 
-type architectureGitHub struct {
-	server      *httptest.Server
-	held        chan struct{}
-	release     chan struct{}
-	heldOnce    sync.Once
-	releaseOnce sync.Once
-
-	mu          sync.Mutex
-	head        string
-	commits     map[string]map[string]string
-	holdBlobsOf string
-	served      []string
-}
-
-func startArchitectureGitHub(t *testing.T, head string, commits map[string]map[string]string) *architectureGitHub {
-	t.Helper()
-	fake := &architectureGitHub{held: make(chan struct{}), release: make(chan struct{}), head: head, commits: commits}
-	giveUp := testwait.Context(t)
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"id":77,"app_slug":"multiprocess","permissions":{"contents":"read"}}`)
-	})
-	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusCreated)
-		_, _ = fmt.Fprintf(w, `{"token":"ghs_multiprocess","expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
-	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, r.PathValue("owner")+"/"+r.PathValue("repo"))
-	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{branch}", func(w http.ResponseWriter, r *http.Request) {
-		fake.mu.Lock()
-		head := fake.head
-		fake.mu.Unlock()
-		if r.Header.Get("Accept") == "application/vnd.github.sha" {
-			_, _ = io.WriteString(w, head)
-			return
-		}
-		_, _ = fmt.Fprintf(w, `{"sha":%q}`, head)
-	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}/git/trees/{ref}", func(w http.ResponseWriter, r *http.Request) {
-		commit, dir, _ := strings.Cut(r.PathValue("ref"), ":")
-		if dir == ".dispatch" {
-			if err := json.NewEncoder(w).Encode(map[string]any{"sha": "dispatch-" + commit, "truncated": false, "tree": []map[string]any{
-				{"path": "architecture", "mode": "040000", "type": "tree", "sha": "tree-" + commit},
-			}}); err != nil {
-				t.Errorf("encode .dispatch tree: %v", err)
-			}
-			return
-		}
-		fake.mu.Lock()
-		files := fake.commits[commit]
-		fake.mu.Unlock()
-		entries := []map[string]any{}
-		for _, name := range slices.Sorted(maps.Keys(files)) {
-			entries = append(entries, map[string]any{
-				"path": name, "mode": "100644", "type": "blob", "sha": commit + "." + name, "size": len(files[name]),
-			})
-		}
-		if err := json.NewEncoder(w).Encode(map[string]any{"sha": "tree-" + commit, "truncated": false, "tree": entries}); err != nil {
-			t.Errorf("encode tree: %v", err)
-		}
-	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}/git/blobs/{sha}", func(w http.ResponseWriter, r *http.Request) {
-		commit, name, _ := strings.Cut(r.PathValue("sha"), ".")
-		fake.mu.Lock()
-		content, ok := fake.commits[commit][name]
-		hold := commit == fake.holdBlobsOf
-		fake.mu.Unlock()
-		if hold {
-			fake.heldOnce.Do(func() { close(fake.held) })
-			select {
-			case <-fake.release:
-			case <-r.Context().Done():
-			case <-giveUp.Done():
-			}
-		}
-		if !ok {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		if err := json.NewEncoder(w).Encode(map[string]any{
-			"content": base64.StdEncoding.EncodeToString([]byte(content)), "encoding": "base64",
-		}); err != nil {
-			t.Errorf("encode blob: %v", err)
-		}
-	})
-	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, "[]")
-	})
-	fake.server = githubtest.Serve(t, githubtest.Spec{Record: fake.record, Handle: mux.ServeHTTP})
-	t.Cleanup(fake.releaseHeld)
-	return fake
-}
-
-func (f *architectureGitHub) holdBlobs(commit string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.holdBlobsOf = commit
-}
-
-func (f *architectureGitHub) moveHead(commit string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.head = commit
-}
-
-func (f *architectureGitHub) releaseHeld() { f.releaseOnce.Do(func() { close(f.release) }) }
-
-func (f *architectureGitHub) record(r *http.Request) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.served = append(f.served, r.URL.Path)
-}
-
-// readsOf counts the requests served about repo, such as GET /repos/acme/arch/commits/main.
-func (f *architectureGitHub) readsOf(repo string) int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	reads := 0
-	for _, path := range f.served {
-		if strings.HasPrefix(path, "/repos/"+repo+"/") || path == "/repos/"+repo {
-			reads++
-		}
-	}
-	return reads
-}
-
 func TestTwoProcessesSyncingOneProjectNeverWriteTheOlderCommit(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	const older, newer = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
-	github := startArchitectureGitHub(t, older, map[string]map[string]string{
+	github := githubtest.ServeArchitecture(t, older, map[string]map[string]string{
 		older: {"api.md": "---\ntitle: API\n---\nThe API.\n"},
 		newer: {"queue.md": "---\ntitle: Queue\n---\nThe queue.\n", "store.md": "---\ntitle: Store\n---\nThe store.\n"},
 	})
-	github.holdBlobs(older)
-	pair := startPair(t, githubAppEnv(t, github.server.URL))
+	github.HoldBlobs(older)
+	pair := startPair(t, githubAppEnv(t, github.URL))
 	project := uniqueProjectKey(t, "ARC")
 	pair.a.createProject(t, project, "Architecture")
 	if _, err := pair.database.Pool.Exec(context.Background(), `
-		insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by)
-		values ($1, 'acme/arch', 'main', false, 77, '{"kind":"user","id":"alice"}')
+		insert into architecture_sources (project_key, repo, branch, installation_id, created_by, succeeded_at, answered_at)
+		values ($1, 'acme/arch', 'main', 77, '{"kind":"user","id":"alice"}', now(), now())
 	`, project); err != nil {
 		t.Fatalf("seed the architecture source: %v", err)
 	}
@@ -407,11 +278,11 @@ func TestTwoProcessesSyncingOneProjectNeverWriteTheOlderCommit(t *testing.T) {
 		held <- answer{status: answered.status, body: answered.body}
 	}()
 	select {
-	case <-github.held:
+	case <-github.BlobsHeld():
 	case <-testwait.Context(t).Done():
 		t.Fatalf("A's sync never fetched the files of %s:\n%s", older, pair.a.Output.String())
 	}
-	github.moveHead(newer)
+	github.MoveHead(newer)
 	expired, err := pair.database.Pool.Exec(testwait.Context(t), `
 		update architecture_sources set read_claim_until = clock_timestamp()
 		where project_key = $1 and repo = 'acme/arch' and read_claim_until > clock_timestamp()
@@ -420,7 +291,7 @@ func TestTwoProcessesSyncingOneProjectNeverWriteTheOlderCommit(t *testing.T) {
 		t.Fatalf("expire A's held claim before B refreshes: %v, %d rows", err, expired.RowsAffected())
 	}
 	pair.b.call(t, http.MethodPost, path, "", http.StatusOK)
-	github.releaseHeld()
+	github.ReleaseBlobs()
 
 	var fromA answer
 	select {

@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -166,7 +166,7 @@ func (m *moveEndCall) takes(viewer copies.Viewer, box *mailbox, entry copies.Ent
 
 func mailOf(viewer copies.Viewer, entry copies.Entry) (session string) {
 	if entry.Body != nil {
-		if to := contracts.SubjectSession(entry.Body.OriginSubject); slices.Contains(viewer.Reader.Addressed, to) {
+		if to := visible.Addressee(entry.Body.OriginSubject); slices.Contains(viewer.Reader.Addressed, to) {
 			return to
 		}
 	}

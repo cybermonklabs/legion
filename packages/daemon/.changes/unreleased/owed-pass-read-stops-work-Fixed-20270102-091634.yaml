@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  The agents of an issue that a person moved to Backlog, Icebox or Triage, or whose `legion` label a person took away,
+  kept working when the event of that change was lost, until a later event of the issue came. The daemon read the change
+  for its admission pass and did not act on it. That read now makes the daemon stop the work at once.
+time: 2027-01-02T09:16:34Z
+custom:
+  Issue: INFRA-8609

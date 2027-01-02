@@ -210,7 +210,6 @@ if [ -n "$native" ]; then
   record=$outputs/casecap/go-$$.jsonl
 fi
 [ ! -e "$record" ] || case_error "$target: stale report $record"
-# Catch TERM rather than ignoring it: the converter gets the default disposition.
 trap : TERM
 run_inner() {
   unset LEGION_CASE_CAPS LEGION_CASE_CAP_TARGET LEGION_CASE_CAP_CHECK \
@@ -249,8 +248,6 @@ if [ -z "$check" ]; then
   exec "$checker" --runner go --target "$target" --caps "$caps" --records "$record"
 fi
 
-# POSIX pipelines return the logger's status. Read the test's status first so
-# neither a logging error nor the checker can mask a test failure.
 status_file=${TEST_TMPDIR:-$outputs}/.go-case-status-$$
 log=$outputs/inner.log
 tee_status=0
@@ -264,7 +261,6 @@ read -r status < "$status_file" || case_error "$target: could not read Go conver
 [ "$status" -eq 0 ] || exit "$status"
 [ "$tee_status" -eq 0 ] || exit "$tee_status"
 check_case_records
-# Required-case checks use this to decide whether XML contains passing cases.
 export GO_TEST_WRAP_TESTV=1
 check_status=0
 "$check" "$log" "$@" || check_status=$?

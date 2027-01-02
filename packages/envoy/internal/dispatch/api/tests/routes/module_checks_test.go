@@ -38,15 +38,6 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 	"GET /api/v2/projects/{key}/spec-check-results": {
 		{Name: "a commit that is no commit", Change: refusalQueryReplaced("commit", "main"), Code: apicode.InvalidQuery},
 	},
-	"GET /api/v2/projects/{key}/spec-check-run-reads": {
-		{Name: "a commit that is no commit", Change: refusalQueryReplaced("commit", "main"), Code: apicode.InvalidQuery},
-	},
-	"DELETE /api/v2/projects/{key}/spec-sources/{owner}/{repo}": {
-		{Name: "a repo that is no GitHub name", Change: refusalPath("repo", "bad repo"), Code: apicode.SourceInput},
-	},
-	"PUT /api/v2/projects/{key}/spec-sources/{owner}/{repo}": {
-		{Name: "a blank branch", Change: refusalBody("branch", "  "), Code: apicode.SourceInput},
-	},
 	"POST /api/v2/projects/{key}/spec-check-results": {
 		{Name: "a person", Change: refusalByAlice, Code: apicode.ResultsScopeRequired},
 		{Name: "a verdict that is no verdict", Change: refusalBody("verdict", "maybe"), Code: apicode.ResultInput},
@@ -90,27 +81,3 @@ func refusalSpecRunRecordedAt(commit string) func(*testing.T, *testserver.RouteT
 		return tour.SpecRun(t, apitest.NewSpecGitHub(), commit)
 	}
 }
-
-var _ = controllerSettingsWritesByModule.Add("controllerSettingsWritesByModule", map[string]func(project string) []controllerSettingsWrite{
-	"checks": func(project string) []controllerSettingsWrite {
-		v2 := "/api/v2/projects/" + project
-		branch := map[string]any{"branch": "main"}
-		const v2SpecSource = "/api/v2/projects/{key}/spec-sources/{owner}/{repo}"
-		return []controllerSettingsWrite{
-			{settingsWrite{"v2 spec source", http.MethodPut, v2 + "/spec-sources/legion/arch", branch, http.StatusOK}, controllerNoSource(v2 + "/spec-sources/legion/arch"), "PUT " + v2SpecSource},
-			{settingsWrite{"v2 spec source removal", http.MethodDelete, v2 + "/spec-sources/legion/arch", nil, http.StatusNoContent}, controllerPersonSetup(http.MethodPut, v2+"/spec-sources/legion/arch", branch, http.StatusOK), "DELETE " + v2SpecSource},
-		}
-	},
-})
-
-var _ = everySettingsWriteByModule.Add("everySettingsWriteByModule", map[string]func(project string) []settingsWrite{
-	"checks": func(project string) []settingsWrite {
-		actor := settingsActor()
-		v2 := "/api/v2/projects/" + project
-		session := "?session=" + settingsTokenSession
-		return []settingsWrite{
-			{"v2 spec source", http.MethodPut, v2 + "/spec-sources/legion/arch", map[string]any{"branch": "main", "actor": actor}, http.StatusOK},
-			{"v2 spec source removal", http.MethodDelete, v2 + "/spec-sources/legion/arch" + session, nil, http.StatusNoContent},
-		}
-	},
-})

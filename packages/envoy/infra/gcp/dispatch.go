@@ -18,12 +18,12 @@ import (
 	"golang.org/x/net/idna"
 
 	"github.com/sjawhar/envoy/dispatchsettings"
+	"github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/internal/providers"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/weborigin"
 )
@@ -121,7 +121,6 @@ type DispatchArgs struct {
 	MergeWindowImage                   string            `pulumi:"mergeWindowImage,optional"`
 	MergeWindowRepos                   []string          `pulumi:"mergeWindowRepos,optional"`
 	MergeWindowQueueCaps               map[string]int    `pulumi:"mergeWindowQueueCaps,optional"`
-	MergeWindowRunningHolderLimits     map[string]string `pulumi:"mergeWindowRunningHolderLimits,optional"`
 	MergeBotModes                      map[string]string `pulumi:"mergeBotModes,optional"`
 	MergeBotGroupSizes                 map[string]int    `pulumi:"mergeBotGroupSizes,optional"`
 	MergeBotStacks                     []string          `pulumi:"mergeBotStacks,optional"`
@@ -148,7 +147,7 @@ type DispatchArgs struct {
 	OutsideOrigin             *string            `pulumi:"outsideOrigin,optional"`
 	SignInOutside             *bool              `pulumi:"signInOutside,optional"`
 	SignInPasskey             *bool              `pulumi:"signInPasskey,optional"`
-	MigrateStep               bool               `pulumi:"migrateStep,optional"`
+	MigrateStep               *bool              `pulumi:"migrateStep,optional"`
 	ParentStatusRuleProjects  []string           `pulumi:"parentStatusRuleProjects,optional"`
 	IssueCreateScope          bool               `pulumi:"issueCreateScope,optional"`
 	IssueCreateOutageProjects []string           `pulumi:"issueCreateOutageProjects,optional"`
@@ -193,18 +192,13 @@ type DispatchArgs struct {
 
 	ProjectOwnerFallback string `pulumi:"projectOwnerFallback,optional"`
 
-	AppClientId                   string   `pulumi:"appClientId,optional"`
-	AppId                         string   `pulumi:"appId,optional"`
-	AppPrivateKeySecretName       string   `pulumi:"appPrivateKeySecretName,optional"`
-	AppPrivateKeySecretKey        string   `pulumi:"appPrivateKeySecretKey,optional"`
-	GitHubLinkClientSecretName    string   `pulumi:"githubLinkClientSecretName,optional"`
-	GitHubLinkClientSecretKey     string   `pulumi:"githubLinkClientSecretKey,optional"`
-	VerdictAppId                  *string  `pulumi:"verdictAppId,optional"`
-	MergeGroupCancels             []string `pulumi:"mergeGroupCancels,optional"`
-	CancelAppClientId             string   `pulumi:"cancelAppClientId,optional"`
-	CancelAppId                   string   `pulumi:"cancelAppId,optional"`
-	CancelAppPrivateKeySecretName string   `pulumi:"cancelAppPrivateKeySecretName,optional"`
-	CancelAppPrivateKeySecretKey  string   `pulumi:"cancelAppPrivateKeySecretKey,optional"`
+	AppClientId                string  `pulumi:"appClientId,optional"`
+	AppId                      string  `pulumi:"appId,optional"`
+	AppPrivateKeySecretName    string  `pulumi:"appPrivateKeySecretName,optional"`
+	AppPrivateKeySecretKey     string  `pulumi:"appPrivateKeySecretKey,optional"`
+	GitHubLinkClientSecretName string  `pulumi:"githubLinkClientSecretName,optional"`
+	GitHubLinkClientSecretKey  string  `pulumi:"githubLinkClientSecretKey,optional"`
+	VerdictAppId               *string `pulumi:"verdictAppId,optional"`
 
 	DatabaseVersion                      *string              `pulumi:"databaseVersion,optional"`
 	DatabaseTier                         *string              `pulumi:"databaseTier,optional"`
@@ -319,8 +313,7 @@ func (a *DispatchArgs) Annotate(an infer.Annotator) {
 	an.Describe(&a.GitHubReadBrokerProfile,
 		"Broker profile that releases a GitHub App installation token directly for githubReadRepository. "+
 			"Set with githubReadRepository, githubReadBrokerService, agentSecretsUrl and agentSecretsAudience. "+
-			"Leave the primary GitHub App's appPrivateKeySecretName and appPrivateKeySecretKey unset. "+
-			"Merge-group cancellation uses a separate App and still needs the primary App's key for event intake.")
+			"Leave the primary GitHub App's appPrivateKeySecretName and appPrivateKeySecretKey unset.")
 	an.Describe(&a.GitHubReadRepository, "The one GitHub repository (owner/name) the broker reader may read.")
 	an.Describe(&a.GitHubReadBrokerService, "Broker service already assigned to Dispatch's projected account for GitHub reads.")
 	an.Describe(&a.MergeWindowContentsBrokerProfile, "Separate broker profile restricted to Contents read for the named repository. Required when the broker-backed GitHub reader runs a merge window. The conflict worker uses this profile to fetch commits.")
@@ -342,6 +335,12 @@ func (a *DispatchArgs) Annotate(an infer.Annotator) {
 			"before the Dispatch release that makes the setting optional) refuses to start with "+
 			"false. "+
 			"clusterOnly refuses this input.")
+	an.Describe(&a.MigrateStep,
+		"Whether the component runs envoy-dispatch migrate in a Job before it updates the app's pods. "+
+			"True when unset. "+
+			"No app pod is ready until that command of envoyImage has run on the database, so with false somebody else runs it: "+
+			"an apply that keeps app pods waits for that run, and fails at the end of its wait without it, unless replaceUnderHold skips the wait. "+
+			"clusterOnly refuses true.")
 	an.Describe(&a.SigningKeys,
 		"The ordered key set of DISPATCH_SIGNING_KEY. "+
 			"The first entry signs and seals, and every entry verifies and opens. "+
@@ -516,10 +515,6 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"githubLinkClientSecretKey", args.GitHubLinkClientSecretKey},
 		{"pushKeySecretName", args.PushKeySecretName},
 		{"pushKeySecretKey", args.PushKeySecretKey},
-		{"cancelAppClientId", args.CancelAppClientId},
-		{"cancelAppId", args.CancelAppId},
-		{"cancelAppPrivateKeySecretName", args.CancelAppPrivateKeySecretName},
-		{"cancelAppPrivateKeySecretKey", args.CancelAppPrivateKeySecretKey},
 		{"consumerNames", args.ConsumerNames},
 	} {
 		if bus.HoldsSeed(value.value) {
@@ -556,11 +551,6 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return "mergeWindowQueueCaps", true
 		}
 	}
-	for repo, limit := range args.MergeWindowRunningHolderLimits {
-		if bus.HoldsSeed(repo) || bus.HoldsSeed(limit) {
-			return "mergeWindowRunningHolderLimits", true
-		}
-	}
 	for repo, mode := range args.MergeBotModes {
 		if bus.HoldsSeed(repo) || bus.HoldsSeed(mode) {
 			return "mergeBotModes", true
@@ -584,11 +574,6 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	for i, repo := range args.MergeWindowCIGateRepos {
 		if bus.HoldsSeed(repo) {
 			return fmt.Sprintf("mergeWindowCIGateRepos[%d]", i), true
-		}
-	}
-	for i, entry := range args.MergeGroupCancels {
-		if bus.HoldsSeed(entry) {
-			return fmt.Sprintf("mergeGroupCancels[%d]", i), true
 		}
 	}
 	for i, domain := range args.SignInWorkspaceDomains {
@@ -839,7 +824,6 @@ type dispatchSettings struct {
 	appKeySecretName, appKeySecretKey           string
 	githubLinkClientSecretName                  string
 	githubLinkClientSecretKey                   string
-	mergeGroupCancel                            dispatchMergeGroupCancel
 	deletionProtection, existingNamespace       bool
 	replicas                                    int
 	roles                                       []dispatchRole
@@ -1270,7 +1254,7 @@ func dispatchDatabaseInputs(args *DispatchArgs) []dispatchInput {
 func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 	return slices.Concat(dispatchTailnetInputs(args, true), dispatchSignInInputs(args), []dispatchInput{
 		{"signInWorkspaceDomains", len(args.SignInWorkspaceDomains) > 0},
-		{"migrateStep", args.MigrateStep},
+		{"migrateStep", args.MigrateStep != nil && *args.MigrateStep},
 		{"migrateDeadlineSeconds", args.MigrateDeadlineSeconds != nil},
 		{"parentStatusRuleProjects", len(args.ParentStatusRuleProjects) > 0},
 		{"issueCreateScope", args.IssueCreateScope},
@@ -1299,7 +1283,6 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"mergeWindowImage", args.MergeWindowImage != ""},
 		{"mergeWindowRepos", len(args.MergeWindowRepos) > 0},
 		{"mergeWindowQueueCaps", len(args.MergeWindowQueueCaps) > 0},
-		{"mergeWindowRunningHolderLimits", len(args.MergeWindowRunningHolderLimits) > 0},
 		{"mergeBotModes", len(args.MergeBotModes) > 0},
 		{"mergeBotGroupSizes", len(args.MergeBotGroupSizes) > 0},
 		{"mergeBotStacks", len(args.MergeBotStacks) > 0},
@@ -1335,11 +1318,6 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"githubLinkClientSecretName", args.GitHubLinkClientSecretName != ""},
 		{"githubLinkClientSecretKey", args.GitHubLinkClientSecretKey != ""},
 		{"verdictAppId", args.VerdictAppId != nil},
-		{"mergeGroupCancels", len(args.MergeGroupCancels) > 0},
-		{"cancelAppClientId", args.CancelAppClientId != ""},
-		{"cancelAppId", args.CancelAppId != ""},
-		{"cancelAppPrivateKeySecretName", args.CancelAppPrivateKeySecretName != ""},
-		{"cancelAppPrivateKeySecretKey", args.CancelAppPrivateKeySecretKey != ""},
 		{"eventStore", args.EventStore != nil},
 	}, dispatchDatabaseInputs(args), []dispatchInput{
 		{"databaseName", args.DatabaseName != nil},
@@ -2125,9 +2103,6 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err := refuseDispatchMergeWindowQueueCaps(args.MergeWindowQueueCaps, args.MergeWindowRepos); err != nil {
 		return dispatchSettings{}, err
 	}
-	if err := refuseDispatchMergeWindowRunningHolderLimits(args.MergeWindowRunningHolderLimits, args.MergeWindowRepos); err != nil {
-		return dispatchSettings{}, err
-	}
 	if err := refuseDispatchMergeBotModes(args.MergeBotModes, args.MergeWindowRepos); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -2278,10 +2253,6 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 			return dispatchSettings{}, core.InputErrorf("verdictAppId", "verdictAppId must be a GitHub App id from 1 through 9223372036854775807 with no leading zero")
 		}
 	}
-	mergeGroupCancel, err := resolveDispatchMergeGroupCancel(args)
-	if err != nil {
-		return dispatchSettings{}, err
-	}
 	azure, err := newDispatchAzure(args)
 	if err != nil {
 		return dispatchSettings{}, err
@@ -2322,7 +2293,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.images.tools = args.FrontDoorToolsImage
 	s.signIn.clientID = args.SignInClientId
 	s.signIn.domain = strings.TrimSpace(args.SignInDomain)
-	s.migrateStep = args.MigrateStep
+	s.migrateStep = args.MigrateStep == nil || *args.MigrateStep
 	if s.migrateDeadlineSeconds, err = newDispatchMigrateDeadline(args); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -2396,7 +2367,6 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if args.VerdictAppId != nil {
 		s.verdictAppID = *args.VerdictAppId
 	}
-	s.mergeGroupCancel = mergeGroupCancel
 	s.azure = azure
 	s.eventStore = args.EventStore != nil
 	s.answerer = answerer
@@ -2522,75 +2492,6 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	return s, nil
 }
 
-type dispatchMergeGroupCancel struct {
-	workflows                   []string
-	appClientID, appID          string
-	keySecretName, keySecretKey string
-}
-
-var dispatchWorkflowFileRule = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,250}\.ya?ml$`)
-
-const dispatchWorkflowFileText = `a file name ending in .yaml or .yml, of letters, digits, "_", "." and "-", starting with neither "." nor "-", with at most 251 characters before that ending`
-
-func resolveDispatchMergeGroupCancel(args *DispatchArgs) (dispatchMergeGroupCancel, error) {
-	for i, given := range args.MergeGroupCancels {
-		entry := strings.TrimSpace(given)
-		if entry == "" {
-			return dispatchMergeGroupCancel{}, core.InputErrorf("mergeGroupCancels", "mergeGroupCancels[%d] is blank: give <owner>/<repo>/<workflow file>, such as acme/widgets/ci.yaml, or leave the entry out", i)
-		}
-		if strings.Count(entry, "/") != 2 {
-			return dispatchMergeGroupCancel{}, core.InputErrorf("mergeGroupCancels", "mergeGroupCancels[%d] %q must be <owner>/<repo>/<workflow file>, such as acme/widgets/ci.yaml", i, given)
-		}
-		cut := strings.LastIndexByte(entry, '/')
-		repo, workflow := entry[:cut], entry[cut+1:]
-		if err := dispatchsettings.CheckRepo(strings.ToLower(repo)); err != nil {
-			return dispatchMergeGroupCancel{}, core.InputErrorf("mergeGroupCancels", "mergeGroupCancels[%d] %q: repository %q %v", i, given, repo, err)
-		}
-		if !dispatchWorkflowFileRule.MatchString(workflow) {
-			return dispatchMergeGroupCancel{}, core.InputErrorf("mergeGroupCancels", "mergeGroupCancels[%d] %q: workflow %q must be %s", i, given, workflow, dispatchWorkflowFileText)
-		}
-	}
-	const cancelApp = "cancelAppClientId, cancelAppId, cancelAppPrivateKeySecretName and cancelAppPrivateKeySecretKey"
-	var set, missing []string
-	for _, in := range []struct{ input, value string }{
-		{"cancelAppClientId", args.CancelAppClientId},
-		{"cancelAppId", args.CancelAppId},
-		{"cancelAppPrivateKeySecretName", args.CancelAppPrivateKeySecretName},
-		{"cancelAppPrivateKeySecretKey", args.CancelAppPrivateKeySecretKey},
-	} {
-		if strings.TrimSpace(in.value) != "" {
-			set = append(set, in.input)
-		} else {
-			missing = append(missing, in.input)
-		}
-	}
-	switch {
-	case len(set) == 0 && len(args.MergeGroupCancels) > 0:
-		return dispatchMergeGroupCancel{}, core.InputErrorf("mergeGroupCancels", "mergeGroupCancels needs the cancel App, a GitHub App of its own whose key alone cancels the runs it names: set %s, or leave mergeGroupCancels out", cancelApp)
-	case len(set) == 0:
-		return dispatchMergeGroupCancel{}, nil
-	case len(missing) > 0:
-		return dispatchMergeGroupCancel{}, core.InputErrorf(missing[0], "%s required when %s is set: %s are set together or not at all",
-			strings.Join(missing, ", "), set[0], cancelApp)
-	}
-	if id, err := strconv.ParseInt(strings.TrimSpace(args.CancelAppId), 10, 64); err != nil || id <= 0 {
-		return dispatchMergeGroupCancel{}, core.InputErrorf("cancelAppId", "cancelAppId must be the cancel GitHub App's numeric ID: a decimal number from 1 to 9223372036854775807, as Dispatch reads DISPATCH_CANCEL_APP_ID (not echoed)")
-	}
-	if !dnsSubdomain(args.CancelAppPrivateKeySecretName) {
-		return dispatchMergeGroupCancel{}, core.InputErrorf("cancelAppPrivateKeySecretName", "cancelAppPrivateKeySecretName %q must be a DNS subdomain", args.CancelAppPrivateKeySecretName)
-	}
-	if !isSecretKey(args.CancelAppPrivateKeySecretKey) {
-		return dispatchMergeGroupCancel{}, core.InputErrorf("cancelAppPrivateKeySecretKey", "cancelAppPrivateKeySecretKey %q must match %s", args.CancelAppPrivateKeySecretKey, secretKeyRule)
-	}
-	return dispatchMergeGroupCancel{
-		workflows:     slices.Clone(args.MergeGroupCancels),
-		appClientID:   args.CancelAppClientId,
-		appID:         args.CancelAppId,
-		keySecretName: args.CancelAppPrivateKeySecretName,
-		keySecretKey:  args.CancelAppPrivateKeySecretKey,
-	}, nil
-}
-
 func dnsLabel(value string) bool {
 	return len(value) <= 63 && namespaceRule.MatchString(value)
 }
@@ -2664,8 +2565,8 @@ func newDispatchMigrateDeadline(args *DispatchArgs) (int, error) {
 		return defaultDispatchMigrateDeadlineSeconds, nil
 	}
 	seconds := *args.MigrateDeadlineSeconds
-	if !args.MigrateStep {
-		return 0, core.InputErrorf("migrateDeadlineSeconds", "migrateDeadlineSeconds is set without migrateStep: it bounds the migrate Job, which only migrateStep renders, so it would change nothing; set migrateStep or leave it unset")
+	if args.MigrateStep != nil && !*args.MigrateStep {
+		return 0, core.InputErrorf("migrateDeadlineSeconds", "migrateDeadlineSeconds is set beside migrateStep false: it bounds the migrate Job, which migrateStep false leaves out, so it would change nothing; unset one of them")
 	}
 	if seconds < dispatchMigrateDeadlineFloorSeconds {
 		return 0, core.InputErrorf("migrateDeadlineSeconds", "migrateDeadlineSeconds %d is below %d: the migrate Job's deadline counts its pod's start, the wait for a node, the image pull and the proxy sidecar's start, so a shorter one can end the Job before envoy-dispatch migrate runs; leave it unset for %d", seconds, dispatchMigrateDeadlineFloorSeconds, defaultDispatchMigrateDeadlineSeconds)
@@ -2927,19 +2828,18 @@ func mebibytes(bytes *big.Rat) string {
 //
 // An apply that creates or updates the app's Deployment, or with roles each entry's Deployment,
 // waits for its rollout up to that Deployment's Create and Update timeouts:
-// terminationGracePeriodSeconds, 300 seconds of cloud-sql-proxy startup, envoy-dispatch's startup
-// bound (1,800 seconds, or 60 with migrateStep) and a 600-second margin, 2,735 seconds with the
-// default grace period, 995 with migrateStep, and longer with a longer grace period. With
-// migrateStep every app Deployment depends on the migrate Job, so the apply first waits for the
-// Job, up to its own Create and Update timeouts, which equal its activeDeadlineSeconds
-// (migrateDeadlineSeconds, 1,800 seconds by default), and the two waits add up: 2,795 seconds with
-// the default grace period and deadline. With migrateStep and roles, the merge-window, front-door
-// and listener Deployments depend on the Job too, so a Job that fails changes no Deployment of the
-// component; without roles, those three do not wait for it. With replaceUnderHold true,
-// heldReplacement gives each app Deployment pulumi.com/skipAwait: the timeouts stay registered,
-// but the apply does not wait for its readiness. The margin covers scheduling, image pulls,
-// readiness and any minReadySeconds, and in a roll above one replica the pods after the first,
-// which run no migration; it does not grow with the replica count. With roles, the Deployment of
+// terminationGracePeriodSeconds, 300 seconds of cloud-sql-proxy startup, 60 of envoy-dispatch's and
+// a 600-second margin, 995 seconds with the default grace period, and longer with a longer one.
+// Unless migrateStep is false, every app Deployment depends on the migrate Job, so the apply first
+// waits for the Job, up to its own Create and Update timeouts, which equal its
+// activeDeadlineSeconds (migrateDeadlineSeconds, 1,800 seconds by default), and the two waits add
+// up: 2,795 seconds with the default grace period and deadline. With roles, the merge-window,
+// front-door and listener Deployments depend on the Job too, so a Job that fails changes no
+// Deployment of the component; without roles, those three do not wait for it. With
+// replaceUnderHold true, heldReplacement gives each app Deployment pulumi.com/skipAwait: the
+// timeouts stay registered, but the apply does not wait for its readiness. The margin covers
+// scheduling, image pulls, readiness and any minReadySeconds, and in a roll above one replica the
+// pods after the first; it does not grow with the replica count. With roles, the Deployment of
 // the entry that runs api waits for each other entry's (newDispatchKubernetes), so its wait starts
 // once theirs end, and an apply can wait two of these waits in turn, after the Job's. A consumer's
 // job deadline must budget for those waits plus its Preview, its other work and the reserves it

@@ -17,7 +17,8 @@ import (
 
 // Store holds the paths and their changes in the tables of Schema, which logindb makes. A path on Legacy
 // counts for 33 days after its last use. They are counted in hours, since a day of the database's time zone
-// can have 25, and in that hour a path that has lapsed would count again.
+// can have 25, and in that hour a path that has lapsed would count again. A use is noted once the noted one
+// is an hour old: by that time EndOldPath tells a session at work from one that has stopped.
 //
 // PoolReadsByKey says that no connection of Pool reads a table in full where it has an index, as in a pool
 // of logindb's OpenPool. Only then what a login or a token request stores goes out with the writes that wait
@@ -35,6 +36,8 @@ var ErrUnknownPath = errors.New("sessionpath: a path is stored that this release
 const (
 	counts           = `(p.path <> 'legacy' or p.used_at > clock_timestamp() - interval '792 hours')`
 	countsAtTheStart = `(p.path <> 'legacy' or p.used_at > now() - interval '792 hours')`
+	renewedAfter     = `interval '1 hour'`
+	holdsTheEnd      = `interval '25 hours'`
 )
 
 const overARowThatCountsAsNone = ` on conflict (session) do update set path = excluded.path, link = excluded.link, set_at = excluded.set_at,
@@ -99,7 +102,7 @@ func (f scanFunc) Scan(into ...any) error { return f(into...) }
 func (s Store) table(name string) string { return pgx.Identifier{s.Schema, name}.Sanitize() }
 
 func (s Store) selectPath(lock string) string {
-	return `select p.path, p.link, coalesce(p.holder, ''), p.programs, p.actor, p.used_at <= clock_timestamp() - interval '1 day'
+	return `select ` + s.pathOfARow() + `, p.link, coalesce(p.holder, ''), p.programs, p.actor, p.used_at <= clock_timestamp() - ` + renewedAfter + `
 		from ` + s.table("session_paths") + ` p where p.session = $1 and ` + counts + lock
 }
 
@@ -112,7 +115,7 @@ func (s Store) storedPath(ctx context.Context, q queryer, session, lock string) 
 		return storedPath{}, false, nil
 	case err != nil:
 		return storedPath{}, false, fmt.Errorf("sessionpath: read the stored path: %w", err)
-	case !p.path.Known():
+	case !p.path.isStored():
 		return p, true, ErrUnknownPath
 	}
 	return p, true, nil
@@ -163,18 +166,20 @@ func withoutARow(newest *RecordedChange) (Path, string, error) {
 }
 
 type rowAndNewestChange struct {
-	row      storedPath
-	found    bool
-	newest   *RecordedChange
-	replaced *Path
+	row          storedPath
+	found        bool
+	newest       *RecordedChange
+	oldPathEnded bool
+	replaced     *Path
 }
 
-func (n rowAndNewestChange) path() (Path, error) {
-	if n.found {
-		return n.row.path, nil
+func (n rowAndNewestChange) held() (now held, link string, err error) {
+	now = held{path: n.row.path, movedBack: n.newest != nil && n.newest.To == Legacy, oldPathEnded: n.oldPathEnded}
+	link = n.row.link
+	if !n.found {
+		now.path, link, err = withoutARow(n.newest)
 	}
-	path, _, err := withoutARow(n.newest)
-	return path, err
+	return now, link, err
 }
 
 func (n rowAndNewestChange) place() *int64 {
@@ -186,8 +191,8 @@ func (n rowAndNewestChange) place() *int64 {
 
 // selectRowAndNewestChange looks up each replaced session by its name: a plan that was kept for a join while the table was small reads every path.
 func (s Store) selectRowAndNewestChange() string {
-	return `select p.session is not null, coalesce(p.path, ''), coalesce(p.link, ''), coalesce(p.holder, ''), p.programs,
-			coalesce(p.actor, false), coalesce(p.used_at <= clock_timestamp() - interval '1 day', false),
+	return `select ` + s.oldPathHasEnded() + `, p.session is not null, coalesce(` + s.pathOfARow() + `, ''), coalesce(p.link, ''), coalesce(p.holder, ''), p.programs,
+			coalesce(p.actor, false), coalesce(p.used_at <= clock_timestamp() - ` + renewedAfter + `, false),
 			coalesce(c.place, 0), coalesce(c.link, ''), coalesce(c.to_path, ''),
 			case when p.session is null then (select stored.path from unnest($3::text[]) with ordinality as replaced (session, place)
 				cross join lateral (select p.path from ` + s.table("session_paths") + ` p where p.session = replaced.session and p.holder = $2
@@ -203,11 +208,11 @@ func (s Store) rowAndNewestChange(ctx context.Context, session, holder string, r
 	var now rowAndNewestChange
 	var newest RecordedChange
 	if err := s.byKey().QueryRow(ctx, s.selectRowAndNewestChange(), session, holder, replaces[:min(len(replaces), ReplacesLimit)]).
-		Scan(&now.found, &now.row.path, &now.row.link, &now.row.holder, &now.row.programs, &now.row.actor, &now.row.usedLongAgo,
+		Scan(&now.oldPathEnded, &now.found, &now.row.path, &now.row.link, &now.row.holder, &now.row.programs, &now.row.actor, &now.row.usedLongAgo,
 			&newest.Place, &newest.Link, &newest.To, &now.replaced); err != nil {
 		return rowAndNewestChange{}, fmt.Errorf("sessionpath: read the stored path, the newest change and the path of a replaced session: %w", err)
 	}
-	if now.found && !now.row.path.Known() {
+	if now.found && !now.row.path.isStored() {
 		return rowAndNewestChange{}, ErrUnknownPath
 	}
 	if newest.Place > 0 {
@@ -236,7 +241,7 @@ func word(path Path) string {
 	switch {
 	case path == "":
 		return StoredNone
-	case !path.Known():
+	case !path.isStored():
 		return StoredUnknown
 	}
 	return string(path)
@@ -263,17 +268,18 @@ func (s Store) Stored(ctx context.Context, rules Rules, l Login) (Standing, erro
 	if err != nil {
 		return Standing{}, err
 	}
-	path, err := now.path()
+	h, _, err := now.held()
 	if err != nil {
 		return Standing{}, err
 	}
-	return rules.standing(l, path, now.place()), nil
+	return rules.standing(l, h, now.place()), nil
 }
 
 // Serves answers what Stored answers, to a listener that is about to serve l's session on Legacy, and
-// keeps a stored Legacy from lapsing: it renews the day of its last use alone. A session without a path
-// gets Legacy where Admit would store Legacy for l. Where Admit would store another path or refuse l, or
-// the hub refuses it before (Login.Refused), nothing is stored, and the answer is StoredNone with TryAgain.
+// keeps a stored Legacy from lapsing: it renews the time of its last use alone. A session without a path
+// gets Legacy where Admit would store Legacy for l, and nothing where the old path has ended for it. Where
+// Admit would store another path or refuse l, or the hub refuses it before (Login.Refused), nothing is
+// stored, and the answer is StoredNone with TryAgain.
 func (s Store) Serves(ctx context.Context, rules Rules, l Login) (Standing, error) {
 	if rules.Offer == Restoring {
 		return s.Stored(ctx, rules, l)
@@ -283,25 +289,26 @@ func (s Store) Serves(ctx context.Context, rules Rules, l Login) (Standing, erro
 		if err != nil {
 			return Standing{}, err
 		}
-		path, err := now.path()
+		h, _, err := now.held()
 		if err != nil {
 			return Standing{}, err
 		}
-		kept := true
+		judged, kept := rules.judge(l, h), true
 		switch {
-		case path == "" && (l.Refused || l.firstPath() != Legacy || rules.judge(l, "").refused != ""):
+		case h.path == "" && h.oldPathEnded && judged.twoSubscribes():
+		case h.path == "" && (l.Refused || judged.first != Legacy || judged.refused != ""):
 			return Standing{Path: StoredNone, Place: now.place(), Problem: TryAgain}, nil
-		case path == "":
-			path = Legacy
-			kept, err = s.storeFirst(ctx, l, path, logindb.NewID(), l.programs())
-		case path == Legacy:
+		case h.path == "":
+			h.path = Legacy
+			kept, err = s.storeFirst(ctx, l, h.path, logindb.NewID(), l.programs())
+		case h.path == Legacy:
 			kept, err = s.note(ctx, l.Session, now.row, "", nil, false, true)
 		}
 		if err != nil {
 			return Standing{}, err
 		}
 		if kept {
-			return rules.standing(l, path, now.place()), nil
+			return rules.standing(l, h, now.place()), nil
 		}
 	}
 }
@@ -322,11 +329,19 @@ func (s Store) Tell(ctx context.Context, rules Rules, r TokenRequest) (Told, err
 	if rules.Offer == Restoring {
 		return Told{Problem: TryAgain}, nil
 	}
-	path, err := now.path()
+	h, _, err := now.held()
 	if err != nil {
 		return Told{}, err
 	}
-	if path == "" {
+	path := h.stands()
+	switch {
+	case h.isOver():
+		told := Told{Place: now.place()}
+		if told.Path, told.Problem = rules.pathWithoutTheOldOne(r.Session, r.Actor, programs, h); told.Path == "" {
+			told.Place = nil
+		}
+		return told, nil
+	case path == "":
 		if path, err = newSessionsPath(rules, r, programs, now.replaced); err != nil {
 			return Told{}, err
 		}
@@ -356,8 +371,8 @@ func (s Store) updateNote() string {
 			holder = case when holder is null or holder like 'service:%' and $3 like 'person:%' then nullif($3, '') else holder end,
 			programs = coalesce($4, programs),
 			actor = actor or $5,
-			used_at = case when $6 and kept.used_at <= clock_timestamp() - interval '1 day' then clock_timestamp() else kept.used_at end
-		from p where session = $1 and link = $2 and ` + counts
+			used_at = case when $6 and kept.used_at <= clock_timestamp() - ` + renewedAfter + ` then clock_timestamp() else kept.used_at end
+		from p where session = $1 and link = $2 and ` + counts + ` and not ($6 and p.path = 'legacy' and ` + s.oldPathHasEnded() + `)`
 }
 
 func (s Store) note(ctx context.Context, session string, stored storedPath, holder string, programs []Path, actor, used bool) (bool, error) {
@@ -396,7 +411,7 @@ func newSessionsPath(rules Rules, r TokenRequest, programs []Path, replaced *Pat
 	switch {
 	case r.AwayFromHub && !r.Actor, !native.ValidNativeSessionID(r.Session), !slices.Contains(canRun(r.Actor, programs), Native):
 		return Legacy, nil
-	case replaced != nil && !replaced.Known():
+	case replaced != nil && !replaced.isStored():
 		return "", ErrUnknownPath
 	case replaced != nil && *replaced == Native || rules.Offers(r.Session) && (r.Actor || rules.NewSessions == Native):
 		return Native, nil
@@ -406,28 +421,37 @@ func newSessionsPath(rules Rules, r TokenRequest, programs []Path, replaced *Pat
 
 const sharedLock = ` and set_config('synchronous_commit', 'off', true) is not null for share`
 
-func (s Store) askForThePath(ctx context.Context, session string) (stored storedPath, found bool, err error) {
+func (s Store) askForThePath(ctx context.Context, session string) (rowAndNewestChange, error) {
 	ctx, end, err := logindb.Ask(ctx)
 	if err != nil {
-		return storedPath{}, false, fmt.Errorf("sessionpath: read the stored path: %w", err)
+		return rowAndNewestChange{}, fmt.Errorf("sessionpath: read the stored path: %w", err)
 	}
 	defer end()
-	stored, found, err = s.storedPath(ctx, s.Pool, session, sharedLock)
-	if err != nil || found {
-		return stored, found, err
+	var now rowAndNewestChange
+	now.row, now.found, err = s.storedPath(ctx, s.Pool, session, sharedLock)
+	if err != nil || now.found && now.row.path != Ended {
+		return now, err
 	}
-	newest, err := s.newestChange(ctx, s.Pool, session)
-	if err != nil {
-		return storedPath{}, false, err
+	var newest RecordedChange
+	if err := s.Pool.QueryRow(ctx, s.selectOldPathAndNewestChange(), session).Scan(&now.oldPathEnded, &newest.Place, &newest.Link, &newest.To); err != nil {
+		return rowAndNewestChange{}, fmt.Errorf("sessionpath: read whether the old path has ended, and the newest change: %w", err)
 	}
-	stored.path, stored.link, err = withoutARow(newest)
-	return stored, false, err
+	if newest.Place > 0 {
+		now.newest = &newest
+	}
+	return now, nil
+}
+
+func (s Store) selectOldPathAndNewestChange() string {
+	return `select ` + s.oldPathHasEnded() + `, coalesce(c.place, 0), coalesce(c.link, ''), coalesce(c.to_path, '')
+		from (select) asked left join lateral (select c.place, c.link, c.to_path from ` + s.table("session_path_changes") + ` c
+			where c.session = $1 order by c.place desc limit 1) c on true`
 }
 
 // PrepareAdmit prepares each statement of Admit on conn, so that a login waits for one answer a
 // statement on it: pgx finds a statement again that was prepared with its text as its name.
 func (s Store) PrepareAdmit(ctx context.Context, conn *pgx.Conn) error {
-	for _, statement := range []string{s.selectPath(sharedLock), s.selectNewestChange(), s.insertPath(), s.updateNote()} {
+	for _, statement := range []string{s.selectPath(sharedLock), s.selectOldPathAndNewestChange(), s.insertPath(), s.updateNote()} {
 		if _, err := conn.Prepare(ctx, statement, statement); err != nil {
 			return fmt.Errorf("sessionpath: prepare the statements of a login: %w", err)
 		}
@@ -436,7 +460,8 @@ func (s Store) PrepareAdmit(ctx context.Context, conn *pgx.Conn) error {
 }
 
 // Admit judges a login by the stored path of its session, and stores the path that its token was
-// told where there is none.
+// told where there is none. A session whose old path has ended and that gets no new one is admitted with
+// nothing stored, so that its program can hear of it.
 //
 // It reads the path in one statement of its own, with a shared lock: the read waits for each change
 // that has its time and is not committed, and no login keeps a lock that the next change waits for.
@@ -451,21 +476,27 @@ func (s Store) Admit(ctx context.Context, rules Rules, l Login) (Admission, *Ref
 	}
 	programs := l.programs()
 	for {
-		stored, found, err := s.askForThePath(ctx, l.Session)
+		now, err := s.askForThePath(ctx, l.Session)
 		if err != nil {
 			return Admission{}, nil, err
 		}
-		path, link := stored.path, stored.link
-		judged := rules.judge(l, path)
-		if judged.refused != "" {
+		h, link, err := now.held()
+		if err != nil {
+			return Admission{}, nil, err
+		}
+		path, judged := h.path, rules.judge(l, h)
+		switch {
+		case judged.refused != "":
 			return Admission{}, &Refused{Code: judged.refused}, nil
+		case h.isOver() && judged.twoSubscribes():
+			return Admission{Path: Native, Link: link, TwoSubscribes: true}, nil, nil
 		}
 		var kept bool
-		if found {
-			kept, err = s.note(ctx, l.Session, stored, l.Holder, programs, l.Actor, true)
+		if now.found && path != Ended {
+			kept, err = s.note(ctx, l.Session, now.row, l.Holder, programs, l.Actor, true)
 		} else {
-			if path == "" {
-				path, link = l.firstPath(), logindb.NewID()
+			if !path.Known() {
+				path, link = judged.first, logindb.NewID()
 			}
 			kept, err = s.storeFirst(ctx, l, path, link, programs)
 		}
@@ -473,14 +504,16 @@ func (s Store) Admit(ctx context.Context, rules Rules, l Login) (Admission, *Ref
 			return Admission{}, nil, err
 		}
 		if kept {
-			return Admission{Path: path, Link: link, TwoSubscribes: judged.problem == ProgramTooOld}, nil, nil
+			return Admission{Path: path, Link: link, TwoSubscribes: judged.twoSubscribes()}, nil, nil
 		}
 	}
 }
 
 func (s Store) insertPath() string {
 	return `insert into ` + s.table("session_paths") + ` as p (session, path, link, set_at, used_at, holder, programs, actor)
-		values ($1, $2, $3, clock_timestamp(), clock_timestamp(), nullif($4, ''), $5, $6)` + overARowThatCountsAsNone
+		select $1::text, $2::text, $3::text, clock_timestamp(), clock_timestamp(), nullif($4::text, ''), $5::text[], $6::boolean
+		where $2::text <> 'legacy' or not ` + s.oldPathHasEnded() + overARowThatCountsAsNone +
+		` or excluded.path = 'native' and ` + s.pathOfARow() + ` = 'ended'`
 }
 
 func (s Store) storeFirst(ctx context.Context, l Login, path Path, link string, programs []Path) (bool, error) {

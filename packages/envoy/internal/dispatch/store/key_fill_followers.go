@@ -3,6 +3,7 @@ package store
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -93,7 +94,7 @@ func (s *Store) fillFollowers(ctx context.Context, fill keyFill, guard *keyFillG
 		case err == nil:
 			place, rows, onePage, tries = reached, size, false, rowTries{}
 			continue
-		case stopsKeyFill(err):
+		case errors.Is(err, ErrKeyFillStrayed):
 			return err
 		case ctx.Err() != nil:
 			return ctx.Err()

@@ -110,15 +110,15 @@ func CarriedBlocks(pairs ...any) []map[string]any {
 	return blocks
 }
 
-func OweBlockGrammar(t *testing.T, database *store.Store, kind, id string) refs.Owed {
+func OweRefsForms(t *testing.T, database *store.Store, kind, id string) refs.Owed {
 	t.Helper()
-	owed := refs.Owed{Queue: refs.BlockGrammarOwed, Kind: kind, ID: id}
+	owed := refs.Owed{Kind: kind, ID: id}
 	if err := database.Pool.QueryRow(context.Background(), `
-		insert into block_grammar_owed (kind, id) values ($1, $2::uuid)
-		on conflict (kind, id) do update set enqueued_at = now()
+		insert into refs_forms_owed (kind, id) values ($1, $2::uuid)
+		on conflict on constraint refs_forms_owed_pkey do update set enqueued_at = now()
 		returning enqueued_at
 	`, kind, id).Scan(&owed.EnqueuedAt); err != nil {
-		t.Fatalf("owe %s %s an index with the block grammar: %v", kind, id, err)
+		t.Fatalf("owe %s %s an index with the reference forms: %v", kind, id, err)
 	}
 	return owed
 }

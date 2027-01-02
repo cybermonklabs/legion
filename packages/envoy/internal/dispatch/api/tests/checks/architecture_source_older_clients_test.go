@@ -35,7 +35,7 @@ func TestArchitectureSourceSingularReadForOlderClients(t *testing.T) {
 	if first.Code != http.StatusOK {
 		t.Fatalf("singular read with two sources: status=%d body=%s", first.Code, first.Body.String())
 	}
-	if got, want := apitest.DecodeStrict[apitest.ArchitectureSourceResponse](t, first).String(), "CORE legion/arch@main enabled=true commit="+apitest.ShaArch+" error=- components=2"; got != want {
+	if got, want := apitest.DecodeStrict[apitest.ArchitectureSourceResponse](t, first).String(), "CORE legion/arch@main commit="+apitest.ShaArch+" error=- components=2"; got != want {
 		t.Fatalf("singular read with two sources = %s, want the first added, %s", got, want)
 	}
 }
@@ -61,11 +61,11 @@ func TestArchitectureSourceSingularSyncForOlderClients(t *testing.T) {
 		want    string
 	}{
 		{"both sources healthy", "", false,
-			"CORE legion/arch@main enabled=true commit=" + apitest.ShaArch + " error=- components=2"},
+			"CORE legion/arch@main commit=" + apitest.ShaArch + " error=- components=2"},
 		{"model error on the second source", "acme/infra", false,
-			`CORE acme/infra@main enabled=true commit=` + apitest.ShaInfra + ` error=broken.md: unknown parent "nowhere" components=1`},
+			`CORE acme/infra@main commit=` + apitest.ShaInfra + ` error=broken.md: unknown parent "nowhere" components=1`},
 		{"access failure on the first source", "legion/arch", true,
-			"CORE legion/arch@main enabled=true commit=" + apitest.ShaArch + " error=the branch does not exist: main on legion/arch components=2"},
+			"CORE legion/arch@main commit=" + apitest.ShaArch + " error=the branch does not exist: main on legion/arch components=2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := apitest.TwoSourceFake()

@@ -332,7 +332,7 @@ func StoredExcerptsOf(ctx context.Context, q store.Queryer, who model.Actor, toK
 func storedExcerptsStatement() string {
 	return `
 		select r.from_id, coalesce(r.excerpt_block_id, ''), r.excerpt_text from refs r
-		join artifacts a on a.id = r.from_id::uuid
+		cross join lateral ` + store.RowByKey(`artifacts`, `a`, `id`, store.CanonicalUUID(`r.from_id`)) + `
 		where r.to_kind = (select $1::text) and r.to_id = (select $2::text) and r.from_kind = 'artifact'
 		  and r.from_id = any($4)
 		  and r.excerpt_text is not null and r.excerpt_version is not null
@@ -517,24 +517,6 @@ func OweExcerpts(b *store.WriteBatch, fromID string, version int) {
 		select pg_notify('dispatch_excerpts_owed', '')
 		where `+documentHoldsMention("$1")+`
 	`, fromID, version)
-	})
-}
-
-func ClearExcerpts(b *store.WriteBatch, fromID string) {
-	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
-		b.QueueLockWait("lock the reference excerpts of "+fromID, `
-		select 1 from refs where from_kind = 'artifact' and from_id = $1
-		order by to_kind, to_id
-		for no key update
-	`, fromID)
-		b.Queue("mark the reference excerpts of "+fromID+" owed", `
-		with owed as (
-			update refs set excerpt_version = null
-			where from_kind = 'artifact' and from_id = $1 and excerpt_version is not null
-		)
-		select pg_notify('dispatch_excerpts_owed', '')
-		where exists (select 1 from refs where from_kind = 'artifact' and from_id = $1)
-	`, fromID)
 	})
 }
 

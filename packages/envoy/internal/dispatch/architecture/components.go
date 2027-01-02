@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -70,31 +71,73 @@ func (i *Importer) project(
 	if err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("encode architecture snapshot: %w", err)
 	}
-	tx, err := i.store.Pool.Begin(ctx)
-	if err != nil {
-		return model.ArchitectureSource{}, fmt.Errorf("begin architecture import: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	if err := store.LockOwner(ctx, tx, store.ProjectOwner(source.Project)); err != nil {
-		return model.ArchitectureSource{}, fmt.Errorf("lock the project of an architecture import: %w", err)
-	}
-	locked, repos, moved, err := lockProjectSources(ctx, tx, source, claim)
+	var updated model.ArchitectureSource
+	var moved, changed, mapMoved, mapAdded bool
+	var event model.Event
+	err = i.store.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "architecture-sync", Subject: source.Project, Hold: -1,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+			if err := store.LockOwner(ctx, tx, store.ProjectOwner(source.Project)); err != nil {
+				return fmt.Errorf("lock the project of an architecture import: %w", err)
+			}
+			var locked lockedSource
+			var repos map[int64]string
+			if locked, repos, moved, err = lockProjectSources(ctx, tx, source, claim); err != nil {
+				return err
+			}
+			i.runAfterSourcesLocked(tx)
+			if moved {
+				return nil
+			}
+			if locked.fenced {
+				return errFenced
+			}
+			if err := heldElsewhere(ctx, tx, source.ArchitectureSource, repos, parsed); err != nil {
+				return err
+			}
+			if changed = locked.lastCommit == nil || *locked.lastCommit != commit || locked.lastError != nil; !changed {
+				return nil
+			}
+			return events.LockProjectRows(ctx, tx, source.Project)
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			if moved {
+				return tx.Rollback(ctx)
+			}
+			if updated, err = storeProjection(ctx, tx, source, commit, treeSHA, encoded, parsed, claim); err != nil {
+				return err
+			}
+			if mapMoved, mapAdded, err = writeCIChecksMap(ctx, tx, mapWrite); err != nil || !changed {
+				return err
+			}
+			event, err = i.events.Append(ctx, tx, model.ArchitectureSynced.New(model.Event{ProjectKey: &source.Project}, SystemActor,
+				model.ArchitectureSyncedEventPayload{Repo: source.Repo, Branch: source.Branch, Commit: commit, Components: len(parsed.Components)}))
+			if err != nil {
+				return fmt.Errorf("append architecture.synced: %w", err)
+			}
+			return nil
+		},
+	})
 	if err != nil {
 		return model.ArchitectureSource{}, err
 	}
-	i.runAfterSourcesLocked(tx)
 	if moved {
-		return i.abortMoved(ctx, tx, source.ArchitectureSource)
+		return i.abortMoved(ctx, source.ArchitectureSource)
 	}
-	if locked.fenced {
-		return model.ArchitectureSource{}, errFenced
+	committed := i.events.CommitReturned()
+	claim.stored, claim.answered = true, true
+	logStoredCIChecksMap(mapWrite, mapMoved, mapAdded)
+	if changed {
+		i.events.PublishAt(committed, event)
+		flight.eventID = event.ID
 	}
-	if err := heldElsewhere(ctx, tx, source.ArchitectureSource, repos, parsed); err != nil {
-		return model.ArchitectureSource{}, err
-	}
+	i.storeComponentTrees(ctx, source.Project, parsed)
+	return updated, nil
+}
 
+func storeProjection(ctx context.Context, tx pgx.Tx, source loadedSource, commit, treeSHA string, encoded []byte, parsed notes.Model, claim *readClaim) (model.ArchitectureSource, error) {
 	var snapshotID int64
-	err = tx.QueryRow(ctx, `
+	err := tx.QueryRow(ctx, `
 		insert into architecture_snapshots (project_key, commit, files)
 		values ($1, $2, $3)
 		on conflict (project_key, commit) do nothing
@@ -109,7 +152,12 @@ func (i *Importer) project(
 		return model.ArchitectureSource{}, fmt.Errorf("record architecture snapshot: %w", err)
 	}
 
-	if _, err := tx.Exec(ctx, `delete from components where project_key = $1 and source_id = $2`, source.Project, source.ID); err != nil {
+	ids := make([]string, 0, len(parsed.Components))
+	for _, component := range parsed.Components {
+		ids = append(ids, component.ID)
+	}
+	if _, err := tx.Exec(ctx, `delete from components where project_key = $1 and source_id = $2 and id <> all($3)`,
+		source.Project, source.ID, ids); err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("retire previous components: %w", err)
 	}
 	components := &pgx.Batch{}
@@ -123,9 +171,17 @@ func (i *Importer) project(
 			paths = []string{}
 		}
 		components.Queue(`
-			insert into components (project_key, id, title, prose, parent, external, paths, snapshot_id, source_id)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-		`, source.Project, component.ID, component.Title, component.Prose, parent, component.External, paths, snapshotID, source.ID)
+			insert into components as held (project_key, id, title, prose, parent, external, paths, snapshot_id, source_id,
+			    made_at, changed_at, digest)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, now(), now(), $10)
+			on conflict (project_key, id) do update
+			set title = excluded.title, prose = excluded.prose, parent = excluded.parent, external = excluded.external,
+			    paths = excluded.paths, snapshot_id = excluded.snapshot_id, source_id = excluded.source_id,
+			    digest = excluded.digest,
+			    changed_at = case when held.digest is null or held.digest = excluded.digest then held.changed_at
+			        else excluded.changed_at end
+		`, source.Project, component.ID, component.Title, component.Prose, parent, component.External, paths, snapshotID, source.ID,
+			componentDigest(component))
 	}
 	if err := execBatch(ctx, tx, components, "project component", func(index int) string {
 		return parsed.Components[index].ID
@@ -133,23 +189,30 @@ func (i *Importer) project(
 		return model.ArchitectureSource{}, err
 	}
 	dependencies := &pgx.Batch{}
-	var edges [][2]string
+	var from, to []string
 	for _, component := range parsed.Components {
 		for _, dependency := range component.DependsOn {
 			dependencies.Queue(`
-				insert into component_depends (project_key, from_id, to_id, kind)
+				insert into component_depends as held (project_key, from_id, to_id, kind)
 				values ($1, $2, $3, $4)
-				on conflict do nothing
+				on conflict (project_key, from_id, to_id) do update
+				set kind = excluded.kind
+				where held.kind is distinct from excluded.kind
 			`, source.Project, component.ID, dependency.ID, string(dependency.Kind))
-			edges = append(edges, [2]string{component.ID, dependency.ID})
+			from, to = append(from, component.ID), append(to, dependency.ID)
 		}
 	}
-	if err := execBatch(ctx, tx, dependencies, "project dependency", func(index int) string {
-		return edges[index][0] + " -> " + edges[index][1]
-	}); err != nil {
-		return model.ArchitectureSource{}, err
+	if _, err := tx.Exec(ctx, `
+		delete from component_depends held
+		where held.project_key = $1 and held.from_id = any($2)
+		  and not exists (select 1 from unnest($3::text[], $4::text[]) as named(from_id, to_id)
+		      where named.from_id = held.from_id and named.to_id = held.to_id)
+	`, source.Project, ids, from, to); err != nil {
+		return model.ArchitectureSource{}, fmt.Errorf("retire previous dependencies: %w", err)
 	}
-	if err := recordComponentFacts(ctx, tx, source.Project, parsed); err != nil {
+	if err := execBatch(ctx, tx, dependencies, "project dependency", func(index int) string {
+		return from[index] + " -> " + to[index]
+	}); err != nil {
 		return model.ArchitectureSource{}, err
 	}
 
@@ -168,31 +231,6 @@ func (i *Importer) project(
 	if err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("record architecture sync: %w", err)
 	}
-	mapMoved, mapAdded, err := writeCIChecksMap(ctx, tx, mapWrite)
-	if err != nil {
-		return model.ArchitectureSource{}, err
-	}
-
-	changed := locked.lastCommit == nil || *locked.lastCommit != commit || locked.lastError != nil
-	var event model.Event
-	if changed {
-		event, err = i.events.Append(ctx, tx, model.ArchitectureSynced.New(model.Event{ProjectKey: &source.Project}, SystemActor,
-			model.ArchitectureSyncedEventPayload{Repo: source.Repo, Branch: source.Branch, Commit: commit, Components: len(parsed.Components)}))
-		if err != nil {
-			return model.ArchitectureSource{}, fmt.Errorf("append architecture.synced: %w", err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return model.ArchitectureSource{}, fmt.Errorf("commit architecture import: %w", err)
-	}
-	committed := i.events.CommitReturned()
-	claim.stored, claim.answered = true, true
-	logStoredCIChecksMap(mapWrite, mapMoved, mapAdded)
-	if changed {
-		i.events.PublishAt(committed, event)
-		flight.eventID = event.ID
-	}
-	i.storeComponentTrees(ctx, source.Project, parsed)
 	return updated, nil
 }
 
@@ -222,37 +260,6 @@ func proseLineFeeds(components []notes.Component) []notes.Component {
 		out[index].Prose = prose
 	}
 	return out
-}
-
-func recordComponentFacts(ctx context.Context, tx pgx.Tx, project string, parsed notes.Model) error {
-	facts := &pgx.Batch{}
-	for _, component := range parsed.Components {
-		facts.Queue(`
-			insert into component_facts (project_key, id, made_at, changed_at, digest)
-			values ($1, $2, now(), now(), $3)
-			on conflict (project_key, id) do update
-			set digest = excluded.digest,
-			    changed_at = case when component_facts.digest is null then component_facts.changed_at else excluded.changed_at end
-			where component_facts.digest is distinct from excluded.digest
-		`, project, component.ID, componentDigest(component))
-	}
-	if err := execBatch(ctx, tx, facts, "record the facts of component", func(index int) string {
-		return parsed.Components[index].ID
-	}); err != nil {
-		return err
-	}
-	return DeleteOrphanComponentFacts(ctx, tx, project)
-}
-
-func DeleteOrphanComponentFacts(ctx context.Context, tx pgx.Tx, project string) error {
-	if _, err := tx.Exec(ctx, `
-		delete from component_facts f
-		where f.project_key = $1
-		  and not exists (select 1 from components c where c.project_key = f.project_key and c.id = f.id)
-	`, project); err != nil {
-		return fmt.Errorf("delete the facts of retired components: %w", err)
-	}
-	return nil
 }
 
 func componentDigest(component notes.Component) string {

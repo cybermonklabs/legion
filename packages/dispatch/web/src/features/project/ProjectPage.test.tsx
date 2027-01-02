@@ -1194,7 +1194,7 @@ const keptAdd: KeptChange = {
 const keptRemove: KeptChange = {
   change: "Remove",
   person: "guest@example.com",
-  refusal: { code: "MACHINE_LOGIN_APPROVAL_IN_FLIGHT", error: "an approval is being sent" },
+  refusal: { code: "PROJECT_OWNER_REQUIRED", error: "only the owner does that", status: 403 },
   reversed: "PUT guest@example.com",
   saved: [],
 };
@@ -1519,38 +1519,11 @@ test("the new owner is chosen from the people who have signed in, and the transf
   }
 });
 
-test("a person is not removed while Dispatch is sending their machine-login approval", async () => {
-  answerRequests(
-    http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
-    http.delete("/api/v2/projects/CORE/access/persons/:email", () =>
-      Response.json(
-        {
-          code: "MACHINE_LOGIN_APPROVAL_IN_FLIGHT",
-          error: "store: another holder has the person's machine-login approval lock",
-        },
-        { status: 409 }
-      )
-    )
-  );
-  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
-  try {
-    const remove = await screen.findByRole("button", { name: "Remove guest@example.com" });
-    await userEvent.setup().click(remove);
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Dispatch is still sending an approval for this person. Try again in a moment."
-    );
-    expect(remove).toBeInTheDocument();
-  } finally {
-    page.restore();
-  }
-});
-
 const coreSource: ArchitectureSource = {
   branch: "main",
   components: 0,
   created_at: "2026-09-10T00:00:00Z",
   created_by: { id: "alice", kind: "user" },
-  enabled: true,
   last_commit: null,
   last_error: null,
   last_sync_at: null,

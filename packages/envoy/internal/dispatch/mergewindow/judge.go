@@ -139,7 +139,7 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 				unanswered = true
 			}
 		case answer.Verdict == conflicts.VerdictConflict:
-			if w.inFlight(q.q) || (w.holder(q.q) || w.runningHolder(q.q)) && q.byRank && w.outranks(q.q, ranks) {
+			if w.inFlight(q.q) || w.holder(q.q) && q.byRank && w.outranks(q.q, ranks) {
 				if !w.s.GiveWay {
 					holders = append(holders, Holder{Number: other.Number, Layer: x.Number, Files: slices.Clone(answer.Files), FileCount: max(answer.FileCount, len(answer.Files))})
 				}
@@ -183,7 +183,7 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 }
 
 func (w *window) holdStands(i int) bool {
-	if len(w.chain[i]) == 0 || len(w.atHead[w.prs[i].Head]) != 1 {
+	if len(w.chain[i]) == 0 || slices.ContainsFunc(w.atHead[w.prs[i].Head], func(j int) bool { return j != i && !w.readDraft(j) }) {
 		return false
 	}
 	for u := range w.prs {
@@ -438,8 +438,23 @@ func (w *window) combineHead(head string, members []int, own []judgement, tops [
 // merged in, whatever the unread fact says. Only the published verdict changes; the head's judgement, the replay and the queue cap's admissions keep Not judged.
 func (w *window) render(h headJudgement) HeadVerdict {
 	verdict := HeadVerdict{Head: h.head, Conclusion: "success", Kept: h.kept, PullRequests: make([]PullRequestVerdict, len(h.members)), Rank: w.postRank(h.members)}
+	var topConfirmed []Holder
+	var topAsked map[string]int
+	for _, k := range h.tops {
+		for _, c := range h.judged[k].confirmed {
+			if !slices.ContainsFunc(topConfirmed, func(o Holder) bool { return o.Number == c.Number && w.headOfNumber(o.Layer) == w.headOfNumber(c.Layer) }) {
+				topConfirmed = append(topConfirmed, c)
+			}
+		}
+		if len(h.judged[k].confirmed) > 0 {
+			topAsked = mergeAsked(topAsked, h.judged[k].asked)
+		}
+	}
 	for k, i := range h.members {
 		j := h.judged[k]
+		if len(topConfirmed) > 0 && j.kind == NotJudged && len(j.confirmed) == 0 && !h.baseSettled[k] && w.draft(i) && !slices.Contains(h.tops, k) {
+			j.confirmed, j.asked = topConfirmed, mergeAsked(mergeAsked(nil, j.asked), topAsked)
+		}
 		published := j.kind == NotJudged && len(j.confirmed) == 0 && h.baseSettled[k]
 		w.runBeforePublishBaseSettled(&published)
 		if published {

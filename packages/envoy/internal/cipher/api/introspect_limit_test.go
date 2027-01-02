@@ -21,11 +21,11 @@ const isolationID = "00000000-0000-4000-8000-000000000000"
 
 type bucketIsolationRow struct {
 	method, pattern, query, body, contentType string
-	introspection, page                       bool
+	introspection, sessionPath, page          bool
 }
 
 func bucketIsolationRows() []bucketIsolationRow {
-	return []bucketIsolationRow{
+	rows := []bucketIsolationRow{
 		{method: "POST", pattern: "/v1/oauth/introspect", body: "token=unknown", contentType: "application/x-www-form-urlencoded", introspection: true},
 		{method: "POST", pattern: "/v1/oauth/introspect/batch", body: `{"tokens":["unknown"]}`, introspection: true},
 		{method: "POST", pattern: "/v1/oauth/revoke", body: "token=unknown", contentType: "application/x-www-form-urlencoded"},
@@ -58,15 +58,22 @@ func bucketIsolationRows() []bucketIsolationRow {
 		{method: "PUT", pattern: "/v1/nats-hold/cutover", body: `{}`},
 		{method: "GET", pattern: "/v1/nats-hold/cutover"},
 		{method: "POST", pattern: "/v1/nats/ends", body: `{}`},
-		{method: "GET", pattern: "/v1/nats/sessions/{session}/path"},
-		{method: "PUT", pattern: "/v1/nats/sessions/{session}/path", body: `{}`},
-		{method: "GET", pattern: "/v1/nats/sessions"},
+		{method: "GET", pattern: "/v1/nats/sessions/{session}/path", sessionPath: true},
+		{method: "PUT", pattern: "/v1/nats/sessions/{session}/path", body: `{}`, sessionPath: true},
+		{method: "GET", pattern: "/v1/nats/sessions", sessionPath: true},
 		{method: "GET", pattern: "/approve/{record}", page: true},
 		{method: "POST", pattern: "/approve", page: true},
 		{method: "GET", pattern: "/signin/callback", page: true},
 		{method: "POST", pattern: "/signin/logout", page: true},
 		{method: "GET", pattern: "/signin/status"},
 	}
+	path := slices.IndexFunc(rows, func(row bucketIsolationRow) bool {
+		return row.method == http.MethodPut && row.pattern == "/v1/nats/sessions/{session}/path"
+	})
+	end, resume := rows[path], rows[path]
+	end.method, end.pattern = http.MethodPost, "/v1/nats/sessions/{session}/end"
+	resume.pattern = "/v1/nats/old-path"
+	return append(rows, end, resume)
 }
 
 func (row bucketIsolationRow) call(t *testing.T, ts *testServer, client *http.Client, address string) answered {
@@ -158,6 +165,12 @@ func TestEveryAccountAndPageRouteHasABucketIsolationRow(t *testing.T) {
 				}
 				return
 			}
+			if row.sessionPath {
+				if got.status == http.StatusTooManyRequests {
+					t.Fatalf("a session path's route after the account drain = %d %s, want an answer of its own", got.status, got.body)
+				}
+				return
+			}
 			if got.status != http.StatusTooManyRequests || got.header.Get("Retry-After") != "3600" {
 				t.Fatalf("after the account drain = %d Retry-After=%q %s, want 429 with Retry-After 3600", got.status, got.header.Get("Retry-After"), got.body)
 			}
@@ -241,6 +254,7 @@ func TestTheIntrospectionBucketIs2800ASecondBurst22400(t *testing.T) {
 	}{
 		{"introspection", api.DefaultIntrospectionLimit, 22400, 2800},
 		{"account", api.DefaultAccountLimit, 200, 50},
+		{"session path", api.DefaultSessionPathLimit, 1000, 500},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			bucket := ratelimit.NewKeyed(row.limit)

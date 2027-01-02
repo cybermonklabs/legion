@@ -56,7 +56,7 @@ func TestReplacementTaskStartsAfterARecordedWorkerExit(t *testing.T) {
 			t.Run(change+"/"+end, func(t *testing.T) {
 				t.Parallel()
 				r := newBacklogReopenRigOn(t, false, scratchDispatchOptions{github: blockersGitHubWithDelivery(t, true)})
-				dispatchCallAs(t, r.board.base, http.MethodPatch, "/api/v1/issues/"+r.issue, map[string]string{"repo": before}, nil, asPerson)
+				dispatchCallAs(t, r.board.base, http.MethodPatch, "/api/v2/issues/"+r.issue, map[string]string{"repo": before}, nil, asPerson)
 				st, sup := r.w.bootStore, r.w.outbox.supervisor
 				sup.deps.TaskClaim = st.HasTaskClaim
 				r.reconcile("to take the old task")
@@ -103,7 +103,7 @@ func TestReplacementTaskStartsAfterARecordedWorkerExit(t *testing.T) {
 				}
 				wantRepo := after
 				if change == "repository correction" {
-					dispatchCallAs(t, r.board.base, http.MethodPatch, "/api/v1/issues/"+r.issue, map[string]string{"repo": after}, nil, asPerson)
+					dispatchCallAs(t, r.board.base, http.MethodPatch, "/api/v2/issues/"+r.issue, map[string]string{"repo": after}, nil, asPerson)
 				} else {
 					wantRepo = before
 					closed, err := r.client.CloseTaskRelease(r.ctx, r.issue, slot.Key,
@@ -670,18 +670,18 @@ func newBacklogReopenRigOn(t *testing.T, child bool, options scratchDispatchOpti
 	board := startScratchDispatchOn(t, options)
 	dispatchCallAs(t, board.base, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": project, "name": "Backlog reopen proof"}, nil, asPerson)
-	created := map[string]any{"project": project, "title": "Started task", "labels": []string{"legion"}}
+	created := map[string]any{"project": project, "title": "Started task", "labels": []string{"legion"}, "force": true}
 	var parent scratchIssue
 	if child {
-		dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/issues",
-			map[string]any{"project": project, "title": "Parent", "labels": []string{"legion"}}, &parent, asPerson)
-		dispatchCallAs(t, board.base, http.MethodPatch, "/api/v1/issues/"+parent.Key,
+		dispatchCallAs(t, board.base, http.MethodPost, "/api/v2/issues",
+			map[string]any{"project": project, "title": "Parent", "labels": []string{"legion"}, "force": true}, &parent, asPerson)
+		dispatchCallAs(t, board.base, http.MethodPatch, "/api/v2/issues/"+parent.Key,
 			map[string]string{"status": "in_progress"}, nil, asPerson)
-		created = map[string]any{"project": project, "title": "Started task", "parent": parent.Key}
+		created = map[string]any{"project": project, "title": "Started task", "parent": parent.Key, "force": true}
 	}
 	var issue scratchIssue
-	dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/issues", created, &issue, asPerson)
-	dispatchCallAs(t, board.base, http.MethodPatch, "/api/v1/issues/"+issue.Key,
+	dispatchCallAs(t, board.base, http.MethodPost, "/api/v2/issues", created, &issue, asPerson)
+	dispatchCallAs(t, board.base, http.MethodPatch, "/api/v2/issues/"+issue.Key,
 		map[string]string{"status": "in_progress"}, nil, asPerson)
 	cfg := config.Config{Project: project, DispatchURL: board.base, DispatchTokenBroker: true}
 	identity := sharedScratchBroker().withDaemonIdentity(nil)
@@ -806,7 +806,7 @@ func (r *backlogReopenRig) patch(fields map[string]string) intake.IssueHint {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	dispatchCallAs(r.t, r.board.base, http.MethodPatch, "/api/v1/issues/"+r.issue, fields, nil, asPerson)
+	dispatchCallAs(r.t, r.board.base, http.MethodPatch, "/api/v2/issues/"+r.issue, fields, nil, asPerson)
 	events, err := r.client.EventsAfter(r.ctx, r.issue, before.LastSeq)
 	if err != nil {
 		r.t.Fatal(err)
@@ -1261,12 +1261,12 @@ func TestAnUnlabeledChildsClosedTaskOpensOnlyAfterAStopSinceItsStart(t *testing.
 				r.move("todo")
 			}
 			if row.removeLabel {
-				dispatchCallAs(t, r.board.base, http.MethodPatch, "/api/v1/issues/"+r.issue,
+				dispatchCallAs(t, r.board.base, http.MethodPatch, "/api/v2/issues/"+r.issue,
 					map[string]any{"labels": []string{dispatch.LegionLabel}}, nil, asPerson)
 				if labeled, _ := r.read(); !labeled.Labeled {
 					t.Fatal("premise: the child did not get the legion label")
 				}
-				dispatchCallAs(t, r.board.base, http.MethodPatch, "/api/v1/issues/"+r.issue,
+				dispatchCallAs(t, r.board.base, http.MethodPatch, "/api/v2/issues/"+r.issue,
 					map[string]any{"labels": []string{}}, nil, asPerson)
 				if unlabeled, _ := r.read(); unlabeled.Labeled || unlabeled.Parent == nil {
 					t.Fatal("premise: the child must lose the label and keep its parent")

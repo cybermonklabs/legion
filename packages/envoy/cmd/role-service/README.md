@@ -331,10 +331,10 @@ A record serves for 10 seconds from the moment its read was sent.
 
 - While both buckets are gone and a group is on the service, start no listener again and roll none out: a listener that starts then finds a hub without a role service, and serves every role itself.
 
-- A Dispatch has to ask this service itself before a group moves.
+- A Dispatch has to ask this service itself before a group moves, which takes two settings together.
   `DISPATCH_ROLE_DELIVERY=service` makes it send its comments, messages and events for a role here.
-  Its question who holds a role still goes to a listener.
-  At a listener it hears "try again" for a role that the listener does not serve, which counts under the cause `dispatch_through_listener`.
+  `DISPATCH_SESSION_DELIVERY=envoy` beside it makes it ask here too who holds a role.
+  Without the second it asks a listener, where it hears "try again" for a role that the listener does not serve, which counts under the cause `dispatch_through_listener`.
   The listener's list of all sessions answers Dispatch as before, with the roles that the listener serves.
 
 - `keep: false`, `keep_for` and a claim's `if_claim_revision` have no meaning here: for a role of this service the listener refuses them with `400` and names the field.
@@ -541,12 +541,12 @@ For a message that it forwards, the listener logs `listener role send does not w
 ## Calls of a role's holder
 
 Beside the sends, the service answers `claim`, `read`, `catchup`, `receipt`, `refuse` and `release` on `envoy.roles.v1.<call>.session.<session>.<context>`, `read` from a daemon and from Dispatch too, `holders` from Dispatch, and `successors` from a listener and from `catchup`.
-Neither of the last two hears an answer to `successors` yet:
+A listener of every project hears `successors` under the reply prefix of its other calls, `_INBOX_envoy.listener.<machine id>.roles.<context>`.
+A listener of some projects may not ask, and gets no answer: the answer names sessions of other projects.
+On a hub `catchup` hears no answer to `successors` yet: the service answers it under `_INBOX_envoy.catchup.<identity>.roles.` alone, since `catchup` keeps other inboxes beside that one, and no grant lets the service publish there.
 
-- A listener: the answer names sessions of any project, and an edge listener too hears what the service publishes under its `_INBOX_envoy.listener.<machine id>.roles.`.
-  So the service gives no listener an answer.
-
-- `catchup`: the service answers under `_INBOX_envoy.catchup.<identity>.roles.` alone, since `catchup` keeps other inboxes beside that one, and no grant lets the service publish there.
+A `successors` request of the kind `chain` names every session that the asked one replaced, and one of the kind `replaced_by` every session that replaced it, each directly or through another.
+Two sessions can each take a role of one session, so the second answer can part into branches, and its rows name both.
 
 The requests and the answers are in `packages/envoy/listenerwire/native` (`role_calls.go`, `leaseread.go` and `role_chain.go`).
 Each call states the caller's scope in the header `Envoy-Role-Authority`.
@@ -575,7 +575,7 @@ Where a listener calls for a session, the scope never holds the word, and the se
 
 ### Calls that a listener passes on
 
-A listener passes on a send, a `claim`, a `release` and a `read` for a caller of its own, and asks for `holders` in its own name, each on `envoy.roles.v1.<call>.listener.<machine id>.<context>`.
+A listener passes on a send, a `claim`, a `release` and a `read` for a caller of its own, reads, confirms and refuses with `catchup`, `receipt` and `refuse` the mail of a role that a session of its own holds, and asks for `holders` in its own name, each on `envoy.roles.v1.<call>.listener.<machine id>.<context>`.
 Its authority holds its own scope, the `ceiling`, and the caller for whom it calls, `delegated`.
 Such a caller is served as when it calls itself, but for these points:
 
@@ -590,11 +590,17 @@ Such a caller is served as when it calls itself, but for these points:
   Another session that asks through the same listener hears `no_lease` of such a holder.
   With no `delegated` the `read` sees the public projects alone.
 
+- A `catchup`, a `receipt` and a `refuse` need a session in `delegated` too, and hear `unavailable` without one, with an error in the log.
+  Behind a listener of some projects, a page holds nothing of any other project: the service cuts that out of a Dispatch event, also where no project is private and where the caller itself may see it.
+
+- Once a session has claimed its role at the service by itself, its listener's `catchup`, `refuse` and `release` hear `superseded`, though the epoch is still the same: an older client of the session could refuse what the newer one takes, or give up its role.
+  A late `receipt` of the listener still counts, since the older client has handled that message.
+
 - Behind a listener of some projects, the next session of a process keeps the role as elsewhere, but the service writes no record that it took its predecessor's place, since it cannot know whether the two belong to those projects.
   A claim of the same person on another way counts as another person's.
   So such an agent gets its predecessor's direct mail from the listener alone.
 
-- A session that claims through a listener gets no push for its mail.
+- A session that claims through a listener gets no push for its mail, and neither does the listener.
 
 - A caller whom nobody verified (`on_behalf_of` is `unverified`) never counts as the same person as another one, so its session follows no other session in a role.
 
@@ -708,6 +714,14 @@ Where the leader names an older one, every act on that role hears `unavailable`,
 After a loss of the whole bucket ("When one store is lost"), each role that a process has seen in the old one is `unavailable` until the loss is noted.
 A process that has just started has seen nothing, and believes what the leader names.
 So does one that could not follow the leases for 50 minutes, since a role can have been released and its lease deleted by then.
+
+The list of holders, the minute pass and the hourly clean-up find the leases in a copy that follows the bucket.
+Where a server cannot load a newer lease, it can bring that copy the later ones and say nothing of the gap.
+The list then names the role's former holder until the service reads the whole bucket again, a minute after the last time.
+From then on it names the newest holder, or calls the role's lease unreadable where the leader cannot read it.
+While the server still cannot load the lease, each of these reads takes at least 10 seconds.
+Meanwhile the list is `unavailable`, and a minute pass is not whole.
+A claim, a release and a send never use the copy.
 
 ### An older record of a group
 

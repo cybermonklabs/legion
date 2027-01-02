@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/reasoncheck"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
@@ -96,7 +97,7 @@ func writeProfileRefusal(w http.ResponseWriter, err error) bool {
 
 // projectAccessUnavailable is the one sentence a session reads for a 503
 // PROJECT_ACCESS_UNAVAILABLE. It names no project: what the K3 client answered names the tag's
-// project key ("dispatch answered /api/v2/projects/PRIV/membership 503"), and the broker names no
+// project key ("dispatch answered /api/internal/projects/PRIV/membership 503"), and the broker names no
 // project to a session, so that text goes to the broker's log alone
 // (writeProjectAccessUnavailable).
 const projectAccessUnavailable = "the broker could not ask Dispatch about the project of a requested secret, so nothing was decided or released; ask again once Dispatch answers"
@@ -291,6 +292,14 @@ type createRequestResponse struct {
 // the body: a session may only ever request secrets for itself. The request object itself (not
 // this handler) names the secrets, the reason, and — implicitly, via the policy — the approver.
 //
+// A reason in which the credential detector finds something that looks like a credential is 400
+// REASON_HOLDS_CREDENTIAL with one fixed message, before the request, its record, its request
+// object's jti or any other row is written, and before anything is read from Dispatch, shown on
+// the approval page or reused (reasoncheck.Check). Authentication (sessionAuth) has already
+// recorded the jti of the call's Proof header, as on every session route, and that row holds
+// nothing of the reason. The answer and its refusal line hold no part, length or position of the
+// reason. The session removes it and sends a new request.
+//
 // A google-session secret is checked before any row is written. One this deployment cannot sign for
 // is 502 MINT_FAILED, as at a release: its one line is requests.MintFailedMessage, which the check
 // wrote, and the answer names the secret and never its stored value or a key version. A request
@@ -298,6 +307,8 @@ type createRequestResponse struct {
 // counted cancelled, as a release is.
 func (s *server) createRequest(w http.ResponseWriter, r *http.Request, principal requests.SessionPrincipal) {
 	var body createRequestBody
+	// arch: receives id=agent-broker-access at="Secrets broker"
+	// arch: receives id=dispatch-broker-github at="Secrets broker"
 	if !readJSON(w, r, &body, "INVALID_REQUEST") {
 		return
 	}
@@ -339,6 +350,9 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, principal
 		return
 	case errors.Is(err, record.ErrRequestInvalid):
 		writeError(w, http.StatusBadRequest, "REQUEST_INVALID", err.Error())
+		return
+	case errors.Is(err, reasoncheck.ErrSuspectedCredential):
+		writeError(w, http.StatusBadRequest, "REASON_HOLDS_CREDENTIAL", err.Error())
 		return
 	case errors.Is(err, requests.ErrMixedApprovers):
 		writeError(w, http.StatusBadRequest, "MIXED_APPROVERS", err.Error())

@@ -92,7 +92,6 @@ func CallerRequests(t *testing.T, mounts []CallerMount) map[string]CallerRequest
 	if build, ok := requests[CallerAgentMark]; ok {
 		requests[CallerAgentMark] = func(t *testing.T, w *CallerWorld, m CallerMount) func(t *testing.T) CallerBuilt {
 			made := build(t, w, m)
-			takeBackFilledPairs(t, w)
 			return func(t *testing.T) CallerBuilt {
 				w.Tour.Project(t)
 				built := made(t)
@@ -188,13 +187,6 @@ func (w *CallerWorld) HoldParentArchitect(t *testing.T, child, session string) {
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("replace the architect holder of %s: %v", parent, err)
-	}
-}
-
-func (w *CallerWorld) reopenPrivacyPreparation(t *testing.T, project string) {
-	t.Helper()
-	if _, err := w.Database.Pool.Exec(context.Background(), `delete from project_privacy_preparations where project_key = $1 and state = 'committed'`, project); err != nil {
-		t.Fatalf("take back each switch to private that closed the preparation of %s: %v", project, err)
 	}
 }
 

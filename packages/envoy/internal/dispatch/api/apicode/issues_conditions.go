@@ -123,16 +123,14 @@ var (
 	// AdmissionCheckUnfenced is an issue patch that sends check_admission without expected_sequence.
 	AdmissionCheckUnfenced = Condition{"issue admission check without an expected sequence"}
 	// WriteIDCarried is a marked status write whose write_id an event already carries, on that
-	// issue or another: the unique key of event_write_ids, or the unique index events_write_id where
-	// the database has it, which the write's own transaction meets, refuses it, so the transaction
-	// writes no event.
+	// issue or another: the unique index events_write_id refuses the event, so the transaction
+	// writes none.
 	WriteIDCarried = Condition{"marked status write whose uuid an event already carries"}
 	// RankInvalid is a rank a write refuses: an issue's rank, or a priority's, naming no neighbour
 	// or one it cannot land beside.
 	RankInvalid = Condition{"rank invalid"}
-	// RankPlacementContended is a board move refused with nothing applied: one between equal
-	// neighbours while a process of an earlier release serves, or any move whose placement changed
-	// three times under it (apicode.RankContended).
+	// RankPlacementContended is a board move refused with nothing applied, because its placement
+	// changed three times under it (apicode.RankContended).
 	RankPlacementContended = Condition{"rank placement contended"}
 	IssueRouteInvalid      = Condition{"issue route invalid"}
 	AdvancesFilterInvalid  = Condition{"advances filter invalid"}

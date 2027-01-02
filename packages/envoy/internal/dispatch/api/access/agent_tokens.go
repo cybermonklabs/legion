@@ -32,12 +32,15 @@ const agentTokenPrefixLength = 8
 const PersonalAgentTokenPrefix = "dsp_"
 
 // A person's personal tokens are kept in two tables. agent_tokens holds every token that may
-// write. agent_read_tokens holds every read-only token: one that holds read (model.ScopeRead),
-// alone or beside person. Dispatch admits it on the read class and on caller-introspection
-// routes (refuseLimitedToken). A build before read-only tokens looks a bearer up in agent_tokens
-// alone, so it finds no read-only token and answers it 401, rather than read its scopes and let
-// it write (migration 20261120023712_agent_read_tokens). Both tables carry the same columns but
-// the token's list of projects, which agent_tokens alone holds: a read-only token lists none
+// write. A mint keeps a read-only token, one that holds read (model.ScopeRead) alone or beside
+// person, in agent_read_tokens. Dispatch admits it on the read class and on caller-introspection
+// routes (refuseLimitedToken). Every read here takes a token's scopes, and not its table, for what
+// says it is read only (core.PersonalTokenCredential), so a row of agent_tokens that holds read
+// would be read only too. None does: agent_tokens_scopes_check refuses it, since the releases
+// before this one take each row of agent_tokens for a token that writes. Once the rollback floor
+// reads the scopes, that check can admit read, the mint can write agent_tokens alone, and
+// agent_read_tokens can go. Both tables carry the same columns but the token's list of projects,
+// which agent_tokens alone holds: a read-only token lists none
 // (tokenProjects). agentTokenColumns and agentReadTokenColumns are what every statement here
 // answers of a row of each, as scanAgentToken reads it.
 const (
@@ -103,7 +106,7 @@ func agentTokenInReach(every, own, sees string) string {
 func (s *Server) holdsAgentToken(ctx context.Context, id, owner string, reach agentTokenReach) (bool, error) {
 	defer core.AuthTimeOf(ctx).Span()()
 	var held bool
-	err := store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerManagesPersonalTokens, func(q store.Queryer) error {
+	err := store.AsOwnerIn(ctx, s.StoreOf(ctx).Pool, store.OwnerManagesPersonalTokens, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `select exists (
 			select 1 from agent_tokens where id = $1 and owner = $2 and `+agentTokenInReach("$3", "$4", "$5")+`
 			union all
@@ -160,9 +163,6 @@ func (s *Server) listAgentTokens(w http.ResponseWriter, r *http.Request) {
 	routing.WriteJSON(w, http.StatusOK, tokens)
 }
 
-// agentTokensOf is every personal agent token of owner's that the request reaches, newest first, the
-// revoked ones among them with their revoked_at: what GET /api/v1/me/agent-tokens answers whole and
-// GET /api/v2/me/agent-tokens pages.
 func (s *Server) agentTokensOf(r *http.Request, owner string) ([]model.AgentToken, error) {
 	reach, err := s.agentTokenReachOf(r)
 	if err != nil {
@@ -194,8 +194,6 @@ func (s *Server) agentTokensOf(r *http.Request, owner string) ([]model.AgentToke
 	return tokens, nil
 }
 
-// createAgentTokenInput is the body of POST /api/v1/me/agent-tokens and of POST
-// /api/v2/me/agent-tokens (createAgentTokenV2).
 type createAgentTokenInput struct {
 	Name string `json:"name" required:"true"`
 	// Scopes is the set the new token holds. A body that names none at all leaves it to the
@@ -230,11 +228,6 @@ func (s *Server) createAgentToken(w http.ResponseWriter, r *http.Request) {
 	s.createAgentTokenFrom(w, r, actor, input)
 }
 
-// createAgentTokenFrom mints the token input asks for as actor and answers it, the plaintext with
-// it: the work of POST /api/v1/me/agent-tokens and POST /api/v2/me/agent-tokens once each has read
-// its body. An expires_at that is not after the database's now, or that is more than 366 days
-// after it, is 400 AGENT_TOKEN_INPUT, and nothing is minted; the insert's own statement judges it
-// (agentTokenInsertNamingExpiry).
 func (s *Server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, actor model.Actor, input createAgentTokenInput) {
 	input.Name = strings.TrimSpace(pmdoc.LineFeeds(input.Name))
 	if input.Name == "" {
@@ -299,8 +292,6 @@ func (s *Server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, ac
 	routing.WriteJSON(w, http.StatusCreated, CreateAgentTokenResponse{AgentToken: token, Token: plaintext})
 }
 
-// updateAgentTokenScopesInput is the body of the /api/v1 and /api/v2 token PATCHes.
-// No token changes to or from read only.
 type updateAgentTokenScopesInput struct {
 	Scopes *[]string `json:"scopes" required:"true" enum:"person,approve,p0,settings,issue-create"`
 }
@@ -337,12 +328,6 @@ func (s *Server) updateAgentTokenScopes(w http.ResponseWriter, r *http.Request) 
 	s.updateAgentTokenScopesFrom(w, r, actor, reach, input)
 }
 
-// updateAgentTokenScopesFrom gives the caller's token the path's {id} names the set input holds
-// and answers the token: the work of PATCH /api/v1/me/agent-tokens/{id} and PATCH
-// /api/v2/me/agent-tokens/{id} once each has read its body. It writes the scopes alone, so the
-// token keeps its expires_at: a change of scopes never extends a token. A token of another
-// person's, one out of the request's reach, or none, is 404 NOT_FOUND; the /api/v2 route has
-// answered its own 404 for one already.
 func (s *Server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Request, actor model.Actor, reach agentTokenReach, input updateAgentTokenScopesInput) {
 	if input.Scopes == nil {
 		core.WriteError(w, r, apicode.TokenScopesInput,
@@ -371,6 +356,7 @@ func (s *Server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 			update agent_tokens
 			set scopes = $3
 			where id = $1 and owner = $2 and `+agentTokenInReach("$4", "$5", "$6")+`
+				and '`+model.ScopeRead+`' <> all(scopes)
 				and (not $7::boolean or projects <> '{}' or $3::text[] <@ scopes)
 			returning `+agentTokenColumns, r.PathValue("id"), actor.ID, scopes, reach.every, reach.own, reach.sees, listsProjects))
 		return err
@@ -380,7 +366,8 @@ func (s *Server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 		stop := core.AuthTimeOf(r.Context()).Span()
 		err := store.AsOwnerIn(r.Context(), tx, store.OwnerManagesPersonalTokens, func(q store.Queryer) error {
 			return q.QueryRow(r.Context(), `
-				select exists (select 1 from agent_read_tokens where id = $1 and owner = $2),
+				select exists (select 1 from agent_read_tokens where id = $1 and owner = $2)
+					or exists (select 1 from agent_tokens where id = $1 and owner = $2 and '`+model.ScopeRead+`' = any(scopes)),
 					exists (select 1 from agent_tokens where id = $1 and owner = $2 and `+agentTokenInReach("$3", "$4", "$5")+`
 						and $6::boolean and projects = '{}')
 			`, r.PathValue("id"), actor.ID, reach.every, reach.own, reach.sees, listsProjects).Scan(&readOnly, &widensUnlisted)
@@ -419,7 +406,6 @@ func (s *Server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 	routing.WriteJSON(w, http.StatusOK, token)
 }
 
-// tokenWords is the set the personal token APIs accept, including the read-only marker.
 var tokenWords = append(slices.Clip(model.Scopes), model.ScopeRead)
 
 // tokenScopes is the set a mint or an edit gives a token: the one the body names, or, where it
@@ -627,8 +613,6 @@ func newAgentToken() (string, [sha256.Size]byte) {
 	return plaintext, sha256.Sum256([]byte(plaintext))
 }
 
-// rowScanner is the one method a pgx.Row and a pgx.Rows share, so one scan function reads a row
-// from either.
 type rowScanner interface {
 	Scan(dest ...any) error
 }

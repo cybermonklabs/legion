@@ -12,7 +12,7 @@ The [operating limits](/legion/dispatch/reference/limits/) list the size of each
 `DISPATCH_CONNECTION_BUDGET` is the most connections to Postgres that the processes of one role entry may hold together.
 `DISPATCH_CONNECTION_PROCESSES` is the most of those processes that hold connections at one time.
 For a roll, count the new replicas, the surge pods and the old pods still in their grace period.
-With `DISPATCH_MIGRATE_STEP=on`, the entry that runs `api`, or the single app, also counts the `envoy-dispatch migrate` processes that can run beside them.
+The entry that runs `api`, or the single app, also counts the `envoy-dispatch migrate` processes that can run beside them.
 
 Before it opens a connection, the server multiplies `DISPATCH_CONNECTION_PROCESSES` by the most connections that one process of its roles can open at its configured pool sizes.
 It checks this worst case and not the connections open now, because a roll can reach it.
@@ -210,9 +210,7 @@ Outside the budget, a statement that reaches its statement bound fails with SQLS
 
 What a failure stops depends on what applied the migration:
 
-- With `DISPATCH_MIGRATE_STEP` off, the server's boot fails.
-
-- With `DISPATCH_MIGRATE_STEP=on`, `envoy-dispatch migrate` exits 1.
+- `envoy-dispatch migrate` exits 1, and the servers of the new version wait for the next run.
 
 - A command that migrates before its own work, such as `envoy-dispatch backfill-files`, stops.
 
@@ -230,17 +228,11 @@ When an attempt runs past what is left of the run's 3 minutes, the watch cancels
 The reads that queue behind such a lock then go on.
 The only other session that a run cancels is that of the background job for owed index builds, where that session's lock on a table or index is in the migration's way.
 
-A long index build or drop can also pass the limits of a `gcp:Dispatch` deployment:
+A long index build or drop can also pass the limit of a `gcp:Dispatch` deployment: its migrate Job ends at its deadline, 30 minutes by default, and then cancels the statement that it runs.
+A build that the run's end cut short can leave its index `INVALID`.
+The next run records that build as owed, and the background job drops the index and builds it again.
+Where the release must wait for the build, the next run itself does both.
 
-- With the migrate step off, the startup probe stops a container that does not serve within 30 minutes of its start, so it can stop a server while it applies a migration.
-  This probe stops no background index build.
-  The build of an owed index starts only once the server serves, and a server that stops leaves each background build that it has already sent running in Postgres.
-  The server asks Postgres to cancel the migration's statement as it stops, but it can exit before it sends that request.
-  A cancelled build leaves its index `INVALID`.
-  The next run records that build as owed, and the background job drops the index and builds it again.
-  Where the release must wait for the build, the next run itself does both.
-
-- With the migrate step on, the migrate Job ends at its deadline, 30 minutes by default, and sends Postgres no cancel.
-
+A server that stops leaves each background build that it has already sent running in Postgres.
 Postgres runs a statement on after its client is gone, unless the instance sets `client_connection_check_interval`.
 That statement keeps its advisory lock, and the next run waits for the lock until the statement ends.

@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -59,7 +60,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
@@ -69,6 +69,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testdispatchstep"
 	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/envoy/testpool"
 )
@@ -1042,7 +1043,7 @@ func TestADatabaseSilentAfterTheDrainDoesNotHoldTheExitPastItsDeadline(t *testin
 		t.Fatalf("parse the signing key: %v", err)
 	}
 	registration, err := processes.Register(ctx, pool, processes.Instance{
-		Commit: "test", SigningKeys: keys.Fingerprints(), Clock: clocktest.Held(),
+		SchemaVersion: 25, Commit: "test", SigningKeys: keys.Fingerprints(), Clock: clocktest.Held(),
 	}, nil)
 	if err != nil {
 		t.Fatalf("register the server process: %v", err)
@@ -1113,7 +1114,7 @@ func TestAStopPastItsExitDeadlineStillDeletesItsRegistryRow(t *testing.T) {
 		t.Fatalf("parse the signing key: %v", err)
 	}
 	registration, err := processes.Register(ctx, database.Pool, processes.Instance{
-		Commit: "test", SigningKeys: keys.Fingerprints(), Clock: clocktest.Held(),
+		SchemaVersion: 25, Commit: "test", SigningKeys: keys.Fingerprints(), Clock: clocktest.Held(),
 	}, nil)
 	if err != nil {
 		t.Fatalf("register the server process: %v", err)
@@ -1914,6 +1915,8 @@ type dispatchOptions struct {
 	HeldStderr      *os.File
 	Stderr          *os.File
 	BeforeStart     func(cmd *exec.Cmd, port int)
+	// WithoutStep starts the server alone, on whatever schema its database has.
+	WithoutStep bool
 	// ListedSettingsOnly drops each DISPATCH_TEST_* setting of the start that the binary's
 	// `settings` does not list, for a launcher whose binary is or may be a production build (this
 	// tree's untagged build, or a release's), which refuses each such setting by name. A binary
@@ -2125,6 +2128,11 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	cmd.Env = environmentList(environment)
 	if options.HeldStderr != nil {
 		cmd.ExtraFiles = append(cmd.ExtraFiles, options.HeldStderr)
+	}
+	if !options.WithoutStep {
+		if err := testdispatchstep.Run(testwait.Context(t), binary, cmd); err != nil {
+			t.Fatalf("the step before the server: %v", err)
+		}
 	}
 	if held != nil {
 		held.Pass(cmd, "DISPATCH_LISTEN_FD")
@@ -2597,7 +2605,7 @@ func waitForSearchUpkeepToApplyTheIssueOf(t *testing.T, database *store.Store, a
 func (p *dispatchProcess) editOwingSettlement(t *testing.T, database *store.Store, artifactID string) {
 	t.Helper()
 	waitForSearchUpkeepToApplyTheIssueOf(t, database, artifactID)
-	p.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits",
+	p.call(t, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits",
 		`{"ops":[{"op":"replace","find":"before","with":"after"}]}`, http.StatusOK)
 	if !settlementOwed(t, database, artifactID) {
 		t.Fatalf("the edit left no pending-settlement row, so the signal would find nothing owed:\n%s", p.Output.String())

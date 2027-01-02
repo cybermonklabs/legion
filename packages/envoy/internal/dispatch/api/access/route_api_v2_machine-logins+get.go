@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/brokercall"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -23,11 +24,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"caller Dispatch calls a restricted member is listed their own machines' and pods' logins alone, and so " +
 			"is any caller while the broker cannot ask Dispatch what kind of member the caller is, unless the broker " +
 			"kept the caller as a full member. Needs the person " +
-			"scope. " + BrokerPageText + ". " + BrokerRelayText + ".",
+			"scope. " + BrokerPageText + ". " + brokercall.RelayText + ".",
 		Handler:  (&Server{Server: s}).listMachineLoginsV2,
 		Resource: "machine-logins", Kind: routing.KindCollection, Key: "{id}",
 		Query:    BrokerListV2Query{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[cipherwire.LauncherCredentialResp]{}, Refusals: BrokerRefusalAnswers(brokerMachineLoginsCall)},
-		Refusals: core.ListRefusals(BrokerRefusals(nil, brokerMachineLoginsCall)...),
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[cipherwire.LauncherCredentialResp]{}, Refusals: brokercall.RefusalAnswers(brokercall.MachineLogins)},
+		Refusals: core.ListRefusals(brokercall.Refusals(nil, brokercall.MachineLogins)...),
 	}
 })

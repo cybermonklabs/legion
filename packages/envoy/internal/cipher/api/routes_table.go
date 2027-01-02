@@ -447,9 +447,9 @@ func operatorAuth(h func(*server, http.ResponseWriter, *http.Request, string)) r
 // the address, the query or the body of the request is judged, so its caller learns nothing of them.
 // A token whose check reached no verdict because its issuer could not be read is no refusal: 503
 // issuer_unavailable with Retry-After. A token of a pod or an account that the operator has ended is
-// 403 service_ended, and 503 try_again with Retry-After while that cannot be read. Every route of the class spends its source address's
-// DefaultAccountLimit bucket first (authenticate). The handler is given the caller's account, which
-// the change it makes is recorded under, and whether it is the operator.
+// 403 service_ended, and 503 try_again with Retry-After while that cannot be read. Every route of the
+// class spends its source address's DefaultSessionPathLimit bucket first (authenticate). The handler is
+// given the caller's account, which the change it makes is recorded under, and whether it is the operator.
 func sessionMoveAuth(h func(*server, http.ResponseWriter, *http.Request, pathCaller)) routeHandler {
 	return routeHandler{auth: authSessionMove, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
 		h(s, w, r, who.path)
@@ -511,14 +511,19 @@ func routes() []apiRoute {
 		// before its body is read.
 		{http.MethodPost, "/v1/enrollments/carried", launcherAuth((*server).carriedEnrollments)},
 		// Log a service in with its own projected Kubernetes ServiceAccount token, which no person
-		// approves: answers its launcher credential's id and expiry.
+		// approves: answers its launcher credential's id and expiry. A request object whose reason
+		// holds something the credential detector takes for a credential is 400
+		// REASON_HOLDS_CREDENTIAL, with a fixed message, before its jti or any row is written.
 		{http.MethodPost, "/v1/launcher-credentials/token", public((*server).tokenLogin)},
 		// Start a person's machine login as an OAuth device authorization (RFC 8628): answers the
 		// device code the machine polls with and the code the person types. Rate-limited per source
 		// address and per person its login_hint names; mounted only when the broker runs its OAuth
 		// provider. It works for at most 8 seconds (wire.OAuthDeadline), less than the 10 the
 		// shortest of its callers waits, so a store that does not answer is the broker's 500
-		// server_error before that caller gives up.
+		// server_error before that caller gives up. A request object whose reason holds something
+		// the credential detector takes for a credential is refused invalid_request
+		// REASON_HOLDS_CREDENTIAL, with a fixed message, before the login's record or its jti is
+		// written, and its device code is rolled back.
 		{http.MethodPost, "/v1/oauth/device_authorization", bounded(wire.OAuthDeadline, public((*server).deviceAuthorization))},
 		// Exchange an approved device code, or a refresh token, for a DPoP-bound token pair naming the
 		// machine login's launcher credential; mounted only when the broker runs its OAuth provider.
@@ -597,7 +602,11 @@ func routes() []apiRoute {
 		// restricted member is denied every secret, restricted-member, and a session whose person's
 		// kind cannot be read from Dispatch is refused 503 MEMBER_KIND_UNCHECKABLE, no request
 		// written; while Dispatch does not answer, a person it last answered a full member is read
-		// as one, from the kind the broker keeps.
+		// as one, from the kind the broker keeps. A request whose reason holds something the
+		// credential detector takes for a credential is 400 REASON_HOLDS_CREDENTIAL, with a fixed
+		// message that holds nothing of the reason, before the request or its request object's jti
+		// is written or shown; session authentication has already recorded the jti of the call's
+		// Proof header, as on every session route.
 		{http.MethodPost, "/v1/requests", sessionAuth((*server).createRequest)},
 		// Read a request the calling session's owner made: its person, its Legion claim or its
 		// machine, or, for a session that records no owner, the session alone; with ?wait=N (whole
@@ -878,7 +887,7 @@ func routes() []apiRoute {
 		// carries its code and no Cipher-Upstream.
 		{http.MethodPost, "/v1/github/app-operations", accountScopedAuth(githubAppOperations, (*server).appOperation)},
 		// Answer an edge listener the repositories the issues of one project resolve to,
-		// ?project=<KEY>, as Dispatch answers them (GET /api/v2/access/projects/{key}/repositories
+		// ?project=<KEY>, as Dispatch answers them (GET /api/internal/projects/{key}/repositories
 		// at BROKER_PROJECT_REPOSITORIES_URL), read from Dispatch on every call and never kept:
 		// {"project", "repositories": ["owner/name", …]}, [] when none. Only an edge listener
 		// whose BROKER_NATS_SERVICES entry lists the project is answered; a project the entry does
@@ -1126,8 +1135,8 @@ func routes() []apiRoute {
 		// one, and one that waits for from_path_ended sends it until that is true. Else the first of
 		// these that fits is the answer:
 		// 403 not_operator for the move tool's from any, 400 invalid for a field that is missing,
-		// unknown or senseless, 404 no_path, 409 other_path, change_open, transfer_used, program_too_old or
-		// not_offered, each with the session's path and its newest change. not_offered refuses no
+		// unknown or senseless, 404 no_path, 409 other_path, change_open, transfer_used, old_path_ended,
+		// program_too_old or not_offered, each with the session's path and its newest change. not_offered refuses no
 		// change to native under the transfer that made the session's change to legacy. from none with
 		// to legacy and no transfer stores a path only where the session has none and its newest change
 		// is not to native, records no change, and answers the path the session then has. from any is
@@ -1150,5 +1159,24 @@ func routes() []apiRoute {
 		// most 2 seconds, so none is missed; a wait that runs out and a store that cannot be read are
 		// 503 try_again with Retry-After, never an empty list.
 		{http.MethodGet, "/v1/nats/sessions", sessionMoveAuth((*server).readChangedSessions)},
+		// End one session on the old mail path, legacy, for good: its row says ended from then on, its
+		// connections by the old path are cut where the broker cuts connections, and no connection gives it
+		// legacy again. It is for a session that nobody moves and that keeps the old path from ending. At its
+		// next connection it gets native where a new session with its program would; else its program is told
+		// old_path_ended, or program_too_old, and gets no mail. What it had not read is gone with it. The
+		// operator's alone: any other caller, the move tool too, is 403 not_operator. The same request again
+		// answers the first end. A session on native is 409 other_path, one without a path 404 no_path, each
+		// with the session's path, and no reason is 400 invalid. While the broker's setting says that a restore
+		// of the paths is not finished, and where the store cannot be read, it is 503 try_again with
+		// Retry-After.
+		{http.MethodPost, "/v1/nats/sessions/{session}/end", sessionMoveAuth((*server).endSession)},
+		// Take back the end of the stack's old mail path, which a copy of the broker stores when it starts with
+		// BROKER_NATS_SESSION_PROFILES at native. From then on sessions go to legacy again as the settings of
+		// each copy say, a move back is possible, and a session that had ended only because the old path had is
+		// on legacy again. The body is {"ended": false}, and nothing else is taken, 400 invalid. The operator's
+		// alone, 403 not_operator for any other caller. The same request again changes nothing. A copy that is
+		// itself set to native answers 409 setting_is_native, since its next start would end the old path
+		// again. 503 try_again with Retry-After is as for the end of a session.
+		{http.MethodPut, "/v1/nats/old-path", sessionMoveAuth((*server).resumeOldPath)},
 	}
 }

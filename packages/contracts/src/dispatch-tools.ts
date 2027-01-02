@@ -46,6 +46,7 @@ export * from "./dispatch-tools-constants";
 //carry:part packages/contracts/src/dispatch-tools/catalogue.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_followers.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_comment.ts
+//carry:part packages/contracts/src/dispatch-tools/dispatch_check_in.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_suggest.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_accept_suggestion.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_reject_suggestion.ts
@@ -84,7 +85,6 @@ export * from "./dispatch-tools-constants";
 //carry:part packages/contracts/src/dispatch-tools/dispatch_priorities.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_architecture_sync.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_architecture_source.ts
-//carry:part packages/contracts/src/dispatch-tools/dispatch_spec_source.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_open_asks.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_answers.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_whoami.ts

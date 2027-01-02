@@ -18,9 +18,9 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/status-writes", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		OwnerRules: []ownerrule.Rule{store.OwnerAttributesPullRequests, store.OwnerDerivesIssueEvents, store.OwnerFiltersIssueKeys, store.OwnerFindsMovedRankOrders, store.OwnerJudgesChecks, store.OwnerJudgesSpecForm, store.OwnerPlacesIssueRanks, store.OwnerRecordsIssueWrites, store.OwnerRepairsIssueTree, store.OwnerStatesDerivedGraph, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
+		Method:     http.MethodPost, Pattern: "/issues/{key}/status-writes", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath, FullMembersOnly: true,
-		OwnerRules: []ownerrule.Rule{store.OwnerJudgesChecks},
 		Description: "Write an issue's status as PATCH /api/v2/issues/{key} writes it, marked with a UUID of the " +
 			"caller's own that the write stores on its own issue event, so the caller can tell that event from " +
 			"any other write's. The body is {status, expected_sequence, write_id, actor}, a bearer naming its " +
@@ -33,8 +33,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"right after expected_sequence. Dispatch stores a given write_id on at " +
 			"most one event: a write whose write_id an event already carries, on this issue or another, is " +
 			"409 WRITE_ID_TAKEN and writes no event, and a repeat under the first request's Idempotency-Key is " +
-			"answered that request's stored answer. Dispatch judges the fence first, so a write that " +
-			"event_write_ids' primary key refuses stood at its issue's last event, and the event that carries its " +
+			"answered that request's stored answer. Dispatch judges the fence first, so a write refused " +
+			"for its write_id stood at its issue's last event, and the event that carries its " +
 			"write_id stands at or below expected_sequence, or on another issue. Answers 200 the issue with advice, " +
 			"as the PATCH does. The project check of a credential that names one project is the PATCH's too. Every " +
 			"other answer is the PATCH's own for a status write: a status that is none of the " +

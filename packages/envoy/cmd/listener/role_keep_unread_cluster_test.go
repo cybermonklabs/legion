@@ -868,22 +868,18 @@ func TestOnThreeServersAClaimWhileTheWalkStandsBetweenTwoBlocksRepeatsNothing(t 
 				}
 			}
 			walkTo(h.at[hubServed]["between-0"])
-			drain := func() error {
-				claimed, cancel := context.WithTimeout(ctx, 3*time.Second)
-				defer cancel()
-				return drainKeptRole(claimed, l.cfg, hubServed, l.cfg.now)
-			}
-
 			if row.behind {
 				walks.finish(walk)
 				walk = walks.begin(&keptRoleSweep{from: h.at[hubServed]["behind"]}, end, leader)
 				walkTo(end.Sequence)
 				walks.finish(walk)
-				if err := drain(); err != nil {
+				if err := drainKeptRole(ctx, l.cfg, hubServed, l.cfg.now); err != nil {
 					t.Errorf("the claim's drain ended with %v, want it to read by itself what no walk has read", err)
 				}
 			} else {
-				if err := drain(); err == nil {
+				claimed, cancel := context.WithTimeout(ctx, 3*time.Second)
+				defer cancel()
+				if err := drainKeptRole(claimed, l.cfg, hubServed, l.cfg.now); err == nil {
 					t.Error("the claim's drain ended with no error while the walk stands between the blocks, want it to wait for the walk")
 				}
 				h.requireHanded(t, "while the walk stands between the blocks", hubServed)

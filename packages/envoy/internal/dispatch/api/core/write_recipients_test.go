@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 
@@ -38,5 +40,14 @@ func TestAWriteNamesNobodyWhereItsCallersSightIsNotRead(t *testing.T) {
 	}}}
 	if answer := server.WriteRecipients(t.Context(), []int64{41}); answer.Known || len(answer.Items) != 0 {
 		t.Errorf("write recipients = %+v, want nobody and an audience that is not known", answer)
+	}
+}
+
+func TestANullResourceIsAnErrorOfItsReplay(t *testing.T) {
+	t.Parallel()
+	answer, request := httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v2/comments", nil)
+	(&Server{}).WriteRefreshed(answer, request, http.StatusCreated, []byte(`{"advice":"say why"}`), (*model.Comment)(nil))
+	if answer.Code != http.StatusInternalServerError {
+		t.Errorf("the replay answered %d %s, want 500", answer.Code, answer.Body)
 	}
 }

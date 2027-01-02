@@ -1,0 +1,15 @@
+# nats-session-path-old-path-judged-before-the-lock-alone: the end of the old path reads the paths only before it has the lock, so a session that signs in meanwhile is left behind.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestTheEndOfTheOldPathAndASignInWaitForEachOther
+--- a/packages/envoy/internal/cipher/sessionpath/old_path.go
++++ b/packages/envoy/internal/cipher/sessionpath/old_path.go
+@@ -120,9 +120,6 @@
+ 		if _, err := tx.Exec(ctx, `lock table `+s.table("session_paths")+` in share row exclusive mode`); err != nil {
+ 			return false, fmt.Errorf("sessionpath: hold the paths: %w", err)
+ 		}
+-		if left, err = s.leftOnTheOldPath(ctx, tx); err != nil || len(left) > 0 {
+-			return false, err
+-		}
+ 		if _, err := tx.Exec(ctx, `update `+s.table("old_path")+` set ended = true, changed_at = clock_timestamp(), changed_by = $1 where not ended`, by); err != nil {
+ 			return false, fmt.Errorf("sessionpath: store that the old path has ended: %w", err)
+ 		}

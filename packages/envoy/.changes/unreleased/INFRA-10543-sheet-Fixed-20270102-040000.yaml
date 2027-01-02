@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The comments sheet of a narrow window opens at every window height. Before, at some heights the sheet and all its cards disappeared with an error.
+  Its cards stand one below the other in the order of the text, with no empty space above them.
+time: 2027-01-02T04:00:00Z
+custom:
+  Issue: INFRA-10543

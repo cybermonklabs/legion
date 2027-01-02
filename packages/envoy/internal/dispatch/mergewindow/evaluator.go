@@ -1,6 +1,7 @@
 package mergewindow
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -79,9 +80,8 @@ type Evaluator struct {
 	Events         *events.Broker
 	// Rules reads the rules GitHub applies to each repository's default branch at each decision
 	// (ReadBranchRules). Where it is nil, the window judges under the rules that Load gives.
-	Rules               BranchRulesReader
-	leaseMu             sync.Mutex
-	RunningHolderLimits RunningHolderLimits
+	Rules   BranchRulesReader
+	leaseMu sync.Mutex
 
 	mu               sync.Mutex
 	fetchTokens      map[string]repositoryToken
@@ -293,7 +293,6 @@ func (e *Evaluator) snapshot(ctx context.Context, repo string, now time.Time) (S
 		return Snapshot{}, err
 	}
 	s = e.QueueCaps.Apply(e.ReadBranchRules(ctx, repo, s))
-	s = e.RunningHolderLimits.Apply(s, now)
 	if e.Bot != nil {
 		facts, err := e.Bot.Facts(ctx, s)
 		if err != nil {
@@ -445,7 +444,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	}
 	verdicts := evaluation.Heads
 	m.cost.heads, m.cost.admissions = len(verdicts), admissionLog(evaluation.Admissions)
-	p := &publication{member: m, lease: lease, all: asked && peerErr == nil && (s.Bot == nil || s.Bot.Unread == ""), unanswered: !asked, lending: w.stackLending(), journal: windowJournal, factWake: factWake, resultsUnread: resultsUnread}
+	p := &publication{member: m, lease: lease, appID: cmp.Or(e.GitHub.AppID(), s.Producer.DispatchApp), all: asked && peerErr == nil && (s.Bot == nil || s.Bot.Unread == ""), unanswered: !asked, lending: w.stackLending(), journal: windowJournal, factWake: factWake, resultsUnread: resultsUnread}
 	p.refresh = func() time.Time {
 		_, wake := e.inform(m.ctx, m.repo, fetch, e.clock().Now().Add(informTimeout), w, &m.cost, true)
 		return wake
@@ -472,14 +471,14 @@ func (e *Evaluator) readOnlyContentsToken(ctx context.Context, owner, repo strin
 
 func (e *Evaluator) end(p *publication) time.Time {
 	if !p.stopped {
-		if _, err := p.lease.Exec(p.ctx, `delete from merge_window_verdicts where repo = $1 and not (head_sha = any($2::text[])) and posted_at < $3`,
-			p.repo, p.heads, p.now.Add(-verdictRowLife)); err != nil {
+		if _, err := p.lease.Exec(p.ctx, `delete from check_run_verdicts where repo = $1 and check_name = $4 and not (head_sha = any($2::text[])) and posted_at < $3`,
+			p.repo, p.heads, p.now.Add(-verdictRowLife), p.journal.checkName); err != nil {
 			p.log.Error("dispatch: merge window: prune the posted verdicts", "error", err)
 		}
-		if _, err := p.lease.Exec(p.ctx, `delete from merge_window_post_attempts a where a.repo=$1 and a.unresolved
+		if _, err := p.lease.Exec(p.ctx, `delete from check_run_post_attempts a where `+inTurn(`a.repo=$1 and a.check_name=$4 and a.unresolved
 			and not (a.head_sha=any($2::text[])) and a.attempted_at<$3
-			and not exists (select 1 from merge_window_verdicts v where v.repo=a.repo and v.head_sha=a.head_sha)`,
-			p.repo, p.heads, p.now.Add(-verdictRowLife)); err != nil {
+			and not exists (select 1 from check_run_verdicts v where v.repo=a.repo and v.head_sha=a.head_sha and v.check_name=a.check_name)`),
+			p.repo, p.heads, p.now.Add(-verdictRowLife), p.journal.checkName); err != nil {
 			p.log.Error("dispatch: merge window: prune closed-head publication intents", "error", err)
 		}
 	}

@@ -133,6 +133,8 @@ func New(config Config) (*Receiver, error) {
 func (r *Receiver) Handler() http.Handler {
 	mux := http.NewServeMux()
 	for _, route := range Routes() {
+		// arch: receives id=github-intake at="Webhook intake receiver" from="GitHub" via="HTTP or HTTPS" crosses="Signed GitHub App delivery bodies and delivery acknowledgements" direction="two-way"
+		// arch: receives id=slack-intake at="Webhook intake receiver" from="Slack" via="HTTPS to the public endpoint, HTTP at the receiver" crosses="Slack event callbacks, challenge, and delivery acknowledgement" direction="two-way"
 		mux.HandleFunc(route.Path, func(w http.ResponseWriter, request *http.Request) {
 			r.answer(w, request, route.Route)
 		})
@@ -330,6 +332,7 @@ func (r *Receiver) put(ctx context.Context, out queue.Queue, msg delivery.Messag
 		if err != nil && !mayBeStored && bounded && deadline.Sub(r.config.Clock.Now()) < replyRoom {
 			return err, failures
 		}
+		// arch: sends id=receiver-cloud-webhook-queue in="Webhook intake receiver" to="Cloud queues" via="Google Pub/Sub over gRPC or Amazon SQS over HTTPS" crosses="Verified GitHub and Slack webhook deliveries"
 		err = out.Put(ctx, msg)
 		if failure, ok := err.(*queue.UnconfirmedPubSubPublish); ok {
 			failures = append(failures, failure)

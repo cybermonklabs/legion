@@ -169,6 +169,9 @@ func (n newSide) Mark(ctx context.Context, sessionID string) (*sessionmove.Mark,
 		if behind.OwesSince > 0 {
 			mark.OwesSince = time.UnixMilli(int64(behind.OwesSince)).UTC()
 		}
+		if behind.NewSession != nil {
+			mark.NewSessionAt = reading.Value.StoredAt
+		}
 		return mark, nil
 	})
 }

@@ -1,11 +1,12 @@
-import type { Comment, MyReplyRow } from "@legion/contracts";
+import type { Comment, CommentWithTrees, MyReplyRow } from "@legion/contracts";
 import { Button, SegmentedControl } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  type MouseEvent,
   type ReactNode,
-  type Ref,
+  type RefCallback,
+  type RefObject,
   useCallback,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -13,6 +14,12 @@ import {
 } from "react";
 import { issueQuery, myRepliesKey, userStateQuery } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
+import {
+  focusOwnStop,
+  inSightNow,
+  scrollToNearest,
+  useFocusLossOwner,
+} from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { PinButton } from "../../components/PinButton";
@@ -31,11 +38,14 @@ import {
   isPinnedConversation,
   stateForIssue,
 } from "../issue/pins";
+import { TurnSuggestion } from "../margin/SuggestionDiff";
+import { SuggestionDocumentLink, SuggestionSentence } from "../margin/SuggestionSentence";
 import {
   type CommentAction,
   type CommentActionFailure,
-  offeredActions,
+  type PendingAction,
   useCommentActionQueue,
+  useOfferedActions,
 } from "../margin/useCommentActionQueue";
 import { commentQuery } from "../refs/reference-target";
 import { useCardReadHold } from "../writes/read-hold";
@@ -104,23 +114,44 @@ export function ConversationPin({
   return <CardPin onPin={toggle} pinned={pinned} />;
 }
 
+interface Refusal {
+  readonly box: RefObject<HTMLElement | null>;
+  readonly controlLeft: RefCallback<HTMLElement>;
+  readonly onDiscard: () => void;
+  readonly onRetry: () => void;
+  readonly shown: boolean;
+}
+
 function RefusedAct({
   failure,
-  noteRef,
-  onDiscard,
-  onRetry,
+  refusal: { box, controlLeft, onDiscard, onRetry, shown },
+  underSuggestion = false,
 }: {
-  readonly failure: CommentActionFailure;
-  readonly noteRef: Ref<HTMLSpanElement>;
-  readonly onDiscard: (discard: HTMLElement) => void;
-  readonly onRetry: () => void;
+  readonly failure: CommentActionFailure | undefined;
+  readonly refusal: Refusal;
+  readonly underSuggestion?: boolean;
 }): ReactNode {
+  if (failure === undefined || !shown) return null;
+  const discard = (pressed: HTMLElement) => {
+    const act = (named: string) => box.current?.querySelector<HTMLElement>(named);
+    const own = act(`[data-thread-act="${failure.kind}"]`);
+    const turn = failure.kind === "accept" ? turnAround(box.current) : undefined;
+    if (own == null && turn != null) focusOwnStop(turn);
+    else {
+      (
+        own ??
+        act("[data-thread-act]") ??
+        pressed.closest<HTMLElement>(PANE_SCROLLER_SELECTOR)
+      )?.focus();
+    }
+    onDiscard();
+  };
   return (
     <span
-      // biome-ignore lint/plugin/literal-style: a refused act's note lies over the first words of its turn, never in flow, so nothing moves with it; z-10 keeps it over those words and under the head's notes (z-20)
-      className={`absolute top-full right-0 z-10 flex w-max max-w-64 flex-wrap items-center gap-x-2 rounded-md border px-2 py-1 md:max-w-96 ${pageHairBorder} ${pagePaperBg}`}
+      // biome-ignore lint/plugin/literal-style: a refused act's note lies over the first words of its turn, so nothing moves with it, except under a suggestion, whose words it must leave uncovered; z-10 keeps it over the first words and under the head's notes (z-20)
+      className={`flex flex-wrap items-center gap-x-2 rounded-md border px-2 py-1 ${underSuggestion ? "mt-2 w-fit" : "absolute top-full right-0 z-10 w-max max-w-64 md:max-w-96"} ${pageHairBorder} ${pagePaperBg}`}
       data-inbox-turn-refusal=""
-      ref={noteRef}
+      ref={controlLeft}
     >
       <span className={`text-xs wrap-anywhere ${dangerText}`} role="alert">
         {failure.message}
@@ -132,15 +163,138 @@ function RefusedAct({
             armHeldClick(event);
             onRetry();
           }}
+          ref={controlLeft}
           variant="link"
         >
           Retry
         </Button>
       ) : null}
-      <Button onClick={(event) => onDiscard(event.currentTarget)} variant="link">
+      <Button onClick={(event) => discard(event.currentTarget)} variant="link">
         {DISCARD_LABEL}
       </Button>
     </span>
+  );
+}
+
+interface OpenedThread {
+  readonly actable: boolean;
+  readonly failure: CommentActionFailure | undefined;
+  readonly pending: PendingAction | undefined;
+  readonly refusal: Refusal;
+  readonly sentenceId: string;
+}
+
+const turnAround = (box: HTMLElement | null) =>
+  box?.closest<HTMLElement>("[data-inbox-thread-turn]");
+
+function ThreadActs({
+  actable,
+  failure,
+  onAct,
+  pending,
+  refusal,
+  root,
+  sentenceId,
+}: OpenedThread & {
+  readonly onAct: (kind: CommentAction) => void;
+  readonly root: Comment;
+}): ReactNode {
+  const { box, controlLeft } = refusal;
+  const offer = useOfferedActions(root, failure, pending, actable);
+  const { actions } = offer;
+  const decisions = useRef<HTMLSpanElement>(null);
+  useFocusLossOwner(decisions, () => {
+    const turn = turnAround(box.current);
+    if (turn == null) return false;
+    focusOwnStop(turn);
+    return document.activeElement === turn;
+  });
+  const button = (kind: CommentAction) => (
+    <Button
+      {...ACTION_BUTTONS[kind]}
+      aria-describedby={kind === "accept" && offer.sentence !== undefined ? sentenceId : undefined}
+      data-thread-act={kind}
+      key={kind}
+      onClick={(event) => {
+        armHeldClick(event);
+        onAct(kind);
+      }}
+      pending={pending !== undefined}
+      ref={controlLeft}
+      variant="link"
+    />
+  );
+  return (
+    <>
+      {actions.includes("reject") ? (
+        <span className="flex items-center gap-3" ref={decisions}>
+          {actions.includes("accept") ? (
+            button("accept")
+          ) : (
+            <span aria-hidden="true" data-accept-place="" style={{ visibility: "hidden" }}>
+              <Button variant="link">{ACTION_BUTTONS.accept.children}</Button>
+            </span>
+          )}
+          {button("reject")}
+        </span>
+      ) : (
+        actions.map(button)
+      )}
+      {root.suggestion === null ? <RefusedAct failure={offer.failure} refusal={refusal} /> : null}
+    </>
+  );
+}
+
+function OpenedSuggestion({
+  actable,
+  comment,
+  failure,
+  issueKey,
+  pending,
+  refusal,
+  sentenceId,
+}: OpenedThread & { readonly comment: CommentWithTrees; readonly issueKey: string }): ReactNode {
+  const offer = useOfferedActions(comment, failure, pending, actable);
+  const { box } = refusal;
+  const words = useRef<HTMLDivElement>(null);
+  const told = useRef(failure);
+  useLayoutEffect(() => {
+    if (told.current === failure) return;
+    told.current = failure;
+    const note = words.current?.nextElementSibling;
+    if (note == null) return;
+    const places = [words.current, box.current?.closest("[data-inbox-turn-actions]")];
+    const clips = new Map<Element, boolean>();
+    if (places.some((place) => place != null && inSightNow(place, clips))) scrollToNearest(note);
+  }, [box, failure]);
+  if (comment.suggestion === null) return null;
+  return (
+    <>
+      <div ref={words}>
+        {offer.sentence === undefined ? (
+          <>
+            <TurnSuggestion comment={comment} />
+            {offer.acceptInDocument ? (
+              <div className="mt-2 empty:hidden">
+                <SuggestionDocumentLink
+                  comment={comment}
+                  owner={{ key: issueKey, kind: "issue" }}
+                />
+              </div>
+            ) : null}
+          </>
+        ) : (
+          <div data-inbox-thread-suggestion="">
+            <SuggestionSentence
+              id={sentenceId}
+              sentence={offer.sentence}
+              suggestion={comment.suggestion}
+            />
+          </div>
+        )}
+      </div>
+      <RefusedAct failure={offer.failure} refusal={refusal} underSuggestion />
+    </>
   );
 }
 
@@ -175,71 +329,54 @@ export function useThreadActions(
   useLayoutEffect(() => {
     latest.current = queue;
   });
-  const pending = root !== undefined && queue.pendingActionIds.has(root.id);
+  const box = useRef<HTMLSpanElement>(null);
+  const controlLeft = useFocusHandOff((left) => stopUnlessPressed(left, turnAround(box.current)));
+  const sentenceId = useId();
+  const pending = root === undefined ? undefined : queue.pendingActions.get(root.id);
   const failure = root === undefined ? undefined : queue.actionFailures.get(root.id);
   const [discarded, setDiscarded] = useState<CommentActionFailure>();
-  const box = useRef<HTMLSpanElement>(null);
-  const controlLeft = useFocusHandOff((left) =>
-    stopUnlessPressed(left, box.current?.closest<HTMLElement>("[data-inbox-thread-turn]"))
+  const opened = useMemo(
+    () => ({
+      actable: !closed && !unread,
+      failure,
+      pending,
+      refusal: {
+        box,
+        controlLeft,
+        onDiscard: () => setDiscarded(failure),
+        onRetry: () => latest.current.retryItem(),
+        shown: !closed && failure !== discarded,
+      },
+      sentenceId,
+    }),
+    [closed, controlLeft, discarded, failure, pending, sentenceId, unread]
   );
-  const threadActs = useCallback(
-    (root: Comment): ReactNode => {
-      const act = (kind: CommentAction) => (event: MouseEvent<HTMLElement>) => {
-        armHeldClick(event);
-        latest.current.mutateItem({ id: root.id, kind });
-      };
-      const buttons = (unread ? [] : offeredActions(root, failure)).map((kind) => (
-        <Button
-          {...ACTION_BUTTONS[kind]}
-          data-thread-act={kind}
-          key={kind}
-          onClick={act(kind)}
-          pending={pending}
-          ref={controlLeft}
-          variant="link"
-        />
-      ));
-      return (
-        <>
-          {buttons.length > 1 ? (
-            <span className="flex items-center gap-3">{buttons}</span>
-          ) : (
-            buttons
-          )}
-          {failure === undefined || failure === discarded ? null : (
-            <RefusedAct
-              failure={failure}
-              noteRef={controlLeft}
-              onDiscard={(discard) => {
-                const acts = box.current;
-                const present =
-                  acts?.querySelector<HTMLElement>(`[data-thread-act="${failure.kind}"]`) ??
-                  acts?.querySelector<HTMLElement>("[data-thread-act]") ??
-                  discard.closest<HTMLElement>(PANE_SCROLLER_SELECTOR);
-                present?.focus();
-                setDiscarded(failure);
-              }}
-              onRetry={() => latest.current.retryItem()}
-            />
-          )}
-        </>
-      );
-    },
-    [controlLeft, discarded, failure, pending, unread]
-  );
-  const actions = useCallback(
+  const acts = useCallback(
     (turn: ThreadTurn): ReactNode => {
       if (pinId === undefined || turn.id !== thread?.thread_id) return null;
-      const pin = <CardPin onPin={togglePin} pinned={pinned} />;
       return (
         <span className="contents" ref={box}>
-          {pin}
-          {root === undefined || closed || turn.id !== root.id ? null : threadActs(root)}
+          <CardPin onPin={togglePin} pinned={pinned} />
+          {root === undefined || closed || turn.id !== root.id ? null : (
+            <ThreadActs
+              {...opened}
+              key={root.id}
+              onAct={(kind) => latest.current.mutateItem({ id: root.id, kind })}
+              root={root}
+            />
+          )}
         </span>
       );
     },
-    [closed, pinId, pinned, root, thread?.thread_id, threadActs, togglePin]
+    [closed, opened, pinId, pinned, root, thread?.thread_id, togglePin]
   );
+  const suggestion = useCallback(
+    (comment: CommentWithTrees): ReactNode => (
+      <OpenedSuggestion {...opened} comment={comment} issueKey={issueKey} key={comment.id} />
+    ),
+    [issueKey, opened]
+  );
+  const actions = useMemo(() => ({ acts, suggestion }), [acts, suggestion]);
   return pinId === undefined ? undefined : actions;
 }
 

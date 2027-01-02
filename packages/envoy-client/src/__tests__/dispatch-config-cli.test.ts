@@ -48,7 +48,6 @@ beforeEach(() => {
       if (path === "/api/v2/projects")
         return page([{ key: "CORE", gated_steps: [], proven_sessions: false }]);
       if (path === "/api/v2/projects/CORE/architecture-sources") return page([]);
-      if (path === "/api/v1/projects/CORE/spec-sources") return Response.json([]);
       if (path === "/api/v2/settings/new-issue") return Response.json({ label: "", session: "" });
       if (path !== "/api/v2/projects/CORE/legion/daemon") {
         return Response.json({ code: "NOT_FOUND", error: path }, { status: 404 });
@@ -235,7 +234,7 @@ describe("dispatch config through the CLI", () => {
 
   test.each([
     ["architecture-sources/owner/repo", "  "],
-    ["spec-sources/owner/invalid name", "main"],
+    ["architecture-sources/owner/invalid name", "main"],
   ])("dry run refuses invalid source %s", async (setting, branch) => {
     const result = await run("config", "set", setting, branch, "--project", "CORE", "--dry-run");
     expect(result.code).toBe(2);
@@ -267,6 +266,9 @@ describe("dispatch config through the CLI", () => {
 
   test.each([
     { args: ["set", "not-a-setting", "value", "--project", "CORE"] },
+    { args: ["get", "spec-sources", "--project", "CORE"] },
+    { args: ["set", "spec-sources/owner/repo", "main", "--project", "CORE"] },
+    { args: ["unset", "spec-sources/owner/repo", "--project", "CORE"] },
     { args: ["set", "legion-daemon", "https://daemon.internal.example"] },
     { args: ["set", "architecture-sources/owner/repo", " ", "--project", "CORE"] },
     { args: ["set", "new-issue", "[]"] },
@@ -289,7 +291,6 @@ describe("dispatch config through the CLI", () => {
       { setting: "gated-steps", scope: "project" },
       { setting: "proven-sessions", scope: "project" },
       { setting: "architecture-sources", scope: "project" },
-      { setting: "spec-sources", scope: "project" },
       { setting: "new-issue", scope: "deployment", value: { label: "", session: "" } },
     ]);
     expect(result.stderr).toContain("--project KEY");
@@ -318,7 +319,6 @@ describe("dispatch config through the CLI", () => {
       { setting: "gated-steps", scope: "project", value: [] },
       { setting: "proven-sessions", scope: "project", value: false },
       { setting: "architecture-sources", scope: "project", value: [] },
-      { setting: "spec-sources", scope: "project", value: [] },
       { setting: "new-issue", scope: "deployment", value: { label: "", session: "" } },
     ]);
     expect(requests.filter((request) => request.path === "/api/v2/projects")).toHaveLength(2);
@@ -352,7 +352,7 @@ describe("dispatch config through the CLI", () => {
         error?: string;
         value?: unknown;
       }[];
-      expect(rows).toHaveLength(8);
+      expect(rows).toHaveLength(7);
       for (const row of rows) {
         expect(["project", "deployment"]).toContain(row.scope);
         if (row.scope === "deployment" || args.length > 0) {

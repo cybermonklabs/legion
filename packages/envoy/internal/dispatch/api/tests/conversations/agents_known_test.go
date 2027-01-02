@@ -63,13 +63,13 @@ func knownSessionsFixture(t *testing.T, database *store.Store) {
 			('KNOWN-1', 1, 'message.created', jsonb_build_object('kind', 'session', 'id', $1::text), '{}', false),
 			('KNOWN-1', 2, 'message.created', jsonb_build_object('kind', 'user', 'id', $2::text), '{}', false)`,
 			[]any{knownActivity, knownPersonOnly}},
-		{"a direct message to a session", `insert into messages (issue_key, author, body, target)
-			values (null, '{"kind":"user","id":"alice"}', 'Are you still there?', 'session:' || $1::text)`,
+		{"a direct message to a session", `insert into comments (direct_session_id, author, body, moved)
+			values ($1, '{"kind":"user","id":"alice"}', 'Are you still there?', true)`,
 			[]any{knownConversation}},
-		{"a role's message", `insert into messages (issue_key, author, body, target)
-			values ('KNOWN-1', '{"kind":"user","id":"alice"}', 'For the planner.', 'role:planner')`, nil},
-		{"a delivery of a role's message to a session", `insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
-			select id, 1, 'aside', $1, 'failed', '{"kind":"user","id":"alice"}' from messages where body = 'For the planner.'`,
+		{"a role's message", `insert into comments (issue_key, author, body, moved)
+			values ('KNOWN-1', '{"kind":"user","id":"alice"}', 'For the planner.', true)`, nil},
+		{"a delivery of a role's message to a session", `insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, requested_by, queues_unknown_session)
+			select id, 'role:planner', 1, 'aside', $1, 'failed', '{"kind":"user","id":"alice"}', true from comments where body = 'For the planner.'`,
 			[]any{knownDelivery}},
 		{"a mention delivered to a session", `with comment as (
 				insert into comments (issue_key, author, body)
@@ -366,7 +366,6 @@ func TestKnownSessionsLeavesOutASessionItsCallerCannotSee(t *testing.T) {
 	apitest.CreateTestProject(t, handler, "TALLY")
 	apitest.SeedExec(t, database, "the sessions' projects", `insert into session_projects (session_id, project_key)
 		values ($1, 'TALLY'), ($2, 'KNOWN') on conflict do nothing`, knownTitled, knownActivity)
-	apitest.SeedExec(t, database, "the filled session pairs", `insert into session_projects_filled default values on conflict do nothing`)
 	const hiddenTitle = "The cobaltlantern watch"
 	apitest.SeedExec(t, database, "a title of each session", `update route_roster set sessions = sessions || jsonb_build_array(
 		jsonb_build_object('session_id', $1::text, 'title', $2::text, 'state', 'live'))`, knownActivity, hiddenTitle)

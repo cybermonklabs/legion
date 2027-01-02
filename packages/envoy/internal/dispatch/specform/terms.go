@@ -3,10 +3,11 @@ package specform
 import (
 	"fmt"
 	"strings"
-	"unicode"
 
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const (
@@ -55,22 +56,12 @@ func outsideAlphabet(name string) []rune {
 func TermKey(name string) string {
 	folded := cases.Fold().String(norm.NFKC.String(name))
 	shown := strings.Map(func(r rune) rune {
-		if defaultIgnorable(r) {
+		if text.DefaultIgnorable(r) {
 			return -1
 		}
 		return r
 	}, folded)
 	return strings.Join(strings.Fields(norm.NFKC.String(shown)), " ")
-}
-
-func defaultIgnorable(r rune) bool {
-	switch {
-	case unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r), unicode.Is(unicode.Variation_Selector, r):
-		return true
-	case !unicode.Is(unicode.Cf, r), unicode.Is(unicode.White_Space, r), unicode.Is(unicode.Prepended_Concatenation_Mark, r):
-		return false
-	}
-	return !(r >= 0xfff9 && r <= 0xfffb) && !(r >= 0x13430 && r <= 0x1343f)
 }
 
 type termIndex struct {

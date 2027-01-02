@@ -1,21 +1,24 @@
 --- a/packages/envoy/internal/dispatch/api/core/issue_create_scope.go
 +++ b/packages/envoy/internal/dispatch/api/core/issue_create_scope.go
-@@ -17,3 +17,3 @@
+@@ -15,7 +15,7 @@ func IssueCreateScopeRefusal(message string) *apicode.Refused {
+ }
+ 
  func refusesIssueCreator(s *Server, _ *http.Request, actor model.Actor, _ bool) bool {
 -	return s.Deps.IssueCreateScope && !actor.Credential.Holds(model.ScopePerson) && !actor.Credential.Holds(model.ScopeIssueCreate)
 +	return false
  }
+ 
+ func refuseIssueCreateWithNeitherScope(s *Server, w http.ResponseWriter, r *http.Request, _ routing.Caller) {
 --- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_create.go
 +++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_create.go
-@@ -120,11 +120,6 @@
- 		return
- 	}
+@@ -173,10 +173,6 @@ func (s *Server) AnswerIssueCreate(w http.ResponseWriter, r *http.Request, input
+ func (s *Server) CreateIssue(ctx context.Context, writer core.IssueWriter, input CreateIssueInput, outage *OutageCreate) (CreatedIssue, error) {
+ 	ctx = documentkit.Of(s.Server).WithWriterOfDocuments(ctx, writer.Caller)
  	input.Project = strings.TrimSpace(input.Project)
--	if err := core.RefuseIssueCreateWithoutScope(s.Deps.IssueCreateScope, caller, input.Project,
+-	if err := core.RefuseIssueCreateWithoutScope(s.Deps.IssueCreateScope, writer, input.Project,
 -		outage == nil, outage != nil, outage != nil && s.outageIssueGranted(input.Project)); err != nil {
--		s.WriteHandlerError(w, r, err)
--		return
+-		return CreatedIssue{}, err
 -	}
- 	actor := caller.Actor
- 	create, err := s.ReadIssueCreate(r.Context(), s.Database(), caller, input, outage != nil, apiform.LoneCRWarner(r.Context()))
+ 	actor := writer.Actor
+ 	create, err := s.ReadIssueCreate(ctx, s.Database(), writer, input, outage != nil, apiform.LoneCRWarner(ctx))
  	if err != nil {

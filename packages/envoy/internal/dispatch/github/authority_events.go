@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// AuthorityChannel is notified when EndAuthority moves a repository's generation.
+// AuthorityChannel is notified when a repository's generation moves.
 const AuthorityChannel = "dispatch_github_authority"
 
 type AuthorityChange struct {

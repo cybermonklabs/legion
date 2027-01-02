@@ -759,8 +759,8 @@ func v1MemberSeedPrefixes(t *testing.T, f *v1MemberFixture) {
 		apitest.SeedAskOpenedEvent(t, f.database, f.issue, ask)
 		message := f.bind(apitest.ChosenID("d7292001", nth), fmt.Sprintf("PREFIX_MESSAGE_%d", nth))
 		apitest.SeedExec(t, f.database, "an ambiguous message", `
-			insert into messages (id, issue_key, author, body)
-			values ($1::uuid, $2, '{"kind":"user","id":"alice"}', $3)
+			insert into comments (id, issue_key, author, body, moved)
+			values ($1::uuid, $2, '{"kind":"user","id":"alice"}', $3, true)
 		`, message, f.issue, fmt.Sprintf("Message candidate %d.", nth))
 		document := f.bind(apitest.ChosenID("f7292002", nth), fmt.Sprintf("PREFIX_DOCUMENT_%d", nth))
 		apitest.SeedExec(t, f.database, "an ambiguous document", `
@@ -894,7 +894,7 @@ func v1MemberAPIProof(t *testing.T, strict bool) {
 	f.documents.SettleNow(f.projectDocument)
 	f.documents.SettleNow(f.graphDocument)
 	testserver.AwaitSettled(t, f.database, f.spec, f.projectDocument, f.graphDocument)
-	v1MemberStabilizeFixture(t, f)
+	v1MemberAwaitDeliveries(t, f)
 	v1MemberSeedPrefixes(t, f)
 	v1MemberBindEventIDs(t, f)
 	norm := &v1Normalizer{fixed: f.fixed}
@@ -1261,12 +1261,6 @@ func v1MemberRequireReference(t *testing.T, f *v1MemberFixture, name string, str
 	default:
 		t.Fatalf("no graph assertion for %s", name)
 	}
-}
-
-func v1MemberStabilizeFixture(t *testing.T, f *v1MemberFixture) {
-	t.Helper()
-	v1MemberAwaitDeliveries(t, f)
-	testserver.RefreshTermStats(t, f.database, v1MemberProject)
 }
 
 func v1MemberAwaitDeliveries(t *testing.T, f *v1MemberFixture) {

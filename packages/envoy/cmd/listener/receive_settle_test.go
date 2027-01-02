@@ -141,7 +141,7 @@ func (t *receiveTerm) unsettledCount() int {
 // beside a stale binding and is no longer unsettled.
 func TestASettleHoldWaitsForAMessageOutstandingWithADeadHolderAndDeliversInStreamOrder(t *testing.T) {
 	// Not parallel: the older message's ack wait times the row.
-	uri := testnats.URL(t)
+	uri := testnats.URLInMemory(t)
 	const machineID = "box-expired"
 	putLeaseRecord(t, uri, machineID, `{"holder":"pod-dead","boot":"0123456789abcdef","subscribed":true}`)
 	client := bindAsADeadHolder(t, uri, machineID)
@@ -203,7 +203,7 @@ func TestASettleHoldWaitsForAMessageOutstandingWithADeadHolderAndDeliversInStrea
 // finding the durable not push-bound, the new holder clears it.
 func TestASettleHoldWithNothingOutstandingEndsAtOnce(t *testing.T) {
 	// Not parallel: the hold must end in 2 s and the message come within 3 s.
-	uri := testnats.URL(t)
+	uri := testnats.URLInMemory(t)
 	const machineID = "box-expired-idle"
 	putLeaseRecord(t, uri, machineID, `{"holder":"pod-dead","boot":"0123456789abcdef","stale_binding":true}`)
 	handle, received := recordingHandler()
@@ -239,7 +239,7 @@ func TestASettleHoldEndsAtItsCap(t *testing.T) {
 	if got := productionReceiveConfig().handBackSettleCap; got != 3*time.Second {
 		t.Fatalf("the production settle cap after a hand-back is %s, want 3s: the %s hand-back delay and a second", got, handBackDelay)
 	}
-	uri := testnats.URL(t)
+	uri := testnats.URLInMemory(t)
 	const machineID = "box-expired-cap"
 	putLeaseRecord(t, uri, machineID, `{"holder":"pod-dead","boot":"0123456789abcdef","subscribed":true}`)
 	client := bindAsADeadHolder(t, uri, machineID)
@@ -333,7 +333,7 @@ func TestASettleHoldsCapIsWhatThePreviousHolderCanStillHaveOutstanding(t *testin
 		{"marked beside a stale binding", "box-cap-marked-stale", `{"holder":"pod-gone","boot":"0123456789abcdef","released":true,"unsettled":true,"stale_binding":true}`, leaseTakenReleased, true, consumerAckWait + settleMargin},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			uri := testnats.URL(t)
+			uri := testnats.URLInMemory(t)
 			client := leaveARetryOutstanding(t, uri, row.machineID, "retry")
 			handle, received := recordingHandler()
 			replaced := putLeaseRecord(t, uri, row.machineID, row.record)
@@ -384,7 +384,7 @@ func TestASettleHoldsCapIsWhatThePreviousHolderCanStillHaveOutstanding(t *testin
 // linger.
 func TestAMarkedHandBacksHoldEndsAtTheHandBackDelayAndNotBefore(t *testing.T) {
 	// Not parallel: the first message must come within 700 ms of its 3 s hold.
-	uri := testnats.URL(t)
+	uri := testnats.URLInMemory(t)
 	const machineID = "box-mark-floor"
 	client := leaveARetryOutstanding(t, uri, machineID, "retry")
 	handle, received := recordingHandler()
@@ -432,7 +432,7 @@ func TestAGracefulStopDuringAnAckWaitHoldOwesTheNextHolderAnAckWait(t *testing.T
 	// Not parallel. pod-b's and pod-c's leases read held clocks (pod-b's moves only until it takes
 	// the dead holder's expired record): a take whose write overran the validity lapsed at once,
 	// and pod-b's resumed term NAKed the newer message at its stop rather than handing it back.
-	uri := testnats.URL(t)
+	uri := testnats.URLInMemory(t)
 	const machineID = "box-stop-in-ack-wait-hold"
 	putLeaseRecord(t, uri, machineID, `{"holder":"pod-dead","boot":"0123456789abcdef"}`)
 	client, dead := bindAsAHolder(t, uri, machineID, func(*natsgo.Msg) {})
@@ -495,7 +495,7 @@ func TestAGracefulStopDuringAnAckWaitHoldOwesTheNextHolderAnAckWait(t *testing.T
 // the pod's linger.
 func TestAStoppingPodHandsARepeatBackAgain(t *testing.T) {
 	// Not parallel: the repeat, due 4.3 s after the stop, must come within 6 s of it.
-	uri := testnats.URL(t)
+	uri := testnats.URLInMemory(t)
 	const machineID = "box-repeat"
 	inHand := make(chan struct{}, 1)
 	var held atomic.Pointer[receiveTerm]
@@ -606,7 +606,7 @@ func TestAGracefulStopDuringASettleHoldHandsTheHoldOn(t *testing.T) {
 	// Not parallel. pod-b's and pod-c's leases read held clocks (pod-b's moves only until it takes
 	// the dead holder's expired record): a lapse of either term would resume it as a new term that
 	// settles anew, and the row's subject is the hand-on, not the lease's timing.
-	uri := testnats.URL(t)
+	uri := testnats.URLInMemory(t)
 	const machineID = "box-stop-in-hold"
 	putLeaseRecord(t, uri, machineID, `{"holder":"pod-dead","boot":"0123456789abcdef","subscribed":true}`)
 	client := bindAsADeadHolder(t, uri, machineID)

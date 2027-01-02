@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type CheckStateSubject struct {
@@ -51,32 +52,35 @@ func CheckStateSubjects(ctx context.Context, q core.Queryer, heads []delivery.At
 		}
 	}
 	if len(repos) > 0 {
-		rows, err := q.Query(ctx, `
-			with pulls as (
-				select p.repo, p.number, p.branch, p.row_repo, check_states_repo_spellings(p.row_repo) as spellings
-				from unnest($1::text[], $2::int[], $3::text[], $4::text[]) as p (repo, number, branch, row_repo)
-			)
-			select p.repo, p.number, f.head_sha, p.branch, p.row_repo
-			from pulls p
-			join pull_request_former_heads f on lower(f.repo) = any(p.spellings) and f.number = p.number
-			cross join lateral (
-				select max(greatest(h.closed_at, h.opened_at)) as cutoff
-				from pull_request_heads h where lower(h.repo) = any(p.spellings) and h.number = p.number
-			) lifetime
-			where lifetime.cutoff is null or (f.event_at is not null and f.event_at > lifetime.cutoff)
-			order by p.repo, p.number, f.head_sha`, repos, numbers, branches, rowRepos)
-		if err != nil {
-			return nil, fmt.Errorf("read the former heads of the open pull requests: %w", err)
-		}
 		type former struct {
 			repo, head, branch, rowRepo string
 			number                      int
 		}
-		formers, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (former, error) {
-			var f former
-			return f, row.Scan(&f.repo, &f.number, &f.head, &f.branch, &f.rowRepo)
-		})
-		if err != nil {
+		var formers []former
+		if err := store.AsOwnerIn(ctx, q, store.OwnerAttributesPullRequests, func(q store.Queryer) error {
+			rows, err := q.Query(ctx, `
+				with pulls as (
+					select p.repo, p.number, p.branch, p.row_repo, check_states_repo_spellings(p.row_repo) as spellings
+					from unnest($1::text[], $2::int[], $3::text[], $4::text[]) as p (repo, number, branch, row_repo)
+				)
+				select distinct p.repo, p.number, i.head_sha, p.branch, p.row_repo
+				from pulls p
+				join pull_request_item_heads i on i.repo = any(p.spellings) and i.number = p.number and i.left_at is not null
+				cross join lateral (
+					select max(greatest(h.closed_at, h.opened_at)) as cutoff
+					from pull_request_heads h where lower(h.repo) = any(p.spellings) and h.number = p.number
+				) lifetime
+				where lifetime.cutoff is null or (i.left_event_at is not null and i.left_event_at > lifetime.cutoff)
+				order by p.repo, p.number, i.head_sha`, repos, numbers, branches, rowRepos)
+			if err != nil {
+				return err
+			}
+			formers, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (former, error) {
+				var f former
+				return f, row.Scan(&f.repo, &f.number, &f.head, &f.branch, &f.rowRepo)
+			})
+			return err
+		}); err != nil {
 			return nil, fmt.Errorf("read the former heads of the open pull requests: %w", err)
 		}
 		for _, f := range formers {

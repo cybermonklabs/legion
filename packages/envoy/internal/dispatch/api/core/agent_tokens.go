@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"slices"
 
 	"time"
 
@@ -16,11 +15,12 @@ import (
 )
 
 // personalTokenActor resolves a personal token, and answers the zero actor for a token neither
-// agent_tokens nor agent_read_tokens holds. A row of agent_read_tokens is a read-only credential
-// (model.Credential.ReadOnly), which the read-only gate holds to the read class: its scopes are the
-// person scope where the row holds it, and never read, which marks the credential and is no scope a
-// route can require. A row of agent_tokens carries its list of projects (model.Credential.Projects),
-// which decides what the token reads (access.Resolve); a read-only token lists none. A revoked
+// agent_tokens nor agent_read_tokens holds. A row whose scopes hold read, in either table, is a
+// read-only credential (model.Credential.ReadOnly), which the read-only gate holds to the read
+// class: its scopes are the person scope where the row holds it, and never read, which marks the
+// credential and is no scope a route can require. Every other row of agent_tokens carries its list
+// of projects (model.Credential.Projects), which decides what the token reads (access.Resolve); a
+// read-only token lists none. A revoked
 // token is 401 TOKEN_REVOKED, and one at or past its expires_at 401 TOKEN_EXPIRED, naming the
 // expiry; revocation is read first, so a revoked token keeps its own answer once it has expired too.
 //
@@ -85,7 +85,7 @@ func (s *Server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte
 	sent := s.Deps.IdentityCache.Now()
 	var token identity.KeptToken
 	var left time.Duration
-	var useDue bool
+	var useDue, inReadTable bool
 	err = conn.QueryRow(ctx, `
 		select id::text, name, owner, scopes, projects, revoked_at is not null, expires_at, expires_at - now(),
 		       last_used_at is null or last_used_at < now() - interval '1 minute', false
@@ -96,7 +96,7 @@ func (s *Server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte
 		       last_used_at is null or last_used_at < now() - interval '1 minute', true
 		from agent_read_tokens
 		where token_hash = $1
-	`, hash[:]).Scan(&token.ID, &token.Name, &token.Owner, &token.Scopes, &token.Projects, &token.Revoked, &token.ExpiresAt, &left, &useDue, &token.ReadOnly)
+	`, hash[:]).Scan(&token.ID, &token.Name, &token.Owner, &token.Scopes, &token.Projects, &token.Revoked, &token.ExpiresAt, &left, &useDue, &inReadTable)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return identity.KeptToken{}, false, nil
 	}
@@ -107,9 +107,6 @@ func (s *Server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte
 	if !sent.IsZero() {
 		token.ExpiresBy = sent.Add(left)
 	}
-	if token.ReadOnly {
-		token.Scopes = slices.DeleteFunc(token.Scopes, func(scope string) bool { return scope == model.ScopeRead })
-	}
 	stands := identity.IdentityCacheTTL
 	if !token.Revoked && !token.Expired {
 		stands = left
@@ -118,7 +115,7 @@ func (s *Server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte
 			// lookup's own connection: one more taken from the pool while this one is held could
 			// wait on a pool that such held connections fill.
 			recordUse := `update agent_tokens ` + agentTokenUse
-			if token.ReadOnly {
+			if inReadTable {
 				recordUse = `update agent_read_tokens ` + agentTokenUse
 			}
 			if _, err := conn.Exec(ctx, recordUse, hash[:]); err != nil {

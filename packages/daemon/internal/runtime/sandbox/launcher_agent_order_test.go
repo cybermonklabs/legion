@@ -133,18 +133,19 @@ func TestEnvoysProgramRunsBesideAnOhMyPiAgentThatHasItsOwnLoginInAPodThatCanRunI
 		runs   bool
 		title  string
 		more   []string
+		native string
 	}{
 		{name: "all that it needs", able: true, runs: true},
 		{name: "a launcher that cannot run it"},
 		{name: "no servers of Envoy", able: true, change: func(o *Options) { o.EnvoyURL, o.NATSURLs = "", nil }},
 		{name: "no login of its own", able: true, change: func(o *Options) { o.AgentSecrets = nil }},
 		{name: "servers that do not ask the broker", able: true, change: func(o *Options) { o.Pod.Env = nil }},
-		{name: "servers of the native path, which the program does not know", able: true, change: func(o *Options) { o.NativeNATSURLs = []string{"wss://native.internal.example"} }},
+		{name: "servers of the native path beside those of the listener", able: true, runs: true, native: "wss://native.internal.example", change: func(o *Options) { o.NativeNATSURLs = []string{"wss://native.internal.example"} }},
 		{name: "an image that has the program but no command envoy", able: true, older: true, runs: true},
 		{name: "Claude Code", able: true, runs: true, spec: agentOrderSpec},
 		{name: "Claude Code in an image that has the program but no command envoy", able: true, older: true, spec: agentOrderSpec},
 		{name: "Claude Code in a launcher that cannot run it", spec: agentOrderSpec},
-		{name: "Claude Code with servers of the native path", able: true, spec: agentOrderSpec, change: func(o *Options) { o.NativeNATSURLs = []string{"wss://native.internal.example"} }},
+		{name: "Claude Code with servers of the native path", able: true, runs: true, native: "wss://native.internal.example", spec: agentOrderSpec, change: func(o *Options) { o.NativeNATSURLs = []string{"wss://native.internal.example"} }},
 		{name: "the controller, who must see every event", able: true, runs: true, spec: func(t *testing.T) runtime.SpawnSpec {
 			spec := controllerSpec(t)
 			spec.Backend, spec.AgentProgram = runtime.BackendOmp, shimwire.AgentProgramOhMyPi
@@ -190,6 +191,9 @@ func TestEnvoysProgramRunsBesideAnOhMyPiAgentThatHasItsOwnLoginInAPodThatCanRunI
 			if start.Agent.Program == shimwire.AgentProgramClaudeCode && claudeEnvoyPluginIn(start.Agent) == tc.runs {
 				t.Errorf("Claude Code gets Envoy's old plugin: %t, and the program beside it: %t; each message would come twice or never",
 					claudeEnvoyPluginIn(start.Agent), tc.runs)
+			}
+			if got := env["ENVOY_NATIVE_NATS_URL"]; got != tc.native {
+				t.Errorf("the program finds the servers of the native path at %q, want %q", got, tc.native)
 			}
 		})
 	}

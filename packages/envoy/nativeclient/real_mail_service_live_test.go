@@ -124,11 +124,6 @@ func startRealMail(t *testing.T) *realMail {
 func (m *realMail) createsStores() {
 	m.t.Helper()
 	ownmail.CreateStores(m.t, m.admin, "OPS")
-	done, err := stores.EncodeCompared(stores.Compared{LogID: logName, RecordsID: recordsID})
-	if err != nil {
-		m.t.Fatal(err)
-	}
-	ownmail.Put(m.t, m.admin, topology.SessionRecordsBucket, "duty.lists", must(stores.EncodeDuty(stores.Duty{Holder: strings.Repeat("a", 32), Since: 1, DoneFor: done, FirstSeen: done})))
 	for store, stream := range map[string]string{native.FanoutLossStoreLog: bus.Stream, native.FanoutLossStoreMailboxes: native.MailboxStream} {
 		key, err := native.FanoutLossKey(store)
 		if err != nil {
@@ -136,6 +131,7 @@ func (m *realMail) createsStores() {
 		}
 		ownmail.Put(m.t, m.admin, native.FanoutBucket, key, must(native.FanoutLoss{Value: storeLoss, At: 1, StreamID: ownmail.StreamID(stream)}.Encode()))
 	}
+	ownmail.CompareLists(m.t, m.admin)
 }
 
 func admitsTheService(t *testing.T, url string, keys testnats.CalloutKeys) {

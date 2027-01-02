@@ -83,21 +83,4 @@ var (
 	CheckRunUnreadable = both("CHECK_RUN_UNREADABLE", http.StatusServiceUnavailable, "Dispatch holds no readable record of the token's check run, so the result was not judged, and the job writes it again.")
 	FilesUnreadable    = v1Only("FILES_UNREADABLE", http.StatusServiceUnavailable)
 	WorkflowUnreadable = v1Only("WORKFLOW_UNREADABLE", http.StatusServiceUnavailable)
-
-	// No route answers RunNotThePairs or the seven codes after it: a refused run is a record
-	// (spec_check_run_reads.reason_code).
-	RunNotThePairs = v1Only("RUN_NOT_THE_PAIRS", http.StatusForbidden)
-
-	CallNotMains = v1Only("CALL_NOT_MAINS", http.StatusForbidden)
-
-	CallerShapeRefused = v1Only("CALLER_SHAPE_REFUSED", http.StatusForbidden)
-
-	ArtifactMissing = v1Only("ARTIFACT_MISSING", http.StatusConflict)
-
-	ArtifactNotTheRuns = v1Only("ARTIFACT_NOT_THE_RUNS", http.StatusConflict)
-
-	ArtifactExpired = v1Only("ARTIFACT_EXPIRED", http.StatusConflict)
-
-	ArtifactNotItsDigest = v1Only("ARTIFACT_NOT_ITS_DIGEST", http.StatusConflict)
-	ArtifactShapeRefused = v1Only("ARTIFACT_SHAPE_REFUSED", http.StatusConflict)
 )

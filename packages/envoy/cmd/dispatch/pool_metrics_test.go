@@ -16,9 +16,9 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
@@ -46,7 +46,7 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 		t.Fatalf("parse signing keys: %v", err)
 	}
 	registration, err := processes.Register(ctx, database.Pool, processes.Instance{
-		Commit:      "test",
+		SchemaVersion: 25, Commit: "test",
 		SigningKeys: keys.Fingerprints(),
 	}, nil)
 	if err != nil {

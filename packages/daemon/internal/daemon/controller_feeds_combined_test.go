@@ -61,7 +61,7 @@ func TestTheControllerOnlyHearsFeedChangesFromDispatch(t *testing.T) {
 		{name: "start", patch: map[string]string{"status": "in_progress"}},
 		{name: "park", patch: map[string]string{"status": "backlog"}},
 	} {
-		dispatchCall(t, board.base, http.MethodPatch, "/api/v1/issues/"+issue, tc.patch, nil)
+		dispatchCall(t, board.base, http.MethodPatch, "/api/v2/issues/"+issue, tc.patch, nil)
 		events := scratchEventsOf(t, board.base, issue)
 		if len(events) == 0 || events[len(events)-1].Type != "issue.updated" {
 			t.Fatalf("%s recorded no issue.updated: %+v", tc.name, events)
@@ -75,7 +75,7 @@ func TestTheControllerOnlyHearsFeedChangesFromDispatch(t *testing.T) {
 	if status, body := r.api.request(http.MethodPost, "/legion/v1/operator/project/resume", nil, true); status != http.StatusOK {
 		t.Fatalf("resume the project = %d %s, want 200", status, body)
 	}
-	dispatchCall(t, board.base, http.MethodPatch, "/api/v1/issues/"+issue, map[string]int{"priority": 1}, nil)
+	dispatchCall(t, board.base, http.MethodPatch, "/api/v2/issues/"+issue, map[string]int{"priority": 1}, nil)
 	setDispatchStatus(t, board.base, issue, "done")
 	awaitFeed(3)
 

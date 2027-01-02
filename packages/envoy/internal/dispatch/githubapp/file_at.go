@@ -141,18 +141,8 @@ func (c *Client) FileAtRefs(ctx context.Context, as Credential, owner, repo stri
 	if err := json.Unmarshal(body, &answer); err != nil {
 		return FileAtRef{}, fmt.Errorf("decode the files of %s/%s: %w", owner, repo, ShownErr(err))
 	}
-	absent := answer.Data.Repository == nil
-	for _, entry := range answer.Errors {
-		if entry.Type == "NOT_FOUND" && len(entry.Path) > 0 && entry.Path[0] == "repository" &&
-			((absent && len(entry.Path) == 1) || (!absent && len(entry.Path) == 3 && entry.Path[2] == "file")) {
-			continue
-		}
-		return FileAtRef{}, fmt.Errorf("POST /graphql for files of %s/%s: GitHub answered an error: %s", owner, repo, ShownBody(entry.Message))
-	}
-	if absent {
-		return FileAtRef{}, fmt.Errorf("%w: %s/%s", ErrRepositoryUnreadable, owner, repo)
-	}
 	found := answer.Data.Repository
+	absent := found == nil
 	var repository struct {
 		ID         int64  `json:"databaseId"`
 		Visibility string `json:"visibility"`
@@ -162,8 +152,18 @@ func (c *Client) FileAtRefs(ctx context.Context, as Credential, owner, repo stri
 			return FileAtRef{}, fmt.Errorf("decode repository id: %w", ShownErr(err))
 		}
 	}
-	if repository.ID <= 0 {
+	if !absent && repository.ID <= 0 {
 		return FileAtRef{}, fmt.Errorf("%w of %s/%s", ErrNoRepositoryID, owner, repo)
+	}
+	for _, entry := range answer.Errors {
+		if entry.Type == "NOT_FOUND" && len(entry.Path) > 0 && entry.Path[0] == "repository" &&
+			((absent && len(entry.Path) == 1) || (!absent && len(entry.Path) == 3 && entry.Path[2] == "file")) {
+			continue
+		}
+		return FileAtRef{}, fmt.Errorf("POST /graphql for files of %s/%s: GitHub answered an error: %s", owner, repo, ShownBody(entry.Message))
+	}
+	if absent {
+		return FileAtRef{}, fmt.Errorf("%w: %s/%s", ErrRepositoryUnreadable, owner, repo)
 	}
 	if raw := found["visibility"]; raw != nil {
 		if err := json.Unmarshal(raw, &repository.Visibility); err != nil {

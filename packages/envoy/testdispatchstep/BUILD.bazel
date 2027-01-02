@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "testdispatchstep",
+    srcs = ["testdispatchstep.go"],
+    importpath = "github.com/sjawhar/envoy/testdispatchstep",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "testdispatchstep_test",
+    size = "small",
+    srcs = ["testdispatchstep_test.go"],
+    embed = [":testdispatchstep"],
+    deps = ["//packages/envoy/internal/testwait"],
+)

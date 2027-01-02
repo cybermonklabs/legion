@@ -58,9 +58,6 @@ var routeOwnerLockTable = []routeOwnerLockCase{
 	{name: "the architecture source route on a new repository", route: "PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo} (putArchitectureSourceV2)", ready: withSeparateRouteFixture(architectureSourceWindow.adds), events: []string{"settings.architecture_source.updated"}},
 	{name: "the architecture source route on a repository it has", route: "PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo} (putArchitectureSourceV2)", ready: withSeparateRouteFixture(architectureSourceWindow.moves), events: []string{"settings.architecture_source.updated"}},
 	{name: "the architecture source removal route", route: "DELETE /api/v2/projects/{key}/architecture-sources/{owner}/{repo} (deleteArchitectureSourceV2)", ready: withSeparateRouteFixture(architectureSourceWindow.removes), events: []string{"settings.architecture_source.updated"}},
-	{name: "the spec source route on a new repository", route: "PUT /api/v2/projects/{key}/spec-sources/{owner}/{repo} (putSpecSourceV2)", ready: withSeparateRouteFixture(specSourceWindow.adds), events: []string{"settings.spec_source.updated"}},
-	{name: "the spec source route on a repository it has", route: "PUT /api/v2/projects/{key}/spec-sources/{owner}/{repo} (putSpecSourceV2)", ready: withSeparateRouteFixture(specSourceWindow.moves), events: []string{"settings.spec_source.updated"}},
-	{name: "the spec source removal route", route: "DELETE /api/v2/projects/{key}/spec-sources/{owner}/{repo} (deleteSpecSourceV2)", ready: withSeparateRouteFixture(specSourceWindow.removes), events: []string{"settings.spec_source.updated"}},
 	{name: "the decision keep route", route: "POST /api/v1/artifacts/{id}/blocks/{block_id}/keep (WriteDecisionKeep)", ready: withSeparateRouteFixture(readyDecisionKeep), events: []string{"decision.kept"}},
 }
 
@@ -308,7 +305,7 @@ func readyNamedVersion(t *testing.T, base *ownerLockServer) apitest.LockedItemWr
 	fixture := base.Issue(t, "Named version")
 	return fixture.RouteWrite(t, "the named version",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+fixture.ArtifactID+"/versions",
+			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+fixture.ArtifactID+"/versions",
 				map[string]string{"summary": "The version the held lock delays"}, "alice")
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
@@ -324,7 +321,7 @@ func readyDocumentEdit(t *testing.T, base *ownerLockServer) apitest.LockedItemWr
 	fixture := base.IssueWithSpec(t, "Document edit", "before\n")
 	return fixture.RouteWrite(t, "the document's edit",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+fixture.ArtifactID+"/edits", map[string]any{
+			return apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+fixture.ArtifactID+"/edits", map[string]any{
 				"ops":   []map[string]string{{"op": "replace", "find": "before", "with": "after"}},
 				"actor": apitest.SessionActor(),
 			})

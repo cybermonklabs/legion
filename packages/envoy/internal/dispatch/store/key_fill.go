@@ -442,11 +442,17 @@ func endKeyFillStep(step string) string {
 }
 
 // endStepsOfLeavingTables ends each row of key_fills that a restore opened again although no step walks its table any more:
-// the table left the key fill, or its name is a view now.
+// the table left the key fill, its name is a view now, or a migration dropped it. It also takes the rows of such a table out
+// of waits_for, because no batch walks over them again.
 func (s *Store) endStepsOfLeavingTables(ctx context.Context, classes RowSecurityList) error {
 	var leaving []string
 	for name, table := range classes {
 		if table.Leaving != "" || table.View {
+			leaving = append(leaving, name)
+		}
+	}
+	for name := range droppedTables {
+		if _, walked := classes[name]; !walked {
 			leaving = append(leaving, name)
 		}
 	}
@@ -456,6 +462,12 @@ func (s *Store) endStepsOfLeavingTables(ctx context.Context, classes RowSecurity
 	if _, err := s.Pool.Exec(ctx, `update key_fills set started_at = coalesce(started_at, now()), done_at = now(), next_block = 0, stale = 0, unsourced = 0
 		where table_name = any($1::text[]) and done_at is null`, leaving); err != nil {
 		return fmt.Errorf("end the key fill of the tables that left it: %w", ProgressRowGone(ErrKeyFillsGone, err))
+	}
+	const ofLeaving = `exists (select from unnest($1::text[]) gone where starts_with(line, '` + waitsForRowOf + `' || gone || ', ('))`
+	if _, err := s.Pool.Exec(ctx, `update key_fill_control set waits_for = (
+			select string_agg(line, E'\n' order by place) from unnest(string_to_array(waits_for, E'\n')) with ordinality held(line, place) where not `+ofLeaving+`)
+		where exists (select from unnest(string_to_array(waits_for, E'\n')) line where `+ofLeaving+`)`, leaving); err != nil {
+		return fmt.Errorf("drop the rows that the key fill waits for in tables that left it: %w", ProgressRowGone(ErrKeyFillsGone, err))
 	}
 	return nil
 }
@@ -571,7 +583,7 @@ func (s *Store) fillKeys(ctx context.Context, log *slog.Logger, classes RowSecur
 		}
 		failed = append(failed, fmt.Errorf("fill the keys of %s: %w", fill.table, err))
 		reason := fill.faulted(err)
-		if stopsKeyFill(err) {
+		if errors.Is(err, ErrKeyFillStrayed) {
 			reason = err.Error()
 		}
 		if reason != "" {
@@ -663,7 +675,6 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 	if done, err := s.prepareKeyFill(ctx, fill, progress); err != nil || done {
 		return err
 	}
-	fill.around = s.besideRecordingServers(fill.around)
 	said := s.clk().Now()
 	var filledBefore, lastWalk int64
 	sameWalks := 0
@@ -808,9 +819,6 @@ func (s *Store) prepareKeyFill(ctx context.Context, fill keyFill, progress strin
 		if marked && finished {
 			return true, nil
 		}
-		if err := s.everyServerRecordsSessions(ctx); err != nil {
-			return false, err
-		}
 		if !marked {
 			if _, err := s.Pool.Exec(ctx, `insert into key_fills (table_name, started_at) select mark, now() from unnest($1::text[]) mark
 				on conflict (table_name) do update set started_at = excluded.started_at where key_fills.started_at is null`, marks); err != nil {
@@ -949,7 +957,7 @@ func (s *Store) walkBlocks(ctx context.Context, walk blockWalk) error {
 			return nil
 		case err == nil:
 			step.tries = rowTries{}
-		case stopsKeyFill(err):
+		case errors.Is(err, ErrKeyFillStrayed):
 			return err
 		case ctx.Err() != nil:
 			return ctx.Err()

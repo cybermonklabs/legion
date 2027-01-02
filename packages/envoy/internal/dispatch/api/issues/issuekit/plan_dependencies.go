@@ -153,9 +153,7 @@ func resolvePlanNeed(ctx context.Context, tx pgx.Tx, plans map[string]*workflows
 			return workflowstore.TaskNeed{}, core.Errorf(apicode.PlanInput, "task %s names %q; this Dispatch build reads but cannot introduce needs into other issues", task.ID, reference)
 		}
 		if need.Issue != sourceIssue {
-			// A need the prior plan held returned above, so this need is new. A plan write that
-			// adds one holds the deployment dependency lock (lockPlanDependencies), which the
-			// reader floor takes exclusive before it admits a process below block schema 25.
+			// A need the prior plan held returned above, so this need is new.
 			shares, err := legionkit.QualifiedNeedFleetSharesGraph(ctx, tx)
 			if err != nil {
 				return workflowstore.TaskNeed{}, err

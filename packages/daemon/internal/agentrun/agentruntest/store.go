@@ -163,18 +163,6 @@ func (a *Agent) Shown(conversation string) []string {
 	return texts
 }
 
-// SentAt gives the IDs that the client gave the prompts that the conversation shows, each under the cursor before it.
-func (a *Agent) SentAt(conversation string) (map[string]string, error) {
-	rows, err := store{directory: a.ConfigDir, conversation: conversation}.rows()
-	sent := map[string]string{}
-	for _, row := range rows {
-		if row.Type == "user" && row.Origin.Kind == "human" {
-			sent["before:"+row.ID] = row.ID
-		}
-	}
-	return sent, err
-}
-
 // Put writes a message into the conversation, as the Envoy plugin does that gives a message to a
 // running turn, and gives the ID of its row. Claude Code 2.1.355 wrote this row for a message that
 // the plugin sent with prompt.submit during a turn, and it names the plugin, not a person.

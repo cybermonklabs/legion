@@ -18,9 +18,8 @@ import (
 // several takes in one statement (TryKeys, WaitKeys). Text names the key, the same for every take
 // of it: its row's name and the take's input, as the take spells it. SQL is the key as the
 // arguments of an advisory lock function, one bigint or two int4s, with at most one placeholder,
-// $1, which Args binds: the take's own argument where the row's key form transforms it in
-// Postgres, so Postgres folds it as the row's statements do, and else the input as the take spells
-// it. Its key is the one each of its row's statements takes for the same input
+// $1, which Args binds to the input as the take spells it. Its key is the one each of its row's
+// statements takes for the same input
 // (TestEveryTakeKeyTakesItsRowsKey).
 type TakeKey struct {
 	Text string
@@ -66,13 +65,8 @@ func (t Take) Keys() []TakeKey {
 			continue
 		}
 		seen[text] = true
-		element := id.key
-		if transformed(id.row.Key) && t.keys == nil {
-			input = t.args[0].(string)
-			element = input
-		}
 		sql, args := keySQL(id.row.Key, input)
-		keys = append(keys, TakeKey{Text: text, SQL: sql, Args: args, row: id.row, member: id.key, input: element})
+		keys = append(keys, TakeKey{Text: text, SQL: sql, Args: args, row: id.row, member: id.key, input: id.key})
 	}
 	return keys
 }
@@ -90,7 +84,7 @@ func keySQL(key Key, input string) (string, []any) {
 }
 
 func (k Key) hashesInput() bool {
-	return k.First.Form == HashInput || k.First.Form == ExtendedHashInput || k.Second.Form == HashInput || k.Second.Form == HashInputSlot
+	return k.First.Form == HashInput || k.First.Form == ExtendedHashInput || k.Second.Form == HashInput || k.Second.Form == HashInputSlot || k.Second.Form == HashNamedInputSlot
 }
 
 func keyNumbers(key Key, input string) (first, second string) {
@@ -98,10 +92,6 @@ func keyNumbers(key Key, input string) (first, second string) {
 		return keyPartSQL(key.First, input, "int8"), ""
 	}
 	return keyPartSQL(key.First, input, "int4"), keyPartSQL(key.Second, input, "int4")
-}
-
-func transformed(key Key) bool {
-	return key.First.Transform != 0 || key.Second.Transform != 0
 }
 
 func keyPartSQL(part KeyPart, input, width string) string {
@@ -121,14 +111,10 @@ func keyPartSQL(part KeyPart, input, width string) string {
 }
 
 func hashed(part KeyPart, input string) string {
-	value := input
-	if part.Transform == LowerBTrim {
-		value = "pg_catalog.lower(pg_catalog.btrim(" + input + "))"
-	}
 	if part.Text == "" {
-		return value
+		return input
 	}
-	return quoted(part.Text) + " OPERATOR(pg_catalog.||) " + value
+	return quoted(part.Text) + " OPERATOR(pg_catalog.||) " + input
 }
 
 func quoted(text string) string {

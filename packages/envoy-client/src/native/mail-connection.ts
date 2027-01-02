@@ -5,6 +5,7 @@ import type { OtherPath } from "./mail-path";
 export interface SignedIn {
   readonly connection: NatsConnection;
   readonly rights: CanonicalScope | undefined;
+  readonly ownSends?: () => boolean;
   readonly pathChange?: () => bigint | undefined;
   /** What the present token says of the path, where that is not the new one. */
   readonly otherPath?: () => OtherPath | undefined;

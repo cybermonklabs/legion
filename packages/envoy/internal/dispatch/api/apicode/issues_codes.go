@@ -129,18 +129,17 @@ var (
 var (
 	// WriteIDTaken refuses a marked status write (POST /api/v2/issues/{key}/status-writes) whose
 	// write_id an event already carries, on that issue or another: Dispatch stores a given UUID on
-	// at most one event (event_write_ids), so the write writes nothing. The Legion daemon names it
-	// too (packages/daemon/internal/dispatch/types.go, WriteIDTaken) and reads the issue's log for
-	// the event that carries its UUID, so the two spellings change together: each Go module holds
-	// its own.
+	// at most one event (the unique index events_write_id), so the write writes nothing. The Legion
+	// daemon names it too (packages/daemon/internal/dispatch/types.go, WriteIDTaken) and reads the
+	// issue's log for the event that carries its UUID, so the two spellings change together: each Go
+	// module holds its own.
 	WriteIDTaken = v2Only("WRITE_ID_TAKEN", http.StatusConflict, "An event, on this issue or another, already carries the marked status write's write_id, and Dispatch stores a UUID on at most one event, so the write wrote nothing.")
 )
 
 var (
-	// RankContended refuses a board move with nothing applied: one between equal neighbours while
-	// a live process of an earlier release serves (boardrank.ProbeOlderRelease), or any move whose
-	// placement changed three times under it. The caller can retry.
-	RankContended = both("RANK_CONTENDED", http.StatusConflict, "The board move applied nothing: it falls between equal neighbours while a process of an earlier release serves, or the issues around it kept changing. Retry.")
+	// RankContended refuses, with nothing applied, a board move whose placement changed three times
+	// under it. The caller can retry.
+	RankContended = both("RANK_CONTENDED", http.StatusConflict, "The board move applied nothing: the issues around it kept changing while it ran. Retry.")
 
 	RankInput = both("RANK_INPUT", http.StatusBadRequest, "The move names a place the order does not have: a neighbour that is the issue itself, that does not exist, or neighbours out of order, or no neighbour at all.")
 )

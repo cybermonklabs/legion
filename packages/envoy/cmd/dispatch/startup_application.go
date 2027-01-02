@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-func (startup *startupState) buildAppContext() bool {
+func (startup *startupState) buildAppContext() {
 	ctx, database := startup.ctx, startup.database
 	boot, built := startup.boot, startup.built
 	appCfg, natsClient := startup.appCfg, startup.natsClient
@@ -54,31 +54,10 @@ func (startup *startupState) buildAppContext() bool {
 		slog.Error("dispatch: build app context", "error", err)
 		startup.exitBoot()
 	}
-	if !boot.MigrateStep {
-		releaseEnv := startup.releaseEnv
-		releaseEnv.Database = database
-		releaseEnv.ParentStatusDeps = appCtx.APIDeps()
-		err := releasePasses[parentStatusReleasePass].run(ctx, releaseEnv)
-		if ctx.Err() != nil {
-			slog.Info("dispatch: stopped during the parent status repair")
-			return false
-		}
-		if err != nil {
-			slog.Error("dispatch: run the parent status repair", "error", err)
-			startup.exitBoot()
-		}
-		releaseEnv.ProjectOwnerFallback = boot.ProjectOwnerFallback
-		releaseEnv.Events = startup.broker
-		if err := releasePasses[projectOwnersReleasePass].run(ctx, releaseEnv); err != nil {
-			slog.Error("dispatch: give every project an owner", "error", err)
-			startup.exitBoot()
-		}
-	}
 	startup.appCtx = appCtx
 	startup.ciReconcileInterval = ciReconcileInterval
 	startup.ciInstance = &registeredInstance{}
 	startup.ciPollingAvailable = ciPollingAvailable
 	startup.windowRecords = windowRecords
 	startup.windowReconcileRecords = windowRecords.BoundedHeadReads()
-	return true
 }

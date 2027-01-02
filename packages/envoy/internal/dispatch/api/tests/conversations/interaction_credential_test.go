@@ -357,7 +357,7 @@ func requireARepeatAfterItsRunEndedReadsTheWrite(t *testing.T, handler http.Hand
 	edited := apitest.DecodeBody[apitest.WrittenRecord](t, toEdit).ID
 	editKeyed := func(id string) *httptest.ResponseRecorder {
 		t.Helper()
-		request := alice.newRequest(t, http.MethodPatch, "/api/v2/comments/"+id, map[string]any{"body": "Edited under the run.", "actor": agent}, run)
+		request := alice.newRequest(t, http.MethodPatch, "/api/v2/comments/"+id, map[string]any{"body": "Edited under the run.", "words_revision": nil, "actor": agent}, run)
 		request.Header.Set(contracts.IdempotencyKeyHeader, editKey)
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
@@ -413,7 +413,7 @@ func requireARepeatAfterItsRunEndedReadsTheWrite(t *testing.T, handler http.Hand
 	})
 	hidden := editKeyed(edited)
 	absent := uuid.NewString()
-	missing := alice.Request(t, handler, http.MethodPatch, "/api/v2/comments/"+absent, map[string]any{"body": "Edited under the run.", "actor": agent}, "")
+	missing := alice.Request(t, handler, http.MethodPatch, "/api/v2/comments/"+absent, map[string]any{"body": "Edited under the run.", "words_revision": nil, "actor": agent}, "")
 	t.Logf("the keyed edit under the ended run once alice no longer reads the comment: status=%d replayed=%q body=%s; an edit of an id no comment holds: status=%d body=%s",
 		hidden.Code, hidden.Header().Get(contracts.IdempotencyReplayedHeader), hidden.Body.String(), missing.Code, missing.Body.String())
 	if want := strings.ReplaceAll(missing.Body.String(), absent, edited); hidden.Code != http.StatusNotFound ||
