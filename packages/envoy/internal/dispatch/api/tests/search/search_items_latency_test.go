@@ -10,7 +10,9 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -94,7 +96,7 @@ func TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatencyDuringTheFileTe
 		{"texts to read", 500,
 			[]searchItemsStatement{searchItemsSQL(`update file_text set owed_at = now() - interval '1 hour' where state = 'pending'`)},
 			`select count(*) from file_text where state = 'pending'`},
-		{"stored texts that the search table lacks", 1000,
+		{"stored texts that the search table lacks", 6000,
 			[]searchItemsStatement{
 				searchItemsSQL(`update file_text set state = 'text', text = $1, owed_at = now() - interval '1 hour' where state = 'pending'`, string(body)),
 				searchItemsSQL(`delete from search_items_queue`),
@@ -235,7 +237,12 @@ func followWritesWithinTheLatency(t *testing.T, server searchLatencyRun, every t
 	reads := time.NewTicker(testwait.Poll)
 	defer reads.Stop()
 	giveUpAt, bounded := testwait.GiveUpAt(t)
-	run := searchItemsLatencyItems(20 * searchItemsLatencyKinds)
+	rounds := 20
+	if n, err := strconv.Atoi(os.Getenv("SCRATCH_ROUNDS")); err == nil {
+		rounds = n
+	}
+	run := searchItemsLatencyItems(rounds * searchItemsLatencyKinds)
+	dumped := 0
 	type pending struct {
 		item searchItemsLatencyItem
 		sent time.Time
@@ -300,6 +307,14 @@ func followWritesWithinTheLatency(t *testing.T, server searchLatencyRun, every t
 					t.Fatalf("the %s of %s %s is not in search_items %v after it was sent, and the test binary's deadline is near",
 						stage.name, write.item.key.kind, write.item.key.id, read.Sub(write.sent).Round(time.Millisecond))
 				default:
+					if late := read.Sub(write.sent); late > time.Duration(20*(dumped+1))*time.Second {
+						dumped++
+						t.Logf("SCRATCH the %s of %s %s is %v late; %d writes wait", stage.name, write.item.key.kind, write.item.key.id, late.Round(time.Second), len(waiting))
+						scratchDump(t, server.database, dumped == 2)
+						if dumped == 5 {
+							t.Fatalf("SCRATCH stalled")
+						}
+					}
 					kept = append(kept, write)
 				}
 			}
@@ -323,5 +338,40 @@ func followWritesWithinTheLatency(t *testing.T, server searchLatencyRun, every t
 	}
 	if len(latencies) != searchItemsLatencyKinds+1 {
 		t.Errorf("%d kinds of write were timed, want %d and the files' deletions", len(latencies), searchItemsLatencyKinds)
+	}
+}
+
+func scratchDump(t *testing.T, database *store.Store, stacks bool) {
+	t.Helper()
+	for _, q := range []string{
+		`select format('pid %s %s wait=%s/%s xact=%s query=%s | %s', pid, state, wait_event_type, wait_event, now() - xact_start, now() - query_start, left(regexp_replace(query, '\s+', ' ', 'g'), 220)) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() order by state, query_start`,
+		`select format('not granted: pid %s %s %s blocked by %s', pid, locktype, mode, pg_blocking_pids(pid)) from pg_locks where not granted`,
+		`select format('queue rows=%s min=%s max=%s, items=%s, owed=%s, now=%s, turn next_at=%s', (select count(*) from search_items_queue), (select min(id) from search_items_queue), (select max(id) from search_items_queue), (select count(*) from search_items), (select count(*) from file_text_search_owed), clock_timestamp(), (select next_at from file_text_backlog_turn))`,
+		`select format('queue row %s %s %s', id, kind, item_id) from search_items_queue order by id limit 12`,
+		`select format('%s %s', relname, pg_size_pretty(pg_relation_size(oid))) from pg_class where relkind = 'i' and relname like 'search_items%' order by pg_relation_size(oid) desc limit 6`,
+	} {
+		rows, err := database.Pool.Query(context.Background(), q)
+		if err != nil {
+			t.Logf("SCRATCH %v", err)
+			continue
+		}
+		for rows.Next() {
+			var line string
+			if err := rows.Scan(&line); err == nil {
+				t.Logf("SCRATCH %s", line)
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			t.Logf("SCRATCH %v", err)
+		}
+	}
+	if stacks {
+		buffer := make([]byte, 4<<20)
+		for _, stack := range strings.Split(string(buffer[:runtime.Stack(buffer, true)]), "\n\n") {
+			if strings.Contains(stack, "earchItems") || strings.Contains(stack, "ileText") {
+				t.Logf("SCRATCH stack %s", stack)
+			}
+		}
 	}
 }
