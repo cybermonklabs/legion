@@ -86,21 +86,21 @@ func (s *Server) putProjectPrivacyAck(w http.ResponseWriter, r *http.Request) {
 		       written as (
 		           insert into project_privacy_acks (project_key, revision, store, held, acked_at)
 		           select $1, revision, $3, $4, now() from current_preparation
-		           where revision = $2 and state = 'preparing'
+		           where revision = $2 and state <> 'cancelled'
 		           on conflict (project_key, revision, store) do update
 		             set held = excluded.held, acked_at = excluded.acked_at
 		             where project_privacy_acks.held <> excluded.held
 		           returning 1
 		       )
 		select exists (select 1 from written)
-		    or exists (select 1 from current_preparation where revision = $2 and state = 'preparing')`,
+		    or exists (select 1 from current_preparation where revision = $2 and state <> 'cancelled')`,
 		key, input.Revision, storeName, input.Held).Scan(&recorded)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if !recorded {
-		core.WriteError(w, r, apicode.PrivacyRevisionStale, "the revision is not the project's open privacy preparation")
+		core.WriteError(w, r, apicode.PrivacyRevisionStale, "the revision is not the project's newest switch to private")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {

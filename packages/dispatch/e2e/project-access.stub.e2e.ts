@@ -1,5 +1,5 @@
 /** @stack stub The switch of a project's Access page: which presses send a change, what the
- *  question before public draws and where the focus goes. The page reads one record that the row
+ *  questions before public and about the daemon's person draw and where the focus goes. The page reads one record that the row
  *  keeps, and each change is answered from it.
  */
 import { expect, type Page } from "@playwright/test";
@@ -14,6 +14,7 @@ type Access = Result<"/api/v2/projects/{key}/access", "get">;
 type Visibility = Access["visibility"];
 
 const OWNER = "owner@example.com";
+const DAEMON_PERSON = "dora@example.com";
 
 const me: Result<"/api/v2/me", "get"> = {
   admin: false,
@@ -41,7 +42,15 @@ const test = fixtured(
 
 const question = (page: Page) => page.getByRole("dialog", { name: "Make CORE public?" });
 
-async function openAccess(page: Page, visibility: Visibility, touch: boolean | undefined) {
+const daemonQuestion = (page: Page) =>
+  page.getByRole("dialog", { name: `This project's Legion daemon signs in for ${DAEMON_PERSON}.` });
+
+async function openAccess(
+  page: Page,
+  visibility: Visibility,
+  touch: boolean | undefined,
+  daemonPerson?: string
+) {
   if (touch !== true) await page.setViewportSize({ height: 900, width: 1440 });
   const sent: unknown[] = [];
   const answer = Promise.withResolvers<void>();
@@ -58,10 +67,21 @@ async function openAccess(page: Page, visibility: Visibility, touch: boolean | u
   await page.route("**/api/v2/projects/CORE/access", async (route) => {
     const request = route.request();
     if (request.method() === "PUT") {
-      const change: { visibility: Visibility } = request.postDataJSON();
+      const change: { visibility: Visibility; add_daemon_person?: string } = request.postDataJSON();
       sent.push(change);
       await answer.promise;
-      record = { ...record, ...change };
+      if (daemonPerson !== undefined && change.add_daemon_person !== daemonPerson) {
+        await route.fulfill({
+          json: { code: "DAEMON_PERSON_NOT_LISTED", error: "not listed", person: daemonPerson },
+          status: 409,
+        });
+        return;
+      }
+      record = {
+        ...record,
+        people: daemonPerson === undefined ? [] : [daemonPerson],
+        visibility: change.visibility,
+      };
     }
     await route.fulfill({ json: record });
   });
@@ -124,4 +144,38 @@ test("a private project's switch asks before public, and only Make public sends 
   await expect(page.getByText("Visibility: Public")).toBeVisible();
   await expect(control).not.toBeChecked();
   expect(sent).toEqual([{ visibility: "public" }]);
+});
+
+test("a second press leaves the question about the daemon's person open, and only its answer makes the project private @phone", async ({
+  hasTouch,
+  page,
+}) => {
+  const { control, press, release, sent } = await openAccess(
+    page,
+    "public",
+    hasTouch,
+    DAEMON_PERSON
+  );
+  release();
+  const asked = daemonQuestion(page);
+  const cancel = asked.getByRole("button", { name: "Cancel" });
+  for (const leave of [() => page.keyboard.press("Escape"), () => cancel.click()]) {
+    sent.length = 0;
+    await press(2);
+    await expect(asked).toContainText("Add them to the list and make the project private?");
+    await press(1);
+    await expect(asked).toBeVisible();
+    await expect(cancel).toBeFocused();
+    await leave();
+    await expect(asked).toHaveCount(0);
+    await expect(control).toBeFocused();
+    await expect(control).not.toBeChecked();
+    expect(sent).toEqual([{ visibility: "private" }]);
+  }
+
+  await press(1);
+  await asked.getByRole("button", { name: "Add and make private" }).click();
+  await expect(page.getByText("Visibility: Private")).toBeVisible();
+  await expect(page.getByRole("button", { name: `Remove ${DAEMON_PERSON}` })).toBeVisible();
+  await expect(asked).toHaveCount(0);
 });

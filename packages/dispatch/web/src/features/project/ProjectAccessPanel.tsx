@@ -1,4 +1,4 @@
-import { Button, Switch } from "@legion/design/ui";
+import { Button, CONTROL_TARGET, Switch } from "@legion/design/ui";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import {
@@ -20,6 +20,7 @@ import {
   borderDefault,
   card,
   dangerText,
+  focusVisibleRing,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
@@ -33,7 +34,7 @@ import type { Writes } from "../writes/write-store";
 import { ConfirmDialog } from "./ConfirmDialog";
 
 type AccessChange =
-  | { kind: "visibility"; visibility: ProjectAccess["visibility"] }
+  | { kind: "visibility"; visibility: ProjectAccess["visibility"]; daemonPerson?: string }
   | { kind: "add-person" | "remove-person" | "transfer"; email: string };
 
 interface RefusedChange {
@@ -44,7 +45,10 @@ interface RefusedChange {
 function accessRequest(project: string, input: AccessChange): WriteRequest<ProjectAccess> {
   switch (input.kind) {
     case "visibility":
-      return projectAccessRequest(project, { visibility: input.visibility });
+      return projectAccessRequest(project, {
+        visibility: input.visibility,
+        add_daemon_person: input.daemonPerson,
+      });
     case "transfer":
       return projectAccessRequest(project, { owner: input.email });
     case "add-person":
@@ -61,10 +65,16 @@ function accessChange(request: WriteRequest): AccessChange {
       kind: request.method === "PUT" ? "add-person" : "remove-person",
     };
   }
-  const body = request.body as { owner: string } | { visibility: ProjectAccess["visibility"] };
+  const body = request.body as
+    | { owner: string }
+    | { visibility: ProjectAccess["visibility"]; add_daemon_person?: string };
   return "owner" in body
     ? { email: body.owner, kind: "transfer" }
-    : { kind: "visibility", visibility: body.visibility };
+    : {
+        daemonPerson: body.add_daemon_person,
+        kind: "visibility",
+        visibility: body.visibility,
+      };
 }
 
 function accessChangeLabel(project: string, input: AccessChange): string {
@@ -142,6 +152,12 @@ function envoyIsBehind({ error }: RefusedChange): boolean {
   return error instanceof ApiError && error.code === "PRIVATE_LIST_BEHIND";
 }
 
+function daemonPersonLeftOut(error: Error): string | undefined {
+  if (!(error instanceof ApiError) || error.code !== "DAEMON_PERSON_NOT_LISTED") return undefined;
+  const { person } = error.body;
+  return typeof person === "string" ? person : undefined;
+}
+
 function stillHolds(record: ProjectAccess, change: RefusedChange): boolean {
   if (envoyIsBehind(change)) return record.visibility === "private";
   return !asWanted(record, change.input);
@@ -168,6 +184,8 @@ function refusalText(change: RefusedChange): string {
   );
 }
 
+const whatOthersSee = "https://cybermonklabs.github.io/legion/dispatch/private-projects/";
+
 const headingClass = `font-semibold ${textPrimaryOnCanvas}`;
 const wrap = "min-w-0 [overflow-wrap:anywhere]";
 
@@ -192,6 +210,7 @@ export function ProjectAccessPanel({
   const peopleHeading = useRef<HTMLHeadingElement>(null);
   const removing = useRef<HTMLButtonElement>(null);
   const [askingPublic, setAskingPublic] = useState(false);
+  const [daemonPerson, setDaemonPerson] = useState<string>();
   const [newOwner, setNewOwner] = useState<string>();
   const [openList, setOpenList] = useState<"people" | "owner">();
   const [pickedHere, setPickedHere] = useState<readonly string[]>([]);
@@ -203,6 +222,11 @@ export function ProjectAccessPanel({
     label: (input) => accessChangeLabel(project, input),
     mutationKey: writeKey,
     onError: (error, input) => {
+      const leftOut = daemonPersonLeftOut(error);
+      if (leftOut !== undefined) {
+        setDaemonPerson(leftOut);
+        return;
+      }
       setRefused((current) => [...current, { error, input }]);
       if (envoyIsBehind({ error, input })) {
         void queryClient.invalidateQueries({ exact: true, queryKey: query.queryKey });
@@ -323,6 +347,16 @@ export function ProjectAccessPanel({
           ) : null}
           <span>Visibility: {isPrivate ? "Private" : "Public"}</span>
         </div>
+        {canEdit ? (
+          <a
+            className={`${CONTROL_TARGET} inline-flex min-h-6 items-center text-sm underline ${textSecondaryOnCanvas} ${focusVisibleRing}`}
+            href={whatOthersSee}
+            rel="noreferrer"
+            target="_blank"
+          >
+            What others can still see
+          </a>
+        ) : null}
       </section>
       {me.isError ? (
         <QueryError
@@ -454,6 +488,21 @@ export function ProjectAccessPanel({
           Everybody can then read it.
         </ConfirmDialog>
       ) : null}
+      {daemonPerson === undefined || !canEdit ? null : (
+        <ConfirmDialog
+          confirmLabel="Add and make private"
+          focusFirst="cancel"
+          onCancel={() => setDaemonPerson(undefined)}
+          onConfirm={() => {
+            submit({ daemonPerson, kind: "visibility", visibility: "private" });
+            setDaemonPerson(undefined);
+          }}
+          pressOutside="stays"
+          title={`This project's Legion daemon signs in for ${daemonPerson}.`}
+        >
+          Add them to the list and make the project private?
+        </ConfirmDialog>
+      )}
       {newOwner === undefined || !canEdit ? null : (
         <ConfirmDialog
           confirmLabel="Transfer ownership"

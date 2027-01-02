@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  Dispatch: any project's owner, or an administrator, can make the project private, and no setting
+  names projects any more. Unset `DISPATCH_PRIVATE_SWITCH` before the upgrade: a start with it is
+  refused. Where the project's Legion daemon signs in for a person who is neither the owner nor on
+  the list, the Access page asks once whether to add them, and the same click adds them and makes
+  the project private. `PUT /api/v2/projects/{key}/access` answers `409 DAEMON_PERSON_NOT_LISTED`
+  with their address in `person`, and changes nothing, until `add_daemon_person` names them. A
+  Dispatch that connects to NATS as a static user refuses each switch to private with
+  `409 PRIVATE_SWITCH_UNAVAILABLE`. The Access page links to what others can still see of a private
+  project.
+time: 2027-01-02T03:40:00Z
+custom:
+  Issue: INFRA-9504

@@ -18,8 +18,15 @@ import (
 )
 
 type projectAccessInput struct {
-	Owner      *string `json:"owner,omitempty" description:"The email of the full member, signed in, to give the project to."`
-	Visibility *string `json:"visibility,omitempty" enum:"public,private" description:"public: every full member sees the project. private: its owner and the people its list names alone see it; refused 409 PRIVATE_SWITCH_UNAVAILABLE unless DISPATCH_PRIVATE_SWITCH names the project."`
+	Owner           *string `json:"owner,omitempty" description:"The email of the full member, signed in, to give the project to."`
+	Visibility      *string `json:"visibility,omitempty" enum:"public,private" description:"public: every full member sees the project. private: its owner and the people its list names alone see it."`
+	AddDaemonPerson *string `json:"add_daemon_person,omitempty" description:"With visibility private alone: the email of the person for whom the project's Legion daemon signs in, as 409 DAEMON_PERSON_NOT_LISTED names them. The same write then adds them to the list. It adds nobody else, and nobody who sees the private project already."`
+}
+
+type daemonPersonNotListedBody struct {
+	Code   string `json:"code"`
+	Error  string `json:"error"`
+	Person string `json:"person" description:"The email of the person for whom the project's Legion daemon signs in: what add_daemon_person takes."`
 }
 
 func (s *Server) getProjectAccess(w http.ResponseWriter, r *http.Request) {
@@ -82,34 +89,60 @@ func (s *Server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	private := input.Visibility != nil && *input.Visibility == model.ProjectPrivate
-	if private && !slices.Contains(s.Deps.PrivateSwitch, r.PathValue("key")) {
-		core.WriteError(w, r, apicode.PrivateSwitchUnavailable, "this Dispatch does not let the project be made private")
+	if private && s.Deps.PrivateSwitchUnavailable {
+		core.WriteError(w, r, apicode.PrivateSwitchUnavailable, "this Dispatch cannot tell Envoy which projects are private")
 		return
+	}
+	var addable string
+	if input.AddDaemonPerson != nil {
+		if !private {
+			core.WriteError(w, r, apicode.ProjectAccessInput, "add_daemon_person goes with visibility private alone")
+			return
+		}
+		person, err := access.PersonPrincipal(*input.AddDaemonPerson)
+		if err != nil {
+			s.writeAccessError(w, r, err)
+			return
+		}
+		addable = person
 	}
 	answer, ok := s.writeProjectAccess(w, r, by, "", func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error) {
 		var answer model.ProjectAccess
 		var appended []model.Event
-		if input.Visibility != nil {
-			written, event, err := access.SetVisibility(ctx, tx, s.Deps.Events, key, *input.Visibility, by)
+		keep := func(written model.ProjectAccess, event model.Event, err error) error {
 			if err != nil {
-				return model.ProjectAccess{}, nil, err
+				return err
 			}
 			answer = written
 			if event.ID != 0 {
 				appended = append(appended, event)
 			}
+			return nil
+		}
+		turnsPrivate := false
+		if input.Visibility != nil {
+			if err := keep(access.SetVisibility(ctx, tx, s.Deps.Events, key, *input.Visibility, by)); err != nil {
+				return model.ProjectAccess{}, nil, err
+			}
+			turnsPrivate = private && len(appended) != 0
 		}
 		if input.Owner != nil {
-			written, event, err := access.SetOwner(ctx, tx, s.Deps.Events, key, *input.Owner, by)
-			if err != nil {
+			if err := keep(access.SetOwner(ctx, tx, s.Deps.Events, key, *input.Owner, by)); err != nil {
 				return model.ProjectAccess{}, nil, err
 			}
-			answer = written
-			if event.ID != 0 {
-				appended = append(appended, event)
-			}
 		}
-		return answer, appended, nil
+		if !turnsPrivate {
+			return answer, appended, nil
+		}
+		person, err := access.ReadDaemonPersonLeftOut(ctx, tx, key)
+		if err != nil || person == "" {
+			return answer, appended, err
+		}
+		if person != addable {
+			return model.ProjectAccess{}, nil, &access.DaemonPersonNotListed{Person: person}
+		}
+		err = keep(access.AddPrincipal(ctx, tx, s.Deps.Events, key, access.PrincipalPerson, person, by))
+		return answer, appended, err
 	})
 	if !ok {
 		return
@@ -262,6 +295,14 @@ func (s *Server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by m
 }
 
 func (s *Server) writeAccessError(w http.ResponseWriter, r *http.Request, err error) {
+	var leftOut *access.DaemonPersonNotListed
+	if errors.As(err, &leftOut) {
+		core.WriteBody(w, r, apicode.DaemonPersonNotListed, 0, func(name string) any {
+			return daemonPersonNotListedBody{Code: name, Person: leftOut.Person, Error: "this project's Legion daemon signs in for " +
+				leftOut.Person + ", who is neither its owner nor on its list"}
+		})
+		return
+	}
 	for _, refusal := range []struct {
 		match error
 		code  apicode.Code

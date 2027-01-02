@@ -220,10 +220,16 @@ test.each([
     await user.click(await screen.findByRole("tab", { name: "Access" }));
     expect(screen.getByTestId("location").textContent).toBe("/projects/CORE/access");
     await screen.findByText("guest@example.com");
+    const whatOthersSee = { name: "What others can still see" };
     if (seesSwitch) {
       expect(await screen.findByRole("switch", { name: "Private project" })).not.toBeChecked();
+      expect(screen.getByRole("link", whatOthersSee)).toHaveAttribute(
+        "href",
+        "https://cybermonklabs.github.io/legion/dispatch/private-projects/"
+      );
     } else {
       expect(screen.queryByRole("switch", { name: "Private project" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("link", whatOthersSee)).not.toBeInTheDocument();
     }
     await waitFor(() => expect(page.queryClient.isFetching()).toBe(0));
     expect(memberReads).toBe(0);
@@ -232,7 +238,7 @@ test.each([
   }
 });
 
-test("Access reports the private switch refusal without changing the displayed visibility", async () => {
+test("Access shows that this Dispatch cannot make a project private, and the project stays public", async () => {
   const attempted: unknown[] = [];
   answerRequests(
     http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
@@ -241,7 +247,7 @@ test("Access reports the private switch refusal without changing the displayed v
       return Response.json(
         {
           code: "PRIVATE_SWITCH_UNAVAILABLE",
-          error: "a switch to private is not yet available in this release",
+          error: "this Dispatch cannot tell Envoy which projects are private",
         },
         { status: 409 }
       );
@@ -252,15 +258,110 @@ test("Access reports the private switch refusal without changing the displayed v
     const user = userEvent.setup();
     const visibility = await screen.findByRole("switch", { name: "Private project" });
     await user.click(visibility);
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      /this project cannot be made private yet/i
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Make CORE private: This project cannot be made private yet. It is still public."
     );
     expect(visibility).not.toBeChecked();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(attempted).toEqual([{ visibility: "private" }]);
   } finally {
     page.restore();
   }
 });
+
+const daemonQuestion = (person: string) =>
+  screen.findByRole("dialog", { name: `This project's Legion daemon signs in for ${person}.` });
+
+function answerSwitchFor(daemonPeople: string[]): unknown[] {
+  const sent: unknown[] = [];
+  let record = coreAccess;
+  answerRequests(
+    http.get("/api/v2/projects/CORE/access", () => Response.json(record)),
+    http.put("/api/v2/projects/CORE/access", async ({ request }) => {
+      const change = (await request.json()) as { add_daemon_person?: string };
+      sent.push(change);
+      const person = daemonPeople[Math.min(sent.length, daemonPeople.length) - 1];
+      if (person !== undefined && change.add_daemon_person !== person) {
+        return Response.json(
+          { code: "DAEMON_PERSON_NOT_LISTED", error: `${person} is not listed`, person },
+          { status: 409 }
+        );
+      }
+      record = {
+        ...record,
+        people: [...(record.people ?? []), ...(person === undefined ? [] : [person])],
+        visibility: "private",
+      };
+      return Response.json(record);
+    })
+  );
+  return sent;
+}
+
+test("the switch asks before it adds the person of the project's Legion daemon, and asks again once that is another person", async () => {
+  const sent = answerSwitchFor(["dora@example.com", "erin@example.com"]);
+  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  try {
+    const user = userEvent.setup();
+    const visibility = await screen.findByRole("switch", { name: "Private project" });
+    await user.click(visibility);
+    const first = await daemonQuestion("dora@example.com");
+    expect(first).toHaveTextContent("Add them to the list and make the project private?");
+    await waitFor(() => expect(within(first).getByRole("button", { name: "Cancel" })).toHaveFocus());
+    expect(visibility).not.toBeChecked();
+    await user.click(within(first).getByRole("button", { name: "Add and make private" }));
+    const second = await daemonQuestion("erin@example.com");
+    expect(screen.getAllByRole("dialog")).toEqual([second]);
+    expect(visibility).not.toBeChecked();
+    await user.click(within(second).getByRole("button", { name: "Add and make private" }));
+    expect(await screen.findByText("Visibility: Private")).toBeInTheDocument();
+    expect(visibility).toBeChecked();
+    expect(screen.getByRole("button", { name: "Remove erin@example.com" })).toBeInTheDocument();
+    expect(screen.queryByText("dora@example.com")).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(visibility).toHaveFocus();
+    expect(sent).toEqual([
+      { visibility: "private" },
+      { add_daemon_person: "dora@example.com", visibility: "private" },
+      { add_daemon_person: "erin@example.com", visibility: "private" },
+    ]);
+  } finally {
+    page.restore();
+  }
+});
+
+test.each([
+  {
+    leave: (user: UserEvent) => user.click(screen.getByRole("button", { name: "Cancel" })),
+    way: "Cancel",
+  },
+  { leave: (user: UserEvent) => user.keyboard("{Escape}"), way: "Escape" },
+])(
+  "$way at the question about the daemon's person leaves the project public and goes back to the switch",
+  async ({ leave }) => {
+    const sent = answerSwitchFor(["dora@example.com"]);
+    const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+    try {
+      const user = userEvent.setup();
+      const visibility = await screen.findByRole("switch", { name: "Private project" });
+      act(() => visibility.focus());
+      await user.keyboard("{Enter}");
+      await daemonQuestion("dora@example.com");
+      await afterFrameAndTasks();
+      await leave(user);
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      await afterFrameAndTasks();
+      expect(visibility).toHaveFocus();
+      expect(visibility).not.toBeChecked();
+      expect(visibility).not.toHaveAttribute("aria-disabled");
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(sent).toEqual([{ visibility: "private" }]);
+    } finally {
+      page.restore();
+    }
+  }
+);
 
 test("the private switch is held while its write is out, and a second press sends nothing", async () => {
   const saved = Promise.withResolvers<void>();

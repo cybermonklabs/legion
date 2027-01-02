@@ -140,6 +140,7 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 			_, _, err := SetVisibility(ctx, tx, broker, "PRIV", model.ProjectPublic, by)
 			return err
 		}},
+		{"ReadDaemonPersonLeftOut", func(tx pgx.Tx) error { _, err := ReadDaemonPersonLeftOut(ctx, tx, "PRIV"); return err }},
 		{"ReadPrivacy", func(tx pgx.Tx) error { _, err := ReadPrivacy(ctx, tx, map[string]int64{"PRIV": 1}); return err }},
 		{"RestorePrivate of a project", func(tx pgx.Tx) error {
 			_, err := RestorePrivate(ctx, tx, broker, LostPrivacy{Project: "PRIV", Revision: 1, State: "committed"}, nil)

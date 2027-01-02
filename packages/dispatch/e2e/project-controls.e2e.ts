@@ -1,6 +1,7 @@
 /** @stack real a file reaches the server from the upload area, the server answers the private switch, and it orders the priorities */
 import { createPriority, createProject } from "./api";
 import { readPresses } from "./press-areas";
+import { sql } from "./psql";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 
@@ -75,11 +76,14 @@ for (const width of WIDTHS) {
     }
   });
 
-  // SLOW(>=2s): a project of its own, its page opened, and one write that the server answers.
-  test(`by touch at ${width} px, a press on the private switch's words asks the server once, and its refusal leaves the project public`, async ({
+  // SLOW(>=2s): a project of its own, its page opened, and two writes that the server answers.
+  test(`by touch at ${width} px, a press on the private switch's words asks about the daemon's person, and the answer adds them and makes the project private`, async ({
     browser,
   }) => {
     await createProject({ key: "CORE", name: "Core" });
+    await sql(
+      "insert into session_owners (session_id, login) values ('legion-daemon:CORE', 'dora@example.com')"
+    );
     const context = await asUser(browser, "alice", {
       hasTouch: true,
       viewport: { height: 900, width },
@@ -98,13 +102,24 @@ for (const width of WIDTHS) {
         }
       });
       await page.getByText("Private project", { exact: true }).tap();
-      await expect(
-        page.getByText("This project cannot be made private yet. It is still public.")
-      ).toBeVisible();
+      const question = page.getByRole("dialog", {
+        name: "This project's Legion daemon signs in for dora@example.com.",
+      });
+      await expect(question).toBeVisible();
       expect(asked).toEqual([{ visibility: "private" }]);
       await expect(toggle).not.toBeChecked();
       await expect(toggle).toBeEnabled();
       await expect(page.getByText("Visibility: Public", { exact: true })).toBeVisible();
+
+      await question.getByRole("button", { name: "Add and make private" }).tap();
+      await expect(page.getByText("Visibility: Private", { exact: true })).toBeVisible();
+      await expect(toggle).toBeChecked();
+      await expect(question).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Remove dora@example.com" })).toBeVisible();
+      expect(asked).toEqual([
+        { visibility: "private" },
+        { add_daemon_person: "dora@example.com", visibility: "private" },
+      ]);
     } finally {
       await context.close();
     }

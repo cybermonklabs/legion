@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -59,6 +60,27 @@ type restoredStart struct {
 
 func newRestoredStart(t *testing.T, keys ...string) restoredStart {
 	t.Helper()
+	return restoredStartOn(t, testnats.StartGrantedAnonymously(t, dispatchStartGrant(natsgrant.PrivateProjectsWrite()...)), keys...)
+}
+
+func newStaticUserStart(t *testing.T) restoredStart {
+	t.Helper()
+	seed, public := testnats.User(t)
+	restored := restoredStartOn(t, testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: dispatchStartGrant()}))
+	restored.env = map[string]string{natscred.NkeySeedEnvVar: seed}
+	return restored
+}
+
+func dispatchStartGrant(more ...string) testnats.Grant {
+	grant := natsgrant.Dispatch("example-dispatch", natslayout.StoreAccountWords())
+	return testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: append(grant.Publish, more...), Deny: grant.PublishDeny},
+		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
+	}
+}
+
+func restoredStartOn(t *testing.T, server *testnats.Granted, keys ...string) restoredStart {
+	t.Helper()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(t.Context(), `insert into people (email, member_kind) values ($1, 'full'), ($2, 'full'), ($3, 'full')`,
 		privateStartOwner, privateStartAdmin, privateStartMember); err != nil {
@@ -67,11 +89,6 @@ func newRestoredStart(t *testing.T, keys ...string) restoredStart {
 	if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee) values ('ONE', 'One', $1)`, privateStartOwner); err != nil {
 		t.Fatalf("seed the project: %v", err)
 	}
-	grant := natsgrant.Dispatch("example-dispatch", natslayout.StoreAccountWords())
-	server := testnats.StartGrantedAnonymously(t, testnats.Grant{
-		Publish:   testnats.GrantRules{Allow: append(grant.Publish, natsgrant.PrivateProjectsWrite()...), Deny: grant.PublishDeny},
-		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
-	})
 	envoybustest.ProvisionStream(t, []string{server.AdminURL}, testnatsstream.Settings{})
 	_, js := streamCheckBus(t, server.AdminURL)
 	if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
@@ -172,7 +189,6 @@ func (p *dispatchProcess) waited(t *testing.T, want lineWant) time.Duration {
 func TestASwitchToPrivateAnswersOnceEnvoysListHoldsTheProject(t *testing.T) {
 	t.Parallel()
 	restored := newRestoredStart(t)
-	restored.env = map[string]string{"DISPATCH_PRIVATE_SWITCH": "ONE"}
 	process, first := restored.start(t, restored.nats)
 	first.require(t, process, http.StatusOK)
 	answer := process.send(t, http.MethodPut, "/api/v2/projects/ONE/access", `{"visibility":"private"}`, asUser(privateStartAdmin))
@@ -206,7 +222,6 @@ func TestASwitchToPrivateIsAnsweredWithoutTheList(t *testing.T) {
 	t.Run("Dispatch runs without NATS", func(t *testing.T) {
 		t.Parallel()
 		restored := newRestoredStart(t)
-		restored.env = map[string]string{"DISPATCH_PRIVATE_SWITCH": "ONE"}
 		process, first := restored.start(t, "")
 		first.require(t, process, http.StatusOK)
 		if answer, _ := switchTo(t, process); answer.status != http.StatusOK {
@@ -214,10 +229,24 @@ func TestASwitchToPrivateIsAnsweredWithoutTheList(t *testing.T) {
 		}
 		process.requireReadsAsMissing(t, "ONE")
 	})
+	t.Run("Dispatch is a static NATS user, which cannot write the list", func(t *testing.T) {
+		t.Parallel()
+		restored := newStaticUserStart(t)
+		process, first := restored.start(t, restored.nats)
+		first.require(t, process, http.StatusOK)
+		for _, body := range []string{`{"visibility":"private"}`, `{"visibility":"private","add_daemon_person":"` + privateStartMember + `"}`} {
+			answer := process.send(t, http.MethodPut, "/api/v2/projects/ONE/access", body, asUser(privateStartOwner))
+			if answer.status != http.StatusConflict || answer.code() != "PRIVATE_SWITCH_UNAVAILABLE" {
+				t.Errorf("%s answers %d %s, want 409 PRIVATE_SWITCH_UNAVAILABLE", body, answer.status, answer.body)
+			}
+		}
+		if read := process.send(t, http.MethodGet, "/api/v2/projects/ONE/access", "", asUser(privateStartMember)); read.status != http.StatusOK {
+			t.Errorf("after the refused switch a full member reads the project as %d %s, want 200", read.status, read.body)
+		}
+	})
 	t.Run("NATS is silent", func(t *testing.T) {
 		t.Parallel()
 		restored := newRestoredStart(t)
-		restored.env = map[string]string{"DISPATCH_PRIVATE_SWITCH": "ONE"}
 		proxy := testnats.StartProxy(t, restored.nats)
 		process, first := restored.start(t, proxy.URL())
 		first.require(t, process, http.StatusOK)
