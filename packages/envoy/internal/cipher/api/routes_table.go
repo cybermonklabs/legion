@@ -915,7 +915,7 @@ func routes() []apiRoute {
 		// carries its code and no Cipher-Upstream.
 		{http.MethodPost, "/v1/github/app-operations", accountScopedAuth(githubAppOperations, (*server).appOperation)},
 		// Answer an edge listener the repositories the issues of one project resolve to,
-		// ?project=<KEY>, as Dispatch answers them (GET /api/v2/access/projects/{key}/repositories
+		// ?project=<KEY>, as Dispatch answers them (GET /api/internal/projects/{key}/repositories
 		// at BROKER_PROJECT_REPOSITORIES_URL), read from Dispatch on every call and never kept:
 		// {"project", "repositories": ["owner/name", …]}, [] when none. Only an edge listener
 		// whose BROKER_NATS_SERVICES entry lists the project is answered; a project the entry does
