@@ -85,11 +85,13 @@ type keeperBroker struct {
 	// no lease end, and refusal refuses each renewal for good with that code. endAfter ends each
 	// enrollment once the broker renewed it that many times, and slotHeld answers each enrolment
 	// 409 ALREADY_ENROLLED, as the broker does while another key's enrollment of the pod is live.
-	endsAtOnce bool
-	noLease    bool
-	refusal    string
-	endAfter   int
-	slotHeld   bool
+	// unavailable answers each renewal 503, a failure the keeper tries again.
+	endsAtOnce  bool
+	noLease     bool
+	refusal     string
+	endAfter    int
+	slotHeld    bool
+	unavailable bool
 }
 
 func newKeeperBroker(t *testing.T, fake *clocktest.Fake) *keeperBroker {
@@ -142,6 +144,12 @@ func (b *keeperBroker) serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"enrollment_id": id, "lease_expires_at": lease})
 	case renewal && strings.HasSuffix(renewed, "/renew"):
 		b.mu.Lock()
+		if b.unavailable {
+			b.mu.Unlock()
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]string{"code": "UNAVAILABLE", "error": "the broker cannot renew now"})
+			return
+		}
 		id := strings.TrimSuffix(renewed, "/renew")
 		if b.endAfter > 0 && !b.ended[id] {
 			b.renewals[id]++
@@ -189,12 +197,12 @@ func (b *keeperBroker) endLocked(id string) {
 	}
 }
 
-// endAtOnce has each enrolment answer 201 with a new enrollment, whose first renewal answers
-// ENROLLMENT_NOT_LIVE.
-func (b *keeperBroker) endAtOnce() {
+// endAtOnce, while on, has each enrolment answer 201 with a new enrollment, whose first renewal
+// answers ENROLLMENT_NOT_LIVE.
+func (b *keeperBroker) endAtOnce(on bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.endsAtOnce = true
+	b.endsAtOnce = on
 }
 
 // answerNoLease has each renewal answer 200 with no lease end while on.
@@ -224,6 +232,13 @@ func (b *keeperBroker) refuseRenewals(code string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.refusal = code
+}
+
+// failRenewals has each renewal answer 503 while on.
+func (b *keeperBroker) failRenewals(on bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.unavailable = on
 }
 
 func (b *keeperBroker) enrollmentsMade() int {
@@ -367,6 +382,14 @@ func awaitPause(t *testing.T, fake *clocktest.Fake, broker *keeperBroker, made i
 		return p, len(p.armed) == 1 || len(p.enrolments) > made
 	})
 	return seen.armed, seen.enrolments
+}
+
+// requireLease requires keeper's Lease to answer id and ends, or no lease where id is "".
+func requireLease(t *testing.T, keeper *PodKeeper, id string, ends time.Time, why string) {
+	t.Helper()
+	gotID, gotEnds := keeper.Lease()
+	require.Equal(t, id, gotID, why)
+	require.True(t, gotEnds.Equal(ends), "%s: the lease ends at %s, want %s", why, gotEnds, ends)
 }
 
 func fileMode(t *testing.T, path string) os.FileMode {
@@ -595,7 +618,7 @@ func TestAPodKeeperWaitsLongerBeforeEachEnrolmentTheBrokerEndsAtOnce(t *testing.
 	t.Parallel()
 	fake := clocktest.New(keeperStart)
 	broker := newKeeperBroker(t, fake)
-	broker.endAtOnce()
+	broker.endAtOnce(true)
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	writeKeeperToken(t, tokenFile, keeperToken(t, 1))
 	keeper := newTestKeeper(t, broker, fake, tokenFile, t.TempDir())
@@ -635,6 +658,7 @@ func TestAPodKeeperWaitsLongerAfterEachRenewalThatNamesNoLease(t *testing.T) {
 
 	armed := fake.AwaitArmed(t, "the wait after a renewal that named no lease end", 1)
 	require.Equal(t, []time.Time{keeperStart.Add(floor)}, armed, "a renewal with no lease end waits the first backoff, not a third of a second")
+	requireLease(t, keeper, "enrollment-1", keeperStart.Add(time.Hour), "a renewal that names no lease end keeps the end the enrolment named")
 	fake.Set(keeperStart.Add(floor))
 	armed = fake.AwaitArmed(t, "the wait after the second renewal that named no lease end", 1)
 	require.Equal(t, []time.Time{keeperStart.Add(3 * floor)}, armed, "the wait doubles while renewals name no lease end")
@@ -682,6 +706,62 @@ func TestAPodKeeperWaitsLongerBeforeEachEnrolmentTheBrokerEndsSoonAfterARenewal(
 	}
 	awaitRenewal(t, fake, at.Add(floor), "the last enrollment's wait after its one renewal")
 	require.Equal(t, 6, broker.enrollmentsMade())
+}
+
+func TestAPodKeeperHoldsNoLeaseOnceItsLeaseEndsWhileItsRenewalsFail(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(keeperStart)
+	broker := newKeeperBroker(t, fake)
+	broker.failRenewals(true)
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	writeKeeperToken(t, tokenFile, keeperToken(t, 1))
+	keeper := newTestKeeper(t, broker, fake, tokenFile, t.TempDir())
+	requireLease(t, keeper, "", time.Time{}, "a keeper that has not started holds no lease")
+	startKeeper(t, keeper)
+
+	awaitRenewal(t, fake, keeperStart.Add(2*time.Second), "the wait after the first renewal failed")
+	requireLease(t, keeper, "enrollment-1", keeperStart.Add(time.Hour), "the keeper holds the lease its enrolment named, while its renewals fail")
+	broker.failRenewals(false)
+	fake.Set(keeperStart.Add(30 * time.Minute))
+	awaitRenewal(t, fake, keeperStart.Add(50*time.Minute), "the wait after a renewal at 30 minutes")
+	requireLease(t, keeper, "enrollment-1", keeperStart.Add(90*time.Minute), "a renewal moves the lease's end to the end it names")
+
+	broker.failRenewals(true)
+	fake.Set(keeperStart.Add(50 * time.Minute))
+	awaitRenewal(t, fake, keeperStart.Add(50*time.Minute).Add(2*time.Second), "the wait after the renewal at 50 minutes failed")
+	requireLease(t, keeper, "enrollment-1", keeperStart.Add(90*time.Minute), "a failed renewal takes no lease away while the lease lasts")
+	fake.Set(keeperStart.Add(90 * time.Minute))
+	awaitRenewal(t, fake, keeperStart.Add(90*time.Minute).Add(4*time.Second), "the wait after the renewal at the lease's end failed")
+	requireLease(t, keeper, "", time.Time{}, "the keeper holds no lease once its clock reaches the lease's end")
+	require.Equal(t, "enrollment-1", keeper.EnrollmentID(), "the directory still names the enrollment")
+	require.Len(t, broker.enrolments(), 1, "the keeper did not enrol again: the broker never said the enrollment was not live")
+}
+
+func TestAPodKeeperHoldsNoLeaseFromTheEndOfItsEnrollmentUntilItEnrolsAgain(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(keeperStart)
+	broker := newKeeperBroker(t, fake)
+	broker.endAtOnce(true)
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	writeKeeperToken(t, tokenFile, keeperToken(t, 1))
+	keeper := newTestKeeper(t, broker, fake, tokenFile, t.TempDir())
+	stop := startKeeper(t, keeper)
+
+	// The broker ends enrollment-1 as it makes it, so its first renewal answers
+	// ENROLLMENT_NOT_LIVE and the keeper waits the first backoff before it enrols again.
+	awaitRenewal(t, fake, keeperStart.Add(2*time.Second), "the wait before the keeper enrols again")
+	requireLease(t, keeper, "", time.Time{}, "the keeper holds no lease from the broker's answer that the enrollment is not live, an hour before the lease's end")
+	require.Equal(t, "enrollment-1", keeper.EnrollmentID(), "the directory still names the enrollment")
+
+	broker.endAtOnce(false)
+	broker.failRenewals(true)
+	fake.Set(keeperStart.Add(2 * time.Second))
+	awaitRenewal(t, fake, keeperStart.Add(4*time.Second), "the wait after the new enrollment's first renewal failed")
+	requireLease(t, keeper, "enrollment-2", keeperStart.Add(2*time.Second).Add(time.Hour), "the keeper holds the lease of the enrolment that succeeded, before any renewal of it")
+
+	stop()
+	require.NoError(t, stopsWithin(t, "the keeper's Wait after its context ended", keeper.Wait))
+	requireLease(t, keeper, "", time.Time{}, "a keeper that stopped holds no lease")
 }
 
 func TestRestoringAnotherKeyRemovesTheEnrollmentOfTheKeyItReplaces(t *testing.T) {

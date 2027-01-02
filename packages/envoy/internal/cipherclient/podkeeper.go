@@ -55,8 +55,12 @@ type PodKeeper struct {
 	mu           sync.Mutex
 	started      bool
 	enrollmentID string
-	err          error
-	done         chan struct{}
+	// leaseID is the enrollment the keeper holds live, "" while it holds none, and leaseEnds the
+	// end of its lease as the broker last named it.
+	leaseID   string
+	leaseEnds time.Time
+	err       error
+	done      chan struct{}
 }
 
 const (
@@ -113,7 +117,7 @@ func (k *PodKeeper) Start(ctx context.Context) error {
 		k.finish(err)
 		return err
 	}
-	k.setEnrollment(enrollment.EnrollmentID)
+	k.setEnrollment(enrollment)
 	k.log.InfoContext(ctx, "cipherclient: the pod's enrollment is live", "enrollment", enrollment.EnrollmentID,
 		"lease_expires_at", leaseWords(enrollment.LeaseEnds), "enrolled", enrollment.Enrolled)
 	go k.keep(ctx, enrollment)
@@ -125,6 +129,20 @@ func (k *PodKeeper) EnrollmentID() string {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return k.enrollmentID
+}
+
+// Lease is the enrollment the keeper holds live and the end of its lease, as the broker last
+// named it. It is "" and the zero time while the keeper holds no live lease: before Start enrols,
+// once the keeper's clock reaches that end, also while renewals fail, from the broker's answer
+// that the enrollment is not live until an enrolment succeeds again, and once the keeper stops.
+// A renewal whose answer names no lease end keeps the end before it.
+func (k *PodKeeper) Lease() (enrollmentID string, ends time.Time) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.leaseID == "" || !k.clock.Now().Before(k.leaseEnds) {
+		return "", time.Time{}
+	}
+	return k.leaseID, k.leaseEnds
 }
 
 // Wait returns once the keeper stops, after Start: nil once ctx ended, else what stopped it, a
@@ -153,6 +171,7 @@ func (k *PodKeeper) keep(ctx context.Context, enrollment PodEnrollment) {
 			},
 			Renewed: func(leaseEnds time.Time) {
 				renewed = true
+				k.renewedTo(leaseEnds)
 				k.log.InfoContext(ctx, "cipherclient: the pod's enrollment was renewed", "enrollment", enrollment.EnrollmentID, "lease_expires_at", leaseWords(leaseEnds))
 			},
 		})
@@ -161,6 +180,7 @@ func (k *PodKeeper) keep(ctx context.Context, enrollment PodEnrollment) {
 			k.finish(err)
 			return
 		}
+		k.dropLease()
 		var wait time.Duration
 		if renewed && k.clock.Now().Sub(live) >= k.model.BackoffMax {
 			backoff = k.model.BackoffInitial
@@ -177,7 +197,7 @@ func (k *PodKeeper) keep(ctx context.Context, enrollment PodEnrollment) {
 			k.finish(nil)
 			return
 		}
-		k.setEnrollment(next.EnrollmentID)
+		k.setEnrollment(next)
 		k.log.InfoContext(ctx, "cipherclient: the pod enrolled again", "enrollment", next.EnrollmentID, "ended_enrollment", enrollment.EnrollmentID, "lease_expires_at", leaseWords(next.LeaseEnds))
 		enrollment, live = next, k.clock.Now()
 	}
@@ -226,15 +246,33 @@ func (k *PodKeeper) enrol(ctx context.Context, key *ecdsa.PrivateKey) (PodEnroll
 // leaseWords is a lease end as the keeper's lines give it.
 func leaseWords(ends time.Time) string { return ends.UTC().Format(time.RFC3339) }
 
-func (k *PodKeeper) setEnrollment(id string) {
+// setEnrollment has the keeper name enrollment, and hold its lease.
+func (k *PodKeeper) setEnrollment(enrollment PodEnrollment) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	k.enrollmentID = id
+	k.enrollmentID = enrollment.EnrollmentID
+	k.leaseID, k.leaseEnds = enrollment.EnrollmentID, enrollment.LeaseEnds
+}
+
+// renewedTo moves the lease's end to the end a renewal named, where it named one.
+func (k *PodKeeper) renewedTo(ends time.Time) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if !ends.IsZero() {
+		k.leaseEnds = ends
+	}
+}
+
+func (k *PodKeeper) dropLease() {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.leaseID, k.leaseEnds = "", time.Time{}
 }
 
 func (k *PodKeeper) finish(err error) {
 	k.mu.Lock()
 	k.err = err
+	k.leaseID, k.leaseEnds = "", time.Time{}
 	k.mu.Unlock()
 	close(k.done)
 }
