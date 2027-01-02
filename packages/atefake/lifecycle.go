@@ -371,7 +371,13 @@ func (s *Server) RevertActor(ctx context.Context, r *ateapi.RevertActorRequest) 
 		a, err := s.checkedActor(id, precondition)
 		return a, actorReadError(id, err)
 	}
-	return lifecycle(ctx, s, "RevertActor", id, load, nil, func(a *localActor) error {
+	return lifecycle(ctx, s, "RevertActor", id, load, func(a *localActor) (*ateapi.RevertActorResponse, bool, error) {
+		st := a.record.Status
+		if precondition.UID == "" || st.State != suspended || latestLocal(st) != nil {
+			return nil, false, nil
+		}
+		return &ateapi.RevertActorResponse{Actor: proto.CloneOf(a.record)}, true, nil
+	}, func(a *localActor) error {
 		st := a.record.Status
 		switch st.State {
 		case running, crashed, reverting:

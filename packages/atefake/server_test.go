@@ -1108,6 +1108,42 @@ func TestEgressPolicyWritesMatchTheFork(t *testing.T) {
 	}
 }
 
+// A suspended actor with no snapshot on a node, a new one or one that a revert returned to SUSPENDED,
+// is already at its latest completed upload. As Agent Substrate's workflow_revert.go does, a revert
+// of it with the actor's uid guard returns it as it is, and one without a uid guard fails as
+// FAILED_PRECONDITION. Control: the fake of before this change refused the guarded revert as well.
+func TestARevertOfASuspendedActorWithNoLocalSnapshotReturnsItUnderItsUIDGuard(t *testing.T) {
+	_, c := fixture(t, Config{})
+	ref, uid := actor(t, c, nil)
+	revert := func(uid string) (*ateapi.Actor, error) {
+		r, err := c.RevertActor(t.Context(), &ateapi.RevertActorRequest{Actor: ref, Options: &ateapi.RevertActorRequest_Options{Uid: uid}})
+		return r.GetActor(), err
+	}
+	unchanged := func(what string, before *ateapi.Actor) {
+		t.Helper()
+		got, err := revert(uid)
+		must(t, err)
+		if got.GetStatus().GetState() != suspended || got.GetMetadata().GetVersion() != before.GetMetadata().GetVersion() {
+			t.Fatalf("the guarded revert of %s answered %s at version %d, want it as it was at version %d", what, got.GetStatus().GetState(),
+				got.GetMetadata().GetVersion(), before.GetMetadata().GetVersion())
+		}
+	}
+	fresh := readActor(t, c, ref)
+	_, err := revert("")
+	code(t, err, codes.FailedPrecondition)
+	unchanged("a new actor", fresh)
+	_, err = resume(t.Context(), c, ref, uid)
+	must(t, err)
+	reverted, err := revert(uid)
+	must(t, err)
+	if reverted.GetStatus().GetState() != suspended {
+		t.Fatalf("the revert of the running actor answered %s", reverted.GetStatus().GetState())
+	}
+	_, err = revert("")
+	code(t, err, codes.FailedPrecondition)
+	unchanged("a reverted actor", reverted)
+}
+
 func TestCrashRevertColdStartsNewTemplateWithSameVolume(t *testing.T) {
 	s, c := fixture(t, Config{Templates: map[string]Template{
 		"test": {Command: []string{"sh", "-c", `echo old >> "$ATEFAKE_VOLUME/starts"; exec sleep 60`}},
