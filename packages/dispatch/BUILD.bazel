@@ -837,7 +837,7 @@ filegroup(
 
 bun_build(
     name = "typecheck_declarations",
-    srcs = _TYPECHECK_WEB_DATA,
+    srcs = [path for path in _TYPECHECK_WEB_DATA if path != _WEB_GENERATED],
     memory = 2300,
     out_dir = ".tsbuild",
     overlay = API_GENERATED,
