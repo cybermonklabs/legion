@@ -293,7 +293,7 @@ type searchVersions struct {
 }
 
 func searchVersionsIn(tx pgx.Tx, versions store.TextVersions) searchVersions {
-	return searchVersions{TextVersions: versions, keyed: store.RunsAsRequest(tx)}
+	return searchVersions{TextVersions: versions, keyed: store.RunsAsRequest(tx) || tx != nil}
 }
 
 func (s *Server) rankWordsAtACut(ctx context.Context, tx pgx.Tx, parameters SearchParameters, kinds SearchKinds) (rankedWords, error) {
