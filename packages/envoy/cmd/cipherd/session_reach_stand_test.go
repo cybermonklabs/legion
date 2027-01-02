@@ -498,9 +498,13 @@ func (s *reachStand) publishes(t *testing.T, topic string) string {
 
 // awaitCopied returns once fan-out has copied all that the log holds for the session. A write of the test to the mailbox
 // before that contradicts fan-out's next one, and fan-out's stop then waits 20 seconds for the answer.
-func (s *reachStand) awaitCopied(t *testing.T, p *reachSession) {
+func (s *reachStand) awaitCopied(t *testing.T, p *reachSession, mailbox string) {
 	t.Helper()
-	p.requireGets(t, s.publishes(t, contracts.LegacyAgentSubject(p.name)))
+	last := s.publishes(t, contracts.LegacyAgentSubject(p.name))
+	testwait.Until(t, "fan-out to copy the last message of "+p.name, func() (string, bool) {
+		held := s.lastInMailbox(t, mailbox)
+		return held, strings.Contains(held, last)
+	})
 }
 
 func (p *reachSession) requireGets(t *testing.T, names ...string) {
