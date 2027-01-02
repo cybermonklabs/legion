@@ -70,7 +70,9 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
       part: one part of the script, handed to it as its first argument. A proof without cli runs
         that part directly from the read-only runfiles.
       args: the entry script's further arguments, for a proof that uses the checkout's CLI.
-      cached_cli: supply a cached Bun install and a pre-migrated Dispatch database.
+      cached_cli: supply a cached Bun install and a pre-migrated Dispatch database. The run starts
+        e2e/daemon-proof-entry.ts, which runs the entry script and its part; it takes no args and
+        no further attributes.
       **kwargs: passed to tool_harness_test.
     """
     given = {variable: _runfile(_ENVOY_COMMANDS[variable]) for variable in envoy}
@@ -92,26 +94,31 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
     name = name.replace("-", "_") + "_test"
     tools = ["jj", "loopback_libpq"] + tools
     if cached_cli:
+        if args or kwargs:
+            fail("%s: a cached_cli proof takes its part, and no args or further attributes" % name)
         script_path = "e2e/" + script
         runfile_env = ["LEGION_E2E_DRIVER", "LEGION_E2E_LOOPBACKHOST", "LEGION_E2E_NATS_BIN"] + envoy
         if "LEGION_E2E_PREVIOUS_CLIENT" in given:
             runfile_env.append("LEGION_E2E_PREVIOUS_CLIENT")
         bun_script_test(
             name = name,
-            command = ["bash", "scripts/" + script_path] + ([part] if part else []) + args,
+            command = ["bun", "scripts/e2e/daemon-proof-entry.ts"],
             directory = ".",
             size = size,
             deadline = deadline,
             data = [
                 script_path,
+                "e2e/daemon-proof-entry.ts",
                 "//:bazel_pins",
                 "//packages/dispatch-client:dispatch_cli",
                 "//packages/envoy-client:srcs",
             ] + declared,
-            env = given | {"BUN_RUNNER_RUNFILE_ONLY_" + key: given[key] for key in runfile_env},
+            env = given | {"BUN_RUNNER_RUNFILE_ONLY_" + key: given[key] for key in runfile_env} | {
+                "LEGION_E2E_PROOF_SCRIPT": "scripts/" + script_path,
+                "LEGION_E2E_PROOF_PART": part or "",
+            },
             services = ["postgres_dispatch"],
             tools = tools,
-            **kwargs
         )
         return
     if cli:
