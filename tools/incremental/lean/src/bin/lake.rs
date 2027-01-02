@@ -96,9 +96,28 @@ fn sources_of(args: &[OsString]) -> Option<(PathBuf, Vec<PathBuf>)> {
     (!sources.is_empty()).then_some((dir, sources))
 }
 
+/// Gives what this process starts the environment that it would have from Lake. Who wraps `lake` names the one to start in a
+/// variable, and a `lake` inside a build starts what that variable names. Where it names this program, it names Lake from here on:
+/// [`LAKE`] is not handed on, as no compile may see it.
+fn as_from_lake(process: &mut Command, lake: &OsStr) {
+    process.env_remove(LAKE);
+    let Ok(this) = std::env::current_exe() else { return };
+    for (name, value) in std::env::vars_os() {
+        let named = Path::new(&value);
+        if named.is_absolute()
+            && named.file_name() == this.file_name()
+            && named.canonicalize().is_ok_and(|file| file == this)
+        {
+            process.env(name, lake);
+        }
+    }
+}
+
 /// Runs Lake in this process. It comes back only where it can not.
 fn run_lake(lake: &OsStr, args: &[OsString]) -> ExitCode {
-    let error = Command::new(lake).args(args).env_remove(LAKE).exec();
+    let mut process = Command::new(lake);
+    as_from_lake(&mut process, lake);
+    let error = process.args(args).exec();
     eprintln!("lake: {} can not be started: {error}", lake.display());
     ExitCode::from(127)
 }
@@ -260,8 +279,8 @@ fn store() -> Option<PathBuf> {
 /// The start of `leanplug` with this command and these first options, or why it can not be.
 fn leanplug(command: &[&str], here: &Path, lake: &Path, root: &Path) -> Result<Command, String> {
     // Lake finds its toolchain from its own file, behind every link, and takes no file of it that lies elsewhere.
-    let lake = lake.canonicalize().map_err(|error| format!("{}: {error}", lake.display()))?;
-    let toolchain = lake.parent().and_then(Path::parent).ok_or("nobody knows the toolchain of its Lake")?;
+    let file = lake.canonicalize().map_err(|error| format!("{}: {error}", lake.display()))?;
+    let toolchain = file.parent().and_then(Path::parent).ok_or("nobody knows the toolchain of its Lake")?;
     bind(here, toolchain)?;
     let store = store().ok_or("no variable names a directory for results")?;
     let mut process = Command::new(here.join("leanplug"));
@@ -270,9 +289,10 @@ fn leanplug(command: &[&str], here: &Path, lake: &Path, root: &Path) -> Result<C
     let path = std::env::var_os("PATH").unwrap_or_default();
     let paths = std::iter::once(toolchain.join("bin")).chain(std::env::split_paths(&path));
     process.env("PATH", std::env::join_paths(paths).map_err(|error| error.to_string())?);
-    for name in OF_TOOLCHAINS.into_iter().chain([LAKE]) {
+    OF_TOOLCHAINS.iter().for_each(|name| {
         process.env_remove(name);
-    }
+    });
+    as_from_lake(&mut process, lake.as_os_str());
     Ok(process)
 }
 
@@ -346,6 +366,8 @@ fn main() -> ExitCode {
         Err(why) => return gives_up(&why),
     };
     held.iter().for_each(|file| inherits(file, true));
+    // Who reads the notes after a build that was killed finds none, and not those of the build before.
+    let _ = std::fs::remove_file(root.join(".lake").join(leanplug::front::NOTES));
     let end = run(command);
     // A program that the build left behind can have the lock too, so closing it here would not free it.
     if let Some(file) = &held {
