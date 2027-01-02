@@ -55,7 +55,6 @@ const (
 	KnownSessionIDMaxForTest                   = sightkit.KnownSessionIDMaxForTest
 	LegionDaemonSessionPrefixForTest           = sightkit.LegionDaemonSessionPrefixForTest
 	OwnedPodSessionsStatementForTest           = sightkit.OwnedPodSessionsStatementForTest
-	PullRequestIssuesSQLForTest                = sightkit.PullRequestIssuesSQLForTest
 	ResolutionAttemptsForTest                  = sightkit.ResolutionAttemptsForTest
 	ServiceListAccessAccountsForTest           = sightkit.ServiceListAccessAccountsForTest
 	ServiceListNoneForTest                     = sightkit.ServiceListNoneForTest
@@ -90,6 +89,7 @@ var (
 	MissedRecordReasonForTest        = sightkit.MissedRecordReasonForTest
 	OwnerOfForTest                   = sightkit.OwnerOfForTest
 	PersonCredentialForTest          = sightkit.PersonCredentialForTest
+	PullRequestIssuesSQLForTest      = sightkit.PullRequestIssuesSQLForTest
 	ProofStoreFaultForTest           = sightkit.ProofStoreFaultForTest
 	ProvesServiceAloneForTest        = sightkit.ProvesServiceAloneForTest
 	ReadSightRowForTest              = sightkit.ReadSightRowForTest

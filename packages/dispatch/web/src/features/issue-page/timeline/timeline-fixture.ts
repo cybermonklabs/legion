@@ -42,9 +42,12 @@ export function timelineTask(key: string, extra: Partial<TimelineTask> = {}): Ti
     in_plan: true,
     key,
     label: `Task ${key}`,
+    large_pull_request: null,
     needs: [],
     outputs: [],
     runs: [],
+    sent_back: 0,
+    slow_first_run_hours: null,
     under_way: false,
     ...extra,
   };

@@ -607,6 +607,7 @@ type issueStepsFacts struct {
 	visiblePositionalPasses map[string]*time.Time
 	allRuns                 map[string][]model.StepRecord
 	privatePulls            map[string][]workflowstore.StepPullRequest
+	failedTargets           map[string][]string
 }
 
 func issueStepFacts(ctx context.Context, q store.Queryer, key string, includeDoneAt bool) (issueStepsFacts, error) {
@@ -657,10 +658,11 @@ func issueStepFacts(ctx context.Context, q store.Queryer, key string, includeDon
 	if err := RedactVisiblePlanVersions(ctx, q, toRedact); err != nil {
 		return issueStepsFacts{}, err
 	}
-	native, nativePasses, err := workflowstore.IssueNativeSteps(ctx, q, key, versions, core.ReferenceSeen(ctx), observeNative, hiddenPull)
+	native, nativePasses, failures, err := workflowstore.IssueNativeSteps(ctx, q, key, versions, core.ReferenceSeen(ctx), observeNative, hiddenPull)
 	if err != nil {
 		return issueStepsFacts{}, err
 	}
+	facts.failedTargets = failures
 	steps, _ = workflowstore.WithNativeEnds(steps, native)
 	read := IssueStepTasks(key, versions, steps)
 	if includeDoneAt {

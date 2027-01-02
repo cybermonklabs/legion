@@ -6,13 +6,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/check-in/report-form", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath, Read: core.ReadNoHistory,
+		OwnerRules: []ownerrule.Rule{store.OwnerFiltersTimelinePulls},
 		Description: "What a report at the issue's check-in needs before it is written: check_in_id, the issue's title, " +
 			"person (the name that people see of the check-in's owner, who reads the report, or the owner's login), " +
 			"session_id (the session that sends it), state, issue_open, " +

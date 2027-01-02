@@ -93,9 +93,12 @@ export function childTask(child: TimelineChildIssue, tasks: readonly TimelineTas
     in_plan: true,
     key: childTaskKey(child.key),
     label: child.title,
+    large_pull_request: null,
     needs: [],
     outputs: own.flatMap((task) => task.outputs),
     runs: [...runs],
+    sent_back: 0,
+    slow_first_run_hours: null,
     under_way: !done && own.some((task) => task.under_way),
   };
 }
