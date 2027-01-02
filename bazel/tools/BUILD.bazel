@@ -54,6 +54,7 @@ go_stdlib_cache(
     ],
     source_program = "//tools/moves/internal/splittest:testdata/split.go",
     visibility = [
+        "//bazel/casecap:__pkg__",
         "//bazel/go:__pkg__",
         "//packages/daemon/cmd/migration-rollback-check:__pkg__",
         "//packages/envoy/loadtest:__pkg__",
