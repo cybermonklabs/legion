@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  On Envoy's native path, a line below a message says when Legion's daemon really sent it. The line comes
+  from the subject that Envoy verified, so no text of another session can pass for an instruction.
+time: 2027-01-01T21:20:00Z
+custom:
+  Issue: INFRA-8612
