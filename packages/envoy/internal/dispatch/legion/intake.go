@@ -91,6 +91,9 @@ func consumerConfig() natsgo.ConsumerConfig {
 // point it does not take, each at INFO, once per line and project per dropLogEvery (reportEvery). A
 // message that goes back to the stream logs none of them (heldLine).
 const (
+	// otherLaneLine is a message that names another project than its lane's: a message counts for
+	// the project of its lane alone.
+	otherLaneLine = "legion intake: a state message that names another project than its lane's is dropped"
 	// droppedLine is a message for a project with no Legion setting.
 	droppedLine = "legion intake: a state message for a project with no Legion setting is dropped"
 	// noStoreLine is a message of a project whose cursor holds no store: every whole read since
