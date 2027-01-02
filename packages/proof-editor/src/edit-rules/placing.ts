@@ -123,15 +123,17 @@ export function climbed(
   const above = Array.from({ length: $from.depth }, (_, index) => $from.node(-1 - index));
   const item = above.find((node) => node.type.name === "list_item");
   const remains = new Remains();
+  const remaining = (holder: ProseMirrorNode, children: Nodes) =>
+    children.length === 0 ? [] : remains.of(holder, children);
   let { before, after } = halves;
   for (let depth = Math.max($from.depth, $to.depth) - 1; depth >= 0; depth--) {
     if (depth < $from.depth) {
       before = [...$from.node(depth).children.slice(0, $from.index(depth)), ...before];
-      before = remains.of($from.node(depth), before);
+      before = remaining($from.node(depth), before);
     }
     if (depth < $to.depth) {
       after = [...after, ...$to.node(depth).children.slice($to.index(depth) + 1)];
-      after = remains.of($to.node(depth), after);
+      after = remaining($to.node(depth), after);
     }
     if (depth > shared) continue;
     const parent = $from.node(depth);

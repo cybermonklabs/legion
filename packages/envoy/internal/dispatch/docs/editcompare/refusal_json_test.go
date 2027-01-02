@@ -20,7 +20,8 @@ type refusedJSON struct {
 }
 
 var serverRefuses = []string{
-	"block-removed-by-cascade", "block-removed-earlier", "retype-minutes-over-the-bound",
+	"block-removed-by-cascade", "block-removed-earlier", "emptied-only-paragraph-of-a-task-item",
+	"retype-minutes-over-the-bound",
 }
 
 // The judgement of the stored text names the field that holds no new text, or the type of a retype.
