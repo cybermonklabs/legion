@@ -107,8 +107,6 @@ func resolveDispatchGitHubRead(args *DispatchArgs) (dispatchGitHubRead, error) {
 	switch {
 	case len(args.MergeWindowRepos) > 0 && read.contentsProfile == "":
 		return dispatchGitHubRead{}, core.InputErrorf("mergeWindowContentsBrokerProfile", "mergeWindowContentsBrokerProfile is required for a broker-backed merge window")
-	case len(args.MergeWindowRepos) == 0 && args.MergeWindowContentsBrokerProfile != "":
-		return dispatchGitHubRead{}, core.InputErrorf("mergeWindowContentsBrokerProfile", "mergeWindowContentsBrokerProfile needs a configured merge window")
 	case read.contentsProfile == read.profile:
 		return dispatchGitHubRead{}, core.InputErrorf("mergeWindowContentsBrokerProfile", "mergeWindowContentsBrokerProfile must differ from githubReadBrokerProfile")
 	}
@@ -127,7 +125,7 @@ func refuseDispatchGitHubReadBrokerURL(raw string, parsed *url.URL) error {
 	if !validDispatchGitHubReadBrokerHost(parsed) {
 		return core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must name a DNS host or IP address with a consistent HTTP authority for broker-backed GitHub reads (not echoed)")
 	}
-	if !cipherclient.TrustedBrokerURL(raw) && parsed.Scheme != "http" {
+	if !cipherclient.TrustedBrokerURL(raw) {
 		return core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must be an https URL, or http on a loopback host, for broker-backed GitHub reads (not echoed)")
 	}
 	if port := parsed.Port(); port != "" || strings.HasSuffix(parsed.Host, ":") {
