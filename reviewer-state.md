@@ -115,3 +115,12 @@ Closed: #22171 had landed the same file on main.
 - Reader search on the pair: readers-22458.txt and readers-21499.txt.
 - #22573: I approved it and missed a gap: droppedRelations (migration_lock_forms_test.go:88) knows only kinds r, p, v, in current_schema(). Architect's decision (ee118832b9ae5e08b453e70146e0e5c4): the pull request stays, the fix (reviewer-11's 14cedbf0a922 and 2f3f6e70e417) goes into second-wave, and I read it there.
 - Result of the pair's search: no reader, 0 removed names in #22458 and in #21499. Architect told at about 12:36Z.
+
+## 13:08Z: the chain 6bb2e825fbbc (architect's request f2a3f3067ea1), done, no further fault
+- Scripts: save/sqlcross.py <tree> (functions, triggers, tables against the whole tree), save/twice.py <tree> (objects that two parts change), save/pairs.py (a part's added lines against the other parts' objects), save/removed_added.py (names one part removes and another adds), save/cases.py (listed test cases against the tests). Each needs the tree unpacked; run them one at a time, the memory guard kills two at once.
+- #20257 in the chain is 2e093c677b26's form, without the check-run-journal lock, though the merge's parent is 4c1ec4f8028b.
+- refusalfaults files of the removed spec-sources routes are allowed by the test's comment (refusal_cases_test.go).
+- Eight rows of bazel/test-case-exceptions.tsv name no test, already in the group: not ours.
+- main ee3381f43097 (12:58Z) does not hold g0102-5b (22525e23fb32). merge base 0e626e1a1f20. Files changed on both sides: chain-files.txt and main-files.txt (not pushed).
+- GitHub reports conflicts with main on #20148 (d25a01fdebef) and #22573 (5311d24188b4), 13:01Z.
+- At the pushed head of #20148: main now also brings #17319 (kept_text, document_block_text_store) and #22250 (key fill); run readers.py on main's range too.
