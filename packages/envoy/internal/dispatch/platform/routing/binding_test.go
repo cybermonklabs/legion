@@ -10,6 +10,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -18,7 +19,7 @@ import (
 )
 
 type boundQuery struct {
-	Limit int    `query:"limit"`
+	Limit int    `query:"limit" minimum:"1" maximum:"200" default:"50"`
 	State string `query:"state"`
 }
 
@@ -46,13 +47,42 @@ type boundOutput struct {
 	Body   boundAnswer
 }
 
-type boundInput = In[boundQuery, boundBody]
+type BoundInput struct {
+	Chain
+	Limit int    `query:"limit" minimum:"1" maximum:"200" default:"50"`
+	State string `query:"state"`
+	Body  boundBody
+	File  UploadFile
+}
 
-func boundOperation(path string) Operation[boundInput, boundOutput] {
-	return Operation[boundInput, boundOutput]{
-		Huma:  huma.Operation{Method: http.MethodPost, Path: path},
-		Query: boundQuery{},
+func boundOperation(path string) Operation[BoundInput, boundOutput] {
+	return Operation[BoundInput, boundOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: path}}
+}
+
+type BoundItemInput struct {
+	BoundInput
+	ID      string           `path:"id"`
+	IfMatch Optional[string] `header:"If-Match"`
+}
+
+func boundItem(path string) Operation[BoundItemInput, boundOutput] {
+	return Operation[BoundItemInput, boundOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: path}}
+}
+
+// decodedQuery is the query of r as the server's decoder reads it for the operation of facts.
+func decodedQuery(t *testing.T, facts OperationFacts, r *http.Request) any {
+	t.Helper()
+	schema, err := CompileQuery(reflect.TypeOf(facts.Query))
+	if err != nil {
+		t.Fatal(err)
 	}
+	given, value := r.URL.Query(), reflect.New(schema.Type).Elem()
+	for _, field := range schema.Fields {
+		if _, refusal := field.Decode(given[field.Key], given.Has(field.Key), value.FieldByIndex(field.Index), facts.Policy.List); refusal != nil {
+			t.Fatal(refusal)
+		}
+	}
+	return value.Interface()
 }
 
 type chainOf = func(OperationFacts) func(http.Handler) http.Handler
@@ -74,10 +104,19 @@ func compose(t *testing.T, chain chainOf, request func(*http.Request) *Request, 
 		Marshal:   func(w io.Writer, _ any) error { _, err := io.WriteString(w, "other"); return err },
 		Unmarshal: json.Unmarshal,
 	}
-	if err := Compose(humago.New(mux, config), testLayer(chain, request, nil), bindings); err != nil {
+	if err := Compose(humago.New(mux, config), testLayer(chain, request, nil), served(bindings)); err != nil {
 		t.Fatal(err)
 	}
 	return mux
+}
+
+// served is bindings at addresses whose requests the server's decoder reads.
+func served(bindings []Binding) []Binding {
+	marked := make([]Binding, len(bindings))
+	for index, binding := range bindings {
+		marked[index] = binding.AtServedAddress()
+	}
+	return marked
 }
 
 func testLayer(chain chainOf, request func(*http.Request) *Request, needs func(OperationFacts) HookNeeds) Layer {
@@ -112,24 +151,23 @@ func send(t *testing.T, method, url string, header http.Header) (int, http.Heade
 }
 
 func TestABoundOperationReadsItsRequestValue(t *testing.T) {
-	op := boundOperation("/bound/{id}")
-	binding := Bind(op, func(_ context.Context, in *boundInput) (*boundOutput, error) {
+	op := boundItem("/bound/{id}")
+	binding := Bind(op, func(_ context.Context, in *BoundItemInput) (*boundOutput, error) {
 		caller, _, err := in.Callers().Optional()
 		if err != nil {
 			return nil, err
 		}
 		answer := boundAnswer{
-			Query: in.Query(), Title: in.Body().Title, Values: in.Values()["state"], Member: string(in.Members()["title"]),
-			Raw: string(in.Raw()), File: in.File().Name, MediaType: in.MediaType(), ID: in.Path("id"),
-			IfMatch: in.Header("If-Match"), Version: in.Version(), Caller: caller.(string),
+			Query: boundQuery{Limit: in.Limit, State: in.State}, Title: in.Body.Title, Values: in.Address().Query()["state"], Member: string(in.Members()["title"]),
+			Raw: string(in.Raw()), File: in.File.Name, MediaType: in.MediaType(), ID: in.ID,
+			IfMatch: in.IfMatch.Value, Version: in.Version(), Caller: caller.(string),
 		}
 		return &boundOutput{Status: http.StatusCreated, ETag: `"v1"`, Body: answer}, nil
 	}, Hooks{})
 
 	server := serve(t, nil, func(r *http.Request) *Request {
 		return &Request{
-			Query:     boundQuery{Limit: 3, State: "open"},
-			Values:    map[string][]string{"state": {"open"}},
+			Query:     decodedQuery(t, op.Facts(), r),
 			Body:      boundBody{Title: "a & b"},
 			Members:   map[string]json.RawMessage{"title": json.RawMessage(`"a & b"`)},
 			Raw:       []byte(`{"title":"a & b"}`),
@@ -142,7 +180,7 @@ func TestABoundOperationReadsItsRequestValue(t *testing.T) {
 		}
 	}, binding)
 
-	status, header, body := send(t, http.MethodPost, server.URL+"/api/v2/bound/ISS-1", http.Header{"If-Match": {`"v0"`}})
+	status, header, body := send(t, http.MethodPost, server.URL+"/api/v2/bound/ISS-1?limit=3&state=open", http.Header{"If-Match": {`"v0"`}})
 	if status != http.StatusCreated || header.Get("ETag") != `"v1"` {
 		t.Fatalf("the answer is %d with ETag %q: %s, want 201 with the handler's ETag", status, header.Get("ETag"), body)
 	}
@@ -165,7 +203,7 @@ func TestABoundOperationReadsItsRequestValue(t *testing.T) {
 
 func TestABoundOperationWithNoRequestValueAnswers500(t *testing.T) {
 	called := false
-	binding := Bind(boundOperation("/bound"), func(context.Context, *boundInput) (*boundOutput, error) {
+	binding := Bind(boundOperation("/bound"), func(context.Context, *BoundInput) (*boundOutput, error) {
 		called = true
 		return &boundOutput{}, nil
 	}, Hooks{})
@@ -204,7 +242,7 @@ func TestTheCallersResolveOnceWhenFirstAsked(t *testing.T) {
 	}
 }
 
-type rawOperationInput = In[struct{}, struct{}]
+type rawOperationInput struct{}
 
 func TestARawAnswerIsWrittenAsItsBytes(t *testing.T) {
 	op := Operation[rawOperationInput, Raw]{Huma: huma.Operation{Method: http.MethodGet, Path: "/raw"}}
@@ -254,7 +292,7 @@ func TestAStreamWritesAndFlushesEachFrame(t *testing.T) {
 }
 
 func TestACallSendsItsRequestAndDecodesTheAnswer(t *testing.T) {
-	op := boundOperation("/bound/{id}")
+	op := boundItem("/bound/{id}")
 	var seen *http.Request
 	var sentBody []byte
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -275,12 +313,14 @@ func TestACallSendsItsRequestAndDecodesTheAnswer(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	answer, err := op.Call(context.Background(), server.Client(), server.URL, []string{"ISS 1"}, boundQuery{Limit: 2, State: "open"}, boundBody{Title: "t"})
+	answer, err := op.Call(context.Background(), server.Client(), server.URL, BoundItemInput{
+		BoundInput: BoundInput{Limit: 2, State: "open", Body: boundBody{Title: "t"}}, ID: "ISS 1", IfMatch: Optional[string]{Value: `"v1"`, Set: true},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if seen.Method != http.MethodPost || seen.URL.EscapedPath() != "/api/v2/bound/ISS%201" || seen.URL.RawQuery != "limit=2&state=open" ||
-		strings.TrimSpace(string(sentBody)) != `{"title":"t"}` || seen.Header.Get("Content-Type") != "application/json" {
+		strings.TrimSpace(string(sentBody)) != `{"title":"t"}` || seen.Header.Get("Content-Type") != "application/json" || seen.Header.Get("If-Match") != `"v1"` {
 		t.Errorf("the call sent %s %s?%s %q (%s), want POST /api/v2/bound/ISS%%201?limit=2&state=open with the JSON body",
 			seen.Method, seen.URL.EscapedPath(), seen.URL.RawQuery, sentBody, seen.Header.Get("Content-Type"))
 	}
@@ -289,36 +329,36 @@ func TestACallSendsItsRequestAndDecodesTheAnswer(t *testing.T) {
 		t.Errorf("the call's answer is %+v, want 201 with the decoded body", answer)
 	}
 
-	_, err = op.Call(context.Background(), server.Client(), server.URL, []string{"x"}, boundQuery{State: "refused"}, nil)
+	_, err = op.Call(context.Background(), server.Client(), server.URL, BoundItemInput{BoundInput: BoundInput{State: "refused"}, ID: "x"})
 	var problem *Problem
 	if !errors.As(err, &problem) || problem.GetStatus() != http.StatusConflict || problem.Code() != "ISSUE_CLAIMED" ||
 		problem.Error() != "the issue is claimed" || problem.GetHeaders().Get("Retry-After") != "5" {
 		t.Errorf("a refusal decoded as %v, want its problem with its status, code, message and headers", err)
 	}
-	if _, err := op.Call(context.Background(), server.Client(), server.URL, []string{"x"}, boundBody{}, nil); err == nil ||
-		!strings.Contains(err.Error(), "POST /bound/{id}") {
-		t.Errorf("a query of another type was sent with %v, want a refusal naming the operation", err)
-	}
-	if _, err := op.Call(context.Background(), server.Client(), server.URL, nil, boundQuery{}, nil); err == nil {
-		t.Error("a call with too few path values was sent")
+	if _, err := op.Call(context.Background(), server.Client(), server.URL, BoundItemInput{}); err == nil || !strings.Contains(err.Error(), "POST /bound/{id}") {
+		t.Errorf("a call with no value for its path was sent with %v, want a refusal naming the operation", err)
 	}
 	ended, end := context.WithCancel(t.Context())
 	end()
-	if _, err := op.Call(ended, server.Client(), server.URL, []string{"x"}, boundQuery{}, nil); !errors.Is(err, context.Canceled) {
+	if _, err := op.Call(ended, server.Client(), server.URL, BoundItemInput{ID: "x"}); !errors.Is(err, context.Canceled) {
 		t.Errorf("a call whose context had ended gave %v, want an error that wraps the context's own", err)
 	}
 }
 
-type optionalQuery struct {
-	Open  *bool  `query:"open"`
-	Depth *int   `query:"depth"`
-	State string `query:"state"`
+type optionalInput struct {
+	Open   *bool               `query:"open"`
+	Depth  *int                `query:"depth"`
+	State  string              `query:"state"`
+	Issue  Optional[string]    `query:"issue"`
+	Whole  bool                `query:"whole" default:"true"`
+	Labels []string            `query:"labels"`
+	Names  []string            `query:"name,explode"`
+	Parent QueryFilter[string] `query:"parent"`
+	Sort   string              `query:"sort" enum:"name,-name" default:"name"`
 }
 
 func TestACallSendsAPointersZeroValueAndLeavesOutWhatIsNotSet(t *testing.T) {
-	op := Operation[In[optionalQuery, struct{}], struct{}]{
-		Huma: huma.Operation{Method: http.MethodDelete, Path: "/bound"}, Query: optionalQuery{},
-	}
+	op := Operation[optionalInput, struct{}]{Huma: huma.Operation{Method: http.MethodDelete, Path: "/bound"}}
 	var sent string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sent = r.URL.RawQuery
@@ -326,13 +366,15 @@ func TestACallSendsAPointersZeroValueAndLeavesOutWhatIsNotSet(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	for _, test := range []struct {
-		query optionalQuery
+		input optionalInput
 		want  string
 	}{
-		{optionalQuery{}, ""},
-		{optionalQuery{Open: new(bool), Depth: new(int)}, "depth=0&open=false"},
+		{optionalInput{}, "whole=false"},
+		{optionalInput{Whole: true, Open: new(bool), Depth: new(int)}, "depth=0&open=false&whole=true"},
+		{optionalInput{Whole: true, Issue: Optional[string]{Set: true}, Labels: []string{"a", "b"}, Names: []string{"c", "d"}, Parent: QueryFilter[string]{Set: true, None: true}, Sort: "-name"},
+			"issue=&labels=a%2Cb&name=c&name=d&parent=none&sort=-name&whole=true"},
 	} {
-		if _, err := op.Call(t.Context(), server.Client(), server.URL, nil, test.query, nil); err != nil || sent != test.want {
+		if _, err := op.Call(t.Context(), server.Client(), server.URL, test.input); err != nil || sent != test.want {
 			t.Errorf("the call sent the query %q, %v, want %q", sent, err, test.want)
 		}
 	}
@@ -354,9 +396,11 @@ func TestACallSendsAnUploadAsItsFileAndItsFields(t *testing.T) {
 		Width  int      `json:"width"`
 		Parent *string  `json:"parent"`
 	}
-	op := Operation[In[struct{}, fields], struct{}]{
-		Huma: huma.Operation{Method: http.MethodPost, Path: "/files"}, Body: RequestBody{Kind: BodyUpload, Type: fields{}},
+	type filesInput struct {
+		Body fields
+		File UploadFile
 	}
+	op := Operation[filesInput, struct{}]{Huma: huma.Operation{Method: http.MethodPost, Path: "/files"}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseMultipartForm(1024); err != nil {
 			t.Errorf("the call sent no form: %v", err)
@@ -378,9 +422,9 @@ func TestACallSendsAnUploadAsItsFileAndItsFields(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(server.Close)
-	_, err := op.Call(t.Context(), server.Client(), server.URL, nil, nil, Upload{
-		Fields: fields{Title: `the "first" & last`, Labels: []string{"a", "b"}, Width: 3},
-		File:   UploadFile{Name: "paint.png", ContentType: "image/png", Content: []byte("\x00\xffred")},
+	_, err := op.Call(t.Context(), server.Client(), server.URL, filesInput{
+		Body: fields{Title: `the "first" & last`, Labels: []string{"a", "b"}, Width: 3},
+		File: UploadFile{Name: "paint.png", ContentType: "image/png", Content: []byte("\x00\xffred")},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -391,7 +435,7 @@ func TestACallSendsAnUploadAsItsFileAndItsFields(t *testing.T) {
 // states, as a newer server does to a client already shipped: the call gives the rest of the answer,
 // or of the refusal, and the strict decode of the same answer names the member.
 func TestACallPassesOverAMemberThatADecodeRefuses(t *testing.T) {
-	op := boundOperation("/bound/{id}")
+	op := boundItem("/bound/{id}")
 	answers := map[string]string{
 		"at the top": `{"title":"t","extra":1}`,
 		"nested":     `{"title":"t","query":{"Limit":2,"extra":1}}`,
@@ -409,7 +453,7 @@ func TestACallPassesOverAMemberThatADecodeRefuses(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	for where, body := range answers {
-		answer, err := op.Call(t.Context(), server.Client(), server.URL, []string{"x"}, boundQuery{State: where}, nil)
+		answer, err := op.Call(t.Context(), server.Client(), server.URL, BoundItemInput{BoundInput: BoundInput{State: where}, ID: "x"})
 		if err != nil || answer.Output.Body.Title != "t" {
 			t.Errorf("a call answered with an unknown member %s gave %+v, %v, want the rest of the answer", where, answer, err)
 		}
@@ -417,7 +461,7 @@ func TestACallPassesOverAMemberThatADecodeRefuses(t *testing.T) {
 			t.Errorf("the decode of an unknown member %s gave %v, want a refusal naming it", where, err)
 		}
 	}
-	_, err := op.Call(t.Context(), server.Client(), server.URL, []string{"x"}, boundQuery{State: "refused"}, nil)
+	_, err := op.Call(t.Context(), server.Client(), server.URL, BoundItemInput{BoundInput: BoundInput{State: "refused"}, ID: "x"})
 	var problem *Problem
 	if !errors.As(err, &problem) || problem.Code() != "ISSUE_CLAIMED" || problem.Error() != "the issue is claimed" {
 		t.Errorf("a call refused with an unknown member gave %v, want the refusal", err)
@@ -428,7 +472,7 @@ func TestACallPassesOverAMemberThatADecodeRefuses(t *testing.T) {
 // answer, which no output type states: a write gives it beside its body, and a read refuses it.
 func TestAWritesRecipientsDecodeApartFromItsAnswer(t *testing.T) {
 	header := http.Header{"Content-Type": {"application/json"}}
-	write := boundOperation("/bound/{id}")
+	write := boundItem("/bound/{id}")
 	answer, err := write.Decode(http.StatusCreated, header, []byte(`{"title":"a & b","id":"ISS 1","write_recipients":{"known":true,"items":[]}}`))
 	if err != nil || answer.Output.Body.Title != "a & b" || answer.Output.Body.ID != "ISS 1" || string(answer.WriteRecipients) != `{"known":true,"items":[]}` {
 		t.Errorf("the write's answer decoded as %+v, %v, want its body and its recipients", answer, err)
@@ -462,7 +506,6 @@ func TestExplicitDocumentBodiesDoNotMakeHumaReadDecodedInput(t *testing.T) {
 					"multipart/form-data": {Schema: &huma.Schema{Type: huma.TypeObject, Required: []string{"file"},
 						Properties: map[string]*huma.Schema{"file": {Type: huma.TypeString, Format: "binary"}}}},
 				}}
-				op.Body = RequestBody{Kind: BodyUpload, Type: boundBody{}}
 				calls := 0
 				var body boundBody
 				var raw, media string
@@ -483,9 +526,9 @@ func TestExplicitDocumentBodiesDoNotMakeHumaReadDecodedInput(t *testing.T) {
 						w.WriteHeader(http.StatusCreated)
 					}, Hooks{})
 				} else {
-					binding = Bind(op, func(_ context.Context, in *boundInput) (*boundOutput, error) {
+					binding = Bind(op, func(_ context.Context, in *BoundInput) (*boundOutput, error) {
 						calls++
-						body, raw, media, file = in.Body(), string(in.Raw()), in.MediaType(), in.File()
+						body, raw, media, file = in.Body, string(in.Raw()), in.MediaType(), in.File
 						return &boundOutput{Status: http.StatusCreated}, nil
 					}, Hooks{})
 				}

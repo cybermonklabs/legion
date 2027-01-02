@@ -38,7 +38,7 @@ func TestAnOperationsErrorAfterItsClientClosedIsAFaultOnlyUnderAKey(t *testing.T
 	})), func(w http.ResponseWriter, r *http.Request) {
 		closeClient()
 		routing.WriteError(w, r, closed)
-	}, hooks)
+	}, hooks).AtServedAddress()
 	server := served(t, deps, typed, written)
 	for _, sent := range []struct {
 		why, key string

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -110,6 +111,10 @@ func (writers *errorWriters) answer(w http.ResponseWriter, r *http.Request, err 
 	}
 	if _, refilling := errors.AsType[*envoy.RefillingError](err); refilling || errors.Is(err, envoy.ErrUnavailable) {
 		writers.server.WriteEnvoyError(w, r, err)
+		return
+	}
+	if _, unknown := errors.AsType[*routing.QueryKeyUnknownError](err); unknown {
+		requestkit.Of(writers.server).WriteV2DecodeError(w, r, err)
 		return
 	}
 	for _, own := range writers.own {

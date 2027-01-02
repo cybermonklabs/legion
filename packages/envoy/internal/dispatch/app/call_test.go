@@ -33,17 +33,17 @@ func TestCallNamesAMemberThatAShippedClientPassesOver(t *testing.T) {
 	testcleanup.Add(t, server.Close)
 
 	for shade, refused := range map[string]bool{"stated": false, "unknown": true} {
-		query := scratchops.PaintQuery{Shade: shade}
-		shipped, err := scratchops.ReadPaint.Call(t.Context(), server.Client(), server.URL, []string{"red"}, query, nil)
+		input := scratchops.ReadPaintInput{Name: "red", Shade: shade}
+		shipped, err := scratchops.ReadPaint.Call(t.Context(), server.Client(), server.URL, input)
 		if err != nil {
 			t.Fatalf("the operation's own call, answered %s: %v", answers[shade], err)
 		}
-		answer, err := apptest.Call(t.Context(), scratchops.ReadPaint, server.Client(), server.URL, []string{"red"}, query, nil)
+		answer, err := apptest.Call(t.Context(), scratchops.ReadPaint, server.Client(), server.URL, input)
 		if refused != (err != nil && strings.Contains(err.Error(), `"sheen"`)) || !refused && answer.Output.Body != shipped.Output.Body {
 			t.Errorf("the test's call, answered %s, gave %+v, %v, want an error that names sheen: %t", answers[shade], answer.Output, err, refused)
 		}
 	}
-	_, err := apptest.Call(t.Context(), scratchops.ReadPaint, server.Client(), server.URL, []string{"red"}, scratchops.PaintQuery{}, nil)
+	_, err := apptest.Call(t.Context(), scratchops.ReadPaint, server.Client(), server.URL, scratchops.ReadPaintInput{Name: "red"})
 	if problem := (*routing.Problem)(nil); !errors.As(err, &problem) || problem.Code() != "NOT_FOUND" {
 		t.Errorf("the test's call of a refused read gave %v, want the refusal", err)
 	}

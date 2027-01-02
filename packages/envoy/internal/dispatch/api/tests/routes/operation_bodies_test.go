@@ -11,8 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/danielgtaylor/huma/v2"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -51,29 +49,26 @@ func (body *layeredPaint) FirstJSONFault(_ []byte, decodeErr error) error {
 	return decodeErr
 }
 
+type writtenInput[B any] struct {
+	Key  string `path:"key"`
+	Body B
+}
+
 func writing[B any](noun string) routing.Binding {
-	var body B
-	operation := routing.Declare(routing.NewSet("scratch", routing.Policy{}), routing.Operation[routing.In[struct{}, B], testserver.PaintOutput]{
-		Huma: huma.Operation{Method: http.MethodPost, Path: "/projects/{key}/" + noun, Description: "Write one of the " + noun + "."},
-		Policy: routing.Policy{
-			Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightPath,
-			Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject,
-		},
-		Body:    routing.RequestBody{Kind: routing.BodyJSON, Type: body},
-		Answers: routing.AnswerSet{Status: http.StatusOK, Response: testserver.Paint{}},
-	})
-	return routing.Bind(operation, func(context.Context, *routing.In[struct{}, B]) (*testserver.PaintOutput, error) {
-		return &testserver.PaintOutput{Status: http.StatusOK}, nil
-	}, routing.Hooks{Project: func(context.Context, routing.PathValues) (string, bool, error) { return "BRK", false, nil }})
+	return routing.Bind(testserver.PaintOperationOf(func(operation *routing.Operation[writtenInput[B], testserver.PaintOutput]) {
+		operation.Huma.Path, operation.Policy.Versions = "/projects/{key}/"+noun, routing.OnlyV2
+	}), testserver.Paints, routing.Hooks{Project: func(context.Context, routing.PathValues) (string, bool, error) { return "BRK", false, nil }})
 }
 
 // TestTheServerAsksAModulesBodyForItsChecks: a body declared outside package api is held to the
-// sessions it names and to its own refusals, and is refused for the fault it names first, as a body
-// of package api is.
+// sessions it names and to its own refusals, whoever reads the request. The server's decoder refuses
+// it for the fault it names first, as it does a body of package api.
 func TestTheServerAsksAModulesBodyForItsChecks(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewOperationRig(t)
-	server := served(t, rig.Deps(), writing[paintNote]("notes"), writing[namedPaint]("named"), writing[layeredPaint]("layered"))
+	server := served(t, rig.Deps(),
+		writing[paintNote]("notes").AtServedAddress(), writing[namedPaint]("named").AtServedAddress(), writing[layeredPaint]("layered").AtServedAddress(),
+		writing[paintNote]("new-notes"), writing[namedPaint]("new-named"))
 	for _, sent := range []struct {
 		why, noun, body string
 		status          int
@@ -83,6 +78,9 @@ func TestTheServerAsksAModulesBodyForItsChecks(t *testing.T) {
 		{"a write into the caller's own session", "notes", `{"session":"` + apitest.BrokerTestSession + `"}`, http.StatusOK, ""},
 		{"a body that its own check refuses", "named", `{"colour":"red","code":"F00"}`, http.StatusBadRequest, "give colour or code, not both"},
 		{"a body that its own check admits", "named", `{"colour":"red"}`, http.StatusOK, ""},
+		{"a write into another session that Huma reads", "new-notes", `{"session":"ses_of_somebody_else"}`, http.StatusForbidden, `"SESSION_SCOPE"`},
+		{"a body that Huma reads and its own check refuses", "new-named", `{"colour":"red","code":"F00"}`, http.StatusBadRequest, "give colour or code, not both"},
+		{"a body that Huma reads and its own check admits", "new-named", `{"colour":"red"}`, http.StatusOK, ""},
 		{"a body that names an earlier fault than its decode", "layered", `{"layers":5,"coats":"two"}`, http.StatusBadRequest, "invalid JSON body: the layers: "},
 		{"a body that knows of no earlier fault", "layered", `{"layers":["red"],"coats":"two"}`, http.StatusBadRequest, "coats takes a whole number, not a string"},
 	} {

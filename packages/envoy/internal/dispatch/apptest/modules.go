@@ -17,11 +17,18 @@ var RenderedOpenAPI = sync.OnceValues(app.RenderOpenAPI)
 
 // Serving is a module named name that serves bindings alone.
 func Serving(name string, bindings ...routing.Binding) app.Module {
-	return app.Module{Name: name, Build: func(core.Deps) app.Built { return app.Built{Operations: bindings} }}
+	served := make([]routing.Binding, len(bindings))
+	for index, binding := range bindings {
+		served[index] = binding
+		if binding.Facts().Policy.Versions != routing.OnlyV2 {
+			served[index] = binding.AtServedAddress()
+		}
+	}
+	return app.Module{Name: name, Build: func(core.Deps) app.Built { return app.Built{Operations: served} }}
 }
 
 // Replacing is the module list with bindings, operations of module scratch, in the place of rows,
-// rows of package api by their method and pattern.
+// rows of package api by their method and pattern: the server served the address of each binding before.
 func Replacing(bindings []routing.Binding, rows ...string) []app.Module {
 	modules := app.Modules()
 	whole := modules[0].Build
@@ -32,5 +39,9 @@ func Replacing(bindings []routing.Binding, rows ...string) []app.Module {
 		})
 		return built
 	}
-	return append(modules, Serving("scratch", bindings...))
+	served := make([]routing.Binding, len(bindings))
+	for index, binding := range bindings {
+		served[index] = binding.AtServedAddress()
+	}
+	return append(modules, Serving("scratch", served...))
 }

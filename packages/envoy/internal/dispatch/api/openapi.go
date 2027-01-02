@@ -1077,7 +1077,7 @@ func routeFactsOf(route core.ApiRoute) RouteFacts {
 		DeletedDocument: route.AnswersDeletedDocument(),
 		Problem:         heldToRefusals(route),
 	}
-	if query, err := core.CompileV2Query(route.Query); err == nil {
+	if query, err := route.QuerySchema(); err == nil {
 		_, facts.Offset = query.Field("offset")
 	}
 	return facts

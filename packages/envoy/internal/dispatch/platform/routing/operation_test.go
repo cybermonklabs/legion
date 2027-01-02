@@ -12,6 +12,10 @@ import (
 
 type scratchInput struct{}
 
+type scratchItemInput struct {
+	ID string `path:"id"`
+}
+
 type scratchOutput struct {
 	Body struct {
 		ID string `json:"id"`
@@ -25,9 +29,16 @@ func scratchOperation(method, path string, policy Policy) Operation[scratchInput
 	}
 }
 
+func scratchItem(method, path string, policy Policy) Operation[scratchItemInput, scratchOutput] {
+	return Operation[scratchItemInput, scratchOutput]{
+		Huma:   huma.Operation{Method: method, Path: path, Tags: []string{"scratch"}},
+		Policy: policy,
+	}
+}
+
 func TestTheSetSealsOnItsFirstRead(t *testing.T) {
 	set := NewSet("scratch", Policy{})
-	first := Declare(set, scratchOperation(http.MethodGet, "/scratch/{id}", Policy{}))
+	first := Declare(set, scratchItem(http.MethodGet, "/scratch/{id}", Policy{}))
 	read := set.Operations()
 	if len(read) != 1 || read[0].Ref != first.Ref() {
 		t.Fatalf("the first read holds %v, want the one declared operation %v", read, first.Ref())
@@ -81,8 +92,8 @@ func TestAnOperationCarriesItsModulesDefaultsApartFromItsPolicy(t *testing.T) {
 
 func TestTheOperationIDIsTodaysRule(t *testing.T) {
 	set := NewSet("scratch", Policy{})
-	both := Declare(set, scratchOperation(http.MethodGet, "/scratch/{id}/as-of", Policy{}))
-	onlyV2 := Declare(set, scratchOperation(http.MethodPut, "/scratch/{id}", Policy{Versions: OnlyV2}))
+	both := Declare(set, scratchItem(http.MethodGet, "/scratch/{id}/as-of", Policy{}))
+	onlyV2 := Declare(set, scratchItem(http.MethodPut, "/scratch/{id}", Policy{Versions: OnlyV2}))
 	cases := []struct {
 		name    string
 		facts   OperationFacts

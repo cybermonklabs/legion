@@ -126,6 +126,9 @@ type ApiRoute struct {
 	TestHook  TestHookMark
 	Entries   []CaseEntry `json:"-" dispatch:"private"`
 
+	// HumaReads says that Huma reads the route's request, behind every layer: the decoder then keeps what
+	// the layers look at, and refuses no query.
+	HumaReads     bool          `json:"-" dispatch:"private"`
 	StoresNothing bool          `json:"-" dispatch:"private"`
 	Columns       bool          `json:"-" dispatch:"private"`
 	OfRow         RowAddress    `json:"-" dispatch:"private"`

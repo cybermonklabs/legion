@@ -120,7 +120,15 @@ type Paint struct {
 }
 
 // PaintInput is what the handler of such an operation reads.
-type PaintInput = routing.In[struct{}, Paint]
+type PaintInput struct {
+	Key  string `path:"key"`
+	Body Paint
+}
+
+// PaintByID is the input of an operation that reads the path's id alone.
+type PaintByID struct {
+	ID string `path:"id"`
+}
 
 // PaintOutput is what the handler of such an operation answers.
 type PaintOutput struct {
@@ -131,22 +139,25 @@ type PaintOutput struct {
 // PaintHandler is the handler of such an operation.
 type PaintHandler = func(context.Context, *PaintInput) (*PaintOutput, error)
 
-// Paints is a PaintHandler that answers 200 with no colour.
-func Paints(context.Context, *PaintInput) (*PaintOutput, error) {
+// Paints answers 200 with no colour.
+func Paints[I any](context.Context, *I) (*PaintOutput, error) {
 	return &PaintOutput{Status: http.StatusOK}, nil
 }
 
 // PaintOperation is an operation of module scratch that writes to the project its path names, with
 // each field that change sets.
 func PaintOperation(change func(*routing.Operation[PaintInput, PaintOutput])) routing.Operation[PaintInput, PaintOutput] {
-	operation := routing.Operation[PaintInput, PaintOutput]{
+	return PaintOperationOf(change)
+}
+
+// PaintOperationOf is PaintOperation for the input I, whose path change sets.
+func PaintOperationOf[I any](change func(*routing.Operation[I, PaintOutput])) routing.Operation[I, PaintOutput] {
+	operation := routing.Operation[I, PaintOutput]{
 		Huma: huma.Operation{Method: http.MethodPost, Path: "/projects/{key}/paints", Description: "Paint the project."},
 		Policy: routing.Policy{
 			Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightPath,
 			Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject,
 		},
-		Body:    routing.RequestBody{Kind: routing.BodyJSON, Type: Paint{}},
-		Answers: routing.AnswerSet{Status: http.StatusOK, Response: Paint{}},
 	}
 	if change != nil {
 		change(&operation)
@@ -157,18 +168,20 @@ func PaintOperation(change func(*routing.Operation[PaintInput, PaintOutput])) ro
 // MovedGoingRoutes are operations of module scratch that serve two routes which the going table
 // names, and the rows of package api that they replace.
 func MovedGoingRoutes() (bindings []routing.Binding, rows []string) {
-	for path, policy := range map[string]routing.Policy{
-		"/issues/{key}/result-carries": {ProjectOf: routing.ProjectPathIssue},
-		"/artifacts/{id}/restores":     {ProjectOf: routing.ProjectPathArtifact, IDs: &routing.IDRoute{Reason: "a document id"}},
-	} {
-		bindings = append(bindings, routing.Bind(PaintOperation(func(operation *routing.Operation[PaintInput, PaintOutput]) {
-			operation.Huma.Path = path
-			operation.Policy = policy
-			operation.Policy.Caller, operation.Policy.Sight = routing.Caller{Kind: routing.CallerSignedIn}, routing.SightPath
-			operation.Policy.Scope = routing.ScopeProject
-		}), Paints, routing.Hooks{
-			Project: func(context.Context, routing.PathValues) (string, bool, error) { return "SEEN", false, nil },
-		}))
+	hooks := routing.Hooks{
+		Project: func(context.Context, routing.PathValues) (string, bool, error) { return "SEEN", false, nil },
+	}
+	const carries, restores = "/issues/{key}/result-carries", "/artifacts/{id}/restores"
+	bindings = []routing.Binding{
+		routing.Bind(PaintOperation(func(operation *routing.Operation[PaintInput, PaintOutput]) {
+			operation.Huma.Path, operation.Policy.ProjectOf = carries, routing.ProjectPathIssue
+		}), Paints, hooks),
+		routing.Bind(PaintOperationOf(func(operation *routing.Operation[PaintByID, PaintOutput]) {
+			operation.Huma.Path, operation.Policy.ProjectOf = restores, routing.ProjectPathArtifact
+			operation.Policy.IDs = &routing.IDRoute{Reason: "a document id"}
+		}), Paints, hooks),
+	}
+	for _, path := range []string{carries, restores} {
 		rows = append(rows, "POST /api/v1"+path, "POST /api/v2"+path)
 	}
 	return bindings, rows
