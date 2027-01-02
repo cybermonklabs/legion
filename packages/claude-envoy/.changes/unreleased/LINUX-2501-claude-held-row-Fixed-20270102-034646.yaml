@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  In the live view of a Claude Code session, a prompt or another row that the Claude Code mod
+  reports before Claude Code writes its line now shows after 750 milliseconds, in the order the
+  mod reported it, and moves once to its place in the transcript when the line comes. Before, such
+  a row stayed hidden until a later row was read or the session moved or ended. A row whose line a
+  compaction or a rewind drops then showed below the answer that came after it, and stayed there.
+  An attachment that the engine delivers still waits for its own line, so that its public words
+  show in place of the mod's copy.
+time: 2027-01-02T03:46:46Z
+custom:
+    Issue: LINUX-2501
