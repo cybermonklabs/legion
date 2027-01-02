@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/taskway"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -28,6 +29,7 @@ type issuePods interface {
 	IssueSandbox(issue string) (name string, present bool)
 	runtime.IssuePodReader
 	runtime.IssueVolumeReader
+	agentAdmissions
 }
 
 var _ issuePods = (*sandbox.Runtime)(nil)
@@ -105,16 +107,29 @@ func (w *workflowRuntime) closeLeftPod(ctx context.Context, issue string) {
 	var decision workflow.IdleDecision
 	var holding bool
 	var gone bool
+	said, asks := map[launcherAgent]claim.SessionWork{}, true
+	work := func(c pods.IdleClaim) claim.SessionWork {
+		run, launched := w.agentRuns.livingRun(c.Token)
+		if !launched {
+			return claim.ReadSessionWork(c.ActivityAt, c.LastTurnAt, c.ActivityBackground)
+		}
+		agent := launcherAgent{token: c.Token, run: run}
+		if asks {
+			said[agent] = w.launcherSaysWork(ctx, agent)
+		}
+		return said[agent]
+	}
 	workerStands := sync.OnceValues(func() (bool, error) { return w.workerOfClosedIssueStands(ctx, issue) })
 	closed, err := w.idleStore.ReleaseIdleIssue(ctx, w.projectID, issue, now, func(view pods.IdleView) (store.IdleReleaseMark, error) {
-		decision = workflow.LeftPodClose(view)
+		decision = workflow.LeftPodClose(view, work)
+		asks = false
 		if decision.Close {
 			stands, err := workerStands()
 			if err != nil {
 				return store.IdleReleaseMark{}, fmt.Errorf("read whether a worker its close kept still holds the pod of %s: %w", issue, err)
 			}
 			view.RetroHolds = view.RetroHolds || stands
-			decision = workflow.LeftPodClose(view)
+			decision = workflow.LeftPodClose(view, work)
 		}
 		holding = view.Holding
 		gone = false
@@ -142,6 +157,27 @@ func (w *workflowRuntime) closeLeftPod(ctx context.Context, issue string) {
 			"detail", strings.Join(decision.HoldKinds, ","))
 		w.recordKeptPod(ctx, issue, decision.Hold, strings.Join(decision.HoldKinds, ","), holding, now)
 	}
+}
+
+type launcherAgent struct {
+	token claim.Token
+	run   taskway.Run
+}
+
+func (w *workflowRuntime) launcherSaysWork(ctx context.Context, agent launcherAgent) claim.SessionWork {
+	if !w.agentRuns.stateTold(agent.token, agent.run.Generation) || w.agentRuns.owesTurnEnd(agent.token, agent.run.Generation) {
+		return claim.WorkUnreported
+	}
+	status, err := readAdmission(ctx, w.idleRuntime, agent.token, agent.run)
+	switch {
+	case err != nil:
+		w.log.Warn("left pod close: the launcher did not say whether its agent still works, so the pod is kept",
+			"claim", agent.token, "generation", agent.run.Generation, "error", err)
+		return claim.WorkUnreported
+	case status.TurnOpen || status.JobsRunning || status.WorkOwed:
+		return claim.WorkRunning
+	}
+	return claim.WorkSettled
 }
 
 func (w *workflowRuntime) workerOfClosedIssueStands(ctx context.Context, issue string) (bool, error) {

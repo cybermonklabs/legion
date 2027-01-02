@@ -105,6 +105,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		workingCopyArg = workflow.engine.WorkingCopyArg
 		repositoryRoles = workflow.repositoryRoleDefinitions()
 		takeTask = s.taskTaker(workflow)
+		workflow.outsideTaskFits = s.proveOutsideTaskCapability(workflow)
 	}
 	var keeper *controllerKeeper
 	controllerLock := new(sync.Mutex)
@@ -202,7 +203,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		PromptAgents:         promptAgents(p.roleReferences),
 		CapabilityReported:   s.capabilityReported,
 		RoleHoldersChanged:   roleHoldersChanged,
-		ClaimActivity:        st,
+		ClaimActivity:        architectActivity{Store: st, workflow: workflow},
 		ProjectReleaseHolds:  p.release.held,
 		ProjectRelease:       newProjectReleaser(s, st, workflow),
 		WakeTaskIssue:        wakeTaskIssue,

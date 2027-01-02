@@ -91,6 +91,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - The controller's orders come the other way, on the same connection: the launcher's hello names the orders that it takes, and `launcher_cancel_turn`, `launcher_compact` and `launcher_task_waits` each name the generation and the conversation that they are for, so a late order for an agent that was replaced changes nothing.
   `launcher_admission` names only the generation: it closes or opens the runner's turn admission, or reads it, before and after a suspend of the actor.
+  The daemon also reads it, and changes nothing, before its cleanup pass closes the pod of an issue that left the workflow, before an update round replaces a pod, and while a project release waits for a pod.
+  A launcher answers at once, so each of them waits at most 5 seconds for the answer (`readAdmission`).
   While admission is closed the runner starts no turn and a client's new message gets the hub's own error `admission_closed` and is sent again later; a turn that runs goes on, a stop still ends it, and a message that went in before the close gets its usual answer.
   A turn that the program starts by itself, as Claude Code does for the end of a background job, still starts, since the runner cannot refuse it, and sets `inputSinceClose`.
   The answer gives `closed`, `turnOpen` (a turn of the runner or of the program runs or waits for the journal), `jobsRunning` (a background job of the program runs; for Claude Code, a task that is not ambient in its last `background_tasks_changed` since the launcher opened it, or the end of such a task that Claude Code told (`task_notification`) and has not yet taken up, until its next `session_state_changed` idle), `resultWaiting` (the end of a job, what the agent has to read about a cancelled call, or the question about a task that the agent left open, waits to go into the conversation; the jobs that a person's stop ended do not count, since they wait for the next prompt, and a result that only the program has stops counting when a turn that the model completed came after what the runner told of it), `workOwed` (a new try, or interrupted or cancelled work, waits) and `inputSinceClose`.
@@ -114,7 +116,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   One function says that a wait is over (`whyOver`), from the files, the journal and the time at the moment of each use, and nothing keeps its answer.
   The number in each file gives the order of the saves, and the clock only the order of two files without a number or with the same one.
 
-- When no agent runs, the launcher goes on with the saved reports and waits and with the ends that the daemon has not taken, and it tells the daemon how many reports have no answer.
+- When no agent runs, the launcher goes on with the saved reports and waits and with the ends that the daemon has not taken, and it tells the daemon how many reports have no answer, and how many of them and of the waits hold the launch open.
   When a report has no final answer 30 minutes after its save, the launcher names it in its state with the reason of the last try, and the daemon tells the architect of the issue once for each key.
   In a tmux pane the launcher uses the login of the pane, the file that `DISPATCH_TOKEN_FILE` names, which the agent's own `dispatch` command uses too.
   That login lasts longer than a run, and the launcher ends with its pane, so a report that is left then goes at the next start of the role.
@@ -139,6 +141,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   When the journal cannot be saved until the runner ends, the runner returns an error with the number of turns whose end is missing there.
 
 - A report counts only until Dispatch has the end of its launch, so the daemon tells that end only when the launcher of the agent names no report without an answer (`unansweredReports` in its state).
+  A declared wait that is not over counts there as a report does, because the daemon would otherwise start the next agent at once, and that launch ends the wait.
   This matters when the launcher started again, or when the daemon ordered the end of the run: an agent that ends by itself has its answer before the launcher tells its end.
   An answer that can still change holds no launch open, because the next agent has to repair what it names.
   While that launcher is away, the daemon waits for five minutes at most, and it does not wait when the pod is gone.
@@ -346,15 +349,18 @@ Where the disk lacks entries of that list and the transcript there holds no word
   No issue that is new to the daemon waits behind the owed pass, but a changed status of an issue it has can wait for it.
   A Dispatch without the route has no order to give, so there the daemon writes no warning.
 
-- Three cases can cost an issue its place for one slot.
+- An issue can lose its place for one slot.
   Nothing else is lost, but the issue can then wait long, because a slot is held for the whole run of a tree.
   A slot that comes free between the read of the order and the transaction goes by the order that was read.
-  An issue that goes to `todo` is not in the line until its listing has read the order, and the listing that runs before it: at most about two seconds, however many issues wait, because one listing takes all of them.
+  After a read that failed or took too long, it goes by the order that the daemon has.
+  An issue that goes to `todo` is in the line once its listing is done, and that listing waits for the one that runs before it.
+  The two reads of the order add at most twice `listingOrderLimit`, however many issues wait, because one listing takes all of them.
   A slot that comes free in that time can go to an issue below it.
   An issue that becomes ready after the owed pass has read the issues, by a person's answer or because its blocker ended, can be passed over by that pass.
 
-- An issue that goes to `todo` while the owed pass waits for the order loses no slot to that pass.
-  The listing that records the issue is a pass of its own, and it gives or reserves a free slot; the owed pass is then out of date and gives nothing.
+- An issue that goes to `todo` while the owed pass waits for the order loses no slot to that pass, if its listing records it in that time.
+  The listing is a pass of its own, and it gives or reserves a free slot; the owed pass is then out of date and gives nothing.
+  If the listing waits for the order too, the owed pass can end first and give the slot to an issue below it, which is the same cost as above.
   Where no other pass ran meanwhile, the owed pass stops at the first issue in the line that it has not read, gives nothing below it, and wakes a listing of that issue.
   So does the owed pass that reads every issue again because Dispatch asked for it, also where another pass ran meanwhile.
 
@@ -1148,6 +1154,11 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A merged child leaving the workflow without closing can still have a worker for an open daemon check.
   A separate cleanup pass closes such a pod that still stands while the child's tree runs on, and the pod of each issue that closed in a tree that lingers, without reading its workspace either.
   It asks Dispatch whether a retro that is a task there still stands, and keeps the pod where it gets no answer.
+  When nothing else holds such a pod, it also asks the launcher of each agent in it for the agent's turn admission, at most once a minute (`launcherSaysWork`, `internal/daemon/idle.go`).
+  It never asks about an agent of an issue that is still in the workflow.
+  It keeps the pod while the launcher says that a turn is open, that a background job runs or that the agent goes on with a failed turn, and while the launcher does not answer or holds the end of a turn back.
+  A result that waits for a next prompt does not keep it, since an issue that is over gets none.
+  For an agent that the launcher does not run, the pass reads the last activity report of its plugin.
   Both paths delete the pod and its volume, so durable work belongs in pushed commits or Dispatch.
   Worker launches, prompts, ends, accepted role notices and send-back prompts go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
   A prompt's result that the store did not take can stay with the claim's machine, and a rebuild of the machine keeps it.
@@ -1173,9 +1184,10 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - An open round replaces its pod once nothing holds the pod, and no hold has a time limit.
   A replacement that uses a repository cache also waits, once nothing holds the pod, if that cache is not ready.
-  The round asks no agent anything and reads no workspace.
+  The round asks no agent anything and reads no workspace; it asks only a launcher whether its idle agent runs a job.
   An agent holds the pod while it has begun a task that is unfinished, between turns and in a declared wait too, until Dispatch takes the task's report, another attempt replaces the task, the task leaves the plan or the agent's process ends; this is so for an agent that the launcher runs as for one that uses the plugin.
-  A turn, a machine of the issue in a decision, and background work that an agent's last report names hold the pod as well; a report that has not come holds nothing.
+  A turn, a machine of the issue in a decision, and background work hold the pod as well.
+  For a role that uses the plugin, that work is what its last activity report names; a report that has not come holds nothing.
   An agent that the launcher runs also holds the pod in a turn and until the launcher sends that turn's end, which it holds back until Dispatch has answered each report the turn saved.
   The daemon keeps that owed end in its process.
   After a restart, such an agent holds the pod as a turn does until its launcher says its state, which says whether the launcher still holds such an end.
@@ -1189,7 +1201,11 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The daemon keeps the first in its database, so a daemon that starts again knows it too.
   While a turn of the agent runs, and after a daemon restart until the launcher has told the agent's state, it is also each open launch bound to the agent's run, because the agent can have started it in that turn.
   The daemon reads the ends of these tasks from the issue's task attempts at each task reconcile (`taskEnds`), and until it has read the agent's issue, and the issue of each open launch that the store held for the agent at the daemon's start, the pod is held.
-  A role that the launcher runs sends no activity report, so it gets no hold for background work.
+  An agent that the launcher runs sends no activity report, so the daemon asks its launcher (`launcher_admission`, op `status`) where nothing else holds the pod: at each sweep while the round is open, and again just before the replacement.
+  A background job that runs holds the pod, and so does a turn that the launcher says is open.
+  A launcher that gives no answer holds the pod under `turnUnread` until a sweep gets one.
+  Interrupted work and a result that waits for the next prompt hold nothing: the agent's next run goes on with the first from the same disk, and the second can wait without limit.
+  An agent that has no session open runs no job, and a launcher from before the order does not take it, so neither holds the pod for a job.
   Each sweep that finds the pod held logs `supervise: the pod of this update round is held; the replacement waits until nothing holds it`, which names each claim under the hold it makes: `unfinishedTask`, `deciding`, `working`, `turnUnread`, `reportOwed`, and `background` with the kinds of work each claim reports.
 
 - A pod with no role process in it has no process to replace it through, and a role launched into it would be launched a second time once the round replaces the pod.
@@ -1223,9 +1239,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A target is taken once, so the finish of a record deletes every record that names a target the act took (`FinishPodReplacement`, which first locks every record of the issue in one statement, oldest first, so two finishes of one issue at once take the rows in one order and neither is aborted as a deadlock).
   A yield deletes the record that yields and changes nothing of the record it yields to.
 
-- `legion project release` waits, for each issue pod of its first list on its own and all those pods at the same time, while a role of it is in a turn or its last activity report names a running subagent or background job, until none of its roles does or until the bound.
-  A report that has not come holds nothing, and neither does a report the daemon cannot read.
-  Every 5 seconds the release reads each pod's holds again, and it reads the roles' activity reports only where no role of the pod is in a turn.
+- `legion project release` waits, for each issue pod of its first list on its own and all those pods at the same time, while a role of it is in a turn, its last activity report names a running subagent or background job, or the launcher of its idle agent says that a job runs, until none of its roles does or until the bound.
+  A report that has not come holds nothing, and neither does a report the daemon cannot read or a launcher that gives no answer.
+  Every 5 seconds the release reads each pod's holds again, and it reads the roles' activity reports and asks the launchers only where no role of the pod is in a turn.
   A pod none of whose roles is in a turn or reports such work is not held, and neither is a pod in which no role runs.
   A pod is held as well while a started agent of it has begun a task that is unfinished, between its turns and in a declared wait too, and no bound ends that hold: the bound comes, the release logs once that the task still holds the pod, and it goes on waiting.
   The hold is the one an update round reads (`unfinishedTask`).

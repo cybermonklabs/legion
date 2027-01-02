@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'A background job of an idle agent that runs through the launcher (`acp_roles`) now holds its pod in an update round, and in `legion project release` up to the bound. Before, both could stop the pod while the job ran.'
+time: 2027-01-02T13:53:58Z
+custom:
+    Issue: INFRA-8609

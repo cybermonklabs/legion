@@ -57,7 +57,9 @@ type IdleDecision struct {
 	HoldKinds []string
 }
 
-func LeftPodClose(view pods.IdleView) IdleDecision {
+// LeftPodClose decides whether the pod of an issue that left the workflow can close. It asks work of a live claim
+// only when nothing else holds the pod, and of no more claims once one holds it.
+func LeftPodClose(view pods.IdleView, work func(pods.IdleClaim) claim.SessionWork) IdleDecision {
 	if !view.Found {
 		return IdleDecision{Hold: IdleHoldNoPod}
 	}
@@ -88,7 +90,7 @@ func LeftPodClose(view pods.IdleView) IdleDecision {
 		if !c.Live() {
 			continue
 		}
-		switch claim.ReadSessionWork(c.ActivityAt, c.LastTurnAt, c.ActivityBackground) {
+		switch work(c) {
 		case claim.WorkUnreported:
 			return IdleDecision{Hold: IdleHoldUnreported}
 		case claim.WorkRunning:

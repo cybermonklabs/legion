@@ -56,6 +56,7 @@ type workflowRuntime struct {
 	stopReleases                                            sync.Map
 	lostRetros                                              sync.Map
 	waitingRetros                                           sync.Map
+	defaultPlanWaits                                        sync.Map
 	engine                                                  *workflow.Engine
 	virtualWorkspaceOf                                      func(runtime.Locator) (bool, error)
 	admission                                               *admit.Admission
@@ -63,6 +64,7 @@ type workflowRuntime struct {
 	dispatch                                                dispatch.Client
 	taskIssues                                              *taskIssueQueue
 	taskReady                                               chan struct{}
+	outsideTaskFits                                         outsideTaskCapabilityCheck
 	completeReport                                          api.ReportCompleter
 	runner                                                  *corerun.Runner[coredaemon.WorkflowState, coredaemon.WorkflowEvent, coredaemon.WorkflowEffect]
 	startFailures                                           *startFailureQueue

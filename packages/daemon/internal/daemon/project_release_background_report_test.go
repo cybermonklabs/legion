@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -93,6 +94,53 @@ func TestProjectReleaseHoldsAPodWhileARoleIsInATurnOrReportsBackgroundWork(t *te
 				t.Errorf("the release deleted the pods of %v, want LEGION-208's", deleted)
 			}
 			rel.readNoWorkspace(t)
+		})
+	}
+}
+
+func TestProjectReleaseHoldsAPodWhileTheLauncherSaysThatItsIdleAgentRunsAJob(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-210"
+	for _, tc := range []struct {
+		name  string
+		bound time.Duration
+		says  shimwire.LauncherAdmissionStatus
+		err   error
+		held  bool
+		ends  bool
+	}{
+		{name: "until the job ends", bound: time.Minute, says: shimwire.LauncherAdmissionStatus{JobsRunning: true}, held: true, ends: true},
+		{name: "until the bound", bound: 2 * time.Second, says: shimwire.LauncherAdmissionStatus{JobsRunning: true}, held: true},
+		{name: "not when nothing runs", bound: time.Minute},
+		{name: "not when it gives no answer", bound: time.Minute, err: runtime.ErrOrderUnanswered},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			implementer := mustClaimToken(t, issue, claim.RoleImplementer)
+			agent := supervise.Claim{Token: implementer, Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleImplementer,
+				Generation: 1, Session: "ses_implementer", State: supervise.StateIdle, Locator: workingPane(implementer)}
+			if _, _, err := createPinnedForTest(t, sup, context.Background(), agent); err != nil {
+				t.Fatal(err)
+			}
+			rel := releaseOver(t, sup, issue, tc.bound, func(r *projectReleaser) {
+				r.agentRuns, r.taskEnds = idleLauncherRuns(agent), &taskEnds{}
+				r.pods.(*releasePods).launcherSays(tc.says, tc.err)
+			})
+			if tc.held {
+				rel.heldInTurn(t, "the launcher of its implementer says that a background job runs")
+			}
+			if tc.ends {
+				rel.pods.launcherSays(shimwire.LauncherAdmissionStatus{}, nil)
+			}
+			_, at := rel.finished(t)
+			if cut := tc.held && !tc.ends; cut == at.Before(rel.boundAt) {
+				t.Errorf("the release finished at %s with its bound at %s, want it finished by its bound: %t",
+					at.Format(time.RFC3339Nano), rel.boundAt.Format(time.RFC3339Nano), cut)
+			}
+			if deleted := rel.deleted(); !slices.Equal(deleted, []string{issue}) {
+				t.Errorf("the release deleted the pods of %v, want %s's", deleted, issue)
+			}
 		})
 	}
 }

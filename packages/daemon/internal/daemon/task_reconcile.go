@@ -106,8 +106,9 @@ func (q *taskIssueQueue) offerIssue(ctx context.Context, hint intake.IssueHint, 
 		pending = &pendingTaskIssue{}
 	}
 	local := claim.KeyOfProject(q.work.dispatchProject, hint.Issue)
-	discoverOutside := local && hint.Kind == report.TaskDependencyChangedEvent
-	refreshRank := local && (discoverOutside || hint.Kind == "plan.recorded" || hint.Kind == "pull_request.finalized" ||
+	dependencyChanged := hint.Kind == report.TaskDependencyChangedEvent
+	discoverOutside := local && (dependencyChanged || hint.BySession)
+	refreshRank := local && (dependencyChanged || hint.Kind == "plan.recorded" || hint.Kind == "pull_request.finalized" ||
 		hint.Kind == "issue.pull_request_attribution_changed")
 	coalesce := hint.Reload && replayGuard == nil
 	if coalesce && pending.reload != nil {
@@ -3566,6 +3567,7 @@ type taskIssueFacts struct {
 	// retroWorkers holds, for an issue Dispatch shows done, the own tasks of the issue whose current launch ran
 	// the agent of an open retro after the close, with that agent's claim (closedTaskRetroWorkers).
 	retroWorkers map[string]claim.Token
+	waitingTasks map[string]bool
 }
 
 // readTaskIssueFacts reads the local facts a task pass over snapshot decides on (taskGraphInputs, then
@@ -3577,7 +3579,10 @@ func (w *workflowRuntime) readTaskIssueFacts(ctx context.Context, snapshot dispa
 	if err != nil || local.stoppedBy != "" {
 		return local, err
 	}
-	local.retroWorkers, err = w.closedTaskRetroWorkers(ctx, snapshot, team)
+	if local.retroWorkers, err = w.closedTaskRetroWorkers(ctx, snapshot, team); err != nil {
+		return local, err
+	}
+	local.waitingTasks, err = w.defaultTasksWaiting(ctx, snapshot, local)
 	return local, err
 }
 
@@ -4236,7 +4241,7 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
 		continuing := found && attempt.Current && attempt.Report == nil && attempt.TaskKey == slot.Key && attempt.TeamRun == slot.TeamRun
 		facts.Slots = append(facts.Slots, taskgraph.Slot{
 			Key: slot.Key, Attempt: slot.Attempt, TeamRun: slot.TeamRun, Role: cmp.Or(slot.Role, task.Role),
-			Ready: !legacyProduction && slot.Ready && !bound, Cancelled: slot.Cancelled,
+			Ready: !legacyProduction && slot.Ready && !bound && !local.waitingTasks[slot.ID], Cancelled: slot.Cancelled,
 			LaunchReady: slot.LaunchReady && !bound && !waitingAttempts[slot.Attempt] &&
 				(!legacyProduction || continuing && (!closed || local.verifiedClose)),
 			Releasing:          slot.ClosedAt != nil || slot.ReleaseRequired,
@@ -4466,17 +4471,26 @@ func (w *workflowRuntime) submitTaskReturn(ctx context.Context, client dispatch.
 }
 
 func (w *workflowRuntime) tellTaskReturnRefused(ctx context.Context, saved store.SavedTaskTake, teamIssue, reason string) error {
+	return w.tellArchitectOnce(ctx, teamIssue, "task-return-refused", saved.RequestID,
+		fmt.Sprintf("Dispatch refused the return of task %s in %s. %s", saved.Task, saved.Issue, reason))
+}
+
+func (w *workflowRuntime) tellArchitectOnce(ctx context.Context, teamIssue, source, id, body string, with ...func(context.Context, pgx.Tx) error) error {
 	worker, err := claim.NewToken(w.projectID, teamIssue, claim.RoleArchitect)
 	if err != nil {
 		return err
 	}
 	err = store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		first, err := w.records.MarkProcessed(ctx, tx, "task-return-refused", saved.RequestID)
+		first, err := w.records.MarkProcessed(ctx, tx, source, id)
 		if err != nil || !first {
 			return err
 		}
-		row, err := record.NewOutboxRow(teamIssue, record.RoleMessage{Role: string(worker),
-			Body: fmt.Sprintf("Dispatch refused the return of task %s in %s. %s", saved.Task, saved.Issue, reason)}, w.clockNow())
+		for _, write := range with {
+			if err := write(ctx, tx); err != nil {
+				return err
+			}
+		}
+		row, err := record.NewOutboxRow(teamIssue, record.RoleMessage{Role: string(worker), Body: body}, w.clockNow())
 		if err != nil {
 			return err
 		}
@@ -4939,11 +4953,15 @@ func (w *workflowRuntime) tellPlanChoice(ctx context.Context, issue string, writ
 }
 
 func (w *workflowRuntime) queuePlanChoiceOnce(ctx context.Context, tx pgx.Tx, issue, source, key, reason string) (bool, error) {
+	return w.queueNoticeOnce(ctx, tx, issue, source, key, record.Notice{Kind: "plan-not-taken", Role: claim.RoleArchitect, Reason: reason})
+}
+
+func (w *workflowRuntime) queueNoticeOnce(ctx context.Context, tx pgx.Tx, issue, source, key string, notice record.Notice) (bool, error) {
 	tag, err := tx.Exec(ctx, `insert into processed_events (source, event_id) values ($1, $2) on conflict do nothing`, source, key)
 	if err != nil || tag.RowsAffected() == 0 {
 		return false, err
 	}
-	row, err := record.NewOutboxRow(issue, record.Notice{Kind: "plan-not-taken", Role: claim.RoleArchitect, Reason: reason}, w.clockNow())
+	row, err := record.NewOutboxRow(issue, notice, w.clockNow())
 	if err != nil {
 		return false, err
 	}
