@@ -124,7 +124,7 @@ func (s *realService) instant() time.Time {
 }
 
 func realScope(projects ...string) native.TokenAnswer {
-	return native.TokenAnswer{Scope: native.RoleScopeNamed, Projects: projects, OnBehalfOf: "person:ada@example.com"}
+	return native.TokenAnswer{Scope: native.RoleScopeNamed, Projects: projects, OnBehalfOf: "person:ada@example.com", Member: native.TokenMemberFull}
 }
 
 func realRights(t testing.TB, session string, projects ...string) nativeclient.Rights {
@@ -910,17 +910,7 @@ func TestRealServiceASessionWhoseHeartbeatsAreLostReadsByItself(t *testing.T) {
 	}, reviewer)
 }
 
-func isOpenOnTheService(t *testing.T, isThere bool, what string) {
-	t.Helper()
-	if isThere {
-		t.Errorf("the service now %s: want that here from now on, in place of isOpenOnTheService", what)
-	}
-}
-
-// TestRealServiceNamesNobodyItsOwnLeaseUnderFewerRights and each other order that ends in isOpenOnTheService hold
-// what the service does otherwise than its contract. Such an order fails in the build that repairs it, and then
-// has to want the repair.
-func TestRealServiceNamesNobodyItsOwnLeaseUnderFewerRights(t *testing.T) {
+func TestRealServiceTellsASessionOfItsOwnLeaseUnderFewerRights(t *testing.T) {
 	playReal(t, func(t *testing.T, r *realRig) {
 		r.real.world.Private(planner.Project, rolelease.No)
 		r.real.losesFirst(native.RoleCallVerbClaim, realTreatment{loseAnswer: true})
@@ -929,13 +919,13 @@ func TestRealServiceNamesNobodyItsOwnLeaseUnderFewerRights(t *testing.T) {
 		r.SetRights(realRights(t, mySession, reviewer.Project))
 		after(20 * time.Minute)
 		wantHeard(t, r.rig, planner, notAllowed)
-		a := r.real.other(otherSession).claim(planner, soft, 0)
-		isOpenOnTheService(t, a.Result == native.RoleClaimResultHeld,
-			"names a session its own lease under rights that do not see the role, so that the session can release it")
+		if a := r.real.other(otherSession).claim(planner, soft, 0); a.Result != native.RoleClaimResultHeld {
+			t.Errorf("another session's claim hears %+v, want the role, since the session released it", a)
+		}
 	}, planner)
 }
 
-func TestRealServicePushesNoGapWithoutMail(t *testing.T) {
+func TestRealServicePushesAGapWithoutMail(t *testing.T) {
 	playReal(t, func(t *testing.T, r *realRig) {
 		r.real.world.Private(planner.Project, rolelease.No)
 		r.config.Rights = realRights(t, mySession, reviewer.Project)
@@ -947,30 +937,31 @@ func TestRealServicePushesNoGapWithoutMail(t *testing.T) {
 		if r.real.leaseOf(reviewer).GapAt.IsZero() {
 			t.Error("the service notes no gap")
 		}
-		isOpenOnTheService(t, slices.Equal(r.host.texts(reviewer), []string{"gap"}), "pushes each minute for five minutes after a gap, also if no mail waits")
+		wantTexts(t, r.rig, reviewer, "gap")
 	}, reviewer)
 }
 
-func TestRealServicePushesNoGapOfARestore(t *testing.T) {
+func TestRealServicePushesTheGapOfARestore(t *testing.T) {
 	playReal(t, func(t *testing.T, r *realRig) {
 		r.start(t)
 		after(time.Minute)
 		r.real.group(func(g *roleservice.Group) { g.RestoredAt = time.Now() })
 		after(5 * time.Minute)
-		isOpenOnTheService(t, slices.Equal(r.host.texts(reviewer), []string{"gap"}), "pushes each minute for five minutes after a restore of the mailboxes")
+		wantTexts(t, r.rig, reviewer, "gap")
 		r.real.send(reviewer, "next")
 		after(time.Second)
 		wantTexts(t, r.rig, reviewer, "gap", "next")
 	}, reviewer)
 }
 
-func TestRealServiceGivesARoleAwayBeforeTheFirstHeartbeat(t *testing.T) {
+func TestRealServiceKeepsARoleBeforeTheFirstHeartbeat(t *testing.T) {
 	playReal(t, func(t *testing.T, r *realRig) {
 		r.real.losesFirst(native.HeartbeatVerb, realTreatment{loseRequest: true})
 		r.start(t)
 		after(500 * time.Millisecond)
 		r.wantHolder(t, reviewer, mySession)
-		a := r.real.other(otherSession).claim(reviewer, soft, 0)
-		isOpenOnTheService(t, a.Result != native.RoleClaimResultHeld, "keeps a role for its holder until the first heartbeat after the claim")
+		if a := r.real.other(otherSession).claim(reviewer, soft, 0); a.Result == native.RoleClaimResultHeld {
+			t.Errorf("another session's claim hears %+v, want that the holder keeps the role until its first heartbeat", a)
+		}
 	}, reviewer)
 }
