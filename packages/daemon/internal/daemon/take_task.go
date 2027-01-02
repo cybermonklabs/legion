@@ -96,7 +96,7 @@ func originalTaskKey(source dispatch.WorkflowSnapshot, task string) string {
 func (s *supervision) proveOutsideTaskCapability(w *workflowRuntime) outsideTaskCapabilityCheck {
 	baseLaunch := launchSpecs(s.cfg, &s.plan, s.log, false, nil, nil, nil)
 	return func(ctx context.Context, issue string, task dispatch.WorkflowTask, repo ghrepo.Repository) error {
-		role := taskRuntimeRole(task.Role)
+		role := taskDefinitionRuntimeRole(task, "")
 		if !claim.IsRole(role) || !s.cfg.Deployment().Lists(task.Model) {
 			return fmt.Errorf("%w: the original task's role or model is unavailable", api.ErrTaskTakeRefused)
 		}
