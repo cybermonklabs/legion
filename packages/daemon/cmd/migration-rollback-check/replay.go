@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -637,9 +638,36 @@ var replayCloneLine = "    " + replayCloneHook + ":" +
 
 const replayModule = "github.com/sjawhar/legion/daemon/"
 
-var replayPackages = []string{
-	replayModule + "internal/store",
-	replayModule + "internal/record",
+// replayPackageList names the packages whose tests the replay builds and runs. The daemon rollback
+// check's plan (.github/scripts/ci-daemon-rollback.py) reads the same file, so the list has one home.
+//
+//go:embed replay-packages.txt
+var replayPackageList string
+
+// replayPackageLine is the form of a line of replayPackageList that names a package: a directory of the
+// daemon's module, relative to it, with no element that starts with a dot. The plan reads the same form.
+var replayPackageLine = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9_.-]*(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$`)
+
+var replayPackages = replayPackagesFrom(replayPackageList)
+
+// replayPackagesFrom returns the import path of each package that list names. A blank line or a line
+// that starts with # names none. It panics for a line in another form, and for a list that names no
+// package: the list is part of the binary, so no run can read another.
+func replayPackagesFrom(list string) []string {
+	var packages []string
+	for _, line := range strings.Split(list, "\n") {
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if !replayPackageLine.MatchString(line) {
+			panic(fmt.Sprintf("replay-packages.txt: %q is not a directory of the daemon's module", line))
+		}
+		packages = append(packages, replayModule+line)
+	}
+	if len(packages) == 0 {
+		panic("replay-packages.txt names no package")
+	}
+	return packages
 }
 
 type replayReport struct {

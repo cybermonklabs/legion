@@ -4007,3 +4007,42 @@ func TestTheReplayRunsForACandidateWhoseOnlyNewMigrationIsAnAcceptedCheck(t *tes
 		t.Errorf("check -replay = %v, want it to reach the replay, which stops with %q", err, want)
 	}
 }
+
+// TestReplayPackagesComeFromTheListThePlanReads checks the list that replay.go embeds, which the daemon
+// rollback check's plan reads too: each line in the form both read names a package, and any other
+// line stops the checker.
+func TestReplayPackagesComeFromTheListThePlanReads(t *testing.T) {
+	if len(replayPackages) == 0 {
+		t.Fatal("replayPackages names no package")
+	}
+	for _, pkg := range replayPackages {
+		if !strings.HasPrefix(pkg, replayModule) || !replayPackageLine.MatchString(strings.TrimPrefix(pkg, replayModule)) {
+			t.Errorf("replayPackages holds %q, not a package of the daemon's module", pkg)
+		}
+	}
+	for _, tc := range []struct {
+		list string
+		want []string
+	}{
+		{"# a comment\n\ninternal/store\ninternal/record\n", []string{replayModule + "internal/store", replayModule + "internal/record"}},
+		{"internal/store", []string{replayModule + "internal/store"}},
+	} {
+		if got := replayPackagesFrom(tc.list); !slices.Equal(got, tc.want) {
+			t.Errorf("replayPackagesFrom(%q) = %q, want %q", tc.list, got, tc.want)
+		}
+	}
+	for _, list := range []string{
+		"./internal/store\n", "/internal/store\n", "internal/store/\n", "internal//store\n", "internal/../store\n",
+		".hidden/store\n", "internal/store\r\n", "internal store\n", "internal\\store\n", " internal/store\n",
+		"# a comment alone\n\n",
+	} {
+		t.Run(fmt.Sprintf("%q", list), func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("replayPackagesFrom(%q) returned; want it to panic", list)
+				}
+			}()
+			replayPackagesFrom(list)
+		})
+	}
+}

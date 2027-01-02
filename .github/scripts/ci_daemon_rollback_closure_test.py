@@ -20,12 +20,13 @@ from unittest.mock import patch
 from ci_daemon_rollback_test import MIGRATION, RECORD, Repository, rollback
 
 # A Go workspace in the daemon's layout, whose packages import only the standard library, so go lists
-# and dry-runs its builds without a network. The checker's replayPackages are store and record; the
-# checker imports pg and migrations, as store does, and pgdump, which nothing else imports. TESTPG holds
-# only testdb, with no Go file above it.
+# and dry-runs its builds without a network. The checker's list of replayed packages names store and
+# record; the checker imports pg and migrations, as store does, and pgdump, which nothing else imports.
+# TESTPG holds only testdb, with no Go file above it.
 DAEMON_MODULE = "github.com/sjawhar/legion/daemon"
 CLOSURE_CHECKER = "packages/daemon/cmd/migration-rollback-check/"
 REPLAY_GO = CLOSURE_CHECKER + "replay.go"
+REPLAY_LIST = CLOSURE_CHECKER + "replay-packages.txt"
 CHECKER_BUILD = CLOSURE_CHECKER + "BUILD.bazel"
 CLOSURE_MAIN = CLOSURE_CHECKER + "main.go"
 GO_MOD_PATH = "packages/daemon/go.mod"
@@ -124,24 +125,19 @@ PGDUMP = "packages/daemon/internal/platform/pgdump/dump.go"
 UNRELATED = "packages/daemon/internal/unrelated/unrelated.go"
 REPLAY_SOURCE = f"""package main
 
-import "fmt"
+import (
+\t_ "embed"
+\t"strings"
+)
 
 const replayModule = "{DAEMON_MODULE}/"
 
-var replayPackages = []string{{
-\treplayModule + "internal/store",
-\treplayModule + "internal/record",
-}}
+//go:embed replay-packages.txt
+var replayPackageList string
 
-// replayed reads the list in each form the checker reads it.
-func replayed() []error {{
-\tproblems := make([]error, 0, len(replayPackages))
-\tfor i, pkg := range replayPackages {{
-\t\tproblems = append(problems, fmt.Errorf("run replay tests in %s: %s", replayPackages[i], pkg))
-\t}}
-\treturn problems
-}}
+var replayPackages = strings.Fields(replayPackageList)
 """
+REPLAY_LIST_TEXT = "internal/store\ninternal/record\n"
 CHECKER_BUILD_SOURCE = """load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
@@ -176,6 +172,7 @@ GO_TREE = {
                   'const daemon = "packages/daemon"\n\nfunc main() { pg.Open(daemon); pgdump.Dump(); migrations.All() }\n',
     PGDUMP: "package pgdump\n\nfunc Dump() {}\n",
     REPLAY_GO: REPLAY_SOURCE,
+    REPLAY_LIST: REPLAY_LIST_TEXT,
     CHECKER_BUILD: CHECKER_BUILD_SOURCE,
     CLOSURE_CHECKER + "rollback_test.go": f'package main\n\nimport _ "{DAEMON_MODULE}/internal/checkertest"\n',
     "packages/daemon/internal/checkertest/checkertest.go": "package checkertest\n",
@@ -371,7 +368,7 @@ class ReplayClosureTest(unittest.TestCase):
         self.assertSelectsNothing(self.base, later)
         self.assertUnknownRuns(later, {
             "a go.mod go cannot read": {GO_MOD_PATH: f"module {DAEMON_MODULE}\n\ngo 1.24\n\nrequire (\n"},
-            "a replayed package that is gone": {REPLAY_GO: REPLAY_SOURCE.replace('"internal/record"', '"internal/gone"')},
+            "a replayed package that is gone": {REPLAY_LIST: REPLAY_LIST_TEXT.replace("internal/record", "internal/gone")},
             # go parses the package clause and imports of each test file of a package it loads, also of one
             # whose tests the replay does not build (Reviewer19718's R2-L3 of round 2).
             "a test file the replay does not build with another package clause": {
@@ -388,104 +385,6 @@ class ReplayClosureTest(unittest.TestCase):
                                     ("an unknown escape", "\\q"), ("a hex escape of one digit", "\\x1"),
                                     ("a quote escape of a rune literal", "\\'"))},
         })
-
-    def test_replayed_packages_plan_cannot_read_run_the_template_replay(self):
-        later = {UNRELATED: "package unrelated\n\nfunc Unrelated() { _ = 1 }\n"}
-        # Control: the same change selects nothing when the checker reads replayPackages in each form of a
-        # read that plan takes.
-        reads = ('if replayPackages[0] == "x" { y := 1; _ = y }; x := replayPackages[0]; _ = x; '
-                 'for i := 0; replayPackages[i] != ""; i++ { }; seen := map[string]bool{}; seen[replayPackages[0]] = true; '
-                 'f := func(string, func()) {}; f(replayPackages[0], func() { x = "" }); '
-                 '_ = []string{replayPackages[0]} // replayPackages = nil\n\tfmt.Println("replayPackages = nil")\n'
-                 '\tz := replayPackages[0]\n\t_ = z\n'
-                 # Reviewer19718's read of R3-L2, round 3: the element in an if's header, then an else.
-                 '\tif replayPackages[0] != "" { } else if x := len("x"); x > 0 { }\n'
-                 # Reviewer19718's R4-L1 of round 4: daemon and replayModule as operands, and an index of an
-                 # element.
-                 '\t_ = daemon + replayModule; _ = map[string]int{daemon: 1}; _ = daemon[0]; _ = len(daemon)\n'
-                 '\t_ = []string{daemon, replayModule}; _ = replayPackages[0][1:]\n'
-                 '\tswitch daemon {\n\tcase replayModule:\n\t}\n')
-        # A method declared as len shadows no builtin: a call of it is x.len(...), which plan refuses.
-        method = "\ntype lenT struct{}\n\nfunc (lenT) len(s []string) int { return len(s) }\n"
-        with self.subTest(case="control: each form of a read"):
-            self.assertSelectsNothing(self.tree_edit({CLOSURE_MAIN: GO_TREE[CLOSURE_MAIN] + f"\nfunc init() {{ {reads} }}\n" + method}), later)
-        self.assertUnknownRuns(later, {
-            "replayPackages from a function": {REPLAY_GO: f'package main\n\nconst replayModule = "{DAEMON_MODULE}/"\n\n'
-                                                          'var replayPackages = packages()\n\nfunc packages() []string { return nil }\n'},
-            "replayPackages set again in another file": {CLOSURE_MAIN: GO_TREE[CLOSURE_MAIN] + '\nfunc init() { replayPackages = append(replayPackages, "x") }\n'},
-            **{f"replayPackages changed by {form}": {CLOSURE_MAIN: GO_TREE[CLOSURE_MAIN] + f"\nfunc init() {{ {statement} }}\n"}
-               for form, statement in (("an assignment of two values", 'replayPackages, _ = append(replayPackages, "x"), 0'),
-                                       ("an element in an assignment of two", 'replayPackages[0], _ = "x", 0'),
-                                       ("a copy into it", 'copy(replayPackages, []string{"x"})'),
-                                       ("its address", 'p := &replayPackages; *p = nil'),
-                                       ("an element's address", 'p := &replayPackages[0]; *p = "x"'),
-                                       ("a slice of it", 's := replayPackages[:1]; s[0] = "x"'),
-                                       ("a call that takes it whole", 'fill(replayPackages)'),
-                                       # Reviewer19718's R2-L1 of round 2, and its deep review's forms.
-                                       ("a parenthesized element", '(replayPackages[0]) = "x"'),
-                                       ("the address of a parenthesized element", 'p := &(replayPackages[0]); *p = "x"'),
-                                       ("an element, a comment and an assignment", 'replayPackages[0] /* c */ = "x"'),
-                                       ("an element beside an index with a call", 'm := map[string]string{}; replayPackages[0], m[f()] = "x", "y"'),
-                                       ("an if statement's assignment", 'var ok bool; if replayPackages[0], ok = os.LookupEnv("X"); ok { }'),
-                                       ("a range clause's assignment", 'm := map[string]int{}; for replayPackages[0], _ = range m { }'),
-                                       ("a select case's assignment", 'var ok bool; ch := make(chan string); select { case replayPackages[0], ok = <-ch: }'),
-                                       ("a labeled assignment", 'var x int; L: replayPackages[0], x = "x", 1; goto L'),
-                                       ("an assignment over two lines", 'var x int; replayPackages[0],\n\t\tx = "x", 1'),
-                                       ("an assignment with an operator", 'replayPackages[0] += "x"'),
-                                       # Reviewer19718's R3-L2 of round 3.
-                                       ("a parenthesized element beside another assignment",
-                                        'm := map[string]string{}; (replayPackages[0]), m["key"] = "x", "y"'))},
-            # Reviewer19718's R3-L1 of round 3: another declaration of replayPackages, or a len that is not
-            # the builtin, where the checker reads the list.
-            **{f"replayPackages read through {form}": {CLOSURE_MAIN: GO_TREE[CLOSURE_MAIN] + f"\n{text}\n"}
-               for form, text in (("a local variable", 'func init() { var replayPackages = []string{"x"}; for _, p := range replayPackages { _ = p } }'),
-                                  ("a parameter", "func use(replayPackages []string) int { return len(replayPackages) }"),
-                                  ("a named result", "func use() (replayPackages []string) { return }"),
-                                  ("a method named len", "type t struct{}\n\nfunc (t) len([]string) int { return 0 }\n\n"
-                                                         "func init() { _ = t{}.len(replayPackages) }"),
-                                  ("a function named len", 'func len(s []string) int { s[0] = "x"; return 0 }'),
-                                  ("a variable named len", 'func init() { len := func(s []string) int { s[0] = "x"; return 0 }; _ = len(replayPackages) }'))},
-            # Reviewer19718's R4-L1 of round 4, and forms of the same kind: another declaration of len,
-            # replayPackages, daemon or replayModule that the round-4 reader took for a read.
-            **{f"{name} declared as {form}": {CLOSURE_MAIN: GO_TREE[CLOSURE_MAIN] + f"\n{text}\n"}
-               for name, form, text in (
-                   ("len", "a variable of a parenthesized type",
-                    'func init() {\n\tvar len (func([]string) int) = func(s []string) int { s[0] = "x"; return 0 }\n\t_ = len(replayPackages)\n}'),
-                   ("len", "a variable in a group",
-                    'func init() {\n\tvar (\n\t\tlen (func([]string) int) = func(s []string) int { s[0] = "x"; return 0 }\n\t)\n\t_ = len(replayPackages)\n}'),
-                   ("len", "a parameter of a parenthesized type", "func use(len (func([]string) int)) int { return len(replayPackages) }"),
-                   ("replayPackages", "an array parameter", "func use(replayPackages [2]string) string { return replayPackages[0] }"),
-                   ("replayPackages", "an array of arrays parameter", "func use(replayPackages [2][3]string) string { return replayPackages[0][1] }"),
-                   ("replayPackages", "an array named result",
-                    "func use() (replayPackages [1]string) {\n\tfor _, p := range replayPackages {\n\t\t_ = p\n\t}\n\treturn\n}"),
-                   ("replayPackages", "an array in a group",
-                    'func init() {\n\tvar (\n\t\treplayPackages [2]string = [2]string{"a", "b"}\n\t)\n\tfor _, p := range replayPackages {\n\t\t_ = p\n\t}\n}'),
-                   ("daemon", "a local constant", 'func shadow() string { const daemon = "packages/other"; return daemon }'),
-                   ("daemon", "a parameter", "func shadow(daemon string) string { return daemon }"),
-                   ("daemon", "a parameter before another", "func shadow(daemon, other string) string { return daemon + other }"),
-                   ("daemon", "a short variable", 'func shadow() string {\n\tdaemon := "packages/other"\n\treturn daemon\n}'),
-                   ("daemon", "a variable in a group", 'func shadow() string {\n\tvar (\n\t\tother, daemon = "a", "b"\n\t)\n\treturn other + daemon\n}'),
-                   ("daemon", "a named result", "func shadow() (daemon string) { return }"),
-                   ("daemon", "a range variable", 'func shadow() {\n\tfor _, daemon := range []string{"x"} {\n\t\t_ = daemon\n\t}\n}'),
-                   ("daemon", "a type parameter", "func shadow[daemon any]() {}"),
-                   ("replayModule", "a local constant", 'func shadow() string { const replayModule = "x/"; return replayModule }'),
-                   ("replayModule", "a function literal's parameter", "var shadow = func(replayModule string) string { return replayModule }"))},
-            "no daemon directory": {CLOSURE_MAIN: GO_TREE[CLOSURE_MAIN].replace("const daemon", "var daemon")},
-        })
-
-    def test_the_replayed_packages_come_from_the_checker_s_code_not_a_comment(self):
-        # Reviewer19718's R3-L1 of round 3: a block comment holds a declaration in gofmt's form that names
-        # record alone; the code declares store and record on one line. So a change to store selects.
-        declared = 'var replayPackages = []string{\n\treplayModule + "internal/store",\n\treplayModule + "internal/record",\n}\n'
-        self.assertIn(declared, REPLAY_SOURCE)
-        commented = '/*\nvar replayPackages = []string{\n\treplayModule + "internal/record",\n}\n*/\n\n'
-        change = {STORE + "claim_indexes.go": "package store\n\nfunc (s *Store) BuildClaimIndexes() { _ = 1 }\n"}
-        both = REPLAY_SOURCE.replace(declared, commented + 'var replayPackages = []string{replayModule + "internal/store", replayModule + "internal/record"}\n')
-        reasons = self.assertSelects(self.tree_edit({REPLAY_GO: both}), change)
-        self.assertIn(f"changes: {STORE}claim_indexes.go", reasons[-1])
-        # Control: when the code names record alone, the same change selects nothing.
-        record = REPLAY_SOURCE.replace(declared, commented + 'var replayPackages = []string{replayModule + "internal/record"}\n')
-        self.assertSelectsNothing(self.tree_edit({REPLAY_GO: record}), change)
 
     def test_a_package_only_a_file_go_cannot_parse_imports_runs_the_template_replay(self):
         # Tester19718's case C4g: go keeps the Dir of store, whose unchanged file's import block does not

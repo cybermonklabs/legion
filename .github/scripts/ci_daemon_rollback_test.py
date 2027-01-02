@@ -4,6 +4,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -25,12 +26,21 @@ MIGRATION = "packages/daemon/internal/store/migrations/20261230195906_claims_boo
 STORE_TEST = "packages/daemon/internal/store/claims_test.go"
 TEMPLATE = "packages/daemon/internal/testpg/testdb/template.go"
 CHECKER = "packages/daemon/cmd/migration-rollback-check/sql.go"
+REPLAY_LIST = "packages/daemon/cmd/migration-rollback-check/replay-packages.txt"
 COPY = ".github/scripts/ci-daemon-rollback.py"
 IMAGES = "bazel/images/images.MODULE.bazel"
 # The one name of the workflow in this file: a move of the workflow changes it here (WORKFLOW_MOVE).
 WORKFLOW_PATH = ".github/workflows/daemon-rollback.yaml"
 CI = ".github/workflows/ci.yaml"
 WAIT_STEP = "Wait for the daemon rollback check"
+# The repository's own checker: its non-test Go files and its list of replayed packages, in this test's data.
+CHECKER_ROOT = SCRIPT.parents[2]
+# Edits of the checker's Go code that keep its list of replayed packages as it is.
+CHECKER_EDITS = {
+    "a parameter named daemon": "package main\n\nfunc editParameter(daemon string) string { return daemon }\n",
+    "a struct field named daemon": "package main\n\ntype editConfig struct{ daemon string }\n",
+    "the list joined": 'package main\n\nimport "strings"\n\nvar editJoined = strings.Join(replayPackages, " ")\n',
+}
 # The real workflow and its job names: the wait reads them from the merge's copy.
 WORKFLOW_TEXT = (SCRIPT.parents[2] / WORKFLOW_PATH).read_text()
 JOB_NAMES = {key: job["name"] for key, job in yaml.safe_load(WORKFLOW_TEXT)["jobs"].items()}
@@ -148,6 +158,21 @@ class PlanTest(InRepository):
                 self.assertEqual((True, True), self.plan({path: "# changed\n"}))
         self.repo.git("reset", "-q", "--hard", self.base)
         self.assertEqual((False, False), self.plan({"bazel/images/BUILD.bazel": "# next to the images\n"}))
+
+    def test_a_change_to_the_list_of_replayed_packages_runs_every_job_and_lists_no_closure(self):
+        # plan lists the closure only where the checker, and with it its list, is the same at the base and at
+        # the merge.
+        listed = patch.object(rollback, "closure_changes", side_effect=AssertionError("plan listed the closure"))
+        merge = self.repo.commit({REPLAY_LIST: "internal/store\n"})
+        with listed:
+            migrations, templates, reasons = rollback.plan(self.base, merge)
+        self.assertEqual((True, True), (migrations, templates), reasons)
+        self.assertIn(f"the rollback check changes: {REPLAY_LIST}", reasons)
+        # Control: a change outside the check lists the closure.
+        self.repo.git("reset", "-q", "--hard", self.base)
+        other = self.repo.commit({"README.md": "changed\n"})
+        with listed, self.assertRaisesRegex(AssertionError, "plan listed the closure"):
+            rollback.plan(self.base, other)
 
     def test_a_change_to_the_wait_step_runs_every_job(self):
         cases = {
@@ -1510,6 +1535,54 @@ class GoTextTest(unittest.TestCase):
                               ('"\\uE000"', "\ue000"), ("`a\\q\r\n`", "a\\q\n")):
             with self.subTest(literal=literal):
                 self.assertEqual(want, rollback.go_string(literal))
+
+
+class ReplayPackagesTest(unittest.TestCase):
+    """plan reads the packages whose tests the template replay runs from the list that the checker embeds
+    (REPLAY_PACKAGES), not from the checker's Go code."""
+
+    def tree(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        return scratch.name
+
+    def test_an_edit_of_the_checker_s_go_code_keeps_its_replayed_packages(self):
+        # A copy of the repository's own checker, as this test's data holds it.
+        tree = self.tree()
+        source, checker = CHECKER_ROOT / rollback.CHECKER, Path(tree, rollback.CHECKER)
+        checker.mkdir(parents=True)
+        for path in source.iterdir():
+            shutil.copy(path, checker / path.name)
+        self.assertTrue(list(checker.glob("*.go")), f"this test's data holds no Go file of {rollback.CHECKER}")
+        roots = rollback.replay_roots(tree)
+        self.assertTrue(roots[1], roots)
+        for case, text in CHECKER_EDITS.items():
+            with self.subTest(case=case):
+                edit = checker / "edit.go"
+                edit.write_text(text)
+                try:
+                    self.assertEqual(roots, rollback.replay_roots(tree))
+                finally:
+                    edit.unlink()
+
+    def test_the_list_names_a_package_on_each_line_in_the_checker_s_form(self):
+        # The lines of replay.go's TestReplayPackagesComeFromTheListThePlanReads: the checker stops for each
+        # line that plan refuses, so a list that the checker reads is one that plan reads too.
+        tree = self.tree()
+        listed = Path(tree, rollback.REPLAY_PACKAGES)
+        listed.parent.mkdir(parents=True)
+        for text, want in (("# a comment\n\ninternal/store\ninternal/record\n", ["./internal/store", "./internal/record"]),
+                           ("internal/store", ["./internal/store"])):
+            with self.subTest(text=text):
+                listed.write_bytes(text.encode())
+                self.assertEqual(("packages/daemon", want), rollback.replay_roots(tree))
+        for text in ("./internal/store\n", "/internal/store\n", "internal/store/\n", "internal//store\n", "internal/../store\n",
+                     ".hidden/store\n", "internal/store\r\n", "internal store\n", "internal\\store\n", " internal/store\n",
+                     "# a comment alone\n\n"):
+            with self.subTest(text=text):
+                listed.write_bytes(text.encode())
+                with self.assertRaises(rollback.ClosureError):
+                    rollback.replay_roots(tree)
 
 
 if __name__ == "__main__":
