@@ -53,7 +53,7 @@ func (d ValidDocument) Edited(next *Node, operation string) (ValidDocument, erro
 		valid, err := ValidateDocument(next, operation)
 		return valid.ForEdits(), err
 	}
-	schema := active.Load()
+	schema := servedManifest()
 	if err := d.validateChanged(next); err != nil {
 		return ValidDocument{}, err
 	}

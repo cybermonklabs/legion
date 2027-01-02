@@ -354,7 +354,7 @@ func TestQualifiedNeedsFollowTheWriterSchema(t *testing.T) {
 		{name: "writer asks for a retry while the index is owed", version: writer, target: "CORE-2", inIssueTree: true, owed: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			schema := active.Load().schema
+			schema := servedManifest().schema
 			schema.Version = c.version
 			if c.legacy {
 				schema = withoutIssueTreeNeeds(t, schema)

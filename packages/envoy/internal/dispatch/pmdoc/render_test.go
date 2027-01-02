@@ -981,7 +981,7 @@ func TestNoUnrenderedSchemaMarkChangesTheMarkdown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for markType := range active.Load().marks {
+	for markType := range servedManifest().marks {
 		if renderedMarkTypes[markType] {
 			continue
 		}

@@ -123,7 +123,7 @@ func changeManifestAttribute(t *testing.T, value *BlockSchema, block, attribute 
 func installStoreManifest(t *testing.T, value BlockSchema) error {
 	t.Helper()
 	runsAlone(t)
-	previous := active.Load()
+	previous := servedManifest()
 	t.Cleanup(previous.install)
 	return Install(value)
 }
@@ -168,7 +168,7 @@ func TestAnEnumDefaultANewerStoreMovedInstallsAsThisBuildsOwn(t *testing.T) {
 	if got := SchemaVersion(); got != BuiltSchemaVersion() {
 		t.Fatalf("SchemaVersion() = %d, want this build's own %d", got, BuiltSchemaVersion())
 	}
-	installed := active.Load().types[block].Attributes.Get(attribute)
+	installed := servedManifest().types[block].Attributes.Get(attribute)
 	if slices.Contains(installed.Choices, added) {
 		t.Errorf("the installed choices of %s are %v, want the choice %q the newer release adds left out", attribute, installed.Choices, added)
 	}
@@ -219,7 +219,7 @@ func TestABlockAttributeWhoseTargetsANewerStoreAllAddsIsNotInstalled(t *testing.
 	if IsTypedBlock(target) {
 		t.Fatalf("this build declares typed block %q, which only the newer release does, so this proves nothing", target)
 	}
-	if installed, declared := active.Load().types[block].Attributes.Lookup(attribute); declared {
+	if installed, declared := servedManifest().types[block].Attributes.Lookup(attribute); declared {
 		t.Errorf("the installed %s block declares %s with targets %v: an attribute whose every target is gone points at any block, and must be dropped instead",
 			block, attribute, installed.Targets)
 	}
@@ -272,7 +272,7 @@ func TestAnEnumAttributeWhoseChoicesANewerStoreAllAddsIsNotInstalled(t *testing.
 	if err := installStoreManifest(t, value); err != nil {
 		t.Fatalf("install a store whose %s attribute of %s holds only the choice %q it adds: %v", attribute, block, choice, err)
 	}
-	if installed, declared := active.Load().types[block].Attributes.Lookup(attribute); declared {
+	if installed, declared := servedManifest().types[block].Attributes.Lookup(attribute); declared {
 		t.Errorf("the installed %s block declares %s with the choices %v: an enum whose every choice is gone can hold no value this build reads, and must be dropped instead",
 			block, attribute, installed.Choices)
 	}
@@ -558,7 +558,7 @@ func TestAWriteSetsOrChangesASizeOnlyAsAnIntegerFrom1To10000(t *testing.T) {
 // manifest whether this build creates the attribute: with none installed, that read panics.
 func TestAManifestCompiledWithNoneInstalledRefusesAMinutesDefaultNoDocumentHolds(t *testing.T) {
 	runsAlone(t)
-	previous := active.Load()
+	previous := servedManifest()
 	t.Cleanup(previous.install)
 	var value BlockSchema
 	if err := json.Unmarshal(blockSchemaJSON, &value); err != nil {
@@ -570,7 +570,7 @@ func TestAManifestCompiledWithNoneInstalledRefusesAMinutesDefaultNoDocumentHolds
 		t.Fatal(err)
 	}
 	want := fmt.Sprintf(`invalid: type "plan_task" attribute "size" default: %v`, heldMinutesRefusal("size"))
-	active.Store(nil)
+	(*compiledManifest)(nil).install()
 	defer func() {
 		if panicked := recover(); panicked != nil {
 			t.Fatalf("compiling a manifest whose plan_task size defaults to -1 with no manifest installed panicked: %v; want the refusal %q, so that init panics with %q", panicked, want, "pmdoc: embedded block schema: "+want)
@@ -610,7 +610,7 @@ func TestABlocksAttributesAreWalkedInOneOrder(t *testing.T) {
 	}
 	for range 20 {
 		var names []string
-		active.Load().eachElement([]*Node{doc}, func(element Element) bool {
+		servedManifest().eachElement([]*Node{doc}, func(element Element) bool {
 			if element.Kind == AttributeElement {
 				names = append(names, element.Name)
 			}

@@ -8,7 +8,7 @@ import (
 
 //nolint:paralleltest // it installs the process-wide manifest.
 func TestTheWaitingTypeContractInstallsTheStoresOfTheReleasesBesideIt(t *testing.T) {
-	previous := active.Load()
+	previous := servedManifest()
 	t.Cleanup(previous.install)
 
 	before := embedded.schema

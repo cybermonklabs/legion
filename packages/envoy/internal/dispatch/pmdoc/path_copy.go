@@ -45,7 +45,7 @@ func copyHolding(node *Node, children []*Node) *Node {
 }
 
 func (d ValidDocument) validateChanged(out *Node) error {
-	if d.schema != active.Load() {
+	if d.schema != servedManifest() {
 		return out.Validate()
 	}
 	first, end := ChangedBlocks(d.doc.Children, out.Children)

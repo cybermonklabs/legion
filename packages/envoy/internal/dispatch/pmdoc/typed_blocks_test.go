@@ -563,7 +563,7 @@ func TestTypedBlockNamesItsUndeclaredAttributesSorted(t *testing.T) {
 
 func TestEveryTypedBlockIsValidInEachStateOfItsAttributes(t *testing.T) {
 	t.Parallel()
-	for _, typ := range active.Load().schema.Types {
+	for _, typ := range servedManifest().schema.Types {
 		states := map[string]BlockValues{"left out": {}, "null": {}, "at their defaults": {}}
 		for _, attribute := range typ.Attributes {
 			if nullReadsAbsent(typ, attribute, nil) {

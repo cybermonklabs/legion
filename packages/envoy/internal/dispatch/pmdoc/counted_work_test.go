@@ -87,7 +87,7 @@ func countedTreeDigest(t *testing.T, tree *Node) string {
 		}
 		attrs := node.Attrs
 		number := 0
-		if id := attrs.BlockID.value; attrs.BlockID.state == attrHeld && countedMintedBlockID.MatchString(id) {
+		if id, held := attrs.BlockID.Get(); held && countedMintedBlockID.MatchString(id) {
 			var seen bool
 			number, seen = ids[id]
 			if !seen {

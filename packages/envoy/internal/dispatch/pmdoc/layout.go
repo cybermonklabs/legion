@@ -117,7 +117,7 @@ func WalkCreditedBlocks(node *Node, visit func(id string)) {
 // CreditedBlocks returns the blocks under node whose author a document keeps, in document order.
 // One installed schema names all of them.
 func CreditedBlocks(node *Node) []*Node {
-	waiting := active.Load().waitingTypes
+	waiting := servedManifest().waitingTypes
 	var blocks []*Node
 	var walk func(node *Node)
 	walk = func(node *Node) {

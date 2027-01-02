@@ -62,7 +62,7 @@ func ReadUnshared(frag *crdt.YXmlFragment) (ValidDocument, error) {
 // state of frag, each top-level block for which kept answers its node there. It reads frag whole where
 // before was read under another schema, or where a child of frag is no element.
 func ReadUnsharedAfter(before ValidDocument, frag *crdt.YXmlFragment, kept func(block *crdt.YXmlElement) *Node) (ValidDocument, error) {
-	if before.inexact == nil || before.schema != active.Load() {
+	if before.inexact == nil || before.schema != servedManifest() {
 		return ReadUnshared(frag)
 	}
 	reader := unsharedReader(before.inexact.nodes)
@@ -148,7 +148,7 @@ func ValidateReadDocument(doc *Node) (ValidDocument, error) {
 	if doc == nil || doc.Type != "doc" {
 		return ValidDocument{}, wantsDocument("ValidateReadDocument")
 	}
-	schema := active.Load()
+	schema := servedManifest()
 	if err := doc.Validate(); err != nil {
 		return ValidDocument{}, unknownBeside(doc, err)
 	}
@@ -198,7 +198,7 @@ func (r *treeReader) element(e *crdt.YXmlElement, was *Node, depth int) (*Node, 
 	}
 	n := &Node{Type: e.NodeName, Attrs: decodeNodeAttrs(e.NodeName, e.GetAttributeValues(), true, r.own)}
 	foundBefore := r.inexact.found
-	served := active.Load()
+	served := servedManifest()
 	if typ, typed := served.types[e.NodeName]; typed {
 		n.Attrs.Block = served.withWrittenDefaults(typ, n.Attrs.Block)
 		if r.inexact.unshared && !equalYElementAttrs(e.GetAttributeValues(), n) {
