@@ -393,11 +393,7 @@ func (s *supervision) preparedTaskExit(ctx context.Context, loc runtime.Locator,
 		return runtime.Observation{}, err
 	}
 	if !ended {
-		place := loc.Label()
-		if loc.Sandbox != nil {
-			place = "pod " + loc.Sandbox.PodUID
-		}
-		return runtime.Observation{}, fmt.Errorf("%s has not proved the end of launch %s", place, loc.Incarnation)
+		return runtime.Observation{}, fmt.Errorf("pod %s has not proved the end of launch %s", loc.Sandbox.PodUID, loc.Incarnation)
 	}
 	observed, err := s.runtime.Probe(ctx, loc)
 	if err == nil && observed.Kind == runtime.Gone && !observed.Displaced {
