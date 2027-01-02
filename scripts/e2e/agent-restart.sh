@@ -598,10 +598,11 @@ frozen_judge='
     if $missing != [] then $missing[] elif $run != "paused" and $r.replaced then "the pod was replaced" else
     [
       (if ($r.unseen // 61) > 60 then "UNKNOWN nobody looked at the pod for \($r.unseen // "any") seconds" else empty end),
+      (if $r.unseen_daemon > 60 then "UNKNOWN nobody looked for the daemon for \($r.unseen_daemon) seconds" else empty end),
       (if $r.came_back then "UNKNOWN the daemon ran again before the run started it" else empty end),
-      (if $run == "paused" and $r.from != null and $r.unready != null and $r.unready < $r.from - 10 then "UNKNOWN the container was not ready before the pause" else empty end),
+      (if $run == "paused" and $r.unready != null and $r.unready < $r.from - 10 then "UNKNOWN the container was not ready before the pause" else empty end),
       (if $r.messages == 0 then "UNKNOWN nobody saw a message about the issue" else empty end),
-      (if [$r.told, $r.wrote | type] != ["array", "array"] then "UNKNOWN who was told is missing" else empty end)
+      (if $r.unanswered != null then "UNKNOWN a message has no answer yet: \($r.unanswered)" else empty end)
     ] as $unseen |
     if $unseen != [] then $unseen[] else
     [
@@ -624,7 +625,7 @@ frozen_judge='
         (if $r.after.pod == null or $r.after.pod == $r.before.pod then "the agent runs in no new pod" else empty end),
         ($r | resumed)
       elif $r.call.cancelled != null then "the call of the agent was cancelled"
-      elif $run == "no-daemon" and $r.call.answered == null then "the command that ran when the daemon stopped got no result" else empty end
+      elif $r.call.answered == null then "the call of the agent got no result" else empty end
     ] as $wrong |
     if $wrong != [] then $wrong[]
     elif ($r.held // 0) < $least then "UNKNOWN the fault held \($r.held // 0) seconds, want at least \($least)" else empty end
@@ -637,7 +638,7 @@ self_test_frozen() {
   jq -rn --arg runs "$runs" "$resumed$frozen_judge"'
     def good($run):
       {pod: "P", process: [7], launch: 1, task: "T", conversation: "C"} as $agent |
-      {from: 1000, to: 1900, held: 900, unseen: 5, before: $agent, after: $agent, goes_on: true, prompts: [], wrote: [], told: [], messages: 4, came_back: false,
+      {from: 1000, to: 1900, held: 900, unseen: 5, before: $agent, after: $agent, goes_on: true, prompts: [], wrote: [], told: [], unanswered: null, messages: 4, unseen_daemon: 5, came_back: false,
         call: {name: "Bash", began: 900, answered: 1900, cancelled: null}, probe: {period: 10, failures: 30}, unready: null, ending: null, both: false, replaced: false, died: null} |
       if $run == "paused" then . + {to: null, held: null, unready: 1305, ending: 1306, replaced: true, died: "the launcher of pod p on node n did not answer, so the daemon ended the pod",
           prompts: ["A turn of yours was interrupted: no answer for\n- `: agent-restart-call; for"]} |
@@ -655,7 +656,7 @@ self_test_frozen() {
       says("the task of the agent was T and is null"; .; .after.task = null),
       says("somebody wrote to the agent: go on"; .; .wrote = ["go on"]),
       says("somebody was told: architect: look"; .; .told = ["architect: look"]),
-      says("UNKNOWN who was told"; .; .told = null),
+      says("UNKNOWN a message has no answer yet: controller: the pod"; .; .unanswered = "controller: the pod"),
       says("UNKNOWN nobody saw a message about the issue"; .; .messages = 0),
       says("UNKNOWN the agent before the fault"; .; .before.task = null),
       says("UNKNOWN the fault did not begin"; .; .from = null),
@@ -672,11 +673,12 @@ self_test_frozen() {
       says(""; .; .before.process = [7, 8] | .after.process = [7]),
       says("the pod of the agent was P and is Q"; .; .after.pod = "Q"),
       says("the process of the agent was [7] and is [8]"; .; .after.process = [8])),
-    says("the command that ran when the daemon stopped got no result"; "no-daemon"; .call.answered = null),
+    says("the call of the agent got no result"; "no-daemon"; .call.answered = null),
     says("UNKNOWN the daemon ran again"; "no-daemon"; .came_back = true),
     says("UNKNOWN the container was not ready before the pause"; "paused"; .unready = 989 | .ending = 990),
     says("UNKNOWN the fault held 899 seconds, want at least 900"; "tool-call"; .held = 899),
-    says("UNKNOWN the fault held 0 seconds"; "tool-call"; .held = null),
+    says("the call of the agent got no result"; "tool-call"; .held = null | .to = null | .call.answered = null),
+    says("UNKNOWN nobody looked for the daemon for 61 seconds"; "no-daemon"; .unseen_daemon = 61),
     says("UNKNOWN the fault held 359 seconds, want at least 360"; "no-daemon"; .held = 359),
     says("Kubernetes did not mark the container as not ready"; "paused"; .unready = null | .ending = null),
     says("marked the container 361 seconds after the pause, want at most 360"; "paused"; .unready = 1361 | .ending = 1362),
@@ -827,10 +829,14 @@ talk='
   def receiver($agents): . as $to | if test("-(architect|controller|implementer)$") then capture("-(?<role>[a-z]+)$").role
     else [$agents[] | select(.conversation == $to) | .role] | first // $to end;
   # Envoy took a notice when it answered with a 2xx, and a notice that the daemon sends again keeps its key.
-  def told($published; $agents; $from):
-    [[$published[] | select($from != null and .at >= $from and .status != null and .status >= 200 and .status < 300 and
+  def took: .status != null and .status >= 200 and .status < 300;
+  def sent($published; $agents; $from):
+    [[$published[] | select($from != null and .at >= $from and
         (.to | startswith("notifications.role.") or (startswith("notifications.") | not)))] |
-      group_by([.to, .key // .at])[] | first | {to: (.to | receiver($agents)), kind: (.payload.kind? // null), text}];'
+      group_by([.to, .key // .at])[] | ([.[] | select(took)] | first) as $taken | ($taken // .[0]) +
+        {took: ($taken != null), waits: ($taken == null and any(.[]; .status == null))} |
+      {to: (.to | receiver($agents)), kind: (.payload.kind? // null), text, took, waits}];
+  def told($published; $agents; $from): [sent($published; $agents; $from)[] | select(.took)];'
 
 # hung_reading RUN ROLE ISSUE DIR makes run.json of the readings of a run of hung-call.
 hung_reading() {
@@ -872,23 +878,30 @@ restart_reading() {
 }
 
 frozen_reading() {
-  restart_reading "$2" | jq --arg run "$1" --argjson came_back "${came_back:-false}" --slurpfile talk "$2/conversation.json" --slurpfile looks "$2/looks.jsonl" \
+  local daemon=$2/daemon.jsonl
+  [ -e "$daemon" ] || daemon=/dev/null
+  restart_reading "$2" | jq --arg run "$1" --argjson watched "${watched:-null}" --slurpfile daemon "$daemon" --slurpfile talk "$2/conversation.json" --slurpfile looks "$2/looks.jsonl" \
     --slurpfile published "$2/published.json" --slurpfile agents "$2/agents.json" --slurpfile claims "$2/claims.json" "$talk"'
+    def longest($from; $ats; $to): ([$from] + [$ats[] | select(. > $from and . < $to)] + [$to]) as $at |
+      [range(1; $at | length) | $at[.] - $at[. - 1]] | max | ceil;
     . as $base | $base.before.pod as $old | ($talk[0] | call($run)) as $call |
     [$looks[] | {at, own: ([.pods[] | select(.uid == $old)] | first), other: any(.pods[]; .uid != $old)}] as $looks |
     ([$looks[] | select($run == "paused" and .own == null) | .at] | first) as $gone |
-    ($gone // ([$base.to, $looks[-1].at] | max)) as $end |
-    ([$base.from] + [$looks[] | select(.at > $base.from and .at < $end) | .at] + [$end]) as $at |
-    told($published[0]; $agents[0]; $base.from) as $told |
+    ($gone // ([$base.to, $looks[-1].at, $watched] | max)) as $end |
+    [sent($published[0]; $agents[0]; $base.from)[] |
+      select([.to, .kind] | IN(["implementer", "task-waiting"], ["architect", "catch-up"]) | not)] as $sent |
     del(.calls, .heard, .met) + {call: $call, probe: ([$looks[].own.probe | values] | first),
       held: (if $base.to == null then null else $base.to - $base.from | floor end),
-      unseen: (if $looks == [] or $base.from == null then null else [range(1; $at | length) | $at[.] - $at[. - 1]] | max | ceil end),
+      unseen: (if $looks == [] or $base.from == null then null else longest($base.from; [$looks[].at]; $end) end),
+      unseen_daemon: (if $run != "no-daemon" or $base.from == null or $base.to == null then 0 else longest($base.from; [$daemon[].at]; $base.to) end),
+      came_back: any($daemon[]; .pods != []),
       unready: ([$looks[].own.unready | values] | first), ending: ([$looks[].own.ending | values] | first),
       both: any($looks[]; .own != null and .other), replaced: any($looks[]; .own == null or .own.ending != null or .other),
       died: ([$claims[0][] | select(.role == "implementer") | .died] | first),
-      messages: ($published[0] | length), came_back: $came_back,
-      wrote: [$told[] | select(.to == "implementer" and .kind != "task-waiting") | .text],
-      told: [$told[] | select(.to != "implementer") | "\(.to): \(.text)"]}'
+      messages: ($published[0] | length),
+      unanswered: ([$sent[] | select(.waits) | "\(.to): \(.text)"] | first),
+      wrote: [$sent[] | select(.took and .to == "implementer") | .text],
+      told: [$sent[] | select(.took and .to != "implementer") | "\(.to): \(.text)"]}'
 }
 
 # shellcheck disable=SC2016
@@ -972,7 +985,7 @@ self_test_pod_restart() {
 # shellcheck disable=SC2016
 self_test_readings() {
   says() { [[ $2 == *"$1"* ]] || printf 'want "%s", got "%s"\n' "$1" "$2"; }
-  local down_at=1020 up_at=1200 heard_at='' met='' new='A turn of yours was cancelled, because one call in it did not end: the tool call `Read x` (Read)'
+  local down_at=1020 up_at=1200 heard_at='' met='' watched='' new='A turn of yours was cancelled, because one call in it did not end: the tool call `Read x` (Read)'
   printf '{"tool_call_limit_seconds":120,"wait_call_limit_seconds":480,"model_call_limit_seconds":240}' >"$work/setting.json"
   printf '{"attempts":[{"id":"T","definition":{"role":"implementer"},"launches":[{}],"report":null}]}' >"$work/work.json"
   printf '[{"role":"architect","conversation":"A"},{"role":"implementer","conversation":"C","pids":[7],"generation":1}]' >"$work/agents.json"
@@ -1017,12 +1030,18 @@ self_test_readings() {
   looks 1050 1380 1355
   jq -c '.[3].at = 1400 | .[4].at = 1401 | .[5].at = 1402' "$work/conversation.json" >"$work/later.json" && mv "$work/later.json" "$work/conversation.json"
   printf '[{"role":"architect","died":null},{"role":"implementer","died":"the launcher of pod x did not answer, so the daemon ended the pod"}]' >"$work/claims.json"
-  printf '[{"at":900,"to":"A","key":"K","status":200,"text":"the plan"},{"at":1410,"to":"C","key":"W","status":200,"text":"a task waits","payload":{"kind":"task-waiting"}},{"at":1411,"to":"notifications.legion.x.worker","key":"E","status":200,"text":"x worker event","payload":{"kind":"end"}},{"at":1500,"to":"A","key":"L","status":null,"text":"lost"}]' >"$work/published.json"
+  printf '[{"at":900,"to":"A","key":"K","status":200,"text":"the plan"},{"at":1410,"to":"C","key":"W","status":200,"text":"a task waits","payload":{"kind":"task-waiting"}},{"at":1411,"to":"notifications.legion.x.worker","key":"E","status":200,"text":"x worker event","payload":{"kind":"end"}},{"at":1420,"to":"notifications.role.legion-x-x-1-architect","key":"U","status":200,"text":"catch-up on X-1","payload":{"kind":"catch-up"}},{"at":1430,"to":"A","key":"L","status":null,"text":"lost","payload":{"kind":"catch-up"}}]' >"$work/published.json"
   cp "$work/published.json" "$work/quiet.json"
   frozen_reading paused "$work" >"$work/run.json" && judge_frozen paused "$work/run.json"
   jq -c '. + [{at: 1400, to: "notifications.role.legion-x-controller", key: "M", status: 200, text: "the pod"}]' "$work/published.json" >"$work/later.json" && mv "$work/later.json" "$work/published.json"
   frozen_reading paused "$work" >"$work/run.json"
   says "somebody was told: controller: the pod" "$(judge_frozen paused "$work/run.json")"
+  jq -c '. + [{at: 1400, to: "notifications.role.legion-x-controller", key: "M", status: 503, text: "the pod"}, {at: 1405, to: "notifications.role.legion-x-controller", key: "M", status: null, text: "the pod"}]' "$work/quiet.json" >"$work/published.json"
+  frozen_reading paused "$work" >"$work/run.json"
+  says "UNKNOWN a message has no answer yet: controller: the pod" "$(judge_frozen paused "$work/run.json")"
+  jq -c '. + [{at: 1400, to: "A", key: "M", status: 200, text: "look", payload: {kind: "worker-died"}}]' "$work/quiet.json" >"$work/published.json"
+  frozen_reading paused "$work" >"$work/run.json"
+  says "somebody was told: architect: look" "$(judge_frozen paused "$work/run.json")"
   printf '[]' >"$work/published.json"
   frozen_reading paused "$work" >"$work/run.json"
   says "UNKNOWN nobody saw a message about the issue" "$(judge_frozen paused "$work/run.json")"
@@ -1036,6 +1055,10 @@ self_test_readings() {
   looks 1050 1380 null
   frozen_reading paused "$work" >"$work/run.json"
   says "Kubernetes did not mark the container as not ready" "$(judge_frozen paused "$work/run.json")"
+  watched=1500
+  frozen_reading paused "$work" >"$work/run.json"
+  says "UNKNOWN nobody looked at the pod for 125 seconds" "$(judge_frozen paused "$work/run.json")"
+  watched=''
   : >"$work/looks.jsonl"
   frozen_reading paused "$work" >"$work/run.json"
   says "UNKNOWN nobody looked at the pod" "$(judge_frozen paused "$work/run.json")"
@@ -1053,6 +1076,13 @@ self_test_readings() {
   printf '{"pod":"P","process":[7],"launch":1,"task":"T","conversation":"C"}' >"$work/before.json"
   down_at=1150 up_at=1300 heard_at=1250 met=2
   restart_reading "$work" >"$work/run.json" && judge_pod_restart daemon-cut "$work/run.json"
+  up_at=1570
+  jq -cn 'range(1153; 1570; 5) | {at: ., pods: (if . > 1300 and . < 1310 then ["D"] else [] end)}' >"$work/daemon.jsonl"
+  frozen_reading no-daemon "$work" >"$work/run.json"
+  says "UNKNOWN the daemon ran again" "$(judge_frozen no-daemon "$work/run.json")"
+  jq -cn 'range(1153; 1450; 5) | {at: ., pods: []}' >"$work/daemon.jsonl"
+  frozen_reading no-daemon "$work" >"$work/run.json"
+  says "UNKNOWN nobody looked for the daemon for 122 seconds" "$(judge_frozen no-daemon "$work/run.json")"
 }
 
 self_test() {
@@ -1184,6 +1214,7 @@ if [ -n "$each" ] && [ -z "$only" ]; then
     if [ "$said" = 1 ] || { [ "$said" != 0 ] && [ "$status" = 0 ]; }; then status=$said; fi
   done
   [ -n "$ran" ] || exit 3
+  [ "$case" != frozen-pod ] || echo 'not shown: a sandbox frozen from outside, a launcher that never releases its lock, a pod or an agent that cannot start, a node that does not report, a suspended pod'
   exit "$status"
 fi
 what=$case
@@ -1248,7 +1279,8 @@ take() {
 talks() {
   local end=$((SECONDS + $1))
   while :; do
-    if staging read conversation "$role" >"$dir/conversation.json" 2>"$dir/conversation.err" &&
+    if staging read conversation "$role" >"$dir/conversation.new" 2>"$dir/conversation.err" &&
+      mv -- "$dir/conversation.new" "$dir/conversation.json" &&
       jq -e --arg run "$what" --arg word "$word" --argjson from "${down_at:-null}" --argjson to "${up_at:-null}" \
         "$talk $2" "$dir/conversation.json" >/dev/null; then return; fi
     [ "$SECONDS" -lt "$end" ] || return 1
@@ -1312,6 +1344,7 @@ watches() {
   while :; do
     at=$(date +%s)
     ! staging read pods >"$dir/pods.json" || jq -c --argjson at "$at" '{at: $at, pods: .}' "$dir/pods.json" >>"$dir/looks.jsonl"
+    watched=$(date +%s)
     if jq -es --slurpfile before "$dir/before.json" --argjson from "$down_at" "$2" "$dir/looks.jsonl" >/dev/null; then return; fi
     [ "$SECONDS" -lt "$end" ] || return 1
     sleep 5
@@ -1320,7 +1353,7 @@ watches() {
 
 # shellcheck disable=SC2016
 freezes() {
-  local again=(conversation published work agents pod claims)
+  local again=(conversation published work agents pod claims) end
   talks 1800 'place($run) != null' || unknown "the agent did not begin its call"
   take_before
   : >"$dir/looks.jsonl"
@@ -1329,9 +1362,8 @@ freezes() {
       sleep 60
       down_at=$(date +%s)
       staging "do" pause-pod >"$dir/paused.json" || unknown "the pod is not paused"
-      if watches 1800 'last.pods | length > 0 and all(.uid != $before[0].pod)'; then
-        talks 1200 'any(.[]; .at > $from and acts)' || true
-      else
+      if ! watches 1800 'last.pods | length > 0 and all(.uid != $before[0].pod)' ||
+        ! talks 1200 'any(.[]; .at > $from and acts)'; then
         again=(published work pod claims)
       fi
       ;;
@@ -1345,8 +1377,12 @@ freezes() {
       sleep 60
       order_daemon stop
       down_at=$(date +%s)
-      watches 420 false || true
-      ! staging read daemon >/dev/null 2>&1 || came_back=true
+      : >"$dir/daemon.jsonl"
+      end=$((SECONDS + 420))
+      until [ "$SECONDS" -ge "$end" ]; do
+        watches 5 false || true
+        ! staging read daemon-pods >"$dir/daemon.json" || jq -c --argjson at "$(date +%s)" '{at: $at, pods: .}' "$dir/daemon.json" >>"$dir/daemon.jsonl"
+      done
       up_at=$(date +%s)
       staging "do" daemon start &
       while kill -0 $! 2>/dev/null; do watches 5 false || true; done
@@ -1427,11 +1463,12 @@ show() {
 }
 
 [ ! -e "$dir" ] || unknown "$dir is there already"
-issue='' faulty='' down='' down_at='' up_at='' heard_at='' met='' word='' came_back=false role=implementer
+issue='' faulty='' down='' down_at='' up_at='' heard_at='' met='' word='' watched='' role=implementer
 [ "$what" != architect-hangs ] || role=architect
 finish() {
-  local status=$?
   trap '' INT TERM HUP
+  trap - EXIT
+  local status=$1
   [ -z "$on_staging" ] || show || true
   if [ -n "$sender" ]; then
     kill -TERM -- "-$sender" 2>/dev/null || :
@@ -1451,14 +1488,21 @@ finish() {
     rm -rf -- "$turn_dir"
   fi
   if [ -e "$dir/manifest.json" ]; then
-    runner capture --label end >/dev/null || true
+    # A signal can end staging-run.ts before it removes its lock, and each later command then fails.
+    rmdir "$dir/.lock" 2>/dev/null || true
+    timeout --signal=KILL 120 bun "$root/scripts/e2e/staging-run.ts" capture --run-dir "$dir" --label end >/dev/null ||
+      rmdir "$dir/.lock" 2>/dev/null || true
     runner cleanup --abort || printf 'cleanup of the issue in %s failed\n' "$dir/manifest.json" >&2
   fi
   exit "$status"
 }
-trap finish EXIT
-# Without this, a Ctrl-C during a command that succeeds ends the script with 0.
-trap 'exit 130' INT
+trap 'finish $?' EXIT
+# Without these, a signal can end bash before the EXIT trap has run, so the daemon stays down, and a Ctrl-C during a
+# command that succeeds ends the script with 0. They call finish and not exit, since an exit in a signal's trap ends an
+# EXIT trap that has just begun.
+trap 'finish 129' HUP
+trap 'finish 130' INT
+trap 'finish 143' TERM
 [ "$runtime" != tmux ] || restart_on_tmux
 
 runner create --case "agent-restart-$program-$what" --spec-file "$spec" || unknown "the issue was not made"
@@ -1468,6 +1512,9 @@ if [ -n "$on_staging" ]; then
   if ! jq -e --arg role "$role" '.acp_roles | index($role) != null' "$dir/setting.json" >/dev/null; then
     printf 'skipped %s %s: acp_roles of the project has no %s\n' "$program" "$what" "$role" >&2
     exit 3
+  fi
+  if [[ $case =~ ^(frozen-pod|hung-call)$ ]] && jq -e '.role_service == true' "$dir/setting.json" >/dev/null; then
+    unknown "$program $what: role_service is true, so the daemon sends its notices over NATS, where nobody sees them"
   fi
   limits=$(jq -c '[.tool_call_limit_seconds, .model_call_limit_seconds, .wait_call_limit_seconds]' "$dir/setting.json")
   [ "$case" != hung-call ] || [ "$limits" = '[120,240,480]' ] ||

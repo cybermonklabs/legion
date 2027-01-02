@@ -4,6 +4,7 @@ go_library(
     name = "issues",
     srcs = [
         "issue_reads.go",
+        "near_copy_checks.go",
         "projects_name_repository.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/issues",

@@ -66,6 +66,8 @@ type taskwayRuns struct {
 	reread        func(issue string)
 	readIssues    func(claim.Token)
 	dateWork      func(claim.Token)
+	undated       map[claim.Token]string
+	datesOwed     map[claim.Token]bool
 	waiting       map[claim.Token]agentStateOfPod
 	started       map[claim.Token]startedTask
 	endsAtExit    map[claim.Token]string
@@ -313,7 +315,7 @@ func (t *taskwayRuns) AgentStateTold(token claim.Token, podUID string, connectio
 	if child.Agent != nil {
 		state.Session, state.Conversation, state.Turn = child.Agent.Session, child.Agent.Conversation, child.Agent.Turn
 		state.EndsUnsent = child.Agent.EndsUnsent
-		state.Compacting, state.Unasked = child.Agent.Compacting, child.Agent.Unasked
+		state.Compacting, state.Unasked, state.LastUnasked = child.Agent.Compacting, child.Agent.Unasked, child.Agent.LastUnasked
 	}
 	if child.AgentSecrets != nil {
 		state.Thumbprint, state.PodToken = child.AgentSecrets.Thumbprint, child.AgentSecrets.PodToken
@@ -352,7 +354,10 @@ func (t *taskwayRuns) told(token claim.Token, podUID string, state taskway.Agent
 	if !ordered || run.Generation != state.Generation || run.PodUID != podUID {
 		return
 	}
-	before, _ := agents.State(token)
+	before, heard := agents.State(token)
+	if !heard {
+		t.namesUndated(token, state.LastUnasked)
+	}
 	events := agents.Took(token, state)
 	after, _ := agents.State(token)
 	t.forget(token)
@@ -364,7 +369,7 @@ func (t *taskwayRuns) told(token claim.Token, podUID string, state taskway.Agent
 		t.keep(token, podUID, state)
 		return
 	}
-	asks := before.Unasked && after.Turn == before.Turn && !after.Unasked && !after.Compacting
+	asks := !after.Unasked && !after.Compacting && (before.Unasked && after.Turn == before.Turn || t.isUndated(token, after.Turn))
 	if asks {
 		t.works(token)
 	}
@@ -387,12 +392,54 @@ func (t *taskwayRuns) readsIssuesOf(token claim.Token) {
 }
 
 func (t *taskwayRuns) works(token claim.Token) {
-	t.mu.RLock()
+	t.mu.Lock()
+	delete(t.undated, token)
 	date := t.dateWork
-	t.mu.RUnlock()
+	if date == nil {
+		if t.datesOwed == nil {
+			t.datesOwed = map[claim.Token]bool{}
+		}
+		t.datesOwed[token] = true
+	}
+	t.mu.Unlock()
 	if date != nil {
 		date(token)
 	}
+}
+
+// datesWork sets what saves when an agent began to work. A launcher in a pod connects while the daemon still starts, so it
+// saves that at once for each agent of whose work this daemon heard before it could.
+func (t *taskwayRuns) datesWork(date func(claim.Token)) {
+	t.mu.Lock()
+	owed := t.datesOwed
+	t.dateWork, t.datesOwed = date, nil
+	t.mu.Unlock()
+	for token := range owed {
+		date(token)
+	}
+}
+
+func (t *taskwayRuns) restoresUndated(token claim.Token) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.undated == nil {
+		t.undated = map[claim.Token]string{}
+	}
+	t.undated[token] = ""
+}
+
+func (t *taskwayRuns) namesUndated(token claim.Token, turn string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if named, undated := t.undated[token]; undated && named == "" {
+		t.undated[token] = turn
+	}
+}
+
+func (t *taskwayRuns) isUndated(token claim.Token, turn string) bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return turn != "" && t.undated[token] == turn
 }
 
 // turnOf is the turn that the agent of a session runs now. It is empty for an agent that rests or is compacted, for one whose
@@ -459,7 +506,8 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 		t.began(token, ended.Generation, worked[0].TaskLaunch)
 	}
 	if agents, _, _ := t.held(); agents != nil {
-		if unasked := agents.Ended(token, ended.Generation, ended.End.Turn); unasked && !ended.End.Unasked && !ended.End.Compaction {
+		asks := agents.Ended(token, ended.Generation, ended.End.Turn) || t.isUndated(token, ended.End.Turn)
+		if asks && !ended.End.Unasked && !ended.End.Compaction {
 			t.works(token)
 		}
 	}
@@ -608,6 +656,9 @@ func restoreAgentRuns(ctx context.Context, reader taskwayRunReader, claims []sup
 			continue
 		}
 		living[c.Token] = taskway.Run{Generation: c.Generation, PodUID: loc.LauncherID()}
+		if c.Step.TurnStartedAt.Before(c.LastTurnStart) {
+			runs.restoresUndated(c.Token)
+		}
 	}
 	if len(living) == 0 {
 		return nil
@@ -807,16 +858,22 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 			go w.wakeTaskClaimSlot(ctx, c)
 		}
 	}
-	p.agentRuns.dateWork = func(token claim.Token) {
-		at := time.Now()
+	p.agentRuns.refusals = &w.custodyRefusals
+	p.agentRuns.mu.Unlock()
+	p.agentRuns.datesWork(func(token claim.Token) {
+		startTaken := make(chan struct{})
+		sup.drained(token, startTaken)
 		go func() {
-			if _, err := st.PutClaimStep(pg.Worker(ctx, pg.ClassSupervise), token, supervise.StepRecord{TurnStartedAt: at}); err != nil && ctx.Err() == nil {
+			select {
+			case <-startTaken:
+			case <-ctx.Done():
+				return
+			}
+			if _, err := st.PutClaimStep(pg.Worker(ctx, pg.ClassSupervise), token, supervise.StepRecord{TurnStartedAt: time.Now()}); err != nil && ctx.Err() == nil {
 				w.log.Warn("the daemon did not save when an agent began to work, so its issue looks quiet for longer than it is", "claim", token, "error", err)
 			}
 		}()
-	}
-	p.agentRuns.refusals = &w.custodyRefusals
-	p.agentRuns.mu.Unlock()
+	})
 	p.agentRuns.decide(st)
 	opening := agentOpening{publish: w.roleHoldersChanged, ready: func(_ context.Context, c supervise.Claim) { w.claimReady(c) }}
 	if w.taskIssues == nil {

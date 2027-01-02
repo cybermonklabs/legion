@@ -23,14 +23,17 @@ The new pod may not be there before the old one is gone.
 The agent must go on with the same task in the same conversation, and the first request to its model must say that a turn was interrupted and name the command that had no result.
 The daemon's record of the agent must say that the launcher did not answer.
 Nobody may write to the agent, but for the one message with which the daemon announces each launch of a task.
-When no new pod comes within 30 minutes, the script judges the conversation that it read before the pause.
+Nobody else may be told, but for the architect of the issue, which runs in the same pod: the daemon starts it again too, and sends it one message of the kind `catch-up`.
+When no new pod comes within 30 minutes, or when the agent does nothing in the new one for 20 minutes, the script judges the last conversation that it could read.
 
 In `tool-call`, one call of a tool takes 15 minutes, and in `no-daemon` the daemon is down for 7 minutes.
-The same agent process must work on in the same pod with the same launch, and its command must get its result.
+The same agent process must work on in the same pod with the same launch, and its call must get its result.
 The call of 15 minutes is a `Read` of a named pipe, because `Bash` of Claude Code ends a command after 10 minutes.
 Where `tool_call_limit_seconds` is below 960, the daemon cancels such a call, so `tool-call` exits 3.
 
-The script looks at the pod about every 5 seconds, and says UNKNOWN when it saw nothing for more than a minute, when no message about the issue came through the door of Envoy, or when somebody else started the daemon.
+The script looks at the pod about every 5 seconds until the end of its watch, and in `no-daemon` also at the pods of the daemon.
+It says UNKNOWN when it saw nothing for more than a minute, when no message about the issue came through the door of Envoy, when a message has no answer of Envoy yet, or when somebody else started the daemon.
+It also says UNKNOWN, as does the case `hung-call`, where the project has `role_service: true`: there the daemon sends its notices over NATS, past that door.
 The case does not show the other groups of the check `c-frozen-pod`: a sandbox that is frozen from outside, a launcher that never releases its lock, a pod or an agent that cannot start, a node that does not report, and a suspended pod.
 
 The case `hung-call` has one run for each call that never ends and one for each call that only takes long.
@@ -61,7 +64,7 @@ Every case but `save-failure` needs `--program claude-code`, because the script 
 `AGENT_STAGING` is the absolute path of their staging side, `scripts/e2e/agent-staging.ts`, or of a stand-in.
 The runs `daemon-down`, `daemon-stops`, `daemon-rollout` and `no-daemon` end the daemon of the whole project, so run them alone.
 [`agent-restart.runs`](../agent-restart.runs) has the arguments of each run of these three cases, one run a line, and `alone` in front of those four.
-When the script ends early, it starts the daemon again and ends the fault.
+When the script ends early, also by Ctrl-C, SIGTERM or SIGHUP, it starts the daemon again, ends the fault and moves an issue that is not done to `backlog`.
 
 For `save-failure`, `AGENT_RESTART_FAULT` is an absolute executable of the staging environment.
 It starts and ends the fault for one issue, and it reads what happened and who was told; the head of the script has its calls.
