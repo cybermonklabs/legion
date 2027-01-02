@@ -1,9 +1,4 @@
-import {
-  Fragment,
-  type Mark,
-  type Node as ProseMirrorNode,
-  Slice,
-} from "@milkdown/prose/model";
+import { Fragment, type Mark, type Node as ProseMirrorNode, Slice } from "@milkdown/prose/model";
 import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-to-markdown";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
 import type { BlockSchema } from "./block-schema.js";
@@ -288,6 +283,21 @@ const writeStruck = Object.assign(
   { peek: () => "~" }
 );
 
+const besideStars = (write: Handle, sign: string): Handle =>
+  Object.assign(
+    (node: MdastNode, parent: unknown, state: State, info: Info): string => {
+      const written = (write as unknown as WriterHandle)(node, parent as MdastNode, state, info);
+      const words = written.slice(sign.length, -sign.length);
+      if (!info.before.endsWith("*") || !/^[\p{P}\p{S}]/u.test(words)) return written;
+      if (/[\p{L}\p{N}]/u.test(info.after)) {
+        state.attentionEncodeSurroundingInfo = { before: false, after: true };
+      }
+      const other = "_".repeat(sign.length);
+      return other + words + other;
+    },
+    { peek: () => "*" }
+  ) as unknown as Handle;
+
 const bareInWords = (text: string) =>
   text.replace(/(?<=[\p{L}\p{N}])(?:\\_)+(?=[\p{L}\p{N}])/gu, (escaped) =>
     escaped.replaceAll("\\", "")
@@ -417,6 +427,8 @@ export class EngineHost {
         handlers: {
           root: root as unknown as Handle,
           delete: writeStruck as unknown as Handle,
+          emphasis: besideStars(defaultHandlers.emphasis as unknown as Handle, "*"),
+          strong: besideStars(defaultHandlers.strong as unknown as Handle, "**"),
           text: ((node: MdastNode, _: unknown, state: State, info: Info) =>
             bareInWords(state.safe(node.value ?? "", info))) as unknown as Handle,
           table: ((node: MdastNode, _: unknown, state: State, info: Info) =>
@@ -501,7 +513,8 @@ export class EngineHost {
 
   #stood(part: Place, inside: Inside, block: DocumentJSON): boolean {
     const text = held(inside.markdown, inside);
-    if (!blankAtEnds(inside.markdown, inside) || (inside.nested && text.includes("\n"))) return false;
+    if (!blankAtEnds(inside.markdown, inside) || (inside.nested && text.includes("\n")))
+      return false;
     const line = this.#heldLine(documentFromJSON(this.#engine.schema, block), inside);
     const { blocks, open } = this.#readPart(part, text);
     return !open && eachSame([line], blocks, sameButForSpaces);
@@ -534,7 +547,8 @@ export class EngineHost {
     const after = inside.ends ? 0 : LAST.length;
     const own = markdown.slice(before, markdown.length - after);
     if ((inside.nested && own.includes("\n")) || (inside.cell && own.includes("|"))) return NOTHING;
-    if (!(inside.starts || own.startsWith(" ")) || !(inside.ends || own.endsWith(" "))) return NOTHING;
+    if (!(inside.starts || own.startsWith(" ")) || !(inside.ends || own.endsWith(" ")))
+      return NOTHING;
     if (pairsOutside(line, markdown, given, inside)) return NOTHING;
     const content = [line.cut(before, line.content.size - after).toJSON()];
     return { markdown: own, lines, content, open: false, same };

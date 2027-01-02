@@ -128,6 +128,21 @@ func (w routes) tell(kind string, doc int) {
 	}
 }
 
+// tellBeside prints which blocks stand beside a changed one, and how often more of them had to be read.
+func (r *realRun) tellBeside(number int, ch realChange, got uploaded) {
+	fields := []field{{"doc", ch.doc}, {"change", number}, {"grown", got.grown}}
+	for _, beside := range []struct {
+		name  string
+		block int
+	}{{"before", ch.block - 1}, {"after", ch.block + 1}} {
+		if beside.block >= 0 && beside.block < len(ch.stored.tops) {
+			text := ch.stored.text(beside.block)
+			fields = append(fields, field{beside.name, wordOf(ch.stored.tree.Children[beside.block].Type)}, field{beside.name + "_bytes", len(text)}, field{beside.name + "_notes", strings.Count(text, "[^")})
+		}
+	}
+	tell("BESIDE", fields...)
+}
+
 func (r *realRun) tellChange(kind string, number int, ch realChange, route, why word, pieces int, all routes) {
 	all.count[route]++
 	if ch.goSpelled {
@@ -302,6 +317,9 @@ func (r *realRun) uploads(h *history, found, changes []realChange, alone bool, a
 					route = "part_of_the_block"
 				}
 				r.tellChange("upload", index+1, ch, route, wordOf(got.whole), got.pieces, all)
+				if route == "parts" {
+					r.tellBeside(index+1, ch, got)
+				}
 				answers[index].upload = &got
 			}
 		}

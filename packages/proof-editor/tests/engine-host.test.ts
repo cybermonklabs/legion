@@ -244,6 +244,26 @@ describe("edit blocks", () => {
     });
   });
 
+  test.each([
+    ["strong", "emphasis", " e", "a **b**_\\[c d_ e"],
+    ["emphasis", "strong", " e", "a *b*__\\[c d__ e"],
+    ["strong", "emphasis", "e", "a **b**_\\[c d_&#x65;"],
+  ])(
+    "writes %s words and %s ones that begin with a sign side by side, before %p",
+    (first, second, after, markdown) => {
+      const marked = (text: string, type: string) => ({ text, type: "text", marks: [{ type }] });
+      const content = [
+        { text: "a ", type: "text" },
+        marked("b", first),
+        marked("[c", second),
+        { text: after, type: "text" },
+      ];
+      const block = { type: "paragraph", content };
+      const changes = [{ from: 5, to: 6, with: "c d" }];
+      expect(edit({ block, changes })).toMatchObject({ same: true, markdown });
+    }
+  );
+
   test("puts a footnote's reference into bold text without the mark", () => {
     const block = blockOf("The **quick and early** fox");
     const changes = [{ from: 10, to: 10, with: "[^a]" }];

@@ -165,7 +165,7 @@ function changeInside(
   const moved = (by: number) =>
     changes.map((change) => ({ ...change, from: change.from - by, to: change.to - by }));
   const old = markdown.slice(written.from, written.to);
-  const block = editor.schema.nodes["paragraph"]
+  const block = editor.schema.nodes.paragraph
     ?.create(null, line.content.cut(inner.from, inner.to))
     .toJSON() as DocumentJSON;
   const got =
@@ -256,7 +256,9 @@ describe("a stretch of a paragraph", () => {
       op === "edit blocks"
         ? answer({
             op,
-            blocks: [{ block, changes: [{ from: at.from + 1, to: at.to + 1, with: by }], inside: own }],
+            blocks: [
+              { block, changes: [{ from: at.from + 1, to: at.to + 1, with: by }], inside: own },
+            ],
           })
         : answer({ op, parts: [{ markdown: textWith(text, [{ ...at, with: by }]), inside: own }] });
     expect(got).toMatchObject({ same: true, markdown, content: [{ type: "paragraph" }] });
@@ -296,10 +298,13 @@ describe("a stretch of a paragraph", () => {
     [" *word ", "strong", false],
     [" *word ", "strike_through", true],
     [" a *word* ", "strong", true],
-  ])("is taken unless a lone sign may pair with a mark outside it: %s, %s", (markdown, mark, is) => {
-    const own = inside({ marks: [mark] });
-    expect(answer({ op: "upload", parts: [{ markdown, inside: own }] }).same).toBe(is);
-  });
+  ])(
+    "is taken unless a lone sign may pair with a mark outside it: %s, %s",
+    (markdown, mark, is) => {
+      const own = inside({ marks: [mark] });
+      expect(answer({ op: "upload", parts: [{ markdown, inside: own }] }).same).toBe(is);
+    }
+  );
 
   test.each([
     [" one **two ", " one two "],

@@ -301,20 +301,23 @@ type given struct {
 // a part, since reading it would cost more than the part.
 const largeNeighbour = 4096
 
-// standFor gives a short text that can stand for the block, or nothing: a letter for a paragraph or a
-// table, which end and begin by themselves, and for a list one of a single letter with the marker that
-// its text begins with. A block that calls no footnote reads the same whatever becomes of a definition.
+// standFor gives a short text that can stand for the block, or nothing: a letter for a block that ends
+// and begins by itself, and for a list one of a single letter with the marker that its text begins with.
 func (s *subject) standFor(block, from int) string {
 	text := s.text(block)
-	if len(text) < from || strings.Contains(text, "[^") {
+	if len(text) < from {
 		return ""
 	}
 	switch s.tree.Children[block].Type {
-	case "paragraph", "table":
+	case "paragraph", "table", "code_block", "blockquote":
 		return "z"
 	case "bullet_list", "ordered_list":
 		if marker, _, ok := strings.Cut(text, " "); ok {
 			return marker + " z"
+		}
+	default:
+		if strings.HasPrefix(text, ":::") {
+			return "z"
 		}
 	}
 	return ""
