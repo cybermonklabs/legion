@@ -211,7 +211,7 @@ func openServedDatabase(t *testing.T) *store.Store {
 		t.Fatalf("end the anchors' spelling fill, as a server's boot does where no anchor needs it: %v", err)
 	}
 	for seeded := false; !seeded; {
-		batch, err := refs.SeedOneSourceBatch(t.Context(), db.Pool, 1000, text.Origins{}, clock.Real())
+		batch, err := refs.SeedOneSourceBatch(t.Context(), db.Pool.Begin, 1000, text.Origins{}, clock.Real())
 		if err != nil {
 			t.Fatalf("seed the queue of the one source rule: %v", err)
 		}
@@ -516,16 +516,22 @@ func TestSeedFinishWaitsWhileAQueueLongerThanItsCountsCapFalls(t *testing.T) {
 	}
 	const queued, perPoll = 1500, 10
 	work, _ := bootWorkNamed("refs_one_source_seed_owed")
+	stands := func(documents int) string {
+		return fmt.Sprintf("Dispatch still owes refs_one_source_seed_owed (1000 or more), %s after 10 s; if no server can ever index the documents behind this, give their number, %d, as -unindexed-documents (cluster.sh --unindexed-documents)", work.What, documents)
+	}
 	for _, c := range []struct {
 		name  string
 		falls bool
+		forms int
 		want  string
 	}{
-		{"a queue that falls for longer than the timeout", true, ""},
-		{"a queue that stands still", false, "Dispatch still owes refs_one_source_seed_owed (1000 or more), " + work.What + " after 10 s"},
+		{"a queue that falls for longer than the timeout", true, 0, ""},
+		{"a queue that stands still", false, 0, stands(queued)},
+		{"a queue that stands still before one that owes more", false, queued + 20, stands(queued + 20)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			exec(t, "truncate refs_one_source_seed_owed")
+			exec(t, "truncate refs_one_source_seed_owed, refs_forms_owed")
+			exec(t, "insert into refs_forms_owed (kind, id) select 'comment', gen_random_uuid() from generate_series(1, $1)", c.forms)
 			exec(t, "insert into refs_one_source_seed_owed (kind, id) select 'comment', gen_random_uuid() from generate_series(1, $1)", queued)
 			f, clock := fakeFinisher(10*time.Second, &logtest.Buffer{})
 			f.sleep = func(_ context.Context, d time.Duration) bool {

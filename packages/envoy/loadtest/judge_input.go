@@ -35,7 +35,6 @@ type judgeProcessRecord struct {
 	Pod       string          `json:"pod,omitempty"`
 	StartTime time.Time       `json:"start_time,omitempty"`
 	Ended     bool            `json:"ended,omitempty"`
-	Unstamped int64           `json:"unstamped,omitempty"`
 	FinalLog  string          `json:"final_log,omitempty"`
 	Scrapes   []processScrape `json:"scrapes"`
 }

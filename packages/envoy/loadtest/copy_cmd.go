@@ -80,7 +80,6 @@ type copyOptions struct {
 	EndBy             time.Time
 	IndexAllowance    time.Duration
 	WriteWorkers      int
-	ServerCommit      string
 	BuiltFrom         string
 
 	TupleIndexMemoryGiB  int
@@ -947,7 +946,6 @@ type copyCLIConfig struct {
 	endBy             string
 	indexAllowance    time.Duration
 	writeWorkers      int
-	serverCommit      string
 	tupleIndexMemory  int
 	tupleIndexWorkers int
 	vectorIndexMemory int
@@ -1114,7 +1112,6 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 	fs.DurationVar(&cfg.indexAllowance, "index-allowance", 0, "time the work after the last replica, the rebuild of the keys that hold a row's number, the index builds of embeddings, meaning_vectors and graph_tuples, the display trees, the write of search_items with its indexes and the vacuum of the large tables, may take together, a Go duration, which -end-by's check after each replica adds to the replicas left until every index is built (default 0: none stated, and the log says the index builds are not in the forecast)")
 	fs.IntVar(&cfg.tupleIndexMemory, "tuple-index-memory-gib", copyDefaultTupleIndexMemoryGiB, "maintenance_work_mem, in GiB, of the session that builds graph_tuples' secondary indexes, which a build's workers share; 1 to 2047")
 	fs.IntVar(&cfg.writeWorkers, "write-connections", copyWriteWorkers, "how many connections write one table's shards at once, 1 to "+strconv.Itoa(copyWriteWorkers))
-	fs.StringVar(&cfg.serverCommit, "server-commit", "", "full commit id of the server the copy is for, which the Legion facts then name as the build that computed them; without it, a server of another build than the clone's reads every project whole again (default: the clone's)")
 	fs.IntVar(&cfg.tupleIndexWorkers, "tuple-index-workers", copyDefaultTupleIndexWorkers, "max_parallel_maintenance_workers of that session, 0 to 1024; the server starts no more than its max_worker_processes and max_parallel_workers leave")
 	fs.IntVar(&cfg.vectorIndexMemory, "vector-index-memory-gib", copyDefaultVectorIndexMemoryGiB, "maintenance_work_mem, in GiB, of the session that builds the HNSW indexes of embeddings and of the partitions of meaning_vectors, one that holds the largest index whole; that session takes no parallel worker, whose memory would come from /dev/shm; 1 to 2047")
 	return fs
@@ -1349,9 +1346,6 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 	}
 	opts.IndexAllowance = cfg.indexAllowance
 	opts.BuiltFrom = builtCommit()
-	if opts.ServerCommit = strings.TrimSpace(cfg.serverCommit); opts.ServerCommit != "" && !copyServerCommit.MatchString(opts.ServerCommit) {
-		return nil, copyOptions{}, fmt.Errorf("-server-commit %q is not a full commit id of 40 lower-case hexadecimal characters", cfg.serverCommit)
-	}
 	for _, b := range []struct {
 		flag           string
 		n, least, most int

@@ -309,11 +309,6 @@ spec:
             - {name: DISPATCH_OUTBOX_LANE_WINDOW, value: "__DISPATCH_OUTBOX_LANE_WINDOW__"}
             - {name: DISPATCH_ACCESS_ACCOUNTS, value: "__DISPATCH_ACCESS_ACCOUNTS__"}
             - {name: DISPATCH_VERSION_PASS, value: "__DISPATCH_VERSION_PASS__"}
-            # Only the copy logs its final envoy_dispatch_ prefix on clean shutdown so the judge
-            # retains the last observations of processes that exit between scrapes. The line is
-            # left out for a build whose envoy-dispatch settings does not list it (cluster.sh's
-            # migrate-probe), since a build refuses a DISPATCH_* setting it does not define.
-            - {name: DISPATCH_FINAL_METRICS_LOG, value: "__DISPATCH_FINAL_METRICS_LOG__"}
             - name: NATS_URLS
               value: nats://__P__nats.__NAMESPACE__.svc:4222
             - name: NATS_SERVICE_TOKEN_FILE

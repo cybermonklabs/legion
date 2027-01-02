@@ -252,7 +252,6 @@ var copyRunShapes = []struct{ name, change string }{
 		| .stub_embed_host = "models.example.test" | .stub_embed_deployment = "embed-v-4-0" | .stub_embed_ip = "10.96.0.79"`},
 	{"--legion-sample", `.stub_legion_projects = [{project: "LGA"}]`},
 	{"migrate step", `.migrate_step = true`},
-	{"final metrics log", `.final_metrics_log = true`},
 	{"--outbox-lane-window", `.outbox_lane_window = 1`},
 	{"access accounts", `.access_accounts = true | .settings_table = ["DISPATCH_ACCESS_ACCOUNTS"]`},
 	{"version pass", `.settings_table = ["DISPATCH_VERSION_PASS"]`},
@@ -350,12 +349,10 @@ const (
 )
 
 var copyConditionalSettings = map[string]copyConditional{
-	"DATABASE_URL": {[]string{copyUpShape, "--github-fake", "replay-mix", "--legion-sample", "migrate step", "final metrics log", "--outbox-lane-window", "access accounts", "version pass"},
+	"DATABASE_URL": {[]string{copyUpShape, "--github-fake", "replay-mix", "--legion-sample", "migrate step", "--outbox-lane-window", "access accounts", "version pass"},
 		"the copy's Postgres pod's URL, from the run's Secret; under --database cloudsql the container's command composes it from DSN_HOST, DSN_PORT, DSN_USER and DSN_PASSWORD before envoy-dispatch starts, so no env line names it"},
 	"DISPATCH_MIGRATE_STEP": {[]string{"migrate step"},
 		"only a build whose image carries envoy-dispatch migrate (cluster.sh migrate_probe_result, state.json migrate_step) runs the migrate Job first and its servers with the step on, as production's pod with the migrate step; an older build migrates at boot and gets no line"},
-	"DISPATCH_FINAL_METRICS_LOG": {[]string{"final metrics log"},
-		"only a build whose envoy-dispatch settings lists it (cluster.sh migrate_probe_result, state.json final_metrics_log) gets the line, since a build stops its migrate step on a DISPATCH_* setting it does not define; the head's build lists it, an older --seed-image may not"},
 	"DISPATCH_OUTBOX_LANE_WINDOW": {[]string{"--outbox-lane-window"},
 		"only a run given up --outbox-lane-window N (state.json outbox_lane_window) gets the line, at N, on every Dispatch Deployment and its migrate Job; without the flag the line is left out and the server's default, 200, applies, as in production, which sets none"},
 	"DISPATCH_ACCESS_ACCOUNTS": {[]string{"access accounts"},
@@ -808,7 +805,6 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_DEV_EMBEDDER":                      {"", whyLocal},
 	"DISPATCH_DEV_SIGNIN":                        {"", whyLocal},
 	"DISPATCH_DEV_SIGNIN_SHARED_KEY":             {"", whyLocal},
-	"DISPATCH_FINAL_METRICS_LOG":                 {"1", "the load test's series, which each Dispatch pod writes to its log at shutdown and replay-mix reads into judge-input.json"},
 	"DISPATCH_GITHUB_API_BASE":                   {"http://github-fake.__NAMESPACE__.svc:9022", "the GitHub fake under --github-fake (# @githubfake), in place of GitHub, which the copy may not call; production sets none and calls GitHub's API"},
 	"DISPATCH_GITHUB_READ_BROKER_PROFILE":        {"", whyNewer + "; the server refuses it beside the GitHub App key, which the copy sets as production does (DISPATCH_APP_PEM_B64)"},
 	"DISPATCH_GITHUB_READ_BROKER_SERVICE":        {"", whyNewer},

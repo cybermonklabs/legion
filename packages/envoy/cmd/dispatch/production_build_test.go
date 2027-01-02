@@ -2,6 +2,10 @@ package main
 
 import (
 	"bytes"
+	"cmp"
+	"crypto/ecdh"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -16,6 +20,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/natscred"
 )
 
@@ -57,6 +62,19 @@ func TestTheProductionBuildTakesEveryVariableOfTheLoadTestsCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	_, pem := githubtest.Key(t)
+	vapid, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	formed := map[string]string{
+		"DISPATCH_APP_PEM_B64":        base64.StdEncoding.EncodeToString([]byte(pem)),
+		"DISPATCH_CANCEL_APP_PEM_B64": base64.StdEncoding.EncodeToString([]byte(pem)),
+		"DISPATCH_PUSH_VAPID_KEY":     base64.RawURLEncoding.EncodeToString(vapid.Bytes()),
+	}
+	// cluster.sh drops each entry whose whole value is a placeholder that the run leaves empty, but for these.
+	always := []string{"DISPATCH_OIDC_ISSUER", "ENVOY_MACHINE_ID"}
+	optional := regexp.MustCompile(`^__[A-Z_]+__$`)
 	env := map[string]string{}
 	placeholder := regexp.MustCompile(`__[A-Z_]+__`)
 	for objects := yaml.NewDecoder(bytes.NewReader(b)); ; {
@@ -85,9 +103,12 @@ func TestTheProductionBuildTakesEveryVariableOfTheLoadTestsCopy(t *testing.T) {
 				continue
 			}
 			for _, variable := range container.Env {
+				if optional.MatchString(variable.Value) && !slices.Contains(always, variable.Name) {
+					continue
+				}
 				env[variable.Name] = placeholder.ReplaceAllString(variable.Value, "loadtest")
 				if variable.ValueFrom != nil {
-					env[variable.Name] = strings.Repeat("5e", 32)
+					env[variable.Name] = cmp.Or(formed[variable.Name], strings.Repeat("5e", 32))
 				}
 			}
 		}

@@ -1137,12 +1137,12 @@ var copyRules = map[string]copyTableRule{
 		Table:         copyRuleGlobal,
 		ProjectKeyCol: "project_key",
 		IDCols:        []string{"computed_build"},
-		Why:           "the Legion facts consumer's record of its last whole read of each project (legionfacts.ComputeProject), kept, with the run's server as the build that made it (copySettledBuild), since a server reads a project whole again that another build computed",
+		Why:           "when each project's rows of issue_facts and issue_filings were last computed whole, and by which build, kept as the clone holds it: no server reads or writes it",
 	},
 	"issue_facts_cursor": {
 		Table:        copyRuleGlobal,
 		MetaTextCols: []string{"name"},
-		Why:          "the Legion facts consumer's position in each feed, kept and moved to the copy's newest row of the feed (copySettledCursors), since the clone's would have the consumer read every replica's rows as new ones",
+		Why:          "the newest row of each feed that issue_facts was computed from, kept as the clone holds it: no server reads or writes it",
 	},
 	"project_controllers": {
 		Table:         copyRuleGlobal,

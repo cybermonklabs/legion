@@ -4,9 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"regexp"
 	"runtime"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -20,43 +18,12 @@ import (
 // events as new ones during the window.
 var copySettledCursors = []struct{ what, sql string }{
 	{"the suggestion outcome sweep's cursor", `update suggestion_outcome_cursor set event_id = (select max(id) from events)`},
-	{"the Legion facts consumer's cursors", `update issue_facts_cursor c
-		set position = newest.position, at = case when c.at is null then null else now() end, updated_at = now()
-		from (select 'events' as name, (select max(id) from events) as position
-			union all select o.name, (select max(id) from legion_observations) from (values ('legion_observations'), ('legion_observations_ahead')) o (name)) newest
-		where c.name = newest.name and newest.position is not null`},
-}
-
-var copyServerCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
-
-// copySettledBuild names the run's server as the build that computed the Legion facts: a server
-// reads each project whole whose facts another build computed.
-var copySettledBuild = []string{
-	`update issue_facts_computed set computed_build = $1, computed_at = now()`,
-	`alter table issue_facts disable trigger issue_facts_changed`,
-	`update issue_facts set written_build = $1 where written_build <> $1`,
-	`alter table issue_facts enable trigger issue_facts_changed`,
-	`alter table issue_filings disable trigger issue_filings_changed`,
-	`update issue_filings set written_build = $1 where written_build <> $1`,
-	`alter table issue_filings enable trigger issue_filings_changed`,
 }
 
 func (mp *copyMultiplier) settleCursors(ctx context.Context, tx pgx.Tx) error {
 	for _, cursor := range copySettledCursors {
 		if _, err := tx.Exec(ctx, cursor.sql); err != nil {
 			return fmt.Errorf("move %s: %w", cursor.what, err)
-		}
-	}
-	if mp.serverCommit == "" {
-		return nil
-	}
-	for _, statement := range copySettledBuild {
-		var args []any
-		if strings.Contains(statement, "$1") {
-			args = append(args, mp.serverCommit)
-		}
-		if _, err := tx.Exec(ctx, statement, args...); err != nil {
-			return fmt.Errorf("name %s as the build of the Legion facts: %w", mp.serverCommit, err)
 		}
 	}
 	return nil

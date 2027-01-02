@@ -358,7 +358,6 @@ func TestEachReaderOfAPodLogReadsItsMembersWholeAndRefusesACutOne(t *testing.T) 
 		`time=2026-12-01T12:02:06Z level=INFO msg="dispatch embedqueue: upkeep recounted" elapsed_ms=1000`,
 		`time=2026-12-01T12:02:10Z level=INFO msg="dispatch: index upkeep started" table=public.meaning_vectors_p_acme statement=rebuild index=i busy_cores=2`,
 		`time=2026-12-01T12:02:30Z level=INFO msg="dispatch: committed a searchable write" kind=issue id=LGA-1 committed_at=2026-12-01T12:02:30Z`,
-		`time=2026-12-01T12:02:31Z level=INFO msg="dispatch: live delivery unstamped" total=7`,
 		`time=2026-12-01T12:02:40Z level=INFO msg="dispatch: final metrics envoy_dispatch_outbox_oldest_unsent_seconds 3"`,
 		`time=2026-12-01T12:02:41Z level=INFO msg="dispatch: final metrics end" lines=1 complete=true`,
 		`time=2026-12-01T12:02:42Z level=INFO msg="dispatch: roles" roles=all shared=32 rooms=4 connections=87`,
@@ -393,8 +392,8 @@ func TestEachReaderOfAPodLogReadsItsMembersWholeAndRefusesACutOne(t *testing.T) 
 	}
 
 	plain := readings(t, []byte(requests+others))
-	if procs := plain["judge-input's final metrics"].values[0].([]dispatchProcess); len(procs) != 1 || procs[0].Final == nil || !procs[0].Final.Complete || procs[0].Unstamped != 7 {
-		t.Fatalf("the plain log's final metrics are %+v, want them complete with 7 unstamped", procs)
+	if procs := plain["judge-input's final metrics"].values[0].([]dispatchProcess); len(procs) != 1 || procs[0].Final == nil || !procs[0].Final.Complete {
+		t.Fatalf("the plain log's final metrics are %+v, want them complete", procs)
 	}
 	if search := plain["prewarm-report"].values[0].([]requestLine); len(search) != 4 {
 		t.Fatalf("the plain log gives %d search lines, want 4", len(search))

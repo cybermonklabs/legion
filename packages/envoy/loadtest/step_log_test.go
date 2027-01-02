@@ -42,8 +42,7 @@ func podLogText() (beforeStop, atStop string) {
 	fmt.Fprintf(&b, "time=%s level=INFO msg=\"dispatch outbox: sent batch\" instance=a first_id=1 last_id=9 sent=9 published=9\n", at(2*time.Minute))
 	beforeStop = b.String()
 	stop := at(20 * time.Minute)
-	atStop = fmt.Sprintf("time=%s level=WARN msg=\"dispatch: live delivery unstamped\" total=4\n", stop) +
-		fmt.Sprintf("time=%s level=INFO msg=\"dispatch: final metrics envoy_dispatch_outbox_oldest_unsent_seconds 2\"\n", stop) +
+	atStop = fmt.Sprintf("time=%s level=INFO msg=\"dispatch: final metrics envoy_dispatch_outbox_oldest_unsent_seconds 2\"\n", stop) +
 		fmt.Sprintf("time=%s level=INFO msg=\"dispatch: final metrics end\" lines=1 complete=true\n", stop)
 	return beforeStop, atStop
 }

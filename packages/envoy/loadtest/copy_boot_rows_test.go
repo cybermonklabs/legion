@@ -147,7 +147,7 @@ var copyBootWork = map[string]copyBootWorkRun{
 	"refs_result_forms_owed":         {skip: copyQueueOfALoop},
 	"refs_one_source_seed_cursor": {run: func(_ *testing.T, ctx context.Context, database *store.Store) error {
 		for {
-			batch, err := refs.SeedOneSourceBatch(ctx, database.Pool, 1000, text.Origins{}, clock.Real())
+			batch, err := refs.SeedOneSourceBatch(ctx, database.Pool.Begin, 1000, text.Origins{}, clock.Real())
 			if err != nil || batch.Done {
 				return err
 			}

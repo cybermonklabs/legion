@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -405,6 +406,12 @@ func TestSeedFinishLeavesTheDocumentsNoServerIndexes(t *testing.T) {
 		err := f.finish(context.Background(), db)
 		if (err == nil) != (c.err == "") || err != nil && !strings.Contains(err.Error(), c.err) {
 			t.Errorf("-only %q, %v of %s owed: %v, want %q", c.only, c.reads, c.work, err, c.err)
+		}
+		if err != nil {
+			option := fmt.Sprintf("%d, as -unindexed-documents (cluster.sh --unindexed-documents)", c.reads[len(c.reads)-1])
+			if named := strings.Contains(err.Error(), "-unindexed-documents"); named != neverSettles(c.work) || named && !strings.Contains(err.Error(), option) {
+				t.Errorf("-only %q, %v of %s owed ends with %q, want the option %q named only where a document without an index stays owed", c.only, c.reads, c.work, err, option)
+			}
 		}
 		if waited := clock.Sub(start); waited != time.Duration(c.polls)*seedFinishPoll {
 			t.Errorf("-only %q, %v of %s owed: ended after %s, want %d polls", c.only, c.reads, c.work, waited, c.polls)

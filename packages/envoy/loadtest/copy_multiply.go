@@ -693,7 +693,6 @@ type copyMultiplier struct {
 	deferred map[string][]string
 
 	writeWorkers  int
-	serverCommit  string
 	imageMigrated bool
 	boundaries    []string
 }
@@ -736,7 +735,7 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 	if err != nil {
 		return err
 	}
-	mp := &copyMultiplier{db: database, progress: progress, rec: rec, meta: meta, writeWorkers: cmp.Or(opts.WriteWorkers, copyWriteWorkers), serverCommit: opts.ServerCommit, imageMigrated: opts.ImageMigrated}
+	mp := &copyMultiplier{db: database, progress: progress, rec: rec, meta: meta, writeWorkers: cmp.Or(opts.WriteWorkers, copyWriteWorkers), imageMigrated: opts.ImageMigrated}
 	if opts.StopAfterSteps > 0 {
 		mp.stopper = &copyStopper{left: opts.StopAfterSteps}
 	}

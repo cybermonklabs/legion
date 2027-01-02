@@ -265,7 +265,8 @@ When present, every Dispatch start (`up`, step reset, `copy`, `start --reuse-cop
 On a copy of production `loadgen warm-migrate` runs before that Job, for at most 1,800 s, and reads the rows that migrate looks up into the copy's memory; the Job runs whatever its result.
 It does not run for `replay-mix --rollout-at`, whose Job runs while the replay measures the database.
 A failed Job stops the command and logs to `logs/migrate-<deployment>.log`.
-Builds without `migrate` migrate at boot and wait for `/healthz`; `up --no-migrate-job` skips the Job.
+Builds without `migrate` migrate at boot and wait for `/healthz`.
+`up --no-migrate-job` skips the Job, and then each of these starts and rolls refuses a database whose `release_pass_receipts` holds no receipt of the build's commit, as after a scrub: its servers would never be ready, and only the migrate step writes the receipts.
 
 **The layout.**
 `up --layout split` runs `dispatch` (`api,rooms`) and `dispatch-worker` (`worker`) with separate replicas, sizes and pools (`--api-replicas`, `--api-cpu`, `--api-memory`, `--api-pools DISPATCH_POOL_SIZE_SHARED=48,...`, and `--worker-*`), saved in *state.json*.
@@ -582,7 +583,7 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
 
 2. Set `mix_file` to the mix JSON and export `LEGION_ISSUE` for the lock.
    Pin Job, Dispatch, listener and any `--nats-image` images by digest.
-   `run-job` prints `tenfold`'s manifest.
+   `run-job` prints `tenfold`'s manifest, and refuses to without `LOADTEST_LOG_RUN` (`i<4 digits>-<number>`), the run that the servers' log lines name.
    Its Secret holds local inputs and stand-in sample fields that `loadgen sample-filter` keeps and the stand-in reads.
    The mix, the list of public projects and others of these files name projects, and the printed manifest holds them: write it under `umask 077`, and put it into no comment and no log.
    Submit it with `kubectl create -f`: `kubectl apply` also copies the object into an annotation, which a day's mix takes past 256 KiB.
@@ -1133,7 +1134,7 @@ Each `replay-mix`/`tenfold --report-note TEXT` (repeatable, deciding nothing) an
 | `standin.<key>.served` | Each stand-in the run started passes when alive as the window opens and once the replay has ended, by what it counted between the two (a call that its caller left in the warm-up is not counted; one that began in the warm-up and was left in the window is; where the count as the window opened is missing, the line is unmeasured, says so and gives the counts since before the warm-up), with at least one answer, no refusal or abandoned call (for `session_list` the line counts the callers that left while the real listener worked), and at least 0.95 of its publishes taken by the bus; otherwise, or with a sample not of the mix's day, it is unmeasured. Gated, but for `chat` and `model_gateway` when no call reached them. |
 | `route.<method> <pattern>.p95`, `.p99` and their families' where the file store or the secrets broker is a stand-in | Each says how the stand-in was timed. A failure is reported and not gated where the stand-in's fallback answer alone is at the limit or over it for more of the line's requests than the limit lets pass. |
 | `part.<name>` | A part the run ran whose file has no line of its own, unmeasured where that file is missing or unread, gated. |
-| `background.<loop>.base`, `.start_deviation`, `.start_share` | With the pre-window phase and a base (`--background-base`, or at M 1 its own start), per gated loop: base ≥ 20 (Legion facts: pending events + workflow-stale issues), and start ÷ (M × base) within 0.1 of 1 (compaction sweep: ≥ 0.9, its lines reported). Gated; missing count or mismatched T/CI lane leaves lines unmeasured, zero base the start; loops stopped by CI lane mode have no line. |
+| `background.<loop>.base`, `.start_deviation`, `.start_share` | With the pre-window phase and a base (`--background-base`, or at M 1 its own start), per gated loop: base ≥ 20, and start ÷ (M × base) within 0.1 of 1 (compaction sweep: ≥ 0.9, its lines reported). Gated; missing count or mismatched T/CI lane leaves lines unmeasured, zero base the start; loops stopped by CI lane mode have no line. |
 | `background.pod.<pod>.stop_after_last_write`, `.stop_after_cutoff_write` | Each captured old UID stops within 120 s of its own receipt-confirmed send, under both Actual and frozen pre-scale Cutoff clocks. Unknown origins or uncertainty crossing the bound are unmeasured. Reported. |
 | `background.pods.latest_stop_apart`, `.latest_stop_apart_cutoff` | Each run's latest captured-old-pod stop minus its latest qualifying send to any captured old pod: delays differ by at most 60 s under both clocks. Full send and disappearance intervals apply. Reported. |
 | `background.rooms.held_at_stop` | Every room the open-documents drive held is connected when step 4 stops api and rooms pods, reported, from *phase-rooms.json*, which `phase` then requires. |

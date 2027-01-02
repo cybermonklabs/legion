@@ -183,8 +183,8 @@ func TestAnAddressTwoPodsHeldInTurnGivesEachPodItsScrapes(t *testing.T) {
 	dir := t.TempDir()
 	out := filepath.Join(dir, judgeProcessesFile)
 	pods := []podEntry{
-		{Pod: "api-b", Address: addr, StartTime: later, FinalLog: "final-metrics-api-b.log", Unstamped: 2},
-		{Pod: "api-a", Address: addr, Ended: true, FinalLog: "final-metrics-api-a.log", Unstamped: 1},
+		{Pod: "api-b", Address: addr, StartTime: later, FinalLog: "final-metrics-api-b.log"},
+		{Pod: "api-a", Address: addr, Ended: true, FinalLog: "final-metrics-api-a.log"},
 	}
 	if err := s.writeRecords(out, pods); err != nil {
 		t.Fatal(err)
@@ -194,7 +194,7 @@ func TestAnAddressTwoPodsHeldInTurnGivesEachPodItsScrapes(t *testing.T) {
 		t.Fatalf("records %+v, want one for each pod that held %s", recs, addr)
 	}
 	a, b := recs[0], recs[1]
-	if a.Pod != "api-a" || !a.Ended || a.FinalLog != "final-metrics-api-a.log" || a.Unstamped != 1 || len(a.Scrapes) != 3 || a.Scrapes[2].At.After(later) {
+	if a.Pod != "api-a" || !a.Ended || a.FinalLog != "final-metrics-api-a.log" || len(a.Scrapes) != 3 || a.Scrapes[2].At.After(later) {
 		t.Errorf("the first record is %+v, want api-a ended with its final log and the three scrapes before api-b started", a)
 	}
 	if b.Pod != "api-b" || !b.StartTime.Equal(later) || b.FinalLog != "final-metrics-api-b.log" || len(b.Scrapes) != 2 || b.Scrapes[0].At.Before(later) {

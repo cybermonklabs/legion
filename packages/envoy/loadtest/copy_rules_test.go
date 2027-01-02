@@ -979,7 +979,7 @@ func TestTheCopyLeavesTheOneSourceWorkOwed(t *testing.T) {
 			seed := func() {
 				t.Helper()
 				for {
-					batch, err := refs.SeedOneSourceBatch(ctx, database.Pool, 1000, text.Origins{}, clock.Real())
+					batch, err := refs.SeedOneSourceBatch(ctx, database.Pool.Begin, 1000, text.Origins{}, clock.Real())
 					if err != nil {
 						t.Fatalf("a batch of the one source seed: %v", err)
 					}

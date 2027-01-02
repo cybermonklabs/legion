@@ -865,7 +865,7 @@ func wantHiddenMeaningVectors(t *testing.T, ctx context.Context, database *store
 	if !slices.Equal(tables, []string{standing}) || copies != want {
 		t.Errorf("the copy holds %d vectors of the hidden project %s in %v, want %d in %s", copies, key, tables, want, standing)
 	}
-	if held, err := database.MeaningVectorNamesHoldKey(ctx, key); err != nil || held {
+	if held, err := meaningVectorNamesHoldKey(ctx, database.Pool, key); err != nil || held {
 		t.Errorf("a name or a bound of meaning_vectors holds the hidden key %s = %t (%v), such as the partition %s", key, held, err, partition)
 	}
 	var graphs int
@@ -1059,7 +1059,7 @@ func TestTheCopyRenamesAPrivateKeyThatIsAWordToAKeyNoProjectHolds(t *testing.T) 
 	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = $1`, private); err != nil {
 		t.Fatal(err)
 	}
-	if held, err := database.MeaningVectorNamesHoldKey(ctx, private); err != nil || !held {
+	if held, err := meaningVectorNamesHoldKey(ctx, database.Pool, private); err != nil || !held {
 		t.Fatalf("the source holds a partition of %s = %t (%v), want the one it had while it was public", private, held, err)
 	}
 	outDir := t.TempDir()

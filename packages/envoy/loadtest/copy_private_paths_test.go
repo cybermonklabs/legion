@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -128,7 +127,7 @@ func TestAPrivateFilePathIsReplacedInEveryColumnThatNamesIt(t *testing.T) {
 		{1, "lib/shown.go", "lib@example.com"},
 		{1, "lib/p000002.go", "lib@example.com"},
 	} {
-		if got := mergewindow.ParseCodeOwners(owners[row.repo]).Owners(row.path); !slices.Equal(got, []string{row.owner}) {
+		if got := parseCodeOwners(owners[row.repo]).Owners(row.path); !slices.Equal(got, []string{row.owner}) {
 			t.Errorf("the copied owners of %s are %q, want %s", row.path, got, row.owner)
 		}
 	}
@@ -252,7 +251,7 @@ func TestAFileKeepsItsOwnersWhereItsOrderCannotStay(t *testing.T) {
 	if plan.content["octo/app"] != content {
 		t.Errorf("the public code owners file is %q, want %q", plan.content["octo/app"], content)
 	}
-	if got := mergewindow.ParseCodeOwners(content).Owners("a0"); !slices.Equal(got, []string{"two@example.com"}) {
+	if got := parseCodeOwners(content).Owners("a0"); !slices.Equal(got, []string{"two@example.com"}) {
 		t.Errorf("the owners of the copied file are %q, want two@example.com", got)
 	}
 	title, ok := readCopyTitleLabel("octo/app", "", "Not judged: the owners of a` in #7", []*copyPathPull{pull})
@@ -293,7 +292,7 @@ func TestAPublicCodeOwnersKeepsEachPrivateFilesOwners(t *testing.T) {
 	if plan.content["octo/app"] != content {
 		t.Errorf("the public code owners file is %q, want %q", plan.content["octo/app"], content)
 	}
-	owners := mergewindow.ParseCodeOwners(content)
+	owners := parseCodeOwners(content)
 	for _, file := range files {
 		if got := plan.path(file.path); got != file.image {
 			t.Errorf("%s is copied as %s, want %s", file.path, got, file.image)
@@ -345,7 +344,7 @@ func TestAPrivateCodeOwnersIsWrittenAgainForTheCopiedFiles(t *testing.T) {
 	if got := plan.content["ledger-org/app"]; got != want {
 		t.Fatalf("the copied code owners file is %q, want %q", got, want)
 	}
-	before, after := mergewindow.ParseCodeOwners(content), mergewindow.ParseCodeOwners(want)
+	before, after := parseCodeOwners(content), parseCodeOwners(want)
 	for _, file := range files {
 		if got := plan.path(file.path); got != file.image {
 			t.Errorf("%s is copied as %s, want %s", file.path, got, file.image)
@@ -757,7 +756,7 @@ func TestACopiedCodeOwnersHoldsOneLineForEachException(t *testing.T) {
 	if got, want := strings.Count(content, "\n"), 41; got != want {
 		t.Errorf("the copied code owners file of 160 files holds %d lines, want %d", got, want)
 	}
-	copied := mergewindow.ParseCodeOwners(content)
+	copied := parseCodeOwners(content)
 	for path, owner := range owners {
 		if got := copied.Owners(plan.path(path)); !slices.Equal(got, []string{owner}) {
 			t.Errorf("the copied owners of %s are %q, want %s", path, got, owner)

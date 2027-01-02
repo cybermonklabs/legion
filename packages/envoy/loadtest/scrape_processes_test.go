@@ -87,7 +87,7 @@ func TestScrapeProcessesSamplesEachPodAndMergesItsPodRecord(t *testing.T) {
 	s.round()
 
 	podsPath := filepath.Join(t.TempDir(), "pods.json")
-	pb, err := json.Marshal([]podEntry{{Address: addrA, Ended: true, FinalLog: "final-a.log", Unstamped: 7}})
+	pb, err := json.Marshal([]podEntry{{Address: addrA, Ended: true, FinalLog: "final-a.log"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestScrapeProcessesSamplesEachPodAndMergesItsPodRecord(t *testing.T) {
 			t.Errorf("scrape at %s has no later completion bound: %s", scrape.At, scrape.CompletedAt)
 		}
 	}
-	if !a.Ended || a.FinalLog != "final-a.log" || a.Unstamped != 7 || !a.StartTime.IsZero() {
+	if !a.Ended || a.FinalLog != "final-a.log" || !a.StartTime.IsZero() {
 		t.Errorf("pod A's record did not take its -pods edges: %+v", a)
 	}
 	b := recs[1]

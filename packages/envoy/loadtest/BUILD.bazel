@@ -1900,7 +1900,6 @@ go_test(
     deps = [
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/asof",
-        "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -1952,7 +1951,6 @@ go_test(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
-        "//packages/envoy/internal/dispatch/bootwork",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/events",
@@ -2199,7 +2197,6 @@ go_test(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
-        "//packages/envoy/internal/dispatch/bootwork",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphcensus",
@@ -3611,7 +3608,6 @@ go_test(
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/legion",
-        "//packages/envoy/internal/dispatch/legion/metrics",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
@@ -3943,7 +3939,6 @@ go_test_part(
 # gazelle:exclude background_reconcile_test.go
 # gazelle:exclude background_report_test.go
 # gazelle:exclude background_test.go
-# gazelle:exclude background_workflow_test.go
 # gazelle:exclude cilane_read_test.go
 # gazelle:exclude fleet_peers_test.go
 # gazelle:exclude locksampler_test.go
@@ -3966,7 +3961,6 @@ go_test(
         "background_reconcile_test.go",
         "background_report_test.go",
         "background_test.go",
-        "background_workflow_test.go",
         "cilane_read_test.go",
         "copy_test_target_test.go",
         "credential_file_test.go",
@@ -4017,7 +4011,6 @@ go_test(
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/gosource",
         "//packages/envoy/internal/logging",

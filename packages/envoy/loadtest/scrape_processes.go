@@ -21,14 +21,13 @@ type podEntry struct {
 	StartTime time.Time `json:"start_time,omitempty"`
 	Ended     bool      `json:"ended,omitempty"`
 	FinalLog  string    `json:"final_log,omitempty"`
-	Unstamped int64     `json:"unstamped,omitempty"`
 }
 
 func runScrapeProcesses(args []string) error {
 	fs := newCommandFlagSet("scrape-processes", "", "")
 	targets := fs.String("targets", "", "the headless Service host:port of the Dispatch pods, dispatch-pods.<ns>.svc:<metrics port> (required)")
 	interval := fs.Duration("interval", judgeScrapeInterval, "how often each address is scraped")
-	pods := fs.String("pods", "", "cluster.sh's JSON record of each Dispatch pod it saw (an array of {pod, address, start_time, ended, final_log, unstamped}, the address the pod's when its log was first followed)")
+	pods := fs.String("pods", "", "cluster.sh's JSON record of each Dispatch pod it saw (an array of {pod, address, start_time, ended, final_log}, the address the pod's when its log was first followed)")
 	meta := fs.String("meta", "", "the run's meta.json, whose window_start and window_end loadgen run writes before its window opens: the newest scrape of each address completed at or before each of them is kept whole, the counts the judge's window starts from and the counts at its end (required)")
 	out := fs.String("out", "", "where envoy-processes.jsonl is written (required)")
 	fs.Usage = func() {
@@ -253,13 +252,13 @@ func (s *processScraper) writeRecords(out string, pods []podEntry) error {
 		for i, scrapes := range scrapesByPod(held, s.scrapes[addr]) {
 			pod := held[i]
 			recs = append(recs, judgeProcessRecord{Address: addr, Pod: pod.Pod, StartTime: pod.StartTime, Ended: pod.Ended,
-				Unstamped: pod.Unstamped, FinalLog: pod.FinalLog, Scrapes: scrapes})
+				FinalLog: pod.FinalLog, Scrapes: scrapes})
 		}
 	}
 	for _, pod := range pods {
 		if !s.seen[pod.Address] {
 			recs = append(recs, judgeProcessRecord{Address: pod.Address, Pod: pod.Pod, StartTime: pod.StartTime, Ended: pod.Ended,
-				Unstamped: pod.Unstamped, FinalLog: pod.FinalLog, Scrapes: []processScrape{}})
+				FinalLog: pod.FinalLog, Scrapes: []processScrape{}})
 		}
 	}
 	enc := json.NewEncoder(f)

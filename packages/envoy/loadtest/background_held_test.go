@@ -30,8 +30,10 @@ import (
 // (delivery.MergeGroupCancelEvents, cancel.Reopened): started again on the same stream and
 // database, the server's own intake leaves exactly that many events open. Among those deliveries:
 // two of one key, one in its repository's other case, one whose earlier event failed (the intake
-// opens it again) and one whose earlier event was cancelled (it does not), each for both workflows
-// of the repository's entries; and, opening none, one of a repository no entry names, one whose
+// opens it again), one whose earlier event was cancelled (it does not), one issued with its
+// handed-off event (it does not) and two of one key of which only the later was issued after its
+// handed-off event (it opens that one again), each for both workflows of the repository's entries;
+// and, opening none, one of a repository no entry names, one whose
 // subject names another repository than its payload, one of an action and one of a ref the cancel
 // does not act on. A delivery the intake acknowledged before it stopped is an open event, not a
 // held one. Without the intake's consumer the count is unmeasured, naming it; with no entry it is
@@ -50,7 +52,7 @@ func TestTheMergeGroupCancelCountsWhatTheStoppedIntakeOpens(t *testing.T) {
 	}
 	queue := cancel.QueueRefPrefix + "main/pr-1-" + strings.Repeat("a", 40)
 	var last uint64
-	publish := func(subjectOwner, subjectRepo, repo, key, action, ref string) {
+	publishIssued := func(issued time.Time, subjectOwner, subjectRepo, repo, key, action, ref string) {
 		t.Helper()
 		payload, err := json.Marshal(map[string]any{"kind": "merge_group", "repo": repo, "action": action, "head_ref": ref,
 			"head_sha": strings.Repeat("b", 40), "base_ref": "refs/heads/main", "base_sha": strings.Repeat("c", 40)})
@@ -59,7 +61,7 @@ func TestTheMergeGroupCancelCountsWhatTheStoppedIntakeOpens(t *testing.T) {
 		}
 		subject := contracts.GithubSubject(subjectOwner, subjectRepo, "merge_group")
 		data, err := json.Marshal(contracts.Envelope{EventID: "event-" + key + "-" + time.Now().Format(time.RFC3339Nano), Source: "github", SourceEventID: "guid-" + key,
-			DedupeKey: "github." + key, Topic: subject, IssuedAt: time.Now().UnixMilli(), Payload: string(payload)})
+			DedupeKey: "github." + key, Topic: subject, IssuedAt: issued.UnixMilli(), Payload: string(payload)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -69,6 +71,10 @@ func TestTheMergeGroupCancelCountsWhatTheStoppedIntakeOpens(t *testing.T) {
 		}
 		last = ack.Sequence
 	}
+	publish := func(subjectOwner, subjectRepo, repo, key, action, ref string) {
+		t.Helper()
+		publishIssued(time.Now(), subjectOwner, subjectRepo, repo, key, action, ref)
+	}
 	intakes := startableDeliveryIntakes(t, c, cancels)
 
 	stop := intakes()
@@ -76,9 +82,11 @@ func TestTheMergeGroupCancelCountsWhatTheStoppedIntakeOpens(t *testing.T) {
 	publish("acme", "app", "acme/app", "taken", "checks_requested", queue)
 	awaitDeliveryIntakeIdle(t, c, last)
 	stop()
-	for key, outcome := range map[string]cancel.Outcome{"failed": cancel.OutcomeFailed, "cancelled": cancel.OutcomeCancelled} {
+	decided := time.Now().Add(-time.Minute).Truncate(time.Millisecond)
+	for key, outcome := range map[string]cancel.Outcome{"failed": cancel.OutcomeFailed, "cancelled": cancel.OutcomeCancelled,
+		"handed-off": cancel.OutcomeHandedOff, "handed-off-again": cancel.OutcomeHandedOff} {
 		if _, err := cancel.RecordEvent(ctx, c.database.Pool, cancel.Delivery{Key: "github." + key, GUID: "guid-" + key, Repo: "acme/app", Workflow: "ci.yaml",
-			Action: cancel.ChecksRequested, HeadRef: queue, HeadSHA: strings.Repeat("b", 40), IssuedAt: time.Now()}, time.Now()); err != nil {
+			Action: cancel.ChecksRequested, HeadRef: queue, HeadSHA: strings.Repeat("b", 40), IssuedAt: decided}, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		c.exec(t, `update merge_group_cancel_events set decided_at = now(), outcome = $2 where delivery_key = $1`, "github."+key, string(outcome))
@@ -88,18 +96,21 @@ func TestTheMergeGroupCancelCountsWhatTheStoppedIntakeOpens(t *testing.T) {
 	publish("Acme", "App", "Acme/App", "two", "destroyed", queue)
 	publish("acme", "app", "acme/app", "failed", "checks_requested", queue)
 	publish("acme", "app", "acme/app", "cancelled", "checks_requested", queue)
+	publishIssued(decided, "acme", "app", "acme/app", "handed-off", "checks_requested", queue)
+	publishIssued(decided, "acme", "app", "acme/app", "handed-off-again", "checks_requested", queue)
+	publish("acme", "app", "acme/app", "handed-off-again", "checks_requested", queue)
 	publish("other", "repo", "other/repo", "elsewhere", "checks_requested", queue)
 	publish("other", "repo", "acme/app", "crossed", "checks_requested", queue)
 	publish("acme", "app", "acme/app", "unacted", "opened", queue)
 	publish("acme", "app", "acme/app", "branch", "checks_requested", "refs/heads/main")
 
 	held, err := heldMergeGroupEvents(ctx, conn, c.js, cancels)
-	if err != nil || held.unmeasured != "" || held.owed != 9 {
-		t.Errorf("the merge-group cancel's count with the intake stopped is %+v, %v, want 9: the 2 open events of the delivery it took, "+
-			"and 2 each of one, two and failed and 1 of cancelled it holds", held, err)
+	if err != nil || held.unmeasured != "" || held.owed != 12 {
+		t.Errorf("the merge-group cancel's count with the intake stopped is %+v, %v, want 12: the 2 open events of the delivery it took, "+
+			"2 each of one, two, failed and handed-off-again, and 1 each of cancelled and handed-off it holds", held, err)
 	}
-	if !strings.Contains(held.where, "of the 9 merge_group deliveries") {
-		t.Errorf("the held count says %q, want it to name the 9 deliveries held past the effective ack floor", held.where)
+	if !strings.Contains(held.where, "of the 12 merge_group deliveries") {
+		t.Errorf("the held count says %q, want it to name the 12 deliveries held past the effective ack floor", held.where)
 	}
 	stop = intakes()
 	awaitDeliveryIntakeIdle(t, c, last)

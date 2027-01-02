@@ -15,7 +15,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 const (
@@ -57,7 +56,7 @@ func dayOfUploads(t *testing.T) targetCopy {
 func TestTheReplaySendsEachKindOfTheDaysUploads(t *testing.T) {
 	t.Parallel()
 	c := dayOfUploads(t)
-	form, err := versions.ReadForm(context.Background(), c.database.Pool)
+	form, err := versionForm(context.Background(), c.database.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}

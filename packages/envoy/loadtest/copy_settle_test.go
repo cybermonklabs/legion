@@ -12,11 +12,11 @@ import (
 )
 
 // TestTheCopySettlesWhatTheServersPassesWouldWrite copies at multiple 3 a source with a retired
-// document, replaced issue versions that the keyword pass narrowed, and Legion facts of another
-// build. Then it takes from the copy the display trees and the version counts, has the server's own
-// passes write them again, and compares: they are the same rows, byte for byte. The keyword pass
-// finds nothing to narrow, a narrowed row reads back as its whole vector, no retired document is
-// owed again, and the cursors and the facts' build are the copy's.
+// document and replaced issue versions that the keyword pass narrowed. Then it takes from the copy
+// the display trees and the version counts, has the server's own passes write them again, and
+// compares: they are the same rows, byte for byte. The keyword pass finds nothing to narrow, a
+// narrowed row reads back as its whole vector, no retired document is owed again, and the
+// suggestion outcome sweep's cursor stands at the copy's newest event.
 func TestTheCopySettlesWhatTheServersPassesWouldWrite(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -50,9 +50,7 @@ func TestTheCopySettlesWhatTheServersPassesWouldWrite(t *testing.T) {
 		select a.id, v.number + g, '# Part ' || g || e'\n\nIt waits for SET-2.', '', v.authors
 		from artifacts a join artifact_versions v on v.artifact_id = a.id and v.number = 1, generate_series(1, 3) g where a.issue_key = 'SET-2' and a.is_primary`)
 	exec(`insert into artifact_retirements (artifact_id, versions_through) select id, 4 from artifacts where issue_key = 'SET-2' and is_primary`)
-	exec(`insert into issue_facts (project_key, issue_key, written_build) select project_key, key, repeat('a', 40) from issues`)
-	exec(`insert into issue_facts_computed (project_key, computed_at, computed_rows, computed_build) values ('SET', now() - interval '1 day', 2, repeat('a', 40))`)
-	exec(`insert into issue_facts_cursor (name, position) values ('events', 1), ('legion_observations', 0)`)
+	exec(`update suggestion_outcome_cursor set event_id = 1`)
 	if err := runCopyKeywordFill(t, ctx, database); err != nil {
 		t.Fatalf("the source's keyword fill: %v", err)
 	}
@@ -64,9 +62,8 @@ func TestTheCopySettlesWhatTheServersPassesWouldWrite(t *testing.T) {
 		t.Fatal("the source holds no narrowed keyword row, so the test reads nothing")
 	}
 
-	const server = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
-		CopyID: "settle", Multiple: 3, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(), ServerCommit: server,
+		CopyID: "settle", Multiple: 3, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
 	}); err != nil {
 		t.Fatalf("copyDatabase: %v", err)
 	}
@@ -108,10 +105,7 @@ func TestTheCopySettlesWhatTheServersPassesWouldWrite(t *testing.T) {
 	if got := text(`select count(*) || ' retired, ' || count(*) filter (where ` + refs.RetiredOwedAgain + `) || ' owed again' from artifact_retirements r`); got != "3 retired, 0 owed again" {
 		t.Errorf("the copy holds %s, want 3 retired, 0 owed again", got)
 	}
-	if got := text(`select string_agg(distinct written_build, ',') || ' ' || (select string_agg(distinct computed_build, ',') from issue_facts_computed) from issue_facts`); got != server+" "+server {
-		t.Errorf("the builds of the copy's Legion facts are %s, want %s", got, server)
-	}
-	if got := text(`select (position = (select max(id) from events))::text from issue_facts_cursor where name = 'events'`); got != "true" {
-		t.Errorf("the Legion facts cursor stands at the copy's newest event: %s, want true", got)
+	if got := text(`select (event_id = (select max(id) from events))::text from suggestion_outcome_cursor`); got != "true" {
+		t.Errorf("the suggestion outcome sweep's cursor stands at the copy's newest event: %s, want true", got)
 	}
 }

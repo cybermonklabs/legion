@@ -33,6 +33,7 @@ cmd_failover() {
   private_projects_check failover
   public_projects_check failover "${OPT[public-projects]:-}" "$reuse" "$inst"
   file_search_fits failover "$(given_settings)" "$reuse"
+  reuse_unindexed_fits "$reuse"
   [ -n "${OPT[legion-sample]:-}" ] ||
     die "failover: --legion-sample FILE is required: its replay of production's day runs the Legion daemons' stand-in on that day's whole read lines"
   valid commit "${OPT[harness-commit]:-}" ||

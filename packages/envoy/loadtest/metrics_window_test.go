@@ -13,21 +13,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
-func TestUnstampedCountsSurviveUnusableScrapes(t *testing.T) {
+func TestTheWindowsUnstampedCountIsMeasuredWhereTheWindowIs(t *testing.T) {
 	t.Parallel()
+	const unstampedOf = 2
 	series := func(n int) map[string]float64 {
 		d := map[string]float64{}
-		histObs(d, liveDeliveryMetric, map[string]string{"path": string(events.DeliveredSocket)}, slices.Repeat([]float64{0.1}, n)...)
+		socket := map[string]string{"path": string(events.DeliveredSocket)}
+		histObs(d, liveDeliveryMetric, socket, slices.Repeat([]float64{0.1}, n)...)
+		d[metricKey(events.LiveDeliveryUnstampedMetric, socket)] = float64(unstampedOf * n)
 		return d
 	}
 	scrape := func(intervals int, n int) processScrape {
 		at := winStart.Add(time.Duration(intervals) * judgeScrapeInterval)
 		return processScrape{At: at, CompletedAt: at, Series: series(n)}
 	}
-	const unstampedLog = "msg=\"dispatch: live delivery unstamped\" total=2\nmsg=\"dispatch: live delivery unstamped\" total=7\n"
+	const otherLines = "msg=\"dispatch: roles\" roles=all shared=32 rooms=4 connections=87\n"
 	finalLog := func(complete bool) string {
 		var b strings.Builder
-		b.WriteString(unstampedLog)
+		b.WriteString(otherLines)
 		final := series(40)
 		for key, value := range final {
 			fmt.Fprintf(&b, "msg=%q\n", fmt.Sprintf("dispatch: final metrics %s %g", key, value))
@@ -52,21 +55,21 @@ func TestUnstampedCountsSurviveUnusableScrapes(t *testing.T) {
 		byScrape   bool
 	}{
 		{name: "record without scrapes", unmeasured: true},
-		{name: "log without scrapes", log: unstampedLog, unmeasured: true},
+		{name: "log without scrapes", log: otherLines, unmeasured: true},
 		{name: "complete final without scrapes", record: judgeProcessRecord{Ended: true}, log: completeLog, unmeasured: true},
 		{name: "no baseline", record: judgeProcessRecord{Ended: true, Scrapes: []processScrape{scrape(1, 40)}}, log: completeLog, unmeasured: true},
 		{name: "stale baseline", record: judgeProcessRecord{Ended: true, Scrapes: []processScrape{scrape(-3, 10), scrape(1, 40)}}, log: completeLog, unmeasured: true},
 		{name: "incomplete final", record: judgeProcessRecord{Ended: true, Scrapes: []processScrape{scrape(0, 10), scrape(1, 20)}}, log: incompleteLog, wantCount: 30, unmeasured: true},
 		{name: "missing final", record: judgeProcessRecord{Ended: true, Scrapes: []processScrape{scrape(0, 10), scrape(1, 20)}}, wantCount: 10, unmeasured: true},
 		{name: "missing final, scraped after the drain", record: judgeProcessRecord{Ended: true, Scrapes: drained}, wantCount: 30, byScrape: true},
-		{name: "a log with no final, scraped after the drain", record: judgeProcessRecord{Ended: true, Scrapes: drained}, log: unstampedLog, wantCount: 30, byScrape: true},
-		{name: "a process still up whose log has no final, scraped after the drain", record: judgeProcessRecord{Scrapes: drained}, log: unstampedLog, wantCount: 30, byScrape: true},
-		{name: "a process still up whose log has no final, last scraped in the drain", record: judgeProcessRecord{Scrapes: before}, log: unstampedLog, wantCount: 30, unmeasured: true},
+		{name: "a log with no final, scraped after the drain", record: judgeProcessRecord{Ended: true, Scrapes: drained}, log: otherLines, wantCount: 30, byScrape: true},
+		{name: "a process still up whose log has no final, scraped after the drain", record: judgeProcessRecord{Scrapes: drained}, log: otherLines, wantCount: 30, byScrape: true},
+		{name: "a process still up whose log has no final, last scraped in the drain", record: judgeProcessRecord{Scrapes: before}, log: otherLines, wantCount: 30, unmeasured: true},
 		{name: "incomplete final, scraped after the drain", record: judgeProcessRecord{Ended: true, Scrapes: drained}, log: incompleteLog, wantCount: 30, byScrape: true},
 		{name: "missing final, last scraped in the drain", record: judgeProcessRecord{Ended: true, Scrapes: before}, wantCount: 30, unmeasured: true},
 		{name: "lost scrape", record: judgeProcessRecord{Scrapes: []processScrape{scrape(0, 10), scrape(3, 40)}}, wantCount: 30, unmeasured: true},
 		{name: "late first scrape", record: judgeProcessRecord{StartTime: winStart.Add(judgeScrapeInterval), Scrapes: []processScrape{scrape(4, 40)}}, wantCount: 40, unmeasured: true},
-		{name: "counter reset", record: judgeProcessRecord{Scrapes: []processScrape{scrape(0, 10), scrape(1, 20), scrape(2, 5), scrape(3, 8)}}, log: unstampedLog, wantCount: 10, unmeasured: true},
+		{name: "counter reset", record: judgeProcessRecord{Scrapes: []processScrape{scrape(0, 10), scrape(1, 20), scrape(2, 5), scrape(3, 8)}}, log: otherLines, wantCount: 10, unmeasured: true},
 		{name: "measured record", record: judgeProcessRecord{Scrapes: []processScrape{scrape(0, 10), scrape(1, 40)}}, wantCount: 30},
 		{name: "measured log", record: judgeProcessRecord{Ended: true, Scrapes: []processScrape{scrape(0, 10), scrape(1, 20)}}, log: completeLog, wantCount: 30},
 	} {
@@ -79,19 +82,19 @@ func TestUnstampedCountsSurviveUnusableScrapes(t *testing.T) {
 				t.Run(name, func(t *testing.T) {
 					dir := t.TempDir()
 					r := c.record
-					r.Address, r.Unstamped = "10.0.0.1:8080", 7
+					r.Address = "10.0.0.1:8080"
 					if c.log != "" {
-						r.FinalLog, r.Unstamped = "process.log", 99
+						r.FinalLog = "process.log"
 						if err := os.WriteFile(filepath.Join(dir, r.FinalLog), []byte(c.log), 0o600); err != nil {
 							t.Fatal(err)
 						}
 					}
 					records := []judgeProcessRecord{r}
-					wantUnstamped, wantCount := int64(7), c.wantCount
+					wantCount := c.wantCount
 					if withOther {
-						records = append(records, judgeProcessRecord{Address: "10.0.0.2:8080", Unstamped: 3,
+						records = append(records, judgeProcessRecord{Address: "10.0.0.2:8080",
 							Scrapes: []processScrape{scrape(0, 3), scrape(1, 8)}})
-						wantUnstamped, wantCount = 10, wantCount+5
+						wantCount += 5
 					}
 					var encoded strings.Builder
 					enc := json.NewEncoder(&encoded)
@@ -108,9 +111,6 @@ func TestUnstampedCountsSurviveUnusableScrapes(t *testing.T) {
 						t.Fatal(err)
 					}
 					window := sampleWindow(winStart, windowEnd, procs, judgeScrapeInterval)
-					if window.Unstamped != wantUnstamped {
-						t.Errorf("the window counts %d unstamped deliveries, want %d", window.Unstamped, wantUnstamped)
-					}
 					if window.Unmeasured != c.unmeasured {
 						t.Errorf("window unmeasured = %t (%s), want %t", window.Unmeasured, window.Reason, c.unmeasured)
 					}
@@ -118,8 +118,12 @@ func TestUnstampedCountsSurviveUnusableScrapes(t *testing.T) {
 						t.Errorf("the histogram counts %g deliveries, want %g", h.Count, wantCount)
 					}
 					measures := runJudgeMeasures(judgeInput{Window: window})
-					if m := measureByID(t, measures, measureLiveUnstamped); m.Value == nil || *m.Value != float64(wantUnstamped) || m.State != measurePass || m.Gated {
-						t.Errorf("live.unstamped is %+v, want an ungated count of %d", m, wantUnstamped)
+					m := measureByID(t, measures, measureLiveUnstamped)
+					if c.unmeasured && (m.State != measureUnmeasured || m.Value != nil || m.Gated) {
+						t.Errorf("live.unstamped is %+v, want it ungated and unmeasured", m)
+					}
+					if !c.unmeasured && (m.Value == nil || *m.Value != unstampedOf*wantCount || m.State != measurePass || m.Gated) {
+						t.Errorf("live.unstamped is %+v, want an ungated count of %g", m, unstampedOf*wantCount)
 					}
 					named := slices.ContainsFunc(measures, func(m measure) bool {
 						return m.ID == measureLastScrapeAfterWindow+".10.0.0.1:8080" && *m.Value == finalScrapeDrain.Seconds() && strings.Contains(m.Reason, "10.0.0.1:8080")

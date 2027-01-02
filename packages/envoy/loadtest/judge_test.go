@@ -200,11 +200,12 @@ func TestFramesWithLostStampsAtTheWindowsEndFailTheLine(t *testing.T) {
 	afterDrain := map[string]float64{}
 	histObs(afterDrain, liveDeliveryMetric, socket, slices.Repeat([]float64{0.1}, 1000)...)
 	histObs(afterDrain, liveDeliveryMetric, socket, slices.Repeat([]float64{unstampedSecondsTest}, 60)...)
+	first[metricKey(events.LiveDeliveryUnstampedMetric, socket)], afterDrain[metricKey(events.LiveDeliveryUnstampedMetric, socket)] = 0, 60
 	atEnd := map[string]float64{}
 	histObs(atEnd, liveDeliveryMetric, socket, slices.Repeat([]float64{0.1}, 1000)...)
 
 	drained := sampleWindow(winStart, winStart.Add(judgeScrapeInterval), []dispatchProcess{{
-		Address: "10.0.0.1:8080", Unstamped: 60,
+		Address: "10.0.0.1:8080",
 		Scrapes: []processScrape{{At: winStart, CompletedAt: winStart, Series: first}, {At: winStart.Add(judgeScrapeInterval), CompletedAt: winStart.Add(judgeScrapeInterval), Series: afterDrain}},
 	}}, judgeScrapeInterval)
 	noDrain := sampleWindow(winStart, winStart.Add(judgeScrapeInterval), []dispatchProcess{{

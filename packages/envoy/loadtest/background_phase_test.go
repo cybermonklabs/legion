@@ -304,8 +304,6 @@ func TestStepOneDrainsEachLoopAndStopsNamingOneStillOwing(t *testing.T) {
 		t.Errorf("step 1 names a loop it drained, or one that owed nothing: %v", err)
 	}
 	c.exec(t, `update events set published_at = now()`)
-	c.exec(t, `insert into issue_facts_cursor (name, position) values ('events', (select max(id) from events))
-		on conflict (name) do update set position = excluded.position`)
 	c.exec(t, `delete from task_progress_owed`)
 	read = nil
 	drained, err = drainPhaseLoops(ctx, conn, js, drains, time.Minute, 50*time.Millisecond, reader, seen, wait)

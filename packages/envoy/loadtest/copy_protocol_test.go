@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
@@ -417,29 +416,35 @@ func TestH26PrivatePlanAndObservedRoleKeepTheirConsumerIdentity(t *testing.T) {
 	if current.State.Phase != legion.PhaseStep || !slices.Equal(current.State.Working(), []string{image}) {
 		t.Errorf("the board reads phase %q with %v working, want %q with %s", current.State.Phase, current.State.Working(), legion.PhaseStep, image)
 	}
-	population, err := metrics.ReadProject(ctx, database.Pool, copiedProject, time.Now().UTC())
+	observations, err := database.Pool.Query(ctx, `select field, value from legion_observations where project = $1 and issue_key = $2`, copiedProject, key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	observed := population.Issues[key]
-	if observed == nil {
-		t.Fatalf("the metrics population holds no issue %s", key)
+	observed := map[string]string{}
+	var field string
+	var value []byte
+	if _, err := pgx.ForEachRow(observations, []any{&field, &value}, func() error {
+		observed[field] = legion.JSONString(value)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
-	if observed.Tree != key {
-		t.Errorf("the copied tree names %q, want %s", observed.Tree, key)
+	if observed[legion.FieldTree] != key {
+		t.Errorf("the copied tree names %q, want %s", observed[legion.FieldTree], key)
 	}
-	phases, _ := population.Phases(observed)
-	if !slices.ContainsFunc(phases, func(span metrics.PhaseSpan) bool { return span.Phase == legion.PhaseStep && span.Role == image }) {
-		t.Errorf("the timeline of %s holds %+v, want a step span of role %s", key, phases, image)
+	if observed[legion.FieldPhase] != legion.PhaseStep || observed[legion.FieldStepRole] != image {
+		t.Errorf("the observations of %s hold %+v, want phase %s with step role %s", key, observed, legion.PhaseStep, image)
 	}
 
 	var barsRaw, idleRaw, growthRaw []byte
 	if err := database.Pool.QueryRow(ctx, `select bars, idle_by_role, growth from issue_facts where issue_key = $1`, key).Scan(&barsRaw, &idleRaw, &growthRaw); err != nil {
 		t.Fatal(err)
 	}
-	var bars map[string]metrics.BarPart
-	var idle map[string]float64
-	var growth metrics.Growth
+	var bars map[string]struct {
+		Hours    float64            `json:"hours"`
+		Segments map[string]float64 `json:"segments"`
+	}
+	var idle, growth map[string]float64
 	for _, held := range []struct {
 		raw []byte
 		out any
@@ -448,10 +453,11 @@ func TestH26PrivatePlanAndObservedRoleKeepTheirConsumerIdentity(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	grown := metrics.IssueFacts{Bars: bars, IdleByRole: idle}.Grown(growth, time.Hour)
-	if len(bars) != 2 || bars[image].Hours != 2 || bars["planner"].Hours != 3 ||
-		grown.Bars[image].Hours != 3 || grown.Bars[image].Segments.Idle != 2 || grown.IdleByRole[image] != 2 {
-		t.Errorf("the metric keys changed meaning: bars %s, idle %s, growth %s grow to %+v", barsRaw, idleRaw, growthRaw, grown)
+	wantIdle := map[string]float64{image: 1, "planner": 2}
+	wantGrowth := map[string]float64{"bars." + image + ".hours": 1, "bars." + image + ".segments.idle": 1, "idle_by_role." + image: 1}
+	if len(bars) != 2 || bars[image].Hours != 2 || bars[image].Segments["idle"] != 1 || bars["planner"].Hours != 3 ||
+		!maps.Equal(idle, wantIdle) || !maps.Equal(growth, wantGrowth) {
+		t.Errorf("the metric keys changed meaning: bars %s, idle %s, growth %s, want idle %v and growth %v", barsRaw, idleRaw, growthRaw, wantIdle, wantGrowth)
 	}
 
 	var stored []string

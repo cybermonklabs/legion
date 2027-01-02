@@ -201,7 +201,7 @@ func TestAQuoteIsWordsThatTheDocumentHolds(t *testing.T) {
 		if err != nil || quote == "" {
 			t.Fatalf("quote %d of the document is %q (%v), want words of it", at, quote, err)
 		}
-		if _, err := pmdoc.FindQuote(tree, quote, &first, nil); err != nil {
+		if _, err := pmdoc.FindQuote(tree, quote, &first); err != nil {
 			t.Errorf("the document holds no quote %q: %v", quote, err)
 		}
 	}

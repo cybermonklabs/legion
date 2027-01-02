@@ -37,9 +37,7 @@ func TestStepZeroDrainsEachLoopsOwedWorkWithinTheBoundItsFirstMinuteGives(t *tes
 	ctx := context.Background()
 	conn := openBackgroundConn(t, c)
 	settle := func(ctx context.Context) error {
-		_, err := c.database.Pool.Exec(ctx, `with published as (update events set published_at = now() where published_at is null)
-			insert into issue_facts_cursor (name, position) values ('events', (select coalesce(max(id), 0) from events))
-			on conflict (name) do update set position = excluded.position`)
+		_, err := c.database.Pool.Exec(ctx, `update events set published_at = now() where published_at is null`)
 		return err
 	}
 	if err := settle(ctx); err != nil {
@@ -116,7 +114,6 @@ func TestStepZeroDrainsEachLoopsOwedWorkWithinTheBoundItsFirstMinuteGives(t *tes
 		{Loop: "compaction sweep", Unit: "documents", OwedAtStart: 12, Read: 12, OwedDeleted: &one, OwedNoRow: &one, SetApartCount: 2,
 			SetApart:          sortedSetApart([]setApartRead{{ID: hidden, Answer: http.StatusNotFound, Project: "HID"}, {ID: gone, Answer: http.StatusGone, Project: "CMP"}}),
 			DrainStartSeconds: 100, AfterMinute: 0, RatePerSecond: 0.2, BoundSeconds: 200, WaitedSeconds: 150},
-		{Loop: "Legion facts", Unit: "input debts", OwedAtStart: 2, DrainStartSeconds: 95, AfterMinute: 0, RatePerSecond: 0.4, BoundSeconds: 120, WaitedSeconds: 100},
 	}
 	if debts = sortSetApart(debts); !reflect.DeepEqual(debts, want) || reads.Load() != 12 || listed.Load() != 1 {
 		t.Errorf("the wait recorded %+v after %d reads and %d reads of the projects the reader sees, want %+v after 12 and 1", debts, reads.Load(), listed.Load(), want)
