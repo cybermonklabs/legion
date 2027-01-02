@@ -148,7 +148,7 @@ test_binary_env() {
   for name; do test_env+=(-u "$name"); done
   # The Bun action supplies these to this launcher, not to the label's Go programs.
   test_env+=(-u LEGION_GO_RIG_CASE_CAP_TARGET -u LEGION_GO_RIG_CASE_CAPS
-    -u LEGION_GO_RIG_CASE_CAP_CHECK -u LEGION_GO_RIG_ADAPTER)
+    -u LEGION_GO_RIG_CASE_CAP_CHECK -u LEGION_GO_RIG_ADAPTER -u LEGION_GO_RIG_TESTSELECT)
   test_env+=(GO_TEST_WRAP=0)
 }
 
@@ -165,6 +165,8 @@ run_go_case() {
     LEGION_CASE_CAP_TARGET="$LEGION_GO_RIG_CASE_CAP_TARGET" \
     LEGION_CASE_CAPS="${LEGION_GO_RIG_CASE_CAPS:?missing Go caps declaration}" \
     LEGION_CASE_CAP_CHECK="${LEGION_GO_RIG_CASE_CAP_CHECK:?missing Go checker declaration}" \
+    LEGION_GO_TESTSELECT="${LEGION_GO_RIG_TESTSELECT:?missing Go selector declaration}" \
+    LEGION_GO_TARGET_ARG_COUNT=2 \
     "$rig_runfiles/_main/bazel/go/wrapper.sh" --native "${LEGION_GO_RIG_ADAPTER:?missing Go adapter}" \
     "$binary" -test.run "$pattern"
 }

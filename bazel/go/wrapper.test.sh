@@ -3,6 +3,7 @@ set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 wrapper=$script_dir/wrapper.sh
+export LEGION_GO_TESTSELECT="$PWD/${LEGION_GO_TESTSELECT:?Bazel sets the helper runfile}"
 work=$(mktemp -d "${TEST_TMPDIR:-/tmp}/wrapper.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
@@ -12,6 +13,7 @@ exec 3<>"$work/ready"
 export WRAPPER_TEST_WORK=$work
 cat > "$work/inner" <<'SH'
 #!/usr/bin/env bash
+[[ ${1:-} != -test.list ]] || exit 0
 printf '%s\n' "$TEST_TIMEOUT"
 printf '{"complete":true}\n' > "$LEGION_GO_CASE_RECORD"
 SH
@@ -35,6 +37,7 @@ exit "${WRAPPER_CHECK_STATUS:-0}"
 SH
 cat > "$work/late-inner" <<'SH'
 #!/usr/bin/env bash
+[[ ${1:-} != -test.list ]] || exit 0
 bash -c '
 sleep infinity &
 trap '\''printf "child-term\\n" > "$WRAPPER_TEST_WORK/child"; exit 0'\'' TERM
@@ -66,6 +69,7 @@ diff -r "$work/timeout-21/casecap" "$work/timeout-1/casecap"
 
 cat > "$work/race-env" <<'SH'
 #!/usr/bin/env bash
+[[ ${1:-} != -test.list ]] || exit 0
 printf '%s\n' "${GORACE:-}"
 printf '{"complete":true}\n' > "$LEGION_GO_CASE_RECORD"
 SH
@@ -142,11 +146,12 @@ while [ "$#" -gt 0 ]; do
   esac
   shift
 done
-case $filter in
-  '^TestFirst$') selected=1 ;;
-  '') selected=${FILTER_INNER_ALL:-0} ;;
-  *) selected=0 ;;
-esac
+selected=0
+if [[ -z $filter ]]; then
+  selected=${FILTER_INNER_ALL:-0}
+elif [[ TestFirst =~ $filter ]]; then
+  selected=1
+fi
 [[ -z $skip || ! TestFirst =~ $skip ]] || selected=0
 if [ "$selected" = 1 ]; then
   printf '{"case":"TestFirst","status":"pass","seconds":0}\n'
@@ -160,13 +165,13 @@ filter_wrapper() {
   mkdir "$outputs/casecap"
   env TEST_UNDECLARED_OUTPUTS_DIR="$outputs" TEST_TOTAL_SHARDS=0 TEST_TMPDIR="$work" \
     LEGION_GO_TARGET_ARG_COUNT=1 TESTBRIDGE_TEST_ONLY="$1" \
-    "$wrapper" --shard 1 3 "$work/filter-inner" -test.run='^TestFirst$' "${@:2}"
+    "$wrapper" --shard 0 3 "$work/filter-inner" -test.run='^TestFirst$' "${@:2}"
 }
 [[ $(filter_wrapper '') == shards=3 ]] || { echo 'declared Go args must not bypass sharding' >&2; exit 1; }
 [[ $(filter_wrapper '-^TestOmitted$,-^TestAlsoOmitted$') == shards=3 ]] || { echo 'Bazel exclusions must not bypass sharding' >&2; exit 1; }
-[[ $(filter_wrapper '^TestFirst$') == shards=0 ]] || { echo 'Bazel filter did not bypass sharding' >&2; exit 1; }
-[[ $(filter_wrapper '-^TestOmitted$,^TestFirst$') == shards=0 ]] || { echo 'Bazel inclusion after an exclusion did not bypass sharding' >&2; exit 1; }
-[[ $(filter_wrapper '' -test.count=2 -test.run '^TestFirst$') == shards=0 ]] || { echo 'caller Go filter did not bypass sharding' >&2; exit 1; }
+[[ $(filter_wrapper '^TestFirst$') == shards=3 ]] || { echo 'Bazel selection lost the shard' >&2; exit 1; }
+[[ $(filter_wrapper '-^TestOmitted$,^TestFirst$') == shards=3 ]] || { echo 'Bazel selection with an exclusion lost the shard' >&2; exit 1; }
+[[ $(filter_wrapper '' -test.count=2 -test.run '^TestFirst$') == shards=3 ]] || { echo 'caller Go selection lost the shard' >&2; exit 1; }
 if filter_wrapper '' '-test.run=^TestDoesNotExist$' >"$work/filter.out" 2>"$work/filter.err"; then
   echo 'an empty filtered selection passed' >&2
   exit 1
@@ -209,18 +214,18 @@ test_filter='^TestDoesNotExist$' unsharded_fails 'no tests matched filter ^TestD
 out=$(inner_all=1 unsharded_wrapper -test.skip '^TestOther$') || { echo 'an unsharded run whose -test.skip left a test failed' >&2; exit 1; }
 [[ $out == shards=0 ]]
 inner_all=1 unsharded_fails '-test.skip ^TestFirst$ skipped every test' -test.skip '^TestFirst$'
-unsharded_fails 'no tests matched filter ^TestFirst$ and -test.skip ^TestFirst$' -test.run '^TestFirst$' '-test.skip=^TestFirst$'
+unsharded_fails 'no tests matched filter ^TestFirst$' -test.run '^TestFirst$' '-test.skip=^TestFirst$'
 out=$(bazel_shards=3 inner_all=1 unsharded_wrapper -test.skip '^TestFirst$') || { echo 'a shard of shard_count whose tests -test.skip skips failed' >&2; exit 1; }
 [[ $out == shards=3 ]]
 out=$(inner_all=1 test_filter='-^TestOther$' unsharded_wrapper) || { echo 'an unsharded run whose skip-only --test_filter left a test failed' >&2; exit 1; }
 [[ $out == shards=0 ]]
-inner_all=1 test_filter='-^TestFirst$' unsharded_fails '--test_filter -^TestFirst$ skipped every test'
-inner_all=1 test_filter='-^TestFirst$' unsharded_fails '-test.skip ^TestFirst$ skipped every test' -test.skip '^TestFirst$'
-inner_all=1 test_filter='-^TestFirst$' unsharded_fails '--test_filter -^TestFirst$ skipped every test' '-test.run='
-test_filter='-^TestFirst$' unsharded_fails 'no tests matched filter ^TestFirst$ and --test_filter -^TestFirst$' -test.run '^TestFirst$'
+inner_all=1 test_filter='-^TestFirst$' unsharded_fails '-test.skip ^TestFirst$ skipped every test'
+inner_all=1 test_filter='-^TestFirst$' unsharded_fails '-test.skip ^(TestFirst)$ skipped every test' -test.skip '^TestFirst$'
+inner_all=1 test_filter='-^TestFirst$' unsharded_fails '-test.skip ^TestFirst$ skipped every test' '-test.run='
+test_filter='-^TestFirst$' unsharded_fails 'no tests matched filter ^TestFirst$' -test.run '^TestFirst$'
 out=$(bazel_shards=3 inner_all=1 test_filter='-^TestFirst$' unsharded_wrapper) || { echo 'a shard of shard_count whose tests a skip-only --test_filter skips failed' >&2; exit 1; }
 [[ $out == shards=3 ]]
-test_filter=',' unsharded_fails 'no tests matched filter ,'
+[[ $(test_filter=',' unsharded_wrapper) == shards=0 ]]
 
 cat >"$work/select-inner" <<'SH'
 #!/usr/bin/env bash
@@ -369,30 +374,29 @@ select_runs() {
   fi
 }
 own=("$work/select-inner" -test.paniconexit0 -test.run '^(TestMine)$')
-select_runs $'ran=TestMine\nskip=^(TestOther)$' 3 "${own[@]}" -test.run '^(TestMine|TestOther)$'
-grep -qxF "wrapper.sh: //fixture:go_test: of the tests that -test.run ^(TestMine|TestOther)\$ selects, the target's own -test.run ^(TestMine)\$ leaves out 1, which -test.skip leaves out too" "$work/select.err"
-select_runs '' 3 "${own[@]}" '-test.run=^TestOther$'
-grep -qxF "wrapper.sh: //fixture:go_test: the target's own selection holds none of the tests that -test.run ^TestOther\$ selects, so no test ran" "$work/select.err"
+select_runs $'ran=TestMine\nskip=' 3 "${own[@]}" -test.run '^(TestMine|TestOther)$'
+select_runs $'ran=\nskip=' 3 "${own[@]}" '-test.run=^TestOther$'
+grep -Fq 'filter have no tests in common' "$work/select.err"
 if select_wrapper 3 "${own[@]}" -test.run '^TestNothing$' >"$work/select.out" 2>"$work/select.err"; then
   echo 'a caller -test.run that selects no test of the binary passed' >&2
   exit 1
 fi
 grep -qxF 'wrapper.sh: //fixture:go_test: no tests matched filter ^TestNothing$' "$work/select.err"
-select_runs $'ran=TestMine\nskip=^(TestOther)$' 3 "${own[@]}" -test.run '^(TestMine|TestOther)$/sub'
-select_runs $'ran=TestMine\nskip=^(TestOther)$' 3 "${own[@]}" -test.run '^(TestMine|TestOther)$' -- -test.skip '^(TestMine)$'
-select_runs $'ran=TestMine\nskip=^(TestOther)$' 1 --tagged "$work/tagged-tests" fixture . "$work/select-inner" -test.paniconexit0 -test.run '^(TestMine|TestOther)$'
+select_runs $'ran=TestMine\nskip=' 3 "${own[@]}" -test.run '^(TestMine|TestOther)$/sub'
+select_runs $'ran=TestMine\nskip=' 3 "${own[@]}" -test.run '^(TestMine|TestOther)$' -- -test.skip '^(TestMine)$'
+select_runs $'ran=TestMine\nskip=' 1 --tagged "$work/tagged-tests" fixture . "$work/select-inner" -test.paniconexit0 -test.run '^(TestMine|TestOther)$'
 both=("$work/select-inner" -test.paniconexit0 -test.run '^(TestMine|TestOther)$')
-select_runs $'ran=TestMine\nskip=^(TestThird|TestOther)$' 3 "${both[@]}" -test.run Test -test.skip '^(TestOther)$'
-select_filter='-^TestOther$' select_runs $'ran=TestMine\nskip=^(TestThird|TestOther)$' 3 "${both[@]}" -test.run Test
+select_runs $'ran=TestMine\nskip=^(TestOther)$' 3 "${both[@]}" -test.run Test -test.skip '^(TestOther)$'
+select_filter='-^TestOther$' select_runs $'ran=TestMine\nskip=^TestOther$' 3 "${both[@]}" -test.run Test
 skips=("$work/select-inner" -test.paniconexit0 -test.skip '^(TestThird)$')
-select_runs $'ran=TestMine\nskip=^(TestThird|TestOther)$' 3 "${skips[@]}" -test.skip '^(TestOther)$'
-select_runs '' 3 "${skips[@]}" -test.run '^(TestThird)$'
+select_runs $'ran=TestMine\nskip=^(TestOther|TestThird)$' 3 "${skips[@]}" -test.skip '^(TestOther)$'
+select_runs $'ran=\nskip=^(TestThird)$' 3 "${skips[@]}" -test.run '^(TestThird)$'
 select_runs $'ran=TestOther\nskip=' 1 "$work/select-inner" -test.paniconexit0 -test.run '^TestOther$'
 select_filter='^TestMine$' select_runs $'ran=TestMine\nskip=' 3 "${both[@]}"
-select_filter='^(TestMine|TestOther)$' select_runs $'ran=TestMine\nskip=^(TestOther)$' 3 "${own[@]}"
-select_filter='^TestOther$' select_runs '' 3 "${own[@]}"
-grep -qxF "wrapper.sh: //fixture:go_test: the target's own selection holds none of the tests that --test_filter ^TestOther\$ selects, so no test ran" "$work/select.err"
-select_filter='-^TestOther$' select_runs $'ran=TestMine\nskip=^(TestThird|TestOther)$' 3 "${skips[@]}"
+select_filter='^(TestMine|TestOther)$' select_runs $'ran=TestMine\nskip=' 3 "${own[@]}"
+select_filter='^TestOther$' select_runs $'ran=\nskip=' 3 "${own[@]}"
+grep -Fq 'filter have no tests in common' "$work/select.err"
+select_filter='-^TestOther$' select_runs $'ran=TestMine\nskip=^(TestOther|TestThird)$' 3 "${skips[@]}"
 if select_filter='^TestNothing$' select_wrapper 3 "${own[@]}" >"$work/select.out" 2>"$work/select.err"; then
   echo 'a --test_filter that selects no test of the binary passed' >&2
   exit 1
@@ -464,7 +468,7 @@ unknown_on_all_shards() {
 }
 observe_bare_listing() {
   SELECT_BARE_NOISE=TestNotDeclared observe 1 0 "$work/select-inner" -test.run '^TestNotDeclared$' &&
-    grep -Fq 'no tests matched filter' "$work/select.err"
+    grep -Fq 'no tests matched filter' "$work/select.err" && [[ ! -s $work/select.out ]]
 }
 observe_unicode() {
   SELECT_UNDERSCORE=1 LC_ALL=C observe_run TestWith_Space 2 "$work/select-inner" \
@@ -491,7 +495,7 @@ select_filter='-,-^TestOther$' selection_row bare-bazel-exclusion observe 1 0 \
   "$work/select-inner" -test.skip '^TestThird$'
 selection_row empty-run-projection observe_run TestMine 3 "${own[@]}" --test.run=
 selection_row empty-parent-projection observe_run TestMine 3 "${own[@]}" --test.run '/^sub$'
-selection_row target-child-preserved observe_children '' 2 "${nested[@]}" --test.run '^TestMine$/^right$'
+selection_row incompatible-literal-child-refused observe 2 2 "${nested[@]}" --test.run '^TestMine$/^right$'
 selection_row subtest-skip-keeps-parent observe_children right 2 "${nested_skip[@]}" -test.run '^TestMine$/^right$'
 selection_row whole-parent-skip-beats-partial-skip observe_run 'TestOther TestThird' \
   2 "${nested_skip[@]}" -test.skip '^TestMine$'
@@ -503,13 +507,12 @@ empty_skip_preserves_order() {
 }
 selection_row empty-caller-skip-preserves-alternative-order empty_skip_preserves_order
 list_ignores_noise() {
-  SELECT_LIST_NOISE='TestOther is setup output' observe_run TestMine 3 "${own[@]}" -test.run '.*' &&
-    grep -qxF 'skip=^(TestOther|TestThird)$' "$work/select.out"
+  SELECT_LIST_NOISE='TestOther is setup output' observe_run TestMine 3 "${own[@]}" -test.run '.*'
 }
 selection_row listing-ignores-setup-output list_ignores_noise
 selection_row stop-at-target-terminator observe_run TestMine 4 "${own[@]}" -- -test.run '^TestOther$'
 selection_row stop-at-caller-positional observe_run TestMine 3 "${own[@]}" positional -test.run '^TestOther$'
-selection_row add-skip-before-positional observe_run TestMine 3 "${own[@]}" \
+selection_row preserve-intersection-before-positional observe_run TestMine 3 "${own[@]}" \
   -test.run '^(TestMine|TestOther)$' positional
 selection_row consume-terminator-shaped-value observe_run TestMine 3 "${own[@]}" \
   -test.run '^(TestMine|TestOther)$' -test.outputdir --
@@ -550,8 +553,11 @@ selection_row literal-child-within-owned-prefix observe_children left \
   2 "$work/select-inner" -test.run '^TestMine$/^le' -test.run '^TestMine$/^left$'
 selection_row per-parent-child-alternatives observe_run 'TestMine TestOther' \
   2 "$work/select-inner" -test.run '^TestMine$/^left$|^TestOther$/^right$' -test.run '^Test(Mine|Other)$'
-selection_row merged-skips-keep-parent observe_children '' \
-  2 "$work/select-inner" -test.skip '^TestMine$/^left$|^TestMine$' -test.skip '^TestThird$'
+merged_skips_keep_parent() {
+  observe_children right 2 "$work/select-inner" -test.skip '^TestMine$/^left$|^TestMine$' -test.skip '^TestThird$' &&
+    grep -qxF 'ran=TestMine TestOther' "$work/select.out"
+}
+selection_row merged-skips-keep-parent merged_skips_keep_parent
 selection_row invalid-skips-cannot-cancel observe 1 \
   2 "$work/select-inner" -test.skip '[' -test.skip ']'
 selection_row observed-foreign-case-rejected observe_foreign

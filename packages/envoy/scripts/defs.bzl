@@ -86,7 +86,7 @@ build the same app twice on every change to it.
 load("@rules_go//go:def.bzl", "go_test_binary")
 load("//bazel/go:defs.bzl", "anchored", "go_case_cap")
 load("//bazel/go:services.bzl", "go_program_inherit")
-load("//bazel/go:test_pipeline.bzl", "part_of")
+load("//bazel/go:test_pipeline.bzl", "part_of", "validate_owned_args")
 load("//bazel/sh:defs.bzl", "harness_test", "service_runner_test")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes")
 load(
@@ -276,6 +276,7 @@ def _scenario(
         tools = [],
         **kwargs):
     """One scenario target, as dispatch_build_test documents its arguments."""
+    validate_owned_args(name, args)
     if (tag == None) == (test == None):
         fail("%s: give tag (the tag's tests) or test (one named test), exactly one" % name)
     if not builds and not base:

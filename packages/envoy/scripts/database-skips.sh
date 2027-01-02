@@ -96,7 +96,7 @@ while [ $# -gt 0 ]; do
       shift 2
       ;;
     --selected|--excluded)
-      [ -n "${2:-}" ] && [ -s "$2" ] || usage "$1 needs a nonempty file of test names"
+      [ -n "${2:-}" ] && [ -f "$2" ] && [ -r "$2" ] || usage "$1 needs a readable file of test names"
       if [ "$1" = --selected ]; then
         sort -u "$2" >"$work/selected"
         selected=yes

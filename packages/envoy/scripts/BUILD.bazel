@@ -1135,7 +1135,10 @@ tool_harness_test(
     name = "required_cases_check_test",
     size = "small",
     src = "required-cases-check.test.sh",
-    args = ["$(rootpath //bazel/go:test2json)"],
+    args = [
+        "$(rootpath //bazel/go:test2json)",
+        "$(rootpath //bazel/go/testselect)",
+    ],
     data = [
         "api-no-database-skips.sh",
         "database-skips.sh",
@@ -1144,6 +1147,7 @@ tool_harness_test(
         ":pinned_jq",
         "//bazel/go:test2json",
         "//bazel/go:wrapper.sh",
+        "//bazel/go/testselect",
     ],
     tools = ["jq"],
 )

@@ -1,0 +1,451 @@
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"regexp/syntax"
+	"slices"
+	"strings"
+)
+
+const noMatch = "a^"
+
+func main() {
+	if err := command(os.Args[1:]); err != nil {
+		var conflict *intersectionError
+		var target string
+		if len(os.Args) > 2 {
+			target = os.Args[2] + ": "
+		}
+		fmt.Fprintf(os.Stderr, "wrapper.sh: %s%s\n", target, err)
+		if errors.As(err, &conflict) {
+			os.Exit(2)
+		}
+		os.Exit(1)
+	}
+}
+
+func command(args []string) error {
+	switch {
+	case len(args) == 5 && args[0] == "names":
+		listed, err := readNames(args[2])
+		if err != nil {
+			return err
+		}
+		noise, err := readNames(args[3])
+		if err != nil {
+			return err
+		}
+		topLevel := regexp.MustCompile(`^(?:Test|Fuzz|Example)[_\pL\p{Nd}]*$`)
+		printedByTestMain := nameSet(noise)
+		return writeNames(args[4], slices.DeleteFunc(listed, func(line string) bool {
+			return !topLevel.MatchString(line) || printedByTestMain(line)
+		}))
+	case len(args) == 11 && args[0] == "plan":
+		dir := args[2]
+		declared, err := readNames(args[3])
+		if err != nil {
+			return err
+		}
+		shard, err := readNames(args[4])
+		if err != nil {
+			return err
+		}
+		plan, err := selectTests(declared, shard, args[5:])
+		if err != nil {
+			return err
+		}
+		if err := writeNames(filepath.Join(dir, "selected"), plan.selected); err != nil {
+			return err
+		}
+		if err := writeNames(filepath.Join(dir, "required"), plan.required); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(dir, "run"), []byte(plan.run), 0600); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(dir, "skip"), []byte(plan.skip), 0600); err != nil {
+			return err
+		}
+		_, err = fmt.Println(plan.disjoint)
+		return err
+	case len(args) == 5 && args[0] == "verify":
+		planned, err := readNames(args[2])
+		if err != nil {
+			return err
+		}
+		return verifyRecord(planned, args[3], args[4])
+	default:
+		return fmt.Errorf("invalid test-selection helper arguments")
+	}
+}
+
+func readNames(path string) ([]string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	text := strings.TrimSuffix(string(data), "\n")
+	if text == "" {
+		return nil, nil
+	}
+	return strings.Split(text, "\n"), nil
+}
+
+func writeNames(path string, names []string) error {
+	var text string
+	if len(names) != 0 {
+		text = strings.Join(names, "\n") + "\n"
+	}
+	return os.WriteFile(path, []byte(text), 0600)
+}
+
+func nameSet(names []string) func(string) bool {
+	set := make(map[string]bool, len(names))
+	for _, name := range names {
+		set[name] = true
+	}
+	return func(name string) bool { return set[name] }
+}
+
+type selector struct {
+	text string
+	filterMatch
+}
+
+func parseSelector(source, text string, match func(string, string) (bool, error)) (selector, error) {
+	if text == "" {
+		return selector{}, nil
+	}
+	parsed := splitRegexp(text)
+	if err := parsed.verify(source, match); err != nil {
+		return selector{}, fmt.Errorf("invalid regexp for %w", err)
+	}
+	return selector{text, parsed}, nil
+}
+
+func bazelPatterns(raw string, match func(string, string) (bool, error)) (string, string, error) {
+	var run, skip []string
+	if raw != "" {
+		for _, entry := range strings.Split(raw, ",") {
+			pattern, exclude := strings.CutPrefix(entry, "-")
+			if _, err := parseSelector("--test_filter", pattern, match); err != nil {
+				return "", "", err
+			}
+			if exclude {
+				skip = append(skip, pattern)
+			} else {
+				run = append(run, pattern)
+			}
+		}
+	}
+	return strings.Join(run, "|"), strings.Join(skip, "|"), nil
+}
+
+func (s selector) includes(name []string, match func(string, string) (bool, error)) bool {
+	if s.filterMatch == nil {
+		return true
+	}
+	ok, _ := s.matches(name, match)
+	return ok
+}
+
+func (s selector) excludes(name []string, match func(string, string) (bool, error)) bool {
+	if s.filterMatch == nil {
+		return false
+	}
+	ok, partial := s.matches(name, match)
+	return ok && !partial
+}
+
+type selection struct {
+	run, skip          string
+	selected, required []string
+	disjoint           bool
+}
+
+func selectTests(declared, shard []string, args []string) (selection, error) {
+	compiled := make(map[string]*regexp.Regexp)
+	match := func(pattern, name string) (bool, error) {
+		re := compiled[pattern]
+		if re == nil {
+			var err error
+			re, err = regexp.Compile(pattern)
+			if err != nil {
+				return false, err
+			}
+			compiled[pattern] = re
+		}
+		return re.MatchString(name), nil
+	}
+	bazelRun, bazelSkip, err := bazelPatterns(args[5], match)
+	if err != nil {
+		return selection{}, err
+	}
+	var runs, skips []selector
+	for _, text := range []string{args[0], args[1], args[2], bazelRun} {
+		run, err := parseSelector("-test.run", text, match)
+		if err != nil {
+			return selection{}, err
+		}
+		runs = append(runs, run)
+	}
+	for _, text := range []string{args[3], args[4], bazelSkip} {
+		skip, err := parseSelector("-test.skip", text, match)
+		if err != nil {
+			return selection{}, err
+		}
+		skips = append(skips, skip)
+	}
+	for _, run := range runs {
+		if run.text != "" && !slices.ContainsFunc(declared, func(name string) bool {
+			return run.includes([]string{name}, match)
+		}) {
+			return selection{}, fmt.Errorf("no tests matched filter %s", run.text)
+		}
+	}
+
+	var plan selection
+	var restrictedRuns, presentSkips []selector
+	for _, run := range runs {
+		if run.text != "" {
+			restrictedRuns = append(restrictedRuns, run)
+		}
+	}
+	for _, skip := range skips {
+		if skip.text != "" {
+			presentSkips = append(presentSkips, skip)
+		}
+	}
+	plan.skip = mergeSkips(declared, presentSkips, match)
+	inShard := nameSet(shard)
+	var branches []simpleMatch
+	positiveOnTarget := false
+	for _, name := range declared {
+		if !inShard(name) {
+			continue
+		}
+		path := []string{name}
+		if runs[0].includes(path, match) && runs[1].includes(path, match) && !skips[0].excludes(path, match) {
+			plan.required = append(plan.required, name)
+		}
+		if slices.ContainsFunc(runs, func(s selector) bool { return !s.includes(path, match) }) || skips[0].excludes(path, match) {
+			continue
+		}
+		positiveOnTarget = true
+		if skips[1].excludes(path, match) || skips[2].excludes(path, match) {
+			continue
+		}
+		plan.selected = append(plan.selected, name)
+		if len(restrictedRuns) > 1 {
+			paths, err := intersect(name, restrictedRuns, match)
+			if err != nil {
+				return selection{}, err
+			}
+			branches = append(branches, paths...)
+		}
+	}
+	switch len(restrictedRuns) {
+	case 0:
+	case 1:
+		plan.run = rewrite(restrictedRuns[0].text)
+	default:
+		switch {
+		case len(branches) == 0:
+			plan.run = noMatch
+		case !slices.ContainsFunc(branches, func(b simpleMatch) bool { return len(b) > 1 }):
+			plan.run = anchoredList(plan.selected)
+		default:
+			plan.run = serialize(branches)
+		}
+	}
+	plan.disjoint = len(plan.selected) == 0 && (!slices.Equal(declared, shard) ||
+		!positiveOnTarget && (runs[2].text != "" || runs[3].text != ""))
+	if plan.disjoint {
+		plan.run = noMatch
+	}
+	return plan, nil
+}
+
+func alternatives(m filterMatch) []simpleMatch {
+	switch m := m.(type) {
+	case simpleMatch:
+		return []simpleMatch{m}
+	case alternationMatch:
+		out := make([]simpleMatch, 0, len(m))
+		for _, branch := range m {
+			out = append(out, branch.(simpleMatch))
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func anchor(name string) string {
+	return "^" + regexp.QuoteMeta(name) + "$"
+}
+
+func anchoredList(names []string) string {
+	quoted := make([]string, 0, len(names))
+	for _, name := range names {
+		quoted = append(quoted, regexp.QuoteMeta(name))
+	}
+	return "^(" + strings.Join(quoted, "|") + ")$"
+}
+
+func serialize(branches []simpleMatch) string {
+	seen := make(map[string]bool)
+	parts := make([]string, 0, len(branches))
+	for _, branch := range branches {
+		text := strings.Join(branch, "/")
+		if !seen[text] {
+			seen[text] = true
+			parts = append(parts, text)
+		}
+	}
+	return strings.Join(parts, "|")
+}
+
+func mergeSkips(declared []string, skips []selector, match func(string, string) (bool, error)) string {
+	switch len(skips) {
+	case 0:
+		return ""
+	case 1:
+		return skips[0].text
+	}
+	var whole []string
+	for _, name := range declared {
+		if slices.ContainsFunc(skips, func(s selector) bool { return s.excludes([]string{name}, match) }) {
+			whole = append(whole, name)
+		}
+	}
+	var merged []simpleMatch
+	if len(whole) != 0 {
+		merged = append(merged, simpleMatch{anchoredList(whole)})
+	}
+	for _, skip := range skips {
+		branches := alternatives(skip.filterMatch)
+		for i, branch := range branches {
+			if len(branch) < 2 {
+				continue
+			}
+			if slices.ContainsFunc(branches[:i], func(earlier simpleMatch) bool {
+				return len(earlier) > len(branch) && slices.Equal(earlier[:len(branch)], branch)
+			}) {
+				continue
+			}
+			merged = append(merged, branch)
+		}
+	}
+	slices.SortStableFunc(merged, func(a, b simpleMatch) int { return len(a) - len(b) })
+	return serialize(merged)
+}
+
+type intersectionError struct {
+	parent, first, second string
+	level                 int
+}
+
+func (e *intersectionError) Error() string {
+	return fmt.Sprintf("cannot narrow subtest selector for %s at level %d: %q and %q", e.parent, e.level, e.first, e.second)
+}
+
+func intersect(name string, runs []selector, match func(string, string) (bool, error)) ([]simpleMatch, error) {
+	paths := []simpleMatch{{anchor(name)}}
+	for _, run := range runs {
+		var next []simpleMatch
+		for _, candidate := range alternatives(run.filterMatch) {
+			if ok, _ := candidate.matches([]string{name}, match); !ok {
+				continue
+			}
+			for _, path := range paths {
+				combined := make(simpleMatch, max(len(candidate), len(path)))
+				copy(combined, candidate)
+				combined[0] = path[0]
+				for level := 1; level < len(path); level++ {
+					piece, ok := intersectElement(path[level], combined[level], match)
+					if !ok {
+						return nil, &intersectionError{name, path[level], combined[level], level + 1}
+					}
+					combined[level] = piece
+				}
+				next = append(next, combined)
+			}
+		}
+		paths = next
+	}
+	return paths, nil
+}
+
+func literal(pattern string) (string, bool) {
+	re, err := syntax.Parse(pattern, syntax.Perl)
+	if err != nil || re.Op != syntax.OpConcat || len(re.Sub) != 3 {
+		return "", false
+	}
+	start, name, end := re.Sub[0], re.Sub[1], re.Sub[2]
+	if start.Op != syntax.OpBeginText || name.Op != syntax.OpLiteral || end.Op != syntax.OpEndText || name.Flags&syntax.FoldCase != 0 {
+		return "", false
+	}
+	return string(name.Rune), true
+}
+
+func intersectElement(a, b string, match func(string, string) (bool, error)) (string, bool) {
+	if a == "" || a == b {
+		return b, true
+	}
+	if b == "" {
+		return a, true
+	}
+	for _, pair := range [][2]string{{a, b}, {b, a}} {
+		if value, ok := literal(pair[0]); ok {
+			if ok, _ := match(pair[1], value); ok {
+				return pair[0], true
+			}
+		}
+	}
+	return "", false
+}
+
+func verifyRecord(planned []string, path, emptyError string) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	allowed := nameSet(planned)
+	complete, observed := false, false
+	scan := bufio.NewScanner(file)
+	for scan.Scan() {
+		var row struct {
+			Case     string `json:"case"`
+			Complete bool   `json:"complete"`
+		}
+		if err := json.Unmarshal(scan.Bytes(), &row); err != nil || complete || row.Complete == (row.Case != "") {
+			return fmt.Errorf("invalid Go case record %s", path)
+		}
+		if row.Complete {
+			complete = true
+			continue
+		}
+		if !allowed(row.Case) {
+			return fmt.Errorf("test %s ran outside the planned selection", row.Case)
+		}
+		observed = true
+	}
+	if err := scan.Err(); err != nil {
+		return err
+	}
+	if !complete {
+		return fmt.Errorf("incomplete Go case record %s", path)
+	}
+	if !observed && emptyError != "" {
+		return errors.New(emptyError)
+	}
+	return nil
+}

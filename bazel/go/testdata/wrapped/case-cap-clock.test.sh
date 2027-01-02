@@ -3,6 +3,7 @@ set -eu
 
 inner=$TEST_SRCDIR/$1
 checker=$2
+export LEGION_GO_TESTSELECT="$TEST_SRCDIR/$3"
 export LEGION_CASE_CAP_TARGET="${TEST_TARGET:?Bazel sets the public label}"
 wrapper=$TEST_SRCDIR/_main/bazel/go/wrapper.sh
 work=$(mktemp -d "${TEST_TMPDIR:?}/go-clock.XXXXXXXX")

@@ -2,7 +2,6 @@
 set -euo pipefail
 
 log=${1:?usage: api-no-database-skips.sh <test log> <test arguments>...}
-shift
 if [[ ${GO_TEST_WRAP_TESTV:-} != 1 ]]; then
   echo 'api-no-database-skips: GO_TEST_WRAP_TESTV must be 1 to judge the test report' >&2
   exit 2
@@ -19,7 +18,7 @@ if [[ ! $label =~ ^//(packages/envoy/internal/dispatch|dispatch/internal)/(api/t
 fi
 package="github.com/sjawhar/envoy/internal/dispatch/${BASH_REMATCH[2]}"
 
-python3 - "$table" "$report" "$package" "$@" <<'PY'
+python3 - "$table" "$report" "$package" <<'PY'
 import json
 import os
 import re
@@ -33,15 +32,6 @@ def unknown(message):
     sys.exit(2)
 
 
-def names(flag, pattern):
-    if not pattern.startswith("^(") or not pattern.endswith(")$"):
-        unknown(f"{flag} is not an anchored list of test names: {pattern!r}")
-    values = pattern[2:-2].split("|")
-    if not all(re.fullmatch(r"(?:Test|Fuzz|Example)[^\s.*+?(){}|^$\\\[\]]*", value) for value in values):
-        unknown(f"{flag} contains an invalid test name: {pattern!r}")
-    return set(values)
-
-
 def read_report(report):
     try:
         root = ET.parse(report).getroot()
@@ -52,33 +42,28 @@ def read_report(report):
     return root
 
 
-table, report, package, *args = sys.argv[1:]
-if os.environ.get("GO_TEST_DISJOINT_SELECTION") == "1":
-    if next(read_report(report).iter("testcase"), None) is not None:
-        unknown(f"the disjoint selection has a test case in {report}")
-    print("api-no-database-skips: the target's selection and the caller's filter have no tests in common")
+table, report, package = sys.argv[1:]
+try:
+    selected = set(Path(os.environ["GO_TEST_SELECTED_TESTS"]).read_text(encoding="utf-8").splitlines())
+    os.environ["GO_TEST_EFFECTIVE_SKIP"]
+except (KeyError, OSError, ValueError) as error:
+    unknown(f"cannot read the wrapper's effective selection: {error}")
+
+root = read_report(report)
+if os.environ.get("GO_TEST_DISJOINT_SELECTION") == "true":
+    try:
+        record = Path(os.environ["GO_TEST_CHECK_CASE_RECORD"]).read_text(encoding="utf-8")
+    except (KeyError, OSError, ValueError) as error:
+        unknown(f"cannot read the wrapper's case record: {error}")
+    if selected or record != '{"complete":true}\n':
+        unknown("the disjoint selection requires a completed empty case record")
+    for element in root.iter():
+        if element.tag in ("testcase", "failure", "error", "skipped") or any(
+            element.get(count, "0") != "0" for count in ("tests", "failures", "errors", "skipped")
+        ):
+            unknown(f"the disjoint selection contradicts case evidence in {report}")
     print("database_skips=0")
     sys.exit(0)
-
-run = skip = None
-it = iter(args)
-for arg in it:
-    if arg in ("-test.run", "--test.run", "-test.skip", "--test.skip"):
-        value = next(it, None)
-        if value is None:
-            unknown(f"{arg} has no value")
-        if arg.endswith(".run"):
-            run = value
-        else:
-            skip = value
-    elif arg.startswith(("-test.run=", "--test.run=")):
-        run = arg.split("=", 1)[1]
-    elif arg.startswith(("-test.skip=", "--test.skip=")):
-        skip = arg.split("=", 1)[1]
-if run is None:
-    unknown("no -test.run names the no-database tests")
-selected = names("-test.run", run)
-excluded = names("-test.skip", skip) if skip is not None else set()
 
 try:
     text = Path(table).read_text(encoding="utf-8")
@@ -97,9 +82,8 @@ for line in match.group(1).splitlines():
         unknown(f"invalid EXPECTED_SKIPS line: {line!r}")
     if row[0] == package:
         allowed.add(row[1])
-expected = (allowed & selected) - excluded
+expected = allowed & selected
 
-root = read_report(report)
 held = set()
 skipped = set()
 failed = set()

@@ -209,7 +209,11 @@ sh_test(
     name = "wrapper_test",
     size = "small",
     srcs = ["wrapper.test.sh"],
-    data = ["wrapper.sh"],
+    data = [
+        "wrapper.sh",
+        "//bazel/go/testselect",
+    ],
+    env = {"LEGION_GO_TESTSELECT": "$(rootpath //bazel/go/testselect)"},
 )
 
 go_test(
@@ -228,10 +232,12 @@ go_test(
         "wrapper.sh",
         ":shard_fixture_test_inner",
         "//bazel/casecap:check",
+        "//bazel/go/testselect",
     ],
     env = {
         "SHARD_CASE_CHECKER": "$(rlocationpath //bazel/casecap:check)",
         "SHARD_FIXTURE": "$(rlocationpath :shard_fixture_test_inner)",
+        "SHARD_SELECTOR": "$(rlocationpath //bazel/go/testselect)",
     },
 )
 

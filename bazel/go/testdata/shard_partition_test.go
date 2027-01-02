@@ -19,6 +19,7 @@ func TestWrapperShard(t *testing.T) {
 	t.Setenv("LEGION_CASE_CAPS", "default")
 	t.Setenv("LEGION_CASE_CAP_TARGET", "//bazel/go:shard_fixture_test")
 	t.Setenv("LEGION_CASE_CAP_CHECK", os.Getenv("SHARD_CASE_CHECKER"))
+	t.Setenv("LEGION_GO_TESTSELECT", os.Getenv("SHARD_SELECTOR"))
 	t.Setenv("XML_OUTPUT_FILE", filepath.Join(outputs, "inner.xml"))
 	t.Setenv("SHARD_EXECUTED", filepath.Join(outputs, "ran"))
 	const raceOptions = "halt_on_error=1 atexit_sleep_ms=40"
@@ -67,7 +68,7 @@ cmp "$GO_TEST_DECLARED_TESTS" "$TEST_TMPDIR/declared-tests.txt"
 		t.Fatal(err)
 	}
 	wantList := raceOptions + " atexit_sleep_ms=0\n"
-	if want := wantList + wantList + raceOptions + "\n"; string(options) != want {
+	if want := strings.Repeat(wantList, 4) + raceOptions + "\n"; string(options) != want {
 		t.Errorf("race options by invocation = %q, want %q", options, want)
 	}
 

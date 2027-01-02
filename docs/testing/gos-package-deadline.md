@@ -50,23 +50,28 @@ A broken hold often waits instead of failing, and `testwait` gives up only short
 On a small machine, run one whole Postgres-backed package of the module at a time (`-p 1` with a pattern):
 together they share one database service and the machine's CPU, and there the API's tests and those of `docs` each overran the default (`docs/solutions/testing/the-dispatch-servers-go-suites-in-an-issue-pod-run-api-and-docs-alone-with-a-timeout-and-read-the-c-collation-docker-and-bun-failures-as-the-environment-LEGION-752.md`).
 
-To run a named Dispatch API test on the build service, send one Bazel label to the launcher:
+To run a named Dispatch API test on the build service, use the label of the part or the shard that owns it.
+If you only know the package, send each numbered shard label.
 
 ```sh
 "$LEGION_REMOTE_TEST" --ref "$sha" --owner "$owner" --project "$project" \
-  --bazel //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_1 \
-  --test-arg '-test.run=^(TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader)$'
+  --bazel //packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_1 \
+  --bazel //packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_2 \
+  --bazel //packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_3 \
+  --bazel //packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_4 \
+  --test-arg '-test.run=^TestTheMergeBotDoesNotCarryAcceptanceAcrossAnOwnCommit$' \
+  --test-arg -test.v
 ```
 
 Set `sha` to the full pushed commit ID, `owner` to the responsible team or login, and `project` to the lowercase Dispatch project key.
 Name the package that holds the test's file.
-A name filter on `<subject>_test_shard_1`, or `<subject>_test` where that has no `shards`, can select from the whole binary.
-The target still applies its configured exclusions and starts its own PostgreSQL.
+Each shard keeps its partition and configured exclusions.
+Check the named test result across the requested labels, since a passing shard may have run no tests.
 For a test in `no_database_tests/` or `test_membership/<group>/`, `packages/envoy/internal/dispatch/api/tests/parts.bzl` names the label of the group that owns it.
 Bazel's `--test_filter` also selects by name when you run Bazel directly.
 On the suite `<subject>_test`, the filter narrows each member's selection.
 A member whose binary declares a requested top-level test can pass with an empty case record when its own selection excludes all the requested tests.
-A member with a required-case check still has to pass that check, and a binary with no top-level match for a nonempty inclusion can fail.
+A member with a required-case check still has to pass that check, and a binary with no top-level match for a nonempty inclusion fails.
 
 The write matrices of `writes` and the tests that share their rig run in two such groups, because together with the package's other tests they fill `writes_test`'s limit.
 A new test in one of the files below needs its empty file in that file's group, or it runs in `writes_test`:

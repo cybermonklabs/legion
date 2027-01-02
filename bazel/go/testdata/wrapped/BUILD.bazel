@@ -68,12 +68,14 @@ sh_test(
     args = [
         "$(rlocationpath :case_cap_clock_test_inner)",
         "$(rlocationpath //bazel/casecap:check)",
+        "$(rlocationpath //bazel/go/testselect)",
     ],
     data = [
         ":case_cap_clock_test_inner",
         "//:bazel_pins",
         "//bazel/casecap:check",
         "//bazel/go:wrapper.sh",
+        "//bazel/go/testselect",
     ],
     tags = part_of("case_cap_stream_test"),
 )

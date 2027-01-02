@@ -17,8 +17,8 @@ The suite leaves out a `manual` part, which runs only by its own name: `gcp_hubk
 A part is in the suite by its tag `part-of:<test>`.
 `go_test_part` and `go_tagged_test` give it, and another rule takes it from `part_of("<test>")` of `bazel/go/test_pipeline.bzl`.
 
-To run one test by its name, give the filter to one shard, such as `<test>_shard_1`: with a filter, each shard selects from the whole test binary.
-The suite would start each of its parts for that one test.
+To run one test by name, pass a filter to the target that owns it.
+If you only know which suite's shards own it, pass the filter to every numbered shard and check the result for the named test across their logs.
 
 A Go test that other targets are made from has `shards`, with `shards = 1` where one target runs its own tests.
 A part that other parts are made from, such as `gcp_natslive_test`, needs no `shards`: its parts are in the suite of the Go test that it is made from, here `gcp_test`.

@@ -209,6 +209,33 @@ go_test_part(
 )
 
 # keep
+go_test_part(
+    name = "fanouttest_natslive_controls_test",
+    size = "small",
+    timeout = "short",
+    of = "fanouttest_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestALateWriteCannotUndoANewerOne",
+            "TestAReplicaTakesASliceAndOpensItsLogOnceTheServersAnswer",
+            "TestASliceIsJudgedByThePlaceThatItStored",
+            "TestASliceReadsPastASessionThatHoldsItsPlaceAndLosesNoneOfItsCopies",
+            "TestASliceWhoseLastPlaceIsNotStoredIsNotDone",
+            "TestAWriteIsSentAgainForAsLongAsNoServerAnswers",
+            "TestAnOldOwnerWritesNoRowOverTheNewOwners",
+            "TestRigRefusesServersWhoseLeadersDoNotWait",
+            "TestTheDayKeepsItsOrderInALogThatTakesTheListsLate",
+        ]),
+        "-test.parallel=1",
+    ],
+    deadline = 60,
+    gotags = ["natslive"],
+    tags = ["manual"] + part_of("fanouttest_natslive_test"),
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+# keep
 go_control_run_test(
     name = "control_day_before_the_lists_are_taken",
     size = "small",
@@ -220,7 +247,7 @@ go_control_run_test(
     message = "Load: the log failed the load: it refused notifications.envoy.list.",
     patch = "faults/day-before-the-lists-are-taken.patch",
     services = [],
-    test = ":fanouttest_filling_test",
+    test = ":fanouttest_natslive_controls_test",
 )
 
 # keep
@@ -236,7 +263,7 @@ go_control_run_test(
         message = message,
         patch = "faults/" + fault + ".patch",
         services = [],
-        test = ":fanouttest_filling_test",
+        test = ":fanouttest_natslive_controls_test",
     )
     for fault, message in {
         "marked-session-loses-a-copy": "copies after the held one is let go:",
@@ -257,7 +284,7 @@ go_control_run_test(
         message = message,
         patch = "faults/" + fault + ".patch",
         services = [],
-        test = ":fanouttest_filling_test",
+        test = ":fanouttest_natslive_controls_test",
     )
     for fault, case, message in [
         ("last-place-error-not-told", "TestASliceWhoseLastPlaceIsNotStoredIsNotDone/the_last_place_is_refused", "want done and no error only where the last place stands"),
@@ -368,7 +395,7 @@ go_control_run_test(
     message = "servers that do not sync each write, and so do not wait:",
     patch = "faults/server-without-wait.patch",
     services = [],
-    test = ":fanouttest_filling_test",
+    test = ":fanouttest_natslive_controls_test",
 )
 
 # keep

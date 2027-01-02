@@ -8,22 +8,40 @@ load("//bazel/tools:defs.bzl", "image_attributes", "merge_data", "race_memory_at
 _SERVICE_RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
 _TAGGED_TESTS = "//tools/tagged-tests"
 _GO_WRAPPER = "//bazel/go:wrapper.sh"
+_GO_TESTSELECT = "//bazel/go/testselect"
 _CASE_CHECKER = "//bazel/casecap:check"
-_CASE_ENV = ["LEGION_CASE_CAPS", "LEGION_CASE_CAP_TARGET", "LEGION_CASE_CAP_CHECK"]
+_CASE_ENV = ["LEGION_CASE_CAPS", "LEGION_CASE_CAP_TARGET", "LEGION_CASE_CAP_CHECK", "LEGION_GO_TESTSELECT", "LEGION_GO_TARGET_ARG_COUNT"]
 
 PART_OF = "part-of:"
 
 def go_case_cap(name, env, data, case_caps, mixed = False):
     """Declare the checker and target-local cap for a public Go action."""
     prefix = "LEGION_GO_RIG_CASE_" if mixed else "LEGION_CASE_"
+    selector = "LEGION_GO_RIG_TESTSELECT" if mixed else "LEGION_GO_TESTSELECT"
     return struct(
         env = env | {
             prefix + "CAPS": "$(rlocationpath %s)" % case_caps if case_caps else "default",
             prefix + "CAP_TARGET": "//%s:%s" % (native.package_name(), name),
             prefix + "CAP_CHECK": "$(rlocationpath %s)" % _CASE_CHECKER,
+            selector: "$(rlocationpath %s)" % _GO_TESTSELECT,
         },
-        data = merge_data(data, [_CASE_CHECKER] + ([case_caps] if case_caps else [])),
+        data = merge_data(data, [_CASE_CHECKER, _GO_TESTSELECT] + ([case_caps] if case_caps else [])),
     )
+
+def validate_owned_args(name, args):
+    """Require each declared Go test argument to expand to one word."""
+    singular_locations = ("location", "execpath", "rootpath", "rlocationpath")
+    for arg in args:
+        words = arg.split("$(")
+        literal = words[0]
+        for part in words[1:]:
+            expansion, separator, rest = part.partition(")")
+            pieces = expansion.split(" ")
+            if not separator or len(pieces) != 2 or pieces[0] not in singular_locations or not pieces[1]:
+                fail("%s: Go test argument %r must expand to one word; use a singular location expansion" % (name, arg))
+            literal += pieces[1] + rest
+        if not literal or any([char in literal for char in " \t\r\n\v\f\"'".elems()]):
+            fail("%s: Go test argument %r must expand to one word; pass each flag and value separately" % (name, arg))
 
 def _part_name(name, number):
     return "%s_shard_%d" % (name, number)
@@ -64,6 +82,7 @@ def parts_suite(name, parts):
 
 def public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, shards, tools, images, services, cacheable, public, target_compatible_with, race_memory_limit_kb = None, case_caps = None):
     """Run each public leg through wrapper.sh; every shard declares the binary's one case cap fragment."""
+    validate_owned_args(name, inner_args)
     tags = list(tags) if "go-case-cap" in tags else list(tags) + ["go-case-cap"]
     if shards:
         # Bazel fills a suite without `tests` by its tags once it has read the whole BUILD file, so a part
