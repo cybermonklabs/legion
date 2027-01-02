@@ -1,0 +1,12 @@
+Fault: A later start of the task at another named revision is refused because its existing copy is at another revision
+Expect: the start at another revision [0-9a-f]+ returned "" \(.*is at another revision than.*\), want the task
+diff --git a/packages/daemon/internal/workspace/provision.go b/packages/daemon/internal/workspace/provision.go
+index f3af268c5b0..3e7500673e0 100644
+--- a/packages/daemon/internal/workspace/provision.go
++++ b/packages/daemon/internal/workspace/provision.go
+@@ -755,2 +755,5 @@ func provisionTaskCopy(ctx, checkout context.Context, run Runner, issue Workspac
+ 			}
++			if head, err := RunChecked(ctx, run, []string{"git", "rev-parse", "HEAD"}, nil, task.Dir); err != nil || strings.TrimSpace(head.Stdout) != start.revision {
++				return Workspace{}, &TaskCheckoutUnavailable{Revision: start.revision, Err: fmt.Errorf("task workspace %s is at another revision than %s", task.Dir, start.revision)}
++			}
+ 		}

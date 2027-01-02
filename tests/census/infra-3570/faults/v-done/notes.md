@@ -1,0 +1,2 @@
+main: 3
+5: target chosen: TestARefusedSettledCloseOfATreeWithNoArchitectLeftGoesToItsOwnArchitect has no census row and is not in a test part, so it runs in any shard of daemon_test; the row uses daemon_test_shard_44, the shard of this check's other daemon rows. It is named because its assertion prints the wrong recipient (controller); the mapped TestARefusedSettledCloseTellsTheArchitectOncePerCause fails too, but only by a count of zero.

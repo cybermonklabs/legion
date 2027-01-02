@@ -1,0 +1,13 @@
+Fault: the daemon's first-work receipt no longer asks Dispatch whether the launch is still current work, so a worker whose launch Dispatch refuses still takes the task
+Expect: pulled task = \{Task:.*DeliveryID:task-check\}, want delivery ""
+diff --git a/packages/daemon/internal/api/claim_task.go b/packages/daemon/internal/api/claim_task.go
+index 5ca26365c4b..d92dffee492 100644
+--- a/packages/daemon/internal/api/claim_task.go
++++ b/packages/daemon/internal/api/claim_task.go
+@@ -343,6 +343,2 @@ func (s *server) currentTaskDelivery(ctx context.Context, c supervise.Claim, lau
+ 	}
+-	eligible, err := client.TaskLaunchEligible(ctx, launch, c.Session, c.Pending.TaskLaunchProof)
+-	if err != nil || !eligible {
+-		return errors.New("Dispatch could not confirm this task delivery for the claim's session")
+-	}
+ 	if s.pool == nil {
