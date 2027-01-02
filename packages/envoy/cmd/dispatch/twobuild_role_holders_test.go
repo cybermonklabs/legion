@@ -6,24 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"slices"
+	"strings"
+	"sync"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-func roleHolderAgent() http.Header {
-	return http.Header{"Authorization": {"Bearer " + dispatchTestAgentToken}}
-}
-
-func roleHolderBody(t *testing.T, session string, body map[string]any) string {
-	t.Helper()
-	named := map[string]any{"actor": map[string]string{"kind": "session", "id": session}}
-	for key, value := range body {
-		named[key] = value
-	}
-	return jsonBody(t, named)
-}
 
 func createLegionIssue(t *testing.T, p *dispatchProcess, project, title string) string {
 	t.Helper()
@@ -40,149 +26,173 @@ func createLegionIssue(t *testing.T, p *dispatchProcess, project, title string) 
 	return created.Key
 }
 
-type roleHolderPair struct {
-	Role    string `json:"role"`
-	Session string `json:"session"`
+const (
+	removedPerson    = "listed@example.com"
+	checkedCommit    = "0123456789abcdef0123456789abcdef01234567"
+	owedOfRemovedSQL = `select coalesce((select generation from machine_login_revocations where email = $1), 0)`
+)
+
+type privateProject struct{ key, issue string }
+
+type removalWorld struct {
+	builds   *twoBuilds
+	projects []privateProject
 }
 
-type storedRoleHolderState struct {
-	rows, event      string
-	revision, events int64
+func listPath(project string) string {
+	return "/api/v2/projects/" + project + "/access/persons/" + removedPerson
 }
 
-func readRoleHolderState(t *testing.T, database *store.Store, issue string) storedRoleHolderState {
+func (w *removalWorld) readFaults(t *testing.T, when string, want int, readers []*dispatchProcess, projects ...privateProject) []string {
 	t.Helper()
-	var state storedRoleHolderState
-	if err := database.Pool.QueryRow(t.Context(), `
-		select coalesce((select jsonb_agg(to_jsonb(h) order by h.role, h.session)::text from issue_role_session_holders h where h.issue_key = $1), '[]'),
-		       coalesce((select e.payload::text from events e where e.issue_key = $1 and e.type = 'issue.role_holders_changed' order by e.id desc limit 1), '{}'),
-		       coalesce((select r.revision from issue_role_holder_revisions r where r.issue_key = $1), 0),
-		       (select count(*) from events e where e.issue_key = $1 and e.type = 'issue.role_holders_changed')
-	`, issue).Scan(&state.rows, &state.event, &state.revision, &state.events); err != nil {
-		t.Fatalf("read the stored role holders of %s: %v", issue, err)
-	}
-	return state
-}
-
-func holdOutOfDateOlderRoleHolders(t *testing.T, database *store.Store, issue string, holders []roleHolderPair) {
-	t.Helper()
-	tx, err := database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatalf("begin the older rows of %s: %v", issue, err)
-	}
-	defer func() { _ = tx.Rollback(t.Context()) }()
-	if _, err := tx.Exec(t.Context(), `select pg_catalog.set_config('legion.role_holders_by_session', 'on', true), pg_catalog.set_config('legion.role_holder_revision', 'on', true)`); err != nil {
-		t.Fatalf("keep the older rows of %s from the triggers: %v", issue, err)
-	}
-	if _, err := tx.Exec(t.Context(), `delete from issue_role_holders where issue_key = $1`, issue); err != nil {
-		t.Fatalf("clear the older rows of %s: %v", issue, err)
-	}
-	for _, holder := range holders {
-		if _, err := tx.Exec(t.Context(), `insert into issue_role_holders (issue_key, role, session) values ($1, $2, $3)`, issue, holder.Role, holder.Session); err != nil {
-			t.Fatalf("store the older row of %s %s on %s: %v", holder.Role, holder.Session, issue, err)
+	var faults []string
+	for _, reader := range readers {
+		for _, project := range projects {
+			if answer := reader.send(t, http.MethodGet, "/api/v2/issues/"+project.issue, "", asUser(removedPerson)); answer.status != want {
+				faults = append(faults, fmt.Sprintf("%s the %s answers the person %d for %s, want %d", when, w.builds.buildName(reader), answer.status, project.issue, want))
+			}
 		}
 	}
-	if err := tx.Commit(t.Context()); err != nil {
-		t.Fatalf("commit the older rows of %s: %v", issue, err)
+	return faults
+}
+
+func (w *removalWorld) removalFaults(t *testing.T, remover *dispatchProcess, readers []*dispatchProcess, project privateProject) []string {
+	t.Helper()
+	by := "the removal from " + project.key + " by the " + w.builds.buildName(remover)
+	faults := w.readFaults(t, "before "+by, http.StatusOK, readers, project)
+	if answer := remover.send(t, http.MethodDelete, listPath(project.key), "", asUser(dispatchTestLogin)); answer.status != http.StatusOK {
+		faults = append(faults, by+" is answered "+answer.String())
+	}
+	return append(faults, w.readFaults(t, "after "+by, http.StatusNotFound, readers, project)...)
+}
+
+func (w *removalWorld) owed(t *testing.T) int64 {
+	t.Helper()
+	var generation int64
+	if err := w.builds.database.Pool.QueryRow(t.Context(), owedOfRemovedSQL, removedPerson).Scan(&generation); err != nil {
+		t.Fatalf("read the person's row of machine_login_revocations: %v", err)
+	}
+	return generation
+}
+
+func (w *removalWorld) checkResults(t *testing.T, build *dispatchProcess) (results string, runReads []json.RawMessage) {
+	t.Helper()
+	var answer struct {
+		Results  []map[string]any  `json:"results"`
+		RunReads []json.RawMessage `json:"run_reads"`
+	}
+	body := build.call(t, http.MethodGet, "/api/v1/projects/"+w.projects[0].key+"/results?commit="+checkedCommit, "", http.StatusOK)
+	if err := json.Unmarshal(body, &answer); err != nil || len(answer.Results) != 1 {
+		t.Fatalf("the %s answers the results %s (%v), want one result", w.builds.buildName(build), body, err)
+	}
+	return jsonBody(t, map[string]any{"results": answer.Results}), answer.RunReads
+}
+
+func requireNoFaults(t *testing.T, faults []string) {
+	t.Helper()
+	if len(faults) > 0 {
+		t.Fatalf("one build misses a write of the other:\n%s", strings.Join(faults, "\n"))
 	}
 }
 
-// Each build replaces an issue's role holders after the other build did, on each route that publishes
-// them. The publications run once with rows in the older table issue_role_holders that match no
-// published set, and once with the rows the two builds leave there: the set the previous build
-// published last, which it then publishes again after the current build replaced it. A changed set
-// raises the revision by one, appends one event that names the set before it, and both builds read it;
-// a repeated set changes no row, no revision and no event. The per-role set is read at /api/v1 too.
+// Each build takes a restricted member off private projects beside the other, and both stop showing
+// them at once. The earlier build alone then reads every write, and removes again. Without the table
+// that only the earlier build writes, the same check reports the earlier build's removal.
 func TestRoleHoldersAcrossBuilds(t *testing.T) {
 	t.Parallel()
-	builds := newTwoBuilds(t)
-	dispatchSlots.reserve(t, 2)
-	previous := builds.startPrevious(t, nil)
-	current := builds.startCurrent(t, nil)
-	project := uniqueProjectKey(t, "RHM")
-	current.createProject(t, project, "A project the previous build publishes to")
-	outOfDate := []roleHolderPair{{"architect", "ses-2"}, {"tester", "ses-1"}, {"reviewer", "ses-out-of-date"}}
-	first := []roleHolderPair{{"architect", "ses-1"}, {"tester", "ses-2"}}
-	second := []roleHolderPair{{"architect", "ses-1"}, {"tester", "ses-3"}}
-	swapped := []roleHolderPair{{"architect", "ses-3"}, {"tester", "ses-1"}}
-	none := []roleHolderPair{}
-	for _, route := range []struct {
-		put   string
-		reads []string
-	}{
-		{"/api/v2/issues/%s/role-holder-set", []string{"/api/v1/issues/%s/role-holders", "/api/v2/issues/%s/role-holder-set"}},
-		{"/api/v2/issues/%s/role-holder-session-set", []string{"/api/v2/issues/%s/role-holder-session-set"}},
-	} {
-		for _, planted := range []bool{true, false} {
-			name := route.put + " with the older rows the builds leave"
-			if planted {
-				name = route.put + " with older rows of no published set"
-			}
-			t.Run(name, func(t *testing.T) {
-				issue := createLegionIssue(t, current, project, "R of "+name)
-				stored, before := none, readRoleHolderState(t, builds.database, issue)
-				for step, publication := range []struct {
-					build *dispatchProcess
-					set   []roleHolderPair
-				}{
-					{previous, first},
-					{current, second},
-					{previous, second},
-					{previous, swapped},
-					{current, swapped},
-					{current, second},
-					{previous, swapped},
-					{previous, none},
-					{current, none},
-					{current, first},
-					{previous, first},
-				} {
-					what := fmt.Sprintf("publication %d, of %v by the %s", step+1, publication.set, builds.buildName(publication.build))
-					if planted {
-						holdOutOfDateOlderRoleHolders(t, builds.database, issue, outOfDate)
-					}
-					answer := publication.build.send(t, http.MethodPut, fmt.Sprintf(route.put, issue),
-						roleHolderBody(t, "legion-daemon:"+project, map[string]any{"holders": publication.set}), roleHolderAgent())
-					if answer.status != http.StatusOK {
-						t.Fatalf("%s: %s", what, answer)
-					}
-					answers := map[string][]byte{"its answer": answer.body}
-					for _, read := range route.reads {
-						path := fmt.Sprintf(read, issue)
-						for _, build := range []*dispatchProcess{previous, current} {
-							answers["a read of "+path+" from the "+builds.buildName(build)] = build.call(t, http.MethodGet, path, "", http.StatusOK)
-						}
-					}
-					for reader, body := range answers {
-						var read struct {
-							Holders []roleHolderPair `json:"holders"`
-						}
-						if err := json.Unmarshal(body, &read); err != nil || !slices.Equal(read.Holders, publication.set) {
-							t.Errorf("%s: %s names %s (%v), want %v", what, reader, body, err, publication.set)
-						}
-					}
-					after := readRoleHolderState(t, builds.database, issue)
-					if slices.Equal(publication.set, stored) {
-						if after != before {
-							t.Errorf("%s, the stored set, changed %+v to %+v", what, before, after)
-						}
-					} else {
-						if after.revision != before.revision+1 || after.events != before.events+1 {
-							t.Errorf("%s moved the revision from %d to %d and the events from %d to %d, want one more of each",
-								what, before.revision, after.revision, before.events, after.events)
-						}
-						var event struct {
-							Holders         []roleHolderPair `json:"holders"`
-							PreviousHolders []roleHolderPair `json:"previous_holders"`
-						}
-						if err := json.Unmarshal([]byte(after.event), &event); err != nil ||
-							!slices.Equal(event.Holders, publication.set) || !slices.Equal(event.PreviousHolders, stored) {
-							t.Errorf("%s appended %s (%v), want %v after %v", what, after.event, err, publication.set, stored)
-						}
-					}
-					stored, before = publication.set, after
-				}
-			})
+	forEachEarlierBuild(t, func(t *testing.T, earlier previousBuild) {
+		builds := newTwoBuildsOf(t, earlier)
+		dispatchSlots.reserve(t, 2)
+		previous := builds.startPrevious(t, nil)
+		current := builds.startCurrent(t, nil)
+		both := []*dispatchProcess{previous, current}
+		w := &removalWorld{builds: builds}
+		migrateSQL(t, builds.database, `insert into people (email, member_kind) values ($1, 'restricted')`, removedPerson)
+		for range 2 {
+			key := uniqueProjectKey(t, "RMV")
+			current.createProject(t, key, "A private project that a person is taken off")
+			w.projects = append(w.projects, privateProject{key, createLegionIssue(t, current, key, "What only its members see")})
+			migrateSQL(t, builds.database, `update projects set owner = $2, visibility = 'private' where key = $1`, key, dispatchTestLogin)
 		}
-	}
+		first, second := w.projects[0], w.projects[1]
+
+		for round := range 3 {
+			for at, remover := range both {
+				both[1-at].call(t, http.MethodPut, listPath(first.key), "", http.StatusOK)
+				before := w.owed(t)
+				requireNoFaults(t, w.removalFaults(t, remover, both, first))
+				wrote := w.owed(t) - before
+				t.Logf("round %d: the %s took the person off; both builds answered 200 before and 404 after; machine_login_revocations moved by %d", round, builds.buildName(remover), wrote)
+				if want := int64(1 - at); wrote != want {
+					t.Errorf("the removal by the %s moved the person's row of machine_login_revocations by %d, want %d", builds.buildName(remover), wrote, want)
+				}
+			}
+		}
+
+		for round := range 10 {
+			for at, build := range both {
+				build.call(t, http.MethodPut, listPath(w.projects[1-at].key), "", http.StatusOK)
+			}
+			requireNoFaults(t, w.readFaults(t, "before the two removals at one time", http.StatusOK, both, first, second))
+			answers, errs := make([]httpAnswer, 2), make([]error, 2)
+			start := make(chan struct{})
+			var removals sync.WaitGroup
+			for at, build := range both {
+				removals.Go(func() {
+					<-start
+					answers[at], errs[at] = build.trySend(http.MethodDelete, listPath(w.projects[at].key), "", asUser(dispatchTestLogin))
+				})
+			}
+			close(start)
+			removals.Wait()
+			for at, build := range both {
+				if errs[at] != nil || answers[at].status != http.StatusOK {
+					t.Errorf("round %d: the %s answers its removal beside the other's %s (%v), want 200", round, builds.buildName(build), answers[at], errs[at])
+				}
+			}
+			requireNoFaults(t, w.readFaults(t, "after the two removals at one time", http.StatusNotFound, both, first, second))
+		}
+		t.Logf("10 times: each build took the person off one of two projects at the same time; both answered 200, and both builds answer 404 for both projects")
+
+		migrateSQL(t, builds.database, `insert into spec_check_results
+			(project_key, repository, check_id, commit_sha, procedure_digest, job, leg, check_run_id, run_id, attempt, verdict, attestation, session)
+			values ($1, 'legion/arch', 'k1', $2, 'digest', 'spec', 'leg', 1, 1, 1, 'pass', '{"_type": "result"}', 'ses-1')`, first.key, checkedCommit)
+		migrateSQL(t, builds.database, `insert into spec_check_run_reads
+			(repository, run_id, attempt, project_key, workflow_path, event, head_sha, outcome, results)
+			values ('legion/arch', 1, 1, $1, '.github/workflows/spec.yaml', 'push', $2, 'recorded', 1)`, first.key, checkedCommit)
+		results, olderReads := w.checkResults(t, previous)
+		if now, reads := w.checkResults(t, current); now != results || len(olderReads) != 1 || len(reads) != 0 {
+			t.Errorf("the %s answers %s and %d run reads, the current build %s and %d, want the same results, 1 read and none", builds.previousName(), results, len(olderReads), now, len(reads))
+		}
+		t.Logf("both builds answer the same results: %s", results)
+
+		owedBefore := w.owed(t)
+		stop(t, previous, current)
+		alone := builds.startPrevious(t, nil)
+		only := []*dispatchProcess{alone}
+		requireNoFaults(t, w.readFaults(t, "started alone at the end,", http.StatusNotFound, only, first, second))
+		if again, reads := w.checkResults(t, alone); again != results || len(reads) != 1 {
+			t.Errorf("started alone, the %s answers %s and %d run reads, want %s and 1", builds.previousName(), again, len(reads), results)
+		}
+		if owed := w.owed(t); owed != owedBefore {
+			t.Errorf("the person's row of machine_login_revocations moved from %d to %d while the %s started", owedBefore, owed, builds.previousName())
+		}
+		alone.call(t, http.MethodPut, listPath(first.key), "", http.StatusOK)
+		requireNoFaults(t, w.removalFaults(t, alone, only, first))
+		t.Logf("the %s started alone, read every write again and took the person off once more", builds.previousName())
+
+		alone.call(t, http.MethodPut, listPath(first.key), "", http.StatusOK)
+		migrateSQL(t, builds.database, `drop table machine_login_revocations cascade`)
+		faults := w.removalFaults(t, alone, only, first)
+		if len(faults) != 2 {
+			t.Errorf("without machine_login_revocations the check reports %d faults, want the refused removal and the read that still answers:\n%s", len(faults), strings.Join(faults, "\n"))
+		}
+		t.Logf("negative control, without machine_login_revocations, the same check reports:\n%s", strings.Join(faults, "\n"))
+		migrateSQL(t, builds.database, `drop table spec_check_run_reads cascade`)
+		answer := alone.send(t, http.MethodGet, "/api/v1/projects/"+first.key+"/results?commit="+checkedCommit, "", asUser(dispatchTestLogin))
+		if answer.status == http.StatusOK {
+			t.Errorf("without spec_check_run_reads the %s still answers %s", builds.previousName(), answer)
+		}
+		t.Logf("negative control, without spec_check_run_reads, the %s answers the results %s", builds.previousName(), answer)
+	})
 }
