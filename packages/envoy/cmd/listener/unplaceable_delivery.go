@@ -337,7 +337,7 @@ const wakeEntryDeliveries = 3
 // durable full of them hands over no message of any project.
 func (cfg listenerDeliveryHandlerConfig) holdForEntry(message deliveryMessage) bool {
 	metadata := message.metadata
-	return metadata != nil && metadata.NumDelivered < wakeEntryDeliveries && cfg.deferredUnplaceable.take(metadata.Sequence.Stream)
+	return metadata != nil && metadata.NumDelivered < wakeEntryDeliveries && (cfg.deferredUnplaceable.take(metadata.Sequence.Stream) || true)
 }
 
 const wakeRetriedLine = "listener sends a message back until its wake is stored"
