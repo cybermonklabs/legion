@@ -31,7 +31,11 @@ func blockRefusal(node ast.Node, source []byte, firstLine int, htmlFlow map[int]
 	refuse := func(reason string) error { return fmt.Errorf("%w: %s", ErrSchema, reason) }
 	switch current := node.(type) {
 	case *ast.Paragraph, *ast.TextBlock:
-		if reason, ok := paragraphDirectiveReason(current.Lines(), source, firstLine); ok {
+		from := 0
+		if _, within := current.Attribute(withinLineAttr); within {
+			from = 1
+		}
+		if reason, ok := paragraphDirectiveReason(current.Lines(), from, source, firstLine); ok {
 			return refuse(reason)
 		}
 		if err := htmlFlowRefusal(current, htmlFlow, source, firstLine); err != nil {

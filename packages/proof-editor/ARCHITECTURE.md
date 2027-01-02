@@ -46,8 +46,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 
 - The characters beside the delimiters of bold, italic and struck words are classified whole, in the reader and in the writer (`src/whole-characters.ts`), as the server does: micromark looks at one UTF-16 unit and takes half an emoji for a letter.
   The reader and the writer change together, because the writer codes the letter that would keep a mark from opening or closing.
-  It codes a neighbour whole, and only where the reference reads as that character (`src/coded-neighbours.ts`): a control character beside a mark can cost the mark, and never the character.
-  A character that the writer codes is coded whole, never one of its two units (`src/coded-neighbours.ts`).
+  A character that the writer codes is coded whole, never one of its two units, and only where the reference reads as that character (`src/coded-neighbours.ts`): a control character beside a mark can cost the mark, and never the character.
 
 - The editor and the headless engine share one spec object for each node and mark of Dispatch's own (`src/editor/schema/`, `src/block-schema.ts`, `src/dispatch-marks.ts`, `src/empty-list-paragraph.ts`); the editor wraps them in `src/milkdown-plugins.ts`.
   The headless engine's copies of the Milkdown preset specs (`src/editor/schema/headless-schemas.ts`) must equal the presets, which `tests/headless-schemas.test.ts` checks.
