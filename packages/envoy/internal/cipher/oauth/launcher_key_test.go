@@ -162,7 +162,7 @@ const launcherAPIAudience = "legion-broker-pod"
 
 func newLauncherAPI(t *testing.T, pool *pgxpool.Pool) *launcherAPI {
 	t.Helper()
-	st := &store.Store{Pool: pool}
+	st := store.Over(pool)
 	mux := http.NewServeMux()
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)

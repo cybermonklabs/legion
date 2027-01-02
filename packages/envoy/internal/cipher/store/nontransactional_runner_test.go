@@ -416,7 +416,7 @@ func TestBrokerPostBuildRecordWaitsForOlderRunnerBeyondMigrationTimeout(t *testi
 	if err := s.migrate(ctx, first); err != nil {
 		t.Fatal(err)
 	}
-	s.locking.Timeout = 100 * time.Millisecond
+	s.SetLockingForTest(pgmigrate.Locking{Timeout: 100 * time.Millisecond, Deadline: testDeadline(t)})
 	writer, err := s.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

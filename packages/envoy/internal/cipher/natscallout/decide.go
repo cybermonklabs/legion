@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
-	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
@@ -738,7 +737,7 @@ func (d answerDeadline) refusal(now time.Time) *Refusal {
 	return sessionRefusal(ciphertoken.Exhausted(d.answer))
 }
 
-const longestServiceToken = machine.MaxTokenLoginLifetime + ciphertoken.ProofClockSkew
+const longestServiceToken = ciphertoken.MaxTokenLoginLifetime + ciphertoken.ProofClockSkew
 
 func decideService(ctx context.Context, deps Deps, services []config.NATSService, req Request, layout natslayout.Layout) (Decision, error) {
 	caller, err := deps.ServiceToken(ctx, req.Password)

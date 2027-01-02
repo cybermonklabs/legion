@@ -31,7 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
-	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -1307,7 +1306,7 @@ func TestRefusals(t *testing.T) {
 			}
 		})
 	}
-	require.Equal(t, machine.MaxTokenLoginLifetime, time.Hour, "the refusal's text names the bound")
+	require.Equal(t, ciphertoken.MaxTokenLoginLifetime, time.Hour, "the refusal's text names the bound")
 }
 
 func TestDecideRequiresAReceipt(t *testing.T) {
