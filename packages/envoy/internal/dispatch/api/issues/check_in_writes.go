@@ -28,6 +28,7 @@ import (
 var (
 	checkInNotOwnerRefusal   = apicode.Refusal{Condition: apicode.CheckInOfAnotherPerson, Code: apicode.CheckInNotOwner}
 	issuePartNotAloneRefusal = apicode.Refusal{Condition: apicode.IssuePartNotAlone, Code: apicode.InvalidBody}
+	milestoneWriterRefusal   = apicode.Refusal{Condition: apicode.MilestoneWriterNotTheArchitect, Code: apicode.RunReportForbidden}
 )
 
 func issuePartRefusals() []apicode.Refusal {
@@ -39,7 +40,7 @@ func issuePartRefusals() []apicode.Refusal {
 		{Condition: apicode.MilestoneTaskAlreadyHeld, Code: apicode.MilestoneTaskConflict},
 		{Condition: apicode.MilestoneIssueAlreadyHeld, Code: apicode.MilestoneIssueConflict},
 		core.AskMissingRefusal,
-		legionkit.RunReportForbiddenRefusal,
+		milestoneWriterRefusal,
 		legionkit.RunReportConflictRefusal,
 	}
 }
