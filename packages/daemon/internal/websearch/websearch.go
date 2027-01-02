@@ -14,10 +14,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/answercall"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghtool"
 	"github.com/sjawhar/legion/daemon/internal/redact"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 const MaxSearches = 3
@@ -85,7 +85,7 @@ func (a *Answer) Run(ctx context.Context, call Call) Result {
 		return a.refuse(ctx, call.Seq, query, started, fmt.Sprintf("this answer has made its %d web searches, the most one answer makes; answer with what they found", MaxSearches))
 	}
 	if err := a.host.Calls.StartAnswerToolCall(ctx, a.record(call.Seq, query, started)); err != nil {
-		result := Result{Output: fmt.Sprintf("%sthe search could not be recorded, so it did not run: %v", store.RefusedPrefix, err), IsError: true}
+		result := Result{Output: fmt.Sprintf("%sthe search could not be recorded, so it did not run: %v", answercall.RefusedPrefix, err), IsError: true}
 		a.log(call.Seq, query, result)
 		return result
 	}
@@ -300,8 +300,8 @@ func (a *Answer) refuse(ctx context.Context, seq int, arg string, started time.T
 	return result
 }
 
-func (a *Answer) record(seq int, query string, started time.Time) store.AnswerToolCall {
-	return store.AnswerToolCall{Question: a.question, Seq: seq, Tool: store.ToolWebSearch, Args: []string{query}, StartedAt: started}
+func (a *Answer) record(seq int, query string, started time.Time) answercall.Call {
+	return answercall.Call{Question: a.question, Seq: seq, Tool: answercall.WebSearch, Args: []string{query}, StartedAt: started}
 }
 
 func (a *Answer) log(seq int, query string, result Result) {

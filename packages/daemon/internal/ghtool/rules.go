@@ -10,9 +10,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/legion/daemon/internal/answercall"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 var allowedCommands = map[string]map[string]bool{
@@ -470,10 +470,10 @@ var reads = map[string]bool{
 	"label list": true, "cache list": true,
 }
 
-func Writes(calls []store.AnswerToolCall) []record.AgentQuestionWrite {
+func Writes(calls []answercall.Call) []record.AgentQuestionWrite {
 	var written []record.AgentQuestionWrite
 	for _, call := range calls {
-		if call.Tool != store.ToolGH || call.Owner == "" {
+		if call.Tool != answercall.GH || call.Owner == "" {
 			continue
 		}
 		if command, repository, ok := writeCommand(call.Args); ok {

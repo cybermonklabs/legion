@@ -127,6 +127,7 @@ type rigConfig struct {
 	lease               time.Duration
 	maxConns            int
 	minters             map[string]requests.TypeMinter
+	extraSecrets        []memory.Secret
 	accessLifetime      time.Duration
 	accessClock         clock.Clock
 	personPods          []personPod
@@ -356,6 +357,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		policytest.Secret("TEST_SECRET", operator, policy.TierHuman, "test-secret-v1"),
 		policytest.Secret("TEST_AUTO_SECRET", operator, policy.TierAgent, "test-auto-secret-v1"),
 	}
+	fixtures = append(fixtures, config.extraSecrets...)
 	prefix := policytest.Prefix
 	if config.storePrefix != "" {
 		prefix = config.storePrefix

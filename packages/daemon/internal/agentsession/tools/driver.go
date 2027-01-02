@@ -79,12 +79,16 @@ type Child struct {
 	Detached bool
 }
 
-// Env is the session a driver-side call runs for: the tools it holds, its recursion limit, and the
-// logger that takes what a compiled-in call reports beside its result (nil is slog.Default()).
+// Env is the session a driver-side call runs for: its id, the turn that planned the call and that
+// turn's kind, the tools it holds, its recursion limit, and the logger that takes what a
+// compiled-in call reports beside its result (nil is slog.Default()).
 type Env struct {
-	Tools  []string
-	Depth  int
-	Logger *slog.Logger
+	SessionID uuid.UUID
+	Turn      int
+	TurnKind  event.TurnKind
+	Tools     []string
+	Depth     int
+	Logger    *slog.Logger
 }
 
 const (
@@ -100,6 +104,23 @@ type DriverResult struct {
 	event.CallToolResult
 	Refused bool
 	Status  event.ResultStatus
+}
+
+// Invocation identifies a compiled-in call by its session, the turn that planned it, that turn's
+// kind and its planned call id. The driver sets it; a tool's arguments cannot.
+type Invocation struct {
+	SessionID uuid.UUID
+	Turn      int
+	TurnKind  event.TurnKind
+	CallID    string
+}
+
+type invocationKey struct{}
+
+// InvocationFrom reads the identity the driver gave a compiled-in call, never the tool's arguments.
+func InvocationFrom(ctx context.Context) (Invocation, bool) {
+	in, ok := ctx.Value(invocationKey{}).(Invocation)
+	return in, ok
 }
 
 // RunDriver runs a log tool, or a compiled-in tool's Run under its deadline (runCompiled). Only a
@@ -124,6 +145,7 @@ func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, start func
 		if err := start(); err != nil {
 			return DriverResult{}, err
 		}
+		ctx = context.WithValue(ctx, invocationKey{}, Invocation{SessionID: env.SessionID, Turn: env.Turn, TurnKind: env.TurnKind, CallID: callID})
 		return runCompiled(ctx, env, t, args)
 	}
 	switch name {

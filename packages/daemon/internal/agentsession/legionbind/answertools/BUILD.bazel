@@ -1,0 +1,108 @@
+load("//bazel:controls.bzl", "go_control_run_test")  # keep
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "answertools",
+    srcs = [
+        "dispatch.go",
+        "gh.go",
+        "websearch.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/legionbind/answertools",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/toolargs",
+        "//packages/daemon/internal/agentsession/tools",
+        "//packages/daemon/internal/answercall",
+        "//packages/daemon/internal/dispatchtool",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/ghtool",
+        "//packages/daemon/internal/websearch",
+        "@com_github_google_uuid//:uuid",
+    ],
+)
+
+go_test(
+    name = "answertools_test",
+    srcs = [
+        "gh_mint_test.go",
+        "gh_test.go",
+        "main_test.go",
+        "message_turn_test.go",
+    ],
+    data = ["//packages/daemon/internal/githubtest/cmd/ghshim"],  # keep
+    deadline = 60,
+    embed = [":answertools"],
+    env = {"LEGION_TEST_GHSHIM": "$(rlocationpath //packages/daemon/internal/githubtest/cmd/ghshim)"},  # keep
+    services = ["postgres"],
+    tools = ["gh"],
+    deps = [
+        "//packages/daemon/internal/agentsession/agentdef",
+        "//packages/daemon/internal/agentsession/driver",
+        "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/executor",
+        "//packages/daemon/internal/agentsession/gateway",
+        "//packages/daemon/internal/agentsession/sessionlog",
+        "//packages/daemon/internal/agentsession/tools",
+        "//packages/daemon/internal/answercall",
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/dispatchtool",
+        "//packages/daemon/internal/ghconfig",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/ghtool",
+        "//packages/daemon/internal/githubtest",
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testwait",
+        "//packages/daemon/internal/websearch",
+        "//packages/envoy/agentloop",
+        "//packages/envoy/ciphertest",
+        "//packages/envoy/legionacp",
+        "//packages/envoy/listenerwire",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+        "@com_github_google_uuid//:uuid",
+    ],
+)
+
+# keep
+[
+    go_control_run_test(
+        name = "control_" + control.replace("-", "_") + "_run",
+        size = "small",
+        deadline = 60,
+        env = {"LEGION_TEST_GHSHIM": "$(rlocationpath //packages/daemon/internal/githubtest/cmd/ghshim)"},
+        filter = "TestGhToolCredentials",
+        library = library,
+        message = message,
+        patch = "controls/" + control + ".patch",
+        services = ["postgres"],
+        tags = [
+            "nightly-harness-control",
+            "x86_64",
+        ],
+        test = ":answertools_test",
+    )
+    for control, library, message in [
+        (
+            "ignore-read-only",
+            "//packages/daemon/internal/ghtool",
+            "a read-only message turn requested a write token or posted a comment",
+        ),
+        (
+            "whole-grant-request",
+            ":answertools_test",
+            "implementer write token is not limited to the claim's repository",
+        ),
+        (
+            "widen-reviewer-credential",
+            ":answertools_test",
+            "reviewer write token is not limited to the claim's repository",
+        ),
+        (
+            "skip-review-head",
+            "//packages/daemon/internal/ghtool",
+            "a stale review was not stopped before minting",
+        ),
+    ]
+]

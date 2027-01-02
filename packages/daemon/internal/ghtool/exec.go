@@ -10,10 +10,13 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
@@ -142,13 +145,27 @@ func (a *Answer) help(ctx context.Context, env []string) func(path []string) (st
 	}
 }
 
-func (a *Answer) runGH(ctx context.Context, argv []string, configDir string, bounds config.AnswerBounds) Result {
+func (a *Answer) runGH(ctx context.Context, argv []string, configDir string, bounds Bounds) Result {
 	cmd := exec.CommandContext(ctx, a.host.GH, argv...)
 	cmd.Env, cmd.Dir = a.env(configDir), a.cwd
-	return RunCapped(ctx, cmd, "gh", bounds)
+	return runCapped(ctx, cmd, "gh", bounds)
 }
 
 func RunCapped(ctx context.Context, cmd *exec.Cmd, name string, bounds config.AnswerBounds) Result {
+	return runCapped(ctx, cmd, name, ghBounds(bounds))
+}
+
+func writeCredential(dir string, credential ghconfig.Rendered, now time.Time) error {
+	if _, err := ghconfig.TokenFromHosts([]byte(credential.Hosts)); err != nil || !credential.ExpiresAt.After(now) {
+		return errors.New("the claim-only GitHub write credential is missing or expired")
+	}
+	if _, err := ghconfig.Write(dir, credential, paneuser.Modes{}); err != nil {
+		return errors.New("the claim-only GitHub write credential could not be installed")
+	}
+	return nil
+}
+
+func runCapped(ctx context.Context, cmd *exec.Cmd, name string, bounds Bounds) Result {
 	killed := procgroup.Configure(cmd)
 	out := NewCappedOutput(bounds.GHOutputChars)
 	cmd.Stdout, cmd.Stderr = out, out

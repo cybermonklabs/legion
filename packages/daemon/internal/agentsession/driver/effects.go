@@ -278,7 +278,8 @@ func (s *session) runDriverTool(plan event.ToolPlanned) error {
 			}
 			return nil
 		}
-		env := tools.Env{Tools: s.base, Depth: s.depth, Logger: s.d.cfg.Logger.With("session", s.id, "call", plan.CallID)}
+		env := tools.Env{SessionID: s.id, Turn: plan.Turn, TurnKind: s.turnKind(), Tools: s.base, Depth: s.depth,
+			Logger: s.d.cfg.Logger.With("session", s.id, "call", plan.CallID)}
 		r, err := s.d.tools.RunDriver(s.ctx(), s, env, start, plan.CallID, plan.Name, plan.Args)
 		var refused *refusal
 		switch {

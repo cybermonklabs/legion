@@ -1,0 +1,10 @@
+diff --git a/packages/daemon/internal/ghtool/ghtool.go b/packages/daemon/internal/ghtool/ghtool.go
+--- a/packages/daemon/internal/ghtool/ghtool.go
++++ b/packages/daemon/internal/ghtool/ghtool.go
+@@ -314,5 +314,5 @@
+ 	ctx, cancel := context.WithTimeout(ctx, call.Bounds.GHCall)
+ 	defer cancel()
+-	if review {
++	if false && review {
+ 		if why := a.headRefusal(ctx, pr, readLimit(call.Bounds)); why != "" {
+ 			return a.refuse(ctx, call, run, started, why)
