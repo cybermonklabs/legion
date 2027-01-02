@@ -21,7 +21,10 @@ type comparisonKit interface {
 	PostContext() context.Context
 }
 
-func (h *Routes) compare(w http.ResponseWriter, r *http.Request, owner Owner, input CreateAskInput) {
+// compare is the dry run of a create: it checks the ask and the image uploads it plans as the create
+// and the uploads would, and only an ask that passes every check is compared with the answered ones,
+// so a refused ask leaves no record of a comparison.
+func (h *Routes) compare(w http.ResponseWriter, r *http.Request, owner Owner, input CreateAskV2Input) {
 	verdict, err := h.verdict(r, owner, input, h.Clock.Now())
 	accesslog.NoteComparison(r.Context(), verdict.Waited.Attrs())
 	if errors.Is(err, compare.ErrStopped) {
@@ -34,15 +37,24 @@ func (h *Routes) compare(w http.ResponseWriter, r *http.Request, owner Owner, in
 	h.Kit.Answer(w, http.StatusOK, verdict)
 }
 
-func (h *Routes) verdict(r *http.Request, owner Owner, input CreateAskInput, started time.Time) (compare.Verdict, error) {
-	if err := h.Kit.MayOpen(r, input); err != nil {
-		return compare.Verdict{}, h.unreadRefused(r.Context(), input.AskedOf, err)
-	}
-	ask, actor, err := h.newAsk(r, owner, input)
+func (h *Routes) verdict(r *http.Request, owner Owner, input CreateAskV2Input, started time.Time) (compare.Verdict, error) {
+	opening, err := h.plannedOpening(r, owner, input)
 	if err != nil {
 		return compare.Verdict{}, err
 	}
-	id, valid := access.CanonicalID(input.Comparison)
+	if err := h.Kit.MayOpen(r, opening); err != nil {
+		return compare.Verdict{}, h.unreadRefused(r.Context(), opening.AskedOf, err)
+	}
+	ask, actor, err := h.newAsk(r, owner, opening)
+	if err != nil {
+		return compare.Verdict{}, err
+	}
+	// The checks that opening makes and MayOpen leaves out: the anchor as the document reads it, and
+	// the people the question names.
+	if err := h.Kit.PreflightOpen(r.Context(), ask, actor); err != nil {
+		return compare.Verdict{}, h.unreadRefused(r.Context(), opening.AskedOf, err)
+	}
+	id, valid := access.CanonicalID(opening.Comparison)
 	if !valid {
 		id = uuid.NewString()
 	}

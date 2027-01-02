@@ -55,9 +55,7 @@ func TestAcceptanceForPRKeepsAFormerAssigneesAcceptanceAfterAReassignment(t *tes
 	if written := put("alice", hers, apitest.HexOf("a"), apitest.StepEnd.Add(time.Hour)); written.Code != http.StatusOK {
 		t.Fatalf("alice's acceptance: status=%d body=%s, want 200", written.Code, written.Body.String())
 	}
-	if moved := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"assignee": "bob"}, "alice"); moved.Code != http.StatusOK {
-		t.Fatalf("reassign to bob: status=%d body=%s", moved.Code, moved.Body.String())
-	}
+	apitest.ChangeIssue(t, handler, issue, map[string]any{"assignee": "bob"}, "alice")
 	if id, head := accepted(t); id != hers || head != apitest.HexOf("a") {
 		t.Fatalf("after the reassignment #12 answers %s at %q, want alice's acceptance %s at aaaa…", id, head, hers)
 	}

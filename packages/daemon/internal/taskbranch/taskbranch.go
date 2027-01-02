@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
@@ -42,9 +41,10 @@ type Choice struct {
 
 // Of is the branch the id of a task of issue gives in the plan of generation: legion/<KEY>.<slug>,
 // with the generation after the slug from generation 2 on, so a later change of the issue does
-// not reuse the branch of an earlier one.
+// not reuse the branch of an earlier one. Dispatch names the same branch with the same function
+// (report.TaskBranch).
 func Of(issue, id string, generation int64) string {
-	return claim.TaskBranchOfGive(issue, plan.TaskSlug(id), int(generation))
+	return report.TaskBranch(issue, id, generation)
 }
 
 // ProducesWork reports whether a task pushes work that a pull request delivers.

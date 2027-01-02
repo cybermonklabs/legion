@@ -1,19 +1,19 @@
 kind: Added
 body: |-
   `envoy-role-service` serves roles itself. For each group of roles whose record names it
-  (`envoy_role_groups`), it decides who holds a role, gives each new holder a higher epoch, keeps the
-  role's messages in `ENVOY_ROLE_MAILBOXES` until the holder confirms them, wakes whoever can take them,
-  and tells the sender of each message that ends unread after 72 hours or that its holder refuses. It
-  answers `claim`, `read`, `catchup`, `receipt`, `refuse` and `release` of a session, `holders` of Dispatch,
-  and `successors` of a listener. A send for a role of a group whose record names the listener goes to a
-  listener as before. On a hub the answer to `successors` reaches nobody yet, since no grant lets the
-  service publish into a listener's inbox.
+  (`envoy_role_groups`), it decides who holds a role, gives each new holder a higher epoch, keeps the role's
+  messages in one of the four streams `ENVOY_ROLE_MAILBOXES_<n>` until the holder confirms them, wakes
+  whoever can take them, and tells the sender of each message that ends unread after 72 hours or that its
+  holder refuses. It answers `claim`, `read`, `catchup`, `receipt`, `refuse` and `release` of a session,
+  `holders` of Dispatch, and `successors` of a listener. A send for a role of a group whose record names the
+  listener goes to a listener as before. On a hub the answer to `successors` reaches nobody yet, since no
+  grant lets the service publish into a listener's inbox.
 
   It needs the stores `envoy_role_leases`, `envoy_role_succession`, `envoy_role_outcomes`,
-  `envoy_role_groups` and `ENVOY_ROLE_MAILBOXES`, and creates none of them. A new process takes no request
-  before it has opened each: until then `/readyz` answers 503 and names what is missing. So a deployment
-  makes the stores before it runs this release. Without a group's record, each send and call for a role
-  of that group hears `unavailable`.
+  `envoy_role_groups` and `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`, and creates none of them. A
+  new process takes no request before it has opened each: until then `/readyz` answers 503 and names what is
+  missing. So a deployment makes the stores before it runs this release. Without a group's record, each send
+  and call for a role of that group hears `unavailable`.
 time: 2026-12-27T23:55:00Z
 custom:
   Issue: INFRA-8535

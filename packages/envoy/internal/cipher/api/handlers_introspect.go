@@ -62,6 +62,8 @@ type introspectionResponse = oauthwire.Introspection
 // acts on nobody's behalf.
 func (s *server) introspect(w http.ResponseWriter, r *http.Request, listed Account, reader identity.Account) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxOAuthFormBytes)
+	// arch: receives id=listener-broker-auth at="Secrets broker"
+	// arch: receives id=dispatch-broker-auth at="Secrets broker"
 	if err := r.ParseForm(); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", fmt.Sprintf("the form must parse and be at most %d bytes", maxOAuthFormBytes))
 		return

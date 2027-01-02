@@ -172,6 +172,52 @@ func TestRowsGivesTheNewFormOfARowWrittenDuringThePass(t *testing.T) {
 	}
 }
 
+func TestRowsGoesOnWhereThePullBeforeEndsLate(t *testing.T) {
+	t.Parallel()
+	s, _, js := clusterState(t)
+	conn := s.js.Conn()
+	ctx := testwait.Context(t)
+	rowsReader(t, js, 0, "newest", "behind")
+	for _, session := range []string{"first", "second"} {
+		if answer, err := s.WriteRow(ctx, 0, session, copyRow(), 0); err != nil || answer.Outcome != Stored {
+			t.Fatalf("row %s: %+v, %v", session, answer, err)
+		}
+	}
+	awaitPending(t, js, 0, 2)
+	reader := topology.FanoutRowsReaderName(0)
+	asked, err := conn.SubscribeSync("$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout." + reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.FlushWithContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	goesOn := time.Now().Add(2 * time.Second)
+	if _, err := s.js.PauseConsumer(ctx, "KV_envoy_fanout", reader, goesOn); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the reader to stand still", func() (bool, bool) {
+		paused, err := s.js.Consumer(ctx, "KV_envoy_fanout", reader)
+		stands := err == nil && paused.CachedInfo().Paused
+		return stands, stands
+	})
+	answered := make(chan error, 1)
+	go func() {
+		pull, err := asked.NextMsgWithContext(ctx)
+		if err == nil {
+			err = conn.PublishMsg(&nats.Msg{Subject: pull.Reply, Header: nats.Header{"Status": {"409"}, "Description": {"Batch Completed"}}})
+		}
+		answered <- err
+	}()
+	read, err := readRows(ctx, s, 0)
+	if err != nil || len(read) != 2 {
+		t.Errorf("a pass whose pull got the end of an earlier one gave %d keys and %v, want both", len(read), err)
+	}
+	if err := testwait.Receive(t, "the end of the earlier pull to be sent", answered); err != nil || time.Now().Before(goesOn) {
+		t.Errorf("the end went out with %v, and the pass was over %s before the reader went on", err, time.Until(goesOn))
+	}
+}
+
 func TestRowsReportsAPassCutShort(t *testing.T) {
 	t.Parallel()
 	s, _, js := clusterState(t)

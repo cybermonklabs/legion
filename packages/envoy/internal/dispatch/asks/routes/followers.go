@@ -16,25 +16,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// AskFollowersRead are the sessions that follow an ask.
-type AskFollowersRead struct {
-	Followers []model.AskFollower `json:"followers"`
-}
-
-// ListFollowers lists the sessions that follow an ask, on /api/v1.
-func (h *Routes) ListFollowers(w http.ResponseWriter, r *http.Request) {
-	id, ok := h.askID(w, r)
-	if !ok {
-		return
-	}
-	followers, err := h.Asks.Reads.FollowersOfHeldUnchecked(r.Context(), id)
-	if err != nil {
-		h.Kit.Refuse(w, r, err)
-		return
-	}
-	h.Kit.Answer(w, http.StatusOK, AskFollowersRead{Followers: followers})
-}
-
 // Follow makes a session follow an ask, on /api/v1.
 func (h *Routes) Follow(w http.ResponseWriter, r *http.Request) { h.changeFollower(w, r, true) }
 
