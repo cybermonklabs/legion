@@ -585,7 +585,7 @@ func outside651ScopeEnded(t *testing.T, db *pgx.Conn, start composedWorkerStart)
  return ended
 }
 
-func outside651SiblingEndState(t *testing.T, f *composedOutside, db *pgx.Conn, team composedTeam, start composedWorkerStart, locator runtime.Locator, gate *outside643ReplayGate) string {
+func outside651SiblingEndState(t *testing.T, f *composedOutside, db *pgx.Conn, team composedTeam, start composedWorkerStart, locator runtime.Locator) string {
  t.Helper()
  type rowReader interface { QueryRow(context.Context, string, ...any) pgx.Row }
  read := func(from rowReader, query string, args ...any) string {
@@ -593,8 +593,7 @@ func outside651SiblingEndState(t *testing.T, f *composedOutside, db *pgx.Conn, t
   if err := from.QueryRow(t.Context(), query, args...).Scan(&value); err != nil { return "read_error:" + err.Error() }
   return value
  }
- launches := `select coalesce(jsonb_agg(to_jsonb(l) order by l.launch), '[]'::jsonb)::text from task_agent_launches l where l.attempt = $1::uuid`
- local := read(team.rig.pool, launches, start.Attempt)
+ local := read(team.rig.pool, `select coalesce(jsonb_agg(to_jsonb(l) order by l.launch), '[]'::jsonb)::text from task_agent_launches l where l.attempt = $1::uuid`, start.Attempt)
  grants := read(team.rig.pool, `select coalesce(jsonb_agg(to_jsonb(g)), '[]'::jsonb)::text from task_outside_grants g where g.attempt = $1::uuid`, start.Attempt)
  custody := read(team.rig.pool, `select coalesce(jsonb_agg(to_jsonb(c)), '[]'::jsonb)::text from task_issue_custody c`)
  outbox := read(team.rig.pool, `select coalesce(jsonb_agg(jsonb_build_object('id', o.id, 'issue', o.issue, 'attempts', o.attempts, 'last_error', o.last_error, 'payload', o.payload) order by o.id), '[]'::jsonb)::text from outbox o where o.kind = 'task_launch_execution'`)
@@ -606,12 +605,7 @@ func outside651SiblingEndState(t *testing.T, f *composedOutside, db *pgx.Conn, t
  process := "missing"
  if p := rt.processes[composedProcessOf(locator)]; p != nil { process = fmt.Sprintf("generation=%d stopping=%t stopped=%t child=%t", p.generation, p.stopping, p.stopped, p.child != nil) }
  rt.mu.Unlock()
- grant := "no_workflow_runtime"
- if w := gate.work.Load(); w != nil {
-  ended, err := w.endTaskGrant(t.Context(), start.Issue, start.Task, team.run)
-  grant = fmt.Sprintf("launches=%d err=%v local_after=%s", len(ended), err, read(team.rig.pool, launches, start.Attempt))
- }
- return fmt.Sprintf("local_launches=%s local_grants=%s local_custody=%s local_execution_outbox=%s local_outbox_kinds=%s claim=%s dispatch_launches=%s process=%s end_grant=%s", local, grants, custody, outbox, kinds, claims, remote, process, grant)
+ return fmt.Sprintf("local_launches=%s local_grants=%s local_custody=%s local_execution_outbox=%s local_outbox_kinds=%s claim=%s dispatch_launches=%s process=%s", local, grants, custody, outbox, kinds, claims, remote, process)
 }
 
 func outside651LateReport(t *testing.T, f *composedOutside, writer http.RoundTripper, start composedWorkerStart, head, label string, want ...int) []byte {
@@ -651,7 +645,7 @@ func outside651ReleaseSibling(t *testing.T, f *composedOutside, db *pgx.Conn, te
  gate.release()
  waited := time.Now()
  for !outside651ScopeEnded(t, db, start) {
-  if time.Since(waited) > 20*time.Second { t.Fatalf("sibling_scope_end_not_recorded: waited=%s %s", time.Since(waited), outside651SiblingEndState(t, f, db, team, start, locator, gate)) }
+  if time.Since(waited) > 20*time.Second { t.Fatalf("sibling_scope_end_not_recorded: waited=%s %s", time.Since(waited), outside651SiblingEndState(t, f, db, team, start, locator)) }
   time.Sleep(testwait.Poll)
  }
  rt := f.workerRuntimes[team.rig]
@@ -678,7 +672,6 @@ type outside643ReplayGate struct {
 	first   chan struct{}
 	all     chan struct{}
 	started atomic.Int32
-	work    atomic.Pointer[workflowRuntime]
 }
 
 func newOutside643ReplayGate() *outside643ReplayGate {
@@ -893,7 +886,7 @@ func outside643Cancel(t *testing.T, f *composedOutside, db *pgx.Conn, team compo
 	if after := outside630Slot(t, outside643View(t, f, team, issue), "retire"); !after.Cancelled || after.Attempt != retiring.start.Attempt || after.LaunchReady {
 		t.Fatalf("late_report_changed_cancelled_grant_g: cancelled=%v attempt=%q want_attempt=%q launch_ready=%v", after.Cancelled, after.Attempt, retiring.start.Attempt, after.LaunchReady)
 	}
-	outside643Stage("late_report_refused_on_cancelled_grant_g")
+	outside643Stage("late_report_kept_as_history_on_cancelled_grant_g")
 
 	replay.first <- struct{}{}
 	first := testwait.ReceiveWithin(t, 20*time.Second, "the first cancelled settlement", "the executing daemon sends the original signed Take", settles)
