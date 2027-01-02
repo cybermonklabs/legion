@@ -11,7 +11,6 @@ import (
 	"os"
 	"strings"
 
-	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/beside"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -58,25 +57,7 @@ func settings(log *slog.Logger, role, title string) (beside.Settings, error) {
 func address(name string) string { return strings.TrimRight(strings.TrimSpace(os.Getenv(name)), "/") }
 
 func login(session string) (http.RoundTripper, []bus.DialOption, error) {
-	subject, err := cipherclient.MachineIdentity(os.Getenv)
-	if err != nil {
-		return nil, nil, err
-	}
-	if subject == nil {
-		return nil, nil, fmt.Errorf("%s names no identity, so the agent has no login at Envoy", cipherclient.IdentityVar)
-	}
-	projects, err := cipherclient.TradeProjects(os.Getenv)
-	if err != nil {
-		return nil, nil, err
-	}
-	key, err := cipherclient.MachineKey(os.Getenv)
-	if err != nil {
-		return nil, nil, err
-	}
-	client, err := cipherclient.New(cipherclient.Config{
-		BrokerURL: cipheraddr.New(os.Getenv(cipherclient.BrokerURLVar)), Key: key, Subject: subject, Session: session,
-		Projects: projects, NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(),
-	})
+	client, err := cipherclient.NewMachineClient(os.Getenv, session)
 	if err != nil {
 		return nil, nil, err
 	}
