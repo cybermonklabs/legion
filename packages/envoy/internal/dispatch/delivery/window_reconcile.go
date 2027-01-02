@@ -221,7 +221,7 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 		}
 		go func() {
 			r.readGitHubReadinessAtStart(ctx, sweepLeases)
-			r.runGitHubReadinessSweep(ctx, sweepLeases, r.nextReadinessRead())
+			r.runGitHubReadinessSweep(ctx, sweepLeases, r.nextReadinessRead(false))
 		}()
 	}
 	var refreshAfterPass bool
