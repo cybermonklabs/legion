@@ -581,7 +581,7 @@ func storeBlocksRespelled(t *testing.T, database *store.Store, artifactID string
 			t.Fatalf("index block %s as %q at version %d: %d rows (%v)", id, body, number, indexed.RowsAffected(), err)
 		}
 		recorded, err := database.Pool.Exec(ctx, `
-			update document_block_texts set text = $3 where artifact_id = $1 and block_id = $2 and version = $4
+			update document_block_texts set kept_text = $3 where artifact_id = $1 and block_id = $2 and version = $4
 		`, artifactID, id, body, number)
 		if err != nil || recorded.RowsAffected() != 1 {
 			t.Fatalf("record block %s as %q at version %d: %d rows (%v)", id, body, number, recorded.RowsAffected(), err)

@@ -202,7 +202,7 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		return apitest.RecordBranchResultAsPerson(t, rig.Handler, own.Issue, person, apitest.ResultBody("k2", verdict, apitest.HeadCommit, nil)).ID
 	}
 	failed, passed := recorded("fail"), recorded("pass")
-	apitest.SeedExec(t, rig.Database, "let the later result replace the earlier one", hiddenSupersession, passed, failed)
+	apitest.SeedSupersession(t, rig.Database, passed, failed)
 	apitest.SeedExec(t, rig.Database, "a refused close, as an older build stored it", `
 		insert into issue_close_requests (issue_key, request_id, expected_revision, actor, outcome, code, reason, revision)
 		values ($1, gen_random_uuid(), 1, '{"kind":"user","id":"alice"}', 'refused', $2, $3, 1)`,
@@ -314,6 +314,8 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		_, err := reader.Commit(ctx, "acme/widgets", apitest.HeadCommit)
 		return err
 	})
+	direct := uuid.NewString()
+	apitest.SeedExec(t, rig.Database, "a direct post", `insert into comments (id, direct_session_id, author, body) values ($1, 'ses-seen', '{"kind":"user","id":"alice"}', 'A direct post.')`, direct)
 	apitest.WantStatus(t, "pin an agent", asPerson(http.MethodPatch, "/api/v2/me/marks/agent/ses-seen", map[string]any{"pinned": true})(), http.StatusOK)
 	api.ServerDepsForTest(rig.Served).SearchReranking = core.SearchReranking{Timeout: time.Minute, Client: rerank.KeptOrder{}}
 	rerankedKeySearch := func(key string) func() *httptest.ResponseRecorder {
@@ -388,7 +390,7 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		{What: "a credential's retraction of a result", Gate: "sightkit.IssueProject", Status: http.StatusCreated, Send: by(apitest.ScopedToken, http.MethodPost, "/api/v1/results/"+own.Result+"/retract", map[string]any{"reason": "It read another commit."})},
 		{What: "a person's retraction of a result that explains an earlier one", Gate: "core.SeesResult", Status: http.StatusOK,
 			Send: asPerson(http.MethodPut, "/api/v2/results/"+passed+"/state", map[string]any{"state": "retracted", "reason": "It read another commit."})},
-		{What: "a person's read of a refused close that an older build stored", Gate: "core.defectsOfOlderRefusal", Status: http.StatusOK,
+		{What: "a person's read of a refused close that an older build stored", Gate: "core.CollectDefectsAsOwner", Status: http.StatusOK,
 			Send: asPerson(http.MethodGet, workflow+"/close", nil)},
 		{What: "a person's comment, whose answer names the events they see", Gate: "core.(*Server).seenWriteEvents", Status: http.StatusCreated,
 			Send: asPerson(http.MethodPost, issue+"/comments", map[string]any{"body": "Which events does it write?"})},
@@ -448,8 +450,16 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		{What: "a person's order of issues to deliver", Gate: "deliveryrank.loadAcross", Status: http.StatusOK, Send: asPerson(http.MethodPost, "/api/v2/delivery-rank", map[string]any{"issues": []string{own.Issue}})},
 		{What: "a credential's change of an issue's status, whose answer looks below the issue", Gate: "core.BelowHiddenIssues", Status: http.StatusOK,
 			Send: by(apitest.ScopedToken, http.MethodPost, issue+"/status-change", map[string]any{"status": "backlog"})},
-		{What: "a credential's reply under an id that no message holds", Gate: "access.ReadSightDefinition", Status: http.StatusNotFound,
+		{What: "a credential's reply under an id that no message holds", Gate: "core.SideQuestionWriter", Status: http.StatusNotFound,
 			Send: by(apitest.ScopedToken, http.MethodPost, "/api/v2/messages/"+uuid.NewString()+"/replies", map[string]any{"attempt": 1, "body": "Answered."})},
+		{What: "a person's reply that names a direct post", Gate: "core.SeesDirectPost", Status: http.StatusOK, Send: inside(apitest.NewDispatchRequest(t, http.MethodGet, "/", nil, person), func(ctx context.Context) error {
+			viewer, err := api.ServerRequestViewerForTest(rig.Served, ctx)
+			if err != nil {
+				return err
+			}
+			_, err = core.SeesDirectPost(ctx, api.ServerDepsForTest(rig.Served).Store.Pool, direct, viewer)
+			return err
+		})},
 		{What: "a personal token's read of a session's unsubscribe requests", Gate: "access.SessionOfPerson", Status: http.StatusOK, Send: unsubscribes},
 		{What: "whether that session works in a hidden project", Gate: "sessionanswers.judgeSession", Status: http.StatusOK, Send: unsubscribes},
 		{What: "which of those requests are about a hidden project", Gate: "access.unseenUnsubscribeRequests", Status: http.StatusOK, Send: unsubscribes},

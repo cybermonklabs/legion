@@ -111,7 +111,18 @@ func TestAStepPutAsideHoldsEachTableWhoseStampReadsIt(t *testing.T) {
 }
 
 func stepsOfTheReleaseBefore() []string {
-	return slices.DeleteFunc(keyFillSteps(), func(step string) bool { return strings.HasPrefix(step, "direct_posts") })
+	steps := slices.DeleteFunc(keyFillSteps(), func(step string) bool { return strings.HasPrefix(step, "direct_posts") })
+	return append(steps, stepsThatLeft()...)
+}
+
+func stepsThatLeft() []string {
+	var steps []string
+	for name, table := range withLeftTables(RowSecurityClasses, droppedTables) {
+		if table.Leaving != "" {
+			steps = append(steps, name)
+		}
+	}
+	return steps
 }
 
 // setKeyFillSteps stores how far the steps of a key fill have come, beside the row that a server gives each step at its

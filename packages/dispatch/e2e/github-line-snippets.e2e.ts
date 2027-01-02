@@ -50,12 +50,7 @@ import {
 import { dispatchProcesses, pinnedTo } from "./harness-processes";
 import { frontLiveView } from "./live-views";
 import { sql } from "./psql";
-import {
-  conversationTurn,
-  expandedComment,
-  referenceSession,
-  SESSION_ID,
-} from "./reference-surfaces";
+import { expandedComment, referenceSession, SESSION_ID } from "./reference-surfaces";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 import { dispatchOrigin, verifiedPeople } from "./verified-identity";
@@ -241,9 +236,7 @@ async function openSurface(page: Page, surface: Surface, written: Written): Prom
     return page.getByTestId("main-content").getByTestId(`ask-${written.ask}`);
   }
   await page.goto(`/issues/${written.issue}/conversation`);
-  return surface === "comment"
-    ? expandedComment(page, written.comment)
-    : conversationTurn(page, "message", written.message);
+  return expandedComment(page, surface === "comment" ? written.comment : written.message);
 }
 
 async function checkPlainForBob(

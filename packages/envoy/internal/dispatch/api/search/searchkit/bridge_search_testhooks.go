@@ -321,7 +321,7 @@ const SearchBuiltinPathForTest = searchBuiltinPath
 
 var SearchClientConnectionCheckForTest = searchClientConnectionCheck
 
-const SearchCommentKindForTest = searchCommentKind
+const SearchCommentKindForTest = SearchCommentKind
 
 var SearchConditionWordsBudgetLiteralForTest = searchConditionWordsBudgetLiteral
 
@@ -361,11 +361,7 @@ var SearchMeaningAskProjectionForTest = searchMeaningAskProjection
 
 var SearchMeaningIssueProjectionForTest = searchMeaningIssueProjection
 
-var SearchMeaningMessageProjectionForTest = searchMeaningMessageProjection
-
 const SearchMeaningUnindexedKindsForTest = searchMeaningUnindexedKinds
-
-const SearchMessageKindForTest = searchMessageKind
 
 const SearchIssueKindForTest = searchIssueKind
 
@@ -937,7 +933,7 @@ var ServerMeaningGraphKindOfForTest = func(s *core.Server, arm *meaningVectorArm
 	return Of(s).meaningGraphKindOf(arm)
 }
 
-var ServerMeaningVectorArmsFillForTest = func(s *core.Server, ctx apicontext.Context, q apistore.Queryer, asked bool) core.FillState {
+var ServerMeaningVectorArmsFillForTest = func(s *core.Server, ctx apicontext.Context, q apistore.Queryer, asked core.MeaningVectorArms) core.FillState {
 	return Of(s).meaningVectorArmsFill(ctx, q, asked)
 }
 
@@ -1052,8 +1048,6 @@ const MeaningVectorGraphsGateForTest = meaningVectorGraphsGate
 var MeaningVectorIssueArmForTest = meaningVectorIssueArm
 
 const MeaningVectorLocksSQLForTest = meaningVectorLocksSQL
-
-var MeaningVectorMessageArmForTest = meaningVectorMessageArm
 
 const MeaningVectorPrewarmEveryForTest = meaningVectorPrewarmEvery
 

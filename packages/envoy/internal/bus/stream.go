@@ -135,12 +135,12 @@ const (
 	// RoleSuccessionBucket its succession records, and RoleGroupsBucket the two records under
 	// RoleGroupKeys, of which RoleGroupsCopyBucket holds a second copy. Only the role service opens
 	// them; the account layout places the first two each in an account of its own (natslayout).
-	RoleLeasesBucket     = "envoy_role_leases"
-	RoleSuccessionBucket = "envoy_role_succession"
-	RoleGroupsBucket     = "envoy_role_groups"
-	RoleGroupsCopyBucket = "envoy_role_groups_copy"
+	RoleLeasesBucket     = topology.RoleLeasesBucket
+	RoleSuccessionBucket = topology.RoleSuccessionBucket
+	RoleGroupsBucket     = topology.RoleGroupsBucket
+	RoleGroupsCopyBucket = topology.RoleGroupsCopyBucket
 	// RoleOutcomesBucket holds what became of each message to a role, under the id of its copy.
-	RoleOutcomesBucket = "envoy_role_outcomes"
+	RoleOutcomesBucket = topology.RoleOutcomesBucket
 )
 
 // The three keys of RoleLeasesBucket that only the held operator writes, each under a hold: the
@@ -365,16 +365,13 @@ const DeliveryExceptionDedupePrefix = "envoy.exception."
 const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 
 // The writer hold's stream barriers: the message the held operator stores in the notification
-// stream, the one it stores in the mailbox stream and the one it stores in the role mailboxes'
-// stream, each to mark where the hold began. Only the held operator publishes them (natsgrant's
-// operatorHeldRows). Every grant built on the listener grant denies the first two: Dispatch's
-// through natsgrant.FamilyDeny, each other one from listenerGrant. FamilyDeny denies the third with
-// all role mail. It lies under the prefix of the role mailboxes and is no copy: a copy has three
-// tokens after the prefix, the barrier two.
+// stream and the one it stores in the mailbox stream, each to mark where the hold began. Only the
+// held operator publishes them (natsgrant's operatorHeldRows). Every grant built on the listener
+// grant denies both: Dispatch's through natsgrant.FamilyDeny, each other one from listenerGrant.
+// Each stream of role mail has a barrier of its own (topology.RoleMailStream.HoldBarrier).
 const (
 	NotificationsHoldBarrier = NotificationTopicPrefix + "envoy.hold.barrier"
 	MailboxHoldBarrier       = NotificationTopicPrefix + "envoy.mailbox.hold.barrier"
-	RoleMailboxHoldBarrier   = native.RoleMailboxPrefix + "hold.barrier"
 )
 
 // The protected families of fan-out in the notification stream, each written by fan-out alone: its
@@ -1121,6 +1118,15 @@ const streamConfigGeneration = 11
 const streamGenerationKey = "dispatch.stream-generation"
 
 const streamMaxConsumers = 24000
+
+// StreamMaxConsumers is the consumer cap this package configures on the stream, the sizing basis
+// of every consumer on it: each session's, and each open check wait's. #2852 sized it at twice the
+// sessions' population, an assumption no code enforces, so sessions are taken to hold up to half.
+// The listener's check wait limits keep the waits of at most six listener processes on one hub to
+// an eighth of it, 3,000, a quarter of the sessions' room to grow: 500 per listener, 125 of them
+// per caller. A stream made with a larger cap keeps it (ownedStream), and other readers hold
+// consumers too, such as the ClickHouse durable and the catch-up search reader.
+const StreamMaxConsumers = streamMaxConsumers
 
 const streamMaxConsumersFloor = "v2.12.5"
 

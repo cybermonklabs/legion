@@ -5,9 +5,9 @@ import { z } from "zod";
 import { overridesAtV1 } from "./captured-v2";
 import { applyRebuildPatch, gitEnvironment } from "./case-patch";
 import {
-  classificationCarries,
   ClassificationFixture,
   ClassificationReply,
+  classificationCarries,
   classificationRefused,
   classificationWorld,
   FORWARD_CLASSIFICATION_WORLDS,
@@ -328,8 +328,15 @@ function classificationFixture(bundle: StagedCase) {
   if (classification === undefined) return undefined;
   const { acceptedCommit: from, reply } = classification;
   const { commit: to } = bundle;
-  if (bundle.world.moment !== "merging" || bundle.patch !== undefined || from === to || from === pull.baseCommit)
-    throw new Error("classification needs the unpatched merge commit and its earlier accepted commit");
+  if (
+    bundle.world.moment !== "merging" ||
+    bundle.patch !== undefined ||
+    from === to ||
+    from === pull.baseCommit
+  )
+    throw new Error(
+      "classification needs the unpatched merge commit and its earlier accepted commit"
+    );
   if (
     reply.status === 200 &&
     (reply.body.from !== from ||
@@ -338,8 +345,14 @@ function classificationFixture(bundle: StagedCase) {
   )
     throw new Error("classification reply names a different commit range or base");
   if (world === FORWARD_CLASSIFICATION_WORLDS.W6) {
-    if (!classificationCarries(reply) || reply.status !== 200 || !reply.body.conflict_merges?.includes(to))
-      throw new Error("the affirmative classification needs a read that includes the resolved conflict");
+    if (
+      !classificationCarries(reply) ||
+      reply.status !== 200 ||
+      !reply.body.conflict_merges?.includes(to)
+    )
+      throw new Error(
+        "the affirmative classification needs a read that includes the resolved conflict"
+      );
   } else if (!classificationRefused(reply)) {
     throw new Error("the unknown classification needs an unread or refused reply");
   }
@@ -362,12 +375,23 @@ function verifyClassificationGit(bundle: StagedCase, repository: string | undefi
   const parents = git("show", "-s", "--format=%P", bundle.commit);
   const { baseCommit } = bundle.world.pull;
   const actual = parents.stdout.toString().trim().split(" ");
-  if (parents.exitCode !== 0 || actual.length !== 2 ||
-      !actual.includes(baseCommit) || !actual.includes(classification.acceptedCommit))
-    throw new Error("the case head is not a two-parent merge of the accepted commit and recorded base");
+  if (
+    parents.exitCode !== 0 ||
+    actual.length !== 2 ||
+    !actual.includes(baseCommit) ||
+    !actual.includes(classification.acceptedCommit)
+  )
+    throw new Error(
+      "the case head is not a two-parent merge of the accepted commit and recorded base"
+    );
   const merged = git("merge-tree", "--write-tree", "--name-only", "--no-messages", ...actual);
-  if (merged.exitCode !== 1 || !merged.stdout.toString().split("\n").slice(1).includes(classification.conflictPath))
-    throw new Error(`remerging the recorded parents did not conflict in ${classification.conflictPath}`);
+  if (
+    merged.exitCode !== 1 ||
+    !merged.stdout.toString().split("\n").slice(1).includes(classification.conflictPath)
+  )
+    throw new Error(
+      `remerging the recorded parents did not conflict in ${classification.conflictPath}`
+    );
 }
 
 async function writeCaseWorld(
@@ -463,12 +487,13 @@ async function writeCaseWorld(
       passes,
       item: 1,
       evidence,
-      classification: bundle.world.classification === undefined
-        ? undefined
-        : {
-            acceptedCommit: bundle.world.classification.acceptedCommit,
-            conflictPath: bundle.world.classification.conflictPath,
-          },
+      classification:
+        bundle.world.classification === undefined
+          ? undefined
+          : {
+              acceptedCommit: bundle.world.classification.acceptedCommit,
+              conflictPath: bundle.world.classification.conflictPath,
+            },
       parent: dispatch.issues.some((candidate) => candidate.key === issue.parent)
         ? issue.parent
         : undefined,

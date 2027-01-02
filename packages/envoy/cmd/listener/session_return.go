@@ -228,7 +228,7 @@ func (m *sessionRelays) tellProjectOfReturn(ctx context.Context, sessionID strin
 	case project.cause == wakeCauseUnread:
 		return false, fmt.Errorf("read the session's entry in the legion agent registry: %w", cmp.Or(entry.err, legionagents.ErrMalformedRecord))
 	}
-	if subject := m.cfg.wakeStore.projectSubject(project); subject != "" {
+	if subject := m.cfg.wakeStore().projectSubject(project); subject != "" {
 		report := listenerwire.DeliveryReady{Kind: listenerwire.DeliveryReadyKind, At: m.cfg.now().UnixMilli(), Path: listenerwire.DeliveryReadyPathOld, Session: sessionID}
 		if !missing.IsZero() {
 			since := missing.UnixMilli()
