@@ -67,7 +67,7 @@ func TestFrontMatterAndAMarkStandAtTheStartAlone(t *testing.T) {
 		markdown        string
 		opening, inside []string
 	}{
-		{"---\n`a`\n---\n\n`b`\n", []string{"`b`"}, []string{"`a`", "`b`"}},
+		{"---\n    a\n---\n\n    b\n", []string{"    b\n"}, []string{"    a\n", "    b\n"}},
 		{"\ufeff    a\n", []string{"    a\n"}, nil},
 		{"\ufeff[w]: /u\n\n[w]\n", []string{"[w]"}, nil},
 	} {
