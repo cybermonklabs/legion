@@ -731,7 +731,7 @@ func TestRealMailService_PassesARefusedMessageAndTellsItsSender(t *testing.T) {
 		t.Fatalf("the log holds %d dead letters and %d notices, want one of each", len(letters), len(notices))
 	}
 	letter, err := native.DecodeDeadLetter(letters[0].Data)
-	if err != nil || letter.Form != native.DeadLetterFormSession || letter.Identity.MailboxSeq != refused.Seq || letter.MailboxStreamID != "mail-a" ||
+	if err != nil || letter.Form != native.DeadLetterFormSession || letter.Identity.MailboxSeq != refused.Seq || letter.MailboxStreamID != ownmail.StreamID(native.MailboxStream) ||
 		letter.Recipient != (native.DeadLetterRecipient{SessionID: mySession, Context: m.mine.rights.Context}) {
 		t.Errorf("the dead letter says %+v (%v), want the copy %d of %s", letter, err, refused.Seq, mySession)
 	}
