@@ -21,15 +21,16 @@ import {
 } from "react-router-dom";
 import { isReadRefusal } from "../../api/client";
 import { issueCoverageQuery, issueQuery } from "../../api/queries";
-import { useFailedRead } from "../../api/query-client";
 import { EmptyState } from "../../components/EmptyState";
 import { KeptPanel } from "../../components/KeptPanel";
 import { LoadingLine } from "../../components/LoadingLine";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
+import { type KeyBinding, takesPageKeys, useKeymap, useKeymapScope } from "../../hooks/keymap";
 import { type FirstLoadTrigger, firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
 import { useNavigationState, usePageAddress } from "../../lib/page-address";
+import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../../lib/readers-place";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, dockedRoom, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
@@ -40,7 +41,6 @@ import { opensIssueDocumentQuote } from "../conversation/composer-model";
 import type { TreeViewName, ViewPlan } from "../conversation-tree/views/TreeView";
 import type { EditorHandle } from "../doc/editor";
 import type { DocumentToolbar, ProofDocumentProps } from "../doc/ProofDocument";
-import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { outsideAskCard } from "../inbox/ask-card";
 import { IssueLoadError } from "../issue-page/IssueLoadError";
 import { ContinuedRedirect, FollowingReaderActsProvider } from "../issue-page/reader-acts";
@@ -58,9 +58,8 @@ import {
   treeRowPath,
 } from "../refs/page-routes";
 import { usePageReadsPending } from "../refs/reference-reads-together";
-import { standsFailed } from "../refs/reference-target";
+import { standsFailed, useReadFailure } from "../refs/reference-target";
 import { buildReferencePath, documentRoute } from "../refs/routes";
-import { type KeyBinding, takesPageKeys, useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage, NotFoundView } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { useSelectionBarKeys } from "../threads/quote-reply";
@@ -295,6 +294,7 @@ function RoleDocumentPanel({
               firstTextTiming={PANEL_CONTENT}
               onEditorHandle={onEditorHandle}
               onFirstText={setDocumentHasWords}
+              ItemMatches={ItemMatchList}
               isClosed={isClosed}
               owner={{ key: issueKey, kind: "issue" }}
               paragraphsActive={active}
@@ -313,7 +313,10 @@ function SpecDocument({
   besideTree,
   issueKey,
   ...documentProps
-}: Omit<ComponentProps<typeof ArtifactDocument>, "requirementCoverage"> & {
+}: Omit<
+  Extract<ComponentProps<typeof ArtifactDocument>, { owner: { kind: "issue" } }>,
+  "requirementCoverage"
+> & {
   besideTree: boolean;
   issueKey: string;
 }): ReactNode {
@@ -571,7 +574,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   }
   const documentsDrawn = useDocumentsDrawn(conversationPage, drawn, activatedTabs);
   const issueRead = issueQuery(route.key);
-  const failedIssue = useFailedRead(issueRead.queryKey);
+  const issueFailure = useReadFailure(issueRead.queryKey, issue);
   const documentAddresses = useQuery({
     ...issueRead,
     select: documentAddressesOf,
@@ -589,7 +592,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     return (
       <IssueLoadError
         elementTiming={PAGE_ERROR}
-        error={failedIssue?.error ?? issue.error ?? state.error}
+        error={issueFailure?.error ?? state.error}
         issueKey={route.key}
         onRetry={() => Promise.all([issue.refetch(), state.refetch()])}
         retrying={issue.isFetching || state.isFetching}
@@ -827,6 +830,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             besideTree={documentsDrawn.treeShown}
             commentId={commentId}
             highlightTerm={highlightTerm}
+            ItemMatches={ItemMatchList}
             isClosed={isClosed}
             issueKey={issueKey}
             onToolbarChange={handleSpecToolbarChange}
@@ -949,6 +953,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             firstTextTiming={PANEL_CONTENT}
             onFirstText={setRouteDocumentHasWords}
             highlightTerm={highlightTerm}
+            ItemMatches={ItemMatchList}
             isClosed={isClosed}
             onToolbarChange={handleArtifactToolbarChange}
             owner={{ key: issueKey, kind: "issue" }}
