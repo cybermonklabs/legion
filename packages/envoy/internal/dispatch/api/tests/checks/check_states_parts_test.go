@@ -186,7 +186,7 @@ func partsRecord(t *testing.T, database *store.Store, issue string) []string {
 		from check_state_serials where issue_key = $1`,
 		`select concat_ws(' ', 'mark', failures, 'due', due_at <= now()) from check_states_owed where issue_key = $1 order by id`,
 		`select concat_ws(' ', 'report', summary, task_decision) from workflow_run_reports where issue_key = $1 order by seq`,
-		`select 'notices ' || count(*) from events where issue_key = $1 and type = 'message.created'`,
+		`select 'notices ' || count(*) from events where issue_key = $1 and type = 'comment.created'`,
 	} {
 		rows, err := database.Pool.Query(testwait.Context(t), read, issue)
 		if err != nil {

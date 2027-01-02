@@ -286,7 +286,7 @@ func (d *listenerDeps) leaseAtService(ctx context.Context, caller *roleCaller, r
 	case read.Result == native.LeaseResultNotAllowed:
 		return native.RoleLeaseRead{}, errRoleNotAllowed
 	case read.Result == native.LeaseResultUnavailable:
-		return native.RoleLeaseRead{}, d.sides.later(role, read.RetryAfterMs, "it cannot say now who holds the role")
+		return read, d.sides.later(role, read.RetryAfterMs, "it cannot say now who holds the role")
 	}
 	return read, nil
 }

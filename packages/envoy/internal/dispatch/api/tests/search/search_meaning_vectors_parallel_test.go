@@ -412,7 +412,7 @@ func testColdBudgetDropRecordsTheFullCountAndABoundedSample(t *testing.T) {
 		select 'DROP' || lpad(n::text, 6, '0'), 'Dropped ' || n, 'alice' from generate_series(0, 12) n`)
 	fake := clocktest.New(time.Now())
 	parameters := searchkit.SearchParameters{Text: "cold queue", Limit: searchkit.SearchDefaultLimit, Clock: fake, Viewer: apitest.EveryProjectViewer}
-	q := searchkit.ServerNewMeaningQueueForTest(served.Server, parameters, []*searchkit.MeaningVectorArmKindForTest{searchkit.MeaningVectorIssueArmForTest, searchkit.MeaningVectorAskArmForTest, searchkit.MeaningVectorMessageArmForTest},
+	q := searchkit.ServerNewMeaningQueueForTest(served.Server, parameters, []*searchkit.MeaningVectorArmKindForTest{searchkit.MeaningVectorIssueArmForTest, searchkit.MeaningVectorAskArmForTest},
 		nil, fake.Now().Add(time.Minute), "")
 	(*searchkit.MeaningQueueColdSpentForTest(q)) = searchkit.MeaningColdBudgetForTest
 	refusing := refusingMeaningTx{err: errors.New("the item was sent, want it dropped")}

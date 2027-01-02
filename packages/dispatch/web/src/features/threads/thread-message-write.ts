@@ -16,7 +16,7 @@ export const threadMessageWrite = defineWriteKind<ThreadMessage>({
   draft: (write) => write.detail.body,
   kept: keptMessage,
   landed: (client, write) => {
-    void client.invalidateQueries({ queryKey: ["issue-messages", write.detail.issueKey] });
+    void client.invalidateQueries({ queryKey: ["comments", write.detail.issueKey] });
     void client.invalidateQueries({ queryKey: myRepliesKey });
   },
   name: "threads-message",

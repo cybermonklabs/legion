@@ -1,6 +1,6 @@
 import { Component, type ReactNode } from "react";
 
-import { moveTheBox } from "../../doc/readers-place";
+import { moveTheBox } from "../../../lib/readers-place";
 import { AGENT_ROW_SELECTOR } from "../keyboard";
 
 export class RecipientPressAnchor extends Component<
