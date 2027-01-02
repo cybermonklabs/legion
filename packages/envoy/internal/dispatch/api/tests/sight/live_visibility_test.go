@@ -224,8 +224,8 @@ func standInForLiveAgent(t *testing.T, url, session, replay string) (publish fun
 // have hiddenEvents take each viewer for one who sees every row and he is sent them on the socket and in
 // the replay; have readsSessionContent do so and he is told that the agent answers; subscribe a view that
 // is not seen to the agent's frames, however late it sends them, and the server holds two subscriptions;
-// drop the refusal of holdSubsLocked and have contentPool give each view the system pool, and he is sent
-// the Legion view.
+// drop the refusals of holdSubsLocked and ReadLegionIssue and have contentPool give each view the system
+// pool, and he is sent the Legion view.
 func TestAReaderGetsTheLiveEventsItMayReadAndNoOther(t *testing.T) {
 	t.Parallel()
 	const (
@@ -312,7 +312,8 @@ func TestAReaderGetsTheLiveEventsItMayReadAndNoOther(t *testing.T) {
 // her view is refused. BRAVO-1 then changes its phase, and alice is sent it. Once the hub owes nothing,
 // carol sends a malformed frame: its refusal waits in the queue that the hub's frames wait in, and it is
 // the next frame that she gets. Control: drop holdSubsLocked's case of a project that its subscriber no
-// longer sees, have contentPool give each view the system pool, and carol is not refused.
+// longer sees and ReadLegionIssue's, have contentPool give each view the system pool, and carol is not
+// refused.
 func TestAReaderTakenOutOfAProjectIsRefusedItsOpenLegionViews(t *testing.T) {
 	t.Parallel()
 	world := newLiveVisibilityWorld(t, nil)
