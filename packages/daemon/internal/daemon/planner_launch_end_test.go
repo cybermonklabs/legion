@@ -22,7 +22,7 @@ Implement the change.
 :::
 `
 
-const plannerOnlyPlan = `:::plan_task{#planner role="planner" workspace="worktree"}
+const plannerOnlyPlan = `:::plan_task{#prepare role="planner" workspace="worktree"}
 Plan the change.
 :::
 `
@@ -37,7 +37,7 @@ func TestAPlanWithoutThePlannerEndsThePlannerLaunchThatHadNoSession(t *testing.T
 	t.Parallel()
 	r, client := newAttestationRig(t)
 	approveTypedPlan(r)
-	planner := awaitPlannerLaunch(r, client, "default", true)
+	planner := awaitPlannerLaunch(r, client, "planner", "default", true)
 	if status, body := r.registerPlan(r.document("plan.md", plannerlessPlan), 1); status != http.StatusOK {
 		t.Fatalf("register the plan without the planner = %d %s, want 200", status, body)
 	}
@@ -51,17 +51,15 @@ func TestAPlanWithoutThePlannerEndsThePlannerLaunchThatHadNoSession(t *testing.T
 
 func TestAPlanWithoutThePlannerEndsThePlannerLaunchWhoseProcessNeverStarted(t *testing.T) {
 	t.Parallel()
-	r, client := newConfiguredAttestationRig(t, func(r *tasksRig) {
-		refuse := func(ctx context.Context) error {
-			if task, ok := taskLaunchFrom(ctx); ok && task.Definition.Role == string(claim.RolePlanner) {
-				return runtime.ErrNoProcessStarted
-			}
-			return nil
-		}
-		r.spawnHold.Store(&refuse)
-	})
+	r, client := newAttestationRig(t)
+	refuse := func(ctx context.Context) error {
+		task, found := taskLaunchFrom(ctx)
+		t.Logf("refused a spawn: launch spec %t, role %q", found, task.Definition.Role)
+		return runtime.ErrNoProcessStarted
+	}
+	r.spawnHold.Store(&refuse)
 	approveTypedPlan(r)
-	planner := awaitPlannerLaunch(r, client, "default", false)
+	planner := awaitPlannerLaunch(r, client, "planner", "default", false)
 	if status, body := r.registerPlan(r.document("plan.md", plannerlessPlan), 1); status != http.StatusOK {
 		t.Fatalf("register the plan without the planner = %d %s, want 200", status, body)
 	}
@@ -82,7 +80,7 @@ func TestAPlannerTheDaemonCannotStopKeepsItsLaunchOpenUntilItsProcessEnds(t *tes
 		t.Fatalf("register the planner's plan = %d %s, want 200", status, body)
 	}
 	approveTypedPlan(r)
-	planner := awaitPlannerLaunch(r, client, "", true)
+	planner := awaitPlannerLaunch(r, client, "prepare", "", true)
 	r.rt.FailStop(errors.New("the runtime cannot reach the planner's process"))
 	updateTypedPlan(r, artifact, 2, plannerlessPlan, http.StatusOK)
 	testwait.Until(t, "the daemon's refused stop of the planner", func() ([]fake.Call, bool) {
@@ -109,7 +107,7 @@ func TestAPlannerTheDaemonCannotStopKeepsItsLaunchOpenUntilItsProcessEnds(t *tes
 	updateTypedPlan(r, artifact, again.version+1, plannerOnlyPlan+"\n"+plannerlessPlan, http.StatusOK)
 }
 
-func awaitPlannerLaunch(r *tasksRig, client *dispatch.HTTPClient, source string, spawned bool) plannerLaunch {
+func awaitPlannerLaunch(r *tasksRig, client *dispatch.HTTPClient, id, source string, spawned bool) plannerLaunch {
 	t := r.t
 	t.Helper()
 	var planner plannerLaunch
@@ -120,22 +118,19 @@ func awaitPlannerLaunch(r *tasksRig, client *dispatch.HTTPClient, source string,
 		if view.Plan != nil {
 			seen += " plan source " + view.Plan.Source + ";"
 		}
-		i := slices.IndexFunc(view.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.ID == "planner" })
+		i := slices.IndexFunc(view.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.ID == id })
 		if view.Plan == nil || source != "" && view.Plan.Source != source || i < 0 || view.Tasks[i].Attempt == "" {
 			return fmt.Sprintf("%s slots %+v", seen, view.Tasks), false
 		}
 		slot := view.Tasks[i]
 		attempt, found := taskAttemptOf(view, slot.Attempt)
-		seen += fmt.Sprintf(" slot %s %s attempt %s launches %+v;", slot.Key, slot.State, slot.Attempt, attempt.Launches)
-		if !found || len(attempt.Launches) != 1 || attempt.Launches[0].Session != "" || attempt.Launches[0].EndedAt != nil {
-			return seen, false
-		}
-		saved, found, err := r.st.LatestTaskLaunch(t.Context(), r.key, slot.Key, slot.Attempt)
+		saved, stored, err := r.st.LatestTaskLaunch(t.Context(), r.key, slot.Key, slot.Attempt)
 		if err != nil {
 			t.Fatal(err)
 		}
-		seen += fmt.Sprintf(" saved %t %+v", found, saved)
-		if !found || saved.Launch != attempt.Launches[0].Number || saved.Session != "" || saved.EndedAt != nil {
+		seen += fmt.Sprintf(" slot %s %s attempt %s launches %+v; saved %t %+v", slot.Key, slot.State, slot.Attempt, attempt.Launches, stored, saved)
+		if !found || len(attempt.Launches) != 1 || attempt.Launches[0].Session != "" || attempt.Launches[0].EndedAt != nil ||
+			!stored || saved.Launch != attempt.Launches[0].Number || saved.Session != "" || saved.EndedAt != nil {
 			return seen, false
 		}
 		tried := slices.ContainsFunc(spawns, func(call fake.Call) bool { return call.Spec.Claim == saved.Claim })

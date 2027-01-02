@@ -1355,7 +1355,7 @@ func recordBoundExecutionEnd(ctx context.Context, tx pgx.Tx, binding string, end
 	ended = ended.UTC().Truncate(time.Microsecond)
 	rows, err := tx.Query(ctx, `update task_agent_launches l set execution_ended_at = $2
 		from task_issue_custody t where l.team_run = t.team_run and t.issue = l.issue
-		  and l.binding_id = $1::uuid and l.session = '' and l.ended_at is not null and l.execution_ended_at is null
+		  and l.binding_id = $1::uuid and l.session = '' and l.ended_at is not null and l.execution_ended_at is null and l.scope_end is null
 		returning t.issue, l.issue, l.attempt::text, l.launch, l.team_run::text, l.binding_id::text`,
 		binding, ended)
 	return queueExecutionEnds(ctx, tx, rows, err, ended)
