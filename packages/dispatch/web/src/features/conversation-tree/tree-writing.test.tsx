@@ -432,6 +432,9 @@ test("a post stands once when the tree is read again after the server stored it 
     await act(() => client.invalidateQueries({ queryKey: conversationTreeKey(KEY) }));
     await act(() => Bun.sleep(50));
     expect(screen.getAllByText("The first note."), "before the answer").toHaveLength(1);
+    await user.click(row(ANSWER).querySelector<HTMLElement>(":scope > div") ?? row(ANSWER));
+    await user.keyboard("{ArrowRight}");
+    expect(document.querySelectorAll('[data-tree-row][aria-selected="true"]')).toHaveLength(1);
     await act(async () => answer.resolve());
     await waitFor(() => expect(document.querySelector("[data-tree-line]")).toBeNull());
     expect(within(row("comment/c-new-0")).getByText("The first note.")).toBeTruthy();

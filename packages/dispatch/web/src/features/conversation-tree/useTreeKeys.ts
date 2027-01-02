@@ -251,9 +251,13 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       run: () => {
         const row = current();
         if (row === undefined || row.children.length === 0) return;
-        const { folded, select, toggleFold } = keys();
-        if (folded.has(row.id)) toggleFold(row.id, true);
-        else if (row.children[0] !== undefined) select(row.children[0]);
+        const { folded, select, shown, toggleFold } = keys();
+        if (folded.has(row.id)) {
+          toggleFold(row.id, true);
+          return;
+        }
+        const first = row.children.find((id) => shown.includes(id));
+        if (first !== undefined) select(first);
       },
     },
     {

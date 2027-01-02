@@ -252,6 +252,10 @@ export function holdsNoWords(line: Line): boolean {
   return line.kind !== "check" || (line.negative ?? "").trim() === "";
 }
 
+export function cannotBeSent(line: Line): boolean {
+  return line.text.trim() === "" || onlyAKind(line.text) || needsFailsWhen(line);
+}
+
 export function rowHolds(
   row: TreeRow,
   words: LineWords,

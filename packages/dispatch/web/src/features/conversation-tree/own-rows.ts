@@ -1,5 +1,6 @@
 import { type AssembledTree, type TreeRow, wroteBy } from "./assemble";
 import {
+  cannotBeSent,
   type FrozenCreate,
   type Line,
   type LineWords,
@@ -30,12 +31,13 @@ export function sentAmong(
 }
 
 function ownRow(
-  { create, kind }: Line,
+  line: Line,
   tree: AssembledTree,
   reader: string,
   taken: ReadonlySet<string>
 ): TreeRow | undefined {
-  if (create?.among === undefined) return undefined;
+  const { create, kind } = line;
+  if (create?.among === undefined || cannotBeSent(line)) return undefined;
   const { level, rows } = create.among;
   for (const row of tree.rows.values()) {
     if (

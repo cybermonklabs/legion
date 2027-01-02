@@ -4,7 +4,7 @@ import { assembleTree } from "./assemble";
 import { linesWithOwnRows, sentAmong } from "./own-rows";
 import { rowIdOf } from "./row-id";
 import { answered, IDS, nodeId, READER, treeNode } from "./tree-fixtures";
-import { drawnItems, type Line, type LineKind } from "./tree-lines";
+import { drawnItems, type Line, type LineKind, type LineWords } from "./tree-lines";
 
 const WORDS = "Same order as the log.";
 const OLD = nodeId(1);
@@ -29,16 +29,19 @@ function sentLine(
     at = [],
     kind = "post",
     lines = [],
+    now = {},
     parent = POST,
+    words = { text: WORDS },
   }: {
     readonly at?: Nodes;
     readonly kind?: LineKind;
     readonly lines?: readonly Line[];
+    readonly now?: Partial<LineWords>;
     readonly parent?: string;
+    readonly words?: LineWords;
   } = {}
 ): Line {
   const tree = assembleTree([post, ask, ...at]);
-  const words = { text: WORDS };
   return {
     after: null,
     create: {
@@ -51,6 +54,7 @@ function sentLine(
     kind,
     parent,
     ...words,
+    ...now,
   };
 }
 
@@ -83,6 +87,29 @@ test("a row that is not the sent line's own stays in sight: one that stood there
   expect(wordsDrawn([sentLine("a")], [row(NEW, { author: [BOB] })])).toContain(NEW_ROW);
   expect(wordsDrawn([sentLine("a", { kind: "question" })], [row(NEW)])).toContain(NEW_ROW);
   expect(wordsDrawn([sentLine("a", { parent: ANSWER })], [row(NEW)])).toContain(NEW_ROW);
+});
+
+test("a stored row stays in sight when its line can no longer be sent: an emptied post, a post cut down to a kind, and a check without its claim or its fails-when", () => {
+  const NEW_ROW = rowIdOf("comment", NEW);
+  const drawn = (line: Line, arrived: Nodes) =>
+    drawnItems(
+      assembleTree([post, ask, ...arrived]),
+      linesWithOwnRows([line], assembleTree([post, ask, ...arrived]), READER.id),
+      new Set()
+    ).map(({ id }) => id);
+  expect(drawn(sentLine("a", { now: { text: "Other words." } }), [row(NEW)])).not.toContain(
+    NEW_ROW
+  );
+  expect(drawn(sentLine("a", { now: { text: " " } }), [row(NEW)])).toContain(NEW_ROW);
+  expect(drawn(sentLine("a", { now: { text: "#check" } }), [row(NEW)])).toContain(NEW_ROW);
+
+  const words = { negative: "A reader waits.", text: WORDS };
+  const stored = row(NEW, { attributes: { negative_control: words.negative }, kind: "check" });
+  const CHECK_ROW = rowIdOf("check", NEW);
+  const check = (now: Partial<LineWords>) => sentLine("a", { kind: "check", now, words });
+  expect(drawn(check({}), [stored])).not.toContain(CHECK_ROW);
+  expect(drawn(check({ text: "" }), [stored])).toContain(CHECK_ROW);
+  expect(drawn(check({ negative: "" }), [stored])).toContain(CHECK_ROW);
 });
 
 test("two lines with the same words each stand for one row of their own", () => {
