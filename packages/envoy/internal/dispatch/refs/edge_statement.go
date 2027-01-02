@@ -162,8 +162,8 @@ const (
 					and t.to_kind = b.to_kind and t.to_id = b.to_id and t.to_kind <> '` + graphstore.KindValue + `'`
 )
 
-// keyedStoreArm is graph_ties' two arms of the store alone (migration 20261126050007) for the
-// edges that end at the block k.node_id, of storage kind blockKind: its tuple arm's class store,
+// keyedStoreArm is graph_ties' two arms of the store alone for the edges
+// that end at the block k.node_id, of storage kind blockKind: its tuple arm's class store,
 // the relations the view answers from the tuples with no projection row behind them, and the arm
 // beside it that answers the same relations out of a finding of a lens, as lens_block. A lens
 // invoked on the block stands on it by its part_of, and a risk whose check the block is points at
@@ -190,7 +190,7 @@ func keyedStoreArm(blockKind string) string {
 // storeArmPointers are the relations keyedStoreArm reads out of a node of any kind: each pointer
 // graphstore.PointerKinds lists, read once, and changed_by_run. changed_by_run is listed because
 // the view's store class answers it from the tuples alone, out of any node, as it answers each
-// pointer (migration 20261126050007), and TupleKinds (backlink_counts.go) reads the store's own
+// pointer, and TupleKinds (backlink_counts.go) reads the store's own
 // kinds from this list and storeArmPlacements. It is no pointer: a write made for a run appends a
 // changed_by_run out of each node it created or changed to the run's interaction (graphstore's
 // changedByRunMarks and queueChangedByRun, in the append QueueWrite and QueueCaused queue), and no
