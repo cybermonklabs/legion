@@ -12,7 +12,6 @@ import {
   isOpenQuestion,
   isRemoved,
   landingOf,
-  rowIdOf,
   rowKindOf,
   type TreeRow,
   treeMap,
@@ -20,6 +19,7 @@ import {
   waitsOnReader,
 } from "./assemble";
 import type { ConversationNode } from "./conversation-wire";
+import { rowIdOf } from "./row-id";
 import { AGENT, answered, IDS, KEY, READER, sampleNodes, treeNode } from "./tree-fixtures";
 import { keepStanding } from "./tree-standing";
 

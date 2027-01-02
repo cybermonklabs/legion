@@ -166,7 +166,12 @@ func newComposer(dir string, source map[string][]byte, options Options) (*Compos
 	c := &Composer{dir: dir, taskByCommand: options.TaskByCommand}
 	parts := slices.Sorted(maps.Keys(resolved))
 	if c.taskByCommand {
-		parts = []string{claudePart}
+		parts = []string{claudePart, podPart, commonPart}
+		for typ, part := range stepParts {
+			if claim.ByCommand(typ.ServesAs()) {
+				parts = append(parts, part)
+			}
+		}
 	}
 	for _, name := range parts {
 		if err := syncPrompt(filepath.Join(dir, name), resolved[name]); err != nil {
@@ -219,6 +224,7 @@ func (c *Composer) assemblePrompts(source map[string][]byte) error {
 			every = append(every, controllerParts(headless), controllerReplacedParts(headless))
 		}
 	}
+	every = append(every, checkerParts())
 	for _, parts := range every {
 		if err := syncPrompt(c.composedPath(parts), joinParts(parts, source)); err != nil {
 			return err
@@ -348,6 +354,15 @@ func (c *Composer) ComposeReplaced(role claim.Role) (Parts, error) {
 	return c.composed(replacedParts()), nil
 }
 
+// ComposeChecker gives a built-in producer the role text for an attestation task.
+func (c *Composer) ComposeChecker() Parts {
+	return c.composed(checkerParts())
+}
+
+func checkerParts() []string {
+	return append([]string{"checker.md"}, issueParts...)
+}
+
 func composeParts(role claim.Role, isRoot bool) []string {
 	return slices.Concat(compositions[role](isRoot), issueParts)
 }
@@ -375,8 +390,8 @@ var stepParts = func() map[plan.Type]string {
 }()
 
 func (c *Composer) ComposeStep(typ plan.Type, promptFile string) (Parts, error) {
-	if err := c.refuseTaskByCommand(string(typ)); err != nil {
-		return Parts{}, err
+	if c.taskByCommand && typ != "" && !claim.ByCommand(typ.ServesAs()) {
+		return Parts{}, fmt.Errorf("compose role prompt: the text of the type %q is not ready for an agent that gets its task with a command", typ)
 	}
 	paths := []string{c.Part(podPart)}
 	if part, ok := stepParts[typ]; ok {

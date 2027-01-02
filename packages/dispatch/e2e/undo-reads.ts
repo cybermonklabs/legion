@@ -21,7 +21,7 @@ import {
 import { countOf, itemOf, waitingOf } from "./dashboard-support";
 import { holdFirstRequest } from "./editor";
 import { control, controlRow } from "./filters";
-import { inboxPane, inboxRow, selectRow } from "./inbox-pane";
+import { inboxPane, inboxRow, openFootConversation, selectRow } from "./inbox-pane";
 import {
   asSession,
   COMPACT_VIEWPORT_WIDTH,
@@ -180,11 +180,12 @@ export async function askReadClearsRow(page: Page): Promise<ReadScene> {
   await page.goto("/");
   await selectRow(page, replyRowId(ask));
   const card = inboxPane(page).locator(`article[data-ask-card="${ask}"]`);
-  const thread = card.getByTestId(`thread-${ask}`);
-  const reply = thread.locator("[data-reply]").filter({ hasText: oldest });
+  await openFootConversation(card);
+  const thread = card.locator("[data-held-foot]").getByTestId(`thread-${ask}`);
+  const reply = thread.locator("[data-foot-replies] [data-reply]").filter({ hasText: oldest });
   await expect(reply).toBeVisible();
   await thread
-    .locator("[data-reply]")
+    .locator("[data-foot-replies] [data-reply]")
     .filter({ hasText: later.at(-1) ?? "" })
     .scrollIntoViewIfNeeded();
   const route = await held();

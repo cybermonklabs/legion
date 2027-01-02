@@ -1040,7 +1040,7 @@ func fanoutCrossing(j *judge) {
 	holder := j.holder(fanoutStream)
 	readers := j.readerAccounts()
 	notificationsReader := natslayout.ReaderAccount(j.holder(bus.Stream))
-	reads, stepDowns := natsgrant.JSRead().Publish, j.stepDownsBesideTheLog()
+	reads, stepDowns, signCalls := natsgrant.JSRead().Publish, j.stepDownsBesideTheLog(), natsgrant.FanoutSignCalls()
 	for _, a := range j.l.Accounts {
 		for _, i := range a.ServiceImports {
 			if !crossesFanoutState(i.Subject, i.From == holder) {
@@ -1048,9 +1048,10 @@ func fanoutCrossing(j *judge) {
 			}
 			switch {
 			case a.Name == natslayout.FanoutAccount && i.From == holder && slices.Contains(natsgrant.Fanout().Publish, i.Subject):
-			case a.Name == natslayout.CatchupStoreAccount && i.From == holder && (i.Subject == jsAPI+"STREAM.MSG.GET."+fanoutStream || i.Subject == jsAPI+"STREAM.INFO."+fanoutStream):
+			case (a.Name == natslayout.CatchupStoreAccount || a.Name == natslayout.MoveToolAccount) && i.From == holder && slices.Contains(natsgrant.KVRead(native.FanoutBucket), i.Subject):
 			case readers[a.Name] == i.From && slices.Contains(reads, i.Subject):
 			case a.Name == notificationsReader && readers[a.Name] == i.From && slices.Contains(stepDowns, i.Subject):
+			case a.Name == natslayout.ClientsAccount && i.From == holder && slices.Contains(signCalls, i.Subject):
 			case j.firstHoldAPI(a.Name, i):
 			case j.onNewServers() && i.From == holder && a.Name == natslayout.TopologyAccount && slices.Contains(natsgrant.Topology().Publish, i.Subject):
 			case j.onNewServers() && i.From == holder && a.Name == natslayout.StepDownAccount && slices.Contains(natsgrant.StepDown().Publish, i.Subject):

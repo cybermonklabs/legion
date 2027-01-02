@@ -2,12 +2,12 @@ import { type ReactNode, type RefObject, useLayoutEffect, useRef } from "react";
 
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { ListMoreControl } from "../../components/ShowMore";
-import { useLeavingWatch } from "../../hooks/useFocusHandOff";
+import { useLeavingWatch, useRetryHandOff } from "../../hooks/useFocusHandOff";
 import { SubscribedAgents, subscriberProperty } from "../issue/SubscribedAgents";
 import { UNSUBSCRIBE_SENDING, unsubscribeFailure } from "../issue/unsubscribe-words";
 import { focusIsLoose } from "../shell/roving";
 import { pressStillReaders } from "../writes/write-store";
-import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "./details-error";
+import { DetailsErrorLine, useSaidFailure } from "./details-error";
 import { useListPages } from "./details-leaves";
 import { STATE_LINES } from "./page-words";
 import type { IssueSubscribers } from "./useIssueSubscribers";

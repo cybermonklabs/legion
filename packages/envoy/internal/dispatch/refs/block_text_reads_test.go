@@ -357,12 +357,12 @@ func placeSeededBlocks(t *testing.T, database *store.Store, documents []refstest
 			t.Fatalf("seed %s: %v", seed.what, err)
 		}
 	}
-	row, err := versionstest.CopyRow(versions.HeadForm, uuid.NewString(), owing.ID, owedVersion, owing.List(refstest.SeededEdit),
+	row, err := versionstest.CopyRow(versionstest.HeadForm, uuid.NewString(), owing.ID, owedVersion, owing.List(refstest.SeededEdit),
 		`[{"kind":"user","id":"alice"}]`, false, at, 1, map[string]int{})
 	if err != nil {
 		t.Fatalf("make the version the third document's index owes: %v", err)
 	}
-	if err := versionstest.CopyVersions(ctx, tx, versions.HeadForm, [][]any{row}); err != nil {
+	if err := versionstest.CopyVersions(ctx, tx, versionstest.HeadForm, [][]any{row}); err != nil {
 		t.Fatalf("write the version the third document's index owes: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {

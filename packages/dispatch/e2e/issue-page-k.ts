@@ -53,7 +53,9 @@ export function planChartRows(page: Page): Promise<ChartRow[]> {
 }
 
 export function planView(page: Page, view: "chart" | "steps"): Locator {
-  return issuePage(page).locator(`[data-plan-view="${view}"]`);
+  return issuePage(page)
+    .locator("[data-plan-switch]")
+    .getByRole("button", { exact: true, name: view === "chart" ? "Chart" : "Tasks" });
 }
 
 export function planBody(page: Page): Locator {
@@ -190,7 +192,7 @@ export function headLayout(page: Page): Promise<HeadLayout | null> {
 
 export function chromeTexts(page: Page): Promise<string[]> {
   return planBody(page).evaluate((body) =>
-    [...body.querySelectorAll("[data-page-chrome]")].map((element) => {
+    [...body.querySelectorAll("[data-page-chrome], [data-plan-switch] button")].map((element) => {
       const own = element.cloneNode(true) as Element;
       for (const authored of own.querySelectorAll("[data-author-text]")) authored.remove();
       return own.textContent ?? "";

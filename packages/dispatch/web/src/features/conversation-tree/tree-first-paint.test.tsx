@@ -20,6 +20,7 @@ import {
   IDS,
   KEY,
   onShortWait,
+  READ_MARK_ANSWERS,
   sampleAsks,
   sampleNodes,
   treeNode,
@@ -50,6 +51,7 @@ interface Reads {
   asksHeld: Promise<void>;
   refuseAsks: boolean;
   waitingOnAgent: boolean;
+  person?: string;
 }
 
 function reads(nodes: ConversationNode[] = sampleNodes()): Reads {
@@ -100,6 +102,7 @@ afterEach(async () => {
 
 function openTab(given: Reads, client: QueryClient, target: string | null = null): Tab {
   answerRequests(
+    ...READ_MARK_ANSWERS,
     http.get("/api/v1/issues/:key/asks", async () => {
       given.asks += 1;
       await given.asksHeld;
@@ -108,7 +111,9 @@ function openTab(given: Reads, client: QueryClient, target: string | null = null
       }
       return Response.json(
         sampleAsks(given.nodes).map((ask) =>
-          given.waitingOnAgent ? { ...ask, waiting_on: "agent" } : ask
+          given.waitingOnAgent
+            ? { ...ask, waiting_on: "agent" }
+            : { ...ask, waiting_on_person: given.person }
         )
       );
     }),
@@ -731,5 +736,37 @@ test("after the first paint, an address the reader follows from a link of the pa
     act(() => link.focus());
     act(() => tab.retarget(POST));
     await waitFor(() => expect(document.activeElement).toBe(tab.row(POST)), SEEN);
+  });
+});
+
+test("a row the reader picks from a control of the page before the landing has moved the focus keeps it, and the landing does not take it back", async () => {
+  await withoutTheWait(async () => {
+    const given = reads();
+    const client = treeClient();
+    client.setQueryData(conversationTreeKey(KEY), pagesOf(given.nodes));
+    client.setQueryData(issueAsksQuery(KEY).queryKey, sampleAsks(given.nodes));
+    const link = pageControl('<a href="#elsewhere">The post</a>', "a");
+    const tab = openTab(given, client);
+    act(() => link.focus());
+    act(() => tab.retarget(POST));
+    expect(document.activeElement, "the pick was lost").toBe(tab.row(POST));
+    await rest(100);
+    expect(document.activeElement, "the landing took the focus back").toBe(tab.row(POST));
+  });
+});
+
+test("the tree does not open on a question that was handed to another person", async () => {
+  await withoutTheWait(async () => {
+    for (const [person, opens] of [
+      ["alice", true],
+      ["bob", false],
+    ] as const) {
+      const given = { ...reads(), person };
+      const tab = openTab(given, treeClient());
+      await waitFor(() => expect(tab.box.contains(document.activeElement)).toBe(true), SEEN);
+      expect(document.activeElement === tab.row(Q2), `the question waits on ${person}`).toBe(opens);
+      expect(markedEntry() === Q2, `Contents marks the question of ${person}`).toBe(opens);
+      unmounts.pop()?.();
+    }
   });
 });

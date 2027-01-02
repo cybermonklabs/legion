@@ -13,6 +13,7 @@ import {
   nodeAddress,
 } from "./conversation-wire";
 import { readNode } from "./read-node";
+import { rowIdOf } from "./row-id";
 
 export type RowKind = "question" | "answer" | "post" | "constraint" | "requirement" | "check";
 
@@ -58,10 +59,6 @@ export interface AssembledTree {
 }
 
 export const NONE_ASKED_BACK: ReadonlySet<string> = new Set();
-
-export function rowIdOf(kind: string, id: string): string {
-  return `${kind}/${id}`;
-}
 
 export function answerRowId(askRow: string): string {
   return `${askRow}/answer`;
@@ -367,6 +364,14 @@ export function isAskedBack(ask: Pick<Ask, "state" | "waiting_on">): boolean {
   return ask.state === "open" && ask.waiting_on !== undefined && ask.waiting_on !== "human";
 }
 
+export function waitsOnOthers(
+  ask: Pick<Ask, "state" | "waiting_on" | "waiting_on_person">,
+  reader: string
+): boolean {
+  const person = ask.waiting_on_person ?? reader;
+  return isAskedBack(ask) || (ask.state === "open" && person !== reader);
+}
+
 export function waitsOnReader(
   row: TreeRow,
   maySettle: boolean,
@@ -391,20 +396,20 @@ function asNewAs(at: string | null, other: string | null): boolean {
 function firstWaitingQuestion(
   tree: AssembledTree,
   reader: string | undefined,
-  askedBack: ReadonlySet<string>
+  onOthers: ReadonlySet<string>
 ): string | undefined {
   return tree.order.find((id) => {
     const row = tree.rows.get(id);
-    return row?.kind === "question" && waitsOnReader(row, false, reader, askedBack);
+    return row?.kind === "question" && waitsOnReader(row, false, reader, onOthers);
   });
 }
 
 export function hereOf(
   tree: AssembledTree,
   reader: string | undefined,
-  askedBack: ReadonlySet<string> = NONE_ASKED_BACK
+  onOthers: ReadonlySet<string> = NONE_ASKED_BACK
 ): string | undefined {
-  const waiting = firstWaitingQuestion(tree, reader, askedBack);
+  const waiting = firstWaitingQuestion(tree, reader, onOthers);
   if (waiting !== undefined) return waiting;
   let newest: string | undefined;
   let newestAt: string | null = null;
@@ -422,7 +427,7 @@ export function hereOf(
 export function landingOf(
   tree: AssembledTree,
   reader: string | undefined,
-  askedBack: ReadonlySet<string> = NONE_ASKED_BACK
+  onOthers: ReadonlySet<string> = NONE_ASKED_BACK
 ): string | undefined {
-  return firstWaitingQuestion(tree, reader, askedBack) ?? tree.order[0];
+  return firstWaitingQuestion(tree, reader, onOthers) ?? tree.order[0];
 }

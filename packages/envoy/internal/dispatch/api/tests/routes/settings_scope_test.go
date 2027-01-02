@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -197,6 +198,7 @@ func TestTheControllerWritesItsOwnProjectsSettingsAndP0Only(t *testing.T) {
 	for _, write := range controllerSettingsWrites(apitest.OtherControllerProject) {
 		t.Run("other/"+write.name, func(t *testing.T) {
 			write.setup(t, rig)
+			testserver.AwaitArchitectureImports(t, rig.Served)
 			before := settingsEvents(t, rig, apitest.OtherControllerProject)
 			requireSettingsRefusal(t, "the controller on another project", rig.Send(t, "controller", write.method, write.path, write.body))
 			if after := settingsEvents(t, rig, apitest.OtherControllerProject); after != before {
@@ -260,7 +262,7 @@ func TestAStatusOnlyControllerReopensAChildButWritesNoSetting(t *testing.T) {
 func TestASettingsWriteRefusesAControllerReplacedAfterAdmission(t *testing.T) {
 	t.Parallel()
 	writes := controllerSettingsWrites(apitest.BrokerTestProject)
-	routes := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
+	routes := core.RoutesAndEntries(apptest.Table(false))
 	if faults := uncoveredControllerRoutes(routes, writes); len(faults) > 0 {
 		t.Fatalf("the cases do not match the routes that name the controller rule:\n%s", strings.Join(faults, "\n"))
 	}
@@ -283,6 +285,7 @@ func TestASettingsWriteRefusesAControllerReplacedAfterAdmission(t *testing.T) {
 			apitest.RequireTaken(t, "the same write with the binding left alone", rig.Send(t, "controller", write.method, write.path, write.body), write.status)
 
 			write.setup(t, rig)
+			testserver.AwaitArchitectureImports(t, rig.Served)
 			before := settingsEvents(t, rig, apitest.BrokerTestProject)
 			defer func() {
 				revision++

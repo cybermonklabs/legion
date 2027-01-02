@@ -36,24 +36,26 @@ const (
 	CapWaitPostsPerMinute = PostsPerMinute / 2
 	CapWaitPostsPerHour   = PostsPerHour / 2
 	postSendBy            = time.Minute
-	githubWorks           = 10 * time.Second
-	createLands           = githubWorks + GitHubClockSkew
+	createLands           = GitHubWorks + GitHubClockSkew
 	createHeld            = postSendBy + createLands
 	questionsPerRequest   = 64
 	requestsAtOnce        = 4
 	askTimeout            = 5 * time.Minute
 	informTimeout         = 30 * time.Second
 	verdictRowLife        = 7 * 24 * time.Hour
-	verdictRules          = 24
+	verdictRules          = 25
 )
 
 // GitHubClockSkew is the allowance when comparing local and GitHub timestamps.
 const GitHubClockSkew = 5 * time.Second
 
+// GitHubWorks is the time GitHub may take to apply a write after it is sent.
+const GitHubWorks = 10 * time.Second
+
 // CheckCreateSettledAfter is the interval before a complete check-run listing can settle a lost create.
 const CheckCreateSettledAfter = 2 * time.Minute
 
-const _ = uint64(CheckCreateSettledAfter - postSendBy - githubWorks - GitHubClockSkew)
+const _ = uint64(CheckCreateSettledAfter - postSendBy - GitHubWorks - GitHubClockSkew)
 
 var connectionBuild = sync.OnceValue(buildversion.ConnectionBuild)
 
@@ -352,6 +354,8 @@ type member struct {
 	fill             bool
 	judgement        int64
 	labelsSet        bool
+	unreadStacks     map[int]time.Time
+	runningStacks    map[int]time.Time
 }
 
 func (m *member) logPass() {
@@ -479,6 +483,7 @@ type publication struct {
 	creates, patches []change
 	left             int
 	stopped, all     bool
+	unanswered       bool
 	capped           bool
 	due              time.Time
 	lending          []deliveryrank.StackLending
@@ -521,8 +526,27 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 		m.wake = sooner(m.wake, m.now.Add(time.Minute))
 		return
 	}
-	s = GiveWayUnreadSince(s, state.watched, m.now)
-	m.unread, m.wake = s.Unread, sooner(giveWayAt(s, state.watched), s.rulesRetryAt)
+	if err := e.keepNotReadSince(ctx, lease, m.repo, s.Unread == notReadYet, &state, m.now); err != nil {
+		log.Error("dispatch: merge window: keep when the passes began to find the repository not read", "error", err)
+		m.wake = sooner(m.wake, m.now.Add(time.Minute))
+		return
+	}
+	s = GiveWayUnreadSince(s, state.notReadSince, m.now)
+	m.unread, m.wake = s.Unread, sooner(giveWayAt(s, state.notReadSince), s.rulesRetryAt)
+	stored, err := storedUnreadStacks(ctx, lease, m.repo)
+	if err != nil {
+		log.Error("dispatch: merge window: read the times stacks have been unread from", "error", err)
+		m.wake = sooner(m.wake, m.now.Add(time.Minute))
+		return
+	}
+	prior := stored.continuing(state)
+	m.unreadStacks = unreadStacksSince(s, prior, m.now)
+	m.runningStacks = runningStacks(m.unreadStacks, prior)
+	var stacksEnd time.Time
+	s, stacksEnd = endUnreadStacks(s, m.unreadStacks, m.now, GitHubReadBound)
+	if s.Unread == "" && !s.GiveWay {
+		m.wake = sooner(m.wake, stacksEnd)
+	}
 	if s.Published, err = e.published(ctx, lease, m.repo, s); err != nil {
 		log.Error("dispatch: merge window: read the runs published at heads whose queue move waits", "error", err)
 		m.wake = sooner(m.wake, m.now.Add(time.Minute))
@@ -576,7 +600,7 @@ func (m *member) markGiveWayMint(state passState) {
 	if !m.snapshot.GiveWay || m.token != "" {
 		return
 	}
-	since := state.watched.Truncate(time.Microsecond)
+	since := state.notReadSince.Truncate(time.Microsecond)
 	if m.snapshot.readAt != nil {
 		since = m.snapshot.readAt.Truncate(time.Microsecond)
 	}
@@ -587,9 +611,17 @@ func (m *member) markGiveWayMint(state passState) {
 
 func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationReadBudget, labels *labelBudget) (*publication, time.Time) {
 	ctx, log, now, s := m.ctx, m.log, m.now, m.snapshot
-	if _, err := lease.Exec(ctx, `insert into merge_window_passes (repo, pending, watched_at) values ($1,$2,$3)
-		on conflict (repo) do update set completed = '', pending = excluded.pending, retry_at = null,
-		failures = case when excluded.pending in (merge_window_passes.pending, merge_window_passes.completed) then merge_window_passes.failures else 0 end`, m.repo, m.fingerprint, now); err != nil {
+	since := m.unreadStacks
+	if m.mintErr != nil {
+		since = m.runningStacks
+	}
+	var stacks any
+	if len(since) > 0 {
+		stacks = unreadStacks{Input: m.fingerprint, Since: since}
+	}
+	if _, err := lease.Exec(ctx, `insert into merge_window_passes (repo, pending, watched_at, unread_stacks) values ($1,$2,$3,$4)
+		on conflict (repo) do update set completed = '', pending = excluded.pending, retry_at = null, unread_stacks = excluded.unread_stacks,
+		failures = case when excluded.pending in (merge_window_passes.pending, merge_window_passes.completed) then merge_window_passes.failures else 0 end`, m.repo, m.fingerprint, now, stacks); err != nil {
 		log.Error("dispatch: merge window: invalidate the completed input", "error", err)
 		m.logIfCalled()
 		return nil, now.Add(time.Minute)
@@ -687,7 +719,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	}
 	verdicts := evaluation.Heads
 	m.cost.heads, m.cost.admissions = len(verdicts), admissionLog(evaluation.Admissions)
-	p := &publication{member: m, lease: lease, all: asked && peerErr == nil && (s.Bot == nil || s.Bot.Unread == ""), lending: w.stackLending(), journal: windowJournal, factWake: factWake, resultsUnread: resultsUnread}
+	p := &publication{member: m, lease: lease, all: asked && peerErr == nil && (s.Bot == nil || s.Bot.Unread == ""), unanswered: !asked, lending: w.stackLending(), journal: windowJournal, factWake: factWake, resultsUnread: resultsUnread}
 	p.refresh = func() time.Time {
 		_, wake := e.inform(m.ctx, m.repo, fetch, e.clock().Now().Add(informTimeout), w, &m.cost, true)
 		return wake
@@ -737,6 +769,9 @@ func (e *Evaluator) end(p *publication) time.Time {
 			due = retry
 		}
 		due = sooner(due, wake)
+	}
+	if p.unanswered {
+		due = sooner(due, retry)
 	}
 	return e.finishPass(p.lease, p.repo, p.fingerprint, p.all, due, p.state.failures, p.resultsUnread, p.lending)
 }
@@ -1134,6 +1169,10 @@ func (r verdictRow) legacyGiveWay() bool {
 	return r.conclusion == "success" && strings.HasPrefix(r.title, legacyGiveWayPrefix)
 }
 
+func (r verdictRow) gaveWay() bool {
+	return r.confirmed && r.conclusion == unreadConclusion && strings.HasPrefix(r.title, gaveWayPrefix)
+}
+
 type change struct {
 	verdict  HeadVerdict
 	summary  string
@@ -1254,7 +1293,8 @@ func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[
 		numbers := stays[v.Head]
 		retain := v.Kept || len(numbers) > 0
 		legacy := row.legacyGiveWay()
-		if retain && !legacy {
+		stale := legacy || row.gaveWay()
+		if retain && !stale {
 			if !ok {
 				withheld++
 				continue
@@ -1269,7 +1309,7 @@ func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[
 			}
 			continue
 		}
-		if retain && legacy && v.Conclusion == "success" && !slices.ContainsFunc(v.PullRequests, func(r PullRequestVerdict) bool {
+		if retain && stale && v.Conclusion == "success" && !slices.ContainsFunc(v.PullRequests, func(r PullRequestVerdict) bool {
 			return r.Kind == Queued || r.Kind == MergeGroup
 		}) {
 			v.Conclusion = unreadConclusion
@@ -1281,8 +1321,11 @@ func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[
 			}
 			v.Title = fmt.Sprintf("%s#%d waits for its place in the merge queue", notJudgedPrefix, n)
 			v.Summary = settlementNotice + "The previous check passed while the window could not judge this commit. The current queue place has not been confirmed."
+			if !legacy {
+				v.Summary = settlementNotice + "The previous check could not judge this commit while GitHub was not read. The current queue place has not been confirmed."
+			}
 		}
-		if len(v.waitsFor) > 0 && !legacy {
+		if len(v.waitsFor) > 0 && !stale {
 			waiting++
 			continue
 		}

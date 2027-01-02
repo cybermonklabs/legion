@@ -368,9 +368,13 @@ func TestAVolumeReportOfAnIssueNobodyRunsWritesNothing(t *testing.T) {
 	until := volumeAt.Add(time.Hour)
 	lingering.Status, lingering.LingerUntil = "done", &until
 	seedAt(t, rig.pool, *lingering, phase.Done)
+	before := noticeRows(t, rig.pool)
 	rig.report(t, fullSweep())
-	if rows := outboxRows(t, rig.pool); rows != 0 {
-		t.Fatalf("the outbox holds %d rows for a lingering tree, want none", rows)
+	if rows := outboxRows(t, rig.pool); rows != len(before) {
+		t.Fatalf("the outbox holds %d rows after the lingering tree's volume report, want %d from setup", rows, len(before))
+	}
+	if got := noticeRows(t, rig.pool); !sameNotices(got, before) {
+		t.Fatalf("notices after the lingering tree's volume report = %+v, want the notices from setup: %+v", got, before)
 	}
 }
 

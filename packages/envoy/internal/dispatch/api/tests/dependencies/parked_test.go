@@ -75,6 +75,17 @@ func (w *writing) arrives(t *testing.T) uint32 {
 	return 0
 }
 
+func (w *writing) reaches(t *testing.T, step <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-step:
+	case early := <-w.answer:
+		t.Fatalf("the write answered %d %s before it reached %s", early.Code, early.Body, what)
+	case <-testwait.Context(t).Done():
+		t.Fatalf("the write never reached %s", what)
+	}
+}
+
 func (w *writing) waitsBehind(t *testing.T, database *store.Store, by holder) {
 	t.Helper()
 	testwait.Eventually(t, "the write to wait for a lock of the holder", func() bool {
@@ -119,7 +130,7 @@ func hold(t *testing.T, database *store.Store, take func(context.Context, pgx.Tx
 	if err := take(t.Context(), tx); err != nil {
 		t.Fatalf("take the lock that the test holds: %v", err)
 	}
-	return holder{tx: tx, backend: store.BackendPID(tx)}
+	return holder{tx: tx, backend: store.ConnForTest(tx).PgConn().PID()}
 }
 
 func holdTree(t *testing.T, database *store.Store, root string) holder {

@@ -12,6 +12,7 @@ import {
   createIssue,
   createProject,
   e2eAgentToken,
+  handAskOn,
   patchIssue,
   userHeaders,
 } from "./api";
@@ -237,6 +238,24 @@ test("tree-focus-landing: Conversation opens on the first open question that wai
         "the seed put the question on the first screen"
       ).toBe(true);
     });
+  }
+  for (const [person, opens] of [
+    ["bob", near],
+    ["alice", waiting],
+  ] as const) {
+    await handAskOn(waiting, person);
+    for (const size of [DESK, PHONE]) {
+      await test.step(`${size.width} px, the first question waits on ${person}`, async () => {
+        await page.setViewportSize(size);
+        await page.goto(`/issues/${key}/conversation?conversation=tree`);
+        await expect
+          .poll(() => focusedRow(page), {
+            message: `with the first question waiting on ${person}, Conversation opened on another row`,
+          })
+          .toBe(`ask/${opens}`);
+        await expect(rowOf(page, `ask/${opens}`)).toHaveAttribute("data-tree-here", "");
+      });
+    }
   }
   await comment(key, `dispatch://${key}/ask/${waiting}`, "Which two do you mean?", "alice");
   for (const size of [DESK, PHONE]) {

@@ -41,13 +41,13 @@ export function useTreePoint(
   items: ReadonlyMap<string, { readonly id: string; readonly parent: string | null }>,
   live: string | null,
   reader: string,
-  askedBack: ReadonlySet<string> = NONE_ASKED_BACK,
-  askedBackAtOpening: ReadonlySet<string> = askedBack
+  onOthers: ReadonlySet<string> = NONE_ASKED_BACK,
+  onOthersAtOpening: ReadonlySet<string> = onOthers
 ): { readonly here: string | undefined; readonly marks: ReadonlyMap<string, PointMark> } {
   const line = live === null ? undefined : items.get(live);
   const passed = useMemo(
-    () => new Set([...askedBack].filter((id) => askedBackAtOpening.has(id))),
-    [askedBack, askedBackAtOpening]
+    () => new Set([...onOthers].filter((id) => onOthersAtOpening.has(id))),
+    [onOthers, onOthersAtOpening]
   );
   const here = line === undefined ? hereOf(tree, reader, passed) : (line.parent ?? line.id);
   const marks = useMemo(() => pointMarks(tree, items, here), [here, items, tree]);
