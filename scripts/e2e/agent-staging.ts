@@ -18,13 +18,13 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
   agent-staging.ts off ISSUE [DOOR]
   agent-staging.ts met ISSUE
   agent-staging.ts do ISSUE kill agent|envoy-agent|launcher [ROLE]
-  agent-staging.ts do ISSUE end-pod|lose-pod|lose-saved
-  agent-staging.ts do ISSUE pause-pod
+  agent-staging.ts do ISSUE end-pod|lose-pod|replace-pod|pause-pod|lose-saved
   agent-staging.ts do ISSUE copy-saved agent|daemon
+  agent-staging.ts do ISSUE copy-notice WORDS
   agent-staging.ts do ISSUE say TEXT [ROLE]
   agent-staging.ts do ISSUE daemon stop|start|restart|pause|resume
   agent-staging.ts do ISSUE restart CLAIM N
-  agent-staging.ts read ISSUE work|pod|agents|conversation|saved|sent|published|log|setting [ROLE]
+  agent-staging.ts read ISSUE work|pod|agents|conversation|messages|saved|sent|published|log|setting [ROLE]
   agent-staging.ts read ISSUE starts|reports|daemon
   agent-staging.ts read ISSUE daemon-pods|pods|claims
   agent-staging.ts read ISSUE records CLAIM
@@ -685,12 +685,12 @@ async function filesOf(pod: Pod, find: string): Promise<[string, string][]> {
   });
 }
 
-type Workflow = {
-  attempts: {
-    definition: { role: string };
-    launches: { agent_key?: string; session?: string; ended_at?: string | null }[];
-  }[];
+type Attempt = {
+  definition: { role: string; block_id?: string };
+  started_at?: string;
+  launches: { agent_key?: string; session?: string; ended_at?: string | null }[];
 };
+type Workflow = { attempts: Attempt[]; before_plan?: Attempt[] };
 function targetMode(): "staging" | "scratch" {
   const mode = process.env.STAGING_RUN_TARGET ?? "staging";
   if (mode !== "staging" && mode !== "scratch")
@@ -728,8 +728,22 @@ async function dispatch(...args: string[]): Promise<string> {
     DISPATCH_URL: dispatchURL(),
   });
 }
+function plannedIn(work: Workflow): Workflow {
+  const implementers = work.attempts.filter(({ definition }) => definition.role === "implementer");
+  const planned = implementers.filter(({ definition }) => definition.block_id);
+  const plan = Math.min(...planned.map(({ started_at }) => Date.parse(started_at ?? "")));
+  const early = (attempt: Attempt) =>
+    implementers.includes(attempt) &&
+    !attempt.definition.block_id &&
+    Date.parse(attempt.started_at ?? "") < plan;
+  return {
+    ...work,
+    attempts: work.attempts.filter((attempt) => !early(attempt)),
+    before_plan: work.attempts.filter(early),
+  };
+}
 async function workOf(issue: string): Promise<Workflow> {
-  return JSON.parse(await dispatch("api", "--path", `/api/v2/issues/${issue}/workflow`));
+  return plannedIn(JSON.parse(await dispatch("api", "--path", `/api/v2/issues/${issue}/workflow`)));
 }
 
 function agentsIn(work: Workflow, role: string): string[] {
@@ -797,14 +811,17 @@ function savedIn(files: [string, string][]) {
 function unansweredIn(files: [string, string][]): string[] {
   const paths = new Set(files.map(([path]) => path));
   return files
-    .filter(([path, text]) => !path.endsWith(".answer.json") && JSON.parse(text).kind === "report")
+    .filter(
+      ([path, text]) =>
+        !path.endsWith(".answer.json") && ["report", "wait"].includes(JSON.parse(text).kind)
+    )
     .map(([path]) => path)
     .filter((path) => !paths.has(path.replace(/\.json$/, ".answer.json")));
 }
 async function loseSaved(issue: string): Promise<string[]> {
   const pod = await needPod(issue);
   const lost = unansweredIn(await filesOf(pod, findSaved));
-  if (lost.length === 0) throw new Error("no saved report waits for an answer");
+  if (lost.length === 0) throw new Error("no saved report or wait is without an answer");
   await inPod(pod, "sh", "-c", `cd ${stateDir} && rm -- "$@"`, "sh", ...lost);
   return lost;
 }
@@ -821,17 +838,35 @@ async function sendCopy(url: string, key: string, launch: number, pem: string) {
   const answer = await fetch(url, { method: "PUT", headers, body }).catch(() => null);
   console.log(JSON.stringify(answer?.status ?? null));
 }
+async function addressOf(issue: string, name: Door): Promise<string> {
+  const doors = (await ask({ verb: "doors", issue })) as Pick<Entrance, "door" | "listen">[];
+  const [through] = (await podsWith(passThrough)).filter((found) => found.live);
+  const { listen } = doors.find(({ door }) => door === name) ?? {};
+  if (!listen || !through?.ip) throw new Error(`no door ${name} stands here`);
+  return `http://${through.ip}:${listen}`;
+}
+const reasonOf = (payload: unknown) =>
+  String((payload as { reason?: unknown } | null)?.reason ?? "");
+function copyOf(sent: Published[], words: string): Record<string, string> {
+  const notice = sent.findLast(({ payload }) => reasonOf(payload).includes(words));
+  if (!notice) throw new Error(`the daemon sent no message with the words ${words}`);
+  const payload = JSON.stringify(notice.payload);
+  return { topic: notice.to, message: notice.text, payload, dedupe_key: `${notice.key}-copy` };
+}
+async function copyNotice(issue: string, words: string) {
+  const body = copyOf((await ask({ verb: "published", issue })) as Published[], words);
+  const url = `${await addressOf(issue, "envoy")}/v1/messages/publish`;
+  const send = `const answer = await fetch(${JSON.stringify(url)}, { method: "POST", body: ${JSON.stringify(JSON.stringify(body))} });
+    console.log(answer.status);`;
+  return kubectl("exec", daemonName(), "--", "bun", "-e", send);
+}
 const copyBy = (...words: Parameters<typeof sendCopy>) =>
   `await (${sendCopy})(${words.map((each) => JSON.stringify(each)).join(", ")})`;
 async function copySaved(issue: string, who: string, role: string) {
   const pod = await needPod(issue);
   const [report] = savedIn(await filesOf(pod, findSaved)).reports;
   if (!report) throw new Error("no report is saved");
-  const doors = (await ask({ verb: "doors", issue })) as Pick<Entrance, "door" | "listen">[];
-  const [through] = (await podsWith(passThrough)).filter((found) => found.live);
-  const { listen } = doors.find(({ door }) => door === "dispatch") ?? {};
-  if (!listen || !through?.ip) throw new Error("no door dispatch stands here");
-  const url = `http://${through.ip}:${listen}/api/v2/issues/${issue}/runs/${report.attempt}/reports`;
+  const url = `${await addressOf(issue, "dispatch")}/api/v2/issues/${issue}/runs/${report.attempt}/reports`;
   const copy = (pem: string) => copyBy(url, report.key, report.launch, pem);
   if (who === "daemon") return kubectl("exec", daemonName(), "--", "bun", "-e", copy(""));
   if (who !== "agent") throw new Error(`nobody is called ${who}`);
@@ -843,6 +878,59 @@ async function copySaved(issue: string, who: string, role: string) {
   );
   if (!running) throw new Error(`no agent of the ${role} runs`);
   return inPod(pod, "bun", "-e", copy(`${brokerKeys}/${running.slot}/key.pem`));
+}
+
+async function orderReplacement(issue: string, config: string) {
+  const { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } =
+    require("node:fs") as typeof import("node:fs");
+  const { spawnSync } = require("node:child_process") as typeof import("node:child_process");
+  const give = (env: Record<string, string | undefined>, ...more: string[]) => {
+    const words = ["controller", "replace-pod", "--issue", issue, ...more];
+    process.exitCode = spawnSync("legion", words, { env, stdio: "inherit" }).status ?? 1;
+  };
+  if (config === "") {
+    for (const id of readdirSync("/proc").filter((name) => /^\d+$/.test(name))) {
+      let env: Record<string, string>;
+      try {
+        const pairs = readFileSync(`/proc/${id}/environ`, "utf8").split("\0");
+        env = Object.fromEntries(pairs.map((pair) => pair.split(/=(.*)/s, 2)));
+      } catch {
+        continue;
+      }
+      const login = env.LEGION_CONTROLLER_SECRET_FILE || env.LEGION_BOOT_TOKEN_FILE;
+      if (env.LEGION_CONTROLLER === "1" && login) return give(env);
+    }
+    throw new Error("no process of the controller has its login");
+  }
+  const settings = Bun.YAML.parse(readFileSync(config, "utf8")) as Record<string, string>;
+  const daemon = `http://${settings.bind ?? "127.0.0.1"}:${settings.port ?? 13370}`;
+  const contract = (await fetch(`${daemon}/healthz`)).headers.get("legion-daemon-contract");
+  const answer = await fetch(`${daemon}/legion/v1/controller/secret`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${readFileSync(settings.operator_token_file, "utf8").trim()}`,
+    },
+    body: JSON.stringify({ pluginContract: Number(contract) }),
+  });
+  const said = await answer.text();
+  if (!answer.ok) throw new Error(`the daemon gave no login of a controller: ${said}`);
+  const files = mkdtempSync(`${require("node:os").tmpdir()}/controller-`);
+  try {
+    const login = `${files}/secret`;
+    writeFileSync(login, JSON.parse(said).secret, { mode: 0o600 });
+    give({ ...process.env, LEGION_CONTROLLER_SECRET_FILE: login }, "--config", config);
+  } finally {
+    rmSync(files, { recursive: true });
+  }
+}
+const replacementBy = (...words: Parameters<typeof orderReplacement>) =>
+  `await (${orderReplacement})(${words.map((each) => JSON.stringify(each)).join(", ")})`;
+async function replacePod(issue: string): Promise<string> {
+  const [controller] = (await podsWith("legion.dev/role=controller")).filter((pod) => pod.live);
+  if (controller) return inPod(controller, "bun", "-e", replacementBy(issue, ""));
+  if (targetMode() !== "scratch") throw new Error("the project has no pod of a controller");
+  const config = await kubectl("exec", daemonName(), "--", "sh", "-c", `${findConfig}; echo "$f"`);
+  return kubectl("exec", daemonName(), "--", "bun", "-e", replacementBy(issue, config.trim()));
 }
 
 type Process = {
@@ -1769,8 +1857,11 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
               return [];
             }
           );
+      const early = (work.before_plan ?? []).flatMap(({ launches }) => launches);
       const missing = [...new Set([...all, ...claimed])].filter(
-        (session) => !files.some(([path]) => path.endsWith(`/${session}.jsonl`))
+        (session) =>
+          !early.some((launch) => launch.session === session) &&
+          !files.some(([path]) => path.endsWith(`/${session}.jsonl`))
       );
       const read = `${sessionsDatabase}\nawait (${readStored})(${JSON.stringify(missing)})`;
       const stored: string[] =
@@ -1794,6 +1885,8 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
         ...savedIn(await filesOf(pod, findSaved)),
       };
     }
+    case "messages":
+      return messagesOf(issue, role);
     case "sent":
     case "published":
       return ask({ verb: what, issue });
@@ -1818,6 +1911,28 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
     default:
       throw new Error(`there is no reading ${what}`);
   }
+}
+
+type Message = {
+  issue_key: string;
+  created_at: string;
+  body: string;
+  deliveries: { attempt: number; state: string; error?: string | null }[];
+};
+function messagesIn(page: { items: Message[]; total: number }, issue: string) {
+  if (page.total > page.items.length) throw new Error("the agent has more messages than one page");
+  return page.items
+    .filter((message) => message.issue_key === issue)
+    .map(({ created_at: at, body: text, deliveries }) => {
+      const last = deliveries.toSorted((a, b) => a.attempt - b.attempt).at(-1);
+      return { at, text, state: last?.state ?? null, error: last?.error ?? null };
+    });
+}
+async function messagesOf(issue: string, role: string) {
+  const session = await holderOf(issue, role);
+  if (!session) throw new Error(`there is no session of the ${role}`);
+  const path = `/api/v2/agents/${encodeURIComponent(session)}/messages?limit=200`;
+  return messagesIn(JSON.parse(await dispatch("api", "--path", path)), issue);
 }
 
 async function holderOf(issue: string, role: string): Promise<string | undefined> {
@@ -1961,6 +2076,8 @@ async function call(argv: string[]): Promise<unknown> {
       }
       if (what === "daemon") return turnDaemon(who);
       if (what === "lose-saved") return loseSaved(issue);
+      if (what === "replace-pod") return replacePod(issue);
+      if (what === "copy-notice" && who) return JSON.parse(await copyNotice(issue, who));
       if (what === "copy-saved") return JSON.parse(await copySaved(issue, who, role));
       if (what === "restart") {
         if (!/^[1-9]\d*$/.test(role)) throw new Error("restart wants the number of a start");
@@ -2190,6 +2307,38 @@ async function selfTest() {
       await Bun.sleep(5);
   };
   await settled();
+  const notice = { at: 1, to: "t", key: "k", text: "message-refused on T-1", status: 200 };
+  const earlier = [
+    { ...notice, payload: { reason: "no final answer yet" } },
+    { ...notice, key: "l", payload: { reason: "done" } },
+    { ...notice, key: "m", payload: null },
+  ];
+  same("a copy of a notice", copyOf(earlier, "final answer"), {
+    topic: "t",
+    message: "message-refused on T-1",
+    payload: '{"reason":"no final answer yet"}',
+    dedupe_key: "k-copy",
+  });
+  const written = { issue_key: "T-1", created_at: "t", body: "b" };
+  const failed = { attempt: 1, state: "failed", error: "no" };
+  same(
+    "the messages of an agent",
+    messagesIn(
+      {
+        items: [
+          { ...written, deliveries: [{ attempt: 2, state: "sent", error: null }, failed] },
+          { ...written, deliveries: [] },
+          { ...written, issue_key: "T-2", deliveries: [failed] },
+        ],
+        total: 3,
+      },
+      "T-1"
+    ),
+    [
+      { at: "t", text: "b", state: "sent", error: null },
+      { at: "t", text: "b", state: null, error: null },
+    ]
+  );
   const pod1 = { from: "pod-1", own: true };
   same(
     "what was sent",
@@ -2468,6 +2617,51 @@ async function selfTest() {
       ["sleep", "900", "", "", null, false],
     ]
   );
+  {
+    const files = mkdtempSync(join(tmpdir(), "agent-staging-"));
+    const [config, token, boot] = ["legion.yaml", "token", "boot"].map((name) => join(files, name));
+    const daemon = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(request) {
+        const headers = { "Legion-Daemon-Contract": "7" };
+        if (new URL(request.url).pathname === "/healthz") return new Response("", { headers });
+        const asked = `${request.headers.get("authorization")} ${await request.text()}`;
+        return asked === 'Bearer operator {"pluginContract":7}'
+          ? Response.json({ secret: "minted" })
+          : new Response(asked, { status: 403 });
+      },
+    });
+    writeFileSync(config, `port: ${daemon.port}\noperator_token_file: ${token}\n`);
+    writeFileSync(token, "operator\n");
+    writeFileSync(boot, "booted");
+    const login = 'cat "$LEGION_CONTROLLER_SECRET_FILE" || cat "$LEGION_BOOT_TOKEN_FILE"';
+    const order = `#!/bin/sh\necho "$@ with $(${login})"\n`;
+    writeFileSync(join(files, "legion"), order, { mode: 0o755 });
+    const PATH = `${files}:${process.env.PATH}`;
+    const replaced = (from: string) =>
+      run([process.execPath, "-e", replacementBy("T-1", from)], { PATH }).then(
+        (said) => said.trim(),
+        (error) => error.message
+      );
+    const ordered = "controller replace-pod --issue T-1";
+    same(
+      "an order with a new login",
+      await replaced(config),
+      `${ordered} --config ${config} with minted`
+    );
+    writeFileSync(token, "another\n");
+    const refused = await replaced(config);
+    same("no login", refused.includes("gave no login of a controller: Bearer another"), true);
+    daemon.stop(true);
+    const alone = await replaced("");
+    same("no controller", alone.includes("no process of the controller has its login"), true);
+    const env = { PATH, LEGION_CONTROLLER: "1", LEGION_BOOT_TOKEN_FILE: boot };
+    const controller = await asleep(env);
+    same("an order of the controller", await replaced(""), `${ordered} with booted`);
+    controller.kill();
+    rmSync(files, { recursive: true });
+  }
   const [stays, leaves] = await Promise.all([asleep({}), asleep({})]);
   leaves.kill();
   await leaves.exited;
@@ -2759,7 +2953,7 @@ async function selfTest() {
       ["./task-1f/agent/saved/w.json", saved("wait", "w", 2, "01.6", { until: "x" })],
       ["./task-1f/agent/saved/task.json", '{"state":"started"}'],
     ]),
-    ["./task-1f/agent/saved/l.json"]
+    ["./task-1f/agent/saved/l.json", "./task-1f/agent/saved/w.json"]
   );
 
   const row = (type: string, uuid: string, content: unknown, more = {}) =>
@@ -2889,6 +3083,23 @@ async function selfTest() {
     ),
     { all: ["s1", "s3"], runs: true }
   );
+  const attempt = (role: string, second: number, session: string, block_id?: string) => ({
+    definition: { role, block_id },
+    started_at: `2027-01-01T00:00:0${second}Z`,
+    launches: [{ agent_key: role, session }, {}],
+  });
+  const planner = attempt("planner", 0, "s0");
+  const early = attempt("implementer", 1, "s1");
+  const ofThePlan = attempt("implementer", 2, "s2", "T-1/plan-md#work@1");
+  const extra = attempt("implementer", 3, "s3");
+  same("the attempts of the plan", plannedIn({ attempts: [planner, early, ofThePlan, extra] }), {
+    attempts: [planner, ofThePlan, extra],
+    before_plan: [early],
+  });
+  same("the attempts of an issue without its plan", plannedIn({ attempts: [planner, early] }), {
+    attempts: [planner],
+    before_plan: [early],
+  });
   const ended = launched({ agent_key: "a", session: "s1", ended_at: "x" }, { agent_key: "a" });
   same("no agent of a task runs", sessionsOf(ended, ["a"]), { all: ["s1"], runs: false });
   const claimOf = (slot: string, role: string, session?: string) =>
