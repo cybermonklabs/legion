@@ -153,7 +153,10 @@ Each target starts its own PostgreSQL server, except `store_calibration_test` an
 `store_policy_rule_postgres17_test` runs under the race detector on PostgreSQL 17, and the other targets do on PostgreSQL 18.
 To rerun a test in a separate part, use that part's Bazel label.
 For example, use `store_generated_sql_test` for `TestContentRowSecurityMigrationMatchesRegistry` because the shards skip it even when given a test name.
-The whole-package `--go packages/envoy ./internal/dispatch/store --race` command instead runs the store tests in one process under Go's package deadline.
+The whole-package `--go packages/envoy ./internal/dispatch/store --tags testhooks --race --timeout 60m` command instead reads the package's Bazel targets and runs their tests in one process, on PostgreSQL 18.
+That process takes about 40 minutes under the race detector, so the command passes `--timeout 60m`; without it, Go's ten-minute package deadline ends the run.
+It first refuses the tests of each target on a server the runner's Job cannot start, such as PostgreSQL 17 or the autovacuum server: one line names those targets and their tests, and the run exits 70 before any test starts.
+Where it is safe, that line gives a `--skip` for them: run the command again with it, and run the refused targets with `--bazel`.
 For a named test in a direct Go run, use `--go` with `--run`.
 
 Use the deployment's runner at `$LEGION_REMOTE_TEST`.
