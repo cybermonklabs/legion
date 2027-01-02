@@ -55,8 +55,8 @@ func withCallout(t *testing.T, a core.Authorization) core.Authorization {
 
 // The static user census refuses a key and a form it does not know, so it must read each auth.conf
 // the hub renders, every user under its name: a hub with a user of each kind and a callout, each
-// layout step of one with a websocket listener, a hub of each login level's form, and the file a
-// private hub's start script writes.
+// layout step of one with a websocket listener, a hub of each login level's form, both sides of the
+// link between two hubs, and the file a private hub's start script writes.
 // The break it catches is a key or a form that the render gains and the census lacks.
 func TestTheStaticUserCensusReadsEachRenderedAuthConf(t *testing.T) {
 	t.Parallel()
@@ -75,6 +75,12 @@ func TestTheStaticUserCensusReadsEachRenderedAuthConf(t *testing.T) {
 	native := withCallout(t, core.Authorization{})
 	native.Layout = natslayout.StepNative
 	hubs[string(native.Layout)] = native
+	linkKey := user(t, "", core.Permissions{}).NKey
+	native.Link = &core.HubLink{Key: linkKey}
+	hubs["the new side of the link"] = native
+	old := withCallout(t, hub(t))
+	old.Link = &core.HubLink{NewServers: "new-hub:7422"}
+	hubs["the old side of the link"] = old
 	for _, level := range []int{0, natslevel.Newest()} {
 		a := withCallout(t, hub(t))
 		a.LoginLevel = &level

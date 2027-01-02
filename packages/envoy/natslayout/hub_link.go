@@ -27,6 +27,12 @@ const (
 	HubLinkSeedVariable = "NATS_HUB_LINK_SEED"
 )
 
+// HubLinkVariables binds the one variable that an auth.conf holds, HubLinkSeedVariable in the file of the old
+// servers, to a literal that is no seed.
+func HubLinkVariables() map[string]ConfVariable {
+	return map[string]ConfVariable{"leafnodes.remotes.[].nkey": {Name: HubLinkSeedVariable, Value: `"validation-seed"`}}
+}
+
 // MirrorDelivery is the prefix of the subjects on which the old servers send stream to its mirror.
 func MirrorDelivery(stream string) string { return "MIRROR." + stream }
 

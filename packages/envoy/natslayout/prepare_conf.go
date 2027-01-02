@@ -9,10 +9,12 @@ import (
 // ConfAllowance names what PrepareConf resolves in memory where nats-server would read a file, for
 // an include, or the process environment, for a variable. Includes holds the text of each file a
 // top-level include may name, and Variables the one variable the value at a dotted path may be,
-// each key of the path in lower case.
+// each key of the path in lower case. IncludedVariables are the same for the text of an included file,
+// which may be none of Variables.
 type ConfAllowance struct {
-	Includes  map[string]string
-	Variables map[string]ConfVariable
+	Includes          map[string]string
+	Variables         map[string]ConfVariable
+	IncludedVariables map[string]ConfVariable
 }
 
 // ConfVariable is a variable PrepareConf binds: Name as the text writes it after "$", and Value,
@@ -57,8 +59,8 @@ func (e *ConfRefusal) Error() string {
 //     it on its line;
 //   - the whole text may sit in one pair of braces, whose inside is its top level;
 //   - an include is the lower-case keyword, a file the allowance names and an optional ';', alone
-//     on a top-level line, and that file's text, which takes no include and no variable, replaces
-//     it;
+//     on a top-level line, and that file's text, which takes no include and only the variables that
+//     the allowance binds in an included file, replaces it;
 //   - a variable is the whole value at a key path the allowance binds, of the name it binds there,
 //     and the bound literal replaces it.
 //
@@ -67,8 +69,10 @@ func (e *ConfRefusal) Error() string {
 // variable, whose value nats-server would read in the variable's place.
 func PrepareConf(text []byte, allow ConfAllowance) ([]byte, error) {
 	s := &confScanner{text: text, allow: allow}
-	for _, bound := range allow.Variables {
-		s.bound = append(s.bound, bound.Name)
+	for _, variables := range []map[string]ConfVariable{allow.Variables, allow.IncludedVariables} {
+		for _, bound := range variables {
+			s.bound = append(s.bound, bound.Name)
+		}
 	}
 	if err := s.prepare(); err != nil {
 		return nil, err
@@ -303,7 +307,7 @@ func (s *confScanner) include(start int) error {
 	if s.pos < len(s.text) && !s.is('\n') {
 		return s.refuse(start, "text after an include on its line")
 	}
-	included := &confScanner{text: []byte(text), bound: s.bound, file: file, inline: true}
+	included := &confScanner{text: []byte(text), allow: ConfAllowance{Variables: s.allow.IncludedVariables}, bound: s.bound, file: file, inline: true}
 	if err := included.prepare(); err != nil {
 		return err
 	}

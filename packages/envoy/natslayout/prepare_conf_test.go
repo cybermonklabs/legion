@@ -408,6 +408,19 @@ func TestPrepareConfResolvesOnlyWhatTheAllowanceNames(t *testing.T) {
 			require.Nil(t, prepared)
 		})
 	}
+	t.Run("a variable of the included file alone", func(t *testing.T) {
+		t.Parallel()
+		linked := hubShapedAllowance(linkToNewServers)
+		linked.IncludedVariables = natslayout.HubLinkVariables()
+		prepared, err := natslayout.PrepareConf([]byte("server_name: $SERVER_NAME\ninclude auth.conf;\n"), linked)
+		require.NoError(t, err)
+		require.Equal(t, 1, strings.Count(string(prepared), `nkey: "validation-seed"`))
+		_, err = natslayout.PrepareConf([]byte("include auth.conf;\n"+linkToNewServers), linked)
+		requireRefusal(t, err, 9, "a variable reference")
+		linked.Includes[hubAuthConfIn] = "server_name: $SERVER_NAME\n"
+		_, err = natslayout.PrepareConf([]byte("server_name: $SERVER_NAME\ninclude auth.conf;\n"), linked)
+		requireRefusal(t, err, 1, "a variable reference")
+	})
 	t.Run("an include with no allowed text", func(t *testing.T) {
 		t.Parallel()
 		_, err := natslayout.PrepareConf([]byte("include auth.conf;\n"), natslayout.ConfAllowance{Variables: allow.Variables})

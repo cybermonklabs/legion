@@ -49,7 +49,7 @@ func staticUsersOf(text string) ([]staticUser, error) {
 	if natscred.HoldsSeed(text) {
 		return nil, errors.New("it holds a private key's seed")
 	}
-	prepared, err := natslayout.PrepareConf([]byte(text), natslayout.ConfAllowance{})
+	prepared, err := natslayout.PrepareConf([]byte(text), natslayout.ConfAllowance{Variables: natslayout.HubLinkVariables()})
 	if err != nil {
 		return nil, err
 	}
@@ -58,7 +58,8 @@ func staticUsersOf(text string) ([]staticUser, error) {
 		return nil, errors.New("nats-server's configuration parser refuses it")
 	}
 	var faults []error
-	top := blockOf(&faults, "auth.conf", parsed, "accounts", "authorization", "no_auth_user", "ping_interval", "ping_max", "server_tags", "server_metadata", "http")
+	top := blockOf(&faults, "auth.conf", parsed, "accounts", "authorization", "no_auth_user", "ping_interval", "ping_max", "server_tags", "server_metadata", "http", "mappings", "leafnodes")
+	linkOf(&faults, top)
 	authorization := blockOf(&faults, "authorization", top["authorization"], "users", "auth_callout", "timeout")
 	declared := objectOf(&faults, "accounts", top["accounts"])
 	accounts := map[string]map[string]any{}
@@ -98,6 +99,22 @@ func staticUsersOf(text string) ([]staticUser, error) {
 		return nil, errors.Join(faults...)
 	}
 	return users, nil
+}
+
+func linkOf(faults *[]error, top map[string]any) {
+	for from, to := range objectOf(faults, "mappings", top["mappings"]) {
+		if from != natslayout.OldHubAPI+".>" || plain(to) != any("$JS.API.>") {
+			*faults = append(*faults, errors.New("mappings holds another row than the one of the link to other servers"))
+			break
+		}
+	}
+	leafnodes := blockOf(faults, "leafnodes", top["leafnodes"], "port", "authorization", "remotes")
+	if authorization := blockOf(faults, "leafnodes.authorization", leafnodes["authorization"], "nkey", "account"); leafnodes["port"] != nil || authorization != nil {
+		textOf(faults, "leafnodes.authorization.account", authorization["account"], "account of the link to other servers", func(account string) bool { return account == natslayout.HubLinkAccount })
+	}
+	for i, remote := range listOf(faults, "leafnodes.remotes", leafnodes["remotes"]) {
+		blockOf(faults, fmt.Sprintf("leafnodes.remotes[%d]", i), remote, "url", "nkey")
+	}
 }
 
 func nameAbove(lines []string, token any, nkey string) string {

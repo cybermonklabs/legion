@@ -85,6 +85,14 @@ func TestDeclaredGraphDigestTracksOnlyTheDeclaredGraph(t *testing.T) {
 		require.Equal(t, "4151d9fe00e96043d867971beb750a7614cba0fe7434335ed9aace71f2e67812", graphDigest(t, `accounts { A {} }`))
 		require.Equal(t, "3ab0514b775ab507ddb622a010d661937f03f56e2aba3b297c3e05ba9f3b9a19", graphDigest(t, `accounts { A {}, B {} }`))
 	})
+	t.Run("the link of the old servers is graph, and its variable stays one", func(t *testing.T) {
+		t.Setenv(natslayout.HubLinkSeedVariable, "a seed that nothing reads")
+		linked := graphDigest(t, digestGraph+"\n"+linkToNewServers)
+		require.NotEqual(t, baseline, linked)
+		require.Equal(t, linked, graphDigest(t, digestGraph+"\n"+strings.Replace(linkToNewServers, "$"+natslayout.HubLinkSeedVariable, `"validation-seed"`, 1)))
+		_, err := natslayout.DeclaredGraphOf([]byte(strings.Replace(linkToNewServers, natslayout.HubLinkSeedVariable, "HOME", 1)))
+		require.ErrorContains(t, err, "a variable reference")
+	})
 	t.Run("layout tag alone is not graph", func(t *testing.T) {
 		for _, tag := range []string{"first-hold", "containment"} {
 			require.Equal(t, baseline, graphDigest(t, digestGraph+"\nserver_tags: [\"envoy-layout-"+tag+"\"]\n"))

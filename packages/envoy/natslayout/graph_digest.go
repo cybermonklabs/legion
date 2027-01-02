@@ -28,7 +28,8 @@ type DeclaredGraph struct {
 }
 
 // DeclaredGraphOf reads the graph that authConf declares, for a caller that has to judge each row of it
-// and not the digest alone. It refuses a file with an include or a variable.
+// and not the digest alone. It refuses a file with an include, or with a variable that HubLinkVariables
+// does not bind.
 func DeclaredGraphOf(authConf []byte) (DeclaredGraph, error) {
 	graph, _, err := parsedGraph(authConf)
 	return graph, err
@@ -73,9 +74,9 @@ func DeclaredGraphDigestOf(authConf []byte) (string, error) {
 }
 
 func parsedGraph(authConf []byte) (DeclaredGraph, Step, error) {
-	text, err := PrepareConf(authConf, ConfAllowance{})
+	text, err := PrepareConf(authConf, ConfAllowance{Variables: HubLinkVariables()})
 	if err != nil {
-		return DeclaredGraph{}, StepNone, fmt.Errorf("natslayout: auth.conf must contain only literal configuration, without includes or variables: %w", err)
+		return DeclaredGraph{}, StepNone, fmt.Errorf("natslayout: auth.conf must contain only literal configuration, without includes or variables, except the seed of the link to other servers: %w", err)
 	}
 	parsed, err := conf.Parse(string(text))
 	if err != nil {

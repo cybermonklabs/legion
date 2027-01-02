@@ -78,7 +78,3 @@ leafnodes {
 }
 `, natslayout.HubLinkPort, a.Link.Key, natslayout.HubLinkAccount)
 }
-
-func linkVariables() map[string]natslayout.ConfVariable {
-	return map[string]natslayout.ConfVariable{"leafnodes.remotes.[].nkey": {Name: natslayout.HubLinkSeedVariable, Value: `"validation-seed"`}}
-}

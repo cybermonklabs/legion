@@ -73,7 +73,7 @@ type renderedConf struct {
 }
 
 func readConf(authConf []byte) (renderedConf, error) {
-	prepared, err := natslayout.PrepareConf(authConf, natslayout.ConfAllowance{Variables: linkVariables()})
+	prepared, err := natslayout.PrepareConf(authConf, natslayout.ConfAllowance{Variables: natslayout.HubLinkVariables()})
 	if err != nil {
 		return renderedConf{}, fmt.Errorf("auth.conf: %w", err)
 	}

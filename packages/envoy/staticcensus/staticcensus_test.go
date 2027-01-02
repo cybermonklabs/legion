@@ -336,8 +336,27 @@ func TestTheStaticUserCensusRefusesEachPublisherTheTableDoesNotName(t *testing.T
 			authConf: "accounts {\n  \"$SYS\": { users: [" + onHold(userA) + "] }\n  \"$G\": {}\n}\n",
 			refusal: read + "accounts.$G is no account name in the form that the render writes\n" +
 				"accounts.$SYS is no account name in the form that the render writes"},
+		{name: "another way in over a leaf connection than the link to other servers", families: censusTable(), captured: bothRows,
+			authConf: stackUsers() + `mappings: {"$JS.OLD.API.>": "safe.>"}
+leafnodes: {
+  port: 7422
+  host: "0.0.0.0"
+  authorization: {"nkey": "` + userA + `", "account": "CLIENTS", "users": []}
+  remotes: [{"url": "nats-leaf://new-hub:7422", "nkey": $NATS_HUB_LINK_SEED, "account": "CLIENTS"}]
+}
+`,
+			refusal: read + strings.Join([]string{
+				"mappings holds another row than the one of the link to other servers",
+				"leafnodes holds the key host, which the census does not know",
+				"leafnodes.authorization holds the key users, which the census does not know",
+				"leafnodes.authorization.account is no account of the link to other servers",
+				"leafnodes.remotes[0] holds the key account, which the census does not know",
+			}, "\n")},
+		{name: "a leaf listener for everybody", families: censusTable(), captured: bothRows,
+			authConf: stackUsers() + "leafnodes: {port: 7422}\n",
+			refusal:  read + "leafnodes.authorization.account is no account of the link to other servers"},
 		{name: "a key it does not know, in each block it reads", families: censusTable(), captured: bothRows,
-			authConf: `leafnodes: {}
+			authConf: `gateway: {}
 authorization { default_permissions: {}, Users: [], users: [
   {"nkey": "` + userA + `", "password": "p", "permissions": {"allow_responses": true, "publish": {"Allow": [">"]}, "subscribe": {"Deny": []}}}
 ] }
@@ -347,7 +366,7 @@ accounts { CLIENTS { mappings: {}, imports: [
 ] } }
 `,
 			refusal: read + strings.Join([]string{
-				"auth.conf holds the key leafnodes, which the census does not know",
+				"auth.conf holds the key gateway, which the census does not know",
 				"authorization holds the key Users, which the census does not know",
 				"authorization holds the key default_permissions, which the census does not know",
 				"accounts.CLIENTS holds the key mappings, which the census does not know",

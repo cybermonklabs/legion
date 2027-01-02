@@ -34,6 +34,19 @@ func withEntry(t *testing.T, name, text string) string {
 	return string(written)
 }
 
+const linkToNewServers = `mappings {
+  "$JS.OLD.API.>": "$JS.API.>"
+}
+leafnodes {
+  remotes: [
+    {
+      url: "nats-leaf://new-hub:7422"
+      nkey: $NATS_HUB_LINK_SEED
+    }
+  ]
+}
+`
+
 func TestFileEntryNamesTheFileAndTheHashOfTheRestOfIt(t *testing.T) {
 	t.Parallel()
 	accounts := hubFile(t, "authorization-containment.golden")
@@ -44,6 +57,8 @@ func TestFileEntryNamesTheFileAndTheHashOfTheRestOfIt(t *testing.T) {
 			`server_metadata: {"envoy-login-level": "1", "envoy-file": "` + entryFor("example-config", level) + "\"}\n"},
 		"a level before other lines": {levelLine + accounts, `server_metadata: {"envoy-login-level": "1", "envoy-file": "` +
 			entryFor("example-config", levelLine+accounts) + "\"}\n" + accounts},
+		"a level and the link to other servers": {levelLine + linkToNewServers, `server_metadata: {"envoy-login-level": "1", "envoy-file": "` +
+			entryFor("example-config", levelLine+linkToNewServers) + "\"}\n" + linkToNewServers},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -113,6 +128,7 @@ func TestFileEntryIsWrittenOnlyIntoTheFormThatTheRenderWrites(t *testing.T) {
 		"a metadata block in an account": {"example-config", strings.Replace(text, "accounts {\n", "accounts {\n"+levelLine, 1) + levelLine, "server_metadata"},
 		"a file in one pair of braces":   {"example-config", "{\n" + text + "}\n", "closing brace"},
 		"a file with an include":         {"example-config", text + "include other.conf\n", "include"},
+		"another variable":               {"example-config", strings.Replace(linkToNewServers, "$NATS_HUB_LINK_SEED", "$HOME", 1), "a variable reference"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

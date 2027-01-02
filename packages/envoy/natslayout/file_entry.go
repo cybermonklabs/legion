@@ -142,7 +142,7 @@ func readFileEntry(authConf []byte) (fileEntryText, error) {
 var errMetadataForm = errors.New("natslayout: the server_metadata of auth.conf is not one line of texts, as the render writes it")
 
 func metadataOf(authConf []byte) (map[string]string, error) {
-	prepared, err := PrepareConf(authConf, ConfAllowance{})
+	prepared, err := PrepareConf(authConf, ConfAllowance{Variables: HubLinkVariables()})
 	if err != nil {
 		return nil, fmt.Errorf("natslayout: auth.conf: %w", err)
 	}

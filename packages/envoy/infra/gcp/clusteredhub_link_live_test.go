@@ -28,7 +28,7 @@ func TestTheChartRendersBothSidesOfTheHubLink(t *testing.T) {
 		return r
 	}
 	plain, linked := render(newServersArgs(), nil), render(newServersArgs(), newHubLink())
-	require.Equal(t, plain.one(t, "StatefulSet", plain.release), linked.one(t, "StatefulSet", linked.release))
+	require.Equal(t, plain.container(t, "nats"), linked.container(t, "nats"))
 	require.Equal(t, plain.natsConf, linked.natsConf)
 	ports := servicePorts(t, plain)
 	ports["hub-link"] = float64(7422)

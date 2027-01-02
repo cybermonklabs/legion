@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/gcp"
@@ -34,12 +35,26 @@ func linkedArgs(args *gcp.ClusteredNatsHubArgs, link *gcp.ClusteredHubLinkArgs) 
 }
 
 // The seed comes first, in a deploy of its own that starts the pods again. The new servers' address then changes
-// auth.conf alone, which the servers take by a reload.
+// auth.conf alone, which the servers take by a reload. A login level makes that file name itself.
 func TestAnOldHubTakesTheLinksSeedAndThenTheNewServers(t *testing.T) {
 	t.Parallel()
-	plain := runClusteredHub(t, clusteredArgs())
-	seeded := runClusteredHub(t, linkedArgs(clusteredArgs(), oldHubLink("")))
-	linked := runClusteredHub(t, linkedArgs(clusteredArgs(), oldHubLink("envoy-new-nats.envoy-new.svc.cluster.local:7422")))
+	for name, level := range map[string]*int{"without a login level": nil, "with a login level": pulumi.IntRef(1)} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			requireTheSeedAndThenTheNewServers(t, func() *gcp.ClusteredNatsHubArgs {
+				args := accountLayoutArgs()
+				args.LoginLevel = level
+				return args
+			})
+		})
+	}
+}
+
+func requireTheSeedAndThenTheNewServers(t *testing.T, args func() *gcp.ClusteredNatsHubArgs) {
+	t.Helper()
+	plain := runClusteredHub(t, args())
+	seeded := runClusteredHub(t, linkedArgs(args(), oldHubLink("")))
+	linked := runClusteredHub(t, linkedArgs(args(), oldHubLink("envoy-new-nats.envoy-new.svc.cluster.local:7422")))
 
 	withSeed, withServers := chartValues(t, seeded), chartValues(t, linked)
 	require.Contains(t, chartAuthConf(withServers), `"$JS.OLD.API.>": "$JS.API.>"`)
@@ -59,14 +74,15 @@ func TestANewHubOpensTheLinksPortToTheOldHubsPodsAlone(t *testing.T) {
 	t.Parallel()
 	plain := runClusteredHub(t, newServersArgs())
 	linked := runClusteredHub(t, linkedArgs(newServersArgs(), newHubLink()))
+	require.NotContains(t, resolvedAuthConf(t, newServersArgs()), "HUB_LINK")
+	file := resolvedAuthConf(t, linkedArgs(newServersArgs(), newHubLink()))
+	require.Contains(t, file, "\n  HUB_LINK {\n")
+	require.Contains(t, file, "leafnodes {\n  port: 7422\n")
 	without, values := chartValues(t, plain), chartValues(t, linked)
-	require.NotContains(t, chartAuthConf(without), "HUB_LINK")
-	require.Contains(t, chartAuthConf(values), "\n  HUB_LINK {\n")
-	require.Contains(t, chartAuthConf(values), "leafnodes {\n  port: 7422\n")
 	require.Equal(t, []any{map[string]any{"op": "add", "path": "/spec/ports/-", "value": map[string]any{
 		"name": "hub-link", "port": 7422.0, "targetPort": 7422.0, "appProtocol": "tcp",
 	}}}, values["service"].(map[string]any)["patch"])
-	require.Equal(t, withoutKeys(without, authConfPath), withoutKeys(values, authConfPath, []string{"service", "patch"}), "the input changes more than the Service's ports and auth.conf")
+	require.Equal(t, withoutKeys(without, []string{"podTemplate"}), withoutKeys(values, []string{"podTemplate"}, []string{"service", "patch"}), "the input changes more than the Service's ports and the files of the pods")
 
 	rule := map[string]any{
 		"from": []any{map[string]any{
