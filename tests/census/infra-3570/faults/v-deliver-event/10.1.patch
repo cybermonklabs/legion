@@ -1,0 +1,11 @@
+Fault: the session relay publishes every frame twice, so a session that registers again after its relay lapsed with a message unacknowledged is given that message twice
+Expect: registered again after the listener handed over its lapsed relay, was given the kept message 2 times
+diff --git a/packages/envoy/cmd/listener/session_relay.go b/packages/envoy/cmd/listener/session_relay.go
+--- a/packages/envoy/cmd/listener/session_relay.go
++++ b/packages/envoy/cmd/listener/session_relay.go
+@@ -3722,4 +3722,5 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
+ 	}
+ 	frame.gapLeftOut, frame.gapOwed = false, false
++	_ = publish(ctx, out, bound)
+ 	err := publish(ctx, out, bound)
+ 	var tooLarge *bus.MessageTooLargeError

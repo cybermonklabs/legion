@@ -1,0 +1,14 @@
+Fault: a launch that was tried counts as the start row's receipt, so the start row whose launch the pod refused is settled without a retry, and the returned root architect never gets the start's task
+Expect: the returned architect was given no task of the start its message asked for within
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index b59e7b0929d6..6cd9aac6f45a 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -1302,4 +1302,7 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
+ 	case record.SuperviseRequest:
+ 		done := r.supervise(ctx, row, value)
++		if value.Op == "start" {
++			done = nil
++		}
+ 		var finished *finishedWith
+ 		if done != nil && !errors.As(done, &finished) {

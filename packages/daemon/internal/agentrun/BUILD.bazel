@@ -8,6 +8,7 @@ NOTICE_CUT_TESTS = [
 
 # keep
 NOTICE_HELD_TESTS = [
+    "TestAnEnvoyNoticeAfterAStoppedTurnBeginsATurnOfItsOwn",
     "TestAnEnvoyNoticeHeldBackByAStopBeginsNoTurnWhenItComesAgain",
     "TestAnEnvoyNoticeReachingARunnerThatIsEndingWaitsForTheNextRun",
     "TestAnEnvoyNoticeToABusyRunnerGoesIntoTheRunningTurn",

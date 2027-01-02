@@ -6,6 +6,7 @@ import (
 	"syscall"
 	"testing"
 
+	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -159,6 +160,56 @@ func TestAnEnvoyNoticeHeldBackByAStopBeginsNoTurnWhenItComesAgain(t *testing.T) 
 	}
 	if all := r.started(); len(all) != 1 {
 		t.Errorf("the runner began %d turns, want only the stopped turn %s: %v", len(all), running.Turn, all)
+	}
+}
+
+// TestAnEnvoyNoticeAfterAStoppedTurnBeginsATurnOfItsOwn has a person stop the running turn of one notice, and once
+// the journal ends that turn, sends the same session a new notice.
+func TestAnEnvoyNoticeAfterAStoppedTurnBeginsATurnOfItsOwn(t *testing.T) {
+	t.Parallel()
+	r := newNoticeRig(t, false)
+	stopped := r.holding()
+	r.stopTurn(stopped.Turn)
+	if !testwait.Holds(noticeSettleBound, noticePoll, func() bool {
+		ended := false
+		r.journal(func(j *journal.Journal) { _, ended = j.End(stopped.Turn) })
+		return ended
+	}) {
+		t.Fatalf("the journal holds no end of turn %s within %s of the stop", stopped.Turn, noticeSettleBound)
+	}
+	r.proxy.holdNextNotice()
+	event := r.send("Look at the build again.")
+	notice := r.proxy.heldNotice(noticeStartBound)
+	if notice != event {
+		t.Fatalf("envoy-agent offered the runner notice %q after the stop, want %q, the event the listener stored", notice, event)
+	}
+	seq := r.delivered()
+	if m := r.message(notice); len(m.Sent) > 0 || m.State != journal.MessageUnknown {
+		t.Fatalf("the journal holds notice %s as %+v while its offer waits at the socket, want nothing", notice, m)
+	}
+	if r.confirmed(seq) {
+		t.Errorf("notice %s was confirmed to the broker while its offer still waited at the socket", notice)
+	}
+	r.proxy.letGo()
+	if r.settled(notice, seq) {
+		t.Errorf("the broker had notice %s confirmed while the journal held no proof of it", notice)
+	}
+	turns := r.turnsOf(notice)
+	if len(turns) != 1 || turns[0].Turn == stopped.Turn {
+		t.Fatalf("notice %s has the turns %v after a person stopped turn %s, want one turn of its own", notice, turns, stopped.Turn)
+	}
+	if m := r.message(notice); m.Turn != turns[0].Turn || m.State != journal.MessageStarted {
+		t.Errorf("the journal holds notice %s in turn %q as %q, want it proven in its own turn %s", notice, m.Turn, m.State, turns[0].Turn)
+	}
+	if !r.confirmed(seq) {
+		t.Errorf("notice %s is not confirmed to the broker after its turn %s began", notice, turns[0].Turn)
+	}
+	answer, answered := r.proxy.answerTo(notice, noticeSettleBound, func(a noticeAnswer) bool { return a.method == acp.AgentMethodSessionPrompt })
+	if !answered || answer.failed {
+		t.Errorf("the runner answered the prompt of notice %s with %v (answered %t), want the end of its turn", notice, answer, answered)
+	}
+	if all := r.started(); len(all) != 2 {
+		t.Errorf("the runner began %d turns, want the stopped turn %s and turn %s of notice %s: %v", len(all), stopped.Turn, turns[0].Turn, notice, all)
 	}
 }
 

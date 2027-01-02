@@ -1,0 +1,13 @@
+Fault: after a person stops a turn, the runner refuses the next prompt a client sends as stopped, so an Envoy notice sent after the stop begins no turn
+Expect: notice \S+ has the turns \[\] after a person stopped turn \S+, want one turn of its own
+diff --git a/packages/daemon/internal/agentrun/messages.go b/packages/daemon/internal/agentrun/messages.go
+index a878d7b..9e79b07 100644
+--- a/packages/daemon/internal/agentrun/messages.go
++++ b/packages/daemon/internal/agentrun/messages.go
+@@ -159,5 +159,5 @@ func (a asked) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *a
+ 			a.mu.Unlock()
+ 			return a.stopReason(a.journal.Message(m.ID).Turn), nil
+-		case a.free() && (a.stopHolds(m.ID) || kept && known):
++		case a.free() && (a.stopHolds(m.ID) || kept && known || a.halted):
+ 			a.mu.Unlock()
+ 			return "", acp.NewInvalidRequest(map[string]string{"reason": legionacp.ReasonStopped})
