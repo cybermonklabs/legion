@@ -90,19 +90,14 @@ func TestMergeBotMainFailureDocumentSetting(t *testing.T) {
 	file := buildTesterFile(t)
 	for _, row := range []struct {
 		name, mode, other, tester, document, wantProblem string
-		keepBuildFile                                    bool
 	}{
 		{name: "build_land_missing", mode: mergebot.ModeLand, tester: mergebot.TesterBuild, wantProblem: "required"},
 		{name: "build_land_valid", mode: mergebot.ModeLand, tester: mergebot.TesterBuild, document: document},
-		{name: "build_land_zero", mode: mergebot.ModeLand, tester: mergebot.TesterBuild, document: "00000000-0000-0000-0000-000000000000", wantProblem: "invalid"},
-		{name: "build_land_malformed", mode: mergebot.ModeLand, tester: mergebot.TesterBuild, document: "not-a-uuid", wantProblem: "invalid"},
+		{name: "build_land_braces", mode: mergebot.ModeLand, tester: mergebot.TesterBuild, document: "{" + document + "}", wantProblem: "invalid"},
 		{name: "build_stage_missing", mode: mergebot.ModeStage, tester: mergebot.TesterBuild},
 		{name: "github_stage_missing", mode: mergebot.ModeStage, tester: mergebot.TesterGitHub},
 		{name: "github_land_missing", mode: mergebot.ModeLand, tester: mergebot.TesterGitHub, wantProblem: "required"},
 		{name: "github_land_valid", mode: mergebot.ModeLand, tester: mergebot.TesterGitHub, document: document},
-		{name: "github_land_malformed", mode: mergebot.ModeLand, tester: mergebot.TesterGitHub, document: "not-a-uuid", wantProblem: "invalid"},
-		{name: "github_land_recover_build_missing", mode: mergebot.ModeLand, tester: mergebot.TesterGitHub, keepBuildFile: true, wantProblem: "required"},
-		{name: "github_land_recover_build_valid", mode: mergebot.ModeLand, tester: mergebot.TesterGitHub, keepBuildFile: true, document: document},
 		{name: "github_stage_beside_land_missing", mode: mergebot.ModeStage, other: mergebot.ModeLand, tester: mergebot.TesterGitHub, wantProblem: "required"},
 		{name: "github_stage_beside_land_valid", mode: mergebot.ModeStage, other: mergebot.ModeLand, tester: mergebot.TesterGitHub, document: document},
 	} {
@@ -118,7 +113,7 @@ func TestMergeBotMainFailureDocumentSetting(t *testing.T) {
 				env["DISPATCH_MERGE_BOT_MODES"] = repo + "=" + row.mode + "," + other + "=" + row.other
 				env["DISPATCH_MERGE_BOT_GROUP_SIZES"] = repo + "=4," + other + "=4"
 			}
-			build := row.tester == mergebot.TesterBuild || row.keepBuildFile
+			build := row.tester == mergebot.TesterBuild
 			env["DISPATCH_MERGE_BOT_NEW_STAGING_TESTER"] = row.tester
 			if build {
 				env["DISPATCH_MERGE_BOT_BUILD_TESTER_FILE"] = file

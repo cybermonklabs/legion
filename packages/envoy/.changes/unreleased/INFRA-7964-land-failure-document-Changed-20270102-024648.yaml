@@ -2,6 +2,7 @@ kind: Changed
 body: |-
   Dispatch refuses to start while a repository is in land mode and `DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT` is unset, whichever tester is configured. Before, it was required only when the build tester was selected for new stagings or its file was kept for recovery.
   The `envoy-infra:gcp:Dispatch` component has a `mergeBotMainFailureDocument` input, which it renders in `DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT`. It refuses a value that is not a nonzero UUID in its hyphenated form, the input while no repository is in `mergeWindowRepos`, a repository in land mode without it, and the input with `clusterOnly`.
+  Dispatch takes `DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT` only as a nonzero UUID in its hyphenated form, the rule the component applies. Before, it also took the UUID in braces, as a URN or without hyphens.
 time: 2027-01-02T02:46:48Z
 custom:
   Issue: INFRA-7964
