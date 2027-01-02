@@ -423,3 +423,37 @@ func TestLegacySessionMoveSettings(t *testing.T) {
 		})
 	}
 }
+
+// TestLegacySessionMoveSettingsWithRoleFront proves that enforce mode starts with only
+// the legacy account and accepts a well-formed watch without a configured match. Off
+// mode refuses both inputs. A malformed watch or account remains invalid in enforce mode.
+func TestLegacySessionMoveSettingsWithRoleFront(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, mode, watch, account, consumers, refusal string
+	}{
+		{name: "enforce account only", mode: "enforce", account: testLegacyAccount},
+		{name: "enforce watch not listed", mode: "enforce", watch: testAlternateWatch + "=central", account: testLegacyAccount, consumers: testLegacyWatch + "=central"},
+		{name: "enforce watch issuer need not be configured", mode: "enforce", watch: testLegacyWatch + "=retired", account: testLegacyAccount},
+		{name: "enforce malformed watch", mode: "enforce", watch: testLegacyWatch + "=invalid=name", account: testLegacyAccount, refusal: legacyWatchSetting},
+		{name: "enforce malformed account", mode: "enforce", account: "account:" + testLegacyAccount, refusal: legacyAccountSetting},
+		{name: "off account only", mode: "off", account: testLegacyAccount, refusal: legacyWatchSetting},
+		{name: "off watch not listed", mode: "off", watch: testAlternateWatch + "=central", account: testLegacyAccount, consumers: testLegacyWatch + "=central", refusal: legacyWatchSetting},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			settings := map[string]string{
+				roleFrontSetting: row.mode, roleGroupSetting: "access-dispatch-{role}@example.com", rolePrincipalPrefixSetting: "wp-",
+				legacyWatchSetting: row.watch, legacyAccountSetting: row.account, "DISPATCH_SESSION_MOVE_CONSUMERS": row.consumers,
+				"DISPATCH_OIDC_ISSUER": "central=https://watch.example", "DISPATCH_OIDC_AUDIENCE": "dispatch",
+			}
+			if row.refusal != "" {
+				refusedWith(t, settings, row.refusal)
+				return
+			}
+			config := resolveWith(t, settings)
+			if got := config.SessionMoveLegacy; !config.RoleFront.Enforced() || got.Account != testLegacyAccount || got.Watch.Subject != "" || got.Watch.Issuer != "" {
+				t.Fatalf("resolved legacy settings = %+v with front enforced = %t, want only account %q and enforce", got, config.RoleFront.Enforced(), testLegacyAccount)
+			}
+		})
+	}
+}
