@@ -35,7 +35,7 @@ const (
 
 	unknownKindMessage = "broker: the sign-in service has ended records of a kind that this release does not know, so their NATS connections stay, and no session gets in until a release that knows the kind has read the whole list"
 	brokenMessage      = "broker: the sign-in service's list of ends does not go on from where it was applied, so no session gets in until the whole list is read and confirmed"
-	doubtedMessage     = "broker: the sign-in service's list of ends has gone back, contradicts itself or has begun another history, so no session gets in until somebody has looked at the service and runs envoy-broker " + ClearDoubtCommand
+	doubtedMessage     = "broker: the sign-in service's list of ends has gone back, contradicts itself or has begun another history, so no session gets in and new ends can stay without effect until somebody has looked at the service and runs envoy-broker " + ClearDoubtCommand
 )
 
 const voidedMessage = "broker: each time that this broker read the sign-in service's whole list of ends, the stored state of the list had moved meanwhile or the database's clock had gone back, so this broker has not ended the stop of the list"

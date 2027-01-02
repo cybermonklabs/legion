@@ -63,8 +63,9 @@ type Step string
 // From a zero Position there is nothing that a Broken or a Doubted could stop, since nobody gets in without a
 // position, and somebody has to be told all the same.
 //
-// Whole brings each end of the list from its start, or the ends of one reply that puts the list in doubt. Only these
-// are stored, and no position: nothing in the Reply proves one.
+// Whole brings each end of the list from its start, or those of one reply whose only fault is an ID that no caller can
+// store. Only these are stored, and no position: nothing in the Reply proves one. A reply that contradicts a position
+// which is applied or stored brings none, since an end is for good.
 //
 // CaughtUp follows on a Whole. It is stored as a Current is, with a stop that lasts until the next Current. It
 // is void where a Doubted is stored.
@@ -154,12 +155,28 @@ type turn struct {
 	doubted bool
 }
 
-// flaw is what is wrong with a reply. whole says that its entries follow on each other up to its position all the
-// same, so its ends count. other is an entry that has taken the place of another one, and is still to be stored.
+// flaw is what is wrong with a reply. rest says that its only fault is an ID that no caller can store, so its other
+// ends count. other is an entry that has taken the place of another one, and is still to be stored.
 type flaw struct {
-	why          string
-	doubt, whole bool
-	other        Position
+	why         string
+	doubt, rest bool
+	other       Position
+}
+
+// worst prefers a fault after which no end counts, and then the first one.
+func worst(faults ...*flaw) *flaw {
+	for _, fault := range faults {
+		if fault != nil && !fault.rest {
+			return fault
+		}
+	}
+	return cmp.Or(faults...)
+}
+
+func unstored(format string, args ...any) *flaw {
+	fault := doubt(format, args...)
+	fault.rest = true
+	return fault
 }
 
 func gap(format string, args ...any) *flaw { return &flaw{why: clean(fmt.Sprintf(format, args...))} }
@@ -220,10 +237,10 @@ func (t *turn) move(ctx context.Context, step Step, changes Changes) error {
 // against finds fault with a position that is not one of a list which was at the highest before.
 func (t *turn) against(at Position) *flaw {
 	if !named(at.History) || at.Number > 0 && !named(at.EntryID) {
-		return doubt("the service names a position whose history or entry is empty or no text")
+		return unstored("the service names a position whose history or entry is empty or no text")
 	}
 	if most := max(len(at.History), len(at.EntryID)); most > MaxPlaceID {
-		return doubt("the service names a position whose history or entry has an ID of %d bytes, and the most is %d", most, MaxPlaceID)
+		return unstored("the service names a position whose history or entry has an ID of %d bytes, and the most is %d", most, MaxPlaceID)
 	}
 	switch Against(t.highest, at) {
 	case signinclient.ReasonHistory:
@@ -255,17 +272,25 @@ func changedID(at Position) *flaw {
 	return fault
 }
 
+// changed finds the first entry that contradicts a position which is applied or stored. Two of these can have one
+// number, and each entry there contradicts one of them.
 func (t *turn) changed(history string, entries []Entry) *flaw {
-	stored := map[int64]string{}
+	stored := map[int64][]string{}
 	for _, at := range append([]Position{t.start.Position}, t.seen...) {
 		if at.History == history {
-			stored[at.Number] = at.EntryID
+			stored[at.Number] = append(stored[at.Number], at.EntryID)
 		}
 	}
 	for _, entry := range entries {
-		if id, held := stored[entry.Number]; held && id != entry.ID {
-			return changedID(Position{History: history, Number: entry.Number, EntryID: entry.ID})
+		ids := stored[entry.Number]
+		if !slices.ContainsFunc(ids, func(id string) bool { return id != entry.ID }) {
+			continue
 		}
+		fault := changedID(Position{History: history, Number: entry.Number, EntryID: entry.ID})
+		if slices.Contains(ids, entry.ID) || !named(entry.ID) || len(entry.ID) > MaxPlaceID {
+			fault.other = Position{}
+		}
+		return fault
 	}
 	return nil
 }
@@ -299,7 +324,7 @@ func (t *turn) changes(ctx context.Context, after Position, applies bool) (Chang
 	if err != nil || fault == nil {
 		return changes, seen, err
 	}
-	if ends, _ := storable(changes.Entries); fault.whole && len(ends) > 0 {
+	if ends, _ := storable(changes.Entries); fault.rest && len(ends) > 0 {
 		if err := t.tell(ctx, fault); err != nil {
 			return changes, nil, err
 		}
@@ -314,11 +339,7 @@ func (t *turn) follows(after Position, changes Changes) *flaw {
 		return fault
 	}
 	_, unstorable := storable(changes.Entries)
-	fault := cmp.Or(t.against(changes.Position), t.changed(after.History, changes.Entries), unstorable)
-	if fault != nil {
-		fault.whole = true
-	}
-	return fault
+	return worst(t.against(changes.Position), t.changed(after.History, changes.Entries), unstorable)
 }
 
 func (t *turn) refused(ctx context.Context, restart *RestartError) (*flaw, error) {
@@ -350,7 +371,10 @@ func (t *turn) unknown(ctx context.Context, history string, before []Entry, earl
 	history = cmp.Or(history, clean(unsupported.Latest.History))
 	known, unstorable := storable(unsupported.Known)
 	ends := slices.Concat(before, known)
-	fault := cmp.Or(seen, t.changed(history, ends), earlier, unstorable)
+	fault := worst(seen, t.changed(history, unsupported.Known), earlier, unstorable)
+	if fault != nil && !fault.rest {
+		return t.fail(ctx, fault)
+	}
 	if fault != nil {
 		if err := t.tell(ctx, fault); err != nil {
 			return err
@@ -398,13 +422,13 @@ func storable(entries []Entry) (ends []Entry, fault *flaw) {
 func unstorable(entry Entry) *flaw {
 	switch {
 	case !named(entry.ID):
-		return doubt("entry %d has an ID that is empty or no text", entry.Number)
+		return unstored("entry %d has an ID that is empty or no text", entry.Number)
 	case len(entry.ID) > MaxPlaceID:
-		return doubt("entry %d has an ID of %d bytes, and the most is %d", entry.Number, len(entry.ID), MaxPlaceID)
+		return unstored("entry %d has an ID of %d bytes, and the most is %d", entry.Number, len(entry.ID), MaxPlaceID)
 	case !named(entry.RecordID):
-		return doubt("the record of entry %d has an ID that is empty or no text", entry.Number)
+		return unstored("the record of entry %d has an ID that is empty or no text", entry.Number)
 	case len(entry.RecordID) > MaxRecordID:
-		return doubt("the record of entry %d has an ID of %d bytes, and the most is %d", entry.Number, len(entry.RecordID), MaxRecordID)
+		return unstored("the record of entry %d has an ID of %d bytes, and the most is %d", entry.Number, len(entry.RecordID), MaxRecordID)
 	}
 	return nil
 }
@@ -436,7 +460,7 @@ func advance(last *Position, ids entryIDs, entries []Entry) *flaw {
 
 func (t *turn) whole(ctx context.Context) (Position, error) {
 	var ends []Entry
-	var unstored *flaw
+	var unkept *flaw
 	var at, last Position
 	ids := entryIDs{}
 	highest := t.highest
@@ -452,7 +476,7 @@ func (t *turn) whole(ctx context.Context) (Position, error) {
 			}
 			return Position{}, t.fail(ctx, fault)
 		case errors.As(err, &unsupported):
-			return Position{}, t.unknown(ctx, at.History, ends, unstored, unsupported)
+			return Position{}, t.unknown(ctx, at.History, ends, unkept, unsupported)
 		case errors.Is(err, ErrMalformed):
 			return Position{}, t.fail(ctx, doubt("%v", err))
 		case err != nil:
@@ -468,24 +492,23 @@ func (t *turn) whole(ctx context.Context) (Position, error) {
 			}
 			at, last.History = page.Position, page.Position.History
 		}
-		if fault := follow(&last, ids, at, page); fault != nil {
+		if fault := cmp.Or(follow(&last, ids, at, page), t.changed(at.History, page.Entries)); fault != nil {
 			return Position{}, t.fail(ctx, fault)
 		}
 		kept, fault := storable(page.Entries)
-		ends, unstored = append(ends, kept...), cmp.Or(unstored, fault)
+		ends, unkept = append(ends, kept...), cmp.Or(unkept, fault)
 		from, more = page.Next, !page.Last
 	}
-	fault := cmp.Or(t.changed(at.History, ends), unstored)
-	if fault != nil {
-		if err := t.tell(ctx, fault); err != nil {
+	if unkept != nil {
+		if err := t.tell(ctx, unkept); err != nil {
 			return Position{}, err
 		}
 	}
 	if err := t.hand(ctx, Reply{Step: Whole, History: at.History, Ends: ends}); err != nil {
 		return Position{}, err
 	}
-	if fault != nil {
-		return Position{}, t.fail(ctx, fault)
+	if unkept != nil {
+		return Position{}, t.fail(ctx, unkept)
 	}
 	if t.doubted {
 		return Position{}, fmt.Errorf("signinends: %w: it is in doubt until somebody has looked at the service", ErrBroken)

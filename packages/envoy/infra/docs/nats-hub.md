@@ -945,7 +945,8 @@ The list does not count for one of these reasons, and the log says which:
 | A signed reply contradicts itself, has one entry ID two times, or has what no database can store: an ID that is empty or has a zero byte, a record's ID of more than 2,048 bytes, or the ID of an entry or of the history of more than 1,024 bytes. No end of that reply is applied, but where its only fault is an entry with such a long ID, each other end is | only by somebody who looks at the service |
 
 For the last two, no good reply, no new history, no restart and no other broker ends the stop.
-Until then the broker applies no new end of a list that has gone back or has begun another history.
+Until then the broker applies no new end of a list that has gone back, has another entry at a number that the service had signed, or has begun another history.
+An end is for good, and the command takes none back, so an end of such a list would stay also where the list was wrong.
 No session gets in meanwhile, but a service signs in without a confirmation, so one whose account the sign-in service ends during the stop still gets in.
 Until you have run the command, end such an account yourself with `POST /v1/nats/ends`, which ends a pod, a Google service account or an AWS role.
 Find out whether the service was restored from a backup.
