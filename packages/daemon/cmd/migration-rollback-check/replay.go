@@ -91,13 +91,13 @@ func writeReplayColumns(ctx context.Context, path string) error {
 			from pg_catalog.pg_attribute a
 			join pg_catalog.pg_class c on c.oid = a.attrelid
 			join pg_catalog.pg_namespace n on n.oid = c.relnamespace
-			where c.relkind in ('r', 'p', 'f') and a.attnum > 0 and not a.attisdropped
+			where c.relkind in ('r') and a.attnum > 0 and not a.attisdropped
 				and n.nspname <> 'information_schema' and n.nspname !~ '^pg_'
 			union all
 			select n.nspname, c.relname, ''
 			from pg_catalog.pg_class c
 			join pg_catalog.pg_namespace n on n.oid = c.relnamespace
-			where n.nspname <> 'information_schema' and n.nspname !~ '^pg_'
+			where n.nspname <> 'information_schema' and n.nspname !~ '^pg_' and c.relkind in ('r', 'p', 'f', 'v', 'i', 'S')
 		`))
 		if err != nil {
 			return err
