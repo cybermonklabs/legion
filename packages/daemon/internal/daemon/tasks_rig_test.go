@@ -54,6 +54,7 @@ type tasksRig struct {
 
 	githubMu                  sync.Mutex
 	merged                    map[int]string
+	commitPulls               bool
 	unserved                  []string
 	attestationCompareControl string
 
@@ -405,6 +406,41 @@ func (r *tasksRig) podLaunches() ([]tasksPodLaunch, []string) {
 	r.pod.mu.Lock()
 	defer r.pod.mu.Unlock()
 	return slices.Clone(r.pod.launches), slices.Clone(r.pod.creates)
+}
+
+func (r *tasksRig) commitPullsListed(w http.ResponseWriter, req *http.Request, repository string) bool {
+	sha, found := strings.CutPrefix(req.URL.Path, repository+"/commits/")
+	sha, found = strings.CutSuffix(sha, "/pulls")
+	r.githubMu.Lock()
+	listing := r.commitPulls
+	r.githubMu.Unlock()
+	if !found || !listing || strings.Contains(sha, "/") {
+		return false
+	}
+	all := httptest.NewRequestWithContext(req.Context(), http.MethodGet, repository+"/pulls?state=all&per_page=100", nil)
+	recorded := httptest.NewRecorder()
+	r.pullAnswers(recorded, all)
+	var pulls []map[string]any
+	if recorded.Code != http.StatusOK || json.Unmarshal(recorded.Body.Bytes(), &pulls) != nil {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write(recorded.Body.Bytes())
+		return true
+	}
+	listed := []map[string]any{}
+	for _, pull := range pulls {
+		head, _ := pull["head"].(map[string]any)
+		if head != nil && head["sha"] == sha || pull["merge_commit_sha"] == sha {
+			listed = append(listed, pull)
+		}
+	}
+	body, err := json.Marshal(listed)
+	if err != nil {
+		r.t.Errorf("encode the pull requests of commit %s: %v", sha, err)
+		w.WriteHeader(http.StatusInternalServerError)
+		return true
+	}
+	_, _ = w.Write(body)
+	return true
 }
 
 func (r *tasksRig) pullAnswers(w http.ResponseWriter, req *http.Request) {

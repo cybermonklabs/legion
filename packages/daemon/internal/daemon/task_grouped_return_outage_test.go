@@ -504,6 +504,9 @@ func prepareGroupedReturnWith(t *testing.T, options groupedReturnOptions, dispat
 			r.githubApp.mu.Lock()
 			r.githubApp.exactMints = true
 			r.githubApp.mu.Unlock()
+			r.githubMu.Lock()
+			r.commitPulls = true
+			r.githubMu.Unlock()
 		}
 	}
 	r, client := newConfiguredAttestationRig(t, configure, env...)
@@ -743,17 +746,14 @@ func finishGroupedReturn(t *testing.T, setup groupedReturnSetup, returned string
 		var closing, checks any
 		r.person(http.MethodGet, "/api/v2/issues/"+r.key+"/close", nil, http.StatusOK, &closing)
 		r.person(http.MethodGet, "/api/v2/issues/"+r.key+"/checks", nil, http.StatusOK, &checks)
-		var raw json.RawMessage
-		r.person(http.MethodGet, "/api/v2/issues/"+r.key+"/checks", nil, http.StatusOK, &raw)
-		t.Logf("DIAG checks %s", raw)
 		var lines []string
 		for _, line := range strings.Split(r.dispatch.output.String(), "\n") {
 			if strings.Contains(line, "WARN") || strings.Contains(line, "clos") || strings.Contains(line, "gate") {
 				lines = append(lines, line)
 			}
 		}
-		t.Fatalf("Dispatch did not close %s as verified once the corrected join merged with passing checks: %+v; checks at %s: %+v; Dispatch lines %q",
-			r.key, closing, merged, checks, lines)
+		t.Fatalf("Dispatch did not close %s as verified once the corrected join merged with passing checks: %+v; checks %+v; Dispatch lines %q",
+			r.key, closing, checks, lines)
 	}
 	t.Logf("Dispatch closed %s as verified at revision %d after merge %s of pull %d at %s: request %+v",
 		r.key, closed.Revision, merged, setup.pull, joined, closed.Request)
