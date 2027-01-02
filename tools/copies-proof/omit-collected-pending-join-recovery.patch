@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/workspace/recover_stale.go b/packages/daemon/internal/workspace/recover_stale.go
+--- a/packages/daemon/internal/workspace/recover_stale.go
++++ b/packages/daemon/internal/workspace/recover_stale.go
+@@ -55,7 +55,7 @@
+ 			if !operationWasCollected(err, pending.Operation) {
+ 				return err
+ 			}
+-			return copy.startCollectedRecovery(recorded, steps, log)
++			return err
+ 		}
+ 	}
+ 	head, err := copy.read("op", "log", "--limit=1", "--no-graph", "-T", "id")

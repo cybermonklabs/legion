@@ -1,0 +1,1941 @@
+diff --git a/packages/daemon/internal/workspace/v13_collected_test.go b/packages/daemon/internal/workspace/v13_collected_test.go
+new file mode 100644
+--- /dev/null
++++ b/packages/daemon/internal/workspace/v13_collected_test.go
+@@ -0,0 +1,330 @@
++package workspace
++
++import (
++	"bufio"
++	"errors"
++	"fmt"
++	"maps"
++	"os"
++	"os/exec"
++	"path/filepath"
++	"slices"
++	"strings"
++	"testing"
++)
++
++func TestCopiesProofLaterCollectedMerge(t *testing.T) {
++	for _, row := range []struct {
++		name, caseID string
++		large, prune bool
++		cut          string
++	}{
++		{name: "object present", caseID: "gone-later-merge-present"},
++		{name: "object pruned", caseID: "gone-later-merge-pruned", prune: true},
++		{name: "large clone", caseID: "gone-later-merge-large-clone", large: true},
++		{name: "older keep ref shares the first parent", caseID: "gone-later-merge-same-head"},
++		{name: "merge kept at launch", caseID: "gone-kept-merge"},
++		{name: "after restoring HEAD", caseID: "kill-after-head-restore", cut: "after-head-restore"},
++		{name: "after importing HEAD", caseID: "kill-after-recovery-status", cut: "after-recovery-status"},
++	} {
++		t.Run(row.name, func(t *testing.T) { checkCopiesProofLaterMerge(t, row.caseID, row.large, row.prune, row.cut) })
++	}
++}
++
++func checkCopiesProofLaterMerge(t *testing.T, key string, large, prune bool, cut string) {
++	t.Helper()
++	ctx := t.Context()
++	run, req := newLocalRunner(t), retainedCopyProofRequest(t)
++	ws, err := Provision(ctx, run, req)
++	if err != nil {
++		t.Fatal(err)
++	}
++	writeFiles(t, ws.Dir, map[string]string{"base.txt": "base\n"})
++	runSetup(t, ws.Dir, "jj", "commit", "-m", "base")
++	base := commitOf(t, ws.Dir, "@-")
++	writeFiles(t, ws.Dir, map[string]string{"left.txt": "left\n"})
++	runSetup(t, ws.Dir, "jj", "commit", "-m", "left")
++	left := commitOf(t, ws.Dir, "@-")
++	writer := filepath.Join(t.TempDir(), "writer")
++	runSetup(t, ws.Dir, "jj", "workspace", "add", "--name", "writer", "-r", base, writer)
++	writeFiles(t, writer, map[string]string{"right.txt": "right\n"})
++	runSetup(t, writer, "jj", "commit", "-m", "right")
++	right := commitOf(t, writer, "@-")
++	runSetup(t, ws.Dir, "jj", "new", left, right)
++	old := commitOf(t, ws.Dir, "@")
++	if _, err := Provision(ctx, run, req); err != nil {
++		t.Fatal(err)
++	}
++	copy := staleWorkspace{ctx: ctx, run: run, ws: ws}
++	ref, err := copy.keepRef()
++	if err != nil {
++		t.Fatal(err)
++	}
++	if kept := strings.TrimSpace(runSetup(t, ws.Clone, "git", "rev-parse", ref)); kept != old {
++		t.Fatalf("the prior launch's keep ref is %s, want %s", kept, old)
++	}
++	merge := old
++	keepAtLaunch := key == "gone-kept-merge" || cut != ""
++	if !keepAtLaunch {
++		writeFiles(t, writer, map[string]string{"second.txt": "a different second parent\n"})
++		runSetup(t, writer, "jj", "commit", "-m", "later second parent")
++		right = commitOf(t, writer, "@-")
++		runSetup(t, ws.Dir, "jj", "new", left, right)
++		merge = commitOf(t, ws.Dir, "@")
++	}
++	parents := []string{left, right}
++	if got := proofParents(t, ws.Dir); !slices.Equal(got, parents) {
++		t.Fatalf("the late merge's original parent IDs are %v, want %v", got, parents)
++	}
++	operation, err := copy.checkoutOperation()
++	if err != nil {
++		t.Fatal(err)
++	}
++	const holdingRef = "refs/test/copies-proof-later-merge"
++	runSetup(t, ws.Clone, "git", "update-ref", holdingRef, merge)
++	runSetup(t, writer, "jj", "edit", left)
++	rewriteWorkspaceParent(t, writer)
++	runSetup(t, writer, "jj", "op", "abandon", "..@-")
++	runSetup(t, writer, "jj", "util", "gc", "--expire=now")
++	runSetup(t, ws.Clone, "git", "update-ref", "-d", holdingRef, merge)
++	for _, gone := range strings.Fields(runSetup(t, ws.Clone, "git", "for-each-ref", "--points-at="+merge, "--format=%(refname)", "refs/jj")) {
++		runSetup(t, ws.Clone, "git", "update-ref", "-d", gone, merge)
++	}
++	if prune {
++		runSetup(t, ws.Clone, "git", "reflog", "expire", "--expire=now", "--expire-unreachable=now", "--all")
++		runSetup(t, ws.Clone, "git", "gc", "--prune=now")
++	}
++	if large {
++		fillCopiesProofObjectStore(t, ws.Clone)
++	}
++	kept := strings.TrimSpace(runSetup(t, ws.Clone, "git", "rev-parse", ref))
++	if kept != old || (!keepAtLaunch && kept == merge) {
++		t.Fatalf("keep ref names %s, want prior launch revision %s", kept, old)
++	}
++	loadExit, diagnostic := copiesProofCommand(t, ws.Dir, "jj", "--ignore-working-copy", "--at-op", operation, "log", "-r", "@", "--no-graph", "-T", "commit_id")
++	if loadExit != 1 || !strings.Contains(diagnostic, `No operation ID matching "`+operation+`"`) {
++		t.Fatalf("the recorded operation was not collected: %s (%d)", diagnostic, loadExit)
++	}
++	catCommand := []string{"git", "cat-file", "-e", merge}
++	catExit, output := copiesProofCommand(t, ws.Clone, catCommand...)
++	if (!prune && catExit != 0) || (prune && catExit != 1) {
++		t.Fatalf("git cat-file -e exits %d before reopening, want physical pruning=%t: %s", catExit, prune, output)
++	}
++	var objects, commits int
++	if large {
++		objects, commits = copiesProofObjectCount(t, ws.Clone)
++	}
++	writeFiles(t, ws.Dir, map[string]string{"late.txt": "unrecorded after the last launch\n"})
++	if err := os.Chmod(filepath.Join(ws.Dir, "late.txt"), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	wantedFiles := proofFiles(t, ws.Dir)
++	wantedMarks := proofBookmarks(t, writer)
++	handle, err := os.OpenFile(filepath.Join(ws.Dir, "late.txt"), os.O_WRONLY|os.O_APPEND, 0)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer handle.Close()
++	var process map[string]any
++	if cut != "" {
++		pid := breakCopiesProofProcess(t, req, run.remote, ws.Dir, cut)
++		process = map[string]any{"signal": "SIGKILL", "cut": cut, "killed_pid": pid, "resumed_pid": os.Getpid()}
++	}
++	opened, err := Provision(ctx, run, req)
++	if err != nil || opened.Dir != ws.Dir {
++		t.Fatalf("reopen the late merge after collecting its operation: %q (%v)", opened.Dir, err)
++	}
++	actual := proofFiles(t, opened.Dir)
++	gotParents := proofParents(t, opened.Dir)
++	wantedParents := parents
++	if prune {
++		wantedParents = parents[:1]
++	}
++	if !slices.Equal(gotParents, wantedParents) {
++		t.Errorf("recovered parents %v, want %v", gotParents, wantedParents)
++	}
++	if !maps.Equal(actual, wantedFiles) {
++		t.Errorf("the launch changed the bytes, inode, or mode: after %v, before %v", actual, wantedFiles)
++	}
++	at := commitOf(t, opened.Dir, "@")
++	if !prune && slices.Equal(gotParents, parents) {
++		found := runSetup(t, opened.Dir, "jj", "--ignore-working-copy", "evolog", "--no-graph", "-r", "@", "-T", `commit.commit_id() ++ "\n"`)
++		if !slices.Contains(strings.Fields(found), merge) {
++			t.Errorf("the restored revision %s did not come from merge %s", at, merge)
++		}
++	}
++	actualMarks := proofBookmarks(t, opened.Dir)
++	if !maps.EqualFunc(actualMarks, wantedMarks, slices.Equal[[]string]) {
++		t.Errorf("the shared bookmark points at %v, want %v", actualMarks, wantedMarks)
++	}
++	late := copyProofLateWrite(t, handle, opened.Dir, "late.txt")
++	status, output := copiesProofCommand(t, opened.Dir, "jj", "status")
++	if status != 0 {
++		t.Errorf("next jj status: %s", output)
++	}
++	record := map[string]any{
++		"case": key, "checkout": opened.Dir, "before_snapshot": true, "plain_jj_works": status == 0, "late_descriptor_write_live": late,
++		"process":  process,
++		"expected": copyProofState{at, wantedParents, wantedMarks, wantedFiles, []string{}},
++		"actual":   copyProofState{at, gotParents, actualMarks, actual, []string{}},
++		"merge_recovery": map[string]any{"commit": merge, "last_launch_revision": old, "original_parents": parents,
++			"before_open": map[string]any{"operation": operation, "operation_load_exit": loadExit, "operation_load_output": diagnostic,
++				"keep_ref_target": kept, "cat_file": map[string]any{"argv": catCommand, "exit": catExit}, "files": wantedFiles}},
++	}
++	if large {
++		record["object_store_before_open"] = map[string]int{"objects": objects, "commits": commits}
++	}
++	writeCopyProof(t, record)
++}
++
++func TestCopiesProofPendingJoinSurvivesCollection(t *testing.T) {
++	checkCopiesProofCollectedPlain(t, "pending-join-operation-collected", "", true)
++}
++
++func TestCopiesProofCollectedPlain(t *testing.T) {
++	t.Run("no cut", func(t *testing.T) { checkCopiesProofCollectedPlain(t, "gone-plain", "", false) })
++	t.Run("after native update", func(t *testing.T) {
++		checkCopiesProofCollectedPlain(t, "kill-after-update-stale", "after-update-stale", false)
++	})
++}
++
++func checkCopiesProofCollectedPlain(t *testing.T, key, cut string, savePending bool) {
++	t.Helper()
++	ctx := t.Context()
++	run, req := newLocalRunner(t), retainedCopyProofRequest(t)
++	ws, err := Provision(ctx, run, req)
++	if err != nil {
++		t.Fatal(err)
++	}
++	writer := parentWriter(t, ws)
++	copy := staleWorkspace{ctx: ctx, run: run, ws: ws}
++	op, err := copy.checkoutOperation()
++	if err != nil {
++		t.Fatal(err)
++	}
++	parent := commitOf(t, ws.Dir, "@-")
++	if savePending {
++		if err := copy.writeRecovery(copyRecoveryFile, copyRecovery{Operation: op}); err != nil {
++			t.Fatal(err)
++		}
++	}
++	rewriteWorkspaceParent(t, writer)
++	runSetup(t, writer, "jj", "op", "abandon", "..@-")
++	runSetup(t, writer, "jj", "util", "gc", "--expire=now")
++	if savePending {
++		pending, err := copy.readRecovery(copyRecoveryFile)
++		if err != nil || pending.Operation != op || pending.Head != "" {
++			t.Fatalf("missing saved pending join before reopening: %+v (%v)", pending, err)
++		}
++	}
++	loadExit, diagnostic := copiesProofCommand(t, ws.Dir, "jj", "--ignore-working-copy", "--at-op", op, "log", "-r", "@", "--no-graph", "-T", "commit_id")
++	if loadExit != 1 || !strings.Contains(diagnostic, `No operation ID matching "`+op+`"`) {
++		t.Fatalf("pending operation is still loadable: %s (%d)", diagnostic, loadExit)
++	}
++	writeFiles(t, ws.Dir, map[string]string{"late.txt": "unrecorded during join recovery\n"})
++	wantFiles := proofFiles(t, ws.Dir)
++	wantMarks := proofBookmarks(t, writer)
++	handle, err := os.OpenFile(filepath.Join(ws.Dir, "late.txt"), os.O_WRONLY|os.O_APPEND, 0)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer handle.Close()
++	var process map[string]any
++	if cut != "" {
++		pid := breakCopiesProofProcess(t, req, run.remote, ws.Dir, cut)
++		process = map[string]any{"signal": "SIGKILL", "cut": cut, "killed_pid": pid, "resumed_pid": os.Getpid()}
++	}
++	if reopened, err := Provision(ctx, run, req); err != nil || reopened.Dir != ws.Dir {
++		writeCopyProof(t, map[string]any{"case": key, "checkout": ws.Dir,
++			"pending_join": map[string]any{"operation": op, "load_exit_before_open": loadExit, "saved_before_open": savePending, "reopen_exit": 1, "settled_after_open": false}})
++		t.Fatalf("reopen with a collected pending join: %q (%v)", reopened.Dir, err)
++	}
++	remaining, err := copy.readRecovery(copyRecoveryFile)
++	settled := err == nil && remaining.Operation == ""
++	if !settled {
++		t.Errorf("pending join remains after reopening: %+v (%v)", remaining, err)
++	}
++	gotFiles := proofFiles(t, ws.Dir)
++	at := commitOf(t, ws.Dir, "@")
++	wantParents := []string{parent}
++	gotParents := proofParents(t, ws.Dir)
++	gotMarks := proofBookmarks(t, ws.Dir)
++	late := copyProofLateWrite(t, handle, ws.Dir, "late.txt")
++	status, output := copiesProofCommand(t, ws.Dir, "jj", "status")
++	if status != 0 {
++		t.Errorf("next jj status: %s", output)
++	}
++	writeCopyProof(t, map[string]any{"case": key, "checkout": ws.Dir, "process": process,
++		"pending_join":    map[string]any{"operation": op, "load_exit_before_open": loadExit, "saved_before_open": savePending, "reopen_exit": 0, "settled_after_open": settled},
++		"before_snapshot": true, "plain_jj_works": status == 0, "late_descriptor_write_live": late,
++		"expected": copyProofState{at, wantParents, wantMarks, wantFiles, []string{}},
++		"actual":   copyProofState{at, gotParents, gotMarks, gotFiles, []string{}},
++	})
++}
++
++func copiesProofCommand(t *testing.T, dir string, args ...string) (int, string) {
++	t.Helper()
++	cmd := exec.CommandContext(t.Context(), args[0], args[1:]...)
++	cmd.Dir, cmd.Env = dir, setupEnvironment()
++	output, err := cmd.CombinedOutput()
++	if err == nil {
++		return 0, string(output)
++	}
++	var exited *exec.ExitError
++	if errors.As(err, &exited) {
++		return exited.ExitCode(), string(output)
++	}
++	t.Fatalf("start %v: %v", args, err)
++	return 0, ""
++}
++
++func fillCopiesProofObjectStore(t *testing.T, clone string) {
++	t.Helper()
++	cmd := exec.CommandContext(t.Context(), "git", "fast-import", "--quiet", "--done")
++	cmd.Dir, cmd.Env = clone, setupEnvironment()
++	pipe, err := cmd.StdinPipe()
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := cmd.Start(); err != nil {
++		t.Fatal(err)
++	}
++	input := bufio.NewWriterSize(pipe, 256*1024)
++	for i := range 500_001 {
++		if _, err := fmt.Fprintf(input, "blob\ndata 7\n%07d\n", i); err != nil {
++			pipe.Close()
++			cmd.Wait()
++			t.Fatalf("write object fixture: %v", err)
++		}
++	}
++	_, writeErr := input.WriteString("done\n")
++	flushErr := input.Flush()
++	closeErr := pipe.Close()
++	if err := errors.Join(writeErr, flushErr, closeErr, cmd.Wait()); err != nil {
++		t.Fatalf("fill clone with over 500000 objects: %v", err)
++	}
++}
++
++func copiesProofObjectCount(t *testing.T, clone string) (int, int) {
++	t.Helper()
++	status, output := copiesProofCommand(t, clone, "git", "cat-file", "--batch-all-objects", "--batch-check=%(objecttype)")
++	if status != 0 {
++		t.Fatalf("count clone objects: %s", output)
++	}
++	objects := strings.Count(output, "\n")
++	commits := strings.Count(output, "commit\n")
++	if objects <= 500_000 || commits < 2 || commits >= 100_000 {
++		t.Fatalf("large clone has %d objects and %d commits, want >500000 objects and 2–99999 commits", objects, commits)
++	}
++	return objects, commits
++}
++
++func copyProofLateWrite(t *testing.T, file *os.File, dir, name string) bool {
++	t.Helper()
++	const late = "late through the open descriptor\n"
++	if _, err := file.WriteString(late); err != nil {
++		t.Fatal(err)
++	}
++	body, err := os.ReadFile(filepath.Join(dir, name))
++	return err == nil && strings.HasSuffix(string(body), late)
++}
+diff --git a/packages/daemon/internal/workspace/v13_matrix_test.go b/packages/daemon/internal/workspace/v13_matrix_test.go
+new file mode 100644
+--- /dev/null
++++ b/packages/daemon/internal/workspace/v13_matrix_test.go
+@@ -0,0 +1,329 @@
++package workspace
++
++import (
++	"crypto/sha256"
++	"encoding/json"
++	"fmt"
++	"io/fs"
++	"maps"
++	"os"
++	"path/filepath"
++	"slices"
++	"strings"
++	"syscall"
++	"testing"
++
++	"github.com/sjawhar/legion/daemon/internal/fixturegit"
++)
++
++type copyProofFile struct {
++	Inode uint64 `json:"inode"`
++	Mode  uint32 `json:"mode"`
++	SHA   string `json:"sha256"`
++}
++
++type copyProofState struct {
++	At        string                   `json:"at"`
++	Parents   []string                 `json:"parents"`
++	Bookmarks map[string][]string      `json:"bookmarks"`
++	Files     map[string]copyProofFile `json:"files"`
++	Unpushed  []string                 `json:"unpushed"`
++}
++
++func TestStaleCopyKeepsItsFiles(t *testing.T) {
++	for _, route := range []string{"issue", "working-copy", "native-task"} {
++		for _, action := range []string{"describe", "rebase", "parent-rewritten", "merge-describe", "merge-rebase",
++			"merge-parent-rewritten", "abandoned", "merge-abandoned", "only-abandoned", "git-commit", "immutable", "forgotten"} {
++			t.Run(route+"/"+action, func(t *testing.T) {
++				t.Parallel()
++				checkCopyProofMatrix(t, route, action)
++			})
++		}
++	}
++}
++
++func retainedCopyProofRequest(t *testing.T) Request {
++	t.Helper()
++	req := provisionRequest(t)
++	if root := os.Getenv("COPIES_T1_CHECKOUT_ROOT"); root != "" {
++		dir, err := os.MkdirTemp(root, "matrix-")
++		if err != nil {
++			t.Fatal(err)
++		}
++		req.StateDir = dir
++		req.Source = FromGitHub(staticToken("test-installation-token"), dir)
++	}
++	return req
++}
++
++func checkCopyProofMatrix(t *testing.T, route, action string) {
++	t.Helper()
++	ctx := t.Context()
++	run, req := newLocalRunner(t), retainedCopyProofRequest(t)
++	issue, err := Provision(ctx, run, req)
++	if err != nil {
++		t.Fatal(err)
++	}
++	open := func() (Workspace, error) { return Provision(ctx, run, req) }
++	ws := issue
++	switch route {
++	case "working-copy":
++		const branch = "legion/WIDGETS-42.edit"
++		pushRemoteBranch(t, run.remote, branch, "branch.txt")
++		taskRun := fetchesAtLocalRemote{recordingRunner: run, urls: []string{GitHubURL(req.Repo)}}
++		open = func() (Workspace, error) { return ProvisionTask(ctx, ctx, taskRun, issue.Dir, branch, req.Log) }
++	case "native-task":
++		head := commitOf(t, issue.Clone, "main@origin")
++		open = func() (Workspace, error) {
++			return ProvisionTaskAt(ctx, run, issue, NativeTaskWorktree(req.Issue, "copies-proof"), head, req.Log, nil, ReviewOrigin{})
++		}
++	}
++	if route != "issue" {
++		if ws, err = open(); err != nil {
++			t.Fatal(err)
++		}
++	}
++	writeFiles(t, ws.Dir, map[string]string{
++		"a.txt": "a base\n", "deleted.txt": "delete this file during the session\n", "mode.txt": "make this executable\n", ".gitignore": "ignored.txt\n",
++	})
++	runSetup(t, ws.Dir, "jj", "commit", "-m", "base")
++	base := commitOf(t, ws.Dir, "@-")
++	merge := strings.HasPrefix(action, "merge-")
++	if merge {
++		writeFiles(t, ws.Dir, map[string]string{"a.txt": "a left\n"})
++	}
++	runSetup(t, ws.Dir, "jj", "commit", "-m", "left")
++	left := commitOf(t, ws.Dir, "@-")
++	writer := filepath.Join(t.TempDir(), "writer")
++	runSetup(t, ws.Dir, "jj", "workspace", "add", "--name", "writer", "-r", base, writer)
++	var right string
++	if merge {
++		writeFiles(t, writer, map[string]string{"a.txt": "a right\n"})
++		runSetup(t, writer, "jj", "commit", "-m", "right")
++		right = commitOf(t, writer, "@-")
++		runSetup(t, ws.Dir, "jj", "new", left, right)
++	}
++
++	runSetup(t, ws.Dir, "jj", "--ignore-working-copy", "bookmark", "create", "legion/parent", "legion/stale", "-r", left)
++	runSetup(t, ws.Clone, "git", "update-ref", "refs/remotes/origin/legion/parent", left)
++	runSetup(t, ws.Dir, "jj", "--ignore-working-copy", "git", "import")
++	runSetup(t, ws.Dir, "jj", "--ignore-working-copy", "bookmark", "track", "legion/parent@origin")
++	runSetup(t, ws.Dir, "jj", "status")
++	before := commitOf(t, ws.Dir, "@")
++	wantAt := before
++	wantParents := proofParents(t, ws.Dir)
++	step := strings.TrimPrefix(action, "merge-")
++	switch step {
++	case "describe":
++		runSetup(t, writer, "jj", "describe", "-r", before, "-m", "by another workspace")
++		wantAt = commitOf(t, ws.Dir, "@")
++		if wantAt == before {
++			t.Fatal("fixture did not rewrite the working-copy description")
++		}
++	case "forgotten":
++		name := strings.TrimSpace(runSetup(t, ws.Dir, "jj", "--ignore-working-copy", "workspace", "list", "-T", `if(current_workspace, name)`))
++		runSetup(t, writer, "jj", "workspace", "forget", name)
++	case "rebase", "immutable":
++		runSetup(t, writer, "jj", "new", left)
++		writeFiles(t, writer, map[string]string{"up.txt": "up\n"})
++		runSetup(t, writer, "jj", "commit", "-m", "left, next")
++		args := []string{"jj", "rebase", "-r", before, "-d", commitOf(t, writer, "@-")}
++		if merge {
++			args = append(args, "-d", right)
++		}
++		runSetup(t, writer, args...)
++	case "only-abandoned":
++		runSetup(t, writer, "jj", "new", "-m", "unrelated", base)
++	default:
++		runSetup(t, writer, "jj", "edit", left)
++		writeFiles(t, writer, map[string]string{"up.txt": "up\n"})
++		runSetup(t, writer, "jj", "status")
++	}
++	writeFiles(t, ws.Dir, map[string]string{"a.txt": "a resolved by the role\n", "new.txt": "new\n", "ignored.txt": "ignored fixture bytes\n"})
++	if err := os.Remove(filepath.Join(ws.Dir, "deleted.txt")); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.Chmod(filepath.Join(ws.Dir, "mode.txt"), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	runSetup(t, writer, "jj", "bookmark", "delete", "legion/stale")
++	if step == "parent-rewritten" || step == "abandoned" || step == "git-commit" {
++		runSetup(t, ws.Clone, "git", "update-ref", "refs/remotes/origin/legion/parent", commitOf(t, writer, "legion/parent"))
++		runSetup(t, writer, "jj", "git", "import")
++	}
++	if step == "immutable" {
++		runSetup(t, ws.Clone, "git", "tag", "release", before)
++		runSetup(t, writer, "jj", "git", "import")
++		wantParents = []string{before}
++	}
++	if step == "abandoned" || step == "only-abandoned" {
++		runSetup(t, writer, "jj", "op", "abandon", "..@-")
++	}
++	wantUnpushed := []string{}
++	if step == "git-commit" {
++		runSetup(t, ws.Dir, "git", "add", "a.txt")
++		runSetup(t, ws.Dir, "git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "role commit")
++		wantUnpushed = append(wantUnpushed, strings.TrimSpace(runSetup(t, ws.Dir, "git", "rev-parse", "HEAD")))
++	}
++	initialFiles := proofFiles(t, ws.Dir)
++	wantBookmarks := proofBookmarks(t, writer)
++	handle, err := os.OpenFile(filepath.Join(ws.Dir, "a.txt"), os.O_WRONLY|os.O_APPEND, 0)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer handle.Close()
++	kept, err := open()
++	if err != nil || kept.Dir != ws.Dir {
++		t.Fatalf("reopen should return the same usable checkout: %q, %v", kept.Dir, err)
++	}
++
++	finalFiles := proofFiles(t, kept.Dir)
++	if _, resurrected := finalFiles["deleted.txt"]; resurrected {
++		t.Errorf("deleted path is present before snapshot: deleted.txt")
++	}
++	for _, path := range []string{"a.txt", "new.txt"} {
++		if actual, present := finalFiles[path]; !present || actual.SHA != initialFiles[path].SHA {
++			t.Errorf("on-disk edit bytes for %s differ from the bytes before reopening", path)
++		}
++	}
++	if !maps.Equal(initialFiles, finalFiles) {
++		t.Errorf("the launch changed the visible file set, bytes, inodes or modes: before %v, after %v", initialFiles, finalFiles)
++	}
++	gotAt := commitOf(t, kept.Dir, "@")
++	gotParents := proofParents(t, kept.Dir)
++	if step == "immutable" {
++		if gotAt == before {
++			t.Errorf("the immutable revision %s is still the working copy", before)
++		}
++		wantAt = gotAt
++	}
++	if gotAt != wantAt {
++		t.Errorf("recorded revision = %s, want %s", gotAt, wantAt)
++	}
++	if !slices.Equal(gotParents, wantParents) {
++		t.Errorf("recovered parents %v, want %v", gotParents, wantParents)
++	}
++	gotBookmarks := proofBookmarks(t, kept.Dir)
++	if !maps.EqualFunc(wantBookmarks, gotBookmarks, slices.Equal[[]string]) {
++		t.Errorf("the shared bookmark points at %v, want %v; the deleted bookmark must stay deleted", gotBookmarks, wantBookmarks)
++	}
++	gotUnpushed := []string{}
++	reachableFrom := map[string]string{}
++	for _, commit := range wantUnpushed {
++		head, _ := copiesProofCommand(t, kept.Dir, "git", "merge-base", "--is-ancestor", commit, "HEAD")
++		if head == 0 {
++			reachableFrom[commit] = "HEAD"
++		} else if code, ref := copiesProofCommand(t, kept.Dir, "git", "for-each-ref", "--count=1",
++			"--format=%(refname)", "--contains="+commit); code == 0 && strings.TrimSpace(ref) != "" {
++			reachableFrom[commit] = strings.TrimSpace(ref)
++		}
++		if reachableFrom[commit] != "" {
++			gotUnpushed = append(gotUnpushed, commit)
++		}
++	}
++	if !slices.Equal(wantUnpushed, gotUnpushed) {
++		t.Errorf("the unpushed role commit is unreachable from the Git worktree HEAD or a repository ref: %v, want %v", gotUnpushed, wantUnpushed)
++	}
++	const late = "late through the open descriptor\n"
++	if _, err := handle.WriteString(late); err != nil {
++		t.Fatal(err)
++	}
++	body, err := os.ReadFile(filepath.Join(kept.Dir, "a.txt"))
++	lateLive := err == nil && strings.HasSuffix(string(body), late)
++	if !lateLive {
++		t.Errorf("late descriptor write did not reach the live checkout: %v", err)
++	}
++	_, statusErr := fixturegit.Isolated(t, t.TempDir()).Try(kept.Dir, "jj", "status")
++	if statusErr != nil {
++		t.Errorf("next jj status: %v", statusErr)
++	}
++	record := map[string]any{
++		"case": route + "/" + action, "checkout": kept.Dir, "before_snapshot": true,
++		"expected":       copyProofState{wantAt, wantParents, wantBookmarks, initialFiles, wantUnpushed},
++		"actual":         copyProofState{gotAt, gotParents, gotBookmarks, finalFiles, gotUnpushed},
++		"plain_jj_works": statusErr == nil, "late_descriptor_write_live": lateLive,
++		"unpushed_git_reachability": reachableFrom,
++		"t1_edits":                  map[string]map[string]*string{"before_open": proofEditHashes(initialFiles), "after_open": proofEditHashes(finalFiles)},
++	}
++	writeCopyProof(t, record)
++}
++
++func proofParents(t *testing.T, dir string) []string {
++	t.Helper()
++	return strings.Fields(runSetup(t, dir, "jj", "--ignore-working-copy", "log", "--no-graph", "-r", "@", "-T", `parents.map(|p| p.commit_id()).join(" ")`))
++}
++
++func proofBookmarks(t *testing.T, dir string) map[string][]string {
++	t.Helper()
++	bookmarks := make(map[string][]string)
++	for _, name := range []string{"legion/parent", "legion/stale"} {
++		row := strings.Fields(runSetup(t, dir, "jj", "--ignore-working-copy", "log", "--no-graph", "-r", "present("+name+")", "-T", `commit_id ++ "\n"`))
++		bookmarks[name] = append([]string{}, row...)
++	}
++	return bookmarks
++}
++
++func proofFiles(t *testing.T, dir string) map[string]copyProofFile {
++	t.Helper()
++	files := make(map[string]copyProofFile)
++	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
++		if err != nil || path == dir {
++			return err
++		}
++		if path == filepath.Join(dir, ".jj") || path == filepath.Join(dir, ".git") {
++			if entry.IsDir() {
++				return filepath.SkipDir
++			}
++			return nil
++		}
++		if entry.IsDir() {
++			return nil
++		}
++		info, err := entry.Info()
++		if err != nil {
++			return err
++		}
++		body, err := os.ReadFile(path)
++		if err != nil {
++			return err
++		}
++		rel, err := filepath.Rel(dir, path)
++		if err != nil {
++			return err
++		}
++		files[rel] = copyProofFile{info.Sys().(*syscall.Stat_t).Ino, uint32(info.Mode()), fmt.Sprintf("%x", sha256.Sum256(body))}
++		return nil
++	})
++	if err != nil {
++		t.Fatalf("read checkout file set: %v", err)
++	}
++	return files
++}
++
++func proofEditHashes(files map[string]copyProofFile) map[string]*string {
++	edits := map[string]*string{"a.txt": nil, "new.txt": nil}
++	for path := range edits {
++		if file, ok := files[path]; ok {
++			hash := file.SHA
++			edits[path] = &hash
++		}
++	}
++	return edits
++}
++
++func writeCopyProof(t *testing.T, record map[string]any) {
++	t.Helper()
++	path := os.Getenv("COPIES_OBSERVATIONS")
++	if path == "" {
++		return
++	}
++	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
++	if err != nil {
++		t.Fatal(err)
++	}
++	encodeErr := json.NewEncoder(file).Encode(record)
++	closeErr := file.Close()
++	if encodeErr != nil || closeErr != nil {
++		t.Fatalf("write checkout observations: %v, close: %v", encodeErr, closeErr)
++	}
++}
+diff --git a/packages/daemon/internal/workspace/v13_operations_test.go b/packages/daemon/internal/workspace/v13_operations_test.go
+new file mode 100644
+--- /dev/null
++++ b/packages/daemon/internal/workspace/v13_operations_test.go
+@@ -0,0 +1,314 @@
++package workspace
++
++import (
++	"context"
++	"errors"
++	"maps"
++	"os"
++	"os/exec"
++	"path/filepath"
++	"slices"
++	"strings"
++	"syscall"
++	"testing"
++
++	"github.com/sjawhar/legion/daemon/internal/fixturegit"
++)
++
++func TestCopiesProofReadableOperations(t *testing.T) {
++	for _, row := range []struct {
++		key, mode, cut string
++	}{
++		{key: "readable-sibling-same-tree", mode: "same"},
++		{key: "readable-sibling-different-tree"},
++		{key: "race-before-join", mode: "before"},
++		{key: "race-after-join", mode: "after"},
++		{key: "kill-before-edit", cut: "before-edit"},
++		{key: "kill-after-edit", cut: "after-edit"},
++		{key: "kill-after-join", cut: "after-join"},
++		{key: "kill-after-restore", cut: "after-restore"},
++		{key: "kill-after-import", cut: "after-import"},
++	} {
++		t.Run(row.key, func(t *testing.T) { checkCopiesProofOperation(t, row.key, row.mode, row.cut) })
++	}
++}
++
++func checkCopiesProofOperation(t *testing.T, key, mode, cut string) {
++	t.Helper()
++	ctx := t.Context()
++	run, req := newLocalRunner(t), retainedCopyProofRequest(t)
++	ws, err := Provision(ctx, run, req)
++	if err != nil {
++		t.Fatal(err)
++	}
++	writer := parentWriter(t, ws)
++	parent := commitOf(t, ws.Dir, "@-")
++	runSetup(t, ws.Dir, "jj", "bookmark", "create", "legion/parent", "legion/stale", "-r", parent)
++	runSetup(t, ws.Dir, "jj", "status")
++	copy := staleWorkspace{ctx: ctx, run: run, ws: ws}
++	op, err := copy.checkoutOperation()
++	if err != nil {
++		t.Fatal(err)
++	}
++	beforeAt := commitOf(t, ws.Dir, "@")
++	beforeParents := proofParents(t, ws.Dir)
++	if mode == "same" {
++		runSetup(t, writer, "jj", "new", "-m", "an unrelated operation")
++	} else {
++		rewriteWorkspaceParent(t, writer)
++		runSetup(t, writer, "jj", "bookmark", "set", "legion/parent", "-r", "@", "--allow-backwards")
++	}
++	runSetup(t, writer, "jj", "bookmark", "delete", "legion/stale")
++	runSetup(t, writer, "jj", "op", "abandon", "..@-")
++	if found := runSetup(t, writer, "jj", "op", "log", "--no-graph", "-T", `id ++ "\n"`); strings.Contains(found, op) {
++		t.Fatal("the fixture left the recorded operation in the visible log")
++	}
++	if got, err := copy.commitAt(op); err != nil || got != beforeAt {
++		t.Fatalf("the abandoned operation must still record @ %s: %s (%v)", beforeAt, got, err)
++	}
++	writeFiles(t, ws.Dir, map[string]string{"parent.txt": "local edit before recovering a sibling operation\n"})
++	wantFiles := proofFiles(t, ws.Dir)
++	wantBookmarks := proofRecoveryBookmarks(t, writer)
++	const edited = "parent.txt"
++	handle, err := os.OpenFile(filepath.Join(ws.Dir, edited), os.O_WRONLY|os.O_APPEND, 0)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer handle.Close()
++
++	var actor map[string]any
++	var process map[string]any
++	watchRestore := key == "readable-sibling-different-tree"
++	expectedState := copyProofState{beforeAt, beforeParents, wantBookmarks, wantFiles, []string{}}
++	proof := map[string]any{"case": key, "checkout": ws.Dir, "expected": expectedState}
++	defer writeCopyProof(t, proof)
++	var beforeImport map[string][]string
++	var runner Runner = run
++	if cut != "" {
++		pid := breakCopiesProofProcess(t, req, run.remote, ws.Dir, cut)
++		process = map[string]any{"signal": "SIGKILL", "cut": cut, "killed_pid": pid, "resumed_pid": os.Getpid()}
++	}
++	if mode == "before" || mode == "after" || watchRestore {
++		target := "integrate"
++		if mode == "after" {
++			target = "restore"
++		}
++		runner = answeringRunner{Runner: run, answer: func(command Command) (Result, bool) {
++			if watchRestore && beforeImport == nil && command.Dir == ws.Dir && copiesProofJJCommand(command.Argv, "git", "import") &&
++				slices.Contains(command.Argv, "--config=git.abandon-unreachable-commits=false") {
++				beforeImport = proofRecoveryBookmarks(t, writer)
++				proof["bookmarks_before_recovery_import"] = beforeImport
++				if !maps.EqualFunc(beforeImport, wantBookmarks, slices.Equal[[]string]) {
++					t.Errorf("the shared bookmark before recovery Git import points at %v, want the single target %v; the deleted bookmark must stay deleted", beforeImport, wantBookmarks)
++				}
++			}
++			if (mode == "before" || mode == "after") && actor == nil && copiesProofJJCommand(command.Argv, "op", target) {
++				onto := "@"
++				if mode == "after" {
++					runSetup(t, writer, "jj", "workspace", "update-stale")
++					onto = "root()"
++				}
++				runSetup(t, writer, "jj", "new", onto)
++				writeFiles(t, writer, map[string]string{"other.txt": "the other role's work\n"})
++				exit, output := copiesProofCommand(t, writer, "jj", "commit", "-m", "concurrent work")
++				if exit != 0 {
++					t.Fatalf("the other role did not commit during %s: %s", target, output)
++				}
++				commit := commitOf(t, writer, "@-")
++				runSetup(t, writer, "jj", "bookmark", "create", "legion/other", "-r", byCommitID(commit))
++				if got := commitOf(t, writer, "legion/other"); got != commit {
++					t.Fatalf("the other role did not publish its commit %s, got %s", commit, got)
++				}
++				actor = map[string]any{"commit_exit": exit, "commit": commit}
++			}
++			return Result{}, false
++		}}
++	}
++	opened, err := Provision(ctx, runner, req)
++	if err != nil || opened.Dir != ws.Dir {
++		t.Fatalf("reopen the readable sibling operation: %q (%v)", opened.Dir, err)
++	}
++	if actor != nil {
++		found := commitOf(t, opened.Dir, "present(legion/other)")
++		actor["reachable"] = found == actor["commit"]
++		if !actor["reachable"].(bool) {
++			t.Errorf("after concurrent commit, the concurrent bookmark points at %q, commit made was %s", found, actor["commit"])
++		}
++	} else if mode == "before" || mode == "after" {
++		t.Error("the requested concurrent commit did not run")
++	}
++	gotFiles := proofFiles(t, opened.Dir)
++	gotBookmarks := proofRecoveryBookmarks(t, opened.Dir)
++	gotAt, gotParents := commitOf(t, opened.Dir, "@"), proofParents(t, opened.Dir)
++	if watchRestore && beforeImport == nil {
++		t.Error("the recovery did not reach Git import to observe its shared bookmarks")
++	}
++	if !maps.EqualFunc(gotBookmarks, wantBookmarks, slices.Equal[[]string]) {
++		t.Errorf("the shared bookmark points at %v, want the single target %v; the deleted bookmark must stay deleted", gotBookmarks, wantBookmarks)
++	}
++	if gotAt != beforeAt || !slices.Equal(gotParents, beforeParents) || !maps.Equal(gotFiles, wantFiles) {
++		t.Errorf("the reopened revision or file state differs: revision %s parents %v, want %s %v", gotAt, gotParents, beforeAt, beforeParents)
++	}
++	late := copyProofLateWrite(t, handle, opened.Dir, edited)
++	status, output := copiesProofCommand(t, opened.Dir, "jj", "status")
++	if status != 0 {
++		t.Errorf("next jj status: %s", output)
++	}
++	maps.Copy(proof, map[string]any{
++		"before_snapshot": true,
++		"actual":          copyProofState{gotAt, gotParents, gotBookmarks, gotFiles, []string{}},
++		"plain_jj_works":  status == 0, "late_descriptor_write_live": late, "other_role": actor, "process": process,
++	})
++}
++
++func proofRecoveryBookmarks(t *testing.T, dir string) map[string][]string {
++	t.Helper()
++	const template = `if(name == "legion/parent" || name == "legion/stale", name ++ "\t" ++ if(conflict, "conflict", normal_target.commit_id()) ++ "\n")`
++	run := fixturegit.Runner{TB: t, Env: setupEnvironment(), Ctx: t.Context()}
++	output := run.Out(dir, "jj", "--ignore-working-copy", "bookmark", "list", "-T", template)
++	marks := map[string][]string{"legion/parent": {}, "legion/stale": {}}
++	for line := range strings.Lines(output) {
++		name, target, ok := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
++		if !ok || (name != "legion/parent" && name != "legion/stale") || target == "" {
++			t.Fatalf("malformed bookmark before recovery Git import: %q", line)
++		}
++		marks[name] = append(marks[name], target)
++	}
++	return marks
++}
++
++func breakCopiesProofProcess(t *testing.T, req Request, remote, dir, cut string) int {
++	t.Helper()
++	child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestCopiesProofProcessChild$", "-test.count=1")
++	child.Env = append(os.Environ(), "COPIES_RECOVERY_CUT="+cut, "COPIES_RECOVERY_STATE="+req.StateDir,
++		"COPIES_RECOVERY_REMOTE="+remote, "COPIES_RECOVERY_DIR="+dir)
++	output, err := child.CombinedOutput()
++	var exit *exec.ExitError
++	if !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
++		t.Fatalf("the provision process did not die at %s: %v\n%s", cut, err, output)
++	}
++	return child.Process.Pid
++}
++
++type copiesProofCutRunner struct {
++	Runner
++	dir, cut string
++}
++
++func (r copiesProofCutRunner) Run(ctx context.Context, command Command) (Result, error) {
++	match := false
++	if command.Dir == r.dir {
++		switch r.cut {
++		case "before-edit", "after-edit":
++			match = copiesProofJJCommand(command.Argv, "edit")
++		case "after-join":
++			match = copiesProofJJCommand(command.Argv, "op", "integrate")
++		case "after-restore":
++			match = copiesProofJJCommand(command.Argv, "op", "restore")
++		case "after-import":
++			match = copiesProofJJCommand(command.Argv, "git", "import")
++		case "after-update-stale":
++			match = copiesProofJJCommand(command.Argv, "workspace", "update-stale")
++		case "after-head-restore":
++			match = len(command.Argv) != 0 && command.Argv[0] == "git" && slices.Contains(command.Argv, "update-ref") &&
++				slices.Contains(command.Argv, "--no-deref") && slices.Contains(command.Argv, "HEAD")
++		case "after-recovery-status":
++			match = copiesProofJJCommand(command.Argv, "status")
++		}
++	}
++	if match && r.cut == "before-edit" {
++		return Result{}, syscall.Kill(os.Getpid(), syscall.SIGKILL)
++	}
++	result, err := r.Runner.Run(ctx, command)
++	if match && err == nil && result.ExitCode == 0 {
++		return result, syscall.Kill(os.Getpid(), syscall.SIGKILL)
++	}
++	return result, err
++}
++
++func copiesProofJJCommand(args []string, prefix ...string) bool {
++	if len(args) == 0 || args[0] != "jj" {
++		return false
++	}
++	for args = args[1:]; len(args) != 0; {
++		switch args[0] {
++		case "--ignore-working-copy", "--color=never":
++			args = args[1:]
++		case "--at-op":
++			if len(args) < 2 {
++				return false
++			}
++			args = args[2:]
++		default:
++			return len(args) >= len(prefix) && slices.Equal(args[:len(prefix)], prefix)
++		}
++	}
++	return false
++}
++
++func TestCopiesProofProcessChild(t *testing.T) {
++	cut := os.Getenv("COPIES_RECOVERY_CUT")
++	if cut == "" {
++		t.Skip("this test is invoked by the recovery subprocess fixture")
++	}
++	state := os.Getenv("COPIES_RECOVERY_STATE")
++	req := provisionRequest(t)
++	req.StateDir = state
++	req.Source = FromGitHub(staticToken("test-installation-token"), state)
++	run := &recordingRunner{t: t, remote: os.Getenv("COPIES_RECOVERY_REMOTE"), timeout: testTimeout, tools: testTools(t)}
++	probe := copiesProofCutRunner{Runner: run, cut: cut, dir: os.Getenv("COPIES_RECOVERY_DIR")}
++	_, err := Provision(t.Context(), probe, req)
++	t.Fatalf("the provision did not reach %s: %v", cut, err)
++}
++
++func TestCopiesProofOwnPushDoesNotSnapshot(t *testing.T) {
++	ctx := t.Context()
++	run, req := newLocalRunner(t), retainedCopyProofRequest(t)
++	ws, err := Provision(ctx, run, req)
++	if err != nil {
++		t.Fatal(err)
++	}
++	runSetup(t, ws.Dir, "jj", "describe", "-m", "own work pushed before resume")
++	runSetup(t, ws.Dir, "jj", "bookmark", "set", "legion/parent", "-r", "@")
++	runSetup(t, ws.Dir, "jj", "git", "remote", "add", "copies-proof-push", run.remote)
++	runSetup(t, ws.Dir, "jj", "git", "fetch", "--remote", "copies-proof-push", "--branch", "main")
++	runSetup(t, ws.Dir, "jj", "git", "push", "--remote", "copies-proof-push", "--bookmark", "legion/parent")
++	at := commitOf(t, ws.Dir, "@")
++	if got := strings.TrimSpace(runSetup(t, ws.Dir, "git", "ls-remote", "--refs", run.remote, "refs/heads/legion/parent")); !strings.HasPrefix(got, at+"\t") {
++		t.Fatalf("fixture push did not publish %s: %q", at, got)
++	}
++	op := strings.TrimSpace(runSetup(t, ws.Dir, "jj", "--ignore-working-copy", "op", "log", "--limit=1", "--no-graph", "-T", "id"))
++	wantParents, wantMarks := proofParents(t, ws.Dir), proofBookmarks(t, ws.Dir)
++	writeFiles(t, ws.Dir, map[string]string{"late.txt": "unrecorded after own push\n"})
++	wantFiles := proofFiles(t, ws.Dir)
++	handle, err := os.OpenFile(filepath.Join(ws.Dir, "late.txt"), os.O_WRONLY|os.O_APPEND, 0)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer handle.Close()
++	opened, err := Provision(ctx, run, req)
++	if err != nil || opened.Dir != ws.Dir {
++		t.Fatalf("reopen after the role's own push: %q (%v)", opened.Dir, err)
++	}
++	gotOp := strings.TrimSpace(runSetup(t, opened.Dir, "jj", "--ignore-working-copy", "op", "log", "--limit=1", "--no-graph", "-T", "id"))
++	if gotOp != op {
++		t.Errorf("opening after the role's own push wrote operation %s, want %s", gotOp, op)
++	}
++	gotAt, gotParents, gotMarks, gotFiles := commitOf(t, opened.Dir, "@"), proofParents(t, opened.Dir), proofBookmarks(t, opened.Dir), proofFiles(t, opened.Dir)
++	late := copyProofLateWrite(t, handle, opened.Dir, "late.txt")
++	status, output := copiesProofCommand(t, opened.Dir, "jj", "status")
++	if status != 0 {
++		t.Errorf("next jj status: %s", output)
++	}
++	snapshots := 0
++	if op != gotOp {
++		snapshots = 1
++	}
++	writeCopyProof(t, map[string]any{
++		"case": "same-tree-own-push", "checkout": opened.Dir, "before_snapshot": true,
++		"expected":         copyProofState{at, wantParents, wantMarks, wantFiles, []string{}},
++		"actual":           copyProofState{gotAt, gotParents, gotMarks, gotFiles, []string{}},
++		"operation_before": op, "operation_after": gotOp, "snapshot_count": snapshots,
++		"plain_jj_works": status == 0, "late_descriptor_write_live": late,
++	})
++}
+diff --git a/packages/daemon/internal/workspace/update_stale_test.go b/packages/daemon/internal/workspace/update_stale_test.go
+--- a/packages/daemon/internal/workspace/update_stale_test.go
++++ b/packages/daemon/internal/workspace/update_stale_test.go
+@@ -3,6 +3,7 @@
+ import (
+ 	"context"
+ 	"errors"
++	"io"
+ 	"io/fs"
+ 	"os"
+ 	"os/exec"
+@@ -154,7 +155,7 @@
+ 
+ func TestIssueProvisionRefetchesMissingObjectsAfterARepairRefusal(t *testing.T) {
+ 	t.Parallel()
+-	run, req := newLocalRunner(t), provisionRequest(t)
++	run, req := newLocalRunner(t), retainedCopyProofRequest(t)
+ 	var logged []string
+ 	req.Log = func(line string) { logged = append(logged, line) }
+ 	req.Source = ForIssuePod(staticToken(testInstallationToken), req.StateDir, "", "", newTestClock(), 0, procgroup.NoReaper, req.Log)
+@@ -172,18 +173,42 @@
+ 	const refusal = "injected working-copy edit refusal"
+ 	var edits int
+ 	var fetches []bool
++	var order []string
++	var fetchArgv [][]string
++	beforeFiles := proofFiles(t, working.Dir)
++	lostBefore, _ := copiesProofCommand(t, working.Clone, "env", "GIT_NO_LAZY_FETCH=1", "git", "cat-file", "-e", lost+"^{commit}")
+ 	blocked := answeringRunner{Runner: run, answer: func(command Command) (Result, bool) {
+ 		switch {
+ 		case command.Argv[0] == "jj" && command.Dir == working.Dir &&
+ 			slices.Contains(command.Argv, "--ignore-working-copy") && slices.Contains(command.Argv, "edit"):
+ 			edits++
++			order = append(order, "edit refusal")
+ 			return Result{ExitCode: 1, Stderr: refusal}, true
+ 		case commandWith(command.Argv, "git") && slices.Contains(command.Argv, "fetch"):
+-			fetches = append(fetches, slices.Contains(command.Argv, "--refetch"))
++			wholeHistory := slices.Contains(command.Argv, "--refetch")
++			fetches = append(fetches, wholeHistory)
++			fetchArgv = append(fetchArgv, slices.Clone(command.Argv))
++			if wholeHistory {
++				order = append(order, "whole-history fetch")
++			} else {
++				order = append(order, "ordinary fetch")
++			}
+ 		}
+ 		return Result{}, false
+ 	}}
+ 	reopened, err := Provision(t.Context(), blocked, req)
++	lostAfter, _ := copiesProofCommand(t, working.Clone, "env", "GIT_NO_LAZY_FETCH=1", "git", "cat-file", "-e", lost+"^{commit}")
++	errorText := ""
++	if err != nil {
++		errorText = err.Error()
++	}
++	proof := map[string]any{"case": "issue-refetch-after-repair-refusal", "checkout": working.Dir,
++		"missing_object": lost, "lost_exit_before": lostBefore, "lost_exit_after": lostAfter,
++		"expected_origin_main": latest, "edit_refusals": edits, "order": order,
++		"fetch_argv": fetchArgv,
++		"opened":     err == nil && reopened.Dir == working.Dir, "refused": err != nil && reopened.Dir == "",
++		"launch_error": errorText, "files_before": beforeFiles, "files_after": proofFiles(t, working.Dir)}
++	defer writeCopyProof(t, proof)
+ 	assertRecoveredFiles(t, working.Dir, files)
+ 	if edits != 1 {
+ 		t.Errorf("the working-copy edit was refused %d times, want once", edits)
+@@ -194,10 +219,12 @@
+ 	if !slices.Equal(fetches, []bool{false, true}) {
+ 		t.Errorf("ordinary and whole-history fetches = %v, want one of each in that order", fetches)
+ 	}
+-	if got := commitOf(t, reopened.Clone, "main@origin"); got != latest {
++	proof["origin_main"] = commitOf(t, reopened.Clone, "main@origin")
++	if got := proof["origin_main"]; got != latest {
+ 		t.Errorf("main@origin = %s, want %s", got, latest)
+ 	}
+-	if got := commitOf(t, reopened.Clone, byCommitID(lost)+" & ::main@origin"); got != lost {
++	proof["recovered_ancestor"] = commitOf(t, reopened.Clone, byCommitID(lost)+" & ::main@origin")
++	if got := proof["recovered_ancestor"]; got != lost {
+ 		t.Errorf("the whole-history fetch recovered %q, want %s", got, lost)
+ 	}
+ 	if !slices.ContainsFunc(logged, func(line string) bool {
+@@ -271,6 +298,7 @@
+ 				t.Fatalf("first provision: %v", err)
+ 			}
+ 			var tries, fetches, refetches int
++			var fetchArgv [][]string
+ 			reopened, err := Provision(t.Context(), answeringRunner{Runner: run, answer: func(command Command) (Result, bool) {
+ 				switch {
+ 				case slices.Contains(command.Argv, "debug") && slices.Contains(command.Argv, "working-copy") && tries < len(tc.answers):
+@@ -278,6 +306,7 @@
+ 					return Result{ExitCode: 1, Stderr: tc.answers[tries-1]}, true
+ 				case commandWith(command.Argv, "git") && slices.Contains(command.Argv, "fetch"):
+ 					fetches++
++					fetchArgv = append(fetchArgv, slices.Clone(command.Argv))
+ 					if slices.Contains(command.Argv, "--refetch") {
+ 						refetches++
+ 					}
+@@ -285,6 +314,11 @@
+ 				}
+ 				return Result{}, false
+ 			}}, req)
++			if !tc.refetched {
++				writeCopyProof(t, map[string]any{"case": t.Name(), "checkout": working.Dir,
++					"fetches": fetches, "refetches": refetches, "fetch_argv": fetchArgv,
++					"reopened": err == nil && reopened.Dir == working.Dir})
++			}
+ 			var said string
+ 			if tc.reopens {
+ 				if err != nil || reopened.Dir != working.Dir {
+@@ -464,7 +498,7 @@
+ 
+ func checkAnExpiredWorkingCopyOperation(t *testing.T, cut string) {
+ 	t.Helper()
+-	run, req := newLocalRunner(t), provisionRequest(t)
++	run, req := newLocalRunner(t), retainedCopyProofRequest(t)
+ 	var logged []string
+ 	req.Log = func(line string) { logged = append(logged, line) }
+ 	working, err := Provision(t.Context(), run, req)
+@@ -477,13 +511,16 @@
+ 	rewriteWorkspaceParent(t, writer)
+ 	runSetup(t, writer, "jj", "op", "abandon", "..@-")
+ 	keeper := staleWorkspace{t.Context(), run, working}
++	var killedPID int
++	var recordedOperation string
+ 	if cut == "after saving the join" {
+ 		recorded, err := keeper.checkoutOperation()
+ 		if err != nil {
+ 			t.Fatal(err)
+ 		}
+ 		writeFiles(t, working.Dir, map[string]string{"early.txt": "edited before interruption\n"})
+-		interruptRecoveryAfter(t, run, req, "before integrate")
++		recordedOperation = recorded
++		killedPID = interruptRecoveryAfter(t, run, req, "before integrate")
+ 		if got, err := keeper.readRecovery(copyRecoveryFile); err != nil || got != (copyRecovery{Operation: recorded}) {
+ 			t.Fatalf("checkpoint before the join = %+v (%v), want operation %s alone", got, err, recorded)
+ 		}
+@@ -513,15 +550,64 @@
+ 		}
+ 		return
+ 	}
++	observed := cut == "after saving the join"
++	var proof map[string]any
++	var wantFiles map[string]copyProofFile
++	var wantBookmarks map[string][]string
++	var handle *os.File
++	if observed {
++		pending, err := keeper.readRecovery(copyRecoveryFile)
++		if err != nil || pending != (copyRecovery{Operation: recordedOperation}) {
++			t.Fatalf("saved join checkpoint after collection = %+v (%v), want operation %s alone", pending, err, recordedOperation)
++		}
++		loadExit, loadOutput := copiesProofCommand(t, working.Dir, "jj", "--ignore-working-copy", "--at-op", recordedOperation, "log", "-r", "@", "--no-graph", "-T", "commit_id")
++		if loadExit != 1 || !strings.Contains(loadOutput, `No operation ID matching "`+recordedOperation+`"`) {
++			t.Fatalf("the saved join operation is still loadable: %s (%d)", loadOutput, loadExit)
++		}
++		wantFiles, wantBookmarks = proofFiles(t, working.Dir), proofBookmarks(t, writer)
++		handle, err = os.OpenFile(file, os.O_WRONLY|os.O_APPEND, 0)
++		if err != nil {
++			t.Fatal(err)
++		}
++		defer handle.Close()
++		proof = map[string]any{"case": "pending-join-operation-collected", "checkout": working.Dir,
++			"process": map[string]any{"signal": "SIGKILL", "cut": "before-integrate", "killed_pid": killedPID, "resumed_pid": os.Getpid()},
++			"pending_join": map[string]any{"operation": recordedOperation, "saved_before_open": true,
++				"load_exit_before_open": loadExit, "load_output_before_open": loadOutput, "reopen_exit": 1, "settled_after_open": false}}
++	}
+ 	start := len(run.Calls())
++	var resume map[string]any
+ 	if cut == "after native update" {
+-		interruptRecoveryAfter(t, run, req, "update-stale")
++		killed := interruptRecoveryAfter(t, run, req, "update-stale")
++		resume = map[string]any{"case": "checkpoint-resume-collected", "checkout": working.Dir,
++			"process": checkpointKilledProcess(killed, "update-stale"), "expected_parent": parent,
++			"before": observeCheckpointCopy(t, keeper)}
++		defer writeCopyProof(t, resume)
+ 	}
+ 	if _, err := Provision(t.Context(), run, req); err != nil {
++		if observed {
++			pending, readErr := keeper.readRecovery(copyRecoveryFile)
++			proof["pending_join"].(map[string]any)["saved_checkpoint_preserved"] = readErr == nil && pending == (copyRecovery{Operation: recordedOperation})
++			writeCopyProof(t, proof)
++		}
+ 		t.Fatalf("provision the expired copy: %v", err)
+ 	}
+-	if _, err := os.Stat(filepath.Join(working.Dir, ".jj", copyRecoveryFile)); !errors.Is(err, fs.ErrNotExist) {
+-		t.Errorf("the recovered working copy still has a checkpoint: %v", err)
++	if resume != nil {
++		resume["reopened"], resume["after"] = true, observeCheckpointCopy(t, keeper)
++	}
++	_, checkpointErr := os.Stat(filepath.Join(working.Dir, ".jj", copyRecoveryFile))
++	settled := errors.Is(checkpointErr, fs.ErrNotExist)
++	if observed {
++		pending := proof["pending_join"].(map[string]any)
++		pending["reopen_exit"], pending["settled_after_open"] = 0, settled
++		if !settled {
++			saved, readErr := keeper.readRecovery(copyRecoveryFile)
++			pending["saved_checkpoint_preserved"] = readErr == nil && saved == (copyRecovery{Operation: recordedOperation})
++			writeCopyProof(t, proof)
++		}
++	}
++	if !settled {
++		t.Errorf("the recovered working copy still has a checkpoint: %v", checkpointErr)
+ 	}
+ 	if cut == "no cut" && !slices.ContainsFunc(run.Calls()[start:], func(call Command) bool {
+ 		return commandWith(call.Argv, "jj", "workspace", "update-stale")
+@@ -543,9 +629,24 @@
+ 			t.Errorf("the recovered workspace holds %s as %q (%v), want %q", path, body, err, want)
+ 		}
+ 	}
+-}
+-
+-func interruptRecoveryAfter(t *testing.T, run *recordingRunner, req Request, cut string) {
++	if observed && settled {
++		at := commitOf(t, working.Dir, "@")
++		gotParents := proofParents(t, working.Dir)
++		gotFiles, gotBookmarks := proofFiles(t, working.Dir), proofBookmarks(t, working.Dir)
++		late := copyProofLateWrite(t, handle, working.Dir, "tracked.txt")
++		status, output := copiesProofCommand(t, working.Dir, "jj", "status")
++		if status != 0 {
++			t.Errorf("next jj status: %s", output)
++		}
++		proof["before_snapshot"], proof["plain_jj_works"], proof["late_descriptor_write_live"] = true, status == 0, late
++		proof["expected"] = copyProofState{at, []string{parent}, wantBookmarks, wantFiles, []string{}}
++		proof["actual"] = copyProofState{at, gotParents, gotBookmarks, gotFiles, []string{}}
++		writeCopyProof(t, proof)
++	}
++
++}
++
++func interruptRecoveryAfter(t *testing.T, run *recordingRunner, req Request, cut string) int {
+ 	t.Helper()
+ 	child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestHelperInterruptWorkspaceRecovery$", "-test.count=1")
+ 	child.Env = append(os.Environ(), "LEGION_TEST_RECOVERY_CUT="+cut, "LEGION_TEST_RECOVERY_STATE="+req.StateDir,
+@@ -555,6 +656,7 @@
+ 	if !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
+ 		t.Fatalf("the provision process did not die after %s: %v\n%s", cut, err, out)
+ 	}
++	return child.Process.Pid
+ }
+ 
+ func TestHelperInterruptWorkspaceRecovery(t *testing.T) {
+@@ -606,7 +708,7 @@
+ 	for _, cut := range []string{"integrate", "restore", "import", "without restore", "concurrent commit", "unanchored restore"} {
+ 		t.Run(cut, func(t *testing.T) {
+ 			t.Parallel()
+-			run, req := newLocalRunner(t), provisionRequest(t)
++			run, req := newLocalRunner(t), retainedCopyProofRequest(t)
+ 			working, err := Provision(t.Context(), run, req)
+ 			if err != nil {
+ 				t.Fatal(err)
+@@ -639,6 +741,7 @@
+ 			}
+ 			writeFiles(t, working.Dir, map[string]string{"parent.txt": "local edit\n"})
+ 			var other string
++			var resume map[string]any
+ 			runner := Runner(run)
+ 			switch cut {
+ 			case "concurrent commit", "unanchored restore":
+@@ -661,7 +764,13 @@
+ 					return Result{}, true
+ 				}}
+ 			default:
+-				interruptRecoveryAfter(t, run, req, cut)
++				killed := interruptRecoveryAfter(t, run, req, cut)
++				if cut == "integrate" {
++					resume = map[string]any{"case": "checkpoint-resume-join", "checkout": working.Dir,
++						"process": checkpointKilledProcess(killed, cut), "expected_revision": before,
++						"expected_bookmark": newParent, "before": observeCheckpointCopy(t, copy)}
++					defer writeCopyProof(t, resume)
++				}
+ 				if state, err := copy.readRecovery(copyRecoveryFile); err != nil || state != (copyRecovery{Operation: recorded}) {
+ 					t.Fatalf("the killed join left checkpoint %+v (%v), want operation %s", state, err, recorded)
+ 				}
+@@ -671,6 +780,11 @@
+ 			}
+ 			if _, err := Provision(t.Context(), runner, req); err != nil {
+ 				t.Fatalf("reopen after %s: %v", cut, err)
++			}
++			if resume != nil {
++				resume["reopened"], resume["after"] = true, observeCheckpointCopy(t, copy)
++				resume["restored_bookmark"] = commitOf(t, working.Dir, "legion/work")
++				resume["revived_bookmark"] = commitOf(t, working.Dir, "present(legion/deleted)")
+ 			}
+ 			if cut == "concurrent commit" || cut == "unanchored restore" {
+ 				got := commitOf(t, working.Dir, "present(legion/other)")
+@@ -718,7 +832,7 @@
+ 	} {
+ 		t.Run(row.name, func(t *testing.T) {
+ 			t.Parallel()
+-			run, req := newLocalRunner(t), provisionRequest(t)
++			run, req := newLocalRunner(t), retainedCopyProofRequest(t)
+ 			copy, err := Provision(t.Context(), run, req)
+ 			if err != nil {
+ 				t.Fatal(err)
+@@ -751,6 +865,7 @@
+ 			if got := strings.TrimSpace(runSetup(t, copy.Clone, "git", "rev-parse", ref)); got != merge {
+ 				t.Fatalf("the private ref kept %q, want the original merge %s", got, merge)
+ 			}
++			lastLaunched := merge
+ 			const held = "refs/test/collect-merge"
+ 			var duplicate string
+ 			if row.scan != "" {
+@@ -816,6 +931,33 @@
+ 				t.Fatal(err)
+ 			}
+ 			files := readRecoveredFiles(t, copy.Dir)
++			observed := row.scan == "large" || row.scan == "overflow"
++			var proof map[string]any
++			var wantFiles map[string]copyProofFile
++			var wantBookmarks map[string][]string
++			var handle *os.File
++			var inventoryBytes copiesInventoryBytes
++			var inventoryLimit, detailLimit int64
++			if observed {
++				key := "streamed-merge-inventory"
++				if row.scan == "overflow" {
++					key = "merge-commit-detail-overflow"
++				}
++				keep := strings.TrimSpace(runSetup(t, copy.Clone, "git", "rev-parse", ref))
++				loadExit, loadOutput := copiesProofCommand(t, copy.Dir, "jj", "--ignore-working-copy", "--at-op", recorded, "log", "-r", "@", "--no-graph", "-T", "commit_id")
++				catArgv := []string{"git", "cat-file", "-e", merge}
++				catExit, _ := copiesProofCommand(t, copy.Clone, catArgv...)
++				wantFiles, wantBookmarks = proofFiles(t, copy.Dir), proofBookmarks(t, writer)
++				handle, err = os.OpenFile(filepath.Join(copy.Dir, "tracked.txt"), os.O_WRONLY|os.O_APPEND, 0)
++				if err != nil {
++					t.Fatal(err)
++				}
++				defer handle.Close()
++				proof = map[string]any{"case": key, "checkout": copy.Dir,
++					"merge_recovery": map[string]any{"commit": merge, "last_launch_revision": lastLaunched, "original_parents": []string{left, right},
++						"before_open": map[string]any{"operation": recorded, "operation_load_exit": loadExit, "operation_load_output": loadOutput,
++							"keep_ref_target": keep, "cat_file": map[string]any{"argv": catArgv, "exit": catExit}, "files": wantFiles}}}
++			}
+ 			if row.cut != "" {
+ 				interruptRecoveryAfter(t, run, req, row.cut)
+ 			}
+@@ -828,9 +970,15 @@
+ 				case row.scan == "omit" && inventory:
+ 					return Result{}, true
+ 				case row.scan == "large" && inventory:
++					inventoryLimit = command.stdoutLimit
++					read := command.readStdout
++					if read != nil {
++						command.readStdout = func(stdout io.Reader) error { return read(io.TeeReader(stdout, &inventoryBytes)) }
++					}
+ 					command.Argv = append([]string{"sh", "-ec", `awk 'BEGIN { for (i = 0; i < 920000; i++) printf "blob %040d\n", i }'; exec "$@"`, "inventory", run.tools["git"]}, command.Argv[1:]...)
+ 				case row.scan == "overflow" && slices.Contains(command.Argv, "--no-walk=unsorted"):
+ 					command.stdoutLimit = 1
++					detailLimit = command.stdoutLimit
+ 				default:
+ 					return Result{}, false
+ 				}
+@@ -867,6 +1015,24 @@
+ 				}
+ 			}
+ 			assertRecoveredFiles(t, copy.Dir, files)
++			if observed {
++				at := commitOf(t, copy.Dir, "@")
++				gotFiles, gotBookmarks := proofFiles(t, copy.Dir), proofBookmarks(t, copy.Dir)
++				late := copyProofLateWrite(t, handle, copy.Dir, "tracked.txt")
++				status, output := copiesProofCommand(t, copy.Dir, "jj", "status")
++				if status != 0 {
++					t.Errorf("next jj status: %s", output)
++				}
++				proof["before_snapshot"], proof["plain_jj_works"], proof["late_descriptor_write_live"] = true, status == 0, late
++				proof["expected"] = copyProofState{at, want, wantBookmarks, wantFiles, []string{}}
++				proof["actual"] = copyProofState{at, parents, gotBookmarks, gotFiles, []string{}}
++				proof["inventory_bytes_read"] = int64(inventoryBytes)
++				proof["inventory_stdout_limit"] = inventoryLimit
++				proof["detail_stdout_limit"] = detailLimit
++				proof["stdout_overflow_reported"] = strings.Contains(strings.Join(logged, "\n"), errCommandStdoutTooLarge.Error())
++				writeCopyProof(t, proof)
++			}
++
+ 		})
+ 	}
+ }
+@@ -981,3 +1147,10 @@
+ 	writeFiles(t, writer, map[string]string{"parent.txt": "changed upstream\n"})
+ 	runSetup(t, writer, "jj", "describe", "-m", "rewritten parent")
+ }
++
++type copiesInventoryBytes int64
++
++func (n *copiesInventoryBytes) Write(p []byte) (int, error) {
++	*n += copiesInventoryBytes(len(p))
++	return len(p), nil
++}
+diff --git a/packages/daemon/internal/workspace/recover_checkpoint_test.go b/packages/daemon/internal/workspace/recover_checkpoint_test.go
+--- a/packages/daemon/internal/workspace/recover_checkpoint_test.go
++++ b/packages/daemon/internal/workspace/recover_checkpoint_test.go
+@@ -6,6 +6,8 @@
+ 	"slices"
+ 	"strings"
+ 	"testing"
++
++	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+ )
+ 
+ func TestIssueProvisionKeepsWorkAfterRefusedRecovery(t *testing.T) {
+@@ -22,7 +24,7 @@
+ 	} {
+ 		t.Run(row.kind+"/"+row.refuse, func(t *testing.T) {
+ 			t.Parallel()
+-			run, req := newLocalRunner(t), provisionRequest(t)
++			run, req := newLocalRunner(t), retainedCopyProofRequest(t)
+ 			working, err := Provision(t.Context(), run, req)
+ 			if err != nil {
+ 				t.Fatal(err)
+@@ -100,9 +102,17 @@
+ 				t.Fatalf("the role's commit is %s but the fixture's Git HEAD is %s", role, head)
+ 			}
+ 			files := readRecoveredFiles(t, working.Dir)
++			proof := map[string]any{
++				"case": "checkpoint-" + row.kind + "-" + row.refuse, "checkout": working.Dir,
++				"refusals": refusals, "checkpoint_before": state, "role_commit": role,
++				"before": observeCheckpointCopy(t, copy),
++			}
++			defer writeCopyProof(t, proof)
+ 			if opened, err := Provision(t.Context(), run, req); err != nil || opened.Dir != working.Dir {
+ 				t.Fatalf("the next launch = %q (%v), want %s", opened.Dir, err, working.Dir)
+ 			}
++			proof["after"] = observeCheckpointCopy(t, copy)
++			proof["reopened"] = true
+ 			assertRecoveredFiles(t, working.Dir, files)
+ 			if got, parent := commitOf(t, working.Dir, "@"), commitOf(t, working.Dir, "@-"); got != at || parent != role {
+ 				t.Errorf("the next launch moved the role off its revision: @ %s -> %s, parent %s -> %s", at, got, role, parent)
+@@ -122,7 +132,7 @@
+ 
+ func TestIssueProvisionDropsKilledRecoveryAfterAGitCommit(t *testing.T) {
+ 	t.Parallel()
+-	run, req := newLocalRunner(t), provisionRequest(t)
++	run, req := newLocalRunner(t), retainedCopyProofRequest(t)
+ 	working, err := Provision(t.Context(), run, req)
+ 	if err != nil {
+ 		t.Fatal(err)
+@@ -131,7 +141,7 @@
+ 	rewriteWorkspaceParent(t, writer)
+ 	runSetup(t, writer, "jj", "op", "abandon", "..@-")
+ 	runSetup(t, writer, "jj", "util", "gc", "--expire=now")
+-	interruptRecoveryAfter(t, run, req, "update-stale")
++	killed := interruptRecoveryAfter(t, run, req, "update-stale")
+ 	copy := staleWorkspace{t.Context(), run, working}
+ 	recorded, err := copy.checkoutOperation()
+ 	if err != nil {
+@@ -149,15 +159,26 @@
+ 		t.Fatalf("the fixture's Git commit changed the recorded Jujutsu operation: %s (%v)", current, err)
+ 	}
+ 	files := readRecoveredFiles(t, working.Dir)
+-	if _, err := Provision(t.Context(), run, req); err != nil {
+-		t.Fatal(err)
+-	}
++	proof := map[string]any{
++		"case": "checkpoint-killed-then-git", "checkout": working.Dir,
++		"process":           checkpointKilledProcess(killed, "update-stale"),
++		"checkpoint_before": state, "operation_at_kill": recorded,
++		"role_commit": head, "before": observeCheckpointCopy(t, copy),
++	}
++	defer writeCopyProof(t, proof)
++	if opened, err := Provision(t.Context(), run, req); err != nil || opened.Dir != working.Dir {
++		t.Fatal(err)
++	}
++	proof["after"] = observeCheckpointCopy(t, copy)
++	proof["reopened"] = true
+ 	assertRecoveredFiles(t, working.Dir, files)
+ 	if got := strings.TrimSpace(runSetup(t, working.Dir, "git", "rev-parse", "HEAD")); got != head {
+ 		t.Errorf("the next launch moved the role's Git HEAD from %s to %s", head, got)
+ 	}
+ 	runSetup(t, working.Dir, "jj", "status")
+-	if parent := commitOf(t, working.Dir, "@-"); parent != head {
++	parent := commitOf(t, working.Dir, "@-")
++	proof["next_parent"] = parent
++	if parent != head {
+ 		t.Errorf("the role's next commit would have parent %s, want %s", parent, head)
+ 	}
+ 	if resulting, err := copy.readRecovery(copyRecoveryFile); err != nil || resulting.Operation != "" {
+@@ -176,7 +197,7 @@
+ 	} {
+ 		t.Run(row.edit, func(t *testing.T) {
+ 			t.Parallel()
+-			run, req := newLocalRunner(t), provisionRequest(t)
++			run, req := newLocalRunner(t), retainedCopyProofRequest(t)
+ 			working, err := Provision(t.Context(), run, req)
+ 			if err != nil {
+ 				t.Fatal(err)
+@@ -213,7 +234,8 @@
+ 			if opened, err := Provision(t.Context(), blocked, req); err != nil || opened.Dir != working.Dir {
+ 				t.Fatalf("the first launch = %q (%v), want %s", opened.Dir, err, working.Dir)
+ 			}
+-			if state, err := copy.readRecovery(copyRecoveryFile); err != nil || state.Merge != merge || state.Operation != recorded || refusals != 1 {
++			state, err := copy.readRecovery(copyRecoveryFile)
++			if err != nil || state.Merge != merge || state.Operation != recorded || refusals != 1 {
+ 				t.Fatalf("after refusing the final edit, checkpoint = %+v (%v), refusals = %d", state, err, refusals)
+ 			}
+ 			successor := commitOf(t, working.Dir, "@-")
+@@ -223,6 +245,7 @@
+ 			if diff, err := copy.read("diff", "--summary", "--from", "@-", "--to", "@"); err != nil || diff != "" {
+ 				t.Fatalf("the recovery child was not empty before the role's work: %q (%v)", diff, err)
+ 			}
++			cleanFiles := proofFiles(t, working.Dir)
+ 			switch row.edit {
+ 			case "added":
+ 				writeFiles(t, working.Dir, map[string]string{"role.txt": "added by the role\n"})
+@@ -234,18 +257,46 @@
+ 				}
+ 			}
+ 			files := readRecoveredFiles(t, working.Dir)
++			before := observeCheckpointCopy(t, copy)
++			proof := map[string]any{"case": "merge-resume-" + row.edit, "checkout": working.Dir,
++				"refusals": refusals, "checkpoint_before": state, "recorded_operation": recorded,
++				"original_merge": merge, "successor": successor, "expected_parents": wantParents,
++				"expected_change": change, "expected_diff": row.diff, "clean_files": cleanFiles, "before": before}
++			defer writeCopyProof(t, proof)
++			start := len(run.Calls())
+ 			if opened, err := Provision(t.Context(), run, req); err != nil || opened.Dir != working.Dir {
+ 				t.Fatalf("the next launch = %q (%v), want %s", opened.Dir, err, working.Dir)
+ 			}
++			var edits []string
++			var squashes [][]string
++			for _, command := range run.Calls()[start:] {
++				if command.Dir != working.Dir {
++					continue
++				}
++				args := command.Argv
++				if commandWith(args, "jj", "squash") {
++					squashes = append(squashes, slices.Clone(args))
++					edits = append(edits, "squash")
++				}
++				if commandWith(args, "jj", "edit") {
++					edits = append(edits, "edit")
++				}
++			}
++			proof["reopened"], proof["commands"], proof["squashes"] = true, edits, squashes
++			proof["after"] = observeCheckpointCopy(t, copy)
+ 			assertRecoveredFiles(t, working.Dir, files)
+ 			at := commitOf(t, working.Dir, "@")
+ 			if parents, err := copy.gitParents(at); err != nil || !slices.Equal(parents, wantParents) {
+ 				t.Errorf("the reopened merge's parents = %v (%v), want %v", parents, err, wantParents)
+ 			}
+-			if now, err := copy.read("log", "--no-graph", "-r", "@", "-T", "change_id"); err != nil || now != change {
++			now, err := copy.read("log", "--no-graph", "-r", "@", "-T", "change_id")
++			proof["change"] = now
++			if err != nil || now != change {
+ 				t.Errorf("the reopened merge's change ID = %q (%v), want %s", now, err, change)
+ 			}
+-			if diff, err := copy.read("diff", "--summary", "--from", byCommitID(successor), "--to", "@"); err != nil || diff != row.diff {
++			diff, err := copy.read("diff", "--summary", "--from", byCommitID(successor), "--to", "@")
++			proof["diff"], proof["read_diff"] = diff, err == nil
++			if err != nil || diff != row.diff {
+ 				t.Errorf("the reopened merge contains %q (%v) relative to its earlier successor, want %q", diff, err, row.diff)
+ 			}
+ 			if state, err := copy.readRecovery(copyRecoveryFile); err != nil || state.Operation != "" {
+@@ -254,3 +305,26 @@
+ 		})
+ 	}
+ }
++
++func checkpointKilledProcess(killed int, cut string) map[string]any {
++	return map[string]any{"signal": "SIGKILL", "cut": cut, "killed_pid": killed, "resumed_pid": os.Getpid()}
++}
++
++func observeCheckpointCopy(t *testing.T, copy staleWorkspace) map[string]any {
++	t.Helper()
++	dir := copy.ws.Dir
++	operation, err := copy.checkoutOperation()
++	if err != nil {
++		t.Fatal(err)
++	}
++	pending, err := copy.readRecovery(copyRecoveryFile)
++	if err != nil {
++		t.Fatal(err)
++	}
++	run := fixturegit.Runner{TB: t, Env: setupEnvironment(), Ctx: t.Context()}
++	bookmark := run.Out(dir, "jj", "--ignore-working-copy", "bookmark", "list", "-T",
++		`if(name == "legion/role-work", if(conflict, "conflict", normal_target.commit_id()))`)
++	return map[string]any{"operation": operation, "checkpoint": pending, "revision": commitOf(t, dir, "@"),
++		"parents": proofParents(t, dir), "head": strings.TrimSpace(runSetup(t, dir, "git", "rev-parse", "HEAD")),
++		"role_bookmark": bookmark, "files": proofFiles(t, dir)}
++}
+diff --git a/packages/daemon/internal/workspace/issue_recovery_test.go b/packages/daemon/internal/workspace/issue_recovery_test.go
+--- a/packages/daemon/internal/workspace/issue_recovery_test.go
++++ b/packages/daemon/internal/workspace/issue_recovery_test.go
+@@ -2,7 +2,9 @@
+ 
+ import (
+ 	"errors"
++	"fmt"
+ 	"os"
++	"os/exec"
+ 	"path/filepath"
+ 	"slices"
+ 	"strings"
+@@ -15,7 +17,7 @@
+ 	for _, step := range []string{"edit", "integrate", "update-ref", "unreadable checkout"} {
+ 		t.Run(step, func(t *testing.T) {
+ 			t.Parallel()
+-			run, req := newLocalRunner(t), provisionRequest(t)
++			run, req := newLocalRunner(t), retainedCopyProofRequest(t)
+ 			var logged []string
+ 			req.Log = func(line string) { logged = append(logged, line) }
+ 			req.Source = ForIssuePod(staticToken(testInstallationToken), req.StateDir, "", "", newTestClock(), 0, procgroup.NoReaper, req.Log)
+@@ -44,6 +46,7 @@
+ 			const refusal = "injected issue working-copy repair refusal"
+ 			logged = nil
+ 			var attempted int
++			var injectedArgv []string
+ 			blocked := answeringRunner{Runner: run, answer: func(command Command) (Result, bool) {
+ 				if !slices.Contains(command.Argv, step) || command.Dir != copy.Dir {
+ 					return Result{}, false
+@@ -54,9 +57,34 @@
+ 					return Result{}, false
+ 				}
+ 				attempted++
++				injectedArgv = slices.Clone(command.Argv)
+ 				return Result{ExitCode: 1, Stderr: refusal}, true
+ 			}}
++			beforeFiles := proofFiles(t, copy.Dir)
+ 			opened, err := Provision(t.Context(), blocked, req)
++			afterFiles := proofFiles(t, copy.Dir)
++			probeExit, _ := copiesProofCommand(t, copy.Dir, "jj", "--ignore-working-copy", "sparse", "list")
++			ready, workerPID := false, 0
++			var workerOutput []byte
++			if err == nil && opened.Dir == copy.Dir {
++				worker := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestCopiesProofIssueWorker$", "-test.count=1", "-test.v")
++				worker.Dir, worker.Env = opened.Dir, append(os.Environ(), "COPIES_ISSUE_WORKER_PROBE=1")
++				output, workerErr := worker.CombinedOutput()
++				workerOutput = output
++				if worker.Process != nil {
++					workerPID = worker.Process.Pid
++				}
++				ready = workerErr == nil && strings.Contains(string(output), "issue worker read the retained edit")
++			}
++			key := "issue-launch-" + strings.ReplaceAll(step, " ", "-")
++			writeCopyProof(t, map[string]any{"case": key, "checkout": copy.Dir,
++				"files_before": beforeFiles, "files_after": afterFiles, "recorded_revision": before,
++				"fault": step, "injections": attempted, "injected_argv": injectedArgv, "checkout_probe_exit": probeExit,
++				"provision_ok": err == nil && opened.Dir == copy.Dir, "provision_error": fmt.Sprint(err),
++				"worker_ready": ready, "worker_pid": workerPID, "provision_pid": os.Getpid()})
++			if err == nil && opened.Dir == copy.Dir && !ready {
++				t.Fatalf("issue worker did not read the retained edit: %s", workerOutput)
++			}
+ 			assertRecoveredFiles(t, copy.Dir, files)
+ 			if step == "unreadable checkout" {
+ 				if opened.Dir != "" || err == nil || !taskCheckoutLayoutMismatch(err) || !strings.Contains(err.Error(), "checkout mismatch") {
+@@ -92,7 +120,7 @@
+ 	for _, failure := range []string{"working-copy edit", "migration decision"} {
+ 		t.Run(failure, func(t *testing.T) {
+ 			t.Parallel()
+-			run, req := newLocalRunner(t), provisionRequest(t)
++			run, req := newLocalRunner(t), retainedCopyProofRequest(t)
+ 			req.Source = ForIssuePod(staticToken(testInstallationToken), req.StateDir, "", "", newTestClock(), 0, procgroup.NoReaper, req.Log)
+ 			copy, err := Provision(t.Context(), run, req)
+ 			if err != nil {
+@@ -118,9 +146,18 @@
+ 			writeFiles(t, copy.Dir, map[string]string{"local.txt": "local edit\n"})
+ 			files := readRecoveredFiles(t, copy.Dir)
+ 
+-			attempts := 0
++			beforeFiles := proofFiles(t, copy.Dir)
++			beforeState := copiesProofMaintenanceState(t, copy.Clone)
++			var attempts, fetches, refetches int
++			var injectedArgv []string
+ 			const refusal = "injected failure before recording the maintenance decision"
+ 			blocked := answeringRunner{Runner: run, answer: func(command Command) (Result, bool) {
++				if commandWith(command.Argv, "git") && slices.Contains(command.Argv, "fetch") {
++					fetches++
++					if slices.Contains(command.Argv, "--refetch") {
++						refetches++
++					}
++				}
+ 				if failure == "working-copy edit" {
+ 					if command.Argv[0] != "jj" || command.Dir != copy.Dir || !slices.Contains(command.Argv, "edit") {
+ 						return Result{}, false
+@@ -130,9 +167,23 @@
+ 					return Result{}, false
+ 				}
+ 				attempts++
++				if attempts == 1 {
++					injectedArgv = slices.Clone(command.Argv)
++				}
+ 				return Result{ExitCode: 1, Stderr: refusal}, attempts == 1
+ 			}}
+ 			opened, err := Provision(t.Context(), blocked, req)
++			key := "issue-maintenance-edit"
++			if failure == "migration decision" {
++				key = "issue-maintenance-refusal"
++			}
++			proof := map[string]any{"case": key, "checkout": copy.Dir,
++				"before": beforeState, "first": copiesProofMaintenanceState(t, copy.Clone), "latest_origin_main": latest,
++				"files_before": beforeFiles, "files_first": proofFiles(t, copy.Dir), "injected_argv": injectedArgv,
++				"matching_attempts": attempts, "first_fetches": fetches, "first_refetches": refetches,
++				"first_opened": err == nil && opened.Dir == copy.Dir, "first_refused": err != nil && opened.Dir == "",
++				"typed_migration_error": errors.Is(err, ErrAgentMaintenanceMigration), "first_error": fmt.Sprint(err)}
++			defer writeCopyProof(t, proof)
+ 			assertRecoveredFiles(t, copy.Dir, files)
+ 			if attempts != 1 {
+ 				t.Errorf("injected point was reached %d times, want once", attempts)
+@@ -155,8 +206,12 @@
+ 				if got := commitOf(t, copy.Clone, "main@origin"); got != latest {
+ 					t.Errorf("main@origin after the refused edit = %s, want %s", got, latest)
+ 				}
+-				if _, err := Provision(t.Context(), run, req); err != nil {
+-					t.Fatalf("provision again after preserving role settings: %v", err)
++				reopened, nextErr := Provision(t.Context(), run, req)
++				proof["next_opened"] = nextErr == nil && reopened.Dir == copy.Dir
++				proof["next"] = copiesProofMaintenanceState(t, copy.Clone)
++				proof["files_next"] = proofFiles(t, copy.Dir)
++				if nextErr != nil || reopened.Dir != copy.Dir {
++					t.Fatalf("provision again after preserving role settings = %q (%v), want %s", reopened.Dir, nextErr, copy.Dir)
+ 				}
+ 				checkLocalMaintenance(t, copy.Clone, agentMaintenanceMigration, "preserved\n")
+ 			}
+@@ -170,7 +225,7 @@
+ 	for _, state := range []string{"plain", "immutable", "forgotten", "resolved merge"} {
+ 		t.Run(state, func(t *testing.T) {
+ 			t.Parallel()
+-			run, req := newLocalRunner(t), provisionRequest(t)
++			run, req := newLocalRunner(t), retainedCopyProofRequest(t)
+ 			copy, err := Provision(t.Context(), run, req)
+ 			if err != nil {
+ 				t.Fatal(err)
+@@ -222,11 +277,14 @@
+ 			}
+ 			defer openFile.Close()
+ 			files := readRecoveredFiles(t, copy.Dir)
++			beforeFiles := proofFiles(t, copy.Dir)
+ 			at := len(run.Calls())
+ 			if opened, err := Provision(t.Context(), run, req); err != nil || opened.Dir != copy.Dir {
+ 				t.Fatalf("reopening the stale copy = %q (%v), want %s", opened.Dir, err, copy.Dir)
+ 			}
+ 			assertRecoveredFiles(t, copy.Dir, files)
++			afterFiles := proofFiles(t, copy.Dir)
++			openedAt, openedParents := commitOf(t, copy.Dir, "@"), parentsOf("@")
+ 			if state == "immutable" {
+ 				if got := parentsOf("@"); !slices.Equal(got, []string{before}) || commitOf(t, copy.Dir, "@") == before {
+ 					t.Errorf("the immutable revision %s must be the parent of a new working-copy commit, got parents %v", before, got)
+@@ -284,6 +342,11 @@
+ 			if strings.Contains(diff, "ignored.txt") {
+ 				t.Errorf("the next snapshot captured an ignored file: %s", diff)
+ 			}
++			writeCopyProof(t, map[string]any{"case": "issue-files-" + strings.ReplaceAll(state, " ", "-"),
++				"checkout": copy.Dir, "files_before": beforeFiles, "files_after": afterFiles,
++				"recorded_revision": before, "recorded_parents": parents, "opened_revision": openedAt, "opened_parents": openedParents,
++				"snapshot_diff": diff, "files_after_late_write": proofFiles(t, copy.Dir)})
++
+ 		})
+ 	}
+ }
+@@ -323,3 +386,30 @@
+ 		}
+ 	}
+ }
++
++func copiesProofMaintenanceState(t *testing.T, clone string) map[string]string {
++	t.Helper()
++	state := map[string]string{"origin_main": commitOf(t, clone, "main@origin")}
++	for _, key := range []string{agentMaintenanceMigration, "core.warnAmbiguousRefs", "gc.auto", "maintenance.auto"} {
++		value, exit := gitConfigRead(t, clone, "config", "--local", "--no-includes", "--get-all", key)
++		switch exit {
++		case 0:
++			state[key] = strings.TrimSuffix(value, "\n")
++		case 1:
++		default:
++			t.Fatalf("read clone configuration %s: exit %d: %s", key, exit, value)
++		}
++	}
++	return state
++}
++
++func TestCopiesProofIssueWorker(t *testing.T) {
++	if os.Getenv("COPIES_ISSUE_WORKER_PROBE") != "1" {
++		t.Skip("run by the issue provision fixture")
++	}
++	body, err := os.ReadFile("local.txt")
++	if err != nil || string(body) != "local edit\n" {
++		t.Fatalf("used checkout has %q (%v)", body, err)
++	}
++	fmt.Println("issue worker read the retained edit")
++}
+diff --git a/packages/daemon/internal/daemon/task_launch_placement_authority_test.go b/packages/daemon/internal/daemon/task_launch_placement_authority_test.go
+--- a/packages/daemon/internal/daemon/task_launch_placement_authority_test.go
++++ b/packages/daemon/internal/daemon/task_launch_placement_authority_test.go
+@@ -2,6 +2,7 @@
+ 
+ import (
+ 	"context"
++	"encoding/json"
+ 	"errors"
+ 	"fmt"
+ 	"net/http"
+@@ -9,8 +10,10 @@
+ 	"os"
+ 	"os/exec"
+ 	"path/filepath"
++	"slices"
+ 	"strconv"
+ 	"strings"
++	"sync/atomic"
+ 	"testing"
+ 	"time"
+ 
+@@ -85,7 +88,11 @@
+ 	st := taskCustodyTestStore(t)
+ 	r := newIssueRig(t)
+ 	const repo, writer, dirty = "acme/widgets", "shared-writer", "unsaved issue edit\n"
+-	layout := fixturegit.NewIssueLayout(t, claim.IssueBranch(custodyTestIssue), strings.ToLower(custodyTestIssue))
++	var fixtureTB testing.TB = t
++	if root := os.Getenv("COPIES_T1_CHECKOUT_ROOT"); root != "" {
++		fixtureTB = copiesLaunchFixtureTB{TB: t, root: root}
++	}
++	layout := fixturegit.NewIssueLayout(fixtureTB, claim.IssueBranch(custodyTestIssue), strings.ToLower(custodyTestIssue))
+ 	headA := layout.Push(layout.Commit("main", map[string]string{"a.txt": "A\n"}, "start A"), "source-a")
+ 	headB := layout.Push(layout.Commit("main", map[string]string{"b.txt": "B\n"}, "start B"), "source-b")
+ 	layout.Do(layout.Clone, "git", "fetch", "--quiet", "origin")
+@@ -98,7 +105,11 @@
+ 	if err := os.WriteFile(filepath.Join(layout.Issue, "base.txt"), []byte(dirty), 0o600); err != nil {
+ 		t.Fatal(err)
+ 	}
+-	processes := nativeTaskPlacementTmux(t, st, r, layout, writer)
++	var refusalDir atomic.Pointer[string]
++	var refusalCount atomic.Int32
++	processes := nativeTaskPlacementTmux(t, st, r, layout, writer, func(runner workspace.Runner) workspace.Runner {
++		return copiesLaunchRefusal{Runner: runner, dir: &refusalDir, count: &refusalCount}
++	})
+ 	stateDir := filepath.Join(layout.Root, "state")
+ 	composer, err := prompts.New(stateDir)
+ 	if err != nil {
+@@ -207,6 +218,51 @@
+ 	if bad != nil || client.mismatch != "unavailable" {
+ 		t.Errorf("unavailable checkout started %+v and reported a mismatch for %q, want no process and a mismatch for unavailable", bad, client.mismatch)
+ 	}
++	if os.Getenv("COPIES_EMIT_MISMATCH") == "1" {
++		writeCopiesLaunchProof(t, map[string]any{"case": "unopenable-reports-mismatch", "backend_ready": bad != nil, "checkout_mismatch": client.mismatch == "unavailable"})
++	}
++	t.Run("metadata-refusal", func(t *testing.T) {
++		const key = "metadata-refusal"
++		location, err := workspace.Location(stateDir, ghrepo.MustParse(repo), custodyTestIssue)
++		if err != nil {
++			t.Fatal(err)
++		}
++		location.DefaultBranch = "main"
++		name := workspace.NativeTaskWorktree(custodyTestIssue, custodyTestIssue+"/"+key)
++		provision := workspace.NewRunnerIn(procgroup.NoReaper, fixturegit.Isolated(t, layout.Root).Env, workspace.CommandTimeout,
++			map[string]string{"jj": layout.JJ, "git": fixturegit.CompiledGit(t)})
++		opened, err := workspace.ProvisionTaskAt(ctx, provision, location, name, headA, func(string) {}, nil, workspace.ReviewOrigin{})
++		if err != nil {
++			t.Fatal(err)
++		}
++		layout.Do(opened.Dir, layout.JJ, "commit", "-m", "the role's original parent")
++		parent := layout.Do(opened.Dir, layout.JJ, "--ignore-working-copy", "log", "--no-graph", "-r", "@-", "-T", "commit_id")
++		writerDir := filepath.Join(layout.Root, "metadata-refusal-writer")
++		layout.Do(opened.Dir, layout.JJ, "workspace", "add", "--name", "metadata-refusal-writer", "-r", parent, writerDir)
++		layout.Do(writerDir, layout.JJ, "edit", parent)
++		if err := os.WriteFile(filepath.Join(writerDir, "a.txt"), []byte("rewritten by another role\n"), 0o600); err != nil {
++			t.Fatal(err)
++		}
++		layout.Do(writerDir, layout.JJ, "describe", "-m", "rewrite the existing parent")
++		if err := os.WriteFile(filepath.Join(opened.Dir, "a.txt"), []byte("the retained unrecorded edit\n"), 0o600); err != nil {
++			t.Fatal(err)
++		}
++		refusalDir.Store(&opened.Dir)
++		defer refusalDir.Store(nil)
++		client.mismatch = ""
++		started := readStart(key, claim.RoleImplementer, &worktree, headA)
++		writeCopiesLaunchProof(t, map[string]any{"case": "repair-error-launches", "checkout": started.dir,
++			"backend_ready": started.dir == opened.Dir && refusalCount.Load() > 0, "checkout_mismatch": client.mismatch == key})
++		if refusalCount.Load() == 0 {
++			t.Error("the metadata edit refusal was never exercised")
++		}
++		if started.dir != opened.Dir || client.mismatch != "" {
++			t.Errorf("metadata edit refusal left backend start at %q and mismatch %q, want %s with no mismatch", started.dir, client.mismatch, opened.Dir)
++		}
++		if readMarkers[key][0] != "the retained unrecorded edit" {
++			t.Errorf("the running worker did not read its retained edit: %q", readMarkers[key][0])
++		}
++	})
+ 	t.Run("pod-placement", func(t *testing.T) {
+ 		pod := "pod"
+ 		snapshot, slot := stage("pod-task", claim.RoleImplementer, &pod, headA)
+@@ -572,7 +628,7 @@
+ 	return launch == a.held.TaskLaunch && session == a.held.Session && proof == a.held.TaskLaunchProof, nil
+ }
+ 
+-func nativeTaskPlacementTmux(t *testing.T, st *store.Store, r *issueRig, layout *fixturegit.IssueLayout, writer string) runtime.Runtime {
++func nativeTaskPlacementTmux(t *testing.T, st *store.Store, r *issueRig, layout *fixturegit.IssueLayout, writer string, decorate ...func(workspace.Runner) workspace.Runner) runtime.Runtime {
+ 	t.Helper()
+ 	bin, err := exec.LookPath("tmux")
+ 	if err != nil {
+@@ -623,13 +679,17 @@
+ 	p.stream = "tcp://127.0.0.1:0"
+ 	runner := workspace.NewRunnerIn(procgroup.NoReaper, fixturegit.Isolated(t, layout.Root).Env, workspace.CommandTimeout,
+ 		map[string]string{"jj": layout.JJ, "git": fixturegit.CompiledGit(t)})
++	var provisionRunner workspace.Runner = runner
++	for _, wrap := range decorate {
++		provisionRunner = wrap(provisionRunner)
++	}
+ 	p.provisionTask = func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string, task runtime.TaskWorktree) (string, error) {
+ 		located, err := workspace.Location(cfg.StateDir, repo, issue)
+ 		if err != nil {
+ 			return "", err
+ 		}
+ 		located.DefaultBranch = defaultBranch
+-		made, err := workspace.ProvisionTaskAt(ctx, runner, located, task.Name, task.Revision, func(string) {}, nil, workspace.ReviewOrigin{})
++		made, err := workspace.ProvisionTaskAt(ctx, provisionRunner, located, task.Name, task.Revision, func(string) {}, nil, workspace.ReviewOrigin{})
+ 		return made.Dir, err
+ 	}
+ 	started, err := openSupervision(t.Context(), cfg, log, *p, st, liveClaimsOf(t, st, p.project), nil, appauth.RoleApps{}, nil, nil, 0, supervise.NewRefreshGate(0), nil)
+@@ -690,3 +750,48 @@
+ 	}
+ 	return spec, err
+ }
++
++type copiesLaunchFixtureTB struct {
++	testing.TB
++	root string
++}
++
++func (t copiesLaunchFixtureTB) TempDir() string {
++	t.Helper()
++	dir, err := os.MkdirTemp(t.root, "launch-proof-")
++	if err != nil {
++		t.Fatal(err)
++	}
++	return dir
++}
++
++type copiesLaunchRefusal struct {
++	workspace.Runner
++	dir   *atomic.Pointer[string]
++	count *atomic.Int32
++}
++
++func (r copiesLaunchRefusal) Run(ctx context.Context, cmd workspace.Command) (workspace.Result, error) {
++	if dir := r.dir.Load(); dir != nil && cmd.Dir == *dir && len(cmd.Argv) > 0 &&
++		cmd.Argv[0] == "jj" && slices.Contains(cmd.Argv, "--ignore-working-copy") && slices.Contains(cmd.Argv, "edit") {
++		r.count.Add(1)
++		return workspace.Result{ExitCode: 1, Stderr: "Error: fixture metadata edit refusal"}, nil
++	}
++	return r.Runner.Run(ctx, cmd)
++}
++
++func writeCopiesLaunchProof(t *testing.T, row map[string]any) {
++	t.Helper()
++	path := os.Getenv("COPIES_OBSERVATIONS")
++	if path == "" {
++		return
++	}
++	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
++	if err != nil {
++		t.Fatal(err)
++	}
++	writeErr, closeErr := json.NewEncoder(file).Encode(row), file.Close()
++	if writeErr != nil || closeErr != nil {
++		t.Fatalf("write backend observation: %v, close: %v", writeErr, closeErr)
++	}
++}

@@ -1,0 +1,22 @@
+diff --git a/packages/daemon/internal/workspace/recover_checkpoint.go b/packages/daemon/internal/workspace/recover_checkpoint.go
+--- a/packages/daemon/internal/workspace/recover_checkpoint.go
++++ b/packages/daemon/internal/workspace/recover_checkpoint.go
+@@ -199,18 +199,6 @@
+ 			}
+ 		}
+ 	}
+-	if state.Merge == "" {
+-		log(fmt.Sprintf("Searching Git for a retained merge of %s (up to %s)", copy.ws.Dir, mergeScanTimeout))
+-		match, err := copy.findCollectedMerge(recorded, head)
+-		if err != nil {
+-			if copy.ctx.Err() != nil {
+-				return copy.ctx.Err()
+-			}
+-			log(fmt.Sprintf("Could not identify a retained merge for %s; using Git HEAD %s: %v", copy.ws.Dir, head, err))
+-		} else {
+-			state.Merge = match
+-		}
+-	}
+ 	if err := copy.writeRecovery(copyRecoveryFile, state); err != nil {
+ 		return err
+ 	}

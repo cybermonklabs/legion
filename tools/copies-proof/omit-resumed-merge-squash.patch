@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/workspace/recover_checkpoint.go b/packages/daemon/internal/workspace/recover_checkpoint.go
+--- a/packages/daemon/internal/workspace/recover_checkpoint.go
++++ b/packages/daemon/internal/workspace/recover_checkpoint.go
+@@ -304,7 +304,7 @@
+ 				return err
+ 			}
+ 			if restored {
+-				return copy.squashAndEditRecoveredMerge(state, parents)
++				return copy.editRecoveredMerge(state)
+ 			}
+ 		}
+ 	}

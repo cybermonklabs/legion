@@ -1,0 +1,51 @@
+name: Stale working copies on an issue PVC
+
+on:
+  push:
+    branches:
+      - scratch/infra-7946-pvc-green-9cdd4f96
+
+permissions:
+  contents: read
+
+jobs:
+  issue-pvc:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: workflow
+          persist-credentials: false
+          sparse-checkout: tools/copies-proof
+      - name: Read the exact test subject
+        id: subject
+        run: |
+          set -euo pipefail
+          manifest=workflow/tools/copies-proof/job.json
+          base=$(jq -er '.base | select(test("^[0-9a-f]{40}$"))' "$manifest")
+          phase=$(jq -er 'select(.runner == "issue-pvc") | .phase | select(. == "green")' "$manifest")
+          test "$GITHUB_REF_NAME" = "scratch/infra-7946-pvc-green-9cdd4f96"
+          printf 'base=%s\nphase=%s\n' "$base" "$phase" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ steps.subject.outputs.base }}
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: source/packages/daemon/go.mod
+          cache-dependency-path: |
+            source/packages/daemon/go.sum
+            source/packages/envoy/go.sum
+      - name: Run the test binaries inside the issue Sandbox
+        working-directory: source
+        env:
+          COPY_TEST_PHASE: ${{ steps.subject.outputs.phase }}
+        run: bash "$GITHUB_WORKSPACE/workflow/tools/copies-proof/run-kind.sh" "$COPY_TEST_PHASE" "$GITHUB_WORKSPACE/workflow/tools/copies-proof" "$RUNNER_TEMP/copies-pvc-evidence"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: issue-pvc-evidence
+          path: ${{ runner.temp }}/copies-pvc-evidence
+          if-no-files-found: ignore

@@ -1,0 +1,25 @@
+diff --git a/packages/daemon/internal/workspace/recover_stale.go b/packages/daemon/internal/workspace/recover_stale.go
+--- a/packages/daemon/internal/workspace/recover_stale.go
++++ b/packages/daemon/internal/workspace/recover_stale.go
+@@ -31,21 +31,6 @@
+ 	pending, err := copy.readRecovery(copyRecoveryFile)
+ 	if err != nil {
+ 		return err
+-	}
+-	if pending.Operation != "" {
+-		matches := pending.Operation == recorded
+-		if pending.Head != "" {
+-			matches, err = copy.recoveryMatchesCheckout(recorded, pending)
+-			if err != nil {
+-				return err
+-			}
+-		}
+-		if !matches {
+-			if err := copy.writeRecovery(copyRecoveryFile, copyRecovery{}); err != nil {
+-				return err
+-			}
+-			pending = copyRecovery{}
+-		}
+ 	}
+ 	if pending.Head != "" {
+ 		return copy.recoverCollected(recorded, pending, steps, log)
