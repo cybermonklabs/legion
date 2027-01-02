@@ -1,0 +1,5 @@
+test(dispatch): the signalled stop whose lines are read has the runtime's grace (INFRA-7364)
+
+A stop that ends after the drain's deadline leaves the queue unwritten, so a
+slow database write could still fail the row that reads it. With the grace of
+30 s the stop ends before that deadline, and the exit counts from the stop.

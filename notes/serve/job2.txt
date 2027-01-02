@@ -1,0 +1,18 @@
+cd packages/envoy || exit 1; mkdir -p /work/out; bad=0; echo "HEAD $(git rev-parse HEAD)"; D=cmd/dispatch; F=$D/log_exit_hooks_test.go; T=/work/tmp
+SIGNAL='^TestASignalledStopExitsByItsBudgetWithStandardErrorHeld$'
+show() { grep -ahE '_test\.go:[0-9]+: (after its|the rename was|Dispatch|dispatch)' $1 | cut -c1-330 | head -n 40; grep -ahE '^ *--- |^(FAIL|ok|PASS|panic)' $1 | head -n 40; }
+run() { local name=$1 want=$2 bin=$3 tests=$4; shift 4; (cd $D && timeout 600 $bin -test.v -test.timeout 9m -test.run "$tests" "$@") >/work/out/$name.log 2>&1 && got=green || got=red; echo "RUN $name $got, want $want"; [ "$got" = "$want" ] || { bad=1; echo "BAD: $name"; }; show /work/out/$name.log; }
+broken() { local name=$1 file=$2 from=$3; shift 3; sed -i "$from" $file; git diff -U0 -- $file | grep -E '^[-+][^-+]' || { bad=1; echo "BAD: $name changed nothing"; }; "$@"; git checkout -q -- $file; }
+loaded() { local name=$1 want=$2 bin=$3 pids=() burn=() i ok=green; for i in $(seq 12); do (while :; do :; done) & burn+=($!); done
+  for i in 1 2 3; do (cd $D && timeout 900 $bin -test.v -test.timeout 14m -test.count=2 -test.run "$BOTH" >/work/out/$name-$i.log 2>&1) & pids+=($!); done
+  for i in "${pids[@]}"; do wait $i || ok=red; done; kill "${burn[@]}"; wait "${burn[@]}" 2>/dev/null; echo "LOADED $name $ok, want $want"; [ "$want" = any ] || [ "$ok" = "$want" ] || { bad=1; echo "BAD: $name"; }; for i in 1 2 3; do show /work/out/$name-$i.log; done; }
+go vet -tags testhooks ./$D >/work/out/vet.log 2>&1 && echo "VET green" || { bad=1; echo "BAD: vet"; tail -n 20 /work/out/vet.log | cut -c1-300; }
+build() { go test -c -tags testhooks -o $T/$1 ./$D || { bad=1; echo "BAD: build of $1"; }; }
+build new; sed -i 's/held: 500 \* time.Millisecond/held: 5600 * time.Millisecond/' $F; git diff -U0 -- $F | grep -E '^\+.*5600' || bad=1; build new-slow; git checkout -q -- $F
+run new green $T/new "$SIGNAL"
+run late-stop-new green $T/new-slow "$SIGNAL"
+broken waits-to-the-end eventline/stop.go '/) StopLog() {/,/^}/ s/stopUntil(ended)/stopUntil(ended)\n\t<-ended/' run waits-to-the-end red $T/new "$SIGNAL"
+broken waits-for-nobody eventline/stop.go '/) StopLog() {/,/^}/ s/stopUntil(ended)/_ = ended/' run waits-for-nobody red $T/new "$SIGNAL"
+git status --short | head -5
+BOTH=$SIGNAL; loaded loaded-new green $T/new
+echo "ONCE done, bad=$bad"; exit $bad
