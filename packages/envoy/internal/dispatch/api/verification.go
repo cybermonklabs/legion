@@ -170,13 +170,16 @@ func (s *server) getVerification(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, fmt.Errorf("read the stored head of %s#%d: %w", pr.Repo, pr.Number, err))
 		return
 	}
-	if !query.Live {
+	if true { // FAULT live-replay: a live read answers the newest stored decision as revision 0.
 		stored, found, err := readStoredVerification(r.Context(), pool, pr, nil)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
 		if found {
+			if query.Live {
+				stored.revision = 0
+			}
 			s.writeStoredVerification(w, r, pool, pr, stored, viewer)
 			return
 		}
