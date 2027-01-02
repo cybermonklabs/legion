@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ListedBlock is a block of a comment, a message or an ask as its index holds it. From and To are
+// ListedBlock is a block of a comment or an ask as its index holds it. From and To are
 // where it stands in the item's body, in bytes. Both are 0 for a part of an ask, which has no body.
 type ListedBlock struct {
 	ID, Type, Hash string
@@ -27,8 +27,8 @@ type ItemBlockList struct {
 	Blocks  []ListedBlock
 }
 
-// ListItemBlocks is the blocks of each of ids, which name items of kind, in the order of ids. It
-// finds the blocks of a body as the blocks routes do (itemblocks.PlaceIndexed), so it reads no
+// ListItemBlocks is the blocks of each of ids, which name items of kind (a message is a comment),
+// in the order of ids. It finds the blocks of a body as the blocks routes do (itemblocks.PlaceIndexed), so it reads no
 // Markdown.
 func ListItemBlocks(ctx context.Context, q store.Queryer, kind ItemKind, ids []string) ([]ItemBlockList, error) {
 	tables, err := kind.tables()

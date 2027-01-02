@@ -4,7 +4,6 @@ package documents_test
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -111,11 +110,12 @@ func TestAnOlderEditedCommentsFirstItemBlockIndexHasNoMakingTime(t *testing.T) {
 }
 
 // A re-index of an edited message leaves its blocks stamped at the edit and not at the moment the
-// message was sent: refs.ReindexOwed reads a message's text at coalesce(edited_at, created_at),
-// as it reads a comment's and an ask's (refs/rebuild.go, sourceText). What the queue holds a row
-// for is a build whose grammar reads the stored body otherwise, so the message is left as such a
-// build left it: one block's stored sum is not the sum this build reads, and one block this build
-// reads is stored by nothing.
+// message was sent. A message is the comment with its id, whose blocks the message routes write
+// and refs.ReindexOwed reads at coalesce(edited_at, created_at), as it reads every comment's and
+// ask's text (refs/rebuild.go, sourceText). What the queue holds a row for is a build whose
+// grammar reads the stored body otherwise, so the post is left as such a build left it: one
+// block's stored sum is not the sum this build reads, and one block this build reads is stored by
+// nothing.
 func TestReindexingAnEditedMessageStampsItsBlocksAtTheEdit(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
@@ -127,24 +127,24 @@ func TestReindexingAnEditedMessageStampsItsBlocksAtTheEdit(t *testing.T) {
 		t.Fatalf("the message's edit at %v is not after it was sent at %s", edited.EditedAt, message.CreatedAt)
 	}
 	for _, statement := range []string{
-		`update message_blocks set text_sha256 = 'the older grammar''s sum' where message_id = $1 and block_id = 'b2'`,
-		`delete from message_blocks where message_id = $1 and block_id = 'b3'`,
+		`update comment_blocks set text_sha256 = 'the older grammar''s sum' where comment_id = $1 and block_id = 'b2'`,
+		`delete from comment_blocks where comment_id = $1 and block_id = 'b3'`,
 	} {
 		if _, err := database.Pool.Exec(ctx, statement, message.ID); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
 
-	owed := apitest.OweBlockGrammar(t, database, "message", message.ID)
+	owed := apitest.OweBlockGrammar(t, database, "comment", message.ID)
 	if indexed, err := refs.ReindexOwed(ctx, database.Pool.Begin, owed, apitest.TestOrigins); err != nil || !indexed {
 		t.Fatalf("reindex the message = %v (%v), want it indexed", indexed, err)
 	}
 
 	rows, err := database.Pool.Query(ctx, `
-		select b.block_id, b.made_at = m.created_at, b.made_at = m.edited_at,
-		       b.changed_at = m.created_at, b.changed_at = m.edited_at
-		from message_blocks b join messages m on m.id = b.message_id
-		where b.message_id = $1 and b.position is not null order by b.position
+		select b.block_id, b.made_at = c.created_at, b.made_at = c.edited_at,
+		       b.changed_at = c.created_at, b.changed_at = c.edited_at
+		from comment_blocks b join comments c on c.id = b.comment_id
+		where b.comment_id = $1 and b.position is not null order by b.position
 	`, message.ID)
 	if err != nil {
 		t.Fatalf("read the blocks of the re-indexed message: %v", err)
@@ -172,7 +172,7 @@ func TestReindexingAnEditedMessageStampsItsBlocksAtTheEdit(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the blocks of the re-indexed message: %v", err)
 	}
-	const want = "b1:sent/sent b2:sent/edited b3:edited/edited"
+	const want = "b1:sent/sent b2:sent/edited b4:edited/edited"
 	if got := strings.Join(stamps, " "); got != want {
 		t.Fatalf("the re-indexed message's blocks stand at %q, want %q (<id>:<made_at>/<changed_at>)", got, want)
 	}
@@ -304,10 +304,10 @@ func TestEveryMessageWriteIndexesItsBlocks(t *testing.T) {
 	cited := "dispatch://" + issue.Key
 
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "One.\n\nTwo cites " + cited + "."}, "alice")
-	if got := apitest.MessageBlockLayout(t, database, message.ID); got != "b1:paragraph:One. | b2:paragraph:Two cites "+cited+"." {
+	if got := apitest.CommentBlockExcerpts(t, database, message.ID); got != "b1:paragraph:One. | b2:paragraph:Two cites "+cited+"." {
 		t.Fatalf("issue message blocks = %q", got)
 	}
-	if got := apitest.ItemBlockRefs(t, database, "message", message.ID); strings.Join(got, ",") != "b2->issue:"+issue.Key {
+	if got := apitest.ItemBlockRefs(t, database, "comment", message.ID); strings.Join(got, ",") != "b2->issue:"+issue.Key {
 		t.Fatalf("issue message block mentions = %v, want b2 -> the issue", got)
 	}
 
@@ -321,7 +321,7 @@ func TestEveryMessageWriteIndexesItsBlocks(t *testing.T) {
 		t.Fatalf("targeted reply: status=%d body=%s", reply.Code, reply.Body.String())
 	}
 	replyID := apitest.DecodeBody[model.Message](t, reply).ID
-	if got := apitest.MessageBlockLayout(t, database, replyID); got != "b1:paragraph:Yes. | b2:bullet_list:- tests pass\n- docs done" {
+	if got := apitest.CommentBlockExcerpts(t, database, replyID); got != "b1:paragraph:Yes. | b2:bullet_list:- tests pass\n- docs done" {
 		t.Fatalf("targeted reply blocks = %q", got)
 	}
 
@@ -332,11 +332,11 @@ func TestEveryMessageWriteIndexesItsBlocks(t *testing.T) {
 		t.Fatalf("direct message: status=%d body=%s", direct.Code, direct.Body.String())
 	}
 	directID := apitest.DecodeBody[model.Message](t, direct).ID
-	if got := apitest.MessageBlockLayout(t, database, directID); got != "b1:paragraph:Direct one. | b2:paragraph:Direct two cites "+cited+"." {
+	if got := apitest.CommentBlockExcerpts(t, database, directID); got != "b1:paragraph:Direct one. | b2:paragraph:Direct two cites "+cited+"." {
 		t.Fatalf("direct message blocks = %q", got)
 	}
-	if got := apitest.ItemBlockRefs(t, database, "message", directID); len(got) != 0 {
-		t.Fatalf("direct message block mentions = %v, want none", got)
+	if got := apitest.ItemBlockRefs(t, database, "comment", directID); strings.Join(got, ",") != "b2->issue:"+issue.Key {
+		t.Fatalf("direct message block mentions = %v, want b2 -> the issue", got)
 	}
 	directReply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+directID+"/reply", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "planner"}, "attempt": 1, "body": "Direct answer cites " + cited + ".",
@@ -345,11 +345,11 @@ func TestEveryMessageWriteIndexesItsBlocks(t *testing.T) {
 		t.Fatalf("direct reply: status=%d body=%s", directReply.Code, directReply.Body.String())
 	}
 	directReplyID := apitest.DecodeBody[model.Message](t, directReply).ID
-	if got := apitest.MessageBlockLayout(t, database, directReplyID); got != "b1:paragraph:Direct answer cites "+cited+"." {
+	if got := apitest.CommentBlockExcerpts(t, database, directReplyID); got != "b1:paragraph:Direct answer cites "+cited+"." {
 		t.Fatalf("direct reply blocks = %q", got)
 	}
-	if got := apitest.ItemBlockRefs(t, database, "message", directReplyID); len(got) != 0 {
-		t.Fatalf("direct reply block mentions = %v, want none", got)
+	if got := apitest.ItemBlockRefs(t, database, "comment", directReplyID); strings.Join(got, ",") != "b1->issue:"+issue.Key {
+		t.Fatalf("direct reply block mentions = %v, want b1 -> the issue", got)
 	}
 
 	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
@@ -370,7 +370,7 @@ func TestEveryMessageWriteIndexesItsBlocks(t *testing.T) {
 }
 
 // The reads of an item's links do not ask whether the block that held a link is still there. So
-// each write that takes a block out of a comment, a message or an ask must take its links too.
+// each write that takes a block out of a comment or an ask must take its links too.
 func TestALinkGoesWithTheBlockThatHeldIt(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
@@ -392,10 +392,10 @@ func TestALinkGoesWithTheBlockThatHeldIt(t *testing.T) {
 	answered := apitest.AnswerPartAsk(t, handler, ask, "alice", []string{"Monday"}, "Monday "+cites)
 	older := apitest.CreateIssueMessage(t, handler, source.Key, map[string]any{"body": "One."}, "alice").ID
 	for _, statement := range []string{
-		`insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
-			values ($1::uuid, 'b2', 'message/' || $1 || '#b2', 1, 'paragraph', 'sum', 'Two', now(), now())`,
-		`insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id, kind)
-			values ($1::uuid, 'b2', 'message/' || $1 || '#b2', 'issue', '` + target.Key + `', 'mentions')`,
+		`insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_revision, changed_at)
+			values ($1::uuid, 'b2', 'comment/' || $1 || '#b2', 1, 'paragraph', 'sum', 'Two', now(), 1, now())`,
+		`insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
+			values ($1::uuid, 'b2', 'comment/' || $1 || '#b2', 'issue', '` + target.Key + `', 'mentions')`,
 	} {
 		if _, err := database.Pool.Exec(t.Context(), statement, older); err != nil {
 			t.Fatalf("leave a block that only an older grammar reads: %v", err)
@@ -422,8 +422,8 @@ func TestALinkGoesWithTheBlockThatHeldIt(t *testing.T) {
 			"selected": []string{"Monday"}, "expected_edited_at": answered.EditedAt, "expected_answer_at": answered.Answer.At,
 		})},
 		{"an index that was owed", func() {
-			if indexed, err := refs.ReindexOwed(t.Context(), database.Pool.Begin, apitest.OweBlockGrammar(t, database, "message", older), apitest.TestOrigins); err != nil || !indexed {
-				t.Fatalf("reindex the message = %v (%v), want it indexed", indexed, err)
+			if indexed, err := refs.ReindexOwed(t.Context(), database.Pool.Begin, apitest.OweBlockGrammar(t, database, "comment", older), apitest.TestOrigins); err != nil || !indexed {
+				t.Fatalf("reindex the comment = %v (%v), want it indexed", indexed, err)
 			}
 		}},
 	}
@@ -570,7 +570,8 @@ func TestACommentEditNamesItsMovedHeadAndItsMovedLinks(t *testing.T) {
 // mention of it, from the block of the comment that holds the link, and reads the block with its
 // whole text and R12's facts; ?to= its item lists the same edge at the block. A block the item
 // does not hold answers 404, and a message block pinned to a revision is no reference. A reply
-// that names a block of the item read is listed once, under that block, and belongs to it.
+// that names a block of the item read is listed once, under that block, and belongs to it. A
+// message is the comment with its id, so its address names that comment and its blocks.
 func TestABlockOfACommentIsAddressable(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
@@ -626,12 +627,14 @@ func TestABlockOfACommentIsAddressable(t *testing.T) {
 
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "One.\n\nTwo."}, "alice")
 	mRef := "dispatch://" + issue.Key + "/message/" + message.ID
+	mCommentRef := "dispatch://" + issue.Key + "/comment/" + message.ID
 	z := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Re " + mRef + "#b-b2."}, "alice")
 	messageBlock := apitest.ReadGraph(t, handler, url.Values{"to": {mRef + "#b-b2"}})
-	if node := messageBlock.Node; node.Kind != "block" || node.ID != "message/"+message.ID+"#b2" || node.Text != "Two." ||
-		node.Parent == nil || node.Parent.Kind != "message" || node.Parent.ID != message.ID || node.ParentVersion != nil ||
-		node.MadeAt == nil || !node.MadeAt.Equal(message.CreatedAt) {
-		t.Fatalf("?to= message block b2 reads the node %#v", node)
+	if node := messageBlock.Node; node.Kind != "block" || node.ID != "comment/"+message.ID+"#b2" || node.Ref != mCommentRef+"#b-b2" || node.Text != "Two." ||
+		node.Parent == nil || *node.Parent != (model.NodeParent{Kind: "comment", ID: message.ID, Ref: mCommentRef,
+		NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: issue.PrimaryArtifactID})}) ||
+		node.ParentVersion == nil || *node.ParentVersion != 1 || node.MadeAt == nil || !node.MadeAt.Equal(message.CreatedAt) {
+		t.Fatalf("?to= message block b2 reads the node %#v, want block b2 of comment %s at revision 1", node, message.ID)
 	}
 	if len(messageBlock.Edges) != 1 || messageBlock.Edges[0].Node.ID != "comment/"+z.ID+"#b1" {
 		t.Fatalf("?to= message block b2 lists %#v, want the mention from comment %s", messageBlock.Edges, z.ID)
@@ -669,9 +672,9 @@ func TestABlockOfACommentIsAddressable(t *testing.T) {
 	if len(messageReplies) != 1 || messageReplies[0].Node.ID != messageReply || messageReplies[0].Block == nil || messageReplies[0].Block.BlockID != "b2" {
 		t.Fatalf("?to= the message lists the replies %#v, want the reply once, under block b2", messageReplies)
 	}
-	if parent := messageReplies[0].Node.Parent; parent == nil || *parent != (model.NodeParent{Kind: "block", ID: "message/" + message.ID + "#b2", Ref: mRef + "#b-b2",
+	if parent := messageReplies[0].Node.Parent; parent == nil || *parent != (model.NodeParent{Kind: "block", ID: "comment/" + message.ID + "#b2", Ref: mCommentRef + "#b-b2",
 		NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: issue.PrimaryArtifactID})}) {
-		t.Fatalf("the message reply's parent = %#v, want block b2 of message %s", parent, message.ID)
+		t.Fatalf("the message reply's parent = %#v, want block b2 of the message's comment %s", parent, message.ID)
 	}
 }
 
@@ -736,70 +739,74 @@ func describeRevision(revision *int) string {
 	return fmt.Sprint(*revision)
 }
 
-// A comment or a message that nobody edits keeps its blocks and their ids, also where this build
-// divides its text otherwise: the routes list the stored blocks, and the writer of its windows
-// does not owe it a new index.
-func TestAnItemKeepsTheBlocksItWasStoredWith(t *testing.T) {
+// A comment that nobody edits keeps its blocks and their ids, also where this build divides its text
+// otherwise: the route lists the stored blocks, the writer of its windows does not owe it a new index,
+// and an index of the same text, for another question of its document or for another grammar, leaves
+// them as they are.
+func TestACommentKeepsTheBlocksItWasStoredWith(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Stored blocks", "before")
-	const table = "| a |\n|---|\n| 1 |"
-	body := map[string]any{"body": "Results 😀:\n" + table + "\n\nDone."}
-	for _, item := range []struct {
-		kind             refs.ItemKind
-		id               string
-		column, revision string
-		changed          int
+	const lead, table = "See #q1 😀:", "| a |\n|---|\n| 1 |"
+	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": lead + "\n" + table + "\n\nDone."}, "alice").ID
+	for _, write := range []struct {
+		statement string
+		args      []any
 	}{
-		{refs.ItemComment, apitest.CreateThreadComment(t, handler, issue.Key, body, "alice").ID, ", changed_revision", ", 1", 1},
-		{refs.ItemMessage, apitest.CreateIssueMessage(t, handler, issue.Key, body, "alice").ID, "", "", 0},
+		{`update comment_blocks set type = 'paragraph', position = 2 where comment_id = $1 and block_id = 'b2'`, []any{comment}},
+		{`update comment_blocks set type = 'paragraph', text_sha256 = $2 where comment_id = $1 and block_id = 'b1'`, []any{comment, itemblocks.Hash(lead)}},
+		{`insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at, changed_revision)
+			values ($1::uuid, 'b3', 'comment/' || $1::text || '#b3', 1, 'table', $2, '| a |', now(), now(), 1)`, []any{comment, itemblocks.Hash(table)}},
 	} {
-		kind := string(item.kind)
-		tx, err := database.Pool.Begin(t.Context())
-		if err != nil {
-			t.Fatal(err)
+		if tag, err := database.Pool.Exec(t.Context(), write.statement, write.args...); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("store the blocks as another reader divides the text: %s: %v (%v)", write.statement, tag, err)
 		}
-		defer tx.Rollback(t.Context())
-		for _, write := range []struct {
-			statement string
-			args      []any
-		}{
-			{`update ` + kind + `_blocks set type = 'paragraph', position = 2 where ` + kind + `_id = $1 and block_id = 'b2'`, []any{item.id}},
-			{`update ` + kind + `_blocks set type = 'paragraph', text_sha256 = $2 where ` + kind + `_id = $1 and block_id = 'b1'`, []any{item.id, itemblocks.Hash("Results 😀:")}},
-			{`insert into ` + kind + `_blocks (` + kind + `_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at` + item.column + `)
-				values ($1::uuid, 'b3', '` + kind + `/' || $1::text || '#b3', 1, 'table', $2, '| a |', now(), now()` + item.revision + `)`, []any{item.id, itemblocks.Hash(table)}},
-		} {
-			if tag, err := tx.Exec(t.Context(), write.statement, write.args...); err != nil || tag.RowsAffected() != 1 {
-				t.Fatalf("store the %s's blocks as another reader divides its text: %s: %v (%v)", kind, write.statement, tag, err)
-			}
-		}
-		if written, err := refs.WriteItemWindows(t.Context(), tx, item.kind, item.id); err != nil || !written {
-			t.Errorf("write the %s's windows = %v (%v), want them written for the stored blocks", kind, written, err)
-		}
-		if err := tx.Commit(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/"+kind+"s/"+item.id+"/blocks", nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("read the %s's blocks: status=%d body=%s", kind, response.Code, response.Body.String())
-		}
-		ref := "dispatch://" + issue.Key + "/" + kind + "/" + item.id + "#b-"
-		want := fmt.Sprintf("b1:paragraph:0-11:%[1]d:Results 😀::%[2]sb1 | b3:table:12-29:%[1]d:%[3]s:%[2]sb3 | b2:paragraph:31-36:%[1]d:Done.:%[2]sb2", item.changed, ref, table)
-		if got := apitest.DescribeItemBlocks(apitest.DecodeBody[displaymodel.ItemBlocks](t, response).Blocks); got != want {
-			t.Errorf("the %s's blocks = %q, want those it was stored with, %q", kind, got, want)
-		}
-
-		requireItemBlockList(t, database, item.kind, refs.ItemBlockList{ItemID: item.id, Indexed: true, Blocks: []refs.ListedBlock{
-			{ID: "b1", Type: "paragraph", Hash: itemblocks.Hash("Results 😀:"), From: 0, To: 13},
-			{ID: "b3", Type: "table", Hash: itemblocks.Hash(table), From: 14, To: 31},
-			{ID: "b2", Type: "paragraph", Hash: itemblocks.Hash("Done."), From: 33, To: 38},
-		}})
-		if _, err := database.Pool.Exec(t.Context(), `update `+kind+`_block_state set owed_at = now() where `+kind+`_id = $1`, item.id); err != nil {
-			t.Fatal(err)
-		}
-		requireItemBlockList(t, database, item.kind, refs.ItemBlockList{ItemID: item.id})
 	}
+	ref := "dispatch://" + issue.Key + "/comment/" + comment + "#b-"
+	want := "b1:paragraph:0-11:1:" + lead + ":" + ref + "b1 | b3:table:12-29:1:" + table + ":" + ref + "b3 | b2:paragraph:31-36:1:Done.:" + ref + "b2"
+	for _, step := range []struct {
+		name string
+		run  func() (bool, error)
+	}{
+		{"the writer of its windows", func() (bool, error) {
+			tx, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				return false, err
+			}
+			defer tx.Rollback(t.Context())
+			written, err := refs.WriteItemWindows(t.Context(), tx, refs.ItemComment, comment)
+			if err != nil {
+				return false, err
+			}
+			return written, tx.Commit(t.Context())
+		}},
+		{"an index for another question of its document", func() (bool, error) {
+			return refs.ReindexScopeSource(t.Context(), database.Pool, database.Pool.Begin, "comment", comment, apitest.TestOrigins, refs.ScopeChange{WholeBecause: "a test"})
+		}},
+		{"an index for another grammar", func() (bool, error) {
+			return refs.ReindexOwed(t.Context(), database.Pool.Begin, apitest.OweBlockGrammar(t, database, "comment", comment), apitest.TestOrigins)
+		}},
+	} {
+		if done, err := step.run(); err != nil || !done {
+			t.Fatalf("%s = %v (%v), want it done", step.name, done, err)
+		}
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/comments/"+comment+"/blocks", nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("read the blocks: status=%d body=%s", response.Code, response.Body.String())
+		}
+		if got := apitest.DescribeItemBlocks(apitest.DecodeBody[displaymodel.ItemBlocks](t, response).Blocks); got != want {
+			t.Errorf("after %s the blocks = %q, want those the comment was stored with, %q", step.name, got, want)
+		}
+	}
+	requireItemBlockList(t, database, refs.ItemComment, refs.ItemBlockList{ItemID: comment, Indexed: true, Blocks: []refs.ListedBlock{
+		{ID: "b1", Type: "paragraph", Hash: itemblocks.Hash(lead), From: 0, To: 13},
+		{ID: "b3", Type: "table", Hash: itemblocks.Hash(table), From: 14, To: 31},
+		{ID: "b2", Type: "paragraph", Hash: itemblocks.Hash("Done."), From: 33, To: 38},
+	}})
+	if _, err := database.Pool.Exec(t.Context(), `update comment_block_state set owed_at = now() where comment_id = $1`, comment); err != nil {
+		t.Fatal(err)
+	}
+	requireItemBlockList(t, database, refs.ItemComment, refs.ItemBlockList{ItemID: comment})
 }
 
 func requireItemBlockList(t *testing.T, database *store.Store, kind refs.ItemKind, want refs.ItemBlockList) {
@@ -807,7 +814,7 @@ func requireItemBlockList(t *testing.T, database *store.Store, kind refs.ItemKin
 	gone := refs.ItemBlockList{ItemID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7"}
 	lists, err := refs.ListItemBlocks(t.Context(), database.Pool, kind, []string{gone.ItemID, want.ItemID})
 	if err != nil || !reflect.DeepEqual(lists, []refs.ItemBlockList{gone, want}) {
-		t.Errorf("the blocks listed for a %s that is gone and one that stands = %+v (%v), want %+v and %+v", kind, lists, err, gone, want)
+		t.Errorf("the blocks listed for one %s that is gone and one that stands = %+v (%v), want %+v and %+v", kind, lists, err, gone, want)
 	}
 }
 
@@ -827,13 +834,6 @@ func TestTheListOfAnAsksBlocksIsItsParts(t *testing.T) {
 	requireItemBlockList(t, database, refs.ItemAsk, refs.ItemBlockList{ItemID: ask})
 }
 
-// The blocks routes list a comment's or message's current blocks in body order: each block's id,
-// type, whole text, reference, and where it stands in the stored body in UTF-16 code units (an
-// emoji counts two, as a JavaScript string index does); a comment's revision and each block's
-// changed revision and time, which a message has none of. An item owed an index, or indexed from
-// another body than it stores, reads indexed false with no blocks, and the read leaves it owed. A
-// message is read under GET /api/v1/messages/{id}'s rule: a session reads a direct message's
-// blocks only in a conversation it is in, and they have no reference.
 func TestTheBlocksRoutesListAnItemsBlocks(t *testing.T) {
 	t.Parallel()
 	handler, database, direct, reply, _ := testserver.DirectConversationFrom(t, "alice")
@@ -931,35 +931,23 @@ func TestTheBlocksRoutesListAnItemsBlocks(t *testing.T) {
 	requireRead("a comment indexed from another body", stale, "comment", comment.ID, new(2), false, "")
 
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "One 😀.\n\nTwo."}, "alice")
-	messageRef := "dispatch://" + issue.Key + "/message/" + message.ID
+	messageRef := "dispatch://" + issue.Key + "/comment/" + message.ID
 	onIssue, raw := read("an issue message", "/api/v1/messages/"+message.ID+"/blocks", false)
-	requireRead("an issue message", onIssue, "message", message.ID, nil, true,
-		"b1:paragraph:0-7:0:One 😀.:"+messageRef+"#b-b1 | b2:paragraph:9-13:0:Two.:"+messageRef+"#b-b2")
-	var fields struct {
-		Revision json.RawMessage              `json:"revision"`
-		Blocks   []map[string]json.RawMessage `json:"blocks"`
-	}
-	if err := json.Unmarshal([]byte(raw), &fields); err != nil {
-		t.Fatalf("an issue message: decode %s: %v", raw, err)
-	}
-	if fields.Revision != nil || len(fields.Blocks) != 2 {
-		t.Fatalf("an issue message: %s, want two blocks and no revision", raw)
-	}
-	for _, block := range fields.Blocks {
-		if _, changed := block["changed_revision"]; changed || block["changed_at"] != nil {
-			t.Fatalf("an issue message: %s, want no block's changed revision or time", raw)
-		}
+	requireRead("an issue message", onIssue, "comment", message.ID, new(1), true,
+		"b1:paragraph:0-7:1:One 😀.:"+messageRef+"#b-b1 | b2:paragraph:9-13:1:Two.:"+messageRef+"#b-b2")
+	if _, asComment := read("the issue message's comment", "/api/v1/comments/"+message.ID+"/blocks", false); raw != asComment {
+		t.Fatalf("an issue message: the message route answers %s, want the comment route's %s", raw, asComment)
 	}
 
 	directBlocks := "/api/v1/messages/" + direct.ID + "/blocks"
-	const directLayout = "b1:paragraph:0-23:0:Where is the dashboard?:"
+	const directLayout = "b1:paragraph:0-23:1:Where is the dashboard?:"
 	human, raw := read("a human reading a direct message", directBlocks, true)
-	requireRead("a human reading a direct message", human, "message", direct.ID, nil, true, directLayout)
+	requireRead("a human reading a direct message", human, "comment", direct.ID, new(1), true, directLayout)
 	if strings.Contains(raw, `"ref"`) {
 		t.Fatalf("a direct message: %s, want no reference anywhere", raw)
 	}
 	inIt, _ := read("its session", directBlocks+"?session=s1", false)
-	requireRead("its session", inIt, "message", direct.ID, nil, true, directLayout)
+	requireRead("its session", inIt, "comment", direct.ID, new(1), true, directLayout)
 	if response := reply("On it."); response.Code != http.StatusCreated {
 		t.Fatalf("s1's reply: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -976,12 +964,12 @@ func TestTheBlocksRoutesListAnItemsBlocks(t *testing.T) {
 		t.Fatalf("a non-uuid message id: status=%d body=%s, want 400 MESSAGE_ID_INPUT", malformed.Code, malformed.Body.String())
 	}
 
-	if _, err := database.Pool.Exec(context.Background(), `update message_block_state set owed_at = now() where message_id = $1`, message.ID); err != nil {
+	if _, err := database.Pool.Exec(context.Background(), `update comment_block_state set owed_at = now() where comment_id = $1`, message.ID); err != nil {
 		t.Fatalf("owe the message an index: %v", err)
 	}
 	owedMessage, _ := read("an owed message", "/api/v1/messages/"+message.ID+"/blocks", true)
-	requireRead("an owed message", owedMessage, "message", message.ID, nil, false, "")
-	stillOwed("an owed message", "message_block_state", "message_id", message.ID)
+	requireRead("an owed message", owedMessage, "comment", message.ID, new(1), false, "")
+	stillOwed("an owed message", "comment_block_state", "comment_id", message.ID)
 }
 
 // A direct message has no address, so none of its blocks can be named: the references route
