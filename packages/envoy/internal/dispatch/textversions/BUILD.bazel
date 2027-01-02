@@ -76,6 +76,7 @@ go_test(
         "sweep_plan_test.go",
         "templates_test.go",
         "to_horizon_test.go",
+        "words_test.go",
     ],
     args = [
         "-test.skip",
