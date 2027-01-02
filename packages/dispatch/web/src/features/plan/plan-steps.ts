@@ -5,6 +5,7 @@ import { useLocation } from "react-router-dom";
 import { artifactBlocksQuery, heldIssueQuery } from "../../api/queries";
 import type { PlanEntry } from "../../lib/plan-order";
 import { EVENT_FRESH } from "../refs/reference-queries";
+import { standsFailed } from "../refs/reference-target";
 import {
   orderedPlanTasks,
   type PlanTask,
@@ -23,9 +24,17 @@ export interface PlanBlocksRead {
   readonly retry: () => void;
 }
 
+export interface ChildPlansRead {
+  readonly errorUpdateCount: number;
+  readonly failed: boolean;
+  readonly fetching: boolean;
+  readonly retry: () => void;
+}
+
 export interface PlanSteps {
   readonly all: readonly PlanTask[];
   readonly blocks: PlanBlocksRead;
+  readonly childPlans: ChildPlansRead;
   readonly entries: readonly PlanEntry<PlanTask>[];
   readonly failed: boolean;
   readonly kept: ReadonlySet<string> | undefined;
@@ -89,9 +98,23 @@ export function usePlanSteps(
     }),
     [data, errorUpdateCount, isError, isFetching, refetch]
   );
+  const childrenFailed = childOrder.length > 0 && standsFailed(tree);
+  const { errorUpdateCount: childErrors, isFetching: childFetching, refetch: childRefetch } = tree;
+  const childPlans = useMemo(
+    () => ({
+      errorUpdateCount: childErrors,
+      failed: childrenFailed,
+      fetching: childFetching,
+      retry: () => {
+        void childRefetch();
+      },
+    }),
+    [childErrors, childFetching, childRefetch, childrenFailed]
+  );
   return {
     all,
     blocks: read,
+    childPlans,
     entries,
     failed: artifact !== undefined && blocks.isError,
     kept: keptOrAddressed,
