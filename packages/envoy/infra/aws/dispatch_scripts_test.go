@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"sync/atomic"
 	"testing"
 
@@ -352,7 +353,7 @@ echo "$$ the step ran on" >>"$CALLS"
 
 func TestAStopAtAnyCommandOfTheStartStartsNoServer(t *testing.T) {
 	t.Parallel()
-	stopAt := func(t *testing.T, command int) (sent bool, exit int, calls []string) {
+	stopAt := func(t *testing.T, command int) (sent, stopped bool, calls []string) {
 		cmd, recorded := serversContainer(t, "")
 		dir := t.TempDir()
 		hook := filepath.Join(dir, "hook")
@@ -369,18 +370,19 @@ echo >"$0.sent"
 		out, _ := cmd.CombinedOutput()
 		t.Logf("a stop at command %d: %s", command, out)
 		_, err := os.Stat(hook + ".sent")
-		return err == nil, cmd.ProcessState.ExitCode(), recorded()
+		status := cmd.ProcessState.Sys().(syscall.WaitStatus)
+		return err == nil, status.ExitStatus() == 143 || status.Signaled() && status.Signal() == syscall.SIGTERM, recorded()
 	}
 	const most = 30
-	for command := 3; command < most; command++ {
-		sent, exit, calls := stopAt(t, command)
+	for command := 1; command < most; command++ {
+		sent, stopped, calls := stopAt(t, command)
 		if !sent {
 			require.Greater(t, command, 8, "the shell names each command that it runs to the hook")
 			require.Equal(t, []string{"migrate", ""}, calls, "no stop came, so the server starts")
 			return
 		}
-		require.Equal(t, 143, exit, "a stop at command %d", command)
 		require.NotContains(t, calls, "", "a stop at command %d starts no server", command)
+		require.True(t, stopped, "a stop at command %d ends the start", command)
 	}
 	t.Fatalf("the start runs more than %d commands", most)
 }
