@@ -11,41 +11,42 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
 const rankNeighbourRead = "select n.key, n.project_key, n.rank, n.created_at from issues n"
+const rankNeighbourCheck = "select count(*) from issues n cross join writer"
 
 type holdRankNeighbourRead struct {
 	mu         sync.Mutex
 	before     func()
-	resolve    int
 	neighbours int
 	atNeighbor int
 	checked    int
+	pairReads  int
 }
 
 func (h *holdRankNeighbourRead) arm(before func(), atNeighbor int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.before, h.resolve, h.neighbours, h.atNeighbor, h.checked = before, 0, 0, atNeighbor, 0
+	h.before, h.neighbours, h.atNeighbor, h.checked = before, 0, atNeighbor, 0
 }
 
 func (h *holdRankNeighbourRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	h.mu.Lock()
 	before := h.before
-	if strings.Contains(data.SQL, "select count(*) from issues n cross join writer") {
+	if strings.Contains(data.SQL, rankNeighbourCheck) {
 		h.checked++
 	}
-	if before != nil && strings.Contains(data.SQL, access.VisibleProjectsSQL) {
-		h.resolve++
-	}
-	if before != nil && strings.Contains(data.SQL, rankNeighbourRead) {
+	if strings.Contains(data.SQL, rankNeighbourRead) {
 		h.neighbours++
+		if keys, ok := data.Args[0].([]string); ok && len(keys) == 2 {
+			h.pairReads++
+		}
 	}
-	fire := before != nil && (h.atNeighbor == 0 && (h.resolve > 1 || h.neighbours > 0) || h.atNeighbor > 0 && h.neighbours == h.atNeighbor)
+	fire := before != nil && (h.atNeighbor == 0 && strings.Contains(data.SQL, rankNeighbourCheck) ||
+		h.atNeighbor > 0 && h.neighbours == h.atNeighbor)
 	if fire {
 		h.before = nil
 	}
@@ -64,13 +65,9 @@ func (h *holdRankNeighbourRead) checkedNeighbours() int {
 
 func (*holdRankNeighbourRead) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// TestARankMoveReadsItsNeighbourWithTheAccessOfItsTransaction moves an issue of OPEN among issues of
-// VAULT as bob, and makes VAULT private after the request read what bob sees: at the next read of what
-// he sees or else at the read of a neighbour; at the neighbour read of the allocation, after his write
-// transaction read what he sees; or, for a move between two neighbours out of order, at the first
-// neighbour read of the plan. The move is then refused as a move beside an issue no one holds, with the
-// status, code and text of a move above VAULT-999, and the moved issue keeps its rank. Without the
-// change of access the move lands, or the move out of order answers that its neighbours are not ordered.
+// TestARankMoveReadsItsNeighbourWithTheAccessOfItsTransaction revokes VAULT at the neighbour
+// statement of the plan or allocation. The move must answer as a move beside an unknown issue
+// and keep its rank. With access, an ordinary move lands and unordered neighbours are refused.
 func TestARankMoveReadsItsNeighbourWithTheAccessOfItsTransaction(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -126,7 +123,7 @@ func TestARankMoveReadsItsNeighbourWithTheAccessOfItsTransaction(t *testing.T) {
 					testserver.MakeMessageProjectPrivate(t, deps)
 				}
 			}
-			probe.arm(hold, tc.atNeighbor)
+			probe.arm(hold, max(1, tc.atNeighbor))
 			status, code, detail := move(neighbours)
 			if !held {
 				t.Fatalf("the move of %s beside %v never reached the read it waits for", open[0], neighbours)
@@ -171,10 +168,10 @@ func TestARankMoveChecksAccessBeforeRejectingAnInvalidBeforeNeighbour(t *testing
 			probe.arm(func() {
 				testserver.MakeMessageProjectPrivate(t, deps)
 				revoked = true
-			}, 1)
+			}, 0)
 			requireRankPatchRefusal(t, handler, moved, patch(after), http.StatusBadRequest, "RANK_INPUT", "rank neighbor does not exist")
 			if !revoked {
-				t.Fatal("the request never reached the planning read of its named neighbor")
+				t.Fatal("the request never reached the access check for its named neighbor")
 			}
 		})
 	}
@@ -205,13 +202,13 @@ func TestARankMoveChecksRevokedAccessAfterItsLastRetry(t *testing.T) {
 				if attempt < 3 {
 					probe.arm(func() {
 						setBeforeRank("M")
-						probe.arm(makeUnordered, 2)
-					}, 2)
+						probe.arm(makeUnordered, 1)
+					}, 1)
 				} else if mode == "revoked" {
 					testserver.MakeMessageProjectPrivate(t, deps)
 				}
 			}
-			probe.arm(makeUnordered, 3)
+			probe.arm(makeUnordered, 2)
 			patch := map[string]any{"rank": map[string]string{"after": after, "before": open[1]}}
 			if mode == "revoked" {
 				requireRankPatchRefusal(t, handler, open[0], patch, http.StatusBadRequest, "RANK_INPUT", "rank neighbor does not exist")
@@ -220,6 +217,9 @@ func TestARankMoveChecksRevokedAccessAfterItsLastRetry(t *testing.T) {
 			}
 			if attempt != 3 {
 				t.Fatalf("the request reached %d allocation reads, want 3", attempt)
+			}
+			if probe.pairReads != 6 {
+				t.Fatalf("planning and allocating used %d paired neighbor reads, want 6", probe.pairReads)
 			}
 			var rank string
 			if err := database.Pool.QueryRow(t.Context(), `select rank from issues where key = $1`, open[0]).Scan(&rank); err != nil || rank != "U" {
@@ -248,7 +248,7 @@ func TestARankPlanChecksRevokedAccessBeforeAStaleSequence(t *testing.T) {
 	probe.arm(func() {
 		testserver.MakeMessageProjectPrivate(t, deps)
 		revoked = true
-	}, 1)
+	}, 0)
 	requireRankPatchRefusal(t, handler, moved, patch, http.StatusBadRequest, "RANK_INPUT", "rank neighbor does not exist")
 	if checked := probe.checkedNeighbours(); !revoked || checked != 1 {
 		t.Fatalf("the plan reached revocation %t and made %d live neighbor checks, want true and 1", revoked, checked)

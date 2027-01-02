@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
 )
 
@@ -22,9 +23,9 @@ const (
 		where issues.key = w.key`
 )
 
-func Allocate(ctx context.Context, tx pgx.Tx, visibility []byte, plan Plan) (Placed, error) {
+func Allocate(ctx context.Context, tx pgx.Tx, caller model.Actor, plan Plan) (Placed, error) {
 	self := plan.self.Key
-	now, err := PlanMove(ctx, tx, visibility, self, plan.namedAfter, plan.namedBefore)
+	now, err := PlanMove(ctx, tx, caller, self, plan.namedAfter, plan.namedBefore)
 	if errors.Is(err, ErrSelfNeighbour) || errors.Is(err, ErrMissingNeighbour) || errors.Is(err, ErrUnordered) {
 		return Placed{}, ErrPlanChanged
 	}
