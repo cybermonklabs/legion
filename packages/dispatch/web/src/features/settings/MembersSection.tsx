@@ -1,11 +1,4 @@
-import {
-  Icon,
-  Select,
-  SelectItem,
-  SelectPopup,
-  SelectTrigger,
-  SelectValue,
-} from "@legion/design/ui";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@legion/design/ui";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { ApiError, api, apiErrorMessage, isNotOfferedYet } from "../../api/client";
@@ -67,7 +60,6 @@ function MemberKind({
           sizing="content"
         >
           <SelectValue />
-          <Icon name="chevron-down" />
         </SelectTrigger>
         <SelectPopup align="start" aria-label={label}>
           <SelectItem value="full">{MEMBER_KINDS.full}</SelectItem>

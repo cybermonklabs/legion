@@ -367,6 +367,12 @@ func TestEveryReconciliationGapKeepsItsContractStart(t *testing.T) {
 		{"records restored", func(f *ReconcileFacts) {
 			f.RecordsCurrent = false
 		}, 640800000, true},
+		{"records restored, and it is known since when they lack something", func(f *ReconcileFacts) {
+			f.RecordsCurrent, f.RecordsLostAt = false, 800000000
+		}, 800000000, false},
+		{"records restored since a known time, and nobody has the list", func(f *ReconcileFacts) {
+			f.RecordsCurrent, f.RecordsLostAt, f.Finished, f.Newest, f.AtFinished = false, 800000000, nil, nil, nil
+		}, 800000000, false},
 		{"both stores restored", func(f *ReconcileFacts) {
 			f.BothStoresChanged, f.RecordsCurrent, f.RecordLogID, f.Finished = true, false, "old", &old
 		}, 640800000, true},

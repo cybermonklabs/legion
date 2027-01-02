@@ -9,9 +9,11 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
 
 // taskLaunchOf is the launch of the task withTask gives the claim.
@@ -199,6 +201,111 @@ func TestAnUnfinishedTaskHoldsTheRoundsPodWithNoTimeLimit(t *testing.T) {
 				if got := holds.attributes(); len(got) < 2 || got[0] != "unfinishedTask" {
 					t.Errorf("the hold line's attributes are %v, want unfinishedTask first", got)
 				}
+			}
+		})
+	}
+}
+
+func TestConvertedWorkerHoldsTheDuePodUntilItsOwnHoldEnds(t *testing.T) {
+	t.Parallel()
+	const role = claim.RoleImplementer
+	for _, tc := range []struct {
+		hold, endsBy string
+	}{
+		{"running turn", "turn end"},
+		{"unknown state after restart", "launcher state"},
+		{"unsent turn end", "launcher state"},
+		{"between turns", "accepted report"},
+		{"between turns", "attempt replaced"},
+		{"between turns", "task removed"},
+		{"between turns", "process exit"},
+		{"wait for checks", "accepted report"},
+		{"wait for own job", "accepted report"},
+	} {
+		t.Run(tc.hold+" ends by "+tc.endsBy, func(t *testing.T) {
+			t.Parallel()
+			rig := newPodUpdateRig(t, readyWorker(role), readyWorker(claim.RoleTester))
+			c := rig.claimOf(role)
+			runs := newTaskwayRuns()
+			registry := taskway.NewRegistry()
+			runs.serve(taskway.NewAgents(), registry, rig.sup.post, rig.st, rig.clock.Now, quietLogger())
+			if err := runs.Ordered(rig.ctx, c.Token, podUpdatePod, c.Generation, c.Session); err != nil {
+				t.Fatal(err)
+			}
+			if tc.hold == "unknown state after restart" {
+				restarted := newTaskwayRuns()
+				registry = taskway.NewRegistry()
+				restarted.serve(taskway.NewAgents(), registry, rig.sup.post, rig.st, rig.clock.Now, quietLogger())
+				if err := restoreAgentRuns(rig.ctx, rig.st, []supervise.Claim{c}, registry, restarted); err != nil {
+					t.Fatal(err)
+				}
+				runs = restarted
+			}
+			ends := &taskEnds{}
+			rig.s.plan.agentRuns, rig.s.plan.taskEnds = runs, ends
+			host := agentChild(c.Generation, "")
+			host.Agent.Session = c.Session
+			host.Agent.EndsUnsent = tc.hold == "unsent turn end"
+			if tc.hold != "unknown state after restart" {
+				runs.AgentStateTold(c.Token, podUpdatePod, 1, host)
+			}
+			launch := store.SavedTaskLaunch{Claim: c.Token, Session: c.Session, ProcessGeneration: c.Generation}
+			launch.TaskLaunch = taskLaunchOf(c)
+			launch.TeamRun = "team"
+			snapshot := dispatch.WorkflowSnapshot{Issue: c.Issue}
+			var launches []store.SavedTaskLaunch
+			if tc.hold == "running turn" {
+				rig.handle(role, supervise.StreamTurnStart{Claim: c.Token})
+			}
+			switch tc.hold {
+			case "between turns", "wait for checks", "wait for own job":
+				launches = []store.SavedTaskLaunch{launch}
+				snapshot.Attempts = []dispatch.WorkflowAttempt{{ID: launch.Attempt, TaskKey: launch.Task, Current: true}}
+				if tc.hold == "between turns" {
+					end := turnEnd(c.Generation, c.Session, "worked", 1)
+					end.End.Launches = []shimwire.LauncherTaskLaunch{{TaskLaunch: launch.TaskLaunch}}
+					if err := runs.TurnEnded(rig.ctx, c.Token, podUpdatePod, end); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					wait := report.TaskWait{Task: launch.Task, Attempt: launch.Attempt, Launch: launch.Launch, Session: c.Session,
+						Current: true, WaitingOn: tc.hold, OwnJob: new(tc.hold == "wait for own job"), WakeAt: podUpdateStart.Add(7 * 24 * time.Hour)}
+					snapshot.People = &dispatch.WorkflowPeople{Waits: []dispatch.WorkflowWait{{TaskWait: &wait}}}
+				}
+			}
+			ends.read(snapshot, launches)
+			rig.drifts(podUpdateDrift)
+			rig.tick()
+			rig.awaitRound(role, podUpdateRound)
+			rig.clockAt(podUpdateStart.Add(72 * time.Hour))
+			rig.sweepsSettled(1)
+			if calls := rig.replacements(); len(calls) != 0 || podOf(rig.claimOf(role).Locator) != podUpdatePod {
+				t.Fatalf("after 72 hours, %s did not keep the original pod, eviction calls = %+v", tc.hold, calls)
+			}
+
+			switch tc.endsBy {
+			case "turn end":
+				rig.handle(role, supervise.StreamTurnEnd{Claim: c.Token})
+			case "launcher state":
+				host.Agent.EndsUnsent = false
+				runs.AgentStateTold(c.Token, podUpdatePod, 1, host)
+			case "accepted report":
+				snapshot.Attempts[0].Report = &report.Receipt{ID: "report", Issue: c.Issue, Run: launch.Attempt, Launch: launch.Launch,
+					Session: c.Session, Status: report.Accepted}
+			case "attempt replaced":
+				snapshot.Attempts[0].Current = false
+			case "task removed":
+				snapshot.Tasks = []dispatch.WorkflowTaskSlot{{Key: launch.Task, TeamRun: launch.TeamRun, Cancelled: true}}
+			case "process exit":
+				rig.handle(role, supervise.RuntimeObservation{Observation: runtime.Observation{
+					Locator: *c.Locator, Kind: runtime.Gone, At: rig.clock.Now(),
+				}})
+			}
+			ends.read(snapshot, launches)
+			rig.sweepsSettled(1)
+			calls := rig.replacements()
+			if len(calls) != 1 || podOf(calls[0].Pod.Locator) != podUpdatePod {
+				t.Fatalf("first sweep after %s: eviction calls = %+v, want one for %s", tc.endsBy, calls, podUpdatePod)
 			}
 		})
 	}

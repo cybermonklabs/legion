@@ -1,9 +1,8 @@
+import type { IDCandidate, IssueDetails } from "@legion/contracts";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { useQuery } from "@tanstack/react-query";
-
 import { ApiError, ambiguousItems } from "../../api/client";
 import { type PageRead, usePageRead } from "../../api/page-error";
-import type { IDCandidate, IssueDetails } from "../../api/types";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
 import { referenceNodeQuery, useWholeRouteRead } from "../refs/reference-queries";
 import { askQuery, commentQuery, messageQuery } from "../refs/reference-target";

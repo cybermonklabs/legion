@@ -2,7 +2,7 @@
 import { expect, type Page, test } from "@playwright/test";
 
 import {
-  pageField,
+  pageHairBorder,
   pagePaperBg,
   pageRowHoverBg,
   pageSend,
@@ -43,7 +43,7 @@ async function readPalettes(page: Page): Promise<Palettes> {
     action: `${pageRowHoverBg} ${pageInkText}`,
     details: `border ${pageLineBorder} ${pagePaperBg} ${pageMutedText}`,
     failed: pageStateText.failed,
-    field: `border ${pageField}`,
+    field: `border ${pageHairBorder}`,
     frame: `${pagePaperBg} ${pageInkText}`,
     passed: pageStateText.passed,
     quiet: pageQuietText,

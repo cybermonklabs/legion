@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Record a listed store's acknowledgement at the project's open privacy revision. Send held when access is held, or none when the store holds no data for the project. A listed store can acknowledge only for itself. If the project has no open preparation at that revision, Dispatch returns 409 PRIVACY_REVISION_STALE and records nothing.",
+    "description": "Record a listed store's acknowledgement at the project's open privacy revision. Send held when access is held, or none when the store holds no data for the project. A listed store can acknowledge only for itself. If the project has no open preparation at that revision, Dispatch returns 409 PRIVACY_REVISION_STALE and records nothing. A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER before a row is read, unless an earlier check refuses them.",
     "operationId": "putApiV2ProjectsByKeyPrivacyStateAcksByStore",
     "parameters": [
       {
@@ -141,6 +141,7 @@
       "REQUEST_BODIES_BUSY": 503,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
+      "RESTRICTED_MEMBER": 403,
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,

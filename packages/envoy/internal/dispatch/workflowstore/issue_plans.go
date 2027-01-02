@@ -118,8 +118,20 @@ func (candidate MadePlan) compare(other MadePlan) int {
 // runs, oldest first.
 // The newest plan node can differ from the newest version because they use different write times.
 type IssuePlans struct {
-	Versions []MadePlan
-	newest   *MadePlan
+	Versions   []MadePlan
+	newest     *MadePlan
+	selectedAt time.Time
+}
+
+// SelectedPlan returns the same plan node NewestPlan would read for the issue. Made dates
+// that node's creation, or the later selection of a default plan that passed over an owner's plan.
+func (plans IssuePlans) SelectedPlan() *MadePlan {
+	if plans.newest == nil {
+		return nil
+	}
+	selected := *plans.newest
+	selected.Made = plans.selectedAt
+	return &selected
 }
 
 // IssuesPlans answers, by issue, each version of the plan of each run of each issue of keys, with
@@ -179,11 +191,11 @@ func IssuesPlans(ctx context.Context, q store.Queryer, keys []string) (map[strin
 		}
 		switch {
 		case tasks != nil:
-			var steps []PlanTask
+			var steps []storedPlanTask
 			if err := json.Unmarshal(tasks, &steps); err != nil {
 				return nil, fmt.Errorf("decode the tasks of plan %s: %w", id, err)
 			}
-			node.tasks = append(node.tasks, tasksTuple{tasks: steps, at: at.Time})
+			node.tasks = append(node.tasks, tasksTuple{tasks: restorePlanTasks(steps), at: at.Time})
 		case version.Valid:
 			node.versions = append(node.versions, versionTuple{version: int(version.Int64), at: at.Time})
 		}
@@ -197,6 +209,7 @@ func IssuesPlans(ctx context.Context, q store.Queryer, keys []string) (map[strin
 		held.Versions = node.pairedVersions(held.Versions)
 		if candidate := (MadePlan{Plan: node.plan, Made: node.made}); candidate.newerThan(held.newest) {
 			held.newest = &candidate
+			held.selectedAt = node.selectionAt()
 		}
 		plans[node.issue] = held
 	}
@@ -212,6 +225,21 @@ type planNode struct {
 	made     time.Time
 	tasks    []tasksTuple
 	versions []versionTuple
+}
+
+func (node *planNode) selectionAt() time.Time {
+	selected := node.made
+	if node.plan.Document == nil {
+		var heldOwner bool
+		for _, version := range node.versions {
+			if version.version != 0 {
+				heldOwner = true
+			} else if heldOwner {
+				selected, heldOwner = version.at, false
+			}
+		}
+	}
+	return selected.UTC()
 }
 
 // tasksTuple is one `tasks` value tuple of a plan node: the tasks one write gave it, and the
