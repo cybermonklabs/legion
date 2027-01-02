@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -318,6 +319,38 @@ func TestAChildsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T)
 				t.Fatalf("LEGION-209 stands at %s after four failures of its architect, want accepting", got)
 			}
 		})
+	}
+}
+
+func TestAPermanentInfrastructureFailureDoesNotRestartAChildArchitectAtAcceptance(t *testing.T) {
+	t.Parallel()
+	const childKey = "LEGION-209"
+	pool := migratedPool(t)
+	failedOwnerChild(t, pool, "ses", true)
+	engine := stepEngine(nil)
+	c := supervise.Claim{Issue: childKey, Role: claim.RoleArchitect}
+	applyOwned(t, pool, engine, "architect-infrastructure-failure", permanentKubernetesClaimFailure(t, c, fault.RegisterWorker))
+	if starts := roleStartsOf(t, pool, childKey, claim.RoleArchitect); len(starts) != 0 {
+		t.Fatalf("permanent refusal queued architect starts %+v, want none", starts)
+	}
+	notices := noticesOf(t, pool, childKey, "worker-died")
+	if len(notices) != 1 || !strings.Contains(notices[0].Reason, "spent no retries") {
+		t.Fatalf("worker-died notices = %+v, want one reporting no retry charge", notices)
+	}
+
+	child := storedIssue(t, pool, childKey)
+	if result := applyFacts(t, pool, engine)("stop", ownersStop(t, child, "a")); result.Refusal != nil {
+		t.Fatalf("stop the child's acceptance: %+v", result.Refusal)
+	}
+	applyOwned(t, pool, engine, "stopped-architect-infrastructure-failure", permanentKubernetesClaimFailure(t, c, fault.RegisterWorker))
+	if got := storedIssue(t, pool, childKey); got.Hold == nil || got.Hold.From != phase.Accepting || got.Hold.Reason != record.HoldTaskStopped {
+		t.Fatalf("after the stale failure the child is in %s with hold %+v, want a stopped acceptance", got.Phase, got.Hold)
+	}
+	if starts := roleStartsOf(t, pool, childKey, claim.RoleArchitect); len(starts) != 0 {
+		t.Errorf("after the stopped acceptance, queued architect starts = %+v, want none", starts)
+	}
+	if got := noticesOf(t, pool, childKey, "worker-died"); len(got) != len(notices) {
+		t.Errorf("after the stopped acceptance, worker-died notices = %+v, want only the existing notice", got)
 	}
 }
 
