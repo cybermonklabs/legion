@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -399,11 +398,12 @@ func (r taskVerificationRig) stackedPull(t *testing.T, number int, headRepositor
 // cleanMerge answers each pair as a clean merge of main.
 var cleanMerge = answering(map[string]any{"forward_merge_only": true, "base_merges_only": true, "conflict_merges": []string{}})
 
-// TestTheVerificationDecisionJudgesEachReportByItsOwnCarry has join report its work at a new
-// commit of #70 while review and accept report at the earlier one, and then moves #70's head to
-// that new commit. The work binds #70 at the head, so the decision judges review's attestation and
-// accept's acceptance each by the worker's answer for its own range: on a clean merge of main both
-// count, carried from the earlier commit, and after an ordinary commit neither counts and each
+// TestTheVerificationDecisionJudgesEachReportByItsOwnCarry passes every task of #70 at one head,
+// then has the fix attempt that a failed build opens report its fix at a new commit, and moves
+// #70's head there. The fix binds #70 at the head while review's attestation and accept's
+// acceptance stay at the earlier commit, so the decision judges each of those by the worker's
+// answer for its own range: where the worker reads the range as a clean merge of main both count,
+// carried from the earlier commit, and where it reads an ordinary commit neither counts and each
 // missing item names that its report does not reach the head.
 func TestTheVerificationDecisionJudgesEachReportByItsOwnCarry(t *testing.T) {
 	t.Parallel()
@@ -419,18 +419,12 @@ func TestTheVerificationDecisionJudgesEachReportByItsOwnCarry(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			r := newTaskVerificationRig(t, ownerTaskPlan(t, apitest.JoinedTask(), reviewTask("review"), acceptTask()))
-			join := testserver.TakeGeneratedRolesTask(t, r.TaskSettlementFixture, apitest.TaskSlotIn(t, r.Workflow(t), "join"))
-			r.ReportJoin(t, join, taskVerificationHead, apitest.NewHeadCommit)
-			r.review(t, "review")
-			r.accept(t)
-			r.holdTrunk(t, carryTrunk)
-			r.serveContentsToken(t)
-			worker := serveCarryWorker(t, api.ServerDepsForTest(r.Served), row.answer)
+			r, worker := passEveryTaskAtTheHead(t, row.answer)
+			fix := r.fixJoinReportingAt(t, apitest.NewHeadCommit)
 			apitest.WriteHead(t, r.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.NewHeadCommit, "open", r.Issue.Key)
-			if evidence := r.evidenceAt(t, apitest.NewHeadCommit); evidence.Producer == nil || evidence.Producer.ID != join ||
+			if evidence := r.evidenceAt(t, apitest.NewHeadCommit); evidence.Producer == nil || evidence.Producer.ID != fix ||
 				evidence.Producer.Report == nil || evidence.Producer.Report.Commit != apitest.NewHeadCommit {
-				t.Fatalf("the merge gate's producer at %s is %+v; want join's attempt %s, reported there", apitest.NewHeadCommit, evidence.Producer, join)
+				t.Fatalf("the merge gate's producer at %s is %+v; want join's fix attempt %s, reported there", apitest.NewHeadCommit, evidence.Producer, fix)
 			}
 			decided := r.decided(t)
 			worker.requireOneRead(t, carryTrunk, movedPair)
