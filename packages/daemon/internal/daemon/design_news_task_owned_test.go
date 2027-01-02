@@ -648,6 +648,7 @@ func TestAnOwedTaskApprovalSurvivesProjectPause(t *testing.T) {
 	r := newNewsReconcileRig(t)
 	worker := r.holder(reconcileRoot, claim.RolePlanner, supervise.StateWorking, 1)
 	r.bindApprovalWorker(reconcileRoot, worker)
+	r.told(reconcileRoot, record.AudienceHolder, 4)
 	r.record(reconcilePair, "")
 	now := time.Now().UTC()
 	r.runner.now = func() time.Time { return now }
@@ -688,8 +689,12 @@ func TestAnOwedTaskApprovalSurvivesProjectPause(t *testing.T) {
 		t.Fatal(err)
 	}
 	now = due.Add(time.Second)
-	for range 2 {
-		if err := r.runner.runRow(r.ctx, row); err != nil {
+	rows, err := r.runner.listDue(r.ctx, reconcileRoot, []record.OutboxKind{record.OutboxKindDesignChanges}, now)
+	if err != nil || !slices.ContainsFunc(rows, func(due record.OutboxRow) bool { return due.ID == row.ID }) {
+		t.Fatalf("the original reconcile %d did not become due after resume: %v (%v)", row.ID, rows, err)
+	}
+	for _, due := range rows {
+		if err := r.runner.runRow(r.ctx, due); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -3,13 +3,14 @@ package record
 import "github.com/sjawhar/legion/daemon/internal/claim"
 
 type AgentMessage struct {
-	Role     claim.Role            `json:"role"`
-	Claim    claim.Token           `json:"claim,omitempty"`
-	Session  string                `json:"session"`
-	Start    bool                  `json:"start,omitempty"`
-	Text     string                `json:"text"`
-	Decision *AgentMessageDecision `json:"decision,omitempty"`
-	Of       *StartOf              `json:"of,omitempty"`
+	Role       claim.Role            `json:"role"`
+	Claim      claim.Token           `json:"claim,omitempty"`
+	Session    string                `json:"session"`
+	Generation uint64                `json:"generation,omitempty"`
+	Start      bool                  `json:"start,omitempty"`
+	Text       string                `json:"text"`
+	Decision   *AgentMessageDecision `json:"decision,omitempty"`
+	Of         *StartOf              `json:"of,omitempty"`
 }
 
 // StartOf is a start whose text is not written yet: the message's first publication holds the text once it is.

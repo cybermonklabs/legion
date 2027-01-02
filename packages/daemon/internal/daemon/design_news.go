@@ -525,15 +525,17 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 			worker := workers[start.Token]
 			openingOnly := worker != nil && worker.active
 			if byCommand || openingOnly {
-				if waits, _, err = waitingStarts(ctx, tx, start.Issue.Key, start.Token, 0); err != nil {
+				var written bool
+				if waits, written, err = waitingStarts(ctx, tx, start.Issue.Key, start.Token, 0); err != nil {
 					return err
 				}
+				waits = waits || openingOnly && written
 			}
 			// A start of news would lift the stop of its agent, and reaches none whose claim ended, so there the news
 			// waits as a message for the agent's next session. Of the others, only an agent at rest needs a start beside
 			// a message that waits.
 			message := openingOnly || byCommand && held.GivenEntryOf(start.Role) == start.Entry && (held.StopHolds() || record.ClaimEnded(held.State))
-			if openingOnly && (held == nil || !supervise.SaidReady(held.State)) ||
+			if openingOnly && (held == nil || held.Session == "" || held.Launch == 0 || !supervise.SaidReady(held.State)) ||
 				waits && (message || !supervise.RunsNothingState(held.State)) || record.NewsStartWaits(start.Run) || !message &&
 				(!byCommand && record.HoldsUntakenTask(held) || !record.RecordedClaimTakesNews(held, start.Role, start.Entry)) {
 				continue
@@ -563,8 +565,7 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 			request.Claim = named
 			var queue record.OutboxRow
 			if openingOnly {
-				request.Op = tellPhaseOpening
-				queue, err = r.startMessage(start.Issue.Key, request, start.Token)
+				queue, err = r.phaseOpeningMessage(start.Issue.Key, request, start.Token, held)
 			} else {
 				queue, err = workflow.StartRow(ctx, tx, r.records, start.Issue.Key, request, now)
 				if err == nil && message {
