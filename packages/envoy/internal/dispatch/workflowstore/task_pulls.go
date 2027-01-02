@@ -40,12 +40,72 @@ type taskPullState struct {
 // ReviewInputPull finds the current pull named by the review's attested producer results.
 // A pull number can narrow the selection to an attested producer's launch-bound result.
 func (w *TaskWorkflow) ReviewInputPull(review *TaskAttempt, placement *report.Placement) *TaskPull {
-	hint := placement.PullRequest
-	if placement.Repository == "" || placement.Revision == "" && hint == 0 {
+	if placement.Repository == "" || placement.Revision == "" && placement.PullRequest == 0 {
 		return nil
 	}
+	return w.reviewInputPull(review.Inputs, placement.Repository, placement.Revision, placement.PullRequest)
+}
+
+type ReviewPullAssignment struct {
+	Inherited         *TaskPull
+	RequiresInherited bool
+	IssueRepository   string
+}
+
+// InheritedReviewPull resolves a review that needs a pull outside the issue's repository.
+// The second return value is true even when the evidence cannot identify one current pull.
+func (w *TaskWorkflow) InheritedReviewPull(review *TaskAttempt) (*TaskPull, bool) {
+	assignment := w.ResolveReviewPullAssignment(review)
+	return assignment.Inherited, assignment.RequiresInherited
+}
+
+func (w *TaskWorkflow) ResolveReviewPullAssignment(review *TaskAttempt) ReviewPullAssignment {
+	if !w.usesIssueRepository(PlanTask(review.Definition)) ||
+		!report.IsReviewTaskRole(review.Definition.Role, review.Definition.Type) {
+		return ReviewPullAssignment{}
+	}
+	return w.resolveReviewPullAssignment(review.Inputs)
+}
+
+func (w *TaskWorkflow) resolveReviewPullAssignment(inputs []AttemptInput) ReviewPullAssignment {
+	foreign := slices.ContainsFunc(inputs, func(edge AttemptInput) bool {
+		source := w.Attempt(edge.Attempt)
+		if !edge.Attests || source == nil || !w.TaskForAttempt(source).ProducesWork() {
+			return false
+		}
+		named := ResultPullRequest(source)
+		return named != nil && (w.Repository == nil || !strings.EqualFold(named.Repository, *w.Repository))
+	})
+	if !foreign {
+		return ReviewPullAssignment{}
+	}
+	if w.Repository != nil {
+		// Keep repository-filtered placement when the review has verified work in the issue repository.
+		for i, edge := range inputs {
+			source := w.Attempt(edge.Attempt)
+			if !edge.Attests || source == nil {
+				continue
+			}
+			named := ResultPullRequest(source)
+			if named != nil && strings.EqualFold(named.Repository, *w.Repository) &&
+				w.reviewInputPull(inputs[i:i+1], *w.Repository, "", named.Number) != nil {
+				return ReviewPullAssignment{IssueRepository: *w.Repository}
+			}
+		}
+	}
+	pull := w.reviewInputPull(inputs, "", "", 0)
+	if pull != nil {
+		identity := w.pullFacts(pull)
+		if identity.repositoryID <= 0 || identity.pullRequestID <= 0 {
+			pull = nil
+		}
+	}
+	return ReviewPullAssignment{Inherited: pull, RequiresInherited: true}
+}
+
+func (w *TaskWorkflow) reviewInputPull(inputs []AttemptInput, repository, revision string, hint int) *TaskPull {
 	var target *TaskPull
-	for _, edge := range review.Inputs {
+	for _, edge := range inputs {
 		if !edge.Attests {
 			continue
 		}
@@ -67,11 +127,11 @@ func (w *TaskWorkflow) ReviewInputPull(review *TaskAttempt, placement *report.Pl
 			return nil
 		}
 		named := receipt.PullRequest
-		if hint > 0 {
+		if hint > 0 || repository == "" {
 			named = ResultPullRequest(source)
 		}
-		if named == nil || !strings.EqualFold(named.Repository, placement.Repository) ||
-			hint > 0 && hint != named.Number || placement.Revision != "" && receipt.Commit != placement.Revision {
+		if named == nil || repository != "" && !strings.EqualFold(named.Repository, repository) ||
+			hint > 0 && hint != named.Number || revision != "" && receipt.Commit != revision {
 			continue
 		}
 		if w.TaskResultAttempt(w.Slot(source.TaskKey)) != source || !source.PassStands && !source.Delivered {
@@ -82,9 +142,9 @@ func (w *TaskWorkflow) ReviewInputPull(review *TaskAttempt, placement *report.Pl
 			!receipt.ForLaunch(w.Issue, source.ID, uint64(launch.Number), launch.Session) {
 			return nil
 		}
-		pull := w.Pull(placement.Repository, named.Number)
+		pull := w.Pull(named.Repository, named.Number)
 		if pull == nil || pull.Head != receipt.Commit || !commitid.Valid(pull.Head) || commitid.Zero(pull.Head) ||
-			!strings.EqualFold(pull.HeadRepository, placement.Repository) || pull.State != "open" && pull.State != "merged" {
+			!strings.EqualFold(pull.HeadRepository, named.Repository) || pull.State != "open" && pull.State != "merged" {
 			return nil
 		}
 		current := w.pullFacts(pull)
@@ -96,7 +156,7 @@ func (w *TaskWorkflow) ReviewInputPull(review *TaskAttempt, placement *report.Pl
 		if current.repositoryID != identity.repositoryID || current.pullRequestID != identity.pullRequestID {
 			return nil
 		}
-		if target != nil && target.Number != pull.Number {
+		if target != nil && (target.Number != pull.Number || !strings.EqualFold(target.Repository, pull.Repository)) {
 			return nil
 		}
 		target = pull

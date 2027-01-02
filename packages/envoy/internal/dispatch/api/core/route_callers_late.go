@@ -341,8 +341,14 @@ func (s *Server) executesOutsideTask(r *http.Request, route ApiRoute, writer Iss
 		if !read || !decoded.BodyRead {
 			return false, nil
 		}
-		take, ok := decoded.Body.(report.TaskTake)
-		return ok && take.TeamIssue != "" && take.TeamIssue != issue && LegionProjectOf(take.TeamIssue) == project, nil
+		var team string
+		switch take := decoded.Body.(type) {
+		case report.TaskTake:
+			team = take.TeamIssue
+		case report.TaskTakeSettlementRequest:
+			team = take.TeamIssue
+		}
+		return team != "" && team != issue && LegionProjectOf(team) == project, nil
 	case routing.OutsideTeamOfRun:
 		target, err := RunReportTargetOf(r)
 		if err != nil {

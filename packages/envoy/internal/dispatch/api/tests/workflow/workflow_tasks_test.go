@@ -1722,6 +1722,7 @@ func TestTaskLaunchAfterIssueRepositoryCorrection(t *testing.T) {
 				}
 			}
 			apitest.RequireRefused(t, tryLaunch(original, before), http.StatusConflict, "RUN_REPORT_CONFLICT")
+			apitest.RequireRefused(t, tryLaunch(selected, before), http.StatusConflict, "RUN_REPORT_CONFLICT")
 			requireLaunch(selected, after)
 			if !slices.ContainsFunc(state.Attempts, func(saved report.TaskAttempt) bool {
 				launch := saved.LatestLaunch()
@@ -1736,7 +1737,145 @@ func TestTaskLaunchAfterIssueRepositoryCorrection(t *testing.T) {
 				again.Tasks[0].Attempt == selected.Attempt || !again.Tasks[0].LaunchReady {
 				t.Fatalf("the second correction did not select a third attempt: %+v", again)
 			}
+			apitest.RequireRefused(t, tryLaunch(again.Tasks[0], after), http.StatusConflict, "RUN_REPORT_CONFLICT")
 			requireLaunch(again.Tasks[0], before)
+		})
+	}
+}
+
+func TestReviewerLaunchAfterIssueRepositoryCorrection(t *testing.T) {
+	t.Parallel()
+	const before, after = "acme/widgets", "acme/gadgets"
+	const head = apitest.TaskWorkflowHead
+	for _, tc := range []struct {
+		name      string
+		pull      int
+		want      string
+		wrongLive bool
+		outside   bool
+	}{
+		{name: "no pull", want: after},
+		{name: "verified attested pull", pull: apitest.SettlementPull, want: before},
+		{name: "different live pull identity", pull: apitest.SettlementPull, want: before, wrongLive: true},
+		{name: "outside holder resumes verified pull", pull: apitest.SettlementPull, want: before, outside: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := testserver.NewTaskSettlementFixture(t)
+			f.ServeRepositoryRead(after)
+			workTask := map[string]any{"id": "work", "role": "implementer", "merges": true}
+			if tc.pull != 0 {
+				workTask["pull_request"] = tc.pull
+				apitest.SeedExec(t, f.Database, "confirm the issue owns the reported pull", `
+					update pull_request_heads set attribution_complete = true
+					where repo = $1 and number = $2 and issue_key = $3`, before, tc.pull, f.Issue.Key)
+			}
+			f.SetPlan(t, workTask, map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
+			work := f.Take(t, "work", f.Team)
+			implementer := f.Worker(t, "session-corrected-review-producer")
+			facts := report.Facts{Summary: "Work ready", Commit: head, Body: "{}"}
+			var binding string
+			if tc.pull != 0 {
+				binding = f.ConfirmAt(t, work, implementer, head)
+				facts.PullRequest = &report.ResultPullRequest{Repository: before, Number: tc.pull}
+			} else {
+				binding = f.ConfirmRevision(t, work, implementer, head)
+			}
+			receipt := f.ReportFor(t, work, binding, implementer, facts)
+			if (receipt.PullRequest == nil) != (tc.pull == 0) {
+				t.Fatalf("producer report pull = %+v, want pull number %d", receipt.PullRequest, tc.pull)
+			}
+
+			repositoryID, pullID := apitest.TestPullIDs(before, tc.pull)
+			if tc.pull != 0 {
+				apitest.WriteHead(t, f.Database, after, tc.pull, head, "open", f.Issue.Key)
+				livePullID := pullID
+				if tc.wrongLive {
+					livePullID++
+				}
+				f.Github.Answer(http.MethodGet, fmt.Sprintf("/repos/%s/pulls/%d", before, tc.pull), func(w http.ResponseWriter, _ *http.Request) {
+					fmt.Fprintf(w, `{"id":%d,"number":%d,"base":{"repo":{"id":%d,"full_name":%q}},"head":{"sha":%q,"repo":{"id":%d,"full_name":%q}}}`,
+						livePullID, tc.pull, repositoryID, before, head, repositoryID, before)
+				})
+			}
+			var original string
+			team, daemon := f.Team, f.Daemon
+			reviewer := f.Worker(t, "session-corrected-reviewer")
+			number := "1"
+			if tc.outside {
+				taker, run := testserver.ActiveTaskTeam(t, f.RouteTour)
+				team, daemon = run, taker.Daemon
+				reviewer = taker.Worker(t, "session-corrected-outside-reviewer")
+				slot := apitest.TaskSlotIn(t, f.Workflow(t), "review")
+				request := apitest.OutsideTaskTakeBody(taker.Issue.Key, run, slot.ReadinessRevision, before, "reviewer")
+				original = apitest.DecodeBody[report.TaskGrant](t, apitest.WantStatus(t, "take the review in its original repository",
+					f.Call(t, http.MethodPost, "/tasks/review/take", daemon, request), http.StatusOK)).Attempt
+				first := "/runs/" + original + "/launches/1"
+				binding := uuid.NewString()
+				initial := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm the original outside review",
+					f.Call(t, http.MethodPut, first+apitest.DurableReportBind, daemon, report.Binding{BindingID: binding,
+						TeamRun: run, Session: reviewer.Token, ReadinessRevision: f.LaunchRevision(t, original),
+						Repository: before, Revision: head}), http.StatusOK))
+				if p := initial.Placement; p == nil || p.Repository != before || p.PullRequest != tc.pull ||
+					p.RepositoryID != repositoryID || p.PullID != pullID {
+					t.Fatalf("first review did not bind the verified pull: %+v", p)
+				}
+				apitest.WantStatus(t, "correct the issue repository during the outside review",
+					f.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]string{"repo": after}), http.StatusOK)
+				replay := f.Call(t, http.MethodPost, "/tasks/review/take", daemon, request)
+				if grant := apitest.DecodeBody[report.TaskGrant](t, apitest.WantStatus(t, "recover the original pull-bound grant",
+					replay, http.StatusOK)); grant.Attempt != original || grant.TeamRun != run {
+					t.Fatalf("correction changed the pull-bound grant: %+v", grant)
+				}
+				apitest.WantStatus(t, "record the original review's exact scope end", f.Call(t, http.MethodPut,
+					first+"/execution", daemon, stoppedOutsideExecution(run, binding, reviewer.Token, time.Now())), http.StatusOK)
+				apitest.WantStatus(t, "retire the ended review launch", f.Call(t, http.MethodDelete, first, daemon, nil), http.StatusOK)
+				number = "2"
+			} else {
+				original = f.Take(t, "review", team)
+			}
+			originalRevision := f.LaunchRevision(t, original)
+			if !tc.outside {
+				apitest.WantStatus(t, "correct the issue repository before confirming the reviewer",
+					f.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]string{"repo": after}), http.StatusOK)
+			}
+			selected := apitest.TaskSlotIn(t, f.Workflow(t), "review")
+			if selected.Attempt == "" || selected.TeamRun != team || !selected.LaunchReady ||
+				tc.outside && selected.Attempt != original ||
+				!tc.outside && (selected.Attempt == original || selected.ReadinessRevision <= originalRevision) {
+				t.Fatalf("review after repository correction has the wrong grant or readiness: %+v", selected)
+			}
+			if producer := apitest.TaskAttemptIn(t, f.Workflow(t), work); producer.Report == nil ||
+				producer.Report.ID != receipt.ID || !producer.PassStands {
+				t.Fatalf("correction changed the reviewer's standing producer report: %+v", producer)
+			}
+			launchCount := len(apitest.TaskAttemptIn(t, f.Workflow(t), selected.Attempt).Launches)
+			launch := func(repo string, pull int) *httptest.ResponseRecorder {
+				t.Helper()
+				return f.Call(t, http.MethodPut, "/runs/"+selected.Attempt+"/launches/"+number+apitest.DurableReportBind, daemon, report.Binding{
+					BindingID: uuid.NewString(), TeamRun: team, ReadinessRevision: selected.ReadinessRevision, Session: reviewer.Token,
+					Repository: repo, Revision: head, PullRequest: pull,
+				})
+			}
+			if tc.pull == 0 {
+				apitest.RequireRefused(t, launch(before, 0), http.StatusConflict, "RUN_REPORT_CONFLICT")
+			} else {
+				apitest.RequireRefused(t, launch(after, tc.pull), http.StatusConflict, "RUN_REPORT_CONFLICT")
+			}
+			if tc.wrongLive {
+				apitest.RequireRefused(t, launch(after, 0), http.StatusConflict, "RUN_REPORT_CONFLICT")
+			}
+			if a := apitest.TaskAttemptIn(t, f.Workflow(t), selected.Attempt); len(a.Launches) != launchCount {
+				t.Fatalf("refused confirmation changed the persisted launches: %+v", a.Launches)
+			}
+			if tc.wrongLive {
+				return
+			}
+			confirmation := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t,
+				"confirm the replacement reviewer from the daemon's inherited repository hint", launch(after, 0), http.StatusOK))
+			if p := confirmation.Placement; p == nil || p.Repository != tc.want || p.Revision != head || p.PullRequest != tc.pull ||
+				tc.pull != 0 && (p.RepositoryID != repositoryID || p.PullID != pullID) {
+				t.Fatalf("replacement reviewer placement = %+v, want %s at %s with pull %d", p, tc.want, head, tc.pull)
+			}
 		})
 	}
 }

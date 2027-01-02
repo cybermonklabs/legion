@@ -226,6 +226,9 @@ func callerTaskWrite(_ *testing.T, w *CallerWorld, mount CallerMount) func(*test
 		case "POST /api/v2/issues/{key}/tasks/{task}/take":
 			send.Target += "/tasks/" + task + "/take"
 			send.Body = apitest.TakeTaskBody(team, uuid.NewString(), rig.Revision(t, task))
+		case "POST /api/v2/issues/{key}/tasks/{task}/take-settlement":
+			send.Target += "/tasks/" + task + "/take-settlement"
+			send.Body = map[string]any{}
 		case "POST /api/v2/issues/{key}/tasks/{task}/release/close":
 			send.Target += "/tasks/" + task + "/release/close"
 			send.Body = map[string]any{"team_run": team, "attempt": rig.Take(t, task, team)}

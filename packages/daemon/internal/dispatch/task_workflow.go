@@ -63,6 +63,10 @@ type TaskIssueClient interface {
 	OutsideTaskGrants(context.Context, string) ([]OutsideTaskGrant, error)
 }
 
+type TaskTakeSettlementClient interface {
+	SettleOutsideTake(context.Context, string, string, report.TaskTakeSettlementRequest) (report.TaskTakeSettlement, error)
+}
+
 type TaskPlanClient interface {
 	WorkflowSnapshotReader
 	PutTaskPlan(context.Context, string, string, TaskPlanWrite) (WorkflowPlan, error)
@@ -229,14 +233,7 @@ type WorkflowQualifiedNeed struct {
 	TaskKey   string `json:"task_key,omitempty"`
 }
 
-type WorkflowDependencyInput struct {
-	Issue      string `json:"issue"`
-	TaskKey    string `json:"task_key,omitempty"`
-	Attempt    string `json:"attempt,omitempty"`
-	Repository string `json:"repository,omitempty"`
-	Revision   string `json:"revision,omitempty"`
-	Evidence   string `json:"evidence,omitempty"`
-}
+type WorkflowDependencyInput = report.TaskDependencyResult
 
 type WorkflowTaskGuidance struct {
 	Skills string `json:"skills"`
@@ -490,28 +487,11 @@ type WorkflowNotice struct {
 	ThreadVersion   *int64    `json:"thread_version,omitempty"`
 }
 
-type TaskTake struct {
-	TeamRun           string                    `json:"team_run"`
-	RequestID         string                    `json:"request_id"`
-	ReadinessRevision int64                     `json:"readiness_revision"`
-	TeamIssue         string                    `json:"team_issue,omitempty"`
-	ArchitectSession  string                    `json:"architect_session,omitempty"`
-	HeldAttempt       string                    `json:"held_attempt,omitempty"`
-	Capability        *TaskCapability           `json:"capability,omitempty"`
-	DependencyInputs  []WorkflowDependencyInput `json:"dependency_inputs,omitempty"`
-	Retry             *report.TaskRetry         `json:"retry,omitempty"`
-}
-
-type TaskCapability struct {
-	Repository string `json:"repository"`
-	Role       string `json:"role"`
-}
-
-type TaskGrant struct {
-	Task    string `json:"task"`
-	Attempt string `json:"attempt"`
-	TeamRun string `json:"team_run"`
-}
+type (
+	TaskTake       = report.TaskTake
+	TaskCapability = report.TaskCapability
+	TaskGrant      = report.TaskGrant
+)
 
 type TaskReleaseClose struct {
 	TeamRun   string `json:"team_run,omitempty"`
@@ -646,6 +626,19 @@ func (c *HTTPClient) TakeTask(ctx context.Context, issue, task string, take Task
 		err = fmt.Errorf("Dispatch returned another grant for %s task %s", issue, task)
 	}
 	return grant, err
+}
+
+func (c *HTTPClient) SettleOutsideTake(ctx context.Context, issue, task string, take report.TaskTakeSettlementRequest) (report.TaskTakeSettlement, error) {
+	var answer report.TaskTakeSettlement
+	path := workflowIssuePath(issue) + "/tasks/" + url.PathEscape(task) + "/take-settlement"
+	if err := c.taskWorkflowRequest(ctx, http.MethodPost, path, take, &answer); err != nil {
+		return report.TaskTakeSettlement{}, err
+	}
+	if answer.RequestID != take.RequestID || answer.Grant != nil &&
+		(answer.Refusal != "" || answer.Grant.Task != task || answer.Grant.TeamRun != take.TeamRun || answer.Grant.Attempt == "") {
+		return report.TaskTakeSettlement{}, fmt.Errorf("Dispatch returned another Take settlement for %s task %s", issue, task)
+	}
+	return answer, nil
 }
 
 func (c *HTTPClient) PutTaskLaunchExecution(ctx context.Context, issue, attempt string, launch uint64, execution report.LaunchExecution) error {

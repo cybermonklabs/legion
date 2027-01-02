@@ -32,6 +32,7 @@ var readerTaskTakeReplayWithheld = []string{
 	"workflow_task_take_requests.event_id",
 	"workflow_task_take_requests.refusal",
 	"workflow_task_take_requests.return_digest",
+	"workflow_task_take_requests.take_body",
 }
 
 var readerPendingCIWithheld = []string{

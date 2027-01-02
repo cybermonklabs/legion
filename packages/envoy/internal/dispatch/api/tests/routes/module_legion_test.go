@@ -39,6 +39,7 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/issues/{key}/tasks/{task}/release/close":   {postCall: noObject},
 	"POST /api/v2/issues/{key}/tasks/{task}/release/open":    {postCall: noObject},
 	"POST /api/v2/issues/{key}/tasks/{task}/take":            {postCall: noObject},
+	"POST /api/v2/issues/{key}/tasks/{task}/take-settlement": {postCall: noObject},
 	"POST /api/v2/issues/{key}/workflow/prepared-pull-check": {postCall: noObject},
 	"POST /api/v2/issues/{key}/handoffs":                     {postCall: noObject},
 })

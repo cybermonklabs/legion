@@ -193,7 +193,7 @@ func (w *TaskWorkflow) attemptPassStands(a *TaskAttempt) bool {
 	return w.InputsCurrent(a) && !w.missingMergeCheckHead(a)
 }
 
-// TaskSourceRepository resolves the repository Dispatch requires for Take and launch.
+// TaskSourceRepository resolves the repository declared by the task or inherited from the issue.
 func (w *TaskWorkflow) TaskSourceRepository(task PlanTask) string {
 	if task.Repository != "" {
 		return task.Repository
@@ -205,6 +205,31 @@ func (w *TaskWorkflow) TaskSourceRepository(task PlanTask) string {
 		return *w.Repository
 	}
 	return ""
+}
+
+// TaskTakeRepository is the repository for which an outside team must have capability.
+func (w *TaskWorkflow) TaskTakeRepository(task PlanTask) string {
+	if w.usesIssueRepository(task) && report.IsReviewTaskRole(task.Role, task.Type) {
+		if inputs, ready := w.CurrentInputs(task); ready {
+			if assignment := w.resolveReviewPullAssignment(inputs); assignment.RequiresInherited {
+				if assignment.Inherited == nil {
+					return ""
+				}
+				return assignment.Inherited.Repository
+			}
+		}
+	}
+	return w.TaskSourceRepository(task)
+}
+
+func (w *TaskWorkflow) TaskCorrectionRepository(a *TaskAttempt) (string, bool) {
+	if w.byAttempt[a.ID].correctionRepository == "" || !w.usesIssueRepository(PlanTask(a.Definition)) {
+		return "", false
+	}
+	if w.Repository == nil {
+		return "", true
+	}
+	return *w.Repository, true
 }
 
 func (w *TaskWorkflow) taskBindsRepository(task PlanTask, repo string) bool {

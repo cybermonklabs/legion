@@ -37,15 +37,16 @@ type taskAttemptState struct {
 	testedFailure         *testedTaskFailure
 	// The GitHub IDs the attempt's accepted report recorded, and whether Dispatch checked them
 	// against its own observations when it accepted the report.
-	pullRepositoryID int64
-	pullRequestID    int64
-	identityChecked  bool
-	custodyPrevious  *string
-	custodyReleased  bool
-	launchBindings   map[int64]string
-	launchRoleTypes  map[int64]string
-	revokedByFold    bool
-	imported         bool
+	pullRepositoryID     int64
+	pullRequestID        int64
+	identityChecked      bool
+	custodyPrevious      *string
+	custodyReleased      bool
+	launchBindings       map[int64]string
+	launchRoleTypes      map[int64]string
+	revokedByFold        bool
+	imported             bool
+	correctionRepository string
 }
 
 // taskSlotState holds a slot's stored facts that the snapshot does not serialize.
@@ -436,7 +437,7 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		a.Definition, a.Authority, a.TeamIssue = report.AttemptPlanTask(stored.PlanTask), stored.TaskAuthority, stored.TeamIssue
 		w.byAttempt[a.ID] = taskAttemptState{round: round, testedFailure: stored.TestedFailure, launchRoleTypes: stored.LaunchRoleTypes,
 			custodyPrevious: stored.CustodyPrevious, custodyReleased: custodyReleased, revokedByFold: stored.RevokedByFold,
-			imported: imported && taskForm}
+			imported: imported && taskForm, correctionRepository: stored.CorrectionRepository}
 		w.addAttempt(a)
 		return nil
 	}); err != nil {

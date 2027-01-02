@@ -240,6 +240,9 @@ func (write *runReportWrite) confirmReviewPullPlacement(ctx context.Context, wor
 			return nil, core.ErrReportStale
 		}
 	}
+	if _, required := workflow.InheritedReviewPull(attempt); required && (next.RepositoryID <= 0 || next.PullID <= 0) {
+		return nil, core.ErrReportStale
+	}
 	comparison := write.review.comparison
 	repositoryID, pullID := next.RepositoryID, next.PullID
 	if repositoryID == 0 && comparison != nil && comparison.State != report.ReviewComparisonUnavailable {

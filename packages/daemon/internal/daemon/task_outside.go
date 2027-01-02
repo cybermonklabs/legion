@@ -1,12 +1,14 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -44,12 +46,49 @@ func outsideTaskSlot(source dispatch.WorkflowSnapshot, key string) (dispatch.Wor
 	return dispatch.WorkflowTaskSlot{}, dispatch.WorkflowTask{}, false
 }
 
-func outsideTaskRepository(source dispatch.WorkflowSnapshot, task dispatch.WorkflowTask) (ghrepo.Repository, error) {
-	name := task.Repository
+func outsideTaskRepository(source dispatch.WorkflowSnapshot, task dispatch.WorkflowTask, resolved string) (ghrepo.Repository, error) {
+	name := cmp.Or(resolved, task.Repository)
 	if name == "" && source.Repository != nil {
 		name = *source.Repository
 	}
 	return ghrepo.Parse("the repository of the original task on "+source.Issue, name)
+}
+
+func savedOutsideTake(saved store.SavedTaskTake, team string) (dispatch.TaskTake, error) {
+	var take dispatch.TaskTake
+	if saved.ReturnBasis != "" {
+		return take, store.ErrTaskCustodyChanged
+	}
+	if err := json.Unmarshal([]byte(saved.TakeBasis), &take); err != nil {
+		return take, err
+	}
+	if take.TeamIssue != team || take.Capability == nil {
+		return take, store.ErrTaskCustodyChanged
+	}
+	take.TeamRun, take.RequestID, take.ReadinessRevision = saved.TeamRun, saved.RequestID, saved.ReadinessRevision
+	return take, nil
+}
+
+func (q *taskIssueQueue) settleOutsideTake(ctx context.Context, saved store.SavedTaskTake, take dispatch.TaskTake, architect string) (report.TaskTakeSettlement, error) {
+	var answer report.TaskTakeSettlement
+	client, ok := q.client.(dispatch.TaskTakeSettlementClient)
+	if !ok {
+		return answer, errors.New("the daemon cannot settle an outside Take in Dispatch")
+	}
+	answer, err := client.SettleOutsideTake(ctx, saved.Issue, saved.Task,
+		report.TaskTakeSettlementRequest{TaskTake: take, CurrentArchitectSession: architect})
+	switch {
+	case dispatch.NoRoute(err):
+		return answer, fmt.Errorf("retry the outside Take after Dispatch supports settling its saved request: %w", err)
+	case err != nil:
+		return answer, err
+	case answer.Grant != nil:
+		return answer, q.work.bootStore.RecordTaskTake(ctx, saved, answer.Grant.Attempt)
+	case answer.Refusal != "":
+		return answer, q.work.bootStore.RefuseSupersededOutsideTake(ctx, saved)
+	default:
+		return answer, nil
+	}
 }
 
 func (q *taskIssueQueue) takeOutsideTask(ctx context.Context, teamIssue, teamRun, architectSession string, source dispatch.WorkflowSnapshot, key string, check outsideTaskCapabilityCheck, authorize func() error) (dispatch.TaskGrant, error) {
@@ -75,6 +114,20 @@ func (q *taskIssueQueue) takeOutsideTask(ctx context.Context, teamIssue, teamRun
 			return dispatch.TaskGrant{}, err
 		}
 		if !slot.Ready {
+			if saved, pending, err := q.work.bootStore.PendingOutsideTaskTake(ctx, teamIssue, teamRun, source.Issue, key); err != nil {
+				return dispatch.TaskGrant{}, err
+			} else if pending && saved.ReturnBasis == "" {
+				take, err := savedOutsideTake(saved, teamIssue)
+				if err != nil {
+					return dispatch.TaskGrant{}, err
+				}
+				if err := authorize(); err != nil {
+					return dispatch.TaskGrant{}, err
+				}
+				if _, err := q.settleOutsideTake(ctx, saved, take, architectSession); err != nil && !dispatch.NoRoute(err) {
+					return dispatch.TaskGrant{}, err
+				}
+			}
 			if err := authorize(); err != nil {
 				return dispatch.TaskGrant{}, err
 			}
@@ -93,15 +146,15 @@ func (q *taskIssueQueue) takeOutsideTask(ctx context.Context, teamIssue, teamRun
 	if !slot.Ready || legacyProductionTask(key) {
 		return dispatch.TaskGrant{}, store.ErrTaskCustodyChanged
 	}
-	repo, err := outsideTaskRepository(source, task)
+	repo, err := outsideTaskRepository(source, task, slot.TakeRepository)
 	if err != nil {
 		return dispatch.TaskGrant{}, err
 	}
 	if err := check(ctx, teamIssue, task, repo); err != nil {
 		return dispatch.TaskGrant{}, err
 	}
-	request := dispatch.TaskTake{TeamIssue: teamIssue, Capability: &dispatch.TaskCapability{Repository: repo.String(), Role: task.Role},
-		DependencyInputs: slot.DependencyInputs}
+	request := dispatch.TaskTake{TeamIssue: teamIssue, ArchitectSession: architectSession, DependencyInputs: slot.DependencyInputs,
+		Capability: &dispatch.TaskCapability{Repository: repo.String(), Role: task.Role}}
 	basis, err := json.Marshal(request)
 	if err != nil {
 		return dispatch.TaskGrant{}, err
@@ -109,23 +162,62 @@ func (q *taskIssueQueue) takeOutsideTask(ctx context.Context, teamIssue, teamRun
 	if err := authorize(); err != nil {
 		return dispatch.TaskGrant{}, err
 	}
-	saved, err := q.work.bootStore.ReserveOutsideTaskTake(ctx, teamIssue, teamRun, source.Issue, key, slot.ReadinessRevision, string(basis))
-	if err != nil {
-		return dispatch.TaskGrant{}, err
-	}
-	if saved.ReturnBasis != "" {
-		return dispatch.TaskGrant{}, store.ErrTaskCustodyChanged
-	}
+	var saved store.SavedTaskTake
 	var take dispatch.TaskTake
-	if err := json.Unmarshal([]byte(saved.TakeBasis), &take); err != nil {
-		return dispatch.TaskGrant{}, err
+	for refreshed := false; ; refreshed = true {
+		saved, err = q.work.bootStore.ReserveOutsideTaskTake(ctx, teamIssue, teamRun, source.Issue, key, slot.ReadinessRevision, string(basis))
+		if err != nil {
+			return dispatch.TaskGrant{}, err
+		}
+		take, err = savedOutsideTake(saved, teamIssue)
+		if err != nil {
+			return dispatch.TaskGrant{}, err
+		}
+		if take.Capability.Role != task.Role {
+			return dispatch.TaskGrant{}, store.ErrTaskCustodyChanged
+		}
+		if strings.EqualFold(take.Capability.Repository, request.Capability.Repository) &&
+			(take.ArchitectSession == "" || take.ArchitectSession == architectSession) {
+			break
+		}
+		if refreshed || saved.Attempt != "" {
+			return dispatch.TaskGrant{}, store.ErrTaskCustodyChanged
+		}
+		// Read after loading the row: an older snapshot can race with a newer reservation.
+		current, err := q.client.WorkflowSnapshot(ctx, source.Issue)
+		if err != nil {
+			return dispatch.TaskGrant{}, err
+		}
+		fresh, definition, found := outsideTaskSlot(current, key)
+		if !current.Open || current.Revision < source.Revision || !found || !fresh.Ready || fresh.Cancelled ||
+			fresh.ClosedAt != nil || fresh.Child != nil || definition.ChildIssue != "" || definition.Role != task.Role ||
+			fresh.Attempt != slot.Attempt || fresh.TeamRun != slot.TeamRun || fresh.ReadinessRevision != slot.ReadinessRevision ||
+			!slices.Equal(fresh.DependencyInputs, slot.DependencyInputs) {
+			return dispatch.TaskGrant{}, store.ErrTaskCustodyChanged
+		}
+		currentRepo, err := outsideTaskRepository(current, definition, fresh.TakeRepository)
+		if err != nil {
+			return dispatch.TaskGrant{}, err
+		}
+		if !strings.EqualFold(currentRepo.String(), request.Capability.Repository) {
+			return dispatch.TaskGrant{}, store.ErrTaskCustodyChanged
+		}
+		if err := authorize(); err != nil {
+			return dispatch.TaskGrant{}, err
+		}
+		q.trackOutsideIssue(source.Issue, teamIssue)
+		answer, err := q.settleOutsideTake(ctx, saved, take, architectSession)
+		if err != nil {
+			return dispatch.TaskGrant{}, err
+		}
+		if answer.Grant != nil {
+			q.wakeOutsideIssue(source.Issue)
+		}
+		if answer.Refusal == "" {
+			return dispatch.TaskGrant{}, store.ErrTaskCustodyChanged
+		}
 	}
-	if take.TeamIssue != request.TeamIssue || take.Capability == nil || *take.Capability != *request.Capability {
-		return dispatch.TaskGrant{}, store.ErrTaskCustodyChanged
-	}
-	// The actor is authenticated on each call. A retry keeps the original request's inputs.
-	take.ArchitectSession = architectSession
-	take.TeamRun, take.RequestID, take.ReadinessRevision = saved.TeamRun, saved.RequestID, saved.ReadinessRevision
+	take.ArchitectSession = cmp.Or(take.ArchitectSession, architectSession)
 	local, err = store.ReadTaskTeam(ctx, q.work.pool, q.work.dispatchProject, teamIssue, teamRun)
 	if err != nil {
 		return dispatch.TaskGrant{}, err
@@ -141,6 +233,9 @@ func (q *taskIssueQueue) takeOutsideTask(ctx context.Context, teamIssue, teamRun
 	if err != nil {
 		var refusal *dispatch.Error
 		if saved.Attempt == "" && errors.As(err, &refusal) && refusal.Status == http.StatusConflict {
+			if refusal.Code == "TASK_TAKE_SUPERSEDED" {
+				return dispatch.TaskGrant{}, errors.Join(err, q.work.bootStore.RefuseSupersededOutsideTake(ctx, saved))
+			}
 			return dispatch.TaskGrant{}, errors.Join(err, q.work.bootStore.RefuseTaskTake(ctx, saved))
 		}
 		q.requestRoster()
