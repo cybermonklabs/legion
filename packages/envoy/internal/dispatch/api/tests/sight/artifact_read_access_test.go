@@ -260,7 +260,7 @@ func TestAnArtifactMadeAfterAPastTimeAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	c := newArtifactAccess(t)
 	c.makePrivate(thirdProject)
-	for _, query := range []string{"?as_of=", "?version=1&as_of=", "/versions?as_of="} {
+	for _, query := range []string{"?as_of=", "?version=1&as_of=", "/versions?as_of=", "/versions/1?as_of="} {
 		asked := atPresentCut(query)
 		document := "/api/v2/artifacts/" + apitest.UploadDocument(t, c.writer, "/api/v1/projects/"+firstProject, fmt.Sprintf("notes-%d.md", len(query)), "# Notes\n").Artifact.ID
 		c.requireSame(asked, apitest.DispatchRequest(t, c.reader, http.MethodGet, document+asked, nil, "bob"), c.missing(asked))
