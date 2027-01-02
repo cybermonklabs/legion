@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The first agent of an issue's pod starts sooner when several pods start at once. Since each issue pod
+  is built with sixteen free places, a pod's launch sent four Kubernetes requests for each of its
+  twenty-two places, and the daemon's own limit of 50 requests a second held the starts back. A launch
+  now sends two: it creates each launcher Secret without a read first where the pod is new, and it binds
+  the Secret to the pod from the answer to that write. A start in a running pod no longer reads the
+  Secrets of free places that other agents can take, when the daemon already holds their bindings. A
+  Secret of such a place that somebody deletes or edits by hand is thus noticed when an agent starts in
+  that place, or after the daemon restarts, and not at each start in the pod.

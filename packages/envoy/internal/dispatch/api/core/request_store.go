@@ -10,10 +10,15 @@ import (
 
 type requestPoolKey struct{}
 
+func requestPoolOf(ctx context.Context) (heldTo string, onRequestPool bool) {
+	heldTo, onRequestPool = ctx.Value(requestPoolKey{}).(string)
+	return heldTo, onRequestPool
+}
+
 // StoreOf is the store for the statements that a request's handler makes for its caller: the request pool's on a route that
 // sets OnRequestPool, and the tables' owner's on every other. What the server does for no single caller asks Deps.Store.
 func (s *Server) StoreOf(ctx context.Context) *store.Store {
-	if _, onRequestPool := ctx.Value(requestPoolKey{}).(string); onRequestPool {
+	if _, onRequestPool := requestPoolOf(ctx); onRequestPool {
 		return s.Deps.Requests
 	}
 	return s.Deps.Store
@@ -33,8 +38,7 @@ func (s *Server) OnRequestPool(next http.HandlerFunc) http.HandlerFunc {
 			s.WriteAuthenticationError(w, r, err)
 			return
 		}
-		held, _ := ViewerFrom(r.Context())
-		next(w, r.WithContext(withRequestPoolViewer(r.Context(), held, tie.Key())))
+		next(w, r.WithContext(withRequestPoolViewer(r.Context(), tie.Key())))
 	}
 }
 
@@ -42,14 +46,15 @@ func (s *Server) OnRequestPool(next http.HandlerFunc) http.HandlerFunc {
 // inside its own request.
 func (s *Server) OffRequestPool(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, onRequestPool := r.Context().Value(requestPoolKey{}).(string); onRequestPool {
+		if _, onRequestPool := requestPoolOf(r.Context()); onRequestPool {
 			r = r.WithContext(context.WithValue(r.Context(), requestPoolKey{}, nil))
 		}
 		next(w, r)
 	}
 }
 
-func withRequestPoolViewer(ctx context.Context, held model.Viewer, heldTo string) context.Context {
+func withRequestPoolViewer(ctx context.Context, heldTo string) context.Context {
+	held, _ := ViewerFrom(ctx)
 	viewer := StoreViewerOf(held)
 	viewer.HeldTo = heldTo
 	return context.WithValue(store.WithViewer(ctx, viewer), requestPoolKey{}, heldTo)
@@ -57,8 +62,8 @@ func withRequestPoolViewer(ctx context.Context, held model.Viewer, heldTo string
 
 func (s *Server) readCallerAgain(ctx context.Context) (context.Context, model.Viewer, error) {
 	again, viewer, err := SnapshotViewerOf(ctx, s.Database())
-	if heldTo, onRequestPool := ctx.Value(requestPoolKey{}).(string); err == nil && onRequestPool && again != ctx {
-		again = withRequestPoolViewer(again, viewer, heldTo)
+	if heldTo, onRequestPool := requestPoolOf(ctx); err == nil && onRequestPool && again != ctx {
+		again = withRequestPoolViewer(again, heldTo)
 	}
 	return again, viewer, err
 }

@@ -40,6 +40,16 @@ func OpenAskCandidates(cut, scope string) string {
 				or coalesce(greatest((a.answer->>'at')::timestamptz, (a.resolution->>'at')::timestamptz), 'infinity') >= ` + cut + ` - ` + rowClockMargin + `)`
 }
 
+// OpenThen is a CTE of every ask that can be open at the cut (OpenAskCandidates), and AnyOpenThen the
+// value to compare an ask's id with in a statement that holds it. A list of the open asks of every
+// project tests it beside its own conditions, so that it builds no ask that was closed by then: from
+// an array PostgreSQL looks each ask up by its key before it reads the events of one.
+func OpenThen(cut string) string {
+	return `open_then as materialized (` + OpenAskCandidates(cut, `true`) + `)`
+}
+
+const AnyOpenThen = `any(array(select id from open_then))`
+
 // AskCandidatesSince selects the id of each ask of scope (OpenAskCandidates) whose row is dated from
 // since to an hour after the cut (rowClockMargin), and none where since is null. It is for a read
 // that asks if there is one: the first that existed at the cut answers it, so such a read builds one

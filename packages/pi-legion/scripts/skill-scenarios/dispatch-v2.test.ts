@@ -361,17 +361,27 @@ test("a recording of /api/v1 reads answers each of them at /api/v2, in the /api/
   );
 });
 
-test("the schema read is the recorded block schema with the recorded limits, or the run's own where none is recorded", async () => {
+test("the schema read is the recorded block schema with its whole lens kinds and the recorded limits, or the run's own where none is recorded", async () => {
   const schema = { version: 26, nodes: [{ name: "doc" }], marks: [], types: [{ name: "check" }] };
-  const blocks = capturedAnswer("/api/v1/schema/blocks", {
-    ...schema,
-    lens_kinds: [{ id: "map" }],
-    store_types: [{ name: "check" }],
-  });
+  const blocks = (lens_kinds: readonly object[]) =>
+    capturedAnswer("/api/v1/schema/blocks", {
+      ...schema,
+      lens_kinds,
+      store_types: [{ name: "check" }],
+    });
+  const source = { id: "src-1", ref: "dispatch://constraint/src-1" };
+  const whole = {
+    id: "map",
+    ref: "dispatch://lens_kind/map",
+    words: "map: where each part is",
+    sources: [{ ...source, standard: "A standard", reference: "https://example.com/standard" }],
+  };
   const limits = { ...STAND_INS.limits, block_units: 5, handoff_bytes: 8 };
-  for (const [reads, held] of [
-    [[blocks, capturedAnswer("/api/v1/limits", limits)], limits],
-    [[blocks], STAND_INS.limits],
+  for (const [reads, held, kinds] of [
+    [[blocks([whole]), capturedAnswer("/api/v1/limits", limits)], limits, [whole]],
+    [[blocks([{ ...whole, sources: null }])], STAND_INS.limits, [{ ...whole, sources: null }]],
+    [[blocks([whole, { id: "risk" }])], STAND_INS.limits, []],
+    [[blocks([{ ...whole, sources: [source] }])], STAND_INS.limits, []],
   ] as const) {
     await using server = await standIn([...reads]);
     const { status, body } = await server.get("/api/v2/schema");
@@ -379,7 +389,7 @@ test("the schema read is the recorded block schema with the recorded limits, or 
       status: 200,
       body: {
         ...schema,
-        lens_kinds: [],
+        lens_kinds: kinds,
         limits: {
           ...held,
           file_bytes: STAND_INS.fileBytes,
@@ -445,13 +455,16 @@ test("the reads the skills name are answered from the addresses a recording hold
     root: "DEMO-1",
   };
   const answered = {
+    answer: { user: "alice", selected: [], text: "Yes.", at },
     ask_id: "ask-1",
     ask_kind: "decision",
     ask_state: "answered",
     at,
     current: true,
     edited_at: null,
+    event_id: 7,
     kind: "answer",
+    labels: ["dispatch"],
     owner: { issue: { key: "DEMO-1", title: "Issue DEMO-1" } },
     question: "Ship it?",
     ref: "dispatch://DEMO-1/ask/ask-1",
@@ -478,7 +491,8 @@ test("the reads the skills name are answered from the addresses a recording hold
   expect(await body("/api/v2/artifacts/art-1/reviews?limit=200")).toEqual(
     page([review, { ...review, id: "rev-1" }], 200)
   );
-  expect(await body("/api/v2/me/answers")).toEqual(page([answered]));
+  const unstated = { agreement: null, through_token: null, waiting_on_person: null };
+  expect(await body("/api/v2/me/answers")).toEqual(page([{ ...answered, ...unstated }]));
   for (const [name, row] of [
     ["answers", answered],
     ["reviews", listedReview],
@@ -487,6 +501,69 @@ test("the reads the skills name are answered from the addresses a recording hold
       await body(`/api/v2/me/${name}?project=DEMO&to=${cut}&through_token=false&limit=50&offset=0`)
     ).toMatchObject(page([row]));
   }
+});
+
+test("a recorded row without labels is refused, unless it stands in no issue", async () => {
+  const answer = {
+    answer: { user: "alice", selected: [], text: "Yes.", at },
+    ask_id: "ask-1",
+    ask_kind: "decision",
+    ask_state: "answered",
+    at,
+    current: true,
+    edited_at: null,
+    event_id: 7,
+    kind: "answer",
+    question: "Ship it?",
+    ref: "dispatch://DEMO-1/ask/ask-1",
+  };
+  const thread = {
+    kind: "comment",
+    priority_from: null,
+    ref: "dispatch://DEMO-1/comment/com-1",
+    reply: { author: owner, created_at: at, first_line: "Yes.", id: "com-2", kind: "comment" },
+    resolved_priority: null,
+    subject: "Ship it?",
+    thread_id: "com-1",
+    unread: false,
+    unread_count: 0,
+  };
+  const inIssue = { issue: { key: "DEMO-1", title: "Issue DEMO-1" } };
+  const inDocument = { document: { name: "Guide", project: "DEMO", slug: "guide" } };
+  const notRecorded = { issue: { key: "DEMO-2", title: "Issue DEMO-2" } };
+  const labels = ["dispatch"];
+  const read = async (address: string, recordedAt: string, rows: readonly unknown[]) => {
+    await using server = await standIn([
+      capturedAnswer("/api/v1/issues/DEMO-1", issue),
+      capturedAnswer(recordedAt, { as_of: at, rows, total: rows.length }),
+    ]);
+    return await server.get(address);
+  };
+  const refused = { status: 404, body: { code: "REBUILD_NOT_CAPTURED" } };
+  for (const [address, recordedAt, rowIn] of [
+    ["/api/v2/me/answers", "/api/v1/me/answers", (held: object) => ({ ...answer, owner: held })],
+    ["/api/v2/me/threads", "/api/v1/me/replies", (held: object) => ({ ...thread, ...held })],
+  ] as const) {
+    expect(
+      await read(address, recordedAt, [
+        { ...rowIn(inIssue), labels },
+        { ...rowIn(notRecorded), labels: [] },
+        rowIn(inDocument),
+      ])
+    ).toMatchObject({ status: 200, body: { items: [{ labels }, { labels: [] }, { labels: [] }] } });
+    for (const row of [
+      rowIn(inIssue),
+      rowIn(notRecorded),
+      { ...rowIn(inDocument), ...inIssue, owner: inDocument },
+      null,
+    ]) {
+      expect(await read(address, recordedAt, [row])).toMatchObject(refused);
+    }
+  }
+  const ofAnIssuesDocument = { ...answer, owner: inDocument, root: "DEMO-1" };
+  expect(
+    await read("/api/v2/me/answers", "/api/v1/me/answers", [ofAnIssuesDocument])
+  ).toMatchObject(refused);
 });
 
 test("a read at the case's cut names the cut at both addresses, where the route takes a time", async () => {
@@ -1129,6 +1206,82 @@ test("a member that no /api/v1 answer holds is derived from the capture, or stan
       errors: [],
     });
   }
+});
+
+test.each([
+  [
+    "a session whose token lost its project",
+    {
+      cut: "2026-11-19T08:30:00.123456Z",
+      kind: "agent",
+      owner: "ada@example.com",
+      project: null,
+      scopes: ["person", "read"],
+      service: null,
+      session: "ses-run",
+      member_kind: "full",
+      project_scope: "named",
+      project_lost: true,
+      sign_in_required: false,
+      origins: ["https://dispatch.example.com", "https://old.example.com"],
+    },
+    {
+      kind: "agent",
+      person: "ada@example.com",
+      session: "ses-run",
+      service: null,
+      project: null,
+      project_scope: "named",
+      project_lost: true,
+      scopes: ["person", "read"],
+      cut: "2026-11-19T08:30:00.123456Z",
+      member_kind: "full",
+      sign_in_required: false,
+      admin: false,
+      origins: ["https://dispatch.example.com", "https://old.example.com"],
+    },
+  ],
+  [
+    "a person's sign-in",
+    { kind: "user", login: "ada@example.com", scopes: [], member_kind: "full" },
+    {
+      kind: "user",
+      person: "ada@example.com",
+      session: null,
+      service: null,
+      project: null,
+      project_scope: null,
+      scopes: [],
+      cut: null,
+      member_kind: "full",
+      sign_in_required: false,
+      admin: false,
+    },
+  ],
+  [
+    "an answer that names no scopes",
+    { kind: "agent", owner: null },
+    {
+      kind: "agent",
+      person: null,
+      session: null,
+      service: null,
+      project: null,
+      project_scope: null,
+      scopes: null,
+      cut: null,
+      member_kind: null,
+      sign_in_required: false,
+      admin: false,
+    },
+  ],
+])("GET /api/v2/me holds every member of the recorded whoami answer: %s", async (_, who, me) => {
+  await using server = await standIn([capturedAnswer("/api/v1/whoami", who)]);
+
+  const { status, body } = await server.get("/api/v2/me");
+
+  expect({ status, body }).toEqual({ status: 200, body: me });
+  expect(answerErrors("GET /api/v2/me", 200, body)).toEqual([]);
 });
 
 test("a read /api/v2 refuses is refused in its form, and one the recording lacks is not captured", async () => {

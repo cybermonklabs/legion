@@ -106,7 +106,7 @@ The driver reads each stored version's row and requires each task's opening line
 The ordinary build's schema has `plan_task.size` of kind `minutes`, with no default, `since` 16 and `creatable_since` 19, above the version the build serves.
 Until the build that creates `size`, it writes a size as the version-16 build of the release before does, which every build serving the store reads: it takes an edit that adds `size` 90 to a task that holds none, and the creation of a document that holds `size="90"`, and writes each as `size="90m"`, every read giving the JSON number 90.
 
-Each stored plan but the copy, `stored-plan.md` first, reads its sizes as the JSON numbers they count, 90, 0 and 10001, with `b` holding none: through the live document's text read with `blocks=true`, `GET /api/v1/artifacts/{id}/blocks` and `/api/v2`'s document read with `include=text,blocks`, and, for each stored version, `GET /api/v1/artifacts/{id}/versions/{n}?blocks=true`, `/api/v2`'s version read with `include=blocks` and the daemon's plan read, which holds the decimal text of each count.
+Each stored plan but the copy, `stored-plan.md` first, reads its sizes as the JSON numbers they count, 90, 0 and 10001, with `b` holding none: through the live document's read, `GET /api/v2/artifacts/{id}?include=text,blocks`, and, for each stored version, `GET /api/v2/artifacts/{id}/versions/{n}?include=blocks` and the daemon's plan read, which holds the decimal text of each count.
 The parse a write makes of a text alone (`POST /api/v2/markdown-round-trips`), and the creation of a document, each take a size spelled in the version-16 build's grammar or as the plain count, and write it as its count followed by `m`:
 
 - `1h30m` as `90m`, `2h` as `120m` and `90` as `90m`.
@@ -115,7 +115,7 @@ Each refuses a size spelled with any other unit, saying a size must be a whole n
 
 - `90s` and `90M`.
 
-An unrelated edit of each stored plan but the copy, a quote-anchored replace of its task's text, is taken, and the live text, `/api/v2`'s read and the new version keep the stored form, `size="90m"`, `size="0m"` or `size="10001m"`, each read giving the same JSON number.
+An unrelated edit of each stored plan but the copy, a quote-anchored replace of its task's text, is taken, and the live text and the new version keep the stored form, `size="90m"`, `size="0m"` or `size="10001m"`, each read giving the same JSON number.
 In `stored-plan.md`, a whole-document upload repeating `a`'s size as `90m`, and another as `90`, each with new text, is taken, and `a` keeps `size="90m"`.
 Then each write that changes `a`'s size or gives `b` one is taken in turn, and its version holds every size in the stored form, every read and the daemon's plan read giving the number it counts: a whole-document upload changing `a`'s size to 45, a quote-anchored edit rewriting `a` under its own id with size `1h30m` (stored `90m`), an edit of `a`'s attributes giving it 45, a whole-document upload giving `b` size 30, a quote-anchored edit rewriting `b` with size `2h` (stored `120m`), an edit of `b`'s attributes giving it 30, an insert at the document's end of a new task `c` holding size 30, and, for 0 and then 10001, an upload setting `a`'s size and an edit setting `b`'s.
 An attribute edit removing `a`'s size is taken, and every read then lists no size on `a`.
@@ -124,20 +124,20 @@ The driver plays the page over the room's Hocuspocus framing: it dials `/ws/doc/
 It requires the room to grant the token `read-write`, `a` to hold no size before the update, and the room to answer the update with SyncStatus 1, applied and stored, within 30 s.
 The room checks no element of a browser's update, and the room's settlement writes the size in the stored form.
 The driver waits up to 30 s for the live text to settle at the next version.
-It requires the live text, `/api/v2`'s read and that version to hold `a` with `size="45m"` and `b` and `c` as they were, and the live text, `/api/v2`'s document and version reads, the blocks read, the version read and the daemon's plan read to give `a`'s size as 45.
+It requires the live text and that version to hold `a` with `size="45m"` and `b` and `c` as they were, and the live text, the version read and the daemon's plan read to give `a`'s size as 45.
 The creation of a document holding `size="90m"` is taken, and its version keeps `size="90m"`.
-Then the driver opens a comment on `stored-anchored.md` through `POST /api/v1/issues/{key}/comments`, anchored on the quote `Make the change` in `a`'s text (`ordinaryKeepsAnchoredSize`), and reads it back through `GET /api/v1/comments/{id}`: open, its anchor quoting those words and not orphaned.
+Then the driver opens a comment on `stored-anchored.md` through `POST /api/v2/issues/{key}/comments`, anchored on the quote `Make the change` in `a`'s text (`ordinaryKeepsAnchoredSize`), and reads it back through `GET /api/v2/comments/{id}`: open, its anchor quoting those words and not orphaned.
 An upload over an open anchor writes its target into a copy of the document first, where it marks the anchor again (docs' `ReplaceText`).
 Two whole-document uploads of `stored-anchored.md`, from the token of its live text holding the comment, repeat `a`'s size as `90m` and then as `90`, each giving `b`, a paragraph outside the quote, new text.
-Each is taken; its version, the live text and `/api/v2`'s read hold `b`'s new text and `a` with `size="90m"`, every read and the daemon's plan read give 90, and the comment still reads open, anchored on its quote and not orphaned.
+Each is taken; its version and the live text hold `b`'s new text and `a` with `size="90m"`, every read and the daemon's plan read give 90, and the comment still reads open, anchored on its quote and not orphaned.
 The update of a typed block's attribute by the ordinary build's browser editor is not the driver's: the editor of block schema 18 refuses it itself, which two tests of `packages/proof-editor/tests/manifest-schema.test.ts` hold.
 In "task skills and docs are created at 16, size is read from 16 and created from 19, and a version-15 editor knows none of them", the editor of the version before this manifest throws on `setBlockAttributes("task", { size: 90 })` for a task that holds no size; in "a size a task holds as a build of 16 stored it is kept, which the editor of the version before this manifest cannot change and this manifest's editor changes", it throws on `setBlockAttributes("task", { size: 45 })` for a task that holds the stored `size="90m"`, which keeps 90.
 
 The candidate creates `size="90"`, changes it to 45, removes it, and writes 120, 1 and 10000 through the edit route, one version each.
-Each version is read as the live text with its token and version (`GET /api/v1/artifacts/{id}/text?blocks=true`), as `/api/v2`'s document read with `include=text,blocks`, as `GET /api/v1/artifacts/{id}/blocks`, as the stored version (`GET /api/v1/artifacts/{id}/versions/{n}?blocks=true`), as the stored version rows, and as the daemon client's typed plan read.
+Each version is read as the live text with its token and version (`GET /api/v2/artifacts/{id}?include=text,blocks`), as the stored version (`GET /api/v2/artifacts/{id}/versions/{n}?include=blocks`), as the stored version rows, and as the daemon client's typed plan read.
 Each text holds the plan document's `size="<n>"`, each attribute list gives `size` of kind `minutes` as the JSON number `<n>`, the daemon's plan read holds its decimal text, and a removed size is absent from all of them.
 Right after the candidate creates the first version, holding `size="90"`, and where `LEGION_E2E_SIZE_DISPATCH_CLI` names a command, the driver runs `<command> doc-read --issue <issue> --artifact size-values.md --blocks` against the candidate.
-It records the command, its exit status and its whole stdout and stderr, and requires exit 0 and, for each block `GET /api/v1/artifacts/{id}/blocks` lists, a printed line whose first word is that block's id.
+It records the command, its exit status and its whole stdout and stderr, and requires exit 0 and, for each block that the live read lists, a printed line whose first word is that block's id.
 Where no command is named, it logs one line saying that read was not run and stays a person's record, and goes on.
 The driver then attempts each refused value on the candidate in a replacement upload of the document's text, in an edit and in the creation of another document:
 
@@ -148,7 +148,7 @@ A replacement and a creation, and an edit giving `0` or `10001`, counts a docume
 An edit giving any other, a JSON string or a negative or fractional JSON number, gives a value no document can hold, which the check of each tree the edit writes refuses first: that refusal must say the size must be a non-negative safe whole number of minutes.
 Refused replacements and edits must leave the live text, its token and version, the stored version rows and every read's attributes unchanged; refused creations must leave no document.
 The ordinary build then reads every version the candidate stored, at its own version over the migrated store.
-It cannot create `size`, so each version read writes a size the candidate stored as `size="<n>"` in the stored form `size="<n>m"`, and the version read, `/api/v2`'s version read and the daemon's plan read give the same number `<n>`.
+It cannot create `size`, so each version read writes a size the candidate stored as `size="<n>"` in the stored form `size="<n>m"`, and the version read and the daemon's plan read give the same number `<n>`.
 
 `c-size-plan` creates a separate plan with `size="45"`, registers version 1, opens its gate and holds the implementer working without completing it.
 It publishes version 2, changing only the task's size to 90 through the edit route, and registers it through the daemon's HTTP route.

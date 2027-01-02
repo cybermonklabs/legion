@@ -23,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
+const methodInStoredReportDigests = http.MethodPut
+
 func reportSubmissionDigest(r *http.Request) ([]byte, error) {
 	raw := core.V2BodyBytes(r)
 	contentType := strings.TrimSpace(r.Header.Get("Content-Type"))
@@ -31,7 +33,7 @@ func reportSubmissionDigest(r *http.Request) ([]byte, error) {
 		contentType = mime.FormatMediaType(mediaType, parameters)
 	}
 	fields, err := json.Marshal([]any{
-		r.Method, r.PathValue("key"), r.PathValue("run"), r.URL.Query().Encode(), contentType, r.Header.Values(contracts.GoingRunHeader),
+		methodInStoredReportDigests, r.PathValue("key"), r.PathValue("run"), r.URL.Query().Encode(), contentType, r.Header.Values(contracts.GoingRunHeader),
 	})
 	if err != nil {
 		return nil, err
@@ -143,7 +145,7 @@ func (s *Server) rememberPendingRunReport(write runReportWrite, refusal *apicode
 		if err := store.AsOwner(ctx, w.tx, store.OwnerMaintainsRequestKeys, func(tx pgx.Tx) (err error) {
 			held, err = store.ExecLockWaitTag(ctx, tx, `select 1 from request_keys
 				where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
-				and not exists (select from workflow_run_report_refusals where key_owner = $1 and request_key = $2)
+				and not exists (select from workflow_run_report_answers where key_owner = $1 and request_key = $2 and receipt_id is null)
 				for update`, claim.Login, claim.Key, claim.Attempt, claim.CreatedAt)
 			return err
 		}); err != nil || held.RowsAffected() == 0 {

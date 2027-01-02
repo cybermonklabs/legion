@@ -43,7 +43,7 @@ function issueLine(issue: FinishedIssue): string {
   const plan: PlanRecord | null | undefined = issue.plan;
   const ratings: readonly PlanRating[] | null | undefined = issue.ratings;
   const seconds: number | null | undefined = issue.duration_seconds;
-  const failed: number | undefined = issue.failed_steps;
+  const failed: number | undefined = issue.failures;
   return [
     issue.issue,
     "closed",

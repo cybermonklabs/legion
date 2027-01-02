@@ -76,8 +76,8 @@ func PresentQueueArguments(t testing.TB, ctx context.Context, served *api.Server
 	if err != nil {
 		t.Fatalf("read whether the meaning vector fill is done: %v", err)
 	}
-	arms := searchkit.MeaningQueueArmsForTest(parameters, (*api.ServerDepsForTest(served)).MeaningVectorArms && filled)
-	if len(arms) == 0 {
+	arms := searchkit.MeaningQueueArmsForTest(parameters, (*api.ServerDepsForTest(served)).MeaningVectorArms)
+	if !filled || len(arms) == 0 {
 		return arguments
 	}
 	queue := searchkit.ServerNewMeaningQueueForTest(served.Server, parameters, arms, searchkit.MeaningVectorReadProjectsForTest(parameters),

@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  `events.issue_stage_figures` (and `events.issue_stage_figures_public`, and the Legion board's
+  `telemetry.stages`) counts time that several visits of one stage share once. `minutes` is the
+  union of the stage's ended visits, and `repeat_minutes` is what the repeat visits add to the
+  first, where both added up each visit's length: visits of minutes 0 to 10, 5 to 15, 7 to 8 and
+  15 to 25 gave 31 and 21, and give 25 and 15. Migration `20270102070000_stage_figures_union`,
+  which Dispatch applies at boot, makes the view again with the same columns; no stored row
+  changes.
+time: 2027-01-02T09:35:00Z
+custom:
+  Issue: INFRA-979

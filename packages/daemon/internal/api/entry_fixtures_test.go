@@ -802,11 +802,13 @@ func requestRecordsOfBuild(t *testing.T) []requestShape {
 func servedRecordsAt(contract int, served map[shapeKey]answerShape, walked map[string][]string, answers []Answer, fields []EnumeratedField) contractRecords {
 	at := contractRecords{Contract: contract, Records: []contractShape{}, Answers: answers, EnumeratedFields: fields,
 		Requests: requestShapesAt(walked, AcceptedByName(), contract)}
-	for _, record := range shapeRecords(served, EnumeratedFields()) {
-		if record.Contract == contract {
-			at.Records = append(at.Records, record)
+	atContract := map[shapeKey]answerShape{}
+	for key, shape := range served {
+		if key.contract == contract {
+			atContract[key] = shape
 		}
 	}
+	at.Records = append(at.Records, shapeRecords(atContract, EnumeratedFields())...)
 	return at
 }
 
@@ -834,9 +836,7 @@ func TestEntryFixtures(t *testing.T) {
 		}
 		return
 	}
-	writes := func(entry NumberedEntry, present bool) bool {
-		return (*updateGolden && !present) || strconv.Itoa(entry.ID) == *updateEntry
-	}
+	writes := entryFixtureWrites(*updateGolden, *updateEntry)
 	if *updateEntry != "" && !slices.ContainsFunc(entries, func(entry NumberedEntry) bool { return strconv.Itoa(entry.ID) == *updateEntry }) {
 		t.Fatalf("-update-entry=%s names no entry this package registers", *updateEntry)
 	}
@@ -849,34 +849,20 @@ func TestEntryFixtures(t *testing.T) {
 	served := servedShapes(t)
 	walked := walkedRequests(t)
 	requests := requestsOfEntries(t, entries)
-	if err := writeEntryFixtures(t, entries, registeredEntries, lastNumberedRecords(t), served, walked, requests, writes); err != nil {
+	if err := writeEntryFixtures(t, packageEntryFixtures, packageEntryFixtures, entries, registeredEntries, lastNumberedRecords(t), served, walked, requests, writes); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func historicalCloseWaitChanges(t *testing.T, name string, changes []answerChange, later []NumberedEntry) []answerChange {
-	t.Helper()
-	retired := map[AnswerID]bool{}
-	removed := map[answerKeyPath]bool{}
-	for _, entry := range later {
-		fixture, _, _ := readEntryFixture(t, entryFixturePath(packageEntryFixtures, entry))
-		for _, change := range fixture.Answers {
-			if change.Change == changeRemove {
-				retired[change.Answer] = true
-			}
-			for _, path := range change.RemoveKeyPaths {
-				removed[answerKeyPath{answer: change.Answer, path: path}] = true
-			}
-		}
+func entryFixtureWrites(all bool, id string) func(NumberedEntry, bool) bool {
+	return func(entry NumberedEntry, present bool) bool {
+		return (all && !present) || strconv.Itoa(entry.ID) == id
 	}
+}
+
+func historicalCloseWaitChanges(name string, changes []answerChange) []answerChange {
 	kept := changes[:0]
 	for _, change := range changes {
-		if change.Change == changeRemove && retired[change.Answer] {
-			continue
-		}
-		change.RemoveKeyPaths = slices.DeleteFunc(change.RemoveKeyPaths, func(path string) bool {
-			return removed[answerKeyPath{answer: change.Answer, path: path}]
-		})
 		if path := closeWaitPath(change.Answer); path != "" {
 			if name == closeWaitInFlightEntry {
 				change.AddKeyPaths = sortedWithPath(change.AddKeyPaths, path)
@@ -900,7 +886,7 @@ func sortedWithPath(paths []string, path string) []string {
 	return paths
 }
 
-func writeEntryFixtures(t *testing.T, entries []NumberedEntry, registered []contractEntry, base contractRecords,
+func writeEntryFixtures(t *testing.T, from, into string, entries []NumberedEntry, registered []contractEntry, base contractRecords,
 	served map[shapeKey]answerShape, walked map[string][]string, requests map[int][]routeChange, writes func(NumberedEntry, bool) bool) error {
 	t.Helper()
 	byID := map[int]contractEntry{}
@@ -914,17 +900,39 @@ func writeEntryFixtures(t *testing.T, entries []NumberedEntry, registered []cont
 		path string
 		data []byte
 	}
+	fixtures, committed := make([]entryFixture, len(entries)), make([]bool, len(entries))
+	for i, entry := range entries {
+		path := entryFixturePath(from, entry)
+		fixtures[i], _, committed[i] = readEntryFixture(t, path)
+		if !committed[i] && !writes(entry, false) {
+			return fmt.Errorf("entry %d_%s has no fixture %s, and -update-entry writes only the entry it names: run `go test ./internal/api -update` first", entry.ID, entry.Slug, path)
+		}
+	}
 	for i, entry := range entries {
 		name := fmt.Sprintf("%d_%s", entry.ID, entry.Slug)
-		path := entryFixturePath(packageEntryFixtures, entry)
+		path := entryFixturePath(from, entry)
 		ahead, ids = append(ahead, byID[entry.ID]), append(ids, entry.ID)
-		fixture, _, present := readEntryFixture(t, path)
+		fixture, present := fixtures[i], committed[i]
 		if writes(entry, present) {
 			upTo, err := buildContractRegistry(ahead, stampOf(ids...))
 			if err != nil {
 				return fmt.Errorf("build the registry of the entries up to %s: %v", name, err)
 			}
+			missing, kept := slices.Index(committed[i+1:], false), slices.Index(committed[i+1:], true)
+			switch {
+			case missing >= 0 && present:
+				return fmt.Errorf("entry %s has a committed fixture, and %s after it has none, so what that entry removes would be written into %s: write the missing fixtures first with `go test ./internal/api -update`, then write this entry again with -update-entry=%d",
+					name, entryFixturePath(from, entries[i+1+missing]), name, entry.ID)
+			case missing >= 0 && kept >= 0:
+				return fmt.Errorf("entry %s comes before %s, which has no fixture, and %s, which has one. An entry is written from the committed fixtures after it when every entry after it has one, and from what this build serves when none has: this build cannot tell what an entry without a fixture removes from what the entries before it remove. Restore the committed fixture of every entry that had one, or give each new entry an id after every entry with a fixture (scripts/daemon-contract-entry.sh)",
+					name, entryFixturePath(from, entries[i+1+missing]), entryFixturePath(from, entries[i+1+kept]))
+			}
 			at := servedRecordsAt(entry.Number, served, walked, upTo.answers, upTo.enumeratedFields)
+			at.Records, err = heldUntilRemovedAhead(before.Records, at.Records,
+				numberedFixture{name: name, number: entry.Number, fixture: fixture}, present, fixtures[i+1:])
+			if err != nil {
+				return err
+			}
 			changes, given := requests[entry.ID]
 			switch {
 			case given:
@@ -941,14 +949,12 @@ func writeEntryFixtures(t *testing.T, entries []NumberedEntry, registered []cont
 				return fmt.Errorf("entry %s: %v", name, err)
 			}
 			if name == closeWaitInFlightEntry || name == closeWaitLegacyRemovalEntry {
-				fixture.Answers = historicalCloseWaitChanges(t, name, fixture.Answers, entries[i+1:])
+				fixture.Answers = historicalCloseWaitChanges(name, fixture.Answers)
 			}
 			pending = append(pending, struct {
 				path string
 				data []byte
-			}{path, encodedEntryFixture(t, fixture)})
-		} else if !present {
-			return fmt.Errorf("entry %s has no fixture %s, and -update-entry writes one entry after it: run `go test ./internal/api -update` first", name, path)
+			}{entryFixturePath(into, entry), encodedEntryFixture(t, fixture)})
 		}
 		composed, err := composeEntries(before, []numberedFixture{{name: name, number: entry.Number, fixture: fixture}})
 		if err != nil {
@@ -965,6 +971,125 @@ func writeEntryFixtures(t *testing.T, entries []NumberedEntry, registered []cont
 		}
 	}
 	return nil
+}
+
+func heldUntilRemovedAhead(before, served []contractShape, entry numberedFixture, committed bool, ahead []entryFixture) ([]contractShape, error) {
+	if len(ahead) == 0 {
+		return served, nil
+	}
+	firstAnswerChange := map[AnswerID]string{}
+	removedFirst := map[AnswerID][]string{}
+	noBodyBefore := map[AnswerID]bool{}
+	removedValues := map[AnswerID]map[string][]string{}
+	seenPaths := map[answerKeyPath]bool{}
+	type answerValue struct {
+		answerKeyPath
+		value string
+	}
+	seenValues := map[answerValue]bool{}
+	for _, later := range ahead {
+		for _, change := range later.Answers {
+			switch {
+			case firstAnswerChange[change.Answer] != "":
+			case change.Change != "":
+				firstAnswerChange[change.Answer] = change.Change
+			default:
+				if _, known := noBodyBefore[change.Answer]; !known && change.NoBody != nil {
+					noBodyBefore[change.Answer] = !*change.NoBody
+				}
+				for _, path := range change.RemoveKeyPaths {
+					if key := (answerKeyPath{answer: change.Answer, path: path}); !seenPaths[key] {
+						seenPaths[key] = true
+						removedFirst[change.Answer] = append(removedFirst[change.Answer], path)
+					}
+				}
+				for _, path := range change.AddKeyPaths {
+					seenPaths[answerKeyPath{answer: change.Answer, path: path}] = true
+				}
+				for path, values := range change.RemoveValues {
+					for _, value := range values {
+						key := answerValue{answerKeyPath{answer: change.Answer, path: path}, value}
+						if seenValues[key] {
+							continue
+						}
+						seenValues[key] = true
+						if removedValues[change.Answer] == nil {
+							removedValues[change.Answer] = map[string][]string{}
+						}
+						removedValues[change.Answer][path] = append(removedValues[change.Answer][path], value)
+					}
+				}
+				for path, values := range change.AddValues {
+					for _, value := range values {
+						seenValues[answerValue{answerKeyPath{answer: change.Answer, path: path}, value}] = true
+					}
+				}
+			}
+		}
+	}
+	if !committed {
+		for _, answer := range slices.Sorted(maps.Keys(firstAnswerChange)) {
+			if firstAnswerChange[answer] == changeRemove {
+				return nil, fmt.Errorf("entry %s has no committed fixture, and a later entry retires the %s answer, so this build cannot tell what %s changed of that answer: "+
+					"restore its committed fixture if it had one and write it again with -update-entry=<id>, or give a new entry an id after every entry with a fixture (scripts/daemon-contract-entry.sh)",
+					entry.name, answer, entry.name)
+			}
+		}
+	}
+	records := slices.DeleteFunc(slices.Clone(served), func(record contractShape) bool {
+		return firstAnswerChange[record.Answer] == changeAdd
+	})
+	var retired contractRecords
+	for _, record := range before {
+		if firstAnswerChange[record.Answer] == changeRemove {
+			retired.Records = append(retired.Records, record)
+		}
+	}
+	var changes []answerChange
+	for _, change := range entry.fixture.Answers {
+		if firstAnswerChange[change.Answer] == changeRemove {
+			changes = append(changes, change)
+		}
+	}
+	if len(retired.Records) > 0 || len(changes) > 0 {
+		entry.fixture = entryFixture{Answers: changes}
+		composed, err := composeEntries(retired, []numberedFixture{entry})
+		if err != nil {
+			return nil, err
+		}
+		for _, record := range composed[0].Records {
+			at := slices.IndexFunc(records, func(held contractShape) bool { return held.Answer == record.Answer })
+			if at >= 0 {
+				records[at] = record
+			} else {
+				records = append(records, record)
+			}
+		}
+	}
+	for at, record := range records {
+		if noBody, known := noBodyBefore[record.Answer]; known {
+			records[at].NoBody = noBody
+		}
+		restored := slices.DeleteFunc(slices.Clone(removedFirst[record.Answer]), func(path string) bool {
+			return slices.Contains(record.KeyPaths, path)
+		})
+		if len(restored) > 0 {
+			paths := slices.Concat(record.KeyPaths, restored)
+			slices.Sort(paths)
+			records[at].KeyPaths = paths
+		}
+		if values := removedValues[record.Answer]; len(values) > 0 {
+			domains := make(map[string][]string, len(record.Domains)+len(values))
+			maps.Copy(domains, record.Domains)
+			for path, removed := range values {
+				admitted := slices.Concat(domains[path], removed)
+				slices.Sort(admitted)
+				domains[path] = slices.Compact(admitted)
+			}
+			records[at].Domains = domains
+		}
+	}
+	return records, nil
 }
 
 func requestsOfEntries(t *testing.T, entries []NumberedEntry) map[int][]routeChange {
