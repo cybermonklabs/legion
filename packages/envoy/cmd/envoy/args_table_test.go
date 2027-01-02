@@ -399,3 +399,59 @@ func helpListsNoRetiredWord(t *testing.T, c argsCall) {
 		}
 	}
 }
+
+var secretWord = regexp.MustCompile(`(?i)(^|[^a-z])(token|password|secret|seed|bearer|credential)s?([^a-z]|$)`)
+
+var secretName = regexp.MustCompile(`(^|-)(token|password|secret|seed|bearer|credential)$`)
+
+// TestNoFlagTakesASecret is row E9 of cases13-E (parent R4, parent line 92): no flag of envoy help
+// --json is named, or ends in, token, password, secret, seed, bearer or credential, and no flag's
+// description says that it takes one. The control plants --token on session send.
+func TestNoFlagTakesASecret(t *testing.T) {
+	t.Parallel()
+	bin := cmdtest.Build(t, "envoy", "testhooks")
+	rig := newArgsRig(t, true)
+	c := runArgs(t, bin, rig.env, "help", "--json")
+	if c.exit != 0 {
+		t.Fatalf("help --json: exit %d\nstderr:\n%s", c.exit, c.stderr)
+	}
+	found, flags := secretFlags(t, c.stdout)
+	if flags == 0 {
+		t.Fatalf("help --json lists no flag: UNKNOWN\n%s", c.stdout)
+	}
+	for _, flag := range found {
+		t.Errorf("the flag %s takes a secret", flag)
+	}
+	t.Logf("%d flags of help --json read", flags)
+	planted := `{"commands":[{"path":["session","send"],"flags":[{"name":"message","description":"The message text."},{"name":"token","description":"A value."},{"name":"auth","description":"The bearer to send."}]}]}`
+	if found, _ := secretFlags(t, planted); !slices.Equal(found, []string{"envoy session send --token", "envoy session send --auth"}) {
+		t.Errorf("the control found %q, want the planted --token and --auth", found)
+	}
+}
+
+func secretFlags(t *testing.T, catalogueJSON string) ([]string, int) {
+	t.Helper()
+	var catalogue struct {
+		Commands []struct {
+			Path  []string `json:"path"`
+			Flags []struct {
+				Name        string `json:"name"`
+				Description string `json:"description"`
+			} `json:"flags"`
+		} `json:"commands"`
+	}
+	if err := json.Unmarshal([]byte(catalogueJSON), &catalogue); err != nil {
+		t.Fatalf("help --json: %v", err)
+	}
+	var found []string
+	flags := 0
+	for _, command := range catalogue.Commands {
+		for _, flag := range command.Flags {
+			flags++
+			if secretName.MatchString(flag.Name) || secretWord.MatchString(flag.Description) {
+				found = append(found, "envoy "+strings.Join(command.Path, " ")+" --"+flag.Name)
+			}
+		}
+	}
+	return found, flags
+}
