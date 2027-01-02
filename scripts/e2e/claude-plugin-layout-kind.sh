@@ -81,7 +81,7 @@ trap cleanup EXIT
 
 begin prerequisites
 [ "$(uname -m)" = x86_64 ] || fail "this proof needs amd64"
-for tool in docker go git bun openssl jq kubectl curl zstd tar sha256sum sha512sum timeout; do
+for tool in docker go git openssl jq kubectl curl zstd tar sha256sum sha512sum timeout; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
 [[ $(tar --help 2>/dev/null) == *--zstd* ]] || fail "this tar needs --zstd"
