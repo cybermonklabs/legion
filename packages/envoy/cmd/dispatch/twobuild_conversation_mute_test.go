@@ -7,11 +7,17 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"regexp"
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
+
+const conversationsKeepMuteVersion = 20270102091505
+
+var replyClearsDismissal = regexp.MustCompile(`(?s)create or replace function user_agent_comment_thread_dismissed_clear\(\).*?\n\$\$;`)
 
 func startMuteBuilds(t *testing.T) *conversationsOfAda {
 	t.Helper()
@@ -126,4 +132,58 @@ func TestAMutedConversationStaysDismissedAndReadOnBothBuilds(t *testing.T) {
 	}
 	stop(t, c.older, c.newer)
 	c.requireNoDeadlocks("the mute of a conversation on both builds")
+}
+
+func restoreTheReplyRuleBeforeTheMute(t *testing.T, database *store.Store) {
+	t.Helper()
+	migrations, err := store.EmbeddedMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule := ""
+	for _, migration := range migrations {
+		if found := replyClearsDismissal.FindString(migration.SQL); found != "" && migration.Version < conversationsKeepMuteVersion {
+			rule = found
+		}
+	}
+	if rule == "" {
+		t.Fatalf("no embedded migration before %d defines user_agent_comment_thread_dismissed_clear(), so the control has no rule to restore", conversationsKeepMuteVersion)
+	}
+	if _, err := database.Pool.Exec(t.Context(), rule); err != nil {
+		t.Fatalf("restore the reply rule of the migrations before %d: %v", conversationsKeepMuteVersion, err)
+	}
+}
+
+// TestWithoutTheMuteRuleAReplyEndsTheMuteOnBothBuilds is the control of TestAMutedConversationStaysDismissedAndReadOnBothBuilds:
+// with the reply rule of the migrations before the mute, the first reply brings the muted conversation back on both builds.
+func TestWithoutTheMuteRuleAReplyEndsTheMuteOnBothBuilds(t *testing.T) {
+	t.Parallel()
+	c := startMuteBuilds(t)
+	restoreTheReplyRuleBeforeTheMute(t, c.builds.database)
+	const agent = "session-of-the-mute-control"
+	root, err := c.tryBegin(c.older, agent)
+	if err != nil || root == "" {
+		t.Fatalf("begin a conversation with %s: %q %v", agent, root, err)
+	}
+	c.awaitDelivered(t, root)
+	if err := c.tryReply(c.older, agent, root); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.tryMute(c.newer, c.listed(t, c.newer, "inbox", root), true); err != nil {
+		t.Fatal(err)
+	}
+	if !c.mutedOn(t, c.newer, root) {
+		t.Fatalf("the %s lists the conversation as not muted after the mute", c.builds.buildName(c.newer))
+	}
+	if err := c.tryReply(c.older, agent, root); err != nil {
+		t.Fatal(err)
+	}
+	want := conversationsShown{marks: map[string]conversationMarks{root: {unread: 1}}, counts: map[string]int{agent: 1}}
+	for _, server := range []*dispatchProcess{c.older, c.newer} {
+		if shown := c.shownBy(t, server); !reflect.DeepEqual(shown, want) {
+			t.Errorf("without the mute rule, after a reply to the muted conversation, the %s shows %v, want %v", c.builds.buildName(server), shown, want)
+		}
+	}
+	stop(t, c.older, c.newer)
+	c.requireNoDeadlocks("the control of the mute of a conversation on both builds")
 }
