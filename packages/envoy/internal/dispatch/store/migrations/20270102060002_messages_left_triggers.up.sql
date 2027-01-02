@@ -1,4 +1,4 @@
--- 20270102020002_messages_left_triggers.up.sql: the triggers that give a row its keys no longer name what only the read of
+-- 20270102060002_messages_left_triggers.up.sql: the triggers that give a row its keys no longer name what only the read of
 -- a message needed. While a trigger names message_id, the column cannot be dropped.
 -- The tables are locked at once or not at all, against writes alone. No row is read or written.
 set local lock_timeout = '500ms';

@@ -2010,7 +2010,7 @@ This version first runs on a database in `envoy-dispatch migrate` (step 2 below)
 
 **Run the release directly before this version first, on every database that holds messages.**
 That release makes a comment of each message, and the servers of this version drop the message tables.
-Where a message is stored, the migration `20270102020000_messages_left` refuses the database in three states, and changes nothing.
+Where a message is stored, the migration `20270102060000_messages_left` refuses the database in three states, and changes nothing.
 `migrate`, or the start of a server with the step off, then fails with `the rules that read messages stay, and nothing has changed`, the state, and what has to end first:
 
 - `the copy of the messages into comments has not ended`.
@@ -2690,7 +2690,7 @@ autoscaler whose target is at zero.
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
 allows, and otherwise fix the new version forward.
-Do not roll Dispatch back past `legion-envoy-v102.0.0` (`328134a6d864`), the rollback floor: an older build reads or writes columns of `events` that this version has removed.
+Do not roll Dispatch back past the release that first holds `1fa43df4aac7`, the rollback floor: an older build reads and writes the message tables, which this version drops.
 
 Dispatch can start against a
 schema newer than its own, so an older server that starts is no proof that it is allowed. Some

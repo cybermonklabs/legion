@@ -100,19 +100,20 @@ from public.comments where node_kind = 'comment';
 create temp table repeated_events as
   select *, row_number() over (order by id) as place, count(*) over () as among from public.events where type = 'issue.updated';
 select string_agg(quote_ident(attname), ', ' order by attnum) as event_columns,
-  string_agg(case attname when 'seq' then '(20000000 + (copy - 1) * held.among + held.place)::int' when 'created_at' then 'held.created_at - copy * interval ''1 minute'''
-    when 'published_at' then 'held.created_at - copy * interval ''1 minute''' else 'held.' || quote_ident(attname) end, ', ' order by attnum) as event_values
+  string_agg(case attname when 'seq' then '(20000000 + (copy - 1) * held.among + held.place)::int' when 'created_at' then 'held.created_at - copy * interval ''1 minute''' else 'held.' || quote_ident(attname) end, ', ' order by attnum) as event_values
 from pg_attribute where attrelid = 'public.events'::regclass and attnum > 0 and not attisdropped and attname <> 'id' and attgenerated = '' \gset
 select format('insert into public.events (%s) select %s from repeated_events held
   cross join generate_series(%s, %s) copy', :'event_columns', :'event_values', first, least(first + 999, wanted.copies))
 from (select ceil((:events - count(*))::numeric / greatest(count(*) filter (where type = 'issue.updated'), 1))::int as copies from public.events) wanted
 cross join lateral generate_series(1, wanted.copies, 1000) first \gexec
-update public.events set published_at = null where id in (select id from public.events where type like 'message.%' order by id desc limit :unpublished);
+insert into public.event_delivery_state (id, published_at)
+select id, created_at from public.events where id not in (select id from public.event_delivery_state);
+update public.event_delivery_state set published_at = null where id in (select id from public.events where type like 'message.%' order by id desc limit :unpublished);
 
 select format('alter table %s enable always trigger %I', of_table, name) from always_firing \gexec
 set session_replication_role = origin;
 vacuum (analyze) public.messages, public.message_deliveries, public.message_blocks, public.comments, public.comment_deliveries, public.comment_mentions, public.comment_blocks,
-  public.comment_block_texts, public.post_body_history, public.graph_nodes, public.events;
+  public.comment_block_texts, public.post_body_history, public.graph_nodes, public.events, public.event_delivery_state;
 
 \o
 select format('select %1$L as name, count(*) from public.%1$I', name) from (select name, place from sources union all values ('comment_block_texts', 100), ('graph_nodes', 101)) counted order by place \gexec
