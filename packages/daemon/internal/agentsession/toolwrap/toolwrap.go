@@ -254,7 +254,7 @@ func startHeld(spec *Spec) (*wrapped, error) {
 		if spec.User != nil {
 			cmd.SysProcAttr.Credential = &syscall.Credential{Uid: spec.User.UID, Gid: spec.User.GID, Groups: spec.User.Groups}
 		}
-		if err := startDroppingAmbient(cmd); err != nil {
+		if err := toolStart(spec.User)(cmd); err != nil {
 			return nil, err
 		}
 		if capture != nil {
@@ -301,6 +301,15 @@ func startHeld(spec *Spec) (*wrapped, error) {
 		return nil, err
 	}
 	return w, nil
+}
+
+// toolStart picks how toolwrap starts its tool process. As the init of a tool namespace with a
+// tool user, toolwrap holds capabilities there that the tool must not keep in any set.
+func toolStart(user *Identity) func(*exec.Cmd) error {
+	if user != nil && os.Getpid() == 1 {
+		return startDroppingInheritable
+	}
+	return startDroppingAmbient
 }
 
 func startWithDirectoryHandshake(dir string, fork func(string, *os.File) (*exec.Cmd, error), gate *os.File) (*exec.Cmd, error) {

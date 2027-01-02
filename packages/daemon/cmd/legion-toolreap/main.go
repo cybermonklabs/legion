@@ -17,7 +17,10 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/sjawhar/legion/daemon/internal/agentsession/reaper"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 )
 
 func main() {
@@ -32,6 +35,7 @@ func run(args []string) error {
 	socket := flags.String("socket", "", "the unix socket to capture for this generation")
 	generation := flags.Int64("generation", 0, "the executor generation this reaper serves")
 	idle := flags.Duration("idle", 2*time.Second, "how long to stay with no client and no live child")
+	toolIdentity := flags.String("tool-identity", "", "the executor's tool user as uid:gid:group,group, mapped into each tool namespace")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -41,12 +45,30 @@ func run(args []string) error {
 	if *generation <= 0 {
 		return errors.New("--generation needs a positive number")
 	}
+	var tool *toolwrap.Identity
+	if *toolIdentity != "" {
+		var err error
+		if tool, err = toolwrap.ParseIdentityFlag(*toolIdentity); err != nil {
+			return fmt.Errorf("--tool-identity: %w", err)
+		}
+		// The tool runs as another user inside a namespace where this reaper's user is mapped,
+		// so it must gain nothing from a set-user-ID file or from file capabilities. Every
+		// process this reaper forks inherits the flag.
+		if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
+			return fmt.Errorf("set no_new_privs: %w", err)
+		}
+	}
 
 	supervisor, err := reaper.Listen(*socket, *generation)
 	if err != nil {
 		return err
 	}
 	defer supervisor.Close()
+	if tool != nil {
+		if err := supervisor.MapToolUser(tool); err != nil {
+			return err
+		}
+	}
 
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)

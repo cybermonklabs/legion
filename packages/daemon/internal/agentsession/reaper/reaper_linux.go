@@ -160,6 +160,32 @@ type Supervisor struct {
 	// sealed closes admission: no new call may be launched into this generation after it, so
 	// the set of calls an emptiness reading covers is fixed before anything is counted.
 	sealed bool
+	// toolUser is the user the executor runs its tools as, set once before Serve. A namespaced
+	// launch maps it into the tool namespace; with none, that launch is as before.
+	toolUser *toolwrap.Identity
+}
+
+// MapToolUser makes each namespaced launch map tool, the executor's tool user, into its namespace
+// (toolwrap.NamespaceAttrsFor), so toolwrap can run the tool as that user inside it. It is called
+// once, before Serve; the launch request carries no identity, so a client cannot choose the map.
+func (s *Supervisor) MapToolUser(tool *toolwrap.Identity) error {
+	if _, err := toolwrap.NamespaceAttrsFor(tool); err != nil {
+		return fmt.Errorf("reaper: %w", err)
+	}
+	s.toolUser = tool
+	return nil
+}
+
+// launchAttrs are the only process attributes this reaper forks with: a session of its own, or
+// the approved tool namespace when the caller asked for that mode.
+func (s *Supervisor) launchAttrs(namespaced bool) (*syscall.SysProcAttr, error) {
+	if !namespaced {
+		// A session of its own, not merely a process group. The helper identifies its call's
+		// surviving group members by their session id, so a tool started with Setpgid alone
+		// leaves a group that cannot be verified from the exited record.
+		return &syscall.SysProcAttr{Setsid: true}, nil
+	}
+	return toolwrap.NamespaceAttrsFor(s.toolUser)
 }
 
 // logf writes the reaper's own failures where its operator can see them. A reaper that cannot
@@ -561,6 +587,10 @@ func (s *Supervisor) startWithEnv(id uuid.UUID, argv []string, dir string, env [
 	if err := unix.Faccessat(int(program.Fd()), "", unix.X_OK, unix.AT_EMPTY_PATH|unix.AT_EACCESS); err != nil {
 		return Child{}, fmt.Errorf("%w: %s: %w", ErrNoProgram, argv[0], err)
 	}
+	attrs, err := s.launchAttrs(namespaced)
+	if err != nil {
+		return Child{}, fmt.Errorf("reaper: %w", err)
+	}
 	s.mu.Lock()
 	at, held := s.attempts[id]
 	switch {
@@ -599,14 +629,7 @@ func (s *Supervisor) startWithEnv(id uuid.UUID, argv []string, dir string, env [
 	// The only attributes this reaper applies are its own: a process group of its own always,
 	// and the one approved namespace set when the caller asked for that mode. A caller never
 	// supplies attributes, so it cannot ask this reaper to fork with any of its choosing.
-	if namespaced {
-		cmd.SysProcAttr = toolwrap.NamespaceAttrs()
-	} else {
-		// A session of its own, not merely a process group. The helper identifies its call's
-		// surviving group members by their session id, so a tool started with Setpgid alone
-		// leaves a group that cannot be verified from the exited record.
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	}
+	cmd.SysProcAttr = attrs
 	// The tool is cloned straight into a leaf of its own under the session's instance, never
 	// moved into one afterwards: a process written to cgroup.procs after it exists has already
 	// had a window in which it could fork outside the group, and a descendant made in that

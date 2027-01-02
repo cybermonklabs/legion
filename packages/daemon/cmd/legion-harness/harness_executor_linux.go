@@ -50,7 +50,7 @@ func (f *executorFlags) register(cmd *cobra.Command) {
 
 // config is the executor's setting from these flags. The executor itself reads what only it may
 // know, its record directory's identity, its host and its evidence, when it is prepared.
-func (f executorFlags) config(log *sessionlog.PG, id, token, cgroupRoot string, identity *toolwrap.Identity, logger *slog.Logger, activity func(int)) (executor.Config, error) {
+func (f executorFlags) config(log executor.Log, id, token, cgroupRoot string, identity *toolwrap.Identity, logger *slog.Logger, activity func(int)) (executor.Config, error) {
 	registry, err := tools.NewRegistry()
 	if err != nil {
 		return executor.Config{}, err
@@ -138,27 +138,63 @@ func newHarnessExecutorCommand(_, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "executor",
 		Short: "run the tools of the harness's sessions beside a workspace, for drivers in other processes",
-		Long:  "Run workspace tools for drivers on this host. Each tool starts in its session's recorded directory; an unusable directory is refused. The registration expires unless this process renews it.",
+		Long:  "Run workspace tools for drivers on this host. Each tool starts in its session's recorded directory; an unusable directory is refused. The registration expires unless this process renews it. With --harness-address it is an issue pod's executor: it reaches the central harness over TLS 1.3 and writes no database.",
 		Args:  cli.NoArguments,
 	}
 	var dsnFile, id, listen, tokenFile, url string
 	var ef executorFlags
+	var pf podFlags
 	cmd.Flags().StringVar(&dsnFile, "postgres-dsn-file", "", "the file holding the DSN of the harness's own Postgres database")
 	cmd.Flags().StringVar(&id, "executor-id", "", "the id drivers find this executor by, which workspaces name")
 	cmd.Flags().StringVar(&listen, "executor-listen", "", "serve the executor protocol on this loopback address (127.0.0.1:<port>)")
 	cmd.Flags().StringVar(&tokenFile, "executor-token-file", "", "the file holding the bearer token a driver sends")
 	cmd.Flags().StringVar(&url, "executor-url", "", "the URL drivers reach this executor at; http://<the address it listens on> when empty")
 	ef.register(cmd)
+	pf.register(cmd)
 	registerHarnessConfig(cmd, nil, nil)
+	cmd.AddCommand(newExecutorTerminationEvidenceCommand(stderr))
 	cmd.RunE = cli.Runs(func(ctx context.Context, _ []string) int {
 		logger := slog.New(slog.NewTextHandler(stderr, nil))
-		if err := runHarnessExecutor(ctx, dsnFile, id, listen, tokenFile, url, ef, logger); err != nil && ctx.Err() == nil {
+		err := runExecutorCommand(ctx, cmd, pf, ef, map[string]string{
+			"postgres-dsn-file": dsnFile, "executor-id": id, "executor-listen": listen, "executor-token-file": tokenFile, "executor-url": url,
+		}, logger)
+		if err != nil && ctx.Err() == nil {
 			fmt.Fprintf(stderr, "legion-harness executor: %v\n", err)
 			return 1
 		}
 		return 0
 	})
 	return cmd
+}
+
+// runExecutorCommand runs the executor in the mode its flags choose. An issue pod's executor makes
+// itself not dumpable before anything else, so no credential it opens later can be read through
+// /proc by another process of the pod.
+func runExecutorCommand(ctx context.Context, cmd *cobra.Command, pf podFlags, ef executorFlags, host map[string]string, logger *slog.Logger) error {
+	if pf.harnessAddress != "" {
+		if err := notDumpable(); err != nil {
+			return err
+		}
+	}
+	if err := checkExecutorMode(cmd, pf, ef, host); err != nil {
+		return err
+	}
+	if pf.harnessAddress == "" {
+		return runHarnessExecutor(ctx, host["postgres-dsn-file"], host["executor-id"], host["executor-listen"], host["executor-token-file"], host["executor-url"], ef, logger)
+	}
+	setup, err := settlePod(pf, ef, os.Getenv)
+	if err != nil {
+		return err
+	}
+	if setup.identity, err = ef.toolIdentity(); err != nil {
+		return err
+	}
+	stopTracing, err := startTracing(ctx, "executor")
+	if err != nil {
+		return err
+	}
+	defer stopTracing()
+	return runPodExecutor(ctx, setup, logger)
 }
 
 func runHarnessExecutor(ctx context.Context, dsnFile, id, listen, tokenFile, url string, ef executorFlags, logger *slog.Logger) error {

@@ -79,7 +79,11 @@ func (e *Executor) startReaper(session uuid.UUID, generation int64, instance uin
 			return nil, nil, fmt.Errorf("executor: remove the stale reaper socket: %w", err)
 		}
 	}
-	cmd := exec.Command(path, "--socket", socket, "--generation", strconv.FormatInt(generation, 10))
+	var tool *toolwrap.Identity
+	if e.namespaced {
+		tool = e.cfg.User
+	}
+	cmd := exec.Command(path, reaperArgs(socket, generation, tool)...)
 	cmd.Env = []string{}
 	cmd.Dir = dir
 	if err := cmd.Start(); err != nil {
@@ -135,7 +139,15 @@ func (e *Executor) launchToolwrap(gen *generation, attempt uuid.UUID, argv []str
 	return gen.launcher.Launch(attempt, argv, dir, stdio, namespaced)
 }
 
-var _ = toolwrap.ModeNamespace
+// reaperArgs is the reaper's command line. A tool user is passed only for a namespaced executor,
+// so the reaper maps it into each tool namespace; the launch requests never carry it.
+func reaperArgs(socket string, generation int64, tool *toolwrap.Identity) []string {
+	args := []string{"--socket", socket, "--generation", strconv.FormatInt(generation, 10)}
+	if tool != nil {
+		args = append(args, "--tool-identity", tool.Flag())
+	}
+	return args
+}
 
 // socketPath is a short path for this generation's socket. A unix socket address holds about 108
 // bytes, which a record directory under a long root exceeds on its own, so the socket cannot

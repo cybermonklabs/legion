@@ -110,14 +110,18 @@ type Config struct {
 	Reaper               string
 	User                 *toolwrap.Identity
 	EnableToolNamespaces bool
-	Resolve              command.Resolver
-	Log                  Log
-	Start                procgroup.Starter
-	Grace                time.Duration
-	Poll                 time.Duration
-	FollowGiveUp         time.Duration
-	Logf                 func(format string, args ...any)
-	Activity             func(delta int)
+	// ToolUserNamespaces lets EnableToolNamespaces hold with a separate User: each tool namespace
+	// maps the tool user and its groups, so toolwrap runs the tool as that user inside it. Only
+	// an issue pod's executor sets it; elsewhere a separate User keeps process-group cleanup.
+	ToolUserNamespaces bool
+	Resolve            command.Resolver
+	Log                Log
+	Start              procgroup.Starter
+	Grace              time.Duration
+	Poll               time.Duration
+	FollowGiveUp       time.Duration
+	Logf               func(format string, args ...any)
+	Activity           func(delta int)
 }
 
 var _ command.Commander = (*Executor)(nil)
@@ -280,14 +284,9 @@ func newWithLocks(cfg *Config, locks []lockedDirectory) (*Executor, error) {
 		generations: map[uuid.UUID]*sessionState{},
 	}
 	if cfg.EnableToolNamespaces {
-		var err error
-		if cfg.User != nil {
-			err = errors.New("a separate Unix tool user is configured")
-		} else {
-			probe, stop := context.WithTimeout(ctx, 3*time.Second)
-			err = toolwrap.CheckNamespace(probe, cfg.Toolwrap)
-			stop()
-		}
+		probe, stop := context.WithTimeout(ctx, 3*time.Second)
+		err := checkToolNamespaces(probe, cfg, toolwrap.CheckNamespaceFor)
+		stop()
 		if err == nil {
 			e.namespaced = true
 		} else {
@@ -301,6 +300,15 @@ func newWithLocks(cfg *Config, locks []lockedDirectory) (*Executor, error) {
 	}
 	e.followSessionEnds()
 	return e, nil
+}
+
+// checkToolNamespaces decides whether tools may run in namespaces of their own, by the probe
+// check. A separate tool user needs ToolUserNamespaces, and the probe then runs as that user.
+func checkToolNamespaces(ctx context.Context, cfg *Config, check func(context.Context, string, *toolwrap.Identity) error) error {
+	if cfg.User != nil && !cfg.ToolUserNamespaces {
+		return errors.New("a separate Unix tool user is configured")
+	}
+	return check(ctx, cfg.Toolwrap, cfg.User)
 }
 
 func (e *Executor) claimNamespaceNotice(sid uuid.UUID) bool {

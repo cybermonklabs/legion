@@ -1,0 +1,11 @@
+kind: Added
+body: >-
+  An issue pod's executor runs each tool in a user, mount and PID namespace of its own although
+  the tool runs as a separate user: the namespace maps the tool user, its primary group and each
+  supplementary group to themselves, and the startup probe proves the switch to that user and a
+  stop across users before any call relies on them. `legion-toolreap --tool-identity` maps the
+  user and sets no_new_privs on the reaper; the tool keeps no capability in any set. Other
+  executors with a separate tool user keep process-group cleanup, as before.
+time: 2027-01-02T12:33:51Z
+custom:
+  Issue: INFRA-9156

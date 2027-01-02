@@ -10,11 +10,35 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/legion/daemon/internal/agentsession/driver"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/tunnel"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
+
+// executorLease is the part of a log that keeps an executor's registration alive and tells it the
+// tool stops its incarnation owes: the harness's database, or the harness itself over a pod's log
+// link.
+type executorLease interface {
+	RenewExecutor(ctx context.Context, id string, incarnation uuid.UUID) error
+	ExecutorStops(ctx context.Context, id string, incarnation uuid.UUID) ([]sessionlog.ExecutorStop, error)
+	FinishExecutorStop(ctx context.Context, reporter sessionlog.ExecutorCredential, stop sessionlog.ExecutorStop) error
+}
+
+var (
+	_ executorLease = (*sessionlog.PG)(nil)
+	_ executorLease = (*tunnel.LogClient)(nil)
+)
+
+// registrationGone reports an answer that says the registration no longer exists: the database's
+// own error, or the harness's refusal of the incarnation over a pod's link.
+func registrationGone(err error) bool {
+	var refusal *tunnel.Refusal
+	return errors.Is(err, sessionlog.ErrNoExecutor) || errors.As(err, &refusal) && refusal.Code == tunnel.CodeIncarnation
+}
 
 type executorRegistration struct {
 	url    string
@@ -62,7 +86,7 @@ func startExecutor(ctx context.Context, log *sessionlog.PG, cfg executor.Config,
 	return ex, registration, nil
 }
 
-func serveExecutor(ctx context.Context, log *sessionlog.PG, ex *executor.Executor, ln net.Listener, url string, credential sessionlog.ExecutorCredential, logger *slog.Logger) (executorRegistration, error) {
+func serveExecutor(ctx context.Context, log executorLease, ex *executor.Executor, ln net.Listener, url string, credential sessionlog.ExecutorCredential, logger *slog.Logger) (executorRegistration, error) {
 	id, incarnation, token := credential.ExecutorID, credential.Incarnation, credential.Token
 	handler, err := command.Handler(ex, token)
 	if err != nil {
@@ -79,55 +103,13 @@ func serveExecutor(ctx context.Context, log *sessionlog.PG, ex *executor.Executo
 		}
 	}()
 	lifetime, finish := context.WithCancel(ctx)
-	renewed := make(chan struct{})
-	go func() {
-		defer close(renewed)
-		const interval = sessionlog.ExecutorLease / 6
-		tick := time.NewTicker(interval)
-		defer tick.Stop()
-		last := time.Now()
-		for {
-			select {
-			case <-lifetime.Done():
-				return
-			case <-tick.C:
-				start := time.Now()
-				attempt, cancel := context.WithTimeout(lifetime, interval)
-				err := log.RenewExecutor(attempt, id, incarnation)
-				cancel()
-				if err == nil {
-					last = start
-				} else if errors.Is(err, sessionlog.ErrNoExecutor) || time.Since(last) >= sessionlog.ExecutorLease-interval {
-					failed <- fmt.Errorf("executor %s lost its registration: %w", id, err)
-					return
-				} else if lifetime.Err() == nil {
-					logger.Warn("executor registration renewal failed; retrying", "id", id, "error", err)
-				}
-			}
-		}
-	}()
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		client := command.NewClient("http://"+ln.Addr().String(), token, nil)
-		tick := time.NewTicker(sessionlog.ExecutorLease / 6)
-		defer tick.Stop()
-		for lifetime.Err() == nil {
-			stopExecutorCalls(lifetime, log, client, sessionlog.ExecutorCredential{ExecutorID: id, Incarnation: incarnation, Token: token}, logger)
-			select {
-			case <-lifetime.Done():
-				return
-			case <-tick.C:
-			}
-		}
-	}()
+	kept := keepRegistration(lifetime, log, ex, credential, failed, logger)
 	return executorRegistration{url: url, failed: failed, stop: func() {
 		finish()
 		if ex.Err() != nil {
 			unused.close()
 		}
-		<-renewed
-		<-stopped
+		<-kept
 		bound, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		if err := srv.Shutdown(bound); err != nil {
@@ -136,9 +118,60 @@ func serveExecutor(ctx context.Context, log *sessionlog.PG, ex *executor.Executo
 	}}, nil
 }
 
+// keepRegistration renews the registration every sixth of a lease and ends each tool call its
+// incarnation owes a stop for, until ctx ends; the returned channel closes when both loops have
+// returned. It sends failed the registration's loss once.
+func keepRegistration(ctx context.Context, log executorLease, ex command.Commander, credential sessionlog.ExecutorCredential, failed chan<- error, logger *slog.Logger) <-chan struct{} {
+	id, incarnation := credential.ExecutorID, credential.Incarnation
+	var loops sync.WaitGroup
+	loops.Go(func() {
+		const interval = sessionlog.ExecutorLease / 6
+		tick := time.NewTicker(interval)
+		defer tick.Stop()
+		last := time.Now()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				start := time.Now()
+				attempt, cancel := context.WithTimeout(ctx, interval)
+				err := log.RenewExecutor(attempt, id, incarnation)
+				cancel()
+				if err == nil {
+					last = start
+				} else if registrationGone(err) || time.Since(last) >= sessionlog.ExecutorLease-interval {
+					failed <- fmt.Errorf("executor %s lost its registration: %w", id, err)
+					return
+				} else if ctx.Err() == nil {
+					logger.Warn("executor registration renewal failed; retrying", "id", id, "error", err)
+				}
+			}
+		}
+	})
+	loops.Go(func() {
+		tick := time.NewTicker(sessionlog.ExecutorLease / 6)
+		defer tick.Stop()
+		for ctx.Err() == nil {
+			stopExecutorCalls(ctx, log, ex, credential, logger)
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+		}
+	})
+	done := make(chan struct{})
+	go func() {
+		loops.Wait()
+		close(done)
+	}()
+	return done
+}
+
 // stopExecutorCalls ends each call this incarnation still owes a stop for, and acknowledges it
 // with the registration credential the log now authenticates every report by.
-func stopExecutorCalls(ctx context.Context, log *sessionlog.PG, client command.Commander, credential sessionlog.ExecutorCredential, logger *slog.Logger) {
+func stopExecutorCalls(ctx context.Context, log executorLease, client command.Commander, credential sessionlog.ExecutorCredential, logger *slog.Logger) {
 	id, incarnation := credential.ExecutorID, credential.Incarnation
 	lookup, cancel := context.WithTimeout(ctx, 5*time.Second)
 	stops, err := log.ExecutorStops(lookup, id, incarnation)

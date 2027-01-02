@@ -1,0 +1,9 @@
+kind: Added
+body: >-
+  `legion-harness executor --harness-address` runs an issue pod's executor. It enrols the pod's key
+  through the harness, writes each incarnation to its container's termination message before it
+  registers it, registers and renews over its log link, serves the executor protocol on its serve
+  link, and answers `/readyz`. It holds no database credential and needs `--tool-user`.
+time: 2027-01-02T09:27:50Z
+custom:
+  Issue: INFRA-9156
