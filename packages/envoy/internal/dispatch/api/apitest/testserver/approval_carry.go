@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -24,14 +25,20 @@ func ApprovalCarryHandler(t *testing.T) http.Handler {
 
 func SettlingCarryDocuments(t *testing.T, settle time.Duration) (http.Handler, *store.Store, *docs.Service) {
 	t.Helper()
+	handler, database, documentService, _ := SettlingCarryServer(t, settle)
+	return handler, database, documentService
+}
+
+func SettlingCarryServer(t *testing.T, settle time.Duration) (http.Handler, *store.Store, *docs.Service, *api.ServerForTest) {
+	t.Helper()
 	var documentService *docs.Service
-	handler, database := NewInteractionHandler(t, func(database *store.Store) docs.API {
+	handler, database, _, served := NewInteractionServer(t, func(database *store.Store) docs.API {
 		service := docs.New(docs.Deps{Store: database, Identity: apitest.HeaderIdentity(database), Settle: settle})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 		documentService = service
 		return service
 	})
-	return handler, database, documentService
+	return handler, database, documentService, served
 }
 
 func RequireStateVersionsPast(t *testing.T, handler http.Handler, database *store.Store, artifactID string, number, wrote int) int {

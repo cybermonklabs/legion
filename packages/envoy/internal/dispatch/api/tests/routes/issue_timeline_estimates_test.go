@@ -280,6 +280,7 @@ func TestIssueTimelineEstimateRatioKeepsFactsAfterHistoryTimeout(t *testing.T) {
 		return timelineOf[map[string]json.RawMessage](t,
 			apitest.WantStatus(t, "read the estimate history and timeline facts", response, http.StatusOK)), elapsed
 	}
+	testserver.TimelineBudget(tour.Served, 15*time.Second)
 	before, _ := read()
 	var ratio *timelineEstimateTestRatio
 	if err := json.Unmarshal(before["estimate_ratio"], &ratio); err != nil {
@@ -298,6 +299,7 @@ func TestIssueTimelineEstimateRatioKeepsFactsAfterHistoryTimeout(t *testing.T) {
 		 create view artifact_versions as
 		 select v.* from timeline_estimate_versions v
 		 where (select true from pg_sleep(case when strpos(current_query(), 'with started as materialized') > 0 then 2.2 else 0 end))`)
+	testserver.TimelineBudget(tour.Served, 0)
 	after, elapsed := read()
 	t.Logf("timeline answered in %s after cancellation", elapsed)
 	if elapsed >= 1800*time.Millisecond {
