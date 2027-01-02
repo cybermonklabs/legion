@@ -773,6 +773,51 @@ func TestAReadThatGetsATestMergeOfAnOlderBaseKeepsGitHubsConflictResultThere(t *
 	}
 }
 
+// Whether a test merge's base is in the default branch is read from GitHub's compare of the tip the
+// read saw with that base, and GitHub sends the base's commit object whole in that answer, as the
+// merge base, with its signed text, before the status. One commit with a long message puts that
+// answer past the client's 1 MiB limit however near the two commits are: on 2027-01-02 the squash
+// of theorem-labs/agent-infra#28277 (22bfed927f) did that for the compare 9ed3e15d...22bfed92,
+// behind by one, and about 20 pull requests whose test merges GitHub built on it kept no conflict
+// result (06:33:06Z, "could not read whether the test merge's base is in the default branch",
+// *githubapp.ResponseTooLargeError). The read keeps GitHub's conflict result there as it keeps it at
+// any other older commit of the branch.
+//
+// Fails where the compare read holds GitHub's whole answer within the 1 MiB limit: the read leaves
+// #7's conflict result unread and the sweep incomplete.
+func TestAReadKeepsTheConflictResultOfATestMergeOnACommitWithALongMessage(t *testing.T) {
+	t.Parallel()
+	if size := len(windowAnswerPastTheLimit("base", "older-base")); size <= 1<<20 {
+		t.Fatalf("control: the compare answer is %d bytes, want more than the client's 1 MiB limit", size)
+	}
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	pull := readinessTestPull("MERGEABLE", "older-base")
+	pull["baseRefOid"] = "older-base"
+	pull["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 1)
+	fake.pulls = []map[string]any{pull}
+	fake.readinessBranchRules = []any{readinessBranchRule("ci-ok")}
+	fake.comparisonOf = map[string]string{"base...older-base": windowComparisonPastTheLimit}
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	swept := r.sweepGitHubReadiness(ctx)
+	fake.mu.Lock()
+	compared := slices.Contains(fake.comparisons, "base...older-base")
+	fake.mu.Unlock()
+	if !compared {
+		t.Fatal("the read did not ask GitHub whether the test merge's base is in the default branch")
+	}
+	p, got := readinessSnapshotOfSeven(t, ctx, r)
+	if o := p.GitHubReadiness; o == nil || o.Conflict != "MERGEABLE" || o.Base != "older-base" || !o.BaseBehindRead ||
+		o.MergeCommit != "test-merge" || o.MergeChecks == nil || o.MergeabilityPending {
+		t.Fatalf("the read did not keep GitHub's conflict result at a test merge base whose compare answer passes 1 MiB: %+v", o)
+	}
+	if swept != nil || !got.Ready {
+		t.Fatalf("#7 = %+v after the sweep (%v); want it ready and the sweep complete", got, swept)
+	}
+}
+
 // Another base branch than the default one counts only a read at its tip, so there a test merge of
 // an older commit stays a pending conflict result.
 func TestATestMergeOfAnOlderCommitOfAnotherBaseBranchStaysPending(t *testing.T) {
