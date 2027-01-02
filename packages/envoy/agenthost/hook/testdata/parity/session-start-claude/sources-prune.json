@@ -13,12 +13,12 @@
   "files": [
     {
       "path": "cfg/projects/p/old.envoy-sources.ndjson",
-      "text": "{\"session\":\"o\",\"complete\":false,\"sessions\":[]}\n",
+      "text": "{\"session\":\"o\",\"complete\":false,\"sources\":[]}\n",
       "mtime": "${TIME:-40d}"
     },
     {
       "path": "cfg/projects/p/young.envoy-sources.ndjson",
-      "text": "{\"session\":\"y\",\"complete\":false,\"sessions\":[]}\n",
+      "text": "{\"session\":\"y\",\"complete\":false,\"sources\":[]}\n",
       "mtime": "${TIME:-20d}"
     },
     {
@@ -28,7 +28,7 @@
     },
     {
       "path": "cfg/projects/p/kept.envoy-sources.ndjson",
-      "text": "{\"session\":\"k\",\"complete\":false,\"sessions\":[]}\n",
+      "text": "{\"session\":\"k\",\"complete\":false,\"sources\":[]}\n",
       "mtime": "${TIME:-40d}"
     },
     {

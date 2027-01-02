@@ -85,7 +85,7 @@ func stopOpenAsks(ctx context.Context, run *Run) error {
 	if dispatch.PublicURL != nil {
 		base = *dispatch.PublicURL
 	}
-	prompt, next, err := evaluateStaleAsks(read.Snapshot, ledger, staleAskOptions{
+	evaluated, err := evaluateStaleAsks(read.Snapshot, ledger, staleAskOptions{
 		thresholdSeconds: thresholdSeconds,
 		linkBase:         LinkBaseOf(base),
 		nowMs:            float64(run.Now().UnixMilli()),
@@ -94,13 +94,13 @@ func stopOpenAsks(ctx context.Context, run *Run) error {
 	if err != nil {
 		return err
 	}
-	if !sameStaleAskLedger(ledger, next) {
-		if err := writeStaleAskLedger(stateDirectory, next); err != nil {
+	if !sameStaleAskLedger(ledger, evaluated.nextLedger) {
+		if err := writeStaleAskLedger(stateDirectory, evaluated.nextLedger); err != nil {
 			return err
 		}
 	}
-	if prompt != nil {
-		run.Out(hookkit.StringifyValue(hookkit.Object{{Key: "decision", Value: "block"}, {Key: "reason", Value: *prompt}}))
+	if evaluated.prompt != nil {
+		run.Out(hookkit.StringifyValue(hookkit.Object{{Key: "decision", Value: "block"}, {Key: "reason", Value: *evaluated.prompt}}))
 	}
 	return nil
 }

@@ -13,7 +13,7 @@
   "files": [
     {
       "path": "cfg/projects/p/22222222-2222-4222-8222-222222222222.envoy-sources.ndjson",
-      "text": "{\"session\":\"22222222-2222-4222-8222-222222222222\",\"complete\":true,\"sessions\":[]}\n"
+      "text": "{\"session\":\"22222222-2222-4222-8222-222222222222\",\"complete\":true,\"sources\":[]}\n"
     }
   ],
   "parent": {

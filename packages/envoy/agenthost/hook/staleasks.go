@@ -352,10 +352,16 @@ func staleAskPrompt(frame staleAskFrame, dueLines, otherLines []string, overflow
 	return strings.Join(parts, "\n\n")
 }
 
-func evaluateStaleAsks(snapshot any, prompted hookkit.Object, options staleAskOptions) (*string, hookkit.Object, error) {
+type staleAskResult struct {
+	prompt       *string
+	nextLedger   hookkit.Object
+	displayedDue []string
+}
+
+func evaluateStaleAsks(snapshot any, prompted hookkit.Object, options staleAskOptions) (staleAskResult, error) {
 	asks, err := staleAskList(snapshot)
 	if err != nil {
-		return nil, nil, err
+		return staleAskResult{}, err
 	}
 	asOfMs := jsDateParse(jsGet(snapshot, "as_of"))
 	if math.IsNaN(asOfMs) || math.IsInf(asOfMs, 0) {
@@ -378,7 +384,7 @@ func evaluateStaleAsks(snapshot any, prompted hookkit.Object, options staleAskOp
 	}
 	sortOldestFirst(asks, due)
 	if len(due) == 0 {
-		return nil, hookkit.ObjectOf(kept...), nil
+		return staleAskResult{nextLedger: hookkit.ObjectOf(kept...)}, nil
 	}
 	dueSet := map[int]bool{}
 	for _, i := range due {
@@ -403,14 +409,14 @@ func evaluateStaleAsks(snapshot any, prompted hookkit.Object, options staleAskOp
 	for _, i := range due {
 		cases, err := staleAskCases(asks[i])
 		if err != nil {
-			return nil, nil, err
+			return staleAskResult{}, err
 		}
 		for _, each := range cases {
 			reservedCases[each] = true
 		}
 	}
 	var dueLines, otherLines []string
-	var displayedDue []any
+	var displayedDue []string
 	listedCases := map[string]bool{}
 	for _, i := range append(append([]int(nil), due...), others...) {
 		ask := asks[i]
@@ -421,12 +427,12 @@ func evaluateStaleAsks(snapshot any, prompted hookkit.Object, options staleAskOp
 		if dueSet[i] {
 			cases, err = staleAskCases(ask)
 			if err != nil {
-				return nil, nil, err
+				return staleAskResult{}, err
 			}
 		}
 		line, err := staleAskLine(ask, cases, options.linkBase)
 		if err != nil {
-			return nil, nil, err
+			return staleAskResult{}, err
 		}
 		if cases == nil {
 			otherLines = append(otherLines, line)
@@ -442,14 +448,14 @@ func evaluateStaleAsks(snapshot any, prompted hookkit.Object, options staleAskOp
 			break
 		}
 		if cases != nil {
-			displayedDue = append(displayedDue, jsGet(ask, "id"))
+			displayedDue = append(displayedDue, jsString(jsGet(ask, "id")))
 			for _, each := range cases {
 				listedCases[each] = true
 			}
 		}
 	}
 	if len(displayedDue) == 0 {
-		return nil, hookkit.ObjectOf(kept...), nil
+		return staleAskResult{nextLedger: hookkit.ObjectOf(kept...)}, nil
 	}
 	var overflow *string
 	if leftOut := len(asks) - len(dueLines) - len(otherLines); leftOut != 0 {
@@ -460,7 +466,7 @@ func evaluateStaleAsks(snapshot any, prompted hookkit.Object, options staleAskOp
 	stamp := jsISOString(asOfMs)
 	fields := append([]hookkit.Field(nil), kept...)
 	for _, id := range displayedDue {
-		fields = append(fields, hookkit.Field{Key: jsString(id), Value: stamp})
+		fields = append(fields, hookkit.Field{Key: id, Value: stamp})
 	}
-	return &prompt, hookkit.ObjectOf(fields...), nil
+	return staleAskResult{prompt: &prompt, nextLedger: hookkit.ObjectOf(fields...), displayedDue: displayedDue}, nil
 }

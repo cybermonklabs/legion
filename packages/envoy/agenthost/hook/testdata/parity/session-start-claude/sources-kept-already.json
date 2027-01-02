@@ -17,7 +17,7 @@
     },
     {
       "path": "cfg/projects/p/s-1.envoy-sources.ndjson",
-      "text": "{\"session\":\"s-1\",\"complete\":false,\"sessions\":[\"r-1\"]}\n"
+      "text": "{\"session\":\"s-1\",\"complete\":false,\"sources\":[\"r-1\"]}\n"
     }
   ],
   "note": "transcript-sources.ts keepTranscriptSources: the kept file already names the session with the same sources, so nothing is written",

@@ -17,7 +17,7 @@
     },
     {
       "path": "cfg/projects/p/s-1.envoy-sources.ndjson",
-      "text": "{\"session\":\"s-0\",\"complete\":false,\"sessions\":[]}\n"
+      "text": "{\"session\":\"s-0\",\"complete\":false,\"sources\":[]}\n"
     }
   ],
   "note": "transcript-sources.ts: a kept file of another session gets a line for this one",

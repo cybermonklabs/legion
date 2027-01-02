@@ -13,7 +13,7 @@
   "files": [
     {
       "path": "cfg/projects/p/s-1.envoy-sources.ndjson",
-      "text": "{\"session\":\"s-1\",\"complete\":true,\"sessions\":[]}\n"
+      "text": "{\"session\":\"s-1\",\"complete\":true,\"sources\":[]}\n"
     }
   ],
   "note": "claude-transcript-sources.ts:198: a complete kept record and a resume: addsOnlyItsOwnWords of the launch decides (the go test parent has other words)",

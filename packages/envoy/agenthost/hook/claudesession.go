@@ -84,12 +84,12 @@ func (r *Run) servedBefore(file string, claudePid int) servedBefore {
 	if !ok || !named {
 		return servedBefore{kind: servedUnknown}
 	}
-	var info2 syscall.Sysinfo_t
-	if err := syscall.Sysinfo(&info2); err != nil {
+	var uptime syscall.Sysinfo_t
+	if err := syscall.Sysinfo(&uptime); err != nil {
 		return servedBefore{kind: servedUnknown}
 	}
 	now := float64(r.Now().UnixMilli())
-	started := now - float64(info2.Uptime)*1000 + hookkit.StringToNumber(ticks)/handoffTicksPerSecond*1000
+	started := now - float64(uptime.Uptime)*1000 + hookkit.StringToNumber(ticks)/handoffTicksPerSecond*1000
 	written := float64(info.ModTime().UnixNano()) / 1e6
 	if written+handoffClockSlackMs < started {
 		return servedBefore{kind: servedNothing}
