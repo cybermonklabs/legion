@@ -4,8 +4,8 @@ import { TextSelection } from "@milkdown/kit/prose/state";
 import { Transform } from "@milkdown/kit/prose/transform";
 
 import type { DocumentJSON } from "../src/document-json";
-import { BLOCK_ID_ATTR, createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless";
-import { serverBlockSchema } from "./block-schema-fixture";
+import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless";
+import { serverBlockSchema, withoutBlockIds } from "./block-schema-fixture";
 import { withMarksEditor } from "./marks-editor";
 
 type Json = { readonly attrs?: Readonly<Record<string, unknown>>; readonly content?: Json[] };
@@ -300,37 +300,18 @@ const sublistBlocks: readonly (readonly [
   ["callout", "callout", [':::callout{#c1 kind="note" title="T"}', "Body.", ":::"]],
 ];
 
-const exactTree = ({ attrs, content, ...rest }: Json, withSpread: boolean): Json => ({
-  ...rest,
-  ...(attrs === undefined
-    ? {}
-    : {
-        attrs: Object.fromEntries(
-          Object.entries(attrs).filter(
-            ([key]) => key !== BLOCK_ID_ATTR && (withSpread || key !== "spread")
-          )
-        ),
-      }),
-  ...(content === undefined
-    ? {}
-    : { content: content.map((child) => exactTree(child, withSpread)) }),
-});
-
 for (const spread of [false, true]) {
   for (const ordered of [false, true]) {
     for (const [name, node, lines, writtenLines = lines, next = "Q"] of sublistBlocks) {
       const [parent, second] = ordered ? ["1. ", "2. "] : ["- ", "- "];
       const [proofParent, proofSecond] = ordered ? ["1. ", "2. "] : ["* ", "* "];
-      const proofSub = !ordered && spread && node === "hr" ? "- " : proofParent;
+      const proofSub = !ordered && node === "hr" ? "- " : proofParent;
       const indent = " ".repeat(parent.length);
       const under = (blockLines: readonly string[]) =>
         blockLines.map((line) => `${indent}${indent}${line}\n`).join("");
       const y = spread ? `\n${indent}${indent}y\n` : "";
       const markdown = `${parent}P\n${indent}${parent}${lines[0]}\n${under(lines.slice(1))}${y}${second}${next}\n`;
-      const onMarkerLine = spread || node === "heading";
-      const written = onMarkerLine
-        ? `${proofParent}P\n${indent}${proofSub}${writtenLines[0]}\n${under(writtenLines.slice(1))}${y}${proofSecond}${next}\n`
-        : `${proofParent}P\n\n${indent}${proofParent.trimEnd()}\n${under(writtenLines)}${proofSecond}${next}\n`;
+      const written = `${proofParent}P\n${indent}${proofSub}${writtenLines[0]}\n${under(writtenLines.slice(1))}${y}${proofSecond}${next}\n`;
       test(`an item with words keeps a ${spread ? "spread " : ""}sublist item that opens with a ${name}: ${JSON.stringify(markdown)}`, async () => {
         const engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
         const read = engine.parseMarkdown(markdown).toJSON() as Json;
@@ -347,17 +328,17 @@ for (const spread of [false, true]) {
         );
         expect(sub?.firstChild?.content.size).toBe(0);
         expect(sub?.attrs.spread).toBe(spread);
-        const want = exactTree(doc.toJSON() as Json, spread);
+        const want = withoutBlockIds(doc);
         const saved = engine.serializeMarkdown(doc);
         expect(saved).toBe(written);
-        expect(exactTree(engine.parseMarkdown(saved).toJSON() as Json, spread)).toEqual(want);
+        expect(withoutBlockIds(engine.parseMarkdown(saved))).toEqual(want);
         await withMarksEditor(
           "",
           ({ handle }) => {
             handle.setDocumentJSON(doc.toJSON());
             const live = handle.getMarkdown();
             expect(live).toBe(written);
-            expect(exactTree(engine.parseMarkdown(live).toJSON() as Json, spread)).toEqual(want);
+            expect(withoutBlockIds(engine.parseMarkdown(live))).toEqual(want);
           },
           { blockSchema: serverBlockSchema, proofMarks: false }
         );

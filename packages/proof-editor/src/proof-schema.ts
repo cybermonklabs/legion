@@ -17,7 +17,7 @@ import {
 } from "./editor/schema/headless-schemas";
 import { linkedImageLinkSpec, linkedImageNodeSpec } from "./editor/schema/linked-image";
 import { proofMarkSpecs } from "./editor/schema/proof-marks";
-import { sublistOnMarkerLine } from "./empty-list-paragraph";
+import { writtenListItem } from "./empty-list-paragraph";
 
 export const DISPLAY_HIGHLIGHT_MARK = "searchHighlight";
 
@@ -62,7 +62,7 @@ function proofNodes(options: ProofSchemaOptions): [string, NodeSchema][] {
     const entry = nodes.find(([known]) => known === name);
     if (entry !== undefined) upsert(nodes, [name, withBlockIdSpec(entry[1])]);
   }
-  upsert(nodes, ["list_item", sublistOnMarkerLine(taskListItemSpec)]);
+  upsert(nodes, ["list_item", writtenListItem(taskListItemSpec)]);
   return nodes;
 }
 

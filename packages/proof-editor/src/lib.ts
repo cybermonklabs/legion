@@ -131,7 +131,7 @@ import {
   setActiveHighlights,
 } from "./editor-highlights";
 import { menuKeyDown } from "./editor-menu";
-import { nonInterruptingSublistJoin } from "./empty-list-paragraph";
+import { listHandlers, listSpacingJoins } from "./empty-list-paragraph";
 import {
   type EditorInsertHost,
   fileIntakePlugin,
@@ -163,7 +163,7 @@ import {
   linkedImageSchemas,
   milkdownRemarkPlugins,
   proofMarkPlugins,
-  sublistOnMarkerLineSchema,
+  writtenListItemSchema,
 } from "./milkdown-plugins";
 import { nestingRoomPlugin } from "./nesting-room";
 import { outlinerActionsPlugin, outlinerGfm } from "./outliner-actions";
@@ -619,7 +619,7 @@ async function theConstruction(
     // each transfer came before any other reads it (./transfers.ts).
     .use(transfersPlugin)
     .use(blockIdPlugins)
-    .use(sublistOnMarkerLineSchema)
+    .use(writtenListItemSchema)
     .use(liveTableCellSchemas)
     .use(noneInHeaderCells)
     .use(history)
@@ -707,8 +707,9 @@ async function theConstruction(
           dispatchMark: dispatchMarkHandler,
           ...hardBreakHandlers,
           ...autolinkHandlers,
+          ...listHandlers,
         },
-        join: [...(prev.join ?? []), nonInterruptingSublistJoin],
+        join: [...(prev.join ?? []), ...listSpacingJoins],
       }));
       ctx.set(heatmapCtx.key, { mode: heatMapMode });
       // The view's own, read before Milkdown's clipboard plugin's: a copy's plain text writes the
