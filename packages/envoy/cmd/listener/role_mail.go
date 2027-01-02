@@ -286,10 +286,13 @@ func (m *sessionRelays) judgeRoleCopy(ctx context.Context, sessionID, streamID s
 	line := roleLine{session: sessionID, role: contracts.RoleClaimKey(copied.held.Project, copied.held.Role), service: true}
 	now := m.clk().Now()
 	earlier, behind := m.waiting.behind(line, msg.StreamSeq, now)
-	verdict, why, delay := holdermail.Wait, "an earlier message of its role to this session still waits", max(m.nakDelay, earlier.Sub(now))
+	verdict, why, delay, spared := holdermail.Wait, "an earlier message of its role to this session still waits", max(m.nakDelay, earlier.Sub(now)), true
 	if !behind {
 		verdict = m.cfg.roleMail.judge(ctx, sessionID, copied, msg.StreamSeq)
-		why, delay = "the role service does not say now whether its session still gets it", relayNakDelayFor(m.nakDelay, msg.Delivered)
+		why, delay = "the role service does not say now whether its session still gets it", m.nakDelay
+		if spared = m.cfg.sides.of(line.role).away == roleMoves; !spared {
+			delay = relayNakDelayFor(m.nakDelay, msg.Delivered)
+		}
 	}
 	switch verdict {
 	case holdermail.Receipted:
@@ -313,7 +316,7 @@ func (m *sessionRelays) judgeRoleCopy(ctx context.Context, sessionID, streamID s
 		until := m.clk().Now().Add(delay)
 		m.waiting.waits(line, msg.StreamSeq, until)
 		m.logger.LogEvent(slog.LevelInfo, "listener gave a role's message back to the server: "+why, attrs...)
-		return roleFrameResult{handled: true, nakUntil: until}
+		return roleFrameResult{handled: true, nakUntil: until, spared: spared}
 	}
 	m.waiting.left(line, msg.StreamSeq)
 	return m.passOver(sessionID, streamID, msg, attrs...)

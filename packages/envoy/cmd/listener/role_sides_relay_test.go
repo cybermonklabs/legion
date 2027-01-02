@@ -207,6 +207,31 @@ func TestTheRelayWaitsBeforeItAsksAgainForARoleMessageThatItGaveBack(t *testing.
 	}
 }
 
+func TestATryThatAMoveCausedDoesNotCountForTheMessage(t *testing.T) {
+	t.Parallel()
+	relay := newSidesRig(t, onListener(sidesSmall), onListener()).relayWith(sidesNakDelay)
+	relay.heard = &heardFrames{}
+	reader := startSessionStandIn(t, relay.url, sidesHolder, answerReceived)
+	relay.holder, relay.other = relay.register(t, sidesHolder, "epoch-1", "INFRA"), relay.register(t, sidesOther, "epoch-1", "INFRA")
+	relay.takes(t, relay.holder, sidesHolder, sidesRole)
+	relay.serveAtOnce(t, onListener(sidesSmall), movingFrom(roles.GroupListener))
+	mail := relay.roleMail(t, 1)
+	for range 3 {
+		relay.areGivenBackAgain(t, mail)
+	}
+
+	relay.serveAtOnce(t, onListener(sidesSmall), onListener())
+	for _, gets := range []struct{ delivered, answer string }{{"1", bus.RelayReplyNak}, {"2", bus.RelayReplyDone}} {
+		frame := reader.receive(t, 1)[0]
+		if frame.item.EventID != mail[0].event || frame.msg.Header.Get(bus.RelayHeaderDelivered) != gets.delivered {
+			t.Fatalf("the session gets %s as delivery %s, want %s as delivery %s: the next wait comes from this number",
+				frame.item.EventID, frame.msg.Header.Get(bus.RelayHeaderDelivered), mail[0].event, gets.delivered)
+		}
+		reader.reply(frame, gets.answer)
+	}
+	awaitAcked(t, relay.consumers, sidesHolder, mail[0].seq)
+}
+
 func TestTheReadersAnswerEndsARoleMessageThatItGotBeforeItsListenerStoppedServingTheRole(t *testing.T) {
 	t.Parallel()
 	for _, side := range []struct {

@@ -678,6 +678,7 @@ type relayRun struct {
 	outstanding       map[string]*relayFrame
 	unanswered        []*relayFrame
 	left              []bus.SessionAcker
+	spared            map[uint64]uint64
 	disowned          bool
 	lost              *bus.SessionPull
 	pull              *bus.SessionPull
@@ -2895,6 +2896,9 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 			m.acknowledged(held)
 			m.endRefusal(run.sessionID, frame.streamID, msg.StreamSeq, relayRefusalEndKeptLane)
 		}
+		if taken.spared {
+			m.spare(run, msg.StreamSeq)
+		}
 		m.framesMu.Lock()
 		if taken.nakUntil.After(frame.nakUntil) {
 			frame.nakUntil = taken.nakUntil
@@ -3109,6 +3113,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	judged := m.judgeExpiryStart(ctx, run, start, gone)
 	m.pruneRefusals(run, start)
 	m.pruneProofs(run, start)
+	m.pruneSpared(run, start.AckFloor)
 	pullCtx, cancelPull := context.WithCancel(ctx)
 	defer cancelPull()
 	_, fence, _ := m.fencedTerm()
@@ -3128,6 +3133,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			}
 			msg.Delivered -= earlier[msg.StreamSeq]
 		}
+		msg.Delivered = m.ownTries(run, msg)
 		raw := msg
 		msg.SessionAcker = termAcker{SessionAcker: raw.SessionAcker, bound: bound}
 		held := m.messageHeld(run, streamID, msg.StreamSeq)
@@ -3154,6 +3160,9 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 				m.framesMu.Lock()
 				run.left = append(run.left, raw.SessionAcker)
 				m.framesMu.Unlock()
+			}
+			if taken.spared {
+				m.spare(run, msg.StreamSeq)
 			}
 			return readyFrame{}, false
 		}

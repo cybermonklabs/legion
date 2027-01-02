@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"reflect"
@@ -282,6 +283,56 @@ func TestNoCopyOfARoleThatCameBackToTheListenerWaitsForAnEarlierOne(t *testing.T
 	for seq, name := range []string{"a", "b"} {
 		result, _ := rig.judges(t, uint64(11+seq), name)
 		require.Equal(t, roleFrameResult{handled: true, ended: true}, result, name)
+	}
+}
+
+func TestAMoveMakesNoMessageOfItsRolesWaitLongerThanTheFirstDelay(t *testing.T) {
+	t.Parallel()
+	const role = "legion-acme-acme-1-reviewer"
+	for _, row := range []struct {
+		name string
+		asks func(t *testing.T, relays *sessionRelays, msg bus.SessionMessage) roleFrameResult
+	}{
+		{"a message in the log", func(t *testing.T, relays *sessionRelays, msg bus.SessionMessage) roleFrameResult {
+			msg.Subject = contracts.LegacyAgentSubject(mailHolder)
+			msg.Data = marshalListenerEnvelope(t, passEnvelope(role, "agent", "ses_writer", "a-message", "for the holder"))
+			return relays.takeOverCheckedFrame(t.Context(), mailHolder, "stream-1", msg, checkedStoredFrame(t, msg.Subject, msg.Data), nil)
+		}},
+		{"a copy out of the mailbox", func(t *testing.T, relays *sessionRelays, msg bus.SessionMessage) roleFrameResult {
+			claim, err := contracts.RoleClaimOf(role)
+			require.NoError(t, err)
+			return relays.judgeRoleCopy(t.Context(), mailHolder, "stream-1", msg,
+				roleCopy{held: native.HeldRole{Role: claim.Role, Project: claim.Project, HolderEpoch: 1}, id: "copy-a"}, nil)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			sides := newRouterRig(t, onSide(roles.GroupListener, 1), movingRecord(roles.GroupListener, 2))
+			sides.lookAll(t)
+			relays := &sessionRelays{
+				logger: logging.NewWithWriter("test", io.Discard), clock: sides.clock, nakDelay: time.Second, term: endlessTerm(),
+				cfg: listenerDeliveryHandlerConfig{sides: sides.roleSides, takeoverFaults: &takeoverFaultHooks{}},
+			}
+			setTakeoverFaults(t, relays.cfg, takeoverFaultSet{relayClaimRead: func(role string) error {
+				if err := sides.serves(role); err != nil {
+					return err
+				}
+				return errors.New("the store of the claims gives no answer")
+			}})
+			comesBack := func(seq, delivered uint64, after time.Duration, spared bool, when string) {
+				result := row.asks(t, relays, bus.SessionMessage{SessionAcker: &countingAcker{}, StreamSeq: seq, Delivered: delivered})
+				require.Equal(t, roleFrameResult{handled: true, nakUntil: sides.clock.Now().Add(after), spared: spared}, result, when)
+			}
+
+			comesBack(1, 6, time.Second, true, "while the role moves")
+			comesBack(2, 6, time.Second, true, "behind a message of a role that moves")
+			sides.says(bus.RoleGroupRest, onSide(roles.GroupListener, 3))
+			sides.lookAll(t)
+			for tries, after := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second} {
+				comesBack(1, uint64(tries+1), after, false, "once the move is over, and nobody can say who holds the role")
+				comesBack(2, 6, after, true, "behind a message that comes back later each time")
+			}
+		})
 	}
 }
 
