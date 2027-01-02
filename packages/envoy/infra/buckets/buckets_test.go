@@ -459,7 +459,7 @@ func TestAConnectToAURLThatDoesNotParsePrintsNoPartOfIt(t *testing.T) {
 
 func TestThisMachineIsQueriedHereWithNoSSH(t *testing.T) {
 	uri, _ := server(t)
-	query := "sh -c " + hostQuery(fence{dispatch: true}.writerProcesses())
+	query := "sh -c " + hostQuery(writerProcesses)
 	for _, c := range []struct {
 		name    string
 		answer  string
@@ -773,7 +773,7 @@ func TestTheHostQuerySeesARealWriterProcessUnderEachOfItsNamesUntilItEnds(t *tes
 			comm := name[:min(len(name), 15)]
 			line := strconv.Itoa(process.Process.Pid) + " " + comm
 			query := func() string {
-				out, err := exec.Command("sh", "-c", hostQuery(fence{dispatch: true}.writerProcesses())).Output()
+				out, err := exec.Command("sh", "-c", hostQuery(writerProcesses)).Output()
 				if err != nil {
 					t.Fatalf("run the host query: %v", err)
 				}
@@ -799,7 +799,7 @@ func TestTheHostQuerySeesARealWriterProcessUnderEachOfItsNamesUntilItEnds(t *tes
 func TestTheHostQueryReadsAProcessTheListingRepeatsOnce(t *testing.T) {
 	process := startStandIn(t, "envoy-listener")
 	dir := "/proc/" + strconv.Itoa(process.Process.Pid)
-	query := hostQuery(fence{}.writerProcesses())
+	query := hostQuery(writerProcesses)
 	if !strings.Contains(query, "/proc/[0-9]*") {
 		t.Fatalf("the host query lists no /proc/[0-9]*: %s", query)
 	}

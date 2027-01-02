@@ -23,9 +23,9 @@ source, a republish, a push consumer) needs no connection. Do not substitute `na
 **The check is best effort.** Every `check` prints so first, on standard error. A writer gets past
 it three ways: a host or dev box you do not name, a binary renamed to a name the check does not
 know, and a restore after `check` that nothing holds. So before every `check`, stop every listener
-of the deployment (and every envoy-dispatch, for `envoy_ci_state`) and confirm on each host that it
-has ended; the check confirms what you did, and does not replace it. `create` needs no listener
-stopped and prints no warning.
+and every envoy-dispatch of the deployment and confirm on each host that it has ended; the check
+confirms what you did, and does not replace it. `create` needs no listener stopped and prints no
+warning.
 
 ```sh
 NATS_NKEY_SEED_FILE=buckets.seed envoy-infra buckets create --nats nats://<hub>:4222 --replicas 3
@@ -135,18 +135,18 @@ a `created` line above names stays.
 restore`. It needs an inventory of every place a writer runs, and refuses with exit 2 without one:
 
 - `--kube-context <ctx>`, once for each cluster (an empty value is kubectl's current context): no
-  pod the API lists, in any namespace, runs a container named `listener` or `envoy-listener` (or
-  `envoy-dispatch`) that has not terminated, and no node's kubelet runtime list
+  pod the API lists, in any namespace, runs a container named `listener`, `envoy-listener` or
+  `envoy-dispatch` that has not terminated, and no node's kubelet runtime list
   (`/api/v1/nodes/<node>/proxy/runningpods/`) holds one, since a pod deleted with `--force` keeps
   its containers running after the API forgets it. A node whose runtime list does not answer
   blocks, and so does an empty node list.
 - `--host <target>`, once for each machine, through `ssh -o BatchMode=yes` (`--ssh <program>`
   names another program taking ssh's arguments, such as a wrapper over SSM): no process on the
   machine runs under a name this repository runs a writer as - `envoy-listener`, `listener`, the
-  held-port wrapper's `envoy-listener-heldport` (or, for `envoy_ci_state`, `envoy-dispatch`,
-  `dispatch` and `dispatch-<build>`) - read from each `/proc/<pid>/comm`. An unreachable machine
-  blocks, and so does a query that did not run to its end or read no process. A dev box whose
-  listener connects to the hub is such a machine.
+  held-port wrapper's `envoy-listener-heldport`, `envoy-dispatch`, `dispatch` and
+  `dispatch-<build>` - read from each `/proc/<pid>/comm`. An unreachable machine blocks, and so does
+  a query that did not run to its end or read no process. A dev box whose listener connects to the
+  hub is such a machine.
 - `--this-machine`, the machine the command runs on: the same query as `--host`, run here through
   `sh -c` with no ssh, judged as a host's, and its blockers name `this machine`. In a container it
   reads only the processes of the container's PID namespace, so give the container the machine's

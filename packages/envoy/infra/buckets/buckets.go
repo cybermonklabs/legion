@@ -82,10 +82,9 @@ const bestEffortWarning = `envoy-infra buckets: WARNING: this proof is best effo
   - an omitted host or dev box: only the --kube-context, --host and --this-machine you name are checked;
   - a renamed binary: a host is checked by process name (envoy-listener, listener, dispatch, ...);
   - an unheld restore: check holds nothing through a later nats stream restore.
-Before a check, stop every envoy-listener of the deployment (and every envoy-dispatch, for
-envoy_ci_state) and confirm on each host that it has ended. A create takes no proof: it makes
-only a bucket that is absent. A server-side hold, which leaves no writer a connection, replaces
-this.
+Before a check, stop every envoy-listener and every envoy-dispatch of the deployment and confirm
+on each host that it has ended. A create takes no proof: it makes only a bucket that is absent. A
+server-side hold, which leaves no writer a connection, replaces this.
 `
 
 const usage = `usage: envoy-infra buckets create|recreate|check --nats URL [options]
@@ -109,9 +108,8 @@ const usage = `usage: envoy-infra buckets create|recreate|check --nats URL [opti
              nothing left succeeds
   check      prove no writer runs, and change nothing
 
-The writers are every envoy-listener of the deployment, and every envoy-dispatch when the CI state
-bucket is among the buckets. check requires the proof, and create refuses its flags, which would
-check nothing:
+The writers are every envoy-listener and every envoy-dispatch of the deployment. check requires the
+proof, and create refuses its flags, which would check nothing:
   --kube-context CTX   a Kubernetes context to check, repeatable ("" is kubectl's current one)
   --host TARGET        a machine to query through ssh, repeatable
   --ssh PROGRAM        the program run as ssh (default ssh), such as a wrapper over SSM
@@ -276,7 +274,6 @@ func command(ctx context.Context, clk clock.Clock, env func(string) (string, boo
 		return 2
 	}
 	f.run, f.http, f.pid, f.clock = run, client, os.Getpid(), clk
-	f.dispatch = slices.Contains(buckets, bus.CIStateBucket)
 
 	nc := connect(stderr, natsURL, append(options, bus.WithName(connectionName), bus.WithDialClock(clk))...)
 	if nc == nil {
@@ -727,35 +724,16 @@ type fence struct {
 	ssh             string
 	connz           []string
 	firstDeployment bool
-	dispatch        bool
 	run             Runner
 	http            *http.Client
 	clock           clock.Clock
 }
 
-func (f fence) writerContainers() []string {
-	names := []string{"listener", "envoy-listener"}
-	if f.dispatch {
-		names = append(names, "envoy-dispatch")
-	}
-	return names
-}
-
-func (f fence) writerProcesses() []string {
-	names := []string{"envoy-listener", "envoy-listener-*", "listener"}
-	if f.dispatch {
-		names = append(names, "envoy-dispatch", "dispatch", "dispatch-*")
-	}
-	return names
-}
-
-func (f fence) writerConnections() []string {
-	names := []string{"envoy-role-lane", "envoy-session-consumers"}
-	if f.dispatch {
-		names = append(names, "dispatch")
-	}
-	return names
-}
+var (
+	writerContainers  = []string{"listener", "envoy-listener", "envoy-dispatch"}
+	writerProcesses   = []string{"envoy-listener", "envoy-listener-*", "listener", "envoy-dispatch", "dispatch", "dispatch-*"}
+	writerConnections = []string{"envoy-role-lane", "envoy-session-consumers", "dispatch"}
+)
 
 func (f fence) prove(ctx context.Context, out io.Writer, js nats.JetStreamContext) ([]string, error) {
 	var blockers []string
@@ -862,7 +840,6 @@ func (f fence) provePods(ctx context.Context, out io.Writer, kube string) ([]str
 	if label == "" {
 		label = "the current context"
 	}
-	writers := f.writerContainers()
 	var blockers []string
 	raw, err := f.kubectl(ctx, kube, "get", "pods", "--all-namespaces", "-o", "json")
 	var pods podList
@@ -874,7 +851,7 @@ func (f fence) provePods(ctx context.Context, out io.Writer, kube string) ([]str
 	}
 	for _, pod := range pods.Items {
 		for _, container := range pod.Spec.Containers {
-			if !slices.Contains(writers, container.Name) {
+			if !slices.Contains(writerContainers, container.Name) {
 				continue
 			}
 			terminated := false
@@ -909,7 +886,7 @@ func (f fence) provePods(ctx context.Context, out io.Writer, kube string) ([]str
 		}
 		for _, pod := range running.Items {
 			for _, container := range pod.Spec.Containers {
-				if slices.Contains(writers, container.Name) {
+				if slices.Contains(writerContainers, container.Name) {
 					blockers = append(blockers, fmt.Sprintf("kubernetes %s: node %s's runtime still runs pod %s/%s (uid %s) container %s, whatever the API lists",
 						label, node, pod.Metadata.Namespace, pod.Metadata.Name, pod.Metadata.UID, container.Name))
 				}
@@ -917,7 +894,7 @@ func (f fence) provePods(ctx context.Context, out io.Writer, kube string) ([]str
 		}
 	}
 	if len(blockers) == 0 {
-		_, err := fmt.Fprintf(out, "proven: kubernetes %s: no pod the API lists and no running pod of %d nodes' runtimes runs %s\n", label, len(nodes), strings.Join(writers, " or "))
+		_, err := fmt.Fprintf(out, "proven: kubernetes %s: no pod the API lists and no running pod of %d nodes' runtimes runs %s\n", label, len(nodes), strings.Join(writerContainers, " or "))
 		return nil, err
 	}
 	return blockers, nil
@@ -931,7 +908,7 @@ func hostQuery(names []string) string {
 }
 
 func (f fence) proveHost(ctx context.Context, out io.Writer, host string) ([]string, error) {
-	raw, err := f.call(ctx, f.ssh, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, hostQuery(f.writerProcesses()))
+	raw, err := f.call(ctx, f.ssh, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, hostQuery(writerProcesses))
 	if err != nil {
 		return []string{fmt.Sprintf("host %s: unreachable or the query failed: %v", host, err)}, nil
 	}
@@ -942,7 +919,7 @@ func (f fence) proveThisMachine(ctx context.Context, out io.Writer) ([]string, e
 	if f.pid == 1 {
 		return []string{"this machine: the command is process 1 of its PID namespace, so it runs in a container that does not share the machine's, and its query would read that container's processes alone: run it with docker's --pid host, or compose's pid: host"}, nil
 	}
-	raw, err := f.call(ctx, "sh", "-c", hostQuery(f.writerProcesses()))
+	raw, err := f.call(ctx, "sh", "-c", hostQuery(writerProcesses))
 	if err != nil {
 		return []string{fmt.Sprintf("this machine: the query failed: %v", err)}, nil
 	}
@@ -963,7 +940,7 @@ func (f fence) processBlockers(out io.Writer, place string, raw []byte) ([]strin
 		blockers = append(blockers, fmt.Sprintf("%s: process %s runs", place, line))
 	}
 	if len(blockers) == 0 {
-		_, err := fmt.Fprintf(out, "proven: %s: none of its %d processes is %s\n", place, count, strings.Join(f.writerProcesses(), " or "))
+		_, err := fmt.Fprintf(out, "proven: %s: none of its %d processes is %s\n", place, count, strings.Join(writerProcesses, " or "))
 		return nil, err
 	}
 	return blockers, nil
@@ -981,7 +958,6 @@ type connzPage struct {
 }
 
 func (f fence) census(ctx context.Context, out io.Writer, monitor string) ([]string, error) {
-	names := f.writerConnections()
 	var blockers []string
 	read := 0
 	for offset := 0; ; {
@@ -1002,7 +978,7 @@ func (f fence) census(ctx context.Context, out io.Writer, monitor string) ([]str
 			return append(blockers, fmt.Sprintf("connz %s: %v", monitor, err)), nil
 		}
 		for _, connection := range page.Connections {
-			if slices.Contains(names, connection.Name) {
+			if slices.Contains(writerConnections, connection.Name) {
 				blockers = append(blockers, fmt.Sprintf("connz %s: connection %q from %s:%d as %q is open", monitor, connection.Name, connection.IP, connection.Port, connection.User))
 			}
 		}
@@ -1013,7 +989,7 @@ func (f fence) census(ctx context.Context, out io.Writer, monitor string) ([]str
 		}
 	}
 	if len(blockers) == 0 {
-		_, err := fmt.Fprintf(out, "census: connz %s: none of %d connections is named %s (this adds to the proof above and is none on its own)\n", monitor, read, strings.Join(names, " or "))
+		_, err := fmt.Fprintf(out, "census: connz %s: none of %d connections is named %s (this adds to the proof above and is none on its own)\n", monitor, read, strings.Join(writerConnections, " or "))
 		return nil, err
 	}
 	return blockers, nil
