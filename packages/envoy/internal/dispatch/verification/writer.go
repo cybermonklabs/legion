@@ -564,7 +564,7 @@ func (w *Writer) posted(ctx context.Context, q store.Queryer, repo string, post 
 	if err != nil {
 		return false, fmt.Errorf("read the posted run at %s: %w", post.Head, err)
 	}
-	return same, nil
+	return false, nil
 }
 
 // settleMarks deletes the marks a round served in full. A mark whose head failed keeps its place
