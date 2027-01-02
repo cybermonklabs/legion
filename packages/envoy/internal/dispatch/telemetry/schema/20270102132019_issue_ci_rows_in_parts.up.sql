@@ -526,10 +526,12 @@ TTL toDateTime(computed_at) + INTERVAL 7 DAY
 SETTINGS index_granularity = 256, deduplicate_merge_projection_mode = 'rebuild',
     fsync_after_insert = 1, fsync_part_directory = 1, replicated_deduplication_window = 0;
 
+-- tuple(): argMax skips a NULL argument, and the newest computation of a part has no due where no job of it
+-- is open, so without it the part would keep the due of an older computation and read stale once that passed.
 CREATE OR REPLACE VIEW events.issue_ci_parts_done
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT project, issue_key, part_count, part, max(at) AS computed_at, argMax(fp, at) AS fingerprint,
-    argMax(first_due, at) AS due, argMax(part_weight, at) AS weight
+    argMax(tuple(first_due), at).1 AS due, argMax(part_weight, at) AS weight
 FROM (
     SELECT project, issue_key, part_count, part, computed_at AS at, any(fingerprint) AS fp, any(due) AS first_due,
         any(weight) AS part_weight
@@ -596,21 +598,24 @@ LEFT JOIN (
                     SELECT repository, head_sha FROM events.pull_request_head_events
                     WHERE head_sha != '' AND (repository, number) IN (
                         SELECT repo, number FROM events.pull_request_credits WHERE (project, issue_key) IN {issues:Array(Tuple(String, String))}))
-                    AND (toString(repository), job_id) IN (SELECT repository, object_id FROM events.ci_markers WHERE event = 'workflow_job')
+                    AND (toString(repository), job_id) IN (SELECT repository, object_id FROM events.ci_markers WHERE event = 'workflow_job' AND repository IN (
+                        SELECT repo FROM events.pull_request_credits WHERE (project, issue_key) IN {issues:Array(Tuple(String, String))}))
                 UNION ALL
                 SELECT toString(repository), head_sha, 'workflow_run', run_id FROM events.ci_jobs_by_head
                 WHERE (repository, head_sha) IN (
                     SELECT repository, head_sha FROM events.pull_request_head_events
                     WHERE head_sha != '' AND (repository, number) IN (
                         SELECT repo, number FROM events.pull_request_credits WHERE (project, issue_key) IN {issues:Array(Tuple(String, String))}))
-                    AND (toString(repository), run_id) IN (SELECT repository, object_id FROM events.ci_markers WHERE event = 'workflow_run')
+                    AND (toString(repository), run_id) IN (SELECT repository, object_id FROM events.ci_markers WHERE event = 'workflow_run' AND repository IN (
+                        SELECT repo FROM events.pull_request_credits WHERE (project, issue_key) IN {issues:Array(Tuple(String, String))}))
                 UNION ALL
                 SELECT toString(repository), head_sha, 'workflow_run', run_id FROM events.ci_runs_by_head
                 WHERE (repository, head_sha) IN (
                     SELECT repository, head_sha FROM events.pull_request_head_events
                     WHERE head_sha != '' AND (repository, number) IN (
                         SELECT repo, number FROM events.pull_request_credits WHERE (project, issue_key) IN {issues:Array(Tuple(String, String))}))
-                    AND (toString(repository), run_id) IN (SELECT repository, object_id FROM events.ci_markers WHERE event = 'workflow_run')
+                    AND (toString(repository), run_id) IN (SELECT repository, object_id FROM events.ci_markers WHERE event = 'workflow_run' AND repository IN (
+                        SELECT repo FROM events.pull_request_credits WHERE (project, issue_key) IN {issues:Array(Tuple(String, String))}))
             )
         ) AS o
         INNER JOIN (
@@ -735,10 +740,22 @@ FROM (
             groupArrayArray(g.queue_union) AS queues,
             groupArrayArray(g.run_union) AS runs,
             groupArrayArray(g.unsplit_union) AS unsplit
-        FROM events.issue_ci_parts AS g
-        WHERE (g.project, g.issue_key, g.part_count, g.part, g.computed_at) IN (
-            SELECT project, issue_key, part_count, part, computed_at FROM events.issue_ci_parts_done
-            WHERE (toString(project), issue_key, part_count) IN {stored:Array(Tuple(String, String, UInt64))})
+        -- The rows of the issue's done parts, while it has each of its parts with each of that part's groups: the plan
+        -- read its parts before this read, and a part that its TTL removed between the two leaves the issue no row.
+        FROM (
+            SELECT * FROM (
+                SELECT *, uniqExact(part) OVER (PARTITION BY project, issue_key) AS parts_found,
+                    min(part_rows = groups) OVER (PARTITION BY project, issue_key) AS parts_whole
+                FROM (
+                    SELECT *, count() OVER (PARTITION BY project, issue_key, part) AS part_rows
+                    FROM events.issue_ci_parts
+                    WHERE (project, issue_key, part_count, part, computed_at) IN (
+                        SELECT project, issue_key, part_count, part, computed_at FROM events.issue_ci_parts_done
+                        WHERE (toString(project), issue_key, part_count) IN {stored:Array(Tuple(String, String, UInt64))})
+                )
+            )
+            WHERE parts_found = part_count AND parts_whole
+        ) AS g
         GROUP BY project, issue_key, repo, number
     )
 );
@@ -900,6 +917,8 @@ SETTINGS join_use_nulls = 0, max_threads = 2, query_plan_join_swap_table = 0, pa
 -- events.issue_ci_part_rows_of, the refresh passes its plan as this view's one argument, so the server analyses the plan
 -- once; with the plan's four aliases read in the refresh itself, the refresh's query cost it 1.5 times the analysis.
 -- A published row carries its parts' parts_at, a touched row the parts_at of the row it copies, a batch row none.
+-- A batch issue with no CI gets an empty row; the published issue gets none, so where events.issue_ci_published_of
+-- gives no row of it (a part gone since the plan), the run stores nothing of it, not an empty row that reads as covered.
 CREATE OR REPLACE VIEW events.issue_ci_rows_of
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH {plan:Tuple(Array(Tuple(String, String, UInt64, DateTime64(3, 'UTC'))), Array(Tuple(String, String)), Array(Tuple(String, String)), Tuple(DateTime64(3, 'UTC'), String, String))} AS plan,
@@ -930,7 +949,7 @@ FROM (
     WHERE (toString(project), issue_key) IN touched AND (ci_due IS NULL OR ci_due > now64(3, 'UTC'))
     UNION ALL
     SELECT tupleElement(x, 1), tupleElement(x, 2), [], [], NULL, [], NULL
-    FROM (SELECT arrayJoin(arrayConcat(batch_issues, arrayMap(r -> (r.1, r.2), published))) AS x)
+    FROM (SELECT arrayJoin(batch_issues) AS x)
 )
 GROUP BY project, issue_key;
 
@@ -1066,7 +1085,7 @@ SELECT DISTINCT project, issue_key FROM (
 )
 SETTINGS join_use_nulls = 0;
 
-ALTER TABLE events.issue_ci_rows COMMENT COLUMN ci_claims 'The union of the issue''s CI claims (a closed job''s queue and execution, a completed jobless workflow attempt), each a claim of rank 1 on a stage visit''s time; a row stored before migration 20261231190000 holds the raw claims until the one-time rewrite in REFERENCE.md stores their union';
+ALTER TABLE events.issue_ci_rows COMMENT COLUMN ci_claims 'The union of the issue''s CI claims (a closed job''s queue and execution, a completed jobless workflow attempt), each a claim of rank 1 on a stage visit''s time; a row stored before migration 20270102132019 holds the raw claims until the one-time rewrite in REFERENCE.md stores their union';
 
 -- legion_dispatch_reader reads them, as it reads events.issue_ci_rows; legion_reader does not.
 GRANT ON CLUSTER events SELECT ON events.pull_request_heads_part_of, SELECT ON events.issue_ci_run_attempts_part_of, SELECT ON events.issue_ci_jobs_part_of, SELECT ON events.issue_ci_runs_part_of, SELECT ON events.issue_ci_observations_part_of, SELECT ON events.issue_ci_part_sums_of, SELECT ON events.issue_ci_parts, SELECT ON events.issue_ci_parts_done, SELECT ON events.issue_ci_parts_state, SELECT ON events.issue_ci_part_inputs_of, SELECT ON events.issue_ci_published_of, SELECT ON events.issue_ci_part_rows_of, SELECT ON events.issue_ci_rows_of

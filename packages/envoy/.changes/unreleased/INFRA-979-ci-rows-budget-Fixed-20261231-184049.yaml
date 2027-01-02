@@ -12,7 +12,7 @@ body: |-
   the issue has no new CI row, and `events.issue_ci_parts_state` names its state. `ci_claims` now holds the union of the issue's
   claims, which cuts each stage visit as the raw claims did, so the segment refresh
   (`events.visit_segment_rows_refresh`) stays under its own 1,000,000,000-byte limit, which raw claims
-  of a heavy issue passed (migration `20261231190000_issue_ci_rows_in_parts`).
+  of a heavy issue passed (migration `20270102132019_issue_ci_rows_in_parts`).
 time: 2026-12-31T18:40:49Z
 custom:
   Issue: INFRA-979

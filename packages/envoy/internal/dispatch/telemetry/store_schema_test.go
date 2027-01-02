@@ -102,7 +102,7 @@ FROM events.bus WHERE JSONExtractString(body, 'event_id') = 'private-receipt'`);
 // The runner records when it applied each version: every version a run applies holds an applied_at
 // from the run, never the epoch a column with no default reads (1970-01-01), which is what a
 // version table made with no default held. The target's store holds the versions older than its
-// cutoff (clickhouse_before_stored_views_one_snapshot), which Bazel applied with the same
+// cutoff (clickhouse_before_authoritative_read_objects), which Bazel applied with the same
 // runner, so the run applies the rest: the table then holds one row for each version the run
 // applied, and the version and applied_at of each version the store held as they were before the
 // run.
@@ -257,8 +257,8 @@ func TestTheMigrationsApplyBeforeTheCIStreamExists(t *testing.T) {
 // cutoff, so the runners race over the newer ones, at least two, so that a runner that holds the key
 // for its first version only and applies the next without it shows too.
 //
-// The tests of the migration runner start from clickhouse_before_stored_views_one_snapshot, one test
-// to a target, and apply the migrations that its store lacks: 20270101010323_stored_views_one_snapshot
+// The tests of the migration runner start from clickhouse_before_authoritative_read_objects, one test
+// to a target, and apply the migrations that its store lacks: 20270102000552_authoritative_read_objects
 // and each one after it. Each new migration adds its own time to theirs: when they apply more than
 // about five, move their cutoff forward, and leave at least two to apply, so that the two runners race
 // over more than one version and the runner that loses its key after its first version leaves at least

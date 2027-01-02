@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	ciPartsMigration = "20261231190000_issue_ci_rows_in_parts.up.sql"
+	ciPartsMigration = "20270102132019_issue_ci_rows_in_parts.up.sql"
 	ciPartsRefresh   = "issue_ci_parts_refresh"
 )
 
@@ -546,6 +546,46 @@ func TestTheCIRefreshPublishesNoIssueFromAStalePart(t *testing.T) {
 	}
 }
 
+// A publish whose issue lost a part after the plan read it stores no row of that issue: a part's TTL
+// can remove it between the CI refresh's plan, which read the issue ready to publish, and the read
+// that builds its row. Issue CIG-1 of two heads of 7 rows, with the parts budget cut to 8, its parts
+// ready. With one part's rows deleted, as its TTL deletes them, events.issue_ci_published_of gives no
+// row of it at its part count, and events.issue_ci_rows_of, read with the plan of that publish, gives
+// none either: neither the other part's CI alone nor an empty row. Controls: before the deletion the
+// two views give the issue's rows, its 12 jobs in the row of the publish; and after it the state view
+// reads the issue 'parts missing', so no later plan publishes it.
+func TestAPublishOfAnIssueThatLostAPartStoresNoRowOfIt(t *testing.T) {
+	c := newCIParts(t, ciPartsRefresh)
+	c.issue("CIG", 1, ciHead{jobs: 6, hour: 1}, ciHead{jobs: 6, hour: 2})
+	c.mark("CIG-1")
+	c.budget(8, ciPartsRefresh)
+	c.computeParts("CIG-1", 2)
+	ready := strings.Split(c.query("SELECT part_count, toString(parts_at) FROM events.issue_ci_parts_state WHERE issue_key = 'CIG-1'"), "\t")
+	if len(ready) != 2 {
+		t.Fatalf("control: events.issue_ci_parts_state gives CIG-1 as %q, want its part count and parts_at", ready)
+	}
+	published := "SELECT count() FROM events.issue_ci_published_of(stored = [('CIG', 'CIG-1', " + ready[0] + ")])"
+	rows := "SELECT count(), toString(groupArray(tupleElement(ci_total[1], 1))) FROM events.issue_ci_rows_of(plan = ([('CIG', 'CIG-1', " + ready[0] +
+		", '" + ready[1] + "')], [], [], ('2026-01-01 00:00:00', '', ''))) SETTINGS join_use_nulls = 0, max_threads = 2, query_plan_join_swap_table = 0"
+	if got := count(t, c.store, published); got == 0 {
+		t.Fatalf("control: events.issue_ci_published_of gives no row of CIG-1 with every part there")
+	}
+	if got := c.query(rows); got != "1\t[12]" {
+		t.Fatalf("control: the row of CIG-1's publish with every part there is %q, want one row of 12 jobs", got)
+	}
+	gone := c.query("SELECT min(part) FROM events.issue_ci_parts WHERE issue_key = 'CIG-1' AND weight > 0")
+	c.exec("part "+gone+"'s TTL", "ALTER TABLE events.issue_ci_parts DELETE WHERE issue_key = 'CIG-1' AND part = "+gone+" SETTINGS mutations_sync = 2")
+	if got := c.state("CIG-1"); !strings.HasPrefix(got, "parts missing") {
+		t.Fatalf("control: with one part gone CIG-1's parts state is %q, want parts missing", got)
+	}
+	if got := count(t, c.store, published); got != 0 {
+		t.Errorf("with one of its %s parts gone events.issue_ci_published_of gives %d rows of CIG-1, want none", ready[0], got)
+	}
+	if got := c.query(rows); got != "0\t[]" {
+		t.Errorf("with one of its %s parts gone the row of CIG-1's publish is %q, want no row", ready[0], got)
+	}
+}
+
 // The CI refresh stores an issue in parts once every part is done for its inputs now, in one run, and
 // the count of covered issues waits for it. Issue A of 2 rows, and issue B of two heads of 8 rows that
 // share one job, with both budgets cut to 8. After the first parts run the CI refresh stores A alone,
@@ -996,6 +1036,54 @@ func TestAPartPastItsDueIsComputedAgainBeforeItsIssueIsPublished(t *testing.T) {
 		t.Fatalf("after its part was computed again the CI refresh stored %d rows of CID-1, want 1 (parts state %q)", n, c.state("CID-1"))
 	}
 	c.storedIsOneRead("CID-1")
+}
+
+// A part computed again after its open job ended has no due, and the due of its older computation
+// does not come back once it passes. Issue CIN-1 as CID-1 above, one job of its first head open in a
+// run in progress, with both budgets cut to 8, its parts ready. The job and its run then end: that
+// part's inputs change, and a parts run computes it again, with no due. Once the older computation's
+// due passes, the issue still reads ready to publish, and the CI refresh publishes it, equal to one
+// read of it. Controls: the part's older computation has a due and its newest none, and the due of
+// the computation that argMax reads over the stored rows alone has passed.
+func TestAPartComputedAgainAfterItsJobEndedKeepsNoOlderDue(t *testing.T) {
+	c := newCIParts(t, ciRefresh, ciPartsRefresh)
+	c.pullRequest("CIN", 1, ciHead{jobs: 5, hour: 1}, ciHead{jobs: 6, hour: 2})
+	c.openJob("CIN", 1, 0, 77, 900000077, true)
+	c.credit("CIN", 701, "CIN-1", 9101)
+	c.mark("CIN-1")
+	c.budget(8, ciRefresh, ciPartsRefresh)
+	c.computeParts("CIN-1", 2)
+	sha := headSHA("CIN", 1, 0)
+	c.exec("the open job ends", "INSERT INTO events.ci_jobs_by_head (repository, head_sha, job_id, run_id, run_attempt, action_rank, status, "+
+		"conclusion, name, created_at, started_at, completed_at, received_at) VALUES ('acme/cin', '"+sha+"', 77, 900000077, 1, 4, 'completed', "+
+		"'success', 'open', now64(3) - INTERVAL 61 MINUTE, now64(3) - INTERVAL 60 MINUTE, now64(3) - INTERVAL 2 MINUTE, now64(3))")
+	c.exec("its run ends", "INSERT INTO events.ci_runs_by_head (repository, head_sha, run_id, run_attempt, action_rank, status, conclusion, name, "+
+		"created_at, run_started_at, updated_at, received_at) VALUES ('acme/cin', '"+sha+"', 900000077, 1, 3, 'completed', 'success', 'CI open', "+
+		"now64(3) - INTERVAL 62 MINUTE, now64(3) - INTERVAL 61 MINUTE, now64(3) - INTERVAL 1 MINUTE, now64(3))")
+	if got := c.state("CIN-1"); !strings.HasPrefix(got, "parts stale") {
+		t.Fatalf("after its open job ended CIN-1's parts state is %q, want parts stale", got)
+	}
+	c.mark("CIN-1")
+	c.refreshParts()
+	const dues = "SELECT toString(groupArray(due IS NOT NULL)) FROM (SELECT computed_at, any(due) AS due FROM events.issue_ci_parts " +
+		"WHERE issue_key = 'CIN-1' AND part = (SELECT part FROM events.issue_ci_parts WHERE issue_key = 'CIN-1' AND due IS NOT NULL LIMIT 1) " +
+		"GROUP BY computed_at ORDER BY computed_at)"
+	if got := c.query(dues); got != "[1,0]" {
+		t.Fatalf("control: the job's part has computations with a due %s, oldest first, want [1,0]: one with the job open and one after it ended", got)
+	}
+	c.passDue("CIN-1", true, false)
+	if got := count(t, c.store, "SELECT countIf(d <= now64(3, 'UTC')) FROM (SELECT argMax(due, computed_at) AS d FROM events.issue_ci_parts "+
+		"WHERE issue_key = 'CIN-1' AND part_count > 0 GROUP BY part)"); got != 1 {
+		t.Fatalf("control: argMax over CIN-1's stored dues, which passes a NULL by, gives %d parts past their due, want the job's part", got)
+	}
+	if got := c.state("CIN-1"); !strings.HasPrefix(got, "ready to publish") {
+		t.Fatalf("with the due of the job's older computation past, CIN-1's parts state is %q, want ready to publish: its newest computation has no due", got)
+	}
+	c.refreshCI()
+	if n := c.rows("CIN-1"); n != 1 {
+		t.Fatalf("the CI refresh stored %d rows of CIN-1, want 1 (parts state %q)", n, c.state("CIN-1"))
+	}
+	c.storedIsOneRead("CIN-1")
 }
 
 // An issue whose parts are stale is marked changed again only while it still weighs more than the run

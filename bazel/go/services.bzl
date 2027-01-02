@@ -283,12 +283,12 @@ SERVICES = {
         },
         data = [],
     ),
-    "clickhouse_before_stored_views_one_snapshot": struct(
-        label = "//bazel/clickhouse:server_before_stored_views_one_snapshot",
+    "clickhouse_before_authoritative_read_objects": struct(
+        label = "//bazel/clickhouse:server_before_authoritative_read_objects",
         env = {
-            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_stored_views_one_snapshot.native}",
-            "TELEMETRY_CLICKHOUSE_STATE": "before 20270101010323",
-            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_stored_views_one_snapshot.http}",
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_authoritative_read_objects.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "before 20270102000552",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_authoritative_read_objects.http}",
         },
         data = [],
     ),
