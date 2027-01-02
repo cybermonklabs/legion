@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func CrossProjectInput(project string) searchkit.RelatedInputForTest {
+func CrossProjectInput(project string) searchkit.RelatedInput {
 	return *searchkit.NewRelatedInputForTest(searchkit.RelatedInputFieldsForTest{Project: project, Text: apitest.CrossProjectQuestion, Title: apitest.CrossProjectQuestion, Question: true, Viewer: search.FixedRelatedViewerForTest(apitest.EveryProjectViewer)})
 }
 

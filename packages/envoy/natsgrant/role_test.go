@@ -96,6 +96,8 @@ func TestOnlyASessionUnderItsContextPublishesAHoldersCall(t *testing.T) {
 			require.Len(t, published, len(calls), "the holder's calls that %s publishes", name)
 		case strings.HasPrefix(name, "RoleListener("):
 			require.Len(t, published, 6, "%s claims, releases, asks who holds a role, reads its mail and confirms or refuses it, and no more: %q", name, published)
+		case strings.HasPrefix(name, "RoleDispatchListener("):
+			require.Len(t, published, 3, "%s claims, releases and asks who holds a role, and no more: %q", name, published)
 		case strings.HasPrefix(name, "RoleDispatch("):
 			require.Len(t, published, 1, "%s asks who holds a role, and no more: %q", name, published)
 		case strings.HasPrefix(name, "WithinProjects(Daemon(), PRIV,"):
@@ -194,7 +196,7 @@ func TestAListenersScopeIsTheOneOfItsEntryWhateverTheOrderOfItsProjects(t *testi
 }
 
 func TestOnlyACallersOwnGrantPublishesItsCalls(t *testing.T) {
-	kinds := map[string]string{"RoleSession": "session", "NativeSession": "session", "RoleDispatch": "dispatch", "RoleListener": "listener", "WithinProjects": "daemon", "Dispatch": "dispatch"}
+	kinds := map[string]string{"RoleSession": "session", "NativeSession": "session", "RoleDispatch": "dispatch", "RoleListener": "listener", "RoleDispatchListener": "listener", "WithinProjects": "daemon", "Dispatch": "dispatch"}
 	var daemons []string
 	for _, project := range tableProjects {
 		daemons = append(daemons, strings.ToLower(project))
@@ -225,6 +227,7 @@ func TestOnlyACallersOwnGrantPublishesItsCalls(t *testing.T) {
 	require.Equal(t, []string{"send", "read"}, calls["RoleDispatch"])
 	require.Equal(t, []string{"holders"}, calls["Dispatch"])
 	require.Equal(t, []string{"send", "claim", "release", "read", "holders"}, calls["RoleListener"])
+	require.Equal(t, calls["RoleListener"], calls["RoleDispatchListener"])
 }
 
 func TestOnlyAListenersOwnGrantReadsTheRoleGroupsAndNoneWritesAStoreOfTheRoleService(t *testing.T) {
@@ -240,12 +243,12 @@ func TestOnlyAListenersOwnGrantReadsTheRoleGroupsAndNoneWritesAStoreOfTheRoleSer
 			if publishes(grant, "$JS.API.STREAM.MSG.GET."+store) {
 				readers[builder] = true
 			}
-			if bucket, ok := strings.CutPrefix(store, "KV_"); ok && builder == "RoleListener" {
+			if bucket, ok := strings.CutPrefix(store, "KV_"); ok && strings.HasSuffix(builder, "Listener") {
 				require.False(t, publishes(grant, "$KV."+bucket+".group.small"), "%s writes a key of %s", name, bucket)
 			}
 		}
 	}
-	require.Equal(t, map[string]bool{"RoleListener": true, "RoleStorage": true}, readers)
+	require.Equal(t, map[string]bool{"RoleListener": true, "RoleDispatchListener": true, "RoleStorage": true}, readers)
 }
 
 func TestOnlyRolePassListenerTakesTheHandOverAndOnlyInItsQueue(t *testing.T) {

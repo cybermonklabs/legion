@@ -330,6 +330,8 @@ func keySetReadsPerIssue(nodes []explaintest.Node, sets []string) []string {
 	return repeated
 }
 
+var probeOfAnIssue = regexp.MustCompile(`issue_key = i(_\d+)?\.key`)
+
 func storedNoneProbeFaults(nodes []explaintest.Node, cut bool) []string {
 	var faults []string
 	for _, node := range nodes {
@@ -347,7 +349,7 @@ func storedNoneProbeFaults(nodes []explaintest.Node, cut bool) []string {
 		if node.Relation != "priority_members" || node.Loops <= 1 || insideTerm(nodes, at) {
 			continue
 		}
-		if !strings.HasPrefix(node.Type, "Index") || !strings.Contains(node.IndexCond, "issue_key = i.key") {
+		if !strings.HasPrefix(node.Type, "Index") || !probeOfAnIssue.MatchString(node.IndexCond) {
 			faults = append(faults, fmt.Sprintf("%s runs %.0f times, not as a probe of its issue_key index", node, node.Loops))
 		}
 	}

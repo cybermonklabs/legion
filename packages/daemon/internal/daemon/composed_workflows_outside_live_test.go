@@ -515,15 +515,6 @@ type composedOutsideDefinition struct {
 	ChildIssue string `json:"child_issue"`
 }
 
-type composedOutsideSlot struct {
-	ID                string `json:"id"`
-	TeamRun           string `json:"team_run"`
-	Key               string `json:"key"`
-	ReadinessRevision int64  `json:"readiness_revision"`
-	Attempt           string `json:"attempt"`
-	Ready             bool   `json:"ready"`
-}
-
 type composedOutsidePull struct {
 	Repository string `json:"repository"`
 	Number     int    `json:"number"`

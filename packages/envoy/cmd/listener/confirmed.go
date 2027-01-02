@@ -139,11 +139,10 @@ type roleSend struct {
 	unsettled     []unsettledForward
 	missUnread    error
 	vouched       *vouchedSend
-	older         *olderKept
-	searched      bus.KeptSearch
-	handingOver   bool
-	warnedUnread  bool
-	again         error
+	olderLook
+	handingOver  bool
+	warnedUnread bool
+	again        error
 }
 
 func (s *roleSend) shownHolder(result roles.Resolution) roles.Resolution {
@@ -309,23 +308,8 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 		}
 	}
 	if keeps {
-		if err := s.d.keptForwardTooLarge(s.item); err != nil {
-			s.refused(err)
+		if s.fitsNoLane() {
 			return
-		}
-		s.retention = keepForDirectController(s.role, s.item, s.sender, s.retention)
-		if refusal := keptLaneRefusal(s.ctx, *s.d.delivery, s.role, s.retention.For); refusal != nil {
-			s.keepFailed(refusal)
-			return
-		}
-		if keepsNothing(*s.d.delivery, s.role) == nil {
-			keep := bus.ForwardKeep(s.origin(), s.retention)
-			keep.On = s.d.sides.widestCondition()
-			if err := keptRoleAdmissionTooLarge(s.d.client, s.role, s.item, keep); err != nil {
-				s.record.charge.keepFailed(err)
-				s.refused(err)
-				return
-			}
 		}
 	} else {
 		reportRoleWake(s.d, s.d.delivery.logger, s.role, false)
@@ -337,29 +321,10 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	}
 	if keeps {
 		kept, err := s.keepForNextHolder()
-		if _, away := awayOf(err); away {
-			s.record.charge.keepFailed(err)
-			s.refused(err)
-			return
+		if _, away := awayOf(err); !away {
+			reportRoleWake(s.d, s.d.delivery.logger, s.role, err == nil)
 		}
-		reportRoleWake(s.d, s.d.delivery.logger, s.role, err == nil)
-		if err == nil {
-			if s.vouched != nil && !handOverKeptCopy(*s.d.delivery, keptLane{role: s.role, keepFor: s.retention.For}, kept.sequence) {
-				s.maybeStored(fmt.Errorf("%w: role %s: event %s is kept, and whether the role's holder has it was not settled within %s",
-					bus.ErrUnacknowledged, s.role, kept.item.EventID, keptHandOverWait))
-				return
-			}
-			s.kept(result, kept)
-			return
-		}
-		if errors.Is(err, bus.ErrTooLarge) {
-			s.record.charge.keepFailed(err)
-			s.refused(err)
-			return
-		}
-		if keepUnanswered(err) || !keepStoredNothing(err) || s.vouched != nil && !errors.Is(err, errRoleNotKeepable) {
-			s.record.charge.keepFailed(err)
-			s.keepFailed(err)
+		if s.answersKept(kept, err, func() { s.kept(result, kept) }) {
 			return
 		}
 	}
@@ -377,6 +342,51 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 		}
 		s.settle(outcome)
 	})
+}
+
+func (s *roleSend) fitsNoLane() (answered bool) {
+	if err := s.d.keptForwardTooLarge(s.item); err != nil {
+		s.refused(err)
+		return true
+	}
+	s.retention = keepForDirectController(s.role, s.item, s.sender, s.retention)
+	if refusal := keptLaneRefusal(s.ctx, *s.d.delivery, s.role, s.retention.For); refusal != nil {
+		s.keepFailed(refusal)
+		return true
+	}
+	if keepsNothing(*s.d.delivery, s.role) != nil {
+		return false
+	}
+	keep := bus.ForwardKeep(s.origin(), s.retention)
+	keep.On = s.d.sides.widestCondition()
+	if err := keptRoleAdmissionTooLarge(s.d.client, s.role, s.item, keep); err != nil {
+		s.record.charge.keepFailed(err)
+		s.refused(err)
+		return true
+	}
+	return false
+}
+
+func (s *roleSend) answersKept(kept keptRoleCopy, err error, answer func()) (answered bool) {
+	_, away := awayOf(err)
+	switch {
+	case err == nil:
+		if s.vouched != nil && !handOverKeptCopy(*s.d.delivery, kept.lane, kept.sequence) {
+			s.maybeStored(fmt.Errorf("%w: role %s: event %s is kept, and whether the role's holder has it was not settled within %s",
+				bus.ErrUnacknowledged, s.role, kept.item.EventID, keptHandOverWait))
+			return true
+		}
+		answer()
+	case away, errors.Is(err, bus.ErrTooLarge):
+		s.record.charge.keepFailed(err)
+		s.refused(err)
+	case keepUnanswered(err), !keepStoredNothing(err), s.vouched != nil && !errors.Is(err, errRoleNotKeepable):
+		s.record.charge.keepFailed(err)
+		s.keepFailed(err)
+	default:
+		return false
+	}
+	return true
 }
 
 // heldUnderProjects are the topics on which the roles of projects that have s's bare name are held, as this listener's
@@ -785,7 +795,13 @@ func (send *roleSend) toHolder(ctx context.Context, retention bus.Keep, receiptP
 				}
 			}
 			if send.behindKept(ctx) {
-				break
+				if send.goesIntoLane() {
+					send.intoLaneBehind()
+					return
+				}
+				if !send.edgeWaitOver(ctx) {
+					break
+				}
 			}
 			window := forwardWindow(ctx, d.client)
 			if window <= 0 {

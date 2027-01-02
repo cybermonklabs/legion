@@ -20,7 +20,7 @@ go_test(
     glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 4,  # keep
+    shards = 6,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "git",
@@ -91,6 +91,7 @@ go_test(
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

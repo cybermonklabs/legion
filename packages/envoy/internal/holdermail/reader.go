@@ -43,15 +43,18 @@ type Service interface {
 }
 
 // Message is one copy of a role's mailbox for the session that holds the role with the epoch of Held.
+// PassedOver is the number in the log of its last store that the session was passed over at, or 0.
 type Message struct {
-	Session string
-	Held    native.HeldRole
-	Copy    native.RoleMailCopy
-	Item    contracts.Envelope
+	Session    string
+	Held       native.HeldRole
+	Copy       native.RoleMailCopy
+	Item       contracts.Envelope
+	PassedOver uint64
 }
 
 // Host is the listener. Caller answers false for a session whose messages another listener gives out.
-// Store answers no error where the log holds the message already, and ErrTooLarge where it never can.
+// Store answers no error where the log holds the message already and the session still gets it from there, and
+// ErrTooLarge where the log never can hold it. It stores the message again where the session is past it.
 // TellGap tells the session once for each time. Refusal is the kind of a refusal of a
 // message that the session's client does not take, and empty for one that it takes.
 type Host interface {
@@ -84,17 +87,23 @@ type mailbox struct {
 	turn    uint64
 	places  map[string]uint64
 	taken   map[string]bool
-	owed    map[string]bool
+	passed  map[string]uint64
+	owed    map[string]uint64
+	refused map[string]native.RoleRefuseRequest
 	wanted  bool
 	reading bool
 	wake    chan struct{}
 }
 
 func (b *mailbox) act(by native.VerifiedDelegatedCaller) {
-	if b.by.Scope.Scope != by.Scope.Scope || !slices.Equal(b.by.Scope.Projects, by.Scope.Projects) {
+	if !b.sees(by) {
 		b.fromTheStart()
 	}
 	b.by = by
+}
+
+func (b *mailbox) sees(by native.VerifiedDelegatedCaller) bool {
+	return b.by.Scope.Scope == by.Scope.Scope && slices.Equal(b.by.Scope.Projects, by.Scope.Projects)
 }
 
 func (b *mailbox) fromTheStart() {
@@ -261,7 +270,8 @@ func (r *Reader) boxLocked(by native.VerifiedDelegatedCaller, held native.HeldRo
 	if b == nil || b.epoch < held.HolderEpoch {
 		b = &mailbox{
 			roleOf: of, epoch: held.HolderEpoch, by: by,
-			places: map[string]uint64{}, taken: map[string]bool{}, owed: map[string]bool{}, wake: make(chan struct{}, 1),
+			places: map[string]uint64{}, taken: map[string]bool{}, passed: map[string]uint64{}, owed: map[string]uint64{},
+			refused: map[string]native.RoleRefuseRequest{}, wake: make(chan struct{}, 1),
 		}
 		r.boxes[of] = b
 	}
@@ -321,8 +331,12 @@ func (r *Reader) nextRead(b *mailbox) bool {
 var errLater = errors.New("the role service answers that nobody can say now")
 
 func (r *Reader) page(b *mailbox) (later time.Duration, err error) {
-	r.repeatReceipts(b)
+	r.repeatEnds(b)
+	now, ours := r.host.Caller(b.session)
 	r.mu.Lock()
+	if ours {
+		b.act(now)
+	}
 	by, after, gap, turn := b.by, b.after, b.gap, b.turn
 	r.mu.Unlock()
 	page, err := r.catchup(r.ctx, by, native.RoleCatchupRequest{HeldRole: b.held(), After: after}, callWait)
@@ -343,6 +357,7 @@ func (r *Reader) page(b *mailbox) (later time.Duration, err error) {
 		}
 		r.mu.Lock()
 		b.gap = page.GapAt
+		clear(b.taken)
 		if after != 0 {
 			b.fromTheStart()
 			b.wanted = true
@@ -352,7 +367,7 @@ func (r *Reader) page(b *mailbox) (later time.Duration, err error) {
 		r.mu.Unlock()
 	}
 	for _, copied := range page.Copies {
-		if err := r.take(b, by, copied); err != nil {
+		if err := r.take(b, copied); err != nil {
 			return 0, err
 		}
 	}
@@ -362,29 +377,38 @@ func (r *Reader) page(b *mailbox) (later time.Duration, err error) {
 		b.after = page.Next
 	}
 	b.wanted = b.wanted || page.More
+	if !b.wanted && len(b.refused) > 0 {
+		return 0, fmt.Errorf("a refusal of a message: %w", errLater)
+	}
 	return 0, nil
 }
 
-func (r *Reader) repeatReceipts(b *mailbox) {
+func (r *Reader) repeatEnds(b *mailbox) {
 	r.mu.Lock()
 	owed := slices.Sorted(maps.Keys(b.owed))
+	refused := slices.SortedFunc(maps.Values(b.refused), func(one, other native.RoleRefuseRequest) int { return cmp.Compare(one.Seq, other.Seq) })
 	r.mu.Unlock()
 	for _, copyID := range owed {
-		if _, err := r.receipt(r.ctx, b, copyID, 0); err != nil {
+		if _, err := r.receipt(r.ctx, b, copyID, true); err != nil {
+			return
+		}
+	}
+	for _, ask := range refused {
+		if r.refuse(b, ask) != nil {
 			return
 		}
 	}
 }
 
-func (r *Reader) take(b *mailbox, by native.VerifiedDelegatedCaller, copied native.RoleMailCopy) error {
+func (r *Reader) take(b *mailbox, copied native.RoleMailCopy) error {
 	r.mu.Lock()
 	b.places[copied.Copy] = copied.Seq
-	taken := b.taken[copied.Copy]
+	taken, passed := b.taken[copied.Copy], b.passed[copied.Copy]
 	r.mu.Unlock()
 	if taken {
 		return nil
 	}
-	m := Message{Session: b.session, Held: b.held(), Copy: copied}
+	m := Message{Session: b.session, Held: b.held(), Copy: copied, PassedOver: passed}
 	var refusal string
 	var newer *native.UnsupportedEnvelopeFormatError
 	_, err := native.ReadEnvelope([]byte(copied.Body))
@@ -419,16 +443,31 @@ func (r *Reader) take(b *mailbox, by native.VerifiedDelegatedCaller, copied nati
 		r.Logger.Error("a role's message is larger than the log takes and is refused", "role", b.role, "project", b.project, "copy", copied.Copy)
 		refusal = native.RefuseKindHostRefused
 	}
-	return r.bounded(r.ctx, callWait, func(ctx context.Context) error {
-		answer, err := r.service.Refuse(ctx, by, native.RoleRefuseRequest{
-			RoleReceiptRequest: native.RoleReceiptRequest{HeldRole: m.Held, Copy: copied.Copy, Seq: copied.Seq},
-			Reason:             native.DeadLetterReason{Kind: refusal},
-		})
-		if err == nil && answer.Result == native.RoleEndResultUnavailable {
-			err = errLater
-		}
+	ask := native.RoleRefuseRequest{
+		RoleReceiptRequest: native.RoleReceiptRequest{HeldRole: m.Held, Copy: copied.Copy, Seq: copied.Seq},
+		Reason:             native.DeadLetterReason{Kind: refusal},
+	}
+	r.mu.Lock()
+	b.refused[copied.Copy] = ask
+	r.mu.Unlock()
+	return r.refuse(b, ask)
+}
+
+// refuse keeps a refusal until the service has done it: a page shows no copy whose end has begun, so the listener
+// would not meet it again.
+func (r *Reader) refuse(b *mailbox, ask native.RoleRefuseRequest) error {
+	r.mu.Lock()
+	by := b.by
+	r.mu.Unlock()
+	var answer native.RoleEndAnswer
+	err := r.bounded(r.ctx, callWait, func(ctx context.Context) (err error) {
+		answer, err = r.service.Refuse(ctx, by, ask)
 		return err
 	})
+	if err == nil && answer.Result != native.RoleEndResultUnavailable {
+		r.ended(b, ask.Copy)
+	}
+	return err
 }
 
 func (r *Reader) took(b *mailbox, copied native.RoleMailCopy) {
@@ -454,6 +493,7 @@ func (r *Reader) catchup(ctx context.Context, by native.VerifiedDelegatedCaller,
 func (r *Reader) forget(b *mailbox) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	clear(b.refused)
 	if len(b.owed) > 0 {
 		b.fromTheStart()
 		return false
@@ -467,38 +507,52 @@ func (r *Reader) forget(b *mailbox) bool {
 // Judge asks the service whether session holds the role with the epoch of held and whether the copy
 // still stands. A copy that the client has acknowledged gets its receipt first, and is passed over. After
 // a call without an answer every copy waits for a moment without a call, so that a silent service holds
-// no other message of the session back.
-func (r *Reader) Judge(ctx context.Context, session string, held native.HeldRole, copyID string) Verdict {
-	b, verdict := r.boxOf(session, held)
-	if b == nil {
-		return verdict
+// no other message of the session back. Each answer goes by the rights that the session has now.
+// At is the number of the message in the log. A session that is passed over there can get the right to see the
+// copy back, and then the copy is stored again.
+func (r *Reader) Judge(ctx context.Context, session string, held native.HeldRole, copyID string, at uint64) Verdict {
+	b, ours := r.boxOf(session, held)
+	switch {
+	case !ours:
+		return Wait
+	case b == nil:
+		return PassOver
 	}
 	r.mu.Lock()
-	owed, quiet := b.owed[copyID], r.Clock.Now().Before(r.quiet)
+	place, owed := b.owed[copyID]
+	by := b.by
+	quiet := r.Clock.Now().Before(r.quiet)
 	r.mu.Unlock()
 	switch {
 	case quiet:
 		return Wait
 	case !owed:
-		_, verdict, _ = r.find(ctx, b, copyID)
+		_, verdict, _ := r.find(ctx, b, copyID)
+		if verdict == PassOver && !r.passOver(b, copyID, by, at) {
+			return Wait
+		}
 		return verdict
-	case r.Done(ctx, session, held, copyID):
+	case r.Done(ctx, session, held, copyID, place):
 		return PassOver
 	}
 	return Wait
 }
 
-func (r *Reader) boxOf(session string, held native.HeldRole) (*mailbox, Verdict) {
+func (r *Reader) boxOf(session string, held native.HeldRole) (b *mailbox, ours bool) {
 	by, ours := r.host.Caller(session)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if b := r.boxes[roleOf{session, held.Project, held.Role}]; b != nil && b.epoch == held.HolderEpoch {
-		return b, Give
+	b = r.boxes[roleOf{session, held.Project, held.Role}]
+	known := b != nil && b.epoch == held.HolderEpoch
+	switch {
+	case ours && known:
+		b.act(by)
+	case ours:
+		b = r.boxLocked(by, held)
+	case !known:
+		b = nil
 	}
-	if !ours {
-		return nil, Wait
-	}
-	return r.boxLocked(by, held), PassOver
+	return b, ours
 }
 
 func (r *Reader) find(ctx context.Context, b *mailbox, copyID string) (uint64, Verdict, error) {
@@ -544,53 +598,67 @@ func (r *Reader) find(ctx context.Context, b *mailbox, copyID string) (uint64, V
 		case page.More:
 			ask.After = page.Next
 		default:
-			r.ended(b, copyID)
 			return 0, PassOver, nil
 		}
 	}
 }
 
+func (r *Reader) passOver(b *mailbox, copyID string, by native.VerifiedDelegatedCaller, at uint64) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !b.sees(by) {
+		return false
+	}
+	b.end(copyID)
+	b.passed[copyID] = at
+	return true
+}
+
 func (r *Reader) ended(b *mailbox, copyID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	b.end(copyID)
+	delete(b.passed, copyID)
+}
+
+func (b *mailbox) end(copyID string) {
 	delete(b.places, copyID)
 	delete(b.taken, copyID)
 	delete(b.owed, copyID)
+	delete(b.refused, copyID)
 }
 
 // Done sends the receipt for a copy whose message the client has acknowledged, and answers whether
 // nothing more is owed for it: the service took it, or the role has another holder. A receipt that the
 // service did not take goes out again before each read of the mailbox, and each repeat looks the copy up
 // first: for a number at which the copy does not stand, the service ends nothing and says that it is done.
-// Where the service says that the role has another holder, the repeat names the number that the copy had:
-// the session can have claimed the role there itself, and then its receipt still counts.
-func (r *Reader) Done(ctx context.Context, session string, held native.HeldRole, copyID string) bool {
-	b, verdict := r.boxOf(session, held)
+// Where the service does not show the copy, the receipt names the number that it had when it was stored: the
+// session can have claimed the role there itself, or the end of the copy can have begun, and then its receipt
+// still counts. A session whose record cannot be read has its receipt by the rights that it had.
+func (r *Reader) Done(ctx context.Context, session string, held native.HeldRole, copyID string, stored uint64) bool {
+	b, ours := r.boxOf(session, held)
 	if b == nil {
-		return verdict == PassOver
+		return ours
 	}
 	r.mu.Lock()
-	place := b.places[copyID]
-	if b.owed[copyID] {
-		place = 0
-	}
-	b.owed[copyID] = true
+	_, repeated := b.owed[copyID]
+	b.owed[copyID] = cmp.Or(b.places[copyID], stored, b.owed[copyID])
 	r.mu.Unlock()
-	done, _ := r.receipt(ctx, b, copyID, place)
+	done, _ := r.receipt(ctx, b, copyID, repeated)
 	return done
 }
 
-func (r *Reader) receipt(ctx context.Context, b *mailbox, copyID string, place uint64) (done bool, err error) {
-	if place == 0 {
+func (r *Reader) receipt(ctx context.Context, b *mailbox, copyID string, repeated bool) (done bool, err error) {
+	r.mu.Lock()
+	by, place, known := b.by, b.places[copyID], b.owed[copyID]
+	r.mu.Unlock()
+	if place == 0 || repeated {
 		var verdict Verdict
 		if place, verdict, err = r.find(ctx, b, copyID); verdict == Wait {
 			return false, err
 		}
+		place = cmp.Or(place, known)
 	}
-	r.mu.Lock()
-	by := b.by
-	place = cmp.Or(place, b.places[copyID])
-	r.mu.Unlock()
 	if place == 0 {
 		r.ended(b, copyID)
 		return true, nil

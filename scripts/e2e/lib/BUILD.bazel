@@ -222,6 +222,16 @@ harness_test(
 )
 
 bun_test(
+    name = "bun_test_agent_run",
+    size = "small",
+    srcs = ["agent-run.test.ts"],
+    bun_args = ["scripts/e2e/lib/agent-run.test.ts"],
+    data = ["agent-run.sh"],
+    directory = "",
+    script = None,
+)
+
+bun_test(
     name = "bun_test_dispatch_log",
     size = "small",
     srcs = ["dispatch-log.test.ts"],
@@ -556,6 +566,7 @@ tool_harness_test(
         "git",
         "jq",
         "pyyaml",
+        "tar",
     ],
 )
 

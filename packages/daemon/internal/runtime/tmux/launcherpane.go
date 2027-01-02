@@ -63,7 +63,7 @@ func (l claudeLauncher) agentRun(spec runtime.SpawnSpec, host Host, promptFile, 
 		}
 	}
 	order := &shimwire.LauncherAgentOrder{
-		Program: spec.AgentProgram, Issue: spec.Issue, Role: string(spec.Role), RoleType: cmp.Or(spec.RoleType, string(spec.Role)),
+		Program: spec.AgentProgram, Issue: spec.Issue, Role: string(spec.Role), RoleType: string(cmp.Or(spec.ServesAs, spec.Role)),
 		Directory: workDir, Conversation: conversation, Executable: l.launch.Binary, Model: spec.Model,
 		RoleTextFile: filepath.Join(root, prompt), PluginDirs: []string{l.launch.PluginDir}, SkillInstaller: l.launch.SkillInstaller,
 		ProviderEnvDir: providerEnvDir, NewTries: launcherconn.AgentNewTries,

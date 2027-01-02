@@ -89,6 +89,7 @@ const READS: Readonly<Record<string, unknown>> = {
     offset: 0,
   },
   "/api/v1/issues/DSP-1": issue,
+  "/api/v2/issues/DSP-1": issue,
   "/api/v1/whoami": WHOAMI_NO_CUT,
   "/api/v1/issues/DSP-1/events": [],
   "/api/v1/issues/DSP-1/references": { members: [], truncated: false },
@@ -611,7 +612,7 @@ describe("the dispatch command's token files", () => {
     expect(read.stdout).toContain("Token files");
     const reads = dispatch.presented.splice(0);
     expect(reads.map(({ method, url }) => `${method} ${url.pathname}`)).toContain(
-      "GET /api/v1/issues/DSP-1"
+      "GET /api/v2/issues/DSP-1"
     );
     for (const presented of reads)
       expectFileCredential(presented, copy.token, copy.key, dispatch.url);
@@ -1083,7 +1084,7 @@ describe("the dispatch command's token files", () => {
         }
       };
       const reads = asked.splice(0);
-      const issueRead = `GET ${mount}/api/v1/issues/DSP-1`;
+      const issueRead = `GET ${mount}/api/v2/issues/DSP-1`;
       seen.push(
         `${row} exits ${read.code}`,
         ...(reads.some((one) => routeOf(one) === issueRead) ? [`${row} asks for ${issueRead}`] : [])

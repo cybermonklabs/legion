@@ -66,6 +66,9 @@ func (s *roleSides) freshKeys(ctx context.Context) roleKeysNow {
 	looks.Go(func() { now.small = s.fresh(ctx, bus.RoleGroupSmall) })
 	looks.Go(func() { now.rest = s.fresh(ctx, bus.RoleGroupRest) })
 	looks.Wait()
+	if noted := s.now(); noted.goesOn() && s.neverMoved(ctx) == nil {
+		return noted
+	}
 	now.at = s.clk.Now()
 	return now
 }

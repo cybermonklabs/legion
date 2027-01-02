@@ -29,7 +29,7 @@ type keywordListReadsAhead struct {
 }
 
 func readsKeywordList(statement string) bool {
-	return strings.HasSuffix(statement, searchkit.SearchKeywordListReadOrderForTest)
+	return strings.HasSuffix(statement, searchkit.SearchKeywordListReadOrder)
 }
 
 func (d *keywordListReadsAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {

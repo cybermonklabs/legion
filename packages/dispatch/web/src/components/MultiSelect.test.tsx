@@ -1489,16 +1489,18 @@ test.each([
 });
 
 test.each(["Alt", "Control", "Meta"])(
-  "an arrow with %s walks the rows of the open list as the arrow alone does",
+  "an arrow or Enter with %s is left to the text box of the open list",
   async (modifier) => {
     const user = userEvent.setup();
     const view = render(<SingleHost initial="docs" options={["api", "docs", "frontend"]} />);
     try {
       await user.click(screen.getByRole("button", { name: pickNamed("Epic") }));
-      await user.keyboard(`{${modifier}>}{ArrowDown}{/${modifier}}`);
+      for (const key of ["ArrowDown", "ArrowUp", "Enter"]) {
+        await user.keyboard(`{${modifier}>}{${key}}{/${modifier}}`);
+        openedAsClicked("docs");
+      }
+      await user.keyboard("{ArrowDown}");
       openedAsClicked("frontend");
-      await user.keyboard(`{${modifier}>}{ArrowUp}{/${modifier}}`);
-      openedAsClicked("docs");
     } finally {
       view.unmount();
     }

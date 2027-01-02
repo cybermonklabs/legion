@@ -281,17 +281,16 @@ func (s *roleSend) repeatOfKept(cfg listenerDeliveryHandlerConfig, stored bus.St
 	return &keptRoleCopy{item: held, until: bus.KeptCopyDeadline(stored, listenerRoleKeepWindow).UnixMilli(), sequence: stored.Sequence, repeat: true}
 }
 
-type olderKept struct {
-	stored  bus.StoredMessage
-	claimed bool
-	err     error
-}
-
 func (s *roleSend) behindKept(ctx context.Context) bool {
-	if s.vouched == nil {
+	cfg := *s.d.delivery
+	place, mayWait := cfg.sides.olderMayWait(s.role)
+	if s.vouched == nil && (!mayWait || len(s.unsettled) > 0) {
 		return false
 	}
-	older, err := s.readOlderKept(ctx)
+	older, err := s.read(ctx, cfg, s.role, s.item)
+	if s.emptied {
+		cfg.sides.noneWaits(s.role, place)
+	}
 	switch {
 	case errors.Is(err, bus.ErrUnreadableSubject):
 		s.passUnreadKept(err)
@@ -309,39 +308,9 @@ func (s *roleSend) behindKept(ctx context.Context) bool {
 		s.older = older
 	}
 	if !s.handingOver && !older.claimed {
-		s.handingOver = startKeptRoleDrainWhereNoneRuns(*s.d.delivery, s.role)
+		s.handingOver = startKeptRoleDrainWhereNoneRuns(cfg, s.role)
 	}
 	return true
-}
-
-func (s *roleSend) readOlderKept(ctx context.Context) (*olderKept, error) {
-	cfg, lane := *s.d.delivery, keptLane{role: s.role}
-	head, err := readKeptLaneHead(ctx, cfg.client, lane)
-	if err != nil || !head.left && len(head.cursor.Gaps) == 0 {
-		return nil, err
-	}
-	if s.older != nil && s.older.err == nil && head.cursor.Standing(s.older.stored.Sequence) == bus.KeptDone {
-		s.older = nil
-	}
-	look := keptLook{cfg: cfg, lane: lane, cursor: head.cursor, last: head.last, searched: s.searched}
-	stored, err := look.next(ctx, 0)
-	s.searched = look.searched
-	claimed := head.cursor.ClaimOutstanding(head.written, s.d.delivery.now)
-	var awaited *keptWalkAwaited
-	if errors.As(err, &awaited) {
-		cfg.roleKeepDrains.walks.ask(awaited)
-		return &olderKept{claimed: claimed, err: err}, nil
-	}
-	if errors.Is(err, nats.ErrMsgNotFound) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, reportedUnread(err)
-	}
-	if checked, refusal := copyrules.ReadStoredFrame(stored.Subject, stored.Data); refusal == "" && bus.MsgIDKey(checked.Envelope()) == bus.MsgIDKey(s.item) {
-		return nil, nil
-	}
-	return &olderKept{stored: stored, claimed: claimed}, nil
 }
 
 func (s *roleSend) passUnreadKept(err error) {

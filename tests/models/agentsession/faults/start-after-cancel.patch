@@ -3,7 +3,7 @@
 # NoStartAfterCancel.
 --- a/tests/models/agentsession/protocol.qnt
 +++ b/tests/models/agentsession/protocol.qnt
-@@ -416,7 +416,6 @@
+@@ -447,7 +447,6 @@ module protocol {
        not(stale(cmd)),
        records.get(c) == "none",
        fenceOk(cmd.epoch),

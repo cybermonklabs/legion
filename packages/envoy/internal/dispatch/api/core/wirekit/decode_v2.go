@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -21,6 +22,7 @@ type PageQuery = routing.PageQuery
 type V2Request struct {
 	Query     any                        `json:"-" dispatch:"private"`
 	Values    map[string][]string        `json:"-" dispatch:"private"`
+	Page      *keyset.Page               `json:"-" dispatch:"private"`
 	Body      any                        `json:"-" dispatch:"private"`
 	BodyRead  bool                       `json:"-" dispatch:"private"`
 	Delegated bool                       `json:"-" dispatch:"private"`

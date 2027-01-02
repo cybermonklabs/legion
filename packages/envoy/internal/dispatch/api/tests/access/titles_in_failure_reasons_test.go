@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -418,9 +419,9 @@ func (r *reasonRows) retry(route, post, session string, reasons reasonsOf, reade
 
 func (r *reasonRows) check(t *testing.T, version2 bool) {
 	t.Helper()
-	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(r.Rig.Served)) {
+	for _, route := range core.RoutesAndEntries(apptest.Table(api.ServerDepsForTest(r.Rig.Served).TestHooks.Enabled)) {
 		name := route.Method + " " + route.Pattern
-		if strings.HasPrefix(route.Pattern, "/api/v2/") == version2 && api.AnswersDeliveriesForTest(route) &&
+		if !route.AtSecondAddress() && strings.HasPrefix(route.Pattern, "/api/v2/") == version2 && api.AnswersDeliveriesForTest(route) &&
 			!slices.ContainsFunc(r.rows, func(row reasonRow) bool { return row.route == name }) {
 			t.Errorf("no row reads the deliveries that %s answers", name)
 		}

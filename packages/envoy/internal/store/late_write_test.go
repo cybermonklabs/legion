@@ -331,15 +331,32 @@ func registryHoldingRowWrites(t *testing.T, sessionID string) (*Registry, natsgo
 func TestATopicFollowedAgainOutlastsItsRemovalThatGotNoAnswer(t *testing.T) {
 	t.Parallel()
 	const sessionID, left = "ses_followed_again", "notifications.team.left"
+	unfollow := func(ctx context.Context, reg *Registry) error {
+		_, err := reg.Remove(ctx, sessionID, []string{left}, RoleReleaseAuthority{}, nil)
+		return err
+	}
 	for _, row := range []struct {
 		name   string
+		remove func(ctx context.Context, reg *Registry) error
 		follow func(t *testing.T, reg *Registry)
 	}{
-		{name: "a registration", follow: func(t *testing.T, reg *Registry) {
+		{name: "a registration", remove: unfollow, follow: func(t *testing.T, reg *Registry) {
 			t.Helper()
 			upsertOrFail(t, reg, sessionID, left)
 		}},
-		{name: "a role claim", follow: func(t *testing.T, reg *Registry) {
+		{name: "a registration, after one whose plan withheld the topic", remove: func(ctx context.Context, reg *Registry) error {
+			plan, err := reg.PlanInterest(ctx, sessionID, nil)
+			if err != nil {
+				return err
+			}
+			plan.Topics, plan.Withheld = nil, []string{left}
+			_, _, err = reg.UpsertPlanned(ctx, Interest{SessionID: sessionID, MachineID: "m1"}, plan, nil)
+			return err
+		}, follow: func(t *testing.T, reg *Registry) {
+			t.Helper()
+			upsertOrFail(t, reg, sessionID, left)
+		}},
+		{name: "a role claim", remove: unfollow, follow: func(t *testing.T, reg *Registry) {
 			t.Helper()
 			if _, _, err := reg.SetRoleWithPrevious(testwait.Context(t), RoleClaimRequest{SessionID: sessionID, MachineID: "m1", Role: "followed-again", ClientInstanceID: roleClaimInstance}); err != nil {
 				t.Fatalf("claim the role for %s: %v", sessionID, err)
@@ -352,7 +369,7 @@ func TestATopicFollowedAgainOutlastsItsRemovalThatGotNoAnswer(t *testing.T) {
 			upsertOrFail(t, reg, sessionID, left)
 			row.follow(t, reg)
 			writes.answer = natsgo.ErrTimeout
-			if _, err := reg.Remove(context.Background(), sessionID, []string{left}, RoleReleaseAuthority{}, nil); !errors.Is(err, natsgo.ErrTimeout) {
+			if err := row.remove(t.Context(), reg); !errors.Is(err, natsgo.ErrTimeout) {
 				t.Fatalf("the removal of %s, whose write got no answer, answered %v, want %v", left, err, natsgo.ErrTimeout)
 			}
 			writes.answer = nil
@@ -422,13 +439,17 @@ func TestTheRegistryForgetsAnUnansweredRemovalOnceItsRowIsOldEnoughToBeWritten(t
 			}
 		}
 	}
-	reg.noteUnansweredRemoval("ses_first", 7)
+	reg.noteUnansweredWrite("ses_first", 0, 7)
 	clock.Set(start.Add(InterestRefreshAge))
-	reg.noteUnansweredRemoval("ses_second", 9)
+	reg.noteUnansweredWrite("ses_second", 0, 9)
 	requireNoted("at the first removal's InterestRefreshAge", map[string]uint64{"ses_first": 7, "ses_second": 9})
 	clock.Set(start.Add(InterestRefreshAge + time.Millisecond))
-	reg.noteUnansweredRemoval("ses_third", 11)
+	reg.noteUnansweredWrite("ses_third", 0, 11)
 	requireNoted("past the first removal's InterestRefreshAge", map[string]uint64{"ses_second": 9, "ses_third": 11})
-	reg.noteUnansweredRemoval("ses_third", 10)
+	reg.noteUnansweredWrite("ses_third", 0, 10)
 	requireNoted("after a removal from an older revision of the third row", map[string]uint64{"ses_second": 9, "ses_third": 11})
+	reg.noteUnansweredWrite("ses_third", 1, 3)
+	requireNoted("after a removal from the third row in a bucket made again", map[string]uint64{"ses_second": 9, "ses_third": 3})
+	reg.noteUnansweredWrite("ses_third", 0, 12)
+	requireNoted("after a removal from the third row in the bucket before", map[string]uint64{"ses_second": 9, "ses_third": 3})
 }

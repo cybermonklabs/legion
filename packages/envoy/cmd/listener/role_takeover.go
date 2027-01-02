@@ -482,7 +482,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		reads = bus.WithStreamReach(reads, newest)
 	}
-	base := takeoverBase(record)
+	base := messagesEndFrom(cfg, record)
 	next := record.Next
 	scan := newTakenSubjectScan(cfg.client, record.Previous, last, cfg.mailList)
 	if next == 0 {
@@ -655,6 +655,13 @@ const (
 	passPending
 	passToldPending
 )
+
+func messagesEndFrom(cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord) time.Time {
+	if !cfg.sides.mayEndForAge(record.Role, false) {
+		return time.UnixMilli(0)
+	}
+	return takeoverBase(record)
+}
 
 func takeoverBase(record bus.TakeoverRecord) time.Time {
 	return time.UnixMilli(max(record.ClaimedAt, record.HolderSeenAt))
@@ -959,6 +966,8 @@ type roleFrameResult struct {
 	nakUntil time.Time
 }
 
+const roleFrameLeftLine = "listener session relay left a role message to the session's next relay: this pod's receive term is over, or another pod may hold the machine's lease"
+
 func (m *sessionRelays) takeOverCheckedFrame(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, checked copyrules.StoredFrame, reserve func() bool) roleFrameResult {
 	if copied, ours := roleCopyOf(msg, checked); ours {
 		return m.judgeRoleCopy(ctx, sessionID, streamID, msg, copied, reserve)
@@ -970,7 +979,7 @@ func (m *sessionRelays) takeOverCheckedFrame(ctx context.Context, sessionID, str
 	role := checked.Role()
 	eventID, _ := roleframe.FieldText("event_id", frame.EventID)
 	leave := func() roleFrameResult {
-		m.logger.Info("listener session relay left a role message to the session's next relay: this pod's receive term is over, or another pod may hold the machine's lease",
+		m.logger.Info(roleFrameLeftLine,
 			slog.String("session_id", sessionID),
 			slog.String("role", role),
 			slog.String("event_id", eventID),

@@ -1,11 +1,10 @@
 import type { QueryKey } from "@tanstack/react-query";
 
-import type { WriteBounds, WriteRequest } from "../../api/client";
-import { endedWithoutVerdict } from "./keyed-write";
-import type { Write } from "./write-rows";
-import { type KeptState, keptRefusal } from "./write-storage";
-
-export type Attempt<T> = (bounds: WriteBounds) => Promise<T>;
+import type { WriteRequest } from "../../api/client";
+import { type Attempt, endedWithoutVerdict } from "./keyed-write";
+import { type AnyKind, kindNamed } from "./write-kind";
+import type { Write, WriteBase } from "./write-rows";
+import { type KeptState, type KeptWrite, keptRefusal, keptRequest } from "./write-storage";
 
 export type InlineRefusal = boolean | ((refusal: Error, awaited: boolean) => boolean | "claim");
 
@@ -72,7 +71,6 @@ export interface Entry {
   replaces: readonly string[];
   readonly endsWithSession: boolean;
   readonly inline: InlineRefusal;
-  out: boolean;
 }
 
 export function resumedFrom(state: KeptState): From {
@@ -92,4 +90,101 @@ export function keptState(write: Write): KeptState | undefined {
     case "made":
       return undefined;
   }
+}
+
+export function newEntry({
+  endsWithSession = false,
+  inline = false,
+  replaces = [],
+  ...given
+}: Pick<Entry, "attempt" | "request" | "write"> &
+  Partial<
+    Omit<Entry, "expiry" | "held" | "keeping" | "outdated" | "stop" | "turn" | "unkept">
+  >): Entry {
+  return {
+    file: undefined,
+    follows: undefined,
+    press: undefined,
+    takenUpFrom: undefined,
+    ...given,
+    endsWithSession,
+    expiry: undefined,
+    held: false,
+    inline,
+    keeping: undefined,
+    outdated: false,
+    replaces,
+    stop: new AbortController(),
+    turn: undefined,
+    unkept: false,
+  };
+}
+
+export type NewRow = Omit<
+  WriteBase,
+  "id" | "joined" | "pressedKey" | "retried" | "signingOutElsewhere" | "stored" | "uploaded"
+>;
+
+export function keptOf(
+  { request, write }: Entry,
+  { carried, login, state }: Pick<KeptWrite, "carried" | "login" | "state">
+): KeptWrite {
+  const kind = kindNamed(write.kind);
+  return {
+    carried,
+    detail: kind?.keep === undefined ? write.detail : kind.keep(write.detail),
+    ...(write.about === undefined ? {} : { about: write.about }),
+    ...(write.done === undefined ? {} : { done: write.done }),
+    issue: write.issue ?? null,
+    key: write.key,
+    keyed: write.keyed,
+    kind: write.kind,
+    label: write.label,
+    login,
+    made: write.made,
+    presentation:
+      write.presentation === "composer" && kind?.keptInIndicator?.(write.detail) === true
+        ? "indicator"
+        : write.presentation,
+    ...(write.firstPressedAt === undefined ? {} : { firstPressedAt: write.firstPressedAt }),
+    pressedAt: write.pressedAt,
+    request: request === null ? null : keptRequest(request),
+    sent: write.sent,
+    state,
+    ...(write.subject === undefined ? {} : { subject: write.subject }),
+    target: write.target ?? null,
+    ...(write.unseen === undefined ? {} : { unseen: write.unseen }),
+  };
+}
+
+export function rowOfKept(
+  kept: KeptWrite,
+  kind: AnyKind,
+  { detail, key, request, sent }: Pick<NewRow, "detail" | "key" | "sent"> & Pick<Entry, "request">
+): NewRow {
+  return {
+    about: kept.about,
+    detail,
+    done: kept.done,
+    firstPressedAt: kept.firstPressedAt,
+    issue: kept.issue ?? issueOfPath(request?.path),
+    key,
+    keyed: kept.keyed,
+    kind: kept.kind,
+    label: kept.label,
+    login: kept.login,
+    made: kept.made,
+    presentation:
+      kind.recoverInIndicator?.(detail) === true
+        ? "indicator"
+        : kept.presentation === "indicator" && kind.keptInIndicator?.(detail) === true
+          ? "composer"
+          : kept.presentation,
+    pressedAt: kept.pressedAt,
+    resumed: true,
+    sent,
+    subject: kept.subject,
+    target: kept.target ?? undefined,
+    unseen: kept.unseen,
+  };
 }

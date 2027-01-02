@@ -82,7 +82,7 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 			}
 			r = requestkit.WithInvocation(r, invocation)
 		}
-		if route.Unkeyed && requestkit.InvocationOf(r) != nil {
+		if route.Unkeyed && !route.NeverKeyed && requestkit.InvocationOf(r) != nil {
 			route = base
 		}
 		if !present {

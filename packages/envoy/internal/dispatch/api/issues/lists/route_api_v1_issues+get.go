@@ -31,8 +31,10 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"other order returns 400 INVALID_QUERY. If a match or its order changes between offset pages, a reader can "+
 		"see a row twice or miss it. Read the unpaged array to get every match in one response. The unpaged "+
 		"array of the present streams from one repeatable read, read only snapshot. An array of fewer than "+
-		"%d rows is one write. A longer one has %d rows in its first write and up to %d in each next one. "+
-		"It holds the bytes the whole read writes, within the server's "+
+		"%d rows is written once all its rows are read. A longer one has %d rows in its first write and up to %d "+
+		"in each block after it. The array of one priority, with one advances value and no other query key but "+
+		"open, has up to %d rows in its first block too while it holds fewer than %d. "+
+		"Each holds the bytes the whole read writes, within the server's "+
 		"DISPATCH_ISSUE_STREAM_BOUND (%d seconds unless set). A failure before its first write "+
 		"answers as the whole read does. A failure after it, the bound, or a client close ends the body "+
 		"early and drops the connection, so the client reads an array cut before its end. All filters "+
@@ -76,6 +78,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"rows and Mark all read, open ask sorting, the Legion board, the architecture tree, and delivery "+
 		"views.",
 		contracts.MaxIssuePageLimit, contracts.DefaultIssuePageLimit, defaultIssueStreamBlockCap, defaultIssueStreamBlockSize, defaultIssueStreamBlockCap,
+		defaultIssueStreamBlockCap, priorityStreamFirstBlocks*defaultIssueStreamBlockCap,
 		core.WholeDurationUnits(apiissues.DefaultIssueStreamBound, time.Second),
 		core.WholeDurationUnits(core.RouteRosterTTL, time.Second), core.WholeDurationUnits(core.RouteRosterTimeout, time.Second),
 		core.WholeDurationUnits(core.RouteRosterSilenceTTL, time.Second), refs.IssueDepthCap,

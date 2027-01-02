@@ -32,6 +32,8 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
 	return loc, true, nil
 }
 
+func (*Runtime) TaskProcessMissProvesAbsence() bool { return true }
+
 func (r *Runtime) findTaskPane(ctx context.Context, token claim.Token, generation uint64) (runtime.Locator, bool, error) {
 	result, err := r.run(ctx, utf8Argv(r.socket, "list-panes", "-a", "-F",
 		"#{pane_id}\t#{window_id}\t#{pane_pid}\t#{pane_dead}\t#{pane_start_command}"))

@@ -2,6 +2,7 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { isLegionProjectToken, type LegionStepRole, roleToken, roleTopic } from "@legion/contracts";
 import type { LegionOwed } from "@legion/contracts/legion-api";
+import { cutText } from "@legion/contracts/text-cut";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   type KeyTakenResult,
@@ -434,8 +435,8 @@ function oneLine(text: string): string {
 export function boundedText(text: string, limit: number): string {
   if (text.length <= limit) return text;
   const marker = `… (${text.length} characters in all)`;
-  if (marker.length >= limit) return text.slice(0, limit);
-  return text.slice(0, limit - marker.length) + marker;
+  if (marker.length >= limit) return cutText(text, limit);
+  return cutText(text, limit - marker.length) + marker;
 }
 
 export function stallArgumentsDigest(

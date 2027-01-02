@@ -721,6 +721,9 @@ filegroup(
         "scripts/skill-scenarios/rig.sh",
         "scripts/skill-scenarios/rig-world.json",
         "scripts/skill-scenarios/rig-world.ts",
+        "src/context-reread.ts",
+        "src/goal-context-hook.ts",
+        "src/tools.ts",
         "test/prebuilt.ts",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
@@ -746,6 +749,8 @@ filegroup(
     name = "owner_client",
     srcs = [
         "package.json",
+        "src/context-reread.ts",
+        "src/goal-context-hook.ts",
         "src/tools.ts",
     ],
     visibility = [

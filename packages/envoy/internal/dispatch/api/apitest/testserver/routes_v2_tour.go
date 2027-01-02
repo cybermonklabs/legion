@@ -45,6 +45,7 @@ type TourStep struct {
 	Missing           []TourMissing
 	NoCredential      apicode.Code
 	ReplayMoves       []string
+	NeverKept         bool
 	RefusesUndeclared bool
 	UndeclaredCode    apicode.Code
 	Unowned           bool
@@ -115,7 +116,7 @@ func (tour *RouteTour) ServeBeside(rows ...core.RouteRowForTest) {
 
 // Table is the routes of the tour's server and those of ServeBeside.
 func (tour *RouteTour) Table() []core.ApiRouteForTest {
-	return slices.Concat(api.ServerRoutesForTest(tour.Served), tour.beside)
+	return slices.Concat(ServedRoutes(tour.Served), tour.beside)
 }
 
 func (tour *RouteTour) Send(t *testing.T, route core.ApiRouteForTest, request TourRequest, key string) *httptest.ResponseRecorder {
@@ -203,16 +204,6 @@ func (tour *RouteTour) StepRoute(t *testing.T, step TourStep) core.ApiRouteForTe
 // of a row, which the walk of tests/routes/second_addresses_test.go holds to the first.
 func Toured(route core.ApiRouteForTest) bool {
 	return core.ApiRouteV2BoundForTest(route) && !route.AtSecondAddress() && !MadeUp(route)
-}
-
-func v2BoundRoutes(table []core.ApiRouteForTest) map[string]core.ApiRouteForTest {
-	routes := map[string]core.ApiRouteForTest{}
-	for _, route := range table {
-		if Toured(route) {
-			routes[route.Method+" "+route.Pattern] = route
-		}
-	}
-	return routes
 }
 
 func DeclaredQueryKeys(route core.ApiRouteForTest) []string {

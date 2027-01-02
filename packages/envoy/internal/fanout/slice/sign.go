@@ -563,13 +563,7 @@ func signOfPlace(p native.FanoutPlace, log look.Bounds, m *route.Message) *nativ
 }
 
 func signAt(known look.Known, digest string) *native.FanoutSign {
-	return &native.FanoutSign{Store: known.LogID, Seq: known.Seq, PublicationDigest: digest, StoredAt: millis(known.StoredAt)}
-}
-
-func signOfList(known look.Known, write string) *native.FanoutSign {
-	sign := signAt(known, "")
-	sign.WriteID = write
-	return sign
+	return &native.FanoutSign{Store: known.LogID, Seq: known.Seq, PublicationDigest: digest, WriteID: known.Write, StoredAt: millis(known.StoredAt)}
 }
 
 func millis(at int64) uint64 { return uint64(at / 1e6) }

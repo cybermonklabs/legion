@@ -100,7 +100,7 @@ func TestSearchTaskCommentOriginFailureDrawsAsMainAndWarns(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer rows.Close()
-		return searchkit.ScanSearchRowsForTest(rows, "zqorigin", searchkit.SearchDefaultLimitForTest, 0, true)
+		return searchkit.ScanSearchRowsForTest(rows, "zqorigin", searchkit.SearchDefaultLimit, 0, true)
 	}
 	intact, err := scan(searchRowShape)
 	if err != nil || len(intact.Results) != 1 || !slices.Equal(intact.Results[0].SnippetTreeTaskComments, []int{0}) {
