@@ -1286,8 +1286,10 @@ fn world_of(how: &str, is_root: bool, unit: Option<&str>, way: &str) -> Result<(
     let mut words: Vec<String> = vec![];
     if is_root {
         let root = forms::root().ok_or("no user namespace")?;
-        // Beside the work, in the same user namespace, a stranger with a network of its own.
-        let around = "unshare --net sh -c 'echo $$ > holder; exec sleep 60' & \"$@\"; ended=$?; kill $!; exit $ended";
+        // Beside the work, in the same user namespace, a stranger with a network of its own. The work starts once it has one.
+        let around = "unshare --net sh -c 'echo $$ > holder; exec sleep 60' & n=0
+            until [ -s holder ] || [ $n = 2000 ]; do sleep 0.01; n=$((n + 1)); done
+            \"$@\"; ended=$?; kill $!; exit $ended";
         words.extend(root.iter().chain(&["/bin/sh", "-c", around, "sh"]).map(|word| (*word).to_owned()));
     }
     words.extend(

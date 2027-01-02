@@ -5155,29 +5155,32 @@ mod tests {
         world.begins(first);
         world.state().spans.look(first, b"/of-this-test/begin/one");
         let targets = [compiler, assembler].map(|tid| world.state().spans.target(tid));
-        // In how many of 40 tries the reader went on in the tick in which the file was written.
-        let went_on = |of: &str, writer: Option<i32>, reader: i32| {
-            (0..40)
-                .filter(|time| {
-                    let file = at.join(format!("{of}-{time}"));
-                    let path = file.as_os_str().as_encoded_bytes();
-                    if let Some(writer) = writer {
-                        world.open(writer, path, O_CREAT | O_WRONLY | O_TRUNC);
-                    }
-                    std::fs::write(&file, of).unwrap();
-                    world.open(reader, path, O_RDONLY);
-                    !mem::tick_is_over(answer::stamp(&answer::stat(path, true).unwrap()).ctime)
-                })
-                .count()
+        // Whether the reader went on in the tick in which the file was written.
+        let goes_on = |of: &str, time: usize, writer: Option<i32>, reader: i32| {
+            let file = at.join(format!("{of}-{time}"));
+            let path = file.as_os_str().as_encoded_bytes();
+            if let Some(writer) = writer {
+                world.open(writer, path, O_CREAT | O_WRONLY | O_TRUNC);
+            }
+            std::fs::write(&file, of).unwrap();
+            world.open(reader, path, O_RDONLY);
+            !mem::tick_is_over(answer::stamp(&answer::stat(path, true).unwrap()).ctime)
         };
-        let alone = went_on("alone", Some(compiler), compiler);
-        let other = went_on("other", Some(compiler), assembler);
-        let stranger = went_on("stranger", None, assembler);
+        // One who waits never goes on in it. One who does not is late by himself on a machine with much to do, so he has 20 s to
+        // do it ten times.
+        let went_on = |of: &str, reader: i32| {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            let tries = (0..).take_while(|_| std::time::Instant::now() < until);
+            tries.filter(|time| goes_on(of, *time, Some(compiler), reader)).take(10).count()
+        };
+        let alone = went_on("alone", compiler);
+        let other = went_on("other", assembler);
+        let stranger = (0..40).filter(|time| goes_on("stranger", *time, None, assembler)).count();
         drop(worker.stdin.take());
         worker.wait().unwrap();
         std::fs::remove_dir_all(&at).unwrap();
         assert!(targets[0] == targets[1] && targets[0] != SHARED, "both are in the unit: {targets:?}");
-        assert!(alone >= 10 && other >= 10, "of 40, one process {alone} and two processes {other}");
+        assert_eq!((alone, other), (10, 10), "who wrote it goes on at once: one process, and two of the unit");
         assert_eq!(stranger, 0, "what a stranger wrote is waited for");
     }
 

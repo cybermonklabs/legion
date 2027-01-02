@@ -106,6 +106,12 @@ fn where_a_process_finds_itself_is_no_question() {
         let _ = std::fs::remove_file(scratch.at.join("made"));
         let (_, seen) = run(&scratch.at, &settings, &format!("echo mine > made; {command}"));
         let mut facts = all(&seen);
+        // Where a link of the project leads into `/proc/self`, that is a gap. The question beside it has the answer of this process,
+        // whose descriptors are other ones each time.
+        let is_own = |ask: &Ask| matches!(ask, Ask::File(path) if ["open/7", "dev/7"].contains(&path.as_str()));
+        let is_gap = seen.gaps.iter().any(|gap| gap.contains("it leads through /proc/self by another way"));
+        assert!(is_gap || !facts.iter().any(|(ask, _)| is_own(ask)), "{command}: {:?}", seen.gaps);
+        facts.retain(|(ask, _)| !is_own(ask));
         facts.sort_by_key(|fact| format!("{fact:?}"));
         (facts, seen.gaps)
     };
