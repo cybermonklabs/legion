@@ -483,7 +483,11 @@ func sweptRoleWakes(t *testing.T, client *bus.Client, role string) []contracts.E
 		if err := json.Unmarshal(stored.Data, &item); err != nil {
 			t.Fatalf("decode the wake report stored at %d: %v", stored.Sequence, err)
 		}
-		if strings.HasPrefix(item.DedupeKey, "legion.wake.role."+role+".") {
+		var report wakeReport
+		if err := json.Unmarshal([]byte(item.Payload), &report); err != nil {
+			t.Fatalf("decode the payload of the wake report stored at %d: %v", stored.Sequence, err)
+		}
+		if report.Role == role && item.DedupeKey == wakeKey(role, time.UnixMilli(report.At)) {
 			found = append(found, item)
 		}
 	}
