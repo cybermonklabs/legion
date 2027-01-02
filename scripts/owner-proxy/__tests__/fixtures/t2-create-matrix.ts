@@ -182,6 +182,7 @@ export async function assertCreateFault(operation: MatrixCreate, fault: MatrixFa
     const path = pathname + search;
     if (method === "GET" && path === "/api/v2/me") {
       const session = request.headers.authorization?.match(/^Bearer fixture-session:(.+)$/)?.[1];
+      if (!session) throw new Error("The fixture request did not identify a session");
       expect([owner, replacement]).toContain(session);
       return { body: { kind: "agent", person: null, session, service: null } };
     }
