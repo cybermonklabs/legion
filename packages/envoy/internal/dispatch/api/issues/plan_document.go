@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
@@ -100,9 +101,10 @@ func (s *Server) bindPlanTaskIdentities(ctx context.Context, q core.Queryer, iss
 }
 
 type planGraphTask struct {
-	role           string
-	needs, attests []string
-	merges         *bool
+	role, roleType, child string
+	typed                 bool
+	needs, attests        []string
+	merges                *bool
 }
 
 func sameTaskGraph(issue, ref string, blocks []model.ArtifactBlock, tasks []workflowstore.PlanTask) bool {
@@ -111,19 +113,36 @@ func sameTaskGraph(issue, ref string, blocks []model.ArtifactBlock, tasks []work
 		return false
 	}
 	given := make(map[string]bool, len(tasks))
+	authored := make([]workflowstore.PlanTask, 0, len(tasks))
 	for _, task := range tasks {
 		want, held := graph[task.ID]
 		var needs []string
 		if task.Needs != nil {
 			needs = *task.Needs
 		}
-		if !held || given[task.ID] || task.Role != want.role || !sameWords(needs, want.needs) || !sameWords(task.Attests, want.attests) ||
+		if !held || given[task.ID] || task.Role != want.role || !sameRoleType(task, want) || !sameWords(needs, want.needs) || !sameWords(task.Attests, want.attests) ||
 			(task.Merges == nil) != (want.merges == nil) || task.Merges != nil && *task.Merges != *want.merges {
 			return false
 		}
 		given[task.ID] = true
+		authored = append(authored, workflowstore.PlanTask{
+			ID: task.ID, Role: want.role, Type: want.roleType, Needs: &want.needs, Attests: want.attests, Merges: want.merges, ChildIssue: want.child,
+		})
+	}
+	submitted, document := workflowstore.Plan{Issue: issue, Tasks: tasks}, workflowstore.Plan{Issue: issue, Tasks: authored}
+	for i := range tasks {
+		if submitted.SeparatelyMerges(tasks[i]) != document.SeparatelyMerges(authored[i]) {
+			return false
+		}
 	}
 	return true
+}
+
+func sameRoleType(task workflowstore.PlanTask, want planGraphTask) bool {
+	if want.typed {
+		return task.Type == want.roleType
+	}
+	return report.IsProducerTask(task.Role, task.Type, nil) == report.IsProducerTask(want.role, "", nil)
 }
 
 func sameWords(given, want []string) bool {
@@ -136,7 +155,7 @@ func taskGraphOf(issue, ref string, blocks []model.ArtifactBlock) (map[string]pl
 		document = "dispatch://" + issue + "/spec"
 	}
 	held, named := make(map[string]bool, len(blocks)), make(map[string]bool, len(blocks))
-	attributesOf, parents := make(map[string]map[string]string), make(map[string]string)
+	attributesOf, parents, roleTypes := make(map[string]map[string]string), make(map[string]string), make(map[string]string)
 	var order []string
 	runnable := false
 	for _, block := range blocks {
@@ -148,12 +167,13 @@ func taskGraphOf(issue, ref string, blocks []model.ArtifactBlock) (map[string]pl
 			return nil, false
 		}
 		named[block.ID] = true
-		if block.Type == "plan_role" {
-			continue
-		}
 		attributes := make(map[string]string, len(block.Attributes))
 		for _, attribute := range block.Attributes {
 			attributes[attribute.Name] = attribute.Value
+		}
+		if block.Type == "plan_role" {
+			roleTypes[block.ID] = attributes["type"]
+			continue
 		}
 		attributesOf[block.ID], order = attributes, append(order, block.ID)
 		_, role := attributes["role"]
@@ -213,7 +233,10 @@ func taskGraphOf(issue, ref string, blocks []model.ArtifactBlock) (map[string]pl
 		case !authored:
 			return nil, false
 		}
-		task := planGraphTask{role: role}
+		task := planGraphTask{role: role, child: strings.TrimPrefix(attributes["issue"], "dispatch://")}
+		if roleType, defined := roleTypes[role]; defined && role != "joiner" {
+			task.roleType, task.typed = roleType, true
+		}
 		if merges, explicit := attributes["merges"]; explicit {
 			value, err := strconv.ParseBool(merges)
 			if err != nil {
