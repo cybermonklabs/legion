@@ -1393,9 +1393,19 @@ take nothing, and each sender sends again. Use it once every session is on the p
 - **The link:** the new servers reach the old ones' JetStream API as `$JS.OLD.API`, in each account that
   gets a store, and the old servers deliver there on `MIRROR.<stream>`.
 - **A Service of the type `ExternalName`** whose name every program uses for the log. The command turns it.
-- **One token** that the auth service accepts for these logins: `service` and `connection-cut` on the old
-  servers, and the operator of each account on the new ones. `natsgrant.LogMoveSource` and
-  `natsgrant.LogMoveTarget` are what the command calls on each side, and a test runs it with no more.
+- **One token,** that of a Kubernetes service account which runs nothing but this command.
+  Two entries of `BROKER_NATS_SERVICES` name that account: `log-move/-/*=<account>` and `connection-cut/-/*=<account>`.
+  With the first the command may do what `natsgrant.LogMoveSource` permits on the old servers, and what `natsgrant.LogMoveTarget` permits in each account on the new ones.
+  That includes deleting the log, so add both entries for the move and take them out after it.
+  The operator's login gets none of these rights.
+
+  Before you add them:
+
+  - Every program that reads the list must run a release that knows `log-move`.
+    An older one refuses the whole list and does not start.
+
+  - The broker must already cut connections on this stack ([The cut of a connection](#the-cut-of-a-connection)): without `BROKER_NATS_SERVER_NAMES` it does not start with a `connection-cut` entry.
+    Take the command's entry out before you switch the cut off.
 - **In Kubernetes,** `get` and `patch` on the Deployment of the webhook listener and on that Service.
 - **Room on the new servers:** they count each store's byte limit as taken. `--max-bytes` gives a store
   another limit there.

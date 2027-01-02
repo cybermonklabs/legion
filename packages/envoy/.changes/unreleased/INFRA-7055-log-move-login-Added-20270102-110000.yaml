@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `BROKER_NATS_SERVICES` takes an entry `log-move/-/*=<account>` for the command `envoy-infra log-move`.
+  The Kubernetes service account that it names may copy the message log and the stores beside it, hold them
+  on the servers that they leave, and make them on the new ones. No other login gets these rights, the
+  operator's neither. Add the entry for the move and take it out afterwards: with it the command may also
+  delete the log.
+
+  An older release of a program that reads this list refuses the whole list and does not start. So add the
+  entry only once each of them runs this release.
+time: 2027-01-02T11:00:00Z
+custom:
+    Issue: INFRA-7055

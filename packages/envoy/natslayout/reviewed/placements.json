@@ -181,6 +181,7 @@
     "account": "READER_ROLESUCCESSION"
   },
   { "step": "native", "kind": "operator", "user": "operator-store", "account": "STORE" },
+  { "step": "native", "kind": "log-move", "user": "operator-store", "account": "STORE" },
   { "step": "native", "kind": "backup", "user": "backup-store", "account": "STORE" },
   { "step": "native", "kind": "jsread", "user": "jsread-store", "account": "READER_STORE" },
   { "step": "native", "kind": "session", "user": "", "account": "SESSION" },
@@ -210,6 +211,12 @@
     "user": "operator-notifications",
     "account": "JETSTREAM"
   },
+  {
+    "step": "native",
+    "kind": "log-move",
+    "user": "operator-notifications",
+    "account": "JETSTREAM"
+  },
   { "step": "native", "kind": "backup", "user": "backup-notifications", "account": "JETSTREAM" },
   {
     "step": "native",
@@ -218,6 +225,7 @@
     "account": "READER_JETSTREAM"
   },
   { "step": "native", "kind": "operator", "user": "operator-cistate", "account": "CISTATE" },
+  { "step": "native", "kind": "log-move", "user": "operator-cistate", "account": "CISTATE" },
   { "step": "native", "kind": "backup", "user": "backup-cistate", "account": "CISTATE" },
   { "step": "native", "kind": "jsread", "user": "jsread-cistate", "account": "READER_CISTATE" },
   { "step": "native", "kind": "dispatch-listener", "user": "service", "account": "CLIENTS" },

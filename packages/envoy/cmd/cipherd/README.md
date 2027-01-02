@@ -115,6 +115,12 @@ What runs under this account can write the record of any session, end the list o
 The auth service sees only the account, so the deployment keeps that rule.
 A broker that gives the kind no rights admits no login of the tool, and one that does not know it refuses to start, so deploy this release before adding the entry.
 
+The `log-move/-/*=<account>` kind admits `envoy-infra log-move`, the command that moves the message log to other servers.
+It takes no machine ID and only the scope `*`, its account must be a Kubernetes service account, and a deployment lists one such entry.
+Servers without a layout step are the ones that the log leaves: there it signs in as `service` and gets `natsgrant.LogMoveSource`.
+On servers of the step `native` it signs in as the operator user of each account that gets a store, and gets `natsgrant.LogMoveTarget` for the stores that move there (`natslayout.LogMoveStores`).
+That grant deletes and purges the log, so keep the entry only for the time of the move: `packages/envoy/infra/docs/nats-hub.md` has the steps.
+
 With `BROKER_NATS_URLS` set, the auth service also requires `BROKER_NATS_LEGION_PROJECTS` and
 `BROKER_NATS_LISTENER_MACHINE_IDS`, each a nonempty list.
 Project keys are separated by spaces or commas.
