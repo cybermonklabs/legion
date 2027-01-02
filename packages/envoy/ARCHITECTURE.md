@@ -2816,8 +2816,8 @@ The six share one module, which pins their dependency versions, and one image; t
   The function says which names are one repository, before the check of what the reader may see; the delivery record, the admission of a request, the merge bot's pages and the GitHub proxy ask it.
   A pull request keeps its number when its repository is renamed, so it is judged under each stored name, in SQL as in Go.
   A name can pass to another repository, so what is stored under a name other than the asked one only hides: no issue, link, commit or read of the words under it shows anything.
-  That a project or an issue uses a former name for the repository says nothing of what a pull request is, unless a claim on that pull request stands under the name.
-  The GitHub proxy hides a repository that is asked for by a former name also where only projects that the reader does not see use its present one.
+  Which projects use a repository is judged by one rule (`delivery.HidesRepository`, and in SQL the admission of a request): the asked name decides, and so does the last one that GitHub is known to have given the repository, each by itself.
+  Only where no project uses either does another name of the repository count, and then it hides the repository where only projects that the reader does not see use it.
   The delivery reconcile asks for 25 of those names a pass and starts again after the last one, because a name can pass to another repository.
   The rows are evidence alone: they give nobody access and choose no present name.
   They need a table of their own: `github_repository_visibility`, the nearest one, keeps a single id for each name and overwrites it.

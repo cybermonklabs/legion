@@ -45,9 +45,9 @@ func RecordRepositoryObservation(ctx context.Context, tx pgx.Tx, observation Rep
 // RepositoryNamesSQLForNobody makes the function pull_request_repository_names, which gives each name that GitHub gave the
 // repository of an asked owner/name, in lower case. A name can be used again after a rename, so it goes with the repository
 // that GitHub last gave it to, and a row that is stored under a name other than the asked one can be of a repository that
-// had the name before: it may hide, and never show. present says that the name is the repository's last one. It says so of
-// every name where GitHub answered under one that no stored rename holds: a rename is missing then, and only GitHub knows
-// the last name.
+// had the name before: it may hide, and never show. present says that the name is the asked one or the repository's last one.
+// Where GitHub answered under a name that no stored rename holds, it says so of the asked one alone: a rename is missing then,
+// and only GitHub knows the last name.
 const RepositoryNamesSQLForNobody = `create or replace function public.pull_request_repository_names(p_repos text[])
 returns table (asked text, name text, present boolean)
 language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$
@@ -67,7 +67,7 @@ select a.repo, other.name, coalesce(other.name = (select lower(last.repository) 
 		where answered.source = 'repository_authority_rest' and answered.repository_id = a.repository_id and not exists (
 			select from public.github_repository_observations known
 			where known.source = 'github_delivery' and known.repository_id = a.repository_id
-				and lower(answered.queried_repository) in (lower(known.repository), lower(known.previous_repository))))) last), true)
+				and lower(answered.queried_repository) in (lower(known.repository), lower(known.previous_repository))))) last), false)
 from asked a cross join lateral (
 	select distinct lower(stored.name) as name from public.github_repository_observations o
 	cross join lateral (values (o.repository), (o.previous_repository), (o.queried_repository)) stored(name)

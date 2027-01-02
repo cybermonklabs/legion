@@ -1299,7 +1299,11 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 			('PUB-1', 'PUB', 1, 'Public work', 'todo', '{"kind":"system","id":"test"}', '00000001'),
 			('HIDE-1', 'HIDE', 1, 'Hidden work', 'todo', '{"kind":"system","id":"test"}', '00000001')`,
 		`insert into issues (key, project_key, number, title, status, created_by, rank, repo) values
-			('HUSH-1', 'HUSH', 1, 'Hidden work too', 'todo', '{"kind":"system","id":"test"}', '00000001', 'acme/taken')`,
+			('HUSH-1', 'HUSH', 1, 'Hidden work too', 'todo', '{"kind":"system","id":"test"}', '00000001', 'acme/taken'),
+			('HUSH-2', 'HUSH', 2, 'Hidden work too', 'todo', '{"kind":"system","id":"test"}', '00000002', 'acme/shut'),
+			('HUSH-3', 'HUSH', 3, 'Hidden work too', 'todo', '{"kind":"system","id":"test"}', '00000003', 'acme/earlier'),
+			('PUB-2', 'PUB', 2, 'Public work', 'todo', '{"kind":"system","id":"test"}', '00000002', 'acme/shown'),
+			('PUB-3', 'PUB', 3, 'Public work', 'todo', '{"kind":"system","id":"test"}', '00000003', 'acme/later')`,
 		`insert into issue_external_links (issue_key, url, kind) values
 			('HIDE-1', 'https://github.com/acme/new/pull/7', 'url'),
 			('HIDE-1', 'https://github.com/acme/moved/pull/7', 'url'),
@@ -1312,11 +1316,14 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 			('github_delivery', 'renamed', 9, 'Acme/New', 'Acme/Old', 'renamed', '2026-12-01', '2026-12-01'),
 			('github_delivery', 'left', 10, 'acme/moved', 'acme/reused', 'renamed', '2026-12-01', '2026-12-01'),
 			('github_delivery', 'opened', 14, 'acme/opened', 'acme/closed', 'renamed', '2026-12-01', '2026-12-01'),
+			('github_delivery', 'shown', 17, 'acme/shown', 'acme/shut', 'renamed', '2026-12-01', '2026-12-01'),
 			('github_delivery', 'first', 15, 'acme/gone', 'acme/before', 'renamed', '2026-12-01', '2026-12-01'),
 			('github_delivery', 'second', 16, 'acme/taken', 'acme/before', 'renamed', '2026-12-02', '2026-12-02')`,
 		`insert into github_repository_observations
 			(source, source_key, repository_id, queried_repository, visibility, observed_at, last_observed_at) values
 			('repository_authority_rest', 'reused', 12, 'acme/reused', 'PUBLIC', '2026-12-02', '2026-12-02'),
+			('repository_authority_rest', 'earlier', 18, 'acme/earlier', 'PUBLIC', '2026-12-02', '2026-12-02'),
+			('repository_authority_rest', 'later', 18, 'acme/later', 'PUBLIC', '2026-12-02', '2026-12-02'),
 			('repository_authority_rest', 'was', 13, 'acme/was', 'PUBLIC', '2026-12-02', '2026-12-02'),
 			('repository_authority_rest', 'is', 13, 'acme/is', 'PUBLIC', '2026-12-02', '2026-12-02')`,
 	} {
@@ -1338,6 +1345,7 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 		{"acme/opened", 9, "", false},
 		{"acme/opened", 12, "PUB-1", true},
 		{"acme/opened", 14, "", false},
+		{"acme/shown", 9, "", false},
 		{"acme/before", 7, "PUB-1", true},
 	} {
 		sha, url := fmt.Sprintf("%040x", pull.number), fmt.Sprintf("https://github.com/%s/pull/%d", pull.repo, pull.number)
@@ -1383,8 +1391,12 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 		{"of the repository that uses the old name since", PullRequestKey{Repo: "acme/reused", Number: 7}, GitHubItemUse{}, []string{"PUB"}},
 		{"of a repository that GitHub answered for under both names", PullRequestKey{Repo: "acme/was", Number: 7}, hidden, []string{"HIDE", "PUB"}},
 		{"of an issue the outsider sees, where a hidden project uses the old name", PullRequestKey{Repo: "acme/opened", Number: 7}, GitHubItemUse{}, []string{"PUB"}},
-		{"whose words nobody read, where a hidden project uses the old name", PullRequestKey{Repo: "acme/opened", Number: 9}, GitHubItemUse{}, nil},
-		{"not stored, where a hidden project uses the old name", PullRequestKey{Repo: "acme/opened", Number: 10}, GitHubItemUse{}, nil},
+		{"whose words nobody read, where a hidden project alone uses the repository, by the old name", PullRequestKey{Repo: "acme/opened", Number: 9}, hidden, nil},
+		{"not stored, where a hidden project alone uses the repository, by the old name", PullRequestKey{Repo: "acme/opened", Number: 10}, GitHubItemUse{UnobservedKind: true}, nil},
+		{"whose words nobody read, where a hidden project uses the old name and the outsider's the new one", PullRequestKey{Repo: "acme/shown", Number: 9}, GitHubItemUse{}, nil},
+		{"not stored, where a hidden project uses the old name and the outsider's the new one", PullRequestKey{Repo: "acme/shown", Number: 10}, GitHubItemUse{}, nil},
+		{"not stored, where a hidden project uses the other name of a repository whose last one is unknown", PullRequestKey{Repo: "acme/was", Number: 10}, GitHubItemUse{UnobservedKind: true}, nil},
+		{"not stored, where a hidden project uses the other name of such a repository and the outsider's the asked one", PullRequestKey{Repo: "acme/later", Number: 10}, GitHubItemUse{}, nil},
 		{"linked by a hidden issue under the old name", PullRequestKey{Repo: "acme/opened", Number: 12}, hidden, []string{"HIDE", "PUB"}},
 		{"not stored and linked under the old name", PullRequestKey{Repo: "acme/opened", Number: 13}, GitHubItemUse{UnobservedKind: true}, []string{"PUB"}},
 		{"whose words nobody read, linked under the old name", PullRequestKey{Repo: "acme/opened", Number: 14}, hidden, []string{store.EveryProjectTarget, "PUB"}},
