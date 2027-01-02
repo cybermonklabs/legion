@@ -725,20 +725,40 @@ func TestConsumeTermsPoisonMessagesOnce(t *testing.T) {
 	}
 }
 
-func TestConsumeAcknowledgesAnotherProjectsDispatchEventWithoutApplyingIt(t *testing.T) {
+// TestConsumeReceivesNoDispatchEventOfAnotherProject: the server keeps the events of another project from
+// the daemon, whether it reads one Dispatch consumer or the consumers of a scoped daemon.
+func TestConsumeReceivesNoDispatchEventOfAnotherProject(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	createWrites(t, pool)
-	js, stream := testJetStream(t)
-	spec := consumerSpec(&lockedBuffer{})
-	spec.Project = "LEGION"
-	stop := startConsume(t, js, spec, pool, writeHandler("foreign", nil))
-	defer stop()
+	for _, scoped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("scoped %t", scoped), func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			createWrites(t, pool)
+			js := testnats.JetStream(t)
+			stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>", "private.*.notifications.>"}})
+			spec := consumerSpec(&lockedBuffer{})
+			spec.Scoped = scoped
+			// No event comes a second time within this wait, so each delivery is another event.
+			spec.AckWait = time.Minute
+			consumers := openIntake(t, js, pool, spec)
+			runConsumers(t, consumers, writeHandler("own", nil))
 
-	sent := publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
-	assertAcknowledgedThrough(t, stream, dispatchConsumerName(spec.Project), sent)
-	if got := writeCount(t, pool); got != 0 {
-		t.Fatalf("handler writes for another project's event = %d, want 0", got)
+			for _, subject := range []string{"notifications.dispatch.issue.LEGION.LEGION-3.issue.updated", "notifications.dispatch.project.LEGION.project.updated"} {
+				publish(t, js, subject, capturedIssueUpdatedEnvelope(t))
+			}
+			own := publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
+			assertAcknowledgedThrough(t, stream, dispatchConsumerName(spec.Project), own)
+			if got := writeCount(t, pool); got != 1 {
+				t.Errorf("handler writes = %d, want one, for the daemon's own event", got)
+			}
+			var delivered uint64
+			for _, name := range consumers.dispatchConsumers() {
+				delivered += consumerInfo(t, stream, name).Delivered.Consumer
+			}
+			if delivered != 1 {
+				t.Errorf("the server delivered %d Dispatch events to the daemon, want its own alone", delivered)
+			}
+		})
 	}
 }
 

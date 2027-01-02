@@ -719,8 +719,8 @@ func TestReconcileHoldsAKeyTheBootListingShowsOutOfTheWorkflowStatusWindow(t *te
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
-	if _, err := js.Publish(context.Background(), "notifications.dispatch.issue.LEGION.LEGION-EDGE.issue.created", []byte(`{"seq":1,"type":"issue.created","payload":{"status":"backlog"}}`)); err != nil {
-		t.Fatalf("publish LEGION-EDGE's own pending event: %v", err)
+	if _, err := js.Publish(context.Background(), "notifications.dispatch.issue.CAPTURE.CAPTURE-4.issue.created", []byte(`{"seq":1,"type":"issue.created","payload":{"status":"backlog"}}`)); err != nil {
+		t.Fatalf("publish CAPTURE-4's own pending event: %v", err)
 	}
 
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
@@ -728,7 +728,7 @@ func TestReconcileHoldsAKeyTheBootListingShowsOutOfTheWorkflowStatusWindow(t *te
 	w := &workflowRuntime{
 		pool: pool, records: record.NewStore(), admission: admission, engine: engine, handlers: []intake.Handler{engine, admission}, repositories: newRepositories("CAPTURE", ghrepo.Renames{}),
 		dispatch: &filteringDispatch{summaries: []dispatch.IssueSummary{
-			{Key: "LEGION-EDGE", ResolvedRepo: "sjawhar/legion", Title: "edge", Status: "backlog", Rank: "A", HandedOver: true, LastSeq: 2},
+			{Key: "CAPTURE-4", ResolvedRepo: "sjawhar/legion", Title: "edge", Status: "backlog", Rank: "A", HandedOver: true, LastSeq: 2},
 		}},
 		dispatchProject: "CAPTURE", bootID: "test-boot", log: log, consumers: consumers,
 	}
@@ -740,17 +740,17 @@ func TestReconcileHoldsAKeyTheBootListingShowsOutOfTheWorkflowStatusWindow(t *te
 	}
 
 	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "seq1-created", intake.DispatchIssue{
-		Key: "LEGION-EDGE", ResolvedRepo: "sjawhar/legion", Seq: 1, Type: "issue.created", Status: "todo", Title: "edge", Rank: "A", HandedOver: true,
+		Key: "CAPTURE-4", ResolvedRepo: "sjawhar/legion", Seq: 1, Type: "issue.created", Status: "todo", Title: "edge", Rank: "A", HandedOver: true,
 	}, w.handlers...); err != nil {
 		t.Fatalf("apply the replayed todo-created event: %v", err)
 	}
 
 	var slotted bool
-	if err := pool.QueryRow(context.Background(), "select exists(select 1 from slots where issue = $1)", "LEGION-EDGE").Scan(&slotted); err != nil {
-		t.Fatalf("query LEGION-EDGE slot: %v", err)
+	if err := pool.QueryRow(context.Background(), "select exists(select 1 from slots where issue = $1)", "CAPTURE-4").Scan(&slotted); err != nil {
+		t.Fatalf("query CAPTURE-4 slot: %v", err)
 	}
 	if slotted {
-		t.Fatal("LEGION-EDGE was admitted (an architect start queued) before the backlog event that stops it ever arrived, want it held")
+		t.Fatal("CAPTURE-4 was admitted (an architect start queued) before the backlog event that stops it ever arrived, want it held")
 	}
 }
 

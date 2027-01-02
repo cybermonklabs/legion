@@ -332,6 +332,9 @@ func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 	ctx = context.WithValue(ctx, factReadsKey{}, new(int))
 	switch read := fact.(type) {
 	case intake.RankOrder:
+		if read.Project != a.project {
+			return intake.Result{}, nil
+		}
 		matched, err := op.applyRankOrder(ctx, tx, read)
 		if err != nil || !matched {
 			return intake.Result{}, err
