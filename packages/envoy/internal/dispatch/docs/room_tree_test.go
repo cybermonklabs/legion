@@ -7,7 +7,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func sameEncodedNode(a, b *pmdoc.Node) bool {
@@ -78,7 +81,12 @@ func keptNodes(live *crdt.Doc, rendering *roomRendering) []*pmdoc.Node {
 
 func openRoomWithTree(t *testing.T, markdown string) (*Service, string, *crdt.Doc, *roomRendering) {
 	t.Helper()
-	service, artifactID := newTestService(t)
+	return openRoomWithTreeTo(t, markdown, nil)
+}
+
+func openRoomWithTreeTo(t *testing.T, markdown string, logger *slog.Logger) (*Service, string, *crdt.Doc, *roomRendering) {
+	t.Helper()
+	service, artifactID := newTestServiceTo(t, logger)
 	service.settle = time.Hour
 	holdRoomsResident(t, service)
 	seedServiceText(t, service, artifactID, markdown)
@@ -235,5 +243,31 @@ func TestAnOperationWritesInNoBlockThatTheRoomKeeps(t *testing.T) {
 				t.Error(problem)
 			}
 		})
+	}
+}
+
+func TestASettlementDropsATreeThatIsNotItsDocuments(t *testing.T) {
+	t.Parallel()
+	told := &storetest.LockedLog{}
+	service, artifactID, live, rendering := openRoomWithTreeTo(t, "# First\n\nWords to type into.\n\nMore words.\n", slog.New(slog.NewTextHandler(told, &slog.HandlerOptions{Level: slog.LevelError})))
+	settle := func() {
+		t.Helper()
+		if _, _, _, err := service.treePoint(artifactID, live); err != nil {
+			t.Fatalf("read the document as a settlement does: %v", err)
+		}
+	}
+	settle()
+	if held := keptNodes(live, rendering); slices.Contains(held, nil) || told.String() != "" {
+		t.Fatalf("a settlement of a document that equals its tree left the blocks %v and told %q", held, told.String())
+	}
+	live.View(func(*crdt.ApplyView) { rendering.blocks[1].tree.Children[0].Text = "Other words." })
+	settle()
+	for index, node := range keptNodes(live, rendering) {
+		if node != nil {
+			t.Errorf("block %d is still kept beside one that its document does not hold", index)
+		}
+	}
+	if !strings.Contains(told.String(), "level=ERROR") || strings.Contains(told.String(), "Other words.") {
+		t.Errorf("the log tells %q, want one error that quotes no text", told.String())
 	}
 }

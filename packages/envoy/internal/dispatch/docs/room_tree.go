@@ -23,6 +23,16 @@ func (r *roomRendering) keptTree() keptBlocks {
 	r.tree.mu.Lock()
 	defer r.tree.mu.Unlock()
 	r.readMissingBlocks()
+	return r.standingBlocks()
+}
+
+func (r *roomRendering) standingTree() keptBlocks {
+	r.tree.mu.Lock()
+	defer r.tree.mu.Unlock()
+	return r.standingBlocks()
+}
+
+func (r *roomRendering) standingBlocks() keptBlocks {
 	kept := keptBlocks{schema: r.tree.schema, nodes: make([]*pmdoc.Node, len(r.blocks))}
 	for index := range r.blocks {
 		kept.nodes[index] = r.blocks[index].tree
@@ -40,9 +50,7 @@ func (r *roomRendering) keepTree(live *crdt.Doc) {
 
 func (r *roomRendering) readMissingBlocks() {
 	if served := pmdoc.ServedSchema(); r.tree.schema != served {
-		for index := range r.blocks {
-			r.forgetTree(&r.blocks[index])
-		}
+		r.forgetBlocks()
 		r.tree.schema = served
 	}
 	var missing []int
@@ -67,6 +75,30 @@ func (r *roomRendering) readMissingBlocks() {
 func (r *roomRendering) forgetTree(block *roomBlock) {
 	r.tree.weight -= treeWeight(block.tree)
 	block.tree = nil
+}
+
+func (r *roomRendering) forgetBlocks() {
+	for index := range r.blocks {
+		r.forgetTree(&r.blocks[index])
+	}
+}
+
+func (r *roomRendering) checkTree(live *crdt.Doc, kept keptBlocks, read *pmdoc.Node) {
+	if kept.schema != pmdoc.ServedSchema() || len(kept.nodes) != len(read.Children) {
+		return
+	}
+	for index, node := range kept.nodes {
+		if node == nil || node.EqualWithBlockIDs(read.Children[index]) {
+			continue
+		}
+		logTo(r.logger).Error("dispatch: an open document kept a block otherwise than it holds it; its tree is read again", "room", r.room, "block", index, "blocks", len(kept.nodes))
+		live.View(func(*crdt.ApplyView) {
+			r.tree.mu.Lock()
+			defer r.tree.mu.Unlock()
+			r.forgetBlocks()
+		})
+		return
+	}
 }
 
 func (r *roomRendering) chargeTreeLocked() {

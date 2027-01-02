@@ -940,6 +940,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Every edit of the document takes the same nodes, also at the same time, so the rule above holds for each of them.
   A block whose node does not say all that the document holds of it, as one with two texts side by side, is never kept, because the write of an edit must then look at the block itself (`pmdoc.ReadKeptBlocks`).
   A text that the document holds in one piece shares its words with the tree.
+  A settlement reads the whole document for itself and compares it with the kept nodes: where one differs, it logs an error and drops them all (`roomRendering.checkTree`).
 
 - `internal/dispatch/asks` alone writes an ask, but for its access column, `project_key`, and hands every other package what it reads of one.
   A write takes the proof that its caller holds the lock of the ask's owner (`store.OwnerLock`), and refuses the ask of any other owner, so no write forgets the lock.
