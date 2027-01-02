@@ -46,7 +46,11 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 	r, checks, err := b.readStagedMember(ctx, s, &seen, pr, member, base, true)
 	switch {
 	case err == errPeerReadPending:
-		return nil, nil, memberWait(member, fmt.Sprintf("the merge window still reads whether #%d conflicts with another pull request", member.Number), nil)
+		reason := fmt.Sprintf("the merge window still reads whether #%d conflicts with another pull request", member.Number)
+		if windowReadsConflict(seen.evaluation, member) {
+			return nil, nil, gitHubWait(member, factConflictRead, reason, nil)
+		}
+		return nil, nil, memberWait(member, reason, nil)
 	case err == errNoWindowAdmission, err == nil && r.Reason == LeftOutNotJudged:
 		return nil, nil, noWindowVerdict(member, seen.evaluation)
 	case err != nil:
@@ -69,6 +73,17 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 		return nil, others, unreadyf("member #%d is not ready: %s", member.Number, fact)
 	}
 	return checks, nil, nil
+}
+
+// windowReadsConflict is whether e waits only for the conflict worker's answer of m at its head
+// (ConflictReadPending), a wait with no bound of the window's own. A read of a peer's fact
+// (PeerReadUntil) ends at the window's GitHubReadBound instead.
+func windowReadsConflict(e mergewindow.Evaluation, m Member) bool {
+	return slices.ContainsFunc(e.Heads, func(h mergewindow.HeadVerdict) bool {
+		return h.Head == m.Head && slices.ContainsFunc(h.PullRequests, func(v mergewindow.PullRequestVerdict) bool {
+			return v.Number == m.Number && v.Kind == mergewindow.NotJudged && v.ConflictReadPending
+		})
+	})
 }
 
 var factsThatDispatchJudges = []string{LeftOutFactDefaultBranch, LeftOutFactRank, LeftOutFactIssueResults, LeftOutFactOwnCI}
@@ -161,12 +176,8 @@ func (l *landing) captureLandingGuard(ctx context.Context, seen *evaluated, rest
 		if !seen.readinessCurrent() {
 			return windowFactsUnread()
 		}
-		input, err := l.b.Stagings.StagingWindowInput(ctx, repo)
-		if err != nil {
+		if err := l.windowJudgedCurrent(ctx, *seen, rest); err != nil {
 			return err
-		}
-		if input != seen.evaluation.InputFingerprint {
-			return windowInputChanged()
 		}
 		// The rules GitHub applies now, read again at each guard after the merge call's grant,
 		// before each post and before the merge: a change since the judgment, or a read that fails,
@@ -204,4 +215,52 @@ func landingIssueKey(rank mergewindow.DeliveryRank) string {
 		return rank.IssueKey
 	}
 	return ""
+}
+
+// windowJudgedCurrent answers whether a landing may post or merge members on seen. Where the merge
+// window began to read the facts seen judged at or after the staging's passed verdict, both in
+// database time (Evaluation.InputReadAt, Staging.TestedAt), a later pass of either replica must
+// record in the decision journal what seen's pass recorded of each member (windowDecidesAsSeen).
+// The window judges a new input every few seconds on a busy repository, on each replica in turn,
+// so the recorded input has almost always moved on by the time the landing reads it, while its
+// decision of a member in flight changes only with that member's facts or with a fact of the whole
+// repository: no pull request outside its group holds a member of a group in flight
+// (mergewindow's window.ask). The guards compare each member's own facts, issue, CI records,
+// rules and base with seen as well. An evaluation read before the verdict, or one with no read
+// time (from a window of an earlier build), still needs the recorded input.
+func (l *landing) windowJudgedCurrent(ctx context.Context, seen evaluated, members []Member) error {
+	if at := seen.evaluation.InputReadAt; !at.IsZero() && !l.s.TestedAt.IsZero() && !at.Before(l.s.TestedAt) {
+		return l.windowDecidesAsSeen(ctx, seen, members)
+	}
+	input, err := l.b.Stagings.StagingWindowInput(ctx, l.s.Repo)
+	if err != nil {
+		return err
+	}
+	if input != seen.evaluation.InputFingerprint {
+		return windowInputChanged()
+	}
+	return nil
+}
+
+// windowDecidesAsSeen answers whether the decision journal records now, of each of members, the
+// head, verdict and GitHub conflict result that seen's pass recorded (mergewindow.JournalDecisions).
+// A later pass that decides otherwise of one, such as a pass that reads the repository as unread
+// after GitHubReadBound, or one that has the conflict worker's answer, stops the landing until the
+// bot holds an evaluation that decides the same.
+func (l *landing) windowDecidesAsSeen(ctx context.Context, seen evaluated, members []Member) error {
+	numbers := make([]int, len(members))
+	for i, m := range members {
+		numbers[i] = m.Number
+	}
+	recorded, err := l.b.Stagings.WindowDecisions(ctx, l.s.Repo, numbers)
+	if err != nil {
+		return err
+	}
+	judged := mergewindow.JournalDecisions(seen.snapshot, seen.evaluation)
+	for _, m := range members {
+		if recorded[m.Number] != judged[m.Number] {
+			return &landWait{reason: fmt.Sprintf("a later pass of the merge window decides otherwise of #%d than the judgment that the merge bot holds", m.Number)}
+		}
+	}
+	return nil
 }

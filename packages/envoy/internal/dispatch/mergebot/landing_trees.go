@@ -173,7 +173,7 @@ func (l *landing) mergesInGit(ctx context.Context, seen evaluated, unit []Member
 	if !found {
 		return fmt.Errorf("git names a conflict of #%d, which is not in the unit of #%d", answer.Conflict.Number, top.Number)
 	}
-	if _, err := l.verifyLandingBase(ctx, seen); err != nil {
+	if _, err := l.verifyLandingBase(ctx, seen, unit); err != nil {
 		return err
 	}
 	return memberLeft(l.leave(ctx, m, m.Head, LeftConflict, strings.Join(answer.Conflict.Files, ", "), nil))

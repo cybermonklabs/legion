@@ -963,9 +963,17 @@ next step, so a slow GitHub or git worker delays no landing.
 In land mode a passed staging stays in flight while the bot merges its members into the default
 branch itself; GitHub's merge queue takes no part. Each staging step runs
 [landing.step](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/landing_wait.go)
-under the merge-window lease. It waits for a window evaluation that matches the window's current
-input, then takes the staging's units in their staged order, a stack's layers bottom first. For
-each unit not merged yet it:
+under the merge-window lease. It takes the bot's latest window evaluation when the window began to
+read that evaluation's facts at or after the staging's passed verdict, both in database time, and
+the window's decision journal (`merge_window_decisions`) records of each member still to merge what
+that evaluation's pass recorded: its head, its verdict and GitHub's conflict result. It also takes
+an evaluation of the window's recorded input. On a busy repository the window judges a new input
+every few seconds, on each replica in turn, so the first rule is the one that decides there: the
+journal's decision of a member in flight changes only with the member's own facts or a fact of the
+whole repository, since no pull request outside its group holds a member of a group in flight. An evaluation
+read before the verdict, or one with no read time, from a window of an earlier build, needs the
+second. It then takes the staging's units in their staged order, a stack's layers bottom first.
+For each unit not merged yet it:
 
 1. Reads the changed files of the unit's pull requests, up to the first that changes a workflow
    file, which choose the merge's profile, then reads each pull request from GitHub: whether it
@@ -990,12 +998,17 @@ each unit not merged yet it:
    match. GitHub refuses the squash if the tested head moves.
    If only conflict-worker answers are missing, or only another pull request's facts are missing
    within the read bound, the passed staging stays intact for the next judgment. The bot posts
-   no success and starts no merge for that unit while it waits.
+   no success and starts no merge for that unit while it waits. A member that waits 10 minutes
+   (`LandingWaitLimit`) for a conflict-worker answer leaves as `not_ready`, with the layers above
+   it, where another member is answered, and the others merge (spec R6); no later group takes it
+   before the window judges it again. The window's read bound ends a wait for another pull
+   request's facts, so such a member leaves only as any other waiting member does.
 3. Reads the default branch's head.
    `main` may have moved since the test or between merges, by the bot's own merge or by a push from outside it.
    The bot starts no new test for that, and lands on `main` as it finds it (spec R6).
-   If the merge window's last judgment is of another head, or the recorded window input changed,
-   the bot waits for a new evaluation. It posts no success in that step.
+   If the merge window's last judgment is of another head, the evaluation needs the recorded window
+   input and that input changed, or a later pass records another decision of a member, the bot
+   waits for a new evaluation. It posts no success in that step.
    Then the conflict worker merges the unit's tested heads into that head of the default branch, with
    no push. A member that it finds in conflict leaves before its merge call (see "Members that
    leave"). GitHub's own conflict result decides nothing here: where the worker merges cleanly, the
@@ -1238,18 +1251,32 @@ A member leaves:
   once for the fact of each stored head, each within 5 seconds, and the head comes back once GitHub
   answers or the pull request no longer has that head open. The stored heads stay across a restart
   and a handover to another process, so no later landing waits for the head again while GitHub
-  still gives no answer. Any other member leaves if the most recently recorded group in the same mode
+  still gives no answer. A member whose conflict with another pull request the conflict worker has
+  not answered leaves in the same way, if the answer is given for another member, whatever the next
+  group holds, and if the window's decision journal still records the member and each other open
+  member as the bot's evaluation does: where a later pass of either replica has the answer, or no
+  longer reads an answered member as it did, the member stays until the bot holds that pass. The bot
+  stores no head for it, and no later group takes it before the window
+  judges it again (spec R6). Any other member leaves
+  if the most recently recorded group in the same mode
   and on the same base goes without it. A member that waits for a GitHub fact that Dispatch stores,
   such as its review decision and checks, must also find the fact given for another member.
   The bot asks for the fact of each other member. Members that have waited the full limit and meet
   the condition for their wait can leave in one step. Members that already merged count as peers for
   facts that the bot reads from GitHub.
-  It asks once a minute where it must read GitHub, and at each step for a fact that Dispatch
-  stores. It asks the members side by side, and a member for which no answer comes within 5 seconds
+  It asks at most once a minute, for every kind of fact and across a change of the fact: the
+  readiness read of a member for a fact that Dispatch stores reads GitHub too, such as the runs of
+  the bot's own CI. Before a member leaves for a fact that Dispatch stores or for the conflict-worker
+  answer, the bot asks once more, so the answer that lets it leave is of the evaluation it holds
+  then. It asks the members
+  side by side, and a member for which no answer comes within 5 seconds
   (`mergebot.GitHubAskLimit`) lacks the fact. The count is for one kind of GitHub fact. The facts
-  that Dispatch stores for a pull request, such as its review decision and checks, share one count.
+  that Dispatch stores for a pull request, such as its review decision and checks, share one count;
+  the conflict-worker answer has a count of its own.
   A repository wait preserves the answers already collected. The count starts again when the fact
-  comes back, the bot waits for a different kind of fact or a member wait needs no GitHub fact.
+  comes back, the bot waits for a different kind of fact or a member wait needs no GitHub fact. A
+  stored fact can come back between two asks: the landing reads each member at each step, and a
+  member that it found ready has its facts back.
   It is also the process's own: a restart starts it again, and so does a staging step that another
   process took, as two processes can beside a deploy. The delivery
   rank, the results of the issue and the own `ci` of a pull request are no such facts, since Dispatch
