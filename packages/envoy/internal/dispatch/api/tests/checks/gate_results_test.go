@@ -467,6 +467,86 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 	t.Run("owner acceptance by another project's daemon", testOtherProjectsDaemonAcceptanceAtAHead)
 }
 
+func TestManualResultWaiversAtTheSameHead(t *testing.T) {
+	t.Parallel()
+	const branch = "legion/work"
+	const pull = 70
+	const head = apitest.NewHeadCommit
+	const missing = "k1"
+	const sibling = ":::check{#sibling surface=\"cli\" run=\"check-sibling\" branches=\"" + gateBranch + "\"}\nThe sibling's check passes.\n:::\n"
+	newOrdinaryHead := func(t *testing.T) gateRig {
+		t.Helper()
+		r := newGateRig(t, gateCheck)
+		r.push(t, pull, branch, apitest.HeadCommit, head)
+		acceptancePlan(t, r, []string{"implementer"}, 1)
+		recordGateDaemonRun(t, r, pull, 2, workflowstore.RoleAcceptance, workflowstore.ResultPassed, head, apitest.At(15))
+		return r
+	}
+	requireWaiver := func(t *testing.T, r gateRig, allowOff bool) {
+		t.Helper()
+		deps := *api.ServerDepsForTest(r.served)
+		for _, on := range []bool{false, true} {
+			settings := deps
+			settings.ForwardMergeManualResults = on
+			reader := apidelivery.NewGateReader(settings, nil)
+			results, err := reader.ResultsAt(t.Context(), r.issue, head, r.repo, r.base, pull)
+			if err != nil || !results.Read || !results.AcceptancePassed || results.StaleHead != nil ||
+				!slices.Equal(results.Failing, []string{missing}) {
+				t.Fatalf("setting on=%t: gate answered %+v, %v; want only %s missing at the accepted head %s",
+					on, results, err, missing, head)
+			}
+			wantReady := allowOff && !on
+			ready := botReadiness(r.issue, head, pull, results)
+			var wantWaived []string
+			if wantReady {
+				wantWaived = []string{missing}
+			}
+			if ready.Ready != wantReady || (!wantReady && ready.Reason != mergebot.LeftOutIssueResultsNotPassed) ||
+				!slices.Equal(results.NoBranchNoResult, wantWaived) {
+				t.Errorf("setting on=%t: readiness %+v with waivers %v; want ready=%t", on, ready, results.NoBranchNoResult, wantReady)
+			}
+			read := readResultsAt(t, r.handler, r.issue, head)
+			if stands := apitest.CheckOf(t, read, missing).PassStands; stands.Answer != model.PassStandsNo || stands.Reason != model.PassStandsReasonNoResult {
+				t.Errorf("setting on=%t: the results route answered %+v for %s; want no result at %s", on, stands, missing, head)
+			}
+			if stored := apitest.CountRows(t, deps.Store, `select count(*) from check_results where check_issue_key = $1 and commit_sha = $2`, r.issue, head); stored != 0 {
+				t.Errorf("setting on=%t: %d results stored at %s; want zero", on, stored, head)
+			}
+		}
+	}
+	t.Run("failure_on_another_pull", func(t *testing.T) {
+		r := newOrdinaryHead(t)
+		r.Head(t, 72, "legion/other", apitest.StrayCommit, nil)
+		r.fail(t, missing, apitest.StrayCommit)
+		requireWaiver(t, r, true)
+	})
+	r := newOrdinaryHead(t)
+	upload := func(t *testing.T, verification string) {
+		t.Helper()
+		apitest.UploadDocument(t, r.handler, "/api/v1/issues/"+r.issue, "verification.md", verification)
+	}
+	t.Run("unscoped", func(t *testing.T) {
+		requireWaiver(t, r, true)
+	})
+	merged := apitest.At(10)
+	r.Head(t, 71, gateBranch, ciEachHeadH3, &merged)
+	upload(t, gateCheck+"\n"+sibling)
+	r.Pass(t, "sibling", ciEachHeadH3)
+	t.Run("only_sibling_scoped", func(t *testing.T) {
+		requireWaiver(t, r, false)
+	})
+	t.Run("both_scoped", func(t *testing.T) {
+		current := strings.Replace(gateCheck, `surface="cli"`, `surface="cli" branches="`+branch+`"`, 1)
+		upload(t, current+"\n"+sibling)
+		requireWaiver(t, r, false)
+	})
+	upload(t, gateCheck)
+	t.Run("failure_at_this_pulls_former_head", func(t *testing.T) {
+		r.fail(t, missing, apitest.HeadCommit)
+		requireWaiver(t, r, false)
+	})
+}
+
 func TestTheGateWaivesAnAbsentCIResultOnlyWhenEveryAbsentAnswerIsNonProvingCIOK(t *testing.T) {
 	t.Parallel()
 	check := displaymodel.CheckBlock{
