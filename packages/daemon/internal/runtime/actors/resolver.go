@@ -90,10 +90,6 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 			}
 			return link, ack, ""
 		}
-		if r.isFenced(owner.UID) {
-			r.log.Info("actor runtime: a role hello is refused: a delete of its actor reads it", "actor", actor.Name, "role", hello.Role)
-			return nil, shimwire.LauncherHelloAck{}, refuseFenced
-		}
 		slot := claim.Agent(hello.Role)
 		var served []string
 		if !slices.Contains(r.slots(owner.Kind), slot) {
@@ -134,9 +130,6 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 			return nil, shimwire.LauncherHelloAck{}, refuseRecorded
 		case !r.awaitAdopted(ctx, link):
 			return nil, shimwire.LauncherHelloAck{}, refuseUnadopted
-		case r.isFenced(owner.UID):
-			r.log.Info("actor runtime: a role hello is refused: a delete of its actor reads it", "actor", actor.Name, "role", hello.Role)
-			return nil, shimwire.LauncherHelloAck{}, refuseFenced
 		}
 		return r.launchers.Accept(token, issue, owner.CreatedAt, hello), ack, ""
 	}

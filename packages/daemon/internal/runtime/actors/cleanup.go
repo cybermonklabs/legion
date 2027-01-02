@@ -105,7 +105,6 @@ func (r *Runtime) deleteIssueActor(ctx context.Context, owner Owner, reason Dele
 		if err := r.settleForDelete(ctx, owner); err != nil {
 			return err
 		}
-		defer r.fence(owner.UID)()
 		if err := r.heldAlert(ctx, owner, r.holds(ctx, owner, reason == DeleteCleanup)); err != nil {
 			return err
 		}
@@ -118,8 +117,7 @@ func (r *Runtime) deleteIssueActor(ctx context.Context, owner Owner, reason Dele
 			return fmt.Errorf("record the delete of actor %s: %w", owner.Name, err)
 		}
 		owner = marked
-	default:
-		defer r.fence(owner.UID)()
+	case r.readable(owner):
 		if err := r.heldAlert(ctx, owner, r.holds(ctx, owner, owner.DeleteReason == DeleteCleanup)); err != nil {
 			return err
 		}
@@ -265,4 +263,24 @@ func (r *Runtime) holds(ctx context.Context, owner Owner, unpushed bool) error {
 		return held(fmt.Sprintf("its workspace holds unpushed work (%d commits, changed files %t)", work.Count, work.Changed), nil, nil)
 	}
 	return nil
+}
+
+// readable says whether the actor's launcher and each role's launcher are connected, so that holds
+// can read them.
+func (r *Runtime) readable(owner Owner) bool {
+	link := r.links.Link(owner.UID, owner.UID)
+	if link == nil {
+		return false
+	}
+	slots, served := r.roleSlots(owner, link)
+	for _, slot := range slots {
+		token, _, err := r.roleClaim(owner, slot, served)
+		if err != nil {
+			return false
+		}
+		if _, connected := r.launchers.State(token, owner.UID); !connected {
+			return false
+		}
+	}
+	return true
 }
