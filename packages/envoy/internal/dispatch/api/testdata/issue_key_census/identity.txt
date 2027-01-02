@@ -46,6 +46,7 @@ credentialrequests.CredentialRequestDecision state none
 path agent-tokens/{id} none
 path credential-grants/{id} none
 path credential-requests/{id} none
+path grants/{id} none
 path machine-logins/{id} none
 path signins/{id} none
 path tokens/{id} none

@@ -115,6 +115,63 @@ func TestAListOfGrantsThatTheBrokerRefusesInPartIsRefusedWhole(t *testing.T) {
 	}
 }
 
+// Each kind of its own answers what the old list of that kind did, and asks the broker for no other.
+func TestOneKindOfGrantIsListedAlone(t *testing.T) {
+	t.Parallel()
+	rig := newGrantsBroker(t, "")
+	handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
+	relays := map[string]string{"credential": "GET /v1/grants", "machine_login": "GET /v1/launcher-credentials", "sign_in": "GET /v1/person-signins"}
+	for _, kind := range []struct{ name, before, id string }{
+		{"credential", "/api/v2/credential-grants", "grant_id"},
+		{"machine_login", "/api/v2/machine-logins", "credential_id"},
+		{"sign_in", "/api/v2/me/signins", "signin_id"},
+	} {
+		t.Run(kind.name, func(t *testing.T) {
+			old := apitest.DecodeBody[dispatchwire.List[map[string]any]](t, apitest.DispatchRequest(t, handler, http.MethodGet, kind.before, nil, "alice"))
+			var want []string
+			for _, row := range old.Items {
+				want = append(want, fmt.Sprintf("%s.%v", kind.name, row[kind.id]))
+			}
+			for other, relay := range relays {
+				delete(rig.StatusByRoute, relay)
+				if other != kind.name {
+					rig.StatusByRoute[relay] = http.StatusInternalServerError
+				}
+			}
+			for _, query := range []string{"?kind=" + kind.name, "?kind=" + kind.name + "&limit=0"} {
+				before := len(rig.RelaysSince(0))
+				response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/grants"+query, nil, "alice")
+				page := apitest.DecodeBody[dispatchwire.List[grants.Grant]](t, response)
+				listed := want
+				if strings.Contains(query, "limit=0") {
+					listed = nil
+				}
+				if response.Code != http.StatusOK || len(want) != 1 || !slices.Equal(grantIDs(page.Items), append([]string{}, listed...)) || page.Total != len(want) || page.Next != nil {
+					t.Errorf("GET %s = %d %s, want %v of %d", query, response.Code, response.Body, listed, len(want))
+				}
+				if asked := rig.RelaysSince(before); len(asked) != 1 || asked[0].Route != relays[kind.name] {
+					t.Errorf("GET %s asked the broker %+v, want %s alone", query, asked, relays[kind.name])
+				}
+			}
+		})
+	}
+}
+
+func TestAPageOfGrantsIsReadWithItsOwnKind(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewCredentialTestHandler(t, newGrantsBroker(t, "").Server.URL)
+	first := apitest.DecodeBody[dispatchwire.List[grants.Grant]](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/grants?limit=1", nil, "alice"))
+	if first.Next == nil {
+		t.Fatal("a page of one grant names no next page, and three grants are there")
+	}
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, *first.Next+"&kind=sign_in", nil, "alice"),
+		http.StatusBadRequest, apicode.PageTokenFilters.Name())
+	for _, unknown := range []string{"secret", "credential,sign_in", "Credential", "machine-login"} {
+		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/grants?kind="+url.QueryEscape(unknown), nil, "alice"),
+			http.StatusBadRequest, apicode.InvalidInput.Name())
+	}
+}
+
 func TestAGrantIsEndedByTheIDThatItsListGives(t *testing.T) {
 	t.Parallel()
 	rig := newGrantsBroker(t, "")
