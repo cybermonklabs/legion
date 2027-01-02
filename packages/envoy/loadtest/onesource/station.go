@@ -512,6 +512,7 @@ func (s *Station) alone(ctx context.Context, build Build, o *opened, pass Pass) 
 	if err != nil {
 		return nil, err
 	}
+	asked = slices.DeleteFunc(asked, func(one Asked) bool { return beyondNamed(one.List.Name) })
 	if len(pass.Only) > 0 {
 		asked = slices.DeleteFunc(asked, func(one Asked) bool { return !slices.Contains(pass.Only, one.List.Name) })
 	}
@@ -549,6 +550,9 @@ func (s *Station) alone(ctx context.Context, build Build, o *opened, pass Pass) 
 			return nil, err
 		}
 	}
+	if err := onDatabase(ctx, s.Database, func(db *pgx.Conn) error { return sayTexts(ctx, db) }); err != nil {
+		return nil, err
+	}
 	left, err := o.shop.Clean(ctx)
 	if err != nil {
 		s.Log.Say("some of what the writes made is left", Failure("why", err), Count("left", left))
@@ -566,6 +570,7 @@ func (s *Station) writesOf(ctx context.Context, o *opened, group int) ([]*Turn, 
 	if group > 0 {
 		writes = slices.DeleteFunc(writes, func(w Write) bool { return w.Once })
 	}
+	writes = slices.DeleteFunc(writes, func(w Write) bool { return beyondNamed(w.Name) })
 	all := o.shop.Issues
 	o.shop.Issues = []string{stand.Issue}
 	defer func() { o.shop.Issues = all }()
@@ -766,4 +771,33 @@ func (o *opened) whileItGoes(ctx context.Context, newer Newer, do func(run strin
 		}
 	}
 	return Refuse("no short answer went on for as long as the program measured " + newerAnswer)
+}
+
+var (
+	textsSaid = map[string]bool{}
+	onlyThese = strings.Split(os.Getenv("ONLY_NAMED"), ";")
+)
+
+func beyondNamed(subject Word) bool {
+	return os.Getenv("ONLY_NAMED") != "" && !slices.Contains(onlyThese, string(subject))
+}
+
+func sayTexts(ctx context.Context, db *pgx.Conn) error {
+	rows, err := db.Query(ctx, `select queryid::text, min(query) from pg_stat_statements where queryid is not null and calls > 3 group by queryid`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, text string
+		if err := rows.Scan(&id, &text); err != nil {
+			return err
+		}
+		if textsSaid[id] {
+			continue
+		}
+		textsSaid[id] = true
+		fmt.Printf("TEXT %s %q\n", id, text)
+	}
+	return rows.Err()
 }
