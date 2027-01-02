@@ -2,7 +2,7 @@ import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-
 import { htmlBlockNames, htmlRawNames } from "micromark-util-html-tag-name";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
-import { writingMarkEdges } from "./mark-edge-spaces.js";
+import { isWrittenOnOneLine, writingMarkEdges } from "./mark-edge-spaces.js";
 import { TYPED_OPENING } from "./paragraph-lines.js";
 import { applyParseRemarkPlugins } from "./remark-plugins.js";
 
@@ -94,7 +94,7 @@ function htmlOnBreakLines(root: TreeNode): ReadonlySet<TreeNode> {
     for (const child of node.children ?? []) phrasing(child);
   };
   const flow = (node: TreeNode): void => {
-    if (node.type === "tableCell" || (node.type === "heading" && (node.depth ?? 0) >= 3)) return;
+    if (isWrittenOnOneLine(node)) return;
     if (node.type !== "paragraph" && node.type !== "heading") {
       for (const child of node.children ?? []) flow(child);
       return;

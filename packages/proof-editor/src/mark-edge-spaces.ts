@@ -5,6 +5,7 @@ import { endsInAnEscape } from "./proof-mark-writer.js";
 interface TreeNode {
   type: string;
   marker?: string;
+  depth?: number;
   value?: unknown;
   children?: TreeNode[];
 }
@@ -93,9 +94,23 @@ function joinMarksOfOneSign(parent: TreeNode, signOf: Writer["signOf"]): void {
   parent.children = joined;
 }
 
+export const isWrittenOnOneLine = ({ type, depth = 0 }: Pick<TreeNode, "type" | "depth">) =>
+  type === "tableCell" || (type === "heading" && depth >= 3);
+
+function dropUnwrittenBreaks(parent: TreeNode, line: TreeNode): void {
+  parent.children = parent.children?.filter(({ type }, index, siblings) => {
+    if (type !== "break") return true;
+    const before = siblings[index - 1];
+    if (before === undefined) return parent !== line;
+    return before.type !== "break" && !/[\t ]$/.test(wordsOf(before).slice(-1));
+  });
+}
+
 function leavesOf(parent: TreeNode, { signOf }: Writer): Leaf[] {
   const leaves: Leaf[] = [];
+  const isOneLine = isWrittenOnOneLine(parent);
   const collect = (within: TreeNode, runs: readonly Run[]) => {
+    if (isOneLine) dropUnwrittenBreaks(within, parent);
     joinMarksOfOneSign(within, signOf);
     for (const node of within.children ?? []) {
       if (DELIMITED_BY_RUNS.has(node.type))
