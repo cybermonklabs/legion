@@ -51,7 +51,9 @@ func (s *server) withKeyedHooks(route core.ApiRoute) core.ApiRoute {
 			var answer routing.Recovered
 			var refusal error
 			if !humaserve.Authorize(s.Server, w, r, func(ctx context.Context, request *routing.Request) (err error) {
-				answer, err = recovery.Answer(ctx, request, point)
+				if answer, err = recovery.Answer(ctx, request, point); err == nil {
+					err = usecases.Of(s.Server).RefuseRecovered(ctx, usecases.KeptAnswerOf(route), answer.Body)
+				}
 				if recovery.Refuse != nil {
 					refusal, err = err, nil
 				}
