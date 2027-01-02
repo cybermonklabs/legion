@@ -83,9 +83,11 @@ var (
 	pinnedPosts = readPost{storetest.ShapePinned, func(t *testing.T, rig *ReleaseOneRig) string {
 		message := rig.untargetedMessage(t)
 		held := apitest.DecodeBody[inbox.MarkV2ForTest](t, rig.Alice(t, http.MethodGet, "/api/v2/me/marks/issue/"+rig.Issue, nil))
-		pinned := []string{"pinned_items:comment:" + message}
+		pinned := []any{map[string]any{"kind": "comment", "id": message}}
 		if held.PinnedItems != nil {
-			pinned = append(slices.Clone(*held.PinnedItems), pinned...)
+			for _, item := range *held.PinnedItems {
+				pinned = append(pinned, item)
+			}
 		}
 		rig.Answered(t, "the post's pin", rig.Alice(t, http.MethodPatch, "/api/v2/me/marks/issue/"+rig.Issue, map[string]any{
 			"pinned_items": pinned,
