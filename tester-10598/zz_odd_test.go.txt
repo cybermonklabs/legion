@@ -37,6 +37,97 @@ comment on aggregate agg1(integer) is 'zz7';
 comment on aggregate agg2(*) is 'zz8';
 end $x$;
 `}, zzComments, "proven", nil},
+		{"comments in another schema, one named like a keyword", crafted{zzForm: `do $x$ begin
+create schema "table";
+create table "table"."user" ("order" integer primary key);
+create function "table"."select"("from" integer) returns integer language sql as 'select 1';
+create type "table"."type" as enum ('a');
+comment on schema "table" is 'zz1';
+comment on table "table"."user" is 'zz2';
+comment on column "table"."user"."order" is 'zz3';
+comment on function "table"."select" is 'zz4';
+comment on type "table"."type" is 'zz5';
+comment on constraint "user_pkey" on "table"."user" is 'zz6';
+comment on schema public is 'zz7';
+end $x$;
+`}, zzComments, "proven", nil},
+	})
+}
+
+func TestZZOddArguments(t *testing.T) {
+	zzTable(t, []zzCase{
+		{"an argument named 'from'", crafted{zzForm: `do $x$ begin
+create function public.named("from" integer) returns integer language sql as 'select 1';
+comment on function public.named is 'zz1';
+end $x$;
+`}, zzComments, "proven", nil},
+		{"an argument named 'order'", crafted{zzForm: `do $x$ begin
+create function public.named("order" integer) returns integer language sql as 'select 1';
+comment on function public.named is 'zz1';
+end $x$;
+`}, zzComments, "proven", nil},
+		{"an argument named 'user'", crafted{zzForm: `do $x$ begin
+create function public.named("user" integer) returns integer language sql as 'select 1';
+comment on function public.named is 'zz1';
+end $x$;
+`}, zzComments, "proven", nil},
+		{"an argument named 'Upper'", crafted{zzForm: `do $x$ begin
+create function public.named("Upper" integer) returns integer language sql as 'select 1';
+comment on function public.named is 'zz1';
+end $x$;
+`}, zzComments, "proven", nil},
+		{"an argument named 'a b'", crafted{zzForm: `do $x$ begin
+create function public.named("a b" integer) returns integer language sql as 'select 1';
+comment on function public.named is 'zz1';
+end $x$;
+`}, zzComments, "proven", nil},
+		{"an argument named 'in'", crafted{zzForm: `do $x$ begin
+create function public.named("in" integer) returns integer language sql as 'select 1';
+comment on function public.named is 'zz1';
+end $x$;
+`}, zzComments, "proven", nil},
+		{"an argument named 'timestamp'", crafted{zzForm: `do $x$ begin
+create function public.named("timestamp" integer) returns integer language sql as 'select 1';
+comment on function public.named is 'zz1';
+end $x$;
+`}, zzComments, "proven", nil},
+		{"an argument named value", crafted{zzForm: `do $x$ begin
+create function public.named(value integer) returns integer language sql as 'select 1';
+comment on function public.named is 'zz1';
+end $x$;
+`}, zzComments, "proven", nil},
+		{"an argument with a quote", crafted{zzForm: `do $x$ begin
+create function public.named("a""b" integer) returns integer language sql as 'select 1';
+comment on function public.named is 'zz1';
+end $x$;
+`}, zzComments, "proven", nil},
+		{"a procedure with an argument named 'end'", crafted{zzForm: `do $x$ begin
+create procedure public.ends("end" integer) language sql as 'select 1';
+comment on procedure public.ends is 'zz1';
+end $x$;
+`}, zzComments, "proven", nil},
+		{"a keyword as schema, table, column, type and constraint", crafted{zzForm: `do $x$ begin
+create schema "table";
+create table "table"."user" ("order" integer primary key);
+create type "table"."type" as enum ('a');
+create function "table"."select"(a "table"."type") returns integer language sql as 'select 1';
+comment on schema "table" is 'zz1';
+comment on table "table"."user" is 'zz2';
+comment on column "table"."user"."order" is 'zz3';
+comment on function "table"."select" is 'zz4';
+comment on type "table"."type" is 'zz5';
+comment on constraint "user_pkey" on "table"."user" is 'zz6';
+comment on schema public is 'zz7';
+end $x$;
+`}, zzComments, "proven", nil},
+	})
+}
+
+func TestZZOddKinds(t *testing.T) {
+	kept := shipped
+	defer func() { shipped = kept }()
+	shipped = declarations{dumped: []guard{{file: zzForm, statements: []string{"do $x$"}}}}
+	zzTable(t, []zzCase{
 		{"comments on rare kinds of object", crafted{zzForm: `do $x$ begin
 create table kinds (id integer primary key, r int4range, t text);
 create view kinds_view as select id from kinds;
@@ -66,20 +157,6 @@ comment on rule "Kinds R" on kinds is 'zz11';
 comment on policy "Kinds P" on kinds is 'zz12';
 comment on statistics kinds_stats is 'zz13';
 comment on operator === (integer, text) is 'zz14';
-end $x$;
-`}, zzComments, "proven", nil},
-		{"comments in another schema, one named like a keyword", crafted{zzForm: `do $x$ begin
-create schema "table";
-create table "table"."user" ("order" integer primary key);
-create function "table"."select"("from" integer) returns integer language sql as 'select 1';
-create type "table"."type" as enum ('a');
-comment on schema "table" is 'zz1';
-comment on table "table"."user" is 'zz2';
-comment on column "table"."user"."order" is 'zz3';
-comment on function "table"."select" is 'zz4';
-comment on type "table"."type" is 'zz5';
-comment on constraint "user_pkey" on "table"."user" is 'zz6';
-comment on schema public is 'zz7';
 end $x$;
 `}, zzComments, "proven", nil},
 	})

@@ -1,0 +1,28 @@
+package main
+
+import (
+	"context"
+	"os"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+)
+
+// ZZ_PINS=<repo>:<directory of migrations>:<file to write> writes the pins that a cut writes beside its baseline
+func TestZZPins(t *testing.T) {
+	repo, dir, out := os.Getenv("ZZ_REPO"), os.Getenv("ZZ_MIGRATIONS"), os.Getenv("ZZ_OUT")
+	if repo == "" {
+		t.Skip("ZZ_REPO is not set")
+	}
+	set, err := pgmigrate.Load(os.DirFS(dir), ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := pinsText(context.Background(), repo, set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(out, text, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
