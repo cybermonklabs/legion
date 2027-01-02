@@ -508,11 +508,11 @@ test("the reads the skills name are answered from the addresses a recording hold
     current: true,
     edited_at: null,
     kind: "answer",
+    labels: ["dispatch"],
     owner: { issue: { key: "DEMO-1", title: "Issue DEMO-1" } },
     question: "Ship it?",
     ref: "dispatch://DEMO-1/ask/ask-1",
   };
-  const labels = ["dispatch"];
   const cut = "2026-01-02T00:00:00Z";
   const recorded = (rows: readonly unknown[]) => ({
     rows,
@@ -522,7 +522,7 @@ test("the reads the skills name are answered from the addresses a recording hold
   });
   const held = `project=DEMO&until=${cut}&through_token=no&limit=50&offset=0`;
   await using server = await standIn([
-    capturedAnswer("/api/v1/issues/DEMO-1?referenced_by_count=none", { ...issue, labels }),
+    capturedAnswer("/api/v1/issues/DEMO-1?referenced_by_count=none", issue),
     capturedAnswer("/api/v1/artifacts/art-1/reviews", [review, { ...review, id: "rev-1" }]),
     capturedAnswer("/api/v1/me/answers?limit=50&offset=0", recorded([answered])),
     capturedAnswer(`/api/v1/me/answers?${held}`, recorded([answered])),
@@ -535,9 +535,9 @@ test("the reads the skills name are answered from the addresses a recording hold
   expect(await body("/api/v2/artifacts/art-1/reviews?limit=200")).toEqual(
     page([review, { ...review, id: "rev-1" }], 200)
   );
-  expect(await body("/api/v2/me/answers")).toEqual(page([{ ...answered, labels }]));
+  expect(await body("/api/v2/me/answers")).toEqual(page([answered]));
   for (const [name, row] of [
-    ["answers", { ...answered, labels }],
+    ["answers", answered],
     ["reviews", listedReview],
   ] as const) {
     expect(
@@ -546,8 +546,7 @@ test("the reads the skills name are answered from the addresses a recording hold
   }
 });
 
-test("each row of a person's answers and threads has the labels of its recorded issue", async () => {
-  const labels = ["dispatch"];
+test("a recorded row without labels is refused, unless it stands in no issue", async () => {
   const answer = {
     ask_id: "ask-1",
     ask_kind: "decision",
@@ -573,36 +572,32 @@ test("each row of a person's answers and threads has the labels of its recorded 
   const inIssue = { issue: { key: "DEMO-1", title: "Issue DEMO-1" } };
   const inDocument = { document: { name: "Guide", project: "DEMO", slug: "guide" } };
   const notRecorded = { issue: { key: "DEMO-2", title: "Issue DEMO-2" } };
-  const lists = (answers: readonly unknown[], threads: readonly unknown[]) =>
-    standIn([
-      capturedAnswer("/api/v1/issues/DEMO-1", { ...issue, labels }),
-      capturedAnswer("/api/v1/me/answers", { rows: answers, total: answers.length }),
-      capturedAnswer("/api/v1/me/replies", { rows: threads, total: threads.length }),
+  const labels = ["dispatch"];
+  const read = async (address: string, recordedAt: string, rows: readonly unknown[]) => {
+    await using server = await standIn([
+      capturedAnswer("/api/v1/issues/DEMO-1", issue),
+      capturedAnswer(recordedAt, { rows, total: rows.length }),
     ]);
-  await using server = await lists(
-    [
-      { ...answer, owner: inIssue },
-      { ...answer, owner: inDocument },
-    ],
-    [
-      { ...thread, ...inIssue },
-      { ...thread, ...inDocument },
-    ]
-  );
-  for (const route of ["/api/v2/me/answers", "/api/v2/me/threads"])
-    expect(await server.get(route)).toMatchObject({
-      status: 200,
-      body: { items: [{ labels }, { labels: [] }] },
-    });
-  await using lacking = await lists(
-    [{ ...answer, owner: notRecorded }],
-    [{ ...thread, ...notRecorded }]
-  );
-  for (const route of ["/api/v2/me/answers", "/api/v2/me/threads"])
-    expect(await lacking.get(route)).toMatchObject({
-      status: 404,
-      body: { code: "REBUILD_NOT_CAPTURED" },
-    });
+    return server.get(address);
+  };
+  const refused = { status: 404, body: { code: "REBUILD_NOT_CAPTURED" } };
+  for (const [address, recordedAt, rowIn] of [
+    ["/api/v2/me/answers", "/api/v1/me/answers", (held: object) => ({ ...answer, owner: held })],
+    ["/api/v2/me/threads", "/api/v1/me/replies", (held: object) => ({ ...thread, ...held })],
+  ] as const) {
+    expect(
+      await read(address, recordedAt, [
+        { ...rowIn(inIssue), labels },
+        { ...rowIn(notRecorded), labels },
+        rowIn(inDocument),
+      ])
+    ).toMatchObject({ status: 200, body: { items: [{ labels }, { labels }, { labels: [] }] } });
+    expect(await read(address, recordedAt, [rowIn(inIssue)])).toMatchObject(refused);
+  }
+  const ofAnIssuesDocument = { ...answer, owner: inDocument, root: "DEMO-1" };
+  expect(
+    await read("/api/v2/me/answers", "/api/v1/me/answers", [ofAnIssuesDocument])
+  ).toMatchObject(refused);
 });
 
 test("a read at the case's cut names the cut at both addresses, where the route takes a time", async () => {

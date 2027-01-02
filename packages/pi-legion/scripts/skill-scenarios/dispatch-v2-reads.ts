@@ -844,15 +844,15 @@ function personHistory(read: Read, template: string): Json {
   return page;
 }
 
-function withIssueLabels(read: Read, page: Json): Json {
-  const labelsOf = (row: Json) => {
+function noLabelsOfNoIssue(page: Json): Json {
+  const ofNoIssue = (row: Json) => {
     const { issue } = isJson(row.owner) ? row.owner : row;
-    if (!isJson(issue)) return [];
-    const labels = read.issue(issue.key)?.labels;
-    if (labels === undefined) throw new Ended(undefined);
-    return labels;
+    return issue === undefined && row.root === undefined;
   };
-  return { ...page, items: rows(page.items).map((row) => ({ ...row, labels: labelsOf(row) })) };
+  return {
+    ...page,
+    items: rows(page.items).map((row) => (ofNoIssue(row) ? { labels: [], ...row } : row)),
+  };
 }
 
 function checkList(read: Read, template: string): Json {
@@ -950,9 +950,9 @@ const CONVERTED: Readonly<Partial<Record<string, (read: Read, template: string) 
   "/issues/{key}/runs": issueRuns,
   "/limit-set": limitSet,
   "/me": me,
-  "/me/answers": (read, template) => withIssueLabels(read, personHistory(read, template)),
+  "/me/answers": (read, template) => noLabelsOfNoIssue(personHistory(read, template)),
   "/me/reviews": personHistory,
-  "/me/threads": (read, template) => withIssueLabels(read, movedRead(read, template)),
+  "/me/threads": (read, template) => noLabelsOfNoIssue(movedRead(read, template)),
   "/messages/{id}": (read) => postRead(read, "message"),
   "/priorities": priorityList,
   "/projects": projectList,
