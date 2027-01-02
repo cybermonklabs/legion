@@ -69,6 +69,7 @@ func (s *Server) storeSearchOpenedHit(ctx context.Context, caller model.Actor, s
 	defer func() { _ = tx.Rollback(ctx) }()
 	callerKind, callerID := searchorigin.Caller(ctx)
 	hit := searchOpenedHit{SearchID: search, Rank: input.Rank, Kind: input.Kind, ID: input.ID}
+	stopHit := core.AuthTimeOf(ctx).Span()
 	err = store.AsOwner(ctx, tx, OwnerLocksOwnSearchRecord, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
 		insert into search_opened_hits (search_id, rank, kind, item_id)
@@ -77,6 +78,7 @@ func (s *Server) storeSearchOpenedHit(ctx context.Context, caller model.Actor, s
 		   for key share of r
 		returning opened_at`, search, input.Rank, input.Kind, input.ID, access.VisibilityArgument(viewer), callerKind, callerID).Scan(&hit.OpenedAt)
 	})
+	stopHit()
 	if errors.Is(err, pgx.ErrNoRows) {
 		return searchOpenedHit{}, searchRecordMissing(search)
 	}
