@@ -2,8 +2,12 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,7 +23,8 @@ import (
 // TestASessionWhoseMoveIntoPrivTheLeaderCannotReadIsNotShownByItsOldRecord: while the listener is cut off, a
 // stopped session's record moves from INFRA to PRIV, and that record is then damaged. The listener's copy
 // keeps the row that says INFRA. A caller who may not see PRIV is told that the session cannot be judged, a
-// list leaves it out and shows the others, and a caller who may see every session gets the old row.
+// list leaves it out and shows the others, and a caller who may see every session gets the old row. A list
+// that had already judged the session, and was probing it then, answers in the same way.
 func TestASessionWhoseMoveIntoPrivTheLeaderCannotReadIsNotShownByItsOldRecord(t *testing.T) {
 	t.Parallel()
 	const moved, beside, person = "ses_moved_unread", "ses_beside_the_moved", "person:ada@example.com"
@@ -43,6 +48,21 @@ func TestASessionWhoseMoveIntoPrivTheLeaderCannotReadIsNotShownByItsOldRecord(t 
 	for _, path := range lookups {
 		requireStatus(t, rig.call(t, http.MethodGet, outsider, path, ""), http.StatusOK, path+" before the move")
 	}
+	var probes atomic.Int32
+	answer := make(chan struct{})
+	endProbes := sync.OnceFunc(func() { close(answer) })
+	t.Cleanup(endProbes)
+	rig.deps.probeRequest = func(context.Context, string, string, natsgo.Header) (*natsgo.Msg, error) {
+		probes.Add(1)
+		<-answer
+		return &natsgo.Msg{}, nil
+	}
+	const wholeList = "/v1/sessions?include=unresponsive"
+	begin := func(path string) <-chan *httptest.ResponseRecorder {
+		return serveInBackground(rig.handler, brokerTokenRequest(t, rig.caller, http.MethodGet, path, outsider, ""))
+	}
+	probingBoth, probingMoved := begin(wholeList), begin(wholeList+"&ids="+moved)
+	testwait.Eventually(t, "a list of both sessions and a list of "+moved+" to probe them", func() bool { return probes.Load() == 3 })
 
 	lost.Close()
 	known.Disconnected()
@@ -68,6 +88,13 @@ func TestASessionWhoseMoveIntoPrivTheLeaderCannotReadIsNotShownByItsOldRecord(t 
 		t.Fatalf("read the known-session bucket over a new connection: %v", err)
 	}
 	testwait.Eventually(t, "the listener's copy to be read whole without the damaged record", func() bool { return known.Look().Unread(moved) })
+	endProbes()
+	both := testwait.Receive(t, "the list of both sessions", probingBoth)
+	requireStatus(t, both, http.StatusOK, "the list whose probes end once the record of "+moved+" cannot be read")
+	if rows := listed(t, both); len(rows) != 1 || rows[beside].SessionID != beside {
+		t.Errorf("the list whose probes end once the record of %s cannot be read holds %+v, want %s alone", moved, rows, beside)
+	}
+	requireStatus(t, testwait.Receive(t, "the list of "+moved, probingMoved), http.StatusServiceUnavailable, "the list that names "+moved+", whose record cannot be read once it has probed")
 
 	for _, path := range lookups {
 		if answer := rig.call(t, http.MethodGet, outsider, path, ""); answer.Code != http.StatusServiceUnavailable {
@@ -76,7 +103,7 @@ func TestASessionWhoseMoveIntoPrivTheLeaderCannotReadIsNotShownByItsOldRecord(t 
 		requireStatus(t, rig.call(t, http.MethodGet, insider, path, ""), http.StatusOK, path+" by a token naming PRIV")
 		requireStatus(t, rig.callDispatch(t, http.MethodGet, path, ""), http.StatusOK, path+" by Dispatch")
 	}
-	for _, path := range []string{"/v1/interests/", "/v1/sessions?include=unresponsive"} {
+	for _, path := range []string{"/v1/interests/", wholeList} {
 		answer := rig.call(t, http.MethodGet, outsider, path, "")
 		if answer.Code != http.StatusOK || strings.Contains(answer.Body.String(), moved) {
 			t.Errorf("%s by a token that does not name PRIV answers %d %s, want %d without %s", path, answer.Code, answer.Body.String(), http.StatusOK, moved)

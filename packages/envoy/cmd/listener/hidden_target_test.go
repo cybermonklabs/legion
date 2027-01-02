@@ -17,6 +17,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -1038,28 +1040,113 @@ func TestALookupWhoseAgentReadFailsAnswersARecordedSessionAsAMissingOne(t *testi
 	}
 }
 
+func (h *hiddenTargetRig) rolesAnswer() (answer func()) {
+	reading := &roleListRead{done: make(chan struct{})}
+	h.deps.lists = newRoleLists(h.deps.registry, &roleSides{clk: clock.Real(), tryAgain: metrics.New().NewCounter("test_try_again_total", "for the test")})
+	h.deps.lists.reading = reading
+	return func() { close(reading.done) }
+}
+
 func TestAListOfUnresponsiveSessionsShowsAVisibleOneWhileAnotherAgentReadDoesNotAnswer(t *testing.T) {
 	t.Parallel()
-	const recordedShown = "ses_infra_recorded"
-	h := newHiddenTargetRig(t)
-	registerScoped(t, h.deps.known, "named:INFRA:fleet@example.com", []string{"INFRA"}, recordedShown)
-	probed := h.answerProbes(t, noTarget, shownHiddenAgent, recordedShown)
-	h.deps.clock = clock.Real()
-	h.agentReadsUnanswered(t, shownHiddenAgent)
-	started := time.Now()
-	rows := listed(t, h.call(t, http.MethodGet, h.outsider, "/v1/sessions?include=unresponsive&ids="+shownHiddenAgent+","+recordedShown, ""))
-	took := time.Since(started)
-	if _, shown := rows[recordedShown]; !shown {
-		t.Errorf("the list answered after %s without %s, which has no agent entry, is recorded in INFRA and answers its probe, while the agent read of %s did not answer; want it listed inside the list's bound, %s",
-			took, recordedShown, shownHiddenAgent, sendRequestBound(roleHolderReadTimeout))
+	const recordedShown, recordedSilent = "ses_infra_recorded", "ses_infra_recorded_silent"
+	for _, row := range []struct {
+		name         string
+		rolesTake    time.Duration
+		silentListed bool
+	}{
+		{"roles_at_once", 0, false},
+		{"slow_roles_that_cut_the_probes_short", 1900 * time.Millisecond, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHiddenTargetRig(t)
+			registerScoped(t, h.deps.known, "named:INFRA:fleet@example.com", []string{"INFRA"}, recordedShown, recordedSilent)
+			silence, err := h.tap.SubscribeSync(bus.DeliverSubject(recordedSilent))
+			if err != nil {
+				t.Fatalf("hear the probes of %s without an answer: %v", recordedSilent, err)
+			}
+			t.Cleanup(func() { _ = silence.Unsubscribe() })
+			probed := h.answerProbes(t, noTarget, shownHiddenAgent, recordedShown)
+			h.deps.clock = clock.Real()
+			h.agentReadsUnanswered(t, shownHiddenAgent)
+			rolesAnswer := h.rolesAnswer()
+			started := time.Now()
+			time.AfterFunc(row.rolesTake, rolesAnswer)
+			rows := listed(t, h.call(t, http.MethodGet, h.outsider, "/v1/sessions?include=unresponsive&ids="+strings.Join([]string{shownHiddenAgent, recordedShown, recordedSilent}, ","), ""))
+			took := time.Since(started)
+			const aroundTheRoute = 250 * time.Millisecond
+			if took > listenerSendRequestBudget+aroundTheRoute {
+				t.Errorf("the list answered after %s, want it within the request's budget of %s though its roles took %s", took, listenerSendRequestBudget, row.rolesTake)
+			}
+			if _, shown := rows[recordedShown]; !shown {
+				t.Errorf("the list answered after %s without %s, which has no agent entry, is recorded in INFRA and answers its probe, while the agent read of %s did not answer and the probe of %s met silence; want it listed",
+					took, recordedShown, shownHiddenAgent, recordedSilent)
+			}
+			if silent, found := rows[recordedSilent]; found != row.silentListed || found && silent.State != session.Unresponsive {
+				t.Errorf("the list shows the silent %s: %t, as %+v; want %t, and unresponsive where its probe had less than its second", recordedSilent, found, silent, row.silentListed)
+			}
+			if _, found := rows[shownHiddenAgent]; found || probed[shownHiddenAgent].Load() != 0 {
+				t.Errorf("the list shows %s: %t, after %d probes, while its agent read does not answer; want it left out and not probed", shownHiddenAgent, found, probed[shownHiddenAgent].Load())
+			}
+			lookup := func(id string) *httptest.ResponseRecorder {
+				return h.call(t, http.MethodGet, h.outsider, "/v1/registry/"+id+"?include=unresponsive", "")
+			}
+			requireAnsweredAs(t, "the lookup of an unresponsive session whose agent read does not answer", shownHiddenAgent, lookup(shownHiddenAgent), lookup(noTarget), noTarget)
+		})
 	}
-	if _, found := rows[shownHiddenAgent]; found || probed[shownHiddenAgent].Load() != 0 {
-		t.Errorf("the list shows %s: %t, after %d probes, while its agent read does not answer; want it left out and not probed", shownHiddenAgent, found, probed[shownHiddenAgent].Load())
+}
+
+func TestAListOfUnresponsiveSessionsGivesSlowRolesThreeSeconds(t *testing.T) {
+	t.Parallel()
+	const silent = "ses_infra_recorded_silent"
+	const rolesEnd, asksEnd = 3 * time.Second, 3250 * time.Millisecond
+	for _, row := range []struct {
+		name      string
+		rolesTake time.Duration
+	}{
+		{"roles_within_their_time", rolesEnd - 100*time.Millisecond},
+		{"roles_too_late", rolesEnd},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHiddenTargetRig(t)
+			registerScoped(t, h.deps.known, "named:INFRA:fleet@example.com", []string{"INFRA"}, silent)
+			silence, err := h.tap.SubscribeSync(bus.DeliverSubject(silent))
+			if err != nil {
+				t.Fatalf("hear the probes of %s without an answer: %v", silent, err)
+			}
+			t.Cleanup(func() { _ = silence.Unsubscribe() })
+			fake := clocktest.New(time.Unix(0, 0))
+			h.deps.clock = fake
+			arrived, rolesAnswer := fake.Now(), h.rolesAnswer()
+			path := "/v1/sessions?include=unresponsive&ids=" + silent
+			answers := serveInBackground(h.handler, brokerTokenRequest(t, h.caller, http.MethodGet, path, h.insider, ""))
+			fake.AwaitArmedAt(t, "the end of the time of the roles", arrived.Add(rolesEnd))
+			fake.Advance(row.rolesTake)
+			if row.rolesTake == rolesEnd {
+				late := testwait.Receive(t, "the list whose roles are late", answers)
+				requireStatus(t, late, http.StatusServiceUnavailable, "a list whose roles are late")
+				var refusal listenerwire.APIError
+				if err := json.Unmarshal(late.Body.Bytes(), &refusal); err != nil {
+					t.Fatalf("decode the answer %s: %v", late.Body.String(), err)
+				}
+				if refusal.Code != listenerwire.CodeBusUnanswered || !strings.Contains(refusal.Error, "did not list the held roles in time") || late.Header().Get("Retry-After") == "" {
+					t.Errorf("a list whose roles are late answers %s with Retry-After %q, want the code %s, the late roles as its reason and a time to wait", late.Body.String(), late.Header().Get("Retry-After"), listenerwire.CodeBusUnanswered)
+				}
+				return
+			}
+			rolesAnswer()
+			if _, err := silence.NextMsgWithContext(testnats.Context(t)); err != nil {
+				t.Fatalf("the probe of %s once the roles are read: %v", silent, err)
+			}
+			fake.Set(arrived.Add(asksEnd))
+			answer := testwait.Receive(t, "the list whose roles were slow", answers)
+			if shown, found := listed(t, answer)[silent]; !found || shown.State != session.Unresponsive {
+				t.Errorf("GET %s answers %s, want %s unresponsive: its probe had a part of its second", path, answer.Body.String(), silent)
+			}
+		})
 	}
-	lookup := func(id string) *httptest.ResponseRecorder {
-		return h.call(t, http.MethodGet, h.outsider, "/v1/registry/"+id+"?include=unresponsive", "")
-	}
-	requireAnsweredAs(t, "the lookup of an unresponsive session whose agent read does not answer", shownHiddenAgent, lookup(shownHiddenAgent), lookup(noTarget), noTarget)
 }
 
 func TestAListsTitleFilterTellsNothingOfASessionTheRuleCannotJudge(t *testing.T) {

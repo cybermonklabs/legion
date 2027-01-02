@@ -174,7 +174,8 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 			var kept []string
 			kept, failure = keepNewerTopics(ctx, d, hold, held, removal, mutation)
 			failedStep, rowChanged = "keep the topics of a newer registration", true
-			restored = d.restoredTopics(sessionID, kept, before, unread, logger)
+			warnStartsFromCopy(logger, sessionID, kept, unread)
+			restored = d.restoredTopics(kept, before)
 		}
 	}
 	if failure == nil {
