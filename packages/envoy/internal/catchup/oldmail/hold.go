@@ -220,12 +220,16 @@ func (h *hold) answers(ctx context.Context, q question) {
 		defer end()
 	}
 	h.feed.Fails()
-	found, err := h.finder.finds(asked, q.numbers)
+	found, servers, err := h.finder.finds(asked, q.numbers)
 	if err != nil && asked.Err() == nil {
 		h.Silent(err)
 	}
-	if at, unread := h.identifies(ctx); err != nil || unread != nil || at.Name != q.mailbox {
+	at, unread := h.identifies(ctx)
+	if err != nil || unread != nil || at.Name != q.mailbox {
 		found = nil
+	}
+	for i := range found {
+		found[i].settled = found[i].without == servers && servers == at.Info.Config.Replicas
 	}
 	q.answer <- found
 }

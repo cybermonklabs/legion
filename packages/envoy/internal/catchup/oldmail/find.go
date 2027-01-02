@@ -11,7 +11,6 @@ import (
 )
 
 const (
-	servers     = 3
 	leadsAfter  = time.Second
 	leadPause   = 50 * time.Millisecond
 	leadWithin  = 300 * time.Millisecond
@@ -24,6 +23,7 @@ type shown struct {
 	copied  *delivery
 	damaged *delivery
 	without int
+	settled bool
 }
 
 type finder struct {
@@ -31,12 +31,13 @@ type finder struct {
 	wire  wire
 }
 
-func (f finder) finds(ctx context.Context, numbers []uint64) ([]shown, error) {
+func (f finder) finds(ctx context.Context, numbers []uint64) (found []shown, servers int, err error) {
 	at, err := f.wire.leads(ctx)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	found := make([]shown, len(numbers))
+	servers = 1 + len(at.others)
+	found = make([]shown, len(numbers))
 	names := []string{at.server}
 	for _, other := range at.others {
 		if !other.Offline {
@@ -47,21 +48,16 @@ func (f finder) finds(ctx context.Context, numbers []uint64) ([]shown, error) {
 	for _, server := range names {
 		err := f.asks(ctx, server, numbers, found)
 		if errors.Is(err, errNoConsumer) {
-			return nil, err
+			return nil, 0, err
 		}
 		if err != nil {
 			silent = append(silent, err)
 		}
 	}
 	if len(silent) == len(names) && !slices.ContainsFunc(found, func(each shown) bool { return each.copied != nil }) {
-		return nil, errors.Join(silent...)
+		return nil, 0, errors.Join(silent...)
 	}
-	if len(at.others) != servers-1 {
-		for i := range found {
-			found[i].without = 0
-		}
-	}
-	return found, nil
+	return found, servers, nil
 }
 
 func (f finder) asks(ctx context.Context, server string, numbers []uint64, found []shown) error {
@@ -106,7 +102,7 @@ func (f finder) asks(ctx context.Context, server string, numbers []uint64, found
 	if err != nil {
 		return err
 	}
-	if before.since.IsZero() || after.server != before.server || !after.since.Equal(before.since) {
+	if !after.is(before) {
 		return errLeadStays
 	}
 	for _, i := range without {

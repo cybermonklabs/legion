@@ -415,7 +415,7 @@ Four duties have one holder at a time among the replicas. Its word stands in the
 
 A replica reads a copy by its number at the leader of `ENVOY_MAILBOXES`, but not one with more than 100,000 newer ones behind it, nor one that this leader lacks or cannot read.
 Nor does it give out by itself the mail of a session that lacks more than 256 copies, however recent they are, since fan-out's row names only the newest copy and at most 255 before it.
-All of these come through the consumer `catchup-old-mail` of that stream, which any of its three servers can lead.
+All of these come through the consumer `catchup-old-mail` of that stream, which each server with a copy of the stream can lead.
 The topology step makes it (`topology.CatchupOldMail`), and the service never does.
 
 The consumer has one place in the stream, so one replica reads for all: the one that holds the duty `backlog`.
@@ -433,12 +433,12 @@ A `mail` that has a copy to give is not handed on. A loss or a copy given again 
 Nor is one whose session's record is full, since nothing can be added to it until the session confirms its losses.
 A `refuse` of an old copy is not handed on either. A replica that does not read old mail answers it with `unavailable`, and the session asks again until its call reaches the one that reads.
 
-A copy counts as lost at once where each of the three servers has led the consumer and shown that it lacks the copy.
+A copy counts as lost at once where each server that keeps the mailboxes has led the consumer and shown that it lacks the copy: three servers as a rule, and one where the stream has one copy.
 Where one of them cannot be asked the mail waits, for at most 10 minutes, and the case is `server_not_asked`.
 The session then hears of the loss, and the service goes on asking for the copy when that session asks for mail, at most once a minute, until its 72 hours are over.
 Meanwhile one heartbeat of the session about every 10 minutes is answered with `given_again`. The session then asks for its mail, also where it gets no other. Not all sessions hear this in the same minute.
 If a server brings it back, the session gets it after all, marked as given again.
-Mail that an operator gives again waits for such a copy too, and longer than 10 minutes: the service passes it only once all three servers have shown that none has it to read, or once its 72 hours are over.
+Mail that an operator gives again waits for such a copy too, and longer than 10 minutes: the service passes it only once each of these servers has shown that it has none to read, or once its 72 hours are over.
 
 While the consumer is missing or gives no answer, all other mail goes on, old mail waits, and the case is `reader_silent`.
 

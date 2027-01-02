@@ -115,7 +115,7 @@ func AdvanceReplay(open *ReplayStretch, receipts []ReplayReceipt) *ReplayStretch
 }
 
 // ReplayCopyFacts supplies the current judgement, never a cached permission.
-// State is absent only when all three servers explicitly report that they lack the copy.
+// State is absent only when every server that keeps the mailboxes explicitly reports that it lacks the copy.
 type ReplayCopyFacts struct {
 	Seq        uint64
 	LogAt      int64

@@ -30,6 +30,7 @@ const consumerCalls = "$JS.API.CONSUMER."
 type hub struct {
 	t       *testing.T
 	cluster *testnats.Cluster
+	urls    []string
 	js      nats.JetStreamContext
 	last    map[string]uint64
 	said    testwait.Stream[error]
@@ -38,22 +39,50 @@ type hub struct {
 func startHub(t *testing.T) *hub {
 	t.Helper()
 	t.Parallel()
-	h := &hub{t: t, cluster: testnats.StartCluster(t, 3), last: map[string]uint64{}}
+	cluster := testnats.StartCluster(t, len(all))
+	h := &hub{t: t, cluster: cluster, urls: cluster.URLs(), last: map[string]uint64{}}
 	admin := h.signsIn()
-	for name, prefix := range map[string]string{native.MailboxStream: native.SessionMailboxPrefix, "KV_" + native.FanoutBucket: "$KV." + native.FanoutBucket + "."} {
-		h.cluster.CreateStream(t, nats.StreamConfig{
-			Name: name, Subjects: []string{prefix + ">"}, Storage: nats.FileStorage, Replicas: servers, Metadata: map[string]string{bus.StreamIDMetadataKey: "mail-a"},
-		})
-		h.cluster.AwaitStreamApplied(t, "$G", name)
-		h.cluster.AwaitInterest(t, prefix+"settled")
+	for _, store := range storesOf(len(all)) {
+		cluster.CreateStream(t, store)
+		cluster.AwaitStreamApplied(t, "$G", store.Name)
+		cluster.AwaitInterest(t, strings.TrimSuffix(store.Subjects[0], ">")+"settled")
 	}
+	h.names(admin)
+	return h
+}
+
+func startLoneServer(t *testing.T) *hub {
+	t.Helper()
+	t.Parallel()
+	_, url := testnats.Start(t)
+	h := &hub{t: t, urls: []string{url}, last: map[string]uint64{}}
+	admin := h.signsIn()
+	for _, store := range storesOf(1) {
+		_, err := h.js.AddStream(&store)
+		require.NoError(t, err)
+	}
+	h.names(admin)
+	return h
+}
+
+func storesOf(copies int) (made []nats.StreamConfig) {
+	for name, prefix := range map[string]string{native.MailboxStream: native.SessionMailboxPrefix, "KV_" + native.FanoutBucket: "$KV." + native.FanoutBucket + "."} {
+		made = append(made, nats.StreamConfig{
+			Name: name, Subjects: []string{prefix + ">"}, Storage: nats.FileStorage, Replicas: copies, Metadata: map[string]string{bus.StreamIDMetadataKey: "mail-a"},
+		})
+	}
+	return made
+}
+
+func (h *hub) names(admin *nats.Conn) {
+	t := h.t
+	t.Helper()
 	key, err := native.FanoutLossKey(native.FanoutLossStoreMailboxes)
 	require.NoError(t, err)
 	loss, err := native.FanoutLoss{Value: strings.TrimPrefix(mailNow, "mail-a."), At: 1, StreamID: "mail-a"}.Encode()
 	require.NoError(t, err)
 	_, err = kvpublish.Put(testnats.Context(t), admin, "$KV."+native.FanoutBucket+"."+key, loss)
 	require.NoError(t, err)
-	return h
 }
 
 func (h *hub) declares() {
@@ -87,16 +116,16 @@ func (h *hub) damages(member int, numbers ...uint64) {
 	}
 	info, err := h.js.StreamInfo(native.MailboxStream)
 	require.NoError(h.t, err)
-	h.cluster.AwaitStreamStored(h.t, "$G", native.MailboxStream, servers, info.State.LastSeq)
+	h.cluster.AwaitStreamStored(h.t, "$G", native.MailboxStream, len(all), info.State.LastSeq)
 	h.cluster.Servers[member].FlipStored(h.t, native.MailboxStream, bodies...)
 	h.cluster.AwaitReady(h.t)
-	h.cluster.AwaitStreamStored(h.t, "$G", native.MailboxStream, servers, info.State.LastSeq)
+	h.cluster.AwaitStreamStored(h.t, "$G", native.MailboxStream, len(all), info.State.LastSeq)
 	h.signsIn()
 }
 
 func (h *hub) signsIn() *nats.Conn {
 	h.t.Helper()
-	admin := testnats.Connect(h.t, h.cluster.URL())
+	admin := testnats.Connect(h.t, strings.Join(h.urls, ","))
 	h.t.Cleanup(admin.Close)
 	var err error
 	h.js, err = admin.JetStream(testnats.MaxWait(h.t))
@@ -129,7 +158,7 @@ type liveReader struct {
 
 func (h *hub) reads() *liveReader {
 	h.t.Helper()
-	conn := h.connects(h.cluster.URLs()[0])
+	conn := h.connects(h.urls[0])
 	r := &liveReader{h: h, Reader: New(Settings{
 		Clock: clock.Real(), Logger: slog.New(slog.DiscardHandler), Places: stores.NewPlaces(), Bytes: 1000 * CopyBytes, Silent: h.said.Add,
 	})}
@@ -207,6 +236,20 @@ func TestOldMailComesFromEachServerThatHasIt(t *testing.T) {
 	r.finds(chains.Here, reader, mail[4])
 	r.finds(chains.Nowhere, other, others[2])
 	r.gets(reader, mail)
+}
+
+func TestTheOnlyServerProvesThatACopyIsGone(t *testing.T) {
+	h := startLoneServer(t)
+	config := topology.CatchupOldMail().Config
+	config.Replicas, config.MemoryStorage = 0, false
+	_, err := h.js.AddConsumer(native.MailboxStream, &config)
+	require.NoError(t, err)
+	mail := h.holds(reader, 5)
+	require.NoError(t, h.js.DeleteMsg(native.MailboxStream, mail[2]))
+	r := h.reads()
+	r.finds(chains.Here, reader, mail[1])
+	r.finds(chains.Nowhere, reader, mail[2])
+	r.finds(chains.Foreign, other, mail[3])
 }
 
 func TestAConsumerThatIsNotThereIsSaidUntilItIsDeclared(t *testing.T) {

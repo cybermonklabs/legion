@@ -42,6 +42,11 @@ type lead struct {
 	others []*nats.PeerInfo
 }
 
+func (l lead) is(before lead) bool {
+	dated := !l.since.IsZero() || len(l.others)+len(before.others) == 0
+	return dated && l.server == before.server && l.since.Equal(before.since)
+}
+
 type delivery struct {
 	number    uint64
 	delivered uint64

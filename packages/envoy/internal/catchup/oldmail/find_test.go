@@ -61,8 +61,7 @@ func TestAServerLacksACopyOnlyWhereItLedBeforeAndAfterTheAnswer(t *testing.T) {
 			}
 		}, false, false, 2, nil},
 		{"one_is_away", func(f *fake) { nobodyHas(f); f.away = []string{"b"} }, false, false, 2, nil},
-		{"the_consumer_stands_on_two", func(f *fake) { nobodyHas(f); f.names = all[:2] }, false, false, 0, nil},
-		{"a_fourth_one_is_away", func(f *fake) { nobodyHas(f); f.names, f.away = []string{"a", "b", "c", "d"}, []string{"d"} }, false, false, 0, nil},
+		{"one_server_alone_says_no_time", func(f *fake) { nobodyHas(f); f.names, f.undated = all[:1], true }, false, false, 1, nil},
 		{"no_higher_number_comes", func(f *fake) {
 			nobodyHas(f)
 			for _, name := range all {
@@ -101,12 +100,13 @@ func TestAServerLacksACopyOnlyWhereItLedBeforeAndAfterTheAnswer(t *testing.T) {
 				f := newFake(t, 8)
 				f.holds(reader, 3, wanted, 8)
 				row.plant(f)
-				found, err := finder{clock: clock.Real(), wire: f}.finds(t.Context(), []uint64{wanted})
+				found, servers, err := finder{clock: clock.Real(), wire: f}.finds(t.Context(), []uint64{wanted})
 				if row.silent != nil {
 					require.ErrorIs(t, err, row.silent)
 					return
 				}
 				require.NoError(t, err)
+				require.Equal(t, len(f.names), servers)
 				require.Len(t, found, 1)
 				require.Equal(t, row.copied, found[0].copied != nil)
 				require.Equal(t, row.damaged, found[0].damaged != nil)
@@ -122,10 +122,10 @@ func TestOneQuestionAsksEachServerForEachNumberThatIsStillOpen(t *testing.T) {
 		f := newFake(t, 9)
 		f.holds(reader, 2, 4, 6, 9)
 		f.lacks["a"], f.lacks["b"], f.lacks["c"] = []uint64{4, 6}, []uint64{4}, []uint64{4}
-		found, err := finder{clock: clock.Real(), wire: f}.finds(t.Context(), []uint64{2, 4, 6})
+		found, _, err := finder{clock: clock.Real(), wire: f}.finds(t.Context(), []uint64{2, 4, 6})
 		require.NoError(t, err)
 		require.EqualValues(t, 2, found[0].copied.number)
-		require.Equal(t, shown{without: servers}, found[1])
+		require.Equal(t, shown{without: len(all)}, found[1])
 		require.EqualValues(t, 6, found[2].copied.number)
 		resets := slices.DeleteFunc(slices.Clone(f.calls), func(call string) bool { return !strings.HasPrefix(call, "reset") })
 		require.Equal(t, []string{"reset 2 at a", "reset 4 at a", "reset 6 at a", "reset 4 at b", "reset 6 at b", "reset 4 at c"}, resets)
@@ -196,6 +196,10 @@ func TestTheReaderSaysOfEachNumberWhatTheServersHave(t *testing.T) {
 	}{
 		{"with_all_three", func(*fake) {}, []chains.Found{chains.Here, chains.Nowhere, chains.Foreign, chains.Unread}},
 		{"with_one_away", func(f *fake) { f.away = []string{"c"} }, []chains.Found{chains.Here, chains.NoAnswer, chains.Foreign, chains.NoAnswer}},
+		{"with_a_fourth_away", func(f *fake) { f.names, f.away = []string{"a", "b", "c", "d"}, []string{"d"} }, []chains.Found{chains.Here, chains.NoAnswer, chains.Foreign, chains.NoAnswer}},
+		{"with_the_consumer_on_two", func(f *fake) { f.names = all[:2] }, []chains.Found{chains.Here, chains.NoAnswer, chains.Foreign, chains.NoAnswer}},
+		{"with_the_consumer_on_one_of_three", func(f *fake) { f.names, f.undated = all[:1], true }, []chains.Found{chains.Here, chains.NoAnswer, chains.Foreign, chains.NoAnswer}},
+		{"with_the_only_server", func(f *fake) { f.names, f.undated, f.at.Info.Config.Replicas = all[:1], true, 1 }, []chains.Found{chains.Here, chains.Nowhere, chains.Foreign, chains.Unread}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			testwait.Bubble(t, func(t testing.TB) {

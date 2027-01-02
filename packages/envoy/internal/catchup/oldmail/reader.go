@@ -1,14 +1,15 @@
 // Package oldmail reads old mail: copies more than 100,000 numbers behind the end of the mailboxes, and any that their
-// leader lacks. One replica at a time reads it for all sessions, through one declared consumer that each of the three
-// servers can lead. Package backlog decides what is read next and which session gets what. This package holds the
+// leader lacks. One replica at a time reads it for all sessions, through one declared consumer that each server with a
+// copy of the mailboxes can lead. Package backlog decides what is read next and which session gets what. This package holds the
 // connection and the clock.
 //
 // The consumer is reset only while no pull is open. The first copy after a reset has the delivery number 1, and each
 // delivery number is one above the last.
 //
 // That a server lacks a copy counts only where that server led the consumer from before the reset until after the
-// answer. A copy is nowhere only where all three have shown that in one question. A server that is away, or that has
-// shown nothing, counts as not asked.
+// answer. A server that holds the consumer alone gives no time since when it leads, and no other can have answered. A
+// copy is nowhere only where as many servers as the mailboxes have copies have shown that in one question, and the
+// consumer stands on no other. A server that is away, or that has shown nothing, counts as not asked.
 //
 // A server ends a pull at once behind the last copy that it has, and one for which it has none only when the time of the
 // pull is over. So a question asks each server from the lowest number up, and the first of these ends that server's turn:
@@ -166,7 +167,7 @@ func (r *Reader) Entry(ctx context.Context, mailbox stores.Identity, session str
 	return read[0].Entry, read[0].Found, nil
 }
 
-// Entries asks all three servers for each number of wanted, in one question between two stretches.
+// Entries asks each server that keeps the mailboxes for each number of wanted, in one question between two stretches.
 func (r *Reader) Entries(ctx context.Context, mailbox stores.Identity, wanted []chains.Wanted) ([]chains.Reading, error) {
 	h, err := r.standing()
 	if err != nil {
@@ -185,7 +186,7 @@ func (r *Reader) Entries(ctx context.Context, mailbox stores.Identity, wanted []
 		switch {
 		case each.copied != nil:
 			out[i].Entry, out[i].Found = entryOf(wanted[i].Session, *each.copied)
-		case each.without != servers:
+		case !each.settled:
 			out[i].Found = chains.NoAnswer
 		case each.damaged != nil:
 			out[i].Found = chains.Unread
