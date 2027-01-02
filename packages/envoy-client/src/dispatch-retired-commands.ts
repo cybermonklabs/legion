@@ -50,6 +50,10 @@ const RETIRED_COMMANDS: readonly RetiredCommand[] = [
     why: "Dispatch does not restore documents, so no call does this job.",
   },
   {
+    name: "premortem-convert",
+    why: "Nothing replaces it, because the old pre-mortem documents are converted already.",
+  },
+  {
     name: "lens",
     method: "POST",
     path: `${ISSUE}/lenses`,
@@ -105,21 +109,6 @@ const RETIRED_COMMANDS: readonly RetiredCommand[] = [
     rule: MOVE_RULE,
   },
   { name: "proposed", path: `${ISSUE}/nodes?state=proposed` },
-  {
-    name: "premortem-convert",
-    method: "POST",
-    path: "/api/v1/issues/DSP-1/artifacts/premortem-md/premortem-convert",
-    body: {
-      prevented_by: [
-        {
-          risk: 1,
-          checks: ["dispatch://DSP-1/artifact/verification-md#b-k1"],
-          reason: "k1 fails a slice that ships nothing a user sees.",
-        },
-      ],
-      dry_run: false,
-    },
-  },
 ];
 
 export function retiredCommand(name: string): RetiredCommand | undefined {

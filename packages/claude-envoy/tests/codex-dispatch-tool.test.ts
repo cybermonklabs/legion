@@ -290,7 +290,7 @@ describe("Codex dispatch tool subcommand classification", () => {
   test("a command that went is refused with what a Codex session can run in its place, and a write with none says so", () => {
     const reads = ["constraints", "lenses", "proposed"]
     const texts = ["constraint", "finding", "lens", "risk"]
-    const changes = ["pointer", "premortem-convert", "settle", "state"]
+    const changes = ["pointer", "settle", "state"]
     for (const name of [...reads, ...texts, ...changes]) {
       const method = retiredCommand(name)?.method
       expect({ name, read: method === undefined }).toEqual({ name, read: reads.includes(name) })
@@ -316,13 +316,20 @@ describe("Codex dispatch tool subcommand classification", () => {
     }
   })
 
-  test("artifact-restore, whose job no call does, is refused with the line that the command prints", () => {
-    const refusal = dispatchToolRefusal(["artifact-restore", "--issue", "DSP-1"])
-    expect(refusal).toBe(
-      "dispatch artifact-restore was not called: this command is gone. Dispatch does not restore documents, so no call does this job.",
-    )
-    expect(dispatchToolRefusal(["artifact-restore", "--help"])).toBe(refusal)
-  })
+  test.each([
+    ["artifact-restore", "Dispatch does not restore documents, so no call does this job."],
+    [
+      "premortem-convert",
+      "Nothing replaces it, because the old pre-mortem documents are converted already.",
+    ],
+  ])(
+    "%s, whose job no call does, is refused with the line that the command prints",
+    (name, why) => {
+      const refusal = dispatchToolRefusal([name, "--issue", "DSP-1"])
+      expect(refusal).toBe(`dispatch ${name} was not called: this command is gone. ${why}`)
+      expect(dispatchToolRefusal([name, "--help"])).toBe(refusal)
+    },
+  )
 
   test("no allowed spec command exposes a flag that writes to a caller-named host path", () => {
     const hostWriteFlagPattern =
