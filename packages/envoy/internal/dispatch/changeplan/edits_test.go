@@ -453,6 +453,21 @@ func TestACommentWriteWhoseWordsGiveNewWordingIsASuggestionInTheDocument(t *test
 	}
 }
 
+func TestACommentBesideASuggestionIsACommentAndNotASecondSuggestion(t *testing.T) {
+	t.Parallel()
+	const said = "Legal asked for it."
+	source := hearing(documented(specEntry), `{"body":"`+said+`"}`)
+	source.choices["edit:block"], source.choices["edit:how"], source.choices["edit:where"] = "block:3", "change", none
+	source.choices["change:2"], source.choices["path:key"] = issueSuggestion, "DEMO-7"
+	source.yes = map[string]bool{"edit:suggests": true, "touch:body": true}
+	source.titles = scanWritten
+	_, got := plannedListed(t, source, Request{Words: "suggest in the spec of DEMO-7 that it is fast to read and to scan, and comment on DEMO-7 that legal asked for it",
+		Page: going.Page{Issue: "DEMO-7", Project: "DEMO"}})
+	if want := []string{scanSuggested, `POST DEMO-7/comments {"body":"` + said + `"}`}; !slices.Equal(got, want) {
+		t.Fatalf("plan = %s, want %s: the comment beside a suggestion is a comment, not a second suggestion", got, want)
+	}
+}
+
 func TestTheBlocksOfADocumentAreItsHeadingsParagraphsItemsAndCode(t *testing.T) {
 	t.Parallel()
 	markdown := "# Title\n\nOne line\nand its next line.\n\n- [ ] A task\n  that goes on.\n2. Second\n\n---\n\n> Quoted\n> words.\n\n```go\nx := 1\n```\n"

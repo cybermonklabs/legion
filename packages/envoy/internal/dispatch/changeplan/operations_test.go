@@ -439,7 +439,7 @@ func TestANearEvenQuestionNamesEachWriteOnce(t *testing.T) {
 	}
 	source := scripted{choices: map[string]string{"route": changeIssue}, odds: map[string]map[string]float64{"change:2": {none: 0.5, setState: 0.25, setPhase: 0.2}}}
 	_, _, further, err := chooseWrites(t.Context(), source, Request{Words: "move DEMO-1 on", Page: going.Page{Issue: "DEMO-1", Project: "DEMO"}}, catalogue)
-	if asked, _ := further(func(string) bool { return false }); err != nil || asked != "Should I also set the state of an issue, or is that all?" {
+	if asked, _ := further(func(string) bool { return false }, nil); err != nil || asked != "Should I also set the state of an issue, or is that all?" {
 		t.Fatalf("asked %q, %v; want %q: two writes whose rows read the same are named once", asked, err, "Should I also set the state of an issue, or is that all?")
 	}
 }
@@ -466,7 +466,7 @@ func TestAFurtherChangeQuestionNamesASecondWriteOnlyWithAQuarterOfTheFirstsShare
 	} {
 		source := scripted{choices: map[string]string{"route": changeIssue}, odds: map[string]map[string]float64{"change:2": tc.odds}}
 		_, _, further, err := chooseWrites(t.Context(), source, Request{Words: "set DEMO-1 to todo", Page: going.Page{Issue: "DEMO-1", Project: "DEMO"}}, catalogue)
-		if asked, _ := further(func(string) bool { return false }); err != nil || asked != tc.want {
+		if asked, _ := further(func(string) bool { return false }, nil); err != nil || asked != tc.want {
 			t.Errorf("%s: asked %q, %v; want %q: a second write is named only with a quarter of the first's share", tc.name, asked, err, tc.want)
 		}
 	}
@@ -514,8 +514,69 @@ func TestAWriteTheRequestMayStillAskForIsALineWhereThePlanWouldEndWithoutAWord(t
 		if err != nil {
 			t.Fatal(err)
 		}
-		if question, line := further(func(string) bool { return false }); question != tc.question || line != tc.line {
+		if question, line := further(func(string) bool { return false }, nil); question != tc.question || line != tc.line {
 			t.Errorf("%s: asked %q and said %q; want %q and %q: a write the request may still ask for is a line where the plan would end without a word", tc.name, question, line, tc.question, tc.line)
+		}
+	}
+}
+
+type besideRows struct {
+	scripted
+	chosen *[][]string
+}
+
+func (b besideRows) Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
+	found, err := b.scripted.Decide(ctx, state, questions)
+	if _, asked := questions[furtherID]; !asked || err != nil {
+		return found, err
+	}
+	var seen struct {
+		Chosen []string `json:"chosen"`
+	}
+	if err := json.Unmarshal(state, &seen); err != nil {
+		return nil, err
+	}
+	*b.chosen = append(*b.chosen, seen.Chosen)
+	yes := 0.02
+	if len(seen.Chosen) < 2 {
+		yes = 0.9
+	}
+	found[furtherID] = agentloop.Decision{Choice: "no", Probabilities: map[string]float64{"yes": yes, "no": 1 - yes}}
+	return found, nil
+}
+
+func TestTheLastYesOrNoLooksBesideTheWritesTheRowsMake(t *testing.T) {
+	t.Parallel()
+	const postMessage = "POST /api/v2/issues/{key}/messages"
+	catalogue, err := goingapi.New([]goingapi.Operation{
+		{Name: changeIssue, Method: "PATCH", Pattern: "/api/v2/issues/{key}", Group: "issues", Description: "Change an issue.", Kept: goingapi.KeptFields, Row: "Change"},
+		{Name: postComment, Method: "POST", Pattern: "/api/v2/issues/{key}/comments", Group: "issues", Description: "Comment on an issue.", Row: "Comment on"},
+		{Name: postMessage, Method: "POST", Pattern: "/api/v2/issues/{key}/messages", Group: "issues", Description: "Message the agent of an issue.", Row: "Message the agent of"},
+	}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		made  []string
+		heads int
+		line  string
+	}{
+		{"every pick has its row", []string{postComment, postMessage}, 2, ""},
+		{"the message has no row", []string{postComment}, 1, leftPart},
+	} {
+		chosen := &[][]string{}
+		odds := map[string]map[string]float64{"change:2": {none: 0.05, postMessage: 0.95}, "change:3": {none: 0.95, changeIssue: 0.05}}
+		source := besideRows{scripted: scripted{choices: map[string]string{"route": postComment}, odds: odds}, chosen: chosen}
+		_, _, further, err := chooseWrites(t.Context(), source, Request{Words: "comment that it shipped and ask the agent to check it", Page: going.Page{Issue: "DEMO-1", Project: "DEMO"}}, catalogue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := len(*chosen)
+		question, line := further(func(string) bool { return false }, tc.made)
+		besides := (*chosen)[before:]
+		if question != "" || line != tc.line || len(besides) != 1 || len(besides[0]) != tc.heads {
+			t.Errorf("%s: asked %q, said %q, and the yes or no looked beside %q; want no question, %q, and one yes or no beside the %d writes the rows make", tc.name, question, line, besides, tc.line, tc.heads)
 		}
 	}
 }

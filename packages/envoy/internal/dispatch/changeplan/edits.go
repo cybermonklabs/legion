@@ -141,7 +141,7 @@ func (f *filler) byOps() {
 }
 
 func (f *filler) suggestible() int {
-	if f.operation.Edits != "" || !slices.ContainsFunc(f.fields(), func(field field) bool { return field.name == "suggestion" && !field.query }) {
+	if f.operation.Edits != "" || len(f.request.suggested) != 0 || !slices.ContainsFunc(f.fields(), func(field field) bool { return field.name == "suggestion" && !field.query }) {
 		return -1
 	}
 	return slices.IndexFunc(f.catalogue.Operations(), func(operation goingapi.Operation) bool { return operation.Edits == goingapi.EditOps })

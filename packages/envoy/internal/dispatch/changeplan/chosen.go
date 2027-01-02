@@ -27,7 +27,7 @@ func PlanChosen(ctx context.Context, source Source, request Request, catalogue g
 		return Outcome{}, err
 	}
 	unsure := func(changes []agentwire.PlanChange) ([]leftOut, string) {
-		question, line := further(heldBy(catalogue, request, changes))
+		question, line := further(heldBy(catalogue, request, changes), rowWrites(catalogue, changes))
 		if question != "" {
 			return []leftOut{{what: "a further change", question: question}}, ""
 		}
@@ -141,6 +141,25 @@ const (
 	quoteTime  = 4 * time.Second
 	quoteRunes = 80
 )
+
+func rowWrites(catalogue goingapi.Catalogue, rows []agentwire.PlanChange) []string {
+	var made []string
+	for _, row := range rows {
+		var call goingapi.Call
+		if json.Unmarshal(row.Arguments, &call) != nil {
+			continue
+		}
+		operation, _, found := catalogue.Match(call.Method, call.Path, call.Body)
+		name := operation.Name
+		if _, suggests := call.Body["suggestion"]; suggests || operation.Edits != "" {
+			name = documentText
+		}
+		if (found || name == documentText) && !slices.Contains(made, name) {
+			made = append(made, name)
+		}
+	}
+	return made
+}
 
 func noteQuoted(ctx context.Context, source Source, request Request, rows []agentwire.PlanChange) error {
 	words, _, _ := request.whole()

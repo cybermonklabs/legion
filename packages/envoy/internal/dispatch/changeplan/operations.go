@@ -117,9 +117,9 @@ type chooser struct {
 	groups    map[string][]goingapi.Operation
 }
 
-type furtherChange func(held func(string) bool) (question, line string)
+type furtherChange func(held func(string) bool, made []string) (question, line string)
 
-func nothingFurther(func(string) bool) (string, string) { return "", "" }
+func nothingFurther(func(string) bool, []string) (string, string) { return "", "" }
 
 func (c chooser) choose() ([]string, []string, furtherChange, error) {
 	found, err := c.decide(map[string]agentloop.Question{
@@ -154,19 +154,24 @@ func (c chooser) choose() ([]string, []string, furtherChange, error) {
 			unpicked = append(unpicked, number)
 		}
 	}
-	further := func(held func(string) bool) (string, string) {
+	further := func(held func(string) bool, made []string) (string, string) {
 		for _, number := range unpicked {
 			if question := c.nearEven(later[changeID(number)], changes, held); question != "" {
 				return question, ""
 			}
 		}
+		chosen := changes
+		if len(made) != 0 && slices.ContainsFunc(changes, func(name string) bool { return !c.madeBy(name, made) }) {
+			chosen = made
+		}
+		dropped := !slices.Equal(chosen, changes)
 		answer, answered := later[furtherID]
-		if len(changes) > 1 {
-			answer, answered = c.besides(changes)
+		if len(chosen) > 1 || dropped {
+			answer, answered = c.besides(chosen)
 		}
 		share, shared := yesShare(answer)
 		nothing := 0.0
-		if len(unpicked) != 0 {
+		if len(unpicked) != 0 && !dropped {
 			nothing = later[changeID(unpicked[0])].Probabilities[none]
 		}
 		if answered && shared && share < lineFloor || nothing >= nothingSure {
@@ -237,6 +242,18 @@ func (c chooser) besides(changes []string) (agentloop.Decision, bool) {
 	}
 	answer, answered := found[furtherID]
 	return answer, answered
+}
+
+func (c chooser) madeBy(name string, made []string) bool {
+	issue := func(name string) bool {
+		operation, held := c.catalogue.Named(name)
+		if !held {
+			return false
+		}
+		same, folded := c.catalogue.Named(operation.Same)
+		return operation.Kept != "" || folded && same.Kept != ""
+	}
+	return slices.Contains(made, name) || issue(name) && slices.ContainsFunc(made, issue)
 }
 
 func yesShare(answer agentloop.Decision) (float64, bool) {
