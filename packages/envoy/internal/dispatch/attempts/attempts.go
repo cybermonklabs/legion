@@ -2,8 +2,8 @@
 // addressee did with the post, its place in the queue that the outbox sends from, and the copies kept for a role whose
 // wait ended. No other package writes that row; TestOnlyAttemptsWritesItsTables names the passes that may.
 //
-// The callers decide who gets a post, when it goes and in which order. This package knows what a write of an attempt
-// has to hold true, and in which order it takes its locks:
+// The callers decide who gets a post and when it goes. This package knows the order of the queue (PlaceSQL), what a write
+// of an attempt has to hold true, and in which order it takes its locks:
 //
 //  1. the issue or document of the post
 //  2. the post
