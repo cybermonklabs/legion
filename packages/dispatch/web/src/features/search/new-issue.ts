@@ -6,6 +6,7 @@ import { newSendKey } from "../../lib/send-key";
 import type { RunContext } from "../going/plan-card/run-api";
 import { type ChangeRun, startChangeRun } from "../going/plan-card/run-api";
 import type { ApprovalMode } from "../going/RunControls";
+import { isKeyOfAnotherRequest } from "../writes/keyed-write";
 
 export interface NewIssueWrite {
   readonly context: RunContext;
@@ -97,6 +98,19 @@ export function useFiling(file: FileNewIssue = fileNewIssue): Filing {
         return { ...started, write };
       },
       (error: unknown) => {
+        if (again && write.mode !== first.mode && isKeyOfAnotherRequest(error)) {
+          return file({ ...first, key }).then(
+            (started) => {
+              keep(undefined);
+              settle();
+              return { ...started, write: first };
+            },
+            () => {
+              settle();
+              throw error;
+            }
+          );
+        }
         if (!refusedOutright(error)) keep({ first, key, lost: true });
         else if (!again) keep(undefined);
         settle();
