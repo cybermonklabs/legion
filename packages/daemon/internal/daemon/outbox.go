@@ -1171,8 +1171,11 @@ func (r *outbox) markDroppedTaskLaunch(ctx context.Context, value record.TaskLau
 		return false, err
 	}
 	a, found := taskAttemptOf(snapshot, value.Attempt)
+	holds := func(slot dispatch.WorkflowTaskSlot) bool {
+		return slot.Key == a.TaskKey && slot.Attempt == a.ID && !slot.Cancelled
+	}
 	if !found || slices.ContainsFunc(a.Launches, func(l dispatch.WorkflowLaunch) bool { return l.Number == value.Launch }) ||
-		!slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.Key == a.TaskKey && slot.Cancelled }) {
+		slices.ContainsFunc(snapshot.Tasks, holds) || snapshot.PlanTask != nil && holds(*snapshot.PlanTask) {
 		return false, nil
 	}
 	return r.supervisor.store.MarkDroppedTaskLaunchUnconfirmed(ctx, value.SourceIssue, value.Attempt, value.Launch, value.Execution.BindingID)

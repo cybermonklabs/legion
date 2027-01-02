@@ -1434,8 +1434,9 @@ func (s *Store) TaskLaunchEndedUnconfirmed(ctx context.Context, issue, attempt s
 	return refused, err
 }
 
-// MarkDroppedTaskLaunchUnconfirmed records, on a launch that ended here, that Dispatch cannot confirm it: the
-// plan dropped its task before Dispatch stored it. It reports whether such a launch now holds the record.
+// MarkDroppedTaskLaunchUnconfirmed records, on a launch that ended here, that Dispatch cannot confirm it: before
+// Dispatch stored it, the plan dropped its task, and the task's slot holds its attempt no more. It reports whether
+// such a launch now holds the record.
 func (s *Store) MarkDroppedTaskLaunchUnconfirmed(ctx context.Context, issue, attempt string, launch uint64, binding string) (bool, error) {
 	var marked bool
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
