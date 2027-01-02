@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The registration route registers a worker's session through one function, which the Go harness's enrolled link will use as well: it registers a session of a launch whose agent run the daemon holds, with no boot token, and answers as the route does. The route's answers are unchanged.
+time: 2027-01-02T06:34:31Z
+custom:
+  Issue: INFRA-9156
