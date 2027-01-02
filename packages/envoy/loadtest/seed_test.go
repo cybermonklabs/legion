@@ -237,7 +237,7 @@ func TestTheKeptDayPlansOverACopyOfTheSeedWithNoRefusal(t *testing.T) {
 	if outcome != "passed" {
 		t.Errorf("the near-copy check of a create carrying a closed issue's spec %s, want passed: no open issue of the seed is near its text (candidates %s)", outcome, candidates)
 	}
-	checkCLIOnlySeedRefusesDeploys(t, database, handler, rec)
+	checkSeedWithNoDeployRefusesDeploys(t, database, rec)
 }
 
 func TestTheSeedClosesOneIssueInFiveAndWorksOneOpenIssueInFour(t *testing.T) {
@@ -306,8 +306,9 @@ func checkSeedDeployWrite(t *testing.T, database *store.Store, handler http.Hand
 		check := read(issue)
 		if check.When != "after_merge" || check.Subject != "production" || check.Program != "seed-worker" || check.Repo != "example/loadtest" ||
 			len(check.Results) != 1 || check.Results[0].EventSeq == nil || check.Results[0].Session == "" ||
-			check.Results[0].Surface != "api" || check.Results[0].Run != "GET /healthz" || check.Results[0].Retracted != nil || check.PassStands.Deploy != nil {
-			t.Fatalf("%s's seed-live check does not hold an API-recorded live result before the first deploy: %+v", issue, check)
+			check.Results[0].Surface != "api" || check.Results[0].Run != "GET /healthz" || check.Results[0].Retracted != nil ||
+			check.PassStands.Deploy == nil || check.PassStands.Deploy.Commit != seedDeployCommit || check.Results[0].NotCounted != "" {
+			t.Fatalf("%s's seed-live check does not hold an API-recorded live result that counts after the seed's own deploy: %+v", issue, check)
 		}
 	}
 	var liveResults, recordedEvents int
@@ -380,43 +381,12 @@ func checkSeedDeployWrite(t *testing.T, database *store.Store, handler http.Hand
 	}
 }
 
-func checkCLIOnlySeedRefusesDeploys(t *testing.T, database *store.Store, handler http.Handler, rec copyRecord) {
+func checkSeedWithNoDeployRefusesDeploys(t *testing.T, database *store.Store, rec copyRecord) {
 	t.Helper()
-	ctx := context.Background()
-	rows, err := database.Pool.Query(ctx, `select r.id::text, r.session from check_results r
-		where r.check_subject in ('production', 'graph')
-			and not exists (select 1 from check_result_retractions x where x.result_id = r.id) order by r.id`)
-	if err != nil {
+	if _, err := database.Pool.Exec(t.Context(), `delete from deploys`); err != nil {
 		t.Fatal(err)
-	}
-	type result struct{ id, session string }
-	results, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (result, error) {
-		var r result
-		err := row.Scan(&r.id, &r.session)
-		return r, err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(results) == 0 {
-		t.Fatal("the seed has no live results to retract for the CLI-only control")
-	}
-	for _, result := range results {
-		answer := sendAsTheReplay(t, ctx, handler, mixRequest{method: http.MethodPost, path: "/api/v1/results/" + result.id + "/retract",
-			body: map[string]any{"actor": sessionActor(result.session), "reason": "Keep only the seed's CLI results."}})
-		if answer.Code != http.StatusCreated {
-			t.Fatalf("retract the live result %s: %d %s", result.id, answer.Code, answer.Body.String())
-		}
-	}
-	var cli int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from check_results r where r.surface = 'cli'
-		and not exists (select 1 from check_result_retractions x where x.result_id = r.id)`).Scan(&cli); err != nil {
-		t.Fatal(err)
-	}
-	if cli == 0 {
-		t.Fatal("the CLI-only control retained no CLI result")
 	}
 	if _, err := prepareKeptDay(t, database, rec); err == nil || !strings.Contains(err.Error(), seedDeploys) {
-		t.Errorf("the CLI-only seed's kept-day plan returned %v, want a refusal naming %s", err, seedDeploys)
+		t.Errorf("the kept day's plan on a seed that holds no deploy returned %v, want a refusal naming %s", err, seedDeploys)
 	}
 }
