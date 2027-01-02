@@ -5,6 +5,7 @@ package access_test
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -279,6 +280,36 @@ func TestCredentialRouteRelaysRequestBodyVerbatim(t *testing.T) {
 	}
 	if rig.LastBody != `{"code":"ABCD-1234"}` {
 		t.Fatalf("broker saw body %q, want the request body byte-identical", rig.LastBody)
+	}
+}
+
+func TestALookupThatIsNotOneJSONValueAsksTheBrokerNothing(t *testing.T) {
+	t.Parallel()
+	rig := apitest.NewFakeBrokerRig(t)
+	handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
+	lookup := func(body string) *httptest.ResponseRecorder {
+		rig.LastBody = ""
+		request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/machine-login-lookups", map[string]any{}, "alice")
+		request.Body, request.ContentLength = io.NopCloser(strings.NewReader(body)), int64(len(body))
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	const whole = `{"code":"ABCD-1234"}`
+	if response := lookup(whole); response.Code != http.StatusOK || rig.LastBody != whole {
+		t.Fatalf("the lookup %q = %d %s, and the broker saw %q; want 200 and the body", whole, response.Code, response.Body.String(), rig.LastBody)
+	}
+	for _, body := range []string{"", `{"code":`, whole + ` {"code":"WXYZ-5678"}`, whole + " and what comes after it"} {
+		response := lookup(body)
+		if code := apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code; response.Code != http.StatusBadRequest || code != apicode.InvalidJSON.Name() || rig.LastBody != "" {
+			t.Errorf("the lookup %q = %d %s, and the broker saw %q; want 400 %s and nothing", body, response.Code, code, rig.LastBody, apicode.InvalidJSON.Name())
+		}
+	}
+	const route = "POST /v1/machine-logins/lookup"
+	rig.StatusByRoute[route], rig.BodyByRoute[route] = http.StatusBadRequest, `{"code":"CODE_REQUIRED","error":"a code is required"}`
+	response := lookup(`{"machine_code":"ABCD-1234"}`)
+	if code := apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code; response.Code != http.StatusBadRequest || code != apicode.CodeRequired.Name() || rig.LastBody != `{"code":""}` {
+		t.Errorf("a lookup without a code = %d %s, and the broker saw %q; want its 400 %s", response.Code, code, rig.LastBody, apicode.CodeRequired.Name())
 	}
 }
 
