@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -23,15 +22,11 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
-	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/ghrename"
-	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -45,71 +40,6 @@ func eventPublisherBounds(t *testing.T) []bus.ConnectOption {
 	return []bus.ConnectOption{
 		bus.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())),
 		bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())),
-	}
-}
-
-func linesIn(logs, name string, where map[string]any) []map[string]any {
-	var found []map[string]any
-	for line := range strings.SplitSeq(strings.TrimSpace(logs), "\n") {
-		var record map[string]any
-		if json.Unmarshal([]byte(line), &record) != nil || record["msg"] != name {
-			continue
-		}
-		matches := true
-		for key, value := range where {
-			if record[key] != value {
-				matches = false
-				break
-			}
-		}
-		if matches {
-			found = append(found, record)
-		}
-	}
-	return found
-}
-
-func linesOf(lines []map[string]any, event string, where map[string]any) []map[string]any {
-	var matched []map[string]any
-	for _, line := range lines {
-		if line["event"] != event {
-			continue
-		}
-		ok := true
-		for key, value := range where {
-			if line[key] != value {
-				ok = false
-				break
-			}
-		}
-		if ok {
-			matched = append(matched, line)
-		}
-	}
-	return matched
-}
-
-func soleRecord(t *testing.T, logs string) map[string]any {
-	t.Helper()
-	written := strings.TrimSpace(logs)
-	lines := strings.Split(written, "\n")
-	if written == "" || len(lines) != 1 {
-		t.Fatalf("one request wrote %d record lines, want exactly one:\n%s", len(lines), logs)
-	}
-	var record map[string]any
-	if err := json.Unmarshal([]byte(lines[0]), &record); err != nil {
-		t.Fatalf("the record line is not JSON: %v\n%s", err, lines[0])
-	}
-	return record
-}
-
-func assertRecordFields(t *testing.T, record map[string]any, want map[string]any) {
-	t.Helper()
-	for field, expected := range want {
-		if record[field] != expected {
-			line, _ := json.Marshal(record)
-			t.Fatalf("the record's %s = %#v, want %#v: %s", field, record[field], expected, line)
-		}
 	}
 }
 
@@ -147,65 +77,6 @@ func routeAnswer(t *testing.T, handler http.HandlerFunc, req *http.Request) <-ch
 		}
 	}()
 	return answered
-}
-
-func awaitDurable(t *testing.T, client *bus.Client, consumer, what string, held func(*natsgo.ConsumerInfo) bool) {
-	t.Helper()
-	testwait.Until(t, what, func() (string, bool) {
-		info, err := client.JS().ConsumerInfo(bus.Stream, consumer)
-		if err != nil {
-			return fmt.Sprintf("read the durable %s: %v", consumer, err), false
-		}
-		return fmt.Sprintf("push-bound %v, %d pending ack, %d pending, ack floor %d", info.PushBound, info.NumAckPending, info.NumPending, info.AckFloor.Stream), held(info)
-	})
-}
-
-func heldClient(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOption {
-	t.Helper()
-	return append([]bus.ConnectOption{
-		answeredRequests(t),
-		startGuardAtGiveUp(t),
-		bus.WithClock(&heldBounds{Fake: bustest.MovedAtTheGiveUp(t, clocktest.Held())}),
-		bus.WithPublishAcknowledgementClock(clocktest.New(time.Now())),
-		bus.WithPullClock(clocktest.New(time.Now())),
-	}, options...)
-}
-
-type heldBounds struct {
-	*clocktest.Fake
-}
-
-func (c *heldBounds) Sleep(ctx context.Context, d time.Duration) error {
-	return clock.Real().Sleep(ctx, d)
-}
-
-func (c *heldBounds) After(d time.Duration) <-chan time.Time { return clock.Real().After(d) }
-
-func (c *heldBounds) NewTimer(d time.Duration) clock.Timer { return clock.Real().NewTimer(d) }
-
-func (c *heldBounds) NewTimerAt(at time.Time) clock.Timer {
-	return clock.Real().NewTimer(at.Sub(c.Now()))
-}
-
-func (c *heldBounds) AfterFunc(d time.Duration, f func()) clock.Timer {
-	return clock.Real().AfterFunc(d, f)
-}
-
-type listenerClock struct {
-	mu  sync.Mutex
-	now time.Time
-}
-
-func (c *listenerClock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
-
-func (c *listenerClock) Advance(d time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = c.now.Add(d)
 }
 
 func newRelease(t *testing.T) (<-chan struct{}, func()) {
@@ -304,37 +175,6 @@ func wantAnswerAtBudget(t *testing.T, what string, deadline time.Time, answer *r
 }
 
 func listenerOrigin(port int) string { return "http://127.0.0.1:" + strconv.Itoa(port) }
-
-func keySetOutage(t *testing.T, retryAfter string) *unreadablekeysettest.Answer {
-	t.Helper()
-	outage := unreadablekeysettest.Read(t).JSONRoute.Asking(retryAfter)
-	return &outage
-}
-
-func publish(t *testing.T, client *bus.Client, item contracts.Envelope) {
-	t.Helper()
-	if err := client.Publish(item); err != nil {
-		t.Fatalf("publish %s: %v", item.Topic, err)
-	}
-	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush the publish of %s: %v", item.Topic, err)
-	}
-}
-
-func newEnvelope(source, topic, message string) contracts.Envelope {
-	eventID := "evt-" + id.New()
-	return contracts.Envelope{
-		EventID:        eventID,
-		Source:         source,
-		SourceEventID:  eventID,
-		Topic:          topic,
-		DedupeKey:      "live-topics-test." + eventID,
-		IssuedAt:       contracts.NowMillis(),
-		PayloadSummary: message,
-		Payload:        message,
-		TraceID:        "trace-" + eventID,
-	}
-}
 
 func storeSessionList(t testing.TB, client *bus.Client, session string, topics ...string) {
 	t.Helper()

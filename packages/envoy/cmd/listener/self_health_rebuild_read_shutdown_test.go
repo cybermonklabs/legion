@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -19,7 +20,7 @@ func TestAStopEndsASelfHealthRebuildWhoseReadIsUnanswered(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
 	proxy := testnats.StartProxy(t, uri)
-	client, err := bus.ConnectOwningStream([]string{proxy.URL()}, heldClient(t, bus.WithReplicas(1))...)
+	client, err := bus.ConnectOwningStream([]string{proxy.URL()}, parttest.ClientOptions(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the listener's bus through the proxy: %v", err)
 	}

@@ -7,7 +7,7 @@
 # must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/the-ci-lane
 --- a/packages/envoy/natsgrant/natsgrant.go
 +++ b/packages/envoy/natsgrant/natsgrant.go
-@@ -383,13 +383,12 @@
+@@ -402,7 +402,7 @@
  // Dispatch's own rights are not here: a fault in this listener can then not speak as Dispatch, and one
  // in Dispatch cannot speak to the role service as a listener.
  func DispatchListener(machineID string, storeWords []string) Permissions {
@@ -16,8 +16,10 @@
  	grant.Publish = append(grant.Publish, kvWriteFromLeader(bus.LegionAgentBucket)...)
  	grant.Publish = append(grant.Publish, jsAPI+"STREAM.CREATE."+kvStream+bus.DPoPProofBucket)
  	for _, bucket := range []string{bus.CIStateBucket, bus.MergeStateBucket, bus.DPoPProofBucket} {
- 		grant.Publish = append(grant.Publish, jsAPI+"STREAM.INFO."+kvStream+bucket, jsAPI+"STREAM.UPDATE."+kvStream+bucket)
- 	}
+@@ -411,7 +411,6 @@
+ 	served := dispatchEndpointsServed(machineID)
+ 	grant.Publish = append(grant.Publish, served.Publish...)
+ 	grant.Subscribe = append(grant.Subscribe, served.Subscribe...)
 -	grant.PublishDeny = append(grant.PublishDeny, dispatchLaneButSessionCopies()...)
  	return built(grant)
  }

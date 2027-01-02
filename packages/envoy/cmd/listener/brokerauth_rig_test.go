@@ -27,6 +27,11 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/listener/callers"
+	"github.com/sjawhar/envoy/internal/listener/callerstest"
+	"github.com/sjawhar/envoy/internal/listener/legionregistry"
+	"github.com/sjawhar/envoy/internal/listener/legionregistrytest"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/programcalls"
@@ -37,83 +42,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-func TestSpentProofsRefuseAProofTheBucketAlreadyHolds(t *testing.T) {
-	t.Parallel()
-	client := setupPublishTestClient(t)
-	js, err := client.Conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
-	open := func() *spentProofs {
-		kv, err := bus.EnsureKeyValue(t.Context(), client.Conn, js, &natsgo.KeyValueConfig{
-			Bucket: bus.DPoPProofBucket, TTL: spentProofRetention, Storage: natsgo.FileStorage, Replicas: 1,
-		})
-		if err != nil {
-			t.Fatalf("open %s: %v", bus.DPoPProofBucket, err)
-		}
-		return newSpentProofs(kv)
-	}
-	first, second := open(), open()
-	ctx := testwait.Context(t)
-	expiry := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
-
-	used, err := first.CheckAndSetDPoPProofUsed(ctx, "jti-rig-1", "jkt", "", "POST", "http://127.0.0.1:9020/v1/messages/send", expiry)
-	if err != nil || used {
-		t.Fatalf("the first sight of a proof = (%t, %v), want (false, nil)", used, err)
-	}
-	used, err = second.CheckAndSetDPoPProofUsed(ctx, "jti-rig-1", "jkt", "", "POST", "http://127.0.0.1:9020/v1/messages/send", expiry)
-	if err != nil || !used {
-		t.Fatalf("the same proof at the other listener = (%t, %v), want (true, nil)", used, err)
-	}
-	used, err = second.CheckAndSetDPoPProofUsed(ctx, "jti-rig-1", "jkt", "", "POST", "http://127.0.0.1:9020/v1/messages/publish", expiry)
-	if err != nil || used {
-		t.Fatalf("the same jti on another target URI = (%t, %v), want (false, nil)", used, err)
-	}
-	status, err := first.handle.Load().Status()
-	if err != nil {
-		t.Fatalf("read the bucket's status: %v", err)
-	}
-	if status.TTL() != spentProofRetention {
-		t.Fatalf("the bucket's TTL = %s, want %s", status.TTL(), spentProofRetention)
-	}
-}
-
-func TestBrokerTokensRefuseABusWithNoJetStream(t *testing.T) {
-	t.Parallel()
-	_, uri := testnats.StartConfig(t, "", nil, true)
-	conn, err := natsgo.Connect(uri)
-	if err != nil {
-		t.Fatalf("connect to a bus with no JetStream: %v", err)
-	}
-	t.Cleanup(conn.Close)
-
-	tokens := newBrokerTokens(listenerBrokerConfig{
-		BrokerURL:        "https://broker.example",
-		AccountTokenFile: "/var/run/secrets/broker/token",
-		Origin:           listenerBrokerOrigin,
-	})
-	err = tokens.open(t.Context(), conn, 1)
-	if err == nil {
-		t.Fatal("a listener took broker tokens on a bus with no JetStream")
-	}
-	if !strings.Contains(err.Error(), EnvBrokerURL) || !strings.Contains(err.Error(), bus.DPoPProofBucket) {
-		t.Fatalf("the refusal = %q, want it to name %s and %s", err, EnvBrokerURL, bus.DPoPProofBucket)
-	}
-	if tokens.verifier.Load() != nil {
-		t.Fatal("the credential is live after its bucket could not be opened")
-	}
-	recorder := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
-	request.Host = "127.0.0.1:9020"
-	request.Header.Set("Authorization", "DPoP some-access-token")
-	apiAuth(listenerAPIAuth{brokers: tokens, logger: logging.NewWithWriter("test-machine", &logtest.Buffer{})},
-		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })).
-		ServeHTTP(recorder, request)
-	if recorder.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, want 503", recorder.Code)
-	}
-}
-
 func brokerProcessEnv(t *testing.T, broker *ciphertokentest.StubBroker) []string {
 	t.Helper()
 	accountFile := filepath.Join(t.TempDir(), "account-token")
@@ -121,15 +49,15 @@ func brokerProcessEnv(t *testing.T, broker *ciphertokentest.StubBroker) []string
 		t.Fatalf("write the listener's own account token: %v", err)
 	}
 	return []string{
-		EnvBrokerURL + "=" + broker.Server.URL,
-		EnvBrokerAccountTokenFile + "=" + accountFile,
-		EnvPublicURL + "=" + listenerBrokerOrigin,
+		callers.EnvBrokerURL + "=" + broker.Server.URL,
+		callers.EnvBrokerAccountTokenFile + "=" + accountFile,
+		callers.EnvPublicURL + "=" + callerstest.Origin,
 	}
 }
 
 func signedListenerCall(t *testing.T, port int, caller *ciphertokentest.Caller, token, path, body string) (int, string, string) {
 	t.Helper()
-	signed := caller.Signed(t, http.MethodPost, listenerBrokerOrigin+path, token)
+	signed := caller.Signed(t, http.MethodPost, callerstest.Origin+path, token)
 	request, err := http.NewRequest(http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(port)+path, strings.NewReader(body))
 	if err != nil {
 		t.Fatalf("POST %s: %v", path, err)
@@ -188,7 +116,7 @@ func TestAListenerWhoseSpentProofBucketDoesNotAnswerWaitsForItThenServes(t *test
 
 	const while = "its spent-proof bucket's open drew no answer"
 	failedOpen := func(record map[string]any) bool {
-		return record["level"] == "WARN" && record["bucket"] == bus.DPoPProofBucket && record["retry_in"] == startRetry.String() &&
+		return record["level"] == "WARN" && record["bucket"] == bus.DPoPProofBucket && record["retry_in"] == unansweredRetry &&
 			strings.Contains(fmt.Sprint(record["error"]), stream+" STREAM.INFO")
 	}
 	const openWindow = openGuard + 30*time.Second
@@ -247,22 +175,22 @@ func startSpentProofRefusedListener(t *testing.T, machineID, sessionID, token st
 	bustest.ProvisionURL(t, rig.granted.AdminURL, 1)
 	rig.broker = ciphertokentest.NewStubBroker(t)
 	rig.caller = ciphertokentest.NewCaller(t)
-	rig.broker.Says(token, sessionAnswer(sessionID, "ada@example.com", rig.caller.JKT()))
+	rig.broker.Says(token, callerstest.SessionAnswer(sessionID, "ada@example.com", rig.caller.JKT()))
 	rig.listener = startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), rig.granted.URL(), machineID,
 		append(brokerProcessEnv(t, rig.broker), "NATS_NKEY_SEED="+seed, "ENVOY_INSTANCE_ID=pod-"+machineID)...)
 	return rig
 }
 
 func (r *spentProofRefusedListener) refusals() []map[string]any {
-	return linesIn(r.listener.Output.String(), spentProofBucketRefusedLine,
-		map[string]any{"level": "ERROR", "bucket": bus.DPoPProofBucket, "grant": listenerGrant, "subject": r.lookup})
+	return parttest.Lines(r.listener.Output.String(), proofsGrantRefused,
+		map[string]any{"level": "ERROR", "bucket": bus.DPoPProofBucket, "grant": listenersGrant, "subject": r.lookup})
 }
 
 // A listener configured to take broker access tokens whose NATS grant does not carry the
 // spent-proof bucket stays up and not ready,
 // /livez 204 and /healthz 503 "starting", and tries the open again (openSpentProofBucket), naming
 // the refusal at ERROR at each try with the refused subject and the server's text, after a wait of
-// 1 s and then 2 s (refusedBackoff). It catches a start that exits 1 at the refusal.
+// 1 s and then 2 s (the start rule's backoff). It catches a start that exits 1 at the refusal.
 func TestAListenerWhoseGrantRefusesItsSpentProofBucketStaysUnready(t *testing.T) {
 	t.Parallel()
 	rig := startSpentProofRefusedListener(t, "box-dpop-refused", "ses_dpop_refused", "access-token-the-refused-listener-never-sees")
@@ -321,10 +249,10 @@ func TestABrokerTokenPresentedBeforeTheSpentProofBucketOpensIsAnsweredStartingAn
 		t.Fatalf("the listener asked the broker %d times about a token presented while %s, want never: it took the token without the spent-proof check:\n%s",
 			asked, while, rig.listener.Output.String())
 	}
-	waitFor(t, "the listener to log the closed /v1 gate's refusal of the request", func() bool {
-		return len(linesIn(rig.listener.Output.String(), "request refused while starting", map[string]any{"gate": "v1", "path": path})) == 1
+	parttest.WaitFor(t, "the listener to log the closed /v1 gate's refusal of the request", func() bool {
+		return len(parttest.Lines(rig.listener.Output.String(), "request refused while starting", map[string]any{"gate": "v1", "path": path})) == 1
 	})
-	if judged := linesIn(rig.listener.Output.String(), "listener: broker token rejected", map[string]any{"path": path}); len(judged) != 0 {
+	if judged := parttest.Lines(rig.listener.Output.String(), "listener: broker token rejected", map[string]any{"path": path}); len(judged) != 0 {
 		t.Fatalf("the listener judged the broker token presented while %s (%v), want the closed gate to answer before any credential is read", while, judged)
 	}
 	admin, err := natsgo.Connect(rig.granted.AdminURL)
@@ -346,7 +274,8 @@ func TestABrokerTokenPresentedBeforeTheSpentProofBucketOpensIsAnsweredStartingAn
 }
 
 type brokerRig struct {
-	deps    *listenerDeps
+	client  *bus.Client
+	agents  *legionagents.Store
 	handler http.Handler
 	open    http.Handler
 	daemon  http.Handler
@@ -358,13 +287,20 @@ type brokerRig struct {
 
 func newBrokerRig(t *testing.T) *brokerRig {
 	t.Helper()
-	client := setupPublishTestClient(t)
+	return newBrokerRigUnder(t, "")
+}
+
+func newBrokerRigUnder(t *testing.T, policy callers.LegionKeyPolicy) *brokerRig {
+	t.Helper()
+	client := parttest.Client(t)
 	logs := &logtest.Buffer{}
 	logger := logging.NewWithWriter("test-machine", logs)
-	agents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t)))
+	agents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1), legionagents.WithOpenWait(parttest.UntilGiveUp(t)), legionagents.WithReadWait(parttest.UntilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
+	registry := legionregistry.Open(client.Conn, logging.NewWithWriter("test-machine", io.Discard), legionagents.WithReplicas(1), legionagents.WithOpenWait(parttest.UntilGiveUp(t)), legionagents.WithReadWait(parttest.UntilGiveUp(t)))
+	t.Cleanup(func() { registry.Close(context.Background()) })
 	programs, stopPrograms := context.WithCancel(context.Background())
 	t.Cleanup(stopPrograms)
 	calls, err := programcalls.New(programs, programcalls.Config{
@@ -374,16 +310,17 @@ func newBrokerRig(t *testing.T) *brokerRig {
 	if err != nil {
 		t.Fatalf("open the program calls: %v", err)
 	}
-	deps := &listenerDeps{client: client, legionAgents: newLegionAgentRegistry(agents), programCalls: calls}
+	deps := &listenerDeps{client: client, legionAgents: registry, legionKeyPolicy: policy, programCalls: calls}
 	routes := http.NewServeMux()
 	registerV1Routes(routes, deps, logger)
 	broker := ciphertokentest.NewStubBroker(t)
 	tokens := listenerBrokerTokens(t, broker)
 	return &brokerRig{
-		deps:    deps,
-		handler: apiAuth(listenerAPIAuth{brokers: tokens, logger: logger}, routes),
-		open:    apiAuth(listenerAPIAuth{logger: logger}, routes),
-		daemon:  apiAuth(listenerAPIAuth{token: listenerTestToken, brokers: tokens, logger: logger}, routes),
+		client:  client,
+		agents:  agents,
+		handler: callers.Admit(callers.Auth{Brokers: tokens, Logger: logger}, routes),
+		open:    callers.Admit(callers.Auth{Logger: logger}, routes),
+		daemon:  callers.Admit(callers.Auth{Token: listenerTestToken, Brokers: tokens, Logger: logger}, routes),
 		routes:  routes,
 		broker:  broker,
 		caller:  ciphertokentest.NewCaller(t),
@@ -391,11 +328,9 @@ func newBrokerRig(t *testing.T) *brokerRig {
 	}
 }
 
-func (r *brokerRig) agents() *legionagents.Store { return r.deps.legionAgents.state.Load().store }
-
 func (r *brokerRig) call(t *testing.T, handler http.Handler, method, token, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	return answeredByTheGiveUp(t, handler, brokerTokenRequest(t, r.caller, method, path, token, body))
+	return answeredByTheGiveUp(t, handler, callerstest.BrokerRequest(t, r.caller, method, path, token, body))
 }
 
 func answeredByTheGiveUp(t testing.TB, handler http.Handler, request *http.Request) *httptest.ResponseRecorder {
@@ -417,13 +352,13 @@ func TestNoBrokerTokenWritesTheLegionAgentRegistry(t *testing.T) {
 		other = "ses_rig_legion_other"
 		token = "access-token-of-a-legion-session"
 	)
-	rig.broker.Says(token, sessionAnswer(bound, "ada@example.com", rig.caller.JKT()))
+	rig.broker.Says(token, callerstest.SessionAnswer(bound, "ada@example.com", rig.caller.JKT()))
 	writes := []struct{ name, path, body string }{
 		{"an entry naming another session", "/v1/legion/agents/sessions/" + other,
-			legionEntry(other, "INFRA-204", "implementer", "2026-10-26T03:00:00Z")},
+			legionregistrytest.Entry(other, "INFRA-204", "implementer", "2026-10-26T03:00:00Z")},
 		{"an entry naming the token's own session", "/v1/legion/agents/sessions/" + bound,
-			legionEntry(bound, "INFRA-204", "tester", "2026-10-26T03:00:00Z")},
-		{"a batch", "/v1/legion/agents", `{"entries":[` + legionEntry(other, "INFRA-204", "implementer", "2026-10-26T03:00:00Z") + `]}`},
+			legionregistrytest.Entry(bound, "INFRA-204", "tester", "2026-10-26T03:00:00Z")},
+		{"a batch", "/v1/legion/agents", `{"entries":[` + legionregistrytest.Entry(other, "INFRA-204", "implementer", "2026-10-26T03:00:00Z") + `]}`},
 		{"a project's answering record", "/v1/legion/projects/infra", `{"answering":true,"updated_at":"2026-10-26T04:00:00Z"}`},
 	}
 	const refusedLine = "listener: broker token of a session writes the Legion agent registry"
@@ -445,7 +380,7 @@ func TestNoBrokerTokenWritesTheLegionAgentRegistry(t *testing.T) {
 			t.Fatalf("%s logged %q, want one refusal line naming %s and %s and not the token", write.name, lines, bound, write.path)
 		}
 	}
-	agents := rig.agents()
+	agents := rig.agents
 	for _, session := range []string{bound, other} {
 		if _, err := agents.Entry(testwait.Context(t), session); !errors.Is(err, legionagents.ErrNotFound) {
 			t.Fatalf("after the refusals the registry read of %s answered %v, want no entry", session, err)
@@ -473,11 +408,10 @@ func TestNoBrokerTokenWritesTheLegionAgentRegistry(t *testing.T) {
 
 func TestTheLegionKeyPolicyDecidesWhoWritesTheRegistryWithoutABrokerToken(t *testing.T) {
 	t.Parallel()
-	for _, policy := range []legionKeyPolicy{legionKeyObserve, legionKeyEnforce} {
+	for _, policy := range []callers.LegionKeyPolicy{callers.LegionKeyObserve, callers.LegionKeyEnforce} {
 		t.Run(string(policy), func(t *testing.T) {
 			t.Parallel()
-			rig := newBrokerRig(t)
-			rig.deps.legionKeyPolicy = policy
+			rig := newBrokerRigUnder(t, policy)
 			const (
 				daemonToken  = "access-token-of-the-writing-daemon"
 				otherToken   = "access-token-of-another-projects-daemon"
@@ -486,7 +420,7 @@ func TestTheLegionKeyPolicyDecidesWhoWritesTheRegistryWithoutABrokerToken(t *tes
 			)
 			rig.broker.Says(daemonToken, daemonAnswer("INFRA", "ada@example.com", rig.caller.JKT()))
 			rig.broker.Says(otherToken, daemonAnswer("SYNTH", "ada@example.com", rig.caller.JKT()))
-			rig.broker.Says(agentToken, sessionAnswer("ses_policy_agent", "ada@example.com", rig.caller.JKT()))
+			rig.broker.Says(agentToken, callerstest.SessionAnswer("ses_policy_agent", "ada@example.com", rig.caller.JKT()))
 			under := func(token string) func(path, body string) *httptest.ResponseRecorder {
 				return func(path, body string) *httptest.ResponseRecorder {
 					return rig.call(t, rig.handler, http.MethodPut, token, path, body)
@@ -505,9 +439,9 @@ func TestTheLegionKeyPolicyDecidesWhoWritesTheRegistryWithoutABrokerToken(t *tes
 					return answer
 				}
 			}
-			agents, enforced := rig.agents(), ""
-			if policy == legionKeyEnforce {
-				enforced = legionRegistryRefusal
+			agents, enforced := rig.agents, ""
+			if policy == callers.LegionKeyEnforce {
+				enforced = "only a Legion daemon's own broker token may write the Legion agent registry"
 			}
 			for i, caller := range []struct {
 				name    string
@@ -524,8 +458,8 @@ func TestTheLegionKeyPolicyDecidesWhoWritesTheRegistryWithoutABrokerToken(t *tes
 				single, batched := fmt.Sprintf("ses_policy_single_%d", i), fmt.Sprintf("ses_policy_batch_%d", i)
 				at := fmt.Sprintf("2026-10-26T04:0%d:00Z", i)
 				for _, write := range []struct{ path, body string }{
-					{"/v1/legion/agents/sessions/" + single, legionEntry(single, "INFRA-204", "implementer", "2026-10-26T03:00:00Z")},
-					{"/v1/legion/agents", `{"entries":[` + legionEntry(batched, "INFRA-204", "tester", "2026-10-26T03:00:00Z") + `]}`},
+					{"/v1/legion/agents/sessions/" + single, legionregistrytest.Entry(single, "INFRA-204", "implementer", "2026-10-26T03:00:00Z")},
+					{"/v1/legion/agents", `{"entries":[` + legionregistrytest.Entry(batched, "INFRA-204", "tester", "2026-10-26T03:00:00Z") + `]}`},
 					{"/v1/legion/projects/infra", fmt.Sprintf(`{"answering":true,"updated_at":%q}`, at)},
 				} {
 					answer := caller.put(write.path, write.body)
@@ -551,7 +485,7 @@ func TestTheLegionKeyPolicyDecidesWhoWritesTheRegistryWithoutABrokerToken(t *tes
 				}
 			}
 			const taken = "ses_policy_taken"
-			path, ours := "/v1/legion/agents/sessions/"+taken, legionEntry(taken, "INFRA-204", "implementer", "2026-10-26T03:00:00Z")
+			path, ours := "/v1/legion/agents/sessions/"+taken, legionregistrytest.Entry(taken, "INFRA-204", "implementer", "2026-10-26T03:00:00Z")
 			if answer := under(daemonToken)(path, ours); answer.Code != http.StatusOK {
 				t.Fatalf("PUT %s under INFRA's daemon: status = %d, body = %s; want 200", path, answer.Code, answer.Body.String())
 			}
@@ -578,28 +512,28 @@ func TestADaemonsBrokerTokenWritesTheRegistryOfItsOwnProjectAlone(t *testing.T) 
 		agent        = "ses_rig_daemon_agent"
 	)
 	rig.broker.Says(daemonToken, daemonAnswer("INFRA", "ada@example.com", rig.caller.JKT()))
-	rig.broker.Says(sessionToken, sessionAnswer(agent, "ada@example.com", rig.caller.JKT()))
+	rig.broker.Says(sessionToken, callerstest.SessionAnswer(agent, "ada@example.com", rig.caller.JKT()))
 	otherEntry := `{"session_id":"` + other + `","legion_project":"acme","issue":"ACME-7","role":"implementer",` +
 		`"role_token":"legion-acme-acme-7-implementer","title":"Legion implementer · ACME-7","harness":"omp","started_at":"2026-10-26T03:00:00Z"}`
 	for _, write := range []struct {
 		name, token, path, body string
 		want                    int
 	}{
-		{"its own project's entry", daemonToken, "/v1/legion/agents/sessions/" + own, legionEntry(own, "INFRA-204", "implementer", "2026-10-26T03:00:00Z"), http.StatusOK},
-		{"a batch of its own project's entry", daemonToken, "/v1/legion/agents", `{"entries":[` + legionEntry(own, "INFRA-204", "implementer", "2026-10-26T03:00:00Z") + `]}`, http.StatusOK},
+		{"its own project's entry", daemonToken, "/v1/legion/agents/sessions/" + own, legionregistrytest.Entry(own, "INFRA-204", "implementer", "2026-10-26T03:00:00Z"), http.StatusOK},
+		{"a batch of its own project's entry", daemonToken, "/v1/legion/agents", `{"entries":[` + legionregistrytest.Entry(own, "INFRA-204", "implementer", "2026-10-26T03:00:00Z") + `]}`, http.StatusOK},
 		{"its own project's answering record", daemonToken, "/v1/legion/projects/infra", `{"answering":false,"updated_at":"2026-10-26T04:00:00Z"}`, http.StatusOK},
 		{"another project's entry", daemonToken, "/v1/legion/agents/sessions/" + other, otherEntry, http.StatusForbidden},
 		{"a batch holding another project's entry", daemonToken, "/v1/legion/agents", `{"entries":[` + otherEntry + `]}`, http.StatusForbidden},
 		{"another project's answering record", daemonToken, "/v1/legion/projects/acme", `{"answering":true,"updated_at":"2026-10-26T04:00:00Z"}`, http.StatusForbidden},
-		{"its own project's entry of another project's issue", daemonToken, "/v1/legion/agents/sessions/" + foreignIssue, legionEntry(foreignIssue, "ACME-7", "implementer", "2026-10-26T03:00:00Z"), http.StatusBadRequest},
-		{"a batch holding its own project's entry of another project's issue", daemonToken, "/v1/legion/agents", `{"entries":[` + legionEntry(foreignIssue, "ACME-7", "implementer", "2026-10-26T03:00:00Z") + `]}`, http.StatusBadRequest},
-		{"a session's token writing an entry of that project", sessionToken, "/v1/legion/agents/sessions/" + agent, legionEntry(agent, "INFRA-204", "tester", "2026-10-26T03:00:00Z"), http.StatusForbidden},
+		{"its own project's entry of another project's issue", daemonToken, "/v1/legion/agents/sessions/" + foreignIssue, legionregistrytest.Entry(foreignIssue, "ACME-7", "implementer", "2026-10-26T03:00:00Z"), http.StatusBadRequest},
+		{"a batch holding its own project's entry of another project's issue", daemonToken, "/v1/legion/agents", `{"entries":[` + legionregistrytest.Entry(foreignIssue, "ACME-7", "implementer", "2026-10-26T03:00:00Z") + `]}`, http.StatusBadRequest},
+		{"a session's token writing an entry of that project", sessionToken, "/v1/legion/agents/sessions/" + agent, legionregistrytest.Entry(agent, "INFRA-204", "tester", "2026-10-26T03:00:00Z"), http.StatusForbidden},
 	} {
 		if answer := rig.call(t, rig.handler, http.MethodPut, write.token, write.path, write.body); answer.Code != write.want {
 			t.Errorf("%s: status = %d, body = %s; want %d", write.name, answer.Code, answer.Body.String(), write.want)
 		}
 	}
-	agents := rig.agents()
+	agents := rig.agents
 	if _, err := agents.Entry(testwait.Context(t), own); err != nil {
 		t.Errorf("the daemon's own project's entry reads %v, want it stored", err)
 	}
@@ -626,19 +560,19 @@ func TestTrustedProxyRegistryWritesRequireBrokerToken(t *testing.T) {
 		batched = "ses_proxy_batch"
 	)
 	rig.broker.Says(token, daemonAnswer("INFRA", "ada@example.com", rig.caller.JKT()))
-	handler := apiAuth(listenerAPIAuth{
-		brokers:        listenerBrokerTokens(t, rig.broker),
-		trustedProxies: []netip.Prefix{trustedProxyRange},
-		logger:         logging.NewWithWriter("test-machine", rig.logs),
+	handler := callers.Admit(callers.Auth{
+		Brokers:        listenerBrokerTokens(t, rig.broker),
+		TrustedProxies: []netip.Prefix{callerstest.ProxyRange},
+		Logger:         logging.NewWithWriter("test-machine", rig.logs),
 	}, rig.routes)
-	agents := rig.agents()
+	agents := rig.agents
 	for _, write := range []struct {
 		name, path, body, session string
 	}{
 		{"single entry", "/v1/legion/agents/sessions/" + single,
-			legionEntry(single, "INFRA-204", "implementer", "2026-10-26T03:00:00Z"), single},
+			legionregistrytest.Entry(single, "INFRA-204", "implementer", "2026-10-26T03:00:00Z"), single},
 		{"batch", "/v1/legion/agents",
-			`{"entries":[` + legionEntry(batched, "INFRA-204", "tester", "2026-10-26T03:00:00Z") + `]}`, batched},
+			`{"entries":[` + legionregistrytest.Entry(batched, "INFRA-204", "tester", "2026-10-26T03:00:00Z") + `]}`, batched},
 		{"project", "/v1/legion/projects/infra", `{"answering":true,"updated_at":"2026-10-26T04:00:00Z"}`, ""},
 	} {
 		t.Run(write.name, func(t *testing.T) {
@@ -646,7 +580,7 @@ func TestTrustedProxyRegistryWritesRequireBrokerToken(t *testing.T) {
 			request.Host = "127.0.0.1:9020"
 			request.RemoteAddr = proxy
 			request.Header.Set("Content-Type", "application/json")
-			request.Header.Set("X-Forwarded-For", forwardedFor("203.0.113.9"))
+			request.Header.Set("X-Forwarded-For", callerstest.ForwardedFor("203.0.113.9"))
 			refused := httptest.NewRecorder()
 			handler.ServeHTTP(refused, request)
 			if refused.Code != http.StatusUnauthorized {
@@ -660,9 +594,9 @@ func TestTrustedProxyRegistryWritesRequireBrokerToken(t *testing.T) {
 				t.Fatalf("project after refusal: found %t, error %v; want no record", found, err)
 			}
 
-			request = brokerTokenRequest(t, rig.caller, http.MethodPut, write.path, token, write.body)
+			request = callerstest.BrokerRequest(t, rig.caller, http.MethodPut, write.path, token, write.body)
 			request.RemoteAddr = proxy
-			request.Header.Set("X-Forwarded-For", forwardedFor("203.0.113.9"))
+			request.Header.Set("X-Forwarded-For", callerstest.ForwardedFor("203.0.113.9"))
 			admitted := httptest.NewRecorder()
 			handler.ServeHTTP(admitted, request)
 			if admitted.Code != http.StatusOK {
@@ -741,7 +675,7 @@ func walkEveryV1Route(t *testing.T, rig *brokerRig, refused []walkToken, control
 				if answered.Code != http.StatusUnauthorized {
 					t.Fatalf("%s %s under %s: status = %d, want 401; body = %s", route.method, path, presented.what, answered.Code, answered.Body.String())
 				}
-				assertBrokerRejectionLog(t, rig.logs.String()[before:], "not_a_session", presented.token, "")
+				callerstest.RequireRejectionLog(t, rig.logs.String()[before:], "not_a_session", presented.token, "")
 			}
 
 			path, body := as(control.session)
@@ -750,7 +684,7 @@ func walkEveryV1Route(t *testing.T, rig *brokerRig, refused []walkToken, control
 			if admitted.Code == http.StatusUnauthorized {
 				t.Fatalf("%s %s under %s: status = 401, want anything but; body = %s", route.method, path, control.what, admitted.Body.String())
 			}
-			assertBrokerRejectionLog(t, rig.logs.String()[before:], "", control.token, "")
+			callerstest.RequireRejectionLog(t, rig.logs.String()[before:], "", control.token, "")
 			t.Logf("%s %s: %d refused tokens 401, %s %d", route.method, path, len(refused), control.what, admitted.Code)
 		})
 	}
@@ -766,9 +700,9 @@ func TestAPIAuthRefusesANarrowedTokenOfEveryKindOnEveryV1Route(t *testing.T) {
 	)
 	answers := ciphertokentest.NarrowedAnswers(t, rig.caller.JKT(), narrowedSession, time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC).Unix())
 	var refused []walkToken
-	answers["named project, for reading alone"] = readOnlyAnswer(narrowedSession, "example-reader", rig.caller.JKT())
+	answers["named project, for reading alone"] = callerstest.ReadOnlyAnswer(narrowedSession, "example-reader", rig.caller.JKT())
 	answers["workflow, for its results alone"] = resultsAnswer(narrowedSession, rig.caller.JKT())
-	delegated := sessionAnswer(narrowedSession, "ada@example.com", rig.caller.JKT())
+	delegated := callerstest.SessionAnswer(narrowedSession, "ada@example.com", rig.caller.JKT())
 	delegated.Subject, delegated.ProjectScope, delegated.Projects = narrowedSession, ciphertoken.ProjectScopeDelegated, []string{"ACME"}
 	delegated.Act = &oauthwire.Actor{Subject: ciphertoken.LegionDaemonSessionPrefix + "ACME"}
 	answers["session, which its Legion daemon acts for"] = delegated
@@ -777,7 +711,7 @@ func TestAPIAuthRefusesANarrowedTokenOfEveryKindOnEveryV1Route(t *testing.T) {
 		rig.broker.Says(token, answers[kind])
 		refused = append(refused, walkToken{"a token narrowed from a " + kind, token, narrowedSession})
 	}
-	rig.broker.Says(namedToken, serviceAnswer(named, "example-fleet", rig.caller.JKT()))
+	rig.broker.Says(namedToken, callerstest.ServiceAnswer(named, "example-fleet", rig.caller.JKT()))
 	walkEveryV1Route(t, rig, refused, walkToken{"a named project's token", namedToken, named})
 }
 
@@ -789,7 +723,7 @@ func TestBrokerTokenBindsEveryWriteRouteToTheSessionItNames(t *testing.T) {
 		other = "ses_rig_other"
 		token = "access-token-of-the-bound-session"
 	)
-	rig.broker.Says(token, sessionAnswer(bound, "ada@example.com", rig.caller.JKT()))
+	rig.broker.Says(token, callerstest.SessionAnswer(bound, "ada@example.com", rig.caller.JKT()))
 	for _, route := range []struct {
 		path, line, body string
 		own              int
@@ -801,7 +735,7 @@ func TestBrokerTokenBindsEveryWriteRouteToTheSessionItNames(t *testing.T) {
 		if answer := rig.call(t, rig.handler, http.MethodPost, token, route.path, fmt.Sprintf(route.body, other)); answer.Code != http.StatusForbidden || !strings.Contains(answer.Body.String(), bound) {
 			t.Fatalf("POST %s as %s under the token of %s = %d %s, want 403 naming the token's session", route.path, other, bound, answer.Code, answer.Body.String())
 		}
-		lines := linesIn(rig.logs.String()[before:], route.line, map[string]any{"credential": credentialBroker, "principal": bound})
+		lines := parttest.Lines(rig.logs.String()[before:], route.line, map[string]any{"credential": callers.CredentialBroker, "principal": bound})
 		if len(lines) != 1 {
 			t.Fatalf("POST %s logged %v, want one %q line naming the token's own session as its principal", route.path, lines, route.line)
 		}

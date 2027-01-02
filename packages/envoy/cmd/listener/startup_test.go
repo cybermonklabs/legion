@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -46,7 +47,7 @@ func TestAListenerStartedBeforeItsNATSWaitsForItThenServes(t *testing.T) {
 	}) {
 		t.Fatalf("/healthz while NATS is away = %d %s, want 503 starting", status, body)
 	}
-	if status, body := callListener(t, listener.port, http.MethodGet, "/v1/sessions", ""); status != http.StatusServiceUnavailable ||
+	if status, body := callListener(t, listener.port, http.MethodGet, "/v1/registry/ses_x", ""); status != http.StatusServiceUnavailable ||
 		!strings.Contains(body, "service starting") || !strings.Contains(body, `"code":"`+listenerwire.CodeServiceStarting+`"`) {
 		t.Fatalf("/v1 while NATS is away = %d %s, want 503 service starting with code %s", status, body, listenerwire.CodeServiceStarting)
 	}
@@ -90,9 +91,9 @@ func TestASIGTERMEndsAListenerWaitingForItsNATS(t *testing.T) {
 // later (testnats.StartClusterPart), the meta group has its leader and can place no stream of three
 // copies: the server answers the start's create of ENVOY_NOTIFICATIONS "no suitable peers for
 // placement" (JSClusterNoPeersErrF, 10005), an answer of the cluster's state and not of the
-// listener's settings (bus.ClusterStateAnswer). The listener logs clusterStateLine at ERROR at
+// listener's settings (bus.ClusterStateAnswer). The listener logs clusterStateAnswered at ERROR at
 // each try, naming the stream, the setting and the server's text, after a wait of 1 s and then 2 s
-// (refusedBackoff), and answers /healthz 503 "starting" and /livez 204 throughout. Once the third
+// (the start rule's backoff), and answers /healthz 503 "starting" and /livez 204 throughout. Once the third
 // server joins, the fixture provisions the copied buckets at three copies, a later try creates
 // the notification stream at three copies, and the listener is ready.
 func TestAListenerWhoseClusterHasTooFewMembersForItsCopiesStaysUnreadyUntilTheyJoin(t *testing.T) {
@@ -104,7 +105,7 @@ func TestAListenerWhoseClusterHasTooFewMembersForItsCopiesStaysUnreadyUntilTheyJ
 
 	const while = "its NATS cluster had two members for the three copies it asks"
 	refusals := func() []map[string]any {
-		return linesIn(listener.Output.String(), clusterStateLine,
+		return parttest.Lines(listener.Output.String(), clusterStateAnswered,
 			map[string]any{"level": "ERROR", "stream": bus.Stream, "setting": bus.ReplicasEnvVar + "=3"})
 	}
 	if !testwait.Holds(30*time.Second, 200*time.Millisecond, func() bool {
@@ -191,8 +192,8 @@ func awaitRefusedBucketNamed(t *testing.T, listener *listenerProcess, bucket, wh
 // Its NATS user's grant lacks the stream's API subjects: its read
 // ($JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS) and create. The listener stays up and not
 // ready, /livez 204 and /healthz 503 "starting", and connects again (connectListener), naming the
-// refusal at ERROR at each try (streamRefusedLine) with the stream, the grant that lacks it, the
-// refused read and the server's text, after a wait of 1 s and then 2 s (refusedBackoff). Once the
+// refusal at ERROR at each try (streamGrantRefused) with the stream, the grant that lacks it, the
+// refused read and the server's text, after a wait of 1 s and then 2 s (the start rule's backoff). Once the
 // server restarts with a grant that has them, a later try creates the stream and the listener is
 // ready.
 func TestAListenerWhoseGrantRefusesTheNotificationStreamStaysUnreadyUntilTheGrantHasIt(t *testing.T) {
@@ -204,8 +205,8 @@ func TestAListenerWhoseGrantRefusesTheNotificationStreamStaysUnreadyUntilTheGran
 		"NATS_NKEY_SEED="+seed, "ENVOY_INSTANCE_ID=pod-stream-refused")
 	const while = "the NATS grant refused the read and create of " + bus.Stream
 	refusals := func() []map[string]any {
-		return linesIn(listener.Output.String(), streamRefusedLine,
-			map[string]any{"level": "ERROR", "stream": bus.Stream, "grant": listenerGrant, "subject": read})
+		return parttest.Lines(listener.Output.String(), streamGrantRefused,
+			map[string]any{"level": "ERROR", "stream": bus.Stream, "grant": listenersGrant, "subject": read})
 	}
 	if !testwait.Holds(30*time.Second, 200*time.Millisecond, func() bool {
 		requireLiveAndStarting(t, listener, while)
@@ -229,7 +230,7 @@ func TestAListenerWhoseGrantRefusesTheNotificationStreamStaysUnreadyUntilTheGran
 // leader change answers until its election ends, is an answer of the cluster's state: the start
 // keeps the pod up and not ready and tries again. Of a hub of three servers two stop, so the meta
 // group has no leader, and the one left answers the start's stream lookup 10008: the listener
-// logs clusterStateLine at WARN, with the code and the stream, at each of its first three tries,
+// logs clusterStateAnswered at WARN, with the code and the stream, at each of its first three tries,
 // after a wait of 1 s, 2 s and 4 s, and is live and starting throughout. Its first 30 s of such
 // answers are logged at WARN and every try after at ERROR; the fake clock of
 // TestAStartAnsweredTemporarilyUnavailableWarnsForThirtySecondsThenErrsAtEachTry shows that
@@ -249,7 +250,7 @@ func TestAListenerWhoseJetStreamIsTemporarilyUnavailableWarnsAndStaysUnready(t *
 	if err != nil {
 		t.Fatalf("open JetStream on the member left: %v", err)
 	}
-	waitFor(t, "the member left to answer 10008", func() bool {
+	parttest.WaitFor(t, "the member left to answer 10008", func() bool {
 		_, err := js.AccountInfo()
 		code, ok := bus.ClusterStateAnswer(err)
 		return ok && code == int(natsgo.JSErrCodeJetStreamNotAvailable)
@@ -258,16 +259,16 @@ func TestAListenerWhoseJetStreamIsTemporarilyUnavailableWarnsAndStaysUnready(t *
 	const while = "its JetStream had no meta leader"
 	waits := []string{"1s", "2s", "4s"}
 	answers := func() []map[string]any {
-		return linesIn(listener.Output.String(), clusterStateLine,
+		return parttest.Lines(listener.Output.String(), clusterStateAnswered,
 			map[string]any{"level": "WARN", "stream": bus.Stream, "code": float64(natsgo.JSErrCodeJetStreamNotAvailable)})
 	}
 	testwait.WithinPolling(t, 30*time.Second, 200*time.Millisecond, fmt.Sprintf("the listener to log %d WARN answers of 10008", len(waits)), func() bool {
 		requireLiveAndStarting(t, listener, while)
 		return len(answers()) >= len(waits)
 	})
-	if all := linesIn(listener.Output.String(), clusterStateLine, nil); len(all) != len(answers()) {
+	if all := parttest.Lines(listener.Output.String(), clusterStateAnswered, nil); len(all) != len(answers()) {
 		t.Fatalf("the listener logged %d %q lines, %d of them WARN answers of 10008 on %s, want each such:\n%s",
-			len(all), clusterStateLine, len(answers()), bus.Stream, listener.Output.String())
+			len(all), clusterStateAnswered, len(answers()), bus.Stream, listener.Output.String())
 	}
 	for index, wait := range waits {
 		if record := answers()[index]; record["retry_in"] != wait {
@@ -280,25 +281,25 @@ func TestAListenerWhoseJetStreamIsTemporarilyUnavailableWarnsAndStaysUnready(t *
 		watchListenerStart(first, func() { requireLiveAndStarting(t, listener, while) })
 		output := listener.Output.String()
 		where := map[string]any{"stream": bus.Stream, "code": float64(natsgo.JSErrCodeJetStreamNotAvailable)}
-		all := linesIn(output, clusterStateLine, where)
+		all := parttest.Lines(output, clusterStateAnswered, where)
 		warned := slices.DeleteFunc(slices.Clone(all), func(record map[string]any) bool { return record["level"] != "WARN" })
 		erred := slices.DeleteFunc(slices.Clone(all), func(record map[string]any) bool { return record["level"] != "ERROR" })
-		if *startWatch >= clusterUnavailableWarnFor+refusedRetryCap && len(erred) == 0 {
+		if *startWatch >= unavailableWarnsUntil+refusedRetryMost && len(erred) == 0 {
 			t.Fatalf("the listener logged no ERROR answer of 10008 within %s of its first answer, want ERROR after %s:\n%s",
-				*startWatch, clusterUnavailableWarnFor, listener.Output.String())
+				*startWatch, unavailableWarnsUntil, listener.Output.String())
 		}
-		if total := linesIn(output, clusterStateLine, nil); len(total) != len(warned)+len(erred) {
+		if total := parttest.Lines(output, clusterStateAnswered, nil); len(total) != len(warned)+len(erred) {
 			t.Fatalf("the listener logged %d %q lines, %d of them WARN or ERROR answers of 10008 on %s, want each such:\n%s",
-				len(total), clusterStateLine, len(warned)+len(erred), bus.Stream, output)
+				len(total), clusterStateAnswered, len(warned)+len(erred), bus.Stream, output)
 		}
 		for index, record := range warned {
-			if since := recordTime(t, record, "ts").Sub(first); since >= clusterUnavailableWarnFor {
-				t.Fatalf("WARN answer %d = %v, %s after the first answer, want less than %s", index+1, record, since, clusterUnavailableWarnFor)
+			if since := recordTime(t, record, "ts").Sub(first); since >= unavailableWarnsUntil {
+				t.Fatalf("WARN answer %d = %v, %s after the first answer, want less than %s", index+1, record, since, unavailableWarnsUntil)
 			}
 		}
 		for index, record := range erred {
-			if since := recordTime(t, record, "ts").Sub(first); since < clusterUnavailableWarnFor || record["retry_in"] != refusedRetryCap.String() {
-				t.Fatalf("ERROR answer %d = %v, %s after the first answer, want retry_in %s and at least %s after it", index+1, record, since, refusedRetryCap, clusterUnavailableWarnFor)
+			if since := recordTime(t, record, "ts").Sub(first); since < unavailableWarnsUntil || record["retry_in"] != refusedRetryMost.String() {
+				t.Fatalf("ERROR answer %d = %v, %s after the first answer, want retry_in %s and at least %s after it", index+1, record, since, refusedRetryMost, unavailableWarnsUntil)
 			}
 		}
 	}
@@ -546,7 +547,7 @@ func TestAListenerWithoutAGitHubRouteLeavesTheCIBucketAlone(t *testing.T) {
 }
 
 func listenerJSONRecord(p *listenerProcess, name string) map[string]any {
-	if records := linesIn(p.Output.String(), name, nil); len(records) > 0 {
+	if records := parttest.Lines(p.Output.String(), name, nil); len(records) > 0 {
 		return records[0]
 	}
 	return nil
@@ -625,7 +626,7 @@ func TestTheListenerServesWithinItsOwnGrant(t *testing.T) {
 			bustest.ProvisionURL(t, granted.AdminURL, 1)
 			listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID, append(row.env, bus.NkeySeedEnvVar+"="+seed)...)
 			listener.waitHealthy(t)
-			if refused := violations(granted.Log()); len(refused) != 0 {
+			if refused := parttest.Violations(granted.Log()); len(refused) != 0 {
 				t.Errorf("the server refused the listener %d calls:\n%s", len(refused), strings.Join(refused, "\n"))
 			}
 			js, err := testnats.Connect(t, granted.AdminURL).JetStream(testnats.MaxWait(t))

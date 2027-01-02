@@ -7,9 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/listener/startup"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -24,9 +25,13 @@ func TestACredentialRefusedAfterTheStartupBoundStillNamesTheUser(t *testing.T) {
 	const childSeed = "ENVOY_TEST_LATE_REFUSAL_SEED"
 	if uri := os.Getenv(childURL); uri != "" {
 		t.Setenv(bus.NkeySeedEnvVar, os.Getenv(childSeed))
-		start := newNATSStart(listenerCredentialWait)
-		start.once.Do(func() { start.began = time.Now().Add(-listenerCredentialWait) })
-		client := connectListener(config.Service{MachineID: "late-refusal", NATSURLs: []string{uri}, NATSReplicas: 1}, logging.NewWithWriter("test", os.Stderr), start)
+		start := startup.New(startup.Config{
+			Logger: logging.NewWithWriter("test", os.Stderr), Replicas: 1, CredentialWait: -time.Nanosecond,
+			LookupEnv: os.LookupEnv, Clock: clock.Real(), Exit: exitListener, Fatal: fatalListener,
+		})
+		client := startup.Run(start.ConnectStep(), func() (*bus.Client, error) {
+			return bus.ConnectOwningStream([]string{uri}, start.ConnectOptions()...)
+		})
 		client.Close()
 		t.Fatal("the listener connected despite a refused credential")
 	}

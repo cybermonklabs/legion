@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "ciruntest",
+    testonly = True,
+    srcs = ["ciruntest.go"],
+    importpath = "github.com/sjawhar/envoy/internal/listener/ciruntest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

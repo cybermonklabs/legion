@@ -19,6 +19,7 @@ import (
 	"github.com/pires/go-proxyproto"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -54,7 +55,7 @@ func TestListenerProxyPortUsesInheritedHostAndSharesAPI(t *testing.T) {
 	}
 	const listening = `"msg":"envoy-listener PROXY listening"`
 	process.WaitForOutput(t, listening, "envoy-listener ready (NATS connected)")
-	started := soleRecord(t, process.Output.Lines(listening))
+	started := parttest.SoleRecord(t, process.Output.Lines(listening))
 	proxyAddr, _ := started["addr"].(string)
 	proxyHost, proxyPort, err := net.SplitHostPort(proxyAddr)
 	if err != nil || proxyHost != mainAddr.IP.String() || proxyPort == "0" || proxyAddr == mainAddr.String() {
@@ -80,7 +81,7 @@ func TestListenerProxyPortUsesInheritedHostAndSharesAPI(t *testing.T) {
 		if token != listenerTestToken {
 			return
 		}
-		assertRecordFields(t, proxyRecordAfter(t, process, start, wantPeer), map[string]any{
+		parttest.RequireFields(t, proxyRecordAfter(t, process, start, wantPeer), map[string]any{
 			"msg": "listener publish", "route": "/v1/messages/publish", "peer": wantPeer,
 			"status": float64(wantStatus), "credential": "shared_token", "outcome": "invalid_request", "topic": "not-a-notification",
 		})
@@ -136,7 +137,7 @@ func TestListenerProxyPortUsesInheritedHostAndSharesAPI(t *testing.T) {
 			if n, err := conn.Read(first[:]); n != 0 || !(errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)) {
 				t.Fatalf("read after rejected header gave %d bytes and %v; want the connection closed without an HTTP answer", n, err)
 			}
-			assertRecordFields(t, proxyRecordAfter(t, process, start, peer), map[string]any{
+			parttest.RequireFields(t, proxyRecordAfter(t, process, start, peer), map[string]any{
 				"msg": "listener PROXY connection rejected", "peer": peer, "reason": "invalid_or_missing_header",
 			})
 		})
@@ -262,7 +263,7 @@ func TestListenerProxyPortRejectsMissingHeaderBeforeHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
-	deadline := time.Now().Add(listenerWaitBound(t))
+	deadline := time.Now().Add(parttest.WaitBound(t))
 	if err := listener.(*proxyHTTPListener).SetDeadline(deadline); err != nil {
 		t.Fatal(err)
 	}
@@ -344,7 +345,7 @@ func proxyRecordAfter(t *testing.T, process *cmdtest.Process, start int, peer st
 		}
 		return matched.String(), true
 	})
-	return soleRecord(t, lines)
+	return parttest.SoleRecord(t, lines)
 }
 
 func dialProxyTest(t *testing.T, address string) net.Conn {

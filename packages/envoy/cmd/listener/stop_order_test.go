@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/programcalls"
@@ -37,7 +38,7 @@ type stopRig struct {
 
 func newStopRig(t *testing.T, serve func(r *http.Request) error) *stopRig {
 	t.Helper()
-	client, err := bus.Connect([]string{testnats.URL(t)}, heldClient(t)...)
+	client, err := bus.Connect([]string{testnats.URL(t)}, parttest.ClientOptions(t)...)
 	if err != nil {
 		t.Fatalf("connect the listener's bus: %v", err)
 	}
@@ -249,7 +250,7 @@ func TestAStopWaitsNoLongerThanItsHTTPGraceForWorkThatDoesNotEnd(t *testing.T) {
 		"a background loop still running at shutdown",
 		"envoy-listener shutdown complete",
 	} {
-		if len(linesIn(rig.logs.String(), line, nil)) != 1 {
+		if len(parttest.Lines(rig.logs.String(), line, nil)) != 1 {
 			t.Errorf("the stop did not log %q once:\n%s", line, rig.logs.String())
 		}
 	}

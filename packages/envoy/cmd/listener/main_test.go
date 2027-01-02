@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -24,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -32,8 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/natsversion"
 )
 
 func TestCIWaitReturnsUnavailableWhenListenerStops(t *testing.T) {
@@ -102,118 +98,6 @@ func TestCIWaitReturnsUnavailableWhenListenerStops(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestStartingGate_Closed_Returns503(t *testing.T) {
-	t.Parallel()
-	handler := newStartingGate("v1", logging.NewWithWriter("test", io.Discard))
-
-	rr := httptest.NewRecorder()
-	handler.ServeHTTP(rr, httptest.NewRequest("GET", "/v1/roles/deploy", nil))
-
-	if rr.Code != http.StatusServiceUnavailable {
-		t.Fatalf("expected 503, got %d", rr.Code)
-	}
-	if got := rr.Header().Get("Content-Type"); got != "application/json" {
-		t.Fatalf("Content-Type = %q, want application/json", got)
-	}
-	if body := rr.Body.String(); body != "{\"code\":\""+listenerwire.CodeServiceStarting+"\",\"error\":\"service starting\"}\n" {
-		t.Fatalf("unexpected body: %q", body)
-	}
-}
-
-func TestStartingGateLogsEachRefusedRequest(t *testing.T) {
-	t.Parallel()
-	var buf markedLog
-	gate := newStartingGate("v1", logging.NewWithWriter("test", &buf))
-
-	rr := httptest.NewRecorder()
-	gate.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/v1/messages/send", nil))
-	if rr.Code != http.StatusServiceUnavailable {
-		t.Fatalf("closed gate: status %d, want 503", rr.Code)
-	}
-	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
-	if len(lines) != 1 {
-		t.Fatalf("one refused request logged %d lines, want 1:\n%s", len(lines), buf.String())
-	}
-	var record map[string]any
-	if err := json.Unmarshal([]byte(lines[0]), &record); err != nil {
-		t.Fatalf("the refusal line is not JSON: %v\n%s", err, lines[0])
-	}
-	for field, want := range map[string]string{
-		"msg":    "request refused while starting",
-		"level":  "WARN",
-		"gate":   "v1",
-		"method": http.MethodPost,
-		"path":   "/v1/messages/send",
-	} {
-		if record[field] != want {
-			t.Fatalf("the refusal line's %s = %v, want %q: %s", field, record[field], want, lines[0])
-		}
-	}
-
-	buf.Reset()
-	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/messages/send", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
-	gate.open(mux)
-	rr = httptest.NewRecorder()
-	gate.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/v1/messages/send", nil))
-	if rr.Code != http.StatusOK {
-		t.Fatalf("open gate: status %d, want 200", rr.Code)
-	}
-	if buf.Len() != 0 {
-		t.Fatalf("a request the open gate served logged:\n%s", buf.String())
-	}
-}
-
-// The start retries what a later attempt can get past, NATS not answering or not ready yet, and
-// ends on anything else: a refused credential or a configuration the connect refuses before it
-// dials would fail every attempt the same way. A server that ended the handshake because the
-// CONNECT came after its auth_timeout, a slow link's doing, is one a later dial gets past, and so
-// is the version read an owning client's ensure makes finding its connection closed
-// (natsversion.ConnectedVersion, which wraps nats.ErrConnectionClosed there), and a request the bus
-// names as sent while nats.go reconnects its connection (bus.ErrReconnecting), whatever nats.go's
-// own words for it: a KV lookup's is that the server is too old for KV, since a connection that is
-// reconnecting reports no server version.
-func TestTheStartRetriesOnlyNATSConnectionErrors(t *testing.T) {
-	t.Parallel()
-	closed := testnats.Connect(t, testnats.URL(t))
-	closed.Close()
-	_, closedVersion := natsversion.ConnectedVersion(context.Background(), closed)
-	for _, tc := range []struct {
-		name  string
-		err   error
-		retry bool
-	}{
-		{name: "connection closed during the handshake", err: io.EOF, retry: true},
-		{name: "no server answered", err: natsgo.ErrNoServers, retry: true},
-		{name: "a request timed out", err: fmt.Errorf("open bucket: %w", natsgo.ErrTimeout), retry: true},
-		{name: "a JetStream request ran out of time", err: context.DeadlineExceeded, retry: true},
-		{name: "no responders", err: natsgo.ErrNoResponders, retry: true},
-		{name: "JetStream temporarily unavailable", err: &natsgo.APIError{Code: http.StatusServiceUnavailable, ErrorCode: 10008, Description: "JetStream system temporarily unavailable"}, retry: true},
-		{name: "the server ended the handshake at its auth timeout", err: serverProtocolError("Authentication Timeout"), retry: true},
-		{name: "the version read found the connection closed", err: closedVersion, retry: true},
-		{name: "a request sent while nats.go reconnects", err: fmt.Errorf("open envoy_listener KV bucket: KV_envoy_listener STREAM.INFO: bus: %w: %w", bus.ErrReconnecting, bus.ErrNoServerVersion), retry: true},
-		{name: "an answer that belongs to another request", err: fmt.Errorf("open bucket: %w", bus.ErrOtherAnswer), retry: true},
-		{name: "a refused credential", err: natsgo.ErrAuthorization},
-		{name: "a remote NATS refused", err: fmt.Errorf("%w: nats.example.test", bus.ErrRemoteNATS)},
-		{name: "a JetStream refusal", err: &natsgo.APIError{Code: http.StatusBadRequest, ErrorCode: 10058, Description: "stream name already in use"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := natsConnectionError(tc.err); got != tc.retry {
-				t.Fatalf("natsConnectionError(%v) = %t, want %t", tc.err, got, tc.retry)
-			}
-		})
-	}
-}
-
-type serverProtocolError string
-
-func (e serverProtocolError) Error() string { return "nats: " + string(e) }
-
-func (e serverProtocolError) Is(target error) bool {
-	return strings.ToLower(e.Error()) == target.Error()
-}
-
 func TestDependencyHealthStatus(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -236,49 +120,6 @@ func TestDependencyHealthStatus(t *testing.T) {
 	}
 }
 
-func TestFullMux_StartingState(t *testing.T) {
-	t.Parallel()
-	mux := http.NewServeMux()
-	mux.Handle("/v1/", newStartingGate("v1", logging.NewWithWriter("test", io.Discard)))
-
-	for _, request := range []struct{ method, path, code, retryAfter string }{
-		{http.MethodGet, "/v1/sessions", listenerwire.CodeRefilling, "5"},
-		{http.MethodPost, "/v1/messages/send", listenerwire.CodeServiceStarting, ""},
-		{http.MethodPost, "/v1/roles/set", listenerwire.CodeServiceStarting, ""},
-		{http.MethodPut, "/v1/legion/agents", listenerwire.CodeServiceStarting, ""},
-		{http.MethodGet, listenerwire.CheckWaitPath, listenerwire.CodeServiceStarting, ""},
-	} {
-		t.Run(request.method+" "+request.path+" answers "+request.code, func(t *testing.T) {
-			rr := httptest.NewRecorder()
-			mux.ServeHTTP(rr, httptest.NewRequest(request.method, request.path, nil))
-			var body listenerwire.APIError
-			if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil || rr.Code != http.StatusServiceUnavailable || body.Code != request.code {
-				t.Fatalf("status %d body %q, want 503 with code %q", rr.Code, rr.Body, request.code)
-			}
-			if retryAfter := rr.Header().Get("Retry-After"); retryAfter != request.retryAfter {
-				t.Fatalf("Retry-After = %q, want %q", retryAfter, request.retryAfter)
-			}
-		})
-	}
-}
-
-func setupPublishTestClient(t *testing.T, options ...bus.ConnectOption) *bus.Client {
-	t.Helper()
-	return setupPublishTestClientOn(t, testnats.URL(t), options...)
-}
-
-func setupPublishTestClientOn(t *testing.T, uri string, options ...bus.ConnectOption) *bus.Client {
-	t.Helper()
-	options = append(heldClient(t, bus.WithReplicas(1)), options...)
-	client, err := bus.ConnectOwningStream([]string{uri}, options...)
-	if err != nil {
-		t.Fatalf("failed to connect bus: %v", err)
-	}
-	bustest.Fixture(client.Conn)
-	t.Cleanup(func() { bustest.Close(t, client) })
-	return client
-}
-
 func TestIsValidRole(t *testing.T) {
 	t.Parallel()
 	valid := []string{"legion-controller", "pi_dev", "r2d2", "a"}
@@ -294,38 +135,6 @@ func TestIsValidRole(t *testing.T) {
 			t.Fatalf("expected role %q to be invalid", role)
 		}
 	}
-}
-
-func waitFor(t *testing.T, desc string, cond func() bool) {
-	t.Helper()
-	testwait.WithinPolling(t, listenerWaitBound(t), 50*time.Millisecond, desc, cond)
-}
-
-func listenerWaitBound(t *testing.T) time.Duration {
-	return testwait.Bounded(t, time.Minute, time.Second)
-}
-
-func listenerTestEnvelope(topic, dedupeKey string) contracts.Envelope {
-	return contracts.Envelope{
-		EventID:        id.New(),
-		Source:         "agent",
-		SourceEventID:  "source-event",
-		Topic:          topic,
-		DedupeKey:      dedupeKey,
-		IssuedAt:       contracts.NowMillis(),
-		PayloadSummary: "a summary of " + logTextWords,
-		Payload:        `{"text":"` + logTextWords + `"}`,
-		TraceID:        id.New(),
-	}
-}
-
-func marshalListenerEnvelope(t *testing.T, item contracts.Envelope) []byte {
-	t.Helper()
-	data, err := json.Marshal(item)
-	if err != nil {
-		t.Fatalf("marshal envelope: %v", err)
-	}
-	return data
 }
 
 func TestTopicPrefix(t *testing.T) {

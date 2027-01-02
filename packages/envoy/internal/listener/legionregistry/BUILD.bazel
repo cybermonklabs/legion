@@ -1,0 +1,48 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "legionregistry",
+    srcs = ["legion_agents.go"],
+    importpath = "github.com/sjawhar/envoy/internal/listener/legionregistry",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/legionagents",
+        "//packages/envoy/internal/legionclaim",
+        "//packages/envoy/internal/listener/answer",
+        "//packages/envoy/internal/listener/callers",
+        "//packages/envoy/internal/logging",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/pace",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "legionregistry_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "legion_agents_test.go",
+        "testmain_test.go",
+    ],
+    deadline = 60,  # keep
+    embed = [":legionregistry"],
+    shards = 1,  # keep
+    deps = [
+        "//packages/envoy/internal/bodybudget",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/legionagents",
+        "//packages/envoy/internal/listener/answer",
+        "//packages/envoy/internal/listener/answer/answertest",
+        "//packages/envoy/internal/listener/legionregistrytest",
+        "//packages/envoy/internal/listener/parttest",
+        "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/pace",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

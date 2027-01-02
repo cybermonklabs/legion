@@ -24,6 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
+	"github.com/sjawhar/envoy/internal/listener/startup"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -53,7 +55,7 @@ func serveWebhookRoutes(t *testing.T, bodyBudget int64, opts ...webhook.HandlerO
 	if err != nil {
 		t.Fatal(err)
 	}
-	gate := newStartingGate("webhook", logging.NewWithWriter("test", io.Discard))
+	gate := startup.NewGate("webhook", logging.NewWithWriter("test", io.Discard))
 	refusals := metrics.New()
 	hooks := webhookRoutes(cfg, refusals.NewCounter(webhookBodyRefusedMetric, "test"), nil, nil, opts...)
 	mux := http.NewServeMux()
@@ -390,7 +392,7 @@ func TestTheRecordersGhostWisprPublishIsStoredOnce(t *testing.T) {
 		}
 	}
 
-	client := setupPublishTestClient(t)
+	client := parttest.Client(t)
 	info, err := client.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: topic})
 	if err != nil {
 		t.Fatalf("read the stream's copies on %s: %v", topic, err)

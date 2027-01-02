@@ -2223,7 +2223,7 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 	t.Helper()
 	r, issue, sessions := newCIFailureReceiptRig(t)
 	role := ciFailureClaim(t, r, issue, claim.RoleTester)
-	checker := sessions.startController("ci-lost-reply-"+r.project, true)
+	checker := sessions.startController("ci-lost-reply-"+r.project, !end || tc.launchBrief)
 	registerCheckFailureSession(t, checker, string(role))
 	other := sessions.startController("ci-successor-"+r.project, true)
 	base := ciFailureReceiptSnapshot(t, r, issue, "tester")
@@ -2517,12 +2517,8 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 	}
 	a, b := checker.framesOf(ciFailureSummary(reloadFailureHead)), other.framesOf(ciFailureSummary(reloadFailureHead))
 	t.Logf("CI notice receipts A=%d B=%d, outbox rows=0", a, b)
-	wantA := 0
-	if forwarded {
-		wantA = 1
-	}
-	if end && a != wantA {
-		t.Errorf("A received %d notices before ending, want %d", a, wantA)
+	if end && a != 0 {
+		t.Errorf("A received %d notices before ending, want 0", a)
 	}
 	if len(sends) != 0 {
 		t.Errorf("the outbox issued %d extra requests", len(sends))

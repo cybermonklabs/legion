@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/queue/queuetest"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -130,7 +131,7 @@ func TestListenerDrainGivesBackIntakeWhenSignalContextIsLive(t *testing.T) {
 		w.WriteHeader(http.StatusUnprocessableEntity)
 	})
 	logger := logging.NewWithWriter("test-machine", io.Discard)
-	parts := listenerParts{server: &http.Server{ReadHeaderTimeout: time.Second}, client: setupPublishTestClient(t)}
+	parts := listenerParts{server: &http.Server{ReadHeaderTimeout: time.Second}, client: parttest.Client(t)}
 	settings := intakeSettings{ci: ciAddress, other: workAddress, failed: failedAddress, ciInHand: 1, otherInHand: 1}
 	err := parts.startIntakeReader(signalCtx, settings, routes, &webhook.WebhookConfig{}, metrics.New(), logger.Slog())
 	if err != nil {

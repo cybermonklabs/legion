@@ -14,6 +14,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/listener/answer"
+	"github.com/sjawhar/envoy/internal/listener/startup"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -166,4 +168,62 @@ func hookStallError(step string, stall time.Duration, hookErr error) error {
 		err = fmt.Errorf("%w (%w)", hookErr, err)
 	}
 	return err
+}
+
+func refusedCredential(start *startup.Start, next http.Handler, issuers func(*listenerwire.Health)) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		refusal, refused := start.CredentialRefusal()
+		if !refused {
+			next.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		writeHealth(w, healthAnswer{http.StatusServiceUnavailable, listenerwire.Health{
+			Status: listenerwire.HealthUnhealthy,
+			Error:  "nats credential refused: " + refusal,
+		}}, issuers)
+	})
+}
+
+func registerProbeRoutes(mux *http.ServeMux, deps *atomic.Pointer[listenerDeps], missing *missingBuckets, start *startup.Start, issuers func(*listenerwire.Health)) {
+	mux.Handle("/healthz", refusedCredential(start, healthzHandler(deps, missing, issuers), issuers))
+	mux.HandleFunc("/livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+}
+
+func readyzHandler(gate *startup.Gate, served *atomic.Pointer[listenerDeps]) http.HandlerFunc {
+	var servedOnce atomic.Bool
+	return func(w http.ResponseWriter, r *http.Request) {
+		d := served.Load()
+		if !gate.Opened() || d == nil {
+			answer.Probe(w, http.StatusServiceUnavailable, map[string]string{"status": "starting"})
+			return
+		}
+		if !servedOnce.Load() {
+			if refilling := startingRefill(d); refilling != "" {
+				answer.Probe(w, http.StatusServiceUnavailable, map[string]string{"status": "starting", "error": refilling})
+				return
+			}
+		}
+		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), healthzBudget)
+		defer cancel()
+		if err := busAnswers(ctx, d); err != nil {
+			answer.Probe(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable", "error": "nats unavailable"})
+			return
+		}
+		if !servedOnce.Load() {
+			if refilling := startingRefill(d); refilling != "" {
+				answer.Probe(w, http.StatusServiceUnavailable, map[string]string{"status": "starting", "error": refilling})
+				return
+			}
+			servedOnce.Store(true)
+		}
+		answer.Probe(w, http.StatusOK, map[string]string{"status": "serving"})
+	}
+}
+
+func startingRefill(d *listenerDeps) string {
+	if d.ciStore != nil && !d.ciStore.CacheServable() {
+		return "ci cache refilling"
+	}
+	return ""
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -67,7 +68,7 @@ func freeStreams(t *testing.T, js natsgo.JetStreamContext, streams []string) {
 func awaitAccountRefusals(t *testing.T, listener *listenerProcess, line string, where map[string]any, while string) []map[string]any {
 	t.Helper()
 	where["level"], where["code"] = "ERROR", maximumStreamsCode
-	refusals := func() []map[string]any { return linesIn(listener.Output.String(), line, where) }
+	refusals := func() []map[string]any { return parttest.Lines(listener.Output.String(), line, where) }
 	testwait.WithinPolling(t, testwait.Bounded(t, time.Hour, 30*time.Second), 200*time.Millisecond,
 		fmt.Sprintf("the listener to log its second %q %v while %s", line, where, while), func() bool {
 			requireLiveAndStarting(t, listener, while)
@@ -87,14 +88,14 @@ func awaitAccountRefusals(t *testing.T, listener *listenerProcess, line string, 
 // stream at the listener's connect (JetStream code 10027). The limit is the account's state, which
 // an operator who raises it or a stream deleted lifts with no change to the listener, and every pod
 // of the machine shares the account, so the start rule keeps the pod up and not ready, /livez 204
-// and /healthz 503, logs streamAccountStateLine at ERROR naming the stream, the code and the
+// and /healthz 503, logs streamAccountRefused at ERROR naming the stream, the code and the
 // server's text at each try, 1 s and then 2 s apart (bus.AccountStateAnswer, connectListener), and
 // the pod serves once slots are freed. It catches a start that exits 1 at the first refusal.
 func TestAListenerWhoseAccountIsAtItsStreamLimitWaitsForASlotForTheStreamThenServes(t *testing.T) {
 	t.Parallel()
 	uri, js, fillers := accountAtItsStreamLimit(t, accountStreamLimit)
 	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), uri, "stream-account-limit")
-	awaitAccountRefusals(t, listener, streamAccountStateLine, map[string]any{"stream": bus.Stream},
+	awaitAccountRefusals(t, listener, streamAccountRefused, map[string]any{"stream": bus.Stream},
 		"its account's stream limit refused the notification stream")
 	freeStreams(t, js, fillers)
 	listener.waitHealthy(t)
@@ -103,7 +104,7 @@ func TestAListenerWhoseAccountIsAtItsStreamLimitWaitsForASlotForTheStreamThenSer
 // An account at its JetStream stream limit refuses the create of a bucket at the listener's start
 // (JetStream code 10027), here with one slot left, which the notification stream takes. The copied
 // buckets were provisioned before the account filled: the listener never creates them. The
-// spent-proof bucket's open is refused (spentProofBucketAccountStateLine). That refusal is the
+// spent-proof bucket's open is refused (proofsAccountRefused). That refusal is the
 // account's state, which no setting of the listener changes, so the start rule keeps the pod up and
 // not ready, /livez 204 and /healthz 503, logging its line at ERROR with the code and the server's
 // text at each try, 1 s and then 2 s apart (bus.BucketAccountStateAnswer, openSpentProofBucket).
@@ -114,7 +115,7 @@ func TestAListenerWhoseAccountIsAtItsStreamLimitWaitsForSlotsForItsBucketsThenSe
 	uri, js, fillers := accountAtItsStreamLimit(t, accountStreamLimit-1)
 	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), uri, "bucket-account-limit",
 		brokerProcessEnv(t, ciphertokentest.NewStubBroker(t))...)
-	awaitAccountRefusals(t, listener, spentProofBucketAccountStateLine, map[string]any{"bucket": bus.DPoPProofBucket},
+	awaitAccountRefusals(t, listener, proofsAccountRefused, map[string]any{"bucket": bus.DPoPProofBucket},
 		"its account's stream limit refused the spent-proof bucket")
 	freeStreams(t, js, fillers)
 	listener.waitHealthy(t)

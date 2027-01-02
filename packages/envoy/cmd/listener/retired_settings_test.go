@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/listener/callers"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
@@ -67,7 +68,7 @@ func TestTheListenerBesideDispatchRefusesToStartWithABroker(t *testing.T) {
 		cmdtest.Start(t, "the listener "+name, started(alone)).WaitForOutput(t, "envoy-listener listening")
 	}
 
-	const refusal = bus.NoSessionConsumerGrantEnvVar + "=true with " + EnvBrokerURL + " set: the listener holds no broker token"
+	const refusal = bus.NoSessionConsumerGrantEnvVar + "=true with " + callers.EnvBrokerURL + " set: the listener holds no broker token"
 	if output := refusedStart(t, started(slices.Concat(besideDispatch, broker))).Output.String(); !strings.Contains(output, refusal) {
 		t.Errorf("the listener did not refuse its start with %q:\n%s", refusal, output)
 	}

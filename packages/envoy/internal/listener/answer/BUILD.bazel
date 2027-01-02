@@ -23,7 +23,6 @@ go_test(
         "body_limit_test.go",
         "refusal_code_test.go",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/listener/answer/answer_test.tsv",
     deadline = 60,  # keep
     embed = [":answer"],
     shards = 1,  # keep

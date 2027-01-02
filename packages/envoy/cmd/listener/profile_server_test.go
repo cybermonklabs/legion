@@ -19,6 +19,7 @@ import (
 
 	"github.com/google/pprof/profile"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -40,7 +41,7 @@ func profilePort(t *testing.T, process *cmdtest.Process, apiPort int) int {
 	t.Helper()
 	line := `"msg":"` + profileListeningLine + `"`
 	process.WaitForOutput(t, line)
-	addr, _ := soleRecord(t, process.Output.Lines(line))["addr"].(string)
+	addr, _ := parttest.SoleRecord(t, process.Output.Lines(line))["addr"].(string)
 	host, portText, err := net.SplitHostPort(addr)
 	port, portErr := strconv.Atoi(portText)
 	if err != nil || portErr != nil || host != "127.0.0.1" || port == 0 || port == apiPort {
@@ -186,7 +187,7 @@ func TestTheProxyPortServesNoProfile(t *testing.T) {
 	profiled := profilePort(t, started.Process, started.Port)
 	const proxyLine = `"msg":"envoy-listener PROXY listening"`
 	started.WaitForOutput(t, proxyLine, readyLine)
-	proxyAddr, _ := soleRecord(t, started.Output.Lines(proxyLine))["addr"].(string)
+	proxyAddr, _ := parttest.SoleRecord(t, started.Output.Lines(proxyLine))["addr"].(string)
 
 	viaProxy := func(path string) (int, string) {
 		t.Helper()

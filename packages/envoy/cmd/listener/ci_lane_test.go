@@ -31,6 +31,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/listener/ciruntest"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
+	"github.com/sjawhar/envoy/internal/listener/startup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
@@ -39,13 +42,8 @@ import (
 )
 
 const (
-	ciLaneStreamName   = "ENVOY_CI_EVENTS"
-	ciLaneSubjects     = "notifications.ci.>"
-	ciLaneSecret       = "ci-lane-secret"
-	ciLaneMaxBytes     = 134_836_387_840
-	clickHouseDurable  = "clickhouse-ci"
-	clickHouseAckWait  = 60 * time.Second
-	clickHouseInFlight = 10_000
+	ciLaneSecret   = "ci-lane-secret"
+	ciLaneMaxBytes = 134_836_387_840
 )
 
 func ciLaneListenerEnv(extra ...string) []string {
@@ -81,33 +79,6 @@ func recordedRun(t *testing.T, action string) []byte {
 		t.Fatal(err)
 	}
 	return encoded
-}
-
-func requireClickHousesDurable(t *testing.T, js natsgo.JetStreamContext, copies int) {
-	t.Helper()
-	if _, err := js.ConsumerInfo(ciLaneStreamName, clickHouseDurable, testnats.MaxWait(t)); errors.Is(err, natsgo.ErrConsumerNotFound) {
-		t.Fatalf("the hub holds no %s on %s after the listener's start", clickHouseDurable, ciLaneStreamName)
-	}
-	held := testnats.AwaitConsumerCopies(t, js, ciLaneStreamName, clickHouseDurable, copies).Config
-	for _, row := range []struct {
-		field     string
-		got, want any
-	}{
-		{"durable", held.Durable, clickHouseDurable},
-		{"deliver subject (a pull consumer)", held.DeliverSubject, ""},
-		{"ack policy", held.AckPolicy, natsgo.AckExplicitPolicy},
-		{"deliver policy", held.DeliverPolicy, natsgo.DeliverAllPolicy},
-		{"replay policy", held.ReplayPolicy, natsgo.ReplayInstantPolicy},
-		{"redelivery limit", held.MaxDeliver, -1},
-		{"deliveries unacknowledged at most", held.MaxAckPending, clickHouseInFlight},
-		{"ack wait", held.AckWait, clickHouseAckWait},
-		{"filter subject", held.FilterSubject, ciLaneSubjects},
-		{"replicas (none of its own, so its stream's)", held.Replicas, 0},
-	} {
-		if row.got != row.want {
-			t.Errorf("%s's %s is %v, want %v", clickHouseDurable, row.field, row.got, row.want)
-		}
-	}
 }
 
 func postSignedDelivery(t *testing.T, listener *listenerProcess, event, delivery string, body []byte) (int, string) {
@@ -159,45 +130,6 @@ func streamMessages(t testing.TB, js natsgo.JetStreamContext, stream string) []*
 	return held
 }
 
-func streamAbsent(t *testing.T, js natsgo.JetStreamContext, stream string) bool {
-	t.Helper()
-	_, err := js.StreamInfo(stream, testnats.MaxWait(t))
-	if err != nil && !errors.Is(err, natsgo.ErrStreamNotFound) {
-		t.Fatalf("read %s: %v", stream, err)
-	}
-	return errors.Is(err, natsgo.ErrStreamNotFound)
-}
-
-func ciEventsRow(t *testing.T) topology.Store {
-	t.Helper()
-	for _, store := range topology.Declared() {
-		if store.Name() == ciLaneStreamName {
-			return store
-		}
-	}
-	t.Fatalf("the topology table declares no %s", ciLaneStreamName)
-	return topology.Store{}
-}
-
-type ciLaneHub struct {
-	cluster *testnats.Cluster
-	url     string
-	conn    *natsgo.Conn
-	js      natsgo.JetStreamContext
-}
-
-func startCILaneHub(t *testing.T) *ciLaneHub {
-	t.Helper()
-	cluster := testnats.LargeFileStoreLimit.StartCluster(t, 3)
-	conn := testnats.Connect(t, cluster.Servers[0].URL())
-	t.Cleanup(conn.Close)
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return &ciLaneHub{cluster: cluster, url: cluster.Servers[0].URL(), conn: conn, js: js}
-}
-
 func startCILaneListener(t *testing.T, url, machineID string, provision bool, env ...string) *listenerProcess {
 	t.Helper()
 	binary := heldStoreRequestsListenerBinary(t)
@@ -225,7 +157,7 @@ func unsignedServiceToken(account string) string {
 		encode(map[string]any{"sub": account, "iat": now.Unix(), "exp": now.Add(time.Hour).Unix()}) + ".unsigned"
 }
 
-func startCalloutCILaneHub(t *testing.T, machineID string) (*ciLaneHub, []string) {
+func startCalloutCILaneHub(t *testing.T, machineID string) (*ciruntest.Hub, []string) {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	adminSeed, adminKey := testnats.User(t)
@@ -293,7 +225,7 @@ func startCalloutCILaneHub(t *testing.T, machineID string) (*ciLaneHub, []string
 		t.Fatalf("the auth service is not ready: %v", err)
 	}
 	token := write("token", unsignedServiceToken(account))
-	return &ciLaneHub{cluster: cluster, url: url, conn: conn, js: js},
+	return &ciruntest.Hub{Cluster: cluster, URL: url, Conn: conn, JS: js},
 		[]string{bus.ServiceTokenFileEnvVar + "=" + token, bus.AllowRemoteEnvVar + "=1"}
 }
 
@@ -340,11 +272,11 @@ func TestTheWebhookListenerStoresEachWorkflowJobOnceOnTheCILane(t *testing.T) {
 	t.Parallel()
 	const machineID = "ci-lane-callout"
 	hub, credential := startCalloutCILaneHub(t, machineID)
-	listener := startCILaneListener(t, hub.url, machineID, false, append(credential, ciLaneListenerEnv("ENVOY_CI_LANE=on")...)...)
+	listener := startCILaneListener(t, hub.URL, machineID, false, append(credential, ciLaneListenerEnv("ENVOY_CI_LANE=on")...)...)
 
-	differences, err := reconcile.Check(testwait.Context(t), hub.conn, []topology.Store{ciEventsRow(t)})
+	differences, err := reconcile.Check(testwait.Context(t), hub.Conn, []topology.Store{ciruntest.DeclaredRow(t)})
 	if err != nil || len(differences) != 0 {
-		t.Fatalf("the table's check of %s after the listener's start finds %v (%v), want no difference", ciLaneStreamName, differences, err)
+		t.Fatalf("the table's check of %s after the listener's start finds %v (%v), want no difference", ciruntest.StreamName, differences, err)
 	}
 
 	sent := map[string][]byte{}
@@ -378,7 +310,7 @@ func TestTheWebhookListenerStoresEachWorkflowJobOnceOnTheCILane(t *testing.T) {
 	if len(observations) == 0 {
 		t.Fatal("the recorded check run makes no CI observation")
 	}
-	records, err := hub.js.KeyValue(bus.CIStateBucket)
+	records, err := hub.JS.KeyValue(bus.CIStateBucket)
 	if err != nil {
 		t.Fatalf("open %s: %v", bus.CIStateBucket, err)
 	}
@@ -392,9 +324,9 @@ func TestTheWebhookListenerStoresEachWorkflowJobOnceOnTheCILane(t *testing.T) {
 		})
 	}
 
-	held := streamMessages(t, hub.js, ciLaneStreamName)
+	held := streamMessages(t, hub.JS, ciruntest.StreamName)
 	if len(held) != len(sent) {
-		t.Fatalf("%s holds %d messages, want one for each of the %d deliveries, each sent twice", ciLaneStreamName, len(held), len(sent))
+		t.Fatalf("%s holds %d messages, want one for each of the %d deliveries, each sent twice", ciruntest.StreamName, len(held), len(sent))
 	}
 	for _, msg := range held {
 		delivery := msg.Header.Get(natsgo.MsgIdHdr)
@@ -408,7 +340,7 @@ func TestTheWebhookListenerStoresEachWorkflowJobOnceOnTheCILane(t *testing.T) {
 		}
 		delete(sent, delivery)
 	}
-	if got := githubLaneSubjects(t, hub.js); !slices.Equal(got, expected) {
+	if got := githubLaneSubjects(t, hub.JS); !slices.Equal(got, expected) {
 		t.Errorf("the notification stream holds %q on GitHub's lane, want what the route published before the lane, %q", got, expected)
 	}
 }
@@ -417,7 +349,7 @@ func TestTheWebhookListenerStoresEachWorkflowRunOnceOnTheCILane(t *testing.T) {
 	t.Parallel()
 	const machineID = "ci-lane-runs"
 	hub, credential := startCalloutCILaneHub(t, machineID)
-	listener := startCILaneListener(t, hub.url, machineID, false, append(credential, ciLaneListenerEnv("ENVOY_CI_LANE=on")...)...)
+	listener := startCILaneListener(t, hub.URL, machineID, false, append(credential, ciLaneListenerEnv("ENVOY_CI_LANE=on")...)...)
 	sent := map[string][]byte{}
 	var expected []string
 	for _, action := range []string{"requested", "in_progress", "completed"} {
@@ -427,9 +359,9 @@ func TestTheWebhookListenerStoresEachWorkflowRunOnceOnTheCILane(t *testing.T) {
 		requireDelivered(t, listener, "workflow_run", delivery, body)
 		expected = append(expected, baseNotificationTopics(t, "workflow_run", delivery, body)...)
 	}
-	held := streamMessages(t, hub.js, ciLaneStreamName)
+	held := streamMessages(t, hub.JS, ciruntest.StreamName)
 	if len(held) != len(sent) {
-		t.Fatalf("%s holds %d messages, want one for each of the %d deliveries, each sent twice", ciLaneStreamName, len(held), len(sent))
+		t.Fatalf("%s holds %d messages, want one for each of the %d deliveries, each sent twice", ciruntest.StreamName, len(held), len(sent))
 	}
 	for _, msg := range held {
 		delivery := msg.Header.Get(natsgo.MsgIdHdr)
@@ -443,15 +375,15 @@ func TestTheWebhookListenerStoresEachWorkflowRunOnceOnTheCILane(t *testing.T) {
 		}
 		delete(sent, delivery)
 	}
-	if got := githubLaneSubjects(t, hub.js); !slices.Equal(got, expected) {
+	if got := githubLaneSubjects(t, hub.JS); !slices.Equal(got, expected) {
 		t.Errorf("the notification stream holds %q on GitHub's lane, want what the GitHub lane publishes for the runs, %q", got, expected)
 	}
-	info, err := hub.js.StreamInfo(ciLaneStreamName, testnats.MaxWait(t))
+	info, err := hub.JS.StreamInfo(ciruntest.StreamName, testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if info.Config.MaxBytes != ciLaneMaxBytes {
-		t.Errorf("the %s the listener made holds a byte limit of %d, want %d", ciLaneStreamName, info.Config.MaxBytes, int64(ciLaneMaxBytes))
+		t.Errorf("the %s the listener made holds a byte limit of %d, want %d", ciruntest.StreamName, info.Config.MaxBytes, int64(ciLaneMaxBytes))
 	}
 }
 
@@ -462,10 +394,10 @@ func TestAWebhookListenerCreatesClickHousesDurableAndNeverChangesIt(t *testing.T
 		t.Parallel()
 		const machineID = "ci-lane-durable"
 		hub, credential := startCalloutCILaneHub(t, machineID)
-		listener := startCILaneListener(t, hub.url, machineID, false, append(credential, ciLaneListenerEnv("ENVOY_CI_LANE=on")...)...)
-		requireClickHousesDurable(t, hub.js, 3)
+		listener := startCILaneListener(t, hub.URL, machineID, false, append(credential, ciLaneListenerEnv("ENVOY_CI_LANE=on")...)...)
+		ciruntest.RequireClickHousesDurable(t, hub.JS, 3)
 		output := listener.Output.String()
-		for _, line := range []string{"made stream " + ciLaneStreamName, "made consumer " + clickHouseDurable + " on stream " + ciLaneStreamName} {
+		for _, line := range []string{"made stream " + ciruntest.StreamName, "made consumer " + ciruntest.ClickHouseDurable + " on stream " + ciruntest.StreamName} {
 			if !strings.Contains(output, "github ci lane: "+line+" as its topology row declares it") {
 				t.Errorf("the listener's start logged no %q:\n%s", line, output)
 			}
@@ -473,68 +405,68 @@ func TestAWebhookListenerCreatesClickHousesDurableAndNeverChangesIt(t *testing.T
 	})
 	t.Run("a held stream and an absent durable", func(t *testing.T) {
 		t.Parallel()
-		hub := startCILaneHub(t)
-		testnats.CreateStreamOn(t, hub.conn, ciEventsRow(t).Config())
-		testnats.AwaitStreamCopies(t, hub.js, ciLaneStreamName, 3)
-		creates, err := hub.conn.SubscribeSync("$JS.API.STREAM.CREATE." + ciLaneStreamName)
+		hub := ciruntest.StartHub(t)
+		testnats.CreateStreamOn(t, hub.Conn, ciruntest.DeclaredRow(t).Config())
+		testnats.AwaitStreamCopies(t, hub.JS, ciruntest.StreamName, 3)
+		creates, err := hub.Conn.SubscribeSync("$JS.API.STREAM.CREATE." + ciruntest.StreamName)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := hub.conn.Flush(); err != nil {
+		if err := hub.Conn.Flush(); err != nil {
 			t.Fatal(err)
 		}
-		startCILaneListener(t, hub.url, "ci-lane-held-stream", true, ciLaneListenerEnv("ENVOY_CI_LANE=on")...)
-		requireClickHousesDurable(t, hub.js, 3)
+		startCILaneListener(t, hub.URL, "ci-lane-held-stream", true, ciLaneListenerEnv("ENVOY_CI_LANE=on")...)
+		ciruntest.RequireClickHousesDurable(t, hub.JS, 3)
 		if msg, err := creates.NextMsg(0); err == nil {
-			t.Errorf("the listener sent a create of the held %s: %s", ciLaneStreamName, msg.Data)
+			t.Errorf("the listener sent a create of the held %s: %s", ciruntest.StreamName, msg.Data)
 		}
 	})
 	t.Run("a held stream of one copy", func(t *testing.T) {
 		t.Parallel()
-		hub := startCILaneHub(t)
-		config := ciEventsRow(t).Config()
+		hub := ciruntest.StartHub(t)
+		config := ciruntest.DeclaredRow(t).Config()
 		config.Replicas = 1
-		testnats.CreateStreamOn(t, hub.conn, config)
-		testnats.AwaitStreamCopies(t, hub.js, ciLaneStreamName, 1)
-		listener := startCILaneListener(t, hub.url, "ci-lane-one-copy", true, ciLaneListenerEnv("ENVOY_CI_LANE=on")...)
-		requireClickHousesDurable(t, hub.js, 1)
-		if output := listener.Output.String(); !strings.Contains(output, "stream "+ciLaneStreamName+": num_replicas is 1, declared 3") {
-			t.Errorf("the listener logged no num_replicas difference of %s:\n%s", ciLaneStreamName, output)
+		testnats.CreateStreamOn(t, hub.Conn, config)
+		testnats.AwaitStreamCopies(t, hub.JS, ciruntest.StreamName, 1)
+		listener := startCILaneListener(t, hub.URL, "ci-lane-one-copy", true, ciLaneListenerEnv("ENVOY_CI_LANE=on")...)
+		ciruntest.RequireClickHousesDurable(t, hub.JS, 1)
+		if output := listener.Output.String(); !strings.Contains(output, "stream "+ciruntest.StreamName+": num_replicas is 1, declared 3") {
+			t.Errorf("the listener logged no num_replicas difference of %s:\n%s", ciruntest.StreamName, output)
 		}
 	})
 	t.Run("a held durable at another ack wait", func(t *testing.T) {
 		t.Parallel()
-		hub := startCILaneHub(t)
-		row := ciEventsRow(t)
-		testnats.CreateStreamOn(t, hub.conn, row.Config())
-		testnats.AwaitStreamCopies(t, hub.js, ciLaneStreamName, 3)
+		hub := ciruntest.StartHub(t)
+		row := ciruntest.DeclaredRow(t)
+		testnats.CreateStreamOn(t, hub.Conn, row.Config())
+		testnats.AwaitStreamCopies(t, hub.JS, ciruntest.StreamName, 3)
 		if len(row.Consumers) != 1 {
-			t.Fatalf("the topology table declares %d consumers on %s, want one, %s", len(row.Consumers), ciLaneStreamName, clickHouseDurable)
+			t.Fatalf("the topology table declares %d consumers on %s, want one, %s", len(row.Consumers), ciruntest.StreamName, ciruntest.ClickHouseDurable)
 		}
 		differing := row.Consumers[0].Config
 		differing.AckWait = 30 * time.Second
-		if _, err := hub.js.AddConsumer(ciLaneStreamName, &differing, testnats.MaxWait(t)); err != nil {
-			t.Fatalf("make %s at an ack wait of 30s: %v", clickHouseDurable, err)
+		if _, err := hub.JS.AddConsumer(ciruntest.StreamName, &differing, testnats.MaxWait(t)); err != nil {
+			t.Fatalf("make %s at an ack wait of 30s: %v", ciruntest.ClickHouseDurable, err)
 		}
-		testnats.AwaitConsumerCopies(t, hub.js, ciLaneStreamName, clickHouseDurable, 3)
+		testnats.AwaitConsumerCopies(t, hub.JS, ciruntest.StreamName, ciruntest.ClickHouseDurable, 3)
 		var writes []*natsgo.Subscription
-		for _, subject := range []string{"$JS.API.CONSUMER.*." + ciLaneStreamName + ".>", "$JS.API.CONSUMER.DURABLE.CREATE." + ciLaneStreamName + ".>"} {
-			sub, err := hub.conn.SubscribeSync(subject)
+		for _, subject := range []string{"$JS.API.CONSUMER.*." + ciruntest.StreamName + ".>", "$JS.API.CONSUMER.DURABLE.CREATE." + ciruntest.StreamName + ".>"} {
+			sub, err := hub.Conn.SubscribeSync(subject)
 			if err != nil {
 				t.Fatal(err)
 			}
 			writes = append(writes, sub)
 		}
-		if err := hub.conn.Flush(); err != nil {
+		if err := hub.Conn.Flush(); err != nil {
 			t.Fatal(err)
 		}
-		listener := startCILaneListener(t, hub.url, "ci-lane-held-durable", true, ciLaneListenerEnv("ENVOY_CI_LANE=on")...)
-		info, err := hub.js.ConsumerInfo(ciLaneStreamName, clickHouseDurable, testnats.MaxWait(t))
+		listener := startCILaneListener(t, hub.URL, "ci-lane-held-durable", true, ciLaneListenerEnv("ENVOY_CI_LANE=on")...)
+		info, err := hub.JS.ConsumerInfo(ciruntest.StreamName, ciruntest.ClickHouseDurable, testnats.MaxWait(t))
 		if err != nil {
 			t.Fatal(err)
 		}
 		if info.Config.AckWait != 30*time.Second {
-			t.Errorf("%s's ack wait is %s after the listener's start, want the 30s it held", clickHouseDurable, info.Config.AckWait)
+			t.Errorf("%s's ack wait is %s after the listener's start, want the 30s it held", ciruntest.ClickHouseDurable, info.Config.AckWait)
 		}
 		for _, sub := range writes {
 			for {
@@ -548,16 +480,16 @@ func TestAWebhookListenerCreatesClickHousesDurableAndNeverChangesIt(t *testing.T
 			}
 		}
 		output := listener.Output.String()
-		if !strings.Contains(output, "consumer "+clickHouseDurable+" on stream "+ciLaneStreamName+": ack_wait is 30s, declared 1m0s") {
-			t.Errorf("the listener logged no ack_wait difference of %s:\n%s", clickHouseDurable, output)
+		if !strings.Contains(output, "consumer "+ciruntest.ClickHouseDurable+" on stream "+ciruntest.StreamName+": ack_wait is 30s, declared 1m0s") {
+			t.Errorf("the listener logged no ack_wait difference of %s:\n%s", ciruntest.ClickHouseDurable, output)
 		}
 	})
 }
 
 func TestAWorkflowJobTheCILaneCannotStoreIsAnswered5xx(t *testing.T) {
 	t.Parallel()
-	hub := startCILaneHub(t)
-	proxy := testnats.StartProxy(t, hub.url)
+	hub := ciruntest.StartHub(t)
+	proxy := testnats.StartProxy(t, hub.URL)
 	listener := startCILaneListener(t, proxy.URL(), "ci-lane-refused", true, ciLaneListenerEnv("ENVOY_CI_LANE=on")...)
 	queued := recordedDelivery(t, "workflow_job-queued")
 	requireDelivered(t, listener, "workflow_job", uuid.NewString(), queued)
@@ -573,20 +505,20 @@ func TestAWorkflowJobTheCILaneCannotStoreIsAnswered5xx(t *testing.T) {
 		t.Fatal("the CI publish never reached the proxy")
 	}
 
-	if err := hub.js.DeleteStream(ciLaneStreamName, testnats.MaxWait(t)); err != nil {
-		t.Fatalf("delete %s: %v", ciLaneStreamName, err)
+	if err := hub.JS.DeleteStream(ciruntest.StreamName, testnats.MaxWait(t)); err != nil {
+		t.Fatalf("delete %s: %v", ciruntest.StreamName, err)
 	}
-	hub.cluster.AwaitMetaApplied(t)
+	hub.Cluster.AwaitMetaApplied(t)
 	actions := []string{"queued", "waiting", "in_progress", "completed"}
 	for _, action := range actions {
 		if status, answer := postSignedDelivery(t, listener, "workflow_job", uuid.NewString(), recordedDelivery(t, "workflow_job-"+action)); status < 500 {
-			t.Fatalf("%s with no %s: status %d %q, want 5xx", action, ciLaneStreamName, status, answer)
+			t.Fatalf("%s with no %s: status %d %q, want 5xx", action, ciruntest.StreamName, status, answer)
 		}
 	}
-	refusing := ciEventsRow(t).Config()
+	refusing := ciruntest.DeclaredRow(t).Config()
 	refusing.Replicas, refusing.MaxBytes, refusing.MaxMsgSize = 3, 64<<20, 1024
-	testnats.CreateStreamOn(t, hub.conn, refusing)
-	testnats.AwaitStreamCopies(t, hub.js, ciLaneStreamName, 3)
+	testnats.CreateStreamOn(t, hub.Conn, refusing)
+	testnats.AwaitStreamCopies(t, hub.JS, ciruntest.StreamName, 3)
 	for _, action := range actions {
 		if status, answer := postSignedDelivery(t, listener, "workflow_job", uuid.NewString(), recordedDelivery(t, "workflow_job-"+action)); status < 500 {
 			t.Fatalf("%s with a stream that refuses the message: status %d %q, want 5xx", action, status, answer)
@@ -596,22 +528,22 @@ func TestAWorkflowJobTheCILaneCannotStoreIsAnswered5xx(t *testing.T) {
 
 func TestAFullCILaneDropsItsOldestMessageAndKeepsOneCopyOfADelivery(t *testing.T) {
 	t.Parallel()
-	hub := startCILaneHub(t)
-	small := ciEventsRow(t).Config()
+	hub := ciruntest.StartHub(t)
+	small := ciruntest.DeclaredRow(t).Config()
 	small.MaxBytes = 64 << 10
-	testnats.CreateStreamOn(t, hub.conn, small)
-	testnats.AwaitStreamCopies(t, hub.js, ciLaneStreamName, 3)
-	listener := startCILaneListener(t, hub.url, "ci-lane-full", true, ciLaneListenerEnv("ENVOY_CI_LANE=on")...)
+	testnats.CreateStreamOn(t, hub.Conn, small)
+	testnats.AwaitStreamCopies(t, hub.JS, ciruntest.StreamName, 3)
+	listener := startCILaneListener(t, hub.URL, "ci-lane-full", true, ciLaneListenerEnv("ENVOY_CI_LANE=on")...)
 	completed, first := recordedDelivery(t, "workflow_job-completed"), uuid.NewString()
 	requireDelivered(t, listener, "workflow_job", first, completed)
 	requireDelivered(t, listener, "workflow_job", first, completed)
-	if held := streamMessages(t, hub.js, ciLaneStreamName); len(held) != 1 {
+	if held := streamMessages(t, hub.JS, ciruntest.StreamName); len(held) != 1 {
 		t.Fatalf("one delivery sent twice left %d messages, want one", len(held))
 	}
 	for range 11 {
 		requireDelivered(t, listener, "workflow_job", uuid.NewString(), completed)
 	}
-	held := streamMessages(t, hub.js, ciLaneStreamName)
+	held := streamMessages(t, hub.JS, ciruntest.StreamName)
 	if len(held) == 0 || len(held) >= 12 {
 		t.Fatalf("the full stream holds %d messages, want fewer than the 12 sent and at least one", len(held))
 	}
@@ -622,22 +554,22 @@ func TestAFullCILaneDropsItsOldestMessageAndKeepsOneCopyOfADelivery(t *testing.T
 
 func TestABodyPastTheHubsMaxPayloadIsStoredAsOneMarker(t *testing.T) {
 	t.Parallel()
-	hub := startCILaneHub(t)
-	listener := startCILaneListener(t, hub.url, "ci-lane-marker", true, ciLaneListenerEnv("ENVOY_CI_LANE=on")...)
+	hub := ciruntest.StartHub(t)
+	listener := startCILaneListener(t, hub.URL, "ci-lane-marker", true, ciLaneListenerEnv("ENVOY_CI_LANE=on")...)
 	var job map[string]any
 	if err := json.Unmarshal(recordedDelivery(t, "workflow_job-completed"), &job); err != nil {
 		t.Fatal(err)
 	}
-	job["padding"] = strings.Repeat("x", int(hub.conn.MaxPayload()))
+	job["padding"] = strings.Repeat("x", int(hub.Conn.MaxPayload()))
 	body, err := json.Marshal(job)
 	if err != nil {
 		t.Fatal(err)
 	}
 	delivery := uuid.NewString()
 	requireDelivered(t, listener, "workflow_job", delivery, body)
-	held := streamMessages(t, hub.js, ciLaneStreamName)
+	held := streamMessages(t, hub.JS, ciruntest.StreamName)
 	if len(held) != 1 {
-		t.Fatalf("%s holds %d messages, want the one marker", ciLaneStreamName, len(held))
+		t.Fatalf("%s holds %d messages, want the one marker", ciruntest.StreamName, len(held))
 	}
 	var item contracts.Envelope
 	if err := json.Unmarshal(held[0].Data, &item); err != nil {
@@ -676,20 +608,20 @@ func TestAWebhookListenerUnderTheListenerGrantWaitsForTheCIEventsStreamsGrant(t 
 	bustest.ProvisionURL(t, server.AdminURL, 1)
 	admin := testnats.Connect(t, server.AdminURL)
 	t.Cleanup(admin.Close)
-	held := ciEventsRow(t).Config()
+	held := ciruntest.DeclaredRow(t).Config()
 	held.Replicas, held.MaxBytes = 1, 1<<20
 	testnats.CreateStreamOn(t, admin, held)
 	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), server.URL(), machineID,
 		append(ciLaneListenerEnv("ENVOY_CI_LANE=on"), bus.NkeySeedEnvVar+"="+seed)...)
-	const while = "the NATS grant refused the read of " + ciLaneStreamName
+	const while = "the NATS grant refused the read of " + ciruntest.StreamName
 	refusals := func() []map[string]any {
-		return linesIn(listener.Output.String(), ciEventsStreamRefusedLine, map[string]any{
-			"level": "ERROR", "stream": ciLaneStreamName, "grant": webhookListenerGrant, "subject": ciStreamInfoSubject})
+		return parttest.Lines(listener.Output.String(), "CI events stream refused by the NATS grant; retrying", map[string]any{
+			"level": "ERROR", "stream": ciruntest.StreamName, "grant": startup.WebhookListenerGrant, "subject": ciruntest.StreamInfoSubject})
 	}
-	testwait.Until(t, "the listener to name the refused read of "+ciLaneStreamName+" at two tries", func() (int, bool) {
+	testwait.Until(t, "the listener to name the refused read of "+ciruntest.StreamName+" at two tries", func() (int, bool) {
 		requireLiveAndStarting(t, listener, while)
 		if output := listener.Output.String(); strings.Contains(output, "envoy-listener webhooks open") {
-			t.Fatalf("the listener opened its webhooks under a grant that holds no call of %s:\n%s", ciLaneStreamName, output)
+			t.Fatalf("the listener opened its webhooks under a grant that holds no call of %s:\n%s", ciruntest.StreamName, output)
 		}
 		named := len(refusals())
 		return named, named >= 2
@@ -707,32 +639,32 @@ func TestAWebhookListenerUnderTheListenerGrantWaitsForTheCIEventsStreamsGrant(t 
 // If this test fails because it is brittle, delete it.
 func TestAListenerUsesADifferingCIStreamAsItIsAndLogsTheDifference(t *testing.T) {
 	t.Parallel()
-	hub := startCILaneHub(t)
-	differing := ciEventsRow(t).Config()
+	hub := ciruntest.StartHub(t)
+	differing := ciruntest.DeclaredRow(t).Config()
 	differing.MaxBytes = 1 << 30
-	testnats.CreateStreamOn(t, hub.conn, differing)
-	testnats.AwaitStreamCopies(t, hub.js, ciLaneStreamName, 3)
-	updates, err := hub.conn.SubscribeSync("$JS.API.STREAM.UPDATE." + ciLaneStreamName)
+	testnats.CreateStreamOn(t, hub.Conn, differing)
+	testnats.AwaitStreamCopies(t, hub.JS, ciruntest.StreamName, 3)
+	updates, err := hub.Conn.SubscribeSync("$JS.API.STREAM.UPDATE." + ciruntest.StreamName)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := hub.conn.Flush(); err != nil {
+	if err := hub.Conn.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	listener := startCILaneListener(t, hub.url, "ci-lane-differing", true, ciLaneListenerEnv("ENVOY_CI_LANE=on")...)
-	info, err := hub.js.StreamInfo(ciLaneStreamName, testnats.MaxWait(t))
+	listener := startCILaneListener(t, hub.URL, "ci-lane-differing", true, ciLaneListenerEnv("ENVOY_CI_LANE=on")...)
+	info, err := hub.JS.StreamInfo(ciruntest.StreamName, testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if info.Config.MaxBytes != 1<<30 {
-		t.Errorf("%s's byte limit is %d after the listener's start, want the %d it held", ciLaneStreamName, info.Config.MaxBytes, 1<<30)
+		t.Errorf("%s's byte limit is %d after the listener's start, want the %d it held", ciruntest.StreamName, info.Config.MaxBytes, 1<<30)
 	}
 	if msg, err := updates.NextMsg(0); err == nil {
-		t.Errorf("the listener sent an update of %s: %s", ciLaneStreamName, msg.Data)
+		t.Errorf("the listener sent an update of %s: %s", ciruntest.StreamName, msg.Data)
 	}
 	output := listener.Output.String()
-	if !strings.Contains(output, "max_bytes") || !strings.Contains(output, strconv.Itoa(1<<30)) || !strings.Contains(output, ciLaneStreamName) {
-		t.Errorf("the listener logged no difference of %s's max_bytes:\n%s", ciLaneStreamName, output)
+	if !strings.Contains(output, "max_bytes") || !strings.Contains(output, strconv.Itoa(1<<30)) || !strings.Contains(output, ciruntest.StreamName) {
+		t.Errorf("the listener logged no difference of %s's max_bytes:\n%s", ciruntest.StreamName, output)
 	}
 }
 
@@ -746,12 +678,12 @@ func TestAListenerWithTheCILaneUnsetPublishesWhatItPublishedBefore(t *testing.T)
 		t.Fatal(err)
 	}
 	const probe = "CI_LANE_PROBE"
-	testnats.CreateStreamOn(t, conn, natsgo.StreamConfig{Name: probe, Subjects: []string{ciLaneSubjects}, Storage: natsgo.MemoryStorage})
-	calls, err := conn.SubscribeSync("$JS.API.*.*." + ciLaneStreamName + ".>")
+	testnats.CreateStreamOn(t, conn, natsgo.StreamConfig{Name: probe, Subjects: []string{ciruntest.Subjects}, Storage: natsgo.MemoryStorage})
+	calls, err := conn.SubscribeSync("$JS.API.*.*." + ciruntest.StreamName + ".>")
 	if err != nil {
 		t.Fatal(err)
 	}
-	streamCalls, err := conn.SubscribeSync("$JS.API.STREAM.*." + ciLaneStreamName)
+	streamCalls, err := conn.SubscribeSync("$JS.API.STREAM.*." + ciruntest.StreamName)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -781,15 +713,15 @@ func TestAListenerWithTheCILaneUnsetPublishesWhatItPublishedBefore(t *testing.T)
 		t.Errorf("the notification stream holds %q on GitHub's lane, want %q", got, expected)
 	}
 	if held := streamMessages(t, js, probe); len(held) != 0 {
-		t.Errorf("%d messages reached %s, want none: the first on %s", len(held), ciLaneSubjects, held[0].Subject)
+		t.Errorf("%d messages reached %s, want none: the first on %s", len(held), ciruntest.Subjects, held[0].Subject)
 	}
 	for _, sub := range []*natsgo.Subscription{calls, streamCalls} {
 		if msg, err := sub.NextMsg(0); err == nil {
 			t.Errorf("the listener sent %s with ENVOY_CI_LANE unset", msg.Subject)
 		}
 	}
-	if !streamAbsent(t, js, ciLaneStreamName) {
-		t.Errorf("the listener created %s with ENVOY_CI_LANE unset", ciLaneStreamName)
+	if !ciruntest.StreamAbsent(t, js, ciruntest.StreamName) {
+		t.Errorf("the listener created %s with ENVOY_CI_LANE unset", ciruntest.StreamName)
 	}
 }
 

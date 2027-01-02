@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
+	"github.com/sjawhar/envoy/internal/listener/startup"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
@@ -27,7 +29,7 @@ import (
 // record.
 func TestTheGitHubRouteRecordsAStatusOnlyOfTheMergeWindowAppsWebhook(t *testing.T) {
 	t.Parallel()
-	client := setupPublishTestClient(t)
+	client := parttest.Client(t)
 	ctx := testwait.Context(t)
 	ciStore, err := cistore.Open(ctx, client.Conn, logging.New("test"), cistore.WithReplicas(1), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
@@ -40,10 +42,10 @@ func TestTheGitHubRouteRecordsAStatusOnlyOfTheMergeWindowAppsWebhook(t *testing.
 		sha   = "5a75e5a75e5a75e5a75e5a75e5a75e5a75e5a75e"
 	)
 	hooks := webhookRoutes(&webhook.WebhookConfig{
-		GitHub:     &webhook.GitHubWebhook{Secret: webhookSecret, MentionTrigger: "@legion", MergeWindowAppID: app},
+		GitHub:     &webhook.GitHubWebhook{Secret: parttest.WebhookSecret, MentionTrigger: "@legion", MergeWindowAppID: app},
 		BodyBudget: bodybudget.DefaultBodyBudget,
 	}, nil, nil, nil)
-	gate := newStartingGate("webhook", logging.New("test"))
+	gate := startup.NewGate("webhook", logging.New("test"))
 	openWebhooks(gate, hooks, client, nil, ciStore, nil, nil, nil)
 
 	key := cistore.Key(owner, "widgets", "7", sha)
@@ -73,7 +75,7 @@ func TestTheGitHubRouteRecordsAStatusOnlyOfTheMergeWindowAppsWebhook(t *testing.
 	}
 	post := func(t *testing.T, delivery, target string, id int, state, at string) {
 		t.Helper()
-		req := githubDelivery("status", delivery, fmt.Sprintf(`{
+		req := parttest.GitHubDelivery("status", delivery, fmt.Sprintf(`{
 			"id": %d, "sha": %q, "context": "ci/preview", "state": %q, "created_at": %q,
 			"target_url": "https://ci.example.com/%d", "branches": [{"name": "feature", "commit": {"sha": %q}}],
 			"sender": {"login": "preview-bot[bot]", "id": 41, "type": "Bot"},

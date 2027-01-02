@@ -28,6 +28,11 @@ import (
 	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/listener/answer"
+	"github.com/sjawhar/envoy/internal/listener/callers"
+	"github.com/sjawhar/envoy/internal/listener/checkwait"
+	"github.com/sjawhar/envoy/internal/listener/cirun"
+	"github.com/sjawhar/envoy/internal/listener/legionregistry"
+	"github.com/sjawhar/envoy/internal/listener/startup"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -50,11 +55,10 @@ type listenerDeps struct {
 	clock             clock.Clock
 	ciStore           *cistore.Store
 	caches            []listenerCache
-	legionAgents      *legionAgentRegistry
-	legionKeyPolicy   legionKeyPolicy
+	legionAgents      *legionregistry.Registry
+	legionKeyPolicy   callers.LegionKeyPolicy
 	checkWaitShutdown context.Context
 	programCalls      *programcalls.Front
-	checkWaitLimits   *checkWaitLimits
 }
 
 func (d *listenerDeps) clk() clock.Clock {
@@ -136,20 +140,24 @@ func newHTTPServer(handler http.Handler, readTimeout time.Duration) *http.Server
 
 const listenerIdleTimeout = 650 * time.Second
 
-func openWebhooks(gate *startingGate, hooks []webhookRoute, publisher webhook.Publisher, lane webhook.CILane, ciStore *cistore.Store, mergeState webhook.MergeStateObserver, followers func(context.Context, string) (bool, error), guard *webhook.RepeatGuard, copyOpts ...webhook.GitHubOption) {
+func openWebhooks(gate *startup.Gate, hooks []webhookRoute, publisher webhook.Publisher, lane webhook.CILane, ciStore *cistore.Store, mergeState webhook.MergeStateObserver, followers func(context.Context, string) (bool, error), guard *webhook.RepeatGuard, copyOpts ...webhook.GitHubOption) {
 	routes := answer.Routes{Mux: http.NewServeMux()}
 	for _, hook := range hooks {
 		routes.Handle(hook.path, hook.handler(publisher, lane, ciStore, mergeState, followers, guard, copyOpts...))
 	}
-	gate.open(routes.Mux)
+	gate.Open(routes.Mux)
 }
 
-func openV1Routes(gate *startingGate, ready *listenerDeps, served *atomic.Pointer[listenerDeps], logger *logging.Logger, listeningAt time.Time) {
+func openV1Routes(gate *startup.Gate, ready *listenerDeps, served *atomic.Pointer[listenerDeps], logger *logging.Logger, listeningAt time.Time) {
 	routes := http.NewServeMux()
 	registerV1Routes(routes, ready, logger)
-	gate.open(routes)
+	gate.Open(routes)
 	served.Store(ready)
 	logger.Info("envoy-listener /v1 open", slog.Int64("since_listening_ms", time.Since(listeningAt).Milliseconds()))
+}
+
+func v1API(auth callers.Auth, gate *startup.Gate, old *oldPrograms) http.Handler {
+	return answer.CheckRefusalCodes(old.ahead(programcalls.RecordRefusals(auth.Logger, gate.Ahead(callers.Admit(auth, gate)))))
 }
 
 func registerV1Routes(mux *http.ServeMux, d *listenerDeps, logger *logging.Logger) {
@@ -157,10 +165,8 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, logger *logging.Logge
 	if d.programCalls != nil {
 		d.programCalls.Register(v1)
 	}
-	v1.HandleFunc("PUT /v1/legion/agents", legionAgentsHandler(d, logger))
-	v1.HandleFunc("PUT /v1/legion/agents/sessions/", legionAgentSessionHandler(d, logger))
-	v1.HandleFunc("PUT /v1/legion/projects/", legionProjectHandler(d, logger))
-	v1.HandleFunc("GET "+listenerwire.CheckWaitPath, checkWaitHandler(d, logger, currentCheckWait(d.client)))
+	d.legionAgents.Register(v1, d.legionKeyPolicy, logger)
+	v1.HandleFunc("GET "+listenerwire.CheckWaitPath, checkwait.New(checkwait.Config{Client: d.client, Logger: logger, Stopping: d.checkWaitShutdown}))
 	for _, pattern := range []string{"/v1", "/v1/"} {
 		v1.HandleFunc(pattern, func(w http.ResponseWriter, _ *http.Request) {
 			answer.Error(w, http.StatusNotFound, "not found")
@@ -239,6 +245,52 @@ var ciSummaryTickBuild string
 
 var listenerCISummaryTick = listenerBuildDuration("ciSummaryTickBuild", ciSummaryTickBuild, ciSummaryTick)
 
+var (
+	discoveryRetrySpacingBuild string
+	discoveryRetryFirstBuild   string
+)
+
+var identityGiveUpBuild string
+
+func listenerIdentityWaitArm(value string) oidc.WaitArm {
+	if value == "" {
+		return nil
+	}
+	giveUp, err := clock.ParseDeadline(value)
+	if err != nil {
+		panic("main.identityGiveUpBuild: " + err.Error())
+	}
+	return func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+		return giveUp.WithTimeout(clock.Real(), ctx, bound)
+	}
+}
+
+var listenerDiscoveryOptions = func() []oidc.LazyOption {
+	options := []oidc.LazyOption{
+		oidc.WithDiscoveryRetrySpacing(listenerBuildDuration("discoveryRetrySpacingBuild", discoveryRetrySpacingBuild, 0)),
+		oidc.WithDiscoveryRetryFirst(listenerBuildDuration("discoveryRetryFirstBuild", discoveryRetryFirstBuild, 0)),
+	}
+	if arm := listenerIdentityWaitArm(identityGiveUpBuild); arm != nil {
+		options = append(options, oidc.WithWaitArm(arm))
+	}
+	return options
+}()
+
+var brokerTokenGiveUpBuild string
+
+func listenerDeadlineWaitArm(name, value string) func(context.Context, time.Duration) (context.Context, context.CancelFunc) {
+	if value == "" {
+		return nil
+	}
+	giveUp, err := clock.ParseDeadline(value)
+	if err != nil {
+		panic("main." + name + ": " + err.Error())
+	}
+	return func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+		return giveUp.WithTimeout(clock.Real(), ctx, bound)
+	}
+}
+
 func listenerBuildDuration(name, value string, fallback time.Duration) time.Duration {
 	if value == "" {
 		return fallback
@@ -276,7 +328,7 @@ func main() {
 		fatalListener(err)
 	}
 	logger := logging.New(cfg.MachineID, logging.WithInstance(instance))
-	legionKeys, err := legionKeyPolicyFrom(os.Getenv)
+	legionKeys, err := callers.LegionKeyPolicyFrom(os.Getenv)
 	if err != nil {
 		fatalListener(err)
 	}
@@ -285,7 +337,9 @@ func main() {
 	if err != nil {
 		fatalListener(err)
 	}
-	auth, err := listenerAuth(cfg, logger)
+	auth, err := callers.ReadAuth(os.Getenv, cfg, callers.Options{
+		Discovery: listenerDiscoveryOptions, BrokerWait: listenerDeadlineWaitArm("brokerTokenGiveUpBuild", brokerTokenGiveUpBuild),
+	}, logger)
 	if err != nil {
 		fatalListener(err)
 	}
@@ -293,9 +347,9 @@ func main() {
 	if err != nil {
 		fatalListener(err)
 	}
-	if besideDispatch && auth.brokers != nil {
+	if besideDispatch && auth.Brokers != nil {
 		fatalListener(fmt.Sprintf("%s=true with %s set: the listener holds no broker token to the private projects, so it may take none",
-			bus.NoSessionConsumerGrantEnvVar, EnvBrokerURL))
+			bus.NoSessionConsumerGrantEnvVar, callers.EnvBrokerURL))
 	}
 	webhooks, err := webhook.LoadWebhookConfig()
 	if err != nil {
@@ -331,38 +385,38 @@ func main() {
 	met := metrics.New()
 	startSample := []metrics.GaugeSample{{Labels: [][2]string{{"machine", cfg.MachineID}}, Value: processStart.Unix()}}
 	met.NewGaugeSetFunc(startTimeMetric, "When this listener process started, in Unix seconds, under its machine: every counter on this page counts from that moment", func() []metrics.GaugeSample { return startSample })
-	auth.brokers.registerMetrics(met)
+	auth.Brokers.RegisterMetrics(met)
 	missing := &missingBuckets{}
 	met.NewGaugeFunc("envoy_kv_buckets_missing", "Operator-managed KV buckets the listener last found missing", func() int64 { return int64(missing.count()) })
-	registerIssuerGauge(met, auth)
-	auth.requests = newListenerRequests(met)
-	auth.proxyRefusals = newProxyRefusals(met)
-	auth.directRefusals = newDirectRefusals(met)
+	auth.RegisterMetrics(met)
 	endpointSeries := newDispatchEndpointSeries(met)
 
-	start := newNATSStart(listenerCredentialWait)
 	unreadableSubjects := bus.RegisterUnreadableSubjects(met)
-	start.extra = append(listenerConnectOptions(cfg, instance), bus.WithUnreadableSubjects(unreadableSubjects, "listener"))
+	start := startup.New(startup.Config{
+		Logger: logger, Replicas: cfg.NATSReplicas, CredentialWait: listenerCredentialWait, RequestWait: storeRequestWait(),
+		Options:   append(listenerConnectOptions(cfg, instance), bus.WithUnreadableSubjects(unreadableSubjects, "listener")),
+		LookupEnv: os.LookupEnv, Clock: clock.Real(), Exit: exitListener, Fatal: fatalListener,
+	})
 
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", met.Handler())
 	var endpoints atomic.Pointer[dispatchEndpoints]
 	registerProbeRoutes(mux, &deps, missing, start, func(health *listenerwire.Health) {
-		issuerHealthFields(auth, health)
+		callers.IssuerHealth(auth, health)
 		if dispatchEndpointsOn {
 			serves := endpoints.Load().serves()
 			health.DispatchEndpoints = &serves
 		}
 	})
-	webhookGate, v1Gate := newStartingGate("webhook", logger), newStartingGate("v1", logger)
+	webhookGate, v1Gate := startup.NewGate("webhook", logger), startup.NewGate("v1", logger)
 	hooks := webhookRoutes(webhooks,
 		met.NewCounter(webhookBodyRefusedMetric, "Webhook deliveries answered 503 because their body found no room in the listener's webhook body budget within the route's room wait, by route path"),
-		met.NewCounter(webhookCILaneMetric, "GitHub workflow_job and workflow_run deliveries the webhook route took with ENVOY_CI_LANE on, by event, action and result: stored, duplicate or marker (stored on ENVOY_CI_EVENTS, answered 2xx), refused (a delivery id that is no GUID, answered 422), in_process (an earlier publish of the delivery stores it, answered 503) or failed (the stream confirmed no copy, answered 503; after a lost acknowledgement it may hold one)"),
+		met.NewCounter(cirun.LaneMetric, "GitHub workflow_job and workflow_run deliveries the webhook route took with ENVOY_CI_LANE on, by event, action and result: stored, duplicate or marker (stored on ENVOY_CI_EVENTS, answered 2xx), refused (a delivery id that is no GUID, answered 422), in_process (an earlier publish of the delivery stores it, answered 503) or failed (the stream confirmed no copy, answered 503; after a lost acknowledgement it may hold one)"),
 		met.NewHistogram("envoy_github_ci_copy_stored_bytes", "File-store size in bytes of newly acknowledged CI copies and oversize markers, by family and kind.", []float64{512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576}))
 	for _, hook := range hooks {
 		mux.Handle(hook.path, answer.CheckRefusalCodes(webhookGate))
 	}
-	auth.route = v1Gate.route
+	auth.Route = v1Gate.Route
 	v1Handler := v1API(auth, v1Gate, newOldPrograms(met, logger))
 	mux.Handle("/v1", v1Handler)
 	mux.Handle("/v1/", v1Handler)
@@ -390,8 +444,12 @@ func main() {
 		exitListener(1)
 	})
 	starting := context.Background()
-	client := connectListener(cfg, logger, start)
-	openSpentProofBucket(starting, client, logger, auth.brokers, cfg.NATSReplicas, len(auth.trustedProxies) > 0)
+	client := startup.Run(start.ConnectStep(), func() (*bus.Client, error) {
+		return bus.ConnectOwningStream(cfg.NATSURLs, start.ConnectOptions()...)
+	})
+	proofsConn := start.OpenSpentProofs(client, func(conn *nats.Conn) error {
+		return auth.OpenSpentProofs(starting, conn, cfg.NATSReplicas, storeRequestWait())
+	})
 	copied := listenerCopiedBuckets(webhooks.GitHub != nil)
 	awaitBuckets := func() error { return awaitCopiedBuckets(starting, logger, client.JS, copied, missing) }
 	if err := awaitBuckets(); err != nil {
@@ -424,19 +482,19 @@ func main() {
 	var ciStore *cistore.Store
 	if github := webhooks.GitHub; github != nil {
 		describeGitHubWebhook(github, logger)
-		ciStore = openCIStore(starting, client, github, cfg.NATSReplicas, awaitBuckets, logger)
+		ciStore = openCIStore(starting, start, client, github, cfg.NATSReplicas, awaitBuckets, logger)
 		mergeState := newMergeStateReadiness(intake.enabled())
 		var copies []webhook.GitHubOption
 		var followers func(context.Context, string) (bool, error)
 		if github.CICopies {
-			stale := met.NewCounter(ciCopyStaleEpochMetric, "Reads of the ENVOY_CI_COPIES epoch answered with the epoch of a stream that a newer one had replaced before the read was sent (a server that still holds the deleted stream answered as its leader); see the deploy README, Recreating ENVOY_CI_COPIES")
+			stale := met.NewCounter(cirun.StaleEpochMetric, "Reads of the ENVOY_CI_COPIES epoch answered with the epoch of a stream that a newer one had replaced before the read was sent (a server that still holds the deleted stream answered as its leader); see the deploy README, Recreating ENVOY_CI_COPIES")
 			stale.Declare()
-			epoch := openCICopyEpoch(starting, client, logger, stale)
+			epoch := cirun.OpenCopyEpoch(starting, cirun.CopyEpochConfig{Start: start, Client: client, Logger: logger, Stale: stale, RequestWait: storeRequestWait()})
 			copies, followers = append(copies, webhook.WithCICopies(true, epoch.Load, epoch.Read)), follows.Followed
 		}
 		openWebhooks(webhookGate, hooks, publisher, openCILane(starting, client, github, logger), ciStore, mergeState, followers, repeats, copies...)
 		loops = append(loops,
-			startCIRepairs(passes, client, ciStore, github.VerdictAppID, logger.Slog()),
+			cirun.StartRepairs(passes, client, ciStore, github.VerdictAppID, logger.Slog()),
 			cistore.StartSummaryLoop(passes, ciStore, publisher, envconf.Duration(logger.Slog(), os.LookupEnv, "ENVOY_CI_DEBOUNCE", 5*time.Second), listenerCISummaryTick,
 				met.NewGauge("envoy_ci_legacy_records_held", "CI records a head-gated listener left unsettled that the summary loop's last pass held back"), logger),
 		)
@@ -450,11 +508,13 @@ func main() {
 	moves, stopMoves := context.WithCancel(context.Background())
 	client.AddDrainHook(func(context.Context) { stopMoves() })
 	agentsConn := client.Connection()
-	legionAgents := openLegionAgentRegistry(agentsConn, logger, legionagents.WithReplicas(cfg.NATSReplicas), legionagents.WithLogger(logger.Slog()),
+	legionAgents := legionregistry.Open(agentsConn, logger, legionagents.WithReplicas(cfg.NATSReplicas), legionagents.WithLogger(logger.Slog()),
 		legionagents.WithOpenWait(storeRequestWait()), legionagents.WithReadWait(storeRequestWait()))
-	hookOpenedStore(moves, client, logger, "legion agent registry", agentsConn, legionAgents.reconnect)
-	client.AddDrainHook(legionAgents.close)
-	auth.brokers.follow(moves, client, logger)
+	startup.FollowOpenedStore(moves, client, logger, "legion agent registry", agentsConn, legionAgents.Reconnect)
+	client.AddDrainHook(legionAgents.Close)
+	if auth.Brokers != nil {
+		startup.FollowOpenedStore(moves, client, logger, "spent-proof bucket", proofsConn, auth.Brokers.Reconnect)
+	}
 
 	caches := listenerCaches(ciStore, missing)
 	hookListenerKVWatchers(client, caches)
@@ -509,6 +569,8 @@ func main() {
 	shutdownListener(logger, parts)
 }
 
+const listenerCredentialWait = 180 * time.Second
+
 const firstReadsWait = 30 * time.Second
 
 func awaitFirstReads(ctx context.Context, clk clock.Clock, calls interface {
@@ -550,64 +612,6 @@ func listenSockets(cfg config.Service, logger *logging.Logger) (primary, proxied
 	return primary, proxied, nil
 }
 
-func listenerAuth(cfg config.Service, logger *logging.Logger) (listenerAPIAuth, error) {
-	none := listenerAPIAuth{}
-	oidcIssuer, oidcAudience, err := resolveListenerOIDCConfig(os.Getenv)
-	if err != nil {
-		return none, err
-	}
-	oidcAccounts, err := resolveListenerOIDCAccounts(os.Getenv, oidcIssuer)
-	if err != nil {
-		return none, err
-	}
-	googleAudience, googleAccounts, err := resolveListenerGoogleConfig(os.Getenv)
-	if err != nil {
-		return none, err
-	}
-	dispatchPrincipal, err := resolveListenerDispatchPrincipal(os.Getenv, oidcIssuer, oidcAccounts, googleAccounts)
-	if err != nil {
-		return none, err
-	}
-	brokerConfig, err := resolveListenerBrokerConfig(os.Getenv)
-	if err != nil {
-		return none, err
-	}
-	trustedProxies, err := parseTrustedProxyRanges(os.Getenv(trustedProxyRangesEnvVar))
-	if err != nil {
-		return none, err
-	}
-	auth := listenerAPIAuth{
-		token:          os.Getenv("ENVOY_API_TOKEN"),
-		accounts:       oidcAccounts,
-		brokers:        newBrokerTokens(brokerConfig),
-		trustedProxies: trustedProxies,
-		allowedHosts:   cfg.AllowedHosts,
-		logger:         logger,
-	}
-	if auth.brokers != nil {
-		auth.brokers.logger = logger.Slog()
-	}
-	if oidcIssuer != "" {
-		auth.verifier = oidc.NewLazyVerifier(oidcIssuer, oidcAudience, listenerDiscoveryOptions...)
-		go auth.verifier.Run(context.Background())
-	}
-	if googleAudience != "" {
-		verifier := oidc.NewLazyVerifier(oidc.GoogleIssuer, googleAudience, listenerDiscoveryOptions...)
-		go verifier.Run(context.Background())
-		auth.google = &googleIdentities{audience: googleAudience, verifier: verifier, accounts: googleAccounts}
-	}
-	allowUnauthenticated := os.Getenv("ENVOY_API_ALLOW_UNAUTHENTICATED")
-	auth.brokerRequired = listenerRequiresBrokerToken(cfg, auth, allowUnauthenticated)
-	if err := validateListenerAPIAuth(cfg, auth, allowUnauthenticated); err != nil {
-		return none, err
-	}
-	logger.Info("listener API auth: " + describeListenerAPIAuth(auth, oidcIssuer))
-	logger.Info("listener API hosts: " + describeListenerAPIHosts(auth))
-	logger.Info("listener API forwarding proxies: " + describeForwardingProxies(auth))
-	logger.Info("listener role marks: " + describeListenerDispatchPrincipal(dispatchPrincipal))
-	return auth, nil
-}
-
 func describeGitHubWebhook(github *webhook.GitHubWebhook, logger *logging.Logger) {
 	if app := github.MergeWindowAppID; app != "" {
 		logger.Info(webhook.MergeWindowAppEnvVar+" set: a merge-window check run of this App is the merge window's own, and takes no claim away from a head", slog.String("app_id", app))
@@ -638,13 +642,13 @@ func describeGitHubWebhook(github *webhook.GitHubWebhook, logger *logging.Logger
 	}
 }
 
-func openCIStore(ctx context.Context, client *bus.Client, github *webhook.GitHubWebhook, replicas int, awaitBuckets func() error, logger *logging.Logger) *cistore.Store {
+func openCIStore(ctx context.Context, start *startup.Start, client *bus.Client, github *webhook.GitHubWebhook, replicas int, awaitBuckets func() error, logger *logging.Logger) *cistore.Store {
 	verify, err := ciVerifySetting(os.Getenv(ciVerifyEnv))
 	if err != nil {
 		fatalListener(err)
 	}
 	logger.Info("listener CI settlement guard on", slog.Bool("verify_via_dispatch", verify))
-	return openStartStore(client, logger, "CI store", []string{bus.CIStateBucket}, replicas, func(conn *nats.Conn) (*cistore.Store, error) {
+	return startup.OpenStore(start, client, "CI store", []string{bus.CIStateBucket}, func(conn *nats.Conn) (*cistore.Store, error) {
 		return openExisting(awaitBuckets, func() (*cistore.Store, error) {
 			return cistore.Open(ctx, conn, logger, cistore.WithReplicas(replicas), cistore.WithTTL(bus.CIStateBucketMaxAge),
 				cistore.WithVerify(verify), cistore.WithMergeWindowApp(github.MergeWindowAppID), cistore.WithMergeBotApp(github.MergeBotAppID),
@@ -663,11 +667,11 @@ func openCILane(ctx context.Context, client *bus.Client, github *webhook.GitHubW
 		client.Connection().Close()
 		exitListener(1)
 	}
-	row, declared := ciLaneRow()
+	row, declared := cirun.LaneRow()
 	if !declared {
 		failed("the CI events stream has no settings", errors.New("the topology table declares no "+topology.CIEventsStream+" stream"))
 	}
-	if err := openCIEventsStream(ctx, client.APIRequester(), client.StreamsOperatorMade(), row, logger); err != nil {
+	if err := cirun.OpenEventsStream(ctx, client.APIRequester(), client.StreamsOperatorMade(), row, logger); err != nil {
 		failed("the CI events stream cannot be read or made", err)
 	}
 	logger.Info(webhook.CILaneEnvVar+"=on: each workflow_job and workflow_run delivery is stored on "+topology.CIEventsStream, slog.String("stream", topology.CIEventsStream))

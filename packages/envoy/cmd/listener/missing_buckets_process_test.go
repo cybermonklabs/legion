@@ -172,7 +172,7 @@ func TestACopiedBucketDeletedUnderARunningListenerStaysMissing(t *testing.T) {
 		}
 	}
 	requireRefusedRead := func(pass int, deadline time.Duration) {
-		refused, refusedDeadline := probeRestart(t, probes, restarted.port, time.Now().Add(5*time.Second), http.MethodGet, "/v1/sessions", "")
+		refused, refusedDeadline := probeRestart(t, probes, restarted.port, time.Now().Add(5*time.Second), http.MethodGet, "/v1/registry/ses_x", "")
 		if refused.err != nil || refused.code != http.StatusServiceUnavailable || !strings.Contains(refused.body, `"service_starting"`) {
 			t.Fatalf("a /v1 request while the start waits on the bucket = %s, want 503 service_starting", refused)
 		}

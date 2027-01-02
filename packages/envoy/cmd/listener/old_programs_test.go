@@ -7,6 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/listener/callers"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
+	"github.com/sjawhar/envoy/internal/listener/startup"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -19,8 +22,8 @@ func TestAProgramTooOldToReceiveMessagesIsToldWhatToInstallWhateverTheListenersS
 	met := metrics.New()
 	var logs logtest.Buffer
 	logger := logging.NewWithWriter("test-machine", &logs)
-	gate := newStartingGate("v1", logger)
-	handler := v1API(listenerAPIAuth{token: listenerTestToken, logger: logger}, gate, newOldPrograms(met, logger))
+	gate := startup.NewGate("v1", logger)
+	handler := v1API(callers.Auth{Token: listenerTestToken, Logger: logger}, gate, newOldPrograms(met, logger))
 	ask := func(method, path, bearer string) (int, listenerwire.APIError) {
 		t.Helper()
 		request := httptest.NewRequest(method, path, strings.NewReader(`{"session_id":"ses_old_program","topics":[]}`))
@@ -46,7 +49,7 @@ func TestAProgramTooOldToReceiveMessagesIsToldWhatToInstallWhateverTheListenersS
 		if code != http.StatusConflict || body.Code != refusal.PathTooOld.String() || !strings.Contains(body.Error, nativeRelease) {
 			t.Fatalf("an old program's registration at a listener %s = %d %+v, want 409 %s naming the release %s", state, code, body, refusal.PathTooOld, nativeRelease)
 		}
-		lines := linesIn(logs.String()[before:], "listener: refused the registration of a program too old to receive messages",
+		lines := parttest.Lines(logs.String()[before:], "listener: refused the registration of a program too old to receive messages",
 			map[string]any{"level": "WARN", "user_agent": "old-program/1"})
 		if len(lines) != 1 || strings.Contains(logs.String(), listenerTestToken) {
 			t.Fatalf("the refusal logged %s, want one WARN line with the program's User-Agent and no credential", logs.String()[before:])
@@ -60,7 +63,7 @@ func TestAProgramTooOldToReceiveMessagesIsToldWhatToInstallWhateverTheListenersS
 
 	routes := http.NewServeMux()
 	registerV1Routes(routes, &listenerDeps{}, logger)
-	gate.open(routes)
+	gate.Open(routes)
 	wantTold("that serves, with a wrong credential", "a-retired-token")
 	wantTold("that serves, with the right credential", listenerTestToken)
 	if code, body := ask(http.MethodPost, "/v1/legion/agents", ""); code != http.StatusUnauthorized {
@@ -71,6 +74,8 @@ func TestAProgramTooOldToReceiveMessagesIsToldWhatToInstallWhateverTheListenersS
 		{http.MethodPost, "/v1/interests/unsubscribe"},
 		{http.MethodGet, "/v1/interests/ses_old_program"},
 		{http.MethodGet, "/v1/legion/agents/sessions/ses_old_program"},
+		{http.MethodGet, "/v1/legion/agents?issue=INFRA-448"},
+		{http.MethodDelete, "/v1/legion/agents/sessions/ses_old_program"},
 	} {
 		if code, body := ask(gone.method, gone.path, listenerTestToken); code != http.StatusNotFound || body.Error != "not found" {
 			t.Errorf("%s %s = %d %+v, want 404: the listener serves no such route", gone.method, gone.path, code, body)

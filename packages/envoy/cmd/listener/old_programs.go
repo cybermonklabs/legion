@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/listener/answer"
+	"github.com/sjawhar/envoy/internal/listener/callers"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/refusal"
@@ -42,7 +43,7 @@ func (o *oldPrograms) ahead(next http.Handler) http.Handler {
 		}
 		o.asked.Inc()
 		o.logger.Warn("listener: refused the registration of a program too old to receive messages",
-			slog.String("remote", callerPeer(r)), slog.String("user_agent", callerText(r.UserAgent())))
+			slog.String("remote", callers.Peer(r)), slog.String("user_agent", callers.Text(r.UserAgent())))
 		answer.JSON(w, http.StatusConflict, listenerwire.APIError{Code: refusal.PathTooOld.String(), Error: oldProgramRefusal})
 	})
 }

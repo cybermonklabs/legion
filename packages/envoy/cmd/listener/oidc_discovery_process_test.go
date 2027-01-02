@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/listener/callerstest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -26,16 +27,16 @@ func TestTheListenerServesWhileItsIssuersCannotBeDiscovered(t *testing.T) {
 	cluster := oidctest.New(t)
 	key := cluster.PublishKey(t, "listener-discovery-key")
 	cluster.FailDiscovery(http.StatusServiceUnavailable)
-	projected := cluster.Mint(t, key, cluster.Claims(listenerListedSubject, listenerTestAudience))
-	googleClaims := cluster.Claims(listenerGoogleAccount, listenerGoogleAudience)
+	projected := cluster.Mint(t, key, cluster.Claims(callerstest.ListedSubject, callerstest.Audience))
+	googleClaims := cluster.Claims(callerstest.GoogleAccount, callerstest.GoogleAudience)
 	googleClaims["iss"] = oidc.GoogleIssuer
 	google := cluster.Mint(t, key, googleClaims)
 	proxy, googleAttempts := refusingProxy(t)
 
 	binary, uri := promptListenerBinary(t), testnats.URL(t)
 	listener := startListenerProcess(t, binary, uri, "oidc-discovery-down",
-		"ENVOY_OIDC_ISSUER="+cluster.URL(), "ENVOY_OIDC_AUDIENCE="+listenerTestAudience, "ENVOY_OIDC_ACCOUNTS="+listenerListedSubject,
-		"ENVOY_OIDC_GOOGLE_AUDIENCE="+listenerGoogleAudience, "ENVOY_OIDC_GOOGLE_ACCOUNTS="+listenerGoogleAccount,
+		"ENVOY_OIDC_ISSUER="+cluster.URL(), "ENVOY_OIDC_AUDIENCE="+callerstest.Audience, "ENVOY_OIDC_ACCOUNTS="+callerstest.ListedSubject,
+		"ENVOY_OIDC_GOOGLE_AUDIENCE="+callerstest.GoogleAudience, "ENVOY_OIDC_GOOGLE_ACCOUNTS="+callerstest.GoogleAccount,
 		"HTTPS_PROXY="+proxy)
 	listener.waitHealthy(t)
 	awaitReads(t, "the listener's third discovery attempt at the cluster's issuer", cluster.DiscoveryRequests, 3)
@@ -63,7 +64,7 @@ func TestTheListenerServesWhileItsIssuersCannotBeDiscovered(t *testing.T) {
 				name, response.StatusCode, response.Header.Get("Retry-After"), listener.Output.String())
 		}
 	}
-	wantIssuerGauge(t, ctx, base, map[string]int{issuerCluster: 0, issuerGoogle: 0})
+	wantIssuerGauge(t, ctx, base, map[string]int{"cluster": 0, "google": 0})
 	wantIssuerHealth(t, ctx, base, false, false)
 
 	cluster.FailDiscovery(0)
@@ -77,7 +78,7 @@ func TestTheListenerServesWhileItsIssuersCannotBeDiscovered(t *testing.T) {
 	if response := call(google); response.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("a Google identity token while Google's issuer still cannot be read: status %d, want 503", response.StatusCode)
 	}
-	wantIssuerGauge(t, ctx, base, map[string]int{issuerCluster: 1, issuerGoogle: 0})
+	wantIssuerGauge(t, ctx, base, map[string]int{"cluster": 1, "google": 0})
 	wantIssuerHealth(t, ctx, base, true, false)
 
 	output := listener.Output.String()
