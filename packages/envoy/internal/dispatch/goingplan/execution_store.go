@@ -41,8 +41,8 @@ func UpdateReview(ctx context.Context, tx pgx.Tx, plan Plan) error {
 
 // Effect is written by the ordinary route under its target lock, not inferred
 // from what a worker says happened or from a later read. Leaves says, for a call that had no Undo,
-// what its route says an Undo of the run leaves behind of it. Document alone is read once the write
-// landed: where the document of a call row that writes one then stood (DocumentAgain), for the rows
+// what its route says an Undo of the run leaves behind of it. Document is where the write of a call
+// row that writes a document left it, as the write handed it over (DocumentWritten), for the rows
 // after it on that document (DocumentLeft).
 type Effect struct {
 	Kind     string                     `json:"kind"`
