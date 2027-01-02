@@ -1725,6 +1725,12 @@ class ReplayClosureTest(unittest.TestCase):
     selection comes from the fixture's Go side: what go's dry run of the replay's build compiles, or a
     fixture edit that makes a replayed test reach a file; never from the script's own reading."""
 
+    @classmethod
+    def setUpClass(cls):
+        caches = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(caches.cleanup)
+        cls.caches = Path(caches.name)
+
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
@@ -1734,7 +1740,7 @@ class ReplayClosureTest(unittest.TestCase):
         cwd = os.getcwd()
         os.chdir(root)
         self.addCleanup(os.chdir, cwd)
-        caches = Path(scratch.name, "go")
+        caches = self.caches
         go_env = {"GOCACHE": str(caches / "build"), "GOMODCACHE": str(caches / "mod"), "GOPATH": str(caches),
                   "GOPROXY": "off", "GOTOOLCHAIN": "local", "GOFLAGS": "", "GOWORK": ""}
         patcher = patch.dict(os.environ, go_env)
@@ -2447,6 +2453,27 @@ if sys.argv[1:2] == ["list"] and "-deps" in sys.argv and mode != "real":
 sys.stdout.buffer.write(out)
 sys.exit(result.returncode)
 """
+
+
+
+class ZZTimingProbe(unittest.TestCase):
+    def test_zz_the_probe_fails_so_bazel_prints_the_log(self):
+        self.fail("timing probe: not a real failure")
+
+
+_timing_run = unittest.TestCase.run
+
+
+def _timed_run(self, result=None):
+    start = time.monotonic()
+    try:
+        return _timing_run(self, result)
+    finally:
+        sys.stderr.write(f"PROBE-TIME {time.monotonic() - start:8.2f} {self.id()}\n")
+        sys.stderr.flush()
+
+
+unittest.TestCase.run = _timed_run
 
 
 if __name__ == "__main__":
