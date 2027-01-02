@@ -19,6 +19,7 @@ A listener that serves a session therefore has the old path stored for it, with 
 
 - The session's program must reach the listener with the session's own token, and not with a shared one (`ENVOY_TOKEN`).
   A request with a shared token stores no path.
+  Where the command answers `no_path`, a registration with the session's own token ends that too, and not only a sign-in.
 
 ## Before a move
 
@@ -126,7 +127,7 @@ The command turns back by itself where it cannot read the place and the topics f
 | --- | --- |
 | `not_offered` | Offer the native path to the session in the stack's settings. |
 | `program_too_old` | Start or update the session's program. On the way back the move stays open until the program can run the old path. |
-| `no_path` | The session has never signed in or registered at a listener with its own token, or not for a long time. Let it do one of the two. |
+| `no_path` | The session has never signed in, or not for a long time. Let it sign in. |
 | `sign_in_too_old` | Update the sign-in service. |
 | `not_operator` | Give the login its `session-move` entry at the sign-in service. |
 | `service_ended` | An operator has ended this pod or its account's tokens. Run the command in another pod or with a newer token. |
