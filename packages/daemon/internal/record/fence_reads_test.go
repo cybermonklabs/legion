@@ -27,6 +27,15 @@ import (
 
 type readCall func(ctx context.Context, tx pgx.Tx) error
 
+const (
+	approvalWithdrawalRead = "record Postgres.ForgetWithdrawnApproval"
+	fenceApprovalIssue     = "FENCE-1"
+	fenceApprovalArtifact  = "fence-approval-document"
+	fenceApprovalAsk       = "fence-approval-ask"
+)
+
+var fenceApprovalAt = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+
 var listedFencedReads = []string{
 	"record Postgres.Issues", "record Postgres.LiveIssues", "record Postgres.QueuedRootsUnder",
 	"record Postgres.SlottedIssues", "record Postgres.OpenPullRequestsOnBase", "record Postgres.Slots",
@@ -111,6 +120,19 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 		Claim:           worker, ProcessGeneration: 1, ProcessLocator: &locator,
 	}
 	return map[string]readCall{
+		"record Postgres.KeptApprovalWithdrawn": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.KeptApprovalWithdrawn(ctx, tx, KeptApproval{
+				Artifact: fenceApprovalArtifact, Approved: 1, AnswerAt: fenceApprovalAt, Ask: fenceApprovalAsk,
+			})
+			return err
+		},
+		"record RecordApprovalAnswer": func(ctx context.Context, tx pgx.Tx) error {
+			return RecordApprovalAnswer(ctx, tx, fenceApprovalIssue, fenceApprovalArtifact, 1, EventMark{Seq: 1, At: fenceApprovalAt}, fenceApprovalAsk)
+		},
+		approvalWithdrawalRead: func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.ForgetWithdrawnApproval(ctx, tx, fenceApprovalIssue, fenceApprovalAsk, []string{fenceApprovalArtifact}, fenceApprovalAt)
+			return err
+		},
 		"record Postgres.ForgetReopenedAsk": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.ForgetReopenedAsk(ctx, tx, "A-1", "dispatch://A-1/ask/ask-1", EventMark{Seq: 2}, nil)
 			return err
@@ -692,6 +714,7 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 			t.Run(fmt.Sprintf("lane_%d", lane+1), func(t *testing.T) {
 				t.Parallel()
 				st, trace, calls := fenceReadCalls(t)
+				seedApprovalWithdrawalFence(t, st)
 				names := slices.Sorted(maps.Keys(calls))
 				reading := map[string]bool{}
 				for i := lane; i < len(names); i += lanes {
@@ -701,6 +724,33 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 				reads[lane] = reading
 				scoped[lane] = trace.Scoped()
 			})
+		}
+	})
+	t.Run("approval withdrawal reads only gates in its own tree", func(t *testing.T) {
+		st, trace, calls := fenceReadCalls(t)
+		seedApprovalWithdrawalFence(t, st)
+		trees := treelock.ForTrees("A")
+		_, err := readUnder(st, trace, &trees, func(ctx context.Context, tx pgx.Tx) error {
+			if err := calls[approvalWithdrawalRead](ctx, tx); err != nil {
+				return err
+			}
+			records := NewStore()
+			for _, tc := range []struct {
+				version   int
+				withdrawn bool
+			}{{1, true}, {2, false}} {
+				withdrawn, err := records.KeptApprovalWithdrawn(ctx, tx, KeptApproval{Artifact: fenceApprovalArtifact, Approved: tc.version})
+				if err != nil {
+					return err
+				}
+				if withdrawn != tc.withdrawn {
+					return fmt.Errorf("version %d withdrawn = %t, want %t", tc.version, withdrawn, tc.withdrawn)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Errorf("an approval withdrawal under ForTrees(A): %v", err)
 		}
 	})
 	reading := map[string]bool{}
@@ -760,6 +810,26 @@ func fenceReadCalls(t *testing.T) (*store.Store, *sqlcheck.Tracer, map[string]re
 	}
 	delete(calls, "store Store.BuildClaimIndexes")
 	return st, trace, calls
+}
+
+func seedApprovalWithdrawalFence(t *testing.T, st *store.Store) {
+	t.Helper()
+	inTx(t, st, func(tx pgx.Tx) {
+		_, err := tx.Exec(t.Context(), `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+			($1, 'A', $2, 'issue with the approval request', 'implementing', 1, 'in_progress', 'A', 1),
+			('FENCE-2', 'B', $2, 'issue with a gate on the document', 'implementing', 1, 'in_progress', 'B', 1)`,
+			fenceApprovalIssue, testpg.Project)
+		must(t, err)
+		records := NewStore()
+		must(t, records.PutGate(t.Context(), tx, DesignGate{
+			Issue: fenceApprovalIssue, Step: DesignStepSpec, ArtifactID: fenceApprovalArtifact, LatestVersion: 3, ApprovedVersion: new(1),
+			ApprovedMark: EventMark{Seq: 1, At: fenceApprovalAt},
+		}))
+		must(t, records.PutGate(t.Context(), tx, DesignGate{
+			Issue: "FENCE-2", Step: DesignStepSpec, ArtifactID: fenceApprovalArtifact, LatestVersion: 3, ApprovedVersion: new(2),
+			ApprovedMark: EventMark{Seq: 1, At: fenceApprovalAt},
+		}))
+	})
 }
 
 // fenceStore opens a store on a clone of the record test's database, whose statements tracer sees.

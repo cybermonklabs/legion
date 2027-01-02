@@ -145,14 +145,14 @@ func (s *Postgres) GatedIssues(ctx context.Context, tx pgx.Tx, project string) (
 }
 
 func (s *Postgres) GatesForArtifact(ctx context.Context, tx pgx.Tx, artifactID string) ([]DesignGate, error) {
-	return gatesWhere(ctx, tx, "artifact_id = $1", artifactID, "for artifact "+artifactID)
+	return gatesWhere(ctx, tx, "artifact_id = $1", "for artifact "+artifactID, artifactID)
 }
 
 func (s *Postgres) GatesForBasisArtifact(ctx context.Context, tx pgx.Tx, artifactID string) ([]DesignGate, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
-	gates, err := gatesWhere(ctx, tx, "basis_artifact_id = $1", artifactID, "on the ancestor's document "+artifactID)
+	gates, err := gatesWhere(ctx, tx, "basis_artifact_id = $1", "on the ancestor's document "+artifactID, artifactID)
 	if err != nil {
 		return nil, err
 	}
@@ -163,7 +163,7 @@ func (s *Postgres) GatesByPendingAsk(ctx context.Context, tx pgx.Tx, ask string)
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
-	return gatesWhere(ctx, tx, "basis_pending_ask = $1", ask, "pending on request "+ask)
+	return gatesWhere(ctx, tx, "basis_pending_ask = $1", "pending on request "+ask, ask)
 }
 
 func (s *Postgres) GatesOnBasisOfOtherProjects(ctx context.Context, tx pgx.Tx, project string) ([]DesignGate, error) {
@@ -171,7 +171,7 @@ func (s *Postgres) GatesOnBasisOfOtherProjects(ctx context.Context, tx pgx.Tx, p
 		return nil, err
 	}
 	gates, err := gatesWhere(ctx, tx, `basis_issue is not null and split_part(basis_issue, '-', 1) <> $1
-		and issue in (select key from issues where project = $1 and dispatch_status <> 'done')`, project, "of project "+project+" on a basis of another project")
+		and issue in (select key from issues where project = $1 and dispatch_status <> 'done')`, "of project "+project+" on a basis of another project", project)
 	if err != nil {
 		return nil, err
 	}
@@ -207,15 +207,15 @@ func (s *Postgres) GatesRestingOn(ctx context.Context, tx pgx.Tx, ancestors ...s
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
-	gates, err := gatesWhere(ctx, tx, "rests_on && $1::text[] or basis_issue = any($1)", ancestors, "resting on "+strings.Join(ancestors, ", "))
+	gates, err := gatesWhere(ctx, tx, "rests_on && $1::text[] or basis_issue = any($1)", "resting on "+strings.Join(ancestors, ", "), ancestors)
 	if err != nil {
 		return nil, err
 	}
 	return slices.DeleteFunc(gates, func(gate DesignGate) bool { return !slices.ContainsFunc(ancestors, gate.RestsOnIssue) }), nil
 }
 
-func gatesWhere(ctx context.Context, tx pgx.Tx, condition string, arg any, what string) ([]DesignGate, error) {
-	rows, err := tx.Query(ctx, `select `+gateColumns+` from design_gates where `+condition+` order by issue, step`, arg)
+func gatesWhere(ctx context.Context, tx pgx.Tx, condition, what string, args ...any) ([]DesignGate, error) {
+	rows, err := tx.Query(ctx, `select `+gateColumns+` from design_gates where `+condition+` order by issue, step`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list design gates %s: %w", what, err)
 	}

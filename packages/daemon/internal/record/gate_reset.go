@@ -40,7 +40,7 @@ func ResetGatesAfterEarlierRelease(ctx context.Context, tx pgx.Tx, store Store, 
 	case marked:
 		return GateReset{}, nil
 	}
-	before, err := gatesWhere(ctx, tx, projectIssues, project, "of project "+project)
+	before, err := gatesWhere(ctx, tx, projectIssues, "of project "+project, project)
 	if err != nil {
 		return GateReset{}, err
 	}
@@ -59,7 +59,7 @@ func ResetGatesAfterEarlierRelease(ctx context.Context, tx pgx.Tx, store Store, 
 		return GateReset{}, fmt.Errorf("put the design gates of %s in version mode: %w", project, err)
 	}
 	reset.Rows = int(cleared.RowsAffected())
-	gates, err := gatesWhere(ctx, tx, projectIssues, project, "of project "+project)
+	gates, err := gatesWhere(ctx, tx, projectIssues, "of project "+project, project)
 	if err != nil {
 		return GateReset{}, err
 	}

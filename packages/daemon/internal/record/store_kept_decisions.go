@@ -355,7 +355,7 @@ func (s *Postgres) ForgetWithdrawnApproval(ctx context.Context, tx pgx.Tx, issue
 	named := slices.DeleteFunc(slices.Clone(documents), func(document string) bool { return document == "" })
 	versions := make(map[string]int, len(named))
 	for _, document := range named {
-		version, err := s.withdrawnVersion(ctx, tx, document, ask, answerAt)
+		version, err := s.withdrawnVersion(ctx, tx, root, document, ask, answerAt)
 		if err != nil {
 			return ApprovalWithdrawal{}, err
 		}
@@ -394,10 +394,10 @@ func (s *Postgres) ForgetWithdrawnApproval(ctx context.Context, tx pgx.Tx, issue
 
 // withdrawnVersion answers the version of document that the answer given at answerAt on the approval
 // request ask approved: as the recorded answer holds it, or the recorded moment of an approval kept for a
-// root, or else as a gate of the document holds it as a person's approval. It answers 0 where none of them
+// root, or else as a gate of the document in root's tree holds it as a person's approval. It answers 0 where none of them
 // holds it, where they disagree, or where another recorded answer approved the same version at another
 // moment, since an approval kept before the daemon recorded its answer could then be of either.
-func (s *Postgres) withdrawnVersion(ctx context.Context, tx pgx.Tx, document, ask string, answerAt time.Time) (int, error) {
+func (s *Postgres) withdrawnVersion(ctx context.Context, tx pgx.Tx, root, document, ask string, answerAt time.Time) (int, error) {
 	var least, most int
 	if err := tx.QueryRow(ctx, `select coalesce(min(version), 0), coalesce(max(version), 0) from (
 		select coalesce((event_id::jsonb->>'version')::integer, (event_id::jsonb->>'approved')::integer) as version
@@ -412,7 +412,8 @@ func (s *Postgres) withdrawnVersion(ctx context.Context, tx pgx.Tx, document, as
 	}
 	version := least
 	if version == 0 {
-		gates, err := s.GatesForArtifact(ctx, tx, document)
+		gates, err := gatesWhere(ctx, tx, `artifact_id = $1 and issue in (select key from issues where tree = $2)`,
+			"for artifact "+document+" in tree "+root, document, root)
 		if err != nil {
 			return 0, err
 		}
