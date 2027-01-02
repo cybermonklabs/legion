@@ -1457,7 +1457,7 @@ func (s *Service) podHeldToRoles(ctx context.Context, claims identity.PodClaims)
 	account := claims.Subject
 	person, projects, mapped := s.Policy.MappedProjectsFrom(s.Subjects.PodPrincipal(account), claims.Issuer)
 	mapped = mapped && s.ExchangeFromRoles
-	if !s.ServiceFromRoles && !mapped {
+	if _, bound := s.ServicesByAccount[account]; !bound && !mapped {
 		return nil, nil
 	}
 	front, read := identity.FrontRolesOf(ctx)
