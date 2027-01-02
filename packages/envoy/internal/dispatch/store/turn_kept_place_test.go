@@ -165,14 +165,8 @@ func TestAKeptPlaceHoldsItsDocumentsAlwaysAndItsOwnerWhileNothingReadsThem(t *te
 			place := l.overtaken(l.write(), "one")
 			repeat, step := l.repeatLoads(place, "one"), l.write()
 			step.step = true
-			if !l.queue.claim(step, []turnLock{l.issue}, turnExclusive, true, 0) {
-				l.Fatal("the step may not lock the issue while the repeat loads")
-			}
-			l.queue.noteFound(step, turnLock{rows: true})
-			l.queue.giveBack(step)
-			if !l.queue.order().mayGo(step) {
-				l.Error("the step that found a row busy may not try again while the repeat loads")
-			}
+			l.requireTurn("the step while the repeat loads", step, false)
+			l.requireComment("while the step waits for the repeat")
 			l.queue.giveBack(repeat)
 			l.requireTurn("the step before the repeat", step, false)
 			l.requireRepeat(repeat, place, "one")

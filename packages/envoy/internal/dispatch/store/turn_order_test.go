@@ -486,9 +486,9 @@ func TestEachTurnGoesInAnyOrderOfWritesAndSteps(t *testing.T) {
 	}
 }
 
-func TestAWriteThatWaitsForTheLoadOfItsDocumentHoldsUpNoWriteOfTheItem(t *testing.T) {
+func TestAWriteThatLoadsItsDocumentHoldsUpTheNextStepOfTheItemAndNoWrite(t *testing.T) {
 	t.Parallel()
-	queue, item, busy := newTurnQueue(TurnLimits{Places: 8}), playLock('x'), playLock('p')
+	queue, item := newTurnQueue(TurnLimits{Places: 8}), playLock('x')
 	load := TurnLoad{Owner: item.owner, Key: "the document"}
 	loads, waits := queue.join(nil, 0, &load), queue.join(nil, 0, &load)
 	if !queue.claimKnown(loads, false) {
@@ -499,34 +499,33 @@ func TestAWriteThatWaitsForTheLoadOfItsDocumentHoldsUpNoWriteOfTheItem(t *testin
 		t.Fatal("two writes load one document at a time")
 	}
 	queue.giveBack(waits)
-	step := queue.join(nil, 0, nil)
-	step.step = true
-	try := func() {
-		for _, lock := range []turnLock{item, busy} {
-			if step.claims[lock] == 0 && !queue.claim(step, []turnLock{lock}, turnExclusive, true, 0) {
-				t.Fatalf("the step may not lock %s, though the writes that load and wait for a load stand aside", lock.name())
-			}
+	first, second := queue.join(nil, 0, nil), queue.join(nil, 0, nil)
+	for _, step := range []*turn{first, second} {
+		step.step = true
+		if queue.claim(step, []turnLock{item}, turnExclusive, true, 0) {
+			t.Fatal("a step of the item goes before the writes that came first, while they load or wait for a load")
 		}
-		queue.noteFound(step, busy)
 		queue.giveBack(step)
 	}
-	try()
 	write := queue.join(nil, 0, nil)
 	if !queue.claim(write, []turnLock{item}, turnExclusive, true, 0) {
-		queue.giveBack(write)
-		if !queue.claimKnown(step, false) {
-			t.Fatal("neither the step nor the write behind it may go")
-		}
-		try()
-		if !queue.claimKnown(write, false) {
-			t.Fatal("the write of the item waits, though the step gave the item back and the other writes wait for a load")
-		}
+		t.Fatal("the write of the item waits, though all before it load or wait for a load")
 	}
 	queue.grant(write)
 	queue.end(write)
 	queue.giveBack(loads)
-	if queue.order().mayGo(waits) || !queue.order().mayGo(loads) {
-		t.Error("the write that loaded does not go before the one that waits for its document")
+	for _, next := range []*turn{loads, waits, first, second} {
+		order := queue.order()
+		for _, turn := range []*turn{loads, waits, first, second} {
+			if mayGo := order.mayGo(turn); !turn.ended && mayGo != (turn == next) {
+				t.Errorf("number %d may go: %t, want that number %d alone goes", turn.number, mayGo, next.number)
+			}
+		}
+		if !queue.claimKnown(next, false) {
+			t.Fatalf("number %d does not get its turn", next.number)
+		}
+		queue.grant(next)
+		queue.end(next)
 	}
 }
 
