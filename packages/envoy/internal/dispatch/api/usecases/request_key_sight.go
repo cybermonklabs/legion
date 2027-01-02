@@ -99,6 +99,10 @@ func (s *Server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 		missing(&core.ReplayedRefusal{ResponseWriter: w, Hidden: true}, r)
 		return false
 	}
+	if names == routing.KeptJudged && route.JudgesStoredSuccess(held) {
+		_, allowed := route.AuthorizeStoredSuccess(w, r, held.Response)
+		return allowed
+	}
 	ofResult := names == routing.KeptCheck || names == routing.KeptDryRun
 	notThere := (missing != nil || ofResult) && held.Status != nil && *held.Status == http.StatusNotFound
 	var err error

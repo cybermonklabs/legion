@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -806,6 +807,27 @@ func TestAWriteThatDoesNotSayWhatItsKeptAnswerNamesIsRefused(t *testing.T) {
 	route.Sight = core.SightPathForTest
 	if refused := api.UnstatedKeptAnswersForTest([]core.ApiRouteForTest{route}); len(refused) != 0 {
 		t.Errorf("the start refuses %v, want none: the gate reads the row of its path", refused)
+	}
+}
+
+// TestAJudgedWriteThatAnswersFromARecordIsRefused: the answer from a record passes the judge by, so a write has one of
+// the two.
+func TestAJudgedWriteThatAnswersFromARecordIsRefused(t *testing.T) {
+	t.Parallel()
+	judged := core.ApiRouteForTest{Method: http.MethodPost, Pattern: "/api/v2/judged-inventions", Version: core.ApiV2, Sight: core.SightFilteredForTest}
+	judged.KeptAnswer = routing.KeptJudged
+	judged.AuthorizeStoredSuccess = func(_ http.ResponseWriter, _ *http.Request, stored []byte) ([]byte, bool) { return stored, true }
+	if refused := api.RecoveredNamingWritesForTest([]core.ApiRouteForTest{judged}); len(refused) != 0 {
+		t.Errorf("the start refuses %v, want none: the judge alone answers", refused)
+	}
+	replays, resumes, selects := judged, judged, judged
+	replays.Recovery.Keyed.Replay = func(http.ResponseWriter, *http.Request, core.HeldRequestKey, []byte) {}
+	resumes.Resumes = true
+	selects.KeyedFor = func(*http.Request) (core.KeyedRoute, bool) { return core.KeyedRoute{}, true }
+	for what, route := range map[string]core.ApiRouteForTest{"replays": replays, "resumes": resumes, "selects another keyed route": selects} {
+		if refused := api.RecoveredNamingWritesForTest([]core.ApiRouteForTest{route}); !slices.Equal(refused, []string{"POST /api/v2/judged-inventions"}) {
+			t.Errorf("the start refuses %v, want the judged write that %s", refused, what)
+		}
 	}
 }
 
