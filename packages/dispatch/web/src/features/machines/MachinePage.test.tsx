@@ -48,6 +48,8 @@ function id(letter: string): string {
   return letter.repeat(16);
 }
 
+const DRAWING_STALE_WORDS = "This drawing is stale: its oldest report is over three minutes old.";
+
 function renderMachine(
   agents: readonly Agent[],
   host = HOST,
@@ -65,13 +67,14 @@ function renderMachine(
   });
   const getMyAgentState = spyOn(api, "getMyAgentState").mockResolvedValue(agentState);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = render(
+  const page = () => (
     <MemoryRouter initialEntries={[`/machines/${encodeURIComponent(host)}`]}>
       <QueryClientProvider client={client}>
         <MachinePage />
       </QueryClientProvider>
     </MemoryRouter>
   );
+  const view = render(page());
   return {
     close: () => {
       view.unmount();
@@ -81,6 +84,7 @@ function renderMachine(
     },
     getSessionAskCounts,
     listAgents,
+    redraw: () => view.rerender(page()),
   };
 }
 
@@ -454,6 +458,80 @@ test("the page states the age of its oldest report and marks a stale drawing", a
       );
     } finally {
       stale.close();
+    }
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("the drawing's age and staleness read the clock at each drawing: fresh before three minutes, stale once the clock passes them and the page draws again", async () => {
+  const now = Date.parse("2026-11-19T12:00:00Z");
+  setSystemTime(new Date(now));
+  try {
+    const machine = renderMachine([session(id("a"), PLACE, { last_seen: now - 2 * 60_000 })]);
+    try {
+      expect((await screen.findByTestId("machine-drawing-age")).textContent).toBe(
+        "Oldest report drawn: 2 minutes ago."
+      );
+      expect(screen.queryByTestId("machine-drawing-stale")).toBeNull();
+
+      setSystemTime(new Date(now + 60_000));
+      machine.redraw();
+      expect(screen.getByTestId("machine-drawing-age").textContent).toBe(
+        "Oldest report drawn: 3 minutes ago."
+      );
+      expect(screen.queryByTestId("machine-drawing-stale")).toBeNull();
+
+      setSystemTime(new Date(now + 60_001));
+      machine.redraw();
+      expect(screen.getByTestId("machine-drawing-age").textContent).toBe(
+        "Oldest report drawn: 3 minutes ago."
+      );
+      expect(screen.getByTestId("machine-drawing-stale").textContent).toBe(DRAWING_STALE_WORDS);
+
+      setSystemTime(new Date(now + 2 * 60_000));
+      machine.redraw();
+      expect(screen.getByTestId("machine-drawing-age").textContent).toBe(
+        "Oldest report drawn: 4 minutes ago."
+      );
+      expect(screen.getByTestId("machine-drawing-stale").textContent).toBe(DRAWING_STALE_WORDS);
+    } finally {
+      machine.close();
+    }
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("a pane's state and the drawing's age read the clock at each drawing: nothing moves before the threshold, and Active turns Idle once the clock passes it and the page draws again", async () => {
+  const now = Date.parse("2026-11-19T12:00:00Z");
+  setSystemTime(new Date(now));
+  try {
+    const machine = renderMachine([
+      session(id("a"), PLACE, {
+        last_activity: new Date(now - 60_000).toISOString(),
+        last_seen: now - 30_000,
+      }),
+    ]);
+    const state = () => screen.getByTestId("window-pane-state").getAttribute("data-state");
+    const age = () => screen.getByTestId("machine-drawing-age").textContent;
+    try {
+      expect((await screen.findByTestId("window-pane-state")).getAttribute("data-state")).toBe(
+        "active"
+      );
+      expect(age()).toBe("Oldest report drawn: just now.");
+
+      setSystemTime(new Date(now + 20_000));
+      machine.redraw();
+      expect(state()).toBe("active");
+      expect(age()).toBe("Oldest report drawn: just now.");
+
+      setSystemTime(new Date(now + 60_001));
+      machine.redraw();
+      expect(state()).toBe("idle");
+      expect(age()).toBe("Oldest report drawn: 2 minutes ago.");
+    } finally {
+      machine.close();
     }
   } finally {
     setSystemTime();
