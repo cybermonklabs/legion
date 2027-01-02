@@ -40,6 +40,7 @@ type stoppedWaiters struct {
 	*pauseDaemonRig
 	blocker  string
 	sequence int64
+	ticks    int
 	// wordPassed runs once, as the outbox has read that no stop holds against a start of an issue and before it records it.
 	wordPassed atomic.Pointer[func(issue string)]
 }
@@ -149,6 +150,8 @@ func (r *stoppedWaiters) rowsTried(worker supervise.Claim) bool {
 
 func (r *stoppedWaiters) whileTried(worker supervise.Claim, check func()) {
 	r.t.Helper()
+	r.ticks++
+	r.applyFact("test", fmt.Sprintf("controller-tick-%d", r.ticks), intake.ControllerTick{})
 	for range waiterOutboxTries {
 		r.rowsDue(worker)
 		r.eventually("the outbox to try each row of "+worker.Issue+" that it can take", func() bool { return r.rowsTried(worker) })
