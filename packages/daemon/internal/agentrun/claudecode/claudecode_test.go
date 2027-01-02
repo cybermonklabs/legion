@@ -82,6 +82,14 @@ func TestCommandHoldsTheRolesSettings(t *testing.T) {
 	}
 }
 
+func TestClaudeCodeGetsItsToDoTools(t *testing.T) {
+	t.Parallel()
+	claude, _ := prepare(t)
+	if !slices.Contains(claude.Command().Environment, "CLAUDE_CODE_ENABLE_TODO_TOOLS=1") {
+		t.Error("the environment lacks CLAUDE_CODE_ENABLE_TODO_TOOLS=1: without it Claude Code gives a current model no TaskCreate, TaskUpdate, TaskList or TaskGet, and the agent keeps no to-do list")
+	}
+}
+
 func TestTheTextOfTheRoleIsReadThroughNoSymlink(t *testing.T) {
 	t.Parallel()
 	_, settings := prepare(t)
