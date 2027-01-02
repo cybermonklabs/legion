@@ -226,16 +226,14 @@ func MentionDeliveredAfterSQL(comment, target, attempt string) string {
 // (MentionAttemptStandsSQL), inside the limit that the relay sends it by (DeliveryIntent.RetryDeadline):
 // RoleMaxTryAge from the first try of a role's, and otherwise MentionSweepWindow from its creation.
 func MentionAttemptIsTheMentionsSQL(row string) string {
-	return `(` + MentionAttemptStandsSQL(row) + ` and coalesce((
-		select min(` + RoleTriesEndSQL("tried") + `) from delivery_intents tried
-		where ` + IntentAttemptSQL("tried", row) + `
-	), ` + row + `.created_at + ` + MentionSweepWindowInterval + `) > now())`
+	return `(` + MentionAttemptStandsSQL(row) + ` and coalesce(` + RoleTriesEndSQL(row) + `, ` +
+		row + `.created_at + ` + MentionSweepWindowInterval + `) > now())`
 }
 
-// RoleTriesEndSQL is when the tries of the post for a role in the delivery_intents row named row end, RoleMaxTryAge
-// after the first one. It is null for a post that no try began for, and for one to no role.
+// RoleTriesEndSQL is when the tries of the attempt named row end, where it is for a role: RoleMaxTryAge after the
+// first one. It is null for an attempt that no try began for, and for one to no role.
 func RoleTriesEndSQL(row string) string {
-	return `(case when ` + row + `.target like 'role:%' then ` + row + `.first_tried_at + ` + secondsInterval(RoleMaxTryAge) + ` end)`
+	return `(case when ` + row + `.target like 'role:%' then ` + row + `.send_first_tried_at + ` + secondsInterval(RoleMaxTryAge) + ` end)`
 }
 
 // DeliveryClaimFreeRowSQL is DeliveryClaimFreeSQL over the row named row, for a predicate that

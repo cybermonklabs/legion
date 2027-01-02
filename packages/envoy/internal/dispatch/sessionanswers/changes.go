@@ -369,14 +369,9 @@ func touchedEventsOf(types, ids string) string {
 		where e.type in ` + types + ` and e.payload->>'id' = any(` + ids + `::text[])`
 }
 
-// touchedFilter holds the delivery and intent arms of itemSources to the touched comments: the
-// attempts to $5, read by comment_deliveries' primary key, the attempts that receipts after the
-// position name to those of $4, read by their posts through events_delivery_receipts
-// (movedAttempts), the posts whose failed attempts itemRows judges to $4, and the pending intents
-// to $5, read by delivery_intents_attempt.
 var touchedFilter = sourceFilter{
 	taken:       ` and cd.comment_id = any($5::uuid[])`,
-	intents:     ` and i.post_id = any($5::uuid[])`,
+	intents:     ` and queued.comment_id = any($5::uuid[])`,
 	movedPosts:  `$4::text[]`,
 	failedPosts: `$4::text[]`,
 }

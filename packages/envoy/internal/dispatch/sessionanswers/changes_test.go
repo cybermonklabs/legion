@@ -1109,7 +1109,7 @@ func readsTheSessionsIntentsByTheirIndex(t testing.TB, plan json.RawMessage, sub
 	t.Helper()
 	reads := 0
 	for _, node := range explaintest.Nodes(t, plan) {
-		readsTheArm := node.Index == intentsIndex || node.Relation == "comment_deliveries" && node.Alias == "i"
+		readsTheArm := node.Index == intentsIndex || node.Relation == "comment_deliveries" && node.Alias == "queued"
 		if !readsTheArm || node.Type == "Bitmap Heap Scan" {
 			continue
 		}
@@ -1154,11 +1154,11 @@ func TestTheListReadsTheSessionsIntentsThroughTheirIndex(t *testing.T) {
 	list := []any{answersReader, time.Now().Add(-Window), serverVisibility}
 	asOf := append(slices.Clone(list), f.newest(t), []string{})
 	query := queries.of(legacyReader)
-	const sessionsIntents = "where i.target = 'session:' || $1\n"
+	const sessionsIntents = "where queued.target = 'session:' || $1\n"
 	if arms := strings.Count(query, sessionsIntents); arms != 1 {
 		t.Fatalf("the read names %d reads of the session's intents, want its one intent arm", arms)
 	}
-	everySession := strings.ReplaceAll(query, sessionsIntents, "where i.state = 'pending' and i.target like 'session:%'\n")
+	everySession := strings.ReplaceAll(query, sessionsIntents, "where queued.state = 'pending' and queued.target like 'session:%'\n")
 	for number, text := range []struct {
 		name, statement string
 		arguments       []any
@@ -1351,7 +1351,7 @@ func TestAnAfterReadReadsPublishedEventsThroughBoundedIndexes(t *testing.T) {
 // rangedRelations are the relations whose every read an answers statement holds to a range of an
 // index (readsByIndexRanges).
 var rangedRelations = []string{
-	"events", "event_recipients", "comment_deliveries", "delivery_intents", "comments",
+	"events", "event_recipients", "comment_deliveries", "comments",
 }
 
 // readsByIndexRanges holds plan to reading each of rangedRelations under an index condition alone:
