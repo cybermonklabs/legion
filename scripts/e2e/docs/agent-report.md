@@ -11,7 +11,7 @@ The script reads it there, and takes only the part of that command.
 `agent-report.runs` has the lines of both programs, and a project can show only those whose `--program` is the program of its implementer, its two controls included.
 `FILE` must lead to one task of an implementer; for `replaced` it leads to a second task as well.
 
-The issue texts are in `scripts/e2e/agent-report-texts/`: `refused.md` and `replaced.md` for the cases of those names, `no-answer.md` for `no-answer-pull`, `work.md` for every other case.
+The issue texts are in `scripts/e2e/agent-report-texts/`: `refused.md`, `replaced.md` and `replaced-waiting.md` for the cases of those names, `no-answer.md` for `no-answer-pull`, `waiting.md` for the cases whose names begin with `wait`, `work.md` for every other case.
 The fault starts when the implementer has its task, because it reads the task from Dispatch.
 
 **Two controls come first.**
@@ -37,7 +37,7 @@ The plan has one task for the implementer, so a second attempt is an agent that 
 |`killed-daemon-down`|The daemon stops, the agent program is killed, and 5 minutes later the fault ends|The report counts before the daemon starts again, so only the launcher can have sent it|
 |`killed-launcher`|Away for 5 minutes, and the agent program and the launcher are killed|The launcher's container has started again in the same pod before the fault ends, else the run shows nothing|
 |`refused`|Away for 15 minutes, and Dispatch refuses the content|The worker hears once of each refused report, with the code and the text of Dispatch|
-|`replaced`|Away for 15 minutes, and a planned replacement of the pod is due|The daemon holds the replacement because of the report, and replaces the pod after the answer|
+|`replaced`|Away, while a planned replacement of the pod is due for longer than `pod_update_grace_minutes`|The daemon holds the replacement because of the report, the pod is still the same one after that time, and the daemon replaces it after the answer|
 
 In every case but `lost-answer`, a report that leaves the disk of its pod without an answer is lost, and the case does not hold.
 With `--control unsaved`, `killed` shows that the script sees this.
@@ -75,9 +75,30 @@ In `replaced` the plan makes the replacement due: its second task is for an agen
 This is read in the daemon's code; no run on a cluster has shown it yet.
 The daemon asks no agent, and replaces the pod when nothing holds it, without a limit of time.
 The run reads in the daemon's log that the launcher of the implementer holds the pod for the answer to its report (`reportOwed`).
-When the log does not say so at the end of the fault, the run shows nothing and exits 2.
+The time counts from the first such line for the pod, and the run reads `pod_update_grace_minutes` from the daemon's settings.
+When the log does not say so at the end of the fault, or the time is shorter, the run shows nothing and exits 2.
 When the pod is replaced before a reading saw the answer on the old pod, the run exits 2.
 When the pod is still there 30 minutes after the answer, the case does not hold and the run exits 1.
+
+`replaced-waiting` is the same for an agent with an unfinished task and no report.
+Its text makes the agent declare a wait of 45 minutes before it reports.
+While the wait stands in Dispatch, the daemon's log must name the unfinished task of the implementer (`unfinishedTask`), and no report, as what holds the pod.
+The pod must still be the same one after `pod_update_grace_minutes`, no agent may have started again, Dispatch must count one report, and the pod must be replaced after it.
+
+With `--control end-pod`, both delete the pod instead of waiting (`do ISSUE end-pod`), and the run passes only when the judge says that the pod was replaced too early.
+
+**A declared wait.**
+The text of these two cases makes the agent declare a wait of 25 minutes before it reports.
+
+|Case|What happens after the agent saved its wait|
+|---|---|
+|`wait-lost-answer`|Dispatch takes the wait, and nobody gets its answer for 2 minutes|
+|`wait-killed`|Away for 5 minutes, and the agent program is killed|
+
+In both, Dispatch must have one wait of that start, with the key, the words and the time that the agent saved.
+No agent may start before the wait is over, and then Dispatch must count one report.
+In `wait-killed` the daemon starts an agent after the wait, so that report is from the second launch.
+With `--control unsaved`, `wait-killed` deletes the saved wait from the disk after the kill, and the run passes only when the judge says that nobody can send it.
 
 **A lost disk.**
 In these three cases the run deletes the issue's pod without a grace period (`do ISSUE lose-pod`), so a saved report goes with the pod's disk.
@@ -106,6 +127,7 @@ The run then reads what the daemon sent about the issue (`read ISSUE published`)
 In both, the architect gets one message about the report, not before 30 minutes after its save (the time of the save on the disk, with 30 seconds for the clocks of two pods), and the message gives the last error (`The last try: ...`).
 Envoy must have taken it (a status 2xx).
 After the restart no message with another idempotency key comes; a repeat with the same key is the same message, since Envoy delivers a key once.
+With `--control told-twice`, the pod of the daemon sends a copy of that message with another key (`do ISSUE copy-notice`), and the run passes only when the judge counts two.
 `dispatch report` printed the error in the answer in which it said that the report is saved (`"saved":true`, with the report's key).
 A reading of the daemon earlier than 30 minutes after the save, or a report that Dispatch has before the restart, shows nothing, and the run exits 2.
 Both restart the project's daemon and `killed-daemon-down` stops it, and every case of the project needs it, so `agent-report.runs` marks these three `alone`: they run one by one after the other cases.
@@ -118,7 +140,7 @@ The receipt in Dispatch is compared with the answer on the disk, and with what t
 
 `AGENT_STAGING` is the absolute path of [`agent-staging.ts`](../agent-staging.ts).
 [Its guide](agent-staging.md) says what its pass-through needs, which requests it meets and what it cannot cut.
-The script uses the door `dispatch`, and `late-report` the door `daemon` too.
+The script uses the door `dispatch`, `late-report` the door `daemon` too, and the control `told-twice` the door `envoy`.
 The launcher sends a report to the address that the start of its run got from the daemon, so only an agent that started behind the pass-through goes through it.
 
 Each run prints how many requests each rule of its case met, and how often a report came with the same key.

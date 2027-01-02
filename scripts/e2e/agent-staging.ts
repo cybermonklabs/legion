@@ -18,6 +18,7 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
   agent-staging.ts do ISSUE kill agent|envoy-agent|launcher [ROLE]
   agent-staging.ts do ISSUE end-pod|lose-pod|lose-saved
   agent-staging.ts do ISSUE copy-saved agent|daemon
+  agent-staging.ts do ISSUE copy-notice WORDS
   agent-staging.ts do ISSUE say TEXT [ROLE]
   agent-staging.ts do ISSUE daemon stop|start|restart|pause|resume
   agent-staging.ts do ISSUE restart CLAIM N
@@ -717,14 +718,17 @@ function savedIn(files: [string, string][]) {
 function unansweredIn(files: [string, string][]): string[] {
   const paths = new Set(files.map(([path]) => path));
   return files
-    .filter(([path, text]) => !path.endsWith(".answer.json") && JSON.parse(text).kind === "report")
+    .filter(
+      ([path, text]) =>
+        !path.endsWith(".answer.json") && ["report", "wait"].includes(JSON.parse(text).kind)
+    )
     .map(([path]) => path)
     .filter((path) => !paths.has(path.replace(/\.json$/, ".answer.json")));
 }
 async function loseSaved(issue: string): Promise<string[]> {
   const pod = await needPod(issue);
   const lost = unansweredIn(await filesOf(pod, findSaved));
-  if (lost.length === 0) throw new Error("no saved report waits for an answer");
+  if (lost.length === 0) throw new Error("no saved report or wait is without an answer");
   await inPod(pod, "sh", "-c", `cd ${stateDir} && rm -- "$@"`, "sh", ...lost);
   return lost;
 }
@@ -746,15 +750,31 @@ async function sendCopy(url: string, key: string, launch: number, pid: number) {
   const answer = await fetch(url, { method: "PUT", headers, body }).catch(() => null);
   console.log(JSON.stringify(answer?.status ?? null));
 }
+async function addressOf(issue: string, name: Door): Promise<string> {
+  const doors = (await ask({ verb: "doors", issue })) as Pick<Entrance, "door" | "listen">[];
+  const [through] = (await podsWith(passThrough)).filter((found) => found.live);
+  const { listen } = doors.find(({ door }) => door === name) ?? {};
+  if (!listen || !through?.ip) throw new Error(`no door ${name} stands here`);
+  return `http://${through.ip}:${listen}`;
+}
+function copyOf(sent: Published[], words: string): Record<string, string> {
+  const notice = sent.findLast(({ text }) => text.includes(words));
+  if (!notice) throw new Error(`the daemon sent no message with the words ${words}`);
+  const payload = JSON.stringify(notice.payload);
+  return { topic: notice.to, message: notice.text, payload, dedupe_key: `${notice.key}-copy` };
+}
+async function copyNotice(issue: string, words: string) {
+  const body = copyOf((await ask({ verb: "published", issue })) as Published[], words);
+  const url = `${await addressOf(issue, "envoy")}/v1/messages/publish`;
+  const send = `const answer = await fetch(${JSON.stringify(url)}, { method: "POST", body: ${JSON.stringify(JSON.stringify(body))} });
+    console.log(answer.status);`;
+  return kubectl("exec", daemonName(), "--", "bun", "-e", send);
+}
 async function copySaved(issue: string, who: string, role: string) {
   const pod = await needPod(issue);
   const [report] = savedIn(await filesOf(pod, findSaved)).reports;
   if (!report) throw new Error("no report is saved");
-  const doors = (await ask({ verb: "doors", issue })) as Pick<Entrance, "door" | "listen">[];
-  const [through] = (await podsWith(passThrough)).filter((found) => found.live);
-  const { listen } = doors.find(({ door }) => door === "dispatch") ?? {};
-  if (!listen || !through?.ip) throw new Error("no door dispatch stands here");
-  const url = `http://${through.ip}:${listen}/api/v2/issues/${issue}/runs/${report.attempt}/reports`;
+  const url = `${await addressOf(issue, "dispatch")}/api/v2/issues/${issue}/runs/${report.attempt}/reports`;
   const copy = (pid: number) =>
     `await (${sendCopy})(${[url, report.key, report.launch, pid].map((each) => JSON.stringify(each)).join(", ")})`;
   if (who === "daemon") return kubectl("exec", daemonName(), "--", "bun", "-e", copy(0));
@@ -1747,6 +1767,7 @@ async function call(argv: string[]): Promise<unknown> {
       }
       if (what === "daemon") return turnDaemon(who);
       if (what === "lose-saved") return loseSaved(issue);
+      if (what === "copy-notice" && who) return JSON.parse(await copyNotice(issue, who));
       if (what === "copy-saved") return JSON.parse(await copySaved(issue, who, role));
       if (what === "restart") {
         if (!/^[1-9]\d*$/.test(role)) throw new Error("restart wants the number of a start");
@@ -1966,6 +1987,14 @@ async function selfTest() {
   await put("T-1/workflow/waits/w/end", "y", waiting);
   await send(dispatchPort, "/api/v2/issues/T-1/runs/a/reports", '{"launch":1}', "z");
   for (let n = 0; n < 200 && through.sent.some((one) => one.own === null); n++) await Bun.sleep(5);
+  const notice = { at: 1, to: "t", key: "k", text: "no final answer yet", payload: { a: 1 } };
+  const before = [{ ...notice, status: 200 }, { ...notice, text: "done", status: 200 }];
+  same("a copy of a notice", copyOf(before, "final answer"), {
+    topic: "t",
+    message: "no final answer yet",
+    payload: '{"a":1}',
+    dedupe_key: "k-copy",
+  });
   const pod1 = { from: "pod-1", own: true };
   same(
     "what was sent",
@@ -2263,7 +2292,7 @@ async function selfTest() {
       ["./task-1f/agent/saved/w.json", saved("wait", "w", 2, "01.6", { until: "x" })],
       ["./task-1f/agent/saved/task.json", '{"state":"started"}'],
     ]),
-    ["./task-1f/agent/saved/l.json"]
+    ["./task-1f/agent/saved/l.json", "./task-1f/agent/saved/w.json"]
   );
 
   const row = (type: string, uuid: string, content: unknown, more = {}) =>

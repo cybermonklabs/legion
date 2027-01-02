@@ -57,7 +57,7 @@ A fault with 0 `requests` shows nothing about the agents, so the result of such 
 
 - `do ISSUE end-pod` deletes the pod of the issue, and `do ISSUE lose-pod` does it without a grace period.
 
-- `do ISSUE lose-saved` deletes from the disk of the issue's pod each saved report that has no answer, and prints their files.
+- `do ISSUE lose-saved` deletes from the disk of the issue's pod each saved report and each declared wait that has no answer, and prints their files.
   It fails when there is none.
 
 - `do ISSUE copy-saved agent|daemon` sends a copy of the oldest saved report through the door `dispatch`, for a control that needs a wrong sender.
@@ -65,6 +65,10 @@ A fault with 0 `requests` shows nothing about the agents, so the result of such 
   `daemon` sends it from the pod of the daemon, and `agent` from the pod of the issue with the name of the key that the running agent of the implementer has.
   It has no valid login, so Dispatch refuses it.
   The order prints the status of the answer, or null without one.
+
+- `do ISSUE copy-notice WORDS` sends from the pod of the daemon, through the door `envoy`, a copy of the last message about the issue that holds those words, with another key.
+  The copy has no login, so Envoy refuses it where it asks for one.
+  The order prints the status of the answer.
 
 - `do ISSUE say TEXT [ROLE]` writes a comment on the issue that names the session of the role's agent, so Dispatch sends the text to it through Envoy, without the daemon.
   The author of the comment is the account of the run.
