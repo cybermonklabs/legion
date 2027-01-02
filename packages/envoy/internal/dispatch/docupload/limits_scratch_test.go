@@ -84,6 +84,52 @@ type sized struct {
 	asSent         bool
 	change         func(w words, text string) string
 	turns          int
+	marked         bool
+}
+
+// withMarks puts a comment, a suggestion, an author's mark or a question's on about half of the words of
+// the blocks, in spans of a few words, so that most changes stand on such a mark or beside one.
+func (w words) withMarks(blocks []*pmdoc.Node) {
+	marks := 0
+	record := func(kind string) pmdoc.Mark {
+		marks++
+		id := pmdoc.RecordMarkAttrs{ID: pmdoc.Some(fmt.Sprintf("m%d", marks)), By: pmdoc.Some("user:one")}
+		if kind == "proofSuggestion" {
+			return pmdoc.Mark{Type: kind, Attrs: pmdoc.MarkAttrs{Core: pmdoc.SuggestionMarkAttrs{ID: id.ID, By: id.By, Kind: pmdoc.Some("replace"), Content: pmdoc.Some("other words")}}}
+		}
+		return pmdoc.Mark{Type: kind, Attrs: pmdoc.MarkAttrs{Core: id}}
+	}
+	kinds := []string{"proofComment", "proofSuggestion", "proofAuthored", "dispatchAsk"}
+	for _, block := range blocks {
+		pmdoc.Walk(block, func(node *pmdoc.Node) bool {
+			if !slices.ContainsFunc(node.Children, func(child *pmdoc.Node) bool { return child.Type == "text" }) || node.Type == "code_block" {
+				return true
+			}
+			var children []*pmdoc.Node
+			for _, child := range node.Children {
+				if child.Type != "text" {
+					children = append(children, child)
+					continue
+				}
+				for rest := child.Text; rest != ""; {
+					end := min(len(rest), 20+w.IntN(100))
+					if blank := strings.IndexByte(rest[end:], ' '); blank >= 0 {
+						end += blank
+					} else {
+						end = len(rest)
+					}
+					part := *child
+					part.Text, rest = rest[:end], rest[end:]
+					if w.IntN(2) == 0 {
+						part.Marks = append(slices.Clone(child.Marks), record(kinds[w.IntN(len(kinds))]))
+					}
+					children = append(children, &part)
+				}
+			}
+			node.Children = children
+			return false
+		})
+	}
 }
 
 // withOtherItem adds an item to a list, or takes one away.
@@ -200,6 +246,13 @@ func (w words) documents() []sized {
 		}
 		tasks = append(tasks, fmt.Sprintf(":::plan_task{#t%d}\n%s\n:::", len(tasks)+1, strings.Join(inner, "\n\n")), w.paragraph(400))
 	}
+	commented := []string{"308 KB", "68 KB, words in a list of 100", "308 KB, a paragraph of 15 KB", "30 places of a paragraph of 15 KB", "1 MB, one paragraph of 640 KB", "1 MB, a table of 1,000 rows"}
+	for _, one := range out {
+		if slices.Contains(commented, one.name) {
+			one.name, one.marked = one.name+", commented", true
+			out = append(out, one)
+		}
+	}
 	return append(out, sized{name: "1 MB, typed blocks of 50 to 150 KB", markdown: w.around(strings.Join(tasks, "\n\n"), mib), least: 50_000, turns: 10})
 }
 
@@ -294,6 +347,11 @@ func TestLimits(t *testing.T) {
 		}
 		byEditor.Layout = byEditor.Layout.WithEditorBytes(wholeBlocksOf(byEditor))
 		storedOf := map[string]*pmdoc.RenderedDocument{"go    ": byGo, "editor": byEditor}
+		if document.marked {
+			for _, stored := range storedOf {
+				words{rand.New(rand.NewPCG(8402, 3))}.withMarks(stored.Tree.Children)
+			}
+		}
 		sentOf := map[string][]string{}
 		for arm, stored := range storedOf {
 			changes := words{rand.New(rand.NewPCG(8402, 2))}

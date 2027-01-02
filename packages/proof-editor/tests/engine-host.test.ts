@@ -65,6 +65,15 @@ const upload = (part: UploadPart) =>
 const withoutBlockIds = (content: unknown) =>
   JSON.parse(JSON.stringify(content, (key, value) => (key === "blockId" ? undefined : value)));
 
+const withoutProofMarks = (content: unknown) =>
+  JSON.parse(
+    JSON.stringify(content, (key, value) => {
+      if (key !== "marks") return value;
+      const marks = value.filter(({ type }: { readonly type: string }) => !/^proof/.test(type));
+      return marks.length > 0 ? marks : undefined;
+    })
+  );
+
 const texts = (content: unknown): string[] => {
   const found: string[] = [];
   JSON.stringify(content, (key, value) => {
@@ -104,7 +113,7 @@ describe("upload", () => {
     const wrong = fixtures.filter(({ markdown }) => {
       const part = upload({ markdown, opens: true, whole: true });
       const back = withoutBlockIds(read(part.markdown).content ?? []);
-      return Bun.deepEquals(back, withoutBlockIds(part.content)) !== part.same;
+      return Bun.deepEquals(back, withoutProofMarks(withoutBlockIds(part.content))) !== part.same;
     });
     expect(wrong.map(({ name }) => name)).toEqual([]);
     expect(fixtures.length).toBeGreaterThan(400);

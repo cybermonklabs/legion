@@ -207,13 +207,17 @@ export class EngineHost {
     return alone ? lines : undefined;
   }
 
-  #inserted(doc: ProseMirrorNode, given: ChangedBlock): (Change & { inserted: Fragment })[] {
+  #inserted(
+    doc: ProseMirrorNode,
+    plain: ProseMirrorNode,
+    given: ChangedBlock
+  ): (Change & { inserted: Fragment })[] {
     const texts = given.changes.map((change) => `${LAST} ${change.with} ${LAST}`);
     const lines = this.#paragraphs(texts, given.footnotes);
     if (lines === undefined) throw new Error("the text is not one line of words");
     return lines.map((line, index) => {
       const change = given.changes[index] as Change;
-      const marks = marksCovering(doc, change.from, change.to);
+      const marks = [plain, doc].flatMap((one) => marksCovering(one, change.from, change.to));
       const { content } = line.content.cut(2, line.content.size - 2);
       const inserted = Fragment.fromArray(
         content.map((node) =>
@@ -275,8 +279,8 @@ export class EngineHost {
     const { footnotes, markdown } = given;
     const doc = this.#docOf([documentFromJSON(this.#engine.schema, given.block)]);
     step("take");
-    const changes = this.#inserted(doc, given);
     const plain = withoutUnwrittenMarks(doc);
+    const changes = this.#inserted(doc, plain, given);
     step("read");
     const cuts = given.uncut
       ? undefined
