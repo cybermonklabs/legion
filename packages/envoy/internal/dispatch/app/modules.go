@@ -20,8 +20,10 @@ import (
 // over, by its method and its path, as "GET /agents". The server's decoder goes on reading the requests
 // of these, so no answer changes, and Huma reads those of every other operation.
 type Module struct {
-	Name   string
-	Build  func(core.Deps) Built
+	Name  string
+	Build func(core.Deps) Built
+	// An entry that is the address at /api/v1, as "GET /api/v1/agents", keeps the decoder there alone, and
+	// Huma reads the requests of its operation at /api/v2.
 	Served []string
 }
 
@@ -31,10 +33,15 @@ func (module Module) build(deps core.Deps) (built Built, faults []string) {
 	unnamed := slices.Clone(module.Served)
 	for index, binding := range built.Operations {
 		operations[index] = binding
-		ref := binding.Facts().Ref
-		if at := slices.Index(unnamed, ref.Method+" "+ref.Path); at >= 0 {
+		facts := binding.Facts()
+		if at := slices.Index(unnamed, facts.Ref.Method+" "+facts.Ref.Path); at >= 0 {
 			operations[index] = binding.AtServedAddress()
 			unnamed = slices.Delete(unnamed, at, at+1)
+		} else if first, served := facts.Registration(1); served {
+			if at := slices.Index(unnamed, first.Method+" "+first.Path); at >= 0 {
+				operations[index] = binding.HumaReadsV2()
+				unnamed = slices.Delete(unnamed, at, at+1)
+			}
 		}
 	}
 	built.Operations = operations
@@ -57,6 +64,7 @@ type Built struct {
 var modules = []Module{
 	{Name: core.ModuleAPI, Build: rowsOf(api.Bindings)},
 	{Name: core.ModuleV1Legacy, Build: rowsOf(api.V1LegacyBindings)},
+	{Name: "people", Build: people},
 }
 
 func rowsOf(bindings func(core.Deps) []core.Route) func(core.Deps) Built {

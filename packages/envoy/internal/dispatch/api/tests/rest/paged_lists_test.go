@@ -148,6 +148,7 @@ var listsPagedByOffsetAlone = []string{
 type declaredList struct {
 	address string
 	route   core.ApiRouteForTest
+	sorts   bool
 }
 
 func declaredLists(t *testing.T) map[string]declaredList {
@@ -167,7 +168,8 @@ func listsOf(t *testing.T, served []core.ApiRouteForTest) map[string]declaredLis
 			t.Fatalf("GET %s: %v", name, err)
 		}
 		if _, pages := query.Field("limit"); pages {
-			lists[name] = declaredList{address: address, route: route}
+			_, sorts := query.Field("sort")
+			lists[name] = declaredList{address: address, route: route, sorts: sorts}
 		}
 	}
 	for _, route := range served {
@@ -183,6 +185,13 @@ func listsOf(t *testing.T, served []core.ApiRouteForTest) map[string]declaredLis
 		}
 	}
 	return lists
+}
+
+func (list declaredList) sortsIn(order keyset.Order) []string {
+	if !list.sorts {
+		return []string{""}
+	}
+	return []string{order.Name, "-" + order.Name}
 }
 
 func namesOfNoList(named []string, lists map[string]declaredList, ended map[string]string) []string {
@@ -204,10 +213,12 @@ func declaredListFaults(t *testing.T, lists map[string]declaredList, offsetAlone
 		listed := slices.Contains(offsetAlone, name) || slices.Contains(offsetAlone, list.address)
 		_, fixture := fixtures[name]
 		switch ordered := len(list.route.Orders) > 0; {
-		case !ordered && !listed:
+		case !ordered && !listed && list.route.OwnPage == nil:
 			faults = append(faults, fmt.Sprintf("GET %s takes a limit and declares no order to page it in: give its row Orders, and add its fixture to pagedLists", name))
 		case ordered && listed:
 			faults = append(faults, fmt.Sprintf("GET %s declares its orders: remove it from listsPagedByOffsetAlone", name))
+		case len(list.route.Orders) > 1 && !list.sorts:
+			faults = append(faults, fmt.Sprintf("GET %s declares %d orders and no sort that chooses one", name, len(list.route.Orders)))
 		case ordered && !fixture:
 			faults = append(faults, fmt.Sprintf("GET %s declares its orders and has no fixture in pagedLists", name))
 		}
@@ -242,7 +253,7 @@ func TestEachCaseOfAnAddressIsAListOfItsOwn(t *testing.T) {
 	if got, want := slices.Sorted(maps.Keys(lists)), []string{all, project}; !slices.Equal(got, want) {
 		t.Fatalf("the lists of an address with two cases are %q, want %q", got, want)
 	}
-	if !defaultOrderIsFixed(t, lists[project].route) {
+	if !defaultOrderIsFixed(t, lists[project]) {
 		t.Errorf("the order of %s without a sort is not the one that its entry names", project)
 	}
 	fixtures := map[string]func(t *testing.T) pagedList{project: nil}
@@ -279,16 +290,17 @@ func TestANameMayOutliveItsListOnlyWhereTheRouteEnded(t *testing.T) {
 	}
 }
 
-func defaultOrderIsFixed(t *testing.T, route core.ApiRouteForTest) bool {
+func defaultOrderIsFixed(t *testing.T, list declaredList) bool {
 	t.Helper()
+	route := list.route
+	if !list.sorts {
+		return route.Orders[0].Fixed
+	}
 	query, err := core.CompileV2Query(route.Query)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sort, sorts := query.Field("sort")
-	if !sorts {
-		return route.Orders[0].Fixed
-	}
+	sort, _ := query.Field("sort")
 	request, err := api.DecodeV2RequestForTest(httptest.NewRequest(http.MethodGet, "/api/v2/list", nil), route)
 	if err != nil {
 		t.Fatalf("GET %s without a query: %v", route.Pattern, err)
@@ -302,8 +314,9 @@ func defaultOrderIsFixed(t *testing.T, route core.ApiRouteForTest) bool {
 // decoded query declares limit, and each case of an address with cases, named by the address and the
 // case, since each case has orders of its own. A list that declares its orders is read in each of them, forwards and
 // backwards, one row to a page, by each page's next as it stands, while its rows join, leave and
-// change between two pages (pageFaults). It offers an order that no change moves, and is read in such
-// an order where the query names none.
+// change between two pages (pageFaults). A list whose query declares no sort has one order, and is read in
+// that alone: the start of the list, where a fixture's join puts a first row, is then the start as it is read.
+// A list offers an order that no change moves, and is read in such an order where the query names none.
 //
 // A list that is paged by offset alone stands in listsPagedByOffsetAlone, which only gets shorter: a
 // list that is not on it declares its orders and has a fixture here. A list on it that is deleted may
@@ -328,8 +341,12 @@ func TestEachDeclaredListIsReadWholeByItsNextPages(t *testing.T) {
 		t.Error(fault)
 	}
 	for _, name := range slices.Sorted(maps.Keys(lists)) {
-		route := lists[name].route
+		declared := lists[name]
+		route := declared.route
 		open, fixture := pagedLists[name]
+		if own := slices.Contains(listsWithACursorOfTheirOwn, name); own != (route.OwnPage != nil) {
+			t.Errorf("GET %s reads a page of its own: %t, and listsWithACursorOfTheirOwn names it: %t", name, route.OwnPage != nil, own)
+		}
 		if len(route.Orders) == 0 || !fixture {
 			continue
 		}
@@ -342,17 +359,14 @@ func TestEachDeclaredListIsReadWholeByItsNextPages(t *testing.T) {
 		if reason := listsWithoutAFixedOrder[name]; (reason != "") != (fixed == 0) {
 			t.Errorf("GET %s declares %d fixed orders, and the reason listsWithoutAFixedOrder gives for none is %q", name, fixed, reason)
 		}
-		if moves := slices.Contains(listsWhoseDefaultOrderMoves, name); moves == defaultOrderIsFixed(t, route) {
+		if moves := slices.Contains(listsWhoseDefaultOrderMoves, name); moves == defaultOrderIsFixed(t, declared) {
 			t.Errorf("GET %s: the order of a query that names none is fixed: %t, and listsWhoseDefaultOrderMoves names it: %t", name, !moves, moves)
-		}
-		if own := slices.Contains(listsWithACursorOfTheirOwn, name); own != (route.OwnPage != nil) {
-			t.Errorf("GET %s reads a page of its own: %t, and listsWithACursorOfTheirOwn names it: %t", name, route.OwnPage != nil, own)
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			list := open(t)
 			for _, order := range route.Orders {
-				for _, sort := range []string{order.Name, "-" + order.Name} {
+				for _, sort := range declared.sortsIn(order) {
 					for _, fault := range pageFaults(list, sort, order.Fixed) {
 						t.Errorf("GET %s, sort=%s: %s", name, sort, fault)
 					}
@@ -367,7 +381,7 @@ func TestEachDeclaredListIsReadWholeByItsNextPages(t *testing.T) {
 // offset, an order that changes and is called fixed, and an order that nothing changes and is called moving.
 func TestThePageCheckFindsAListThatRepeatsOrLosesARow(t *testing.T) {
 	t.Parallel()
-	if faults := pageFaults(offsetList(t), "place", true); len(faults) == 0 {
+	if faults := pageFaults(madeUpList(t, madeUp{}), "place", true); len(faults) == 0 {
 		t.Error("the check finds no fault in a list whose next page is counted by offset")
 	}
 	issues := pagedLists["/api/v2/issues"](t)
@@ -379,12 +393,59 @@ func TestThePageCheckFindsAListThatRepeatsOrLosesARow(t *testing.T) {
 	}
 }
 
+// TestAListIsReadByTheSortThatItsQueryDeclares is the control of TestEachDeclaredListIsReadWholeByItsNextPages on
+// sort: a list that takes none passes where its query declares none, and fails where its query declares one,
+// whether it refuses the sort or reads past it.
+func TestAListIsReadByTheSortThatItsQueryDeclares(t *testing.T) {
+	t.Parallel()
+	place := keyset.Order{Name: "place", Fixed: true, Columns: []keyset.Column{{SQL: "made.id", Type: keyset.Text}}}
+	faultsOf := func(list declaredList, kind madeUp) []string {
+		var faults []string
+		for _, sort := range list.sortsIn(place) {
+			faults = append(faults, pageFaults(madeUpList(t, kind), sort, place.Fixed)...)
+		}
+		return faults
+	}
+	for name, kind := range map[string]madeUp{"refuses": {byPlace: true, refusesSort: true}, "ignores": {byPlace: true}} {
+		if faults := faultsOf(declaredList{}, kind); len(faults) != 0 {
+			t.Errorf("a list that %s sort and declares none has the faults %q", name, faults)
+		}
+		if faults := faultsOf(declaredList{sorts: true}, kind); len(faults) == 0 {
+			t.Errorf("the check finds no fault in a list that %s the sort that it declares", name)
+		}
+	}
+	two := declaredList{address: "/api/v2/made-up-list"}
+	two.route.Orders = []keyset.Order{place, {Name: "moved", Columns: place.Columns}}
+	fixtures := map[string]func(t *testing.T) pagedList{two.address: nil}
+	for sorts, want := range map[bool][]string{true: nil, false: {"GET /api/v2/made-up-list declares 2 orders and no sort that chooses one"}} {
+		two.sorts = sorts
+		if got := declaredListFaults(t, map[string]declaredList{two.address: two}, nil, fixtures); !slices.Equal(got, want) {
+			t.Errorf("a list of two orders, with sort declared: %t, has the faults %q, want %q", sorts, got, want)
+		}
+	}
+}
+
+// TestAListWithAPageOfItsOwnMayDeclareNoOrder is the control of declaredListFaults on a list whose pages
+// another server makes.
+func TestAListWithAPageOfItsOwnMayDeclareNoOrder(t *testing.T) {
+	t.Parallel()
+	const name = "/api/v2/made-up-list"
+	list := declaredList{address: name}
+	if faults := declaredListFaults(t, map[string]declaredList{name: list}, nil, nil); len(faults) != 1 {
+		t.Errorf("a list with no order and no page of its own has the faults %q, want one", faults)
+	}
+	list.route.OwnPage = func(url.Values) bool { return true }
+	if faults := declaredListFaults(t, map[string]declaredList{name: list}, nil, nil); len(faults) != 0 {
+		t.Errorf("a list with a page of its own has the faults %q", faults)
+	}
+}
+
 const readBeforeTheChange = 3
 
 func pageFaults(list pagedList, sort string, fixed bool) []string {
 	var faults []string
 	fault := func(format string, args ...any) { faults = append(faults, fmt.Sprintf(format, args...)) }
-	descending := sort[0] == '-'
+	descending := sort != "" && sort[0] == '-'
 
 	list.seed()
 	whole, total, err := list.page(list.send, sort, 100)
@@ -475,8 +536,16 @@ func (list pagedList) read(send func(string) *httptest.ResponseRecorder, target 
 	return ids, answer, nil
 }
 
+func (list pagedList) first(sort string, limit int) string {
+	query := url.Values{"limit": {strconv.Itoa(limit)}}
+	if sort != "" {
+		query.Set("sort", sort)
+	}
+	return apitest.WithQuery(list.target, query.Encode())
+}
+
 func (list pagedList) page(send func(string) *httptest.ResponseRecorder, sort string, limit int) ([]string, *int, error) {
-	ids, answer, err := list.read(send, apitest.WithQuery(list.target, url.Values{"sort": {sort}, "limit": {strconv.Itoa(limit)}}.Encode()))
+	ids, answer, err := list.read(send, list.first(sort, limit))
 	if err == nil && answer.Next != nil {
 		err = fmt.Errorf("the fixture's list is longer than %d rows", limit)
 	}
@@ -485,7 +554,7 @@ func (list pagedList) page(send func(string) *httptest.ResponseRecorder, sort st
 
 func (list pagedList) follow(sort string, disturb func()) ([]string, error) {
 	var read []string
-	target := apitest.WithQuery(list.target, url.Values{"sort": {sort}, "limit": {"1"}}.Encode())
+	target := list.first(sort, 1)
 	for pages := 1; pages <= 50; pages++ {
 		ids, answer, err := list.read(list.send, target)
 		if err != nil {
@@ -584,7 +653,64 @@ func pagedIssues(t *testing.T) pagedList {
 	}
 }
 
-func offsetList(t *testing.T) pagedList {
+// TestThePeopleAreReadWholeByTheirNextPages holds GET /api/v2/people to pageFaults by itself, because declaredLists
+// reads the rows of the API alone, and that list is an operation of a module.
+func TestThePeopleAreReadWholeByTheirNextPages(t *testing.T) {
+	t.Parallel()
+	for _, fault := range pageFaults(pagedPeople(t), "", true) {
+		t.Errorf("GET /api/v2/people: %s", fault)
+	}
+}
+
+// pagedPeople gives its people emails that sort before those of the server's own people, so that only its people
+// leave and change.
+func pagedPeople(t *testing.T) pagedList {
+	t.Helper()
+	handler, database, _, _ := testserver.NewInteractionServer(t, nil)
+	email := func(number int) string { return fmt.Sprintf("a-%d@example.com", number) }
+	put := func(number int) {
+		t.Helper()
+		apitest.SeedExec(t, database, email(number)+" joins", `
+			insert into people (email, name) values ($1, 'Mona') on conflict (email) do update set name = excluded.name`, email(number))
+	}
+	leave := func(person string) {
+		t.Helper()
+		apitest.SeedExec(t, database, person+" leaves", `delete from people where email = $1`, person)
+	}
+	const first, last = 1, 9
+	return pagedList{
+		target: "/api/v2/people", id: "email", leave: leave,
+		noHidden: "a caller reads everyone who has signed in, or is refused the list",
+		send: func(target string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "bob")
+		},
+		seed: func() {
+			for number := first + 1; number < last; number++ {
+				put(number)
+			}
+			leave(email(first))
+			leave(email(last))
+		},
+		join: func(atStart bool) {
+			if atStart {
+				put(first)
+			} else {
+				put(last)
+			}
+		},
+		change: map[string]func(string, bool){"name": func(person string, toStart bool) {
+			name := "Zoe"
+			if toStart {
+				name = "Ada"
+			}
+			apitest.SeedExec(t, database, "the name of "+person, `update people set name = $2 where email = $1`, person, name)
+		}},
+	}
+}
+
+type madeUp struct{ byPlace, refusesSort bool }
+
+func madeUpList(t *testing.T, kind madeUp) pagedList {
 	t.Helper()
 	var rows []string
 	send := func(target string) *httptest.ResponseRecorder {
@@ -594,16 +720,29 @@ func offsetList(t *testing.T) pagedList {
 		if err != nil {
 			t.Fatal(err)
 		}
+		response := httptest.NewRecorder()
+		if kind.refusesSort && request.FormValue("sort") != "" {
+			response.WriteHeader(http.StatusBadRequest)
+			return response
+		}
 		offset, _ := strconv.Atoi(request.FormValue("offset"))
+		if kind.byPlace {
+			var held bool
+			if offset, held = slices.BinarySearch(rows, request.FormValue("behind")); held {
+				offset++
+			}
+		}
 		answer := pagedAnswer{Items: []map[string]json.RawMessage{}}
 		for _, row := range rows[min(offset, len(rows)):min(offset+limit, len(rows))] {
 			answer.Items = append(answer.Items, map[string]json.RawMessage{"id": json.RawMessage(strconv.Quote(row))})
 		}
 		if offset+limit < len(rows) {
 			next := fmt.Sprintf("/list?limit=%d&offset=%d", limit, offset+limit)
+			if kind.byPlace {
+				next = fmt.Sprintf("/list?limit=%d&behind=%s", limit, rows[offset+limit-1])
+			}
 			answer.Next = &next
 		}
-		response := httptest.NewRecorder()
 		if err := json.NewEncoder(response).Encode(answer); err != nil {
 			t.Fatal(err)
 		}

@@ -374,6 +374,8 @@ item	GET /api/v2/issues/{key}/events	items[].payload.result_id
 person	GET /api/v1/people	[].email
 person	GET /api/v1/people	[].name
 person	GET /api/v1/users	users[].login
+person	GET /api/v2/people	items[].email
+person	GET /api/v2/people	items[].name
 person	GET /api/v2/users	items[].login
 person	GET /api/v2/users	items[].name
 priority	GET /api/v1/priorities	priorities[].title
