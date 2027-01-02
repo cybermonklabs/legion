@@ -1,6 +1,7 @@
 package ciphertoken
 
 import (
+	"context"
 	"errors"
 	"os"
 	"strings"
@@ -10,6 +11,12 @@ import (
 
 type Account interface {
 	Read() (string, error)
+}
+
+// ContextAccount is an Account whose token can be read within a context.
+type ContextAccount interface {
+	Account
+	ReadContext(ctx context.Context) (string, error)
 }
 
 type AccountToken struct {
@@ -44,6 +51,9 @@ func (e *AccountTokenError) Error() string {
 func (e *AccountTokenError) Unwrap() error { return e.Err }
 
 var errEmptyAccountToken = errors.New("the file is empty")
+
+// ReadContext is Read: a file keeps nobody waiting, so it does not look at the context.
+func (a *AccountToken) ReadContext(context.Context) (string, error) { return a.Read() }
 
 func (a *AccountToken) Read() (string, error) {
 	a.mu.Lock()

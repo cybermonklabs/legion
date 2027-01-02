@@ -3,7 +3,6 @@ package ciphertoken
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -30,8 +29,7 @@ var (
 
 // BrokerRefusal is an answer of the broker that is no introspection, with the code and the message of its body.
 // It is ErrBrokerUnreachable, and also oauthwire.ErrHoldUncheckable, ErrNoLoginRoute or ErrNotTheLoginsAccount
-// where that is the cause. Its text leaves out the message of an ErrNotTheLoginsAccount: that one names
-// BROKER_API_ACCOUNTS, which must not name the login's account.
+// where that is the cause.
 type BrokerRefusal struct {
 	Status        int
 	Code, Message string
@@ -39,11 +37,8 @@ type BrokerRefusal struct {
 
 func (r *BrokerRefusal) Error() string {
 	text := fmt.Sprintf("%v: the broker answered %d", r.cause(), r.Status)
-	switch {
-	case r.Code == "":
+	if r.Code == "" {
 		return text
-	case errors.Is(r, ErrNotTheLoginsAccount):
-		return text + " " + r.Code
 	}
 	return text + " " + r.Code + ": " + r.Message
 }
@@ -65,33 +60,25 @@ func (r *BrokerRefusal) cause() error {
 // LoginReader asks the broker about a token as the login of the hub does.
 type LoginReader struct {
 	asker
+	reads ContextAccount
 	clock clock.Clock
 }
 
 // NewLoginReader makes a LoginReader that asks the broker at brokerURL with the token of account. A nil client is
 // one with NewTransport.
-func NewLoginReader(brokerURL string, account Account, client *http.Client, clock clock.Clock) (*LoginReader, error) {
+func NewLoginReader(brokerURL string, account ContextAccount, client *http.Client, clock clock.Clock) (*LoginReader, error) {
 	broker, err := newAsker(brokerURL, account, client)
 	if err != nil {
 		return nil, err
 	}
-	return &LoginReader{asker: broker, clock: clock}, nil
-}
-
-func (r *LoginReader) accountWithin(ctx context.Context) (string, error) {
-	if account, bounded := r.account.(interface {
-		ReadContext(ctx context.Context) (string, error)
-	}); bounded {
-		return account.ReadContext(ctx)
-	}
-	return r.account.Read()
+	return &LoginReader{asker: broker, reads: account, clock: clock}, nil
 }
 
 // Read asks the broker about token within ctx, and answers the introspection and the id of the login's database,
 // "" from a broker that does not name one. It tells the broker what is left until the deadline of ctx once it has
 // the token of its account, and asks nothing where nothing is left.
 func (r *LoginReader) Read(ctx context.Context, token string) (answer Introspection, database string, err error) {
-	account, err := r.accountWithin(ctx)
+	account, err := r.reads.ReadContext(ctx)
 	if err != nil {
 		return Introspection{}, "", fmt.Errorf("%w: %w", ErrBrokerUnreachable, err)
 	}
@@ -103,15 +90,15 @@ func (r *LoginReader) Read(ctx context.Context, token string) (answer Introspect
 	if left < time.Millisecond {
 		return Introspection{}, "", fmt.Errorf("%w: no time is left to ask it", ErrBrokerUnreachable)
 	}
-	question, err := r.question(ctx, account, LoginIntrospectPath, url.Values{
+	asking, cancel := r.clock.WithTimeout(ctx, left+loginTravel)
+	defer cancel()
+	question, err := r.question(asking, account, LoginIntrospectPath, url.Values{
 		"token": {token}, oauthwire.FormLeft: {strconv.FormatInt(left.Milliseconds(), 10)},
 	})
 	if err != nil {
 		return Introspection{}, "", err
 	}
-	asking, cancel := r.clock.WithTimeout(ctx, left+loginTravel)
-	defer cancel()
-	status, _, body, err := r.ask(question.WithContext(asking))
+	status, _, body, err := r.ask(question)
 	if err != nil {
 		return Introspection{}, "", err
 	}

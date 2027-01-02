@@ -701,7 +701,11 @@ func writeVerdictRefusal(w http.ResponseWriter, v hold.Verdict) bool {
 }
 
 func (s *server) accountWithPower(w http.ResponseWriter, r *http.Request, route apiRoute) (caller, bool) {
-	who, ok := s.accountCaller(w, r)
+	setting := "BROKER_API_ACCOUNTS"
+	if route.Handler.power == readsForTheHubsLogin {
+		setting = "BROKER_NATS_LOGIN_ACCOUNT"
+	}
+	who, ok := s.accountCaller(w, r, setting)
 	if !ok || refuseWithoutPower(w, who.account, route.Handler.power, route.Method+" "+route.Pattern) {
 		return caller{}, false
 	}
@@ -733,18 +737,18 @@ func (s *server) recheckHold(ctx context.Context, person string) error {
 // the token proved. The token is verified as identityAccount verifies it; a sound one naming an
 // account BROKER_API_ACCOUNTS does not name, or whose entry does not name the issuer that signed
 // it (issuerNamed), is 403 ACCOUNT_NOT_LISTED, the one refusal that is the broker's list and not
-// the credential.
-func (s *server) accountCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
+// the credential. That refusal names setting, the one that lists the callers of this route.
+func (s *server) accountCaller(w http.ResponseWriter, r *http.Request, setting string) (caller, bool) {
 	verified, ok := s.identityAccount(w, r)
 	if !ok {
 		return caller{}, false
 	}
 	listed, found := s.deps.APIAccounts[verified.Account]
 	if !found {
-		writeError(w, http.StatusForbidden, "ACCOUNT_NOT_LISTED", "this account is not in BROKER_API_ACCOUNTS")
+		writeError(w, http.StatusForbidden, "ACCOUNT_NOT_LISTED", "this account is not in "+setting)
 		return caller{}, false
 	}
-	if !issuerNamed(w, verified, listed.Issuers, "ACCOUNT_NOT_LISTED", "BROKER_API_ACCOUNTS entry") {
+	if !issuerNamed(w, verified, listed.Issuers, "ACCOUNT_NOT_LISTED", setting+" entry") {
 		return caller{}, false
 	}
 	return caller{account: listed, proved: verified.Account}, true
