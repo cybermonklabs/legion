@@ -1,0 +1,5 @@
+kind: Added
+body: "Dispatch's Spec view names the constraint that binds a statement: a requirement that stands under a constraint carries a Constrained by line whose link opens the constraint's row."
+time: 2027-01-02T11:15:45.000000Z
+custom:
+  Issue: INFRA-4065

@@ -1,6 +1,7 @@
 import type { CSSProperties, ReactNode } from "react";
 
 import { occurrenceKeys } from "../../../lib/occurrence-keys";
+import { ConstrainedBy } from "../analyses/ConstrainedBy";
 import { chosenWords, firstLineIn, type TreeRow } from "../assemble";
 import { furtherSources, specGroups, stands } from "./tree-views";
 import {
@@ -69,6 +70,7 @@ function Requirement({ id }: { readonly id: string }): ReactNode {
     <Item data-view-requirement={id} row={row}>
       <Words row={row} tone="text-page-ink" />
       <WaitLine row={row} />
+      <ConstrainedBy row={row} />
       {further.length === 0 ? null : (
         <div className="mt-1 flex flex-col gap-1">
           {further.map((source) => (
