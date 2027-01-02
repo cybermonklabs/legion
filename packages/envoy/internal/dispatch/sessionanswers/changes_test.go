@@ -1103,57 +1103,48 @@ func TestAnAfterReadReadsTheFailedReceiptsOfThePostsItTouched(t *testing.T) {
 	}
 }
 
-// intentsIndex is the index the list reads a session's delivery intents through: by their target,
-// then their created_at.
-const intentsIndex = "delivery_intents_session_target"
+const intentsIndex = "comment_deliveries_send_target"
 
-// readsTheSessionsIntentsByTheirIndex holds plan to reading delivery_intents only through
-// intentsIndex, under an index condition that names the target and bounds created_at from below,
-// so the read takes the session's own intents from a time on and no other session's. Each failure
-// names subject and prints the plan through t.Errorf, which is what a control reads
-// (explaintest.RequireControlFails).
 func readsTheSessionsIntentsByTheirIndex(t testing.TB, plan json.RawMessage, subject string) {
 	t.Helper()
 	reads := 0
 	for _, node := range explaintest.Nodes(t, plan) {
-		if node.Index == "" || node.Relation != "delivery_intents" && !strings.HasPrefix(node.Index, "delivery_intents") {
+		readsTheArm := node.Index == intentsIndex || node.Relation == "comment_deliveries" && node.Alias == "i"
+		if !readsTheArm || node.Type == "Bitmap Heap Scan" {
 			continue
 		}
 		reads++
-		if node.Index != intentsIndex || !explaintest.CondNamesFirstKey(node.IndexCond, "target") || !strings.Contains(node.IndexCond, "created_at >=") {
-			t.Errorf("%s reads delivery_intents by %s on `%s`, want a read of %s whose condition names the target and bounds created_at from below:\n%s",
+		if node.Index != intentsIndex || !explaintest.CondNamesFirstKey(node.IndexCond, "target") || !strings.Contains(node.IndexCond, "send_queued_at >=") {
+			t.Errorf("%s reads queued attempts by %s on `%s`, want a read of %s whose condition names the target and bounds send_queued_at from below:\n%s",
 				subject, node, node.IndexCond, intentsIndex, plan)
 		}
 	}
 	if reads == 0 {
-		t.Errorf("%s reads delivery_intents through no index:\n%s", subject, plan)
+		t.Errorf("%s reads queued attempts through no index:\n%s", subject, plan)
 	}
 }
 
-// The list reads the session's delivery intents by that session and from an hour before its window
-// on, never the pending intents of every session: the intent arm of the full read (pendingIntents)
-// as the current state decides it and as of a position, with command outcomes and without, reads
-// delivery_intents through intentsIndex alone, by an index condition that names the target and
-// bounds created_at from below (readsTheSessionsIntentsByTheirIndex), under the generic plan and
-// under the plan for its values, both run, with sequential scans off and 400 pending intents of
-// each post kind of 20 other sessions in the table. The control is a read whose intent arm reads
-// every session's pending intents, through which one session's long-pending intent would widen
-// every session's read: the same check must fail on it.
 func TestTheListReadsTheSessionsIntentsThroughTheirIndex(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
 	ctx := context.Background()
 	f.exec(`
+		with posts as (
+			insert into comments (author, body, direct_session_id, created_at)
+			select '{"kind":"user","id":"alice"}', 'Noise.', 'session-noise-' || lpad((n % 20)::text, 2, '0'),
+			       now() - make_interval(mins => n)
+			from generate_series(1, 1200) n returning id, direct_session_id, created_at
+		), attempts as (
+			insert into comment_deliveries (comment_id, target, attempt, delivery, state, created_at)
+			select id, 'session:' || direct_session_id, 1, 'steer', 'pending', created_at from posts returning *
+		)
 		insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, created_at)
-		select k.post_kind, gen_random_uuid(), 'session:' || s.session, 1, s.session, k.reason, 'steer', gen_random_uuid()::text,
-		       now() - make_interval(mins => n)
-		from generate_series(1, 400) n
-		cross join lateral (select 'session-noise-' || lpad((n % 20)::text, 2, '0') as session) s
-		cross join (values ('comment', 'mention'), ('message', 'direct'), ('broadcast', 'broadcast')) k (post_kind, reason)
+		select 'comment', comment_id, target, attempt, substring(target from 9), 'mention', delivery, comment_id::text, created_at
+		from attempts
 	`)
 	f.send()
-	if _, err := f.database.Pool.Exec(ctx, `analyze delivery_intents`); err != nil {
-		t.Fatalf("analyze delivery_intents: %v", err)
+	if _, err := f.database.Pool.Exec(ctx, `analyze delivery_intents, comment_deliveries`); err != nil {
+		t.Fatalf("analyze queued attempts: %v", err)
 	}
 	connection, err := f.database.Pool.Acquire(ctx)
 	if err != nil {

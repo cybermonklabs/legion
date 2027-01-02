@@ -43,6 +43,7 @@ go_test(
         "direct_messages_test.go",
         "limited_member_test.go",
         "main_query_test.go",
+        "pending_attempt_test.go",
         "position_test.go",
         "sessionanswers_test.go",
         "statement_timing_test.go",
