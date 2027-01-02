@@ -49,17 +49,20 @@ func TestTheHarnessStartsEveryProcessAndAControllerRoleRegisters(t *testing.T) {
 	}
 
 	d := w.daemon
+	if !d.healthy() {
+		t.Fatalf("legiond (PID %d) does not serve /healthz before the SIGSTOP", d.pid())
+	}
 	if err := d.signal(syscall.SIGSTOP); err != nil {
 		t.Fatal(err)
 	}
-	stopped := procStatus(t, d.pid(), "State")
 	healthyWhileStopped := d.healthy()
 	if err := d.signal(syscall.SIGCONT); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("SIGSTOP to legiond (PID %d): state %q, /healthz answered %t", d.pid(), stopped, healthyWhileStopped)
-	if !strings.HasPrefix(stopped, "T") || healthyWhileStopped {
-		t.Fatalf("SIGSTOP to legiond (PID %d) left it running: state %q, /healthz answered %t", d.pid(), stopped, healthyWhileStopped)
+	// gVisor's /proc reports a stopped process as "S (sleeping)", so /healthz is the evidence.
+	t.Logf("SIGSTOP to legiond (PID %d): /healthz answered %t", d.pid(), healthyWhileStopped)
+	if healthyWhileStopped {
+		t.Fatalf("SIGSTOP to legiond (PID %d) left it serving /healthz", d.pid())
 	}
 	deadline := time.Now().Add(30 * time.Second)
 	for !d.healthy() {
@@ -187,18 +190,4 @@ func requireGet(t *testing.T, client *http.Client, target, what string) {
 		t.Fatalf("%s at %s answered %s", what, target, resp.Status)
 	}
 	t.Logf("%s answers %s", what, target)
-}
-
-func procStatus(t *testing.T, pid int, field string) string {
-	t.Helper()
-	raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/status")
-	if err != nil {
-		t.Fatalf("read the status of PID %d: %v", pid, err)
-	}
-	for _, line := range strings.Split(string(raw), "\n") {
-		if value, ok := strings.CutPrefix(line, field+":"); ok {
-			return strings.TrimSpace(value)
-		}
-	}
-	return ""
 }
