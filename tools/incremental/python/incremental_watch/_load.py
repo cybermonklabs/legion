@@ -189,6 +189,8 @@ class _Load:
         if (libraries := self._asked_by()) is not None:
             self.modules.setdefault((below, module), {}).update(dict.fromkeys(libraries))
 
+    def forgets_places(self) -> None: ...
+
     def names_of_modules(self) -> None:
         """Once the load is over, what is there for each is what the import system found."""
         looks = [look for look, by in [*self.modules.items()] if by or self._can_be_made(*look)]
@@ -231,6 +233,8 @@ class _Load:
             self.list(path)
 
     def variable(self, name: str, *, by_project: bool) -> None: ...
+    def named(self, name: str) -> None: ...
+    def gives(self, names: set[str]) -> None: ...
     def search(self, program: str) -> None: ...
     def all_variables(self) -> None: ...
 
@@ -354,7 +358,7 @@ def _end_notes(load: _Load) -> None:
         _missed[_library.LOST.format(lost)] = None
     for kind, text in notes:
         if kind == "L":
-            _missed[_library.OWN_CALLS.format(text)] = None
+            _missed[_library.OWN_CALLS.format(load._places.short(normal(text)))] = None
         if kind == "I":
             _missed[_library.MODULES.format(text)] = None
         if kind == "a":

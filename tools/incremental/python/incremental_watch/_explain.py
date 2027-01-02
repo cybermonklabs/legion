@@ -12,8 +12,8 @@ NOT_WATCHED_YET = (
     "this stage was not watched yet: what it uses and does not declare is known after its next run"
 )
 OF_PROGRAMS = (
-    "it started {}; a variable that one of these takes, and that its command or script does not "
-    "name, is not compared"
+    "it started {}; a variable that one of these takes, and that neither its command nor a file of "
+    "the project that it read asks for by its name, is not compared"
 )
 
 

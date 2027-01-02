@@ -416,6 +416,36 @@ def test_what_others_put_into_a_directory_that_it_makes_and_lists_counts(
     assert used(stage(work)) == {"dirs": ["work", "work/deep"], "made_in": {"work": ["one.txt"]}}
 
 
+def test_what_others_put_into_a_directory_that_it_empties_first_does_not_count(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    """Two stages that empty the same directory and then list it start each other for nothing."""
+
+    def work() -> None:
+        shutil.rmtree("work", ignore_errors=True)
+        os.makedirs("work/deep")
+        (root / "work/one.txt").write_text("x")
+        os.listdir("work")
+        os.listdir("work/deep")
+
+    nobody_was_there = {"others_in": {"work": ["deep", "one.txt"], "work/deep": []}}
+    assert used(stage(work)) == nobody_was_there
+    (root / "work/other.txt").write_text("x")
+    assert used(stage(work)) == {}
+
+
+def test_what_others_put_into_a_directory_that_it_lists_and_then_empties_counts(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    def work() -> None:
+        os.makedirs("work", exist_ok=True)
+        os.listdir("work")
+        shutil.rmtree("work")
+        os.mkdir("work")
+
+    assert used(stage(work)) == {"others_in": {"work": []}}
+
+
 def test_what_somebody_else_puts_there_meanwhile_is_not_as_it_saw_it(
     root: pathlib.Path, stage: Finish
 ) -> None:
@@ -2229,7 +2259,8 @@ def says_a_line_of_an_error() -> None:
     ],
 )
 def test_a_line_number_that_it_asks_for_is_said(work: Callable[[], object], stage: Finish) -> None:
-    assert stage(work)["missed"] == [_stage._LINE]
+    record = stage(work)
+    assert record["missed"] == record["missed_lines"] == [_stage._LINE]
 
 
 @pytest.mark.parametrize(
@@ -2552,6 +2583,7 @@ def test_a_file_that_is_there_has_its_own_time(root: pathlib.Path, stage: Finish
     (root / "data").mkdir()
     (root / "data/given").write_text("x")
     grow_older(root / "data")
+    time.sleep(0.03)  # so that the file is older than the stage
 
     def work() -> None:
         (root / "data/given").read_text()
@@ -3591,21 +3623,62 @@ def _code_of_a_stage(
     return lambda: exec(code, names)
 
 
+@pytest.mark.parametrize("who_forgets", ["the stage", "the host", "the host after the pause"])
 def test_a_place_for_modules_that_was_nowhere_is_said(
-    root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
+    who_forgets: str, root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (root / "there").mkdir()
-    for name in ("nowhere", "there"):
-        monkeypatch.syspath_prepend(root / name)
+    """Python asks once whether a place is there, and can be told to forget the answer. What it then
+    knows no more is still what the stage got, also of a place that came since."""
+    for name in ("gone", "stays"):
+        (root / name).mkdir()
+    monkeypatch.setattr(sys, "path", ["nowhere", "late", "gone", "stays", *sys.path])
+    monkeypatch.setattr(sys, "path_importer_cache", {**sys.path_importer_cache})
 
     def work() -> None:
         assert importlib.util.find_spec("no_module_of_this_name") is None
         with _hooks.quiet():
-            (root / "there").rename(root / "away")
+            (root / "late").mkdir()
+            (root / "gone").rename(root / "away")
+        if who_forgets != "the host after the pause":
+            with _hooks.quiet() if who_forgets == "the host" else contextlib.nullcontext():
+                importlib.invalidate_caches()
 
-    got = stage(work)["got"]
-    assert got["nowhere"] is None
-    assert "there" not in got
+    finish = watch.finish_stage
+
+    def finish_later(outs: Iterable[str]) -> watch.Record:
+        watch.pause()
+        importlib.invalidate_caches()
+        return finish(outs)
+
+    monkeypatch.setattr(watch, "finish_stage", finish_later)
+    record = stage(work)
+    assert record["got"]["nowhere"] is None
+    assert record["got"]["late"] is None
+    assert "gone" in record["links"] and "gone" not in record["got"]
+    assert "stays" not in record["links"]
+
+
+@pytest.mark.parametrize("above", ["packages", None], ids=["the folder above too", "the place"])
+def test_a_module_that_was_not_there_counts_where_the_stage_made_it_and_took_it_away(
+    above: str | None, root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In the next run it is not there again, unless somebody else puts it there."""
+    place = "packages/pivot"
+    monkeypatch.setattr(sys, "path", [place, *sys.path])
+    monkeypatch.setattr(sys, "path_importer_cache", {**sys.path_importer_cache})
+    if above is None:
+        (root / "packages").mkdir()
+
+    def work() -> None:
+        assert importlib.util.find_spec("seldom") is None
+        os.makedirs(place, exist_ok=True)
+        with open(f"{place}/seldom.py", "w") as file:
+            file.write("VALUE = 1")
+        importlib.invalidate_caches()
+        assert importlib.util.find_spec("seldom") is not None
+        shutil.rmtree(above or place)
+
+    assert f"{place}/seldom.py" in stage(work)["links"]
 
 
 def test_a_module_that_is_loaded_before_the_stages_is_the_hosts(
@@ -3965,6 +4038,8 @@ def test_the_words_of_a_record() -> None:
         "earlier_variables": [],
         "earlier_searched": [],
         "earlier_missed": [],
+        "earlier_unseen": [],
+        "missed_lines": [],
         "of_project": ["LEVEL"],
         "named": ["LEVEL", "MODE"],
         "began": 1,

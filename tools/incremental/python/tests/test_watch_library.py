@@ -36,8 +36,9 @@ MAPPED = 1 << 30
 
 
 def read(notes: pathlib.Path | str, *, tells: bool = False) -> tuple[list[tuple[str, str]], int]:
-    """The notes as kind and text, and how many were lost. A look that found a directory or a file is
-    an l as any other one that found something, unless `tells`."""
+    """The notes as kind and text, and how many were lost. Unless `tells`, a look that found a
+    directory or a file is an l as any other one that found something, a read is an r without how the
+    file looked, and how the files of its own looked is left out."""
     data = pathlib.Path(notes).read_bytes()
     assert data[:8] == MAGIC
     used, _, lost, at = struct.unpack_from("<QQQQ", data, USED)
@@ -51,9 +52,13 @@ def read(notes: pathlib.Path | str, *, tells: bool = False) -> tuple[list[tuple[
         if size & TAKEN:
             lost += 1
         else:
-            text = data[at + 4 : at + 4 + length]
-            kind = chr(text[0])
-            found.append(("l" if kind in "yz" and not tells else kind, os.fsdecode(text[1:])))
+            text = os.fsdecode(data[at + 4 : at + 4 + length])
+            kind, text = text[0], text[1:]
+            if not tells:
+                kind, text = ("r", text.split(" ", 5)[5]) if kind == "O" else (kind, text)
+                kind = "l" if kind in "yz" else kind
+            if tells or kind != "c":
+                found.append((kind, text))
         at += (4 + length + 7) & ~7
     return found, lost
 
@@ -105,7 +110,8 @@ def programs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, pathlib.Path
     at = tmp_path_factory.mktemp("programs")
     made = {name: compile_c(at / name, PROGRAMS / f"{name}.c") for name in ("calls", "start")}
     made["stress"] = compile_c(at / "stress", PROGRAMS / "stress.c", "-pthread")
-    made["own"] = compile_c(at / "own", "-DOWN_CALL", PROGRAMS / "kinds.c")
+    for name in ("own", "old", "told"):
+        made[name] = compile_c(at / name, f"-D{name.upper()}_CALL", PROGRAMS / "kinds.c")
     made["static"] = compile_c(at / "static", "-static", PROGRAMS / "kinds.c")
     for name, define in (("own", "-DLIBRARY"), ("plain", "-DPLAIN_LIBRARY")):
         made[f"lib{name}.so"] = compile_c(
@@ -365,6 +371,64 @@ def test_an_open_is_noted(function: str, stage: Stage, programs, tmp_path: pathl
 def test_an_open_says_how(how: str, kind: str, stage: Stage, programs, tmp_path: pathlib.Path):
     stage.run(programs["calls"], how, "file.txt", cwd=tmp_path)
     assert stage.kinds(kind) == [str(tmp_path / "file.txt")]
+
+
+def look_of(path: pathlib.Path) -> str:
+    at = path.stat()
+    return f"{at.st_ino} {at.st_size} {at.st_mtime_ns} {at.st_ctime_ns} {at.st_dev} "
+
+
+def test_files_that_are_read_in_turns_are_noted_once_each(stage: Stage, tmp_path: pathlib.Path):
+    """Also where the names differ in the last letter alone."""
+    names = [f"part-{number}" for number in range(10)]
+    for name in names:
+        (tmp_path / name).write_text(name)
+    stage.run("cat", *names, *names, *names, cwd=tmp_path)
+    notes = read(stage.notes, tells=True)[0]
+    read_ones = [text.rpartition("/")[2] for kind, text in notes if kind == "O"]
+    assert sorted(name for name in read_ones if name in names) == names
+
+
+LETS_GO = "close", "dup2", "fclose"
+
+
+@pytest.mark.parametrize("function", LETS_GO)
+def test_a_file_that_was_written_is_noted_as_the_process_lets_go_of_it(
+    function: str, stage: Stage, programs, tmp_path: pathlib.Path
+):
+    """All that is in it then is its own, and who reads it back later can compare."""
+    assert stage.run(programs["calls"], function, "file.txt", cwd=tmp_path).stdout == "0 0\n"
+    assert stage.read()[1] == 0
+    own = [text for kind, text in read(stage.notes, tells=True)[0] if kind == "c"]
+    assert (tmp_path / "file.txt").read_text() == "text"
+    assert own[-1] == "x" + look_of(tmp_path / "file.txt")
+
+
+@uses("open", "fopen", "rename")
+def test_a_read_says_how_the_file_looked_and_a_rename_which_one_it_was(
+    stage: Stage, programs, tmp_path: pathlib.Path
+):
+    (tmp_path / "file.txt").write_text("text")
+    for function in ("open", "fopen"):
+        stage.run(programs["calls"], function, "file.txt", cwd=tmp_path)
+    look = look_of(tmp_path / "file.txt")
+    stage.run(programs["calls"], "rename", "file.txt", "new.txt", cwd=tmp_path)
+    assert stage.read()[1] == 0
+    notes = read(stage.notes, tells=True)[0]
+    assert [text for kind, text in notes if kind == "O"] == [f"{look}{tmp_path}/file.txt"] * 2
+    assert [text for kind, text in notes if kind == "c"] == ["m" + look_of(tmp_path / "new.txt")]
+
+
+@uses("open")
+def test_what_a_program_wrote_to_what_it_was_started_with_is_noted_at_its_end(
+    stage: Stage, tmp_path: pathlib.Path
+):
+    """The shell opens the file, and the program only gets it, as its first three."""
+    (tmp_path / "words.txt").write_text("text")
+    stage.run("sh", "-c", "cat words.txt > file.txt", cwd=tmp_path)
+    assert stage.read()[1] == 0
+    own = [text for kind, text in read(stage.notes, tells=True)[0] if kind == "c"]
+    assert own[-1] == "x" + look_of(tmp_path / "file.txt")
 
 
 @uses("open", "fopen")
@@ -1089,6 +1153,8 @@ def test_the_words_of_a_container_are_noted(stage: Stage, programs, tmp_path: pa
 KINDS = {
     "static": "it does not load the C library",
     "own": "its machine code calls the kernel itself",
+    "old": "its machine code calls the kernel itself",
+    "told": "its machine code calls the kernel itself",
     "go_cat": "it is a program of Go and calls the kernel itself",
     "bits32": "it is a program of 32 bits or for another machine",
     "musl": "it loads another C library",
@@ -1208,7 +1274,7 @@ def test_a_library_with_own_calls_loaded_by_the_stage_is_named(
 def test_the_mark_is_found_wherever_it_stands(tmp_path: pathlib.Path):
     looks = compile_c(tmp_path / "looks", PROGRAMS / "mark_places.c")
     done = subprocess.run([looks], capture_output=True, text=True)
-    assert (done.returncode, done.stdout) == (0, f"{sum(range(1, 75))}\n")
+    assert (done.returncode, done.stdout) == (0, "31821\n")
 
 
 def installed(path: str) -> bool:
@@ -2717,7 +2783,8 @@ def test_notes_that_have_no_place_are_lost_and_the_program_goes_on(
     assert closed_all(stage, programs, tmp_path, 10) == 10
     notes, lost = stage.read()
     assert after_close(notes) == 0
-    assert struct.unpack_from("<Q", stage.notes.read_bytes(), LOST)[0] == 13 and lost >= 13
+    # Ten files, the process, its program, and its own file: that it made it, and how that looked then and at its end
+    assert struct.unpack_from("<Q", stage.notes.read_bytes(), LOST)[0] == 15 and lost >= 15
 
 
 @uses("open")
@@ -3110,7 +3177,7 @@ def test_each_function_that_the_library_stands_in_for_has_a_row():
     source = (CRATE / "watch/watch.c").read_text()
     stood_in = set(re.findall(r"(?<!#define )STAND\((\w+)\)", source))
     assert stood_in, "no STAND( in watch.c"
-    stood_in -= INSIDE.keys() | LOOKS_ITSELF.keys()
+    stood_in -= INSIDE.keys() | LOOKS_ITSELF.keys() | {*LETS_GO}  # no name of a file is in these
     assert sorted(stood_in - {row.split(" ")[0].split("-")[0] for row in rows()}) == []
 
 

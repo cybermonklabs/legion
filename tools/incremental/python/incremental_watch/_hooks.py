@@ -150,6 +150,10 @@ class Listener(Protocol):
     def look_for(self, folder: str, module: str, names: Collection[str] | None = None) -> None:
         """`names` are those in the directory, where somebody knows them."""
 
+    def forgets_places(self) -> None:
+        """Somebody, the host too, is about to tell the import system to forget where it found no
+        place for modules: what `places_nowhere` gives now is known only until then."""
+
     def found(self, path: str, what: int) -> None:
         """What a look found at a path of which `read` or `ask` told: `NOTHING`, `SOMETHING`, a
         `DIRECTORY`, a `FILE`, or the number of its inode."""
@@ -202,6 +206,9 @@ class Listener(Protocol):
         """The import of this module is over: what it holds now, its own code gave it."""
 
     def named(self, name: str) -> None: ...
+    def gives(self, names: set[str]) -> None:
+        """To a program that it is about to start: the variables that have another value there."""
+
     def search(self, program: str) -> None: ...
     def all_variables(self) -> None: ...
     def start(self, program: str) -> None: ...
@@ -265,6 +272,7 @@ def install(host: tuple[str, ...]) -> None:
     _put_before_entries()
     _put_before_names()
     _put_before_modules()
+    _put_before_forgetting()
     _put_before_ends_of_imports()
     _put_before_variables()
     # With all it needs, since the names of this module can be gone by then
@@ -511,7 +519,7 @@ def _is_imported(frame: types.FrameType) -> bool:
     return not is_of_project(outer.f_code.co_filename)
 
 
-def _source_of(path: str) -> str:
+def source_of(path: str) -> str:
     try:
         return _import_system.source_from_cache(path) if path.endswith(".pyc") else path
     except ValueError:  # there is no source beside it
@@ -553,7 +561,7 @@ def _hear(
             path = _whole_from(_here.folder, path)
             if path.endswith(_SOURCES) and _is_import():
                 if told.hears_all or (is_of_project(path) and not _is_import_of_code()):
-                    told.load(_source_of(path))
+                    told.load(source_of(path))
                 return
             if not told.hears_all:
                 if path.endswith(_SOURCES) and _is_for_a_message(told):
@@ -789,23 +797,35 @@ def _hear_text(told: Listener, given: tuple[Any, ...]) -> None:
     program, words, folder, variables = given
     if isinstance(words, str | bytes):
         words = [words]
+    handed = set[str]()
     with quiet():
         try:
+            handed = _texts.given_otherwise(variables)
             here = "." if folder is None else _text(folder)
             texts = [_text(word) for word in words]
             words = [word for word in texts if word is not None]
             if here is None or _text(program) is None or len(words) < len(texts):
                 text = _texts.Text(set(), None, "a word of its command is an object of the project")
             else:
-                text = _texts.look(_program(program), words, whole(here), variables)
+                text = _texts.look(_program(program), words, whole(here))
         except Exception as error:  # what is wrong with the command, Python says itself
             text = _texts.Text(set(), None, repr(error))
+    told.gives(handed)
     if text.file is not None:
         told.read(normal(text.file))
-    for name in sorted(text.names):
-        told.named(name)
+    if _is_text_of_project(text.file):
+        for name in sorted(text.names - handed):
+            told.named(name)
     if text.missed is not None:
         told.unread(_program(program), text.missed)
+
+
+def _is_text_of_project(file: str | None) -> bool:
+    """Whether the text of a script, or of the command where there is no file, is the project's own,
+    and not one that an installed tool or library has."""
+    if file is None:
+        return is_of_project(_asker())
+    return places is None or not places.is_of_tool(normal(file))
 
 
 def _with_words(given: tuple[Any, ...]) -> tuple[Any, ...]:
@@ -1226,6 +1246,22 @@ def _put_before_modules() -> None:
     _import_system._path_stat = _path_time = _path_stat
 
 
+def _put_before_forgetting() -> None:
+    finder = importlib.machinery.PathFinder
+    real = finder.invalidate_caches
+
+    @functools.wraps(real)
+    def invalidate_caches() -> None:
+        if (told := listener) is not None:  # also where this thread is the host's
+            try:
+                told.forgets_places()
+            except Exception as error:
+                told.failed(error)
+        real()
+
+    finder.invalidate_caches = staticmethod(invalidate_caches)
+
+
 def _imports_take_no_lock_as_python_ends(
     bootstrap: Any, is_ending: Callable[[], bool], space: type[types.SimpleNamespace]
 ) -> None:
@@ -1285,9 +1321,12 @@ def _names_for(finder: Any, time: float) -> Collection[str] | None:
         return None
 
 
-def was_nowhere(place: str) -> bool:
-    """Whether the import system found no directory at this place of `sys.path`. It asks once."""
-    return sys.path_importer_cache.get(place, place) is None
+def places_nowhere() -> frozenset[str]:
+    """The places of `sys.path` where the import system found no directory. It asks once, and keeps
+    that until it is told to forget it (`importlib.invalidate_caches`)."""
+    known = sys.path_importer_cache
+    places = [one for one in [*sys.path] if isinstance(one, str) and known.get(one, one) is None]
+    return frozenset(whole(place or ".") for place in places)
 
 
 def _is_passed(key: str | bytes) -> bool:

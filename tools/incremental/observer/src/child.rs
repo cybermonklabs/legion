@@ -373,23 +373,28 @@ unsafe fn has_own_table() -> bool {
 /// program starts, and before the first number this process has it itself. So the kernel is asked as well whether the child has ended,
 /// which takes no free descriptor.
 fn hear(said: &mut File, pid: i32) -> Result<i32> {
+    let mut is_over = false;
     loop {
         let mut poll = pollfd { fd: said.as_raw_fd(), events: POLLIN, revents: 0 };
         let mut answer = [0; 4];
-        if unsafe { libc::poll(&raw mut poll, 1, 50) } == 1 {
+        if unsafe { libc::poll(&raw mut poll, 1, if is_over { 0 } else { 50 }) } == 1 {
             return match said.read_exact(&mut answer).map(|()| i32::from_ne_bytes(answer)) {
                 Ok(answer) if answer < 0 => Err(Error::from_raw_os_error(-answer)),
                 Ok(answer) => Ok(answer),
                 Err(_) => break,
             };
         }
+        if is_over {
+            break;
+        }
+        #[cfg(test)]
+        tests::comes_between();
         // It stays there for who waits for it. Where a thread of this process traces the child, the kernel also names one that only stopped.
         let mut how: siginfo_t = unsafe { std::mem::zeroed() };
         let asked = unsafe { waitid(P_PID, pid.cast_unsigned(), &raw mut how, WEXITED | WNOHANG | WNOWAIT) };
         let has_ended = [CLD_EXITED, CLD_KILLED, CLD_DUMPED].contains(&how.si_code);
-        if asked != 0 && errno() == ECHILD || asked == 0 && has_ended {
-            break;
-        }
+        // It can have said its word after the wait above and before its end. That is there by now.
+        is_over = asked != 0 && errno() == ECHILD || asked == 0 && has_ended;
     }
     Err(Error::other("the process ended before its program could start"))
 }
@@ -516,6 +521,41 @@ pub fn code(status: i32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// What comes after the next wait for a word, before the kernel is asked whether the child has ended.
+        static BETWEEN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub fn comes_between() {
+        if let Some(comes) = BETWEEN.take() {
+            comes();
+        }
+    }
+
+    /// A program that ends at once can do so right after the child said that it starts.
+    #[test]
+    fn a_child_that_said_its_word_and_ended_after_the_wait_for_it_is_heard() {
+        let _alone = crate::mem::STARTS.lock().unwrap_or_else(|held| held.into_inner());
+        let (from, mut to) = std::io::pipe().unwrap();
+        let pid = unsafe { libc::fork() };
+        if pid == 0 {
+            unsafe {
+                pause();
+                _exit(0);
+            }
+        }
+        BETWEEN.set(Some(Box::new(move || {
+            std::io::Write::write_all(&mut to, &7_i32.to_ne_bytes()).unwrap();
+            unsafe { kill(pid, SIGKILL) };
+            while !crate::mem::is_dead(pid) {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        })));
+        let heard = hear(&mut File::from(OwnedFd::from(from)), pid).map_err(|error| error.to_string());
+        wait(pid);
+        assert_eq!(heard, Ok(7));
+    }
 
     /// The child is killed before it says anything, while this process has the other end of the pipe too and may open no file. Then the kernel
     /// is all that says it.

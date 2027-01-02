@@ -20,6 +20,8 @@ mod ends;
 mod fast;
 mod filter;
 mod guard;
+#[cfg(test)]
+mod killed;
 mod looks;
 mod mem;
 mod name;
@@ -30,6 +32,8 @@ mod opens;
 mod order;
 mod own;
 mod races;
+#[cfg(test)]
+mod refused;
 mod span;
 mod trace;
 mod world;
