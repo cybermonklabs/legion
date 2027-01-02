@@ -2575,6 +2575,30 @@ func TestGoalLiveRereadRuleOnRecordedRuns(t *testing.T) {
 			midTurn := `{"type":"custom_message","customType":"envoy-message","content":"A task of the plan finished."}`
 			runnableResult := `{"type":"message","message":{"role":"toolResult","toolCallId":"runnable-stop","content":"The goal-check skill."}}`
 			approval := `{"type":"message","message":{"role":"user","content":"The design gate of ` + test.root + ` opened: a person approved version 2 of its spec document."}}`
+			cuts := func(first, last int) []string {
+				var out []string
+				for n := first; n <= last; n++ {
+					id := fmt.Sprintf("cut-%d", n)
+					out = append(out, `{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"`+id+`","name":"read","arguments":{"path":"skill://legion-goal-check"}}],"stopReason":"length"}}`,
+						`{"type":"message","message":{"role":"toolResult","toolCallId":"`+id+`","content":"Tool call was not executed because the assistant hit its output token limit.","isError":true}}`)
+				}
+				return out
+			}
+			launch := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, `"name":"task"`) })
+			var first struct {
+				Message struct{ Content []struct{ ID string } }
+			}
+			if launch < 0 || json.Unmarshal([]byte(lines[launch]), &first) != nil || len(first.Message.Content) == 0 {
+				t.Fatal("the recorded check has no council launch")
+			}
+			cutLaunch := strings.Replace(strings.Replace(lines[launch], first.Message.Content[0].ID, "cut-launch", 1), `"role":"assistant"`, `"role":"assistant","stopReason":"length"`, 1)
+			cutResult := `{"type":"message","message":{"role":"toolResult","toolCallId":"cut-launch","content":"Tool call was not executed because the assistant hit its output token limit.","isError":true}}`
+			if n := len(goalLiveCouncilCalls([]byte(cutLaunch + "\n" + cutResult))); n != 0 {
+				t.Errorf("a council launch that the output limit cut counted %d members", n)
+			}
+			if n := len(goalLiveCouncilCalls([]byte(strings.Join(lines[launch:launch+2], "\n")))); n != 3 {
+				t.Errorf("a council launch and its result counted %d members, want 3", n)
+			}
 			for _, variant := range []struct {
 				name  string
 				lines []string
@@ -2584,6 +2608,12 @@ func TestGoalLiveRereadRuleOnRecordedRuns(t *testing.T) {
 				{"the decision moved into the approval turn", slices.Concat(lines[:decision], []string{turnEnd, approval}, lines[decision:]), false},
 				{"the decision moved into the approval turn after a failed reply", slices.Concat(lines[:decision], []string{failedEnd, approval}, lines[decision:]), false},
 				{"an Envoy message while the tool call of a stop reply runs", slices.Concat(lines[:decision], []string{runnableStop, midTurn, runnableResult}, lines[decision:]), true},
+				{"three cut tool calls and an Envoy message before the decision", slices.Concat(lines[:decision], cuts(1, 3), []string{midTurn}, lines[decision:]), true},
+				{"an Envoy message after a fourth cut tool call, then the decision", slices.Concat(lines[:decision], cuts(1, 4), []string{midTurn}, lines[decision:]), false},
+				{"four cut tool calls, the approval, then the decision", slices.Concat(lines[:decision], cuts(1, 4), []string{approval}, lines[decision:]), false},
+				{"an Envoy message that starts the cut count again", slices.Concat(lines[:decision], cuts(1, 3), []string{midTurn}, cuts(4, 6), []string{midTurn}, lines[decision:]), true},
+				{"the approval while the goal-check turn runs, then the decision", slices.Concat(lines[:decision], []string{runnableStop, runnableResult, approval}, lines[decision:]), false},
+				{"a council launch that the output limit cut, then its retry", slices.Concat(lines[:launch], []string{cutLaunch, cutResult}, lines[launch:]), true},
 			} {
 				_, check, tail, err := goalLiveRoundTrace([]byte(strings.Join(variant.lines, "\n")), "Run the goal check of "+test.root)
 				if err != nil {
@@ -2598,6 +2628,36 @@ func TestGoalLiveRereadRuleOnRecordedRuns(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestGoalLiveGoalCheckTurnStartsAtItsNotice(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile(filepath.Join("testdata", "goal-check-reread-root-earlier.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const reason = "Run the goal check of TFFC4FE69C-1"
+	registrations := func(trace []byte) int {
+		n := 0
+		for event := range goalLiveToolEvents(trace) {
+			if event.call.name == "legion" && event.call.args["op"] == "register_plan" && goalLiveAcceptedVersion(event) == 3 {
+				n++
+			}
+		}
+		return n
+	}
+	lines := strings.Split(string(data), "\n")
+	decision := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, `"register_plan"`) })
+	if decision < 1 || registrations(goalLiveFirstTurn(data, reason)) != 1 {
+		t.Fatalf("the recorded goal-check turn needs one plan registration after its notice, found line %d", decision)
+	}
+	early := slices.Concat(lines[decision:decision+2], lines[:decision], lines[decision+2:])
+	if n := registrations(goalLiveFirstTurn([]byte(strings.Join(early, "\n")), reason)); n != 0 {
+		t.Errorf("a plan registration before the notice counted in the goal-check turn: %d registrations", n)
+	}
+	if turn := goalLiveFirstTurn(data, reason+"0"); turn != nil {
+		t.Errorf("a transcript without the notice gave a goal-check turn of %d bytes", len(turn))
 	}
 }
 
@@ -2625,9 +2685,11 @@ func TestGoalLiveRoundTraceRequiresCompletedRounds(t *testing.T) {
 		for _, name := range []string{"Skeptic", "DroppedWork", "LoopBreaker"} {
 			tasks = append(tasks, map[string]any{"agent": "goal-council", "name": fmt.Sprintf("%s%d", name, round)})
 		}
+		id := fmt.Sprintf("launch-%d", round)
 		add(map[string]any{"type": "message", "message": map[string]any{"role": "assistant", "content": []map[string]any{
-			{"type": "toolCall", "name": "task", "arguments": map[string]any{"tasks": tasks}},
+			{"type": "toolCall", "id": id, "name": "task", "arguments": map[string]any{"tasks": tasks}},
 		}}})
+		add(map[string]any{"type": "message", "message": map[string]any{"role": "toolResult", "toolCallId": id, "content": "Started 3 tasks."}})
 	}
 	launch(1)
 	finish(1, "completed")
