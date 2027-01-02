@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  At the NATS hub, the name of the broker's sign-in connection also says which keys the broker holds, as in `envoy-broker-callout keys=AB3DEFGH levels=0-8`.
+  The word gives the first eight characters of the public key with which the broker signs its answers, the `issuer` in the hub's `auth_callout`.
+  A tool that compares the whole name has to take the new word.
+
+  A server whose file does not name the broker's own sign-in key asks the broker about that key.
+  The broker now refuses it at once, with no line in its log, and `broker_nats_callout_decisions_total` counts it with the reason `own_key`.
+time: 2027-01-02T10:35:00Z
+custom:
+  Issue: INFRA-9351
