@@ -7,7 +7,7 @@ import type {
   StepRecord,
 } from "@legion/contracts";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
@@ -49,10 +49,10 @@ const parentPlan: Artifact = {
   ],
 };
 
-function planBlocks(bound: boolean): ArtifactBlock[] {
+function planBlocks(bound: string | null): ArtifactBlock[] {
   return ["parser-workflow", "docs"].map((id, index) => ({
-    ...(bound && id === "parser-workflow"
-      ? { attributes: [{ kind: "issue", name: "issue", value: "dispatch://CORE-2" }] }
+    ...(bound !== null && id === "parser-workflow"
+      ? { attributes: [{ kind: "issue", name: "issue", value: `dispatch://${bound}` }] }
       : {}),
     from: index * 10,
     id,
@@ -173,14 +173,14 @@ afterEach(() => {
 });
 
 function renderPlan({
-  bound = true,
+  bound = "CORE-2",
   child,
   childSeen = true,
   close,
   parent,
   path = "/issues/CORE-1/plan?task=parser-workflow",
 }: {
-  bound?: boolean;
+  bound?: string | null;
   child: () => IssueSteps;
   childSeen?: boolean;
   close: () => unknown;
@@ -207,7 +207,9 @@ function renderPlan({
     targets: refs.map((ref) =>
       ref === "dispatch://CORE-2"
         ? { gone: !childSeen, kind: "issue", name: childSeen ? "Build the parser" : "", ref }
-        : { gone: false, kind: "block", name: "", ref }
+        : ref === "dispatch://CORE-3"
+          ? { gone: false, kind: "issue", name: "Build the parser again", ref }
+          : { gone: false, kind: "block", name: "", ref }
     ),
   }));
   const client = new DispatchQueryClient({
@@ -225,7 +227,7 @@ function renderPlan({
     client.clear();
     for (const spy of [listSteps, get, getArtifactBlocks, getReferences, names]) spy.mockRestore();
   };
-  return { client, get, listSteps };
+  return { client, get, listSteps, names };
 }
 
 const settled = { timeout: 2_000 };
@@ -247,6 +249,12 @@ function cardNow(task: string): HTMLElement {
 
 function childLinks(element: HTMLElement): string[] {
   return [...element.querySelectorAll('a[href^="/issues/CORE-2"]')].map(
+    (link) => link.getAttribute("href") ?? ""
+  );
+}
+
+function issueLinks(element: HTMLElement): string[] {
+  return [...element.querySelectorAll('a[href^="/issues/CORE-2"], a[href^="/issues/CORE-3"]')].map(
     (link) => link.getAttribute("href") ?? ""
   );
 }
@@ -382,7 +390,7 @@ test("a reader whom the child's reads refuse sees nothing of the child", async (
 
 test("a task with no bound child keeps its own runs and reads no other issue", async () => {
   const { get, listSteps } = renderPlan({
-    bound: false,
+    bound: null,
     child: () => childSteps(failedAttempt),
     close: () => pendingVerification,
     parent: () =>
@@ -404,6 +412,73 @@ test("a task with no bound child keeps its own runs and reads no other issue", a
   expect(bound.queryByRole("link", { name: "CORE-2" })).toBeNull();
   expect(listSteps.mock.calls.map(([key]) => key)).not.toContain("CORE-2");
   expect(get).not.toHaveBeenCalled();
+});
+
+test("a card whose edited block binds another child than the plan registered names the block's child until the steps read answers, then only the registered one", async () => {
+  const user = userEvent.setup();
+  const { listSteps } = renderPlan({
+    bound: "CORE-3",
+    child: () => childSteps(failedAttempt, replacement),
+    close: () => pendingVerification,
+    parent: () => parentSteps({ child_issue: "CORE-2" }),
+    path: "/issues/CORE-1/plan",
+  });
+  const shown = await card("parser-workflow");
+  const bound = within(shown);
+  expect(await bound.findByRole("link", { name: "CORE-3" }, settled)).toHaveAttribute(
+    "href",
+    "/issues/CORE-3"
+  );
+  expect(issueLinks(shown)).toEqual(["/issues/CORE-3"]);
+  expect(listSteps).not.toHaveBeenCalled();
+
+  await user.click(bound.getByRole("button", { name: "Steps and runs" }));
+  const child = within(await bound.findByTestId("plan-task-child", {}, settled));
+  const table = await child.findByRole("table", { name: "Steps of task parser" }, settled);
+  expect(runsOf(table)).toEqual(["parser-attempt-1", "parser-attempt-2"]);
+  expect(await bound.findByRole("link", { name: "CORE-2" }, settled)).toHaveAttribute(
+    "href",
+    "/issues/CORE-2"
+  );
+  expect(issueLinks(shown)).toEqual(["/issues/CORE-2"]);
+  expect(bound.getByTestId("plan-task-child").dataset.planChild).toBe("CORE-2");
+  expect(shown.textContent).not.toContain("CORE-3");
+  expect(listSteps.mock.calls.map(([key]) => key).sort()).toEqual(["CORE-1", "CORE-2"]);
+});
+
+test("a card whose edited block binds another child than the plan registered links no child once the steps read answers, when the reader cannot see the registered one", async () => {
+  const user = userEvent.setup();
+  const { names } = renderPlan({
+    bound: "CORE-3",
+    child: () => {
+      throw refused();
+    },
+    childSeen: false,
+    close: () => {
+      throw refused();
+    },
+    parent: () => parentSteps({ child_issue: "CORE-2" }),
+    path: "/issues/CORE-1/plan",
+  });
+  const shown = await card("parser-workflow");
+  const bound = within(shown);
+  expect(await bound.findByRole("link", { name: "CORE-3" }, settled)).toBeDefined();
+
+  await user.click(bound.getByRole("button", { name: "Steps and runs" }));
+  expect(
+    await bound.findByText("No step of task parser-workflow has run yet.", {}, settled)
+  ).toBeDefined();
+  expect(issueLinks(shown)).toEqual([]);
+  await waitFor(
+    () => expect(names.mock.calls.some(([refs]) => refs.includes("dispatch://CORE-2"))).toBe(true),
+    settled
+  );
+  await act(async () => {
+    await Promise.all(names.mock.results.map((result) => result.value));
+  });
+  expect(issueLinks(shown)).toEqual([]);
+  expect(bound.queryByTestId("plan-task-child")).toBeNull();
+  expect(shown.textContent).not.toMatch(/CORE-[23]/);
 });
 
 const childEvent = {
