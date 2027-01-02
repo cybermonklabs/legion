@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  All Dispatch servers of a database together compare about at most 5,000 new questions with earlier
+  answers in a UTC day, which limits what the comparisons can cost. After that, `dispatch ask` creates
+  each question without a comparison until the next day, and its row in `near_copy_checks` and its log
+  line have the new reason `day`. There is no setting for it. "How many comparisons Dispatch makes in a
+  day" in the server guide says what counts.
+time: 2027-01-02T13:21:15Z
+custom:
+  Issue: INFRA-10497

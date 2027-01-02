@@ -1037,6 +1037,7 @@ The six share one module, which pins their dependency versions, and one image; t
   `api/core/conversationkit` gives it the model, and the server gives it the search when it starts, since `api/core` stands below `api/search`.
   It keeps one row for each question that the command sends in `near_copy_checks`, beside the checks of new issues, so that one query counts both checks by one set of words.
   A refused question stands nowhere else, so a refusal whose row cannot be written is none.
+  Those rows also hold the cost to a limit for each UTC day, for all servers together: a count in a server's memory would begin again at each release.
   `docs/site/src/content/docs/dispatch/server/ask-comparison.md` says how an operator runs it and counts its refusals.
 
 - The comparison reads the answered questions of the project and of the parent issue exactly, and never walks the graph that all projects share: there, a question that the agent may not read can change which readable ones it finds.

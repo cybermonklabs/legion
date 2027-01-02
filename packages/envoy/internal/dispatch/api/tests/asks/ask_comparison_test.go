@@ -633,6 +633,14 @@ func TestAskComparisonNotMadeCreatesTheQuestion(t *testing.T) {
 	}{
 		{reason: "off", options: func(o *testserver.TestServerOptions) { o.AskCompare = nil }},
 		{reason: "private", change: private},
+		{reason: "day", change: func(w *comparisonWorld) {
+			apitest.CreateSuggestionProject(w.T, w.handler, "HIDDEN")
+			testserver.MakeProjectPrivateFor(w.T, w.database, w.deps, "HIDDEN", "bob")
+			apitest.SeedExec(w.T, w.database, "a day's comparisons", `
+				insert into near_copy_checks (created_at, kind, project_key, issue_key, actor_kind, actor_id, outcome, force, detail, title, spec_sha256, refuse_score, nudge_score)
+				select now() + interval '1 day', 'ask', project, $1, 'session', 'another', 'passed', false, '{"model_ms": 1800}', '', '', 0, 0
+				from generate_series(1, 2500), unnest(array['DEMO', 'HIDDEN']) project`, w.next)
+		}},
 		{reason: "search", change: func(w *comparisonWorld) { w.embedder.Err = errors.New("no vector today") }},
 		{reason: "model", reply: modeltest.Reply{Text: "I cannot say."}},
 		{reason: "time", reply: modeltest.Reply{Text: settlesFirst}, options: func(o *testserver.TestServerOptions) {
@@ -696,6 +704,41 @@ func TestAskComparisonLogsNothingThatTheModelsProviderWrote(t *testing.T) {
 				t.Errorf("want a line with %q and nothing that the provider wrote, got:\n%s", c.logged, logged)
 			}
 		})
+	}
+}
+
+func TestAskComparisonThatItsAskerLeavesLogsItsModelCall(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	defer close(release)
+	w := newComparisonWorld(t, modeltest.Reply{Text: settlesFirst, Hold: release})
+	w.answered(w.earlier, "May I push the branch?", "Push it.")
+	id := uuid.NewString()
+	body, err := json.Marshal(w.body(map[string]any{"comparison": id}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	asking, leave := context.WithCancel(t.Context())
+	defer leave()
+	request := httptest.NewRequestWithContext(asking, http.MethodPost, "/api/v2/issues/"+w.next+"/asks?dry_run=true", strings.NewReader(string(body)))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer agent-token")
+	left := make(chan struct{})
+	go func() {
+		defer close(left)
+		w.handler.ServeHTTP(httptest.NewRecorder(), request)
+	}()
+	testwait.Until(t, "the model holds the comparison", func() (int, bool) {
+		requests := len(w.stand.Requests())
+		return requests, requests == 1
+	})
+	leave()
+	testwait.Receive(t, "the dry run to end with its asker", left)
+	if runs := apitest.RunRecords(t, w.logged, "ask-compare"); len(runs) != 1 || runs[0]["run"] != id || runs[0]["outcome"] != "failed" {
+		t.Errorf("the model's runs are logged as %v, want the one of %s, failed", runs, id)
+	}
+	if rows := w.count(`near_copy_checks where id = $1`, id); rows != 0 {
+		t.Errorf("the comparison left %d rows, want none", rows)
 	}
 }
 

@@ -81,6 +81,17 @@ Dispatch then paces them all together, at the largest of their limits, so a call
 To keep the comparison's part, give the model a quota in `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` that is at least the sum of all their limits.
 Each process paces its own calls, so the provider must allow that quota once for each process.
 
+### How many comparisons Dispatch makes in a day
+
+All servers of a database together ask the model about at most 5,000 questions in a UTC day.
+With `claude-opus-5-5` a comparison costs about 5.8 cents, so that is about 290 dollars.
+After that, each comparison ends at once for the reason `day`, with no call to the model and no search, and the question is created.
+The next comparison is made after 00:00 UTC.
+
+Before each comparison, Dispatch counts the day's rows that have a `model_ms` in [the record](#the-record).
+So a comparison that ended for its time or for an error of the model counts, and one of a private project, one that found no earlier question and a forced question do not.
+Two kinds can pass the limit: comparisons that are open at the moment when it is reached, at most 32 for each server process, and those whose asker left before the model answered, which leave no row.
+
 ### The record
 
 The table `near_copy_checks` holds one row for each question that `dispatch ask` sends, with `kind` set to `ask`.
@@ -107,6 +118,7 @@ A `not_made` row has one of these reasons:
 | `search` | The search for earlier questions failed, or, after the model, the second check of what the asker may see or the second read of the earlier questions did. Look at the embedder and the database. |
 | `model` | The model failed or gave a reply that names nothing readable. |
 | `private` | The project is private. |
+| `day` | The comparisons of this UTC day [are spent](#how-many-comparisons-dispatch-makes-in-a-day). Look at which agents ask so much: count the day's rows by `actor_id`. |
 | `off` | The model group is unset. |
 | `unrecorded` | The comparison ended, and its row could not be written. Such a comparison refuses nothing. |
 

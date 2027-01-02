@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Where a Dispatch server has made all the comparisons of new questions that it makes in one day,
+  `dispatch ask` creates the question and prints `Not compared with earlier answers: Dispatch has made
+  the comparisons that it makes in one day.` An older command prints the server's word for it, `day`.
+time: 2027-01-02T13:21:15Z
+custom:
+  Issue: INFRA-10497

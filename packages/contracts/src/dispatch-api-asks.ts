@@ -256,6 +256,7 @@ export type AskComparisonReason =
   | "model"
   | "private"
   | "off"
+  | "day"
   | "unrecorded";
 
 export const AskComparisonMatchSchema = /* @__PURE__ */ lazySchema("AskComparisonMatchSchema", () =>

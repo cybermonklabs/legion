@@ -461,6 +461,7 @@ describe("a comparison that was not made", () => {
   test.each([
     ["time", "the comparison had no result in time."],
     ["private", "the project is private."],
+    ["day", "Dispatch has made the comparisons that it makes in one day."],
     ["unrecorded", "the server could not keep a record of the comparison."],
     ["a-later-reason", "a-later-reason."],
   ])("creates the question and prints the create's reason, %s", async (reason, words) => {

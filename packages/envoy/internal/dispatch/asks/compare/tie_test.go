@@ -214,6 +214,7 @@ func TestTheTableHoldsNoRowThatContradictsItself(t *testing.T) {
 		{`'refused', null, 'issue', 'DEMO-41', 'A spec', '{}'`, "near_copy_checks_issue"},
 		{`'passed', null, 'issue', 'DEMO-41', null, '{"ask": "1"}'`, "near_copy_checks_issue"},
 		{`'not_made', 'time', 'issue', 'DEMO-41', null, '{}'`, "near_copy_checks_reason_check"},
+		{`'not_made', 'day', 'issue', 'DEMO-41', null, '{}'`, "near_copy_checks_reason_check"},
 		{`'refused', null, 'ask', 'DEMO-41', null, '{}'`, "near_copy_checks_ask"},
 		{`'passed', null, 'ask', 'DEMO-41', null, '{"question": "May I?"}'`, "near_copy_checks_ask"},
 		{`'passed', null, 'ask', 'DEMO-41', 'A spec', '{}'`, "near_copy_checks_ask"},
@@ -226,6 +227,9 @@ func TestTheTableHoldsNoRowThatContradictsItself(t *testing.T) {
 		if _, err := w.database.Pool.Exec(t.Context(), columns+test.values+`)`); err == nil || !strings.Contains(err.Error(), `"`+test.constraint+`"`) {
 			t.Errorf("the values %s gave %v, want a breach of %s", test.values, err, test.constraint)
 		}
+	}
+	for _, reason := range Reasons {
+		w.exec(columns + `'not_made', '` + reason + `', 'ask', 'DEMO-41', null, '{}')`)
 	}
 	for _, values := range []string{
 		`'refused', null, 'issue', null, '', '{}'`, `'not_made', 'bound', 'issue', 'DEMO-41', null, '{}'`, `'not_made', 'unrecorded', 'issue', 'DEMO-41', null, '{}'`,
