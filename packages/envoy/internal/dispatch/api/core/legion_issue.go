@@ -273,7 +273,6 @@ func WithholdLegionHolds(ctx context.Context, q store.Queryer, holds []*legion.H
 		if !told(hold) {
 			hold.Reason, hold.HeldBy = "", nil
 		}
-		hold.HeldBy = without(hold.HeldBy, hidden)
 	}
 	return nil
 }
