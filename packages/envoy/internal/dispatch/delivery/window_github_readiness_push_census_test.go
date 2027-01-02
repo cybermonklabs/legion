@@ -1128,6 +1128,9 @@ func TestGitHubReadinessCensusListsAgainForAPullTheRepairCannotRead(t *testing.T
 	pull["reviewDecision"], pull["mergeable"] = "APPROVED", "MERGEABLE"
 	pull["baseRefOid"] = "base"
 	pull["baseRef"] = map[string]any{"target": map[string]any{"oid": "base"}}
+	pull["statusCheckRollup"] = nil
+	pull["potentialMergeCommit"] = map[string]any{"oid": "test-merge-8", "statusCheckRollup": nil,
+		"parents": map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": "head-8"}}}}
 	f.fake.pulls = append(f.fake.pulls, pull)
 	f.fake.direct[8] = pull
 	f.fake.omitDirect = map[int]bool{8: true}
@@ -1148,17 +1151,20 @@ func TestGitHubReadinessCensusListsAgainForAPullTheRepairCannotRead(t *testing.T
 	delete(f.fake.omitDirect, 8)
 	f.fake.mu.Unlock()
 	f.advanceTo(t, f.clock.Now().Add(pushCensusBound))
-	if listed, _ := f.runDue(t); !listed {
-		t.Fatal("the census left a pull request the repair cannot read for the hourly recovery")
+	before = f.listings.Load()
+	if _, err := f.r.readOwedGitHubReadiness(t.Context()); err != nil || f.listings.Load()-before != 1 {
+		t.Fatalf("the census left a pull request the repair cannot read for the hourly recovery: listings=%d err=%v",
+			f.listings.Load()-before, err)
 	}
 	if got := f.evidenceBase(t, 8); got != "base" {
 		t.Fatalf("the census listed again but #8 stored base %q, want base", got)
 	}
 }
 
-// Events on many pull requests, one every seven seconds, owe a census five minutes after the first
-// of them and then at most one census in five minutes, and the repair owes no read of each pull
-// request again after its event: a read of each again would send a request for each of them.
+// Events on many pull requests, one every seven seconds, each read right after it, owe censuses at
+// least five minutes apart, no more than main's census every five minutes, and one at least five
+// minutes after the first event; the repair owes no read of each pull request again after its
+// event: a read of each again would send a request for each of them.
 func TestGitHubReadinessCensusListsOnceInFiveMinutesForEventsOnManyPulls(t *testing.T) {
 	t.Parallel()
 	f := newPushCensusFixture(t, "main", 6)
@@ -1187,8 +1193,13 @@ func TestGitHubReadinessCensusListsOnceInFiveMinutesForEventsOnManyPulls(t *test
 		}
 		f.advanceTo(t, f.clock.Now().Add(7*time.Second))
 	}
-	if len(listed) != 2 || listed[0] < 5*time.Minute || listed[1]-listed[0] < 5*time.Minute {
-		t.Fatalf("events every seven seconds for ten minutes listed at %v after the first, want twice, five minutes after it and five minutes apart", listed)
+	if len(listed) < 2 || len(listed) > 3 || listed[len(listed)-1] < 5*time.Minute {
+		t.Fatalf("events every seven seconds for ten minutes listed at %v after the first, want two or three listings, one at least five minutes after it", listed)
+	}
+	for i := 1; i < len(listed); i++ {
+		if listed[i]-listed[i-1] < 5*time.Minute {
+			t.Fatalf("events every seven seconds listed at %v, want listings at least five minutes apart", listed)
+		}
 	}
 }
 

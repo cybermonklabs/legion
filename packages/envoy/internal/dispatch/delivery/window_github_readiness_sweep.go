@@ -36,21 +36,24 @@ const windowReadinessGapOwed = `(g.repo is null or g.repo = w.repo) and
 var windowReadinessEventDelay = `make_interval(secs => ` + fmt.Sprint(windowReadinessPushDelay.Seconds()) + `)`
 
 // windowReadinessEventCensus selects, as first, the earliest invalidation of an open pull request's
-// readiness in the repository row w, as by an event, that neither a census nor a read of that pull
-// request has started at least five minutes after. A read right after an event can get GitHub's
-// answer from before the event: the census lists the repository again five minutes after the
-// invalidation (windowReadinessEventDue), at most once in five minutes however many pull requests
-// change, where a read of each pull request again would send a request for each of them.
+// readiness in the repository row w, as by an event, that a read of that pull request answered less
+// than five minutes after the invalidation and that no census has started at least five minutes
+// after. A read right after an event can get GitHub's answer from before the event: the census lists
+// the repository again (windowReadinessEventDue), at most once in five minutes however many pull
+// requests change, where a read of each pull request again would send a request for each of them.
+// An invalidation no read has answered yet is the repair's, as main's due query has it.
 var windowReadinessEventCensus = `select min(f.github_readiness_invalidated_at) as first from pull_request_window_facts f
 	where f.repo = w.repo
 		and f.github_readiness_invalidated_at + ` + windowReadinessEventDelay + ` > coalesce(` + windowReadinessLastAttempt + `, '-infinity')
-		and coalesce((f.github_readiness->>'read_at')::timestamptz < f.github_readiness_invalidated_at + ` + windowReadinessEventDelay + `, true)
+		and (f.github_readiness->>'read_at')::timestamptz > f.github_readiness_invalidated_at
+		and (f.github_readiness->>'read_at')::timestamptz < f.github_readiness_invalidated_at + ` + windowReadinessEventDelay + `
 		and exists (select from pull_request_heads h where lower(h.repo) = f.repo and h.number = f.number and h.state = 'open')`
 
 // windowReadinessEventDue is when the census windowReadinessEventCensus owes, joined as ev, is due:
-// five minutes after the invalidation and after the last census attempt.
+// five minutes after the last census attempt, as main's census every five minutes. The time does not
+// move with the events, so events that keep coming still get a census every five minutes.
 var windowReadinessEventDue = `case when ev.first is not null
-	then greatest(ev.first, ` + windowReadinessLastAttempt + `) + ` + windowReadinessEventDelay + ` end`
+	then coalesce(` + windowReadinessLastAttempt + ` + ` + windowReadinessEventDelay + `, ev.first) end`
 
 // MergeWindowReadinessBackstopChannel wakes the census when a repository starts, a base moves or a gap is recorded.
 const MergeWindowReadinessBackstopChannel = "dispatch_merge_window_readiness_backstop"
@@ -210,7 +213,7 @@ func (r *WindowReconcile) readinessSweepTimeout(ctx context.Context, repo string
 type windowReadinessScope struct {
 	repo          string
 	gap           *time.Time
-	gapSeconds    *float64
+	spacedSeconds *float64
 	gapLimit      *float64
 	hourlySeconds *float64
 	pushSeconds   *float64
@@ -245,7 +248,7 @@ func (r *WindowReconcile) readOwedGitHubReadiness(ctx context.Context) (time.Tim
 	scopes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (windowReadinessScope, error) {
 		var scope windowReadinessScope
 		var seconds float64
-		err := row.Scan(&scope.repo, &scope.gap, &scope.gapSeconds, &scope.gapLimit, &scope.hourlySeconds, &scope.pushSeconds,
+		err := row.Scan(&scope.repo, &scope.gap, &scope.spacedSeconds, &scope.gapLimit, &scope.hourlySeconds, &scope.pushSeconds,
 			&scope.eventSeconds, &seconds, &scope.failures)
 		scope.retryDelay = time.Duration(seconds * float64(time.Second))
 		return scope, err
@@ -270,7 +273,7 @@ func (r *WindowReconcile) readOwedGitHubReadiness(ctx context.Context) (time.Tim
 		switch {
 		case scope.gap != nil:
 			reason = "recorded event gap"
-			hold := scope.gapSeconds
+			hold := scope.spacedSeconds
 			if period, ok := periods[strings.ToLower(scope.repo)]; ok && hold != nil && scope.gapLimit != nil {
 				if limit := min(period, *scope.gapLimit); limit > *hold {
 					hold = &limit
@@ -299,6 +302,11 @@ func (r *WindowReconcile) readOwedGitHubReadiness(ctx context.Context) (time.Tim
 		}
 		if retry := now.Add(scope.retryDelay); scope.retryDelay > 0 && retry.After(due) {
 			due = retry
+		}
+		if scope.spacedSeconds != nil {
+			if spaced := now.Add(time.Duration(*scope.spacedSeconds * float64(time.Second))); spaced.After(due) {
+				due = spaced
+			}
 		}
 		start := r.clock.Now()
 		if due.After(start) {
@@ -346,7 +354,8 @@ func (r *WindowReconcile) readOwedGitHubReadiness(ctx context.Context) (time.Tim
 				`+windowReadinessFirstPush+` + $3::interval,
 				`+windowReadinessEventDue+`,
 				case when exists(select from merge_window_event_gaps g where `+windowReadinessGapOwed+`)
-					then `+windowReadinessLastAttempt+` + $4::interval end), w.github_readiness_retry_at) - statement_timestamp())::float8
+					then `+windowReadinessLastAttempt+` + $4::interval end),
+				`+windowReadinessLastAttempt+` + $4::interval, w.github_readiness_retry_at) - statement_timestamp())::float8
 			from merge_window_repositories w left join lateral (`+windowReadinessEventCensus+`) ev on true where w.repo = $1`,
 			scope.repo, windowColdReadAge, windowReadinessPushDelay, windowReadinessRetry).Scan(&seconds)
 		if err != nil {

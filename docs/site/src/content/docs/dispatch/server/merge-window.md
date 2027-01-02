@@ -212,7 +212,8 @@ GitHub's review aggregate, effective rules and check rollup can lag a delivery.
 A required check run that a CI record of the head holds and the rollup does not show yet keeps the head's checks unread: a run in the listener's record, and, after [`ci-lane serve`](/legion/dispatch/server/ci-lane/), a run in Dispatch's own record.
 Dispatch wakes the readiness repair when an event invalidates a pull request's observation.
 An invalidated pull gets the full readiness query so a change in eligibility can be recorded in one read.
-Because the read right after an event can get GitHub's answer from before the event, Dispatch lists the repository again five minutes after the event, and at least five minutes after the start of the last census attempt, unless a census or a read of that pull request has started since five minutes after the event; events on any number of pull requests owe at most one such census in five minutes.
+Because the read right after an event can get GitHub's answer from before the event, a pull request that a read answered less than five minutes after its event owes a census of the repository, unless a census has started since five minutes after the event; the census is due five minutes after the start of the last census attempt, and events on any number of pull requests owe at most one such census in five minutes.
+An event that no read has answered yet is the repair's to read.
 The repair also reads open pull requests with missing or incomplete evidence or with evidence for an earlier head or target branch.
 GitHub computes a conflict result only once it is asked, and answers `UNKNOWN` until then.
 A pull request eligible for a full readiness read whose conflict result GitHub has not computed is read again 5 seconds later with no event to come, and after each such read in a row twice as long as before, up to five minutes, until GitHub answers; a read at a new base starts the waits again.
@@ -261,7 +262,7 @@ Each listing logs its start, end, and number of pull requests read.
 An empty listing reports `UNKNOWN` and leaves the coverage timestamp unchanged, but the merge window counts the repository as read, as after a listing that names every open pull request.
 If the repository owes no census or the census request failed, the empty listing makes known open pull requests due for a by-number read if their evidence predates the listing.
 A gap remains due until a census started after the gap returns complete coverage or two censuses started after the gap return empty.
-A gap census starts at least five minutes after the start of the last census attempt, however often gaps are recorded; a push census that is owed sooner is not delayed.
+Apart from the listing at start and initial coverage, every census starts at least five minutes after the start of the last census attempt, whatever owes it: an event, a push, a gap or the hourly recovery.
 The first empty census for a gap schedules the second after five minutes.
 An empty listing also keeps an owed base-push census due if Dispatch still knows of open pull requests.
 When neither case applies, the next regular recovery is hourly.
