@@ -11,8 +11,8 @@ export function dispatch_api() {
     order: 5900,
     example: { path: "/api/v2/issues/DSP-1/events?limit=200" },
     description:
-      "Call a Dispatch HTTP API route under /api/v2 or /api/v1 with this session's credential. " +
-      "List the routes of a version with `dispatch api --path /api/v2` or `dispatch api --path /api/v1`. " +
+      "Call a Dispatch HTTP API route under /api/v2 with this session's credential. " +
+      "List its routes with `dispatch api --path /api/v2`. " +
       "PUT /api/internal/session-moves/<session_id> and POST /api/v2/session-moves each reserve a session move. Use no query for these routes. " +
       "The command sends no other session-move request, and no other request under /api/internal. " +
       "For writes with a named command, use that command. " +
@@ -41,7 +41,7 @@ export function dispatch_api() {
       path: z
         .string({ min: 1 })
         .describe(
-          'Use a route under /api/v2 or /api/v1 and put the query after ?. For /api/v2/session-moves, use POST and no query. For /api/internal/session-moves/<session_id>, use PUT and no query. Omit the scheme and host. Use no . or .. segments. Before ?, percent-encode ", <, >, ^, `, {, | and }.'
+          'Use a route under /api/v2 and put the query after ?. For /api/v2/session-moves, use POST and no query. For /api/internal/session-moves/<session_id>, use PUT and no query. Omit the scheme and host. Use no . or .. segments. Before ?, percent-encode ", <, >, ^, `, {, | and }.'
         ),
       method: z
         .enum(DISPATCH_API_METHODS)

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The help of `dispatch api` and `dispatch proxy` names `/api/v2` alone. `dispatch api` still sends a
+  route under `/api/v1` when its path names one.
+time: 2027-01-02T14:20:00Z
+custom:
