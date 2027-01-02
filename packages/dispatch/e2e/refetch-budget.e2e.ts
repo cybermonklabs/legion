@@ -37,24 +37,47 @@ const TIMED_POLLS: readonly string[] = ["/api/v1/credential-requests", "/api/v2/
 
 const POLL_INTERVALS_MS: readonly number[] = [CREDENTIAL_POLL_INTERVAL_MS, AGENT_REGISTRY_POLL_MS];
 
+const TIMED_POLL_HEADER = "x-dispatch-e2e-timed-poll";
+
 const TIMED_POLL_COUNT = "dispatchE2eTimedPollIntervals";
 
 const isCountRead = (url: URL): boolean =>
   url.pathname === "/api/v2/me/inbox" && url.searchParams.get("shape") === "counts";
 
-async function stopTimedPolls(page: Page): Promise<void> {
+async function tagTimedPolls(page: Page): Promise<void> {
   await page.addInitScript(
-    ({ count, delays }) => {
-      const stopped = { started: 0 };
-      Object.assign(window, { [count]: stopped });
+    ({ count, delays, header }) => {
+      let running = 0;
+      const wrapped = { started: 0 };
+      Object.assign(window, { [count]: wrapped });
       const setIntervalOf = window.setInterval;
       window.setInterval = ((handler: TimerHandler, timeout?: number, ...rest: unknown[]) => {
-        if (!delays.includes(Number(timeout))) return setIntervalOf(handler, timeout, ...rest);
-        stopped.started += 1;
-        return setIntervalOf(() => {}, timeout);
+        if (typeof handler !== "function" || !delays.includes(Number(timeout))) {
+          return setIntervalOf(handler, timeout, ...rest);
+        }
+        const callback = handler;
+        wrapped.started += 1;
+        const timed = (...args: unknown[]) => {
+          running += 1;
+          try {
+            callback(...args);
+          } finally {
+            running -= 1;
+          }
+        };
+        return setIntervalOf(timed, timeout, ...rest);
       }) as typeof window.setInterval;
+      const fetchOf = window.fetch;
+      window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+        if (running === 0) return fetchOf(input, init);
+        const headers = new Headers(
+          init?.headers ?? (input instanceof Request ? input.headers : undefined)
+        );
+        headers.set(header, "1");
+        return fetchOf(input, { ...init, headers });
+      }) as typeof window.fetch;
     },
-    { count: TIMED_POLL_COUNT, delays: POLL_INTERVALS_MS }
+    { count: TIMED_POLL_COUNT, delays: POLL_INTERVALS_MS, header: TIMED_POLL_HEADER }
   );
 }
 
@@ -75,7 +98,9 @@ function watchTraffic(page: Page): Traffic {
     if (loadsDocument(page, request)) inFlight.clear();
     if (!isLiveSocket(url)) inFlight.add(request);
     if (request.method() !== "GET" || !url.pathname.startsWith("/api/")) return;
-    gets.push(`${url.pathname}${url.search}`);
+    const timedPoll =
+      request.headers()[TIMED_POLL_HEADER] === "1" && TIMED_POLLS.includes(url.pathname);
+    if (!timedPoll) gets.push(`${url.pathname}${url.search}`);
     const issue = /^\/api\/v1\/issues\/([^/]+)$/.exec(url.pathname)?.[1];
     if (issue !== undefined) {
       const key = decodeURIComponent(issue);
@@ -356,7 +381,7 @@ test("first load: a page citing 50 issues reads one summary per citation and one
     const page = await alice.newPage();
     const traffic = watchTraffic(page);
     await page.clock.install();
-    await stopTimedPolls(page);
+    await tagTimedPolls(page);
     await page.goto(`/issues/${source.key}/conversation`);
     const turns = page.getByRole("list", { name: "Conversation turns" });
     await expect(
@@ -369,7 +394,7 @@ test("first load: a page citing 50 issues reads one summary per citation and one
           (window as unknown as Record<string, { started: number } | undefined>)[count]?.started,
         TIMED_POLL_COUNT
       ),
-      "timed polls stopped on the page"
+      "poll intervals the timed-poll tag wrapped"
     ).toBeGreaterThan(0);
     const ownMark = readPastMark(source.key, (await getIssue(source.key)).last_seq);
     const firstLoad = traffic.gets.filter((get) => get !== ownMark);
@@ -412,7 +437,7 @@ async function statusWrites(browser: Browser, testInfo: TestInfo, setOff?: strin
     const page = await alice.newPage();
     const traffic = watchTraffic(page);
     await page.clock.install();
-    await stopTimedPolls(page);
+    await tagTimedPolls(page);
     await page.goto(`/issues/${source.key}/conversation`);
     const turns = page.getByRole("list", { name: "Conversation turns" });
     await expect(
@@ -427,7 +452,7 @@ async function statusWrites(browser: Browser, testInfo: TestInfo, setOff?: strin
           (window as unknown as Record<string, { started: number } | undefined>)[count]?.started,
         TIMED_POLL_COUNT
       ),
-      "timed polls stopped on the page"
+      "poll intervals the timed-poll tag wrapped"
     ).toBeGreaterThan(0);
     const named = (words: string, title: string) =>
       turns.getByRole("link", { exact: true, name: `${cited.key}, ${words}, ${title}` });
