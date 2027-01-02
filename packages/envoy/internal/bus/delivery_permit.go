@@ -450,6 +450,17 @@ func (c *Client) resolveDeliveryPermit(ctx context.Context, permit DeliveryPermi
 	if _, err := c.publishStoredRaw(ctx, subject, []byte(DeliveryPermitCanceled), header); err == nil {
 		return DeliveryPermitCanceled, StoredMessage{}, nil
 	}
+	return c.settleDeliveryPermit(ctx, permit)
+}
+
+// settleDeliveryPermit records the verdict of a permit past its pending record: it closes a seal,
+// then records committed where the effect is stored under the seal, canceled where not. It writes
+// nothing on a permit that is still pending.
+func (c *Client) settleDeliveryPermit(ctx context.Context, permit DeliveryPermit) (DeliveryPermitResult, StoredMessage, error) {
+	subject, err := deliveryPermitSubject(permit)
+	if err != nil {
+		return "", StoredMessage{}, err
+	}
 	for range deliveryPermitRecordWrites {
 		result, last, err := c.deliveryPermitVerdict(ctx, permit)
 		if err == nil {

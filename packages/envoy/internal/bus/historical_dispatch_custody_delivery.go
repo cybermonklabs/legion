@@ -116,6 +116,12 @@ func (c *Client) CommitHistoricalMail(ctx context.Context, stream HistoricalMail
 	if err != nil {
 		return err
 	}
+	if result := DeliveryPermitResult(pending.Data); pending.Subject == subject && pending.Sequence > permit.Sequence &&
+		(result == deliveryPermitSealed || result == deliveryPermitClosed) {
+		// An earlier commit ended with an unknown outcome after its seal.
+		c.settleUnknownDeliveryPermit(ctx, permit)
+		return ErrDeliveryPermitLost
+	}
 	header, err := nats.DecodeHeadersMsg(pending.HeaderBlock)
 	if err != nil || pending.Subject != subject || pending.Sequence != permit.Sequence ||
 		string(pending.Data) != string(DeliveryPermitPending) || header.Get(nats.ExpectedLastSubjSeqHdr) != "0" {
@@ -129,7 +135,19 @@ func (c *Client) CommitHistoricalMail(ctx context.Context, stream HistoricalMail
 		return ErrDeliveryPermitLost
 	}
 	_, err = c.commitDeliveryPermitAt(ctx, permit, effect, "", nil, time.Time{}, nil, after.Last)
+	if errors.Is(err, ErrUnacknowledged) {
+		c.settleUnknownDeliveryPermit(ctx, permit)
+	}
 	return err
+}
+
+// settleUnknownDeliveryPermit records the verdict of a commit whose outcome is unknown after its
+// seal, so that a read finds the permit committed exactly where its effect is stored. It has a
+// bound of its own, since the commit may have spent the caller's.
+func (c *Client) settleUnknownDeliveryPermit(ctx context.Context, permit DeliveryPermit) {
+	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*PublishBound)
+	defer cancel()
+	_, _, _ = c.settleDeliveryPermit(record, permit)
 }
 
 func (state historicalMailStreamState) retainsHistoricalPermitTail(permit uint64) bool {
