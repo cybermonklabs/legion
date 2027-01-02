@@ -1286,15 +1286,15 @@ impl Store {
     }
 
     /// The stamps of files that were kept last. Of a file that the host named, one that is not there, can not be read or is
-    /// damaged is as none: a stamp is only a reason not to read a file again.
+    /// damaged is as none: a stamp is only a reason not to read a file again. What another user found is none either.
     pub fn stamps(&mut self) -> Result<Stamps> {
         let Some(path) = &self.stamps_in else {
-            return self.read("stamps", |_, bytes| file::read_stamps(bytes));
+            return self.read("stamps", |_, bytes| file::read_stamps(bytes, &world::user()));
         };
         let _span = Span::new(Class::Layers);
         let Ok(bytes) = fs::read(path) else { return Ok(Stamps::default()) };
         profile::bytes(Class::Layers, bytes.len());
-        Ok(file::read_stamps(&bytes).unwrap_or_default())
+        Ok(file::read_stamps(&bytes, &world::user()).unwrap_or_default())
     }
 
     /// Keeps these stamps in place of those before. Into a file that the host named they go beside it first, so that they
@@ -1302,14 +1302,17 @@ impl Store {
     /// is no error.
     pub fn keep_stamps(&self, stamps: &Stamps) -> Result<()> {
         let Some(path) = &self.stamps_in else {
-            return self.replace(&self.dir.join("stamps"), &file::write_stamps(stamps));
+            return self.replace(&self.dir.join("stamps"), &file::write_stamps(stamps, &world::user()));
         };
         let _span = Span::new(Class::Write);
         let mut name = path.file_name().unwrap_or_default().to_owned();
         name.push(".");
         name.push(scratch_in(Path::new("")).as_os_str());
         let beside = path.with_file_name(name);
-        if fs::write(&beside, file::write_stamps(stamps)).and_then(|()| fs::rename(&beside, path)).is_err() {
+        if fs::write(&beside, file::write_stamps(stamps, &world::user()))
+            .and_then(|()| fs::rename(&beside, path))
+            .is_err()
+        {
             let _ = fs::remove_file(&beside);
         }
         Ok(())

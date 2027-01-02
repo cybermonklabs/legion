@@ -237,6 +237,8 @@ struct State {
     give: usize,
     /// Whether the client accepts `host: uname`.
     accept: bool,
+    /// Whether loadgen names its load program (`--load`).
+    load: bool,
 }
 
 /// Each file that a [`State`] may have.
@@ -310,7 +312,7 @@ impl State {
         if random.below(4) == 0 {
             files.insert("hold.txt".to_owned(), String::new());
         }
-        State { units, files, dirs, variable, hidden: "h0".to_owned(), give: 0, accept: false }
+        State { units, files, dirs, variable, hidden: "h0".to_owned(), give: 0, accept: false, load: true }
     }
 
     /// Puts the circle into the project that the search met by chance at seed 175, where no run from nothing ended from the
@@ -477,7 +479,10 @@ impl State {
         if self.accept {
             engine.args(["--accept", "host: uname"]);
         }
-        engine.args(words).arg("--").arg(env!("CARGO_BIN_EXE_loadgen-plugin")).arg("--load");
+        engine.args(words).arg("--").arg(env!("CARGO_BIN_EXE_loadgen-plugin"));
+        if self.load {
+            engine.arg("--load");
+        }
         engine.env("INCREMENTAL_PROFILE", "1").env("W", "w");
         // A plug-in that keeps a temporary directory keeps it here, or under `state/tmp` where it gets no `TMPDIR`.
         let temporary = root.with_file_name("tmp");
@@ -2258,7 +2263,7 @@ fn an_answer_on_the_load_that_read_an_output_which_a_unit_of_the_run_writes_anew
     let units = vec![Spec { param: "p0".to_owned(), words: Vec::new() }, Spec { param: "p1".to_owned(), words }];
     let files = BTreeMap::from([("in/u0.txt".to_owned(), "one".to_owned())]);
     let (dirs, hidden) = (BTreeSet::new(), "h0".to_owned());
-    let state = State { units, files, dirs, variable: None, hidden, give: 0, accept: false };
+    let state = State { units, files, dirs, variable: None, hidden, give: 0, accept: false, load: true };
     state.put(&root);
     let run = || {
         let (code, printed, errors) = finish(spawn(state.command(&root, &store, "run", &[], 1)));
@@ -2300,6 +2305,7 @@ impl Case {
             hidden: "h0".to_owned(),
             give: 0,
             accept: false,
+            load: true,
         };
         let case = Self { dir, state };
         fs::create_dir_all(case.root()).unwrap();
@@ -2597,6 +2603,58 @@ fn a_layer_of_the_old_process_does_not_hold_after_the_plugin_starts_anew() {
     assert_eq!(said["u1"], "ran", "u1 rests on the load now, and runs in the second pass: {errors}");
     let (said, errors) = case.run();
     assert_eq!(case.out(1), case.built_from_nothing(1), "u1 {}: {errors}", said["u1"]);
+}
+
+/// How long a planted edit comes before the engine goes on: more than the tick of the clock and the tick that a layer
+/// goes back beside it, so that the edit is surely before each look of the run.
+const PLANTED: Duration = Duration::from_millis(50);
+
+/// Two units that say `free`: loadgen answers their params from the words that it read at its start, and those answers rest
+/// on `pipeline.txt`. The words of u1 change after loadgen read them and before the engine looks at anything: loadgen reads
+/// them before it says which plug-in it is, and the engine waits for that line. The engine may keep u1 in that run, as for
+/// each edit while a run goes on, but no layer may pair the old param with its look at the new words: the next run gives
+/// what a build from nothing gives. This holds for a program that names a load and for one that does not, since nobody
+/// tells the engine whether a program answers from what it read at its start.
+#[test]
+fn a_layer_does_not_pair_what_a_program_read_before_the_engine_looked_with_a_look_after_an_edit() {
+    for load in [true, false] {
+        let mut case = Case::new(
+            &format!("planted-{load}"),
+            &[("p1", &["q:lazy", "free"]), ("p0", &["q:lazy", "needs:u0", "free"])],
+        );
+        case.state.load = load;
+        case.kept_on_its_layer();
+        let (said, errors) = case.run_at(&["before-hello"], |case| {
+            case.words(1, "p2", &["q:lazy", "needs:u0", "free"]);
+            std::thread::sleep(PLANTED);
+        });
+        assert_eq!(said["u1"], "kept", "with the load {load}, it answered from the old words: {errors}");
+        let (said, errors) = case.run();
+        assert_eq!(case.out(1), case.built_from_nothing(1), "with the load {load}: u1 {}: {errors}", said["u1"]);
+        assert_eq!(said["u1"], "ran", "with the load {load}: {errors}");
+    }
+}
+
+/// The same edit before loadgen starts costs one run and no more: the run after the one on the new words keeps u1 on its
+/// layer without asking loadgen, whether it names a load or not.
+#[test]
+fn an_edit_before_a_program_starts_costs_one_run() {
+    for load in [true, false] {
+        let mut case = Case::new(
+            &format!("before-{load}"),
+            &[("p1", &["q:lazy", "free"]), ("p0", &["q:lazy", "needs:u0", "free"])],
+        );
+        case.state.load = load;
+        case.kept_on_its_layer();
+        case.words(1, "p2", &["q:lazy", "needs:u0", "free"]);
+        std::thread::sleep(PLANTED);
+        let (said, errors) = case.run();
+        assert_eq!(said["u1"], "ran", "with the load {load}: {errors}");
+        std::thread::sleep(Duration::from_millis(70));
+        let asked = case.asked(1);
+        let (said, errors) = case.run();
+        assert_eq!((said["u1"].as_str(), case.asked(1)), ("kept", asked), "with the load {load}: {errors}");
+    }
 }
 
 /// `u0` wrote a second output, which `u1` reads, and does not write it any more. The file stays, and from nothing it would not be

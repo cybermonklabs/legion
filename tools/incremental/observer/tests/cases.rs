@@ -152,9 +152,11 @@ impl From<forms::Form> for Case {
         };
         let (ready, change) = (std::sync::Arc::new(form.ready), form.change);
         let again = ready.clone();
-        // What the work left is no input of it, and the files are as they were before it ran.
-        let mut case =
-            case(form.name, &words, want).setup(move |d| ready(d)).put_back(move |d| again(d)).change(change);
+        let mut case = case(form.name, &words, want).setup(move |d| ready(d)).change(change);
+        if !form.is_unread {
+            // What the work left is no input of it, and the files are as they were before it ran.
+            case = case.put_back(move |d| again(d));
+        }
         case.is_root = form.is_root;
         case.during = form.meanwhile.map(|step| -> Step {
             Box::new(move |d| {
@@ -668,7 +670,9 @@ fn cases() -> Vec<Case> {
         }));
     }
     // A container can refuse a real mount, also in a user namespace of the work's own.
-    for call in ["mount", "umount2", "pivot_root", "move_mount", "fsmount"] {
+    for call in
+        ["mount", "umount2", "pivot_root", "move_mount", "fsmount", "open_tree", "mount_setattr", "fspick", "setns"]
+    {
         all.push(odd("a try to change where a path leads", &["try", call], gap("namespace: ")));
     }
     all.push(odd("a try to record under the recorder", &["try", "seccomp"], gap("call: seccomp: ")));
@@ -1005,7 +1009,7 @@ const NUMBERS: &[(&str, i64)] = numbers! {
     SYS_socket SYS_stat SYS_statfs SYS_statx SYS_symlink SYS_symlinkat SYS_sysinfo SYS_tgkill SYS_timer_settime
     SYS_tkill SYS_truncate SYS_umount2 SYS_uname SYS_unlink SYS_unlinkat SYS_utime SYS_utimensat SYS_utimes SYS_vfork
     SYS_fchdir SYS_unshare SYS_setfsgid SYS_setfsuid SYS_setgid SYS_setgroups SYS_setregid SYS_setresgid SYS_setresuid
-    SYS_setreuid SYS_setuid
+    SYS_setreuid SYS_setuid SYS_setns SYS_open_tree SYS_mount_setattr SYS_fspick
 };
 
 /// Without that, no case about a right shows anything, and the tests here would pass all the same.
@@ -1028,9 +1032,17 @@ fn hiding_any_call_from_the_recorder_makes_a_case_fail() {
                 return None;
             }
             left.retain(|place| bad.iter().all(|(other, _)| other != place));
+            // So it is asked again where it just went wrong with nothing hidden, as where others changed the network at each look.
             let is_proof = |(place, _): &(usize, String)| {
                 let case = &all[*place];
-                matches!(run(case, way, None), End::Good) && matches!(run(case, way, Some(call)), End::Bad(_))
+                let goes_wrong = (0..5).find_map(|_| match run(case, way, None) {
+                    End::Good => Some(matches!(run(case, way, Some(call)), End::Bad(_))),
+                    End::Bad(why) | End::Refused(why) => {
+                        println!("{way}: call {call}: {} is no evidence, with nothing hidden: {why}", case.name);
+                        None
+                    }
+                });
+                goes_wrong == Some(true)
             };
             if let Some((_, first)) = bad.into_iter().find(is_proof) {
                 return Some(first);
@@ -1203,6 +1215,128 @@ fn who_took_the_place_of_the_units_own_server_is_a_stranger() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Something that the work made or opened before it changed its world, used after the change: a socket of the network before, or a
+/// handle or a path of the mounts and the root before. The recorder asks about sockets and paths from outside. So the call that
+/// changes the network is a gap, and from then on each question about the network or a path is one, also in a later unit. Where the
+/// kernel here refuses the change, the test says NOT CHECKED.
+#[test]
+fn what_was_made_before_a_change_of_world_is_no_answer_after_it() {
+    const MOVED: &str = "it went into a network of its own, with the sockets that it had";
+    const NETWORK: &str = "host: a question about the network, after the work went into another network";
+    const PATHS: &str = "namespace: a question about a path, after the work changed where paths lead";
+    const STRANGER: &str = "got stranger";
+    // How, whether it is root of a user namespace, the unit whose record counts, what that has to say (nothing: it is whole),
+    // and what the work prints where it did it.
+    type Change = (&'static str, bool, Option<&'static str>, Option<&'static str>, &'static str);
+    #[rustfmt::skip]
+    let all: &[Change] = &[
+        ("stays", false, None, Some("what it answers is not in the record"), STRANGER),
+        ("unshare", false, None, Some(MOVED), STRANGER),
+        ("unshare-net", true, None, Some(MOVED), STRANGER),
+        ("thread", true, None, Some(MOVED), STRANGER),
+        ("clone", false, None, Some(MOVED), STRANGER),
+        ("clone3", false, None, Some(MOVED), STRANGER),
+        ("units", false, Some("two"), Some(NETWORK), STRANGER),
+        ("units-setns", true, Some("two"), Some(NETWORK), STRANGER),
+        ("units-mount", false, Some("two"), Some(PATHS), "two"),
+        ("units-root", false, Some("two"), Some(PATHS), "two"),
+        ("units-handle", false, Some("two"), Some(PATHS), "two"),
+        ("units-plain", false, Some("two"), None, "two"),
+    ];
+    let runs: Vec<_> = ways().into_iter().flat_map(|way| all.iter().map(move |one| (way, one))).collect();
+    let (wrong, not_checked) = (Mutex::new(Vec::new()), Mutex::new(Vec::new()));
+    common::side_by_side(8, &runs, |(way, (how, is_root, unit, wants, does))| {
+        let name = format!("{how} by {way}");
+        match world_of(how, *is_root, *unit, way) {
+            Err(why) => not_checked.lock().unwrap().push(format!("{name}: {why}")),
+            Ok((printed, _)) if !printed.contains(does) => {
+                wrong.lock().unwrap().push(format!("{name}: the work did not do it: {printed:?}"));
+            }
+            Ok((_, (is_whole, gaps))) => {
+                let is_right = match wants {
+                    Some(what) => !is_whole && gaps.iter().any(|gap| gap.contains(what)),
+                    None => is_whole,
+                };
+                if !is_right {
+                    wrong.lock().unwrap().push(format!("{name}: whole {is_whole}, gaps {gaps:?}"));
+                }
+            }
+        }
+    });
+    let not_checked = not_checked.into_inner().unwrap();
+    not_checked.iter().for_each(|one| println!("NOT CHECKED: {one}"));
+    println!("{} of {} runs checked", runs.len() - not_checked.len(), runs.len());
+    let wrong = wrong.into_inner().unwrap();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Runs `odd world HOW` below the recorder, as root of a user namespace where that is asked, with a stranger who takes the port of
+/// the work's server once it has closed. Gives what the work printed and the record of the unit, or why the kernel refused.
+fn world_of(how: &str, is_root: bool, unit: Option<&str>, way: &str) -> Result<(String, (bool, Vec<String>)), String> {
+    let scratch = common::Scratch::new(&format!("world-{how}-{way}"));
+    let d = &scratch.at;
+    for (dir, text) in [("d1", "one"), ("d2", "two")] {
+        write(d.join(dir).join("x"), text);
+    }
+    fs::create_dir(d.join("marks")).unwrap();
+    let port = common::free().port().to_string();
+    let at = d.to_str().unwrap();
+    let mut words: Vec<String> = vec![];
+    if is_root {
+        let root = forms::root().ok_or("no user namespace")?;
+        // Beside the work, in the same user namespace, a stranger with a network of its own.
+        let around = "unshare --net sh -c 'echo $$ > holder; exec sleep 60' & \"$@\"; ended=$?; kill $!; exit $ended";
+        words.extend(root.iter().chain(&["/bin/sh", "-c", around, "sh"]).map(|word| (*word).to_owned()));
+    }
+    words.extend(
+        [*OBSERVE, "run", "--by", way, "--root", at, "-o", "record.json", "--variable", "PATH"].map(str::to_owned),
+    );
+    if let Some(unit) = unit {
+        words.extend(["--mark".to_owned(), format!("{at}/marks"), "--unit".to_owned(), unit.to_owned()]);
+    }
+    words.extend(["--", *ODD, "world", how, &port].map(str::to_owned));
+    let mut work = Command::new(&words[0])
+        .args(&words[1..])
+        .current_dir(d)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(Stdio::null())
+        .stdout(fs::File::create(d.join("out")).unwrap())
+        .stderr(fs::File::create(d.join("error")).unwrap())
+        .spawn()
+        .unwrap();
+    let (mut stranger, until) = (None, Instant::now() + Duration::from_secs(60));
+    let ended = loop {
+        if let Some(ended) = work.try_wait().unwrap() {
+            break Some(ended);
+        }
+        if Instant::now() > until {
+            let _ = work.kill();
+            let _ = work.wait();
+            break None;
+        }
+        // Once its own server has closed, the stranger takes the port and answers each caller.
+        if stranger.is_none() && d.join("ready").exists() {
+            stranger = std::net::TcpListener::bind(format!("127.0.0.1:{port}")).ok();
+            stranger.iter().for_each(|server| server.set_nonblocking(true).unwrap());
+        }
+        if let Some(Ok((mut one, _))) = stranger.as_ref().map(std::net::TcpListener::accept) {
+            let _ = one.write_all(b"stranger");
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    let Some(ended) = ended else { return Ok(("it hung".to_owned(), (true, Vec::new()))) };
+    let printed = fs::read_to_string(d.join("out")).unwrap_or_default();
+    if ended.code() == Some(3) {
+        return Err(printed.trim().to_owned());
+    }
+    let Ok(record) = fs::read(d.join("record.json")) else {
+        let error = fs::read_to_string(d.join("error")).unwrap_or_default();
+        return Ok((format!("{printed} (no record, {ended}: {error})"), (true, Vec::new())));
+    };
+    Ok((printed, gaps_of(&serde_json::from_slice(&record).unwrap())))
 }
 
 /// Standard error can be a socket, a pipe or a file, and then something can come in there as well. What is in a file is a question. Who does

@@ -207,7 +207,9 @@ pub fn cases() -> Vec<Case> {
             gap("it leads through /proc/self by another way"),
         )
         .setup(both(file("s/b", "old"), link("l", "/proc/self/cwd"))),
-        sh("a file of the kernel through a link", "cat up", gap("moved: up")).setup(link("up", "/proc/uptime")),
+        // The time there goes on once in a hundredth of a second, so the work takes longer than that.
+        sh("a file of the kernel through a link", "cat up; sleep 0.1", gap("moved: up"))
+            .setup(link("up", "/proc/uptime")),
         sh("what the machine does now", OF_THE_MOMENT, Want::Same),
         has(sh("the memory in a file", "cat /proc/meminfo", Want::Same), r#"{"host":"memory"}"#),
         has(sh("the processors in a file", "cat /proc/cpuinfo", Want::Same), r#"{"host":"processors"}"#),
