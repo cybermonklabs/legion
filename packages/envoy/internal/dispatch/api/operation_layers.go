@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/humaserve"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -40,7 +41,7 @@ func (s *server) withKeyedHooks(route core.ApiRoute) core.ApiRoute {
 			return nil
 		}
 		return func(w http.ResponseWriter, r *http.Request) bool {
-			return humaserve.Authorize(s.Server, w, r, check, s.answersBrokerLookup)
+			return humaserve.Authorize(s.Server, w, r, check, s.answersOwnError)
 		}
 	}
 	route.AuthorizeBeforeRun = authorized(route.Hooks.AuthorizeBeforeRun)
@@ -83,7 +84,7 @@ func (s *server) keyedByRule(route core.ApiRoute, rule routing.KeyedRule) core.K
 				refusal, ok := errors.AsType[*apicode.Refused](err)
 				refused.Hidden = ok && refusal.Code.Status() == http.StatusNotFound
 				return err
-			}, s.answersBrokerLookup)
+			}, s.answersOwnError)
 		}
 	}
 	if check := rule.AuthorizeStoredSuccess; check != nil {
@@ -107,7 +108,7 @@ func (s *server) judgesStoredSuccess(
 		allowed = humaserve.Authorize(s.Server, w, r, func(ctx context.Context, request *routing.Request) (err error) {
 			answer, err = check(ctx, request, stored)
 			return err
-		}, s.answersBrokerLookup)
+		}, s.answersOwnError)
 		return answer, allowed
 	}
 }
@@ -136,7 +137,7 @@ func (s *server) recoveryReplay(route core.ApiRoute, recovery *routing.Recovery)
 				refusal, err = err, nil
 			}
 			return err
-		}, s.answersBrokerLookup) {
+		}, s.answersOwnError) {
 			return
 		}
 		if refusal != nil {
@@ -170,7 +171,7 @@ func (s *server) replayDecision(
 			}
 			w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 			return err
-		}, s.answersBrokerLookup)
+		}, s.answersOwnError)
 		if allowed && kept {
 			routing.WriteJSON(w, cmp.Or(answer.Status, status), answer.Body)
 		}
@@ -186,11 +187,11 @@ func OperationNeeds(facts routing.OperationFacts) routing.HookNeeds {
 }
 
 func (s *server) requestValue(r *http.Request) *routing.Request {
-	return humaserve.NewRequest(s.Server, r, s.answersBrokerLookup)
+	return humaserve.NewRequest(s.Server, r, s.answersOwnError)
 }
 
-func (s *server) answersBrokerLookup(w http.ResponseWriter, r *http.Request, err error) bool {
-	return (&apiaccess.Server{Server: s.Server}).AnswersBrokerLookup(w, r, err)
+func (s *server) answersOwnError(w http.ResponseWriter, r *http.Request, err error) bool {
+	return (&apiaccess.Server{Server: s.Server}).AnswersBrokerLookup(w, r, err) || (&apiissues.Server{Server: s.Server}).AnswersOwnRefusal(w, r, err)
 }
 
 func (s *server) withRequestValue(handler http.HandlerFunc) http.HandlerFunc {

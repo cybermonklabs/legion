@@ -1,6 +1,7 @@
 package issues
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
@@ -84,35 +85,37 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 
 func (s *Server) closeIssue(w http.ResponseWriter, r *http.Request) {
 	admission := r.Context().Value(core.AdmittedIssueCloseKey{}).(core.AdmittedIssueClose)
-	if record, _, ok := s.runIssueClose(w, r, core.V2Body[core.IssueCloseInput](r), admission); ok {
-		s.writeCloseRecord(w, r, record)
+	record, _, err := s.runIssueClose(r.Context(), r.PathValue("key"), core.V2Body[core.IssueCloseInput](r), admission)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
+	s.writeCloseRecord(w, r, record)
 }
 
 func (s *Server) runIssueClose(
-	w http.ResponseWriter, r *http.Request, input core.IssueCloseInput, admission core.AdmittedIssueClose,
-) (record core.IssueCloseRecord, written issuekit.IssueWriteResult, ok bool) {
-	ctx, key := r.Context(), r.PathValue("key")
+	ctx context.Context, key string, input core.IssueCloseInput, admission core.AdmittedIssueClose,
+) (core.IssueCloseRecord, issuekit.IssueWriteResult, error) {
+	none := issuekit.IssueWriteResult{}
 	request := &admission.Request
 	if !admission.Prepared {
-		request = s.PrepareIssueClose(w, r, key, input, admission.Writer)
-		if request == nil {
-			return record, written, false
+		var err error
+		if request, err = s.PrepareIssueClose(ctx, key, input, admission.Writer); err != nil {
+			return core.IssueCloseRecord{}, none, err
 		}
 	}
 	if request.Record != nil {
-		return *request.Record, written, true
+		return *request.Record, none, nil
 	}
-	failed := func(err error) (core.IssueCloseRecord, issuekit.IssueWriteResult, bool) {
-		if !core.AnswersConflict(r, err) {
+	failed := func(err error) (core.IssueCloseRecord, issuekit.IssueWriteResult, error) {
+		if !core.AnswersConflictIn(ctx, err) {
 			if pool, poolErr := s.ReadyPool(); poolErr == nil {
 				if stored, found := request.StoredAnswer(ctx, pool, key); found {
-					return stored, issuekit.IssueWriteResult{}, true
+					return stored, none, nil
 				}
 			}
 		}
-		s.WriteHandlerError(w, r, err)
-		return core.IssueCloseRecord{}, issuekit.IssueWriteResult{}, false
+		return core.IssueCloseRecord{}, none, err
 	}
 	inclusions, err := s.readCloseMergeInclusions(ctx, key, request.Expected)
 	if err != nil {
@@ -120,16 +123,15 @@ func (s *Server) runIssueClose(
 	}
 	request.Inclusions = inclusions
 	done := "done"
-	written, err = issuekit.Of(s.Server).WriteIssue(ctx, core.IssueWriteCall{
+	written, err := issuekit.Of(s.Server).WriteIssue(ctx, core.IssueWriteCall{
 		Writer: admission.Writer, Key: key, Fields: core.UpdateIssueInput{Status: &done},
-		Outliving: core.OutlivingTheClient(r), AdviceRoute: core.RouteName(ctx), Close: request,
+		Outliving: core.OutlivingTheClientIn(ctx), AdviceRoute: core.RouteName(ctx), Close: request,
 	})
 	if err != nil {
 		return failed(err)
 	}
 	if request.Record == nil {
-		s.WriteHandlerError(w, r, errors.New("the close wrote no record of its request"))
-		return record, written, false
+		return core.IssueCloseRecord{}, none, errors.New("the close wrote no record of its request")
 	}
-	return *request.Record, written, true
+	return *request.Record, written, nil
 }

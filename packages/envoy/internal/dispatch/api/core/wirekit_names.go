@@ -434,6 +434,10 @@ func OutlivingTheClient(r *http.Request) context.Context {
 	return wirekit.OutlivingTheClient(r)
 }
 
+func OutlivingTheClientIn(ctx context.Context) context.Context {
+	return wirekit.OutlivingTheClientIn(ctx)
+}
+
 func OutsideWriteMayStand(ctx context.Context) {
 	wirekit.OutsideWriteMayStand(ctx)
 }

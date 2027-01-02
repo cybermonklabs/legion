@@ -4,16 +4,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"slices"
 
+	ops "github.com/sjawhar/envoy/dispatchops/issues"
 	wire "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const closeMember = "close"
@@ -89,33 +90,59 @@ func (s *Server) issueStateChange(ctx context.Context, answer core.StatusChangeA
 	}
 }
 
-func (s *Server) answerIssueChange(w http.ResponseWriter, r *http.Request, call core.IssueWriteCall) {
-	written, ok := s.runIssueWrite(w, r, &call)
-	if !ok {
-		return
+func (s *Server) changeFields(ctx context.Context, in *ops.ChangeInput, call core.IssueWriteCall) (any, error) {
+	writer, err := issueWriterOf(in.Callers(), call.Fields.Actor)
+	if err != nil {
+		return nil, err
+	}
+	written, err := s.runIssueWrite(ctx, writer, in.Key, &call)
+	if err != nil {
+		return nil, err
 	}
 	if written.AdmissionReply == nil {
-		s.writeIssueChange(w, r, written.Change(r.Context(), call), written.Advice)
-		return
+		return s.issueChangeAnswer(ctx, written.Change(ctx, call), written.Advice, in.Body), nil
 	}
-	reply, err := core.ProjectKeptIssueAnswer(r.Context(), s.Deps.Store.Pool, call.Key, http.StatusOK, written.AdmissionReply, refusalform.V2)
-	if err == nil {
-		reply, err = s.withClosePart(r.Context(), call.Key, reply, decodedBody(r))
-	}
+	reply, err := core.ProjectKeptIssueAnswer(ctx, s.Deps.Store.Pool, call.Key, http.StatusOK, written.AdmissionReply, refusalform.V2)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
-	routing.WriteJSON(w, http.StatusOK, json.RawMessage(reply))
+	if reply, err = s.withClosePart(ctx, call.Key, reply, in.Body); err != nil {
+		return nil, err
+	}
+	return json.RawMessage(reply), nil
 }
 
-func (s *Server) writeIssueChange(w http.ResponseWriter, r *http.Request, change issuekit.IssueChange, advice *displaymodel.WriteAdvice) {
-	ctx, key := r.Context(), change.Issue.Key
+func (s *Server) issueChangeAnswer(ctx context.Context, change issuekit.IssueChange, advice *displaymodel.WriteAdvice, body any) any {
+	key := change.Issue.Key
 	issuekit.ProjectWrittenIssue(ctx, s.Deps.Store.Pool, &change.Issue)
 	if change.Changed != nil {
 		changed := s.projectStatusChange(ctx, key, nil, *change.Changed)
 		change.Changed = &changed
 	}
-	answer := IssuePatchAnswer{IssueChange: change, Close: s.closePart(ctx, key, decodedBody(r))}
-	routing.WriteJSON(w, http.StatusOK, displaymodel.WithAdvice(answer, advice))
+	return displaymodel.WithAdvice(IssuePatchAnswer{IssueChange: change, Close: s.closePart(ctx, key, body)}, advice)
+}
+
+type statusChangeRefused struct {
+	err     error
+	changed []core.StatusChangeEntry
+}
+
+func (refused *statusChangeRefused) Error() string { return refused.err.Error() }
+
+type closeRefused struct{ record core.IssueCloseRecord }
+
+func (refused *closeRefused) Error() string { return refused.record.Reason }
+
+// AnswersOwnRefusal answers err where a change of an issue was refused in a form of its own, and reports whether it was:
+// the refusal of a change of the status lists the changes that stand, and that of a close is the record of its request.
+func (s *Server) AnswersOwnRefusal(w http.ResponseWriter, r *http.Request, err error) bool {
+	if refused, ok := errors.AsType[*statusChangeRefused](err); ok {
+		s.WriteStatusChangeRefusal(w, r, refused.err, refused.changed)
+		return true
+	}
+	if refused, ok := errors.AsType[*closeRefused](err); ok {
+		s.writeCloseRecord(w, r, refused.record)
+		return true
+	}
+	return false
 }

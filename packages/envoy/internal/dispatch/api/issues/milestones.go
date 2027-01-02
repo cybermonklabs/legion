@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
-	"net/http"
 	"regexp"
 	"slices"
 	"strings"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	ops "github.com/sjawhar/envoy/dispatchops/issues"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -97,19 +97,16 @@ func (s *Server) IssueMilestoneMembers(ctx context.Context, issue string) ([]Mil
 	return milestoneMembers(ctx, records, tasks, summaries), nil
 }
 
-func (s *Server) patchMilestones(w http.ResponseWriter, r *http.Request, raw json.RawMessage) {
-	issue := r.PathValue("key")
-	answer, err := s.milestonesAnswer(r, raw, issue)
+func (s *Server) patchMilestones(ctx context.Context, in *ops.ChangeInput, raw json.RawMessage) (any, error) {
+	answer, err := s.milestonesAnswer(ctx, in, raw)
 	if err != nil {
-		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, issue))
-		return
+		return nil, core.IssueNotFoundOf(err, in.Key)
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	return answer, nil
 }
 
-func (s *Server) milestonesAnswer(r *http.Request, raw json.RawMessage, issue string) (IssueMilestoneAnswer, error) {
-	ctx := r.Context()
-	if err := requireIssuePartAlone(r, "milestones"); err != nil {
+func (s *Server) milestonesAnswer(ctx context.Context, in *ops.ChangeInput, raw json.RawMessage) (IssueMilestoneAnswer, error) {
+	if err := issuePartAlone(in.Members(), "milestones"); err != nil {
 		return IssueMilestoneAnswer{}, err
 	}
 	var members map[string]json.RawMessage
@@ -133,11 +130,11 @@ func (s *Server) milestonesAnswer(r *http.Request, raw json.RawMessage, issue st
 		}
 		changes[id] = input
 	}
-	writer, err := s.RequestWriter(r, core.V2Body[PatchIssueV2Input](r).Actor)
+	writer, err := issueWriterOf(in.Callers(), in.Body.Actor)
 	if err != nil {
 		return IssueMilestoneAnswer{}, err
 	}
-	return s.commitMilestones(ctx, issue, writer, ids, changes)
+	return s.commitMilestones(ctx, in.Key, writer, ids, changes)
 }
 
 func (s *Server) commitMilestones(ctx context.Context, issue string, writer core.IssueWriter, ids []string, changes map[string]*MilestoneInput) (IssueMilestoneAnswer, error) {

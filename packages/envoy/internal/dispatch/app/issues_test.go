@@ -41,9 +41,13 @@ func TestTheChangeOfAnIssueIsCalledWithItsOwnTypes(t *testing.T) {
 	state, reason, title := "in_progress", "Work starts.", "Ship it now"
 	change := issues.ChangeInput{Key: "ACME-1", Body: issues.PatchIssueV2Input{State: &state, Reason: &reason}}
 	changed, err := apptest.Call(t.Context(), issues.Change, client, address, change)
-	if err != nil || changed.Status != http.StatusOK || changed.Output.Body.Issue.Key != "ACME-1" || changed.Output.Body.Issue.Status != state ||
-		changed.Output.Body.Changed == nil || len(*changed.Output.Body.Changed) != 0 || changed.Output.Body.Close != nil {
-		t.Errorf("the state answered %d %+v, %v, want 200, the issue in progress, no other issue and no close", changed.Status, changed.Output, err)
+	if err != nil {
+		t.Fatalf("set the state: %v", err)
+	}
+	answer, ok := changed.Output.Body.(issues.IssuePatchAnswer)
+	if !ok || changed.Status != http.StatusOK || answer.Issue.Key != "ACME-1" || answer.Issue.Status != state ||
+		answer.Changed == nil || len(*answer.Changed) != 0 || answer.Close != nil {
+		t.Errorf("the state answered %d %+v, want 200, the issue in progress, no other issue and no close", changed.Status, changed.Output)
 	}
 	change.Body.Title = &title
 	if _, err := apptest.Call(t.Context(), issues.Change, client, address, change); refusedWith(err) != "INVALID_INPUT" {

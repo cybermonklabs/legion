@@ -205,43 +205,46 @@ func (s *Server) issueCloseWriter(r *http.Request, caller model.Actor, human boo
 func (s *Server) gateIssueCloser(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	keyPath := CallerKindFactsOf(route.Caller.Kind).Path
 	return func(w http.ResponseWriter, r *http.Request) {
-		if admission, ok := s.AdmitIssueCloser(w, r, r.PathValue(keyPath), V2Body[IssueCloseInput](r)); ok {
-			next(w, r.WithContext(context.WithValue(r.Context(), AdmittedIssueCloseKey{}, admission)))
+		caller, human, ok := s.AdmittedCaller(w, r)
+		if !ok {
+			return
 		}
+		admission, err := s.AdmitIssueCloser(r.Context(), caller, r.PathValue(keyPath), V2Body[IssueCloseInput](r), func() (IssueWriter, error) {
+			return s.issueCloseWriter(r, caller, human)
+		})
+		if err != nil {
+			s.WriteAuthenticationError(w, r, err)
+			return
+		}
+		next(w, r.WithContext(context.WithValue(r.Context(), AdmittedIssueCloseKey{}, admission)))
 	}
 }
 
-// AdmitIssueCloser holds the caller of r to the rule of an issue's closer, for the close input of the issue
-// key. It answers a caller whom the rule refuses, and a close that cannot be admitted, on w.
-func (s *Server) AdmitIssueCloser(w http.ResponseWriter, r *http.Request, key string, input IssueCloseInput) (AdmittedIssueClose, bool) {
+// AdmitIssueCloser holds caller to the rule of an issue's closer, for the close input of the issue key. writerOf is
+// asked for the writer that caller closes as, once the rule lets such a caller close at all.
+func (s *Server) AdmitIssueCloser(ctx context.Context, caller model.Actor, key string, input IssueCloseInput, writerOf func() (IssueWriter, error)) (AdmittedIssueClose, error) {
 	rule := routing.Caller{Kind: routing.CallerIssueCloser}
-	caller, human, ok := s.AdmittedCaller(w, r)
-	if !ok {
-		return AdmittedIssueClose{}, false
-	}
+	refusal := func() error { return Errorf(CallerRuleRefusalCode(rule), "%s", CallerKindFactsOf(rule.Kind).Message) }
 	person := caller.Credential.IsPerson()
 	if !person && !CredentialProvesSession(caller) {
-		s.RefuseCaller(w, r, rule)
-		return AdmittedIssueClose{}, false
+		return AdmittedIssueClose{}, refusal()
 	}
-	writer, err := s.issueCloseWriter(r, caller, human)
+	writer, err := writerOf()
 	if err != nil {
-		s.WriteAuthenticationError(w, r, err)
-		return AdmittedIssueClose{}, false
+		return AdmittedIssueClose{}, err
 	}
 	if !issueCloserAdmits(person, writer, LegionProjectOf(key), input.Reason) {
-		s.RefuseCaller(w, r, rule)
-		return AdmittedIssueClose{}, false
+		return AdmittedIssueClose{}, refusal()
 	}
 	admission := AdmittedIssueClose{Writer: writer}
 	if input.Reason != nil {
-		request := s.PrepareIssueClose(w, r, key, input, writer)
-		if request == nil {
-			return AdmittedIssueClose{}, false
+		request, err := s.PrepareIssueClose(ctx, key, input, writer)
+		if err != nil {
+			return AdmittedIssueClose{}, err
 		}
 		admission.Request, admission.Prepared = *request, true
 	}
-	return admission, true
+	return admission, nil
 }
 
 func (s *Server) gateProjectDaemon(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {

@@ -27,7 +27,10 @@ type ChangeInput struct {
 	Body PatchIssueV2Input
 }
 
-type ChangeAnswer struct{ Body IssuePatchAnswer }
+type ChangeAnswer struct {
+	routing.JSONOf[IssuePatchAnswer]
+	Body any
+}
 
 type PatchIssueV2Input struct {
 	issueinput.UpdateIssueInput `dispatch:"private"`
