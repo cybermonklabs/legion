@@ -14,6 +14,10 @@ The [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/referen
 
 - See [The Dispatch server](../../ARCHITECTURE.md#the-dispatch-server) for route and schema changes during rolling releases.
 
+- An answer type that embeds a model and replaces one of its JSON fields declares the embedded model before the replacement field, as `PlanFactsRead` does in `internal/dispatch/api/core/legionkit/plan_trees.go`.
+  `encoding/json` writes the outer field in either order.
+  The schema generator keeps the last field with a JSON name, so the other order can leave the model's type in the schema while the answer holds the replacement.
+
 - A deployment can run an older build than `main`, so a pull request whose behaviour needs a deployed server says so in its body.
 
 - A top-level two-build test whose first statement is not `t.Parallel()` goes in a dedicated shard group of both two-build suites, by the rule of `dispatch_build_test` in `packages/envoy/scripts/defs.bzl`; each shard of a suite runs no test while one such test is in no group, and the small `dispatch_twobuild_previous_groups_test` and `dispatch_twobuild_same_groups_test` fail the pull request, as they do when a group names a test that no two-build test file declares.
