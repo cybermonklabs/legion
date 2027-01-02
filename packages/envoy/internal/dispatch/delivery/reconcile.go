@@ -215,6 +215,10 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	r.appCoverage.Check(coverageCtx, now, r.pool, r.github, r.logger(), "dispatch delivery")
 	cancelCoverage()
 	_, replayErr := r.replayOwedDeliveries(ctx, nil, kindsThatUse(settingsUnused), now, false, nil)
+	if err := r.reconcilePullSizes(ctx); err != nil {
+		r.logger().Warn("dispatch delivery: fill changed-file counts of merged pull requests", "error", err)
+	}
+
 	logEarlyFailures := func() {
 		for _, step := range [...]struct {
 			name string
@@ -303,10 +307,6 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	} else if written > 0 {
 		slog.Info("dispatch delivery: recorded issue.deployed", "events", written, "by", "reconcile")
 	}
-	if err := r.reconcilePullSizes(ctx); err != nil {
-		r.logger().Warn("dispatch delivery: fill changed-file counts of merged pull requests", "error", err)
-	}
-
 	if len(failures) > 0 {
 		r.fail(ctx, errors.New(strings.Join(failures, "; ")))
 		return

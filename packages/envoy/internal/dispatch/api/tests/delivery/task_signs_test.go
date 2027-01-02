@@ -32,11 +32,12 @@ func signExec(t testing.TB, q *store.Pool, sql string, args ...any) {
 
 func signHistory(t *testing.T, q *store.Pool, repo string, count int, flat bool) {
 	t.Helper()
-	signExec(t, q, `insert into delivery_pull_requests
-		(repo, number, title, url, author, created_at, merged_at, additions, deletions, changed_files)
-		select $1, n, '', '', '', '2026-01-01'::timestamptz + n * interval '1 minute',
+	signExec(t, q, `insert into pull_request_heads
+		(repo, number, head_sha, base_ref, state, pull_created_at, merged_at, file_counts, file_counts_head_sha, file_counts_base_ref)
+		select $1, n, repeat('a',40), 'main', 'merged', '2026-01-01'::timestamptz + n * interval '1 minute',
 			'2026-01-01'::timestamptz + n * interval '1 minute' +
-			(case when $3 then 1 else (n-1)%50+1 end) * interval '1 hour', 60, 40, (n-1)%50+1
+			(case when $3 then 1 else (n-1)%50+1 end) * interval '1 hour',
+			array[60,40,(n-1)%50+1]::bigint[], repeat('a',40), 'main'
 		from generate_series(1, $2::integer) n`, repo, count, flat)
 }
 
@@ -49,21 +50,25 @@ func TestIssueTaskSignsPullRequests(t *testing.T) {
 		flat  bool
 	}{
 		{"sample/growing", 200, false}, {"sample/flat", 200, true}, {"sample/small", 10, false}, {"sample/hidden", 200, false},
-		{"sample/moved", 200, false}, {"sample/spelling", 49, false}, {"Sample/Spelling", 1, false},
-		{"sample/ordered", 200, false},
+		{"sample/moved", 200, false}, {"sample/spelling", 49, false},
+		{"sample/ordered", 200, false}, {"sample/reused", 200, false},
 	} {
 		signHistory(t, q, h.repo, h.count, h.flat)
 	}
-	signExec(t, q, `insert into delivery_pull_requests
-		(repo, number, title, url, author, created_at, merged_at, additions, deletions, changed_files)
-		select 'Sample/Growing', number, title, url, author, created_at, merged_at, additions, deletions, changed_files
-		from delivery_pull_requests where repo = 'sample/growing' and number = 200`)
-	signExec(t, q, `update delivery_pull_requests set merged_at = created_at + (merged_at - created_at) * 10
+	signExec(t, q, `update pull_request_heads set pull_repository_id = 11 where repo = 'sample/reused'`)
+	signExec(t, q, `insert into pull_request_heads
+		(repo, number, head_sha, base_ref, state, pull_created_at, merged_at, file_counts, file_counts_head_sha, file_counts_base_ref)
+		select upper(repo), number, head_sha, base_ref, state, pull_created_at, merged_at, file_counts, file_counts_head_sha, file_counts_base_ref
+		from pull_request_heads where (repo, number) in (('sample/growing', 200), ('sample/spelling', 1))
+		on conflict (lower(repo), number) do nothing`)
+	requireSignCanonicalSpellings(t, q, "sample/growing", 200, 1)
+	requireSignCanonicalSpellings(t, q, "sample/spelling", 1, 1)
+	signExec(t, q, `update pull_request_heads set merged_at = pull_created_at + (merged_at - pull_created_at) * 10
 		where repo = 'sample/ordered'`)
-	signExec(t, q, `insert into delivery_pull_requests
-		(repo, number, title, url, author, created_at, merged_at, additions, deletions, changed_files)
-		select 'sample/ordered', n + 200, '', '', '', '2026-01-01 04:00Z'::timestamptz,
-			'2026-01-01 05:00Z'::timestamptz, 60, 40, (n-1)%50+1
+	signExec(t, q, `insert into pull_request_heads
+		(repo, number, head_sha, base_ref, state, pull_created_at, merged_at, file_counts, file_counts_head_sha, file_counts_base_ref)
+		select 'sample/ordered', n + 200, repeat('a',40), 'main', 'merged', '2026-01-01 04:00Z'::timestamptz,
+			'2026-01-01 05:00Z'::timestamptz, array[60,40,(n-1)%50+1]::bigint[], repeat('a',40), 'main'
 		from generate_series(1,200) n`)
 	signExec(t, q, `insert into projects (key, name, visibility, default_repo, default_assignee) values
 		('SEEN', 'Readable', 'public', 'sample/growing', 'alice'), ('HID', 'Private', 'private', 'sample/hidden', 'alice')`)
@@ -78,7 +83,7 @@ func TestIssueTaskSignsPullRequests(t *testing.T) {
 	}{
 		{"large", "sample/growing", "open", "Visible", new(51), 2},
 		{"different repository", "sample/flat", "open", "Visible", new(51), 0},
-		{"merged", "sample/growing", "merged", "Visible", new(51), 0},
+		{"merged", "sample/growing", "merged", "Visible", nil, 0},
 		{"too little history", "sample/small", "open", "Visible", new(51), 0},
 		{"hidden pull", "sample/growing", "open", "HID-1 private", new(51), 0},
 		{"hidden repository", "sample/hidden", "open", "Visible", new(51), 0},
@@ -93,6 +98,8 @@ func TestIssueTaskSignsPullRequests(t *testing.T) {
 		{"ordered by merge time", "sample/ordered", "open", "Visible", new(51), 2},
 		{"newer window read", "sample/growing", "open", "Visible", new(1), 0},
 		{"newer head read", "sample/growing", "open", "Visible", new(1), 2},
+		{"reused repository name", "sample/reused", "open", "Visible", new(51), 0},
+		{"same repository identity", "sample/renamed", "open", "Visible", new(51), 2},
 	}
 	var tasks []core.TaskForSigns
 	for i, c := range cases {
@@ -110,8 +117,19 @@ func TestIssueTaskSignsPullRequests(t *testing.T) {
 				values ($1, $2, repeat('a',40), 'main', '{}', '', now(), $3, 0, $4)`, c.repo, number, lines, c.files)
 		}
 		switch c.name {
+		case "merged":
+			signExec(t, q, `update pull_request_heads set pull_created_at = '2026-01-01'::timestamptz - interval '51 hours',
+				merged_at = '2026-01-01'::timestamptz, file_counts = '{60,40,51}',
+				file_counts_head_sha = head_sha, file_counts_base_ref = base_ref where repo = $1 and number = $2`, c.repo, number)
 		case "window read before retarget":
 			signExec(t, q, `update pull_request_heads set base_ref = 'stable' where repo = $1 and number = $2`, c.repo, number)
+		case "reused repository name", "same repository identity":
+			id := 11
+			if c.name == "reused repository name" {
+				id = 22
+			}
+			signExec(t, q, `update pull_request_heads set pull_repository_id = $3
+				where repo = $1 and number = $2`, c.repo, number, id)
 		case "head writer observed the current pair", "old writer moved head", "old writer retargeted base", "newer window read", "newer head read":
 			hours := -1
 			if c.name == "newer head read" {
@@ -158,16 +176,17 @@ func TestIssueTaskSignsPullRequests(t *testing.T) {
 		task     int
 		wantSign bool
 	}{
-		{"use the growing repository for every fit", []string{"from sized s join models m using (repo)", "from sized s join models m on m.repo = 'sample/growing'"}, 1, true},
+		{"use the growing repository for every fit", []string{"from sized s join models m using (fit_repo, repository_id)", "from sized s join models m on m.fit_repo = 'sample/growing'"}, 1, true},
 		{"omit file counts", []string{" * h.file_counts[3]", "", " * f.changed_files", "", " * d.changed_files", ""}, 0, false},
-		{"sign a merged pull request", []string{" and h.state = 'open'", ""}, 2, true},
+		{"sign a merged pull request", []string{"h.number = w.number and h.state = 'open'", "h.number = w.number"}, 2, true},
 		{"accept counts without the observed pair", []string{
 			"where (h.file_counts_head_sha, h.file_counts_base_ref) = (h.head_sha, h.base_ref)", "where true",
 		}, 12, true},
-		{"order by opening time", []string{"merged_at desc", "created_at desc"}, 14, false},
+		{"order by creation time", []string{"each_pull.merged_at desc", "each_pull.created_at desc"}, 14, false},
+		{"fit by repository name alone", []string{"coalesce(p.pull_repository_id, 0) = s.repository_id and ", ""}, 17, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			mutant := &signQueryControl{Queryer: q, replace: strings.NewReplacer(c.replace...)}
+			mutant := &signQueryControl{Queryer: q, replace: c.replace}
 			bad, err := core.ReadIssueTaskSigns(t.Context(), mutant, viewer, "SEEN", "", time.Now(), tasks)
 			if err != nil {
 				t.Fatal(err)
@@ -182,7 +201,7 @@ func TestIssueTaskSignsPullRequests(t *testing.T) {
 
 type signQueryControl struct {
 	store.Queryer
-	replace *strings.Replacer
+	replace []string
 	changed int
 }
 
@@ -192,7 +211,12 @@ func (q *signQueryControl) WithOwnerReads(ctx context.Context, rule store.OwnerR
 
 func (q *signQueryControl) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	if strings.Contains(sql, "regr_slope") {
-		edited := q.replace.Replace(sql)
+		for i := 0; i < len(q.replace); i += 2 {
+			if !strings.Contains(sql, q.replace[i]) {
+				return nil, fmt.Errorf("size SQL did not contain control fragment %q", q.replace[i])
+			}
+		}
+		edited := strings.NewReplacer(q.replace...).Replace(sql)
 		if edited != sql {
 			q.changed++
 		}
@@ -379,10 +403,11 @@ func seedSignScale(t testing.TB) *store.Pool {
 	if _, err := seed.Exec(ctx, `set local session_replication_role = replica`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := seed.Exec(ctx, `insert into delivery_pull_requests
-		(repo, number, title, url, author, created_at, merged_at, additions, deletions, changed_files)
-		select 'bench/repo-' || r, n, '', '', '', merged - files * interval '1 hour', merged, 60, 40,
-			case when n > 9800 then files end
+	if _, err := seed.Exec(ctx, `insert into pull_request_heads
+		(repo, number, head_sha, base_ref, state, pull_repository_id, pull_created_at, merged_at, file_counts, file_counts_head_sha, file_counts_base_ref)
+		select 'bench/repo-' || r, n, repeat('a',40), 'main', 'merged', r, merged - files * interval '1 hour', merged,
+			case when n > 9800 then array[60,40,files]::bigint[] end,
+			case when n > 9800 then repeat('a',40) end, case when n > 9800 then 'main'::text end
 		from generate_series(1,20) r cross join generate_series(1,10000) n
 		cross join lateral (select now() - interval '1 week' + n * interval '1 second', (n-1)%50+1) p(merged, files)`); err != nil {
 		t.Fatal(err)
@@ -390,15 +415,16 @@ func seedSignScale(t testing.TB) *store.Pool {
 	if err := seed.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	signExec(t, q, `analyze delivery_pull_requests`)
 	signExec(t, q, `insert into pull_request_heads
-		(repo, number, head_sha, base_ref, state, file_counts, file_counts_head_sha, file_counts_base_ref)
-		select 'bench/repo-' || r, 10001, repeat('a',40), 'main', 'open', '{60,40,51}', repeat('a',40), 'main'
+		(repo, number, head_sha, base_ref, state, pull_repository_id, file_counts, file_counts_head_sha, file_counts_base_ref)
+		select 'bench/repo-' || r, 10001, repeat('a',40), 'main', 'open', r, '{60,40,51}', repeat('a',40), 'main'
 		from generate_series(1,20) r`)
+	signExec(t, q, `analyze pull_request_heads`)
 	seedSignBenchmarkFinishedTasks(t, q)
 	var total, repos, counted int
-	if err := q.QueryRow(ctx, `select count(*), count(distinct repo), count(changed_files)
-		from delivery_pull_requests where merged_at is not null`).Scan(&total, &repos, &counted); err != nil || total != 200000 || repos != 20 || counted != 4000 {
+	if err := q.QueryRow(ctx, `select count(*), count(distinct repo), count(file_counts)
+		from pull_request_heads where state = 'merged' and pull_created_at is not null and merged_at is not null`).
+		Scan(&total, &repos, &counted); err != nil || total != 200000 || repos != 20 || counted != 4000 {
 		t.Fatalf("fixture: %d merges, %d repositories, %d counts, error %v", total, repos, counted, err)
 	}
 	return q
@@ -406,11 +432,22 @@ func seedSignScale(t testing.TB) *store.Pool {
 
 func addSignScaleSpellings(t testing.TB, q *store.Pool) {
 	t.Helper()
-	signExec(t, q, `insert into delivery_pull_requests
-		(repo, number, title, url, author, created_at, merged_at, additions, deletions, changed_files)
-		select upper(repo), number, title, url, author, created_at, merged_at, additions, deletions, changed_files
-		from delivery_pull_requests where number = 10000`)
-	signExec(t, q, `analyze delivery_pull_requests`)
+	signExec(t, q, `insert into pull_request_heads
+		(repo, number, head_sha, base_ref, state, pull_repository_id, pull_created_at, merged_at, file_counts, file_counts_head_sha, file_counts_base_ref)
+		select upper(repo), number, head_sha, base_ref, state, pull_repository_id, pull_created_at, merged_at, file_counts, file_counts_head_sha, file_counts_base_ref
+		from pull_request_heads where repo like 'bench/repo-%' and number = 10000
+		on conflict (lower(repo), number) do nothing`)
+	requireSignCanonicalSpellings(t, q, "bench/repo-%", 10000, 20)
+}
+
+func requireSignCanonicalSpellings(t testing.TB, q *store.Pool, repoPattern string, number, want int) {
+	t.Helper()
+	var total, canonical int
+	if err := q.QueryRow(t.Context(), `select count(*), count(*) filter (where repo = lower(repo))
+		from pull_request_heads where lower(repo) like $1 and number = $2 and state = 'merged'`, repoPattern, number).
+		Scan(&total, &canonical); err != nil || total != want || canonical != want {
+		t.Fatalf("fixture for %s#%d: %d rows (%d canonical), want %d canonical rows, error %v", repoPattern, number, total, canonical, want, err)
+	}
 }
 
 func signScaleTasks(asOf time.Time) []core.TaskForSigns {
@@ -464,13 +501,14 @@ func TestIssueTaskSignsHistoryReadsAreBounded(t *testing.T) {
 		"workflow_nodes":         candidateRuns + selectedRuns + projectedNativeRuns,
 		"events":                 projectedNativeRuns * runsPerIssue,
 	}
-	for _, scenario := range []string{"only recent counts", "case-folded duplicates"} {
-		if scenario == "case-folded duplicates" {
+	for _, scenario := range []string{"only recent counts", "case-folded alias attempts"} {
+		if scenario == "case-folded alias attempts" {
 			addSignScaleSpellings(t, q)
 		}
 		t.Run(scenario, func(t *testing.T) {
 			recorded, _, _ := readSignScale(t, q)
-			requireSignPlanWork(t, q, recorded.Holding(t, "regr_slope"), map[string]float64{"delivery_pull_requests": 12000})
+			const pullHeadReadBound = 20 * (1 + 200)
+			requireSignPlanWork(t, q, recorded.Holding(t, "regr_slope"), map[string]float64{"pull_request_heads": pullHeadReadBound}, "pull_request_heads")
 			requireSignPlanWork(t, q, recorded.Holding(t, "coalesce(accepted.at, l.ended_at)"), historyBounds,
 				"issues", "workflow_task_attempts", "workflow_task_slots", "workflow_step_order", "workflow_nodes")
 		})
@@ -688,8 +726,8 @@ func TestIssueTaskSignsHistorySkipsGeneratedRetros(t *testing.T) {
 
 func BenchmarkIssueTaskSignsRepositoryRead(b *testing.B) {
 	q := seedSignScale(b)
-	for _, scenario := range []string{"only_recent_counts", "case_folded_duplicates"} {
-		if scenario == "case_folded_duplicates" {
+	for _, scenario := range []string{"only_recent_counts", "case_folded_alias_attempts"} {
+		if scenario == "case_folded_alias_attempts" {
 			addSignScaleSpellings(b, q)
 		}
 		b.Run(scenario, func(b *testing.B) {
@@ -747,11 +785,12 @@ func TestIssueTaskSignsCapsExtremePullRatios(t *testing.T) {
 	signExec(t, q, `insert into projects (key, name, default_assignee) values ('RANGE', 'Range', 'alice')`)
 	signExec(t, q, `insert into issues (key, project_key, number, title, rank, created_by)
 		values ('RANGE-1', 'RANGE', 1, 'Work', 'Z1', '{"kind":"user","id":"alice"}')`)
-	signExec(t, q, `insert into delivery_pull_requests
-		(repo, number, title, url, author, created_at, merged_at, additions, deletions, changed_files)
-		select 'sample/steep', n, '', '', '', '2025-01-01'::timestamptz,
+	signExec(t, q, `insert into pull_request_heads
+		(repo, number, head_sha, base_ref, state, pull_created_at, merged_at, file_counts, file_counts_head_sha, file_counts_base_ref)
+		select 'sample/steep', n, repeat('a',40), 'main', 'merged', '2025-01-01'::timestamptz,
 			'2025-01-01'::timestamptz + case when n = 50 then interval '10000 hours' else interval '6 minutes' end,
-			case when n = 50 then 101 else 100 end, 0, 1 from generate_series(1,50) n`)
+			array[case when n = 50 then 101 else 100 end,0,1]::bigint[], repeat('a',40), 'main'
+		from generate_series(1,50) n`)
 	var tasks []core.TaskForSigns
 	for i, lines := range []int{1000, 50} {
 		number := 500 + i

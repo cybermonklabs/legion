@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/githubbody"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -23,33 +24,56 @@ const PullSizeHistory = 200
 
 const pullSizeBatch = 50
 
-func pullSizeOfWebhook(envelope *contracts.Envelope, fields map[string]string) []int {
-	if envelope.GithubEvent != "pull_request" || envelope.GithubBody == "" {
+type pullSizeObservation struct {
+	Counts    []int      `json:"counts"`
+	CreatedAt *time.Time `json:"created_at,omitempty"`
+}
+
+func pullFileCounts(additions, deletions, files *int) []int {
+	if additions == nil || deletions == nil || files == nil || *additions < 0 || *deletions < 0 || *files < 0 {
 		return nil
+	}
+	return []int{*additions, *deletions, *files}
+}
+
+func pullSizeOfWebhook(envelope *contracts.Envelope, fields map[string]string) pullSizeObservation {
+	if envelope.GithubEvent != "pull_request" || envelope.GithubBody == "" {
+		return pullSizeObservation{}
 	}
 	body, err := githubbody.Of(*envelope)
 	if err != nil {
-		return nil
+		return pullSizeObservation{}
 	}
 	event, err := githubbody.PullRequestOf(body)
 	if err != nil {
-		return nil
+		return pullSizeObservation{}
 	}
 	pr := event.PullRequest
 	at := envelopeTime(fields["updated_at"])
-	if pr.State != "open" || pr.Merged || pr.Number != event.Number || strconv.FormatInt(event.Number, 10) != fields["number"] ||
+	state, _ := envelopeHeadState(fields)
+	if (pr.State != "open" && pr.State != "closed") || (state != "open" && state != "merged") ||
+		state != PullRequestHeadState(pr.State, pr.Merged) ||
+		pr.Number != event.Number || strconv.FormatInt(event.Number, 10) != fields["number"] ||
 		!strings.EqualFold(event.Repository.FullName, fields["repo"]) || !strings.EqualFold(pr.Base.Repo.FullName, fields["repo"]) ||
 		pr.Head.SHA != fields["head_sha"] || pr.Base.Ref != fields["base_ref"] ||
 		pr.UpdatedAt == nil || at == nil || !pr.UpdatedAt.Equal(*at) {
-		return nil
+		return pullSizeObservation{}
 	}
-	if pr.Additions == nil || pr.Deletions == nil || pr.ChangedFiles == nil {
-		return nil
+	if state == "merged" {
+		mergedAt := envelopeTime(fields["merged_at"])
+		if pr.MergedAt == nil || mergedAt == nil || !pr.MergedAt.Equal(*mergedAt) ||
+			pr.MergeCommitSHA == nil || *pr.MergeCommitSHA == "" || *pr.MergeCommitSHA != fields["merge_commit_sha"] {
+			return pullSizeObservation{}
+		}
 	}
-	return []int{*pr.Additions, *pr.Deletions, *pr.ChangedFiles}
+	var created *time.Time
+	if !pr.CreatedAt.IsZero() {
+		created = &pr.CreatedAt
+	}
+	return pullSizeObservation{Counts: pullFileCounts(pr.Additions, pr.Deletions, pr.ChangedFiles), CreatedAt: created}
 }
 
-const owedPullFileCounts = "dispatch_open_pull_file_counts"
+const owedPullSize = "dispatch_pull_size"
 
 func owedPullSizePayload(envelope *contracts.Envelope) string {
 	if envelope.GithubEvent != "pull_request" || envelope.GithubBody == "" {
@@ -59,11 +83,15 @@ func owedPullSizePayload(envelope *contracts.Envelope) string {
 	if err := json.Unmarshal([]byte(envelope.Payload), &fields); err != nil {
 		return envelope.Payload
 	}
-	counts := pullSizeOfWebhook(envelope, flatPayload(fields))
-	if counts == nil {
+	size := pullSizeOfWebhook(envelope, flatPayload(fields))
+	if size.Counts == nil && size.CreatedAt == nil {
 		return envelope.Payload
 	}
-	fields[owedPullFileCounts] = json.RawMessage(fmt.Sprintf("[%d,%d,%d]", counts[0], counts[1], counts[2]))
+	encoded, err := json.Marshal(size)
+	if err != nil {
+		return envelope.Payload
+	}
+	fields[owedPullSize] = encoded
 	payload, err := json.Marshal(fields)
 	if err != nil {
 		return envelope.Payload
@@ -71,36 +99,46 @@ func owedPullSizePayload(envelope *contracts.Envelope) string {
 	return string(payload)
 }
 
-const pullSizeEligible = `p.merged_at is not null and p.created_at is not null and not p.partial
-	and p.additions::bigint + p.deletions > 0`
+const pullSizeMerged = `p.state = 'merged' and p.merged_at is not null`
+const pullSizeCurrent = `p.file_counts is not null and p.file_counts_head_sha = p.head_sha
+	and p.file_counts_base_ref = p.base_ref`
+const pullSizeKnown = pullSizeCurrent + ` and p.pull_created_at is not null`
+const pullSizeUnread = `(` + pullSizeKnown + `) is not true`
+const pullSizeEligible = pullSizeKnown + ` and p.file_counts[1] + p.file_counts[2] > 0 and p.file_counts[3] > 0`
 
-// PullSizeWindowSQL selects the latest distinct merged pulls for a lower-case repository.
-// It considers at most twice the requested limit in eligible rows before removing duplicate spellings.
-// The inner limit is a scalar subquery so a custom plan cannot fold it to a constant and cost a sort of the entire history.
-// The caller supplies SQL expressions for the repository and window limit.
-func PullSizeWindowSQL(repoSQL, limitSQL string, includeUnread bool) string {
-	fileCounts := `p.changed_files > 0`
-	if includeUnread {
-		fileCounts = `(p.changed_files is null or p.changed_files > 0)`
+// PullSizeWindowSQL selects recent merges of a repository. An empty ID expression selects the fill window.
+// The scalar limit keeps a custom plan from costing a sort of the entire repository history.
+func PullSizeWindowSQL(repoSQL, repositoryIDSQL, limitSQL string) string {
+	columns := `p.repo, p.number, p.merged_at, p.pull_created_at as created_at,
+		p.file_counts[1] as additions, p.file_counts[2] as deletions, p.file_counts[3] as changed_files`
+	eligible := `coalesce(p.pull_repository_id, 0) = ` + repositoryIDSQL + ` and ` + pullSizeEligible
+	repo := `case when p.pull_repository_id > 0 then '' else lower(p.repo) end`
+	if repositoryIDSQL == "" {
+		eligible = `(` + pullSizeEligible + ` or ` + pullSizeUnread + `)`
+		repo = `lower(p.repo)`
+		columns += `, p.size_read_tried_at, ` + pullSizeUnread + ` as unread, p.pull_repository_id, p.pull_request_id`
 	}
+	window := `
+		select ` + columns + `
+		from pull_request_heads p
+		where (` + repo + `) = ` + repoSQL + ` and ` + pullSizeMerged + ` and ` + eligible + `
+		order by p.merged_at desc, p.number desc`
+	if repositoryIDSQL == "" {
+		return window + ` limit (select (` + limitSQL + `)::bigint)`
+	}
+	// A renamed repository can still have a head under both names for the same pull number.
 	return `
 		select * from (
-			select distinct on (number) * from (
-				select p.repo, p.number, p.merged_at, p.created_at, p.additions, p.deletions, p.changed_files, p.size_read_tried_at
-				from delivery_pull_requests p
-				where lower(p.repo) = ` + repoSQL + ` and ` + pullSizeEligible + ` and ` + fileCounts + `
-				order by p.merged_at desc, p.number desc, (p.changed_files is not null) desc, p.repo collate "C" desc
-				limit (select 2 * (` + limitSQL + `)::bigint)
-			) latest
-			order by number, merged_at desc, (changed_files is not null) desc, repo collate "C" desc
-		) distinct_pulls
-		order by merged_at desc, number desc limit ` + limitSQL
+			select distinct on (number) * from (` + window + ` limit (select 2 * (` + limitSQL + `)::bigint)) recent
+			order by number, merged_at desc, repo
+		) each_pull order by each_pull.merged_at desc, each_pull.number desc limit ` + limitSQL
 }
 
 var unreadPullSizes = `
 	with recursive unread as not materialized (
-		select lower(p.repo) as repo from delivery_pull_requests p
-		where p.changed_files is null and ` + pullSizeEligible + `
+		select lower(p.repo) as repo from pull_request_heads p
+		where ` + pullSizeMerged + ` and ` + pullSizeUnread + `
+			and p.pull_repository_id > 0 and p.pull_request_id > 0
 	), unread_repos(repo) as (
 		(select repo from unread order by repo limit 1)
 		union all
@@ -109,8 +147,8 @@ var unreadPullSizes = `
 		) next_repo
 	)
 	select r.repo, array_agg(p.number order by p.merged_at desc, p.number desc)
-	from unread_repos r cross join lateral (` + PullSizeWindowSQL("r.repo", "$2", true) + `) p
-	where p.changed_files is null
+	from unread_repos r cross join lateral (` + PullSizeWindowSQL("r.repo", "", "$2") + `) p
+	where p.unread and p.pull_repository_id > 0 and p.pull_request_id > 0
 		and (p.size_read_tried_at is null or p.size_read_tried_at <= now() - interval '24 hours')
 	group by r.repo order by r.repo <= $1, r.repo limit 1`
 
@@ -166,19 +204,33 @@ func pullSizesUnavailable(err error) bool {
 }
 
 func (r *Reconcile) deferPullSizes(ctx context.Context, repo string, numbers []int) error {
-	_, err := duty.ExecFenced(ctx, r.pool, `update delivery_pull_requests set size_read_tried_at = now()
-		where lower(repo) = $1 and number = any($2::integer[]) and merged_at is not null and changed_files is null`, repo, numbers)
+	_, err := duty.ExecFenced(ctx, r.pool, `update pull_request_heads p set size_read_tried_at = now()
+		where lower(p.repo) = $1 and p.number = any($2::integer[]) and `+pullSizeMerged+` and `+pullSizeUnread, repo, numbers)
 	return err
+}
+
+type mergedPullSize struct {
+	Number       int         `json:"number"`
+	PullID       json.Number `json:"fullDatabaseId"`
+	State        string      `json:"state"`
+	Head         string      `json:"headRefOid"`
+	Base         string      `json:"baseRefName"`
+	MergedAt     time.Time   `json:"mergedAt"`
+	CreatedAt    time.Time   `json:"createdAt"`
+	Additions    *int        `json:"additions"`
+	Deletions    *int        `json:"deletions"`
+	ChangedFiles *int        `json:"changedFiles"`
 }
 
 func (r *Reconcile) readPullSizeBatch(ctx context.Context, token, owner, name, repo string, batch []int) error {
 	var query strings.Builder
-	query.WriteString(`query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) {`)
+	query.WriteString(`query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { fullDatabaseId`)
 	for _, number := range batch {
-		fmt.Fprintf(&query, ` p%d:pullRequest(number:%d){number state changedFiles}`, number, number)
+		fmt.Fprintf(&query, ` p%d:pullRequest(number:%d){number fullDatabaseId state headRefOid baseRefName mergedAt createdAt additions deletions changedFiles}`, number, number)
 	}
 	query.WriteString(` } }`)
 	vars := map[string]string{"owner": owner, "name": name}
+	readAt := r.clock.Now()
 	body, status, headers, readErr := askGitHubGraphQLPage(ctx, r.clock, func(asked context.Context) ([]byte, int, http.Header, githubapp.GraphQLTimes, error) {
 		return r.github.GraphQLTimed(asked, token, query.String(), vars, githubapp.GraphQLBulk)
 	})
@@ -191,11 +243,7 @@ func (r *Reconcile) readPullSizeBatch(ctx context.Context, token, owner, name, r
 	}
 	var answer struct {
 		Data struct {
-			Repository map[string]struct {
-				Number       int
-				State        string
-				ChangedFiles *int
-			}
+			Repository map[string]json.RawMessage
 		}
 		Errors []struct {
 			Type string
@@ -204,6 +252,12 @@ func (r *Reconcile) readPullSizeBatch(ctx context.Context, token, owner, name, r
 	}
 	if err := json.Unmarshal(body, &answer); err != nil {
 		return errors.Join(readErr, fmt.Errorf("decode size history for %s: %w", repo, err))
+	}
+	var repoID json.Number
+	if raw := answer.Data.Repository["fullDatabaseId"]; raw != nil {
+		if err := json.Unmarshal(raw, &repoID); err != nil {
+			return errors.Join(readErr, fmt.Errorf("decode the repository id for %s: %w", repo, err))
+		}
 	}
 	retryAll := false
 	retry := make(map[string]bool)
@@ -220,26 +274,50 @@ func (r *Reconcile) readPullSizeBatch(ctx context.Context, token, owner, name, r
 			retryAll = true
 		}
 	}
-	var numbers, files, unavailable []int
+	repositoryID, _ := repoID.Int64()
+	var observations []mergedPullSize
+	var unavailable []int
 	for _, number := range batch {
 		alias := "p" + strconv.Itoa(number)
-		pull := answer.Data.Repository[alias]
-		if pull.Number == number && pull.State == "MERGED" && pull.ChangedFiles != nil && *pull.ChangedFiles >= 0 {
-			numbers, files = append(numbers, number), append(files, *pull.ChangedFiles)
-		} else if !limited && !retryAll && !retry[alias] {
+		var pull mergedPullSize
+		if raw := answer.Data.Repository[alias]; raw != nil {
+			if err := json.Unmarshal(raw, &pull); err != nil {
+				return errors.Join(readErr, fmt.Errorf("decode size history for %s#%d: %w", repo, number, err))
+			}
+		}
+		pullID, _ := pull.PullID.Int64()
+		counts := pullFileCounts(pull.Additions, pull.Deletions, pull.ChangedFiles)
+		if pull.Number == number && pull.State == "MERGED" && repositoryID > 0 && pullID > 0 &&
+			pull.Head != "" && pull.Base != "" && !pull.MergedAt.IsZero() && !pull.CreatedAt.IsZero() && counts != nil {
+			observations = append(observations, pull)
+		}
+		if !limited && !retryAll && !retry[alias] {
 			unavailable = append(unavailable, number)
 		}
 	}
-	if len(numbers) > 0 {
-		if _, err := duty.ExecFenced(ctx, r.pool, `update delivery_pull_requests p set changed_files = sizes.files
-			from unnest($2::integer[], $3::bigint[]) sizes(number, files)
-			where lower(p.repo) = $1 and p.number = sizes.number and p.merged_at is not null and p.changed_files is null`, repo, numbers, files); err != nil {
+	var written int64
+	if len(observations) != 0 {
+		result, err := duty.ExecFenced(ctx, r.pool, `update pull_request_heads p set
+			file_counts = case when `+pullSizeCurrent+` and p.file_counts_read_at > $4 then p.file_counts
+				else array[s.additions, s.deletions, s."changedFiles"] end,
+			file_counts_read_at = case when `+pullSizeCurrent+` then greatest(p.file_counts_read_at, $4) else $4 end,
+			file_counts_head_sha = p.head_sha, file_counts_base_ref = p.base_ref,
+			pull_created_at = s."createdAt"
+			from jsonb_to_recordset($2::jsonb) as s(number integer, "fullDatabaseId" bigint,
+				"headRefOid" text, "baseRefName" text, "mergedAt" timestamptz, "createdAt" timestamptz,
+				additions bigint, deletions bigint, "changedFiles" bigint)
+			where lower(p.repo) = $1 and p.number = s.number and `+pullSizeMerged+` and `+pullSizeUnread+`
+				and p.pull_repository_id = $3 and p.pull_request_id = s."fullDatabaseId"
+				and (p.head_sha, p.base_ref, p.merged_at) = (s."headRefOid", s."baseRefName", s."mergedAt")`,
+			repo, observations, repositoryID, readAt)
+		if err != nil {
 			return errors.Join(readErr, err)
 		}
+		written = result.RowsAffected()
 	}
-	if len(numbers) < len(batch) {
-		err := fmt.Errorf("GitHub returned %d of %d merged pull sizes for %s (%d GraphQL errors)",
-			len(numbers), len(batch), repo, len(answer.Errors))
+	if written < int64(len(batch)) {
+		err := fmt.Errorf("matched %d of %d merged pull sizes for %s (%d GraphQL errors)",
+			written, len(batch), repo, len(answer.Errors))
 		if len(unavailable) != 0 {
 			err = errors.Join(err, r.deferPullSizes(ctx, repo, unavailable))
 		}

@@ -194,7 +194,8 @@ var largePullSignsSQL = `
 	with wanted as materialized (
 		select * from unnest($1::text[], $2::integer[]) as k(repo, number) where repo = any($3::text[])
 	), sized as materialized (
-		select w.repo, w.number, recent.product
+		select w.repo, w.number, recent.product, coalesce(h.pull_repository_id, 0) as repository_id,
+			case when h.pull_repository_id > 0 then '' else w.repo end as fit_repo
 		from wanted w
 		join pull_request_heads h on lower(h.repo) = w.repo and h.number = w.number and h.state = 'open'
 		left join lateral (
@@ -206,23 +207,22 @@ var largePullSignsSQL = `
 				select (f.additions::double precision + f.deletions) * f.changed_files, f.read_at
 				from pull_request_window_files f where f.repo = w.repo and f.number = w.number
 					and (f.head_sha, f.base_ref) = (h.head_sha, h.base_ref)
+					and (h.pull_created_at is null or f.read_at >= h.pull_created_at)
 			) observed where product is not null order by read_at desc nulls last limit 1
 		) recent on true
-		where not exists (select from delivery_pull_requests merged
-			where merged.number = w.number and lower(merged.repo) = w.repo and merged.merged_at is not null)
 	), models as materialized (
-		select s.repo, percentile_cont(0.5) within group (order by product) as median,
+		select s.fit_repo, s.repository_id, percentile_cont(0.5) within group (order by product) as median,
 			regr_slope(ln(hours), ln(product)) as slope
-		from (select distinct repo from sized where product > 0) s
+		from (select distinct fit_repo, repository_id from sized where product > 0) s
 		cross join lateral (
 			select (d.additions::double precision + d.deletions) * d.changed_files as product,
 				greatest(0.1, extract(epoch from d.merged_at - d.created_at) / 3600)::double precision as hours
-			from (` + delivery.PullSizeWindowSQL("s.repo", "$4", false) + `) d
+			from (` + delivery.PullSizeWindowSQL("s.fit_repo", "s.repository_id", "$4") + `) d
 		) history
-		group by s.repo having count(*) >= $5
+		group by s.fit_repo, s.repository_id having count(*) >= $5
 	), ratios as (
 		select s.repo, s.number, m.slope * ln(case when s.product > 0 then s.product / m.median end) as log_ratio
-		from sized s join models m using (repo) where s.product > 0 and m.slope > 0
+		from sized s join models m using (fit_repo, repository_id) where s.product > 0 and m.slope > 0
 	)
 	select repo, number, exp(least(log_ratio, 700)) from ratios
 	where log_ratio >= ln($6::double precision) order by repo, number`

@@ -32,7 +32,7 @@ func TestIntakeDedupesAMergedPullRequestEnvelope(t *testing.T) {
 			"number": 42, "title": "feat: a widget", "html_url": "https://github.com/acme/widgets/pull/42",
 			"user": map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": "non-task"}},
 			"created_at": "2024-01-01T00:00:00Z", "merged_at": "2024-01-01T02:00:00Z",
-			"merge_commit_sha": "abc123", "additions": 10, "deletions": 2, "changed_files": 4, "body": "",
+			"merge_commit_sha": "abc123", "additions": 10, "deletions": 2, "body": "",
 		})
 	})
 	fake.handle("GET /repos/acme/widgets/pulls/42/commits", func(w http.ResponseWriter, r *http.Request) {
@@ -78,10 +78,6 @@ func TestIntakeDedupesAMergedPullRequestEnvelope(t *testing.T) {
 	}
 	if pr.Additions == nil || *pr.Additions != 10 {
 		t.Errorf("pr.Additions = %v, want 10", pr.Additions)
-	}
-	var files *int
-	if err := pool.QueryRow(ctx, `select changed_files from delivery_pull_requests where repo = 'acme/widgets' and number = 42`).Scan(&files); err != nil || files == nil || *files != 4 {
-		t.Errorf("stored changed-files count is %v, want 4: %v", files, err)
 	}
 	if len(pr.Sessions) != 1 || pr.Sessions[0] != "01a1-test-session" {
 		t.Errorf("pr.Sessions = %v, want [01a1-test-session]", pr.Sessions)

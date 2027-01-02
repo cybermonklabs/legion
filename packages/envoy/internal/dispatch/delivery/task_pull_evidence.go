@@ -342,9 +342,9 @@ func (r *Reconcile) refreshBoundPullRepository(ctx context.Context, row PullRequ
 			state == "merged" && pull.State == "closed" && pull.Merged && pull.MergeCommitSHA != nil && *pull.MergeCommitSHA == merge) &&
 		pull.UpdatedAt != nil && !pull.UpdatedAt.Before(eventAt)
 	var repositoryObservation *string
-	var fileCounts []int
+	var size pullSizeObservation
 	if matched {
-		fileCounts = pull.openFileCounts()
+		size = pull.sizeObservation()
 		headRepo := pull.Head.Repo
 		switch {
 		case pull.headRepositoryDeleted:
@@ -381,6 +381,7 @@ func (r *Reconcile) refreshBoundPullRepository(ctx context.Context, row PullRequ
 				verified_repository_pull_repository_id = case when $14 is not null then $3 else stored.verified_repository_pull_repository_id end,
 				verified_repository_pull_request_id = case when $14 is not null then $4 else stored.verified_repository_pull_request_id end,
 				task_repository_refresh_after = case when $14 is not null then null when $15 then 'infinity'::timestamptz else $16 end,
+				pull_created_at = coalesce(stored.pull_created_at, $23),
 				(file_counts, file_counts_head_sha, file_counts_base_ref, file_counts_read_at) = (
 					select observed.counts, observed.head, observed.base, observed.read_at
 					from (values
@@ -401,7 +402,7 @@ func (r *Reconcile) refreshBoundPullRepository(ctx context.Context, row PullRequ
 			row.Repo, row.Number, repositoryID, pullID, AttributionRuleVersion, now,
 			issue, head, base, merge, eventAt, checkedAt, factsAt,
 			repositoryObservation, refused, now.Add(2*r.tickInterval()), unreadMarks, previousOffer, state, branch,
-			fileCounts, pull.fileCountsReadAt)
+			size.Counts, pull.fileCountsReadAt, size.CreatedAt)
 		return err
 	})
 	return errors.Join(readErr, writeErr)

@@ -263,9 +263,9 @@ func upsertPullRequestRow(ctx context.Context, tx pgx.Tx, pr DeliveryPullRequest
 			merge_commit_sha, additions, deletions, rework, issue_key, sessions, partial,
 			attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
 			attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_head_repo, attribution_inputs_stale,
-			attribution_title_only_keys, merge_event_at, changed_files
+			attribution_title_only_keys, merge_event_at
 		)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
 		on conflict (repo, number) do update set
 			title = excluded.title,
 			url = excluded.url,
@@ -277,7 +277,6 @@ func upsertPullRequestRow(ctx context.Context, tx pgx.Tx, pr DeliveryPullRequest
 			merge_commit_sha = excluded.merge_commit_sha,
 			additions = excluded.additions,
 			deletions = excluded.deletions,
-			changed_files = coalesce(excluded.changed_files, delivery_pull_requests.changed_files),
 			rework = excluded.rework,
 			issue_key = excluded.issue_key,
 			sessions = excluded.sessions,
@@ -300,7 +299,7 @@ func upsertPullRequestRow(ctx context.Context, tx pgx.Tx, pr DeliveryPullRequest
 	`,
 		pr.Repo, pr.Number, pr.Title, pr.URL, pr.Author, pr.CreatedAt, pr.MergedAt, pr.FirstCommitAt,
 		pr.MergeCommitSHA, pr.Additions, pr.Deletions, pr.Rework, pr.IssueKey, sessions, pr.Partial,
-		inputs[0], inputs[1], inputs[2], inputs[3], inputs[4], inputs[5], headRepo, stale, inputs[6], mergeEventAt, pr.ChangedFiles,
+		inputs[0], inputs[1], inputs[2], inputs[3], inputs[4], inputs[5], headRepo, stale, inputs[6], mergeEventAt,
 	); err != nil {
 		return err
 	}

@@ -34,7 +34,6 @@ type FetchedPullRequest struct {
 	MergeCommitSHA *string
 	Additions      *int
 	Deletions      *int
-	ChangedFiles   *int
 	Body           string
 	HeadRef        string
 	HeadRepo       string
@@ -90,11 +89,15 @@ type pullRequestPayload struct {
 	fileCountsReadAt      *time.Time
 }
 
-func (p pullRequestPayload) openFileCounts() []int {
-	if p.fileCountsReadAt == nil || p.State != "open" || p.Merged {
-		return nil
+func (p pullRequestPayload) sizeObservation() pullSizeObservation {
+	var size pullSizeObservation
+	if !p.CreatedAt.IsZero() {
+		size.CreatedAt = &p.CreatedAt
 	}
-	return []int{p.Additions, p.Deletions, p.ChangedFiles}
+	if p.fileCountsReadAt != nil && (p.State == "open" && !p.Merged || p.State == "closed" && p.MergedAt != nil) {
+		size.Counts = pullFileCounts(&p.Additions, &p.Deletions, &p.ChangedFiles)
+	}
+	return size
 }
 
 func (p *pullRequestPayload) UnmarshalJSON(data []byte) error {
@@ -185,10 +188,6 @@ func FetchPullRequest(ctx context.Context, waits pageClock, client *githubapp.Cl
 
 	additions := payload.Additions
 	deletions := payload.Deletions
-	var changedFiles *int
-	if payload.fileCountsKnown {
-		changedFiles = &payload.ChangedFiles
-	}
 	return FetchedPullRequest{
 		Number:         payload.Number,
 		Title:          payload.Title,
@@ -200,7 +199,6 @@ func FetchPullRequest(ctx context.Context, waits pageClock, client *githubapp.Cl
 		MergeCommitSHA: payload.MergeCommitSHA,
 		Additions:      &additions,
 		Deletions:      &deletions,
-		ChangedFiles:   changedFiles,
 		Body:           payload.Body,
 		HeadRef:        payload.Head.Ref,
 		HeadRepo:       headRepositoryOf(payload, owner+"/"+repo),

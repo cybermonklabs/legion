@@ -83,6 +83,7 @@ type PullRequestHead struct {
 	taskBase                 *taskPullBaseRead
 	fileCounts               []int
 	fileCountsReadAt         *time.Time
+	pullCreatedAt            *time.Time
 }
 
 func (h PullRequestHead) attributionRules() (credited, uncredited int) {
@@ -1198,7 +1199,7 @@ var upsertHeadQuery = `
 		verified_repository_pull_repository_id, verified_repository_pull_request_id,
 		base_sha, base_sha_head, base_sha_ref, base_sha_event_at, held_repository_id,
 		task_base_route_event_at, task_base_route_read_at,
-		file_counts, file_counts_head_sha, file_counts_base_ref, file_counts_read_at
+		file_counts, file_counts_head_sha, file_counts_base_ref, file_counts_read_at, pull_created_at
 	)
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
 		case when ` + insertHeadEnvelopeIdentityDue + ` then 0 else ` + upsertHeadRule.rule("$7::text") + ` end,
@@ -1214,7 +1215,8 @@ var upsertHeadQuery = `
 		case when ` + insertTaskMergeOrder + ` then $11 end,
 		case when ` + insertTaskMergeOrder + ` then coalesce($29::timestamptz, clock_timestamp()) end,
 		$30::bigint[], case when $30::bigint[] is not null then $3 end,
-		case when $30::bigint[] is not null then $5 end, case when $30::bigint[] is not null then $31::timestamptz end)
+		case when $30::bigint[] is not null then $5 end, case when $30::bigint[] is not null then $31::timestamptz end,
+		$32::timestamptz)
 	on conflict (lower(repo), number) do update set
 		(` + headLaidColumns + `) = (` + strings.Join(upsertHeadRules, ", ") + `),
 		facts_at = ` + upsertHeadFacts + `,
@@ -1261,14 +1263,21 @@ var upsertHeadQuery = `
 		base_sha_event_at = case when ` + upsertHeadKeepsBase + ` then stored.base_sha_event_at else excluded.base_sha_event_at end,
 		base_sha_unordered = case when ` + upsertHeadReplaced + ` then stored.base_sha_unordered
 			else ` + upsertHeadBaseConflict + ` end,
+		pull_created_at = case when ` + upsertHeadReplaced + ` then stored.pull_created_at
+			when ` + upsertHeadOtherPull + ` or ` + upsertHeadRecreatedRepo + ` then excluded.pull_created_at
+			else coalesce(stored.pull_created_at, excluded.pull_created_at) end,
+		size_read_tried_at = case when not ` + upsertHeadReplaced + `
+			and (` + upsertHeadNewMerge + ` or stored.state <> excluded.state or stored.base_ref <> ` + upsertHeadCountBase + `)
+			then null else stored.size_read_tried_at end,
 		(file_counts, file_counts_head_sha, file_counts_base_ref, file_counts_read_at) = (
 			select counts, head, base, read_at from (values
 				(excluded.file_counts, excluded.file_counts_head_sha, excluded.file_counts_base_ref, excluded.file_counts_read_at,
 					case when not ` + upsertHeadReplaced + ` and excluded.file_counts_base_ref = ` + upsertHeadCountBase + ` then 1 end),
 				(stored.file_counts, stored.file_counts_head_sha, stored.file_counts_base_ref, stored.file_counts_read_at,
-					case when ` + upsertHeadReplaced + ` or
-						(stored.state = 'open' and excluded.state = 'open' and not ` + upsertHeadOtherPull + `
-						and (stored.file_counts_head_sha, stored.file_counts_base_ref) = (excluded.head_sha, ` + upsertHeadCountBase + `))
+					case when stored.state = excluded.state and not ` + upsertHeadOtherPull + `
+						and (excluded.merged_at is null or stored.merged_at = excluded.merged_at)
+						and (` + upsertHeadReplaced + ` or
+							(stored.file_counts_head_sha, stored.file_counts_base_ref) = (excluded.head_sha, ` + upsertHeadCountBase + `))
 					then 2 end)
 			) as observed(counts, head, base, read_at, priority)
 			where counts is not null and priority is not null order by read_at desc nulls last, priority limit 1),
@@ -1290,7 +1299,8 @@ func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) 
 		baseSHA = ""
 	}
 	counts := head.fileCounts
-	if head.State != "open" || !commitid.Valid(head.HeadSHA) || commitid.Zero(head.HeadSHA) || head.BaseRef == "" {
+	if (head.State != "open" && (head.State != "merged" || mergedAt == nil)) ||
+		!commitid.Valid(head.HeadSHA) || commitid.Zero(head.HeadSHA) || head.BaseRef == "" {
 		counts = nil
 	}
 	credited, uncredited := head.attributionRules()
@@ -1305,7 +1315,7 @@ func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) 
 		head.AttributionComplete, credited, mergeCommit, mergedAt, head.FromEvent, head.Before, head.ReadVia,
 		head.PullRepositoryID, head.PullRequestID, repositoryObservation, head.PullRequestAuthor, baseSHA,
 		head.HeldRepositoryID, head.unreadMarks, uncredited, head.eventOnly, taskMergeObservedAt(ctx, head),
-		counts, head.fileCountsReadAt,
+		counts, head.fileCountsReadAt, head.pullCreatedAt,
 	).Scan(&applied, &marked, &issue)
 	if err != nil {
 		return false, false, nil, fmt.Errorf("store the head of %s#%d: %w", head.Repo, head.Number, err)
@@ -1314,8 +1324,10 @@ func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) 
 		head.PullRepositoryID > 0 && head.PullRequestID > 0 {
 		err := db.QueryRow(ctx, `
 			update pull_request_heads
-			set file_counts = $7, file_counts_head_sha = $3, file_counts_base_ref = $4, file_counts_read_at = $8
-			where repo = $1 and number = $2 and state = 'open'
+			set file_counts = $7, file_counts_head_sha = $3, file_counts_base_ref = $4, file_counts_read_at = $8,
+				pull_created_at = coalesce(pull_created_at, $12)
+			where repo = $1 and number = $2 and state = $10
+			  and merged_at is not distinct from $11
 			  and head_sha = $3 and base_ref = $4
 			  and pull_repository_id = $5 and pull_request_id = $6
 			  and event_at > $9
@@ -1323,7 +1335,7 @@ func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) 
 			       or file_counts_read_at is null or file_counts_read_at <= $8)
 			returning true`,
 			head.Repo, head.Number, head.HeadSHA, head.BaseRef, head.PullRepositoryID, head.PullRequestID,
-			counts, head.fileCountsReadAt, head.EventAt).Scan(new(bool))
+			counts, head.fileCountsReadAt, head.EventAt, head.State, mergedAt, head.pullCreatedAt).Scan(new(bool))
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return false, false, nil, fmt.Errorf("store the size of the unchanged head of %s#%d: %w", head.Repo, head.Number, err)
 		}
@@ -2794,12 +2806,12 @@ func readInputsOf(attributed headAttributionResult, checkedAt *time.Time, named 
 func headRow(repoFull, readVia string, payload pullRequestPayload, attributed headAttributionResult, checkedAt *time.Time) PullRequestHead {
 	var verifiedRepository string
 	var author string
-	var fileCounts []int
+	var size pullSizeObservation
 	ownPull := strings.EqualFold(payload.Base.Repo.FullName, repoFull)
 	if ownPull {
 		verifiedRepository = headRepositoryOf(payload, repoFull)
 		author = payload.User.Login
-		fileCounts = payload.openFileCounts()
+		size = payload.sizeObservation()
 	}
 	return PullRequestHead{
 		Repo: repoFull, Number: payload.Number, HeadSHA: payload.Head.SHA, HeadRef: payload.Head.Ref,
@@ -2816,7 +2828,7 @@ func headRow(repoFull, readVia string, payload pullRequestPayload, attributed he
 		MergedAt: payload.MergedAt, commitKeys: readCommitKeys(payloadCommitHead(payload), attributed.messages),
 		readInputs: readInputsOf(attributed, checkedAt, true),
 		keptForID:  attributed.keptForID, creditableByID: attributed.creditableByID,
-		fileCounts: fileCounts, fileCountsReadAt: payload.fileCountsReadAt,
+		fileCounts: size.Counts, fileCountsReadAt: payload.fileCountsReadAt, pullCreatedAt: size.CreatedAt,
 	}
 }
 
@@ -3763,7 +3775,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 		windowClaimKey: claim, windowClaimRead: claimRead, windowClaimInRepo: headInOwnRepository(repoFull, headRepo),
 		commitKeys: readCommitKeys(at, attributed.messages),
 		readInputs: readInputsOf(attributed, checkedAt, at.baseRead), keep: attributed.kept,
-		fileCounts: w.webhookFileCounts, fileCountsReadAt: eventAt,
+		fileCounts: w.webhookSize.Counts, fileCountsReadAt: eventAt, pullCreatedAt: w.webhookSize.CreatedAt,
 	})
 }
 

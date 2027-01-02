@@ -120,9 +120,10 @@ func seedTimelinePullSizes(t *testing.T, tour *testserver.RouteTour, issue strin
 		`update pull_request_heads set file_counts = '{75,25,51}', file_counts_head_sha = head_sha,
 			file_counts_base_ref = base_ref where issue_key = $1`, issue)
 	apitest.SeedExec(t, tour.Database, "store repository size history", `
-		insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at, additions, deletions, changed_files)
-		select h.repo, 1000+n, '', '', '', now() - interval '7 days',
-			now() - interval '7 days' + n * interval '1 hour', 75, 25, n
+		insert into pull_request_heads
+			(repo, number, head_sha, base_ref, state, pull_created_at, merged_at, file_counts, file_counts_head_sha, file_counts_base_ref)
+		select h.repo, 1000+n, repeat('a',40), 'main', 'merged', now() - interval '7 days',
+			now() - interval '7 days' + n * interval '1 hour', array[75,25,n]::bigint[], repeat('a',40), 'main'
 		from (select distinct repo from pull_request_heads where issue_key = $1) h cross join generate_series(1,50) n`, issue)
 }
 
@@ -226,7 +227,16 @@ func seedTimelineSizeSign(t *testing.T, tour *testserver.RouteTour) string {
 
 func TestIssueTimelineKeepsFactsWhenSizeReadFails(t *testing.T) {
 	t.Parallel()
-	tour := testserver.NewRouteTour(t)
+	var sizeErr error
+	trace := &apitest.SweepQueryTrace{
+		Match: func(ctx context.Context, sql string) bool {
+			return ctx.Value(apitest.CountedRead{}) == true && strings.Contains(sql, "regr_slope")
+		},
+		End: func(_ string, data pgx.TraceQueryEndData) {
+			sizeErr = data.Err
+		},
+	}
+	tour := testserver.NewRouteTourTracing(t, trace)
 	key := seedTimelineSizeSign(t, tour)
 	before := signTimelineTaskByKey(t, signTimeline(t, tour, key, "alice"), "work")
 	if before.Large == nil {
@@ -236,8 +246,13 @@ func TestIssueTimelineKeepsFactsWhenSizeReadFails(t *testing.T) {
 		t.Fatalf("the control must show sent_back = 1 before the SQL error: %+v", before)
 	}
 	apitest.SeedExec(t, tour.Database, "leave the timeline source intact and fail the optional size SQL",
-		`alter table delivery_pull_requests rename column changed_files to unavailable_changed_files`)
-	answer := signTimeline(t, tour, key, "alice")
+		`alter table pull_request_heads rename column file_counts to unavailable_file_counts`)
+	request := timelineRequest(t, key, "alice")
+	response := tour.Serve(request.WithContext(context.WithValue(request.Context(), apitest.CountedRead{}, true)))
+	if !store.ReadSQLState(sizeErr).Is("42703") {
+		t.Fatalf("the size query must fail with undefined_column, got %v (response %d %s)", sizeErr, response.Code, response.Body)
+	}
+	answer := timelineOf[signTimelineAnswer](t, apitest.WantStatus(t, "timeline after its size read fails", response, http.StatusOK))
 	if !answer.SignsIncomplete {
 		t.Error("timeline did not mark the failed optional model read as incomplete")
 	}
@@ -316,8 +331,8 @@ func TestIssueTimelineReturnsFactsWithinEarlySignsBudget(t *testing.T) {
 		 alter table events rename to timeline_status_events;
 		 create view events as select e.* from timeline_status_events e
 		 where (select true from pg_sleep(case when strpos(current_query(), '/* timeline child status marks */') > 0 then 0.25 else 0 end));
-		 alter table delivery_pull_requests rename to timeline_model_pulls;
-		 create view delivery_pull_requests as select p.* from timeline_model_pulls p
+		 alter table pull_request_heads rename to timeline_model_heads;
+		 create view pull_request_heads as select h.* from timeline_model_heads h
 		 where (select true from pg_sleep(case when strpos(current_query(), 'regr_slope') > 0 then 0.75 else 0 end))`)
 	request := timelineRequest(t, key, "alice")
 	start := time.Now()
