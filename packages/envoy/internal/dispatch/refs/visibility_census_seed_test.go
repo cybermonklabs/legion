@@ -141,18 +141,21 @@ func seedConversation(t *testing.T, ctx context.Context, database *store.Store) 
 		})
 	}
 	nodes := []graphstore.Node{node(graphstore.KindRequirement, requirement), node(graphstore.KindCheck, check)}
-	tuples := []graphstore.Tuple{
+	tuples := [][]graphstore.Tuple{{
 		tuple(graphstore.KindRequirement, requirement, graphstore.TupleOfIssue, graphstore.KindIssue, issue),
 		tuple(graphstore.KindRequirement, requirement, graphstore.TuplePartOf, graphstore.KindComment, source),
 		tuple(graphstore.KindRequirement, requirement, graphstore.AttributeText, graphstore.KindValue, "The census requirement."),
+	}, {
 		tuple(graphstore.KindCheck, check, graphstore.TupleOfIssue, graphstore.KindIssue, issue),
 		tuple(graphstore.KindCheck, check, graphstore.TuplePartOf, graphstore.KindRequirement, requirement),
 		tuple(graphstore.KindCheck, check, graphstore.TupleServes, graphstore.KindRequirement, requirement),
 		tuple(graphstore.KindCheck, check, graphstore.AttributeText, graphstore.KindValue, "The census check."),
-	}
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		return graphstore.Write(ctx, tx, nodes, tuples)
-	}); err != nil {
-		t.Fatalf("write a requirement and the check that serves it through the store's writer: %v", err)
+	}}
+	for index := range nodes {
+		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+			return graphstore.Write(ctx, tx, nodes[index:index+1], tuples[index])
+		}); err != nil {
+			t.Fatalf("write the census %s through the store's writer: %v", nodes[index].Type.Kind(), err)
+		}
 	}
 }
