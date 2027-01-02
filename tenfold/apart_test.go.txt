@@ -1,0 +1,44 @@
+//go:build testhooks
+
+package docs
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+// Scratch of the tester of INFRA-7364: rows 2b and H3 with the agent's edits in another process than the server's steps, and
+// the same two rows with both in one process.
+func init() {
+	for _, apart := range []struct {
+		row, what string
+		another   bool
+		markdown  func() string
+	}{
+		{"A1", "every block new", true, editableBreaks},
+		{"A2", "every block new of 7,810 blocks, most of them paragraphs", true, realText},
+		{"B1", "every block new", false, editableBreaks},
+		{"B2", "every block new of 7,810 blocks, most of them paragraphs", false, realText},
+	} {
+		lockRows = append(lockRows, lockRow{name: apart.row, probe: true, run: func(h *lockHolds, t *testing.T, run int) {
+			document := h.written(t, h.service, fmt.Sprintf("apart-%s-%d", strings.ToLower(apart.row), run), apart.markdown())
+			where := "in the same process"
+			if apart.another {
+				writesFrom, where = blockIndexServiceOn(t, storetest.SecondProcess(t, h.database)), "in another process"
+				defer func() { writesFrom = nil }()
+			}
+			h.passBesideAWriter(t, lockMeasurement{row: apart.row, run: run, what: apart.what + ", beside a writer that never pauses " + where, limit: lockHoldLimit},
+				document, 5*time.Minute, 0, pairedEdits(), storedByAgent)
+		}})
+	}
+}
+
+func realText() string {
+	return editableBlocks(7810, func(index int) string {
+		return fmt.Sprintf("Paragraph %05d holds a text of about as many words as a paragraph of a real specification has in a line or two.\n\n", index)
+	})
+}

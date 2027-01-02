@@ -1,0 +1,44 @@
+//go:build testhooks
+
+package docs
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Scratch of the tester of INFRA-7364: row 2b where a step of the server lets the writes before it go first for no time,
+// and for half a second, in place of 5 s.
+func init() {
+	rules := func() string { return editableBreaks() }
+	text := func() string {
+		return editableBlocks(7810, func(index int) string {
+			return fmt.Sprintf("Paragraph %05d holds a text of about as many words as a paragraph of a real specification has in a line or two.\n\n", index)
+		})
+	}
+	for _, give := range []struct {
+		row, what string
+		way       time.Duration
+		markdown  func() string
+	}{
+		{"W0", "every block new", 0, rules},
+		{"W1", "every block new", 500 * time.Millisecond, rules},
+		{"V1", "every block new of 7,810 blocks, most of them paragraphs", 500 * time.Millisecond, text},
+	} {
+		lockRows = append(lockRows, lockRow{name: give.row, probe: true, run: func(h *lockHolds, t *testing.T, run int) {
+			pool := h.service.store.Pool
+			was := pool.TurnLimits()
+			limits := was
+			limits.GiveWay = give.way
+			pool.SetTurnLimitsForTest(limits)
+			defer pool.SetTurnLimitsForTest(was)
+			say("LETTERS of run %d, row %s: a step gives way for %s in place of %s", run, give.row, pool.TurnLimits().GiveWay, was.GiveWay)
+			document := h.written(t, h.service, fmt.Sprintf("way-%s-%d", strings.ToLower(give.row), run), give.markdown())
+			what := fmt.Sprintf("%s, beside a writer that never pauses, where a step gives way for %s", give.what, give.way)
+			h.passBesideAWriter(t, lockMeasurement{row: give.row, run: run, what: what, limit: lockHoldLimit},
+				document, 5*time.Minute, 0, pairedEdits(), storedByAgent)
+		}})
+	}
+}
