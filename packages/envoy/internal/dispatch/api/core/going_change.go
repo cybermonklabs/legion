@@ -2,6 +2,12 @@ package core
 
 import "runtime/debug"
 
+// AnswersCard says whether the command bar's card can be answered here: it asks both the answer
+// model and the decision model.
+func (s *Server) AnswersCard() bool {
+	return s.Deps.Answerer != nil && s.Deps.Decider != nil
+}
+
 func (s *Server) PlansChanges() bool {
 	return s.Deps.Decider != nil && (s.Deps.WritesChanges || s.Deps.writesForTest())
 }

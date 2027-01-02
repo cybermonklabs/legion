@@ -11,5 +11,5 @@ type textModelSetting struct {
 }
 
 func (s *Server) getTextModelSetting(w http.ResponseWriter, _ *http.Request) {
-	routing.WriteJSON(w, http.StatusOK, textModelSetting{ModelConfigured: s.Deps.Answerer != nil})
+	routing.WriteJSON(w, http.StatusOK, textModelSetting{ModelConfigured: s.AnswersCard()})
 }
