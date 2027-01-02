@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -726,7 +727,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, r *http.Request, sco
 }
 
 func (send *roleSend) toHolder(ctx context.Context, measure func(), retention bus.Keep, receiptProject string) {
-	d, record, item, sender, role, vouched, arrived := send.d, send.record, send.item, send.sender, send.role, send.vouched, send.arrived
+	d, item, role, vouched, arrived := send.d, send.item, send.role, send.vouched, send.arrived
 	if vouched == nil {
 		send.stamp()
 	}
