@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -203,5 +205,134 @@ func TestAStopWhoseLauncherDropsBeforeItsAnswerIsNotTakenAsTheEnd(t *testing.T) 
 	}
 	if got := again.commands(); got != "stop 1" {
 		t.Fatalf("the launcher that came back was sent %q, want the stop again", got)
+	}
+}
+
+func endingPodRig(t *testing.T) (*rig, runtime.Locator) {
+	t.Helper()
+	g := newRig(t, []k8sruntime.Object{runningSandbox(t, workerToken, claim.RoleTester), runningPod(workerToken, recorded, claim.RoleTester)},
+		withoutController(), withMeasuredBootTimeout(testwait.Bounded(t, time.Minute, time.Second)))
+	loc := rolesLocator(workerToken, recorded)
+	g.editPod(loc.Sandbox.Name, "the pod store to hold the pod that was asked to end", func(p *corev1.Pod) {
+		asked := metav1.NewTime(rigNow)
+		p.DeletionTimestamp = &asked
+	})
+	return g, loc
+}
+
+func stillWaiting(t *testing.T, answered <-chan error, while string) {
+	t.Helper()
+	if testwait.Holds(testwait.Bounded(t, 300*time.Millisecond, time.Second), testwait.Poll, func() bool { return len(answered) > 0 }) {
+		t.Fatalf("the stop returned %v while %s", <-answered, while)
+	}
+}
+
+func TestAStopWaitsForALauncherOnlyUntilItsPodIsGone(t *testing.T) {
+	t.Parallel()
+	for name, stop := range map[string]func(*Runtime, context.Context, runtime.Locator) error{
+		"Stop": (*Runtime).Stop,
+		"StopTaskScope": func(r *Runtime, ctx context.Context, loc runtime.Locator) error {
+			return r.StopTaskScope(ctx, loc, loc.Sandbox.Generation)
+		},
+		"the stop after an unanswered Start": func(r *Runtime, ctx context.Context, loc runtime.Locator) error {
+			return r.stopIssuedChild(ctx, loc.Claim, loc.Sandbox.PodUID, loc.Sandbox.Generation, errors.New("lost Start reply"))
+		},
+		"the next try of that stop": func(r *Runtime, ctx context.Context, loc runtime.Locator) error {
+			return r.retryIssuedStop(loc.Claim, loc.Sandbox.Name, loc.Sandbox.PodUID, loc.Sandbox.Generation)(ctx)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g, loc := endingPodRig(t)
+			answered := make(chan error, 1)
+			go func() { answered <- stop(g.r, g.ctx, loc) }()
+			stillWaiting(t, answered, "its pod was only asked to end")
+			g.endPod(loc.Sandbox.Name)
+			if err := testwait.Receive(t, "the answer of the stop once its pod is gone", answered); err != nil {
+				t.Fatalf("the stop whose pod went away = %v, want nil: nothing of the pod runs any more", err)
+			}
+		})
+	}
+}
+
+func TestAStopStopsWaitingAtEachEndThatItKnows(t *testing.T) {
+	t.Parallel()
+	for name, end := range map[string]func(*rig, runtime.Locator){
+		"the pod failed": func(g *rig, loc runtime.Locator) {
+			g.update(g.pod(loc.Sandbox.Name), func(p *corev1.Pod) { p.Status.Phase = corev1.PodFailed })
+		},
+		"a later pod has its name": func(g *rig, loc runtime.Locator) {
+			later := runningPod(workerToken, "uid-pod-later", claim.RoleTester)
+			g.endPod(loc.Sandbox.Name)
+			if err := g.kube.Tracker().Add(later); err != nil {
+				g.t.Error(err)
+			}
+		},
+		"the daemon recorded the end of the pod that did not answer": func(g *rig, loc runtime.Locator) {
+			s := sandboxObject(g.t, loc.Sandbox.Name, "uid-sandbox-"+string(claim.RoleTester), modeSuspended, claimLabels(claim.RoleTester))
+			s.SetAnnotations(map[string]string{endedPodAnnotation: recorded, endedPodEndAnnotation: "the launcher did not answer" + endedByDaemon})
+			if err := g.dyn.Tracker().Update(sandboxGVR, s, testNamespace); err != nil {
+				g.t.Error(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g, loc := endingPodRig(t)
+			answered := make(chan error, 1)
+			go func() { answered <- g.r.Stop(g.ctx, loc) }()
+			stillWaiting(t, answered, "its pod was only asked to end")
+			end(g, loc)
+			if err := testwait.Receive(t, "the answer of Stop once "+name, answered); err != nil {
+				t.Fatalf("Stop once %s = %v, want the nil of a Stop that begins then", name, err)
+			}
+		})
+	}
+}
+
+func TestAStopWaitsOnWhileThePodOfASuspendedOrDeletedSandboxCanRun(t *testing.T) {
+	t.Parallel()
+	g, loc := endingPodRig(t)
+	answered := make(chan error, 1)
+	go func() { answered <- g.r.Stop(g.ctx, loc) }()
+	stillWaiting(t, answered, "its pod was only asked to end")
+
+	suspended := sandboxObject(t, loc.Sandbox.Name, "uid-sandbox-"+string(claim.RoleTester), modeSuspended, claimLabels(claim.RoleTester))
+	if err := g.dyn.Tracker().Update(sandboxGVR, suspended, testNamespace); err != nil {
+		t.Fatal(err)
+	}
+	g.eventually("the Sandbox store to hold the suspended Sandbox", func() bool {
+		s, err := g.r.storedSandbox(loc.Sandbox.Name)
+		return err == nil && s != nil && s.mode() == modeSuspended
+	})
+	stillWaiting(t, answered, "its Sandbox was suspended and its pod still ran")
+
+	if err := g.dyn.Tracker().Delete(sandboxGVR, testNamespace, loc.Sandbox.Name); err != nil {
+		t.Fatal(err)
+	}
+	g.eventually("the Sandbox store to drop the deleted Sandbox", func() bool {
+		s, err := g.r.storedSandbox(loc.Sandbox.Name)
+		return err == nil && s == nil
+	})
+	stillWaiting(t, answered, "its Sandbox was deleted and its pod still ran")
+
+	g.endPod(loc.Sandbox.Name)
+	if err := testwait.Receive(t, "the answer of Stop once the pod is gone too", answered); err != nil {
+		t.Fatalf("Stop once the pod is gone too = %v, want nil", err)
+	}
+}
+
+func TestTheProofOfATasksEndWaitsOnForAFailedPodWhoseRoleIsNotKnownToHaveEnded(t *testing.T) {
+	t.Parallel()
+	g, loc := endingPodRig(t)
+	answered := make(chan error, 1)
+	go func() { answered <- g.r.StopTaskScope(g.ctx, loc, loc.Sandbox.Generation) }()
+	g.editPod(loc.Sandbox.Name, "the pod store to hold the failed pod with its role still running", func(p *corev1.Pod) { p.Status.Phase = corev1.PodFailed })
+	stillWaiting(t, answered, "its pod had failed and the container of the role was still running")
+	g.update(g.pod(loc.Sandbox.Name), func(p *corev1.Pod) {
+		containerStatus(p, loc.Sandbox.Container).State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137}}
+	})
+	if err := testwait.Receive(t, "the answer of StopTaskScope once the container of the role has ended", answered); err != nil {
+		t.Fatalf("StopTaskScope once the container of the role has ended = %v, want nil", err)
 	}
 }
