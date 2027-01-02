@@ -981,6 +981,20 @@ func verifierRows() []verifierRow {
 			grant.Publish = append(slices.Clone(grant.Publish), "envoy.catchup.v1.move_end.tool.ses_b")
 			in.Grants[session] = grant
 		}, RuleCatchupMoveEndPublish, "session/", false},
+		{"session-stops-another-as-a-daemon", containment, func(_ *testing.T, in *Input) {
+			mayAlso(in, natslayout.Occupant{Kind: natslayout.KindSession}, []string{"envoy.catchup.v1.session_stop.daemon.acme"}, nil)
+		}, RuleCatchupDaemonPublish, "session/", false},
+		{"static-user-reads-a-session-as-a-daemon", firstHold, func(_ *testing.T, in *Input) {
+			in.Grants[wideStatic] = natsgrant.Permissions{Publish: []string{"envoy.catchup.v1.session_state.daemon.acme"}}
+		}, RuleCatchupDaemonPublish, "static/fixture-wide", false},
+		{"daemon-of-every-project-asks-about-a-session", firstHold, func(_ *testing.T, in *Input) {
+			mayAlso(in, natslayout.Occupant{Kind: natsgrant.KindDaemon, User: "service"}, []string{"envoy.catchup.v1.session_state.daemon.*"}, nil)
+		}, RuleCatchupDaemonPublish, "daemon/service", false},
+		{"daemon-of-named-projects-asks-about-a-session", firstHold, func(t *testing.T, in *Input) {
+			grant, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"ACME", "PEER"}, "system:serviceaccount:example:daemon")
+			require.NoError(t, err)
+			in.Grants[natslayout.Occupant{Kind: natsgrant.KindDaemon, User: "service"}] = grant
+		}, RuleCatchupDaemonPublish, "", true},
 		{"planned-static-user-names-no-consumer", containment, func(_ *testing.T, in *Input) {
 			in.Grants[plannedStatic] = natsgrant.Permissions{Publish: []string{notificationsCreate}}
 		}, RuleFiveTokenCreate, notificationsCreate, false},

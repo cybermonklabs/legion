@@ -95,12 +95,12 @@ The [bounds of 64 MiB and 16 MiB](#what-a-session-follows) count only the messag
 
 ## The two logins
 
-The program holds two connections, and [a third one](#two-sets-of-nats-servers) where two sets of NATS servers hold the stores.
+The program holds two connections, and [four](#two-sets-of-nats-servers) where two sets of NATS servers hold the stores.
 All present the same token, and the user name says which grant each asks for (`natsgrant/catchup.go`).
 
 | User | What it does | What it may do |
 | --- | --- | --- |
-| `catchup-answer` | Takes the heartbeats, the calls and the requests of the move tool, and answers, also with the texts of the mail and of stored messages. Asks the server when its own connection ends, and another replica for [old mail](#old-mail) | Nothing on any store |
+| `catchup-answer` | Takes the heartbeats, the calls and the requests of the move tool and of the Legion daemons, and answers, also with the texts of the mail and of stored messages. Asks the server when its own connection ends, and another replica for [old mail](#old-mail) | Nothing on any store |
 | `catchup-store` | Writes and removes presences, keeps the service's own record, reads and writes the stores of the mail, and makes, pulls from and deletes the twelve readers `catchup-topic-1` to `catchup-topic-12` of the log | Answer nobody |
 
 So an answer can never become a write: the server refuses it.
@@ -151,10 +151,13 @@ The stores can stand on two sets of NATS servers, each a cluster of its own.
 | `envoy_transfers` | Every heartbeat and every call, with its answer |
 | The CI events, `ENVOY_CI_COPIES`, and the readers that `read` makes | |
 
-`catchup-answer` signs in on the mail's servers alone, so a session needs no other address.
+`catchup-answer` takes all that a session sends on the mail's servers alone, so a session needs no other address.
+It signs in on the log's servers too, for [the calls of a Legion daemon](#the-calls-of-a-legion-daemon) alone, since a daemon connects to those.
+The program's own lines call that sign-in `catchup-answer-log`.
+While the log's servers refuse it, no daemon gets an answer there, and all else goes on: `/readyz` does not name it.
 `catchup-store` signs in once on each set, with the same rights.
 `/readyz` and the program's own lines call its sign-in on the mail's servers `catchup-store-native`.
-Both sets have to let `catchup-store` in, and the mail's servers `catchup-answer` too.
+Both sets have to let both users in.
 
 A presence needs both sets, since the heartbeat comes in on the mail's servers and is stored on the log's.
 So does mail: a page goes by the state of the log and by the list of private projects, also where the copies themselves can be read.
@@ -388,6 +391,34 @@ The tool that moves a session back to the old path ends its list by `envoy.catch
 - An answer goes only to an address below `natsgrant.CatchupSessionMoveInbox`. For a request that names another one, or none, the service reads and stores nothing; it counts it as `no_reply_address` and logs it.
 - An answer comes within 10 seconds, also to a call that waits for its place, so the tool waits for 15. At most 1,024 calls and 2 MiB of them are held, and one more is `unavailable` at once. No answer counts as `unavailable`.
 - Update the auth service (`envoy-broker`) before this program and the tool: until then the hub refuses the service its subscription and the tool its request.
+
+## The calls of a Legion daemon
+
+A Legion daemon whose login names its projects asks about a session by two calls, on `envoy.catchup.v1.<call>.daemon.<token>`.
+`<token>` is the project's key in small letters, and the daemon's login can send for its own projects alone.
+`listenerwire/native/daemon_session.go` holds the forms.
+
+| Call | What it does |
+| --- | --- |
+| `session_state` | Says which processes of a session have a presence: the id, the revision and the time of each, and whether it has been silent for so long that it is gone |
+| `session_stop` | Removes the presence of one process that has ended. The daemon names the process, the revision that it has read and the time at which the process ended |
+
+| Answer | Call | When |
+| --- | --- | --- |
+| `here` | `session_state` | The log's last entry for the session is a list, the session's own end, or a handover to the session that replaced it |
+| `stopped` | `session_stop` | The presence is removed |
+| `absent` | `session_stop` | No presence of that process is there |
+| `kept` | `session_stop` | The presence stays: it has another revision, was stored after the named time, or belongs to another process |
+| `not_here` | Both | The log has no entry for the session, or the last one is the end by a move back to the old path. Or the daemon may not see the session |
+| `unavailable` | Both | The last entry or the presences cannot be read now, or, for a session of other projects, the list of private projects. After a stop, nobody knows whether the presence is removed |
+
+- A session is hidden from the daemon only where all projects of its rights are private and none of them is the daemon's own. The listener goes by the same rule. The daemon cannot tell a hidden session from one that is not there, since a word of its own would tell that a private session exists.
+- A read can name several processes, and a stop ends one of them. A new read helps only after `kept` for `newer_write`: the other two reasons say that what stands there is not the process that ended.
+- A missing process, or one that is gone, says that the session is away only where `absence_known` is `true`. Elsewhere the service was away itself.
+- Each answer goes to `_INBOX_envoy.daemon.<token>.catchup.<request_id>`, whatever address the request names. The daemon names that address as its reply all the same: the server says there that no replica listens.
+- An answer comes within 10 seconds, also to a call that waits for its place. At most 10 of these calls run at one time in each replica. At most 1,024 calls and 2 MiB of them are held, and one more is `unavailable` at once. No answer counts as `unavailable`.
+- They need none of the stores of the mail, so they also work where the service takes heartbeats alone.
+- Update the auth service (`envoy-broker`) before this program: until then the hub refuses the service these two subscriptions and the daemon its requests, and the heartbeats and all other calls go on.
 
 ## What one replica does for all sessions
 
@@ -640,6 +671,7 @@ That copy counts only if the look before found the same one: an agent that comes
 | `set`, `right`, `not_there` | `set_place` | The place is set back, it was not wrong, or the newest copy is missing and nothing is written |
 | `not_known_here` | `report`, `give_again`, `set_place` | No store of the new path knows the session |
 | `ended`, `counted`, `changed`, `later_stay` | `move_end` | [The answers to the move tool](#the-end-by-a-move) |
+| `here`, `stopped`, `absent`, `kept`, `not_here` | `session_state`, `session_stop` | [The answers to a Legion daemon](#the-calls-of-a-legion-daemon) |
 | `no_reply_address` | `report`, `give_again`, `set_place`, `move_end` | The call names no address of the operator's or of the move tool's, so there is no answer |
 | `unavailable` | All | Nothing could be decided, or it is not known whether it is stored. The session asks again |
 | `bad_request`, `no_request_id` | All | The form is wrong. Without a valid id there is no answer |

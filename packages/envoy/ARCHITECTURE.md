@@ -123,12 +123,14 @@ The six share one module, which pins their dependency versions, and one image; t
   The answer is no lock, and a clock that runs ahead makes its copy the newer one.
   For the operator it says how a session's mail stands (`report`), gives handled mail once more (`give_again`) and repairs a place that lies above every copy (`set_place`).
   For the tool that moves a session back to the old path it ends the session's list (`move_end`), and counts what of its mail stays on the new one.
+  It tells a Legion daemon which processes of a session have a presence (`session_state`), and removes the presence of one that has ended (`session_stop`).
+  Both go by the listener's rule for private projects (`internal/visible`).
   Several replicas share the heartbeats through one queue group.
   For 91 seconds after its start and after each loss of its connection, a replica takes every heartbeat instead, since the hub gives a connection that has died its share of the queue for up to 80 seconds.
   A connection from that queue that is lost while its login is being replaced counts as such a loss too.
   It uses two logins, so that the one that answers a session has no right on any store.
-  Its stores can stand on two sets of NATS servers, the log's and the mail's: it then answers on the mail's servers alone, and its storage login signs in once on each set.
-  It works out the address of each answer to a session from the request's subject and `request_id`, and never uses one that it is given: between two accounts nobody can see where that leads.
+  Its stores can stand on two sets of NATS servers, the log's and the mail's: it then answers the sessions on the mail's servers alone and the Legion daemons on the log's alone, and each of its logins signs in once on each set.
+  It works out the address of each answer to a session or a Legion daemon from the request's subject and `request_id`, and never uses one that it is given: between two accounts nobody can see where that leads.
   Only the operator and the move tool name an address themselves.
   The service answers the operator there alone where the address lies below `natsgrant.CatchupOperatorInbox`, and the move tool where it lies below `natsgrant.CatchupSessionMoveInbox`; for any other one it reads and stores nothing.
   It keeps a record of itself beside the presences, since every reader of a missing presence relies on it.
@@ -190,7 +192,7 @@ The six share one module, which pins their dependency versions, and one image; t
   `internal/catchup/oldmail` (`backlog`, `chains`, `copies`, `lists`, `stores`) brings those copies from the servers.
   `internal/catchup/duties` (`lists`, `stores`) does what one replica at a time does for all sessions.
   `internal/catchup/search` (`stores`) looks through the log for the stored messages of a topic, page by page, and never says that it has looked further than it has.
-  `internal/catchup/calls` (`lists`, `topics`, `chains`, `copies`, `forms`, `search`, `stores`, `mailrules`, `listentry`) answers what a session, an operator or the move tool asks, and knows no subject of a call, no login and no metric.
+  `internal/catchup/calls` (`lists`, `topics`, `chains`, `copies`, `forms`, `search`, `stores`, `mailrules`, `listentry`) answers what a session, an operator or the move tool asks, says which sessions a Legion daemon may see, and knows no subject of a call, no login and no metric.
   The duties get two of its steps as functions, since both judge replaced sessions: the one through an open look, and the one through the names of a renewed list.
   `internal/catchup/stores` (`listentry`, `jsonobject`) reads and writes the stores of the session mail.
   `internal/catchup/listentry` (`jsonobject`) holds the form of a list's entry in the log, which fan-out reads too.
@@ -5562,8 +5564,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The verifier's rule `operator-import` refuses these two as well where they come from another account with JetStream.
   An account imports a service under its own name, and the render's check refuses a service import with a `to`.
 
-- The read service signs in with one token as `catchup-store`, whose grant reads and writes the stores, and as `catchup-answer`, whose grant answers the sessions, the operator and the move tool, so the login that answers holds no right on a store.
-  Where the stores stand on two sets of NATS servers, `catchup-store` signs in on both and `catchup-answer` only on the mail's.
+- The read service signs in with one token as `catchup-store`, whose grant reads and writes the stores, and as `catchup-answer`, whose grant answers the sessions, the operator, the move tool and the Legion daemons, so the login that answers holds no right on a store.
+  Where the stores stand on two sets of NATS servers, each signs in on both, and on the log's `catchup-answer` takes the calls of the Legion daemons alone.
+  A replica stays ready without that one sign-in, and no other call needs it.
   The login that answers, `catchup-answer`, needs a hub with one account or with the layout `native`.
   At the first hold and at the containment cut it stands in `SERVING`, which exports none of the addresses at which it answers the sessions, the operator and the move tool.
   At `native` it stands in `CLIENTS`, as the operator does, and its answers to the sessions cross as a service that `SESSION` offers.
@@ -5604,6 +5607,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It also refuses one that may hear such a call or send at the session's address for its answer, unless it is the login that answers the call.
   At each of the three steps it refuses every login of `CLIENTS` but the operator's that publishes on one of the operator's three calls of the read service.
   It also refuses every login there that publishes on `envoy.catchup.v1.move_end.tool.>`, by which the move tool ends the list of any session.
+  It lets only a daemon of named projects publish on `envoy.catchup.v1.session_state.daemon.*` and `envoy.catchup.v1.session_stop.daemon.*`, since a stop ends the record of an agent.
 
 - At the first hold and at the containment cut no static user changes one of fan-out's two stores or 24 readers, or takes a message from a reader.
   The verifier's rule `fanout-static-user` refuses each whose publish rules, less their denies, admit one of the calls of `natsgrant.FanoutCalls`.

@@ -13,6 +13,8 @@ const (
 	catchupReplyToken = "catchup"
 )
 
+var daemonSessionVerbs = []string{native.DaemonSessionReadVerb, native.DaemonSessionStopVerb}
+
 const (
 	// CatchupHeartbeats permits duplicate receipt during a replica's initial unqueued interval.
 	CatchupHeartbeats = native.CatchupPrefix + native.HeartbeatVerb + ".session.*.*"
@@ -38,6 +40,16 @@ const (
 // CatchupOperatorCalls are the subjects on which the operator asks the read service.
 func CatchupOperatorCalls() []string {
 	return []string{native.CatchupOperatorReportSubject, native.CatchupOperatorGiveAgainSubject, native.CatchupOperatorSetPlaceSubject}
+}
+
+// CatchupDaemonCalls are the subjects on which the Legion daemons ask the read service about a session, those of each
+// project on the last token.
+func CatchupDaemonCalls() []string {
+	calls := make([]string, len(daemonSessionVerbs))
+	for i, verb := range daemonSessionVerbs {
+		calls[i] = native.CatchupPrefix + verb + ".daemon.*"
+	}
+	return calls
 }
 
 // CatchupStore grants leader reads without store administration or reply publication, and of the one consumer that reads
@@ -76,8 +88,8 @@ func CatchupStore() Permissions {
 	})
 }
 
-// CatchupAnswer cannot publish into a store. It answers sessions, the operator and the move tool on their dedicated
-// prefixes alone, and its own replicas ask each other for old mail.
+// CatchupAnswer cannot publish into a store. It answers sessions, the operator, the move tool and the Legion daemons on
+// their dedicated prefixes alone, and its own replicas ask each other for old mail.
 // It holds LoginSubject because a session's mail goes out only while the service knows when this login ends.
 func CatchupAnswer() Permissions {
 	subscribe := []string{CatchupHeartbeats, CatchupHeartbeats + " " + CatchupQueue, CatchupOldMail}
@@ -88,8 +100,11 @@ func CatchupAnswer() Permissions {
 		subscribe = append(subscribe, call+" "+CatchupQueue)
 	}
 	subscribe = append(subscribe, CatchupMoveEnds+" "+CatchupQueue)
+	for _, call := range CatchupDaemonCalls() {
+		subscribe = append(subscribe, call+" "+CatchupQueue)
+	}
 	return built(Permissions{
-		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", CatchupOperatorInbox + ".>", CatchupSessionMoveInbox + ".>", LoginSubject, CatchupOldMail, CatchupAnswerInbox + ".>"},
+		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", CatchupOperatorInbox + ".>", CatchupSessionMoveInbox + ".>", native.DaemonInboxPrefix + "*." + catchupReplyToken + ".>", LoginSubject, CatchupOldMail, CatchupAnswerInbox + ".>"},
 		Subscribe: append(subscribe, CatchupAnswerInbox+".>"),
 	})
 }

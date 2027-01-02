@@ -64,14 +64,14 @@ func TestEachCallAndEachDutyReachesTheServersOfItsStreams(t *testing.T) {
 	h.requireHeardOnce(own[2].Seq, native.DeadLetterFormSession, native.DeadLetterReason{Kind: native.RefuseKindHostRefused})
 
 	r.clock.Advance(r.untilRenewal())
-	h.comes("all three logins to be renewed", r, func() bool { return r.closed() == 3 })
-	testwait.Until(t, "the answering login to stand where the mail is, and a storage login on each set", func() (held [2][2]int, settled bool) {
+	h.comes("all four logins to be renewed", r, func() bool { return r.closed() == 4 })
+	testwait.Until(t, "an answering login and a storage login to stand on each set", func() (held [2][2]int, settled bool) {
 		for i, on := range []*hub{h.log, h.hub} {
 			for j, user := range []string{natsgrant.KindCatchupAnswer, natsgrant.KindCatchupStore} {
 				held[i][j] = len(connectionsOf(t, on.store.Servers, user))
 			}
 		}
-		return held, held == [2][2]int{{0, 1}, {1, 1}}
+		return held, held == [2][2]int{{1, 1}, {1, 1}}
 	})
 	p.connects()
 	p.hidden[own[2].Seq] = true
@@ -344,7 +344,7 @@ func TestWhileTheStoresOfTheMailAreOutOfReachEachPresenceStands(t *testing.T) {
 	require.InDelta(t, w.r.clock.Now().Unix(), w.r.metric(t, "envoy_catchup_own_record_timestamp_seconds"), (2 * recordEvery).Seconds(), "the service's own record grows old")
 	w.r.comeBack(t)
 	letsIn()
-	w.comes("all three logins to be renewed", w.r, func() bool { return w.r.closed() == 3 })
+	w.comes("all four logins to be renewed", w.r, func() bool { return w.r.closed() == 4 })
 	w.isOwedAll()
 }
 

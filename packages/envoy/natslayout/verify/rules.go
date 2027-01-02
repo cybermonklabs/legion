@@ -51,6 +51,7 @@ var rules = []func(*judge){
 	catchupSessionPublish,
 	catchupOperatorPublish,
 	catchupMoveEndPublish,
+	catchupDaemonPublish,
 	catchupLiveExport,
 	fanoutCrossing,
 	fanoutStaticUser,
@@ -910,6 +911,23 @@ func catchupMoveEndPublish(j *judge) {
 			j.refuse(RuleCatchupMoveEndPublish, o.account, occupantName(o.Occupant), "it publishes %s>, by which only the move tool ends a session's list", native.CatchupMoveEndPrefix)
 		}
 	}
+}
+
+func catchupDaemonPublish(j *judge) {
+	for _, o := range j.placed(natslayout.ClientsAccount) {
+		for _, calls := range natsgrant.CatchupDaemonCalls() {
+			if publishes(o.grant, calls) && (o.Kind != natsgrant.KindDaemon || !namesProjects(o.grant, calls)) {
+				j.refuse(RuleCatchupDaemonPublish, o.account, occupantName(o.Occupant), "it publishes %s, on which only a daemon of named projects asks the read service", calls)
+			}
+		}
+	}
+}
+
+func namesProjects(grant natsgrant.Permissions, calls string) bool {
+	return !slices.ContainsFunc(grant.Publish, func(entry string) bool {
+		meet, ok := natsgrant.SubjectsMeet(entry, calls)
+		return ok && !literal(meet)
+	})
 }
 
 func catchupLiveExport(j *judge) {
