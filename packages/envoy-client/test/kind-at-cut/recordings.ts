@@ -181,7 +181,7 @@ function routeKey(method: string, route: string): string {
 }
 
 const ISSUE_READ = /^\/api\/v2(\/issues\/[^/]+)$/;
-const EVENT_LOG = /^\/api\/v2(\/(?:issues|artifacts)\/[^/]+\/events)$/;
+const EVENT_LOG = "/api/v2/events";
 
 function asEventPageV2(exchange: Exchange, url: URL): Exchange {
   const items = jsonBody<readonly unknown[]>(exchange);
@@ -197,7 +197,7 @@ function asEventPageV2(exchange: Exchange, url: URL): Exchange {
     route: `${url.pathname}${url.search}`,
     headers: absent.length === 0 ? kept : [...kept, DISPATCH_AS_OF_ABSENT_HEADER, absent.join(",")],
     body_base64: Buffer.from(
-      JSON.stringify({ items, total: items.length, limit, offset: 0 })
+      JSON.stringify({ items, total: null, limit, offset: 0, next: null })
     ).toString("base64"),
   };
 }
@@ -276,9 +276,10 @@ export function replay(
       return asIssueReadV2(lookup(method, `/api/v1${issueRead}?${query}`), url);
     }
     const key = routeKey(method, route);
-    const eventLog = EVENT_LOG.exec(url.pathname)?.[1];
-    if (eventLog !== undefined && !recorded.has(key)) {
-      return asEventPageV2(lookup(method, `/api/v1${eventLog}${url.search}`), url);
+    if (url.pathname === EVENT_LOG && !recorded.has(key)) {
+      const { issue, after_seq: after = "0", ...query } = Object.fromEntries(url.searchParams);
+      const members = new URLSearchParams({ after, ...query });
+      return asEventPageV2(lookup(method, `/api/v1/issues/${issue}/events?${members}`), url);
     }
     const exchange = recorded.get(key);
     if (exchange === undefined) {

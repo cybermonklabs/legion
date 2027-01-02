@@ -77,6 +77,7 @@ import { messageFor } from "../errors";
 import { renderSessionAnswersList } from "../session-answers";
 import { ToolInputError } from "../tool-input-errors";
 import { type ChecksBody, checksPageBody } from "./dispatch-command-surface-responses";
+import { eventLogOf, eventPage } from "./fake-event-log";
 import { fakeSearchPage } from "./fake-search-response";
 import { executeDispatchTool as executeTool, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
@@ -651,7 +652,7 @@ describe("executeDispatchTool", () => {
             advances_revision: 0,
           });
         }
-        if (pathname === "/api/v2/issues/DSP-42/events") return response(pageOf([]));
+        if (eventLogOf(url) === "DSP-42") return response(eventPage([]));
         return response({ error: "missing", code: "NOT_FOUND" }, 404);
       };
       const noAnswersRoute = async (url: RequestInfo | URL): Promise<Response> =>
@@ -3226,7 +3227,7 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       requests.push(target.pathname + target.search);
-      if (target.pathname !== "/api/v2/search-results")
+      if (target.pathname !== "/api/v2/search")
         throw new Error(`unexpected request: ${target.pathname}`);
       return response(fakeSearchPage(results, { took_ms: 12 }));
     };
@@ -3259,7 +3260,7 @@ describe("executeDispatchTool", () => {
       limit: 20,
     });
     expect(followedAsk(result.details)).toBeNull();
-    expect(requests).toEqual(["/api/v2/search-results?q=astrolabe"]);
+    expect(requests).toEqual(["/api/v2/search?q=astrolabe&limit=20"]);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -3273,15 +3274,16 @@ describe("executeDispatchTool", () => {
       href: `/issues/LEGION-2/comments/${id}`,
     });
     const requests: string[] = [];
+    const page = (first: number, count: number, next: string | null, took_ms: number) =>
+      fakeSearchPage(
+        Array.from({ length: count }, (_, at) => hit(`c-${first + at}`)),
+        { total: 250, reachable: 120, limit: count, offset: first - 1, took_ms, next }
+      );
     const answers = [
-      fakeSearchPage([hit("c-21"), hit("c-22")], {
-        total: 250,
-        reachable: 120,
-        limit: 2,
-        offset: 20,
-        took_ms: 9,
-      }),
-      fakeSearchPage([], { total: 250, reachable: 120, limit: 2, offset: 120, took_ms: 4 }),
+      page(1, 22, "/api/v2/search?q=astrolabe&limit=22&page_token=t22", 9),
+      page(1, 50, "/api/v2/search?q=astrolabe&limit=50&page_token=t50", 4),
+      page(51, 50, "/api/v2/search?q=astrolabe&limit=50&page_token=t100", 4),
+      page(101, 20, null, 4),
     ];
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
@@ -3302,8 +3304,8 @@ describe("executeDispatchTool", () => {
     const cut =
       "The pages reach only the best matches, 120 of the 250; narrow the query or name a project to reach the rest.";
 
-    const page = await search({ query: "astrolabe", limit: 2, offset: 20 });
-    expect(page.text).toBe(
+    const second = await search({ query: "astrolabe", limit: 2, offset: 20 });
+    expect(second.text).toBe(
       [
         '2 results for "astrolabe" (showing 21-22 of 250, 9 ms)',
         cut,
@@ -3320,8 +3322,10 @@ describe("executeDispatchTool", () => {
       ].join("\n")
     );
     expect(requests).toEqual([
-      "/api/v2/search-results?q=astrolabe&limit=2&offset=20",
-      "/api/v2/search-results?q=astrolabe&limit=2&offset=120",
+      "/api/v2/search?q=astrolabe&limit=22",
+      "/api/v2/search?q=astrolabe&limit=50",
+      "/api/v2/search?q=astrolabe&limit=50&page_token=t50",
+      "/api/v2/search?q=astrolabe&limit=22&page_token=t100",
     ]);
   });
 
@@ -3344,12 +3348,36 @@ describe("executeDispatchTool", () => {
       fetchImpl: fetchImpl as typeof fetch,
     });
 
-    expect(requests).toEqual(["/api/v2/search-results?q=astrolabe"]);
+    expect(requests).toEqual(["/api/v2/search?q=astrolabe&limit=20"]);
+  });
+
+  test.each([
+    [["message"], "kind=comment"],
+    [["comment", "message", "ask"], "kind=comment&kind=ask"],
+  ])("dispatch_search of the kinds %p asks for a message as a comment", async (kind, asked) => {
+    const requests: string[] = [];
+    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+      requests.push(new URL(String(url)).search);
+      return response(fakeSearchPage([]));
+    };
+
+    await executeDispatchTool({
+      tool: "dispatch_search",
+      args: { query: "astrolabe", kind },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+
+    expect(requests).toEqual([`?q=astrolabe&${asked}&limit=20`]);
   });
 
   test("dispatch_search refuses a later page from a Dispatch that predates paging", async () => {
     const fetchImpl = async (_url: RequestInfo | URL): Promise<Response> =>
-      response({ results: [], took_ms: 3 });
+      response({ items: [], next: null, took_ms: 3 });
 
     await expect(
       executeDispatchTool({
@@ -3375,13 +3403,7 @@ describe("executeDispatchTool", () => {
   test.each([
     ...notRun.map(
       ([code, refusal]) =>
-        [
-          "dispatch_search",
-          code,
-          "/api/v2/search-results?",
-          { query: "astrolabe" },
-          refusal,
-        ] as const
+        ["dispatch_search", code, "/api/v2/search?", { query: "astrolabe" }, refusal] as const
     ),
     ...notRun.map(
       ([code, refusal]) =>
@@ -3461,7 +3483,7 @@ describe("executeDispatchTool", () => {
       offset: 0,
       limit: 20,
     });
-    expect(requests).toEqual(["/api/v2/search-results?q=the"]);
+    expect(requests).toEqual(["/api/v2/search?q=the&limit=20"]);
   });
 
   test("dispatch_search rejects a one-character query before any request", async () => {
@@ -4533,7 +4555,7 @@ describe("executeDispatchTool", () => {
             advances_revision: 0,
           });
         }
-        if (target.pathname === "/api/v2/issues/DSP-1/events") return response(pageOf([]));
+        if (eventLogOf(target) === "DSP-1") return response(eventPage([]));
         if (target.pathname === "/api/v2/issues/DSP-1/reference-summary") {
           return response(EMPTY_SUMMARY);
         }
@@ -4629,7 +4651,7 @@ describe("executeDispatchTool", () => {
           advances_revision: 0,
         });
       }
-      if (target.pathname === "/api/v2/issues/DSP-1/events") return response(pageOf([]));
+      if (eventLogOf(target) === "DSP-1") return response(eventPage([]));
       if (target.pathname === "/api/v2/issues/DSP-1/reference-summary") {
         return response(EMPTY_SUMMARY);
       }
@@ -5234,7 +5256,7 @@ describe("executeDispatchTool", () => {
             ...searchParams.getAll("id").map((id) => ({ session_id: id, title: titles[id] }))
           );
         }
-        if (pathname === "/api/v2/issues/DSP-42/events") return response(pageOf([]));
+        if (eventLogOf(url) === "DSP-42") return response(eventPage([]));
         if (pathname === "/api/v2/issues/DSP-42/reference-summary") return response(EMPTY_SUMMARY);
         if (pathname === LINKS_PATH) {
           return linksResponse({ node: { kind: "issue", id: "DSP-42" }, edges: [] });
@@ -5367,7 +5389,7 @@ describe("executeDispatchTool", () => {
           }
           return response(coverage);
         }
-        if (pathname === "/api/v2/issues/DSP-7/events") return response(pageOf([]));
+        if (eventLogOf(url) === "DSP-7") return response(eventPage([]));
         if (pathname === "/api/v2/issues/DSP-7/reference-summary") return response(EMPTY_SUMMARY);
         if (pathname === LINKS_PATH) {
           return linksResponse({ node: { kind: "issue", id: "DSP-7" }, edges: [] });
@@ -6448,7 +6470,7 @@ describe("executeDispatchTool", () => {
             ...repo,
           });
         }
-        if (pathname === "/api/v2/issues/DSP-42/events") return response(pageOf([]));
+        if (eventLogOf(url) === "DSP-42") return response(eventPage([]));
         if (pathname === "/api/v2/issues/DSP-42/reference-summary") return response(EMPTY_SUMMARY);
         if (pathname === LINKS_PATH) {
           return linksResponse({ node: { kind: "issue", id: "DSP-42" }, edges: [] });
@@ -14336,7 +14358,7 @@ describe("executeDispatchTool", () => {
       if (target.pathname === "/api/v1/artifacts/artifact-43/text") {
         return response({ markdown: "# Plan\n\nFour.", version: 4 });
       }
-      if (target.pathname === "/api/v2/issues/DSP-42/events") return response(pageOf([]));
+      if (eventLogOf(target) === "DSP-42") return response(eventPage([]));
       if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
       if (target.pathname === "/api/v2/issues/DSP-42/reference-summary") {
         return response(EMPTY_SUMMARY);
@@ -14759,7 +14781,7 @@ describe("executeDispatchTool", () => {
         if (pathname === "/api/v1/artifacts/artifact-42/versions/4") {
           return answer({ markdown: "# Spec", number: 4 });
         }
-        if (pathname === "/api/v2/issues/DSP-42/events") return answer(pageOf(events));
+        if (eventLogOf(url) === "DSP-42") return answer(eventPage(events));
         if (pathname === "/api/v2/artifacts/artifact-42/reviews") {
           return answer(
             pageOf(
@@ -16378,7 +16400,7 @@ describe("executeDispatchTool", () => {
         return response({ markdown: "# Runbook", version: 1 });
       if (request.pathname.endsWith("/edits"))
         return response({ applied: 1, version: { number: 2 } });
-      if (request.pathname.endsWith("/events")) return response([]);
+      if (request.pathname === "/api/v2/events") return response(eventPage([]));
       if (request.pathname === LINKS_PATH) return response(emptyGraph("artifact"));
       if (request.pathname.endsWith("/references"))
         return response({ outgoing: [], referenced_by: [] });
@@ -21311,7 +21333,7 @@ describe("executeDispatchTool", () => {
             advances_revision: 0,
           });
         }
-        if (target.pathname === `/api/v2/issues/${key}/events`) return response(pageOf([]));
+        if (eventLogOf(target) === key) return response(eventPage([]));
         if (target.pathname === `/api/v2/issues/${key}/reference-summary`) {
           return response({ links: split(answer.links), linked_from: split(answer.linked_from) });
         }
@@ -22076,9 +22098,9 @@ describe("executeDispatchTool", () => {
           last_seq: 3,
         });
       }
-      if (target.pathname === "/api/v2/issues/DSP-42/events") {
+      if (eventLogOf(target) === "DSP-42") {
         return response(
-          pageOf([
+          eventPage([
             {
               seq: 3,
               type: "ask.opened",
@@ -22161,7 +22183,7 @@ describe("executeDispatchTool", () => {
           advances_revision: 12,
         });
       }
-      if (target.pathname === "/api/v2/issues/DSP-42/events") return response(pageOf([]));
+      if (eventLogOf(target) === "DSP-42") return response(eventPage([]));
       if (target.pathname === "/api/v2/issues/DSP-42/reference-summary") {
         return response({
           ...EMPTY_SUMMARY,
@@ -22310,7 +22332,7 @@ describe("executeDispatchTool", () => {
           advances_revision: 0,
         });
       }
-      if (pathname === "/api/v2/issues/DSP-42/events") return response(pageOf([]));
+      if (eventLogOf(url) === "DSP-42") return response(eventPage([]));
       if (pathname === "/api/v2/issues/DSP-42/reference-summary" || pathname === LINKS_PATH) {
         return new Response(JSON.stringify({ error: "missing", code: "NOT_FOUND" }), {
           status: 404,
@@ -22590,7 +22612,7 @@ describe("executeDispatchTool", () => {
             advances_revision: 0,
           });
         }
-        if (target.pathname === "/api/v2/issues/DSP-42/events") return response(pageOf([]));
+        if (eventLogOf(target) === "DSP-42") return response(eventPage([]));
         if (target.pathname === summaryPath || target.pathname === pagePath) {
           referenceReads.push(`${target.pathname}${target.search}`);
           return (
@@ -23361,7 +23383,7 @@ describe("executeDispatchTool", () => {
             advances_revision: 0,
           });
         }
-        if (pathname === "/api/v2/issues/DSP-42/events") return response(pageOf([]));
+        if (eventLogOf(url) === "DSP-42") return response(eventPage([]));
         return new Response(JSON.stringify({ error: "missing", code: "NOT_FOUND" }), {
           status: 404,
           headers: { "Content-Type": "application/json" },
@@ -23408,7 +23430,7 @@ describe("executeDispatchTool", () => {
           advances_revision: 0,
         });
       }
-      if (pathname === "/api/v2/issues/DSP-42/events") return response(pageOf([]));
+      if (eventLogOf(url) === "DSP-42") return response(eventPage([]));
       if (pathname === "/api/v2/issues/DSP-42/reference-summary" || pathname === LINKS_PATH) {
         return gatewayPage(404, "Not Found");
       }
@@ -23481,7 +23503,7 @@ describe("executeDispatchTool", () => {
           headers: { "Content-Type": "application/json" },
         });
       }
-      if (target.pathname === "/api/v2/issues/DSP-42/events") {
+      if (eventLogOf(target) === "DSP-42") {
         return new Response(JSON.stringify({ error: "event read failed", code: "EVENTS_FAILED" }), {
           status: 500,
           headers: { "Content-Type": "application/json" },
@@ -23541,9 +23563,9 @@ describe("executeDispatchTool", () => {
           last_seq: 1,
         });
       }
-      if (target.pathname === "/api/v2/issues/DSP-42/events") {
+      if (eventLogOf(target) === "DSP-42") {
         return response(
-          pageOf([
+          eventPage([
             {
               seq: 1,
               type: "issue.created",
@@ -23612,9 +23634,9 @@ describe("executeDispatchTool", () => {
           last_seq: 3,
         });
       }
-      if (target.pathname === "/api/v2/issues/DSP-42/events") {
+      if (eventLogOf(target) === "DSP-42") {
         return response(
-          pageOf([
+          eventPage([
             closed(1, {
               disposition: "cancelled",
               request_id: "3f9d1c52-8a4e-4b7a-9f0e-2d6c1b5a7e93",
@@ -23671,9 +23693,9 @@ describe("executeDispatchTool", () => {
             last_seq: 1,
           });
         }
-        if (target.pathname === "/api/v2/issues/DSP-42/events") {
+        if (eventLogOf(target) === "DSP-42") {
           return response(
-            pageOf([
+            eventPage([
               {
                 seq: 1,
                 type: "issue.created",
@@ -23747,9 +23769,9 @@ describe("executeDispatchTool", () => {
           last_seq: 8,
         });
       }
-      if (target.pathname === "/api/v2/issues/DSP-42/events") {
+      if (eventLogOf(target) === "DSP-42") {
         return response(
-          pageOf([
+          eventPage([
             {
               seq: 2,
               type: "comment.created",
@@ -23938,9 +23960,9 @@ describe("executeDispatchTool", () => {
             last_seq: 3,
           });
         }
-        if (target.pathname === `/api/v2/issues/${key}/events`) {
+        if (eventLogOf(target) === key) {
           return response(
-            pageOf(
+            eventPage(
               [
                 retained,
                 {
@@ -24001,9 +24023,9 @@ describe("executeDispatchTool", () => {
           last_seq: 6,
         });
       }
-      if (target.pathname === "/api/v2/issues/DSP-42/events") {
+      if (eventLogOf(target) === "DSP-42") {
         return response(
-          pageOf([
+          eventPage([
             {
               seq: 2,
               type: "artifact.approved",
@@ -24130,9 +24152,9 @@ describe("executeDispatchTool", () => {
           last_seq: 4,
         });
       }
-      if (target.pathname === "/api/v2/issues/DSP-42/events") {
+      if (eventLogOf(target) === "DSP-42") {
         return response(
-          pageOf([
+          eventPage([
             {
               seq: 2,
               type: "message.created",
@@ -24214,9 +24236,9 @@ describe("executeDispatchTool", () => {
           last_seq: 3,
         });
       }
-      if (target.pathname === "/api/v2/issues/DSP-42/events") {
+      if (eventLogOf(target) === "DSP-42") {
         return response(
-          pageOf([
+          eventPage([
             {
               seq: 2,
               type: "ask.opened",
@@ -24278,11 +24300,11 @@ describe("executeDispatchTool", () => {
           last_seq: 4,
         });
       }
-      if (target.pathname === "/api/v2/issues/DSP-42/events") {
+      if (eventLogOf(target) === "DSP-42") {
         const messageMark = { deleted_at: "2026-09-10T00:00:00Z", deleted_by: alice };
         const commentMark = { deleted_at: "2026-09-11T00:00:00Z", deleted_by: s1 };
         return response(
-          pageOf([
+          eventPage([
             {
               seq: 1,
               type: "message.created",
@@ -24360,7 +24382,7 @@ describe("executeDispatchTool", () => {
           last_seq: 0,
         });
       }
-      if (target.pathname === "/api/v2/issues/DSP-42/events") return response(pageOf([]));
+      if (eventLogOf(target) === "DSP-42") return response(eventPage([]));
       throw new Error(`unexpected request: ${target.pathname}`);
     };
 
@@ -24376,7 +24398,7 @@ describe("executeDispatchTool", () => {
     });
 
     expect(result.text).toBe("Key: DSP-42\nEvents:\n- none");
-    expect(requested).toEqual(["/api/v2/issues/DSP-42", "/api/v2/issues/DSP-42/events"]);
+    expect(requested).toEqual(["/api/v2/issues/DSP-42", "/api/v2/events"]);
   });
 
   test("reads an issue from its URL on the public dashboard", async () => {
@@ -24395,7 +24417,7 @@ describe("executeDispatchTool", () => {
           last_seq: 0,
         });
       }
-      if (target.pathname === "/api/v2/issues/DSP-42/events") return response(pageOf([]));
+      if (eventLogOf(target) === "DSP-42") return response(eventPage([]));
       throw new Error(`unexpected request: ${target.pathname}`);
     };
 
@@ -24418,7 +24440,7 @@ describe("executeDispatchTool", () => {
       expect(result.text).toBe("Key: DSP-42\nEvents:\n- none");
       expect(requested).toEqual([
         "http://dispatch.test/api/v2/issues/DSP-42",
-        "http://dispatch.test/api/v2/issues/DSP-42/events",
+        "http://dispatch.test/api/v2/events",
       ]);
     }
   });
@@ -24723,7 +24745,7 @@ describe("executeDispatchTool", () => {
           last_seq: 0,
         });
       }
-      if (target.pathname === "/api/v2/issues/DSP-42/events") return response(pageOf([]));
+      if (eventLogOf(target) === "DSP-42") return response(eventPage([]));
       throw new Error(`unexpected request: ${target.pathname}`);
     };
 

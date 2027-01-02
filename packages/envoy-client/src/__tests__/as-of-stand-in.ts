@@ -32,6 +32,7 @@ import {
   issueReadBody,
   issueResultsBody,
 } from "./dispatch-command-surface-responses";
+import { eventPage } from "./fake-event-log";
 import { fakeSearchPage } from "./fake-search-response";
 import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
@@ -52,9 +53,7 @@ export type RouteKind = "answers" | "no history" | "caller now";
 const ANSWERS_ROUTES = [
   "/api/v2/issues/{key}",
   "/api/v2/issues",
-  "/api/v2/issues/{key}/events",
-  "/api/v2/artifacts/{id}/events",
-  "/api/v1/events/log",
+  "/api/v2/events",
   "/api/v1/issues/{key}/comments",
   "/api/v1/artifacts/{id}/comments",
   "/api/v1/comments/{id}",
@@ -77,7 +76,7 @@ const ANSWERS_ROUTES = [
   "/api/v1/issues/{key}/artifacts/{slug}/blocks",
   "/api/v1/projects/{key}/artifacts/{slug}/blocks",
   "/api/v1/issues/{key}/results",
-  "/api/v2/search-results",
+  "/api/v2/search",
   "/api/v1/agents/{session_id}/answers",
   "/api/v1/asks/open",
   "/api/v2/me/inbox",
@@ -647,10 +646,11 @@ function answerFor(
       return issueListing(when);
     case "GET /api/v2/issues/{key}":
       return params["key"] === ISSUE ? issueRead(when, partsAskedIn(query)) : undefined;
-    case "GET /api/v2/issues/{key}/events": {
-      const after = Number(query.get("after") ?? 0);
-      const items = EVENTS.filter((event) => event.seq > after);
-      return { body: { items, total: items.length, limit: 200, offset: 0 } };
+    case "GET /api/v2/events": {
+      const after = Number(query.get("after_seq") ?? 0);
+      return query.get("issue") === ISSUE
+        ? { body: eventPage(EVENTS.filter((event) => event.seq > after)) }
+        : undefined;
     }
     case "GET /api/v1/issues/{key}/comments":
       return { body: [] };
@@ -664,7 +664,7 @@ function answerFor(
       return results(when);
     case "GET /api/v2/issues/{key}/checks":
       return { body: checksPageBody(issueResultsBody()) };
-    case "GET /api/v2/search-results":
+    case "GET /api/v2/search":
       return searchResults(when);
     case "GET /api/v1/agents/{session_id}/answers":
       return answers(when);

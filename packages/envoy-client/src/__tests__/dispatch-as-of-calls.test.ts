@@ -30,6 +30,7 @@ import {
   messageBody,
   versionBody,
 } from "./dispatch-command-surface-responses";
+import { eventPage } from "./fake-event-log";
 import { fakeSearchPage } from "./fake-search-response";
 import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
@@ -314,7 +315,7 @@ const TABLE: readonly TableRow[] = [
     ],
   },
   {
-    routes: ["GET /api/v2/issues/{key}/events"],
+    routes: ["GET /api/v2/events"],
     kind: "answers",
     calledBy: [
       "read: an issue a session claims and routes",
@@ -323,8 +324,6 @@ const TABLE: readonly TableRow[] = [
     ],
     calledAtACutBy: ["doc-read: --version"],
   },
-  { routes: ["GET /api/v2/artifacts/{id}/events"], kind: "answers" },
-  { routes: ["GET /api/v1/events/log"], kind: "answers" },
   {
     routes: ["GET /api/v1/issues/{key}/comments"],
     kind: "answers",
@@ -509,7 +508,7 @@ const TABLE: readonly TableRow[] = [
     calledAtThePresentBy: ["results: an issue named owner/repo#n"],
   },
   {
-    routes: ["GET /api/v2/search-results"],
+    routes: ["GET /api/v2/search"],
     kind: "answers",
     calledBy: ["search: a query"],
   },
@@ -768,16 +767,11 @@ function answerFor(
       );
     case "GET /api/v2/issues/{key}":
       return answer(params["key"] === ISSUE ? issueRead(query) : undefined);
-    case "GET /api/v2/issues/{key}/events": {
-      const after = Number(query.get("after") ?? 0);
+    case "GET /api/v2/events": {
+      const after = Number(query.get("after_seq") ?? 0);
       const limit = Number(query.get("limit") ?? 200);
       const above = EVENTS.filter((event) => event.seq > after);
-      return Response.json({
-        items: above.slice(0, limit),
-        total: above.length,
-        limit,
-        offset: 0,
-      });
+      return answer(query.get("issue") === ISSUE ? eventPage(above.slice(0, limit)) : undefined);
     }
     case "GET /api/v1/issues/{key}/comments":
       return Response.json(ISSUE_COMMENTS);
@@ -879,7 +873,7 @@ function answerFor(
       return Response.json(issueResultsBody());
     case "GET /api/v2/issues/{key}/checks":
       return Response.json(checksPageBody(issueResultsBody()));
-    case "GET /api/v2/search-results":
+    case "GET /api/v2/search":
       return Response.json(fakeSearchPage([]));
     case "GET /api/v1/agents/{session_id}/answers":
       return Response.json({ session_id: params["session_id"], since: AT, total: 0, items: [] });

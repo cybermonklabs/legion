@@ -43,6 +43,7 @@ import {
   DispatchWriteUnsettledError,
   writeOutcomeUnknown,
 } from "../dispatch-http";
+import { eventPage } from "./fake-event-log";
 import { fakeSearchPage } from "./fake-search-response";
 
 interface RecordedRequest {
@@ -435,23 +436,35 @@ describe("DispatchClient", () => {
     rank: 1,
     href: "/issues/LEGION-2/spec?q=astrolabe",
   };
-  const secondPage = { total: 1, reachable: 1, limit: 5, offset: 10, took_ms: 12 };
+  const addresses = (requests: readonly { readonly url: RequestInfo | URL }[]) =>
+    requests.map(({ url }) => {
+      const { pathname, search } = new URL(String(url));
+      return pathname + search;
+    });
+  const hits = (first: number, count: number) =>
+    Array.from({ length: count }, (_, at) => ({ ...foundDocument, id: `artifact-${first + at}` }));
+  const counted = { total: 250, reachable: 120, limit: 20, offset: 0, took_ms: 12 };
+  const next = (token: string) => `/api/v2/search?q=astrolabe&limit=50&page_token=${token}`;
+  const searching = (...answers: readonly Response[]) => {
+    const { fetchImpl, requests } = fakeFetch([...answers]);
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+    return { client, requests };
+  };
 
-  test("a search reads search-results, and its items are the results", async () => {
+  test("a later page that ends within one answer is one search, and the answer keeps its place", async () => {
     const page = {
-      ...fakeSearchPage([foundDocument], secondPage),
+      ...fakeSearchPage(hits(1, 15), { ...counted, next: next("t15") }),
       total_capped: true,
       degraded: "meaning_timeout",
       rerank_fallback: "failed" as const,
       query: { operators: ["or"], broadened: true, words_left_out: 2 },
       search_id: "search-1",
     };
-    const { fetchImpl, requests } = fakeFetch([jsonResponse(page)]);
-    const client = new DispatchClient(
-      "http://dispatch.test",
-      bearerCredential("secret"),
-      fetchImpl
-    );
+    const { client, requests } = searching(jsonResponse(page));
 
     const found = await client.search("astrolabe sextant", {
       project: "LEGION",
@@ -460,86 +473,113 @@ describe("DispatchClient", () => {
       kind: ["document", "ask"],
     });
 
-    const { items, ...answer } = page;
-    expect<unknown>(found).toEqual({ ...answer, results: items });
-    expect(requests).toHaveLength(1);
-    expect(new URL(requests[0]?.url).pathname + new URL(requests[0]?.url).search).toBe(
-      "/api/v2/search-results?q=astrolabe+sextant&project=LEGION&limit=5&offset=10&kind=document&kind=ask"
-    );
+    const { items, next: _, ...answer } = page;
+    expect<unknown>(found).toEqual({
+      ...answer,
+      offset: 10,
+      limit: 5,
+      results: items?.slice(10),
+    });
+    expect(addresses(requests)).toEqual([
+      "/api/v2/search?q=astrolabe+sextant&project=LEGION&kind=document&kind=ask&limit=15",
+    ]);
     expect(requests[0]?.init).toMatchObject({
       method: "GET",
       headers: { Authorization: "Bearer secret", Accept: "application/json" },
     });
   });
 
-  test("a search with a blank project names no project", async () => {
+  test("a later page beyond one answer follows the server's pages to its place", async () => {
+    const { client, requests } = searching(
+      jsonResponse(fakeSearchPage(hits(1, 50), { ...counted, next: next("t50") })),
+      jsonResponse(fakeSearchPage(hits(51, 15), { ...counted, offset: 50, next: next("t65") }))
+    );
+
+    const found = await client.search("astrolabe", { limit: 5, offset: 60 });
+
+    expect(found).toMatchObject({ total: 250, reachable: 120, offset: 60, limit: 5 });
+    expect(found.results?.map(({ id }) => id)).toEqual(hits(61, 5).map(({ id }) => id));
+    expect(addresses(requests)).toEqual([
+      "/api/v2/search?q=astrolabe&limit=50",
+      "/api/v2/search?q=astrolabe&limit=15&page_token=t50",
+    ]);
+  });
+
+  test("a page above the last hit is empty and keeps the count", async () => {
+    const { client, requests } = searching(
+      jsonResponse(fakeSearchPage(hits(1, 3), { ...counted, total: 3, reachable: 3 }))
+    );
+
+    expect(await client.search("astrolabe", { offset: 40 })).toMatchObject({
+      total: 3,
+      reachable: 3,
+      offset: 40,
+      limit: 20,
+      results: [],
+    });
+    expect(addresses(requests)).toEqual(["/api/v2/search?q=astrolabe&limit=50"]);
+  });
+
+  test("a blank project is no project", async () => {
     for (const project of ["", "   "]) {
-      const { fetchImpl, requests } = fakeFetch([jsonResponse(fakeSearchPage([]))]);
-      const client = new DispatchClient(
-        "http://dispatch.test",
-        bearerCredential("secret"),
-        fetchImpl
-      );
+      const { client, requests } = searching(jsonResponse(fakeSearchPage([])));
       await client.search("astrolabe", { project });
-      expect(requests.map(({ url }) => new URL(url).pathname + new URL(url).search)).toEqual([
-        "/api/v2/search-results?q=astrolabe",
-      ]);
+      expect(addresses(requests)).toEqual(["/api/v2/search?q=astrolabe&limit=20"]);
     }
   });
 
-  test("a search at a past time asks the same address with the time", async () => {
-    const page = fakeSearchPage([foundDocument], secondPage);
-    const answered = jsonResponse(page);
-    answered.headers.set(DISPATCH_AS_OF_HEADER, "2026-11-10T12:00:00.000000Z");
-    const { fetchImpl, requests } = fakeFetch([answered]);
-    const client = new DispatchClient(
-      "http://dispatch.test",
-      bearerCredential("secret"),
-      fetchImpl
+  test("a search of the past asks the same address with its time on each page", async () => {
+    const at = (body: unknown) => {
+      const answered = jsonResponse(body);
+      answered.headers.set(DISPATCH_AS_OF_HEADER, "2026-11-10T12:00:00.000000Z");
+      return answered;
+    };
+    const { client, requests } = searching(
+      at(
+        fakeSearchPage(hits(1, 50), {
+          ...counted,
+          next: `${next("t50")}&as_of=2026-11-10T12%3A00%3A00Z`,
+        })
+      ),
+      at(fakeSearchPage(hits(51, 10), { ...counted, offset: 50 }))
     );
 
     const found = await client.search(
       "astrolabe",
-      { project: "LEGION" },
+      { project: "LEGION", limit: 10, offset: 50 },
       { asOf: "2026-11-10T12:00:00Z" }
     );
 
-    const { items, ...answer } = page;
-    expect<unknown>(found).toEqual({ ...answer, results: items });
-    expect(requests.map(({ url }) => new URL(url).pathname + new URL(url).search)).toEqual([
-      "/api/v2/search-results?q=astrolabe&project=LEGION&as_of=2026-11-10T12%3A00%3A00Z",
+    expect(found.results?.map(({ id }) => id)).toEqual(hits(51, 10).map(({ id }) => id));
+    expect(addresses(requests)).toEqual([
+      "/api/v2/search?q=astrolabe&project=LEGION&limit=50&as_of=2026-11-10T12%3A00%3A00Z",
+      "/api/v2/search?q=astrolabe&project=LEGION&limit=10&page_token=t50&as_of=2026-11-10T12%3A00%3A00Z",
     ]);
   });
 
-  test("the event log of an issue or a document is a page, now and at a past time", async () => {
+  test("the event log of an issue or a document is one address, now and at a past time", async () => {
     const events = [{ id: 7, seq: 5, type: "issue.updated", payload: {} }];
     const reads = [
       [
-        "/issues/DSP-1/events",
+        "issue=DSP-1",
         (client: DispatchClient, read?: AsOfRead) => client.getIssueEvents("DSP-1", 4, 10, read),
       ],
       [
-        "/artifacts/artifact-1/events",
+        "artifact=artifact-1",
         (client: DispatchClient, read?: AsOfRead) =>
           client.getArtifactEvents("artifact-1", 4, 10, read),
       ],
     ] as const;
-    for (const [path, read] of reads) {
-      const page = { items: events, total: 1, limit: 10, offset: 0 };
-      const past = jsonResponse(page);
+    for (const [filter, read] of reads) {
+      const past = jsonResponse(eventPage(events));
       past.headers.set(DISPATCH_AS_OF_HEADER, "2026-11-10T12:00:00.000000Z");
-      const { fetchImpl, requests } = fakeFetch([jsonResponse(page), past]);
-      const client = new DispatchClient(
-        "http://dispatch.test",
-        bearerCredential("secret"),
-        fetchImpl
-      );
+      const { client, requests } = searching(jsonResponse(eventPage(events)), past);
 
       expect<unknown>(await read(client)).toEqual(events);
       expect<unknown>(await read(client, { asOf: "2026-11-10T12:00:00Z" })).toEqual(events);
-      expect(requests.map(({ url }) => new URL(url).pathname + new URL(url).search)).toEqual([
-        `/api/v2${path}?after=4&limit=10`,
-        `/api/v2${path}?after=4&limit=10&as_of=2026-11-10T12%3A00%3A00Z`,
+      expect(addresses(requests)).toEqual([
+        `/api/v2/events?${filter}&after_seq=4&limit=10`,
+        `/api/v2/events?${filter}&after_seq=4&limit=10&as_of=2026-11-10T12%3A00%3A00Z`,
       ]);
     }
   });
@@ -733,7 +773,7 @@ describe("DispatchClient", () => {
       "/api/v1/artifacts/artifact-1/comments",
       "/api/v2/artifacts/artifact-1/comments",
       "/api/v2/artifacts/artifact-1/comments",
-      "/api/v2/artifacts/artifact-1/events?after=0&limit=200",
+      "/api/v2/events?artifact=artifact-1&after_seq=0&limit=200",
       "/api/v2/references?to=dispatch%3A%2F%2FCORE-1%2Fask%2Fask-1&limit=200",
       "/api/v2/references?from=dispatch%3A%2F%2FCORE%2Fartifact%2Frunbook-md&kind=mentions%2Cattached_to&limit=200",
       "/api/v2/references?to=dispatch%3A%2F%2FCORE-1&limit=200",
@@ -1056,7 +1096,7 @@ describe("DispatchClient", () => {
     ).toEqual([
       "/api/v2/issues",
       "/api/v2/issues/DSP-1?exclude=artifacts",
-      "/api/v2/issues/DSP-1/events?after=4&limit=10",
+      "/api/v2/events?issue=DSP-1&after_seq=4&limit=10",
       "/api/v2/issues/DSP-1/asks",
       "/api/v2/issues/DSP-1/comments",
       "/api/v2/issues/DSP-1/comments",
@@ -1069,7 +1109,7 @@ describe("DispatchClient", () => {
       "/api/v1/asks/ask-1",
       "/api/v1/issues/DSP-1/comments",
       "/api/v2/issues/DSP-1?exclude=artifacts",
-      "/api/v2/issues/DSP-1/events?after=0&limit=10",
+      "/api/v2/events?issue=DSP-1&after_seq=0&limit=10",
     ]);
     expect(requests.map((request) => request.init.method)).toEqual([
       "POST",
@@ -1996,7 +2036,7 @@ describe("DispatchClient", () => {
     ).toEqual([
       "/api/v2/issues?ref=owner%2Frepo%2342",
       "/api/v2/issues/DSP-42?exclude=artifacts",
-      "/api/v2/issues/DSP-42/events?after=0&limit=10",
+      "/api/v2/events?issue=DSP-42&after_seq=0&limit=10",
     ]);
   });
 
@@ -2021,8 +2061,8 @@ describe("DispatchClient", () => {
     ).rejects.toThrow();
     expect(stuck.requests.map((request) => new URL(request.url).search)).toEqual([
       "?exclude=artifacts",
-      "?after=0&limit=200",
-      "?after=200&limit=200",
+      "?issue=DSP-1&after_seq=0&limit=200",
+      "?issue=DSP-1&after_seq=200&limit=200",
     ]);
 
     const last = fakeFetch([jsonResponse({ key: "DSP-1", last_seq: 50 }), page(1, 10)]);
@@ -2036,7 +2076,7 @@ describe("DispatchClient", () => {
     );
     expect(last.requests.map((request) => new URL(request.url).search)).toEqual([
       "?exclude=artifacts",
-      "?after=40&limit=10",
+      "?issue=DSP-1&after_seq=40&limit=10",
     ]);
   });
   test("maps comment reply-chain reads to the API", async () => {

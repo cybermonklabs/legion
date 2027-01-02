@@ -210,13 +210,14 @@ describe("ask census", () => {
       const url = new URL(String(input));
       requests.push(`${url.pathname}${url.search}`);
       expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer token");
-      const after = Number(url.searchParams.get("after"));
+      const after = Number(url.searchParams.get("after_seq"));
       const above = events.filter((event) => event.seq > after);
       return Response.json({
         items: above.slice(0, 200),
-        total: above.length,
+        total: null,
         limit: 200,
         offset: 0,
+        next: above.length > 200 ? "/api/v2/events?issue=LEGION-470&after_seq=200&limit=200" : null,
       });
     };
 
@@ -230,8 +231,8 @@ describe("ask census", () => {
     );
 
     expect(requests).toEqual([
-      "/api/v2/issues/LEGION-470/events?after=0&limit=200",
-      "/api/v2/issues/LEGION-470/events?after=200&limit=200",
+      "/api/v2/events?issue=LEGION-470&after_seq=0&limit=200",
+      "/api/v2/events?issue=LEGION-470&after_seq=200&limit=200",
     ]);
     expect(summarizeApprovalRounds(fetched, [])).toEqual([
       {
@@ -400,7 +401,7 @@ describe("ask census", () => {
         read.push(pathname);
         if (pathname.endsWith("/asks")) return Response.json([approvalAsk(1, 1)]);
         if (pathname.endsWith("/events")) {
-          return Response.json({ items: [], total: 0, limit: 200, offset: 0 });
+          return Response.json({ items: [], total: null, next: null });
         }
         return new Response("not found", { status: 404 });
       },

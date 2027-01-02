@@ -23,6 +23,7 @@ import { resetAdviceMemory } from "../dispatch-execute";
 import { DispatchClient } from "../dispatch-http";
 import { sessionDispatchSettings, sessionSettings } from "../session-settings";
 import { brokerStandIns } from "./broker-stand-ins";
+import { eventPage } from "./fake-event-log";
 import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const { servers, tempDir, stubBroker } = brokerStandIns("dispatch-token-files");
@@ -91,7 +92,7 @@ const READS: Readonly<Record<string, unknown>> = {
   "/api/v1/issues/DSP-1": issue,
   "/api/v2/issues/DSP-1": issue,
   "/api/v2/me": WHOAMI_NO_CUT,
-  "/api/v2/issues/DSP-1/events": { items: [], total: 0, limit: 10, offset: 0 },
+  "/api/v2/events": eventPage([]),
   "/api/v2/issues/DSP-1/coverage": {
     issue: "DSP-1",
     spec_artifact_id: null,

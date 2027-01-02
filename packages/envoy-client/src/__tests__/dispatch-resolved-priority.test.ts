@@ -4,6 +4,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { pageOf } from "../../test/page-answer";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
+import { eventPage } from "./fake-event-log";
 import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const makeDirectory = temporaryDirectories("dispatch-resolved-priority");
@@ -178,13 +179,11 @@ const server = Bun.serve({
     if (pathname === "/api/v2/issues") {
       return Response.json(pageOf(LISTED.map(summaryRow), url));
     }
+    if (pathname === "/api/v2/events") return Response.json(eventPage([]));
     const issue = pathname.match(/^\/api\/(v[12])\/issues\/(ACME-\d+)(\/[a-z]+)?$/);
     if (issue !== null && issue[2] !== undefined && issue[2] in ISSUES) {
       const [, version, key = "", part = ""] = issue;
       if (version === "v2" && part === "") return Response.json(issueBody(key));
-      if (version === "v2" && part === "/events") {
-        return Response.json({ items: [], total: 0, limit: 10, offset: 0 });
-      }
       if (part === "/coverage") return Response.json({ gaps: [] });
     }
     if (pathname === "/api/v2/references") {

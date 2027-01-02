@@ -43,6 +43,7 @@ import {
   UUID,
   versionBody,
 } from "./dispatch-command-surface-responses";
+import { eventPage } from "./fake-event-log";
 import { fakeSearchPage } from "./fake-search-response";
 import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
@@ -153,7 +154,9 @@ function answerFor(
       return response({ id: "priority", title: "A priority" }, 201);
     case "GET /api/v2/priorities":
       return response(prioritiesBody());
-    case "GET /api/v2/search-results":
+    case "GET /api/v2/events":
+      return response(eventPage([]));
+    case "GET /api/v2/search":
       return response(fakeSearchPage([]));
     case "GET /api/v2/me":
       return response({ ...WHOAMI_NO_CUT, session: SESSION });
@@ -373,7 +376,6 @@ function answerFor(
         legion_managed_status: false,
       });
     }
-    if (segments[1] === "v2" && rest === "events") return page();
     if (rest === "asks" && query.has("dry_run")) return response({ id: UUID, outcome: "passed" });
     if (rest === "asks" && method === "POST") return response(askBody(), 201);
     if (rest === "asks") return response([]);
@@ -476,7 +478,6 @@ function answerFor(
         201
       );
     }
-    if (segments[1] === "v2" && rest === "events") return page();
     if (rest === "comments" || rest === "asks") return response([]);
   }
   if (segments[2] === "asks" && segments.length >= 4) {

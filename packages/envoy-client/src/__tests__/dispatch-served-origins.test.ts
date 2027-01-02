@@ -6,6 +6,7 @@ import type { WhoamiOriginsFn } from "../dispatch-commands/context";
 import type { ExecFn } from "../dispatch-cwd";
 import { executeDispatchTool } from "../dispatch-execute";
 import { ToolInputError } from "../tool-input-errors";
+import { eventLogOf, eventPage } from "./fake-event-log";
 import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const CANONICAL = "https://a.example.test";
@@ -160,8 +161,7 @@ describe("dispatch read over HTTP with served and former address links (R10)", (
             last_seq: 0,
           });
         }
-        if (target.pathname === "/api/v2/issues/CORE-42/events")
-          return jsonResponse({ items: [], total: 0, limit: 10, offset: 0 });
+        if (eventLogOf(target) === "CORE-42") return jsonResponse(eventPage([]));
         throw new Error(`unexpected request: ${target.origin}${target.pathname}`);
       };
       const config = {
@@ -185,7 +185,7 @@ describe("dispatch read over HTTP with served and former address links (R10)", (
         expect(requested).toEqual([
           `${configured}/api/v2/me`,
           `${configured}/api/v2/issues/CORE-42`,
-          `${configured}/api/v2/issues/CORE-42/events`,
+          `${configured}/api/v2/events`,
         ]);
       }
 

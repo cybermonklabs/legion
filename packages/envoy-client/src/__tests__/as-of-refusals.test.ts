@@ -116,14 +116,14 @@ describe("a refusal of a read at a cut is printed in words", () => {
 
   test("a search of a server older than as_of on its route says that, and that nothing was read", async () => {
     const said =
-      'this route does not declare the query key "as_of"; it declares author, from, keywords_only, kind, limit, number_project, offset, project, q, session, status, to';
+      'this route does not declare the query key "as_of"; it declares author, from, keywords_only, kind, limit, number_project, page_token, project, q, session, status, to';
     const run = await standIn.run([...READ_FORMS.search, "--as-of", CUT], {
       refuseAtCut: () =>
         Response.json({ code: "QUERY_KEY_UNKNOWN", error: said, key: "as_of" }, { status: 400 }),
     });
     expect(run.code, output(run)).toBe(1);
     expect(output(run)).toMatch(
-      /^QUERY_KEY_UNKNOWN: GET \S*\/api\/v2\/search-results\S* cannot be read as of 2026-11-10T12:00:00Z yet: this Dispatch server is older than as_of on that route, and it read nothing\. Try again after Dispatch is updated\. Dispatch said: /u
+      /^QUERY_KEY_UNKNOWN: GET \S*\/api\/v2\/search\S* cannot be read as of 2026-11-10T12:00:00Z yet: this Dispatch server is older than as_of on that route, and it read nothing\. Try again after Dispatch is updated\. Dispatch said: /u
     );
     expect(output(run)).toContain(said);
     expect(run.calls.filter((call) => call.route !== "GET /api/v2/me")).toHaveLength(1);

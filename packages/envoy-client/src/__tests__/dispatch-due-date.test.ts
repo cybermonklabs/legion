@@ -5,6 +5,7 @@ import { keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
+import { eventPage } from "./fake-event-log";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const makeDirectory = temporaryDirectories("dispatch-due-date");
@@ -103,6 +104,7 @@ function stubDispatch(reads: boolean, writes = reads) {
       if (pathname === "/api/v2/references") {
         return Response.json({ node: { kind: "issue", id: "ACME-1" }, items: [], total: 0 });
       }
+      if (pathname === "/api/v2/events") return Response.json(eventPage([]));
       const [, version, key, part] =
         pathname.match(/^\/api\/(v[12])\/issues\/(ACME-\d+)(\/[a-z]+)?$/) ?? [];
       const issue = key === undefined ? undefined : issues.get(key);
@@ -129,7 +131,6 @@ function stubDispatch(reads: boolean, writes = reads) {
         issues.set(stored.key, stored);
         return Response.json(answered(writes, routeAnswer("PATCH /api/v2/issues/{key}", stored)));
       }
-      if (part === "/events") return Response.json({ items: [], total: 0, limit: 10, offset: 0 });
       if (part === "/coverage") return Response.json({ gaps: [] });
       return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
     }),

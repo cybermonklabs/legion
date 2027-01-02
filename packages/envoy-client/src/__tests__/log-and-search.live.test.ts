@@ -127,6 +127,7 @@ describe.skipIf(!dispatchStackEnabled)("event logs and searches read from a real
         [1, 3],
         [last - 1, 10],
         [last, 10],
+        [last + 1, 10],
       ] as const) {
         const events = await read(after, limit);
         expect<unknown>(events.map(asInV1), `${path} after ${after}`).toEqual(
@@ -134,9 +135,7 @@ describe.skipIf(!dispatchStackEnabled)("event logs and searches read from a real
         );
       }
     }
-    expect(new Set(asked)).toEqual(
-      new Set([`/api/v2/issues/${issue.key}/events`, `/api/v2/artifacts/${document}/events`])
-    );
+    expect(new Set(asked)).toEqual(new Set(["/api/v2/events"]));
   });
 
   test("each search answers what the v1 route answers, and each refusal says the same", async () => {
@@ -167,7 +166,7 @@ describe.skipIf(!dispatchStackEnabled)("event logs and searches read from a real
       const v1 = await asMachine<SearchResponse>("GET", addressOf(query, options));
       expect<unknown>({ ...found, ...measured }, query).toEqual({ ...v1, ...measured });
     }
-    expect(new Set(asked)).toEqual(new Set(["/api/v2/search-results"]));
+    expect(new Set(asked)).toEqual(new Set(["/api/v2/search"]));
 
     const refusalOf = (read: Promise<unknown>) =>
       read.then(
@@ -262,12 +261,6 @@ describe.skipIf(!dispatchStackEnabled)("event logs and searches read from a real
       );
       expect<unknown>({ ...then, ...measured }, query).toEqual({ ...v1, ...measured });
     }
-    expect(new Set(asked)).toEqual(
-      new Set([
-        `/api/v2/issues/${issue.key}/events`,
-        `/api/v2/artifacts/${artifact.id}/events`,
-        "/api/v2/search-results",
-      ])
-    );
+    expect(new Set(asked)).toEqual(new Set(["/api/v2/events", "/api/v2/search"]));
   });
 });

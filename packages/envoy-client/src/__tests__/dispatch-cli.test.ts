@@ -59,6 +59,7 @@ import { forgetShownPictures } from "../dispatch-picture-tools";
 import { formatDispatchWarning } from "../dispatch-warning";
 import { type DeviceOf, envoyConfigPath, readEnvoyConfig } from "../envoy-config";
 import { shellQuote } from "../shell-quote";
+import { eventLogOf, eventPage } from "./fake-event-log";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 interface Recorded {
@@ -502,8 +503,8 @@ const server = Bun.serve({
     if (pathname === "/api/v2/issues/DSP-6" && request.method === "GET") {
       return Response.json(beforeDueDatesIssue);
     }
-    if (pathname === "/api/v2/issues/DSP-3/events" || pathname === "/api/v2/issues/DSP-6/events") {
-      return Response.json({ items: [], total: 0, limit: 10, offset: 0 });
+    if (eventLogOf(request.url) === "DSP-3" || eventLogOf(request.url) === "DSP-6") {
+      return Response.json(eventPage([]));
     }
     if (pathname === "/api/v2/issues/DSP-4" && request.method === "GET") {
       return Response.json({
@@ -515,9 +516,9 @@ const server = Bun.serve({
         resolved_repo: null,
       });
     }
-    if (pathname === "/api/v2/issues/DSP-4/events") {
+    if (eventLogOf(request.url) === "DSP-4") {
       eventLog.queries.push(search);
-      const after = Number(searchParams.get("after"));
+      const after = Number(searchParams.get("after_seq"));
       const limit = Number(searchParams.get("limit"));
       const through = Math.min(after + limit, eventLog.served);
       const seqs = Array.from(
@@ -534,9 +535,10 @@ const server = Bun.serve({
           payload: { body: `Event ${seq}` },
           created_at: "2026-10-25T00:00:00Z",
         })),
-        total: eventLog.served - after,
+        total: null,
         limit,
         offset: 0,
+        next: null,
       });
     }
     if (pathname === "/api/v2/references") {
@@ -668,9 +670,9 @@ const server = Bun.serve({
         offset: 0,
       });
     }
-    if (pathname === "/api/v2/search-results" && request.method === "GET") {
+    if (pathname === "/api/v2/search" && request.method === "GET") {
       searchQueries.push(search);
-      return Response.json(routeAnswer("GET /api/v2/search-results", {}, 200));
+      return Response.json(routeAnswer("GET /api/v2/search", {}, 200));
     }
     return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
   }),
@@ -3218,7 +3220,7 @@ describe("the dispatch CLI", () => {
     test("--events 25 on an issue whose last_seq is 40 asks for the events after 15 through 40 and prints 25", async () => {
       const { code, stdout } = await run(["read", "--issue", "DSP-4", "--events", "25"], omp);
       expect(code, stdout).toBe(0);
-      expect(eventLog.queries).toEqual(["?after=15&limit=25"]);
+      expect(eventLog.queries).toEqual(["?issue=DSP-4&after_seq=15&limit=25"]);
       const events = listed(stdout);
       expect(events).toHaveLength(25);
       expect(events[0]).toStartWith("- #16 message.created · human h · ");
@@ -3228,7 +3230,7 @@ describe("the dispatch CLI", () => {
     test("without either flag the read lists the last 10, as before", async () => {
       const { code, stdout } = await run(["read", "--issue", "DSP-4"], omp);
       expect(code, stdout).toBe(0);
-      expect(eventLog.queries).toEqual(["?after=30&limit=10"]);
+      expect(eventLog.queries).toEqual(["?issue=DSP-4&after_seq=30&limit=10"]);
       expect(listed(stdout).map((line) => line.split(" ")[1])).toEqual(
         Array.from({ length: 10 }, (_, index) => `#${31 + index}`)
       );
@@ -3239,9 +3241,9 @@ describe("the dispatch CLI", () => {
       const all = await run(["read", "--issue", "DSP-4", "--all-events"], omp);
       expect(all.code, all.stdout).toBe(0);
       expect(eventLog.queries).toEqual([
-        "?after=0&limit=200",
-        "?after=200&limit=200",
-        "?after=400&limit=50",
+        "?issue=DSP-4&after_seq=0&limit=200",
+        "?issue=DSP-4&after_seq=200&limit=200",
+        "?issue=DSP-4&after_seq=400&limit=50",
       ]);
       expect(listed(all.stdout).map((line) => line.split(" ")[1])).toEqual(
         Array.from({ length: 450 }, (_, index) => `#${index + 1}`)
@@ -3250,7 +3252,10 @@ describe("the dispatch CLI", () => {
       eventLog.queries.length = 0;
       const last = await run(["read", "--issue", "DSP-4", "--events", "250"], omp);
       expect(last.code, last.stdout).toBe(0);
-      expect(eventLog.queries).toEqual(["?after=200&limit=200", "?after=400&limit=50"]);
+      expect(eventLog.queries).toEqual([
+        "?issue=DSP-4&after_seq=200&limit=200",
+        "?issue=DSP-4&after_seq=400&limit=50",
+      ]);
       const events = listed(last.stdout);
       expect(events).toHaveLength(250);
       expect(events[0]).toStartWith("- #201 ");
@@ -3260,7 +3265,7 @@ describe("the dispatch CLI", () => {
     test("an --events count past the issue's history lists every event through the captured last_seq", async () => {
       const { code, stdout } = await run(["read", "--issue", "DSP-4", "--events", "500"], omp);
       expect(code, stdout).toBe(0);
-      expect(eventLog.queries).toEqual(["?after=0&limit=40"]);
+      expect(eventLog.queries).toEqual(["?issue=DSP-4&after_seq=0&limit=40"]);
       expect(listed(stdout)).toHaveLength(40);
     });
 
@@ -3276,9 +3281,9 @@ describe("the dispatch CLI", () => {
       const oversized = await run(["read", "--issue", "DSP-4", "--events", "500"], omp);
       expect(oversized.code, oversized.stdout).toBe(0);
       expect(eventLog.queries).toEqual([
-        "?after=15&limit=25",
-        "?after=0&limit=40",
-        "?after=0&limit=40",
+        "?issue=DSP-4&after_seq=15&limit=25",
+        "?issue=DSP-4&after_seq=0&limit=40",
+        "?issue=DSP-4&after_seq=0&limit=40",
       ]);
       expect(listed(oversized.stdout)).toHaveLength(40);
       expect(listed(oversized.stdout).at(-1)).toStartWith("- #40 ");
@@ -3296,7 +3301,7 @@ describe("the dispatch CLI", () => {
       const argv = ["read", "--issue", "DSP-4", "--events", "25", "--no-all-events"];
       const { code, stdout } = await run(argv, omp);
       expect(code, stdout).toBe(0);
-      expect(eventLog.queries).toEqual(["?after=15&limit=25"]);
+      expect(eventLog.queries).toEqual(["?issue=DSP-4&after_seq=15&limit=25"]);
     });
 
     test("the issue's ref and its log read the same count", async () => {
@@ -3307,13 +3312,13 @@ describe("the dispatch CLI", () => {
         eventLog.queries.length = 0;
         const { code, stdout } = await run(["read", ...argv], omp);
         expect(code, stdout).toBe(0);
-        expect(eventLog.queries, argv.join(" ")).toEqual(["?after=15&limit=25"]);
+        expect(eventLog.queries, argv.join(" ")).toEqual(["?issue=DSP-4&after_seq=15&limit=25"]);
         expect(listed(stdout), argv.join(" ")).toHaveLength(25);
       }
       eventLog.queries.length = 0;
       const log = await run(["read", "--ref", "dispatch://DSP-4/log", "--all-events"], omp);
       expect(log.code, log.stdout).toBe(0);
-      expect(eventLog.queries).toEqual(["?after=0&limit=40"]);
+      expect(eventLog.queries).toEqual(["?issue=DSP-4&after_seq=0&limit=40"]);
       expect(listed(log.stdout)).toHaveLength(40);
     });
 
@@ -3755,7 +3760,7 @@ describe("the dispatch CLI", () => {
     const every = await run(["search", "--query", "broker token"], omp);
     expect({ code: every.code, searched: searchQueries }).toEqual({
       code: 0,
-      searched: ["?q=broker+token"],
+      searched: ["?q=broker+token&limit=20"],
     });
   });
 

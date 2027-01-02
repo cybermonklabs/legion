@@ -1,5 +1,5 @@
 import { SEARCH_BROADENED_NOTICE } from "../dispatch-api-constants";
-import { SEARCH_KINDS, SEARCH_QUERY_MAX } from "../dispatch-tools-constants";
+import { SEARCH_KIND_ARGUMENTS, SEARCH_KINDS, SEARCH_QUERY_MAX } from "../dispatch-tools-constants";
 import {
   asOfArgument,
   type DispatchToolSpec,
@@ -55,8 +55,10 @@ export function dispatch_search() {
         ),
       project: z.string().describe("Optional project key to search within.").optional(),
       kind: z
-        .array(z.enum(SEARCH_KINDS), { min: 1, max: SEARCH_KINDS.length })
-        .describe(`Kinds to search, any of ${SEARCH_KINDS.join(", ")}; every kind when absent.`)
+        .array(z.enum(SEARCH_KIND_ARGUMENTS), { min: 1, max: SEARCH_KIND_ARGUMENTS.length })
+        .describe(
+          `Kinds to search, any of ${SEARCH_KINDS.join(", ")}; every kind when absent. A message is a comment, so message searches comments.`
+        )
         .optional(),
       limit: z
         .number({ int: true, min: 1, max: 50 })

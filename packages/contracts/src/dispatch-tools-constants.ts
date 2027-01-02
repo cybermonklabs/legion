@@ -1,5 +1,4 @@
 import type { GraphNode } from "./dispatch-api.generated";
-import { SEARCH_RESULT_KINDS } from "./dispatch-api-constants";
 import type { paths } from "./dispatch-api-v2.generated";
 import { goTrimSpace } from "./go-blank";
 
@@ -26,10 +25,18 @@ export const PRIORITY_SCHEDULING =
   "A holder's resolved priority decides which cap counts it and which gateway class it gets. ";
 
 type SearchKindParameter = NonNullable<
-  NonNullable<paths["/api/v2/search-results"]["get"]["parameters"]["query"]>["kind"]
+  NonNullable<paths["/api/v2/search"]["get"]["parameters"]["query"]>["kind"]
 >[number];
 
-export const SEARCH_KINDS = SEARCH_RESULT_KINDS satisfies readonly SearchKindParameter[];
+export const SEARCH_KINDS = [
+  "issue",
+  "document",
+  "comment",
+  "ask",
+] as const satisfies readonly SearchKindParameter[];
+
+/** What a caller may name as a kind: a message is a comment, and is asked for as one. */
+export const SEARCH_KIND_ARGUMENTS = [...SEARCH_KINDS, "message"] as const;
 
 export const SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS = 250;
 export const SEARCH_OWN_WINDOW_COMMENT_WINDOWS = 50;

@@ -197,6 +197,16 @@ const recording: CapturedRead[] = [
   capturedAnswer("/api/v1/comments/cmt-1", { comment, replies: [] }),
   capturedAnswer("/api/v1/issues/DEMO-1/messages", [{ message, replies: [] }]),
   capturedAnswer("/api/v1/issues/DEMO-1/events", [event(1), event(2), event(3)]),
+  capturedAnswer("/api/v1/search/results?q=stale", {
+    results: [],
+    total: 0,
+    reachable: 0,
+    limit: 20,
+    offset: 0,
+    took_ms: 1,
+    query: { operators: [], broadened: false },
+    filters: { project: "DEMO" },
+  }),
   capturedAnswer("/api/v1/issues/DEMO-1/handoffs", [handoff(2), handoff(1)]),
   ...[1, 2].map((version) =>
     capturedAnswer(`/api/v1/handoffs/hnd-${version}`, {
@@ -316,6 +326,31 @@ const READS: readonly (readonly [v2: string, v1: string, answer: unknown])[] = [
     "/api/v2/issues/DEMO-1/events",
     "/api/v1/issues/DEMO-1/events",
     page([event(1), event(2), event(3)], 200),
+  ],
+  ...(
+    [
+      ["", [event(1), event(2), event(3)], 200, null],
+      ["&after_seq=1&limit=1", [event(2)], 1, "&after_seq=2&limit=1"],
+      ["&after_seq=9&limit=10", [], 10, null],
+    ] as const
+  ).map(
+    ([query, items, limit, next]) =>
+      [
+        `/api/v2/events?issue=DEMO-1${query}`,
+        "/api/v1/issues/DEMO-1/events",
+        {
+          items,
+          total: null,
+          limit,
+          offset: 0,
+          next: next === null ? null : `/api/v2/events?issue=DEMO-1${next}`,
+        },
+      ] as const
+  ),
+  [
+    "/api/v2/search?q=stale",
+    "/api/v1/search/results?q=stale",
+    { items: [], total: 0, reachable: 0, offset: 0, next: null, filters: { project: ["DEMO"] } },
   ],
   [
     "/api/v2/issues/DEMO-1/handoffs?include=body",
@@ -1560,6 +1595,9 @@ test("the /api/v1 reads a case stages for a /api/v2 read are enough to answer it
     `${issueAt}/comments`,
     `${issueAt}/decisions?include=open_questions`,
     `${issueAt}/asks?state=resolved`,
+    "/api/v2/events?issue=DEMO-1",
+    "/api/v2/events?issue=DEMO-1&after_seq=1&limit=10",
+    "/api/v2/events?issue=DEMO-1&sort=-id",
     `${issueAt}/events`,
     `${issueAt}/events?after=1&sort=-seq`,
     `${issueAt}/events?after=1&before=3`,

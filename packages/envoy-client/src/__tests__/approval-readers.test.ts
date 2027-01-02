@@ -49,7 +49,7 @@ describe("the client's reads of approval answers", () => {
         offset: 0,
       });
       expect<unknown>(await client.getIssueEvents("READER-1", 0, 50)).toEqual(answer);
-      expect(requests()).toEqual(["GET /api/v2/issues/READER-1/events?after=0&limit=50"]);
+      expect(requests()).toEqual(["GET /api/v2/events?issue=READER-1&after_seq=0&limit=50"]);
     }
   });
 });

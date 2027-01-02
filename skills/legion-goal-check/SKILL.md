@@ -112,8 +112,8 @@ The council studies the plan Legion runs, not a draft.
    Write it in RFC 3339 to the second, such as `2026-12-24T16:41:37Z`.
    For an issue that another issue blocks, the start time is when Dispatch last added the blocker to the blocked issue's `blocked_by`:
 
-   - Read the blocked issue's events with `dispatch api --path '/api/v2/issues/<KEY>/events?limit=200'`.
-     `items` holds them oldest first, at most 200 at a time; while you hold fewer than `total`, read the next page with `&offset=<events held>`.
+   - Read the blocked issue's events with `dispatch api --path '/api/v2/events?issue=<KEY>&limit=200'`.
+     `items` holds them oldest first, at most 200 at a time; while `next` is not null, read the next page at the address in `next`.
 
    - Keep only the `issue.created`, `issue.updated` and `issue.closed` events, and drop each `issue.updated` or `issue.closed` whose `payload.changed` is present and does not list `blocked_by`.
      Each event you keep holds in `payload.blocked_by` the issue's blockers after that event.
