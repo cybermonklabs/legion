@@ -613,6 +613,22 @@ type HeldPort struct {
 func HoldPort(t testing.TB) *HeldPort {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	return held(t, listener, err)
+}
+
+// HoldPortAgain holds the port that a process of the test served on until it stopped.
+func HoldPortAgain(t testing.TB, port int) *HeldPort {
+	t.Helper()
+	var listener net.Listener
+	testwait.Until(t, "the port "+strconv.Itoa(port)+" to be free", func() (err error, free bool) {
+		listener, err = net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+		return err, err == nil
+	})
+	return held(t, listener, nil)
+}
+
+func held(t testing.TB, listener net.Listener, err error) *HeldPort {
+	t.Helper()
 	if err != nil {
 		t.Fatalf("hold a loopback port: %v", err)
 	}
