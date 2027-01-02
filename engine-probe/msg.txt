@@ -1,0 +1,15 @@
+feat(dispatch): the server's image holds V8, behind DISPATCH_EDITOR_CODE
+
+Dispatch's server is to read and write Markdown with the document editor's
+own code, which needs a JavaScript engine in the server's process. This adds
+V8 (github.com/tommie/v8go) to envoy-dispatch alone: Zig, which Bazel
+already uses, compiles and links it in the image's build stage, and the Go
+tag editorengine chooses the build. Every other program and every build
+without the tag holds a stub.
+
+DISPATCH_EDITOR_CODE, off when unset, starts the engine with the server. A
+server with `on` whose build holds no V8, or whose engine does not start,
+refuses to start and says why.
+
+Omp-Session: 01a2d461-22d4-76b6-ab2f-92780523505d
+Legion-Role: implementer

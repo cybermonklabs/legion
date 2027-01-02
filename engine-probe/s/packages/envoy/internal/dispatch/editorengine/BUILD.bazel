@@ -32,8 +32,8 @@ go_test(
     name = "editorengine_test",
     size = "small",
     srcs = [
+        "engine_test.go",
         "start_test.go",
-        "stub_test.go",
     ],
     embed = [":editorengine"],
     shards = 1,  # keep

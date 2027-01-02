@@ -1,6 +1,6 @@
 set -euo pipefail
 root=$PWD; A=$(uname -m); nproc; go version; bun --version
-T=$(mktemp -d /work/engine.XXXX)
+T=$(mktemp -d /work/tmp/engine.XXXX)
 case $A in x86_64) S=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a;; aarch64) S=a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795;; esac
 (curl -fsSL --retry 3 -o "$T/zig.tar.xz" "https://ziglang.org/download/0.17.1/zig-$A-linux-0.17.1.tar.xz"
 echo "$S  $T/zig.tar.xz" | sha256sum -c -

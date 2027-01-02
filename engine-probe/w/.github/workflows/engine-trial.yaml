@@ -47,8 +47,10 @@ jobs:
           settings=(-e DATABASE_URL=postgres://127.0.0.1:1/none -e DISPATCH_AGENT_TOKEN=trial -e DISPATCH_SIGNIN_ISSUER=https://issuer.example/pool -e DISPATCH_SIGNIN_CLIENT_ID=trial -e DISPATCH_SIGNIN_CLIENT_SECRET=trial -e DISPATCH_SIGNIN_GROUP=trial)
           for value in on off wrong; do
             echo "== DISPATCH_EDITOR_CODE=$value"
-            timeout 60 docker run --rm --cpus 3 --memory 8g "${settings[@]}" -e DISPATCH_EDITOR_CODE=$value --entrypoint envoy-dispatch engine-trial 2>&1 | head -12 || true
+            timeout 60 docker run --rm -e GOMAXPROCS=9 --memory 24g "${settings[@]}" -e DISPATCH_EDITOR_CODE=$value --entrypoint envoy-dispatch engine-trial 2>&1 | head -12 || true
           done
+      - if: success() || failure()
+        run: bash .github/engine-trial-image.sh
   bazel:
     strategy:
       fail-fast: false
@@ -67,9 +69,18 @@ jobs:
       - if: success() || failure()
         run: |
           bazel build //packages/envoy/cmd/dispatch:dispatch_editor
-          ls -lL bazel-bin/packages/envoy/cmd/dispatch/dispatch_editor_/dispatch_editor
+          server=$(bazel info execution_root)/$(bazel cquery --output=files //packages/envoy/cmd/dispatch:dispatch_editor 2>/dev/null)
+          ls -lL "$server"
           export DATABASE_URL=postgres://127.0.0.1:1/none DISPATCH_AGENT_TOKEN=trial DISPATCH_SIGNIN_ISSUER=https://issuer.example/pool DISPATCH_SIGNIN_CLIENT_ID=trial DISPATCH_SIGNIN_CLIENT_SECRET=trial DISPATCH_SIGNIN_GROUP=trial
-          DISPATCH_EDITOR_CODE=on timeout 60 bazel-bin/packages/envoy/cmd/dispatch/dispatch_editor_/dispatch_editor 2>&1 | head -12
+          DISPATCH_EDITOR_CODE=on timeout 60 "$server" 2>&1 | head -12
+  guards:
+    name: The guards and the server's tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/setup-bazel
       - if: success() || failure()
         run: |
           bazel cquery 'somepath(//packages/envoy/checks/dead-code:unused_test, @com_github_tommie_v8go//:v8go)' || true

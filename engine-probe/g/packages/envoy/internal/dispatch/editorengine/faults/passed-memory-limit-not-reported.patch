@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/editorengine/instance.go
++++ b/packages/envoy/internal/dispatch/editorengine/instance.go
+@@ -96,7 +96,7 @@
+ 	answer, err := work()
+ 	var ready *v8.Value
+ 	if err == nil {
+-		ready, err = inst.ready.Call(inst.host)
++		ready, err = v8.NewValue(inst.iso, true)
+ 	}
+ 	if stopped := watch.stop(); stopped != nil {
+ 		return "", stopped
