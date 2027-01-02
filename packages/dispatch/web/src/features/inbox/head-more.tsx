@@ -176,7 +176,7 @@ export function AskMoreMenu({
       </span>
       <span
         aria-label="Reference copy status"
-        // biome-ignore lint/plugin/literal-style: the head's lasting notes keep the card's own layer (z-30); main's dialogs (DeclineControl, ComposeDialog, ShortcutHelp) stand at z-40 and z-50, so --layer-popup (400) would draw this note over them
+        // biome-ignore lint/plugin/literal-style: the head's lasting notes keep the card's own layer (z-30); the issue's Details and Contents still open at z-40 and z-50, so --layer-popup (400) would draw this note over them
         className={`absolute top-full right-0 z-30 mt-1 rounded-md border px-2 py-1 text-xs whitespace-nowrap empty:hidden ${pageHairBorder} ${pagePaperBg}`}
         data-ask-copy-status=""
         role="status"
