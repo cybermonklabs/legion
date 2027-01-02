@@ -1,4 +1,4 @@
-import type { GraphEdge } from "../../web/src/api/types";
+import type { GraphEdge } from "@legion/contracts";
 import { issueProject } from "../../web/src/lib/issue-key";
 import {
   devSignInCookie,

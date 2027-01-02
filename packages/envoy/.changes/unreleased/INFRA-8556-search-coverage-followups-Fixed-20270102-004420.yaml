@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  `GET /api/v2/search-coverage` describes who gets the report: a caller that may read every project and is no limited member, as a shared, job or account-entry token is while every project is public. The gate run of `scripts/search-measure` gives that reason when Dispatch refuses the coverage, and its README no longer says that a restricted member can read it. The request role may not execute `search_upkeep_issue_classes`; no request calls it.
+time: 2027-01-02T00:44:20Z
+custom:
+  Issue: INFRA-8556
