@@ -1,0 +1,388 @@
+// Package docupload reads the text that an upload gives a document. It hands a doctext.Codec only
+// the parts that differ from the stored text, and the whole text where the parts cannot answer.
+package docupload
+
+import (
+	"context"
+	"slices"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/textparts"
+)
+
+// Reading is what an upload makes of a stored document.
+type Reading struct {
+	// Changes replace blocks of the stored document, in order. They are empty where Whole is set,
+	// and where the upload changes nothing. A change whose blocks hold a typed block without an id
+	// has no Written: its caller gives the ids, and then writes those blocks.
+	Changes []doctext.Change
+	// Whole is the reading of the whole text, where the parts could not answer.
+	Whole *doctext.Reading
+	// Why says what asked for the whole text.
+	Why string
+}
+
+const (
+	wholeUnplaced = "a stored block has no place in the stored text"
+	wholePart     = "a changed part does not read as it does in the document"
+)
+
+// Read answers what text makes of the stored document. An error means that codec gave no answer.
+func Read(ctx context.Context, codec doctext.Codec, stored *pmdoc.RenderedDocument, text string) (Reading, error) {
+	text = strings.TrimPrefix(pmdoc.LineFeeds(text), "\ufeff")
+	r := reader{codec: codec, stored: stored, notes: pmdoc.FootnoteDefinitionLabels(stored.Tree)}
+	top, ok := r.document()
+	if !ok {
+		return r.whole(ctx, text, wholeUnplaced)
+	}
+	parts, why := textparts.Changed(top.text, top.places, text)
+	if why != "" {
+		return r.whole(ctx, text, why)
+	}
+	stretches := top.stretches(parts, text, nil)
+	for _, s := range stretches {
+		r.cut(s)
+	}
+	for {
+		var unread []*stretch
+		for _, s := range stretches {
+			unread = s.unread(unread)
+		}
+		if len(unread) == 0 {
+			break
+		}
+		pieces := make([]doctext.Piece, len(unread))
+		for index, s := range unread {
+			pieces[index] = s.piece(r.notes)
+		}
+		readings, err := codec.Read(ctx, pieces)
+		if err != nil {
+			return Reading{}, err
+		}
+		for index, s := range unread {
+			if s.take(readings[index]) {
+				continue
+			}
+			if s.outer == nil {
+				return r.whole(ctx, text, wholePart)
+			}
+			s.outer.inner = nil
+		}
+	}
+	out := Reading{}
+	for _, s := range stretches {
+		out.Changes = append(out.Changes, s.changes()...)
+	}
+	return out, nil
+}
+
+type reader struct {
+	codec  doctext.Codec
+	stored *pmdoc.RenderedDocument
+	notes  []string
+}
+
+func (r reader) whole(ctx context.Context, text, why string) (Reading, error) {
+	readings, err := r.codec.Read(ctx, []doctext.Piece{{Markdown: text, Source: doctext.Sent, Place: doctext.Whole, WriteBack: true}})
+	if err != nil {
+		return Reading{}, err
+	}
+	return Reading{Whole: &readings[0], Why: why}, nil
+}
+
+type level struct {
+	blocks []*pmdoc.Node
+	places []textparts.Block
+	text   string
+	base   int
+	parent string
+	opens  bool
+	gap    string
+	table  *table
+}
+
+func (r reader) document() (*level, bool) {
+	top := &level{blocks: r.stored.Tree.Children, text: r.stored.Markdown, opens: true, gap: "\n\n"}
+	places, ok := placesOf(top.blocks, r.stored.Offsets, top.text, 0)
+	top.places = places
+	return top, ok
+}
+
+func placesOf(blocks []*pmdoc.Node, offsets []pmdoc.BlockOffset, text string, base int) ([]textparts.Block, bool) {
+	places := make([]textparts.Block, len(blocks))
+	at := 0
+	for index, block := range blocks {
+		for at < len(offsets) && offsets[at].ID != block.ID() {
+			at++
+		}
+		if block.ID() == "" || at == len(offsets) {
+			return nil, false
+		}
+		start, end := offsets[at].From-base, offsets[at].To-base
+		if start < 0 || end > len(text) {
+			return nil, false
+		}
+		places[index] = textparts.Block{Range: textparts.Range{Start: start, End: start + len(strings.TrimRight(text[start:end], "\n"))}, Kind: block.Type}
+	}
+	return places, true
+}
+
+func (l *level) start(block int) int {
+	switch block {
+	case 0:
+		return 0
+	case len(l.places):
+		return len(l.text)
+	}
+	return l.places[block].Start
+}
+
+func (l *level) empty(block int) bool { return l.places[block].Start == l.places[block].End }
+
+func (l *level) stretches(parts []textparts.Part, text string, outer *stretch) []*stretch {
+	out := make([]*stretch, len(parts))
+	block := 0
+	for index, part := range parts {
+		for l.start(block) < part.Stored.Start {
+			block++
+		}
+		from := block
+		for l.start(block) < part.Stored.End {
+			block++
+		}
+		out[index] = &stretch{in: l, from: from, to: block, text: text[part.New.Start:part.New.End], outer: outer}
+	}
+	return out
+}
+
+type stretch struct {
+	in       *level
+	from, to int
+	text     string
+	outer    *stretch
+	inner    []*stretch
+
+	// lead and tail are the blocks read beside the stretch, or -1 where it has none.
+	lead, tail int
+	read       bool
+	blocks     []*pmdoc.Node
+	written    doctext.Writing
+}
+
+func (s *stretch) unread(out []*stretch) []*stretch {
+	if s.inner == nil {
+		if s.read {
+			return out
+		}
+		return append(out, s)
+	}
+	for _, inner := range s.inner {
+		out = inner.unread(out)
+	}
+	return out
+}
+
+func (s *stretch) piece(notes []string) doctext.Piece {
+	l := s.in
+	s.lead, s.tail = l.filledBefore(s.from), l.filledFrom(s.to)
+	first, before, after := s.from, "", ""
+	if s.lead >= 0 {
+		first = s.lead
+		before = l.beside(s.lead) + l.text[l.places[s.lead].End:l.start(s.from)]
+	} else {
+		before = l.text[:l.start(s.from)]
+	}
+	if s.tail >= 0 {
+		after = l.text[l.start(s.to):l.places[s.tail].Start] + l.beside(s.tail)
+	}
+	piece := doctext.Piece{Markdown: before + s.text + after, Source: doctext.Sent, Place: doctext.Inside, Parent: l.parent, WriteBack: true}
+	if l.opens && (first == 0 || s.lead < 0) {
+		piece.Place = doctext.Opening
+	}
+	if l.table != nil {
+		piece.Markdown = l.table.head + piece.Markdown
+	}
+	if len(notes) > 0 && strings.Contains(piece.Markdown, "[^") {
+		own := pmdoc.DefinedFootnoteLabels(piece.Markdown)
+		for _, label := range notes {
+			if !slices.Contains(own, label) && !slices.Contains(piece.Footnotes, label) {
+				piece.Footnotes = append(piece.Footnotes, label)
+			}
+		}
+	}
+	return piece
+}
+
+func (s *stretch) take(reading doctext.Reading) bool {
+	if reading.Refused != nil || reading.Open {
+		return false
+	}
+	blocks := reading.Blocks
+	var text string
+	var starts []int
+	if reading.Written != nil {
+		text, starts = reading.Written.Markdown, reading.Written.Starts
+	}
+	if s.in.table != nil {
+		var ok bool
+		if blocks, text, starts, ok = s.in.table.rowsOf(reading); !ok {
+			return false
+		}
+	}
+	first, last := 0, len(blocks)
+	if s.lead >= 0 {
+		if last == 0 || !s.in.stands(blocks[0], s.lead) {
+			return false
+		}
+		first++
+	}
+	if s.tail >= 0 {
+		if last--; last < first || !s.in.stands(blocks[last], s.tail) {
+			return false
+		}
+	}
+	s.blocks, s.read, s.written = blocks[first:last], true, doctext.Writing{Same: reading.Written != nil}
+	if first == last || reading.Written == nil {
+		return true
+	}
+	end := len(text)
+	if last < len(blocks) {
+		end = starts[last]
+	}
+	s.written.Markdown = strings.TrimRight(text[starts[first]:end], "\n")
+	for _, at := range starts[first:last] {
+		s.written.Starts = append(s.written.Starts, at-starts[first])
+	}
+	return true
+}
+
+func (l *level) filledBefore(block int) int {
+	for block--; block >= 0 && l.empty(block); block-- {
+	}
+	return block
+}
+
+func (l *level) filledFrom(block int) int {
+	for block < len(l.blocks) && l.empty(block) {
+		block++
+	}
+	if block == len(l.blocks) {
+		return -1
+	}
+	return block
+}
+
+// largeNeighbour is the size in bytes from which a letter stands for an unchanged block beside a
+// part, since reading the block would cost more than the part.
+const largeNeighbour = 1024
+
+func (l *level) lettered(block int) bool {
+	place := l.places[block]
+	return l.table == nil && place.End-place.Start >= largeNeighbour && place.Kind != "footnote_definition"
+}
+
+func (l *level) beside(block int) string {
+	place := l.places[block]
+	text := l.text[place.Start:place.End]
+	if !l.lettered(block) {
+		return text
+	}
+	if place.Kind != "bullet_list" && place.Kind != "ordered_list" {
+		return "z"
+	}
+	marker, _, _ := strings.Cut(text, " ")
+	return marker + " z"
+}
+
+func (l *level) stands(read *pmdoc.Node, block int) bool {
+	if !l.lettered(block) {
+		return bare(read).Equal(bare(l.blocks[block]))
+	}
+	kind := "paragraph"
+	if stored := l.places[block].Kind; stored == "bullet_list" || stored == "ordered_list" {
+		kind = stored
+	}
+	if read.Type != kind {
+		return false
+	}
+	for len(read.Children) == 1 {
+		read = read.Children[0]
+	}
+	return read.Type == "text" && read.Text == "z"
+}
+
+func bare(block *pmdoc.Node) *pmdoc.Node {
+	block = pmdoc.StripAnchorMarks(block)
+	pmdoc.StripServerOwnedAttrs(block)
+	return block
+}
+
+func (s *stretch) changes() []doctext.Change {
+	if s.inner == nil {
+		return []doctext.Change{{From: s.from, To: s.to, Blocks: s.blocks, Written: s.written}}
+	}
+	block := []*pmdoc.Node{s.block()}
+	var out []doctext.Change
+	s.leaves(func(leaf *stretch) {
+		within, written := leaf.replacement()
+		out = append(out, doctext.Change{From: s.from, To: s.to, Blocks: block, Written: written, Inside: &within})
+	})
+	return out
+}
+
+func (s *stretch) leaves(visit func(*stretch)) {
+	if s.inner == nil {
+		visit(s)
+	}
+	for _, inner := range s.inner {
+		inner.leaves(visit)
+	}
+}
+
+func (s *stretch) block() *pmdoc.Node {
+	block := *s.in.blocks[s.from]
+	block.Children = nil
+	if table := s.inner[0].in.table; table != nil {
+		block.Children = append(block.Children, table.heading)
+	}
+	next := 0
+	for _, inner := range s.inner {
+		block.Children = append(block.Children, inner.in.blocks[next:inner.from]...)
+		if inner.inner != nil {
+			block.Children = append(block.Children, inner.block())
+		} else {
+			block.Children = append(block.Children, inner.blocks...)
+		}
+		next = inner.to
+	}
+	block.Children = append(block.Children, s.inner[0].in.blocks[next:]...)
+	return &block
+}
+
+func (s *stretch) replacement() (doctext.Within, doctext.Writing) {
+	l, written := s.in, s.written
+	from, to := 0, len(strings.TrimRight(l.text, "\n"))
+	lead, tail := "", ""
+	if s.from > 0 {
+		from, lead = l.places[s.from-1].End, l.gap
+	}
+	if s.to < len(l.places) {
+		to, tail = l.places[s.to].Start, l.gap
+	}
+	if len(s.blocks) == 0 && lead != "" {
+		tail = ""
+		if s.to == len(l.places) {
+			lead = ""
+		}
+	} else if len(s.blocks) == 0 {
+		tail = ""
+	}
+	written.Markdown = lead + written.Markdown + tail
+	written.Starts = slices.Clone(written.Starts)
+	for index := range written.Starts {
+		written.Starts[index] += len(lead)
+	}
+	return doctext.Within{From: l.base + from, To: l.base + to}, written
+}

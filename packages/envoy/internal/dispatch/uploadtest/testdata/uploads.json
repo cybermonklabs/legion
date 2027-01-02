@@ -161,6 +161,76 @@
     "needs": "more"
   },
   {
+    "name": "table: cells change in three rows far apart",
+    "stored": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "uploaded": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 22 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| sixth | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 110 |\n| twelve | 12 |\n\nAfter.\n",
+    "document": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 22 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| sixth | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 110 |\n| twelve | 12 |\n\nAfter.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "table: cells change in its first and its last row",
+    "stored": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "uploaded": "Before.\n\n| Name | Count |\n| --- | --- |\n| first | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| last | 12 |\n\nAfter.\n",
+    "document": "Before.\n\n| Name | Count |\n| --- | --- |\n| first | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| last | 12 |\n\nAfter.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "table: a row goes and a cell changes far below",
+    "stored": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "uploaded": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| tenth | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "document": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| tenth | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "table: a row comes and a far one goes",
+    "stored": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "uploaded": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| between | 0 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| twelve | 12 |\n\nAfter.\n",
+    "document": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| between | 0 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| twelve | 12 |\n\nAfter.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "table: two far rows change places",
+    "stored": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "uploaded": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| ten | 10 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| three | 3 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "document": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| ten | 10 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| three | 3 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "table: a row comes a second time",
+    "stored": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "uploaded": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| two | 2 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "document": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| two | 2 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "table: cells change in the last row of a text that ends with it",
+    "stored": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n",
+    "uploaded": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| fifth | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| last | 12 |\n",
+    "document": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| fifth | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| last | 12 |\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "table: a row gets fewer cells than the heading",
+    "stored": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "uploaded": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "document": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five |  |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "table: a row gets more cells than the heading",
+    "stored": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "uploaded": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 | V |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "refusal": "?",
+    "needs": "more"
+  },
+  {
+    "name": "table: a mark in one row names a far definition",
+    "stored": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.[^n]\n\n[^n]: A note.\n",
+    "uploaded": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five[^n] | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.[^n]\n\n[^n]: A note.\n",
+    "document": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five[^n] | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.[^n]\n\n[^n]: A note.\n",
+    "needs": "footnotes"
+  },
+  {
     "name": "fence: it opens and does not close",
     "stored": "First before.\n\nSecond before.\n\nThird before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
     "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n```\nMiddle.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
@@ -445,6 +515,34 @@
     "stored": "First before.\n\nSecond before.\n\nThird before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n\nMore inside.\n:::\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
     "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nChanged.\n\nMore inside.\n:::\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
     "document": "First before.\n\nSecond before.\n\nThird before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nChanged.\n\nMore inside.\n:::\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "typed block: a row of the table in it changes",
+    "stored": "Before.\n\n:::callout{#c1 kind=\"note\"}\nFirst inside.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nLast inside.\n:::\n\nAfter.\n",
+    "uploaded": "Before.\n\n:::callout{#c1 kind=\"note\"}\nFirst inside.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| fifth | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nLast inside.\n:::\n\nAfter.\n",
+    "document": "Before.\n\n:::callout{#c1 kind=\"note\"}\nFirst inside.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| fifth | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nLast inside.\n:::\n\nAfter.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "typed block: two far blocks in it change",
+    "stored": "Before.\n\n:::callout{#c1 kind=\"note\"}\nFirst inside.\n\nSecond inside.\n\nThird inside.\n\nFourth inside.\n\nFifth inside.\n\nSixth inside.\n:::\n\nAfter.\n",
+    "uploaded": "Before.\n\n:::callout{#c1 kind=\"note\"}\nFirst changed.\n\nSecond inside.\n\nThird inside.\n\nFourth inside.\n\nFifth inside.\n\nSixth changed.\n:::\n\nAfter.\n",
+    "document": "Before.\n\n:::callout{#c1 kind=\"note\"}\nFirst changed.\n\nSecond inside.\n\nThird inside.\n\nFourth inside.\n\nFifth inside.\n\nSixth changed.\n:::\n\nAfter.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "typed block: its first block goes and one comes at its end",
+    "stored": "Before.\n\n:::callout{#c1 kind=\"note\"}\nFirst inside.\n\nSecond inside.\n\nThird inside.\n\nFourth inside.\n\nFifth inside.\n\nSixth inside.\n:::\n\nAfter.\n",
+    "uploaded": "Before.\n\n:::callout{#c1 kind=\"note\"}\nSecond inside.\n\nThird inside.\n\nFourth inside.\n\nFifth inside.\n\nSixth inside.\n\nSeventh inside.\n:::\n\nAfter.\n",
+    "document": "Before.\n\n:::callout{#c1 kind=\"note\"}\nSecond inside.\n\nThird inside.\n\nFourth inside.\n\nFifth inside.\n\nSixth inside.\n\nSeventh inside.\n:::\n\nAfter.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "typed block: a line in it closes it",
+    "stored": "Before.\n\n:::callout{#c1 kind=\"note\"}\nFirst inside.\n\nSecond inside.\n\nThird inside.\n\nFourth inside.\n\nFifth inside.\n\nSixth inside.\n:::\n\nAfter.\n",
+    "uploaded": "Before.\n\n:::callout{#c1 kind=\"note\"}\nFirst inside.\n\nSecond inside.\n\nThird inside.\n\n:::\n\nFourth inside.\n\nFifth inside.\n\nSixth inside.\n:::\n\nAfter.\n",
+    "document": "?",
     "needs": "nothing"
   },
   {
