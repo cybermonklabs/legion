@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -79,6 +80,7 @@ type Token struct {
 	PathProblem         string
 	ListDiffers         string
 	authority           json.RawMessage
+	leftOut             string
 	renewsAt            time.Time
 }
 
@@ -234,6 +236,7 @@ type Client struct {
 	paths                string
 	replaces             string
 	admitted             atomic.Bool
+	leftOut              string
 	http                 *http.Client
 	userAgent            string
 	log                  *slog.Logger
@@ -706,7 +709,25 @@ func (c *Client) trade(ctx context.Context) (*Token, error) {
 	}
 	c.logf(ctx, "traded an identity for one of the broker's access tokens",
 		"session", c.session, "credential", answer.CredentialID, "expires", answer.Expiry.UTC().Format(time.RFC3339))
+	c.sayLeftOut(ctx, answer.leftOut)
 	return answer, nil
+}
+
+func (c *Client) sayLeftOut(ctx context.Context, leftOut string) {
+	if leftOut != "" && leftOut != c.leftOut {
+		c.logAt(ctx, slog.LevelWarn, "the token does not name each project that was asked for: a login that a machine gets by itself names only projects that Dispatch says are public and that its person sees; to work on a private project, sign in on this machine with `"+SignInCommand+"`",
+			"session", c.session, "left_out", leftOut)
+	}
+	c.leftOut = leftOut
+}
+
+func (c *Client) leftOutOf(answer tokenAnswer) string {
+	if answer.IssuedProjects == nil || answer.Projects == nil {
+		return ""
+	}
+	return oauthwire.JoinProjects(slices.DeleteFunc(strings.Fields(c.projects), func(project string) bool {
+		return slices.Contains(answer.Projects, project)
+	}))
 }
 
 type tokenAnswer struct {
@@ -728,6 +749,8 @@ type tokenAnswer struct {
 	PathPlace        *int64          `json:"envoy_path_place"`
 	PathProblem      string          `json:"envoy_path_problem"`
 	ListDiffers      string          `json:"envoy_list_differs"`
+	IssuedProjects   []string        `json:"issued_projects"`
+	Projects         []string        `json:"projects"`
 	Authority        json.RawMessage `json:"authority"`
 	Error            string          `json:"error"`
 	ErrorDescription string          `json:"error_description"`
@@ -990,6 +1013,7 @@ func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 		PathProblem:  answer.PathProblem,
 		ListDiffers:  answer.ListDiffers,
 		authority:    answer.Authority,
+		leftOut:      c.leftOutOf(answer),
 	}
 	if answer.CredentialExpiresAt != "" {
 		expires, err := time.Parse(time.RFC3339, answer.CredentialExpiresAt)

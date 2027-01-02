@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The program says once which projects its Dispatch token leaves out, and that `agent-secrets login` on
+  the machine is the way to work on a private one. The secrets broker leaves a project that
+  `AGENT_SECRETS_PROJECTS` names out of the token of a login that the machine got by itself, unless
+  Dispatch says that it is public and that the login's person sees it. Until now nothing on the machine
+  said so, and the session did not find the project. The line comes again when the list changes.
+time: 2027-01-02T15:00:00Z
+custom:
+  Issue: INFRA-9504
