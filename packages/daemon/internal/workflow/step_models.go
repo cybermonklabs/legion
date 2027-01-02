@@ -393,9 +393,6 @@ func countStep(spans []launchSpan) (string, *[]record.ModelCalls, string) {
 	if !steprecord.AgentTextHolds(setModel) {
 		setModel = ""
 	}
-	if countsUnavailable(spans) {
-		return setModel, nil, "model call totals are unavailable"
-	}
 	sums := map[string]uint64{}
 	for _, span := range spans {
 		switch {
