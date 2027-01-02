@@ -258,7 +258,7 @@ func TestCampaignFindsARunsRunnerAndClaimsByTheNameItGaveTheJob(t *testing.T) {
 	}
 }
 
-// Today's profile and the mix are over what one ConfigMap holds as plain JSON, and the campaign
+// Today's profile and the mix are over what one Secret holds as plain JSON, and the campaign
 // gives its Jobs the profile gzipped under the sha256 its calibration recorded.
 func TestCampaignKeepsAProfileItsJobsCanCarry(t *testing.T) {
 	src := filepath.Join(t.TempDir(), "profile.json")

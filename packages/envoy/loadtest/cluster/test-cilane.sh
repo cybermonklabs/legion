@@ -392,18 +392,18 @@ run_cluster run-job --name ci-lane-job --namespace "$ns" --image "$fimg" --activ
   --webhook-no-record $'one line\n--ci-lane\nserve'
 ((RC == 0)) || fail "run-job with --ci-backfill-commit exited $RC: $(tail -n 3 "$tmp/out")"
 job=$(cat "$tmp/out")
-jq -e --arg h "$head" --arg b "$bf" --arg m "$commit_ok" --arg i "$pod_image" '(.items[] | select(.kind == "ConfigMap") | .data["ci-backfill-check"] | fromjson
+jq -e --arg h "$head" --arg b "$bf" --arg m "$commit_ok" --arg i "$pod_image" '(.items[] | select(.kind == "Secret") | .stringData["ci-backfill-check"] | fromjson
     | .main == $m and .backfill == $b and .head == $h and .image == $i and (.files | length == 6))
   and (.items[] | select(.kind == "Job") | .spec.template.spec.containers[0].args
     | .[-4:] == ["--ci-backfill-check", "/etc/loadtest-run-job/ci-backfill-check/ci-backfill-check.json", "--log-run", "i0001-7"]
       and index(["one line\n--ci-lane\nserve"]) != null and (map(select(. == "--ci-lane")) | length == 1))' <<<"$job" >/dev/null ||
-  fail "run-job did not carry its check of the backfill commit into the Job's ConfigMap and args, or split a value at its newlines into args: $job"
+  fail "run-job did not carry its check of the backfill commit into the Job's Secret and args, or split a value at its newlines into args: $job"
 set +e
 FAKE_UNPUBLISHED_COMMIT=$bf bash "$cluster" run-job --name ci-lane-job --namespace "$ns" --image "$fimg" --active-deadline-seconds 3600 -- \
   tenfold --public-projects "$public_projects" --namespace "$ns" --dispatch-commit "$commit_ok" --ci-lane serve --ci-backfill-commit "$bf" --ci-backfill-image "$cand_image" >"$tmp/out" 2>"$tmp/err"
 RC=$?
 set -e
-{ ((RC == 0)) && jq -e --arg i "$cand_image" '.items[] | select(.kind == "ConfigMap") | .data["ci-backfill-check"] | fromjson | .image == $i' "$tmp/out" >/dev/null &&
+{ ((RC == 0)) && jq -e --arg i "$cand_image" '.items[] | select(.kind == "Secret") | .stringData["ci-backfill-check"] | fromjson | .image == $i' "$tmp/out" >/dev/null &&
   grep -qxF "cluster.sh: image 'ghcr.io/cybermonklabs/legion/envoy:$bf' does not resolve: ghcr.io holds no manifest for it" "$tmp/err"; } ||
   fail "run-job did not take --ci-backfill-image of a backfill commit published as envoy:test-<sha> alone, after trying envoy:<sha> first: exit $RC: $(cat "$tmp/err")"
 FAKE_UNPUBLISHED_COMMIT=$bf run_cluster run-job --name ci-lane-job --namespace "$ns" --image "$fimg" --active-deadline-seconds 3600 -- \

@@ -16,7 +16,7 @@ const (
 )
 
 // keepGzipped keeps the profile as the runs' Jobs carry it: beside the mix, its plain JSON is over
-// what one ConfigMap holds.
+// what one Secret holds.
 func keepGzipped(src, dst string) (string, error) {
 	b, _, err := neighbourProfileBytes(src)
 	if err != nil {
@@ -63,7 +63,7 @@ func (c *campaign) refuseUncarriedRunFiles() error {
 		sizes = append(sizes, fmt.Sprintf("%s %s %d bytes", args[i-1], path, size))
 	}
 	if total > campaignJobFilesLimit-campaignJobFilesLater {
-		return fmt.Errorf("a run's Job cannot carry its files: %s, %d bytes together, over the %d that one ConfigMap's %d bytes leave beside the copy's own records; give the largest as compact JSON",
+		return fmt.Errorf("a run's Job cannot carry its files: %s, %d bytes together, over the %d that one Secret's %d bytes leave beside the copy's own records; give the largest as compact JSON",
 			strings.Join(sizes, ", "), total, campaignJobFilesLimit-campaignJobFilesLater, campaignJobFilesLimit)
 	}
 	return nil
