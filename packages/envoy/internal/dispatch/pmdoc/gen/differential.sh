@@ -5,7 +5,7 @@ gen=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 pmdoc=$(dirname "$gen")
 base="" base_given=0 head="" out="" no_base=0
 base_build="" base_build_given=0 head_test="" head_test_given=0 built=0
-base_editor="" head_editor="" head_writer="" generated=0 only_new_texts=0 at_main=""
+base_editor="" head_editor="" head_writer="" generated=0 only_new_texts=0 in_full=0 at_main=""
 corpora=() seed_of=() judge=()
 while [ $# -gt 0 ]; do
   case $1 in
@@ -20,6 +20,7 @@ while [ $# -gt 0 ]; do
     --generated) generated=$2; shift 2 ;;
     --seed-of) seed_of+=(--seed-of "$2"); shift 2 ;;
     --only-new-texts) only_new_texts=1; shift ;;
+    --in-full) in_full=1; shift ;;
     --no-base) no_base=1; shift ;;
     --at-main) at_main=$2; shift 2 ;;
     --fail-on-main) judge+=(--fail-on-main); shift ;;
@@ -82,6 +83,7 @@ if [ "$built" = 0 ]; then
   repo=$(git -C "$gen" rev-parse --show-toplevel)
 fi
 if [ "$no_base" = 1 ]; then
+  [ "$in_full" = 0 ] || { echo "differential.sh: --in-full counts the faults of both sides, and this run has no base" >&2; exit 2; }
   echo "differential.sh: no base: the head alone is read and judged" >&2
 fi
 out=${out:-$(mktemp -d)}
@@ -223,7 +225,7 @@ compareTexts() {
   waitAll "${pids[@]}"
   if [ "$no_base" = 0 ]; then
     mkdir -p "$again"
-    bun "$gen/judge.ts" --faults "$at" > "$again/corpus.jsonl"
+    if [ "$in_full" = 1 ]; then cp "$texts" "$again/corpus.jsonl"; else bun "$gen/judge.ts" --faults "$at" > "$again/corpus.jsonl"; fi
     if [ -s "$again/corpus.jsonl" ]; then
       editorReads "$base_editor" "$again/corpus.jsonl" "$again"
       bothWrite "$base_editor" "$base_editor/gen/writer.js" "$out/base.test" "$again/corpus.jsonl" "$again"
@@ -237,6 +239,18 @@ compareTexts() {
 if [ "$no_base" = 1 ]; then judge+=(--no-base); fi
 compareTexts "$corpus" "$out"
 cat "$out/said"
+if [ "$in_full" = 1 ]; then
+  in_full=0
+  for side in base head; do
+    alone=$out/$side-alone read=$side
+    if [ "$side" = base ]; then read=base-read; fi
+    mkdir -p "$alone"
+    ln -sfn "../$read" "$alone/head"
+    ln -sfn ../corpus.jsonl "$alone/corpus.jsonl"
+    echo "the $side alone:"
+    bun "$gen/judge.ts" --no-base "$alone" || status=1
+  done
+fi
 [ "$status" = 1 ] || exit 0
 rm -rf "$out/shorter"
 for round in 0 1 2 3; do

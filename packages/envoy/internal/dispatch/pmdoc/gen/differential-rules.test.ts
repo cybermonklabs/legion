@@ -173,6 +173,24 @@ test(
 );
 
 test(
+  "a run in full counts the faults of each side, also where the head has none",
+  () => {
+    const { exitCode, out } = compare(
+      "full",
+      right,
+      ...["--in-full", "--generated", "0"],
+      ...against(wrong)
+    );
+    const [, base, head] = out.split(/^the (?:base|head) alone:$/m);
+    expect(base).toMatch(/^judged 1 text, [^]*^FOUND reading: 1 text, /m);
+    expect(head).toMatch(/^judged 1 text, /m);
+    expect(head).not.toMatch(/^(NEW|HELD|FOUND) /m);
+    expect(exitCode).toBe(0);
+  },
+  limit
+);
+
+test(
   "with no base a fault fails only where --fail-on-main asks for it",
   () => {
     const passes = compare("main", wrong, "--no-base");
