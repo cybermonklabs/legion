@@ -48,6 +48,9 @@ _REAL_TASK_PROCESS = [
     "TestABootAdoptsTheRealProcessACrashedLaunchStartedAndRecordsNoneForOneItDidNotStart",
 ]
 
+_MOUNTED_REVIEWER = ["TestMountedReviewersReadTheirAssignedPull"]
+_MOUNTED_REVIEWER_SEED = ["TestMountedReviewerSeed"]
+
 _WORKER_STREAM_TLS = [
     "TestTheDaemonServesTheWorkerStreamOnItsTLSAPIPort",
 ]
@@ -152,6 +155,8 @@ PART_TESTS = (
     + _TREE_STOP
     + _SESSION_PARK_STOP
     + _REAL_TASK_PROCESS
+    + _MOUNTED_REVIEWER
+    + _MOUNTED_REVIEWER_SEED
     + _ACCEPTANCE_BRIEF
     + _RETURNED_IMPLEMENTER
     + _RETRO_WAIT
@@ -333,6 +338,32 @@ def daemon_test_parts(daemon_test_env):
             "jj",
             "tmux",
         ],
+    )
+
+    go_test_part(
+        name = "daemon_mounted_reviewer_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = ["-test.run", anchored(_MOUNTED_REVIEWER)],
+        deadline = 60,
+        services = ["postgres_dispatch"],
+        shared = True,
+        tags = ["x86_64"],
+        tools = ["git", "jj", "tmux"],
+    )
+
+    go_test_part(
+        name = "daemon_mounted_reviewer_seed_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = ["-test.run", anchored(_MOUNTED_REVIEWER_SEED)],
+        deadline = 60,
+        services = ["postgres_dispatch"],
+        shared = True,
+        tags = ["manual"],
+        tools = ["git", "jj"],
     )
 
     go_test_part(

@@ -23,6 +23,13 @@ const daemonTestParallelism = 4
 var processDSN string
 
 func TestMain(m *testing.M) {
+	if os.Getenv(mountedReviewerAgent) == "1" {
+		if err := runMountedReviewerAgent(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	if err := flag.Set("test.parallel", strconv.Itoa(daemonTestParallelism)); err != nil {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
 		os.Exit(1)

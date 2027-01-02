@@ -1551,7 +1551,22 @@ func newObservedAttestationRig(t *testing.T, configure func(*tasksRig), observe 
 
 func newAttestationRigOn(t *testing.T, nats string, configure func(*tasksRig), observe func(*http.Request), dispatchEnv ...string) (*tasksRig, *dispatch.HTTPClient) {
 	t.Helper()
+	r, client := seedAttestationRigOn(t, nats, configure, observe, dispatchEnv...)
+	r.boot()
+	if r.holdArchitectPrompt != nil {
+		r.awaitLaunch(r.token(claim.RoleArchitect))
+		r.attach()
+	} else {
+		r.registerArchitects()
+	}
+	return r, client
+}
+
+func seedAttestationRigOn(t *testing.T, nats string, configure func(*tasksRig), observe func(*http.Request), dispatchEnv ...string) (*tasksRig, *dispatch.HTTPClient) {
+	t.Helper()
+	t.Log("mounted seed boundary: create daemon database")
 	proof := newLiveProofOn(t, nats)
+	t.Log("mounted seed boundary: initialize Git fixture")
 	r := newTasksPodRig(t, &proof, false)
 	r.repo.Identify(attestationRepositoryID)
 
@@ -1611,22 +1626,17 @@ func newAttestationRigOn(t *testing.T, nats string, configure func(*tasksRig), o
 		}
 		routes.ServeHTTP(w, req)
 	}})
+	t.Log("mounted seed boundary: build and start scratch Dispatch")
 	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, github: r.githubURL, env: append(slices.Clone(createsStaged), dispatchEnv...)})
+	t.Log("mounted seed boundary: seed project and issue")
 	r.ownerStepsRig = seededOwnerStepsRig(t, proof, board, 1, config.Project{}, nil)
 	r.cfg.DispatchTokenBroker = true
 	r.cfg.DispatchTokenFile = ""
 	if configure != nil {
 		configure(r)
 	}
-	client := typedPlanDispatchClient(t, r.cfg)
-	r.boot()
-	if r.holdArchitectPrompt != nil {
-		r.awaitLaunch(r.token(claim.RoleArchitect))
-		r.attach()
-	} else {
-		r.registerArchitects()
-	}
-	return r, client
+	t.Log("mounted seed boundary: authenticate daemon client")
+	return r, typedPlanDispatchClient(t, r.cfg)
 }
 
 type attestationPullObservation struct {
