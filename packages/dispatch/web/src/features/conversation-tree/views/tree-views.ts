@@ -20,6 +20,14 @@ function rowsOf(tree: AssembledTree, kind: TreeRow["kind"]): readonly TreeRow[] 
   return rows;
 }
 
+function statementsOf(tree: AssembledTree): readonly TreeRow[] {
+  return tree.order.flatMap((id) => {
+    const row = tree.rows.get(id);
+    const statement = row?.kind === "requirement" || row?.kind === "criterion";
+    return row !== undefined && statement && stands(tree, row) ? [row] : [];
+  });
+}
+
 function sourceRowOf(tree: AssembledTree, address: string): string | undefined {
   const exact = tree.byAddress.get(address);
   if (exact !== undefined) return exact;
@@ -60,7 +68,9 @@ function decisionAbove(tree: AssembledTree, row: TreeRow): string | undefined {
       return tree.rows.has(answer) ? answer : undefined;
     }
     if (above.kind === "post" && above.person) return above.id;
-    if (above.kind !== "post" && above.kind !== "requirement") return undefined;
+    if (above.kind !== "post" && above.kind !== "requirement" && above.kind !== "criterion") {
+      return undefined;
+    }
     up = above.parent;
   }
   return undefined;
@@ -99,7 +109,7 @@ export interface SpecGroup {
 
 export function specGroups(tree: AssembledTree): readonly SpecGroup[] {
   const groups: { beside: readonly string[]; requirements: string[] }[] = [];
-  for (const row of rowsOf(tree, "requirement")) {
+  for (const row of statementsOf(tree)) {
     const beside = besideOf(tree, row);
     const last = groups.at(-1);
     const same =

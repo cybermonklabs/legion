@@ -38,6 +38,7 @@ function sizesToContent(): boolean {
 
 const LINE_FILL: Record<LineKind, string> = {
   check: "bg-page-check",
+  criterion: "bg-page-statement",
   post: "bg-page-person",
   question: "bg-page-question",
   requirement: "bg-page-statement",
@@ -67,6 +68,7 @@ export interface TreeLineProps {
   readonly issueKey: string;
   readonly hands: LineHands;
   readonly pickRows: readonly RefPickerRow[];
+  readonly label?: string | undefined;
 }
 
 function TreeLineView({
@@ -84,6 +86,7 @@ function TreeLineView({
   issueKey,
   hands,
   pickRows,
+  label = TREE_WORDS.fieldLabel,
 }: TreeLineProps): ReactNode {
   const waits = line.failed === TREE_WORDS.notes.waitsForReopening;
   const live = chosen && !waits;
@@ -156,7 +159,7 @@ function TreeLineView({
             extraRows={pickRows}
             fieldRef={field}
             issueKey={issueKey}
-            label={TREE_WORDS.fieldLabel}
+            label={label}
             labelHidden
             look={LINE_LOOK}
             onBlur={leaveSoon}

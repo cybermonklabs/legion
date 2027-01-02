@@ -54,11 +54,15 @@ test("a page is read from the issue's tree route in the conversation view, with 
   await readConversationPage("CORE-1", null, signal);
   await readConversationPage("CORE-1", "after-first", signal);
   expect(calls).toEqual([
-    ["/api/v2/issues/{key}/tree", { key: "CORE-1" }, { view: "conversation" }],
     [
       "/api/v2/issues/{key}/tree",
       { key: "CORE-1" },
-      { cursor: "after-first", view: "conversation" },
+      { include: ["criteria"], view: "conversation" },
+    ],
+    [
+      "/api/v2/issues/{key}/tree",
+      { key: "CORE-1" },
+      { cursor: "after-first", include: ["criteria"], view: "conversation" },
     ],
   ]);
 });

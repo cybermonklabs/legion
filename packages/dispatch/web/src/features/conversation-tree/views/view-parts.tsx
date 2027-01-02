@@ -129,6 +129,8 @@ function toneOf(row: TreeRow): BulletTone {
     case "check":
     case "constraint":
       return row.kind;
+    case "criterion":
+      return "requirement";
     case "question":
       return row.node.answer === undefined ? "question" : "decision";
     default:

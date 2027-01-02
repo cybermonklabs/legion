@@ -64,6 +64,7 @@ export type NodePlace = NonNullable<ConversationNode["on"]>;
 export type ConversationPage = Omit<IssueTreeRead, "nodes" | "lenses"> & {
   readonly nodes: readonly ConversationNode[];
   readonly lenses?: readonly LensRead[];
+  readonly may_write_criteria?: boolean;
 };
 
 export type NodeState = ConversationNode["state"];
@@ -138,7 +139,11 @@ export function readConversationPage(
   cursor: string | null,
   signal: AbortSignal
 ): Promise<ConversationPage> {
-  const query = { view: "conversation" as const, ...(cursor === null ? {} : { cursor }) };
+  const query = {
+    include: ["criteria"],
+    view: "conversation" as const,
+    ...(cursor === null ? {} : { cursor }),
+  } as { view: "conversation"; cursor?: string };
   return api.get("/api/v2/issues/{key}/tree", { key: issueKey }, query, {
     signal,
   }) as Promise<ConversationPage>;

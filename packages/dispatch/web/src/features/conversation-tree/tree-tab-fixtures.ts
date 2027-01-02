@@ -24,9 +24,10 @@ export const STORED = {
   post: "comment",
   question: "ask",
   requirement: "requirement",
+  criterion: "criterion",
 } as const satisfies Record<LineKind, StoredNode["kind"]>;
 
-export const KINDS = Object.keys(STORED) as LineKind[];
+export const KINDS = (Object.keys(STORED) as LineKind[]).filter((kind) => kind !== "criterion");
 
 export const OLD = "Old words.";
 export const SAVED = nodeId(99);

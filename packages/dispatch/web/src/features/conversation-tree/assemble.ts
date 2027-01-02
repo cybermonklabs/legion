@@ -29,6 +29,7 @@ export type RowKind =
   | "constraint"
   | "requirement"
   | "check"
+  | "criterion"
   | AnalysisKind;
 
 export interface TreeRow {
@@ -86,6 +87,7 @@ export function rowKindOf(kind: string): RowKind {
     case "constraint":
     case "requirement":
     case "check":
+    case "criterion":
     case "lens":
     case "finding":
     case "risk":
@@ -98,6 +100,10 @@ export function rowKindOf(kind: string): RowKind {
 
 export function isProposalKind(kind: RowKind): boolean {
   return kind === "requirement" || kind === "check";
+}
+
+export function holdsNodeState(kind: RowKind): boolean {
+  return isProposalKind(kind) || kind === "criterion";
 }
 
 interface Draft {
@@ -176,7 +182,7 @@ function rowAddress(
   analysis: Analysis | undefined
 ): string | undefined {
   if (analysis !== undefined) return analysisAddress(analysis);
-  return isProposalKind(kind) ? nodeAddress(node) : undefined;
+  return holdsNodeState(kind) ? nodeAddress(node) : undefined;
 }
 
 function madeAfterAnswer(draft: Draft, answeredAt: string): boolean {

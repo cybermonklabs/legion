@@ -1,0 +1,5 @@
+kind: Added
+body: "Dispatch's conversation tree draws criteria under the ask, comment or message they were written in, with requirements under them, and Spec draws and counts them. A node-mode writer writes a criterion from the bullet menu of an ask, a comment or a message of the issue."
+time: 2027-01-02T11:08:11.000000Z
+custom:
+  Issue: INFRA-4066
