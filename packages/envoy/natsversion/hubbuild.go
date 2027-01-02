@@ -83,17 +83,19 @@ var (
 	notificationLogServersBuild     = HubBuild{Version: "2.15.4", GitCommit: "7018043"}
 	nextNotificationLogServersBuild = HubBuild{Version: "2.15.4", GitCommit: "ef3146f"}
 	mailboxServersBuild             = HubBuild{Version: "2.15.4", GitCommit: "4eafb22"}
+	nextMailboxServersBuild         = HubBuild{Version: "2.15.4", GitCommit: "c9a39b0"}
 )
 
 // hubRule is the hub's rule, set from the first patched build or Minimum on. While it does not
 // check a service (SetFor), HubRefusal passes every hub of that service and reads nothing. A test
 // of this package holds it to Invalid.
 var hubRule = HubRule{
-	Patched: []HubBuild{notificationLogServersBuild, nextNotificationLogServersBuild, mailboxServersBuild},
+	Patched: []HubBuild{notificationLogServersBuild, nextNotificationLogServersBuild, mailboxServersBuild, nextMailboxServersBuild},
 	Marks: []HubBuildMark{
 		{Build: notificationLogServersBuild, Members: []string{"fix-numbered-old-block-get"}},
 		{Build: nextNotificationLogServersBuild, Members: []string{"fix-numbered-old-block-get"}},
 		{Build: mailboxServersBuild, Members: []string{"fix-numbered-old-block-get"}},
+		{Build: nextMailboxServersBuild, Members: []string{"fix-numbered-old-block-get", "newest-number-in-memory"}},
 	},
 }
 

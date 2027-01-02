@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
@@ -34,13 +35,13 @@ type ruledEvent struct {
 	stays bool
 }
 
-func sightFixtureBesideRequests(t *testing.T) (*testserver.SightFixture, *storetest.RequestRoles) {
+func sightFixtureBesideRequests(t *testing.T) (*routedrives.SightFixture, *storetest.RequestRoles) {
 	t.Helper()
 	roles := &storetest.RequestRoles{}
-	return testserver.NewSightFixtureServing(t, besideRequests(t, roles, storetest.Request, apptest.RegisterModules)), roles
+	return routedrives.NewSightFixtureServing(t, besideRequests(t, roles, storetest.Request, apptest.RegisterModules)), roles
 }
 
-func storedEventOf(t *testing.T, f *testserver.SightFixture, kind, item string) (payload map[string]any, id int64) {
+func storedEventOf(t *testing.T, f *routedrives.SightFixture, kind, item string) (payload map[string]any, id int64) {
 	t.Helper()
 	var stored []byte
 	if err := f.Rig.Database.Pool.QueryRow(t.Context(), `select id, payload from events where type = $1 and payload->>'id' = $2 order by id limit 1`,
@@ -53,13 +54,14 @@ func storedEventOf(t *testing.T, f *testserver.SightFixture, kind, item string) 
 	return payload, id
 }
 
-func ruledEventsOf(t *testing.T, f *testserver.SightFixture) []ruledEvent {
+func ruledEventsOf(t *testing.T, f *routedrives.SightFixture) []ruledEvent {
 	t.Helper()
 	const words = "The words of the message that is answered"
 	database, seen := f.Rig.Database, f.Seen
 	session, first, second := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	apitest.SeedSession(t, database, session, seen.Key)
-	message := plantMessage(t, f, "person:alice", "session:"+session)
+	head, direct := plantMessage(t, f, "person:alice", "session:"+session), plantDirectComment(t, f, "person:alice", session)
+	message := plantMessageBy(t, f, "", &head, "person:alice", "session:"+session)
 	question := plantDocumentQuestion(t, f, seen.Document)
 	result := testserver.SeedCheckResult(t, f.Rig, seen).Result
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -81,9 +83,11 @@ func ruledEventsOf(t *testing.T, f *testserver.SightFixture) []ruledEvent {
 		{plantedEvent{name: "a check result", kind: model.CheckStateChangedEventType,
 			payload: map[string]any{"issue": seen.Issue, "state": "yes", "results": []string{result}, "roles": []string{"tester"}}}, ruledRow{"check_results", "project_key", result, ""}, result, false},
 		{plantedEvent{name: "the message that an answer repeats", kind: "message.answered", direct: true, payload: map[string]any{
-			"id": plantMessage(t, f, "session:"+session, "person:alice"), "body": "An answer", "target": "person:alice", "thread_target": "session:" + session,
+			"id": plantMessageBy(t, f, "", &message, "session:"+session, "person:alice"), "body": "An answer", "target": "person:alice", "thread_target": "session:" + session,
 			"in_reply_to": message, "reply_body": words,
 		}}, ruledRow{"messages", "project_key", message, ""}, words, false},
+		{plantedEvent{name: "a direct post", kind: "comment.created", direct: true, payload: map[string]any{"id": direct, "direct_session_id": session, "body": "A note"}},
+			ruledRow{"comments", "project_key", direct, ""}, "", false},
 		{plantedEvent{name: "a question that a text cites", kind: "references.published",
 			payload: map[string]any{"references_changed": []map[string]any{{"kind": "ask", "id": question, "artifact_id": seen.Document}}}},
 			ruledRow{"asks", "project_key", question, ""}, question, false},
@@ -104,7 +108,7 @@ func ruledEventsOf(t *testing.T, f *testserver.SightFixture) []ruledEvent {
 	return events
 }
 
-func plantRuled(t *testing.T, f *testserver.SightFixture, events []ruledEvent, from int) []ruledEvent {
+func plantRuled(t *testing.T, f *routedrives.SightFixture, events []ruledEvent, from int) []ruledEvent {
 	t.Helper()
 	planted := make([]plantedEvent, len(events))
 	for index, event := range events {
@@ -119,7 +123,7 @@ func plantRuled(t *testing.T, f *testserver.SightFixture, events []ruledEvent, f
 	return ruled
 }
 
-func hideRuled(t *testing.T, f *testserver.SightFixture, events []ruledEvent) {
+func hideRuled(t *testing.T, f *routedrives.SightFixture, events []ruledEvent) {
 	t.Helper()
 	for _, event := range events {
 		row := event.row
@@ -135,9 +139,16 @@ func hideRuled(t *testing.T, f *testserver.SightFixture, events []ruledEvent) {
 		} else {
 			sets = row.key + ` = '` + f.Hidden.Key + `'`
 		}
-		if sets != "" {
+		if sets == "" {
+			continue
+		}
+		tables := []string{row.table}
+		if row.table == "messages" {
+			tables = append(tables, "comments")
+		}
+		for _, table := range tables {
 			apitest.SeedExec(t, f.Rig.Database, "change what "+event.name+" is read from", `set local session_replication_role = replica;
-				update `+row.table+` set `+sets+` where id::text = '`+row.id+`'`)
+				update `+table+` set `+sets+` where id::text = '`+row.id+`'`)
 		}
 	}
 }
@@ -161,17 +172,18 @@ func (socket eventSocket) requireRuled(t *testing.T, events []ruledEvent, hidden
 }
 
 // TestAPageOfLiveEventsIsReadUnderTheRowRules hides rows of a visible project from the role of requests, and the server's own check still
-// passes each event. Most rows get the key of a hidden project, in the column that only the rules in the database read: an event, and
-// what other events name, a check result, a message, a question and a document. A run of a step and a deleted comment get a rule of the
-// test, because no rule holds the table of the runs, and the next event of a comment takes the key of the comment. An outsider gets that
-// event no longer, and the others without what they name, from a replay, on an open page and from frames that the server reads again. On
-// the open page two events are hidden: the next one of a comment with the hidden key, and an answer that is written once the message
-// that it answers has that key, since the event of a reply takes the keys of that message. Two facts stay although their row is hidden:
-// which event opened a question, and that a comment was deleted, whose text is left out. Control: before the change the same outsider
-// gets each event whole.
+// passes each event but that of a direct post, which it judges by the post's row. Most rows get the key of a hidden project, in the
+// column that only the rules in the database read: an event, and what other events name, a check result, a message with the comment
+// that it is kept as, a direct post, a question and a document. A run of a step and a deleted comment get a rule of the test, because
+// no rule holds the table of the runs, and the next event of a comment takes the key of the comment. An outsider gets the event that is
+// hidden and the event of the direct post no longer, and the others without what they name, from a replay, on an open page and from
+// frames that the server reads again. On the open page three events are hidden: the next one of a comment with the hidden key, that of
+// the direct post, and an answer that is written once the message that it answers has that key, since the event of a reply takes the
+// keys of that message. Two facts stay although their row is hidden: which event opened a question, and that a comment was deleted,
+// whose text is left out. Control: before the change the same outsider gets each event whole.
 func TestAPageOfLiveEventsIsReadUnderTheRowRules(t *testing.T) {
 	t.Parallel()
-	open := func(t *testing.T, f *testserver.SightFixture) eventSocket {
+	open := func(t *testing.T, f *routedrives.SightFixture) eventSocket {
 		t.Helper()
 		server := httptest.NewServer(f.Rig.Handler)
 		testcleanup.Add(t, server.Close)
@@ -292,7 +304,7 @@ func TestAHiddenEventLeavesThePlaceOfAPageAsItIs(t *testing.T) {
 	roles.Require(t, "with row security on", store.RequestRole)
 }
 
-func limitedMembersPages(t *testing.T, f *testserver.SightFixture, logins ...string) (live, replayed map[string]eventSocket) {
+func limitedMembersPages(t *testing.T, f *routedrives.SightFixture, logins ...string) (live, replayed map[string]eventSocket) {
 	t.Helper()
 	server := httptest.NewServer(f.Rig.Handler)
 	testcleanup.Add(t, server.Close)
