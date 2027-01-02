@@ -127,7 +127,7 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		return inbox.LockInboxAgentThreadsForTest(ctx, tx, login, []string{message})
 	}
 	threads := func(ctx context.Context, tx pgx.Tx) error {
-		return inbox.LockInboxThreadsForTest(ctx, tx, login, []string{message})
+		return inbox.LockInboxThreadsForTest(ctx, tx, login, message, "WAIT")
 	}
 	agentRoot := func(ctx context.Context, tx pgx.Tx) error {
 		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {

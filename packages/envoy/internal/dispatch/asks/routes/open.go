@@ -175,7 +175,7 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 	}
 	opened, err := h.Asks.Open(r.Context(), ask, actor, read, keep)
 	if err != nil {
-		return refused(err)
+		return refused(h.unreadRefused(r.Context(), input.AskedOf, err))
 	}
 	committed := h.Clock.Now()
 	h.Kit.Wrote(r.Context(), opened.Ask.ID, texttrees.AskWrittenTexts(nil, opened.Ask.Question, opened.Ask.Options), opened.CommittedAt, opened.Events...)

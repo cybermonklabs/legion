@@ -16,12 +16,14 @@ import {
 import { bearerCredential } from "../bearer";
 import { executeDispatchTool } from "../dispatch-execute";
 import { DispatchServiceError } from "../dispatch-http";
+import { systemClock } from "../native/clock";
 import type { CiWithoutText, RoleNotice } from "../native/host";
 import { readRoleCopy } from "../native/read-copy";
 import type { TopicChange } from "../native/session-news";
 import type { SessionMailNotice } from "../native/session-state";
 import { taskSubagentAddress } from "../task-subagent-address";
 import { MAY_BE_A_REPEAT } from "./identity";
+import { createNativeRegistry, type NativeRegistryOptions } from "./native-registry";
 import { COMMAND_LATE_REPLY, createStoreHold } from "./record-delivery";
 import { type ConfirmedOutcome, type HostRecordPayloads, projectRecords } from "./records";
 import {
@@ -4596,6 +4598,100 @@ describe("what a start gives back", () => {
     return free;
   };
 
+  test("the first list leaves a topic that was followed on the relay alone, and the next registration asks Envoy for it", async () => {
+    const world = new World(follows("alerts", "deploys"));
+    const { host } = (await world.start()).mail;
+    const asked: string[] = [];
+    const registry = createNativeRegistry({
+      sessionID: BINDING.sessionId,
+      clientInstanceID: "instance",
+      native: {
+        change: async (changes: readonly Pick<TopicChange, "topic" | "kind">[]) => {
+          asked.push(...changes.map(({ kind, topic }) => `${kind} ${topic}`));
+        },
+      } as unknown as NativeRegistryOptions["native"],
+      view: () => world.view(),
+      directory: () => "/work",
+      listener: {} as NativeRegistryOptions["listener"],
+      wasNative: () => true,
+      clock: systemClock,
+      began: () => undefined,
+      ended: () => undefined,
+      roleMoved: () => undefined,
+    });
+    await registry.follow(["alerts", "deploys"]);
+    const beforeTheList = [...asked];
+    await host.save(news({ list: list("alerts") }));
+    await registry.follow(["alerts", "deploys"]);
+    expect({ beforeTheList, asked, saved: await topicsOf(world) }).toEqual({
+      beforeTheList: [],
+      asked: ["follow deploys"],
+      saved: ["alerts", "deploys"],
+    });
+  });
+
+  test.each([
+    ["as Envoy spells it", "notifications.dispatch.issue.CORE.CORE-1.message"],
+    ["in its older spelling", "notifications.dispatch.issue.CORE-1.message"],
+  ])("a topic that a person takes off with the first list ends, saved %s", async (_how, saved) => {
+    const topic = "notifications.dispatch.issue.CORE.CORE-1.message";
+    const world = new World(follows("alerts", saved));
+    const { host } = (await world.start()).mail;
+    await host.save(news({ list: list("alerts"), takenOff: [{ topic, reason: "person" }] }));
+    expect(await topicsOf(world)).toEqual(["alerts"]);
+  });
+
+  test.each([
+    ["older", "newer", "CORE-1", "CORE.CORE-1"],
+    ["newer", "older", "CORE.CORE-1", "CORE-1"],
+  ])(
+    "a topic stays saved where another process leaves its %s spelling and follows its %s one",
+    async (_left, _followed, left, followed) => {
+      const spelled = (key: string) => `notifications.dispatch.issue.${key}.message`;
+      const world = new World(follows("alerts", spelled(left)));
+      const { host } = (await world.start()).mail;
+      await host.save(news({ list: list("alerts", spelled(left)) }));
+      await host.save(
+        news({
+          list: newer("alerts", spelled(followed)),
+          takenOff: [{ topic: spelled(left), reason: "changed_elsewhere" }],
+          takenOn: [{ topic: spelled(followed), reason: "changed_elsewhere" }],
+        })
+      );
+      expect(await topicsOf(world)).toEqual(["alerts", spelled(followed)]);
+    }
+  );
+
+  test.each([
+    ["older", "newer", "CORE-1", "CORE.CORE-1"],
+    ["newer", "older", "CORE.CORE-1", "CORE-1"],
+  ])(
+    "a topic stays saved in its %s spelling where Envoy refuses its %s one without a list",
+    async (_held, _refused, held, refused) => {
+      const spelled = (key: string) => `notifications.dispatch.issue.${key}.message`;
+      const world = new World(follows("alerts", spelled(held)));
+      const { host } = (await world.start()).mail;
+      await host.save(news({ list: list("alerts", spelled(held)) }));
+      await host.save(news({ refused: [{ topic: spelled(refused), reason: "list_too_large" }] }));
+      expect(await topicsOf(world)).toEqual(["alerts", spelled(held)]);
+    }
+  );
+
+  test("a topic stays saved where its other spelling is taken off, and a follow of that one still waits", async () => {
+    const [held, waiting] = ["CORE-1", "CORE.CORE-1"].map(
+      (key) => `notifications.dispatch.issue.${key}.message`
+    ) as [string, string];
+    const world = new World(follows("alerts", held));
+    const { host } = (await world.start()).mail;
+    await host.save(
+      news({
+        changes: [{ id: "waits", topic: waiting, kind: "follow" }],
+        takenOff: [{ topic: waiting, reason: "changed_elsewhere" }],
+      })
+    );
+    expect(await topicsOf(world)).toEqual(["alerts", held, waiting].sort());
+  });
+
   test("a follow that the library makes is saved in one write with its list, until its own answer", async () => {
     const world = new World(follows("alerts", "deploys"));
     const { host } = (await world.start()).mail;
@@ -5573,7 +5669,8 @@ describe("what a start gives back", () => {
   test("a list without the session's own name does not end that name on the relay", async () => {
     const world = new World(follows(OWN_TOPIC, "alpha", "zeta"));
     const { host } = (await world.start()).mail;
-    await host.save(news({ list: list("alpha") }));
+    await host.save(news({ list: list("alpha", "zeta") }));
+    await host.save(news({ list: newer("alpha") }));
     expect(savedFollows(await world.view()).state).toEqual({
       topics: ["alpha"],
       unfollowed: ["zeta"],
@@ -5683,6 +5780,25 @@ describe("what a start gives back", () => {
     expect((await saved()).state).toMatchObject({ topics: [topic, wide], asked: [topic] });
     await handedOn(next, [{ topic, kind: "unfollow" }]);
     expect((await saved()).state).toEqual({ topics: [wide], unfollowed: [topic] });
+  });
+
+  test("a name that another process of the session saved stays, and an own one that the agent took back goes", async () => {
+    const [deploys, alerts] = ["notifications.team.deploys", "notifications.team.alerts"];
+    const world = new World();
+    const { mail } = await world.start();
+    const other = (await world.openBeside()).mail;
+    await handedOn(mail, [
+      { topic: deploys, kind: "follow" },
+      { topic: alerts, kind: "follow" },
+    ]);
+    const asked = async () => savedFollows(await world.view()).asked;
+    await mail.saveAsked([deploys]);
+    await other.saveAsked([alerts]);
+    expect(await asked()).toEqual([deploys, alerts]);
+    await other.saveAsked([]);
+    expect(await asked()).toEqual([deploys]);
+    await (await world.start()).mail.saveAsked([]);
+    expect(await asked()).toEqual([]);
   });
 
   describe("a role that moves from the session before", () => {
@@ -6200,6 +6316,18 @@ describe("a change that waits when the session goes back to the relay", () => {
     const saved = world.store.raw.length;
     await world.relayRecords().followsAnswered(["alerts"]);
     expect(world.store.raw).toHaveLength(saved);
+  });
+
+  test("a list ends what the one before had, and leaves what another process followed on the relay", async () => {
+    const world = new World(
+      follows("alerts", "builds"),
+      native({ list: { topics: ["alerts", "builds"], leavesOut: [], at: SAVED_AT } })
+    );
+    const { mail } = await world.start();
+    await world.relayRecords().saveFollows({ topics: ["alerts", "builds", "deploys"] });
+    await mail.host.save(news({ list: list("alerts", "releases") }));
+    const { state } = savedFollows(await world.view());
+    expect(new Set(state?.topics)).toEqual(new Set(["alerts", "deploys", "releases"]));
   });
 
   test.each([

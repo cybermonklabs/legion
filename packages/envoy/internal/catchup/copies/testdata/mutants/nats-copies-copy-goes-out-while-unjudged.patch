@@ -6,7 +6,7 @@
 --- a/packages/envoy/internal/catchup/copies/judge.go
 +++ b/packages/envoy/internal/catchup/copies/judge.go
 @@ -76,7 +76,7 @@
- 	copied.Login = e.Body.ProtectedProjects.Login
+ 	copied.Login, copied.SourceProjects = e.Body.ProtectedProjects.Login, e.Body.SourceProjects
  	verdict := visible.Judge(v.Reader, v.Private, copied)
  	switch verdict.Answer {
 -	case visible.Whole, visible.Cut:

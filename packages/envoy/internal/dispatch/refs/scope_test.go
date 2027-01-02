@@ -1070,7 +1070,7 @@ func TestAQueuedVersionsCopyResolvesToTheSourceItsLineNames(t *testing.T) {
 		_, _, write, err := IndexBlocks(ctx, tx, versions.HeadForm, document.artifact, 1, record.at, version.markdown, version.blocks, version.located, version.pointers, text.Origins{}, TypedFacts{})
 		for _, block := range []string{"c", "d"} {
 			write.Tuples = append(write.Tuples, graphstore.UncausedTuple{Tuple: graphstore.Tuple{
-				FromKind: BlockNodeKind, FromID: document.address(block), Kind: graphstore.TupleCopiedFrom,
+				FromKind: BlockNodeKind, FromID: document.address(block), Kind: graphstore.LinkCopiedFrom,
 				ToKind: graphstore.KindAsk, ToID: first, At: record.at, Who: alice, Asserted: true,
 			}})
 		}

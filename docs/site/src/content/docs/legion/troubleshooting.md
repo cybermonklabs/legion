@@ -2519,10 +2519,10 @@ the issue worker (below) writes one warning, which carries the failure's `error`
 `subject` and `stream_seq`. Search for `retry_in` and `delivered` together to find every one of
 them, because the warning's message is the step that failed.
 
-An event of an issue goes to the daemon's issue worker. When the worker fails, the warning is
-`intake: the issue worker could not settle the notification`, with `issue`, `revision`, `event` and
-`error`. It carries no `retry_in`, and it comes at most once a minute for each issue. The event
-comes again after 1 second, then 2, then 4 and so on, up to 30 seconds.
+When issue reconciliation fails and intake returns the notification to JetStream, intake logs `intake: the issue worker could not settle the notification and is returning it for retry`.
+The warning includes `issue`, `revision`, `event`, `delivered` and `error`.
+It carries no `retry_in` and warns at most once a minute for each issue.
+JetStream redelivers after 1 second, then 2, then 4 and so on, up to 30 seconds.
 
 A Dispatch event that the issue worker does not take, such as one of a project, takes these four
 steps before every other step, for its read-back

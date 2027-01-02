@@ -267,13 +267,13 @@ type rights struct {
 	readable bool
 }
 
-func (r *rights) Judge(j route.Judgement) (route.Answer, []byte, error) {
+func (r *rights) Judge(j route.Judgement) (route.Answer, route.Shown, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if j.Session == r.unread && !r.readable {
-		return route.NotNow, nil, nil
+		return route.NotNow, route.Shown{}, nil
 	}
-	return route.Whole, nil, nil
+	return route.Whole, route.Shown{}, nil
 }
 
 func (r *rights) read() bool {

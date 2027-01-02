@@ -244,6 +244,10 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 	privateIssue := makeIssue(privateProject, "Restrict access to these notes", "bob")
 	privateAsk := apitest.CreateIssueAsk(t, handler, privateIssue.Key, "Which notes can we publish?")
 	check("before the project becomes private", privateAsk, "bob")
+	asked := apitest.DecodeBody[model.Ask](t, personRequest(http.MethodPost, "/api/v1/issues/"+privateIssue.Key+"/asks", map[string]any{
+		"question": "May the notes go out today?", "asked_of": "bob",
+	}, "alice", http.StatusCreated)).ID
+	check("asked of a person who can read the project", asked, "bob")
 	owner := model.Actor{Kind: "user", ID: "alice"}
 	apitest.AccessWrite(t, database, "make the project private", func(tx pgx.Tx) error {
 		if _, _, err := access.SetOwner(ctx, tx, deps.Events, privateProject, owner.ID, owner); err != nil {
@@ -255,10 +259,7 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 		return nil
 	})
 	check("recipient cannot read the private project", privateAsk, "")
-	asked := apitest.DecodeBody[model.Ask](t, personRequest(http.MethodPost, "/api/v1/issues/"+privateIssue.Key+"/asks", map[string]any{
-		"question": "May the notes go out today?", "asked_of": "bob",
-	}, "alice", http.StatusCreated)).ID
-	check("asked of a person who cannot read the project", asked, "")
+	check("the person asked can no longer read the project", asked, "")
 	apitest.SeedExec(t, database, "list bob on the private project",
 		`insert into project_access (project_key, principal_kind, principal, added_by) values ($1, 'person', 'bob', '{"kind":"user","id":"alice"}')`, privateProject)
 	check("the person asked is on the project's list", asked, "bob")

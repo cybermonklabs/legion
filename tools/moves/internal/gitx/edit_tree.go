@@ -16,8 +16,6 @@ type Edit struct {
 	Delete bool
 }
 
-// directory is one directory of a tree that an edit reaches into. Its children are the
-// subdirectories of entries that an edit reaches into too.
 type directory struct {
 	entries  map[string]Entry
 	children map[string]*directory
@@ -27,10 +25,13 @@ func newDirectory() *directory {
 	return &directory{entries: map[string]Entry{}, children: map[string]*directory{}}
 }
 
-// EditTree makes the deletions of edits in tree, then its other edits, and returns the new tree. It
-// answers what an index of the tree would, a file in place of a directory and the reverse included.
-// It reads and writes only the directories of the edited paths, since an index holds every path of
-// the tree and takes many times as long.
+// EditTree makes the deletions of edits in tree, then its other edits, and returns the new tree. A
+// file takes the place of a directory and the reverse, as in an index. It refuses an unclean path and
+// the usual forms of .git, which an index leaves out too. Unlike an index, it keeps an empty directory
+// of the tree and each mode as it is given, and it writes an entry whose object the repository lacks,
+// since a partial clone can lack the blobs beside an edited path. It reads and writes only the
+// directories of the edited paths, since an index holds every path of the tree and takes many times as
+// long.
 func (r *Repo) EditTree(ctx context.Context, tree string, edits []Edit) (string, error) {
 	treeOID, err := r.Tree(ctx, tree)
 	if err != nil {
@@ -56,13 +57,27 @@ func (r *Repo) EditTree(ctx context.Context, tree string, edits []Edit) (string,
 	return r.writeDirectories(ctx, root)
 }
 
+func indexHolds(e Edit) bool {
+	for name := range strings.SplitSeq(e.Path, "/") {
+		if name == "" || name == "." || name == ".." || strings.Contains(name, "\x00") {
+			return false
+		}
+		for part := range strings.SplitSeq(name, `\`) {
+			stem, _, _ := strings.Cut(part, ":")
+			stem = strings.TrimRight(stem, " .")
+			if strings.EqualFold(stem, ".git") || strings.EqualFold(stem, "git~1") || e.Mode == "120000" && strings.EqualFold(stem, ".gitmodules") {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func (r *Repo) readDirectories(ctx context.Context, treeOID string, edits []Edit) (*directory, error) {
 	above := map[string]bool{}
 	for _, e := range edits {
-		for name := range strings.SplitSeq(e.Path, "/") {
-			if name == "" || name == "." || name == ".." || strings.EqualFold(name, ".git") {
-				return nil, fmt.Errorf("%+q is no path that a tree can hold", e.Path)
-			}
+		if !indexHolds(e) {
+			return nil, fmt.Errorf("%+q is no path that an index can hold", e.Path)
 		}
 		for dir := path.Dir(e.Path); dir != "." && !above[dir]; dir = path.Dir(dir) {
 			above[dir] = true
@@ -169,7 +184,6 @@ func (r *Repo) writeDirectories(ctx context.Context, root *directory) (string, e
 			}
 			input.WriteByte(0)
 		}
-		// A partial clone can lack the blobs beside an edited path, and mktree refuses a missing one.
 		out, err := r.Run(ctx, input.Bytes(), "mktree", "-z", "--batch", "--missing")
 		if err != nil {
 			return "", err

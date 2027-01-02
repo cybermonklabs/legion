@@ -26,6 +26,7 @@ import {
 import { endNamedWrite } from "../../lib/browser-timings";
 import { newSendKey } from "../../lib/send-key";
 import { isConflict } from "./conflicts";
+import { adoptEarlierDocumentWrite } from "./earlier-document-write";
 import { indexedDbFiles, type KeptFiles } from "./kept-files";
 import {
   endedWithoutVerdict,
@@ -256,6 +257,7 @@ export function refusalNote(write: Write): string | undefined {
 }
 
 export const plainWrite = defineWriteKind<null>({
+  adopts: adoptEarlierDocumentWrite,
   kept: (value): value is null => value === null,
   name: "write",
 });

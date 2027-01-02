@@ -177,7 +177,11 @@ func (s *cutStand) requireActLogged(t *testing.T, fields map[string]any, at time
 
 func TestASignInThatWasJudgedBeforeTheEndIsCut(t *testing.T) {
 	t.Parallel()
-	s := newCutStand(t, "late-tcp", "late-websocket")
+	requireLateSignInCut(t, newCutStand(t, "late-tcp", "late-websocket"))
+}
+
+func requireLateSignInCut(t *testing.T, s *cutStand) {
+	t.Helper()
 	hub := s.hubs[0]
 	for transport, url := range map[string]string{"tcp": hub.URL(), "websocket": hub.WebSocketURL()} {
 		t.Run("its-answer-is-held-across-the-first-look/"+transport, func(t *testing.T) {

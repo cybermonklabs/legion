@@ -241,6 +241,7 @@ type plan struct {
 	beforeServingLatched    func(ctx context.Context)
 	checkLaunch             func(context.Context, supervise.Claim) error
 	checkProcessStart       func(context.Context, supervise.Claim) error
+	podTriesStopped         func(context.Context, supervise.Claim) error
 	orderProcessStart       runtime.OrderProcessStart
 	codexIssues             *codexIssuePolicy
 	release                 *projectRelease

@@ -1,11 +1,10 @@
+import type { GraphReferences, ReferenceTarget } from "@legion/contracts";
 import { shortDay, Time } from "@legion/design/forms";
 import { skipToken, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-
 import { api } from "../../../api/client";
 import { referenceTargetsQuery } from "../../../api/queries";
-import type { GraphReferences, ReferenceTarget } from "../../../api/types";
 import { useReadAgainFocus } from "../../../components/read-again-focus";
 import { ListMoreControl } from "../../../components/ShowMore";
 import { pageInkText, pageQuietText, pressClearanceAbove } from "../../../theme/shell-classes";

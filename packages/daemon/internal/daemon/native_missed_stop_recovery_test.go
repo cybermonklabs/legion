@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -381,6 +382,44 @@ func TestANativeStopNoticeTheWorkerMissedIsAppliedAtItsOwnSequence(t *testing.T)
 			}
 		})
 	}
+	t.Run("snapshot orders a missed Todo before the later ancestor stop", func(t *testing.T) {
+		t.Parallel()
+		const child, parent = "LEGION-342", "LEGION-341"
+		ctx := t.Context()
+		pool, records := isolatedOutboxPool(t), record.NewStore()
+		putOutboxIssue(t, pool, records, record.Issue{Key: parent, Project: "LEGION", Tree: parent, Title: parent,
+			Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Rank: "U",
+			Phase: phase.Implementing, Status: "in_progress", DispatchStatus: "in_progress", Generation: 1, HandedOver: true})
+		putOutboxIssue(t, pool, records, record.Issue{Key: child, Project: "LEGION", Tree: parent, Parent: new(parent), Title: child,
+			Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Rank: "V",
+			Phase: phase.Done, Status: "backlog", DispatchStatus: "backlog", Generation: 1, HandedOver: true,
+			LastDispatchSeq: 2})
+		if _, err := pool.Exec(ctx, `update issues set stopped_by = key, stop_seq = 2, stop_actor = 'user:person' where key = $1`, child); err != nil {
+			t.Fatal(err)
+		}
+		last := &report.TaskLifecycleEvent{ID: 1004, Seq: 4, Cause: "backlog", By: parent, BySeq: 14}
+		todo := &report.TaskLifecycleEvent{ID: 1003, Seq: 3, By: child, BySeq: 2, ClearsSeq: 2, Status: "todo",
+			Actor: report.TaskLifecycleActor{Kind: "user", ID: "person"}, Parent: parent, Labeled: true}
+		snapshot := dispatch.WorkflowSnapshot{Issue: child, Project: "LEGION", Open: true, Labeled: true, Status: "todo", Revision: 4,
+			Parent:    &dispatch.WorkflowTaskReference{Issue: parent, TaskKey: "delegate"},
+			Lifecycle: &report.TaskLifecycle{Last: last, Holding: last, HoldSeq: 4, Resumed: todo}}
+		board := &nativeRecoveryBoard{nativeStopBoard: &nativeStopBoard{}, snapshot: &snapshot, pageErr: errors.New("event pages are unavailable")}
+		engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+		queue := nativeStopQueue(t, pool, records, board, engine)
+		queue.client = nativeRecoverySnapshots{snapshot: &snapshot}
+		if err := queue.reconcile(ctx, intake.IssueHint{Issue: child, Revision: snapshot.Revision, Reload: true}); err != nil {
+			t.Fatal(err)
+		}
+		got := readIssue(t, pool, child)
+		if got.StoppedBy != parent || got.StopSeq != 4 {
+			t.Fatalf("child is held by %q at %d, want %s at 4", got.StoppedBy, got.StopSeq, parent)
+		}
+		ids := []string{intake.DispatchEventID(1003), intake.DispatchEventID(1004)}
+		applied, err := intake.Applied(ctx, pool, "dispatch", ids)
+		if err != nil || !applied[ids[0]] || !applied[ids[1]] {
+			t.Fatalf("the Todo and later ancestor stop receipts are %v, error %v", applied, err)
+		}
+	})
 }
 
 // TestANativeRecoveryReadThatFailsIsRetriedNotTakenAsEmpty fails the native issue worker's read of

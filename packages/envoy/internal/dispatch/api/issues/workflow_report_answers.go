@@ -192,7 +192,7 @@ func originalRunReportAnswer(ctx context.Context, tx pgx.Tx, receipt report.Rece
 }
 
 func (s *Server) getRunReport(w http.ResponseWriter, r *http.Request) {
-	s.readRunReport(w, r, core.RunReportRecovery{})
+	s.readRunReport(w, r, r.PathValue("receipt"), legionkit.ErrReportMissing, core.RunReportRecovery{})
 }
 
 func (s *Server) replayRunReport(w http.ResponseWriter, r *http.Request, point core.RunReportRecovery, stored []byte) {
@@ -204,16 +204,16 @@ func (s *Server) replayRunReport(w http.ResponseWriter, r *http.Request, point c
 		}
 		point.Answer = &answer
 	}
-	s.readRunReport(w, r, point)
+	s.readRunReport(w, r, point.Receipt, legionkit.ErrReportMissing, point)
 }
 
-func (s *Server) readRunReport(w http.ResponseWriter, r *http.Request, point core.RunReportRecovery) {
+func (s *Server) readRunReport(w http.ResponseWriter, r *http.Request, named string, missing error, point core.RunReportRecovery) {
 	writer, err := s.RequestWriter(r, nil)
 	if err != nil {
 		s.WriteAuthenticationError(w, r, err)
 		return
 	}
-	target, err := core.RunReportTargetOf(r)
+	target, err := core.RunReportTargetNaming(r, named)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -234,9 +234,6 @@ func (s *Server) readRunReport(w http.ResponseWriter, r *http.Request, point cor
 		return
 	}
 	replay := point.Receipt != ""
-	if replay {
-		target.Receipt = point.Receipt
-	}
 	var receipt report.Receipt
 	if target.Receipt == "" {
 		receipt, err = workflowstore.LatestRunReport(ctx, pool, target.Issue, target.Run)
@@ -244,7 +241,7 @@ func (s *Server) readRunReport(w http.ResponseWriter, r *http.Request, point cor
 		receipt, err = workflowstore.ReadRunReport(ctx, pool, target.Issue, target.Run, target.Receipt)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		err = missingReport(ctx, writer, project)
+		err = missingReport(ctx, writer, project, missing)
 	}
 	if err == nil {
 		if replay {

@@ -40,7 +40,7 @@ func NewReasoningCallerForTest(f core.ReasoningCallerFieldsForTest) *ReasoningCa
 }
 
 func NewReasoningNodeForTest(f core.ReasoningNodeFieldsForTest) *ReasoningNode {
-	return &ReasoningNode{Attributes: f.Attributes, Id: f.Id, Kind: f.Kind, ParentID: f.ParentID, ParentKind: f.ParentKind, Tuples: f.Tuples, Visibility: f.Visibility}
+	return &ReasoningNode{Attributes: f.Attributes, Id: f.Id, Type: f.Type, ParentID: f.ParentID, ParentKind: f.ParentKind, Tuples: f.Tuples, Visibility: f.Visibility}
 }
 
 func NewReasoningWriteForTest(f ReasoningWriteFieldsForTest) *ReasoningWrite {
