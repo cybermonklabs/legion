@@ -44,6 +44,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Otherwise the plugin of Oh My Pi receives: exactly one of the two does, so that no message is lost or comes twice.
   Codex has no plugin that receives, so the daemon refuses its start there, or waits for a pod of the newest worker image.
   The plugin finds the program at `ENVOY_AGENT_SOCKET`, and asks it for the topics, the role and the inbox of the agent.
+  Codex gets no tool server for Envoy: it runs the command `envoy` in its shell, which finds the program in the same way.
 
 - The agent runner (`internal/agentrun`) runs one agent program over the Agent Client Protocol, with one package for each program (`claudecode`, `codex`, `ohmypi`) and the agent's records on the disk (`journal`).
   The launcher (`internal/launcher`) calls it in its own process for a start that carries an `agent` order: the run's host starts the program as a generation of the role, in the role's namespaces, and its daemon is the launcher's connection, so `launcher_turn_ended` goes out on it and its answer comes back past the command loop.
@@ -133,7 +134,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A client that asks for older ones gets an error with the first line that is still there, and a client that is so slow that its next line is gone loses its connection.
   A join says what still holds of the earlier lines, for the agent's own conversation and not for those of its subagents, and an update that changes nothing of it, such as the settings again, gets no line.
   A compaction whose end the program did not send before it ended gets a line that says it failed.
-  The hub knows the newest 1,000 messages of the run, so each new try of one of them adds no line, and an older one that goes to the program again has its line again.
+  Each message of the run has its lines once, also when it goes to the program again for a new try.
   The numbering begins again with each start of the program, because `session/load` then sends the conversation again: a client sees a new name of the log and starts over.
   The program's own connection stays with the runner: clients never speak to the program, and only the runner knows which turn runs, so a stop goes through it and names the turn.
   The hub believes a connection that says that it may write.
@@ -221,6 +222,22 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A copy is of the whole conversation, so one that names a cursor is refused.
   What the copy says reaches only the client that asked, and the program deletes the copy when that client leaves.
   A line of a session that the program did not name yet waits in the hub, and 1 MiB of such lines is the limit.
+
+- A client that may write can also take a message back (`rewind.go`), when the program sent a cursor for the place before it, which it does not for the first message of a conversation or for one that went into a turn that ran.
+  When somebody else wrote since the last line that the client had, the answer says so and nothing stops.
+  The answer is `busy`, and nothing stops, while another turn runs and nobody knows yet whether a stopped message is in the conversation.
+  Otherwise the runner holds every new turn back, stops the turn that runs, and lets the program take the message and all after it out of the conversation.
+  The journal keeps the ID of each message that went, so none of them goes in again, and the launcher owes nothing more for their turns.
+  It also keeps what each note of the launcher's own said, such as that the workspace is new or which jobs died, until that note is taken back.
+  Such a note then comes again with the next prompt, and so does the end of a job that no message told of yet (`unsaidAfter`).
+  It has these IDs before the program is asked, and a launcher that dies before the answer counts them as taken back.
+  A program that does not answer within a minute is ended, because nobody can tell what its conversation holds.
+  When the stop came before the program wrote the message down, the program refuses the cursor.
+  Claude Code can still write it about a second later, so the runner asks again for five seconds; a message that is not written by then counts as taken back too.
+  The agent reads again of a `!` command that only a taken-back prompt told it of.
+
+- A launcher can end before it found a message in the conversation.
+  So at a start the runner looks for each message without a proof before the program sends the conversation again, and those lines have the ID and the writer too (`findWriters` in `writers.go`).
 
 - The session of an agent of the new way is the ID of its ACP conversation and nothing else, so the launcher takes `ENVOY_SESSION_ID` out of the program's environment: Claude Code's plugin reads that variable before the ID of the conversation, and a program that carried one would register under one name and report its turns under another.
   The state directory, and Claude Code's directory in it, is one path for the launcher and for the role, because the issue's volume is mounted at the same place in both; only the private directory of a generation has two views, and a path outside the role's own directory is refused by name.
@@ -1200,6 +1217,14 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A project's `github_apps.one_app_for_both_roles` gives up that split: every role acts as the one App; with a key each role's token holds its own role's permissions, and an App on `token_command` gives every role what its command's profile releases, which the daemon does not narrow to the role's set.
   A role an issue's plan defines acts by its type: the implement App for the type implementation, the review App for any other.
   The `gh` shim picks the credential for the owner a command names, so no agent supplies a token; the jj overlay and `legion git`, not roles, write commit attribution.
+
+- A repository whose installation or name reads keep failing, unanswered or answered with an error, is read again on the refresher's 30 s to 10 min ladder six times, then parks (`readStreak` in `internal/daemon/repository_parking.go`).
+  A read that another caller starts while the read that parks still waits for GitHub goes out too, so unanswered reads can send one read past the six re-reads for each caller that starts one then.
+  A parked repository is read again once an hour for 24 hours, then once every 24 hours after its last read (`parkedBackstop`), for each new issue, spawn or follow that needs it, once on the first answer GitHub gives the daemon for another repository of its owner, and at the daemon's start; every other read on a timer, in the recovery, the follow and the issue reconcile, takes its stored answer.
+  So with no new work, a parked repository's stored error, and each issue queued behind it, lasts at most one hour past GitHub's recovery during the 24 hourly tries, and at most 24 hours past it after them, plus up to 10 minutes for the recovery, the follow or the issue reconcile to run.
+  A retained listing that admission drops is listed again five minutes later by a wake of the issue reconcile for its issue; that wake retries the listing, so it reads a parked repository from its stored answer (`relistDroppedListings` in `internal/daemon/retained_relist.go`).
+  While a repository the ladder would read is parked, the ladder keeps its grown wait, so a repository that starts failing then is read again on that wait, not from 30 s (`rereadsParked`).
+  An answer that a role App is not installed ends the streak and is read again on the ladder as before, since the daemon hears no installation event.
 
 - A daemon that mints with an App's own key keeps that App's installation list for five minutes (`installationListKept` in `internal/appauth/appauth.go`), the window it already keeps a refused narrowing for, so the sandbox credential refresh, which builds every bundle each minute, reads `GET /app/installations` about once in five minutes for each App, not once for each bundle.
   It reads the list again at once when a mint needs an owner the list lacks, when an installation answers 404, when a token GitHub refused is forgotten, and when the controller's default owner is not in the list; a rate refusal reads nothing again.

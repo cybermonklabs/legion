@@ -176,6 +176,13 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 	if err := r.readShells(); err != nil {
 		return fmt.Errorf("read which shell commands ran: %w", err)
 	}
+	if taking := kept.Taking(); len(taking) > 0 {
+		r.items = r.unsaidAfter(taking)
+		if err := r.takeBack(taking); err != nil {
+			return fmt.Errorf("save which messages were being taken back: %w", err)
+		}
+		r.items = nil
+	}
 	if err := r.completeProofs(); err != nil {
 		return err
 	}
@@ -235,6 +242,8 @@ type runner struct {
 	work         *turn
 	unread       []*turn
 	deaf         bool
+	steering     int
+	rewinding    bool
 	failed       *turn
 	ended        []journal.End
 	unshown      map[string]*turn
@@ -430,6 +439,7 @@ func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan er
 	conn, err := acpclient.Connect(ctx, process, acpclient.Options{
 		Client:       acp.Implementation{Name: "legion", Version: "1"},
 		Capabilities: capabilities,
+		Cursors:      true,
 		Handler:      handler{r},
 		Log:          r.log,
 	})
