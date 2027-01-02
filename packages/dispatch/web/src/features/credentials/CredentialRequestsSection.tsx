@@ -1,19 +1,19 @@
+import type { CredentialPendingRow } from "@legion/contracts";
 import { awaitsDecision, signInScopes } from "@legion/contracts/dispatch-api-constants";
 import { Button } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-
 import { api, apiErrorMessage, credentialDismissalRequest } from "../../api/client";
 import { type CredentialRequests, credentialPendingQuery } from "../../api/credential-pending";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useListReadBound } from "../../api/read-bound";
-import type { CredentialPendingRow } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { LabelPill } from "../../components/Pill";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { signInScopesText } from "../../lib/dispatch-scope-choices";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
@@ -23,7 +23,6 @@ import {
   pressClearanceAround,
 } from "../../theme/shell-classes";
 import { useAgentStates } from "../refs/agent-registry";
-import { signInScopesText } from "../settings/dispatch-scope-choices";
 import { doubtedNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { CredentialSessionLines } from "./CredentialSessionLines";
