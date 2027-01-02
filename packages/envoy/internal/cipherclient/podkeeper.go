@@ -1,0 +1,313 @@
+package cipherclient
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/cipher/leasetime"
+	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/redirects"
+)
+
+// PodKeeperConfig is a pod that keeps its own enrollment at the broker, in the process that
+// needs it.
+type PodKeeperConfig struct {
+	// Broker is the broker: https, or http on a loopback host.
+	Broker cipheraddr.Address
+	// Service is the broker-side service the pod's account logs in as; "" logs in as a person's
+	// pod (PodPersonService).
+	Service string
+	// TokenFile is the pod's projected service-account token, read again before every call.
+	TokenFile string
+	// Dir holds the pod's key and enrollment id in the files agent-secrets enroll --pod writes
+	// there, PodKeyFile and PodEnrollmentFile, in the same form.
+	Dir string
+	// Projects are the projects a person's pod names; none for a service's pod.
+	Projects []string
+	HTTP     *http.Client
+	Log      *slog.Logger
+}
+
+// PodKeeper enrols its pod, or takes up the live enrollment of the key its directory holds, and
+// keeps the enrollment alive: it renews the lease at a third of what is left of it, and enrols
+// again with the same key when the broker holds the enrollment no longer.
+type PodKeeper struct {
+	cfg    PodKeeperConfig
+	broker *podHTTPBroker
+	log    *slog.Logger
+	clock  clock.Clock
+	model  leasetime.Model
+
+	mu           sync.Mutex
+	started      bool
+	enrollmentID string
+	err          error
+	done         chan struct{}
+}
+
+const (
+	keeperTokenSetting = "PodKeeperConfig.TokenFile"
+	keeperDirNamed     = "the directory PodKeeperConfig.Dir names"
+)
+
+// NewPodKeeper checks cfg; the keeper calls nothing before Start.
+func NewPodKeeper(cfg PodKeeperConfig) (*PodKeeper, error) {
+	cfg.Broker = cipheraddr.New(WithoutTrailingSlashes(strings.TrimSpace(cfg.Broker.Raw())))
+	if cfg.Service == "" {
+		cfg.Service = PodPersonService
+	}
+	switch {
+	case cfg.Broker.Empty():
+		return nil, errors.New("cipherclient: a pod keeper names no broker")
+	case !TrustedBrokerURL(cfg.Broker.Raw()):
+		return nil, errors.New("cipherclient: a pod keeper's broker must be an https URL, or http on a loopback host")
+	case cfg.TokenFile == "":
+		return nil, errors.New("cipherclient: a pod keeper names no projected token file")
+	case cfg.Dir == "":
+		return nil, errors.New("cipherclient: a pod keeper names no directory for its key and enrollment")
+	case !record.ValidService(cfg.Service):
+		return nil, ErrInvalidPodService
+	}
+	httpClient := cfg.HTTP
+	if httpClient == nil {
+		httpClient = http.DefaultClient
+	}
+	log := cfg.Log
+	if log == nil {
+		log = slog.Default()
+	}
+	return &PodKeeper{
+		cfg: cfg, broker: &podHTTPBroker{http: redirects.Refused(httpClient), broker: cfg.Broker}, log: log,
+		clock: clock.Real(), model: leasetime.Production(), done: make(chan struct{}),
+	}, nil
+}
+
+// Start enrols the pod and returns once Dir names a live enrollment; from then on the keeper
+// keeps it alive until ctx ends. A failure is the enrolment's, after which nothing runs.
+func (k *PodKeeper) Start(ctx context.Context) error {
+	k.mu.Lock()
+	if k.started {
+		k.mu.Unlock()
+		return errors.New("cipherclient: a pod keeper starts once")
+	}
+	k.started = true
+	k.mu.Unlock()
+	enrollment, err := k.enrol(ctx)
+	if err != nil {
+		k.finish(err)
+		return err
+	}
+	k.setEnrollment(enrollment.EnrollmentID)
+	go k.keep(ctx, enrollment)
+	return nil
+}
+
+// EnrollmentID is the enrollment Dir names, "" before Start enrols.
+func (k *PodKeeper) EnrollmentID() string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.enrollmentID
+}
+
+// Wait returns once the keeper stops, after Start: nil once ctx ended, else what stopped it, a
+// failed Start's error or a PodRenewalRefused.
+func (k *PodKeeper) Wait() error {
+	<-k.done
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.err
+}
+
+func (k *PodKeeper) keep(ctx context.Context, enrollment PodEnrollment) {
+	for {
+		err := RenewPodLease(ctx, PodRenewConfig{
+			Broker: k.broker, Session: enrollment, EnrollmentID: enrollment.EnrollmentID,
+			TokenFile: k.cfg.TokenFile, TokenSetting: keeperTokenSetting, Model: k.model, Clock: k.clock,
+			Retrying: func(failed PodRenewal) {
+				k.log.WarnContext(ctx, "cipherclient: the pod's enrollment was not renewed", "enrollment", enrollment.EnrollmentID, "error", failed.Err, "retry_in", failed.Wait)
+			},
+		})
+		var refused *PodRenewalRefused
+		if !errors.As(err, &refused) || !refused.Answer.NotLive {
+			k.finish(err)
+			return
+		}
+		k.log.WarnContext(ctx, "cipherclient: the broker holds the pod's enrollment no longer, so the pod enrols again", "enrollment", enrollment.EnrollmentID, "error", err)
+		next, ok := k.enrolAgain(ctx)
+		if !ok {
+			k.finish(nil)
+			return
+		}
+		enrollment = next
+		k.setEnrollment(enrollment.EnrollmentID)
+	}
+}
+
+// enrolAgain enrols until an enrolment succeeds, false once ctx ends.
+func (k *PodKeeper) enrolAgain(ctx context.Context) (PodEnrollment, bool) {
+	backoff := k.model.BackoffInitial
+	for {
+		enrollment, err := k.enrol(ctx)
+		if err == nil {
+			return enrollment, true
+		}
+		if ctx.Err() != nil {
+			return PodEnrollment{}, false
+		}
+		k.log.WarnContext(ctx, "cipherclient: the pod's enrolment failed", "error", err, "retry_in", backoff)
+		if k.clock.Sleep(ctx, backoff) != nil {
+			return PodEnrollment{}, false
+		}
+		backoff = k.model.NextBackoff(backoff)
+	}
+}
+
+func (k *PodKeeper) enrol(ctx context.Context) (PodEnrollment, error) {
+	if err := os.MkdirAll(k.cfg.Dir, 0o700); err != nil {
+		return PodEnrollment{}, fmt.Errorf("make %s: %w", keeperDirNamed, redact.File(err))
+	}
+	unlock, err := LockPodFile(filepath.Join(k.cfg.Dir, PodLockFile), keeperDirNamed, func() {
+		k.log.InfoContext(ctx, "cipherclient: another enrolment holds the enrollment lock of the pod's directory, so this one waits for it", "longest", PodLostKeyWait)
+	})
+	if err != nil {
+		return PodEnrollment{}, err
+	}
+	defer unlock()
+	return EnrolPod(ctx, PodEnrolConfig{
+		Broker: k.broker, Address: k.cfg.Broker, Service: k.cfg.Service, TokenFile: k.cfg.TokenFile, Dir: k.cfg.Dir,
+		Projects: k.cfg.Projects, Clock: k.clock, Words: keeperWords{},
+		Report: func(line string) { k.log.WarnContext(ctx, line) },
+	})
+}
+
+func (k *PodKeeper) setEnrollment(id string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.enrollmentID = id
+}
+
+func (k *PodKeeper) finish(err error) {
+	k.mu.Lock()
+	k.err = err
+	k.mu.Unlock()
+	close(k.done)
+}
+
+// keeperWords words a keeper's lines, which name its settings.
+type keeperWords struct{}
+
+func (keeperWords) Line(text string) string { return "cipherclient: pod enrolment: " + text }
+
+func (keeperWords) TokenFile() string { return keeperTokenSetting }
+
+func (keeperWords) Dir() string { return keeperDirNamed }
+
+func (w keeperWords) Failed(step PodStep, identity PodIdentity, err error) string {
+	return w.Line(fmt.Sprintf("this pod (%s) could not %s: %v", identity, step, err))
+}
+
+func (w keeperWords) KeyWait(wait PodKeyWait) string {
+	return w.Line(fmt.Sprintf("this pod (%s) holds a key in %s made at %s, and the broker refuses to enrol it while an enrollment of another key for this pod is live (%v), so it asks again every %s until that enrollment's lease ends, up to %s, %s after the key was made",
+		wait.Identity, keeperDirNamed, wait.Made.UTC().Format(time.RFC3339), wait.Held, wait.Poll, wait.Deadline.UTC().Format(time.RFC3339), wait.Wait))
+}
+
+func (w keeperWords) KeyWaitEnded(wait PodKeyWait) string {
+	return w.Line(fmt.Sprintf("this pod (%s) could not enrol: an enrollment of another key for this pod stayed live through every ask up to %s, %s after the key in %s was made (%v), so something still renews that enrollment or a broker outage holds its lease",
+		wait.Identity, wait.Deadline.UTC().Format(time.RFC3339), wait.Wait, keeperDirNamed, wait.Held))
+}
+
+// podHTTPBroker is the broker of a pod's enrolment over this package's broker calls.
+type podHTTPBroker struct {
+	http   *http.Client
+	broker cipheraddr.Address
+}
+
+func (s *AccountSession) podBroker() *podHTTPBroker {
+	return &podHTTPBroker{http: s.http, broker: s.cfg.Broker}
+}
+
+func (b *podHTTPBroker) TokenLogin(ctx context.Context, token, request string) (string, time.Time, error) {
+	body, err := json.Marshal(map[string]string{"token": token, "request": request})
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	_, raw, err := brokerCall(ctx, b.http, b.broker, http.MethodPost, "/v1/launcher-credentials/token", body, nil)
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("log in the pod: %w", err)
+	}
+	var login struct {
+		CredentialID string    `json:"credential_id"`
+		ExpiresAt    time.Time `json:"expires_at"`
+	}
+	if err := json.Unmarshal(raw, &login); err != nil || login.CredentialID == "" {
+		return "", time.Time{}, errors.New("the broker took the projected token and named no launcher credential")
+	}
+	return login.CredentialID, login.ExpiresAt, nil
+}
+
+func (b *podHTTPBroker) CreatePodEnrollment(ctx context.Context, launcher ProofSigner, runtimeID, thumbprint, podToken string, projects []string) (string, bool, error) {
+	body, err := PodEnrollmentBody(runtimeID, thumbprint, podToken, projects)
+	if err != nil {
+		return "", false, err
+	}
+	status, raw, err := brokerCall(ctx, b.http, b.broker, http.MethodPost, "/v1/enrollments", body, launcher.Sign)
+	if err != nil {
+		return "", false, fmt.Errorf("enrol the pod: %w", err)
+	}
+	var enrolled struct {
+		EnrollmentID string `json:"enrollment_id"`
+	}
+	if err := json.Unmarshal(raw, &enrolled); err != nil || enrolled.EnrollmentID == "" || url.PathEscape(enrolled.EnrollmentID) != enrolled.EnrollmentID {
+		return "", false, errors.New("the broker enrolled the pod and named no usable enrollment")
+	}
+	return enrolled.EnrollmentID, status == http.StatusOK, nil
+}
+
+func (b *podHTTPBroker) RenewPodEnrollment(ctx context.Context, session ProofSigner, enrollmentID, podToken string) (time.Time, error) {
+	if enrollmentID == "" || url.PathEscape(enrollmentID) != enrollmentID {
+		return time.Time{}, errors.New("the enrollment id is none a call's path can carry")
+	}
+	var body []byte
+	if podToken != "" {
+		var err error
+		if body, err = json.Marshal(map[string]string{"pod_token": podToken}); err != nil {
+			return time.Time{}, err
+		}
+	}
+	_, raw, err := brokerCall(ctx, b.http, b.broker, http.MethodPost, "/v1/enrollments/"+enrollmentID+"/renew", body, session.Sign)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("renew the pod's enrollment: %w", err)
+	}
+	var renewed struct {
+		LeaseExpiresAt time.Time `json:"lease_expires_at"`
+	}
+	if err := json.Unmarshal(raw, &renewed); err != nil {
+		return time.Time{}, errors.New("the broker's renewal is not JSON")
+	}
+	return renewed.LeaseExpiresAt, nil
+}
+
+func (b *podHTTPBroker) Answer(err error) (BrokerAnswer, bool) {
+	var refusal *SessionRefusal
+	if !errors.As(err, &refusal) {
+		return BrokerAnswer{}, false
+	}
+	ended := notLive(err)
+	return BrokerAnswer{
+		Status: refusal.Status, Code: refusal.Code, RetryAfter: refusal.retryAfter,
+		NotLive: ended, Final: ended || refusal.Code == "POD_TOKEN_REQUIRED",
+	}, true
+}

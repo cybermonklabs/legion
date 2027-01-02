@@ -3,8 +3,6 @@ package main
 import (
 	"context"
 	"crypto/ecdsa"
-	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
@@ -491,36 +489,12 @@ func splitArgs(args []string, takesValue map[string]bool) (flagArgs, positional 
 	return flagArgs, positional
 }
 
-func encodeKeyPEM(key *ecdsa.PrivateKey) ([]byte, error) {
-	der, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		return nil, fmt.Errorf("marshal key: %w", err)
-	}
-	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), nil
-}
+func encodeKeyPEM(key *ecdsa.PrivateKey) ([]byte, error) { return cipherclient.EncodePEMKey(key) }
 
-func loadKey(path, file string) (*ecdsa.PrivateKey, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", file, redact.File(err))
-	}
-	return parseKeyPEM(data, file)
-}
+func loadKey(path, file string) (*ecdsa.PrivateKey, error) { return cipherclient.LoadPEMKey(path, file) }
 
 func parseKeyPEM(data []byte, name string) (*ecdsa.PrivateKey, error) {
-	block, _ := pem.Decode(data)
-	if block == nil {
-		return nil, fmt.Errorf("%s: not a PEM file", name)
-	}
-	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
-	if err != nil {
-		return nil, fmt.Errorf("%s: not a PKCS#8 private key", name)
-	}
-	key, ok := parsed.(*ecdsa.PrivateKey)
-	if !ok {
-		return nil, fmt.Errorf("%s: not an ECDSA private key", name)
-	}
-	return key, nil
+	return cipherclient.ParsePEMKey(data, name)
 }
 
 func buildSigner(stderr io.Writer) (enrollmentID string, signer Signer, err error) {
@@ -802,54 +776,25 @@ func tokenUnreadable(enrollmentID string, err error) string {
 	return fmt.Sprintf("ERROR: enrollment %s cannot read its pod token (%v); nothing was sent, so its lease lapses unless the file becomes readable", enrollmentID, err)
 }
 
+// renewLoop runs the renewal the library holds, which an in-process keeper shares, with this
+// CLI's client and its lines.
 func renewLoop(ctx context.Context, c *client, signer Signer, enrollmentID, podTokenFile string, model leasetime.Model, stderr io.Writer, clk clock.Clock) int {
-	backoff := model.BackoffInitial
-	for {
-		var token string
-		var tokenErr error
-		if podTokenFile != "" {
-			token, tokenErr = readPodToken(podTokenFile)
-		}
-		var expires time.Time
-		err := tokenErr
-		if err == nil {
-			expires, err = c.RenewEnrollment(ctx, signer, enrollmentID, token)
-		}
-		if err != nil {
-			if ctx.Err() != nil {
-				return 0
-			}
-			wait := backoff
-			var refused *apiError
-			if errors.As(err, &refused) {
-				if refused.Permanent() {
-					fmt.Fprintf(stderr, "agent-secrets renew: enrollment %s permanently refused by %s: %s\n", enrollmentID, brokerSource(c.baseURL), refusalWords(refused))
-					return exitRenewRefused
-				}
-				if refused.Code == issuerUnavailable {
-					wait = max(wait, refused.RetryAfter)
-				}
-			}
-			if tokenErr != nil {
-				fmt.Fprintf(stderr, "agent-secrets renew: %s; retrying in %s\n", tokenUnreadable(enrollmentID, tokenErr), wait)
+	err := cipherclient.RenewPodLease(ctx, cipherclient.PodRenewConfig{
+		Broker: podBroker{c: c}, Session: signer, EnrollmentID: enrollmentID,
+		TokenFile: podTokenFile, TokenSetting: podTokenSetting, Model: model, Clock: clk,
+		Retrying: func(failed cipherclient.PodRenewal) {
+			if failed.TokenUnread {
+				fmt.Fprintf(stderr, "agent-secrets renew: %s; retrying in %s\n", tokenUnreadable(enrollmentID, failed.Err), failed.Wait)
 			} else {
-				fmt.Fprintf(stderr, "agent-secrets renew: %v; retrying in %s\n", err, wait)
+				fmt.Fprintf(stderr, "agent-secrets renew: %v; retrying in %s\n", failed.Err, failed.Wait)
 			}
-			if clk.Sleep(ctx, wait) != nil {
-				return 0
-			}
-			backoff = model.NextBackoff(backoff)
-			continue
-		}
-		backoff = model.BackoffInitial
-		lease := expires.Sub(clk.Now())
-		if lease <= 0 {
-			lease = model.Unit
-		}
-		if clk.Sleep(ctx, leasetime.RenewAfter(lease)) != nil {
-			return 0
-		}
+		},
+	})
+	if err == nil {
+		return 0
 	}
+	fmt.Fprintf(stderr, "agent-secrets renew: enrollment %s permanently refused by %s: %s\n", enrollmentID, brokerSource(c.baseURL), heldWords(err))
+	return exitRenewRefused
 }
 
 func cmdRequest(args []string, stdout, stderr io.Writer) int {

@@ -95,8 +95,6 @@ go_library(
         "main.go",
         "pending_join.go",
         "pod.go",
-        "pod_lock_other.go",
-        "pod_lock_unix.go",
         "proofsource.go",
         "proxy_trust.go",
         "proxy_trust_read_other.go",

@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `cipherclient.NewPodKeeper` keeps a pod's own enrollment at the secrets broker in the process that needs it, with no sidecar.
+  `Start` enrols the pod, or takes up the live enrollment of the key its directory holds, and returns once the directory names the enrollment.
+  The keeper then renews the lease at a third of what is left of it, reads the pod's token file again before each renewal, and enrols the same key again when the broker answers `ENROLLMENT_NOT_LIVE`.
+  It writes `key.pem` and `enrollment` in the form `agent-secrets enroll --pod` writes them, each through a file that it renames.
+  `agent-secrets enroll --pod` and `agent-secrets renew` now run the same enrolment and renewal code, and their flags, lines, exit codes and files do not change.
+time: 2027-01-02T06:46:42Z
+custom:
+  Issue: pod-enrolment-keeper

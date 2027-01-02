@@ -21,12 +21,12 @@ import (
 )
 
 const (
-	keyFile              = "key.pem"
-	enrollmentFile       = "enrollment"
-	enrollmentErrorFile  = "enrollment.error"
+	keyFile              = cipherclient.PodKeyFile
+	enrollmentFile       = cipherclient.PodEnrollmentFile
+	enrollmentErrorFile  = cipherclient.PodEnrollmentErrorFile
 	machineSessionMarker = "machine-session"
 	pendingMarker        = "enrollment.pending"
-	lostKeyMarker        = "enrollment.wait"
+	lostKeyMarker        = cipherclient.PodKeyWaitFile
 	pendingMarkerLife    = 160 * time.Second
 	defaultEnrollWait    = 20 * time.Second
 	enrollPollInterval   = 100 * time.Millisecond

@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/proof"
@@ -42,25 +41,15 @@ func (s *AccountSession) registerPod(ctx context.Context) (*accountSession, erro
 	if err != nil {
 		return nil, fmt.Errorf("sign the pod's launcher request: %w", err)
 	}
-	body, err := json.Marshal(map[string]string{"token": token, "request": request})
+	credential, _, err := s.podBroker().TokenLogin(ctx, token, request)
 	if err != nil {
 		return nil, err
-	}
-	raw, err := s.call(ctx, http.MethodPost, "/v1/launcher-credentials/token", body, nil)
-	if err != nil {
-		return nil, fmt.Errorf("log in the pod: %w", err)
-	}
-	var login struct {
-		CredentialID string `json:"credential_id"`
-	}
-	if err := json.Unmarshal(raw, &login); err != nil || login.CredentialID == "" {
-		return nil, errors.New("the broker took the projected token and named no launcher credential")
 	}
 	key, err := proof.NewKey()
 	if err != nil {
 		return nil, err
 	}
-	return s.enroll(ctx, key, launcher, login.CredentialID, map[string]string{
+	return s.enroll(ctx, key, launcher, credential, map[string]string{
 		"kind": "pod", "runtime_id": uid, "pod_token": token, "slot": "session-" + strings.ToLower(rand.Text()),
 	})
 }

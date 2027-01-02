@@ -478,9 +478,16 @@ func notLive(err error) bool {
 }
 
 func (s *AccountSession) call(ctx context.Context, method, path string, body []byte, sign func(method, target string) (string, error)) ([]byte, error) {
+	_, raw, err := brokerCall(ctx, s.http, s.cfg.Broker, method, path, body, sign)
+	return raw, err
+}
+
+// brokerCall is one call to broker, signed by sign where it is not nil. It answers the status of
+// an answer it reads, and the body of a success; a refusal is a SessionRefusal, which carries the
+// wait that an outage's answer asks for, at most maxRetryAfter, and that of POLICY_STALE.
+func brokerCall(ctx context.Context, client *http.Client, broker cipheraddr.Address, method, path string, body []byte, sign func(method, target string) (string, error)) (int, []byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	broker := s.cfg.Broker
 	target := broker.Raw() + path
 	var reader io.Reader
 	if body != nil {
@@ -488,7 +495,7 @@ func (s *AccountSession) call(ctx context.Context, method, path string, body []b
 	}
 	req, err := http.NewRequestWithContext(ctx, method, target, reader)
 	if err != nil {
-		return nil, broker.Error(err)
+		return 0, nil, broker.Error(err)
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -496,21 +503,21 @@ func (s *AccountSession) call(ctx context.Context, method, path string, body []b
 	if sign != nil {
 		signed, err := sign(method, target)
 		if err != nil {
-			return nil, fmt.Errorf("sign the proof: %w", err)
+			return 0, nil, fmt.Errorf("sign the proof: %w", err)
 		}
 		req.Header.Set("Proof", signed)
 	}
-	resp, err := s.http.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%s %s: %w", method, broker.Call(target), broker.Cause(err))
+		return 0, nil, fmt.Errorf("%s %s: %w", method, broker.Call(target), broker.Cause(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return nil, fmt.Errorf("%s %s: read the answer: %w", method, broker.Call(target), broker.Cause(err))
+		return 0, nil, fmt.Errorf("%s %s: read the answer: %w", method, broker.Call(target), broker.Cause(err))
 	}
 	if resp.StatusCode/100 == 2 {
-		return raw, nil
+		return resp.StatusCode, raw, nil
 	}
 	var envelope struct {
 		Code  string `json:"code"`
@@ -518,10 +525,14 @@ func (s *AccountSession) call(ctx context.Context, method, path string, body []b
 	}
 	_ = json.Unmarshal(raw, &envelope)
 	var retryAfter time.Duration
-	if IsPolicyStale(resp.StatusCode, envelope.Code) {
+	switch {
+	case IsPolicyStale(resp.StatusCode, envelope.Code):
 		retryAfter, _ = serverwait.Read(resp.Header, time.Now())
+	case resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusTooManyRequests:
+		retryAfter, _ = serverwait.Read(resp.Header, time.Now())
+		retryAfter = min(retryAfter, maxRetryAfter)
 	}
-	return nil, fmt.Errorf("%s %s: %w", method, broker.Call(target), &SessionRefusal{
+	return resp.StatusCode, nil, fmt.Errorf("%s %s: %w", method, broker.Call(target), &SessionRefusal{
 		Status: resp.StatusCode, Code: envelope.Code, said: envelope.Error,
 		shown:      broker.Words(envelope.Code + ": " + envelope.Error),
 		retryAfter: retryAfter,
