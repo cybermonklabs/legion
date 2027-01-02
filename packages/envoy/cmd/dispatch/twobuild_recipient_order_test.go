@@ -29,7 +29,7 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-const recipientOrderPrevious = "9e0815693078eba7e6fe1b0866ff832db26866f0"
+const recipientOrderPrevious = "0d59cc50fb995e92f29796edf32b15ad4a8d5914"
 
 func TestThePreviousPublisherDeliversHeadEventsWithRecipientsAtCommitOff(t *testing.T) {
 	t.Parallel()

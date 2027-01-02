@@ -2181,6 +2181,7 @@ This version does none of the work that they finish, and reads what that work wr
    Where a later release before this one already runs on every server, keep it, and go on once the three queries answer so.
 
 6. Upgrade to this version, or start the auto-deployer's service again, which does it for you.
+   Its migrations drop tables and columns that a server of a release before `legion-envoy-v92.0.0` uses, so first stop every such server, or run `legion-envoy-v92.0.0` or a later release before this one on every server.
 
 This version reads how far the delivery of an event is from `event_delivery_state` alone, and copies nothing there from older events.
 Where that copy has not ended, the migration `20270101185000_event_delivery_state_only` fails with `event <id> has no row in event_delivery_state` and changes nothing.
@@ -2298,7 +2299,6 @@ On such a backup, take step 4 first, run `envoy-dispatch migrate` from the relea
    ```sql
    begin;
    insert into projects (key, name, default_assignee, visibility) values ('<KEY>', '<KEY>', '<email>', 'private');
-   insert into project_rank_orders (project_key) values ('<KEY>') on conflict do nothing;
    commit;
    ```
 
@@ -2664,7 +2664,9 @@ autoscaler whose target is at zero.
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
 allows, and otherwise fix the new version forward.
-Do not roll Dispatch back past `legion-envoy-v91.0.0` (`9e0815693078`), the rollback floor, for two reasons ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)):
+Do not roll Dispatch back past `legion-envoy-v92.0.0` (`0d59cc50fb99`), the rollback floor, for three reasons ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)):
+
+- The migrations `20270102030620` to `20270102030627` drop tables, columns and functions that only earlier releases use.
 
 - A build without cybermonklabs/legion#20100 and cybermonklabs/legion#20803 cannot read a row of `graph_tuples` that leaves out its writer, and this version stores such rows.
 
@@ -2730,9 +2732,8 @@ earlier release neither reads nor writes the table, so the two roll side by side
 
 Migration `20261207062052_project_rank_orders_one_board_order` widens the check on
 `project_rank_orders.rank_order` to take `one_board_order` beside `priority_first` and
-`board_rank_alone`. This release reads and writes `project_rank_orders` only in a project create,
-whose row names only the key and so holds the column's default, so the table's drop ships no
-earlier than the release after the one that stops reading and writing it. The migration drops the check without `cascade` and adds the
+`board_rank_alone`. This release neither reads nor writes `project_rank_orders`, so a later release
+drops the table once no server of a release that still uses it runs. The migration drops the check without `cascade` and adds the
 wider one back `not valid`, so neither operation scans or rewrites a stored row, each of which the
 narrower check took. It names no table but `project_rank_orders`, so it takes no lock on
 `projects`, and it holds ACCESS EXCLUSIVE on that small table for its catalog write alone, under

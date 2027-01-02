@@ -204,8 +204,6 @@ const tables = [
   "merge_window_merge_groups",
   "merge_window_base_force_pushes",
   "merge_window_base_moves_owed",
-  "merge_window_file_bootstrap_budget",
-  "merge_window_code_owners",
   "merge_window_decision_inputs",
   "merge_window_decisions",
   "merge_window_dispatch_changes",
@@ -213,7 +211,6 @@ const tables = [
   "merge_window_event_positions",
   "merge_window_event_stream",
   "merge_window_events",
-  "merge_window_file_failures",
   "merge_window_label_writes",
   "merge_window_mergeable_attempts",
   "merge_window_passes",
@@ -565,11 +562,6 @@ const kept: Readonly<Record<string, Kept>> = {
       "the epoch of the server start meaning_vectors_residency's rows were read in (migration 20261221080933), kept with them for the same reason",
   },
   session_projects_filled: { class: "server", reason: "marks a fill done" },
-  task_run_starts_fill_unreadable: {
-    class: "server",
-    reason:
-      "the versions an earlier release's task run starts fill could not read, which this release neither reads nor writes; a reset empties the versions they name, so they name nothing a scenario writes",
-  },
   text_tree_rebuild: {
     class: "server",
     reason: "records the hourly display-tree fill of each version",

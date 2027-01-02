@@ -123,11 +123,11 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 		dropped, retryDrops                                                   []string
 	}{
 		{"unread", "user_threads", "public.user_threads_unread", "user_threads_unread_covering", "public.user_threads_dismissed", "public.user_threads_dismissed_covering", "thread_id",
-			slices.Concat([]string{retiredGraph, "public.user_threads_dismissed", "public.issues_rank_order"}, repeatKeyIndexes), []string{"public.user_threads_unread"}},
+			slices.Concat([]string{retiredGraph, "public.user_threads_dismissed", "public.issues_rank_order"}, unpublishedIndexes, repeatKeyIndexes), []string{"public.user_threads_unread"}},
 		{"dismissed", "user_threads", "public.user_threads_dismissed", "user_threads_dismissed_covering", "public.user_threads_unread", "public.user_threads_unread_covering", "thread_id",
-			slices.Concat([]string{retiredGraph, "public.user_threads_unread", "public.issues_rank_order"}, repeatKeyIndexes), []string{"public.user_threads_dismissed"}},
+			slices.Concat([]string{retiredGraph, "public.user_threads_unread", "public.issues_rank_order"}, unpublishedIndexes, repeatKeyIndexes), []string{"public.user_threads_dismissed"}},
 		{"rank", "issues", "public.issues_rank_order", "issues_rank_list_order", "public.user_threads_dismissed", "public.user_threads_dismissed_covering", "key",
-			slices.Concat([]string{retiredGraph, "public.user_threads_unread", "public.user_threads_dismissed"}, repeatKeyIndexes), []string{"public.issues_rank_order"}},
+			slices.Concat([]string{retiredGraph, "public.user_threads_unread", "public.user_threads_dismissed"}, unpublishedIndexes, repeatKeyIndexes), []string{"public.issues_rank_order"}},
 		{"once", "graph_tuples", "public.graph_tuples_once", "graph_tuples_repeat_key", "public.graph_tuples_value_once", "public.user_threads_unread_covering", "source_event, seq",
 			slices.Concat([]string{retiredGraph}, narrowIndexes), repeatKeyIndexes},
 		{"value once", "graph_tuples", "public.graph_tuples_value_once", "graph_tuples_repeat_key", "public.graph_tuples_once", "public.user_threads_unread_covering", "source_event, seq",

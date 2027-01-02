@@ -14,7 +14,6 @@
 ["TestAPriorityDescriptionNested4000DeepReadsBackAsATreeOfItsOwnText"]	300
 ["TestAPriorityDescriptionTreeSaysWhetherItIsExact"]	300
 ["TestAProjectCreateCarriesItsVisibilityOnItsEvent"]	300
-["TestAProjectCreateInsertsItsRankOrderRow"]	300
 ["TestAProjectNameOverTheCapIsCapExceededForABearerAndAPerson"]	300
 ["TestAProjectScopedTokenCommentsOnAnotherProjectsIssue"]	300
 ["TestAProjectScopedTokenCreatesAnIssueInAnotherProject"]	300

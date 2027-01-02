@@ -290,7 +290,6 @@ merge_group_cancel_events observation | the reports of GitHub that decide whethe
 merge_group_cancel_runs observation | the workflow runs of a merge group that may have to be cancelled | until ci_workflow_runs holds its rows, then INFRA-10510 deletes it | into ci_workflow_runs
 merge_window_base_force_pushes observation | when each base branch was last replaced, made or deleted, or may have been, so that older file lists no longer count
 merge_window_base_moves_owed duty | the branches whose move could not be stored when GitHub reported it, so that older file lists still have to be marked as out of date
-merge_window_code_owners observation | the file that says who must review which paths of a repository
 merge_window_decision_inputs judgement | for each repository, a digest of the facts on which the merge window's last decisions rest, with their number and time
 merge_window_decisions judgement | whether the merge window lets a pull request merge, and who holds it
 merge_window_dispatch_changes duty | the changes of an issue, or of the issue of a pull request, that are not in merge_window_events yet
@@ -298,8 +297,6 @@ merge_window_event_gaps duty | each time that the merge window may have missed e
 merge_window_event_positions duty | how far in Envoy's stream the merge window is for each repository
 merge_window_event_stream duty | which stream of Envoy the merge window reads, and when it last had read all of it
 merge_window_events event | each change that could alter a decision of the merge window, with the times by which its delay is measured
-merge_window_file_bootstrap_budget duty | how many catch-up requests for file lists went to GitHub since the last whole hour without one
-merge_window_file_failures duty | when the reading of a pull request's list of files last failed, also where a later reading worked
 merge_window_label_writes event | each try of the merge window to set its label on a pull request or take it off, and how it ended
 merge_window_merge_groups observation | the merge groups that GitHub's queue made, and when each ended
 merge_window_mergeable_attempts duty | when an extra reading of whether a pull request can merge was last tried
@@ -445,7 +442,6 @@ spec_check_run_reads event | each CI run that was read for results of the specif
 spec_sources setting | the repositories whose specification is read | until no running build reads it, then INFRA-10507 deletes it
 suggestion_outcome_cursor duty | how far in the event log it is judged whether authors took their hints
 task_progress_owed duty | the issues whose count of done tasks has to be made again
-task_run_starts_fill_unreadable duty | the versions in which no reading found where the runs of tasks start, with the error | until no running release asks it, then INFRA-7175 deletes it
 text_tree_builds actor | the builds that read parsed texts, and the form that each reads
 text_tree_rebuild duty | how far the texts are parsed again for a new form
 text_trees view | the parsed form of a text, so that no page parses it again | from artifact_versions, comments, messages, broadcasts, asks, artifact_reviews, check_results, components, graph_nodes, graph_tuples
