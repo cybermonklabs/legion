@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"log/slog"
 	"maps"
 	"net/http"
 	"os"
@@ -18,10 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/fanout/service"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -205,27 +202,6 @@ func TestAStopThatCannotStoreAPlaceEndsInTimeAndSaysSo(t *testing.T) {
 	_, ends, _ := r.released(t)
 	if ends["3"] != 0 || len(ends) != native.FanoutSlices-1 {
 		t.Fatalf("the slices %v were given back, want all but 3, whose place was not stored", ends)
-	}
-}
-
-const childOfMain = "main"
-
-func init() {
-	child = func() int {
-		ctx, stop := serviceboot.SignalContext(context.Background())
-		defer stop()
-		return run(ctx, nil, os.Environ(), os.Stdout, os.Stderr, func(values service.Values, logger *slog.Logger) *service.Service {
-			if os.Getenv(childSetting) == childOfMain {
-				s := newFanout(values, logger)
-				s.Hook(service.Hooks{Rule: hubRule})
-				return s
-			}
-			s := service.New(values, logger, clock.Real(), func(ctx context.Context, taken service.Taken) service.Slice {
-				return &copier{ctx: ctx, Taken: taken, on: taken.Stores, deaf: true}
-			})
-			s.Hook(service.Hooks{Rule: hubRule, Pace: pace})
-			return s
-		})
 	}
 }
 

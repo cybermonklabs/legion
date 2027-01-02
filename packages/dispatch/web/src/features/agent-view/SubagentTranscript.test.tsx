@@ -238,7 +238,7 @@ function openLiveView(
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "sami" }),
     listAgents,
     listAgentStates,
-    spyOn(api, "listAgentMessages").mockResolvedValue([]),
+    spyOn(api, "listAgentComments").mockResolvedValue([]),
     spyOn(api, "getMyAgentState").mockResolvedValue({}),
     spyOn(api, "listIssues").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
@@ -624,6 +624,20 @@ describe("a subagent's transcript", () => {
     await within(child).findByText("The relay passes pages through.");
     expect(within(child).queryByRole("button", { name: "Try again" })).toBeNull();
     expect(view.reads()).toEqual([CURSOR, CURSOR, CURSOR]);
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(transcript()).toBeNull());
+  });
+
+  test("a transcript that Dispatch refuses says so in words and offers no Try again", async () => {
+    const view = openLiveView(() => {
+      throw new ApiError(403, { code: "FORBIDDEN" });
+    });
+    view.frame(subagents(1, scout()));
+    const child = await openFromPill(/Map the relay/u);
+    expect(
+      await within(child).findByText("Could not read this subagent's transcript.")
+    ).toBeVisible();
+    expect(within(child).queryByRole("button", { name: "Try again" })).toBeNull();
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(transcript()).toBeNull());
   });

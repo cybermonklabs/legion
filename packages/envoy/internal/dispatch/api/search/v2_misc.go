@@ -76,7 +76,9 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"keywords_only=true runs the keyword leg alone and makes no embedding call, and its answer is not stamped "+
 	"degraded for leaving meaning out. Only a search index that is still being built stamps it (indexes_building), and it can then "+
 	"miss items. Without it a search also runs its available meaning legs wherever an embedder is configured. %s %s "+
-	"degraded names why a search that wanted meaning answered "+
+	"At a past time the search finds comments and documents by their words alone, without own-window meaning scores or block_id. "+
+	"A past-time search of those kinds alone takes no meaning slot, makes no embedding call and answers with no degraded marker. "+
+	"Issues and asks at a past time still match by words and meaning. degraded names why a search that wanted meaning answered "+
 	"by keywords alone, or says that a search index is still being built. Ordered by score, then "+
 	"recency, then id, unless a reranker orders them. limit 1 to %d (default %d) and offset. "+
 	"A q under 2 characters that is not a digit, or a from not before to, is 400 INVALID_QUERY. A q over "+
