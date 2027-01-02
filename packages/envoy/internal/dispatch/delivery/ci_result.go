@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -24,9 +25,14 @@ const (
 )
 
 const (
-	ciResultCatchUp    = time.Hour
-	ciResultRetryEvery = 30 * time.Second
+	ciResultCatchUp     = time.Hour
+	ciResultRetryEvery  = 30 * time.Second
+	ciResultTellTimeout = 5 * time.Second
 )
+
+// ErrNoCIResultRecipient is the error a CIResultTeller returns when no session may get the
+// result yet. The record watch then tells the verdict again at the next write of the record.
+var ErrNoCIResultRecipient = errors.New("no session gets this CI result")
 
 // CIResultTeller tells the sessions that work on an open pull request of a Dispatch issue the CI
 // verdict at the pull request's head. It sends a session one message for each head and verdict,
@@ -71,57 +77,98 @@ type pendingCIResult struct {
 
 type ciResults struct {
 	teller  CIResultTeller
+	mu      sync.Mutex
 	told    map[string]toldCIResult
+	latest  map[string]time.Time
 	pending map[string]pendingCIResult
 }
 
 func (c *ciResults) attach() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.told == nil {
-		c.told = map[string]toldCIResult{}
+		c.told, c.latest = map[string]toldCIResult{}, map[string]time.Time{}
 	}
 	c.pending = map[string]pendingCIResult{}
 }
 
 func (c *ciResults) catchUp(key string, st cistore.State, put, now time.Time) {
-	if c.teller != nil && now.Sub(put) < ciResultCatchUp {
-		c.pending[key] = pendingCIResult{st: st, put: put}
+	if c.teller == nil || now.Sub(put) >= ciResultCatchUp {
+		return
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.pending[key] = pendingCIResult{st: st, put: put}
 }
 
 func (c *ciResults) forget(now time.Time, maxAge time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	for key, told := range c.told {
 		if maxAge <= 0 || !told.at.Add(maxAge).After(now) {
 			delete(c.told, key)
+		}
+	}
+	for key, put := range c.latest {
+		if maxAge <= 0 || !put.Add(maxAge).After(now) {
+			delete(c.latest, key)
 		}
 	}
 }
 
 func (w *recordWatch) tellPending(ctx context.Context) {
 	now := w.tuning.clock.Now()
-	for key, pending := range w.results.pending {
-		if ctx.Err() != nil {
-			return
-		}
-		if now.Sub(pending.put) >= ciResultCatchUp {
-			delete(w.results.pending, key)
+	c := &w.results
+	c.mu.Lock()
+	due := map[string]pendingCIResult{}
+	for key, pending := range c.pending {
+		if now.Sub(pending.put) < ciResultCatchUp {
+			due[key] = pending
 			continue
 		}
-		w.tellCIResult(ctx, key, pending.st, pending.put)
+		delete(c.pending, key)
+		w.tuning.log.Warn("dispatch delivery: the CI result of a pull request head was not told within the catch-up window; the record watch stops trying",
+			"key", key, "written_at", pending.put, "window", ciResultCatchUp)
+	}
+	c.mu.Unlock()
+	for key, pending := range due {
+		if ctx.Err() != nil || !w.tellCIResult(ctx, key, pending.st, pending.put) {
+			return
+		}
 	}
 }
 
-func (w *recordWatch) tellCIResult(ctx context.Context, key string, st cistore.State, put time.Time) {
-	if w.results.teller == nil {
-		return
+func (w *recordWatch) tellCIResult(ctx context.Context, key string, st cistore.State, put time.Time) bool {
+	c := &w.results
+	if c.teller == nil {
+		return true
 	}
+	c.mu.Lock()
+	if put.Before(c.latest[key]) {
+		c.mu.Unlock()
+		return true
+	}
+	c.latest[key] = put
+	c.mu.Unlock()
 	result, judged, err := judgeCIRecord(ctx, w.pool, st)
 	if err == nil && judged && result.Verdict != "" {
-		if told := w.results.told[key]; told.head == result.Head && told.verdict == result.Verdict {
-			delete(w.results.pending, key)
-			return
+		c.mu.Lock()
+		told := c.told[key]
+		c.mu.Unlock()
+		if told.head == result.Head && told.verdict == result.Verdict {
+			c.settle(key, put)
+			return true
 		}
-		if err = w.results.teller.TellCIResult(ctx, result); err == nil {
-			w.results.told[key] = toldCIResult{head: result.Head, verdict: result.Verdict, at: put}
+		tellCtx, cancel := context.WithTimeout(ctx, ciResultTellTimeout)
+		err = c.teller.TellCIResult(tellCtx, result)
+		cancel()
+		switch {
+		case err == nil:
+			c.mu.Lock()
+			c.told[key] = toldCIResult{head: result.Head, verdict: result.Verdict, at: put}
+			c.mu.Unlock()
+		case errors.Is(err, ErrNoCIResultRecipient):
+			err = nil
 		}
 	}
 	if err != nil {
@@ -129,18 +176,40 @@ func (w *recordWatch) tellCIResult(ctx context.Context, key string, st cistore.S
 			w.tuning.log.Warn("dispatch delivery: the CI result of a pull request head was not told; the record watch tries again",
 				"key", key, "retry_in", ciResultRetryEvery, "error", err)
 		}
-		w.results.pending[key] = pendingCIResult{st: st, put: put}
-		return
+		c.mu.Lock()
+		if pending, held := c.pending[key]; !held || !pending.put.After(put) {
+			c.pending[key] = pendingCIResult{st: st, put: put}
+		}
+		c.mu.Unlock()
+		return false
 	}
-	delete(w.results.pending, key)
+	c.settle(key, put)
+	return true
+}
+
+func (c *ciResults) settle(key string, put time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if pending, held := c.pending[key]; held && !pending.put.After(put) {
+		delete(c.pending, key)
+	}
 }
 
 const ciResultFacts = `
-	select h.repo, h.issue_key, h.url, f.github_readiness->'rules'->'required'
+	select h.repo, h.issue_key, h.url, f.required
 	from pull_request_heads h
-	left join pull_request_window_facts f on f.repo = any(array[h.repo, lower(h.repo)]) and f.number = h.number
+	left join lateral (
+		select f.github_readiness->'rules'->'required' as required
+		from pull_request_window_facts f
+		where f.repo = any(array[h.repo, lower(h.repo)] ||
+				array(select w.repo from merge_window_repositories w where lower(w.repo) = lower(h.repo)))
+			and f.number = h.number and f.github_readiness->>'base_ref' = h.base_ref
+		order by f.github_readiness->>'head' = h.head_sha desc, f.updated_at desc, f.repo
+		limit 1
+	) f on true
 	where lower(h.repo) = any(check_states_repo_spellings($1)) and h.number = $2 and h.head_sha = $3
 		and h.state = 'open' and h.issue_key is not null
+	order by h.checked_at desc nulls last, h.repo
 	limit 1`
 
 func judgeCIRecord(ctx context.Context, q store.Queryer, st cistore.State) (CIResult, bool, error) {
@@ -175,7 +244,7 @@ const (
 )
 
 func judgeCI(st cistore.State, required []string, result *CIResult) {
-	outcomes, links := ciOutcomes(st)
+	outcomes, links, runLevel := ciOutcomes(st)
 	required = slices.DeleteFunc(slices.Clone(required), func(name string) bool { return ciOwnCheck(st, name) })
 	slices.Sort(required)
 	required = slices.Compact(required)
@@ -208,7 +277,7 @@ func judgeCI(st cistore.State, required []string, result *CIResult) {
 	switch {
 	case len(result.Failed) != 0:
 		result.Verdict = CIRed
-	case !settled || len(counted) == 0 || !result.Required && !cistore.SettlementReady(st):
+	case !settled || len(counted) == 0 || !result.Required && !runLevel:
 		result.Verdict = ""
 	default:
 		result.Verdict = CIGreen
@@ -231,54 +300,62 @@ func ciOwnCheck(st cistore.State, name string) bool {
 	return checknames.DispatchWritten(name) || held && (check.MergeWindow || check.MergeBot)
 }
 
-func ciOutcomes(st cistore.State) (map[string]ciOutcome, map[string][]string) {
+func ciOutcomes(st cistore.State) (map[string]ciOutcome, map[string][]string, bool) {
 	sum := cistore.SummaryOf(st)
 	outcomes := map[string]ciOutcome{}
 	links := map[string][]string{}
-	see := func(name string, outcome ciOutcome) {
-		if name != "" && !ciOwnCheck(st, name) {
-			outcomes[name] = max(outcomes[name], outcome)
+	see := func(name string, outcome ciOutcome, link string) {
+		if name == "" || ciOwnCheck(st, name) {
+			return
+		}
+		outcomes[name] = max(outcomes[name], outcome)
+		if outcome == ciFailed && link != "" && !slices.Contains(links[name], link) {
+			links[name] = append(links[name], link)
 		}
 	}
-	for _, group := range []struct {
-		outcome ciOutcome
-		names   []string
-	}{
-		{ciPassed, sum.Passed.Checks}, {ciPassed, sum.Skipped.Checks}, {ciPending, sum.Running.Checks},
-		{ciPending, sum.Queued.Checks}, {ciCancelled, sum.Cancelled.Checks}, {ciFailed, sum.Failed.Checks},
-	} {
-		for _, name := range group.names {
-			see(name, group.outcome)
+	runLevel := len(sum.CheckRunDetails) != 0
+	if runLevel {
+		runs := map[string]int{}
+		for _, run := range sum.CheckRunDetails {
+			runs[run.Name]++
 		}
-	}
-	for _, run := range sum.CheckRunDetails {
-		switch {
-		case run.Group == "running" || run.Group == "queued":
-			see(run.Name, ciPending)
-		case run.Disposition != "current":
-		case run.Group == "failed":
-			see(run.Name, ciFailed)
-		case run.Group == "cancelled":
-			see(run.Name, ciCancelled)
+		for _, run := range sum.CheckRunDetails {
+			current := run.Disposition == "current"
+			outcome := ciPending
+			switch {
+			case current && (run.Group == "passed" || run.Group == "skipped"):
+				outcome = ciPassed
+			case run.Group == "failed" && (current || runs[run.Name] == 1):
+				outcome = ciFailed
+			case current && run.Group == "cancelled":
+				outcome = ciCancelled
+			}
+			see(run.Name, outcome, run.URL)
 		}
-	}
-	for _, failing := range sum.FailingChecks {
-		see(failing.Name, ciFailed)
-		if failing.URL != "" && !slices.Contains(links[failing.Name], failing.URL) {
-			links[failing.Name] = append(links[failing.Name], failing.URL)
+	} else {
+		for _, group := range []struct {
+			outcome ciOutcome
+			names   []string
+		}{
+			{ciPassed, sum.Passed.Checks}, {ciPassed, sum.Skipped.Checks}, {ciPending, sum.Running.Checks},
+			{ciPending, sum.Queued.Checks}, {ciCancelled, sum.Cancelled.Checks}, {ciFailed, sum.Failed.Checks},
+		} {
+			for _, name := range group.names {
+				see(name, group.outcome, "")
+			}
+		}
+		for _, failing := range sum.FailingChecks {
+			see(failing.Name, ciFailed, failing.URL)
 		}
 	}
 	for name, status := range st.Statuses {
 		switch status.State {
 		case "success":
-			see(name, ciPassed)
+			see(name, ciPassed, "")
 		case "failure", "error":
-			see(name, ciFailed)
-			if status.URL != "" {
-				links[name] = append(links[name], status.URL)
-			}
+			see(name, ciFailed, status.URL)
 		default:
-			see(name, ciPending)
+			see(name, ciPending, "")
 		}
 	}
 	for name, outcome := range outcomes {
@@ -286,5 +363,5 @@ func ciOutcomes(st cistore.State) (map[string]ciOutcome, map[string][]string) {
 			links[name] = []string{st.Checks[name].URL}
 		}
 	}
-	return outcomes, links
+	return outcomes, links, runLevel
 }

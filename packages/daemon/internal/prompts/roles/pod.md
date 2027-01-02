@@ -79,7 +79,7 @@
   Repeat no CI or pull request read in a loop or after a `sleep`.
   The resends after a rate-limit wait are the only exception.
   Run no `gh run watch` or `gh pr checks --watch`.
-  After you push your task's pull request, end your turn and wait for Dispatch's CI-result message. Dispatch sends it once for each head: red at the first failed required check, with each failed check's log link and the required checks still running, and green when every required check passed or was skipped. Read a failed check's log from its link.
+  After you push your task's pull request, end your turn and wait for Dispatch's CI-result message. Dispatch sends at most one red and one green message for each head: red at the first failed required check, with the failed checks' log links where CI records them and the required checks still running, and green when every required check passed or was skipped. Read a failed check's log from its link. If no message has come by your wait's deadline, read the head's checks once.
   A settled check or your wait's deadline wakes you. <!-- task_by_command: no -->
   A shell script waiting for pull request checks can run `legion gh wait-ci --repo OWNER/REPO --pr NUMBER --sha FULL_SHA --timeout DURATION`.
   Use the repository spelling from GitHub and read the settlement JSON for check conclusions.

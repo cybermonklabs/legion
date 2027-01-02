@@ -124,7 +124,7 @@ func TestTheRecordWatchTellsEachHeadsCIVerdictOnceAndAgainWhenItChanges(t *testi
 	t.Parallel()
 	r := newRecordWatchRig(t, testnats.URL(t))
 	if _, err := r.pool.Exec(r.ctx, `insert into pull_request_window_facts (repo, number, head_sha, github_readiness) values ($1, $2, $3, $4)`,
-		marksRepo, watchedPull, watchH1, `{"rules":{"required":["job-a","job-b"]}}`); err != nil {
+		marksRepo, watchedPull, watchH1, `{"head":"`+watchH1+`","base_ref":"main","rules":{"required":["job-a","job-b"]}}`); err != nil {
 		t.Fatalf("store the branch rules of #%d: %v", watchedPull, err)
 	}
 	teller := &fakeCIResults{}

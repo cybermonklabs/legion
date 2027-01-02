@@ -50,14 +50,16 @@ func (t *CIResultTeller) TellCIResult(ctx context.Context, result delivery.CIRes
 	}
 	ctx = s.Deps.WorkflowContext(ctx)
 	var events []model.Event
+	recipients := false
 	err = pool.InBackground(ctx, store.BackgroundStep{
 		Name: "ci-result", Subject: result.Issue,
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
 			return store.LockOwner(ctx, tx, store.IssueOwner(result.Issue))
 		},
 		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
-			events = nil
-			notices, err := ciResultNotices(ctx, tx, result)
+			events, recipients = nil, false
+			notices, reached, err := ciResultNotices(ctx, tx, result)
+			recipients = reached
 			if err != nil || len(notices) == 0 {
 				return err
 			}
@@ -69,13 +71,24 @@ func (t *CIResultTeller) TellCIResult(ctx context.Context, result delivery.CIRes
 		return fmt.Errorf("tell the CI result of %s#%d at %s: %w", result.Repo, result.Number, result.Head, err)
 	}
 	s.Publish(ctx, events...)
+	if !recipients {
+		return delivery.ErrNoCIResultRecipient
+	}
 	return nil
 }
 
-func ciResultNotices(ctx context.Context, tx pgx.Tx, result delivery.CIResult) ([]legionkit.TaskNoticeMessage, error) {
+func ciResultNotices(ctx context.Context, tx pgx.Tx, result delivery.CIResult) ([]legionkit.TaskNoticeMessage, bool, error) {
+	var open bool
+	if err := tx.QueryRow(ctx, `select exists (select from pull_request_heads where lower(repo) = lower($1) and number = $2
+		and head_sha = $3 and state = 'open' and issue_key = $4)`, result.Repo, result.Number, result.Head, result.Issue).Scan(&open); err != nil {
+		return nil, false, fmt.Errorf("read the head of %s#%d: %w", result.Repo, result.Number, err)
+	}
+	if !open {
+		return nil, true, nil
+	}
 	sessions, err := ciResultSessions(ctx, tx, result)
 	if err != nil || len(sessions) == 0 {
-		return nil, err
+		return nil, false, err
 	}
 	keys := make([]string, len(sessions))
 	for i, session := range sessions {
@@ -83,7 +96,7 @@ func ciResultNotices(ctx context.Context, tx pgx.Tx, result delivery.CIResult) (
 	}
 	var sent []string
 	if err := tx.QueryRow(ctx, `select coalesce(array_agg(distinct dedupe_id), '{}') from delivery_intents where dedupe_id = any($1)`, keys).Scan(&sent); err != nil {
-		return nil, fmt.Errorf("read the CI-result messages sent before: %w", err)
+		return nil, false, fmt.Errorf("read the CI-result messages sent before: %w", err)
 	}
 	body := CIResultBody(result)
 	var notices []legionkit.TaskNoticeMessage
@@ -92,7 +105,7 @@ func ciResultNotices(ctx context.Context, tx pgx.Tx, result delivery.CIResult) (
 			notices = append(notices, legionkit.TaskNoticeMessage{Session: session, Body: body, DedupeID: keys[i]})
 		}
 	}
-	return notices, nil
+	return notices, true, nil
 }
 
 func ciResultSessions(ctx context.Context, tx pgx.Tx, result delivery.CIResult) ([]string, error) {
@@ -110,7 +123,7 @@ func ciResultSessions(ctx context.Context, tx pgx.Tx, result delivery.CIResult) 
 			continue
 		}
 		launch := attempt.LatestLaunch()
-		if launch == nil || launch.Session == "" || launch.Retired || launch.EndedAt != nil || !ciResultOnPull(attempt, launch, result) {
+		if launch == nil || launch.Session == "" || launch.Retired || launch.EndedAt != nil || !ciResultOnPull(workflow, attempt, launch, result) {
 			continue
 		}
 		sessions = append(sessions, launch.Session)
@@ -131,12 +144,18 @@ func ciResultSessions(ctx context.Context, tx pgx.Tx, result delivery.CIResult) 
 	return slices.Compact(sessions), nil
 }
 
-func ciResultOnPull(attempt *workflowstore.TaskAttempt, launch *workflowstore.AttemptLaunch, result delivery.CIResult) bool {
+func ciResultOnPull(workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, launch *workflowstore.AttemptLaunch, result delivery.CIResult) bool {
 	repository, number := attempt.Definition.Repository, attempt.Definition.PullRequest
 	if placement := launch.Placement; placement != nil && (placement.PullRequest != 0 || placement.Repository != "") {
+		if workflow.StandaloneTestingBasis(attempt, placement) {
+			return false
+		}
 		repository, number = placement.Repository, placement.PullRequest
 	}
-	return (repository == "" || strings.EqualFold(repository, result.Repo)) && (number == 0 || number == result.Number)
+	if repository == "" && workflow.Repository != nil {
+		repository = *workflow.Repository
+	}
+	return strings.EqualFold(repository, result.Repo) && (number == 0 || number == result.Number)
 }
 
 // CIResultBody is the text of the message that tells a session the CI verdict at the head of a pull
@@ -168,8 +187,7 @@ func CIResultBody(result delivery.CIResult) string {
 	if !result.Required {
 		b.WriteString("\n\nDispatch has no branch rules for this pull request, so all checks count as required.")
 	}
-	b.WriteString("\n\nDispatch sends you one CI message for each head and verdict. " +
-		"It sends a new message when the verdict at this head changes, and when CI runs on a new head. ")
+	b.WriteString("\n\nDispatch sends you at most one red and one green CI message for each head, and new ones when CI runs on a new head. ")
 	if result.Verdict == delivery.CIRed {
 		b.WriteString("Read the log of each failed check from its link. ")
 	}
