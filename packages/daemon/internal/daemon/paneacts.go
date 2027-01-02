@@ -532,7 +532,7 @@ func (a *paneActRun) outOfOrder(kind, why string) error {
 
 func (a *paneActRun) unlock() {
 	if a.answers.Store != nil {
-		a.answers.Store.Unlock()
+		time.AfterFunc(50*time.Second, a.answers.Store.Unlock)
 	}
 	a.locked = false
 }
