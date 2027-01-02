@@ -1,0 +1,670 @@
+// build: the builder Job's work. Fetch the tip of the default branch, full-build it with stock CodeGraph, seal and
+// compress the database, and publish it to each bucket of the pair independently, in s2's record shapes.
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { pipeline } from "node:stream/promises";
+import zlib from "node:zlib";
+import { loadConfig } from "./config.mjs";
+import { digestFile } from "./digest.mjs";
+import { codegraphCli, engineRoot, readEngine } from "./engine.mjs";
+import {
+  applyRetention,
+  emptyIndex,
+  newestEntry,
+  objectNames,
+  ROLE_NAME,
+  runReceiptName,
+  SOURCES_NAME,
+  validRepo,
+} from "./model.mjs";
+import { indexDirName } from "./origin.mjs";
+import { removeTree } from "./podstore.mjs";
+import { openBackend, PreconditionFailed, readJson, updateJson } from "./store.mjs";
+
+const BROKER_PROFILE = "GITHUB_CODEGRAPH_BASES_READ";
+
+class Refusal extends Error {}
+
+export function parseBuildArgs(args) {
+  const opts = {};
+  const need = (flag, i) => {
+    if (i + 1 >= args.length) throw new Refusal(`${flag} needs a value`);
+    return args[i + 1];
+  };
+  for (let i = 0; i < args.length; i++) {
+    const flag = args[i];
+    switch (flag) {
+      case "--repo":
+        opts.repo = need(flag, i);
+        i++;
+        break;
+      case "--repository-id":
+        opts.repositoryId = Number(need(flag, i));
+        i++;
+        break;
+      case "--branch":
+        opts.branch = need(flag, i);
+        i++;
+        break;
+      case "--production-buckets":
+        opts.role = "production";
+        opts.pair = need(flag, i);
+        i++;
+        break;
+      case "--test-buckets":
+        opts.role = "test";
+        opts.pair = need(flag, i);
+        i++;
+        break;
+      case "--backend":
+        opts.backend = need(flag, i);
+        i++;
+        break;
+      case "--source-url":
+        opts.sourceUrl = need(flag, i);
+        i++;
+        break;
+      case "--source-broker":
+        opts.sourceBroker = need(flag, i);
+        i++;
+        break;
+      case "--workdir":
+        opts.workdir = need(flag, i);
+        i++;
+        break;
+      case "--job":
+        opts.job = need(flag, i);
+        i++;
+        break;
+      case "--pod-uid":
+        opts.podUID = need(flag, i);
+        i++;
+        break;
+      default:
+        throw new Refusal(`unknown build argument ${flag}`);
+    }
+  }
+  if (!validRepo(opts.repo))
+    throw new Refusal("--repo must be host/owner/name, such as github.com/cybermonklabs/legion");
+  if (!Number.isSafeInteger(opts.repositoryId) || opts.repositoryId <= 0)
+    throw new Refusal("--repository-id must be the repository's numeric ID");
+  if (!opts.branch) throw new Refusal("--branch names the default branch");
+  if (!opts.pair)
+    throw new Refusal("--production-buckets or --test-buckets names the us-west1,us-central1 pair");
+  const [west, central, extra] = opts.pair.split(",");
+  if (!west || !central || extra !== undefined)
+    throw new Refusal("the bucket pair is <us-west1 bucket>,<us-central1 bucket>");
+  opts.buckets = { "us-west1": west, "us-central1": central };
+  return opts;
+}
+
+// Runs a command and samples the resident memory of its process tree four times a second: { status, wallMs, peakRssBytes }.
+async function measured(command, args, options) {
+  const start = Date.now();
+  const child = spawn(command, args, { ...options, stdio: ["ignore", "ignore", "inherit"] });
+  let peak = 0;
+  const sample = () => {
+    const tree = descendants(child.pid);
+    let total = 0;
+    for (const pid of tree) {
+      try {
+        const status = fs.readFileSync(`/proc/${pid}/status`, "utf8");
+        const rss = status.match(/^VmRSS:\s+(\d+) kB/m);
+        const hwm = status.match(/^VmHWM:\s+(\d+) kB/m);
+        if (rss) total += Number(rss[1]) * 1024;
+        if (hwm) peak = Math.max(peak, Number(hwm[1]) * 1024);
+      } catch {}
+    }
+    peak = Math.max(peak, total);
+  };
+  const timer = setInterval(sample, 250);
+  const status = await new Promise((resolve) =>
+    child.on("close", (code, signal) => resolve(code ?? 128 + (os.constants.signals[signal] || 0)))
+  );
+  clearInterval(timer);
+  return { status, wallMs: Date.now() - start, peakRssBytes: peak };
+}
+
+function descendants(root) {
+  const children = new Map();
+  try {
+    for (const name of fs.readdirSync("/proc")) {
+      if (!/^\d+$/.test(name)) continue;
+      try {
+        const stat = fs.readFileSync(`/proc/${name}/stat`, "utf8");
+        const ppid = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
+        if (!children.has(ppid)) children.set(ppid, []);
+        children.get(ppid).push(Number(name));
+      } catch {}
+    }
+  } catch {}
+  const all = [root];
+  for (let i = 0; i < all.length; i++) all.push(...(children.get(all[i]) ?? []));
+  return all;
+}
+
+function sourceGitEnv(env, protocol) {
+  return {
+    ...env,
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_ALLOW_PROTOCOL: protocol,
+  };
+}
+
+// Fetches the tip of refs/heads/<branch> at depth 1 into dir: { commit, tree, committerTime }.
+function fetchTip({ dir, url, branch, broker, repo, env }) {
+  const protocol = url.startsWith("file://") ? "file" : "https";
+  const genv = sourceGitEnv(env, protocol);
+  const git = (...args) =>
+    execFileSync("git", ["-C", dir, ...args], {
+      env: genv,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "inherit"],
+    }).trim();
+  fs.mkdirSync(dir, { recursive: true });
+  git("init", "--quiet", "--template=", "--object-format=sha1");
+  git("check-ref-format", `refs/heads/${branch}`);
+  git("remote", "add", "origin", url);
+  const fetch = [
+    "fetch",
+    "--quiet",
+    "--no-tags",
+    "--no-recurse-submodules",
+    "--depth=1",
+    "--",
+    "origin",
+    `refs/heads/${branch}`,
+  ];
+  if (broker) {
+    execFileSync(
+      "agent-secrets",
+      [
+        BROKER_PROFILE,
+        "--target",
+        repo,
+        "--reason",
+        "Fetch the default branch for a CodeGraph base Job",
+        "--wait",
+        "0s",
+        "--",
+        "git",
+        "-C",
+        dir,
+        ...fetch,
+      ],
+      {
+        env: { ...genv, AGENT_SECRETS_URL: broker },
+        stdio: ["ignore", "inherit", "inherit"],
+      }
+    );
+  } else {
+    git(...fetch);
+  }
+  const commit = git("rev-parse", "--verify", "FETCH_HEAD^{commit}");
+  if (!/^[0-9a-f]{40}$/.test(commit))
+    throw new Error("the default branch fetch returned no full commit");
+  git("checkout", "--quiet", "--detach", commit);
+  return {
+    commit,
+    tree: git("rev-parse", "--verify", `${commit}^{tree}`),
+    committerTime: Number(git("show", "-s", "--format=%ct", commit)),
+  };
+}
+
+// Seals a database the CLI left: checkpoint, rollback journal, quick_check ok, no -wal or -shm, mode 0400.
+function seal(db) {
+  const handle = new DatabaseSync(db);
+  try {
+    handle.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    const mode = handle.prepare("PRAGMA journal_mode=DELETE").get();
+    if (Object.values(mode)[0] !== "delete") throw new Error("the database kept its WAL journal");
+    const check = handle.prepare("PRAGMA quick_check").get();
+    if (Object.values(check)[0] !== "ok")
+      throw new Error("quick_check of the built database failed");
+  } finally {
+    handle.close();
+  }
+  for (const suffix of ["-wal", "-shm"])
+    if (fs.existsSync(db + suffix))
+      throw new Error(`the sealed database still has its ${suffix} file`);
+  fs.chmodSync(db, 0o400);
+}
+
+function manifestFiles(db, src) {
+  const blobs = new Map();
+  for (const line of execFileSync("git", ["-C", src, "ls-files", "-s", "-z"], {
+    encoding: "utf8",
+    maxBuffer: 1 << 30,
+  }).split("\0")) {
+    const match = line.match(/^\d+ ([0-9a-f]{40}) \d+\t(.*)$/s);
+    if (match) blobs.set(match[2], match[1]);
+  }
+  const handle = new DatabaseSync(db, { readOnly: true });
+  try {
+    return handle
+      .prepare("SELECT path, size, content_hash AS contentHash, language FROM files ORDER BY path")
+      .all()
+      .map((row) => ({
+        path: row.path,
+        blob: blobs.get(row.path) ?? null,
+        size: row.size,
+        contentHash: row.contentHash,
+        language: row.language,
+      }));
+  } finally {
+    handle.close();
+  }
+}
+
+async function compress(source, dest) {
+  const zstd = spawnSync("zstd", ["-q", "-9", "-T4", "-f", source, "-o", dest], {
+    stdio: "ignore",
+  });
+  if (zstd.status === 0) return;
+  if (zstd.error?.code !== "ENOENT") throw new Error(`zstd exited ${zstd.status}`);
+  await pipeline(
+    fs.createReadStream(source),
+    zlib.createZstdCompress({ params: { [zlib.constants.ZSTD_c_compressionLevel]: 9 } }),
+    fs.createWriteStream(dest)
+  );
+}
+
+async function googleAccount(env) {
+  if (env.CODEGRAPH_BASES_METADATA === "off") return "";
+  const { default: http } = await import("node:http");
+  const host = env.GCE_METADATA_HOST || "metadata.google.internal";
+  return new Promise((resolve) => {
+    const req = http.get(
+      {
+        host: host.split(":")[0],
+        port: Number(host.split(":")[1] || 80),
+        path: "/computeMetadata/v1/instance/service-accounts/default/email",
+        headers: { "Metadata-Flavor": "Google" },
+        timeout: 1500,
+      },
+      (res) => {
+        let body = "";
+        res.on("data", (c) => (body += c));
+        res.on("end", () => resolve(res.statusCode === 200 ? body.trim() : ""));
+      }
+    );
+    req.on("timeout", () => req.destroy());
+    req.on("error", () => resolve(""));
+  });
+}
+
+// Reads each bucket's role marker: refuses the pair when one names the other role, writes it where none exists.
+async function checkRoles(backend, buckets, role) {
+  const failed = {};
+  for (const [region, bucket] of Object.entries(buckets)) {
+    try {
+      let marker = await readJson(backend, bucket, ROLE_NAME);
+      if (!marker) {
+        try {
+          await backend.upload(
+            bucket,
+            ROLE_NAME,
+            { data: Buffer.from(`${JSON.stringify({ role })}\n`) },
+            { ifGenerationMatch: 0 }
+          );
+          marker = { value: { role } };
+        } catch (error) {
+          if (!(error instanceof PreconditionFailed)) throw error;
+          marker = await readJson(backend, bucket, ROLE_NAME);
+        }
+      }
+      if (marker?.value?.role !== role)
+        throw new Refusal(
+          `bucket ${bucket} is a ${marker?.value?.role} bucket, and this build writes ${role} buckets`
+        );
+    } catch (error) {
+      if (error instanceof Refusal) throw error;
+      failed[region] = String(error.message || error);
+    }
+  }
+  return failed;
+}
+
+export async function build(args, env = process.env) {
+  const phases = [];
+  const phase = async (step, fn) => {
+    const start = new Date();
+    try {
+      return await fn();
+    } finally {
+      phases.push({ step, start: start.toISOString(), end: new Date().toISOString() });
+    }
+  };
+  let opts;
+  try {
+    opts = parseBuildArgs(args);
+  } catch (error) {
+    return { code: 2, result: { state: "error", reason: error.message } };
+  }
+  const backend = openBackend(opts.backend || "gcs", env);
+  const config = loadConfig(env);
+  const { engine, hash } = readEngine(engineRoot(env), env);
+  const job = opts.job || env.POD_JOB_NAME || "cgb-manual";
+  const podUID = opts.podUID || env.POD_UID || crypto.randomUUID();
+  const result = {
+    state: "error",
+    repo: opts.repo,
+    repositoryId: opts.repositoryId,
+    engineHash: hash,
+    buckets: {},
+  };
+  const top = opts.workdir || env.TMPDIR || os.tmpdir();
+  fs.mkdirSync(top, { recursive: true });
+  const work = fs.mkdtempSync(path.join(top, "codegraph-base-build."));
+  let code = 0;
+  try {
+    let failedRoles;
+    try {
+      failedRoles = await phase("roles", () => checkRoles(backend, opts.buckets, opts.role));
+    } catch (error) {
+      if (error instanceof Refusal)
+        return { code: 2, result: { ...result, reason: error.message } };
+      throw error;
+    }
+    const regions = Object.keys(opts.buckets).filter((region) => {
+      if (!failedRoles[region]) return true;
+      result.buckets[region] = { result: "failed" };
+      return false;
+    });
+    const src = path.join(work, "src");
+    const tip = await phase("fetch", () =>
+      fetchTip({
+        dir: src,
+        url: opts.sourceUrl || `https://${opts.repo}.git`,
+        branch: opts.branch,
+        broker: opts.sourceBroker,
+        repo: opts.repo,
+        env,
+      })
+    );
+    Object.assign(result, tip);
+    const indexName = objectNames(
+      opts.repo,
+      opts.repositoryId,
+      hash,
+      "00000000-0000-4000-8000-000000000000"
+    ).index;
+    // A bucket whose newest usable entry names this commit is done; one whose newest entry is of a later commit
+    // (committer time) gets nothing from this older one.
+    const todo = [];
+    for (const region of regions) {
+      const bucket = opts.buckets[region];
+      try {
+        const current = await readJson(backend, bucket, indexName);
+        const newest = current ? newestEntry(current.value) : null;
+        if (newest && newest.commit === tip.commit)
+          result.buckets[region] = { result: "skipped", entry: newest.generation };
+        else if (newest && newest.runSequence >= tip.committerTime)
+          result.buckets[region] = { result: "superseded" };
+        else todo.push(region);
+      } catch (error) {
+        result.buckets[region] = { result: "failed" };
+        process.stderr.write(
+          `codegraph-base build: cannot read the index in ${bucket}: ${error.message}\n`
+        );
+      }
+    }
+    if (todo.length > 0) {
+      const built = await phase("full-build", () =>
+        measured(codegraphCli(env), ["init", "--yes", "--local-only", src], { cwd: src, env })
+      );
+      if (built.status !== 0) throw new Error(`stock codegraph init exited ${built.status}`);
+      result.fullBuildMs = built.wallMs;
+      result.peakRssBytes = built.peakRssBytes;
+      const db = path.join(work, "codegraph.db");
+      await phase("seal", () => {
+        const built = path.join(src, indexDirName(env), "codegraph.db");
+        seal(built);
+        fs.renameSync(built, db);
+      });
+      const generation = crypto.randomUUID();
+      const files = manifestFiles(db, src);
+      const manifest = {
+        repo: opts.repo,
+        repositoryId: opts.repositoryId,
+        generation,
+        parent: null,
+        commit: tip.commit,
+        tree: tip.tree,
+        engine,
+        resolutionInputs: [],
+        files,
+      };
+      const manifestBytes = Buffer.from(`${JSON.stringify(manifest)}\n`);
+      const manifestDigest = {
+        size: manifestBytes.length,
+        sha256: crypto.createHash("sha256").update(manifestBytes).digest("hex"),
+      };
+      const raw = await phase("raw-digest", () => digestFile(db));
+      const compressed = path.join(work, "codegraph.db.zst");
+      await phase("compress", () => compress(db, compressed));
+      const packed = await phase("compressed-digest", () => digestFile(compressed));
+      removeTree(src);
+      Object.assign(result, {
+        generation,
+        fileCount: files.length,
+        rawSize: raw.size,
+        compressedSize: packed.size,
+        rawSha256: raw.sha256,
+        compressedSha256: packed.sha256,
+      });
+      const created = new Date().toISOString();
+      const names = objectNames(opts.repo, opts.repositoryId, hash, generation);
+      await phase("publish", () =>
+        Promise.all(
+          todo.map(async (region) => {
+            const bucket = opts.buckets[region];
+            try {
+              result.buckets[region] = await publish({
+                backend,
+                bucket,
+                names,
+                manifestBytes,
+                manifestDigest,
+                compressed,
+                packed,
+                raw,
+                tip,
+                generation,
+                created,
+                job,
+                opts,
+                engine,
+                hash,
+                config,
+              });
+            } catch (error) {
+              result.buckets[region] = { result: "failed" };
+              process.stderr.write(
+                `codegraph-base build: publishing to ${bucket} failed: ${error.message}\n`
+              );
+            }
+          })
+        )
+      );
+    }
+    const results = Object.values(result.buckets).map((b) => b.result);
+    result.state = results.includes("failed")
+      ? "failed"
+      : results.includes("published")
+        ? "published"
+        : results.every((r) => r === "skipped")
+          ? "skipped"
+          : "superseded";
+    code = results.includes("failed") ? 1 : 0;
+  } catch (error) {
+    result.state = "failed";
+    result.reason = String(error.message || error);
+    for (const region of Object.keys(opts.buckets))
+      if (result.buckets[region]?.result !== "published")
+        result.buckets[region] = { result: "failed" };
+    code = 1;
+  } finally {
+    result.phases = phases;
+    removeTree(path.join(work, "src"));
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+  await writeReceipts({ backend, opts, hash, job, podUID, result, env });
+  return { code, result };
+}
+
+// Publishes one built base to one bucket: both objects with ifGenerationMatch=0, then the index entry under a
+// compare-and-swap. An index whose newest usable entry has a runSequence at or past this one's gets nothing, and the
+// uploaded objects go.
+export async function publish({
+  backend,
+  bucket,
+  names,
+  manifestBytes,
+  manifestDigest,
+  compressed,
+  packed,
+  raw,
+  tip,
+  generation,
+  created,
+  job,
+  opts,
+  engine,
+  hash,
+  config,
+}) {
+  const manifestPut = await backend.upload(
+    bucket,
+    names.manifest,
+    { data: manifestBytes },
+    { ifGenerationMatch: 0 }
+  );
+  const databasePut = await backend.upload(
+    bucket,
+    names.database,
+    { file: compressed },
+    { ifGenerationMatch: 0 }
+  );
+  if (manifestPut.size !== manifestDigest.size || databasePut.size !== packed.size)
+    throw new Error("an uploaded object's size differs");
+  const entry = {
+    repositoryId: opts.repositoryId,
+    generation,
+    parent: null,
+    commit: tip.commit,
+    tree: tip.tree,
+    created,
+    publishedAt: null,
+    run: job,
+    runSequence: tip.committerTime,
+    kind: "full",
+    manifest: {
+      object: names.manifest,
+      objectGeneration: manifestPut.generation,
+      size: manifestDigest.size,
+      sha256: manifestDigest.sha256,
+    },
+    database: {
+      object: names.database,
+      objectGeneration: databasePut.generation,
+      size: packed.size,
+      sha256: packed.sha256,
+    },
+    raw: { size: raw.size, sha256: raw.sha256 },
+    withdrawn: false,
+  };
+  let superseded = false;
+  let expired = [];
+  await updateJson(backend, bucket, names.index, (current) => {
+    const index = current ?? emptyIndex(null);
+    const newest = newestEntry(index);
+    superseded = Boolean(newest && newest.runSequence >= entry.runSequence);
+    if (superseded) return undefined;
+    const now = Date.now();
+    const next = {
+      ...index,
+      engine: { hash, release: engine.cli, settings: engine.settings },
+      entries: [...index.entries, { ...entry, publishedAt: new Date(now).toISOString() }],
+    };
+    next.withdrawn = next.withdrawn ?? [];
+    next.retired = next.retired ?? [];
+    const retained = applyRetention(next, now);
+    expired = retained.expired;
+    return retained.index;
+  });
+  if (superseded) {
+    // Publish nothing: the objects of an entry that no index lists go.
+    await backend.remove(bucket, names.manifest, { generation: manifestPut.generation });
+    await backend.remove(bucket, names.database, { generation: databasePut.generation });
+    return { result: "superseded" };
+  }
+  for (const gone of expired) {
+    const old = objectNames(opts.repo, opts.repositoryId, hash, gone.generation);
+    for (const name of [old.manifest, old.database]) {
+      try {
+        const live = await backend.stat(bucket, name);
+        if (live) await backend.remove(bucket, name, { generation: live.generation });
+      } catch {}
+    }
+  }
+  try {
+    const sources = await readJson(backend, bucket, SOURCES_NAME);
+    if (!sources || sources.value.revision < config.sources.revision)
+      await backend.upload(
+        bucket,
+        SOURCES_NAME,
+        { data: Buffer.from(`${JSON.stringify(config.sources)}\n`) },
+        { ifGenerationMatch: sources ? sources.generation : 0 }
+      );
+  } catch (error) {
+    if (!(error instanceof PreconditionFailed)) throw error;
+  }
+  return { result: "published", entry: generation };
+}
+
+// The pod's receipt (s2's RunResult), counts and times only, in each bucket that takes it.
+async function writeReceipts({ backend, opts, hash, job, podUID, result, env }) {
+  let name;
+  try {
+    name = runReceiptName(opts.repo, opts.repositoryId, hash, job, podUID);
+  } catch (error) {
+    process.stderr.write(`codegraph-base build: no receipt: ${error.message}\n`);
+    return;
+  }
+  const receipt = {
+    repositoryId: opts.repositoryId,
+    job,
+    attempt: Number(env.POD_ATTEMPT || 1),
+    cluster: env.CLUSTER_NAME || "",
+    kubernetesServiceAccount:
+      env.POD_NAMESPACE && env.POD_SERVICE_ACCOUNT
+        ? `${env.POD_NAMESPACE}/${env.POD_SERVICE_ACCOUNT}`
+        : "",
+    googleAccount: await googleAccount(env),
+    podUID,
+    generation: result.generation ?? "",
+    parent: null,
+    buckets: result.buckets,
+    outcome: result.state,
+    phases: result.phases,
+    bytes: result.compressedSize ?? 0,
+    reason: result.reason ? "build failed" : "",
+  };
+  for (const bucket of Object.values(opts.buckets)) {
+    try {
+      await backend.upload(
+        bucket,
+        name,
+        { data: Buffer.from(`${JSON.stringify(receipt)}\n`) },
+        { ifGenerationMatch: 0 }
+      );
+    } catch {}
+  }
+}

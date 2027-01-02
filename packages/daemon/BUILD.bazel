@@ -170,6 +170,38 @@ harness_test(
     tags = ["block-network"],
 )
 
+# keep
+tool_harness_test(
+    name = "codegraph_build_lock_listed_checkout_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/daemon/docker/codegraph",
+        "codegraph_build_lock_test.TheImagesCodegraphOnAListedCheckout",
+    ],
+    data = [
+        "docker/codegraph/codegraph-build-lock.py",
+        "docker/codegraph/codegraph-launcher.sh",
+        "docker/codegraph/codegraph_build_lock_test.py",
+    ],
+    tags = ["block-network"],
+    tools = ["git"],
+)
+
+# keep
+tool_harness_test(
+    name = "codegraph_base_test",
+    size = "medium",
+    src = "docker/codegraph/base/test/run.sh",
+    data = glob(["docker/codegraph/base/**"]),
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "node",
+        "zstd",
+    ],
+)
+
 harness_test(
     name = "worker_notice_sources_test",
     size = "small",

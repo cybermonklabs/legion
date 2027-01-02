@@ -1,0 +1,109 @@
+// codegraph-base: pods start their CodeGraph index of a listed repository from a centrally built base of its default
+// branch (INFRA-6812). Runs on the image's Node (/opt/codegraph/node) with no dependency beyond the installed engine.
+//
+//   classify [<dir>]                          0 listed, 10 unlisted, 2 error; one JSON line
+//   prepare [<dir>]                           0 ready, 3 base-missing, 4 disk-low, 5 check-failed, 10 unlisted, 2 error
+//   check [<dir>]                             content check of the current index: 0 match, 5 mismatch
+//   intercept <codegraph command line>        the launcher's full builds in a listed checkout
+//   build --repo ... --repository-id ... --branch ... (--production-buckets|--test-buckets) <west>,<central> [--backend file://<dir>]
+//   count-full-builds --since <RFC3339> <dir>...
+//   sample-full-builds [--interval <s>] [--duration <s>]
+//
+// Output names counts, digests and the checkout's own paths; never a path or line of the repository's files.
+import path from "node:path";
+import { contentCheck } from "./lib/check.mjs";
+import { loadConfig } from "./lib/config.mjs";
+import { engineRoot, loadEngine } from "./lib/engine.mjs";
+import { ClassifyError, classify } from "./lib/origin.mjs";
+import { EXIT, localSources, prepare } from "./lib/prepare.mjs";
+
+function print(value) {
+  process.stdout.write(`${JSON.stringify(value)}\n`);
+}
+
+// A subcommand in a module of its own, loaded only when it runs: the module exports main(args, env) -> exit code.
+export function lazy(file) {
+  return async (args, env) => (await import(new URL(file, import.meta.url))).main(args, env);
+}
+
+// classify and check read no bucket: the list is the baked copy or the one prepare last read, whichever is newer.
+function where(dir, env) {
+  return classify(dir ?? process.cwd(), localSources(env, loadConfig(env)), env);
+}
+
+const COMMANDS = {
+  async classify(args, env) {
+    try {
+      const found = where(args[0], env);
+      print(found);
+      return found.state === "listed" ? 0 : 10;
+    } catch (error) {
+      if (!(error instanceof ClassifyError)) throw error;
+      print({ state: "error", reason: error.message });
+      return 2;
+    }
+  },
+  async prepare(args, env) {
+    const receipt = await prepare(args[0] ?? process.cwd(), env);
+    print(receipt);
+    return EXIT[receipt.state] ?? 2;
+  },
+  async check(args, env) {
+    let found;
+    try {
+      found = where(args[0], env);
+    } catch (error) {
+      print({ state: "error", reason: error.message });
+      return 2;
+    }
+    const engine = loadEngine(engineRoot(env), env);
+    try {
+      const result = contentCheck({
+        db: path.join(found.indexDir, "codegraph.db"),
+        root: found.root,
+        engine,
+      });
+      print({ state: result.ok ? "match" : "mismatch", engineHash: engine.hash, ...result });
+      return result.ok ? 0 : 5;
+    } catch {
+      print({ state: "error", reason: "cannot read the index" });
+      return 2;
+    }
+  },
+  intercept: async (args, env) => (await import("./lib/intercept.mjs")).intercept(args, env),
+  async build(args, env) {
+    const { code, result } = await (await import("./lib/build.mjs")).build(args, env);
+    if (code !== 0 && result.reason)
+      process.stderr.write(`codegraph-base build: ${result.reason}\n`);
+    print(result);
+    return code;
+  },
+  async "count-full-builds"(args, env) {
+    const { code, result } = (await import("./lib/count.mjs")).countFullBuilds(args, env);
+    print(result);
+    return code;
+  },
+  async "sample-full-builds"(args, env) {
+    const { code, result } = await (await import("./lib/count.mjs")).sampleFullBuilds(args, env);
+    print(result);
+    return code;
+  },
+};
+
+async function main() {
+  const [command, ...args] = process.argv.slice(2);
+  const run = COMMANDS[command];
+  if (!run) {
+    process.stderr.write(`usage: codegraph-base ${Object.keys(COMMANDS).join("|")} ...\n`);
+    return 2;
+  }
+  return run(args, process.env);
+}
+
+main().then(
+  (code) => process.exit(code),
+  (error) => {
+    process.stderr.write(`codegraph-base: ${error?.message ?? error}\n`);
+    process.exit(2);
+  }
+);

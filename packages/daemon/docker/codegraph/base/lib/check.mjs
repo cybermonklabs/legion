@@ -1,0 +1,121 @@
+// The checks, with the engine's own scanDirectory and hashContent. Both return counts, never paths: the repository may
+// be private, and its paths must not reach stdout or a log.
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+function gitZ(root, args) {
+  const [command, ...rest] = args;
+  return execFileSync("git", ["-C", root, command, "-z", ...rest], {
+    encoding: "utf8",
+    maxBuffer: 1 << 30,
+    stdio: ["ignore", "pipe", "pipe"],
+  })
+    .split("\0")
+    .filter(Boolean);
+}
+
+// D: the paths where the working tree differs from commit (modified, added, deleted; no rename pairing), and every
+// untracked path Git does not ignore.
+export function differences(root, commit) {
+  return new Set([
+    ...gitZ(root, ["diff", "--no-renames", "--name-only", commit, "--"]),
+    ...gitZ(root, ["ls-files", "-o", "--exclude-standard"]),
+  ]);
+}
+
+// The engine's hash of the file at relative, as sync computes it: null for a file it stores no row for, undefined for
+// one it cannot read.
+function fileHash(engine, root, relative) {
+  try {
+    const { content } = engine.readForHash(path.join(root, relative), relative);
+    return content === null ? null : engine.hashContent(content);
+  } catch {
+    return undefined;
+  }
+}
+
+// The alignment before sync: every row of db whose path is not in D gets the checkout file's current size and mtime,
+// from a stat and no hash, so stock sync skips it and examines only D. This trusts Git (a path outside D has the base
+// commit's content) and the digest checks (the database is the one the builder published for that commit).
+export function alignStats({ db, root, differences: d }) {
+  const handle = new DatabaseSync(db);
+  try {
+    const paths = handle
+      .prepare("SELECT path FROM files")
+      .all()
+      .map((r) => r.path);
+    const update = handle.prepare("UPDATE files SET modified_at = ?, size = ? WHERE path = ?");
+    let aligned = 0;
+    let absent = 0;
+    handle.exec("BEGIN");
+    for (const file of paths) {
+      if (d.has(file)) continue;
+      let stats;
+      try {
+        stats = fs.statSync(path.join(root, file));
+      } catch {
+        absent++;
+        continue;
+      }
+      update.run(stats.mtimeMs, stats.size, file);
+      aligned++;
+    }
+    handle.exec("COMMIT");
+    return { rows: paths.length, differences: d.size, aligned, absent };
+  } finally {
+    handle.close();
+  }
+}
+
+// The content check (R8), after sync: every scanned file has a row whose content_hash is the file's hash, and no row
+// names a file that is not scanned.
+export function contentCheck({ db, root, engine }) {
+  const scanned = engine.scanDirectory(root);
+  const scannedSet = new Set(scanned);
+  const handle = new DatabaseSync(db, { readOnly: true });
+  let rows;
+  try {
+    rows = new Map(
+      handle
+        .prepare("SELECT path, content_hash FROM files")
+        .all()
+        .map((r) => [r.path, r.content_hash])
+    );
+  } finally {
+    handle.close();
+  }
+  let hashMismatches = 0;
+  let missingRows = 0;
+  let extraRows = 0;
+  let unreadable = 0;
+  for (const file of scanned) {
+    const hash = fileHash(engine, root, file);
+    const row = rows.get(file);
+    if (hash === undefined) unreadable++;
+    else if (hash === null) {
+      if (row !== undefined) extraRows++;
+    } else if (row === undefined) missingRows++;
+    else if (row !== hash) hashMismatches++;
+  }
+  for (const file of rows.keys()) if (!scannedSet.has(file)) extraRows++;
+  const ok = hashMismatches === 0 && missingRows === 0 && extraRows === 0 && unreadable === 0;
+  return {
+    ok,
+    scanned: scanned.length,
+    rows: rows.size,
+    hashMismatches,
+    missingRows,
+    extraRows,
+    unreadable,
+  };
+}
+
+export function dbExists(file) {
+  try {
+    return fs.statSync(file).size > 0;
+  } catch {
+    return false;
+  }
+}

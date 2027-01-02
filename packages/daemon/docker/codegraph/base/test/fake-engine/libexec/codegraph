@@ -1,0 +1,111 @@
+#!/usr/bin/env node
+// A stand-in for CodeGraph 1.6.4's CLI with the same files table and the same sync rule: sync skips a file whose size
+// and floor(mtime) equal its row's, hashes every other one and re-indexes only those whose hash differs; a full build
+// (init, index) writes a row for every scanned file with indexed_at now. Each run appends "<command> <root>" to
+// FAKE_CODEGRAPH_LOG. FAKE_SYNC_CORRUPT=1 makes sync store a wrong hash for the first file it re-indexes.
+"use strict";
+const fs = require("fs");
+const path = require("path");
+const { DatabaseSync } = require("node:sqlite");
+const engine = path.join(__dirname, "..", "lib", "dist");
+const { scanDirectory, hashContent } = require(path.join(engine, "extraction", "index.js"));
+const { readBoundedSourceSync, oversizeStamp } = require(path.join(engine, "file-limits.js"));
+const grammars = require(path.join(engine, "extraction", "grammars.js"));
+const { EXTRACTION_VERSION } = require(path.join(engine, "extraction", "extraction-version.js"));
+
+const [command, ...rest] = process.argv.slice(2);
+// install works on the working directory; every other command on its first argument that is not an option.
+const root = command === "install" ? process.cwd() : path.resolve(rest.find((arg) => !arg.startsWith("-")) || process.cwd());
+if (process.env.FAKE_CODEGRAPH_LOG) fs.appendFileSync(process.env.FAKE_CODEGRAPH_LOG, `${command} ${root}\n`);
+const dir = path.join(root, process.env.CODEGRAPH_DIR || ".codegraph");
+const dbPath = path.join(dir, "codegraph.db");
+
+function contentOf(file) {
+    const { stats, bytes } = readBoundedSourceSync(path.join(root, file));
+    if (bytes === null) return { stats, content: oversizeStamp(stats.size) };
+    if (grammars.hasMpegTsExtension(file) && grammars.isMpegTransportStream(bytes.subarray(0, grammars.MPEG_TS_SNIFF_BYTES)))
+        return { stats, content: null };
+    return { stats, content: bytes.toString("utf8") };
+}
+
+function create() {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, ".gitignore"), "*\n!.gitignore\n");
+    for (const suffix of ["", "-wal", "-shm"]) fs.rmSync(dbPath + suffix, { force: true });
+    const db = new DatabaseSync(dbPath);
+    db.exec("PRAGMA journal_mode=WAL");
+    db.exec(`CREATE TABLE schema_versions (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL, description TEXT);
+        CREATE TABLE files (path TEXT PRIMARY KEY, content_hash TEXT NOT NULL, language TEXT NOT NULL, size INTEGER NOT NULL,
+          modified_at INTEGER NOT NULL, indexed_at INTEGER NOT NULL, node_count INTEGER DEFAULT 0, errors TEXT,
+          generated INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE project_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);`);
+    db.prepare("INSERT INTO schema_versions VALUES (16, ?, 'fake')").run(Date.now());
+    db.prepare("INSERT INTO project_metadata VALUES ('indexed_with_extraction_version', ?, ?)").run(String(EXTRACTION_VERSION), Date.now());
+    return db;
+}
+
+function store(db, file, stats, content, corrupt) {
+    db.prepare(`INSERT OR REPLACE INTO files (path, content_hash, language, size, modified_at, indexed_at, node_count)
+        VALUES (?, ?, 'fake', ?, ?, ?, 1)`).run(file, corrupt ? "0".repeat(64) : hashContent(content), stats.size, stats.mtimeMs, Date.now());
+}
+
+function fullBuild() {
+    const db = create();
+    for (const file of scanDirectory(root)) {
+        const { stats, content } = contentOf(file);
+        if (content !== null) store(db, file, stats, content, false);
+    }
+    db.close();
+}
+
+if (command === "init" || command === "index") {
+    if (command === "init" && fs.existsSync(dbPath)) {
+        console.log(`Already initialized in ${root}`);
+        process.exit(0);
+    }
+    fullBuild();
+    console.log("Done");
+} else if (command === "sync") {
+    if (!fs.existsSync(dbPath)) {
+        console.error(`CodeGraph not initialized in ${root}`);
+        process.exit(1);
+    }
+    const db = new DatabaseSync(dbPath);
+    const tracked = new Map(db.prepare("SELECT path, content_hash, size, modified_at FROM files").all().map((row) => [row.path, row]));
+    const current = scanDirectory(root);
+    const currentSet = new Set(current);
+    let added = 0, modified = 0, removed = 0, corrupt = process.env.FAKE_SYNC_CORRUPT === "1";
+    for (const file of tracked.keys()) {
+        if (!currentSet.has(file)) {
+            db.prepare("DELETE FROM files WHERE path = ?").run(file);
+            removed++;
+        }
+    }
+    for (const file of current) {
+        const row = tracked.get(file);
+        const stats = fs.statSync(path.join(root, file));
+        if (row && stats.size === row.size && Math.floor(stats.mtimeMs) === Math.floor(row.modified_at)) continue;
+        const { content } = contentOf(file);
+        if (content === null) {
+            if (row) { db.prepare("DELETE FROM files WHERE path = ?").run(file); removed++; }
+            continue;
+        }
+        const hash = hashContent(content);
+        if (!row) added++;
+        else if (row.content_hash !== hash) modified++;
+        else continue;
+        store(db, file, stats, content, corrupt);
+        corrupt = false;
+    }
+    db.close();
+    if (added + modified + removed === 0) console.log("Already up to date");
+    else console.log(`Synced ${added + modified + removed} changed files\nAdded: ${added}, Modified: ${modified}, Removed: ${removed} - 3 nodes in 1ms`);
+} else if (command === "install") {
+    // install with its init flag runs init on the working directory, which only warns when an index exists.
+    if (rest.some((arg) => arg === "--init" || /^-[a-z]*i/.test(arg)) && !fs.existsSync(dbPath)) fullBuild();
+} else if (command === "--version") {
+    console.log("1.6.4");
+} else {
+    console.error(`fake codegraph: no command ${command}`);
+    process.exit(1);
+}

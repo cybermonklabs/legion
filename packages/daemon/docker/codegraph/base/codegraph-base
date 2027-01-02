@@ -1,0 +1,14 @@
+#!/bin/sh
+# codegraph-base on the worker image: runs codegraph-base.mjs on the Node beside CodeGraph (/opt/codegraph/node), where
+# packages/daemon/docker/worker.Dockerfile installs this file as /opt/codegraph/libexec/codegraph-base/codegraph-base.
+self=$0
+while [ -L "$self" ]; do
+	target=$(readlink -- "$self")
+	case $target in
+	/*) self=$target ;;
+	*) self=$(dirname -- "$self")/$target ;;
+	esac
+done
+here=$(cd -- "$(dirname -- "$self")" && pwd) || exit 127
+node=${CODEGRAPH_BASE_NODE:-$here/../../node}
+exec "$node" --disable-warning=ExperimentalWarning "$here/codegraph-base.mjs" "$@"

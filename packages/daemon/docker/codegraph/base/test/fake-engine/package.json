@@ -1,0 +1,5 @@
+{
+  "name": "@colbymchenry/codegraph-linux-x64",
+  "version": "1.6.4",
+  "description": "A stand-in for CodeGraph 1.6.4's bundle: the interfaces codegraph-base reads, with none of the parsing"
+}

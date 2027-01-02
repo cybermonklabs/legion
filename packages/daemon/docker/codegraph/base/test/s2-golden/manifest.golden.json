@@ -1,0 +1,43 @@
+{
+  "repo": "github.com/example/widget",
+  "repositoryId": 123456789,
+  "generation": "00000000-0000-4000-8000-000000000001",
+  "parent": null,
+  "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "tree": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "engine": {
+    "cli": "1.0.0",
+    "extraction": 9,
+    "schema": 8,
+    "search": 1,
+    "resolutionInputs": 3,
+    "overlay": 2,
+    "ambiguousNameCeiling": 64,
+    "parseTimeoutMs": 1000,
+    "valueReferences": true
+  },
+  "extractionInputs": [
+    ["src/main.go", "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"]
+  ],
+  "resolutionInputs": [
+    { "kind": "exists", "input": "vendor/example.ts", "detail": "", "answer": "false" },
+    {
+      "op": {
+        "op": "derived",
+        "name": "workspace-fingerprint",
+        "path": ".",
+        "profile": "resolver"
+      },
+      "digest": "5ad38304b535c2987dbd24657c1a11b884984ff600d9f389deb0d4e634fee792"
+    }
+  ],
+  "files": [
+    {
+      "path": "src/main.go",
+      "size": 30,
+      "contentHash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "blob": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "language": "go"
+    }
+  ]
+}

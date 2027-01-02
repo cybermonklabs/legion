@@ -1,0 +1,15 @@
+#!/bin/sh
+# intercept on the worker image: runs codegraph-base.mjs intercept (what the codegraph launcher runs for a full build of a
+# listed checkout, under the pod's build lock) on the Node beside CodeGraph (/opt/codegraph/node), where
+# packages/daemon/docker/worker.Dockerfile installs this file as /opt/codegraph/libexec/codegraph-base/intercept.
+self=$0
+while [ -L "$self" ]; do
+	target=$(readlink -- "$self")
+	case $target in
+	/*) self=$target ;;
+	*) self=$(dirname -- "$self")/$target ;;
+	esac
+done
+here=$(cd -- "$(dirname -- "$self")" && pwd) || exit 127
+node=${CODEGRAPH_BASE_NODE:-$here/../../node}
+exec "$node" --disable-warning=ExperimentalWarning "$here/codegraph-base.mjs" intercept "$@"

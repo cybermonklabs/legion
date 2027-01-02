@@ -1,0 +1,306 @@
+// A GCS JSON API client with no dependency: the token of the pod's service account from the metadata server (else
+// gcloud), reads at a named object generation, uploads under ifGenerationMatch with a CRC32C comparison, and the
+// region from the metadata server's zone.
+import { execFile } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import https from "node:https";
+import { crc32c, crc32cBase64 } from "./crc32c.mjs";
+import { digestBytes, digestFile } from "./digest.mjs";
+import { PreconditionFailed } from "./errors.mjs";
+
+const DEFAULT_ENDPOINT = "https://storage.googleapis.com";
+const METADATA_TIMEOUT_MS = 1500;
+const TRIES = 5;
+
+function metadataHosts(env) {
+  if (env.CODEGRAPH_BASES_METADATA === "off") return [];
+  if (env.CODEGRAPH_BASES_METADATA_HOSTS)
+    return env.CODEGRAPH_BASES_METADATA_HOSTS.split(",").filter(Boolean);
+  return [env.GCE_METADATA_HOST, "metadata.google.internal", "127.0.0.1:8169"].filter(Boolean);
+}
+
+function metadataGet(host, pathname) {
+  return new Promise((resolve) => {
+    const req = http.get(
+      {
+        host: host.split(":")[0],
+        port: Number(host.split(":")[1] || 80),
+        path: pathname,
+        headers: { "Metadata-Flavor": "Google" },
+        timeout: METADATA_TIMEOUT_MS,
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () =>
+          resolve(res.statusCode === 200 ? Buffer.concat(chunks).toString("utf8") : null)
+        );
+        res.on("error", () => resolve(null));
+      }
+    );
+    req.on("timeout", () => req.destroy());
+    req.on("error", () => resolve(null));
+  });
+}
+
+async function fromMetadata(env, pathname) {
+  for (const host of metadataHosts(env)) {
+    const body = await metadataGet(host, pathname);
+    if (body !== null) return body;
+  }
+  return null;
+}
+
+// The region of the node this pod runs on (us-west1 from projects/N/zones/us-west1-b), or null when unknown.
+export async function metadataRegion(env = process.env) {
+  const zone = await fromMetadata(env, "/computeMetadata/v1/instance/zone");
+  const match = zone?.trim().match(/zones\/([a-z]+-[a-z]+[0-9]+)-[a-z]$/);
+  return match ? match[1] : null;
+}
+
+// An access token of the pod's default service account from the metadata server, or null.
+export async function metadataToken(env = process.env) {
+  return (await metadataTokenWithExpiry(env))?.token ?? null;
+}
+
+async function metadataTokenWithExpiry(env) {
+  const body = await fromMetadata(
+    env,
+    "/computeMetadata/v1/instance/service-accounts/default/token"
+  );
+  if (!body) return null;
+  try {
+    const parsed = JSON.parse(body);
+    return parsed.access_token
+      ? { token: parsed.access_token, expiresIn: Number(parsed.expires_in) || 300 }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function gcloudToken() {
+  return new Promise((resolve) => {
+    execFile("gcloud", ["auth", "print-access-token"], { timeout: 30_000 }, (error, stdout) =>
+      resolve(error ? null : stdout.trim() || null)
+    );
+  });
+}
+
+// The default token source: the metadata server, then gcloud, cached until a minute before it expires.
+export function defaultTokenSource(env = process.env) {
+  let cached = null;
+  return async () => {
+    if (cached && cached.until > Date.now()) return cached.token;
+    const meta = await metadataTokenWithExpiry(env);
+    if (meta) {
+      cached = { token: meta.token, until: Date.now() + Math.max(0, meta.expiresIn - 60) * 1000 };
+      return meta.token;
+    }
+    const token = await gcloudToken();
+    if (!token)
+      throw new Error(
+        "no GCS credentials: the metadata server gave no token and gcloud auth print-access-token failed"
+      );
+    cached = { token, until: Date.now() + 5 * 60 * 1000 };
+    return token;
+  };
+}
+
+class HttpError extends Error {
+  constructor(status, method, what) {
+    super(`GCS ${method} ${what}: HTTP ${status}`);
+    this.status = status;
+  }
+}
+
+function transient(error) {
+  return !error.status || error.status === 429 || error.status >= 500;
+}
+
+// One HTTP request. body: undefined, a Buffer or { file }; sink: undefined (collect) or a path to stream into.
+function request(url, { method = "GET", headers = {}, body, sink }) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(url);
+    const lib = u.protocol === "http:" ? http : https;
+    const req = lib.request(u, { method, headers }, (res) => {
+      if (sink && res.statusCode === 200) {
+        const hash = crypto.createHash("sha256");
+        let crc = 0;
+        let size = 0;
+        const out = fs.createWriteStream(sink, { mode: 0o600 });
+        res.on("data", (chunk) => {
+          hash.update(chunk);
+          crc = crc32c(chunk, crc);
+          size += chunk.length;
+        });
+        res.on("error", reject);
+        out.on("error", reject);
+        out.on("finish", () =>
+          resolve({
+            status: 200,
+            headers: res.headers,
+            size,
+            sha256: hash.digest("hex"),
+            crc32c: crc32cBase64(crc),
+          })
+        );
+        res.pipe(out);
+        return;
+      }
+      const chunks = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("error", reject);
+      res.on("end", () =>
+        resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) })
+      );
+    });
+    req.on("error", reject);
+    req.setTimeout(10 * 60 * 1000, () => req.destroy(new Error(`GCS ${method} timed out`)));
+    if (body?.file) {
+      const input = fs.createReadStream(body.file);
+      input.on("error", (error) => req.destroy(error));
+      input.pipe(req);
+    } else {
+      req.end(body);
+    }
+  });
+}
+
+async function backoff(attempt) {
+  await new Promise((resolve) => setTimeout(resolve, Math.min(8000, 250 * 2 ** attempt)));
+}
+
+export function createGcsBackend({ endpoint, token, env = process.env } = {}) {
+  const base = (endpoint || env.CODEGRAPH_BASES_GCS_ENDPOINT || DEFAULT_ENDPOINT).replace(
+    /\/$/,
+    ""
+  );
+  const getToken = token || defaultTokenSource(env);
+  const objectUrl = (bucket, name, query = {}) => {
+    const search = new URLSearchParams(
+      Object.entries(query)
+        .filter(([, v]) => v !== undefined && v !== null)
+        .map(([k, v]) => [k, String(v)])
+    );
+    const q = search.toString();
+    return `${base}/storage/v1/b/${encodeURIComponent(bucket)}/o/${encodeURIComponent(name)}${q ? `?${q}` : ""}`;
+  };
+
+  async function call(url, options, what) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const res = await request(url, {
+          ...options,
+          headers: { ...(options.headers || {}), Authorization: `Bearer ${await getToken()}` },
+        });
+        if (res.status >= 500 || res.status === 429)
+          throw new HttpError(res.status, options.method || "GET", what);
+        return res;
+      } catch (error) {
+        if (!transient(error) || attempt + 1 >= TRIES || options.once) throw error;
+        await backoff(attempt);
+      }
+    }
+  }
+
+  const describe = (json) => ({
+    generation: Number(json.generation),
+    size: Number(json.size),
+    crc32c: json.crc32c,
+  });
+
+  return {
+    kind: "gcs",
+    async stat(bucket, name) {
+      const res = await call(objectUrl(bucket, name), {}, `stat gs://${bucket}/${name}`);
+      if (res.status === 404) return null;
+      if (res.status !== 200) throw new HttpError(res.status, "GET", `gs://${bucket}/${name}`);
+      return describe(JSON.parse(res.body));
+    },
+    async read(bucket, name, { generation } = {}) {
+      const res = await call(
+        objectUrl(bucket, name, { alt: "media", generation }),
+        {},
+        `read gs://${bucket}/${name}`
+      );
+      if (res.status === 404) return null;
+      if (res.status !== 200) throw new HttpError(res.status, "GET", `gs://${bucket}/${name}`);
+      const got = Number(res.headers["x-goog-generation"] ?? generation);
+      return { data: res.body, generation: got };
+    },
+    async download(bucket, name, generation, dest) {
+      if (!generation) throw new Error("download names an object generation");
+      const res = await call(
+        objectUrl(bucket, name, { alt: "media", generation }),
+        { sink: dest },
+        `download gs://${bucket}/${name}`
+      );
+      if (res.status !== 200)
+        throw new HttpError(res.status, "GET", `gs://${bucket}/${name}#${generation}`);
+      // GCS names the stored object's CRC32C in x-goog-hash on every media read; a read without it is not trusted.
+      const reported = String(res.headers["x-goog-hash"] || "").match(/crc32c=([^,]+)/);
+      if (!reported)
+        throw new Error(`GCS named no CRC32C for gs://${bucket}/${name}#${generation}`);
+      if (reported[1] !== res.crc32c)
+        throw new Error(`CRC32C of gs://${bucket}/${name}#${generation} differs from GCS's`);
+      return { size: res.size, sha256: res.sha256 };
+    },
+    async upload(bucket, name, source, { ifGenerationMatch } = {}) {
+      const digest = source.file ? digestFile(source.file) : digestBytes(source.data);
+      const search = new URLSearchParams({ uploadType: "media", name });
+      if (ifGenerationMatch !== undefined)
+        search.set("ifGenerationMatch", String(ifGenerationMatch));
+      const url = `${base}/upload/storage/v1/b/${encodeURIComponent(bucket)}/o?${search}`;
+      const headers = {
+        "Content-Type": name.endsWith(".json") ? "application/json" : "application/octet-stream",
+        "Content-Length": String(digest.size),
+      };
+      for (let attempt = 0; ; attempt++) {
+        let res;
+        try {
+          res = await call(
+            url,
+            {
+              method: "POST",
+              headers,
+              body: source.file ? { file: source.file } : source.data,
+              once: true,
+            },
+            `upload gs://${bucket}/${name}`
+          );
+        } catch (error) {
+          if (!transient(error) || attempt + 1 >= TRIES) throw error;
+          await backoff(attempt);
+          continue;
+        }
+        if (res.status === 412) {
+          // After a lost response the first write may have landed: the same bytes at the live generation are ours.
+          if (attempt > 0) {
+            const live = await this.stat(bucket, name);
+            if (live && live.crc32c === digest.crc32c && live.size === digest.size) return live;
+          }
+          throw new PreconditionFailed(bucket, name, ifGenerationMatch);
+        }
+        if (res.status !== 200) throw new HttpError(res.status, "POST", `gs://${bucket}/${name}`);
+        const put = describe(JSON.parse(res.body));
+        if (put.crc32c !== digest.crc32c)
+          throw new Error(
+            `CRC32C of gs://${bucket}/${name}#${put.generation} is ${put.crc32c}, the upload's is ${digest.crc32c}`
+          );
+        return put;
+      }
+    },
+    async remove(bucket, name, { generation } = {}) {
+      const res = await call(
+        objectUrl(bucket, name, { generation }),
+        { method: "DELETE" },
+        `delete gs://${bucket}/${name}`
+      );
+      if (res.status !== 204 && res.status !== 200 && res.status !== 404)
+        throw new HttpError(res.status, "DELETE", `gs://${bucket}/${name}`);
+    },
+  };
+}

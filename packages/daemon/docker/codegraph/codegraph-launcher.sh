@@ -14,7 +14,13 @@
 # --location, --print-config, and a group of one-letter flags that ends in -t or -l. So install -t -h -i and
 # install -t -- -i run init, and neither -h nor -- counts there. In a group, -t or -l takes the rest of the group:
 # install -tpi sets the target pi and runs no init.
-# codegraph_build_lock_test.py runs this very file with a stub CLI beside it.
+# In a checkout of a repository that codegraph-base lists (INFRA-6812), no full build runs: the build lock runs
+# codegraph-base's intercept in place of the CLI for init, index and install with its init flag, and intercept starts
+# the index from the base of the default branch and then runs stock sync. A read (query, search, callers, callees,
+# impact, node, explore, files, affected, context) in a listed checkout that has no index first runs intercept's init
+# under the build lock, then the read. Every other command, and every command in a checkout it does not list, runs as
+# before; so does every command on an image without codegraph-base.
+# codegraph_build_lock_test.py runs this very file with a stub CLI and a stub codegraph-base beside it.
 self=$0
 while [ -L "$self" ]; do
 	target=$(readlink -- "$self")
@@ -100,11 +106,81 @@ init | index) action=$subcommand ;;
 install) action=${init:+init} ;;
 *) action= ;;
 esac
+base=$libexec/codegraph-base/codegraph-base
+# listed DIR: whether codegraph-base lists the checkout at DIR. It reads no bucket, and any failure reads as unlisted.
+listed() {
+	[ -x "$base" ] && [ -x "$libexec/codegraph-base/intercept" ] && "$base" classify "$1" > /dev/null 2>&1
+}
 if [ -n "$action" ]; then
 	if ! command -v python3 > /dev/null; then
 		printf '%s\n' "codegraph: did not $action: there is no python3 to take the pod's build lock" >&2
 		exit 75
 	fi
-	exec python3 -I "$libexec/codegraph-build-lock.py" "$libexec/codegraph" "$@"
+	# The checkout, as codegraph-build-lock.py reads it: for install the working directory, else the first argument
+	# after the command that is not an option, else the working directory.
+	root=$PWD
+	if [ "$subcommand" != install ]; then
+		at=
+		ended=
+		for arg do
+			if [ -z "$at" ]; then
+				case $arg in
+				--color | --no-color) continue ;;
+				--color=*)
+					[ -n "$ended" ] || continue
+					;;
+				--)
+					if [ -z "$ended" ]; then
+						ended=1
+						continue
+					fi
+					;;
+				esac
+				at=1
+				continue
+			fi
+			case $arg in
+			-*) ;;
+			*)
+				root=$arg
+				break
+				;;
+			esac
+		done
+	fi
+	cli=$libexec/codegraph
+	if listed "$root"; then
+		cli=$libexec/codegraph-base/intercept
+	fi
+	exec python3 -I "$libexec/codegraph-build-lock.py" "$cli" "$@"
 fi
+case $subcommand in
+query | search | callers | callees | impact | node | explore | files | affected | context)
+	# The directory the read works in: its -p or --path value, else the working directory.
+	dir=$PWD
+	value=
+	for arg do
+		if [ -n "$value" ]; then
+			dir=$arg
+			value=
+			continue
+		fi
+		case $arg in
+		--) break ;;
+		-p | --path) value=1 ;;
+		--path=*) dir=${arg#--path=} ;;
+		-p?*) dir=${arg#-p} ;;
+		esac
+	done
+	if top=$(git -C "$dir" rev-parse --show-toplevel 2> /dev/null) && [ -n "$top" ]; then
+		name=${CODEGRAPH_DIR:-.codegraph}
+		case $name in
+		. | *..* | */* | *\\*) name=.codegraph ;;
+		esac
+		if [ ! -e "$top/$name/codegraph.db" ] && command -v python3 > /dev/null && listed "$top"; then
+			python3 -I "$libexec/codegraph-build-lock.py" "$libexec/codegraph-base/intercept" init --yes "$top"
+		fi
+	fi
+	;;
+esac
 exec "$libexec/codegraph" "$@"

@@ -1134,9 +1134,13 @@ RUN /usr/bin/git config --system core.packedGitWindowSize 32m \
     && /usr/bin/git config --system core.preloadIndex false
 # codegraph on PATH takes the pod's full-build lock for init, index and install --init, as @bopstack/pi-codegraph and a
 # session's warm-up do (codegraph/codegraph-launcher.sh), and runs CodeGraph's own launcher from libexec, whose bundle
-# directory is still /opt/codegraph. The same RUN relinks the bundle's node, so the lock adds no layer.
+# directory is still /opt/codegraph. The same RUN relinks the bundle's node, so the lock adds no layer. In a checkout of
+# a repository that codegraph-base lists (codegraph/base, INFRA-6812), the launcher starts the index from the base of
+# the default branch instead of a full build; codegraph-base runs on the bundle's node and reads the engine from the
+# bundle.
 RUN --mount=type=bind,source=packages/daemon/docker/codegraph/codegraph-launcher.sh,target=/tmp/codegraph-launcher.sh \
     --mount=type=bind,source=packages/daemon/docker/codegraph/codegraph-build-lock.py,target=/tmp/codegraph-build-lock.py \
+    --mount=type=bind,source=packages/daemon/docker/codegraph/base,target=/tmp/codegraph-base \
     set -eu; \
     rm -f /opt/codegraph/node; \
     ln -s /opt/node/bin/node /opt/codegraph/node; \
@@ -1148,6 +1152,15 @@ RUN --mount=type=bind,source=packages/daemon/docker/codegraph/codegraph-launcher
     python3 -I -c 'import ctypes, sys; ctypes.CDLL(None).prctl; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' \
       /opt/codegraph/libexec/codegraph-build-lock.py; \
     flock --version > /dev/null; \
+    zstd --version > /dev/null; \
+    install -d -m 0755 -o 0 -g 0 /opt/codegraph/libexec/codegraph-base /opt/codegraph/libexec/codegraph-base/lib; \
+    install -m 0444 -o 0 -g 0 /tmp/codegraph-base/codegraph-base.mjs /tmp/codegraph-base/config.json /opt/codegraph/libexec/codegraph-base/; \
+    install -m 0444 -o 0 -g 0 /tmp/codegraph-base/lib/*.mjs /opt/codegraph/libexec/codegraph-base/lib/; \
+    install -m 0555 -o 0 -g 0 /tmp/codegraph-base/codegraph-base /tmp/codegraph-base/intercept /opt/codegraph/libexec/codegraph-base/; \
+    ln -s ../libexec/codegraph-base/codegraph-base /opt/codegraph/bin/codegraph-base; \
+    classified=0; /opt/codegraph/bin/codegraph-base classify /tmp > /dev/null || classified=$?; test "$classified" -eq 10; \
+    /opt/codegraph/node --disable-warning=ExperimentalWarning --input-type=module -e \
+      'const { readEngine } = await import("/opt/codegraph/libexec/codegraph-base/lib/engine.mjs"); const { engine } = readEngine("/opt/codegraph", {}); if (!engine.cli || !Number.isInteger(engine.extraction) || !Number.isInteger(engine.schema)) throw new Error(JSON.stringify(engine));'; \
     /opt/codegraph/bin/codegraph --version
 ENV OMP_PROFILE=legion \
     LEGION_OMP_PATH=/opt/omp/bin/omp \
