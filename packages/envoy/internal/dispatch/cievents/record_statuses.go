@@ -15,11 +15,14 @@ const askedIsOpen = `exists (select 1 from (
 const statusesOfHead = `select ` + statusColumns + ` from ci_commit_statuses
 		where lower(repo) = lower(asked.repo) and head_sha = asked.sha offset 0`
 
-const headStatuses = `select asked.place, status.*, ci_status_proved_at(status.newer_at, status.status_read_at, pull.open)
-	from ` + eachAsked + ` cross join lateral (select ` + askedIsOpen + ` as open offset 0) pull
-	cross join lateral (
-		` + statusesOfHead + `) status
-	order by asked.place, status.context`
+const headStatuses = `with status as materialized (
+		select asked.place, status.* from ` + eachAsked + ` cross join lateral (
+			` + statusesOfHead + `) status),
+	pull as materialized (
+		select asked.place, ` + askedIsOpen + ` as open from ` + eachAsked + ` where asked.place in (select place from status))
+	select status.*, ci_status_proved_at(status.newer_at, status.status_read_at, pull.open)
+	from status join pull on pull.place = status.place
+	order by status.place, status.context`
 
 type provedStatus struct {
 	statusRow
@@ -34,7 +37,7 @@ const laneGapRules = `select (select max(gap_to) from ci_event_gaps),
 			select event, first_stored_at from ci_workflow_runs
 			where lower(repo) = lower(asked.repo) and head_sha = asked.sha offset 0) run
 			where run.event = 'merge_group' and run.first_stored_at > now() - interval '30 days')
-	from ` + eachAsked + ` order by asked.place`
+	from ` + eachAsked + ` where asked.place = any($3::bigint[]) order by asked.place`
 
 type laneGapRule struct {
 	gapTo            *time.Time
@@ -49,19 +52,21 @@ func readStatuses(ctx context.Context, q store.Queryer, asked askedHeads, record
 	if err != nil {
 		return err
 	}
-	held := 0
+	var places []int64
 	for i := range statuses {
-		held += len(statuses[i])
+		if len(statuses[i]) > 0 {
+			places = append(places, int64(i+1))
+		}
 	}
-	if held == 0 {
+	if len(places) == 0 {
 		return nil
 	}
-	rules, err := collect(ctx, q, laneGapRules, (*laneGapRule).scanTargets, asked.repos, asked.shas)
+	rules, err := collect(ctx, q, laneGapRules, (*laneGapRule).scanTargets, asked.repos, asked.shas, places)
 	if err != nil {
 		return err
 	}
-	for i := range records {
-		records[i].addStatuses(statuses[i], rules[i])
+	for i, place := range places {
+		records[place-1].addStatuses(statuses[place-1], rules[i])
 	}
 	return nil
 }

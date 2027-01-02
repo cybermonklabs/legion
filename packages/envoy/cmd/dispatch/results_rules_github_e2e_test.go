@@ -145,6 +145,9 @@ func (g *rulesGitHubEvent) requireAskedNothingForCI(t *testing.T) {
 }
 
 func (g *rulesGitHubEvent) record(r *http.Request) {
+	if r.UserAgent() == ciVerifyUserAgent {
+		return
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	request := r.Method + " " + r.URL.Path
@@ -256,7 +259,14 @@ func rulesInstallationEvent(id int64, repo string) map[string]any {
 	}
 }
 
+// The ci_verify loop asks GitHub for a head when the listener's timer wants one read, so what it
+// sends depends on how long the test runs. It gets no answer here, not even an installation's token,
+// and record leaves it out. So a CI read that arrives comes from the results, the settler or an intake.
 func (g *rulesGitHubEvent) serve(w http.ResponseWriter, r *http.Request) {
+	if r.UserAgent() == ciVerifyUserAgent {
+		http.Error(w, `{"message":"no answer for the ci_verify loop"}`, http.StatusServiceUnavailable)
+		return
+	}
 	if hold := g.heldRead(r); hold != nil {
 		close(hold.reached)
 		select {
