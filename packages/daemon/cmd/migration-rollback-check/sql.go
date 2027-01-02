@@ -1064,11 +1064,11 @@ func previousNames(files map[string]string) (map[string]bool, error) {
 	return names, nil
 }
 
-// indexOwner is the table of an index or a sequence that publicNames records, and whether the index
-// is that of a PRIMARY KEY, UNIQUE or EXCLUDE constraint.
+// indexOwner is the table, by its schema and its name, of an index or a sequence that publicNames
+// records, and whether the index is that of a PRIMARY KEY, UNIQUE or EXCLUDE constraint.
 type indexOwner struct {
-	table      string
-	constraint bool
+	schema, table string
+	constraint    bool
 }
 
 // publicNames applies one statement of a previous migration to names, the relations and types in
@@ -1080,17 +1080,18 @@ type indexOwner struct {
 // relation or type to, with no schema or in public, and removes each that it drops, renames or moves
 // away. A name with no schema that temporary holds is the one in pg_temp, which PostgreSQL searches
 // first, so a DROP, rename or move of it, or an index on it, leaves public as it is. Such an index or
-// sequence goes with its table, as in PostgreSQL: a DROP of the table removes it, a rename of the table
-// keeps it, and a SET SCHEMA of the table moves it. A DROP CONSTRAINT drops the index of the
-// constraint, and a RENAME CONSTRAINT renames it, but an index that a CREATE INDEX made and a sequence
-// stay, since a foreign key or CHECK constraint on the table can have the same name; the new name of a
-// RENAME CONSTRAINT of a constraint with no index here counts too, since a constraint that a statement
-// made elsewhere can have an index, but not on a temporary table, where a name in temporary would hide
-// a table of public from a later statement. An index or a sequence of a name that its schema has
-// already fails, or with IF NOT EXISTS does nothing, so it changes nothing here; names does not tell a
-// type from a relation, so a type's name in public counts too, although an index can take it. A
-// DROP ... CASCADE removes nothing else that depends on what it drops, such as a view, and an ALTER
-// TABLE that drops a column or an identity keeps the index or the sequence of the column.
+// sequence goes with its table, also a sequence in another schema than the table's, as in PostgreSQL: a
+// DROP of the table removes it, a rename of the table keeps it, and a SET SCHEMA of the table moves it.
+// A DROP CONSTRAINT drops the index of the constraint, and a RENAME CONSTRAINT renames it, but an index
+// that a CREATE INDEX made and a sequence stay, since a foreign key or CHECK constraint on the table
+// can have the same name; the new name of a RENAME CONSTRAINT of a constraint with no index here counts
+// too, since a constraint that a statement made elsewhere can have an index, but not on a temporary
+// table, where a name in temporary would hide a table of public from a later statement. An index or a
+// sequence of a name that its schema has already fails, or with IF NOT EXISTS does nothing, so it
+// changes nothing here; names does not tell a type from a relation, so a type's name in public counts
+// too, although an index can take it. A DROP ... CASCADE removes nothing else that depends on what it
+// drops, such as a view, and an ALTER TABLE that drops a column or an identity keeps the index or the
+// sequence of the column.
 func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]string]indexOwner, temporary map[string]bool) {
 	// made is the schema where the statement creates what it names in schema: public where it names
 	// none, and pg_temp for a temporary relation or in a temporary schema.
@@ -1140,7 +1141,7 @@ func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]strin
 	on := func(schema, table string) [][2]string {
 		var of [][2]string
 		for index, owner := range indexes {
-			if index[0] == schema && owner.table == table {
+			if owner.schema == schema && owner.table == table {
 				of = append(of, index)
 			}
 		}
@@ -1156,11 +1157,14 @@ func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]strin
 			indexes[[2]string{toSchema, toName}] = owner
 		}
 		for _, index := range on(schema, name) {
-			owner := indexes[index]
+			owner, at := indexes[index], index[0]
+			if toSchema != schema {
+				at = toSchema
+			}
 			delete(indexes, index)
-			remove(schema, index[1])
-			indexes[[2]string{toSchema, index[1]}] = indexOwner{toName, owner.constraint}
-			add(toSchema, index[1])
+			remove(index[0], index[1])
+			indexes[[2]string{at, index[1]}] = indexOwner{toSchema, toName, owner.constraint}
+			add(at, index[1])
 		}
 	}
 	// drop removes the relation schema.name and each index on it.
@@ -1169,21 +1173,21 @@ func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]strin
 		delete(indexes, [2]string{schema, name})
 		for _, index := range on(schema, name) {
 			delete(indexes, index)
-			remove(schema, index[1])
+			remove(index[0], index[1])
 		}
 	}
-	own := func(schema, name, table string, constraint bool) {
+	own := func(schema, name string, owner indexOwner) {
 		_, indexed := indexes[[2]string{schema, name}]
 		taken := indexed || schema == "public" && names[name] || schema == "pg_temp" && temporary[name]
 		if name != "" && !taken {
-			indexes[[2]string{schema, name}] = indexOwner{table, constraint}
+			indexes[[2]string{schema, name}] = owner
 			add(schema, name)
 		}
 	}
-	owned := func(rel *pgquery.RangeVar) {
+	owned := func(rel *pgquery.RangeVar, schema string) {
 		for _, created := range createdRelations(stmt, temporary) {
 			if created.name != rel.GetRelname() || created.schema != rel.GetSchemaname() {
-				own(made(created.schema, created.temporary), created.name, rel.GetRelname(), strings.HasPrefix(created.object, "index "))
+				own(made(created.schema, created.temporary), created.name, indexOwner{schema, rel.GetRelname(), strings.HasPrefix(created.object, "index ")})
 			}
 		}
 	}
@@ -1199,8 +1203,9 @@ func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]strin
 	types := map[pgquery.ObjectType]bool{pgquery.ObjectType_OBJECT_TYPE: true, pgquery.ObjectType_OBJECT_DOMAIN: true}
 	switch typed := stmt.GetNode().(type) {
 	case *pgquery.Node_CreateStmt:
-		relation(typed.CreateStmt.GetRelation())
-		owned(typed.CreateStmt.GetRelation())
+		rel := typed.CreateStmt.GetRelation()
+		relation(rel)
+		owned(rel, made(rel.GetSchemaname(), rel.GetRelpersistence() == "t"))
 	case *pgquery.Node_CreateForeignTableStmt:
 		relation(typed.CreateForeignTableStmt.GetBaseStmt().GetRelation())
 	case *pgquery.Node_CreateTableAsStmt:
@@ -1211,17 +1216,18 @@ func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]strin
 		relation(typed.CreateSeqStmt.GetSequence())
 	case *pgquery.Node_IndexStmt:
 		table := typed.IndexStmt.GetRelation()
-		own(found(table.GetSchemaname(), table.GetRelname()), typed.IndexStmt.GetIdxname(), table.GetRelname(), false)
+		schema := found(table.GetSchemaname(), table.GetRelname())
+		own(schema, typed.IndexStmt.GetIdxname(), indexOwner{schema, table.GetRelname(), false})
 	case *pgquery.Node_AlterTableStmt:
 		table := typed.AlterTableStmt.GetRelation()
 		schema := found(table.GetSchemaname(), table.GetRelname())
 		for _, command := range typed.AlterTableStmt.GetCmds() {
 			cmd := command.GetAlterTableCmd()
-			if cmd.GetSubtype() == pgquery.AlterTableType_AT_DropConstraint && indexes[[2]string{schema, cmd.GetName()}] == (indexOwner{table.GetRelname(), true}) {
+			if cmd.GetSubtype() == pgquery.AlterTableType_AT_DropConstraint && indexes[[2]string{schema, cmd.GetName()}] == (indexOwner{schema, table.GetRelname(), true}) {
 				drop(schema, cmd.GetName())
 			}
 		}
-		owned(table)
+		owned(table, schema)
 	case *pgquery.Node_CompositeTypeStmt:
 		relation(typed.CompositeTypeStmt.GetTypevar())
 	case *pgquery.Node_CreateEnumStmt:
@@ -1243,7 +1249,7 @@ func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]strin
 		case rename.GetRenameType() == pgquery.ObjectType_OBJECT_TABCONSTRAINT:
 			table := rename.GetRelation()
 			schema := found(table.GetSchemaname(), table.GetRelname())
-			if indexes[[2]string{schema, rename.GetSubname()}] == (indexOwner{table.GetRelname(), true}) {
+			if indexes[[2]string{schema, rename.GetSubname()}] == (indexOwner{schema, table.GetRelname(), true}) {
 				relocate(schema, rename.GetSubname(), schema, rename.GetNewname())
 			} else if schema != "pg_temp" {
 				add(schema, rename.GetNewname())
