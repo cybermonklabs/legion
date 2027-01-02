@@ -115,8 +115,10 @@ func readProgramFile(path string) (AgentProgram, error) {
 	switch {
 	case can.RoleText != "" && !runtime.IsEnvName(can.RoleText):
 		return refuse("names %q as role-text, which no variable can be called", can.RoleText)
-	case can.Skills != "" && !strings.HasPrefix(can.Skills, "/") && !strings.HasPrefix(can.Skills, "$"):
-		return refuse("names %q as skills: it must be an absolute path, and can begin with a variable such as $XDG_STATE_HOME", can.Skills)
+	case runtime.HoldsSecretValue(can.RoleText):
+		return refuse("names %s as role-text, a credential-shaped variable", can.RoleText)
+	case can.Skills != "" && !becomesPath(can.Skills, file.Environment):
+		return refuse("names %q as skills: it must be an absolute path, or begin with $HOME, an XDG directory such as $XDG_STATE_HOME, or a variable of environment that does", can.Skills)
 	}
 	program := AgentProgram{File: path, ProgramFile: runtime.ProgramFile{
 		Command: file.Command,
@@ -135,6 +137,24 @@ func readProgramFile(path string) (AgentProgram, error) {
 		}
 	}
 	return program, nil
+}
+
+func becomesPath(value string, environment map[string]string) bool {
+	role := func(name string) string {
+		switch name {
+		case "$":
+			return name
+		case "HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME":
+			return "/"
+		}
+		return "?"
+	}
+	return filepath.IsAbs(os.Expand(value, func(name string) string {
+		if own, set := environment[name]; set {
+			return os.Expand(own, role)
+		}
+		return role(name)
+	}))
 }
 
 func checkAgentPrograms(cfg Config) error {

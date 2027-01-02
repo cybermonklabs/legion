@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/netip"
 	"net/url"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -223,6 +225,42 @@ func CheckPod(pod Pod, issueRoles []claim.Role, providerKeys map[string]string, 
 		if key := providerKeys[name]; key == sessionDSNKey {
 			return fmt.Errorf("provider_keys names %s from the providers Secret's key %s, which holds the session database's URL (runtime.kubernetes.session_dsn_secret): the shim would export that URL into Oh My Pi's environment as %s", shown, key, shown)
 		}
+	}
+	return nil
+}
+
+// CheckProgramFile refuses a file of agent_programs that sets a variable which Legion, the worker image or
+// provider_keys sets in the pod, or that names a variable which no role of the pod has.
+func CheckProgramFile(file shimwire.LauncherProgramFile, pod Pod, providerKeys map[string]string, launchSecrets []string, exchange PodExchange) error {
+	taken := podVariables(Pod{}, launchSecrets, exchange)
+	for name := range providerKeys {
+		taken[name] = setter{who: "provider_keys names"}
+	}
+	variables := slices.Sorted(maps.Keys(file.Environment))
+	for _, name := range append(slices.Clone(variables), file.RoleText) {
+		if s, set := taken[name]; set {
+			return fmt.Errorf("sets %s, which %s", name, s.who)
+		}
+	}
+	lacks := func(value string, own map[string]string) (missing string) {
+		os.Expand(value, func(name string) string {
+			_, legion := taken[name]
+			_, operator := pod.Env[name]
+			_, file := own[name]
+			if name != "$" && !legion && !operator && !file {
+				missing = name
+			}
+			return ""
+		})
+		return missing
+	}
+	for _, name := range variables {
+		if missing := lacks(file.Environment[name], nil); missing != "" {
+			return fmt.Errorf("names $%s in %s, a variable that no role has", missing, name)
+		}
+	}
+	if missing := lacks(file.Skills, file.Environment); missing != "" {
+		return fmt.Errorf("names $%s in skills, a variable that no role has", missing)
 	}
 	return nil
 }

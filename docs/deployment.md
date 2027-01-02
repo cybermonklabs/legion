@@ -1728,7 +1728,8 @@ Dispatch and Envoy know each conversation by a UUID that Legion gives it, whatev
 Legion puts one directory with a `SKILL.md` into the directory of `skills` for each skill of the role.
 
 The program gets its model key from `provider_keys`, or from the shell command in the file that `LEGION_CLAUDE_MODEL_KEY_COMMAND_FILE` names, which is the command of `model_key_command`.
-`environment` takes no credential, and no variable that Legion's runtime sets itself.
+`environment` takes no credential.
+The daemon also does not start when the file sets a variable that Legion, the worker image or `provider_keys` sets, or names one that no role has.
 When the role has a model of its own, the launcher chooses it with the program's ACP setting of the category `model`, and refuses the start of a program that offers none.
 
 The program needs Kubernetes, and `NATS_AUTH: broker` in the environment of the pods, because only Envoy's own program brings it its messages.

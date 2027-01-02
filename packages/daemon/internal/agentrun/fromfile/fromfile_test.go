@@ -157,6 +157,9 @@ func TestOpenOfAConversationThatTheProgramDoesNotKnow(t *testing.T) {
 			if _, err := program.Open(t.Context(), connect(t, program, agent), id); !errors.Is(err, agentrun.ErrConversationGone) {
 				t.Errorf("Open = %v, want ErrConversationGone", err)
 			}
+			if again := knownAs(t, of, conversation); again == id {
+				t.Errorf("a new conversation that the program calls %s is the gone one, %s", conversation, again)
+			}
 		})
 	}
 }
@@ -201,7 +204,6 @@ func TestLegionKnowsAConversationByAnIDOfItsOwn(t *testing.T) {
 	}
 }
 
-// onVolume gives the settings of a role whose volume is a directory of the test.
 func onVolume(t *testing.T) fromfile.Settings {
 	t.Helper()
 	of := settings()
@@ -209,7 +211,6 @@ func onVolume(t *testing.T) fromfile.Settings {
 	return of
 }
 
-// knownAs gives Legion's ID of the program's conversation, as a run that opened it saved it.
 func knownAs(t *testing.T, of fromfile.Settings, theirs string) string {
 	t.Helper()
 	process := prepare(t, of).Translate(&said{Reader: strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":{"sessionId":"` + theirs + `"}}` + "\n")})
@@ -228,7 +229,6 @@ func knownAs(t *testing.T, of fromfile.Settings, theirs string) string {
 	return answer.Result.Session
 }
 
-// said is a program that says the words of its reader.
 type said struct {
 	agentrun.Process
 	io.Reader
@@ -236,14 +236,12 @@ type said struct {
 
 func (s *said) Read(into []byte) (int, error) { return s.Reader.Read(into) }
 
-// piped is a program at the far end of a pipe.
 type piped struct{ net.Conn }
 
 func (piped) Wait() error { return nil }
 
 func (piped) End(context.Context) error { return nil }
 
-// connect connects to the agent through the translation of the program.
 func connect(t *testing.T, program *fromfile.Program, agent *agentruntest.Agent) *acpclient.Conn {
 	t.Helper()
 	near, far := net.Pipe()

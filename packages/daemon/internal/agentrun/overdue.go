@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 )
@@ -54,6 +55,23 @@ func moves(update acpclient.Update) bool {
 	return false
 }
 
+func works(update acpclient.Update) bool {
+	if update.Typed == nil {
+		return update.Kind == "tool_call"
+	}
+	says := func(content acp.ContentBlock) bool { return content.Text == nil || content.Text.Text != "" }
+	switch kind := update.Typed.Update; {
+	case kind.AgentMessageChunk != nil:
+		return says(kind.AgentMessageChunk.Content)
+	case kind.AgentThoughtChunk != nil:
+		return says(kind.AgentThoughtChunk.Content)
+	case kind.Plan != nil:
+		return len(kind.Plan.Entries) > 0
+	default:
+		return kind.ToolCall != nil
+	}
+}
+
 func (r *runner) readCall(update acpclient.Update) {
 	ended := r.calls.read(update, r.session == nil, r.program.Call(update))
 	if ended || moves(update) {
@@ -63,7 +81,12 @@ func (r *runner) readCall(update acpclient.Update) {
 	if t == nil {
 		return
 	}
-	t.worked = t.worked || t.sent && r.replied(journal.ModelCall, update)
+	if r.unmarked() && t.sent && works(update) {
+		t.worked = true
+		if t.message != "" && !t.shown {
+			r.prove(t.message, t, written{})
+		}
+	}
 	if t.overdue != nil && !t.replied {
 		t.replied = r.replied(t.overdue.ID, update)
 	}

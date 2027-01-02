@@ -56,6 +56,10 @@ func TestTheWorkOfAProgramWithoutMessageIDsProvesItsMessage(t *testing.T) {
 		"not a turn that fails at once, so the message goes in again": {func(*agentruntest.Turn) agentruntest.Outcome {
 			return agentruntest.Overloaded()
 		}, false, []string{"Do it.", "Do it."}},
+		"not an empty word, so the message goes in again": {func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Say("")
+			return agentruntest.Overloaded()
+		}, false, []string{"Do it.", "Do it."}},
 		"a word before the turn fails, so the new try has no message": {func(turn *agentruntest.Turn) agentruntest.Outcome {
 			turn.Say("On it.")
 			pass(time.Minute)
@@ -83,6 +87,49 @@ func TestTheWorkOfAProgramWithoutMessageIDsProvesItsMessage(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestACommandThatFailsAtOnceGoesInAgainForAProgramWithoutMessageIDs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := unmarked(t)
+		r.agent.Commands = []string{"check"}
+		turns := 0
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if turns++; turns == 1 {
+				return agentruntest.Overloaded()
+			}
+			turn.Say("Done.")
+			return agentruntest.Outcome{}
+		}
+		r.launch()
+		r.turn("m-1", "/check it")
+		pass(time.Hour)
+		wantPrompts(t, r, "/check it", "/check it")
+	})
+}
+
+func TestTheFirstWorkOfAProgramWithoutMessageIDsIsSavedAtOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := unmarked(t)
+		worked := make(chan struct{})
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if turn.Text() == "Do it." {
+				turn.Call("make")
+				close(worked)
+				return turn.Hold()
+			}
+			turn.Say("Done.")
+			return agentruntest.Outcome{}
+		}
+		r.launch()
+		r.turn("m-1", "Do it.")
+		<-worked
+		synctest.Wait()
+		r.dies()
+		r.turn("m-1", "Do it.")
+		pass(time.Hour)
+		wantPrompts(t, r, "Do it.", "interrupted")
+	})
 }
 
 func TestAMessageWaitsForTheTurnOfAProgramWithoutMessageIDs(t *testing.T) {
