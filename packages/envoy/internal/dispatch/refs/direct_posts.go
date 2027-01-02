@@ -50,6 +50,12 @@ func directPostParty(alias, person, session, successorOf string) string {
 				  and party.author->>'kind' = 'session' and party.author->>'id' = ` + session + `::text))))`
 }
 
+// DirectPostPartySQL passes a comment of an issue or a document, and a direct post to a person and to a session in its conversation, as
+// DirectPostReader knows the two. It knows no session that took another's place.
+func DirectPostPartySQL(alias, person, session string) string {
+	return directPostParty(alias, person, session, `'{}'`)
+}
+
 func directPost(id string) string {
 	return `coalesce((select direct_post.issue_key is null and direct_post.artifact_id is null
 		from comments direct_post where direct_post.id = ` + id + `), false)`
