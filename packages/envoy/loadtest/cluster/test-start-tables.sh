@@ -414,7 +414,11 @@ pass "a copy whose long texts lack stored words stops prepare before the freeze 
 }
 
 part_prepare_keyword_option() {
+local f
 prepare_stop_setup "$tmp/root-prepare-keyword-option"
+for f in pods.json pods.role.dispatch.json; do
+  jq '(.items[].spec.containers[] | select(.name == "envoy-dispatch")).env = [{name: "DISPATCH_SEARCH_INDEX_JOINS", value: "steps"}]' "$fake/$f" >"$fake/$f.new" && mv -- "$fake/$f.new" "$fake/$f"
+done
 printf 'source "%s"\nKEYWORD_OPTION_SECONDS=1\nmain "$@"\n' "$cluster" >"$tmp/cluster-short-wait.sh"
 set +e
 FAKE_SEARCH_WRITE_OUT=1 FAKE_READY_COMPACTION='pending:compaction is not manual on search_items_bm25' bash "$tmp/cluster-short-wait.sh" prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" >"$tmp/out" 2>&1
@@ -423,7 +427,7 @@ set -e
 { ((RC == 1)) && grep -qF 'keyword-option was not ready within 1 s: compaction is not manual on search_items_bm25' "$tmp/out"; } ||
   fail "prepare took a copy whose worker has not set compaction on a keyword index, or does not name the index (exit $RC): $(cat "$tmp/out")"
 ! grep -q 'VACUUM' "$fake/pod-calls" && [ -z "$(kline '/work/loadgen copy -mark-ready ')" ] && [ ! -f "$fake/lock.json" ] || fail "prepare froze such a copy, marked it ready or did not run down"
-pass "where the copy's server runs the job that sets compaction, a keyword index without it at the limit stops prepare before the freeze, with the index named"
+pass "where the copy's server runs the job that sets compaction and joins in steps, a keyword index without it at the limit stops prepare before the freeze, with the index named"
 }
 
 part_prepare_keyword_option_none() {
@@ -435,6 +439,39 @@ run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -ty
 jq -e '.keyword_index_option | .expected == false and .indexes == 9 and .servers > 0 and .servers_with_job == 0 and .waited_s == null and .lacking == "compaction is not manual on search_items_bm25"' "$run_dir/prepare.json" >/dev/null ||
   fail "prepare.json does not say that no server sets the option and which index lacks it: $(jq -c .keyword_index_option "$run_dir/prepare.json")"
 pass "where no server of the copy runs that job, prepare waits for nothing and records so, with the indexes that lack the option"
+}
+
+part_prepare_keyword_option_writes() {
+local run_dir
+prepare_stop_setup "$tmp/root-prepare-keyword-option-writes"
+printf 'source "%s"\nKEYWORD_OPTION_SECONDS=1\nmain "$@"\n' "$cluster" >"$tmp/cluster-short-wait.sh"
+set +e
+FAKE_SEARCH_WRITE_OUT=1 FAKE_READY_COMPACTION='pending:compaction is not manual on search_items_bm25' bash "$tmp/cluster-short-wait.sh" prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" >"$tmp/out" 2>&1
+RC=$?
+set -e
+((RC == 0)) || fail "prepare waited for an option that a server which joins in its writes never sets (exit $RC): $(cat "$tmp/out")"
+run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)
+jq -e '.keyword_index_option | .expected == false and .servers > 0 and .servers_with_job == .servers and .servers_in_steps == 0 and .waited_s == null and .lacking == "compaction is not manual on search_items_bm25"' "$run_dir/prepare.json" >/dev/null ||
+  fail "prepare.json does not say that the servers run the job and that none joins in steps: $(jq -c .keyword_index_option "$run_dir/prepare.json")"
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
+  source "$cluster"
+  RUN=joins
+  pod() { jq -n --argjson set "$1" '{items: [{metadata: {name: "dispatch-a1"}, spec: {containers: [{name: "pprof"}, {name: "envoy-dispatch", env: [{name: "OTHER", value: "steps"}, ($set | select(. != null) | {name: "DISPATCH_SEARCH_INDEX_JOINS"} + .)]}]}}]}'; }
+  says() {
+    local want=$1 answer=$2 got
+    kube_read() { printf '%s' "$answer"; }
+    got=$(dispatch_pod_joins dispatch-a1 2>/dev/null) || got=unknown
+    [ "$got" = "$want" ] || { echo "the cluster's answer '$answer' gives '$got', want $want"; exit 1; }
+  }
+  says writes "$(pod null)"
+  says writes "$(pod '{"value": "writes"}')"
+  says steps "$(pod '{"value": "steps"}')"
+  says unknown "$(pod '{"valueFrom": {"configMapKeyRef": {"name": "other", "key": "joins"}}}')"
+  says unknown '{"items": []}'
+  says unknown ""
+) >"$tmp/out" 2>&1 || fail "the reading of where a server joins is wrong: $(cat "$tmp/out")"
+pass "where the copy's server runs that job and joins in its writes, prepare waits for nothing and records so, and a server whose setting can't be read is not guessed at"
 }
 
 part_prepare_database_setting() {
