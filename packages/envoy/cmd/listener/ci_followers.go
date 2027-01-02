@@ -22,11 +22,12 @@ func ciFollowed(registry *store.Registry, lists *store.ListFollowers, renames gh
 }
 
 func openListFollowers(ctx context.Context, client *bus.Client, githubWebhook, besideDispatch bool, logger *slog.Logger) *store.ListFollowers {
-	if githubWebhook && besideDispatch {
+	if !githubWebhook {
+		return nil
+	}
+	if besideDispatch {
 		logger.Info("the NATS user may not read the session lists of the log, so this listener takes who follows GitHub's events from the interest bucket alone",
 			slog.String("setting", bus.NoSessionConsumerGrantEnvVar))
-	}
-	if !githubWebhook || besideDispatch {
 		return nil
 	}
 	return store.OpenListFollowers(ctx, client, clock.Real(), logger)
