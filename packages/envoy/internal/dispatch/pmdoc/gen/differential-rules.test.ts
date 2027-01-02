@@ -37,16 +37,16 @@ beforeAll(() => {
   writeFileSync(join(base, "state"), "base\n");
   copyFileSync(built("PMDOC_RULES_TEST"), join(base, "pmdoc.test"));
   chmodSync(join(base, "pmdoc.test"), 0o755);
-  const copied = (name: string, replaced: string) => {
+  const copied = (name: string, ...replaced: string[]) => {
     const copy = join(scratch, name);
     cpSync(right, copy, { recursive: true, dereference: true });
     chmodSync(join(copy, "gen"), 0o755);
-    rmSync(join(copy, "gen", replaced));
+    for (const file of replaced) rmSync(join(copy, "gen", file));
     return copy;
   };
   headless = copied("headless", "writer.js");
   copyFileSync(join(right, "gen", "headless-writer.js"), join(headless, "gen", "writer.js"));
-  adds = copied("page-adds-a-letter", "page-writer.js");
+  adds = copied("page-adds-a-letter", "page-writer.js", "writer.js");
   copyFileSync(join(right, "gen", "headless-writer.js"), join(adds, "gen", "writer.js"));
   writeFileSync(
     join(adds, "gen", "page-writer.js"),
@@ -65,7 +65,8 @@ const args = process.argv.slice(2);
 const { exitCode } = Bun.spawnSync([process.execPath, ${JSON.stringify(join(right, "gen", "editor.js"))}, ...args], { stderr: "inherit" });
 if (exitCode !== 0) process.exit(exitCode);
 const out = args.filter((arg) => !arg.startsWith("--"))[1];
-writeFileSync(out, readFileSync(out, "utf8").replaceAll(/"level":[2-6]/g, '"level":1'));
+const read = readFileSync(out, "utf8").replaceAll(/"level":[2-6]/g, '"level":1');
+writeFileSync(out, read.replaceAll('"blockId":"ask-1"', '"blockId":"ask-2"'));
 `
   );
 });
@@ -245,7 +246,7 @@ test(
 );
 
 test(
-  "a text that Dispatch refuses for the content of its ask counts as refused",
+  "a text that Dispatch refuses for the content of its ask counts as refused, and the ask's id counts",
   () => {
     const texts = join(scratch, "asks.jsonl");
     const ask = (content: string) => `:::ask{#ask-1 urgency="med"}\n${content}\n:::\n`;
@@ -256,9 +257,12 @@ test(
         .join("")
     );
     const only = ["--generated", "0", "--corpus", texts];
-    const { exitCode, out } = compare("asks", right, "--no-base", "--fail-on-main", ...only);
+    const asks = (name: string, editor: string) =>
+      compare(name, editor, "--no-base", "--fail-on-main", ...only);
+    const { exitCode, out } = asks("asks", right);
     expect(out).toContain("judged 3 texts, of which the server stores 2\n");
     expect(exitCode).toBe(0);
+    expect(asks("asks-of-another-id", wrong).out).toContain("FOUND reading: 2 texts");
   },
   limit
 );

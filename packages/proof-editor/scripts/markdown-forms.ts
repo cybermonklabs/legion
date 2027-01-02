@@ -1,4 +1,4 @@
-import { pick, random } from "./markdown-texts.ts";
+import { pick, random } from "./markdown-texts.js";
 
 type Next = () => number;
 
@@ -32,8 +32,16 @@ export const markdownForms: Record<string, (next: Next) => string> = {
     `\\\\${pick(next, ["a", "b", "1"])}${pick(next, ["*_*", "_*_", "**_**"])}`,
   "colons in code in a typed block": (next) =>
     `::::callout{}\n\`\`\`\n:::\n\`\`\`\n${word(next)}\n::::`,
-  "footnote name with a space": (next) => `${word(next)} [^n&#32;o]\n\n[^n&#32;o]: ${word(next)}`,
-  "byte order mark": (next) => `&#xFEFF;${word(next)}`,
+  "footnote name with a character written otherwise": (next) => {
+    const [used, named] = pick(next, [
+      ["a [^n&#32;o]", "n&#32;o"],
+      ["a [^n&amp;c]", "n&amp;c"],
+      ["| x [^n\\|o] |\n| - |", "n|o"],
+    ]);
+    return `${used}\n\n[^${named}]: ${word(next)}`;
+  },
+  "byte order mark": (next) =>
+    `&#xFEFF;${pick(next, [word(next), "# a **b**", "- a **b**", "- [x] a **b**"])}`,
   "checkbox before a comment and a heading": (next) =>
     `1. a\n1) [${pick(next, ["x", " "])}] <!-- -->\n   # h`,
   "spaces alone in code in a footnote": () => "[^f]:\n       ```\n     ",
@@ -68,6 +76,31 @@ export const markdownForms: Record<string, (next: Next) => string> = {
     `[${pick(next, ["\f", "\v", "\t", "\u00a0", "\n"])}][x]\n\n[x]: /u`,
   "definition over two lines": (next) =>
     `${pick(next, ["", "a\n\n"])}[x]:${pick(next, ["", " ", "  ", "\t"])}\n${pick(next, ["", " ", "  "])}/u`,
+  "colon after a footnote that opens a line": (next) =>
+    `${pick(next, ["", "- ", "> ", "a  \n"])}[^1]\\:${pick(next, ["", " "])}${word(next)}\n\n[^1]: k`,
+  "list in a footnote before another block": (next) =>
+    `* a\n  * [^f]: * ${word(next)}\n\n        ${pick(next, ["b", "# b", "---"])}`,
+  "quote in an empty item in a footnote": (next) =>
+    `- [^f]:\n      -\n        > ${word(next)}\n\n      - b`,
+  "footnote in a list in a quote": (next) =>
+    pick(next, [">   :::\n>   -  > - [^g]:\n> >", "> - - [^c]: c\n>\n>\n>   a"]),
+  "escaped footnote beside a real one": (next) =>
+    `${word(next)} \\[^b] ${marked(next)} [^b]\n\n[^b]: k`,
+  "bold italic beside a letter": (next) => `${pick(next, ["🎉", "\\a", "C:\\a"])}***b***c`,
+  "paragraph that holds nothing": (next) =>
+    pick(next, [
+      "- [x]: /u\n  [](/a)\n  # h",
+      "1. [x]: /u\n   [](/a)\n   > q",
+      "- [](/u)\n\n  [x]: /u",
+      "- [\\\n  ](/u)\n\n  b\n\n[x]: /u",
+      "* b\n  \n  [](/u)\n\n[z][x]\n\n[x]: /u",
+      "- [ ] [](/u)\n  \n  a\n\n# z\n\n[y]: /u",
+    ]),
+  "hard break in a definition": (next) =>
+    pick(next, ["[x]:  \nu", "[x]: u  \n't'", "[x]: u 'a  \nb'"]),
+  "HTML between lines beside a definition": (next) =>
+    `- a\n  <!-- c -->\n  ${word(next)}\n\n[z][r]\n\n[r]: /u`,
+  "definition twice in nested items": (next) => `- - [x]: /n\n  \n  [x]: /u\n\n[${word(next)}][x]`,
   "emoji beside a mark": (next) =>
     `${pick(next, ["🎉", "✅", "𠀀", ""])}**${pick(next, ["Done!", '"Launch"', "(a)"])}**${pick(next, ["🎉", "𠀀"])}`,
 };
