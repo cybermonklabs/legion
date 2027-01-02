@@ -1,0 +1,14 @@
+//go:build testhooks
+
+package delivery
+
+import (
+	"os"
+	"testing"
+)
+
+func TestDumpItemClaimSQL(t *testing.T) {
+	if err := os.WriteFile(os.Getenv("CLAIMS_OUT"), []byte(ItemClaimSQL()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
