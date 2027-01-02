@@ -1,0 +1,7 @@
+--- PASS: TestACreateUnderAParentCommitsWhileAReparentInAnotherTreeIsHeldInItsRecompute (1.66s)
+--- PASS: TestAMarkedRecomputeRefusesAStatusOrEventWriterBeforeCopyingItsFields (2.11s), 4 cases
+--- PASS: TestAMarkedRecomputeStoresNoRowOfATreeItDoesNotHold (1.20s), 7 cases
+--- PASS: TestNoWriteWaitsForTheOldDependencyLock (4.01s), 57 cases
+--- PASS: TestTwoBuildsCommitOneOfAPlanWriteAndALinkThatCloseARing (33.73s), 4 cases
+--- PASS: TestTwoBuildsCommitOneOfTwoWritesThatCloseARing (23.36s), 6 cases
+--- PASS: TestTwoBuildsThatWriteAtOnceKeepTheStoredRowsEqualToTheWalk (22.99s), 16 cases

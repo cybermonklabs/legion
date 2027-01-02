@@ -1,0 +1,14 @@
+merge main into INFRA-10576, and fixtures that the reader floor accepts
+
+Main holds the lock registry's new files (#21534), so the registry rows,
+the statements, the functions and the published order of this change stand
+there now.
+
+The reader floor refuses each process below block schema 25 from its
+insert on, so a fixture that registers a process names version 25. A test
+that is about a process below it writes its row past the triggers. The
+page that falls behind does so beside a process of the next build.
+
+The two controls that weaken a tree on purpose turn off the try that the
+commit makes, and a create with a blocker is a case of the recompute that
+passes while another write waits for its tree.

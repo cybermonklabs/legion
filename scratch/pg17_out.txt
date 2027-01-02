@@ -1,0 +1,7 @@
+PostgreSQL 17.12 on x86_
+function made
+a create holds its tree shared: another write waits=t:  passes
+a create with a blocker holds its tree exclusive, another asks exclusive: another write waits=t:  passes
+a create with a blocker holds its tree exclusive, another asks shared: another write waits=t:  passes
+another graph write holds its tree exclusive: another write waits=t:  passes
+a create holds no tree, another holds it exclusive: another write waits=f:  ERROR:  a write does not hold the tree of R, which another write holds CONTEXT:  PL/pgSQL function dependency_trees_hold(text[],text) line 35 at RAISE
