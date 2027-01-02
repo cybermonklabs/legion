@@ -4,12 +4,15 @@ fake-start dispatch DISPATCH_URL
 fake-route dispatch GET /api/v2/openapi schema.route
 fake-route dispatch GET /api/v2/priorities reply.route
 
-# help, completion, an unknown flag and a typo suggestion
+# help, completion, an unknown flag, a typo suggestion and a page out of bounds
 fake-mark dispatch
 dispatch-exit 0 priority list --help
 stdout 'priority list'
+stdout '--all'
 dispatch-exit 0 __complete priority list --pro
 stdout --project
+dispatch-exit 0 __complete priority list --
+stdout '--limit'
 dispatch-exit 2 priority list --projectz INFRA
 ! stdout .
 stderr '(?i)unknown flag'
@@ -17,6 +20,12 @@ dispatch-exit 2 priorty list
 ! stdout .
 stderr 'Did you mean this\?'
 stderr 'priority'
+dispatch-exit 2 priority list --limit 201
+! stdout .
+stderr '--limit'
+dispatch-exit 2 priority list --all --offset 2
+! stdout .
+stderr '--all'
 fake-idle dispatch
 
 # leaf: priority list output,whole
@@ -47,6 +56,22 @@ fake-mark dispatch
 dispatch-exit 0 priority list --project INFRA --dry-run
 stdout '"project"'
 fake-idle dispatch
+
+# One bounded page names the next one with one request (parent R19 part 2).
+fake-route dispatch GET /api/v2/priorities paged.route
+fake-mark dispatch
+dispatch-exit 0 priority list --limit 1
+cmp stdout paged.txt
+fake-fed dispatch stdout
+fake-count dispatch GET /api/v2/priorities 4
+
+# --all reads every page and prints every priority.
+fake-route dispatch GET /api/v2/priorities all.route
+fake-mark dispatch
+dispatch-exit 0 priority list --all
+cmp stdout all.txt
+fake-fed dispatch stdout
+fake-count dispatch GET /api/v2/priorities 6
 
 # leaf: priority list stderr
 fake-mark dispatch
@@ -81,10 +106,44 @@ fake-idle dispatch
 -- refused.json --
 {"type": "about:blank", "status": 403, "title": "Forbidden", "code": "FORBIDDEN", "detail": "This caller cannot read this record"}
 
+-- paged.route --
+[{"body_file": "paged.json"}]
+
+-- paged.json --
+{"items": [{"id": "PRI-1", "title": "Ship the Go dispatch", "description": "d", "owner": "alice", "rank": 1, "state": "live", "made_at": "2026-12-01T00:00:00Z", "made_by": "alice", "work": {"by_status": {"todo": 2}, "claimed": 1, "open_asks": 0, "closed_last_7_days": 3, "newest_event_at": "2027-01-01T10:00:00Z"}}], "total": 3, "limit": 1, "offset": 0, "work_under_no_priority": {"count": 0, "by_project": {}, "issues": []}, "priority_work_parked": {"count": 0, "by_priority": {}, "issues": []}}
+
+-- all.route --
+[{"body_file": "all1.json"}, {"body_file": "all2.json"}]
+
+-- all1.json --
+{"items": [{"id": "PRI-1", "title": "Ship the Go dispatch", "description": "d", "owner": "alice", "rank": 1, "state": "live", "made_at": "2026-12-01T00:00:00Z", "made_by": "alice", "work": {"by_status": {"todo": 2}, "claimed": 1, "open_asks": 0, "closed_last_7_days": 3, "newest_event_at": "2027-01-01T10:00:00Z"}}], "total": 2, "limit": 200, "offset": 0, "work_under_no_priority": {"count": 0, "by_project": {}, "issues": []}, "priority_work_parked": {"count": 0, "by_priority": {}, "issues": []}}
+
+-- all2.json --
+{"items": [{"id": "PRI-2", "title": "Second", "description": "", "owner": "", "rank": 2, "state": "live", "made_at": "2026-12-02T00:00:00Z", "made_by": "bob", "work": {"by_status": {}, "claimed": 0, "open_asks": 2, "closed_last_7_days": 0, "newest_event_at": null}}], "total": 2, "limit": 200, "offset": 1, "work_under_no_priority": {"count": 0, "by_project": {}, "issues": []}, "priority_work_parked": {"count": 0, "by_priority": {}, "issues": []}}
+
 -- want.txt --
 1 priority.
 PRI-1 · Ship the Go dispatch · owner alice
   2 open (todo 2) · 1 claimed · 0 open asks · 3 closed in the last 7 days · newest event 2027-01-01T10:00:00Z
+
+Work under no priority: none
+
+Priority work in backlog or icebox: none
+-- paged.txt --
+1 priority.
+PRI-1 · Ship the Go dispatch · owner alice
+  2 open (todo 2) · 1 claimed · 0 open asks · 3 closed in the last 7 days · newest event 2027-01-01T10:00:00Z
+
+Work under no priority: none
+
+Priority work in backlog or icebox: none
+Next page: offset 1.
+-- all.txt --
+2 priorities.
+PRI-1 · Ship the Go dispatch · owner alice
+  2 open (todo 2) · 1 claimed · 0 open asks · 3 closed in the last 7 days · newest event 2027-01-01T10:00:00Z
+PRI-2 · Second · owner nobody
+  no open issues · 0 claimed · 2 open asks · 0 closed in the last 7 days · no events
 
 Work under no priority: none
 

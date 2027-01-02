@@ -10,6 +10,7 @@ go_library(
         "issue_read.go",
         "node_operations.go",
         "patch.go",
+        "priorities.go",
         "ref_query.go",
         "state.go",
     ],

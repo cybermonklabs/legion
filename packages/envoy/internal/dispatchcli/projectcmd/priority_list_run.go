@@ -4,12 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/dispatchclient"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
@@ -18,63 +18,49 @@ import (
 
 const priorityPageSize = 200
 
-type priorityPage struct {
-	Items               []priorityRow `json:"items"`
-	Total               int           `json:"total"`
-	WorkUnderNoPriority priorityFault `json:"work_under_no_priority"`
-	PriorityWorkParked  priorityFault `json:"priority_work_parked"`
-	Empty               *string       `json:"empty"`
-}
-
-type priorityRow struct {
-	ID    string       `json:"id"`
-	Title string       `json:"title"`
-	Owner string       `json:"owner"`
-	Work  priorityWork `json:"work"`
-}
-
-type priorityWork struct {
-	ByStatus        map[string]int `json:"by_status"`
-	Claimed         int            `json:"claimed"`
-	OpenAsks        int            `json:"open_asks"`
-	ClosedLast7Days int            `json:"closed_last_7_days"`
-	NewestEventAt   *string        `json:"newest_event_at"`
-}
-
-type priorityFault struct {
-	Count      int             `json:"count"`
-	ByProject  map[string]int  `json:"by_project"`
-	ByPriority map[string]int  `json:"by_priority"`
-	Issues     []priorityIssue `json:"issues"`
-}
-
-type priorityIssue struct {
-	Key       string           `json:"key"`
-	Title     string           `json:"title"`
-	Project   string           `json:"project"`
-	Status    string           `json:"status"`
-	Assignee  *string          `json:"assignee"`
-	Claim     *issues.Claim    `json:"claim"`
-	ChangedAt string           `json:"changed_at"`
-	Advances  []issues.Advance `json:"advances"`
-	MovedAt   *string          `json:"moved_at"`
-	MovedBy   *issues.Actor    `json:"moved_by"`
-}
-
 func runPriorityList(ctx context.Context, x dispatchcli.Exec, _ []string) error {
 	projects, _ := x.Command().Flags().GetStringArray("project")
+	all, err := projectWantsAll(x)
+	if err != nil {
+		return err
+	}
+	page, err := projectPageQuery(x)
+	if err != nil {
+		return err
+	}
 	if x.DryRun() {
 		var named any
 		if len(projects) > 0 {
 			named = projects
 		}
-		return readsDryRun(x, readsInput{"project", named})
+		inputs := []readsInput{{"project", named}}
+		for _, arg := range projectGivenArgs(x, "limit", "offset", "all") {
+			inputs = append(inputs, readsInput{arg.name, arg.value})
+		}
+		return readsDryRun(x, inputs...)
 	}
-	page, body, err := readPriorities(ctx, x, projects)
+	query := issues.PrioritiesQuery{PageQuery: page, Project: projects, Include: []string{"fault_issues"}}
+	var answer issues.Priorities[json.RawMessage]
+	var body []byte
+	if all {
+		answer, body, err = readEveryPriority(ctx, x, query)
+	} else {
+		var read dispatchclient.Answer
+		read, err = x.Step(ctx, "list-priority", dispatchcli.StepInput{Query: query.Values()}, &answer)
+		body = read.Body
+	}
 	if err != nil {
 		return err
 	}
-	faulted := slices.Concat(page.WorkUnderNoPriority.Issues, page.PriorityWorkParked.Issues)
+	rows := make([]issues.Priority, 0, len(answer.Items))
+	for _, item := range answer.Items {
+		var row issues.Priority
+		if err := json.Unmarshal(item, &row); err != nil {
+			return invalidAnswer("the priority list")
+		}
+		rows = append(rows, row)
+	}
+	faulted := slices.Concat(priorityFaultRows(answer.WorkUnderNoPriority), priorityFaultRows(answer.PriorityWorkParked))
 	var claimers, movers []*issues.Actor
 	for _, issue := range faulted {
 		if issue.Claim != nil {
@@ -87,82 +73,61 @@ func runPriorityList(ctx context.Context, x dispatchcli.Exec, _ []string) error 
 		sessions = append(holders, issuetext.SessionsOf(movers...)...)
 	}
 	agents := issuetext.LiveAgents(ctx, x, sessions)
-	return x.Print(clikit.List, body, formatPriorities(page, agents)+"\n")
+	text := formatPriorities(answer, rows, agents)
+	if !all {
+		text += projectNextPage(answer.Offset, len(answer.Items), answer.Total)
+	}
+	return x.Print(clikit.List, body, text+"\n")
 }
 
-func readPriorities(ctx context.Context, x dispatchcli.Exec, projects []string) (priorityPage, []byte, error) {
-	query := func(offset int) url.Values {
-		q := url.Values{"include": {"fault_issues"}, "limit": {strconv.Itoa(priorityPageSize)}}
-		if len(projects) > 0 {
-			q["project"] = slices.Clone(projects)
-		}
-		if offset > 0 {
-			q.Set("offset", strconv.Itoa(offset))
-		}
-		return q
-	}
-	var first priorityPage
-	answer, err := x.Step(ctx, "list-priority", dispatchcli.StepInput{Query: query(0)}, &first)
+func readEveryPriority(ctx context.Context, x dispatchcli.Exec, query issues.PrioritiesQuery) (issues.Priorities[json.RawMessage], []byte, error) {
+	query.PageQuery = dispatchwire.PageQuery{Limit: priorityPageSize}
+	var first issues.Priorities[json.RawMessage]
+	read, err := x.Step(ctx, "list-priority", dispatchcli.StepInput{Query: query.Values()}, &first)
 	if err != nil {
-		return priorityPage{}, nil, err
+		return first, nil, err
 	}
-	bodies := [][]byte{answer.Body}
+	pages := 1
 	for len(first.Items) < first.Total {
-		var next priorityPage
-		more, err := x.Step(ctx, "list-priority", dispatchcli.StepInput{Query: query(len(first.Items))}, &next)
-		if err != nil {
-			return priorityPage{}, nil, err
+		query.Offset = len(first.Items)
+		var next issues.Priorities[json.RawMessage]
+		if _, err := x.Step(ctx, "list-priority", dispatchcli.StepInput{Query: query.Values()}, &next); err != nil {
+			return first, nil, err
 		}
 		if len(next.Items) == 0 {
 			break
 		}
 		first.Items = append(first.Items, next.Items...)
-		bodies = append(bodies, more.Body)
+		pages++
 	}
-	body, err := priorityBody(bodies)
+	if pages == 1 {
+		return first, read.Body, nil
+	}
+	body, err := json.Marshal(first)
 	return first, body, err
 }
 
-func priorityBody(bodies [][]byte) ([]byte, error) {
-	if len(bodies) == 1 {
-		return bodies[0], nil
+func priorityFaultRows(fault issues.PriorityFault) []issues.PriorityIssue {
+	if fault.Issues == nil {
+		return nil
 	}
-	var envelope map[string]json.RawMessage
-	if err := json.Unmarshal(bodies[0], &envelope); err != nil {
-		return nil, invalidAnswer("the priority list")
-	}
-	var items []json.RawMessage
-	for _, body := range bodies {
-		var page struct {
-			Items []json.RawMessage `json:"items"`
-		}
-		if err := json.Unmarshal(body, &page); err != nil {
-			return nil, invalidAnswer("the priority list")
-		}
-		items = append(items, page.Items...)
-	}
-	joined, err := json.Marshal(items)
-	if err != nil {
-		return nil, err
-	}
-	envelope["items"] = joined
-	return json.Marshal(envelope)
+	return *fault.Issues
 }
 
 func invalidAnswer(what string) error {
 	return clikit.Failure(clikit.Problem{Code: "INVALID_ANSWER", Applied: clikit.AppliedNo, Detail: fmt.Sprintf("Dispatch returned an answer for %s that this command cannot read.", what)})
 }
 
-func formatPriorities(page priorityPage, agents *issuetext.Agents) string {
+func formatPriorities(page issues.Priorities[json.RawMessage], rows []issues.Priority, agents *issuetext.Agents) string {
 	if page.Empty != nil {
 		return *page.Empty
 	}
 	noun := "priorities"
-	if len(page.Items) == 1 {
+	if len(rows) == 1 {
 		noun = "priority"
 	}
-	lines := []string{fmt.Sprintf("%d %s.", len(page.Items), noun)}
-	for _, priority := range page.Items {
+	lines := []string{fmt.Sprintf("%d %s.", len(rows), noun)}
+	for _, priority := range rows {
 		owner := priority.Owner
 		if owner == "" {
 			owner = "nobody"
@@ -171,13 +136,13 @@ func formatPriorities(page priorityPage, agents *issuetext.Agents) string {
 	}
 	unplaced, parked := page.WorkUnderNoPriority, page.PriorityWorkParked
 	lines = append(lines, "")
-	lines = append(lines, priorityFaultLines("Work under no priority", unplaced.Count, unplaced.Issues, unplaced.ByProject, agents)...)
+	lines = append(lines, priorityFaultLines("Work under no priority", unplaced, unplaced.ByProject, agents)...)
 	lines = append(lines, "")
-	lines = append(lines, priorityFaultLines("Priority work in backlog or icebox", parked.Count, parked.Issues, parked.ByPriority, agents)...)
+	lines = append(lines, priorityFaultLines("Priority work in backlog or icebox", parked, parked.ByPriority, agents)...)
 	return strings.Join(lines, "\n")
 }
 
-func priorityWorkLine(work priorityWork) string {
+func priorityWorkLine(work issues.PriorityWork) string {
 	statuses := contracts.IssueStatuses()
 	place := func(status string) int {
 		if at := slices.Index(statuses, status); at >= 0 {
@@ -229,9 +194,14 @@ func priorityWorkLine(work priorityWork) string {
 	return strings.Join(parts, " · ")
 }
 
-func priorityFaultLines(heading string, count int, rows []priorityIssue, by map[string]int, agents *issuetext.Agents) []string {
+func priorityFaultLines(heading string, fault issues.PriorityFault, counts *map[string]int, agents *issuetext.Agents) []string {
+	count, rows := fault.Count, priorityFaultRows(fault)
 	if count == 0 {
 		return []string{heading + ": none"}
+	}
+	var by map[string]int
+	if counts != nil {
+		by = *counts
 	}
 	names := make([]string, 0, len(by))
 	for name := range by {
@@ -267,7 +237,7 @@ func priorityFaultLines(heading string, count int, rows []priorityIssue, by map[
 	return lines
 }
 
-func priorityIssueLine(issue priorityIssue, agents *issuetext.Agents) string {
+func priorityIssueLine(issue issues.PriorityIssue, agents *issuetext.Agents) string {
 	var titles map[string]string
 	if agents != nil {
 		titles = agents.Titles
