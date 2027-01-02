@@ -42,6 +42,10 @@ func prepareStartup(build buildOptions) *startupState {
 		slog.Error("dispatch: resolve boot config", "error", err)
 		os.Exit(1)
 	}
+	if err := startEditorCode(boot.EditorCode); err != nil {
+		slog.Error("dispatch: the editor's code", "error", err)
+		os.Exit(1)
+	}
 	runner, leaseCallers, leases, declaredCallers := reserveLeases(boot)
 	logConnectionBudget(boot.ConnectionBudget)
 

@@ -6234,6 +6234,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The twin's build constraint excludes each tag that builds the hook: `//go:build !testhooks`, or `!testhooks && !envoy_observation_test` where the listener's observation binaries take the hook too (`internal/session/move_heard_nohooks.go`).
   No twin holds a decision of production, such as a default or a refusal: that code stands in a file which both builds compile, so the tests, which all build with the tag, run it.
 
+- The image's `envoy-dispatch` holds V8 (`internal/dispatch/editorengine`), and no other program of the image does.
+  It is the only one built with cgo: Zig compiles and links it in the same build stage, against the glibc of the image's Debian.
+  The Go tag `editorengine` chooses that build.
+  Every build without the tag, without cgo or for another system holds a stub that answers `ErrUnavailable`, so the other programs, the tests and a build on a developer's machine compile no V8 and need no C++ compiler.
+  In Bazel only `//packages/envoy/cmd/dispatch:dispatch_editor` and the engine's own test carry the tag.
+
 - `deploy/README.md` runs the image under Docker Compose and holds the listener's settings and operations; `infra/README.md` deploys it with Pulumi.
 
 - A restore of the role bucket `envoy_roles` runs `envoy-listener raise-holder-epochs` after the restore and before any listener serves the restored store, so no epoch answered before the restore is answered again.
