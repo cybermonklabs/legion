@@ -72,7 +72,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
   -- Mirrors the kind arms in kinds above (issue/document/comment/ask/message -> table and text
   -- column); the two must stay in sync. issue reuses r.issue_title, already carried from the
   -- same issues row by kinds, rather than re-reading it. ask reads the text its search vector is
-  -- built from (asks_search: the question, then ask_search_suffix's option labels and
+  -- built from (the question, then ask_search_suffix's option labels and
   -- descriptions, answer text and selected labels), so its snippet shows what the query matched.
   left join lateral (
     select case r.kind

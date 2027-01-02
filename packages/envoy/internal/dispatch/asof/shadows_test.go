@@ -562,17 +562,6 @@ func TestTheShadowsGiveAPostsPresentDeletedAtAndItsBodyAtTheCut(t *testing.T) {
 		}
 		check(t, comments, messageEdited, "a moved message edited before and after the cut", post{body: "second", editedAt: &edited})
 		check(t, comments, messageDeleted, "a moved message deleted after the cut", post{body: "", deletedAt: &deleted, deletedBy: true})
-
-		var second, third int
-		if err := w.database.Pool.QueryRow(atCut(t, cut), `
-			select count(*) filter (where search @@ plainto_tsquery('english', 'second')),
-			       count(*) filter (where search @@ plainto_tsquery('english', 'third'))
-			from comments where id = $1`, twiceEdited).Scan(&second, &third); err != nil {
-			t.Fatalf("search the comments at the cut: %v", err)
-		}
-		if second != 1 || third != 0 {
-			t.Errorf("at the cut the comment's search finds 'second' %d times and 'third' %d times, want 1 and 0", second, third)
-		}
 	})
 
 	t.Run("a cut before an edit made before the history began", func(t *testing.T) {

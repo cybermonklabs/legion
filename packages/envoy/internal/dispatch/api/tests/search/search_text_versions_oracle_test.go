@@ -101,11 +101,11 @@ const keywordItemsQuery = `
 	       (select max(v.number) from artifact_versions v where v.artifact_id = a.id), false
 	  from issues i left join artifacts a on a.issue_key = i.key and a.is_primary
 	union all
-	select 'comment', c.id::text, c.body, coalesce(c.search::text, ''), c.issue_key, null, null,
+	select 'comment', c.id::text, c.body, coalesce((case when c.issue_key is not null or c.artifact_id is not null then ` + apitest.CommentSearchVector + ` end)::text, ''), c.issue_key, null, null,
 	       c.issue_key is null and c.artifact_id is null
 	  from comments c
 	union all
-	select 'ask', k.id::text, k.question || ' ' || ask_search_suffix(k.options, k.answer), k.search::text,
+	select 'ask', k.id::text, k.question || ' ' || ask_search_suffix(k.options, k.answer), ` + apitest.AskSearchVector + `::text,
 	       k.issue_key, null, null, false
 	  from asks k`
 

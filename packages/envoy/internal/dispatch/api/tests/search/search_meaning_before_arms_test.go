@@ -764,7 +764,6 @@ func requireNowPrivatePlanBindingKept(t *testing.T, arms bool) {
 	testserver.WindowOwedOwners(t, rig.Deps)
 	apitest.EmbedWindowsAs(t, rig.Database, embedder, "document_block", plan.ID, apitest.AngledVector(0.95, 3))
 	apitest.ProcessAllPending(t, rig.Database, embedder)
-	testserver.RefreshTermStats(t, rig.Database, apitest.BrokerTestProject)
 	if arms {
 		graphs(t, rig.Database)
 	}

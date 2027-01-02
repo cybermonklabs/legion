@@ -40,7 +40,6 @@ func TestNoOwnerRunFunctionIsOpenToTheReadLogin(t *testing.T) {
 		{"public.issue_resolved_recompute(text[],boolean)", true},
 		{"public.dispatch_issue_inheritance(text[],timestamptz)", false},
 		{"public.dispatch_issue_inherited_values(text[],timestamptz)", true},
-		{"public.dispatch_issue_search_keys(tsquery,text,bigint)", true},
 		{"public.dispatch_privacy_active()", true},
 		{"public.dispatch_viewer_projects()", true},
 		{"public.dispatch_event_actor(bigint)", true},
@@ -54,7 +53,6 @@ func TestNoOwnerRunFunctionIsOpenToTheReadLogin(t *testing.T) {
 		{"public.search_upkeep_touch_slots(integer[])", true},
 		{"public.search_upkeep_slot(text,text)", true},
 		{"public.search_upkeep_issue_classes(text[])", false},
-		{"public.search_upkeep_kept_triggers_stand()", true},
 		{"public.document_version_words_may_wait()", true},
 		{"public.events_session_title()", false},
 	} {
@@ -71,7 +69,6 @@ func TestNoOwnerRunFunctionIsOpenToTheReadLogin(t *testing.T) {
 		`select public.issue_resolved_recompute(array['NONE-1'], false)`,
 		`select * from public.dispatch_issue_inheritance(array['NONE-1'])`,
 		`select * from public.dispatch_issue_inherited_values(array['NONE-1'])`,
-		`select * from public.dispatch_issue_search_keys('none'::tsquery)`,
 		`select public.dispatch_viewer_projects()`,
 	} {
 		tx, err := system.Pool.Begin(ctx)

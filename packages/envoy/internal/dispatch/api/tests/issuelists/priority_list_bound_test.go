@@ -344,9 +344,9 @@ func TestTheListsBufferBoundFailsEachPlantedRead(t *testing.T) {
 		{"a second pass over the issues heap", priorityListRequests[0],
 			"select listed.*, planted.read from (%s) listed cross join (select sum(length(title)) as read from issues) planted", "issues: ", false},
 		{"a read of every issue's TOAST above every scan", priorityListRequests[0],
-			"select listed.*, planted.read from (%s) listed cross join (select sum(length(search)) as read from issues) planted", "outside every scan of a table: ", false},
+			"select listed.*, planted.read from (%s) listed cross join (select sum(length(list_corpus_words)) as read from issues) planted", "outside every scan of a table: ", false},
 		{"a list that returns every issue's TOAST", priorityListRequests[0],
-			"select listed.*, returned.search from (%s) listed join issues returned on returned.key = listed.key", "outside every scan of a table: ", true},
+			"select listed.*, returned.list_corpus_words from (%s) listed join issues returned on returned.key = listed.key", "outside every scan of a table: ", true},
 		{"a page that reads every issue", priorityListRequests[2],
 			"select listed.*, planted.read from (%s) listed cross join (select sum(length(title)) as read from issues) planted", "issues: ", false},
 	} {
@@ -368,7 +368,7 @@ func TestTheListsBufferBoundFailsEachPlantedRead(t *testing.T) {
 					plant.name, strings.TrimSuffix(plant.names, ": "), over, reading.plan)
 			}
 			if plant.serialized && reading.serialized == 0 {
-				t.Errorf("the planted read %q returns every issue's search vector, and sending its rows read no shared buffer: the arm does not see the TOAST a read returns", plant.name)
+				t.Errorf("the planted read %q returns every issue's wide column, and sending its rows read no shared buffer: the arm does not see the TOAST a read returns", plant.name)
 			}
 			t.Logf("%s is caught: %s", plant.name, strings.Join(over, "; "))
 		})

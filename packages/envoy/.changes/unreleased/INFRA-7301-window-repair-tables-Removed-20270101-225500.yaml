@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The migrations drop the tables `embedding_window_membership_repair` and `embedding_window_membership_owed` of the one-time repair of search windows with their function, the function `search_upkeep_kept_triggers_stand()`, and the column `older_seen_at` of `search_upkeep_state`. Nothing in this release or in the one before reads them.
+time: 2027-01-01T22:55:00Z
+custom:
+  Issue: INFRA-7301

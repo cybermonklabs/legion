@@ -22,8 +22,8 @@ var blockAnchorTables = []struct {
 	table           textSearchTable
 	function, index string
 }{
-	{textSearchTables[0], "dispatch_ask_block_anchor_keys", "asks_anchor_block_id_idx"},
-	{textSearchTables[1], "dispatch_comment_block_anchor_keys", "comments_anchor_block_id_idx"},
+	{protectedAsks, "dispatch_ask_block_anchor_keys", "asks_anchor_block_id_idx"},
+	{protectedComments, "dispatch_comment_block_anchor_keys", "comments_anchor_block_id_idx"},
 }
 
 func anchorTextSearchRows(t *testing.T, database *Store, table, label, document string, rows int) {

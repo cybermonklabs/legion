@@ -892,7 +892,7 @@ func TestAnEditOfCaseOrPunctuationAloneIsAChangeForMeaningSearch(t *testing.T) {
 
 	var sameVector, embeddedBefore bool
 	if err := w.database.Pool.QueryRow(t.Context(), `
-		select (select k.search from asks k where k.id = $1::text::uuid)
+		select (select `+apitest.AskSearchVector+` from asks k where k.id = $1::text::uuid)
 		         = (select v.search from search_text_versions v where v.kind = 'ask' and v.id = $1::text order by v.event_seq limit 1),
 		       (select bool_and(e.embedded_at <= $2) from embeddings e where e.kind = 'ask_part' and split_part(e.id, '#', 1) = 'ask/' || $1::text)`,
 		ask, cut.Time()).Scan(&sameVector, &embeddedBefore); err != nil {

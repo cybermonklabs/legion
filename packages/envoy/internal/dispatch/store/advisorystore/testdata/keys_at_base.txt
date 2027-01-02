@@ -204,7 +204,6 @@ repository-default-branch|tried|transaction|repo=example/acme|advisory|589489424
 repository-default-branch|tried shared|transaction|repo=example/acme|advisory|589489424|3069378071|1|ShareLock
 # captured at 77b6bcfc3ada (standalone SQL capture on an isolated database)
 command-bar-item|exclusive|transaction|item=30000000-0000-4000-8000-000000000001|advisory|3560464359|1275709232|1|ExclusiveLock
-# captured at a5f526c0 (internal/dispatch/store/migrations/20261229080224_retained_search_maintenance.up.sql:7; standalone SQL capture on an isolated database)
 # captured at dfad8d55 (internal/dispatch/store/turn.go:614-617,909-913; internal/dispatch/api/access/project_proven_sessions.go:16-17)
 proven-sessions|tried|transaction|project=ACME|advisory|2159664430|3154950384|2|ExclusiveLock
 # captured at 072ce90e (internal/dispatch/githubsend/allowances.go:86-90)

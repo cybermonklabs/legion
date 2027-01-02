@@ -51,7 +51,6 @@ func TestTheSearchUpkeepsFunctionsRunAndAreCalledWithTheseRights(t *testing.T) {
 		"search_upkeep_has_switched() runs as its caller; called by: dispatch_app dispatch_open",
 		"search_upkeep_issue_classes(text[]) runs as its caller; called by: none",
 		"search_upkeep_issues_mark() runs as its owner with search_path=pg_catalog, public, pg_temp; called by: none",
-		"search_upkeep_kept_triggers_stand() runs as its caller; called by: dispatch_app dispatch_open",
 		"search_upkeep_preserve_truncated_markdown() runs as its owner with search_path=pg_catalog, public, pg_temp; called by: none",
 		"search_upkeep_queue_truncate_refused() runs as its owner with search_path=pg_catalog, public, pg_temp; called by: none",
 		"search_upkeep_record_switch() runs as its caller; called by: none",
@@ -75,7 +74,6 @@ func TestTheSearchUpkeepsFunctionsRunAndAreCalledWithTheseRights(t *testing.T) {
 		`select public.embedding_windows_dequeue('comment_block', 'comment/none', '{}')`,
 		`select public.search_upkeep_touch_slots('{1}')`,
 		`select public.search_upkeep_slot('comment_block', 'comment/none')`,
-		`select public.search_upkeep_kept_triggers_stand()`,
 	} {
 		tx := readerTx(t, database)
 		if err := readAs(t, tx, LimitedReaderRole, statement); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) || !strings.Contains(err.Error(), "permission denied for function") {

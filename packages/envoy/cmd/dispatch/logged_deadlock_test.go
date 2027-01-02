@@ -12,22 +12,30 @@ import (
 )
 
 func loggedDeadlocks(output string) []string {
+	return linesOfFailures(output, "", pgerrcode.DeadlockDetected)
+}
+
+func loggedMissingObjects(output string) []string {
+	return linesOfFailures(output, "does not exist", pgerrcode.UndefinedTable, pgerrcode.UndefinedColumn, pgerrcode.UndefinedFunction)
+}
+
+func linesOfFailures(output, words string, codes ...string) []string {
 	byField := map[string]bool{}
 	for _, line := range dispatchlog.ServerLinesEitherForm(output) {
 		for _, code := range sqlStateFields(line) {
-			if store.SQLStateOf(code).Is(pgerrcode.DeadlockDetected) {
+			if store.SQLStateOf(code).Is(codes...) {
 				byField[line.Raw] = true
 			}
 		}
 	}
-	var deadlocks []string
+	var failures []string
 	for line := range strings.Lines(output) {
 		line = strings.TrimSuffix(line, "\n")
-		if byField[line] || sqlstatetest.InText(line, pgerrcode.DeadlockDetected) {
-			deadlocks = append(deadlocks, strings.TrimSpace(line))
+		if byField[line] || sqlstatetest.InText(line, codes...) || words != "" && strings.Contains(line, words) {
+			failures = append(failures, strings.TrimSpace(line))
 		}
 	}
-	return deadlocks
+	return failures
 }
 
 func sqlStateFields(line dispatchlog.Line) []string {
@@ -96,6 +104,26 @@ func TestOnlyALoggedDeadlockReadsAsADeadlock(t *testing.T) {
 		got := loggedDeadlocks(row.line + "\n")
 		if want := map[bool]int{true: 1, false: 0}[row.deadlock]; len(got) != want {
 			t.Errorf("%s: loggedDeadlocks found %d lines, want %d:\n%s", row.name, len(got), want, row.line)
+		}
+	}
+}
+
+func TestOnlyALoggedMissingObjectReadsAsOne(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, line string
+		missing    bool
+	}{
+		{"a missing column in pgx's error text", `time=2026-12-20T19:41:43.223Z level=WARN msg="dispatch: refresh" error="ERROR: column i.search does not exist (SQLSTATE 42703)"`, true},
+		{"a missing table in sqlstate, JSON", `{"time":"2026-12-20T19:40:40.184617998Z","severity":"WARNING","message":"dispatch: refresh","error":"postgres","sqlstate":"42P01"}`, true},
+		{"a missing function in error.sqlstate, JSON", `{"time":"2026-12-20T19:40:40.184708808Z","severity":"ERROR","message":"dispatch: API handler failed","error":{"sqlstate":"42883","types":["*pgconn.PgError"]}}`, true},
+		{"Postgres's words with no code", `{"time":"2026-12-20T19:40:40.184708808Z","severity":"INFO","message":"dispatch: refresh","cause":"relation \"search_term_queue\" does not exist"}`, true},
+		{"another code in pgx's error text", `time=2026-12-20T19:41:43.223Z level=ERROR msg="dispatch: refresh" error="ERROR: canceling statement due to lock timeout (SQLSTATE 55P03)"`, false},
+		{"a refresh that looked first and skips itself", `{"time":"2026-12-20T19:40:40.184708808Z","severity":"INFO","message":"dispatch: the search term statistics refresh reads and writes nothing, since an input it reads is gone","gone":"issues.search"}`, false},
+	} {
+		got := loggedMissingObjects(row.line + "\n")
+		if want := map[bool]int{true: 1, false: 0}[row.missing]; len(got) != want {
+			t.Errorf("%s: loggedMissingObjects found %d lines, want %d:\n%s", row.name, len(got), want, row.line)
 		}
 	}
 }

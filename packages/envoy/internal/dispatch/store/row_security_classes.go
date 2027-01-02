@@ -434,8 +434,6 @@ var RowSecurityClasses = RowSecurityList{
 	"row_security_switch":                  {Class: RowSecurityServer, Holds: "whether requests run under the row policies", Requests: true, Surface: "content", Activated: true},
 	"file_text_search_owed":                {Class: RowSecurityServer, Holds: "a file that the search index owes a read"},
 	"embedding_queue":                      {Class: RowSecurityServer, Holds: "the text of an item that waits for its vector", Requests: true},
-	"embedding_window_membership_owed":     {Class: RowSecurityServer, Holds: "the items that a repair of their windows listed: nothing reads them, and a later release drops the table"},
-	"embedding_window_membership_repair":   {Class: RowSecurityServer, Holds: "how far that repair came: nothing reads it, and a later release drops the table"},
 	"search_upkeep_counts":                 {Class: RowSecurityServer, Holds: "totals over every project"},
 	"search_upkeep_issues":                 {Class: RowSecurityServer, Holds: "an issue and whether its vector is of its text"},
 	"search_upkeep_mark_texts":             {Class: RowSecurityServer, Holds: "the former text of a document"},
