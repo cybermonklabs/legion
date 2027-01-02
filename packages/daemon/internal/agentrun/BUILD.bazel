@@ -117,6 +117,7 @@ go_test(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/ompsessions",
+        "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",

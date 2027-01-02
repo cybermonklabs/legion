@@ -3665,7 +3665,7 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool, pre
 	}
 	spec.Claim, spec.Project, spec.Tree, spec.Issue, spec.Role = m.claim.Token, m.claim.Project, m.claim.Tree, m.claim.Issue, m.claim.Role
 	spec.Generation, spec.BootToken = m.claim.Generation, token
-	spec.CutTurn = m.claim.SessionRun.OwesTurn()
+	spec.CutTurn, spec.PodFilled = m.claim.SessionRun.OwesTurn(), m.claim.podFilled()
 	spec.ResumeSessionFile, spec.ResumeSessionID = "", ""
 	spec.ResumeSession, spec.ResumeByAgent = "", false
 	if runtime.Of(spec.Backend) == runtime.BackendCodex {

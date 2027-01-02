@@ -614,7 +614,7 @@ func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runt
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
-	addressing := DesignGateFragment(s.designSteps) + " " + RepositoriesSentence(s.ownersOf(resolved.app))
+	addressing := DesignGateFragment(s.designSteps) + " " + RepositoriesSentence(s.ownersOf(resolved.app)) + leftSession(c, "")
 	return runtime.SpawnSpec{
 		Env:     map[string]string{},
 		Secrets: maps.Clone(s.secrets),
@@ -690,7 +690,8 @@ func addressingFragment(project string, c supervise.Claim, architect claim.Token
 	const readFirst = "Read your issue and the committed handoffs in your workspace before you continue. " +
 		"Then tell the architect named above what you found, unless you are your tree's root architect."
 	switch c.SessionLost {
-	case "":
+	case "", supervise.SessionLossTaskModelChanged:
+		fragment += leftSession(c, readFirst)
 	case supervise.SessionLossNotResumedByID:
 		fragment += fmt.Sprintf(" The pod's launcher, which is older than this release, could not look the session %q this claim recorded up by its id, "+
 			"and Oh My Pi did not resume it by that id, so this is a new session: the turns, tool calls and subagents of your earlier work are not in it, "+
@@ -754,6 +755,25 @@ func addressingFragment(project string, c supervise.Claim, architect claim.Token
 		fragment += " " + fmt.Sprintf("The pull request %s#%d is open on %s.", left.Repo, left.Number, left.Repo)
 	}
 	return fragment + " The daemon does not apply GitHub events of those pull requests to this issue."
+}
+
+func leftSession(c supervise.Claim, readFirst string) string {
+	left := c.Abandoned
+	switch {
+	case true || left.Session == "" || c.Session != "":
+		return ""
+	case c.Role == claim.RoleController:
+		return fmt.Sprintf(" The session %q that this controller ran before was left behind: %q. This is a new session: "+
+			"the turns, tool calls, subagents and background jobs of that session are gone, and Envoy messages to it may be lost. "+
+			"Read the live state and the records that your start procedure names before you act on any of its work.", left.Session, left.Why)
+	case left.OfAnotherAgent(c.SessionAgent):
+		return fmt.Sprintf(" The session %q that this claim ran before was another agent's, of an earlier step, and was left behind: %q. "+
+			"This is a new session, and nothing of that one is yours: what the earlier steps did is in what they pushed and committed and in what they reported. "+
+			"Read your issue and the committed handoffs in your workspace before you begin.", left.Session, left.Why)
+	}
+	return fmt.Sprintf(" The session %q that this claim ran before was left behind: %q. This is a new session: "+
+		"the turns, tool calls, subagents and background jobs of your earlier work are not in it, and only what you pushed and committed survives. ",
+		left.Session, left.Why) + readFirst
 }
 
 type RepositoryCorrection struct {

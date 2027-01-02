@@ -76,6 +76,9 @@ const LauncherExitConversationUnknown = -4
 // legionacp). They run outside the role's namespaces, start again when they end, and end with the run.
 //
 // CallLimits says when the launcher cancels a turn because of a call in it that has not ended.
+//
+// PodFilled is the end of the agent's last pod, if that pod ended because it was full. The launcher tells the agent of
+// it once, before its next prompt. An older launcher ignores it.
 type LauncherAgentOrder struct {
 	Program        string                `json:"program"`
 	Issue          string                `json:"issue,omitempty"`
@@ -96,7 +99,21 @@ type LauncherAgentOrder struct {
 	CutTurn        bool                  `json:"cutTurn,omitempty"`
 	Beside         [][]string            `json:"beside,omitempty"`
 	CallLimits     LauncherCallLimits    `json:"callLimits,omitzero"`
+	PodFilled      LauncherPodFilled     `json:"podFilled,omitzero"`
 }
+
+// LauncherPodFilled says that the pod of an agent ended at At because its roles used too much of What, which is
+// PodFilledMemory or PodFilledDisk. A launcher says nothing of another What.
+type LauncherPodFilled struct {
+	At   time.Time `json:"at"`
+	What string    `json:"what"`
+}
+
+// What can fill a pod.
+const (
+	PodFilledMemory = "memory"
+	PodFilledDisk   = "disk"
+)
 
 // LauncherCallLimits is how long a tool call, a tool call that waits for a subagent or a job, and a call
 // of the model may take. A kind of call without a limit is never cancelled.

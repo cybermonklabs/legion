@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  An agent that the daemon starts in a new session in place of its recorded one now reads that in its role
+  instructions: which session it replaces, why, and that the turns, subagents and background jobs of that
+  session are gone. This is so for a fresh session that an operator or the controller asked for, for the next
+  agent on the same claim, for a change of the model and for the controller. Before, an agent that gets its task
+  by command heard of it only when its session was lost or could not be resumed.
+time: 2027-01-02T14:27:36Z
+custom:
+  Issue: INFRA-8609

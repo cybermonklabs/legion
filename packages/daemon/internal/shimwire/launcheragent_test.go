@@ -22,6 +22,7 @@ func agentOrder() LauncherStart {
 			SkillInstaller: "/opt/legion/bin/activate-role", ProviderEnvDir: "/var/run/legion/providers", NewTries: 5,
 			CallLimits: LauncherCallLimits{ToolSeconds: 3600, WaitSeconds: 14400, ModelSeconds: 7200},
 			Beside:     [][]string{{"/opt/envoy", "agent"}},
+			PodFilled:  LauncherPodFilled{At: time.Date(2026, 12, 29, 6, 50, 0, 0, time.UTC), What: PodFilledMemory},
 		}}
 }
 
@@ -93,7 +94,7 @@ func TestTheFramesOfAnAgentRunRoundTripTheirWireLine(t *testing.T) {
 			`"agent":{"program":"claude-code","issue":"ACME-945","role":"implementer-2","roleType":"implementer","directory":"/legion/work/ACME-945",` +
 			`"conversation":"7f1d2c3b-1111-4222-8333-444455556666","executable":"/state/g9/claude","model":"claude-opus-5-6","roleTextFile":"/state/g9/role.md",` +
 			`"pluginDirs":["/plugins/legion"],"toolServers":[{"name":"legion","command":"/opt/bun","args":["channel.js"],"env":{"DATA":"/state/data"}}],` +
-			`"skillInstaller":"/opt/legion/bin/activate-role","providerEnvDir":"/var/run/legion/providers","newTries":5,"beside":[["/opt/envoy","agent"]],"callLimits":{"toolSeconds":3600,"waitSeconds":14400,"modelSeconds":7200}}}`, agentOrder()},
+			`"skillInstaller":"/opt/legion/bin/activate-role","providerEnvDir":"/var/run/legion/providers","newTries":5,"beside":[["/opt/envoy","agent"]],"callLimits":{"toolSeconds":3600,"waitSeconds":14400,"modelSeconds":7200},"podFilled":{"at":"2026-12-29T06:50:00Z","what":"memory"}}}`, agentOrder()},
 		{"the end of a turn", `{"type":"launcher_turn_ended","id":"end-1","generation":9,"session":"ses_1","end":{"turn":"turn-1","number":1,"reason":"completed","at":"2026-12-29T07:00:00Z"}}`,
 			turnEnded()},
 		{"the end of a turn that was cancelled for a call", `{"type":"launcher_turn_ended","id":"end-4","generation":9,"session":"ses_1","end":{"turn":"turn-4","number":4,"reason":"interrupted","at":"2026-12-29T07:00:00Z",` +

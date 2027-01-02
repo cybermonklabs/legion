@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 var (
@@ -48,7 +49,8 @@ type Agent struct {
 // again, after the launcher ended, goes on with the same run. Conversation is the conversation that
 // the run goes on with, as Daemon.Changed told it. When it is empty, the runner opens a new one,
 // whatever the journal has. NewWorkspace is when the workspace was made, if that was after the last line
-// of Conversation, and is zero otherwise. The runner says it to the agent once, before its next prompt.
+// of Conversation, and is zero otherwise. PodFilled is the end of the agent's last pod, if that pod was full. The
+// runner says each of them to the agent once, before its next prompt.
 //
 // Directory is the directory that the agent works in. Environment is the whole environment of the one
 // command that the runner itself starts: SkillInstaller, the path of activate-role, which installs the
@@ -73,6 +75,7 @@ type Settings struct {
 	Conversation   string
 	NewWorkspace   time.Time
 	CutTurn        bool
+	PodFilled      shimwire.LauncherPodFilled
 	Directory      string
 	Environment    []string
 	SkillInstaller string

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A worker that goes on after its pod ran out of memory or of its own disk now hears that before its next prompt,
+  once, with what to do: run a heavy build or a whole test suite in CI, or keep large files under `$TMPDIR`.
+  Before, an agent that gets its task by command read only that its program had ended. An architect still
+  hears of it in its catch-up message. A launcher of an earlier release says nothing of it.
+time: 2027-01-02T14:27:36Z
+custom:
+  Issue: INFRA-8609
