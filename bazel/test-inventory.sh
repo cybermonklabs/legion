@@ -516,6 +516,11 @@ if os.environ.get("GITHUB_ACTIONS") == "true" and not base:
 try:
     if result is not None and result.base_graph is not None:
         base_graph = result.base_graph
+        if result.unloaded_allowance_rules:
+            base_graph = RuleGraph([
+                *(rule.line for rule in base_graph.rules.values()),
+                *result.unloaded_allowance_rules,
+            ])
     elif base and sys.argv[3]:
         # Read the saved answer itself: RuleGraph.load would query this tree where the file is absent.
         with open(sys.argv[3]) as answer:

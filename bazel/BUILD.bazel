@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "CONFIGURED_TAGS", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 load(":download_mirror_test.bzl", "mirror_base_refusal_tests", "mirrored_urls_test")
 
 exports_files(
@@ -182,6 +183,199 @@ harness_test(
     size = "small",
     src = "full-suite.test.sh",
     data = ["full-suite.sh"],
+)
+
+_BROKEN_BASE_TEST_FILES = [
+    "//:.github/scripts/ci-comparison.sh",
+    "//:.github/scripts/ci-required.py",
+    "bazel_patterns.py",
+    "broken_base_test.py",
+    "ratchet_moves.py",
+    "size_ratchet.py",
+]
+
+# keep
+tool_harness_test(
+    name = "broken_base_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "broken_base_test.BaseGraphTest",
+        "broken_base_test.TouchedPackagesTest",
+        "broken_base_test.RecoveryWalkTest",
+    ],
+    data = _BROKEN_BASE_TEST_FILES,
+    tags = [
+        "block-network",
+        "cpu:2",
+    ],
+    tools = [
+        "bazel",
+        "git",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "broken_base_dispatch_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "broken_base_test.RequiredDispatchTest",
+    ],
+    data = _BROKEN_BASE_TEST_FILES,
+    tags = [
+        "block-network",
+        "cpu:2",
+    ],
+    tools = [
+        "bazel",
+        "git",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "broken_base_healthy_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "broken_base_test.RequiredHealthyTest",
+    ],
+    data = _BROKEN_BASE_TEST_FILES,
+    tags = [
+        "block-network",
+        "cpu:2",
+    ],
+    tools = [
+        "bazel",
+        "git",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "broken_base_loader_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "broken_base_test.RequiredLoaderTest",
+    ],
+    data = _BROKEN_BASE_TEST_FILES,
+    tags = [
+        "block-network",
+        "cpu:2",
+    ],
+    tools = [
+        "bazel",
+        "git",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "broken_base_probe_stop_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "broken_base_test.ProbeServerStopTest",
+    ],
+    data = _BROKEN_BASE_TEST_FILES,
+    tags = [
+        "block-network",
+        "cpu:2",
+    ],
+    tools = [
+        "bazel",
+        "git",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "broken_base_related_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "broken_base_test.RequiredRelatedTest",
+    ],
+    data = _BROKEN_BASE_TEST_FILES,
+    tags = [
+        "block-network",
+        "cpu:2",
+    ],
+    tools = [
+        "bazel",
+        "git",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "broken_base_required_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "broken_base_test.RequiredSelectorTest",
+    ],
+    data = _BROKEN_BASE_TEST_FILES,
+    tags = [
+        "block-network",
+        "cpu:2",
+    ],
+    tools = [
+        "bazel",
+        "git",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "broken_base_server_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "broken_base_test.BaseGraphServerTest",
+    ],
+    data = _BROKEN_BASE_TEST_FILES,
+    tags = [
+        "block-network",
+        "cpu:2",
+    ],
+    tools = [
+        "bazel",
+        "git",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "check_inventory_unloaded_base_test",
+    size = "small",
+    src = "check-inventory-unloaded-base.test.sh",
+    data = [
+        "bazel_patterns.py",
+        "check-inventory.sh",
+        "ratchet_moves.py",
+        "size_ratchet.py",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = [
+        "block-network",
+        "cpu:4",
+    ],
+    tools = [
+        "git",
+        "jq",
+    ],
 )
 
 mirrored_urls_test(

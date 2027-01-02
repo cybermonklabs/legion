@@ -22,7 +22,14 @@ if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
     fi
   fi
   selected="$RUNNER_TEMP/affected-targets.txt"
-  python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-required.py" "$LEGION_BASE_SHA" "$TESTED_SHA" "$LEGION_PACKAGE_TESTS" > "$selected"
+  recovery=$(mktemp -d "$RUNNER_TEMP/required-comparison.XXXXXXXX")/source
+  LEGION_REQUIRED_RECOVERY_FILE="$recovery" \
+    python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-required.py" "$LEGION_BASE_SHA" "$TESTED_SHA" "$LEGION_PACKAGE_TESTS" > "$selected"
+  if [[ -f $recovery ]]; then
+    [[ $(<"$recovery") == "$LEGION_BASE_SHA $TESTED_SHA" ]]
+    printf '::warning::The comparison base %s has packages that do not load and that this change repairs; the selection takes their tests, all that need them, and each that holds a target of another repository, whose rules it cannot read. The check of demoted and removed tests cannot see the tests of those packages at the base, so read their test rules in this change (the selection log names the packages).\n' \
+      "$LEGION_BASE_SHA"
+  fi
   if [[ "$LEGION_PACKAGE_TESTS" == larger ]]; then
     python3 -I .github/scripts/ci-larger-parts.py hold "$selected" "$BEP_DIR/not-judged.txt"
   fi
@@ -74,7 +81,7 @@ else
     local tree=$1
     shift
     if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then
-      ci_comparison_verify_bazel
+      ci_comparison_verify_bazel || exit $?
     fi
     "$@" generate-hashes --workspacePath "$tree" --bazelPath "$bazel_bin" \
       --bazelStartupOptions=--batch --bazelStartupOptions="--output_base=$scratch/base-output" \
@@ -98,7 +105,16 @@ else
       trap remove_base_tree EXIT
       trap 'exit 130' INT
       trap 'exit 143' TERM
-      base_hashes "$base_tree" bazel-diff
+      if ! base_hashes "$base_tree" bazel-diff; then
+        rm -f -- "$scratch/base.json"
+        tested_tree=$PWD
+        unloaded=$(cd "$base_tree" && BAZEL="$bazel_bin" python3 -I "$GITHUB_WORKSPACE/bazel/bazel_patterns.py" \
+          empty-unloaded "$tested_tree" --batch --output_base="$scratch/base-output")
+        [[ -n $unloaded ]]
+        base_hashes "$base_tree" bazel-diff
+        printf '::warning::The comparison base %s does not load %s; select every target there and all that need them.\n' \
+          "$LEGION_BASE_SHA" "$(paste -sd ' ' <<< "$unloaded")"
+      fi
     )
   fi
   if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then
