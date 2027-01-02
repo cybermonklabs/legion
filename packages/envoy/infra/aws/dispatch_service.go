@@ -310,6 +310,9 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 		if args.OwnReplyInbox {
 			env = append(env, environment("ENVOY_MACHINE_ID", s.name))
 		}
+		if args.RoleDelivery == "service" {
+			env = append(env, environment("DISPATCH_ROLE_DELIVERY", "service"))
+		}
 		reads := args.EventStore != nil && args.EventStore.ReadUser != nil
 		if args.EventStore != nil {
 			storeURL, storeUser := str("eventStoreUrl"), str("eventStoreUser")

@@ -33,6 +33,7 @@ type DispatchArgs struct {
 	EnvoyUrl               pulumi.StringInput `pulumi:"envoyUrl"`
 	EnvoyApiTokenSecretArn pulumi.StringInput `pulumi:"envoyApiTokenSecretArn"`
 	OwnReplyInbox          bool               `pulumi:"ownReplyInbox,optional"`
+	RoleDelivery           string             `pulumi:"roleDelivery,optional"`
 
 	EventStore *DispatchEventStoreArgs `pulumi:"eventStore,optional"`
 
@@ -289,6 +290,15 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 		if err := checkListenerAudience("natsAudience", args.NatsAudience); err != nil {
 			return dispatchSettings{}, err
 		}
+	}
+	switch args.RoleDelivery {
+	case "", "listener":
+	case "service":
+		if !args.OwnReplyInbox || args.NatsAudience == "" {
+			return dispatchSettings{}, core.InputErrorf("roleDelivery", "roleDelivery service needs ownReplyInbox and natsAudience: the role service answers only a caller that the auth service let in under a machine id of its own")
+		}
+	default:
+		return dispatchSettings{}, core.InputErrorf("roleDelivery", "roleDelivery %q must be listener or service", args.RoleDelivery)
 	}
 	if err := core.RefuseDispatchProjectOwnerFallback(args.ProjectOwnerFallback); err != nil {
 		return dispatchSettings{}, err

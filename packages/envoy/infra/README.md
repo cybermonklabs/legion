@@ -103,6 +103,11 @@ For a seeded Dispatch, set `natsSeedSecretArn` to a separate Secrets Manager see
 Use the `SecretVersion` resource's `secretArn` output if this update creates the Dispatch seed.
 Set the listener's `internalUrl` as Dispatch's `envoyUrl` and pass the listener component in Dispatch's Pulumi `dependsOn` option.
 The listener creates the `ENVOY_NOTIFICATIONS` stream that Dispatch needs to start.
+On a broker-backed hub, run a second `aws:WebhookListener` for Dispatch alone, since Envoy names the subjects at which it answers Dispatch after Dispatch's machine id.
+Set its `machineId` to the component name of `aws:Dispatch`, its `webhooks` to `[]`, its `natsAudience`, and `dispatchEndpoints`.
+Register `dispatch-listener/<component name of aws:Dispatch>/*` with that listener's task role ARN in the broker's `BROKER_NATS_SERVICES`.
+Then give Dispatch that listener's `internalUrl` and `apiTokenSecretArn`, as `envoyUrl` and `envoyApiTokenSecretArn`.
+Once the role service is ready, set `roleDelivery: service` on `aws:Dispatch`, and Dispatch sends to a role through it.
 For a database with ownerless projects, set `projectOwnerFallback` to the lowercase email of a full member.
 
 On Google, give `gcp:ClusteredNatsHub` a `listener` and set `bucketProvisioning.seedSecretName` and `bucketProvisioning.seedSecretKey` to a Kubernetes Secret in the hub's namespace.

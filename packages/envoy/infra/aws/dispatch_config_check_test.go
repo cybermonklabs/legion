@@ -254,6 +254,29 @@ func TestDispatchRefusesANATSAudienceItCannotUse(t *testing.T) {
 	}
 }
 
+func TestDispatchSendsToRolesThroughTheRoleService(t *testing.T) {
+	t.Parallel()
+	args := minimalDispatchArgs()
+	args.RoleDelivery = "listener"
+	children, err := runDefaultDispatch(t, args)
+	require.NoError(t, err)
+	env, _ := dispatchContainerOf(t, children)
+	require.NotContains(t, env, "DISPATCH_ROLE_DELIVERY")
+
+	args.RoleDelivery = "service"
+	requireInputError(t, envoyaws.ResolveDispatch("dispatch", args), "roleDelivery")
+	args.OwnReplyInbox = true
+	requireInputError(t, envoyaws.ResolveDispatch("dispatch", args), "roleDelivery")
+	args.NatsAudience = "fixture-nats-login"
+	children, err = runDefaultDispatch(t, args)
+	require.NoError(t, err)
+	env, _ = dispatchContainerOf(t, children)
+	require.Equal(t, "service", env["DISPATCH_ROLE_DELIVERY"])
+
+	args.RoleDelivery = "broker"
+	requireInputError(t, envoyaws.ResolveDispatch("dispatch", args), "roleDelivery")
+}
+
 func TestDispatchRefusesASeedOrWildcardInsteadOfASecretARN(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, value string }{
