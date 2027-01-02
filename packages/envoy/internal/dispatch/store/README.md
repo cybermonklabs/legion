@@ -654,7 +654,9 @@ commit;
 Two tables that hold the same stored values become one over three releases.
 The shorter way for an old place ([Rolling releases](#rolling-releases)) does not fit here: the build of the first release still reaches old, through the triggers and the function of step 6.
 Only the main form, with triggers on both tables, was run through its three releases.
-[A new table that gets no trigger](#a-new-table-that-gets-no-trigger) and [a large old table](#a-large-old-table) were not run through their three releases, so run such a merge through all its releases in a test.
+[A new table that gets no trigger](#a-new-table-that-gets-no-trigger) and [a large old table](#a-large-old-table) were not run through their three releases.
+In every form, a test of the merge makes each kind of write that a build makes to the table, and each delete and each change of a parent's key, in each of the three releases and from each build that can still run.
+After each one it checks that every such build reads what was written.
 Below, "old" is the table that goes, "new" is the one that stays, and two builds can write at each step.
 Triggers keep the two tables equal, and never the program, so the new build has one way to write from the first release on.
 Every write, and every delete of a parent row, takes the row in old first and the row in new after it, so two builds do not wait for each other, but for the saves that step 7 names.
@@ -864,6 +866,8 @@ The condition of the second trigger lets the action of such a key pass when a pa
 It also passes a delete that another table's trigger makes, which the search for old's name in the functions finds.
 If a foreign key of old has `on delete set null` or `on update cascade`, the update of its column moves into the second trigger.
 
+Where old still takes a column, such as a mark of owed work, and this release drops a key of old with `on update cascade`, the table does not merge by this guide: the mark would stay at the former key of the parent.
+
 If old still takes one column, such as a mark of owed work, the first trigger is too strict: PostgreSQL runs a statement trigger `before insert` also for an insert with `on conflict` that only updates a row.
 Then two triggers take its place, which let each mark through and refuse each value:
 
@@ -935,6 +939,9 @@ Without it, one trigger on old works in one direction, and the releases are thes
 
 - Each act writes a row in old, the opposite act too: an unfollow writes a row that says "no".
   If it only deleted a row, no trigger would end what a build of the second release wrote.
+
+- This form is only for a table in which each act saves the whole row with an upsert.
+  Old falls behind in the second release, so a save of a part, or an update alone, by a build of the first release that still runs would take a newer value away or find no row, with no error.
 
 - New has the value only from the commit on.
   A program that reads it again in the same transaction first runs `set constraints <trigger> immediate`.
