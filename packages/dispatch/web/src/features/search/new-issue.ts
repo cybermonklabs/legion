@@ -54,9 +54,19 @@ export interface Filing {
   ) => Promise<{ readonly id: string; readonly write: FilingWrite }> | undefined;
 }
 
+export class FilingHeld extends Error {
+  readonly held: FilingWrite;
+
+  constructor(held: FilingWrite) {
+    super("Dispatch already has this filing and ran nothing new.");
+    this.held = held;
+  }
+}
+
 interface KeptFiling {
   readonly first: FilingWrite;
   readonly key: string;
+  readonly last: FilingWrite;
   readonly lost: boolean;
 }
 
@@ -84,39 +94,37 @@ export function useFiling(file: FileNewIssue = fileNewIssue): Filing {
       replay === undefined ? asked : { ...first, mode: modeSentAgain(first.mode, asked.mode) };
     const key = given ?? replay?.key ?? newSendKey();
     const again = replay !== undefined;
-    keep({ first, key, lost: again });
+    const other = write.mode === first.mode ? replay?.last : first;
     flying.current = true;
     setBusy(true);
     const settle = () => {
       flying.current = false;
       setBusy(false);
     };
-    return file({ ...write, key }).then(
-      (started) => {
-        keep(undefined);
-        settle();
-        return { ...started, write };
-      },
-      (error: unknown) => {
-        if (again && write.mode !== first.mode && isKeyOfAnotherRequest(error)) {
-          return file({ ...first, key }).then(
-            (started) => {
-              keep(undefined);
-              settle();
-              return { ...started, write: first };
-            },
-            () => {
-              settle();
-              throw error;
-            }
-          );
-        }
-        if (!refusedOutright(error)) keep({ first, key, lost: true });
-        else if (!again) keep(undefined);
-        settle();
+    const post = (body: FilingWrite) => {
+      keep({ first, key, last: body, lost: again });
+      return file({ ...body, key });
+    };
+    const filed = (body: FilingWrite) => (started: { readonly id: string }) => {
+      keep(undefined);
+      settle();
+      return { ...started, write: body };
+    };
+    const failed = (body: FilingWrite, error: unknown) => {
+      if (!refusedOutright(error)) keep({ first, key, last: body, lost: true });
+      else if (!again) keep(undefined);
+      settle();
+    };
+    return post(write).then(filed(write), (error: unknown) => {
+      if (other === undefined || other.mode === write.mode || !isKeyOfAnotherRequest(error)) {
+        failed(write, error);
         throw error;
       }
-    );
+      return post(other).then(filed(other), (lostToo: unknown) => {
+        failed(other, lostToo);
+        throw new FilingHeld(other);
+      });
+    });
   };
   return { busy, lost, send };
 }

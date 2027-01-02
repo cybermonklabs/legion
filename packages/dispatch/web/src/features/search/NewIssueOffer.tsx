@@ -8,9 +8,9 @@ import { useRun } from "../going/plan-card/useRun";
 import { type ApprovalMode, MODE_LABELS } from "../going/RunControls";
 import { issueKeyParts } from "../refs/issue-key-parts";
 import { buildIssuePath } from "../refs/page-routes";
-import { isKeyOfAnotherRequest } from "../writes/keyed-write";
 import {
   type FileNewIssue,
+  FilingHeld,
   filedIssue,
   fileNewIssue,
   MAY_HAVE_BEEN_MADE,
@@ -99,10 +99,10 @@ export function useNewIssueOffer({
       },
       (error: unknown) => {
         setState(
-          isKeyOfAnotherRequest(error) && first !== undefined
+          error instanceof FilingHeld
             ? {
                 kind: "refused",
-                refusal: `Dispatch already has the first filing, sent with ${modeWords(first.mode)}, and ran nothing new.`,
+                refusal: `Dispatch already has this filing, sent with ${modeWords(error.held.mode)}, and ran nothing new.`,
                 words,
               }
             : unconfirmedPress(error, words, "The request did not reach Dispatch.")

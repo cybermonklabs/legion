@@ -474,13 +474,107 @@ test("a first filing that reached Dispatch under Auto-review, whose saved answer
     await bar.user.click(screen.getByRole("button", { name: "Try again" }));
     await flush();
     expect(said()).toContain(
-      "Dispatch already has the first filing, sent with Auto-review, and ran nothing new."
+      "Dispatch already has this filing, sent with Auto-review, and ran nothing new."
     );
     await bar.user.click(screen.getByRole("button", { name: "Try again" }));
     await flush();
     const keys = startsSent(bar).map((one) => one.key);
     expect(keys).toHaveLength(5);
     expect(new Set(keys).size, "the keys sent").toBe(1);
+  } finally {
+    bar.restore();
+  }
+});
+
+function holdsTheAsk(
+  bar: Bar,
+  start: ((body: unknown) => unknown) | undefined,
+  readable: boolean
+): void {
+  let held: { readonly answer: unknown } | undefined;
+  bar.answers.set("POST /api/v2/going-runs", (body) => {
+    const ask = Reflect.get(body as object, "mode") === "ask";
+    if (held === undefined && ask) {
+      held = { answer: start?.(body) };
+      throw new TypeError("the connection was lost");
+    }
+    if (held === undefined) throw new TypeError("the connection was lost");
+    if (!ask) keyReused();
+    if (!readable) throw new TypeError("the connection was lost");
+    return held.answer;
+  });
+}
+
+async function askThenAutoReview(bar: Bar): Promise<void> {
+  await chooseMode(bar, "Ask");
+  await bar.user.click(screen.getByRole("button", { name: "Try again" }));
+  await flush();
+  expect(said()).toContain("files no second one");
+  await chooseMode(bar, "Auto-review");
+  await bar.user.click(screen.getByRole("button", { name: "Try again" }));
+  await flush();
+}
+
+test("a filing whose Auto-review never arrived and whose Ask arrived with its answer lost gives back the Ask filing on Try again under Auto-review", async () => {
+  const bar = await lostWith("auto_review", (bar, start) => holdsTheAsk(bar, start, true));
+  try {
+    await askThenAutoReview(bar);
+    const sent = startsSent(bar);
+    expect(new Set(sent.map((one) => one.key)).size, "the keys sent").toBe(1);
+    expect(
+      sent.map((one) => one.mode),
+      "the modes sent"
+    ).toEqual(["auto_review", "ask", "auto_review", "ask"]);
+    expect(keptFiling(), "the filing handed on").toMatchObject({
+      mode: "ask",
+      run: "run-1",
+      words,
+    });
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a filing whose Auto-review and Ask both never arrived goes once with Auto-review when the bar shows it again", async () => {
+  const bar = await lostWith("auto_review", (bar, start) => {
+    bar.answers.set("POST /api/v2/going-runs", (body) => {
+      if (Reflect.get(body as object, "mode") === "ask") {
+        throw new TypeError("the connection was lost");
+      }
+      return start?.(body);
+    });
+  });
+  try {
+    await askThenAutoReview(bar);
+    const sent = startsSent(bar);
+    expect(new Set(sent.map((one) => one.key)).size, "the keys sent").toBe(1);
+    expect(
+      sent.map((one) => one.mode),
+      "the modes sent"
+    ).toEqual(["auto_review", "ask", "auto_review"]);
+    expect(keptFiling(), "the filing handed on").toMatchObject({
+      mode: "auto_review",
+      run: "run-1",
+      words,
+    });
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a filing held with Ask whose saved answer cannot be read names Ask, the mode Dispatch has, after a Try again under Auto-review", async () => {
+  const bar = await lostWith("auto_review", (bar, start) => holdsTheAsk(bar, start, false));
+  try {
+    await askThenAutoReview(bar);
+    expect(said()).toContain(
+      "Dispatch already has this filing, sent with Ask, and ran nothing new."
+    );
+    expect(startsSent(bar).map((one) => one.mode)).toEqual([
+      "auto_review",
+      "ask",
+      "auto_review",
+      "ask",
+    ]);
   } finally {
     bar.restore();
   }
