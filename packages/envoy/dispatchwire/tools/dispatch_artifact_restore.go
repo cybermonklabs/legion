@@ -29,7 +29,7 @@ func dispatchArtifactRestore() Declaration {
 			},
 			{
 				Name: "read-project-artifact", Role: Support,
-				Route:     Route{Method: "GET", Path: "/api/v2/projects/{key}/artifacts", Document: Public, QueryKeys: []string{"issue", "slug"}},
+				Route:     Route{Method: "GET", Path: "/api/v1/projects/{key}/artifacts/{slug}", Document: Unlisted},
 				Final:     []Route{{Method: "GET", Path: "/api/v2/documents", Document: Public, QueryKeys: []string{"project", "issue", "slug"}}},
 				Condition: "when the reference names a project document",
 			},
@@ -43,7 +43,7 @@ func dispatchArtifactRestore() Declaration {
 				Name: "read-artifact", Role: Support,
 				Route:     Route{Method: "GET", Path: "/api/v2/artifacts/{id}", Document: Public},
 				Final:     []Route{{Method: "GET", Path: "/api/v2/documents/{id}", Document: Public}},
-				Condition: "when the reference is a whole artifact id",
+				Condition: "when the reference names a document by its ID or names an issue's spec",
 			},
 			{
 				Name: "restore-artifact", Role: Main, Writes: true,
