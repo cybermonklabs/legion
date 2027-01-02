@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `DELETE /api/v2/comments/{id}` takes an optional `words_revision` query parameter: the revision of
+  the comment's words that the delete was made over. If the words changed since, the delete is 409
+  NODE_CHANGED with `current_words_revision` and nothing is deleted. Without the parameter the delete
+  works as before.
+time: 2027-01-02T08:38:16Z
+custom:
+  Issue: INFRA-1253

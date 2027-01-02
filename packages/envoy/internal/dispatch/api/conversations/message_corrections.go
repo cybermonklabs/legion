@@ -48,5 +48,5 @@ func (s *Server) deleteMessage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.deleteCommentAs(w, r, actor)
+	s.deleteCommentAs(w, r, actor, nil)
 }

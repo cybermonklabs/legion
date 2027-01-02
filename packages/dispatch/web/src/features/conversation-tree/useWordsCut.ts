@@ -11,7 +11,7 @@ import { flushSync } from "react-dom";
 import { api, deleteCommentRequest, type WriteRequest } from "../../api/client";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { type AssembledTree, isRemoved, type TreeRow } from "./assemble";
-import { nodeAddress, nodeOperationsRequest } from "./conversation-wire";
+import { nodeAddress, nodeChangedOf, nodeOperationsRequest } from "./conversation-wire";
 import { keptLinesEntry, madeRowOf, rowLineKey } from "./kept-lines";
 import { refusalWords } from "./refused-by-closing";
 import { ROW_ATTRIBUTE } from "./row-name";
@@ -26,6 +26,7 @@ import {
   type Line,
   type LineKind,
   newLineKey,
+  revisionOf,
   rowLine,
   rowOfLineKey,
   type StoredNode,
@@ -64,6 +65,7 @@ interface Drop {
   readonly node: StoredNode;
   readonly into: string;
   readonly was: string;
+  readonly revision?: string;
   readonly sent?: true;
 }
 
@@ -108,12 +110,17 @@ function keepDrops(entry: string, drops: readonly Drop[]): void {
   }
 }
 
-function dropRequest(issueKey: string, { node }: Drop, row: TreeRow): WriteRequest {
-  if (node.kind === "comment") return deleteCommentRequest(node.id);
-  const revision = row.node.revision;
+function dropRequest(issueKey: string, { node, revision }: Drop, row: TreeRow): WriteRequest {
+  if (node.kind === "comment") return deleteCommentRequest(node.id, revision);
+  const over = revision ?? row.node.revision;
   return nodeOperationsRequest(issueKey, [
-    { node: nodeAddress(node), op: "delete", ...(revision === undefined ? {} : { revision }) },
+    { node: nodeAddress(node), op: "delete", ...(over === undefined ? {} : { revision: over }) },
   ]);
+}
+
+function changedSince({ revision }: Drop, row: TreeRow | undefined): boolean {
+  const now = row === undefined ? undefined : revisionOf(row);
+  return revision !== undefined && now !== undefined && Number(now) > Number(revision);
 }
 
 function caretAt(id: string, at: number): void {
@@ -182,11 +189,20 @@ export function useWordsCut({
       if (opened === undefined) held().type(key, text);
       else held().write(opened, text);
     };
-    const drop = (row: TreeRow, node: StoredNode, into: string, was: string) =>
+    const drop = (row: TreeRow, node: StoredNode, into: string, was: string) => {
+      const revision = revisionOf(row);
       changeDrops((before) => [
         ...before,
-        { into, key: crypto.randomUUID(), node, row: row.id, was },
+        {
+          into,
+          key: crypto.randomUUID(),
+          node,
+          row: row.id,
+          was,
+          ...(revision === undefined ? {} : { revision }),
+        },
       ]);
+    };
 
     const unsplit = (split: Split): boolean => {
       const at = page.current;
@@ -435,6 +451,11 @@ export function useWordsCut({
           continue;
         }
         if (drop.sent === true || sending.current.has(drop.key)) continue;
+        if (changedSince(drop, drawn.rows.get(drop.row))) {
+          settle(drop.key, () => undefined);
+          page.current?.acts.say(drop.row, TREE_WORDS.notes.changed);
+          continue;
+        }
         const waiting = written.find((line) => line.key === drop.into);
         const into = rowOf(drop.into);
         if (into === undefined || !drawn.rows.has(into)) continue;
@@ -451,7 +472,12 @@ export function useWordsCut({
             if (landedBefore(error)) settle(drop.key, (before) => ({ ...before, sent: true }));
             else if (refusedOutright(error)) {
               settle(drop.key, () => undefined);
-              page.current?.acts.say(drop.row, refusalWords(error, TREE_WORDS.notes.refused));
+              page.current?.acts.say(
+                drop.row,
+                nodeChangedOf(error) === undefined
+                  ? refusalWords(error, TREE_WORDS.notes.refused)
+                  : TREE_WORDS.notes.changed
+              );
             } else {
               const wait = RETRY_MS[Math.min(tried, RETRY_MS.length - 1)];
               window.setTimeout(() => setTries((before) => before + 1), wait);
