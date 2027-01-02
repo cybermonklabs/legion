@@ -1,0 +1,278 @@
+{
+ "positions": [
+  {
+   "text": "{}",
+   "parses": true,
+   "position": null
+  },
+  {
+   "text": " [ ] ",
+   "parses": true,
+   "position": null
+  },
+  {
+   "text": "{\"dispatch\": {\"enabled\": true, \"token\": \"a\\\"b\"}, \"n\": [-1.5e3, 0, null, false]}",
+   "parses": true,
+   "position": null
+  },
+  {
+   "text": "\n{\n  \"envoy\": {\"natsUrls\": [\"nats://n:4222\"]}\n}\n",
+   "parses": true,
+   "position": null
+  },
+  {
+   "text": "{\n  \"dispatch\": {\"token\": placeholder}\n}",
+   "parses": false,
+   "position": "line 2, column 25"
+  },
+  {
+   "text": "{\"dispatch\": {\"token\": placeholder}}",
+   "parses": false,
+   "position": "line 1, column 24"
+  },
+  {
+   "text": "{",
+   "parses": false,
+   "position": "line 1, column 2"
+  },
+  {
+   "text": "{\"a\": 1,}",
+   "parses": false,
+   "position": "line 1, column 9"
+  },
+  {
+   "text": "{\"a\": 1} trailing",
+   "parses": false,
+   "position": "line 1, column 10"
+  },
+  {
+   "text": "{\"a\": \"line\nbreak\"}",
+   "parses": false,
+   "position": "line 1, column 12"
+  },
+  {
+   "text": "{\"a\" 1}",
+   "parses": false,
+   "position": "line 1, column 6"
+  },
+  {
+   "text": "",
+   "parses": false,
+   "position": "line 1, column 1"
+  },
+  {
+   "text": "[01]",
+   "parses": false,
+   "position": "line 1, column 3"
+  },
+  {
+   "text": "{\"a\":\"\\x\"}",
+   "parses": false,
+   "position": null
+  },
+  {
+   "text": "\"\\u12\"",
+   "parses": false,
+   "position": null
+  },
+  {
+   "text": "\ufeff{}",
+   "parses": false,
+   "position": "line 1, column 1"
+  },
+  {
+   "text": "{\"\ud83d\ude00\u00e9\":\n \"\ud83d\ude00\" x}",
+   "parses": false,
+   "position": "line 2, column 7"
+  },
+  {
+   "text": "tru",
+   "parses": false,
+   "position": "line 1, column 1"
+  },
+  {
+   "text": "-",
+   "parses": false,
+   "position": "line 1, column 1"
+  },
+  {
+   "text": "1.",
+   "parses": false,
+   "position": "line 1, column 2"
+  },
+  {
+   "text": "1e",
+   "parses": false,
+   "position": "line 1, column 2"
+  },
+  {
+   "text": "[1,]",
+   "parses": false,
+   "position": "line 1, column 4"
+  },
+  {
+   "text": "{\"a\":1,\"b\"}",
+   "parses": false,
+   "position": "line 1, column 11"
+  },
+  {
+   "text": "\"abc",
+   "parses": false,
+   "position": "line 1, column 5"
+  },
+  {
+   "text": "\"\\",
+   "parses": false,
+   "position": "line 1, column 3"
+  },
+  {
+   "text": "nul",
+   "parses": false,
+   "position": "line 1, column 1"
+  },
+  {
+   "text": "\u00a0{}",
+   "parses": false,
+   "position": "line 1, column 1"
+  },
+  {
+   "text": "{}\u2028",
+   "parses": false,
+   "position": "line 1, column 3"
+  },
+  {
+   "text": "[\"a\tb\"]",
+   "parses": false,
+   "position": "line 1, column 4"
+  },
+  {
+   "text": "{\"a\":[1 2]}",
+   "parses": false,
+   "position": "line 1, column 9"
+  },
+  {
+   "text": "\r\n\r\n {",
+   "parses": false,
+   "position": "line 3, column 3"
+  },
+  {
+   "text": "[-0.5E+3]",
+   "parses": true,
+   "position": null
+  },
+  {
+   "text": "[.5]",
+   "parses": false,
+   "position": "line 1, column 2"
+  },
+  {
+   "text": "[+1]",
+   "parses": false,
+   "position": "line 1, column 2"
+  },
+  {
+   "text": "\f{}",
+   "parses": false,
+   "position": "line 1, column 1"
+  },
+  {
+   "text": "{}\u000b",
+   "parses": false,
+   "position": "line 1, column 3"
+  }
+ ],
+ "decodes": [
+  {
+   "hex": "",
+   "text": ""
+  },
+  {
+   "hex": "41",
+   "text": "A"
+  },
+  {
+   "hex": "c3a9",
+   "text": "\u00e9"
+  },
+  {
+   "hex": "e282ac",
+   "text": "\u20ac"
+  },
+  {
+   "hex": "f09f9880",
+   "text": "\ud83d\ude00"
+  },
+  {
+   "hex": "ff",
+   "text": "\ufffd"
+  },
+  {
+   "hex": "c3",
+   "text": "\ufffd"
+  },
+  {
+   "hex": "e282",
+   "text": "\ufffd"
+  },
+  {
+   "hex": "e28241",
+   "text": "\ufffdA"
+  },
+  {
+   "hex": "f09f98",
+   "text": "\ufffd"
+  },
+  {
+   "hex": "f09f9841",
+   "text": "\ufffdA"
+  },
+  {
+   "hex": "eda080",
+   "text": "\ufffd\ufffd\ufffd"
+  },
+  {
+   "hex": "e08080",
+   "text": "\ufffd\ufffd\ufffd"
+  },
+  {
+   "hex": "f4908080",
+   "text": "\ufffd\ufffd\ufffd\ufffd"
+  },
+  {
+   "hex": "c0af",
+   "text": "\ufffd\ufffd"
+  },
+  {
+   "hex": "80",
+   "text": "\ufffd"
+  },
+  {
+   "hex": "f888808080",
+   "text": "\ufffd\ufffd\ufffd\ufffd\ufffd"
+  },
+  {
+   "hex": "efbbbf41",
+   "text": "\ufeffA"
+  },
+  {
+   "hex": "c2",
+   "text": "\ufffd"
+  },
+  {
+   "hex": "c241",
+   "text": "\ufffdA"
+  },
+  {
+   "hex": "e0a080",
+   "text": "\u0800"
+  },
+  {
+   "hex": "f0908080",
+   "text": "\ud800\udc00"
+  },
+  {
+   "hex": "f48fbfbf",
+   "text": "\udbff\udfff"
+  }
+ ]
+}

@@ -1,0 +1,1681 @@
+[
+ {
+  "name": "pane-missing-receipt",
+  "env": {
+   "LEGION_CODEX_PANE_RECEIPT": "${ROOT}/receipt.json",
+   "LEGION_GENERATION": "5"
+  },
+  "files": [],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex pane's broker receipt is not ready"
+  }
+ },
+ {
+  "name": "pane-empty-var",
+  "env": {
+   "LEGION_CODEX_PANE_RECEIPT": "",
+   "LEGION_GENERATION": "5"
+  },
+  "files": [],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex pane requires its own thread, generation and absolute broker receipt path"
+  }
+ },
+ {
+  "name": "pane-relative",
+  "env": {
+   "LEGION_CODEX_PANE_RECEIPT": "receipt.json",
+   "LEGION_GENERATION": "5"
+  },
+  "files": [
+   {
+    "path": "receipt.json",
+    "text": "{\"session\": \"01900000-0000-7000-b000-000000000001\", \"generation\": 5, \"registrar\": \"account:x\"}"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex pane requires its own thread, generation and absolute broker receipt path"
+  }
+ },
+ {
+  "name": "pane-no-session",
+  "env": {
+   "LEGION_CODEX_PANE_RECEIPT": "${ROOT}/receipt.json",
+   "LEGION_GENERATION": "5"
+  },
+  "files": [
+   {
+    "path": "receipt.json",
+    "text": "{\"session\": \"01900000-0000-7000-b000-000000000001\", \"generation\": 5, \"registrar\": \"account:x\"}"
+   }
+  ],
+  "want": {
+   "error": "the Codex pane requires its own thread, generation and absolute broker receipt path"
+  }
+ },
+ {
+  "name": "pane-blank-session",
+  "env": {
+   "LEGION_CODEX_PANE_RECEIPT": "${ROOT}/receipt.json",
+   "LEGION_GENERATION": "5"
+  },
+  "files": [
+   {
+    "path": "receipt.json",
+    "text": "{\"session\": \"01900000-0000-7000-b000-000000000001\", \"generation\": 5, \"registrar\": \"account:x\"}"
+   }
+  ],
+  "session": "  ",
+  "want": {
+   "error": "the Codex pane requires its own thread, generation and absolute broker receipt path"
+  }
+ },
+ {
+  "name": "pane-old-generation",
+  "env": {
+   "LEGION_CODEX_PANE_RECEIPT": "${ROOT}/receipt.json",
+   "LEGION_GENERATION": "5"
+  },
+  "files": [
+   {
+    "path": "receipt.json",
+    "text": "{\"session\": \"01900000-0000-7000-b000-000000000001\", \"generation\": 4, \"registrar\": \"account:x\"}"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the broker receipt belongs to a different Codex thread or launch generation"
+  }
+ },
+ {
+  "name": "pane-other-session",
+  "env": {
+   "LEGION_CODEX_PANE_RECEIPT": "${ROOT}/receipt.json",
+   "LEGION_GENERATION": "5"
+  },
+  "files": [
+   {
+    "path": "receipt.json",
+    "text": "{\"session\": \"01900000-0000-7000-b000-000000000002\", \"generation\": 5, \"registrar\": \"account:x\"}"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the broker receipt belongs to a different Codex thread or launch generation"
+  }
+ },
+ {
+  "name": "pane-ok",
+  "env": {
+   "LEGION_CODEX_PANE_RECEIPT": "${ROOT}/receipt.json",
+   "LEGION_GENERATION": "5"
+  },
+  "files": [
+   {
+    "path": "receipt.json",
+    "text": "{\"session\": \"01900000-0000-7000-b000-000000000001\", \"generation\": 5, \"registrar\": \"account:x\"}"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "thread": "01900000-0000-7000-b000-000000000001",
+   "env": {
+    "CIPHER_TOKEN_FILE": null,
+    "DISPATCH_BROKER_DPOP_KEY_FILE": null,
+    "DISPATCH_BROKER_TOKEN_FILE": null,
+    "DISPATCH_TOKEN_BROKER": "1",
+    "PERSON_SIGNIN_TRADE": "off",
+    "AGENT_SECRETS_MACHINE_IDENTITY": "pane",
+    "AGENT_SECRETS_PANE_REGISTRAR": "account:x"
+   }
+  }
+ },
+ {
+  "name": "pane-ok-trimmed",
+  "env": {
+   "LEGION_CODEX_PANE_RECEIPT": "${ROOT}/receipt.json",
+   "LEGION_GENERATION": "5"
+  },
+  "files": [
+   {
+    "path": "receipt.json",
+    "text": "{\"session\": \"01900000-0000-7000-b000-000000000001\", \"generation\": 5, \"registrar\": \"  account:x \\t\"}"
+   }
+  ],
+  "session": " 01900000-0000-7000-b000-000000000001\n",
+  "want": {
+   "thread": "01900000-0000-7000-b000-000000000001",
+   "env": {
+    "CIPHER_TOKEN_FILE": null,
+    "DISPATCH_BROKER_DPOP_KEY_FILE": null,
+    "DISPATCH_BROKER_TOKEN_FILE": null,
+    "DISPATCH_TOKEN_BROKER": "1",
+    "PERSON_SIGNIN_TRADE": "off",
+    "AGENT_SECRETS_MACHINE_IDENTITY": "pane",
+    "AGENT_SECRETS_PANE_REGISTRAR": "account:x"
+   }
+  }
+ },
+ {
+  "name": "pane-ok-float-generation",
+  "env": {
+   "LEGION_CODEX_PANE_RECEIPT": "${ROOT}/receipt.json",
+   "LEGION_GENERATION": "5"
+  },
+  "files": [
+   {
+    "path": "receipt.json",
+    "text": "{\"session\":\"01900000-0000-7000-b000-000000000001\",\"generation\":5.0,\"registrar\":\"r\",\"extra\":1}"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "thread": "01900000-0000-7000-b000-000000000001",
+   "env": {
+    "CIPHER_TOKEN_FILE": null,
+    "DISPATCH_BROKER_DPOP_KEY_FILE": null,
+    "DISPATCH_BROKER_TOKEN_FILE": null,
+    "DISPATCH_TOKEN_BROKER": "1",
+    "PERSON_SIGNIN_TRADE": "off",
+    "AGENT_SECRETS_MACHINE_IDENTITY": "pane",
+    "AGENT_SECRETS_PANE_REGISTRAR": "r"
+   }
+  }
+ },
+ {
+  "name": "pane-generation-text",
+  "env": {
+   "LEGION_CODEX_PANE_RECEIPT": "${ROOT}/receipt.json",
+   "LEGION_GENERATION": "5.0"
+  },
+  "files": [
+   {
+    "path": "receipt.json",
+    "text": "{\"session\": \"01900000-0000-7000-b000-000000000001\", \"generation\": 5, \"registrar\": \"account:x\"}"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "thread": "01900000-0000-7000-b000-000000000001",
+   "env": {
+    "CIPHER_TOKEN_FILE": null,
+    "DISPATCH_BROKER_DPOP_KEY_FILE": null,
+    "DISPATCH_BROKER_TOKEN_FILE": null,
+    "DISPATCH_TOKEN_BROKER": "1",
+    "PERSON_SIGNIN_TRADE": "off",
+    "AGENT_SECRETS_MACHINE_IDENTITY": "pane",
+    "AGENT_SECRETS_PANE_REGISTRAR": "account:x"
+   }
+  }
+ },
+ {
+  "name": "pane-generation-space",
+  "env": {
+   "LEGION_CODEX_PANE_RECEIPT": "${ROOT}/receipt.json",
+   "LEGION_GENERATION": " 5 "
+  },
+  "files": [
+   {
+    "path": "receipt.json",
+    "text": "{\"session\": \"01900000-0000-7000-b000-000000000001\", \"generation\": 5, \"registrar\": \"account:x\"}"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "thread": "01900000-0000-7000-b000-000000000001",
+   "env": {
+    "CIPHER_TOKEN_FILE": null,
+    "DISPATCH_BROKER_DPOP_KEY_FILE": null,
+    "DISPATCH_BROKER_TOKEN_FILE": null,
+    "DISPATCH_TOKEN_BROKER": "1",
+    "PERSON_SIGNIN_TRADE": "off",
+    "AGENT_SECRETS_MACHINE_IDENTITY": "pane",
+    "AGENT_SECRETS_PANE_REGISTRAR": "account:x"
+   }
+  }
+ },
+ {
+  "name": "pane-generation-hex",
+  "env": {
+   "LEGION_CODEX_PANE_RECEIPT": "${ROOT}/receipt.json",
+   "LEGION_GENERATION": "0x5"
+  },
+  "files": [
+   {
+    "path": "receipt.json",
+    "text": "{\"session\": \"01900000-0000-7000-b000-000000000001\", \"generation\": 5, \"registrar\": \"account:x\"}"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "thread": "01900000-0000-7000-b000-000000000001",
+   "env": {
+    "CIPHER_TOKEN_FILE": null,
+    "DISPATCH_BROKER_DPOP_KEY_FILE": null,
+    "DISPATCH_BROKER_TOKEN_FILE": null,
+    "DISPATCH_TOKEN_BROKER": "1",
+    "PERSON_SIGNIN_TRADE": "off",
+    "AGENT_SECRETS_MACHINE_IDENTITY": "pane",
+    "AGENT_SECRETS_PANE_REGISTRAR": "account:x"
+   }
+  }
+ },
+ {
+  "name": "pane-generation-exp",
+  "env": {
+   "LEGION_CODEX_PANE_RECEIPT": "${ROOT}/receipt.json",
+   "LEGION_GENERATION": "5e0"
+  },
+  "files": [
+   {
+    "path": "receipt.json",
+    "text": "{\"session\": \"01900000-0000-7000-b000-000000000001\", \"generation\": 5, \"registrar\": \"account:x\"}"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "thread": "01900000-0000-7000-b000-000000000001",
+   "env": {
+    "CIPHER_TOKEN_FILE": null,
+    "DISPATCH_BROKER_DPOP_KEY_FILE": null,
+    "DISPATCH_BROKER_TOKEN_FILE": null,
+    "DISPATCH_TOKEN_BROKER": "1",
+    "PERSON_SIGNIN_TRADE": "off",
+    "AGENT_SECRETS_MACHINE_IDENTITY": "pane",
+    "AGENT_SECRETS_PANE_REGISTRAR": "account:x"
+   }
+  }
+ },
+ {
+  "name": "pane-generation-empty",
+  "env": {
+   "LEGION_CODEX_PANE_RECEIPT": "${ROOT}/receipt.json",
+   "LEGION_GENERATION": ""
+  },
+  "files": [
+   {
+    "path": "receipt.json",
+    "text": "{\"session\": \"01900000-0000-7000-b000-000000000001\", \"generation\": 5, \"registrar\": \"account:x\"}"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex pane requires its own thread, generation and absolute broker receipt path"
+  }
+ },
+ {
+  "name": "pane-generation-unset",
+  "env": {
+   "LEGION_CODEX_PANE_RECEIPT": "${ROOT}/receipt.json"
+  },
+  "files": [
+   {
+    "path": "receipt.json",
+    "text": "{\"session\": \"01900000-0000-7000-b000-000000000001\", \"generation\": 5, \"registrar\": \"account:x\"}"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex pane requires its own thread, generation and absolute broker receipt path"
+  }
+ },
+ {
+  "name": "pane-generation-zero",
+  "env": {
+   "LEGION_CODEX_PANE_RECEIPT": "${ROOT}/receipt.json",
+   "LEGION_GENERATION": "0"
+  },
+  "files": [
+   {
+    "path": "receipt.json",
+    "text": "{\"session\": \"01900000-0000-7000-b000-000000000001\", \"generation\": 0, \"registrar\": \"account:x\"}"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex pane requires its own thread, generation and absolute broker receipt path"
+  }
+ },
+ {
+  "name": "pane-generation-negative",
+  "env": {
+   "LEGION_CODEX_PANE_RECEIPT": "${ROOT}/receipt.json",
+   "LEGION_GENERATION": "-1"
+  },
+  "files": [
+   {
+    "path": "receipt.json",
+    "text": "{\"session\": \"01900000-0000-7000-b000-000000000001\", \"generation\": 5, \"registrar\": \"account:x\"}"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex pane requires its own thread, generation and absolute broker receipt path"
+  }
+ },
+ {
+  "name": "pane-generation-huge",
+  "env": {
+   "LEGION_CODEX_PANE_RECEIPT": "${ROOT}/receipt.json",
+   "LEGION_GENERATION": "9007199254740993"
+  },
+  "files": [
+   {
+    "path": "receipt.json",
+    "text": "{\"session\": \"01900000-0000-7000-b000-000000000001\", \"generation\": 9007199254740993, \"registrar\": \"account:x\"}"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex pane requires its own thread, generation and absolute broker receipt path"
+  }
+ },
+ {
+  "name": "pane-generation-plus",
+  "env": {
+   "LEGION_CODEX_PANE_RECEIPT": "${ROOT}/receipt.json",
+   "LEGION_GENERATION": "+5"
+  },
+  "files": [
+   {
+    "path": "receipt.json",
+    "text": "{\"session\": \"01900000-0000-7000-b000-000000000001\", \"generation\": 5, \"registrar\": \"account:x\"}"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "thread": "01900000-0000-7000-b000-000000000001",
+   "env": {
+    "CIPHER_TOKEN_FILE": null,
+    "DISPATCH_BROKER_DPOP_KEY_FILE": null,
+    "DISPATCH_BROKER_TOKEN_FILE": null,
+    "DISPATCH_TOKEN_BROKER": "1",
+    "PERSON_SIGNIN_TRADE": "off",
+    "AGENT_SECRETS_MACHINE_IDENTITY": "pane",
+    "AGENT_SECRETS_PANE_REGISTRAR": "account:x"
+   }
+  }
+ },
+ {
+  "name": "pane-generation-dot",
+  "env": {
+   "LEGION_CODEX_PANE_RECEIPT": "${ROOT}/receipt.json",
+   "LEGION_GENERATION": "5."
+  },
+  "files": [
+   {
+    "path": "receipt.json",
+    "text": "{\"session\": \"01900000-0000-7000-b000-000000000001\", \"generation\": 5, \"registrar\": \"account:x\"}"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "thread": "01900000-0000-7000-b000-000000000001",
+   "env": {
+    "CIPHER_TOKEN_FILE": null,
+    "DISPATCH_BROKER_DPOP_KEY_FILE": null,
+    "DISPATCH_BROKER_TOKEN_FILE": null,
+    "DISPATCH_TOKEN_BROKER": "1",
+    "PERSON_SIGNIN_TRADE": "off",
+    "AGENT_SECRETS_MACHINE_IDENTITY": "pane",
+    "AGENT_SECRETS_PANE_REGISTRAR": "account:x"
+   }
+  }
+ },
+ {
+  "name": "pane-receipt-string-generation",
+  "env": {
+   "LEGION_CODEX_PANE_RECEIPT": "${ROOT}/receipt.json",
+   "LEGION_GENERATION": "5"
+  },
+  "files": [
+   {
+    "path": "receipt.json",
+    "text": "{\"session\": \"01900000-0000-7000-b000-000000000001\", \"generation\": \"5\", \"registrar\": \"account:x\"}"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex pane's broker receipt is not ready"
+  }
+ },
+ {
+  "name": "pane-receipt-fraction",
+  "env": {
+   "LEGION_CODEX_PANE_RECEIPT": "${ROOT}/receipt.json",
+   "LEGION_GENERATION": "5"
+  },
+  "files": [
+   {
+    "path": "receipt.json",
+    "text": "{\"session\":\"01900000-0000-7000-b000-000000000001\",\"generation\":5.5,\"registrar\":\"r\"}"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex pane's broker receipt is not ready"
+  }
+ },
+ {
+  "name": "pane-receipt-blank-registrar",
+  "env": {
+   "LEGION_CODEX_PANE_RECEIPT": "${ROOT}/receipt.json",
+   "LEGION_GENERATION": "5"
+  },
+  "files": [
+   {
+    "path": "receipt.json",
+    "text": "{\"session\": \"01900000-0000-7000-b000-000000000001\", \"generation\": 5, \"registrar\": \" \"}"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex pane's broker receipt is not ready"
+  }
+ },
+ {
+  "name": "pane-receipt-no-registrar",
+  "env": {
+   "LEGION_CODEX_PANE_RECEIPT": "${ROOT}/receipt.json",
+   "LEGION_GENERATION": "5"
+  },
+  "files": [
+   {
+    "path": "receipt.json",
+    "text": "{\"session\":\"01900000-0000-7000-b000-000000000001\",\"generation\":5}"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex pane's broker receipt is not ready"
+  }
+ },
+ {
+  "name": "pane-receipt-bad-uuid",
+  "env": {
+   "LEGION_CODEX_PANE_RECEIPT": "${ROOT}/receipt.json",
+   "LEGION_GENERATION": "5"
+  },
+  "files": [
+   {
+    "path": "receipt.json",
+    "text": "{\"session\": \"not-uuid\", \"generation\": 5, \"registrar\": \"account:x\"}"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex pane's broker receipt is not ready"
+  }
+ },
+ {
+  "name": "pane-receipt-upper-uuid",
+  "env": {
+   "LEGION_CODEX_PANE_RECEIPT": "${ROOT}/receipt.json",
+   "LEGION_GENERATION": "5"
+  },
+  "files": [
+   {
+    "path": "receipt.json",
+    "text": "{\"session\": \"01900000-0000-7000-B000-000000000001\", \"generation\": 5, \"registrar\": \"account:x\"}"
+   }
+  ],
+  "session": "01900000-0000-7000-B000-000000000001",
+  "want": {
+   "thread": "01900000-0000-7000-B000-000000000001",
+   "env": {
+    "CIPHER_TOKEN_FILE": null,
+    "DISPATCH_BROKER_DPOP_KEY_FILE": null,
+    "DISPATCH_BROKER_TOKEN_FILE": null,
+    "DISPATCH_TOKEN_BROKER": "1",
+    "PERSON_SIGNIN_TRADE": "off",
+    "AGENT_SECRETS_MACHINE_IDENTITY": "pane",
+    "AGENT_SECRETS_PANE_REGISTRAR": "account:x"
+   }
+  }
+ },
+ {
+  "name": "pane-receipt-nil-uuid",
+  "env": {
+   "LEGION_CODEX_PANE_RECEIPT": "${ROOT}/receipt.json",
+   "LEGION_GENERATION": "5"
+  },
+  "files": [
+   {
+    "path": "receipt.json",
+    "text": "{\"session\": \"00000000-0000-0000-0000-000000000000\", \"generation\": 5, \"registrar\": \"account:x\"}"
+   }
+  ],
+  "session": "00000000-0000-0000-0000-000000000000",
+  "want": {
+   "thread": "00000000-0000-0000-0000-000000000000",
+   "env": {
+    "CIPHER_TOKEN_FILE": null,
+    "DISPATCH_BROKER_DPOP_KEY_FILE": null,
+    "DISPATCH_BROKER_TOKEN_FILE": null,
+    "DISPATCH_TOKEN_BROKER": "1",
+    "PERSON_SIGNIN_TRADE": "off",
+    "AGENT_SECRETS_MACHINE_IDENTITY": "pane",
+    "AGENT_SECRETS_PANE_REGISTRAR": "account:x"
+   }
+  }
+ },
+ {
+  "name": "pane-receipt-v0-uuid",
+  "env": {
+   "LEGION_CODEX_PANE_RECEIPT": "${ROOT}/receipt.json",
+   "LEGION_GENERATION": "5"
+  },
+  "files": [
+   {
+    "path": "receipt.json",
+    "text": "{\"session\": \"01900000-0000-0000-b000-000000000001\", \"generation\": 5, \"registrar\": \"account:x\"}"
+   }
+  ],
+  "session": "01900000-0000-0000-b000-000000000001",
+  "want": {
+   "error": "the Codex pane's broker receipt is not ready"
+  }
+ },
+ {
+  "name": "pane-receipt-array",
+  "env": {
+   "LEGION_CODEX_PANE_RECEIPT": "${ROOT}/receipt.json",
+   "LEGION_GENERATION": "5"
+  },
+  "files": [
+   {
+    "path": "receipt.json",
+    "text": "[]"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex pane's broker receipt is not ready"
+  }
+ },
+ {
+  "name": "pane-receipt-bad-json",
+  "env": {
+   "LEGION_CODEX_PANE_RECEIPT": "${ROOT}/receipt.json",
+   "LEGION_GENERATION": "5"
+  },
+  "files": [
+   {
+    "path": "receipt.json",
+    "text": "{nope"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex pane's broker receipt is not ready"
+  }
+ },
+ {
+  "name": "pane-receipt-dir",
+  "env": {
+   "LEGION_CODEX_PANE_RECEIPT": "${ROOT}/receipt.json",
+   "LEGION_GENERATION": "5"
+  },
+  "files": [
+   {
+    "path": "receipt.json",
+    "dir": true
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex pane's broker receipt is not ready"
+  }
+ },
+ {
+  "name": "pane-receipt-wins",
+  "env": {
+   "LEGION_CODEX_PANE_RECEIPT": "${ROOT}/receipt.json",
+   "LEGION_GENERATION": "5",
+   "LEGION_CODEX_THREAD_FILE": "${ROOT}/codex/thread-5.json"
+  },
+  "files": [
+   {
+    "path": "receipt.json",
+    "text": "{\"session\": \"01900000-0000-7000-b000-000000000001\", \"generation\": 5, \"registrar\": \"account:x\"}"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "thread": "01900000-0000-7000-b000-000000000001",
+   "env": {
+    "CIPHER_TOKEN_FILE": null,
+    "DISPATCH_BROKER_DPOP_KEY_FILE": null,
+    "DISPATCH_BROKER_TOKEN_FILE": null,
+    "DISPATCH_TOKEN_BROKER": "1",
+    "PERSON_SIGNIN_TRADE": "off",
+    "AGENT_SECRETS_MACHINE_IDENTITY": "pane",
+    "AGENT_SECRETS_PANE_REGISTRAR": "account:x"
+   }
+  }
+ },
+ {
+  "name": "none",
+  "env": {},
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "thread": null,
+   "env": {}
+  }
+ },
+ {
+  "name": "pod-ok",
+  "env": {
+   "LEGION_CODEX_THREAD_FILE": "${ROOT}/codex/thread-5.json",
+   "CODEX_HOME": "${ROOT}/codex",
+   "LEGION_GENERATION": "5",
+   "DISPATCH_TOKEN_BROKER": "1",
+   "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+   "AGENT_SECRETS_URL": "https://broker.example",
+   "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+   "AGENT_SECRETS_KEY_DIR": "${ROOT}"
+  },
+  "files": [
+   {
+    "path": "codex/thread-5.json",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"transcriptPath\": \"/t.jsonl\"}",
+    "mode": "600"
+   },
+   {
+    "path": "codex/thread-5.json.role",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"claimToken\": \"c\"}",
+    "mode": "600"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "thread": "01900000-0000-7000-b000-000000000001",
+   "env": {
+    "CIPHER_TOKEN_FILE": null,
+    "DISPATCH_BROKER_DPOP_KEY_FILE": null,
+    "DISPATCH_BROKER_TOKEN_FILE": null,
+    "DISPATCH_TOKEN_BROKER": "1",
+    "PERSON_SIGNIN_TRADE": "off"
+   }
+  }
+ },
+ {
+  "name": "pod-ok-trimmed-session",
+  "env": {
+   "LEGION_CODEX_THREAD_FILE": "${ROOT}/codex/thread-5.json",
+   "CODEX_HOME": "${ROOT}/codex",
+   "LEGION_GENERATION": "5",
+   "DISPATCH_TOKEN_BROKER": "1",
+   "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+   "AGENT_SECRETS_URL": "https://broker.example",
+   "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+   "AGENT_SECRETS_KEY_DIR": "${ROOT}"
+  },
+  "files": [
+   {
+    "path": "codex/thread-5.json",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"transcriptPath\": \"/t.jsonl\"}",
+    "mode": "600"
+   },
+   {
+    "path": "codex/thread-5.json.role",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"claimToken\": \"c\"}",
+    "mode": "600"
+   }
+  ],
+  "session": "\t01900000-0000-7000-b000-000000000001 ",
+  "want": {
+   "thread": "01900000-0000-7000-b000-000000000001",
+   "env": {
+    "CIPHER_TOKEN_FILE": null,
+    "DISPATCH_BROKER_DPOP_KEY_FILE": null,
+    "DISPATCH_BROKER_TOKEN_FILE": null,
+    "DISPATCH_TOKEN_BROKER": "1",
+    "PERSON_SIGNIN_TRADE": "off"
+   }
+  }
+ },
+ {
+  "name": "pod-session-not-uuid",
+  "env": {
+   "LEGION_CODEX_THREAD_FILE": "${ROOT}/codex/thread-5.json",
+   "CODEX_HOME": "${ROOT}/codex",
+   "LEGION_GENERATION": "5",
+   "DISPATCH_TOKEN_BROKER": "1",
+   "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+   "AGENT_SECRETS_URL": "https://broker.example",
+   "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+   "AGENT_SECRETS_KEY_DIR": "${ROOT}"
+  },
+  "files": [
+   {
+    "path": "codex/thread-5.json",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"transcriptPath\": \"/t.jsonl\"}",
+    "mode": "600"
+   },
+   {
+    "path": "codex/thread-5.json.role",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"claimToken\": \"c\"}",
+    "mode": "600"
+   }
+  ],
+  "session": "sess-1",
+  "want": {
+   "error": "the Codex role requires its native thread UUID and the bridge marker for this launch"
+  }
+ },
+ {
+  "name": "pod-no-session",
+  "env": {
+   "LEGION_CODEX_THREAD_FILE": "${ROOT}/codex/thread-5.json",
+   "CODEX_HOME": "${ROOT}/codex",
+   "LEGION_GENERATION": "5",
+   "DISPATCH_TOKEN_BROKER": "1",
+   "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+   "AGENT_SECRETS_URL": "https://broker.example",
+   "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+   "AGENT_SECRETS_KEY_DIR": "${ROOT}"
+  },
+  "files": [
+   {
+    "path": "codex/thread-5.json",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"transcriptPath\": \"/t.jsonl\"}",
+    "mode": "600"
+   },
+   {
+    "path": "codex/thread-5.json.role",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"claimToken\": \"c\"}",
+    "mode": "600"
+   }
+  ],
+  "want": {
+   "error": "the Codex role requires its native thread UUID and the bridge marker for this launch"
+  }
+ },
+ {
+  "name": "pod-generation-unset",
+  "env": {
+   "LEGION_CODEX_THREAD_FILE": "${ROOT}/codex/thread-5.json",
+   "CODEX_HOME": "${ROOT}/codex",
+   "DISPATCH_TOKEN_BROKER": "1",
+   "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+   "AGENT_SECRETS_URL": "https://broker.example",
+   "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+   "AGENT_SECRETS_KEY_DIR": "${ROOT}"
+  },
+  "files": [
+   {
+    "path": "codex/thread-5.json",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"transcriptPath\": \"/t.jsonl\"}",
+    "mode": "600"
+   },
+   {
+    "path": "codex/thread-5.json.role",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"claimToken\": \"c\"}",
+    "mode": "600"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex role requires its native thread UUID and the bridge marker for this launch"
+  }
+ },
+ {
+  "name": "pod-home-unset",
+  "env": {
+   "LEGION_CODEX_THREAD_FILE": "${ROOT}/codex/thread-5.json",
+   "LEGION_GENERATION": "5",
+   "DISPATCH_TOKEN_BROKER": "1",
+   "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+   "AGENT_SECRETS_URL": "https://broker.example",
+   "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+   "AGENT_SECRETS_KEY_DIR": "${ROOT}"
+  },
+  "files": [
+   {
+    "path": "codex/thread-5.json",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"transcriptPath\": \"/t.jsonl\"}",
+    "mode": "600"
+   },
+   {
+    "path": "codex/thread-5.json.role",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"claimToken\": \"c\"}",
+    "mode": "600"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex role requires its native thread UUID and the bridge marker for this launch"
+  }
+ },
+ {
+  "name": "pod-home-relative",
+  "env": {
+   "LEGION_CODEX_THREAD_FILE": "${ROOT}/codex/thread-5.json",
+   "CODEX_HOME": "codex",
+   "LEGION_GENERATION": "5",
+   "DISPATCH_TOKEN_BROKER": "1",
+   "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+   "AGENT_SECRETS_URL": "https://broker.example",
+   "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+   "AGENT_SECRETS_KEY_DIR": "${ROOT}"
+  },
+  "files": [
+   {
+    "path": "codex/thread-5.json",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"transcriptPath\": \"/t.jsonl\"}",
+    "mode": "600"
+   },
+   {
+    "path": "codex/thread-5.json.role",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"claimToken\": \"c\"}",
+    "mode": "600"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex role requires its native thread UUID and the bridge marker for this launch"
+  }
+ },
+ {
+  "name": "pod-home-trailing-slash",
+  "env": {
+   "LEGION_CODEX_THREAD_FILE": "${ROOT}/codex/thread-5.json",
+   "CODEX_HOME": "${ROOT}/codex/",
+   "LEGION_GENERATION": "5",
+   "DISPATCH_TOKEN_BROKER": "1",
+   "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+   "AGENT_SECRETS_URL": "https://broker.example",
+   "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+   "AGENT_SECRETS_KEY_DIR": "${ROOT}"
+  },
+  "files": [
+   {
+    "path": "codex/thread-5.json",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"transcriptPath\": \"/t.jsonl\"}",
+    "mode": "600"
+   },
+   {
+    "path": "codex/thread-5.json.role",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"claimToken\": \"c\"}",
+    "mode": "600"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "thread": "01900000-0000-7000-b000-000000000001",
+   "env": {
+    "CIPHER_TOKEN_FILE": null,
+    "DISPATCH_BROKER_DPOP_KEY_FILE": null,
+    "DISPATCH_BROKER_TOKEN_FILE": null,
+    "DISPATCH_TOKEN_BROKER": "1",
+    "PERSON_SIGNIN_TRADE": "off"
+   }
+  }
+ },
+ {
+  "name": "pod-home-dotdot",
+  "env": {
+   "LEGION_CODEX_THREAD_FILE": "${ROOT}/codex/thread-5.json",
+   "CODEX_HOME": "${ROOT}/x/../codex",
+   "LEGION_GENERATION": "5",
+   "DISPATCH_TOKEN_BROKER": "1",
+   "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+   "AGENT_SECRETS_URL": "https://broker.example",
+   "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+   "AGENT_SECRETS_KEY_DIR": "${ROOT}"
+  },
+  "files": [
+   {
+    "path": "codex/thread-5.json",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"transcriptPath\": \"/t.jsonl\"}",
+    "mode": "600"
+   },
+   {
+    "path": "codex/thread-5.json.role",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"claimToken\": \"c\"}",
+    "mode": "600"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "thread": "01900000-0000-7000-b000-000000000001",
+   "env": {
+    "CIPHER_TOKEN_FILE": null,
+    "DISPATCH_BROKER_DPOP_KEY_FILE": null,
+    "DISPATCH_BROKER_TOKEN_FILE": null,
+    "DISPATCH_TOKEN_BROKER": "1",
+    "PERSON_SIGNIN_TRADE": "off"
+   }
+  }
+ },
+ {
+  "name": "pod-marker-other-generation",
+  "env": {
+   "LEGION_CODEX_THREAD_FILE": "${ROOT}/codex/thread-5.json",
+   "CODEX_HOME": "${ROOT}/codex",
+   "LEGION_GENERATION": "6",
+   "DISPATCH_TOKEN_BROKER": "1",
+   "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+   "AGENT_SECRETS_URL": "https://broker.example",
+   "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+   "AGENT_SECRETS_KEY_DIR": "${ROOT}"
+  },
+  "files": [
+   {
+    "path": "codex/thread-5.json",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"transcriptPath\": \"/t.jsonl\"}",
+    "mode": "600"
+   },
+   {
+    "path": "codex/thread-5.json.role",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"claimToken\": \"c\"}",
+    "mode": "600"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex role requires its native thread UUID and the bridge marker for this launch"
+  }
+ },
+ {
+  "name": "pod-marker-path-unclean",
+  "env": {
+   "LEGION_CODEX_THREAD_FILE": "${ROOT}/codex//thread-5.json",
+   "CODEX_HOME": "${ROOT}/codex",
+   "LEGION_GENERATION": "5",
+   "DISPATCH_TOKEN_BROKER": "1",
+   "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+   "AGENT_SECRETS_URL": "https://broker.example",
+   "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+   "AGENT_SECRETS_KEY_DIR": "${ROOT}"
+  },
+  "files": [
+   {
+    "path": "codex/thread-5.json",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"transcriptPath\": \"/t.jsonl\"}",
+    "mode": "600"
+   },
+   {
+    "path": "codex/thread-5.json.role",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"claimToken\": \"c\"}",
+    "mode": "600"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex role requires its native thread UUID and the bridge marker for this launch"
+  }
+ },
+ {
+  "name": "pod-broker-unset",
+  "env": {
+   "LEGION_CODEX_THREAD_FILE": "${ROOT}/codex/thread-5.json",
+   "CODEX_HOME": "${ROOT}/codex",
+   "LEGION_GENERATION": "5",
+   "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+   "AGENT_SECRETS_URL": "https://broker.example",
+   "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+   "AGENT_SECRETS_KEY_DIR": "${ROOT}"
+  },
+  "files": [
+   {
+    "path": "codex/thread-5.json",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"transcriptPath\": \"/t.jsonl\"}",
+    "mode": "600"
+   },
+   {
+    "path": "codex/thread-5.json.role",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"claimToken\": \"c\"}",
+    "mode": "600"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex role requires a kubernetes or oidc machine identity with its token file and key directory, and Dispatch broker settings"
+  }
+ },
+ {
+  "name": "pod-broker-space",
+  "env": {
+   "LEGION_CODEX_THREAD_FILE": "${ROOT}/codex/thread-5.json",
+   "CODEX_HOME": "${ROOT}/codex",
+   "LEGION_GENERATION": "5",
+   "DISPATCH_TOKEN_BROKER": " 1",
+   "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+   "AGENT_SECRETS_URL": "https://broker.example",
+   "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+   "AGENT_SECRETS_KEY_DIR": "${ROOT}"
+  },
+  "files": [
+   {
+    "path": "codex/thread-5.json",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"transcriptPath\": \"/t.jsonl\"}",
+    "mode": "600"
+   },
+   {
+    "path": "codex/thread-5.json.role",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"claimToken\": \"c\"}",
+    "mode": "600"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex role requires a kubernetes or oidc machine identity with its token file and key directory, and Dispatch broker settings"
+  }
+ },
+ {
+  "name": "pod-identity-oidc",
+  "env": {
+   "LEGION_CODEX_THREAD_FILE": "${ROOT}/codex/thread-5.json",
+   "CODEX_HOME": "${ROOT}/codex",
+   "LEGION_GENERATION": "5",
+   "DISPATCH_TOKEN_BROKER": "1",
+   "AGENT_SECRETS_MACHINE_IDENTITY": "oidc",
+   "AGENT_SECRETS_URL": "https://broker.example",
+   "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+   "AGENT_SECRETS_KEY_DIR": "${ROOT}"
+  },
+  "files": [
+   {
+    "path": "codex/thread-5.json",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"transcriptPath\": \"/t.jsonl\"}",
+    "mode": "600"
+   },
+   {
+    "path": "codex/thread-5.json.role",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"claimToken\": \"c\"}",
+    "mode": "600"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "thread": "01900000-0000-7000-b000-000000000001",
+   "env": {
+    "CIPHER_TOKEN_FILE": null,
+    "DISPATCH_BROKER_DPOP_KEY_FILE": null,
+    "DISPATCH_BROKER_TOKEN_FILE": null,
+    "DISPATCH_TOKEN_BROKER": "1",
+    "PERSON_SIGNIN_TRADE": "off"
+   }
+  }
+ },
+ {
+  "name": "pod-identity-space",
+  "env": {
+   "LEGION_CODEX_THREAD_FILE": "${ROOT}/codex/thread-5.json",
+   "CODEX_HOME": "${ROOT}/codex",
+   "LEGION_GENERATION": "5",
+   "DISPATCH_TOKEN_BROKER": "1",
+   "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes ",
+   "AGENT_SECRETS_URL": "https://broker.example",
+   "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+   "AGENT_SECRETS_KEY_DIR": "${ROOT}"
+  },
+  "files": [
+   {
+    "path": "codex/thread-5.json",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"transcriptPath\": \"/t.jsonl\"}",
+    "mode": "600"
+   },
+   {
+    "path": "codex/thread-5.json.role",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"claimToken\": \"c\"}",
+    "mode": "600"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex role requires a kubernetes or oidc machine identity with its token file and key directory, and Dispatch broker settings"
+  }
+ },
+ {
+  "name": "pod-identity-pane",
+  "env": {
+   "LEGION_CODEX_THREAD_FILE": "${ROOT}/codex/thread-5.json",
+   "CODEX_HOME": "${ROOT}/codex",
+   "LEGION_GENERATION": "5",
+   "DISPATCH_TOKEN_BROKER": "1",
+   "AGENT_SECRETS_MACHINE_IDENTITY": "pane",
+   "AGENT_SECRETS_URL": "https://broker.example",
+   "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+   "AGENT_SECRETS_KEY_DIR": "${ROOT}"
+  },
+  "files": [
+   {
+    "path": "codex/thread-5.json",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"transcriptPath\": \"/t.jsonl\"}",
+    "mode": "600"
+   },
+   {
+    "path": "codex/thread-5.json.role",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"claimToken\": \"c\"}",
+    "mode": "600"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex role requires a kubernetes or oidc machine identity with its token file and key directory, and Dispatch broker settings"
+  }
+ },
+ {
+  "name": "pod-url-blank",
+  "env": {
+   "LEGION_CODEX_THREAD_FILE": "${ROOT}/codex/thread-5.json",
+   "CODEX_HOME": "${ROOT}/codex",
+   "LEGION_GENERATION": "5",
+   "DISPATCH_TOKEN_BROKER": "1",
+   "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+   "AGENT_SECRETS_URL": " \t",
+   "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+   "AGENT_SECRETS_KEY_DIR": "${ROOT}"
+  },
+  "files": [
+   {
+    "path": "codex/thread-5.json",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"transcriptPath\": \"/t.jsonl\"}",
+    "mode": "600"
+   },
+   {
+    "path": "codex/thread-5.json.role",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"claimToken\": \"c\"}",
+    "mode": "600"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex role requires a kubernetes or oidc machine identity with its token file and key directory, and Dispatch broker settings"
+  }
+ },
+ {
+  "name": "pod-token-file-relative",
+  "env": {
+   "LEGION_CODEX_THREAD_FILE": "${ROOT}/codex/thread-5.json",
+   "CODEX_HOME": "${ROOT}/codex",
+   "LEGION_GENERATION": "5",
+   "DISPATCH_TOKEN_BROKER": "1",
+   "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+   "AGENT_SECRETS_URL": "https://broker.example",
+   "AGENT_SECRETS_MACHINE_TOKEN_FILE": "k8s",
+   "AGENT_SECRETS_KEY_DIR": "${ROOT}"
+  },
+  "files": [
+   {
+    "path": "codex/thread-5.json",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"transcriptPath\": \"/t.jsonl\"}",
+    "mode": "600"
+   },
+   {
+    "path": "codex/thread-5.json.role",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"claimToken\": \"c\"}",
+    "mode": "600"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex role requires a kubernetes or oidc machine identity with its token file and key directory, and Dispatch broker settings"
+  }
+ },
+ {
+  "name": "pod-key-dir-unset",
+  "env": {
+   "LEGION_CODEX_THREAD_FILE": "${ROOT}/codex/thread-5.json",
+   "CODEX_HOME": "${ROOT}/codex",
+   "LEGION_GENERATION": "5",
+   "DISPATCH_TOKEN_BROKER": "1",
+   "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+   "AGENT_SECRETS_URL": "https://broker.example",
+   "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s"
+  },
+  "files": [
+   {
+    "path": "codex/thread-5.json",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"transcriptPath\": \"/t.jsonl\"}",
+    "mode": "600"
+   },
+   {
+    "path": "codex/thread-5.json.role",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"claimToken\": \"c\"}",
+    "mode": "600"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex role requires a kubernetes or oidc machine identity with its token file and key directory, and Dispatch broker settings"
+  }
+ },
+ {
+  "name": "pod-marker-missing",
+  "env": {
+   "LEGION_CODEX_THREAD_FILE": "${ROOT}/codex/thread-5.json",
+   "CODEX_HOME": "${ROOT}/codex",
+   "LEGION_GENERATION": "5",
+   "DISPATCH_TOKEN_BROKER": "1",
+   "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+   "AGENT_SECRETS_URL": "https://broker.example",
+   "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+   "AGENT_SECRETS_KEY_DIR": "${ROOT}"
+  },
+  "files": [
+   {
+    "path": "codex/thread-5.json.role",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"claimToken\": \"c\"}",
+    "mode": "600"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex bridge marker or role receipt is missing or invalid"
+  }
+ },
+ {
+  "name": "pod-marker-wide-mode",
+  "env": {
+   "LEGION_CODEX_THREAD_FILE": "${ROOT}/codex/thread-5.json",
+   "CODEX_HOME": "${ROOT}/codex",
+   "LEGION_GENERATION": "5",
+   "DISPATCH_TOKEN_BROKER": "1",
+   "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+   "AGENT_SECRETS_URL": "https://broker.example",
+   "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+   "AGENT_SECRETS_KEY_DIR": "${ROOT}"
+  },
+  "files": [
+   {
+    "path": "codex/thread-5.json",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"transcriptPath\": \"/t.jsonl\"}",
+    "mode": "644"
+   },
+   {
+    "path": "codex/thread-5.json.role",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"claimToken\": \"c\"}",
+    "mode": "600"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex bridge marker or role receipt is missing or invalid"
+  }
+ },
+ {
+  "name": "pod-role-wide-mode",
+  "env": {
+   "LEGION_CODEX_THREAD_FILE": "${ROOT}/codex/thread-5.json",
+   "CODEX_HOME": "${ROOT}/codex",
+   "LEGION_GENERATION": "5",
+   "DISPATCH_TOKEN_BROKER": "1",
+   "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+   "AGENT_SECRETS_URL": "https://broker.example",
+   "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+   "AGENT_SECRETS_KEY_DIR": "${ROOT}"
+  },
+  "files": [
+   {
+    "path": "codex/thread-5.json",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"transcriptPath\": \"/t.jsonl\"}",
+    "mode": "600"
+   },
+   {
+    "path": "codex/thread-5.json.role",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"claimToken\": \"c\"}",
+    "mode": "640"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex bridge marker or role receipt is missing or invalid"
+  }
+ },
+ {
+  "name": "pod-marker-setuid-mode",
+  "env": {
+   "LEGION_CODEX_THREAD_FILE": "${ROOT}/codex/thread-5.json",
+   "CODEX_HOME": "${ROOT}/codex",
+   "LEGION_GENERATION": "5",
+   "DISPATCH_TOKEN_BROKER": "1",
+   "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+   "AGENT_SECRETS_URL": "https://broker.example",
+   "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+   "AGENT_SECRETS_KEY_DIR": "${ROOT}"
+  },
+  "files": [
+   {
+    "path": "codex/thread-5.json",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"transcriptPath\": \"/t.jsonl\"}",
+    "mode": "4600"
+   },
+   {
+    "path": "codex/thread-5.json.role",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"claimToken\": \"c\"}",
+    "mode": "600"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "thread": "01900000-0000-7000-b000-000000000001",
+   "env": {
+    "CIPHER_TOKEN_FILE": null,
+    "DISPATCH_BROKER_DPOP_KEY_FILE": null,
+    "DISPATCH_BROKER_TOKEN_FILE": null,
+    "DISPATCH_TOKEN_BROKER": "1",
+    "PERSON_SIGNIN_TRADE": "off"
+   }
+  }
+ },
+ {
+  "name": "pod-marker-other-thread",
+  "env": {
+   "LEGION_CODEX_THREAD_FILE": "${ROOT}/codex/thread-5.json",
+   "CODEX_HOME": "${ROOT}/codex",
+   "LEGION_GENERATION": "5",
+   "DISPATCH_TOKEN_BROKER": "1",
+   "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+   "AGENT_SECRETS_URL": "https://broker.example",
+   "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+   "AGENT_SECRETS_KEY_DIR": "${ROOT}"
+  },
+  "files": [
+   {
+    "path": "codex/thread-5.json",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000002\", \"transcriptPath\": \"/t.jsonl\"}",
+    "mode": "600"
+   },
+   {
+    "path": "codex/thread-5.json.role",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"claimToken\": \"c\"}",
+    "mode": "600"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the bridge marker names a different Codex thread"
+  }
+ },
+ {
+  "name": "pod-role-other-thread",
+  "env": {
+   "LEGION_CODEX_THREAD_FILE": "${ROOT}/codex/thread-5.json",
+   "CODEX_HOME": "${ROOT}/codex",
+   "LEGION_GENERATION": "5",
+   "DISPATCH_TOKEN_BROKER": "1",
+   "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+   "AGENT_SECRETS_URL": "https://broker.example",
+   "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+   "AGENT_SECRETS_KEY_DIR": "${ROOT}"
+  },
+  "files": [
+   {
+    "path": "codex/thread-5.json",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"transcriptPath\": \"/t.jsonl\"}",
+    "mode": "600"
+   },
+   {
+    "path": "codex/thread-5.json.role",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000002\", \"claimToken\": \"c\"}",
+    "mode": "600"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the role receipt names a different Codex thread"
+  }
+ },
+ {
+  "name": "pod-marker-other-thread-role-missing",
+  "env": {
+   "LEGION_CODEX_THREAD_FILE": "${ROOT}/codex/thread-5.json",
+   "CODEX_HOME": "${ROOT}/codex",
+   "LEGION_GENERATION": "5",
+   "DISPATCH_TOKEN_BROKER": "1",
+   "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+   "AGENT_SECRETS_URL": "https://broker.example",
+   "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+   "AGENT_SECRETS_KEY_DIR": "${ROOT}"
+  },
+  "files": [
+   {
+    "path": "codex/thread-5.json",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000002\", \"transcriptPath\": \"/t.jsonl\"}",
+    "mode": "600"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the bridge marker names a different Codex thread"
+  }
+ },
+ {
+  "name": "pod-role-missing",
+  "env": {
+   "LEGION_CODEX_THREAD_FILE": "${ROOT}/codex/thread-5.json",
+   "CODEX_HOME": "${ROOT}/codex",
+   "LEGION_GENERATION": "5",
+   "DISPATCH_TOKEN_BROKER": "1",
+   "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+   "AGENT_SECRETS_URL": "https://broker.example",
+   "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+   "AGENT_SECRETS_KEY_DIR": "${ROOT}"
+  },
+  "files": [
+   {
+    "path": "codex/thread-5.json",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"transcriptPath\": \"/t.jsonl\"}",
+    "mode": "600"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex bridge marker or role receipt is missing or invalid"
+  }
+ },
+ {
+  "name": "pod-marker-relative-transcript",
+  "env": {
+   "LEGION_CODEX_THREAD_FILE": "${ROOT}/codex/thread-5.json",
+   "CODEX_HOME": "${ROOT}/codex",
+   "LEGION_GENERATION": "5",
+   "DISPATCH_TOKEN_BROKER": "1",
+   "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+   "AGENT_SECRETS_URL": "https://broker.example",
+   "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+   "AGENT_SECRETS_KEY_DIR": "${ROOT}"
+  },
+  "files": [
+   {
+    "path": "codex/thread-5.json",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"transcriptPath\": \"t.jsonl\"}",
+    "mode": "600"
+   },
+   {
+    "path": "codex/thread-5.json.role",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"claimToken\": \"c\"}",
+    "mode": "600"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex bridge marker or role receipt is missing or invalid"
+  }
+ },
+ {
+  "name": "pod-marker-bad-uuid",
+  "env": {
+   "LEGION_CODEX_THREAD_FILE": "${ROOT}/codex/thread-5.json",
+   "CODEX_HOME": "${ROOT}/codex",
+   "LEGION_GENERATION": "5",
+   "DISPATCH_TOKEN_BROKER": "1",
+   "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+   "AGENT_SECRETS_URL": "https://broker.example",
+   "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+   "AGENT_SECRETS_KEY_DIR": "${ROOT}"
+  },
+  "files": [
+   {
+    "path": "codex/thread-5.json",
+    "text": "{\"threadId\": \"x\", \"transcriptPath\": \"/t.jsonl\"}",
+    "mode": "600"
+   },
+   {
+    "path": "codex/thread-5.json.role",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"claimToken\": \"c\"}",
+    "mode": "600"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex bridge marker or role receipt is missing or invalid"
+  }
+ },
+ {
+  "name": "pod-role-blank-claim",
+  "env": {
+   "LEGION_CODEX_THREAD_FILE": "${ROOT}/codex/thread-5.json",
+   "CODEX_HOME": "${ROOT}/codex",
+   "LEGION_GENERATION": "5",
+   "DISPATCH_TOKEN_BROKER": "1",
+   "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+   "AGENT_SECRETS_URL": "https://broker.example",
+   "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+   "AGENT_SECRETS_KEY_DIR": "${ROOT}"
+  },
+  "files": [
+   {
+    "path": "codex/thread-5.json",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"transcriptPath\": \"/t.jsonl\"}",
+    "mode": "600"
+   },
+   {
+    "path": "codex/thread-5.json.role",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"claimToken\": \"  \"}",
+    "mode": "600"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex bridge marker or role receipt is missing or invalid"
+  }
+ },
+ {
+  "name": "pod-marker-bad-json",
+  "env": {
+   "LEGION_CODEX_THREAD_FILE": "${ROOT}/codex/thread-5.json",
+   "CODEX_HOME": "${ROOT}/codex",
+   "LEGION_GENERATION": "5",
+   "DISPATCH_TOKEN_BROKER": "1",
+   "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+   "AGENT_SECRETS_URL": "https://broker.example",
+   "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+   "AGENT_SECRETS_KEY_DIR": "${ROOT}"
+  },
+  "files": [
+   {
+    "path": "codex/thread-5.json",
+    "text": "{x",
+    "mode": "600"
+   },
+   {
+    "path": "codex/thread-5.json.role",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"claimToken\": \"c\"}",
+    "mode": "600"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex bridge marker or role receipt is missing or invalid"
+  }
+ },
+ {
+  "name": "pod-marker-array",
+  "env": {
+   "LEGION_CODEX_THREAD_FILE": "${ROOT}/codex/thread-5.json",
+   "CODEX_HOME": "${ROOT}/codex",
+   "LEGION_GENERATION": "5",
+   "DISPATCH_TOKEN_BROKER": "1",
+   "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+   "AGENT_SECRETS_URL": "https://broker.example",
+   "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+   "AGENT_SECRETS_KEY_DIR": "${ROOT}"
+  },
+  "files": [
+   {
+    "path": "codex/thread-5.json",
+    "text": "[]",
+    "mode": "600"
+   },
+   {
+    "path": "codex/thread-5.json.role",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"claimToken\": \"c\"}",
+    "mode": "600"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex bridge marker or role receipt is missing or invalid"
+  }
+ },
+ {
+  "name": "pod-marker-symlink",
+  "env": {
+   "LEGION_CODEX_THREAD_FILE": "${ROOT}/codex/thread-5.json",
+   "CODEX_HOME": "${ROOT}/codex",
+   "LEGION_GENERATION": "5",
+   "DISPATCH_TOKEN_BROKER": "1",
+   "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+   "AGENT_SECRETS_URL": "https://broker.example",
+   "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+   "AGENT_SECRETS_KEY_DIR": "${ROOT}"
+  },
+  "files": [
+   {
+    "path": "codex/real.json",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"transcriptPath\": \"/t.jsonl\"}",
+    "mode": "600"
+   },
+   {
+    "path": "codex/thread-5.json",
+    "symlink": "${ROOT}/codex/real.json"
+   },
+   {
+    "path": "codex/thread-5.json.role",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"claimToken\": \"c\"}",
+    "mode": "600"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex bridge marker or role receipt is missing or invalid"
+  }
+ },
+ {
+  "name": "pod-marker-dir",
+  "env": {
+   "LEGION_CODEX_THREAD_FILE": "${ROOT}/codex/thread-5.json",
+   "CODEX_HOME": "${ROOT}/codex",
+   "LEGION_GENERATION": "5",
+   "DISPATCH_TOKEN_BROKER": "1",
+   "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+   "AGENT_SECRETS_URL": "https://broker.example",
+   "AGENT_SECRETS_MACHINE_TOKEN_FILE": "${ROOT}/k8s",
+   "AGENT_SECRETS_KEY_DIR": "${ROOT}"
+  },
+  "files": [
+   {
+    "path": "codex/thread-5.json",
+    "dir": true,
+    "mode": "600"
+   },
+   {
+    "path": "codex/thread-5.json.role",
+    "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"claimToken\": \"c\"}",
+    "mode": "600"
+   }
+  ],
+  "session": "01900000-0000-7000-b000-000000000001",
+  "want": {
+   "error": "the Codex bridge marker or role receipt is missing or invalid"
+  }
+ }
+]

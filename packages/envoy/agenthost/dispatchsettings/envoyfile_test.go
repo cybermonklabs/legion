@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -57,7 +58,7 @@ func writeTestFiles(t *testing.T, root string, files []testFile) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Chmod(full, os.FileMode(mode)); err != nil {
+			if err := syscall.Chmod(full, uint32(mode)); err != nil {
 				t.Fatal(err)
 			}
 		}
