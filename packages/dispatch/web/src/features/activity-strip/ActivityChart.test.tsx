@@ -195,14 +195,14 @@ test("a stopped agent that did not fail draws a dark stop bar", () => {
   expect(legendWords()).not.toContain("stopped, failed");
 });
 
-test("subagent rows share the card's cap, so a row at the cap fills its lane", () => {
+test("subagent rows share the card's cap and one bar scale, so equal counts draw equal bars", () => {
   show([subagents("few", 5, "kid"), subagents("most", 20, "kid"), subagents("big", 20, "big")]);
   const few = rowOf("few").querySelector('[data-chart-bar="count"]');
   const most = rowOf("most").querySelector('[data-chart-bar="count"]');
   const big = rowOf("big").querySelector('[data-chart-bar="count"]');
   expect(numberOf(few, "height") / numberOf(most, "height")).toBeCloseTo(0.25);
   expect(numberOf(most, "height")).toBe(16 - 1 - 7);
-  expect(numberOf(big, "height")).toBe(34 - 1 - 7);
+  expect(numberOf(big, "height")).toBe(16 - 1 - 7);
   expect(rowOf("few").querySelector("svg")?.getAttribute("height")).toBe("16");
   expect(rowOf("big").querySelector("svg")?.getAttribute("height")).toBe("34");
   expect(few?.querySelector("title")?.textContent).toBe("30 Dec 02:00: 5 subagents");

@@ -251,9 +251,14 @@ function agentLane(row: AgentRow, axis: ChartAxis, height: number): Lane {
   return { height, kinds, shapes };
 }
 
-function subagentLane(row: SubagentRow, axis: ChartAxis, height: number): Lane {
+function subagentLane(
+  row: SubagentRow,
+  axis: ChartAxis,
+  height: number,
+  scaleHeight: number
+): Lane {
   const base = height - 1;
-  const room = base - MARKS_TOP;
+  const room = scaleHeight - 1 - MARKS_TOP;
   const cap = Math.max(1, row.cap);
   const kinds: LegendKind[] = [];
   const shapes: ReactNode[] = [];
@@ -315,7 +320,7 @@ function laneOf(row: ChartRow, axis: ChartAxis, narrow: boolean): Lane {
     case "agent":
       return agentLane(row, axis, height);
     case "subagents":
-      return subagentLane(row, axis, height);
+      return subagentLane(row, axis, height, laneHeight({ ...row, size: "kid" }, narrow));
     case "marks":
       return markLane(row, axis, height);
   }

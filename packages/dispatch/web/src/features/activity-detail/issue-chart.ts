@@ -99,7 +99,7 @@ function subagentRow(
             .map(([name, count]) => `${name} ${count}`)
             .join(", "),
         },
-    size: "kid",
+    size: other ? "big" : "kid",
     state: subagentState(counts, now),
   };
 }
