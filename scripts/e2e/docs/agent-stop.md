@@ -37,6 +37,7 @@
 
   In the case `backlog` the person moves the issue back after the ten quiet minutes.
   Then each of the two tasks must get one new attempt with one start, and no second one in the two minutes after that.
+  No old attempt may be launched again.
 
   In the case `one-task` a comment asks the architect to cancel the task of the background job.
   The script counts from the last moment at which Dispatch still showed the task.
@@ -57,6 +58,7 @@
   In these cases a fault stands while the person moves the issue.
   The pass-through of `agent-staging.ts` must have the door `nats`, and it records two times: when the daemon first had the stop, in an event or in an answer of Dispatch, and when its first bytes reached the pod on a new connection.
   From the later of the two on, each file may get one more line, and within 10 seconds no process of the issue is left.
+  Where ten quiet minutes follow, Dispatch may hold no new launch at their end, as in `backlog`.
 
   | Case | What happens |
   |---|---|
@@ -74,9 +76,13 @@
 
   In `back-while-down` the script tells an old agent from a new one by its launch: its state directory and its generation.
   The old agents can have different generations, because an agent can start again before the case begins.
+  Two looks can miss a new agent that runs beside an old one for a second or two, so the script also compares the times in Dispatch: each old launch must have its end before a new attempt starts.
+  It prints how long after the move back the new attempts started, and sets no limit for it.
 
   The case `control` shows that the check of a stop can fail: the event is lost as in `event-lost`, and nothing follows, so the agents stay.
+  Dispatch also answers the daemon with 503 when it asks about the issue, because the daemon would otherwise find the stop by a read of its own.
   The check of a plain stop must then fail on the file of the job, and only then the case holds.
+  When the daemon had the stop after all, the case is UNKNOWN.
 
   In the case `late-stop` the event of the stop waits at the door while the person moves the issue back.
   The daemon finds the stop by itself, ends the old agents and starts new ones.
