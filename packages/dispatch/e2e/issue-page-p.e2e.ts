@@ -46,7 +46,7 @@ import {
   phase,
 } from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
-import { detailsRow, liveUpdateTakesTheParentLink } from "./issue-page-h";
+import { detailsRow, liveUpdateTakesTheParentLink, openWholeList } from "./issue-page-h";
 import { withIssuePage } from "./issue-page-option";
 import {
   actionsControl,
@@ -352,6 +352,12 @@ test("the header shows issue properties and opens its controls @phone", async ({
           `Details' Review draws no ${action} at ${width} px`
         ).toBeVisible();
       }
+      await openWholeList(
+        detailsGroup(page, "labels"),
+        detailsLabels(page),
+        TWENTY_LABELS.length,
+        `Labels at ${width} px`
+      );
       await expect(
         detailsLabels(page),
         `Details does not draw every label at ${width} px`

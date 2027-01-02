@@ -11,6 +11,7 @@ import { HANDOFF_BODIES_MAX_IDS, type LegionRole } from "@legion/contracts";
 
 import type { DispatchEvent, IssueAskThreadRow } from "../web/src/api/types";
 import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
+import { GROUP_LIST_PAGE } from "../web/src/features/issue-page/group-list-page";
 import { KEY_REPORTS } from "../web/src/features/issue-page/page-structure";
 import {
   ANSWER_LINES,
@@ -142,6 +143,7 @@ import {
   liveUpdateTakesTheParentLink,
   openAgentsFollowing,
   openFilesList,
+  openWholeList,
   pinsList,
   propertyGroupHeading,
 } from "./issue-page-h";
@@ -2882,7 +2884,10 @@ test("the panel lists an issue's people and its Legion agents, running or not", 
     }
 
     await assertPageFits(page);
+    const agents = await legion.getByRole("listitem").count();
+    await openWholeList(legion, legion.getByRole("listitem"), agents, "Legion agents at 1440 px");
     await page.setViewportSize({ height: page.viewportSize()?.height ?? 800, width: 390 });
+    await openWholeList(legion, legion.getByRole("listitem"), agents, "Legion agents at 390 px");
     await expect(agentRowName(oldReviewer)).toBeVisible();
     await assertPageFits(page);
 
@@ -2893,6 +2898,7 @@ test("the panel lists an issue's people and its Legion agents, running or not", 
     ).toBeVisible();
     await page.goBack();
     await page.mouse.move(0, 0);
+    await openWholeList(legion, legion.getByRole("listitem"), agents, "Legion agents after Back");
     await agentRowName(oldImplementer).getByRole("link").click();
     await expect(page).toHaveURL(`/agents/${oldImplementer}/live`);
     await expect(
@@ -4486,6 +4492,13 @@ test("t o after the history is read down by Show more leaves the focused Collabo
         "a load of /collaborators did not focus the Collaborators control"
       ).toBeFocused();
       const row = collaboratorsRow(page);
+      const agentsList = row.getByRole("region", { name: CONTROL_LABELS.collaborators_legion });
+      await openWholeList(
+        agentsList,
+        agentsList.getByRole("listitem"),
+        MANY_AGENTS,
+        `the Legion agents at ${size.width} px`
+      );
       await expect
         .poll(() => row.locator("[data-collaborator] [data-agent-name]").count(), {
           message: "the collaborators' list never drew the issue's Legion agents",
@@ -5906,9 +5919,10 @@ async function showEveryEntry(
   more: Locator,
   total: number,
   what: string,
-  focused: (index: number) => Promise<boolean> = (index) => focusInside(entries.nth(index))
+  focused: (index: number) => Promise<boolean> = (index) => focusInside(entries.nth(index)),
+  step = PAGE_SIZE
 ): Promise<void> {
-  for (let drawn = PAGE_SIZE; drawn < total; drawn += PAGE_SIZE) {
+  for (let drawn = step; drawn < total; drawn += step) {
     await expect(entries, `${what} drew another count than ${drawn}`).toHaveCount(drawn);
     await expect(more, `${what}'s Show more does not say ${total - drawn} are left`).toHaveText(
       showMoreName(total - drawn)
@@ -5916,7 +5930,7 @@ async function showEveryEntry(
     await more.click();
     await more.page().mouse.move(0, 0);
     await expect(entries, `${what}'s Show more did not draw the next entries`).toHaveCount(
-      Math.min(drawn + PAGE_SIZE, total)
+      Math.min(drawn + step, total)
     );
     await expect
       .poll(() => focused(drawn), `${what}'s Show more left the focus off the first entry it drew`)
@@ -5926,7 +5940,9 @@ async function showEveryEntry(
 }
 
 // SLOW(>=2s): an architecture model, 25 issues, 24 documents and 50 comments written, and one
-test("each list of Details shows 20 entries and a control for the next 20", async ({ browser }) => {
+test("each list of Details shows ten entries and a control for the next ten, and Referenced by 20", async ({
+  browser,
+}) => {
   test.setTimeout(180_000);
   await phase(browser, seedLongLists, async (page, seeded) => {
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
@@ -5934,12 +5950,16 @@ test("each list of Details shows 20 entries and a control for the next 20", asyn
 
     const blocks = detailsRow(page, PROPERTY_LABELS.blocks);
     const blocking = blocks.getByRole("link");
-    await expect(blocking, "Blocks drew 10 entries, not 20").toHaveCount(PAGE_SIZE);
+    await expect(blocking, "Blocks drew another count than ten at first").toHaveCount(
+      GROUP_LIST_PAGE
+    );
     await showEveryEntry(
       blocking,
       blocks.getByRole("button", { name: CONTROL_LABELS.show_more }),
       LONG_LIST,
-      "Blocks"
+      "Blocks",
+      undefined,
+      GROUP_LIST_PAGE
     );
 
     const components = detailsRow(page, PROPERTY_LABELS.components);
@@ -5952,7 +5972,9 @@ test("each list of Details shows 20 entries and a control for the next 20", asyn
       chips,
       components.getByRole("button", { name: CONTROL_LABELS.show_more }),
       LONG_LIST,
-      "Components"
+      "Components",
+      undefined,
+      GROUP_LIST_PAGE
     );
 
     await openFilesList(page);
@@ -5961,7 +5983,9 @@ test("each list of Details shows 20 entries and a control for the next 20", asyn
       documents,
       filesList(page).locator("xpath=..").getByRole("button", { name: CONTROL_LABELS.show_more }),
       LONG_LIST,
-      "Files and documents"
+      "Files and documents",
+      undefined,
+      GROUP_LIST_PAGE
     );
 
     await closeDetails(page);

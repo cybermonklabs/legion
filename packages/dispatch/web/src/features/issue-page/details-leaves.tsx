@@ -6,14 +6,13 @@ import { SHOW_MORE_WORDS } from "../../components/show-more-words";
 import { usePressAndFocus } from "../../hooks/usePressAndFocus";
 import { pageQuietText } from "../../theme/shell-classes";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
+import { GROUP_LIST_PAGE, PHONE_GROUP_LIST_PAGE } from "./group-list-page";
 import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 
 const LIST_PAGE = 20;
 
-export const GROUP_LIST_PAGE = 10;
-
-export const PHONE_GROUP_LIST_PAGE = 3;
+export { GROUP_LIST_PAGE, PHONE_GROUP_LIST_PAGE } from "./group-list-page";
 
 const ListPage = createContext(LIST_PAGE);
 

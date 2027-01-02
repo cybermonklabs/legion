@@ -2,12 +2,20 @@ import { expect, type Locator, type Page } from "@playwright/test";
 
 import type { Actor } from "../web/src/api/types";
 import {
+  GROUP_LIST_PAGE,
+  PHONE_GROUP_LIST_PAGE,
+} from "../web/src/features/issue-page/group-list-page";
+import {
   PROPERTY_GROUP_NAMES,
   type PropertyGroupName,
 } from "../web/src/features/issue-page/page-structure";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
-import { PAGE_SIZE } from "../web/src/features/issue-page/show-more-fixture";
+import {
+  PAGE_SIZE,
+  SHOW_MORE,
+  showMoreName,
+} from "../web/src/features/issue-page/show-more-fixture";
 import { setLiveSessions } from "./agents";
 import {
   claimIssue,
@@ -35,6 +43,31 @@ import { actionsControl, actionsMenu, issueHeader } from "./issue-page-p";
 import { onBody } from "./keyboard-issue";
 import { type LegionStateSeed, seedLegionState } from "./legion-state-seed";
 import { isLiveSocketUrl } from "./live-socket-watch";
+
+export async function openWholeList(
+  list: Locator,
+  entries: Locator,
+  total: number,
+  what: string
+): Promise<void> {
+  const phone = (list.page().viewportSize()?.width ?? 0) < 768;
+  const step = phone ? PHONE_GROUP_LIST_PAGE : GROUP_LIST_PAGE;
+  const more = list.getByRole("button", { name: SHOW_MORE });
+  let drawn = Math.min(step, total);
+  await expect(
+    entries,
+    `${what} did not draw ${drawn} of its ${total} entries at first`
+  ).toHaveCount(drawn);
+  while (drawn < total) {
+    await expect(more, `${what}'s Show more does not say ${total - drawn} are left`).toHaveText(
+      showMoreName(total - drawn)
+    );
+    await more.click();
+    drawn = Math.min(drawn + step, total);
+    await expect(entries, `${what}'s Show more did not draw the next entries`).toHaveCount(drawn);
+  }
+  await expect(more, `${what} draws Show more with every entry drawn`).toHaveCount(0);
+}
 
 export function marginSlot(page: Page): Locator {
   return page.getByTestId("issue-margin");

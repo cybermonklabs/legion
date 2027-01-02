@@ -73,6 +73,7 @@ import {
   ONE_PAST_PAGE,
   OTHER_LINK,
   openFilesList,
+  openWholeList,
   PINNED_FIRST_LINE,
   PLANNER,
   PLANNER_TITLE,
@@ -117,6 +118,8 @@ const ONE_GROUP_ROWS: Readonly<Record<(typeof PROPERTY_GROUPS)[number], readonly
   where: [
     PROPERTY_LABELS.advances,
     PROPERTY_LABELS.parent,
+    CONTROL_LABELS.children,
+    CONTROL_LABELS.whole_tree,
     PROPERTY_LABELS.due_date,
     PROPERTY_LABELS.tasks,
     PROPERTY_LABELS.blocked_by,
@@ -430,6 +433,12 @@ test("every property with a value is visible in Details at every width @phone", 
           `Details draws a ${label} row at ${width} px, which the head holds`
         ).toHaveCount(0);
       }
+      await openWholeList(
+        detailsRow(page, PROPERTY_LABELS.labels),
+        detailsRow(page, PROPERTY_LABELS.labels).locator('[data-list-part="labels"]'),
+        TWENTY_LABELS.length,
+        `Labels at ${width} px`
+      );
       const labels = detailsRow(page, PROPERTY_LABELS.labels).locator("[data-author-text]");
       await expect
         .poll(async () =>
@@ -914,6 +923,12 @@ test("each control in Details saves and reads back", async ({ browser }) => {
       .poll(async () => [...((await getIssue(one)).labels ?? [])].sort())
       .toEqual([...relabelled].sort());
     await reopen(one);
+    await openWholeList(
+      detailsRow(page, PROPERTY_LABELS.labels),
+      detailsRow(page, PROPERTY_LABELS.labels).locator('[data-list-part="labels"]'),
+      relabelled.length,
+      "Labels after the relabel"
+    );
     await expect
       .poll(async () =>
         (
