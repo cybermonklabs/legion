@@ -30,6 +30,7 @@ So once a read after a write that was not accepted has found one, the writer ask
 Once would not do: another process can take the session over between the question and the next write, and what it writes first refuses that write.
 Between that look and the write another process can still take the session; the copy's own number then decides.
 `Noted` hears of each request that ended at its limit and of each whole wait.
+It does not hear of a refusal, which is an answer: where the server refuses one copy again and again, the log names its session once, after `Config.RefusedLong`.
 
 A numbered refusal starts an exact read at the number NATS names.
 A lost answer, or a refusal with no number, reads the session's newest copy from the stream leader with `last_by_subj`.

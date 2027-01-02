@@ -476,15 +476,10 @@ func (c *core) markMoved(s *session, mark native.FanoutBehind, seq uint64) nativ
 			return mark
 		}
 	}
-	fits := func(list StoredList) bool { return list.Raw != nil && list.Entry.Change == mark.Change }
 	list, ok := s.listAt(seq)
-	ok = ok && fits(list)
-	switch raised := seq > mark.LogSeq; {
-	case ok:
-	case !raised:
+	ok = ok && list.Raw != nil && list.Entry.Change == mark.Change
+	if !ok && seq <= mark.LogSeq {
 		seq = max(seq, min(mark.LogSeq, mark.ListCountFrom))
-	case len(s.lists) > 0 && s.lists[0].Entry.WriteBefore != mark.ListWriteID && fits(s.lists[0]):
-		list, ok = s.lists[0], true
 	}
 	mark.LogSeq, mark.LogAt = seq, 0
 	switch {
