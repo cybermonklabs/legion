@@ -95,7 +95,7 @@ func (mixed mixedRuns) holdAndAttest(t *testing.T) {
 	}), http.StatusOK)
 }
 
-func runIDsInOrder(runs []model.StepRecord) []string {
+func runIDsInOrder(runs []apiissues.IssueRun) []string {
 	ids := make([]string, len(runs))
 	for index, run := range runs {
 		ids[index] = run.ID
@@ -103,8 +103,17 @@ func runIDsInOrder(runs []model.StepRecord) []string {
 	return ids
 }
 
-func sortedRunIDs(runs []model.StepRecord) []string {
+func sortedRunIDs(runs []apiissues.IssueRun) []string {
 	ids := runIDsInOrder(runs)
+	slices.Sort(ids)
+	return ids
+}
+
+func sortedStepIDs(steps []model.StepRecord) []string {
+	ids := make([]string, len(steps))
+	for index, step := range steps {
+		ids[index] = step.ID
+	}
 	slices.Sort(ids)
 	return ids
 }
@@ -192,6 +201,7 @@ func TestTheRunsOfAnIssueTellWhatTheReadsTheyReplaceTell(t *testing.T) {
 			run["rating"] != float64(4) || run["rating_reason"] != "The plan fit the work.") {
 			t.Errorf("the reported run is %s, want its handoff %s, its commit and its rating", apitest.AsJSON(t, run), reported.HandoffID)
 		}
+		delete(run, "summary")
 	}
 	byID := func(runs records) map[string]map[string]any {
 		held := make(map[string]map[string]any, len(runs))
@@ -329,7 +339,7 @@ func TestTheRunsOfAnIssueHoldARunWhoseLaunchOrPlanIsNotKnown(t *testing.T) {
 		}
 		for _, run := range read.Runs {
 			if run.ID == id {
-				return run
+				return run.StepRecord
 			}
 		}
 		return model.StepRecord{}
@@ -528,16 +538,23 @@ func requireRunsOfThen(t *testing.T, then, read []any, absent map[string][]strin
 	}
 }
 
+// TestTheReportOfARunIsTheHandoffThatItMade reads the report of each run in every read of an issue's runs, and the
+// report's text beside it in the one read of them that gives it, before the reports and after them. A limited member
+// gets the texts that the issue's workflow gives them.
 func TestTheReportOfARunIsTheHandoffThatItMade(t *testing.T) {
 	t.Parallel()
 	rig := newRunsRig(t, testserver.NewRouteTour(t))
 	_, cutNow := runsAndCutsOf(t, rig.RouteTour)
 	rig.SetPlan(t, apitest.GraphTask("handed"), map[string]any{"id": "silent", "role": "retro", "needs": []string{"handed"}})
 	team := uuid.NewString()
+	var unreported string
 	reported := func(task, body string) (run, handoff string) {
 		t.Helper()
 		run = rig.Take(t, task, team)
 		worker := rig.Worker(t, "issue-runs-"+task)
+		if unreported == "" {
+			unreported = cutNow()
+		}
 		return run, apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "report the run of "+task, rig.Submit(t, run, rig.Confirm(t, run, team, worker), worker,
 			report.Facts{Summary: "The summary of " + task, Commit: apitest.TaskWorkflowHead, Body: body}), http.StatusOK)).HandoffID
 	}
@@ -551,6 +568,43 @@ func TestTheReportOfARunIsTheHandoffThatItMade(t *testing.T) {
 		"started_at": apitest.At(0), "ended_at": apitest.At(25), "result": "passed", "report": filed})
 
 	key := rig.Issue.Key
+	testserver.SeedMember(t, rig.Database, *api.ServerDepsForTest(rig.Served), apitest.SightRestricted, "restricted", core.LegionProjectOfForTest(key))
+	summaries := map[string]any{handed: "The summary of handed", silent: "The summary of silent", recorded: nil}
+	for _, read := range []struct {
+		tail, login string
+		want        map[string]any
+	}{
+		{"", "alice", summaries},
+		{"", apitest.SightRestricted, summaries},
+		{cutNow(), "alice", summaries},
+		{unreported, "alice", map[string]any{handed: nil}},
+	} {
+		got := map[string]any{}
+		for _, item := range readAs[map[string]any](t, rig.Handler, "/api/v2/issues/"+key+"/runs"+read.tail, read.login)["runs"].([]any) {
+			run := item.(map[string]any)
+			summary, told := run["summary"]
+			if !told {
+				t.Errorf("the runs%s as %s give the run %v no summary, want a text or null", read.tail, read.login, run["id"])
+			}
+			got[run["id"].(string)] = summary
+		}
+		if !reflect.DeepEqual(got, read.want) {
+			t.Errorf("the runs%s as %s give the summaries %v, want %v", read.tail, read.login, got, read.want)
+		}
+	}
+
+	workflow := map[string]any{recorded: nil}
+	for _, attempt := range readAs[struct {
+		Attempts []report.TaskAttempt `json:"attempts"`
+	}](t, rig.Handler, "/api/v2/issues/"+key+"/workflow", apitest.SightRestricted).Attempts {
+		if attempt.Report != nil {
+			workflow[attempt.ID] = attempt.Report.Summary
+		}
+	}
+	if !reflect.DeepEqual(workflow, summaries) {
+		t.Errorf("the workflow gives a limited member the summaries %v, want those of the runs: %v", workflow, summaries)
+	}
+
 	want := map[string]any{handed: made, silent: nil, recorded: filed}
 	for path, member := range map[string]string{
 		"/api/v2/issues/" + key + "/runs":            "runs",
@@ -566,8 +620,12 @@ func TestTheReportOfARunIsTheHandoffThatItMade(t *testing.T) {
 			if !nested {
 				runs = []any{item}
 			}
-			for _, run := range runs {
-				got[run.(map[string]any)["id"].(string)] = run.(map[string]any)["report"]
+			for _, item := range runs {
+				run := item.(map[string]any)
+				got[run["id"].(string)] = run["report"]
+				if _, told := run["summary"]; told != (member == "runs") {
+					t.Errorf("GET %s gives a run a summary: %v, want one in the read of the runs alone", path, told)
+				}
 			}
 		}
 		if !reflect.DeepEqual(got, want) {
@@ -763,6 +821,9 @@ func TestARunThatAContinuedImportBroughtEndsAsItsReportSays(t *testing.T) {
 			t.Errorf("%s: the continued run has no end after its report", name)
 		}
 		want["ended_at"] = got["ended_at"]
+		if name == "the runs" {
+			want["summary"] = "Tested to the end"
+		}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: the continued run is %v after its report, want %v", name, got, want)
 		}
@@ -966,7 +1027,7 @@ func TestTheTakenRunsOfAnIssueAtAPastTimeNameWhatNoRecordGives(t *testing.T) {
 	apitest.SeedExec(t, rig.Database, "date the imported report after the cut, as a migration does",
 		`update workflow_run_reports set received_at = clock_timestamp() where issue_key = $1`, importing.Issue.Key)
 	requireRunsOfThen(t, then, runs(importing.Issue.Key, cut), map[string][]string{
-		run["id"].(string): {"agent", "end_commit", "pull_request", "rating", "rating_reason", "repo", "report", "result", "session", "start_commit", "type"},
+		run["id"].(string): {"agent", "end_commit", "pull_request", "rating", "rating_reason", "repo", "report", "result", "session", "start_commit", "summary", "type"},
 	})
 }
 
@@ -1048,7 +1109,7 @@ func TestTheRunsOfAnIssueHideTheRunsOfAHiddenProject(t *testing.T) {
 				if got := runIDsInOrder(read.Runs); !slices.Equal(got, reader.want) {
 					t.Errorf("GET %s answers the runs %v, want %v", path, got, reader.want)
 				}
-				if got, want := sortedRunIDs(read.Runs), sortedRunIDs(old.Items); !slices.Equal(got, want) {
+				if got, want := sortedRunIDs(read.Runs), sortedStepIDs(old.Items); !slices.Equal(got, want) {
 					t.Errorf("GET %s answers the runs %v, and the steps read %v", path, got, want)
 				}
 				for index, run := range read.Runs {
