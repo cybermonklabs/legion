@@ -3,13 +3,17 @@
 package access_test
 
 import (
+	"context"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -20,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func missingTokenCode(version string) apicode.Code {
@@ -291,5 +296,97 @@ func TestARepeatedTokenWriteGivesItsStoredAnswerOnlyWithinReach(t *testing.T) {
 			apitest.WantAccess(t, "the narrow token repeats the revoke", send(narrow.Token, http.MethodDelete, key, nil), http.StatusNotFound, missing)
 			apitest.RequireTaken(t, "the wide token repeats its revoke", send(wide.Token, http.MethodDelete, key, nil), http.StatusNoContent)
 		})
+	}
+}
+
+func tokenRows(t *testing.T, rig testserver.PersonalTokenRig) (rows string) {
+	t.Helper()
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(string_agg(held, E'\n' order by held), '') from (
+		select to_jsonb(agent_tokens)::text as held from agent_tokens
+		union all select to_jsonb(agent_read_tokens)::text from agent_read_tokens) tokens`).Scan(&rows); err != nil {
+		t.Fatalf("read the tokens: %v", err)
+	}
+	return rows
+}
+
+func mintFinalToken(t *testing.T, rig testserver.PersonalTokenRig, body map[string]any) apitest.AgentTokenResponse {
+	t.Helper()
+	made := rig.Send(t, http.MethodPost, "/api/v2/tokens", body, apitest.AccessFull)
+	apitest.RequireTaken(t, "make the token", made, http.StatusCreated)
+	return apitest.DecodeBody[apitest.AgentTokenResponse](t, made)
+}
+
+func TestATokensBodyTakesNoMemberThatItDoesNotDeclare(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPersonalTokenRig(t)
+	rig.Project(t, "OPEN")
+	held := mintFinalToken(t, rig, map[string]any{"name": "held", "scopes": []string{model.ScopePerson}})
+	before := tokenRows(t, rig)
+	if strings.Count(before, "\n") != 0 || !strings.Contains(before, held.ID) {
+		t.Fatalf("the tokens before = %s, want the one that was made", before)
+	}
+	for _, write := range []struct {
+		method, target string
+		body           map[string]any
+		narrow         string
+	}{
+		{http.MethodPost, "/api/v2/tokens", map[string]any{"name": "reader"}, model.ScopeRead},
+		{http.MethodPatch, "/api/v2/tokens/" + held.ID, map[string]any{"scopes": []string{model.ScopePerson, model.ScopeApprove}}, model.ScopePerson},
+	} {
+		for member, value := range map[string]any{
+			"Scopes": []string{write.narrow}, "Projects": []string{"OPEN"}, "Expires_at": time.Now().Add(time.Hour).UTC(),
+			"scope": []string{write.narrow}, "project": "OPEN",
+		} {
+			what := write.method + " with the member " + member
+			body := maps.Clone(write.body)
+			body[member] = value
+			answer := rig.Send(t, write.method, write.target, body, apitest.AccessFull)
+			apitest.WantAccess(t, what, answer, http.StatusBadRequest, apicode.InvalidInput)
+			if words := apitest.DecodeBody[struct{ Error string }](t, answer).Error; !regexp.MustCompile(`\b` + member + `\b`).MatchString(words) {
+				t.Errorf("%s: the refusal %q does not name the member", what, words)
+			}
+			if after := tokenRows(t, rig); after != before {
+				t.Errorf("%s left the tokens\n%s\nwant them as they were\n%s", what, after, before)
+				before = after
+			}
+		}
+	}
+}
+
+func TestARepeatedChangeOfATokenIsJudgedByWhatItsCallerSeesNow(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPersonalTokenRig(t)
+	rig.Project(t, "OPEN")
+	both := []string{model.ScopePerson, model.ScopeApprove}
+	caller := mintFinalToken(t, rig, map[string]any{"name": "the caller", "scopes": both, "projects": []string{"OPEN"}})
+	changed := mintFinalToken(t, rig, map[string]any{"name": "the changed one", "scopes": both, "projects": []string{"OPEN"}})
+	key := uuid.NewString()
+	change := func() *http.Request {
+		request := apitest.NewAgentRequest(t, http.MethodPatch, "/api/v2/tokens/"+changed.ID, map[string]any{"scopes": []string{model.ScopePerson}}, caller.Token)
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		return request
+	}
+	apitest.RequireTaken(t, "change the token under the key", <-apitest.StartResultRequest(rig.Handler, change()), http.StatusOK)
+
+	keys, err := rig.Database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = keys.Rollback(context.Background()) }()
+	if _, err := keys.Exec(t.Context(), `lock table request_keys in access exclusive mode`); err != nil {
+		t.Fatalf("hold the request keys: %v", err)
+	}
+	repeat := apitest.StartResultRequest(rig.Handler, change())
+	storetest.WaitForLockWaiters(t, keys, 1)
+	rig.MakePrivate(t, "OPEN")
+	if err := keys.Rollback(t.Context()); err != nil {
+		t.Fatalf("let the request keys go: %v", err)
+	}
+	answer := <-repeat
+	apitest.WantAccess(t, "repeat the change after the project turned private", answer, http.StatusNotFound, apicode.AgentTokenNotFound)
+	for _, hidden := range []string{changed.Name, "OPEN"} {
+		if strings.Contains(answer.Body.String(), hidden) {
+			t.Errorf("the repeat answered %s, which tells %q", answer.Body, hidden)
+		}
 	}
 }

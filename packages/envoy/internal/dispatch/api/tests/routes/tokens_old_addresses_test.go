@@ -127,6 +127,7 @@ type tokenCase struct {
 	want, again int
 	send        func(t *testing.T) (suffix string, body any)
 	misfit      string
+	undeclared  string
 }
 
 func (w tokenCallerWorld) hold(t *testing.T, method string, cases []tokenCase, varies ...string) {
@@ -137,20 +138,29 @@ func (w tokenCallerWorld) hold(t *testing.T, method string, cases []tokenCase, v
 			var answers [2][2]tokenAnswer
 			for at, address := range []string{oldTokensAddress, finalTokensAddress} {
 				suffix, body := c.send(t)
+				varies, want, again := varies, c.want, c.again
+				if sent, ok := body.(map[string]any); ok && sent["expires_at"] != nil {
+					varies = slices.DeleteFunc(slices.Clone(varies), func(name string) bool { return name == "expires_at" })
+				}
+				if c.undeclared != "" && address == finalTokensAddress {
+					want, again = http.StatusBadRequest, http.StatusBadRequest
+				}
 				send := callerfixture.CallerSend{Method: method, Target: address + suffix, Body: body,
 					Header: http.Header{contracts.IdempotencyKeyHeader: {uuid.NewString()}}}
 				answers[at] = [2]tokenAnswer{w.ask(t, kind, send, varies...), w.ask(t, kind, send, varies...)}
-				if kind.Id == "cookie" && (answers[at][0].status != c.want || answers[at][1].status != c.again) {
+				if kind.Id == "cookie" && (answers[at][0].status != want || answers[at][1].status != again) {
 					t.Errorf("%s: %s %s for its owner at a browser: %s\n\tand once more: %s\n\twant %d and then %d",
-						c.name, method, send.Target, answers[at][0], answers[at][1], c.want, c.again)
+						c.name, method, send.Target, answers[at][0], answers[at][1], want, again)
 				}
 			}
 			statuses[answers[1][0].status]++
+			undeclared := c.undeclared != "" && (answers[0][0].status < http.StatusBadRequest || answers[0][0].code == apicode.ProjectsRequired.Name())
 			for round, when := range []string{"", ", sent once more"} {
 				was, is := answers[0][round], answers[1][round]
-				if c.misfit != "" && was.status == http.StatusBadRequest && was.code != apicode.ProjectsRequired.Name() {
-					if is.status != http.StatusBadRequest || is.code != apicode.InvalidInput.Name() || !strings.Contains(is.fields, c.misfit) {
-						t.Errorf("%s, as %s%s: the final address answered %s, want 400 %s that names %s", c.name, kind.Id, when, is, apicode.InvalidInput.Name(), c.misfit)
+				if undeclared || c.misfit != "" && was.status == http.StatusBadRequest && was.code != apicode.ProjectsRequired.Name() {
+					named := c.misfit + c.undeclared
+					if is.status != http.StatusBadRequest || is.code != apicode.InvalidInput.Name() || !strings.Contains(is.fields, named) {
+						t.Errorf("%s, as %s%s: the final address answered %s, want 400 %s that names %s", c.name, kind.Id, when, is, apicode.InvalidInput.Name(), named)
 					}
 				} else if was.String() != is.String() {
 					t.Errorf("%s, as %s%s:\n\tthe old address answered %s\n\tthe final one answered %s", c.name, kind.Id, when, was, is)
@@ -193,7 +203,7 @@ func TestATokenIsMadeForEachCallerAsAtItsOldAddress(t *testing.T) {
 		{name: "a token that ended before it began", want: 400, again: 400, send: body(map[string]any{"name": "ended", "expires_at": "2020-01-01T00:00:00Z"}), misfit: "expires_at"},
 		{name: "a token that works for a year", want: 201, again: 409, send: body(map[string]any{"name": "year", "expires_at": now.Add(365 * 24 * time.Hour)})},
 		{name: "a token that works for 367 days", want: 400, again: 400, send: body(map[string]any{"name": "late", "expires_at": now.Add(367 * 24 * time.Hour)}), misfit: "expires_at"},
-		{name: "a token for a person it names", want: 201, again: 409, send: body(map[string]any{"name": "given", "owner": callerfixture.CallerOutsider})},
+		{name: "a token for a person it names", want: 201, again: 409, send: body(map[string]any{"name": "given", "owner": callerfixture.CallerOutsider}), undeclared: "owner"},
 		{name: "a body past the limit", want: 413, again: 413, send: body(map[string]any{"name": strings.Repeat("n", 2<<20)})},
 		{name: "a body without a name", want: 400, again: 400, send: body(map[string]any{"scopes": person}), misfit: "name"},
 		{name: "an empty name", want: 400, again: 400, send: body(map[string]any{"name": ""}), misfit: "name"},
@@ -250,7 +260,7 @@ func TestATokensScopesChangeForEachCallerAsAtItsOldAddress(t *testing.T) {
 		{name: "a change to read only", want: 400, again: 400, send: change("alice", both, map[string]any{"scopes": []string{model.ScopeRead}}), misfit: "scopes"},
 		{name: "a read-only token", want: 400, again: 400, send: change("alice", []string{model.ScopeRead}, map[string]any{"scopes": person}), misfit: "scopes"},
 		{name: "a body without the scopes", want: 400, again: 400, send: change("alice", both, map[string]any{}), misfit: "scopes"},
-		{name: "a field that no change takes", want: 200, again: 200, send: change("alice", both, map[string]any{"scopes": person, "name": "renamed"})},
+		{name: "a field that no change takes", want: 200, again: 200, send: change("alice", both, map[string]any{"scopes": person, "name": "renamed"}), undeclared: "name"},
 		{name: "scopes that are null", want: 400, again: 400, send: change("alice", both, map[string]any{"scopes": nil}), misfit: "scopes"},
 		{name: "a scope that nobody knows", want: 400, again: 400, send: change("alice", both, map[string]any{"scopes": []string{"everything"}}), misfit: "scopes"},
 	}, "id", "prefix", "created_at", "expires_at")

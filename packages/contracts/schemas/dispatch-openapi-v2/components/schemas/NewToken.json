@@ -1,4 +1,5 @@
 {
+  "additionalProperties": false,
   "properties": {
     "expires_at": {
       "description": "When the token stops working: after now, and at most 366 days after it. Without it, 90 days after now.",

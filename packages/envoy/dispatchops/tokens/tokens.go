@@ -24,7 +24,8 @@ var Create = routing.Declare(Operations, routing.Operation[CreateInput, CreateAn
 		Path:          "/tokens",
 		DefaultStatus: http.StatusCreated,
 		Description: "Make a personal token for the caller's person. This answer alone shows its secret, so no Idempotency-Key keeps it: " +
-			"a repeat under the key is 409 KEY_COMMITTED and makes no second token.",
+			"a repeat under the key is 409 KEY_COMMITTED and makes no second token. " +
+			"The body takes no member beside those it declares: any other is 400 INVALID_INPUT that names it, so a misspelt scopes or projects makes no token of more reach.",
 	},
 	Policy: routing.Policy{
 		Kind:              routing.KindCollection,
@@ -35,7 +36,7 @@ var Create = routing.Declare(Operations, routing.Operation[CreateInput, CreateAn
 		CreatesCredential: true,
 		AnswerHoldsSecret: true,
 		Refusals: []apicode.Refusal{
-			valueInvalid, scopeNotHeld, projectsMissing,
+			scopeNotHeld, projectsMissing,
 			{Condition: apicode.TokenProjectsInvalid, Code: apicode.TokenProjectsInput},
 		},
 	},
@@ -46,6 +47,7 @@ var Change = routing.Declare(Operations, routing.Operation[ChangeInput, Answer]{
 		Method: http.MethodPatch,
 		Path:   "/tokens/{id}",
 		Description: "Give one of the caller's own tokens another set of scopes. The token keeps its expires_at. " +
+			"The body takes no member beside scopes: any other is 400 INVALID_INPUT that names it, and the token stays as it is. " +
 			"An id that is no token is 404 AGENT_TOKEN_NOT_FOUND, and so is another person's token, and one that lists a project which the caller's credential does not see.",
 	},
 	Policy: routing.Policy{
@@ -57,14 +59,13 @@ var Change = routing.Declare(Operations, routing.Operation[ChangeInput, Answer]{
 		OwnerRules:        []ownerrule.Rule{ownerrule.ManagesPersonalTokens},
 		CreatesCredential: true,
 		Refusals: []apicode.Refusal{
-			valueInvalid, scopeNotHeld, projectsMissing,
+			scopeNotHeld, projectsMissing,
 			{Condition: apicode.AgentTokenMissing, Code: apicode.AgentTokenNotFound},
 		},
 	},
 })
 
 var (
-	valueInvalid    = apicode.Refusal{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput}
 	scopeNotHeld    = apicode.Refusal{Condition: apicode.TokenScopeNotHeld, Code: apicode.OAuthScopeRequired}
 	projectsMissing = apicode.Refusal{Condition: apicode.TokenProjectsMissing, Code: apicode.ProjectsRequired}
 )
@@ -85,6 +86,7 @@ type CreateAnswer struct{ Body CreatedToken }
 type Answer struct{ Body Token }
 
 type NewToken struct {
+	_         struct{}   `json:"-" additionalProperties:"false"`
 	Name      string     `json:"name" required:"true" minLength:"1" doc:"More than space alone. The space around it is not kept."`
 	Scopes    *[]string  `json:"scopes" enum:"person,approve,p0,settings,issue-create,read" doc:"What the token may do: of these, each that the caller's own credential holds, and read, which every caller may give. Without it, the token gets person and approve, as far as the caller holds them. approve needs person beside it. read makes a token that only reads, and stands alone or beside person."`
 	Projects  []string   `json:"projects" doc:"The projects that the token is held to, each one that the caller sees, and at most 16 different ones. A restricted member names one or more, and so does a caller whose own token lists projects, for a token that writes. A token that only reads lists none."`
@@ -92,6 +94,7 @@ type NewToken struct {
 }
 
 type TokenChange struct {
+	_      struct{}  `json:"-" additionalProperties:"false"`
 	Scopes *[]string `json:"scopes" required:"true" nullable:"false" enum:"person,approve,p0,settings,issue-create" doc:"The whole set that the token is to hold, of scopes that the caller's own credential holds. approve needs person beside it. A token that only reads keeps the scopes that it has, and no other token becomes one. A caller whose own token lists projects gives a token that lists none no scope that it does not hold already."`
 }
 

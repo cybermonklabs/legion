@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Make a personal token for the caller's person. This answer alone shows its secret, so no Idempotency-Key keeps it: a repeat under the key is 409 KEY_COMMITTED and makes no second token.",
+    "description": "Make a personal token for the caller's person. This answer alone shows its secret, so no Idempotency-Key keeps it: a repeat under the key is 409 KEY_COMMITTED and makes no second token. The body takes no member beside those it declares: any other is 400 INVALID_INPUT that names it, so a misspelt scopes or projects makes no token of more reach.",
     "operationId": "postApiV2Tokens",
     "parameters": [
       {

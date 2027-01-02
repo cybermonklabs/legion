@@ -186,7 +186,7 @@
     "x-write-scope": "session"
   },
   "patch": {
-    "description": "Give one of the caller's own tokens another set of scopes. The token keeps its expires_at. An id that is no token is 404 AGENT_TOKEN_NOT_FOUND, and so is another person's token, and one that lists a project which the caller's credential does not see.",
+    "description": "Give one of the caller's own tokens another set of scopes. The token keeps its expires_at. The body takes no member beside scopes: any other is 400 INVALID_INPUT that names it, and the token stays as it is. An id that is no token is 404 AGENT_TOKEN_NOT_FOUND, and so is another person's token, and one that lists a project which the caller's credential does not see.",
     "operationId": "patchApiV2TokensById",
     "parameters": [
       {

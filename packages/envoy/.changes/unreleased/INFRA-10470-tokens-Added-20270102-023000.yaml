@@ -2,10 +2,13 @@ kind: Added
 body: |-
   Dispatch makes a person's own token at `POST /api/v2/tokens` and sets its scopes at `PATCH /api/v2/tokens/{id}`.
   The addresses under `/api/v2/me/agent-tokens` stay, and the same callers may use both.
-  Two answers differ at the new addresses.
+  Three answers differ at the new addresses.
   A name, an expiry or a set of scopes that no token can have is `400 INVALID_INPUT`, and the words name the member, where the old addresses answer `AGENT_TOKEN_INPUT` or `TOKEN_SCOPES_INPUT`.
   So is any member of the body that is absent or does not fit its type.
-  A `PATCH` of a token that the caller may not see is `404` before its `Idempotency-Key` is read, so no answer tells that the key was used for that token.
+  The new addresses take no member that they do not declare: such a request is `400 INVALID_INPUT`, the words name the member, and no token is made or changed.
+  The old addresses read a declared member in any letter case and pass any other over, so there a body with `scope` in the place of `scopes` makes a token that may do more than was asked.
+  A `PATCH` of a token that the caller may not see is `404` before its `Idempotency-Key` is read, so what another credential of the same person sent under that key changes nothing in this answer.
+  Two general rules still can: in a named invocation a refusal lists the person's own earlier steps, and a `Dispatch-Going-Run` header that names no live run of the caller is judged before this, with a look at the key.
 time: 2027-01-02T02:30:00Z
 custom:
   Issue: INFRA-10470

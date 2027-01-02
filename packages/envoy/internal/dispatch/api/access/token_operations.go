@@ -18,10 +18,8 @@ func TokenOperations(server func() *core.Server) []routing.Binding {
 	return []routing.Binding{
 		routing.Bind(tokens.Create, handle.create, routing.Hooks{}),
 		routing.Bind(tokens.Change, handle.change, routing.Hooks{
-			AuthorizeRequestKey: handle.authorizeChange,
-			AuthorizeStoredSuccess: func(ctx context.Context, request *routing.Request, stored []byte) ([]byte, error) {
-				return stored, handle.authorizeChange(ctx, request)
-			},
+			AuthorizeRequestKey:    handle.authorizeChange,
+			AuthorizeStoredSuccess: handle.authorizeStoredChange,
 		}),
 	}
 }
@@ -33,7 +31,9 @@ func (h tokenHandlers) create(ctx context.Context, in *tokens.CreateInput) (*tok
 	if err != nil {
 		return nil, err
 	}
-	made, err := (&Server{Server: h.server()}).createAgentTokenFrom(ctx, person, createAgentTokenInput(in.Body))
+	made, err := (&Server{Server: h.server()}).createAgentTokenFrom(ctx, person, createAgentTokenInput{
+		Name: in.Body.Name, Scopes: in.Body.Scopes, Projects: in.Body.Projects, ExpiresAt: in.Body.ExpiresAt,
+	})
 	if err != nil {
 		return nil, memberRefusal(err)
 	}
@@ -50,7 +50,7 @@ func (h tokenHandlers) change(ctx context.Context, in *tokens.ChangeInput) (*tok
 	if err != nil {
 		return nil, err
 	}
-	changed, err := s.updateAgentTokenScopesFrom(ctx, in.ID, person, reach, updateAgentTokenScopesInput(in.Body), missing)
+	changed, err := s.updateAgentTokenScopesFrom(ctx, in.ID, person, reach, updateAgentTokenScopesInput{Scopes: in.Body.Scopes}, missing)
 	if err != nil {
 		return nil, memberRefusal(err)
 	}
@@ -65,6 +65,14 @@ func (h tokenHandlers) authorizeChange(ctx context.Context, request *routing.Req
 	id := request.PathValue("id")
 	_, err = (&Server{Server: h.server()}).heldAgentToken(ctx, id, person.ID, missingAgentTokenV2(id))
 	return err
+}
+
+func (h tokenHandlers) authorizeStoredChange(ctx context.Context, request *routing.Request, stored []byte) ([]byte, error) {
+	again, err := h.server().CallerAfterWait(ctx)
+	if err != nil && !errors.Is(err, core.ErrNoRequestViewer) {
+		return nil, err
+	}
+	return stored, h.authorizeChange(again, request)
 }
 
 func memberRefusal(err error) error {
