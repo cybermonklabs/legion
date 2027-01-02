@@ -81,7 +81,7 @@ func searchAtCutVersionRowsRead(t *testing.T, database *store.Store, role, ask s
 
 // TestASearchAtAPastTimeKeepsItsIndexesUnderTheRequestRole: alice comments the word on an issue of SEEN and on one of
 // HIDDEN before a cut, asks a question that holds it on SEEN's issue and rewords it 40 times, writes a document of SEEN
-// that holds it, and comments once more on SEEN after the cut. The question's and the document's windows are embedded.
+// that holds it, and comments once more on SEEN after the cut. The question's window is embedded.
 // A keyword search and a search by meaning at the cut each answer the same on the owner's pool and on the request pool,
 // for alice and for bob, with every project public and with HIDDEN private to alice: the keyword search finds the two
 // comments before the cut, the search by meaning finds the question, and once HIDDEN is private bob finds nothing of
@@ -112,9 +112,8 @@ func TestASearchAtAPastTimeKeepsItsIndexesUnderTheRequestRole(t *testing.T) {
 		apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/asks/"+ask,
 			map[string]any{"question": fmt.Sprintf("Does the %s plan hold after %d rewordings?", searchAtCutRoleWord, edit+1)}, "alice")
 	}
-	document := testserver.CreateProjectDocument(t, handler, "SEEN", "Seen plan", "# Seen plan\n\nThe "+searchAtCutRoleWord+" plan of the quarter.\n").ID
+	testserver.CreateProjectDocument(t, handler, "SEEN", "Seen plan", "# Seen plan\n\nThe "+searchAtCutRoleWord+" plan of the quarter.\n")
 	apitest.EmbedWindowsAs(t, database, embedder, "ask_part", "ask/"+ask, apitest.AngledVector(0.9, 2))
-	apitest.EmbedWindowsAs(t, database, embedder, "document_block", document, apitest.AngledVector(0.85, 3))
 	apitest.ProcessAllPending(t, database, embedder)
 	testserver.AwaitBackgroundWrites(t, served)
 	testserver.SafeHorizon(t, served)
