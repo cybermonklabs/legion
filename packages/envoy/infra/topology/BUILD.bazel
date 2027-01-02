@@ -223,7 +223,7 @@ go_control_run_test(
     size = "small",
     timeout = "short",
     env = _CALLOUTD_ENV | {"LEGION_GO_TARGET_ARG_COUNT": "1"},
-    filter = "TestTopologyApplyPrintsEachChange",
+    filter = "TestTopologyApplyPrintsEachChange/a_refused_setting_leaves_out_no_reader_of_the_log",
     library = ":topology",
     message = "the log's readers that apply makes beside a refused setting",
     patch = "faults/readers-wait-for-a-refused-setting.patch",

@@ -44,7 +44,7 @@ func (task taskLaunchSpec) usesRepositoryRole(role claim.Role) bool {
 
 func (task taskLaunchSpec) generatedRetro(role claim.Role) bool {
 	d := task.Definition
-	return role == claim.RoleRetro && d.Role == string(role) && d.ID == d.BlockID && strings.HasPrefix(d.ID, "generated/retro/")
+	return role == claim.RoleRetro && d.Role == string(role) && d.ID == d.BlockID && strings.HasPrefix(d.ID, claim.RetroTaskPrefix)
 }
 
 func retroWorktree(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, issue string, place report.Placement) runtime.TaskWorktree {
@@ -52,7 +52,7 @@ func retroWorktree(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Workflow
 	if !task.generatedRetro(taskRuntimeRole(attempt.Definition.Role)) || place.Repository == "" {
 		return runtime.TaskWorktree{}
 	}
-	_, sourceKey, _ := strings.Cut(strings.TrimPrefix(attempt.TaskKey, "generated/retro/"), "/")
+	_, sourceKey, _ := strings.Cut(strings.TrimPrefix(attempt.TaskKey, claim.RetroTaskPrefix), "/")
 	revision := place.Revision
 	for _, input := range attempt.Inputs {
 		if source, ok := taskAttemptOf(snapshot, input.Attempt); ok && source.TaskKey == sourceKey &&
@@ -116,6 +116,18 @@ func (e undefinedTaskRoleError) Error() string {
 	return fmt.Sprintf("task role %q is undefined for %s", e.role, e.issue)
 }
 
+// serveByCommand gives a role of the plan or the repository the program of the built-in role that it serves
+// as, where that role's agents get their tasks by command. Every other such role runs on Oh My Pi.
+func (s specs) serveByCommand(c supervise.Claim, serves claim.Role, resolved *claimRole) {
+	if resolved.source != stepplan.SourcePlan || serves == "" || s.backendFor == nil {
+		return
+	}
+	resolved.typeServes = serves
+	if backend := s.backendFor(serves); s.runsAgentProgram(c, backend) {
+		resolved.servesAs, resolved.def.Backend = serves, string(backend)
+	}
+}
+
 func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task taskLaunchSpec, repo ghrepo.Repository, branch string) (claimRole, error) {
 	var read planRoleReader
 	d := task.Definition
@@ -158,6 +170,15 @@ func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task task
 	if resolved.source == stepplan.SourceNone {
 		return claimRole{}, undefinedTaskRoleError{role: c.Role, issue: c.Issue}
 	}
+	serves := resolved.def.Type.ServesAs()
+	if task.generatedRetro(c.Role) {
+		// The skills of the implementer hold the one that a retro follows.
+		serves = claim.RoleImplementer
+	}
+	if task.Way != nil {
+		s.way = *task.Way
+	}
+	s.serveByCommand(c, serves, &resolved)
 	if task.Definition.Model != "" {
 		resolved.def.Model = task.Definition.Model
 	}
