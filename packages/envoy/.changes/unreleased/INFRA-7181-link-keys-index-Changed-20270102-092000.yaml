@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The reads of links that work out a document's, a question's or a comment's key keep their index once their routes read as the caller: an item's short ID, an item's outgoing links, the links and copied questions that a write adds, a short card's sources, and whether an event's comment was edited or deleted.
+time: 2027-01-02T09:20:00Z
+custom:
+  Issue: INFRA-7181
