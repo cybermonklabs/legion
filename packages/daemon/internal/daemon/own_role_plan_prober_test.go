@@ -106,7 +106,7 @@ func ownRoleStory(t *testing.T, run ownRoleRun) {
 	work.worker.endTurn()
 
 	if run.reason == "" {
-		ownRoleProberRuns(t, r, client, finished)
+		ownRoleProberRuns(t, r, client, finished, topic)
 		return
 	}
 	ownRoleProberRefused(t, r, client, finished, topic, reason)
@@ -114,7 +114,6 @@ func ownRoleStory(t *testing.T, run ownRoleRun) {
 }
 
 func ownRoleRequireSelected(t *testing.T, view dispatch.WorkflowSnapshot, artifact string, version int, model string, probers ...string) {
-	t.Helper()
 	if view.Plan == nil || view.Plan.ArtifactID == nil || *view.Plan.ArtifactID != artifact ||
 		view.Plan.Version == nil || *view.Plan.Version != version || len(view.Plan.Tasks) != 1+len(probers) {
 		t.Fatalf("Dispatch did not select version %d of %s with build and %v: %+v", version, artifact, probers, view.Plan)
@@ -204,11 +203,20 @@ func ownRoleLaunchProblems(r *tasksRig, view dispatch.WorkflowSnapshot, task, at
 	return problems
 }
 
-func ownRoleProberRuns(t *testing.T, r *tasksRig, client *dispatch.HTTPClient, finished report.Receipt) {
-	t.Helper()
-	check := takeAttestationTask(r, client, "check", ownRoleProber, finished.Commit, 0)
+func ownRoleProberRuns(t *testing.T, r *tasksRig, client *dispatch.HTTPClient, finished report.Receipt, topic string) {
+	testwait.Eventually(t, "the daemon to start or refuse the prober", func() bool {
+		return taskRoleRuntimeStarts(r, ownRoleProber) != 0 || len(ownRoleFailedLaunches(t, r, topic)) != 0
+	})
+	var check attestationTask
+	var attemptID string
+	if len(ownRoleFailedLaunches(t, r, topic)) == 0 {
+		check = takeAttestationTask(r, client, "check", ownRoleProber, finished.Commit, 0)
+		attemptID = check.start.Run
+	} else {
+		attemptID = typedPlanSlot(t, readTypedPlan(t, client, r.key), "check").Attempt
+	}
 	view := readTypedPlan(t, client, r.key)
-	if problems := ownRoleLaunchProblems(r, view, "check", check.start.Run, check.message, finished); len(problems) != 0 {
+	if problems := ownRoleLaunchProblems(r, view, "check", attemptID, check.message, finished); len(problems) != 0 {
 		t.Fatalf("the prober did not start after the implementer with the plan's prompt and model:\n%s", strings.Join(problems, "\n"))
 	}
 	attempt := attestationAttempt(t, view, check.start.Run)
@@ -243,7 +251,6 @@ func ownRoleFailedLaunches(t *testing.T, r *tasksRig, topic string) []record.Not
 }
 
 func ownRoleProberRefused(t *testing.T, r *tasksRig, client *dispatch.HTTPClient, finished report.Receipt, topic, reason string) {
-	t.Helper()
 	var notice record.Notice
 	testwait.Eventually(t, "the architect to receive the prober's failed launch", func() bool {
 		if starts := taskRoleRuntimeStarts(r, ownRoleProber); starts != 0 {
@@ -289,7 +296,6 @@ func ownRoleProberRefused(t *testing.T, r *tasksRig, client *dispatch.HTTPClient
 }
 
 func ownRoleLaterProberStarts(t *testing.T, r *tasksRig, client *dispatch.HTTPClient, artifact string, finished report.Receipt, topic string) {
-	t.Helper()
 	person := func(method, path string, body any) (int, []byte) {
 		t.Helper()
 		return r.dispatchRequest(method, path, body, "X-Dispatch-User", "step-records")
