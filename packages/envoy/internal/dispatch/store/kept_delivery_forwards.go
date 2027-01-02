@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -55,11 +56,14 @@ func ReadKeptDeliveryForward(ctx context.Context, tx pgx.Tx, kept KeptDeliveryCo
 	return session, true, nil
 }
 
-func LockKeptCopyAttempts(ctx context.Context, tx pgx.Tx, kept KeptDeliveryCopy) error {
-	_, err := LockRows(ctx, tx, `
+func TryLockKeptCopyAttempts(ctx context.Context, tx pgx.Tx, kept KeptDeliveryCopy) (bool, error) {
+	_, err := tx.Exec(ctx, `
 		select 1 from comment_deliveries
 		where comment_id = $1 and (target = 'role:' || $2 or left(target, 5) = 'role:'
 			and $2 = '`+keptDeliveryRoleDigestPrefix+`' || encode(sha256(convert_to(substr(target, 6), 'UTF8')), 'hex'))
-		order by attempt for update`, kept.PostID, kept.Role)
-	return err
+		order by attempt for update`+onlyTried, kept.PostID, kept.Role)
+	if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+		return false, nil
+	}
+	return err == nil, err
 }

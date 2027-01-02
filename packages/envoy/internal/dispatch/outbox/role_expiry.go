@@ -157,9 +157,12 @@ func (o *Outbox) pruneKeptDeliveryRecords(ctx context.Context, hold fence) (fail
 
 func deleteKeptDeliveryForwards(ctx context.Context, pool *store.Pool, holder uuid.UUID) (int64, error) {
 	rows, err := pool.Query(ctx, `
-		select envelope_id, role, post_kind, post_id::text from kept_delivery_forwards
-		where recorded_at < now() - make_interval(secs => $1)
-	`, store.KeptDeliveryExpiryRetention.Seconds())
+		select k.envelope_id, k.role, k.post_kind, k.post_id::text from kept_delivery_forwards k
+		where k.recorded_at < now() - make_interval(secs => $1)
+		  and not exists (select 1 from comment_deliveries d where `+store.KeptAttemptQueuedSQL+`)
+		  and exists (select 1 from duty_holds where name = $2 and holder = $3 and expires_at > now())
+		order by k.recorded_at
+	`, store.KeptDeliveryExpiryRetention.Seconds(), publisherHold, holder)
 	if err != nil {
 		return 0, err
 	}
@@ -178,11 +181,17 @@ func deleteKeptDeliveryForwards(ctx context.Context, pool *store.Pool, holder uu
 	return pruned, nil
 }
 
+var errKeptCopyBusy = errors.New("another transaction holds an attempt of the kept copy")
+
 func deleteKeptDeliveryForward(ctx context.Context, pool *store.Pool, holder uuid.UUID, kept store.KeptDeliveryCopy) (int64, error) {
 	var deleted int64
 	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		if err := store.LockKeptCopyAttempts(ctx, tx, kept); err != nil {
+		locked, err := store.TryLockKeptCopyAttempts(ctx, tx, kept)
+		if err != nil {
 			return err
+		}
+		if !locked {
+			return errKeptCopyBusy
 		}
 		tag, err := tx.Exec(ctx, `
 			delete from kept_delivery_forwards k
@@ -194,6 +203,9 @@ func deleteKeptDeliveryForward(ctx context.Context, pool *store.Pool, holder uui
 		deleted = tag.RowsAffected()
 		return err
 	})
+	if errors.Is(err, errKeptCopyBusy) {
+		return 0, nil
+	}
 	return deleted, err
 }
 

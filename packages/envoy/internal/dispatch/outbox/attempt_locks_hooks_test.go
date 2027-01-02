@@ -192,23 +192,40 @@ func TestTheForwardOfAKeptCopyWaitsForTheRelayThatRecordsTheCopy(t *testing.T) {
 	}
 }
 
-func TestThePruneOfAKeptCopysForwardWaitsForTheRelayThatRecordsTheCopy(t *testing.T) {
-	const role, envelope, session = "kept-copy-pruned-beside-a-relay", "pruned-beside-the-relay", "ses_pruned_beside_a_relay"
+func TestThePruneOfKeptCopysForwardsPassesOverACopyWhoseAttemptARelayHolds(t *testing.T) {
+	const heldRole, heldEnvelope, freeRole, freeEnvelope, session = "kept-copy-held-by-a-relay", "held-by-the-relay", "kept-copy-free-to-prune", "free-to-prune", "ses_pruned_beside_a_relay"
 	ctx := testwait.Context(t)
 	rig := newRoleRig(t)
 	seedIssue(t, rig.database, "T-1", nil)
-	post := seedRolePost(t, rig.database, listenerwire.DispatchPostComment, role)
 	pending := roleAttempt{attempt: 1, delivery: "aside", session: sqlNull, envelope: sqlNull, state: model.DeliveryStatePending, failure: sqlNull, expiryEnvelope: sqlNull}
-	seedRoleAttempts(t, rig.database, post, role, pending)
+	held := seedRolePost(t, rig.database, listenerwire.DispatchPostComment, heldRole)
+	seedRoleAttempts(t, rig.database, held, heldRole, pending)
+	free := seedRolePost(t, rig.database, listenerwire.DispatchPostComment, freeRole)
+	seedRoleAttempts(t, rig.database, free, freeRole, pending)
 	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
-	if _, err := rig.database.Pool.Exec(ctx, `
-		insert into kept_delivery_forwards (envelope_id, role, post_kind, post_id, session_id, recorded_at)
-		values ($1, $2, $3, $4, $5, now() - make_interval(secs => $6))`,
-		envelope, role, post.Kind, post.ID, session, 2*store.KeptDeliveryExpiryRetention.Seconds()); err != nil {
-		t.Fatalf("record the forward of the copy past its retention: %v", err)
+	for _, forward := range []struct {
+		envelope, role string
+		post           listenerwire.DispatchPost
+		retentions     float64
+	}{{heldEnvelope, heldRole, held, 3}, {freeEnvelope, freeRole, free, 2}} {
+		if _, err := rig.database.Pool.Exec(ctx, `
+			insert into kept_delivery_forwards (envelope_id, role, post_kind, post_id, session_id, recorded_at)
+			values ($1, $2, $3, $4, $5, now() - make_interval(secs => $6))`,
+			forward.envelope, forward.role, forward.post.Kind, forward.post.ID, session, forward.retentions*store.KeptDeliveryExpiryRetention.Seconds()); err != nil {
+			t.Fatalf("record the forward of %s past its retention: %v", forward.role, err)
+		}
+	}
+	standing := func() []string {
+		t.Helper()
+		var envelopes []string
+		if err := rig.database.Pool.QueryRow(ctx, `
+			select coalesce(array_agg(envelope_id order by envelope_id), '{}') from kept_delivery_forwards`).Scan(&envelopes); err != nil {
+			t.Fatal(err)
+		}
+		return envelopes
 	}
 	relay := beginBeside(t, rig.database)
-	if _, err := relay.Exec(ctx, `update comment_deliveries set state = 'queued', envelope_id = $2 where comment_id = $1`, post.ID, envelope); err != nil {
+	if _, err := relay.Exec(ctx, `update comment_deliveries set state = 'queued', envelope_id = $2 where comment_id = $1`, held.ID, heldEnvelope); err != nil {
 		t.Fatalf("record the kept copy on its attempt: %v", err)
 	}
 	var deleted int64
@@ -218,25 +235,32 @@ func TestThePruneOfAKeptCopysForwardWaitsForTheRelayThatRecordsTheCopy(t *testin
 		deleted, err = deleteKeptDeliveryForwards(ctx, rig.database.Pool, outbox.instance)
 		pruned <- err
 	}()
-	testwait.UntilBeforeAnswer(t, "the prune to wait for the held attempt", "the prune", pruned, func() (int, bool) {
+	if waited := testwait.Until(t, "the prune to answer or to wait for the held attempt", func() (bool, bool) {
+		if len(pruned) > 0 {
+			return false, true
+		}
 		waiting, err := storetest.LockWaiters(ctx, relay)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return waiting, waiting == 1
-	})
+		return waiting > 0, waiting > 0
+	}); waited {
+		t.Fatal("the prune waited for the attempt that the relay holds")
+	}
+	if err := testwait.Receive(t, "the prune", pruned); err != nil {
+		t.Fatalf("the prune beside the relay: %v", err)
+	}
+	if got, want := standing(), []string{heldEnvelope}; deleted != 1 || !slices.Equal(got, want) {
+		t.Errorf("the prune beside the relay deleted %d forwards and left %v, want 1 and %v", deleted, got, want)
+	}
 	if err := relay.Commit(ctx); err != nil {
 		t.Fatalf("commit the kept copy: %v", err)
 	}
-	if err := testwait.Receive(t, "the prune", pruned); err != nil {
-		t.Fatalf("the prune of the forward: %v", err)
+	after, err := deleteKeptDeliveryForwards(ctx, rig.database.Pool, outbox.instance)
+	if err != nil {
+		t.Fatalf("the prune after the relay: %v", err)
 	}
-	var stands bool
-	if err := rig.database.Pool.QueryRow(ctx, `
-		select exists (select 1 from kept_delivery_forwards where envelope_id = $1 and post_id = $2)`, envelope, post.ID).Scan(&stands); err != nil {
-		t.Fatal(err)
-	}
-	if deleted != 0 || !stands {
-		t.Errorf("the prune deleted %d forwards, and the forward of the queued copy stands: %v; want 0 and true", deleted, stands)
+	if got, want := standing(), []string{heldEnvelope}; after != 0 || !slices.Equal(got, want) {
+		t.Errorf("the prune after the relay deleted %d forwards and left %v, want 0 and %v: the held copy's attempt is queued", after, got, want)
 	}
 }

@@ -2341,7 +2341,7 @@ The post comes before the attempt because a Stop of a session locks its posts fi
 - The rule is for the statements of the Go code.
   A trigger of the database that writes either table does not lock the attempt: `comments_row_security_propagate`, for one, passes a post's keys on to its notices behind the lock of the post alone.
 
-- `PruneKeptDeliveryExpiries` takes no lock of an attempt: it deletes only notices that no attempt can need any more.
+- `PruneKeptDeliveryExpiries` takes no lock of an attempt: it deletes only notices that no attempt can need any more. A row of `kept_delivery_forwards` is written behind the locks of its role's attempts (`RecordKeptDeliveryForward`, `LockRoleAttempts`), and the outbox's prune deletes each such row in a transaction of its own behind the locks of its copy's attempts, which it only tries (`TryLockKeptCopyAttempts`): it passes over a copy whose attempt another transaction holds, and its delete reads again whether an attempt of the copy is queued.
 
 ## Event delivery state
 
