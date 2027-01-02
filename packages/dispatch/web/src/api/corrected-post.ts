@@ -1,5 +1,4 @@
 import type {
-  Artifact,
   ArtifactVersionBlob,
   ArtifactVersionContent,
   AskThread,
@@ -58,7 +57,6 @@ import {
   renamedVersionInIssue,
   renamedVersionInPages,
   renamedVersionRead,
-  withRenamedVersion,
 } from "./corrected-post-marks";
 import { correctedPostAddresses, rowsOf } from "./event-refresh";
 import type { ReferenceTargetsAnswer } from "./queries";
@@ -76,10 +74,9 @@ const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
   agents: (answer, post, queryKey) =>
     queryKey[2] === "comments" ? markedAgentRows(answer, post) : undefined,
   artifact: (answer, post, queryKey) => {
-    if (queryKey.length === 2) {
-      return withRenamedVersion(answer as Artifact, post);
-    }
     switch (queryKey[2]) {
+      case undefined:
+        return undefined;
       case "comments":
         return markedComments(answer, post);
       case "asks":

@@ -1,10 +1,12 @@
 import { itemFromSearch } from "@legion/contracts/dispatch-href";
 import { queryOptions, useQuery } from "@tanstack/react-query";
+import { useMemo } from "react";
 import { useLocation } from "react-router-dom";
 
 import { ApiError, api, isArtifactDeleted } from "../../api/client";
 import { artifactAtAddress } from "../../api/issue-cache";
 import { artifactQueryOptions, issueQuery, userStateQuery } from "../../api/queries";
+import { useDocumentVersions } from "../document/useDocumentVersions";
 import { type IssueRoute, isPrimaryDocumentArtifactRoute } from "../refs/page-routes";
 import { firstHighlightTerm } from "../search/search-model";
 import { issueDocuments } from "./issue-documents";
@@ -33,19 +35,24 @@ export function useIssueDetail(route: IssueRoute) {
     artifactRoute !== undefined &&
     issue.data?.artifact_count !== undefined &&
     !isPrimaryDocumentArtifactRoute(artifactRoute, listed);
-  const artifact = useQuery({
+  const row = useQuery({
     ...(byId === undefined ? artifactAtSlugQuery(route.key, slug) : artifactQueryOptions(byId)),
     enabled: readArtifact,
   });
-  const artifactRead = readArtifact && artifact.data === undefined ? artifact : undefined;
+  const readRow = readArtifact ? row.data : undefined;
+  const { afterOptions, onScrollEnd, unread, versions } = useDocumentVersions(
+    readRow,
+    artifactRoute?.version
+  );
+  const artifact = useMemo(() => readRow && { ...readRow, versions }, [readRow, versions]);
+  const artifactRead = readArtifact && row.data === undefined ? row : unread;
   const artifactMissing =
     readArtifact &&
-    ((artifact.error instanceof ApiError && artifact.error.status === 404) ||
-      isArtifactDeleted(artifact.error));
+    ((row.error instanceof ApiError && row.error.status === 404) || isArtifactDeleted(row.error));
   const { activeTab, drawn, isPrimaryArtifactRoute } = issueDocuments(
     route,
     issue.data,
-    (readArtifact && !artifactMissing ? artifact.data : undefined) ?? listed
+    (artifactMissing ? undefined : artifact) ?? listed
   );
   const conversationFocusItemId =
     route.kind === "ask" || route.kind === "comment" || route.kind === "message"
@@ -67,6 +74,7 @@ export function useIssueDetail(route: IssueRoute) {
     isPrimaryArtifactRoute,
     highlightTerm,
     issue,
+    olderVersions: readRow && { afterOptions, count: readRow.version_count, onScrollEnd },
     state,
   };
 }

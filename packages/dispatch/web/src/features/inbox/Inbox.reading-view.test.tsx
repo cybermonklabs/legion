@@ -4,6 +4,7 @@ import type { QueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps the motion hold's bare pointermove over the hidden list and its pointerleave, which user-event has no form for: its hover sends a fixed mouse sequence to a row, which the list's hand would hold.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { documentRow } from "../../__tests__/document-rows";
 import { disarm } from "../../__tests__/armed-press";
 import { backdropOf } from "../../__tests__/dialog-backdrop";
 import { jump, onFakeClock } from "../../__tests__/fake-clock";
@@ -585,7 +586,7 @@ test.each([PHONE_LAYOUT_WIDTH, 1280])(
     const getInbox = spyOn(api, "getInbox").mockResolvedValue([only]);
     const getAsk = mockAskReads([only]);
     const getIssue = mockIssueReads();
-    const getArtifactWithVersions = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
+    const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(documentRow({
       approval: { carries_version: null, latest_version: 4, state: "awaiting" },
       created_at: only.created_at,
       created_by: { id: "alice", kind: "user" },
@@ -599,7 +600,7 @@ test.each([PHONE_LAYOUT_WIDTH, 1280])(
       session_id: null,
       slug: "spec",
       versions: [],
-    });
+    }));
     const getVersion = answerVersionReads();
     const written = Promise.withResolvers<InboxRow>();
     const answerAsk = answerAskAnswers().mockReturnValue(written.promise);
@@ -658,7 +659,7 @@ test.each([PHONE_LAYOUT_WIDTH, 1280])(
       unmount();
       viewport.restore();
       answerAsk.mockRestore();
-      getArtifactWithVersions.mockRestore();
+      getArtifact.mockRestore();
       getVersion.mockRestore();
       getAsk.mockRestore();
       getInbox.mockRestore();
@@ -3770,7 +3771,7 @@ describe.each([...NEXT_HOLDS])("two columns, the next item holding %s", (holds) 
         const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
         const getAsk = mockAskReads([first, second]);
         const getIssue = mockIssueReads();
-        const getArtifactWithVersions = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
+        const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(documentRow({
           approval: { carries_version: null, latest_version: 4, state: "awaiting" },
           created_at: first.created_at,
           created_by: { id: "alice", kind: "user" },
@@ -3784,7 +3785,7 @@ describe.each([...NEXT_HOLDS])("two columns, the next item holding %s", (holds) 
           session_id: null,
           slug: "spec",
           versions: [],
-        });
+        }));
         const getVersion = answerVersionReads();
         const answerAsk = answerAskAnswers().mockImplementation(async (id, input) => {
           const asked = id === first.id ? first : second;
@@ -3861,7 +3862,7 @@ describe.each([...NEXT_HOLDS])("two columns, the next item holding %s", (holds) 
           setAnswerPick(second.id, { held: false, other: false, selected: [] });
           setAnswerDraft(second.id, "");
           answerAsk.mockRestore();
-          getArtifactWithVersions.mockRestore();
+          getArtifact.mockRestore();
           getVersion.mockRestore();
           getAsk.mockRestore();
           getInbox.mockRestore();

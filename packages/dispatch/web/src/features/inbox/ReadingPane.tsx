@@ -1,4 +1,5 @@
-import type { Artifact, ArtifactReview, AskApproval, AskRead, InboxRow } from "@legion/contracts";
+import type { ArtifactReview, AskApproval, AskRead, InboxRow } from "@legion/contracts";
+import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import { Button } from "@legion/design/ui";
 import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -17,7 +18,6 @@ import {
   type ComparedRead,
   comparedTexts,
   isText,
-  versionsNewestFirst,
 } from "../../api/artifact-version";
 import { errorWorthRetry, isReadRefusal } from "../../api/client";
 import { artifactQueryOptions, artifactReviewsQuery, whoAmIQuery } from "../../api/queries";
@@ -113,7 +113,7 @@ function ApprovalFoot({
   versionHeld,
   ...press
 }: ApprovalFootPress & {
-  artifact: Artifact | undefined;
+  artifact: ArtifactV2 | undefined;
   ask: InboxRow;
   onAnswered: AskAnswered;
 }): ReactNode {
@@ -308,7 +308,7 @@ function documentToOpen(documents: readonly RequestDocument[], lead: string): st
 }
 
 interface ShownDocument {
-  readonly artifact: Artifact;
+  readonly artifact: ArtifactV2;
   readonly version: number;
 }
 
@@ -332,7 +332,7 @@ function latestApproval(reviews: readonly ArtifactReview[]): MarkedAgainst | und
 function useApprovedMark(
   approval: AskApproval,
   artifactId: string,
-  artifact: Artifact | undefined,
+  artifact: ArtifactV2 | undefined,
   enabled: boolean
 ): ApprovedMark {
   const lead = artifactId === approval.artifact_id;
@@ -408,8 +408,7 @@ function ApprovalBody({
   const settled = useSettledOnDocument(pickedId) && askedHere !== undefined;
   const pickedQuery = useQuery({ ...artifactQueryOptions(pickedId), enabled: settled });
   const picked = pickedQuery.data;
-  const latestVersion =
-    picked === undefined ? undefined : versionsNewestFirst(picked.versions)[0]?.number;
+  const latestVersion = picked?.latest_version ?? undefined;
   const pickedVersion =
     askedHere?.version ??
     (picked === undefined ? undefined : (namedVersion(documents, pickedId) ?? latestVersion));
@@ -458,8 +457,6 @@ function ApprovalBody({
   const shownId = shown?.artifact.id ?? pickedId;
   const shownArtifact = shown?.artifact;
   const shownVersion = shown?.version;
-  const shownVersions =
-    shownArtifact === undefined ? [] : versionsNewestFirst(shownArtifact.versions);
   const shownMark = useApprovedMark(approval, shownId, shownArtifact, reads);
   const approvedVersion = shownMark.read === "settled" ? shownMark.approved?.version : undefined;
   const baselineQuery = useQuery(versionRead(shownId, approvedVersion, reads));
@@ -469,9 +466,8 @@ function ApprovalBody({
     baselineText === undefined
       ? undefined
       : { markdown: baselineText.markdown, tree: baselineText.markdown_tree };
-  const leadVersion =
-    artifact === undefined ? undefined : versionsNewestFirst(artifact.versions)[0]?.number;
-  const failed = artifact === undefined ? artifactQuery.isError : leadVersion === undefined;
+  const failed =
+    artifact === undefined ? artifactQuery.isError : artifact.latest_version === null;
   const versionQuery = useQuery(versionRead(shownId, shownVersion, reads));
   const issueKey = shownArtifact?.issue_key ?? null;
   const readsAsks =
@@ -593,8 +589,9 @@ function ApprovalBody({
                 shown={shownId}
                 shownVersion={shown?.version}
               />
-              {shown === undefined ? null : (
+              {shown === undefined || shown.artifact.latest_version === null ? null : (
                 <VersionControl
+                  latest={shown.artifact.latest_version}
                   named={namedVersion(documents, shown.artifact.id)}
                   onPick={(version) =>
                     setAsked({
@@ -607,7 +604,6 @@ function ApprovalBody({
                     })
                   }
                   shown={shown.version}
-                  versions={shownVersions}
                 />
               )}
               {pickFailed ? (

@@ -20,6 +20,7 @@ import {
 } from "./api";
 import { openBoardPages } from "./board-seed";
 import { row } from "./dismissed-view";
+import { readsDocument } from "./document-reads";
 import { listOf, listTrigger, pickFromList } from "./filters";
 import { handOnPerson } from "./hand-on";
 import {
@@ -492,10 +493,9 @@ for (const verdict of ["Approve", "Request changes"] as const) {
 }
 
 function approvedRead(page: Page, artifactId: string): Promise<unknown> {
-  const pathname = `/api/v1/artifacts/${artifactId}`;
   return page.waitForResponse(async (response) => {
     if (response.request().method() !== "GET") return false;
-    if (new URL(response.url()).pathname !== pathname) return false;
+    if (!readsDocument(new URL(response.url()), artifactId)) return false;
     const body: { approval?: { state?: string } } | null = await response.json().catch(() => null);
     return body?.approval?.state === "approved";
   });

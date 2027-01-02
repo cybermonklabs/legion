@@ -2936,7 +2936,6 @@ test("API client reaches every remaining documented endpoint", async () => {
     keyed("upload-1")
   );
   await api.getArtifact("artifact-1");
-  await api.getArtifactWithVersions("artifact-1");
   await api.getArtifactText("artifact-1");
   await api.getArtifactVersion("artifact-1", 3);
   await api.getArtifactVersionBytes("artifact-1", 3);
@@ -2996,7 +2995,6 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["POST", "/api/v2/agents/planner-session/interrupts"],
     ["POST", "/api/v1/issues/CORE-1/artifacts"],
     ["GET", "/api/v2/artifacts/artifact-1"],
-    ["GET", "/api/v1/artifacts/artifact-1"],
     ["GET", "/api/v2/artifacts/artifact-1?include=text"],
     ["GET", "/api/v2/artifacts/artifact-1?include=text&version=3"],
     ["GET", "/api/v2/artifacts/artifact-1/versions/3"],

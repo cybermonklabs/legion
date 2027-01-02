@@ -373,6 +373,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     isPrimaryArtifactRoute,
     highlightTerm,
     issue,
+    olderVersions,
     state,
   } = useIssueDetail(route);
   const { hash, search } = useLocation();
@@ -933,6 +934,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         isPrimaryArtifactRoute={isPrimaryArtifactRoute}
         listSearch={keptConversationSwitch(search)}
         mounted={activatedTabs.artifacts}
+        olderVersions={olderVersions}
         onShowDiffChange={setArtifactShowDiff}
         route={route}
         showDiff={artifactShowDiff}

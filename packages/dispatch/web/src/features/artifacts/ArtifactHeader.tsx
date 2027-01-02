@@ -137,7 +137,7 @@ export function ArtifactHeader({
   const [versionsOpen, setVersionsOpen] = useState(false);
   const { afterOptions, onScrollEnd, ...listed } = useVersionPages(
     artifact.id,
-    comparison === undefined ? toolbar?.versionCount : undefined,
+    comparison === undefined ? (toolbar?.versionCount ?? artifact.version_count) : undefined,
     seed,
     versionsOpen
   );

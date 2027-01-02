@@ -12,6 +12,7 @@ import { ArtifactDetails } from "./ArtifactDetails";
 import { ArtifactBlobView, ArtifactHeader } from "./ArtifactHeader";
 import { ArtifactsTab } from "./ArtifactsTab";
 import { DeletedDocumentRoute } from "./DeletedDocument";
+import type { OlderVersions } from "./useVersionPages";
 
 export function ArtifactRoutePanel({
   active,
@@ -25,6 +26,7 @@ export function ArtifactRoutePanel({
   isPrimaryArtifactRoute,
   listSearch,
   mounted,
+  olderVersions,
   onShowDiffChange,
   route,
   showDiff,
@@ -43,6 +45,7 @@ export function ArtifactRoutePanel({
   isPrimaryArtifactRoute: boolean;
   listSearch: string;
   mounted: boolean;
+  olderVersions: OlderVersions | undefined;
   onShowDiffChange(next: boolean): void;
   route: DispatchRoute;
   showDiff: boolean;
@@ -111,7 +114,7 @@ export function ArtifactRoutePanel({
                   />
                 )}
               </ArtifactHeader>
-              <ArtifactDetails artifact={artifact} />
+              <ArtifactDetails artifact={artifact} older={olderVersions} />
             </div>
           )
         ) : null

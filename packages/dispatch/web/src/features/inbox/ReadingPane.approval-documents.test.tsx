@@ -20,7 +20,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { disarm } from "../../__tests__/armed-press";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { fileVersion } from "../../__tests__/document-rows";
+import { documentRow, fileVersion } from "../../__tests__/document-rows";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressWithoutConnection } from "../../__tests__/held-press";
@@ -58,7 +58,7 @@ beforeAll(async () => {
 installInboxApiMocks();
 installInboxIssueAskReads("CORE-1");
 
-let getArtifactWithVersions: Mock<typeof api.getArtifactWithVersions>;
+let getArtifact: Mock<typeof api.getArtifact>;
 let getArtifactVersion: Mock<typeof api.getArtifactVersion>;
 let getArtifactText: Mock<typeof api.getArtifactText>;
 let getArtifactTextWithBlocks: Mock<typeof api.getArtifactTextWithBlocks>;
@@ -181,9 +181,7 @@ beforeEach(() => {
   listArtifactReviews = spyOn(api, "listArtifactReviews").mockImplementation(async (id: string) => [
     ...(reviews[id] ?? []),
   ]);
-  getArtifactWithVersions = spyOn(api, "getArtifactWithVersions").mockImplementation(
-    async (id: string) => serveDocuments(id)
-  );
+  getArtifact = spyOn(api, "getArtifact").mockImplementation(async (id: string) => documentRow(serveDocuments(id)));
   getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
     async (id: string, number: number) => {
       const text = texts[`${id}:${number}`];
@@ -206,7 +204,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  getArtifactWithVersions.mockRestore();
+  getArtifact.mockRestore();
   getArtifactVersion.mockRestore();
   getArtifactText.mockRestore();
   getArtifactTextWithBlocks.mockRestore();
@@ -600,9 +598,9 @@ test("a read of the version that failed says so with Retry and counts no change,
 test("a read of the request's document that failed says so with Retry, and Retry draws the document", async () => {
   const user = userEvent.setup();
   let refusing = true;
-  getArtifactWithVersions.mockImplementation(async (id: string) => {
+  getArtifact.mockImplementation(async (id: string) => {
     if (refusing) throw new Error("the document is unread");
-    return serveDocuments(id);
+    return documentRow(serveDocuments(id));
   });
   const { view } = renderApproval(specApproval());
 
@@ -629,7 +627,7 @@ for (const [read, key, refuse] of [
   [
     "the request's document",
     ["artifact", "artifact-1"],
-    () => getArtifactWithVersions.mockRejectedValue(new Error("the document is unread")),
+    () => getArtifact.mockRejectedValue(new Error("the document is unread")),
   ],
   [
     "the drawn version",
@@ -668,8 +666,8 @@ for (const [read, key, refuse, restore, words] of [
   [
     "the request's document",
     ["artifact", "artifact-1"],
-    () => getArtifactWithVersions.mockRejectedValue(REFUSED),
-    () => getArtifactWithVersions.mockImplementation(async (id: string) => serveDocuments(id)),
+    () => getArtifact.mockRejectedValue(REFUSED),
+    () => getArtifact.mockImplementation(async (id: string) => documentRow(serveDocuments(id))),
     "Could not open spec.md.",
   ],
   [
@@ -810,11 +808,10 @@ test("a version older than the approved one counts its differences from the appr
     2,
     "# Spec\n\nThe first rule drafts.\n\nThe second rule drafts.\n"
   );
-  getArtifactWithVersions.mockImplementation(async (id: string) =>
-    id === SPEC.id
+  getArtifact.mockImplementation(async (id: string) =>
+    documentRow(id === SPEC.id
       ? { ...SPEC, versions: [version(4), version(3), version(2)] }
-      : serveDocuments(id)
-  );
+      : serveDocuments(id)));
   const { view } = renderApproval(specApproval());
 
   try {
@@ -834,9 +831,8 @@ test("a version older than the approved one counts its differences from the appr
 });
 
 function serveVerification(approval: NonNullable<Artifact["approval"]>): void {
-  getArtifactWithVersions.mockImplementation(async (id: string) =>
-    id === VERIFICATION.id ? { ...VERIFICATION, approval } : serveDocuments(id)
-  );
+  getArtifact.mockImplementation(async (id: string) =>
+    documentRow(id === VERIFICATION.id ? { ...VERIFICATION, approval } : serveDocuments(id)));
 }
 
 async function openVerification(user: UserEvent): Promise<void> {
@@ -1264,11 +1260,10 @@ async function moveSpecTo5(
   row: InboxRow
 ): Promise<void> {
   texts["artifact-1:5"] = versionText(5, SPEC_V4);
-  getArtifactWithVersions.mockImplementation(async (id: string) =>
-    id === SPEC.id
+  getArtifact.mockImplementation(async (id: string) =>
+    documentRow(id === SPEC.id
       ? { ...SPEC, versions: [version(5), version(4), version(3)] }
-      : serveDocuments(id)
-  );
+      : serveDocuments(id)));
   rerender(requestAt(row, 5));
   await act(() => client.refetchQueries({ exact: true, queryKey: ["artifact", SPEC.id] }));
 }
@@ -1719,7 +1714,7 @@ test("a move of the request whose document and version reads fail keeps the draw
 
   try {
     expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
-    getArtifactWithVersions.mockRejectedValue(new Error("the document is unread"));
+    getArtifact.mockRejectedValue(new Error("the document is unread"));
     rerender(requestAt(row, 5));
     await act(() => client.refetchQueries({ exact: true, queryKey: ["artifact", SPEC.id] }));
 
@@ -2088,11 +2083,10 @@ test("a document whose newest version is newer than the one the request names op
   const user = userEvent.setup();
   const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
   texts["artifact-1:5"] = versionText(5, SPEC_V4);
-  getArtifactWithVersions.mockImplementation(async (id: string) =>
-    id === SPEC.id
+  getArtifact.mockImplementation(async (id: string) =>
+    documentRow(id === SPEC.id
       ? { ...SPEC, versions: [version(5), version(4), version(3)] }
-      : serveDocuments(id)
-  );
+      : serveDocuments(id)));
   const { view } = renderApproval(decided(specApproval()));
 
   try {

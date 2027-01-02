@@ -6,6 +6,7 @@ import { useMemo } from "react";
 import { versionsNewestFirst } from "../../api/artifact-version";
 import { useVersionPages } from "../artifacts/useVersionPages";
 import { versionRead } from "../doc/live-text";
+import { answeredNotFound } from "../refs/reference-queries";
 
 const NO_VERSIONS: readonly Version[] = [];
 
@@ -25,7 +26,8 @@ function newestOf(row: ArtifactV2): Version | undefined {
 }
 
 /** The versions of a document that is read as its row: the newest page at once, the version that
- *  the address names beside it, and older pages as a menu asks for them. */
+ *  the address names beside it, and older pages as a menu asks for them. `unread` is the read that
+ *  a file waits for: its row does not tell the type of a version. */
 export function useDocumentVersions(row: ArtifactV2 | undefined, version: number | undefined) {
   const id = row?.id ?? "";
   const chosen = useQuery(versionRead(id, version, row !== undefined));
@@ -37,5 +39,13 @@ export function useDocumentVersions(row: ArtifactV2 | undefined, version: number
     }
     return versionsNewestFirst([...byNumber.values()]);
   }, [chosen.data, pages.versions, row]);
-  return { ...pages, read: version === undefined ? pages.read : chosen, versions };
+  const read = version === undefined ? pages.read : chosen;
+  const unread =
+    row !== undefined &&
+    row.kind !== "doc" &&
+    read?.data === undefined &&
+    !(version !== undefined && answeredNotFound(read?.error))
+      ? read
+      : undefined;
+  return { ...pages, unread, versions };
 }

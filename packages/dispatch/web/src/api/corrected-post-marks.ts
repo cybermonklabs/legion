@@ -82,7 +82,7 @@ function renamedVersions(
   );
 }
 
-export function withRenamedVersion<D extends Pick<Artifact, "id" | "versions">>(
+function withRenamedVersion<D extends Pick<Artifact, "id" | "versions">>(
   document: D,
   post: CorrectedPost
 ): D | undefined {

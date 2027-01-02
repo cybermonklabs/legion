@@ -108,7 +108,7 @@ import {
 import { credentialPendingQuery } from "../../api/credential-pending";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import {
-  artifactRowQuery,
+  artifactQueryOptions,
   dismissedThreadsQuery,
   inboxThreadsQuery,
   myAnswersQuery,
@@ -11172,27 +11172,25 @@ test("a drawer card reads its request's documents once it nears the screen, and 
   });
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([request]);
   const getAsk = mockAskReads([request]);
-  const getArtifactWithVersions = spyOn(api, "getArtifactWithVersions").mockResolvedValue(
-    SPEC_DOCUMENT
-  );
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(documentRow(SPEC_DOCUMENT));
   const { unmount } = renderInbox("/", { pane: false });
   try {
     await screen.findByText("Approve the spec and its verification?");
     await afterFrameAndTasks();
-    expect(getArtifactWithVersions).not.toHaveBeenCalled();
+    expect(getArtifact).not.toHaveBeenCalled();
 
     act(() => {
       for (const target of watched.observed()) watched.show(target);
     });
     await waitFor(() =>
-      expect(new Set(getArtifactWithVersions.mock.calls.map(([id]) => id))).toEqual(
+      expect(new Set(getArtifact.mock.calls.map(([id]) => id))).toEqual(
         new Set(["artifact-1", "artifact-2"])
       )
     );
   } finally {
     unmount();
     watched.restore();
-    getArtifactWithVersions.mockRestore();
+    getArtifact.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
   }
@@ -11394,7 +11392,7 @@ test("a question's document whose later read fails stays drawn where the reader 
     await act(async () => {
       await queryClient.invalidateQueries({ queryKey: ["artifact", "artifact-1"] });
     });
-    expect(queryClient.getQueryState(artifactRowQuery("artifact-1").queryKey)?.status).toBe(
+    expect(queryClient.getQueryState(artifactQueryOptions("artifact-1").queryKey)?.status).toBe(
       "error"
     );
     await afterFrameAndTasks();
@@ -12456,7 +12454,7 @@ function mockReviewColumnReads(rows: readonly InboxRow[] = REVIEWED_ROWS): () =>
   const mocks = [
     mockAskReads(rows),
     mockIssueReads(),
-    spyOn(api, "getArtifactWithVersions").mockResolvedValue(REVIEWED_DOCUMENT),
+    spyOn(api, "getArtifact").mockResolvedValue(documentRow(REVIEWED_DOCUMENT)),
     spyOn(api, "getArtifactVersion").mockReturnValue(new Promise<never>(() => {})),
   ];
   return () => {

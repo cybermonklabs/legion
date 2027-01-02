@@ -10,6 +10,7 @@ import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
+import { documentRow } from "../../__tests__/document-rows";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { answerRequests } from "../../__tests__/network";
@@ -184,7 +185,7 @@ function documentClient(document: Artifact): QueryClient {
   const queryClient = createQueryClient();
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   queryClient.setQueryData(["block-schema"], { types: [], version: 1 });
-  queryClient.setQueryData(["artifact", document.id], document);
+  queryClient.setQueryData(["artifact", document.id], documentRow(document));
   queryClient.setQueryData(["artifact", document.id, "blocks"], []);
   queryClient.setQueryData(["artifact", document.id, "text"], {
     markdown: "The live document",
