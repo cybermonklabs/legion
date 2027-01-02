@@ -25,6 +25,7 @@ module lock_order {
     "agentsession.descendants",
     "agentsession.workspace",
     "session_evidence_table",
+    "worker.order",
     "outbox row",
     "selected_claims.owner",
   )
