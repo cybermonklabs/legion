@@ -27,7 +27,7 @@ const OwedChannel = "dispatch_verification_owed"
 const (
 	writerLease   = "verification-writer"
 	marksPerRound = 200
-	writerRetry   = 5 * time.Second
+	writerRetry   = time.Hour // FAULT no-retry: a worker that met the lease held does not try again soon.
 	longestWait   = 5 * time.Minute
 )
 
