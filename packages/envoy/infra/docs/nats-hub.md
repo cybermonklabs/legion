@@ -878,7 +878,8 @@ On a hub with a `loginLevel` or an account layout, the entry `envoy-file` change
 
 ### The cut of a connection
 
-The hub closes a connection when its login ends, 10 to 15 minutes after it began.
+The hub closes a connection when its login ends, at most 15 minutes after it began, and at most 10 for a session.
+The auth service draws the length of most logins from 70 to 100 percent of what each could last, so that logins that began together do not all end together.
 A login of the operator or of the broker's own `connection-cut` entry lasts one minute at most where the broker could not read whether its pod or account has ended.
 To cut one sooner, within 10 seconds of the end of its right, the auth service lists and ends connections by a login of its own in the hub's system account (`natsgrant.ConnectionCut`).
 A connection on servers [where the broker does not look](#two-sets-of-servers) stays until its login ends.

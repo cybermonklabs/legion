@@ -503,12 +503,6 @@ The six share one module, which pins their dependency versions, and one image; t
   A fixture can select one semantic access-lifecycle clock across those owners without moving proof time, unrelated grant lifetimes, database maintenance or I/O cancellation.
   Existing policy, acting-machine admission and subject-token bounds remain separate and apply before the token is stored.
   A listener fixture advances its selected lifecycle clock only between completed signed calls and socket checks, with instance-qualified observations; an abandoned check makes further advancement unsafe.
-  The ordinary Linux grade reader admits an installation from the installer's authenticated request and the exact GitHub facts it reads through the broker's own App installation, and keeps that App's credential on the broker side.
-  Its other evidence is its own PostgreSQL records: admissions, retirements, observations, the producers they verified, and the writer's import receipts.
-  It reserves each forwarded GitHub read, each roster tip read, each admission read and each artifact download before sending it.
-  It binds each read and continuation to the current installation and the durable observation.
-  The broker mints the scoped credential before it reserves a forward.
-  The initial quota check supplies the rate window before the broker can reserve a read.
 
 - `envoy-admin` reports session mail, asks the read service to give handled mail again or to repair a wrong place, and moves a session to the native path and back.
   For session mail it reaches no store and changes no rights: the read service answers, and the hub's grant for the operator bounds what it may ask.
@@ -2182,7 +2176,7 @@ The six share one module, which pins their dependency versions, and one image; t
   NATS refuses a send by its subject and names no request, so a refusal that can be another request's reads as one that the service can have taken.
 
 - `envoybus.DispatchSessions` asks the listeners' endpoints for Dispatch and reads who is present, on a NATS connection of its own.
-  No Dispatch process opens this client or `envoybus.Publisher` yet.
+  A process with the `api` or the `worker` role opens this client and `envoybus.Publisher` at `DISPATCH_SESSION_DELIVERY=envoy`, which is off by default: `api` reads sessions for its pages and sends the first try of a side question, and `worker` sends every message.
   It shares the role client's connection handling, reply probe and request (`internal/bus.EndpointRequester`), so both fail each request while the server refuses the reply prefix.
   Each operation ends at its caller's deadline or after five seconds, whichever comes first, and a read of named sessions has that one limit for all its groups.
   A failed read is an error and never an empty answer, and a resolve that went out without a readable answer says that the endpoint may have acted.
@@ -2195,8 +2189,7 @@ The six share one module, which pins their dependency versions, and one image; t
   It refuses a copy of Dispatch's that leaves less than 8 KiB of the server's max payload free, as the listener's send route does.
   It learns that limit from its first connection, so a publish waits for the connection before it measures the copy.
 
-- `envoy.Direct` (`internal/dispatch/envoy`) is the `envoy.Directory` that reads sessions and ends follows through `envoybus.DispatchSessions`, where `envoy.Client` reads the listener's routes.
-  No Dispatch process builds one yet, so only a build with the tag `testhooks` has it.
+- `envoy.Direct` (`internal/dispatch/envoy`) is the `envoy.Directory` that reads sessions, ends follows and sends to one session through `envoybus.DispatchSessions` and `envoybus.Publisher`, where `envoy.Client` uses the listener's routes.
   `TestBothDirectoriesGiveTheSameAnswers` asks a real listener both ways, and its two tables hold each call whose answers differ.
   Besides, `Session` and `SessionsByID` leave out the roles, and `SessionIncludingStopped` leaves out the roles, the directory and where the session runs.
   No caller acts on one of these differences.
@@ -2814,6 +2807,7 @@ The six share one module, which pins their dependency versions, and one image; t
   One function chooses the stored subject and envelope topic for every writer (`contracts.DispatchSessionCopyNames`).
   Dispatch's outbox, role forwards and queued messages call it through `subjectnames.SessionCopyForm`, and the listener calls it through `placeSessionCopy` for each send.
   Dispatch's Envoy client applies `SendProject` to each send, so an event with no project names `_` while the form is on and every send leaves the project out while it is off.
+  `envoy.Direct` stores each send on the form, whatever the setting says.
   The project is the event's own, never the session's.
   The copy's message id and its order stay those of the session's agent subject, so a copy sent again after the switch turned either way is stored once.
   A session whose id the form cannot name keeps its agent subject, with a WARN line that names the event.
@@ -4736,8 +4730,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `bus.WithConnectInBackground` sets that rule, and so do the listener on each of its connections, Dispatch's `ci-backfill`, and the daemon where it signs in with its service token.
   A connection with that rule stays open however often a server refuses it (`nats.IgnoreAuthErrorAbort`), because not everything opened on it moves to a new one: the listener's store of used broker tokens would refuse every token until a restart.
   The daemon's login by seed keeps nats.go's own wait, because nats.go closes such a connection for good once a server refuses it twice in a row for the same reason.
-  Each service login draws its own length evenly between 70 and 100 percent of the smaller of its maximum, which is `natsgrant.MailLoginLife` for a login that hands out mail, and the rest of its token, so two copies that sign in together need not end together.
-  With less than two minutes left it gets all that is left, without a draw; `operator` and `topology`, sessions and ClickHouse get no draw.
+  Each login of a service or a session draws its own length evenly between 70 and 100 percent of the smaller of its maximum, which is `natsgrant.MailLoginLife` for a session and for a login that hands out mail, and the rest of its token, so two copies that sign in together need not end together.
+  With less than two minutes left it gets all that is left, without a draw; `operator`, `topology` and ClickHouse get no draw.
   Every wait for an old grant to end counts from the maximum, never a draw.
 
 - One auth service answers two sets of hub servers, today's and those with the layout `native`, each on a connection of its own (`cmd/cipherd/nats_sets.go`).
@@ -5947,6 +5941,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A registration that it then refuses can have stored the old path, which loses no mail, since the session's next token names that path.
   A listener whose account may not say so serves by the stored path alone, which a session without one does not have.
   A session's login ends at most ten minutes after the hub's own time of its request, and the hub asks before the path is read, so a change can say from when on no login judged by the path before it is left.
+  The length of each login is drawn, so that the sessions that signed in together do not all come back together, and whatever is stored about a login, such as its list of projects, counts from the longest end.
   The end of every login, a service's too, is the hub's time plus the span that the auth service counts, never a time of the auth service's own clock, since the hub's clock ends the login.
 
 - A session on `native` has one list of projects at a time (`internal/cipher/sessionlist`), since its mail is copied by that list: with two at once, one program would get mail that it may not see.

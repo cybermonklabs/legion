@@ -1,0 +1,14 @@
+# nats-login-length-line-tells-the-draw: the log's line of a sign-in tells the drawn end, so a second login with another draw answers as if it had decided differently.
+# package: ./internal/cipher/natscallout/
+# must fail: TestLoginLengthOfASessionLeavesItsListAndItsLogLineWhole/the-shortest-draw
+--- a/packages/envoy/internal/cipher/natscallout/decision_log.go
++++ b/packages/envoy/internal/cipher/natscallout/decision_log.go
+@@ -88,7 +88,7 @@
+ 		line.Rights = keyed[0]
+ 	}
+ 	line.Labels, line.Link, line.List = labelsHash(decision.Labels)
+-	line.Lasts = int64((longestLeft(req.IssuedAt, req.Received, decision) + time.Second - 1) / time.Second)
++	line.Lasts = user.Expires - req.IssuedAt.Unix()
+ 	return line
+ }
+ 

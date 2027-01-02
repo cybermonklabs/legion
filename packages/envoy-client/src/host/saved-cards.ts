@@ -1,44 +1,99 @@
-import { renderInbound } from "../delivery";
+import type { CanonicalScope } from "@legion/contracts/envoy-native";
+import {
+  type DeliveryReplyArgs,
+  type DispatchDelivery,
+  isPersonsTurn,
+  type RenderInboundResult,
+  renderInbound,
+} from "../delivery";
 import { messageFor } from "../errors";
 import type { NativeClock } from "../native/clock";
+import { hasLost } from "../project-record";
+import { type AnswerDebt, isAnswerOwed, type OwedAnswer } from "./dispatch-answer";
 import { type HandledIdentity, isSameMessage } from "./identity";
-import { bound, createDeliveryCoordinator, type StoreHold } from "./record-delivery";
-import type { DurableEffect, RecordView } from "./records";
+import { answerKindOf, createOwedAnswers, NOT_RUN_NOW } from "./owed-answers";
+import {
+  bound,
+  createDeliveryCoordinator,
+  type DeliveryRequest,
+  type StoreHold,
+  savesOnce,
+} from "./record-delivery";
+import {
+  type ConfirmedOutcome,
+  type DeliveryWork,
+  type DurableEffect,
+  hostRecord,
+  type OwedPayload,
+  type RecordView,
+} from "./records";
 import { inConversation, refusedFor, type SavedCard, savedCardOf } from "./saved-card";
 import {
   NeverShownError,
   type OpenRecord,
   type Placed,
   type SessionMailHarness,
+  STOP_SAVES_WITHIN_MS,
+  type StoppedMessage,
+  type UnsavedNote,
 } from "./session-mail-host";
 import { daemonLines, HANDLED_ELSEWHERE } from "./session-mail-words";
 
 const AGAIN_MS = 5_000;
 
 export interface SavedCardsSetup {
+  readonly sessionId: string;
   readonly mail: () => Promise<OpenRecord & { readonly hold: StoreHold }>;
   readonly harness: SessionMailHarness;
   readonly clock: NativeClock;
   readonly view: () => Promise<RecordView>;
+  readonly note: UnsavedNote;
   readonly isWaiting: (identity: HandledIdentity) => boolean;
+  readonly unfinished: () => Promise<void> | undefined;
   readonly log: (line: string) => void;
 }
 
 export interface SavedCards {
-  show(): void;
+  show(rights: CanonicalScope | undefined): void;
   untilEnded(identity: HandledIdentity): Promise<void> | undefined;
+  stop(): Promise<readonly StoppedMessage[]>;
   close(): Promise<void>;
 }
 
+interface OpenCard {
+  readonly card: SavedCard;
+  readonly rendered: RenderInboundResult;
+  readonly person: DispatchDelivery | undefined;
+  readonly stopped: ReturnType<typeof Promise.withResolvers<ConfirmedOutcome>>;
+  isStopped: boolean;
+  placed?: Placed<DurableEffect>;
+  ended: Promise<void>;
+}
+
+type SavedDelivery = Pick<
+  DeliveryRequest<ConfirmedOutcome>,
+  "effect" | "recoverCommand" | "tellFound"
+>;
+
+const atOnce = (effect: Promise<ConfirmedOutcome>): DeliveryWork<ConfirmedOutcome> => ({
+  admitted: Promise.resolve(),
+  effect,
+});
+
 export function openSavedCards(setup: SavedCardsSetup): SavedCards {
-  const { clock, harness, log } = setup;
+  const { clock, harness, log, sessionId } = setup;
   const now = (): number => Math.floor(clock.now());
   const closing = new AbortController();
   const { signal } = closing;
-  const waiting = new Set<Placed<DurableEffect>>();
+  const open = new Set<OpenCard>();
 
   const failed = (error: unknown): void => {
-    if (!signal.aborted) log(`envoy: a saved card was not shown: ${messageFor(error)}`);
+    if (!signal.aborted) log(`envoy: a saved message was not settled: ${messageFor(error)}`);
+  };
+  const pause = async (ms: number, until: AbortSignal): Promise<void> => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const cancel = clock.setTimer(ms, resolve);
+    await bound(promise, until).finally(cancel);
   };
   const untilDone = async (attempt: () => Promise<unknown>): Promise<void> => {
     while (!signal.aborted) {
@@ -48,19 +103,51 @@ export function openSavedCards(setup: SavedCardsSetup): SavedCards {
       } catch (error) {
         failed(error);
       }
-      const { promise, resolve } = Promise.withResolvers<void>();
-      const cancel = clock.setTimer(AGAIN_MS, resolve);
-      await bound(promise, signal).finally(cancel);
+      await pause(AGAIN_MS, signal);
     }
   };
-  const place = ({ envelope, from, identity, subject }: SavedCard, sessionId: string) => {
-    const rendered = renderInbound(
-      JSON.stringify(envelope),
-      from ?? sessionId,
-      subject,
-      undefined,
-      { skipNothing: harness.showsEveryEvent?.() === true, namesRoleProject: true }
-    );
+  const answers = createOwedAnswers({
+    sessionId,
+    harness,
+    signal,
+    now,
+    pause,
+    log,
+    tell: async ({ id, text }) => void (await setup.note(text, { id, signal })),
+  });
+
+  const owe = async (payload: OwedPayload): Promise<void> => {
+    const { binding, hold, records } = await setup.mail();
+    const saved = hostRecord(binding, "owed", payload, now(), crypto.randomUUID());
+    await hold.ask(savesOnce(records, binding, [saved]), (work) => bound(work, signal));
+  };
+  const deliver = async (identity: HandledIdentity, request: SavedDelivery): Promise<void> => {
+    const { binding, hold, records } = await setup.mail();
+    const { effect } = createDeliveryCoordinator({ records, now, hold }).deliver({
+      binding,
+      identity,
+      signal,
+      ...request,
+    });
+    await bound(effect, signal);
+  };
+
+  const answer = async (
+    { card: { id, identity } }: OpenCard,
+    delivery: DispatchDelivery,
+    reply: DeliveryReplyArgs
+  ): Promise<ConfirmedOutcome> => {
+    const debt: AnswerDebt = { kind: "answer", key: crypto.randomUUID(), reply, delivery };
+    await owe({ identity, debt, messageId: id });
+    return answers.pay(identity, delivery, debt, "answered-command", false);
+  };
+  const place = (
+    entry: OpenCard,
+    tellNotRun: (() => Promise<unknown>) | undefined
+  ): DeliveryWork<ConfirmedOutcome> => {
+    const { card, rendered, stopped } = entry;
+    if (entry.isStopped) return atOnce(stopped.promise);
+    const { identity, subject } = card;
     const placed = harness.show(
       {
         identity,
@@ -72,38 +159,96 @@ export function openSavedCards(setup: SavedCardsSetup): SavedCards {
       },
       async () => undefined
     );
-    waiting.add(placed);
-    const effect = placed.effect.then(inConversation).catch((error: unknown) => {
-      if (error instanceof NeverShownError) return refusedFor(error.message);
-      throw error;
-    });
-    return { admitted: placed.admitted, effect: effect.finally(() => waiting.delete(placed)) };
+    entry.placed = placed;
+    const shown = placed.effect.then(
+      async (effect) => {
+        await tellNotRun?.();
+        return inConversation(effect);
+      },
+      (error: unknown) => {
+        if (error instanceof NeverShownError) return refusedFor(error.message);
+        throw error;
+      }
+    );
+    return {
+      admitted: Promise.race([placed.admitted, stopped.promise.then(() => undefined)]),
+      effect: Promise.race([shown, stopped.promise]),
+    };
   };
-  const showCard = async (card: SavedCard): Promise<void> => {
-    if (setup.isWaiting(card.identity)) return;
-    const { binding, hold, records } = await setup.mail();
-    const { effect } = createDeliveryCoordinator({ records, now, hold }).deliver({
-      binding,
-      identity: card.identity,
-      signal,
-      effect: () => place(card, binding.sessionId),
-    });
-    await bound(effect, signal);
-  };
+
   const mayShow = Promise.withResolvers<void>();
+  let rights: CanonicalScope | undefined;
+  const showCard = async (entry: OpenCard): Promise<void> => {
+    const { card, person, stopped } = entry;
+    const { identity, project, wasNamed } = card;
+    await bound(Promise.race([mayShow.promise, stopped.promise]), signal);
+    if (setup.isWaiting(identity)) return;
+    const { projectRecord } = (await setup.view()).native;
+    if (!entry.isStopped && hasLost(projectRecord, rights, project, wasNamed))
+      return owe({ identity, debt: { kind: "none" } });
+    const isCommand =
+      person !== undefined && person.mode !== "btw" && harness.isCommand(person.body);
+    const tellNotRun = isCommand ? () => answer(entry, person, NOT_RUN_NOW) : undefined;
+    await deliver(identity, {
+      effect: () => place(entry, tellNotRun),
+      ...(tellNotRun === undefined ? {} : { tellFound: tellNotRun }),
+    });
+  };
+  const openCard = (card: SavedCard): OpenCard => {
+    const { envelope, from, subject } = card;
+    const options = {
+      skipNothing: harness.showsEveryEvent?.() === true,
+      namesRoleProject: true,
+    };
+    const body = JSON.stringify(envelope);
+    const rendered = renderInbound(body, from ?? sessionId, subject, undefined, options);
+    const entry: OpenCard = {
+      card,
+      rendered,
+      person: isPersonsTurn(rendered) ? rendered.delivery : undefined,
+      stopped: Promise.withResolvers(),
+      isStopped: false,
+      ended: Promise.resolve(),
+    };
+    entry.stopped.promise.catch(() => undefined);
+    open.add(entry);
+    return entry;
+  };
+
+  const payAgain = async (
+    { debt, identity }: OwedAnswer,
+    delivery: DispatchDelivery
+  ): Promise<void> => {
+    await bound(setup.unfinished() ?? Promise.resolve(), signal);
+    const { owed } = await setup.view();
+    if (!owed.filter(isAnswerOwed).some((other) => other.debt.key === debt.key)) return;
+    const pay = () => answers.pay(identity, delivery, debt, answerKindOf(delivery), true);
+    await deliver(identity, {
+      effect: () => atOnce(pay()),
+      recoverCommand: () => atOnce(pay()),
+      tellFound: pay,
+    });
+  };
+
+  const settle = async (saved: OwedPayload): Promise<void> => {
+    if (isAnswerOwed(saved)) {
+      const { delivery } = saved.debt;
+      if (saved.messageId === undefined || delivery === undefined) return;
+      return untilDone(() => payAgain(saved, delivery));
+    }
+    const card = savedCardOf(saved);
+    if (card === undefined) return;
+    const entry = openCard(card);
+    entry.ended = untilDone(() => showCard(entry)).finally(() => open.delete(entry));
+    return entry.ended;
+  };
   const ends = new Map<HandledIdentity, Promise<void>>();
   const list = async (): Promise<void> => {
     for (const saved of (await setup.view()).owed) {
-      const showSaved = async (): Promise<void> => {
-        const card = savedCardOf(saved);
-        if (card === undefined) return;
-        await bound(mayShow.promise, signal);
-        await untilDone(() => showCard(card));
-      };
-      const shown = showSaved()
+      const settled = settle(saved)
         .catch(failed)
         .finally(() => ends.delete(saved.identity));
-      ends.set(saved.identity, shown);
+      ends.set(saved.identity, settled);
     }
   };
   let isListed = false;
@@ -115,12 +260,43 @@ export function openSavedCards(setup: SavedCardsSetup): SavedCards {
   const endOf = (identity: HandledIdentity): Promise<void> | undefined =>
     [...ends].find(([saved]) => isSameMessage(saved, identity))?.[1];
 
+  const withdraw = async (
+    entry: OpenCard,
+    delivery: DispatchDelivery
+  ): Promise<readonly StoppedMessage[]> => {
+    const end = "not-known";
+    const isOfReplaced = entry.card.from !== undefined;
+    if (!entry.isStopped && (await entry.placed?.takeBack(true)) !== "seen") {
+      entry.isStopped = true;
+      entry.stopped.resolve(
+        isOfReplaced
+          ? answer(entry, delivery, { error: harness.stopWords[end] })
+          : answers.stoppedAs(end, delivery)
+      );
+      const late = pause(STOP_SAVES_WITHIN_MS, signal);
+      await Promise.race([entry.ended, late]).catch(() => undefined);
+    }
+    return isOfReplaced ? [] : [{ delivery, end }];
+  };
+
   return {
-    show: () => mayShow.resolve(),
+    show(given) {
+      rights = given;
+      mayShow.resolve();
+    },
     untilEnded: (identity) => (isListed ? endOf(identity) : listed.then(() => endOf(identity))),
+    async stop() {
+      if (!isListed) await listed;
+      const ended = [...open].map((entry) => {
+        const { card, person, rendered } = entry;
+        const isDirect = person !== undefined && rendered.dispatchActor?.kind === "user";
+        return isDirect && !setup.isWaiting(card.identity) ? withdraw(entry, person) : [];
+      });
+      return (await Promise.all(ended)).flat();
+    },
     async close() {
       closing.abort(new DOMException("the session left the relay", "AbortError"));
-      await Promise.allSettled([...waiting].map((placed) => placed.takeBack()));
+      await Promise.allSettled([...open].map(({ placed }) => placed?.takeBack()));
     },
   };
 }

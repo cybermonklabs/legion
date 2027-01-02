@@ -40,7 +40,7 @@ import (
 // in natslayout.ClientsAccount. Ended says whether the operator has ended pod, or the tokens of account from
 // issued and before (ends.Store.IsEnded). It is asked about the token of a service, and about the token that a
 // session's token was traded for. Without it neither is asked about.
-// LoginDraw, when set, replaces the independent uniform draw in [0, 1) for each service login;
+// LoginDraw, when set, replaces the independent uniform draw in [0, 1) for each login with a drawn length;
 // it must be safe for concurrent calls.
 type Deps struct {
 	Introspect     func(ctx context.Context, token string) (oauthwire.Introspection, error)
@@ -129,8 +129,9 @@ type Decision struct {
 	Owner    natsgrant.ConsumerOwner
 	Families natsgrant.FamilyGrant
 	Labels   []string
-	// The operator keeps its own limit, and topology's tool does not reconnect.
-	// Neither gets a drawn length.
+	// Drawn is whether the login gets a drawn part of the time that it has left (loginEnd), so that logins
+	// that began together do not all end together. The operator keeps its own limit, and topology's tool does
+	// not reconnect. Neither gets a drawn length. Expires is the end before the draw.
 	Drawn bool
 	// Account is the account the user is placed in: the one the layout step of the request's server
 	// places it in, the system account for the hold's census user and the connection-cut login, and ""
@@ -625,7 +626,7 @@ func sessionDecision(session string, layout natslayout.Layout) (Decision, error)
 	if len(session) > exchange.MaxSessionBytes {
 		return Decision{}, refuse(labelBadSessionID, fmt.Sprintf("session id is longer than %d bytes", exchange.MaxSessionBytes))
 	}
-	return Decision{Name: sessionNamePrefix + session, Grant: grant,
+	return Decision{Name: sessionNamePrefix + session, Grant: grant, Drawn: true,
 		Account: layout.Place(natslayout.Occupant{Kind: natslayout.KindSession})}, nil
 }
 

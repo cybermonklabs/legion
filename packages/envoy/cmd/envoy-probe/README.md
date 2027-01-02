@@ -177,7 +177,7 @@ Where the hub refuses a token that the broker gave with a problem, the `code` is
 The `code` of `not_offered` is what the broker named instead, such as `legacy`, and is left out where it named nothing.
 A word of the broker's that is not 1 to 64 letters and underscores could hold a credential, so the `code` is `not_printed` in its place.
 The log on standard error has one line for each of these changes.
-A login that the hub ends shows as `lost` with the code `connection` and `stands` right after it, every ten minutes or so.
+A login that the hub ends shows as `lost` with the code `connection` and `stands` right after it, every few minutes and at least every ten.
 
 The probe exits 0 at SIGTERM or an interrupt.
 With the third session on the native path it first tells the read service that the session ends and waits for the answer, for up to 10 s more.

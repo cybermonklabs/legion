@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"net/url"
 	"slices"
@@ -24,11 +25,14 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/logmask"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -139,12 +143,21 @@ func TestLoginLengthDrawsFromTimeLeft(t *testing.T) {
 		"topology":           {account: "system:serviceaccount:example-ns:example-topology", issued: now, expiry: now.Add(time.Hour)},
 		"mail":               {account: roleServiceAccount, issued: now, expiry: now.Add(time.Hour)},
 	}
+	sessions := map[string]*session{}
+	for name, left := range map[string]time.Duration{
+		"session-of-540-seconds": 540 * time.Second, "session-of-900-seconds": 900 * time.Second, "session-of-119-seconds": 119 * time.Second,
+	} {
+		sessions[name] = newSession(t, "ses_"+name, left)
+		sessions[name].answer.ExpiresAt = now.Add(left).Unix()
+	}
+	clock := func() time.Time { return now }
 	settings := serviceSettings(t, url, keys)
 	settings.Services = append(slices.Clone(holdServices),
 		config.NATSService{Kind: config.NATSTopology, Account: inCluster(tokens["topology"].account), AllProjects: true},
 		config.NATSService{Kind: config.NATSRoleService, Account: inCluster(roleServiceAccount), AllProjects: true},
 	)
-	startServiceWith(t, settings, Deps{ServiceToken: serviceTokens(tokens), Now: func() time.Time { return now }, LoginDraw: draw}, Decide)
+	startServiceWith(t, settings, Deps{Introspect: introspector(slices.Collect(maps.Values(sessions))...), ServiceToken: serviceTokens(tokens),
+		Now: clock, LoginDraw: draw}, Decide)
 	for _, row := range []struct {
 		token string
 		spans []int64
@@ -156,16 +169,21 @@ func TestLoginLengthDrawsFromTimeLeft(t *testing.T) {
 		{"operator", []int64{600, 600, 600, 600, 600}},
 		{"topology", []int64{900, 900, 900, 900, 900}},
 		{"mail", []int64{420, 465, 510, 555, 600}},
+		{"session-of-540-seconds", []int64{378, 419, 459, 500, 540}},
+		{"session-of-900-seconds", []int64{420, 465, 510, 555, 600}},
+		{"session-of-119-seconds", []int64{119, 119, 119, 119, 119}},
 	} {
 		t.Run(row.token, func(t *testing.T) {
 			var spans []int64
 			before := draws.Load()
-			signInAs := natscred.ServiceUser
+			connect := func() *nats.Conn { return connectWithPassword(t, url, natscred.ServiceUser, row.token) }
 			if row.token == "mail" {
-				signInAs = natscred.RoleServiceUser
+				connect = func() *nats.Conn { return connectWithPassword(t, url, natscred.RoleServiceUser, row.token) }
+			} else if s, ok := sessions[row.token]; ok {
+				connect = func() *nats.Conn { return connectSessionAt(t, url, s, clock) }
 			}
 			for range row.spans {
-				request, user := wire.login(t, connectWithPassword(t, url, signInAs, row.token))
+				request, user := wire.login(t, connect())
 				span := user.Expires - request.IssuedAt
 				require.GreaterOrEqual(t, span, row.spans[0])
 				require.LessOrEqual(t, span, row.spans[len(row.spans)-1])
@@ -202,6 +220,45 @@ func TestLoginLengthDiffersBetweenCopiesThatSignInTogether(t *testing.T) {
 	require.Greater(t, len(lengths), 1, "eight logins of one service all last %v seconds", lengths)
 }
 
+func TestLoginLengthOfASessionLeavesItsListAndItsLogLineWhole(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		draw func() float64
+		span int64
+	}{
+		{"the-shortest-draw", func() float64 { return 0 }, 378},
+		{"the-longest-draw", longestLoginDraw, 540},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			now := time.Now().Truncate(time.Second)
+			clock := func() time.Time { return now }
+			keys := testnats.NewCalloutKeys(t)
+			wire := newAuthWire(t, keys)
+			url := testnats.StartWithCallout(t, keys, wire.static)
+			wire.listen(t, url)
+			s := newSession(t, "ses_a", 540*time.Second)
+			s.answer.ExpiresAt = now.Add(540 * time.Second).Unix()
+			held := make(chan time.Duration, 1)
+			log := &logtest.Buffer{}
+			service := startService(t, url, keys, Deps{Introspect: introspector(s), Paths: onPath(sessionpath.Native), NativeGrant: natsgrant.NativeSession,
+				Lists: func(_ context.Context, _ string, _ sessionlist.List, lasts time.Duration) (string, []string, error) {
+					held <- lasts
+					return "a-list", nil, nil
+				},
+				Now: clock, LoginDraw: row.draw, Program: "cipher", Log: slog.New(logging.NewCloudHandlerThrough(log, logmask.Writer))}, Decide)
+			request, user := wire.login(t, connectSessionAt(t, url, s, clock))
+			require.Equal(t, row.span, user.Expires-request.IssuedAt)
+			require.Equal(t, 540*time.Second, testwait.Receive(t, "the time for which the login holds its list", held))
+			service.Close()
+			lines := linesIn(t, log.String())
+			require.Len(t, lines, 1)
+			require.Equal(t, int64(540), lines[0].Lasts)
+		})
+	}
+}
+
 func TestLoginLengthLogsATokenWithLessThanTwoMinutesLeft(t *testing.T) {
 	t.Parallel()
 	const took = time.Second
@@ -216,14 +273,17 @@ func TestLoginLengthLogsATokenWithLessThanTwoMinutesLeft(t *testing.T) {
 		"long":        {account: daemonAccount, issued: now, expiry: now.Add(time.Hour)},
 		"operator":    {account: operatorAccount, issued: now, expiry: now.Add(119 * time.Second)},
 	}
+	endsSoon := newSession(t, "ses_ends_soon", 119*time.Second)
+	endsSoon.answer.ExpiresAt = now.Add(119 * time.Second).Unix()
 	settings := serviceSettings(t, url, keys)
 	settings.Services = holdServices
-	service := startServiceWith(t, settings, Deps{ServiceToken: serviceTokens(tokens), Now: clock.Now,
+	service := startServiceWith(t, settings, Deps{Introspect: introspector(endsSoon), ServiceToken: serviceTokens(tokens), Now: clock.Now,
 		LoginDraw: longestLoginDraw, Log: slog.New(slog.NewJSONHandler(log, nil))}, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 		decision, err := Decide(ctx, deps, services, req)
 		clock.Advance(took)
 		return decision, err
 	})
+	connectSessionAt(t, url, endsSoon, clock.Now)
 	for _, token := range []string{"short", "short", "two-minutes", "long", "operator"} {
 		clock.Set(now)
 		connectWithPassword(t, url, natscred.ServiceUser, token)
@@ -236,6 +296,7 @@ func TestLoginLengthLogsATokenWithLessThanTwoMinutesLeft(t *testing.T) {
 			require.Equal(t, n, line["count"])
 			require.Contains(t, line["short_service_tokens_first"], "daemon/"+daemonAccount)
 			require.NotContains(t, line["short_service_tokens_first"], "operator/")
+			require.NotContains(t, line["short_service_tokens_first"], "session/")
 		}
 	}
 	require.Equal(t, float64(2), counted, "every service token with less than two minutes left at the receipt needs its renewal warning, and no other")
