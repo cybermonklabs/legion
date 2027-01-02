@@ -1229,6 +1229,9 @@ func TestAStandbyOfAnOlderGenerationLeavesANewerConsumerAlone(t *testing.T) {
 		t.Fatalf("the take-over recreated the durable with ack_wait %s max_ack_pending %d generation %q, want the newer build's %s %d %q",
 			taken.Config.AckWait, taken.Config.MaxAckPending, taken.Config.Metadata[generationKey], newer.AckWait, newer.MaxAckPending, newerGeneration)
 	}
+	if !bus.SubjectContains(bus.LogInboxes, taken.Config.DeliverSubject) {
+		t.Fatalf("the take-over delivers the newer build's durable on %s, want an address under %s", taken.Config.DeliverSubject, bus.LogInboxes)
+	}
 	publishMergedPullRequest(t, publisher, 5)
 	waitFor(t, func() bool { return standby.fetches(5) == 1 }, func() string {
 		return "the standby that took the durable over did not handle a message: " + consumerState(publisher)
