@@ -15,8 +15,11 @@
 -- waiting repository (for an owe or for another mark that comes due), leaves one mark that waits on
 -- it. If the settle also leaves a mark to retry or recheck its other reads, that mark holds the
 -- rows, with an empty chain, and is due when main's retry is; else the settle stores a mark with a
--- chain that starts at that settle with the settle's failures. A wake then makes the issue due at
--- the first time at which any of main's retries would have read. A repository that the settle
+-- chain that starts at that settle with the settle's failures. The chain is main's backoff from
+-- that settle without the time of main's later settles, so each step can come a little before
+-- main's retry, and a write that lands between the two makes the mark due one step later than
+-- main would read. Main also joins two of its retries that come due in one settle; waiting marks
+-- do not settle, so each reads at its own step after a wake. A repository that the settle
 -- passed over keeps the latest held_until still ahead among the issue's rows for it, or the
 -- settle's time if none is left.
 --
