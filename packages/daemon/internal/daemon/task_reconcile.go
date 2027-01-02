@@ -1843,11 +1843,7 @@ func (q *taskIssueQueue) takesStops(ctx context.Context, snapshot dispatch.Workf
 
 func (q *taskIssueQueue) readsMissedStops(ctx context.Context, snapshot dispatch.WorkflowSnapshot) (bool, error) {
 	takes, err := q.takesStops(ctx, snapshot)
-	if err != nil || takes || snapshot.Parent == nil || q.work.records == nil {
-		return takes, err
-	}
-	current, err := q.readTaskIssue(ctx, "read whether the closed issue is a child that a task binds", snapshot.Issue)
-	return current != nil && !claim.IsTreeRoot(current.Key, current.Tree), err
+	return takes || snapshot.Parent != nil, err
 }
 
 func missedEventSnapshot(snapshot dispatch.WorkflowSnapshot, fact intake.DispatchIssue) dispatch.WorkflowSnapshot {
