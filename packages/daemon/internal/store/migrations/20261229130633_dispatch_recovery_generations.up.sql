@@ -85,7 +85,7 @@ language sql stable as $$
         case when s.seq > coalesce(least(b.status_seq, b.parent_seq, b.blockers_seq, b.labels_seq, b.rank_seq), 0)
             then s.project else b.project end,
         case when s.seq > coalesce(b.status_seq, 0) then s.status else b.status end,
-        case when s.seq > coalesce(greatest(b.blockers_seq, b.blockers_cleared_seq), 0) then s.blockers else b.blockers end,
+        case when s.seq > coalesce(b.blockers_seq, 0) then s.blockers else b.blockers end,
         greatest(b.dispatch_seq, s.seq),
         case when s.claim_seq > coalesce(c.claim_seq, 0) then s.claimed_by else coalesce(c.claimed_by, '') end,
         greatest(coalesce(c.claim_seq, 0), coalesce(s.claim_seq, 0)),
