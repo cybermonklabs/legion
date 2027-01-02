@@ -42,6 +42,33 @@ func TestAReturnAndItsRetryAreTakenTogetherAtBothAddressesOfTheTake(t *testing.T
 	}
 }
 
+func TestTheTakeRefusesABodyWithoutOneOfItsMembersAtBothItsAddresses(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
+	callers := newIssueCallers(rig.RouteTour, rig.Daemon)
+	revision := rig.Revision(t, "work")
+	const take, returning = "/tasks/work/take", "/tasks/work/take?return=true"
+	refuses := func(target, name string, body map[string]any) issueTarget {
+		return issueTarget{rig.Issue.Key, target, target, []addressedRequest{{name, http.StatusBadRequest, apicode.RunReportInput.Name(),
+			callers.send(t, http.MethodPost, http.MethodPost, callers.daemon, body, "")}}}
+	}
+	for _, member := range []string{"team_run", "request_id", "readiness_revision"} {
+		body := apitest.TakeTaskBody(uuid.NewString(), uuid.NewString(), revision)
+		delete(body, member)
+		callers.requireSame(t, refuses(take, "a take without "+member, body))
+	}
+	for _, member := range []string{"attempt", "receipt"} {
+		retry := map[string]any{"attempt": uuid.NewString(), "receipt": uuid.NewString(), "inputs": []any{}, "findings": []any{}}
+		delete(retry, member)
+		body := apitest.WithFields(apitest.TakeTaskBody(uuid.NewString(), uuid.NewString(), revision), map[string]any{"retry": retry})
+		callers.requireSame(t, refuses(returning, "a return without its "+member, body))
+	}
+	if attempts := rig.Snapshot(t).Attempts; len(attempts) != 0 {
+		t.Fatalf("the refused takes left %d attempts, want none", len(attempts))
+	}
+}
+
 func TestTheInternalTakeTellsAnOmittedArchitectFromAnEmptyOne(t *testing.T) {
 	t.Parallel()
 	source, taker, team, _ := testserver.ManualOutsideTask(t)
