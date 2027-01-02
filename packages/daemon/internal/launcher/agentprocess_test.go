@@ -162,7 +162,7 @@ func TestLauncherReadsOhMyPisDatabase(t *testing.T) {
 	}
 	role := filepath.Join(t.TempDir(), ompsessions.DSNFileName)
 	seen := ompsessions.Endpoint{SocketDir: generationDir(filepath.Join("/var/run/legion", RolePrivateDir), 7), Database: "sessions", User: "legion"}
-	if err := os.WriteFile(role, []byte(seen.AgentURL()), 0o600); err != nil {
+	if err := os.WriteFile(role, []byte(seen.URL()), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for name, sessions := range map[string]string{"by its own URL": dsn, "by the role's URL": ""} {

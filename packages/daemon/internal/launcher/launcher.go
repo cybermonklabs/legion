@@ -1958,7 +1958,7 @@ func (m *manager) startSession(ctx context.Context, command shimwire.LauncherSta
 	if m.namespaced {
 		agent.SocketDir = generationDir(filepath.Join(m.cfg.fixedRoot(), RolePrivateDir), generation)
 	}
-	if err := writeCredential(filepath.Join(dir, ompsessions.DSNFileName), agent.AgentURL()); err != nil {
+	if err := writeCredential(filepath.Join(dir, ompsessions.DSNFileName), agent.URL()); err != nil {
 		return nil, "", fmt.Errorf("write the session database URL for generation %d: %v", generation, err)
 	}
 	config.Socket = local.Socket()
@@ -1966,7 +1966,7 @@ func (m *manager) startSession(ctx context.Context, command shimwire.LauncherSta
 	if err != nil {
 		return nil, "", fmt.Errorf("the session database proxy for generation %d: %v", generation, err)
 	}
-	return proxy, local.ClientURL(), nil
+	return proxy, local.URL(), nil
 }
 
 func (m *manager) proofTimeout() time.Duration { return m.cfg.StopGrace / 2 }

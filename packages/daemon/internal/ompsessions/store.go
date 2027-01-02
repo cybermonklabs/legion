@@ -80,7 +80,9 @@ func (s Store) DSNSecretKey() string {
 	return s.DSNSecret
 }
 
-const SocketName = ".s.PGSQL.5432"
+const socketPort = "5432"
+
+const SocketName = ".s.PGSQL." + socketPort
 
 const DSNFileName = "OMP_SESSION_SQL_DSN"
 
@@ -88,14 +90,11 @@ type Endpoint struct{ SocketDir, Database, User string }
 
 func (e Endpoint) Socket() string { return e.SocketDir + "/" + SocketName }
 
-func (e Endpoint) AgentURL() string {
+// URL is the address of the socket, for the launcher and for Oh My Pi. It names the port, so PGPORT cannot choose
+// another socket file, and sslnegotiation, so PGSSLNEGOTIATION=direct does not make Oh My Pi refuse sslmode=disable.
+func (e Endpoint) URL() string {
 	u := url.URL{Scheme: "postgres", User: url.User(e.User), Host: "localhost", Path: "/" + e.Database}
-	u.RawQuery = url.Values{"host": {e.SocketDir}, "port": {"5432"}, "sslmode": {"disable"}}.Encode()
-	return u.String()
-}
-
-func (e Endpoint) ClientURL() string {
-	u := url.URL{Scheme: "postgres", Path: "/" + e.Database}
-	u.RawQuery = strings.ReplaceAll(url.Values{"host": {e.SocketDir}, "sslmode": {"disable"}, "user": {e.User}}.Encode(), "+", "%20")
+	query := url.Values{"host": {e.SocketDir}, "port": {socketPort}, "sslmode": {"disable"}, "sslnegotiation": {"postgres"}}
+	u.RawQuery = strings.ReplaceAll(query.Encode(), "+", "%20")
 	return u.String()
 }
