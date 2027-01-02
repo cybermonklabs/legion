@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -113,13 +114,12 @@ func TestAgentConversationExposesSendCorrelationOnlyToItsAuthorBeforePostReturns
 
 	var id string
 	if err := database.Pool.QueryRow(context.Background(), `
-		update comments c set author = jsonb_set(c.author, '{id}', '"Alice"')
-		from comment_send_request_keys k
-		where k.comment_id = c.id and c.direct_session_id = 's1' and k.send_request_key = 'press-1'
-		returning c.id::text
+		select c.id::text from comments c join comment_send_request_keys k on k.comment_id = c.id
+		where c.direct_session_id = 's1' and k.send_request_key = 'press-1'
 	`).Scan(&id); err != nil {
-		t.Fatalf("restated the committed send's author: %v", err)
+		t.Fatalf("read the committed send: %v", err)
 	}
+	facts.ExecItems(t, database.Pool, `update comments set author = jsonb_set(author, '{id}', '"Alice"') where id = $1`, id)
 
 	read := func(path, login string) *httptest.ResponseRecorder {
 		t.Helper()

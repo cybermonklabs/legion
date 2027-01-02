@@ -265,15 +265,13 @@ func Seed(ctx context.Context, db DB, sizes Sizes) (Corpus, error) {
 		{"the sessions' events", sessionEventsStatement, []any{sessionIDs, Epoch, sizes.SessionEvents}},
 		{"the owners' event counters", settleCountersStatement, nil},
 	})
+	for index, person := range sizes.People {
+		written, personSteps := personCorpus(index, person, sessionIDs, sizes.IssueComments)
+		corpus.People = append(corpus.People, written)
+		steps = append(steps, personSteps...)
+	}
 	if err := writeSteps(ctx, db, steps); err != nil {
 		return Corpus{}, fmt.Errorf("listseed: %w", err)
-	}
-	for index, person := range sizes.People {
-		written, err := seedPerson(ctx, db, index, person, sessionIDs, sizes.IssueComments)
-		if err != nil {
-			return Corpus{}, err
-		}
-		corpus.People = append(corpus.People, written)
 	}
 	roster, err := json.Marshal(corpus.Sessions)
 	if err != nil {
@@ -322,7 +320,7 @@ func rosterSession(i, n int, newest int64) envoy.Session {
 
 func markIssueKey(n int) string { return SecondProject + "-" + strconv.Itoa(n+2) }
 
-func seedPerson(ctx context.Context, db DB, index int, person Person, sessionIDs []string, comments int) (PersonCorpus, error) {
+func personCorpus(index int, person Person, sessionIDs []string, comments int) (PersonCorpus, []seedStep) {
 	login := Login(index)
 	prefix := login + "/"
 	written := PersonCorpus{Login: login}
@@ -355,31 +353,21 @@ func seedPerson(ctx context.Context, db DB, index int, person Person, sessionIDs
 		written.AskMarks = append(written.AskMarks, ID("ask", k))
 	}
 	sessions := written.Sessions
-	steps := []struct {
-		what      string
-		statement string
-		arguments []any
-	}{
-		{"direct posts", rootsStatement, []any{idPrefix + prefix, login, sessions, person.Threads, Epoch}},
-		{"sessions' answers", answersStatement, []any{idPrefix + prefix, sessions, person.Threads, Epoch}},
-		{"sessions' answers to their answers", answersAgainStatement, []any{idPrefix + prefix, sessions, person.Threads, Epoch}},
-		{"own replies", ownRepliesStatement, []any{idPrefix + prefix, login, sessions, person.Threads, Epoch}},
-		{"read marks", readMarksStatement, []any{login, sessions, person.Threads, Epoch}},
-		{"Clears", clearsStatement, []any{login, sessions, person.Threads, Epoch}},
-		{"pins", pinsStatement, []any{login, sessions, Epoch}},
-		{"replies read by id", repliesReadStatement, []any{idPrefix + prefix, login, sessions, person.Threads}},
-		{"message marks", messageMarksStatement, []any{idPrefix + prefix, login, person.MessageMarks, Epoch}},
-		{"issue marks", issueMarksStatement, []any{login, person.IssueMarks}},
-		{"document marks", documentMarksStatement, []any{login, person.DocumentMarks, Epoch}},
-		{"thread marks", threadMarksStatement, []any{login, comments, person.ThreadMarks, Epoch}},
-		{"ask marks", askMarksStatement, []any{login, person.AskMarks, Epoch}},
+	return written, []seedStep{
+		{login + "'s direct posts", rootsStatement, []any{idPrefix + prefix, login, sessions, person.Threads, Epoch}},
+		{login + "'s sessions' answers", answersStatement, []any{idPrefix + prefix, sessions, person.Threads, Epoch}},
+		{login + "'s sessions' answers to their answers", answersAgainStatement, []any{idPrefix + prefix, sessions, person.Threads, Epoch}},
+		{login + "'s own replies", ownRepliesStatement, []any{idPrefix + prefix, login, sessions, person.Threads, Epoch}},
+		{login + "'s read marks", readMarksStatement, []any{login, sessions, person.Threads, Epoch}},
+		{login + "'s Clears", clearsStatement, []any{login, sessions, person.Threads, Epoch}},
+		{login + "'s pins", pinsStatement, []any{login, sessions, Epoch}},
+		{login + "'s replies read by id", repliesReadStatement, []any{idPrefix + prefix, login, sessions, person.Threads}},
+		{login + "'s message marks", messageMarksStatement, []any{idPrefix + prefix, login, person.MessageMarks, Epoch}},
+		{login + "'s issue marks", issueMarksStatement, []any{login, person.IssueMarks}},
+		{login + "'s document marks", documentMarksStatement, []any{login, person.DocumentMarks, Epoch}},
+		{login + "'s thread marks", threadMarksStatement, []any{login, comments, person.ThreadMarks, Epoch}},
+		{login + "'s ask marks", askMarksStatement, []any{login, person.AskMarks, Epoch}},
 	}
-	for _, step := range steps {
-		if _, err := db.Exec(ctx, step.statement, step.arguments...); err != nil {
-			return PersonCorpus{}, fmt.Errorf("listseed: write %s's %s: %w", login, step.what, err)
-		}
-	}
-	return written, nil
 }
 
 const projectsStatement = `
