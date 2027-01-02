@@ -614,8 +614,10 @@ func TestRunRelaunchesAClaimWhoseAgentRegisteredAndNeverSaidReady(t *testing.T) 
 	if prompt := sh.prompt(); prompt.Message != "Say hello." {
 		t.Fatalf("the relaunched agent was prompted %+v, want the task the claim held", prompt)
 	}
-	if c := d.claim(token); !claimHeldIn(c, supervise.StateReady, nil) || c.Budgets.LaunchFailures != 0 {
-		t.Fatalf("after the relaunched agent's ready the claim is %s with %d launch failures, want ready with 0",
+	// Ready keeps the launch failure the registration that never said ready charged: a failure counts toward the launch
+	// limit unless the run stayed up for an hour (supervise's forgiveLaunchFailures).
+	if c := d.claim(token); !claimHeldIn(c, supervise.StateReady, nil) || c.Budgets.LaunchFailures != 1 {
+		t.Fatalf("after the relaunched agent's ready the claim is %s with %d launch failures, want ready with 1",
 			c.State, c.Budgets.LaunchFailures)
 	}
 }

@@ -1495,3 +1495,5 @@ func removeRepositoryIdentity(ctx context.Context, run Runner, cloneDir string) 
 	}
 	return nil
 }
+
+const initialGitImportTemplate = `if(description == "import git refs" && attributes.contains(" git init --colocate ") && stringify(parents.map(|p| p.description()).join(",")) == "add workspace 'default'" && stringify(parents.map(|p| p.parents().map(|g| g.root()).join(",")).join(",")) == "true", id ++ "\n")`

@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-const ControllerStartMessage = "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn."
-
 const ControllerStartCommand = "/legion-controller-start"
 
 const (
@@ -197,20 +195,6 @@ func (k *controllerKeeper) ready(c supervise.Claim) {
 		return
 	}
 	k.confirmLaunch(c)
-	err := m.Handle(pg.Worker(k.ctx, pg.ClassSupervise), supervise.RequestDeliver{Claim: c.Token, ClaimGeneration: c.Generation,
-		Task: ControllerStartMessage})
-	var refused *supervise.RefusedError
-	switch {
-	case err == nil:
-	case errors.Is(err, claim.StaleGeneration):
-		k.log.Info("controller: the claim began another generation before its start message, which went nowhere", "claim", c.Token, "generation", c.Generation)
-	case errors.Is(err, supervise.ErrDeliveryPending):
-		k.log.Info("controller: the start message waits behind the controller's pending delivery", "claim", c.Token)
-	case errors.As(err, &refused):
-		k.log.Info(startMessageRefusedLine, "claim", c.Token, "reason", err)
-	default:
-		k.log.Error("controller: hand the daemon's controller its start message", "claim", c.Token, "error", err)
-	}
 }
 
 func (k *controllerKeeper) confirmLaunch(c supervise.Claim) {
@@ -230,8 +214,6 @@ func (k *controllerKeeper) confirmLaunch(c supervise.Claim) {
 		k.log.Error("controller: confirm the launch of the daemon's controller", "claim", c.Token, "generation", c.Generation, "error", err)
 	}
 }
-
-const startMessageRefusedLine = "controller: the start message is not sent: the controller left its ready before it"
 
 func (s *supervision) stopLaunchedController(ctx context.Context) error {
 	token := claim.ControllerToken(s.plan.project)

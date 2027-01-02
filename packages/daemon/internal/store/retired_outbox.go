@@ -4,12 +4,24 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
+
+// retiredRowsLine is logged once a boot's retirement deletes any outbox row, with the count of
+// each delete, so the log shows what an earlier daemon had queued that no one is sent.
+const retiredRowsLine = "deleted obsolete outbox rows at boot"
+
+type retiredCount struct {
+	name string
+	rows int64
+}
 
 // RetireObsoleteWorkAtBoot drops the outbox work no daemon runs any more, and queues the ends that
 // work owed, due at at, the boot's moment by the daemon's clock.
@@ -20,12 +32,20 @@ func (s *Store) RetireObsoleteWorkAtBoot(ctx context.Context, project string, at
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return err
 	}
+	var deleted []retiredCount
 	err := TransactScoped(ctx, s.pool, "retire obsolete work", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		deleted = deleted[:0]
+		counted := func(name string) func(pgconn.CommandTag) error {
+			return func(tag pgconn.CommandTag) error {
+				deleted = append(deleted, retiredCount{name: name, rows: tag.RowsAffected()})
+				return nil
+			}
+		}
 		var batch pgx.Batch
 		batch.Queue(`delete from outbox where project = upper($1) and kind in ('notice', 'controller_notice')
-			and payload->>'kind' in ('workspace-kept', 'workspace-taken', 'workspace-no-reader')`, project)
+			and payload->>'kind' in ('workspace-kept', 'workspace-taken', 'workspace-no-reader')`, project).Exec(counted("workspace_notices"))
 		batch.Queue(`delete from outbox where project = upper($1) and kind = 'role_message'
-			and payload->>'body' like 'The daemon did not close this issue''s pod. Its workspace holds work that no branch or tag on origin holds.%'`, project)
+			and payload->>'body' like 'The daemon did not close this issue''s pod. Its workspace holds work that no branch or tag on origin holds.%'`, project).Exec(counted("unpushed_work_messages"))
 		batch.Queue(`delete from outbox where project = upper($1) and kind in ('notice', 'controller_notice') and payload->>'kind' = 'pod-wait-held'
 			and (payload->>'reason' like '%No path in the pod can read its workspace%'
 				or payload->>'reason' like '%The last read of its workspace%')`, project)
@@ -53,7 +73,52 @@ func (s *Store) RetireObsoleteWorkAtBoot(ctx context.Context, project string, at
 	if err != nil {
 		return fmt.Errorf("retire %s's obsolete work at boot: %w", project, err)
 	}
+	args, total := []any{"project", project}, int64(0)
+	for _, d := range deleted {
+		args, total = append(args, d.name, d.rows), total+d.rows
+	}
+	if total > 0 {
+		s.pool.logger().InfoContext(ctx, retiredRowsLine, args...)
+	}
+	s.queueMergeReadUpgradeQuestions(ctx, strings.ToUpper(project))
 	return nil
+}
+
+const mergeReadUpgradeQuestion = "Legion found a new-work request waiting for evidence of an earlier merge on %s during the upgrade. The original requester could not be identified because this upgrade keeps only the affected issue from the old merge-read record. If you still need this work, can you submit the request again on this issue?"
+
+const unidentifiedUpgradeQuestion = "An earlier upgrade may have removed a waiting new-work request. The original requester and issue could not be identified because the old merge-read record was removed before Legion could capture the affected issue. If you still need that work, can you submit the request again on its original issue?"
+
+func (s *Store) queueMergeReadUpgradeQuestions(ctx context.Context, project string) {
+	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+
+	err := TransactScoped(ctx, s.pool, "queue the legacy new-work upgrade question", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `with due as (
+			select event_id from processed_events
+			where source = $2 and event_id <> $3 and split_part(event_id, '-', 1) = $1
+			union all
+			select $1 where not exists (
+				select 1 from processed_events where source = $2 and event_id = $3
+			) and exists (
+				select 1 from schema_version v join daemon_boot b on b.project = $1 and b.started_at < v.applied_at
+				where v.version = $4
+			)
+		), claimed as (
+			insert into processed_events (source, event_id)
+			select 'merge-read-upgrade-queued', event_id from due order by event_id
+			on conflict (source, event_id) do nothing returning event_id
+		)
+		insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		select 'dispatch_message', event_id, jsonb_build_object(
+			'body', case when event_id = $1 then $5::text else format($6::text, event_id) end,
+			'assignee_delivery', jsonb_build_object('project_question', event_id = $1)
+		), 0, now(), '' from claimed order by event_id`, project, migrations.MergeReadUpgradeCaptureSource,
+			migrations.MergeReadUpgradeCaptured, migrations.GitHubReadRowsRemoved, unidentifiedUpgradeQuestion, mergeReadUpgradeQuestion)
+		return err
+	})
+	if err != nil {
+		s.pool.logger().WarnContext(ctx, "could not queue legacy new-work upgrade questions at boot", "project", project, "error", err)
+	}
 }
 
 const retireSandboxCheckBundles = `delete from outbox where project = upper($1) and kind = 'issue_bundle'`

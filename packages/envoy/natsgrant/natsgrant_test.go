@@ -728,13 +728,34 @@ func TestADottedEdgeMachineIDIsOneTokenInEachEdgeName(t *testing.T) {
 	require.Equal(t, "_INBOX_envoy_edge_"+spelled, natsgrant.EdgeInboxPrefix(id))
 	require.Equal(t, "notifications.envoy.relayreply."+spelled, natsgrant.EdgeRelayReplyPrefix(id))
 	grant := edge(t, id, "PRIV")
-	require.Equal(t, []string{
-		"_INBOX_envoy_edge_" + spelled + ".>",
-		"notifications.envoy.deliver.*",
-		"notifications.envoy.relayreply." + spelled + ".>",
-		"envoy.dispatch.edge-controller-claim-reply." + spelled + ".*",
-		"envoy.controller-feed.intake-answers." + spelled + ".*",
-	}, grant.Subscribe)
+	subscribed := []string{
+		"_INBOX_envoy_edge_" + spelled + ".nuid",
+		"notifications.envoy.deliver.ses_a",
+		"notifications.envoy.relayreply." + spelled + ".nuid",
+		"envoy.dispatch.edge-controller-claim-reply." + spelled + ".r1",
+		"envoy.controller-feed.intake-answers." + spelled + ".r1",
+		"envoy.task.v1.ses_a",
+		"envoy.task-offer.v1.PRIV.offer1",
+		"envoy.task-offer-reply.v1.PRIV." + spelled + ".nonce1",
+	}
+	for _, subject := range subscribed {
+		require.True(t, admitsPlain(grant, subject), "Edge(%q) does not subscribe %s", id, subject)
+	}
+	for _, entry := range grant.Subscribe {
+		require.True(t, slices.ContainsFunc(subscribed, func(subject string) bool { return bus.SubjectContains(entry, subject) }),
+			"Edge(%q) subscribes %q, which no subject above needs", id, entry)
+	}
+	for _, subject := range []string{
+		"_INBOX_envoy_edge_host.example.internal.nuid",
+		"notifications.envoy.relayreply.host.example.internal.nuid",
+		"envoy.dispatch.edge-controller-claim-reply.host.example.internal.r1",
+		"envoy.controller-feed.intake-answers.host.example.internal.r1",
+		"envoy.task-offer-reply.v1.PRIV.host.example.internal.nonce1",
+		"envoy.task-offer-reply.v1.PRIV.m.nonce1",
+		"envoy.task-offer.v1.OTHER.offer1",
+	} {
+		require.False(t, admitsPlain(grant, subject), "Edge(%q) subscribes %s", id, subject)
+	}
 	for _, subject := range []string{
 		"envoy.dispatch.edge-controller-claim.PRIV." + spelled,
 		"envoy.dispatch.edge-controller-claim.state." + spelled,
@@ -1012,16 +1033,96 @@ func TestSessionGrantNamesOnlyItsOwnSession(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, natsgrant.Permissions{
 		Publish:   []string{"_INBOX.*.ses_a.>", contracts.AgentStreamFramesSubject("ses_a"), "envoy.acp.ses_a.up.*"},
-		Subscribe: []string{bus.DeliverSubject("ses_a"), contracts.AgentStreamControlSubject("ses_a"), "envoy.acp.ses_a.open", "envoy.acp.ses_a.down.*"},
+		Subscribe: []string{bus.DeliverSubject("ses_a"), "envoy.task.v1.ses_a", contracts.AgentStreamControlSubject("ses_a"), "envoy.acp.ses_a.open", "envoy.acp.ses_a.down.*"},
 	}, grant)
 	require.Equal(t, bus.SessionReplies("ses_a"), grant.Publish[0])
 	require.Equal(t, "_INBOX.>", natsgrant.SessionPattern().Publish[0], "the shared pattern keeps every reply inbox")
+	require.False(t, admits(grant.Subscribe, "envoy.task.v1.ses_b"))
+	require.False(t, admits(grant.Publish, "envoy.task.v1.ses_a"))
+	require.False(t, admits(grant.Publish, "envoy.task-reply.v1.listener.nonce.ses_b.reply"))
+	require.False(t, admits(grant.Subscribe, "envoy.task-offer.v1.PRIV.offer"))
+	require.False(t, admits(grant.Subscribe, "envoy.task-offer-reply.v1.PRIV.listener.nonce"))
 	for _, id := range []string{"a.b", "*", ">", "", "a b", "a\tb", "a\x00b", "a\xffb"} {
 		_, err := natsgrant.Session(id)
 		require.ErrorContains(t, err, strconv.Quote(id), "Session(%q)", id)
 		require.False(t, natsgrant.SessionToken(id), "SessionToken(%q)", id)
 	}
 	require.True(t, natsgrant.SessionToken("ses_a"))
+}
+
+// Each grant reaches the exact-session task subjects its side of a task needs, and no other
+// project's, machine's or session's: the hub offers and settles every project's tasks, an edge
+// only its own projects' and its own replies, a session only its own wake, and the legacy shared
+// host only the opaque wake.
+func TestEachGrantReachesOnlyItsExactTaskSubjects(t *testing.T) {
+	const (
+		bucketInfo   = "$JS.API.STREAM.INFO.KV_envoy_exact_session_tasks"
+		bucketGet    = "$JS.API.STREAM.MSG.GET.KV_envoy_exact_session_tasks"
+		bucketCreate = "$JS.API.STREAM.CREATE.KV_envoy_exact_session_tasks"
+		bucketDelete = "$JS.API.STREAM.DELETE.KV_envoy_exact_session_tasks"
+		claimPRIV    = "$KV.envoy_exact_session_tasks.PRIV.0f3a"
+		claimOTHER   = "$KV.envoy_exact_session_tasks.OTHER.0f3a"
+		claimShared  = "$KV.envoy_exact_session_tasks._shared.0f3a"
+		wakeA        = "envoy.task.v1.ses_a"
+		wakeB        = "envoy.task.v1.ses_b"
+		offerPRIV    = "envoy.task-offer.v1.PRIV.offer1"
+		offerOTHER   = "envoy.task-offer.v1.OTHER.offer1"
+		replyToM     = "envoy.task-offer-reply.v1.PRIV.m.nonce1"
+		replyToHub   = "envoy.task-offer-reply.v1.PRIV.hub.nonce1"
+		replyOTHER   = "envoy.task-offer-reply.v1.OTHER.m.nonce1"
+	)
+	session, err := natsgrant.Session("ses_a")
+	require.NoError(t, err)
+	for _, row := range []struct {
+		name                        string
+		grant                       natsgrant.Permissions
+		publish, refusedPublish     []string
+		subscribe, refusedSubscribe []string
+	}{
+		{
+			name:             "Listener(hub)",
+			grant:            natsgrant.Listener("hub", storeWords),
+			publish:          []string{wakeA, offerPRIV, offerOTHER, replyToM, bucketInfo, bucketGet, bucketCreate, claimPRIV, claimOTHER, claimShared},
+			refusedPublish:   []string{bucketDelete},
+			subscribe:        []string{offerPRIV, offerOTHER, replyToHub},
+			refusedSubscribe: []string{replyToM, replyOTHER},
+		},
+		{
+			name:             "Edge(m, PRIV)",
+			grant:            edge(t, "m", "PRIV"),
+			publish:          []string{wakeA, offerPRIV, replyToHub, bucketInfo, bucketGet, claimPRIV},
+			refusedPublish:   []string{offerOTHER, replyOTHER, bucketCreate, bucketDelete, claimOTHER, claimShared},
+			subscribe:        []string{wakeA, wakeB, offerPRIV, replyToM},
+			refusedSubscribe: []string{offerOTHER, replyToHub, replyOTHER},
+		},
+		{
+			name:             "Session(ses_a)",
+			grant:            session,
+			refusedPublish:   []string{wakeA, offerPRIV, replyToM, bucketInfo, bucketGet, claimPRIV, claimShared},
+			subscribe:        []string{wakeA},
+			refusedSubscribe: []string{wakeB, offerPRIV, replyToM},
+		},
+		{
+			name:             "Host(legacy-host)",
+			grant:            natsgrant.Host("legacy-host"),
+			refusedPublish:   []string{offerPRIV, replyToM, bucketCreate, claimPRIV},
+			subscribe:        []string{wakeA},
+			refusedSubscribe: []string{offerPRIV, replyToM},
+		},
+	} {
+		for _, subject := range row.publish {
+			require.True(t, publishes(row.grant, subject), "%s does not publish %s", row.name, subject)
+		}
+		for _, subject := range row.refusedPublish {
+			require.False(t, publishes(row.grant, subject), "%s publishes %s", row.name, subject)
+		}
+		for _, subject := range row.subscribe {
+			require.True(t, admitsPlain(row.grant, subject), "%s does not subscribe %s", row.name, subject)
+		}
+		for _, subject := range row.refusedSubscribe {
+			require.False(t, admitsPlain(row.grant, subject), "%s subscribes %s", row.name, subject)
+		}
+	}
 }
 
 func TestServiceMachineIDIsAnIDAnEntryCanName(t *testing.T) {

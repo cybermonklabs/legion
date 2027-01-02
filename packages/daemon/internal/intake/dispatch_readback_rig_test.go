@@ -131,13 +131,6 @@ func (f *dispatchFeed) prepareRepository(_ context.Context, issue DispatchIssue)
 	return issue, nil
 }
 
-func (f *dispatchFeed) prepareArtifact(_ context.Context, artifact DispatchArtifact) (DispatchArtifact, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.steps = append(f.steps, feedStep{preparer: "PrepareArtifact", fact: artifact})
-	return artifact, nil
-}
-
 func (f *dispatchFeed) log() []feedStep {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -168,7 +161,7 @@ func (f *dispatchFeed) spec(logs *lockedBuffer) ConsumerSpec {
 	return ConsumerSpec{Project: "ACME", NakDelay: time.Second,
 		Logger: slog.New(slog.NewJSONHandler(logs, nil)), Clock: clocktest.New(readBackNow),
 		ReadDispatchEvent: f.read, ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(nil, "the read-back rig"),
-		PrepareRepository: f.prepareRepository, PrepareArtifact: f.prepareArtifact}
+		PrepareRepository: f.prepareRepository}
 }
 
 type factsHandler struct {
@@ -479,8 +472,6 @@ func (r *readBack) requirePreparedWith(t *testing.T, fact Fact) {
 	switch fact.(type) {
 	case DispatchIssue:
 		want = []feedStep{{preparer: "PrepareRepository", fact: fact}}
-	case DispatchArtifact:
-		want = []feedStep{{preparer: "PrepareArtifact", fact: fact}}
 	}
 	if got := r.feed.prepared(); !reflect.DeepEqual(got, want) {
 		t.Errorf("the preparers were handed %v, want %v", got, want)

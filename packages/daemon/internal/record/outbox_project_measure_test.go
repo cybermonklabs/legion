@@ -218,8 +218,8 @@ func returnedOutboxRows(t *testing.T, name string, plan json.RawMessage) int64 {
 func TestOutboxProjectReadsUseTheProjectIndex(t *testing.T) {
 	t.Parallel()
 	capture := captureProjectOutboxStatements(t)
-	if len(capture.cases) != 17 {
-		t.Fatalf("captured %d outbox cases, want 17", len(capture.cases))
+	if len(capture.cases) != 16 {
+		t.Fatalf("captured %d outbox cases, want 16", len(capture.cases))
 	}
 	if capture.singleProject && (capture.grown == nil || len(capture.grown.cases) != len(capture.cases)) {
 		t.Fatal("a single-project capture needs its tenfold capture of every case: clause 3 is unmeasured without it")
@@ -331,15 +331,8 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 		seed.Close()
 		t.Fatal(err)
 	}
-	var notice, giveUpRecord int64
-	if err := seed.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ($1,$2,$3,0,$4,'') returning id`,
-		string(row.Kind), row.Issue, string(row.Payload), row.NextAt).Scan(&notice); err != nil {
-		seed.Close()
-		t.Fatal(err)
-	}
-	if err := seed.QueryRow(ctx, `insert into intake_failures (project, consumer, subject, stream_seq, stored_at, payload,
-			first_failed_at, updated_at, deliveries, given_up_at, give_up_reason, notice_id)
-		values ($1, 'fixture', 'fixture', 1, now(), '', now(), now(), 1, now(), 'bound', $2) returning id`, projectKey, notice).Scan(&giveUpRecord); err != nil {
+	_, err = seed.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ($1,$2,$3,0,$4,'')`, string(row.Kind), row.Issue, string(row.Payload), row.NextAt)
+	if err != nil {
 		seed.Close()
 		t.Fatal(err)
 	}
@@ -441,7 +434,6 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 	dueIssue := outboxStatementPlan{filter: "outbox.project = $", generic: outboxProjectOrIssueIndex, custom: outboxProjectOrIssueIndex, noBitmapGeneric: true, noBitmapCustom: true, singleProject: sp}
 	holderIssue := outboxStatementPlan{filter: "o.project = $", generic: outboxProjectOrIssueIndex, custom: outboxProjectIndex, noBitmapGeneric: true, singleProject: sp}
 	ofIssue := outboxStatementPlan{filter: "issue = $", generic: outboxProjectOrIssueIndex, custom: outboxProjectOrIssueIndex, singleProject: sp}
-	primary := outboxStatementPlan{generic: outboxPrimaryIndex, custom: outboxPrimaryIndex}
 	holderPlan := holderClaimsPlan
 	holderPlan.singleProject = sp
 	holder := outboxPlanCase{"HolderClaims", func(tx pgx.Tx) error {
@@ -505,10 +497,6 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 		{"WaitingNotices", func(tx pgx.Tx) error { _, e := s.WaitingNotices(ctx, tx, projectKey, now); return e }, []outboxStatementPlan{project}},
 		{"WaitingNoticesOfIssue", func(tx pgx.Tx) error { _, e := s.WaitingNoticesOfIssue(ctx, tx, projectKey, issue, now); return e }, []outboxStatementPlan{ofIssue}},
 		{"PendingStatusWrites", func(tx pgx.Tx) error { _, e := s.PendingStatusWrites(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},
-		{"tellGiveUp", func(tx pgx.Tx) error {
-			_, e := s.tellGiveUp(ctx, tx, issue, giveUpRecord, now)
-			return e
-		}, []outboxStatementPlan{ofIssue, primary}},
 	}
 	for _, tc := range cases {
 		meter := pgplan.New(t, "outbox", openWrite)

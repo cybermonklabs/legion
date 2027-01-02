@@ -39,7 +39,6 @@ import {
   LegionDefectWithdrawResponse,
   LegionEmptyResponse,
   LegionErrorResponse,
-  LegionEscalateRequest,
   LegionFreshSessionResponse,
   LegionGateRegisterRequest,
   LegionGrantRequest,
@@ -80,7 +79,6 @@ import {
   LegionRootCloseRequest,
   LegionSessionActivity,
   LegionSignOffRequest,
-  LegionStallStoppedRequest,
   LegionStateResponse,
   LegionTaskStopRequest,
   LegionTaskTakeResponse,
@@ -492,7 +490,7 @@ function droppedFromState(state: unknown): string | undefined {
 const goWrittenFixtures = readdirSync(fixtureDir).filter((name) => name.endsWith(".json"));
 
 for (const name of goWrittenFixtures) {
-  test(`every Go-written fixture parses to a value equal to the file: ${name}`, () => {
+  test(`the Go-written fixture has the expected parsed value: ${name}`, () => {
     const schema = schemas[name];
     expect(schema, `${name} has no schema in legion-api.test.ts`).toBeDefined();
     const file = readContractFixture(name);
@@ -654,6 +652,10 @@ function walkSchema(
     walkSchema(root, node.def.innerType, visit, steps);
     return;
   }
+  if (node instanceof z.ZodPipe && node.def.in instanceof z.ZodTransform) {
+    walkSchema(root, node.def.out, visit, steps);
+    return;
+  }
   visit(node, steps);
   if (node instanceof z.ZodObject) {
     for (const [key, value] of Object.entries(node.def.shape)) {
@@ -732,10 +734,16 @@ test("every enumerated field the daemon declares holds this build's own values",
   expect(members.size).toBeGreaterThan(0);
   const ownPaths = new Set<string>();
   const earlierPaths = new Set<string>();
+  const domains = new Map<string, readonly string[]>();
   for (const record of build.records) {
     const paths = record.contract === build.contract ? ownPaths : earlierPaths;
     for (const keyPath of record.keyPaths) {
       paths.add(`${record.answer} ${keyPath}`);
+    }
+    if (record.contract === build.contract) {
+      for (const [keyPath, values] of Object.entries(record.domains)) {
+        domains.set(`${record.answer} ${keyPath}`, values);
+      }
     }
   }
 
@@ -763,8 +771,13 @@ test("every enumerated field the daemon declares holds this build's own values",
     if (read === undefined) {
       continue;
     }
+    const history = row.values.map(({ value }) => value);
+    const current = domains.get(field) ?? history;
+    for (const value of current) {
+      expect(history, `the daemon serves unregistered value ${value} at ${field}`).toContain(value);
+    }
     expect(
-      row.values.map((value) => value.value).sort(),
+      [...current].sort(),
       `the daemon's \`${row.keyPath}\` of the ${row.answer} answer and this build's enumeration name different values`
     ).toEqual([...read].sort());
   }
@@ -1696,20 +1709,6 @@ test("every request the plugin sends parses and names its required fields", () =
       LegionPhaseBackwardRequest,
       { grantId: "grant-208", to: "implementing", reason: "test failed" },
     ],
-    [
-      "escalate",
-      LegionEscalateRequest,
-      {
-        grantId: "grant-208",
-        requestId: "0b6f3c1e-4a2d-4f8b-9c7e-1d2a3b4c5d6e",
-        reason: "needs controller triage",
-      },
-    ],
-    [
-      "stall stopped",
-      LegionStallStoppedRequest,
-      { grantId: "grant-208", toolCallId: "toolu_01ABC", tool: "bash", stop: "exit-cap", exits: 3 },
-    ],
     ["signoff", LegionSignOffRequest, { grantId: "grant-208", issue: "LEGION-208" }],
     [
       "root close",
@@ -2163,69 +2162,37 @@ test("the state reader accepts the project release", () => {
   );
 });
 
-test("a project release's asked role and stopped claim take any role of the step grammar", () => {
-  const release = (asked: string, stopped: string) => ({
+test("a project release keeps historical deletions and drops checkout and ask fields", () => {
+  const outcomes = ["deleted_clean", "deleted_unread", "deleted_lost", "deleted_read_refused"];
+  const parsed = LegionProjectReleaseResponse.parse({
     result: {
-      sandboxes: [
-        {
-          name: "legion-legion-legion-213",
-          kind: "issue",
-          issue: "LEGION-213",
-          outcome: "waiting",
-          asked: [{ token: `legion-legion-legion-213-${asked}`, role: asked }],
-        },
-      ],
-      claims: [{ role: stopped, ended: "project_release", bootStarts: true }],
+      sandboxes: outcomes.map((outcome) => ({
+        name: outcome,
+        outcome,
+        reason: "the checkout read failed",
+        otherImage: true,
+        commits: 2,
+        workingCopyChanged: true,
+        refusal: "the launcher refused",
+        asked: [{ role: "implementer", bound: true }],
+      })),
+      claims: [{ role: "checker", ended: "project_release", bootStarts: true }],
     },
   });
-  for (const [asked, stopped] of [
-    ["checker", "checker"],
-    ["implementer", "controller"],
-  ] as const) {
-    expect(
-      LegionProjectReleaseResponse.safeParse(release(asked, stopped)).success,
-      `${asked} asked, ${stopped} stopped`
-    ).toBeTrue();
-  }
-  for (const [asked, stopped] of [
-    ["controller", "checker"],
-    ["Checker", "checker"],
-    ["checker", "Checker"],
-  ] as const) {
-    expect(
-      LegionProjectReleaseResponse.safeParse(release(asked, stopped)).success,
-      `${asked} asked, ${stopped} stopped`
-    ).toBeFalse();
-  }
+  expect(parsed.result?.sandboxes).toStrictEqual(
+    outcomes.map((name) => ({ name, outcome: "deleted", otherImage: true }))
+  );
+  expect(parsed.result?.claims).toEqual([{ role: "checker", ended: "project_release", bootStarts: true }]);
+  expect(
+    LegionProjectReleaseResponse.safeParse({ result: { sandboxes: [{ outcome: "deleted_unknown" }] } })
+      .success
+  ).toBe(false);
 });
 
-test("a project release's asked entry takes an optional non-empty claim token", () => {
-  const release = (asked: unknown[]) => ({
-    result: {
-      sandboxes: [
-        {
-          name: "legion-legion-legion-214",
-          kind: "issue",
-          issue: "LEGION-214",
-          outcome: "waiting",
-          asked,
-        },
-      ],
-      claims: [],
-    },
-  });
-  expect(
-    LegionProjectReleaseResponse.safeParse(
-      release([
-        { token: "legion-legion-legion-214-implementer-1", role: "implementer" },
-        { token: "legion-legion-legion-214-implementer-2", role: "implementer", bound: true },
-        { role: "implementer" },
-      ])
-    ).success
-  ).toBeTrue();
-  expect(
-    LegionProjectReleaseResponse.safeParse(release([{ token: "", role: "implementer" }])).success
-  ).toBeFalse();
+test("a project release accepts stopped claim roles from the step grammar and the controller", () => {
+  for (const [role, accepted] of [["checker", true], ["controller", true], ["Checker", false]] as const) {
+    expect(LegionProjectReleaseResponse.safeParse({ result: { claims: [{ role }] } }).success).toBe(accepted);
+  }
 });
 
 test("a replay or a discard names one form of selection, and a discard names its reason", () => {

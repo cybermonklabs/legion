@@ -119,6 +119,37 @@ func newLateFailRig(t *testing.T, issues []record.Issue, snapshots []dispatch.Wo
 						}
 					}
 				}
+				if issue, closeRead := strings.CutSuffix(key, "/close"); closeRead && req.URL.RawQuery == "" {
+					for _, snapshot := range snapshots {
+						if snapshot.Issue == issue && snapshot.Status == "done" &&
+							slices.ContainsFunc(events, func(event lateFailEvent) bool {
+								return event.IssueKey == issue && event.Type == "issue.closed"
+							}) {
+							_ = json.NewEncoder(w).Encode(dispatch.CloseState{
+								Issue: issue, Revision: snapshot.Revision, State: "closed", Disposition: "verified",
+								Request: &dispatch.CloseRecord{Issue: issue, RequestID: lateFailCloseRequest,
+									ExpectedRevision: lateFailCloseSeq - 1, Outcome: "closed", Revision: lateFailCloseSeq},
+							})
+							return
+						}
+					}
+				}
+				if req.URL.Query().Get("exclude") == "artifacts" {
+					for _, snapshot := range snapshots {
+						if snapshot.Issue == key {
+							issue := map[string]any{"key": key, "project": snapshot.Project, "title": key,
+								"status": snapshot.Status, "last_seq": snapshot.Revision}
+							if snapshot.Labeled {
+								issue["labels"] = []string{"legion"}
+							}
+							if snapshot.Parent != nil {
+								issue["parent"] = snapshot.Parent.Issue
+							}
+							_ = json.NewEncoder(w).Encode(issue)
+							return
+						}
+					}
+				}
 			}
 			if key, ok := strings.CutPrefix(req.URL.Path, "/api/v2/issues/"); ok && req.URL.Query().Has("after") {
 				if key, ok = strings.CutSuffix(key, "/events"); ok {
@@ -140,6 +171,21 @@ func newLateFailRig(t *testing.T, issues []record.Issue, snapshots []dispatch.Wo
 							_ = json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), []lateFailEvent{event}))
 							return
 						}
+					}
+				}
+			}
+			if key, ok := strings.CutPrefix(req.URL.Path, "/api/v1/issues/"); ok &&
+				req.URL.RawQuery == fmt.Sprintf("after=%d&limit=200", lateFailCloseSeq) {
+				if issue, eventsRead := strings.CutSuffix(key, "/events"); eventsRead {
+					page := make([]lateFailEvent, 0, 1)
+					for _, event := range events {
+						if event.IssueKey == issue && event.Seq > lateFailCloseSeq {
+							page = append(page, event)
+						}
+					}
+					if len(page) != 0 {
+						_ = json.NewEncoder(w).Encode(page)
+						return
 					}
 				}
 			}
@@ -260,10 +306,11 @@ func TestAFailAfterAVerifiedCloseReachesOnlyTheParentArchitectThatOwnsItsRemedy(
 	t.Parallel()
 	closedAt := time.Date(2026, 12, 28, 6, 0, 0, 0, time.UTC)
 	recordedAt := closedAt.Add(time.Second)
-	reason := fmt.Sprintf("Dispatch recorded failure %s at commit %s.", lateFailReceipt, lateFailHead)
+	reason := fmt.Sprintf("Dispatch recorded failure %s for check %s at commit %s.", lateFailReceipt, lateFailCheck, lateFailHead)
 
 	t.Run("the fail of a closed child goes to its parent's architect alone", func(t *testing.T) {
 		const root, parent, child, task = "LEGION-1", "LEGION-2", "LEGION-3", "child-task"
+		reason := reason + " If the remedy needs a person's decision, open one Dispatch question on " + parent + " for that person."
 		rootKey, parentKey := root, parent
 		rig := newLateFailRig(t, []record.Issue{
 			{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: lateFailProject, Tree: root,
@@ -323,7 +370,7 @@ func TestAFailAfterAVerifiedCloseReachesOnlyTheParentArchitectThatOwnsItsRemedy(
 		rig.refuseControllerCopies(before, child)
 	})
 
-	t.Run("a closed root keeps its fail and tells no one", func(t *testing.T) {
+	t.Run("a closed root keeps its failure for its next admission", func(t *testing.T) {
 		const root = "LEGION-1"
 		rig := newLateFailRig(t, []record.Issue{
 			{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: lateFailProject, Tree: root,
@@ -337,8 +384,7 @@ func TestAFailAfterAVerifiedCloseReachesOnlyTheParentArchitectThatOwnsItsRemedy(
 		rig.failAfterClose(root)
 		rig.refuseControllerCopies(before, root)
 		if written := rig.rowsAfter(before); len(written) != 0 {
-			t.Fatalf("the fail after the close of the root %s wrote the outbox rows %+v, want none: a closed root keeps the fail for its next authorized start",
-				root, written)
+			t.Fatalf("the fail after the close of %s wrote %+v, want the defect without delivery", root, written)
 		}
 		rig.keptFailure(root, recordedAt)
 	})

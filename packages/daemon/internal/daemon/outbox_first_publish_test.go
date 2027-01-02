@@ -338,57 +338,48 @@ func TestANoticeTriesItsSavedPublicationAgainUnderTheKeyItKept(t *testing.T) {
 
 func TestAPublishLetsGoOfItsLockedRowWithinItsWriteBound(t *testing.T) {
 	t.Parallel()
-	for _, controller := range []bool{false, true} {
-		for _, failedPin := range []bool{false, true} {
-			t.Run(fmt.Sprintf("a failed pre-publish write, controller %t, pin %t", controller, failedPin), func(t *testing.T) {
-				t.Parallel()
-				ctx := t.Context()
-				listener := newListenerStandIn(t, 0, "")
-				listener.answersAsRoleService(answeredTaken).holderTakes()
-				queue := queueWorkingArchitectsNotice
-				if controller {
-					queue = queueControllerNotice
-				}
-				runner, id, _ := queue(t, listener)
-				row := claimedRow(t, runner, id)
-				if failedPin {
-					runner.records = &pinFailsOnce{Store: runner.records}
-				} else {
-					table, condition := "processed_events", "new.source = 'outbox-notice-published'"
-					if controller {
-						table, condition = "published_controller_notices", "true"
-					}
-					statements := []string{
-						`create function fail_publication_retention() returns trigger language plpgsql as $$
+	for _, failedPin := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a failed pre-publish write, pin %t", failedPin), func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			listener := newListenerStandIn(t, 0, "")
+			listener.answersAsRoleService(answeredTaken).holderTakes()
+			runner, id, _ := queueWorkingArchitectsNotice(t, listener)
+			row := claimedRow(t, runner, id)
+			if failedPin {
+				runner.records = &pinFailsOnce{Store: runner.records}
+			} else {
+				table, condition := "processed_events", "new.source = 'outbox-notice-published'"
+				statements := []string{
+					`create function fail_publication_retention() returns trigger language plpgsql as $$
 							begin raise exception 'publication retention failed'; end $$`,
-						`create trigger fail_publication_retention before insert on ` + table + ` for each row
+					`create trigger fail_publication_retention before insert on ` + table + ` for each row
 							when (` + condition + `) execute function fail_publication_retention()`,
-					}
-					for _, statement := range statements {
-						if _, err := runner.pool.Exec(ctx, statement); err != nil {
-							t.Fatal(err)
-						}
-					}
 				}
-				err := runner.execute(ctx, row)
-				if sent := listener.publishes(); err == nil || len(sent) != 0 {
-					t.Fatalf("pre-publish write failed: execution answered %v and sent %+v, want an error and no HTTP publication", err, sent)
-				}
-				var saved []byte
-				if err := runner.pool.QueryRow(ctx, `select first_publish from outbox where id = $1`, id).Scan(&saved); err != nil {
-					t.Fatal(err)
-				}
-				if (saved == nil) != failedPin {
-					t.Fatalf("saved publication %s after failed pin %t, want a complete pin only when pinning succeeded", saved, failedPin)
-				}
-				if !failedPin {
-					var first record.FirstPublish
-					if err := json.Unmarshal(saved, &first); err != nil || first.Message == "" || first.Payload == "" || first.DedupeKey == "" {
-						t.Fatalf("saved publication %s (%v), want a complete publication", saved, err)
+				for _, statement := range statements {
+					if _, err := runner.pool.Exec(ctx, statement); err != nil {
+						t.Fatal(err)
 					}
 				}
-			})
-		}
+			}
+			err := runner.execute(ctx, row)
+			if sent := listener.publishes(); err == nil || len(sent) != 0 {
+				t.Fatalf("pre-publish write failed: execution answered %v and sent %+v, want an error and no HTTP publication", err, sent)
+			}
+			var saved []byte
+			if err := runner.pool.QueryRow(ctx, `select first_publish from outbox where id = $1`, id).Scan(&saved); err != nil {
+				t.Fatal(err)
+			}
+			if (saved == nil) != failedPin {
+				t.Fatalf("saved publication %s after failed pin %t, want a complete pin only when pinning succeeded", saved, failedPin)
+			}
+			if !failedPin {
+				var first record.FirstPublish
+				if err := json.Unmarshal(saved, &first); err != nil || first.Message == "" || first.Payload == "" || first.DedupeKey == "" {
+					t.Fatalf("saved publication %s (%v), want a complete publication", saved, err)
+				}
+			}
+		})
 	}
 	refused := fmt.Errorf("publish the message: listener returned 404 Not Found: %w", notify.ErrPublishRefused)
 	for _, tc := range []struct {

@@ -431,6 +431,8 @@ type Introspection struct {
 	// the name's holder acts for no person the broker knows, and where the holder is the token's own
 	// principal or the machine its person signed in on. An older broker's answer omits it.
 	SessionHeldByAnother bool `json:"session_held_by_another,omitempty"`
+	// AgentEnrolled attests to the session's registered pod, pane or sandbox at issuance.
+	AgentEnrolled bool `json:"agent_enrolled,omitempty"`
 	// SandboxUID is the attested controller Sandbox of the reviewed pod, set only on a pod token
 	// under the session the session watch recorded on that Sandbox.
 	SandboxUID string `json:"sandbox_uid,omitempty"`

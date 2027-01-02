@@ -102,7 +102,7 @@ func TestAGatewayClassRowRunAgainAfterItsFinishFailedWritesTheCurrentRecord(t *t
 					_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
 					held func() bool) (legionruntime.Runtime, error) {
 					opts := issueSandboxOptions(t, st, log)
-					opts.Project, opts.Conns, opts.StreamURL = proof.project, listener, address
+					opts.Project, opts.StreamURL = proof.project, address
 					opts.ProjectReleaseHolds = held
 					rt, err := sandbox.New(ctx, sandboxRESTConfig(api.url), opts)
 					if err != nil {

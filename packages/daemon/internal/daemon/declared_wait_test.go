@@ -246,7 +246,7 @@ func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
 	if pending := r.machine(token).Claim().Pending; pending == nil || pending.ID != delivery {
 		t.Fatalf("the merger holds %+v, want the retained run's delivery %s", pending, delivery)
 	}
-	r.takeTask(token)
+	r.must(token, supervise.StreamTurnStart{Claim: token, DeliveryID: delivery})
 	recordedWaits := func() []*api.WaitView {
 		t.Helper()
 		recorder := r.call(http.MethodGet, "/legion/v1/issues/"+leftRoot+"/record", nil, leftOperatorToken)
@@ -281,8 +281,12 @@ func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
 	}
 	id := answer.Wait.ID
 	requireWaitOnMergeRun(t, "the declaration's answer", answer.Wait, id, run, wakeAt)
+	if taken := answer.Wait.TakenDelivery; taken != delivery {
+		t.Fatalf("the wait names taken delivery %q, want %q", taken, delivery)
+	}
 	if stored := mergeRunOf(t, r.pool, r.records, leftRoot, token); stored.Ref != run.Ref || stored.Wait == nil || stored.Wait.ID != id ||
-		stored.Wait.Session != session || stored.Wait.EndedAt != nil || stored.Wait.WaitingOn != mergeWindow || !stored.Wait.WakeAt.Equal(wakeAt) {
+		stored.Wait.Session != session || stored.Wait.TakenDelivery != delivery || stored.Wait.EndedAt != nil ||
+		stored.Wait.WaitingOn != mergeWindow || !stored.Wait.WakeAt.Equal(wakeAt) {
 		t.Fatalf("the merge run after the declaration is %+v, want the standing wait %s of session %s on %v", stored, id, session, run.Ref)
 	}
 	waits := recordedWaits()
@@ -299,6 +303,18 @@ func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
 		t.Fatalf("decode the merger's owed answer: %v", err)
 	}
 	requireWaitOnMergeRun(t, "the owed answer", told.Wait, id, run, wakeAt)
+	r.must(token, supervise.StreamTurnEnd{Claim: token})
+	r.must(token, supervise.StreamPromptResult{Claim: token, DeliveryID: delivery, AgentInvoked: true})
+}
+
+func recordPullRequest(t *testing.T, pool *store.Pool, records record.Store, issue, branch string, number int, head string, state record.PullRequestState) {
+	t.Helper()
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutPullRequest(ctx, tx, record.PullRequest{State: state, Issue: issue, Repo: "acme/widgets", Number: number,
+			Branch: branch, HeadSHA: head, HeadConfirmed: state == record.PullRequestMerged, Failing: []string{}})
+	}); err != nil {
+		t.Fatalf("record pull request #%d of %s: %v", number, issue, err)
+	}
 }
 
 func mergeWaitIssue() record.Issue {

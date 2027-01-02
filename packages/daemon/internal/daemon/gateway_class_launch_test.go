@@ -176,6 +176,32 @@ func (r *launchMarkRig) awaitFailed(token claim.Token) {
 	r.releaseWrites()
 }
 
+// awaitHeld waits for the daemon's controller to spend its launch budget on refused marks. The controller never ends
+// on a failure budget, so its launch is held where another claim's fails (supervise's holdPastBudget): it is starting
+// with its launch failures, and the hold is logged at ERROR.
+func (r *launchMarkRig) awaitHeld(token claim.Token) {
+	r.t.Helper()
+	const held = "supervise: the controller's failure budget ran out; the controller never ends on a failure budget, so its launch is held"
+	testwait.Eventually(r.t, string(token)+" held at its launch budget", func() bool {
+		return slices.ContainsFunc(loggedMessages(r.t, r.logs.String(), held), func(line map[string]any) bool {
+			return line["claim"] == string(token) && line["level"] == "ERROR"
+		})
+	})
+	i := slices.IndexFunc(r.d.claims(), func(c api.OperatorClaim) bool { return c.Token == token })
+	if i < 0 {
+		r.t.Fatalf("%s is not among the daemon's claims once its launch is held", token)
+	}
+	if c := r.d.claims()[i]; c.State != string(api.ClaimStarting) || c.Budgets.LaunchFailures != r.cfg.LaunchFailureLimit {
+		r.t.Fatalf("%s is %s with %d launch failures once its launch is held, want starting with %d", token, c.State,
+			c.Budgets.LaunchFailures, r.cfg.LaunchFailureLimit)
+	}
+	if told := r.launches.told(); told != r.cfg.LaunchFailureLimit {
+		r.t.Fatalf("%d launches told of a mark, want one a try of the budget of %d", told, r.cfg.LaunchFailureLimit)
+	}
+	r.requireQueuedLaunchRows()
+	r.releaseWrites()
+}
+
 func (r *launchMarkRig) requireQueuedLaunchRows() {
 	r.t.Helper()
 	r.launches.mu.Lock()
@@ -274,7 +300,7 @@ func TestAMarkTheLaunchCouldNotWriteStaysDue(t *testing.T) {
 			r.rt.answerWrite(target, runtime.GatewayClassWrite{Outcome: runtime.GatewayClassRefused, SandboxUID: "uid-launched"})
 			r.boot()
 			if tc.controller {
-				r.awaitFailed(claim.ControllerToken(r.project))
+				r.awaitHeld(claim.ControllerToken(r.project))
 			} else {
 				r.spawnFailing(key)
 			}

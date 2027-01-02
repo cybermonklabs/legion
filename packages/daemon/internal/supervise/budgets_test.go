@@ -64,7 +64,9 @@ func TestAnAgentThatDiesWithWorkOutstandingIsExhaustedAtTheLimit(t *testing.T) {
 
 			h.wantState(StateExhausted)
 			h.wantCalls("Resume", launches)
-			h.wantBudgets(Budgets{Deaths: limit})
+			// Each of the first two deaths charged a launch failure at its relaunch, which ready keeps within the hour;
+			// the third ends the claim on its deaths before a relaunch charges one.
+			h.wantBudgets(Budgets{LaunchFailures: 2, Deaths: 3})
 			stored := h.store.load(testToken)
 			if stored.State != StateExhausted || stored.Budgets.Deaths != limit || stored.Pending == nil {
 				t.Errorf("stored claim %s with budgets %+v and pending %+v, want it exhausted at %d deaths with its task kept",
@@ -77,14 +79,16 @@ func TestAnAgentThatDiesWithWorkOutstandingIsExhaustedAtTheLimit(t *testing.T) {
 func TestADeathReportedAgainOverTheKeptProcessIsChargedOnce(t *testing.T) {
 	t.Parallel()
 	limit := testLimits().LaunchFailures
+	// launchFailures is what the deaths before this one charged: each at its relaunch, kept through ready.
 	for _, row := range []struct {
-		name   string
-		before int
-		task   bool
+		name           string
+		before         int
+		task           bool
+		launchFailures int
 	}{
-		{"the claim's first death", 0, true},
-		{"the death its budget would run out on", limit - 2, true},
-		{"a death in a turn no delivery is owed for, and a task given after it", 0, false},
+		{"the claim's first death", 0, true, 0},
+		{"the death its budget would run out on", limit - 2, true, 1},
+		{"a death in a turn no delivery is owed for, and a task given after it", 0, false, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			deaths := row.before + 1
@@ -109,7 +113,7 @@ func TestADeathReportedAgainOverTheKeptProcessIsChargedOnce(t *testing.T) {
 			}
 
 			h.wantState(StateWorking)
-			h.wantBudgets(Budgets{Deaths: deaths})
+			h.wantBudgets(Budgets{LaunchFailures: row.launchFailures, Deaths: deaths})
 			if got := h.claim(); got.Locator == nil || *got.Locator != dead || !got.ProcessGone {
 				t.Fatalf("the refused claim records %+v with ProcessGone %v, want the dead process it kept, %+v, reported gone",
 					got.Locator, got.ProcessGone, dead)
@@ -122,7 +126,7 @@ func TestADeathReportedAgainOverTheKeptProcessIsChargedOnce(t *testing.T) {
 			h.must(gone)
 
 			h.wantState(StateLaunching)
-			h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: deaths})
+			h.wantBudgets(Budgets{LaunchFailures: row.launchFailures + 1, Deaths: deaths})
 			h.relaunched()
 		})
 	}
@@ -149,7 +153,8 @@ func TestADeathChargedBeforeARestartIsNotChargedAgainAfterIt(t *testing.T) {
 		t.Fatal("the relaunch the death raised was taken, want the lifecycle recheck's refusal of it")
 	}
 	h.wantState(StateWorking)
-	h.wantBudgets(Budgets{Deaths: limit - 1})
+	// The earlier death charged a launch failure at its relaunch, which ready keeps within the hour.
+	h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: 2})
 
 	stored := h.store.load(testToken)
 	if stored.Budgets.Deaths != limit-1 || !stored.DeathCharged {
@@ -165,7 +170,7 @@ func TestADeathChargedBeforeARestartIsNotChargedAgainAfterIt(t *testing.T) {
 
 	h.must(gone)
 
-	h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: limit - 1})
+	h.wantBudgets(Budgets{LaunchFailures: 2, Deaths: 2})
 	h.wantState(StateLaunching)
 	h.relaunched()
 }
@@ -209,7 +214,8 @@ func TestADeathWhoseTakeBackWriteFailedIsChargedAtTheReportThatTakesItBack(t *te
 			t.Fatalf("death %d reported success with the take-back write failing", death)
 		}
 		h.wantState(StateWorking)
-		h.wantBudgets(Budgets{Deaths: death - 1})
+		// Each earlier death charged a launch failure at its relaunch, which ready keeps within the hour.
+		h.wantBudgets(Budgets{LaunchFailures: death - 1, Deaths: death - 1})
 
 		h.store.fail("PutDelivery", nil)
 		h.must(gone)
@@ -218,13 +224,13 @@ func TestADeathWhoseTakeBackWriteFailedIsChargedAtTheReportThatTakesItBack(t *te
 			break
 		}
 		h.wantState(StateLaunching)
-		h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: death})
+		h.wantBudgets(Budgets{LaunchFailures: death, Deaths: death})
 		h.relaunched()
 		h.must(StreamTurnStart{Claim: testToken})
 	}
 
 	h.wantState(StateExhausted)
-	h.wantBudgets(Budgets{Deaths: limit})
+	h.wantBudgets(Budgets{LaunchFailures: 2, Deaths: 3})
 	if stored := h.store.load(testToken); stored.State != StateExhausted || stored.Pending == nil {
 		t.Fatalf("stored claim %s with pending %+v, want it exhausted at the deaths limit with its task kept",
 			stored.State, stored.Pending)
@@ -254,7 +260,9 @@ func TestATurnThatEndsClearsTheDeathsEvenWhenItNeverRanTheTask(t *testing.T) {
 	h.observe(runtime.Gone)
 	h.relaunched()
 	resent := h.wantPrompts(2)[1].DeliveryID
-	h.wantBudgets(Budgets{Deaths: 1})
+	// The death's relaunch charged a launch failure, which ready keeps within the hour; a turn's end clears the
+	// deaths alone.
+	h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: 1})
 
 	h.must(StreamTurnStart{Claim: testToken})
 	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: resent, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
@@ -263,35 +271,42 @@ func TestATurnThatEndsClearsTheDeathsEvenWhenItNeverRanTheTask(t *testing.T) {
 	if p := h.pending(); !p.ConfirmedAt.IsZero() {
 		t.Fatalf("pending %+v, want the task still waiting", p)
 	}
-	h.wantBudgets(Budgets{})
+	h.wantBudgets(Budgets{LaunchFailures: 1})
 }
 
+// A completed turn after each death clears the deaths with work outstanding. Each run here stays up for an hour
+// before its death, so the launch failure of each death starts its count over, and only the last one stays.
 func TestACompletedTurnAfterEachDeathKeepsTheClaimRelaunching(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	for range 2 * testLimits().LaunchFailures {
+	for range 6 {
 		h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 		h.must(StreamTurnStart{Claim: testToken})
+		h.clock.setNow(h.clock.Now().Add(61 * time.Minute))
 		h.observe(runtime.Gone)
 		h.relaunched()
 		h.must(StreamTurnStart{Claim: testToken})
 		h.must(StreamTurnEnd{Claim: testToken})
 		h.wantState(StateIdle)
 	}
-	h.wantBudgets(Budgets{})
+	h.wantBudgets(Budgets{LaunchFailures: 1})
 }
 
-func TestAParkedAgentWithNothingPendingIsRelaunchedHoweverOftenItDies(t *testing.T) {
+// An agent with nothing pending is relaunched however often it dies after a run that stayed up for an hour: each
+// death starts the count over and counts itself. Deaths within the hour of each ready end the claim at the launch
+// failure limit (TestAClaimsDeathsAfterReadyCountTowardItsLaunchLimitUnlessItsRunStayedUp).
+func TestAParkedAgentWithNothingPendingIsRelaunchedHoweverOftenItDiesAfterAnHourUp(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
-	for range 2 * testLimits().LaunchFailures {
+	for range 6 {
+		h.clock.setNow(h.clock.Now().Add(61 * time.Minute))
 		h.observe(runtime.Gone)
 		h.relaunched()
 	}
 	h.wantState(StateReady)
-	h.wantBudgets(Budgets{})
+	h.wantBudgets(Budgets{LaunchFailures: 1})
 }
 
 func TestAnExhaustedClaimSuspendsTheProcessItStillRecords(t *testing.T) {
@@ -1041,18 +1056,16 @@ func TestTheOperatorsRetryOfTheControllerIsRefused(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarnessOf(t, tc.claim)
-			h.reach(StateReady)
-			for range 3 {
-				h.observe(runtime.Gone)
-			}
-			h.wantState(StateExhausted)
+			h.reach(StateWorking)
+			h.errorTurn(StreamPromptResult{Error: "invalid_request_error", HTTPStatus: 400})
+			h.wantState(StateFailed)
 			h.advance(time.Hour)
 			before, calls, puts := h.claim(), len(h.rt.Calls()), len(h.store.history())
 
 			err := h.handle(RequestAskedRetry{Claim: tc.claim.Token, By: AskedByOperator})
 
 			var refused *RefusedError
-			if !errors.As(err, &refused) || !errors.Is(err, ErrRetryNotTheController) || refused.State != StateExhausted ||
+			if !errors.As(err, &refused) || !errors.Is(err, ErrRetryNotTheController) || refused.State != StateFailed ||
 				!strings.Contains(err.Error(), tc.names) {
 				t.Fatalf("the operator's retry of %s returned %v, want the controller refusal naming %q", tc.name, err, tc.names)
 			}

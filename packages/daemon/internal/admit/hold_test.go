@@ -285,6 +285,7 @@ func TestATriageRootIsNotRecordedWhileItsKeyIsHeld(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	registerController(t, pool)
 
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-TRIAGE", ResolvedRepo: "acme/widgets", Title: "triage root", Status: "triage", Rank: "A", HandedOver: true, LastSeq: 5},

@@ -109,6 +109,7 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 			&facts.repositoryID, &facts.pullRequestID, &facts.stateAt, &facts.latest, &facts.namedObservationOnly); err != nil {
 			return err
 		}
+		p.MergedAt = facts.mergedAt
 		if facts.namedObservationOnly {
 			w.addPull(p, facts)
 			continue
@@ -188,6 +189,7 @@ func (w *TaskWorkflow) readOtherPullObservations(ctx context.Context, q store.Qu
 			&facts.repositoryID, &facts.pullRequestID, &facts.stateAt); err != nil {
 			return err
 		}
+		p.MergedAt = facts.mergedAt
 		p.RepositoryID, p.PullID = facts.repositoryID, facts.pullRequestID
 		// The query leaves out every current (repo, number), so this key names only this occurrence.
 		if w.pullState == nil {

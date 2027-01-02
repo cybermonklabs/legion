@@ -116,6 +116,7 @@ type Caller struct {
 	PathProblem       string
 	PathInstall       string
 	ListDiffers       string
+	AgentEnrolled     bool
 
 	IssuedProjects    []string
 	ProjectsCheckedAt int64

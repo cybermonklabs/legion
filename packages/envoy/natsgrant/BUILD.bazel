@@ -73,6 +73,7 @@ go_test(
         "dispatch_reply_prefix_test.go",
         "dispatch_runner_events_grant_test.go",
         "edge_selection_test.go",
+        "exact_task_grants_live_test.go",
         "expiry_notice_grant_live_test.go",
         "expiry_notice_live_test.go",
         "export_test.go",

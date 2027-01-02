@@ -24,7 +24,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 type releaseAct struct {
@@ -276,7 +275,7 @@ type releaseWire struct {
 	frames int
 }
 
-var releaseReadFrames = []string{shimwire.TypeReadUnpushed, shimwire.TypeWorkspaceWork}
+var releaseReadFrames = []string{"read-unpushed", "workspace-work"}
 
 func (w *releaseWire) forward(host, target string) string {
 	w.t.Helper()

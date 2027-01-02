@@ -3,10 +3,12 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"math"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -22,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const takeoverRecordLife = roleKeepWindow
@@ -903,8 +906,17 @@ func takenMessage(message bus.StoredMessage, record bus.TakeoverRecord, handover
 		return copyrules.StoredFrame{}, takenForged
 	}
 	frame, kind := takeCheckedFrame(frame, record.Role, record.Previous, handover)
-	if kind == takenDirectCopy && isHandoverPendingNotice(record.Previous, message.Subject, message.MsgID, frame.Envelope()) {
-		return copyrules.StoredFrame{}, takenNone
+	switch kind {
+	case takenRoleCopy:
+		if message.Keep.Receipts && retiredControllerNotice(frame.Envelope(), frame.Role(), message) {
+			return copyrules.StoredFrame{}, takenNone
+		}
+	case takenDirectCopy:
+		item := frame.Envelope()
+		if isHandoverPendingNotice(record.Previous, message.Subject, message.MsgID, item) ||
+			((message.SessionOnly || strings.HasPrefix(message.Subject, native.BrokerWakePrefix)) && brokerReceipt(item)) {
+			return copyrules.StoredFrame{}, takenNone
+		}
 	}
 	if kind == takenRoleCopy && message.Time.Before(base.Add(-bus.KeptCopyWindow(message, listenerRoleKeepWindow))) {
 		if _, controller := bus.ControllerNoticeLane(frame.Role()); controller {
@@ -918,6 +930,90 @@ func takenMessage(message bus.StoredMessage, record bus.TakeoverRecord, handover
 	}
 	return frame, kind
 }
+
+func brokerReceipt(item contracts.Envelope) bool {
+	if item.Source != "envoy" || item.SourceSession != "" {
+		return false
+	}
+	var payload struct {
+		Type      string `json:"type"`
+		RequestID string `json:"request_id"`
+		State     string `json:"state"`
+	}
+	if json.Unmarshal([]byte(item.Payload), &payload) != nil {
+		return false
+	}
+	return payload.Type == "secret-request" && payload.RequestID != "" &&
+		(payload.State == "expired" || payload.State == "denied") &&
+		item.PayloadSummary == "secret request "+payload.State
+}
+
+var oldControllerOutboxKey = regexp.MustCompile(`^legion-outbox:[1-9][0-9]*(:[1-9][0-9]*)?(:r[1-9][0-9]*)?$`)
+
+func retiredControllerNotice(item contracts.Envelope, role string, stored bus.StoredMessage) bool {
+	lane, controller := bus.ControllerNoticeLane(role)
+	topicRole, roleTopic := roleframe.RoleOfTopic(item.Topic)
+	if !controller || item.Source != "agent" || (!roleTopic || topicRole != role) && item.Topic != lane {
+		return false
+	}
+	project := strings.TrimSuffix(strings.TrimPrefix(lane, contracts.LegionNoticeTopicPrefix), contracts.ControllerNoticeSuffix)
+	sourceProject, daemon := strings.CutPrefix(item.SourceSession, contracts.LegionDaemonSessionPrefix)
+	if !daemon || !strings.EqualFold(project, sourceProject) {
+		return false
+	}
+	original := takenFrameOriginal(item, stored, role)
+	key := strings.TrimPrefix(strings.TrimPrefix(original.DedupeKey, contracts.RoleForwardDedupePrefix), bus.PublishDedupePrefix)
+	if !oldControllerOutboxKey.MatchString(key) {
+		return false
+	}
+	var payload struct {
+		Kind   string `json:"kind"`
+		Origin string `json:"origin"`
+		Class  string `json:"class"`
+		Key    string `json:"key"`
+	}
+	if json.Unmarshal([]byte(item.Payload), &payload) != nil {
+		return false
+	}
+	kind, issue, hasIssue := strings.Cut(item.PayloadSummary, " on ")
+	if !hasIssue || issue == "" || kind == "" || payload.Kind != kind {
+		return false
+	}
+	if payload.Origin == "" && payload.Class == "" && payload.Key == "" {
+		return legacyControllerClass(kind) != ""
+	}
+	return payload.Origin == "daemon" && payload.Key == key && payload.Class != "" &&
+		payload.Class == legacyControllerClass(kind)
+}
+
+// legacyControllerClasses holds the kinds an older daemon sent its controller and the class it
+// marked each with. The pi-envoy plugin settles the same notices unseen from its own copy;
+// packages/contracts/fixtures/retired-controller-notice-kinds.json holds the map both packages'
+// tests compare their copy with.
+var legacyControllerClasses = map[string]string{
+	"held":                       "escalation",
+	"architect-escalation":       "escalation",
+	"triage":                     "wake",
+	"slot-free":                  "wake",
+	"todo":                       "wake",
+	"tick":                       "wake",
+	"parked-decision":            "wake",
+	"project-paused":             "wake",
+	"project-resumed":            "wake",
+	"pod-wait-held":              "wake",
+	"architect-stalled":          "wake",
+	"intake-gave-up":             "wake",
+	"core-obligation-controller": "wake",
+	"worker-died":                "wake",
+	"update-stalled":             "wake",
+	"agent-question":             "wake",
+	"agent-decision":             "wake",
+	"memory-guard-kill":          "wake",
+	"production-check-held":      "wake",
+	"merge-unread":               "wake",
+}
+
+func legacyControllerClass(kind string) string { return legacyControllerClasses[kind] }
 
 type takenRolePublication struct {
 	subject string
@@ -1157,15 +1253,33 @@ func controllerFeedAccepted(ctx context.Context, client *bus.Client, item contra
 }
 
 func (m *sessionRelays) takeOverCheckedFrame(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, checked copyrules.StoredFrame, reserve func() bool) roleFrameResult {
-	if m.cfg.edge != nil {
-		return roleFrameResult{}
-	}
 	frame, err := checked.RoleFrame()
-	if err != nil || checked.Role() == "" {
+	if err != nil {
 		return roleFrameResult{}
 	}
 	role := checked.Role()
+	if role == "" {
+		role, _ = bus.ControllerNoticeRole(msg.Subject)
+	}
+	if role == "" {
+		return roleFrameResult{}
+	}
 	eventID, _ := roleframe.FieldText("event_id", frame.EventID)
+	stored := bus.StoredMessage{Sequence: msg.StreamSeq, Subject: msg.Subject, Time: msg.StoredAt, MsgID: msg.Header.Get(nats.MsgIdHdr), Keep: bus.KeepOf(msg.Subject, msg.Header)}
+	if stored.Keep.Receipts && retiredControllerNotice(frame.Envelope(), role, stored) {
+		if reserve != nil && !reserve() {
+			return roleFrameResult{}
+		}
+		err := msg.Ack()
+		if err != nil {
+			m.logger.Warn("listener could not acknowledge a retired Legion controller notice",
+				slog.String("role", role), slog.String("event_id", eventID), slog.String("error", err.Error()))
+		}
+		return roleFrameResult{handled: true, ended: err == nil}
+	}
+	if m.cfg.edge != nil || checked.Role() == "" {
+		return roleFrameResult{}
+	}
 	leave := func() roleFrameResult {
 		m.logger.Info("listener session relay left a role message to the session's next relay: this pod's receive term is over, or another pod may hold the machine's lease",
 			slog.String("session_id", sessionID),

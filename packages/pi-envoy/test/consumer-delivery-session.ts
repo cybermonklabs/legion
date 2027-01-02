@@ -146,6 +146,9 @@ export async function bootConsumer(
     readonly refuseEntry?: (customType: string, data: unknown) => boolean;
     readonly extensionEntry?: string;
     readonly dispatchCredential?: "broker" | "written";
+    readonly beforeStart?: () => void;
+    readonly cwd?: string;
+    readonly respond?: (url: URL, init?: RequestInit) => Response | Promise<Response> | undefined;
   } = {}
 ) {
   const ownRow = rowCheck();
@@ -173,7 +176,7 @@ export async function bootConsumer(
       dispatchReplies.push(url.pathname);
       const answered = await options.dispatch?.(url, init);
       if (answered !== undefined) return answered;
-      return response({});
+      return (await options.respond?.(url, init)) ?? response({});
     }
     if (url.pathname === "/v1/interests/subscribe") {
       const body = JSON.parse(init?.body?.toString() ?? "{}") as {
@@ -193,6 +196,8 @@ export async function bootConsumer(
       }
       const held = holding;
       if (held !== undefined) await held.promise;
+      const answer = options.respond?.(url, init);
+      if (answer !== undefined) return answer;
       if (refusing !== undefined) {
         return new Response(
           JSON.stringify({
@@ -215,6 +220,8 @@ export async function bootConsumer(
         }),
       });
     }
+    const answer = options.respond?.(url, init);
+    if (answer !== undefined) return answer;
     if (url.pathname === "/v1/interests/unsubscribe" && options.registry !== undefined) {
       const body = JSON.parse(init?.body?.toString() ?? "{}") as {
         readonly topics: readonly string[];
@@ -316,6 +323,7 @@ export async function bootConsumer(
     ...base,
     ...(options.mode === undefined ? {} : { mode: options.mode }),
     ...(options.setTimeout === undefined ? {} : { setTimeout: options.setTimeout }),
+    ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
     sessionManager: {
       ...base.sessionManager,
       getBranch: () => [...prior, ...fixture.entries, ...written],
@@ -337,6 +345,7 @@ export async function bootConsumer(
   const untilFact = (what: string, fact: () => boolean, clock: PassClock | undefined) =>
     clock === undefined ? until(what, rowProbe(fact)) : clock.hold(what, fact);
   const stop = rowSessionShutdown(fixture, context);
+  options.beforeStart?.();
   const started = fixture.handlers.get("session_start")?.({}, context);
   if (options.clock === undefined) await started;
   else await options.clock.stepping("the boot", started, 1_000);

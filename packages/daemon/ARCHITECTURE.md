@@ -25,7 +25,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   It saves an interrupted first rollout write outside the sessions directory before retrying.
   Codex shell tools use a Linux sandbox that masks the bridge's authority socket, the role's private capability, the gateway token, and the retained phase receipts.
   The parent role service and model provider read their credentials outside that shell sandbox.
-  Managed working-copy preparation, handoff snapshots, and update head reads start through the runtime's Legion executable.
+  Managed working-copy preparation and handoff snapshots start through the runtime's Legion executable.
   The same native filesystem restrictions apply to each process and its descendants.
   A Codex implementation turn ends without completing its assignment.
   Only the applicable handoff completes it.
@@ -456,7 +456,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - A session's status write is not a phase decision; the daemon can record the Dispatch status and leave the retained run in its own phase.
   A controller may park merged verification and resume its own project's stopped child with `todo`, without dropping its checks.
-  A stopped root needs a person's own `todo` or one the daemon writes for a person's approval of its primary spec.
+  A stopped root resumes when a person moves it to `todo`.
   An `issue.stopped` notice can leave out the stopped ancestor, where the daemon may not know that issue.
   Such a stop has the effect of a stop by an issue of another project; the record names `HiddenAncestor` (`internal/record/stop.go`) as its source, never the issue that got the notice, so that issue's own moves neither use up the notice nor gain authority over it.
   A listing can update the Dispatch status the daemon shows, but only the issue's own authorized event can resume a stop.
@@ -693,7 +693,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A next change's implementer on the issue's branch can get `legion working-copy --branch <branch> --base <base> --merged-head <commit>`.
   The commit is the merged pull request's final head, not the merge or squash commit.
   The command resets an existing branch only if its tip is the merged head or one of its ancestors.
-  It refuses to move a working copy that reaches work at risk, as `leftBehindRevset` in `internal/workspace/work.go` counts it (`leftBehind` in `internal/workspace/start_at_branch.go`).
+  It refuses to move a working copy that reaches work at risk, as `leftBehindRevset` and `leftBehind` in `internal/workspace/start_at_branch.go` count it.
   The command reports branch creation and reset failures to the agent.
   The issue record and `legion state` show no branch refusal.
   Checkers use their assigned checkout and the inputs named in the task brief.
@@ -860,15 +860,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   So does a clone whose default branch or recorded default branch is named `legion/<KEY>-kept-*`, since git would not fetch a default branch that the exclusion matches.
   The next provision that starts with no kept ref in the clone and no such default writes the kept exclusion.
   A new clone therefore fetches no kept branch unless a default branch is named like one; the git cache can fill such a recorded default into the clone before its first provision chooses a list.
-  A kept ref that a role writes into a clone with the kept exclusion, by a fetch by name, `jj git fetch --branch` or a push to a kept name, stays until the next provision: `git fetch --prune` and `jj git fetch` with that list neither move nor delete it, so until then the pod's work reads count the commits under it as pushed, even after GitHub deletes the branch.
-
-- A workspace read excludes recorded merge heads only when the store confirms the merge and the issue's own repository identity.
-  Unconfirmed history, linked repositories and start or delivery payloads authorize no exclusion.
-  A head of another object format cannot consume the workspace's merged-head slots or reach its Git traversal.
-  A first read retries an older reader once only on its exact refusal of a supported 64-digit merged head in the read's own result frame, retaining 40-digit heads and the same reader and budget.
-  Where a read lists a commit or a changed working copy, the daemon reads `origin`'s branches, tags and notes of the pod's repository as they stand (`workspace.NewOriginTips`).
-  Where `origin` names such a commit and the read has room for more heads, the daemon reads the workspace again, leaving out each listed commit that `origin` names, and the commit of a changed working copy where `origin` names it, each with its ancestors (`leaveOutOriginHeld`): the merged heads and the origin tips share the request's limit of 100 heads.
-  A read of `origin` that fails leaves the read's count as it is, except where only the read of its notes failed: the branches and tags it read are still weighed.
+  A kept ref that a role writes into a clone with the kept exclusion, by a fetch by name, `jj git fetch --branch` or a push to a kept name, stays until the next provision: `git fetch --prune` and `jj git fetch` with that list neither move nor delete it.
 
 - A tmux pane's worker shim adopts its detached descendants and stops them before it reports the session ended.
   Under Kubernetes the role's process namespace or the launcher's role-specific user namespace provides the same boundary, without deleting the shared pod.
@@ -922,6 +914,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A close as `done` closes any open production check in the daemon as `not_run`.
   A merged child leaving the workflow without closing can still have a worker for an open daemon check.
   While its tree runs on, a separate cleanup pass closes such a pod that still stands, without reading its workspace either.
+  Both paths check the issue's lifecycle, live role activity and the identity of the pod before they delete it.
   Both paths delete the pod and its volume, so durable work belongs in pushed commits or Dispatch.
   Worker launches, prompts, ends, accepted role notices and send-back prompts go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
   A prompt's result that the store did not take can stay with the claim's machine, and a rebuild of the machine keeps it.
@@ -1058,9 +1051,10 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A Dispatch failure or a refused transaction starts such a retry, not a change on GitHub, so it reads GitHub only for what the earlier attempt left unanswered.
   A retry whose issue Dispatch now resolves to another repository reads that repository fresh, and a restarted daemon reads as a first attempt.
 
-- The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may name an agent to stop, retry or compact, to give a fresh session, or whose turn to cancel.
+- The controller is the one persistent session; among agents, only its grant may name an agent to stop, retry or compact, to give a fresh session, or whose turn to cancel.
   Its own commands (`legion controller`) get that grant for the secret that the controller was started with, so a later start of the controller ends their login.
   A round its `replace_pod` opens waits for the same holds as any other round, and it reads no workspace: nobody looks for unpushed work first, so what is not on origin when Legion replaces the pod is lost with its disk, unless the replacement reuses the pod's kept volume.
+  It checks the target pod and role activity before it replaces the pod.
   A replacement check that finds the project paused holds the round.
   The sweep reads the issue's claims again before it replaces the pod, and a pause that it finds then holds the round (`readReplacement` in `internal/daemon/podupdate.go`).
   A launch into the round's pod checks the pause as well, and a pause keeps the pod (`launchRoundPodEnds`).

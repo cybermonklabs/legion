@@ -240,7 +240,7 @@ func TestAQueuedChangesRequestAClearFindsApprovedIsToldToNobody(t *testing.T) {
 			architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 			registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
 			publisher := &holderPublisher{}
-			publisher.setAbsent(architectTopic(t, "LEGION-1"), controllerRoleTopic)
+			publisher.setAbsent(architectTopic(t, "LEGION-1"))
 			var logged bytes.Buffer
 			runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool,
 				dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, trees: outboxTreeStore(t, pool),
@@ -279,8 +279,7 @@ func TestAQueuedChangesRequestAClearFindsApprovedIsToldToNobody(t *testing.T) {
 				}
 			}
 			if rows := left(); rows != 0 {
-				t.Fatalf("%d notice and controller rows of LEGION-1 left, want every row finished; log %s",
-					rows, logged.String())
+				t.Fatalf("%d notice rows of LEGION-1 left, want every row finished; log %s", rows, logged.String())
 			}
 			want := []record.NoticeKind{"design-changes-requested"}
 			if tc.approved {
@@ -297,9 +296,9 @@ func TestAQueuedChangesRequestAClearFindsApprovedIsToldToNobody(t *testing.T) {
 				}
 				return
 			}
-			kind := record.OutboxKindNotice
+
 			line := fmt.Sprintf("row=%d kind=%s issue=LEGION-1 root=LEGION-1 "+
-				"ref=dispatch://LEGION-1/spec version=3 approved=3", request.id, kind)
+				"ref=dispatch://LEGION-1/spec version=3 approved=3", request.id, record.OutboxKindNotice)
 			if len(finished) != 1 || !strings.Contains(finished[0], line) ||
 				!strings.Contains(finished[0], "level=INFO") {
 				t.Fatalf("the clear logged %q, want one Info line naming %s", finished, line)
@@ -349,9 +348,8 @@ func TestAKeptChangesRequestStandsOnceTheGateLeavesItsDocument(t *testing.T) {
 
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			architectClaim(t, sup, "LEGION-1", supervise.StateFailed)
-			registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
 			publisher := &holderPublisher{}
-			publisher.setAbsent(architectTopic(t, "LEGION-1"), controllerRoleTopic)
+			publisher.setAbsent(architectTopic(t, "LEGION-1"))
 			var logged bytes.Buffer
 			runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool,
 				dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, trees: outboxTreeStore(t, pool),
@@ -374,7 +372,7 @@ func TestAKeptChangesRequestStandsOnceTheGateLeavesItsDocument(t *testing.T) {
 				t.Fatalf("clear the generation: %v", err)
 			}
 			kept = keptDecisions(t, pool, records, "LEGION-1")
-			if len(kept) != 1 || kept[0].Decision != record.DecisionDesignChangesRequested {
+			if len(kept) != 1 || kept[0].Decision != record.DecisionDesignChangesRequested || kept[0].Artifact != "artifact-1" {
 				t.Fatalf("after %s the tree keeps %#v; want the request to stand: the approval "+
 					"of artifact-2 answers no review of artifact-1", tc.name, kept)
 			}

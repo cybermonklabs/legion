@@ -59,9 +59,8 @@ func TestAKeptChangesRequestEndsAtAnApprovalOfALaterVersionMarkedBeforeIt(t *tes
 
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			architectClaim(t, sup, "LEGION-1", supervise.StateFailed)
-			registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
 			publisher := &holderPublisher{}
-			publisher.setAbsent(architectTopic(t, "LEGION-1"), controllerRoleTopic)
+			publisher.setAbsent(architectTopic(t, "LEGION-1"))
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION",
 				records: records, notices: publisher, supervisor: sup, project: "legion",
 				gatedSteps: steps, now: now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: now}

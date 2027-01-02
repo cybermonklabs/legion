@@ -40,9 +40,6 @@
 ["TestAGateAnswerIsOpenClosedOrNull"]	300
 ["TestAGateWaitsOnASeedOnlyWhereEachFieldMatches"]	300
 ["TestAGateWriteQueuesTheDesignGateChangeOfEachStepWhoseAnswerItMoves"]	300
-["TestAGiveUpAfterAFailedAttemptOfTheNoticeOpensTheNext"]	300
-["TestAGiveUpBeforeTheNoticeIsLeasedJoinsIt"]	300
-["TestAGiveUpThatFindsTheNoticeLeasedOpensTheNext"]	300
 ["TestAGiveUpWithNoControllerRegisteredGetsNoNotice"]	300
 ["TestAHeldTaskHeldForAVerifyingGetsItsAttestationWaitBack"]	300
 ["TestAHeldTaskKeepsItsPlaceAndItsReason"]	300

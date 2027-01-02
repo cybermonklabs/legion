@@ -65,6 +65,7 @@ type StoredMessage struct {
 	Keep          Keep
 	TTL           string
 	HeaderBlock   []byte
+	SessionOnly   bool
 	serverWritten bool
 }
 
@@ -1210,6 +1211,7 @@ func (message *storedAnswer) stored() StoredMessage {
 	header, servers := readStoredHeaders(message.Header)
 	stored.MsgID = header.Get(nats.MsgIdHdr)
 	stored.TTL = header.Get(nats.MsgTTLHdr)
+	stored.SessionOnly = header.Get(sessionOnlyHeader) == "1"
 	if strings.HasPrefix(message.Subject, DirectSendReceiptPrefix) {
 		stored.serverWritten = servers
 	}
@@ -1535,6 +1537,11 @@ func readyReply(replies *nats.Subscription) (*nats.Msg, error) {
 var ErrNoReply = errors.New("the request was published and no reply came")
 
 func (c *Client) RequestCore(ctx context.Context, subject, reply string, header nats.Header) (*nats.Msg, error) {
+	return c.RequestCoreMessage(ctx, &nats.Msg{Subject: subject, Reply: reply, Header: header})
+}
+
+// RequestCoreMessage sends a core request without repeating an uncertain publication.
+func (c *Client) RequestCoreMessage(ctx context.Context, message *nats.Msg) (*nats.Msg, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, storedMessageWait)
@@ -1545,10 +1552,9 @@ func (c *Client) RequestCore(ctx context.Context, subject, reply string, header 
 		if err != nil {
 			return nil, err
 		}
-		answer, err := c.requestCoreOn(ctx, watch, &nats.Msg{Subject: subject, Reply: reply, Header: header},
-			func(requestCtx context.Context, request *nats.Msg) error {
-				return c.publishConfirmedOn(ctx, requestCtx, watch, request)
-			})
+		answer, err := c.requestCoreOn(ctx, watch, message, func(requestCtx context.Context, request *nats.Msg) error {
+			return c.publishConfirmedOn(ctx, requestCtx, watch, request)
+		})
 		if !sentNothingWhileDown(ctx, err) {
 			return answer, err
 		}

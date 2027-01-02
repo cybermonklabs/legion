@@ -357,11 +357,8 @@
 ["TestProjectReleaseExitsOneForALeftPod"]	300
 ["TestProjectReleaseExitsOneWhenTheDaemonRefuses"]	300
 ["TestProjectReleaseExitsOneWhenTheWaitEndsFirst"]	300
-["TestProjectReleaseExitsZeroWithWorkLostAndNamesTheWorkspace"]	300
 ["TestProjectReleaseFindsTheDaemonAsLegionStateDoes"]	300
 ["TestProjectReleaseMoveJobContract"]	300
-["TestProjectReleaseNamesKeyedAgentsBesideTheirRole"]	300
-["TestProjectReleaseNamesTheReadAPodsCountIsFrom"]	300
 ["TestProjectReleasePrintsOneJSONObject"]	300
 ["TestProjectReleasePrintsOneLinePerSandboxAndPerStoppedClaim"]	300
 ["TestProjectReleasePrintsTheReleaseItHoldsWhenTheWaitCutsARead"]	300
@@ -455,7 +452,6 @@
 ["TestTheLaunchersCommandLineForItsDeleterIsOneVolumeTrimDeleteReads"]	300
 ["TestTheLaunchersCommandLineForItsPackIsOnePackRefsReads"]	300
 ["TestTheLaunchersCommandLineForItsWatchmanIsOneWatchmanReads"]	300
-["TestTheLaunchersCommandLineForItsWorkspaceReadIsOneWorkspaceReadReads"]	300
 ["TestTheLaunchersCommandLineForRoleInitIsOneRoleInitReads"]	300
 ["TestTheLaunchersWorkspaceFlagNamesTheWorkspaceItReads"]	300
 ["TestTheLineOfADryRunTheStepCannotReadNamesJJsError"]	300

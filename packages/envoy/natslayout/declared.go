@@ -58,11 +58,12 @@ var perStackRowKinds = [...]perStackRowKind{{
 	},
 }}
 
-type clientCalls bool
+type clientCalls int
 
 const (
-	noCalls     clientCalls = false
-	todaysCalls clientCalls = true
+	noCalls clientCalls = iota
+	todaysCalls
+	taskClaimCalls
 )
 
 type store struct {
@@ -86,6 +87,7 @@ func stores() []store {
 	bucket(bus.KnownSessionBucket, LegacyAccount, todaysCalls)
 	bucket(bus.LegionAgentBucket, LegacyAccount, todaysCalls)
 	bucket(bus.DPoPProofBucket, LegacyAccount, todaysCalls)
+	bucket(bus.TaskClaimsBucket, LegacyAccount, taskClaimCalls)
 	bucket(bus.RoleClaimBucket, RoleClaimsAccount, todaysCalls)
 	bucket(bus.CIStateBucket, CIStateAccount, todaysCalls)
 	bucket(bus.MergeStateBucket, CIStateAccount, todaysCalls)
@@ -274,7 +276,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 			b.service(holder(calledStream(read)), ClientsAccount, read, Response{})
 		}
 		for _, st := range table {
-			if st.clients == todaysCalls {
+			if st.clients == todaysCalls || st.clients == taskClaimCalls {
 				for _, call := range clientsStreamCalls(st) {
 					b.service(holder(st.stream), ClientsAccount, call.subject, call.response)
 				}
@@ -471,8 +473,11 @@ func clientsStreamCalls(st store) []call {
 	calls := []call{
 		{jsAPI + "STREAM.INFO." + stream, Response{}},
 		{jsAPI + "STREAM.MSG.GET." + stream, Response{}},
-		{jsAPI + "DIRECT.GET." + stream + ".>", Response{}},
 	}
+	if st.clients == taskClaimCalls {
+		return calls
+	}
+	calls = append(calls, call{jsAPI + "DIRECT.GET." + stream + ".>", Response{}})
 	if st.containment != StoreAccount {
 		calls = append(calls,
 			call{jsAPI + "CONSUMER.CREATE." + stream + ".>", Response{}},
@@ -554,7 +559,7 @@ func writerFamilies() []writerFamily {
 }
 
 func clientsKeyWrites() []string {
-	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket, native.PresenceBucket)
+	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket, native.PresenceBucket, bus.TaskClaimsBucket)
 }
 
 func placements(step Step, storeAccounts []string) []Placement {

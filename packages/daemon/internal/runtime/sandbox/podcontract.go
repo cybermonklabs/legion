@@ -11,7 +11,6 @@ import (
 )
 
 var (
-	_ runtime.IssuePodMergedHeads       = (*Runtime)(nil)
 	_ runtime.IssuePodReviewCommits     = (*Runtime)(nil)
 	_ runtime.IssuePodSHA256ReviewHeads = (*Runtime)(nil)
 )
@@ -19,9 +18,9 @@ var (
 const contractAnnotation = "legion.dev/daemon-api-version"
 
 type Contracts struct {
-	Daemon, Floor, FirstFloor, MergedHeads, ResumeInCWD, ReviewRoles int
-	GitHubNarrowed, GitHubInstallationWide                           int
-	SHA256ReviewHeads                                                int
+	Daemon, Floor, FirstFloor, ResumeInCWD, ReviewRoles int
+	GitHubNarrowed, GitHubInstallationWide              int
+	SHA256ReviewHeads                                   int
 }
 
 type PodContract struct {
@@ -52,10 +51,6 @@ func (c Contracts) Below(pod PodContract) (runtime.DriftReason, bool) {
 		return runtime.DriftReason{}, false
 	}
 	return runtime.DriftReason{Kind: runtime.DriftFloor, Text: fmt.Sprintf("contract %d, below the floor %d", made, floor)}, true
-}
-
-func (c Contracts) BelowMergedHeads(pod PodContract) bool {
-	return c.belowCapability(pod, c.MergedHeads)
 }
 
 func (c Contracts) NarrowedGitHub(pod PodContract) bool {
@@ -117,14 +112,6 @@ func (c Contracts) belowCapability(pod PodContract, minimum int) bool {
 	}
 	made, err := strconv.Atoi(pod.Recorded)
 	return err != nil || made < minimum
-}
-
-func (r *Runtime) PodLacksMergedHeads(issue string) (string, bool) {
-	pod, live := r.IssuePodContract(issue)
-	if !live || !r.contracts.BelowMergedHeads(pod) {
-		return "", false
-	}
-	return pod.Pod, true
 }
 
 func (r *Runtime) PodLacksReviewCommits(issue string, role claim.Role) (string, runtime.DriftReason, bool) {

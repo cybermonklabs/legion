@@ -49,7 +49,6 @@ type Session struct {
 	id               string
 	PodUID           string
 	resumesBySession bool
-	ReadsWorkspace   bool
 	TaskWorktrees    bool
 	CredentialWait   bool
 	NestedFiles      bool
@@ -79,7 +78,7 @@ func (d *Launchers) Accept(token claim.Token, issue string, keptSince time.Time,
 	s := &Session{owner: d, Token: token, Issue: issue, KeptSince: keptSince, id: hello.LauncherID, PodUID: hello.PodUID,
 		ready: make(chan struct{}), waiters: map[string]chan shimwire.Frame{},
 		LeakCheckTag: hello.LeakCheckTag, resumesBySession: hello.ResumesBySession,
-		ReadsWorkspace: hello.ReadsWorkspace, TaskWorktrees: hello.TaskWorktrees, CredentialWait: hello.CredentialWait,
+		TaskWorktrees: hello.TaskWorktrees, CredentialWait: hello.CredentialWait,
 		NestedFiles: hello.NestedFiles, agentPrograms: hello.AgentPrograms, sendsReports: hello.SendsReports,
 		orders: hello.Orders}
 	s.LeakCheckInstalled.Store(hello.LeakCheckInstalled)
@@ -146,8 +145,6 @@ func (s *Session) ServeLauncher(conn net.Conn, reader *bufio.Reader, writer *shi
 		case shimwire.LauncherStopResult:
 			s.deliver(value.ID, value)
 		case shimwire.LauncherRefreshGitHubResult:
-			s.deliver(value.ID, value)
-		case shimwire.WorkspaceWorkResult:
 			s.deliver(value.ID, value)
 		case shimwire.LauncherLeakCheckResult:
 			s.deliver(SliceWaiter(value.ID, value.Index), value)

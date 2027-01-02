@@ -388,7 +388,8 @@ func TestARegisteredAgentThatNeverSaysReadyIsRelaunchedAtTheDeadline(t *testing.
 			if prompts := h.wantPrompts(1); prompts[0].Message != "implement the plan" {
 				t.Errorf("the relaunched agent was prompted %q, want the task the claim held", prompts[0].Message)
 			}
-			h.wantBudgets(Budgets{})
+			// The launch that never said ready is a launch failure, which the relaunch's ready keeps within the hour.
+			h.wantBudgets(Budgets{LaunchFailures: 1})
 		})
 	}
 }

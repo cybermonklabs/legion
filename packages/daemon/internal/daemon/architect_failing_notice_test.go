@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -115,7 +116,8 @@ func TestEachCrossingOfAnArchitectsFailedLaunchesQueuesItsOwnNotice(t *testing.T
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	noticeTree(t, pool, records, false)
-	w := &workflowRuntime{log: quietLogger(), pool: pool, records: records, limits: supervise.Limits{LaunchFailures: 3}}
+	logs := &syncBuffer{}
+	w := &workflowRuntime{log: slog.New(slog.NewJSONHandler(logs, nil)), pool: pool, records: records, limits: supervise.Limits{LaunchFailures: 3}}
 	st := outboxTreeStore(t, pool, "LEGION-1")
 	st.PublishArchitectFailures(w.limits.LaunchFailures, w.queueArchitectFailure)
 	c := failingArchitect(t, "LEGION-1", 0)
@@ -123,13 +125,21 @@ func TestEachCrossingOfAnArchitectsFailedLaunchesQueuesItsOwnNotice(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, step := range []struct{ failures, notices int }{{2, 0}, {3, 1}, {3, 1}, {5, 1}, {6, 2}, {0, 2}, {3, 3}} {
+	// LEGION-1 is a tree root, so the first crossing also writes the daemon's one warning that its architect cannot
+	// start; no agent or person is told, and the architect was not ready since, so later crossings warn no more.
+	for _, step := range []struct{ failures, notices, warned int }{{2, 0, 0}, {3, 1, 1}, {3, 1, 1}, {5, 1, 1}, {6, 2, 1}, {0, 2, 1}, {3, 3, 1}} {
 		c.Budgets.LaunchFailures = step.failures
 		if _, err := st.PutClaim(t.Context(), c); err != nil {
 			t.Fatal(err)
 		}
 		if got := outboxRows(t, pool); got != step.notices {
 			t.Fatalf("claim written with %d failures: %d notice rows, want %d", step.failures, got, step.notices)
+		}
+		if got := queuedOf(t, pool, c.Issue); got != step.notices {
+			t.Fatalf("claim written with %d failures: %d rows tell someone of %s, want only its %d architect notices", step.failures, got, c.Issue, step.notices)
+		}
+		if got := len(cannotStartLogged(t, logs, c.Issue)); got != step.warned {
+			t.Fatalf("claim written with %d failures: the daemon warned %d times that the root's architect cannot start, want %d", step.failures, got, step.warned)
 		}
 	}
 }

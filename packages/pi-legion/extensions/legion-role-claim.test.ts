@@ -26,6 +26,7 @@ import {
   letPlainTimersRun,
   plainIntervals,
 } from "../../pi-envoy/test/plain-timers";
+import { STALL_NOTICE_SWEEP_MS } from "../src/stall-evidence";
 import type legionEntryDefault from "./legion";
 
 const registered: Record<string, unknown> = JSON.parse(
@@ -279,7 +280,9 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
   await sessionStart({}, context);
 
   expect(registrations).toHaveLength(0);
-  expect(intervals).toHaveLength(2);
+  // A root architect's pane sweeps its tool calls for stalls, as a phase worker's does.
+  expect(intervals.map(({ delayMs }) => delayMs)).toContain(STALL_NOTICE_SWEEP_MS);
+  expect(intervals).toHaveLength(3);
   const beforeClaim = intervals.length;
   expect(retries.map((retry) => retry.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
   const bootTimers = retries.length;

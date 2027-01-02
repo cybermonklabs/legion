@@ -3,7 +3,9 @@ package intake
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,15 +15,221 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/subjectforms"
 
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+func TestFailedIntakeSettlesByEventOwner(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, consumer, subject, id, role, claim string
+		agent, seed, parked, retry               bool
+	}{
+		{name: "one agent", consumer: wakeConsumerName("CAPTURE"), subject: legionWakeSubject, id: "intake-agent-event",
+			role: "grader", claim: "legion-capture-capture-3-grader-2", agent: true, seed: true, retry: true},
+		{name: "one issue", consumer: dispatchConsumerName("CAPTURE"), subject: "notifications.dispatch.issue.CAPTURE-3.issue.updated",
+			id: "dispatch-15", role: "architect", seed: true, retry: true},
+		{name: "a child parked in backlog", consumer: dispatchConsumerName("CAPTURE"), subject: "notifications.dispatch.issue.CAPTURE-3.issue.updated",
+			id: "dispatch-15", role: "architect", parked: true, retry: true},
+		{name: "no Legion issue", consumer: dispatchConsumerName("CAPTURE"), subject: "notifications.dispatch.issue.CAPTURE-3.issue.updated",
+			id: "dispatch-15"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			pool := migratedPool(t)
+			registerCaptureController(t, pool)
+			if tc.seed {
+				seedGiveUpIssue(t, pool)
+			}
+			if tc.parked {
+				recordCaptureIssue(t, pool, "CAPTURE-2")
+				parent := "CAPTURE-2"
+				if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+					_, err := recordtest.SeedAt(ctx, tx, record.NewStore(), record.Issue{Key: "CAPTURE-3", Parent: &parent, Tree: parent, Project: "CAPTURE",
+						Title: "a child parked in backlog", Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "V",
+						Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}, phase.Done)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			data := capturedIssueUpdatedEnvelope(t)
+			const session = "ses-intake-grader-two"
+			if tc.agent {
+				_, err := pool.Exec(ctx, `insert into claims
+					(token, project, tree, issue, role, generation, session, session_file, state, serving_generation,
+					 launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+					values ('legion-capture-capture-3-grader', 'capture', 'CAPTURE-3', 'CAPTURE-3', 'grader', 1,
+					        'ses-intake-grader', '/sessions/grader.jsonl', 'working', 1, 0, 0, 0, 0),
+					       ($1, 'capture', 'CAPTURE-3', 'CAPTURE-3', 'grader', 1,
+					        $2, '/sessions/grader-2.jsonl', 'working', 1, 0, 0, 0, 0)`, tc.claim, session)
+				if err != nil {
+					t.Fatal(err)
+				}
+				data = envelopeJSON(t, tc.id, "envoy", fmt.Sprintf(`{"kind":"agent_message","session":%q,"at":%d}`, session, time.Now().UnixMilli()))
+			}
+			js, stream := testJetStream(t)
+			spec := boundSpec(&lockedBuffer{}, 2, time.Nanosecond)
+			spec.AckWait = time.Minute
+			var handled atomic.Int32
+			defer startConsume(t, js, spec, pool, handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
+				switch v := fact.(type) {
+				case ListenerWake:
+					if !tc.agent || v.Session != session {
+						t.Errorf("received wake for %q, want %q in the agent case", v.Session, session)
+					}
+				case DispatchIssue:
+					if tc.agent || v.Key != "CAPTURE-3" {
+						t.Errorf("received issue %q, want CAPTURE-3 in the issue case", v.Key)
+					}
+				default:
+					t.Errorf("received %T", fact)
+				}
+				handled.Add(1)
+				return Result{}, errAlwaysFails
+			}))()
+			reports, err := js.Conn().SubscribeSync("$JS.EVENT.ADVISORY.CONSUMER.*." + notificationStream + "." + tc.consumer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := js.Conn().FlushWithContext(ctx); err != nil {
+				t.Fatal(err)
+			}
+			sent := publish(t, js, tc.subject, data)
+			deliveries := uint64(1)
+			if tc.retry {
+				requireGiveUpSettlement(t, reports, sent.Sequence, "MSG_NAKED", 1)
+				deliveries++
+			}
+			requireGiveUpSettlement(t, reports, sent.Sequence, "MSG_TERMINATED", deliveries)
+			assertAcknowledgedThrough(t, stream, tc.consumer, sent)
+			if got := handled.Load(); got != int32(deliveries) {
+				t.Errorf("the handler saw %d deliveries, want %d", got, deliveries)
+			}
+			failures := intakeRecords(t, pool)
+			if !tc.retry && len(failures) != 0 {
+				t.Errorf("the unowned event left %d failure records, want zero", len(failures))
+			}
+			if tc.retry && (len(failures) != 1 || failures[0].EventID != tc.id || !failures[0].GivenUp() ||
+				failures[0].StreamSeq != sent.Sequence || failures[0].Deliveries != int(deliveries)) {
+				t.Errorf("intake failures = %+v, want one give-up of %s after %d deliveries", failures, tc.id, deliveries)
+			}
+			var total, addressed int
+			if err := pool.QueryRow(ctx, `select count(*), count(*) filter (where kind = 'notice'
+				and issue = 'CAPTURE-3' and payload->>'kind' = 'event-given-up' and payload->>'role' = $1
+				and coalesce(payload->>'claim', '') = $2 and strpos(payload->>'reason', $3) > 0)
+				from outbox where kind in ('notice', 'controller_notice')`, tc.role, tc.claim, tc.id).Scan(&total, &addressed); err != nil {
+				t.Fatal(err)
+			}
+			want := 0
+			if tc.retry {
+				want = 1
+			}
+			if total != want || addressed != want {
+				t.Errorf("queued %d notices, %d to the expected owner with the event ID, want %d of each", total, addressed, want)
+			}
+		})
+	}
+}
+
+func TestUndecodableIssueEventSettlesByOwnership(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		owned bool
+		want  int
+	}{
+		{name: "unowned"},
+		{name: "owned", owned: true, want: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			pool := migratedPool(t)
+			registerCaptureController(t, pool)
+			if tc.owned {
+				seedGiveUpIssue(t, pool)
+			}
+			js, stream := testJetStream(t)
+			spec := boundSpec(&lockedBuffer{}, 2, time.Nanosecond)
+			consumer := dispatchConsumerName(spec.Project)
+			defer startConsume(t, js, spec, pool, handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
+				t.Error("the invalid event reached the fact handler")
+				return Result{}, errAlwaysFails
+			}))()
+			settlements, err := js.Conn().SubscribeSync("$JS.EVENT.ADVISORY.CONSUMER.*." + notificationStream + "." + consumer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := js.Conn().FlushWithContext(ctx); err != nil {
+				t.Fatal(err)
+			}
+			sent := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{"event_id":`))
+			requireGiveUpSettlement(t, settlements, sent.Sequence, "MSG_TERMINATED", 1)
+			assertAcknowledgedThrough(t, stream, consumer, sent)
+			failures := intakeRecords(t, pool)
+			if len(failures) != tc.want {
+				t.Errorf("undecodable event left %d failure records, want %d", len(failures), tc.want)
+			}
+			if tc.owned && (len(failures) != 1 || failures[0].StreamSeq != sent.Sequence || !failures[0].GivenUp()) {
+				t.Errorf("failure records %+v, want the owned stream sequence %d given up", failures, sent.Sequence)
+			}
+			var notices, addressed int
+			if err := pool.QueryRow(ctx, `select count(*), count(*) filter (
+				where kind = 'notice' and issue = 'CAPTURE-3' and payload->>'kind' = 'event-given-up'
+				and payload->>'role' = 'architect') from outbox where kind in ('notice', 'controller_notice')`).Scan(&notices, &addressed); err != nil {
+				t.Fatal(err)
+			}
+			if notices != tc.want || addressed != tc.want {
+				t.Errorf("undecodable event queued %d notices, %d to the architect, want %d of each", notices, addressed, tc.want)
+			}
+		})
+	}
+}
+
+func seedGiveUpIssue(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		return recordtest.WriteIssue(ctx, tx, record.NewStore(), record.Issue{
+			Key: "CAPTURE-3", Tree: "CAPTURE-3", Project: "CAPTURE", Generation: 1, Status: "in_progress",
+			DispatchStatus: "in_progress", Phase: phase.Implementing, Title: "Captured issue", Rank: "UUU",
+			Repo: "sjawhar/legion", GitHubRepo: "sjawhar/legion", DefaultBranch: "main",
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func requireGiveUpSettlement(t *testing.T, reports *nats.Subscription, seq uint64, kind string, deliveries uint64) {
+	t.Helper()
+	msg, err := reports.NextMsgWithContext(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("wait for %s of stream sequence %d: %v", kind, seq, err)
+	}
+	var report struct {
+		Sequence   uint64 `json:"stream_seq"`
+		Deliveries uint64 `json:"deliveries"`
+	}
+	if err := json.Unmarshal(msg.Data, &report); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(msg.Subject, "$JS.EVENT.ADVISORY.CONSUMER."+kind+".") ||
+		report.Sequence != seq || report.Deliveries != deliveries {
+		t.Fatalf("JetStream settled stream sequence %d on %s after %d deliveries, want %s for sequence %d at delivery %d",
+			report.Sequence, msg.Subject, report.Deliveries, kind, seq, deliveries)
+	}
+}
 
 func boundSpec(logs *lockedBuffer, deliveries int, after time.Duration) ConsumerSpec {
 	spec := consumerSpec(logs)
@@ -392,6 +600,7 @@ func takeDelivery(t *testing.T, consumer jetstream.Consumer) {
 func TestAFactThatFailsBelowTheBoundAppliesAndLeavesNoRecord(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	seedGiveUpIssue(t, pool)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
@@ -465,6 +674,7 @@ func TestAnAppliedFactDeletesItsOpenFailureInItsOwnTransaction(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)
+			seedGiveUpIssue(t, pool)
 			js, stream := testJetStream(t)
 			spec := consumerSpec(&lockedBuffer{})
 			spec.AckWait = testwait.Remaining(t)

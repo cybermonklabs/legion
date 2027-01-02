@@ -39,11 +39,14 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 		{name: "a phase worker, whose failure holds nothing", role: claim.RolePlanner, ended: supervise.StateExhausted, want: []toldNotice{
 			{outbox: string(record.OutboxKindNotice), kind: "worker-died"},
 		}},
-		// An architect that dies in its turn charges its deaths, not its failed launches, and the daemon launches
-		// it again. Its deaths at the limit queue one notice, which for the tree's own architect stays on its issue.
-		{name: "the tree's own architect, which the daemon keeps launching", role: claim.RoleArchitect, ended: supervise.StateLaunching, want: []toldNotice{
-			{outbox: string(record.OutboxKindNotice), kind: "worker-died"},
-		}},
+		// An architect that dies in its turn charges a death and a failed launch, and it keeps its failed launches
+		// through ready, so deaths soon after each ready fill the launch failure limit. It does not end on a failure
+		// budget: the daemon holds its next launch until the oldest failure of the hour is an hour old and then launches
+		// it again, and at the limit it tells the architect's issue once, in the notice that its launches keep failing.
+		{name: "the tree's own architect, which the daemon keeps launching and tells of its failing launches at the limit", role: claim.RoleArchitect,
+			ended: supervise.StateLaunching, want: []toldNotice{
+				{outbox: string(record.OutboxKindNotice), kind: "worker-died", failure: &record.NoticeFailure{Detail: record.ArchitectLaunchesFailing}},
+			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
@@ -117,6 +120,10 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 				}
 				if got.failure == nil || got.failure.Death != death {
 					t.Errorf("the %s %s carries the failure %+v, want failure.death %q", got.outbox, got.kind, got.failure, death)
+					continue
+				}
+				if want.failure != nil && got.failure.Detail != want.failure.Detail {
+					t.Errorf("the %s %s carries the failure detail %q, want %q", got.outbox, got.kind, got.failure.Detail, want.failure.Detail)
 				}
 			}
 		})

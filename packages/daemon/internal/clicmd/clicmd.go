@@ -21,10 +21,19 @@ const UnknownCount = "UNKNOWN"
 // The help lines of the commands legiond runs and legion forwards to it, so that both binaries
 // list each command in the same words.
 const (
-	ControllerShort      = "start the operator's controller, the interactive Oh My Pi session an operator talks to"
-	ControllerStartShort = "start the operator's controller from controller.yaml"
-	ProbeBootShort       = "run a Kubernetes daemon's cluster check and worker image probe from legion.yaml, with no workflow, and exit"
+	ControllerShort       = "start the operator's controller or print the assembled controller role prompt"
+	ControllerStartShort  = "start the operator's controller from controller.yaml"
+	ControllerPromptShort = "print the controller's assembled role prompt"
+	ControllerPromptLong  = "Print the assembled headless controller role prompt. Use --terminal for the operator's controller."
+	ProbeBootShort        = "run a Kubernetes daemon's cluster check and worker image probe from legion.yaml, with no workflow, and exit"
 )
+
+// ControllerPromptFlags registers the selectors shown by both CLI binaries.
+func ControllerPromptFlags(cmd *cobra.Command) (terminal *bool, repositoryRole *string) {
+	terminal = cmd.Flags().Bool("terminal", false, "print the prompt for a controller started in a terminal")
+	repositoryRole = cmd.Flags().String("repository-role", "", "path to a repository role file to include in the prompt")
+	return terminal, repositoryRole
+}
 
 type ExitCode int
 

@@ -325,7 +325,7 @@ func printProjectRelease(c *operatorCall, release api.ProjectReleaseResponse, an
 		}
 	} else {
 		for _, line := range release.Result.Sandboxes {
-			fmt.Fprintln(c.stdout, releasedSandboxLine(line, release.DryRun))
+			fmt.Fprintln(c.stdout, releasedSandboxLine(line))
 		}
 		for _, line := range release.Result.Claims {
 			fmt.Fprintln(c.stdout, releasedClaimLine(line, release.DryRun))
@@ -358,24 +358,10 @@ func printProjectRelease(c *operatorCall, release api.ProjectReleaseResponse, an
 	return code
 }
 
-func releasedSandboxLine(line api.ReleasedSandbox, dryRun bool) string {
+func releasedSandboxLine(line api.ReleasedSandbox) string {
 	words := []string{"sandbox", line.Name, string(line.Kind), orNone(line.Issue), string(line.Outcome)}
 	var details []string
-	if line.Commits != nil {
-		changed := "no change"
-		if line.WorkingCopyChanged != nil && *line.WorkingCopyChanged {
-			changed = "a change"
-		}
-		read := "the last read"
-		if line.Outcome == api.ReleaseDeletedReadRefused {
-			read = "an earlier read"
-		}
-		details = append(details, fmt.Sprintf("the workspace of %s held %d unpushed commit(s) and its working copy %s at %s", orNone(line.Issue), *line.Commits, changed, read))
-	}
-	if line.Refusal != "" {
-		details = append(details, "the shim refused the read: "+line.Refusal)
-	}
-	if line.Reason != "" {
+	if line.Reason != "" && !line.Deleted() {
 		why := line.Reason
 		if line.Outcome == api.ReleaseLeft {
 			why = "left because " + why
@@ -384,27 +370,6 @@ func releasedSandboxLine(line api.ReleasedSandbox, dryRun bool) string {
 	}
 	if line.OtherImage {
 		details = append(details, "its pod runs an image other than the daemon's own")
-	}
-	if len(line.Asked) > 0 {
-		asked := make([]string, len(line.Asked))
-		for i, ask := range line.Asked {
-			who := ask.Token.DisplayName(ask.Role)
-			switch {
-			case dryRun:
-				asked[i] = who
-			case ask.AnsweredAt != nil:
-				asked[i] = who + " answered at " + ask.AnsweredAt.UTC().Format(time.RFC3339)
-			case ask.Bound:
-				asked[i] = who + " did not answer by the bound"
-			default:
-				asked[i] = who + " has not answered yet"
-			}
-		}
-		verb := "asked "
-		if dryRun {
-			verb = "a release would ask "
-		}
-		details = append(details, verb+strings.Join(asked, ", "))
 	}
 	if len(details) == 0 {
 		return strings.Join(words, " ")

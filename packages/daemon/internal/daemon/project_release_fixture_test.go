@@ -150,8 +150,6 @@ func (s *releaseRecord) ForgetPodReplacement(_ context.Context, _, issue, operat
 	return nil
 }
 
-// releasePods answers both workspace reads an earlier release made, the shim's (ReadUnpushed) and the
-// launcher's (PodWorkspaceWork), and records each call, so a test sees a release that reads a workspace.
 type releasePods struct {
 	sandboxes      []runtime.ProjectSandbox
 	storeListFails int
@@ -162,15 +160,12 @@ type releasePods struct {
 	acts           map[runtime.RecordedAct]runtime.ActState
 	actErr         error
 
-	mu            sync.Mutex
-	deleted       []string
-	removed       []string
-	released      []claim.Token
-	reads         []runtime.UnpushedRead
-	readClaims    []claim.Token
-	launcherReads []string
-	storeLists    int
-	lists         int
+	mu         sync.Mutex
+	deleted    []string
+	removed    []string
+	released   []claim.Token
+	storeLists int
+	lists      int
 }
 
 func (p *releasePods) SuspendIssue(ctx context.Context, issue, _ string, authorize func(context.Context) (bool, error),
@@ -204,20 +199,6 @@ func (p *releasePods) readAct(_ context.Context, act runtime.RecordedAct) (runti
 	return runtime.ActUncertain, nil
 }
 
-var (
-	_ runtime.PodWorkspaceReader = (*releasePods)(nil)
-	_ interface {
-		ReadUnpushed(context.Context, runtime.UnpushedRead, claim.Token) (runtime.UnpushedWork, error)
-	} = (*releasePods)(nil)
-)
-
-func (p *releasePods) PodWorkspaceWork(_ context.Context, issue string, _ []string) (runtime.WorkspaceWork, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.launcherReads = append(p.launcherReads, issue)
-	return runtime.WorkspaceWork{}, errors.New("no launcher of the test's pods that reads a workspace is connected")
-}
-
 func (p *releasePods) ProjectSandboxes(context.Context) ([]runtime.ProjectSandbox, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -239,14 +220,6 @@ func (p *releasePods) ProjectSandboxesFromAPI(context.Context) ([]runtime.Projec
 		return nil, errors.New("the API server answered 503")
 	}
 	return p.sandboxes, nil
-}
-
-func (p *releasePods) ReadUnpushed(_ context.Context, read runtime.UnpushedRead, token claim.Token) (runtime.UnpushedWork, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.reads = append(p.reads, read)
-	p.readClaims = append(p.readClaims, token)
-	return runtime.UnpushedWork{}, errors.New("the test's pods read no workspace")
 }
 
 func (p *releasePods) DeleteProjectSandbox(_ context.Context, name string) error {

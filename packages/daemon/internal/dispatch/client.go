@@ -220,6 +220,18 @@ func (c *HTTPClient) IssueRow(ctx context.Context, key string) (Issue, error) {
 	return response.issue(), nil
 }
 
+func (c *HTTPClient) ApprovedIssueResults(ctx context.Context, key string) (IssueResults, error) {
+	path := "/api/v1/issues/" + url.PathEscape(key) + "/results?" + url.Values{"verification": {"approved"}}.Encode()
+	var response IssueResults
+	if err := c.request(ctx, http.MethodGet, path, nil, &response); err != nil {
+		return IssueResults{}, err
+	}
+	if response.Issue != key {
+		return IssueResults{}, fmt.Errorf("read the results of %s: Dispatch answered the results of %q", key, response.Issue)
+	}
+	return response, nil
+}
+
 func (c *HTTPClient) WebhookAppInstalled(ctx context.Context, repo string) (bool, error) {
 	owner, name, _ := strings.Cut(repo, "/")
 	var response githubwire.AppInstallationResponse

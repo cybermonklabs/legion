@@ -88,6 +88,7 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 		Session:         answer.Session,
 		Person:          answer.Person,
 		PersonPod:       answer.PersonPod,
+		AgentEnrolled:   answer.AgentEnrolled,
 		Service:         answer.Service,
 		Projects:        slices.Clone(answer.Projects),
 		ProjectScope:    oauthwire.BaseProjectScope(answer.ProjectScope),
