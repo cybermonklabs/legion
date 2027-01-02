@@ -4752,7 +4752,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - Dispatch, the listeners and the auth service deploy apart, so each release carries the rights that its auth service gives, `dispatch-grant.json` and `listener-grant.json`, and a deployment can compare the files of two releases before it moves one of these programs.
   `cmd/dispatch-grant` writes both files, and its package comment says for which stand-in machine ids and project.
-  `natsgrant.ListenerEntry` alone composes the grant of Dispatch's entry and of each entry that a listener signs in under, for the auth service's answer and for these files, so the two differ only by the denies that the service adds as it issues the grant.
+  `natsgrant.ListenerEntry` alone composes the grant of Dispatch's entry and of each entry that a listener signs in under, for the auth service's answer and for these files, so the two differ only by the denies that the service adds as it issues the grant, and `dispatch-grant.json` by `natsgrant.DispatchStaged` too.
+  A release also carries `dispatch-grant-staged.json`, the rights `natsgrant.DispatchStaged` that the auth service gives a `dispatch` entry beyond `dispatch-grant.json`.
+  A deployment counts them on the broker's side alone, so its brokers can serve rights before a Dispatch release requires them, and a later release moves them into `natsgrant.Dispatch`.
 
 - Dispatch and the listener beside it sign in for one machine id under an entry of its own kind each, `dispatch` and `dispatch-listener`, so that a fault in one cannot use the rights of the other.
   With a listener's rights, Dispatch could take a role from an agent at work; with Dispatch's, the listener could speak as Dispatch, open a private project or write Dispatch's events.
@@ -4786,6 +4788,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So a program's own consumer has one topic without `*`, in a root of the log that holds no mail and no project's events, and its create names the topic in the subject, where the server holds the request's filter to it.
   `streamRootReach` (`internal/bus/stream.go`) marks each root as open to such a consumer or as protected, and `internal/bus/program_roots_test.go` fails for a root without a mark, so whoever adds a root decides it in the same change.
   Dispatch's record has the form of `dispatch-grant.json` and its machine id, and `ProgramRecords.Dispatch` puts the stack's own id in its place.
+  To keep the staged rights, the record also holds the allows of `dispatch-grant-staged.json`: `dispatch-grant.json` leaves them out, and where a login takes its grant from the record, a record without them gives Dispatch none of them.
   The record can take a right away, but no deny of the code, and it can name no right that the code of the release that reads it lacks, but for a program's topics and consumers named `dispatch-`.
   A deny that the record adds keeps its words on every stack, so the validator refuses one that would leave a part of an entry with the machine id on another stack, and names the entry to leave out instead.
   So a right leaves the record before the release of the auth service that drops it from the code.

@@ -40,6 +40,9 @@ func run(c clock.Clock, flushed func(error), args []string, getenv func(string) 
 	servers := flags.String("servers", "", "the hub's NATS URLs, comma separated")
 	subscribe := flags.String("subscribe", "", "the subject to subscribe to")
 	publish := flags.String("publish", "", "the subject to publish to")
+	request := flags.String("request", "", "the subject to send a request to, printing its reply")
+	data := flags.String("data", "", "the body of the --request")
+	inboxPrefix := flags.String("inbox-prefix", "", "the prefix of the inbox that a reply comes to, for a grant that subscribes only its own inbox")
 	tokenFile := flags.String("service-token-file", "", "connect as a service presenting the platform token in this file")
 	googleAudience := flags.String("service-google-audience", "", "connect as a service presenting this VM's Google identity token for this audience")
 	none := flags.Bool("no-credential", false, "connect presenting no credential")
@@ -57,8 +60,10 @@ func run(c clock.Clock, flushed func(error), args []string, getenv func(string) 
 	switch {
 	case *servers == "":
 		return usage("--servers is required")
-	case (*subscribe == "") == (*publish == ""):
-		return usage("name one of --subscribe and --publish")
+	case countSet(*subscribe != "", *publish != "", *request != "") != 1:
+		return usage("name one of --subscribe, --publish and --request")
+	case *data != "" && *request == "":
+		return usage("--data goes with --request")
 	case countSet(*tokenFile != "", *googleAudience != "", *none) > 1:
 		return usage("name at most one of --service-token-file, --service-google-audience and --no-credential")
 	case *wait < 0 || *wait == 0 && *subscribe == "":
@@ -77,13 +82,17 @@ func run(c clock.Clock, flushed func(error), args []string, getenv func(string) 
 		return exitFailed
 	}
 	refusals := make(chan error, 8)
-	nc, err := natsconn.Connect(strings.Join(urls, ","), option, nats.Name("natsprobe"), nats.Timeout(connectTimeout), nats.NoReconnect(),
+	options := []nats.Option{option, nats.Name("natsprobe"), nats.Timeout(connectTimeout), nats.NoReconnect(),
 		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
 			select {
 			case refusals <- err:
 			default:
 			}
-		}))
+		})}
+	if *inboxPrefix != "" {
+		options = append(options, nats.CustomInboxPrefix(*inboxPrefix))
+	}
+	nc, err := natsconn.Connect(strings.Join(urls, ","), options...)
 	if err != nil {
 		if errors.Is(err, nats.ErrAuthorization) {
 			say(stdout, "not admitted: %s\n", serverText(err))
@@ -98,7 +107,9 @@ func run(c clock.Clock, flushed func(error), args []string, getenv func(string) 
 	}
 	defer nc.Close()
 	say(stdout, "connected as %s\n", name)
-
+	if *request != "" {
+		return ask(c, nc, *request, []byte(*data), *wait, refusals, stdout, stderr)
+	}
 	subject := *subscribe
 	if subject != "" {
 		_, err = nc.SubscribeSync(subject)
@@ -139,6 +150,40 @@ func run(c clock.Clock, flushed func(error), args []string, getenv func(string) 
 	case <-c.After(*wait):
 		say(stdout, "served %s\n", subject)
 		return exitServed
+	}
+}
+
+// ask sends one request and prints its reply. A publish or subscribe the hub refuses ends it as a
+// refusal; no reply within wait ends it as a failure.
+func ask(c clock.Clock, nc *nats.Conn, subject string, data []byte, wait time.Duration, refusals <-chan error, stdout, stderr io.Writer) int {
+	inbox := nc.NewInbox()
+	sub, err := nc.SubscribeSync(inbox)
+	if err == nil {
+		err = nc.PublishRequest(subject, inbox, data)
+	}
+	if err == nil {
+		err = nc.Flush()
+	}
+	if err != nil {
+		say(stderr, "natsprobe: %s\n", natsconn.ConnectionClass(err))
+		return exitFailed
+	}
+	replies := make(chan *nats.Msg, 1)
+	go func() {
+		if reply, err := sub.NextMsg(wait); err == nil {
+			replies <- reply
+		}
+	}()
+	select {
+	case refused := <-refusals:
+		say(stdout, "refused: %s\n", serverText(refused))
+		return exitRefused
+	case reply := <-replies:
+		say(stdout, "reply to %s: %s\n", subject, reply.Data)
+		return exitServed
+	case <-c.After(wait):
+		say(stdout, "no reply to %s within %s\n", subject, wait)
+		return exitFailed
 	}
 }
 

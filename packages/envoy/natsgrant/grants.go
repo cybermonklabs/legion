@@ -72,6 +72,7 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, jetStre
 		"HeldAPI(StepDown())": HeldAPI(StepDown()),
 
 		"HeldClientsOperator()":              HeldClientsOperator(),
+		"ControllerCutoverOperator()":        ControllerCutoverOperator(),
 		"OperatorHeldIn(" + bus.Stream + ")": OperatorHeldIn([]string{bus.Stream}),
 		"OperatorReleasedIn(released)":       OperatorReleasedIn(RoleServiceStores()),
 		"WithFlowControlDeny(HoldProbe())":   WithFlowControlDeny(HoldProbe()),
