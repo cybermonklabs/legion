@@ -144,14 +144,9 @@ $$;
 -- those, until no new issue comes. The walk keeps each issue once, so a cycle of dependencies ends.
 -- p_issues themselves are left out.
 create function verification_dependents(p_issues text[]) returns setof text language sql stable as $$
-  with recursive reached (issue_key) as (
-    select seed from unnest(p_issues) seed where seed <> ''
-    union
-    select dependent.issue_key
-    from reached
-    cross join lateral verification_issue_dependents(reached.issue_key) dependent (issue_key)
-  )
-  select reached.issue_key from reached
+  select dependent.issue_key
+  from unnest(p_issues) seed
+  cross join lateral verification_issue_dependents(seed) dependent (issue_key)
   except
   select seed from unnest(p_issues) seed
 $$;
