@@ -257,7 +257,6 @@ func (s *Server) tryIntent(
 	}
 	if answer.handOn {
 		turn.Release(true)
-		fence.RunAfterHandedOn()
 	}
 	attemptState, failure := deliveryOutcome(intentFailure(intent, answer.outcome), answer.outcome.queued)
 	return settle(RelaySettle{
