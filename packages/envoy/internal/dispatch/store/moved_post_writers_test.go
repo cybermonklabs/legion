@@ -58,6 +58,19 @@ func storeWithoutKeys(t *testing.T, database *Store, statement string, args ...a
 	}
 }
 
+func endTheNextWriteAsADeadlock(t *testing.T, database *Store, table string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `create sequence writes_of_`+table+`;
+		create function end_first_write_of_`+table+`() returns trigger language plpgsql as $$
+		begin
+			if nextval('writes_of_`+table+`') = 1 then raise exception using errcode = 'deadlock_detected', message = 'the first write ends'; end if;
+			return null;
+		end $$;
+		create trigger end_first_write before update on `+table+` for each statement execute function end_first_write_of_`+table+`()`); err != nil {
+		t.Fatalf("let the next write of %s end as a deadlock: %v", table, err)
+	}
+}
+
 func writerFactsIn(t *testing.T, database *Store, table, id string) (facts string) {
 	t.Helper()
 	if err := database.Pool.QueryRow(t.Context(), `select jsonb_build_object('project', writer_project, 'person', writer_person, 'recorded', writer_recorded,
@@ -236,6 +249,9 @@ func TestAPostThatWaitsForItsKeysKeepsWhatItsMessageKnows(t *testing.T) {
 			}
 			if kept == byPass {
 				const posts, attempts = 2 * 8, 2
+				for _, table := range []string{"comments", "comment_deliveries"} {
+					endTheNextWriteAsADeadlock(t, database, table)
+				}
 				copyMovedPostWriters(t, database, posts+attempts)
 				copyMovedPostWriters(t, database, 0)
 			}
