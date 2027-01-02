@@ -1,0 +1,16 @@
+Fault: Return a pull request number on a positional attestation.
+Expect: v2_positional/issue_daemon_publication requires a null pull request number.
+
+--- a/packages/envoy/internal/dispatch/workflowstore/attestations.go
++++ b/packages/envoy/internal/dispatch/workflowstore/attestations.go
+@@ -101,6 +101,10 @@
+ 	}
+ 	if pull := attestation.PullRequest; pull != nil {
+ 		record.Repo, record.PullRequest = &pull.Repo, &pull.Number
++	}
++	if record.Repo == nil {
++		number := 1
++		record.PullRequest = &number
+ 	}
+ 	return record
+ }

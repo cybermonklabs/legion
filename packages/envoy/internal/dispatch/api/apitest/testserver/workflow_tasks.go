@@ -32,12 +32,17 @@ type TaskWorkflowRig struct {
 
 func NewTaskWorkflowRig(t *testing.T) TaskWorkflowRig {
 	t.Helper()
+	return newTaskWorkflowRigServing(t, nil)
+}
+
+func newTaskWorkflowRigServing(t *testing.T, register RegisterServer) TaskWorkflowRig {
+	t.Helper()
 	var tour *RouteTour
 	var issue apitest.TourIssue
-	if fixture := taskWorkflowTemplate; fixture != nil && !t.Failed() && pmdoc.ServedSchema() == fixture.schema {
+	if fixture := taskWorkflowTemplate; register == nil && fixture != nil && !t.Failed() && pmdoc.ServedSchema() == fixture.schema {
 		tour, issue = fixture.open(t)
 	} else {
-		tour = NewRouteTour(t)
+		tour = NewRouteTourServing(t, register)
 		issue = tour.Issue(t)
 	}
 	return TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As}

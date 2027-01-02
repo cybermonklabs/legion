@@ -414,7 +414,7 @@ func callerExpect(admits, late bool) callerAdmission {
 	return callerRefusesEarly
 }
 
-func callerDaemonRule(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
+func callerDaemonRule(_ *callerfixture.CallerWorld, mount callerfixture.CallerMount, call callerCall) callerAdmission {
 	if call.Holds(model.ScopePerson) {
 		return callerRefusesEarly
 	}
@@ -423,6 +423,9 @@ func callerDaemonRule(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount,
 		return callerRefusesLate
 	}
 	project, _, _ := strings.Cut(call.path["key"], "-")
+	if callerMountRule(mount).ProvenIssueDaemon {
+		return callerExpect(call.provesProjectDaemon(project), true)
+	}
 	proved := call.proves()
 	switch {
 	case writer == core.LegionDaemonSessionPrefixForTest+project && proved != "":

@@ -285,6 +285,7 @@ type crossProject struct {
 	architectureSource              string
 	specSource                      string
 	attestationKey, attestations    string
+	otherDaemon                     func(string, string, any) *http.Request
 	wait                            crossProjectWait
 	tradeoff, premortem, constraint lensOrConstraint
 }
@@ -433,7 +434,7 @@ func seedTwoProjects(t *testing.T, broker *testserver.BrokerTokenRig) crossProje
 		Artifact model.Artifact `json:"artifact"`
 	}](t, uploaded).Artifact
 	owned := crossProject{
-		otherKey: "OTH", otherIssue: other.Key,
+		otherKey: "OTH", otherIssue: other.Key, otherDaemon: broker.DaemonOf(t, "OTH"),
 		issue: issue.Key, slug: design.Slug,
 	}
 	message := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages",
@@ -464,7 +465,7 @@ func seedTwoProjects(t *testing.T, broker *testserver.BrokerTokenRig) crossProje
 		t.Fatalf("seed a spec source: %v", err)
 	}
 	attested := apitest.NamedAttestationPath("/api/v2", issue.Key, "acme/widgets/7")
-	apitest.RequireAttestationResponse(t, apitest.SessionRequest(t, handler, http.MethodPut, attested, apitest.AttestationBody(apitest.DaemonSessionOf("TEST"), owned.step, "pass")))
+	apitest.RequireAttestationResponse(t, broker.Serve(broker.DaemonOf(t, "TEST")(http.MethodPut, attested, apitest.AttestationBody(apitest.DaemonSessionOf("TEST"), owned.step, "pass"))))
 	owned.attestationKey = strings.TrimPrefix(attested, "/api/v2/issues/"+issue.Key+"/pull-request-attestations/")
 	owned.attestations = apitest.AsJSON(t, apitest.ListedAttestations(t, handler, issue.Key))
 	reasoned := func(target string, body map[string]any) lensOrConstraint {
@@ -648,7 +649,11 @@ func crossProjectRequest(t *testing.T, handler http.Handler, table []core.ApiRou
 			"actor": apitest.DaemonSessionOf(owned.otherKey), "experiment": "planning", "variant": "b",
 		})
 	case "PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}":
-		return send(apitest.SessionRequest, apitest.AttestationBody(apitest.DaemonSessionOf(owned.otherKey), uuid.NewString(), "fail"))
+		return send(func(_ testing.TB, handler http.Handler, method, target string, body any) *httptest.ResponseRecorder {
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, owned.otherDaemon(method, target, body))
+			return response
+		}, apitest.AttestationBody(apitest.DaemonSessionOf(owned.otherKey), uuid.NewString(), "fail"))
 	case "PUT /issues/{key}/plans/{id}":
 		return send(apitest.SessionRequest, apitest.DefaultPlanBody(apitest.DaemonSessionOf(owned.otherKey), 1))
 	case "POST /issues/{key}/artifacts/{slug}/versions", "POST /projects/{key}/artifacts/{slug}/versions":

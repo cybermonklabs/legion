@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"flag"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -25,6 +27,20 @@ func RegisterModules(mux api.RouteMux, lifetime context.Context, deps core.Deps)
 		return app.MountForTest(mux, lifetime, deps)
 	}
 	return app.MountTableForTest(hookedRegistries())(mux, lifetime, deps)
+}
+
+// RegisterHTTPRouter mounts the deployed API modules and the outer HTTP router on the test mux.
+func RegisterHTTPRouter(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest {
+	httpMux := mux.(interface {
+		api.RouteMux
+		Handler(*http.Request) (http.Handler, string)
+	})
+	var served *api.ServerForTest
+	routes.MountWithDepsForTest(httpMux, lifetime, deps, func(mux api.RouteMux, lifetime context.Context, deps core.Deps) api.Background {
+		served = app.MountForTest(mux, lifetime, deps)
+		return api.ServerBackgroundForTest(served)
+	})
+	return served
 }
 
 var hookedRegistries = sync.OnceValue(func() core.RouteRegistriesForTest {

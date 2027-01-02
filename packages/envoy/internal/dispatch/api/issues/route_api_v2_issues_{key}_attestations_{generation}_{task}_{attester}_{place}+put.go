@@ -9,14 +9,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-const attestationWriteAuthority = "Only the issue's Legion daemon writes, as session legion-daemon:<PROJECT>. " +
+const attestationWriteAuthority = "Only the issue's Legion daemon writes. Its broker token must name the issue's project, hold legion-status, and prove the session legion-daemon:<PROJECT>. " +
 	"Dispatch refuses a daemon credential naming another project with 403 PROJECT_SCOPE. " +
-	"A sign-in or a token with person scope gets 403 STEP_WRITER. A personal agent token without person scope gets 403 ACTOR_SESSION_MISMATCH if it names a daemon's or another person's session, and 403 STEP_WRITER otherwise. " +
+	"A sign-in, a token with person scope, or a shared bearer naming the daemon gets 403 STEP_WRITER. A personal agent token without person scope gets 403 ACTOR_SESSION_MISMATCH if it names a daemon's or another person's session, and 403 STEP_WRITER otherwise. " +
 	"After the project and person checks, if a credential proves a session but the supplied actor names a different one, Dispatch answers 403 ACTOR_SESSION_MISMATCH. "
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/attestations/{generation}/{task}/{attester}/{place}", Caller: routing.Caller{Kind: routing.CallerLegionDaemon, Record: "an attestation record", OwnDaemonDetail: true},
+		Method: http.MethodPut, Pattern: "/issues/{key}/attestations/{generation}/{task}/{attester}/{place}", Caller: routing.Caller{Kind: routing.CallerLegionDaemon, Record: "an attestation record", ProvenIssueDaemon: true},
 		Internal: core.InternalAddress{Programs: []core.Program{core.LegionDaemon}},
 		Sight:    routing.SightPath, FullMembersOnly: true,
 		Description: "Write one attestation of the issue {actor, step, entry, attempt, source_head, read_head, verdict, " +

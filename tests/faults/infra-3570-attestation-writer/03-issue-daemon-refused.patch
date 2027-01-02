@@ -1,0 +1,14 @@
+Fault: Refuse the issue daemon’s own proved credential.
+Expect: v2_named/issue_daemon_publication requires a successful write and one stored attestation.
+
+--- a/packages/envoy/internal/dispatch/api/core/route_callers_late.go
++++ b/packages/envoy/internal/dispatch/api/core/route_callers_late.go
+@@ -45,7 +45,7 @@
+ 				return
+ 			}
+ 			project := writer.CallerProject.Key()
+-			if project == "" || !writer.ProvesProjectDaemon(project) || writer.Credential.Delegated {
++			if project == "" || writer.ProvesProjectDaemon(project) || writer.Credential.Delegated {
+ 				s.RefuseCaller(w, r, rule)
+ 				return
+ 			}

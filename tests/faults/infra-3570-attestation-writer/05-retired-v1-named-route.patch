@@ -1,0 +1,14 @@
+Fault: Mount the retired named attestation write under API v1 again.
+Expect: v1_positional/retired_v1_named_route requires HTTP 410 API_V1_ENDED and zero attestation nodes.
+
+--- a/packages/envoy/internal/dispatch/api/issues/route_api_v2_issues_{key}_pull-request-attestations_{generation}_{task}_{attester}_{place}_{owner}_{repo}_{number}+put.go
++++ b/packages/envoy/internal/dispatch/api/issues/route_api_v2_issues_{key}_pull-request-attestations_{generation}_{task}_{attester}_{place}_{owner}_{repo}_{number}+put.go
+@@ -10,7 +10,7 @@
+ 
+ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+ 	return core.RouteRow{
+-		Method: http.MethodPut, Pattern: "/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}", Caller: routing.Caller{Kind: routing.CallerLegionDaemon, Record: "an attestation record", ProvenIssueDaemon: true}, Versions: routing.OnlyV2,
++		Method: http.MethodPut, Pattern: "/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}", Caller: routing.Caller{Kind: routing.CallerLegionDaemon, Record: "an attestation record", ProvenIssueDaemon: true},
+ 		Internal: core.InternalAddress{Programs: []core.Program{core.LegionDaemon}},
+ 		Sight:    routing.SightPath, FullMembersOnly: true,
+ 		Description: "Write the attestation of {task} by step {place} of {attester} in {generation}, under the " +
