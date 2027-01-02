@@ -7,7 +7,7 @@ import "encoding/json"
 
 var _ = declareTool(2200, DispatchTool{
 	Name:        "dispatch_edit_message",
-	Description: "Correct an issue message you wrote, even on a closed issue. Use dispatch message --in-reply-to for a new point. The edit keeps the message's ID and thread but can remove blocks earlier replies reference. Dispatch refuses edits to deleted messages. Use dispatch read --ref dispatch://KEY/message/<id> --history for earlier bodies, who replaced them, and when.",
+	Description: "Correct an issue message you wrote, even on a closed issue. Use dispatch comment --reply-to for a new point. The edit keeps the message's ID and thread but can remove blocks earlier replies reference. Dispatch refuses edits to deleted messages. Use dispatch read --ref dispatch://KEY/message/<id> --history for earlier bodies, who replaced them, and when. Every message is stored as a comment with the same ID. dispatch edit-comment --comment <id> edits it too.",
 	Arguments: []ToolField{
 		{Name: "message", Kind: ToolFieldString, Required: true, Description: "Message id (uuid), or a dispatch://KEY/message/<id> reference; a reference accepts an 8+ character id prefix that is unique on its owner."},
 		{Name: "body", Kind: ToolFieldString, Required: true, Description: "Supply the entire replacement body. Use at most 32000 UTF-16 units per block and 32768 blocks per body. Dispatch refuses larger bodies. Run dispatch limits for the bounds. For an ask, add a :::ask block to the issue's document or use dispatch ask. Comments and messages reject ask blocks."},

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -36,6 +37,19 @@ func (body *namedPaint) ValidateJSONBody([]byte) error {
 	return nil
 }
 
+// newlyNamedPaint is namedPaint at an address that refuses each value of its input with one code.
+type newlyNamedPaint struct {
+	Colour string `json:"colour"`
+	Code   string `json:"code"`
+}
+
+func (body *newlyNamedPaint) ValidateJSONBody([]byte) error {
+	if body.Colour != "" && body.Code != "" {
+		return core.Errorf(apicode.InvalidInput, "give colour or code, not both")
+	}
+	return nil
+}
+
 type layeredPaint struct {
 	Layers json.RawMessage `json:"layers"`
 	Coats  int             `json:"coats"`
@@ -57,6 +71,7 @@ type writtenInput[B any] struct {
 func writing[B any](noun string) routing.Binding {
 	return routing.Bind(testserver.PaintOperationOf(func(operation *routing.Operation[writtenInput[B], testserver.PaintOutput]) {
 		operation.Huma.Path, operation.Policy.Versions = "/projects/{key}/"+noun, routing.OnlyV2
+		operation.Policy.Refusals = append(slices.Clip(operation.Policy.Refusals), core.ValueInvalidRefusal)
 	}), testserver.Paints, routing.Hooks{Project: func(context.Context, routing.PathValues) (string, bool, error) { return "BRK", false, nil }})
 }
 
@@ -68,7 +83,7 @@ func TestTheServerAsksAModulesBodyForItsChecks(t *testing.T) {
 	rig := testserver.NewOperationRig(t)
 	server := served(t, rig.Deps(),
 		writing[paintNote]("notes").AtServedAddress(), writing[namedPaint]("named").AtServedAddress(), writing[layeredPaint]("layered").AtServedAddress(),
-		writing[paintNote]("new-notes"), writing[namedPaint]("new-named"))
+		writing[paintNote]("new-notes"), writing[newlyNamedPaint]("new-named"))
 	for _, sent := range []struct {
 		why, noun, body string
 		status          int

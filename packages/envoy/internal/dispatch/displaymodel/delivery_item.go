@@ -58,7 +58,8 @@ func DeliveriesOf(comment string, attempts []model.CommentDelivery) []DeliveryIt
 		deliveries[at].Attempts = append(deliveries[at].Attempts, AttemptItem{
 			Attempt: attempt.Attempt, Delivery: attempt.Delivery, Agent: attempt.SessionID, EnvelopeID: attempt.EnvelopeID,
 			Duplicate: attempt.Duplicate, State: attempt.State, Error: attempt.Error, ResolveError: attempt.ResolveError,
-			ReplyID: attempt.ReplyID, CreatedAt: attempt.CreatedAt, FirstTriedAt: attempt.FirstTriedAt, StoppedAt: attempt.StoppedAt,
+			ReplyID: attempt.ReplyID, CreatedAt: attempt.CreatedAt, RequestedBy: attempt.RequestedBy, AcceptedAt: attempt.AcceptedAt,
+			AcceptedAs: attempt.AcceptedAs, WithdrawnAt: attempt.WithdrawnAt, FirstTriedAt: attempt.FirstTriedAt, StoppedAt: attempt.StoppedAt,
 		})
 	}
 	return deliveries

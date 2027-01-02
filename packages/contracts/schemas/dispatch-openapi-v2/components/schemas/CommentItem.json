@@ -150,7 +150,7 @@
       ]
     },
     "state": {
-      "description": "Whether the thread below the comment is open. An accepted or a rejected suggestion is resolved. Null on a reply and on a comment under a question, which have no state of their own.",
+      "description": "Whether the thread below the comment is open. An accepted or a rejected suggestion is resolved. Null on a reply, on a comment under a question and on a direct post, which have no state of their own.",
       "enum": [
         "open",
         "resolved",

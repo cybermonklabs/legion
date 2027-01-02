@@ -2,6 +2,7 @@ package conversations
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -23,21 +24,25 @@ var readableCommentsQuery = `
 	select ` + inboxsql.CommentColumns + `, ` + refs.WordsRevisionSQL(refs.ItemComment, "comments.id") + `, ` + postVisibility + `
 	from comments
 	where comments.id = any($1::uuid[])
-		and (` + access.EveryRowSeen(postVisibility) + ` or ` + access.ItemClause("comments", postVisibility) + `)`
+		and (` + access.EveryRowSeen(postVisibility) + ` or ` + access.PostClause("comments", postVisibility) + `)
+		and ` + refs.DirectPostPartySQL("comments", "$3", "$4")
 
 var repliesWithRevisionsQuery = `
 	select below.*, ` + refs.WordsRevisionSQL(refs.ItemComment, "below.id::uuid") + `
 	from (` + commentThreadRepliesQuery + `) below
+	where below.issue_key is not null or below.artifact_id is not null or ` + access.EveryRowSeen("$2") + `
+		or ` + access.DirectPostClause("below.id::uuid", "$2") + `
 	order by below.created_at, below.id`
 
 type commentThreadRows struct {
 	comments  []model.Comment
 	revisions []string
 	replies   []int
+	viewer    []byte
 }
 
 func (s *Server) readCommentPosts(ctx context.Context, q core.Queryer, who model.Actor, ids []string, parts PostParts) (map[string]PostRead, error) {
-	rows, err := readReadableComments(ctx, q, ids)
+	rows, err := readReadableComments(ctx, q, who, ids)
 	if err != nil || len(rows.comments) == 0 {
 		return nil, err
 	}
@@ -81,21 +86,21 @@ func (s *Server) readCommentPosts(ctx context.Context, q core.Queryer, who model
 	return posts, nil
 }
 
-func readReadableComments(ctx context.Context, q core.Queryer, ids []string) (*commentThreadRows, error) {
+func readReadableComments(ctx context.Context, q core.Queryer, who model.Actor, ids []string) (*commentThreadRows, error) {
 	credential, err := core.CredentialArgumentIn(ctx)
 	if err != nil {
 		return nil, err
 	}
-	found, err := q.Query(ctx, readableCommentsQuery, ids, credential)
+	person, session := refs.DirectPostReader(who)
+	found, err := q.Query(ctx, readableCommentsQuery, ids, credential, person, session)
 	if err != nil {
 		return nil, fmt.Errorf("read %d comments: %w", len(ids), err)
 	}
-	var viewer []byte
 	rows := &commentThreadRows{}
-	if err := rows.scan(found, &viewer); err != nil {
+	if err := rows.scan(found, &rows.viewer); err != nil {
 		return nil, fmt.Errorf("read %d comments: %w", len(ids), err)
 	}
-	return rows, access.KeepArgument(ctx, viewer)
+	return rows, access.KeepArgument(ctx, rows.viewer)
 }
 
 func (rows *commentThreadRows) readReplies(ctx context.Context, q core.Queryer) error {
@@ -103,7 +108,7 @@ func (rows *commentThreadRows) readReplies(ctx context.Context, q core.Queryer) 
 	rows.replies = make([]int, len(roots))
 	var batch pgx.Batch
 	for index, root := range roots {
-		batch.Queue(repliesWithRevisionsQuery, root.ID).Query(func(found pgx.Rows) error {
+		batch.Queue(repliesWithRevisionsQuery, root.ID, json.RawMessage(rows.viewer)).Query(func(found pgx.Rows) error {
 			before := len(rows.comments)
 			err := rows.scan(found)
 			rows.replies[index] = len(rows.comments) - before

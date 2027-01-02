@@ -22,7 +22,7 @@ type CommentItem struct {
 	Answers       *string         `json:"answers"`
 	AskID         *string         `json:"ask_id"`
 	Turn          *string         `json:"turn"`
-	State         *string         `json:"state" enum:"open,resolved" description:"Whether the thread below the comment is open. An accepted or a rejected suggestion is resolved. Null on a reply and on a comment under a question, which have no state of their own."`
+	State         *string         `json:"state" enum:"open,resolved" description:"Whether the thread below the comment is open. An accepted or a rejected suggestion is resolved. Null on a reply, on a comment under a question and on a direct post, which have no state of their own."`
 	ResolvedBy    *model.Actor    `json:"resolved_by"`
 	ResolvedAt    *string         `json:"resolved_at"`
 	CreatedAt     time.Time       `json:"created_at"`
@@ -41,6 +41,7 @@ type CommentItem struct {
 func NewCommentItem(read ShapedComment, revision string) CommentItem {
 	item := CommentItem{
 		ID: read.ID, IssueKey: read.IssueKey, ArtifactID: read.ArtifactID, Author: read.Author,
+		DirectSessionID: read.DirectSessionID, BroadcastID: read.BroadcastID,
 		Body: read.Body, BodyTree: read.BodyTree, Anchor: read.Anchor, AnchorPosition: read.AnchorPosition,
 		ReplyTo: read.ReplyTo, Answers: read.Answers, AskID: read.AskID, Turn: read.Turn,
 		State: commentState(read.Comment), ResolvedBy: read.ResolvedBy, ResolvedAt: read.ResolvedAt,
@@ -55,7 +56,7 @@ func NewCommentItem(read ShapedComment, revision string) CommentItem {
 }
 
 func commentState(comment model.Comment) *string {
-	if comment.ReplyTo != nil || comment.AskID != nil {
+	if comment.ReplyTo != nil || comment.AskID != nil || comment.DirectSessionID != nil {
 		return nil
 	}
 	if comment.Resolved || comment.Suggestion != nil && comment.Suggestion.Accepted != nil {

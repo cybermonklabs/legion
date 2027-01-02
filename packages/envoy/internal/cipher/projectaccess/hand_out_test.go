@@ -383,9 +383,17 @@ func TestAwaitKeptWaitsForTheAnswersHandedOutFirst(t *testing.T) {
 			if took := time.Since(asked); !errors.Is(err, context.DeadlineExceeded) || took != oneWrite/2 {
 				t.Fatalf("AwaitKept with half a write's time = %v after %s; want its context's end after %s", err, took, oneWrite/2)
 			}
+			ended, end := context.WithCancel(t.Context())
+			end()
+			if err := r.client.AwaitKept(ended); !errors.Is(err, context.Canceled) {
+				t.Fatalf("AwaitKept with no time while an answer waits to be stored = %v; want its context's end", err)
+			}
 			r.awaitKept(t)
 			if took := time.Since(asked); took != oneWrite {
 				t.Fatalf("AwaitKept returned %s after the hand-out; want %s, when the write is over", took, oneWrite)
+			}
+			if err := r.client.AwaitKept(ended); err != nil {
+				t.Fatalf("AwaitKept with no time when every answer is stored = %v; want nil, since nothing is lost", err)
 			}
 		}
 	})

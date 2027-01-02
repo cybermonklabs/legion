@@ -27,9 +27,8 @@ var List = routing.Declare(Operations, routing.Operation[ListInput, ListAnswer]{
 	Huma: huma.Operation{
 		Method: http.MethodGet,
 		Path:   "/comments",
-		Description: "List the comments of an issue, oldest first: its own, those in its documents, those under its questions, and the replies. " +
+		Description: "List the comments of an issue, oldest first: its own, its messages, those in its documents, those under its questions, and the replies. " +
 			"A deleted comment stays in the list and names who deleted it. " +
-			"The messages on an issue are not in this list yet: GET /api/v2/issues/{key}/messages lists them. " +
 			"404 ISSUE_NOT_FOUND for an issue that does not exist or that the caller may not see.",
 	},
 	Policy: routing.Policy{

@@ -2270,6 +2270,11 @@
       "reason": "missing field start"
     },
     {
+      "name": "the step end without an end that is owed",
+      "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"end\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}]}}",
+      "reason": "the step end without an end that is owed"
+    },
+    {
       "name": "a start before the step end",
       "value": "{\"v\":3,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"legacy\",\"opened_at\":\"2027-01-09T10:00:00Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"logins\",\"step_since\":\"2027-01-09T10:12:13Z\",\"path_link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":8,\"link\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"at\":\"2027-01-09T10:00:02.5Z\",\"side\":\"legacy\",\"start\":90050,\"source\":\"new_side\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"],\"lost\":[{\"since\":\"2027-01-09T09:40:00Z\",\"open_start\":true}],\"back\":{\"end_owed\":{\"stay\":7,\"log_id\":\"n7Kd2pQwZr9xLmTa.v2\",\"log_seq\":90100},\"unread_since\":\"2027-01-09T09:58:11Z\",\"places\":{\"since\":\"2027-01-04T10:13:05Z\"}}}}",
       "reason": "a change with no start place yet carries start"
