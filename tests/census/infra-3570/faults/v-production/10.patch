@@ -1,0 +1,20 @@
+Fault: Treat the first open pull head as the named delivery before the actual merge.
+Expect: TestSignedAuthoredCheckSettlesItsOriginalReceipt/initial sees the checker ready before protected finalization.
+
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+--- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+@@ -900,6 +900,13 @@
+ 		}
+ 		return &proof.result, nil
+ 	}
++	if bound && source.Report.Commit != "" {
++		if pull := ResultPullRequest(source); pull != nil {
++			return &TaskDependencyResult{Issue: workflow.Issue, TaskKey: task.TaskKey(), Attempt: source.ID,
++				Repository: pull.Repository, Revision: source.Report.Commit, Evidence: source.Report.ID,
++				RepositoryID: pull.RepositoryID, PullRequest: pull.Number, PullID: pull.PullID}, nil
++		}
++	}
+ 	if bound || source.Report.Commit != "" || ResultPullRequest(source) != nil {
+ 		return nil, nil
+ 	}

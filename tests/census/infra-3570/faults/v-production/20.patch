@@ -1,0 +1,16 @@
+Fault: Keep only the latest result of a shared check identifier.
+Expect: TestProductionCheckCoverageFollowsEachProtectedDelivery/shared_id_b_missing detects that an earlier result no longer covers its delivery.
+
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+@@ -473,6 +473,9 @@
+ 	}
+ 	for i := range checks {
+ 		checks[i].Results = results[checks[i].BlockID]
++		if len(checks[i].Results) > 1 {
++			checks[i].Results = checks[i].Results[:1]
++		}
+ 		for j := range checks[i].Results {
+ 			result := &checks[i].Results[j]
+ 			if retraction, held := retractions[result.ID]; held {

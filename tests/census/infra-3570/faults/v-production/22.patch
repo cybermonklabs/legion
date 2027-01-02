@@ -1,0 +1,14 @@
+Fault: Ignore outstanding check results in the verified close writer.
+Expect: TestProductionCheckCoverageFollowsEachProtectedDelivery/joint_merge_alone_covers_both observes an accepted close before the required pass.
+
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+@@ -72,6 +72,7 @@
+ 		if err != nil {
+ 			return false, err
+ 		}
++		blockers = slices.DeleteFunc(blockers, func(block closeBlock) bool { return block.code == apicode.CloseCheckPending })
+ 		if len(blockers) == 0 {
+ 			return false, nil
+ 		}

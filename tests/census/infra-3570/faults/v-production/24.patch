@@ -1,0 +1,20 @@
+Fault: Queue the verified close event twice.
+Expect: TestProductionCheckCoverageFollowsEachProtectedDelivery/joint_merge_alone_covers_both detects the extra close event.
+
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_patch.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_patch.go
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_patch.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_patch.go
+@@ -1257,6 +1257,13 @@
+ 			return IssueWriteResult{}, err
+ 		}
+ 		appended = append(appended, event)
++		if kind == model.IssueClosed && payload.Close != nil && payload.Close.Disposition == model.IssueCloseVerified {
++			duplicate, err := s.queueIssueChangeEvent(ledger, kind, actor, payload, logins)
++			if err != nil {
++				return IssueWriteResult{}, err
++			}
++			appended = append(appended, duplicate)
++		}
+ 		if kind == model.IssueClosed && payload.Reason != nil {
+ 			supplement := payload
+ 			supplement.Changed = []string{}

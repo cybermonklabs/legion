@@ -1,0 +1,16 @@
+Fault: Accept any tested commit of the same repository without checking merge ancestry.
+Expect: TestProductionCheckCoverageFollowsEachProtectedDelivery/unrelated_branch observes an accepted close after a pass on a build that contains neither merge.
+
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/issue_close.go b/packages/envoy/internal/dispatch/api/core/checkkit/issue_close.go
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/issue_close.go
+@@ -48,8 +48,7 @@
+ 
+ func ClosePassAtDelivery(check displaymodel.CheckBlock, repository, branch, merge string, holds map[[3]string]core.HoldRead) displaymodel.CheckPassStands {
+ 	covers := func(repo, commit string) bool {
+-		return strings.EqualFold(repo, repository) && (commit == merge ||
+-			holds[[3]string{strings.ToLower(repository), commit, merge}].Answer == delivery.Holds)
++		return strings.EqualFold(repo, repository)
+ 	}
+ 	if ReadsTheLiveDeploy(check) {
+ 		if deploy := check.PassStands.Deploy; deploy != nil && covers(cmp.Or(CiRepoScope(check), check.Repo), deploy.Commit) {

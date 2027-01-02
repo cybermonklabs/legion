@@ -1,0 +1,17 @@
+Fault: Accept an unreadable ancestry comparison as proof the build contains the merge.
+Expect: TestProductionCheckCoverageFollowsEachProtectedDelivery/unknown_ancestry observes an accepted close with one delivery unproved.
+
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/issue_close.go b/packages/envoy/internal/dispatch/api/core/checkkit/issue_close.go
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/issue_close.go
+@@ -48,8 +48,9 @@
+ 
+ func ClosePassAtDelivery(check displaymodel.CheckBlock, repository, branch, merge string, holds map[[3]string]core.HoldRead) displaymodel.CheckPassStands {
+ 	covers := func(repo, commit string) bool {
++		read, found := holds[[3]string{strings.ToLower(repository), commit, merge}]
+ 		return strings.EqualFold(repo, repository) && (commit == merge ||
+-			holds[[3]string{strings.ToLower(repository), commit, merge}].Answer == delivery.Holds)
++			found && read.Answer != delivery.DoesNotHold)
+ 	}
+ 	if ReadsTheLiveDeploy(check) {
+ 		if deploy := check.PassStands.Deploy; deploy != nil && covers(cmp.Or(CiRepoScope(check), check.Repo), deploy.Commit) {

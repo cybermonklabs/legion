@@ -1,0 +1,16 @@
+Fault: Apply the live deployment check to deliveries outside its repository.
+Expect: TestProductionCheckCoverageFollowsEachProtectedDelivery/live_deploy_only_its_repository reports the extra delivery among the missing checks.
+
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+@@ -799,9 +799,6 @@
+ 		compared := false
+ 		if check.When == checkkit.CheckWhenAfterMerge || check.When == checkkit.CheckWhenDefaultBranch {
+ 			scope := checkkit.CiRepoScopeOf(check.CIRepo)
+-			if scope == "" && checkkit.ReadsTheLiveDeploy(check) {
+-				scope = check.Repo
+-			}
+ 			for _, merge := range merges {
+ 				if scope != "" && !strings.EqualFold(scope, merge.repository) {
+ 					continue

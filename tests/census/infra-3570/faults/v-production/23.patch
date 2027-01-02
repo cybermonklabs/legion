@@ -1,0 +1,16 @@
+Fault: Write a status update in place of the verified close event.
+Expect: TestProductionCheckCoverageFollowsEachProtectedDelivery/joint_merge_alone_covers_both detects the missing close event.
+
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_patch.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_patch.go
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_patch.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_patch.go
+@@ -1240,6 +1240,9 @@
+ 			}); err != nil {
+ 				return IssueWriteResult{}, err
+ 			}
++		}
++		if kind == model.IssueClosed && payload.Close != nil && payload.Close.Disposition == model.IssueCloseVerified {
++			kind = model.IssueUpdated
+ 		}
+ 		event, err := s.queueIssueChangeEvent(ledger, kind, actor, payload, logins)
+ 		if err != nil {

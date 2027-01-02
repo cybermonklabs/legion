@@ -1,0 +1,21 @@
+Fault: Use a result of another check when a separate approved check has none.
+Expect: TestProductionCheckCoverageFollowsEachProtectedDelivery/separate_checks_b_last observes an accepted close before the second check passes.
+
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+@@ -796,6 +796,14 @@
+ 	}
+ 	merges := selectedCloseCheckMerges(workflow)
+ 	for _, check := range read.checks {
++		if len(check.Results) == 0 {
++			for _, other := range read.checks {
++				if len(other.Results) != 0 {
++					check.Results = other.Results
++					break
++				}
++			}
++		}
+ 		compared := false
+ 		if check.When == checkkit.CheckWhenAfterMerge || check.When == checkkit.CheckWhenDefaultBranch {
+ 			scope := checkkit.CiRepoScopeOf(check.CIRepo)
