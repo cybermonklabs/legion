@@ -15,21 +15,21 @@ import time
 
 
 STEPS = (
-    "INSERT INTO t VALUES (3, zeroblob(512), 1)",
+    "INSERT INTO t VALUES (3, CAST(printf('%.*c', 512, 'C') AS BLOB), 1)",
     "UPDATE t SET generation = 2 WHERE id = 2",
     "WITH RECURSIVE ids(id) AS (VALUES(4) UNION ALL SELECT id+1 FROM ids WHERE id < 69) "
-    "INSERT INTO t SELECT id, zeroblob(7200 + 3*id), 3 FROM ids",
-    "UPDATE t SET payload = zeroblob(15000 + id), generation = 4 WHERE id % 2 = 0",
+    "INSERT INTO t SELECT id, CAST(printf('%.*c', 7200 + 3*id, char(65 + id % 26)) AS BLOB), 3 FROM ids",
+    "UPDATE t SET payload = CAST(printf('%.*c', 15000 + id, 'D') AS BLOB), generation = 4 WHERE id % 2 = 0",
     "DELETE FROM t WHERE id > 6",
     "VACUUM",
-    "UPDATE t SET payload = zeroblob(11000 + id), generation = 7 WHERE id IN (1, 2, 4)",
-    "INSERT INTO t VALUES (70, zeroblob(82000), 8)",
+    "UPDATE t SET payload = CAST(printf('%.*c', 11000 + id, 'G') AS BLOB), generation = 7 WHERE id IN (1, 2, 4)",
+    "INSERT INTO t VALUES (70, CAST(printf('%.*c', 82000, 'H') AS BLOB), 8)",
     "DELETE FROM t WHERE id NOT IN (2, 70)",
     "VACUUM",
     "DELETE FROM t WHERE id = 70",
-    "UPDATE t SET payload = zeroblob(50), generation = 12 WHERE id = 2",
+    "UPDATE t SET payload = CAST(printf('%.*c', 50, 'L') AS BLOB), generation = 12 WHERE id = 2",
     "VACUUM",
-    "INSERT INTO t VALUES (71, zeroblob(22000), 14)",
+    "INSERT INTO t VALUES (71, CAST(printf('%.*c', 22000, 'N') AS BLOB), 14)",
 )
 PROG = Path(__file__).resolve()
 
@@ -49,7 +49,8 @@ def initialize(base):
     db = unix_db(base)
     db.executescript(
         "PRAGMA page_size=1024; CREATE TABLE t(id INTEGER PRIMARY KEY, payload BLOB, generation INTEGER);"
-        "INSERT INTO t VALUES(1, zeroblob(7300), 0), (2, zeroblob(5500), 0);"
+        "INSERT INTO t VALUES (1, CAST(printf('%.*c', 7300, 'A') AS BLOB), 0),"
+        " (2, CAST(printf('%.*c', 5500, 'B') AS BLOB), 0);"
     )
     db.close()
 
@@ -260,7 +261,7 @@ def control(args):
     base = args.directory / "base.db"
     seed = unix_db(base)
     seed.executescript("CREATE TABLE t(id INTEGER PRIMARY KEY, payload BLOB, generation INTEGER);"
-                       "INSERT INTO t VALUES (1, zeroblob(80), 0)")
+                       "INSERT INTO t VALUES (1, CAST(printf('%.*c', 80, 'A') AS BLOB), 0)")
     seed.close()
     plain = args.directory / "plain.db"
     shutil.copyfile(base, plain)
