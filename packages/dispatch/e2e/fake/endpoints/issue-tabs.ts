@@ -1,8 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Actor, ArtifactWithTrees } from "@legion/contracts";
-import type { NodeDecision } from "@legion/contracts/dispatch-api-v2";
+import type { NodeDecision, NodeList as NodePage } from "@legion/contracts/dispatch-api-v2";
 import { hasContainerDirective } from "@legion/proof-editor/markdown-directives";
-import type { NodePage } from "../../../web/src/api/node-list";
 import type { Result } from "../../../web/src/api/paths";
 import { compareTimestamps } from "../../../web/src/lib/timestamps";
 import {

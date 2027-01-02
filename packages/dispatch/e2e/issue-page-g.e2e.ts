@@ -2,8 +2,8 @@
  *  decisions read, a result, the one batched read of names - on the new page the reader's stored
  *  preference turns on */
 import { type Actor, DisplayTreeSchema, type IssueCoverage } from "@legion/contracts";
+import type { NodeList as NodePage } from "@legion/contracts/dispatch-api-v2";
 import type { APIResponse, Locator, Page, Route } from "@playwright/test";
-import type { NodePage } from "../web/src/api/node-list";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { chipWords } from "../web/src/features/issue-page/node-row-chip";
 import {
