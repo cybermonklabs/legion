@@ -18,7 +18,8 @@ Then the implementer ends its turn, and does nothing until a message comes.
 
 The task `between`:
 
-1. runs the command `sleep 100` two times, one after the other, each one as a shell command of its own, in the foreground, with a time limit of at least 120 seconds;
+1. runs the command `sleep 100` two times, one after the other, each one as a shell command of its own, in the foreground, with a time limit of at least 120 seconds.
+   Run each `sleep 100` command in the foreground, and where the shell tool has the option `pty`, with `pty` true; if the program moves one to the background, wait for its end in the same turn;
 
 2. does the same as `first`, with the file `agent-tasks/<key of this issue>-between.txt` and the line `between`.
 

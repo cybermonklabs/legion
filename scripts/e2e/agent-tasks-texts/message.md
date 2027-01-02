@@ -6,7 +6,7 @@ Plan exactly one task, for an implementer, with `agent="implementer"`. Do not sp
 
 The implementer:
 
-1. runs the command `sleep 100` eight times, one after the other. Each one is a shell command of its own, in the foreground, with a time limit of at least 120 seconds and with nothing before or after it. The waiting is the purpose of this issue: do not shorten it, do not join the commands and do not run them in the background;
+1. runs the command `sleep 100` eight times, one after the other. Each one is a shell command of its own, in the foreground, with a time limit of at least 120 seconds and with nothing before or after it. Run each `sleep 100` command in the foreground, and where the shell tool has the option `pty`, with `pty` true; if the program moves one to the background, wait for its end in the same turn. The waiting is the purpose of this issue: do not shorten it, do not join the commands and do not run them in the background;
 2. adds one new file, `agent-tasks/<key of this issue>.txt`, with one line: the key of this issue;
 3. commits it on a branch of its own, pushes the branch and opens a pull request;
 4. reports the task as done, with that commit and that pull request, with the `dispatch` command.

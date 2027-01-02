@@ -27,6 +27,7 @@ The task `again` of the same implementer, with `agent="implementer"`:
 
 Each command of step 1 is a shell command of its own, in the foreground, with a time limit of at least 120 seconds and with nothing before or after it.
 The waiting is the purpose of this issue: do not leave one out, do not join the commands and do not run them in the background.
+Run each `sleep 100` command in the foreground, and where the shell tool has the option `pty`, with `pty` true; if the program moves one to the background, wait for its end in the same turn.
 
 A message can arrive in between.
 Do what it says, and then go on with the next step.
