@@ -112,7 +112,7 @@ test("membership_held keeps a sign-in broker credential", async () => {
   jest.useFakeTimers();
   const held = { now: true };
   const broker = holdingBroker(held);
-  const dispatch = stubDispatch(() => Response.json([]));
+  const dispatch = stubDispatch(() => Response.json({ items: [], total: 0 }));
   const issuer = await stubIssuer({ clientId: CLIENT_ID, person: PERSON });
   servers.push(issuer);
   const signins = path.join(tempDir(), "signins");

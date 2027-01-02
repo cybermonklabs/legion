@@ -1,5 +1,7 @@
 import { REFERENCE_TITLE_CLASS } from "@legion/proof-editor/reference-titles";
 
+import { escapeLineStart, escapeMarkdownText } from "../../lib/markdown-text";
+
 const MARKDOWN_SELECTOR = ".dispatch-markdown, [data-proof-block-content]";
 
 const BLOCK_TAGS: Record<string, true> = {
@@ -68,34 +70,6 @@ const INLINE_WRAPPERS: Record<string, string> = {
   STRIKE: "~~",
   STRONG: "**",
 };
-
-export function escapeMarkdownText(text: string): string {
-  const word = /[\p{L}\p{N}]/u;
-  let out = "";
-  for (let index = 0; index < text.length; index += 1) {
-    const char = text.charAt(index);
-    if (char === "_") {
-      const intraword = word.test(text.charAt(index - 1)) && word.test(text.charAt(index + 1));
-      out += intraword ? "_" : "\\_";
-    } else if ("\\`*[]~".includes(char)) {
-      out += `\\${char}`;
-    } else if (char === "<" && /[A-Za-z/!?]/.test(text.charAt(index + 1))) {
-      out += "\\<";
-    } else if (char === "&" && /^#?[A-Za-z0-9]+;/.test(text.slice(index + 1))) {
-      out += "\\&";
-    } else {
-      out += char;
-    }
-  }
-  return out;
-}
-
-export function escapeLineStart(text: string): string {
-  if (/^(-{3,}|=+)\s*$/.test(text)) return `\\${text}`;
-  return text
-    .replace(/^(#{1,6}(?=\s|$)|>|[-+](?=\s|$)|:::)/, "\\$1")
-    .replace(/^(\d{1,9})([.)])(?=\s|$)/, "$1\\$2");
-}
 
 function codeSpan(text: string): string {
   const longest = Math.max(0, ...[...text.matchAll(/`+/g)].map((run) => run[0].length));

@@ -134,6 +134,7 @@ import { classifyIssueQueryParagraph, DocumentParagraphs } from "./document-para
 import { documentQuoteKey, useDocumentQuoteReply } from "./document-quote";
 import { DocumentReferences } from "./document-references";
 import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
+import { EditorTableControls, useEditorTableFrames } from "./editor-table-frames";
 import { useFollowedHash } from "./followed-hash";
 import { HeldKeysLine, type TextIs } from "./HeldKeysLine";
 import type { Highlight } from "./highlight";
@@ -457,6 +458,7 @@ export function ProofDocument({
     () => documentSourceOf(artifact.id, artifact.issue_key),
     [artifact.id, artifact.issue_key]
   );
+  const { openTableFrames, tables } = useEditorTableFrames(artifact.id);
   const openLink = useLinkOpener();
   const { search } = useLocation();
   const followed = useFollowedHash();
@@ -667,7 +669,7 @@ export function ProofDocument({
       setIsNameDialogOpen(false);
       if (created === null) return;
       replaceQueryData<Artifact>(queryClient, ["artifact", artifact.id], (current) => {
-        const source = current ?? withVersions;
+        const source = current ?? (versionCount === undefined ? withVersions : undefined);
         return (
           source && {
             ...source,
@@ -1359,6 +1361,7 @@ export function ProofDocument({
                 onBatch: () => () => {
                   if (mounted && document === connection) returnTheCursor();
                 },
+                tableFrames: openTableFrames(),
                 undo,
                 ydoc: connection.doc,
               })
@@ -1411,6 +1414,7 @@ export function ProofDocument({
     loadTransport,
     openLink,
     page,
+    openTableFrames,
     pendingWaiter,
     queryClient,
     quoteReply,
@@ -1687,6 +1691,7 @@ export function ProofDocument({
         ) : null}
         {}
         <ReadTogether waiting={awaitsEditor}>
+          <EditorTableControls tables={tables} />
           <DocumentReferences editor={editorHandle} source={textSource} />
           {version === undefined && !admissionHidesEditor ? (
             <DocumentParagraphs

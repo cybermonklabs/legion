@@ -2022,7 +2022,7 @@ test("an approval of a document with one version draws its version picker", asyn
   });
   try {
     expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
-    expect(screen.getByRole("combobox", { name: "Version 4" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Version 4" })).toBeInTheDocument();
   } finally {
     view.unmount();
   }

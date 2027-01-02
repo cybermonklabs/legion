@@ -669,6 +669,28 @@ func TestAPlansWorkerNamedLikeTheRetroStartsNoMoreOnceItsIssueCloses(t *testing.
 	}
 }
 
+func TestAPlansWorkerKeyedLikeTheRetroIsAnotherAgent(t *testing.T) {
+	t.Parallel()
+	slot := func(task, role, key string) string {
+		return taskSlotName(taskAgentKey(dispatch.WorkflowSnapshot{}, dispatch.WorkflowAttempt{ID: task, TaskKey: task,
+			Definition: dispatch.WorkflowTask{ID: task, Role: role, Agent: key}}))
+	}
+	const task = "generated/retro/1/default/build"
+	retro := slot(task, "retro", "")
+	for name, key := range map[string]string{"the retro's agent": retro, "the key of the retro's task": task} {
+		worker := slot("default/build", "implementer", key)
+		if worker == retro || worker == slot("default/build", "implementer", "") {
+			t.Errorf("an implementer whose key is %s, %s, has the slot %s, want one of its own", name, key, worker)
+		}
+		if again := slot("default/repair", "implementer", key); again != worker {
+			t.Errorf("two tasks with the key %s have the slots %s and %s, want one agent", key, worker, again)
+		}
+	}
+	if builder := slot("default/build", "implementer", "builder"); builder != "builder" {
+		t.Errorf("an implementer with the key builder has the slot %s", builder)
+	}
+}
+
 func TestTheRetroOfAClosedChildOutlivesItsRoot(t *testing.T) {
 	t.Parallel()
 	for _, leave := range rootLeaves {
@@ -942,8 +964,9 @@ func TestThePodOfAClosedIssueStaysUntilItsRetroReported(t *testing.T) {
 			reported(p)
 			execute(p, `update claims set state = 'working' where token = $1`, p.launch().Claim)
 		}},
-		"the retro has reported and a production check is open": {kept: true, then: func(p *pacedLaunchRig) {
+		"the retro has reported, its team closed its plan and a production check is open": {kept: true, then: func(p *pacedLaunchRig) {
 			reported(p)
+			p.dispatch.change(func() { closeTeamPlan(p.dispatch.snapshot) })
 			execute(p, `insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at)
 				select key, project, tree, $2, $3, $4, now(), now() + interval '1 day' from issues where key = $1`,
 				p.issue, pacedLaunchRepo, pacedLaunchPull, pacedLaunchHead)

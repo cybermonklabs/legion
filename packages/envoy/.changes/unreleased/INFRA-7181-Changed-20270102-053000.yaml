@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  An Envoy message tells the agent of a limited member nothing of its sender but the session id. The sender's title, folder, machine and roles go to agents of full members alone, in a live message, in the catch-up and in a topic's history.
+time: 2027-01-02T05:30:00Z
+custom:
+  Issue: INFRA-7181

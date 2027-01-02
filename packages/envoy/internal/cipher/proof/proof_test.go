@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
+	"github.com/sjawhar/envoy/internal/cipher/sessionproof"
 )
 
 func fixture(t *testing.T) (*Verifier, string, string) {
@@ -118,7 +119,7 @@ func TestUnsignedTypHeaderFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now()
-	payload, err := json.Marshal(claims{JTI: "no-typ-jti", IssuedAt: now.Unix(), Method: "POST", URL: "https://secrets.test/v1/requests", EnrollmentID: "enr-1"})
+	payload, err := json.Marshal(sessionproof.Claims{JTI: "no-typ-jti", IssuedAt: now.Unix(), Method: "POST", URL: "https://secrets.test/v1/requests", EnrollmentID: "enr-1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +138,7 @@ func TestUnsignedTypHeaderFails(t *testing.T) {
 	jsonSerialized, err := json.Marshal(map[string]any{
 		"payload":   parts[1],
 		"protected": parts[0],
-		"header":    map[string]string{"typ": typeHeader},
+		"header":    map[string]string{"typ": sessionproof.Type},
 		"signature": parts[2],
 	})
 	if err != nil {
@@ -175,13 +176,13 @@ func TestForgedSignatureFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: attackerKey}, &jose.SignerOptions{
-		ExtraHeaders: map[jose.HeaderKey]any{jose.HeaderType: typeHeader},
+		ExtraHeaders: map[jose.HeaderKey]any{jose.HeaderType: sessionproof.Type},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now()
-	payload, err := json.Marshal(claims{JTI: "forged-jti", IssuedAt: now.Unix(), Method: "POST", URL: "https://secrets.test/v1/requests", EnrollmentID: "enr-1"})
+	payload, err := json.Marshal(sessionproof.Claims{JTI: "forged-jti", IssuedAt: now.Unix(), Method: "POST", URL: "https://secrets.test/v1/requests", EnrollmentID: "enr-1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,11 +245,11 @@ func TestJtiRetainedForTheWholeAcceptanceWindow(t *testing.T) {
 	}
 }
 
-func signRawClaims(t *testing.T, key *ecdsa.PrivateKey, c claims) string {
+func signRawClaims(t *testing.T, key *ecdsa.PrivateKey, c sessionproof.Claims) string {
 	t.Helper()
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: key}, &jose.SignerOptions{
 		EmbedJWK:     true,
-		ExtraHeaders: map[jose.HeaderKey]any{jose.HeaderType: typeHeader},
+		ExtraHeaders: map[jose.HeaderKey]any{jose.HeaderType: sessionproof.Type},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -286,7 +287,7 @@ func TestEidAndLidAreMutuallyExclusive(t *testing.T) {
 		Replay:         func(_ context.Context, _ string, _ time.Time) (bool, error) { return true, nil },
 	}
 	now := time.Now()
-	base := claims{IssuedAt: now.Unix(), Method: "POST", URL: "https://secrets.test/v1/requests"}
+	base := sessionproof.Claims{IssuedAt: now.Unix(), Method: "POST", URL: "https://secrets.test/v1/requests"}
 
 	both := base
 	both.JTI, both.EnrollmentID, both.LauncherID = "both-jti", "enr-1", "lid-1"

@@ -21,9 +21,14 @@ const AnyLimitedMemberSQL = Marker + `AnyLimitedMemberSQL */ exists (select from
 // member is limited or of a kind that this build does not know. A statement reads it for a caller that asks
 // nothing more of an event that everybody sees.
 func SomebodyMissesSQL(keyExpr string) string {
-	return Marker + `SomebodyMissesSQL */ (` + AnyPrivateProjectSQL + ` and exists (
-		select from public.projects named where named.key = ` + keyExpr + ` and named.visibility = 'private')
+	return Marker + `SomebodyMissesSQL */ (` + AnyPrivateProjectSQL + ` and ` + PrivateProjectSQL(keyExpr) + `
 	or ` + AnyLimitedMemberSQL + `)`
+}
+
+// PrivateProjectSQL says whether the project that keyExpr names is private. One that is not there is not.
+func PrivateProjectSQL(keyExpr string) string {
+	return Marker + `PrivateProjectSQL */ exists (
+		select from public.projects named where named.key = ` + keyExpr + ` and named.visibility = 'private')`
 }
 
 // SessionCopy is the copy of an event that goes to a session, the project of that event, and the event's
