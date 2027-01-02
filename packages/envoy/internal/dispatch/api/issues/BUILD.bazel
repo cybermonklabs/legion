@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
+# gazelle:exclude timeline_sign_budget_test.go
+
 # keep
 exports_files(
     ["status_change.go"],
@@ -317,7 +319,6 @@ go_test(
         "timeline_child_runs_test.go",
         "timeline_done_rules_test.go",
         "timeline_outside_writes_test.go",
-        "timeline_sign_budget_test.go",
         "timeline_test.go",
         "timeline_write_types_test.go",
     ],
@@ -332,9 +333,21 @@ go_test(
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/reviewer",
+        "//packages/envoy/internal/dispatch/workflowstore",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "timeline_sign_budget_test",
+    size = "small",
+    srcs = ["timeline_sign_budget_test.go"],
+    check = "//packages/envoy/scripts:database_skips_check",
+    embed = [":issues"],
+    services = ["postgres_dispatch"],
+    deps = [
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/dispatch/workflowstore",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
