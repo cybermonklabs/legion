@@ -51,6 +51,11 @@ const HOUR_MS = 60 * 60_000;
 const REQUESTED_AT = "2026-12-30T12:00:00Z";
 const ASKED = Date.parse(REQUESTED_AT);
 const MINUTE_MS = 60_000;
+const OTHER_TEAM_TOPIC = "notifications.dispatch.issue.CORE-9.>";
+const ENDED =
+  `A person asked to end this session's subscription to ${TOPIC}, and the session no longer ` +
+  "follows it. This comes from Dispatch's list of requests, since the message about it is no longer " +
+  "kept.";
 
 const row = (event_id: string, topics: readonly string[] = [TOPIC]): UnsubscribeRequest => ({
   event_id,
@@ -1016,6 +1021,49 @@ describe("the question for open requests", () => {
     await settled();
     expect(f.followed).toEqual(new Set());
     expect(reports(f.steps)).toEqual(["report dispatch-7"]);
+  });
+
+  test.each([
+    [
+      "73 hours ago, so its message is gone, names",
+      REQUESTED_AT,
+      [`tell ended.dispatch-7 ${ENDED}`],
+    ],
+    ["at no known time, names", "0001-01-01T00:00:00Z", [`tell ended.dispatch-7 ${ENDED}`]],
+    ["an hour ago, so its message still comes, leaves", "2027-01-02T12:00:00Z", []],
+  ] as const)(
+    "that finds a request made %s to the agent the topic that it ended, once",
+    async (_, requested_at, words) => {
+      const f = removalHost();
+      f.follow(TOPIC, ASKED - MINUTE_MS);
+      f.clock.now = ASKED + 73 * HOUR_MS;
+      f.answers.open = async () => [
+        { ...row(REQUEST.eventId, [TOPIC, OTHER_TEAM_TOPIC]), requested_at },
+      ];
+      const removals = createRemovals(f.host);
+      removals.ask();
+      await settled();
+      removals.ask();
+      await settled();
+      createRemovals(f.host, f.store).start();
+      await settled();
+      expect(f.followed).toEqual(new Set());
+      expect(told(f.steps)).toEqual([...words]);
+    }
+  );
+
+  test("that finds an old request tells the agent nothing where the topic was followed after it, or was not followed", async () => {
+    const f = removalHost();
+    f.clock.now = ASKED + 73 * HOUR_MS;
+    f.answers.open = async () => [row(REQUEST.eventId)];
+    createRemovals(f.host).ask();
+    await settled();
+    f.follow(TOPIC, ASKED + HOUR_MS);
+    f.answers.open = async () => [row("dispatch-8")];
+    createRemovals(f.host).ask();
+    await settled();
+    expect(f.followed).toEqual(new Set([TOPIC]));
+    expect(told(f.steps)).toEqual([]);
   });
 
   test("goes again at growing times, at most once an hour, until Dispatch answers", async () => {
