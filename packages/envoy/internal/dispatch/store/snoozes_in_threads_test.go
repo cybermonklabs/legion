@@ -75,7 +75,7 @@ func TestSnoozesMoveIntoThreads(t *testing.T) {
 		t.Fatalf("before the migration bob's rows are %v, want one unread row on %s", before, snoozedWithPart)
 	}
 
-	if err := database.Migrate(t.Context()); err != nil {
+	if err := storetest.MigrateThrough(t.Context(), database, snoozesInThreadsVersion); err != nil {
 		t.Fatal(err)
 	}
 
