@@ -1,6 +1,6 @@
 import { handoffQuery } from "../../api/queries";
 import type { ItemQuery } from "../../api/withdrawn-items";
-import { listRowItemQuery } from "../inbox/Inbox";
+import { listRowItemQuery } from "../inbox/inbox-list-pane";
 import type { ThreadsRow } from "./handoff-rows";
 
 export function threadsItemQuery(row: ThreadsRow): ItemQuery | undefined {
