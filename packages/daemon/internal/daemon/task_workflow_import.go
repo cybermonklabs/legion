@@ -46,6 +46,11 @@ func (w *workflowRuntime) prepareTaskWorkflow(ctx context.Context, issue string)
 	if err != nil {
 		return err
 	}
+	if pending, err := store.FirstPendingRetrospectiveStep(ctx, w.pool, issue, source.LegacyTaskSource); err != nil {
+		return err
+	} else if pending != "" {
+		return fmt.Errorf("wait to import %s until Dispatch receives original retrospective evidence from run %s", issue, pending)
+	}
 	if stage.Payload == nil {
 		team, err := store.ReserveImportedTaskTeam(ctx, w.pool, issue)
 		if err != nil {
@@ -430,7 +435,9 @@ func convertTaskWorkflowReadingSteps(issue string, stage store.TaskWorkflowImpor
 		binding, serves := live[id]
 		_, waits := queued[id]
 		historical := run.Generation < stage.Generation && !serves && !waits && hasEarlierWorkReport(run)
-		if !run.Counted() || run.Generation != stage.Generation && !serves && !waits && !historical {
+		earlierRetro := run.Generation < stage.Generation && run.Kind == "retro" &&
+			(source.OpenRetrospectiveForImport(run) || run.Record.Result == "passed" && run.Record.EndedAt != nil)
+		if !run.Counted() || run.Generation != stage.Generation && !serves && !waits && !historical && !earlierRetro {
 			continue
 		}
 		key := legacyTaskPlace{run.Task, run.Kind, run.Place}
@@ -484,7 +491,7 @@ func convertTaskWorkflowReadingSteps(issue string, stage store.TaskWorkflowImpor
 		if previous, found := latest[task.ID]; found && !historical {
 			attempt.Previous = input.Attempts[previous].ID
 		}
-		if serves || waits {
+		if (serves || waits) && run.Kind != "retro" {
 			if other := owned[task.ID]; other != "" && other != id {
 				return dispatch.TaskWorkflowImport{}, fmt.Errorf("%w: selected task %s of %s owns runs %s and %s", store.ErrRetainedTaskInput, task.ID, issue, other, id)
 			}
@@ -549,10 +556,102 @@ func convertTaskWorkflowReadingSteps(issue string, stage store.TaskWorkflowImpor
 		}
 	}
 	source.selectEarlierImportResults(converted, input.Attempts, source.latestTaskWork(stage.Generation, selectedWork))
+	if err := source.attachImportedRetros(issue, &input, converted); err != nil {
+		return dispatch.TaskWorkflowImport{}, err
+	}
 	if len(input.Plan.Tasks) == 0 {
 		input.Plan = nil
 	}
 	return input, nil
+}
+
+func (s legacyTaskWorkflow) attachImportedRetros(issue string, input *dispatch.TaskWorkflowImport, rows []importedTaskRun) error {
+	var duties map[string]string
+	var remove map[string]bool
+	var aliases map[string]bool
+	for i := range rows {
+		row := &rows[i]
+		if row.run.Kind != "retro" {
+			continue
+		}
+		a := &input.Attempts[i]
+		a.Previous = ""
+		if aliases == nil {
+			aliases = make(map[string]bool)
+		}
+		aliases[a.Task] = true
+		source := originalRetroSource(&row.run, rows, input.Attempts)
+		open := s.OpenRetrospectiveForImport(row.run)
+		reported := a.Report != nil && a.Decision == string(report.TaskPass) && row.run.Record.Result == "passed"
+		if source == nil || !open && !reported {
+			if a.Report == nil && len(a.Launches) == 0 {
+				if remove == nil {
+					remove = make(map[string]bool)
+				}
+				remove[a.ID] = true
+			} else if !open {
+				a.Current = false
+			}
+			continue
+		}
+		key := fmt.Sprintf("%s%d/%s", claim.RetroTaskPrefix, row.run.Generation, importedTaskKey(source.task.WorkflowTask))
+		if previous := duties[key]; previous != "" {
+			return fmt.Errorf("%w: retrospective duty %s of %s names both %s and %s", store.ErrRetainedTaskInput, key, issue, previous, a.ID)
+		}
+		if duties == nil {
+			duties = make(map[string]string)
+		}
+		duties[key] = a.ID
+		a.Task, a.Type, a.Current, a.Result = key, "", true, false
+		a.Inputs = []dispatch.WorkflowInput{{Attempt: source.run.ID(issue)}}
+	}
+	if len(duties) == 0 && len(remove) == 0 {
+		return nil
+	}
+	input.Attempts = slices.DeleteFunc(input.Attempts, func(attempt dispatch.TaskImportAttempt) bool {
+		return remove[attempt.ID]
+	})
+	removeAlias := func(id string) bool {
+		return aliases[id] &&
+			!slices.ContainsFunc(input.Attempts, func(attempt dispatch.TaskImportAttempt) bool { return attempt.Task == id })
+	}
+	input.Plan.Tasks = slices.DeleteFunc(input.Plan.Tasks, func(task dispatch.TaskImportPlanTask) bool {
+		return task.Role == string(claim.RoleRetro) && removeAlias(task.ID)
+	})
+	input.CompletedWithoutCommit = slices.DeleteFunc(input.CompletedWithoutCommit, removeAlias)
+	return nil
+}
+
+func originalRetroSource(retro *store.LegacyTaskRun, rows []importedTaskRun, attempts []dispatch.TaskImportAttempt) *importedTaskRun {
+	var best *importedTaskRun
+	var ambiguous bool
+	for i := range rows {
+		row, a := &rows[i], &attempts[i]
+		run, bound := &row.run, a.Report
+		if !run.CountedWorkStep() || run.Task != retro.Task || run.Generation != retro.Generation ||
+			retro.BlockID != "" && run.BlockID != retro.BlockID || run.Record.EndedAt == nil ||
+			retro.StartedAt != nil && run.Record.EndedAt.After(*retro.StartedAt) ||
+			bound == nil || a.Decision != string(report.TaskPass) || bound.Status != report.Applied ||
+			bound.Verdict != "pass" || bound.ReturnTo != nil || len(bound.FailedTasks) != 0 ||
+			!commitid.Valid(bound.Commit) || commitid.Zero(bound.Commit) || row.task.ChildIssue != "" ||
+			row.task.Merges != nil && !*row.task.Merges {
+			continue
+		}
+		pull := bound.PullRequest
+		if retro.PRNumber > 0 && (pull == nil || pull.Number != retro.PRNumber || !strings.EqualFold(pull.Repository, retro.PRRepo)) ||
+			pull == nil && (row.task.Merges == nil || !*row.task.Merges) {
+			continue
+		}
+		if best == nil || retro.StartedAt != nil && best.run.Record.EndedAt.Before(*run.Record.EndedAt) {
+			best, ambiguous = row, false
+		} else if retro.StartedAt == nil || best.run.Record.EndedAt.Equal(*run.Record.EndedAt) {
+			ambiguous = true
+		}
+	}
+	if ambiguous {
+		return nil
+	}
+	return best
 }
 
 func (s legacyTaskWorkflow) latestTaskWork(generation int64, selected func(task, block string) string) map[string]int64 {
@@ -1043,6 +1142,19 @@ func importedTaskKey(task dispatch.WorkflowTask) string {
 	return cmp.Or(task.BlockID, "default/"+task.ID)
 }
 
+func importedAttemptTaskKey(plan dispatch.TaskImportPlan, attempt dispatch.TaskImportAttempt) string {
+	for i := range plan.Tasks {
+		if task := &plan.Tasks[i]; task.ID == attempt.Task {
+			return importedTaskKey(task.WorkflowTask)
+		}
+	}
+	if strings.HasPrefix(attempt.Task, claim.RetroTaskPrefix) && attempt.LegacyPlace == 0 &&
+		len(attempt.Inputs) == 1 && attempt.Inputs[0].Attempt != "" && !attempt.Inputs[0].Attests {
+		return attempt.Task
+	}
+	return ""
+}
+
 func findImportAttempt(attempts []dispatch.TaskImportAttempt, id string) *dispatch.TaskImportAttempt {
 	for i := range attempts {
 		if attempts[i].ID == id {
@@ -1065,8 +1177,8 @@ func (s legacyTaskWorkflow) processes(issue string, input dispatch.TaskWorkflowI
 		if attempt == nil || !attempt.Current {
 			continue
 		}
-		i := slices.IndexFunc(input.Plan.Tasks, func(task dispatch.TaskImportPlanTask) bool { return task.ID == attempt.Task })
-		if i < 0 {
+		task := importedAttemptTaskKey(*input.Plan, *attempt)
+		if task == "" {
 			continue
 		}
 		var deliveryID string
@@ -1079,7 +1191,7 @@ func (s legacyTaskWorkflow) processes(issue string, input dispatch.TaskWorkflowI
 					continue
 				}
 				processes = append(processes, store.ImportedTaskProcess{
-					TaskLaunch:      claim.TaskLaunch{Issue: issue, Task: importedTaskKey(input.Plan.Tasks[i].WorkflowTask), Attempt: attempt.ID, Launch: launch.Number},
+					TaskLaunch:      claim.TaskLaunch{Issue: issue, Task: task, Attempt: attempt.ID, Launch: launch.Number},
 					TaskLaunchProof: claim.TaskLaunchProof{TeamRun: attempt.TeamRun, BindingID: launch.BindingID},
 					Claim:           worker.Token, Session: worker.Session, Generation: worker.Generation, DeliveryID: deliveryID,
 				})

@@ -115,7 +115,7 @@ func originalTaskLease(snapshot dispatch.WorkflowSnapshot, saved store.SavedTask
 		if kind == "" && attempt.Definition.RolePrompt != nil {
 			kind = attempt.Definition.Type
 		}
-		task := taskLaunchSpec{Definition: attempt.Definition}
+		task := taskLaunchSpec{Definition: attempt.Definition, RetainedRetro: retainedRetroForLaunch(snapshot, attempt)}
 		if kind == "" && task.generatedRetro(role) {
 			kind = string(stepplan.TypeReview)
 		}

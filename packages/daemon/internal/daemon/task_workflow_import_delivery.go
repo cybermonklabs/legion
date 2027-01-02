@@ -113,8 +113,8 @@ func (r *outbox) deliverRetainedTaskWait(ctx context.Context, row record.OutboxR
 func (r *outbox) tellRetainedWorker(ctx context.Context, row record.OutboxRow, plan dispatch.TaskImportPlan, attempt dispatch.TaskImportAttempt,
 	waitID, session, text string,
 ) (bool, error) {
-	i := slices.IndexFunc(plan.Tasks, func(task dispatch.TaskImportPlanTask) bool { return task.ID == attempt.Task })
-	if i < 0 || len(attempt.Launches) == 0 {
+	task := importedAttemptTaskKey(plan, attempt)
+	if task == "" || len(attempt.Launches) == 0 {
 		return false, fmt.Errorf("retained wait %s has no imported launch for %s", waitID, attempt.ID)
 	}
 	binding := attempt.Launches[len(attempt.Launches)-1]
@@ -125,7 +125,7 @@ func (r *outbox) tellRetainedWorker(ctx context.Context, row record.OutboxRow, p
 	if !ok {
 		return false, fmt.Errorf("cannot read task authority for retained wait %s", waitID)
 	}
-	key := claim.TaskLaunch{Issue: row.Issue, Task: importedTaskKey(plan.Tasks[i].WorkflowTask), Attempt: attempt.ID, Launch: binding.Number}
+	key := claim.TaskLaunch{Issue: row.Issue, Task: task, Attempt: attempt.ID, Launch: binding.Number}
 	proof := claim.TaskLaunchProof{TeamRun: attempt.TeamRun, BindingID: binding.BindingID}
 	eligible, err := client.TaskLaunchEligible(ctx, key, session, proof)
 	if taskCustodyRefusal(err) || err == nil && !eligible {

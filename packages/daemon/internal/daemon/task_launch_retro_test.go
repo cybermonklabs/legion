@@ -34,6 +34,43 @@ func TestGeneratedRetroLaunchDeliversItsExactTaskToItsAuthenticatedWorker(t *tes
 	checkGeneratedRetroDelivery(t)
 }
 
+func TestRetainedAliasNeedsDispatchRetrospectiveAuthorityAfterClose(t *testing.T) {
+	t.Parallel()
+	const issue, task, team = "LEGION-209", "converted-original-retrospective", "original-team-run"
+	attempt := dispatch.WorkflowAttempt{
+		ID: "original-retrospective", Task: task, TaskKey: "default/" + task, TeamRun: team,
+		TeamIssue: issue, Current: true, Definition: dispatch.WorkflowTask{ID: task, Role: "retro"},
+	}
+	valid := dispatch.WorkflowTaskSlot{
+		ID: task, Key: attempt.TaskKey, Role: "retro", Attempt: attempt.ID, TeamRun: team,
+		Serves: new("default/work"), MergeOccurrence: new("original-merge-occurrence"),
+	}
+	for _, tc := range []struct {
+		name   string
+		update func(*dispatch.WorkflowTaskSlot)
+		want   bool
+	}{
+		{"original duty", func(*dispatch.WorkflowTaskSlot) {}, true},
+		{"role alone", func(s *dispatch.WorkflowTaskSlot) { s.Serves, s.MergeOccurrence = nil, nil }, false},
+		{"release only", func(s *dispatch.WorkflowTaskSlot) { s.MergeOccurrence, s.ReleaseRequired = nil, true }, false},
+		{"other attempt", func(s *dispatch.WorkflowTaskSlot) { s.Attempt = "different-retrospective" }, false},
+		{"other team", func(s *dispatch.WorkflowTaskSlot) { s.TeamRun = "different-team-run" }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			slot := valid
+			tc.update(&slot)
+			snapshot := dispatch.WorkflowSnapshot{Issue: issue, Status: record.DoneStatus, Tasks: []dispatch.WorkflowTaskSlot{slot}}
+			if got := ownRetro(snapshot, slot, attempt); got != tc.want {
+				t.Fatalf("original retrospective can finish after Close: %t; want %t", got, tc.want)
+			}
+			spec := taskLaunchSpec{Definition: attempt.Definition, RetainedRetro: retainedRetroForLaunch(snapshot, attempt)}
+			if got := spec.generatedRetro(claim.RoleRetro); got != tc.want {
+				t.Fatalf("launch has the built-in retrospective role: %t; want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 func checkGeneratedRetroDelivery(t *testing.T) {
 	t.Helper()
 	ctx := t.Context()

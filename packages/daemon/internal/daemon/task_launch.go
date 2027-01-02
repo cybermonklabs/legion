@@ -321,8 +321,24 @@ func taskLaunchStands(snapshot dispatch.WorkflowSnapshot, sent dispatch.Workflow
 }
 
 func ownRetro(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) bool {
-	return slot.Role == string(claim.RoleRetro) && strings.HasPrefix(slot.Key, claim.RetroTaskPrefix) &&
-		(attempt.TeamIssue == "" || attempt.TeamIssue == snapshot.Issue)
+	return slot.Role == string(claim.RoleRetro) && (attempt.TeamIssue == "" || attempt.TeamIssue == snapshot.Issue) &&
+		(strings.HasPrefix(slot.Key, claim.RetroTaskPrefix) || importedRetroSlot(slot, attempt))
+}
+
+func importedRetroSlot(slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) bool {
+	return slot.Role == string(claim.RoleRetro) && attempt.Definition.Role == slot.Role &&
+		strings.HasPrefix(attempt.Task, "converted-") && slot.ID == attempt.Task && slot.Key == attempt.TaskKey &&
+		attempt.ID != "" && slot.Attempt == attempt.ID && attempt.TeamRun != "" && slot.TeamRun == attempt.TeamRun &&
+		slot.Serves != nil && *slot.Serves != "" && slot.MergeOccurrence != nil && *slot.MergeOccurrence != ""
+}
+
+func retainedRetroForLaunch(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) bool {
+	if !strings.HasPrefix(attempt.Task, "converted-") || attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue {
+		return false
+	}
+	return slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
+		return importedRetroSlot(slot, attempt)
+	})
 }
 
 func retroStandsAfterClose(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt, project string) bool {
@@ -873,12 +889,43 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if err != nil {
 		return err
 	}
+	retrospective := ownRetro(snapshot, slot, attempt)
+	var legacyRetro bool
 	var queued store.LegacyTaskDelivery
 	if issue == snapshot.Issue {
-		queued, err = w.importedQueuedTaskDelivery(ctx, snapshot.Issue, attempt.ID)
+		if found && retrospective {
+			imported, _, err := w.importedTaskAttempt(ctx, issue, attempt.ID)
+			if err != nil {
+				return err
+			}
+			legacyRetro = imported != nil && imported.Task == attempt.Task &&
+				slices.ContainsFunc(imported.Launches, func(prior dispatch.TaskImportLaunch) bool {
+					return prior.Number == launch.Launch && prior.BindingID == launch.BindingID &&
+						prior.Agent == string(launch.Claim) && prior.Session == launch.Session
+				})
+		} else {
+			queued, err = w.importedQueuedTaskDelivery(ctx, issue, attempt.ID)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	if retrospective && queued.RetroRun > 0 {
+		m, unpin, exists, err := sup.MachineOf(ctx, claim.Token(queued.Claim))
 		if err != nil {
 			return err
 		}
+		if exists {
+			defer unpin()
+			if err := m.DropImportedTaskDelivery(ctx, queued.ID); err != nil {
+				return err
+			}
+			if pending := m.View().Claim.Pending; pending != nil && pending.ID == queued.ID {
+				w.readTaskIssueAgain(issue)
+				return nil
+			}
+		}
+		queued = store.LegacyTaskDelivery{}
 	}
 	if found {
 		worker = launch.Claim
@@ -906,6 +953,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		w: w, client: client, snapshot: snapshot, slot: slot, attempt: attempt, worker: worker, launch: launch, found: found, queued: queued,
 		issue: issue, tree: tree, agent: agent, role: role, kind: start, outside: outsideTask, newAttempt: !found && queued.ID == "",
 		podPlacement: podPlacement, mayLaunch: mayLaunch,
+		legacyRetro: legacyRetro,
 	}
 	return s.run(ctx)
 }
@@ -1106,6 +1154,7 @@ func (w *workflowRuntime) verifyTaskPane(ctx context.Context, rt *tmux.Runtime, 
 
 func (w *workflowRuntime) selectedTaskLaunchSpec(ctx context.Context, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, issue string, placement report.Placement) (taskLaunchSpec, error) {
 	launch := taskLaunchSpec{Definition: taskLaunchDefinition(snapshot, attempt), Placement: placement, Snapshot: snapshot, Outside: issue != snapshot.Issue, WorkerIssue: issue}
+	launch.RetainedRetro = retainedRetroForLaunch(snapshot, attempt)
 	name, err := w.importedTaskWorktree(ctx, snapshot, attempt, issue, placement, nil)
 	if err != nil {
 		return taskLaunchSpec{}, err

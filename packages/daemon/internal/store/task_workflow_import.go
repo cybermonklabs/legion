@@ -129,6 +129,7 @@ type LegacyTaskClaim struct {
 	EndedAt           *time.Time       `json:"ended_at"`
 	EndedGeneration   uint64           `json:"ended_generation"`
 	ServingGeneration int64            `json:"serving_generation"`
+	ServingRetroRun   int64            `json:"serving_retro_run"`
 	ServedEntry       int64            `json:"served_entry"`
 	RoleEntries       map[string]struct {
 		Served int64 `json:"served"`
@@ -171,9 +172,17 @@ type LegacyTaskDelivery struct {
 }
 
 func (d LegacyTaskDelivery) namesRun(run LegacyTaskRun, role string) bool {
-	return !d.NewsOnly && d.CheckLook == 0 && d.RetroRun == 0 && d.ID != "" && run.Entry > 0 &&
-		d.Claim == run.Claim && d.Generation == run.Generation && cmp.Or(d.Entry, d.PhaseAssignmentEntry) == run.Entry &&
-		(cmp.Or(d.Role, role) == "" || cmp.Or(d.Role, role) == run.Role) && (d.PlanTask == "" || d.PlanTask == run.Task)
+	role = cmp.Or(d.Role, role)
+	if d.NewsOnly || d.CheckLook != 0 || d.ID == "" || d.Claim != run.Claim ||
+		d.PlanTask != "" && d.PlanTask != run.Task || role != "" && role != run.Role {
+		return false
+	}
+	if run.Kind == "retro" {
+		return run.Place == 0 && run.Entry == 0 &&
+			d.RetroRun > 0 && d.RetroRun == run.Generation && d.Generation >= d.RetroRun && role != ""
+	}
+	return d.RetroRun == 0 && run.Entry > 0 && d.Generation == run.Generation &&
+		cmp.Or(d.Entry, d.PhaseAssignmentEntry) == run.Entry
 }
 
 type LegacyTaskState struct {
@@ -719,14 +728,22 @@ func (s LegacyTaskSource) open(run LegacyTaskRun) bool {
 	if run.State != "open" || !run.Counted() {
 		return false
 	}
+	if run.Kind == "retro" && (run.Record.EndedAt != nil || run.Record.Result != "") {
+		return false
+	}
 	for _, task := range s.Tasks {
-		if run.Kind == "step" && task.Generation == run.Generation && task.Task == run.Task &&
+		if task.Generation == run.Generation && task.Task == run.Task &&
 			(run.BlockID == "" || task.BlockID == "" || run.BlockID == task.BlockID) &&
-			(task.State == "stopped" || task.State == "done") {
+			((run.Kind == "step" || run.Kind == "retro") && task.State == "stopped" || run.Kind == "step" && task.State == "done") {
 			return false
 		}
 	}
 	return true
+}
+
+// OpenRetrospectiveForImport reports whether the original retrospective is still owed.
+func (s LegacyTaskSource) OpenRetrospectiveForImport(run LegacyTaskRun) bool {
+	return run.Kind == "retro" && s.open(run)
 }
 
 func (s LegacyTaskSource) DeliveryForRun(run LegacyTaskRun) *LegacyTaskDelivery {
@@ -771,6 +788,10 @@ func (s LegacyTaskSource) servedRun(c LegacyTaskClaim, run LegacyTaskRun) (known
 		if d.Claim == c.Token && !d.NewsOnly && d.ConfirmedAt != nil {
 			return true, d.namesRun(run, c.Role)
 		}
+	}
+	if run.Kind == "retro" {
+		return c.ServingRetroRun != 0, c.ServingRetroRun == run.Generation && run.Generation > 0 &&
+			run.Place == 0 && run.Entry == 0 && (c.Role == run.Role || c.RoleEntries[run.Role].Served != 0)
 	}
 	entry := c.ServedEntry
 	if c.Role != "" && c.Role != run.Role {
@@ -825,6 +846,9 @@ func (s LegacyTaskSource) LiveTaskLaunches(issue string, generation int64, bindi
 				continue
 			}
 			if !served && bound.Run == "" {
+				if run.Kind == "retro" {
+					continue
+				}
 				unknown = append(unknown, run)
 				continue
 			}
@@ -868,13 +892,14 @@ func ReadTaskWorkflowImport(ctx context.Context, pool TxPool, issue string) (Tas
 			stage.legacyBeforeClaimCapture = stage.Legacy
 			err = tx.QueryRow(ctx, `select case when jsonb_typeof($2::jsonb->'claims') = 'array' then
 				jsonb_set($2::jsonb, '{claims}', (
-					select coalesce(jsonb_agg(case when c.token is null then x.e
-						else x.e || jsonb_build_object('failure_cause', c.failure_cause) end order by x.o), '[]'::jsonb)
+					select coalesce(jsonb_agg(x.e ||
+						case when c.state = 'failed' and x.e->>'state' = 'failed' and c.failure_cause <> '' and not (x.e ? 'failure_cause')
+							then jsonb_build_object('failure_cause', c.failure_cause) else '{}'::jsonb end ||
+						case when c.serving_retro_run > 0 and not (x.e ? 'serving_retro_run')
+							then jsonb_build_object('serving_retro_run', c.serving_retro_run) else '{}'::jsonb end order by x.o), '[]'::jsonb)
 					from jsonb_array_elements($2::jsonb->'claims') with ordinality x(e, o)
 					left join claims c on c.issue = $1 and c.token = x.e->>'token'
 						and c.session = x.e->>'session' and c.generation::text = x.e->>'generation'
-						and c.state = 'failed' and x.e->>'state' = 'failed' and c.failure_cause <> ''
-						and not (x.e ? 'failure_cause')
 				)) else $2::jsonb end`, issue, stage.Legacy).Scan(&stage.Legacy)
 		}
 		return stage, err
@@ -891,6 +916,37 @@ func (s *Store) PendingTaskWorkflowImports(ctx context.Context, project string) 
 			return nil, err
 		}
 		return pgx.CollectRows(rows, pgx.RowTo[string])
+	})
+}
+
+// FirstPendingRetrospectiveStep names an undelivered Step write that can prove a retained retrospective or its producer.
+func FirstPendingRetrospectiveStep(ctx context.Context, pool TxPool, issue string, source LegacyTaskSource) (string, error) {
+	var ids []string
+	for _, retro := range source.Runs {
+		if retro.Kind != "retro" || !source.OpenRetrospectiveForImport(retro) && retro.Record.Result != "passed" {
+			continue
+		}
+		ids = append(ids, retro.ID(issue))
+		for _, work := range source.Runs {
+			if work.CountedWorkStep() && work.Generation == retro.Generation && work.Task == retro.Task &&
+				(retro.BlockID == "" || work.BlockID == retro.BlockID) &&
+				(retro.StartedAt == nil || work.StartedAt == nil || !work.StartedAt.After(*retro.StartedAt)) {
+				ids = append(ids, work.ID(issue))
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return "", nil
+	}
+	return ReadOnly(ctx, pool, "read pending retrospective Step records", func(ctx context.Context, tx pgx.Tx) (string, error) {
+		var run string
+		err := tx.QueryRow(ctx, `select payload->>'id' from outbox
+			where issue = $1 and kind = 'step_record' and payload->>'id' = any($2::text[])
+			order by id limit 1`, issue, ids).Scan(&run)
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = nil
+		}
+		return run, err
 	})
 }
 
@@ -1366,7 +1422,12 @@ type StagedTaskWorkflowReport struct {
 }
 
 func StageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue string, token claim.Token, session string, generation uint64, facts report.Facts) (bool, error) {
-	return stageLegacyTaskWorkflowReport(ctx, pool, issue, token, session, generation, LegacyReviewReplay{}, facts)
+	return stageLegacyTaskWorkflowReport(ctx, pool, issue, token, session, generation, 0, LegacyReviewReplay{}, facts)
+}
+
+// StageLegacyRetrospectiveReport keeps the old worker's rating on its original run and launch.
+func StageLegacyRetrospectiveReport(ctx context.Context, pool TxPool, issue string, token claim.Token, session string, generation uint64, retro int64, facts report.Facts) (bool, error) {
+	return stageLegacyTaskWorkflowReport(ctx, pool, issue, token, session, generation, retro, LegacyReviewReplay{}, facts)
 }
 
 type LegacyReviewReplay struct {
@@ -1376,10 +1437,10 @@ type LegacyReviewReplay struct {
 }
 
 func StageResumedLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue string, token claim.Token, session string, generation uint64, prior LegacyReviewReplay, facts report.Facts) (bool, error) {
-	return stageLegacyTaskWorkflowReport(ctx, pool, issue, token, session, generation, prior, facts)
+	return stageLegacyTaskWorkflowReport(ctx, pool, issue, token, session, generation, 0, prior, facts)
 }
 
-func stageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue string, token claim.Token, session string, generation uint64, prior LegacyReviewReplay, facts report.Facts) (bool, error) {
+func stageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue string, token claim.Token, session string, generation uint64, retro int64, prior LegacyReviewReplay, facts report.Facts) (bool, error) {
 	var scoped bool
 	err := Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		var legacy, tasks, payload json.RawMessage
@@ -1401,27 +1462,49 @@ func stageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 		if source, err = source.WithUncountedRuns(issue, issueGeneration, tasks); err != nil {
 			return err
 		}
-		var hasClaim bool
-		for _, c := range source.Claims {
+		var captured *LegacyTaskClaim
+		for i := range source.Claims {
+			c := &source.Claims[i]
 			if c.live() && c.Token == string(token) && c.Session == session && c.Generation == generation {
-				hasClaim = true
+				captured = c
 				break
 			}
 		}
 		// A replay names the claim's earlier process; the claim lock below
 		// still checks the process that sends it.
 		liveSession, liveGeneration := session, generation
-		replay := !hasClaim && prior.Session != "" && prior.Entry > 0
+		replay := captured == nil && prior.Session != "" && prior.Entry > 0
 		if replay {
-			for _, c := range source.Claims {
+			for i := range source.Claims {
+				c := &source.Claims[i]
 				if c.live() && c.Token == string(token) && c.Session == prior.Session && c.Generation < generation {
-					session, generation, hasClaim = c.Session, c.Generation, true
+					session, generation, captured = c.Session, c.Generation, c
 					break
 				}
 			}
 		}
-		if !hasClaim {
+		if captured == nil {
 			return nil
+		}
+		if retro != 0 {
+			scoped = slices.ContainsFunc(source.Runs, func(run LegacyTaskRun) bool {
+				return run.Kind == "retro" && run.Generation == retro && run.Place == 0 && run.Entry == 0 && run.Claim == string(token)
+			})
+			if !scoped {
+				return nil
+			}
+			if len(payload) == 0 {
+				err := tx.QueryRow(ctx, `select serving_retro_run from claims
+					where token = $1 and issue = $2 and session = $3 and generation = $4
+					and state not in ('failed', 'retired') and process_ended_generation is distinct from generation
+					for update`, token, issue, session, int64(generation)).Scan(&captured.ServingRetroRun)
+				if errors.Is(err, pgx.ErrNoRows) {
+					return ErrLegacyTaskReportNotCurrent
+				}
+				if err != nil {
+					return err
+				}
+			}
 		}
 		facts.Summary = lineending.ToLF(facts.Summary)
 		facts.Body = lineending.ToLF(facts.Body)
@@ -1453,6 +1536,9 @@ func stageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 		var selected *LegacyTaskRun
 		for i := range source.Runs {
 			run := &source.Runs[i]
+			if (run.Kind == "retro") != (retro != 0) || retro != 0 && run.Generation != retro {
+				continue
+			}
 			if attempt != "" && run.Claim == string(token) && source.open(*run) && run.ID(issue) == attempt {
 				selected = run
 				break
@@ -1460,6 +1546,9 @@ func stageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 		}
 		var archivedReplay error
 		if selected == nil {
+			if retro != 0 {
+				return ErrLegacyTaskReportNotCurrent
+			}
 			// Successful positional attestations can end the original run
 			// before capture. Its given launch can prove a replay, but can
 			// never authorize staging a report.
@@ -1504,6 +1593,31 @@ func stageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 		if archivedReplay != nil {
 			return archivedReplay
 		}
+		var body []byte
+		if retro != 0 {
+			if len(facts.FailedTasks) != 0 || facts.ReturnTo != nil {
+				return &InvalidLegacyTaskReport{Refusal: &report.Refusal{Code: "RETRO_REPORT_INVALID", Message: "a retrospective cannot fail or return its inputs"}}
+			}
+			if refusal := report.Validate(string(claim.RoleRetro), false, facts); refusal != nil {
+				return &InvalidLegacyTaskReport{Refusal: refusal}
+			}
+			if refusal := report.ValidateRating(true, facts); refusal != nil {
+				return &InvalidLegacyTaskReport{Refusal: refusal}
+			}
+			body, err = json.Marshal(facts)
+			if err != nil {
+				return err
+			}
+			var same bool
+			err = tx.QueryRow(ctx, `select session = $4 and facts = $5::jsonb from task_workflow_import_reports
+				where issue = $1 and attempt = $2::uuid and launch = $3`, issue, attempt, int64(generation), session, body).Scan(&same)
+			if err == nil && !same {
+				return ErrLegacyTaskReportChanged
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
 		var replaced bool
 		if replay {
 			// The earlier process's launch ended when its session changed; only another live
@@ -1539,16 +1653,20 @@ func stageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 			}
 			toValidate.Verdict = ""
 		}
-		if refusal := report.Validate(selected.Role, claim.IsPlanRoleName(claim.Role(selected.Role)), toValidate); refusal != nil {
-			return &InvalidLegacyTaskReport{Refusal: refusal}
+		if retro == 0 {
+			if refusal := report.Validate(selected.Role, claim.IsPlanRoleName(claim.Role(selected.Role)), toValidate); refusal != nil {
+				return &InvalidLegacyTaskReport{Refusal: refusal}
+			}
 		}
 		if selected.Role == string(claim.RoleReviewer) && facts.PullRequest == nil &&
 			commitid.Valid(selected.StartCommit) && facts.Commit != selected.StartCommit {
 			return fmt.Errorf("%w: the review must name its original head %s", ErrLegacyTaskReportNotCurrent, selected.StartCommit)
 		}
-		body, err := json.Marshal(facts)
-		if err != nil {
-			return err
+		if body == nil {
+			body, err = json.Marshal(facts)
+			if err != nil {
+				return err
+			}
 		}
 		if replay {
 			if facts.PullRequest == nil {
