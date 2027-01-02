@@ -536,9 +536,13 @@ harness_test(
     ],
     data = [
         "e2e/evidence-compare.py",
+        "e2e/evidence-inventory.py",
         "e2e/evidence-subjects.py",
         "e2e/evidence_test.py",
-    ] + glob(["e2e/testdata/evidence/**"]),
+    ] + glob([
+        "e2e/testdata/evidence/**",
+        "e2e/testdata/evidence-inventory/**",
+    ]),
 )
 
 test_suite(
