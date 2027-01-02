@@ -12,8 +12,7 @@ export function dispatch_parent_approve() {
       carries: { "read-check": "dispatch://DSP-2/artifact/verification-md#b-read-check" },
     },
     description:
-      "Approve a child issue's spec or test plan as the architect of its parent issue.\n" +
-      "Use this command when you lead the parent issue and the child's document is ready for approval.\n" +
+      "Use this command when you lead a parent issue as its architect and a child's spec or test plan is ready for approval.\n" +
       "Use it only when both issues belong to the same project.\n" +
       "You can approve requirements that only divide work already approved for the parent.\n" +
       "You can approve a test plan that keeps the child's last approved checks at least as strong.\n" +

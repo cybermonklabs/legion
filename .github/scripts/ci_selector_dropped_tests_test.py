@@ -77,6 +77,7 @@ class DroppedRequiredTest(RequiredFixture):
             ('M', f'{store}/store.go', []),
             ('M', f'{store}/migrations_written_once_test.go', []),
             ('M', f'{store}/testdata/lock_form_migrations.txt', []),
+            ('A', f'{store}/testdata/lock_form_migrations.d/0002_second.up.sql', []),
         )
         for package in rules:
             self.write(package + '/BUILD.bazel')

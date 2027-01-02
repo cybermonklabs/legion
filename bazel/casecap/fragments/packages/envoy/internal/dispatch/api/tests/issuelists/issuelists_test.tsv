@@ -1,7 +1,6 @@
 ["TestAComponentAttachmentChangedAfterTheCutReadsAsItStoodThen"]	300
 ["TestAPagedListingFailsOnlyOnABadChainOfItsOwnRows"]	300
 ["TestAPriorityDeletedAfterTheCutIsAdvancedAtTheCut"]	300
-["TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex"]	300
 ["TestAPriorityPageRefusesAnAfterItCannotAnswer"]	300
 ["TestAReadAtACutCountsAgainACountStampedByAnotherRule"]	300
 ["TestARouteStatusPageIsStillCutAfterTheRosterFilter"]	300
@@ -17,8 +16,6 @@
 ["TestListIssuesRefusesAPageItCannotServe"]	300
 ["TestListIssuesServesTheRequestedPage"]	300
 ["TestListIssuesWithoutPagingAnswersEveryIssue"]	300
-["TestNoListingRequestReadsMoreOnTheGenericPlan"]	300
-["TestNoListingShapeReadsMoreThanMainsText"]	300
 ["TestPrioritiesReadKeepsItsPlans"]	300
 ["TestPrioritiesReadSpeed"]	300
 ["TestTheIssueListAnswersWhatMainsStatementDid"]	300

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A `check_in.changed` event starts no turn in an agent beside `envoy-agent`, also in a Legion
+  controller that sees every event, as the plugins already do.
+time: 2027-01-02T06:25:52Z
+custom:
+  Issue: INFRA-8609-beside-check-in-changed
