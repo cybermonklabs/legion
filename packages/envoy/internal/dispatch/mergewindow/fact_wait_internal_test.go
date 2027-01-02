@@ -199,20 +199,22 @@ func TestAHeadThatWaitsReachesTheBoundWhicheverFacts(t *testing.T) {
 	}
 }
 
-// A head that waits for facts posts nothing while a run is posted there, or while it has waited
-// less than the bound; a head with no posted run that has waited the bound gets its Not judged run.
+// A head that waits for facts posts nothing while a run is posted there, while a run GitHub may
+// hold there is unread, or while it has waited less than the bound; a head with no run that has
+// waited the bound gets its Not judged run.
 func TestAHeadWithNoRunPostsOnceItHasWaitedTheBound(t *testing.T) {
 	t.Parallel()
 	const fact = "the GitHub facts of #3"
 	for _, tc := range []struct {
-		name          string
-		posted, bound bool
-		create        bool
+		name                  string
+		posted, unread, bound bool
+		create                bool
 	}{
 		{name: "no run, a young wait"},
 		{name: "no run, the bound waited", bound: true, create: true},
 		{name: "a posted run, a young wait", posted: true},
 		{name: "a posted run, the bound waited", posted: true, bound: true},
+		{name: "a run GitHub may hold unread, the bound waited", unread: true, bound: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -222,7 +224,7 @@ func TestAHeadWithNoRunPostsOnceItHasWaitedTheBound(t *testing.T) {
 			if tc.posted {
 				rows[v.Head] = verdictRow{id: 17, conclusion: "success", title: "No ready pull request of higher delivery rank conflicts with #1", confirmed: true}
 			}
-			creates, patches, _, _, waiting := planPosts([]HeadVerdict{v}, rows, nil, nil)
+			creates, patches, _, _, waiting := planPosts([]HeadVerdict{v}, rows, map[string]bool{v.Head: tc.unread}, nil)
 			if tc.create {
 				if len(creates) != 1 || len(patches) != 0 || waiting != 0 || creates[0].verdict.Conclusion != unreadConclusion || creates[0].verdict.Title != v.Title {
 					t.Fatalf("the plan creates %+v, patches %+v, waits for %d heads; want one Not judged run", creates, patches, waiting)
