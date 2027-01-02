@@ -5,6 +5,7 @@ package going_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -417,7 +418,8 @@ func requireNamesEachDocument(t *testing.T, stage string, row goingplan.Row, wan
 		for _, document := range documents {
 			named[document.Name] = document.Version
 		}
-		if maps.Equal(named, want) && strings.Contains(row.Says, "verification.md") {
+		if maps.Equal(named, want) && value.Shown == fmt.Sprintf("spec.md version %d, verification.md version %d", want["spec.md"], want["verification.md"]) &&
+			strings.Contains(row.Says, value.Shown) {
 			return
 		}
 	}

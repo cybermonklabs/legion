@@ -125,7 +125,8 @@ func (c Catalogue) Sent(operation Operation, shown json.RawMessage) []Value {
 // Sending are the values a write sends beside its call's body, one for each body member of
 // Since.Sends by name: the value that shown, the members its Since read answered, holds for the
 // member it names, and an empty list for a list member that the read left out, as a read leaves an
-// empty list out. The person never changes one at review. Where the read holds no value of another
+// empty list out. A list of records that each hold a name and a version says each name at its
+// version. The person never changes one at review. Where the read holds no value of another
 // kind, the value is null and says that the newest text of the record the write's path names is
 // not saved as one yet.
 func (c Catalogue) Sending(operation Operation, shown json.RawMessage) []Value {
@@ -154,10 +155,30 @@ func (c Catalogue) Sending(operation Operation, shown json.RawMessage) []Value {
 			}
 			value.Value = json.RawMessage("null")
 			value.Shown = fmt.Sprintf("none: the %s's newest text is not saved as a %s yet", noun, cmp.Or(value.Label, name))
+		case list:
+			value.Shown = versionedWords(value.Value)
 		}
 		values = append(values, value)
 	}
 	return values
+}
+
+func versionedWords(raw json.RawMessage) string {
+	var records []struct {
+		Name    string `json:"name"`
+		Version int    `json:"version"`
+	}
+	if json.Unmarshal(raw, &records) != nil {
+		return ""
+	}
+	words := make([]string, len(records))
+	for at, record := range records {
+		if record.Name == "" || record.Version == 0 {
+			return ""
+		}
+		words[at] = fmt.Sprintf("%s version %d", record.Name, record.Version)
+	}
+	return strings.Join(words, ", ")
 }
 
 // TakesList is whether the query key's schema takes a list, so a call may send the key more than

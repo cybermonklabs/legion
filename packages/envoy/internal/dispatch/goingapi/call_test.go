@@ -395,13 +395,14 @@ func TestAWriteSendsTheListItsReadShowedAndAnEmptyOneWhereTheReadLeftItOut(t *te
 	if err != nil {
 		t.Fatalf("a catalogue refused a write that sends two members its Since read holds: %v", err)
 	}
-	both := `[{"artifact_id":"A1","version":1},{"artifact_id":"B2","version":2}]`
+	both := `[{"artifact_id":"A1","name":"spec.md","version":1},{"artifact_id":"B2","name":"verification.md","version":2}]`
 	listed := catalogue.Sending(review, json.RawMessage(`{"approval.review_version":1,"approval.documents":`+both+`}`))
 	if len(listed) != 2 || listed[0].Name != "documents" || string(listed[0].Value) != both || listed[1].Name != "version" || string(listed[1].Value) != "1" {
 		t.Errorf("the write sends %+v, want the documents and the version its read answered", listed)
 	}
-	if shown := catalogue.Sent(review, json.RawMessage(`{"approval.review_version":1,"approval.documents":`+both+`}`)); len(shown) != 2 || shown[0].Editable {
-		t.Errorf("the row shows the sent values %+v, want both, which the person cannot change", shown)
+	if shown := catalogue.Sent(review, json.RawMessage(`{"approval.review_version":1,"approval.documents":`+both+`}`)); len(shown) != 2 || shown[0].Editable ||
+		shown[0].Shown != "spec.md version 1, verification.md version 2" {
+		t.Errorf("the row shows the sent values %+v, want both, each document by its name and version, which the person cannot change", shown)
 	}
 	left := catalogue.Sending(review, json.RawMessage(`{"approval.review_version":1,"approval.documents":null}`))
 	if len(left) != 2 || string(left[0].Value) != "[]" || string(left[1].Value) != "1" {
