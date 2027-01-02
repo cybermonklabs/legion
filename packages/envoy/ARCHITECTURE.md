@@ -1249,6 +1249,8 @@ The six share one module, which pins their dependency versions, and one image; t
   A write that such a trigger or the job made runs under the setting `dispatch.copy_mirrors`, under which no trigger of the other direction writes.
   A save plans its change from the links that the text holds, so `text_links_held` first finishes the copy of a text whose mark stands in `table_copy_open`, under the lock of the text.
   The fact of a link is written once the link has its position, which the event of the save gives it, because the order of the facts is the order of the events.
+  The server names an old table only where it copies and compares them, since the release that drops them would break any other reader.
+  `TestNoStatementNamesAnOldLinkTable` (`checks/graph-kinds`) reads the server's code for that, and `TestOnlyTheTriggersBetweenTheTablesOfLinksNameAnOldOne` (`internal/dispatch/store`) the functions, views and policies of the database.
 
 - `text_links` and the API call each part of a text and each finding of a lens a `block`, and its address says what it is a part of.
   The four old tables, the facts and the view `graph_ties` keep the kinds `ask_block`, `comment_block` and `lens_block`.

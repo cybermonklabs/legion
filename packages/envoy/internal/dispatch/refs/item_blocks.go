@@ -34,22 +34,22 @@ const (
 )
 
 // itemTables is the storage of one item kind and its blocks: the items table, the blocks table,
-// the column naming the item in every block table, the state table, the block mentions table and
-// the table of each revision's block texts. makers is whether a block of the kind records its own
+// the column naming the item in every block table, the state table and the table of each revision's
+// block texts. makers is whether a block of the kind records its own
 // maker (made_by): an ask's answer part was made by whoever answered, where every block of a
 // comment was made by its author.
 type itemTables struct {
-	kind                                    ItemKind
-	items, blocks, item, state, refs, texts string
-	makers                                  bool
+	kind                              ItemKind
+	items, blocks, item, state, texts string
+	makers                            bool
 }
 
 func (kind ItemKind) tables() (itemTables, error) {
 	switch kind {
 	case ItemComment:
-		return itemTables{kind: ItemComment, items: "comments", blocks: "comment_blocks", item: "comment_id", state: "comment_block_state", refs: "comment_block_refs", texts: "comment_block_texts"}, nil
+		return itemTables{kind: ItemComment, items: "comments", blocks: "comment_blocks", item: "comment_id", state: "comment_block_state", texts: "comment_block_texts"}, nil
 	case ItemAsk:
-		return itemTables{kind: ItemAsk, items: "asks", blocks: "ask_blocks", item: "ask_id", state: "ask_block_state", refs: "ask_block_refs", texts: "ask_block_texts", makers: true}, nil
+		return itemTables{kind: ItemAsk, items: "asks", blocks: "ask_blocks", item: "ask_id", state: "ask_block_state", texts: "ask_block_texts", makers: true}, nil
 	}
 	return itemTables{}, fmt.Errorf("index the blocks of a %q: not an item kind", string(kind))
 }

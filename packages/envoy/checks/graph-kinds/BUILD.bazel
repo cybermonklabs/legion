@@ -5,6 +5,7 @@ go_test(
     name = "graph-kinds_test",
     size = "small",
     srcs = [
+        "old_link_tables_test.go",
         "schema_fields_test.go",
         "undeclared_kinds_test.go",
         "work_record_links_test.go",
