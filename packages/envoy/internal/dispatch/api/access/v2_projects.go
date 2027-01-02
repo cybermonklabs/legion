@@ -110,9 +110,9 @@ func (s *Server) listProjectsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	// The count is a trip to the database of its own, and a first page with room left holds every project.
+	pageHoldsEveryProject := query.Offset == 0 && len(projects) < query.Limit
 	total := len(projects)
-	if query.Offset > 0 || total >= query.Limit {
+	if !pageHoldsEveryProject {
 		if err := s.Deps.Store.Pool.QueryRow(r.Context(), projectCountV2SQL, visibility).Scan(&total); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
