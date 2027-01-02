@@ -18,19 +18,22 @@ import (
 const pullRequestsKept = 1024
 
 type pullRequestView struct {
-	Skip     bool
-	Text     string
-	Unfollow []string
-	Pull     string
-	Position lifecyclePosition
-	Closed   bool
-	Reopened bool
-	Merged   bool
-	Checks   bool
-	Named    bool
-	Commit   string
-	ShortSHA bool
-	Result   shownSettlement
+	Skip         bool
+	Text         string
+	Unfollow     []string
+	Pull         string
+	Position     lifecyclePosition
+	Closed       bool
+	Reopened     bool
+	Merged       bool
+	Checks       bool
+	Named        bool
+	Commit       string
+	ShortSHA     bool
+	Result       shownSettlement
+	Short        checkResult
+	Full         *checkResult
+	RestoredHead string
 }
 
 type pullRequestHead struct {
@@ -60,8 +63,8 @@ type shownSettlement struct {
 }
 
 type shownChecks struct {
-	last       shownSettlement
-	latestTime int64
+	last        shownSettlement
+	confirmedAt int64
 }
 
 type checksDecision uint8
@@ -69,6 +72,8 @@ type checksDecision uint8
 const (
 	checksShow checksDecision = iota
 	checksSkip
+	checksReplaced
+	checksConfirm
 	checksWait
 )
 
@@ -77,13 +82,19 @@ type inFlightSettlement struct {
 	result shownSettlement
 }
 
+type queuedSettlement struct {
+	key     string
+	fullKey string
+	result  checkResult
+}
+
 type pullRequests struct {
 	clock           uint64
 	heads           map[string]pullRequestHead
 	lifecycleEvents remembered[lifecyclePosition]
 	reopened        remembered[lifecyclePosition]
 	shown           remembered[shownChecks]
-	pending         map[uint64]inFlightSettlement
+	pending         map[uint64]queuedSettlement
 	inFlight        map[string]inFlightSettlement
 }
 
@@ -92,6 +103,10 @@ type followSnapshot struct {
 	local    []string
 	since    map[string]int64
 	reopened map[string]pullDelivery
+}
+
+func (f followSnapshot) namesChecks(topic string) bool {
+	return slices.ContainsFunc(f.topics, func(follow string) bool { return namesExactly(follow, topic) })
 }
 
 func (f followSnapshot) removedByClose(topics []string, issuedAt int64) []string {
@@ -112,8 +127,9 @@ func viewPullRequest(seen *pullRequests, e listenerwire.Envelope, subject string
 	if len(pr.rest) == 0 {
 		return seen.lifecycle(e, pr, follows)
 	}
-	full := slices.ContainsFunc(follows.topics, func(topic string) bool { return namesExactly(topic, subject) })
-	return seen.settled(e, subject, pr, full)
+	view := seen.settled(e, subject, pr)
+	view.followMode(follows.namesChecks(subject))
+	return view
 }
 
 type pullRequestLifecycle struct {
@@ -161,41 +177,40 @@ func (p *pullRequests) lifecycle(e listenerwire.Envelope, pr pullRequestTopic, f
 		}
 		p.lifecycleEvents.put(key, position)
 	}
+	view := pullRequestView{}
 	if !replay {
-		p.learnHeads(pull, event, at)
+		view.RestoredHead = p.learnHeads(pull, event, at)
 	}
 	switch event.Action {
 	case "closed":
 		merged := string(event.Merged) == "true" || textOf(event.Merged) == "true"
-		if p.reopenedSince(pull, position, merged) {
-			return pullRequestView{}
-		}
-		return pullRequestView{
-			Pull: pull, Position: position, Closed: true, Merged: merged,
-			Unfollow: slices.DeleteFunc(slices.Clone(follows.topics), func(topic string) bool { return !pr.namedBy(topic) }),
+		if !p.reopenedSince(pull, position, merged) {
+			view.Pull, view.Position, view.Closed, view.Merged = pull, position, true, merged
+			view.Unfollow = slices.DeleteFunc(slices.Clone(follows.topics), func(topic string) bool { return !pr.namedBy(topic) })
 		}
 	case "reopened":
 		if reopened, known := p.reopened.get(pull); !known || position.after(reopened) {
 			p.reopened.put(pull, position)
 		}
-		return pullRequestView{Pull: pull, Position: position, Reopened: true}
+		view.Pull, view.Position, view.Reopened = pull, position, true
 	case "", "dequeued":
-		return pullRequestView{}
 	default:
-		return pullRequestView{Skip: true}
+		view.Skip = true
 	}
+	return view
 }
 
-func (p *pullRequests) learnHeads(pull string, event pullRequestLifecycle, at int64) {
+func (p *pullRequests) learnHeads(pull string, event pullRequestLifecycle, at int64) string {
 	headSHA := event.HeadSHA
 	if event.Action == "synchronize" {
 		headSHA = firstOf(headSHA, event.After)
 	}
+	key := pull + "@" + headSHA
+	wasReplaced := p.replaced(key)
 	if (headSHA != "" || event.Action == "synchronize" && event.Before != "") && p.heads == nil {
 		p.heads = make(map[string]pullRequestHead)
 	}
 	if headSHA != "" {
-		key := pull + "@" + headSHA
 		head := p.heads[key]
 		head.headAt = max(head.headAt, at)
 		p.heads[key] = head
@@ -206,6 +221,10 @@ func (p *pullRequests) learnHeads(pull string, event pullRequestLifecycle, at in
 		head.replacedAt = max(head.replacedAt, at)
 		p.heads[key] = head
 	}
+	if headSHA != "" && wasReplaced && !p.replaced(key) {
+		return key
+	}
+	return ""
 }
 
 func (p *pullRequests) replaced(key string) bool {
@@ -254,12 +273,12 @@ func settlementNotice(e listenerwire.Envelope) (listenerwire.Envelope, string, b
 	return e, notice.Topic, true
 }
 
-func (p *pullRequests) settled(e listenerwire.Envelope, subject string, pr pullRequestTopic, named bool) pullRequestView {
+func (p *pullRequests) settled(e listenerwire.Envelope, subject string, pr pullRequestTopic) pullRequestView {
 	var sum settlement
 	if json.Unmarshal([]byte(e.Payload), &sum) != nil || sum.Kind != "checks" && !sum.cut() {
 		sum = settlement{truncated: true}
 	}
-	view := pullRequestView{Pull: pr.key(), Checks: true, Named: named, Commit: sum.SHA}
+	view := pullRequestView{Pull: pr.key(), Checks: true, Commit: sum.SHA}
 	if sum.SHA == "" && sum.cut() {
 		parts := checksHeadline.FindStringSubmatch(e.PayloadSummary)
 		if len(parts) != 0 && contracts.SanitizeSubjectSegment(parts[1]) == pr.owner &&
@@ -268,37 +287,79 @@ func (p *pullRequests) settled(e listenerwire.Envelope, subject string, pr pullR
 			view.Commit, view.ShortSHA = sum.SHA, true
 		}
 	}
-	key := p.settlementKey(view)
 	result, runs := sum.result()
 	if sum.cut() {
 		result = sum.summaryResult(e.PayloadSummary)
 		sum.Failing = nil
 	}
-	full := view.Named && !sum.cut()
-	names, _ := json.Marshal(sum.failingNames(full))
+	view.Short = sum.fingerprint(result, false)
+	if !sum.cut() {
+		view.Full = new(sum.fingerprint(result, true))
+	}
 	p.clock++
-	view.Result = shownSettlement{checkResult: checkResult{result, sha256.Sum256(names)}, order: p.clock, issued: e.IssuedAt}
-	if key != "" {
-		shown, known := p.shown.get(key)
-		if !view.Named && (p.replaced(key) || issuedBefore(view.Result.issued, shown.latestTime) ||
-			known && shown.last.checkResult == view.Result.checkResult && !p.pendingChange(key, view.Result.checkResult)) {
-			view.Skip = true
-			return view
-		}
+	view.Result = shownSettlement{checkResult: view.Short, order: p.clock, issued: e.IssuedAt}
+	sum.Repo, sum.Number = firstOf(sum.Repo, pr.owner+"/"+pr.repo), pr.number
+	e.Payload, e.PayloadSummary = sum.short(result, runs, subject), ""
+	if sum.cut() {
+		e.Payload += "\nThe settlement text is incomplete. Read the pull request checks on GitHub."
 	}
-	if p.pending == nil {
-		p.pending = make(map[uint64]inFlightSettlement)
-	}
-	p.pending[view.Result.order] = inFlightSettlement{key, view.Result}
-	if !full {
-		sum.Repo, sum.Number = firstOf(sum.Repo, pr.owner+"/"+pr.repo), pr.number
-		e.Payload, e.PayloadSummary = sum.short(result, runs, subject), ""
-		if sum.cut() {
-			e.Payload += "\nThe settlement text is incomplete. Read the pull request checks on GitHub."
-		}
-		view.Text = cardText(e, subject)
-	}
+	view.Text = cardText(e, subject)
 	return view
+}
+
+func (s *settlement) fingerprint(result checksResult, full bool) checkResult {
+	names, _ := json.Marshal(s.failingNames(full))
+	return checkResult{result, sha256.Sum256(names)}
+}
+
+func (v *pullRequestView) followMode(named bool) {
+	v.Named, v.Result.checkResult = named, v.Short
+	if named && v.Full != nil {
+		v.Result.checkResult = *v.Full
+	}
+}
+
+func (v pullRequestView) checksText(e listenerwire.Envelope, subject string) string {
+	if v.Named && v.Full != nil {
+		return cardText(e, subject)
+	}
+	return v.Text
+}
+
+func (p *pullRequests) beforeQueue(view pullRequestView, key string) checksDecision {
+	shown, known := p.shown.get(key)
+	decision := p.againstShown(view, key, shown, known)
+	if decision == checksConfirm && p.pendingChange(key, view.Result.checkResult) {
+		return checksShow
+	}
+	return decision
+}
+
+func (p *pullRequests) queue(view pullRequestView, key string) {
+	if p.pending == nil {
+		p.pending = make(map[uint64]queuedSettlement)
+	}
+	queued := queuedSettlement{key: key, result: view.Short}
+	if !view.ShortSHA {
+		queued.fullKey = key
+	}
+	p.pending[view.Result.order] = queued
+}
+
+func (p *pullRequests) againstShown(view pullRequestView, key string, shown shownChecks, known bool) checksDecision {
+	if view.Named || key == "" {
+		return checksShow
+	}
+	if p.replaced(key) {
+		return checksReplaced
+	}
+	if known && shown.last.checkResult == view.Result.checkResult {
+		return checksConfirm
+	}
+	if issuedBefore(view.Result.issued, shown.confirmedAt) {
+		return checksSkip
+	}
+	return checksShow
 }
 
 func (p *pullRequests) settlementKey(view pullRequestView) string {
@@ -334,6 +395,11 @@ func (p *pullRequests) settlementKey(view pullRequestView) string {
 			return ""
 		}
 	}
+	for _, queued := range p.pending {
+		if !uniquelyMatches(queued.fullKey) {
+			return ""
+		}
+	}
 	return match
 }
 
@@ -348,8 +414,9 @@ func (p *pullRequests) beforeWrite(view pullRequestView, id string) checksDecisi
 	}
 	if !view.Named && key != "" {
 		shown, known := p.shown.get(key)
-		if p.replaced(key) || issuedBefore(view.Result.issued, shown.latestTime) {
-			return checksSkip
+		decision := p.againstShown(view, key, shown, known)
+		if decision == checksReplaced || decision == checksSkip {
+			return decision
 		}
 		last := shown.last
 		lastInFlight := false
@@ -357,7 +424,8 @@ func (p *pullRequests) beforeWrite(view pullRequestView, id string) checksDecisi
 			if other == id || active.key != key {
 				continue
 			}
-			if issuedBefore(view.Result.issued, active.result.issued) {
+			if issuedBefore(view.Result.issued, active.result.issued) &&
+				(decision != checksConfirm || active.result.checkResult != view.Result.checkResult) {
 				return checksWait
 			}
 			if active.result.handed > last.handed {
@@ -369,7 +437,7 @@ func (p *pullRequests) beforeWrite(view pullRequestView, id string) checksDecisi
 				return checksWait
 			}
 			if known {
-				return checksSkip
+				return checksConfirm
 			}
 		}
 	}
@@ -390,29 +458,30 @@ func (p *pullRequests) failedWrite(view pullRequestView, id string) bool {
 	return false
 }
 
-func (p *pullRequests) finished(view pullRequestView, id string, shown bool) {
-	delete(p.pending, view.Result.order)
+func (p *pullRequests) displayed(view pullRequestView, id string) (string, shownChecks) {
 	key, result := p.settlementKey(view), view.Result
 	if active, exists := p.inFlight[id]; exists && active.result.order == view.Result.order {
 		key, result = active.key, active.result
-		p.failedWrite(view, id)
-	} else if shown {
+	} else {
 		p.clock++
 		result.handed = p.clock
 	}
-	if key != "" && shown {
-		settled, _ := p.shown.get(key)
-		settled.latestTime = max(settled.latestTime, result.issued)
-		if settled.last.handed < result.handed {
-			settled.last = result
-		}
-		p.shown.put(key, settled)
+	settled, _ := p.shown.get(key)
+	settled.confirmedAt = max(settled.confirmedAt, result.issued)
+	if settled.last.handed < result.handed {
+		settled.last = result
 	}
+	return key, settled
+}
+
+func (p *pullRequests) finished(view pullRequestView, id string) {
+	delete(p.pending, view.Result.order)
+	p.failedWrite(view, id)
 }
 
 func (p *pullRequests) pendingChange(key string, result checkResult) bool {
 	for _, pending := range p.pending {
-		if (pending.key == key || pending.key == "") && pending.result.checkResult != result {
+		if (pending.key == key || pending.key == "") && pending.result != result {
 			return true
 		}
 	}

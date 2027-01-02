@@ -472,7 +472,7 @@ func (c *Conversation) answered(ctx context.Context, e *entry, err error, at mom
 	case err == nil && e.state == sending && c.at.stops == at.stops && !e.dropped:
 		e.state = sent
 	case err == nil && e.state == sending:
-		c.retryDropped(e)
+		c.releaseDropped(e, toSend)
 	case err == nil:
 	case ctx.Err() != nil, errors.Is(err, acpclient.ErrLost):
 	case c.entry(e.ID) != e || e.state == held || e.state == toSend:
@@ -492,15 +492,7 @@ func (c *Conversation) answered(ctx context.Context, e *entry, err error, at mom
 	}
 }
 
-// again offers a message that a stop took out of its turn. The launcher can say "dropped" seconds after the stop, and
-// turns can have ended since then that this program did not see. So the launcher's answer says whether the stop still
-// holds the message.
-func (c *Conversation) again(e *entry) {
-	e.state = toSend
-	c.change()
-}
-
-func (c *Conversation) retryDropped(e *entry) {
+func (c *Conversation) releaseDropped(e *entry, next entryState) {
 	if e.writeFailed != nil {
 		e.state = releasing
 		c.mu.Unlock()
@@ -510,7 +502,8 @@ func (c *Conversation) retryDropped(e *entry) {
 			return
 		}
 	}
-	c.again(e)
+	e.state = next
+	c.change()
 }
 
 // took notes that the launcher has the message. When the last turn ended by a stop, which this program saw after it sent
@@ -614,7 +607,9 @@ func (h *handler) Update(u acpclient.Update) {
 		case line.Update.State == messageWaiting:
 			e.state = kept
 		case line.Update.State == legionacp.MessageDropped && (e.state == sent || e.state == kept):
-			h.c.retryDropped(e)
+			h.c.releaseDropped(e, toSend)
+		case line.Update.State == legionacp.MessageDropped && e.state == held:
+			h.c.releaseDropped(e, held)
 		case line.Update.State == legionacp.MessageDropped && e.state == sending:
 			e.dropped = true
 		}

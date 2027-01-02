@@ -71,6 +71,7 @@ type Mail struct {
 	recent         []*Received
 	pulls          pullRequests
 	checksChanged  chan struct{}
+	replacedChecks map[string]*delivery
 }
 
 // Received is a message as the agent's inbox shows it.
@@ -132,6 +133,9 @@ type delivery struct {
 	prepareClose  bool
 	reopenPending bool
 	checksPending string
+	checksConfirm bool
+	replacedCheck string
+	checksNotice  bool
 	removal       *removalRequest
 	closing       bool
 }
@@ -141,6 +145,7 @@ func NewMail(cfg MailConfig) *Mail {
 		cfg.Log = slog.New(slog.DiscardHandler)
 	}
 	m := &Mail{cfg: cfg, person: make(chan struct{}), open: map[string]*delivery{}, gaps: map[string]bool{}, names: openNames(cfg.Names, cfg.Log)}
+	m.pulls.shown = m.names.checks
 	close(m.person)
 	m.Reconnected()
 	return m
@@ -217,6 +222,7 @@ func (m *Mail) take(d *delivery, data []byte) {
 	}
 	if settlement, topic, notice := settlementNotice(d.envelope); notice {
 		d.envelope, d.topic = settlement, topic
+		d.checksNotice = true
 	}
 	e := d.envelope
 	if e.Source == sourceDispatch {
@@ -269,6 +275,12 @@ func (m *Mail) show(d *delivery) {
 	if e.Source == "github" {
 		follows = m.currentFollows()
 		d.pullView = viewPullRequest(&m.pulls, e, d.topic, follows)
+		if d.checksNotice {
+			d.pullView.Result.issued = 0
+		}
+		if restored := d.pullView.RestoredHead; restored != "" {
+			defer m.reofferChecks(restored)
+		}
 		if d.pullView.Closed && m.closeWasReopened(d.pullView, follows) {
 			d.pullView = pullRequestView{}
 		}
@@ -280,10 +292,27 @@ func (m *Mail) show(d *delivery) {
 		return
 	}
 	id := m.names.id(e, firstOf(e.EventID, d.key))
-	if d.pullView.Checks && m.names.settlementShown(id) {
-		m.pulls.finished(d.pullView, id, false)
-		m.close(d)
-		return
+	if d.pullView.Checks {
+		if m.names.settlementShown(id) {
+			m.close(d)
+			return
+		}
+		key := m.pulls.settlementKey(d.pullView)
+		switch m.pulls.beforeQueue(d.pullView, key) {
+		case checksShow:
+			m.pulls.queue(d.pullView, key)
+		case checksReplaced:
+			d.replacedCheck = key
+			m.close(d)
+			return
+		case checksConfirm:
+			d.checksConfirm = true
+			m.close(d)
+			return
+		default:
+			m.close(d)
+			return
+		}
 	}
 	if d.pullView.Closed && m.cfg.EndFollows != nil {
 		topics, err := m.names.closeFollows(id, d.pullView.Unfollow)
@@ -299,6 +328,9 @@ func (m *Mail) show(d *delivery) {
 		d.pullView.Text = m.closeText(d, follows)
 	}
 	text := d.pullView.Text
+	if d.pullView.Checks {
+		text = d.pullView.checksText(e, d.topic)
+	}
 	if text == "" {
 		text = cardText(e, d.topic)
 	}
@@ -308,13 +340,7 @@ func (m *Mail) show(d *delivery) {
 			m.mu.Lock()
 			defer m.mu.Unlock()
 			text := m.closeText(d, m.currentFollows())
-			for _, received := range m.recent {
-				if received.ID == id {
-					received.Text = text
-					break
-				}
-			}
-			return text
+			return m.refreshText(id, text)
 		}
 	}
 	if d.pullView.Checks {
@@ -324,9 +350,16 @@ func (m *Mail) show(d *delivery) {
 			if m.names.settlementShown(id) {
 				return false, nil
 			}
+			d.pullView.followMode(m.currentFollows().namesChecks(d.topic))
 			switch m.pulls.beforeWrite(d.pullView, id) {
 			case checksShow:
 				return true, nil
+			case checksReplaced:
+				d.replacedCheck = m.pulls.settlementKey(d.pullView)
+				return false, nil
+			case checksConfirm:
+				d.checksConfirm = true
+				return false, nil
 			case checksWait:
 				if m.checksChanged == nil {
 					m.checksChanged = make(chan struct{})
@@ -335,6 +368,11 @@ func (m *Mail) show(d *delivery) {
 			default:
 				return false, nil
 			}
+		}
+		message.textForWrite = func() string {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			return m.refreshText(id, d.pullView.checksText(e, d.topic))
 		}
 		message.writeFailed = func() {
 			m.mu.Lock()
@@ -353,6 +391,16 @@ func (m *Mail) show(d *delivery) {
 	m.put(d, message)
 }
 
+func (m *Mail) refreshText(id, text string) string {
+	for _, received := range m.recent {
+		if received.ID == id {
+			received.Text = text
+			break
+		}
+	}
+	return text
+}
+
 func (m *Mail) put(d *delivery, message Message) {
 	message.Key, message.Role = d.envelope.DedupeKey, roleOf(d.envelope)
 	m.received(d, message)
@@ -364,7 +412,7 @@ func (m *Mail) put(d *delivery, message Message) {
 			if refused == "" {
 				d.checksPending = message.ID
 			} else {
-				m.pulls.finished(d.pullView, message.ID, false)
+				m.pulls.finished(d.pullView, message.ID)
 				m.wakeChecks()
 			}
 		}
@@ -398,18 +446,59 @@ func (m *Mail) wakeChecks() {
 }
 
 func (m *Mail) checksSaved(d *delivery) bool {
-	if d.checksPending == "" {
+	id := d.checksPending
+	var key string
+	var state shownChecks
+	switch {
+	case id != "":
+		key, state = m.pulls.displayed(d.pullView, id)
+	case d.checksConfirm:
+		key = m.pulls.settlementKey(d.pullView)
+		shown, known := m.pulls.shown.get(key)
+		if !known || shown.last.checkResult != d.pullView.Result.checkResult || d.pullView.Result.issued <= shown.confirmedAt {
+			return true
+		}
+		state = shown
+		state.confirmedAt = d.pullView.Result.issued
+	default:
 		return true
 	}
-	first, err := m.names.confirmSettlement(d.checksPending)
+	first, err := m.names.confirmSettlement(id, key, state)
 	if err != nil {
-		m.cfg.Log.Warn("the saved check settlement is not on the disk", "message", d.checksPending, "error", err)
+		m.cfg.Log.Warn("the check settlement receipt is not on the disk", "topic", d.topic, "error", err)
 		return false
 	}
-	m.pulls.finished(d.pullView, d.checksPending, first)
+	if first && key != "" {
+		m.pulls.shown.put(key, state)
+	}
+	if id != "" {
+		m.pulls.finished(d.pullView, id)
+	}
 	m.wakeChecks()
-	d.checksPending = ""
+	d.checksPending, d.checksConfirm = "", false
 	return true
+}
+
+func (m *Mail) keepReplacedCheck(d *delivery) {
+	key := d.replacedCheck
+	if m.replacedChecks == nil {
+		m.replacedChecks = make(map[string]*delivery)
+	}
+	if earlier := m.replacedChecks[key]; earlier == nil || d.pullView.Result.issued >= earlier.pullView.Result.issued {
+		m.replacedChecks[key] = d
+	}
+	m.reofferChecks(key)
+}
+
+func (m *Mail) reofferChecks(key string) {
+	saved := m.replacedChecks[key]
+	if saved == nil || m.pulls.replaced(key) || m.open[saved.key] != nil {
+		return
+	}
+	delete(m.replacedChecks, key)
+	d := &delivery{key: saved.key, topic: saved.topic, envelope: saved.envelope, checksNotice: saved.checksNotice}
+	m.open[d.key] = d
+	m.show(d)
 }
 
 func (m *Mail) finishUnfollow(d *delivery) bool {
@@ -471,6 +560,9 @@ func (m *Mail) close(d *delivery) {
 	}
 	for _, reply := range d.replies {
 		m.reply(reply, bus.RelayReplyDone)
+	}
+	if d.replacedCheck != "" {
+		m.keepReplacedCheck(d)
 	}
 }
 
