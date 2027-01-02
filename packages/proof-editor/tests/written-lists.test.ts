@@ -16,39 +16,63 @@ const withoutTypedBlockIds = (markdown: string) => markdown.replaceAll(/\{#\S+/g
 const write = (document: DocumentJSON) =>
   engine.serializeMarkdown(documentFromJSON(engine.schema, document));
 
-const LISTS_BEFORE_A_BLOCK = [
-  ">-\n>+",
-  ">-\n>> ",
-  ">:::callout{}\n>*\n>~~",
-  "> ---\n> 3) a\n> - b",
-  "> - a\n> > q",
-  "> - a\n>   - b\n> > q",
-  "> - a\n> [^n]: k",
-  "> - a\n>\n> > q",
-  "> - a\n>\n> p",
-  "> - a\n>\n>\n> p",
-  "> - a\n>\n> - b\n>\n> p",
-  "> - a\n>   [^n]: k\n>\n> > q",
-  "> :::callout{}\n> - a\n> # h\n> :::",
-  "> :::callout{}\n> - > q\n>\n> # h\n> :::",
-  "> * - a\n>\n>   p",
-  "> * - a\n>   - b\n>\n>   p",
-  "> * - a\n>\n>   **h\\\n>   i**\n>   ===",
-  "> * - <b>\n>   p",
-  "> * - | a |\n>     | - |\n>\n>   | t |\n>   | - |",
-  "> [^f]: - a\n>     p",
-  "> [^f]: :::callout{}\n>     - a\n>     # h\n>     :::",
-  "> * - a\n>\n>   > q",
-  "> * w\n>   - a\n>\n>   # h",
-  "[^f]: - a\n    > q",
-  "[^f]: - a\n\n    > q",
-  "> [^f]: - a\n>     > q",
-  "> [^f]: - a\n>\n>     p",
-  "[^f]: > - a\n    >\n    > p",
-];
+const LISTS = {
+  "before a block": [
+    ">-\n>+",
+    ">-\n>> ",
+    ">:::callout{}\n>*\n>~~",
+    "> ---\n> 3) a\n> - b",
+    "> - a\n> > q",
+    "> - a\n>   - b\n> > q",
+    "> - a\n> [^n]: k",
+    "> - a\n>\n> > q",
+    "> - a\n>\n> p",
+    "> - a\n>\n>\n> p",
+    "> - a\n>\n> - b\n>\n> p",
+    "> - a\n>   [^n]: k\n>\n> > q",
+    "> :::callout{}\n> - a\n> # h\n> :::",
+    "> :::callout{}\n> - > q\n>\n> # h\n> :::",
+    "> * - a\n>\n>   p",
+    "> * - a\n>   - b\n>\n>   p",
+    "> * - a\n>\n>   **h\\\n>   i**\n>   ===",
+    "> * - <b>\n>   p",
+    "> * - | a |\n>     | - |\n>\n>   | t |\n>   | - |",
+    "> [^f]: - a\n>     p",
+    "> [^f]: :::callout{}\n>     - a\n>     # h\n>     :::",
+    "> * - a\n>\n>   > q",
+    "> * w\n>   - a\n>\n>   # h",
+    "[^f]: - a\n    > q",
+    "[^f]: - a\n\n    > q",
+    "> [^f]: - a\n>     > q",
+    "> [^f]: - a\n>\n>     p",
+    "[^f]: > - a\n    >\n    > p",
+  ],
+  "before the next item": [
+    "> - - a\n>\n>\n> - b",
+    "> - a\n>\n> - b\n>   - c\n>\n>\n> - d",
+    "> :::callout{}\n> - a\n>   - b\n>\n> - c\n> :::",
+    "> :::callout{}\n> - a\n>\n> - b\n>   - c\n> - d\n> :::",
+    "> :::callout{}\n> - a\n>   - b\n>     > q\n>\n>\n> - c\n> :::",
+    "> [^f]: - a\n>\n>     - b",
+    "> [^f]: - a\n>       - b\n>\n>\n>     - c",
+    "[^f]: - a\n\n    - b",
+    "[^f]: > - a\n    >\n    > - b",
+    "[^f]: > - a\n    >   - b\n    >\n    >\n    > - c",
+  ],
+  "at the end of its quote": [
+    "> - a\n>\n>",
+    "> - a\n>   - b\n>\n>",
+    "> - a\n>\n> - b\n>   - c\n>\n>",
+    "> > - a\n> >\n> >\n>\n> p",
+    "- > - a\n  >\n  >\n- b",
+    "> :::callout{}\n> - a\n>\n>\n> :::",
+    "> :::callout{}\n> - a\n>   > q\n>\n>\n>\n> :::",
+    "> :::callout{}\n> > - a\n> >\n> >\n> :::",
+  ],
+};
 
-describe("list in a quote", () => {
-  test.each(LISTS_BEFORE_A_BLOCK)("the list in %j keeps its spacing and its words", (text) => {
+describe.each(Object.entries(LISTS))("a list %s", (_place, texts) => {
+  test.each(texts)("%j keeps its spacing and its words", (text) => {
     const written = write(engine.parseMarkdown(text).toJSON() as DocumentJSON);
     expect(read(written), written).toBe(read(text));
   });
@@ -57,7 +81,7 @@ describe("list in a quote", () => {
     await withMarksEditor(
       "",
       ({ handle }) => {
-        for (const text of LISTS_BEFORE_A_BLOCK) {
+        for (const text of texts) {
           const held = engine.parseMarkdown(text).toJSON() as DocumentJSON;
           handle.setDocumentJSON(held);
           expect(withoutTypedBlockIds(handle.getMarkdown())).toBe(
