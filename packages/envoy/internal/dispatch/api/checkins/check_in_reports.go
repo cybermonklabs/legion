@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -52,6 +53,13 @@ type reportTask struct {
 const reportWordLimit = 150
 
 const taskLineWordLimit = 25
+
+// itemWordLimit and itemLimit are what one item of Finished or Doing, and the count of them, may
+// reach before the advice says so: a page draws one line for each item.
+const (
+	itemWordLimit = 25
+	itemLimit     = 5
+)
 
 func (s *Server) recordCheckInReport(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.CommentRecovery]) {
 	caller, _, ok := s.AdmittedCaller(w, r)
@@ -281,7 +289,7 @@ func reportFieldsRefusal(fields checkinreport.Report, tasks []reportTask) error 
 				"or name the task in fields.blocked if it waits.", task.id, task.name))
 		}
 	}
-	if anyUnderWay && checkinreport.Empty(fields.Doing) {
+	if anyUnderWay && !slices.ContainsFunc(fields.Doing, func(item string) bool { return !checkinreport.Empty(item) }) {
 		missing = append(missing, "Doing is empty while a task is under way. Say in fields.doing what is being made now, and your next step.")
 	}
 	if len(missing) == 0 {
@@ -308,7 +316,20 @@ func words(text string) int { return len(strings.Fields(text)) }
 
 func reportAdvice(issueKey, person string, fields checkinreport.Report, tasks []reportTask) []string {
 	var advice []string
-	top := []string{fields.Overall, fields.Finished, fields.Doing, fields.FromYou}
+	for _, part := range []struct {
+		name  string
+		items []string
+	}{{"Finished", fields.Finished}, {"Doing", fields.Doing}, {"From you", fields.FromYou}} {
+		if len(part.items) > itemLimit {
+			advice = append(advice, fmt.Sprintf("%s has %d items. Name at most %d.", part.name, len(part.items), itemLimit))
+		}
+		for i, item := range part.items {
+			if n := words(checkinreport.Words(item)); n > itemWordLimit {
+				advice = append(advice, fmt.Sprintf("Item %d of %s has %d words. Keep each item short.", i+1, part.name, n))
+			}
+		}
+	}
+	top := append(append(append([]string{fields.Overall}, fields.Finished...), fields.Doing...), fields.FromYou...)
 	for _, item := range fields.Blocked {
 		top = append(top, item.Cause)
 	}

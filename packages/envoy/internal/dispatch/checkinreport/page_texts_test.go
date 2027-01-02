@@ -37,7 +37,7 @@ func pageTexts() []pageText {
 	}
 	for i, text := range hostile {
 		examples = append(examples, example{name: fmt.Sprintf("hostile text %d in each field", i), names: map[string]string{"impl-a": text}, report: checkinreport.Report{
-			Overall: text, Finished: text, Doing: text, FromYou: text,
+			Overall: text, Finished: []string{text}, Doing: []string{text, text}, FromYou: []string{text, text},
 			Blocked: []checkinreport.Blocked{{What: text, Cause: text}, {What: "impl-a", Cause: text}, {Cause: text}},
 			Tasks:   []checkinreport.TaskLine{{Task: "impl-a", Line: text}, {Task: text, Line: text}},
 		}})

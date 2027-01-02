@@ -49,12 +49,12 @@ const (
 func checkInReportsTarget(issue string) string { return checkInTarget(issue) + "/check-in/reports" }
 
 func reportFields(overall string) checkinreport.Report {
-	return checkinreport.Report{Overall: overall, Blocked: []checkinreport.Blocked{}, Tasks: []checkinreport.TaskLine{}}
+	return checkinreport.Report{Overall: overall, Finished: []string{}, Doing: []string{}, FromYou: []string{}, Blocked: []checkinreport.Blocked{}, Tasks: []checkinreport.TaskLine{}}
 }
 
 func buildingFields() checkinreport.Report {
 	fields := reportFields("On time: the form reads back every trial answer.")
-	fields.Doing = "The route that stores the report; next, its tests."
+	fields.Doing = []string{"The route that stores the report.", "Next: its tests."}
 	fields.Tasks = []checkinreport.TaskLine{{Task: taskBuilding, Line: "The form works; the route is left."}}
 	return fields
 }
@@ -100,7 +100,7 @@ func TestACheckInReportIsAReplyInItsThreadThatReadsBackItsFields(t *testing.T) {
 	view := f.turnOn(t, thread, apitest.AnswersSession, "bob")
 	sent := buildingFields()
 	sent.Blocked = []checkinreport.Blocked{{What: taskWaiting, Cause: "It waits for Pat to choose the storage."}}
-	sent.FromYou = "Choose the storage; I recommend the comment columns."
+	sent.FromYou = []string{"Choose the storage; I recommend the comment columns.", "Read the form's first trial."}
 
 	written := f.reported(t, "the session's report", view.ID, sent)
 	if written.ReplyTo == nil || *written.ReplyTo != thread {
@@ -146,7 +146,8 @@ func TestACheckInReportRefusesWhatIsMissingInOneAnswer(t *testing.T) {
 		{"an empty overall line", func() checkinreport.Report { r := buildingFields(); r.Overall = " * "; return r }(), []string{overall}},
 		{"a task under way without a line", noLine, []string{line}},
 		{"a task line that says nothing", func() checkinreport.Report { r := buildingFields(); r.Tasks[0].Line = "nothing."; return r }(), []string{line}},
-		{"an empty doing while a task is under way", func() checkinreport.Report { r := buildingFields(); r.Doing = "nothing"; return r }(), []string{doing}},
+		{"an empty doing while a task is under way", func() checkinreport.Report { r := buildingFields(); r.Doing = []string{}; return r }(), []string{doing}},
+		{"a doing of blank items while a task is under way", func() checkinreport.Report { r := buildingFields(); r.Doing = []string{" ", "nothing"}; return r }(), []string{doing}},
 		{"a blocked item without a cause", noCause, []string{cause}},
 	}
 	for _, test := range cases {
@@ -179,15 +180,22 @@ func TestACheckInReportGivesAdviceAndKeepsWhatWasSent(t *testing.T) {
 		change func(*checkinreport.Report)
 		advice string
 	}{
-		{"a long top part", func(r *checkinreport.Report) { r.Finished = long }, "words. The reminder asks for under 150."},
+		{"a long top part", func(r *checkinreport.Report) { r.Finished = []string{long} }, "words. The reminder asks for under 150."},
+		{"a long item", func(r *checkinreport.Report) {
+			r.Finished = []string{"The form.", strings.TrimSpace(strings.Repeat("part ", 26))}
+		}, "Item 2 of Finished has 26 words. Keep each item short."},
+		{"many items", func(r *checkinreport.Report) { r.Doing = []string{"a", "b", "c", "d", "e", "f"} }, "Doing has 6 items. Name at most 5."},
+		{"a long item of from you", func(r *checkinreport.Report) {
+			r.FromYou = []string{strings.TrimSpace(strings.Repeat("ask ", 26))}
+		}, "Item 1 of From you has 26 words. Keep each item short."},
 		{"a long task line", func(r *checkinreport.Report) { r.Tasks[0].Line = strings.TrimSpace(strings.Repeat("step ", 26)) }, "The line of " + taskBuilding},
-		{"a commit", func(r *checkinreport.Report) { r.Finished = "Merged 9f3c2a1b." }, `"9f3c2a1b" is a commit`},
-		{"a name with an underscore", func(r *checkinreport.Report) { r.Doing = "Writing check_in_due_at next." }, `"check_in_due_at" is a name with an underscore`},
-		{"a file name", func(r *checkinreport.Report) { r.Doing = "Writing checkins.go next." }, `"checkins.go" is a file name`},
-		{"an agent's name", func(r *checkinreport.Report) { r.Doing = "Reviewer-2 reads it next." }, `"Reviewer-2" is an agent's name`},
-		{"another issue's key", func(r *checkinreport.Report) { r.Finished = "ACME-42 merged." }, `"ACME-42" is an issue key`},
-		{"text in backticks", func(r *checkinreport.Report) { r.Doing = "Runs `make all` next." }, "is text in backticks"},
-		{"a task id", func(r *checkinreport.Report) { r.Doing = "After " + taskBuilding + " comes the next." }, `"` + taskBuilding + `" is a task id`},
+		{"a commit", func(r *checkinreport.Report) { r.Finished = []string{"Merged 9f3c2a1b."} }, `"9f3c2a1b" is a commit`},
+		{"a name with an underscore", func(r *checkinreport.Report) { r.Doing = []string{"Writing check_in_due_at next."} }, `"check_in_due_at" is a name with an underscore`},
+		{"a file name", func(r *checkinreport.Report) { r.Doing = []string{"Writing checkins.go next."} }, `"checkins.go" is a file name`},
+		{"an agent's name", func(r *checkinreport.Report) { r.Doing = []string{"Reviewer-2 reads it next."} }, `"Reviewer-2" is an agent's name`},
+		{"another issue's key", func(r *checkinreport.Report) { r.Finished = []string{"The form.", "ACME-42 merged."} }, `"ACME-42" is an issue key`},
+		{"text in backticks", func(r *checkinreport.Report) { r.Doing = []string{"Runs `make all` next."} }, "is text in backticks"},
+		{"a task id", func(r *checkinreport.Report) { r.Doing = []string{"After " + taskBuilding + " comes the next."} }, `"` + taskBuilding + `" is a task id`},
 		{"an unknown task", func(r *checkinreport.Report) {
 			r.Tasks = append(r.Tasks, checkinreport.TaskLine{Task: "polish", Line: "Later."})
 		}, `"Task polish" is no task of this issue`},
@@ -213,14 +221,14 @@ func TestACheckInReportGivesAdviceAndKeepsWhatWasSent(t *testing.T) {
 		})
 	}
 	own := buildingFields()
-	own.Finished = f.Issue + " has its form."
+	own.Finished = []string{f.Issue + " has its form."}
 	view := f.turnOn(t, f.thread(t, "Report here."), apitest.AnswersSession, "bob")
 	if advice := f.reported(t, "a report that names its own issue", view.ID, own).Advice.CheckInReport; len(advice) != 0 {
 		t.Errorf("a report that names its own issue gets advice %q", advice)
 	}
 }
 
-var adviceTitles = []string{"Lantern", "Harbor", "Quartz", "Meadow", "Falcon", "Cobalt", "Juniper", "Orchid", "Tundra", "Velvet", "Walnut"}
+var adviceTitles = []string{"Lantern", "Harbor", "Quartz", "Meadow", "Falcon", "Cobalt", "Juniper", "Orchid", "Tundra", "Velvet", "Walnut", "Saffron", "Ember", "Pewter"}
 
 // secondIssueWithTasks is a new issue with the plan of planTasks, so that each case has its own
 // check-in and its own due time.
@@ -423,7 +431,7 @@ func TestAReportsEventsCarryItsCheckInAndDueTimeAlone(t *testing.T) {
 	view := f.turnOn(t, f.thread(t, "Report here."), apitest.AnswersSession, "bob")
 	const marker = "Choose-the-storage-marker"
 	fields := reportFields("On time.")
-	fields.FromYou = marker
+	fields.FromYou = []string{marker}
 	written := f.reported(t, "the report", view.ID, fields)
 	requireStatus(t, "the session deletes its report", f.send(t, http.MethodDelete, "/api/v2/comments/"+written.ID, nil, apitest.AnswersSession),
 		http.StatusOK, "")
@@ -494,6 +502,6 @@ func TestAReportsAnswersReadItsFieldsFromTheBodyTheyCarry(t *testing.T) {
 }
 
 func reportsEqual(a, b checkinreport.Report) bool {
-	return a.Overall == b.Overall && a.Finished == b.Finished && a.Doing == b.Doing && a.FromYou == b.FromYou &&
+	return a.Overall == b.Overall && slices.Equal(a.Finished, b.Finished) && slices.Equal(a.Doing, b.Doing) && slices.Equal(a.FromYou, b.FromYou) &&
 		slices.Equal(a.Blocked, b.Blocked) && slices.Equal(a.Tasks, b.Tasks)
 }
