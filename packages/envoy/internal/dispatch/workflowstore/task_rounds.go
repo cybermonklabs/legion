@@ -212,6 +212,22 @@ func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *Tas
 		state.testedFailure = failure
 		w.byAttempt[a.ID] = state
 	}
+	if r.Verdict == "fail" {
+		targets, _ := w.reportFailureTargets(a)
+		for _, target := range targets {
+			input := w.Attempt(target)
+			if input == nil || w.Slot(input.TaskKey) == nil {
+				continue
+			}
+			slot := w.Slot(input.TaskKey)
+			live, task := w.Attempt(slot.Attempt), w.PlanTask(slot.ID)
+			if live != nil && task != nil && live.ID != input.ID && live.FixCheck != "" && live.Report == nil {
+				if _, err := w.newTaskAttempt(ctx, tx, slot, *task, live.TeamRun, live.TeamProject, live.Inputs, ""); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	if len(unmerged) > 0 && a.Current && (w.InputsCurrent(a) || slices.ContainsFunc(w.FailureRounds, func(round TaskFailureRound) bool {
 		return slices.Contains(round.Members, a.ID) && w.roundInputsCurrent(round)
 	})) {
