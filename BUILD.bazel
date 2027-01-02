@@ -1067,6 +1067,7 @@ _PACK_CONTENT_TOOLS = [
         size = "small",
         src = ".github/scripts/release-pack-content-test.sh",
         args = ["release_pack_content_test." + case],
+        cacheable = True,
         checkout = True,
         data = _PACK_CONTENT_DATA,
         tags = [
