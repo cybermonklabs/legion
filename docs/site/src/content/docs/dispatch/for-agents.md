@@ -10,7 +10,8 @@ agent's host (Oh My Pi or Claude Code) puts it on the agent's `PATH` and tells i
 it acts for. `dispatch --help` lists the commands, `dispatch <command> --help` gives a command's
 flags and an example, and `--dry-run` checks a command's arguments as the call would and prints
 them as given (before the call fills in an issue from `LEGION_ISSUE` or a ref). A dry run stores
-nothing. `dispatch artifact` and its dry run refuse alike, with exit 1, a document's text past
+nothing, except that Dispatch keeps its record of comparing the question of a `dispatch ask` dry run
+with the questions a person already answered. `dispatch artifact` and its dry run refuse alike, with exit 1, a document's text past
 1 MiB, and one holding a NUL character or a byte that is not UTF-8, whether it is read from
 `--content-file`, from stdin (`--content-file -`) or from a Markdown `--path` file (one whose
 `--name` ends in `.md` or `.markdown`, whatever the path, where a trailing extension of the digits
@@ -289,8 +290,11 @@ Claude Code includes a capped list when the session starts, resumes or compacts,
 
 `dispatch ask` checks the authored question before it adds links and images.
 The server checks an ask with pictures and assigns each picture its address before the CLI
-uploads anything. An online `--dry-run` runs the same check and uploads nothing. If the ask fails
-after uploads, the error lists the picture versions the CLI stored.
+uploads anything. An online `--dry-run` runs the same check and uploads nothing. For a new ask
+this check is the one that compares the question with answered ones, so `--force` makes no such
+check, and an ask whose check the CLI could not read is created as not compared. The pictures of
+such an ask are checked only as they upload and as the ask is written. If the ask fails after
+uploads, the error lists the picture versions the CLI stored.
 A server older than the CLI cannot make that check, so with such a server `dispatch ask --image`,
 `dispatch edit-ask --image` and `dispatch edit-ask --clear-images` are refused before the CLI
 uploads or writes anything. Send the ask without pictures, or retry after the server update.

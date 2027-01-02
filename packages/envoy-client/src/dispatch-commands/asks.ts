@@ -502,13 +502,14 @@ type PreparedAsk =
       readonly notMade?: string | undefined;
     };
 
-// One dry run of the create checks the ask as the create would, with the uploads it plans, and
-// compares the question with answered ones. A refusal in it ends the command before anything is
-// uploaded or written. --force asks for no comparison, so a forced ask is dry-run only to check
-// its pictures, and then a likely repeat does not stop it. An ask with pictures goes only to a
-// server that checks them before the upload, and one whose dry run the command did not read is
-// not sent. An older server, one that takes no dry run of a create, gets the question it stores
-// checked here.
+// One dry run of the create checks the ask as the create would, with the uploads it plans, and then
+// compares the question with the answered ones. A 4xx refusal of it ends the command before
+// anything is uploaded or written. --force asks for no comparison, so a forced ask sends no dry
+// run. Its pictures, like those of an ask whose dry run the command could not read, are checked
+// only by their uploads and the create: such an ask is created unread, as INFRA-10401 creates any
+// ask that it could not compare, and a refusal of the create names the pictures it stored. An ask
+// with pictures goes only to a server whose ask edit takes the dry run (keepsAttachments). An older
+// server, one whose create takes no dry run, gets the question it stores checked here.
 async function prepareAsk(
   client: DispatchClient,
   targets: Pick<DocumentTargets, "documentOwner" | "resolveDocument">,
@@ -564,18 +565,20 @@ async function prepareAsk(
   };
   const refusePictures = () =>
     new ToolInputError("dispatch_ask", [ASK_PICTURES_NEED_NEWER_SERVER], { aboutAFlag: false });
-  if (photos.length > 0 && !(await keepsAttachments(client))) throw refusePictures();
+  let current: boolean | undefined;
+  const serverIsCurrent = async () => {
+    current ??= await keepsAttachments(client);
+    return current;
+  };
+  if (photos.length > 0 && !(await serverIsCurrent())) throw refusePictures();
   const force = optionalBoolean(args, "force") === true;
   const forced: SaidOfComparison = {
     force: true,
     ...defined("comparison", optionalString(args, "refusal")),
   };
   const prepared = { kind: "ask", owner, resolved, target, askInput } as const;
-  if (force && photos.length === 0 && !dryRun) {
-    if (
-      askInput.question.length > DISPATCH_ASK_QUESTION_MAX_UNITS &&
-      !(await keepsAttachments(client))
-    ) {
+  if (force && !dryRun) {
+    if (askInput.question.length > DISPATCH_ASK_QUESTION_MAX_UNITS && !(await serverIsCurrent())) {
       olderServerGate(askInput.question, options);
     }
     return { ...prepared, compared: forced };
@@ -591,9 +594,7 @@ async function prepareAsk(
     if (photos.length > 0) throw refusePictures();
     olderServerGate(askInput.question, options);
   }
-  if (comparison.unheard !== undefined && (photos.length > 0 || dryRun)) {
-    throw comparison.unheard.error;
-  }
+  if (comparison.unheard !== undefined && dryRun) throw comparison.unheard.error;
   return force
     ? { ...prepared, compared: forced }
     : { ...prepared, compared: comparison.input, notMade: comparison.notMade };
@@ -794,9 +795,7 @@ async function prepareEdit(
       `ASK_BLOCK_TEXT: Edit the :::ask block to change its ${changed}.`,
     ]);
   }
-  const attachmentServer = editAsksTheServer(args)
-    ? await keepsAttachments(client)
-    : undefined;
+  const attachmentServer = editAsksTheServer(args) ? await keepsAttachments(client) : undefined;
   if (attachmentServer === false && pictureChange !== undefined) {
     throw new ToolInputError(tool, [PICTURE_CHANGE_NEEDS_NEWER_SERVER], { aboutAFlag: false });
   }

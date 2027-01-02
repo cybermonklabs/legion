@@ -38,6 +38,14 @@
       "description": "Authored text, at most 1,000 UTF-16 code units, when question carries the rendered text for older servers. Dispatch adds the supplied reference and pictures to this text.",
       "type": "string"
     },
+    "comparison": {
+      "description": "The id of the comparison of this question: a UUID that the writer makes, sends with dry_run=true and then names again. With force it is the refusal that the writer was told of: the id, or its first eight hex digits. No value refuses the ask.",
+      "type": "string"
+    },
+    "force": {
+      "description": "Open the ask past the refusal that comparison names, or past none. It is recorded and counted.",
+      "type": "boolean"
+    },
     "kind": {
       "type": "string"
     },
@@ -84,6 +92,10 @@
         "null",
         "string"
       ]
+    },
+    "unread": {
+      "description": "The writer heard no result of comparison, so the ask counts as not compared.",
+      "type": "boolean"
     },
     "uploads": {
       "description": "Images to upload before the ask, for a dry run (the query dry_run=true): each one more picture after pictures, in order. Dispatch gives each upload the address its upload would get once the earlier ones are stored, refuses an upload where the upload itself would be refused, with the code of its case (400 INVALID_INPUT, or 400 CAP_EXCEEDED for a name past its bound), and checks the question with every picture's line. A write that names any upload here is 400 INVALID_ASK.",

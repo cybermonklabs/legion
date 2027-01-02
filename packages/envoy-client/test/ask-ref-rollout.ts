@@ -431,7 +431,7 @@ try {
         }
       );
       await check(
-        `the candidate CLI's ask with --image ${previousServer ? "is refused before any upload, in the call and in --dry-run, and opens without it" : "stores one ask and one picture version, and its --dry-run stores nothing"}`,
+        `the candidate CLI's ask with --image ${previousServer ? "is refused before any upload, in the call and in --dry-run, and opens without it" : "stores one ask and one picture version, and its --dry-run stores no ask and no picture"}`,
         async () => {
           const key = await issue("Open an ask with a picture");
           const ask = ["ask", "--issue", key, "--question", beforeWording];
@@ -445,6 +445,7 @@ try {
             assert.equal(versions(after), versions(before));
             return;
           }
+          // The create's dry run keeps only the record of its comparison, which no snapshot holds.
           await good(candidate, ...ask, "--image", pictureA, "--dry-run");
           assert.deepEqual(await snapshot(key), before, "a dry run changed the asks or artifacts");
           await good(candidate, ...ask, "--image", pictureA);

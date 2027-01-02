@@ -19,7 +19,11 @@ import {
   type DryRunVerdict,
 } from "../dispatch-commands/context";
 import { dispatchCommands } from "../dispatch-commands/table";
-import { checkDispatchCall, type DispatchToolResult } from "../dispatch-execute";
+import {
+  checkDispatchCall,
+  type DispatchToolResult,
+  executeDispatchTool as executeAgainstServer,
+} from "../dispatch-execute";
 import { DISPATCH_WRITE_RETRY, DispatchClient, DispatchServiceError } from "../dispatch-http";
 import {
   forgetShownPictures,
@@ -209,17 +213,17 @@ function dispatch(
   };
 }
 
-function run(
+function toolInput(
   tool: string,
   args: Record<string, unknown>,
   fetchImpl: typeof fetch,
-  sessionId = session
-): Promise<DispatchToolResult> {
-  return executeDispatchTool({
+  sessionId: string
+) {
+  return {
     tool,
     args,
     cwd: directory,
-    host: "omp",
+    host: "omp" as const,
     sessionId,
     config,
     env: {},
@@ -228,7 +232,26 @@ function run(
     },
     fetchImpl,
     writeRetry: { ...DISPATCH_WRITE_RETRY, pause: async () => undefined },
-  });
+  };
+}
+
+function run(
+  tool: string,
+  args: Record<string, unknown>,
+  fetchImpl: typeof fetch,
+  sessionId = session
+): Promise<DispatchToolResult> {
+  return executeDispatchTool(toolInput(tool, args, fetchImpl, sessionId));
+}
+
+// The call with the create's dry run answered by the fake server itself, which checks the planned
+// uploads and answers the comparison, and not by the stand-in that passes every comparison.
+function runCompared(
+  tool: string,
+  args: Record<string, unknown>,
+  fetchImpl: typeof fetch
+): Promise<DispatchToolResult> {
+  return executeAgainstServer(toolInput(tool, args, fetchImpl, session));
 }
 
 async function refusal(promise: Promise<unknown>): Promise<Error> {
@@ -363,7 +386,7 @@ describe("sending pictures", () => {
     const north = file("ridge-north.png", PNG);
     const south = file("ridge-south.png", PNG);
     const error = await refusal(
-      run(
+      runCompared(
         "dispatch_ask",
         { issue: "DSP-41", question: "Which ridge should we cross?", images: [north, south] },
         server.fetchImpl
@@ -1147,7 +1170,11 @@ describe("asks check their pictures before any upload", () => {
     const ridge = file("ridge.png", PNG);
     const question = "Which route takes us to the ridge?";
 
-    await run("dispatch_ask", { issue: "DSP-41", question, images: [ridge] }, server.fetchImpl);
+    await runCompared(
+      "dispatch_ask",
+      { issue: "DSP-41", question, images: [ridge] },
+      server.fetchImpl
+    );
     await run(
       "dispatch_message",
       { issue: "DSP-41", body: "The ridge.", images: [ridge] },
@@ -1198,9 +1225,7 @@ describe("asks check their pictures before any upload", () => {
       const verdict = await dryRun("dispatch_ask", ask, dry.fetchImpl);
 
       expect(failure).toBeInstanceOf(ToolInputError);
-      expect(verdict.kind === "refused" ? verdict.refusal : verdict).toBeInstanceOf(
-        ToolInputError
-      );
+      expect(verdict.kind === "refused" ? verdict.refusal : verdict).toBeInstanceOf(ToolInputError);
       for (const server of [asked, dry]) {
         expect(server.requests).toEqual(["GET /api/v2"]);
         expect(server.uploads).toEqual([]);
@@ -1221,7 +1246,7 @@ describe("asks check their pictures before any upload", () => {
         accepted.fetchImpl
       )
     ).toEqual({ kind: "passed" });
-    await run(
+    await runCompared(
       "dispatch_ask",
       { issue: "DSP-41", question: fits, ref: OLD_REF },
       accepted.fetchImpl
@@ -1233,7 +1258,7 @@ describe("asks check their pictures before any upload", () => {
     const ask = { issue: "DSP-41", question: `${fits}x`, ref: OLD_REF };
     const server = askDispatch(OLDER_ASK_ROUTES);
     const dry = askDispatch(OLDER_ASK_ROUTES);
-    const failure = await refusal(run("dispatch_ask", ask, server.fetchImpl));
+    const failure = await refusal(runCompared("dispatch_ask", ask, server.fetchImpl));
     const verdict = await dryRun("dispatch_ask", ask, dry.fetchImpl);
 
     expect(failure).toBeInstanceOf(ToolInputError);
@@ -1267,7 +1292,7 @@ describe("asks check their pictures before any upload", () => {
     });
     const ask = { issue: "DSP-41", question: "Which ridge?", images: [file("ridge.png", PNG)] };
 
-    const failure = await refusal(run("dispatch_ask", ask, server.fetchImpl));
+    const failure = await refusal(runCompared("dispatch_ask", ask, server.fetchImpl));
 
     expect(failure).toBeInstanceOf(DispatchServiceError);
     expect(failure).toMatchObject({ status: 409, code: "ISSUE_CLOSED" });
@@ -1276,17 +1301,23 @@ describe("asks check their pictures before any upload", () => {
     expect(server.posted).toEqual([]);
   });
 
-  test("an ask with pictures whose dry run's answer the command could not read uploads nothing and writes nothing", async () => {
+  // As INFRA-10401 creates any ask that it could not compare: the pictures are then checked only by
+  // their uploads and the create.
+  test("an ask with pictures whose dry run's answer the command could not read is created unread, with its pictures", async () => {
     const server = askDispatch(CURRENT_ASK_ROUTES, {
       dryRun: () => json({ code: "SHUTTING_DOWN", error: "The server is shutting down." }, 503),
     });
     const ask = { issue: "DSP-41", question: "Which ridge?", images: [file("ridge.png", PNG)] };
 
-    const failure = await refusal(run("dispatch_ask", ask, server.fetchImpl));
+    await runCompared("dispatch_ask", ask, server.fetchImpl);
 
-    expect(failure).toMatchObject({ status: 503 });
-    expect(server.uploads).toEqual([]);
-    expect(server.posted).toEqual([]);
+    expect(server.dryRuns).toHaveLength(1);
+    expect(server.uploads.map(({ name }) => name)).toEqual(["ridge.png"]);
+    expect(server.posted.at(-1)).toMatchObject({
+      authored_question: "Which ridge?",
+      comparison: server.dryRuns[0]?.["comparison"],
+      unread: true,
+    });
   });
 
   test("an ask's dry run that Dispatch finds a likely repeat of an answered question is refused with the earlier answer", async () => {
@@ -1312,11 +1343,8 @@ describe("asks check their pictures before any upload", () => {
     expect(server.posted).toEqual([]);
   });
 
-  test("a forced ask with pictures is dry-run for its pictures, and a likely repeat does not stop it", async () => {
-    const server = askDispatch(CURRENT_ASK_ROUTES, {
-      dryRun: (_method, body) =>
-        json({ id: body["comparison"], outcome: "refused", matches: [EARLIER_ANSWER] }),
-    });
+  test("a forced ask with pictures sends no dry run, since --force asks for no comparison", async () => {
+    const server = askDispatch(CURRENT_ASK_ROUTES);
     const ask = {
       issue: "DSP-41",
       question: "Which ridge?",
@@ -1325,9 +1353,10 @@ describe("asks check their pictures before any upload", () => {
       refusal: "3f2c9a1e",
     };
 
-    await run("dispatch_ask", ask, server.fetchImpl);
+    await runCompared("dispatch_ask", ask, server.fetchImpl);
 
-    expect(server.dryRuns).toMatchObject([{ uploads: [{ name: "ridge.png" }] }]);
+    expect(server.dryRuns).toEqual([]);
+    expect(server.requests).not.toContain(`POST ${CREATE_DRY_RUN}`);
     expect(server.uploads.map(({ name }) => name)).toEqual(["ridge.png"]);
     expect(server.posted.at(-1)).toMatchObject({ force: true, comparison: "3f2c9a1e" });
   });
