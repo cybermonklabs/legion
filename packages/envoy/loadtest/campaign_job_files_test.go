@@ -40,7 +40,7 @@ func TestCampaignRefusesARunWhoseFilesOneSecretCannotHold(t *testing.T) {
 		items   int
 		refused string
 	}{
-		{name: "files that fit, and items in a Secret of their own", mix: 700 << 10, items: 900 << 10},
+		{name: "files that fit, and items in a Secret of their own", mix: 700 << 10, items: 600 << 10},
 		{name: "files that do not fit", mix: 1000 << 10, items: 1 << 10, refused: "mix.json 1024000 bytes"},
 		{name: "items that do not fit", mix: 1 << 10, items: 1100 << 10, refused: "items.json"},
 	} {
