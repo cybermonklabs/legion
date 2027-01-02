@@ -136,6 +136,7 @@ func TestRenderReadsBackInBothParsersAsTheEditorShowsIt(t *testing.T) {
 		{"bold opening on a zero-width no-break space after a letter", texts("a **x**\n", "a", "\ufeffb"), "&#97;**&#xFEFF;b**\n"},
 		{"bold ending in a zero-width no-break space before a letter", texts("**x** a\n", "b\ufeff", "a"), "**b&#xFEFF;**&#97;\n"},
 		{"bold ending in a backslash and a no-break space", texts("**x** a\n", "b\\\u00a0", " a"), "**b\\\\&#xA0;** a\n"},
+		{"a letter behind a backslash before bold code", texts("a **`x`**\n", "a\\b", "x"), "a\\\\&#98;**`x`**\n"},
 		{"bold ending in a backslash and a zero-width no-break space", texts("**x** a\n", "b\\\ufeff", " a"), "**b\\\\&#xFEFF;** a\n"},
 		{"bold opening on a form feed", texts("a **x**\n", "a ", "\fb"), "a **&#xC;b**\n"},
 		{"a heading's colons and bold ending in punctuation before a letter", texts("# a **x** a\n", "::: a", "b!", "a"), "# ::: a**b!**&#97;\n"},
@@ -213,9 +214,16 @@ func TestAByteOrderMarkRightOutsideAMarkIsWrittenForBothRules(t *testing.T) {
 		inline []*Node
 		want   string
 	}
-	struck := &Node{Type: "text", Text: "!b", Marks: []Mark{marks["**"], marks["~~"]}}
-	sortMarks(struck.Marks)
-	rows := []row{{[]*Node{text("a"), struck, text("\ufeff!")}, "a**~~!b~~**\ufeff!\n"}}
+	nested := func(value string, inner ...Mark) *Node {
+		node := &Node{Type: "text", Text: value, Marks: append([]Mark{marks["**"], marks["~~"]}, inner...)}
+		sortMarks(node.Marks)
+		return node
+	}
+	rows := []row{
+		{[]*Node{text("a"), nested("!b"), text("\ufeff!")}, "a**~~!b~~**\ufeff!\n"},
+		{[]*Node{text("a\\\ufeff"), nested("!b!"), text("c")}, "a\\\ufeff**~~!b!~~**c\n"},
+		{[]*Node{text("a"), nested("\ufeffb", Mark{Type: "inlineCode"}), text("c")}, "a**~~`\ufeffb`~~**c\n"},
+	}
 	for delimiter, mark := range marks {
 		marked := func(value string) *Node { return &Node{Type: "text", Text: value, Marks: []Mark{mark}} }
 		code := &Node{Type: "text", Text: "b", Marks: []Mark{mark, {Type: "inlineCode"}}}

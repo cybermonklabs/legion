@@ -291,7 +291,7 @@ func finalResorts(needs runNeeds, nested bool) []runSpelling {
 	}
 	for _, order := range orders {
 		for _, delimiters := range escapes {
-			add(runSpelling{escapes: delimiters, order: order, flankingFused: true, flankingAll: true})
+			add(runSpelling{escapes: delimiters, order: order, flankingFused: true, flankingAll: true, pairBackslash: true})
 		}
 	}
 	return resorts
@@ -577,8 +577,12 @@ func delimiterBesidePunctuation(nodes []*Node) bool {
 		if node.Type != "text" || !hasDelimiterMark(node.Marks) {
 			continue
 		}
-		if index > 0 && nodes[index-1].Type == "text" && flankingNeutral(firstRune(node.Text)) ||
-			index+1 < len(nodes) && nodes[index+1].Type == "text" && flankingNeutral(lastRune(node.Text)) {
+		rules := editorRules
+		if isCodeText(node) {
+			rules = letterMarkRules
+		}
+		if index > 0 && nodes[index-1].Type == "text" && rules.neutral(firstRune(node.Text)) ||
+			index+1 < len(nodes) && nodes[index+1].Type == "text" && rules.neutral(lastRune(node.Text)) {
 			return true
 		}
 	}
