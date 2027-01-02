@@ -21,10 +21,10 @@ func TestAHiddenDocumentWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testin
 	t.Parallel()
 	s := &api.ServerForTest{Server: &core.Server{}}
 	answered := map[string]string{}
-	visits := apptest.VisitsOfEntries(t, false, func(route core.ApiRouteForTest) bool {
+	visits := apptest.VisitsOf(t, false, func(route core.ApiRouteForTest) bool {
 		return requestkit.ReadsDocumentByIDForTest(route, testserver.DocumentPathOf(route))
 	})
-	for _, route := range core.RoutesAndEntries(apptest.Table(false)) {
+	for _, route := range apptest.Table(false) {
 		of := testserver.DocumentPathOf(route)
 		if !requestkit.ReadsDocumentByIDForTest(route, of) {
 			continue

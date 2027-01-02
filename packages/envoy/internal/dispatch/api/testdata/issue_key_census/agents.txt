@@ -1,3 +1,5 @@
+access.publishFrameInput {key} none
+access.publishFrameInput {} none a frame or a history page of a test, which the relay passes on as text and nothing resolves
 conversations.agentChangeInput actor.act.agent none
 conversations.agentChangeInput actor.act.run none
 conversations.agentChangeInput actor.act.scopes[] none

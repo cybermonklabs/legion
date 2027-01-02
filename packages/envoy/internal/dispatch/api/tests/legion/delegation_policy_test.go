@@ -58,12 +58,6 @@ func delegationInventoryNeedsScope(route core.ApiRouteForTest) bool {
 
 func delegationInventoryProbe(t *testing.T, caller *testserver.BrokerCaller, route core.ApiRouteForTest, scene apitest.DelegationScene, token, key string) *http.Request {
 	t.Helper()
-	route.Ref.Entry = false
-	return delegationInventoryProbeAt(t, caller, nil, route, scene, token, key)
-}
-
-func delegationInventoryProbeAt(t *testing.T, caller *testserver.BrokerCaller, table []core.ApiRouteForTest, route core.ApiRouteForTest, scene apitest.DelegationScene, token, key string) *http.Request {
-	t.Helper()
 	path := testserver.ReadOnlyProbePath(route.Pattern)
 	body := testserver.RouteProbePayload(route)
 	name := route.Method + " " + route.Pattern
@@ -97,8 +91,7 @@ func delegationInventoryProbeAt(t *testing.T, caller *testserver.BrokerCaller, t
 			body = json.RawMessage(`{"body":"Text alone."}`)
 		}
 	}
-	asked := testserver.AtPublicAddress(t, table, route, path, body)
-	request := caller.Presenting(t, asked.Method, asked.Target, token, asked.Body)
+	request := caller.Presenting(t, route.Method, path, token, body)
 	request.Header.Set(contracts.IdempotencyKeyHeader, key)
 	return request
 }
@@ -138,9 +131,8 @@ func TestDelegationPolicyInventory(t *testing.T) {
 		}
 	})
 
-	visits := apptest.VisitsOfEntries(t, true, apptest.EveryRoute)
-	table := apptest.ReadOnlyTable()
-	for index, route := range core.RoutesAndEntries(table) {
+	visits := apptest.VisitsOf(t, true, apptest.EveryRoute)
+	for index, route := range apptest.ReadOnlyTable() {
 		name := route.Method + " " + route.Pattern
 		t.Run(name, func(t *testing.T) {
 			outsideRoster := name == apitest.OutsideTaskGrantsReadRow
@@ -202,7 +194,7 @@ func TestDelegationPolicyInventory(t *testing.T) {
 				if delegationKeyCount(t, rig.Database, key) != beforeKeys {
 					t.Fatal("forbidden chain claimed a key")
 				}
-				mounted := rig.Serve(delegationInventoryProbeAt(t, caller, table, route, scene, token, key))
+				mounted := rig.Serve(delegationInventoryProbe(t, caller, route, scene, token, key))
 				requireRefusal("mounted "+name, mounted)
 				if delegationKeyCount(t, rig.Database, key) != beforeKeys {
 					t.Fatal("mounted forbidden route claimed a key")
@@ -210,7 +202,7 @@ func TestDelegationPolicyInventory(t *testing.T) {
 				if outsideRoster {
 					const daemon = "outside-task-grants-daemon"
 					rig.Broker.Says(daemon, testserver.LiveDaemonTokenOf(caller.Jkt, scene.Key))
-					own := rig.Serve(delegationInventoryProbeAt(t, caller, table, route, scene, daemon, key))
+					own := rig.Serve(delegationInventoryProbe(t, caller, route, scene, daemon, key))
 					apitest.RequireDelegationStatus(t, "mounted roster for its proven daemon", own, http.StatusOK)
 				}
 			} else {

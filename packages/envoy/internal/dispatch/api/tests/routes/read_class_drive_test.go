@@ -39,8 +39,7 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string
 	}
 	var rows, missing []string
 	drives := map[string]apitest.RowDrive{}
-	table := apptest.ReadOnlyTable()
-	for _, route := range core.RoutesAndEntries(table) {
+	for _, route := range apptest.ReadOnlyTable() {
 		name := route.Method + " " + route.Pattern
 		if !inClass(route) {
 			continue
@@ -50,14 +49,11 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string
 			drive, ok = apitest.GetWriteDrives[name]
 		}
 		if !ok {
-			drive, ok = testserver.MadeUpDrives[name]
-		}
-		if !ok {
 			missing = append(missing, name)
 			continue
 		}
 		rows = append(rows, name)
-		drives[name] = testserver.DriveAt(t, table, route, drive)
+		drives[name] = drive
 	}
 	if len(missing) != 0 {
 		sort.Strings(missing)
@@ -76,7 +72,7 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string
 	if len(rows) == 0 {
 		t.Fatal("no row to drive")
 	}
-	return rows, drives, apptest.VisitsOfEntries(t, true, inClass)
+	return rows, drives, apptest.VisitsOf(t, true, inClass)
 }
 
 // TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter: every read row of the table

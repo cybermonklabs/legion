@@ -21,11 +21,11 @@ func (s *Server) BrokerCredentialActor(r *http.Request) (model.Actor, bool, erro
 // CallerProject is the project that the request's broker token is bound to. Every other
 // credential is bound to none.
 func (s *Server) CallerProject(r *http.Request) (ProjectTie, error) {
-	actor, _, ok := AdmittedCallerOf(r)
-	if !ok {
-		return ProjectTie{}, ErrNoAdmittedCaller
+	actor, broker, err := s.BrokerCredentialActor(r)
+	if err != nil || !broker {
+		return ProjectTie{}, err
 	}
-	return ProjectOfCaller(r, actor), nil
+	return TieOf(actor), nil
 }
 
 func (s *Server) CallerSession(r *http.Request) (string, bool, error) {
