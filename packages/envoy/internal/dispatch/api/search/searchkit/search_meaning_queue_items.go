@@ -141,6 +141,17 @@ func meaningExactItems(slicesRead []meaningSlice, bound int64) []*meaningItem {
 	largest := slices.SortedStableFunc(slices.Values(slicesRead), func(a, b meaningSlice) int { return cmp.Compare(b.reach.Copies, a.reach.Copies) })
 	var items []*meaningItem
 	for _, slice := range largest {
+		if ZZStatements > 0 {
+			if len(items) < ZZStatements {
+				items = append(items, &meaningItem{kind: meaningExactItem, arm: slice.arm})
+			}
+			least := slices.MinFunc(items, func(a, b *meaningItem) int {
+				return cmp.Or(cmp.Compare(a.copies, b.copies), cmp.Compare(len(a.projects), len(b.projects)))
+			})
+			least.projects = append(least.projects, slice.project)
+			least.copies += slice.reach.Copies
+			continue
+		}
 		at := slices.IndexFunc(items, func(item *meaningItem) bool { return item.copies+slice.reach.Copies <= bound })
 		if at < 0 {
 			at = len(items)

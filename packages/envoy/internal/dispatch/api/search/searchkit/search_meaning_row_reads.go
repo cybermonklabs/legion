@@ -121,7 +121,7 @@ func (q *meaningQueue) mergeCutFirst(arm *meaningVectorArmKind, rows *meaningArm
 }
 
 func (q *meaningQueue) queueRows(arm *meaningVectorArmKind, unread []meaningRow) bool {
-	for part := range slices.Chunk(unread, meaningRowsPart) {
+	for part := range slices.Chunk(unread, cmp.Or(ZZPart, meaningRowsPart)) {
 		q.queue(&meaningItem{kind: meaningRowsItem, arm: arm, rows: part})
 	}
 	return len(unread) > 0
