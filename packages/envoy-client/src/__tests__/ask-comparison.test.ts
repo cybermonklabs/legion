@@ -9,6 +9,7 @@ import {
 } from "@legion/contracts";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { artifactListAnswer, listsArtifacts } from "../../test/artifact-list";
 import { hang, keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import { type DispatchToolResult, executeDispatchTool } from "../dispatch-execute";
@@ -195,8 +196,10 @@ async function asking(server: Server, args: Record<string, unknown> = {}) {
       return await answer(server.upload ?? uploaded);
     }
     if (request.path === "/api/v2/issues") return await answer(server.resolve);
-    if (request.path === "/api/v1/projects/DEMO/artifacts/guide") {
-      return Response.json({ id: DOCUMENT_ID, project: "DEMO", slug: "guide", name: "guide.md" });
+    if (listsArtifacts(url)) {
+      return artifactListAnswer(url, [
+        { id: DOCUMENT_ID, project: "DEMO", slug: "guide", name: "guide.md" },
+      ]);
     }
     throw new Error(`unexpected ${request.method} ${request.path}`);
   }) as typeof fetch;

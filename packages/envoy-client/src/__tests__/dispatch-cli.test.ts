@@ -32,6 +32,7 @@ import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
+import { artifactListAnswer, type HeldArtifact, listsArtifacts } from "../../test/artifact-list";
 import { TEST_MAIN_GUARD_MS } from "../../test/command-guards";
 import { textReadOf } from "../../test/document-reads";
 import { hang, keyedLayer, keyInFlight } from "../../test/keyed-layer";
@@ -364,7 +365,17 @@ let roundTrip: (
   markdown: string,
   body: { readonly new_document?: unknown }
 ) => Response | Promise<Response> = keptText;
-let issueArtifacts: readonly object[] = [];
+let issueArtifacts: readonly HeldArtifact[] = [];
+const SHOT_HELD = {
+  id: "pic-1",
+  issue_key: null,
+  project: "",
+  session_id: "ses-pic",
+  slug: "shot-png",
+  name: "shot.png",
+  kind: "image",
+  versions: [{ number: 1, mime: "image/png", size: PNG.length }],
+};
 let uploadRefusal: (() => Response) | undefined;
 let settledBy: Record<string, unknown> | undefined;
 
@@ -402,9 +413,9 @@ const server = Bun.serve({
         version: { number: 1 },
       });
     }
-    if (pathname === "/api/v1/issues/DSP-1/artifacts" && request.method === "GET") {
+    if (listsArtifacts(new URL(request.url))) {
       requests.push({ method: request.method, path: pathname, body: undefined });
-      return Response.json(issueArtifacts);
+      return artifactListAnswer(new URL(request.url), [...issueArtifacts, SHOT_HELD]);
     }
     const text = await request.text();
     const body = text === "" ? undefined : JSON.parse(text);
@@ -567,18 +578,6 @@ const server = Bun.serve({
         { key: "SMOKE684", name: "Smoke", created_at: "2026-10-11T00:00:00Z" },
       ];
       return Response.json({ items, total: items.length, limit: 200, offset: 0 });
-    }
-    if (pathname === "/api/v1/agents/ses-pic/artifacts/shot-png") {
-      return Response.json({
-        id: "pic-1",
-        issue_key: null,
-        project: "",
-        session_id: "ses-pic",
-        slug: "shot-png",
-        name: "shot.png",
-        kind: "image",
-        versions: [{ number: 1, mime: "image/png", size: PNG.length }],
-      });
     }
     if (pathname === "/api/v2/artifacts/pic-1/versions/1") {
       return new Response(PNG, { headers: { "Content-Type": "image/png" } });
@@ -2230,7 +2229,7 @@ describe("the dispatch CLI", () => {
       expect(
         requests.map((request) => `${request.method} ${request.path}`),
         argv.join(" ")
-      ).toEqual([`POST ${asked}`, "GET /api/v1/issues/DSP-1/artifacts"]);
+      ).toEqual([`POST ${asked}`, "GET /api/v2/issues/DSP-1/artifacts", "GET /api/v2/artifacts/artifact-notes/versions"]);
       expect((await run([...argv, "--dry-run"], omp, stdin)).code, argv.join(" ")).toBe(0);
     }
   });
@@ -3222,8 +3221,8 @@ describe("the dispatch CLI", () => {
       const all = await run(["read", "--issue", "DSP-4", "--all-events"], omp);
       expect(all.code, all.stdout).toBe(0);
       expect(eventLog.queries).toEqual([
-        "?after=0&limit=200",
-        "?after=200&limit=200",
+        "?after=0&limit=200&offset=0",
+        "?after=200&limit=200&offset=0",
         "?after=400&limit=50",
       ]);
       expect(listed(all.stdout).map((line) => line.split(" ")[1])).toEqual(
@@ -3233,7 +3232,7 @@ describe("the dispatch CLI", () => {
       eventLog.queries.length = 0;
       const last = await run(["read", "--issue", "DSP-4", "--events", "250"], omp);
       expect(last.code, last.stdout).toBe(0);
-      expect(eventLog.queries).toEqual(["?after=200&limit=200", "?after=400&limit=50"]);
+      expect(eventLog.queries).toEqual(["?after=200&limit=200&offset=0", "?after=400&limit=50"]);
       const events = listed(last.stdout);
       expect(events).toHaveLength(250);
       expect(events[0]).toStartWith("- #201 ");
@@ -3641,7 +3640,7 @@ describe("the dispatch CLI", () => {
         "shot.png is an uploaded image, not a document, so it has no blocks. Read it with dispatch doc-read without --blocks.\n"
       );
       expect(requests.map((request) => request.path)).toEqual([
-        "/api/v1/agents/ses-pic/artifacts/shot-png",
+        "/api/v2/agents/ses-pic/artifacts",
       ]);
     });
 

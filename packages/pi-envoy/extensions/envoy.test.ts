@@ -69,6 +69,7 @@ import { machineID } from "@legion/envoy-client/machine";
 import { natsConnectionOptions } from "@legion/envoy-client/nats-connection";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { sessionAnswersFailureLine } from "@legion/envoy-client/session-answers";
+import { heldArtifactAnswer } from "@legion/envoy-client/test/artifact-list";
 import {
   type EnvoyStack,
   envoyStackEnabled,
@@ -227,6 +228,16 @@ const targetedDispatchPayload = readFileSync(
 );
 
 const { recordBootstrappedSession } = await import("@legion/pi-shared/subagent-session");
+
+function deliveredPicture(slug: string, size: number) {
+  return {
+    id: `${slug}-id`,
+    slug,
+    kind: "image",
+    name: "shot.png",
+    versions: [{ mime: "image/png", number: 1, size }],
+  };
+}
 
 function commandContext(notifications: string[]): CommandContext {
   return {
@@ -870,14 +881,16 @@ describe("the live view's stop", () => {
       release: () =>
         picture.resolve(new Response(png, { headers: { "Content-Type": "image/png" } })),
       dispatch: (url: URL) => {
-        if (url.pathname === `/api/v1/issues/LEGION-1/artifacts/${slug}`) {
-          return Response.json({
+        const held = heldArtifactAnswer(url, [
+          {
             id: `${slug}-id`,
-            kind: "image",
+            slug,
             name: "shot.png",
-            versions: [{ mime: "image/png", number: 1, size: png.length }],
-          });
-        }
+            kind: "image",
+            versions: [{ number: 1, mime: "image/png", size: png.length }],
+          },
+        ]);
+        if (held !== undefined) return held;
         if (url.pathname === `/api/v2/artifacts/${slug}-id/versions/1`) {
           reading.resolve();
           return picture.promise;
@@ -19234,14 +19247,16 @@ describe("envoy OMP extension", () => {
           {
             accept: () => ({ accepted: true, body }),
             dispatch: ((url: URL) => {
-              if (url.pathname === `/api/v1/issues/LEGION-1/artifacts/${slug}`) {
-                return Response.json({
+              const held = heldArtifactAnswer(url, [
+                {
                   id: `${slug}-id`,
-                  kind: "image",
+                  slug,
                   name: "shot.png",
-                  versions: [{ mime: "image/png", number: 1, size: png.length }],
-                });
-              }
+                  kind: "image",
+                  versions: [{ number: 1, mime: "image/png", size: png.length }],
+                },
+              ]);
+              if (held !== undefined) return held;
               if (url.pathname === `/api/v2/artifacts/${slug}-id/versions/1`) {
                 requested.resolve();
                 return picture.promise as unknown as Response;
@@ -19376,14 +19391,16 @@ describe("envoy OMP extension", () => {
         const { agent, context, delivered, fixture } = await bootDirectSession(slug, {
           accept: () => ({ accepted: true, body }),
           dispatch: (url) => {
-            if (url.pathname === `/api/v1/issues/LEGION-1/artifacts/${slug}`) {
-              return Response.json({
+            const held = heldArtifactAnswer(url, [
+              {
                 id: `${slug}-id`,
-                kind: "image",
+                slug,
                 name: "shot.png",
-                versions: [{ mime: "image/png", number: 1, size: png.length }],
-              });
-            }
+                kind: "image",
+                versions: [{ number: 1, mime: "image/png", size: png.length }],
+              },
+            ]);
+            if (held !== undefined) return held;
             if (url.pathname === `/api/v2/artifacts/${slug}-id/versions/1`) {
               return new Response(png, { headers: { "Content-Type": "image/png" } });
             }
@@ -21159,14 +21176,16 @@ describe("envoy OMP extension", () => {
       const { agent, fixture, replied, replies } = await bootDirectSession(slug, {
         accept: () => ({ accepted: true, body }),
         dispatch: ((url: URL) => {
-          if (url.pathname === `/api/v1/issues/LEGION-1/artifacts/${slug}`) {
-            return Response.json({
+          const held = heldArtifactAnswer(url, [
+            {
               id: `${slug}-id`,
-              kind: "image",
+              slug,
               name: "shot.png",
-              versions: [{ mime: "image/png", number: 1, size: png.length }],
-            });
-          }
+              kind: "image",
+              versions: [{ number: 1, mime: "image/png", size: png.length }],
+            },
+          ]);
+          if (held !== undefined) return held;
           if (url.pathname === `/api/v2/artifacts/${slug}-id/versions/1`) {
             requested.resolve();
             return picture.promise as unknown as Response;
@@ -24196,14 +24215,16 @@ describe("envoy OMP extension", () => {
     const pictureRoutes =
       (slug: string) =>
       (url: URL): Response | undefined => {
-        if (url.pathname === `/api/v1/issues/LEGION-1/artifacts/${slug}`) {
-          return Response.json({
+        const held = heldArtifactAnswer(url, [
+          {
             id: `${slug}-id`,
+            slug,
             name: "shot.png",
             kind: "image",
             versions: [{ number: 1, mime: "image/png", size: png.length }],
-          });
-        }
+          },
+        ]);
+        if (held !== undefined) return held;
         if (url.pathname === `/api/v2/artifacts/${slug}-id/versions/1`) {
           return new Response(png, { headers: { "Content-Type": "image/png" } });
         }

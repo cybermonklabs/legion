@@ -1,0 +1,111 @@
+import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
+
+const ARTIFACT_LIST = /^\/api\/v2\/(issues|projects|agents)\/([^/]+)\/artifacts$/;
+
+export function listsArtifacts({ pathname, search }: URL): boolean {
+  return ARTIFACT_LIST.test(pathname) && search !== "";
+}
+
+export interface HeldArtifact {
+  readonly id: string;
+  readonly slug: string;
+  readonly name?: string;
+  readonly kind?: string;
+  readonly issue_key?: string | null;
+  readonly project?: string;
+  readonly session_id?: string | null;
+  readonly deleted_at?: string;
+  readonly deleted_by?: unknown;
+  readonly retired?: boolean;
+  readonly versions?: readonly object[] | null;
+}
+
+interface HeldVersion {
+  readonly number: number;
+  readonly created_at?: string;
+  readonly size?: number;
+}
+
+const ISSUE_KEYS = ["as_of", "limit", "offset", "slug", "include_deleted"];
+
+const LIST_KEYS: Readonly<Record<string, readonly string[]>> = {
+  issues: ISSUE_KEYS,
+  projects: [...ISSUE_KEYS, "issue", "reference"],
+  agents: ["limit", "offset", "slug", "sort"],
+};
+
+export function artifactRow({ versions, ...artifact }: HeldArtifact): ArtifactV2 {
+  if (versions === undefined) return artifact as ArtifactV2;
+  const held = [...(versions ?? [])] as HeldVersion[];
+  const newest = held.sort((a, b) => a.number - b.number).at(-1);
+  return {
+    ...artifact,
+    latest_version: newest?.number ?? null,
+    latest_version_at: newest?.created_at ?? null,
+    latest_version_size: newest?.size ?? null,
+    version_count: held.length,
+    unsettled: null,
+  } as ArtifactV2;
+}
+
+export function heldArtifactAnswer(url: URL, held: readonly HeldArtifact[]): Response | undefined {
+  if (listsArtifacts(url)) return artifactListAnswer(url, held);
+  const artifact = held.find(({ id }) => url.pathname === `/api/v2/artifacts/${id}`);
+  if (artifact === undefined) return undefined;
+  const asked = url.searchParams.get("version");
+  const row = artifactRow(artifact);
+  if (asked === null) return Response.json(row);
+  const version = (artifact.versions ?? []).find(
+    (candidate) => (candidate as HeldVersion).number === Number(asked)
+  );
+  return version === undefined
+    ? Response.json({ code: "VERSION_NOT_FOUND", error: `no version ${asked}` }, { status: 404 })
+    : Response.json({ ...row, selected_version: version });
+}
+
+function refused(code: string, error: string): Response {
+  return Response.json({ code, error }, { status: 400 });
+}
+
+export function artifactListAnswer(url: URL, held: readonly HeldArtifact[]): Response {
+  const [, owners = "", key = ""] = ARTIFACT_LIST.exec(url.pathname) ?? [];
+  const query = url.searchParams;
+  const unknown = [...query.keys()].find((name) => !LIST_KEYS[owners]?.includes(name));
+  if (unknown !== undefined) {
+    return refused("QUERY_KEY_UNKNOWN", `this route does not declare the query key "${unknown}"`);
+  }
+  const slug = query.get("slug");
+  const reference = query.get("reference");
+  if (reference !== null && query.has("as_of")) {
+    return refused("AS_OF_NOT_SERVED", "a project's list at a past time looks no reference up");
+  }
+  const limit = Number(query.get("limit") ?? 50);
+  if (limit > 200) {
+    return refused("INVALID_LIMIT", "limit is past the most rows of a page");
+  }
+  const offset = Number(query.get("offset") ?? 0);
+  const ownerless = (row: ArtifactV2) =>
+    row.issue_key === undefined && row.project === undefined && row.session_id === undefined;
+  const owned = (row: ArtifactV2) => {
+    if (owners === "agents") return row.session_id === key;
+    if (owners === "issues") return row.issue_key === key;
+    return row.project === key && (!query.has("issue") || (row.issue_key ?? null) === null);
+  };
+  const rows = held
+    .map(artifactRow)
+    .filter((row) => ownerless(row) || owned(row))
+    .filter((row) => query.get("include_deleted") === "true" || row.deleted_at === undefined)
+    .filter((row) => {
+      if (slug !== null && row.slug === slug) return true;
+      if (row.retired === true) return false;
+      if (slug === null) return true;
+      return owners !== "agents" && (row.kind ?? "doc") === "doc" && row.name === slug;
+    })
+    .filter((row) => reference === null || [row.id, row.slug, row.name].includes(reference));
+  return Response.json({
+    items: rows.slice(offset, offset + limit),
+    total: rows.length,
+    limit,
+    offset,
+  });
+}

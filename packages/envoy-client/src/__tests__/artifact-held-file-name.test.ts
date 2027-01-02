@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { artifactListAnswer, listsArtifacts } from "../../test/artifact-list";
 import { textReadOf, versionPage } from "../../test/document-reads";
 import { keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
@@ -55,8 +56,7 @@ let held: StoredArtifact[] = [];
 const uploads: Array<{ readonly name: string; readonly precondition: unknown }> = [];
 let stateDir = "";
 let projectOwner = false;
-let declaresReference = true;
-let beforeListPage: (offset: number) => void;
+let servesNextPage = true;
 const requests: string[] = [];
 
 const versionOf = (artifact: StoredArtifact, version: StoredVersion) => ({
@@ -210,48 +210,11 @@ const answerDispatch = async (input: string | URL | Request, init?: RequestInit)
   const { pathname } = url;
   if (asksWhoami(pathname)) return Response.json(WHOAMI_NO_CUT);
   requests.push(`${request.method} ${pathname}${url.search}`);
-  if (request.method === "GET" && pathname === "/api/v2/projects/DSP/artifacts") {
-    const reference = url.searchParams.get("reference");
-    const offset = Number(url.searchParams.get("offset"));
-    if (reference !== null && !declaresReference) {
-      return Response.json(
-        {
-          code: "QUERY_KEY_UNKNOWN",
-          error: 'this route does not declare the query key "reference"; it declares issue',
-          key: "reference",
-          declared: ["issue"],
-        },
-        { status: 400 }
-      );
+  if (request.method === "GET" && listsArtifacts(url)) {
+    if (!servesNextPage && (url.searchParams.get("offset") ?? "0") !== "0") {
+      return refusal(500, "INTERNAL", "the page failed");
     }
-    beforeListPage(offset);
-    const matches = held.filter(
-      (artifact) =>
-        reference === null ||
-        artifact.id === reference ||
-        artifact.slug === reference ||
-        artifact.name === reference
-    );
-    const limit = Number(url.searchParams.get("limit"));
-    return Response.json({
-      items: matches.slice(offset, offset + limit).map((artifact) => {
-        const { versions, ...row } = artifactOf(artifact);
-        return {
-          ...row,
-          latest_version: versions.at(-1)?.number ?? null,
-          latest_version_at: versions.at(-1)?.created_at ?? null,
-          latest_version_size: versions.at(-1)?.size ?? null,
-          version_count: versions.length,
-          unsettled: null,
-        };
-      }),
-      limit,
-      offset,
-      total: matches.length,
-    });
-  }
-  if (request.method === "GET" && pathname === "/api/v1/projects/DSP/artifacts") {
-    return Response.json(held.map(artifactOf));
+    return artifactListAnswer(url, held.map(artifactOf));
   }
   const listedVersions = pathname.match(/^\/api\/v2\/artifacts\/([^/]+)\/versions$/);
   if (request.method === "GET" && listedVersions !== null) {
@@ -269,9 +232,6 @@ const answerDispatch = async (input: string | URL | Request, init?: RequestInit)
       version: 1,
       delete_count: 2,
     });
-  }
-  if (request.method === "GET" && pathname === "/api/v1/issues/DSP-1/artifacts") {
-    return Response.json(held.map(artifactOf));
   }
   if (request.method === "GET" && pathname === "/api/v2/issues/DSP-1") {
     return Response.json({
@@ -328,8 +288,7 @@ const stubDispatch = keyedLayer(answerDispatch, {
 beforeEach(() => {
   statesTokens = true;
   projectOwner = false;
-  declaresReference = true;
-  beforeListPage = () => {};
+  servesNextPage = true;
   requests.length = 0;
   held = [
     {
@@ -487,38 +446,16 @@ describe("dispatch artifact under a name the owner holds", () => {
     ]);
   });
 
-  test("a project upload on a server without reference= checks the name in one v1 list", async () => {
+  test("a project upload sends nothing when a page of its name's holders is refused", async () => {
     projectOwner = true;
-    declaresReference = false;
-    const refused = await run([
-      "artifact",
-      "--project",
-      "DSP",
-      "--name",
-      "notes",
-      "--path",
-      pathOf("notes.txt", textOf("second")),
-    ]);
-    expect(refused.code, refused.stdout).toBe(2);
-    expect(refused.stdout).toContain("project DSP already holds notes");
-    expect(requests).toEqual([
-      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=notes&limit=200&offset=0",
-      "GET /api/v1/projects/DSP/artifacts?unlinked=true",
-    ]);
-  });
-
-  test("a project upload sends nothing when the list of its name's holders never stands still", async () => {
-    projectOwner = true;
-    held = Array.from({ length: 210 }, (_, index) => ({
+    servesNextPage = false;
+    held = Array.from({ length: 201 }, (_, index) => ({
       id: `doc-${index + 1}`,
       name: "held.md",
       slug: `held-${index + 1}-md`,
       kind: "doc" as const,
       versions: [{ number: 1, bytes: textOf("# Held"), mime: "text/markdown", hashed: false }],
     }));
-    beforeListPage = (offset) => {
-      if (offset > 0) held.shift();
-    };
     const failed = await run([
       "artifact",
       "--project",
@@ -529,7 +466,7 @@ describe("dispatch artifact under a name the owner holds", () => {
       "# Mine\n",
     ]);
     expect(failed.code).not.toBe(0);
-    expect(failed.stdout).toContain("documents changed during each of 3 readings");
+    expect(failed.stdout).toContain("the page failed");
     expect(uploads).toEqual([]);
   });
 
