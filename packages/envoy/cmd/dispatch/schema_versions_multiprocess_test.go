@@ -127,7 +127,9 @@ const raiseBlockSchema = `
 	where not exists (select from graph_tuples standing where standing.seq = raised.seq)
 	order by seq;`
 
-func requireTreeSchemaVersions(t *testing.T, schema pmdoc.BlockSchema) {
+var treeOwnedPlanFields = []string{"size", "skills", "docs"}
+
+func requireTreeSchemaVersions(t *testing.T, schema pmdoc.BlockSchema) []int {
 	t.Helper()
 	types := map[string]pmdoc.BlockTypeSchema{}
 	for _, typ := range schema.Types {
@@ -160,13 +162,10 @@ func requireTreeSchemaVersions(t *testing.T, schema pmdoc.BlockSchema) {
 		t.Fatal("the schema does not declare ask.shaped")
 	}
 	add(shaped.Since, shaped.CreatableSince)
-	for name, creates := range map[string]int{"size": 19, "skills": 16, "docs": 16} {
+	for _, name := range treeOwnedPlanFields {
 		attr, declared := types["plan_task"].Attributes.Lookup(name)
 		if !declared {
 			t.Fatalf("the schema does not declare plan_task.%s", name)
-		}
-		if attr.Since != 16 || attr.CreatableSince != creates {
-			t.Errorf("plan_task.%s is read/created at %d/%d, want 16/%d", name, attr.Since, attr.CreatableSince, creates)
 		}
 		for _, versions := range attr.ChoiceVersions {
 			add(versions.Since, versions.CreatableSince)
@@ -186,12 +185,10 @@ func requireTreeSchemaVersions(t *testing.T, schema pmdoc.BlockSchema) {
 	if len(versions) > 3 {
 		t.Fatalf("fourth tree-owned schema version: %v; at most three are allowed", versions)
 	}
-	if !slices.Equal(versions, []int{12, 15, 16}) {
-		t.Errorf("tree-owned schema versions=%v, want [12 15 16]", versions)
-	}
 	if len(versions) > 0 && schema.Version < versions[len(versions)-1] {
 		t.Errorf("schema version %d reads no declaration of version %d", schema.Version, versions[len(versions)-1])
 	}
+	return versions
 }
 
 type schemaNotifyHold struct {
@@ -497,8 +494,19 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		requireTreeSchemaVersions(t, held)
-		requireTreeSchemaVersions(t, file)
+		stored, declared := requireTreeSchemaVersions(t, held), requireTreeSchemaVersions(t, file)
+		if len(declared) == 0 {
+			t.Fatal("the file declares no tree-owned schema version, so the store's have none to agree with")
+		}
+		if !slices.Equal(stored, declared) {
+			t.Errorf("the store's tree-owned schema versions are %v, want the file's %v", stored, declared)
+		}
+		for _, name := range treeOwnedPlanFields {
+			fromStore, fromFile := planTaskSchemaAttribute(t, held, name), planTaskSchemaAttribute(t, file, name)
+			if fromStore.Since != fromFile.Since || fromStore.CreatableSince != fromFile.CreatableSince {
+				t.Errorf("the store reads and creates plan_task.%s at %d/%d, want the file's %d/%d", name, fromStore.Since, fromStore.CreatableSince, fromFile.Since, fromFile.CreatableSince)
+			}
+		}
 	}) {
 		return
 	}

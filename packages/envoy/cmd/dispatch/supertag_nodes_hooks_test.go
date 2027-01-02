@@ -34,7 +34,7 @@ func TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt(t *testing.T) {
 	file := readBlockSchemaFile(t)
 	drift := &schemaDrift{}
 
-	requireClosedSupertagList(t, ctx, pool)
+	requireEverySupertagNodeIsASeededTypeNode(t, ctx, pool)
 	requireAttributeNodesMatchTheFile(t, ctx, pool, file, drift)
 	requireTheStoreBuildsTheFilesSchema(t, ctx, pool, file, drift)
 	drift.report(t)

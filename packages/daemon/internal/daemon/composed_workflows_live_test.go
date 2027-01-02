@@ -31,6 +31,36 @@ import (
 
 const composedPreviousReaderOverlay = "packages/daemon/internal/dispatch/composed_previous_reader_test.go"
 
+type composedDeclaredAttribute struct {
+	Kind  string `json:"kind"`
+	Since int    `json:"since"`
+}
+
+func composedPlanTaskAttribute(t *testing.T, root, name string) composedDeclaredAttribute {
+	t.Helper()
+	path := filepath.Join(root, "packages", "envoy", "internal", "dispatch", "pmdoc", "schema", "blocks.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the block manifest the current Dispatch is built from: %v", err)
+	}
+	var manifest struct {
+		Types []struct {
+			Name       string                               `json:"name"`
+			Attributes map[string]composedDeclaredAttribute `json:"attributes"`
+		} `json:"types"`
+	}
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		t.Fatalf("decode %s: %v", path, err)
+	}
+	for _, typ := range manifest.Types {
+		if attribute, declared := typ.Attributes[name]; typ.Name == "plan_task" && declared && attribute.Kind != "" {
+			return attribute
+		}
+	}
+	t.Fatalf("%s declares no kind of plan_task's attribute %q", path, name)
+	return composedDeclaredAttribute{}
+}
+
 //nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names: it writes Dispatch's and the daemon's logs and its captures into the one directory LEGION_E2E_COMPOSED_EVIDENCE names, which a proof beside it would share.
 func TestComposedWorkflowsLive(t *testing.T) {
 	cases := os.Getenv("LEGION_E2E_COMPOSED_CASES")
@@ -151,17 +181,19 @@ func composedReaders(t *testing.T) {
 	if err := json.Unmarshal(schemaBody, &schema); err != nil {
 		t.Fatal(err)
 	}
+	declaredIssue, declaredSteps := composedPlanTaskAttribute(t, root, "issue"), composedPlanTaskAttribute(t, root, "steps")
 	found := false
 	issueCreatableSince := 0
 	for _, typ := range schema.Types {
 		if typ.Name == "plan_task" {
 			issue, ok := typ.Attributes["issue"]
 			issueCreatableSince = issue.CreatableSince
-			found = ok && issue.Kind == "issue" && issue.Since == 17 && schema.Version >= issue.Since && issueCreatableSince <= schema.Version
+			found = ok && issue.Kind == declaredIssue.Kind && issue.Since == declaredIssue.Since && schema.Version >= issue.Since && issueCreatableSince <= schema.Version
 		}
 	}
 	if !found {
-		t.Fatalf("installed reader schema lost the issue kind or its writer: want since 17 and creatable_since at most the served %d: %s", schema.Version, schemaBody)
+		t.Fatalf("installed reader schema lost the issue kind or its writer: want kind %q since %d, as blocks.json declares, and creatable_since at most the served %d: %s",
+			declaredIssue.Kind, declaredIssue.Since, schema.Version, schemaBody)
 	}
 	token := r.mintPersonalToken("composed-reader", "person")
 	shell := cliShell{t: t, dir: t.TempDir(), session: "composed-reader", base: r.baseURL, token: token}
@@ -204,8 +236,8 @@ func composedReaders(t *testing.T) {
 	issueFound, stepsFound := false, false
 	for _, block := range version.Blocks {
 		for _, attribute := range block.Attributes {
-			issueFound = issueFound || block.ID == "child" && attribute.Name == "issue" && attribute.Kind == "issue" && attribute.Value == reference
-			stepsFound = stepsFound || block.ID == "child" && attribute.Name == "steps" && attribute.Kind == "string" && attribute.Value == "implementer"
+			issueFound = issueFound || block.ID == "child" && attribute.Name == "issue" && attribute.Kind == declaredIssue.Kind && attribute.Value == reference
+			stepsFound = stepsFound || block.ID == "child" && attribute.Name == "steps" && attribute.Kind == declaredSteps.Kind && attribute.Value == "implementer"
 		}
 	}
 	if !issueFound || !stepsFound {

@@ -328,7 +328,10 @@ func grewPastCompression(base, other versionAnswer) bool {
 		len(base.body) < answerCompressedFrom && len(other.body) >= answerCompressedFrom
 }
 
-var inlineNodeTypes = []string{"text", "hardbreak", "image", "html", "footnote_reference"}
+func takesBlockID(kind string) bool {
+	probe := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{{Type: kind}}}
+	return pmdoc.EnsureBlockIDsWith(probe, func() string { return "probe" }) > 0
+}
 
 func removeAddedBlockIDs(base, other any) string {
 	baseAnswer, _ := base.(map[string]any)
@@ -369,7 +372,7 @@ func removeNodeBlockIDs(path string, base any, node map[string]any, ids map[stri
 	id, carried := attrs["blockId"]
 	text, _ := id.(string)
 	kind, _ := node["type"].(string)
-	ordinary := kind != "doc" && !pmdoc.IsTypedBlock(kind) && !slices.Contains(inlineNodeTypes, kind)
+	ordinary := !pmdoc.IsTypedBlock(kind) && takesBlockID(kind)
 	_, given := baseAttrs["blockId"]
 	switch {
 	case given:

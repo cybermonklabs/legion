@@ -211,6 +211,7 @@ def live_proofs():
         tools = ["gh", "git", "jq", "omp", "tmux"],
         data = [
             ":composed_previous",
+            "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
             "//packages/envoy/scripts:dispatch_covered_migrations",
             "//scripts/e2e/lib:bounded_docker_runner",
             "//scripts/e2e/lib:driver-junit.py",

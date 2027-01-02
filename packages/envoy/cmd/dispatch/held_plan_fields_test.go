@@ -1,12 +1,15 @@
+//go:build testhooks
+
 package main
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -17,17 +20,15 @@ func TestAServerCreatesTheHeldPlanFieldsOnlyWhereItsSettingIsOn(t *testing.T) {
 		receipt = "13e783d2-b3d5-43cd-ba1d-a0f2c0fe434c"
 		built   = "dispatch://ACME-1/artifact/attests-md#b-built"
 	)
-	held := []struct{ field, content, kept string }{
-		{"role", ":::plan_task{#built role=\"implementer\"}\nShip it.\n:::\n", `role="implementer"`},
-		{"agent", ":::plan_task{#built agent=\"builder\"}\nShip it.\n:::\n", `agent="builder"`},
-		{"model", ":::plan_task{#built model=\"example-model\"}\nShip it.\n:::\n", `model="example-model"`},
-		{"fixes_defect", ":::plan_task{#built fixes_defect=\"" + receipt + "\"}\nShip it.\n:::\n", `fixes_defect="` + receipt + `"`},
-		{"attests", ":::plan_task{#built}\nShip it.\n:::\n\n:::plan_task{#read attests=\"" + built + "\"}\nRead it.\n:::\n", `attests="` + built + `"`},
-	}
-	staged := []struct{ element, content string }{
-		{"a task's workspace", ":::plan_task{#placed workspace=\"worktree\"}\nShip it.\n:::\n"},
-		{"a task's pull_request", ":::plan_task{#imported pull_request=\"acme/widgets#41\"}\nShip it.\n:::\n"},
-		{"a component", ":::component{#parser}\nReads the text.\n:::\n"},
+	documents := []struct{ name, content string }{
+		{"role.md", ":::plan_task{#built role=\"implementer\"}\nShip it.\n:::\n"},
+		{"agent.md", ":::plan_task{#built agent=\"builder\"}\nShip it.\n:::\n"},
+		{"model.md", ":::plan_task{#built model=\"example-model\"}\nShip it.\n:::\n"},
+		{"fixes_defect.md", ":::plan_task{#built fixes_defect=\"" + receipt + "\"}\nShip it.\n:::\n"},
+		{"attests.md", ":::plan_task{#built}\nShip it.\n:::\n\n:::plan_task{#read attests=\"" + built + "\"}\nRead it.\n:::\n"},
+		{"staged-0.md", ":::plan_task{#placed workspace=\"worktree\"}\nShip it.\n:::\n"},
+		{"staged-1.md", ":::plan_task{#imported pull_request=\"acme/widgets#41\"}\nShip it.\n:::\n"},
+		{"staged-2.md", ":::component{#parser}\nReads the text.\n:::\n"},
 	}
 	type outcome struct {
 		status  int
@@ -63,22 +64,49 @@ func TestAServerCreatesTheHeldPlanFieldsOnlyWhereItsSettingIsOn(t *testing.T) {
 			return result
 		}
 	}
+	file := readBlockSchemaFile(t)
+	heldFields := pmdoc.HeldPlanFieldsForTest()
+	if len(heldFields) == 0 {
+		t.Fatal("this build holds back no plan field, so its setting has nothing to open")
+	}
 	off, on := start(nil), start(map[string]string{"DISPATCH_CREATE_HELD_PLAN_FIELDS": "on"})
-	for _, row := range held {
-		name := row.field + ".md"
-		refusal := fmt.Sprintf("this Dispatch build reads attribute %q of typed block \"plan_task\" but cannot write it yet", row.field)
-		if got := off(name, row.content); got.status != http.StatusBadRequest || !strings.Contains(got.refusal, refusal) {
-			t.Errorf("unset: the post of a task with %s answered %+v, want %d %q", row.field, got, http.StatusBadRequest, refusal)
+	opened, refusedAlike := map[string]bool{}, 0
+	for _, document := range documents {
+		name, content := document.name, document.content
+		var held []typedElement
+		for _, element := range typedElementsOf(t, file, content) {
+			if element.Kind == pmdoc.AttributeElement && element.Block == "plan_task" && slices.Contains(heldFields, element.Name) {
+				held = append(held, element)
+			}
 		}
-		if got := on(name, row.content); got.status != http.StatusCreated || !strings.Contains(got.text, row.kept) {
-			t.Errorf("on: the post of a task with %s answered %+v, want %d and a document that keeps %s", row.field, got, http.StatusCreated, row.kept)
+		without, with := off(name, content), on(name, content)
+		if len(held) == 0 {
+			if with != without {
+				t.Errorf("the post of %q, which holds no held plan field, answered %+v with the setting on, want what it answers without it, %+v", content, with, without)
+			}
+			if without.status == http.StatusBadRequest {
+				refusedAlike++
+			}
+			continue
+		}
+		for _, element := range held {
+			opened[element.Name] = true
+			refusal := "this Dispatch build reads " + element.refusalName + " but cannot write it yet"
+			if without.status != http.StatusBadRequest || !strings.Contains(without.refusal, refusal) {
+				t.Errorf("unset: the post of a task with %s answered %+v, want %d %q", element.Name, without, http.StatusBadRequest, refusal)
+			}
+			if with.status != http.StatusCreated || !strings.Contains(with.text, element.kept) {
+				t.Errorf("on: the post of a task with %s answered %+v, want %d and a document that keeps %s", element.Name, with, http.StatusCreated, element.kept)
+			}
 		}
 	}
-	for index, row := range staged {
-		name := fmt.Sprintf("staged-%d.md", index)
-		if without, with := off(name, row.content), on(name, row.content); with != without {
-			t.Errorf("the post of %s answered %+v with the setting on, want what it answers without it, %+v", row.element, with, without)
+	for _, field := range heldFields {
+		if !opened[field] {
+			t.Errorf("no document of this test holds the held plan field %s, so whether the setting opens it is unread: add one", field)
 		}
+	}
+	if refusedAlike == 0 {
+		t.Error("no document without a held plan field was refused, so whether the setting opens only the held fields is unread")
 	}
 	const linked = "Before [![A chart](chart.png)](https://example.com/chart \"Chart\") after.\n"
 	for setting, post := range map[string]func(name, content string) outcome{"unset": off, "on": on} {

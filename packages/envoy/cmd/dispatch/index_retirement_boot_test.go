@@ -39,7 +39,22 @@ func bootHNSWIndexes(t *testing.T, database *store.Store) []string {
 	return names
 }
 
+func hnswIndexesTheMigrationsBuild(t *testing.T) []string {
+	t.Helper()
+	migrations, err := store.EmbeddedMigrations()
+	if err != nil || len(migrations) == 0 {
+		t.Fatalf("read the embedded migrations: %v (%d of them)", err, len(migrations))
+	}
+	names := bootHNSWIndexes(t, storetest.OpenThroughMigration(t, migrations[len(migrations)-1].Version))
+	if len(names) == 0 {
+		t.Fatal("a store the migrations alone build holds no HNSW index of embeddings, so the indexes a retirement leaves have nothing to be compared with")
+	}
+	return names
+}
+
 const bootServesWithin = 2 * time.Minute
+
+const bootRetiredIndex = "embeddings_cosine"
 
 // If this test fails because it is brittle, delete it.
 func TestABootRetiresTheGraphOnceItServesAndServesWhileMaintenanceHoldsTheTable(t *testing.T) {
@@ -47,6 +62,7 @@ func TestABootRetiresTheGraphOnceItServesAndServesWhileMaintenanceHoldsTheTable(
 	database := storetest.Open(t)
 	activateUpkeep(t, database)
 	ctx := context.Background()
+	built := hnswIndexesTheMigrationsBuild(t)
 	for _, statement := range store.RetiredIndexRebuildsForTest() {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("rebuild %q: %v", statement, err)
@@ -103,8 +119,9 @@ func TestABootRetiresTheGraphOnceItServesAndServesWhileMaintenanceHoldsTheTable(
 	if stands, _ := bootRetiredGraph(t, database); stands {
 		t.Fatal("after the removal's line embeddings_cosine stands; want it dropped")
 	}
-	if got, want := bootHNSWIndexes(t, database), []string{"embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}; !slices.Equal(got, want) {
-		t.Fatalf("after the retirement the HNSW indexes of embeddings are %q; want %q", got, want)
+	want := slices.DeleteFunc(slices.Clone(built), func(name string) bool { return name == bootRetiredIndex })
+	if got := bootHNSWIndexes(t, database); !slices.Equal(got, want) {
+		t.Fatalf("after the retirement the HNSW indexes of embeddings are %q; want %q, those the migrations build (%q) but %s", got, want, built, bootRetiredIndex)
 	}
 	process.waitForLoggedLine(t, time.Minute, logLine("dispatch: retired the older search upkeep"))
 	if standing, err := store.RetiredUpkeepStanding(ctx, database.Pool); err != nil || len(standing) != 0 {

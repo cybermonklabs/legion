@@ -23,11 +23,11 @@ const previousCLISpec = "# Decided asks\n\nThe service ships behind a flag.\n\n"
 	":::ask{#third urgency=\"med\" multiple=\"false\"}\nShip the third part?\n\n- Ship: Now.\n- Hold: Later.\n:::\n\n" +
 	":::ask{#fourth urgency=\"med\" multiple=\"false\"}\nShip the fourth part?\n\n- Ship: Now.\n- Hold: Later.\n:::\n"
 
-var eightAskAttributes = regexp.MustCompile(` (state|answered_by|answered_at|selected|answer|invalid|copied_from|copied_from_document)="`)
+var eightAskAttributes = regexp.MustCompile(` (` + strings.Join(pmdoc.ServerAttributes("ask"), "|") + `)="`)
 
 var (
 	previousCLIAskOpener    = regexp.MustCompile(`(?m)^[> \t-]*:{3,}ask\{[^\n]*$`)
-	previousCLIAskAttribute = regexp.MustCompile(` (state|answered_by|answered_at|selected|answer|invalid|copied_from|copied_from_document)="[^"]*"`)
+	previousCLIAskAttribute = regexp.MustCompile(` (` + strings.Join(pmdoc.ServerAttributes("ask"), "|") + `)="[^"]*"`)
 )
 
 func withoutTheEightAskAttributes(markdown string) string {
@@ -39,6 +39,9 @@ func withoutTheEightAskAttributes(markdown string) string {
 // If this test fails because it is brittle, delete it.
 func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild(t *testing.T) {
 	t.Parallel()
+	if len(pmdoc.ServerAttributes("ask")) == 0 {
+		t.Fatal("pmdoc declares no server-owned attribute of the ask block, so the served text has none to leave out")
+	}
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)

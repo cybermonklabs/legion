@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -604,20 +605,20 @@ func TestTheNATSSOCKS5ProxyCarriesTheConnect(t *testing.T) {
 func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
-	staged := []struct{ element, name, content, kept string }{
-		{`typed block "plan_role"`, "plan.md", ":::plan_task{#default}\nShip it.\n:::\n\n:::plan_role{#prober type=\"testing\" model=\"m\"}\nProbe it.\n:::\n", ":::plan_role{#prober"},
-		{`attribute "workspace" of typed block "plan_task"`, "placed.md", ":::plan_task{#placed workspace=\"worktree\"}\nShip it.\n:::\n", `workspace="worktree"`},
-		{`attribute "pull_request" of typed block "plan_task"`, "imported.md", ":::plan_task{#imported pull_request=\"acme/widgets#41\"}\nShip it.\n:::\n", `pull_request="acme/widgets#41"`},
-		{`attribute "kind" of typed block "requirement"`, "change.md", ":::requirement{#rule kind=\"behavior\"}\nThe build signs the release.\n:::\n", `kind="behavior"`},
+	documents := []struct{ name, content string }{
+		{"decision.md", "The day it ships.\n\n:::decision{#decide}\nWe chose Friday.\n:::\n"},
+		{"merges.md", ":::plan_task{#default merges=\"true\"}\nShip it.\n:::\n"},
+		{"gate.md", "The gate CI proves.\n\n:::check{#gate ci_check=\"go-checks\" ci_repo=\"acme/widgets\" negative_control=\"Break the build and watch this fail.\"}\nThe build passes.\n:::\n"},
+		{"verification.md", ":::check{#part branches=\"legion/ACME-1-p1\"}\nCheck the part.\n:::\n"},
+		{"sized.md", ":::plan_task{#sized size=\"90\"}\nShip it.\n:::\n"},
+		{"assigned.md", ":::plan_task{#assigned issue=\"dispatch://ACME-1\"}\nShip it.\n:::\n"},
+		{"plan.md", ":::plan_task{#default}\nShip it.\n:::\n\n:::plan_role{#prober type=\"testing\" model=\"m\"}\nProbe it.\n:::\n"},
+		{"placed.md", ":::plan_task{#placed workspace=\"worktree\"}\nShip it.\n:::\n"},
+		{"imported.md", ":::plan_task{#imported pull_request=\"acme/widgets#41\"}\nShip it.\n:::\n"},
+		{"change.md", ":::requirement{#rule kind=\"behavior\"}\nThe build signs the release.\n:::\n"},
 	}
-	created := []struct{ element, name, content string }{
-		{"a decision block", "decision.md", "The day it ships.\n\n:::decision{#decide}\nWe chose Friday.\n:::\n"},
-		{"merges", "merges.md", ":::plan_task{#default merges=\"true\"}\nShip it.\n:::\n"},
-		{"a check block carrying ci_repo", "gate.md", "The gate CI proves.\n\n:::check{#gate ci_check=\"go-checks\" ci_repo=\"acme/widgets\" negative_control=\"Break the build and watch this fail.\"}\nThe build passes.\n:::\n"},
-		{"a check block naming branches", "verification.md", ":::check{#part branches=\"legion/ACME-1-p1\"}\nCheck the part.\n:::\n"},
-		{"a plan task carrying size", "sized.md", ":::plan_task{#sized size=\"90\"}\nShip it.\n:::\n"},
-		{"a plan task carrying issue", "assigned.md", ":::plan_task{#assigned issue=\"dispatch://ACME-1\"}\nShip it.\n:::\n"},
-	}
+	file := readBlockSchemaFile(t)
+	stagedDocuments, createdDocuments := 0, 0
 	for _, run := range []struct {
 		env     map[string]string
 		status  int
@@ -628,46 +629,139 @@ func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 	} {
 		database := storetest.Open(t)
 		stageThePlanRoleInTheStore(t, database)
+		stored, err := schemanodes.Read(context.Background(), database.Pool)
+		if err != nil {
+			t.Fatalf("read the block schema of the store: %v", err)
+		}
 		process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: run.env})
 		process.waitHealthy(t)
 		process.createProject(t, "ACME", "Acme")
 		key, _ := process.createIssueIn(t, "ACME", "Elements of the raise to 19 in documents of their own", "Ship it.")
-		for _, document := range created {
+		for _, document := range documents {
+			staged := stagedElements(t, file, stored, typedElementsOf(t, file, document.content))
 			body, err := json.Marshal(map[string]string{"name": document.name, "content": document.content})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if answer := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(body), asUser(dispatchTestLogin)); answer.status != http.StatusCreated {
-				t.Errorf("%v: the post of a document that puts %s into a document that holds none answered %s, want %d: this build creates it", run.env, document.element, answer, http.StatusCreated)
-			}
-		}
-		for _, staged := range staged {
-			body, err := json.Marshal(map[string]string{"name": staged.name, "content": staged.content})
-			if err != nil {
-				t.Fatal(err)
-			}
 			answer := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(body), asUser(dispatchTestLogin))
+			if len(staged) == 0 {
+				createdDocuments++
+				if answer.status != http.StatusCreated {
+					t.Errorf("%v: the post of %s, which holds no element this build stages, answered %s, want %d: this build creates each element of it", run.env, document.name, answer, http.StatusCreated)
+				}
+				continue
+			}
+			stagedDocuments++
 			var written struct {
 				Error    string `json:"error"`
 				Artifact struct {
 					ID string `json:"id"`
 				} `json:"artifact"`
 			}
-			refusal := ""
+			var refusals []string
 			if run.refuses {
-				refusal = "this Dispatch build reads " + staged.element + " but cannot write it yet"
+				for _, element := range staged {
+					refusals = append(refusals, "this Dispatch build reads "+element.refusalName+" but cannot write it yet")
+				}
 			}
-			if err := json.Unmarshal(answer.body, &written); err != nil || answer.status != run.status || !strings.Contains(written.Error, refusal) {
-				t.Errorf("%v: the post of a document holding %s, which this build stages, answered %s, want %d %q", run.env, staged.element, answer, run.status, refusal)
+			err = json.Unmarshal(answer.body, &written)
+			refused := slices.ContainsFunc(refusals, func(refusal string) bool { return strings.Contains(written.Error, refusal) })
+			if err != nil || answer.status != run.status || run.refuses && !refused {
+				t.Errorf("%v: the post of %s, which holds %v that this build stages, answered %s, want %d and one of %q", run.env, document.name, staged, answer, run.status, refusals)
 				continue
 			}
 			if !run.refuses {
-				if text := process.documentText(t, written.Artifact.ID); !strings.Contains(text, staged.kept) {
-					t.Errorf("%v: the document the staged write of %s stored reads %q, want it to keep %q", run.env, staged.element, text, staged.kept)
+				text := process.documentText(t, written.Artifact.ID)
+				for _, element := range staged {
+					if !strings.Contains(text, element.kept) {
+						t.Errorf("%v: the document the staged write of %s stored reads %q, want it to keep %q", run.env, element, text, element.kept)
+					}
 				}
 			}
 		}
 	}
+	if stagedDocuments == 0 || createdDocuments == 0 {
+		t.Fatalf("%d posts held an element this build stages and %d held none, want some of each: the store or the file stages what this test's documents do not hold", stagedDocuments, createdDocuments)
+	}
+}
+
+type typedElement struct {
+	pmdoc.Element
+	kept, refusalName string
+}
+
+func typedElementsOf(t *testing.T, file pmdoc.BlockSchema, content string) []typedElement {
+	t.Helper()
+	var elements []typedElement
+	for _, line := range strings.Split(content, "\n") {
+		kind, attrs, opens := pmdoc.ParseTypedDirectiveOpen(strings.TrimLeft(line, "> \t-"))
+		if !opens {
+			continue
+		}
+		at := slices.IndexFunc(file.Types, func(typ pmdoc.BlockTypeSchema) bool { return typ.Name == kind })
+		if at < 0 {
+			t.Fatalf("the document names the typed block %q, which the file does not declare: %s", kind, line)
+		}
+		id, _ := attrs[pmdoc.BlockIDAttr].(string)
+		elements = append(elements, typedElement{pmdoc.Element{Kind: pmdoc.TypedBlockElement, Name: kind}, ":::" + kind + "{#" + id, fmt.Sprintf("typed block %q", kind)})
+		for _, name := range slices.Sorted(maps.Keys(attrs)) {
+			if name == pmdoc.BlockIDAttr {
+				continue
+			}
+			_, after, found := strings.Cut(line, " "+name+`="`)
+			value, _, closed := strings.Cut(after, `"`)
+			if !found || !closed {
+				t.Fatalf("the opener names the attribute %q but holds no %s=\"...\" of it: %s", name, name, line)
+			}
+			kept := name + `="` + value + `"`
+			elements = append(elements, typedElement{pmdoc.Element{Kind: pmdoc.AttributeElement, Block: kind, Name: name}, kept, fmt.Sprintf("attribute %q of typed block %q", name, kind)})
+			if attribute, declared := file.Types[at].Attributes.Lookup(name); declared && attribute.Kind == pmdoc.BlockAttributeEnum {
+				elements = append(elements, typedElement{pmdoc.Element{Kind: pmdoc.ChoiceElement, Block: kind, Attribute: name, Name: value}, kept,
+					fmt.Sprintf("value %q of attribute %q of typed block %q", value, name, kind)})
+			}
+		}
+	}
+	return elements
+}
+
+func stagedElements(t *testing.T, file, stored pmdoc.BlockSchema, elements []typedElement) []typedElement {
+	t.Helper()
+	version := min(file.Version, stored.Version)
+	var staged []typedElement
+	for _, element := range elements {
+		fromFile, declared := creatableSince(file, element.Element)
+		fromStore, stands := creatableSince(stored, element.Element)
+		if !declared || !stands {
+			t.Fatalf("the file declares %s: %t, and the store: %t; want both, as a document of this test names it", element, declared, stands)
+		}
+		if max(fromFile, fromStore) > version {
+			staged = append(staged, element)
+		}
+	}
+	return staged
+}
+
+func creatableSince(schema pmdoc.BlockSchema, element pmdoc.Element) (int, bool) {
+	block := element.Block
+	if element.Kind == pmdoc.TypedBlockElement {
+		block = element.Name
+	}
+	at := slices.IndexFunc(schema.Types, func(typ pmdoc.BlockTypeSchema) bool { return typ.Name == block })
+	if at < 0 {
+		return 0, false
+	}
+	typ := schema.Types[at]
+	switch element.Kind {
+	case pmdoc.TypedBlockElement:
+		return typ.CreatableSince, true
+	case pmdoc.AttributeElement:
+		attribute, declared := typ.Attributes.Lookup(element.Name)
+		return attribute.CreatableSince, declared
+	case pmdoc.ChoiceElement:
+		attribute, declared := typ.Attributes.Lookup(element.Attribute)
+		return attribute.ChoiceVersions[element.Name].CreatableSince, declared && slices.Contains(attribute.Choices, element.Name)
+	}
+	return 0, false
 }
 
 func stageThePlanRoleInTheStore(t *testing.T, database *store.Store) {
