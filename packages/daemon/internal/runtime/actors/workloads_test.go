@@ -358,6 +358,7 @@ func TestTheOwnerWritesOneTCPRuleForEachServiceOfTheIssuesJobs(t *testing.T) {
 		issueService("legion-208-cache-q9w8e", "uid-209-db", "legion-209-db-abcde", corev1.ServicePort{Port: 6379}),
 		issueService("legion-208-ghost-aaaaa", "uid-of-no-job", "legion-208-ghost-aaaaa", corev1.ServicePort{Port: 7000}),
 		issueService("legion-208-misnamed-ddddd", "uid-208-db", "legion-209-db-abcde", corev1.ServicePort{Port: 8001}),
+		issueService("legion-208-crossed-eeeee", "uid-209-db", "legion-208-db-x7k2p", corev1.ServicePort{Port: 8002}),
 		unnamed,
 		outside,
 		issueService("legion-208-db-x7k2p", "uid-208-db", "legion-208-db-x7k2p",
@@ -377,7 +378,7 @@ func TestTheOwnerWritesOneTCPRuleForEachServiceOfTheIssuesJobs(t *testing.T) {
 		return rules, hasDB(rules)
 	})
 	if want := []substrate.Rule{db}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the tcp rules are %+v, want only %+v: no rule for a Service that selects another issue's Job or no Job, that names no Job name or another Job's, or that names an outside host", got, want)
+		t.Fatalf("the tcp rules are %+v, want only %+v: no rule for a Service that selects another issue's Job or no Job, that names no Job name or another Job's, whose selector names one Job by UID and another by name, or that names an outside host", got, want)
 	}
 
 	broker := substrate.Rule{Kind: substrate.RuleTCP, Hostnames: []string{"legion-208-broker-zzzzz.builds.svc.cluster.local"}, Ports: []int32{4222}}
@@ -709,9 +710,11 @@ func TestTheRoleDocsWorkloadBlockStartsAJobAndAServiceThatGetATCPRule(t *testing
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
 	w.factory.Start(ctx.Done())
-	defer w.factory.Shutdown()
+	defer func() {
+		cancel()
+		w.factory.Shutdown()
+	}()
 	if !cache.WaitForCacheSync(ctx.Done(), w.synced...) {
 		t.Fatal("the Jobs and Services were not read")
 	}
