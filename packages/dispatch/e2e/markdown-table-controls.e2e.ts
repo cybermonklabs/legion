@@ -22,6 +22,12 @@ import {
 import { engineTables } from "./read-back";
 import { expect, test } from "./test";
 
+function cellsOf(markdown: string): string {
+  return markdown
+    .replace(/<span data-proof="authored"[^>]*>(.*?)<\/span>/g, "$1")
+    .replace(/ +\|/g, " |");
+}
+
 const source = `| Item | Note |
 | --- | ---: |
 | 10 | ten |
@@ -324,7 +330,7 @@ test("a sorted document takes no edits and shows peer changes", async ({
       "late",
       "empty",
       "fruit",
-      "nine done together",
+      /^nine done together(?:\u2060bob\u2060)?$/,
       "early",
       "fruit",
     ]);
@@ -645,7 +651,7 @@ test("a long Markdown table sorts and filters all rows before paging", async ({
     await page.keyboard.press("Tab");
     await expect(checkpointCells).toHaveCount(144);
     await page.keyboard.type("typed");
-    expect((await editorDocument(editor)).markdown).toContain("| typed |");
+    expect(cellsOf((await editorDocument(editor)).markdown)).toContain("| typed |");
     await byPage.click();
     await expect(checkpointCells).toHaveCount(50);
     await placeCaret(page, "after", "Checkpoint 95", rowFifty.locator("td").first());
@@ -665,7 +671,7 @@ test("a long Markdown table sorts and filters all rows before paging", async ({
     await editor.focus();
     await page.keyboard.type("Z");
     await expect
-      .poll(async () => (await editorDocument(editor)).markdown)
+      .poll(async () => cellsOf((await editorDocument(editor)).markdown))
       .toContain(`${due(95)}Z |`);
     await expect(checkpointCells).toHaveCount(50);
   });

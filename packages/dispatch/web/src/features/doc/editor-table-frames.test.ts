@@ -710,3 +710,27 @@ test("a writer's selection over a sorted long table shows every row when the wri
     await cleanUp();
   }
 });
+
+test("a press on a header cell outside its words reaches the editor, and a press on its controls does not", async () => {
+  const { cleanUp, frames } = await mountTables(TABLE);
+  try {
+    const [frame] = frames;
+    const header = frame.querySelector("th");
+    const line = header?.querySelector("[data-markdown-table-header]");
+    const words = header?.querySelector("[data-markdown-table-header-text]");
+    const sort = within(frame).getByRole("button", { name: "Sort by Item" });
+    if (header == null || line == null || words == null)
+      throw new Error("the header cell has no parts");
+    const { pmViewDesc } = header as unknown as {
+      pmViewDesc: { stopEvent(event: Event): boolean };
+    };
+    const stops = (target: Element) =>
+      pmViewDesc.stopEvent({ target, type: "mousedown" } as unknown as Event);
+    expect(stops(header)).toBe(false);
+    expect(stops(line)).toBe(false);
+    expect(stops(words)).toBe(false);
+    expect(stops(sort)).toBe(true);
+  } finally {
+    await cleanUp();
+  }
+});

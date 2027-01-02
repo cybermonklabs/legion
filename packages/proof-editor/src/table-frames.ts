@@ -138,6 +138,7 @@ function inside(container: Element, target: EventTarget | null): boolean {
 class TableHeaderView implements NodeView {
   readonly dom: HTMLTableCellElement;
   readonly contentDOM: HTMLElement;
+  private readonly controls: HTMLElement;
   private readonly button: HTMLButtonElement;
 
   constructor(
@@ -148,13 +149,13 @@ class TableHeaderView implements NodeView {
     this.dom.scope = "col";
     const line = appendSlot(this.dom, "div", "data-markdown-table-header");
     this.contentDOM = appendSlot(line, "div", HEADER_TEXT);
-    const controls = appendSlot(line, "span", "data-markdown-table-header-controls");
-    controls.contentEditable = "false";
-    controls.className = "not-prose";
+    this.controls = appendSlot(line, "span", "data-markdown-table-header-controls");
+    this.controls.contentEditable = "false";
+    this.controls.className = "not-prose";
     this.button = createButton(document, { icon: "chevron-down", name: "Sort", look: "ghost" });
     this.button.setAttribute(SORT, "");
-    controls.append(this.button);
-    const filters = appendSlot(controls, "span", "data-markdown-table-filter-slot");
+    this.controls.append(this.button);
+    const filters = appendSlot(this.controls, "span", "data-markdown-table-filter-slot");
     headers.set(this.dom, { cell: this.dom, filters, sort: this.button });
     this.name();
   }
@@ -175,7 +176,7 @@ class TableHeaderView implements NodeView {
   }
 
   stopEvent(event: Event): boolean {
-    return !inside(this.contentDOM, event.target);
+    return inside(this.controls, event.target);
   }
 
   ignoreMutation(mutation: ViewMutationRecord): boolean {
