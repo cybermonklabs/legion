@@ -1,0 +1,15 @@
+Fault: a positional attestation record gives a pull request number
+Expect: the v1 positional route, as listed after the retry: the positional record names repository null and pull request [0-9]+, want both null
+diff --git a/packages/envoy/internal/dispatch/workflowstore/attestations.go b/packages/envoy/internal/dispatch/workflowstore/attestations.go
+--- a/packages/envoy/internal/dispatch/workflowstore/attestations.go
++++ b/packages/envoy/internal/dispatch/workflowstore/attestations.go
+@@ -100,6 +100,9 @@
+ 	}
+ 	if pull := attestation.PullRequest; pull != nil {
+ 		record.Repo, record.PullRequest = &pull.Repo, &pull.Number
++	} else {
++		number := attestation.Place
++		record.PullRequest = &number
+ 	}
+ 	return record
+ }

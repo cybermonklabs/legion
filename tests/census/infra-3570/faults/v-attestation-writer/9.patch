@@ -1,0 +1,14 @@
+Fault: the named attestation write stores another repository than the route names
+Expect: the v2 named route, as listed after the retry: the named record names repository \S+, want the assigned repository
+diff --git a/packages/envoy/internal/dispatch/api/issues/attestations.go b/packages/envoy/internal/dispatch/api/issues/attestations.go
+--- a/packages/envoy/internal/dispatch/api/issues/attestations.go
++++ b/packages/envoy/internal/dispatch/api/issues/attestations.go
+@@ -83,7 +83,7 @@
+ 			core.WriteError(w, r, apicode.StepInput, "pull_request must be a whole number from 1")
+ 			return
+ 		}
+-		write.PullRequest = &workflowstore.StepPullRequest{Repo: r.PathValue("owner") + "/" + r.PathValue("repo"), Number: number}
++		write.PullRequest = &workflowstore.StepPullRequest{Repo: r.PathValue("repo") + "/" + r.PathValue("owner"), Number: number}
+ 	}
+ 	tx, project, ok := s.beginRecordWrite(w, r, key)
+ 	if !ok {

@@ -1,0 +1,36 @@
+Fault: a retried attestation write runs again instead of replaying its answer and stores a second attestation run
+Expect: the v1 positional route: the retry left 2 attestations of the issue by \S+ at attempt [0-9]+, want exactly one
+diff --git a/packages/envoy/internal/dispatch/api/usecases/request_keys.go b/packages/envoy/internal/dispatch/api/usecases/request_keys.go
+--- a/packages/envoy/internal/dispatch/api/usecases/request_keys.go
++++ b/packages/envoy/internal/dispatch/api/usecases/request_keys.go
+@@ -22,6 +22,7 @@
+ 	apiplatform "github.com/sjawhar/envoy/internal/dispatch/api/platform"
+ 	"github.com/sjawhar/envoy/internal/dispatch/store"
+ 	"log/slog"
++	"strings"
+ 	"sync/atomic"
+ )
+ 
+@@ -85,8 +86,8 @@
+ 		if route.Unkeyed && !route.NeverKeyed && requestkit.InvocationOf(r) != nil {
+ 			route = base
+ 		}
+-		if !present {
+-			if mounted.RequiresRequestKey {
++		if !present || strings.Contains(pattern, "attestations/") {
++			if !present && mounted.RequiresRequestKey {
+ 				s.RefuseKeyed(w, r, route, core.Errorf(apicode.KeyInvalid, "%s is required", contracts.IdempotencyKeyHeader), nil)
+ 				return
+ 			}
+diff --git a/packages/envoy/internal/dispatch/workflowstore/attestations.go b/packages/envoy/internal/dispatch/workflowstore/attestations.go
+--- a/packages/envoy/internal/dispatch/workflowstore/attestations.go
++++ b/packages/envoy/internal/dispatch/workflowstore/attestations.go
+@@ -122,7 +122,7 @@
+ 	if err != nil {
+ 		return Attestation{}, err
+ 	}
+-	runID := fmt.Sprintf("%s/%d/%d", id, write.Attempt, write.Entry)
++	runID := fmt.Sprintf("%s/%d/%d/%d", id, write.Attempt, write.Entry, at.UnixNano())
+ 	if _, _, err := putNode(ctx, tx, nodeWrite{
+ 		kind: KindAttestationRun, id: runID, issue: write.Issue, stated: stated, makes: true, actor: actor, at: at,
+ 		replaces: func(held map[string]json.RawMessage) ([]string, error) {

@@ -1,0 +1,14 @@
+Fault: the named attestation write stores another pull request number than the route names
+Expect: the v2 named route, as listed after the retry: the named record names pull request [0-9]+, want the assigned pull request
+diff --git a/packages/envoy/internal/dispatch/api/issues/attestations.go b/packages/envoy/internal/dispatch/api/issues/attestations.go
+--- a/packages/envoy/internal/dispatch/api/issues/attestations.go
++++ b/packages/envoy/internal/dispatch/api/issues/attestations.go
+@@ -83,7 +83,7 @@
+ 			core.WriteError(w, r, apicode.StepInput, "pull_request must be a whole number from 1")
+ 			return
+ 		}
+-		write.PullRequest = &workflowstore.StepPullRequest{Repo: r.PathValue("owner") + "/" + r.PathValue("repo"), Number: number}
++		write.PullRequest = &workflowstore.StepPullRequest{Repo: r.PathValue("owner") + "/" + r.PathValue("repo"), Number: number + 1}
+ 	}
+ 	tx, project, ok := s.beginRecordWrite(w, r, key)
+ 	if !ok {

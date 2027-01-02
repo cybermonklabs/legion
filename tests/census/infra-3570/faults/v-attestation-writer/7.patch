@@ -1,0 +1,19 @@
+Fault: the attestation write stores the report of another attestation with the same verdict in place of its own
+Expect: the v2 positional route, as listed after the retry: the saved record names report [0-9a-f-]+, not the signed review report
+diff --git a/packages/envoy/internal/dispatch/api/issues/attestations.go b/packages/envoy/internal/dispatch/api/issues/attestations.go
+--- a/packages/envoy/internal/dispatch/api/issues/attestations.go
++++ b/packages/envoy/internal/dispatch/api/issues/attestations.go
+@@ -91,6 +91,13 @@
+ 	}
+ 	defer tx.Rollback(r.Context())
+ 	write.Project = project
++	if held, err := workflowstore.IssueAttestations(r.Context(), tx, key); err == nil {
++		for _, other := range held {
++			if other.Verdict == write.Verdict && other.Report != "" {
++				write.Report = other.Report
++			}
++		}
++	}
+ 	written, err := workflowstore.PutAttestation(r.Context(), tx, write, actor, time.Now())
+ 	switch {
+ 	case errors.Is(err, workflowstore.ErrAttestationInput):

@@ -1,0 +1,26 @@
+Fault: the reviewing project's daemon may write the original issue's attestations: both attestation routes lose their own-project restriction
+Expect: the v1 positional route: the reviewing project's daemon, as itself was answered 200
+diff --git a/packages/envoy/internal/dispatch/api/issues/route_api_v2_issues_{key}_attestations_{generation}_{task}_{attester}_{place}+put.go b/packages/envoy/internal/dispatch/api/issues/route_api_v2_issues_{key}_attestations_{generation}_{task}_{attester}_{place}+put.go
+--- a/packages/envoy/internal/dispatch/api/issues/route_api_v2_issues_{key}_attestations_{generation}_{task}_{attester}_{place}+put.go
++++ b/packages/envoy/internal/dispatch/api/issues/route_api_v2_issues_{key}_attestations_{generation}_{task}_{attester}_{place}+put.go
+@@ -41,7 +41,7 @@
+ 		Resource:    "attestations", Kind: routing.KindItem, Key: "{generation}/{task}/{attester}/{place}",
+ 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: attestationInput{}},
+ 		Shape: core.RouteShape{Status: http.StatusOK, Response: model.AttestationRecord{}},
+-		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue, OwnProjectOnly: true,
++		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
+ 		Refusals: attestationWriteRefusals(),
+ 	}
+ })
+diff --git a/packages/envoy/internal/dispatch/api/issues/route_api_v2_issues_{key}_pull-request-attestations_{generation}_{task}_{attester}_{place}_{owner}_{repo}_{number}+put.go b/packages/envoy/internal/dispatch/api/issues/route_api_v2_issues_{key}_pull-request-attestations_{generation}_{task}_{attester}_{place}_{owner}_{repo}_{number}+put.go
+--- a/packages/envoy/internal/dispatch/api/issues/route_api_v2_issues_{key}_pull-request-attestations_{generation}_{task}_{attester}_{place}_{owner}_{repo}_{number}+put.go
++++ b/packages/envoy/internal/dispatch/api/issues/route_api_v2_issues_{key}_pull-request-attestations_{generation}_{task}_{attester}_{place}_{owner}_{repo}_{number}+put.go
+@@ -25,7 +25,7 @@
+ 		Resource: "pull-request-attestations", Kind: routing.KindItem, Key: "{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
+ 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: attestationInput{}},
+ 		Shape: core.RouteShape{Status: http.StatusOK, Response: model.AttestationRecord{}},
+-		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue, OwnProjectOnly: true,
++		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
+ 		GoingExempt: goingWriteLegionRecord,
+ 		Refusals:    attestationWriteRefusals(),
+ 	}

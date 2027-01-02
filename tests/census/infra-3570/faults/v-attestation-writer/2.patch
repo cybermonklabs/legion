@@ -1,0 +1,28 @@
+Fault: a person's credential that names the issue daemon as actor passes the attestation writer gate
+Expect: the v1 positional route: a person naming the issue daemon was answered 200
+diff --git a/packages/envoy/internal/dispatch/api/core/route_callers.go b/packages/envoy/internal/dispatch/api/core/route_callers.go
+--- a/packages/envoy/internal/dispatch/api/core/route_callers.go
++++ b/packages/envoy/internal/dispatch/api/core/route_callers.go
+@@ -63,7 +63,7 @@
+ 		return CallerKindFacts{Name: "callerOwnSession", Auth: "any", OwnSession: true}
+ 	case routing.CallerLegionDaemon:
+ 		return CallerKindFacts{Name: "callerLegionDaemon", Auth: "any", code: apicode.StepWriter, Path: "key", Record: true,
+-			refuse: (*Server).refuseNotTheDaemon, Refuses: refusesAPerson, LateGate: (*Server).gateDaemonWriter}
++			refuse: (*Server).refuseNotTheDaemon, LateGate: (*Server).gateDaemonWriter}
+ 	case routing.CallerFenceRaiser:
+ 		return CallerKindFacts{Name: "callerFenceRaiser", Auth: "any", code: apicode.FenceWriter, Path: "key",
+ 			refuse: (*Server).refuseFenceRaiser, FenceRefuses: refusesFenceRaiser,
+diff --git a/packages/envoy/internal/dispatch/api/core/route_callers_late.go b/packages/envoy/internal/dispatch/api/core/route_callers_late.go
+--- a/packages/envoy/internal/dispatch/api/core/route_callers_late.go
++++ b/packages/envoy/internal/dispatch/api/core/route_callers_late.go
+@@ -33,6 +33,10 @@
+ 		if !ok {
+ 			return
+ 		}
++		if caller.Credential.Holds(model.ScopePerson) && supplied != nil && supplied.ID == LegionDaemonSessionOf(r.PathValue(path)) {
++			next(w, r)
++			return
++		}
+ 		actor, _, err := s.ResolveRecordedActor(r, caller, human, supplied)
+ 		if err != nil {
+ 			s.WriteHandlerError(w, r, err)

@@ -1,0 +1,16 @@
+Fault: the issue daemon's own attestation write is refused
+Expect: the issue daemon's publication was answered 403
+diff --git a/packages/envoy/internal/dispatch/api/issues/attestations.go b/packages/envoy/internal/dispatch/api/issues/attestations.go
+--- a/packages/envoy/internal/dispatch/api/issues/attestations.go
++++ b/packages/envoy/internal/dispatch/api/issues/attestations.go
+@@ -72,6 +72,10 @@
+ 	if !ok {
+ 		return
+ 	}
++	if actor.ID == core.LegionDaemonSessionOf(key) {
++		core.WriteError(w, r, apicode.StepWriter, "the issue's daemon does not write its attestations")
++		return
++	}
+ 	write, err := input.write(r)
+ 	if err != nil {
+ 		core.WriteError(w, r, apicode.StepInput, err.Error())
