@@ -669,7 +669,7 @@ test("the shell scenario answers a search from the texts it holds, with or witho
   const none = await search("q=astrolabe&keywords_only=true");
   const refused = [
     await fetch(`${running.url}/api/v2/search-results?q=-mirror`),
-    await fetch(`${running.url}/api/v2/search-results?q=INFRA-7`),
+    await fetch(`${running.url}/api/v2/search-results?q=INFRA-7+mirror`),
   ];
 
   const owner = { key: "INFRA-7", kind: "issue", status: "triage", title: "Mirror restart" };
@@ -713,7 +713,90 @@ test("the shell scenario answers a search from the texts it holds, with or witho
     offContract: [],
     unanswered: [
       "GET /api/v2/search-results?q=-mirror: a search of anything but plain words is not modelled",
-      "GET /api/v2/search-results?q=INFRA-7: a search of anything but plain words is not modelled",
+      "GET /api/v2/search-results?q=INFRA-7+mirror: a search of anything but plain words is not modelled",
     ],
   });
+});
+
+test.each(["", "&keywords_only=true"])(
+  "the shell search opens the exact issue key%s",
+  async (mode) => {
+    const scenario = shellScenario();
+    const running = fake(scenario.endpoints, scenario.world);
+    const response = await fetch(`${running.url}/api/v2/search-results?q=CORE-12${mode}`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      items: [
+        {
+          href: "/issues/CORE-12",
+          id: "CORE-12",
+          kind: "issue",
+          owner: { key: "CORE-12", kind: "issue", title: "Lease handover" },
+          snippet: "Lease handover",
+        },
+      ],
+      reachable: 1,
+      total: 1,
+    });
+    expect(await (await fetch(`${running.url}/__fake/report`)).json()).toMatchObject({
+      checked: 1,
+      offContract: [],
+      unanswered: [],
+    });
+  }
+);
+
+test("exact issue-key search uses the issue inventory and keeps unsupported queries visible", async () => {
+  const scenario = shellScenario();
+  const given = {
+    ...scenario.world,
+    issues: [
+      ...scenario.world.issues,
+      { key: "OPS-17", project: "OPS", status: "todo", title: "Rotate the logs" } as const,
+    ],
+  };
+  const running = fake(scenario.endpoints, given);
+  const search = (query: string) => fetch(`${running.url}/api/v2/search-results?${query}`);
+  const exact = await search("q=ops-017&keywords_only=true");
+  expect(exact.status).toBe(200);
+  expect(await exact.json()).toMatchObject({
+    items: [
+      {
+        href: "/issues/OPS-17",
+        kind: "issue",
+        owner: { key: "OPS-17", status: "todo", title: "Rotate the logs" },
+      },
+    ],
+    total: 1,
+  });
+  const missing = await search("q=OPS-1");
+  expect(missing.status).toBe(200);
+  expect(await missing.json()).toMatchObject({ items: [], reachable: 0, total: 0 });
+  const refused = await search("q=OPS-17&unsupported_search_probe=1");
+  expect(refused.status).toBe(501);
+  expect(await refused.json()).toMatchObject({ code: "FAKE_UNANSWERED" });
+  const malformed = await search("q=OPS-17&keywords_only=maybe");
+  expect(malformed.status).toBe(501);
+  expect(await malformed.json()).toMatchObject({ code: "FAKE_UNANSWERED" });
+  expect(await (await fetch(`${running.url}/__fake/report`)).json()).toMatchObject({
+    checked: 2,
+    offContract: [],
+    unanswered: [
+      "GET /api/v2/search-results?q=OPS-17&unsupported_search_probe=1: unmodelled query: unsupported_search_probe",
+      "GET /api/v2/search-results?q=OPS-17&keywords_only=maybe: keywords_only must be true or false",
+    ],
+  });
+});
+
+test.each([
+  ["core", 400, { code: "INVALID_NUMBER_PROJECT" }],
+  ["%20CORE%20", 200, { items: [{ href: "/issues/CORE-12" }] }],
+])("exact issue-key search validates number_project=%s", async (project, status, body) => {
+  const scenario = shellScenario();
+  const running = fake(scenario.endpoints, scenario.world);
+  const read = await fetch(
+    `${running.url}/api/v2/search-results?q=CORE-12&number_project=${project}`
+  );
+  expect(read.status).toBe(status);
+  expect(await read.json()).toMatchObject(body);
 });

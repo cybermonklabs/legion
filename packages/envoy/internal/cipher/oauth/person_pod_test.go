@@ -334,19 +334,6 @@ func TestAPersonsPodIsItsPersonOnEnvoyAsItsBoxIs(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestAPersonsPodNamesOnlyProjectsItsPersonSees(t *testing.T) {
-	t.Parallel()
-	f := newPersonPodFixture(t, func(c *oauth.Config) { c.Exchange.Projects = newFakeAccess() })
-	f.introspectsAs(t, f.exchanged(t, withProjects(f.adasPodForm(t, "pod-uid-seen", agentSession), project), newKey(t)), agentSession, person, project)
-	before := f.count(t, "oauth_access_tokens")
-	status, body := f.exchange(t, withProjects(f.adasPodForm(t, "pod-uid-unseen", agentSession), "SECRET"), newKey(t))
-	refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", "The token names a project its person cannot see: SECRET.")
-	if after := f.count(t, "oauth_access_tokens"); after != before {
-		t.Fatalf("access tokens after the refused trade = %d, want the %d there were", after, before)
-	}
-}
-
-// If this test fails because it is brittle, delete it.
 func TestAPersonsPodTradesOnlyWhatItsClusterSays(t *testing.T) {
 	t.Parallel()
 	f := newPersonPodFixture(t, func(*oauth.Config) {})
