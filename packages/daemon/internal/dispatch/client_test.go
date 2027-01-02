@@ -175,6 +175,48 @@ func TestConfirmTaskWorkerKeyCannotUseTheLegacyQueryOnAMixedReplica(t *testing.T
 	}
 }
 
+func TestEachTaskLaunchAsksWhetherTheReportCatalogueItReadStillStands(t *testing.T) {
+	const durable = `{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`
+	const prior = `{"paths":{"/api/v2/issues/{key}/runs/{run}/report":{"put":{}}}}`
+	var tag, catalogue string
+	var sent []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			sent = append(sent, "bind")
+			writeJSON(t, w, json.RawMessage(`{"placement":{"workspace":"issue","place_key":"LEGION-208"},"report_write_route":"reports"}`))
+			return
+		}
+		w.Header().Set("ETag", tag)
+		if r.Header.Get("If-None-Match") == tag {
+			sent = append(sent, "unchanged")
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		sent = append(sent, "whole")
+		writeJSON(t, w, json.RawMessage(catalogue))
+	}))
+	defer server.Close()
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+	for _, launch := range []struct {
+		name, tag, catalogue string
+		want                 []string
+		refused              bool
+	}{
+		{"the first launch reads the catalogue", `"first"`, durable, []string{"whole", "bind"}, false},
+		{"the same catalogue is not read again", `"first"`, durable, []string{"unchanged", "bind"}, false},
+		{"a replica without the route refuses before binding", `"prior"`, prior, []string{"whole"}, true},
+		{"it refuses each time", `"prior"`, prior, []string{"whole"}, true},
+		{"the catalogue that has the route still stands", `"first"`, durable, []string{"unchanged", "bind"}, false},
+		{"a new catalogue is read", `"second"`, durable, []string{"whole", "bind"}, false},
+	} {
+		tag, catalogue, sent = launch.tag, launch.catalogue, nil
+		_, err := client.ConfirmTaskLaunch(t.Context(), "LEGION-208", "da744dc4-98bb-43b1-88a5-ae2606370011", 1, report.Binding{})
+		if (err != nil) != launch.refused || !slices.Equal(sent, launch.want) {
+			t.Errorf("%s: Dispatch answered %q and the confirmation said %v, want %q and a refusal: %t", launch.name, sent, err, launch.want, launch.refused)
+		}
+	}
+}
+
 func TestConfirmTaskLaunchTellsADispatchThatKeepsNoTaskTextsFromOneThatDoes(t *testing.T) {
 	bound := time.Date(2026, 12, 29, 6, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
