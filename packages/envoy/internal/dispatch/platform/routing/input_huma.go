@@ -56,6 +56,21 @@ func (shape inputShape) complete(input reflect.Value, request *Request) error {
 	return nil
 }
 
+// openPage opens the page that the query of a list names, in the order of its sort.
+func (shape inputShape) openPage(policy Policy, input reflect.Value, request *Request) (err error) {
+	if len(policy.Orders) == 0 {
+		return nil
+	}
+	order := policy.Orders[0]
+	if sort, sorts := shape.key("sort"); sorts {
+		name, descending := strings.CutPrefix(input.FieldByIndex(sort.index).String(), "-")
+		order, _ = OrderNamed(policy.Orders, QuerySort{Field: name, Descending: descending})
+	}
+	limit, _ := shape.key("limit")
+	request.Page, err = request.OpenPage(policy.OwnPage, order, int(input.FieldByIndex(limit.index).Int()))
+	return err
+}
+
 // saysZero says that a query's text is the zero value of field's type.
 func saysZero(field reflect.Value, text string) bool {
 	switch {
