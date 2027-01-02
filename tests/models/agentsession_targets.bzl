@@ -63,6 +63,7 @@ def agentsession_targets(catalog_reads):
         with_tools_test(
             name = "control_agentsession_" + part.replace("-", "_"),
             size = "small",
+            command_case = True,
             args = [
                 "--",
                 "bash",
@@ -81,6 +82,7 @@ def agentsession_targets(catalog_reads):
     with_tools_test(
         name = "control_agentsession_summary_drifts",
         size = "small",
+        command_case = True,
         args = ["--", "bash", "tests/models/" + _CONTROL_SCRIPT, "summary-drifts"],
         data = [
             _CONTROL_SCRIPT,
@@ -98,6 +100,7 @@ def agentsession_targets(catalog_reads):
     with_tools_test(
         name = "formal_model_agentsession_liveness",
         size = "small",
+        command_case = True,
         args = [
             "--",
             "env",
