@@ -127,6 +127,7 @@ function observeConsumer(setup: ObservableSetup) {
       )
     }
     const reply = await original(request)
+    if (round === 1 && sessionId === setup.session) await Bun.sleep(4_000)
     const body = (await reply.json()) as Record<string, unknown>
     const key = { stream_id: "standin-stream", sequence: 1 }
     const responseDelivery = (body["delivery"] ?? {}) as Record<string, unknown>
