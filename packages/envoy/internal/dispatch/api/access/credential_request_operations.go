@@ -64,8 +64,6 @@ func (h credentialRequestHandlers) decide(ctx context.Context, in *credentialreq
 	return &credentialrequests.DecideAnswer{Body: decided}, nil
 }
 
-// decidedOf reads what the broker said of a request once it stood in state: the decision, the
-// dismissal, or the record that its code reads where it stood so already.
 func decidedOf(id, state string, said json.RawMessage) (credentialrequests.Decided, error) {
 	var record struct {
 		CredentialID *string    `json:"credential_id"`
@@ -88,17 +86,13 @@ func decidedOf(id, state string, said json.RawMessage) (credentialrequests.Decid
 	return decided, nil
 }
 
-// credentialDecision is what one request asks the broker to make of a credential request.
 type credentialDecision struct {
 	cipherwire.DecideRequest
 	RecordID, State string
 	Browser         bool
-	// AsDecided takes the broker's answer to the decision itself, with no look-up of the record after it.
-	AsDecided bool
+	AsDecided       bool
 }
 
-// settleCredentialRequest asks the broker for one decision or dismissal, and returns what the broker then
-// says of the request. Where the request stands so already, it returns that and asks for no decision.
 func (s *Server) settleCredentialRequest(ctx context.Context, client *ciphercontrol.Approver, asked credentialDecision) (json.RawMessage, error) {
 	if asked.State == credentialrequests.Dismissed {
 		if err := s.BeforeOutsideWrite(ctx); err != nil {

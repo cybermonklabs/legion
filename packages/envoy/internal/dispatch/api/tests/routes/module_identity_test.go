@@ -15,7 +15,6 @@ import (
 )
 
 var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itself, []string{
-	// Their handlers judge the caller by what the request names (callerValueChecks).
 	"PATCH /api/v2/me/credential-requests/{id}",
 	"PUT /api/v2/credential-requests/{id}/state",
 })

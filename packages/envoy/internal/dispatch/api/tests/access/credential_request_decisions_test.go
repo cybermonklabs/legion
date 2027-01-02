@@ -38,7 +38,6 @@ func relayedTo(rig *apitest.FakeBrokerRig, route string) int {
 	return relayed
 }
 
-// decidedMembers is the answer without write_recipients, which Dispatch adds to the answer of every write.
 func decidedMembers(t *testing.T, response *httptest.ResponseRecorder) map[string]any {
 	t.Helper()
 	members := apitest.DecodeBody[map[string]any](t, response)
@@ -65,7 +64,7 @@ func TestADecisionAnswersInItsDeclaredMembersAlone(t *testing.T) {
 			"an approval with a code", map[string]any{"state": "approved", "code": "ABCD-1234", "scopes": []string{"person"}},
 			map[string]string{
 				decisionRelay("approved"): `{"state":"approved","credential_id":"cred1"}`,
-				lookup: `{"record_id":"rec1","state":"pending","approver":"alice","note":"` + canary + `"}`,
+				lookup:                    `{"record_id":"rec1","state":"pending","approver":"alice","note":"` + canary + `"}`,
 			},
 			map[string]any{"record_id": "rec1", "state": "approved", "decided_at": nil, "credential_id": "cred1"},
 		},

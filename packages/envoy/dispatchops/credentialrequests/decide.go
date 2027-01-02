@@ -52,7 +52,6 @@ var Decide = routing.Declare(Operations, routing.Operation[DecideInput, DecideAn
 	Answers: routing.AnswerForm{Refusals: brokercall.RefusalAnswers(brokerCalls...)},
 })
 
-// A code that no record has is no refusal here: the broker then judges the decision itself.
 var brokerCalls = []brokercall.Call{
 	Relayed(brokercall.Decision), Relayed(brokercall.Dismissal), Relayed(brokercall.MachineLookup.Without(apicode.NoSuchCode)),
 }

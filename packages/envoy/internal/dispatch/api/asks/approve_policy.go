@@ -44,8 +44,6 @@ func approveFault(route core.ApiRoute) string {
 	return ""
 }
 
-// statesTaken says which states a request chooses its operation by, and false where it chooses by none:
-// the arms of a union, or the enum of a member state that the body requires.
 func statesTaken(body routing.RequestBody) (takes func(state string) bool, byState bool) {
 	switch body.Kind {
 	case routing.BodyStateUnion:

@@ -57,8 +57,6 @@ func assertAnswersItsOwnRecordAlone(t *testing.T, method, pattern string) {
 		tour.Secrets.Answer(http.MethodPost, "/v1/machine-logins/lookup", http.StatusOK, apitest.TourLoginRecord(other, "pending"))
 		status, code, body := approve(t, own)
 		if method == http.MethodPatch {
-			// It answers from the decision, which names no record, so no word of the other one can be in it.
-			// The server itself adds write_recipients to the answer of each write.
 			want := `{"record_id":"` + own + `","state":"approved","decided_at":null,"credential_id":"tour-credential",` +
 				`"write_recipients":{"known":true,"items":[],"event_ids":[]}}`
 			if status != http.StatusOK || strings.TrimSpace(body) != want {
