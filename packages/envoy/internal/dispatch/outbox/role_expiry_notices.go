@@ -546,7 +546,7 @@ func recordExpiry(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64, noti
 	}
 	// A keep whose answer was lost stays in the stream after its retry forwarded or skipped the event. A
 	// takeover's copy has a dedupe key of its own, and is owed a keep.
-	if (over || late) && !final {
+	if over && !final {
 		slog.Info("dispatch outbox: an expiry notice names a copy that the role is owed no more: a later copy of the event went to the role's holder or is on its way, or the event was skipped; nothing is kept again", attempts)
 		return nil, nil
 	}
