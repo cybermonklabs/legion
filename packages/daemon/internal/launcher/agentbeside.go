@@ -8,11 +8,14 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -21,14 +24,18 @@ const (
 	besideLongest = 30 * time.Second
 	besideLeaves  = 5 * time.Second
 	besideDir     = "beside"
+
+	besideSocketFile     = "envoy.sock"
+	besideSocketVariable = "ENVOY_AGENT_SOCKET"
 )
 
 // EnvoyProgram is Envoy's own program in the worker image. Beside an agent it delivers the agent's messages.
 const EnvoyProgram = "/opt/legion/bin/envoy-agent"
 
-// BesideSocket is the socket on which Envoy's program beside an agent answers that agent, in the role's state home.
+// BesideSocket is the socket that the daemon names to a launcher, which gives the agent and the program one of its own
+// (agentSettings). A launcher of an earlier release uses this one, in the role's state home.
 func BesideSocket(stateHome string) string {
-	return filepath.Join(stateHome, filepath.Dir(agentJournalDir), besideDir, "envoy.sock")
+	return filepath.Join(stateHome, filepath.Dir(agentJournalDir), besideDir, besideSocketFile)
 }
 
 func (m *manager) envoyProgram() string { return cmp.Or(m.cfg.EnvoyProgram, EnvoyProgram) }
@@ -55,12 +62,32 @@ func (m *manager) besideEnvironment(env []string, settings agentrun.Settings) []
 	env = agentEnvironment(env)
 	for name, value := range map[string]string{
 		legionacp.SocketVariable:   settings.Clients,
-		legionacp.StateVariable:    besideStateOf(settings),
+		legionacp.StateVariable:    m.besideState(settings),
+		besideSocketVariable:       filepath.Join(filepath.Dir(settings.Socket), besideSocketFile),
 		agentSecretsKeyDirVariable: roleKeyDirOf(m.cfg, m.role),
 	} {
 		env = append(shimwire.WithoutEnv(env, name), name+"="+value)
 	}
 	return env
+}
+
+func (m *manager) besideState(settings agentrun.Settings) string {
+	if m.role == string(claim.RoleController) {
+		return besideStateOf(settings)
+	}
+	return filepath.Join(m.cfg.cover().roleTemp(m.role), besideDir)
+}
+
+func (m *manager) makeBesideState(settings agentrun.Settings, generation uint64) error {
+	state, earlier := m.besideState(settings), besideStateOf(settings)
+	if err := rolefile.MakeDirectories(state, 0o700); err != nil || state == earlier || generation == 1 {
+		return err
+	}
+	err := syscall.Rename(earlier, state)
+	if err != nil && !errors.Is(err, syscall.ENOENT) && !errors.Is(err, syscall.ENOTEMPTY) && !errors.Is(err, syscall.EEXIST) {
+		m.logf("launcher: role %s: what the programs beside the agent kept under an earlier release stays in %s, and they start without it: %v", m.role, earlier, err)
+	}
+	return nil
 }
 
 type besidePrograms struct {

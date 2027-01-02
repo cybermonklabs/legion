@@ -60,6 +60,10 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   An answer in Dispatch comes back to the conversation because the conversation wrote as its own session: where a tool's environment sets `DISPATCH_HOST`, the driver sets `DISPATCH_SESSION_ID` to the conversation's own ID, over any value of `--tool-env`, `--tool-secret-env` or the session's spec.
   That is the environment a tool starts with, not a credential bound to the session: a tool can still change its own environment.
 
+- The launcher, and not the daemon, says where the agent and the program beside it meet: `ENVOY_AGENT_SOCKET` lies in the private directory of the role's generation, so the two agree whatever release the daemon is of.
+  The program's own files lie on the volume below the roles' temporary directory, where they outlive the pod.
+  The controller's lie in its state home, since the temporary files of its earlier pods are removed.
+
 - The agent runner (`internal/agentrun`) runs one agent program over the Agent Client Protocol, with one package for each program (`claudecode`, `codex`, `ohmypi`) and the agent's records on the disk (`journal`).
   The launcher (`internal/launcher`) calls it in its own process for a start that carries an `agent` order: the run's host starts the program as a generation of the role, in the role's namespaces, and its daemon is the launcher's connection, so `launcher_turn_ended` goes out on it and its answer comes back past the command loop.
   One goroutine writes the start and the end of each turn into the journal, in the order in which the program says them, and no prompt starts while one of them waits to be written.

@@ -671,7 +671,14 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 		return agentrun.Settings{}, nil, err
 	}
 	clients := m.clientsSocket()
-	for _, path := range []string{socket, roleSocket, clients} {
+	sockets := []string{socket, roleSocket, clients}
+	runsBeside := clients != "" && len(order.Beside) > 0
+	if runsBeside {
+		besideSocket := filepath.Join(roleDir, besideSocketFile)
+		env = append(shimwire.WithoutEnv(env, besideSocketVariable), besideSocketVariable+"="+besideSocket)
+		sockets = append(sockets, besideSocket, filepath.Join(filepath.Dir(socket), besideSocketFile))
+	}
+	for _, path := range sockets {
 		if len(path) > 107 {
 			return agentrun.Settings{}, nil, fmt.Errorf("the agent's socket %s is longer than the 107 bytes a socket may have", path)
 		}
@@ -704,11 +711,16 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 	}
 	kept := []string{settings.Journal, settings.Saved}
 	if clients != "" {
-		kept = append(kept, filepath.Dir(clients), besideStateOf(settings))
+		kept = append(kept, filepath.Dir(clients))
 	}
 	for _, each := range kept {
 		if err := rolefile.MakeDirectories(each, 0o700); err != nil {
 			return agentrun.Settings{}, nil, journal.Refusal(fmt.Errorf("make the directory %s: %w", each, err))
+		}
+	}
+	if runsBeside {
+		if err := m.makeBesideState(settings, command.Generation); err != nil {
+			return agentrun.Settings{}, nil, journal.Refusal(fmt.Errorf("make the directory of the programs beside the agent: %w", err))
 		}
 	}
 	servers := make([]acp.McpServer, 0, len(order.ToolServers))

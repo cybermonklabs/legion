@@ -33,7 +33,7 @@ func TestAProgramBesideTheAgentStartsAgainAndEndsWithTheRun(t *testing.T) {
 	}
 	active.login = NewAgentLogin(m, command)
 	command.Agent.Beside = [][]string{{"/bin/sh", "-c", `
-		echo "$AGENT_ACP_SOCKET $AGENT_SECRETS_KEY_DIR ${ENVOY_SESSION_ID-none} ${TEST_MODEL_KEY-none} $PWD $AGENT_ACP_STATE_DIR" >>"$1/starts"
+		echo "$AGENT_ACP_SOCKET $AGENT_SECRETS_KEY_DIR ${ENVOY_SESSION_ID-none} ${TEST_MODEL_KEY-none} $PWD $AGENT_ACP_STATE_DIR $ENVOY_AGENT_SOCKET" >>"$1/starts"
 		echo kept >>"$AGENT_ACP_STATE_DIR/own"
 		date +%s%N >>"$1/times"
 		sleep 600 &
@@ -41,7 +41,7 @@ func TestAProgramBesideTheAgentStartsAgainAndEndsWithTheRun(t *testing.T) {
 		[ "$(wc -l <"$1/starts")" -gt 1 ] || exit 3
 		: >"$1/settled"
 		wait`, "beside", seen}}
-	env = append(env, envoySessionVariable+"=ses-of-the-launcher", agentSecretsKeyDirVariable+"=/as/the/role/sees/it")
+	env = append(env, envoySessionVariable+"=ses-of-the-launcher", agentSecretsKeyDirVariable+"=/as/the/role/sees/it", besideSocketVariable+"=/as/the/daemon/says")
 	agent := make(chan agentrun.Settings, 1)
 	m.cfg.runAgent = func(ctx context.Context, settings agentrun.Settings, _ agentrun.Program, host agentrun.Host, _ agentrun.Daemon, _ agentrun.Dispatch) error {
 		agent <- settings
@@ -65,7 +65,7 @@ func TestAProgramBesideTheAgentStartsAgainAndEndsWithTheRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	settings := <-agent
-	state := filepath.Join(shimwire.EnvValue(env, "XDG_STATE_HOME"), "agent", "beside")
+	state := filepath.Join(m.cfg.roleTempDir, m.role, "beside")
 	if own, err := os.ReadFile(filepath.Join(state, "own")); err != nil || string(own) != "kept\nkept\n" {
 		t.Errorf("the programs' own directory holds %q (%v), want what both starts wrote", own, err)
 	}
@@ -75,7 +75,11 @@ func TestAProgramBesideTheAgentStartsAgainAndEndsWithTheRun(t *testing.T) {
 	if !slices.Contains(settings.Environment, "TEST_MODEL_KEY=the-key-of-the-model") {
 		t.Error("the agent itself does not have the key of its model")
 	}
-	want := strings.Join([]string{settings.Clients, filepath.Join(m.cfg.RolesDir, ".broker-keys", "a"), "none", "none", command.Agent.Directory, state}, " ") + "\n"
+	socket := filepath.Join(dir, "envoy.sock")
+	if got := shimwire.EnvValue(settings.Environment, besideSocketVariable); got != socket {
+		t.Errorf("the agent asks the program at %q, want %q", got, socket)
+	}
+	want := strings.Join([]string{settings.Clients, filepath.Join(m.cfg.RolesDir, ".broker-keys", "a"), "none", "none", command.Agent.Directory, state, socket}, " ") + "\n"
 	if string(starts) != want+want {
 		t.Errorf("the program beside the agent saw\n%swant twice\n%s", starts, want)
 	}
@@ -109,6 +113,62 @@ func TestAProgramBesideTheAgentStartsAgainAndEndsWithTheRun(t *testing.T) {
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
+	}
+}
+
+func TestAProgramBesideFindsWhatItsLastStartKept(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		role           string
+		generation     uint64
+		earlier, state string
+		want           string
+	}{
+		"under an earlier release":               {role: "a", generation: 7, earlier: "earlier", want: "earlier"},
+		"under this release":                     {role: "a", generation: 7, state: "own", want: "own"},
+		"under both":                             {role: "a", generation: 7, earlier: "earlier", state: "own", want: "own"},
+		"nothing":                                {role: "a", generation: 7},
+		"nothing, at the first start":            {role: "a", generation: 1, earlier: "earlier"},
+		"the controller, whose pod has no other": {role: "controller", generation: 7, earlier: "earlier", want: "earlier"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m, command, env, _, _ := agentOrder(t)
+			m.role, m.cfg.RolesDir, command.Generation = tc.role, shortTempDir(t), tc.generation
+			dir := generationDir(m.private, tc.generation)
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			command.Agent.RoleTextFile = filepath.Join(dir, "role.md")
+			command.Agent.Beside = [][]string{{"/bin/true"}}
+			for kept, text := range map[string]string{
+				filepath.Join(shimwire.EnvValue(env, "XDG_STATE_HOME"), "agent", "beside"): tc.earlier,
+				filepath.Join(m.cfg.roleTempDir, tc.role, "beside"):                        tc.state,
+				dir: "role",
+			} {
+				if text == "" {
+					continue
+				}
+				if err := os.MkdirAll(kept, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(kept, "role.md"), []byte(text), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			settings, _, err := m.agentSettings(command, env, dir, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			state := shimwire.EnvValue(m.besideEnvironment(env, settings), legionacp.StateVariable)
+			if info, err := os.Stat(state); err != nil || !info.IsDir() {
+				t.Fatalf("the program's own directory %s is not there: %v", state, err)
+			}
+			found, err := os.ReadFile(filepath.Join(state, "role.md"))
+			if err != nil && !errors.Is(err, os.ErrNotExist) || string(found) != tc.want {
+				t.Errorf("the program finds %q (%v), want %q; the launcher's log: %s", found, err, tc.want, m.log.stderr)
+			}
+		})
 	}
 }
 
