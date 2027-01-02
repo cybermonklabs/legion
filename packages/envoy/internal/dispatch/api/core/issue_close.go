@@ -26,6 +26,7 @@ type IssueCloseInput struct {
 	RequestID        string  `json:"request_id" required:"true" format:"uuid"`
 	ExpectedRevision *int64  `json:"expected_revision" required:"true" minimum:"0"`
 	Reason           *string `json:"reason,omitempty"`
+	ReasonMember     string  `json:"-" dispatch:"private"`
 }
 
 type issueCloseActor struct {

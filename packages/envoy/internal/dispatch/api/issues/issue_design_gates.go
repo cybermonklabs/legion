@@ -27,13 +27,6 @@ type issueDesignGates struct {
 	PublishedAt *time.Time             `json:"published_at"`
 }
 
-type issueDesignGateInput struct {
-	// kept for one release: steps-write-admits
-	Step       string `json:"step" enum:"decisions,criteria,spec" required:"true"`
-	ArtifactID string `json:"artifact_id" required:"true"`
-	Holds      *bool  `json:"holds"`
-}
-
 type IssueDesignGatesInput struct {
 	Gates *[]issueDesignGateInput `json:"gates" required:"true"`
 	Open  json.RawMessage         `json:"open"`
@@ -87,7 +80,7 @@ func (s *Server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(r.Context())
-	if err := refuseDesignGateWriter(r.Context(), tx, writer, key); err != nil {
+	if err := issuekit.RefuseDesignGateWriter(r.Context(), tx, writer, key); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -114,32 +107,6 @@ func (s *Server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 	s.Publish(r.Context(), appended...)
 	stored.Issue, stored.Gates = issue, gates
 	routing.WriteJSON(w, http.StatusOK, stored)
-}
-
-func refuseDesignGateWriter(ctx context.Context, q core.Queryer, writer core.IssueWriter, key string) error {
-	defer core.AuthTimeOf(ctx).Span()()
-	var project string
-	if err := q.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
-		return core.IssueNotFoundOf(err, key)
-	}
-	if writer.ProvesProjectDaemon(project) {
-		return nil
-	}
-	return core.Errorf(apicode.StepWriter,
-		"only the Legion daemon of project %s writes the design gates of %s and whether they are open: session %s, on its own broker token that names the project and holds %s",
-		project, key, core.LegionDaemonSessionPrefix+project, model.ScopeLegionStatus)
-}
-
-func (s *Server) repeatsDesignGates(w http.ResponseWriter, r *http.Request) bool {
-	writer, err := s.RequestWriter(r, core.V2Body[PatchIssueV2Input](r).Actor)
-	if err == nil {
-		err = refuseDesignGateWriter(r.Context(), s.Deps.Store.Pool, writer, r.PathValue("key"))
-	}
-	if err != nil {
-		s.WriteHandlerError(&core.ReplayedRefusal{ResponseWriter: w}, r, err)
-		return false
-	}
-	return true
 }
 
 func DesignGatesOf(published []issueDesignGateInput, warn func(string, ...string)) ([]core.IssueDesignGate, error) {

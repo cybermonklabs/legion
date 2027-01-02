@@ -17,8 +17,7 @@ import (
 )
 
 func (s *Server) WriteStatusChangeAnswer(w http.ResponseWriter, r *http.Request, answer core.StatusChangeAnswer) {
-	answer.Changed = s.projectStatusChange(r.Context(), answer.Issue.Key, &answer.Issue, answer.Changed)
-	routing.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, s.statusChangeAnswer(r.Context(), answer, decodedBody(r)))
 }
 
 func (s *Server) projectStatusChange(ctx context.Context, named string, issue *model.Issue, changed []core.StatusChangeEntry) []core.StatusChangeEntry {

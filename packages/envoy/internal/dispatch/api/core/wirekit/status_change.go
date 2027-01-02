@@ -15,6 +15,9 @@ type StatusChangeAnswer struct {
 	Changed []StatusChangeEntry `json:"changed"`
 }
 
+// AnswersIssue has the repeat of each answer that holds this one cut to the issues that its caller sees.
+func (StatusChangeAnswer) AnswersIssue() bool { return true }
+
 type StatusChangeEntry struct {
 	Key             string       `json:"key"`
 	Status          string       `json:"status" closedset:"issue_status"`

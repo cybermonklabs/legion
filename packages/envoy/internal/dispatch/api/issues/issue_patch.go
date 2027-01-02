@@ -30,18 +30,11 @@ func (s *Server) patchIssue(w http.ResponseWriter, r *http.Request, recovery cor
 	s.answerIssueWrite(w, r, core.IssueWriteCall{Fields: input, Admission: recovery})
 }
 
-func (s *Server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call core.IssueWriteCall) {
+func (s *Server) runIssueWrite(w http.ResponseWriter, r *http.Request, call *core.IssueWriteCall) (issuekit.IssueWriteResult, bool) {
 	writer, err := s.RequestWriter(r, call.Fields.Actor)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if call.Gates != nil {
-		if err := refuseDesignGateWriter(r.Context(), s.Deps.Store.Pool, writer, r.PathValue("key")); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		core.MarkReadCheckPassed(r.Context())
+		return issuekit.IssueWriteResult{}, false
 	}
 	if call.Fields.Labels != nil {
 		apiform.WarnLoneCR(r.Context(), "labels", (*call.Fields.Labels)...)
@@ -56,9 +49,17 @@ func (s *Server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call c
 	}
 	call.Writer, call.Key = writer, r.PathValue("key")
 	call.Outliving, call.AdviceRoute = core.OutlivingTheClient(r), core.RouteName(r.Context())
-	written, err := issuekit.Of(s.Server).WriteIssue(r.Context(), call)
+	written, err := issuekit.Of(s.Server).WriteIssue(r.Context(), *call)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
+		return issuekit.IssueWriteResult{}, false
+	}
+	return written, true
+}
+
+func (s *Server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call core.IssueWriteCall) {
+	written, ok := s.runIssueWrite(w, r, &call)
+	if !ok {
 		return
 	}
 	if written.AdmissionReply != nil {
@@ -71,27 +72,32 @@ func (s *Server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call c
 }
 
 func (s *Server) replayIssueAdmission(w http.ResponseWriter, r *http.Request, point core.IssueAdmissionRecovery, _ []byte) {
-	ctx := r.Context()
 	writer, err := s.RequestWriter(r, nil)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if !writer.ProvesProjectDaemon(point.Project) {
-		s.WriteHandlerError(w, r, core.Errorf(apicode.StatusWriteNotPermitted, "only the issue project's daemon can recover its admission receipt"))
-		return
-	}
-	reply, err := core.ProjectKeptIssueAnswer(ctx, s.Deps.Store.Pool, r.PathValue("key"), http.StatusOK, []byte(point.Reply), refusalform.V2)
+	answer, err := s.recoveredAdmission(r.Context(), writer, r.PathValue("key"), point)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
+	}
+	routing.WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *Server) recoveredAdmission(ctx context.Context, writer core.IssueWriter, key string, point core.IssueAdmissionRecovery) (core.RecipientJSON, error) {
+	if !writer.ProvesProjectDaemon(point.Project) {
+		return core.RecipientJSON{}, core.Errorf(apicode.StatusWriteNotPermitted, "only the issue project's daemon can recover its admission receipt")
+	}
+	reply, err := core.ProjectKeptIssueAnswer(ctx, s.Deps.Store.Pool, key, http.StatusOK, []byte(point.Reply), refusalform.V2)
+	if err != nil {
+		return core.RecipientJSON{}, err
 	}
 	eventIDs, err := s.visibleAdmissionEventIDs(ctx, point.EventIDs)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return core.RecipientJSON{}, err
 	}
-	routing.WriteJSON(w, http.StatusOK, core.RecipientJSON{Body: reply, Recipients: s.WriteRecipients(ctx, eventIDs)})
+	return core.RecipientJSON{Body: reply, Recipients: s.WriteRecipients(ctx, eventIDs)}, nil
 }
 
 func (s *Server) visibleAdmissionEventIDs(ctx context.Context, ids []int64) ([]int64, error) {

@@ -2063,7 +2063,8 @@ func TestARepeatOfACheckRefusalThatMeetsAnotherWriteRunsAgain(t *testing.T) {
 	for _, conflict := range []struct {
 		name         string
 		attempt, ran int
-	}{{"in its first run", 1, 2}, {"in each of its runs", 0, core.MaxWriteAttempts}} {
+		changed      bool
+	}{{"in its first run", 1, 2, false}, {"in each of its runs", 0, core.MaxWriteAttempts, false}, {"in the first run of a change of the issue", 1, 2, true}} {
 		t.Run(conflict.name, func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewCloseRig(t, "VCLGC")
@@ -2075,9 +2076,18 @@ func TestARepeatOfACheckRefusalThatMeetsAnotherWriteRunsAgain(t *testing.T) {
 			testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, request, revision), apicode.CloseCheckPending, "k1")
 			apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{model.GatedStepCriteria})
 
-			attempts := testserver.MeetConflict(rig.Served, http.MethodPost+" /api/v2/issues/"+rig.Issue+"/close", conflict.attempt,
+			target := http.MethodPost + " /api/v2/issues/" + rig.Issue + "/close"
+			if conflict.changed {
+				target = http.MethodPatch + " /api/v2/issues/" + rig.Issue
+			}
+			attempts := testserver.MeetConflict(rig.Served, target, conflict.attempt,
 				store.ConflictFault{SQLState: pgerrcode.SerializationFailure, Place: store.CommitConflict, Transaction: 1})
-			answer := rig.Close(t, rig.Daemon, request, revision)
+			var answer *httptest.ResponseRecorder
+			if conflict.changed {
+				answer = closeByChange(t, rig, request, revision)
+			} else {
+				answer = rig.Close(t, rig.Daemon, request, revision)
+			}
 			if ran := attempts(); len(ran) != conflict.ran {
 				t.Errorf("the repeat ran %d times and answered %d %s, want %d runs: %+v", len(ran), answer.Code, answer.Body, conflict.ran, ran)
 			}
@@ -2088,7 +2098,11 @@ func TestARepeatOfACheckRefusalThatMeetsAnotherWriteRunsAgain(t *testing.T) {
 				}
 				answer = rig.Close(t, rig.Daemon, request, revision)
 			}
-			testserver.WantClosed(t, answer, core.CloseOutcomeClosedForTest)
+			if conflict.changed {
+				wantClosedByChange(t, rig, answer, request)
+			} else {
+				testserver.WantClosed(t, answer, core.CloseOutcomeClosedForTest)
+			}
 			if events, records := rig.Events(t, "issue.closed"), rig.CloseRecords(t); events != 1 || records != 1 {
 				t.Fatalf("the repeat left %d issue.closed events and %d close records, want one of each", events, records)
 			}

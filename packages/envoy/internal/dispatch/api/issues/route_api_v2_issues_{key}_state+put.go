@@ -1,6 +1,7 @@
 package issues
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -29,15 +30,24 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"CAP_EXCEEDED; expected_sequence fences the write on " +
 			"the issue's sequence; dry_run plans without writing. A body equal to the present state from " +
 			"the caller who set it with no relatives moving answers 200 and writes nothing. " +
-			ChildStatusRightsText + DependencyConflictText +
-			"Answers the issue and changed. 400 STATE_INVALID for an unrecognized state, 409 PARENT_STATUS_CONFLICT " +
+			issuekit.ChildStatusRightsText + issuekit.DependencyConflictText +
+			"Answers the issue and changed and, for state done, close: what GET /api/v2/issues/{key}/close answers when the " +
+			"answer is made, on a repeat under an Idempotency-Key too. close is left out where that read failed after the write. " +
+			"400 STATE_INVALID for an unrecognized state, 409 PARENT_STATUS_CONFLICT " +
 			"when a close would leave open issues below, 409 ISSUE_CHANGED when expected_sequence is " +
 			"stale, 404 ISSUE_NOT_FOUND.",
 		Recovery: core.RecoverableWrite[core.IssueStateRecovery]{Write: (&Server{Server: s}).putIssueStateV2, Replay: (&Server{Server: s}).replayIssueState}.On(s),
+		AuthorizeStoredSuccess: func(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
+			answer, err := (&Server{Server: s}).repeatedIssueChange(r.Context(), r.PathValue("key"), stored, core.V2BodyArm(r))
+			if err != nil {
+				s.WriteHandlerError(w, r, err)
+			}
+			return answer, err == nil
+		},
 		Resource: "state", Kind: routing.KindState,
 		Body: routing.RequestBody{Kind: routing.BodyStateUnion, Arms: requestkit.IssueStateArms()},
 		Shape: core.RouteShape{
-			Status: http.StatusOK, Response: core.StatusChangeAnswer{},
+			Status: http.StatusOK, Response: IssueStateAnswer{},
 			Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}}},
 		},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,

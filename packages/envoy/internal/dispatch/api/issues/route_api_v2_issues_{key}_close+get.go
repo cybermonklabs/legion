@@ -26,7 +26,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodGet, Pattern: "/issues/{key}/close", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2, Sight: routing.SightPath,
 		Read: core.ReadNoHistoryNoted("The GitHub client may record rate limits. Reading the live Verification document may queue compaction."),
 		Description: "Read what blocks the issue's verified close now (POST /api/v2/issues/{key}/close) and how it closed. " +
-			"The answer is {issue, revision, state, blockers, disposition, close_request_id, request}: revision is the issue's last_seq; state is open " +
+			"The answer is {issue, revision, state, blockers, disposition, close_request_id, reason_message, request}: revision is the issue's last_seq; state is open " +
 			"or closed; blockers lists, for an open issue, each rule of the verified close that refuses it now, in the route's order, " +
 			"as {rule, keys, count}, where keys names only what the reader may read and count is the number of those keys. A rule that something of another project holds has no key for it. A delivery blocker " +
 			"lists the IDs of undelivered tasks that merge separately, or else the merged pull requests (owner/repo#N) with no " +
@@ -37,7 +37,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Repeated changes give 503 ISSUE_CHECKS_CHANGED. Disposition is " +
 			"verified, cancelled or ordinary for a closed issue, as its newest issue.closed marks it (ordinary where it marks none), and null for an open one. " +
 			"close_request_id is the request ID that close names: a verified close's or a reasoned cancellation's close request, " +
-			"and null for a fold, an ordinary close or an open issue. A cancelled close returns its close_sequence. " +
+			"and null for a fold, an ordinary close or an open issue. reason_message is the id of the issue's message that holds " +
+			"the reason which a change of its state to done gave, and null where the close gave none, where the message was " +
+			"deleted and for an open issue. A cancelled close returns its close_sequence. " +
 			"A fold, a cancelled close whose close_request_id is null, also returns folded_into and reason for a readable receiving issue. " +
 			"Request is the record of the issue's newest close request or null if it has none. A cancelled request records the reason it was sent with. " +
 			"A refusal names the open children, defects and joining pull requests the reader may read, and says without a number that there are others. 404 ISSUE_NOT_FOUND.",
@@ -90,6 +92,9 @@ func (s *Server) verifiedCloseState(ctx context.Context, key, verification strin
 					return err
 				}
 				answer.Disposition, answer.CloseRequestID = &mark.Disposition, mark.RequestID
+				if answer.ReasonMessage, err = closeReasonMessage(ctx, tx, key, seq); err != nil {
+					return err
+				}
 				if mark.Disposition == model.IssueCloseCancelled {
 					answer.CloseSequence = seq
 					if project, ok := contracts.IssueProject(mark.FoldedInto); ok && sees(project) {

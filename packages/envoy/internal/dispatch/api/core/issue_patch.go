@@ -49,6 +49,9 @@ type IssuePatchAnswer struct {
 	AdmissionChecked bool              `json:"admission_checked,omitempty"`
 }
 
+// AnswersIssue has the repeat of each answer that holds this one cut to the issues that its caller sees.
+func (IssuePatchAnswer) AnswersIssue() bool { return true }
+
 type IssueWriteCall struct {
 	Writer         IssueWriter                            `json:"-" dispatch:"private"`
 	Key            string                                 `json:"-" dispatch:"private"`

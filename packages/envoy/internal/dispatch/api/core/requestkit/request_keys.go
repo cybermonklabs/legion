@@ -837,6 +837,14 @@ func (s *Server) SettleRequestKey(
 		if response == nil {
 			response = append([]byte{}, answer.Body.Bytes()...)
 		}
+		if settlement.LeavesOut != nil && status/100 == 2 {
+			kept, err := contracts.WithoutMembers(response, *settlement.LeavesOut...)
+			if err != nil {
+				slog.Error("dispatch: leave members out of a keyed request's kept answer", "error", err)
+				return
+			}
+			response = core.KeptCut(response, kept)
+		}
 	}
 	if response != nil {
 		if answer.Recipients != nil {

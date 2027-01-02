@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -78,8 +79,9 @@ func closeInputProblem(input IssueCloseInput) error {
 		return InputErrorf("expected_revision", apicode.CloseInput, "expected_revision is required: the issue's revision (its last_seq) the caller read, zero or more")
 	}
 	if input.Reason != nil && (!VisibleText(*input.Reason) || strings.ContainsRune(*input.Reason, 0)) {
-		return InputErrorf("reason", apicode.CloseInput, "reason must hold at least one visible character, a letter, digit, punctuation mark or symbol, "+
-			"and no NUL character: a reason of spaces, blank fillers, zero-width or control characters alone shows nothing to the person who reads the close")
+		member := cmp.Or(input.ReasonMember, "reason")
+		return InputErrorf(member, apicode.CloseInput, "%s must hold at least one visible character, a letter, digit, punctuation mark or symbol, "+
+			"and no NUL character: a reason of spaces, blank fillers, zero-width or control characters alone shows nothing to the person who reads the close", member)
 	}
 	return nil
 }

@@ -11,8 +11,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -22,6 +24,21 @@ type DesignGatePublication struct {
 	TellsOpen   bool        `json:"-" dispatch:"private"`
 	Open        *bool       `json:"-" dispatch:"private"`
 	OpenPresent bool        `json:"-" dispatch:"private"`
+}
+
+// RefuseDesignGateWriter refuses a writer who is not the Legion daemon of the project of the issue key.
+func RefuseDesignGateWriter(ctx context.Context, q core.Queryer, writer core.IssueWriter, key string) error {
+	defer core.AuthTimeOf(ctx).Span()()
+	project, err := issues.ProjectOf(ctx, q, key)
+	if err != nil {
+		return core.IssueNotFoundOf(err, key)
+	}
+	if writer.ProvesProjectDaemon(project) {
+		return nil
+	}
+	return core.Errorf(apicode.StepWriter,
+		"only the Legion daemon of project %s writes the design gates of %s and whether they are open: session %s, on its own broker token that names the project and holds %s",
+		project, key, core.LegionDaemonSessionPrefix+project, model.ScopeLegionStatus)
 }
 
 func WriteDesignGates(ctx context.Context, tx pgx.Tx, issue string, gates []core.IssueDesignGate, publication DesignGatePublication) (*time.Time, *bool, []string, error) {

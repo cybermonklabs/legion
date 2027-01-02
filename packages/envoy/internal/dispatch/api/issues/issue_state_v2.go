@@ -26,27 +26,46 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/treelocks"
 )
 
+type issueStateWrite struct {
+	change issuekit.StatusChangeInput
+	reason *string
+	answer func(core.StatusChangeAnswer) any
+}
+
 func (s *Server) putIssueStateV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.IssueStateRecovery]) {
 	input, ok := core.V2BodyArm(r).(issues.StateInput)
 	if !ok {
-		s.WriteHandlerError(w, r, core.Errorf(apicode.StateInvalid, "state must be one of %s", strings.Join(model.IssueStatuses, ", ")))
+		s.WriteHandlerError(w, r, issueStateUnknown())
 		return
 	}
-	writer, err := s.RequestWriter(r, requestkit.IssueStateActor(input.Actor))
+	s.writeIssueState(w, r, issueStateWrite{
+		change: issuekit.StatusChangeInput{
+			Status: input.State, IncludeChildren: input.IncludeChildren, UnlinkChildren: input.UnlinkChildren,
+			IncludeParent: input.IncludeParent, DryRun: input.DryRun, ExpectedSeq: input.ExpectedSeq, Actor: requestkit.IssueStateActor(input.Actor),
+		},
+		reason: input.Reason,
+		answer: func(answer core.StatusChangeAnswer) any { return s.statusChangeAnswer(r.Context(), answer, input) },
+	}, recovery)
+}
+
+func issueStateUnknown() error {
+	return core.InputErrorf("state", apicode.StateInvalid, "state must be one of %s", strings.Join(model.IssueStatuses, ", "))
+}
+
+func (s *Server) writeIssueState(w http.ResponseWriter, r *http.Request, input issueStateWrite, recovery core.RecoveryHandle[core.IssueStateRecovery]) {
+	writer, err := s.RequestWriter(r, input.change.Actor)
 	if err != nil {
 		s.WriteAuthenticationError(w, r, err)
 		return
 	}
-	change, err := issuekit.ParseStatusChange(issuekit.StatusChangeInput{
-		Status: input.State, IncludeChildren: input.IncludeChildren, UnlinkChildren: input.UnlinkChildren,
-		IncludeParent: input.IncludeParent, DryRun: input.DryRun, ExpectedSeq: input.ExpectedSeq,
-	})
+	change, err := issuekit.ParseStatusChange(input.change)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -62,7 +81,7 @@ func (s *Server) putIssueStateV2(w http.ResponseWriter, r *http.Request, recover
 	s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
 		attempt := run
 		var err error
-		if attempt.reason, err = checkedIssueStateReason(input.Reason); err != nil {
+		if attempt.reason, err = checkedIssueStateReason(input.reason); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -71,7 +90,7 @@ func (s *Server) putIssueStateV2(w http.ResponseWriter, r *http.Request, recover
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		(&Server{Server: s.Server}).WriteStatusChangeAnswer(w, r, answer)
+		routing.WriteJSON(w, http.StatusOK, input.answer(answer))
 	})
 }
 
