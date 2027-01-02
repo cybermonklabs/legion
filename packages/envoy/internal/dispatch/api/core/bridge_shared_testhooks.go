@@ -5,25 +5,18 @@ package core
 import (
 	"context"
 	"encoding/json"
-
 	"net/http"
 	"sync"
-
 	"time"
 
 	pgx "github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
@@ -171,8 +164,6 @@ type DeliveryWriteForTest = DeliveryWrite
 
 var DepsCiEvidenceForTest = Deps.CiEvidence
 
-var DetachedFromForTest = DetachedFrom
-
 var EncodeDeliveryBodyForTest = encodeDeliveryBody
 
 var EncodeLiveEventForTest = EncodeLiveEvent
@@ -270,10 +261,6 @@ func LockIssueTreeForTest(ctx context.Context, tx pgx.Tx, root string) error {
 	return err
 }
 
-var LockPersonMarksForTest = LockPersonMarks
-
-const MarksAloneForTest = MarksAlone
-
 const MaxDocumentMarkdownBytesForTest = MaxDocumentMarkdownBytes
 
 const MaxEventReplayForTest = MaxEventReplay
@@ -357,10 +344,6 @@ func NewSpecScopeForTest(f SpecScopeFieldsForTest) *specScope {
 	return &specScope{Root: f.Root, Scope: f.Scope}
 }
 
-func NewWriteConflictCaseForTest(f WriteConflictCaseFieldsForTest) *WriteConflictCase {
-	return &WriteConflictCase{Attempt: f.Attempt, Fault: f.Fault, Id: f.Id, Route: f.Route}
-}
-
 const OptionIncludeChildrenForTest = OptionIncludeChildren
 
 func OutsideProjectScopeErrorForTest(covers string) *apicode.Refused {
@@ -400,8 +383,6 @@ type PastAnswerFieldsForTest struct {
 }
 
 var PastWaitingOnStatementForTest = pastWaitingOnStatement
-
-const PersonMarksLockNamespaceForTest = personMarksLockNamespace
 
 const PrioritySideDropForTest = prioritySideDrop
 
@@ -585,42 +566,12 @@ var WithHeldViewerForTest = WithHeldViewer
 
 var WithRequestViewerForTest = WithRequestViewer
 
-type WriteAttemptTraceForTest = WriteAttemptTrace
-
-func WriteAttemptTraceRouteForTest(v *WriteAttemptTrace) string { return v.Route }
-
-type WriteConflictCaseFieldsForTest struct {
-	Attempt int
-	Fault   store.ConflictFault
-	Id      string
-	Route   string
-}
-
-type WriteConflictCaseForTest = WriteConflictCase
-
-func WriteConflictCaseIdForTest(v *WriteConflictCase) string { return v.Id }
-
-func WriteConflictHookCasesForTest(v *WriteConflictHook) *[]WriteConflictCase { return &v.Cases }
-
-func WriteConflictHookMuForTest(v *WriteConflictHook) *sync.Mutex { return &v.Mu }
-
-func WriteConflictHookTracesForTest(v *WriteConflictHook) []*WriteAttemptTrace { return v.Traces }
-
 var WriteErrorForTest = WriteError
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
 var AnswersSideQuestionForTest = AnswersSideQuestion
-
-func NewSweepCutoffForTest(f SweepCutoffFieldsForTest) *SweepCutoff {
-	return &SweepCutoff{At: f.At, Clock: f.Clock}
-}
-
-type SweepCutoffFieldsForTest struct {
-	At    time.Time
-	Clock clock.Clock
-}
 
 type TaskNoticeMessageFieldsForTest struct {
 	Body      string

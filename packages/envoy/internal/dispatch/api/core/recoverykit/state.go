@@ -1,4 +1,4 @@
-package core
+package recoverykit
 
 import (
 	"context"
@@ -10,16 +10,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type personMarksLock int
+type PersonMarksLock int
 
 const (
-	MarksAlone personMarksLock = iota
+	MarksAlone PersonMarksLock = iota
 	MarksBesideTheInbox
 )
 
 const personMarksLockNamespace int32 = 0x4D41524B
 
-func LockPersonMarks(ctx context.Context, tx pgx.Tx, login string, mode personMarksLock) error {
+func LockPersonMarks(ctx context.Context, tx pgx.Tx, login string, mode PersonMarksLock) error {
 	take := store.LockAdvisory
 	if mode == MarksBesideTheInbox {
 		take = store.LockAdvisoryShared

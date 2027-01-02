@@ -1,9 +1,9 @@
-package core
+package recoverykit
 
 const (
 	pointChanged  = "changed"
-	pointEvents   = "events"
+	PointEvents   = "events"
 	pointMoved    = "moved"
 	PointFinished = "finished"
-	pointIssue    = "issue"
+	PointIssue    = "issue"
 )

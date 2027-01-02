@@ -88,8 +88,6 @@ var HeldRequestKeyStoredSuccessForTest = HeldRequestKey.StoredSuccess
 
 var LegionManagedStatusSQLForTest = LegionManagedStatusSQL
 
-type LegionOutageInputForTest = LegionOutageInput
-
 const MaxEventIDsForTest = MaxEventIDs
 
 func NewCallerKindFactsForTest(f CallerKindFactsFieldsForTest) *CallerKindFacts {
@@ -103,8 +101,6 @@ func NewEventListOptionsForTest(f EventListOptionsFieldsForTest) *EventListOptio
 var PastAnswerServeForTest = (*PastAnswer).Serve
 
 type PrioritySideForTest = PrioritySide
-
-var RecoveryHandleBindForTest = RecoveryHandle[RunReportRecovery].Bind
 
 func RecoveryRouteHandlerForTest(v *RecoveryRoute) http.HandlerFunc { return v.Handler }
 
@@ -134,5 +130,3 @@ var WriteErrorAtForTest = writeErrorAt
 
 // What the tests of routes alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
-
-const MaintenanceSweepBatchForTest = MaintenanceSweepBatch

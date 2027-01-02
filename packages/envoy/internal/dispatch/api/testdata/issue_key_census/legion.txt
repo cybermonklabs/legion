@@ -69,13 +69,13 @@ issues.CreateHandoffV2Input actor.service none
 issues.CreateHandoffV2Input body none
 issues.CreateHandoffV2Input phase none
 issues.CreateHandoffV2Input step_session none
-core.LegionOutageInput action none
-core.LegionOutageInput effect none
-core.LegionOutageInput episode none
-core.LegionOutageInput item none
-core.LegionOutageInput kind none
-core.LegionOutageInput last_error none
-core.LegionOutageInput subject none
+recoverykit.LegionOutageInput action none
+recoverykit.LegionOutageInput effect none
+recoverykit.LegionOutageInput episode none
+recoverykit.LegionOutageInput item none
+recoverykit.LegionOutageInput kind none
+recoverykit.LegionOutageInput last_error none
+recoverykit.LegionOutageInput subject none
 issues.parentApprovalInput carries issue decoded as an object of child check id to block link; a link that does not name an approved check of the parent issue is refused
 issues.parentApprovalInput divides issue decoded as an object of child requirement id to block link; a link that does not name an approved requirement of the parent issue is refused
 issues.parentApprovalInput spec_version none

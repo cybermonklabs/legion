@@ -1,4 +1,4 @@
-package core
+package recoverykit
 
 import (
 	"context"
@@ -23,13 +23,13 @@ const (
 	FillUnread
 )
 
-type fillRecordRead struct {
+type FillRecordRead struct {
 	last     atomic.Int32
 	rereadAt atomic.Int64
 	reads    singleflight.Group
 }
 
-func (r *fillRecordRead) State(ctx context.Context, c clock.Clock, read func(context.Context) (bool, error), warning string) FillState {
+func (r *FillRecordRead) State(ctx context.Context, c clock.Clock, read func(context.Context) (bool, error), warning string) FillState {
 	if last, held := r.held(c); held {
 		return last
 	}
@@ -63,7 +63,7 @@ func (r *fillRecordRead) State(ctx context.Context, c clock.Clock, read func(con
 	}
 }
 
-func (r *fillRecordRead) held(c clock.Clock) (last FillState, held bool) {
+func (r *FillRecordRead) held(c clock.Clock) (last FillState, held bool) {
 	held = c.Now().UnixNano() < r.rereadAt.Load()
 	last = FillState(r.last.Load())
 	return last, held || last == FillDone

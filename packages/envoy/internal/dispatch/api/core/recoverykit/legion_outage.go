@@ -1,4 +1,4 @@
-package core
+package recoverykit
 
 import (
 	"context"
@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -22,7 +23,7 @@ type LegionOutageInput struct {
 	LastError string `json:"last_error"`
 }
 
-func ReadOutageItem(ctx context.Context, q Queryer, project string, item int64) (issue string, ended, found bool, err error) {
+func ReadOutageItem(ctx context.Context, q wirekit.Queryer, project string, item int64) (issue string, ended, found bool, err error) {
 	err = q.QueryRow(ctx, `select dispatch_issue, ended from core_outage_items where project = $1 and item = $2`, project, item).Scan(&issue, &ended)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, false, nil
@@ -47,7 +48,7 @@ func ReadOutageEffect(ctx context.Context, tx pgx.Tx, project string, input Legi
 		return false, err
 	}
 	if !same {
-		return false, Errorf(apicode.KeyReused, "outage effect %s/%d/%d was already used with different content", project, input.Item, input.Effect)
+		return false, wirekit.Errorf(apicode.KeyReused, "outage effect %s/%d/%d was already used with different content", project, input.Item, input.Effect)
 	}
 	return true, nil
 }

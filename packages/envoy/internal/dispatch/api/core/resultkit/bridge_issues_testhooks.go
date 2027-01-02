@@ -19,3 +19,7 @@ func CloseDeploySampleForTestForAPI(reads CloseDeployReads, repo string) CloseDe
 	read, held := reads[repo]
 	return CloseDeploySampleForTest{Held: held, Implicit: read.Implicit, Deploys: read.Before}
 }
+
+func CloseDeploysForTest(read *CloseCheckRead, repo string) CloseDeploySampleForTest {
+	return CloseDeploySampleForTestForAPI(read.Comparisons.Deploys, repo)
+}

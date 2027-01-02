@@ -44,6 +44,10 @@ func CloseDeploySampleForTestForAPI(reads resultkit.CloseDeployReads, repo strin
 	return resultkit.CloseDeploySampleForTestForAPI(reads, repo)
 }
 
+func CloseDeploysForTest(read *resultkit.CloseCheckRead, repo string) resultkit.CloseDeploySampleForTest {
+	return resultkit.CloseDeploysForTest(read, repo)
+}
+
 func NewCiRunForTest(f resultkit.CiRunFieldsForTest) *resultkit.CiRun {
 	return resultkit.NewCiRunForTest(f)
 }

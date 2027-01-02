@@ -25,10 +25,6 @@ var CarriesLegionForTest = CarriesLegion
 
 type ClaimAnswerForTest = ClaimAnswer
 
-func CloseDeploysForTest(read *CloseCheckRead, repo string) CloseDeploySampleForTest {
-	return CloseDeploySampleForTestForAPI(read.Comparisons.Deploys, repo)
-}
-
 // CloseReadOfDeploysForTest is a passing close check read that holds samples by repository, where a
 // sample that is not implicit names the program of each of its deploys.
 func CloseReadOfDeploysForTest(samples map[string]CloseDeploySampleForTest) *CloseCheckRead {
@@ -147,12 +143,6 @@ func QueuedRouteRosterNowForTest(v *QueuedRouteRoster) time.Time { return v.now 
 func QueuedRouteRosterSentForTest(v *QueuedRouteRoster) time.Time { return v.sent }
 
 func QueuedRouteRosterSetNowForTest(v *QueuedRouteRoster, now time.Time) { v.now = now }
-
-var ReadOutageItemForTest = ReadOutageItem
-
-var RecoveryHandleDecodeForTest = RecoveryHandle[StatusChangeRecovery].decode
-
-const RecoveryPointReadForTest = RecoveryPointRead
 
 func RecoveryRouteKeyedForTest(v *RecoveryRoute) *KeyedRoute { return &v.Keyed }
 

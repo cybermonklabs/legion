@@ -1,6 +1,6 @@
 //go:build !testhooks
 
-package core
+package recoverykit
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"

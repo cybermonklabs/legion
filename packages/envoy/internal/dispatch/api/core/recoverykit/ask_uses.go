@@ -1,8 +1,9 @@
-package core
+package recoverykit
 
 import (
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asks/compare"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -24,7 +25,7 @@ func ClaimAskBlock(tx pgx.Tx, facts asks.Facts) error {
 // repeat of the request. It names the ask's issue or document, so that the key takes its project.
 type AskRecovery struct {
 	AskID      string                    `json:"ask_id"`
-	Issue      *PointIssue               `json:"issue,omitempty"`
+	Issue      *wirekit.PointIssue       `json:"issue,omitempty"`
 	ArtifactID *string                   `json:"artifact_id,omitempty"`
 	Under      string                    `json:"under,omitempty"`
 	People     []string                  `json:"people,omitempty"`

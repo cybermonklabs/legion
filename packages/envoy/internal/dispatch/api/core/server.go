@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -386,19 +385,6 @@ type Server struct {
 	ServerSessionsState    `dispatch:"private"`
 }
 
-// detachedFrom is ctx for work a request hands to the server's background work (detached.Go),
-// which runs on past the request: the request's values without its cancellation
-// (context.WithoutCancel), and without its access-log line (accesslog.Detached), so the work's
-// statements and waits for a connection add nothing to the request's db_ms, db_calls and
-// db_wait_ms, whether they run before its line is written or after. None of that work notes a
-// caller or a search on the line (accesslog.Note, accesslog.NoteSearch), so the mask takes
-// nothing else from it. It is without the request's auth timer too (withoutAuthTime), so its access
-// reads add nothing to that request's time, and without the write check (store.WithoutBeforeWrite), so
-// the work goes on after the request's credential has ended.
-func DetachedFrom(ctx context.Context) context.Context {
-	return store.WithoutAttempt(WithoutAuthTime(accesslog.Detached(context.WithoutCancel(ctx))))
-}
-
 // GoDetached starts work that goes on after ctx's request, and ends the request's attempts (GoReserved). It
 // reports false, and runs nothing, once a stop began.
 func (s *Server) GoDetached(ctx context.Context, work func()) bool {
@@ -408,29 +394,6 @@ func (s *Server) GoDetached(ctx context.Context, work func()) bool {
 	}
 	GoReserved(ctx, worker, work)
 	return true
-}
-
-// GoReserved starts work on worker's place, and ends the attempts of ctx's request: work goes on after them,
-// so a further run would start it again.
-func GoReserved(ctx context.Context, worker *duty.Reservation, work func()) {
-	store.AttemptFrom(ctx).RecordDurable("work that outlives the request started")
-	worker.Go(work)
-}
-
-func OnContextEnd(ctx context.Context, callback func()) func() {
-	var running duty.Work
-	running.Begin(1)
-	stop := context.AfterFunc(ctx, func() {
-		defer running.Done()
-		callback()
-	})
-	return func() {
-		running.Stop()
-		if stop() {
-			running.Done()
-		}
-		running.Wait()
-	}
 }
 
 // GoReadWorker runs work on ReadWork, which a shutdown joins. No new attempt of ctx's request follows one
@@ -559,8 +522,6 @@ func (s *Server) SignInLogin(r *http.Request) (string, error) {
 	}
 	return s.Deps.Identity.Login(r)
 }
-
-var ErrShuttingDown = Errorf(apicode.ShuttingDown, "the server is shutting down")
 
 func (s *Server) OptionalActor(r *http.Request) (actor model.Actor, human bool, err error) {
 	if caller, ok := r.Context().Value(ResolvedCallerKey{}).(ResolvedCaller); ok {
@@ -1364,10 +1325,6 @@ func (s *Server) LockIssue(ctx context.Context, tx pgx.Tx, key string) (string, 
 	status, _, err := IssueStatus(ctx, key, LockedOwnerRead(tx))
 	return status, err
 }
-
-const (
-	TakenWhenClosed ClosedWrite = false
-)
 
 // namedVersionDiff is the diff a named version's event carries: from the version before it to it.
 // Either may be the version this transaction has just queued (ledger), which the table holds only

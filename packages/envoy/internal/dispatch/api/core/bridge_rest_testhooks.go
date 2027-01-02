@@ -3,7 +3,6 @@
 package core
 
 import (
-	pgx "github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -21,8 +20,6 @@ var InboxCountRowWaitsOnForTest = InboxCountRow.WaitsOn
 var LockDirectPostForTest = LockDirectPost
 
 var LockSpecTermsForTest = lockSpecTerms
-
-const MarksBesideTheInboxForTest = MarksBesideTheInbox
 
 func NewOpenApprovalRequestForTest(f OpenApprovalRequestFieldsForTest) *OpenApprovalRequest {
 	return &OpenApprovalRequest{author: f.Author, id: f.Id, waitingOn: f.WaitingOn}
@@ -54,8 +51,6 @@ func OpenApprovalRequestWaitingOnForTest(v *OpenApprovalRequest) string { return
 
 var ParseEventListOptionsForTest = ParseEventListOptions
 
-type PersonMarksLockForTest = personMarksLock
-
 var ReadJSONBodyForTest = ReadJSONBody
 
 var RouteRowPolicyForTest = RouteRow.policy
@@ -86,22 +81,5 @@ var UnreadDirectRepliesCTEForTest = UnreadDirectRepliesCTE("")
 
 var UnreadDirectRepliesCTEOfForTest = UnreadDirectRepliesCTE
 
-type WriteConflictHookForTest = WriteConflictHook
-
 // What the tests of rest alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
-
-var ErrSweepCutoffForTest = ErrSweepCutoff
-
-var OwnTimeErrorForTest = func(err error) error { return ownTimeError{err} }
-
-type SettlementTxFieldsForTest struct {
-	Tx     pgx.Tx
-	Cutoff SweepCutoff
-}
-
-const SweepCutOffLineForTest = sweepCutOffLine
-
-var SweepPassErrorForTest = SweepPassError
-
-var WithSweepCutoffForTest = WithSweepCutoff

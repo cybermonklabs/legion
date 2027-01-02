@@ -857,7 +857,7 @@ export const UPLOAD_RECOVERY_GLUE = {
       source: "dispatch-blocks-api-kits-with-upload-recovery.go",
       declares: {
         UploadArtifactFor:
-          /^func \(\w+ \*Server\) UploadArtifactFor\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ (?:core|sightkit)\.ArtifactTarget, \w+ core\.RecoveryHandle\[(?:core|wirekit)\.UploadRecovery\]\)/,
+          /^func \(\w+ \*Server\) UploadArtifactFor\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ (?:core|sightkit)\.ArtifactTarget, \w+ (?:core|recoverykit)\.RecoveryHandle\[(?:core|wirekit)\.UploadRecovery\]\)/,
       },
     },
     kitsWithoutRecovery: {

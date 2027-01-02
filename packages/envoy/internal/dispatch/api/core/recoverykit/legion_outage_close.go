@@ -1,4 +1,4 @@
-package core
+package recoverykit
 
 import (
 	"context"
@@ -6,14 +6,15 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type OutageEndWrite struct {
-	Project  string                         `json:"-" dispatch:"private"`
-	Issue    string                         `json:"-" dispatch:"private"`
-	Input    LegionOutageInput              `json:"-" dispatch:"private"`
-	Recovery RecoveryHandle[OutageRecovery] `json:"-" dispatch:"private"`
+	Project  string                                 `json:"-" dispatch:"private"`
+	Issue    string                                 `json:"-" dispatch:"private"`
+	Input    LegionOutageInput                      `json:"-" dispatch:"private"`
+	Recovery RecoveryHandle[wirekit.OutageRecovery] `json:"-" dispatch:"private"`
 }
 
 func (o *OutageEndWrite) Prepare(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
@@ -28,12 +29,12 @@ func (o *OutageEndWrite) Prepare(ctx context.Context, tx pgx.Tx, issue string) (
 	if err != nil || !seen {
 		return false, err
 	}
-	answer := LegionOutageRecord{Project: o.Project, Item: o.Input.Item, Issue: issue, Ended: true}
-	return true, o.Recovery.Bind(ctx, tx, OutageRecovery{Answer: answer})
+	answer := wirekit.LegionOutageRecord{Project: o.Project, Item: o.Input.Item, Issue: issue, Ended: true}
+	return true, o.Recovery.Bind(ctx, tx, wirekit.OutageRecovery{Answer: answer})
 }
 
 func (o *OutageEndWrite) Queue(ctx context.Context, b *store.WriteBatch) error {
 	b.Queue("end outage item", `update core_outage_items set ended = true, closed_at = coalesce(closed_at, now()) where project = $1 and item = $2`, o.Project, o.Input.Item)
 	QueueOutageEffect(b, o.Project, o.Input)
-	return o.Recovery.Queue(ctx, b, OutageRecovery{Answer: LegionOutageRecord{Project: o.Project, Item: o.Input.Item, Issue: o.Issue, Ended: true}})
+	return o.Recovery.Queue(ctx, b, wirekit.OutageRecovery{Answer: wirekit.LegionOutageRecord{Project: o.Project, Item: o.Input.Item, Issue: o.Issue, Ended: true}})
 }

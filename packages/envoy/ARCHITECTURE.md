@@ -799,6 +799,7 @@ The six share one module, which pins their dependency versions, and one image; t
   `core/answerkit` holds the texts of refusals that several subjects answer, and how a body of JSON is read and written; it needs no `Server`.
   `core/callerkit` holds what a caller's credential proves, what it may do, and the refusal where it may not; it needs no `Server`.
   `core/resultkit` holds how the results of a check are merged, compared and hidden, and what the close of an issue asks of them; it needs no `Server`.
+  `core/recoverykit` holds how a write that stopped halfway is ended or tried again, and the sweeps of maintenance; it needs no `Server`.
   `core/requestkit` holds the steps around every handler that no other code of core calls, such as the keys that make a repeated write safe.
   Each package declares a `Server` that embeds the one of core, and a caller that holds only the one of core calls a method as `searchkit.Of(s.Server).RunKeywordSearch(...)`.
   Such a package imports only what stands before it in `checks/subject-order/depguard.yml`.
