@@ -271,3 +271,37 @@ func TestStageClientReturnsATypedStaleStackRefusal(t *testing.T) {
 		})
 	}
 }
+
+// The client refuses a staging answer whose staging commit, tree or commits are not whole object
+// ids, as the worker refuses such a request, and gives none of it to its caller.
+func TestStageClientRefusesAnAnswerWhoseIDsAreNotWhole(t *testing.T) {
+	t.Parallel()
+	whole, tree := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	for _, tc := range []struct {
+		name, body string
+		refused    bool
+	}{
+		{"whole ids", fmt.Sprintf(`{"sha":%q,"tree":%q,"commits":[%q]}`, whole, tree, whole), false},
+		{"no member merged", `{"commits":[],"conflicts":[{"number":1,"files":["a.go"],"file_count":1}]}`, false},
+		{"a staging commit that is not whole", fmt.Sprintf(`{"sha":"bogus","tree":%q,"commits":["bogus"]}`, tree), true},
+		{"a tree that is not whole", fmt.Sprintf(`{"sha":%q,"tree":"tree","commits":[%q]}`, whole, whole), true},
+		{"a commit that is not whole", fmt.Sprintf(`{"sha":%q,"tree":%q,"commits":["sha",%q]}`, whole, tree, whole), true},
+		{"a short commit", fmt.Sprintf(`{"sha":%q,"tree":%q,"commits":[%q]}`, whole[:12], tree, whole[:12]), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprint(w, tc.body)
+			}))
+			defer server.Close()
+			answer, err := conflicts.NewClient(server.URL, server.Client()).Stage(t.Context(), conflicts.StageRequest{})
+			if refused := err != nil; refused != tc.refused {
+				t.Fatalf("Stage = %+v, %v; want refused %t", answer, err, tc.refused)
+			}
+			if tc.refused && (answer.SHA != "" || answer.Tree != "" || len(answer.Commits) != 0) {
+				t.Fatalf("the refused answer gave %+v; want none of it", answer)
+			}
+		})
+	}
+}

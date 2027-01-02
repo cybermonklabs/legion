@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 // ClientTimeout bounds one call of a Client that NewClient makes with no HTTP client of its own:
@@ -176,10 +178,33 @@ func (c *Client) ForwardMerges(ctx context.Context, req ForwardMergeRequest) (Fo
 	return res, errors.Join(errs...)
 }
 
+// Stage asks the worker to build, or to push, the staging of req. It refuses an answer whose staging
+// commit, tree or commits are not whole object ids (commitid.Words), as the worker refuses such a
+// request, so the caller records nothing of it.
 func (c *Client) Stage(ctx context.Context, req StageRequest) (StageAnswer, error) {
 	var res StageAnswer
-	err := c.post(ctx, "/v1/staging", req, &res)
-	return res, err
+	if err := c.post(ctx, "/v1/staging", req, &res); err != nil {
+		return res, err
+	}
+	if err := stageAnswerIDs(res); err != nil {
+		return StageAnswer{}, err
+	}
+	return res, nil
+}
+
+func stageAnswerIDs(res StageAnswer) error {
+	if res.SHA != "" && !commitid.Valid(res.SHA) {
+		return fmt.Errorf("the conflict worker answered a staging commit that is not a whole commit id (%s)", commitid.Words)
+	}
+	if res.Tree != "" && !commitid.Valid(res.Tree) {
+		return fmt.Errorf("the conflict worker answered a staging tree that is not a whole object id (%s)", commitid.Words)
+	}
+	for i, commit := range res.Commits {
+		if !commitid.Valid(commit) {
+			return fmt.Errorf("the conflict worker answered commits[%d], which is not a whole commit id (%s)", i, commitid.Words)
+		}
+	}
+	return nil
 }
 
 func (c *Client) DeleteStagingRefs(ctx context.Context, req DeleteRefsRequest) error {

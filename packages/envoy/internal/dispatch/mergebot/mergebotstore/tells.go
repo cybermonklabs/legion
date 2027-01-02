@@ -15,10 +15,16 @@ import (
 // LockTellTx takes the lock of the notice of left on its pull request
 // (advisorystore.LockMergeBotTell) until tx ends, so that one tell of the notice at a time reads
 // its receipt, posts and records it. The notice of an unknown or stalled staging holds no
-// departure row, and its key names it all the same. Take it in BeginInTurn's opening.
-func LockTellTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) error {
-	take := advisorystore.LockMergeBotTell(left.Repo, left.Staging.String(), left.Number, left.Head)
-	lock := store.AdvisoryLock{Key: `hashtextextended('merge-bot-tell:' || $1, 0)`, Arg: fmt.Sprintf("%s:%s:%d:%s", left.Repo, left.Staging, left.Number, left.Head)}
+// departure row, and its key names it all the same. A fork's notice (fork) is keyed by its pull
+// request and head alone: each group and staging that records the fork at that head shares its one
+// comment (ForkToldTx), so their tells wait for each other. Take it in BeginInTurn's opening.
+func LockTellTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft, fork bool) error {
+	scope := left.Staging.String()
+	if fork {
+		scope = "fork"
+	}
+	take := advisorystore.LockMergeBotTell(left.Repo, scope, left.Number, left.Head)
+	lock := store.AdvisoryLock{Key: `hashtextextended('merge-bot-tell:' || $1, 0)`, Arg: fmt.Sprintf("%s:%s:%d:%s", left.Repo, scope, left.Number, left.Head)}
 	return store.LockRegistered(ctx, tx, lock, take, advisorystore.Exclusive)
 }
 
@@ -36,11 +42,16 @@ func StagedMembersTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) 
 	return membersOf(rows), nil
 }
 
+// InsertTellTx records the receipt of the notice of left, with the comment that told it, and reports
+// whether it wrote one. A receipt that holds no comment, which a teller of the release before writes
+// without the tell's lock, takes the comment where one is given, so a comment posted while that
+// receipt landed stays linked.
 func InsertTellTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft, commentID string) (bool, error) {
 	tag, err := tx.Exec(ctx, `
 		insert into merge_bot_tells (repo, number, head, staging, comment_id)
 		values ($1, $2, $3, $4, nullif($5, ''))
-		on conflict (repo, number, head, staging) do nothing`,
+		on conflict (repo, number, head, staging) do update set comment_id = excluded.comment_id
+		where merge_bot_tells.comment_id is null and excluded.comment_id is not null`,
 		left.Repo, left.Number, left.Head, left.Staging, commentID)
 	return tag.RowsAffected() == 1, err
 }

@@ -467,7 +467,9 @@ last of its commits, or a staging commit where no member merged) is refused: the
 records nothing from it, and asks the worker again at its next step, so a staging whose answers
 stay wrong ends `stalled` at the 30-minute stall limit. An answer that names no
 conflict is held to the same form: its staging commit is the last of its commits, and it gives a
-tree. A worker of the release before stops at
+tree. The bot's client of the worker refuses an answer whose staging commit, tree or commits are
+not whole object ids, as the worker refuses such a request, and the bot asks again at its next step.
+A worker of the release before stops at
 the first member that does not merge and answers the commits of the members before it and no
 staging commit; the bot checks that answer the same way (the member it names is a member, and the
 count of commits is the count of the members before it), then ends the staging `conflict` with that
@@ -973,7 +975,10 @@ found by its line and not posted twice. One tell of a notice runs at a time: it 
 registry's lock of the notice (`merge-bot-tell`, keyed by the repository, the staging, the pull
 request and its head) from its read of the notice's receipt until it records it, so a tell on
 another replica waits, then finds the receipt and posts nothing. The key also stands for the notice
-of an unknown or stalled staging, which no departure row holds. The comment goes to every reader
+of an unknown or stalled staging, which no departure row holds. A fork's notice is keyed by its pull
+request and head alone, since the group and the stagings that record the fork at that head share one
+comment: a tell of one of them waits for a tell of another, then finds its comment.
+The comment goes to every reader
 of the repository, so it shows of a departure only what the staging route shows of it to a reader
 who sees no project: its reason, its run and its test. It never shows the failure's log line or the
 cause of an unknown or stalled staging, which the route does not show, and gives the count of
@@ -985,7 +990,8 @@ failed test, a conflict or a layer below, where the staging staged a pull reques
 not see. A fork's notice keeps the fact that its branch is in a fork, which GitHub shows to
 everyone. While replicas of the release before still run, one of them that
 tells a departure with no issue records it as told and posts nothing, as that release does, and
-no replica tells it again. A tell of this release holds no departure or staging row while it
+no replica tells it again. Where that record lands while a tell of this release posts, the tell
+puts its comment's link in it. A tell of this release holds no departure or staging row while it
 posts, so it never waits in a cycle with a tell of the release before, which writes its receipt
 and then the departure. An
 `unknown`, `stalled` or cancellation result reports its real reason, without inventing a failing

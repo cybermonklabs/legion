@@ -383,30 +383,41 @@ func (f *racingPullRequestComments) ListPullRequestComments(ctx context.Context,
 // Two tellers, as on two replicas, that tell the same notice at once post one comment: each holds
 // the notice's lock from its read of the notice's receipt to its record of it, so the second reads
 // the first's receipt and posts nothing. The notice of an unknown staging has no departure row, and
-// its lock holds all the same. Each list reads the comments, then waits up to five seconds for the
-// other teller's list, so tellers that did not wait for each other would both read no comment and
-// both post.
+// its lock holds all the same. A fork head's notices in a staging and in a group are two notices
+// that share one comment, and one lock, so the second tell finds the first's comment and posts
+// nothing. Each list reads the comments, then waits up to five seconds for the other teller's list,
+// so tellers that did not wait for each other would both read no comment and both post.
 func TestMergeBotTellPostsOneCommentWhenTwoTellersTellAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		unknown bool
-	}{{"a departure", false}, {"an unknown staging's notice", true}} {
+		name          string
+		unknown, fork bool
+	}{{"a departure", false, false}, {"an unknown staging's notice", true, false}, {"a fork head's notices in a staging and a group", false, true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			teller, database, left := newIssuelessTellerCase(t, nil)
+			var leave func(*mergebot.StagingLeft)
+			if tc.fork {
+				leave = func(l *mergebot.StagingLeft) {
+					l.Reason, l.Test, l.Run = mergebot.LeftNotReady, mergebot.LeftFromFork, 0
+				}
+			}
+			teller, database, left := newIssuelessTellerCase(t, leave)
 			if tc.unknown {
 				left = asUnknownStagingsNotice(t, database, left)
+			}
+			notices := []mergebot.StagingLeft{left, left}
+			if tc.fork {
+				notices[1] = groupForkNotice(t, database, left)
 			}
 			comments := &racingPullRequestComments{pullRequestComments: newPullRequestComments(), both: make(chan struct{})}
 			teller.WithPullRequestComments(comments)
 			var wg sync.WaitGroup
-			results := make([]error, 2)
+			results := make([]error, len(notices))
 			for i := range results {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
-					_, results[i] = teller.Tell(t.Context(), left)
+					_, results[i] = teller.Tell(t.Context(), notices[i])
 				}()
 			}
 			wg.Wait()
@@ -417,10 +428,71 @@ func TestMergeBotTellPostsOneCommentWhenTwoTellersTellAtOnce(t *testing.T) {
 			if len(posted) != 1 {
 				t.Fatalf("comments on #%d = %+v; want one from the two tells", left.Number, posted)
 			}
-			if comment, recorded := recordedTell(t, database, left); !recorded || comment != posted[0].HTMLURL {
-				t.Fatalf("the tells recorded %t with the comment %q; want %q", recorded, comment, posted[0].HTMLURL)
+			distinct := notices[:1]
+			if tc.fork {
+				distinct = notices
+			}
+			var linked []string
+			for _, notice := range distinct {
+				comment, recorded := recordedTell(t, database, notice)
+				if !recorded || comment != "" && comment != posted[0].HTMLURL {
+					t.Fatalf("the tell of the notice in %s recorded %t with the comment %q; want it recorded with %q or none", notice.Staging, recorded, comment, posted[0].HTMLURL)
+				}
+				if comment != "" {
+					linked = append(linked, notice.Staging.String())
+				}
+			}
+			if len(linked) != 1 {
+				t.Fatalf("receipts that link the comment = %v; want one", linked)
 			}
 		})
+	}
+}
+
+func groupForkNotice(t *testing.T, database *store.Store, left mergebot.StagingLeft) mergebot.StagingLeft {
+	t.Helper()
+	group := left
+	group.Staging, group.Reason, group.Test = uuid.Must(uuid.NewV7()), mergebot.LeftFromFork, ""
+	if _, err := database.Pool.Exec(t.Context(), `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,named_pull_requests)
+		values ($1,$2,$3,$4,'',$5,0,'','{}')`, group.Repo, group.Staging, group.Number, group.Head, group.Reason); err != nil {
+		t.Fatal(err)
+	}
+	return group
+}
+
+type listingHookPullRequestComments struct {
+	*pullRequestComments
+	onList func()
+}
+
+func (f *listingHookPullRequestComments) ListPullRequestComments(ctx context.Context, repo string, number int) ([]githubapp.IssueComment, error) {
+	listed, err := f.pullRequestComments.ListPullRequestComments(ctx, repo, number)
+	f.onList()
+	return listed, err
+}
+
+// A teller of the release before writes a notice's receipt with no comment, and takes no lock. Where
+// that receipt lands after this tell read none, the tell posts its comment all the same, and its
+// record puts the comment's link in that receipt, so the comment stays linked.
+func TestMergeBotTellLinksItsCommentInAReceiptThatTheReleaseBeforeWroteMeanwhile(t *testing.T) {
+	t.Parallel()
+	teller, database, left := newIssuelessTellerCase(t, nil)
+	comments := &listingHookPullRequestComments{pullRequestComments: newPullRequestComments(), onList: func() {
+		if _, err := database.Pool.Exec(context.Background(), `insert into merge_bot_tells(repo,number,head,staging) values ($1,$2,$3,$4) on conflict do nothing`,
+			left.Repo, left.Number, left.Head, left.Staging); err != nil {
+			t.Error(err)
+		}
+	}}
+	teller.WithPullRequestComments(comments)
+	if told, err := teller.Tell(t.Context(), left); !told || err != nil {
+		t.Fatalf("Tell = %t %v; want it told", told, err)
+	}
+	posted := comments.on(left.Repo, left.Number)
+	if len(posted) != 1 {
+		t.Fatalf("comments on #%d = %+v; want one", left.Number, posted)
+	}
+	if comment, recorded := recordedTell(t, database, left); !recorded || comment != posted[0].HTMLURL {
+		t.Fatalf("the receipt recorded %t with the comment %q; want %q", recorded, comment, posted[0].HTMLURL)
 	}
 }
 

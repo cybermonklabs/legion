@@ -512,7 +512,7 @@ var (
 	}
 	MergeBotTell = Row{
 		Name: "merge-bot-tell", Key: single(extendedHash("merge-bot-tell:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "One notice of a merge bot departure on its pull request: a tell's read of the notice's receipt, its post of the comment on GitHub and its write of the receipt, so that two tells of one notice post one comment. The key names the repository, the staging, the pull request and its head, so it also stands for the notice of an unknown or stalled staging, which no departure row holds.",
+		Guards:        "One notice of a merge bot departure on its pull request: a tell's read of the notice's receipt, its post of the comment on GitHub and its write of the receipt, so that two tells of one notice post one comment. The key names the repository, the staging, the pull request and its head, so it also stands for the notice of an unknown or stalled staging, which no departure row holds. A fork's notice names `fork` in place of the staging, so the notices of one fork head in its groups and stagings, which share one comment, take one lock.",
 		ChanceMeeting: chance64,
 		KeyCapturedAt: "9d2b7fdd",
 		Statements:    []Statement{{Exclusive, Transaction, mergeBotTellSQL}},

@@ -442,9 +442,10 @@ func LockMergeBotStagingStart(repo string) Take {
 }
 
 // LockMergeBotTell takes the lock of the notice that the pull request number of repo left merge bot
-// staging staging at head.
-func LockMergeBotTell(repo, staging string, number int, head string) Take {
-	return TakeOf(&MergeBotTell, Exclusive, Transaction, repo+":"+staging+":"+strconv.Itoa(number)+":"+head)
+// staging scope at head. scope is the staging's id, or fork for a fork's notice, which each group and
+// staging that records it at head shares.
+func LockMergeBotTell(repo, scope string, number int, head string) Take {
+	return TakeOf(&MergeBotTell, Exclusive, Transaction, repo+":"+scope+":"+strconv.Itoa(number)+":"+head)
 }
 
 // LockCILaneControls takes the lock of the CI lane's controls.
