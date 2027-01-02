@@ -1,10 +1,40 @@
 # Scripts for the browser checks of INFRA-10588, pull request 22999
 
+## c-changes: the series of ten runs (start here)
+
+From any pod or box that has `$LEGION_REMOTE_TEST`, with both commits on GitHub:
+
+    bash check-scripts/cluster/start.sh 0e43270af32015517739ec71e0cb3c96ff0be027 81aa4dd5281e09240996ae6fd333bf1e41cf1664 "$TMPDIR/series.log" "1 series" "2 series" "3 series" "4 series" "5 series"
+
+It builds both pages, fills one database, and runs the old page and the new one in turn, five times each, on one machine (`build-timing-c4d`, 6 CPUs, and 2 for PostgreSQL). The Job may take four hours (`DEADLINE=<seconds>` changes that). Do not repeat it to get a pass.
+
+The result is at the end of the log: one line for each run, one `PASS` or `FAIL` for each rule, and `RESULT:`. After each pair of runs the log holds the result so far. Each run's JSON and log are stored when that run ends (the `rt-store` lines of the log name the address), so a Job that is cut off keeps them, and all of them again as `artifacts.tar.gz` at the end. `python3 -I check-scripts/cluster/proof/series.py <directory>` computes the result again from those files.
+
+What one run does, on a fresh copy of the data:
+
+1. One change a second for 300 seconds in the project's table: title, rank, status, parent, priority and close, in turn.
+2. A priority for an issue whose children have children of their own. Printed; it decides nothing.
+3. The end of the agent that holds an issue. The page asks for the agents every 15 s, so run 1 to 5 end it 1.5, 4.5, 7.5, 10.5 and 13.5 s after such a request, the same on both pages. Two times: when the agent's name goes, and when "not running" comes ("not within 90 s" counts as 90 s).
+4. Sixty new titles at once. The times are of the rows on the screen, about ten; all rows are compared with a fresh load after.
+5. Three rounds of the last ten changes. Each round starts two minutes after the last whole read, on both pages alike, so that the budget of background reads is full again: one uncounted title change, the whole read, and then ten changes, one a second. After each round the table is compared with a fresh load, before the next whole read. The run's line says how many of the 30 background starts the page had left before that whole read and after it. Before it, both pages should have 30. After it the new page has about ten fewer, because its whole read is ten pages.
+
+"All changes" in the rules is the 300 of step 1 and the thirty of step 5. A change that is not shown within 30 s counts as 30 s; on the new page it also fails the check. Two lines decide nothing but may say `TELL THE ARCHITECT`: an uncounted change on the new page that waits longer than the limit for the longest change, and a mean of the last ten alone that is more than 1 s slower on the new page.
+
+Why the last ten come three times: all background reads of a browser share one queue, 30 starts at once and then one each 750 ms. A change that comes just after the read of changed rows has started waits for the whole queue, up to about 12 s, on both pages. With few rounds the longest wait would be decided by luck.
+
+`"3 trial"` in place of the series is the same run with 20 seconds instead of 300. `"3 lasts"` is step 5 alone, with two rounds.
+
 Not for `main`. The scripts expect to lie in `$TMPDIR/impl10588.n5Bp`, and that directory is written into them:
 
     mkdir -p $TMPDIR/impl10588.n5Bp && cp -r check-scripts/* $TMPDIR/impl10588.n5Bp/
 
 `S` below is that directory. Start one `chromium --headless --no-sandbox --dump-dom about:blank` first: the first start of Chromium in a pod fails under Playwright.
+
+## c-picker and c-races on the cluster, with their controls
+
+    bash check-scripts/cluster/start.sh <new full sha> <old full sha> <log file> "1 full before after search closed" "1 races after races"
+
+After the round and the case come the builds, `before after` where none is named. Three builds are broken on purpose (`cluster/proof/mutate.py`): `search` is a picker that does not send the typed text, `closed` calls a chosen issue closed when it is not among the loaded ones, and `races` takes a list without comparing its total and lets the board say that it is empty. Each must fail its case. There is no `races` on the old page, which has none of these requests.
 
 ## Stacks
 
@@ -20,17 +50,16 @@ These stacks run inside the pod of the issue and end with it: none of them is a 
 - c-lists: `PROOF_DOC=/projects/LEAN/documents/lists node lists.ts <before> <after> <out.json> 5`, read with `show.py`. Run it before the checks below, which change data.
 - c-picker: `node picker.ts <base> <fake Envoy port> <out.json> full`. Ran at the head.
 - c-races: `node races.ts <base> <database url> <out.json> both`. Each half ran once at the head.
-- c-changes: `node changes.ts <base> <fake Envoy port> <out.json> 120 stream,family,priority,agent,sixty,last`. `agent` measures finding 12. It has never run to its end, so expect to repair it.
-- Controls: `controls.sh` builds both at the head of `control10588`. Start them with `up.sh control1 <database>`. They have not been run against a check.
+- c-changes: use the series above. `changes.ts` in this directory is an older one for a stack in the pod.
 
 ## Times on a machine of the build cluster (`cluster/`)
 
-`cluster/start.sh <new full sha> <old full sha> <log file> "<round> <case>" …` builds both versions, fills one database and runs each case on the old and the new build in turn, all on one machine (`build-timing-c4d`, 6 CPUs, and 2 for PostgreSQL). Both commits must be on GitHub. Start it from a pod or box that has `$LEGION_REMOTE_TEST`. The log ends with a summary, and names the address of `artifacts.tar.gz`, which holds `<case>-<before|after>-<round>.json`. `tails.py <directory>` reads those: percentiles, slow changes, and the same change on both builds.
+`cluster/start.sh <new full sha> <old full sha> <log file> "<round> <case>" …` builds both versions, fills one database and runs each case on the old and the new build in turn, all on one machine (`build-timing-c4d`, 6 CPUs, and 2 for PostgreSQL). Both commits must be on GitHub. Start it from a pod or box that has `$LEGION_REMOTE_TEST`. The log ends with a summary, and names the address of `artifacts.tar.gz`, which holds `<case>-<before|after>-<round>.json`. Each file is also stored when its run ends. `tails.py <directory>` reads those: percentiles, slow changes, and the same change on both builds.
 
 Cases (`cluster/proof/run.sh`):
 
 - `changes`: one change a second for 120 seconds in a project's table, six kinds in turn. `long`: the same for 300 seconds.
-- `list`: 90 new titles, one a second, in a priority's list of 5,000 issues. Ninety, because the first background whole read starts about a minute after the page opened. For 20 titles, change `90` to `20` in `run.sh`; such a run ends before that whole read.
+- `list`: 90 new titles, one a second, in a priority's list of 5,000 issues. Ninety, because the first background whole read starts about a minute after the page opened. `list20`: 20 titles, which end before that whole read.
 - `agent`: the time until a list shows that an agent ended, 12 samples. `picker`, `single`, `rest`: see the files.
 
 Any other list: set `PROOF_LIST` to its address and `PROOF_KINDS` to the kinds of change, such as `PROOF_KINDS=title`, before `node changes.ts <base> <fake Envoy port> <out.json> <seconds> stream`.

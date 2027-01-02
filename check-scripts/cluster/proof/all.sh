@@ -17,10 +17,19 @@ kill $pid 2>/dev/null || true; wait $pid 2>/dev/null || true
 psql "$seed" -qf fill.sql > out/fill.log; psql "$seed" -qf spread.sql >> out/fill.log; bun extras.ts $base >> out/seed.log 2>&1; bash stack.sh down
 say "seeded: $(psql "$seed" -Atc "select string_agg(k, ', ') from (select project_key || ' ' || count(*) filter (where status <> 'done') || ' open ' || count(*) filter (where status = 'done') || ' done' as k from issues where project_key in ('CORE','LEAN','ROCQ') group by project_key order by 1) x")"
 
-while read -r round kind; do for b in before after; do bash run.sh $round $b $kind < /dev/null || say "no stack for $b $kind"; done; done <<<"${CASES:-1 changes
+for c in search closed races; do
+  awk -v c=$c '{ for (i = 3; i <= NF; i++) if ($i == c) found = 1 } END { exit !found }' <<<"${CASES:-}" || continue
+  python3 -I mutate.py $LEGION_TREE $c
+  cp -r $LEGION_TREE/packages/dispatch/web/dist $P/dist-head
+  (cd $LEGION_TREE/packages/dispatch && bun run build:web > $P/out/web-$c.log 2>&1) || { tail -20 $P/out/web-$c.log; exit 1; }
+  cp -r $LEGION_TREE/packages/dispatch/web/dist $P/dist-$c; rm -rf $LEGION_TREE/packages/dispatch/web/dist; mv $P/dist-head $LEGION_TREE/packages/dispatch/web/dist
+  git -C $LEGION_TREE checkout -q -- .; say "control $c web"
+done
+
+while read -r round kind builds; do for b in ${builds:-before after}; do bash run.sh $round $b $kind < /dev/null || say "no stack for $b $kind"; done; case $kind in series|trial|lasts) python3 -I series.py out $kind || true ;; esac; done <<<"${CASES:-1 changes
 2 changes
 1 rest
 1 agent
 1 long
 1 picker}"
-say summary; python3 -I summary.py out/changes-*.json out/long-*.json out/list-*.json || true
+say summary; python3 -I summary.py out/changes-*.json out/long-*.json out/list-*.json out/list20-*.json || true

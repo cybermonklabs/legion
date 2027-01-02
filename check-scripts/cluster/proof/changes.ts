@@ -99,11 +99,16 @@ const result: any = {};
 const save = () => writeFileSync(out!, JSON.stringify(result, null, 1));
 const path = process.env.PROOF_LIST ?? `/projects/CORE/issues?size=${all}`;
 const { page, asked } = await watched(path);
-type Mark = { kind: string; key: string; ms: number; at: number };
+type Mark = { kind: string; key: string; ms: number; at: number; part: string };
+let part = "stream";
+const failures: string[] = [];
+const attempt = (name: string, run: () => Promise<void>) => run().catch((error) => { failures.push(`${name}: ${String(error).slice(0, 300)}`); result.failures = failures; save(); });
 const measured: Mark[] = [];
 const pending: Promise<void>[] = [];
-const note = (kind: string, key: string, sent: number, shown: Promise<unknown>) =>
-  pending.push(shown.then(() => void measured.push({ kind, key, ms: Date.now() - sent, at: sent }), () => void measured.push({ kind, key, ms: -1, at: sent })));
+const note = (kind: string, key: string, sent: number, shown: Promise<unknown>) => {
+  const of = part;
+  pending.push(shown.then(() => void measured.push({ kind, key, ms: Date.now() - sent, at: sent, part: of }), () => void measured.push({ kind, key, ms: -1, at: sent, part: of })));
+};
 const numbers = (marks: Mark[]) => {
   const shown = marks.filter(({ ms }) => ms >= 0).map(({ ms }) => ms).sort((a, b) => a - b);
   return { changes: marks.length, missed: marks.filter(({ ms }) => ms < 0), medianMs: median(shown), p90: shown[Math.floor(shown.length * 0.9)], maxMs: shown.at(-1) };
@@ -166,7 +171,7 @@ if (parts.has("stream")) {
   save();
   console.log("stream", JSON.stringify({ ...result.stream, marks: undefined, requests: undefined, byKind: Object.fromEntries(kinds.map((kind) => [kind, result.stream.byKind[kind].medianMs])) }));
 }
-if (parts.has("family") || parts.has("priority")) {
+if (parts.has("family") || parts.has("priority")) await attempt("family", async () => {
   const name = `family${Date.now() % 100000}`;
   const made: string[] = [];
   for (const place of ["top", "middle", "low"]) made.push((await call("POST", "/api/v1/issues", { project: "CORE", title: `${name} ${place}`, force: true, ...(made.length ? { parent: made.at(-1) } : {}) })).key);
@@ -184,20 +189,27 @@ if (parts.has("family") || parts.has("priority")) {
   };
   await shown("family: priority 0 on the top issue", `/projects/CORE/issues?q=${name}`, () => patch(made[0]!, { priority: 0 }), has);
   await shown("family: joins the priority's page", `/priorities/verify?w.q=${name}`, () => patch(made[0]!, { advances: ["verify"] }), ({key}: any) => document.querySelector('[data-issue-row="' + key + '"]') !== null);
-}
-if (parts.has("agent")) {
+});
+if (parts.has("agent")) await attempt("agent", async () => {
   const row = (await visible(page))[2]!;
   await call("POST", `/api/v1/issues/${row.key}/claim`, { actor: { kind: "session", id: session } }, { Authorization: "Bearer e2e-token" });
-  await pause(4_000);
+  await until(page, has, { key: row.key, text: "Planner" }, 60_000);
+  await page.waitForRequest((request: any) => /\/api\/v\d\/agents(\/states)?(\?|$)/.test(request.url().replace(base!, "")), { timeout: 60_000 });
+  const afterPollMs = ((Number(process.env.PROOF_ROUND ?? "3") - 0.5) / 5) * 15_000;
+  await pause(afterPollMs);
   const held = await rowText(page, row.key);
   const sent = Date.now();
   await fixture(`/__fixture/sessions/${session}`, "PATCH", { live: false });
-  const ms = await until(page, ({key, text}: any) => { const row = document.querySelector('[data-issue-row="' + key + '"]'); return row !== null && row.textContent !== text; }, { key: row.key, text: held }, 120_000).then(() => Date.now() - sent, () => -1);
-  result.agent = { key: row.key, free: row.text, held, ended: await rowText(page, row.key), ms };
+  const since = (test: (argument: any) => boolean) => until(page, test, { key: row.key }, 90_000).then(() => Date.now() - sent, () => -1);
+  const [nameMs, notRunningMs] = await Promise.all([
+    since(({ key }: any) => { const row = document.querySelector('[data-issue-row="' + key + '"]'); return row !== null && !row.textContent!.includes("Planner"); }),
+    since(({ key }: any) => /not running/.test(document.querySelector('[data-issue-row="' + key + '"]')?.textContent ?? "")),
+  ]);
+  result.agent = { key: row.key, afterPollMs, held: held?.slice(-90), ended: (await rowText(page, row.key))?.slice(-90), nameMs, notRunningMs };
   save();
   console.log("agent", JSON.stringify(result.agent));
-}
-if (parts.has("sixty")) {
+});
+if (parts.has("sixty")) await attempt("sixty", async () => {
   const rows = (await page.evaluate(() => [...document.querySelectorAll<HTMLElement>("[data-issue-row]")].map((row) => row.dataset.issueRow!))) as string[];
   const keys = [...new Set([...rows, ...(await walk(page)).map(([key]) => key)])].slice(0, 60);
   await pause(1_000);
@@ -210,25 +222,67 @@ if (parts.has("sixty")) {
   result.sixty = { wrote, visible: times, compared: await compared(page, path) };
   save();
   console.log("sixty", JSON.stringify({ ...result.sixty, visible: { n: times.length, max: Math.max(...times), missed: times.filter((ms) => ms < 0).length } }));
-}
+});
+const budgetLeft = () => page.evaluate(() => new Promise<number | null>((done) => {
+  const opening = indexedDB.open("dispatch-background-reads");
+  opening.onerror = () => done(null);
+  opening.onsuccess = () => {
+    const database = opening.result;
+    try {
+      const asking = database.transaction("starts").objectStore("starts").get("left");
+      asking.onerror = () => { database.close(); done(null); };
+      asking.onsuccess = () => { database.close(); const kept = asking.result; done(kept === undefined ? 30 : Math.round(10 * Math.min(30, Math.max(0, kept.left) + (Date.now() - kept.at) / 750)) / 10); };
+    } catch { database.close(); done(null); }
+  };
+}));
 if (parts.has("last")) {
-  const before = asked.filter(({ whole }) => whole).length;
-  const began = Date.now();
-  while (asked.filter(({ whole }) => whole).length === before && Date.now() - began < 75_000) { await one(0).catch(() => undefined); await pause(1_000); }
-  await pause(2_500);
-  const wholeAt = asked.filter(({ whole }) => whole).at(-1)?.at;
-  measured.length = 0;
-  pending.length = 0;
-  const errors: string[] = [];
-  for (let index = 0; index < 10; index += 1) { await one(index).catch((error) => errors.push(String(error).slice(0, 200))); await pause(300); }
-  await Promise.all(pending);
-  await pause(2_000);
-  const at = Date.now();
-  const answer = await compared(page, path);
-  const again = asked.filter(({ whole, at: when }) => whole && when > wholeAt! + 3_000 && when < Date.now()).length;
-  result.last = { ...numbers(measured), errors, wholeReadsBetween: again, comparedMsAfterWhole: at - wholeAt!, compared: answer, marks: measured.map((mark) => ({ ...mark, at: mark.at - wholeAt! })), requests: everything.filter(({ at: when }) => when >= wholeAt! - 15_000).map(({ at: when, path }) => `${when - wholeAt!} ${path}`) };
-  save();
-  console.log("last", JSON.stringify({ ...result.last, requests: undefined }));
+  const cycleMs = 120_000;
+  const lastWhole = () => asked.filter(({ whole }) => whole).at(-1)?.at ?? 0;
+  const untilMoment = async (at: number) => { if (Date.now() < at) await pause(at - Date.now()); };
+  const wholeSince = async (since: number) => {
+    const began = Date.now();
+    while (lastWhole() < since && Date.now() - began < 75_000) { await one(0).catch(() => undefined); await pause(1_500); }
+    if (lastWhole() < since) throw new Error("no whole read came within 75 s");
+  };
+  part = "before round 1";
+  let whole = 0;
+  await attempt("the whole read before round 1", async () => {
+    await wholeSince(Date.now());
+    whole = lastWhole();
+    await untilMoment(whole + 5_000);
+    await one(0).catch(() => undefined);
+  });
+  for (let round = 1; round <= Number(process.env.PROOF_LASTS ?? "3"); round += 1) await attempt(`last ten, round ${round}`, async () => {
+    part = `before round ${round}`;
+    const due = whole + cycleMs;
+    const quietMs = due - Date.now();
+    await untilMoment(due);
+    const budgetBefore = await budgetLeft();
+    await one(0).catch(() => undefined);
+    await pause(1_000);
+    await wholeSince(due - 2_000);
+    const ends = Date.now() + 15_000;
+    while (Date.now() - lastWhole() < 1_500 && Date.now() < ends) await pause(100);
+    const wholeAt = whole = lastWhole();
+    const budget = await budgetLeft();
+    part = `round ${round}`;
+    const errors: string[] = [];
+    const first = Date.now();
+    for (let index = 0; index < 10; index += 1) {
+      await untilMoment(first + index * 1000);
+      await one(index).catch((error) => errors.push(String(error).slice(0, 200)));
+    }
+    await Promise.all(pending);
+    await pause(2_000);
+    const at = Date.now();
+    const answer = await compared(page, path);
+    const ended = Date.now();
+    const marks = measured.filter((mark) => mark.part === `round ${round}`);
+    const again = asked.filter(({ whole, at: when }) => whole && when > wholeAt + 3_000 && when < ended).length;
+    (result.lasts ??= []).push({ ...numbers(marks), before: numbers(measured.filter((mark) => mark.part === `before round ${round}`)), errors, quietMs, budgetBefore, budget, startedMsAfterDue: first - due, startedMsAfterWhole: first - wholeAt, wholeReadsBetween: again, comparedMsAfterWhole: at - wholeAt, comparedUntilMs: ended - wholeAt, compared: answer, marks: marks.map((mark) => ({ ...mark, at: mark.at - wholeAt })), requests: everything.filter(({ at: when }) => when >= wholeAt - 15_000).map(({ at: when, path }) => `${when - wholeAt} ${path}`) });
+    save();
+    console.log("last ten, round", round, JSON.stringify({ ...result.lasts.at(-1), requests: undefined, marks: undefined }));
+  });
 }
 save();
 await browser.close();
