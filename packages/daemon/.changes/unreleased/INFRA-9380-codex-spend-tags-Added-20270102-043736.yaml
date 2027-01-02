@@ -1,0 +1,5 @@
+kind: Added
+body: 'A native Codex launch with no `LEGION_CODEX_TAGS_COMMAND` sends the gateway''s `x-litellm-tags` header with `legion-project:<PROJECT>,legion-issue:<KEY>` of its `LEGION_ISSUE`, as Claude Code does on the routes that Legion holds, so each Codex call in an actor or a pod is reported against its own issue. A launch whose `LEGION_ISSUE` is not one issue key, such as a controller''s, sends no header, and the operator''s command, where it is set, still decides the header. A `LEGION_CODEX_TAGS` in the launch''s environment still does not reach Codex.'
+time: 2027-01-02T04:37:36Z
+custom:
+    Issue: INFRA-9380

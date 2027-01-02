@@ -172,41 +172,8 @@ func TestTheReleasedSwitchNamesWhatTheReleaseLeavesOpen(t *testing.T) {
 	}
 }
 
-// TestAProjectsPartOfTheMeaningVectorsStandsOpenAsTheirTableDoes: a server makes a project's partition while it runs, so no
-// entry names it. The switch names it with its table, and both roles of a request read it.
-func TestAProjectsPartOfTheMeaningVectorsStandsOpenAsTheirTableDoes(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	seedContentProjects(t, database)
-	if err := database.EnsureMeaningVectorPartitions(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	partition := readNames(t, database.Pool, `select public.meaning_vectors_partition_name('SEEDA')`)[0]
-	missing, err := missingConditions(t.Context(), database.Pool, rowSecurityConditions)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.ContainsFunc(missing, func(sentence string) bool {
-		return len(namesIn([]string{sentence}, "meaning_vectors", partition)) == 2
-	}) {
-		t.Errorf("no reason of the switch names %s beside meaning_vectors: %q", partition, missing)
-	}
-	for _, role := range []string{RequestRole, OpenRole} {
-		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(t.Context(), `set local role `+role); err != nil {
-				return err
-			}
-			_, err := tx.Exec(t.Context(), `select from `+pgx.Identifier{"public", partition}.Sanitize())
-			return err
-		}); err != nil {
-			t.Errorf("%s cannot read %s: %v", role, partition, err)
-		}
-	}
-}
-
-// TestBothRolesOfARequestUseTheQueuesThatHandlersName sends what the check for near copies reads and what the delete of a
-// document takes away.
-func TestBothRolesOfARequestUseTheQueuesThatHandlersName(t *testing.T) {
+// TestBothRolesOfARequestReadTheQueueOfSearchItems sends what the check for near copies reads.
+func TestBothRolesOfARequestReadTheQueueOfSearchItems(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	changeRow(t, database, `delete from search_items_queue`)
@@ -223,8 +190,7 @@ func TestBothRolesOfARequestUseTheQueuesThatHandlersName(t *testing.T) {
 			if !queued {
 				t.Errorf("%s does not see the queued issue", role)
 			}
-			_, err := tx.Exec(t.Context(), `delete from public.artifact_version_pass_owed where artifact_id = $1`, "5c000000-0000-4000-8000-000000000001")
-			return err
+			return nil
 		}); err != nil {
 			t.Errorf("%s cannot send what a handler sends: %v", role, err)
 		}

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -65,9 +66,9 @@ func TestDispatchsUserPublishesTheRepairSubjectAndPullsItsDurable(t *testing.T) 
 		t.Fatalf("contracts.DispatchCIFilterSubjects() = %q, want several filter subjects", filters)
 	}
 	create, err := json.Marshal(struct {
-		Stream string                `json:"stream_name"`
-		Config natsgo.ConsumerConfig `json:"config"`
-		Action string                `json:"action"`
+		Stream string                   `json:"stream_name"`
+		Config jetstream.ConsumerConfig `json:"config"`
+		Action string                   `json:"action"`
 	}{
 		Stream: bus.Stream,
 		Config: bus.DispatchCIDurableConfig(),

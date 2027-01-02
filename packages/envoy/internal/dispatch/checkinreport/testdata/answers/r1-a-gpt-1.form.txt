@@ -1,0 +1,37 @@
+# Check-in for ACME-3570: Legion: Allow architects to decide the workflow (no more child issues?)
+# Write after each colon. Lines that start with # are from Dispatch, and it ignores them.
+# Deadline: none set. No forecast: the plan has no estimates. 0 of 7 tasks done.
+Overall: No, I expect to miss your morning target. The draft fix for checks after merge conflicts with main, and I can’t yet estimate the delay.
+# Finished since your last check-in (1 Jan 00:16Z), by Dispatch's record: no task.
+Finished: One staging issue was reviewed, merged, checked and closed in 22 minutes without human help. Changes that report agent failures to parent architects and record pull requests from signed events have merged.
+Doing: I’m fixing how Dispatch counts the architect’s check on merged code and making a reviewer the default when the architect leaves the role blank.
+# One line for each thing that waits: "Blocked <task or thing>: <what it waits for>". If nothing waits: "Blocked: nothing".
+Blocked Staging rerun: The team must test the fix through the plan editor and merge it.
+Blocked Checking two changes together: The daemon and Dispatch must agree on the revision that combines both changes.
+Blocked Shared work: The staging team must run compatible versions in both projects before the joint test.
+Blocked Final test run: The remaining fixes must be on one merged revision.
+# What Pat must decide or do, with your recommendation; or "nothing".
+From you: nothing
+
+# One line for each task under way. Dispatch shows the task's name and these facts above your line.
+# provider-delivery: "Provider delivery"
+#   no run records · PRs: #13966 open, #15817 merged, #16930 merged, #17813 merged, #17949 closed, #18053 merged
+Task provider-delivery: Both GitHub read profiles worked in staging. Next, check that Dispatch can tell whether a commit descends from another when stored evidence is incomplete.
+# event-progress: "Event progress"
+#   no run records · PRs: #16858 merged, #17147 open
+Task event-progress: Test that two events still take effect while the daemon waits for a statistics request. The fix is open.
+# issue-through-close: "Run one issue through verified close"
+#   no run records · PRs: #16319 merged, #16320 merged, #16804 merged, #17212 open, #18019 merged, #18177 open
+Task issue-through-close: A simulated close woke the original architect once. A real close still needs to start one retrospective and return its finding to that architect.
+# parallel-delivery: "Deliver two changes in parallel without losing work"
+#   no run records · PRs: #16704 merged, #16967 merged, #16989 merged, #17198 merged, #17594 closed, #17637 merged
+Task parallel-delivery: The change that gives each worker its own working copy merged. Test that both workers use their assigned revisions.
+# shared-task: "Finish another team's task in its original issue"
+#   no run records · PRs: #13847 merged, #16226 merged, #16477 merged, #16869 merged, #16969 merged
+Task shared-task: In isolation, the waiting task started once with the right revision after Dispatch accepted the original report.
+# live-upgrade: "Recover work after a restart or outage"
+#   no run records · PRs: #16852 merged, #16966 merged, #17710 open, #17736 open, #18193 open, #18203 open
+Task live-upgrade: Fixes to start stranded tasks and preserve earlier results after restart are still open. An older check must resume on its recorded revision.
+# deployed-proof: "Test and merge the new daemon"
+#   no run records · PRs: #16737 merged, #17182 merged, #17199 merged, #17532 merged, #17928 merged, #18089 merged
+Task deployed-proof: Ten report handoff cases passed with the daemon running, including a Dispatch restart. Sending reports directly to workers still needs a test.

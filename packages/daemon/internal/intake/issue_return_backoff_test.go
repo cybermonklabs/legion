@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A reconcile that fails until a launch's pod is ready, as it did for some minutes on staging.
@@ -34,6 +35,7 @@ func returnSpec(t *testing.T, logs *lockedBuffer) ConsumerSpec {
 	if err != nil {
 		t.Fatal(err)
 	}
+	spec.AckWait = testwait.Remaining(t)
 	return spec
 }
 
