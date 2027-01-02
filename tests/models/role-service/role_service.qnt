@@ -47,7 +47,7 @@ module role_service {
   /// end that an act for a message decides, or NO_END for one that only finishes an end. After DECIDE it
   /// is the end that the act finishes, or NO_END where it only deletes the copy, whoever decided that end.
   /// twin says that the other replica has the same act under way, so that a set can hold both. by is the
-  /// session of a receipt and at the epoch under which it reads, or NOBODY and 0 for any other act.
+  /// session of a receipt and at the epoch under which it reads, until DECIDE, or NOBODY and 0.
   type Act = { of: str, number: int, mark: int, todo: List[str], late: bool, end: str, twin: bool, by: str, at: int }
 
   /// epochs lists the epoch of every holder so far, in the order in which they got the role. owner
@@ -262,7 +262,7 @@ module role_service {
   pure def goesOn(a: Act): Set[Act] =
     if (a.todo.length() > 1) Set({ ...a, todo: a.todo.tail(), mark: if (a.todo[0] == DROP_KEY) 0 else a.mark }) else Set()
   /// An act that finishes the end that it takes for its copy. taken(x, a) must not be GONE.
-  pure def finisher(x: Message, a: Act): Act = { ...a, end: taken(x, a), todo: lastWrites(taken(x, a)) }
+  pure def finisher(x: Message, a: Act): Act = { ...a, end: taken(x, a), todo: lastWrites(taken(x, a)), by: NOBODY, at: 0 }
   /// The act that finishes the end that it takes for its copy, if it takes one.
   pure def finishing(x: Message, a: Act): Set[Act] = if (taken(x, a) == GONE) Set() else Set(finisher(x, a))
   /// The act after its write, if it has more to do. After DECIDE it finishes the end that it takes, and so
