@@ -463,7 +463,10 @@ func TestTheActorOwnerStoreRecordsTransitionsAndKeepsWhatAgentSubstrateAnswered(
 	for _, sleep := range sleeps {
 		got[sleep.Owner.UID] = sleep.Sleep
 	}
-	if len(got) != 2 || got["uid-1"] != suspending || !got["uid-c"].Suspended || !got["uid-c"].Deadline.Equal(deadline) || got["uid-c"].Transition != "" {
+	issueSleep := got["uid-1"]
+	sameSuspend := issueSleep.Suspended && issueSleep.Transition == suspending.Transition && issueSleep.Phase == suspending.Phase &&
+		len(issueSleep.Opens) == 0 && !issueSleep.ResumeOwed
+	if len(got) != 2 || !sameSuspend || !got["uid-c"].Suspended || !got["uid-c"].Deadline.Equal(deadline) || got["uid-c"].Transition != "" {
 		t.Fatalf("Sleeps = %+v, want the issue's suspend in its phase and the controller suspended until %s", got, deadline)
 	}
 	if _, ok := got["uid-2"]; ok {
