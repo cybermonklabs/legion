@@ -334,7 +334,7 @@ type ToolCall struct {
 // says that the program behind the adapter died and starts again, without the results that only it had and
 // the jobs that ran, which Lost names. A Signal with one of the two says nothing of the turn.
 //
-// Call is a tool call that waits for a subagent and that no update shows. It says nothing of the turn either.
+// Call is a tool call that waits for a subagent, which the updates do not say. It says nothing of the turn either.
 type Signal struct {
 	Running bool
 	Idle    bool
@@ -348,7 +348,7 @@ type Signal struct {
 }
 
 // HiddenCall says that the tool call with this ID began to wait for a subagent, or with Over that it waits no more.
-// Where an update showed a call with this ID, that call waits, and keeps its own name and title.
+// Where an update showed a call with this ID and it is still open, that call waits, and keeps its own name and title.
 type HiddenCall struct {
 	ID    string
 	Name  string

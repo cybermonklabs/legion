@@ -5,6 +5,8 @@ body: |-
   Before, the launcher counted the wait as a call of the model. It cancelled such a turn after
   `model_call_limit_seconds`, 2 hours by default, and told the agent that the model had not answered. When
   the program ended during the wait, the message about the interrupted turn did not name the call either.
+  A skill that runs as a subagent has the same limit now: before, it had `tool_call_limit_seconds`, 1 hour by
+  default. The notice to the architect about a cancelled turn names the tool `Agent` and no longer the model.
 time: 2027-01-02T11:58:39Z
 custom:
   Issue: INFRA-8609

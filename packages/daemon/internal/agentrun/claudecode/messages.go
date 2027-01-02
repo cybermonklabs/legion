@@ -166,7 +166,8 @@ func (c *Claude) Call(update acpclient.Update) agentrun.ToolCall {
 //
 // The adapter shows no call of the tool Agent, since it shows the subagent. So the task of a subagent that the agent
 // itself started, and that is not in the background, is the call that waits for it. That wait is over when Claude Code
-// tells the end of the task, or that it went to the background.
+// tells the end of the task, or that it went to the background. Claude Code names no parent for a subagent that an agent
+// of a workflow started. So while a workflow runs, no such task counts as a wait of the agent.
 func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signal {
 	if method != rawMessage {
 		return agentrun.Signal{}
@@ -243,9 +244,10 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 			return agentrun.Signal{}
 		}
 		before := c.jobs
-		c.jobs, c.subagents = nil, false
+		c.jobs, c.subagents, c.workflow = nil, false, false
 		for _, task := range named.Tasks {
 			c.subagents = c.subagents || task.Type == "local_agent"
+			c.workflow = c.workflow || task.Type == "local_workflow"
 			if task.Ambient == true || slices.ContainsFunc(named.Tasks, func(other listed) bool { return other.ID == task.Parent }) {
 				continue
 			}
@@ -267,37 +269,40 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 	case message.Type == "system" && message.Subtype == "task_started":
 		var task struct {
 			listed
+			Run        string `json:"run_id"`
 			Call       string `json:"tool_use_id"`
 			Background bool   `json:"is_backgrounded"`
+			Depth      int    `json:"spawn_depth"`
 		}
-		if json.Unmarshal(raw.Message, &task) != nil || task.Type != "local_agent" || task.Background || task.Parent != "" || task.Call == "" {
+		if json.Unmarshal(raw.Message, &task) != nil || task.Type != "local_agent" || task.Background || task.Call == "" ||
+			task.Parent != "" || task.Depth > 1 || c.workflow {
 			return agentrun.Signal{}
 		}
-		c.waits[task.ID] = task.Call
+		c.waits[taskRun{task.ID, task.Run}] = task.Call
 		return agentrun.Signal{Call: agentrun.HiddenCall{ID: task.Call, Name: "Agent", Title: task.Description}}
 	case message.Type == "system" && message.Subtype == "task_updated":
 		var changed struct {
-			ID    string `json:"task_id"`
+			taskRun
 			Patch struct {
 				Status     string `json:"status"`
 				Background bool   `json:"is_backgrounded"`
 			} `json:"patch"`
 		}
 		if json.Unmarshal(raw.Message, &changed) == nil && (changed.Patch.Background || slices.Contains(finished, changed.Patch.Status)) {
-			return c.waited(changed.ID)
+			return c.waited(changed.taskRun)
 		}
 	case message.Type == "system" && message.Subtype == "task_notification":
 		var task struct {
-			ID      string `json:"task_id"`
-			Reason  any    `json:"reason"`
-			Ambient any    `json:"ambient"`
+			taskRun
+			Reason  any `json:"reason"`
+			Ambient any `json:"ambient"`
 		}
 		err := json.Unmarshal(raw.Message, &task)
 		reason, _ := task.Reason.(string)
 		if err != nil || task.Ambient != true && reason == "" {
 			c.taskEnded = true
 		}
-		return c.waited(task.ID)
+		return c.waited(task.taskRun)
 	case message.Type == "result":
 		var ended result
 		if json.Unmarshal(raw.Message, &ended) != nil {
@@ -313,7 +318,12 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 	return agentrun.Signal{}
 }
 
-func (c *Claude) waited(task string) agentrun.Signal {
+type taskRun struct {
+	ID  string `json:"task_id"`
+	Run string `json:"run_id"`
+}
+
+func (c *Claude) waited(task taskRun) agentrun.Signal {
 	call, waits := c.waits[task]
 	if !waits {
 		return agentrun.Signal{}

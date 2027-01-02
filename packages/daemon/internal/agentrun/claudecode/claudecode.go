@@ -80,13 +80,14 @@ type Claude struct {
 	mode     string
 	model    string
 	jobs     []agentrun.Job
-	waits    map[string]string
+	waits    map[taskRun]string
 	unread   []agentrun.Job
 	missed   int
 
 	owed      bool
 	worked    bool
 	subagents bool
+	workflow  bool
 
 	// tasks and taskEnded are for Busy: the tasks that are not ambient in the last list, and the end of a task
 	// that Claude Code told with no reason and has not taken up (until its next idle).
@@ -109,7 +110,7 @@ func Prepare(settings Settings) (*Claude, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the text of the role: %w", err)
 	}
-	return &Claude{settings: settings, roleText: string(text), children: make(map[acp.SessionId]bool), waits: make(map[string]string), mode: modeAllowed, model: settings.Model, disk: rows.Disk{Sync: rows.Sync}}, nil
+	return &Claude{settings: settings, roleText: string(text), children: make(map[acp.SessionId]bool), waits: make(map[taskRun]string), mode: modeAllowed, model: settings.Model, disk: rows.Disk{Sync: rows.Sync}}, nil
 }
 
 // UseModelRoute gives the program the deployment's route to the model: what Claude Code reads as settings, and

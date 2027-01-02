@@ -548,18 +548,31 @@ func TestTheWaitForASubagentIsACallThatOnlyClaudeCodeTellsOf(t *testing.T) {
 		message string
 		want    agentrun.HiddenCall
 	}
+	list := func(tasks string) string {
+		return `{"type":"system","subtype":"background_tasks_changed","tasks":[` + tasks + `]}`
+	}
+	again := func(message string) string {
+		return strings.Replace(message, "0mwvsm1ex-bde9aa8a", "0mwvsn2fy-bde9aa8b", 1)
+	}
 	began := step{started("local_agent", call+`,"is_backgrounded":false`), agentrun.HiddenCall{ID: "toolu_1", Name: "Agent", Title: "Run the check"}}
 	over := agentrun.HiddenCall{ID: "toolu_1", Over: true}
 	for name, steps := range map[string][]step{
-		"its end is told":                {began, {ended, over}, {ended, agentrun.HiddenCall{}}},
-		"its end is told twice":          {began, {updated(`{"status":"completed","end_time":1795591156942}`), over}, {ended, agentrun.HiddenCall{}}},
-		"it failed":                      {began, {updated(`{"status":"failed","error":"no"}`), over}},
-		"it was stopped":                 {began, {updated(`{"status":"killed"}`), over}},
-		"it goes to the background":      {began, {updated(`{"is_backgrounded":true}`), over}, {ended, agentrun.HiddenCall{}}},
-		"it goes on":                     {began, {updated(`{"status":"running"}`), agentrun.HiddenCall{}}, {updated(`{"description":"Run it"}`), agentrun.HiddenCall{}}, {ended, over}},
-		"nothing of the background":      {{started("local_agent", call), began.want}, {ended, over}},
-		"a subagent in the background":   {{started("local_agent", call+`,"is_backgrounded":true`), agentrun.HiddenCall{}}, {ended, agentrun.HiddenCall{}}},
-		"the subagent of a subagent":     {{started("local_agent", call+`,"is_backgrounded":false,"parent_task_id":"a1"`), agentrun.HiddenCall{}}, {ended, agentrun.HiddenCall{}}},
+		"its end is told":               {began, {ended, over}, {ended, agentrun.HiddenCall{}}},
+		"its end is told twice":         {began, {updated(`{"status":"completed","end_time":1795591156942}`), over}, {ended, agentrun.HiddenCall{}}},
+		"it failed":                     {began, {updated(`{"status":"failed","error":"no"}`), over}},
+		"it was stopped":                {began, {updated(`{"status":"killed"}`), over}},
+		"it goes to the background":     {began, {updated(`{"is_backgrounded":true}`), over}, {ended, agentrun.HiddenCall{}}},
+		"it goes on":                    {began, {updated(`{"status":"running"}`), agentrun.HiddenCall{}}, {updated(`{"description":"Run it"}`), agentrun.HiddenCall{}}, {ended, over}},
+		"nothing of the background":     {{started("local_agent", call), began.want}, {ended, over}},
+		"a subagent in the background":  {{started("local_agent", call+`,"is_backgrounded":true`), agentrun.HiddenCall{}}, {ended, agentrun.HiddenCall{}}},
+		"the subagent of a subagent":    {{started("local_agent", call+`,"is_backgrounded":false,"parent_task_id":"a1"`), agentrun.HiddenCall{}}, {ended, agentrun.HiddenCall{}}},
+		"a subagent at a greater depth": {{started("local_agent", call+`,"is_backgrounded":false,"spawn_depth":2`), agentrun.HiddenCall{}}, {ended, agentrun.HiddenCall{}}},
+		"a subagent while a workflow runs": {
+			{list(`{"task_id":"w1","task_type":"local_workflow","description":"Look"}`), agentrun.HiddenCall{}},
+			{began.message, agentrun.HiddenCall{}}, {ended, agentrun.HiddenCall{}}, {list(""), agentrun.HiddenCall{}},
+			{again(began.message), began.want}, {again(ended), over},
+		},
+		"an earlier run of it ends late": {began, {updated(`{"status":"completed"}`), over}, {again(began.message), began.want}, {ended, agentrun.HiddenCall{}}, {again(ended), over}},
 		"a command":                      {{started("local_bash", call+`,"is_backgrounded":false`), agentrun.HiddenCall{}}, {ended, agentrun.HiddenCall{}}},
 		"a subagent without a tool call": {{started("local_agent", `,"is_backgrounded":false`), agentrun.HiddenCall{}}, {ended, agentrun.HiddenCall{}}},
 	} {

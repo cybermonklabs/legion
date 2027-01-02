@@ -59,6 +59,9 @@ func (r *runner) readCall(update acpclient.Update) {
 }
 
 func (r *runner) readHidden(said HiddenCall) {
+	if !said.Over && r.turn == nil && r.work == nil {
+		return
+	}
 	update := acpclient.Update{Kind: "tool_call"}
 	if said.Over {
 		update.Kind = "tool_call_update"

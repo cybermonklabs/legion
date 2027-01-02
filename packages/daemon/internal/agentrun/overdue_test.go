@@ -1094,6 +1094,50 @@ func TestAWaitForASubagentEndsWithItsTurn(t *testing.T) {
 	}
 }
 
+func TestASubagentOfAnotherAgentIsNoCallOfTheTurn(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		tasks []map[string]any
+		turns bool
+	}{
+		"a workflow started it in the turn": {tasks: []map[string]any{{"task_id": "w1", "task_type": "local_workflow", "description": "Look"}}, turns: true},
+		"it began between two turns":        {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := limited(t, func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if turn.Text() == "Do it." {
+						return agentruntest.Outcome{}
+					}
+					return turn.Hold()
+				})
+				r.launch()
+				r.turn("m1", "Do it.").next()
+				pass(time.Second)
+				r.daemon.set(func(d *daemon) { d.got = nil })
+				if tc.turns {
+					r.turn("m2", question).next()
+				}
+				r.agent.Tasks(tc.tasks...)
+				r.agent.Raw(map[string]any{
+					"type": "system", "subtype": "task_started", "task_id": "a1", "task_type": "local_agent", "tool_use_id": "toolu_1",
+					"description": "Look", "is_backgrounded": false,
+				})
+				if !tc.turns {
+					pass(3 * time.Hour)
+					r.turn("m2", question).next()
+				}
+				pass(2*time.Hour - time.Second)
+				r.wantNoCancel("a second before the limit of a call of the model")
+				pass(2 * time.Second)
+				r.wantCancelFor(journal.ModelCall, journal.ModelCall)
+			})
+		})
+	}
+}
+
 type runsBeside struct{ agentrun.Program }
 
 func (runsBeside) Call(acpclient.Update) agentrun.ToolCall { return agentrun.ToolCall{Beside: true} }
