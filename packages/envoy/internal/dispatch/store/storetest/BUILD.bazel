@@ -79,6 +79,7 @@ go_library(
         "server_template.go",
         "set_viewer_nohooks.go",
         "set_viewer_testhooks.go",
+        "snoozes.go",
         "statement_timeout.go",
         "storetest.go",
         "template_clock.go",

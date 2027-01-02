@@ -500,7 +500,8 @@ func TestTheLookupCheckRefusesAPlanThatDoesNotSearchForTheChangedRow(t *testing.
 	)
 	database := openTestStore(t)
 	changeRow(t, database, `drop index public.graph_tuples_block_owner_key`)
-	changeRow(t, database, `drop index public.user_ask_snooze_ask`)
+	changeRow(t, database, `drop index public.definitions_ask_id`)
+	changeRow(t, database, `create index definitions_person_ask on public.definitions (person, ask_id)`)
 	plantTuples(t, database)
 	planner := newPropagationPlanner(t, database)
 	for _, row := range []struct {
@@ -510,7 +511,7 @@ func TestTheLookupCheckRefusesAPlanThatDoesNotSearchForTheChangedRow(t *testing.
 		{name: "a kind that only the tuple's side computes", source: "graph_nodes", child: "graph_tuples", on: sameKind},
 		{name: "the changed row's kind alone", source: "graph_nodes", child: "graph_tuples", on: searchKind},
 		{name: "a fixed kind alone", source: "artifacts", child: "graph_tuples", on: documentRow},
-		{name: "a later column of an index", source: "asks", child: "user_ask_snooze", on: "p.id = t.ask_id"},
+		{name: "a later column of an index", source: "asks", child: "definitions", on: "p.id = t.ask_id"},
 		{name: "the changed row's kind and id", source: "graph_nodes", child: "graph_tuples", on: sameKind + " and " + searchKind, searched: true},
 		{name: "the document of a block address in the database's order", source: "artifacts", child: "graph_tuples", on: documentRow, indexed: true},
 		{name: "the document of a block address", source: "artifacts", child: "graph_tuples", indexed: true, searched: true,
