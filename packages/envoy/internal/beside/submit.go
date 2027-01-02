@@ -96,6 +96,20 @@ func (s *Submitter) TakeBack(id string) bool {
 	return true
 }
 
+// Withdraw is TakeBack for a message that came by one Put alone. It answers false for one that came by more, since each
+// of those callers waits for its own word.
+func (s *Submitter) Withdraw(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := s.index(id)
+	if i < 0 || s.open[i].sending || s.open[i].sent || len(s.open[i].settled) > 1 {
+		return false
+	}
+	s.open = slices.Delete(s.open, i, i+1)
+	s.change()
+	return true
+}
+
 // Forget offers a message no more, and answers whether it did: one that is on its way to the gateway stays.
 func (s *Submitter) Forget(id string) bool {
 	s.mu.Lock()

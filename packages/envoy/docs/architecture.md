@@ -2861,8 +2861,9 @@ A cause marked fault-only is one no listener process makes without a fault: a te
 - `consumer_limit` (`sessionDelivery.consumerFor`): the stream holds as many consumers as its `max_consumers` allows, answered 503; fault-only
 
 - `path_too_old` (`sessionDelivery.consumerFor`): the session's program takes its mail on the old path alone, and the session moves to another or is on one, answered 409 with the line that says which version to install. `envoy-agent` tells its agent once, in a message that starts a turn (`internal/beside`, `cutOff`).
+  With `ENVOY_NATIVE_NATS_URL` it first asks the broker for the session's path again (`paths.moved`): it takes the mail on the native path if the broker names that one, and tells the agent only if the broker still names the old path.
 
-- `path_elsewhere` (`sessionDelivery.consumerFor`): the session moves to another path, or is on one, answered 503, so the program tries again. `envoy-agent` tells its agent, as for `path_too_old`, once the session has had no registration for 15 minutes (a move waits up to 12 for the old logins to end).
+- `path_elsewhere` (`sessionDelivery.consumerFor`): the session moves to another path, or is on one, answered 503, so the program tries again. `envoy-agent` asks the broker as for `path_too_old`, and tells its agent once the session has had no registration for 15 minutes (a move waits up to 12 for the old logins to end).
 
 - `path_unknown` (`sessionDelivery.consumerFor`): which path serves the session is not known now, and the registration asks for something that does not stand yet, answered 503.
   The message names what is missing: the record of the session's moves cannot be read or says unknown, no record names a move that the sign-in service has counted, or that service does not say the path.
