@@ -18,16 +18,21 @@ serve() { env -i PATH="$PATH" HOME="$TMPDIR/home" XDG_CONFIG_HOME="$TMPDIR/home"
   DISPATCH_WEB_DIST=$A/envoy_image_web_dist DISPATCH_SERVER_URL=http://127.0.0.1:24230 DISPATCH_ADMINS=ada@example.com NATS_URLS="$nats" "$@" $A/dispatch > /work/ctl/dispatch-${1%%=*}.log 2>&1 &
   server=$!
   for i in $(seq 1 120); do curl -s -o /dev/null -m 2 http://127.0.0.1:24230/api/v1/whoami && return; kill -0 $server 2>/dev/null || { echo "DISPATCH ENDED"; tail -5 /work/ctl/dispatch-${1%%=*}.log | cut -c1-400; exit 3; }; sleep 1; done; }
-python3 -I $Q/bucket54.py create 2>&1 | cut -c1-120 | tail -1
-serve RIG=1
+mode=MODE; all=ACME,CORE,DELT,ECHO,ACMER,CORER,DELTR,ECHOR; on=RIG=1; [ "$mode" != set ] || on=DISPATCH_PRIVATE_SWITCH=$all; echo "mode $mode"
+stores=session-databases/system:serviceaccount:stores:session-databases=stores,archive/system:serviceaccount:stores:archive=stores
+serve STORES=1 "$on" DISPATCH_OIDC_ISSUER=stores=http://127.0.0.1:24231 DISPATCH_OIDC_AUDIENCE=dispatch DISPATCH_PRIVACY_STORES="$stores"
 sed -i 's/for k in ACME CORE BETA/for k in ACME CORE DELT ECHO ACMER CORER DELTR ECHOR/' $Q/seed.sh; bash $Q/seed.sh > /work/ctl/seed.log 2>&1; grep -c '\[20' /work/ctl/seed.log
 long=the.legion.daemon.of-the-research-group@long-department.example.com
 for pair in ACME:dora@example.com CORE:dora@example.com DELT:$long ECHO:$long; do for person in eve@example.com ${pair#*:}; do "$runner" $Q/daemon.mjs signin "$TMPDIR/daemon.key" http://127.0.0.1:24230 ${pair%%:*} $person 2>&1 | tee -a /work/ctl/daemon.log; done; done
-export DAEMON_TOOL="$Q/daemon.mjs" DAEMON_KEY="$TMPDIR/daemon.key" ASKS_REMOTE=1 ASKS_ROOT="$PWD/packages/dispatch/package.json"
+export ANY_MODE=$mode DAEMON_TOOL="$Q/daemon.mjs" DAEMON_KEY="$TMPDIR/daemon.key" ASKS_REMOTE=1 ASKS_ROOT="$PWD/packages/dispatch/package.json"
 one() { local part=$1 key=$2 size=$3 f="/work/ctl/$1-${ASKS_ENGINE:-chromium}-$3-$2.txt" try; for try in 1 2 3; do timeout 600 "$runner" $Q/any.mjs "$part" /work/ctl/shots "$key" "$size" > "$f" 2>&1; grep -qE 'has been closed|Target crashed|has disconnected' "$f" || break; done; { echo "BLOCK $part ${ASKS_ENGINE:-chromium} $size $key try $try"; cat "$f"; } > "$f.done"; }
 lanes() { one $1 ACME 1440 & a=$!; one $1 CORE 390 & b=$!; (export ASKS_ENGINE=webkit ANY_PERSON=$long; one $1 DELT 1440) & c=$!; (export ASKS_ENGINE=webkit ANY_PERSON=$long; one $1 ECHO 390) & d=$!; wait $a $b $c $d; cat /work/ctl/$1-*.done; }
-lanes any
+lanes both
+python3 -I $Q/bucket54.py create 2>&1 | cut -c1-120 | tail -1; sleep 8
+lanes silent
+kill $server; wait $server 2>/dev/null
+serve PLAIN=1 "$on"; lanes any
 kill $server; wait $server 2>/dev/null
 seed=$(python3 -I $Q/seed-nkey.py); echo "a seed of ${#seed} characters, $(echo "$seed" | cut -c1-2)"
-serve NATS_NKEY_SEED="$seed"; lanes static
+if [ "$mode" = set ]; then serve DISPATCH_PRIVATE_SWITCH=; else serve NATS_NKEY_SEED="$seed"; fi; lanes static
 kill $server $broker; wait $server 2>/dev/null; echo "asks exit 0"

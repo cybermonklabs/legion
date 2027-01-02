@@ -99,11 +99,24 @@ for(const size of sizes.filter(one=>!onlySize||one.name===onlySize)){
     const r={visibility:JSON.parse((await (await fetch(base+access(free),{headers:{'X-Dispatch-User':ada}})).text())).visibility,...await state()};want(n('a project that never had a daemon: one press makes it private and no question opens'),r.visibility&&r.checked==='true'&&question1===0&&/"visibility":"private"/.test(JSON.stringify(puts().map(b=>JSON.parse(b))))&&JSON.parse((await (await fetch(base+access(free),{headers:{'X-Dispatch-User':ada}})).text())).visibility==='private',{question:question1,...r,writes:writes()});
     await call(ada,'PUT',access(free),{visibility:'public'});await set('public');await put(D,false);
   }
+  if(part==='silent'||part==='both'){
+    const store='Its session database has not confirmed yet that it is closed to others.',envoy="Envoy has not confirmed yet that it holds the project's messages back.",whole='The project is private in Dispatch. '+store+' It keeps trying.';
+    await set('public');await put(D,part==='both');await open();sent=[];const began=Date.now();await press(await spot());
+    if(part==='silent'){const ok=await asked();want(n('the press opens the question first'),ok,{words:await words()});if(ok)await hit(button('Add and make private'))}
+    await sleep(3000);note(n('3 seconds into the wait'),{saving:(await text()).match(/Saving[^.]{0,40}/)?.[0]??null,...await now()});
+    for(let i=0;i<60&&!(await state()).alerts.length;i++)await sleep(500);const took=Date.now()-began;await sleep(700);
+    const s=await now(),t=(await state()).alerts.join(' ').replace(/\s+/g,' ');
+    want(n(part==='silent'?'(e) the page shows the sentence about the session database and not the one about Envoy':"(e) the page shows both sentences"),part==='silent'?t.includes(whole)&&!t.includes(envoy):t.includes(store)&&t.includes(envoy),{took,...s,writes:writes()});
+    want(n('(e) the page shows the project as private, with the person on the list'),s.server==='private'&&s.listed===1&&s.checked==='true'&&s.visibility==='Visibility: Private'&&!s.disabled,s);
+    const w=await fits();want(n('the page does not scroll sideways with that message'),w.page<=w.window,w);await shot('7-'+part);
+    await open();const after=await text();want(n('a new load of the page shows the message no more'),!after.includes('has not confirmed yet'),{found:after.match(/.{0,40}has not confirmed yet.{0,40}/)?.[0]??null});
+    await set('public');await put(D,false);
+  }
   if(part==='static'){
     const today='This project cannot be made private yet. It is still public.';
     await open();await press(await spot());let opened=0;for(let i=0;i<15;i++){opened=Math.max(opened,await dialog().count());await sleep(200)}
-    const s=await now();want(n("(c) a static user: the press opens no question and ends with today's words"),opened===0&&s.alerts.join(' ').includes(today),{opened,...s,writes:writes()});
-    want(n('(c) a static user: the switch is off, the project public and the person not on the list'),untouched(s),s);await shot('6-static');
+    const s=await now();want(n((process.env.ANY_MODE==='set'?'an empty setting':'(c) a static user')+": the press opens no question and ends with today's words"),opened===0&&s.alerts.join(' ').includes(today),{opened,...s,writes:writes()});
+    want(n((process.env.ANY_MODE==='set'?'an empty setting':'(c) a static user')+': the switch is off, the project public and the person not on the list'),untouched(s),s);await shot('6-static');
   }
   await context.close();
 }

@@ -3,7 +3,7 @@ import collections, sys
 rows=[l.rstrip("\n").split("|",5) for l in open(sys.argv[1],errors="replace") if l.count("|")>=4]
 part=sys.argv[2]; log=open(sys.argv[3],errors="replace").read()
 want={"click":["TestClickWithTheSettingOn","TestClickWithTheSettingOff","TestClickWhileTheListCannotBeWritten","TestClickThenTheSettingTurnedOff","TestClickWhileTheBrokerHasNoProjectCheck","TestClickWhileNATSIsSilent","TestClickWithTwoDispatchProcesses","TestClickWaitsForTheNewestSwitch"],
- "any":["TestClickByAnyOwner"],
+ "any":["TestClickByAnyOwner", "TestClickWaitsForTheSessionDatabase"],"set":["TestClickByAnyOwner", "TestClickWaitsForTheSessionDatabase"],
  "owner":["TestClickWithTheSettingOn", "TestClickWhileTheListCannotBeWritten", "TestClickThenTheSettingTurnedOff", "TestClickWhileTheBrokerHasNoProjectCheck", "TestClickWhileNATSIsSilent", "TestClickWithTwoDispatchProcesses", "TestClickWaitsForTheNewestSwitch"],
  "pairs":["TestClickMembersSeeThePublicAgents"],"ask":["TestClickThenAPrivateAgentAsksOutside"],"deploy":["TestClickThenADeployIsRecorded"],"direct":["TestClickThenADirectMessageLeaves"],"open":["TestClickWhileDocumentsAreOpen"],"answer":["TestClickThenAnAnswerStaysInside"],"plain":["TestClickThenAPlainAgentKeepsItsHistory"]}[part]
 ran=[c for c in want if f"--- PASS: {c} " in log or f"--- FAIL: {c} " in log]
