@@ -42,12 +42,7 @@ func (s *productionStory) stage(name string) {
 // its named merge task to one verified close, and counts every start the merges could have added.
 func TestMergedWorkClosesOnItsOwnChecksWithoutAnAddedTester(t *testing.T) {
 	t.Parallel()
-	begun := time.Now()
-	t.Cleanup(func() { t.Logf("cleanup ended: +%.2fs", time.Since(begun).Seconds()) })
 	s := newProductionStory(t, 2)
-	s.begun, s.last = begun, begun
-	s.stage("boot")
-	t.Cleanup(func() { t.Logf("cleanup begun: +%.2fs", time.Since(begun).Seconds()) })
 	r, client := s.r, s.client
 	plain, legacy := r.issues[0].key, r.issues[1].key
 
@@ -57,7 +52,7 @@ func TestMergedWorkClosesOnItsOwnChecksWithoutAnAddedTester(t *testing.T) {
 	head := r.repo.Commit(t, branch, map[string]string{"plain.txt": "plain change\n"}, "Implement the plain change")
 	number := s.pull(branch, head, base)
 	link := "dispatch://" + plain + "/artifact/plan-md#b-"
-	plan := s.selectPlan(fmt.Sprintf(`:::plan_task{#work role="implementer" workspace="worktree"}
+	plainPlan := s.selectPlan(fmt.Sprintf(`:::plan_task{#work role="implementer" workspace="worktree"}
 Implement the change.
 :::
 
@@ -73,61 +68,39 @@ Merge the reviewed change.
 Build on the delivered change.
 :::
 `, link+"work", link+"review", link+"deliver"))
-	if plan.MergeMode != dispatch.ExplicitMerges || !slices.ContainsFunc(plan.Tasks, func(task dispatch.WorkflowTask) bool {
+	if plainPlan.MergeMode != dispatch.ExplicitMerges || !slices.ContainsFunc(plainPlan.Tasks, func(task dispatch.WorkflowTask) bool {
 		return task.ID == "deliver" && task.MergeOf == "work" && task.Role == string(claim.RoleMerger)
 	}) {
-		t.Fatalf("the selected plan does not name its delivery in a merge task: %+v", plan)
+		t.Fatalf("the selected plan does not name its delivery in a merge task: %+v", plainPlan)
 	}
-	s.stage("plan")
-
 	work := takeAttestationTask(r, client, "work", claim.RoleImplementer, base, 0)
 	work.submit(t, client, report.Facts{Summary: "Implemented the change.", Commit: head, Body: "{}",
 		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: number}})
 	work.worker.endTurn()
-	s.stage("work")
 	review := takeAttestationTask(r, client, "review", claim.RoleReviewer, head, number)
 	held := readTypedPlan(t, client, plain)
 	requireTaskNotStarted(r, held, "deliver")
 	requireTaskNotStarted(r, held, "follow")
 	review.submit(t, client, report.Facts{Summary: "The change passes review.", Verdict: "pass", Commit: head, Body: "{}"})
 	review.worker.endTurn()
-	s.stage("review")
 	merger := s.takeMerger("deliver", head, number)
-	s.stage("merger")
 	if attempt := attestationAttempt(t, readTypedPlan(t, client, plain), merger.start.Run); attempt.Definition.MergeOf != "work" {
 		t.Fatalf("the started merge task names %q, want the delivery of work: %+v", attempt.Definition.MergeOf, attempt.Definition)
 	}
 	requireTaskNotStarted(r, readTypedPlan(t, client, plain), "follow")
 	merged := s.deliver(merger, number, head, branch, work.start.Run)
-	s.stage("deliver")
 	follow := takeAttestationTask(r, client, "follow", claim.RoleImplementer, merged, 0)
-	s.stage("follow start")
 	built := s.checkout(follow, merged)
 	follow.submit(t, client, report.Facts{Summary: "Built on the delivered change.", Commit: built, Body: "{}"})
 	follow.worker.endTurn()
-	s.stage("follow")
 	s.verifiedOnce(plain)
-	s.stage("close")
-	s.noAddedTester(plain, plan, 0)
-	s.stage("counted")
+	s.noAddedTester(plain, plainPlan, 0)
+	s.stage("plain closed")
 
-	s.replay(plain)
-	s.stage("replay")
 	r.cfg.Projects[r.cfg.Project] = config.Project{ProductionCheck: claim.RoleTester}
-	r.d.stop()
-	s.stage("stop")
-	rebindHeldPorts(t, &r.cfg)
-	r.boot()
-	s.stage("reboot")
-	for _, c := range r.claims {
-		if c.issue == legacy {
-			c.reconnect()
-		}
-	}
-	s.stage("reconnect")
-	s.noAddedTester(plain, plan, 0)
+	s.reboot(legacy)
+	s.noAddedTester(plain, plainPlan, 0)
 	s.verifiedOnce(plain)
-	s.stage("recounted")
 
 	r.on(legacy)
 	branch = claim.IssueBranch(legacy)
@@ -135,7 +108,7 @@ Build on the delivered change.
 	head = r.repo.Commit(t, branch, map[string]string{"legacy.txt": "legacy change\n"}, "Implement the legacy change")
 	number = s.pull(branch, head, base)
 	link = "dispatch://" + legacy + "/artifact/plan-md#b-"
-	plan = s.selectPlan(fmt.Sprintf(`:::plan_task{#work role="implementer" workspace="worktree"}
+	legacyPlan := s.selectPlan(fmt.Sprintf(`:::plan_task{#work role="implementer" workspace="worktree"}
 Implement the change.
 :::
 
@@ -147,38 +120,144 @@ Review the change independently.
 Merge the reviewed change.
 :::
 `, link+"work", link+"review"))
-	s.stage("legacy plan")
 	work = takeAttestationTask(r, client, "work", claim.RoleImplementer, base, 0)
 	work.submit(t, client, report.Facts{Summary: "Implemented the change.", Commit: head, Body: "{}",
 		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: number}})
 	work.worker.endTurn()
-	s.stage("legacy work")
 	review = takeAttestationTask(r, client, "review", claim.RoleReviewer, head, number)
 	review.submit(t, client, report.Facts{Summary: "The change passes review.", Verdict: "pass", Commit: head, Body: "{}"})
 	review.worker.endTurn()
-	s.stage("legacy review")
 	merger = s.takeMerger("deliver", head, number)
-	s.stage("legacy merger")
 	s.deliver(merger, number, head, branch, work.start.Run)
-	s.stage("legacy deliver")
 	s.verifiedOnce(legacy)
-	s.stage("legacy close")
-	s.noAddedTester(legacy, plan, 0)
-	s.replay(legacy)
-	s.stage("legacy replay")
+	s.noAddedTester(legacy, legacyPlan, 0)
+	s.stage("legacy closed")
+
+	s.replay(plain, legacy)
+	s.verifiedOnce(plain)
+	s.noAddedTester(plain, plainPlan, 0)
 	s.verifiedOnce(legacy)
-	s.noAddedTester(legacy, plan, 0)
-	s.stage("legacy counted")
+	s.noAddedTester(legacy, legacyPlan, 0)
+	s.stage("replayed")
+}
+
+// TestTheArchitectAndTheAssignedCheckerSignTheChecksOfMergedWork delivers work that a pre-merge tester
+// attests. The architect records one post-merge check itself, and a planned check step assigned to the
+// pre-merge tester's agent records the other. Each pass carries its own signed actor, the plan stays as
+// selected, and no start beyond the assigned agent follows the merge, a replay or a restart.
+func TestTheArchitectAndTheAssignedCheckerSignTheChecksOfMergedWork(t *testing.T) {
+	t.Parallel()
+	s := newProductionStory(t, 1)
+	r, client := s.r, s.client
+	key := r.issues[0].key
+	r.on(key)
+	s.approveVerification(`:::check{#merge-ready when="before_merge" surface="cli" run="check the tested head" negative_control="Revert the change and observe a failed check."}
+The tested head passes before it merges.
+:::
+
+:::check{#merge-smoke when="after_merge"}
+Verify merge-smoke on the protected merge.
+:::
+
+:::check{#merge-verify when="after_merge"}
+Verify merge-verify on the protected merge.
+:::
+`)
+	branch := claim.IssueBranch(key)
+	base := r.repo.Head(t, "main")
+	head := r.repo.Commit(t, branch, map[string]string{"checked.txt": "checked change\n"}, "Implement the checked change")
+	number := s.pull(branch, head, base)
+	link := "dispatch://" + key + "/artifact/"
+	plan := s.selectPlan(fmt.Sprintf(`:::plan_task{#work role="implementer" workspace="worktree"}
+Implement the change.
+:::
+
+:::plan_task{#test role="tester" agent="qa" needs=%[1]q attests=%[1]q pull_request=%[5]q}
+Test the change before it merges.
+:::
+
+:::plan_task{#deliver role="merger" merge_of="work" needs=%[2]q}
+Merge the tested change.
+:::
+
+:::plan_task{#verify role="tester" agent="qa" needs=%[3]q check=%[4]q}
+Check the protected delivery.
+:::
+`, link+"plan-md#b-work", link+"plan-md#b-test", link+"plan-md#b-deliver", link+"verification-md#b-merge-verify",
+		fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, number)))
+	if !slices.ContainsFunc(plan.Tasks, func(task dispatch.WorkflowTask) bool {
+		return task.ID == "verify" && task.Check != nil && task.Agent == "qa" && task.Role == string(claim.RoleTester)
+	}) {
+		t.Fatalf("the selected plan does not assign its check step to the tester's agent: %+v", plan.Tasks)
+	}
+	s.stage("plan")
+
+	work := takeAttestationTask(r, client, "work", claim.RoleImplementer, base, 0)
+	work.submit(t, client, report.Facts{Summary: "Implemented the change.", Commit: head, Body: "{}",
+		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: number}})
+	work.worker.endTurn()
+	test := takeAttestationTask(r, client, "test", claim.RoleTester, head, number)
+	t.Run("assigned_pull_confirmed_before_the_launch_is_saved", func(t *testing.T) {
+		t.Skip("switched on at the head that joins the check-task change with the signed assigned-pull change")
+		s.signedPullBeforeLaunch(t, test, number, head)
+	})
+	s.signedPass(test.saved.Session, "merge-ready", head, "cli")
+	tested := test.submit(t, client, report.Facts{Summary: "The change passes its tests.", Commit: head, Body: "{}"})
+	test.worker.endTurn()
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the pre-merge tester's pass", func() bool {
+		return attestationAttempt(t, readTypedPlan(t, client, key), tested.Run).PassStands
+	})
+	merger := s.takeMerger("deliver", head, number)
+	merged := s.deliver(merger, number, head, branch, work.start.Run)
+	s.stage("delivered")
+
+	before := readTypedPlan(t, client, key)
+	smoke := s.signedPass(r.worker(claim.RoleArchitect).session, "merge-smoke", merged, "")
+	if smoke.Role != string(claim.RoleArchitect) {
+		t.Errorf("the architect's own pass of merge-smoke was recorded for role %q, want architect: %+v", smoke.Role, smoke)
+	}
+	s.requireSignedActor("merge-smoke", smoke.ID, r.worker(claim.RoleArchitect).session)
+	s.requireUnchangedSelection(before, readTypedPlan(t, client, key), work.start.Run, test, tested)
+	s.stage("architect pass")
+
+	verify := takeAttestationTask(r, client, "verify", claim.RoleTester, merged, 0)
+	if verify.worker.token != test.worker.token || verify.saved.Session != test.saved.Session {
+		t.Errorf("the check step verify runs as claim %s session %s, want the agent its task assigns: claim %s session %s of the pre-merge tester",
+			verify.worker.token, verify.saved.Session, test.worker.token, test.saved.Session)
+	}
+	if agents := s.testerAgents(key); len(agents) != 1 {
+		t.Errorf("%s started %d tester agents %v, want the one agent the plan assigns", key, len(agents), agents)
+	}
+	checked := s.signedPass(verify.saved.Session, "merge-verify", merged, "")
+	s.requireSignedActor("merge-verify", checked.ID, test.saved.Session)
+	verify.submit(t, client, report.Facts{Summary: "Checked the protected delivery.", Verdict: "pass", Commit: merged, Body: "{}"})
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to settle the check step on its assigned pass", func() bool {
+		return attestationAttempt(t, readTypedPlan(t, client, key), verify.start.Run).Decision == string(report.TaskPass)
+	})
+	verify.worker.endTurn()
+	s.stage("assigned pass")
+	s.verifiedOnce(key)
+	s.requireOneAssignedTester(key, plan, test)
+	s.stage("closed")
+
+	s.replay(key)
+	r.cfg.Projects[r.cfg.Project] = config.Project{ProductionCheck: claim.RoleTester}
+	s.reboot()
+	s.verifiedOnce(key)
+	s.requireOneAssignedTester(key, plan, test)
+	s.requireSignedActor("merge-smoke", smoke.ID, r.worker(claim.RoleArchitect).session)
+	s.requireSignedActor("merge-verify", checked.ID, test.saved.Session)
+	s.requireUnchangedSelection(before, readTypedPlan(t, client, key), work.start.Run, test, tested)
+	s.stage("replayed and rebooted")
 }
 
 func newProductionStory(t *testing.T, issues int) *productionStory {
 	t.Helper()
 	begun := time.Now()
+	t.Cleanup(func() { t.Logf("cleanup ended: +%.2fs", time.Since(begun).Seconds()) })
 	nats := workflowNATS(t)
 	proof := newLiveProofOn(t, nats)
-	t.Logf("rig: nats and proof +%.2fs", time.Since(begun).Seconds())
 	r := newTasksPodRig(t, &proof, false)
-	t.Logf("rig: pod rig +%.2fs", time.Since(begun).Seconds())
 	r.repo.Identify(attestationRepositoryID)
 	repository := "/repos/" + liveRepo
 	app := newRigGitHubCore(t, r.repo.Head(t, "main"))
@@ -208,7 +287,6 @@ func newProductionStory(t *testing.T, issues int) *productionStory {
 		routes.ServeHTTP(w, req)
 	}})
 	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, github: r.githubURL, env: createsStaged})
-	t.Logf("rig: dispatch +%.2fs", time.Since(begun).Seconds())
 	provider, err := pgx.Connect(t.Context(), board.database)
 	if err != nil {
 		t.Fatalf("connect to the scratch Dispatch database: %v", err)
@@ -224,14 +302,29 @@ func newProductionStory(t *testing.T, issues int) *productionStory {
 		t.Fatalf("activate named merges on the scratch Dispatch: %t, %v", activated, err)
 	}
 	r.ownerStepsRig = seededOwnerStepsRig(t, proof, board, issues, config.Project{}, nil)
-	t.Logf("rig: seeded +%.2fs", time.Since(begun).Seconds())
 	r.cfg.DispatchTokenBroker = true
 	r.cfg.DispatchTokenFile = ""
 	client := typedPlanDispatchClient(t, r.cfg)
 	r.boot()
-	t.Logf("rig: booted +%.2fs", time.Since(begun).Seconds())
 	r.registerArchitects()
-	return &productionStory{r: r, client: client, provider: provider}
+	s := &productionStory{r: r, client: client, provider: provider, begun: begun, last: begun}
+	s.stage("boot")
+	t.Cleanup(func() { t.Logf("cleanup begun: +%.2fs", time.Since(begun).Seconds()) })
+	return s
+}
+
+func (s *productionStory) reboot(open ...string) {
+	r := s.r
+	r.t.Helper()
+	r.d.stop()
+	rebindHeldPorts(r.t, &r.cfg)
+	r.boot()
+	for _, c := range r.claims {
+		if slices.Contains(open, c.issue) {
+			c.reconnect()
+		}
+	}
+	s.stage("reboot")
 }
 
 func (s *productionStory) takeMerger(id, head string, pull int) attestationTask {
@@ -374,41 +467,57 @@ func (s *productionStory) deliver(merger attestationTask, number int, head, bran
 	return merged
 }
 
-func (s *productionStory) replay(issue string) {
+func (s *productionStory) replay(issues ...string) {
 	r := s.r
 	t := r.t
 	t.Helper()
-	events, err := s.client.EventsAfter(t.Context(), issue, 0)
+	stream, err := r.js.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var last uint64
-	for _, raw := range events {
-		var event struct {
-			ID   int64  `json:"id"`
-			Type string `json:"type"`
-		}
-		if err := json.Unmarshal(raw, &event); err != nil || event.ID == 0 {
-			t.Fatalf("decode a stored event of %s: %v", issue, err)
-		}
-		if event.Type != "workflow.report.accepted" {
-			continue
-		}
-		subject := "notifications.dispatch.issue." + r.cfg.Project + "." + issue + "." + event.Type
-		if err := r.putEnvelope(subject, "dispatch", intake.DispatchEventID(event.ID), string(raw)); err != nil {
-			t.Fatal(err)
-		}
-		stream, err := r.js.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
+	var replayed int
+	for _, issue := range issues {
+		events, err := s.client.EventsAfter(t.Context(), issue, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		message, err := stream.GetLastMsgForSubject(t.Context(), subject)
-		if err != nil {
-			t.Fatal(err)
+		for _, raw := range events {
+			var event struct {
+				ID   int64  `json:"id"`
+				Type string `json:"type"`
+			}
+			if err := json.Unmarshal(raw, &event); err != nil || event.ID == 0 {
+				t.Fatalf("decode a stored event of %s: %v", issue, err)
+			}
+			if event.Type != "workflow.report.accepted" {
+				continue
+			}
+			subject := "notifications.dispatch.issue." + r.cfg.Project + "." + issue + "." + event.Type
+			if err := r.putEnvelope(subject, "dispatch", intake.DispatchEventID(event.ID), string(raw)); err != nil {
+				t.Fatal(err)
+			}
+			message, err := stream.GetLastMsgForSubject(t.Context(), subject)
+			if err != nil {
+				t.Fatal(err)
+			}
+			last = max(last, message.Sequence)
+			replayed++
 		}
-		last = max(last, message.Sequence)
+	}
+	if consumer, err := stream.Consumer(t.Context(), "legion-go-"+r.cfg.Project+"-dispatch"); err == nil {
+		info := consumer.CachedInfo()
+		var next []string
+		for seq := info.AckFloor.Stream + 1; seq <= min(info.AckFloor.Stream+6, last); seq++ {
+			if message, err := stream.GetMsg(t.Context(), seq); err == nil {
+				next = append(next, fmt.Sprintf("%d %s", seq, message.Subject))
+			}
+		}
+		t.Logf("replayed %d reports through stream message %d: floor %d, delivered %d, %d acknowledgements pending, %d redelivered, next %q",
+			replayed, last, info.AckFloor.Stream, info.Delivered.Stream, info.NumAckPending, info.NumRedelivered, next)
 	}
 	dispatchHandled(t, r.js, r.cfg.Project, last)
+	s.stage("replay")
 }
 
 func (s *productionStory) checkout(task attestationTask, revision string) string {
@@ -478,7 +587,7 @@ func (s *productionStory) noAddedTester(issue string, plan dispatch.WorkflowPlan
 		}
 	}
 	assigned, unassigned := s.starts(issue, claim.RoleTester)
-	if assigned != planned || unassigned != 0 {
+	if planned >= 0 && assigned != planned || unassigned != 0 {
 		t.Errorf("%s started %d planned and %d unassigned testers, want %d planned and none unassigned", issue, assigned, unassigned, planned)
 	}
 }
@@ -503,4 +612,115 @@ func (s *productionStory) starts(issue string, role claim.Role) (assigned, unass
 		}
 	}
 	return assigned, unassigned
+}
+
+type productionResult struct {
+	ID      string `json:"id"`
+	Role    string `json:"role"`
+	Session string `json:"session"`
+}
+
+func (s *productionStory) approveVerification(markdown string) {
+	r := s.r
+	r.t.Helper()
+	artifact := r.document("verification.md", markdown)
+	r.person(http.MethodPost, "/api/v1/artifacts/"+artifact+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+}
+
+func (s *productionStory) signedPass(session, check, commit, surface string) productionResult {
+	r := s.r
+	t := r.t
+	t.Helper()
+	body := map[string]any{"check": check, "verdict": "pass", "commit": commit,
+		"observed":         "The approved procedure of " + check + " passed at " + commit + ".",
+		"negative_control": "Revert the change and observe the check fail."}
+	if surface != "" {
+		body["surface"], body["run"] = surface, "check the tested head"
+	}
+	signer := &provenSessionsRun{stepRecordsRig: r.stepRecordsRig}
+	status, answer := signer.provenAs(session, http.MethodPost, "/api/v2/issues/"+r.key+"/results", body)
+	var recorded struct {
+		Result productionResult `json:"result"`
+	}
+	if status != http.StatusCreated || json.Unmarshal(answer, &recorded) != nil || recorded.Result.ID == "" {
+		t.Fatalf("the signed pass of %s by session %s at %s answered %d %s, want 201", check, session, commit, status, answer)
+	}
+	return recorded.Result
+}
+
+func (s *productionStory) requireSignedActor(check, result, session string) {
+	r := s.r
+	t := r.t
+	t.Helper()
+	events, err := s.client.EventsAfter(t.Context(), r.key, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range events {
+		var event dispatch.Event
+		var payload struct {
+			Result string `json:"result_id"`
+		}
+		if json.Unmarshal(raw, &event) != nil || event.Type != "result.recorded" ||
+			json.Unmarshal(event.Payload, &payload) != nil || payload.Result != result {
+			continue
+		}
+		if event.Actor.ID != session || !event.Actor.Proven {
+			t.Errorf("the pass of %s was recorded by %s (proven %t), want the signed session %s", check, event.Actor.ID, event.Actor.Proven, session)
+		}
+		return
+	}
+	t.Errorf("Dispatch holds no recorded event of the %s pass %s", check, result)
+}
+
+func (s *productionStory) requireUnchangedSelection(before, after dispatch.WorkflowSnapshot, work string, test attestationTask, tested report.Receipt) {
+	t := s.r.t
+	t.Helper()
+	if before.Plan == nil || after.Plan == nil || after.Plan.ID != before.Plan.ID || *after.Plan.Version != *before.Plan.Version ||
+		len(after.Plan.Tasks) != len(before.Plan.Tasks) {
+		t.Errorf("the selected plan changed around the architect's own pass: %+v, was %+v", after.Plan, before.Plan)
+		return
+	}
+	if delivered := attestationAttempt(t, after, work); !delivered.Delivered || delivered.PlanID != before.Plan.ID ||
+		delivered.PlanVersion != *before.Plan.Version {
+		t.Errorf("the delivered attempt %s is not the delivery of the selected plan %s v%d: %+v", work, before.Plan.ID, *before.Plan.Version, delivered)
+	}
+	if attested := attestationAttempt(t, after, tested.Run); attested.Report == nil || attested.Report.ID != tested.ID ||
+		attested.Report.Session != test.saved.Session || !slices.Contains(attested.Inputs, dispatch.WorkflowInput{Attempt: work, Attests: true}) {
+		t.Errorf("the pre-merge tester's attestation of %s no longer names receipt %s of session %s: %+v", work, tested.ID, test.saved.Session, attested)
+	}
+}
+
+func (s *productionStory) testerAgents(issue string) []claim.Token {
+	var agents []claim.Token
+	for _, call := range s.r.rt.Calls() {
+		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == issue && call.Spec.Role == claim.RoleTester &&
+			!slices.Contains(agents, call.Spec.Claim) {
+			agents = append(agents, call.Spec.Claim)
+		}
+	}
+	return agents
+}
+
+func (s *productionStory) requireOneAssignedTester(issue string, plan dispatch.WorkflowPlan, test attestationTask) {
+	t := s.r.t
+	t.Helper()
+	s.noAddedTester(issue, plan, -1)
+	if agents := s.testerAgents(issue); len(agents) != 1 || agents[0] != test.worker.token {
+		t.Errorf("%s started %d tester agents %v, want the one agent the plan assigns", issue, len(agents), agents)
+	}
+}
+
+func (s *productionStory) signedPullBeforeLaunch(t *testing.T, task attestationTask, number int, head string) {
+	t.Helper()
+	var signed bool
+	var repository, pull int64
+	if err := s.provider.QueryRow(t.Context(), `select signed_launch_observation is not null, coalesce(pull_repository_id, 0), coalesce(pull_request_id, 0)
+		from pull_request_heads where repo = $1 and number = $2 and head_sha = $3 and base_ref = 'main'`, liveRepo, number, head).Scan(&signed, &repository, &pull); err != nil {
+		t.Fatalf("read the provider observation of #%d at %s: %v", number, head, err)
+	}
+	if !signed || task.placement.PullRequest != number || task.placement.RepositoryID != repository || task.placement.PullID != pull {
+		t.Fatalf("task %s saved its launch on #%d without a signed observation of its current head and base: signed %t, placement %+v, provider ids %d/%d",
+			task.start.Run, number, signed, task.placement, repository, pull)
+	}
 }
