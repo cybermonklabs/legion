@@ -353,10 +353,10 @@ func TestAHungAppCallDoesNotStopTheCallsQueuedBehindIt(t *testing.T) {
 	entered := make(chan struct{}, 1)
 	hung := make(chan struct{})
 	t.Cleanup(func() { close(hung) })
-	permitted := githubapp.WithRESTRequestPermit(ctx, func(context.Context) error {
+	permitted := githubapp.WithRESTRequestPermit(ctx, func(context.Context, githubapp.RequestAttempt, func() error) (func(bool), *githubrate.Ticket, error) {
 		entered <- struct{}{}
 		<-hung
-		return errors.New("the test released the hung permit")
+		return nil, nil, errors.New("the test released the hung permit")
 	})
 	go func() { _, _ = clients[0].Installed(permitted, "acme", "widgets") }()
 	testwait.Receive(t, "the first App call to take the slot and ask its permit", entered)
@@ -426,10 +426,12 @@ func TestAnAppCallWhosePermitAnswersAfterItsSlotWasFreedIsAdmittedAgain(t *testi
 	late := make(chan struct{})
 	budget := githubreads.WithBudget(ctx, 1)
 	caller, attempt := githubreads.Begin(budget, githubreads.WebhookRedelivery)
-	permitted := githubapp.WithRESTRequestPermit(caller, func(context.Context) error {
+	// The permit does not read the holds again (held): the transport admits a call whose slot was
+	// freed again itself, and the reads below count that.
+	permitted := githubapp.WithRESTRequestPermit(caller, func(context.Context, githubapp.RequestAttempt, func() error) (func(bool), *githubrate.Ticket, error) {
 		entered <- struct{}{}
 		<-late
-		return nil
+		return func(bool) {}, nil, nil
 	})
 	ended := make(chan error, 1)
 	go func() {

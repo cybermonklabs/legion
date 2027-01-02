@@ -171,7 +171,7 @@ func ValidHook(name string) error {
 	return nil
 }
 
-var appHookTokens = []string{strings.TrimSuffix(recordPrefix, "."), strings.TrimSuffix(pendingPrefix, "."), cursorKey, indexKey, progressKey, "since", holdKey, gateKey, leaseKey, validatorKey}
+var appHookTokens = []string{strings.TrimSuffix(recordPrefix, "."), strings.TrimSuffix(pendingPrefix, "."), cursorKey, indexKey, progressKey, "since", holdKey, gateKey, leaseKey, validatorKey, finishedKey}
 
 type openRecord struct {
 	guid     string

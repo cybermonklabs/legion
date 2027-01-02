@@ -9,15 +9,12 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// heldLookupTransport answers the client's GitHub calls in memory from a limitGitHub, holding
-// each repository installation lookup until release closes or the lookup's own context ends, as
-// a real transport gives up on a request whose caller went away. Every lookup it holds is
-// announced on held.
 type heldLookupTransport struct {
 	fake    *limitGitHub
 	held    chan struct{}
@@ -58,11 +55,9 @@ func TestOneCallersCancellationDoesNotFailAnotherCallersRepositoryToken(t *testi
 		var callers sync.WaitGroup
 		var secondErr error
 		var secondToken string
-		// The first caller's own answer is not the contract here: once cancelled, it may fail.
 		callers.Go(func() { _, _ = client.RepositoryToken(firstCtx, "acme", "web") })
 		<-transport.held
 		callers.Go(func() { secondToken, secondErr = client.RepositoryToken(context.Background(), "acme", "web") })
-		// Both callers are now waiting on GitHub's answer to the lookup.
 		synctest.Wait()
 
 		cancelFirst()
@@ -92,10 +87,10 @@ func TestAnExhaustedRESTPermitDoesNotFailAnOrdinaryRepositoryToken(t *testing.T)
 		}
 		spent := errors.New("test REST request allowance spent")
 		entered, releasePermit := make(chan struct{}), make(chan struct{})
-		permitted := WithRESTRequestPermit(t.Context(), func(context.Context) error {
+		permitted := WithRESTRequestPermit(t.Context(), func(context.Context, RequestAttempt, func() error) (func(bool), *githubrate.Ticket, error) {
 			close(entered)
 			<-releasePermit
-			return spent
+			return nil, nil, spent
 		})
 		refused := make(chan error, 1)
 		go func() {
@@ -137,12 +132,14 @@ func TestAnotherCallersRefusedPermitDoesNotFailAPermittedRepositoryToken(t *test
 		}
 		late := errors.New("the first caller's request started too late")
 		entered, refuse := make(chan struct{}), make(chan struct{})
-		refusing := WithRESTRequestPermit(t.Context(), func(context.Context) error {
+		refusing := WithRESTRequestPermit(t.Context(), func(context.Context, RequestAttempt, func() error) (func(bool), *githubrate.Ticket, error) {
 			close(entered)
 			<-refuse
-			return late
+			return nil, nil, late
 		})
-		permitted := WithRESTRequestPermit(t.Context(), func(context.Context) error { return nil })
+		permitted := WithRESTRequestPermit(t.Context(), func(_ context.Context, _ RequestAttempt, held func() error) (func(bool), *githubrate.Ticket, error) {
+			return func(bool) {}, nil, held()
+		})
 		refused := make(chan error, 1)
 		go func() {
 			_, err := client.RepositoryToken(refusing, "acme", "web")
@@ -192,9 +189,9 @@ func TestACallerThatEndsBeforeItsCallSpendsSendsNothingAndSpendsNothing(t *testi
 		asked, end := context.WithCancel(budget)
 		defer end()
 		caller, attempt := githubreads.Begin(asked, githubreads.WebhookRedelivery)
-		permitted := WithRESTRequestPermit(caller, func(context.Context) error {
+		permitted := WithRESTRequestPermit(caller, func(context.Context, RequestAttempt, func() error) (func(bool), *githubrate.Ticket, error) {
 			end()
-			return nil
+			return func(bool) {}, nil, nil
 		})
 		if _, err := client.Installed(permitted, "acme", "web"); !errors.Is(err, context.Canceled) {
 			t.Fatalf("the App call whose caller ended before it spent answered %v, want its caller's end", err)

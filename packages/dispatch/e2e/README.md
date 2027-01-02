@@ -82,6 +82,10 @@ DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password
   bun run e2e:multiprocess
 ```
 
+`stopProcess` (`e2e/process-control.ts`) stops one of the two servers the way a rolling release does: the proxy sends it no new request, it answers each request it was already sent, and only then does it get SIGTERM.
+A server that has SIGTERM answers a new request `503 NOT_READY`, which is why a deployment holds the signal back too (`preStopSeconds`).
+`killProcess` sends SIGKILL at once.
+
 Dispatch answers a send when it has saved the message, and its relay sends the message to the session after that.
 A row that expects a sent message polls `getSentMessages` (`e2e/agents.ts`) with `expect.poll`.
 A row that saves a message and expects that none is sent first waits until the delivery is settled, because an empty list also passes before the relay has tried.
@@ -91,7 +95,7 @@ A row that saves a message and expects that none is sent first waits until the d
 Set `DISPATCH_E2E_SERVER_BIN` to a prebuilt server, or `DISPATCH_E2E_BINARY_B` to the second server in two-process mode.
 The previous-release floor is `legion-envoy-v65.6.0`.
 `build-dispatch-build.sh` holds that floor for a build from a tag; Bazel's release builds come from `--archive` and need only `FLOOR_COMMIT` of `packages/envoy/scripts/dispatch-build-pins.txt` to be older.
-The five earlier-page cross-build targets, `e2e_cross_build_previous_` with `count_zero`, `deleted_on_return`, `earlier_input`, `returning_tab` or `stale_reconnect`, run `EARLIER_PAGE_COMMIT` (`legion-envoy-v44.1.0`, a page from before the document-delete capability) as B; a `--two-builds-previous` release replaces it there too.
+The five earlier-page cross-build targets, `e2e_cross_build_previous_` with `count_zero`, `deleted_on_return`, `earlier_input`, `returning_tab` or `stale_reconnect`, run `EARLIER_PAGE_COMMIT` (`legion-envoy-v44.1.0`, a page from before the document-delete capability) as B, also where a run sets another previous release.
 That release cannot start on this tree's migrated schema, so these cases never start B a second time.
 Each of them, and `e2e_cross_build_previous_safe_delete`, fails when a selected case is skipped (`DISPATCH_E2E_REQUIRE_ALL_CASES`).
 `returning_tab` and `deleted_on_return` each run one case as the last one on their stack: the case ends by resetting A and leaving B stopped (`restoreAfterTerminalCase`), the stack then refuses every process control, and `cross-build-driver.ts` fails the target unless exactly one case ran once (`DISPATCH_E2E_TERMINAL_CASE`).
@@ -138,7 +142,10 @@ mkdir -p "$TMPDIR/doc-links/head" &&
 The base checkout needs copies of `doc-links.e2e.ts`, `doc-links-network.ts`, `doc-links-seed.ts`, `doc-links-page.ts` and `doc-links-focus.ts` under `e2e/` before it runs.
 `DOC_LINKS_OUT` names an absolute output directory.
 `DOC_LINKS_BASE` names the base ledger in head mode, written by the same driver version (`c-doc-links/4`).
-For a historical head, run `dispatch-doc-links.sh` in a checkout with complete Git history so the driver can identify legacy destinations.
+For a historical head, run [`dispatch-doc-links.sh`](../../../scripts/e2e/docs/dispatch-doc-links.md) in a checkout with complete Git history so the driver can identify legacy destinations.
+No test target runs the driver: `e2e/browser-step-specs.bzl` keeps it out of the browser groups, and `e2e_population` in `BUILD.bazel` names it on demand.
+`chromium` lists the driver's row only where `DOC_LINKS_MODE` is set, so a run of the whole suite leaves it out, and a run that names `e2e/doc-links.e2e.ts` without the mode finds no test and fails.
+With `DOC_LINKS_MODE` set to anything but `base` or `head`, without an absolute `DOC_LINKS_OUT`, or in head mode without `DOC_LINKS_BASE`, its row fails.
 
 ### The main-bundle rows
 
@@ -156,7 +163,7 @@ DISPATCH_E2E_MAIN_WEB_DIST=<that web/dist> bun run e2e -- --config=e2e/main-bund
 ## Projects
 
 `e2e/playwright.config.ts` declares the projects.
-In a one-process run, `chromium` leaves out the plain-HTTP, multiprocess, wall-clock, bus, nesting-layout, visual, and stubbed specs. The `stub` and `stub-phone` projects use scenario fixtures or recorded responses.
+In a one-process run, `chromium` leaves out the plain-HTTP, multiprocess, wall-clock, bus, nesting-layout, visual, and stubbed specs, and the c-doc-links driver unless `DOC_LINKS_MODE` is set. The `stub` and `stub-phone` projects use scenario fixtures or recorded responses.
 Within the specs it selects, `chromium` leaves out the `@phone-only` rows.
 
 `iphone` runs, from those same specs, only the tests tagged `@phone` (written at the end of the

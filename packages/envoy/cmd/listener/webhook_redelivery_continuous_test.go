@@ -44,7 +44,7 @@ func TestListenerRedeliverWebhooksRefusesAFlagItWouldNotObey(t *testing.T) {
 			t.Errorf("%v read settings before refusing its arguments", args)
 			return "", false
 		}
-		if code := runRedeliverWebhooks(t.Context(), args, lookup, &out); code != 2 {
+		if code := runRedeliverWebhooks(t.Context(), args, lookup, &out, bustest.Logger(t)); code != 2 {
 			t.Errorf("%v: exit %d, output %q, want usage error", args, code, out.String())
 		}
 	}
@@ -76,8 +76,9 @@ func TestListenerRedeliverWebhooksContinuousSharesTheScheduledHold(t *testing.T)
 	defer cancel()
 	var out logtest.Buffer
 	done := make(chan int, 1)
+	natsLog := bustest.Logger(t)
 	go func() {
-		done <- runRedeliverWebhooks(ctx, []string{"--continuous"}, redeliveryCommandLookup(env), &out)
+		done <- runRedeliverWebhooks(ctx, []string{"--continuous"}, redeliveryCommandLookup(env), &out, natsLog)
 	}()
 	testwait.Until(t, "the continuous pass to report its GitHub hold", func() (string, bool) {
 		line := out.String()
@@ -118,13 +119,13 @@ func TestListenerRedeliverWebhooksContinuousHandsBackAfterSIGTERMAndResumes(t *t
 		want = append(want, webhook.Record(githubtest.Attempt{GUID: fmt.Sprintf("guid-%d", i), Event: "push", Payload: []byte(`{}`)}, "", 7, http.StatusServiceUnavailable, time.Now().Add(-time.Hour+time.Duration(i)*time.Second)).ID)
 	}
 	var first, second bytes.Buffer
-	if code := runRedeliverWebhooks(t.Context(), []string{"--continuous"}, redeliveryCommandLookup(env), &first); code != 1 || len(webhook.Requests()) != 1 {
+	if code := runRedeliverWebhooks(t.Context(), []string{"--continuous"}, redeliveryCommandLookup(env), &first, bustest.Logger(t)); code != 1 || len(webhook.Requests()) != 1 {
 		t.Fatalf("interrupted command: exit %d after %v, want exit 1 after first request\n%s", code, webhook.Requests(), first.String())
 	}
 	if _, err := redeliver.Settle(state, "operator", "guid-0", time.Now(), slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
 		t.Fatalf("settle the delivered event while the operator is stopped: %v", err)
 	}
-	if code := runRedeliverWebhooks(t.Context(), []string{"--continuous"}, redeliveryCommandLookup(env), &second); code != 0 || !strings.Contains(second.String(), "complete=true") {
+	if code := runRedeliverWebhooks(t.Context(), []string{"--continuous"}, redeliveryCommandLookup(env), &second, bustest.Logger(t)); code != 0 || !strings.Contains(second.String(), "complete=true") {
 		t.Fatalf("resumed command: exit %d, want exit 0 after a complete pass\n%s", code, second.String())
 	}
 	if got := webhook.Requests(); !slices.Equal(got, want) {
@@ -141,7 +142,7 @@ func TestListenerContinuousRedeliveryEndsWhenNATSClosesForGood(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := bus.Connect([]string{url}, redeliveryClientOptions(lookup)...)
+	client, err := bus.Connect([]string{url}, append(redeliveryClientOptions(lookup), bus.WithLogger(bustest.Logger(t)))...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +161,7 @@ func TestListenerContinuousRedeliveryEndsWhenNATSClosesForGood(t *testing.T) {
 func TestListenerRedeliveryCommandReconnectsPromptlyAfterTwoExpiredLogins(t *testing.T) {
 	t.Parallel()
 	hub := testnatscallout.StartEndingLogins(t, "dispatch/example-dispatch/*")
-	client, err := bus.Connect([]string{hub.URL()}, append(redeliveryClientOptions(hub.Environment), bus.WithReconnectWait(time.Hour))...)
+	client, err := bus.Connect([]string{hub.URL()}, append(redeliveryClientOptions(hub.Environment), bus.WithReconnectWait(time.Hour), bus.WithLogger(bustest.Logger(t)))...)
 	if err != nil {
 		t.Fatal(err)
 	}

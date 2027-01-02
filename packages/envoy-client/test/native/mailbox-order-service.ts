@@ -129,21 +129,33 @@ export class MailService {
   storesGap(): SessionLiveCopy {
     const spot = this.#next();
     this.#box.stored.push({ spot, isHidden: false });
-    this.notesGap();
+    this.notesGap(spot.seq);
     return { mailbox_id: this.store, copy: { kind: "gap", seq: spot.seq } };
+  }
+
+  losesNext(): boolean {
+    this.notesGap(this.last + 1n);
+    return true;
   }
 
   joinsGaps(): boolean {
     if (this.gaps.length === 0) return false;
+    const last = this.gaps.flatMap(({ last_lost }) => last_lost ?? []).at(-1);
     this.gaps = [];
-    this.notesGap();
+    this.notesGap(last);
     return true;
   }
 
-  notesGap(): SessionMailPageGap {
+  notesGap(last_lost?: bigint): SessionMailPageGap {
     this.#losses += 1;
-    const gap_id = hexId("gap", this.#losses);
-    const gap = { gap_id, kind: "lost", session: SESSION, mailbox_id: this.store, since: 1 };
+    const gap = {
+      gap_id: hexId("gap", this.#losses),
+      kind: "lost",
+      session: SESSION,
+      mailbox_id: this.store,
+      since: 1,
+      ...(last_lost === undefined ? {} : { last_lost }),
+    };
     this.gaps.push(gap);
     return gap;
   }

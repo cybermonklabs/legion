@@ -54,8 +54,7 @@ var passes = []pass{
 	{"scan", (*Listener).Scan},
 	{"refresh at start", func(l *Listener) error { return l.RefreshSubscribed(context.Background()) }},
 	{"push to the base", func(l *Listener) error {
-		_, err := l.basePushed(context.Background(), "", l.now(), testPR.Owner, testPR.Repo, "main")
-		return err
+		return l.basePushed(context.Background(), testPR.Owner, testPR.Repo, "main")
 	}},
 }
 

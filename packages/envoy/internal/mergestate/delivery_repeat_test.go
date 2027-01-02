@@ -3,6 +3,7 @@ package mergestate
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -45,7 +46,7 @@ func TestARepeatedBaseOrClosingDeliveryOwesNoSecondRead(t *testing.T) {
 	}
 	push := map[string]any{"ref": "refs/heads/main", "repository": map[string]any{"name": testPR.Repo, "owner": map[string]any{"login": testPR.Owner}}}
 	for range 2 {
-		if err := l.Observe(context.Background(), "guid-push", "push", push); err != nil {
+		if err := errors.Join(l.Observe(context.Background(), "guid-push", "push", push), l.WorkPushes(context.Background())); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -140,7 +141,7 @@ func TestARedeliveryWithinGitHubsThreeDaysOwesNoReadPastSixtyFourTriggers(t *tes
 	}
 	for i := range pushes {
 		now = start.Add(time.Duration(i) * 6 * time.Minute)
-		if err := l.Observe(context.Background(), githubGUID(i), "push", basePushBody()); err != nil {
+		if err := errors.Join(l.Observe(context.Background(), githubGUID(i), "push", basePushBody()), l.WorkPushes(context.Background())); err != nil {
 			t.Fatalf("push %d: %v", i, err)
 		}
 	}
@@ -149,7 +150,7 @@ func TestARedeliveryWithinGitHubsThreeDaysOwesNoReadPastSixtyFourTriggers(t *tes
 		t.Fatalf("UNKNOWN: %d distinct pushes owe %d reads, want %d: the pushes did not reach the record", pushes, before.OwedSeq, pushes)
 	}
 	now = start.Add(72 * time.Hour)
-	if err := l.Observe(context.Background(), githubGUID(0), "push", basePushBody()); err != nil {
+	if err := errors.Join(l.Observe(context.Background(), githubGUID(0), "push", basePushBody()), l.WorkPushes(context.Background())); err != nil {
 		t.Fatal(err)
 	}
 	if after, _ := readRecord(t, b, testPR); after.OwedSeq != before.OwedSeq {
@@ -298,12 +299,12 @@ func TestARedeliveryRenewsItsGUIDForThreeMoreDays(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if err := l.Observe(context.Background(), "guid-renewed", tc.event, tc.body); err != nil {
+			if err := errors.Join(l.Observe(context.Background(), "guid-renewed", tc.event, tc.body), l.WorkPushes(context.Background())); err != nil {
 				t.Fatal(err)
 			}
 			for i := range 100 {
 				now = start.Add(time.Duration(i+1) * 42 * time.Minute)
-				if err := l.Observe(context.Background(), githubGUID(i), "push", basePushBody()); err != nil {
+				if err := errors.Join(l.Observe(context.Background(), githubGUID(i), "push", basePushBody()), l.WorkPushes(context.Background())); err != nil {
 					t.Fatalf("push %d: %v", i, err)
 				}
 			}
@@ -313,7 +314,7 @@ func TestARedeliveryRenewsItsGUIDForThreeMoreDays(t *testing.T) {
 			for _, at := range []time.Duration{70 * time.Hour, 140 * time.Hour} {
 				now = start.Add(at)
 				before, _ := readRecord(t, b, testPR)
-				if err := l.Observe(context.Background(), "guid-renewed", tc.event, tc.body); err != nil {
+				if err := errors.Join(l.Observe(context.Background(), "guid-renewed", tc.event, tc.body), l.WorkPushes(context.Background())); err != nil {
 					t.Fatal(err)
 				}
 				if after, _ := readRecord(t, b, testPR); after.OwedSeq != before.OwedSeq {

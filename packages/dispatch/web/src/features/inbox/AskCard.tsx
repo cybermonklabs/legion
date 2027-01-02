@@ -17,6 +17,7 @@ import { askUrgency, urgencyAccent, urgencyMarks } from "../../components/list/u
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
+import { useQueriesOnScreen } from "../../hooks/useQueriesOnScreen";
 import { useSending } from "../../hooks/useSending";
 import { dsCardFrame, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { card } from "../../theme/shell-classes";
@@ -30,7 +31,6 @@ import { usePaneHoldsFoot } from "../ask-body/held-foot";
 import { QuestionScroll } from "../ask-body/question-scroll";
 import { ReferencedBy, ReferencedByToggle } from "../refs/ReferencedBy";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
-import { useQueriesOnScreen } from "../shell/useQueriesOnScreen";
 import { type QuoteRef, quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
 import { composerFirst } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
@@ -169,7 +169,6 @@ export const AskCard = memo(function AskCard({
   const [nearScreen, nearRef] = useQueriesOnScreen([askThreadQuery(ask.id).queryKey]);
   const form = useAskAnswerForm({
     ask,
-    drawsRequest: approvalFoot !== undefined,
     findingsSend: approvalFoot === undefined ? undefined : ASK_APPROVAL_WORDS.send_changes,
     getAskThread: getThread,
     initialThread,

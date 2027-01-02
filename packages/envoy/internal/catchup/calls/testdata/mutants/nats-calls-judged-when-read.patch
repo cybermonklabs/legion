@@ -1,0 +1,27 @@
+# nats-calls-judged-when-read: the rights and the private projects are those from before the reads.
+# package: ./internal/catchup/calls/
+# must fail: TestAWithheldCopyIsNotedBeforeThePage
+--- a/packages/envoy/internal/catchup/calls/mail.go
++++ b/packages/envoy/internal/catchup/calls/mail.go
+@@ -291,6 +291,10 @@
+ 		entry, found := m.walker.Late(ctx, page, session, seq)
+ 		return single{entry, found}
+ 	}
++	viewer, unread := m.viewer(ctx, at, true)
++	if unread != nil {
++		return nil, unread
++	}
+ 	for _, box := range boxes {
+ 		m.walk(entries, page, box, 0)
+ 	}
+@@ -317,10 +321,6 @@
+ 	r.first = closed.Info.State.FirstSeq
+ 	m.names = nil
+ 	if err := m.proves(ctx); err != nil {
+-		return nil, err
+-	}
+-	viewer, err := m.viewer(ctx, at, r.hasText())
+-	if err != nil {
+ 		return nil, err
+ 	}
+ 	for _, box := range boxes {

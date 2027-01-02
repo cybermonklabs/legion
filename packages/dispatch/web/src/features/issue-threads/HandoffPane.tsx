@@ -16,7 +16,7 @@ export function HandoffPane({ handoff }: { handoff: HandoffHead }): ReactNode {
   const fieldsId = useId();
   const mark = usePaintMark();
   return (
-    <PaneFrame head={null} label="Selected handoff">
+    <PaneFrame label="Selected handoff">
       <PaneCard key={handoff.id}>
         <div className="p-4" data-issue-threads-handoff={handoff.id}>
           <div className="flex items-center justify-between gap-2">

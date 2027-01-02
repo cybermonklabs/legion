@@ -144,6 +144,7 @@ func (c KindCounts) attrs(what string) []any {
 // the App's budget did not stop it.
 // Unprocessable is how many open deliveries were last answered 422 when this Sweeper last read
 // every record, at UnprocessableAt, which is zero before its first such read.
+// Backlog is nil where the pass left no due delivery unsent, or ended in its listing or an error.
 type Report struct {
 	Since              time.Time
 	Listed             int
@@ -169,6 +170,7 @@ type Report struct {
 	Due                *KindCounts
 	Unprocessable      int
 	UnprocessableAt    time.Time
+	Backlog            *Backlog
 }
 
 func (r Report) costAttrs() []any {
@@ -256,6 +258,9 @@ type Sweeper struct {
 	state             bucket
 	unprocessable     int
 	unprocessableAt   time.Time
+	perRepeat         time.Duration
+	firstPassAt       time.Time
+	finishedAt        time.Time
 	budgetUnknownSaid atomic.Bool
 	gatedSince        time.Time
 	leaseSaid         string
@@ -344,6 +349,7 @@ func (s *Sweeper) sweepAndReport(ctx context.Context, takeIdle bool) (Report, er
 			calls.finish()
 		}()
 	}
+	s.sayUnfinished(ctx)
 	report, err := s.sweep(ctx, takeIdle)
 	if err != nil {
 		s.Sweeps.Inc([2]string{"result", "failed"})
@@ -402,6 +408,7 @@ func (s *Sweeper) sweepAndReport(ctx context.Context, takeIdle bool) (Report, er
 		}
 	}
 	s.Logger.Log(ctx, level, "webhook redelivery sweep", append(s.hookAttrs(), attrs...)...)
+	s.sayLate(report.Backlog)
 	return report, nil
 }
 
@@ -513,7 +520,11 @@ func (s *Sweeper) sweep(ctx context.Context, takeIdle bool) (Report, error) {
 	if listErr != nil {
 		run.report.Complete = false
 	}
-	if limited, err := run.requestDue(unlisted); limited || err != nil || listErr != nil {
+	limited, err = run.requestDue(unlisted)
+	if err == nil && listErr == nil {
+		run.finish()
+	}
+	if limited || err != nil || listErr != nil {
 		run.stopShort(cursor, cursorRevision)
 		return run.report, errors.Join(listErr, err)
 	}

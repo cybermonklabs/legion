@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode"
@@ -37,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/github"
@@ -60,6 +62,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -378,6 +381,7 @@ type router struct {
 	pageScripts   pageScripts
 	pageLogin     func(http.ResponseWriter, *http.Request, []string) (login string, signIn, ok bool)
 	askAtCommit   func(context.Context, http.ResponseWriter, *http.Request) context.Context
+	sourceMap     http.HandlerFunc
 	cspReportRate *rate.Limiter
 }
 
@@ -454,6 +458,7 @@ func mountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) (
 	}
 	r.pageLogin = background.PageLogin
 	r.askAtCommit = background.AskAtCommit
+	r.sourceMap = background.SourceMap
 	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart), shares))
 	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback), shares))
 	authLogoutPath.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout, shares))))
@@ -464,6 +469,7 @@ func mountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) (
 	authWhoamiPath.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami, shares))))
 	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports, shares))
 	rumForwardRoute.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM, shares))))
+	internalRUMForwardRoute.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(internalRUMForwardRoute.Pattern(), r.forwardRUM, shares))))
 	githubRESTPath.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(githubapi.GitHubProxyCaller, r.apiGithubRest), shares))))
 	dashboardPath.HandleFunc(mux, r.staticHandler)
 	if ctx.devSignInHost != "" {
@@ -741,6 +747,14 @@ var serverRoots = []string{"/api", "/v1", "/auth", "/ws", "/healthz"}
 
 const unmatchedRoute = "unmatched"
 
+var addressWords = sync.OnceValue(func() *logform.Words {
+	patterns := text.PagePatterns()
+	for _, route := range api.DeclaredRoutes() {
+		patterns = append(patterns, route.Pattern)
+	}
+	return logform.WordsOf(patterns...)
+})
+
 var assetRoots = []string{"/assets"}
 
 const retainedAssetRoute = "/assets/"
@@ -756,8 +770,12 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	requestedPath := req.URL.Path
 	normalized := filepath.Clean("/" + requestedPath)
-	if underAPIV1(req) || underAPI(req, apiV2Roots) || isReservedPath(normalized, serverRoots) {
-		accesslog.HandlerFunc(unmatchedRoute, r.writeNoRoute, r.ctx.apiDeps.Shares)(w, req)
+	if underAPIV1(req) || underAPI(req, problemRoots) || isReservedPath(normalized, serverRoots) {
+		accesslog.Unserved(unmatchedRoute, addressWords(), r.writeNoRoute, r.ctx.apiDeps.Shares)(w, req)
+		return
+	}
+	if platform.NamesSourceMap(req) {
+		r.sourceMap(w, req)
 		return
 	}
 	if isReservedPath(normalized, sourceMapRoots) ||
@@ -1103,7 +1121,7 @@ func (r *router) writeNoRoute(w http.ResponseWriter, req *http.Request) {
 		code = apicode.APIRouteEnded
 		message, hint = endedV2Refusal(call, successor)
 	case underAPI(req, internalRoots):
-		code, hint = apicode.NoRoute, "GET "+api.OpenAPIInternalPath+" describes every call"
+		code, hint = apicode.NoRoute, "GET "+requestkit.OpenAPIInternalPath+" describes every call"
 	case form.Names() == apirefusal.V2:
 		code = apicode.NoRoute
 	case endedV1:
@@ -1135,6 +1153,10 @@ func (r *router) googleSignInHere(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// personPosts are the posts that read only a person's sign-in, so a bearer token beside the cookie does
+// not excuse them from the origin rule.
+var personPosts = []string{rumForwardPath, api.RUMForward.Pattern, githubLinkStartPath, githubLinkCompletePath}
+
 func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		docSocket := opensDocumentSocket(req)
@@ -1142,8 +1164,7 @@ func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 			next.ServeHTTP(w, req)
 			return
 		}
-		personRoute := docSocket || (req.Method == http.MethodPost &&
-			(req.URL.Path == rumForwardPath || req.URL.Path == githubLinkStartPath || req.URL.Path == githubLinkCompletePath))
+		personRoute := docSocket || (req.Method == http.MethodPost && slices.Contains(personPosts, req.URL.Path))
 		if (!personRoute && (!unsafeMethod(req.Method) || strings.TrimSpace(req.Header.Get("Authorization")) != "" || takesCSPReport(req))) ||
 			(!auth.HasSessionCookie(req) && !identity.HasIAPAssertion(req)) {
 			next.ServeHTTP(w, req)
@@ -1214,12 +1235,12 @@ func oauthStateCookieFor(value string, maxAge int, secure bool) *http.Cookie {
 }
 
 var (
-	apiV2Roots    = []string{"/api/v2", core.InternalPrefix}
+	problemRoots  = []string{"/api/v2", core.InternalPrefix}
 	internalRoots = []string{core.InternalPrefix}
 )
 
 func routeRefusalForm(req *http.Request) apirefusal.Form {
-	if underAPI(req, apiV2Roots) {
+	if underAPI(req, problemRoots) {
 		return apirefusal.V2Problem
 	}
 	return apirefusal.V1

@@ -19,6 +19,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -1908,7 +1909,7 @@ func TestRedeliverWebhooksSinceRunsWithNoDispatchServer(t *testing.T) {
 		"DATABASE_URL": h.pool.Config().ConnString(), "NATS_URLS": h.natsURL, "XDG_CONFIG_HOME": t.TempDir(),
 		"DISPATCH_APP_CLIENT_ID": handoffClientID, "DISPATCH_APP_PEM_B64": h.pem, "DISPATCH_GITHUB_API_BASE": h.webhook.URL(),
 	})
-	code := runSubcommand(t.Context(), []string{"redeliver-webhooks", "--since", "1h"}, env, &stdout, &stderr)
+	code := redeliverWebhooks(t.Context(), []string{"--since", "1h"}, env, &stdout, &stderr, envoybustest.Logger(t))
 	if code != 0 {
 		t.Fatalf("redeliver-webhooks --since with no Dispatch server exited %d:\n%s\n%s", code, stdout.String(), stderr.String())
 	}

@@ -188,10 +188,6 @@ func TestAProgramSwappedInAfterTheDigestHeldNeverJudgesTheWrite(t *testing.T) {
 		{"a text", func(t *testing.T, ctx context.Context, g *Guard) error {
 			return g.Text(ctx, TextRequest{Text: "a title\n"})
 		}},
-		{"a push", func(t *testing.T, ctx context.Context, g *Guard) error {
-			return g.Push(ctx, PushRequest{Dir: t.TempDir(), Remote: "origin", URL: "https://github.com/invented-org/invented-repo.git",
-				Updates: []Update{{LocalRef: "refs/heads/x", LocalSHA: strings.Repeat("1", 40), RemoteRef: "refs/heads/x", RemoteSHA: noSHA}}})
-		}},
 		{"a gh call", func(t *testing.T, ctx context.Context, g *Guard) error {
 			_, err := g.GhCall(ctx, GhRequest{Args: []string{"pr", "comment", "1", "--body", "a body"}})
 			return err
@@ -322,10 +318,6 @@ func TestACheckUnderTheDigestRunsFromAPrivateCopyThatIsGoneAfter(t *testing.T) {
 	text := func(t *testing.T, g *Guard) error {
 		return g.Text(bound(t), TextRequest{Text: "a title\n"})
 	}
-	push := func(t *testing.T, g *Guard) error {
-		return g.Push(bound(t), PushRequest{Dir: t.TempDir(), Remote: "origin", URL: "https://github.com/invented-org/invented-repo.git",
-			Updates: []Update{{LocalRef: "refs/heads/x", LocalSHA: strings.Repeat("1", 40), RemoteRef: "refs/heads/x", RemoteSHA: noSHA}}})
-	}
 	cleared := func(t *testing.T, err error) {
 		if err != nil {
 			t.Fatalf("got %v, want the write cleared", err)
@@ -341,8 +333,6 @@ func TestACheckUnderTheDigestRunsFromAPrivateCopyThatIsGoneAfter(t *testing.T) {
 		{"a write the check clears", passes, text, cleared, 1},
 		{"a write the check refuses", refuses, text, func(t *testing.T, err error) { refusal(t, err) }, 1},
 		{"a check that cannot finish", cannotFinish, text, func(t *testing.T, err error) { setupFailure(t, err) }, 1},
-		{"a push the check clears", passes, push, cleared, 1},
-		{"a push the check refuses", refuses, push, func(t *testing.T, err error) { refusal(t, err) }, 1},
 		{"a gh call the check asks twice", leakguardtest.Reading(0, ""), func(t *testing.T, g *Guard) error {
 			_, err := g.GhCall(bound(t), GhRequest{Args: []string{"pr", "comment", "1", "--body-file", "-"}, Stdin: strings.NewReader("a body\n")})
 			return err

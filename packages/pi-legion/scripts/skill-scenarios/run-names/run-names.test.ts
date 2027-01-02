@@ -39,6 +39,7 @@ test("run-fields.ts reads the owner cases that the contracts read, and loads onl
 
 test("run-fields.ts refuses each owner case list whose names the contracts refuse", () => {
   const valid = OWNER_CASES[0];
+  const malformedIssue = valid.issue.replace("-", "");
   expect(ownerCaseNames("valid", [valid])).toEqual([valid.case]);
   for (const list of [
     {},
@@ -51,12 +52,17 @@ test("run-fields.ts refuses each owner case list whose names the contracts refus
     [{ ...valid, case: "Madeup" }],
     [{ ...valid, case: "9lives" }],
     [{ ...valid, case: "different" }],
-    [{ ...valid, issue: "INFRA5690" }],
+    [{ ...valid, issue: malformedIssue, plans: [malformedIssue, ...valid.plans.slice(1)] }],
     [{ ...valid, set: "unrecognized" }],
   ]) {
     expect(() => OwnerCases.parse(list)).toThrow();
     expect(() => ownerCaseNames("refused", list)).toThrow("refused");
   }
+  const b3 = { issue: "INFRA-493", set: "b3" };
+  expect(() => ownerCaseNames("refused", [{ ...b3, case: "different" }])).toThrow(
+    "the case of INFRA-493 in b3 is named infra493b3"
+  );
+  expect(ownerCaseNames("valid", [{ ...b3, case: "infra493b3" }])).toEqual(["infra493b3"]);
 }, 5_000);
 
 test("runFields reads back the parts of each name that the scenario and case tables make, and refuses the rest", () => {
@@ -142,19 +148,23 @@ test("controller-p0 is a scored scenario whose run names carry the model family"
 });
 
 // If this test fails because it is brittle, delete it.
-test("forward-only and forward-owner are scored scenarios whose run names carry the world", () => {
+test("forward run names carry the selected world", () => {
   expect(runFields("forward-only-retro-defect-ctl-main-texts-3")).toEqual({
     scenario: "forward-only",
     case: "retro-defect",
     label: "ctl-main-texts",
     n: 3,
   });
-  expect(runFields("forward-owner-request-after-signoff-ctl-accept-return-25")).toEqual({
-    scenario: "forward-owner",
-    case: "request-after-signoff",
-    label: "ctl-accept-return",
+  expect(runFields("forward-only-word-test-new-ctl-review-return-25")).toEqual({
+    scenario: "forward-only",
+    case: "word-test-new",
+    label: "ctl-review-return",
     n: 25,
   });
+  const archived = "forward-owner-request-after-signoff-ctl-main-texts-1";
+  expect(scoredRunScenario(archived)).toBe("forward-owner");
+  expect(runFields(archived)?.case).toBe("request-after-signoff");
+  expect(FORWARD_WORLDS["forward-owner"]).toEqual([]);
   for (const [scenario, worlds] of Object.entries(FORWARD_WORLDS))
     for (const world of worlds)
       expect(runFields(`${scenario}-${world}-ctl-word-tests-1`)).toEqual({
@@ -220,8 +230,15 @@ test("`run-names.ts fields <name>` prints the name's fields as JSON, a case that
     expect(cli(...args)).toEqual({
       code: 2,
       stdout: "",
-      stderr: "usage: run-names.ts fields <name> | scenario <name>\n",
+      stderr:
+        "usage: run-names.ts fields <name> | scenario <name> | forward-world <scenario> <world>\n",
     });
+});
+
+test("forward-world accepts active fixtures and refuses retired ones", () => {
+  expect(cli("forward-world", "forward-only", "retro-defect").code).toBe(0);
+  expect(cli("forward-world", "forward-only", "merge-defect").code).toBe(1);
+  expect(cli("forward-world", "forward-owner", "request-after-signoff").code).toBe(1);
 });
 
 test("one helper names a scored run's scenario and refuses any other name", () => {

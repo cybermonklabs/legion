@@ -52,6 +52,9 @@ var Backoff = backoff
 // test that reads that line.
 func (s *Sweeper) SweepAndReport(ctx context.Context) { s.sweepAndReport(ctx, false) }
 
+// RunPass is SweepAndReport with the pass's report.
+func (s *Sweeper) RunPass(ctx context.Context) (Report, error) { return s.sweepAndReport(ctx, false) }
+
 // HoldUntilRacing writes a hold until until as the budget floor does (updateHold with holdUntil),
 // running racer once, after updateHold's first read of the hold and before its write, as another
 // sweep that writes between them does.

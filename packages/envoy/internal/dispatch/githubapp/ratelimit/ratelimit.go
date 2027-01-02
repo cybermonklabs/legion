@@ -203,7 +203,7 @@ func heldByREST(newUntil string) string {
 // Migration 20261222194400's trigger makes a write that does not, one of an earlier release that
 // knows nothing of the limit's kind, hold every transport for the whole hold.
 func (s *Store) Record(ctx context.Context, scope string, wait time.Duration, cause githubrate.Cause) (limitstate.Limit, error) {
-	return s.record(ctx, scope, wait.Seconds(), cause, recordShared(endAfterWait))
+	return s.record(ctx, scope, recordShared(endAfterWait), scope, wait.Seconds(), cause, s.SetBy)
 }
 
 // RecordUntil is Record for a limit whose end is a moment, until, rather than a wait from the
@@ -211,17 +211,17 @@ func (s *Store) Record(ctx context.Context, scope string, wait time.Duration, ca
 // sweep met (redeliver.AppHoldEnd), which Dispatch then holds on the database's clock. It keeps a
 // later end already recorded, as Record does, and an end that has passed holds nothing.
 func (s *Store) RecordUntil(ctx context.Context, scope string, until time.Time, cause githubrate.Cause) (limitstate.Limit, error) {
-	return s.record(ctx, scope, until, cause, recordShared(endAt))
+	return s.record(ctx, scope, recordShared(endAt), scope, until, cause, s.SetBy)
 }
 
 func (s *Store) RecordRESTPrimary(ctx context.Context, scope string, wait time.Duration, cause githubrate.Cause) (limitstate.Limit, error) {
-	return s.record(ctx, scope, wait.Seconds(), cause, recordRESTPrimary(endAfterWait))
+	return s.record(ctx, scope, recordRESTPrimary(endAfterWait), scope, wait.Seconds(), cause, s.SetBy)
 }
 
 // RecordRESTPrimaryUntil is RecordRESTPrimary for a limit whose end is a moment, as RecordUntil is
 // Record's.
 func (s *Store) RecordRESTPrimaryUntil(ctx context.Context, scope string, until time.Time, cause githubrate.Cause) (limitstate.Limit, error) {
-	return s.record(ctx, scope, until, cause, recordRESTPrimary(endAt))
+	return s.record(ctx, scope, recordRESTPrimary(endAt), scope, until, cause, s.SetBy)
 }
 
 // endAfterWait and endAt are the new end a write of a limit takes from its second parameter: a
@@ -257,20 +257,14 @@ func recordRESTPrimary(end string) string {
 		returning ` + columns
 }
 
-// record runs statement, one write of a limit that returns its row, for Record, RecordRESTPrimary
-// and their Until forms, with end as its second parameter (endAfterWait, endAt). The rate limit is
-// no part of the request's own change, so its transaction takes neither the check of the request's
-// writes nor the step that marks the request's key committed (store.AsideFromRequest): a repeat
-// under a marked key is told that the write landed, though the limit stopped it. A repeat that
-// meets the limit again records it again, and never shortens it.
-func (s *Store) record(ctx context.Context, scope string, end any, cause githubrate.Cause, statement string) (limitstate.Limit, error) {
+func (s *Store) record(ctx context.Context, scope, statement string, args ...any) (limitstate.Limit, error) {
 	ctx = store.AsideFromRequest(ctx)
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return limitstate.Limit{}, fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
 	}
 	defer tx.Rollback(ctx)
-	limit, err := scan(tx.QueryRow(ctx, statement, scope, end, cause, s.SetBy), nil)
+	limit, err := scan(tx.QueryRow(ctx, statement, args...), nil)
 	if err != nil {
 		return limitstate.Limit{}, fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
 	}
@@ -308,13 +302,10 @@ var strike = `
 const strikeEnd = `now() + greatest(make_interval(secs => $2),
 			interval '1 minute' * power(2, case when coalesce(l.struck_at, '-infinity') < now() - make_interval(secs => $3) then 0 else least(l.strikes, 6) end))`
 
-// Strike records a shared hold with doubling backoff and returns its committed deadline.
+// Strike records a shared hold with doubling backoff and returns its committed deadline. It writes
+// in a transaction of its own, as Record does.
 func (s *Store) Strike(ctx context.Context, scope string, wait time.Duration, cause githubrate.Cause) (limitstate.Limit, error) {
-	limit, err := scan(s.pool.QueryRow(ctx, strike, scope, wait.Seconds(), StrikeReset.Seconds(), cause, s.SetBy), nil)
-	if err != nil {
-		return limitstate.Limit{}, fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
-	}
-	return limit, nil
+	return s.record(ctx, scope, strike, scope, wait.Seconds(), StrikeReset.Seconds(), cause, s.SetBy)
 }
 
 // Clear deletes limit's row only if nothing has written it since it was read: a limit another

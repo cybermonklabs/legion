@@ -51,7 +51,7 @@ func redeliveryCommandLookup(env map[string]string) func(string) (string, bool) 
 func tryRedeliveryDryRun(t *testing.T, env map[string]string) (int, string) {
 	t.Helper()
 	var output bytes.Buffer
-	code := runRedeliverWebhooks(t.Context(), []string{"--since", "1h", "--dry-run"}, redeliveryCommandLookup(env), &output)
+	code := runRedeliverWebhooks(t.Context(), []string{"--since", "1h", "--dry-run"}, redeliveryCommandLookup(env), &output, bustest.Logger(t))
 	return code, output.String()
 }
 
@@ -87,7 +87,7 @@ func TestRedeliverWebhooksManualModesCheckDispatchAppHold(t *testing.T) {
 				t.Fatal(err)
 			}
 			var output bytes.Buffer
-			code := runRedeliverWebhooks(t.Context(), row.args, redeliveryCommandLookup(env), &output)
+			code := runRedeliverWebhooks(t.Context(), row.args, redeliveryCommandLookup(env), &output, bustest.Logger(t))
 			if listed, posted := webhook.Listings(), webhook.Requests(); listed != 0 || len(posted) != 0 {
 				t.Errorf("the held command sent %d GitHub listings and redelivery requests %v", listed, posted)
 			}
@@ -258,7 +258,7 @@ func TestRedeliverWebhooksConsidersAnOpenRetryOlderThanTheWindow(t *testing.T) {
 	run := func(args ...string) (int, string) {
 		t.Helper()
 		var output bytes.Buffer
-		code := runRedeliverWebhooks(t.Context(), append([]string{"--since", "30m"}, args...), redeliveryCommandLookup(env), &output)
+		code := runRedeliverWebhooks(t.Context(), append([]string{"--since", "30m"}, args...), redeliveryCommandLookup(env), &output, bustest.Logger(t))
 		return code, output.String()
 	}
 	if code, output := run("--dry-run"); code != 0 || !strings.Contains(output, "would-redeliver=1") {
@@ -291,7 +291,7 @@ func TestRedeliverWebhooksRequestsAKnownFailureWhenTheNextPageFails(t *testing.T
 	failed := webhook.Record(githubtest.Attempt{GUID: "guid-known-failure", Event: "push"}, "", 7, http.StatusServiceUnavailable, now.Add(-time.Minute))
 	webhook.FailListingAfter(1, http.StatusInternalServerError)
 	var output bytes.Buffer
-	code := runRedeliverWebhooks(t.Context(), []string{"--since", "1h"}, redeliveryCommandLookup(env), &output)
+	code := runRedeliverWebhooks(t.Context(), []string{"--since", "1h"}, redeliveryCommandLookup(env), &output, bustest.Logger(t))
 	if code != 1 || !strings.Contains(output.String(), "status 500") {
 		t.Fatalf("failed second page returned %d, %q, want exit 1 with status 500", code, output.String())
 	}
@@ -326,7 +326,7 @@ func TestRedeliverWebhooksClearsAnExpiredHoldAfterALiveRun(t *testing.T) {
 		t.Fatalf("the dry run changed the expired hold: %v", err)
 	}
 	var output bytes.Buffer
-	if code := runRedeliverWebhooks(t.Context(), []string{"--since", "1h"}, redeliveryCommandLookup(env), &output); code != 0 {
+	if code := runRedeliverWebhooks(t.Context(), []string{"--since", "1h"}, redeliveryCommandLookup(env), &output, bustest.Logger(t)); code != 0 {
 		t.Fatalf("live run returned %d, %q", code, output.String())
 	}
 	if _, err := state.Get("hold"); !errors.Is(err, natsgo.ErrKeyNotFound) {

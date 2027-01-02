@@ -129,6 +129,7 @@ type deliveryCandidate struct {
 	asked   bool
 	ready   bool
 	listed  bool
+	closed  bool
 }
 
 func retryDeadline(attempt githubapp.Delivery, first time.Time) (time.Time, bool) {
@@ -214,6 +215,7 @@ type sweepRun struct {
 	headLast        string
 	headReadAt      time.Time
 	budgetUnknown   bool
+	budgetHeldUntil time.Time
 	judged          *judgedAttempt
 	answers         answerWindow
 	awaiting        map[string]awaitedRequest
@@ -282,6 +284,7 @@ func (r *sweepRun) stopAtBudgetFloor() bool {
 		if rate.HasReset {
 			until = time.Unix(rate.Reset, 0)
 		}
+		r.budgetHeldUntil = until
 		r.s.Logger.Warn("webhook redelivery sweep stopped short of the App's budget floor, leaving the rest to the App's other calls; the next sweep takes up where it stopped",
 			append(r.s.hookAttrs(), "rate_resource", rate.Resource, "rate_limit", rate.Limit, "rate_remaining", rate.Remaining,
 				"floor", floor, "until", until.UTC().Format(time.RFC3339))...)
@@ -635,6 +638,7 @@ func (r *sweepRun) discover(candidate deliveryCandidate) (left bool, err error) 
 	first := firstDeliveredAt(current, time.Time{})
 	candidate.first = earliest(first, candidate.first)
 	candidate.asked = current.asked()
+	candidate.closed = current.closed()
 	live := current.InFlight && r.s.now().Before(current.claimEndsAt())
 	newestUnclaimed := candidate.attempt.ID > current.Delivery.ID &&
 		!current.InFlight && current.LastAttemptAt.IsZero() && current.Attempts+current.Refusals == 0 && current.Seen == 0

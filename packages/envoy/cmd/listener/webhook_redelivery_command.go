@@ -33,7 +33,10 @@ func redeliveryClientOptions(lookup func(string) (string, bool)) []bus.ConnectOp
 	return []bus.ConnectOption{bus.WithEnvironment(lookup), bus.WithPromptReconnect(), bus.WithName("envoy-listener " + redeliverWebhooksCommand)}
 }
 
-func runRedeliverWebhooks(ctx context.Context, args []string, lookup func(string) (string, bool), out io.Writer) int {
+// runRedeliverWebhooks is the redeliver-webhooks command. natsLog is its NATS client's logger: nil,
+// the process's default logger, for the deployed command, and a logger the test owns for a test that
+// runs it in-process, as Dispatch's commands take theirs (#15035).
+func runRedeliverWebhooks(ctx context.Context, args []string, lookup func(string) (string, bool), out io.Writer, natsLog *slog.Logger) int {
 	flags := flag.NewFlagSet(redeliverWebhooksCommand, flag.ContinueOnError)
 	flags.SetOutput(out)
 	flags.Usage = func() {
@@ -126,7 +129,7 @@ func runRedeliverWebhooks(ctx context.Context, args []string, lookup func(string
 		fmt.Fprintf(out, "redeliver-webhooks: connect NATS: %v\n", err)
 		return 1
 	}
-	client, err := bus.Connect(urls, append(redeliveryClientOptions(lookup), credential)...)
+	client, err := bus.Connect(urls, append(redeliveryClientOptions(lookup), credential, bus.WithLogger(natsLog))...)
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: connect NATS: %v\n", err)
 		return 1

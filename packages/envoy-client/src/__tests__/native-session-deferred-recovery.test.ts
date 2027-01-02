@@ -134,6 +134,33 @@ for (const isSaved of [false, true]) {
   });
 }
 
+test.each([
+  { when: "while its wait runs", at: 30_000, own: [] },
+  { when: "once its wait is over and its follow has gone out", at: 76_000, own: ["T"] },
+])(
+  "FO34 and FO17: a list that is lost again $when names the topic from later in the next whole list too",
+  ({ at, own }) => {
+    const host = new SessionRecord({ changes: [], isNew: false, savedList });
+    const rig = host.start().answer("list", { status: "no_list", last_write: null });
+    host.saveAll(rig);
+    const minute = { topics: ["T"], retry_after_ms: 60_000 };
+    rig.answer("list", { ...STORED, list: deferred, later: minute });
+    host.saveAll(rig);
+    rig.answer("mail", page()).advance(at);
+    if (own.length === 0) host.change(rig, [b]);
+    const { request } = rig.last("list");
+    expect(request).toMatchObject({
+      request: { whole: false, add: own.length === 0 ? ["B"] : own },
+    });
+    rig.answer("list", { status: "no_list", last_write: null });
+    host.saveAll(rig);
+    const { request: next } = rig.last("list");
+    if (next.verb !== "list" || "end" in next.request) throw new Error("no whole list");
+    expect(next.request.whole).toBe(true);
+    expect(next.request.add).toContain("T");
+  }
+);
+
 test("FO17: an end made during the save of the library's own follow wins after a crash too", () => {
   const host = new SessionRecord({ changes: [], isNew: false, savedList });
   let rig = host.start().answer("list", { status: "no_list", last_write: null });

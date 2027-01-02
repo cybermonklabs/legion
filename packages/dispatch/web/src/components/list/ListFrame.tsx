@@ -156,7 +156,7 @@ interface TableGroupRow extends GroupToggle {
   readonly count?: string;
   readonly index: number;
   readonly measure: (element: Element | null) => void;
-  readonly title: string | null;
+  readonly title: string;
   readonly width: number;
 }
 

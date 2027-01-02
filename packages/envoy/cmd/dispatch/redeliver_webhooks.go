@@ -85,7 +85,7 @@ func (l localRedelivery) RequestDispatchRedelivery(ctx context.Context, request 
 // listener's bucket, for the server's carry to report (redeliver.OwedAppHoldKeeper).
 func (l localRedelivery) KeepsOwedAppHolds() bool { return l.authority.report == nil }
 
-func redeliverWebhooks(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+func redeliverWebhooks(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer, natsLog *slog.Logger) int {
 	flags := flag.NewFlagSet("redeliver-webhooks", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.Usage = func() {
@@ -153,7 +153,7 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, st
 		return 1
 	}
 	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup), bus.WithName("dispatch-redeliver-webhooks"),
-		bus.WithPromptReconnect(), credential)
+		bus.WithPromptReconnect(), credential, bus.WithLogger(natsLog))
 	if err != nil {
 		fmt.Fprintf(stderr, "redeliver-webhooks: connect NATS: %v\n", err)
 		return 1

@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  With `DISPATCH_MEANING_VECTOR_ARMS=on`, a search filtered by status, author or date first counts the
+  matching comments and documents of a large project, and that count always stops at its row limit.
+  Before, PostgreSQL could choose a bitmap scan for it, which reads every matching index entry before
+  it returns a row: in a test project of 413,492 comments the count for one author read all 83,210
+  entries, where it may read 32,408. The count now runs without bitmap scans, and the rest of the
+  search plans as before.
+time: 2027-01-01T08:00:00Z
+custom:
+  Issue: INFRA-7302

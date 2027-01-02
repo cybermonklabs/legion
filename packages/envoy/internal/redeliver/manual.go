@@ -62,7 +62,11 @@ func (s *Sweeper) SweepSince(ctx context.Context, since time.Duration, dryRun bo
 	if listErr != nil {
 		run.report.Complete = false
 	}
-	if limited, err := run.requestDue(open); limited || err != nil || listErr != nil {
+	limited, err = run.requestDue(open)
+	if err == nil && listErr == nil {
+		run.finish()
+	}
+	if limited || err != nil || listErr != nil {
 		run.report.Complete = false
 		run.keepManualProgress(head)
 		return run.report, errors.Join(listErr, err)

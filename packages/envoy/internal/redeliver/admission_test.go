@@ -21,7 +21,7 @@ import (
 func dispatchForRedelivery(t *testing.T, handle func(bus.DispatchRedeliveryRequest) (bus.DispatchRedeliveryAnswer, error)) *bus.Client {
 	t.Helper()
 	_, url := testnats.Start(t)
-	client, err := bus.Connect([]string{url})
+	client, err := bus.Connect([]string{url}, bus.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatal(err)
 	}

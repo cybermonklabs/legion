@@ -462,7 +462,10 @@ the GitHub rate limits the earlier sweep reads.
 Reads DATABASE_URL, DISPATCH_REDELIVERY_HOOK and the NATS settings the server reads.
 `
 
-func redeliveryHandoff(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+// redeliveryHandoff is the redelivery-handoff command. natsLog is its NATS client's logger: nil, the
+// process's default logger, for the deployed command, and a logger the test owns for a test that runs
+// it in-process (#15035).
+func redeliveryHandoff(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer, natsLog *slog.Logger) int {
 	flags := flag.NewFlagSet("redelivery-handoff", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.Usage = func() {
@@ -508,7 +511,7 @@ func redeliveryHandoff(ctx context.Context, args []string, env settingValues, st
 		fmt.Fprintf(stderr, "redelivery-handoff: load the envoy config: %v\n", err)
 		return 1
 	}
-	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup), bus.WithName("dispatch-redelivery-handoff"), credential)
+	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup), bus.WithName("dispatch-redelivery-handoff"), credential, bus.WithLogger(natsLog))
 	if err != nil {
 		fmt.Fprintf(stderr, "redelivery-handoff: connect NATS: %v\n", err)
 		return 1

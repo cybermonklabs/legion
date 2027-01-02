@@ -66,7 +66,7 @@ func TestRedeliverWebhooksRaisesAnR1RedeliveryBucketToTheReplicaSetting(t *testi
 
 	var stdout logtest.Buffer
 	var stderr bytes.Buffer
-	code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(map[string]string{
+	code := redeliverWebhooks(t.Context(), []string{"--since", "1h", "--dry-run"}, envGetter(map[string]string{
 		"NATS_URLS":                cluster.URL(),
 		"DATABASE_URL":             database.Pool.Config().ConnString(),
 		"XDG_CONFIG_HOME":          t.TempDir(),
@@ -74,7 +74,7 @@ func TestRedeliverWebhooksRaisesAnR1RedeliveryBucketToTheReplicaSetting(t *testi
 		"DISPATCH_APP_PEM_B64":     pemText,
 		"DISPATCH_GITHUB_API_BASE": github.URL(),
 		"ENVOY_NATS_REPLICAS":      "3",
-	}), &stdout, &stderr)
+	}), &stdout, &stderr, envoybustest.Logger(t))
 	if code != 0 {
 		t.Fatalf("redeliver-webhooks --dry-run: exit %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
 	}
@@ -98,10 +98,10 @@ func TestRedeliverWebhooksSinceMakesAMissingRedeliveryBucket(t *testing.T) {
 	github.Record(githubtest.Attempt{GUID: "guid-no-bucket", Event: "push", Payload: []byte(`{}`)}, "", 7, http.StatusServiceUnavailable, time.Now().Add(-30*time.Minute))
 	database := storetest.Open(t)
 	var stdout, stderr strings.Builder
-	code := runSubcommand(t.Context(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(map[string]string{
+	code := redeliverWebhooks(t.Context(), []string{"--since", "1h", "--dry-run"}, envGetter(map[string]string{
 		"NATS_URLS": url, "DATABASE_URL": database.Pool.Config().ConnString(), "XDG_CONFIG_HOME": t.TempDir(),
 		"DISPATCH_APP_CLIENT_ID": replicasTestClientID, "DISPATCH_APP_PEM_B64": pemText, "DISPATCH_GITHUB_API_BASE": github.URL(),
-	}), &stdout, &stderr)
+	}), &stdout, &stderr, envoybustest.Logger(t))
 	if code != 0 || !strings.Contains(stdout.String(), "guid-no-bucket") {
 		t.Fatalf("redeliver-webhooks --since --dry-run with no bucket: exit %d, stdout %q, stderr %q; want 0 and the failed delivery decided", code, stdout.String(), stderr.String())
 	}
@@ -136,8 +136,9 @@ func TestRedeliverWebhooksContinuousRunsWithNoDispatchServer(t *testing.T) {
 	runCtx, giveUp := context.WithCancelCause(t.Context())
 	defer giveUp(nil)
 	ended := make(chan int, 1)
+	natsLog := envoybustest.Logger(t)
 	go func() {
-		ended <- runSubcommand(runCtx, []string{"redeliver-webhooks", "--continuous"}, env, &stdout, &stderr)
+		ended <- redeliverWebhooks(runCtx, []string{"--continuous"}, env, &stdout, &stderr, natsLog)
 	}()
 	code, done := testwait.Within(ended, continuousRunBound)
 	if requests := h.webhook.Requests(); !slices.Contains(requests, failed.ID) {

@@ -299,9 +299,10 @@ func answerOn(route core.ApiRouteForTest, code apicode.Code) (int, string) {
 // {id} a comment (an idRoute of kind comment) and each whose pattern starts /comments/{id}, and
 // fails where the two sets differ, where a route of either has no request, and where a request of
 // its own tables, ownerlessV1Requests' and the route tour's steps of /comments/{id}, goes unsent.
-// Each request first answers 2xx as it is made, for a comment on an issue, and each read answers
-// each control as before, with its own word, under the route's own credential and under each
-// credential below that is no refusal's. Then the post's id and the reply's are each sent under:
+// Dispatch keeps a record of a session's use and of the projects that its tokens name, also where it
+// refuses the request. So each of the mentioned session's two tokens first reads a comment. Then the
+// post's id and the reply's are each sent, in the requests that
+// TestEveryCommentRouteAnswersACommentThatHasAnOwner finds answered, under:
 //   - the route's own credential, a person's (a personal token holding the person scope, as a
 //     bearer, where the route refuses a cookie) and a broker-issued token of the session the post
 //     mentions that names no project, each refused 403 THREAD_FORBIDDEN, each write under an
@@ -316,6 +317,9 @@ func answerOn(route core.ApiRouteForTest, code apicode.Code) (int, string) {
 //     browser's person as production takes a sign-in cookie) on a route only a bearer may call,
 //     with no Idempotency-Key and no Dispatch-Going-Run, answered the route's refusal of a
 //     browser, 403 REPLY_FORBIDDEN, exactly as an id no row has;
+//   - on a route only a person may call, the session's two tokens above, each answered the route's
+//     refusal of a session, 403 OAUTH_SCOPE_REQUIRED, exactly as an id no row has, in place of the
+//     refusals above;
 //   - on a write, the route's own credential naming in Dispatch-Going-Run a run no one recorded,
 //     refused 403 THREAD_FORBIDDEN before the run check's 404.
 //
@@ -330,10 +334,31 @@ func answerOn(route core.ApiRouteForTest, code apicode.Code) (int, string) {
 // {id} a comment, sent either ownerless id, answers no text of the thread. The refusals hold again
 // once a project is private. After every send of the walk, each row of the post's tables that
 // names the post or the reply reads as before, and no event the walk appended names either, but
-// for the read marks the thread routes write, as they write them for the control. Before the
-// walk's refusals, while no project is private, a key sent twice with the post is refused twice
-// rather than replayed, and a write of a comment on an issue under that key is answered as a new
-// one and claims the key.
+// for the read marks the thread routes write, as they write them for the control.
+func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
+	t.Parallel()
+	thread := newOwnerlessThread(t)
+	walk := newOwnerlessWalk(t, thread)
+	walk.useBothTokens(t)
+	ownerlessBefore, walkFrom := thread.walkStart(t)
+	walk.refuseEach(t, false)
+	walk.requireDocumented(t)
+	marksFrom := apitest.LastEventID(t, walk.tour.Database)
+	walk.markThreads(t)
+	marksTo := apitest.LastEventID(t, walk.tour.Database)
+	walk.listAnswers(t)
+	walk.sendOtherRoutes(t)
+	testserver.MadePrivateUntilHeld(t, walk.tour, walk.tour.Project(t))
+	walk.refuseEach(t, true)
+	thread.requireUnchangedSince(t, ownerlessBefore, walkFrom, marksFrom, marksTo)
+}
+
+// On the fixture and the walk of TestEveryCommentRouteRefusesAnOwnerlessComment, each request
+// answers 2xx as it is made, for a comment on an issue, and each read answers each control with its
+// own word, under the route's own credential and under each credential of that test that is no
+// refusal's. While no project is private, a key sent twice with the post is refused twice rather
+// than replayed, and a write of a comment on an issue under that key is answered as a new one and
+// claims the key.
 //
 // The writes of /api/v1 that take a body answer a comment on an issue and, on the follower writes
 // and PATCH /api/v1/comments/{id}, one on a project document as follows: a body one byte past the
@@ -347,25 +372,14 @@ func answerOn(route core.ApiRouteForTest, code apicode.Code) (int, string) {
 // side, is answered 200, saves the edit and leaves one row under its key, and a repeat of a key in
 // flight sent so with another body is answered 422 KEY_REUSED and changes neither the held key's
 // row nor the comment.
-func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
+func TestEveryCommentRouteAnswersACommentThatHasAnOwner(t *testing.T) {
 	t.Parallel()
 	thread := newOwnerlessThread(t)
+	thread.tour.ShareCommentIssue(t)
 	walk := newOwnerlessWalk(t, thread)
 	walk.readEach(t)
 	requireBodyPolicy(t, thread, walk)
 	walk.refuseRepeat(t)
-
-	ownerlessBefore, walkFrom := thread.walkStart(t)
-	walk.refuseEach(t, false)
-	walk.requireDocumented(t)
-	marksFrom := apitest.LastEventID(t, walk.tour.Database)
-	walk.markThreads(t)
-	marksTo := apitest.LastEventID(t, walk.tour.Database)
-	walk.listAnswers(t)
-	walk.sendOtherRoutes(t)
-	testserver.MadePrivateUntilHeld(t, walk.tour, walk.tour.Project(t))
-	walk.refuseEach(t, true)
-	thread.requireUnchangedSince(t, ownerlessBefore, walkFrom, marksFrom, marksTo)
 }
 
 // On the fixture and the walk of TestEveryCommentRouteRefusesAnOwnerlessComment, every route of a

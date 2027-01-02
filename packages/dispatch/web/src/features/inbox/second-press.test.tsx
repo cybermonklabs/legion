@@ -19,13 +19,25 @@ const outbox = (): Outbox => ({ landing: new Map(), sent: [] });
 
 function Card({
   askId,
+  documents,
   held = false,
   landing,
   sent,
   version,
-}: Outbox & { askId: string; held?: boolean; version?: string | undefined }): ReactNode {
-  const submitGuard = useAskSubmitGuard(askId, held, version, version);
+}: Outbox & {
+  askId: string;
+  documents?: string | undefined;
+  held?: boolean;
+  version?: string | undefined;
+}): ReactNode {
+  const drawn = documents ?? version;
+  const submitGuard = useAskSubmitGuard(askId, held, version, drawn);
   const heldPress = useHeldPress(askId);
+  const words = heldPressWords(heldPress, {
+    changes: false,
+    documents: drawn === undefined ? [] : [{ name: "spec.md", version: Number(drawn.slice(1)) }],
+    kind: "question",
+  });
   const send = () => {
     sent.push(version === undefined ? askId : `${askId} ${version}`);
     landing.set(askId, submitGuard.release);
@@ -51,6 +63,9 @@ function Card({
       <button onClick={() => submitGuard.press("answer", send)} type="button">
         Retry kept {askId}
       </button>
+      <button onClick={() => submitGuard.guard("approve", send)} type="button">
+        Approve {askId}
+      </button>
       <button onClick={submitGuard.cancelled} type="button">
         Cancel {askId}
       </button>
@@ -60,6 +75,7 @@ function Card({
       <output aria-label={`Held ${askId}`}>
         {heldPress === undefined ? "" : `${heldPress.action} ${heldPress.because}`}
       </output>
+      <output aria-label={`Words ${askId}`}>{words ?? ""}</output>
     </>
   );
 }
@@ -127,17 +143,24 @@ function onePlace(free?: "after" | "before", firstVersion?: string, inPlace = fa
   let show: (askId: string | undefined) => void = () => {};
   let hold: (held: boolean) => void = () => {};
   let name: (version: string | undefined) => void = () => {};
+  let edit: (version: string) => void = () => {};
   function Place(): ReactNode {
     const [askId, setAskId] = useState<string | undefined>("first");
     const [held, setHeld] = useState(false);
     const [version, setVersion] = useState(firstVersion);
+    const [documents, setDocuments] = useState(firstVersion);
     show = setAskId;
     hold = setHeld;
-    name = setVersion;
+    name = (next) => {
+      setVersion(next);
+      setDocuments(next);
+    };
+    edit = setVersion;
     if (askId === undefined) return null;
     const card = (
       <Card
         askId={askId}
+        documents={documents}
         held={held}
         key={inPlace ? "card" : askId}
         landing={landing}
@@ -151,6 +174,7 @@ function onePlace(free?: "after" | "before", firstVersion?: string, inPlace = fa
   }
   renderIn(<Place />);
   return {
+    edit: (version: string) => act(() => edit(version)),
     hold: (held: boolean) => act(() => hold(held)),
     landing,
     name: (version: string | undefined) => act(() => name(version)),
@@ -212,30 +236,6 @@ test("the press that sends after the second takes the held words away", async ()
   await press("Answer second");
   expect(sent).toEqual(["first", "second"]);
   expect(heldWords("second").textContent).toBe("");
-});
-
-test("a press held back for a new version says so", async () => {
-  const { name, sent } = onePlace(undefined, "v4");
-  await press("Answer first");
-  await tick(2_000);
-  name("v5");
-  await tick(300);
-  await press("Answer first");
-  expect(sent).toEqual(["first v4"]);
-  expect(heldWords("first")).toHaveTextContent("answer version");
-});
-
-test("a press that was down when the new version came says the version", async () => {
-  const { name, sent } = onePlace(undefined, "v4");
-  const answer = screen.getByRole("button", { name: "Answer first" });
-  const user = userOnFakeClock();
-  await user.pointer([{ coords: SPOT, keys: "[MouseLeft>]", target: answer }]);
-  await tick(200);
-  name("v5");
-  await tick(1_500);
-  await user.pointer([{ coords: SPOT, keys: "[/MouseLeft]", target: answer }]);
-  expect(sent).toEqual([]);
-  expect(heldWords("first")).toHaveTextContent("answer version");
 });
 
 test("a press elsewhere held again inside the second keeps the words without a blink", async () => {
@@ -379,20 +379,539 @@ test("a tap beside a held tap takes the line away, and the held tap repeated kee
   expect(heldWords("second").textContent).toBe("");
 });
 
-test("a press held in the second after a send lands on an item opened again does not claim a new version", async () => {
-  const { landing, sent, show } = onePlace(undefined, "v4");
-  await press("Answer first");
-  show(undefined);
-  await tick(1_500);
-  await pressBeside(SPOT.clientX + 10);
-  show("first");
-  await tick(1_200);
+const LINES = {
+  "no line": "",
+  "the line that it appeared": "Not sent: this appeared just as you pressed. Press again.",
+  "the line that it was edited":
+    "Not sent: the question was edited just as you pressed. Press again to send.",
+  "the line that names version 5": "Not sent: spec.md is now version 5. Press again to send.",
+} as const;
+
+interface HeldAt {
+  readonly item: string;
+  readonly sent: readonly string[];
+}
+
+const repeatEnter = () =>
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", repeat: true }));
+
+function twoQuestions() {
+  const box = outbox();
+  let leave = () => {};
+  function Decline(): ReactNode {
+    const guard = useAskSubmitGuard("first");
+    const decline = () => {
+      box.sent.push("declined");
+      leave();
+    };
+    return (
+      <button onClick={() => guard.guard("decline", decline)} type="button">
+        Decline first
+      </button>
+    );
+  }
+  function List(): ReactNode {
+    const [gone, setGone] = useState(false);
+    leave = () => setGone(true);
+    return (
+      <>
+        {gone ? null : (
+          <>
+            <Card askId="first" {...box} />
+            <Decline />
+          </>
+        )}
+        <Card askId="second" {...box} />
+      </>
+    );
+  }
+  renderIn(<List />);
+  return { ...box, leave: () => act(() => leave()) };
+}
+
+const sentAndLeft = (control: string) => async (): Promise<HeldAt> => {
+  const { landing, leave, sent } = twoQuestions();
+  await tick(3_000);
+  await enterOn(`${control} first`);
   act(() => landing.get("first")?.());
+  leave();
   await tick(300);
-  await press("Answer first");
-  expect(sent).toEqual(["first v4"]);
-  expect(heldWords("first")).toHaveTextContent("answer came");
-});
+  await enterOn("Answer second");
+  return { item: "second", sent };
+};
+
+const standAtTheSpot = (name: string) => {
+  const control = screen.getByRole("button", { name });
+  control.getBoundingClientRect = () => new DOMRect(SPOT.clientX - 60, SPOT.clientY - 20, 120, 40);
+};
+
+test.each([
+  [
+    "the question was just drawn under it",
+    "the line that it appeared",
+    ["first"],
+    async (): Promise<HeldAt> => {
+      const { sent, show } = onePlace();
+      await press("Answer first");
+      show(undefined);
+      await tick(1_500);
+      show("second");
+      await tick(300);
+      await press("Answer second");
+      return { item: "second", sent };
+    },
+  ],
+  [
+    "the question's hold just ended",
+    "the line that it appeared",
+    ["first"],
+    async (): Promise<HeldAt> => {
+      const { hold, sent, show } = onePlace();
+      await press("Answer first");
+      await pressBeside(320);
+      hold(true);
+      await tick(300);
+      show("second");
+      await tick(3_400);
+      hold(false);
+      await press("Answer second", { ...SPOT, clientX: 288 });
+      return { item: "second", sent };
+    },
+  ],
+  [
+    "the question was just opened again after a click beside the one that sent it",
+    "the line that it appeared",
+    ["first v4"],
+    async (): Promise<HeldAt> => {
+      const { sent, show } = onePlace(undefined, "v4");
+      await press("Answer first");
+      show(undefined);
+      await tick(1_500);
+      await pressBeside(SPOT.clientX + 10);
+      show("first");
+      await tick(300);
+      await press("Answer first");
+      return { item: "first", sent };
+    },
+  ],
+  [
+    "the question that was sent just left and the one below it moved up under the press",
+    "the line that it appeared",
+    ["first"],
+    async (): Promise<HeldAt> => {
+      const { landing, leave, sent } = twoQuestions();
+      await tick(3_000);
+      await press("Answer first");
+      act(() => landing.get("first")?.());
+      await tick(1_500);
+      leave();
+      await tick(100);
+      await press("Answer second");
+      return { item: "second", sent };
+    },
+  ],
+  [
+    "Enter was held down from a send as the next question was drawn",
+    "the line that it appeared",
+    ["first"],
+    async (): Promise<HeldAt> => {
+      const { sent, show } = onePlace();
+      standAtTheSpot("Answer first");
+      await enterOn("Answer first");
+      show("second");
+      standAtTheSpot("Answer second");
+      act(() => screen.getByRole("button", { name: "Answer second" }).focus());
+      await tick(900);
+      repeatEnter();
+      await tick(900);
+      await enterOn("Answer second");
+      return { item: "second", sent };
+    },
+  ],
+  [
+    "Enter was held down as the same question was opened again",
+    "the line that it appeared",
+    ["first"],
+    async (): Promise<HeldAt> => {
+      const { sent, show } = onePlace();
+      await enterOn("Answer first");
+      show(undefined);
+      await pressKeys("{Enter}");
+      show("first");
+      act(() => screen.getByRole("button", { name: "Answer first" }).focus());
+      await tick(900);
+      repeatEnter();
+      await tick(900);
+      await enterOn("Answer first");
+      return { item: "first", sent };
+    },
+  ],
+  [
+    "a new version was just drawn",
+    "the line that names version 5",
+    ["first v4"],
+    async (): Promise<HeldAt> => {
+      const { landing, name, sent } = onePlace(undefined, "v4");
+      await press("Answer first");
+      act(() => landing.get("first")?.());
+      await tick(2_000);
+      name("v5");
+      await tick(300);
+      await press("Answer first");
+      return { item: "first", sent };
+    },
+  ],
+  [
+    "the question was just edited",
+    "the line that it was edited",
+    ["first v4"],
+    async (): Promise<HeldAt> => {
+      const { edit, landing, sent } = onePlace(undefined, "v4");
+      await press("Answer first");
+      act(() => landing.get("first")?.());
+      await tick(2_000);
+      edit("e2");
+      await tick(300);
+      await press("Answer first");
+      return { item: "first", sent };
+    },
+  ],
+  [
+    "it was down as a new version was drawn",
+    "the line that names version 5",
+    [],
+    async (): Promise<HeldAt> => {
+      const { name, sent } = onePlace(undefined, "v4");
+      const answer = screen.getByRole("button", { name: "Answer first" });
+      const user = userOnFakeClock();
+      await user.pointer([{ coords: SPOT, keys: "[MouseLeft>]", target: answer }]);
+      await tick(200);
+      name("v5");
+      await tick(1_500);
+      await user.pointer([{ coords: SPOT, keys: "[/MouseLeft]", target: answer }]);
+      return { item: "first", sent };
+    },
+  ],
+  [
+    "a send that Dispatch refused for a version drawn earlier just landed",
+    "the line that names version 5",
+    ["first v4"],
+    async (): Promise<HeldAt> => {
+      const { landing, name, sent } = onePlace(undefined, "v4");
+      await press("Answer first");
+      await tick(100);
+      name("v5");
+      await tick(1_500);
+      act(() => landing.get("first")?.());
+      await tick(300);
+      await press("Answer first");
+      return { item: "first", sent };
+    },
+  ],
+  [
+    "a send that Dispatch refused for an edit made earlier just landed",
+    "the line that it was edited",
+    ["first v4"],
+    async (): Promise<HeldAt> => {
+      const { edit, landing, sent } = onePlace(undefined, "v4");
+      await press("Answer first");
+      await tick(100);
+      edit("e2");
+      await tick(1_500);
+      act(() => landing.get("first")?.());
+      await tick(300);
+      await press("Answer first");
+      return { item: "first", sent };
+    },
+  ],
+  [
+    "Enter was held down as the same question left and came back with no press between",
+    "the line that it appeared",
+    ["first"],
+    async (): Promise<HeldAt> => {
+      const { sent, show } = onePlace();
+      await enterOn("Answer first");
+      show(undefined);
+      show("first");
+      act(() => screen.getByRole("button", { name: "Ask back first" }).focus());
+      await tick(900);
+      repeatEnter();
+      await tick(900);
+      await enterOn("Ask back first");
+      return { item: "first", sent };
+    },
+  ],
+  [
+    "another control of the same question was just taken away",
+    "the line that it appeared",
+    ["first"],
+    async (): Promise<HeldAt> => {
+      const box = outbox();
+      let close = () => {};
+      function Question(): ReactNode {
+        const [more, setMore] = useState(true);
+        close = () => setMore(false);
+        return (
+          <>
+            <Card askId="first" {...box} />
+            {more ? <SecondControl askId="first" /> : null}
+          </>
+        );
+      }
+      renderIn(<Question />);
+      await press("Ask back first");
+      act(() => box.landing.get("first")?.());
+      await tick(2_000);
+      act(() => close());
+      await tick(300);
+      await press("Answer first");
+      return { item: "first", sent: box.sent };
+    },
+  ],
+  [
+    "the reader's own Ask back on the same question was just sent and landed",
+    "no line",
+    ["first"],
+    async (): Promise<HeldAt> => {
+      const { landing, sent } = onePlace();
+      await press("Ask back first");
+      act(() => landing.get("first")?.());
+      await tick(300);
+      await press("Answer first");
+      return { item: "first", sent };
+    },
+  ],
+  [
+    "the reader's own Cancel on the same question was just pressed",
+    "no line",
+    [],
+    async (): Promise<HeldAt> => {
+      const { sent } = onePlace();
+      await press("Cancel first");
+      await tick(300);
+      await press("Answer first");
+      return { item: "first", sent };
+    },
+  ],
+  [
+    "the reader held Enter down on Cancel of the same question",
+    "no line",
+    [],
+    async (): Promise<HeldAt> => {
+      const { sent } = onePlace();
+      await enterOn("Cancel first");
+      await tick(900);
+      repeatEnter();
+      await tick(900);
+      await enterOn("Answer first");
+      return { item: "first", sent };
+    },
+  ],
+  [
+    "the reader's own send landed 300 ms before, on a question drawn again 1,500 ms before",
+    "no line",
+    ["first v4"],
+    async (): Promise<HeldAt> => {
+      const { landing, sent, show } = onePlace(undefined, "v4");
+      await press("Answer first");
+      show(undefined);
+      await tick(1_500);
+      await pressBeside(SPOT.clientX + 10);
+      show("first");
+      const answer = screen.getByRole("button", { name: "Answer first" });
+      await tick(1_200);
+      act(() => landing.get("first")?.());
+      await tick(300);
+      expect(screen.getByRole("button", { name: "Answer first" })).toBe(answer);
+      await press("Answer first");
+      return { item: "first", sent };
+    },
+  ],
+  [
+    "Ask back was pressed just after the reader's own send, refused for a version drawn earlier, landed",
+    "no line",
+    ["first v4"],
+    async (): Promise<HeldAt> => {
+      const { landing, name, sent } = onePlace(undefined, "v4");
+      await press("Answer first");
+      await tick(100);
+      name("v5");
+      await tick(1_500);
+      act(() => landing.get("first")?.());
+      await tick(300);
+      await press("Ask back first");
+      return { item: "first", sent };
+    },
+  ],
+  [
+    "the reader's own kept Retry on the same question was just sent and landed",
+    "no line",
+    ["first"],
+    async (): Promise<HeldAt> => {
+      const { landing, sent } = onePlace();
+      await press("Retry kept first");
+      act(() => landing.get("first")?.());
+      await tick(300);
+      await press("Ask back first");
+      return { item: "first", sent };
+    },
+  ],
+  [
+    "the reader's own Discard took its pending change away, and Enter went back to a question in view",
+    "no line",
+    ["-write"],
+    async (): Promise<HeldAt> => {
+      const box = outbox();
+      function Discard({ discarded }: { discarded: () => void }): ReactNode {
+        const { cancel } = useItemPress("write");
+        const discard = () => {
+          box.sent.push("-write");
+          discarded();
+        };
+        return (
+          <button onClick={() => cancel(discard)} type="button">
+            Discard write
+          </button>
+        );
+      }
+      function Pending(): ReactNode {
+        const [gone, setGone] = useState(false);
+        return gone ? null : <Discard discarded={() => setGone(true)} />;
+      }
+      renderIn(
+        <>
+          <Card askId="first" {...box} />
+          <Pending />
+        </>
+      );
+      await tick(3_000);
+      await enterOn("Discard write");
+      expect(screen.queryByRole("button", { name: "Discard write" })).toBeNull();
+      await tick(300);
+      await enterOn("Answer first");
+      return { item: "first", sent: box.sent };
+    },
+  ],
+  [
+    "the reader's own Answer came back and its question left, and Enter went to a question in view",
+    "no line",
+    ["first"],
+    sentAndLeft("Answer"),
+  ],
+  [
+    "the reader's own Approve came back and its request left, and Enter went to a request in view",
+    "no line",
+    ["first"],
+    sentAndLeft("Approve"),
+  ],
+  [
+    "the reader's own Decline took its question away, and Enter went to a question in view",
+    "no line",
+    ["declined"],
+    async (): Promise<HeldAt> => {
+      const { sent } = twoQuestions();
+      await tick(3_000);
+      await enterOn("Decline first");
+      expect(screen.queryByRole("button", { name: "Answer first" })).toBeNull();
+      await tick(300);
+      await enterOn("Answer second");
+      return { item: "second", sent };
+    },
+  ],
+  [
+    "the reader's own send came back and its question left, and the one below moved up under the press",
+    "the line that it appeared",
+    ["first"],
+    async (): Promise<HeldAt> => {
+      const { landing, leave, sent } = twoQuestions();
+      await tick(3_000);
+      await press("Answer first");
+      act(() => landing.get("first")?.());
+      leave();
+      standAtTheSpot("Answer second");
+      await tick(300);
+      await press("Answer second");
+      return { item: "second", sent };
+    },
+  ],
+  [
+    "the reader's own Answer on another question that stays in view was just sent",
+    "no line",
+    ["first"],
+    async (): Promise<HeldAt> => {
+      const box = outbox();
+      renderIn(
+        <>
+          <Card askId="first" {...box} />
+          <Card askId="second" {...box} />
+        </>
+      );
+      await tick(3_000);
+      await tap("Answer first");
+      await tick(300);
+      await tap("Answer second", { ...SPOT, clientX: SPOT.clientX + 80 });
+      return { item: "second", sent: box.sent };
+    },
+  ],
+  [
+    "the reader's own Decline, from a control of the same question that names no version, was just sent",
+    "no line",
+    ["declined"],
+    async (): Promise<HeldAt> => {
+      const box = outbox();
+      function Decline(): ReactNode {
+        const guard = useAskSubmitGuard("first");
+        return (
+          <button
+            onClick={() => guard.guard("decline", () => box.sent.push("declined"))}
+            type="button"
+          >
+            Decline first
+          </button>
+        );
+      }
+      renderIn(
+        <>
+          <Card askId="first" {...box} version="v4" />
+          <Decline />
+        </>
+      );
+      await tick(5_000);
+      await press("Decline first");
+      await tick(300);
+      await press("Answer first");
+      return { item: "first", sent: box.sent };
+    },
+  ],
+  [
+    "the reader's own send landed after a line showed for an earlier Enter, and Enter was pressed again",
+    "no line",
+    ["first"],
+    async (): Promise<HeldAt> => {
+      const { landing, sent, show } = onePlace();
+      await enterOn("Answer first");
+      show(undefined);
+      await pressKeys("{Enter}");
+      show("first");
+      await enterOn("Answer first");
+      expect(screen.getByRole("status", { name: "Words first" }).textContent).toBe(
+        LINES["the line that it appeared"]
+      );
+      await tick(1_100);
+      act(() => landing.get("first")?.());
+      await tick(300);
+      await enterOn("Answer first");
+      return { item: "first", sent };
+    },
+  ],
+] as const)(
+  "a press held because %s sends nothing and shows %s",
+  async (_, line, before, pressed) => {
+    const { item, sent } = await pressed();
+    expect(sent).toEqual([...before]);
+    expect(screen.getByRole("status", { name: `Words ${item}` }).textContent).toBe(LINES[line]);
+  }
+);
 
 test.each([
   ["appeared", "mouse", press],
@@ -619,19 +1138,6 @@ test("the reader's own repeat waits a second from its refusal when the version c
   await tick(1_000);
   await press("Answer first");
   expect(sent).toEqual(["first v4", "first v5"]);
-});
-
-test("a repeat held in the second after a refusal for a version drawn earlier names the version", async () => {
-  const { landing, name, sent } = onePlace(undefined, "v4");
-  await press("Answer first");
-  await tick(100);
-  name("v5");
-  await tick(1_500);
-  act(() => landing.get("first")?.());
-  await tick(300);
-  await press("Answer first");
-  expect(sent).toEqual(["first v4"]);
-  expect(heldWords("first")).toHaveTextContent("answer version");
 });
 
 test.each(LIKE_PRESSES)(

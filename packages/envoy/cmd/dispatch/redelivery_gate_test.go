@@ -487,9 +487,10 @@ func TestRedeliveryHandoffHandsTheSweepBackOnceTheLeaseIsFree(t *testing.T) {
 		t.Fatalf("write the listener's hold: %v", err)
 	}
 	env := envGetter(map[string]string{"DATABASE_URL": h.pool.Config().ConnString(), "NATS_URLS": h.natsURL})
+	natsLog := bustest.Logger(t)
 	handoff := func(args ...string) (int, string) {
 		var stdout, stderr bytes.Buffer
-		code := runSubcommand(t.Context(), append([]string{"redelivery-handoff"}, args...), env, &stdout, &stderr)
+		code := redeliveryHandoff(t.Context(), args, env, &stdout, &stderr, natsLog)
 		return code, stdout.String() + stderr.String()
 	}
 	code, out := handoff("--wait", "1s")
@@ -697,7 +698,7 @@ func TestRedeliveryHandoffClosesAGateNoTakeCanPass(t *testing.T) {
 	}
 	env := envGetter(map[string]string{"DATABASE_URL": h.pool.Config().ConnString(), "NATS_URLS": h.natsURL})
 	var stdout, stderr bytes.Buffer
-	if code := runSubcommand(t.Context(), []string{"redelivery-handoff"}, env, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "redelivery-handoff: handed back: gate_closed=true") {
+	if code := redeliveryHandoff(t.Context(), nil, env, &stdout, &stderr, bustest.Logger(t)); code != 0 || !strings.Contains(stdout.String(), "redelivery-handoff: handed back: gate_closed=true") {
 		t.Fatalf("redelivery-handoff over a gate no take can pass: exit %d, want 0 with the gate closed:\n%s%s", code, stdout.String(), stderr.String())
 	}
 	run := startGate(t, h, nil)

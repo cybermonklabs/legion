@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  While a project is private, the live views `timeline`, `measures` and `pipeline` count for each reader only the unfetchable pull requests that they see. These views and the two of Legion give a reader who does not see every project `0` as `seq` and null as `changed_at`, since the log behind them holds the changes of every project.
+  While a project is private, the live views `legion` and `legion_issue` give a reader who does not see every project `0` as `seq` and null as `changed_at`, since the log behind them holds the changes of every project.
 time: 2026-12-31T23:00:00Z
 custom:
   Issue: INFRA-10021
