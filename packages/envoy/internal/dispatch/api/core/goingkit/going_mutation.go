@@ -1,4 +1,4 @@
-package core
+package goingkit
 
 import (
 	"context"
@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -58,7 +59,7 @@ func (m *GoingRouteMutation) CheckIssue(issue model.Issue) error {
 		return ErrGoingMutation
 	}
 	if m.Sequence == nil || *m.Sequence != issue.LastSeq {
-		return ErrIssueChanged()
+		return wirekit.ErrIssueChanged()
 	}
 	return nil
 }
@@ -179,7 +180,7 @@ func (m *GoingRouteMutation) UndoFollower() asking.Undo {
 			}
 			now, err := asks.FollowsUnchecked(ctx, tx, follow.AskID, follow.Session)
 			if err == nil && now != *m.Following {
-				err = ErrIssueChanged()
+				err = wirekit.ErrIssueChanged()
 			}
 			return err
 		},

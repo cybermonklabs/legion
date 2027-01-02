@@ -1,6 +1,6 @@
 //go:build testhooks
 
-package core
+package goingkit
 
 import (
 	"time"

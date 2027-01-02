@@ -109,18 +109,6 @@ const CloseOutcomeRefusedForTest = closeOutcomeRefused
 
 type ComponentsInputForTest = ComponentsInput
 
-type GoingRouteMutationFieldsForTest struct {
-	Following *bool
-	Item      string
-	Keep      func(context.Context, pgx.Tx, GoingKept) error
-	Sequence  *int
-	Session   string
-}
-
-func NewGoingRouteMutationForTest(f GoingRouteMutationFieldsForTest) *GoingRouteMutation {
-	return &GoingRouteMutation{Following: f.Following, Item: f.Item, Keep: f.Keep, Sequence: f.Sequence, Session: f.Session}
-}
-
 var CutTextForTest = CutText
 
 var DeclaredRouteForTest = declaredRoute
@@ -204,23 +192,6 @@ const EventSelectForTest = EventSelect
 var EveryReaderForTest = EveryReader
 
 var GitHubSnippetFilesInitForTest = (*GitHubSnippetFiles).init
-
-type GoingActionV2ForTest = GoingActionV2
-
-type GoingEventForTest = GoingEvent
-
-type GoingGrantFieldsForTest struct {
-	Expires    *time.Time
-	Generation *int64
-	Kind       string
-	Login      string
-}
-
-const GoingGrantSignInForTest = GoingGrantSignIn
-
-var GoingMutationForTest = GoingMutation
-
-func GoingRoutePathForTest(v *GoingRoute) map[string]string { return v.Path }
 
 type HeldRequestKeyFieldsForTest struct {
 	Headers  http.Header
@@ -336,10 +307,6 @@ func NewApiRouteForTest(f ApiRouteFieldsForTest) *ApiRoute {
 
 func NewCheckStatesScheduleForTest(f CheckStatesScheduleFieldsForTest) *CheckStatesSchedule {
 	return &CheckStatesSchedule{Batch: f.Batch, MinGap: f.MinGap, Part: f.Part, Retry: f.Retry, RetryMax: f.RetryMax, Rounds: f.Rounds}
-}
-
-func NewGoingGrantForTest(f GoingGrantFieldsForTest) *GoingGrant {
-	return &GoingGrant{Expires: f.Expires, Generation: f.Generation, Kind: f.Kind, Login: f.Login}
 }
 
 func NewHeldRequestKeyForTest(f HeldRequestKeyFieldsForTest) *HeldRequestKey {

@@ -1,4 +1,4 @@
-package core
+package goingkit
 
 import (
 	"github.com/sjawhar/envoy/going"

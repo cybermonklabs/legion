@@ -1,4 +1,4 @@
-package core
+package goingkit
 
 type GoingDocumentBase struct {
 	Token   string `json:"token"`

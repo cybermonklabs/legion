@@ -43,8 +43,3 @@ func signedIn(ctx context.Context, q Queryer, canonical string) (bool, error) {
 	}
 	return known, nil
 }
-
-type DirectoryPerson struct {
-	Name  *string `json:"name"`
-	Email string  `json:"email"`
-}
