@@ -4852,14 +4852,15 @@ mod tests {
         let root = std::env::temp_dir().join(format!("incremental-right-{}", std::process::id()));
         let at = root.join("in");
         let mode = |bits: u32| fs::set_permissions(&at, fs::Permissions::from_mode(bits)).unwrap();
-        // An access list in which one more user may read the file.
+        // An access list in which one more user may read the file: the user of the test by name, as the one user that has a
+        // number in each user namespace that the test can run in. The kernel refuses a list with a user that has none there.
         let list = || {
             let entry = |tag: u16, may: u16, who: u32| {
                 [&tag.to_le_bytes()[..], &may.to_le_bytes(), &who.to_le_bytes()].concat()
             };
             let none = u32::MAX;
-            let all =
-                [entry(1, 6, none), entry(2, 4, 65534), entry(4, 4, none), entry(16, 4, none), entry(32, 4, none)];
+            let me = unsafe { libc::geteuid() };
+            let all = [entry(1, 6, none), entry(2, 4, me), entry(4, 4, none), entry(16, 4, none), entry(32, 4, none)];
             let all = [2u32.to_le_bytes().to_vec(), all.concat()].concat();
             let path = std::ffi::CString::new(at.as_os_str().as_bytes()).unwrap();
             let name = c"system.posix_acl_access".as_ptr();
