@@ -79,6 +79,7 @@ It runs `internal/testnats/cmd/fixturebuckets` to provision the operator-managed
 The listener reports `/healthz` 503 `waiting` while a required bucket is missing.
 The rig starts `cmd/dev-oidc-issuer` through `lib/dispatch-identity.sh` to give Dispatch its identity at the listener.
 It starts the real listener with that issuer's audience and principal.
+That listener is the one beside Dispatch: it signs in under Dispatch's machine id and answers the requests that Dispatch asks it over NATS (`ENVOY_DISPATCH_ENDPOINTS=on`).
 The NATS server stands behind the auth callout that the secrets broker (`cmd/cipherd`) answers.
 The issuer writes a token of an account of its own for each of the listener, Dispatch and the role service, and the broker gives each the rights that a deployment has.
 `fixturebuckets`, `fixturesessions` and the driver, which are none of those programs, share one static user that natsd admits by itself (`-callout-static-seed`).

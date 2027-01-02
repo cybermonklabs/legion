@@ -360,8 +360,7 @@ dispatch_identity_start \
 pass
 
 begin broker
-listener_machine_id=dispatch-delivery-intents
-dispatch_machine_id=dispatch-delivery-intents-server
+machine_id=dispatch-delivery-intents
 printf '{"secrets": []}\n' >"$work/broker-secrets.json"
 start_with_settings broker PATH="$PATH" HOME=/nonexistent TMPDIR="$work" \
   BROKER_DATABASE_URL="$broker_database_url" \
@@ -374,9 +373,9 @@ start_with_settings broker PATH="$PATH" HOME=/nonexistent TMPDIR="$work" \
   BROKER_NATS_ISSUER_SEED_FILE="$callout/issuer.seed" \
   BROKER_NATS_K8S_AUDIENCE="$nats_audience" \
   BROKER_NATS_LEGION_PROJECTS=DIN \
-  BROKER_NATS_LISTENER_MACHINE_IDS="$listener_machine_id $dispatch_machine_id" \
+  BROKER_NATS_LISTENER_MACHINE_IDS="$machine_id" \
   BROKER_NATS_SEED_FILE="$callout/service.seed" \
-  BROKER_NATS_SERVICES="listener/$listener_machine_id/*=$listener_account dispatch/$dispatch_machine_id/*=$dispatch_identity_principal role-service/-/*=$role_service_account role-storage/-/*=$role_service_account" \
+  BROKER_NATS_SERVICES="dispatch-listener/$machine_id/*=$listener_account dispatch/$machine_id/*=$dispatch_identity_principal role-service/-/*=$role_service_account role-storage/-/*=$role_service_account" \
   BROKER_NATS_URLS="$nats_url" \
   BROKER_NATS_XKEY_SEED_FILE="$callout/xkey.seed" \
   BROKER_PUBLIC_URL=http://127.0.0.1:0 \
@@ -395,7 +394,7 @@ begin listener
 # descriptor 3 itself.
 listener_settings=(PATH="$PATH" HOME=/nonexistent TMPDIR="$work"
   XDG_CACHE_HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent
-  ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID="$listener_machine_id"
+  ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID="$machine_id" ENVOY_DISPATCH_ENDPOINTS=on
   NATS_URLS="$nats_url"
   NATS_SERVICE_TOKEN_FILE="$work/listener-nats-token"
   "${dispatch_identity_listener_env[@]}")
@@ -403,8 +402,8 @@ setting_flags "${listener_settings[@]}"
 start_held listener envoy_port ENVOY_LISTEN_FD "${setting_flags[@]}" \
   --env 'PORT={port}' -- "$work/bin/envoy-listener"
 listener_url=http://127.0.0.1:$envoy_port
-await_start listener "$listener_pid" 60 "the Envoy listener to answer /healthz" \
-  curl -fsS --max-time 2 "$listener_url/healthz"
+await_start listener "$listener_pid" 60 "the Envoy listener to serve Dispatch's endpoints" \
+  sh -c 'curl -fsS --max-time 2 "$1" | grep -q "\"dispatch_endpoints\":true"' _ "$listener_url/healthz"
 note "the Envoy listener on $listener_url, its stream on $nats_url"
 pass
 
@@ -434,9 +433,10 @@ dispatch_url=http://127.0.0.1:$dispatch_port
       DINTENTS_SERVER_URL="$dispatch_url" \
       DINTENTS_WEB_DIST="$work/web-dist" \
       DINTENTS_ENVOY_URL="$listener_url" \
+      DINTENTS_MACHINE_ID="$machine_id" \
       DINTENTS_NATS_URLS="$nats_url" \
       DINTENTS_IDENTITY_ENV="$(printf '%s\n' "${dispatch_identity_dispatch_env[@]}" \
-        ENVOY_MACHINE_ID="$dispatch_machine_id" NATS_SERVICE_TOKEN_FILE="$work/dispatch-nats-token")" \
+        NATS_SERVICE_TOKEN_FILE="$work/dispatch-nats-token")" \
       python3 -c '
 import json, os
 environment = {
@@ -456,7 +456,7 @@ environment = {
     "DISPATCH_SERVER_URL": os.environ["DINTENTS_SERVER_URL"],
     "DISPATCH_SIGNING_KEY": os.environ["DINTENTS_SIGNING_KEY"],
     "DISPATCH_WEB_DIST": os.environ["DINTENTS_WEB_DIST"],
-    "ENVOY_MACHINE_ID": "dispatch-delivery-intents",
+    "ENVOY_MACHINE_ID": os.environ["DINTENTS_MACHINE_ID"],
     "ENVOY_URL": os.environ["DINTENTS_ENVOY_URL"],
     "NATS_URLS": os.environ["DINTENTS_NATS_URLS"],
 }
