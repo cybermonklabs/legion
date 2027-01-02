@@ -23,34 +23,28 @@ func searchAsOfWordsOf(query string) string {
             from q cross join lateral regexp_matches(` + query + `, '''((?:[^'']|'''')*)''', 'g') found)`
 }
 
-func searchAsOfDocumentsWithTheWords(cut string) string {
-	return `(
-              select v.artifact_id, v.created_at, case when v.words_version = v.number then v.words_no end as no, v.search
-                from document_search v, q
-               where querytree(q.tsq) <> 'T' and ` + searchAsOfDocumentWords + searchAsOfPriceOfWords + ` and v.created_at <= ` + cut + `
-              union all
-              select v.artifact_id, v.created_at, null::integer, v.search
-                from document_search v, q
-               where querytree(q.tsq) = 'T' and v.created_at <= ` + cut + `
-              offset 0)`
-}
+var searchAsOfReadableProjects = `array(select p.key from projects p where ` + searchOneProject.ofReadable("p.key") + `)`
 
-func searchAsOfDocumentsOfTheReader(cut string) string {
-	ofTheReader := `a.project_key in (select p.key from projects p where ` + searchOneProject.ofReadable("p.key") + `)`
+func searchAsOfDocumentsWithTheWords(cut string) string {
+	const columns = `select v.artifact_id, v.number, v.created_at, v.words_no, v.words_version, v.search from document_search v, q`
 	return `(
-          select v.artifact_id, v.created_at, v.no, v.search, a.kind, a.issue_key, a.created_by
-            from ` + searchAsOfDocumentsWithTheWords(cut) + ` v
-            join public.artifacts a on a.id = v.artifact_id
-           where ` + searchPlanNeutral(asof.DocumentMayStand("a", cut)+` and `+ofTheReader) + `
+          ` + columns + `
+           where querytree(q.tsq) <> 'T' and ` + searchAsOfDocumentWords + searchAsOfPriceOfWords + ` and v.created_at <= ` + cut + `
+          union all
+          ` + columns + `
+           where querytree(q.tsq) = 'T' and v.created_at <= ` + cut + `
           offset 0)`
 }
 
 func searchAsOfNewestDocuments(cut, filters string) string {
 	return `
       with hits as materialized (
-        select v.artifact_id, v.created_at, v.no, case when v.no is null then v.search end as search
-          from ` + searchAsOfDocumentsOfTheReader(cut) + ` v, q
-         where v.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = v.artifact_id and ad.deleted_at is not null)` + filters + `
+        select v.artifact_id, v.created_at, given.no, case when given.no is null then v.search end as search
+          from ` + searchAsOfDocumentsWithTheWords(cut) + ` v
+          join public.artifacts a on a.id = v.artifact_id and ` + asof.DocumentMayStand("a", cut) + `, q
+         cross join lateral (select case when v.words_version = v.number and querytree(q.tsq) <> 'T' then v.words_no end as no) given
+         where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
+           and a.project_key = any(` + searchAsOfReadableProjects + `)` + filters + `
       ), holders as materialized (
         select w.no
           from document_words w
@@ -75,7 +69,7 @@ func searchAsOfNewestDocuments(cut, filters string) string {
 
 func searchAsOfDocumentsThen(cut, columns, issue, issueOfChanged string, filters func(status, author string) string) string {
 	return columns + `
-    from (` + searchAsOfNewestDocuments(cut, filters(searchAsOfIssueStatusOf("v.issue_key", cut), "v.created_by")) + `) v
+    from (` + searchAsOfNewestDocuments(cut, filters(searchAsOfIssueStatusOf("a.issue_key", cut), "a.created_by")) + `) v
     join artifacts a on a.id = v.artifact_id` + issue + `, q
    where v.search @@ q.tsq
   union all
