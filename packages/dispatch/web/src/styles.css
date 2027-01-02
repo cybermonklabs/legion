@@ -221,6 +221,16 @@ a {
   --color-link: var(--color-icon-rail-accent);
 }
 
+[data-list-row] {
+  --color-ink-muted: var(--color-ink-muted-strong);
+}
+
+@media (hover: hover) {
+  [data-list-row]:hover {
+    --color-surface-hover: var(--color-surface-muted-strong);
+  }
+}
+
 html[data-issue-page-drawn] {
   scroll-padding-top: max(var(--issue-identity-height, 0px), var(--issue-view-row-height, 0px));
 }

@@ -11,10 +11,10 @@ import { closestMatching } from "../../features/shell/roving";
 import { listFocusRing, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { CompactAge, Timestamp } from "./age";
 import { WindowSlotContext } from "./ListFrame";
+import { listRow } from "./list-row";
 import { usePaintMark } from "./paint-mark";
 import { PriorityTag } from "./priority";
 import { compactAgeWords } from "./relative-time";
-import { listRowClass } from "./row-class";
 import { StatusMark } from "./status";
 import { UrgencyBadge } from "./urgency";
 
@@ -54,13 +54,15 @@ export function InboxRowShell({
       : (event: FocusEvent<HTMLLIElement>) => {
           if (!event.currentTarget.contains(event.relatedTarget)) onRelease();
         };
+  const look = onSelect === undefined ? { className: `group ${listFocusRing}` } : listRow(selected);
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: the keyboard selects a row through the Inbox's own registry (`j`, `k` and the arrows); the click is the pointer's way to that same selection.
     <li
+      {...look}
       aria-current={selected ? "true" : undefined}
       aria-posinset={slot === undefined ? undefined : slot.index + 1}
       aria-setsize={slot?.count}
-      className={`rounded-lg ${onSelect === undefined ? `group ${listFocusRing}` : listRowClass(selected)}${hold === undefined ? "" : " overflow-hidden [overflow-anchor:none]"}`}
+      className={`rounded-lg ${look.className}${hold === undefined ? "" : " overflow-hidden [overflow-anchor:none]"}`}
       data-dd-action-name={onSelect === undefined ? undefined : "Inbox open"}
       data-inbox-group={groupKey}
       data-inbox-row={id}

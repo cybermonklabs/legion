@@ -102,6 +102,8 @@ const ICON_RAIL_PALETTE: Palette = {
   "text-disabled": "icon-rail-text",
   "text-muted": "icon-rail-text",
 };
+const LIST_ROW_PALETTE: Palette = { "ink-muted": "ink-muted-strong" };
+const POINTED_ROW_PALETTE: Palette = { "surface-hover": "surface-muted-strong" };
 const APP_ROLES = "the app's colours, kept for the parts inside the page";
 type Expect = (role: string, colour: string) => readonly [property: string, value: string];
 const ownColour: Expect = (role, colour) => [`--color-${role}`, `var(--color-${colour})`];
@@ -113,12 +115,14 @@ const PALETTE_RULES: Readonly<Record<string, readonly [palette: Palette, expect:
   ],
   "[data-palette=rail]": [RAIL_PALETTE, ownColour],
   "[data-palette=icon-rail]": [ICON_RAIL_PALETTE, ownColour],
+  "[data-list-row]": [LIST_ROW_PALETTE, ownColour],
+  "@media(hover:hover){[data-list-row]:hover": [POINTED_ROW_PALETTE, ownColour],
   [APP_ROLES]: [PAGE_PALETTE, (role) => [`--app-${role}`, `var(--color-${role})`]],
 };
 
 function paletteRule(path: readonly string[]): string | undefined {
-  const [rule = "", ...inner] = path.map((prelude) => prelude.replace(/[\s"]/g, ""));
-  return inner.length === 0 && rule in PALETTE_RULES ? rule : undefined;
+  const rule = path.map((prelude) => prelude.replace(/[\s"]/g, "")).join("{");
+  return rule in PALETTE_RULES ? rule : undefined;
 }
 
 function paletteDifferences(css: string): string[] {
@@ -254,6 +258,7 @@ if (differences.length === 0) {
   console.log(`the new issue page: ${Object.keys(PAGE_PALETTE).length} of its own roles match`);
   console.log(`the navigation column: ${Object.keys(RAIL_PALETTE).length} of its own roles match`);
   console.log(`the icon rail: ${Object.keys(ICON_RAIL_PALETTE).length} of its own roles match`);
+  console.log("a list's row: its quiet ink and its hover ground match");
 } else {
   console.error(differences.join("\n"));
   process.exitCode = 1;

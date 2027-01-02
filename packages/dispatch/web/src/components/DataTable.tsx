@@ -46,8 +46,8 @@ import {
   useFrameWindow,
   WindowRows,
 } from "./list/ListFrame";
+import { listRow } from "./list/list-row";
 import { WINDOW_OVERSCAN } from "./list/overscan";
-import { listRowClass } from "./list/row-class";
 import { Pager, type PagerOptions } from "./Pager";
 import { type FocusRow, type RowKeymap, useRowKeymap } from "./table-keys";
 import { reorder, type TableLayoutModel } from "./table-layout";
@@ -657,10 +657,12 @@ export function DataTableRow<Row>({
   row,
   ...props
 }: DataTableRowProps<Row>): ReactNode {
+  const look = listRow(chosen);
   return (
     <tr
       {...props}
-      className={`align-top hover:*:data-pinned:bg-inherit ${listRowClass(chosen)}`}
+      {...look}
+      className={`align-top hover:*:data-pinned:bg-inherit ${look.className}`}
       data-index={index}
       ref={measure}
       tabIndex={-1}
