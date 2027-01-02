@@ -1001,7 +1001,7 @@ func TestAReadinessReadAtStartWhoseLeaseIsHeldElsewhereIsTriedAgainUntilItsConte
 		clock.AwaitArmedAt(t, "the wait before the next read at start", next)
 		clock.Set(next)
 	}
-	clock.AwaitArmed(t, "the wait that the end of the context cuts short", 1)
+	clock.AwaitArmedAt(t, "the wait that the end of the context cuts short", clock.Now().Add(4*time.Second))
 	stop()
 	testwait.Receive(t, "the end of the read at start", ended)
 }

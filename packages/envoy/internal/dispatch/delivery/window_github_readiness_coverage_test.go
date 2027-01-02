@@ -9,10 +9,12 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -662,6 +664,239 @@ func TestGitHubReadinessStampOutlastsTheBound(t *testing.T) {
 			}
 			if !readinessCoverageRenewed(t, r, before) {
 				t.Errorf("the completion clock is %v after %v; want it renewed", readinessCoverage(t, r), before)
+			}
+		})
+	}
+}
+
+// TestGitHubReadinessSlowRepositoryHoldsNoOther: GitHub holds the first readiness read of
+// acme/widgets, the first repository of the sweep, at its merge queue. The first read of
+// acme/other, the second repository, on another installation, still ends complete, and it reads
+// again once the sweep's interval has passed, while GitHub still holds acme/widgets. GitHub then
+// holds that second read of acme/other, and answers acme/widgets: the first read of acme/widgets
+// ends complete, and it does not read again, though its interval has passed and acme/other still
+// reads, because every first read of the sweep has ended. Once GitHub answers acme/other, the
+// sweep ends. The GitHub client times its requests on a clock of its own that stands still, so
+// the move of the sweep's clock adds no pacing wait.
+//
+// Fails where the sweep reads its repositories one after the other, where it reads a repository
+// again only in a later sweep, which starts after the slowest read of this one, or where a read
+// that runs after every first read has ended lets another repository read again, which can keep
+// a sweep, and its lease, from ever ending.
+func TestGitHubReadinessSlowRepositoryHoldsNoOther(t *testing.T) {
+	t.Parallel()
+	const slow, fast = "acme/widgets", "acme/other"
+	sweepClock := clocktest.New(windowTestStart)
+	r, fake := newWindowTestReconcileWithClock(t, &windowTestCI{}, clocktest.New(windowTestStart), slow, fast)
+	r.clock = sweepClock
+	onInstallationTwo(t, r, fake)
+	r.WithGitHubReadiness([]string{slow, fast})
+	fake.readinessRepos = map[string]bool{slow: true, fast: true}
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	fake.readinessBranchRules = []any{map[string]any{"type": "pull_request", "parameters": map[string]any{"required_approving_review_count": 1}}}
+	primeReadiness(t, r)
+	logs := &lockedBuffer{}
+	r.logger = slog.New(slog.NewJSONHandler(logs, nil))
+	slowHeld, fastHeld := make(chan struct{}, 1), make(chan struct{}, 1)
+	slowRelease, fastRelease := make(chan struct{}), make(chan struct{})
+	answerSlow, answerFast := sync.OnceFunc(func() { close(slowRelease) }), sync.OnceFunc(func() { close(fastRelease) })
+	defer answerSlow()
+	defer answerFast()
+	var fastQueueReads int
+	fake.mu.Lock()
+	fake.beforeQueueOf = func(ctx context.Context, repo string) {
+		held, release := slowHeld, slowRelease
+		if repo == fast {
+			fake.mu.Lock()
+			fastQueueReads++
+			second := fastQueueReads == 2
+			fake.mu.Unlock()
+			if !second {
+				return
+			}
+			held, release = fastHeld, fastRelease
+		}
+		select {
+		case held <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}
+	fake.mu.Unlock()
+	complete := func(repo string) int {
+		return len(slices.DeleteFunc(loggedRecords(logs), func(record map[string]any) bool {
+			return record["msg"] != "dispatch: merge window readiness census" || record["repo"] != repo || record["complete"] != true
+		}))
+	}
+	done := make(chan error, 1)
+	go func() { done <- r.sweepGitHubReadiness(t.Context()) }()
+	testwait.Receive(t, "GitHub holding the first read of "+slow, slowHeld)
+	testwait.Until(t, "a complete first read of "+fast+" while GitHub holds "+slow, func() (int, bool) {
+		n := complete(fast)
+		return n, n == 1
+	})
+	next := windowTestStart.Add(windowReadinessSweepInterval)
+	sweepClock.AwaitArmedAt(t, "the next read of "+fast, next)
+	sweepClock.Set(next)
+	testwait.Receive(t, "GitHub holding the second read of "+fast+" one interval later", fastHeld)
+	if n := complete(slow); n != 0 {
+		t.Fatalf("%d complete reads of %s while GitHub held it; want none", n, slow)
+	}
+	answerSlow()
+	testwait.Until(t, "the end of the first read of "+slow+" while GitHub holds "+fast, func() (int, bool) {
+		n := complete(slow)
+		return n, n >= 1
+	})
+	answerFast()
+	if err := testwait.Receive(t, "the end of the sweep", done); err != nil {
+		t.Errorf("the sweep returned %v; want every read complete", err)
+	}
+	if got, want := []int{complete(slow), complete(fast)}, []int{1, 2}; !slices.Equal(got, want) {
+		t.Errorf("complete reads of %s and %s: %v; want %v", slow, fast, got, want)
+	}
+}
+
+// TestGitHubReadinessScheduleReadsEachRepositoryAtItsOwnTime: acme/widgets was last read at the
+// start of the test's clock, and acme/other two minutes later. The schedule's first sweep, five
+// minutes after the start, reads acme/widgets at once, and acme/other in the same sweep once five
+// minutes have passed since its own last read began. The schedule's next sweep is five minutes
+// after the read of acme/widgets began.
+//
+// Fails where a sweep of the schedule reads every repository at its start: a repository whose
+// last read began at another time, as a repository does that read again while a slow one still
+// read, then reads early, or waits for a whole interval after a sweep that a slow one held.
+func TestGitHubReadinessScheduleReadsEachRepositoryAtItsOwnTime(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const early, late = "acme/widgets", "acme/other"
+	r, fake := newWindowTestReconcileWithClock(t, &windowTestCI{}, clocktest.New(windowTestStart), early, late)
+	onInstallationTwo(t, r, fake)
+	fake.readinessRepos = map[string]bool{early: true, late: true}
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	fake.readinessBranchRules = []any{map[string]any{"type": "pull_request", "parameters": map[string]any{"required_approving_review_count": 1}}}
+	primeClock := clocktest.New(windowTestStart)
+	r.clock = primeClock
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r.WithGitHubReadiness([]string{early})
+	if err := r.sweepGitHubReadiness(ctx); err != nil {
+		t.Fatal(err)
+	}
+	primeClock.Set(windowTestStart.Add(2 * time.Minute))
+	r.WithGitHubReadiness([]string{late})
+	if err := r.sweepGitHubReadiness(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r.WithGitHubReadiness([]string{early, late})
+	logs := &lockedBuffer{}
+	r.logger = slog.New(slog.NewJSONHandler(logs, nil))
+	complete := func(repo string) int {
+		return len(slices.DeleteFunc(loggedRecords(logs), func(record map[string]any) bool {
+			return record["msg"] != "dispatch: merge window readiness census" || record["repo"] != repo || record["complete"] != true
+		}))
+	}
+	first := windowTestStart.Add(windowReadinessSweepInterval)
+	clock := startReadinessLoop(t, r, windowReadinessSweepLease, func(ctx context.Context, leases duty.Leases) {
+		go r.runGitHubReadinessSweep(ctx, leases, first)
+	})
+	clock.AwaitArmedAt(t, "the first sweep", first)
+	clock.Set(first)
+	testwait.Until(t, "a complete read of "+early+" in the first sweep", func() (int, bool) {
+		n := complete(early)
+		return n, n == 1
+	})
+	lateDue := windowTestStart.Add(2*time.Minute + windowReadinessSweepInterval)
+	testwait.Until(t, "the read of "+late+" waiting for its own time, or reading", func() (any, bool) {
+		armed, reads := slices.ContainsFunc(clock.Armed(), lateDue.Equal), complete(late)
+		return fmt.Sprintf("armed=%t reads=%d", armed, reads), armed || reads != 0
+	})
+	if n := complete(late); n != 0 {
+		t.Fatalf("the first sweep read %s %d times at %v; want it to wait for %v", late, n, first, lateDue)
+	}
+	clock.Set(lateDue)
+	testwait.Until(t, "a complete read of "+late+" at its own time", func() (int, bool) {
+		n := complete(late)
+		return n, n == 1
+	})
+	awaitLeaseLine(t, logs, "dispatch duty: leased pass ran", windowReadinessSweepLease)
+	clock.AwaitArmedAt(t, "the next sweep five minutes after the read of "+early+" began", first.Add(windowReadinessSweepInterval))
+}
+
+// TestGitHubReadinessCountEndsAtItsOwnLimit: another transaction holds a table that a count of the
+// readiness read needs. In "bound" that is the count of the open pull requests for the read's
+// bound (readinessSweepTimeout), and in "coverage" the check at start that every repository holds
+// coverage (readinessCovered). While the count waits for the table, its own limit
+// (windowReadinessCountTimeout) is armed on the read's clock. Once that clock passes the limit,
+// the count ends: the bound takes the fixed bound and logs why, with the deadline as the error,
+// and the check answers that coverage is not held.
+//
+// Fails where a count has no limit of its own, which leaves it to wait for as long as the
+// connection pool or the database lets it.
+func TestGitHubReadinessCountEndsAtItsOwnLimit(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	const message = "dispatch: merge window readiness read could not count its open pull requests and takes the fixed bound"
+	for _, tc := range []struct {
+		name, table, statement string
+		count                  func(context.Context, *WindowReconcile) any
+		want                   any
+	}{
+		{"bound", "pull_request_heads", "select count(*) from pull_request_heads where lower(repo) = lower($1)",
+			func(ctx context.Context, r *WindowReconcile) any { return r.readinessSweepTimeout(ctx, repo) }, windowReadinessSweepTimeout},
+		{"coverage", "merge_window_repositories", "left join merge_window_repositories w on w.repo = c.repo",
+			func(ctx context.Context, r *WindowReconcile) any { return r.readinessCovered(ctx) }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			fakeClock := clocktest.New(windowTestStart)
+			r, fake := newReadinessTestReconcileWithClock(t, fakeClock)
+			fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+			primeReadiness(t, r)
+			logs := &lockedBuffer{}
+			r.logger = slog.New(slog.NewJSONHandler(logs, nil))
+			holder, err := r.pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = holder.Rollback(context.WithoutCancel(ctx)) }()
+			var holderPID int32
+			if err := holder.QueryRow(ctx, `select pg_backend_pid()`).Scan(&holderPID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := holder.Exec(ctx, `lock table `+tc.table+` in access exclusive mode`); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan any, 1)
+			go func() { done <- tc.count(ctx, r) }()
+			testwait.Until(t, "the count waiting for "+tc.table+" that the holder locked", func() (any, bool) {
+				var waiting bool
+				err := r.pool.QueryRow(ctx, `select exists (select from pg_stat_activity where datname = current_database()
+					and wait_event_type = 'Lock' and strpos(query, $1) > 0 and $2::int = any(pg_blocking_pids(pid)))`,
+					tc.statement, holderPID).Scan(&waiting)
+				return err, err == nil && waiting
+			})
+			limit := windowTestStart.Add(windowReadinessCountTimeout)
+			if !slices.ContainsFunc(fakeClock.Armed(), limit.Equal) {
+				t.Fatalf("the count waits for %s with the timers %v armed; want its own limit armed for %v", tc.table, fakeClock.Armed(), limit)
+			}
+			select {
+			case got := <-done:
+				t.Fatalf("the count answered %v before its limit passed; want it to wait for %s", got, tc.table)
+			default:
+			}
+			fakeClock.Set(limit)
+			if got := testwait.Receive(t, "the end of the count at its limit", done); got != tc.want {
+				t.Errorf("the count answered %v; want %v", got, tc.want)
+			}
+			if tc.name == "bound" && !slices.ContainsFunc(loggedRecords(logs), func(record map[string]any) bool {
+				failure, _ := record["error"].(string)
+				return record["msg"] == message && record["repo"] == repo && strings.Contains(failure, context.DeadlineExceeded.Error())
+			}) {
+				t.Errorf("the count that ended at its limit logged %q; want %q with the repository and the deadline as the error", logs.String(), message)
 			}
 		})
 	}

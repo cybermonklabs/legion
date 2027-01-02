@@ -35,6 +35,7 @@ const (
 	windowReadinessStartRetryMax = 5 * time.Minute
 	windowReadinessConfirmations = 3
 	windowReadinessStampTimeout  = 30 * time.Second
+	windowReadinessCountTimeout  = 10 * time.Second
 )
 
 const windowReadinessPullIDs = `fullDatabaseId repository{fullDatabaseId}`
