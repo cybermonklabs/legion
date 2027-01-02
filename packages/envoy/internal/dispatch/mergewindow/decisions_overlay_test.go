@@ -860,6 +860,56 @@ func TestAnUpperLayerHoldsOnlyWhileTheMergeBotTakesTheLayerBelowIt(t *testing.T)
 	}
 }
 
+// TestALowerLayersQueuePlaceAtAnOlderHeadStaysNamedBesideAReplay: #2 ranks above #1, conflicts with
+// it, and the merge bot takes #2. #2 is stacked on #3, whose head the bot excluded, and the queue
+// has #3 at an older commit, a place that the replay of unread facts does not try. #4 ranks above
+// #1 too, conflicts with it, and its required checks are unread, so the replay runs. #1 is Not
+// judged, and its line still names the queue of #3 with #2 as the pull request it may make hold
+// #1, beside the required checks of #4.
+func TestALowerLayersQueuePlaceAtAnOlderHeadStaysNamedBesideAReplay(t *testing.T) {
+	t.Parallel()
+	olderPlace := func(p *mergewindow.PullRequest) {
+		queued(p)
+		p.Unread, p.QueueHead = []string{mergewindow.UnreadQueue}, "older"
+	}
+	s := window(
+		pull(1, issueAt("ACME", 30)),
+		pull(2, issueAt("ACME", 10), layerOf(7, "b3")),
+		pull(3, issueAt("ACME", 40), layerOf(7, "main"), olderPlace),
+		pull(4, issueAt("ACME", 20), unreadChecks),
+	)
+	s.Bot = &mergewindow.BotFacts{
+		Takes:    map[int]mergewindow.BotTake{1: {Take: true}, 2: {Take: true}, 4: {Take: true}},
+		Excluded: []mergewindow.HeadRef{{Number: 3, Head: headOf(3)}},
+	}
+	edges := append(conflictEdges(headOf(1), headOf(2)), conflictEdges(headOf(1), headOf(4))...)
+	h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 1)
+	requireHolderOrFact(t, "the queue of #3 at an older commit", h, v, mergewindow.NotJudged, 2, "the queue of #3")
+	requireHolderOrFact(t, "the required checks of #4", h, v, mergewindow.NotJudged, 4, "the required checks of #4")
+}
+
+// TestTheReplayTriesTheMergeBotsUnreadAnswerForALowerLayerOnce: #2 and #3 rank above #1 and
+// conflict with it, and #2 is stacked on #3. The merge bot takes #2, and its answer for #3 waits
+// on the results of #3's issue. #3's required checks are reported only at an older head. #3's own
+// conflict names that answer "whether the merge bot takes #3", and the take of #2 above it names
+// it by the bot's words. The replay tries that one answer as one fact, under either name, so it
+// does not take two of the facts the replay tries.
+func TestTheReplayTriesTheMergeBotsUnreadAnswerForALowerLayerOnce(t *testing.T) {
+	t.Parallel()
+	const results = "the Dispatch results of #3's issue"
+	s := window(
+		pull(1, issueAt("ACME", 30)),
+		pull(2, issueAt("ACME", 10), layerOf(7, "b3")),
+		pull(3, issueAt("ACME", 20), layerOf(7, "main"), checksReadAtOlderHead),
+	)
+	s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: {Take: true}, 2: {Take: true}, 3: {Unread: results, ResultsUnread: true}}}
+	edges := append(conflictEdges(headOf(1), headOf(2)), conflictEdges(headOf(1), headOf(3))...)
+	tried := mergewindow.ReplayedFacts(s, answer(s, edges...), 1)
+	if slices.Contains(tried, results) == slices.Contains(tried, "whether the merge bot takes #3") {
+		t.Fatalf("the replay for #1 tries %q; want the bot's answer for #3 once, as %q or as whether the merge bot takes #3", tried, results)
+	}
+}
+
 // TestAnExcludedUpperLayerLeavesAConfirmedHoldStanding: #2 ranks above #1, conflicts with it and
 // holds it. Five more pull requests rank above #1 with their conflict answers out, more facts
 // than the replay of unread facts tries, so #1 is Not judged beside its confirmed holder. #9 is
