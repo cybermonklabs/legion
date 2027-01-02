@@ -21,10 +21,10 @@ const resultsCurrencyClientVersion = "17.1.0"
 var ciObservedOutputRunesText = core.RouteDescriptionNumbers.Sprintf("%d", checkkit.CiObservedOutputRunes)
 
 var _ = core.DeclareRoute(core.RouteDecl{
-	Method:     http.MethodGet,
-	Pattern:    "/api/v1/issues/{key}/results",
-	Caller:     routing.Caller{Kind: routing.CallerSignedIn},
-	Sight:      routing.SightPath,
+	Method:  http.MethodGet,
+	Pattern: "/api/v1/issues/{key}/results",
+	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:   routing.SightPath, OnRequestPool: true,
 	OwnerRules: []ownerrule.Rule{store.OwnerJudgesChecks, store.OwnerStoresPullRequestHeads},
 	Description: "The checks of the issue's Verification document in document order, as {issue, verification_artifact_id, checks}. " +
 		"Each check carries its attributes (when, surface, run, negative_control, ci_check, ci_repo, subject, program) and its branches as a list if named. " +

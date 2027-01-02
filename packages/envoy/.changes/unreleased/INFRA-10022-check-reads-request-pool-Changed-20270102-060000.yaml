@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The two reads of an issue's checks with their results (`GET /api/v1/issues/{key}/results` and `GET /api/v2/issues/{key}/checks`) run on the server's request pool, where the row policies hold them while row security is on or a member is limited. No answer changes.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: INFRA-10022

@@ -21,7 +21,7 @@ var (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/checks", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight:      routing.SightPath,
+		Sight: routing.SightPath, OnRequestPool: true,
 		OwnerRules: []ownerrule.Rule{store.OwnerJudgesChecks, store.OwnerStoresPullRequestHeads},
 		Read:       core.ReadNoHistoryNoted(checkkit.IssueResultsWriteNote),
 		Description: "The checks of the issue's Verification document in document order, each with its attributes " +
