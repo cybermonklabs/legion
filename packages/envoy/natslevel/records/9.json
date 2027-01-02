@@ -252,14 +252,7 @@
     },
     {
       "subject": "envoy.dispatch.controller-delivery-reply.*",
-      "exempt": [
-        "Dispatch",
-        "DispatchListener",
-        "Listener",
-        "ListenerHost",
-        "WebhookListener",
-        "WebhookListenerHost"
-      ]
+      "exempt": ["Dispatch"]
     },
     {
       "subject": "envoy.dispatch.edge-controller-claim.*.*",
@@ -275,14 +268,7 @@
     },
     {
       "subject": "envoy.dispatch.edge-controller-claim-reply.>",
-      "exempt": [
-        "Dispatch",
-        "DispatchListener",
-        "Listener",
-        "ListenerHost",
-        "WebhookListener",
-        "WebhookListenerHost"
-      ]
+      "exempt": ["Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost"]
     },
     {
       "subject": "envoy.controller-feed.intake.*.*",
@@ -298,14 +284,7 @@
     },
     {
       "subject": "envoy.controller-feed.intake-answers.>",
-      "exempt": [
-        "Dispatch",
-        "DispatchListener",
-        "Listener",
-        "ListenerHost",
-        "WebhookListener",
-        "WebhookListenerHost"
-      ]
+      "exempt": ["Listener", "WebhookListener"]
     },
     {
       "subject": "envoy.dispatch.controller-projection.*",
