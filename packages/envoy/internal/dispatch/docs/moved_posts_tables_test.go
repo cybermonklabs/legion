@@ -3,10 +3,13 @@
 package docs
 
 import (
+	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -14,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // TestTheCopyOfTheMessagesFillsTheNewTables: the base wrote the messages, and the release pass makes their comments
@@ -102,9 +106,139 @@ func TestTheCopyOfTheMessagesFillsTheNewTables(t *testing.T) {
 		edited:  {"1 - here 1 The first wording.", "2 - here 2 The second wording.", "3 1 item 0"},
 		deleted: {"1 - here 1 Words that somebody deleted.", "2 1 item 0"},
 		reply:   {"1 1 item 0"},
-		direct:  {"1 0 item 0"},
-		unread:  {"1 - lost 1", "2 1 item 0"},
+		direct:  {"1 1 item 0"},
+		unread:  {"1 - here 1 Words before these.", "2 1 item 0"},
 	} {
 		read("the editions of "+strings.TrimLeft(id, "0-"), want, editions, id)
 	}
+}
+
+// TestTheNewTablesFollowEveryMovedMessage: each shape of a message becomes a comment and stands as it is, is edited, or is
+// deleted. At each of these points the rows that the triggers wrote, the ones that the jobs write over them, and the ones
+// that the jobs write into empty tables are equal to the old tables. A job changes no row of the triggers, except that it
+// leaves the lists of parts of a deleted comment empty: its parts have no text any more.
+func TestTheNewTablesFollowEveryMovedMessage(t *testing.T) {
+	t.Parallel()
+	ctx, database := t.Context(), openMovedPostsBase(t)
+	var standing, edited, deleted, editedThenDeleted []string
+	for round, group := range []*[]string{&standing, &edited, &deleted, &editedThenDeleted} {
+		for _, ids := range storetest.SeedMessageShapes(t, database, storetest.MessageShapesOn{
+			IssueKey: movedIssue, Login: "alice", Sessions: [3]string{"s-moved-one", "s-moved-two", "s-moved-gone"}, Role: "moved-role",
+		}) {
+			*group = append(*group, ids...)
+		}
+		stale, unread := movedID(10+round), movedID(20+round)
+		writeIndexedBaseMessage(t, database, stale, "The words that were indexed.\n\nA part that stays.")
+		movedExec(t, database.Pool, `
+			insert into post_body_history (message_id, body, edited_by, edited_at) select id, body, author, now() from messages where id = $1`, stale)
+		movedExec(t, database.Pool, `update messages set body = 'Words that nothing indexed.' || E'\n\n' || 'A part that stays.', edited_at = now() where id = $1`, stale)
+		writeBaseMessage(t, database, unread, "Words that nothing indexed.")
+		*group = append(*group, stale, unread)
+	}
+	movedExec(t, database.Pool, `update search_upkeep_state set marking = true, activated_at = now() where id`)
+	migrateMovedPosts(t, database)
+
+	service, log := blockIndexProcess(t, database, ""), slog.New(slog.DiscardHandler)
+	rows := func(query string) []string {
+		t.Helper()
+		found, err := database.Pool.Query(ctx, query)
+		if err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+		read, err := pgx.CollectRows(found, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+		return read
+	}
+	compare := func(when string) {
+		t.Helper()
+		movedExec(t, database.Pool, `update table_copies set compared_at = null`)
+		for name, copied := range map[string]store.TableCopier{refs.TextLinksCopy: refs.NewTextLinks(log), refs.TextEditionsCopy: &refs.TextEditions{}} {
+			job := database.NewTableCopyJob(name, copied, log, clock.Real(), time.Nanosecond)
+			for more := true; more; {
+				var err error
+				if more, err = job.Step(ctx); err != nil {
+					t.Fatalf("%s: the job of %s: %v", when, name, err)
+				}
+			}
+		}
+		if open := rows(`select concat_ws(' ', copy, kind, id, why, detail) from table_copy_open order by 1`); len(open) > 0 {
+			t.Errorf("%s, these stand open: %q", when, open)
+		}
+		if unequal := rows(`select copy from table_copies where copy in ('text_links', 'text_editions') and compared_at is null`); len(unequal) > 0 {
+			t.Errorf("%s, the comparison of %v is not clean", when, unequal)
+		}
+		if missing := rows(`
+			select c.id::text from comments c where c.moved and not exists (select from text_editions e where e.comment_id = c.id and e.words_in = 'item')`); len(missing) > 0 {
+			t.Errorf("%s, %d comments have no present edition: %v", when, len(missing), missing)
+		}
+	}
+	const editions = `
+		select concat_ws(' ', e.comment_id, e.place, e.number, e.at, e.words_in, e.text_sha256, e.correction_id,
+			case when c.deleted_at is null then concat_ws(' ', e.part_ids, e.part_made, e.part_changed, e.part_from, e.part_to) end)
+		from text_editions e join comments c on c.id = e.comment_id order by e.comment_id, e.place`
+	settle := func(when string) {
+		t.Helper()
+		if _, err := DrainCopiedBlockTexts(ctx, database.Pool); err != nil {
+			t.Fatalf("drain the block texts that the copy queued: %v", err)
+		}
+		for range 20 {
+			if reconcileRefsForms(t, service); len(rows(`select id::text from refs_forms_owed where kind = 'comment'`)) == 0 {
+				break
+			}
+		}
+		compare(when)
+		before := rows(editions)
+		const fillAgain = `update table_copies set place = '{}', copied_at = null where copy in ('text_links', 'text_editions')`
+		movedExec(t, database.Pool, fillAgain)
+		compare(when + " and a second fill")
+		for index, row := range rows(editions) {
+			if index >= len(before) || row != before[index] {
+				t.Errorf("%s, a second fill writes\n\t%s\nwhere the table had\n\t%s", when, row, before[min(index, len(before)-1)])
+				break
+			}
+		}
+		movedExec(t, database.Pool, `truncate text_links, text_editions`)
+		movedExec(t, database.Pool, fillAgain)
+		compare(when + " and a fill of empty tables")
+	}
+	save := func(ids []string, write func(tx pgx.Tx, id, body string, at time.Time) error) {
+		t.Helper()
+		for _, id := range ids {
+			inMovedTransaction(t, database, func(ctx context.Context, tx pgx.Tx) error {
+				at := time.Now().Truncate(time.Microsecond)
+				var body string
+				err := tx.QueryRow(ctx, `
+					insert into post_body_history (comment_id, body, edited_by, edited_at)
+					select id, body, '{"kind":"user","id":"alice"}', $2 from comments where id = $1 and deleted_at is null returning body`, id, at).Scan(&body)
+				if errors.Is(err, pgx.ErrNoRows) {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				return write(tx, id, body, at)
+			})
+		}
+	}
+	reword := func(change func(body string) string) func(pgx.Tx, string, string, time.Time) error {
+		return func(tx pgx.Tx, id, body string, at time.Time) error {
+			body = change(body)
+			if _, err := tx.Exec(ctx, `update comments set body = $2, edited_at = $3 where id = $1`, id, body, at); err != nil {
+				return err
+			}
+			_, err := refs.IndexItem(ctx, tx, refs.ItemComment, id, body, testOrigins, at, text.ExtractAt(body, testOrigins), nil)
+			return err
+		}
+	}
+	remove := func(tx pgx.Tx, id, _ string, _ time.Time) error { return deleteMovedComment(ctx, tx, id) }
+
+	settle("after the copy")
+	save(append(slices.Clone(edited), editedThenDeleted...), reword(func(body string) string { return body + "\n\nAn added part." }))
+	save(deleted, remove)
+	settle("after an edit or a delete")
+	save(edited, reword(func(body string) string { return "Now " + strings.Replace(body, "added", "added and changed", 1) }))
+	save(editedThenDeleted, remove)
+	settle("after a second edit or a delete")
 }

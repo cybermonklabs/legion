@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"regexp"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/answerswindow"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -109,6 +111,7 @@ func TestSeedAtASmallScale(t *testing.T) {
 		checkSeededPairs(t, first)
 	})
 	t.Run("two runs at one scale write the same rows", func(t *testing.T) {
+		finishTextCopies(t, first, second)
 		assertSameRowCounts(t, first, second)
 		assertSameChecksums(t, first, second)
 	})
@@ -733,6 +736,22 @@ func readBothAtOnce[T any](t *testing.T, first, second *store.Store, read func(*
 		t.FailNow()
 	}
 	return firstValue, secondValue
+}
+
+func finishTextCopies(t *testing.T, databases ...*store.Store) {
+	t.Helper()
+	quiet := slog.New(slog.DiscardHandler)
+	for index, database := range databases {
+		for name, copier := range map[string]store.TableCopier{refs.TextLinksCopy: refs.NewTextLinks(quiet), refs.TextEditionsCopy: &refs.TextEditions{}} {
+			job := database.NewTableCopyJob(name, copier, quiet, clock.Real(), time.Nanosecond)
+			for more := true; more; {
+				var err error
+				if more, err = job.Step(t.Context()); err != nil {
+					t.Fatalf("the job of %s on the database of seed %d: %v", name, index+1, err)
+				}
+			}
+		}
+	}
 }
 
 func assertSameRowCounts(t *testing.T, first, second *store.Store) {
