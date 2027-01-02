@@ -495,6 +495,11 @@ func readBatched(ctx walkTurn, dir *dirHandle) (entries []os.DirEntry, cut bool,
 	}
 }
 
+type walkInode struct {
+	dev uint64
+	ino uint64
+}
+
 func measureTree(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured {
 	out := measured{}
 	hour, day := at.Add(-volumeSizeHour), at.Add(-volumeSizeDay)
@@ -504,14 +509,16 @@ func measureTree(ctx walkTurn, dir *dirHandle, name string, at time.Time) measur
 		return out
 	}
 	if !info.IsDir() {
-		countFile(&out, info, hour, day)
+		if err := countFile(&out, info, hour, day, nil); err != nil {
+			out.fail(err, name)
+		}
 		return out
 	}
-	measureUnder(ctx, dir, name, hour, day, &out)
+	measureUnder(ctx, dir, name, hour, day, &out, make(map[walkInode]struct{}))
 	return out
 }
 
-func measureUnder(ctx walkTurn, dir *dirHandle, name string, hour, day time.Time, out *measured) {
+func measureUnder(ctx walkTurn, dir *dirHandle, name string, hour, day time.Time, out *measured, seen map[walkInode]struct{}) {
 	under, err := dir.open(name)
 	if err != nil {
 		out.fail(err, name)
@@ -540,7 +547,7 @@ func measureUnder(ctx walkTurn, dir *dirHandle, name string, hour, day time.Time
 					continue
 				}
 				out.depth++
-				measureUnder(ctx, under, entry.Name(), hour, day, out)
+				measureUnder(ctx, under, entry.Name(), hour, day, out, seen)
 				out.depth--
 				if out.cut {
 					return
@@ -548,11 +555,12 @@ func measureUnder(ctx walkTurn, dir *dirHandle, name string, hour, day time.Time
 				continue
 			}
 			info, err := entry.Info()
+			if err == nil {
+				err = countFile(out, info, hour, day, seen)
+			}
 			if err != nil {
 				out.refuse(err, entry.Name(), out.depth+1)
-				continue
 			}
-			countFile(out, info, hour, day)
 		}
 		switch {
 		case errors.Is(read, io.EOF):
@@ -595,13 +603,22 @@ func refusedPath(dir, name string, depth int) string {
 	return dir + "/.../" + name + " (depth " + strconv.Itoa(depth) + ")"
 }
 
-func countFile(out *measured, info os.FileInfo, hour, day time.Time) {
+var errMissingAllocationStat = errors.New("file allocation stat unavailable")
+
+func countFile(out *measured, info os.FileInfo, hour, day time.Time, seen map[walkInode]struct{}) error {
 	if !info.Mode().IsRegular() {
-		return
+		return nil
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return
+	if !ok || stat == nil {
+		return errMissingAllocationStat
+	}
+	if seen != nil && stat.Nlink > 1 {
+		inode := walkInode{dev: uint64(stat.Dev), ino: stat.Ino}
+		if _, counted := seen[inode]; counted {
+			return nil
+		}
+		seen[inode] = struct{}{}
 	}
 	const statBlockBytes = 512
 	size := stat.Blocks * statBlockBytes
@@ -612,4 +629,5 @@ func countFile(out *measured, info os.FileInfo, hour, day time.Time) {
 	if info.ModTime().Before(day) {
 		out.size.BytesOverDay += size
 	}
+	return nil
 }
