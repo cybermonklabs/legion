@@ -4,6 +4,7 @@
 use incremental::apart::{self, Opens};
 use incremental::drive::{End, drive};
 use incremental::engine::{Engine, Ready};
+use incremental::mark;
 use incremental::memory;
 use incremental::message::{Question, Why};
 use incremental::profile;
@@ -116,6 +117,8 @@ fn run(options: Options) -> Result<u8> {
     let root = options.root.canonicalize().on(options.root.display())?;
     let world = World::new(root.clone());
     let _lock = world.lock()?;
+    // Before the other thread writes there: `cache` can be in the store.
+    mark::make(&options.store)?;
     // Lake loads the project while this thread reads the store. Neither needs anything of the other.
     let (lakeside, cache, named) = (beside("lakeside", "LAKESIDE")?, options.cache.clone(), options.modules.clone());
     let loads = move || load(&lakeside, &root, &cache, &named);
