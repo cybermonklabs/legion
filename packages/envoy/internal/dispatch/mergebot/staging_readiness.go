@@ -42,11 +42,15 @@ func (b *Bot) evaluatedDepartureIssue(repo string, member Member, head string) s
 const admissionWait = mergewindow.GitHubReadBound
 
 // awaitsAdmission is whether a later window pass may admit member at its unchanged head, where
-// the window's evaluation has no admission for it there: the window gives it no verdict at that
-// head, or one that names no reason to leave it out (Free, or Not judged for a fact not read).
-// Any other verdict names one, such as a conflict with the default branch, a place in the merge
-// queue, or a wait for the queue cap or a layer below it, and the member leaves at once.
-func awaitsAdmission(e mergewindow.Evaluation, member Member) bool {
+// the window's evaluation has no admission for it there and pr is its pull request as the window
+// read it: pr is not in the merge queue at that head, and the window gives it no verdict there or
+// one that names no reason to leave it out (Free, or Not judged for a fact not read). A place in
+// the merge queue names one, as does any other verdict, such as a conflict with the default
+// branch or a wait for the queue cap or a layer below it; the member then leaves at once.
+func awaitsAdmission(e mergewindow.Evaluation, pr mergewindow.PullRequest, member Member) bool {
+	if pr.Queued && (pr.QueueHead == "" || pr.QueueHead == member.Head) {
+		return false
+	}
 	for _, h := range e.Heads {
 		if h.Head != member.Head {
 			continue
@@ -110,7 +114,7 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, push StagingP
 		switch {
 		case err == errPeerReadPending:
 			wait = true
-		case err == errNoWindowAdmission && awaitsAdmission(seen.evaluation, member) && now.Before(push.CompletedAt.Add(admissionWait)):
+		case err == errNoWindowAdmission && awaitsAdmission(seen.evaluation, pr, member) && now.Before(push.CompletedAt.Add(admissionWait)):
 			wait = true
 		case err == errNoWindowAdmission:
 			leaves(err.Error(), []int{})

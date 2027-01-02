@@ -142,7 +142,8 @@ func TestAMemberWithNoAdmissionWaitsForTheWindowWithinItsBound(t *testing.T) {
 // A landing's recheck of a member at its unchanged head with no admission row waits for the
 // next window pass until the window's read bound (mergewindow.GitHubReadBound) has passed since
 // its staging's run passed (Staging.TestedAt), then refuses the member; a staging with no stored
-// pass time, or a window verdict that names why it leaves the member out, refuses it at once.
+// pass time, a window verdict that names why it leaves the member out, or a place in the merge
+// queue at its head refuses it at once.
 func TestALandingWaitsForAMissingAdmissionWithinItsBound(t *testing.T) {
 	t.Parallel()
 	const repo = "cybermonklabs/legion"
@@ -150,21 +151,26 @@ func TestALandingWaitsForAMissingAdmissionWithinItsBound(t *testing.T) {
 	within := at.Add(-mergewindow.GitHubReadBound + time.Second)
 	queued := []mergewindow.HeadVerdict{{Head: "head-1", PullRequests: []mergewindow.PullRequestVerdict{{Number: 1, Kind: mergewindow.Queued}}}}
 	for _, tc := range []struct {
-		name   string
-		heads  []mergewindow.HeadVerdict
-		tested time.Time
-		waits  bool
+		name    string
+		heads   []mergewindow.HeadVerdict
+		inQueue bool
+		tested  time.Time
+		waits   bool
 	}{
-		{"within the bound", nil, within, true},
-		{"at the bound", nil, at.Add(-mergewindow.GitHubReadBound), false},
-		{"no stored pass time", nil, time.Time{}, false},
-		{"within the bound, with a verdict that names a reason", queued, within, false},
+		{"within the bound", nil, false, within, true},
+		{"at the bound", nil, false, at.Add(-mergewindow.GitHubReadBound), false},
+		{"no stored pass time", nil, false, time.Time{}, false},
+		{"within the bound, with a verdict that names a reason", queued, false, within, false},
+		{"within the bound, in the merge queue at its head", nil, true, within, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			b := &Bot{Modes: Modes{repo: ModeLand}, Stagings: windowInputOnly{}, Now: func() time.Time { return at }}
 			pr := mergewindow.PullRequest{Number: 1, Head: "head-1", BaseRef: "main", Rank: mergewindow.DeliveryRank{Known: true}}
 			mergewindowtest.SetGitHubInputs(&pr, "base")
+			if tc.inQueue {
+				pr.Queued, pr.QueueHead = true, pr.Head
+			}
 			StagingEvaluationForTest(b, repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: "base", PullRequests: []mergewindow.PullRequest{pr}, GitHubReadinessCompleteAt: &at},
 				mergewindow.Evaluation{Judgement: 1, PassAt: at, InputFingerprint: "input", Heads: tc.heads})
 			s := Staging{Repo: repo, Members: []Member{{Number: 1, Head: "head-1"}}, Verdict: StagingPassed, TestedAt: tc.tested}
