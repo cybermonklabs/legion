@@ -46,20 +46,16 @@ func newReferencedByFixture(t *testing.T, private bool) referencedByFixture {
 	for block := range 25 {
 		seed.oldBlockLink(wide, wideRefKey, "w"+strconv.Itoa(block), "A wide block.", "ACME-1", seed.at(120-4*block))
 	}
-	gone, goneRefKey := seed.document("", "gone-md", seed.at(5))
-	execFixture(t, seed.tx, "cite from a block no version holds", `
-		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, created_at)
-		values ($1::uuid, 'b1', $2, 'issue', 'ACME-1', 'mentions', 1, $3)`, gone, goneRefKey+"#b1", seed.at(115))
-	seed.mention("future", "x#y", "ACME-1", seed.at(114))
+	gone, _ := seed.document("", "gone-md", seed.at(5))
+	seed.link("artifact", gone, "b1", "ACME-1", seed.at(115))
 
 	parted := seed.ask("ACME-2", seed.at(6))
 	seed.itemBlockLink(ItemAsk, parted, "b1", 0, "ACME-1", seed.at(110))
 	seed.itemBlockLink(ItemAsk, parted, "b2", 1, "ACME-1", seed.at(110))
 
-	ownMessage := seed.message("ACME-1", seed.at(7))
-	seed.itemBlockLink(ItemMessage, ownMessage, "b1", 0, "ACME-1", seed.at(109))
-	ownComment := seed.comment("ACME-1", nil, seed.at(8))
-	seed.itemBlockLink(ItemComment, ownComment, "b1", 0, "ACME-1", seed.at(108))
+	for _, at := range []int{109, 108} {
+		seed.itemBlockLink(ItemComment, seed.comment("ACME-1", nil, seed.at(8)), "b1", 0, "ACME-1", seed.at(at))
+	}
 	ownAsk := seed.ask("ACME-1", seed.at(9))
 	seed.itemBlockLink(ItemAsk, ownAsk, "b1", 0, "ACME-1", seed.at(107))
 
@@ -72,20 +68,18 @@ func newReferencedByFixture(t *testing.T, private bool) referencedByFixture {
 	tie := seed.comment("ACME-5", nil, seed.at(12))
 	seed.itemBlockLink(ItemComment, tie, "b1", 0, "ACME-1", seed.at(105))
 
-	otherMessage := seed.message("ACME-2", seed.at(13))
-	seed.itemBlockLink(ItemMessage, otherMessage, "b1", 0, "ACME-1", seed.at(100))
+	later := seed.comment("ACME-2", nil, seed.at(13))
+	seed.itemBlockLink(ItemComment, later, "b1", 0, "ACME-1", seed.at(100))
 
 	for number := range 10 {
 		at := seed.at(20 + 8*number)
 		comment := seed.comment("ACME-2", nil, at)
 		seed.itemBlockLink(ItemComment, comment, "b1", 0, "ACME-1", at)
-		seed.mention("comment", comment, "ACME-1", at)
 	}
 	for number := range referencedByFootnoteDocuments {
 		at := seed.at(14 + 4*number)
 		document, _ := seed.document("", "note-"+strconv.Itoa(number+1)+"-md", at)
 		seed.indexedBlockLinks(document, 1, at, "Cites dispatch://ACME-1 with a note[^1].\n", "[^1]: The note.\n")
-		seed.mention("artifact", document, "ACME-1", at)
 	}
 	mentioning, _ := seed.document("", "mentioning-md", seed.at(50))
 	seed.mention("artifact", mentioning, "ACME-1", seed.at(50))
@@ -105,22 +99,18 @@ func newReferencedByFixture(t *testing.T, private bool) referencedByFixture {
 			{"mentions", "artifact", fixture.privateDocument},
 			{"mentions", "ask", seed.ask("PRIV-2", seed.at(172))},
 			{"mentions", "comment", seed.comment("PRIV-2", nil, seed.at(173))},
-			{"mentions", "message", seed.message("PRIV-2", seed.at(174))},
 		}
 		for at, row := range fixture.privateRows[2:] {
 			seed.mention(row.nodeKind, row.nodeID, "ACME-1", seed.at(171+at))
 		}
-		privateAsk, privateMessage := seed.ask("PRIV-2", seed.at(177)), seed.message("PRIV-2", seed.at(178))
+		privateAsk := seed.ask("PRIV-2", seed.at(177))
 		fixture.privateRows = append(fixture.privateRows,
-			referencedByArmRow{"mentions", BlockNodeKind, seed.itemBlockLink(ItemAsk, privateAsk, "b1", 0, "ACME-1", seed.at(177))},
-			referencedByArmRow{"mentions", BlockNodeKind, seed.itemBlockLink(ItemMessage, privateMessage, "b1", 0, "ACME-1", seed.at(178))})
+			referencedByArmRow{"mentions", BlockNodeKind, seed.itemBlockLink(ItemAsk, privateAsk, "b1", 0, "ACME-1", seed.at(177))})
 		private := referencedByItem{name: "the project PRIV", hidden: readsPRIVNot}
 		private.removal = append(private.removal, referencedByHiddenPost(ItemComment, privateComment)...)
 		private.removal = append(private.removal, referencedByHiddenPost(ItemAsk, fixture.privateRows[3].nodeID)...)
 		private.removal = append(private.removal, referencedByHiddenPost(ItemComment, fixture.privateRows[4].nodeID)...)
-		private.removal = append(private.removal, referencedByHiddenPost(ItemMessage, fixture.privateRows[5].nodeID)...)
 		private.removal = append(private.removal, referencedByHiddenPost(ItemAsk, privateAsk)...)
-		private.removal = append(private.removal, referencedByHiddenPost(ItemMessage, privateMessage)...)
 		private.removal = append(private.removal, referencedByHiddenDocument("", nil, fixture.privateDocument).removal...)
 		blockDocument, _ := seed.documentIn("PRIV", "", "secret-blocks-md", seed.at(190))
 		seed.indexedBlockLinks(blockDocument, 1, seed.at(190), "The private document cites dispatch://ACME-1.\n")
@@ -138,8 +128,9 @@ func newReferencedByFixture(t *testing.T, private bool) referencedByFixture {
 
 	var footnoted int
 	if err := seed.tx.QueryRow(seed.ctx, `
-		select count(*) from document_blocks d join block_refs r on r.from_node = d.node_id
-		where r.to_kind = 'issue' and r.to_id = 'ACME-1' and strpos(d.excerpt, '[^') > 0`).Scan(&footnoted); err != nil {
+		select count(*) from document_blocks d
+		join text_links l on l.from_kind = 'artifact' and l.from_id = d.artifact_id and l.block_id = d.block_id
+		where l.to_kind = 'issue' and l.to_id = 'ACME-1' and strpos(d.excerpt, '[^') > 0`).Scan(&footnoted); err != nil {
 		t.Fatalf("count the footnoted blocks: %v", err)
 	}
 	if footnoted != referencedByFootnoteDocuments {
@@ -178,15 +169,12 @@ func newReferencedByArmsFixture(t *testing.T) referencedByArmsFixture {
 	seed.oldBlockLink(oldDocument, oldRefKey, "b1", "An old block.", "ACME-1", seed.at(6))
 	citingComment := seed.comment("ACME-3", nil, seed.at(8))
 	seed.itemBlockLink(ItemComment, citingComment, "b1", 0, "ACME-1", seed.at(8))
-	citingMessage := seed.message("ACME-3", seed.at(9))
-	seed.itemBlockLink(ItemMessage, citingMessage, "b1", 0, "ACME-1", seed.at(9))
 	citingAsk := seed.ask("ACME-3", seed.at(10))
 	seed.itemBlockLink(ItemAsk, citingAsk, "b1", 0, "ACME-1", seed.at(10))
 	wholeDocument, _ := seed.document("", "whole-md", seed.at(13))
 	seed.mention("artifact", wholeDocument, "ACME-1", seed.at(13))
-	wholeAsk, wholeMessage := seed.ask("ACME-3", seed.at(14)), seed.message("ACME-3", seed.at(15))
+	wholeAsk := seed.ask("ACME-3", seed.at(14))
 	seed.mention("ask", wholeAsk, "ACME-1", seed.at(14))
-	seed.mention("message", wholeMessage, "ACME-1", seed.at(15))
 	seed.storeNode(graphstore.KindLens, referencedByLens, "ACME", seed.at(11))
 	seed.storeTuple(graphstore.KindLens, referencedByLens, graphstore.TuplePartOf, "issue", "ACME-1", seed.at(11))
 	seed.storeNode(graphstore.KindConstraint, referencedByConstraint, "ACME", seed.at(12))
@@ -202,11 +190,9 @@ func newReferencedByArmsFixture(t *testing.T) referencedByArmsFixture {
 		referencedByLinkArmName("artifact"):                                          {"mentions", "artifact", wholeDocument},
 		referencedByLinkArmName("ask"):                                               {"mentions", "ask", wholeAsk},
 		referencedByLinkArmName("comment"):                                           {"mentions", "comment", mentioning},
-		referencedByLinkArmName("message"):                                           {"mentions", "message", wholeMessage},
 		referencedByLinkArmName("block"):                                             {"mentions", "block", oldRefKey + "#b1"},
 		referencedByLinkArmName("ask_block"):                                         {"mentions", "block", "ask/" + citingAsk + "#b1"},
 		referencedByLinkArmName("comment_block"):                                     {"mentions", "block", "comment/" + citingComment + "#b1"},
-		referencedByLinkArmName("message_block"):                                     {"mentions", "block", "message/" + citingMessage + "#b1"},
 		referencedByStoredArmName(graphstore.TuplePartOf, graphstore.KindLens):       {graphstore.TuplePartOf, graphstore.KindLens, referencedByLens},
 		referencedByStoredArmName(graphstore.TuplePartOf, graphstore.KindConstraint): {graphstore.TuplePartOf, graphstore.KindConstraint, referencedByConstraint},
 	}}
@@ -240,26 +226,13 @@ func newReferencedByCountFixture(t *testing.T) referencedByCountFixture {
 	}
 	var dropped []inEdgeKey
 
-	for _, kind := range []string{"artifact", "ask", "comment", "message"} {
+	for _, kind := range []string{"artifact", "ask", "comment"} {
 		seed.mention(kind, referencedByMissingUUID, "ACME-1", next())
 		dropped = append(dropped, inEdgeKey{kind: "mentions", fromKind: kind, fromID: referencedByMissingUUID})
 	}
 
-	items := map[ItemKind]func(issue string, at time.Time) string{
-		ItemAsk:     seed.ask,
-		ItemComment: func(issue string, at time.Time) string { return seed.comment(issue, nil, at) },
-		ItemMessage: seed.message,
-	}
-	for _, kind := range itemKinds {
-		item := items[kind]("ACME-2", seed.at(3))
-		seed.itemBlockLink(kind, item, "b1", 0, "ACME-1", next())
-	}
-
-	direct := scanFixture(t, seed.tx, "send a direct message", `
-		insert into messages (author, body, target, created_at)
-		values ('{"kind":"user","id":"alice"}', 'A direct message.', 'session:s1', $1) returning id::text`, seed.at(4))
-	directBlock := seed.itemBlockLink(ItemMessage, direct, "b1", 0, "ACME-1", next())
-	dropped = append(dropped, inEdgeKey{kind: "mentions", fromKind: ItemMessage.BlockKind(), fromID: directBlock})
+	seed.itemBlockLink(ItemComment, seed.comment("ACME-2", nil, seed.at(3)), "b1", 0, "ACME-1", next())
+	seed.itemBlockLink(ItemAsk, seed.ask("ACME-2", seed.at(3)), "b1", 0, "ACME-1", next())
 
 	post, partedPost := seed.comment("ACME-2", nil, seed.at(4)), seed.comment("ACME-2", nil, seed.at(4))
 	execFixture(t, seed.tx, "take the posts' issue away", `update comments set issue_key = null where id = any($1::uuid[])`, []string{post, partedPost})
@@ -275,18 +248,18 @@ func newReferencedByCountFixture(t *testing.T) referencedByCountFixture {
 	execFixture(t, seed.tx, "delete a comment", `
 		update comments set body = '', deleted_at = $2, deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid`, gone, goneAt)
 	execFixture(t, seed.tx, "take the deleted comment's block and its link out of it", `
-		with unlinked as (delete from comment_block_refs where comment_id = $1::uuid)
+		with unlinked as (delete from text_links where from_kind = 'comment' and from_id = $1::uuid)
 		update comment_blocks set position = null, removed_at = $2 where comment_id = $1::uuid`, gone, goneAt)
 	withdrawn := seed.comment("ACME-2", nil, seed.at(6))
 	withdrawnAt := next()
 	seed.mention("comment", withdrawn, "ACME-1", withdrawnAt)
 	execFixture(t, seed.tx, "delete a comment whose mention stands", `
 		update comments set body = '', deleted_at = $2, deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid`, withdrawn, withdrawnAt)
-	unsent := seed.message("ACME-2", seed.at(7))
+	unsent := seed.comment("ACME-2", nil, seed.at(7))
 	unsentAt := next()
-	seed.itemBlockLink(ItemMessage, unsent, "b1", 0, "ACME-1", unsentAt)
-	execFixture(t, seed.tx, "delete a message whose block's link stands", `
-		update messages set body = '', deleted_at = $2, deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid`, unsent, unsentAt)
+	seed.itemBlockLink(ItemComment, unsent, "b1", 0, "ACME-1", unsentAt)
+	execFixture(t, seed.tx, "delete a comment whose block's link stands", `
+		update comments set body = '', deleted_at = $2, deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid`, unsent, unsentAt)
 
 	deleted, deletedRefKey := seed.document("", "deleted-md", seed.at(8))
 	seed.oldBlockLink(deleted, deletedRefKey, "b1", "A deleted block.", "ACME-1", next())
@@ -298,15 +271,13 @@ func newReferencedByCountFixture(t *testing.T) referencedByCountFixture {
 	seed.mention("comment", ownComment, "ACME-1", next())
 	ownAsk := seed.ask("ACME-1", seed.at(10))
 	seed.mention("ask", ownAsk, "ACME-1", next())
-	ownMessage := seed.message("ACME-1", seed.at(11))
-	seed.mention("message", ownMessage, "ACME-1", next())
 	notes, _ := seed.document("", "notes-md", seed.at(17))
 	seed.indexedBlockLinks(notes, 1, next(), "A note on dispatch://ACME-1.\n")
 
 	otherAsk := seed.ask("ACME-2", seed.at(13))
 	seed.mention("ask", otherAsk, "ACME-1", next())
-	otherMessage := seed.message("ACME-2", seed.at(14))
-	seed.mention("message", otherMessage, "ACME-1", next())
+	otherComment := seed.comment("ACME-2", nil, seed.at(14))
+	seed.mention("comment", otherComment, "ACME-1", next())
 	project, _ := seed.document("", "project-md", seed.at(15))
 	unowned := scanFixture(t, seed.tx, "comment on a project document", `
 		insert into comments (artifact_id, author, body, created_at)
@@ -382,16 +353,19 @@ func (s *referencedBySeed) oldBlockLink(document, refKey, blockID, excerpt, issu
 		insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at, created_at)
 		values ($1::uuid, $2, $3, 'paragraph', 'sha', $4, 1, $5, $5)
 		on conflict do nothing`, document, blockID, refKey+"#"+blockID, excerpt, at)
-	execFixture(s.t, s.tx, "cite "+issue+" from block "+blockID+" of "+refKey, `
-		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, created_at)
-		values ($1::uuid, $2, $3, 'issue', $4, 'mentions', 1, $5)`, document, blockID, refKey+"#"+blockID, issue, at)
+	s.link("artifact", document, blockID, issue, at)
 }
 
 func (s *referencedBySeed) mention(fromKind, fromID, issue string, at time.Time) {
 	s.t.Helper()
-	execFixture(s.t, s.tx, "cite "+issue+" from "+fromKind+" "+fromID, `
-		insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at) values ($1, $2, 'issue', $3, 'mentions', $4)`,
-		fromKind, fromID, issue, at)
+	s.link(fromKind, fromID, "", issue, at)
+}
+
+func (s *referencedBySeed) link(fromKind, fromID, blockID, issue string, at time.Time) {
+	s.t.Helper()
+	execFixture(s.t, s.tx, "cite "+issue+" from "+fromKind+" "+fromID+"#"+blockID, `
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+		values ($1, $2::uuid, $3, 'mentions', 'issue', $4, $5)`, fromKind, fromID, blockID, issue, at)
 }
 
 func (s *referencedBySeed) comment(issue string, artifact *string, at time.Time) string {
@@ -399,13 +373,6 @@ func (s *referencedBySeed) comment(issue string, artifact *string, at time.Time)
 	return scanFixture(s.t, s.tx, "create a comment of "+issue, `
 		insert into comments (issue_key, artifact_id, author, body, created_at)
 		values (nullif($1, ''), $2::uuid, '{"kind":"user","id":"alice"}', 'A comment.', $3) returning id::text`, issue, artifact, at)
-}
-
-func (s *referencedBySeed) message(issue string, at time.Time) string {
-	s.t.Helper()
-	return scanFixture(s.t, s.tx, "create a message of "+issue, `
-		insert into messages (issue_key, author, body, created_at)
-		values ($1, '{"kind":"user","id":"alice"}', 'A message.', $2) returning id::text`, issue, at)
 }
 
 func (s *referencedBySeed) ask(issue string, at time.Time) string {
@@ -417,11 +384,8 @@ func (s *referencedBySeed) ask(issue string, at time.Time) string {
 
 func (s *referencedBySeed) itemBlockLink(kind ItemKind, item, blockID string, position int, issue string, at time.Time) string {
 	s.t.Helper()
-	tables, _ := kind.tables()
 	node := s.itemBlock(kind, item, blockID, &position, at)
-	execFixture(s.t, s.tx, "cite "+issue+" from "+node, `
-		insert into `+tables.refs+` (`+tables.item+`, block_id, from_node, to_kind, to_id, kind, created_at)
-		values ($1::uuid, $2, $3, 'issue', $4, 'mentions', $5)`, item, blockID, node, issue, at)
+	s.link(string(kind), item, blockID, issue, at)
 	return node
 }
 
@@ -433,16 +397,9 @@ func (s *referencedBySeed) itemBlock(kind ItemKind, item, blockID string, positi
 	if position == nil {
 		removed = &at
 	}
-	switch kind {
-	case ItemMessage:
-		execFixture(s.t, s.tx, "index block "+node, `
-			insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at, removed_at)
-			values ($1::uuid, $2, $3, $4, 'paragraph', 'sha', 'A block.', $5, $5, $6)`, item, blockID, node, position, at, removed)
-	default:
-		execFixture(s.t, s.tx, "index block "+node, `
-			insert into `+tables.blocks+` (`+tables.item+`, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_revision, changed_at, removed_at)
-			values ($1::uuid, $2, $3, $4, 'paragraph', 'sha', 'A block.', $5, 1, $5, $6)`, item, blockID, node, position, at, removed)
-	}
+	execFixture(s.t, s.tx, "index block "+node, `
+		insert into `+tables.blocks+` (`+tables.item+`, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_revision, changed_at, removed_at)
+		values ($1::uuid, $2, $3, $4, 'paragraph', 'sha', 'A block.', $5, 1, $5, $6)`, item, blockID, node, position, at, removed)
 	return node
 }
 
@@ -527,30 +484,15 @@ func writeFirstPageSeed(t *testing.T, pool *store.Pool) {
 			select a.id, 'b' || b, a.ref_key || '#b' || b, 'paragraph', 'sha', 'A block.', 1, now(), 'block', a.ref_key || '#b' || b
 			from artifacts a cross join generate_series(1, $1::int) b where a.project_key = 'ACME'`, []any{firstPageBlocks}},
 		{"write the block links", `
-			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, created_at, node_kind, node_address)
-			select a.id, 'b' || b, a.ref_key || '#b' || b, 'issue', 'ACME-1', 'mentions', 1,
-			       $3::timestamptz + make_interval(mins => 100000 - ((b - 1) * $2::int + split_part(a.slug, '-', 2)::int)),
-			       'block', a.ref_key || '#b' || b
+			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_version, created_at)
+			select 'artifact', a.id, 'b' || b, 'mentions', 'issue', 'ACME-1', 1,
+			       $3::timestamptz + make_interval(mins => 100000 - ((b - 1) * $2::int + split_part(a.slug, '-', 2)::int))
 			from artifacts a cross join generate_series(1, $1::int) b where a.project_key = 'ACME'`,
 			[]any{firstPageBlocks, firstPageDocuments, referencedByEpoch}},
-		{"write each document's own links, one of ten into the issue", `
-			insert into refs (from_kind, from_id, to_kind, to_id, created_at)
-			select 'artifact', a.id::text, 'issue', 'ACME-' || n, $1::timestamptz
-			from artifacts a cross join generate_series(1, 10) n where a.project_key = 'ACME'`, []any{referencedByEpoch}},
-		{"state the block links as tuples", `
-			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-			select 'block', r.node_address, r.kind, r.to_kind, r.to_id, r.created_at, '{"kind":"user","id":"alice"}', 0
-			from block_refs r order by r.created_at`, nil},
-		{"state the removed links", `
-			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-			select 'block', 'ACME/doc-' || ((k - 1) % $2::int + 1) || '-md#r' || k, 'mentions', 'issue', 'ACME-1',
-			       $3::timestamptz + make_interval(secs => k), '{"kind":"user","id":"alice"}', 0, true
-			from generate_series(1, $1::int) k`, []any{firstPageRemoved, firstPageDocuments, referencedByEpoch}},
-		{"retract the removed links", `
-			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-			select 'block', 'ACME/doc-' || ((k - 1) % $2::int + 1) || '-md#r' || k, 'mentions', 'issue', 'ACME-1',
-			       $3::timestamptz + make_interval(days => 1, secs => k), '{"kind":"user","id":"alice"}', 0, false
-			from generate_series(1, $1::int) k`, []any{firstPageRemoved, firstPageDocuments, referencedByEpoch}},
+		{"write each document's own links to nine other issues", `
+			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+			select 'artifact', a.id, '', 'mentions', 'issue', 'ACME-' || n, $1::timestamptz
+			from artifacts a cross join generate_series(2, 10) n where a.project_key = 'ACME'`, []any{referencedByEpoch}},
 	} {
 		if _, err := tx.Exec(ctx, step.statement, step.args...); err != nil {
 			t.Fatalf("%s: %v", step.what, err)
@@ -559,17 +501,14 @@ func writeFirstPageSeed(t *testing.T, pool *store.Pool) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the seed: %v", err)
 	}
-	if _, err := pool.Exec(ctx, "analyze projects, issues, artifacts, graph_nodes, document_blocks, refs, block_refs, graph_tuples"); err != nil {
+	if _, err := pool.Exec(ctx, "analyze projects, issues, artifacts, graph_nodes, document_blocks, text_links, graph_tuples"); err != nil {
 		t.Fatalf("analyze the seed: %v", err)
 	}
-	var links, tuples int
-	if err := pool.QueryRow(ctx, `
-		select (select count(*) from block_refs where to_kind = 'issue' and to_id = 'ACME-1'),
-		       (select count(*) from graph_tuples where to_kind = 'issue' and to_id = 'ACME-1')`).Scan(&links, &tuples); err != nil {
+	var links int
+	if err := pool.QueryRow(ctx, `select count(*) from text_links where to_kind = 'issue' and to_id = 'ACME-1'`).Scan(&links); err != nil {
 		t.Fatalf("count the seed: %v", err)
 	}
-	if links != firstPageDocuments*firstPageBlocks || tuples != links+2*firstPageRemoved {
-		t.Fatalf("the seed holds %d block links and %d tuples into ACME-1; it wrote %d and %d",
-			links, tuples, firstPageDocuments*firstPageBlocks, firstPageDocuments*firstPageBlocks+2*firstPageRemoved)
+	if links != firstPageDocuments*firstPageBlocks {
+		t.Fatalf("the seed holds %d links into ACME-1; it wrote %d", links, firstPageDocuments*firstPageBlocks)
 	}
 }

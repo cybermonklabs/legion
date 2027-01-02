@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -23,18 +22,12 @@ func TestTheLinksSetOnPurposeAreReadWithoutPassingOverAMention(t *testing.T) {
 		name: "an issue that thousands of comments mention", documents: 20, documentBlocks: 5, comments: 1000, commentBlocks: 2,
 		asks: 5, messages: 5, citingComments: 4000, citingDocuments: 10, citingDocumentBlocks: 2, nearIssues: 50,
 	})
-	for _, seed := range []string{
-		`insert into refs (from_kind, from_id, to_kind, to_id, kind)
-			select 'comment', c.id::text, 'issue', 'NEAR-' || (row_number() over () % 50 + 1), 'serves' from comments c where c.body like 'Background comment%' limit 3000`,
-		`insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
-			select b.comment_id, b.block_id, b.node_id, r.to_kind, r.to_id, r.kind
-			from refs r join comment_blocks b on b.comment_id::text = r.from_id and b.block_id = 'b0' where r.kind = 'serves'`,
-	} {
-		if _, err := database.Pool.Exec(ctx, seed); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+		select 'comment', c.id, 'b0', 'serves', 'issue', 'NEAR-' || (row_number() over () % 50 + 1), now()
+		from comments c where c.body like 'Background comment%' limit 3000`); err != nil {
+		t.Fatal(err)
 	}
-	refstest.CopyTextLinks(t, ctx, database.Pool)
 	if _, err := database.Pool.Exec(ctx, `analyze text_links`); err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +41,7 @@ func TestTheLinksSetOnPurposeAreReadWithoutPassingOverAMention(t *testing.T) {
 			var reads []string
 			passed := 0.0
 			for _, node := range explaintest.Nodes(t, explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json")) {
-				if node.Relation == TextLinksCopy {
+				if node.Relation == "text_links" {
 					passed += node.RowsRemovedByFilter * node.Loops
 					reads = append(reads, fmt.Sprintf("%s, %.0f rows passed over", node, node.RowsRemovedByFilter*node.Loops))
 				}

@@ -78,10 +78,10 @@ func TestReferencedByCountOfTheOtherReadersIsTheRowsItsPagesHold(t *testing.T) {
 // referencedByCountDrawn, over one edge of each kind that can point at an issue
 // (newReferencedByArmsFixture), and over the links whose rows a count decided from a row's ids
 // rather than from its resolved node could count otherwise than the pages
-// (newReferencedByCountFixture): a link of a text of each kind that is not stored,
-// sources a loader finds and still leaves out, deleted posts, and the issue's own comment, ask and
-// message in their own text. Each source of that seed meant to name no node is a row of the
-// statement and no edge of the whole read.
+// (newReferencedByCountFixture): a link of a text of each kind that is not stored, sources a loader
+// finds and still leaves out, deleted posts, and the issue's own comment and ask in their own text.
+// Each source of that seed meant to name no node is a row of the statement and no edge of the whole
+// read.
 func TestReferencedByCountOfEveryArmAndOfRowsANodeReadDecidesIsTheRowsItsPagesHold(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

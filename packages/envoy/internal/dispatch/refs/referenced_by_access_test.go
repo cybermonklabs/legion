@@ -10,14 +10,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// On the main seed with a link from the private project PRIV of each source kind the list draws -
-// a child issue and a block of a comment, both on the first page, a document, an ask, a comment and
-// a message in their own text, a block of a document, of an ask and of a message, and an issue
-// whose link is the list's last - the reader who reads PRIV gets the whole read's list, and the
-// reader who does not gets it without those rows and a count as many lower, whose last page ends a
-// full page and says no row follows. A reader whose viewer reads every row gets PRIV's rows, held
-// still to what the seed reserves for alice. The child issue of PRIV is no issue to the reader who
-// does not read PRIV.
+// On the main seed with a link from the private project PRIV of each source kind the list draws - a
+// child issue and a block of a comment, both on the first page, a document, an ask and a comment in
+// their own text, a block of a document and of an ask, and an issue whose link is the list's last -
+// the reader who reads PRIV gets the whole read's list, and the reader who does not gets it without
+// those rows and a count as many lower, whose last page ends a full page and says no row follows. A
+// reader whose viewer reads every row gets PRIV's rows, held still to what the seed reserves for
+// alice. The child issue of PRIV is no issue to the reader who does not read PRIV.
 func TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead(t *testing.T) {
 	t.Parallel()
 	fixture := newReferencedByFixture(t, true)

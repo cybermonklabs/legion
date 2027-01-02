@@ -238,7 +238,7 @@ func TestOnlyAnAliasOfProjectsAloneExcusesItsVisibilityTests(t *testing.T) {
 			where p.visibility = 'public' and exists (select from projects p where p.visibility = 'private')`, 0},
 		{"a projects alias a table takes after a count", `select count(*) from graph_nodes p
 			where p.visibility = 'public' and exists (select 1 from projects p where p.visibility = 'private')`, 0},
-		{"a projects alias a table takes after an unaliased one", `select 1 from refs join graph_nodes p on true
+		{"a projects alias a table takes after an unaliased one", `select 1 from text_links join graph_nodes p on true
 			where p.visibility = 'public' and exists (select 1 from projects p where p.visibility = 'private')`, 0},
 	} {
 		if got := projectVisibilityTests(tc.statement); got != tc.excused {
@@ -677,7 +677,7 @@ func seedReferencedByLinks(t *testing.T, ctx context.Context, database *store.St
 	if _, err := tx.Exec(ctx, `update document_blocks set excerpt = 'A note[^1] of dispatch://LIST-1.' where artifact_id = $1::uuid`, document); err != nil {
 		t.Fatalf("call a footnote in the block: %v", err)
 	}
-	insertHiddenFixtureBlockLink(t, tx, document, "b1", refKey+"#b1", "issue", "LIST-1")
+	insertHiddenFixtureBlockLink(t, tx, document, "b1", "issue", "LIST-1")
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the referenced by seed: %v", err)
 	}

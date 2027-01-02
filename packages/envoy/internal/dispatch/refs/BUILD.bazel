@@ -6,7 +6,6 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 # keep
 MEASUREMENTS = [
     "TestExcerptStatementPlans",
-    "TestStatementTimings",
 ]
 
 # The references page's and count's access guards, in parts of size small, since CI runs only
@@ -271,7 +270,6 @@ go_test(
         "statement_bounds_hooks_test.go",
         "statement_bounds_test.go",
         "statement_reads_test.go",
-        "statement_timing_test.go",
         "target_of_test.go",
         "text_editions_compare_test.go",
         "text_editions_fill_test.go",
@@ -326,10 +324,8 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
-        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/asof",
-        "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/blockwire",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphcensus",

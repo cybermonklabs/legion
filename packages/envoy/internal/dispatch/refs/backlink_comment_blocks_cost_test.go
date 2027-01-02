@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -22,10 +21,9 @@ func TestIssueCountReadsNoCommentBlock(t *testing.T) {
 		{"comments", `insert into comments (issue_key,author,body) select 'IBLOCK-2','{"kind":"user","id":"alice"}','Comment '||n from generate_series(1,3000) n`},
 		{"blocks", `insert into comment_blocks (comment_id,block_id,node_id,position,type,text_sha256,excerpt,changed_revision,changed_at)
 			select c.id,'b',c.id::text||'#b',1,'paragraph','sha','excerpt',1,now() from comments c where c.issue_key='IBLOCK-2'`},
-		{"links", `insert into comment_block_refs (comment_id,block_id,from_node,to_kind,to_id,kind)
-			select c.id,'b',c.id::text||'#b','issue','IBLOCK-1','mentions' from comments c where c.issue_key='IBLOCK-2'`},
+		{"links", `insert into text_links (from_kind,from_id,block_id,kind,to_kind,to_id,created_at)
+			select 'comment',c.id,'b','mentions','issue','IBLOCK-1',now() from comments c where c.issue_key='IBLOCK-2'`},
 	})
-	refstest.CopyTextLinks(t, ctx, database.Pool)
 	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze comment_blocks,graph_nodes`); err != nil {
 		t.Fatal(err)
 	}

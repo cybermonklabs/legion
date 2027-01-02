@@ -31,13 +31,15 @@ func TestTheCommentAndMessageLoadersReadTheExcerptWindowAlone(t *testing.T) {
 		strings.Repeat("x", 230) + " dispatch://WINDOW-1 " + strings.Repeat("y", 2000), linkAtTheEdge,
 	}
 	want := map[[2]string]string{}
+	linking := createReferenceComment(t, tx, "WINDOW-1")
 	for _, body := range bodies {
 		comment := scanFixture(t, tx, "create the comment", `insert into comments (issue_key, author, body)
 			values ('WINDOW-1', '{"kind":"user","id":"alice"}', $1) returning id::text`, body)
 		message := scanFixture(t, tx, "create the message", `insert into messages (issue_key, author, body)
 			values ('WINDOW-1', '{"kind":"user","id":"alice"}', $1) returning id::text`, body)
+		insertReference(t, tx, "comment", comment, "issue", "WINDOW-1")
+		insertReference(t, tx, "comment", linking, "message", message)
 		for kind, id := range map[string]string{"comment": comment, "message": message} {
-			insertReference(t, tx, kind, id, "issue", "WINDOW-1")
 			want[[2]string{kind, id}] = mentions.HeadRefs(body, excerptRunes, "", text.Origins{})
 		}
 	}
@@ -46,9 +48,16 @@ func TestTheCommentAndMessageLoadersReadTheExcerptWindowAlone(t *testing.T) {
 	}
 	sent := &storetest.SentStatements{}
 	pool := storetest.SentStore(t, database, sent).Pool
-	edges, err := Edges(ctx, pool, model.ServerReader, Query{Direction: "in", Kind: "issue", ID: "WINDOW-1", Kinds: []string{"mentions"}})
-	if err != nil {
-		t.Fatal(err)
+	var edges []Edge
+	for _, query := range []Query{
+		{Direction: "in", Kind: "issue", ID: "WINDOW-1", Kinds: []string{"mentions"}},
+		{Direction: "out", Kind: "comment", ID: linking, Kinds: []string{"mentions"}},
+	} {
+		read, err := Edges(ctx, pool, model.ServerReader, query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		edges = append(edges, read...)
 	}
 	if len(edges) != len(want) {
 		t.Fatalf("read %d edges, want %d", len(edges), len(want))

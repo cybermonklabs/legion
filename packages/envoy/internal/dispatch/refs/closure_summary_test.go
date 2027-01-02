@@ -95,18 +95,22 @@ func TestTheMentionsComeNewestFirstAndAPageLoadsOnlyItsOwn(t *testing.T) {
 			values ('` + id(n) + `', 'ACME-2', '` + decodableAuthor + `', 'comment')`})
 	}
 	link := func(n int, kind, toKind, to, age string) string {
-		return `('comment', '` + id(n) + `', '` + toKind + `', '` + to + `', '` + kind + `', '2026-01-02T00:00:00Z'::timestamptz - interval '` + age + `')`
+		block := ""
+		if kind != "mentions" {
+			block = "b1"
+		}
+		return `('comment', '` + id(n) + `', '` + block + `', '` + kind + `', '` + toKind + `', '` + to + `', '2026-01-02T00:00:00Z'::timestamptz - interval '` + age + `')`
 	}
 	linkOut := func(n int, age string) string {
-		return `('artifact', '00000000-0000-4000-8000-00000000000a', 'comment', '` + id(n) + `', 'mentions', '2026-01-02T00:00:00Z'::timestamptz - interval '` + age + `')`
+		return `('artifact', '00000000-0000-4000-8000-00000000000a', '', 'mentions', 'comment', '` + id(n) + `', '2026-01-02T00:00:00Z'::timestamptz - interval '` + age + `')`
 	}
-	statements = append(statements, struct{ what, statement string }{"the links", `insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at) values ` + strings.Join([]string{
+	statements = append(statements, struct{ what, statement string }{"the links", `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at) values ` + strings.Join([]string{
 		link(1, "mentions", "issue", "ACME-1", "9 hours"),
 		link(2, "mentions", "issue", "ACME-1", "3 hours"),
 		link(3, "mentions", "issue", "ACME-1", "3 hours"),
 		link(4, "mentions", "issue", "ACME-1", "2 hours"),
 		link(5, "mentions", "issue", "ACME-1", "8 hours"), link(5, "mentions", "artifact", "ACME-1/own", "1 hour"),
-		link(6, "mentions", "issue", "ACME-1", "0 hours"), link(6, "blocks", "artifact", "ACME-1/own", "99 hours"),
+		link(6, "mentions", "issue", "ACME-1", "0 hours"), link(6, "serves", "artifact", "ACME-1/own", "99 hours"),
 		link(7, "mentions", "issue", "ACME-1", "-1 hours"),
 		linkOut(7, "90 hours"), linkOut(8, "20 hours"), linkOut(9, "10 hours"),
 	}, ", ")})
