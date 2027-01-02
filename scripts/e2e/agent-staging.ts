@@ -470,7 +470,9 @@ async function run(
 
 function kubectlWith(input: string | undefined, ...args: string[]): Promise<string> {
   const context = process.env.AGENT_STAGING_CONTEXT;
-  const cluster = context ? ["--context", context] : ["--kubeconfig", "/dev/null"];
+  // On a copy of the system the copy's own kubectl knows its cluster.
+  const here = targets() === "scratch" ? [] : ["--kubeconfig", "/dev/null"];
+  const cluster = context ? ["--context", context] : here;
   const namespace = ["--namespace", required("AGENT_STAGING_NAMESPACE")];
   return run(["kubectl", ...cluster, ...namespace, ...args], undefined, input);
 }
