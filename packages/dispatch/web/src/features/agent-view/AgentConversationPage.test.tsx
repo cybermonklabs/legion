@@ -11,6 +11,7 @@ import {
 } from "bun:test";
 import { readFileSync } from "node:fs";
 import type {
+  Agent,
   AgentConversationRead,
   AgentInterruptResponse,
   AgentStreamCommand,
@@ -19,7 +20,10 @@ import type {
   AgentStreamPlanFrame,
   AgentStreamSettingsReported,
   AgentStreamTurnFrame,
+  Message,
   MessageDeliveryMode,
+  UserAgentState,
+  UserAgentStates,
 } from "@legion/contracts";
 import {
   type AgentStreamConversationFrame,
@@ -84,7 +88,6 @@ import { dispatchNow, noteDispatchTime } from "../../api/dispatch-clock";
 import { useEventFeed } from "../../api/event-feed";
 import { liveSocketFor } from "../../api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../../api/query-refresh";
-import type { Agent, Message, UserAgentState, UserAgentStates } from "../../api/types";
 import * as browserTimings from "../../lib/browser-timings";
 import * as rum from "../../lib/rum";
 import { newSendKey } from "../../lib/send-key";

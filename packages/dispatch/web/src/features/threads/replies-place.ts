@@ -9,6 +9,11 @@ const UNREAD_REPLY = "[data-inbox-thread-unread], [data-reply-unread]";
 const REPLIES_TOP_ROOM = 12;
 const READERS_PRESSES = ["click", "pointerdown", "touchmove", "wheel"] as const;
 
+export function typingIn(foot: Element): boolean {
+  const focused = document.activeElement;
+  return focused instanceof HTMLTextAreaElement && foot.contains(focused);
+}
+
 interface HeldPlace {
   readonly keep: () => void;
   readonly letGo: () => void;
@@ -50,6 +55,12 @@ function holdPlace(replies: HTMLElement, content: Element, place: () => void): H
   sizes.observe(content);
   keep();
   return { keep, letGo };
+}
+
+function holdHeight(replies: HTMLElement, height: number, foot: Element): void {
+  if (replies.style.height !== "") return;
+  replies.style.height = `${height}px`;
+  foot.addEventListener("focusout", () => replies.style.removeProperty("height"), { once: true });
 }
 
 function showFrom(replies: HTMLElement, reply: Element | undefined): void {
@@ -100,13 +111,12 @@ function readersPlace(replies: HTMLElement): ReadersPlace {
 
 interface PlaceBeforeRepliesProps {
   readonly count: number;
-  readonly order: ThreadOrder;
   readonly see: () => void;
 }
 
 export class PlaceBeforeReplies extends Component<PlaceBeforeRepliesProps> {
   getSnapshotBeforeUpdate(previous: Readonly<PlaceBeforeRepliesProps>): null {
-    if (this.props.order === "newest" && this.props.count > previous.count) this.props.see();
+    if (this.props.count > previous.count) this.props.see();
     return null;
   }
 
@@ -142,9 +152,12 @@ export function useRepliesPlace(
   }>({ count, open: false, order });
   const held = useRef<HeldPlace | null>(null);
   const stood = useRef<ReadersPlace | null>(null);
+  const grownFrom = useRef(0);
   const seePlace = useCallback(() => {
-    if (areaRef.current !== null) stood.current = readersPlace(areaRef.current);
-  }, [areaRef]);
+    if (areaRef.current === null) return;
+    grownFrom.current = areaRef.current.offsetHeight;
+    if (order === "newest") stood.current = readersPlace(areaRef.current);
+  }, [areaRef, order]);
   useLayoutEffect(() => {
     const was = placed.current;
     placed.current = { count, open, order };
@@ -179,9 +192,19 @@ export function useRepliesPlace(
       }
     } else if (landed > 0) {
       const drawn = [...replies.querySelectorAll(REPLY)];
-      if (mine || showsTheEndOf(replies, drawn.at(-landed - 1))) {
-        const first = drawn.at(mine ? -1 : -landed);
-        hold(() => showFrom(replies, first));
+      const foot = replies.closest("[data-held-foot]");
+      const typing = foot !== null && typingIn(foot);
+      if (mine && (sent || !typing)) {
+        hold(() => showFrom(replies, drawn.at(-1)));
+        return;
+      }
+      if (typing) {
+        held.current?.letGo();
+        holdHeight(replies, grownFrom.current, foot);
+        return;
+      }
+      if (showsTheEndOf(replies, drawn.at(-landed - 1))) {
+        hold(() => showFrom(replies, drawn.at(-landed)));
         return;
       }
     }
@@ -190,6 +213,9 @@ export function useRepliesPlace(
   useLayoutEffect(() => {
     if (unread) held.current?.keep();
   }, [unread]);
+  useLayoutEffect(() => {
+    if (sent) areaRef.current?.style.removeProperty("height");
+  }, [areaRef, sent]);
   useEffect(() => () => held.current?.letGo(), []);
   return seePlace;
 }

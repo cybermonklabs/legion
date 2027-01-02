@@ -26,7 +26,8 @@ import type { PostDeletion } from "../refs/post-marks";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { conversationOpens, openRepliesCap, repliesWords } from "./foot-conversation";
 import { useFootReplySent } from "./held-foot-context";
-import { PlaceBeforeReplies, useRepliesPlace } from "./replies-place";
+import { PlaceBeforeReplies, typingIn, useRepliesPlace } from "./replies-place";
+import { useRepliesChoice } from "./reply-choices";
 import type { ThreadOrder } from "./thread-order";
 
 export interface FootReply {
@@ -48,20 +49,10 @@ export function FootLineRoom(): ReactNode {
   return <div aria-hidden="true" className={LINE_HEIGHT} data-foot-line-room="" />;
 }
 
-interface Choice {
-  readonly open: boolean;
-  readonly threadId: string;
-}
-
 interface FootState {
   readonly cap: number;
   readonly decided: boolean;
   readonly open: boolean;
-}
-
-function typingIn(foot: HTMLElement): boolean {
-  const focused = document.activeElement;
-  return focused instanceof HTMLTextAreaElement && foot.contains(focused);
 }
 
 interface FootParts {
@@ -112,19 +103,12 @@ function footIn(pane: PaneAround | undefined, replies: HTMLElement | null): Foot
 function useFootOpen(
   root: HTMLElement | null,
   { areaRef, lineRef }: FootParts,
-  { sent, threadId }: { sent: boolean; threadId: string }
+  threadId: string
 ): [FootState, (open: boolean) => void] {
-  const [choice, setChoice] = useState<Choice>();
-  const [sentTo, setSentTo] = useState<string>();
+  const { choice, choose: keep } = useRepliesChoice(threadId);
   const [measured, setMeasured] = useState<FootState>({ cap: 0, decided: false, open: false });
-  const sending = sent ? threadId : undefined;
-  if (sending !== sentTo) {
-    setSentTo(sending);
-    if (sending !== undefined) setChoice({ open: true, threadId: sending });
-  }
-  const chosen = choice?.threadId === threadId ? choice.open : undefined;
   const resize = useEffectEvent((next: FootState) => {
-    if (!(chosen ?? next.open)) handFocusToTheLine({ areaRef, lineRef });
+    if (!(choice ?? next.open)) handFocusToTheLine({ areaRef, lineRef });
     setMeasured(next);
   });
   useLayoutEffect(() => {
@@ -177,18 +161,11 @@ function useFootOpen(
   const choose = useCallback(
     (open: boolean) => {
       if (!open) handFocusToTheLine({ areaRef, lineRef });
-      setChoice({ open, threadId });
+      keep(open);
     },
-    [areaRef, lineRef, threadId]
+    [areaRef, keep, lineRef]
   );
-  return [
-    {
-      cap: measured.cap,
-      decided: measured.decided || chosen !== undefined,
-      open: chosen ?? measured.open,
-    },
-    choose,
-  ];
+  return [choice === undefined ? measured : { ...measured, decided: true, open: choice }, choose];
 }
 
 function UnreadDot(): ReactNode {
@@ -236,11 +213,7 @@ export function FootConversation({
   const areaRef = useRef<HTMLDivElement>(null);
   const lineRef = useRef<HTMLButtonElement>(null);
   const sent = useFootReplySent();
-  const [{ cap, decided, open }, choose] = useFootOpen(
-    root,
-    { areaRef, lineRef },
-    { sent, threadId }
-  );
+  const [{ cap, decided, open }, choose] = useFootOpen(root, { areaRef, lineRef }, threadId);
   const areaId = useId();
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const names = useAgentText(newest.author);
@@ -262,7 +235,7 @@ export function FootConversation({
   }, [choose, open, root]);
   return (
     <div data-foot-conversation={decided ? (open ? "open" : "line") : "waiting"} ref={setRoot}>
-      <PlaceBeforeReplies count={count} order={order} see={seePlace} />
+      <PlaceBeforeReplies count={count} see={seePlace} />
       {open ? (
         <div
           className="overflow-y-auto px-4 pt-3 pb-2 max-md:px-3"

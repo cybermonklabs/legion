@@ -1913,7 +1913,7 @@
       "count": 1
     },
     "react-hooks/set-state-in-effect": {
-      "count": 3
+      "count": 2
     }
   },
   "packages/dispatch/web/src/features/threads/quote-reply.ts": {
@@ -1926,7 +1926,7 @@
       "count": 2
     },
     "react-hooks/refs": {
-      "count": 2
+      "count": 3
     }
   },
   "packages/dispatch/web/src/features/threads/useMarkThreadRead.ts": {
