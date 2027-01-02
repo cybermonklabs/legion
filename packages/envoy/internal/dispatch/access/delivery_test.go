@@ -82,7 +82,7 @@ func TestADeliveryKeptForARoleReadsAsOneThatWaits(t *testing.T) {
 			model.CommentDelivery{
 				CommentID: "c1", Target: "role:legion-priv-tester", Attempt: 2, Delivery: "steer", SessionID: &told, EnvelopeID: &told, Duplicate: true,
 				State: model.DeliveryStateSent, Error: &told, ResolveError: &told, ReplyID: &told, CreatedAt: when, RequestedBy: writer, AcceptedAt: &when, AcceptedAs: &told,
-				WithdrawnAt: &when, Urgency: &told, ConnectedOnly: true, CommandOutcome: &ran, QueuesUnknownSession: true, FirstTriedAt: &when, StoppedAt: &when,
+				WithdrawnAt: &when, Urgency: &told, ConnectedOnly: true, CommandOutcome: &ran, WriteReceipt: &told, WriteReceiptAt: &when, QueuesUnknownSession: true, FirstTriedAt: &when, StoppedAt: &when,
 			},
 			model.CommentDelivery{CommentID: "c1", Target: "role:legion-priv-tester", Attempt: 2, Delivery: "steer", State: model.DeliveryStateQueued, CreatedAt: when, RequestedBy: writer},
 		},
