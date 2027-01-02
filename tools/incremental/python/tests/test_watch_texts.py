@@ -123,6 +123,7 @@ def test_the_script_itself_is_read(way: str, stage: Finish) -> None:
         runs("sh", "-c", "echo LEVELS $1 $?", "$LEVEL"),
         runs(PYTHON, "-m", "LEVEL"),
         runs(PYTHON, "-V", "LEVEL"),
+        runs("sh", "-c", "trap 'echo LEVEL' TERM LEVEL; LEVEL=2"),
         runs("true"),
     ],
 )
@@ -142,12 +143,20 @@ def test_another_one_does_not(work: Work, stage: Finish) -> None:
         [PYTHON, "-c", "from os import environb; environb.get(b'UNSET')"],
         [PYTHON, "-c", "import os; os.environ['UNSET']"],
         [PYTHON, "-c", "import os; 'UNSET' not in os.environ"],
+        ["sh", "-c", "[ -v UNSET ] && echo $((1 + UNSET))"],
+        ["awk", 'BEGIN { print $NF, ENVIRON["UNSET"] }'],
+        ["timeout", "5", "sh", "-c", "echo $UNSET"],
     ],
 )
 def test_one_that_is_not_set_counts_where_the_text_asks_for_it(
     words: list[str], stage: Finish
 ) -> None:
     assert stage(runs(*words))["named"] == ["UNSET"]
+
+
+def test_a_name_that_stands_in_a_constant_counts(stage: Finish) -> None:
+    text = "import os; key: str = 'LEVEL'; os.environ.get(key)"
+    assert stage(runs(PYTHON, "-c", text))["named"] == ["LEVEL"]
 
 
 def test_a_word_that_is_no_variable_does_not_count(stage: Finish) -> None:

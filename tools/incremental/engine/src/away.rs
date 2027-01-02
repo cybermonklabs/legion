@@ -17,7 +17,7 @@
 //! and the move, or in a directory while it is removed, is not seen where only stamps are compared.
 
 use std::collections::BTreeMap;
-use std::ffi::{CString, OsStr, OsString};
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -75,7 +75,7 @@ impl Look {
     /// an error, and it stays with all that is not gone yet. `from` is a time before the first of them went: of a file with more
     /// than one name each call that removes one moves the time of its last change.
     fn remove(&self, path: &Path, from: SystemTime) -> io::Result<()> {
-        if self.stamp.mode & libc::S_IFMT != libc::S_IFDIR {
+        if !self.stamp.is_dir() {
             return fs::remove_file(path);
         }
         for (name, look) in &self.below {
@@ -204,7 +204,7 @@ impl Note {
                 put => return put.map(|()| Outcome { done: true, beside: None, moved: Some(SystemTime::now()) }),
             }
             self.moves(at, &which(ours)?)?;
-            let within = match moved(at, there, || renameat2(ours, at, libc::RENAME_EXCHANGE)) {
+            let within = match moved(at, there, || rename(ours, at, How::Exchange)) {
                 // Somebody took it away meanwhile.
                 Err(error) if error.kind() == ErrorKind::NotFound => continue,
                 Err(error) if is_refused(&error) => return self.without_exchange(at, there, other),
@@ -227,7 +227,7 @@ impl Note {
     fn back(&self, at: &Path, content: &str, moved: Option<SystemTime>) -> Outcome {
         let ours = Expect { look: None, content: Some(content.to_owned()) };
         // Ours was at the place, so what comes from there now can be somebody's.
-        match self.moves(at, "").and_then(|()| renameat2(&self.private, at, libc::RENAME_EXCHANGE)) {
+        match self.moves(at, "").and_then(|()| rename(&self.private, at, How::Exchange)) {
             Err(_) => match give_back(&self.private, at) {
                 None => Outcome::default(),
                 beside => Outcome { done: true, beside, moved },
@@ -445,7 +445,7 @@ fn save(private: &Path, at: &Path) -> PathBuf {
 
 /// Gives it this name without replacing anything: [`ErrorKind::AlreadyExists`] where something has it.
 fn put_free(from: &Path, to: &Path) -> io::Result<()> {
-    match renameat2(from, to, libc::RENAME_NOREPLACE) {
+    match rename(from, to, How::NoReplace) {
         Err(error) if is_refused(&error) => {}
         put => return put,
     }
@@ -460,12 +460,34 @@ fn put_free(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-fn renameat2(from: &Path, to: &Path, flags: libc::c_uint) -> io::Result<()> {
+/// What [`rename`] does where something has the name.
+#[derive(Clone, Copy)]
+enum How {
+    /// Each gets the name of the other.
+    Exchange,
+    /// It refuses.
+    NoReplace,
+}
+
+/// Linux's `renameat2`. Where the system has none, it is refused as by a file system without it ([`is_refused`]).
+#[cfg(target_os = "linux")]
+fn rename(from: &Path, to: &Path, how: How) -> io::Result<()> {
+    use std::ffi::CString;
+
+    let flags = match how {
+        How::Exchange => libc::RENAME_EXCHANGE,
+        How::NoReplace => libc::RENAME_NOREPLACE,
+    };
     let from = CString::new(from.as_os_str().as_bytes())?;
     let to = CString::new(to.as_os_str().as_bytes())?;
     // SAFETY: both are paths that end with a NUL byte and live for the whole call.
     let done = unsafe { libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), flags) };
     if done == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn rename(_: &Path, _: &Path, _: How) -> io::Result<()> {
+    Err(io::Error::from_raw_os_error(libc::ENOSYS))
 }
 
 /// Whether the system or the file system has no such rename.

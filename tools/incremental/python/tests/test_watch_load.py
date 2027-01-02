@@ -168,10 +168,13 @@ def test_a_file_at_whose_end_a_load_only_writes_does_not_count(root: pathlib.Pat
     )
 
 
-def test_without_the_library_a_program_of_the_load_is_said(root: pathlib.Path) -> None:
-    (root / "project.py").write_text("import subprocess\nsubprocess.run(['/bin/true'])\n")
+@pytest.mark.parametrize("words", [["/bin/true"], ["/bin/sh", "-c", "echo $LEVEL"]])
+def test_without_the_library_a_program_of_the_load_is_said(
+    words: list[str], root: pathlib.Path
+) -> None:
+    (root / "project.py").write_text(f"import subprocess\nsubprocess.run({words})\n")
     assert load(root)[1] == [
-        "nobody watched what /bin/true used: there is no library here that could hear it"
+        f"nobody watched what {words[0]} used: there is no library here that could hear it"
     ]
 
 

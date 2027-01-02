@@ -18,7 +18,7 @@ use crate::{Error, On, Result};
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::ffi::{CStr, CString, OsStr, OsString};
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::os::fd::{AsRawFd as _, FromRawFd as _};
@@ -2473,7 +2473,16 @@ pub enum Filled {
     Not,
 }
 
+/// No other system gives a name to a file that has none.
+#[cfg(not(target_os = "linux"))]
+fn fill(_: &[PathBuf], _: &Path, _: &fs::File, _: &Fill<'_>) -> io::Result<Filled> {
+    Ok(Filled::Not)
+}
+
+#[cfg(target_os = "linux")]
 fn fill(stores: &[PathBuf], root: &Path, top: &fs::File, file: &Fill<'_>) -> io::Result<Filled> {
+    use std::ffi::CString;
+
     let (kind, digest) = world::kind_of(file.content);
     let (Ok(below), Some(name)) = (file.at.strip_prefix(root), file.at.file_name()) else { return Ok(Filled::Not) };
     if !matches!(kind, Kind::File | Kind::Program) {
@@ -2502,7 +2511,8 @@ fn fill(stores: &[PathBuf], root: &Path, top: &fs::File, file: &Fill<'_>) -> io:
     Ok(Filled::Came(there, is_as_named))
 }
 
-fn open_in(dir: &fs::File, name: &CStr, flags: libc::c_int) -> io::Result<fs::File> {
+#[cfg(target_os = "linux")]
+fn open_in(dir: &fs::File, name: &std::ffi::CStr, flags: libc::c_int) -> io::Result<fs::File> {
     let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags | libc::O_CLOEXEC, 0o600) };
     if fd < 0 { Err(io::Error::last_os_error()) } else { Ok(unsafe { fs::File::from_raw_fd(fd) }) }
 }
@@ -3607,9 +3617,15 @@ pub fn moment_in(dir: &Path) -> io::Result<SystemTime> {
 }
 
 /// [`moment_in`] from a file without a name, which leaves the directory and its times as they were.
+#[cfg(target_os = "linux")]
 fn unnamed_moment(dir: &Path) -> io::Result<SystemTime> {
     let file = fs::OpenOptions::new().write(true).mode(0o600).custom_flags(libc::O_TMPFILE).open(dir)?;
     file.metadata()?.modified()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn unnamed_moment(_: &Path) -> io::Result<SystemTime> {
+    Err(ErrorKind::Unsupported.into())
 }
 
 /// A directory of the system's temporary directory that nobody else has, which goes with all that is in it when this goes

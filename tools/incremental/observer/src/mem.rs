@@ -220,6 +220,11 @@ fn link(p: &str) -> Result<Vec<u8>, i32> {
     read_link(p.as_bytes())
 }
 
+/// What is behind a descriptor, whatever is at its path by now.
+pub fn held_file(tid: i32, fd: i64) -> Result<stat64, i32> {
+    crate::answer::stat(format!("/proc/{tid}/fd/{fd}").as_bytes(), true)
+}
+
 pub fn fd_path(tid: i32, fd: i32) -> Result<Vec<u8>, i32> {
     link(&format!("/proc/{tid}/fd/{fd}"))
 }

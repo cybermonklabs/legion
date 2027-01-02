@@ -213,6 +213,7 @@ def root(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> pathlib.Pat
     made.mkdir()
     (made / "table.txt").write_text("old")
     (made / "own.txt").write_text("own")
+    time.sleep(0.03)  # so that both are older than the stage
     monkeypatch.chdir(made)
     monkeypatch.syspath_prepend(made)
     monkeypatch.delenv("TABLE", raising=False)
@@ -406,6 +407,7 @@ def test_what_no_module_shows_is_said_for_a_later_stage(root: pathlib.Path, stag
     record = stage(random.random)
     assert record["files"] == []
     assert record["missed"] == record["earlier_missed"] == [_stage._LEFT_UNSEEN.format("table.txt")]
+    assert record["earlier_unseen"] == record["missed"]
     assert record["missed"][0] in watch.explain(record)
     assert stage(lambda: open("table.txt").read())["missed"] == []
     for number in range(9):
@@ -2361,11 +2363,12 @@ def test_what_two_stages_left_by_a_name_is_there_for_a_third_one(
 ) -> None:
     lines = "level = None\ndef sets():\n    global level\n    level = int(use() == 'old')\n"
     kept = load(WAYS["a cached function"], "kept")
-    tables = load("from kept import use\n" + lines + "def asks_nothing(): return 1\n")
+    nothing = "def asks_nothing(): return 1\ndef asks_again(): return use()\n"
+    tables = load("from kept import use\n" + lines + nothing)
     stage(kept.use)
     stage(tables.sets)
     assert stage(tables.asks_nothing)["files"] == []
-    assert stage(kept.use)["files"] == ["table.txt"]
+    assert stage(tables.asks_again)["files"] == ["table.txt"]
 
 
 KEPT_IN_TWO = """
@@ -3141,12 +3144,13 @@ def test_what_only_an_earlier_stage_used_is_said(
         shutil.which("cat")
 
     first, second = stage(work), stage(lambda: os.environ.get("OTHER", settings.variables))
-    keys = ("earlier_variables", "earlier_searched", "earlier_missed")
-    assert [first[key] for key in keys] == [[], [], []]
+    keys = ("earlier_variables", "earlier_searched", "earlier_missed", "earlier_unseen")
+    assert [first[key] for key in keys] == [[], [], [], []]
     assert [second[key] for key in keys] == [
         ["LEVEL"],
         ["cat"],
         [_stage._BEFORE_IT.format(said) for said in first["missed"]],
+        [],
     ]
     assert len(first["missed"]) == 1
 

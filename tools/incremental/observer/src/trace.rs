@@ -157,6 +157,8 @@ fn stopped(tid: i32, status: i32, world: &World, behind: &mut HashMap<i32, Behin
                     behind.insert(tid, Behind { call, asks, does });
                     how = PTRACE_SYSCALL;
                 }
+                #[cfg(test)]
+                crate::killed::kills(&call);
             }
             // The kernel skips the call of a thread that is killed while it is stopped at it.
             Err(error) if error.raw_os_error() == Some(ESRCH) => {}

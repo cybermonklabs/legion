@@ -13,6 +13,8 @@ use std::io::{self, ErrorKind};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
+#[cfg(any(test, not(target_os = "linux")))]
+use std::path::Component;
 use std::path::{Path, PathBuf};
 
 /// A link on the way to a path.
@@ -41,6 +43,7 @@ impl Link {
 
 /// Opens this directory below `root`, a directory that is open, if no link is on the way from there. Whatever is made in what this gives
 /// is in that very directory, also where somebody puts a link in its place meanwhile.
+#[cfg(target_os = "linux")]
 pub fn open_without_links(root: &File, below: &Path) -> io::Result<File> {
     const RESOLVE_NO_SYMLINKS: u64 = 4;
     const RESOLVE_BENEATH: u64 = 8;
@@ -53,6 +56,34 @@ pub fn open_without_links(root: &File, below: &Path) -> io::Result<File> {
     let fd = unsafe { libc::syscall(libc::SYS_openat2, from, name.as_ptr(), how.as_ptr(), size_of_val(&how)) };
     let fd = i32::try_from(fd).ok().filter(|fd| *fd >= 0).ok_or_else(io::Error::last_os_error)?;
     Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+/// [`open_without_links`] where the system has no `openat2`.
+#[cfg(not(target_os = "linux"))]
+pub fn open_without_links(root: &File, below: &Path) -> io::Result<File> {
+    open_one_by_one(root, below)
+}
+
+/// Opens one directory after the other, each in the one before it and none through a link.
+#[cfg(any(test, not(target_os = "linux")))]
+fn open_one_by_one(root: &File, below: &Path) -> io::Result<File> {
+    let mut folder = root.try_clone()?;
+    for one in below.components() {
+        let name = match one {
+            Component::Normal(name) => CString::new(name.as_bytes())?,
+            Component::CurDir => continue,
+            _ => return Err(ErrorKind::InvalidInput.into()),
+        };
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: the folder is open and the name ends with a NUL byte; both live for the whole call.
+        let fd = unsafe { libc::openat(folder.as_raw_fd(), name.as_ptr(), flags) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the call opened it, and nobody else has it.
+        folder = unsafe { File::from_raw_fd(fd) };
+    }
+    Ok(folder)
 }
 
 /// Makes this directory below `root`, and each above it, where it is not there and no link is on the way.
@@ -315,12 +346,20 @@ mod tests {
         fs::create_dir_all(at.join("one/two")).unwrap();
         std::os::unix::fs::symlink("one", at.join("link")).unwrap();
         let top = File::open(&at).unwrap();
-        let is_opened = |below: &str| open_without_links(&top, Path::new(below)).is_ok();
+        let is_opened = |below: &str| {
+            let opened = open_without_links(&top, Path::new(below));
+            let other = open_one_by_one(&top, Path::new(below));
+            let file = |one: &io::Result<File>| one.as_ref().ok().map(|one| one.metadata().unwrap().ino());
+            assert_eq!(file(&opened), file(&other), "{below}: {opened:?} and {other:?}");
+            opened.is_ok()
+        };
         let is_made = |below: &str| make_without_links(&top, Path::new(below)).is_ok();
         let said = [is_opened("one/two"), is_made("one/new/more"), is_opened("link/two"), is_made("link/other")];
+        let more = [is_opened(""), is_opened("./one"), is_opened("link"), is_opened("one/../.."), is_opened("none")];
         let (is_there, is_through) = (at.join("one/new/more").is_dir(), at.join("one/other").exists());
         fs::remove_dir_all(&at).unwrap();
         assert_eq!(said, [true, true, false, false]);
+        assert_eq!(more, [true, true, false, false, false]);
         assert!(is_there && !is_through);
     }
 }
