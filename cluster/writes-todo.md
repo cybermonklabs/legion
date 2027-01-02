@@ -13,3 +13,10 @@
 
 # The kit's `Programs`
 - Join #22696's final head alone, never bdf04354942a (#22493) or 52c0db549213. Then `python3 -I programs.py <clone>` edits dispatchops. Check that the head holds a81f3478b34d.
+
+# project-callers: the Codex tests (2 January 09:45)
+- `codex_child_shell_test` and `codex_guard_routing_test` (`//packages/daemon/cmd/legion`) both have the tag `requires-userns`. On a build pod the first says `bwrap: Failed to make / slave: Permission denied`; the second runs a command through Codex's shell and gets no output. My branch changes no Codex file. They are red in `d-8` for the machine, and will be in `d-9`.
+- Before the handover of `project-callers`: run `codex_guard_routing_test_shard_1..3` with `"$LEGION_REMOTE_TEST" --bazel ... --grade-docker` (without it the tool refuses the tag with exit 78), or cite CI at that head.
+
+# The side-by-side run of project-writes
+- BASE=add6ffa9a1cb7062b96f32bae714168e48bde5b7 (the kit's final head), HEAD_COMMIT=the head of INFRA-10582/project-writes-build. Send it when one of the two cluster places is free.
