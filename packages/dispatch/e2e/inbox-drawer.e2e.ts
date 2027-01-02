@@ -50,7 +50,7 @@ import { expectLoadSettled, watchTraffic } from "./traffic";
 import { asUser } from "./users";
 
 // SLOW(>=2s): an ask is made, and a page of its issue opens with the drawer's script refused.
-test("a drawer whose script does not come says so above the page, Dismiss takes the message away, and Peek asks again", async ({
+test("a drawer whose script does not come says so above the page, Dismiss takes the message away, and Peek shows it again", async ({
   page,
 }) => {
   const { issueKey } = await seedAsk("Which drawer comes?");
