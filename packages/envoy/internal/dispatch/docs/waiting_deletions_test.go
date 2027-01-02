@@ -9,10 +9,13 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/provider/websocket"
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func (s *statusFramePage) writeAndThin(deletions int) (text, deletion []byte) {
@@ -116,6 +119,31 @@ func TestAMessageWithTooManyRowsForItsDeletionsComesAgainOnceTheyLand(t *testing
 	if got != want || strings.Count(got, "y") != deletions || strings.Count(got, "z") != writers || strings.Contains(got, "x") || !strings.Contains(got, "Newer.") {
 		t.Fatalf("the stored document holds %d bytes and the room %d, or a part of an edit is missing", len(got), len(want))
 	}
+}
+
+func TestAPagesDeletionsKeepTheirLimitWhileAnotherProcessesRowIsRead(t *testing.T) {
+	t.Parallel()
+	const waits = 4
+	s, room, _, _, _, _ := openGuardedPageRoom(t, false)
+	live := s.srv.GetDoc(room)
+	appendUpdates(t, NewPgVersioned(storetest.SecondProcess(t, s.store)), room, unknownDeleteRanges(waits))
+	update, answered := unknownDeleteRanges(maxWaitingDeletions+1), make(chan error, 1)
+	testcleanup.Add(t, live.OnAfterTransaction(func(txn *crdt.Transaction) {
+		if _, row := txn.Origin.(*remoteUpdateOrigin); !row {
+			return
+		}
+		go func() {
+			answered <- s.onPeerUpdate(websocket.PeerUpdateInfo{Room: room, Doc: live, Origin: "page", Update: update}, func() error {
+				return crdt.ApplyUpdateV1(live, update, "page")
+			})
+		}()
+		testwait.Span(t, 200*time.Millisecond, "the span lets the page's message in where nothing holds it until the row is read")
+	}))
+	if _, err := s.catchUpRoom(t.Context(), s.store.Pool, room, live); err != nil {
+		t.Fatal(err)
+	}
+	_ = testwait.Receive(t, "the answer to the page's message", answered)
+	requireWaitingDeletions(t, live, waits)
 }
 
 func TestADocumentPastTheLimitOfWaitingDeletionsTakesWhatAddsNone(t *testing.T) {

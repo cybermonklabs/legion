@@ -50,7 +50,19 @@ func (instance *roomInstance) askForDeletions(live *crdt.Doc) {
 	}
 }
 
+func (instance *roomInstance) withinDeletionLimit(apply func() error) error {
+	if instance != nil {
+		instance.deletionLimit.RLock()
+		defer instance.deletionLimit.RUnlock()
+	}
+	return apply()
+}
+
 func (s *Service) applyPastDeletionLimit(live *crdt.Doc, update []byte, origin any) error {
+	if instance := s.instanceOf(live); instance != nil {
+		instance.deletionLimit.Lock()
+		defer instance.deletionLimit.Unlock()
+	}
 	live.SetMaxPendingDeleteRanges(0)
 	defer live.SetMaxPendingDeleteRanges(s.srv.MaxPendingDeleteRanges)
 	return crdt.ApplyUpdateV1(live, update, origin)

@@ -625,7 +625,7 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 			s.observeRoomDoc(info.Room, info.Doc)
 		}
 	}()
-	err := apply()
+	err := instance.withinDeletionLimit(apply)
 	panicked = false
 	stood = err == nil || errors.Is(err, crdt.ErrApplyCheckDrain)
 	applied = stood

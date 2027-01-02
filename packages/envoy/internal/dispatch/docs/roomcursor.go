@@ -42,6 +42,7 @@ type roomInstance struct {
 	placed  atomic.Bool
 
 	waitingRemovals *crdt.IDSet
+	deletionLimit   sync.RWMutex
 }
 
 type roomLoad struct {

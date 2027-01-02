@@ -27,7 +27,8 @@ const rowsBehindStatement = catchUpBounds + `,
 		where guards.version <= (select $2::bigint)
 	)
 	select bounds.low, bounds.high, wanted.version, wanted.update, guards.markers, bounds.generation,
-	       (select jsonb_agg(` + guardedMarkerSQL + `) from doc_guarded_ranges g where g.artifact_id = (select $1::uuid))
+	       case when lead(wanted.version) over (order by wanted.version) is null
+	            then (select jsonb_agg(` + guardedMarkerSQL + `) from doc_guarded_ranges g where g.artifact_id = (select $1::uuid)) end
 	from bounds
 	left join wanted on wanted.version <= bounds.high and ((select $2::bigint) = 0 or bounds.low <= (select $2::bigint))
 	left join guards on guards.version = wanted.version

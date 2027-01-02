@@ -66,7 +66,8 @@ const guardedCatchUpStatement = catchUpBounds + `
 	        where g.artifact_id = (select $1::uuid) and g.version <= stored.version
 	          and g.version > coalesce((select max(p.version) from doc_updates p where p.artifact_id = (select $1::uuid) and p.version < stored.version), 0)),
 	       bounds.generation,
-	       (select jsonb_agg(` + guardedMarkerSQL + `) from doc_guarded_ranges g where g.artifact_id = (select $1::uuid))` + catchUpRows + `
+	       case when lead(stored.version) over (order by stored.version) is null
+	            then (select jsonb_agg(` + guardedMarkerSQL + `) from doc_guarded_ranges g where g.artifact_id = (select $1::uuid)) end` + catchUpRows + `
 	order by stored.version`
 
 type storedRow struct {
