@@ -463,6 +463,22 @@ func TestTheDocumentsWithoutRowsAreReadByKind(t *testing.T) {
 	}
 }
 
+func planWith(t *testing.T, database *Store, statement string, arguments ...string) string {
+	t.Helper()
+	for index, argument := range arguments {
+		statement = strings.ReplaceAll(statement, "$"+strconv.Itoa(index+1), argument)
+	}
+	rows, err := database.Pool.Query(t.Context(), `explain (costs off) `+statement)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Join(plan, "\n")
+}
+
 func TestADocumentWithoutRowsIsFoundByTheKeyOfItsVersion(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -475,15 +491,7 @@ func TestADocumentWithoutRowsIsFoundByTheKeyOfItsVersion(t *testing.T) {
 		insert into artifact_versions (artifact_id, number, markdown, authors, search) select artifact_id, 1, 'The marlinspike.', '[]', 'marlinspik:1' from made`)
 	execFixture(t, ctx, database, "count the rows", `analyze document_search, artifact_versions`)
 	for _, first := range []bool{true, false} {
-		rows, err := database.Pool.Query(ctx, `explain (costs off) `+strings.NewReplacer("$1", strconv.FormatBool(first), "$2", "'{}'", "$3", strconv.Itoa(DocumentsWithoutWordRowsLimit)).Replace(documentsWithoutWordRowsQuery))
-		if err != nil {
-			t.Fatal(err)
-		}
-		plan, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			t.Fatal(err)
-		}
-		if text := strings.Join(plan, "\n"); !strings.Contains(text, "SubPlan") || strings.Contains(text, "Seq Scan on artifact_versions") || strings.Contains(text, "Join") {
+		if text := planWith(t, database, documentsWithoutWordRowsQuery, strconv.FormatBool(first), "'{}'", strconv.Itoa(DocumentsWithoutWordRowsLimit)); !strings.Contains(text, "SubPlan") || strings.Contains(text, "Seq Scan on artifact_versions") || strings.Contains(text, "Join") {
 			t.Errorf("the read of the documents without rows, first %t, does not look each version up by its key:\n%s", first, text)
 		}
 	}
@@ -524,15 +532,7 @@ func TestTheOldRowsAreFoundByTheirIndex(t *testing.T) {
 	execFixture(t, ctx, database, "other documents' rows", `insert into document_words (word, no, places)
 		select 'word' || w, -n, '1' from generate_series(1, 200) w cross join generate_series(1, 200) n`)
 	execFixture(t, ctx, database, "count the rows", `analyze document_words`)
-	rows, err := database.Pool.Query(ctx, `explain (costs off) `+strings.NewReplacer("$1", "'"+document+"'", "$2", "2", "$3", "1").Replace(deleteDocumentWordsQuery))
-	if err != nil {
-		t.Fatal(err)
-	}
-	plan, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if text := strings.Join(plan, "\n"); !strings.Contains(text, "document_words_word") || strings.Contains(text, "Seq Scan on document_words") {
+	if text := planWith(t, database, deleteDocumentWordsQuery, "'"+document+"'", "2", "1"); !strings.Contains(text, "document_words_word") || strings.Contains(text, "Seq Scan on document_words") {
 		t.Errorf("the delete of the old rows does not find them by document_words_word:\n%s", text)
 	}
 }
