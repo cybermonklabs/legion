@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -39,7 +40,7 @@ type agentUnread struct {
 func TestAnAgentFindsNoConversationWhoseAnswersItMayNotRead(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
-	f := testserver.SightFixtureOn(t, sightTourRig(tour), nil)
+	f := routedrives.SightFixtureOn(t, sightTourRig(tour), nil)
 	const outsidersAgent, membersAgent, addressedAgent = "session-that-asks-for-the-outsider", "session-that-asks-for-the-member", "session-that-a-hidden-one-asks"
 	type caller struct {
 		name    string
@@ -313,7 +314,7 @@ func TestAnAgentFindsNoConversationWhoseAnswersItMayNotRead(t *testing.T) {
 func TestAnAgentLearnsNothingOfWhatBecameOfItsMessageToAHiddenAgent(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
-	f := testserver.SightFixtureOn(t, sightTourRig(tour), nil)
+	f := routedrives.SightFixtureOn(t, sightTourRig(tour), nil)
 	const askingAgent, unknownAgent, title = "session-that-asks-for-the-outsider", "session-that-nobody-knows", "The hidden agent's title"
 	apitest.SeedExec(t, f.Rig.Database, "place the asking agent in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, askingAgent, apitest.SightSeen)
 	if _, err := access.TieSession(t.Context(), f.Rig.Database.Pool, askingAgent, apitest.SightOutsider, access.ProofHeld); err != nil {

@@ -98,7 +98,7 @@ func (w *filteredWorld) marksOf(t *testing.T, of filteredSearchOf, login string)
 		t.Fatalf("%s failed: %v", got.what, got.err)
 	}
 	var steps, counted []string
-	for _, step := range got.record.Steps {
+	for _, step := range got.stored.Steps {
 		if step.Name == searchkit.SearchStepFilteredPassForTest || step.Name == searchkit.SearchStepColdDroppedForTest {
 			steps = append(steps, step.Name+" "+step.Path+" "+step.Outcome)
 		}
@@ -110,7 +110,7 @@ func (w *filteredWorld) marksOf(t *testing.T, of filteredSearchOf, login string)
 	}
 	slices.Sort(counted)
 	return fmt.Sprintf("answer %q, record %q for %q, counters %v, steps %v",
-		got.answer.Degraded, core.Deref(got.record.Degraded), core.Deref(got.record.DegradedCause), counted, steps)
+		got.answer.Degraded, core.Deref(got.stored.Degraded), core.Deref(got.stored.DegradedCause), counted, steps)
 }
 
 type filteredMarks struct {
@@ -141,7 +141,7 @@ func (w *filteredWorld) marksOfEach(t *testing.T, login string) []filteredMarks 
 			}{{"in every project", filter}, {"in two projects named", named}} {
 				w.forgetSearches(t)
 				form := fmt.Sprintf("a %s search with %s %s", kind, filter.name, scope.name)
-				of := filteredSearchOf{kind: kind, filter: scope.filter}
+				of := filteredSearchOf{kind: kind, filter: scope.filter, stored: true}
 				first := true
 				mark := func() {
 					each = append(each, filteredMarks{form: form, first: first, of: of, marks: w.marksOf(t, of, login)})

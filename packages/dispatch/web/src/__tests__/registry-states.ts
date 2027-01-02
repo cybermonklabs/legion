@@ -1,9 +1,8 @@
 import { type Mock, spyOn } from "bun:test";
+import type { Agent, AgentStateRow } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import { http } from "msw";
-
 import { api, statesOfList } from "../api/client";
-import type { Agent, AgentStateRow } from "../api/types";
 import { agentStatesQuery, chunkNames } from "../features/refs/agent-registry";
 import { answerRequests } from "./network";
 
