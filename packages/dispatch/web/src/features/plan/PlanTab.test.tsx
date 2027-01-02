@@ -18,11 +18,12 @@ import { ApiError, api } from "../../api/client";
 import { issueQuery, issueStepsQuery } from "../../api/queries";
 import { theReaderIsScrolling } from "../../lib/readers-scroll";
 import { issueDetails } from "../issue-page/issue-read-fixtures";
-import { PLAN_WORDS, STATE_LINES } from "../issue-page/page-words";
+import { PLAN_WORDS } from "../issue-page/page-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stepRecord } from "../steps/step-record-fixture";
 import { PlanTab } from "./PlanTab";
 import type { PlanTreePage } from "./plan-tree";
+import { CHILD_PLANS_UNREADABLE } from "./words";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -1154,7 +1155,7 @@ test("a parent whose children's plans are refused keeps the tasks it knows, says
         { cursor: null, nodes: [childTask("c1", 0).node], tuples: [] },
       ],
     });
-    expect(await screen.findByText(STATE_LINES.child_plans_unreadable)).toBeDefined();
+    expect(await screen.findByText(CHILD_PLANS_UNREADABLE)).toBeDefined();
     expect(screen.queryByTestId("plan-no-tasks")).toBeNull();
     expect(screen.queryAllByTestId("plan-task").map((card) => card.dataset.planTask)).toEqual(
       own.map((block) => block.id)
@@ -1163,6 +1164,6 @@ test("a parent whose children's plans are refused keeps the tasks it knows, says
     await userEvent.setup().click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(cardKeys()).toEqual([...own.map((block) => block.id), "CORE-2/c1"]));
     expect(get.mock.calls.filter(([path]) => path === TREE_PATH)).toHaveLength(reads + 1);
-    expect(screen.queryByText(STATE_LINES.child_plans_unreadable)).toBeNull();
+    expect(screen.queryByText(CHILD_PLANS_UNREADABLE)).toBeNull();
   }
 });

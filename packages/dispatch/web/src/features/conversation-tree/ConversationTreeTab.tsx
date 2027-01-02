@@ -117,6 +117,7 @@ import { roomToScroll } from "./tree-room";
 import { useTreeRowFacts } from "./tree-row-facts";
 import { keepStanding } from "./tree-standing";
 import { treeThreadMarks } from "./tree-thread-read";
+import { useToldRow } from "./tree-told";
 import { type TreeTurn, useTurnLanding } from "./tree-turn";
 import { TREE_WORDS } from "./tree-words";
 import { crumbWords } from "./tree-zoom";
@@ -295,8 +296,7 @@ function ReadersTree({
     tree,
     zoom,
   });
-  const [told, setTold] = useState<string | null>(null);
-  if (told !== null && told !== selected) setTold(null);
+  const [told, tell] = useToldRow(selected);
   const [answering, setAnswering] = useState<string | null>(null);
   const [menuRow, setMenuRow] = useState<string | null>(null);
   const [copySaid, setCopySaid] = useState("");
@@ -547,8 +547,8 @@ function ReadersTree({
     if (theReaderCameBack()) return;
     const isPicked = opened.current && turnId !== openedOnTurn.current;
     if (isPicked || !(first.chose() || readerMoved.current)) showRow(turnRow);
-    if (turnNote) setTold(turnRow);
-  }, [first, showRow, turnId, turnNote, turnRow, visible]);
+    tell(turnNote ? turnRow : null);
+  }, [first, showRow, tell, turnId, turnNote, turnRow, visible]);
 
   const changesAnswer = useCallback(
     (row: TreeRow): boolean => {

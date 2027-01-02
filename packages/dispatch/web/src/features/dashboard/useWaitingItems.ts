@@ -229,7 +229,8 @@ export function useWaitingItems(
     asks !== undefined &&
     decisions !== undefined &&
     coverage !== undefined &&
-    replies !== undefined;
+    replies !== undefined &&
+    changes !== undefined;
   return useMemo(
     () => ({
       items: waitingItems({ asks, changes, coverage, decisions, issue, replies, viewer }),

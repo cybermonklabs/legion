@@ -17,6 +17,7 @@ import { issueCollaborators, plannerAgent } from "../../__tests__/search-fixture
 import { userOnFakeClock } from "../../__tests__/user";
 import { api } from "../../api/client";
 import { relativeTimeLabel } from "../../components/list/relative-time";
+import { loadDraftParties } from "../refs/draft-party-reader";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { leftOpenBy, stoppedWriteNote } from "../writes/keyed-write";
 import { SEND_KIND_WORDS } from "../writes/write-words";
@@ -64,6 +65,13 @@ const option = (target: string) =>
   panel()?.querySelector<HTMLElement>(`[data-thread-party="${target}"]`) ?? undefined;
 const linesSaid = () =>
   [...document.querySelectorAll('[data-thread-box="new"] p')].map((line) => line.textContent);
+
+async function linesOnceNamesRead(): Promise<(string | null)[]> {
+  await act(async () => {
+    await loadDraftParties();
+  });
+  return linesSaid();
+}
 
 function partiesOffered(): (string | null)[] {
   return inPanel()
@@ -459,7 +467,7 @@ describe("New thread to an agent", () => {
       await user.click(option(row.chosen) as HTMLElement);
       await user.click(messageField());
       await user.paste(NAMES_WORKER);
-      expect(linesSaid()).toEqual(row.said);
+      expect(await linesOnceNamesRead()).toEqual(row.said);
       await user.click(sendButton());
       expect(create.mock.calls.map((call) => call.slice(0, 2)) as unknown[]).toEqual([
         [KEY, { body: NAMES_WORKER, delivery: row.sent, mentions: [{ target: row.chosen }] }],
@@ -482,7 +490,7 @@ describe("New thread to an agent", () => {
       await user.click(option(PLANNER_SESSION) as HTMLElement);
       await user.click(messageField());
       await user.paste(NAMES_WORKER);
-      expect(linesSaid()).toEqual([]);
+      expect(await linesOnceNamesRead()).toEqual([]);
       await user.click(sendButton());
       expect(create.mock.calls.map(([, input]) => input.delivery)).toEqual(["steer"]);
     } finally {

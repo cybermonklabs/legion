@@ -2,7 +2,7 @@
  *  preference */
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import type { Preset } from "../web/src/features/issue-page/page-words";
-import { createAsk, createIssue, createIssueArtifact, createProject } from "./api";
+import { createAsk, createComment, createIssue, createIssueArtifact, createProject } from "./api";
 import { acrossABreakpoint, expectStillOnBody, nextFrames, openAt, scrollOffsets } from "./frames";
 import { holdRouteCode } from "./held-route-code";
 import {
@@ -51,6 +51,10 @@ The frame keeps the page's width.
 :::
 `,
     name: "verification.md",
+  });
+  await createComment(issue.key, {
+    body: "The frame holds this post's row.",
+    under: `dispatch://${issue.key}`,
   });
   const waiting = await createIssue({ project: "FRM", title: "A question for the reader" });
   await createAsk(waiting.key, { question: "Is the frame ready?" }, AGENT);

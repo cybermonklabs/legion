@@ -156,7 +156,7 @@ export default function DashboardTab({
               page={page}
               viewer={viewer.data?.login}
             />
-            {readableIssue === undefined ? null : (
+            {readableIssue === undefined || !loaded ? null : (
               <Tiles
                 asks={asks.data}
                 coverage={coverage.data}
@@ -166,7 +166,7 @@ export default function DashboardTab({
                 views={views}
               />
             )}
-            <Agents legion={legion} />
+            {loaded ? <Agents legion={legion} /> : null}
           </div>
         </PublishedReferenceNames>
       </NoTooltips>
