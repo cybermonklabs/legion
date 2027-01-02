@@ -4051,6 +4051,12 @@ Where one says that it starts with the recovery file, or that it waits, delete i
 A server tells its client port at `/varz`, which the metrics give as `nats_varz_port`.
 4322 there is a server that still runs the recovery file.
 
+Right after the opening, run the Job of `envoy-infra topology apply` once more, with the `--set` that it has on this hub.
+A store that was copied back can lack its consumers, and the Job makes each declared one that is missing.
+Without `catchup-old-mail`, the reader of `ENVOY_MAILBOXES`, a session can wait for its old mail without an end, though no mail is lost, and the read service logs an ERROR with the case `reader_silent`.
+The Job makes that reader only with `--set native` or `--set one`.
+It cannot run before the opening, since the closed servers refuse its login, and it must not run at the same time as a recovery.
+
 #### To give up after step 1 or 2
 
 Giving up starts the servers with the normal file.
