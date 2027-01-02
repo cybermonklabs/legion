@@ -170,7 +170,7 @@ var Change = routing.Declare(Operations, routing.Generated(routing.Operation[Cha
 	Answers: routing.AnswerForm{
 		Advice: displaymodel.WriteAdvice{},
 		Also: []routing.StatusBody{
-			{Status: http.StatusOK, Body: IssueStateAnswer{}},
+			{Status: http.StatusOK, Body: StatusChangeAnswer{}},
 			{Status: http.StatusOK, Body: IssueCheckInAnswer{}},
 			{Status: http.StatusOK, Body: IssueMilestoneAnswer{}},
 		},

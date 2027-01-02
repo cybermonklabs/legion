@@ -62,17 +62,17 @@ func (s *Server) withClosePart(ctx context.Context, key string, answer []byte, b
 	return slices.Concat(answer[:end], []byte(`,"`+closeMember+`":`), encoded, answer[end:]), nil
 }
 
-func (s *Server) statusChangeAnswer(ctx context.Context, answer core.StatusChangeAnswer, body any) IssueStateAnswer {
+func (s *Server) statusChangeAnswer(ctx context.Context, answer core.StatusChangeAnswer, body any) StatusChangeAnswer {
 	answer.Changed = s.projectStatusChange(ctx, answer.Issue.Key, &answer.Issue, answer.Changed)
-	return IssueStateAnswer{StatusChangeAnswer: answer, Close: s.closePart(ctx, answer.Issue.Key, body)}
+	return StatusChangeAnswer{StatusChangeAnswer: answer, Close: s.closePart(ctx, answer.Issue.Key, body)}
 }
 
-func (s *Server) issueStateChange(ctx context.Context, answer core.StatusChangeAnswer, body any) IssueChangeAnswer {
+func (s *Server) issueStateChange(ctx context.Context, answer core.StatusChangeAnswer, body any) IssuePatchAnswer {
 	key := answer.Issue.Key
 	others := slices.DeleteFunc(slices.Clone(s.projectStatusChange(ctx, key, &answer.Issue, answer.Changed)), func(entry core.StatusChangeEntry) bool {
 		return entry.Key == key
 	})
-	return IssueChangeAnswer{
+	return IssuePatchAnswer{
 		IssueChange: issuekit.IssueChange{IssuePatchAnswer: core.IssuePatchAnswer{Issue: answer.Issue}, Changed: &others},
 		Close:       s.closePart(ctx, key, body),
 	}
@@ -105,6 +105,6 @@ func (s *Server) writeIssueChange(w http.ResponseWriter, r *http.Request, change
 		changed := s.projectStatusChange(ctx, key, nil, *change.Changed)
 		change.Changed = &changed
 	}
-	answer := IssueChangeAnswer{IssueChange: change, Close: s.closePart(ctx, key, decodedBody(r))}
+	answer := IssuePatchAnswer{IssueChange: change, Close: s.closePart(ctx, key, decodedBody(r))}
 	routing.WriteJSON(w, http.StatusOK, displaymodel.WithAdvice(answer, advice))
 }

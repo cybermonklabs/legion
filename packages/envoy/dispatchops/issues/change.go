@@ -30,7 +30,7 @@ type ChangeInput struct {
 	Body PatchIssueV2Input
 }
 
-type ChangeAnswer struct{ Body IssueChangeAnswer }
+type ChangeAnswer struct{ Body IssuePatchAnswer }
 
 type PatchIssueV2Input struct {
 	core.UpdateIssueInput `dispatch:"private"`
@@ -226,15 +226,15 @@ func (MilestoneInput) TransformSchema(_ huma.Registry, schema *huma.Schema) *hum
 	return schema
 }
 
-// IssueChangeAnswer is the issue after a change of it, and how it closed where the change asked for that.
-type IssueChangeAnswer struct {
+// IssuePatchAnswer is the issue after a change of it, and how it closed where the change asked for that.
+type IssuePatchAnswer struct {
 	issuekit.IssueChange `dispatch:"private"`
 	Close                *IssueCloseState `json:"close,omitempty"`
 }
 
-// IssueStateAnswer is the issue and every issue that a change of its state moved, and how it closed where the
+// StatusChangeAnswer is the issue and every issue that a change of its state moved, and how it closed where the
 // change asked for that.
-type IssueStateAnswer struct {
+type StatusChangeAnswer struct {
 	core.StatusChangeAnswer `dispatch:"private"`
 	Close                   *IssueCloseState `json:"close,omitempty"`
 }

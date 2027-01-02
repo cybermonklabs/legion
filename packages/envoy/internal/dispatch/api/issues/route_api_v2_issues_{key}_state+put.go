@@ -47,7 +47,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "state", Kind: routing.KindState,
 		Body: routing.RequestBody{Kind: routing.BodyStateUnion, Arms: requestkit.IssueStateArms()},
 		Shape: core.RouteShape{
-			Status: http.StatusOK, Response: IssueStateAnswer{},
+			Status: http.StatusOK, Response: StatusChangeAnswer{},
 			Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}}},
 		},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,

@@ -94,7 +94,7 @@ func (s *Server) repeatedIssueChange(ctx context.Context, key string, stored []b
 	return s.withClosePart(seen, key, stored, body)
 }
 
-type statusChangeOutput struct{ Body IssueStateAnswer }
+type statusChangeOutput struct{ Body StatusChangeAnswer }
 
 type admissionOutput struct{ Body core.RecipientJSON }
 
