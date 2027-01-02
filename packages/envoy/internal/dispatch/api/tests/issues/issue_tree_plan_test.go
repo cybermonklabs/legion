@@ -455,7 +455,7 @@ func TestThePlanNamesTheServedDocumentWhoseIndexIsBehind(t *testing.T) {
 	apitest.CreateTestProject(t, handler, "TPLS")
 	const requirement = ":::requirement{#r1}\nThe log keeps every photo.\n:::\n"
 	served := apitest.CreateSpecIssue(t, handler, "TPLS", requirement)
-	issue := apitest.CreateAtCutIssue(t, handler, "TPLS", "Plan that serves another issue", nil)
+	issue := apitest.CreateAtCutIssue(t, handler, "TPLS", "Plan that serves the issue above it", map[string]any{"parent": served.Key})
 	testserver.CreateIssueDocument(t, handler, issue, "plan.md", ":::plan_task{#t1 serves=\"dispatch://"+served.Key+"/spec#b-r1\"}\nKeep the photos.\n:::\n")
 	path := "/api/v2/issues/" + issue + "/tree?view=plan"
 	if answer, _ := issuestest.ReadAsAlice[displaymodel.IssueTreeRead](t, handler, path); answer.IndexOwed != nil {

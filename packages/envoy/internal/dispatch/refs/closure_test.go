@@ -491,8 +491,8 @@ func TestTheInStatementReadsEachRangeOfBlockNodeIDsThroughItsIndex(t *testing.T)
 
 var (
 	blockRangeIndexes = map[string]string{TextLinksCopy: "text_links_to"}
-	rangeLow          = regexp.MustCompile(`\bto_id\)?(?:::text)? >= g(?:_\d+)?\.low\b`)
-	rangeHigh         = regexp.MustCompile(`\bto_id\)?(?:::text)? < g(?:_\d+)?\.high\b`)
+	rangeLow          = regexp.MustCompile(`\bto_id\)?(?:::text)? >= (?:g(?:_\d+)?\.low\b|"\*SELECT\* \d+"\.)`)
+	rangeHigh         = regexp.MustCompile(`\bto_id\)?(?:::text)? < (?:g(?:_\d+)?\.high\b|"\*SELECT\* \d+"\.)`)
 )
 
 func (s recordedStatement) head() string {
@@ -1022,6 +1022,7 @@ func TestTheReferencesReadListsTheIssueOfARetiredDocumentOnce(t *testing.T) {
 	insertReference(t, tx, "comment", comment, "artifact", decisionsKey)
 	insertReference(t, tx, "artifact", decisions, "issue", "CORE-1")
 	insertReference(t, tx, "artifact", notes, "issue", "CORE-1")
+	stateTheLinks(t, tx)
 
 	references, err := Closure(ctx, tx, model.ServerReader, "CORE-1", text.Origins{})
 	if err != nil {
