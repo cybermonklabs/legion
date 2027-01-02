@@ -22,18 +22,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-type parentApprovalFixture struct {
-	Rig    *BrokerTokenRig
-	caller *BrokerCaller
-	Parent model.Issue
+// ParentApprovalFixture is a parent whose spec and Verification document a person approved, with its architect.
+type ParentApprovalFixture struct {
+	Rig                *BrokerTokenRig
+	caller             *BrokerCaller
+	Parent             model.Issue
+	ParentVerification string
 }
 
-func NewParentApprovalFixture(t *testing.T) parentApprovalFixture {
+func NewParentApprovalFixture(t *testing.T) *ParentApprovalFixture {
 	t.Helper()
 	return NewParentApprovalFixtureOn(t, TestServerOptions{})
 }
 
-func NewParentApprovalFixtureOn(t *testing.T, options TestServerOptions) parentApprovalFixture {
+func NewParentApprovalFixtureOn(t *testing.T, options TestServerOptions) *ParentApprovalFixture {
 	t.Helper()
 	options.DocumentClock = clocktest.Held()
 	rig := NewBrokerTokenRigOn(t, options)
@@ -50,9 +52,10 @@ func NewParentApprovalFixtureOn(t *testing.T, options TestServerOptions) parentA
 		"project": apitest.BrokerTestProject, "title": "Serve archive entries",
 		"spec": ":::requirement{#read-entry}\nRead every archive entry.\n:::\n",
 	})
-	f := parentApprovalFixture{Rig: rig, caller: caller, Parent: parent}
+	f := &ParentApprovalFixture{Rig: rig, caller: caller, Parent: parent}
 	verification := f.Verification(t, parent.Key, f.Check("carried", apitest.ParentApprovalReadCheck))
-	for _, artifactID := range []string{parent.PrimaryArtifactID, verification.Artifact.ID} {
+	f.ParentVerification = verification.Artifact.ID
+	for _, artifactID := range []string{parent.PrimaryArtifactID, f.ParentVerification} {
 		review := apitest.ReviewDocument(t, rig.Handler, artifactID, "alice", "approved", "")
 		if review.Version != 1 || review.State != "approved" || review.Kind != "person" || review.Actor.Kind != "user" || review.Actor.ID != "alice" {
 			t.Fatalf("parent fixture review = %+v, want Alice's approval of %s v1", review, artifactID)
@@ -62,7 +65,7 @@ func NewParentApprovalFixtureOn(t *testing.T, options TestServerOptions) parentA
 	return f
 }
 
-func (f parentApprovalFixture) PublishArchitect(t *testing.T, issue, session string) {
+func (f *ParentApprovalFixture) PublishArchitect(t *testing.T, issue, session string) {
 	t.Helper()
 	holders := ParentApprovalArchitectHolder(issue, session)
 	bind := f.Rig.Serve(f.caller.Presenting(t, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-session-set", apitest.ParentApprovalDaemonToken,
@@ -70,7 +73,7 @@ func (f parentApprovalFixture) PublishArchitect(t *testing.T, issue, session str
 	apitest.RequireTaken(t, "bind the architect of "+issue+" with the daemon's credential", bind, http.StatusOK)
 }
 
-func (f parentApprovalFixture) SelectPlan(t *testing.T, issue, artifactID, task string) {
+func (f *ParentApprovalFixture) SelectPlan(t *testing.T, issue, artifactID, task string) {
 	t.Helper()
 	selected := f.Rig.Serve(f.caller.Presenting(t, http.MethodPut, "/api/v2/issues/"+issue+"/plans/"+uuid.NewString(), apitest.ParentApprovalDaemonToken,
 		map[string]any{
@@ -84,7 +87,7 @@ func ParentApprovalArchitectHolder(issue, session string) []legionkit.IssueRoleH
 	return []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: session, Claim: ClaimTokenOf(issue, "architect"), WorksStep: true}}
 }
 
-func (f parentApprovalFixture) Child(t *testing.T, serves string) model.Issue {
+func (f *ParentApprovalFixture) Child(t *testing.T, serves string) model.Issue {
 	t.Helper()
 	spec := fmt.Sprintf(":::requirement{#read-title}\nRead the title of an archive entry. [Parent requirement](%s)\n:::\n", serves)
 	return apitest.AsOfIssue(t, f.Rig.Handler, map[string]any{
@@ -93,7 +96,7 @@ func (f parentApprovalFixture) Child(t *testing.T, serves string) model.Issue {
 	})
 }
 
-func (f parentApprovalFixture) ChildWithParentApprovals(t *testing.T) (model.Issue, apitest.UploadedArtifact) {
+func (f *ParentApprovalFixture) ChildWithParentApprovals(t *testing.T) (model.Issue, apitest.UploadedArtifact) {
 	t.Helper()
 	child := f.Child(t, f.ParentRequirementRef())
 	f.Verification(t, child.Key, f.Check("carried", "The read returns a response."))
@@ -107,29 +110,29 @@ func (f parentApprovalFixture) ChildWithParentApprovals(t *testing.T) (model.Iss
 	return child, verification
 }
 
-func (f parentApprovalFixture) ParentRequirementRef() string {
+func (f *ParentApprovalFixture) ParentRequirementRef() string {
 	return "dispatch://" + f.Parent.Key + "/spec#b-read-entry"
 }
 
-func (f parentApprovalFixture) ParentCheckRef() string {
+func (f *ParentApprovalFixture) ParentCheckRef() string {
 	return "dispatch://" + f.Parent.Key + "/artifact/verification-md#b-carried"
 }
 
-func (f parentApprovalFixture) Check(id, text string) string {
+func (f *ParentApprovalFixture) Check(id, text string) string {
 	return fmt.Sprintf(":::check{#%s serves=\"%s\" surface=\"api\" run=\"Read the archive entry.\"}\n%s\n:::\n", id, f.ParentRequirementRef(), text)
 }
 
-func (f parentApprovalFixture) Verification(t *testing.T, issue, text string) apitest.UploadedArtifact {
+func (f *ParentApprovalFixture) Verification(t *testing.T, issue, text string) apitest.UploadedArtifact {
 	t.Helper()
 	return apitest.UploadDocument(t, f.Rig.Handler, "/api/v1/issues/"+issue, "verification.md", text)
 }
 
-func (f parentApprovalFixture) Approve(t *testing.T, issue, token string, input map[string]any) *httptest.ResponseRecorder {
+func (f *ParentApprovalFixture) Approve(t *testing.T, issue, token string, input map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	return f.Rig.Serve(f.caller.Presenting(t, http.MethodPost, "/api/v2/issues/"+issue+"/parent-approvals", token, input))
 }
 
-func (f parentApprovalFixture) RequireReview(t *testing.T, artifactID string, version int) {
+func (f *ParentApprovalFixture) RequireReview(t *testing.T, artifactID string, version int) {
 	t.Helper()
 	listed := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/reviews", nil, "alice")
 	apitest.RequireTaken(t, "list the reviews of "+artifactID, listed, http.StatusOK)
@@ -152,7 +155,7 @@ func (f parentApprovalFixture) RequireReview(t *testing.T, artifactID string, ve
 	}
 }
 
-func (f parentApprovalFixture) RequireReviewHistory(t *testing.T, child string, wantVersions map[string]int) {
+func (f *ParentApprovalFixture) RequireReviewHistory(t *testing.T, child string, wantVersions map[string]int) {
 	t.Helper()
 	read := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v2/me/reviews?root="+child+"&through_token=true", nil, "alice")
 	apitest.RequireTaken(t, "read Alice's delegated reviews on the child", read, http.StatusOK)
@@ -174,7 +177,7 @@ func (f parentApprovalFixture) RequireReviewHistory(t *testing.T, child string, 
 	}
 }
 
-func (f parentApprovalFixture) RequireNoAsk(t *testing.T, child string) {
+func (f *ParentApprovalFixture) RequireNoAsk(t *testing.T, child string) {
 	t.Helper()
 	path := "/api/v1/issues/" + child + "/asks?state=open"
 	read := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, path, nil, "alice")

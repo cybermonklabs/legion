@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/sjawhar/envoy/dispatchops/approvals"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -328,7 +329,7 @@ var RoutePostV1ArtifactsIdApprovalRequests = core.DeclareRoute(core.RouteDecl{
 	WriteClass: routing.ScopeProject,
 	ID:         &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	Shape: core.RouteShape{
-		Status: http.StatusCreated, Response: approvalRequestResponse{}, Request: ApprovalRequestInput{}, OptionalRequest: true,
+		Status: http.StatusCreated, Response: approvalRequestResponse{}, Request: approvals.ApprovalRequestInput{}, OptionalRequest: true,
 		Also:     []routing.StatusBody{{Status: http.StatusOK, Body: approvalRequestResponse{}}},
 		Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: core.SpecFormError{}}},
 	},

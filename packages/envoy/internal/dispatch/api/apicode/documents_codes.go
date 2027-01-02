@@ -130,7 +130,7 @@ var (
 
 var (
 	NotSpecDocument        = both("NOT_SPEC_DOCUMENT", http.StatusConflict, "include_verification asks for the issue's spec and its Verification document together, and this document is not the issue's spec.")
-	NoVerificationDocument = both("NO_VERIFICATION_DOCUMENT", http.StatusConflict, "The issue has no Verification document to approve beside its spec. Write verification.md first, or request approval of the spec alone.")
+	NoVerificationDocument = both("NO_VERIFICATION_DOCUMENT", http.StatusConflict, "The issue has no Verification document to approve. Write verification.md first, or name the spec alone.")
 	NoVersion              = both("NO_VERSION", http.StatusConflict, "The document has no settled version yet to review, approve or read.")
 )
 
@@ -157,7 +157,7 @@ var (
 )
 
 var (
-	ReviewVersionMoved = both("REVIEW_VERSION_MOVED", http.StatusConflict, "The review would record another version of the document than the one the caller read. Read that version and review it.")
+	ReviewVersionMoved = both("REVIEW_VERSION_MOVED", http.StatusConflict, "The document has another version than the one the request reviews or approves. Read that version and review it.")
 )
 
 var SpecForm = both("SPEC_FORM", http.StatusConflict, "The document of an approval request or an approval breaks the form of The Spec; the answer lists the findings.")

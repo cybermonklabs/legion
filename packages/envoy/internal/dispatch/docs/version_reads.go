@@ -28,6 +28,19 @@ func ReadStoredVersion(stored versions.Stored) (*pmdoc.Node, error) {
 	return tree, nil
 }
 
+// ReadStoredVersionWithBlockIDs is ReadStoredVersion that takes from mint the id of each block that the stored text
+// gives none, or gives the id of a block before it.
+func ReadStoredVersionWithBlockIDs(stored versions.Stored, mint func() string) (*pmdoc.Node, error) {
+	if err := stored.Admit(); err != nil {
+		return nil, StoredVersionError(err)
+	}
+	tree, err := pmdoc.ParseRenderingWithBlockIDs(stored.Text, mint)
+	if err != nil {
+		return nil, StoredVersionError(err)
+	}
+	return tree, nil
+}
+
 // StoredVersionError is why a stored version does not read back. Where a newer build wrote the version, that is
 // ErrDocNewerContent.
 func StoredVersionError(err error) error {

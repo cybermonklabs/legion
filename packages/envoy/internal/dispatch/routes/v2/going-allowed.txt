@@ -390,7 +390,6 @@ POST /api/v1/signins/{id}/revoke
 POST /api/v2/agents/{session_id}/artifacts
 POST /api/v2/agents/{session_id}/comments
 POST /api/v2/agents/{session_id}/messages
-POST /api/v2/artifacts/{id}/approval-requests
 POST /api/v2/artifacts/{id}/asks
 POST /api/v2/artifacts/{id}/comments
 POST /api/v2/artifacts/{id}/restores

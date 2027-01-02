@@ -22,6 +22,7 @@ depends_on:
   dispatch-versions: build
   envoy-listener: build
 paths:
+  - packages/envoy/dispatchops/approvals
   - packages/envoy/internal/dispatch/texttrees
   - packages/envoy/internal/dispatch/texttreefill
   - packages/envoy/internal/dispatch/specform

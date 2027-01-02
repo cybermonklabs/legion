@@ -60,8 +60,12 @@ func TestATokenNamingAPrivateProjectWritesOnlyWhatItsPersonReads(t *testing.T) {
 	unlisted := holding("the unlisted person's token naming the private project", rig.NamingTokenOf(apitest.UnlistedPerson))
 	listed := holding("the listed person's token naming the private project", rig.NamingTokenOf(apitest.ListedPerson))
 	owner := holding("the owner's token naming the private project", apitest.NamingToken)
+	inBrowser := apitest.DocumentCaller{Name: "the unlisted person in a browser", Present: func(r *http.Request) { r.Header.Set("X-Dispatch-User", apitest.UnlistedPerson) }}
 	const note = `{"body":"A note on the handbook."}`
 	comments := func(document string) string { return "/api/v1/artifacts/" + document + "/comments" }
+	const misshapen = `{"summary":7,"version":"one","spec_version":"one"}`
+	request := func(document string) string { return "/api/v2/artifacts/" + document + "/approval-requests" }
+	planReview := func(document string) string { return "/api/v2/artifacts/" + document + "/plan-reviews" }
 	read := func(document string) string { return "/api/v1/artifacts/" + document }
 	for _, row := range []struct {
 		name                 string
@@ -76,6 +80,16 @@ func TestATokenNamingAPrivateProjectWritesOnlyWhatItsPersonReads(t *testing.T) {
 		{"reads the public project's document", unlisted, http.MethodGet, read(rig.Public.Document), "", http.StatusOK, ""},
 		{"reads the private project's document as a missing one", unlisted, http.MethodGet, read(rig.Private.Document), "",
 			http.StatusNotFound, read(apitest.MissingDocument)},
+		{"sends the private project's document a misshapen approval request as a missing one", unlisted, http.MethodPost,
+			request(rig.Private.Document), misshapen, http.StatusForbidden, request(apitest.MissingDocument)},
+		{"sends the private project's document a misshapen approval request as a missing one", inBrowser, http.MethodPost,
+			request(rig.Private.Document), misshapen, http.StatusNotFound, request(apitest.MissingDocument)},
+		{"sends the private project's document a misshapen plan review as a missing one", unlisted, http.MethodPost,
+			planReview(rig.Private.Document), misshapen, http.StatusForbidden, planReview(apitest.MissingDocument)},
+		{"sends the private project's document a misshapen plan review as a missing one", inBrowser, http.MethodPost,
+			planReview(rig.Private.Document), misshapen, http.StatusNotFound, planReview(apitest.MissingDocument)},
+		{"sends the private project's issue a misshapen parent's approval", unlisted, http.MethodPost,
+			"/api/v2/issues/" + rig.Private.Issue + "/parent-approvals", misshapen, http.StatusForbidden, ""},
 		{"writes the private project's document", listed, http.MethodPost, comments(rig.Private.Document), note, http.StatusCreated, ""},
 		{"writes the private project's document", owner, http.MethodPost, comments(rig.Private.Document), note, http.StatusCreated, ""},
 	} {

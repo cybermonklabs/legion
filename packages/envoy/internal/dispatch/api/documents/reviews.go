@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchops/approvals"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -219,12 +220,6 @@ func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 	routing.WriteJSON(w, http.StatusCreated, *review)
 }
 
-type ApprovalRequestInput struct {
-	Actor               *model.Actor `json:"actor"`
-	Summary             *string      `json:"summary" description:"The summary, at most 1,000 UTF-16 code units. Put supporting facts in the issue or in a document it links to."`
-	IncludeVerification bool         `json:"include_verification"`
-}
-
 type approvalRequestResponse struct {
 	Ask            *displaymodel.ShapedAsk               `json:"ask"`
 	ArtifactID     string                                `json:"artifact_id"`
@@ -237,31 +232,9 @@ type approvalRequestResponse struct {
 }
 
 func (s *Server) requestArtifactApproval(w http.ResponseWriter, r *http.Request) {
-	var input ApprovalRequestInput
+	var input approvals.ApprovalRequestInput
 	if !s.DecodeOptionalJSON(w, r, &input) {
 		return
-	}
-	if status, answer, ok := s.RequestApproval(w, r, input, nil, nil); ok {
-		routing.WriteJSON(w, status, answer)
-	}
-}
-
-// RequestApproval asks a person to approve the document that r names. document is its row where the
-// caller has read it already, or nil.
-func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input ApprovalRequestInput, document *model.Artifact, readBack asking.ReadBack) (
-	status int, answer approvalRequestResponse, answered bool,
-) {
-	if !core.DecodedWriteSchema(r) {
-		type reply struct {
-			status   int
-			answer   approvalRequestResponse
-			answered bool
-		}
-		made := core.UnderDecodedWriteSchema(s.Server, w, r, func(w http.ResponseWriter, r *http.Request) reply {
-			status, answer, answered := s.RequestApproval(w, r, input, document, readBack)
-			return reply{status, answer, answered}
-		})
-		return made.status, made.answer, made.answered
 	}
 	summary, err := ApprovalSummaryOf(input.Summary)
 	if err != nil {
@@ -277,23 +250,55 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if document == nil {
-		loaded, err := core.LoadArtifactRowByID(r.Context(), pool, r.PathValue("id"))
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		document = &loaded
+	document, err := core.LoadArtifactRowByID(r.Context(), pool, r.PathValue("id"))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
-	coverage := s.approvalCoverage(r.Context(), pool, actor, *document)
+	requested, err := s.requestApproval(r.Context(), approvalRequest{
+		document: document, actor: actor, summary: summary, withVerification: input.IncludeVerification, trees: texttrees.Wanted(r),
+	})
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	routing.WriteJSON(w, requested.status, requested.answer)
+}
+
+type approvalRequest struct {
+	document         model.Artifact
+	actor            model.Actor
+	summary          string
+	withVerification bool
+	trees            bool
+	readBack         asking.ReadBack
+}
+
+type requestedApproval struct {
+	status int
+	answer approvalRequestResponse
+}
+
+func (s *Server) requestApproval(ctx context.Context, request approvalRequest) (requestedApproval, error) {
+	return core.UnderRequestSchema(ctx, s.Server, func(ctx context.Context) (requestedApproval, error) {
+		return s.requestApprovalOnce(ctx, request)
+	})
+}
+
+func (s *Server) requestApprovalOnce(ctx context.Context, request approvalRequest) (requestedApproval, error) {
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return requestedApproval{}, err
+	}
+	coverage := s.approvalCoverage(ctx, pool, request.actor, request.document)
 
 	var held requestedDocuments
 	var waitingOnPerson string
 	var formSummary *core.SpecFormSummary
-	requesting, err := conversationkit.Of(s.Server).AskUses().RequestApproval(r.Context(), asking.ApprovalRequest{
-		Summary: summary,
+	requesting, err := conversationkit.Of(s.Server).AskUses().RequestApproval(ctx, asking.ApprovalRequest{
+		Summary: request.summary,
 		Hold: func(ctx context.Context, tx pgx.Tx) (_ asking.Requested, err error) {
-			held, err = s.holdRequestedDocuments(ctx, tx, r, input.IncludeVerification, summary)
+			held, err = s.holdRequestedDocuments(ctx, tx, request)
 			return held.Requested, err
 		},
 		Judge: func(ctx context.Context, tx pgx.Tx, open *asks.Ask, documents []model.AskApprovalDocument) (string, error) {
@@ -330,29 +335,28 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 			}
 			return taskApprovalRequestChanged(ctx, tx, previous, current)
 		},
-	}, actor, readBack)
+	}, request.actor, request.readBack)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return requestedApproval{}, err
 	}
-	trees, artifact := texttrees.Wanted(r), held.artifact
-	answer = approvalRequestResponse{ArtifactID: artifact.ID, Version: held.Documents[0].Version,
+	artifact := held.artifact
+	answer := approvalRequestResponse{ArtifactID: artifact.ID, Version: held.Documents[0].Version,
 		Coverage: coverage.gaps, CoverageUnread: coverage.unread, IndexOwed: coverage.indexOwed, SpecForm: formSummary}
 	if requesting.Ask == nil {
-		answer.Approval = newArtifactApprovalRead(*artifact.Approval, trees)
-		return http.StatusOK, answer, true
+		answer.Approval = newArtifactApprovalRead(*artifact.Approval, request.trees)
+		return requestedApproval{http.StatusOK, answer}, nil
 	}
 	ask := *requesting.Ask
 	ask.WaitingOnPerson = waitingOnPerson
-	s.PublishAt(r.Context(), requesting.CommittedAt, requesting.Events...)
-	graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), ask.ID, ask.Question)
-	status = http.StatusOK
+	s.PublishAt(ctx, requesting.CommittedAt, requesting.Events...)
+	graphkit.Of(s.Server).StoreDisplayTrees(ctx, ask.ID, ask.Question)
+	status := http.StatusOK
 	if slices.ContainsFunc(requesting.Events, func(event model.Event) bool { return event.Type != "ask.follower_added" }) {
 		status = http.StatusCreated
 	}
-	read := texttrees.NewShapedAsk(ask.Wire(), trees)
-	answer.Ask, answer.Approval = &read, newArtifactApprovalRead(approvalAfterRequest(*artifact.Approval, ask), trees)
-	return status, answer, true
+	read := texttrees.NewShapedAsk(ask.Wire(), request.trees)
+	answer.Ask, answer.Approval = &read, newArtifactApprovalRead(approvalAfterRequest(*artifact.Approval, ask), request.trees)
+	return requestedApproval{status, answer}, nil
 }
 
 func refuseUnreadApprover(ctx context.Context, tx pgx.Tx, held requestedDocuments, open *asks.Ask, person string) error {
@@ -387,11 +391,9 @@ type requestedDocuments struct {
 	taskSlots bool
 }
 
-func (s *Server) holdRequestedDocuments(
-	ctx context.Context, tx pgx.Tx, r *http.Request, withVerification bool, summary string,
-) (requestedDocuments, error) {
+func (s *Server) holdRequestedDocuments(ctx context.Context, tx pgx.Tx, request approvalRequest) (requestedDocuments, error) {
 	refused := func(err error) (requestedDocuments, error) { return requestedDocuments{}, err }
-	artifact, err := documentkit.Of(s.Server).LoadArtifactRowForRequest(ctx, tx, r)
+	artifact, err := documentkit.LoadLiveArtifactRowByID(ctx, tx, request.document.ID)
 	if err != nil {
 		return refused(err)
 	}
@@ -403,11 +405,11 @@ func (s *Server) holdRequestedDocuments(
 	if err != nil {
 		return refused(err)
 	}
-	documents, err := s.ApprovalRequestDocuments(ctx, tx, artifact, withVerification)
+	documents, err := s.ApprovalRequestDocuments(ctx, tx, artifact, request.withVerification)
 	if err != nil {
 		return refused(err)
 	}
-	if err := RefuseLongSummary(documents, summary); err != nil {
+	if err := RefuseLongSummary(documents, request.summary); err != nil {
 		return refused(err)
 	}
 	requested := requestedDocuments{artifact: artifact, Requested: asking.Requested{
@@ -543,28 +545,28 @@ func (s *Server) verificationDocumentFor(ctx context.Context, q core.Queryer, is
 	}, nil
 }
 
-type CreatePlanReviewInput struct {
-	Actor   *model.Actor `json:"actor"`
-	Version int          `json:"version" required:"true"`
-}
-
 func (s *Server) createArtifactPlanReview(w http.ResponseWriter, r *http.Request) {
-	var input CreatePlanReviewInput
+	var input approvals.CreatePlanReviewInput
 	if err := core.DecodeJSON(r, &input); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.recordPlanReview(w, r, input)
-}
-
-func (s *Server) recordPlanReview(w http.ResponseWriter, r *http.Request, input CreatePlanReviewInput) {
 	actor, ok := s.RequireActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
+	review, err := s.recordPlanReview(r.Context(), r.PathValue("id"), actor, input.Version)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	routing.WriteJSON(w, http.StatusCreated, review)
+}
+
+func (s *Server) recordPlanReview(ctx context.Context, id string, actor model.Actor, version int) (model.ArtifactReview, error) {
 	var artifact model.Artifact
-	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
-		if artifact, err = documentkit.Of(s.Server).LoadArtifactRowForRequest(ctx, tx, r); err != nil {
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		if artifact, err = documentkit.LoadLiveArtifactRowByID(ctx, tx, id); err != nil {
 			return err
 		}
 		if err := PlanReviewDocumentRefusal(artifact); err != nil {
@@ -573,33 +575,29 @@ func (s *Server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 		return s.RequireOpenOwner(ctx, tx, core.OwnerForArtifact(artifact))
 	})
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.ArtifactReview{}, err
 	}
-	defer tx.Rollback(r.Context())
-	_, ledger := s.Deps.Docs.Join(r.Context(), tx)
+	defer tx.Rollback(ctx)
+	_, ledger := s.Deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
-	if err := PlanReviewVersionRefusal(r.Context(), tx, artifact.ID, input.Version); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	if err := PlanReviewVersionRefusal(ctx, tx, artifact.ID, version); err != nil {
+		return model.ArtifactReview{}, err
 	}
 	var review model.ArtifactReview
 	reviewEvent := new(model.Event)
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		return ledger.QueueReview(b, s.Deps.Events, artifact, input.Version, "approved", docs.ReviewKindPlanReview,
+		return ledger.QueueReview(b, s.Deps.Events, artifact, version, "approved", docs.ReviewKindPlanReview,
 			actor, nil, nil, func(written model.ArtifactReview, event model.Event) {
 				review, *reviewEvent = written, event
 			})
 	}); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.ArtifactReview{}, err
 	}
-	if err := ledger.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	if err := ledger.Commit(ctx); err != nil {
+		return model.ArtifactReview{}, err
 	}
-	s.PublishAt(r.Context(), ledger.CommittedAt(), *reviewEvent)
-	routing.WriteJSON(w, http.StatusCreated, review)
+	s.PublishAt(ctx, ledger.CommittedAt(), *reviewEvent)
+	return review, nil
 }
 
 func PlanReviewDocumentRefusal(artifact model.Artifact) error {

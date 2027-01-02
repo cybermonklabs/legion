@@ -283,6 +283,11 @@ type IDRoute struct {
 	Opaque          bool
 }
 
+// DocumentIDs is the rule of an {id} that names a document at /api/v2.
+func DocumentIDs() *IDRoute {
+	return &IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound}
+}
+
 // ScopeRule is the rule that admits a credential lacking the scopes of a route's caller kind: none
 // (NoScopeRule), where the scopes alone decide, or the rule of a project's registered Legion
 // controller (ControllerRule, controller_rule.go).

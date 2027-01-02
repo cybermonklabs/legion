@@ -63,10 +63,10 @@ func TestAVersionNumberInABodyAboveTheColumnsRangeIsRefusedNotAFault(t *testing.
 
 	t.Run("the plan review under /api/v2", func(t *testing.T) {
 		path := "/api/v2/artifacts/" + plan.Artifact.ID + "/plan-reviews"
-		for _, version := range []int64{pastTheColumn, math.MaxInt32} {
+		for _, version := range []any{pastTheColumn, math.MaxInt32, nil} {
 			refused := apitest.SessionRequest(t, handler, http.MethodPost, path, map[string]any{"actor": apitest.SessionActor(), "version": version})
 			if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "INVALID_REVIEW" {
-				t.Errorf("POST %s version %d: status=%d body=%s, want 400 INVALID_REVIEW", path, version, refused.Code, refused.Body.String())
+				t.Errorf("POST %s version %v: status=%d body=%s, want 400 INVALID_REVIEW", path, version, refused.Code, refused.Body.String())
 			}
 		}
 	})

@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -387,7 +388,7 @@ func (c *issueKeyTourCall) next(t *testing.T, deps core.Deps) (*api.ServerForTes
 	})
 	pid := issueKeyBackendPID(t, c.pool)
 	mux := http.NewServeMux()
-	c.served = api.RegisterForTest(mux, c.parent.Context(), deps)
+	c.served = app.MountForTest(mux, c.parent.Context(), deps)
 	c.handler = mux
 	testcleanup.Add(c.parent, func() { testserver.WaitBackgroundOf(c.parent, c.served) })
 	return c.served, c.handler, pid

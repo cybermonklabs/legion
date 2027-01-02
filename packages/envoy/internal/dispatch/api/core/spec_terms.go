@@ -76,7 +76,7 @@ func (a approvedSpec) systemNames(skip map[string]bool) []string {
 func (a approvedSpec) refusingDefinitions(skip map[string]bool) []specFormUnread {
 	var refusing []specFormUnread
 	for _, each := range a.unread {
-		if !skip[each.ArtifactID] && !each.orders {
+		if !skip[each.ArtifactID] && !each.Orders {
 			refusing = append(refusing, each)
 		}
 	}
@@ -270,7 +270,7 @@ func unreadApproved(document approvedSpecDocument, version int, err error, older
 	}
 	return specFormUnread{
 		Document: document.name, ArtifactID: document.id, Issue: document.issue, Version: version,
-		Line: line, cause: cause, orders: older,
+		Line: line, Cause: cause, Orders: older,
 	}
 }
 

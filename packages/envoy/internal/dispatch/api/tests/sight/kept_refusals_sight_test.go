@@ -95,33 +95,37 @@ func TestAKeptApprovalRequestNamesNoRootThatItsReaderDoesNotSee(t *testing.T) {
 	t.Parallel()
 	root := apitest.SightHidden + "-1"
 	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, SpecRoots: root}), nil)
-	under := apitest.CreatedIssue(t, "file SEEN's issue under the root", apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": apitest.SightSeen, "title": "Breaks no rule", "parent": root, "force": true,
-			"spec": "# The Spec\n\nThe design of the written account.\n"}, "alice"))
-	testserver.AwaitSettled(t, f.Rig.Database, under.PrimaryArtifactID)
 	agent, token := testserver.NewBrokerCaller(t), "token-"+uuid.NewString()
 	says := apitest.PersonScopedTokenAnswer(agent.Jkt)
 	says.Person, says.Session, says.Projects = apitest.SightControl, "ses-"+uuid.NewString(), []string{apitest.SightSeen}
 	f.Rig.Broker.Says(token, says)
 
-	path, key := "/api/v1/artifacts/"+under.PrimaryArtifactID+"/approval-requests", uuid.NewString()
-	first := apitest.KeyedRequest(t, f.Rig.Handler, http.MethodPost, path, map[string]any{}, apitest.SightControl, key)
-	apitest.RequireTaken(t, "ask for the approval", first, http.StatusCreated)
-	if !strings.Contains(first.Body.String(), `"spec_form"`) || !strings.Contains(first.Body.String(), root) {
-		t.Fatalf("the approval request answers %s, want its spec_form with the root %s", first.Body.String(), root)
-	}
-	again := apitest.KeyedRequest(t, f.Rig.Handler, http.MethodPost, path, map[string]any{}, apitest.SightControl, key)
-	if !apitest.Replayed(again) || !strings.Contains(again.Body.String(), root) {
-		t.Errorf("the person, who sees every project, repeats: %d %s, want the root %s", again.Code, again.Body.String(), root)
-	}
-	request := agent.Presenting(t, http.MethodPost, path, token, map[string]any{})
-	request.Header.Set(contracts.IdempotencyKeyHeader, key)
-	repeated := f.Rig.Serve(request)
-	if !apitest.Replayed(repeated) || repeated.Code != http.StatusCreated || strings.Contains(repeated.Body.String(), "spec_form") ||
-		strings.Contains(repeated.Body.String(), apitest.SightHidden) || !strings.Contains(repeated.Body.String(), `"ask"`) {
-		t.Errorf("an agent of the person with a token for SEEN repeats: %d %s, want the kept request without spec_form", repeated.Code, repeated.Body.String())
-	}
-	if body := first.Body.String(); !strings.HasSuffix(repeated.Body.String(), body[strings.LastIndexByte(body, '}'):]) {
-		t.Errorf("the repeat without spec_form ends with %q, want the end of the first answer, %q", repeated.Body.String()[repeated.Body.Len()-2:], body[len(body)-2:])
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			under := apitest.CreatedIssue(t, "file SEEN's issue under the root", apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPost, "/api/v1/issues",
+				map[string]any{"project": apitest.SightSeen, "title": "Breaks no rule on " + version, "parent": root, "force": true,
+					"spec": "# The Spec\n\nThe design of the written account.\n"}, "alice"))
+			testserver.AwaitSettled(t, f.Rig.Database, under.PrimaryArtifactID)
+			path, key := "/api/"+version+"/artifacts/"+under.PrimaryArtifactID+"/approval-requests", uuid.NewString()
+			first := apitest.KeyedRequest(t, f.Rig.Handler, http.MethodPost, path, map[string]any{}, apitest.SightControl, key)
+			apitest.RequireTaken(t, "ask for the approval", first, http.StatusCreated)
+			if !strings.Contains(first.Body.String(), `"spec_form"`) || !strings.Contains(first.Body.String(), root) {
+				t.Fatalf("the approval request answers %s, want its spec_form with the root %s", first.Body.String(), root)
+			}
+			again := apitest.KeyedRequest(t, f.Rig.Handler, http.MethodPost, path, map[string]any{}, apitest.SightControl, key)
+			if !apitest.Replayed(again) || !strings.Contains(again.Body.String(), root) {
+				t.Errorf("the person, who sees every project, repeats: %d %s, want the root %s", again.Code, again.Body.String(), root)
+			}
+			request := agent.Presenting(t, http.MethodPost, path, token, map[string]any{})
+			request.Header.Set(contracts.IdempotencyKeyHeader, key)
+			repeated := f.Rig.Serve(request)
+			if !apitest.Replayed(repeated) || repeated.Code != http.StatusCreated || strings.Contains(repeated.Body.String(), "spec_form") ||
+				strings.Contains(repeated.Body.String(), apitest.SightHidden) || !strings.Contains(repeated.Body.String(), `"ask"`) {
+				t.Errorf("an agent of the person with a token for SEEN repeats: %d %s, want the kept request without spec_form", repeated.Code, repeated.Body.String())
+			}
+			if body := first.Body.String(); !strings.HasSuffix(repeated.Body.String(), body[strings.LastIndexByte(body, '}'):]) {
+				t.Errorf("the repeat without spec_form ends with %q, want the end of the first answer, %q", repeated.Body.String()[repeated.Body.Len()-2:], body[len(body)-2:])
+			}
+		})
 	}
 }

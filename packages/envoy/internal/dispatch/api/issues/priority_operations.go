@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
@@ -19,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 // PriorityOperations binds the operations of the priorities to handlers that run on the server that
@@ -63,8 +63,8 @@ func (h priorityHandlers) list(ctx context.Context, in *priorities.ListInput) (*
 	}
 	if in.Limit > 0 {
 		answer.Page = core.PageOf(body.Priorities, in.Query())
-		s.readPriorityTrees(ctx, wantsTrees(ctx), answer.Items)
-		s.readPriorityReferences(ctx, wantsTrees(ctx), answer.Items)
+		s.readPriorityTrees(ctx, requestkit.WantsTrees(ctx), answer.Items)
+		s.readPriorityReferences(ctx, requestkit.WantsTrees(ctx), answer.Items)
 	}
 	if !summary {
 		answer.WorkUnderNoPriority.ByProject = &body.WorkUnderNoPriority.ByProject
@@ -79,7 +79,7 @@ func (h priorityHandlers) list(ctx context.Context, in *priorities.ListInput) (*
 
 func (h priorityHandlers) create(ctx context.Context, in *priorities.CreateInput) (*priorities.Answer, error) {
 	s, input := &Server{Server: h.server()}, in.Body
-	actor, err := writerOf(in.Callers(), input.Actor)
+	actor, err := requestkit.WriterOf(in.Callers(), input.Actor)
 	if err != nil {
 		return nil, err
 	}
@@ -133,7 +133,7 @@ func (h priorityHandlers) create(ctx context.Context, in *priorities.CreateInput
 		State:       prioritystore.StateLive,
 		MadeAt:      at,
 		MadeBy:      actor,
-	}, wantsTrees(ctx))}, nil
+	}, requestkit.WantsTrees(ctx))}, nil
 }
 
 func (h priorityHandlers) change(ctx context.Context, in *priorities.ChangeInput) (*priorities.Answer, error) {
@@ -141,11 +141,11 @@ func (h priorityHandlers) change(ctx context.Context, in *priorities.ChangeInput
 	if err := s.priorityHeld(ctx, in.ID); err != nil {
 		return nil, err
 	}
-	actor, err := writerOf(in.Callers(), in.Body.Actor)
+	actor, err := requestkit.WriterOf(in.Callers(), in.Body.Actor)
 	if err != nil {
 		return nil, err
 	}
-	priority, err := s.changePriority(ctx, actor, in.ID, in.Body, wantsTrees(ctx))
+	priority, err := s.changePriority(ctx, actor, in.ID, in.Body, requestkit.WantsTrees(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -157,7 +157,7 @@ func (h priorityHandlers) delete(ctx context.Context, in *priorities.DeleteInput
 	if err := s.priorityHeld(ctx, in.ID); err != nil {
 		return nil, err
 	}
-	actor, err := writerOf(in.Callers(), cmp.Or(in.Body, &resource.ActorInput{}).Actor)
+	actor, err := requestkit.WriterOf(in.Callers(), cmp.Or(in.Body, &resource.ActorInput{}).Actor)
 	if err != nil {
 		return nil, err
 	}
@@ -186,17 +186,4 @@ func (s *Server) priorityHeld(ctx context.Context, id string) error {
 		err = apicode.Refuse(apicode.PriorityNotFound, "no priority of the id %q", id)
 	}
 	return err
-}
-
-func writerOf(callers routing.Callers, supplied *model.Actor) (model.Actor, error) {
-	actor, err := callers.From(supplied)
-	if err != nil {
-		return model.Actor{}, err
-	}
-	return actor.(model.Actor), nil
-}
-
-func wantsTrees(ctx context.Context) bool {
-	request, _ := routing.RequestOf(ctx)
-	return texttrees.WantedBy(request.Headers)
 }

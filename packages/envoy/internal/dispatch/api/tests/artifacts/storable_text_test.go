@@ -33,6 +33,7 @@ type nulRequest struct {
 	form     map[string]string
 	file     []byte
 	fileType string
+	byHuma   bool
 }
 
 func (request nulRequest) Send(t *testing.T, handler http.Handler) *httptest.ResponseRecorder {
@@ -124,10 +125,11 @@ func nulListener(t *testing.T) *httptest.Server {
 }
 
 // Every route that stores caller text refuses a U+0000 in any text field it takes, before it
-// writes anything: 400 NUL_CHARACTER naming the field, rather than the 500 of the statement
-// PostgreSQL refuses. The input layer makes the check once, for a JSON body's every string and
-// member name, a multipart upload's every field and its markdown file, and every path and query
-// parameter, so each row below is a route and one of its text fields.
+// writes anything: 400 NUL_CHARACTER naming the field, or 400 INVALID_INPUT where Huma reads the
+// request, rather than the 500 of the statement PostgreSQL refuses. The input layer makes the check
+// once, for a JSON body's every string and member name, a multipart upload's every field and its
+// markdown file, and every path and query parameter, so each row below is a route and one of its
+// text fields.
 func TestEveryStoringRouteRefusesANulInItsText(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
@@ -224,12 +226,16 @@ func TestEveryStoringRouteRefusesANulInItsText(t *testing.T) {
 		{"name project document version by slug", nulRequest{method: http.MethodPost, target: "/api/v1/projects/TEST/artifacts/" + f.projectSlug + "/versions", body: map[string]any{"summary": nulText}}, "summary"},
 		{"rebuild document: markdown", nulRequest{method: http.MethodPost, target: spec + "/rebuilds", body: map[string]any{"markdown": nulText}}, "markdown"},
 		{"review document: reason", nulRequest{method: http.MethodPost, target: spec + "/reviews", body: map[string]any{"state": "changes_requested", "reason": nulText}}, "reason"},
-		{"request approval: summary", nulRequest{method: http.MethodPost, target: spec + "/approval-requests", body: map[string]any{"summary": nulText}}, "summary"},
+		{"request approval: summary", nulRequest{method: http.MethodPost, target: spec + "/approval-requests", body: map[string]any{"summary": nulText}, byHuma: true}, "body: summary"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			request := row.request.method + " " + row.request.target
 			response := row.request.Send(t, handler)
-			apitest.AssertRefusal(t, request, response.Code, response.Body.Bytes(), "NUL_CHARACTER", row.field)
+			code := "NUL_CHARACTER"
+			if row.request.byHuma {
+				code = "INVALID_INPUT"
+			}
+			apitest.AssertRefusal(t, request, response.Code, response.Body.Bytes(), code, row.field)
 			after := apitest.DatabaseFingerprint(t, database)
 			apitest.AssertUnchanged(t, request, before, after)
 			before = after

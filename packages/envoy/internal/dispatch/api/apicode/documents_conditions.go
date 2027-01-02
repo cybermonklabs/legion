@@ -53,11 +53,11 @@ var (
 	// read it, so the write can carry text the delete took away. A count above the document's is
 	// DeleteCountAboveDocument.
 	DeletedSinceRead = Condition{"document deleted since its read"}
-	// NoSettledVersion is a review, an approval request or a spec-form read of a document that has
-	// no settled version yet.
+	// NoSettledVersion is a review, an approval request, a parent's approval or a spec-form read of a
+	// document that has no settled version yet.
 	NoSettledVersion = Condition{"no settled version"}
-	// VerificationDocumentMissing is an approval request with include_verification on an issue that
-	// has no Verification document.
+	// VerificationDocumentMissing is an approval request with include_verification, or a parent's
+	// approval with verification_version, on an issue that has no Verification document.
 	VerificationDocumentMissing = Condition{"no verification document"}
 	// ApprovalOfPlan is an approval request of an issue's plan, which a plan review approves.
 	ApprovalOfPlan = Condition{"approval request of a plan"}
@@ -78,7 +78,7 @@ var (
 	// DocumentHistoryLoads is the rebuild of a document whose history loads.
 	DocumentHistoryLoads = Condition{"document history loads"}
 	// ReviewedVersionMoved is a review naming the version its caller read, where the review would
-	// record another.
+	// record another, or a parent's approval of a version that is not the document's latest.
 	ReviewedVersionMoved = Condition{"reviewed version moved"}
 )
 
