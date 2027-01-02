@@ -74,7 +74,7 @@ func (h mergeBotHandlers) stagings(ctx context.Context, in *mergebotops.Stagings
 		if err != nil {
 			return err
 		}
-		ranked, err := readMergeBotDayMembers(ctx, records, viewer, repo, day, in.By == "ended")
+		ranked, err := readMergeBotDayMembers(ctx, records, repo, day, in.By == "ended")
 		if err != nil {
 			return err
 		}
