@@ -1,5 +1,5 @@
-load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("@rules_itest//:itest.bzl", "named_port")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load(":preview.bzl", "activity_preview_targets")
@@ -256,7 +256,10 @@ bun_test(
         name = "bun_test_" + lane,
         size = "small",
         srcs = paths,
-        data = _TEST_DATA + (["scripts/prepare-comparison-calibration.ts"] if lane == "scripts" else []),
+        data = _TEST_DATA + ([
+            "scripts/clickhouse-cases-check.py",
+            "scripts/prepare-comparison-calibration.ts",
+        ] if lane == "scripts" else []),
     )
     for lane, paths in _FOLDER_TESTS.items()
     if paths
