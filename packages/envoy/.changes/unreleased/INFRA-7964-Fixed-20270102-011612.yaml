@@ -3,4 +3,4 @@ body: |-
   The GitHub readiness sweep reads each merge window repository on its own, so a slow repository, such as theorem-labs/agent-infra with its 1,100 open pull requests, no longer delays the read of another repository. A sweep that the lease refused tries again at the start of the next five-minute period. The count of a repository's open pull requests for the read's bound, and the check at start that every repository holds a completed read, each have their own limit of 10 s. A read of the sweep wakes the readiness repair in the transaction that stores what the repair owes, so a read that its sweep cuts short does not lose that wake.
 time: 2027-01-02T01:16:12Z
 custom:
-  Issue: INFRA-8862
+  Issue: INFRA-7964
