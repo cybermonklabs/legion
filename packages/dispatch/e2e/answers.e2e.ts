@@ -87,7 +87,7 @@ test("Show more keeps the focus while the next page of answers is read", async (
   const loaded = [...firstPage, oldest.id];
   const lastId = firstPage.at(-1);
   if (lastId === undefined) throw new Error("the answer-page seed holds no newest-page row");
-  const nextPage = /\/api\/v1\/me\/answers\?(?:[^#]*&)?offset=50(?:&|$)/u;
+  const nextPage = /\/api\/v2\/me\/answers\?(?:[^#]*&)?offset=50(?:&|$)/u;
   const { held } = await holdFirstRequest(page, nextPage, { method: "GET" });
   await page.goto(DONE);
   const older = inboxRow(page, oldest.id);

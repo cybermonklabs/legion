@@ -1,14 +1,14 @@
 /** @stack real the real server's first Dismissed page over thousands of stored dismissals:
  *  draws a window of its rows, follows the cursor and restores a row */
 
-import type { MyRepliesResponse } from "@legion/contracts";
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 import { setLiveSessions } from "./agents";
 import { createIssue, createProject, getInbox, listMyReplies } from "./api";
 import {
   countDismissedThreads,
-  dismissedPageQuery,
+  dismissedCursor,
   isDismissedPage,
+  readDismissedPage,
   seedDismissedThreads,
 } from "./dismissed-seed";
 import { expectWindowBounds, openDismissed, readWindow, row, WIDE } from "./dismissed-view";
@@ -45,7 +45,7 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
     await page.setViewportSize(WIDE);
     const nextPages: string[] = [];
     page.on("request", (request) => {
-      const cursor = dismissedPageQuery(request)?.get("cursor");
+      const cursor = dismissedCursor(request);
       if (cursor != null) nextPages.push(cursor);
     });
     const opened = await openDismissed(page);
@@ -60,7 +60,7 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
     await box.evaluate((scroller) => {
       scroller.scrollTop = scroller.scrollHeight;
     });
-    const secondAnswer = (await (await second).json()) as MyRepliesResponse;
+    const secondAnswer = await readDismissedPage(await second);
     await expect.poll(async () => (await readWindow(box)).loaded).toBe(400);
     expect(nextPages).toEqual([opened.cursor]);
 
@@ -69,7 +69,7 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
       isDismissedPage(response, secondAnswer.next_cursor ?? undefined)
     );
     await more.focus();
-    const thirdAnswer = (await (await third).json()) as MyRepliesResponse;
+    const thirdAnswer = await readDismissedPage(await third);
     await expect.poll(async () => (await readWindow(box)).loaded).toBe(600);
     await expect(more).toHaveText("Show more");
     const fourth = page.waitForResponse((response) =>
