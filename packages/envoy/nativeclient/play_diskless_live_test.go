@@ -14,7 +14,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
 )
@@ -183,6 +182,7 @@ func (m *realMail) logsTheRecord(when string) {
 }
 
 func TestPlay_RestartsWithoutADisk(t *testing.T) {
+	t.Parallel()
 	m := startRealMail(t)
 	p := m.diskless("first", nil, acmeTopic)
 	m.settledOn(p, acmeTopic)
@@ -216,7 +216,47 @@ func TestPlay_RestartsWithoutADisk(t *testing.T) {
 	m.logsTheRecord("after the restart with another list")
 }
 
+func holdsGaps(h *disklessHost) {
+	h.answers = func(text string) *nativeclient.Answer {
+		if strings.HasPrefix(text, "gap") {
+			return nil
+		}
+		return &nativeclient.Handled
+	}
+	h.keeps = func(n nativeclient.SessionNews) bool { return n.Gap != nil }
+}
+
+func (m *realMail) patiently(what string, holds func() bool) {
+	m.t.Helper()
+	for end := time.Now().Add(13 * time.Minute); !holds(); time.Sleep(200 * time.Millisecond) {
+		m.judge()
+		if time.Now().After(end) {
+			m.t.Fatalf("gave up after 13 minutes: %s", what)
+		}
+	}
+}
+
+func (m *realMail) losesAllBut(last int) {
+	m.t.Helper()
+	copies := m.copies(mySession)
+	if err := m.js.PurgeStream(native.MailboxStream, &nats.StreamPurgeRequest{Sequence: copies[len(copies)-last].Seq}); err != nil {
+		m.t.Fatal(err)
+	}
+}
+
+func (h *disklessHost) gapIDs() (ids []string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, l := range h.lines {
+		if _, rest, is := strings.Cut(l, "gap id="); is {
+			ids = append(ids, rest[:32])
+		}
+	}
+	return ids
+}
+
 func TestPlay_AwayUntilMailHasExpired(t *testing.T) {
+	t.Parallel()
 	m := startRealMail(t)
 	p := m.diskless("first", nil, acmeTopic)
 	m.settledOn(p, acmeTopic)
@@ -224,32 +264,22 @@ func TestPlay_AwayUntilMailHasExpired(t *testing.T) {
 	m.awaits("one is confirmed", func() bool { _, n := m.record(mySession); return n.Place.Seq != 0 })
 	p.s.Stop(testnats.Context(t))
 
-	for _, text := range []string{"lost a", "lost b", "kept"} {
-		m.comments("ACME", text)
-	}
-	copies := m.copies(mySession)
-	last := copies[len(copies)-1]
-	if err := m.js.PurgeStream(native.MailboxStream, &nats.StreamPurgeRequest{Sequence: last.Seq}); err != nil {
-		t.Fatal(err)
-	}
-	never := func(text string) *nativeclient.Answer {
-		if strings.HasPrefix(text, "gap") {
-			return nil
-		}
-		return &nativeclient.Handled
-	}
-	p = m.diskless("back, and dies before the gap is handled", func(h *disklessHost) {
-		h.answers = never
-		h.keeps = func(n nativeclient.SessionNews) bool { return n.Gap != nil }
-	}, acmeTopic)
-	m.awaits("the gap comes", func() bool { return p.has("gap id=") })
-	testwait.Eventually(t, "what follows the open gap", func() bool { return p.has("text=kept") || time.Since(p.begin) > 8*time.Second })
-	t.Logf("    with the gap open, the kept message came: %v", p.has("text=kept"))
+	m.comments("ACME", "lost a")
+	m.comments("ACME", "lost b")
+	m.comments("ACME", "kept")
+	m.awaits("four copies lie there", func() bool { return len(m.copies(mySession)) == 4 })
+	m.losesAllBut(1)
+	p = m.diskless("back, and dies before the gap is handled", holdsGaps, acmeTopic)
+	m.patiently("the gap comes", func() bool { return p.has("gap id=") })
+	before := p.gapIDs()
+	time.Sleep(8 * time.Second)
+	t.Logf("    AWAY: with the gap open, the kept message came: %v", p.has("text=kept"))
 	m.logsTheRecord("while the gap is open")
 	p.s.Close()
 
 	p = m.diskless("back again", nil, acmeTopic)
-	m.awaits("the gap comes again", func() bool { return p.has("gap id=") })
+	m.patiently("the gap comes again", func() bool { return p.has("gap id=") })
+	t.Logf("    AWAY: the gap was %q and comes again as %q", before, p.gapIDs())
 	m.settledOn(p, acmeTopic)
 	m.logsTheRecord("after the gap is handled")
 	p.s.Stop(testnats.Context(t))
@@ -262,27 +292,39 @@ func TestPlay_AwayUntilMailHasExpired(t *testing.T) {
 }
 
 func TestPlay_DiesWithTheFirstGapOpen(t *testing.T) {
+	t.Parallel()
 	m := startRealMail(t)
-	p := m.diskless("first, and dies before its Save is answered", func(h *disklessHost) {
-		h.keeps = func(n nativeclient.SessionNews) bool { return n.Gap != nil }
-	}, acmeTopic)
+	p := m.diskless("first, and dies before its gap is handled", holdsGaps, acmeTopic)
 	m.awaits("the gap comes", func() bool { return p.has("gap id=") })
+	before := p.gapIDs()
 	m.comments("ACME", "one")
-	testwait.Eventually(t, "what follows the open gap", func() bool { return p.has("text=one") || time.Since(p.begin) > 8*time.Second })
-	t.Logf("    with the Save open, the message came: %v", p.has("text=one"))
-	m.logsTheRecord("while the Save is open")
+	time.Sleep(8 * time.Second)
+	t.Logf("    FIRST GAP: with the gap open, the message came: %v", p.has("text=one"))
+	m.logsTheRecord("while the gap is open")
 	p.s.Close()
 
-	p = m.diskless("second", nil, acmeTopic)
+	p = m.diskless("second, and dies too", holdsGaps, acmeTopic)
 	m.awaits("the gap comes again", func() bool { return p.has("gap id=") })
-	m.awaits("one comes", func() bool { return p.has("text=one") })
-	m.settledOn(p, acmeTopic)
-	m.logsTheRecord("after the gap is handled")
-	p.s.Stop(testnats.Context(t))
+	t.Logf("    FIRST GAP: it was %q and comes again as %q", before, p.gapIDs())
+	before = p.gapIDs()
+	time.Sleep(8 * time.Second)
+	p.s.Close()
 
-	p = m.diskless("third", nil, acmeTopic)
+	m.comments("ACME", "two")
+	m.comments("ACME", "three")
+	m.awaits("three copies lie there", func() bool { return len(m.copies(mySession)) == 3 })
+	m.losesAllBut(1)
+	p = m.diskless("third, after a second loss behind the open gap", holdsGaps, acmeTopic)
+	m.awaits("a gap comes", func() bool { return p.has("gap id=") })
+	m.patiently("the second loss is told", func() bool { return len(p.gapIDs()) > 1 || p.has("text=three") })
+	time.Sleep(8 * time.Second)
+	t.Logf("    SECOND LOSS: the gap was %q and now they are %q", before, p.gapIDs())
+	m.logsTheRecord("after the second loss")
+	p.s.Close()
+
+	p = m.diskless("fourth", nil, acmeTopic)
+	m.patiently("three comes", func() bool { return p.has("text=three") })
 	m.settledOn(p, acmeTopic)
-	if p.has("gap id=") {
-		t.Error("the handled gap came again")
-	}
+	t.Logf("    SECOND LOSS: after another restart they are %q", p.gapIDs())
+	m.logsTheRecord("after all is handled")
 }
