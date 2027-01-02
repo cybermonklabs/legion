@@ -3,6 +3,10 @@
     "after": {
       "type": "string"
     },
+    "asked_of": {
+      "description": "In a change_kind to an ask, a signed-in person's email, as POST /api/v2/issues/{key}/asks takes it.",
+      "type": "string"
+    },
     "fields": {
       "additionalProperties": false,
       "properties": {
@@ -70,9 +74,15 @@
       "enum": [
         "requirement",
         "check",
-        "supersession"
+        "supersession",
+        "ask",
+        "comment"
       ],
       "type": "string"
+    },
+    "multiple": {
+      "description": "In a change_kind to an ask, whether it takes more than one option.",
+      "type": "boolean"
     },
     "node": {
       "description": "In a settle, op:N names the supersession that op N of the same write made, N counting from 1.",
@@ -94,9 +104,17 @@
         "settle",
         "unsettle",
         "delete",
-        "restore"
+        "restore",
+        "change_kind"
       ],
       "type": "string"
+    },
+    "options": {
+      "description": "In a change_kind to an ask, its options, as POST /api/v2/issues/{key}/asks takes them.",
+      "items": {
+        "$ref": "#/components/schemas/AskOption"
+      },
+      "type": "array"
     },
     "revision": {
       "type": "string"
@@ -113,6 +131,16 @@
     },
     "under": {
       "description": "In a create, op:N names the node that op N of the same write made, N counting from 1.",
+      "type": "string"
+    },
+    "urgency": {
+      "description": "In a change_kind to an ask, its urgency.",
+      "enum": [
+        "low",
+        "med",
+        "high",
+        "blocking"
+      ],
       "type": "string"
     }
   },
