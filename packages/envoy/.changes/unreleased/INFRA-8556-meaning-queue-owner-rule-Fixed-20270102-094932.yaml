@@ -1,10 +1,11 @@
 kind: Fixed
 body: |-
-  A meaning search keeps working when it runs on the request pool under the row policies that close
-  `meaning_vectors`, `embedding_queue` and `search_items` to requests: the meaning queue's statements run as the tables'
-  owner under the owner rule `OwnerWalksMeaningVectors`, inside the projects that the caller's role reads once at the start
-  of the search, by the project of each item's vector. The caller's role reads each hit before the page shows it. On the
-  owner's pool the statements are as before.
+  A meaning search on the request pool runs the statements of its meaning queue as the tables' owner under the owner rule
+  `OwnerWalksMeaningVectors`, so that those statements can still read `meaning_vectors`, `embedding_queue` and
+  `search_items` once row policies close these tables to requests. Where the queue opens, the caller's role reads the
+  projects that it sees, and the queue's statements keep to them, by the project of each item's vector. The caller's role
+  reads each of the queue's hits before the page shows it. The other statements of the search run as the caller. A search
+  on the tables' owner's pool does no further read.
 time: 2027-01-02T09:49:32Z
 custom:
   Issue: INFRA-8556

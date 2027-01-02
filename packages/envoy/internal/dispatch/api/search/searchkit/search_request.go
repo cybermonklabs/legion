@@ -55,7 +55,6 @@ type SearchParameters struct {
 	wideRows       int
 	lookedRows     int
 	listDepths     *SearchKeywordListDepths
-	seen           searchSeen
 	Who            model.Actor  `json:"-" dispatch:"private"`
 	Viewer         model.Viewer `json:"-" dispatch:"private"`
 	LogKey         string       `json:"-" dispatch:"private"`

@@ -166,7 +166,7 @@ func (s *Server) newMeaningQueue(parameters SearchParameters, arms []*meaningVec
 	q := &meaningQueue{
 		s: s.Server, parameters: parameters, arms: arms,
 		window: searchSince, form: parameters.projectScope(),
-		readProjects: parameters.seen.within(readProjects),
+		readProjects: readProjects,
 		onePro:       parameters.Project != "", deadline: deadline, clock: parameters.boundClock(), identity: identity,
 		rows: map[*meaningVectorArmKind]*meaningArmRows{},
 	}
@@ -412,7 +412,7 @@ func (q *meaningQueue) runItem(ctx context.Context, tx pgx.Tx, state *meaningCon
 		store.QueueLocalSetting(batch, setting.Name, setting.Value)
 	}
 	queueBefore(batch)
-	var before, after int
+	var before int
 	if err := store.QueueReadAsOwner(ctx, running, batch, store.OwnerWalksMeaningVectors, func(batch *pgx.Batch) {
 		before = batch.Len()
 		batch.Queue(q.aroundItemSQL(statement.sql), arguments...)
@@ -422,7 +422,6 @@ func (q *meaningQueue) runItem(ctx context.Context, tx pgx.Tx, state *meaningCon
 		if walk {
 			batch.Queue(meaningGraphCheckSQL[item.arm.graph.Key], item.project)
 		}
-		after = batch.Len()
 	}); err != nil {
 		return answer, err
 	}
@@ -443,14 +442,7 @@ func (q *meaningQueue) runItem(ctx context.Context, tx pgx.Tx, state *meaningCon
 			}
 		}
 		if walk {
-			if err := results.QueryRow().Scan(&answer.held); err != nil {
-				return err
-			}
-		}
-		for range batch.Len() - after {
-			if _, err := results.Exec(); err != nil {
-				return err
-			}
+			return results.QueryRow().Scan(&answer.held)
 		}
 		return nil
 	}()

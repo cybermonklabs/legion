@@ -103,7 +103,7 @@ func (r *sharedReads) begin(ctx context.Context, wait time.Duration, snapshot st
 	acquire, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	if r.beside, err = asof.BeginImportAtOnce(ctx, acquire, r.server.Deps.Store.Pool, snapshot); err == nil {
-		err = r.server.setSearchScanAtACut(ctx, r.beside, searchScanSettings(r.parameters.readScan(searchMeaningScan), r.left()), nil)
+		err = r.server.setSearchScanAtACut(ctx, r.beside, searchScanSettings(r.parameters.readScan(searchMeaningScan), r.left()))
 	}
 	switch {
 	case err == nil:

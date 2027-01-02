@@ -4,6 +4,7 @@ package searchkit
 
 import (
 	"context"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -63,7 +64,7 @@ func (s *Server) aroundMeaningFilteredBudget(graph string, budget core.MeaningFi
 
 func (s *Server) aroundSearchSeen(seen searchSeen) searchSeen {
 	if s.Hooks.SearchSeenUnlimited {
-		return searchSeen{}
+		seen.projects = append(slices.Clone(seen.projects), "*")
 	}
 	return seen
 }

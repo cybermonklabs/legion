@@ -18,21 +18,21 @@ const meaningArmsExportFailedLine = "dispatch search: exporting the meaning tran
 
 const MeaningVectorsMovedFailedLine = "dispatch search: reading whether meaning vectors moved while the search ran failed, so its page is marked degraded"
 
-func (s *Server) beginMeaningSearch(ctx context.Context, parameters SearchParameters, left func() time.Duration, beside bool) (pgx.Tx, string, searchSeen, error) {
-	tx, seen, err := s.BeginMeaningRead(ctx, parameters, left())
+func (s *Server) beginMeaningSearch(ctx context.Context, parameters SearchParameters, left func() time.Duration, beside bool) (pgx.Tx, string, error) {
+	tx, err := s.BeginMeaningRead(ctx, parameters, left())
 	if err != nil || !beside {
-		return tx, "", seen, err
+		return tx, "", err
 	}
 	var snapshot string
 	if err = tx.QueryRow(ctx, cmp.Or(s.MeaningArmsExport, meaningArmsExportSQL)).Scan(&snapshot); err == nil {
-		return tx, snapshot, seen, nil
+		return tx, snapshot, nil
 	}
 	_ = tx.Rollback(context.WithoutCancel(ctx))
 	if ctx.Err() == nil {
 		slog.WarnContext(ctx, meaningArmsExportFailedLine, "error", err, "search_key", parameters.LogKey)
 	}
-	tx, seen, err = s.BeginMeaningRead(ctx, parameters, left())
-	return tx, "", seen, err
+	tx, err = s.BeginMeaningRead(ctx, parameters, left())
+	return tx, "", err
 }
 
 func (q *meaningQueue) importSnapshot(ctx context.Context, wait time.Duration, snapshot string, settings []string) (pgx.Tx, error) {

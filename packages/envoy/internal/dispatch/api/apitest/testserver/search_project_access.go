@@ -67,9 +67,10 @@ func SeedProjectAccessOn(t *testing.T, vault bool, searching apitest.SearchTestO
 }
 
 // SeedProjectAccessBesideRequests is SeedProjectAccess on a server with a request pool beside its store, under the row policies.
+// Its meaning arms read the vector copies once a test has filled them (apitest.FillMeaningVectors).
 func SeedProjectAccessBesideRequests(t *testing.T, vault bool) ProjectAccessFixture {
 	var roles storetest.RequestRoles
-	return seedProjectAccess(t, vault, nil, apitest.SearchTestOptions{},
+	return seedProjectAccess(t, vault, nil, apitest.SearchTestOptions{MeaningVectorArms: true},
 		BesideRequests(t, func() *storetest.RequestRoles { return &roles }, storetest.Request, app.MountForTest))
 }
 

@@ -449,11 +449,10 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	}
 	ranksFirst := parameters.Versions != nil && parameters.ranksFirstAtACut()
 	remaining := func() time.Duration { return deadline.Sub(boundClock.Now()) }
-	tx, snapshot, seen, err := s.beginMeaningSearch(ctx, parameters, remaining, len(marks) > 0 || ranksFirst)
+	tx, snapshot, err := s.beginMeaningSearch(ctx, parameters, remaining, len(marks) > 0 || ranksFirst)
 	if err != nil {
 		return searchPage{}, SearchEndedAt(err, bound)
 	}
-	parameters.seen = s.aroundSearchSeen(seen)
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	if ctx, parameters, err = s.searchReaderIn(ctx, tx, parameters); err != nil {
 		return searchPage{}, SearchEndedAt(err, bound)
@@ -478,7 +477,9 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		statements := &set.searchMeaningForms
 		if len(queueArms) > 0 {
 			statements = set.bound
-			queue = s.newMeaningQueue(parameters, queueArms, meaningVectorReadProjects(parameters), deadline, identity)
+			if queue, err = s.openMeaningQueue(ctx, tx, parameters, queueArms, meaningVectorReadProjects(parameters), deadline, identity); err != nil {
+				return searchPage{}, SearchEndedAt(err, bound)
+			}
 		}
 		several := parameters.projectScope() == searchSeveralProjects
 		statement, shape = meaningStatementFor(statements, parameters.Project, filtered)
