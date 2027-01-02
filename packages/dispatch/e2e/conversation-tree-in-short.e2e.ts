@@ -283,14 +283,14 @@ const SUMMARY_READ = (url: URL) =>
   url.searchParams.getAll("ref").some((ref) => ref.endsWith("#b-summary"));
 
 for (const size of STILL_WIDTHS) {
-  // SLOW(>=2s): a tree of 22 posts seeded and read, a row taken in hand, and the spec saved once
-  test(`at ${size.width} px a summary that grows when the spec is saved moves no row: the row in hand and the first Contents row stand where they stood`, async ({
+  // SLOW(>=2s): a tree of 40 posts seeded and read, a row taken in hand, and the spec saved once
+  test(`at ${size.width} px a summary that grows when the spec is saved, and answers apart from the tree, moves no row: the row in hand and the first Contents row stand where they stood`, async ({
     page,
   }) => {
     test.setTimeout(120_000);
     const project = `ISLIVE${size.width}`;
     await createProject({ key: project, name: "In short grows" });
-    const { key, posts } = await seed(project, `A summary that grows at ${size.width} px`, 22);
+    const { key, posts } = await seed(project, `A summary that grows at ${size.width} px`, 40);
     const spec = (await getIssue(key)).primary_artifact_id;
     await page.setViewportSize(size);
     await page.goto(`/issues/${key}/conversation?conversation=tree`);
@@ -302,6 +302,12 @@ for (const size of STILL_WIDTHS) {
     await previous.focus();
     await page.keyboard.press("ArrowDown");
     await expect(page.locator(held)).toBeFocused();
+    expect(
+      await page
+        .locator("[role=tree]")
+        .evaluate((tree) => tree.getBoundingClientRect().bottom > window.innerHeight),
+      "the tree reaches past the window's foot, so nothing after it stands in the window as the browser's scroll anchor"
+    ).toBe(true);
     await page.waitForTimeout(500);
     const topOf = (selector: string) =>
       page
@@ -314,13 +320,21 @@ for (const size of STILL_WIDTHS) {
     await watchRow(page, held, { name: "row" });
     const contentsBefore = wide ? await topOf(contents) : Number.NaN;
     if (wide) await watchRow(page, contents, { name: "contents" });
-    await editArtifact(spec, {
-      ops: [{ find: SUMMARY_SENTENCES[0], op: "replace", with: LONGER }],
+    await page.route(SUMMARY_READ, async (route) => {
+      await new Promise((done) => setTimeout(done, 800));
+      await route.continue();
     });
-    await expect
-      .poll(() => sentences(section), { timeout: 15_000 })
-      .toEqual([LONGER, ...SUMMARY_SENTENCES.slice(1)]);
-    await page.waitForTimeout(500);
+    try {
+      await editArtifact(spec, {
+        ops: [{ find: SUMMARY_SENTENCES[0], op: "replace", with: LONGER }],
+      });
+      await expect
+        .poll(() => sentences(section), { timeout: 15_000 })
+        .toEqual([LONGER, ...SUMMARY_SENTENCES.slice(1)]);
+      await page.waitForTimeout(500);
+    } finally {
+      await page.unroute(SUMMARY_READ);
+    }
     expect(stillFaults(await takeFrames(page, "row"), rowBefore), "the row in hand").toEqual([]);
     if (wide) {
       expect(
