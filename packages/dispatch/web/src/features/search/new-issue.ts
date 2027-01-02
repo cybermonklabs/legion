@@ -1,11 +1,21 @@
-import { useRef, useState } from "react";
+import { useSyncExternalStore } from "react";
 
 import { refusedOutright } from "../../api/client";
 import { planSizeWords } from "../../api/waiting-plans";
 import { newSendKey } from "../../lib/send-key";
+import {
+  type FilingBody,
+  type FilingOut,
+  filingOut,
+  filingSending,
+  keepFiling,
+  keepFilingOut,
+  keepFilingSending,
+  subscribeFiling,
+} from "../going/page/filing-store";
 import type { RunContext } from "../going/plan-card/run-api";
 import { type ChangeRun, startChangeRun } from "../going/plan-card/run-api";
-import type { ApprovalMode } from "../going/RunControls";
+import { type ApprovalMode, MODE_LABELS } from "../going/RunControls";
 import { isKeyOfAnotherRequest } from "../writes/keyed-write";
 
 export interface NewIssueWrite {
@@ -36,13 +46,17 @@ export function fileNewIssue({
 
 export type FileNewIssue = typeof fileNewIssue;
 
-export type FilingWrite = Omit<NewIssueWrite, "key">;
+export type FilingWrite = FilingBody;
 
 export function modeSentAgain(
   first: ApprovalMode | undefined,
   shown: ApprovalMode | undefined
 ): ApprovalMode | undefined {
   return shown === "ask" ? shown : first;
+}
+
+export function modeWords(mode: ApprovalMode | undefined): string {
+  return mode === undefined ? "your saved setting" : MODE_LABELS[mode];
 }
 
 export interface Filing {
@@ -63,25 +77,16 @@ export class FilingHeld extends Error {
   }
 }
 
-interface KeptFiling {
-  readonly first: FilingWrite;
-  readonly key: string;
-  readonly last: FilingWrite;
-  readonly lost: boolean;
+export function filingHeldWords(error: FilingHeld): string {
+  return `Dispatch already has this filing, sent with ${modeWords(error.held.mode)}, and ran nothing new.`;
 }
 
 export function useFiling(file: FileNewIssue = fileNewIssue): Filing {
-  const kept = useRef<KeptFiling | undefined>(undefined);
-  const [lost, setLost] = useState<FilingWrite | undefined>(undefined);
-  const keep = (next: KeptFiling | undefined) => {
-    kept.current = next;
-    setLost(next?.lost === true ? next.first : undefined);
-  };
-  const flying = useRef(false);
-  const [busy, setBusy] = useState(false);
+  const kept = useSyncExternalStore(subscribeFiling, filingOut);
+  const busy = useSyncExternalStore(subscribeFiling, filingSending);
   const send = (asked: FilingWrite, given?: string) => {
-    if (flying.current) return undefined;
-    const before = kept.current;
+    if (filingSending()) return undefined;
+    const before = filingOut();
     const replay =
       given === undefined &&
       before?.lost === true &&
@@ -95,25 +100,24 @@ export function useFiling(file: FileNewIssue = fileNewIssue): Filing {
     const key = given ?? replay?.key ?? newSendKey();
     const again = replay !== undefined;
     const other = write.mode === first.mode ? replay?.last : first;
-    flying.current = true;
-    setBusy(true);
-    const settle = () => {
-      flying.current = false;
-      setBusy(false);
+    const keep = (next: FilingOut | undefined) => {
+      if (given === undefined) keepFilingOut(next);
     };
+    keepFilingSending(true);
     const post = (body: FilingWrite) => {
       keep({ first, key, last: body, lost: again });
       return file({ ...body, key });
     };
     const filed = (body: FilingWrite) => (started: { readonly id: string }) => {
       keep(undefined);
-      settle();
+      keepFilingSending(false);
+      if (given === undefined) keepFiling({ ...body, run: started.id });
       return { ...started, write: body };
     };
     const failed = (body: FilingWrite, error: unknown) => {
       if (!refusedOutright(error)) keep({ first, key, last: body, lost: true });
       else if (!again) keep(undefined);
-      settle();
+      keepFilingSending(false);
     };
     return post(write).then(filed(write), (error: unknown) => {
       if (other === undefined || other.mode === write.mode || !isKeyOfAnotherRequest(error)) {
@@ -126,7 +130,7 @@ export function useFiling(file: FileNewIssue = fileNewIssue): Filing {
       });
     });
   };
-  return { busy, lost, send };
+  return { busy, lost: kept?.lost === true ? kept.first : undefined, send };
 }
 
 export function notFiledYetWords(changes: number): string {

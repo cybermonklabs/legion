@@ -17,13 +17,35 @@ export interface Filing {
   readonly words: string;
 }
 
+export type FilingBody = Omit<Filing, "again" | "run">;
+
+export interface FilingOut {
+  readonly first: FilingBody;
+  readonly key: string;
+  readonly last: FilingBody;
+  readonly lost: boolean;
+}
+
 let filing: Filing | undefined;
+
+let out: FilingOut | undefined;
+
+let sending = false;
 
 const listeners = new Set<() => void>();
 
+function heard(): void {
+  for (const listener of listeners) listener();
+}
+
 function told(next: Filing | undefined): void {
   filing = next;
-  for (const listener of listeners) listener();
+  heard();
+}
+
+function toldOut(next: FilingOut | undefined): void {
+  out = next;
+  heard();
 }
 
 export function subscribeFiling(listener: () => void): () => void {
@@ -47,6 +69,25 @@ export function keepFilingAgain(run: string, again: FilingAgain | undefined): vo
   if (filing?.run === run) told({ ...filing, again });
 }
 
+export function filingOut(): FilingOut | undefined {
+  return out;
+}
+
+export function keepFilingOut(next: FilingOut | undefined): void {
+  toldOut(next);
+}
+
+export function filingSending(): boolean {
+  return sending;
+}
+
+export function keepFilingSending(next: boolean): void {
+  sending = next;
+  heard();
+}
+
 export function resetFiling(): void {
+  sending = false;
+  out = undefined;
   told(undefined);
 }
