@@ -24,6 +24,9 @@ const tailFiles = 300
 
 func calibrate(ctx context.Context, serverURL, file, commit, job, runner string, stdout, stderr io.Writer) int {
 	before := readProc("loadavg")
+	if os.Getenv("COLD_LINE") != "" {
+		return line(ctx, serverURL, stdout, stderr)
+	}
 	record, tail, err := measure(ctx, serverURL)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "calibration: no measurement: %v\n", err)
@@ -172,4 +175,96 @@ func readProc(name string) string {
 
 func seconds(d time.Duration) string {
 	return fmt.Sprintf("%d.%09d", d/time.Second, d%time.Second)
+}
+
+type without struct {
+	fs.FS
+	name string
+}
+
+func (w without) Open(name string) (fs.File, error) {
+	if strings.HasSuffix(name, w.name) {
+		return nil, fs.ErrNotExist
+	}
+	return w.FS.Open(name)
+}
+
+func (w without) ReadDir(name string) ([]fs.DirEntry, error) {
+	entries, err := fs.ReadDir(w.FS, name)
+	return slices.DeleteFunc(entries, func(e fs.DirEntry) bool { return e.Name() == w.name }), err
+}
+
+func (w without) ReadFile(name string) ([]byte, error) {
+	if strings.HasSuffix(name, w.name) {
+		return nil, fs.ErrNotExist
+	}
+	return fs.ReadFile(w.FS, name)
+}
+
+func line(ctx context.Context, serverURL string, stdout, stderr io.Writer) int {
+	set, err := store.EmbeddedMigrations()
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
+		return exitUnmeasured
+	}
+	newest, _ := pgmigrate.NewestBaseline(set)
+	sets := []struct {
+		name    string
+		fsys    fs.FS
+		through int
+	}{
+		{"A", store.Migrations(), math.MaxInt},
+		{"B", without{store.Migrations(), newest.Name}, math.MaxInt},
+		{"C", pgmigrate.WithoutBaselines(store.Migrations(), "migrations"), math.MaxInt},
+		{"D", store.Migrations(), newest.Version},
+		{"E", store.Migrations(), -100},
+		{"R", pgmigrate.WithoutBaselines(store.Migrations(), "migrations"), 0},
+	}
+	for round := 1; round <= 3; round++ {
+		for _, s := range sets {
+			load := func() ([]pgmigrate.Migration, error) { return pgmigrate.LoadBuilt(s.fsys, "migrations") }
+			files, err := load()
+			if err != nil {
+				_, _ = fmt.Fprintln(stderr, s.name, err)
+				return exitUnmeasured
+			}
+			through := s.through
+			switch through {
+			case 0:
+				through = files[1222].Version
+			case -100:
+				through = files[len(files)-101].Version
+			}
+			newest100 := ""
+			applied := pgmigrate.PlanRun(files, nil, pgmigrate.Through(through)).Len()
+			from := "no baseline"
+			if b, ok := pgmigrate.NewestBaseline(files); ok {
+				from = b.Name
+			}
+			avg := lastMinuteOf(readProc("loadavg"))
+			var run calibration.Migration
+			if err := onScratch(ctx, serverURL, func(scratch testdb.Scratch) (err error) {
+				if run.Time, err = migrate(ctx, scratch.URL(), func(st *store.Store) error {
+					_, err := st.MigrateLoaded(ctx, load, pgmigrate.Through(through))
+					return err
+				}); err != nil {
+					return err
+				}
+				if run.Blocks, err = blocksOf(ctx, serverURL, scratch.Name); err != nil || s.name != "A" {
+					return err
+				}
+				conn, err := testdb.Connect(ctx, urlFlag, scratch.URL())
+				if err != nil {
+					return err
+				}
+				defer func() { _ = conn.Close(ctx) }()
+				return conn.QueryRow(ctx, "select format(' newest100 %s s from the start of the first of %s files to the start of the last', extract(epoch from max(applied_at) - min(applied_at)), count(*)) from public.schema_migrations where version >= $1", files[len(files)-100].Version).Scan(&newest100)
+			}); err != nil {
+				_, _ = fmt.Fprintln(stderr, s.name, err)
+				return exitUnmeasured
+			}
+			_, _ = fmt.Fprintf(stdout, "LINE %s round %d from %s files %d blocks %d seconds %s load %s processor %s race %t%s\n", s.name, round, from, applied, run.Blocks, seconds(run.Time), avg, processorOf(readProc("cpuinfo")), raceDetector, newest100)
+		}
+	}
+	return exitWithin
 }
