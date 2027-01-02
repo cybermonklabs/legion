@@ -158,6 +158,7 @@ CLUSTER_TEST_PARTS_SHAPES = [
     "failover-refusals",
     "failover-run",
     "failover-control",
+    "failover-named-flags",
     "failover-schedule",
     "failover-failed",
     "failover-not-judged",
