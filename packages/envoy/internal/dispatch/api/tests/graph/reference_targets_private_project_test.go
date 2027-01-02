@@ -40,7 +40,7 @@ func TestAReferenceTargetOfAPrivateProjectAnswersAsAMissingOne(t *testing.T) {
 	comment, noComment := item("comment of the private project's issue",
 		`insert into comments (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, $4)`, rig.Private.Issue)
 	message, noMessage := item("message of the private project's issue",
-		`insert into messages (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, $4)`, rig.Private.Issue)
+		`insert into comments (id, issue_key, author, body, moved) values ($1::uuid, $2, $3::jsonb, $4, true)`, rig.Private.Issue)
 	deleted, noDeleted := item("deleted comment of the private project's issue",
 		`insert into comments (id, issue_key, author, body, deleted_at, deleted_by) values ($1::uuid, $2, $3::jsonb, $4, now(), $3::jsonb)`, rig.Private.Issue)
 	onHandbook, noOnHandbook := item("comment on the private project's handbook",

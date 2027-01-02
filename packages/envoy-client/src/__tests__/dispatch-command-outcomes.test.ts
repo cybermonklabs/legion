@@ -160,7 +160,7 @@ const ASK = "5a660655-04ad-4ce0-8a9b-93dd03c412b7";
 const ASK_READ = `GET /api/v1/asks/${ASK}`;
 const FOLLOW = `PUT /api/v2/asks/${ASK}/followers/session-1`;
 const COMMENT = "2f0c7c1e-6f0b-4b8e-9b55-0d4e7f1a2b3c";
-const FOLLOW_THREAD = `PUT /api/v1/comments/${COMMENT}/followers/session-1`;
+const FOLLOW_THREAD = `PUT /api/v2/comments/${COMMENT}/followers/session-1`;
 const API_ROUTE = "/api/v1/issues/DSP-1/comments";
 const internal: Reply = { status: 500, json: { code: "INTERNAL", error: "the write failed" } };
 const closed: Reply = { status: 409, json: { code: "ISSUE_CLOSED", error: "DSP-1 is closed" } };
@@ -278,15 +278,18 @@ describe("Dispatch command outcomes on a real connection", () => {
   test.each([
     { cause: "a dropped connection", reply: "drop" as Reply },
     { cause: "a 500", reply: internal },
-  ])("an uncertain unkeyed PUT after $cause is not retried", async (row) => {
+  ])("a follow of a thread is retried after $cause under its one key", async (row) => {
     const dispatch = await dispatchOn(true, () => row.reply);
 
     const error = await followThread(dispatch.url);
 
-    expect(dispatch.requests).toEqual([FOLLOW_THREAD]);
-    expect(dispatch.keys).toEqual([""]);
+    expect(dispatch.requests.length).toBeGreaterThan(1);
+    expect(new Set(dispatch.requests)).toEqual(new Set([FOLLOW_THREAD]));
+    const [key] = dispatch.keys;
+    expect(key).not.toBe("");
+    expect(new Set(dispatch.keys)).toEqual(new Set([key as string]));
     expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
-    expect(error).toMatchObject({ key: undefined });
+    expect(error).toMatchObject({ key });
   });
 
   test("a refused PUT is not retried", async () => {
@@ -372,12 +375,12 @@ describe("Dispatch command outcomes on a real connection", () => {
     }
   );
 
-  test("an unkeyed PUT with a broken success body ends unsettled without retry", async () => {
+  test("dispatch api's PUT with a broken success body ends unsettled without retry", async () => {
     const dispatch = await dispatchOn(true, () => ({ status: 200, cut: '{"followers":["sess' }));
 
-    const error = await followThread(dispatch.url);
+    const error = await api(dispatch.url, "PUT");
 
-    expect(dispatch.requests).toEqual([FOLLOW_THREAD]);
+    expect(dispatch.requests).toEqual([`PUT ${API_ROUTE}`]);
     expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
     expect(error).toMatchObject({ key: undefined });
   });

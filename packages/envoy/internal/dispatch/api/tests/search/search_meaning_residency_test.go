@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -25,8 +26,8 @@ import (
 // alone and are not marked degraded. Its control is an arm that leaves such a project out, as the
 // document and comment arms do: it misses the question.
 //
-// The server's bound here is 1,000 copies, the most that a search of one project takes from the
-// message arm, so BIG still holds more than one search takes. The product's bound of 11,669 would
+// The server's bound here is 400 copies, the most that a search of one project takes from the
+// ask arm, so BIG still holds more than one search takes. The product's bound of 11,669 would
 // need ten times the rows. The test copies the windows in one statement, since the trigger that
 // copies each as it is written is slow. It also gathers the statistics of embeddings, as a server
 // has them: without them each search reads all the windows again for each of its candidates.
@@ -34,10 +35,11 @@ func TestAnArmReadsAProjectOfManyCopiesWithNoWalkableGraphExactly(t *testing.T) 
 	t.Parallel()
 	const query = "brontalwick"
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{query: apitest.QueryVector()}}
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+	options := residencyServer(residencyOptions{
 		Embedder: embedder, MeaningVectorArms: true,
-		MeaningVectorExactWindows: int64(searchkit.MeaningGraphKindForTest("message").OneProjectDepth),
+		MeaningVectorExactWindows: int64(searchkit.MeaningGraphKindForTest("ask").OneProjectDepth),
 	})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 	issue := apitest.CreateInteractionIssue(t, handler, "BIG", "A thread of one long question", "Body text.")
 	ask := apitest.CreateSearchAsk(t, handler, issue.Key, "A long question?")
 	apitest.ProcessAllPending(t, database, embedder)
@@ -84,4 +86,18 @@ func TestAnArmReadsAProjectOfManyCopiesWithNoWalkableGraphExactly(t *testing.T) 
 				search, response.Results, slice.Copies)
 		}
 	}
+}
+
+type residencyOptions struct {
+	Embedder                  *apitest.FakeEmbedder
+	MeaningVectorArms         bool
+	MeaningVectorExactWindows int64
+}
+
+func residencyServer(wanted residencyOptions) testserver.TestServerOptions {
+	options := testserver.TestServerOptions{Embedder: wanted.Embedder, MeaningVectorExactWindows: wanted.MeaningVectorExactWindows}
+	if wanted.MeaningVectorArms {
+		options.MeaningVectorArms = core.MeaningVectorArmsOn
+	}
+	return options
 }
