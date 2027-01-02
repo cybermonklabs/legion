@@ -2713,7 +2713,7 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 			// A task's start request makes an exact claim's launches. An architect whose exit left its issue
 			// nothing open has no task to start it, so its run of unproductive exits launches it again.
 			unproductive := c.Role == claim.RoleArchitect && c.ArchitectExitStep == ArchitectExitRelaunch
-			asked := requested && c.Role == claim.RoleArchitect && c.Start.Generation != 0 && !c.ProcessEndedAt().IsZero()
+			asked := c.Role == claim.RoleArchitect && c.Start.Generation != 0 && !c.ProcessEndedAt().IsZero()
 			if !unproductive && !asked || c.Pending != nil && c.Pending.TaskLaunch != nil {
 				return nil
 			}
