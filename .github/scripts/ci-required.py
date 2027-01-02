@@ -337,6 +337,72 @@ PATH_READERS[re.compile(MIGRATION.pattern + r'\.sql')] = CHANNEL_READERS
 # What the server's operations are declared in, and the versions of the modules that render them.
 PATH_READERS[re.compile(ENVOY + r'/(internal/dispatch/)?go\.mod|' + API + r'/.+(?<!_test)\.go')] = {
     ENVOY + '/cmd/dispatch': API_DOCUMENT_READERS[ENVOY + '/cmd/dispatch']}
+PMDOC = DISPATCH + '/pmdoc'
+BLOCK_SCHEMA = PMDOC + '/schema/blocks.json'
+RELEASE_ONE_FRAMES = ENVOY + '/cmd/listener/testdata/release_one_direct_post_frames.json'
+REFUSAL_DESCRIPTIONS = ENVOY + '/internal/cipher/oauth/testdata/refusal-descriptions.json'
+SERVER_FILES = {
+    'packages/envoy-client': {
+        'bun_test': {DISPATCH + '/checkinreport/testdata/answers/*',
+                     DISPATCH + '/model/testdata/cases/ask-answer-lines.json',
+                     ENVOY + '/internal/bus/testdata/private-stream-subjects.json'},
+        'bun_test_base_release': {RELEASE_ONE_FRAMES},
+        'bun_test_connections': {ENVOY + '/natscred/testdata/refusals.json'},
+        'bun_test_device_login': {REFUSAL_DESCRIPTIONS},
+        'bun_test_dispatch': {DISPATCH + '/asof/testdata/absent-fields.json', API + '/testdata/status-change/*.json',
+                              API + '/testdata/main-answer-shapes/*.shape.json'},
+        'bun_test_dispatch_io': {ENVOY + '/internal/cipherclient/testdata/github-actions-token.json'},
+    },
+    'packages/cipher-client': {
+        'bun_test': {
+            REFUSAL_DESCRIPTIONS, ENVOY + '/cmd/cipher/testdata/settings-file-keys.json',
+            ENVOY + '/internal/cipher/api/testdata/unreadable-key-set-answers.json',
+            ENVOY + '/internal/cipher/oauth/testdata/refusal-codes.json',
+            *(ENVOY + f'/internal/cipherclient/testdata/{name}.json' for name in (
+                'github-actions-token', 'machine-identities', 'renewal', 'wire')),
+            *(ENVOY + f'/internal/ciphertoken/testdata/connection-proof-{name}.json' for name in ('go', 'ts'))},
+        'bun_test_device_login': {REFUSAL_DESCRIPTIONS},
+    },
+    'packages/contracts': {
+        'bun_test': {
+            RELEASE_ONE_FRAMES,
+            *(DISPATCH + f'/text/testdata/dispatch-{name}.json' for name in (
+                'block-id-encodings', 'code-ranges', 'text-references')),
+            ENVOY + '/internal/contracts/dispatch_issue_status.go', PMDOC + '/block_views_generated.go',
+            PMDOC + '/testdata/ask-block-scanner.json', PMDOC + '/testdata/block-pointer-values.json'},
+        'check_go': {ENVOY + '/**/*generated.go', DISPATCH + '/text/dashboard-pages.json', RELEASE_ONE_FRAMES},
+    },
+    PMDOC + '/gen': {'check': {BLOCK_SCHEMA, *(PMDOC + '/testdata/' + name for name in (
+        'browser-attributes.json', 'corpus/*.md', 'engine-answers.json', 'fixtures.json', 'plan-with-pull-request.json',
+        'plan-with-pull-request.md', 'splices.json', 'task-form-live-main.json', 'task-form-live.json',
+        'task-form-near.json', 'task-form-near/*.md', 'task-form-paste.json', 'typed-fence-lines.json'))}},
+    'packages/proof-editor': {
+        'bun_test_hard_break_before_html': {BLOCK_SCHEMA, PMDOC + '/testdata/hard-break-before-html-grid.json'},
+        'bun_test_live_tables': {BLOCK_SCHEMA},
+        'bun_test_long_markdown': {BLOCK_SCHEMA},
+        'bun_test_markdown': {BLOCK_SCHEMA, PMDOC + '/testdata/fixtures.json',
+                              PMDOC + '/testdata/plan-with-pull-request.json'},
+        'bun_test_markdown_parsers': {BLOCK_SCHEMA, PMDOC + '/testdata/typed-block-parity.json'},
+        'bun_test_markdown_paste': {BLOCK_SCHEMA, *(PMDOC + f'/testdata/{name}.json' for name in (
+            'fixtures', 'task-form-live', 'task-form-near', 'task-form-paste'))},
+    },
+    'packages/pi-legion': {'bun_test_controller_p0_api_fields': {BLOCK_SCHEMA}},
+}
+for package, tests in SERVER_FILES.items():
+    for test, files in tests.items():
+        for file in files:
+            PATH_READERS.setdefault(re.compile(fnmatch.translate(file)), {}).setdefault(package, set()).add(test)
+SERVER_FILE_PACKAGES = (
+    'packages/cipher-client', 'packages/contracts', 'packages/envoy-client', 'packages/proof-editor',
+    *(ENVOY + '/' + name for name in (
+        'cmd/cipher', 'cmd/listener', 'internal/bus', 'internal/cipher/api', 'internal/cipher/oauth',
+        'internal/cipherclient', 'internal/ciphertoken', 'internal/contracts', 'internal/contracts/keyshape',
+        'internal/prtext', 'launcherwire', 'listenerwire', 'listenerwire/native', 'natscred', 'rolecaller')),
+    *(DISPATCH + '/' + name for name in (
+        'api', 'api/apitest', 'asof', 'checkinreport', 'legion', 'model', 'pmdoc', 'pmdoc/gen', 'refs', 'rolesend',
+        'text', 'toolspec', 'webcaps')),
+)
+PATH_READERS[re.compile(rf'({"|".join(SERVER_FILE_PACKAGES)})/BUILD\.bazel')] = {'': {'ci_selector_server_files_test'}}
 REMOVED_ROUTE_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_checkout_builds_test'}}
 MUTANTS = tuple(f':(glob){tree}/**/testdata/mutants/*.patch' for tree in (ENVOY, DISPATCH_MODULE))
 # A pattern, so that the BUILD file alone holds the number of parts.
@@ -354,22 +420,21 @@ RELATED_TESTS = {
     'packages/daemon/cmd/legiond': {'legiond_test'},
     'packages/envoy/infra/core': {'core_test'},
     'packages/envoy/infra/gcp': {'gcp_test'},
-    CENSUS: {'issue_key_census_test'} | MIGRATION_READERS[CENSUS],
+    CENSUS: {'issue_key_census_test'},
     SIGHT_WALK: SIGHT_WALK_PARTS,
     DEAD_CODE: {'deadcode_test', 'unused_test'},
     **STATEMENT_TESTS,
-    **MODULE_READERS,
-    **API_DOCUMENT_READERS,
-    'scripts/e2e/lib': E2E_PROGRAM_READERS['scripts/e2e/lib'] | E2E_SCRIPT_READERS['scripts/e2e/lib'],
-    **{plugin: SCHEMAS_AT_IMPORT | API_DOCUMENT_READERS.get(plugin, set()) for plugin in PLUGINS},
-    ENVOY + '/cmd/dispatch': set().union(*(readers[ENVOY + '/cmd/dispatch'] for readers in (
-        API_DOCUMENT_READERS, MIGRATION_READERS, REMOVED_ROUTE_READERS))),
+    **dict.fromkeys(PLUGINS, SCHEMAS_AT_IMPORT),
+    **REMOVED_ROUTE_READERS,
     BROKER_REFERENCE_PACKAGE: {'broker_reference_test', 'broker_refusals_test'},
     CLIENT: {'api_document_test'},
     STORE_CHECK: {'legion-store-check_test'},
     DISPATCH_WEB: set().union(*DISPATCH_TEST_INPUTS.values()),
     'packages/envoy-client': COMMAND_TESTS['packages/envoy-client'],
 }
+for readers in PATH_READERS.values():
+    for package, names in readers.items():
+        RELATED_TESTS[package] = RELATED_TESTS.get(package, set()) | names
 
 
 def within(package, tree):
