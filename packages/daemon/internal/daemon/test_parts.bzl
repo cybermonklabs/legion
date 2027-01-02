@@ -142,6 +142,10 @@ _MARK_LAUNCH = [
     "TestAMarkTheLaunchCouldNotWriteStaysDue",
 ]
 
+_NEXT_CHANGE_WITHDRAWAL = [
+    "TestTheOwnersWithdrawalEndsTheControllersNextChangeAndNotAPersons",
+]
+
 # This test runs a scratch Dispatch and a daemon through about forty steps, one after another. In a shard of
 # daemon_test, beside the shard's other tests, it took 64.5 s and 73.1 s in Full CI run 53281334596, over the
 # 60 s that a case may take. So it runs in a part of its own, without those tests beside it. Its case keeps
@@ -199,6 +203,7 @@ PART_TESTS = (
     + _POD_UPDATE_ORDERS
     + _DELIVERED_END_TIMEOUT
     + _MARK_LAUNCH
+    + _NEXT_CHANGE_WITHDRAWAL
     + _BLOCKED_SCRATCH_DISPATCH
     + sorted(_ATTESTATION.values())
     + sorted(_STOPPED_WAITS.values())
@@ -697,6 +702,29 @@ def daemon_test_parts(daemon_test_env):
             "jj",
             "tmux",
         ],
+    )
+
+    go_test_part(
+        name = "daemon_next_change_withdrawal_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_NEXT_CHANGE_WITHDRAWAL),
+        ],
+        deadline = 60,
+        images = [],
+        services = [
+            "nats_jetstream_pool",
+            "postgres_dispatch",
+        ],
+        shared = True,
+        tags = [
+            "cpu:4",
+            "x86_64",
+        ],
+        tools = ["jj"],
     )
 
     go_test_part(

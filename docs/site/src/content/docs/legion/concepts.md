@@ -798,13 +798,13 @@ An own pull request merged before `merging` also keeps those steps.
 An initial code-free root whose work merges through its children still uses its existing empty-commit/pull-request procedure.
 An old pull request approval certifies no changed external evidence.
 
-A next change that opens no pull request can end when every reason it carries is resolved.
-Every reason, including a withdrawn report, still requires a counted verification-results read of the active change's generation.
-The read that created the change belongs to the prior generation and cannot end it.
-A read queued before the change can supply that fresh read if it starts after the change begins.
-A read already in progress when the change begins keeps its earlier generation and cannot end the change.
-Withdrawing a reason of an active change requests that read immediately, without waiting for an unrelated result event.
-A parked change stays parked: neither a withdrawal nor an already-queued read restarts it or requests a new read or work.
+A next change that opens no pull request can end when the owner withdraws the last reason it carries.
+Legion has no verification-results read of its own, so no read is needed before that end.
+Where the daemon records no pull request of the change and the change is neither parked nor stopped, the withdrawal asks Dispatch for the verified close of that generation; a later generation of the issue drops that request.
+The request carries the withdrawal's reason, as the architect's `close_root` carries its message, so it is the architect's close and not an automatic one: the daemon does not hold it for the architect of a reopened root, and it posts that reason on the issue when Dispatch closes it.
+The change stays open until Dispatch closes the issue. Then it ends like any other close: its running agents are released, and the issue is done at the same generation.
+Dispatch's close conditions decide. An open pull request of the issue, a planned task with no delivery, or a check with no standing pass keeps the issue open, and the issue architect is told what Dispatch named.
+A parked change stays parked: a withdrawal neither restarts it nor requests a close or new work.
 
 A change started by a failure from the daemon's former production check needs a corrective pull request, because the daemon no longer starts assessments of the retained merge.
 That check keeps its recorded outcome, and Dispatch judges the applicable Verification checks at the corrective delivery.

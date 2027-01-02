@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  The owner's withdrawal of the last reason of a next change that opened no pull request of its own now
+  asks Dispatch for the verified close of that change's generation. The request carries the withdrawal's
+  reason, as `close_root` carries the architect's message, so the daemon does not hold it for the architect
+  of a reopened root, and the reason is posted when Dispatch closes the issue. Before, the withdrawal wrote only the
+  request row, so a change started by the controller's `todo` on merged work stayed open with no reason
+  left. The change stays open until Dispatch closes the issue, and then ends like any other close, so a
+  running attempt is released in the ordinary way. Where Dispatch refuses, for example for an open pull
+  request the daemon has not recorded or a planned task with no delivery, the change stays open and the
+  issue architect is told. A parked or stopped change stays as it is, a withdrawal of a reason of an
+  earlier generation asks nothing, and the owner's withdrawal of a person's request stays refused
+  (`DEFECT_REQUEST_OF_A_PERSON`).
+time: 2027-01-02T12:27:25Z
+custom:
+  Issue: INFRA-3570
