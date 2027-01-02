@@ -191,7 +191,9 @@ func TestProjectReleaseCaseLSetupLive(t *testing.T) {
 	issue := firstMessageIssue(t, r, "Start the task that the release proof drops from its plan", false)
 	token := r.token(issue, claim.RoleImplementer)
 	c := &releaseCase{name: "L", issue: issue, token: token}
+	dispatchTokenFile := r.rt.dispatchTokenFile
 	w := &releaseWorld{t: t, r: r, tasks: firstMessageTaskClient(t, r, r.scratch.base)}
+	r.cfg.DispatchTokenFile = dispatchTokenFile
 	w.seed(c, repo)
 	serveFirstMessageGitHub(t, r, issue, repo)
 	r.boot()
