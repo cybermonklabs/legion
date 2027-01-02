@@ -980,7 +980,6 @@
 //packages/envoy/internal/dispatch/textversions:textversions_test_shard_1	medium	moderate	-	//packages/envoy/internal/dispatch/textversions:textversions_test
 //packages/envoy/internal/dispatch/versions:versions_test	medium	moderate	-
 //packages/envoy/internal/dispatch/workflowstore:workflowstore_test	medium	long	-
-//packages/envoy/internal/dispatch/writingcheck/plainwords:plainwords_test	medium	moderate	-
 //packages/envoy/internal/dockercanary:dockercanary_test	medium	moderate	-
 //packages/envoy/internal/id:id_test	medium	moderate	-
 //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_go_tests	medium	moderate	300

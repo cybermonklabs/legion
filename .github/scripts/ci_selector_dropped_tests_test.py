@@ -137,6 +137,27 @@ class DroppedRequiredTest(RequiredFixture):
                 packages = tuple(f'//{package}:' for package in readers)
                 self.assertEqual(expected, [label for label in labels if label.startswith(packages)])
 
+    def test_a_change_of_the_plain_words_skill_selects_the_test_that_compares_dispatchs_copy_with_it(self):
+        copy = 'packages/envoy/internal/dispatch/writingcheck/plainwords'
+        skills = ('plain-words/SKILL.md', 'plain-words/references/patterns.md', 'envoy/SKILL.md')
+        for path in ('BUILD.bazel', *skills):
+            self.write('skills/' + path)
+        self.write(copy + '/BUILD.bazel')
+        self.query_bazel({'skills': [['sh_test', 'own_test', []]], copy: [['go_test', 'plainwords_test', []]]})
+        self.base = self.commit()
+        heads = {}
+        for path in skills:
+            self.git('checkout', '-q', '--detach', self.base)
+            self.write('skills/' + path, 'changed')
+            heads[path] = self.commit()
+        self.comparison('')
+        for path in skills:
+            with self.subTest(path=path):
+                self.git('checkout', '-q', '--detach', heads[path])
+                labels = self.select(heads[path]).stdout.splitlines()
+                self.assertIn('//skills:own_test', labels)
+                self.assertEqual(path.startswith('plain-words/'), f'//{copy}:plainwords_test' in labels)
+
     ENVOYS, OWN = 'packages/envoy/internal/dispatch', 'dispatch/internal'
 
     def write_dispatch(self, tree):
