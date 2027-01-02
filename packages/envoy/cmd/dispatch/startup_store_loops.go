@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
@@ -170,8 +171,12 @@ func (startup *startupState) startStoreLoops() {
 	runner.startJob(jobRefsFormsReconciliation, func() {
 		documentService.RunRefsFormsReconciliation(ctx, leases.jobs[jobRefsFormsReconciliation], boot.LeaseInterval)
 	})
+	alone := func(ctx context.Context, q store.Queryer) (bool, error) {
+		return processes.EveryLiveServes(ctx, q, buildCommit)
+	}
 	startup.startTableCopy(jobTextEditionsCopy, func() {
-		database.NewTableCopyJob(refs.TextEditionsCopy, &refs.TextEditions{}, slog.Default(), clock.Real(), boot.TableCopyInterval).Run(ctx)
+		database.NewTableCopyJob(refs.TextEditionsCopy, &refs.TextEditions{}, slog.Default(), clock.Real(), boot.TableCopyInterval).
+			CompareAnewOnceAlone("edition-numbers", alone).Run(ctx)
 	})
 	startup.startTableCopy(jobLinkFactsDeletion, func() {
 		refs.NewLinkFacts(database, slog.Default(), clock.Real(), boot.LeaseInterval).Run(ctx)

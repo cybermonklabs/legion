@@ -13,6 +13,7 @@ var functionsThatTheKeyFillRuns = map[string]string{
 	"asks_scope_marks":                       "it returns while id, documents, issue and the anchor stay",
 	"backlink_mark_artifacts":                "it marks what changed in the columns that a link reads, which is nothing",
 	"backlink_mark_document_blocks":          "it marks what changed in the columns that a link reads, which is nothing",
+	"backlink_mark_links":                    "the marks of the editions call it with no question, and it returns",
 	"backlink_mark_message_blocks":           "it marks what changed in the columns that a link reads, which is nothing",
 	"backlink_mark_pending":                  "the marks of the blocks call it with no link",
 	"backlink_mark_text_editions":            "it marks a question whose parts changed, which is none",

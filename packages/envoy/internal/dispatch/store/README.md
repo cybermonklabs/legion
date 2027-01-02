@@ -1126,6 +1126,11 @@ The steps are the work of a `store.TableCopier`, and `store.TableCopyJob` runs t
 Only the copy of the priorities and the workflow records into the graph has a job of its own, `graphstore.CopyStores`, which ends once it has its proof.
 `DISPATCH_TABLE_COPIES=off` stops the job of every copy, and the triggers go on.
 
+The release whose saves write the new table has triggers in both directions, and each keeps the other place right for the build that reads it.
+In that release the comparison runs again once every live server is of that build (`TableCopyJob.CompareAnewOnceAlone`).
+
+A migration that closes the old table first sets `table_copies.ended_at`, under the lock of the copy's row, which each step of the job holds.
+From then on no server takes a step of the copy, a server of the build before included, which would otherwise read the old table as if nobody had saved since.
 The copy's row stays until no build with its job can come back, because such a build would begin the copy again.
 
 ## Row security

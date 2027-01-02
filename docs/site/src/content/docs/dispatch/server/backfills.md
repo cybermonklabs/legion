@@ -332,6 +332,7 @@ In the release after that, a save writes the new table alone.
 Triggers on it then write the same change into the old tables, so a server of the release before reads the same, in the roll and after a rollback.
 Before its servers take over, `dispatch migrate` takes the steps that are left of the copy in a release pass, and `/readyz` names the pass until it has run.
 A text that `dispatch migrate` leaves open is copied by the next save of it, before that save reads the new table, or by the job.
+Once every live server runs that release, the job compares both places again.
 
 Each process with the `worker` role runs the jobs.
 A job takes no lease: each of its steps is one short transaction that holds the copy's row of `table_copies`, where the copy goes on from.

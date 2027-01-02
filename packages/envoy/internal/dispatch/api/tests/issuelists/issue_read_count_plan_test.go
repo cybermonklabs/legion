@@ -47,7 +47,7 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	}
 	for _, statement := range []string{
 		`insert into comment_blocks (comment_id,block_id,node_id,position,type,text_sha256,excerpt,changed_revision,changed_at)
-		 select $1::uuid,'b'||n,$1::text||'#b'||n,n,'paragraph','sha','excerpt',1,now() from generate_series(1,3000) n where $2 <> ''`,
+		 select $1::uuid,'b'||n,'comment/'||$1::text||'#b'||n,n,'paragraph','sha','excerpt',1,now() from generate_series(1,3000) n where $2 <> ''`,
 		`insert into text_links (from_kind,from_id,block_id,kind,to_kind,to_id,created_at)
 		 select 'comment',$1::uuid,'b'||n,'mentions','issue',$2,now() from generate_series(1,3000) n`,
 		`insert into text_links (from_kind,from_id,block_id,kind,to_kind,to_id,created_at)

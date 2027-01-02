@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -87,7 +88,7 @@ func TestExpertPressSeedProfile(t *testing.T) {
 			docRefs, askRefs, commentRefs, messageRefs, repeats)
 	}
 
-	rows, err := database.Pool.Query(ctx, `select distinct to_kind, to_id from text_links order by 1, 2`)
+	rows, err := database.Pool.Query(ctx, `select distinct `+graphstore.FactKindSQL("to_kind", "to_id")+`, to_id from text_links order by 1, 2`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +120,7 @@ func TestExpertPressSeedProfile(t *testing.T) {
 		  (select count(*) from comments c
 		   join comments p on p.id = c.reply_to or c.replies_to_block = 'comment/' || p.id::text || '#b1'
 		   where (c.issue_key, c.artifact_id, c.ask_id) is distinct from (p.issue_key, p.artifact_id, p.ask_id)),
-		  (select count(*) from text_links r join artifacts d on d.id = r.from_id
+		  (select count(distinct r.to_id) from text_links r join artifacts d on d.id = r.from_id
 		   join issues i on i.key = r.to_id join projects p on p.key = i.project_key
 		   where d.ref_key = 'SEED1-1/spec' and r.from_kind = 'artifact' and r.to_kind = 'issue'
 		   and p.visibility = 'private')`).Scan(&longThread, &anchors, &wrongOwners, &privateTargets); err != nil {

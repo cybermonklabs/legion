@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 )
 
 type linkAudience int
@@ -163,18 +164,14 @@ func TestTheReferencesReadListsALinkIntoAnOwnBlockToEachReaderWhoMayReadIt(t *te
 		expect("the issue's own link to "+target.name, "comment", own, target.via, seenByNobody)
 
 		moved := item(ItemMessage, "CITE-1")
-		insertReference(t, tx, "message", moved, target.kind, target.node)
 		insertReference(t, tx, "comment", moved, target.kind, target.node)
 		expect("a former message's mention of "+target.name, "comment", moved, target.via, target.audience)
-		dropped := item(ItemMessage, "CITE-1")
-		insertReference(t, tx, "message", dropped, target.kind, target.node)
-		expect("a mention that a former message's comment no longer holds of "+target.name, "comment", dropped, target.via, seenByNobody)
 		ownMoved := item(ItemMessage, "CORE-1")
-		insertReference(t, tx, "message", ownMoved, target.kind, target.node)
 		insertReference(t, tx, "comment", ownMoved, target.kind, target.node)
 		expect("the issue's own former message's mention of "+target.name, "comment", ownMoved, target.via, seenByNobody)
 	}
 
+	refstest.SeedEditions(t, tx)
 	for at, reader := range readers {
 		var got []string
 		for _, row := range referencesOf(t, tx, reader.who).LinkedFrom {

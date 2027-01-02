@@ -310,6 +310,7 @@ go_test(
         "target_of_test.go",
         "text_editions_before_test.go",
         "text_editions_compare_test.go",
+        "text_editions_copied_test.go",
         "text_editions_fill_test.go",
         "text_editions_follow_test.go",
         "text_editions_limits_test.go",

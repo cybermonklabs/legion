@@ -27,9 +27,9 @@ func MigrateThrough(ctx context.Context, database *store.Store, version int) err
 	return err
 }
 
-// CopiesEndedMigration is the first migration that refuses a database whose messages are not all comments, or whose
-// links are not all in text_links.
-const CopiesEndedMigration = 20270102083000
+// CopiesEndedMigration is the first of the two migrations that refuse a database whose copies have not ended: the one
+// of the editions in text_editions, and then the ones of the links in text_links and of the messages in comments.
+const CopiesEndedMigration = 20270102082900
 
 // MigrateToMovedPostsCopy applies each embedded migration before CopiesEndedMigration: the schema on which a server
 // copies the messages of an older build.
@@ -38,12 +38,13 @@ func MigrateToMovedPostsCopy(ctx context.Context, database *store.Store) error {
 	return err
 }
 
-// LinksCompared leaves the copy of the links as the release before does: every text is copied, and a comparison that
-// began after the last older server found no difference.
-func LinksCompared(ctx context.Context, database *store.Store) error {
+// CopiesCompared leaves the copies of the links and of the editions as the release before does: every text is copied, and
+// a comparison that began after the last older server found no difference.
+func CopiesCompared(ctx context.Context, database *store.Store) error {
 	_, err := database.Pool.Exec(ctx, `
-		update table_copies set copied_at = coalesce(copied_at, now()), compared_at = now(), place = place || '{"stage": "both-ways"}'
-		where copy = 'text_links'`)
+		update table_copies set copied_at = coalesce(copied_at, now()), compared_at = now(), place = place || jsonb_build_object('stage',
+			case copy when 'text_links' then 'both-ways' else 'edition-numbers' end)
+		where copy in ('text_links', 'text_editions')`)
 	return err
 }
 

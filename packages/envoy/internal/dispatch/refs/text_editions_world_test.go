@@ -42,7 +42,12 @@ type editionsWorld struct {
 
 func newEditionsWorld(t testing.TB) *editionsWorld {
 	t.Helper()
-	w := &editionsWorld{t: t, database: storetest.Open(t), owner: store.IssueOwner("EDN-1")}
+	return editionsWorldOn(t, storetest.Open(t))
+}
+
+func editionsWorldOn(t testing.TB, database *store.Store) *editionsWorld {
+	t.Helper()
+	w := &editionsWorld{t: t, database: database, owner: store.IssueOwner("EDN-1")}
 	w.steps = tablecopytest.Of(t, w.database.Pool, TextEditionsCopy, func() tablecopytest.Job { return w.job(w.copied) })
 	w.exec(`insert into projects (key, name, default_assignee) values ('EDN', 'Editions', 'alice'), ('EDP', 'Papers', 'alice')`)
 	w.exec(`insert into issues (key, project_key, number, title, created_by, rank) values ('EDN-1', 'EDN', 1, 'Editions', '{"kind":"user","id":"alice"}', 'U')`)

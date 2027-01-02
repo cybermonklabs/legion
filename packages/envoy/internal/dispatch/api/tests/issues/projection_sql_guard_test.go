@@ -463,6 +463,27 @@ func unresolvedDynamicSQL(byHand migrationReadByHand, sql string, report sqlProj
 	return report.unresolved
 }
 
+func textsReadByHand(t *testing.T) []string {
+	t.Helper()
+	var texts []string
+	for name, byHand := range migrationsReadByHand {
+		body, err := fs.ReadFile(store.Migrations(), "migrations/"+name)
+		if err != nil {
+			t.Fatalf("read migration %s: %v", name, err)
+		}
+		if sum := sha256.Sum256(body); byHand.text == hex.EncodeToString(sum[:]) {
+			texts = append(texts, string(body))
+		}
+	}
+	return texts
+}
+
+func bodyStandsIn(texts []string, body string) bool {
+	return strings.TrimSpace(body) != "" && slices.ContainsFunc(texts, func(text string) bool {
+		return strings.Contains(text, "$$"+body+"$$")
+	})
+}
+
 var bridgeProjectionWrites = map[string][]string{
 	"migration": {
 		"20261230200104_message_bridge.up.sql: insert into comments",
@@ -558,6 +579,7 @@ func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context,
 		}
 	}
 	inspect := inspectEachSQL(t, definitions)
+	readByHand := textsReadByHand(t)
 	checkRoutine := func(kind string, r catalogRoutine) {
 		switch {
 		case r.language == "sql" || r.language == "plpgsql":
@@ -589,6 +611,10 @@ func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context,
 			for _, unresolved := range report.unresolved {
 				if r.label == "dispatch_equal_request_roles()" && changesOnlyRequestRoles(r.defSQL) {
 					dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s %s: rights and policies of dispatch_open", kind, r.label))
+					continue
+				}
+				if bodyStandsIn(readByHand, r.prosrc) {
+					dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s %s: read by hand with its migration", kind, r.label))
 					continue
 				}
 				t.Errorf("%s %s holds unresolved dynamic SQL: %s", kind, r.label, unresolved)
@@ -1133,5 +1159,26 @@ end $$;
 				}
 			}
 		})
+	}
+}
+
+// TestSQLProjectionGuardTakesAFunctionReadByHandWithItsMigrationAlone: a function keeps its text in the database, so the
+// reading of its migration covers it as long as its body is the one that stands there.
+func TestSQLProjectionGuardTakesAFunctionReadByHandWithItsMigrationAlone(t *testing.T) {
+	t.Parallel()
+	const body = "\nbegin\n  execute format('delete from public.%I', of_kind || '_block_refs');\nend;\n"
+	texts := []string{"create function public.taken() returns void language plpgsql as $$" + body + "$$;\n"}
+	for _, read := range []struct {
+		name, body string
+		want       bool
+	}{
+		{"the body that was read", body, true},
+		{"a body with one more statement", strings.Replace(body, "end;", "  delete from comments;\nend;", 1), false},
+		{"a part of the body that was read", strings.TrimPrefix(body, "\nbegin\n"), false},
+		{"no body", "", false},
+	} {
+		if got := bodyStandsIn(texts, read.body); got != read.want {
+			t.Errorf("%s: taken %v, want %v", read.name, got, read.want)
+		}
 	}
 }

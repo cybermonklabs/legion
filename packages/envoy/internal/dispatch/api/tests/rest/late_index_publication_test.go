@@ -84,7 +84,6 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 					}
 					if kind == "unpublished mention" {
 						apitest.LegionExec(t, database, `update text_links set source_seq = null, source_event = null where from_kind = 'artifact' and from_id = $1`, document.ID)
-						cause = graphstore.NoEvent
 					}
 					before := storedMentions(t, database, document.ID, targetKey)
 					if first {

@@ -90,3 +90,16 @@ func run(t testing.TB, q execer, what string, statements ...string) {
 		}
 	}
 }
+
+// EditionsToSearch gives text_editions rows to search: the check of indexes cannot make up one that holds the conditions of
+// that table.
+const EditionsToSearch = `
+	insert into projects (key, name, default_assignee) values ('EDS', 'Editions', 'alice');
+	insert into issues (key, project_key, number, title, created_by, rank) select 'EDS-' || n, 'EDS', n, 'Editions ' || n, '{"kind":"user","id":"alice"}', 'U' || n || 'U' from generate_series(1, 120) n;
+	with said as (insert into comments (issue_key, author, body) select 'EDS-' || n % 120 + 1, '{"kind":"user","id":"alice"}', 'Word ' || n || '.' from generate_series(1, 500) n returning id, body)
+	insert into text_editions (comment_id, place, number, at, words_in, part_ids, part_types, part_made, part_changed, part_from, part_to, text_sha256, next_part)
+		select id, 1, 1, now(), 'item', '{b1}', '{p}', '{1}', '{1}', '{0}', array[length(body)], text_edition_sum(body), 2 from said;
+	with asked as (insert into asks (issue_key, author, question) select 'EDS-' || n % 120 + 1, '{"kind":"user","id":"alice"}', 'Word ' || n || '?' from generate_series(1, 500) n returning id, question, options, answer)
+	insert into text_editions (ask_id, place, number, at, words_in, part_ids, part_types, part_made, part_changed, text_sha256, next_part)
+		select id, 1, 1, now(), 'item', '{b1}', '{question}', '{1}', '{1}', text_edition_sum(array_to_string(
+			text_edition_ask_sums(text_edition_ask_words(question, options, answer), '{question}', null), E'\n', 'a part without words')), 2 from asked`

@@ -1313,6 +1313,8 @@ The six share one module, which pins their dependency versions, and one image; t
   The function never guesses: where it cannot tell which words an edition had, it changes no row and leaves the text to the job (`table_copy_open`), and a fault in it refuses no save either.
   Once the copy is compared and equal, each text that lacks an edition of the old tables stands in `table_copy_open`.
   A read does not ask that table: it answers from the editions that stand here.
+  So the migrations of this release refuse a database on which the release before has not compared the copy with its own numbers of the editions, or whose comparison left a text that the copy cannot build (`20270102082900_text_editions_copied`).
+  They let a text pass that waits for the job, because this release runs the job too.
   Where the words of a comment are newer than its present edition, a read cuts the parts from the words as the next index will.
   The job finds the edition of each earlier wording of a comment by its parts (`matchTextEditions`), since no old table says it.
   The comparison (`refs.TextEditions.Compare`) reads the words of each part through its places, as a later reader will, and is written apart from the function and the job, because it has to find their mistakes.
