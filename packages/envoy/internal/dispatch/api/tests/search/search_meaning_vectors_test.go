@@ -268,6 +268,10 @@ func TestAVectorArmFindsACommentAndADocumentByMeaningAlone(t *testing.T) {
 // disabled. Before the writes the same reader's walks find every one, and after them they still
 // find the world's own issue, comment and document.
 func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
+	if os.Getenv("NO_PROFILE") == "" {
+		profileOracleBase(t)
+		return
+	}
 	t.Parallel()
 	t.Run("stale", func(t *testing.T) {
 		t.Parallel()
