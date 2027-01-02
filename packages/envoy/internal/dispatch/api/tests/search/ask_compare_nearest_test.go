@@ -701,14 +701,19 @@ func TestTheNearestReadsTakeTurns(t *testing.T) {
 		}()
 		return answer
 	}
-	var done func()
-	for turn := range searchkit.NearestLimitForTest {
-		ended, err := searchkit.ServerNearestTurnForTest(server, t.Context())
+	turn := func() (done func()) {
+		t.Helper()
+		done, err := searchkit.ServerNearestTurnForTest(server, t.Context())
 		if err != nil {
-			t.Fatalf("take turn %d, which is free: %v", turn+1, err)
+			t.Fatalf("take a turn that is free: %v", err)
 		}
-		done = ended
+		return done
 	}
+	turn()
+	if got := testwait.Receive(t, "the answer of a read beside one that holds its turn", read()); got.err != nil || !slices.Equal(got.found, []string{near}) {
+		t.Fatalf("a read beside one that holds its turn gives %v and %v, want %s", got.found, got.err, near)
+	}
+	done := turn()
 
 	late := read()
 	fake.AwaitArmedAt(t, "a read that waits for its turn", start.Add(searchkit.NearestWaitForTest))
