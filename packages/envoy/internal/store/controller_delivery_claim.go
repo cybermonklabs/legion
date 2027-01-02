@@ -34,7 +34,7 @@ func (r *Registry) takeRoleClaim(ctx context.Context, roles bus.KeyValue, role s
 	})
 }
 
-func (r *Registry) deleteRoleClaim(ctx context.Context, roles bus.KeyValue, role string, previous RoleClaim) error {
+func (r *Registry) deleteRoleClaimKey(ctx context.Context, roles bus.KeyValue, role string, previous RoleClaim) error {
 	header := epochDeleteHeader(previous.epochFloor())
 	if _, controller := bus.ControllerNoticeLane(role); r.controllerDelivery == nil || !controller {
 		return roles.DeleteWithHeader(ctx, role, previous.Revision, header)

@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -23,11 +25,10 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dedupe"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -49,11 +50,11 @@ type sizedRig struct {
 	writer  *bus.Client
 }
 
-func newSizedRig(t *testing.T) *sizedRig {
+func newSizedRig(t *testing.T, options ...bus.ConnectOption) *sizedRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client := setupPublishTestClientOn(t, url, bus.WithMaxPayloadCap(sizedCap))
-	return newSizedRigWithClients(t, client, setupPublishTestClientOn(t, url))
+	client := setupPublishTestClientOn(t, url, append(options, bus.WithMaxPayloadCap(sizedCap))...)
+	return newSizedRigWithClients(t, client, setupPublishTestClientOn(t, url, options...))
 }
 
 func newSizedRigWithClients(t *testing.T, client, writer *bus.Client, options ...store.OpenOption) *sizedRig {
@@ -87,11 +88,41 @@ func originSizeAdmissionOptions() []bus.ConnectOption {
 	}
 }
 
-func newAdmittedSizedRig(t *testing.T) *sizedRig {
+func originSizeGateOnOptions() []bus.ConnectOption {
+	return append(originSizeAdmissionOptions(), bus.WithEnvironment(func(key string) (string, bool) {
+		if key == bus.ControllerDeliveryGateEnvVar {
+			return "on", true
+		}
+		return "", false
+	}))
+}
+
+var endedMessageSize = regexp.MustCompile(`a message of (\d+) bytes`)
+
+func requireRefusedNoticeNamed(t *testing.T, line map[string]any, sender string) {
+	t.Helper()
+	messageID, _ := line["dead_letter_message_id"].(string)
+	eventID, _ := line["event_id"].(string)
+	size, _ := line["size_bytes"].(float64)
+	errorText, _ := line["error"].(string)
+	stated := endedMessageSize.FindStringSubmatch(errorText)
+	if len(stated) != 2 {
+		t.Fatalf("UNKNOWN: the ending's error %q states no message size to check size_bytes against", errorText)
+	}
+	want, err := strconv.ParseFloat(stated[1], 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if line["source_session"] != sender || eventID == "" || messageID == "" || size != want {
+		t.Errorf("the refused notice's line is %v, want source_session %s, an event_id, a dead_letter_message_id and size_bytes %v", line, sender, want)
+	}
+}
+
+func newAdmittedSizedRig(t *testing.T, options ...bus.ConnectOption) *sizedRig {
 	t.Helper()
 	url := testnats.URL(t)
 	provisionOriginSizeNoticeStream(t, url)
-	options := originSizeAdmissionOptions()
+	options = append(originSizeAdmissionOptions(), options...)
 	client := setupPublishTestClientOn(t, url, append(options, bus.WithMaxPayloadCap(sizedCap))...)
 	rig := newSizedRigWithClients(t, client, setupPublishTestClientOn(t, url, options...))
 	enableOriginSizeNoticeAdmission(t, &rig.cfg, rig.writer)
@@ -316,14 +347,6 @@ func TestTheOriginHeaderAloneStopsNoCopy(t *testing.T) {
 			topic := contracts.RoleTopicPrefix + role
 			return rig.harness, routeSend(rig, publishRoute, bus.KeptRoleSubject(role), topic, roleFields(topic), http.StatusAccepted)
 		}},
-		{"the send route's role keep", originCopyKeep, 1, func(t *testing.T) (listenerDeliveryHarness, sizedSend) {
-			const role, target = "sized-send-keep", "ses_sized_target"
-			rig := newSizedRoutes(t)
-			rig.live(t, target, nil)
-			return rig.harness, routeSend(rig, sendRoute, bus.KeptRoleForSubject(2*time.Hour, role), contracts.LegacyAgentSubject(target),
-				map[string]any{"target_session": target, "source": "dispatch", "role": role, "keep_for": "2h",
-					"controller_delivery": contracts.ControllerDeliveryDeliberate}, http.StatusAccepted)
-		}},
 		{"the forward retry", originCopyRoute, 1, sizedRetry},
 		{"the kept lane's drain", originCopyDrain, 1, drain},
 		{"the takeover copy", originCopyTakeover, 1, takeover(asWired)},
@@ -398,7 +421,9 @@ func TestTheOriginHeaderAloneStopsNoCopy(t *testing.T) {
 			}
 			const calibration = 300
 			first := carries("the first message", sizedPayload(calibration), true)
-			most := sizedCap - storedBytes(first.Header, nil) - (len(first.Data) - calibration)
+			header := maps.Clone(first.Header)
+			header.Del(bus.KeptKeyedHeader)
+			most := sizedCap - storedBytes(header, nil) - (len(first.Data) - calibration)
 			carries("the message just inside the limit", sizedPayload(most-sizedMargin), true)
 			carries("the message that only its header takes past the limit", sizedPayload(most+sizedMargin), false)
 			carries("the message behind it", sizedPayload(calibration), true)
@@ -470,8 +495,13 @@ func TestAWalkPastAWithdrawnFrameReportsEachMessageThatLosesItsOriginOnce(t *tes
 				late.IssuedAt = time.Now().Add(-2 * lateFrameAge).UnixMilli()
 				stored := rig.store(t, holder, late, roleForward{item: kept, sessionID: sizedHolder}.msgID(holder), topic)
 				key := strings.TrimPrefix(late.DedupeKey, contracts.RoleForwardDedupePrefix)
-				rig.store(t, lane, withdrawnFrame(late, key, stored.Sequence), takenFrameMsgID(key, role, stored.Sequence), topic)
+				rig.store(t, lane, withdrawnFrame(late, key, stored.Sequence), bus.TakenFrameMsgID(key, role, stored.Sequence), topic)
 				rig.store(t, lane, kept, bus.KeptMsgID(kept.DedupeKey, role), topic)
+				if row.another {
+					recovery := earlier
+					recovery.Payload = ""
+					rig.store(t, lane, recovery, bus.ForwardMsgID(recovery.EventID, lane), topic)
+				}
 				if err := drainKeptRole(testwait.Context(t), rig.cfg, role, time.Now); err != nil {
 					t.Fatalf("drain the role's lane: %v", err)
 				}
@@ -487,6 +517,32 @@ func TestAWalkPastAWithdrawnFrameReportsEachMessageThatLosesItsOriginOnce(t *tes
 				}
 				if again == nil {
 					t.Fatalf("UNKNOWN: the walk forwarded nothing past the withdrawn frame at %d", stored.Sequence)
+				}
+				var recovered contracts.Envelope
+				if err := json.Unmarshal(again.Data, &recovered); err != nil || recovered.Payload != earlier.Payload || recovered.PayloadSummary != earlier.PayloadSummary {
+					t.Fatalf("the recovered frame lost A's complete content: %v", err)
+				}
+				if row.another {
+					for _, held := range storedEnvelopes(t, rig.harness.client, holder) {
+						if held.item.EventID == kept.EventID {
+							t.Fatalf("distinct B reached the holder at %d, want terminal key_conflict", held.seq)
+						}
+					}
+					letters := 0
+					for _, letter := range sentTo(t, rig.harness.client, sizedSender) {
+						if letter.Source == "envoy" && letter.SourceEventID == kept.EventID {
+							letters++
+						}
+					}
+					if got := linesIn(rig.harness.logs.String(), roleDeadLetterStoredLine, map[string]any{"event_id": kept.EventID, "reason": "key_conflict"}); letters != 1 || len(got) != 1 {
+						t.Fatalf("distinct B has %d letters and %d key_conflict outcomes, want one of each", letters, len(got))
+					}
+					following := listenerCopy(role, sizedSender, "the copy following distinct B and A's recovery")
+					rig.store(t, lane, following, bus.KeptMsgID(following.DedupeKey, role), topic)
+					if err := drainKeptRole(testwait.Context(t), rig.cfg, role, time.Now); err != nil {
+						t.Fatal(err)
+					}
+					rawCopy(t, rig.harness.client, holder, following.EventID)
 				}
 				return again, kept, earlier
 			}
@@ -673,20 +729,20 @@ func sizedRetry(t *testing.T) (listenerDeliveryHarness, sizedSend) {
 	}
 }
 
-func TestARoleMessageWhoseHeaderAloneNamesItsProjectEndsAndTellsItsSender(t *testing.T) {
+func TestTheRoleLaneRefusesAMessageWhoseSubjectAloneNamesItsProject(t *testing.T) {
 	t.Parallel()
 	const role, text = "sized-named", "the private text"
 	arrival := contracts.RoleTopicPrefix + "PRIV." + role
 	for _, row := range []struct {
 		name, source, sender, mark string
 		held                       bool
-		letters                    int
 	}{
-		{"from a session, to a held role", "agent", sizedSender, "", true, 1},
-		{"from a session, to a role nobody holds", "agent", sizedSender, "", false, 1},
-		{"from no session", "agent", "", "", true, 0},
-		{"under a publisher's source", "dispatch", sizedSender, "", true, 0},
-		{"with a role mark whose project no reader finds", "agent", sizedSender, "PRIV." + role + ".x", true, 1},
+		{"from a session, to a held role", "agent", sizedSender, "", true},
+		{"from a session, to a role nobody holds", "agent", sizedSender, "", false},
+		{"from no session", "agent", "", "", true},
+		{"under a publisher's source", "dispatch", sizedSender, "", true},
+		{"under a program's source", "program", sizedSender, "", true},
+		{"with a role mark whose project no reader finds", "agent", sizedSender, "PRIV." + role + ".x", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -696,69 +752,55 @@ func TestARoleMessageWhoseHeaderAloneNamesItsProjectEndsAndTellsItsSender(t *tes
 				claimRoleFor(t, rig.harness.registry, rig.harness.sessions, sizedHolder, role, nil)
 				on = contracts.LegacyAgentSubject(sizedHolder)
 			}
-			message := func(payload string) contracts.Envelope {
+			var refused []string
+			for _, length := range []int{300, sizedCap} {
 				item := listenerCopy(role, row.sender, text)
-				item.Source, item.Role, item.Payload = row.source, row.mark, payload
+				item.Source, item.Role, item.Payload = row.source, row.mark, sizedPayload(length)
 				if row.source == "dispatch" {
 					item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
 				}
-				return item
+				coreNATSDeliveryHandler(rig.cfg)(&natsgo.Msg{Subject: arrival, Data: marshalListenerEnvelope(t, item)})
+				rig.cfg.roleForwards.settled(t)
+				refused = append(refused, item.EventID)
 			}
-			deliver := func(cfg listenerDeliveryHandlerConfig, item contracts.Envelope) {
-				coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Subject: arrival, Data: marshalListenerEnvelope(t, item)})
-				cfg.roleForwards.settled(t)
-			}
-			const calibration = 300
-			first := message(sizedPayload(calibration))
-			deliver(rig.cfg, first)
-			raw := rawCopy(t, rig.harness.client, on, first.EventID)
-			requireOrigin(t, "the first message's copy", raw.Header[originWire], arrival)
-
-			large := message(sizedPayload(sizedCap - storedBytes(raw.Header, raw.Data) + calibration + sizedMargin))
-			deliver(rig.cfg, large)
-			another := rig.cfg
-			another.dedupeCache, another.attemptCache = dedupe.New[bus.MsgKey](10*time.Minute), dedupe.New[bus.MsgKey](5*time.Minute)
-			t.Cleanup(another.dedupeCache.Stop)
-			t.Cleanup(another.attemptCache.Stop)
-			deliver(wireTestRoleForwarder(t, another), large)
-			next := message(sizedPayload(calibration))
-			deliver(rig.cfg, next)
-
-			var held []string
-			for _, stored := range storedEnvelopes(t, rig.harness.client, on) {
-				held = append(held, stored.item.EventID)
-			}
-			if !slices.Equal(held, []string{first.EventID, next.EventID}) {
-				t.Errorf("%s holds %v, want the first message %s and the one behind the large one, %s", on, held, first.EventID, next.EventID)
-			}
-			if row.held {
-				requireWithheldWithoutPRIV(t, rig, sizedHolder)
-			}
-			letters := sentTo(t, rig.harness.client, sizedSender)
-			if len(letters) != row.letters {
-				t.Fatalf("the sender's subject holds %+v, want %d dead letters", letters, row.letters)
-			}
-			level := "ERROR"
-			for _, letter := range letters {
-				level = "WARN"
-				said := letter.PayloadSummary + letter.Payload
-				if letter.Source != "envoy" || letter.SourceEventID != large.EventID || !strings.Contains(said, large.EventID) || !strings.Contains(said, "role "+role) ||
-					strings.Contains(said, text) || strings.Contains(said, sizedPayload(8)) {
-					t.Errorf("the dead letter is %+v, want one from envoy naming %s and role %s and none of the message's text", letter, large.EventID, role)
+			for _, eventID := range refused {
+				if copies := copiesOf(storedEnvelopes(t, rig.harness.client, on), eventID); copies != 0 {
+					t.Errorf("%s holds %d copies of %s, whose subject names PRIV's claim and whose topic the bare one, want none", on, copies, eventID)
 				}
-				requireOriginLetter(t, letter, "role "+role, letterText{hides: []string{sizedHolder}, role: true})
+				if lines := linesIn(rig.harness.logs.String(), forgedTopicRefusedLine, map[string]any{"event_id": eventID, "subject": arrival, "reason": copyrules.ForgedTopic}); len(lines) != 1 {
+					t.Errorf("the role lane logged %v for %s, want one refusal", lines, eventID)
+				}
 			}
-			if lines := linesIn(rig.harness.logs.String(), originCopyTooLargeLine, map[string]any{"level": level, "path": originCopyLane, "event_id": large.EventID, "origin_subject": arrival}); len(lines) != 2 {
-				t.Errorf("the two listeners logged %v, want one %s line each", lines, level)
-			}
-			if failed := linesIn(rig.harness.logs.String(), roleKeepFailedLine, map[string]any{"event_id": large.EventID}); len(failed) != 0 {
-				t.Errorf("the listeners also logged %v for the message they ended", failed)
-			}
-			if got := counterValue(t, metricsBody(t, rig.harness), `envoy_origin_copies_too_large_total{path="lane"}`); got != 2 {
-				t.Errorf("the lane counts %d messages ended, want one for each listener", got)
+			if letters := sentTo(t, rig.harness.client, sizedSender); len(letters) != 0 {
+				t.Errorf("the sender's subject holds %+v, want no dead letter for a refused message", letters)
 			}
 		})
 	}
+	t.Run("control: a message whose topic names the same claim loses only its header", func(t *testing.T) {
+		t.Parallel()
+		const claim = "PRIV." + role
+		rig := newSizedRig(t)
+		claimRoleFor(t, rig.harness.registry, rig.harness.sessions, sizedHolder, claim, nil)
+		on := contracts.LegacyAgentSubject(sizedHolder)
+		deliver := func(payload string) contracts.Envelope {
+			item := listenerCopy(claim, sizedSender, text)
+			item.Payload = payload
+			coreNATSDeliveryHandler(rig.cfg)(&natsgo.Msg{Subject: arrival, Data: marshalListenerEnvelope(t, item)})
+			rig.cfg.roleForwards.settled(t)
+			return item
+		}
+		const calibration = 300
+		first := deliver(sizedPayload(calibration))
+		raw := rawCopy(t, rig.harness.client, on, first.EventID)
+		requireOrigin(t, "the first message's copy", raw.Header[originWire], arrival)
+		large := deliver(sizedPayload(sizedCap - storedBytes(raw.Header, raw.Data) + calibration + sizedMargin))
+		if got := rawCopy(t, rig.harness.client, on, large.EventID).Header[originWire]; len(got) != 0 {
+			t.Errorf("the copy that only its header takes past the limit keeps the header %q, want it dropped: its topic names PRIV too", got)
+		}
+		if letters := sentTo(t, rig.harness.client, sizedSender); len(letters) != 0 {
+			t.Errorf("the sender's subject holds %+v, want no dead letter", letters)
+		}
+	})
 }
 
 func privateRelays(sessions *session.SessionRegistry) *sessionRelays {
@@ -770,10 +812,10 @@ func privateRelays(sessions *session.SessionRegistry) *sessionRelays {
 
 func requireWithheldWithoutPRIV(t *testing.T, rig *sizedRig, holder string) {
 	t.Helper()
-	if err := rig.harness.sessions.Put(holder, session.SessionEntry{MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true}); err != nil {
+	relays, on := privateRelays(rig.harness.sessions), contracts.LegacyAgentSubject(holder)
+	if err := rig.harness.sessions.Put(holder, session.SessionEntry{MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true, ProjectsCheckedAt: relays.private.now().UnixMilli()}); err != nil {
 		t.Fatalf("register %s: %v", holder, err)
 	}
-	relays, on := privateRelays(rig.harness.sessions), contracts.LegacyAgentSubject(holder)
 	held := storedEnvelopes(t, rig.harness.client, on)
 	if len(held) == 0 {
 		t.Fatalf("UNKNOWN: %s holds no copy to judge", on)
@@ -823,10 +865,7 @@ func TestAHandedMergeStateCopyOfNoRepositoryNeverLosesItsOrigin(t *testing.T) {
 		item := listenerTestEnvelope(form, "merge-state."+id.New())
 		item.Source, item.Payload = "github", `{"kind":"merge_state","repo":"acme/secret","note":"`+sizedPayload(length)+`"}`
 		stored := rig.store(t, form, item, item.DedupeKey, "")
-		frame, err := roleframe.Read(stored.Data)
-		if err != nil {
-			t.Fatalf("read the message's frame: %v", err)
-		}
+		frame := checkedStoredFrame(t, stored.Subject, stored.Data)
 		return item, handOverDirectFrame(testwait.Context(t), rig.cfg, previous, sizedHolder, frame, stored)
 	}
 	first, err := handed(calibration)
@@ -884,16 +923,17 @@ func TestAPersonsHandedMessageThatLosesItsOriginReachesOnlyASuccessorOfEveryProj
 		entry session.SessionEntry
 		want  frameAction
 	}{
-		{"a successor of every project", session.SessionEntry{MachineID: "test-machine", Projects: []string{}}, framePass},
+		{"a successor of every project", session.SessionEntry{MachineID: "test-machine", Projects: []string{"INFRA", "PRIV"}, BrokerToken: true}, framePass},
 		{"a scoped successor", session.SessionEntry{MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true}, frameDrop},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newSizedRig(t)
+			relays := privateRelays(rig.harness.sessions)
+			row.entry.ProjectsCheckedAt = relays.private.now().UnixMilli()
 			if err := rig.harness.sessions.Put(successor, row.entry); err != nil {
 				t.Fatalf("register %s: %v", successor, err)
 			}
-			relays := privateRelays(rig.harness.sessions)
 			handed := func(length int, header bool, want frameAction) *natsgo.RawStreamMsg {
 				t.Helper()
 				item := personsLongMessage(t, previous, sizedPayload(length))
@@ -943,10 +983,7 @@ func TestAHandOverLogsEachPublishersAndNoticesCopyFirstPublishedOnAnAgentSubject
 	if err != nil {
 		t.Fatal(err)
 	}
-	read, err := roleframe.Read(message.Data)
-	if err != nil {
-		t.Fatal(err)
-	}
+	read := checkedStoredFrame(t, message.Subject, message.Data)
 	if err := handOverDirectFrame(testwait.Context(t), rig.cfg, previous, sizedHolder, read, message); err != nil {
 		t.Fatalf("hand the publisher's copy over again: %v", err)
 	}
@@ -987,13 +1024,15 @@ func TestOriginSizeNoticeRespectsSenderRoleAndKeepsHandoverMoving(t *testing.T) 
 	for _, row := range []struct {
 		name, refusal string
 		letters       int
+		holds         bool
 	}{
 		{name: "ordinary", letters: 1},
 		{name: "controller", refusal: "the recipient holds a controller role"},
 		{name: "gate_off", refusal: "requires controller delivery admission"},
 		{name: "authority_unavailable", refusal: "no responders"},
 		{name: "claim_before_commit"},
-		{name: "notice_publish_fails"},
+		{name: "notice_publish_fails", refusal: "the delivery permit changed or no longer exists: canceled after"},
+		{name: "notice_unconfirmed", holds: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1023,6 +1062,17 @@ func TestOriginSizeNoticeRespectsSenderRoleAndKeepsHandoverMoving(t *testing.T) 
 				require.False(t, state.Pending)
 				require.NotZero(t, state.Epoch)
 				epoch = state.Epoch
+			}
+			var unconfirmed atomic.Int32
+			if row.name == "notice_unconfirmed" {
+				automatic := rig.cfg.publishAutomaticEnvelope
+				rig.cfg.publishAutomatic = func(ctx context.Context, session, subject string, notice contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
+					if notice.Source == "envoy" && notice.SourceEventID == large.EventID {
+						unconfirmed.Add(1)
+						return bus.StoredAck{}, errors.Join(bus.ErrUnacknowledged, errors.New("the delivery permit's settlement could not be read"))
+					}
+					return automatic(ctx, session, subject, notice, msgID, keep)
+				}
 			}
 			oversized := rig.store(t, subject, large, large.DedupeKey, origin)
 			later := rig.store(t, subject, next, next.DedupeKey, origin)
@@ -1066,6 +1116,18 @@ func TestOriginSizeNoticeRespectsSenderRoleAndKeepsHandoverMoving(t *testing.T) 
 			if relay != nil && relay.Sent() == 0 {
 				t.Fatal("UNKNOWN: the notice write did not reach the broker fault")
 			}
+			if row.name == "notice_unconfirmed" && unconfirmed.Load() == 0 {
+				t.Fatal("UNKNOWN: the notice write did not reach the unconfirmed publish")
+			}
+			if row.holds {
+				if result.err == nil || !strings.Contains(result.err.Error(), "the dead letter of its message "+large.EventID) {
+					t.Fatalf("the handover pass ended with %v, want it held on the uncertain notice for %s", result.err, large.EventID)
+				}
+				if letters := sentTo(t, rig.harness.client, sizedSender); len(letters) != 0 {
+					t.Errorf("%s holds %+v, want no origin-size notice", noticeSubject, letters)
+				}
+				return
+			}
 			require.NoError(t, result.err)
 			pass := result.pass
 			if pass.record.Record.Next <= later.Sequence {
@@ -1091,6 +1153,7 @@ func TestOriginSizeNoticeRespectsSenderRoleAndKeepsHandoverMoving(t *testing.T) 
 				if lines[0]["level"] != "ERROR" || refusal == "" || !strings.Contains(refusal, row.refusal) {
 					t.Errorf("the origin-size log is %v, want ERROR with a notice refusal containing %q", lines[0], row.refusal)
 				}
+				requireRefusedNoticeNamed(t, lines[0], sizedSender)
 				return
 			}
 			letter := letters[0]
@@ -1220,8 +1283,7 @@ func TestOriginSizeIntakeSettlesRefusalBeforeRelayingDeliberateMail(t *testing.T
 			if row.inherited {
 				stored, err := client.LastStoredMessage(ctx, notice.Topic)
 				require.NoError(t, err)
-				frame, err := roleframe.Read(stored.Data)
-				require.NoError(t, err)
+				frame := checkedStoredFrame(t, notice.Topic, stored.Data)
 				require.NoError(t, handOverDirectFrame(ctx, harness.config, previous, recipient, frame, stored))
 			}
 			storedNotice := rawCopy(t, client, subject, notice.EventID)
@@ -1282,4 +1344,81 @@ func TestOriginSizeIntakeSettlesRefusalBeforeRelayingDeliberateMail(t *testing.T
 			awaitAcked(t, rig.consumers, recipient, later.Sequence)
 		})
 	}
+}
+
+func TestTheRoleLaneEndsAndTellsOnAnAcceptedPublisherCopy(t *testing.T) {
+	t.Parallel()
+	const role, origin = "accepted-end-lane", "notifications.github.acme.private.push"
+	for _, row := range []struct{ name, holder, copies string }{
+		{"held_role", sizedHolder, contracts.LegacyAgentSubject(sizedHolder)},
+		{"role_nobody_holds", "", bus.KeptRoleSubject(role)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newAdmittedSizedRig(t)
+			if row.holder != "" {
+				claimRoleFor(t, rig.harness.registry, rig.harness.sessions, row.holder, role, nil)
+			}
+			followStopped(t, rig.harness, "ses_sized_follower", origin)
+			deliver := func(length int) contracts.Envelope {
+				item := listenerCopy(role, sizedSender, "the message")
+				item.Payload = sizedPayload(length)
+				jetStreamDeliveryHandler(rig.cfg)(t.Context(), &natsgo.Msg{Subject: origin, Data: marshalListenerEnvelope(t, item)})
+				rig.cfg.roleForwards.settled(t)
+				return item
+			}
+			first := deliver(300)
+			raw := rawCopy(t, rig.harness.client, row.copies, first.EventID)
+			large := deliver(sizedCap - storedBytes(raw.Header, raw.Data) + 300 + sizedMargin)
+			if copies := copiesOf(storedEnvelopes(t, rig.harness.client, row.copies), large.EventID); copies != 0 {
+				t.Errorf("accepted end-and-tell input produced %d copies, want none", copies)
+			}
+			requireOriginCopiesEnded(t, rig.harness, "WARN", originCopyLane, large.EventID, 1)
+			letters := sentTo(t, rig.harness.client, sizedSender)
+			if len(letters) != 1 {
+				t.Fatalf("accepted end-and-tell input produced %d letters, want one: %s", len(letters), rig.harness.logs.String())
+			}
+			requireLetterText(t, letters[0], letterText{role: true, shorter: true})
+		})
+	}
+}
+
+func TestAnAcceptedKeptRepeatThatOutgrowsItsKeyTellsItsSender(t *testing.T) {
+	t.Parallel()
+	rig := newAdmittedSizedRig(t)
+	const role, origin = "accepted-repeat", "notifications.github.acme.private.push"
+	keep := bus.ForwardKeep(origin, bus.Keep{})
+	store := func(length int) (contracts.Envelope, keptRoleCopy) {
+		t.Helper()
+		item := listenerCopy(role, sizedSender, "the message")
+		item.Payload = sizedPayload(length)
+		if frame, refusal := copyrules.ReadStoredFrame(origin, marshalListenerEnvelope(t, item)); refusal != "" || frame.Refusal() != "" {
+			t.Fatalf("the repeat fixture is not accepted: %s", refusal)
+		}
+		kept, err := keepRoleMessage(rig.cfg, role, item, keep)
+		if err != nil {
+			t.Fatalf("keep the accepted fixture: %v", err)
+		}
+		return item, kept
+	}
+	calibration, _ := store(300)
+	raw := rawCopy(t, rig.harness.client, bus.KeptRoleSubject(role), calibration.EventID)
+	item, kept := store(sizedCap - storedBytes(raw.Header, raw.Data) + 300 - 1)
+	cursor := mustJSON(t, bus.KeptRoleCursor{Kept: kept.sequence})
+	if _, err := rig.harness.client.PublishCursorAt(t.Context(), bus.KeptRoleCursorSubject(role), cursor, 0); err != nil {
+		t.Fatal(err)
+	}
+	_, err := keepRoleMessage(rig.cfg, role, item, keep)
+	if !errors.Is(err, errRepeatTooLarge) || !originCopyTooLarge(err) {
+		t.Fatalf("accepted repeat past its key's bound: %v; want errRepeatTooLarge and an origin-size refusal", err)
+	}
+	followStopped(t, rig.harness, "ses_sized_follower", origin)
+	jetStreamDeliveryHandler(rig.cfg)(t.Context(), &natsgo.Msg{Subject: origin, Data: marshalListenerEnvelope(t, item)})
+	rig.cfg.roleForwards.settled(t)
+	requireOriginCopiesEnded(t, rig.harness, "WARN", originCopyLane, item.EventID, 1)
+	letters := sentTo(t, rig.harness.client, sizedSender)
+	if len(letters) != 1 {
+		t.Fatalf("accepted repeated copy produced %d letters, want one", len(letters))
+	}
+	requireOriginLetter(t, letters[0], "role "+role, letterText{role: true, received: true})
 }

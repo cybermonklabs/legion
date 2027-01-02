@@ -52,6 +52,7 @@ type WokenLoop struct {
 		Now() time.Time
 		NewTimer(time.Duration) clock.Timer
 	}
+	Hooks WokenHooks
 	// Waiting, when set, is told each time the loop is about to wait: at is the moment its one
 	// timer is armed for, with ok true; or the zero time with ok false when nothing is owed or
 	// due, so the loop holds no timer and waits for a wake alone - its rest, which it reports
@@ -204,7 +205,7 @@ func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {
 			case timer == nil:
 				timer = c.NewTimer(at.Sub(c.Now()))
 			case !at.Equal(armed):
-				timer.Reset(at.Sub(c.Now()))
+				timer.ResetAt(at)
 			}
 			armed, fire = at, timer.C()
 		} else {
@@ -227,6 +228,7 @@ func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {
 			}
 			l.Waiting(at, ok)
 		}
+		l.Hooks.reportWait(wake, at, ok)
 		select {
 		case <-ctx.Done():
 			return

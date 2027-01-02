@@ -83,6 +83,7 @@ func newPromptSessionConsumerRig(t *testing.T, streamURL, consumerURL string) *s
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	if err := registry.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("warm interest and role claim caches: %v", err)
 	}
@@ -90,6 +91,7 @@ func newPromptSessionConsumerRig(t *testing.T, streamURL, consumerURL string) *s
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
+	t.Cleanup(sessions.StopWatch)
 	if err := sessions.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("warm session cache: %v", err)
 	}
@@ -137,11 +139,13 @@ func serveReconnectRequest(ctx context.Context, rig *sessionConsumerRig, method,
 func serveReconnectRoute(t *testing.T, rig *sessionConsumerRig, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	ctx := testwait.Context(t)
-	var answer *httptest.ResponseRecorder
-	testwait.Returns(t, method+" "+path+" to answer", func() {
-		answer = serveReconnectRequest(ctx, rig, method, path, body)
-	})
-	return answer
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		if answer := serveReconnectRequest(ctx, rig, method, path, body); !testwait.PastGiveUp(ctx) {
+			answered <- answer
+		}
+	}()
+	return testwait.Receive(t, method+" "+path+" to answer", answered)
 }
 
 func registerReconnectSession(t *testing.T, rig *sessionConsumerRig, body string) {
@@ -195,7 +199,9 @@ func (rig *consumerCallCutRig) unsubscribeInOutage(t *testing.T, body string) *h
 	from := rig.harness.logs.Len()
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		answered <- serveReconnectRequest(ctx, rig.sessionConsumerRig, http.MethodPost, "/v1/interests/unsubscribe", body)
+		if answer := serveReconnectRequest(ctx, rig.sessionConsumerRig, http.MethodPost, "/v1/interests/unsubscribe", body); !testwait.PastGiveUp(ctx) {
+			answered <- answer
+		}
 	}()
 	waitConsumerConnectionEvent(t, rig.sessionConsumerRig, from, "envoy nats disconnected")
 	close(disconnected)

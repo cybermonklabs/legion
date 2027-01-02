@@ -51,7 +51,7 @@ func stampedRead[T any](c *Client, read func(nats.JetStreamContext) (T, error)) 
 	var none T
 	var answer []byte
 	conn := c.Connection()
-	js, err := JetStreamOn(conn, nats.MaxWait(c.jetStreamWait()), nats.ClientTrace{
+	js, err := jetStreamOn(conn, 0, nats.MaxWait(c.jetStreamWait()), nats.ClientTrace{
 		ResponseReceived: func(_ string, payload []byte, _ nats.Header) { answer = payload },
 	})
 	if err != nil {

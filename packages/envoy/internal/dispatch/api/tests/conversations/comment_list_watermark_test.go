@@ -16,13 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -46,7 +45,7 @@ func TestADeliveryClaimMovesTheCommentListsValidator(t *testing.T) {
 		t.Fatalf("open the claim's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := api.OpenCommentDeliveryAttemptForTest(ctx, tx, comment, api.ResolvedMention{Target: "session:s1", Delivery: "steer"}, nil); err != nil {
+	if _, err := conversations.OpenCommentDeliveryAttemptForTest(ctx, tx, comment, conversations.ResolvedMention{Target: "session:s1", Delivery: "steer"}, nil); err != nil {
 		t.Fatalf("claim the delivery attempt: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -78,12 +77,12 @@ func TestADeliveryResolutionMovesTheCommentListsValidator(t *testing.T) {
 
 	ctx := context.Background()
 	intent := model.DeliveryIntent{PostKind: model.IntentPostComment, PostID: comment.ID, Target: "session:s1", Attempt: 1}
-	claim := *api.NewAttemptClaimForTest(api.AttemptClaimFieldsForTest{Attempt: 1})
+	claim := *conversations.NewAttemptClaimForTest(conversations.AttemptClaimFieldsForTest{Attempt: 1})
 	if err := database.Pool.QueryRow(ctx, `
 		select i.id::text, d.claimed_at from delivery_intents i
 		join comment_deliveries d on d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt
 		where i.post_kind = 'comment' and i.post_id = $1 and i.target = 'session:s1' and i.attempt = 1
-	`, comment.ID).Scan(&intent.ID, &(*api.AttemptClaimClaimedAtForTest(&claim))); err != nil {
+	`, comment.ID).Scan(&intent.ID, &(*conversations.AttemptClaimClaimedAtForTest(&claim))); err != nil {
 		t.Fatalf("read the mention's intent and the claim its write committed: %v", err)
 	}
 	stored, err := api.ServerLoadCommentForTest(served, ctx, database.Pool, comment.ID)
@@ -93,7 +92,7 @@ func TestADeliveryResolutionMovesTheCommentListsValidator(t *testing.T) {
 
 	before := testserver.CommentListValidator(t, handler, target, "GET "+target+" after the write")
 	lastSeq := apitest.IssueLastSeq(t, database, issue.Key)
-	resolved := api.ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: new("s1")}
+	resolved := conversations.ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: new("s1")}
 	recorded, _, held, err := api.ServerRecordCommentIntentResolutionForTest(served, ctx, intent, stored, resolved, claim, nil)
 	if err != nil {
 		t.Fatalf("record the delivery's resolution: %v", err)
@@ -125,12 +124,12 @@ func TestEveryCommentWriteMovesTheCommentListsValidator(t *testing.T) {
 	apitest.RequireEdit(t, "edit the comment", apitest.EditCommentAs(t, handler, comment.ID, "The second wording of this comment.", nil, nil))
 	etag = testserver.RequireMovedValidator(t, handler, target, etag, "the comment was edited")
 
-	for _, action := range []string{"resolve", "reopen"} {
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/"+action, map[string]any{}, "alice")
+	for _, state := range []string{"resolved", "open"} {
+		response := apitest.PutCommentState(t, handler, comment.ID, state, "alice")
 		if response.Code != http.StatusOK {
-			t.Fatalf("%s the comment: status=%d body=%s", action, response.Code, response.Body.String())
+			t.Fatalf("make the comment %s: status=%d body=%s", state, response.Code, response.Body.String())
 		}
-		etag = testserver.RequireMovedValidator(t, handler, target, etag, "the comment was "+action+"d")
+		etag = testserver.RequireMovedValidator(t, handler, target, etag, "the comment was made "+state)
 	}
 
 	if _, err := database.Pool.Exec(context.Background(), `delete from comments where id = $1`, comment.ID); err != nil {
@@ -229,7 +228,7 @@ func TestTheBlockIndexOfAnOwedPostMovesTheCommentListsValidator(t *testing.T) {
 			requireReplyBlockText(t, first, reply.ID, older, "before the block index")
 			lastSeq := apitest.IssueLastSeq(t, database, issue.Key)
 
-			if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool, refs.OwedItemBlock{Kind: post.kind, ID: id}, apitest.TestOrigins); err != nil || !indexed {
+			if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool.Begin, refs.OwedItemBlock{Kind: post.kind, ID: id}, apitest.TestOrigins); err != nil || !indexed {
 				t.Fatalf("the block index indexed %s %s = %v (%v), want it indexed", post.kind, id, indexed, err)
 			}
 			if moved := apitest.IssueLastSeq(t, database, issue.Key); moved != lastSeq {
@@ -239,51 +238,6 @@ func TestTheBlockIndexOfAnOwedPostMovesTheCommentListsValidator(t *testing.T) {
 			requireReplyBlockText(t, testserver.ListRead(t, handler, target, apitest.ListReadOptions{Trees: true}), reply.ID, post.text, "after the block index")
 		})
 	}
-}
-
-// The boot's restoration of a decided ask's wording writes the ask's parts again with no event and
-// no row of comments, comment_mentions or comment_deliveries, and it indexes the asks of many
-// owners in one batch with no owner lock over them all, so the batch raises the comment lists
-// replying to those parts once, after every other statement it sends
-// (docs.Service.RestoreDecidedWordings, store.WriteBatch.QueueLast).
-// The ask is reworded after its answer, and the reconciled question part shows that rewording
-// before restoration.
-func TestARestoredDecidedWordingMovesTheCommentListsValidator(t *testing.T) {
-	t.Parallel()
-	var documentService *docs.Service
-	handler, database := testserver.NewInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Origins: apitest.TestOrigins, Settle: time.Hour})
-		testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
-		return documentService
-	})
-	ctx := context.Background()
-	issue := apitest.CreateInteractionIssue(t, handler, "RESTOREW", "A restored wording", "A spec")
-	ask := apitest.CreatePartAsk(t, handler, issue.Key, "Ship on Monday?",
-		map[string]string{"label": "Yes", "description": "Monday."},
-		map[string]string{"label": "No", "description": "Later."})
-	reply := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
-		"body": "On the question.", "ask_id": ask.ID, "reply_to_block": "b1",
-	}, "alice")
-	apitest.AnswerPartAsk(t, handler, ask, "alice", []string{"Yes"}, "")
-	apitest.RewordAsAnEarlierRelease(t, database, issue.Key, ask, "Ship on Tuesday?",
-		[]model.AskOption{{Label: "Tuesday", Description: "Ship it."}, {Label: "No", Description: "Later."}})
-	if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool, refs.OwedItemBlock{Kind: refs.ItemAsk, ID: ask.ID}, apitest.TestOrigins); err != nil || !indexed {
-		t.Fatalf("the reconciliation indexed the reworded ask = %v (%v), want it indexed", indexed, err)
-	}
-	target := apitest.CommentListOf(issue.Key)
-	first := testserver.ListRead(t, handler, target, apitest.ListReadOptions{Trees: true})
-	before := apitest.ListETagOf(t, first, "GET "+target+" before the restoration")
-	requireReplyBlockText(t, first, reply.ID, "Ship on Tuesday?", "before the restoration")
-	lastSeq := apitest.IssueLastSeq(t, database, issue.Key)
-
-	if restored, _, err := documentService.RestoreDecidedWordings(ctx); err != nil || restored != 1 {
-		t.Fatalf("the boot's restoration restored %d asks (%v), want the one ask", restored, err)
-	}
-	if moved := apitest.IssueLastSeq(t, database, issue.Key); moved != lastSeq {
-		t.Fatalf("the issue's last_seq moved from %d to %d; the restoration appends no event", lastSeq, moved)
-	}
-	testserver.RequireMovedValidator(t, handler, target, before, "the restoration wrote the question part the reply names")
-	requireReplyBlockText(t, testserver.ListRead(t, handler, target, apitest.ListReadOptions{Trees: true}), reply.ID, "Ship on Monday?", "after the restoration")
 }
 
 // A batch that indexes two items raises the comment lists replying to their blocks after every

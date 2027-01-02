@@ -3,6 +3,7 @@ package core
 import (
 	"fmt"
 
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -21,7 +22,11 @@ var (
 	relatedKeywordQuery          = relatedOpener(9, relatedKeywordSeen) + searchQueryBody(relatedKeywordLegs, relatedFusedSQL, "", relatedKeywordSeen)
 	relatedKeywordExcludingQuery = relatedOpener(9, relatedKeywordExcludingSeen) +
 		searchQueryBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(13), relatedKeywordExcludingSeen)
-	relatedKeywordStatement       = relatedStatement{plain: relatedKeywordQuery, excluding: relatedKeywordExcludingQuery}
+	relatedKeywordStatement      = relatedStatement{plain: relatedKeywordQuery, excluding: relatedKeywordExcludingQuery}
+	relatedMeaningBoundStatement = relatedStatement{
+		plain:     relatedMeaningBoundQuery("", relatedMeaningSeen),
+		excluding: relatedMeaningBoundQuery(relatedExcludedOwners(16), relatedMeaningExcludingSeen),
+	}
 	relatedMeaningScopedStatement = relatedStatement{
 		plain: relatedOpener(12, relatedMeaningSeen) +
 			searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningOneProject),
@@ -29,6 +34,12 @@ var (
 			searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(16), relatedMeaningExcludingSeen, meaningOneProject),
 	}
 )
+
+func relatedMeaningBoundQuery(exclude string, seen int) string {
+	vectors := meaningVectorParams{first: seen + 4}
+	return relatedOpener(12, seen) + meaningArmsBoundSQL(vectors, vectors.next(), searchMeaningVectorArms) +
+		searchMeaningRankedPageOver(relatedKeywordLegs, relatedFusedSQL, exclude, searchPresentTexts, "", seen, searchMeaningUnindexedKinds, searchOwnWindowLegs(0, seen, 0))
+}
 
 func relatedOpener(matches, seen int) string {
 	return relatedQOpener(seen) + fmt.Sprintf(`keyword_matches as materialized (
@@ -121,7 +132,7 @@ var relatedKeywordLegs = `
          i.title, i.status, p.key, a.slug, a.name, coalesce(i.updated_at, k.created_at),
          false, s.r
     from keyword_matches s
-    join asks k on k.id = ` + store.CastableUUID("s.id") + `
+    join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.BlockID, askrows.Anchor, askrows.CreatedAt) + ` k on k.id = ` + store.CastableUUID("s.id") + `
     left join issues i on i.key = k.issue_key
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
     left join projects p on p.key = a.project_key

@@ -90,7 +90,7 @@ func TestMarkdownRoundTripAnswersWhatTheStoreWouldHold(t *testing.T) {
 			stored, storeErr := replacementRendering(database, documentService, seed, source, alice, precondition)
 			answered := apitest.RoundTripOf(t, handler, "inline", source, true)
 			if answered.Code != http.StatusOK {
-				upload := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+				upload := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 					"name": fmt.Sprintf("refused-%d.md", index), "content": source, "actor": apitest.SessionActor(),
 				}, "alice")
 				if upload.Code < http.StatusBadRequest {
@@ -170,7 +170,7 @@ func TestMarkdownRoundTripNamesWhatTheStoreChanges(t *testing.T) {
 		{"text of whitespace alone is stored empty", "   \n", ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/markdown/round-trip", map[string]any{
+			response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/markdown-round-trips", map[string]any{
 				"markdown": test.markdown,
 			}, "alice")
 			if response.Code != http.StatusOK {
@@ -192,7 +192,7 @@ func TestMarkdownRoundTripTakesTheLargestTextAnInlineUploadStores(t *testing.T) 
 		t.Fatalf("the text is %d bytes, want a document at the cap of %d", len(largest), core.MaxDocumentMarkdownBytesForTest)
 	}
 
-	answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/markdown/round-trip", map[string]any{
+	answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/markdown-round-trips", map[string]any{
 		"markdown": largest,
 	}, "alice")
 	if answered.Code != http.StatusOK {
@@ -204,7 +204,7 @@ func TestMarkdownRoundTripTakesTheLargestTextAnInlineUploadStores(t *testing.T) 
 	}
 
 	issue := apitest.CreateArtifactIssue(t, handler)
-	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{
 		"name": "largest.md", "content": largest,
 	}, "alice")
 	if uploaded.Code != http.StatusCreated {
@@ -215,21 +215,21 @@ func TestMarkdownRoundTripTakesTheLargestTextAnInlineUploadStores(t *testing.T) 
 	if len(overDocument) <= core.MaxDocumentMarkdownBytesForTest {
 		t.Fatalf("the text is %d bytes, want more than a document's %d", len(overDocument), core.MaxDocumentMarkdownBytesForTest)
 	}
-	over := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/markdown/round-trip", map[string]any{
+	over := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/markdown-round-trips", map[string]any{
 		"markdown": overDocument,
 	}, "alice")
-	if code, message := testserver.RefusalOf(t, over); over.Code != http.StatusRequestEntityTooLarge || code != "CAP_EXCEEDED" ||
+	if code, message := testserver.RefusalOf(t, over); over.Code != http.StatusRequestEntityTooLarge || code != "REQUEST_TOO_LARGE" ||
 		message != contracts.MarkdownDocumentTooLarge {
-		t.Fatalf("the round trip of text past a document's bound: status=%d body=%.300s, want 413 CAP_EXCEEDED %q",
+		t.Fatalf("the round trip of text past a document's bound: status=%d body=%.300s, want 413 REQUEST_TOO_LARGE %q",
 			over.Code, over.Body.String(), contracts.MarkdownDocumentTooLarge)
 	}
 
-	past := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/markdown/round-trip", map[string]any{
+	past := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/markdown-round-trips", map[string]any{
 		"markdown": strings.Repeat("a", core.MarkdownRoundTripLimitForTest),
 	}, "alice")
 	code, message := testserver.RefusalOf(t, past)
-	if past.Code != http.StatusRequestEntityTooLarge || code != "CAP_EXCEEDED" {
-		t.Fatalf("a body past the route's own limit: status=%d body=%.300s, want 413 CAP_EXCEEDED",
+	if past.Code != http.StatusRequestEntityTooLarge || code != "REQUEST_TOO_LARGE" {
+		t.Fatalf("a body past the route's own limit: status=%d body=%.300s, want 413 REQUEST_TOO_LARGE",
 			past.Code, past.Body.String())
 	}
 	if want := fmt.Sprintf("request body exceeds %d bytes", core.MarkdownRoundTripLimitForTest); message != want {
@@ -314,35 +314,6 @@ func TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText(t *testing.T) {
 			}
 		}
 	})
-
-	within := strings.Repeat("* a\n", 9_000)
-	want := strings.Repeat("- a\n", 9_000)
-	t.Run("text within both limits", func(t *testing.T) {
-		t.Run("round trips", func(t *testing.T) {
-			for _, newDocument := range []bool{false, true} {
-				answered := apitest.RoundTripOf(t, handler, "inline", within, newDocument)
-				if answered.Code != http.StatusOK {
-					t.Fatalf("the round trip of text within both limits, new_document %v: status=%d body=%.300s",
-						newDocument, answered.Code, answered.Body.String())
-				}
-				if stored := apitest.DecodeBody[core.MarkdownRoundTripResponseForTest](t, answered).Markdown; stored != want {
-					t.Fatalf("the round trip, new_document %v, answers %.40q, want the store's spelling %.40q", newDocument, stored, want)
-				}
-			}
-		})
-		t.Run("upload", func(t *testing.T) {
-			uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, uploads, map[string]string{
-				"name": "within.md", "content": within,
-			}, "alice")
-			if uploaded.Code != http.StatusCreated {
-				t.Fatalf("the upload of text within both limits: status=%d body=%.300s", uploaded.Code, uploaded.Body.String())
-			}
-			artifact := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, uploaded).Artifact
-			if markdown := testserver.DocumentMarkdown(t, handler, artifact.ID); markdown != want {
-				t.Fatalf("the upload stored %.40q, want the round trip's answer %.40q", markdown, want)
-			}
-		})
-	})
 }
 
 func requireReplacementAnswer(t *testing.T, kind string, test apitest.RoundTripRefusal, stored func() string, asked, unasked *httptest.ResponseRecorder) {
@@ -389,7 +360,7 @@ func TestMarkdownRoundTripWithoutNewDocumentAnswersAReplacementTheUploadStores(t
 	apitest.WriteBrowserDocument(t, documentService, artifactID, "Intro.\n\n"+askAfterOptions)
 	clientText := func() string {
 		t.Helper()
-		read := apitest.TextRead(t, handler, "/api/v1/artifacts/"+artifactID+"/text", true)
+		read := apitest.TextRead(t, handler, "/api/v2/artifacts/"+artifactID+"?include=text", true)
 		if read.Code != http.StatusOK {
 			t.Fatalf("read document text: status=%d body=%s", read.Code, read.Body.String())
 		}

@@ -21,7 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -267,7 +267,7 @@ func searchIntakeRetriesClaimRead(t *testing.T, offline bool) {
 		var committed int
 		if err := rig.database.Pool.QueryRow(t.Context(), `
 			select count(*) from controller_delivery_reservations where session_id = $1 and result = $2`,
-			session, bus.DeliveryPermitCommitted).Scan(&committed); err != nil {
+			session, envoybustest.DeliveryPermitCommitted).Scan(&committed); err != nil {
 			t.Fatal(err)
 		}
 		if committed != 1 {
@@ -276,12 +276,12 @@ func searchIntakeRetriesClaimRead(t *testing.T, offline bool) {
 	}
 }
 
-func newOfflineSearchPublisher(t *testing.T, database *store.Store) *bus.Client {
+func newOfflineSearchPublisher(t *testing.T, database *store.Store) *envoybustest.Client {
 	t.Helper()
 	ctx := testwait.Context(t)
 	_, addr := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{addr}, bus.WithReplicas(1), bus.WithEnvironment(func(name string) (string, bool) {
-		if name == bus.ControllerDeliveryGateEnvVar {
+	client, err := envoybustest.ConnectOwningStream([]string{addr}, envoybustest.WithReplicas(1), envoybustest.WithEnvironment(func(name string) (string, bool) {
+		if name == envoybustest.ControllerDeliveryGateEnvVar {
 			return "on", true
 		}
 		return "", false
@@ -294,22 +294,22 @@ func newOfflineSearchPublisher(t *testing.T, database *store.Store) *bus.Client 
 	if err := gate.Initialize(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	sub, err := client.ServeControllerDelivery(t.Context(), func(ctx context.Context, operation string, body []byte) bus.ControllerDeliveryAnswer {
+	sub, err := client.ServeControllerDelivery(t.Context(), func(ctx context.Context, operation string, body []byte) envoybustest.ControllerDeliveryAnswer {
 		var value any = struct{}{}
 		var err error
 		switch operation {
-		case bus.ControllerDeliveryStateOperation:
-			var request bus.ControllerDeliveryStateRequest
+		case envoybustest.ControllerDeliveryStateOperation:
+			var request envoybustest.ControllerDeliveryStateRequest
 			if err = json.Unmarshal(body, &request); err == nil {
 				value, err = gate.State(ctx, request.SessionID)
 			}
-		case bus.ControllerDeliveryReserveOperation:
-			var request bus.ControllerDeliveryReserveRequest
+		case envoybustest.ControllerDeliveryReserveOperation:
+			var request envoybustest.ControllerDeliveryReserveRequest
 			if err = json.Unmarshal(body, &request); err == nil {
 				err = gate.Reserve(ctx, request.SessionID, request.Epoch, request.Permit)
 			}
-		case bus.ControllerDeliveryFinishOperation:
-			var request bus.ControllerDeliveryFinishRequest
+		case envoybustest.ControllerDeliveryFinishOperation:
+			var request envoybustest.ControllerDeliveryFinishRequest
 			if err = json.Unmarshal(body, &request); err == nil {
 				err = gate.FinishReservation(ctx, request.Permit, request.Result)
 			}
@@ -317,7 +317,7 @@ func newOfflineSearchPublisher(t *testing.T, database *store.Store) *bus.Client 
 			err = fmt.Errorf("unexpected Search delivery operation %q", operation)
 		}
 		if err != nil {
-			answer := bus.ControllerDeliveryAnswer{Error: err.Error()}
+			answer := envoybustest.ControllerDeliveryAnswer{Error: err.Error()}
 			if errors.Is(err, store.ErrControllerDeliveryMember) {
 				answer.Code = "ineligible"
 			}
@@ -325,9 +325,9 @@ func newOfflineSearchPublisher(t *testing.T, database *store.Store) *bus.Client 
 		}
 		encoded, err := json.Marshal(value)
 		if err != nil {
-			return bus.ControllerDeliveryAnswer{Error: err.Error()}
+			return envoybustest.ControllerDeliveryAnswer{Error: err.Error()}
 		}
-		return bus.ControllerDeliveryAnswer{Value: encoded}
+		return envoybustest.ControllerDeliveryAnswer{Value: encoded}
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -339,7 +339,7 @@ func newOfflineSearchPublisher(t *testing.T, database *store.Store) *bus.Client 
 	return client
 }
 
-func storedOfflineSearchCopies(t *testing.T, client *bus.Client, recipient string) []contracts.Envelope {
+func storedOfflineSearchCopies(t *testing.T, client *envoybustest.Client, recipient string) []contracts.Envelope {
 	t.Helper()
 	ctx := testwait.Context(t)
 	subject := contracts.LegacyAgentSubject(recipient)
@@ -360,9 +360,9 @@ func storedOfflineSearchCopies(t *testing.T, client *bus.Client, recipient strin
 		if err != nil {
 			t.Fatalf("decode Search copy headers at sequence %d: %v", stored.Sequence, err)
 		}
-		if item.Source != "dispatch" || item.DispatchDeliveryClass() != contracts.ControllerDeliverySearch || header.Get(bus.ControllerDeliveryEpochHeader) == "" {
+		if item.Source != "dispatch" || item.DispatchDeliveryClass() != contracts.ControllerDeliverySearch || header.Get(envoybustest.ControllerDeliveryEpochHeader) == "" {
 			t.Fatalf("Search delivery to %s at sequence %d has source %q, class %q and epoch %q",
-				recipient, stored.Sequence, item.Source, item.DispatchDeliveryClass(), header.Get(bus.ControllerDeliveryEpochHeader))
+				recipient, stored.Sequence, item.Source, item.DispatchDeliveryClass(), header.Get(envoybustest.ControllerDeliveryEpochHeader))
 		}
 		copies = append(copies, item)
 		next = stored.Sequence + 1

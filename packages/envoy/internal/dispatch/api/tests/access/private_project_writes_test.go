@@ -19,11 +19,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 )
@@ -48,23 +51,25 @@ func TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken(t *
 		apitest.RequireTaken(t, "the comment of the token that names the private project", comment(apitest.NamingToken, private)(), http.StatusCreated)
 	})
 
-	t.Run("createIssue: an issue filed into the private project", func(t *testing.T) {
-		create := func(token, project, title string) func() *httptest.ResponseRecorder {
-			return func() *httptest.ResponseRecorder {
-				return rig.Send(t, token, http.MethodPost, "/api/v1/issues", map[string]any{
-					"project": project, "title": title, "spec": "# Spec", "force": true,
-				})
+	for _, path := range []string{"/api/v1/issues", "/api/v2/issues"} {
+		t.Run("createIssue: an issue filed into the private project at "+path, func(t *testing.T) {
+			create := func(token, project, title string) func() *httptest.ResponseRecorder {
+				return func() *httptest.ResponseRecorder {
+					return rig.Send(t, token, http.MethodPost, path, map[string]any{
+						"project": project, "title": title, "spec": "# Spec", "force": true,
+					})
+				}
 			}
-		}
-		for _, title := range []string{"Filed into another project", ""} {
-			rig.RefusedAsMissing(t, []string{private}, http.StatusNotFound, "NOT_FOUND", apitest.PrivateTestProject, apitest.MissingProject,
-				create(apitest.ScopedToken, apitest.PrivateTestProject, title), create(apitest.ScopedToken, apitest.MissingProject, title))
-		}
-		created := create(apitest.NamingToken, apitest.PrivateTestProject, "Filed into another project")()
-		if issue := apitest.CreatedIssue(t, "the create of the token that names the private project", created); issue.Project != apitest.PrivateTestProject {
-			t.Fatalf("the create made %s of project %s, want an issue of %s", issue.Key, issue.Project, apitest.PrivateTestProject)
-		}
-	})
+			for _, title := range []string{"Filed into another project", ""} {
+				rig.RefusedAsMissing(t, []string{private}, http.StatusNotFound, "NOT_FOUND", apitest.PrivateTestProject, apitest.MissingProject,
+					create(apitest.ScopedToken, apitest.PrivateTestProject, title), create(apitest.ScopedToken, apitest.MissingProject, title))
+			}
+			created := create(apitest.NamingToken, apitest.PrivateTestProject, "Filed into another project")()
+			if issue := apitest.CreatedIssue(t, "the create of the token that names the private project", created); issue.Project != apitest.PrivateTestProject {
+				t.Fatalf("the create made %s of project %s, want an issue of %s", issue.Key, issue.Project, apitest.PrivateTestProject)
+			}
+		})
+	}
 
 	t.Run("readIssueCreate: an import of a reference that the private project holds", func(t *testing.T) {
 		importInto := func(token, project string) func() *httptest.ResponseRecorder {
@@ -124,7 +129,7 @@ func TestAPrivateParentOrBlockedByTargetAnswersAsAMissingIssueToAnotherProjectsT
 	notFound := map[string]string{"blocked_by": "BLOCKED_BY_INPUT", "parent": "PARENT_INPUT"}
 
 	for _, field := range []string{"blocked_by", "parent"} {
-		t.Run("foreignDependencyTargets: a close that sets "+field, func(t *testing.T) {
+		t.Run("RefuseUnseenDependencies: a close that sets "+field, func(t *testing.T) {
 			close := func(token, issue, target string, members map[string]any) func() *httptest.ResponseRecorder {
 				return func() *httptest.ResponseRecorder {
 					return rig.Send(t, token, http.MethodPatch, "/api/v1/issues/"+issue,
@@ -194,6 +199,15 @@ func TestAPrivateParentOrBlockedByTargetAnswersAsAMissingIssueToAnotherProjectsT
 	})
 }
 
+func tiesOutsideThePrivateProject() map[string]core.ProjectTie {
+	return map[string]core.ProjectTie{
+		"a token of another project": core.TiedTo(apitest.BrokerTestProject),
+		"a token that lost the private project": core.TieOf(model.Actor{Credential: &model.Credential{
+			ProjectScope: ciphertoken.ProjectScopeNamed, LostProjects: true,
+		}}),
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey(t *testing.T) {
 	t.Parallel()
@@ -204,23 +218,23 @@ func TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey(t *testing.T) {
 	ctx := context.Background()
 	for _, site := range []struct {
 		name, code string
-		read       func(tx pgx.Tx, caller, key string) error
+		read       func(tx pgx.Tx, caller core.ProjectTie, key string) error
 	}{
-		{"readCreateParent", "PARENT_INPUT", func(tx pgx.Tx, caller, key string) error {
+		{"readCreateParent", "PARENT_INPUT", func(tx pgx.Tx, caller core.ProjectTie, key string) error {
 			_, _, err := core.ReadCreateParentForTest(ctx, tx, caller, key)
 			return err
 		}},
-		{"validateIssueParent", "PARENT_INPUT", func(tx pgx.Tx, caller, key string) error {
+		{"validateIssueParent", "PARENT_INPUT", func(tx pgx.Tx, caller core.ProjectTie, key string) error {
 			return core.ValidateIssueParentForTest(ctx, tx, own, caller, key)
 		}},
-		{"writeBlockedBy", "BLOCKED_BY_INPUT", func(tx pgx.Tx, caller, key string) error {
-			return core.WriteBlockedByForTest(ctx, tx, own, apitest.BrokerTestProject, caller, *core.NewIssueWaitsInputForTest(core.IssueWaitsInputFieldsForTest{
+		{"writeBlockedBy", "BLOCKED_BY_INPUT", func(tx pgx.Tx, caller core.ProjectTie, key string) error {
+			return core.WriteBlockedByForTest(ctx, tx, nil, own, apitest.BrokerTestProject, caller, *core.NewIssueWaitsInputForTest(core.IssueWaitsInputFieldsForTest{
 				Targets: []string{key}, Provided: true, Field: core.BlockedByMemberForTest,
 			}))
 		}},
 	} {
 		t.Run(site.name, func(t *testing.T) {
-			answer := func(caller, key string) error {
+			answer := func(caller core.ProjectTie, key string) error {
 				t.Helper()
 				tx, err := rig.Database.Pool.Begin(ctx)
 				if err != nil {
@@ -229,20 +243,22 @@ func TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey(t *testing.T) {
 				defer tx.Rollback(ctx)
 				return site.read(tx, caller, key)
 			}
-			var refused, missing *core.ApiErrorForTest
-			if err := answer(apitest.BrokerTestProject, private); !errors.As(err, &refused) {
-				t.Fatalf("%s of the private key %s answered %v, want the error of a key that no issue holds", site.name, private, err)
+			for caller, tie := range tiesOutsideThePrivateProject() {
+				var refused, missing *apicode.Refused
+				if err := answer(tie, private); !errors.As(err, &refused) {
+					t.Fatalf("%s of the private key %s for %s answered %v, want the error of a key that no issue holds", site.name, private, caller, err)
+				}
+				if err := answer(tie, apitest.MissingIssue); !errors.As(err, &missing) {
+					t.Fatalf("%s of the missing key %s for %s answered %v, want its 400 %s", site.name, apitest.MissingIssue, caller, err, site.code)
+				}
+				want := strings.ReplaceAll(missing.Message, apitest.MissingIssue, private)
+				if refused.Code.Status() != http.StatusBadRequest || refused.Code.V1Name() != site.code ||
+					refused.Code != missing.Code || refused.Message != want {
+					t.Errorf("%s for %s answers %d %s %q for the private key and %d %s %q for a missing key, want one 400 %s",
+						site.name, caller, refused.Code.Status(), refused.Code.V1Name(), refused.Message, missing.Code.Status(), missing.Code.V1Name(), missing.Message, site.code)
+				}
 			}
-			if err := answer(apitest.BrokerTestProject, apitest.MissingIssue); !errors.As(err, &missing) {
-				t.Fatalf("%s of the missing key %s answered %v, want its 400 %s", site.name, apitest.MissingIssue, err, site.code)
-			}
-			want := strings.ReplaceAll(core.ApiErrorMessageForTest(missing), apitest.MissingIssue, private)
-			if core.ApiErrorCodeForTest(refused).Status() != http.StatusBadRequest || core.ApiErrorCodeForTest(refused).V1Name() != site.code ||
-				core.ApiErrorCodeForTest(refused) != core.ApiErrorCodeForTest(missing) || core.ApiErrorMessageForTest(refused) != want {
-				t.Errorf("%s answers %d %s %q for the private key and %d %s %q for a missing key, want one 400 %s",
-					site.name, core.ApiErrorCodeForTest(refused).Status(), core.ApiErrorCodeForTest(refused).V1Name(), core.ApiErrorMessageForTest(refused), core.ApiErrorCodeForTest(missing).Status(), core.ApiErrorCodeForTest(missing).V1Name(), core.ApiErrorMessageForTest(missing), site.code)
-			}
-			if err := answer(apitest.PrivateTestProject, private); err != nil {
+			if err := answer(core.TiedTo(apitest.PrivateTestProject), private); err != nil {
 				t.Errorf("%s for a caller that names %s answered %v, want the key taken", site.name, apitest.PrivateTestProject, err)
 			}
 		})
@@ -264,13 +280,13 @@ func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.
 	for _, site := range []struct {
 		name, code string
 		status     int
-		check      func(tx pgx.Tx, caller string) error
+		check      func(tx pgx.Tx, caller core.ProjectTie) error
 		missing    func(t *testing.T) (int, string)
 	}{
 		{
 			name: "refuseUncoveredCheck", code: "UNKNOWN_CHECK", status: http.StatusBadRequest,
-			check: func(tx pgx.Tx, caller string) error {
-				return api.RefuseUncoveredCheckForTest(ctx, tx, caller, parent, "k1")
+			check: func(tx pgx.Tx, caller core.ProjectTie) error {
+				return apiMoveIssues.RefuseUncoveredCheckForTest(ctx, tx, caller, parent, "k1")
 			},
 			missing: func(t *testing.T) (int, string) {
 				absent := rig.Send(t, apitest.ScopedToken, http.MethodPost, "/api/v1/issues/"+own+"/results", apitest.ResultBody("k9", "pass", apitest.NewHeadCommit, nil))
@@ -279,18 +295,18 @@ func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.
 		},
 		{
 			name: "refuseRetractionOfUncoveredCheck", code: apicode.ProjectScope.V1Name(), status: http.StatusForbidden,
-			check: func(tx pgx.Tx, caller string) error {
-				return api.RefuseRetractionOfUncoveredCheckForTest(ctx, tx, caller, parent)
+			check: func(tx pgx.Tx, caller core.ProjectTie) error {
+				return checks.RefuseRetractionOfUncoveredCheckForTest(ctx, tx, caller, parent)
 			},
 			missing: func(t *testing.T) (int, string) {
-				absent := rig.Send(t, apitest.ScopedToken, http.MethodPost, "/api/v1/results/"+missingResult+"/retract",
+				absent := rig.Send(t, apitest.ScopedToken, http.MethodPost, "/api/v1/results/"+apitest.MissingResult+"/retract",
 					map[string]any{"reason": "The run was against the wrong commit."})
 				return absent.Code, absent.Body.String()
 			},
 		},
 	} {
 		t.Run(site.name, func(t *testing.T) {
-			answer := func(caller string) error {
+			answer := func(caller core.ProjectTie) error {
 				t.Helper()
 				tx, err := rig.Database.Pool.Begin(ctx)
 				if err != nil {
@@ -299,21 +315,25 @@ func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.
 				defer tx.Rollback(ctx)
 				return site.check(tx, caller)
 			}
-			err := answer(apitest.BrokerTestProject)
-			if err == nil {
-				t.Fatalf("%s took the private project's check k1, want the answer of a target that does not exist", site.name)
+			status, missing := site.missing(t)
+			for caller, tie := range tiesOutsideThePrivateProject() {
+				err := answer(tie)
+				if err == nil {
+					t.Fatalf("%s for %s took the private project's check k1, want the answer of a target that does not exist", site.name, caller)
+				}
+				refused := httptest.NewRecorder()
+				api.ServerWriteHandlerErrorForTest(rig.Served, refused, httptest.NewRequest(http.MethodGet, "/api/v1/issues", nil), err)
+				if code, _ := testserver.RefusalOf(t, refused); refused.Code != site.status || code != site.code {
+					t.Fatalf("%s for %s of the private project's check k1: status=%d body=%s, want %d %s",
+						site.name, caller, refused.Code, refused.Body.String(), site.status, site.code)
+				}
+				body := strings.ReplaceAll(missing, core.TiedTo(apitest.BrokerTestProject).Named(), tie.Named())
+				if refused.Code != status || refused.Body.String() != body {
+					t.Errorf("%s for %s answers %d %s for the private project's check, and its route answers %d %s for a target that does not exist, want one answer",
+						site.name, caller, refused.Code, refused.Body.String(), status, body)
+				}
 			}
-			refused := httptest.NewRecorder()
-			api.ServerWriteHandlerErrorForTest(rig.Served, refused, httptest.NewRequest(http.MethodGet, "/api/v1/issues", nil), err)
-			if code, _ := testserver.RefusalOf(t, refused); refused.Code != site.status || code != site.code {
-				t.Fatalf("%s of the private project's check k1: status=%d body=%s, want %d %s",
-					site.name, refused.Code, refused.Body.String(), site.status, site.code)
-			}
-			if status, body := site.missing(t); refused.Code != status || refused.Body.String() != body {
-				t.Errorf("%s answers %d %s for the private project's check, and its route answers %d %s for a target that does not exist, want one answer",
-					site.name, refused.Code, refused.Body.String(), status, body)
-			}
-			if err := answer(apitest.PrivateTestProject); err != nil {
+			if err := answer(core.TiedTo(apitest.PrivateTestProject)); err != nil {
 				t.Errorf("%s for a caller that names %s answered %v, want the check taken", site.name, apitest.PrivateTestProject, err)
 			}
 		})
@@ -400,8 +420,8 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 			}
 		}
 		for _, reason := range []string{"The run was against the wrong commit.", " "} {
-			rig.RefusedAsMissing(t, []string{own, parent}, http.StatusForbidden, apicode.ProjectScope.V1Name(), result, missingResult,
-				retract(apitest.ScopedToken, result, reason), retract(apitest.ScopedToken, missingResult, reason))
+			rig.RefusedAsMissing(t, []string{own, parent}, http.StatusForbidden, apicode.ProjectScope.V1Name(), result, apitest.MissingResult,
+				retract(apitest.ScopedToken, result, reason), retract(apitest.ScopedToken, apitest.MissingResult, reason))
 		}
 		keyed := func(id, key, reason string) *httptest.ResponseRecorder {
 			request := rig.Caller.Presenting(t, http.MethodPost, "/api/v1/results/"+id+"/retract", apitest.ScopedToken, map[string]any{"reason": reason})
@@ -411,11 +431,11 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 		for _, key := range []string{uuid.NewString(), "not a key"} {
 			for _, reason := range []string{"The run was against the wrong commit.", "Another reason under the same key."} {
 				before := rig.Written(t, own, parent)
-				private, missing := keyed(result, key, reason), keyed(missingResult, key, reason)
+				private, missing := keyed(result, key, reason), keyed(apitest.MissingResult, key, reason)
 				if after := rig.Written(t, own, parent); after != before {
 					t.Errorf("the keyed retractions under %q changed %s to %s, want nothing written", key, before, after)
 				}
-				want := strings.ReplaceAll(missing.Body.String(), missingResult, result)
+				want := strings.ReplaceAll(missing.Body.String(), apitest.MissingResult, result)
 				if private.Code != http.StatusForbidden || private.Code != missing.Code || private.Body.String() != want ||
 					private.Header().Get("Idempotency-Key") != missing.Header().Get("Idempotency-Key") {
 					t.Errorf("under the key %q the private check's retraction answers %d %s (key %q), and a missing result's %d %s (key %q), want one 403",
@@ -441,8 +461,8 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 				return rig.Send(t, unlisted, http.MethodPost, "/api/v1/results/"+id+"/retract", map[string]any{"reason": "The run was against the wrong commit."})
 			}
 		}
-		rig.RefusedAsMissing(t, []string{own, parent}, http.StatusForbidden, apicode.ProjectScope.V1Name(), result.ID, missingResult,
-			retract(result.ID), retract(missingResult))
+		rig.RefusedAsMissing(t, []string{own, parent}, http.StatusForbidden, apicode.ProjectScope.V1Name(), result.ID, apitest.MissingResult,
+			retract(result.ID), retract(apitest.MissingResult))
 	})
 }
 
@@ -701,9 +721,12 @@ func committedIssueWriteSelections(ctx context.Context, q core.Queryer, ids []in
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.WriteEventDestinations, error) {
 		var event model.Event
-		var payload map[string]any
-		err := row.Scan(&event.ID, &event.IssueKey, &event.Project, &event.Type, &payload)
-		event.Payload = payload
+		var payload []byte
+		if err := row.Scan(&event.ID, &event.IssueKey, &event.Project, &event.Type, &payload); err != nil {
+			return model.WriteEventDestinations{}, err
+		}
+		decoded, err := model.DecodeEventPayload(event.Type, payload)
+		event.Payload = decoded
 		return model.WriteEventDestinations{Event: event}, err
 	})
 }

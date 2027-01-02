@@ -11,7 +11,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -103,7 +104,7 @@ func TestEveryPathKeyedBehaviourHoldsOnV2(t *testing.T) {
 		apitest.SeedExec(t, tour.Database, "the other project made private", `
 			update projects set owner = 'alice', visibility = 'private' where key = $1
 		`, privateProject)
-		want := core.ApiErrorMessageForTest(core.OutsideProjectScopeErrorForTest(apitest.BrokerTestProject))
+		want := core.OutsideProjectScopeErrorForTest(apitest.BrokerTestProject).Message
 		for _, write := range privateWrites {
 			response := present(write.method, write.path, write.body)
 			if code, message := testserver.RefusalOf(t, response); response.Code != http.StatusForbidden || code != apicode.ProjectScope.Name() || message != want {
@@ -133,7 +134,7 @@ func TestEveryPathKeyedBehaviourHoldsOnV2(t *testing.T) {
 		route := tour.StepRoute(t, testserver.TourStep{Method: http.MethodPost, Pattern: "/issues/{key}/handoffs"})
 		response := tour.Send(t, route, testserver.TourRequest{
 			Path: map[string]string{"key": issue.Key},
-			Body: map[string]any{"phase": "plan", "body": strings.Repeat("a", int(api.HandoffRequestLimitForTest))},
+			Body: map[string]any{"phase": "plan", "body": strings.Repeat("a", int(issues.HandoffRequestLimitForTest))},
 			As:   testserver.TourBearer("agent-token"),
 		}, "")
 		if code, message := testserver.RefusalOf(t, response); response.Code != http.StatusRequestEntityTooLarge || code != "REQUEST_TOO_LARGE" ||

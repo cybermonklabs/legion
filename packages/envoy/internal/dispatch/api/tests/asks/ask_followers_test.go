@@ -5,21 +5,25 @@ package asks_test
 import (
 	"context"
 	"encoding/json"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -38,9 +42,7 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 	if comment.Code != http.StatusCreated {
 		t.Fatalf("create comment: status=%d body=%s", comment.Code, comment.Body.String())
 	}
-	commentID := apitest.DecodeBody[struct {
-		ID string `json:"id"`
-	}](t, comment).ID
+	commentID := apitest.DecodeBody[core.CommentWriteResponseForTest](t, comment).ID
 	document := testserver.CreateProjectDocument(t, rig.Handler, apitest.BrokerTestProject, "Follower notes", "# Notes")
 	const sessionA, sessionB = "session-follower-a", "session-follower-b"
 	callerA, callerB := testserver.NewBrokerCaller(t), testserver.NewBrokerCaller(t)
@@ -49,6 +51,8 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 	rig.Broker.Says("follower-a", answerA)
 	rig.Broker.Says("follower-b", answerB)
 	body := map[string]any{"actor": map[string]string{"kind": "session", "id": sessionB}}
+	contract := testserver.NewTourContract(t)
+	pathPattern := strings.NewReplacer(askID, "{id}", commentID, "{id}", document.ID, "{id}", issue.Key, "{key}", sessionB, "{session_id}")
 	for _, route := range []struct {
 		name, method, target, event, code string
 		status                            int
@@ -57,24 +61,35 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 		{"ask-v1-unfollow", http.MethodDelete, "/api/v1/asks/" + askID + "/followers/" + sessionB, "ask.follower_removed", "FOLLOWER_FORBIDDEN", http.StatusNoContent},
 		{"ask-v2-follow", http.MethodPut, "/api/v2/asks/" + askID + "/followers/" + sessionB, "ask.follower_added", "FOLLOWER_FORBIDDEN", http.StatusOK},
 		{"ask-v2-unfollow", http.MethodDelete, "/api/v2/asks/" + askID + "/followers/" + sessionB, "ask.follower_removed", "FOLLOWER_FORBIDDEN", http.StatusNoContent},
-		{"thread-follow", http.MethodPut, "/api/v1/comments/" + commentID + "/followers/" + sessionB, "thread.follower_added", "FOLLOWER_FORBIDDEN", http.StatusNoContent},
-		{"thread-unfollow", http.MethodDelete, "/api/v1/comments/" + commentID + "/followers/" + sessionB, "thread.follower_removed", "FOLLOWER_FORBIDDEN", http.StatusNoContent},
+		{"thread-v1-follow", http.MethodPut, "/api/v1/comments/" + commentID + "/followers/" + sessionB, "thread.follower_added", "FOLLOWER_FORBIDDEN", http.StatusNoContent},
+		{"thread-v1-unfollow", http.MethodDelete, "/api/v1/comments/" + commentID + "/followers/" + sessionB, "thread.follower_removed", "FOLLOWER_FORBIDDEN", http.StatusNoContent},
+		{"thread-v2-follow", http.MethodPut, "/api/v2/comments/" + commentID + "/followers/" + sessionB, "thread.follower_added", "FOLLOWER_FORBIDDEN", http.StatusOK},
+		{"thread-v2-unfollow", http.MethodDelete, "/api/v2/comments/" + commentID + "/followers/" + sessionB, "thread.follower_removed", "FOLLOWER_FORBIDDEN", http.StatusNoContent},
 		{"issue-v1-unsubscribe", http.MethodDelete, "/api/v1/issues/" + issue.Key + "/subscribers/" + sessionB, "subscription.remove_requested", "OAUTH_SCOPE_REQUIRED", http.StatusAccepted},
 		{"issue-v2-unsubscribe", http.MethodDelete, "/api/v2/issues/" + issue.Key + "/subscribers/" + sessionB, "subscription.remove_requested", "OAUTH_SCOPE_REQUIRED", http.StatusAccepted},
-		{"document-v1-unsubscribe", http.MethodDelete, "/api/v1/artifacts/" + document.ID + "/subscribers/" + sessionB, "subscription.remove_requested", "OAUTH_SCOPE_REQUIRED", http.StatusAccepted},
 		{"document-v2-unsubscribe", http.MethodDelete, "/api/v2/artifacts/" + document.ID + "/subscribers/" + sessionB, "subscription.remove_requested", "OAUTH_SCOPE_REQUIRED", http.StatusAccepted},
 	} {
 		t.Run(route.name, func(t *testing.T) {
 			listener.Mu.Lock()
 			listener.Interests[sessionB] = []string{
-				api.IssueSubscriberBaseForTest(issue.Key) + ".>",
-				api.DocumentSubscriberBaseForTest(document.Project, document.Slug) + ".>",
+				contracts.LegacyDispatchIssueSubject(issue.Key, ">"),
+				contracts.DispatchDocumentSubject(document.Project, document.Slug, ">"),
 			}
 			listener.Mu.Unlock()
+			keyed := strings.HasPrefix(route.target, "/api/v2/")
+			var declared core.ApiRouteForTest
+			if keyed {
+				declared = testserver.TableRoute(t, route.method+" "+pathPattern.Replace(route.target))
+			}
 			send := func(caller *testserver.BrokerCaller, token, key string) *httptest.ResponseRecorder {
+				t.Helper()
 				request := caller.Presenting(t, route.method, route.target, token, body)
 				request.Header.Set(contracts.IdempotencyKeyHeader, key)
-				return rig.Serve(request)
+				response := rig.Serve(request)
+				if keyed {
+					contract.HoldStatusOrDefault(t, declared, response)
+				}
+				return response
 			}
 			events := func() int64 {
 				return apitest.CountRows(t, rig.Database, `
@@ -85,9 +100,7 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 			}
 			refused := func(when string, response *httptest.ResponseRecorder) {
 				t.Helper()
-				var answer apitest.RefusalAnswer
-				err := json.Unmarshal(response.Body.Bytes(), &answer)
-				if response.Code != http.StatusForbidden || err != nil || answer.Code != route.code {
+				if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response); response.Code != http.StatusForbidden || refusal.Code != route.code {
 					t.Errorf("%s: status=%d body=%s, want 403 %s", when, response.Code, response.Body.String(), route.code)
 				}
 				if echo, replay := response.Header().Get(contracts.IdempotencyKeyHeader), response.Header().Get(contracts.IdempotencyReplayedHeader); echo != "" || replay != "" {
@@ -106,7 +119,6 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 
 			heldKey := route.name + "-held"
 			wantRows, wantEcho := int64(0), ""
-			keyed := strings.HasPrefix(route.target, "/api/v2/")
 			if keyed {
 				wantRows, wantEcho = 1, heldKey
 			}
@@ -123,10 +135,13 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 			if after := events(); after != before+1 {
 				t.Fatalf("the path's session left %d matching events, want %d", after, before+1)
 			}
-			if route.status == http.StatusOK {
-				if follower := apitest.DecodeBody[model.AskFollower](t, success); follower.SessionID != sessionB || follower.Since.IsZero() {
+			switch route.status {
+			case http.StatusOK:
+				if follower := apitest.DecodeBody[model.AskFollower](t, success); follower.SessionID != sessionB || strings.HasPrefix(route.name, "ask-") && follower.Since.IsZero() {
 					t.Fatalf("the saved success = %+v, want the path's persisted follower", follower)
 				}
+			case http.StatusAccepted:
+				apitest.DecodeBody[core.UnsubscribeAnswer](t, success)
 			}
 			wrong := send(callerA, "follower-a", heldKey)
 			refused("another proved session with its owner's held key", wrong)
@@ -282,7 +297,7 @@ func TestEveryoneWhoWritesToAnAskFollowsIt(t *testing.T) {
 	if listed.Code != http.StatusOK {
 		t.Fatalf("list followers: status=%d body=%s", listed.Code, listed.Body.String())
 	}
-	if got := apitest.FollowerSessions(apitest.DecodeBody[api.AskFollowersReadForTest](t, listed).Followers); strings.Join(got, ",") != "s1,s2" {
+	if got := apitest.FollowerSessions(apitest.DecodeBody[askroutes.AskFollowersRead](t, listed).Followers); strings.Join(got, ",") != "s1,s2" {
 		t.Fatalf("listed followers = %v, want [s1 s2]", got)
 	}
 }
@@ -350,6 +365,29 @@ func TestACommentInAnAsksThreadNamesTheSessionsThatOwnTheAsk(t *testing.T) {
 	}
 	if got, present := askSessionsInBothLogs(t, handler, issue.Key); !present || strings.Join(got, ",") != "s1,s3,s2" {
 		t.Fatalf("alice's /api/v2 reply ask_sessions = %v (present %v), want [s1 s3 s2]", got, present)
+	}
+
+	if replied := apitest.DispatchRequest(t, handler, http.MethodPost, comments, map[string]any{
+		"body": "Hold for a month.", "ask_id": strings.ToUpper(askID),
+	}, "alice"); replied.Code != http.StatusCreated {
+		t.Fatalf("alice's reply to the ask's id in capitals: status=%d body=%s", replied.Code, replied.Body.String())
+	}
+	if got, present := askSessionsInBothLogs(t, handler, issue.Key); !present || strings.Join(got, ",") != "s1,s3,s2" {
+		t.Fatalf("the reply to the ask's id in capitals ask_sessions = %v (present %v), want [s1 s3 s2]", got, present)
+	}
+	apitest.ReplyToAskAs(t, handler, issue.Key, strings.ToUpper(askID), "s4", "I would hold too.")
+	apitest.ReplyToAskAs(t, handler, issue.Key, "urn:uuid:"+askID, "s5", "So would I.")
+	if refused := apitest.SessionRequest(t, handler, http.MethodPost, comments, map[string]any{
+		"body": "To no ask.", "ask_id": "x" + askID + "y", "actor": map[string]any{"kind": "session", "id": "s6"},
+	}); refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), `"code":"ASK_ID_INPUT"`) {
+		t.Fatalf("a reply to an ask's id between two letters: status=%d body=%s, want 400 ASK_ID_INPUT", refused.Code, refused.Body.String())
+	}
+	var followers []string
+	for _, edge := range apitest.GraphEdges(t, handler, url.Values{"from": {"dispatch://" + issue.Key + "/ask/" + askID}, "kind": {"followed_by"}}).Edges {
+		followers = append(followers, edge.Node.ID)
+	}
+	if slices.Sort(followers); !slices.Equal(followers, []string{"s2", "s3", "s4", "s5"}) {
+		t.Fatalf("the ask's node is followed by %v, want s2 and s3, and s4 and s5, which spelled the ask's id in other ways", followers)
 	}
 
 	asked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
@@ -583,36 +621,46 @@ func TestASessionFollowsAndUnfollowsOnlyItself(t *testing.T) {
 // TestAFollowerWritePastTheRouterAsAnotherSessionIsTheServersFault: a follower write whose caller
 // holds no person scope and acts as a session other than the path's, which the follower rule
 // refuses before the handler runs (gatePathSession), is answered 500 by the handler's own read of
-// who writes (askFollowerActor), as a subscriber's removal answers its own, and is never recorded
-// as that other session. A caller that acts as the path's session is recorded as it.
+// who writes, as a subscriber's removal answers its own, and is never recorded as that other session. A caller that acts as the path's session is recorded as it.
 func TestAFollowerWritePastTheRouterAsAnotherSessionIsTheServersFault(t *testing.T) {
 	t.Parallel()
-	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Logger: slog.New(slog.DiscardHandler)}})
+	handler, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Past the router", "A spec")
+	askID := testserver.OpenAskAs(t, handler, issue.Key, "s-0", "Ship it?")
+	served := testserver.DirectServer(deps)
 	for _, c := range []struct {
 		why    string
 		caller model.Actor
-		named  *model.Actor
-		acts   string
+		body   string
+		status int
+		stored string
 	}{
-		{"the shared token naming another session", model.Actor{}, &model.Actor{Kind: "session", ID: "s-1"}, ""},
-		{"a broker token proving another session", model.Actor{Kind: "session", ID: "s-1", Proven: true}, nil, ""},
-		{"the shared token naming the path's session", model.Actor{}, &model.Actor{Kind: "session", ID: "s-2"}, "s-2"},
+		{"the shared token naming another session", model.Actor{}, `{"actor":{"kind":"session","id":"s-1"}}`, http.StatusInternalServerError, "s-0"},
+		{"a broker token proving another session", model.Actor{Kind: "session", ID: "s-1", Proven: true}, `{}`, http.StatusInternalServerError, "s-0"},
+		{"the shared token naming the path's session", model.Actor{}, `{"actor":{"kind":"session","id":"s-2"}}`, http.StatusNoContent, "s-0,s-2"},
 	} {
-		t.Run(c.why, func(t *testing.T) {
-			t.Parallel()
-			response := httptest.NewRecorder()
-			request := httptest.NewRequest(http.MethodPut, "/api/v1/asks/a1/followers/s-2", nil)
-			actor, ok := api.ServerAskFollowerActorForTest(served, response, request, c.caller, false, "s-2", c.named)
-			if c.acts == "" {
-				if ok || response.Code != http.StatusInternalServerError {
-					t.Fatalf("recorded %+v (ok %t), answered %d %s; want 500 and nothing recorded", actor, ok, response.Code, response.Body.String())
-				}
-				return
-			}
-			if !ok || actor.ID != c.acts {
-				t.Fatalf("recorded %+v (ok %t), answered %d %s; want the session %s", actor, ok, response.Code, response.Body.String(), c.acts)
-			}
-		})
+		request := httptest.NewRequest(http.MethodPut, "/api/v1/asks/"+askID+"/followers/s-2", strings.NewReader(c.body))
+		request.Header.Set("Content-Type", "application/json")
+		request.SetPathValue("id", askID)
+		request.SetPathValue("session_id", "s-2")
+		response := httptest.NewRecorder()
+		api.ServerAskRoutesForTest(served).Follow(response, request.WithContext(context.WithValue(request.Context(), core.AdmittedCallerKeyForTest{}, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: c.caller}))))
+		if response.Code != c.status {
+			t.Errorf("%s: answered %d %s, want %d", c.why, response.Code, response.Body.String(), c.status)
+		}
+		if followers := strings.Join(testserver.ReadAskFollowers(t, handler, askID), ","); followers != c.stored {
+			t.Errorf("%s: %s follow the ask, want %s", c.why, followers, c.stored)
+		}
+	}
+	type followerEvent struct {
+		Type    string                        `json:"type"`
+		Actor   model.Actor                   `json:"actor"`
+		Payload model.AskFollowerEventPayload `json:"payload"`
+	}
+	events := slices.DeleteFunc(apitest.DecodeBody[[]followerEvent](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")),
+		func(event followerEvent) bool { return !strings.HasPrefix(event.Type, "ask.follower_") })
+	if len(events) != 1 || events[0].Type != "ask.follower_added" || events[0].Payload.SessionID != "s-2" || events[0].Payload.By.ID != "s-2" || events[0].Actor.ID != "s-2" {
+		t.Errorf("the three writes left the follower events %+v, want one: s-2, added by itself", events)
 	}
 }
 
@@ -714,7 +762,7 @@ func TestAV2FollowReadsItsAnswerBeforeItCommits(t *testing.T) {
 	if fresh.Code != http.StatusOK {
 		t.Fatalf("read the followers: %d %s", fresh.Code, fresh.Body.String())
 	}
-	for _, follower := range apitest.DecodeBody[api.AskFollowersReadForTest](t, fresh).Followers {
+	for _, follower := range apitest.DecodeBody[askroutes.AskFollowersRead](t, fresh).Followers {
 		if follower.SessionID == "session-follower" {
 			if !follower.Since.Equal(answered.Since) {
 				t.Fatalf("the follow answered since %v, and a fresh read holds %v", answered.Since, follower.Since)
@@ -723,6 +771,39 @@ func TestAV2FollowReadsItsAnswerBeforeItCommits(t *testing.T) {
 		}
 	}
 	t.Fatalf("the follow answered %+v, and a fresh read of the followers holds no such follower", answered)
+}
+
+func TestAFollowApprovedInAPlanIsRefusedOnceTheFollowingMoved(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Planned follow", "A spec")
+	for _, row := range []struct {
+		name, method, session string
+		shown                 bool
+	}{
+		{"the session to add follows by now", http.MethodPut, "s1", false},
+		{"the session to remove has left", http.MethodDelete, "s2", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			askID := testserver.OpenAskAs(t, handler, issue.Key, "s1", "Ship it?")
+			var kept bool
+			approved := core.NewGoingRouteMutationForTest(core.GoingRouteMutationFieldsForTest{Item: askID, Session: row.session, Following: &row.shown,
+				Keep: func(context.Context, pgx.Tx, *goingplan.Effect, int) error {
+					kept = true
+					return nil
+				}})
+			request := apitest.NewDispatchRequest(t, row.method, "/api/v2/asks/"+askID+"/followers/"+row.session, nil, "alice")
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request.WithContext(core.WithGoingMutationForTest(request.Context(), approved)))
+			if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"code":"ISSUE_CHANGED"`) || kept {
+				t.Errorf("the approved row answered %d %s and was recorded as applied: %t, want 409 ISSUE_CHANGED and no record", response.Code, response.Body.String(), kept)
+			}
+			if got := testserver.ReadAskFollowers(t, handler, askID); !slices.Equal(got, []string{"s1"}) {
+				t.Errorf("the refused row left the followers %q, want s1 alone", got)
+			}
+		})
+	}
 }
 
 func TestApprovalAskFollowsItsRequestingSession(t *testing.T) {

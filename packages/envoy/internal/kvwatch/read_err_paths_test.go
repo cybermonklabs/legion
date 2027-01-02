@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -95,7 +96,7 @@ func readErrWatcher(t *testing.T, handle bus.KeyValue, clock *clock, held ...str
 	}
 	timers := &pending{}
 	w := kvwatch.New("test cache", handle, into, kvwatch.WithNow(clock.Now), kvwatch.WithAfterFunc(timers.afterFunc()),
-		kvwatch.WithStreamProbeInterval(0), kvwatch.WithScanIdleTimeout(7*time.Hour))
+		kvwatchtest.WithoutStreamProbe(), kvwatch.WithScanIdleTimeout(7*time.Hour))
 	t.Cleanup(w.Stop)
 	return w, into, timers
 }
@@ -116,8 +117,9 @@ func TestReadErrCountsATimedOutWaitWhoseStreamCheckFails(t *testing.T) {
 	_, kv := bucket(t, testnats.URL(t))
 	clock := newClock()
 	unread, failed := &atomic.Bool{}, &atomic.Int64{}
+	logger, records := jsonLogger(t)
 	r := startHeldRead(t, kv, heldReadSetup{
-		options: []kvwatch.Option{kvwatch.WithNow(clock.Now), kvwatch.WithStreamProbeInterval(0)},
+		options: []kvwatch.Option{kvwatch.WithNow(clock.Now), kvwatchtest.WithoutStreamProbe(), kvwatch.WithLogger(logger)},
 		streams: unreadStreams{JetStream: kv.Streams(), unread: unread, failed: failed},
 	})
 
@@ -135,6 +137,10 @@ func TestReadErrCountsATimedOutWaitWhoseStreamCheckFails(t *testing.T) {
 	if done := len(r.into.completions()); done != 0 {
 		t.Fatalf("%d reads completed, want none", done)
 	}
+
+	r.timers.last(t, readAgainAfter).fire()
+	const failedAgain = "test cache re-read of a read whose stream could not be confirmed failed; it is tried again"
+	eventually(t, "the WARN of the re-read that failed, naming its cause", func() bool { return len(matching(records(), "WARN", failedAgain)) == 1 })
 }
 
 // A read whose scan times out never reaches its newest record: it is read again and counts for
@@ -202,7 +208,7 @@ func TestReadErrCountsNoWaitThatFoundItsBucketReplaced(t *testing.T) {
 			t.Parallel()
 			conn, kv := bucket(t, testnats.URL(t))
 			clock := newClock()
-			r := startHeldRead(t, kv, heldReadSetup{options: []kvwatch.Option{kvwatch.WithNow(clock.Now), kvwatch.WithStreamProbeInterval(0)}})
+			r := startHeldRead(t, kv, heldReadSetup{options: []kvwatch.Option{kvwatch.WithNow(clock.Now), kvwatchtest.WithoutStreamProbe()}})
 
 			js := jetStream(t, conn)
 			deleteTestBucket(t, js)
@@ -235,7 +241,7 @@ func TestReadErrCountsNoFailureOfAReadTheConnectionDroppedUnder(t *testing.T) {
 	t.Parallel()
 	_, kv := bucket(t, testnats.URL(t))
 	clock := newClock()
-	r := startHeldRead(t, kv, heldReadSetup{options: []kvwatch.Option{kvwatch.WithNow(clock.Now), kvwatch.WithStreamProbeInterval(0)}})
+	r := startHeldRead(t, kv, heldReadSetup{options: []kvwatch.Option{kvwatch.WithNow(clock.Now), kvwatchtest.WithoutStreamProbe()}})
 
 	r.w.Disconnected()
 	clock.advance(pastTheBound)
@@ -259,7 +265,7 @@ func TestReadErrEndsAWaitWhoseReadCompletes(t *testing.T) {
 	t.Parallel()
 	_, kv := bucket(t, testnats.URL(t))
 	clock := newClock()
-	r := startHeldRead(t, kv, heldReadSetup{options: []kvwatch.Option{kvwatch.WithNow(clock.Now), kvwatch.WithStreamProbeInterval(0)}})
+	r := startHeldRead(t, kv, heldReadSetup{options: []kvwatch.Option{kvwatch.WithNow(clock.Now), kvwatchtest.WithoutStreamProbe()}})
 	r.held.deliverLater()
 	eventually(t, "the read's completion", func() bool { return len(r.into.completions()) == 1 })
 
@@ -424,7 +430,7 @@ func TestReadErrEndsTheWaitOfAWaitedReadThatFoundItsBucketRecreated(t *testing.T
 				close(sentinelApplied)
 			}
 		}},
-		options: []kvwatch.Option{kvwatch.WithNow(clock.Now), kvwatch.WithStreamProbeInterval(0)},
+		options: []kvwatch.Option{kvwatch.WithNow(clock.Now), kvwatchtest.WithoutStreamProbe()},
 	})
 	recreated := recreate(t, conn, "fresh")
 	r.held.deliverLater()
@@ -450,7 +456,7 @@ func TestReadErrEndsAnExpiredWaitWhoseStreamReadTheConnectionDroppedUnder(t *tes
 	clock := newClock()
 	streams := &heldStreams{JetStream: kv.Streams()}
 	r := startHeldRead(t, kv, heldReadSetup{
-		options: []kvwatch.Option{kvwatch.WithNow(clock.Now), kvwatch.WithStreamProbeInterval(0)},
+		options: []kvwatch.Option{kvwatch.WithNow(clock.Now), kvwatchtest.WithoutStreamProbe()},
 		streams: streams,
 	})
 

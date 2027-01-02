@@ -19,8 +19,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -438,28 +438,6 @@ func readCorpusCensusOf(t *testing.T, database *store.Store) readCorpusCensus {
 	return c
 }
 
-func readCorpusLargestProjects(t *testing.T, database *store.Store, n int) []string {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(),
-		`select project_key from issues group by project_key order by count(*) desc, project_key limit $1`, n)
-	if err != nil {
-		t.Fatalf("read the largest projects: %v", err)
-	}
-	defer rows.Close()
-	projects := []string{}
-	for rows.Next() {
-		var project string
-		if err := rows.Scan(&project); err != nil {
-			t.Fatalf("read a project: %v", err)
-		}
-		projects = append(projects, project)
-	}
-	if err := rows.Err(); err != nil || len(projects) != n {
-		t.Fatalf("read %d of the %d largest projects: %v", len(projects), n, err)
-	}
-	return projects
-}
-
 func readCorpusAnswerFaults(body displaymodel.Priorities, summary bool) []string {
 	return readCorpusAnswerFaultsAt(body, summary, 1)
 }
@@ -511,8 +489,8 @@ func readCorpusAnswerFaultsAt(body displaymodel.Priorities, summary bool, multip
 		{"priorities with no newest event", undated, 0},
 		{"issues in flight under no priority by project", sumCounts(body.WorkUnderNoPriority.ByProject), multiple * readCorpusUnplaced},
 		{"pairs in backlog or icebox by priority", sumCounts(body.PriorityWorkParked.ByPriority), multiple * readCorpusBacklogPairs},
-		{"rows of work in flight under no priority", len(body.WorkUnderNoPriority.Issues), api.PriorityFaultRowsForTest},
-		{"rows of work in backlog or icebox", len(body.PriorityWorkParked.Issues), api.PriorityFaultRowsForTest},
+		{"rows of work in flight under no priority", len(body.WorkUnderNoPriority.Issues), apiMoveIssues.PriorityFaultRowsForTest},
+		{"rows of work in backlog or icebox", len(body.PriorityWorkParked.Issues), apiMoveIssues.PriorityFaultRowsForTest},
 	} {
 		if count.got != count.want {
 			faults = append(faults, fmt.Sprintf("%d %s, want %d", count.got, count.what, count.want))

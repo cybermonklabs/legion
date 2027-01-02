@@ -1,8 +1,12 @@
+//go:build testhooks
+
 package main
 
 import (
 	"context"
 	"errors"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -10,14 +14,18 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -28,33 +36,7 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 
 	t.Run("recovers both loops", func(t *testing.T) {
 		database, reads := legacyPollingFaultStore(t)
-		seedCIReconcileHead(t, database)
-		_, natsURL := testnats.Start(t)
-		ci := makeCIStateBucket(t, natsURL)
-		t.Cleanup(ci.StopWatch)
-		client := connectDispatchPublisher(t, natsURL, natsURL)
-		github := startCIReconcileGitHub(t)
-		_, pem := githubtest.Key(t)
-		boot := bootConfig{
-			CIReconcileAtStart:      true,
-			CIReconcilePassDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
-			GitHubAPIBase:           github.URL,
-			VerdictAppID:            ciReconcileVerdictApp,
-		}
-		var leases bootLeases
-		leases.jobs[jobCIReconcile] = storetest.Leases(t, database.Pool)
-		leases.jobs[jobCIVerify] = storetest.Leases(t, database.Pool)
-		s := &startupState{
-			database:            database,
-			natsClient:          client,
-			appCfg:              &auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: pem},
-			ciReconcileInterval: 3 * time.Second,
-			ciRecordClock:       clocktest.TimeoutsAtGiveUp(t, clock.Real()),
-			ciInstance:          &registeredInstance{},
-			runner:              jobRunner{roles: roles.All},
-			leases:              leases,
-			boot:                boot,
-		}
+		s, natsURL := newLegacyPollingState(t, database)
 		startLegacyPollingForTest(t, s)
 		deadline := time.After(30 * time.Second)
 		var lastEnd time.Time
@@ -71,15 +53,15 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 			}
 		}
 
-		key := cistore.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
+		key := cirecord.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
 		awaitCIReconcileHeadRecord(t, ciStateBucket(t, natsURL), key)
 		testwait.Until(t, "the legacy verify loop to start its request watch", func() (string, bool) {
-			consumers, err := bus.ListConsumers(t.Context(), client.Connection(), "KV_"+bus.CIStateBucket)
+			consumers, err := envoybustest.ListConsumers(t.Context(), s.natsClient.Connection(), "KV_"+cievidence.BucketName)
 			if err != nil {
 				return err.Error(), false
 			}
 			for _, consumer := range consumers {
-				if strings.HasSuffix(consumer.Config.FilterSubject, "."+bus.CIStateBucket+".verify.*.*.*.*") {
+				if strings.HasSuffix(consumer.Config.FilterSubject, "."+cievidence.BucketName+".verify.*.*.*.*") {
 					return consumer.Name, true
 				}
 			}
@@ -98,6 +80,69 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 		default:
 		}
 	})
+}
+
+func TestLegacyCIPollingWaitsLongerAfterEachFailure(t *testing.T) {
+	t.Parallel()
+	want := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 5 * time.Second, 5 * time.Second}
+	var got []time.Duration
+	var wait time.Duration
+	for range want {
+		wait = legacyCIPollingBackoff.Next(wait)
+		got = append(got, wait)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the waits after failures in a row = %v, want %v", got, want)
+	}
+}
+
+func TestTheCIPollingLoopsStopOnTheServingModesNotification(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	s, _ := newLegacyPollingState(t, database)
+	serving := hubtest.Wakes(t, database, cievents.ServingChannel)[0]
+	testwait.Receive(t, "the wake that follows the hub's LISTEN", serving)
+	s.wakes.ciServing = serving
+	startLegacyPollingForTest(t, s)
+	polling := func(want bool) func() (bool, bool) {
+		return func() (bool, bool) {
+			active := s.ciPollingActive.Load()
+			return active, active == want
+		}
+	}
+	testwait.Until(t, "the polling loops to run while the event lane does not serve", polling(true))
+	cieventstest.ServeForTest(t, database.Pool)
+	testwait.Until(t, "the polling loops to stop once the event lane serves", polling(false))
+}
+
+func newLegacyPollingState(t *testing.T, database *store.Store) (s *startupState, natsURL string) {
+	t.Helper()
+	seedCIReconcileHead(t, database)
+	_, natsURL = testnats.Start(t)
+	ci := makeCIStateBucket(t, natsURL)
+	t.Cleanup(ci.StopWatch)
+	github := startCIReconcileGitHub(t)
+	_, pem := githubtest.Key(t)
+	var leases bootLeases
+	leases.jobs[jobCIReconcile] = storetest.Leases(t, database.Pool)
+	leases.jobs[jobCIVerify] = storetest.Leases(t, database.Pool)
+	return &startupState{
+		database:            database,
+		natsClient:          connectDispatchPublisher(t, natsURL, natsURL),
+		appCfg:              &auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: pem},
+		ciReconcileInterval: 3 * time.Second,
+		ciRecordClock:       clocktest.TimeoutsAtGiveUp(t, clock.Real()),
+		ciInstance:          &registeredInstance{},
+		runner:              jobRunner{roles: roles.All},
+		leases:              leases,
+		boot: bootConfig{
+			CIReconcileAtStart:      true,
+			CIReconcilePassDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
+			GitHubAPIBase:           github.URL,
+			VerdictAppID:            ciReconcileVerdictApp,
+		},
+		log: &switchedLines{direct: os.Stderr},
+	}, natsURL
 }
 
 func startLegacyPollingForTest(t *testing.T, s *startupState) func() {

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -30,6 +33,11 @@ const firstReservationSource = "SOURCE-7"
 
 func newOutsideBeforeReservation(t *testing.T) (*store.Store, store.SavedTaskTake) {
 	t.Helper()
+	return newOutsideTakeOf(t, "default/build")
+}
+
+func newOutsideTakeOf(t *testing.T, task string) (*store.Store, store.SavedTaskTake) {
+	t.Helper()
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
 	if _, err := st.OpenTreeLifecycle(ctx, "legion", custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
@@ -42,7 +50,7 @@ func newOutsideBeforeReservation(t *testing.T) (*store.Store, store.SavedTaskTak
 	if err != nil || team == "" {
 		t.Fatalf("create the admitted task team: %q, %v", team, err)
 	}
-	take, err := st.ReserveOutsideTaskTake(ctx, custodyTestIssue, team, firstReservationSource, "default/build", 7,
+	take, err := st.ReserveOutsideTaskTake(ctx, custodyTestIssue, team, firstReservationSource, task, 7,
 		`{"team_issue":"LEGION-209","capability":{"repository":"example/project","role":"implementer"}}`)
 	if err != nil {
 		t.Fatal(err)
@@ -277,7 +285,7 @@ func TestRecordedOutsideTakeHoldsCapacityBeforeFirstReservation(t *testing.T) {
 	client := dispatch.New(server.URL, 1, server.Client().Transport)
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, records: records, admission: admission, engine: engine,
 		dispatch: client, dispatchProject: "LEGION", log: quietLogger(), now: time.Now}
-	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		return w.applyTaskSnapshot(ctx, snapshot, client, nil)
 	})
 	if err != nil {
@@ -305,26 +313,80 @@ func TestRecordedOutsideTakeHoldsCapacityBeforeFirstReservation(t *testing.T) {
 	check("after Dispatch released the outside take")
 }
 
+const (
+	outsideResumeBacklogEventID = 20917
+	outsideResumeTodoEventID    = 20925
+)
+
+func serveOutsideResumeTeam(t *testing.T, w http.ResponseWriter, r *http.Request, resumed bool) bool {
+	t.Helper()
+	history := []struct {
+		id           int64
+		kind, status string
+	}{
+		{20901, "issue.created", "in_progress"},
+		{outsideResumeBacklogEventID, "issue.updated", "backlog"},
+		{outsideResumeTodoEventID, "issue.updated", "todo"},
+	}
+	if !resumed {
+		history = history[:2]
+	}
+	switch r.Method + " " + r.URL.Path {
+	case "GET /api/v2/issues":
+		writeOutsideTaskTestJSON(t, w, dispatchtest.Page(r.URL.Query(), []any{}))
+	case "GET /api/v2/issues/" + custodyTestIssue + "/events":
+		query := r.URL.Query()
+		after, err := strconv.Atoi(cmp.Or(query.Get("after"), "0"))
+		limit, limitErr := strconv.Atoi(cmp.Or(query.Get("limit"), "200"))
+		if err != nil || after < 0 || limitErr != nil || limit < 1 || limit > 200 {
+			t.Errorf("invalid Dispatch event query %s", r.URL)
+			w.WriteHeader(http.StatusBadRequest)
+			return true
+		}
+		requestedID := query.Get("ids")
+		page := []map[string]any{}
+		for i, event := range history {
+			seq := i + 1
+			switch {
+			case requestedID != "" && requestedID != strconv.FormatInt(event.id, 10):
+				continue
+			case requestedID == "" && seq <= after:
+				continue
+			}
+			payload := map[string]any{"key": custodyTestIssue, "status": event.status}
+			if event.kind == "issue.updated" {
+				payload["changed"] = []string{"status"}
+			}
+			page = append(page, map[string]any{
+				"id": event.id, "seq": seq, "type": event.kind, "issue_key": custodyTestIssue, "project": "LEGION",
+				"actor": map[string]string{"kind": "user", "id": "alice"}, "payload": payload,
+			})
+		}
+		writeOutsideTaskTestJSON(t, w, dispatchtest.Page(r.URL.Query(), page))
+	case "GET /api/v2/issues/" + custodyTestIssue + "/workflow":
+		writeOutsideTaskTestJSON(t, w, dispatch.WorkflowSnapshot{
+			Issue: custodyTestIssue, Project: "LEGION", Revision: int64(len(history)), Open: true,
+			Status: history[len(history)-1].status, Labeled: true,
+		})
+	default:
+		return false
+	}
+	return true
+}
+
 func TestRecordedOutsideTakeFencesResumeBeforeFirstReservation(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	st, take := newOutsideBeforeReservation(t)
 	var resumed, released atomic.Bool
+	var sourceReads atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		status, seq := "backlog", 2
-		if resumed.Load() {
-			status, seq = "todo", 3
+		if serveOutsideResumeTeam(t, w, r, resumed.Load()) {
+			return
 		}
 		switch r.Method + " " + r.URL.Path {
-		case "GET /api/v1/issues":
-			writeOutsideTaskTestJSON(t, w, []dispatch.IssueSummary{})
-		case "GET /api/v1/issues/" + custodyTestIssue + "/events":
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprintf(w, `[{"id":%[1]d,"seq":%[1]d,"type":"issue.updated","issue_key":%[2]q,
-				"actor":{"kind":"user","id":"alice"},"payload":{"key":%[2]q,"status":%[3]q,"changed":["status"]}}]`, seq, custodyTestIssue, status)
-		case "GET /api/v2/issues/" + custodyTestIssue + "/workflow":
-			writeOutsideTaskTestJSON(t, w, dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Revision: int64(seq), Open: true, Status: status, Labeled: true})
 		case "GET /api/v2/issues/" + firstReservationSource + "/workflow":
+			sourceReads.Add(1)
 			writeOutsideTaskTestJSON(t, w, outsideBeforeReservationSnapshot(take, !released.Load()))
 		default:
 			t.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.Path)
@@ -336,7 +398,7 @@ func TestRecordedOutsideTakeFencesResumeBeforeFirstReservation(t *testing.T) {
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client,
 		dispatchProject: "LEGION", log: quietLogger(), now: time.Now}
 	var applied atomic.Int32
-	queue, err := newTaskIssueQueue(w, client, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error {
+	queue, err := newTaskIssueQueue(w, client, func(context.Context, dispatch.WorkflowSnapshot) error {
 		applied.Add(1)
 		return nil
 	})
@@ -347,8 +409,8 @@ func TestRecordedOutsideTakeFencesResumeBeforeFirstReservation(t *testing.T) {
 	cancel()
 	queue.life = life
 	w.taskIssues = queue
-	read := func(seq int64) error {
-		return queue.reconcile(ctx, intake.IssueHint{Issue: custodyTestIssue, Kind: "issue.updated", Lifecycle: true, Revision: seq, Event: seq})
+	read := func(revision, eventID int64) error {
+		return queue.reconcile(ctx, intake.IssueHint{Issue: custodyTestIssue, Kind: "issue.updated", Lifecycle: true, Revision: revision, Event: eventID})
 	}
 	check := func(want string, calls int32) {
 		t.Helper()
@@ -357,17 +419,20 @@ func TestRecordedOutsideTakeFencesResumeBeforeFirstReservation(t *testing.T) {
 		}
 		assertOutsideBeforeReservation(t, st, take)
 	}
-	if err := read(2); err != nil {
+	if err := read(2, outsideResumeBacklogEventID); err != nil {
 		t.Fatal(err)
 	}
 	check(custodyTestIssue, 1)
 	resumed.Store(true)
-	if err := read(3); err == nil {
-		t.Fatal("the resume applied while the exact recorded outside take still holds custody before first reservation")
+	before := sourceReads.Load()
+	if err := read(3, outsideResumeTodoEventID); err == nil || err.Error() != "resume of "+custodyTestIssue+" waits for its task custody to be released" ||
+		sourceReads.Load() <= before {
+		t.Fatalf("resume with the recorded outside take still held before first reservation returned %v after %d source reads, want a custody refusal after reading the source",
+			err, sourceReads.Load()-before)
 	}
 	check(custodyTestIssue, 1)
 	released.Store(true)
-	if err := read(3); err != nil {
+	if err := read(3, outsideResumeTodoEventID); err != nil {
 		t.Fatalf("replay the original resume after Dispatch released the exact outside take: %v", err)
 	}
 	check("", 2)
@@ -451,19 +516,10 @@ func checkOutsideTaskResumeAfterOpen(t *testing.T, lost bool) {
 	sourcePath := "/api/v2/issues/" + take.Issue + "/workflow"
 	executionPath := "/api/v2/issues/" + take.Issue + "/runs/" + identity.Attempt + "/launches/1/execution"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		status, seq := "backlog", 2
-		if resumed.Load() {
-			status, seq = "todo", 3
+		if serveOutsideResumeTeam(t, w, r, resumed.Load()) {
+			return
 		}
 		switch r.Method + " " + r.URL.Path {
-		case "GET /api/v1/issues":
-			writeOutsideTaskTestJSON(t, w, []dispatch.IssueSummary{})
-		case "GET /api/v1/issues/" + custodyTestIssue + "/events":
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprintf(w, `[{"id":%[1]d,"seq":%[1]d,"type":"issue.updated","issue_key":%[2]q,
-				"actor":{"kind":"user","id":"alice"},"payload":{"key":%[2]q,"status":%[3]q,"changed":["status"]}}]`, seq, custodyTestIssue, status)
-		case "GET /api/v2/issues/" + custodyTestIssue + "/workflow":
-			writeOutsideTaskTestJSON(t, w, dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Revision: int64(seq), Open: true, Status: status, Labeled: true})
 		case "GET " + sourcePath:
 			sourceReads.Add(1)
 			if private.Load() {
@@ -569,15 +625,15 @@ func checkOutsideTaskResumeAfterOpen(t *testing.T, lost bool) {
 	client := dispatch.New(server.URL, 1, server.Client().Transport)
 	work := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client,
 		dispatchProject: "LEGION", projectID: rig.project, outbox: &outbox{supervisor: rig.sup}, log: quietLogger(), now: time.Now}
-	queue, err := newTaskIssueQueue(work, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+	queue, err := newTaskIssueQueue(work, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		return work.applyTaskSnapshot(ctx, snapshot, client, nil)
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	work.taskIssues = queue
-	reconcile := func(seq int64) error {
-		return queue.reconcile(ctx, intake.IssueHint{Issue: custodyTestIssue, Kind: "issue.updated", Lifecycle: true, Revision: seq, Event: seq})
+	reconcile := func(revision, eventID int64) error {
+		return queue.reconcile(ctx, intake.IssueHint{Issue: custodyTestIssue, Kind: "issue.updated", Lifecycle: true, Revision: revision, Event: eventID})
 	}
 	checkStop := func(want string, wantProcessed bool) {
 		t.Helper()
@@ -585,7 +641,7 @@ func checkOutsideTaskResumeAfterOpen(t *testing.T, lost bool) {
 		var processed bool
 		if err := st.Pool().QueryRow(ctx, `select stopped_by, exists (
 			select 1 from processed_events where source = 'dispatch' and event_id = $2)
-			from issues where key = $1`, custodyTestIssue, intake.DispatchEventID(3)).Scan(&stoppedBy, &processed); err != nil ||
+			from issues where key = $1`, custodyTestIssue, "dispatch-20925").Scan(&stoppedBy, &processed); err != nil ||
 			stoppedBy != want || processed != wantProcessed {
 			t.Fatalf("stopped_by = %q, resume event processed = %t, error = %v, want %q/%t", stoppedBy, processed, err, want, wantProcessed)
 		}
@@ -602,14 +658,14 @@ func checkOutsideTaskResumeAfterOpen(t *testing.T, lost bool) {
 	checkFence := func(reason string) {
 		t.Helper()
 		before := hideSource()
-		if err := reconcile(3); !dispatch.Missing(err) || sourceReads.Load() <= before {
+		if err := reconcile(3, outsideResumeTodoEventID); !dispatch.Missing(err) || sourceReads.Load() <= before {
 			t.Fatalf("%s: resume got %v, want the private source's 404", reason, err)
 		}
 		checkStop(custodyTestIssue, false)
 		private.Store(false)
 	}
 
-	if err := reconcile(2); err != nil {
+	if err := reconcile(2, outsideResumeBacklogEventID); err != nil {
 		t.Fatal(err)
 	}
 	checkStop(custodyTestIssue, false)
@@ -638,7 +694,7 @@ func checkOutsideTaskResumeAfterOpen(t *testing.T, lost bool) {
 		t.Fatalf("the first grant's exact launch has no durable end: %+v, %v", saved, err)
 	}
 	checkFence("another same-source grant has Close and a durable process end but no acknowledged Open")
-	if err := reconcile(3); err == nil || first.opened.Load() || firstOpenCalls.Load() != 0 {
+	if err := reconcile(3, outsideResumeTodoEventID); err == nil || first.opened.Load() || firstOpenCalls.Load() != 0 {
 		t.Fatalf("resume acted before the readable closed grant was opened: %v", err)
 	}
 	checkStop(custodyTestIssue, false)
@@ -668,7 +724,7 @@ func checkOutsideTaskResumeAfterOpen(t *testing.T, lost bool) {
 		t.Fatalf("expected Dispatch to acknowledge the first grant's exact Open: %v", err)
 	}
 	before := hideSource()
-	if err := reconcile(3); err != nil || sourceReads.Load() != before {
+	if err := reconcile(3, outsideResumeTodoEventID); err != nil || sourceReads.Load() != before {
 		t.Fatalf("resume after both exact Opens returned %v and made %d private source reads, want no error or source read",
 			err, sourceReads.Load()-before)
 	}
@@ -745,5 +801,82 @@ func TestOutsideParkLeavesRetiredPredecessorToExactScopeSettlement(t *testing.T)
 	work := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION"}
 	if err := work.releaseUnstartedOutsideTasks(ctx, client, custodyTestIssue, []store.SavedTaskLaunch{parked}); err != nil || closes.Load() != 1 {
 		t.Fatalf("park must retain the standing Close for exact predecessor settlement: closes %d, error %v", closes.Load(), err)
+	}
+}
+
+// The release of an outside team's task on a closed source issue proves the team's end and frees
+// the team, but Dispatch keeps the task closed. Once the source issue opens again, the team's daemon
+// opens the task it released, once.
+func TestAnOutsideTaskReleasedOnAClosedSourceOpensOnceTheSourceOpens(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, take := newOutsideBeforeReservation(t)
+	var sourceOpen atomic.Bool
+	var closed atomic.Pointer[dispatch.TaskRelease]
+	var opens atomic.Int32
+	snapshot := func() dispatch.WorkflowSnapshot {
+		source := outsideBeforeReservationSnapshot(take, true)
+		source.Open = sourceOpen.Load()
+		if release := closed.Load(); release != nil {
+			source.Tasks[0].ClosedAt, source.Tasks[0].ReleaseID = release.ClosedAt, release.ReleaseID
+			if opens.Load() != 0 {
+				source.Tasks[0].ClosedAt, source.Tasks[0].Attempt, source.Tasks[0].TeamRun = nil, "", ""
+				source.Attempts[0].Current = false
+			}
+		}
+		return source
+	}
+	path := "/api/v2/issues/" + take.Issue + "/tasks/" + take.Task + "/release/"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v2/issues/" + take.Issue + "/workflow":
+			writeOutsideTaskTestJSON(t, w, snapshot())
+		case "POST " + path + "close":
+			var request dispatch.TaskReleaseClose
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Attempt != custodyTestAttempt || request.TeamRun != take.TeamRun {
+				t.Errorf("Close used the wrong grant: %+v, %v", request, err)
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			at := time.Now()
+			closed.CompareAndSwap(nil, &dispatch.TaskRelease{Task: take.Task, ReleaseID: request.ReleaseID, ClosedAt: &at,
+				Launches: []dispatch.TaskLaunchEnd{}, ScopeEndCensus: true})
+			writeOutsideTaskTestJSON(t, w, closed.Load())
+		case "POST " + path + "open":
+			if !sourceOpen.Load() {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusConflict)
+				_ = json.NewEncoder(w).Encode(map[string]string{"code": dispatch.IssueClosedCode, "error": "the issue is closed"})
+				return
+			}
+			opens.Add(1)
+			writeOutsideTaskTestJSON(t, w, dispatch.TaskRelease{Task: take.Task, ReleaseID: closed.Load().ReleaseID, Launches: []dispatch.TaskLaunchEnd{}})
+		default:
+			t.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	work := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client,
+		dispatchProject: "LEGION", log: quietLogger(), now: time.Now}
+	work.taskIssues = &taskIssueQueue{client: client, work: work}
+	if err := work.releaseExecutingTeamTasks(ctx, record.OutboxRow{Issue: custodyTestIssue}, true); err != nil || closed.Load() == nil || opens.Load() != 0 {
+		t.Fatalf("the team's stop on a closed source = %v, closed %v, %d opens; want the close and no open", err, closed.Load(), opens.Load())
+	}
+	if sources, err := st.UnreleasedOutsideTaskSources(ctx, custodyTestIssue, take.TeamRun); err != nil || len(sources) != 0 {
+		t.Fatalf("the team still owes a release to %v (%v) after its end was proved", sources, err)
+	}
+	if err := work.applyOutsideTasks(ctx, snapshot(), client); err != nil || opens.Load() != 0 {
+		t.Fatalf("a read of the closed source = %v with %d opens, want none", err, opens.Load())
+	}
+	sourceOpen.Store(true)
+	for _, read := range []string{"the first read of the open source", "a second read"} {
+		if err := work.applyOutsideTasks(ctx, snapshot(), client); err != nil {
+			t.Fatalf("%s: %v", read, err)
+		}
+	}
+	if opens.Load() != 1 {
+		t.Fatalf("the open source's task the stopped team released has %d opens, want 1", opens.Load())
 	}
 }

@@ -6,11 +6,12 @@ import { setTimeout as delay } from "node:timers/promises"
 import { AGENT_STREAM_LIMITS, AGENT_STREAM_REPLAY_TIMEOUT_MS } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import type { AgentStreamHistoryRead } from "@legion/pi-shared/agent-stream"
-import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
+import { MOD_PLUGIN_NAME, type ModContentBlock, type ModEvent } from "../hooks/mod-protocol"
 import {
   CLAUDE_PROVIDER,
   CLAUDE_THINKING_HIDDEN,
   type ClaudeAgentStream,
+  type ClaudeAppendEvent,
   type ClaudeRowIdentity,
   type ClaudeRowSender,
   type ClaudeStreamMessage,
@@ -21,8 +22,9 @@ import {
   type StreamInput,
   writtenCardText,
 } from "./agent-stream-claude"
-import { claudeEchoedCommandLine, claudeMidTurnMessage } from "./claude-rows"
+import { claudeEchoedCommandLine, claudeMidTurnMessage, writtenRow } from "./claude-rows"
 import { findClaudeTranscript, isNativeClaudeSessionId, readClaudeProject } from "./claude-session"
+import { type ClaudeToolRecord, claudeToolRecord } from "./claude-tool-kinds"
 import {
   claudeResponseRow,
   claudeTimelineRow,
@@ -35,6 +37,8 @@ import { paneCardText } from "./legion-inbox"
 
 export const TRANSCRIPT_READ_FAILED =
   "the live view could not read this Claude session's transcript"
+
+export const CHILD_RECORD_READ_FAILED = "the live view could not read this Claude subagent's record"
 
 export interface TranscriptClock {
   now(): number
@@ -421,6 +425,22 @@ function nativeAppend(
   child: boolean,
 ): { readonly event: AppendEvent; readonly requiresVisibility: boolean } | undefined {
   if (data["isCompactSummary"] === true) return undefined
+  const note = type === "attachment" ? writtenRow(data) : undefined
+  if (note?.isNote === true && note.plugin === MOD_PLUGIN_NAME) {
+    if (note.isHeld) return undefined
+    const content = [{ type: "text", text: note.text }]
+    return {
+      event: {
+        door: "prompt",
+        ...(time !== undefined && { at: time }),
+        kind: "append",
+        message: { isMeta: true, content, role: "user", type: "user" },
+        origin: { kind: "plugin", name: MOD_PLUGIN_NAME },
+        uuid,
+      },
+      requiresVisibility: false,
+    }
+  }
   const isMeta = data["isMeta"] === true
   let content: ModContentBlock[]
   let door: AppendEvent["door"]
@@ -960,7 +980,13 @@ function indexedBodies(
   options: TranscriptOptions,
   tagOf: (uuid: string) => string | undefined,
 ) {
-  let lastAppend: { readonly row: NativeRow; readonly event: AppendEvent } | undefined
+  let lastAppend:
+    | {
+        readonly row: NativeRow
+        readonly event: AppendEvent
+        readonly record: ClaudeToolRecord | undefined
+      }
+    | undefined
   return async (message: NativeMessage): Promise<StreamInput> => {
     if (message.role === "assistant") {
       const { group, role, streamId, timestamp } = message
@@ -982,6 +1008,7 @@ function indexedBodies(
         const content =
           isObject(saved) && typeof saved["content"] === "string" ? saved["content"] : undefined
         return {
+          eventKind: "compaction",
           role: "event",
           id: message.id,
           origin: message.origin,
@@ -1006,9 +1033,9 @@ function indexedBodies(
       if (data["uuid"] !== row.uuid || input === undefined) {
         throw new Error("an indexed append could not be read")
       }
-      lastAppend = { event: input.event, row }
+      lastAppend = { event: input.event, record: claudeToolRecord(data), row }
     }
-    let { event } = lastAppend
+    let event: ClaudeAppendEvent = lastAppend.event
     if (message.role === "toolResult") {
       const block = event.message.content[message.index]
       if (block === undefined || block["tool_use_id"] !== message.toolCallId) {
@@ -1019,6 +1046,7 @@ function indexedBodies(
         ...event,
         message: { ...event.message, content: [block] },
         origin: { kind: "tool", ...(tool === undefined ? {} : { tool }) },
+        ...(lastAppend.record === undefined ? {} : { result: lastAppend.record }),
       }
     }
     const claimedCard =
@@ -1112,7 +1140,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
   let pending = new Map<string, ClaudeRowIdentity>()
   let writing: ReadonlyMap<string, ClaudeRowIdentity> | undefined
   let reading: Promise<ClaudeTranscriptRead | undefined> | undefined
-  let seenTranscript = false
+  let seenTranscript = child !== undefined
   let path: string | undefined
   let native: JsonlIndex<NativeRow> | undefined
   let identities: JsonlIndex<ClaudeRowIdentity> | undefined
@@ -1189,8 +1217,11 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
     if (moreArrived) void flush()
   }
 
+  const readFailed = child === undefined ? TRANSCRIPT_READ_FAILED : CHILD_RECORD_READ_FAILED
+  const sourceName = child === undefined ? "the transcript" : "the subagent's record"
+
   const warnRead = (error: unknown): undefined => {
-    options.warn(`${TRANSCRIPT_READ_FAILED} — ${messageFor(error)}`)
+    options.warn(`${readFailed} — ${messageFor(error)}`)
     return undefined
   }
 
@@ -1238,7 +1269,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
       options.tagFor?.(uuid) ?? identityOf(uuid)?.dispatchMessageId
     const snapshot = await refreshIndexAcrossAppends(
       source,
-      "the transcript",
+      sourceName,
       native,
       (data, range, body) => describeNativeRow(data, range, body, options, tagOf),
       wait,
@@ -1255,7 +1286,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
     const refuseSnapshot = (state: Exclude<SettledState, "current">): undefined => {
       rejectSnapshot()
       if (state === "stale") return undefined
-      return warnRead(new TranscriptChanged(unsettledReason("the transcript")))
+      return warnRead(new TranscriptChanged(unsettledReason(sourceName)))
     }
     const { chains, places } = timelinePlaces(snapshot, identityOf)
     const messages = transcriptMessages(snapshot, identityOf, tagOf, options)

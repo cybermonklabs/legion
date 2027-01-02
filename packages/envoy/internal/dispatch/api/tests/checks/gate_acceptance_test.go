@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -48,7 +49,7 @@ func newAcceptanceGateRig(t *testing.T, acceptance bool) (gateRig, *mergewindowt
 	apitest.WriteHead(t, database, mergewindowtest.Repo, 70, h.Origin.SHA("p11"), "open", issue.Key)
 	deps := (*api.ServerDepsForTest(served))
 	deps.GitHub = h.GitHubClient()
-	r := gateRig{handler: handler, served: served, gate: api.NewGateReader(deps, h.Evaluator.Worker), issue: issue.Key,
+	r := gateRig{handler: handler, served: served, gate: delivery.NewGateReader(deps, h.Evaluator.Worker), issue: issue.Key,
 		repo: mergewindowtest.Repo, base: h.Origin.SHA("main")}
 	steps := []string{"implementer"}
 	if acceptance {
@@ -198,7 +199,7 @@ func testOtherProjectsDaemonAcceptanceAtAHead(t *testing.T) {
 	write := func(path string, body map[string]any) {
 		t.Helper()
 		body["actor"] = apitest.DaemonSessionOf("INFRA")
-		resp := rig.Serve(caller.Presenting(t, http.MethodPut, "/api/v1/issues/"+issue+path, token, body))
+		resp := rig.Serve(caller.Presenting(t, http.MethodPut, "/api/v2/issues/"+issue+path, token, body))
 		if resp.Code != http.StatusOK {
 			t.Fatalf("INFRA daemon writes %s on %s: HTTP %d, %s", path, issue, resp.Code, resp.Body.String())
 		}
@@ -219,7 +220,7 @@ func testOtherProjectsDaemonAcceptanceAtAHead(t *testing.T) {
 	if err != nil || !found || step.ID != id || !accepted || commit != apitest.HeadCommit {
 		t.Fatalf("per-pull-request acceptance: step=%+v, found=%t, err=%v; want run %s to accept %s", step, found, err, id, apitest.HeadCommit)
 	}
-	passed, err := api.GateReaderAcceptanceAtForTest(api.NewGateReader(rig.Deps, nil), t.Context(), issue, apitest.HeadCommit, repo, "", number, "")
+	passed, err := delivery.GateReaderAcceptanceAtForTest(delivery.NewGateReader(rig.Deps, nil), t.Context(), issue, apitest.HeadCommit, repo, "", number, "")
 	if err != nil || !passed {
 		t.Fatalf("gate acceptance: passed=%t, err=%v; want both readers to accept the planned run by the INFRA daemon", passed, err)
 	}
@@ -320,7 +321,7 @@ func TestTheMergeBotLeavesOutAnIssueWhoseAcceptanceHasNotPassed(t *testing.T) {
 	requireAcceptanceReadiness(t, r, head, false)
 	id := passOwnerAcceptance(t, r, "")
 	requireAcceptanceReadiness(t, r, head, false)
-	apitest.PutCommitsOK(t, r.handler, "/api/v1", r.issue, id, map[string]any{"actor": apitest.DaemonSessionOf("GATE"), "end_commit": head})
+	apitest.PutCommitsOK(t, r.handler, "/api/v2", r.issue, id, map[string]any{"actor": apitest.DaemonSessionOf("GATE"), "end_commit": head})
 	requireAcceptanceReadiness(t, r, head, true)
 }
 
@@ -339,14 +340,14 @@ func TestTheMergeBotCountsNoAcceptanceAPersonRecorded(t *testing.T) {
 	hers := func(started time.Time, result string) {
 		t.Helper()
 		id := uuid.NewString()
-		written := apitest.DispatchRequest(t, r.handler, http.MethodPut, "/api/v1/issues/"+r.issue+"/steps/"+id, map[string]any{
+		written := apitest.DispatchRequest(t, r.handler, http.MethodPut, "/api/v2/issues/"+r.issue+"/steps/"+id, map[string]any{
 			"task": "a", "step": 2, "kind": "step", "role": "acceptance", "generation": 1,
 			"started_at": started, "result": result, "ended_at": started.Add(time.Minute),
 		}, "alice")
 		if written.Code != http.StatusOK {
 			t.Fatalf("alice's acceptance: status=%d body=%s, want 200", written.Code, written.Body.String())
 		}
-		commits := apitest.DispatchRequest(t, r.handler, http.MethodPut, "/api/v1/issues/"+r.issue+"/steps/"+id+"/commit-set",
+		commits := apitest.DispatchRequest(t, r.handler, http.MethodPut, "/api/v2/issues/"+r.issue+"/steps/"+id+"/commit-set",
 			map[string]any{"end_commit": head}, "alice")
 		if commits.Code != http.StatusOK {
 			t.Fatalf("alice's accepted head: status=%d body=%s, want 200", commits.Code, commits.Body.String())
@@ -542,7 +543,7 @@ func TestTheMergeBotCarriesAcceptanceAcrossACleanMergeFromAnOlderWorker(t *testi
 		}
 	}))
 	testcleanup.Add(t, worker.Close)
-	(*api.GateReaderWorkerForTest(r.gate)) = conflicts.NewClient(worker.URL, worker.Client())
+	(*delivery.GateReaderWorkerForTest(r.gate)) = conflicts.NewClient(worker.URL, worker.Client())
 	apitest.WriteHead(t, api.ServerDepsForTest(r.served).Store, mergewindowtest.Repo, 70, head, "open", r.issue)
 	h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, base, mergewindowtest.Repo)
 	r.base = base
@@ -593,7 +594,7 @@ func TestTheMergeBotLeavesOutAHeadWhenItsAcceptanceReadFails(t *testing.T) {
 	own := deliveryrank.Base{Issue: r.issue, Project: "GATE", Board: "a"}
 	pr := mergewindow.PullRequest{Number: 70, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "b70", BaseRef: "main",
 		Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: head}},
-		SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"}, Mergeable: mergewindow.MergeableYes,
+		SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title"}, Mergeable: mergewindow.MergeableYes,
 		Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: r.issue, Project: "GATE", Priority: &priority, BoardRank: "a",
 			Ranked: deliveryrank.Ranked{Own: own, Effective: own}}}
 	var passAt time.Time
@@ -712,7 +713,7 @@ func TestTheAcceptanceCarryUsesOnlyARepositoryContentsToken(t *testing.T) {
 		}
 	}))
 	testcleanup.Add(t, worker.Close)
-	(*api.GateReaderWorkerForTest(r.gate)) = conflicts.NewClient(worker.URL, worker.Client())
+	(*delivery.GateReaderWorkerForTest(r.gate)) = conflicts.NewClient(worker.URL, worker.Client())
 	for range 3 {
 		requireAcceptanceReadiness(t, r, head, true)
 	}

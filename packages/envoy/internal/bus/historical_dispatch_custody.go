@@ -108,6 +108,7 @@ type historicalMailStreamInfo struct {
 	Config  struct {
 		Name     string            `json:"name"`
 		Metadata map[string]string `json:"metadata"`
+		Replicas int               `json:"num_replicas"`
 	} `json:"config"`
 }
 
@@ -145,7 +146,7 @@ func (c *Client) readHistoricalMailStreamInfo(ctx context.Context, request []byt
 	if info.Error != nil {
 		return info, info.Error
 	}
-	if err := answeredByLeader(info.Cluster); err != nil {
+	if err := answeredByLeader(info.Cluster, info.Config.Replicas); err != nil {
 		return info, err
 	}
 	stream := info.identity()

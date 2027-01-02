@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -80,7 +81,7 @@ func TestAnObservationWaitsForTheWriterBeforeItSoNoCursorSkipsIt(t *testing.T) {
 			select count(*) from pg_locks
 			where locktype = 'advisory' and not granted and classid::bigint = $1 and objid = 0 and objsubid = 2
 				and database = (select oid from pg_database where datname = current_database())
-		`, ObservationsLockKey).Scan(&waiting); err != nil {
+		`, advisorystore.ObservationsLockKey).Scan(&waiting); err != nil {
 			t.Fatalf("count the waits on the observations' lock: %v", err)
 		}
 		return moment{}, waiting == 1

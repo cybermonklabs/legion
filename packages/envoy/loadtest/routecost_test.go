@@ -248,6 +248,25 @@ func TestRouteCostReportsRequiredRoutes(t *testing.T) {
 		}
 	})
 
+	cloudInbox := fmt.Sprintf(`{"time":%q,"severity":"INFO","message":"dispatch: request","method":"GET","route":"/api/v1/inbox","path":"/api/v1/inbox","user_agent":"curl/8.14.1","status":200,"elapsed_ms":1,"bytes":0}`+"\n",
+		m.WindowStart.Add(time.Second).Format(time.RFC3339Nano))
+	frontLost := func(line string) string { return line[strings.Index(line, "INFO")+2:] }
+	t.Run("lines that only mention the request line are passed over", func(t *testing.T) {
+		before, err := routeCost(fixture)
+		if err != nil {
+			t.Fatal(err)
+		}
+		longer := strings.Replace(cloudInbox, `dispatch: request"`, `dispatch: request authenticated with a previous shared agent token"`, 1)
+		mention := strings.Replace(cloudInbox, `"message":"dispatch: request"`, `"message":"dispatch: note","detail":"\"message\":\"dispatch: request\""`, 1)
+		got, err := routeCost(step(t, meta, appended(longer, frontLost(longer), mention)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, before) {
+			t.Fatalf("lines that are no request line changed the report: %+v, want %+v", got, before)
+		}
+	})
+
 	inbox := ""
 	references := ""
 	for _, l := range strings.SplitAfter(string(raw), "\n") {
@@ -266,6 +285,10 @@ func TestRouteCostReportsRequiredRoutes(t *testing.T) {
 	}{
 		{"cut mid-line", string(read(t, "cut-mid-line.log")), "cut mid-line"},
 		{"cut with newline", string(read(t, "cut-mid-line.log")) + "\n", "elapsed_ms"},
+		{"cut Cloud line", cloudInbox[:len(cloudInbox)-20] + "\n", "JSON object"},
+		{"Cloud line that lost its front", frontLost(cloudInbox), "lost its front"},
+		{"Cloud line behind a partial Cloud line", `{"time":"2026-12-03T08:00:01Z","severity":"ERROR","message":"dispatch: stream wri` + cloudInbox, "JSON object"},
+		{"Cloud line behind another writer's partial line", "gc 52 @0.554s 28%: 0.18" + cloudInbox, "lost its front"},
 		{"unparseable elapsed", strings.Replace(inbox, "elapsed_ms=", "elapsed_ms=bad", 1), "elapsed_ms"},
 		{"unparseable time", "time=not-a-time " + inbox[strings.IndexByte(inbox, ' ')+1:], "time"},
 		{"unparseable status", strings.Replace(inbox, "status=", "status=bad", 1), "status"},

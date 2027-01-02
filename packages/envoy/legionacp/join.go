@@ -1,0 +1,164 @@
+package legionacp
+
+import (
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+)
+
+// SocketVariable names the environment variable with the path of that socket. The launcher sets it for
+// the programs that it starts beside the agent.
+const SocketVariable = "AGENT_ACP_SOCKET"
+
+// Legion's launcher runs an agent program and lets more ACP clients join it on a local socket. The
+// names below are of that connection. Those without Namespace and without "_" are of ACP's draft for
+// joining a session (https://github.com/agentclientprotocol/agent-client-protocol/pull/533).
+const (
+	// MethodAttach joins the session, with AttachParams and an AttachResult. It comes once on a
+	// connection, and the end of the connection leaves the session.
+	MethodAttach = "session/attach"
+	// MethodSessionHistory asks for a part of the lines, with SessionHistoryParams and a
+	// SessionHistoryResult.
+	MethodSessionHistory = "_session/history"
+)
+
+// The _meta keys of the launcher's connection, beside KeyActingFor and KeyTurn. A turn is a string
+// here.
+const (
+	// KeyAccess is what a client that joins may do: AccessWrite, or AccessWatch when it is absent.
+	KeyAccess = Namespace + "/access"
+	// KeyLine is on every session/update: its number. The numbers rise by one, and a number that never
+	// comes is a line that is lost. KeyAt is when the line came, in Unix milliseconds. The lines from
+	// before the program opened its session have none: they are those of its saved conversation, and
+	// what it said while it started.
+	KeyLine = Namespace + "/line"
+	KeyAt   = Namespace + "/at"
+	// KeyLog names the numbering of the lines, and is new after each start of the program.
+	// KeyLogStart is when it began, in Unix milliseconds. KeyFirst and KeyLast are its first and its
+	// last line at the join.
+	KeyLog      = Namespace + "/log"
+	KeyLogStart = Namespace + "/logStart"
+	KeyFirst    = Namespace + "/first"
+	KeyLast     = Namespace + "/last"
+	// KeyState has what still holds of the earlier lines, such as the commands, the options and the
+	// use of the context. It is a list with one update for each kind, and one for each subagent, with
+	// the fields that the lines of that kind set last. The number is that of the newest one. Of the
+	// subagents that ended, the oldest are left out where there are many.
+	KeyState = Namespace + "/state"
+)
+
+// ActorLegion is KeyActingFor on a message of Legion itself. Each other value begins with "person:" or
+// "agent:".
+const ActorLegion = "legion"
+
+// The values of KeyAccess.
+const (
+	AccessWrite = "write"
+	AccessWatch = "watch"
+)
+
+// HistoryPendingOnly is the one history policy that the launcher has: no line from before the join
+// comes by itself.
+const HistoryPendingOnly = "pending_only"
+
+// The kinds of a session/update that the launcher itself adds.
+const (
+	UpdateTurnStarted  = "_turn_started"
+	UpdateTurnComplete = "turn_complete"
+	UpdateSessionEnded = "_session_ended"
+	UpdateProgramState = "_program_state"
+)
+
+// The states of UpdateProgramState: the program does not answer the launcher's own question, and it
+// answers again.
+const (
+	ProgramSilent  = "silent"
+	ProgramAnswers = "answers"
+)
+
+// The stop reasons of UpdateTurnComplete that ACP does not have: an error of the model, and the end
+// of the program.
+const (
+	StopReasonFailed      acp.StopReason = "_failed"
+	StopReasonInterrupted acp.StopReason = "_interrupted"
+)
+
+// The reasons of UpdateSessionEnded: Legion ended the agent, or its program ended by itself.
+const (
+	EndedStopped = "stopped"
+	EndedProgram = "program_ended"
+)
+
+// CodeSessionNotFound is of ACP's draft for joining a session. The draft gives CodeNotAuthorized the number
+// -32002, which is "resource not found" in ACP itself, so a client would read it as a session that is gone.
+// ACP and the agents that Legion runs use -32003 and -32004 for other things.
+const (
+	CodeSessionNotFound = -32001
+	CodeNotAuthorized   = -32005
+)
+
+// ReasonWatchOnly is the "reason" in the data of CodeNotAuthorized: the client joined without AccessWrite.
+const ReasonWatchOnly = "watch_only"
+
+// AttachParams is MethodAttach's request. Without a SessionID it is the session that the agent has
+// open.
+type AttachParams struct {
+	SessionID     string              `json:"sessionId,omitempty"`
+	HistoryPolicy string              `json:"historyPolicy,omitempty"`
+	ClientInfo    *acp.Implementation `json:"clientInfo,omitempty"`
+	Meta          acp.Meta            `json:"_meta,omitempty"`
+}
+
+// AttachResult answers MethodAttach. Its _meta has KeyLog, KeyLogStart, KeyFirst, KeyLast and KeyState,
+// and KeyTurn while a turn runs. Each line after KeyLast comes live.
+type AttachResult struct {
+	SessionID     string   `json:"sessionId"`
+	HistoryPolicy string   `json:"historyPolicy"`
+	Meta          acp.Meta `json:"_meta"`
+}
+
+// SessionHistoryParams asks for the lines From to To, both included. SessionID is the session, or a
+// subagent's, and only the lines of that one come.
+type SessionHistoryParams struct {
+	SessionID string `json:"sessionId"`
+	From      int64  `json:"from"`
+	To        int64  `json:"to"`
+}
+
+// SessionHistoryResult has the newest lines of the range that fit, each as its session/update had it.
+// From is the first line that the launcher looked at. When it is after the one that the client asked
+// for, the client asks again up to the line before it, also when no line came.
+type SessionHistoryResult[Line any] struct {
+	From    int64  `json:"from"`
+	To      int64  `json:"to"`
+	Updates []Line `json:"updates"`
+}
+
+// TurnStarted is the update UpdateTurnStarted. Message is empty for a turn without one.
+type TurnStarted struct {
+	SessionUpdate string `json:"sessionUpdate"`
+	Turn          string `json:"turn"`
+	Message       string `json:"messageId,omitempty"`
+}
+
+// TurnComplete is the update UpdateTurnComplete. Its _meta has KeyTurn.
+type TurnComplete struct {
+	SessionUpdate string         `json:"sessionUpdate"`
+	StopReason    acp.StopReason `json:"stopReason"`
+	Message       string         `json:"messageId,omitempty"`
+	Meta          acp.Meta       `json:"_meta"`
+}
+
+// ProgramState is the update UpdateProgramState. Since is when the launcher asked the question that
+// got no answer, or when the answer came.
+type ProgramState struct {
+	SessionUpdate string    `json:"sessionUpdate"`
+	State         string    `json:"state"`
+	Since         time.Time `json:"since"`
+}
+
+// SessionEnded is the update UpdateSessionEnded, the last line of a log.
+type SessionEnded struct {
+	SessionUpdate string `json:"sessionUpdate"`
+	Reason        string `json:"reason"`
+}

@@ -19,6 +19,13 @@ interface OpenPanel {
 
 const openPanels = new Map<HTMLElement, OpenPanel>();
 
+export function panelOf(trigger: Element): HTMLElement | null {
+  for (const [panel, { anchorRef }] of openPanels) {
+    if (anchorRef.current === trigger) return panel;
+  }
+  return null;
+}
+
 const openingHeard = new Set<(dialog: HTMLElement) => void>();
 
 export function tellPanelsDialogOpens(dialog: HTMLElement): void {
@@ -64,14 +71,15 @@ export function closeUnderDialogs(
   panel: HTMLElement,
   anchorRef: RefObject<HTMLElement | null>,
   inner: ReadonlySet<HTMLElement>,
-  close: () => void
+  close: () => void,
+  dialogScope?: Element | null
 ): () => void {
   openPanels.set(panel, { anchorRef, inner });
   const stop = () => {
     openingHeard.delete(hear);
   };
   const hear = (dialog: HTMLElement) => {
-    if (staysOpenUnder(panel, dialog)) return;
+    if (dialogScope?.contains(dialog) || staysOpenUnder(panel, dialog)) return;
     stop();
     const active = document.activeElement;
     if (focusInPanel(panel, inner, active)) anchorRef.current?.focus({ preventScroll: true });

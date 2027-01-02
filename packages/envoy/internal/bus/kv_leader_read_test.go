@@ -1,9 +1,11 @@
 package bus
 
 import (
+	"bytes"
 	"errors"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -311,9 +313,76 @@ func TestTheNewestLeaderReadAnswersAMarkerAtTheSequenceItIsStoredAt(t *testing.T
 			if _, err := kv.GetFromLeader(ctx, want.key); !errors.Is(err, nats.ErrKeyNotFound) {
 				t.Errorf("GetFromLeader(%s) = %v, want %v for its marker", want.key, err, nats.ErrKeyNotFound)
 			}
+			if _, err := kv.GetLatest(want.key); !errors.Is(err, nats.ErrKeyNotFound) {
+				t.Errorf("GetLatest(%s) = %v, want %v for its marker", want.key, err, nats.ErrKeyNotFound)
+			}
 		}
 	}
 	if _, err := kv.NewestFromLeader(ctx, "ses_missing"); !errors.Is(err, nats.ErrKeyNotFound) {
 		t.Errorf("NewestFromLeader(ses_missing) = %v, want %v", err, nats.ErrKeyNotFound)
+	}
+}
+
+func TestALeaderReadRefusesTheMessageOfAnotherKey(t *testing.T) {
+	t.Parallel()
+	const bucket = "kv_leader_crossed"
+	uri, stored := leaderReadBucket(t, bucket)
+	for _, key := range []string{"ses_asked", "ses_other"} {
+		if _, err := stored.Put(key, []byte(key)); err != nil {
+			t.Fatalf("put %s: %v", key, err)
+		}
+	}
+	var crossed atomic.Bool
+	relay := testnats.StartPublishRewriteRelayOn(t, uri, "$JS.API.STREAM.MSG.GET.KV_"+bucket, func(request []byte) ([]byte, error) {
+		if crossed.Load() {
+			return bytes.Replace(request, []byte("ses_asked"), []byte("ses_other"), 1), nil
+		}
+		return request, nil
+	})
+	directGet := "$JS.API.DIRECT.GET.KV_" + bucket + ".$KV." + bucket + "."
+	directRelay := testnats.StartUnansweredRelayOn(t, uri, directGet+"ses_asked")
+	open := func(url string, opts ...ConnectOption) KeyValue {
+		t.Helper()
+		client, err := Connect([]string{url}, opts...)
+		if err != nil {
+			t.Fatalf("connect through the relay: %v", err)
+		}
+		t.Cleanup(client.Close)
+		js, err := client.Conn.JetStream(testnats.MaxWait(t))
+		if err != nil {
+			t.Fatalf("jetstream: %v", err)
+		}
+		kv, err := OpenKeyValue(t.Context(), client.Conn, js, bucket)
+		if err != nil {
+			t.Fatalf("open bucket %s through the relay: %v", bucket, err)
+		}
+		return kv
+	}
+	kv, edge, direct := open(relay.URL()), open(relay.URL(), WithStreamMessageReads()), open(directRelay.URL())
+	fromLeader, err := kv.ReadingFromLeader()
+	if err != nil {
+		t.Fatalf("read bucket %s from its leader: %v", bucket, err)
+	}
+	ctx := testwait.Context(t)
+	for name, read := range map[string]func() (any, error){
+		"NewestFromLeader":                    func() (any, error) { return kv.NewestFromLeader(ctx, "ses_asked") },
+		"GetFromLeader":                       func() (any, error) { return kv.GetFromLeader(ctx, "ses_asked") },
+		"GetLatestFromLeader":                 func() (any, error) { return kv.GetLatestFromLeader(ctx, "ses_asked") },
+		"ReadFromLeader":                      func() (any, error) { return kv.ReadFromLeader(ctx, "ses_asked") },
+		"Get":                                 func() (any, error) { return fromLeader.Get("ses_asked") },
+		"an edge listener's Get":              func() (any, error) { return edge.Get("ses_asked") },
+		"an edge listener's newestMarker":     func() (any, error) { return edge.newestMarker("ses_asked") },
+		"newestMarker, which is a direct get": func() (any, error) { return direct.newestMarker("ses_asked") },
+	} {
+		crossed.Store(false)
+		directRelay.Arm(0)
+		if _, err := read(); err != nil {
+			t.Errorf("%s(ses_asked): %v", name, err)
+		}
+		crossed.Store(true)
+		directRelay.Misdirect(0, 1, directGet+"ses_other")
+		if got, err := read(); err == nil || errors.Is(err, nats.ErrKeyNotFound) {
+			t.Errorf("%s(ses_asked), answered with the message of ses_other, = %v, %v; want a failed read", name, got, err)
+		}
 	}
 }

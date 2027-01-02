@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestIndependentVerifiedCloseFollowsARenamedPullWithItsOldOpenObservation(t *testing.T) {
@@ -35,7 +36,7 @@ func TestIndependentVerifiedCloseFollowsARenamedPullWithItsOldOpenObservation(t 
 			rig.finalizedHead.Store(apitest.NearHeadCommit)
 			response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues",
 				map[string]any{"project": rig.Project, "title": "Deliver after a repository rename", "spec": "A spec\n", "force": true}, "alice")
-			rig.Issue = apitest.DecodeBody[struct{ Key string }](t, apitest.WantStatus(t, "create the issue", response, http.StatusCreated)).Key
+			rig.Issue = apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "create the issue", response, http.StatusCreated)).Key
 			plan := map[string]any{"tasks": []any{apitest.CloseTask(inclusionTask, map[string]any{"merges": true})}}
 			apitest.WantStatus(t, "register the task plan", rig.PutPlan(t, uuid.NewString(), plan), http.StatusOK)
 			apitest.SeedExec(t, rig.Database, "the default branch before and after rename",
@@ -110,7 +111,7 @@ func TestIndependentVerifiedCloseFollowsARenamedPullWithItsOldOpenObservation(t 
 				oldRows != 1 || finalizedRows != 1 {
 				t.Fatalf("normal intake left %d old open and %d renamed finalized rows: %v", oldRows, finalizedRows, err)
 			}
-			var finalization delivery.PullRequestFinalizedEventPayload
+			var finalization model.PullRequestFinalizedEventPayload
 			if err := rig.Database.Pool.QueryRow(t.Context(), `select payload from events where issue_key = $1 and type = $2
 				and payload->>'repository' = $3 and payload->>'state' = 'merged'`,
 				rig.Issue, delivery.FinalizedEventType, apitest.InclusionRepo).Scan(&finalization); err != nil ||
@@ -119,6 +120,7 @@ func TestIndependentVerifiedCloseFollowsARenamedPullWithItsOldOpenObservation(t 
 				t.Fatalf("renamed pull finalization = %+v, want the exact protected merge: %v", finalization, err)
 			}
 			response = rig.requestClose(t)
+			testserver.NewTourContract(t).HoldStatusOrDefault(t, testserver.TableRoute(t, "POST /api/v2/issues/{key}/close"), response)
 			t.Logf("old open rows %d; renamed finalized rows %d; HTTP %d; GitHub comparisons %d", oldRows, finalizedRows, response.Code, rig.compares.Load())
 			rig.requireDelivered(t, attempt, true)
 			rig.requireCompares(t, 1)

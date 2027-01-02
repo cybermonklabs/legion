@@ -1,5 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-9487
-//envoyboundary:allow handle bus.Client.Connection dispatch://INFRA-9487
 package main
 
 import (
@@ -157,7 +155,7 @@ func openHistoricalMailServices(ctx context.Context, env settingValues, name str
 		fmt.Fprintln(errOut, name, "could not load the Dispatch worker's broker credential")
 		return nil, nil, 1
 	}
-	database, err := store.Open(ctx, databaseURL, store.WithPoolSizes(store.PoolSizes{Shared: new(2)}))
+	database, err := store.Open(ctx, databaseURL, store.WithPoolSizes(store.PoolSizes{Shared: new(3 + store.IndexBuildConnections)}))
 	if err != nil {
 		fmt.Fprintln(errOut, name, "could not open the Dispatch database")
 		return nil, nil, 1

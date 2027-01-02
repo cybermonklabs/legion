@@ -24,7 +24,7 @@ func TestAPersonsOwnTokenCorrectsTheirOwnPostAndNobodyElses(t *testing.T) {
 	strangerComment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "bob's comment body"}, "bob")
 	strangerMessage := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "bob's message body"}, "bob")
 
-	editedComment := apitest.AgentRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+comment.ID,
+	editedComment := apitest.AgentRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+comment.ID,
 		map[string]any{"body": "alice's second comment body"}, token.Token)
 	if editedComment.Code != http.StatusOK {
 		t.Fatalf("alice's token edits her own comment: status=%d body=%s, want 200",
@@ -34,7 +34,7 @@ func TestAPersonsOwnTokenCorrectsTheirOwnPostAndNobodyElses(t *testing.T) {
 		t.Fatalf("the edited comment = %#v, want her new body and edited_at", updated)
 	}
 
-	editedMessage := apitest.AgentRequest(t, handler, http.MethodPatch, "/api/v1/messages/"+message.ID,
+	editedMessage := apitest.AgentRequest(t, handler, http.MethodPatch, "/api/v2/messages/"+message.ID,
 		map[string]any{"body": "alice's second message body"}, token.Token)
 	if editedMessage.Code != http.StatusOK {
 		t.Fatalf("alice's token edits her own message: status=%d body=%s, want 200",
@@ -50,10 +50,10 @@ func TestAPersonsOwnTokenCorrectsTheirOwnPostAndNobodyElses(t *testing.T) {
 		path   string
 		body   map[string]any
 	}{
-		{"edit bob's comment", http.MethodPatch, "/api/v1/comments/" + strangerComment.ID, map[string]any{"body": "her edit of his comment"}},
-		{"delete bob's comment", http.MethodDelete, "/api/v1/comments/" + strangerComment.ID, map[string]any{}},
-		{"edit bob's message", http.MethodPatch, "/api/v1/messages/" + strangerMessage.ID, map[string]any{"body": "her edit of his message"}},
-		{"delete bob's message", http.MethodDelete, "/api/v1/messages/" + strangerMessage.ID, map[string]any{}},
+		{"edit bob's comment", http.MethodPatch, "/api/v2/comments/" + strangerComment.ID, map[string]any{"body": "her edit of his comment"}},
+		{"delete bob's comment", http.MethodDelete, "/api/v2/comments/" + strangerComment.ID, map[string]any{}},
+		{"edit bob's message", http.MethodPatch, "/api/v2/messages/" + strangerMessage.ID, map[string]any{"body": "her edit of his message"}},
+		{"delete bob's message", http.MethodDelete, "/api/v2/messages/" + strangerMessage.ID, map[string]any{}},
 	} {
 		response := apitest.AgentRequest(t, handler, refusal.method, refusal.path, refusal.body, token.Token)
 		if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), `"code":"NOT_AUTHOR"`) {
@@ -62,7 +62,7 @@ func TestAPersonsOwnTokenCorrectsTheirOwnPostAndNobodyElses(t *testing.T) {
 		}
 	}
 
-	named := apitest.AgentRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+comment.ID, map[string]any{
+	named := apitest.AgentRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+comment.ID, map[string]any{
 		"body": "her agent's edit, as itself", "actor": map[string]any{"kind": "session", "id": apitest.ActingSession},
 	}, token.Token)
 	if named.Code != http.StatusForbidden || !strings.Contains(named.Body.String(), `"code":"NOT_AUTHOR"`) {
@@ -70,7 +70,7 @@ func TestAPersonsOwnTokenCorrectsTheirOwnPostAndNobodyElses(t *testing.T) {
 			named.Code, named.Body.String())
 	}
 
-	deletedComment := apitest.AgentRequest(t, handler, http.MethodDelete, "/api/v1/comments/"+comment.ID+"?session="+apitest.ActingSession, map[string]any{}, token.Token)
+	deletedComment := apitest.AgentRequest(t, handler, http.MethodDelete, "/api/v2/comments/"+comment.ID+"?session="+apitest.ActingSession, map[string]any{}, token.Token)
 	if deletedComment.Code != http.StatusOK {
 		t.Fatalf("alice's token deletes her own comment: status=%d body=%s, want 200",
 			deletedComment.Code, deletedComment.Body.String())
@@ -81,7 +81,7 @@ func TestAPersonsOwnTokenCorrectsTheirOwnPostAndNobodyElses(t *testing.T) {
 	}
 	requireDeletedByAlicesToken(t, "comment", withdrawnComment.DeletedBy, token)
 
-	deletedMessage := apitest.AgentRequest(t, handler, http.MethodDelete, "/api/v1/messages/"+message.ID+"?session="+apitest.ActingSession, map[string]any{}, token.Token)
+	deletedMessage := apitest.AgentRequest(t, handler, http.MethodDelete, "/api/v2/messages/"+message.ID+"?session="+apitest.ActingSession, map[string]any{}, token.Token)
 	if deletedMessage.Code != http.StatusOK {
 		t.Fatalf("alice's token deletes her own message: status=%d body=%s, want 200",
 			deletedMessage.Code, deletedMessage.Body.String())

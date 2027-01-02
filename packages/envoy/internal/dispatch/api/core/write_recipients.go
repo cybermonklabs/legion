@@ -18,10 +18,13 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -90,6 +93,18 @@ func (capture *writeEventCapture) markPartial() {
 	capture.mu.Lock()
 	defer capture.mu.Unlock()
 	capture.complete = false
+}
+
+func WithholdWriteRecipients(ctx context.Context) {
+	if capture, ok := ctx.Value(writeCaptureKey{}).(*writeEventCapture); ok {
+		capture.withhold()
+	}
+}
+
+func (capture *writeEventCapture) withhold() {
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	capture.ids, capture.closed, capture.complete = nil, true, false
 }
 
 func ReportsWriteRecipients(route ApiRoute) bool {
@@ -273,9 +288,15 @@ func (s *Server) subjectInterests(envoy func() context.Context, selected []model
 	return answered
 }
 
+// WriteRecipients names whom the events ids of a write reach, as the reader that ctx carries, its
+// caller or its viewer, may see them. A context that carries neither answers for no reader, so it
+// hides nothing, as a read that holds no viewer hides no row.
 func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteRecipients {
+	caller, decided := ctx.Value(ResolvedCallerKey{}).(ResolvedCaller)
+	if _, viewed := ctx.Value(RequestViewerKey{}).(*LazyViewer); !decided && !viewed {
+		return s.writeRecipientAudience(ctx, ids, nil)
+	}
 	return s.writeRecipientAudience(ctx, ids, func() (model.Viewer, error) {
-		caller, _ := ctx.Value(ResolvedCallerKey{}).(ResolvedCaller)
 		if caller.Err != nil {
 			return model.Viewer{}, caller.Err
 		}
@@ -322,14 +343,14 @@ func writeEventVisible(viewer model.Viewer, project, kind, child string) bool {
 	if kind == model.ControllerFeedEventType {
 		return false
 	}
-	if project != "" && !ViewerReads(viewer, project) {
+	if project != "" && !viewer.Reads(project) {
 		return false
 	}
 	if !contracts.IsDispatchChildEvent(kind) {
 		return true
 	}
 	childProject, ok := contracts.IssueProject(child)
-	return ok && (childProject == project || ViewerReads(viewer, childProject))
+	return ok && (childProject == project || viewer.Reads(childProject))
 }
 
 func (s *Server) writeRecipientAudience(ctx context.Context, ids []int64, readViewer func() (model.Viewer, error)) *model.WriteRecipients {
@@ -340,30 +361,36 @@ func (s *Server) writeRecipientAudience(ctx context.Context, ids []int64, readVi
 	if len(ids) == 0 {
 		return answer
 	}
+	reader := readViewer != nil
 	audienceViewer, carried := cachedViewerFrom(ctx, false)
 	var viewerErr error
-	if !carried {
+	if reader && !carried {
 		audienceViewer, viewerErr = readViewer()
 	}
 	if s.Deps.ResolveWriteDestinations == nil {
 		answer.Known = false
-		answer.EventIDs = s.visibleCommittedWriteIDs(ctx, ids, audienceViewer, viewerErr)
+		if reader {
+			answer.EventIDs = s.visibleCommittedWriteIDs(ctx, ids, audienceViewer, viewerErr)
+		}
 		return answer
 	}
 	envoy, end := startedOnce(ctx, writeRecipientsWait)
 	defer end()
 	selected, resolveErr := s.Deps.ResolveWriteDestinations(ctx, envoy, ids)
-	if carried && slices.ContainsFunc(selected, func(selection model.WriteEventDestinations) bool {
+	if resolveErr != nil {
+		slog.Warn("dispatch: read whom a write's events reach", "events", ids, "error", resolveErr)
+	}
+	if reader && carried && slices.ContainsFunc(selected, func(selection model.WriteEventDestinations) bool {
 		event := selection.Event
 		return contracts.IsDispatchChildEvent(event.Type) ||
-			event.Project != "" && !ViewerReads(audienceViewer, event.Project)
+			event.Project != "" && !audienceViewer.Reads(event.Project)
 	}) {
 		audienceViewer, viewerErr = readViewer()
 	}
 	subscribed := s.subjectInterests(envoy, selected)
 	viewer, limited := RestrictedPersonViewer(ctx)
 	answer.Known = resolveErr == nil && viewerErr == nil && !limited
-	if resolveErr != nil {
+	if reader && resolveErr != nil {
 		answer.EventIDs = s.visibleCommittedWriteIDs(ctx, ids, audienceViewer, viewerErr)
 	}
 	var hidden map[int64]bool
@@ -385,9 +412,8 @@ func (s *Server) writeRecipientAudience(ctx context.Context, ids []int64, readVi
 	filter := namedPeopleFilter{ctx: ctx, q: s.Deps.Store.Pool, viewer: viewer}
 	var pendingPeople []model.WriteRecipient
 	for _, event := range selected {
-		payload, _ := event.Event.Payload.(map[string]any)
-		child, _ := payload[contracts.DispatchChildKeyField].(string)
-		if viewerErr != nil || !writeEventVisible(audienceViewer, event.Event.Project, event.Event.Type, child) {
+		child := model.StoredPayloadString(event.Event.Payload, contracts.DispatchChildKeyField)
+		if reader && (viewerErr != nil || !writeEventVisible(audienceViewer, event.Event.Project, event.Event.Type, child)) {
 			if hidden == nil {
 				hidden = make(map[int64]bool)
 			}
@@ -429,6 +455,7 @@ func (s *Server) writeRecipientAudience(ctx context.Context, ids []int64, readVi
 			}
 		}
 		if err := s.AddRecordedWriteRecipients(ctx, event.Event, addRecipient); err != nil {
+			slog.Warn("dispatch: read whom a write's event reached", "event", event.Event.ID, "type", event.Event.Type, "error", err)
 			answer.Known = false
 		}
 		if len(pendingPeople) != 0 {
@@ -488,26 +515,27 @@ func (s *Server) writeRecipientAudience(ctx context.Context, ids []int64, readVi
 	return answer
 }
 
-var inboxRecipientPersonQuery = `select ` + inboxsql.AskedOfPersonExpression + ` from asks a` + inboxsql.AskedOfPersonJoins + `
-	where a.id = $1 and ` + inboxsql.InboxOpenAsk
+var inboxRecipientPersonQuery = `select a.person from ` + askrows.Judged(askrows.ID, askrows.Person, askrows.Open, askrows.IssueOpen) + ` a
+	where a.id = $1 and a.open and a.issue_open`
 
-var inboxRecipientVisibleQuery = `select exists (select 1 from asks a` + inboxsql.AskedOfPersonJoins + `
-	where a.id = $2 and ` + inboxsql.InboxListedAsks("$1", "$3") + ` and ` + inboxsql.AskedOfPersonExpression + ` = $4)`
+var inboxRecipientVisibleQuery = `select exists (select 1 from ` +
+	askrows.Seen("$3", askrows.ID, askrows.ProjectKey, askrows.Person, askrows.Open, askrows.IssueOpen) + ` a
+	where a.id = $2 and a.open and a.issue_open and ($1 = '' or a.project_key = $1) and a.person = $4)`
 
 func (s *Server) AddRecordedWriteRecipients(ctx context.Context, event model.Event, add func(model.WriteRecipient)) error {
-	payload, _ := event.Payload.(map[string]any)
-	id, _ := payload["id"].(string)
-	if (event.Type == "comment.created" && id != "") || event.Type == "comment.delivery" {
-		commentID, filter := id, ""
-		args := []any{id}
+	post, err := model.EventPostOf(event)
+	if err != nil {
+		return err
+	}
+	if (event.Type == "comment.created" && post.ID != "") || event.Type == "comment.delivery" {
+		commentID, filter := post.ID, ""
+		args := []any{post.ID}
 		if event.Type == "comment.delivery" {
-			commentID, _ = payload["comment_id"].(string)
-			target, _ := payload["target"].(string)
-			attempt, _ := payload["attempt"].(float64)
-			if commentID == "" || target == "" || attempt == 0 {
+			if post.DeliveredID == "" || post.Target == "" || post.Attempt == 0 {
 				return errors.New("comment delivery event has no attempt identity")
 			}
-			filter, args = " and target = $2 and attempt = $3", []any{commentID, target, int(attempt)}
+			commentID = post.DeliveredID
+			filter, args = " and target = $2 and attempt = $3", []any{commentID, post.Target, post.Attempt}
 		}
 		rows, err := s.Deps.Store.Pool.Query(ctx, `select target, session_id, state, attempt, delivery from comment_deliveries where comment_id = $1`+filter+` order by target, attempt`, args...)
 		if err != nil {
@@ -532,16 +560,15 @@ func (s *Server) AddRecordedWriteRecipients(ctx context.Context, event model.Eve
 			return err
 		}
 	}
-	if (event.Type == "message.created" && id != "") || event.Type == "message.delivery" {
-		messageID, filter := id, ""
-		args := []any{id}
+	if (event.Type == "message.created" && post.ID != "") || event.Type == "message.delivery" {
+		messageID, filter := post.ID, ""
+		args := []any{post.ID}
 		if event.Type == "message.delivery" {
-			messageID, _ = payload["message_id"].(string)
-			attempt, _ := payload["attempt"].(float64)
-			if messageID == "" || attempt == 0 {
+			if post.DeliveredID == "" || post.Attempt == 0 {
 				return errors.New("message delivery event has no attempt identity")
 			}
-			filter, args = " and d.attempt = $2", []any{messageID, int(attempt)}
+			messageID = post.DeliveredID
+			filter, args = " and d.attempt = $2", []any{messageID, post.Attempt}
 		}
 		rows, err := s.Deps.Store.Pool.Query(ctx, `select coalesce(m.target, ''), d.session_id, d.state, d.attempt, d.delivery from messages m join message_deliveries d on d.message_id = m.id where m.id = $1`+filter+` order by d.attempt`, args...)
 		if err != nil {
@@ -570,21 +597,19 @@ func (s *Server) AddRecordedWriteRecipients(ctx context.Context, event model.Eve
 			return err
 		}
 	}
-	if err := s.addHumanWriteRecipients(ctx, event, payload, add); err != nil {
+	if err := s.addHumanWriteRecipients(ctx, event, post, add); err != nil {
 		return err
 	}
-	askID := ""
+	askID := post.AskID
 	if strings.HasPrefix(event.Type, "ask.") {
-		askID = id
-	} else {
-		askID, _ = payload["ask_id"].(string)
+		askID = post.ID
 	}
 	if askID == "" {
 		return nil
 	}
 	pool := s.Deps.Store.Pool
 	var person *string
-	err := pool.QueryRow(ctx, inboxRecipientPersonQuery, askID).Scan(&person)
+	err = pool.QueryRow(ctx, inboxRecipientPersonQuery, askID).Scan(&person)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -670,7 +695,7 @@ func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, head
 	return err
 }
 
-func (s *Server) refreshWriteRecipients(ctx context.Context, body []byte) []byte {
+func (s *Server) RefreshWriteRecipients(ctx context.Context, body []byte) []byte {
 	start, end, found := TopLevelMember(body, "write_recipients")
 	if !found {
 		return body
@@ -716,7 +741,7 @@ func TopLevelMember(body []byte, name string) (start, end int, found bool) {
 func (s *Server) recoveredPostRecipients(ctx context.Context, fresh any, current map[string]json.RawMessage) *model.WriteRecipients {
 	kind := ""
 	switch fresh.(type) {
-	case ShapedComment, model.Comment, replayedComment:
+	case displaymodel.ShapedComment, model.Comment, replayedComment:
 		kind = "comment.created"
 	case ShapedMessage, model.Message:
 		kind = "message.created"
@@ -740,17 +765,16 @@ func (s *Server) recoveredPostRecipients(ctx context.Context, fresh any, current
 	return s.WriteRecipients(ctx, []int64{eventID})
 }
 
-func (s *Server) addHumanWriteRecipients(ctx context.Context, event model.Event, payload map[string]any, add func(model.WriteRecipient)) error {
-	id, _ := payload["id"].(string)
-	if id == "" {
+func (s *Server) addHumanWriteRecipients(ctx context.Context, event model.Event, post model.EventPost, add func(model.WriteRecipient)) error {
+	if post.ID == "" {
 		return nil
 	}
-	comment := model.Comment{ID: id}
-	if ask, _ := payload["ask_id"].(string); ask != "" {
-		comment.AskID = &ask
+	comment := model.Comment{ID: post.ID}
+	if post.AskID != "" {
+		comment.AskID = &post.AskID
 	}
-	if reply, _ := payload["reply_to"].(string); reply != "" {
-		comment.ReplyTo = &reply
+	if post.ReplyTo != "" {
+		comment.ReplyTo = &post.ReplyTo
 	}
 	thread := CommentThread(comment)
 	message := event.Type == "message.created" || event.Type == "message.answered"
@@ -759,16 +783,12 @@ func (s *Server) addHumanWriteRecipients(ctx context.Context, event model.Event,
 		if event.Actor.Kind == "user" {
 			writer = model.CanonicalLogin(event.Actor.ID)
 		}
-		if event.Type == "ask.answered" {
-			if answer, ok := payload["answer"].(map[string]any); ok {
-				if user, _ := answer["user"].(string); user != "" {
-					writer = model.CanonicalLogin(user)
-				}
-			}
+		if post.AnsweredBy != "" {
+			writer = model.CanonicalLogin(post.AnsweredBy)
 		}
 		prefix, threadID := "", "$1::uuid"
 		if message {
-			prefix, threadID, thread = MessageThreadCTE, "(select id from thread where in_reply_to is null)", id
+			prefix, threadID, thread = MessageThreadCTE, "(select id from thread where in_reply_to is null)", post.ID
 		}
 		rows, err := s.Deps.Store.Pool.Query(ctx, prefix+`
 			select u.login
@@ -802,7 +822,7 @@ func (s *Server) addHumanWriteRecipients(ctx context.Context, event model.Event,
 		rows, err := s.Deps.Store.Pool.Query(ctx, MessageThreadCTE+`
 			select lower(root.author->>'id') from messages root join thread on thread.id = root.id
 			where `+rootFilter+`
-		`, id)
+		`, post.ID)
 		if err != nil {
 			return err
 		}
@@ -836,3 +856,5 @@ func mergeWriteRecipientAttempts(existing, incoming []model.WriteRecipientAttemp
 	}
 	return existing
 }
+
+var _ routing.JSONWriter = (*WriteRecipientWriter)(nil)

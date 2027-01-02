@@ -14,7 +14,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -41,9 +42,9 @@ func TestFoldingSourceRevokesLocalWorkAndKeepsConfirmedOutsideWork(t *testing.T)
 	apitest.WantStatus(t, "publish the proven parent architect", parentRig.Call(t, http.MethodPut, "/role-holder-session-set", source.Daemon,
 		map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}}}), http.StatusOK)
 
-	read := func() api.IssueWorkflowSnapshotForTest {
+	read := func() core.IssueWorkflowSnapshotForTest {
 		t.Helper()
-		return apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source task custody",
+		return apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source task custody",
 			source.Call(t, http.MethodGet, "/workflow", person, nil), http.StatusOK))
 	}
 	localTeam := testserver.ActivateTaskTeam(t, source)
@@ -119,7 +120,7 @@ func TestFoldingSourceRevokesLocalWorkAndKeepsConfirmedOutsideWork(t *testing.T)
 	apitest.WantStatus(t, "the proven parent architect folds the verifying source", source.Call(t, http.MethodPatch, "", architect, map[string]any{
 		"status": "done", "folded_into": parent.Key, "fold_reason": "The parent will finish the local work.", "expected_sequence": before.Revision,
 	}), http.StatusOK)
-	closed := apitest.DecodeBody[api.IssueCloseStateForTest](t, apitest.WantStatus(t, "read the actual folded close", source.Call(t, http.MethodGet, "/close", person, nil), http.StatusOK))
+	closed := apitest.DecodeBody[issues.IssueCloseStateForTest](t, apitest.WantStatus(t, "read the actual folded close", source.Call(t, http.MethodGet, "/close", person, nil), http.StatusOK))
 	if closed.State != "closed" || closed.Disposition == nil || *closed.Disposition != model.IssueCloseCancelled || closed.FoldedInto != parent.Key {
 		t.Fatalf("close receipt = %+v, want a cancellation into %s", closed, parent.Key)
 	}
@@ -234,5 +235,15 @@ func TestFoldingSourceRevokesLocalWorkAndKeepsConfirmedOutsideWork(t *testing.T)
 	}
 	if other := apitest.TaskSlotIn(t, *released.TaskWorkflow, outsideTask); other.Attempt != outside.Attempt || other.ClosedAt != nil {
 		t.Errorf("releasing the stopped attempt changed the other outside slot: %+v", other)
+	}
+
+	localRelease := "/tasks/" + localTask + "/release"
+	localClosed := apitest.DecodeBody[workflowstore.TaskRelease](t, apitest.WantStatus(t, "the source daemon closes its own revoked grant",
+		source.Call(t, http.MethodPost, localRelease+"/close", source.Daemon, map[string]string{"team_run": localTeam, "attempt": local}), http.StatusOK))
+	apitest.AssertRefusedOnClosedIssue(t, "open the folded source's own task", source.Call(t, http.MethodPost, localRelease+"/open", source.Daemon,
+		report.TaskOpenInput{TeamRun: localTeam, ReleaseID: localClosed.ReleaseID,
+			Ended: []report.LaunchEnd{{Attempt: local, Number: 1, BindingID: localBinding}}}))
+	if slot := apitest.TaskSlotIn(t, *read().TaskWorkflow, localTask); slot.ClosedAt == nil || slot.Attempt != local {
+		t.Errorf("the refused open changed the folded source's own task: %+v", slot)
 	}
 }

@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -19,8 +18,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -28,7 +28,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -222,7 +224,7 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 			})
 			testcleanup.Add(t, func() {
 				clock.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
-					past := start.Add(api.ListenerTakeoverWindowForTest)
+					past := start.Add(conversations.ListenerTakeoverWindowForTest)
 					if n := len(armed); n > 0 && armed[n-1].After(past) {
 						past = armed[n-1]
 					}
@@ -518,7 +520,7 @@ func TestTheDeliveryResumeLoopSendsAnOwedSideQuestion(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		api.RunDeliveryResumeOnForTest(ctx, ticks, api.MaintenanceSweepInterval, leases, api.ServerSettleOwedDeliveriesFuncForTest(served))
+		conversations.RunDeliveryResumeOnForTest(ctx, ticks, api.MaintenanceSweepInterval, leases, api.ServerSettleOwedDeliveriesFuncForTest(served))
 	}()
 	first := start.Add(api.MaintenanceSweepInterval)
 	ticks.AwaitArmedAt(t, "the delivery resume loop's first tick", first)
@@ -617,11 +619,11 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 			"mention-gone attempts failed": rig.Count(`
 				select count(*) from comment_deliveries
 				where comment_id = any($1::uuid[]) and state = 'failed' and error = $2`,
-				goneMentions, api.UndeliverableMentionGoneForTest),
+				goneMentions, conversations.UndeliverableMentionGoneForTest),
 			"mention-gone receipts": rig.Count(`
 				select count(*) from events where type = 'comment.delivery'
 				  and payload ->> 'comment_id' = any($1::text[]) and payload ->> 'error' = $2`,
-				goneMentions, api.UndeliverableMentionGoneForTest),
+				goneMentions, conversations.UndeliverableMentionGoneForTest),
 			"document-gone attempts settled": rig.Count(`
 				select count(*) from comment_deliveries where comment_id = any($1::uuid[]) and state <> 'pending'`,
 				documentMentions),
@@ -667,11 +669,11 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 	}
 	causes := map[string]int{}
 	for _, attempt := range undeliverable {
-		causes[api.UndeliverableAttemptCauseForTest(&attempt)]++
+		causes[conversations.UndeliverableAttemptCauseForTest(&attempt)]++
 	}
-	if !full || !maps.Equal(causes, map[string]int{api.UndeliverableDocumentGoneForTest: api.ServerSweepBatchSizeForTest(served)}) {
+	if !full || !maps.Equal(causes, map[string]int{conversations.UndeliverableDocumentGoneForTest: api.ServerSweepBatchSizeForTest(served)}) {
 		t.Fatalf("the pass reads %v with a full batch=%v, want %d attempts, each %q; the document's attempts are %v",
-			causes, full, api.ServerSweepBatchSizeForTest(served), api.UndeliverableDocumentGoneForTest,
+			causes, full, api.ServerSweepBatchSizeForTest(served), conversations.UndeliverableDocumentGoneForTest,
 			rig.Count(`select count(*) from comment_deliveries where comment_id = any($1::uuid[]) and state = 'pending'`,
 				documentMentions))
 	}
@@ -835,7 +837,7 @@ func TestTheSweepSettlesAnOvertakenAttemptNoSenderSettled(t *testing.T) {
 		func(attempts []model.CommentDelivery) bool {
 			return len(attempts) == 2 && attempts[0].State != "pending" && attempts[1].State != "pending"
 		})
-	if settled[0].State != "failed" || settled[0].Error == nil || *settled[0].Error != api.PossiblySentSupersededTextForTest {
+	if settled[0].State != "failed" || settled[0].Error == nil || *settled[0].Error != conversations.PossiblySentSupersededTextForTest {
 		t.Fatalf("the attempt the Retry overtook = %#v, want the sweep to have settled it superseded: "+
 			"the attempt that overtook it delivered the comment", settled[0])
 	}
@@ -861,7 +863,7 @@ func startResumeSweep(t *testing.T, ticks *clocktest.Fake, interval time.Duratio
 	go func() {
 		defer close(finished)
 		var err error
-		api.RunDeliveryResumeOnForTest(ctx, ticks, interval, leases, func(ctx context.Context) error {
+		conversations.RunDeliveryResumeOnForTest(ctx, ticks, interval, leases, func(ctx context.Context) error {
 			defer stop()
 			err = settle(ctx)
 			return err
@@ -888,15 +890,15 @@ func TestTheDeliveryResumeRunsUnderALeaseOfItsOwn(t *testing.T) {
 		EnvoyURL: listener.URL, Clock: clocktest.Held(),
 	})
 	rig := testserver.SweepRig{T: t, Database: database}
-	strandedSideQuestionsOn(t, handler, rig, "RESUME", api.DeliverySweepWorkersForTest+1, "30 seconds")
+	strandedSideQuestionsOn(t, handler, rig, "RESUME", graph.DeliverySweepWorkersForTest+1, "30 seconds")
 	ticks := clocktest.New(time.Now())
 	deliveryDone := startResumeSweep(t, ticks, api.MaintenanceSweepInterval, apitest.SweepLeases(t, database), api.ServerSettleOwedDeliveriesFuncForTest(served))
-	for range api.DeliverySweepWorkersForTest {
+	for range graph.DeliverySweepWorkersForTest {
 		testwait.Receive(t, "each resume worker's send to stall", started)
 	}
 
 	ctx := context.Background()
-	held, err := duty.LeaseHeld(ctx, database.Pool, api.DeliveryResumeLease)
+	held, err := duty.LeaseHeld(ctx, database.Pool, conversations.DeliveryResumeLease)
 	if err != nil || !held {
 		t.Fatalf("delivery-resume is held during the send = %t, %v; want true", held, err)
 	}
@@ -1004,10 +1006,10 @@ func TestAResumePassStartsNoRoundReadOrSendAfterItsCutoff(t *testing.T) {
 			EnvoyURL: listener.URL, Clock: clocktest.Held(),
 		})
 		rig := testserver.SweepRig{T: t, Database: database}
-		strandedSideQuestionsOn(t, handler, rig, "FEED", api.DeliverySweepBatchForTest, "30 seconds")
+		strandedSideQuestionsOn(t, handler, rig, "FEED", core.DeliverySweepBatchForTest, "30 seconds")
 		ticks := clocktest.New(time.Now())
 		done := startResumeSweep(t, ticks, api.MaintenanceSweepInterval, apitest.SweepLeases(t, database), api.ServerSettleOwedDeliveriesFuncForTest(served))
-		for range api.DeliverySweepWorkersForTest {
+		for range graph.DeliverySweepWorkersForTest {
 			testwait.Receive(t, "each worker to be busy with an owed send", started)
 		}
 		ticks.Advance(api.MaintenanceSweepInterval)
@@ -1015,8 +1017,8 @@ func TestAResumePassStartsNoRoundReadOrSendAfterItsCutoff(t *testing.T) {
 		if err := testwait.Receive(t, "the pass to finish its started sends", done); err != nil {
 			t.Fatal(err)
 		}
-		if keys := apitest.KeysOf(sends); len(keys) != api.DeliverySweepWorkersForTest {
-			t.Errorf("listener received %d sends, want %d", len(keys), api.DeliverySweepWorkersForTest)
+		if keys := apitest.KeysOf(sends); len(keys) != graph.DeliverySweepWorkersForTest {
+			t.Errorf("listener received %d sends, want %d", len(keys), graph.DeliverySweepWorkersForTest)
 		}
 	})
 	t.Run("in the resume of stopped Defines", func(t *testing.T) {
@@ -1056,8 +1058,8 @@ func TestAResumePassStartsNoRoundReadOrSendAfterItsCutoff(t *testing.T) {
 				document := testserver.CreateProjectDocument(t, handler, "STOP", "Glossary", "# Glossary\n\nA word.\n").ID
 				stopped := rig.StrandStoppedDefine(document)
 				run := rig.DefineRun(stopped)
-				pass := context.WithValue(context.Background(), api.SweepCutoffKeyForTest{},
-					*api.NewSweepCutoffForTest(api.SweepCutoffFieldsForTest{Clock: ticks, At: ticks.Now().Add(api.MaintenanceSweepInterval)}))
+				pass := context.WithValue(context.Background(), core.SweepCutoffKeyForTest{},
+					*core.NewSweepCutoffForTest(core.SweepCutoffFieldsForTest{Clock: ticks, At: ticks.Now().Add(api.MaintenanceSweepInterval)}))
 				if err := api.ServerSettleOwedDeliveriesForTest(served, context.WithValue(pass, resumeSweepTraceKey{}, true)); err != nil {
 					t.Fatal(err)
 				}
@@ -1085,7 +1087,7 @@ type settlementLockTrace struct {
 type ownerLockQueryKey struct{}
 
 func (tr *settlementLockTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if api.SweepCutoffClockOfForTest(api.SweepCutoffFromForTest(ctx)) != tr.wall || data.SQL != store.OwnerLockStatement {
+	if core.SweepCutoffClockOfForTest(core.SweepCutoffFromForTest(ctx)) != tr.wall || data.SQL != store.OwnerLockStatement {
 		return ctx
 	}
 	tr.isolate(ctx, conn)
@@ -1114,7 +1116,7 @@ func (tr *settlementLockTrace) Record(err error) {
 
 func (tr *settlementLockTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	queries := data.Batch.QueuedQueries
-	if api.SweepCutoffClockOfForTest(api.SweepCutoffFromForTest(ctx)) != tr.wall || len(queries) != 1 || queries[0].SQL != store.OwnerLockStatement {
+	if core.SweepCutoffClockOfForTest(core.SweepCutoffFromForTest(ctx)) != tr.wall || len(queries) != 1 || queries[0].SQL != store.OwnerLockStatement {
 		return ctx
 	}
 	tr.isolate(ctx, conn)
@@ -1122,7 +1124,7 @@ func (tr *settlementLockTrace) TraceBatchStart(ctx context.Context, conn *pgx.Co
 }
 
 func (tr *settlementLockTrace) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
-	if api.SweepCutoffClockOfForTest(api.SweepCutoffFromForTest(ctx)) == tr.wall && data.SQL == store.OwnerLockStatement {
+	if core.SweepCutoffClockOfForTest(core.SweepCutoffFromForTest(ctx)) == tr.wall && data.SQL == store.OwnerLockStatement {
 		tr.Record(data.Err)
 	}
 }
@@ -1163,12 +1165,12 @@ func TestASettlementWaitingOnTheOwnersLockAcrossTheCutoffRollsBack(t *testing.T)
 			}
 			ticks := clocktest.New(time.Now())
 			leases := apitest.SweepLeases(t, database)
-			var cutoff api.SweepCutoffForTest
+			var cutoff core.SweepCutoffForTest
 			done := startResumeSweep(t, ticks, api.MaintenanceSweepInterval, leases, func(ctx context.Context) error {
 				ctx, stop := context.WithTimeout(ctx, 5*time.Second)
 				defer stop()
-				cutoff = *api.NewSweepCutoffForTest(api.SweepCutoffFieldsForTest{Clock: wall, At: wall.Now().Add(time.Second)})
-				return api.ServerSettleOwedDeliveriesForTest(served, context.WithValue(ctx, api.SweepCutoffKeyForTest{}, cutoff))
+				cutoff = *core.NewSweepCutoffForTest(core.SweepCutoffFieldsForTest{Clock: wall, At: wall.Now().Add(time.Second)})
+				return api.ServerSettleOwedDeliveriesForTest(served, context.WithValue(ctx, core.SweepCutoffKeyForTest{}, cutoff))
 			})
 			if err, early, _ := storetest.AwaitOwnerLockWaiter(t, database, "the resume's settlement", done); early {
 				t.Fatalf("pass returned while the owner lock was held: %v", err)
@@ -1176,16 +1178,15 @@ func TestASettlementWaitingOnTheOwnersLockAcrossTheCutoffRollsBack(t *testing.T)
 			if err := testwait.Receive(t, "the interrupted settlement to roll back", done); err != nil {
 				t.Fatal(err)
 			}
-			var pgErr *pgconn.PgError
 			select {
 			case err = <-lockResult:
 			default:
 				t.Fatal("pgx did not trace Postgres' answer to the blocked owner lock")
 			}
-			if !errors.As(err, &pgErr) || pgErr.Code != "55P03" || !strings.Contains(pgErr.Message, "due to lock timeout") {
-				t.Fatalf("the owner lock returned %v, want Postgres lock_timeout (55P03)", err)
+			if state := store.ReadSQLState(err); !state.Is(pgerrcode.LockNotAvailable) || !strings.Contains(state.PgError().Message, "due to lock timeout") {
+				t.Fatalf("the owner lock returned %v, want Postgres lock_timeout (%s)", err, pgerrcode.LockNotAvailable)
 			}
-			if err := wall.Sleep(ctx, api.SweepCutoffAtForTest(&cutoff).Sub(wall.Now())); err != nil {
+			if err := wall.Sleep(ctx, core.SweepCutoffAtForTest(&cutoff).Sub(wall.Now())); err != nil {
 				t.Fatal(err)
 			}
 			if pending := rig.Count(`select count(*) from comment_deliveries where comment_id = $1 and attempt = 1 and state = 'pending'`, id); pending != 1 {
@@ -1208,7 +1209,7 @@ func TestASettlementWaitingOnTheOwnersLockAcrossTheCutoffRollsBack(t *testing.T)
 func stallingSweepListener(t *testing.T) (*httptest.Server, *apitest.BroadcastListener, <-chan struct{}, func()) {
 	t.Helper()
 	release, letGo := apitest.HeldUntilReleased(t)
-	started := make(chan struct{}, api.DeliverySweepWorkersForTest)
+	started := make(chan struct{}, graph.DeliverySweepWorkersForTest)
 	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions, func(_ http.ResponseWriter, r *http.Request) bool {
 		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" {
 			select {
@@ -1233,7 +1234,7 @@ func TestAResumePassSendsTheOwedSideQuestionsBeforeItSettles(t *testing.T) {
 	issue := testserver.CreateTestIssue(t, handler, "FIRST", "Side questions before the settle rounds")
 	unsendable := rig.StrandMentions(issue, 3, "10 minutes", false)
 	document := testserver.CreateProjectDocument(t, handler, "FIRST", "Glossary", "# Glossary\n\nA word.\n").ID
-	ids := rig.StrandSideQuestions(document, api.DeliverySweepWorkersForTest+1, "30 seconds")
+	ids := rig.StrandSideQuestions(document, graph.DeliverySweepWorkersForTest+1, "30 seconds")
 	lapsed := rig.StrandSideQuestions(document, 1, fmt.Sprintf("%d seconds", int((core.SideQuestionWaitForTest+time.Second).Seconds())))[0]
 	ctx := context.Background()
 	holder, err := database.Pool.Begin(ctx)
@@ -1246,7 +1247,7 @@ func TestAResumePassSendsTheOwedSideQuestionsBeforeItSettles(t *testing.T) {
 	}
 	ticks := clocktest.New(time.Now())
 	done := startResumeSweep(t, ticks, api.MaintenanceSweepInterval, apitest.SweepLeases(t, database), api.ServerSettleOwedDeliveriesFuncForTest(served))
-	for range api.DeliverySweepWorkersForTest {
+	for range graph.DeliverySweepWorkersForTest {
 		testwait.Receive(t, "each side question's send to start while the settle round waits on the owner lock", started)
 	}
 	testwait.Until(t, "the lapsed side question to be cleared while the mention round waits on the owner lock", func() (int, bool) {
@@ -1324,9 +1325,8 @@ func TestAFailedReadOfTheStoppedDefinesLeavesTheRestOfTheResumePass(t *testing.T
 	}
 	select {
 	case err := <-readFailure:
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "42703" {
-			t.Fatalf("the read of the stopped Defines answered %v; want 42703 for its renamed column", err)
+		if !store.ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
+			t.Fatalf("the read of the stopped Defines answered %v; want %s for its renamed column", err, pgerrcode.UndefinedColumn)
 		}
 	default:
 		t.Fatal("the pass never read the stopped Defines, so the failure this test makes never came")
@@ -1351,14 +1351,14 @@ func TestASendHandedOutBeforeTheCutoffFinishesAndThePassWaitsForIt(t *testing.T)
 		EnvoyURL: listener.URL, Clock: clocktest.Held(),
 	})
 	rig := testserver.SweepRig{T: t, Database: database}
-	strandedSideQuestionsOn(t, handler, rig, "SEND", api.DeliverySweepWorkersForTest+1, "30 seconds")
+	strandedSideQuestionsOn(t, handler, rig, "SEND", graph.DeliverySweepWorkersForTest+1, "30 seconds")
 	ticks := clocktest.New(time.Now())
 	done := startResumeSweep(t, ticks, api.MaintenanceSweepInterval, apitest.SweepLeases(t, database), api.ServerSettleOwedDeliveriesFuncForTest(served))
-	for range api.DeliverySweepWorkersForTest {
+	for range graph.DeliverySweepWorkersForTest {
 		testwait.Receive(t, "the listener to receive each worker's send before the cutoff", started)
 	}
 	ticks.Advance(api.MaintenanceSweepInterval)
-	if held, err := duty.LeaseHeld(context.Background(), database.Pool, api.DeliveryResumeLease); err != nil || !held {
+	if held, err := duty.LeaseHeld(context.Background(), database.Pool, conversations.DeliveryResumeLease); err != nil || !held {
 		t.Fatalf("resume lease while the send is still stalled after the cutoff = %t, %v; want true", held, err)
 	}
 	select {
@@ -1370,11 +1370,41 @@ func TestASendHandedOutBeforeTheCutoffFinishesAndThePassWaitsForIt(t *testing.T)
 	if err := testwait.Receive(t, "the pass to return once the send settles", done); err != nil {
 		t.Fatal(err)
 	}
-	if keys := apitest.KeysOf(sends); len(keys) != api.DeliverySweepWorkersForTest {
-		t.Errorf("listener receipt keys: %v, want one for each of the %d sends started before cutoff", keys, api.DeliverySweepWorkersForTest)
+	if keys := apitest.KeysOf(sends); len(keys) != graph.DeliverySweepWorkersForTest {
+		t.Errorf("listener receipt keys: %v, want one for each of the %d sends started before cutoff", keys, graph.DeliverySweepWorkersForTest)
 	}
-	if sent := rig.Count(`select count(*) from definitions where not question_owed`); sent != api.DeliverySweepWorkersForTest {
-		t.Errorf("the pass returned with %d side questions settled sent, want %d", sent, api.DeliverySweepWorkersForTest)
+	if sent := rig.Count(`select count(*) from definitions where not question_owed`); sent != graph.DeliverySweepWorkersForTest {
+		t.Errorf("the pass returned with %d side questions settled sent, want %d", sent, graph.DeliverySweepWorkersForTest)
+	}
+}
+
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
+func TestASentSideQuestionWhoseRecordFailsAfterItsPassEndedIsLogged(t *testing.T) {
+	listener, sends, started, release := stallingSweepListener(t)
+	defer release()
+	handler, database, _, registered := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		EnvoyURL: listener.URL, Clock: clocktest.Held(),
+	})
+	rig := testserver.SweepRig{T: t, Database: database}
+	strandedSideQuestionsOn(t, handler, rig, "RECORD", 1, "30 seconds")
+	ticks := clocktest.New(time.Now())
+	lifetime, end := ticks.WithDeadline(t.Context(), ticks.Now().Add(2*api.MaintenanceSweepInterval))
+	defer end()
+	served := testserver.DirectServer(*api.ServerDepsForTest(registered))
+	*api.ServerLifetimeForTest(served) = lifetime
+	logged := apitest.CaptureLog(t)
+	done := startResumeSweep(t, ticks, api.MaintenanceSweepInterval, apitest.SweepLeases(t, database), api.ServerSettleOwedDeliveriesFuncForTest(served))
+	testwait.Receive(t, "the listener to receive the side question before the cutoff", started)
+	ticks.Advance(api.MaintenanceSweepInterval)
+	release()
+	if err := testwait.Receive(t, "the pass to end", done); err != nil {
+		t.Fatal(err)
+	}
+	if keys, claimed := apitest.KeysOf(sends), rig.Count(`select count(*) from definitions where side_question_claimed_at is not null`); len(keys) != 1 || claimed != 1 {
+		t.Fatalf("the listener received %v and %d claims stay, want one side question sent and its record failed", keys, claimed)
+	}
+	if !strings.Contains(logged.String(), "dispatch: resume an owed side question") {
+		t.Errorf("no line says that the record of the sent side question failed:\n%s", logged)
 	}
 }
 
@@ -1390,7 +1420,7 @@ func TestOwedSideQuestionsAStoppedResumePassLeavesAreSentOnceByTheNext(t *testin
 	ticks := clocktest.New(time.Now())
 	leases := apitest.SweepLeases(t, database)
 	done := startResumeSweep(t, ticks, api.MaintenanceSweepInterval, leases, api.ServerSettleOwedDeliveriesFuncForTest(served))
-	for range api.DeliverySweepWorkersForTest {
+	for range graph.DeliverySweepWorkersForTest {
 		testwait.Receive(t, "the first pass to hand out one send per worker", started)
 	}
 	ticks.Advance(api.MaintenanceSweepInterval)
@@ -1398,8 +1428,8 @@ func TestOwedSideQuestionsAStoppedResumePassLeavesAreSentOnceByTheNext(t *testin
 	if err := testwait.Receive(t, "the first pass to finish", done); err != nil {
 		t.Fatal(err)
 	}
-	if left := rig.Count(`select count(*) from definitions where question_owed`); left != len(ids)-api.DeliverySweepWorkersForTest {
-		t.Errorf("owed side questions after the first pass: %d, want %d", left, len(ids)-api.DeliverySweepWorkersForTest)
+	if left := rig.Count(`select count(*) from definitions where question_owed`); left != len(ids)-graph.DeliverySweepWorkersForTest {
+		t.Errorf("owed side questions after the first pass: %d, want %d", left, len(ids)-graph.DeliverySweepWorkersForTest)
 	}
 	done = startResumeSweep(t, ticks, api.MaintenanceSweepInterval, leases, api.ServerSettleOwedDeliveriesFuncForTest(served))
 	if err := testwait.Receive(t, "the next pass to send what is left", done); err != nil {
@@ -1415,5 +1445,114 @@ func TestOwedSideQuestionsAStoppedResumePassLeavesAreSentOnceByTheNext(t *testin
 	}
 	if owed := rig.Count(`select count(*) from definitions where question_owed`); owed != 0 {
 		t.Errorf("side questions still owed across both passes: %d, want 0", owed)
+	}
+}
+
+type acquireTrace struct {
+	*apitest.SweepQueryTrace
+	acquire func(context.Context)
+}
+
+func (tr acquireTrace) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
+	tr.acquire(ctx)
+	return ctx
+}
+
+func (acquireTrace) TraceAcquireEnd(context.Context, *pgxpool.Pool, pgxpool.TraceAcquireEndData) {}
+
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
+func TestAnOwedSideQuestionWhosePassEndsBeforeItsSendIsSentOnceByTheNext(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		claimed int
+	}{
+		{name: "in the claim's wait for a connection"},
+		{name: "between the claim and the send", claimed: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ticks := clocktest.New(time.Now())
+			var read, crossed atomic.Bool
+			waiting := make(chan struct{}, graph.DeliverySweepWorkersForTest+1)
+			full, letGo := apitest.HeldUntilReleased(t)
+			trace := acquireTrace{
+				SweepQueryTrace: &apitest.SweepQueryTrace{
+					Match: func(ctx context.Context, _ string) bool { return ctx.Value(resumeSweepTraceKey{}) == true },
+					End: func(sql string, data pgx.TraceQueryEndData) {
+						switch {
+						case data.Err != nil:
+						case strings.HasPrefix(sql, "select id::text from definitions"):
+							read.Store(true)
+						case test.claimed > 0 && strings.Contains(sql, "side_question_claimed_at = clock_timestamp()") && crossed.CompareAndSwap(false, true):
+							ticks.Advance(api.MaintenanceSweepInterval)
+						}
+					},
+				},
+				acquire: func(ctx context.Context) {
+					if test.claimed == 0 && read.Load() && !crossed.Load() && ctx.Value(resumeSweepTraceKey{}) == true {
+						waiting <- struct{}{}
+						<-full
+					}
+				},
+			}
+			listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+			handler, database, _, registered := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+				EnvoyURL: listener.URL, Clock: clocktest.Held(),
+			})
+			rig := testserver.SweepRig{T: t, Database: database}
+			ids := strandedSideQuestionsOn(t, handler, rig, "ENDED", graph.DeliverySweepWorkersForTest, "30 seconds")
+			deps := *api.ServerDepsForTest(registered)
+			deps.Store = storetest.Reopened(t, database, func(config *pgxpool.Config) {
+				config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+				config.ConnConfig.Tracer = trace
+			})
+			served := testserver.DirectServer(deps)
+			leases := apitest.SweepLeases(t, database)
+			settle := func(ctx context.Context) error {
+				return api.ServerSettleOwedDeliveriesForTest(served, context.WithValue(ctx, resumeSweepTraceKey{}, true))
+			}
+			logged := apitest.CaptureLog(t)
+			done := startResumeSweep(t, ticks, api.MaintenanceSweepInterval, leases, settle)
+			if test.claimed == 0 {
+				for range cap(waiting) {
+					testwait.Receive(t, "each worker's claim and the read of the unsendable mentions to want a connection", waiting)
+				}
+				held, err := deps.Store.Pool.Acquire(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer held.Release()
+				crossed.Store(true)
+				letGo()
+				ticks.Advance(api.MaintenanceSweepInterval)
+				held.Release()
+			}
+			if err := testwait.Receive(t, "the pass to end", done); err != nil {
+				t.Fatal(err)
+			}
+			if keys := apitest.KeysOf(sends); !crossed.Load() || len(keys) != 0 {
+				t.Errorf("cutoff crossed=%t; the listener received %v after it, want no send", crossed.Load(), keys)
+			}
+			if owed, claimed := rig.Count(`select count(*) from definitions where question_owed`),
+				rig.Count(`select count(*) from definitions where side_question_claimed_at is not null`); owed != len(ids)-test.claimed || claimed != test.claimed {
+				t.Errorf("after the pass %d side questions are owed and %d claimed, want %d and %d", owed, claimed, len(ids)-test.claimed, test.claimed)
+			}
+			if strings.Contains(logged.String(), "dispatch: resume an owed side question") {
+				t.Errorf("the pass logged its own end as a failure:\n%s", logged)
+			}
+
+			rig.Exec(`update definitions set side_question_claimed_at = side_question_claimed_at - interval '10 seconds'`)
+			done = startResumeSweep(t, ticks, api.MaintenanceSweepInterval, leases, settle)
+			if err := testwait.Receive(t, "the next pass to send what the ended one left", done); err != nil {
+				t.Fatal(err)
+			}
+			want := make([]string, len(ids))
+			for i, id := range ids {
+				want[i] = "definition:" + id
+			}
+			slices.Sort(want)
+			if keys := apitest.KeysOf(sends); !slices.Equal(keys, want) {
+				t.Errorf("the listener received %v from the next pass, want each side question once: %v", keys, want)
+			}
+		})
 	}
 }

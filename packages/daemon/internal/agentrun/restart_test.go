@@ -1341,6 +1341,38 @@ func TestCallThatEndedJustBeforeTheLauncherDiedIsNotCalledUnanswered(t *testing.
 	})
 }
 
+// A program sends the calls of a subagent on the subagent's own session, or marks them on the agent's.
+func TestTheOpenCallsOfASubagentAreNotTheAgents(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		runs := 0
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			if runs++; runs > 1 {
+				return agentruntest.Outcome{}
+			}
+			call := turn.Call("explore")
+			made := func(title string) map[string]any {
+				return map[string]any{"sessionUpdate": "tool_call", "toolCallId": title, "status": "pending", "kind": "execute", "title": title}
+			}
+			r.agent.SendFrom(r.opened+":subagent:1", made("drop the table"))
+			marked := made("drop the index")
+			marked["_meta"] = map[string]any{"claudeCode": map[string]any{"parentToolUseId": call}}
+			r.agent.Send(marked)
+			return turn.Hold()
+		}
+		r.launch()
+		r.turn("m1", "Do it.").next()
+		r.crash()
+		r.launch()
+		wantPrompts(t, r, "Do it.", "show no answer for these tool calls")
+		if prompt := r.prompts()[1]; strings.Count(prompt, "\n- `") != 1 || !strings.Contains(prompt, "- `explore`") {
+			t.Errorf("the prompt is %q, want it to name only the agent's own call", prompt)
+		}
+	})
+}
+
 func TestCallsThatOnlyTheConversationShowsAreAllNamed(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {

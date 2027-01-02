@@ -14,7 +14,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -429,7 +430,14 @@ func TestSearchKeyWithoutHyphen(t *testing.T) {
 
 func TestSearchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T) {
 	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
+	testserver.WithMeaningVectorArms(t, searchPagesTheFusedOrderAndCountsEveryMatch)
+}
+
+func searchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T, options testserver.TestServerOptions) {
+	if options.MeaningVectorArms {
+		options.Embedder = &apitest.FakeEmbedder{Vectors: map[string][]float32{"sextant": apitest.QueryVector()}}
+	}
+	handler, database, _ := testserver.NewTestServer(t, options)
 	issue := apitest.CreateInteractionIssue(t, handler, "SRCH", "Navigation", "")
 	seeded := seedSearchMessages(t, database, issue.Key, contracts.SearchKindDepth+1)
 	var noded int
@@ -841,7 +849,7 @@ func TestFirstTermSkipsOperators(t *testing.T) {
 	}
 	for query, want := range cases {
 		t.Run(query, func(t *testing.T) {
-			if got := api.FirstTermForTest(query); got != want {
+			if got := apiMoveSearch.FirstTermForTest(query); got != want {
 				t.Fatalf("firstTerm(%q) = %q, want %q", query, got, want)
 			}
 		})

@@ -23,11 +23,11 @@ func TestCIReconcilePassesAnswersTheLastDayNewestFirst(t *testing.T) {
 	newer := apitest.EndedCIPass(t, database, instance, time.Hour, "rate_limit")
 	apitest.EndedCIPass(t, database, instance, 30*time.Hour, "deadline")
 
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/ci-reconcile/passes", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/ci-reconcile-passes", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
-	passes := apitest.DecodeBody[[]apitest.CiPassView](t, response)
+	passes := apitest.DecodeBody[core.PageForTest[apitest.CiPassView]](t, response).Items
 	if len(passes) != 2 {
 		t.Fatalf("the route answered %d passes, want the two within the day: %+v", len(passes), passes)
 	}
@@ -61,11 +61,11 @@ func TestCIReconcilePassesShowsARunningPass(t *testing.T) {
 	running := apitest.OpenCIPass(t, database, instance, time.Minute)
 	testserver.HoldCIReconcileLease(t, database)
 
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/ci-reconcile/passes", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/ci-reconcile-passes", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
-	passes := apitest.DecodeBody[[]apitest.CiPassView](t, response)
+	passes := apitest.DecodeBody[core.PageForTest[apitest.CiPassView]](t, response).Items
 	if len(passes) != 1 || passes[0].ID != running {
 		t.Fatalf("the route answered %+v, want the one open pass %d", passes, running)
 	}
@@ -85,11 +85,11 @@ func TestCIReconcilePassesShowsAKilledPassAsEndedWithoutCompleting(t *testing.T)
 	killed := apitest.OpenCIPass(t, database, instance, time.Minute)
 	testserver.HoldCIReconcileLease(t, database)
 
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/ci-reconcile/passes", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/ci-reconcile-passes", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
-	passes := apitest.DecodeBody[[]apitest.CiPassView](t, response)
+	passes := apitest.DecodeBody[core.PageForTest[apitest.CiPassView]](t, response).Items
 	if len(passes) != 1 || passes[0].ID != killed {
 		t.Fatalf("the route answered %+v, want the one open pass %d", passes, killed)
 	}
@@ -110,11 +110,11 @@ func TestCIReconcilePassesReadsAnOvertakenOpenPassAsEndedWithoutCompleting(t *te
 	running := apitest.OpenCIPass(t, database, apitest.SeedServerProcess(t, database, 0), time.Minute)
 	testserver.HoldCIReconcileLease(t, database)
 
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/ci-reconcile/passes", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/ci-reconcile-passes", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
-	passes := apitest.DecodeBody[[]apitest.CiPassView](t, response)
+	passes := apitest.DecodeBody[core.PageForTest[apitest.CiPassView]](t, response).Items
 	if len(passes) != 2 || passes[0].ID != running || passes[1].ID != overtaken {
 		t.Fatalf("the route answered %+v, want the running pass %d, then the overtaken pass %d", passes, running, overtaken)
 	}
@@ -138,11 +138,11 @@ func TestCIReconcilePassesReadsThePassesOfAProcessThatLeftTheRegistry(t *testing
 	}
 	testserver.HoldCIReconcileLease(t, database)
 
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/ci-reconcile/passes", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/ci-reconcile-passes", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
-	passes := apitest.DecodeBody[[]apitest.CiPassView](t, response)
+	passes := apitest.DecodeBody[core.PageForTest[apitest.CiPassView]](t, response).Items
 	if len(passes) != 2 || passes[0].ID != open || passes[1].ID != ended {
 		t.Fatalf("the route answered %+v, want the open pass %d, then the ended pass %d", passes, open, ended)
 	}
@@ -160,18 +160,18 @@ func TestCIReconcilePassesIsReadableBySignedInCallersAlone(t *testing.T) {
 	instance := apitest.SeedServerProcess(t, database, 0)
 	apitest.EndedCIPass(t, database, instance, time.Minute, "complete")
 
-	anonymous := httptest.NewRequest(http.MethodGet, "/api/v1/ci-reconcile/passes", nil)
+	anonymous := httptest.NewRequest(http.MethodGet, "/api/v2/ci-reconcile-passes", nil)
 	refused := httptest.NewRecorder()
 	handler.ServeHTTP(refused, anonymous)
 	if refused.Code != http.StatusUnauthorized {
 		t.Fatalf("an anonymous caller is answered %d, want 401: %s", refused.Code, refused.Body.String())
 	}
 
-	bearer := apitest.BearerRequest(t, handler, http.MethodGet, "/api/v1/ci-reconcile/passes", nil)
+	bearer := apitest.BearerRequest(t, handler, http.MethodGet, "/api/v2/ci-reconcile-passes", nil)
 	if bearer.Code != http.StatusOK {
 		t.Fatalf("an agent token is answered %d, want 200: %s", bearer.Code, bearer.Body.String())
 	}
-	if len(apitest.DecodeBody[[]apitest.CiPassView](t, bearer)) != 1 {
+	if len(apitest.DecodeBody[core.PageForTest[apitest.CiPassView]](t, bearer).Items) != 1 {
 		t.Fatalf("the bearer's answer holds %s, want the one pass", bearer.Body.String())
 	}
 }
@@ -181,11 +181,11 @@ func TestCIReconcilePassesAnswersAnEmptyListWhenNoPassHasRun(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/ci-reconcile/passes", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/ci-reconcile-passes", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
-	if body := strings.TrimSpace(response.Body.String()); body != "[]" {
-		t.Fatalf("the route answered %q, want []", body)
+	if body := response.Body.String(); !strings.Contains(body, `"items":[]`) {
+		t.Fatalf("the route answered %q, want an empty list of items", body)
 	}
 }

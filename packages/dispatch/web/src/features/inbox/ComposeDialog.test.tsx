@@ -6,6 +6,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { backdropOf } from "../../__tests__/dialog-backdrop";
 import { movedNote, STOPPED_NOTES } from "../../__tests__/draft-matrix-fixture";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -14,6 +15,7 @@ import { reloadKeepingWrites, sameKeyRetryWords } from "../../__tests__/kept-sen
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { pickNamed } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, agentMessageRequest, api } from "../../api/client";
 import type {
@@ -41,6 +43,8 @@ import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
 import { ComposeDialog } from "./ComposeDialog";
 
 let knownRead: Mock<typeof api.getKnownSessions>;
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -662,6 +666,37 @@ test("a refused send gives Send back with its error", async () => {
   }
 });
 
+test("a broadcast refused after a try that got no answer says that it may have been delivered", async () => {
+  const user = userEvent.setup();
+  const answers = [
+    new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" }),
+    new ApiError(403, { code: "FORBIDDEN", error: "not yours" }, undefined, undefined, true),
+  ];
+  const createBroadcast = spyOn(api, "createBroadcast").mockImplementation((input, bounds) => {
+    bounds.sent?.({ body: input, method: "POST", path: "/api/v2/broadcasts" });
+    return Promise.reject(answers.shift());
+  });
+  const dialog = renderDialog();
+  try {
+    await pickRecipients(user, ["Planner", "Reviewer"]);
+    await write(user, "Broadcast message", "Status, please.");
+    const send = screen.getByRole("button", { name: "Send to 2" });
+    act(() => send.focus());
+    jest.useFakeTimers();
+    await userOnFakeClock().keyboard("{Enter}");
+    await tick(2_000);
+    expect(createBroadcast).toHaveBeenCalledTimes(2);
+    expect(screen.getByText(/^Couldn't send/).textContent).toBe(
+      "Couldn't send — not yours. Dispatch has not confirmed your message: it may have been " +
+        "delivered. With a Retry, it can be delivered twice."
+    );
+  } finally {
+    realClock();
+    createBroadcast.mockRestore();
+    dialog.restore();
+  }
+});
+
 test("the focus goes to Done once a broadcast's answer lands", async () => {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<BroadcastCreated>();
@@ -791,8 +826,7 @@ test.each([1, 2])("Cancel, Escape and the backdrop hold while sending to %i", as
 
     const pane = screen.getByRole("dialog", { name: "New message" });
     const cancel = within(pane).getByRole("button", { name: "Cancel" });
-    const backdrop = pane.parentElement?.previousElementSibling;
-    if (!(backdrop instanceof HTMLElement)) throw new Error("the dialog draws no backdrop");
+    const backdrop = backdropOf(pane);
 
     await waitFor(() => expect(cancel).toHaveAttribute("aria-disabled", "true"));
     expect(cancel).toHaveAttribute("aria-busy", "true");
@@ -913,7 +947,7 @@ test.each(["broadcast", "two-recipient issue comment", "one-recipient issue comm
       expect(send).toHaveBeenCalledTimes(1);
       const [request, bounds] = send.mock.calls[0] ?? [];
       expect(request?.path).toBe(
-        kind === "broadcast" ? "/api/v1/broadcasts" : "/api/v1/issues/CORE-1/comments"
+        kind === "broadcast" ? "/api/v2/broadcasts" : "/api/v1/issues/CORE-1/comments"
       );
       const client = reloadAfterSend(dialog);
       reload = render(
@@ -1690,9 +1724,7 @@ test("closing the dialog over a message asks before it discards it", async () =>
     expect(box).toHaveValue("Status, please.");
     expect(box).toHaveFocus();
 
-    const backdrop = screen.getByTestId("compose-dialog").parentElement?.previousElementSibling;
-    if (!(backdrop instanceof HTMLElement)) throw new Error("the dialog draws no backdrop");
-    await user.click(backdrop);
+    await user.click(backdropOf(screen.getByTestId("compose-dialog")));
     await user.click(
       within(await screen.findByRole("alert")).getByRole("button", { name: "Keep" })
     );
@@ -2061,9 +2093,7 @@ test.each([
       if (exit === "Cancel") {
         await user.click(pane.getByRole("button", { name: "Cancel" }));
       } else if (exit === "backdrop") {
-        const backdrop = screen.getByTestId("compose-dialog").parentElement?.previousElementSibling;
-        if (!(backdrop instanceof HTMLElement)) throw new Error("the dialog draws no backdrop");
-        await user.click(backdrop);
+        await user.click(backdropOf(screen.getByTestId("compose-dialog")));
       } else {
         if (exit === "Escape outside the field") {
           act(() => pane.getByRole("button", { name: "Cancel" }).focus());

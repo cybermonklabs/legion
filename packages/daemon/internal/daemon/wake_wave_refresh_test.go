@@ -312,8 +312,7 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 	cfg := refreshWaveConfig(t)
 	bootTokenOf := func(i int) string { return fmt.Sprintf("the-turn-of-%s-%d", cfg.Project, i) }
 	stale := waveClaimsFrom(t, cfg, claim.RoleImplementer, 1, refreshWaveStale-1, func(i int, token claim.Token) supervise.Claim {
-		c := liveClaim(i, token, podUpdateContract-1)
-		c.State = supervise.StateIdle
+		c := staleClaimOwingWork(i, token)
 		switch {
 		case i <= refreshWaveTurns:
 			c.State = supervise.StateWorking
@@ -324,9 +323,7 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 		return c
 	})
 	noInstall := waveClaimsFrom(t, cfg, refreshNoInstallRole, refreshWaveStale, 1, func(i int, token claim.Token) supervise.Claim {
-		c := liveClaim(i, token, podUpdateContract-1)
-		c.State = supervise.StateIdle
-		return c
+		return staleClaimOwingWork(i, token)
 	})[0]
 	roots := waveClaimsFrom(t, cfg, claim.RoleArchitect, refreshWaveStale+1, refreshWaveRoots,
 		func(i int, _ claim.Token) supervise.Claim { return unfinishedLaunch(t, i) })
@@ -577,11 +574,7 @@ func TestNoMinuteOfAFleetsRefreshWaveHoldsMoreThanTheRateAndTheBurst(t *testing.
 	cfg := waveConfig(t)
 	paceStale := 3 * testWakeRate
 	const paceRoots = 4
-	stale := waveClaimsFrom(t, cfg, claim.RoleImplementer, 1, paceStale, func(i int, token claim.Token) supervise.Claim {
-		c := liveClaim(i, token, podUpdateContract-1)
-		c.State = supervise.StateIdle
-		return c
-	})
+	stale := waveClaimsFrom(t, cfg, claim.RoleImplementer, 1, paceStale, staleClaimOwingWork)
 	roots := waveClaimsFrom(t, cfg, claim.RoleArchitect, paceStale+1, paceRoots,
 		func(i int, _ claim.Token) supervise.Claim { return unfinishedLaunch(t, i) })
 	clock, logged := newWaveClock(), &syncBuffer{}

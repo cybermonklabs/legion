@@ -68,7 +68,7 @@ func TestAnEnlargedNoticeIsShortenedOrDeletedByItsAuthor(t *testing.T) {
 		apitest.SeedExec(t, rig.Database, "make the notice project private", `update projects set owner='alice',visibility='private' where key='TEST'`)
 		apitest.SeedExec(t, rig.Database, "give the fixture person read access", `insert into project_access (project_key,principal_kind,principal,added_by)
 		values ('TEST','person',$1,'{"kind":"user","id":"alice"}')`, apitest.MentionBob)
-		delivering := rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+rig.issue+"/comments", map[string]any{"body": mentions})
+		delivering := rig.AsPerson(t, http.MethodPost, "/api/v2/issues/"+rig.issue+"/comments", map[string]any{"body": mentions})
 		requireNoticeAnswer(t, delivering, http.StatusCreated, "")
 		deliveringID := apitest.DecodeBody[model.Comment](t, delivering).ID
 		for _, query := range []string{

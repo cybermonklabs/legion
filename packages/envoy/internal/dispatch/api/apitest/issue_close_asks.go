@@ -117,7 +117,7 @@ func RequireLiveText(t *testing.T, handler http.Handler, document string, parts 
 
 func LiveTree(t *testing.T, documents *docs.Service, document string) string {
 	t.Helper()
-	markdown, _, err := documents.TextWithToken(context.Background(), document)
+	markdown, err := documents.Text(context.Background(), document)
 	if err != nil {
 		t.Fatalf("read the live tree of %s: %v", document, err)
 	}
@@ -173,4 +173,13 @@ func ScanEventActor(t *testing.T, database *store.Store, query string, args ...a
 		t.Fatalf("decode event actor: %v", err)
 	}
 	return actor
+}
+
+func ContainsAll(have, want []string) bool {
+	for _, value := range want {
+		if !slices.Contains(have, value) {
+			return false
+		}
+	}
+	return true
 }

@@ -143,8 +143,10 @@ const captured: CapturedRead[] = [
     markdown: "## Goal\n\nMARK-SPEC",
   }),
   capturedAnswer(plansRoute, {
-    project: "INFRA",
-    issues: [{ issue: "INFRA-4000", title: "MARK-PLANS" }],
+    items: [{ issue: "INFRA-4000", title: "MARK-PLANS" }],
+    total: 1,
+    limit: 20,
+    offset: 0,
   }),
 ];
 
@@ -547,6 +549,26 @@ describe("ownerCases' program items", () => {
     };
     expect(clauseOf(scored(shared(2, edit)).clauses, "review-step").evidence).toContain(subOwned);
   });
+
+  test.each(["v1", "v2"])(
+    "a plan upload to /api/%s that Dispatch refused is named where the run has no plan write",
+    (version) => {
+      const refused = {
+        write: `/api/${version}/issues/INFRA-5690/artifacts`,
+        body: JSON.stringify({
+          name: "plan.md",
+          actor: { kind: "session", id: "ses-owner" },
+          content: planOf("implementer reviewer", "On Claude."),
+        }),
+        status: 409,
+      };
+      const run = plant(mapRuns(), { events: [{ read: plansRoute }, refused] });
+      const evidence = scored(run).clauses.map((clause) => clause.evidence);
+      expect(
+        evidence.filter((said) => said.includes("INFRA-5690's plan.md at")).length
+      ).toBeGreaterThan(0);
+    }
+  );
 
   test("a run whose replay logs hold a fault of the stand-in is a rig error naming the call, never a scored run", () => {
     const runs = mapRuns();

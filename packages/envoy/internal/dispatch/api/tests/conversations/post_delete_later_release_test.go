@@ -24,8 +24,8 @@ import (
 // (mirroredPendingPair): message attempt 1 and comment attempt 2 are this build's, and comment
 // attempt 1 and message attempt 2 the later release's, each named by the other side's intent.
 //
-// DELETE /api/v1/comments/{id} answers comment attempt 1 pending and comment attempt 2 failed with
-// the delete's cause, and DELETE /api/v1/messages/{id} message attempt 1 failed with that cause and
+// DELETE /api/v2/comments/{id} answers comment attempt 1 pending and comment attempt 2 failed with
+// the delete's cause, and DELETE /api/v2/messages/{id} message attempt 1 failed with that cause and
 // message attempt 2 pending. Each leaves its rows as it answers them, appends one delivery
 // receipt, the failed attempt's, with that cause, and leaves the later release's attempt, its
 // claim included, and the intent that names it as they were. A post the later release carried,
@@ -41,7 +41,7 @@ func TestADeleteSettlesOnlyThisBuildsPendingAttempts(t *testing.T) {
 
 	t.Run("comment", func(t *testing.T) {
 		comment := testserver.SweepRig{T: t, Database: database}.MirroredPendingPair(issue)
-		answer := deleteBesideTheLaterRelease[model.Comment](t, handler, database, "/api/v1/comments/", comment,
+		answer := deleteBesideTheLaterRelease[model.Comment](t, handler, database, "/api/v2/comments/", comment,
 			`select 'comment attempt 1', coalesce(string_agg(to_jsonb(d)::text, E'\n'), '') from comment_deliveries d
 			 where d.comment_id = any($1::uuid[]) and d.attempt = 1`,
 			`select 'its message intent', coalesce(string_agg(to_jsonb(i)::text, E'\n'), '') from delivery_intents i
@@ -86,7 +86,7 @@ func TestADeleteSettlesOnlyThisBuildsPendingAttempts(t *testing.T) {
 			insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery, dedupe_id)
 			values ('comment', $1, 'session:s2', 1, 'issue:' || $2, 's2', 'mention', 'btw', $3)
 		`, message, issue, model.CommentMentionIdempotencyKey(message, "session:s2", "btw", 1))
-		answer := deleteBesideTheLaterRelease[model.Message](t, handler, database, "/api/v1/messages/", message,
+		answer := deleteBesideTheLaterRelease[model.Message](t, handler, database, "/api/v2/messages/", message,
 			`select 'message attempt 2', coalesce(string_agg(to_jsonb(d)::text, E'\n'), '') from message_deliveries d
 			 where d.message_id = any($1::uuid[]) and d.attempt = 2`,
 			`select 'its comment intents', coalesce(string_agg(to_jsonb(i)::text, E'\n' order by i.target, i.attempt), '') from delivery_intents i
@@ -121,7 +121,7 @@ func TestADeleteSettlesOnlyThisBuildsPendingAttempts(t *testing.T) {
 
 	t.Run("carried", func(t *testing.T) {
 		rig := testserver.SweepRig{T: t, Database: database}
-		for _, route := range []string{"/api/v1/comments/", "/api/v1/messages/"} {
+		for _, route := range []string{"/api/v2/comments/", "/api/v2/messages/"} {
 			post := rig.LaterRetriedCarriedPost(issue, "10 minutes", "aside")
 			deleteBesideTheLaterRelease[json.RawMessage](t, handler, database, route, post,
 				`select 'its attempts', coalesce(string_agg(row::text, E'\n' order by row::text), '') from (

@@ -324,7 +324,7 @@ test.describe("a drag across a short row of a table in a priority's description,
         title: `Table with ${name}`,
       });
       const storedDescription = async () =>
-        (await listPriorities()).priorities?.find((row) => row.id === priority.id)?.description;
+        (await listPriorities()).find((row) => row.id === priority.id)?.description;
       const stored = await storedDescription();
 
       const context = await asUser(browser, "alice");

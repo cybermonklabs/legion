@@ -4,14 +4,16 @@ package graph_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -44,13 +46,13 @@ func TestTheStateRouteRefusesAnAskBlockAndWritesTheAsk(t *testing.T) {
 
 	for _, state := range []string{graphstore.StateProposed, graphstore.StateOvertaken, graphstore.StateLive} {
 		apitest.RequireRefusedNaming(t, state+" on the ask block by its dispatch address", apitest.WriteStateAs(t, handler, issue.Key, block, state, "alice"),
-			http.StatusConflict, api.CodeAskHoldsStateForTest, block, ask)
+			http.StatusConflict, apicode.AskHoldsState.V1Name(), block, ask)
 	}
 	apitest.RequireRefusedNaming(t, "proposed on the ask block by its store address", apitest.WriteStateAs(t, handler, issue.Key, blockNode, graphstore.StateProposed, "alice"),
-		http.StatusConflict, api.CodeAskHoldsStateForTest, ask)
+		http.StatusConflict, apicode.AskHoldsState.V1Name(), ask)
 	apitest.RequireRefusedNaming(t, "the settle of the ask block",
 		apitest.DispatchRequest(t, handler, http.MethodPost, apitest.StatePath(issue.Key, block, "settle"), nil, "alice"),
-		http.StatusConflict, api.CodeAskHoldsStateForTest, block, ask)
+		http.StatusConflict, apicode.AskHoldsState.V1Name(), block, ask)
 	if after := testserver.StoredStateOf(t, database, block); after != blockBefore {
 		t.Fatalf("the refused writes moved the block %s from %+v to %+v", block, blockBefore, after)
 	}
@@ -62,7 +64,7 @@ func TestTheStateRouteRefusesAnAskBlockAndWritesTheAsk(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("write proposed on the ask %s: status=%d body=%s", ask, response.Code, response.Body.String())
 	}
-	if written := apitest.DecodeBody[api.NodeStateWrittenForTest](t, response); written.Node.State != graphstore.StateProposed ||
+	if written := apitest.DecodeBody[issues.NodeStateWrittenForTest](t, response); written.Node.State != graphstore.StateProposed ||
 		written.Node.Kind != graphstore.KindAsk || written.Previous != askBefore.State {
 		t.Fatalf("the write of proposed on the ask answers %+v, want the ask at proposed from %s", written, askBefore.State)
 	}
@@ -81,12 +83,10 @@ func TestTheStateRouteRefusesAnAskBlockAndWritesTheAsk(t *testing.T) {
 func TestTheStateRouteRefusesACopiedAskBlockNamingItsSourceAsk(t *testing.T) {
 	t.Parallel()
 	copied := uploadAskBlockCopy(t, "Copy of a question")
-	if !testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool {
+	testwait.Eventually(t, fmt.Sprintf("the copy's block %s to hold a current copied_from to ask %s", copied.blockNode, copied.askID), func() bool {
 		ties := apitest.CurrentTies(t, copied.database, copied.blockNode, graphstore.TupleCopiedFrom)
 		return len(ties) == 1 && ties[0].ToKind == graphstore.KindAsk && ties[0].ToID == copied.askID
-	}) {
-		t.Fatalf("the copy's block %s never held a current copied_from to ask %s", copied.blockNode, copied.askID)
-	}
+	})
 	if owned := apitest.CountRows(t, copied.database, `select count(*) from asks where block_artifact_id = $1::uuid`, copied.document.ID); owned != 0 {
 		t.Fatalf("the copy opened %d asks of its own, want none", owned)
 	}
@@ -111,7 +111,7 @@ func TestTheStateRouteRefusesAnUnclaimedCopyNamingTheAskItsOpeningLineNames(t *t
 	if read.Code != http.StatusOK {
 		t.Fatalf("read the copy's question map: status=%d body=%s", read.Code, read.Body.String())
 	}
-	if questions := apitest.DecodeBody[core.ReferenceQuestionsForTest](t, read).Questions; len(questions) != 1 || questions[0].BlockID != "q1" ||
+	if questions := apitest.DecodeBody[displaymodel.ReferenceQuestions](t, read).Questions; len(questions) != 1 || questions[0].BlockID != "q1" ||
 		questions[0].Ask != copied.askID || questions[0].Reference != copied.ask {
 		t.Fatalf("the copy's question map is %+v, want q1 naming the ask its opening line names, %s at %s", questions, copied.askID, copied.ask)
 	}
@@ -154,7 +154,7 @@ func (c askBlockCopy) requireProposedRefused(t *testing.T, name string) {
 	askBefore := testserver.StoredStateOf(t, c.database, c.ask)
 
 	apitest.RequireRefusedNaming(t, name, apitest.WriteStateAs(t, c.handler, c.issue, block, graphstore.StateProposed, "alice"),
-		http.StatusConflict, api.CodeAskHoldsStateForTest, block, c.ask)
+		http.StatusConflict, apicode.AskHoldsState.V1Name(), block, c.ask)
 	if after := testserver.StoredStateOf(t, c.database, block); after != blockBefore {
 		t.Fatalf("the refused write moved the copied block %s from %+v to %+v", block, blockBefore, after)
 	}

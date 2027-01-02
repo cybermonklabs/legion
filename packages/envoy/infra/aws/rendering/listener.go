@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -150,6 +151,9 @@ type ListenerContainer struct {
 	EcsExec  bool
 }
 
+// ListenerStartPeriod allows the listener to connect and read its first copies.
+const ListenerStartPeriod = 300
+
 func ListenerContainerDefinitions(c ListenerContainer) (string, error) {
 	env, err := c.Env.Variables()
 	if err != nil {
@@ -186,7 +190,7 @@ func ListenerContainerDefinitions(c ListenerContainer) (string, error) {
 		{Key: "environment", Value: variables},
 		{Key: "secrets", Value: secrets},
 		{Key: "healthCheck", Value: healthCheck(
-			fmt.Sprintf(`curl -sf "http://$(hostname -i | cut -d' ' -f1):%d/healthz" || exit 1`, ListenerPort), 30)},
+			fmt.Sprintf(`u="http://$(hostname -i | cut -d' ' -f1):%d"; if [ -e /tmp/has-served ]; then curl -sf "$u/livez"; else h=$(curl -sf "$u/healthz") && case "$h" in *'"status":"%s"'*) ;; *) touch /tmp/has-served;; esac; fi || exit 1`, ListenerPort, listenerwire.HealthStarting), ListenerStartPeriod)},
 		{Key: "logConfiguration", Value: logConfiguration(c.LogGroup, c.Region, ListenerContainerName)},
 	}
 	listener = append(listener, EcsExecLabels(c.EcsExec)...)

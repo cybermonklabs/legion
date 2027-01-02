@@ -22,7 +22,7 @@ func (c *Client) publishMarkedExpiry(ctx context.Context, notice KeptCopyExpiry)
 	if err != nil {
 		return fmt.Errorf("encode the marked expiry of role %s's copy %d: %w", notice.Role, notice.Sequence, err)
 	}
-	header := msgIDHeader("envoy.marked-expiry.v1." + streamID + "." + KeptExpiryMsgID(notice.Role, notice.Sequence))
+	header := msgIDHeader(c.storageID("marked-expiry", "envoy.marked-expiry.v1."+streamID+"."+KeptExpiryMsgID(notice.Role, notice.Sequence)))
 	header.Set(nats.ExpectedStreamHdr, topology.MarkedExpiryStream)
 	_, err = c.publishStoredRaw(ctx, topology.MarkedExpirySubject, data, header)
 	return err

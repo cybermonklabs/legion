@@ -13,10 +13,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 // lookup answers the reads an event's destinations depend on: an ask's followers in the order they
@@ -298,13 +300,13 @@ func (l *lookups) issueArchitect(issueKey, childProject, _ string, excludedSubje
 	}
 	route := l.architects[issueKey]
 	readers := l.childFactReaders[scope]
-	if slices.Contains(excludedSubjects, contracts.LegacyAgentSubject(route.session)) {
+	if namesSession(excludedSubjects, route.session) {
 		route.session = ""
 	}
 	_, controller := l.holders[route.session]
 	if route.session == "" || controller || readers.outsideScope[route.session] {
 		for _, candidate := range route.alternates {
-			if slices.Contains(excludedSubjects, contracts.LegacyAgentSubject(candidate)) {
+			if namesSession(excludedSubjects, candidate) {
 				continue
 			}
 			if route.session == "" {
@@ -325,19 +327,25 @@ func (l *lookups) reofferArchitect(issueKey, childProject string, reoffers []arc
 	route := l.architects[issueKey]
 	readers := l.childFactReaders[childArchitectScope{issueKey, childProject}]
 	for _, candidate := range append([]string{route.session}, route.alternates...) {
-		subject := contracts.LegacyAgentSubject(candidate)
 		_, controller := l.holders[candidate]
-		if controller || !readers.reofferAllowed[candidate] || slices.Contains(handovers, subject) {
+		if controller || !readers.reofferAllowed[candidate] || namesSession(handovers, candidate) {
 			continue
 		}
 		for _, reoffer := range reoffers {
-			if reoffer.Subject == subject && reoffer.Due {
+			if namesSession([]string{reoffer.Subject}, candidate) && reoffer.Due {
 				route.session, route.routeOutsideScope = candidate, readers.routeOutsideScope
 				return route, &reoffer
 			}
 		}
 	}
 	return architectRoute{}, nil
+}
+
+func namesSession(subjects []string, session string) bool {
+	return slices.ContainsFunc(subjects, func(subject string) bool {
+		named, ok := subjectnames.AgentSession(subject)
+		return ok && named == session
+	})
 }
 
 func (l *lookups) failedMentionSessions(commentID string) ([]string, error) {
@@ -565,26 +573,32 @@ func failRecipients(ids []string, kind string, err error, failed map[string]erro
 	}
 }
 
+var askSessionAuthorsSQL = `
+		select a.id::text, coalesce(a.author->>'id', '')
+		from ` + askrows.Unchecked(askrows.ID, askrows.Author) + ` a
+		where a.id = any($1::text[]::uuid[]) and a.author->>'kind' = 'session'
+	`
+
 func loadFollowers(ctx context.Context, db store.Queryer, ids []string, found *lookups) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	rows, err := db.Query(ctx, `
-		select a.id::text, coalesce(f.session_id, ''),
-		       case when a.author->>'kind' = 'session' then coalesce(a.author->>'id', '') else '' end
-		from asks a left join ask_followers f on f.ask_id = a.id
-		where a.id = any($1::text[]::uuid[])
-		order by a.id, f.since, f.session_id
-	`, ids)
+	followers, err := asks.FollowersOfEachUnchecked(ctx, db, ids)
 	if err != nil {
 		return fmt.Errorf("load the batch's ask followers: %w", err)
 	}
-	found.askAuthors = make(map[string]string)
-	var askID, sessionID, author string
-	_, err = pgx.ForEachRow(rows, []any{&askID, &sessionID, &author}, func() error {
-		if sessionID != "" {
-			found.asks[askID] = append(found.asks[askID], sessionID)
+	for askID, sessions := range followers {
+		for _, follower := range sessions {
+			found.asks[askID] = append(found.asks[askID], follower.SessionID)
 		}
+	}
+	rows, err := db.Query(ctx, askSessionAuthorsSQL, ids)
+	if err != nil {
+		return fmt.Errorf("load the batch's ask authors: %w", err)
+	}
+	found.askAuthors = make(map[string]string)
+	var askID, author string
+	_, err = pgx.ForEachRow(rows, []any{&askID, &author}, func() error {
 		if author != "" {
 			found.askAuthors[askID] = author
 		}

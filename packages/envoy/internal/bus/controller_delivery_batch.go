@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,9 +22,11 @@ import (
 
 const maxAutomaticDeliveryBatch = 200
 
-// AutomaticDeliveryBatchItem describes one ordinary-only Dispatch copy and its publication ID.
+// AutomaticDeliveryBatchItem describes one ordinary-only Dispatch copy and its publication ID. The
+// copy is stored on Subject, or on its envelope's Topic where Subject is empty.
 type AutomaticDeliveryBatchItem struct {
 	SessionID string
+	Subject   string
 	Envelope  contracts.Envelope
 	MessageID string
 }
@@ -45,7 +48,8 @@ type automaticDeliveryEffect struct {
 	recipient *automaticDeliveryRecipient
 	marker    string
 	part      int
-	answer    chan error
+	slot      *answerSlot
+	covered   bool
 	err       error
 }
 
@@ -62,48 +66,129 @@ func (c *Client) PublishAutomaticBatchUntil(ctx context.Context, items []Automat
 	return c.WindowUntil(deadline).PublishAutomaticBatch(ctx, items)
 }
 
-// PublishAutomaticBatch reserves and stores effects on this window's pinned connection.
+// PublishAutomaticBatch reserves and stores effects on this window's pinned connection. The window's
+// deadline ends the wait for the reservation, as it ends a fast batch's first wait, and its stop
+// decides each answer not given before it, as BatchSends says: ErrWindowStopped for an effect handed
+// to NATS, wrapped in ErrUnsent for one never handed off. A recovery still running at the stop goes
+// on alone.
 func (w *window) PublishAutomaticBatch(ctx context.Context, items []AutomaticDeliveryBatchItem) BatchSends {
-	answers := make([]<-chan error, len(items))
+	slots := w.answers.batchSlots(len(items))
 	effects := make([]automaticDeliveryEffect, len(items))
-	for i := range effects {
-		effects[i].answer = make(chan error, 1)
-		answers[i] = effects[i].answer
+	sends := BatchSends{Answers: make([]<-chan error, len(items))}
+	for i, slot := range slots {
+		effects[i].slot = slot
+		sends.Answers[i] = slot.answer
 	}
 	outcomes := make(chan BatchOutcome, 1)
+	sends.Outcome = outcomes
+	batchCtx, end, started := w.answers.batch(ctx)
+	if !started {
+		outcomes <- w.answerAutomaticBatch(effects, 0, false, ErrWindowStopped)
+		return sends
+	}
 	items = slices.Clone(items)
 	go func() {
-		outcome := BatchOutcome{}
-		parts, err := w.storeAutomaticBatch(ctx, items, effects)
-		for i := range effects {
-			effect := &effects[i]
-			if effect.part != 0 && effect.part <= parts {
-				outcome.Sent++
-			}
-			if effect.answer != nil {
-				if effect.err == nil && err != nil && effect.part == 0 {
-					effect.err = stoppedAutomaticBatch(err)
-				}
-				effect.answer <- effect.err
-			}
-			if outcome.Err == nil {
-				outcome.Err = effect.err
-				if effect.err == nil {
-					outcome.Stored++
-				}
-			}
-		}
-		outcomes <- outcome
+		defer end()
+		parts, abandoned, err := w.storeAutomaticBatch(batchCtx, ctx, items, effects)
+		outcomes <- w.answerAutomaticBatch(effects, parts, abandoned, err)
 	}()
-	return BatchSends{Answers: answers, Outcome: outcomes}
+	return sends
 }
 
-func (w *window) storeAutomaticBatch(parent context.Context, items []AutomaticDeliveryBatchItem, effects []automaticDeliveryEffect) (int, error) {
+func (w *window) answerAutomaticBatch(effects []automaticDeliveryEffect, parts int, abandoned bool, err error) BatchOutcome {
+	outcome := BatchOutcome{}
+	for i := range effects {
+		effect := &effects[i]
+		handed := effect.part != 0 && effect.part <= parts
+		if handed {
+			outcome.Sent++
+		}
+		answer := ErrWindowStopped
+		if !abandoned || effect.part == 0 || effect.covered {
+			answer = effect.err
+			if answer == nil && err != nil && effect.part == 0 {
+				answer = stoppedAutomaticBatch(err)
+			}
+		}
+		w.answers.giveAutomatic(effect.slot, answer, handed)
+		if outcome.Err == nil {
+			outcome.Err = answer
+			if answer == nil {
+				outcome.Stored++
+			}
+		}
+	}
+	return outcome
+}
+
+func (b *answerBook) giveAutomatic(s *answerSlot, err error, handed bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.stopped {
+		err = ErrWindowStopped
+		if !handed {
+			err = unsentBy(err)
+		}
+	}
+	b.giveLocked(s, err)
+}
+
+func (w *window) settleUnlessStopped(settle func()) bool {
+	settled := make(chan struct{})
+	go func() {
+		defer close(settled)
+		settle()
+	}()
+	select {
+	case <-settled:
+		return true
+	case <-w.answers.halting().Done():
+	}
+	select {
+	case <-settled:
+		return true
+	default:
+		return false
+	}
+}
+
+func (w *window) untilDeadline(parent context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancelCause(parent)
+	if w.deadline == nil {
+		return ctx, func() { cancel(nil) }
+	}
+	timer := w.client.windowTime().NewTimerAt(w.deadline())
+	go func() {
+		defer timer.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-timer.C():
+			}
+			if err := w.expired(); err != nil {
+				cancel(err)
+				return
+			}
+			timer.ResetAt(w.deadline())
+		}
+	}()
+	return ctx, func() { cancel(nil) }
+}
+
+func endedBy(bounded, parent context.Context, err error) error {
+	if err == nil || bounded.Err() == nil || parent.Err() != nil {
+		return err
+	}
+	return fmt.Errorf("%w: %w", context.Cause(bounded), err)
+}
+
+func (w *window) storeAutomaticBatch(batchCtx, parent context.Context, items []AutomaticDeliveryBatchItem, effects []automaticDeliveryEffect) (int, bool, error) {
 	if len(items) == 0 {
-		return 0, nil
+		return 0, false, nil
 	}
 	if len(items) > maxAutomaticDeliveryBatch {
-		return 0, fmt.Errorf("an automatic delivery batch holds at most %d effects", maxAutomaticDeliveryBatch)
+		return 0, false, fmt.Errorf("an automatic delivery batch holds at most %d effects", maxAutomaticDeliveryBatch)
 	}
 	check := func() error {
 		if err := w.closed(); err != nil {
@@ -118,15 +203,10 @@ func (w *window) storeAutomaticBatch(parent context.Context, items []AutomaticDe
 		return w.pinLost()
 	}
 	if err := check(); err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	batchCtx, end, started := w.answers.batch(parent)
-	if !started {
-		return 0, ErrWindowStopped
-	}
-	defer end()
 	if err := w.pinToSend(); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	recipients := make(map[string]*automaticDeliveryRecipient)
 	var ordered []*automaticDeliveryRecipient
@@ -137,7 +217,7 @@ func (w *window) storeAutomaticBatch(parent context.Context, items []AutomaticDe
 			effect.err = stoppedAutomaticBatch(err)
 			continue
 		}
-		message, err := automaticBatchMessage(item)
+		message, err := w.client.automaticBatchMessage(item)
 		if err != nil {
 			invalid[item.SessionID] = err
 			effect.err = unsentBy(err)
@@ -152,17 +232,17 @@ func (w *window) storeAutomaticBatch(parent context.Context, items []AutomaticDe
 		effect.message, effect.recipient = message, recipient
 	}
 	if len(ordered) == 0 {
-		return 0, nil
+		return 0, false, nil
 	}
 	c := w.client
 	ctx, cancel := clock.WithShownTimeout(c.publishAcknowledgementClock, batchCtx, PublishBound)
 	defer cancel()
 	watch, err := c.watchForSend(ctx)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if watch.life != w.lifeEnded() {
-		return 0, ErrUnavailable
+		return 0, false, ErrUnavailable
 	}
 	watch.beforePublish = func() error {
 		if watch.lostRequest() {
@@ -173,18 +253,25 @@ func (w *window) storeAutomaticBatch(parent context.Context, items []AutomaticDe
 	ctx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
 	limit, _ := c.payloadLimitOf(watch.conn)
-	if err := c.prepareAutomaticBatch(ctx, watch, ordered, limit); err != nil {
-		return 0, err
+	first, endFirst := w.untilDeadline(ctx)
+	if err := c.prepareAutomaticBatch(first, watch, ordered, limit); err != nil {
+		err = endedBy(first, ctx, err)
+		endFirst()
+		return 0, false, err
 	}
-	mayHaveBound, err := c.reserveAutomaticBatch(ctx, watch, ordered)
+	mayHaveBound, err := c.reserveAutomaticBatch(first, watch, ordered)
+	err = endedBy(first, ctx, err)
+	endFirst()
 	if err != nil {
-		c.settleUnansweredAutomaticReserve(parent, ordered, mayHaveBound)
+		if !w.settleUnlessStopped(func() { c.settleUnansweredAutomaticReserve(parent, ordered, mayHaveBound) }) {
+			return 0, false, ErrWindowStopped
+		}
 		for i := range effects {
 			if recipient := effects[i].recipient; recipient != nil {
 				effects[i].err = unsentBy(errors.Join(ErrAutomaticDeliveryNotStarted, err, recipient.resolveErr))
 			}
 		}
-		return 0, nil
+		return 0, false, nil
 	}
 
 	messages := make([]*nats.Msg, 0, len(ordered)+2*len(effects))
@@ -203,8 +290,7 @@ func (w *window) storeAutomaticBatch(parent context.Context, items []AutomaticDe
 		}
 		if recipient.admission != nil {
 			effect.err = recipient.admission
-			effect.answer <- effect.err
-			effect.answer = nil
+			w.answers.giveAutomatic(effect.slot, effect.err, false)
 			continue
 		}
 		effect.message.Header.Set(ControllerDeliveryEpochHeader, strconv.FormatUint(recipient.epoch, 10))
@@ -213,17 +299,36 @@ func (w *window) storeAutomaticBatch(parent context.Context, items []AutomaticDe
 		messages = append(messages, marker, effect.message)
 		effect.part = len(messages)
 	}
+	laterCopies := make([]bool, len(messages))
+	for i := range effects {
+		if part := effects[i].part; part != 0 {
+			laterCopies[part-1] = items[i].Envelope.KeptAt != nil
+		}
+	}
 	var published deliveryPartsResult
 	if len(messages) != 0 {
-		published, err = c.publishDeliveryParts(ctx, watch, messages, limit)
+		published, err = c.publishDeliveryParts(ctx, watch, messages, laterCopies, limit)
 	}
-	c.settleAutomaticBatch(parent, ordered, effects, messages, published.commitAttempted, err)
-	return published.handed, nil
+	if err == nil {
+		var stored []*answerSlot
+		for i := range effects {
+			if effects[i].part != 0 {
+				effects[i].covered = true
+				stored = append(stored, effects[i].slot)
+			}
+		}
+		w.answers.cover(stored)
+	}
+	commitAttempted, sendErr := published.commitAttempted, err
+	if !w.settleUnlessStopped(func() { c.settleAutomaticBatch(parent, ordered, effects, messages, commitAttempted, sendErr) }) {
+		return published.handed, true, ErrWindowStopped
+	}
+	return published.handed, false, nil
 }
 
-func automaticBatchMessage(item AutomaticDeliveryBatchItem) (*nats.Msg, error) {
+func (c *Client) automaticBatchMessage(item AutomaticDeliveryBatchItem) (*nats.Msg, error) {
 	envelope := item.Envelope
-	subject := envelope.Topic
+	subject := cmp.Or(item.Subject, envelope.Topic)
 	if !RequiresControllerDeliveryClass(subject, envelope) || (envelope.ControllerDelivery != ControllerDeliveryRoutine && envelope.ControllerDelivery != ControllerDeliverySearch) {
 		return nil, ControllerDeliveryClassError(subject, envelope)
 	}
@@ -244,7 +349,11 @@ func automaticBatchMessage(item AutomaticDeliveryBatchItem) (*nats.Msg, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &nats.Msg{Subject: subject, Data: data, Header: msgIDHeader(id)}, nil
+	header, err := c.envelopeHeader(subject, envelope, id, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &nats.Msg{Subject: subject, Data: data, Header: header}, nil
 }
 
 func automaticBatchRecipientMatches(subject, session string) bool {
@@ -281,7 +390,7 @@ func (c *Client) prepareAutomaticBatch(ctx context.Context, watch connWatch, rec
 	for i, recipient := range recipients {
 		parts[i] = deliveryPermitMessage(recipient.permit, DeliveryPermitPending)
 	}
-	published, err := c.publishDeliveryParts(ctx, watch, parts, limit)
+	published, err := c.publishDeliveryParts(ctx, watch, parts, nil, limit)
 	if err != nil {
 		return err
 	}
@@ -332,7 +441,7 @@ func (c *Client) reserveAutomaticBatch(ctx context.Context, watch connWatch, rec
 	return mayHaveBound, nil
 }
 
-func (c *Client) publishDeliveryParts(ctx context.Context, watch connWatch, messages []*nats.Msg, limit int64) (deliveryPartsResult, error) {
+func (c *Client) publishDeliveryParts(ctx context.Context, watch connWatch, messages []*nats.Msg, laterCopies []bool, limit int64) (deliveryPartsResult, error) {
 	var published deliveryPartsResult
 	id := uuid.NewString()
 	count := len(messages)
@@ -350,7 +459,7 @@ func (c *Client) publishDeliveryParts(ctx context.Context, watch connWatch, mess
 		if err := c.lineFits(message, reply); err != nil {
 			return published, err
 		}
-		if err := payloadTooLarge(int64(MessageBytes(message)), limit); err != nil {
+		if err := windowSendTooLarge(message, i < len(laterCopies) && laterCopies[i], limit); err != nil {
 			return published, err
 		}
 	}

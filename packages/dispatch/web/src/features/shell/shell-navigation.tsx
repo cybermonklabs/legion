@@ -1,18 +1,16 @@
 import { IconButton, type IconButtonProps } from "@legion/design/ui";
-import { createContext, type ReactNode, useContext, useLayoutEffect } from "react";
+import { createContext, type ReactNode, useContext } from "react";
 
 export interface ShellNavigation {
   readonly open: boolean;
   readonly onOpen: () => void;
-  readonly hold: () => () => void;
+  readonly hold: (button: HTMLButtonElement) => () => void;
 }
 
 export const ShellNavigationContext = createContext<ShellNavigation | undefined>(undefined);
 
 export function ShellNavigationButton({ variant }: Pick<IconButtonProps, "variant">): ReactNode {
   const navigation = useContext(ShellNavigationContext);
-  const hold = navigation?.hold;
-  useLayoutEffect(() => hold?.(), [hold]);
   if (navigation === undefined) return null;
   return (
     <IconButton
@@ -20,7 +18,11 @@ export function ShellNavigationButton({ variant }: Pick<IconButtonProps, "varian
       aria-haspopup="dialog"
       icon="menu"
       label="Open navigation"
-      onClick={navigation.onOpen}
+      onClick={({ currentTarget }) => {
+        currentTarget.focus({ preventScroll: true });
+        navigation.onOpen();
+      }}
+      ref={navigation.hold}
       variant={variant}
     />
   );

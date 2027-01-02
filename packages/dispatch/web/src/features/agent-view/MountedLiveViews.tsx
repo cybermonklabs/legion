@@ -24,7 +24,12 @@ import {
 } from "react";
 
 import { ARM_ON_PRESS } from "../../components/focus-place";
-import { focusVisibleRing, workspaceDropTarget } from "../../theme/shell-classes";
+import { refusedFor } from "../../components/held-press";
+import {
+  focusVisibleRing,
+  pressClearanceAcross,
+  workspaceDropTarget,
+} from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
@@ -77,18 +82,17 @@ function PaneControls({
   const next = workspace.nextAgent;
   const unavailable = workspace.besideUnavailable(next);
   return (
-    <div className="ml-auto flex shrink-0 items-center gap-1">
+    <div className={`ml-auto flex shrink-0 items-center gap-1 ${pressClearanceAcross}`}>
       {workspace.right === null ? (
         <Button
           aria-label="Open next agent to the side"
+          icon="square-plus"
           onClick={() => {
             if (next !== undefined) workspace.openAt(next, other);
           }}
-          refused={unavailable}
+          {...refusedFor(unavailable)}
           variant="secondary-compact"
-        >
-          ⊞
-        </Button>
+        />
       ) : (
         <Button
           aria-label={`Move to ${PANE_LABELS[other].toLowerCase()}`}
@@ -432,7 +436,7 @@ export function MountedLiveViews({
           <div
             className={
               shown
-                ? "-mx-1 grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] overflow-clip px-1"
+                ? "-mx-1 -mb-2 grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] overflow-clip px-1 pb-2"
                 : "contents"
             }
             style={

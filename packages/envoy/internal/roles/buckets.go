@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -51,8 +50,6 @@ func NewBuckets(reads KeyReads, windows Windows) *Buckets {
 	return &Buckets{Windows: windows, reads: reads}
 }
 
-var openBucketHook atomic.Pointer[func()]
-
 func (b *Buckets) bucket(ctx context.Context, name string) (keyReader, error) {
 	cached := &b.roles
 	if name == bus.SessionBucket {
@@ -64,9 +61,7 @@ func (b *Buckets) bucket(ctx context.Context, name string) (keyReader, error) {
 	if reader != nil && reader.Current() {
 		return reader, nil
 	}
-	if hook := openBucketHook.Load(); hook != nil {
-		(*hook)()
-	}
+	beforeOpenBucket()
 	opened, err := b.reads.OpenKeyReader(ctx, name)
 	if err != nil {
 		return nil, err

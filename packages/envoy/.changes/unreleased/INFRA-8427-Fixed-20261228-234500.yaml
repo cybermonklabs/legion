@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A reply, or the definition of a term, whose `ask_id` spells the id in an unusual way is stored under
+  the usual spelling. With capitals, the session that replied did not follow the ask in the graph, and
+  the definition did not find the ask's first wording. Written `urn:uuid:<id>`, a reply answered 500.
+time: 2026-12-28T23:45:00Z
+custom:
+  Issue: INFRA-8427

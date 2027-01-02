@@ -89,18 +89,24 @@ func (r *Registry) releaseRoleClaim(ctx context.Context, sessionID, role string,
 
 const roleClaimReleaseAttempts = 3
 
-func (r *Registry) releaseReadRoleClaim(ctx context.Context, sessionID, role string, read RoleClaim, release RoleReleaseAuthority, stated roleEpochStatement) (bool, error) {
-	outcome, stood, err := r.writeRoleClaim(ctx, read, roleClaimWrite{
+func (r *Registry) deleteRoleClaim(ctx context.Context, role string, read RoleClaim, stated roleEpochStatement, deletes func(claim RoleClaim) bool) (roleClaimWriteOutcome, RoleClaim, error) {
+	return r.writeRoleClaim(ctx, read, roleClaimWrite{
 		role:     role,
 		attempts: roleClaimReleaseAttempts,
 		stated:   stated,
-		writes:   func(claim RoleClaim) bool { return release.frees(claim, sessionID) && claim.sameGrant(read) },
+		writes:   deletes,
 		prepare: func(ctx context.Context, claim RoleClaim) (func() (uint64, error), error) {
 			return func() (uint64, error) {
-				return 0, r.deleteRoleClaim(ctx, r.roles(), role, claim)
+				return 0, r.deleteRoleClaimKey(ctx, r.roles(), role, claim)
 			}, nil
 		},
 		landed: func(claim RoleClaim, _, epoch uint64) { r.forgetRoleHolder(role, claim.Revision, epoch) },
+	})
+}
+
+func (r *Registry) releaseReadRoleClaim(ctx context.Context, sessionID, role string, read RoleClaim, release RoleReleaseAuthority, stated roleEpochStatement) (bool, error) {
+	outcome, stood, err := r.deleteRoleClaim(ctx, role, read, stated, func(claim RoleClaim) bool {
+		return release.frees(claim, sessionID) && claim.sameGrant(read)
 	})
 	switch {
 	case err != nil:
@@ -160,7 +166,7 @@ func (r *Registry) releaseReadExpiredRoleClaim(ctx context.Context, role string,
 	epoch := r.roleViewEpoch()
 	roles := r.roles()
 	_, _, err := bus.BoundedOn(ctx, roles, func() (struct{}, error) {
-		return struct{}{}, r.deleteRoleClaim(ctx, roles, role, claim)
+		return struct{}{}, r.deleteRoleClaimKey(ctx, roles, role, claim)
 	})
 	switch {
 	case err == nil:

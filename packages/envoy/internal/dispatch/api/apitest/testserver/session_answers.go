@@ -13,15 +13,17 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 type AnswersFixture struct {
@@ -31,7 +33,7 @@ type AnswersFixture struct {
 	Served    *api.ServerForTest
 	Issue     string
 	title     string
-	admission *bus.Client
+	admission *envoybustest.Client
 }
 
 func NewAnswersFixture(t *testing.T) *AnswersFixture {
@@ -50,10 +52,12 @@ func NewAnswersFixtureWith(t *testing.T, c clock.Clock, publisher outbox.Publish
 }
 
 // NewAnswersFixtureStoringUpTo is NewAnswersFixtureThrough whose controller delivery admission
-// stores no automatic copy past maxPayload bytes (ControllerDeliveryAdmissionUpTo).
+// stores no first copy of Dispatch's on a session's subject past maxPayload bytes: such a copy leaves
+// native.OriginHeaderRoomBytes free under the server's max_payload for a later copy's headers, so the
+// admission's server (ControllerDeliveryAdmissionUpTo) takes maxPayload and that room.
 func NewAnswersFixtureStoringUpTo(t *testing.T, publisher outbox.Publisher, maxPayload int) *AnswersFixture {
 	t.Helper()
-	return newAnswersFixture(t, TestServerOptions{OutboxPublisher: publisher, AdmissionMaxPayload: maxPayload})
+	return newAnswersFixture(t, TestServerOptions{OutboxPublisher: publisher, AdmissionMaxPayload: maxPayload + native.OriginHeaderRoomBytes})
 }
 
 func newAnswersFixture(t *testing.T, options TestServerOptions, intercepts ...func(http.ResponseWriter, *http.Request) bool) *AnswersFixture {
@@ -306,7 +310,7 @@ func (f *AnswersFixture) ListInBoth(t *testing.T, session string) displaymodel.S
 	if response.Code != http.StatusOK {
 		t.Fatalf("list %s answers on /api/v2: status=%d body=%s", session, response.Code, response.Body.String())
 	}
-	paged := apitest.DecodeBody[api.SessionAnswersV2ForTest](t, response)
+	paged := apitest.DecodeBody[conversations.SessionAnswersV2ForTest](t, response)
 	v1Items, err := json.Marshal(listed.Items)
 	if err != nil {
 		t.Fatalf("encode %s's /api/v1 items: %v", session, err)

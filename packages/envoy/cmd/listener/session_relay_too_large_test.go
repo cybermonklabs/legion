@@ -116,6 +116,13 @@ func TestRelayStoredNearLimitEnvelopeDoesNotBlockFollowingFrame(t *testing.T) {
 		standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 		rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 		window.require(t, rig.consumers, sessionID)
+		opened, openedSeq := rig.storeEvent(t, agent)
+		answered := standIn.receive(t, 1)
+		requireFrames(t, answered, opened)
+		for _, reply := range answerDone(answered[0]) {
+			standIn.reply(answered[0], reply)
+		}
+		awaitAcked(t, rig.consumers, sessionID, openedSeq)
 		grantRoleClaim(t, rig.mux, sessionID, nearLimitFeedRole, "", false)
 		feed := storeNearLimitFeed(t, rig, agent, limit)
 		item, stored, textBytes := feed.item, feed.stored, feed.textBytes
@@ -310,8 +317,7 @@ func TestRelayStoredNearLimitEnvelopeDoesNotBlockFollowingFrame(t *testing.T) {
 		window.require(t, rig.consumers, sessionID)
 		marker, _ := rig.storeEvent(t, agent)
 		requireFrames(t, standIn.receive(t, 1), marker)
-		expireReceiptWait(t, fake)
-		fake.AwaitArmedAt(t, "the silent session's pause backoff", fake.Now().Add(relayPauseFirst))
+		expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
 		requireOnePause(t, rig, sessionID)
 	})
 
@@ -323,8 +329,7 @@ func TestRelayStoredNearLimitEnvelopeDoesNotBlockFollowingFrame(t *testing.T) {
 		window.require(t, rig.consumers, sessionID)
 		large, largeSeq := storeSized(t, rig, agent, limit-64)
 		requireFrames(t, standIn.receive(t, 1), noticeEventOf(t, rig, largeSeq))
-		expireReceiptWait(t, fake)
-		fake.AwaitArmedAt(t, "the unanswered notice's pause backoff", fake.Now().Add(relayPauseFirst))
+		expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
 		requireOnePause(t, rig, sessionID)
 		info, err := rig.consumers.Info(testwait.Context(t), sessionID)
 		if err != nil {

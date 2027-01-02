@@ -134,7 +134,7 @@ func TestABurstOfDefinesWaitsOnlyUntilTheFirstCallsSettle(t *testing.T) {
 	id := rig.Ask(apitest.RewriteQuestion + " The store holds it.")
 	requests := make([]*http.Request, burstSize)
 	for i := range requests {
-		requests[i] = apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/definitions", map[string]any{"ask_id": id, "words": []string{"store"}}, "alice")
+		requests[i] = apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/definitions", map[string]any{"ask_id": id, "words": []string{"store"}}, "alice")
 	}
 
 	start := fake.Now()

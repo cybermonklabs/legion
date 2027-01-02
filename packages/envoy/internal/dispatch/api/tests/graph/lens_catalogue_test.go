@@ -12,9 +12,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
@@ -59,7 +60,7 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 			continue
 		}
 		found = true
-		want := api.LensKindSourceReadForTest{ID: source, Ref: "dispatch://constraint/" + source, Standard: added.Source, Reference: added.Reference}
+		want := core.LensKindSourceReadForTest{ID: source, Ref: "dispatch://constraint/" + source, Standard: added.Source, Reference: added.Reference}
 		if kind.Words != added.Words || len(kind.Sources) != 1 || !reflect.DeepEqual(kind.Sources[0], want) {
 			t.Errorf("the added kind reads %+v, want its words %q and its one source %+v", kind, added.Words, want)
 		}
@@ -133,8 +134,8 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 	}
 	if refused.Code != http.StatusBadRequest {
 		t.Errorf("a lens of the kind %s answers status=%d body=%s, want 400 INVALID_POINTER", unknown, refused.Code, refused.Body.String())
-	} else if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, refused); refusal.Code != api.CodeInvalidPointerForTest || !strings.Contains(refusal.Error, unknown) {
-		t.Errorf("a lens of the kind %s is refused %+v, want %s naming the kind", unknown, refusal, api.CodeInvalidPointerForTest)
+	} else if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, refused); refusal.Code != apicode.InvalidPointer.V1Name() || !strings.Contains(refusal.Error, unknown) {
+		t.Errorf("a lens of the kind %s is refused %+v, want %s naming the kind", unknown, refusal, apicode.InvalidPointer.V1Name())
 	}
 
 	if versionAfter := storeSchemaVersion(t, ctx, database); versionAfter != versionBefore {

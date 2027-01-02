@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 
@@ -31,6 +34,7 @@ func IssueListRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		PriorityInvalidRefusal, LabelsInvalidRefusal, ActingSessionMismatchRefusal,
 		apicode.Refusal{Condition: apicode.AdvancesFilterInvalid, Code: apicode.InvalidAdvances},
 		apicode.Refusal{Condition: apicode.ClosedWindowInverted, Code: apicode.InvalidClosedWindow},
+		apicode.Refusal{Condition: apicode.IssueListTextTooLong, Code: apicode.InvalidQuery},
 	), continuationRefusals, more)...)
 }
 
@@ -141,6 +145,8 @@ const IssueListContinuationText = " continuation=true on a first page keeps the 
 	"changed_after is 400 INVALID_QUERY. A continued list keeps the order its first page's sort names; a later " +
 	"page that sends another sort is 400 PAGE_TOKEN_FILTERS."
 
+var ParentStatusConflictRefusal = apicode.Refusal{Condition: apicode.ParentStatusRuleBroken, Code: apicode.ParentStatusConflict}
+
 var (
 	V2IssueList  = ListBoundsForAPI{Default: contracts.DefaultIssuePageLimit, Max: contracts.MaxIssuePageLimit}
 	V2IssueTimes = []string{"updated_at", "closed_at"}
@@ -203,7 +209,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		refKeys, ref = slices.DeleteFunc(named, func(key string) bool { return !ViewerReads(viewer, LegionProjectOf(key)) }), nil
+		refKeys, ref = slices.DeleteFunc(named, func(key string) bool { return !viewer.Reads(LegionProjectOf(key)) }), nil
 	} else if ref != nil {
 		if err := validateIssueRef(*ref); err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -237,7 +243,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		WriteError(w, r, apicode.InvalidQuery, "changed_after tracks issue events; step writes do not move it, so include=steps cannot be polled with changed_after; read GET /api/v2/issues/{key}/steps")
 		return
 	}
-	WarnOfALoneCR(r, "label", filters.Label...)
+	apiform.WarnLoneCR(r.Context(), "label", filters.Label...)
 	labels, err := NormalizeLabels(filters.Label, LabelFilterLimit)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -448,10 +454,14 @@ func PlanHeld(sent PlanRecordInput, stored workflowstore.Plan) PlanRecordInput {
 		held.Version = &document.Version
 	}
 	if sent.Tasks != nil {
-		held.Tasks = make([]planTaskInput, len(stored.Tasks))
+		held.Tasks = make([]report.PlanTaskInput, len(stored.Tasks))
 		for index, task := range stored.Tasks {
 			held.Tasks[index] = planTaskInputOf(task)
 		}
 	}
 	return held
 }
+
+var (
+	GraphMovedRefusal = apicode.Refusal{Condition: apicode.DependencyGraphMoved, Code: apicode.WriteConflict}
+)

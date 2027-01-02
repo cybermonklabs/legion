@@ -109,37 +109,36 @@ type ExchangeClaim struct {
 	Pane               bool
 }
 
-func (s *Store) SessionHolder(ctx context.Context, session string) (string, error) {
-	var principal string
-	err := s.db(ctx).QueryRow(ctx, `select principal from oauth_session_bindings where session = $1`, session).Scan(&principal)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("read the holder of the session name: %w", err)
-	}
-	return principal, nil
-}
-
-// LiveSessionHolding is a session name's live binding as LiveSessionHolder reads it: Holder the
-// principal it names, Pane whether that principal last claimed it through a pane's trade, and
-// Registrar and Person the machine and person the name's pane registration records
-// (pane_session_registrars), "" for none.
-type LiveSessionHolding struct {
+// SessionHolding is a session name's binding: Holder the principal it names, Pane whether that
+// principal last claimed it through a pane's trade, and Registrar and Person the machine and person
+// the name's pane registration records (pane_session_registrars), "" for none. A name nobody holds
+// has the zero SessionHolding.
+type SessionHolding struct {
 	Holder, Registrar, Person string
 	Pane                      bool
 }
 
-func (s *Store) LiveSessionHolder(ctx context.Context, session string) (LiveSessionHolding, error) {
-	var held LiveSessionHolding
+// SessionHolder reads session's binding, a lapsed one too: a trade with the holder's enrolled key
+// extends that one for its holder (ExchangeClaim.Key).
+func (s *Store) SessionHolder(ctx context.Context, session string) (SessionHolding, error) {
+	return s.sessionHolding(ctx, session, true)
+}
+
+// LiveSessionHolder reads session's binding while it is live.
+func (s *Store) LiveSessionHolder(ctx context.Context, session string) (SessionHolding, error) {
+	return s.sessionHolding(ctx, session, false)
+}
+
+func (s *Store) sessionHolding(ctx context.Context, session string, lapsed bool) (SessionHolding, error) {
+	var held SessionHolding
 	err := s.db(ctx).QueryRow(ctx, `select binding.principal, binding.pane, coalesce(registrar.machine, ''), coalesce(registrar.person, '')
 		from oauth_session_bindings binding left join pane_session_registrars registrar on registrar.session_name = binding.session
-		where binding.session = $1 and binding.expires_at > now()`, session).Scan(&held.Holder, &held.Pane, &held.Registrar, &held.Person)
+		where binding.session = $1 and ($2 or binding.expires_at > now())`, session, lapsed).Scan(&held.Holder, &held.Pane, &held.Registrar, &held.Person)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return LiveSessionHolding{}, nil
+		return SessionHolding{}, nil
 	}
 	if err != nil {
-		return LiveSessionHolding{}, fmt.Errorf("read the live holder of the session name: %w", err)
+		return SessionHolding{}, fmt.Errorf("read the holder of the session name: %w", err)
 	}
 	return held, nil
 }

@@ -1,0 +1,13 @@
+--- a/packages/envoy/cmd/listener/session_relay.go
++++ b/packages/envoy/cmd/listener/session_relay.go
+@@ -3670,9 +3670,7 @@
+ }
+ 
+ func decodeStoredEnvelope(data []byte, item *contracts.Envelope) error {
+-	decoded, err := roleframe.DecodeEnvelope(data)
+-	*item = decoded
+-	if err != nil {
++	if err := json.Unmarshal(data, item); err != nil {
+ 		return err
+ 	}
+ 	if err := contracts.ValidateWire(data); err != nil {

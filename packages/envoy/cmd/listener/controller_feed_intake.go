@@ -150,7 +150,7 @@ func acceptControllerFeedIntake(ctx context.Context, client *bus.Client, verifie
 	stored, _, err := bus.BoundedOnConnection(ctx, client, func() (*nats.RawStreamMsg, error) {
 		return client.JS().GetMsg(bus.Stream, intake.Sequence, nats.Context(ctx))
 	})
-	if err != nil || stored.Sequence != intake.Sequence || stored.Subject != contracts.LegacyAgentSubject(intake.Recipient) {
+	if err != nil || stored.Sequence != intake.Sequence || !sessionCopySubject(stored.Subject, intake.Recipient) {
 		return false
 	}
 	feed, ok := witnessedControllerFeed(stored.Data, digest)

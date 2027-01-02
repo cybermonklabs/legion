@@ -273,7 +273,7 @@ func checkDeployedDispatchRoleMessages(t *testing.T) {
 func checkDeployedDispatchTargetedMessages(t *testing.T) {
 	ctx := testwait.Context(t)
 	const recipient, role = "ses_dispatch_compatibility", "legion-test-controller"
-	rig := newRoleRouteRig(t)
+	rig := newIssuedDispatchRig(t)
 	rig.register(t, recipient, "Dispatch compatibility recipient")
 	reader := rig.warm.client
 	subject := contracts.LegacyAgentSubject(recipient)
@@ -380,8 +380,9 @@ func checkDeployedDispatchTargetedMessages(t *testing.T) {
 
 func requireDispatchClassRetry(t *testing.T, what string, answer *httptest.ResponseRecorder) {
 	t.Helper()
-	requireRefusalNaming(t, what, answer.Code, answer.Body.String(),
+	refusal := requireRefusalNaming(t, what, answer.Code, answer.Body.String(),
 		http.StatusServiceUnavailable, "controller_delivery")
+	require.Equal(t, listenerwire.CodeControllerDeliveryClassRequired, refusal.Code, answer.Body.String())
 	require.Equal(t, "1", answer.Header().Get("Retry-After"))
 	require.True(t, listenerwire.Outage(answer.Code))
 }
@@ -413,7 +414,7 @@ func TestTheNewWorkerRelaysDeliveryIntentsFromDispatch593(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
-			rig := newRoleRouteRig(t)
+			rig := newIssuedDispatchRig(t)
 			holder := rig.register(t, recipient, "Recipient of the queued message")
 			reader := rig.warm.client
 			js, err := jetstream.New(reader.Conn)
@@ -473,7 +474,7 @@ func TestTheNewWorkerRelaysDeliveryIntentsFromDispatch593(t *testing.T) {
 				select d.session_id, d.state, d.error, i.attempt_count, i.last_error, d.claimed_at is not null
 				from message_deliveries d join delivery_intents i on i.post_id = d.message_id and i.attempt = d.attempt
 				where d.message_id = $1 and d.attempt = $2
-			`, tried, messageID, attempt)
+			`, settled, messageID, attempt)
 			answers := rig.sends.answered()
 			require.NotEmpty(t, answers, "worker attempt: %s", try)
 			require.Equal(t, row.status, answers[0].status, answers[0].body)
@@ -584,7 +585,7 @@ func TestDispatchWriterFloorDistinguishesTheAuthenticatedLegacyAccount(t *testin
 	t.Parallel()
 	ctx := testwait.Context(t)
 	const recipient = "ses_dispatch_writer_floor"
-	rig := newRoleRouteRig(t)
+	rig := newIssuedDispatchRig(t)
 	rig.register(t, recipient, "Dispatch writer floor recipient")
 	subject := contracts.LegacyAgentSubject(recipient)
 	current, legacy := rigDispatchPrincipal, listenerListedSubject

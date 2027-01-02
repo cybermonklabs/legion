@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
@@ -29,10 +30,11 @@ import (
 
 const (
 	feedRole   = "legion-tt-controller"
-	feedTopic  = "notifications.role.legion-tt-controller"
 	feedHolder = "ses_feed_controller"
 	feedText   = "Created TT-1: Test issue\nTT-1 now serves board"
 )
+
+var feedTopic = subjectnamestest.RoleTopic(feedRole)
 
 func appendFeedCopy(t *testing.T, rig *roleRig, actor model.Actor) model.Event {
 	t.Helper()
@@ -214,7 +216,7 @@ func TestAControllerFeedRecordsTheRoleServicesExactPlacement(t *testing.T) {
 			t.Fatalf("outstanding feed custody holder = %q, want %q", due.holder, holder)
 		}
 		if holder != "" {
-			retained, err := retainedControllerFeed(ctx, rig.client, bus.ControllerFeedReceiptIDs(item), due.holder, due.at)
+			retained, err := retainedControllerFeed(ctx, rig.client, bus.ControllerFeedReceiptIDs(item), event.Project, due.holder, due.at)
 			if err != nil || !retained {
 				t.Fatalf("find the exact stored frame from %s on %q: found %t, error %v", due.at, due.holder, retained, err)
 			}
@@ -882,7 +884,7 @@ func TestAVacantControllerFeedBacklogDoesNotBlockItsProjectEvents(t *testing.T) 
 		t.Fatalf("hold back the first window of controller feeds: %v", err)
 	}
 	writes = append(writes, model.Event{
-		ProjectKey: new("TT"), Type: "project.updated", Actor: actor, Payload: map[string]any{"name": "Renamed"},
+		ProjectKey: new("TT"), Type: "project.updated", Actor: actor, Payload: model.ProjectUpdatedEventPayload{Project: model.Project{Name: "Renamed"}},
 	})
 	appended := appendEvents(t, rig.database, rig.broker, writes...)
 	control := appended[len(appended)-1]

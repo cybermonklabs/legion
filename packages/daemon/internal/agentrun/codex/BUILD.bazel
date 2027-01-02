@@ -1,0 +1,41 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "codex",
+    srcs = [
+        "codex.go",
+        "conversation.go",
+        "jobs.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/agentrun/codex",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/agentrun",
+        "//packages/daemon/internal/agentrun/journal",
+        "//packages/daemon/internal/agentrun/rows",
+        "//packages/daemon/internal/rolefile",
+        "//packages/envoy/acpclient",
+        "//packages/envoy/launcherwire",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+        "@org_golang_x_sys//unix",
+    ],
+)
+
+go_test(
+    name = "codex_test",
+    size = "small",
+    srcs = [
+        "codex_test.go",
+        "jobs_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    deps = [
+        ":codex",
+        "//packages/daemon/internal/agentrun",
+        "//packages/daemon/internal/agentrun/agentruntest",
+        "//packages/daemon/internal/agentrun/journal",
+        "//packages/envoy/acpclient",
+        "//packages/envoy/launcherwire",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+    ],
+)

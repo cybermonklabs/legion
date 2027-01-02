@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestAReservedNotificationCommitNeedsItsStoredPermit(t *testing.T) {
@@ -108,6 +110,62 @@ func TestAReservedNotificationCommitNeedsItsStoredPermit(t *testing.T) {
 				t.Fatalf("stale operation returned %+v, %v, want a definite permit refusal", answer.ack, answer.err)
 			}
 		})
+	}
+}
+
+func TestADeliveryPermitCommitsOnTheNoticeLaneAndRefusesASubjectNoStreamTakes(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	_, uri := testnats.Start(t)
+	js, err := jetstream.New(testnats.Connect(t, uri))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := js.CreateStream(ctx, jetstream.StreamConfig{
+		Name: Stream, Subjects: append(StreamCarriedSubjects(), native.NoticePrefix+">"), Storage: jetstream.FileStorage,
+		Retention: jetstream.LimitsPolicy, AllowAtomicPublish: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lane, err := native.NoticeSubject(contracts.NoProject, "ses_permit_notice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const outside = "outside.every.stream.ses_permit_notice"
+	if StreamCaptures(lane) || !streamCanCapture(lane) || streamCanCapture(outside) {
+		t.Fatalf("UNKNOWN: the rows need %s on a lane only StreamCapturableSubjects names, and %s on no subject", lane, outside)
+	}
+	client := serverClient(t, uri)
+	for _, row := range []struct {
+		name, subject string
+		commits       bool
+	}{
+		{name: "notice-lane", subject: lane, commits: true},
+		{name: "outside", subject: outside},
+	} {
+		permit, err := client.PrepareDeliveryPermit(ctx, row.name)
+		if err != nil || permit.Sequence == 0 {
+			t.Fatalf("%s: store the permit: %+v, %v", row.name, permit, err)
+		}
+		ack, err := client.CommitDeliveryPermit(ctx, permit, nats.Msg{Subject: row.subject, Data: []byte("the notice")})
+		verdict, readErr := stream.GetLastMsgForSubject(ctx, ControllerDeliveryPermits+permit.ID)
+		if readErr != nil {
+			t.Fatalf("%s: read the permit: %v", row.name, readErr)
+		}
+		if !row.commits {
+			if err == nil || !strings.Contains(err.Error(), "invalid reserved notification subject") || ack.Sequence != 0 || string(verdict.Data) != "pending" {
+				t.Fatalf("%s: commit on %s answered %+v, %v and left the permit %q; want a refusal before any write", row.name, row.subject, ack, err, verdict.Data)
+			}
+			continue
+		}
+		if err != nil || ack.Sequence == 0 || string(verdict.Data) != string(DeliveryPermitCommitted) {
+			t.Fatalf("%s: commit on %s answered %+v, %v and left the permit %q; want the effect and the committed verdict", row.name, row.subject, ack, err, verdict.Data)
+		}
+		stored, err := stream.GetMsg(ctx, ack.Sequence)
+		if err != nil || stored.Subject != row.subject || string(stored.Data) != "the notice" {
+			t.Fatalf("%s: the acknowledged sequence %d holds %+v, %v; want the notice on %s", row.name, ack.Sequence, stored, err, row.subject)
+		}
 	}
 }
 

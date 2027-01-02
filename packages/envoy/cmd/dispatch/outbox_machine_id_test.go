@@ -14,8 +14,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -23,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const fastBatchReplySuffix = ".$FI"
@@ -55,17 +56,18 @@ func repliesOf(t *testing.T, admin *natsgo.Conn, sends *natsgo.Subscription, wri
 	return replies
 }
 
-func requireNoBatchUnderASharedInbox(t *testing.T, path *bus.ReplyPath) {
+func requireNoBatchUnderASharedInbox(t *testing.T, path *envoybustest.ReplyPath) {
 	t.Helper()
-	items := make([]contracts.Envelope, 3)
+	items := make([]envoybustest.BatchItem, 3)
 	for i := range items {
 		id := fmt.Sprintf("shared-inbox-%d", i)
-		items[i] = contracts.Envelope{EventID: id, DedupeKey: id, Source: "dispatch", SourceEventID: id,
+		item := contracts.Envelope{EventID: id, DedupeKey: id, Source: "dispatch", SourceEventID: id,
 			Topic: contracts.LegacyDispatchIssueSubject("T-2", "message.created"), Payload: `{}`}
+		items[i] = envoybustest.BatchItem{Subject: item.Topic, Item: item, MsgID: envoybustest.StoredMsgID(item)}
 	}
 	outcome := testwait.Receive(t, "a batch asked of a shared inbox", path.WindowUntil(nil).PublishBatchAsync(t.Context(), items).Outcome)
-	var stopped *bus.BatchStopError
-	if !errors.As(outcome.Err, &stopped) || !errors.Is(stopped.Cause, bus.ErrSharedInboxTakesNoBatch) || outcome.Sent != 0 {
+	var stopped *envoybustest.BatchStopError
+	if !errors.As(outcome.Err, &stopped) || !errors.Is(stopped.Cause, envoybustest.ErrSharedInboxTakesNoBatch) || outcome.Sent != 0 {
 		t.Fatalf("a batch asked of a shared inbox = %+v, want it refused with nothing sent", outcome)
 	}
 }
@@ -88,7 +90,7 @@ func TestTheOutboxKeepsItsOrderAcrossProcessesWithAndWithoutAMachineID(t *testin
 	)
 	admin := testnats.Connect(t, server.AdminURL)
 	t.Cleanup(admin.Close)
-	sends, err := admin.SubscribeSync(bus.NotificationTopicPrefix + ">")
+	sends, err := admin.SubscribeSync(envoybustest.NotificationTopicPrefix + ">")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +115,7 @@ func TestTheOutboxKeepsItsOrderAcrossProcessesWithAndWithoutAMachineID(t *testin
 			}
 			proxy := testnats.StartProxy(t, server.URL())
 			inbox, window := outboxReplies(row.machine, row.window)
-			path, err := dialOutbox([]string{proxy.URL()}, testnats.SeedOnly(seed), inbox, nil)
+			path, err := dialOutbox([]string{proxy.URL()}, testnats.SeedOnly(seed), natscred.EnvironmentCredential(testnats.SeedOnly(seed)), inbox, nil)
 			if err != nil {
 				t.Fatalf("dial the outbox's reply path: %v", err)
 			}
@@ -164,11 +166,11 @@ func TestTheOutboxKeepsItsOrderAcrossProcessesWithAndWithoutAMachineID(t *testin
 			if want := fmt.Sprintf(`"outbox_one_at_a_time":%t`, !row.batched); !strings.Contains(body.Body.String(), want) {
 				t.Fatalf("/healthz %s = %s, want %s", row.name, body.Body, want)
 			}
-			info, err := js.StreamInfo(bus.Stream)
+			info, err := js.StreamInfo(testnatsstream.NotificationsStream)
 			if err != nil {
 				t.Fatal(err)
 			}
-			answer := proxy.WithholdPublishAck(bus.Stream, info.State.LastSeq+1)
+			answer := proxy.WithholdPublishAck(testnatsstream.NotificationsStream, info.State.LastSeq+1)
 			unmarked, unsent := laneEvents("T-1", fmt.Sprintf("unmarked-%d", index), 1), laneEvents("T-1", fmt.Sprintf("unsent-%d", index), 1)
 			appendEvents(t, database, broker, unmarked)
 			testwait.Receive(t, "one more event stored with its answer withheld", answer.Held())
@@ -197,19 +199,14 @@ func TestADispatchWithoutAMachineIDServesUnderAGrantWithoutItsInbox(t *testing.T
 	t.Parallel()
 	server, seed, _ := outboxInboxServer(t, "outbox-whole-start", false)
 	_, js := streamCheckBus(t, server.AdminURL)
-	if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
-		t.Fatal(err)
-	}
-	if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
-		t.Fatal(err)
-	}
+	provisionStreamsBesideNotifications(t, js)
 	database, broker := storetest.Open(t), events.NewBroker()
 	seedIssues(t, database,
 		`insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`,
 		`insert into issues (key, project_key, number, title, created_by, rank) values ('T-1', 'TT', 1, 'Test issue', '{"kind":"user","id":"alice"}', 'U')`,
 	)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		NATSURL: server.URL(), SkipProvision: true, Env: map[string]string{bus.NkeySeedEnvVar: seed},
+		NATSURL: server.URL(), SkipProvision: true, Env: map[string]string{natscred.NkeySeedEnvVar: seed},
 	})
 	process.waitHealthy(t)
 	if !process.loggedLine(logLineStarting("dispatch: " + machineIDSetting + " is unset").at("WARNING")) {
@@ -224,7 +221,7 @@ func TestADispatchWithoutAMachineIDServesUnderAGrantWithoutItsInbox(t *testing.T
 	sent("the first event sent, so the lane after it commits above the highest id read at the take")
 	admin := testnats.Connect(t, server.AdminURL)
 	t.Cleanup(admin.Close)
-	sends, err := admin.SubscribeSync(bus.NotificationTopicPrefix + ">")
+	sends, err := admin.SubscribeSync(envoybustest.NotificationTopicPrefix + ">")
 	if err != nil {
 		t.Fatal(err)
 	}

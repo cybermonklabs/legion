@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -63,7 +64,7 @@ func TestAWatchsRunDoesNotWaitOutThePreviousWatchersDelete(t *testing.T) {
 			var releasing sync.Once
 			release := func() { releasing.Do(func() { close(held.release) }) }
 			into := newSeen()
-			w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), held, kv.Streams()), into, answeredRewatch(t), kvwatch.WithStreamProbeInterval(0))
+			w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), held, kv.Streams()), into, answeredRewatch(t), kvwatchtest.WithoutStreamProbe())
 			t.Cleanup(w.Stop)
 			t.Cleanup(release)
 			w.Start()

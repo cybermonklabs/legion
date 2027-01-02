@@ -14,14 +14,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func newResolvedRig(t *testing.T, serving testserver.TestServerOptions) *testserver.LegionStatusRig {
@@ -29,6 +35,31 @@ func newResolvedRig(t *testing.T, serving testserver.TestServerOptions) *testser
 	rig := testserver.NewLegionStatusRigOn(t, serving)
 	apitest.CreateTestProject(t, rig.Handler, apitest.LegionOtherProject)
 	return rig
+}
+
+func resolvedPriorityClones(t *testing.T, fill func(*testing.T, *store.Store) testserver.ResolvedSeed) func(*testing.T) (*store.Store, testserver.ResolvedSeed) {
+	key := t.Name() + " " + uuid.NewString()
+	var seed testserver.ResolvedSeed
+	return func(t *testing.T) (*store.Store, testserver.ResolvedSeed) {
+		t.Helper()
+		database := storetest.OpenFilled(t, storetest.Filled{
+			Key: key,
+			Fill: func(_ context.Context, database *store.Store) error {
+				seed = fill(t, database)
+				return nil
+			},
+		})
+		cloned := seed
+		cloned.IssueNames = maps.Clone(seed.IssueNames)
+		return database, cloned
+	}
+}
+
+func resolvedPriorityServerOptions(database *store.Store) testserver.TestServerOptions {
+	return testserver.TestServerOptions{
+		Store:           database,
+		DocsTestOptions: apitest.DocsTestOptions{LeavesOwedSettlements: true},
+	}
 }
 
 // TestTheReadAndTheListResolveThePriorityFromTheNearestIssueAbove (R2): on the seed, GET
@@ -125,7 +156,7 @@ func TestTheListsPriorityFilterMatchesTheResolvedPriority(t *testing.T) {
 }
 
 // TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority (R4): each reader of an
-// issue's priority but the issue read and the listing, on a server and a seed of its own, reads
+// issue's priority but the issue read and the listing, on a database of its own, reads
 // M0c, whose own priority is none and whose middle M0 is P0 under the P1 root B, as P0 from M0: the
 // Inbox orders its ask with the P0 asks, before an ask on B and one on Nc; the mark-all and the
 // dismissal with priority P0 reach its thread and not Nc's; the restore with priority P0 restores
@@ -135,11 +166,18 @@ func TestTheListsPriorityFilterMatchesTheResolvedPriority(t *testing.T) {
 // own subtest, so a reader left on the own priority, or on the root's, fails by name.
 func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testing.T) {
 	t.Parallel()
+	open := resolvedPriorityClones(t, func(t *testing.T, database *store.Store) testserver.ResolvedSeed {
+		t.Helper()
+		handler, _, _, stop := testserver.NewStoppableTestServer(t, resolvedPriorityServerOptions(database))
+		defer stop()
+		apitest.CreateTestProject(t, handler, "ACME", "OTHER")
+		return testserver.SeedResolvedPriorities(t, handler, "ACME", "OTHER")
+	})
 	seeded := func(t *testing.T) (http.Handler, *store.Store, testserver.ResolvedSeed) {
 		t.Helper()
-		handler, database := testserver.NewTestHandlerWithStore(t)
-		apitest.CreateTestProject(t, handler, "ACME", "OTHER")
-		return handler, database, testserver.SeedResolvedPriorities(t, handler, "ACME", "OTHER")
+		database, seed := open(t)
+		handler, _, _ := testserver.NewTestServer(t, resolvedPriorityServerOptions(database))
+		return handler, database, seed
 	}
 	m0c := func(seed testserver.ResolvedSeed) apitest.ResolvedWant {
 		return apitest.ResolvedWant{Key: seed.M0c, Resolved: new(0), From: seed.M0}
@@ -227,7 +265,7 @@ func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testi
 	t.Run("restore with priority 0 restores M0c's thread", func(t *testing.T) {
 		handler, database, seed := seeded(t)
 		ids := threads(t, handler, seed.M0c)
-		if dismissed := testserver.DismissRows(t, handler, database, "alice", api.InboxDismissReplyPrefixForTest+ids[0]); dismissed != 1 {
+		if dismissed := testserver.DismissRows(t, handler, database, "alice", inbox.InboxDismissReplyPrefixForTest+ids[0]); dismissed != 1 {
 			t.Fatalf("dismiss the thread on %s by name: dismissed %d, want 1", seed.Name(seed.M0c), dismissed)
 		}
 		restored := apitest.PostInboxDismiss(t, handler, "alice", map[string]any{
@@ -255,7 +293,7 @@ func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testi
 			t.Fatalf("GET /api/v1/asks/open: status=%d body=%s", response.Code, response.Body.String())
 		}
 		order := []string{}
-		for _, ask := range apitest.DecodeBody[api.OpenAsksResponseForTest](t, response).Asks {
+		for _, ask := range apitest.DecodeBody[askroutes.OpenAsksResponse](t, response).Asks {
 			if ask.Owner.Issue == nil {
 				continue
 			}
@@ -294,7 +332,7 @@ func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testi
 	})
 
 	t.Run("the delivery facet counts M0c's pull request under P0", func(t *testing.T) {
-		_, database, seed := seeded(t)
+		database, seed := open(t)
 		ctx := t.Context()
 		if _, err := delivery.PutSettings(ctx, database.Pool, delivery.DeliverySettings{
 			DeployRepo: "acme/widgets", DeployWorkflowPath: ".github/workflows/deploy.yml",
@@ -560,7 +598,7 @@ func TestANewChildOfAP0IssueNeedsP0UnlessItsParentsArchitectFilesIt(t *testing.T
 		proven.PublishSeedRoles(t, seed)
 		legacy := proven.PersonIssue(t, map[string]any{"priority": 0}).Key
 		apitest.RequireTaken(t, "shared token publishes the legacy parent's architect before the switch", apitest.PutRoleHoldersAs(t, proven.Handler, legacy, map[string]any{
-			"actor": apitest.DaemonSessionOf(apitest.BrokerTestProject), "holders": []api.IssueRoleHolderForTest{testserver.ArchitectOf(apitest.ArchitectOfM0)},
+			"actor": apitest.DaemonSessionOf(apitest.BrokerTestProject), "holders": []issues.IssueRoleHolderForTest{testserver.ArchitectOf(apitest.ArchitectOfM0)},
 		}), http.StatusOK)
 		apitest.RequireTaken(t, "a person turns the proven-sessions setting on", proven.AsPerson(t, http.MethodPut, "/api/v1/projects/"+apitest.BrokerTestProject+"/proven-sessions", map[string]any{}), http.StatusOK)
 		t.Run("M0's architect named on the shared token", func(t *testing.T) {

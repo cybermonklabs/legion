@@ -67,7 +67,7 @@ func checkUnpublishedIntentOrder(t *testing.T, adopted bool) {
 	var arms atomic.Int64
 	outbox := New(rig.deps(t))
 	outbox.clock = timers
-	outbox.afterIntentPassArmed = func(time.Duration) { arms.Add(1) }
+	setAfterIntentPassArmed(t, outbox, func(time.Duration) { arms.Add(1) })
 	t.Cleanup(runOn(t, outbox))
 
 	awaitFailedTry(t, rig.database, tickIntent.ID, 1)
@@ -169,7 +169,7 @@ func TestUntriedDeliberateIntentOutlivesBatchWaits(t *testing.T) {
 			rig := newRelayRig(t, listener)
 			earlier := appendEvent(t, rig.database, rig.broker, model.Event{
 				IssueKey: new(relayIssue), Type: "message.created", Actor: model.Actor{Kind: "session", ID: "other"},
-				Payload: model.Message{ID: uuid.NewString(), IssueKey: new(relayIssue), Body: "Earlier issue event"},
+				Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new(relayIssue), Body: "Earlier issue event"}},
 			})
 			write := func() model.DeliveryIntent {
 				post := rig.mention(t, "A deliberate mention in the same issue.", nil, "session:"+session)

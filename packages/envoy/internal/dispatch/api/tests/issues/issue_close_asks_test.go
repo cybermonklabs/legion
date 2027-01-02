@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -98,7 +100,7 @@ func TestClosingAnIssueWithdrawsItsOpenAsksAndReopeningRestoresThem(t *testing.T
 				openedBefore[ask] = apitest.AskEventCount(t, f.Database, ask, "ask.opened")
 				recordsBefore[ask] = testserver.ReadBlockAsk(t, f.Handler, ask)
 			}
-			if inbox := apitest.InboxAskIDs(t, f.Handler); !containsAll(inbox, f.Open()) {
+			if inbox := apitest.InboxAskIDs(t, f.Handler); !apitest.ContainsAll(inbox, f.Open()) {
 				t.Fatalf("inbox before the close = %v, want every open ask %v", inbox, f.Open())
 			}
 
@@ -226,7 +228,7 @@ func TestClosingAnIssueWithdrawsItsOpenAsksAndReopeningRestoresThem(t *testing.T
 			}
 			apitest.RequireLiveText(t, f.Handler, f.Spec, `#close-decision state="open"`)
 			apitest.RequireLiveText(t, f.Handler, f.Copy, `#close-decision state="open" copied_from="`+f.BlockAsk+`"`)
-			if inbox := apitest.InboxAskIDs(t, f.Handler); !containsAll(inbox, f.Open()) {
+			if inbox := apitest.InboxAskIDs(t, f.Handler); !apitest.ContainsAll(inbox, f.Open()) {
 				t.Fatalf("inbox after the reopen = %v, want every restored ask %v", inbox, f.Open())
 			}
 			if err := f.Documents.SettleIssueDocuments(ctx, f.Issue); err != nil {
@@ -587,7 +589,7 @@ type peerInsertDocs struct {
 	once   sync.Once
 }
 
-func (d *peerInsertDocs) WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, stripUnindexed bool) error {
+func (d *peerInsertDocs) WriteIssueAskStates(ctx context.Context, issueKey string, asks []asks.Ask, actor model.Actor, stripUnindexed bool) error {
 	err := d.API.WriteIssueAskStates(ctx, issueKey, asks, actor, stripUnindexed)
 	if err == nil && !stripUnindexed && d.insert != nil {
 		d.once.Do(d.insert)
@@ -600,27 +602,33 @@ func TestABrowsersDecisionBlockWrittenDuringTheCloseReadsResolved(t *testing.T) 
 	var documentService *docs.Service
 	wrapper := &peerInsertDocs{}
 	handler, database := testserver.NewInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Identity: apitest.HeaderIdentity(database), Settle: 20 * time.Millisecond})
+		documentService = docs.New(docs.Deps{Store: database, Identity: apitest.HeaderIdentity(database), Settle: apitest.PastTheRun})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		wrapper.API = documentService
 		return wrapper
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A browser writes during the close", apitest.CloseDecision)
-	apitest.AwaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "close-decision", "Ship it?")
-	testserver.AwaitSettled(t, database, issue.PrimaryArtifactID)
+	if err := documentService.SettleIssueDocuments(t.Context(), issue.Key); err != nil {
+		t.Fatal(err)
+	}
 	peer := apitest.ConnectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
 	wrapper.insert = func() {
-		peer.AppendParagraph(t, ":::ask{#peer-decision urgency=\"low\" multiple=\"false\"}\nWritten during the close?\n:::\n")
-		apitest.WaitForLiveText(t, documentService, issue.PrimaryArtifactID, "Written during the close?")
+		peer.AppendParagraph(t, ":::ask{#peer-decision urgency=\"low\" multiple=\"false\" state=\"open\"}\nWritten during the close?\n:::\n")
+		apitest.WaitForLiveText(t, documentService, issue.PrimaryArtifactID, `#peer-decision urgency="low" multiple="false" state="open"}`)
 	}
 	closed := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "done"}, "alice")
 	if closed.Code != http.StatusOK {
 		t.Fatalf("close: status=%d body=%s", closed.Code, closed.Body.String())
 	}
+	requireLiveTree(t, documentService, issue.PrimaryArtifactID,
+		`#close-decision urgency="med" multiple="false" state="resolved"`, `#peer-decision urgency="low" multiple="false"}`)
 	apitest.RequireLiveText(t, handler, issue.PrimaryArtifactID,
 		`#close-decision state="resolved"`,
 		`#peer-decision state="resolved"`,
 	)
+	if err := documentService.SettleIssueDocuments(t.Context(), issue.Key); err != nil {
+		t.Fatal(err)
+	}
 	testserver.AwaitSettled(t, database, issue.PrimaryArtifactID)
 	if id := apitest.FindBlockAsk(t, handler, issue.Key, issue.PrimaryArtifactID, "peer-decision"); id != "" {
 		t.Fatalf("the browser's block is ask %s on a closed issue", id)
@@ -673,15 +681,6 @@ func TestEachCloseAndReopenWithdrawsAndRestoresOnce(t *testing.T) {
 		}
 		apitest.RequireLiveText(t, handler, issue.PrimaryArtifactID, `#close-decision state="open"`)
 	}
-}
-
-func containsAll(have, want []string) bool {
-	for _, value := range want {
-		if !slices.Contains(have, value) {
-			return false
-		}
-	}
-	return true
 }
 
 func requireLiveTree(t *testing.T, documents *docs.Service, document string, parts ...string) {
@@ -746,7 +745,7 @@ type countedAskStateWrites struct {
 	writes atomic.Int32
 }
 
-func (c *countedAskStateWrites) WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, stripUnindexed bool) error {
+func (c *countedAskStateWrites) WriteIssueAskStates(ctx context.Context, issueKey string, asks []asks.Ask, actor model.Actor, stripUnindexed bool) error {
 	c.writes.Add(1)
 	return c.API.WriteIssueAskStates(ctx, issueKey, asks, actor, stripUnindexed)
 }
@@ -772,7 +771,7 @@ func TestACloseSweepThatWaitedOutAReopenWritesNothing(t *testing.T) {
 	}
 	swept := make(chan error, 1)
 	go func() {
-		swept <- api.ServerSweepClosedIssueAsksTxForTest(served, ctx, issue.Key, nil, model.Actor{Kind: "user", ID: "alice"})
+		swept <- api.ServerAskUsesForTest(served).SweepClosed(ctx, asking.ClosedIssue{Key: issue.Key, Hold: core.HoldClosedIssueForTest(issue.Key)}, model.Actor{Kind: "user", ID: "alice"})
 	}()
 	if err, early, _ := storetest.AwaitOwnerLockWaiter(t, database, "the close's sweep", swept); early {
 		t.Fatalf("the sweep answered %v while this test held the issue's owner lock: it decided on the issue "+

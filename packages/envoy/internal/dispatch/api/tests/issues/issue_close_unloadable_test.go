@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func TestRebuildingAClosedIssuesUnloadableDocumentShowsItsWithdrawnDecisionBlockResolved(t *testing.T) {
@@ -42,6 +44,7 @@ func TestRebuildingAClosedIssuesUnloadableDocumentShowsItsWithdrawnDecisionBlock
 		t.Fatalf("close beside the unloadable notes: status=%d body=%s", closed.Code, closed.Body.String())
 	}
 	testserver.RequireWithdrawn(t, f.Handler, issue.Key, blockAsk, model.Actor{Kind: "user", ID: "alice", Proven: true})
+	requireRebuildWaitsForAnotherBuild(t, f, notes)
 
 	rebuilt := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/artifacts/"+notes+"/rebuild", map[string]any{}, "alice")
 	if rebuilt.Code != http.StatusOK {
@@ -116,6 +119,48 @@ func TestRebuildingAClosedIssuesDocumentWritesTheAskAttributesAVersionKeeps(t *t
 	)
 }
 
+func requireRebuildWaitsForAnotherBuild(t *testing.T, f testserver.RepairFixture, document string) {
+	t.Helper()
+	ctx := context.Background()
+	var instance string
+	if err := f.Database.Pool.QueryRow(ctx, `
+		insert into server_processes (instance, commit, schema_version, schema_creatable, heartbeat_at, owner_lock_protocol)
+		values (gen_random_uuid(), 'another-build', $1, $2, now() + interval '1 hour', $3) returning instance::text
+	`, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol).Scan(&instance); err != nil {
+		t.Fatalf("register a process of another build: %v", err)
+	}
+	writes := apitest.ReadDocumentWrites(t, f.Database, document)
+	versions := versionHashes(t, f.Database, document)
+	room := storedRoomState(t, f, document)
+	refused := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/artifacts/"+document+"/rebuild", map[string]any{}, "alice")
+	if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusConflict || code != "DOCUMENT_LIVE" {
+		t.Fatalf("rebuild %s while another build serves: status=%d body=%s, want 409 DOCUMENT_LIVE", document, refused.Code, refused.Body.String())
+	}
+	if after := apitest.ReadDocumentWrites(t, f.Database, document); after != writes {
+		t.Fatalf("the refused rebuild changed the stored history of %s from %+v to %+v", document, writes, after)
+	}
+	if after := versionHashes(t, f.Database, document); !slices.Equal(after, versions) {
+		t.Fatalf("the refused rebuild changed the versions of %s from %v to %v", document, versions, after)
+	}
+	if after := storedRoomState(t, f, document); after != room {
+		t.Fatalf("the refused rebuild changed the room state of %s from %s to %s", document, room, after)
+	}
+	if _, err := f.Database.Pool.Exec(ctx, `delete from server_processes where instance = $1::uuid`, instance); err != nil {
+		t.Fatalf("remove the other build's process: %v", err)
+	}
+}
+
+func storedRoomState(t *testing.T, f testserver.RepairFixture, document string) string {
+	t.Helper()
+	var row string
+	if err := f.Database.Pool.QueryRow(context.Background(), `
+		select coalesce((select to_jsonb(s)::text from doc_room_state s where s.artifact_id = $1::uuid), 'no row')
+	`, document).Scan(&row); err != nil {
+		t.Fatalf("read the room state of %s: %v", document, err)
+	}
+	return row
+}
+
 func requireAskAttributesInStep(t *testing.T, markdown, blockID string, ask model.Ask, copied string) {
 	t.Helper()
 	tree, err := pmdoc.ParseRendering(markdown)
@@ -150,4 +195,40 @@ func requireAskAttributesInStep(t *testing.T, markdown, blockID string, ask mode
 			t.Errorf("ask block %s %s = %s (held %t), want %s (held %t), as its ask's row holds it", blockID, name, gotJSON, held, wantJSON, isWanted)
 		}
 	}
+}
+
+func TestARebuildBesideAnotherBuildAnswersDocumentLiveAndKeepsTheStoredUpdates(t *testing.T) {
+	t.Parallel()
+	f := newRepairFixture(t)
+	document := apitest.CreateInteractionIssue(t, f.Handler, "TEST", "Rebuilding during a deploy", "Context\n").PrimaryArtifactID
+	testserver.AwaitSettled(t, f.Database, document)
+	testserver.MakeDocumentUnloadable(t, f, document)
+	if _, err := f.Database.Pool.Exec(context.Background(), `
+		insert into server_processes (instance, commit, schema_version, schema_creatable, heartbeat_at, owner_lock_protocol)
+		values (gen_random_uuid(), 'another-build', $1, $2, now() + interval '1 hour', $3)
+	`, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol); err != nil {
+		t.Fatalf("register a process of another build: %v", err)
+	}
+	stored := storedUpdatesOf(t, f, document)
+
+	refused := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/artifacts/"+document+"/rebuild", map[string]any{}, "alice")
+	if refused.Code != http.StatusConflict {
+		t.Fatalf("rebuild beside another build: status=%d body=%s", refused.Code, refused.Body.String())
+	}
+	apitest.WantCode(t, refused, "DOCUMENT_LIVE")
+	if after := storedUpdatesOf(t, f, document); after != stored {
+		t.Fatalf("the refused rebuild left the stored updates %s, want %s", after, stored)
+	}
+}
+
+func storedUpdatesOf(t *testing.T, f testserver.RepairFixture, document string) string {
+	t.Helper()
+	var stored string
+	if err := f.Database.Pool.QueryRow(context.Background(), `
+		select coalesce(string_agg(version::text || ':' || encode(update, 'hex'), ',' order by version), '')
+		from doc_updates where artifact_id = $1
+	`, document).Scan(&stored); err != nil {
+		t.Fatalf("read the notes' stored updates: %v", err)
+	}
+	return stored
 }

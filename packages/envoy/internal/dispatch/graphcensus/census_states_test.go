@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -146,7 +147,7 @@ func requireStatesHeld(t *testing.T, database *store.Store, document preStoreDoc
 		if err != nil {
 			t.Fatalf("read the node of %s: %v", address, err)
 		}
-		stated, asserted, err := graphstore.CurrentValue(ctx, database.Pool, refs.BlockNodeKind, address, graphstore.AttributeState)
+		stated, asserted, err := graphstoretest.CurrentValue(ctx, database.Pool, refs.BlockNodeKind, address, graphstore.AttributeState)
 		if err != nil {
 			t.Fatalf("read the state of %s: %v", address, err)
 		}

@@ -5,12 +5,12 @@
 # must fail: TestNoAdmittedKindPublishesACatchupSession
 --- a/packages/envoy/natsgrant/natsgrant.go
 +++ b/packages/envoy/natsgrant/natsgrant.go
-@@ -636,7 +636,9 @@
+@@ -759,7 +759,9 @@
  	if !SessionToken(sessionID) {
  		return Permissions{}, fmt.Errorf("session id %q is not one subject token", sessionID)
  	}
--	return session(sessionID, bus.SessionReplies(sessionID)), nil
-+	grant := session(sessionID, bus.SessionReplies(sessionID))
+-	return session(sessionID, viewers(sessionID)), nil
++	grant := session(sessionID, viewers(sessionID))
 +	grant.Publish = append(grant.Publish, "envoy.catchup.v1."+sessionID+".session.>")
 +	return grant, nil
  }

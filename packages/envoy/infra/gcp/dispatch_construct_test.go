@@ -275,6 +275,14 @@ func TestConstructRefusesASeedInADispatchInput(t *testing.T) {
 			refused(t, row.input, row.value.WithDependencies([]resource.URN{upstream}), row.input)
 		})
 	}
+	for input, value := range map[string]string{
+		"githubReadBrokerProfile":          seed,
+		"githubReadRepository":             "example/" + seed,
+		"githubReadBrokerService":          seed,
+		"mergeWindowContentsBrokerProfile": seed,
+	} {
+		t.Run(input, func(t *testing.T) { refused(t, input, property.New(value), input) })
+	}
 	lower := strings.ToLower(seed)
 	for _, row := range []struct {
 		name, input, path string
@@ -406,6 +414,75 @@ func TestConstructRefusesTheDatabaseNamesAndTheNetworkFromAnotherResource(t *tes
 			require.ErrorContains(t, err, input)
 			require.Empty(t, m.Types())
 		})
+	}
+}
+
+func TestConstructKeepsTheClusterAndDatabaseOnTheAdoptedNetwork(t *testing.T) {
+	t.Parallel()
+	const subnet = "projects/example-project/regions/us-central1/subnetworks/example-shared-subnet"
+	inputs := dispatchConstructBaseInputs()
+	original, _, err := constructDispatch(t, inputs, false)
+	require.NoError(t, err)
+
+	inputs["adoptedNetwork"] = property.New(property.NewMap(map[string]property.Value{
+		"network":    property.New(exampleExistingNetworkPath),
+		"subnetwork": property.New(subnet),
+	}))
+	adopted, _, err := constructDispatch(t, inputs, false)
+	require.NoError(t, err)
+	for _, typ := range []string{networkType, subnetworkType, routerType, routerNatType, globalAddressType, connectionType} {
+		require.Contains(t, original.Types(), typ)
+		require.NotContains(t, adopted.Types(), typ)
+	}
+	for _, typ := range []string{clusterType, sqlInstanceType, sqlDatabaseType, sqlUserType} {
+		before := original.Named(t, typ, "example-dispatch")
+		after := adopted.Named(t, typ, "example-dispatch")
+		require.NotNil(t, before.RPC)
+		require.NotNil(t, after.RPC)
+		require.Equal(t, before.RPC.GetParent(), after.RPC.GetParent(), typ)
+		require.Equal(t, before.RPC.GetProvider(), after.RPC.GetProvider(), typ)
+	}
+	cluster := adopted.Named(t, clusterType, "example-dispatch")
+	require.Equal(t, exampleExistingNetworkPath, cluster.Inputs["network"].StringValue())
+	require.Equal(t, subnet, cluster.Inputs["subnetwork"].StringValue())
+	instance := adopted.Named(t, sqlInstanceType, "example-dispatch")
+	ipConfig := instance.Inputs["settings"].ObjectValue()["ipConfiguration"].ObjectValue()
+	require.Equal(t, exampleExistingNetworkPath, ipConfig["privateNetwork"].StringValue())
+}
+
+func TestConstructUsesTheLegacyExistingNetworkInputs(t *testing.T) {
+	t.Parallel()
+	inputs := dispatchConstructBaseInputs()
+	inputs["existingNetwork"] = property.New(exampleExistingNetworkPath)
+	inputs["existingCluster"] = property.New(property.NewMap(map[string]property.Value{
+		"name": property.New("example-existing"), "location": property.New("us-central1"),
+	}))
+	inputs["existingDatabaseInstance"] = property.New(replicaConnectionName)
+	m := existingNetworkMocks(exampleExistingNetworkPath)
+	_, err := pulumitest.Construct(t, m, dispatchType, "example-dispatch", inputs, false, dispatchConstructProviders())
+	require.NoError(t, err)
+	for _, typ := range []string{networkType, subnetworkType, routerType, routerNatType, globalAddressType, connectionType, clusterType, sqlInstanceType, sqlDatabaseType, sqlUserType} {
+		require.NotContains(t, m.Types(), typ)
+	}
+	require.Equal(t, replicaConnectionName, proxyConnectionName(t, m))
+}
+
+func TestConstructRefusesInvalidAdoptedNetworkPaths(t *testing.T) {
+	t.Parallel()
+	const subnet = "projects/example-project/regions/us-central1/subnetworks/example-shared-subnet"
+	for _, row := range []struct{ input, network, subnetwork string }{
+		{"network", exampleExistingNetwork, subnet},
+		{"subnetwork", exampleExistingNetworkPath, ""},
+		{"subnetwork", exampleExistingNetworkPath, strings.Replace(subnet, "us-central1", "us-west1", 1)},
+		{"subnetwork", exampleExistingNetworkPath, strings.Replace(subnet, "example-project", "another-project", 1)},
+	} {
+		inputs := dispatchConstructBaseInputs()
+		inputs["adoptedNetwork"] = property.New(property.NewMap(map[string]property.Value{
+			"network": property.New(row.network), "subnetwork": property.New(row.subnetwork),
+		}))
+		m, _, err := constructDispatch(t, inputs, false)
+		require.ErrorContains(t, err, "adoptedNetwork."+row.input)
+		require.Empty(t, m.Types())
 	}
 }
 
@@ -577,31 +654,6 @@ func TestConstructRefusesASeedInAnAzureInput(t *testing.T) {
 				for _, s := range allStrings(resource.NewProperty(r.Inputs)) {
 					require.NotContains(t, strings.ToUpper(s), seed, "%s %s holds the seed", r.Type, r.Name)
 				}
-			}
-		})
-	}
-}
-
-const dispatchAPIV1End = "2027-01-01T00:00:00Z"
-
-func TestConstructRendersTheAPIV1End(t *testing.T) {
-	t.Parallel()
-	unset, _, err := constructDispatch(t, dispatchConstructBaseInputs(), false)
-	require.NoError(t, err)
-	require.NotContains(t, appEnv(t, unset), "DISPATCH_API_V1_END")
-	for _, end := range []string{dispatchAPIV1End, "2027-06-30T23:59:59.5+02:00"} {
-		t.Run(end, func(t *testing.T) {
-			inputs := dispatchConstructBaseInputs()
-			inputs["apiV1End"] = property.New(end)
-			m, _, err := constructDispatch(t, inputs, false)
-			require.NoError(t, err)
-			require.Equal(t, end, appEnv(t, m)["DISPATCH_API_V1_END"])
-			want := deploymentPodTemplate(t, unset, "example-dispatch")
-			app := podContainer(t, want, "envoy-dispatch")
-			app["env"] = append(app["env"].([]any), map[string]any{"name": "DISPATCH_API_V1_END", "value": end})
-			require.Equal(t, want, deploymentPodTemplate(t, m, "example-dispatch"))
-			for _, workload := range []string{"example-dispatch-listener", "example-dispatch-tailnet"} {
-				require.Equal(t, deploymentPodTemplate(t, unset, workload), deploymentPodTemplate(t, m, workload), workload)
 			}
 		})
 	}

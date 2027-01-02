@@ -204,8 +204,8 @@ begin build
 {
   [ -n "$listener_bin" ] || go -C "$envoy_dir" build -o "$work/bin/listener" ./cmd/listener
   [ -n "$dispatch_bin" ] || go -C "$envoy_dir" build -tags testhooks -o "$work/bin/envoy-dispatch" ./cmd/dispatch
-  go -C "$envoy_dir" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd
-  go -C "$envoy_dir" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+  go -C "$envoy_dir" build $("$envoy_dir/scripts/nats-server-stamp.sh") -o "$work/bin/natsd" ./internal/testnats/cmd/natsd
+  go -C "$envoy_dir" build $("$envoy_dir/scripts/nats-server-stamp.sh") -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
 } >"$evidence/logs/build.log" 2>&1 || fail "a build failed; see $evidence/logs/build.log"
 listener_bin=${listener_bin:-$work/bin/listener}
 dispatch_bin=${dispatch_bin:-$work/bin/envoy-dispatch}
@@ -223,8 +223,8 @@ start_process nats "$work/bin/natsd" -p -1 -store_dir "$work/nats-store"
 await_start nats "$nats_pid" 60 "natsd to listen" \
   report_address "$evidence/logs/nats.log" 'Listening for client connections on '
 nats_url=nats://$(report_address "$evidence/logs/nats.log" 'Listening for client connections on ')
-provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$evidence/logs/fixturebuckets.log"
-note "JetStream on $nats_url, with the buckets a listener copies"
+provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$evidence/logs/fixturebuckets.log" -ci-evidence
+note "JetStream on $nats_url, with the operator-managed buckets and Dispatch's CI streams"
 pass
 
 begin listener
@@ -430,14 +430,17 @@ dispatch_gone() { ! kill -0 "$dispatch_pid" 2>/dev/null; }
 
 stop_dispatch() {
   begin shutdown
-  local status=0 stopped=$SECONDS log=$evidence/logs/dispatch.log
+  local status=0 stopped=$SECONDS log=$evidence/logs/dispatch.log ended
   kill -TERM "$dispatch_pid" || fail "envoy-dispatch was gone before the end of the run; see $log"
   until_true "$shutdown_bound" "envoy-dispatch to exit after SIGTERM" dispatch_gone
   wait "$dispatch_pid" || status=$?
   dispatch_pid=""
   [ "$status" = 0 ] || fail "envoy-dispatch exited $status after SIGTERM; see $log"
-  grep -E 'msg="merge state hold ended".* reason=shutdown$' "$log" ||
+  read_entry_fields
+  ended=$(jq -Rr "$entry_fields"'. as $line | line_fields
+    | select(.message == "merge state hold ended" and .reason == "shutdown") | $line' "$log") && [ -n "$ended" ] ||
     fail "envoy-dispatch exited and logged no end of the merge-state reader's hold for the shutdown; see $log"
+  printf '%s\n' "$ended"
   ! grep -F 'merge state hold not released' "$log" || fail "the merge-state reader's hold was not released (above)"
   note "envoy-dispatch exited $((SECONDS - stopped))s after SIGTERM"
   pass
@@ -450,12 +453,17 @@ finish() {
   done
   stop_dispatch
   begin query-pace
-  local nearest
-  nearest=$(queries_after 0 | jq -s 'map(.at_ms) | sort | [.[1:], .[:-1]] | transpose | map(.[0] - .[1]) | min')
-  [ "$nearest" != null ] || fail "fewer than two merge-state queries reached the stand-in"
-  ((nearest >= least_query_gap_ms)) ||
-    fail "two merge-state queries arrived $nearest ms apart, less than $least_query_gap_ms"
-  note "$(queries_after 0 | jq -s length) merge-state queries, the nearest two $nearest ms apart: no two came together"
+  local count nearest
+  count=$(queries_after 0 | jq -s length)
+  if [ "$count" = 1 ] && [ "${due[*]}" = first-read ]; then
+    note "1 merge-state query in a run that ends at first-read: there is no second one to hold apart"
+  else
+    nearest=$(queries_after 0 | jq -s 'map(.at_ms) | sort | [.[1:], .[:-1]] | transpose | map(.[0] - .[1]) | min')
+    [ "$nearest" != null ] || fail "fewer than two merge-state queries reached the stand-in"
+    ((nearest >= least_query_gap_ms)) ||
+      fail "two merge-state queries arrived $nearest ms apart, less than $least_query_gap_ms"
+    note "$count merge-state queries, the nearest two $nearest ms apart: no two came together"
+  fi
   pass
   run_end
   exit 0

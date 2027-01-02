@@ -14,9 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const (
-	capabilityMissingID = "c0ffee00-0000-4000-8000-0000000000ff"
-)
+const capabilityMissingID = "c0ffee00-0000-4000-8000-0000000000ff"
 
 func requirePairedWithCall(t *testing.T, what string, step apitest.CapabilityStepForTest, call apitest.CallResult) {
 	t.Helper()

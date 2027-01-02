@@ -71,7 +71,7 @@ func TestAStoredTreeIsReadBackAsTheTreeTheTextIsShownAs(t *testing.T) {
 		t.Fatalf("the read answered %d rows, want the two stored", len(stored))
 	}
 	for _, text := range []string{body, question} {
-		want := pmdoc.DisplayJSON(text, pmdoc.DisplayLatest)
+		want := pmdoc.DisplayJSONWithout(text, pmdoc.DisplayLatest, nil)
 		if got := stored[keyOf(text, pmdoc.DisplayLatest)]; !bytes.Equal(got, want) {
 			t.Errorf("the stored tree of %q is\n\t%s\nwant\n\t%s", text, got, want)
 		}
@@ -144,7 +144,7 @@ func TestTheTwoModesOfOneTextAreTwoRows(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read mode %d: %v", mode, err)
 		}
-		want := pmdoc.DisplayJSON(text, mode)
+		want := pmdoc.DisplayJSONWithout(text, mode, nil)
 		if got := stored[keyOf(text, mode)]; !bytes.Equal(got, want) {
 			t.Errorf("mode %d answered\n\t%s\nwant\n\t%s", mode, got, want)
 		}
@@ -216,7 +216,7 @@ func TestStoreModesAndReadKeysSpanModesInOneRoundTrip(t *testing.T) {
 		{asked[1], bodyText},
 		{asked[2], shared},
 	} {
-		want := pmdoc.DisplayJSON(check.text, check.key.Mode)
+		want := pmdoc.DisplayJSONWithout(check.text, check.key.Mode, nil)
 		if string(got[check.key]) != string(want) {
 			t.Errorf("ReadKeys[%+v] = %s, want %s", check.key, got[check.key], want)
 		}
@@ -317,7 +317,7 @@ func TestTwoFirstStoresLandWhileThePartitionKeyIsHeld(t *testing.T) {
 		t.Fatalf("hold the partition key: %v", err)
 	}
 	if err := store.EnsureTextTreePartition(ctx, database.Pool, version+1); !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-		t.Fatalf("control: making the partition of version %d while the key is held answered %v, want 55P03", version+1, err)
+		t.Fatalf("control: making the partition of version %d while the key is held answered %v, want %s", version+1, err, pgerrcode.LockNotAvailable)
 	}
 	table := texttrees.New(database.Pool)
 	texts := []string{"The *first* store of a fresh database.", "The *second* store, beside the first."}

@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package outbox
 
 import (
@@ -19,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/roleresolution"
 )
 
@@ -30,7 +30,7 @@ func TestAnExpirySendHeldAtBrokerCommitCannotReachANewController(t *testing.T) {
 		beforeHold int
 	}{
 		{name: "original"},
-		{name: "synchronous stand-in", clientCap: 2048},
+		{name: "synchronous stand-in", clientCap: native.OriginHeaderRoomBytes + 2048},
 		{name: "asynchronous stand-in", streamCap: 2048, beforeHold: 1},
 	} {
 		t.Run(trial.name, func(t *testing.T) {
@@ -220,6 +220,16 @@ func serveExpiryPermitAuthority(t *testing.T, ctx context.Context, client *bus.C
 			var request bus.ControllerDeliveryFinishRequest
 			if err = json.Unmarshal(body, &request); err == nil {
 				err = gate.FinishReservation(ctx, request.Permit, request.Result)
+			}
+		case bus.ControllerDeliveryBatchReserveOperation:
+			var request bus.ControllerDeliveryBatchReserveRequest
+			if err = json.Unmarshal(body, &request); err == nil {
+				value, err = gate.ReserveBatch(ctx, request.Reservations)
+			}
+		case bus.ControllerDeliveryBatchFinishOperation:
+			var request bus.ControllerDeliveryBatchFinishRequest
+			if err = json.Unmarshal(body, &request); err == nil {
+				err = gate.FinishBatch(ctx, request.Results)
 			}
 		default:
 			err = fmt.Errorf("unexpected delivery operation %s", operation)

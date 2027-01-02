@@ -14,10 +14,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
@@ -45,7 +47,8 @@ import (
 //   - a deleted block's node kept, its `state` moved to `gone` by a tuple appended after the
 //     live one, and no node row deleted, across two versions the block index wrote;
 //   - every node the run wrote carrying `visibility` and carrying `state`, read as the tuples
-//     they are and not as the row's columns, after the run's last write;
+//     they are and not as the row's columns, after the run's last write, but for a document's
+//     block, whose visibility its document's tuple alone carries;
 //   - a `person`, a `role`, a `session` and a page node resolved through the one reader every
 //     kind uses (refs.Node), each by what names it: the canonical login, the topic token, the
 //     session id, and the role the page hangs under;
@@ -96,7 +99,7 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 	for attribute, want := range map[string]string{
 		"visibility": graphstore.VisibilityProject, "state": graphstore.StateLive,
 	} {
-		value, ok, err := graphstore.CurrentValue(ctx, database.Pool, "comment", written.ID, attribute)
+		value, ok, err := graphstoretest.CurrentValue(ctx, database.Pool, "comment", written.ID, attribute)
 		if err != nil || !ok || value != want {
 			t.Fatalf("the node's %s reads %q (held %t, err %v), want %q", attribute, value, ok, err, want)
 		}
@@ -168,20 +171,35 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 			t.Fatalf("the run wrote no %s node, so the loop below reads none of that kind", kind)
 		}
 	}
+	documentBlocks := false
 	for _, held := range nodes {
 		if held.Visibility == "" || held.State == "" {
 			t.Fatalf("%s %s carries visibility %q and state %q", held.Kind, held.ID,
 				held.Visibility, held.State)
 		}
+		document, _, _ := strings.Cut(held.ID, "#")
+		ofDocument := held.Kind == refs.BlockNodeKind && slices.ContainsFunc(nodes, func(node graphstore.Node) bool {
+			return node.Kind == graphstore.KindArtifact && node.ID == document
+		})
+		documentBlocks = documentBlocks || ofDocument
 		for _, attribute := range []string{"visibility", "state"} {
-			value, ok, err := graphstore.CurrentValue(ctx, database.Pool, held.Kind, held.ID, attribute)
+			value, ok, err := graphstoretest.CurrentValue(ctx, database.Pool, held.Kind, held.ID, attribute)
 			if err != nil {
 				t.Fatalf("read the %s of %s %s: %v", attribute, held.Kind, held.ID, err)
+			}
+			if ofDocument && attribute == "visibility" {
+				if ok {
+					t.Fatalf("%s %s carries a visibility tuple, %q, beside its document's", held.Kind, held.ID, value)
+				}
+				continue
 			}
 			if !ok || value == "" {
 				t.Fatalf("%s %s carries no %s tuple", held.Kind, held.ID, attribute)
 			}
 		}
+	}
+	if !documentBlocks {
+		t.Fatal("the run wrote no block of a document, so the loop above read none")
 	}
 
 	if counts, err := refs.BacklinkCounts(ctx, database.Pool, model.Actor{Kind: "user", ID: "alice"},
@@ -310,7 +328,7 @@ func requireADeletedBlockStaysGone(t *testing.T, database *store.Store, artifact
 	if node.State != graphstore.StateGone {
 		t.Errorf("the dropped block's node row reads state %q, want %q", node.State, graphstore.StateGone)
 	}
-	if state, ok, err := graphstore.CurrentValue(ctx, database.Pool, "block", dropped, "state"); err != nil {
+	if state, ok, err := graphstoretest.CurrentValue(ctx, database.Pool, "block", dropped, "state"); err != nil {
 		t.Fatalf("read the dropped block's state: %v", err)
 	} else if !ok || state != graphstore.StateGone {
 		t.Errorf("the dropped block's state tuple reads %q (held %t), want %q", state, ok, graphstore.StateGone)
@@ -326,7 +344,7 @@ func requireADeletedBlockStaysGone(t *testing.T, database *store.Store, artifact
 	if want := []string{graphstore.StateLive, graphstore.StateGone}; !slices.Equal(states, want) {
 		t.Errorf("the dropped block's state history reads %v, want %v: the gone appended after the live", states, want)
 	}
-	if state, ok, err := graphstore.CurrentValue(ctx, database.Pool, "block", refKey+"#kept", "state"); err != nil {
+	if state, ok, err := graphstoretest.CurrentValue(ctx, database.Pool, "block", refKey+"#kept", "state"); err != nil {
 		t.Fatalf("read the kept block's state: %v", err)
 	} else if !ok || state != graphstore.StateLive {
 		t.Errorf("the kept block's state reads %q (held %t), want %q", state, ok, graphstore.StateLive)
@@ -459,7 +477,8 @@ func requireProvedSessionAlias(t *testing.T, database *store.Store, issue *strin
 		Credential: &model.Credential{Scopes: model.Scopes, Session: proved},
 	}
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/X/comments", nil)
-	actor, err := (&core.Server{}).BearerSessionActor(request, brokered, nil)
+	served := &api.ServerForTest{Server: &core.Server{Deps: core.Deps{Store: database}}}
+	actor, err := api.ServerBearerSessionActorForTest(served, request, brokered, nil)
 	if err != nil {
 		t.Fatalf("resolve the broker-issued credential: %v", err)
 	}
@@ -467,7 +486,7 @@ func requireProvedSessionAlias(t *testing.T, database *store.Store, issue *strin
 		t.Fatalf("the actor records %+v, want an act naming the session the credential proved", actor.Act)
 	}
 	personal := model.Actor{Owner: &owner, Credential: &model.Credential{Scopes: model.Scopes, TokenID: "t-1"}}
-	claimedActor, err := (&core.Server{}).BearerSessionActor(request,
+	claimedActor, err := api.ServerBearerSessionActorForTest(served, request,
 		model.Actor{Kind: "session", Owner: personal.Owner, Credential: personal.Credential},
 		&model.Actor{Kind: "session", ID: claimed})
 	if err != nil {

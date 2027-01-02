@@ -14,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -60,23 +62,6 @@ func queuedAttestations(t *testing.T, pool *store.Pool) []record.OutboxRow {
 func TestAnAttestationReachesDispatchWithEveryField(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	recordType, writeType := reflect.TypeFor[record.AttestationRecord](), reflect.TypeFor[dispatch.AttestationWrite]()
-	keys := map[string]bool{"Generation": true, "Task": true, "Attester": true, "Place": true}
-	for i := range recordType.NumField() {
-		field := recordType.Field(i)
-		mirror, inBody := writeType.FieldByName(field.Name)
-		switch {
-		case keys[field.Name] && inBody:
-			t.Errorf("record.AttestationRecord's %s keys the route and is a member of the body too", field.Name)
-		case !keys[field.Name] && (!inBody || mirror.Type != field.Type || mirror.Tag.Get("json") != field.Tag.Get("json")):
-			t.Errorf("record.AttestationRecord's %s %s %q has no mirror in dispatch.AttestationWrite (present: %t)",
-				field.Name, field.Type, field.Tag.Get("json"), inBody)
-		}
-	}
-	if recordType.NumField() != writeType.NumField()+len(keys) {
-		t.Fatalf("record.AttestationRecord has %d fields, dispatch.AttestationWrite %d beside the %d of the key", recordType.NumField(), writeType.NumField(), len(keys))
-	}
-
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	putOutboxIssue(t, pool, records, attestationIssue)
@@ -107,6 +92,31 @@ func TestAnAttestationReachesDispatchWithEveryField(t *testing.T) {
 		t.Fatalf("attestation rows queued = %d, want one: the write, and nothing for the lower attempt the store kept out", len(queued))
 	}
 
+	payload, err := record.DecodeOutboxPayload(queued[0])
+	if err != nil {
+		t.Fatalf("decode the queued row: %v", err)
+	}
+	attested := payload.(record.AttestationRecord)
+	attested.TaskBlockID, attested.AttesterBlockID = "LEGION-208/plan-md#build@2", "LEGION-208/plan-md#check@1"
+	fields := reflect.ValueOf(attested)
+	for i := range fields.NumField() {
+		if fields.Field(i).IsZero() {
+			t.Fatalf("the attestation sets no %s, so a write that dropped it would pass", fields.Type().Field(i).Name)
+		}
+	}
+	encoded, err := json.Marshal(attested)
+	if err != nil {
+		t.Fatalf("encode the attestation: %v", err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(encoded, &body); err != nil {
+		t.Fatalf("decode the attestation: %v", err)
+	}
+	for _, key := range []string{"generation", "task", "attester", "place"} {
+		delete(body, key)
+	}
+	body["actor"] = map[string]any{"kind": "session", "id": "legion-daemon:LEGION"}
+
 	var mu sync.Mutex
 	type request struct {
 		method, path string
@@ -132,15 +142,11 @@ func TestAnAttestationReachesDispatchWithEveryField(t *testing.T) {
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, log: quietLogger(),
 		dispatch:      dispatch.New(server.URL, api.DaemonAPIVersion(), dispatch.BearerTransport("agent-token", nil)),
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-	if err := runner.run(ctx, queued[0]); err != nil {
+	if err := runner.run(ctx, mustOutboxRow(t, attestationIssue.Key, attested, time.Now())); err != nil {
 		t.Fatalf("publish the attestation: %v", err)
 	}
 
-	task := written.Task
-	want := request{http.MethodPut, "/api/v1/issues/LEGION-208/attestations/1/" + task + "/" + task + "/" + strconv.Itoa(written.Position),
-		map[string]any{"step": run.Kept.ID, "entry": float64(3), "attempt": float64(2), "source_head": written.SourceHead,
-			"read_head": written.ReadHead, "verdict": "pass", "report": written.Report,
-			"actor": map[string]any{"kind": "session", "id": "legion-daemon:LEGION"}}}
+	want := request{http.MethodPut, "/api/v2/issues/LEGION-208/attestations/1/" + written.Task + "/" + written.Task + "/" + strconv.Itoa(written.Position), body}
 	if len(taken) != 1 || !reflect.DeepEqual(taken[0], want) {
 		t.Fatalf("Dispatch took %+v, want the one write %+v", taken, want)
 	}
@@ -186,17 +192,17 @@ func TestAnAttestationOfNoRunEndsWithoutAWrite(t *testing.T) {
 	if err := runner.run(ctx, mustOutboxRow(t, attestationIssue.Key, named, time.Now())); err != nil {
 		t.Fatalf("publish the control, the same row naming a step: %v", err)
 	}
-	if len(attestations.taken) != 1 || attestations.taken[0].Step != named.Step {
+	if len(attestations.taken) != 1 || *attestations.taken[0].Step != named.Step {
 		t.Fatalf("Dispatch took %+v, want the control's one write", attestations.taken)
 	}
 }
 
 type attestationDispatch struct {
 	*stepRecordDispatch
-	taken []dispatch.AttestationWrite
+	taken []report.AttestationWrite
 }
 
-func (d *attestationDispatch) PutAttestation(_ context.Context, _ string, _ dispatch.AttestationKey, write dispatch.AttestationWrite) error {
+func (d *attestationDispatch) PutAttestation(_ context.Context, _ string, _ dispatch.AttestationKey, write report.AttestationWrite) error {
 	d.taken = append(d.taken, write)
 	return nil
 }

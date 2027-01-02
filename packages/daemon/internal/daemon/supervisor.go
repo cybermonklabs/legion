@@ -51,6 +51,8 @@ type supervisor struct {
 	all              atomic.Pointer[[]*supervise.Machine]
 	loading          map[claim.Token]chan struct{}
 	overMoves        uint64
+	// podRounds wakes the orphan sweep's pod update walk before its next tick (wantPodRound).
+	podRounds chan struct{}
 }
 
 type member struct {
@@ -65,6 +67,16 @@ func newSupervisor(ctx context.Context, st *store.Store, project, dispatchProjec
 		ctx: ctx, store: st, project: project, dispatchProject: dispatchProject, stateDir: stateDir, log: log,
 		restored:  make(chan struct{}),
 		claimCall: plan{}.claimCall,
+		podRounds: make(chan struct{}, 1),
+	}
+}
+
+// wantPodRound asks the orphan sweep to walk the pod updates now: a start waits for its pod's round, or a
+// worker answered one. One wake stands for any number of asks, and an ask never waits.
+func (s *supervisor) wantPodRound(string) {
+	select {
+	case s.podRounds <- struct{}{}:
+	default:
 	}
 }
 
@@ -341,7 +353,7 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 		if enrollment != nil {
 			go supervise.RevokeEnrollment(s.ctx, s.deps, s.log.With("claim", string(c.Token)), *enrollment)
 		}
-		if unfinishedLaunch {
+		if unfinishedLaunch || c.BootRelaunchOwed {
 			unfinished = append(unfinished, c.Token)
 		}
 		m, err := supervise.NewMachine(s.ctx, s.deps, c)
@@ -385,7 +397,11 @@ func (s *supervisor) add(token claim.Token, m *supervise.Machine) {
 				s.beforeDecision(token, ev)
 			}
 			if err := m.Handle(working, ev); err != nil {
-				s.decisionFailed(token, fmt.Sprintf("%T", ev), err, "supervise: an event failed")
+				retry := s.decisionFailed(token, fmt.Sprintf("%T", ev), err, "supervise: an event failed")
+				if spawn, ok := ev.(supervise.RequestSpawn); retry && ok && spawn.Unfinished && spawn.UnfinishedGeneration != nil &&
+					errors.Is(err, supervise.ErrRetryOwedRelaunch) {
+					s.deps.Clock.AfterFunc(s.deps.Timeouts.Probe, func() { s.post(token, spawn) })
+				}
 			}
 		}
 	}()
@@ -865,4 +881,12 @@ func (b *inbox) close() {
 	b.items = nil
 	b.mu.Unlock()
 	b.signal()
+}
+
+func (s *supervisor) claimView(token claim.Token) (supervise.Claim, bool) {
+	m, held := s.supervisedMachine(token)
+	if !held {
+		return supervise.Claim{}, false
+	}
+	return m.View().Claim, true
 }

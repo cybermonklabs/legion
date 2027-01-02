@@ -34,14 +34,17 @@ type SearchParameters struct {
 	Since          *time.Time  `json:"-" dispatch:"private"`
 	Until          *time.Time  `json:"-" dispatch:"private"`
 	Kinds          SearchKinds `json:"-" dispatch:"private"`
+	KindsNamed     bool        `json:"-" dispatch:"private"`
 	Limit          int         `json:"-" dispatch:"private"`
 	Offset         int         `json:"-" dispatch:"private"`
 	KeywordsOnly   bool        `json:"-" dispatch:"private"`
 	WaitForMeaning bool        `json:"-" dispatch:"private"`
 	Trees          bool        `json:"-" dispatch:"private"`
+	VectorArms     bool        `json:"-" dispatch:"private"`
 	Display        bool        `json:"-" dispatch:"private"`
 	ownKeys        []string
 	stopWordsOnly  bool
+	hiddenProject  bool
 	Reading        *searchReading      `json:"-" dispatch:"private"`
 	Engine         *searchEngine       `json:"-" dispatch:"private"`
 	Versions       *store.TextVersions `json:"-" dispatch:"private"`
@@ -93,7 +96,7 @@ func (p SearchParameters) readableProjects() []string {
 	if p.Viewer.All {
 		return named
 	}
-	return slices.DeleteFunc(slices.Clone(named), func(project string) bool { return !ViewerReads(p.Viewer, project) })
+	return slices.DeleteFunc(slices.Clone(named), func(project string) bool { return !p.Viewer.Reads(project) })
 }
 
 func (p SearchParameters) numberScope() string {
@@ -185,8 +188,14 @@ func (r searchReading) FirstTerm() string {
 	return r.words[0]
 }
 
+const (
+	searchKeyProjectForm = `[A-Za-z][A-Za-z0-9]{1,9}`
+	searchKeyGapForm     = `[-\s]`
+	searchKeyNumberForm  = `[0-9]{1,9}`
+)
+
 var (
-	searchIssueKeyPattern        = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9]{1,9})[-\s]+([0-9]{1,9})$`)
+	searchIssueKeyPattern        = regexp.MustCompile(`^(` + searchKeyProjectForm + `)` + searchKeyGapForm + `+(` + searchKeyNumberForm + `)$`)
 	searchCompactIssueKeyPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]{2,18}$`)
 	SearchIssueNumberPattern     = regexp.MustCompile(`^([0-9]{1,9})$`)
 	searchIssueKeyInWordPattern  = regexp.MustCompile(`([A-Za-z][A-Za-z0-9]{1,9})-([0-9]{1,9})`)
@@ -215,6 +224,13 @@ func searchKeyForms(q string) (keys []string, number int) {
 		}
 	}
 	return keys, 0
+}
+
+func SearchKeyProjectsSQL(words string) string {
+	project, number := `left(`+words+`, cut.at)`, `substr(`+words+`, cut.at + 1)`
+	return `(select upper(` + project + `) from generate_series(2, 10) as cut (at)
+		where ` + number + ` ~ '^` + searchKeyGapForm + `*` + searchKeyNumberForm + `$' and ` + number + ` ~ '[1-9]'
+		  and ` + project + ` ~ '^` + searchKeyProjectForm + `$')`
 }
 
 func searchKeysIn(words []string) []string {

@@ -14,13 +14,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-const taggedAnswerCacheControl = "private, no-cache"
-
 func tagAnswers(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		answer := &taggingWriter{ResponseWriter: w}
 		handler(answer, r)
-		answer.finish(r.Header.Values("If-None-Match"))
+		var ifNoneMatch []string
+		if callerAllowsNotModified(r) {
+			ifNoneMatch = r.Header.Values("If-None-Match")
+		}
+		answer.finish(ifNoneMatch)
 	}
 }
 
@@ -35,10 +37,20 @@ var heldAnswers = sync.Pool{New: func() any { return new(bytes.Buffer) }}
 
 const heldAnswerPoolBytes = 1 << 20
 
-func (w *taggingWriter) releaseHeld() {
-	if w.held.Cap() <= heldAnswerPoolBytes {
-		heldAnswers.Put(w.held)
+func holdAnswer() *bytes.Buffer {
+	held := heldAnswers.Get().(*bytes.Buffer)
+	held.Reset()
+	return held
+}
+
+func releaseAnswer(held *bytes.Buffer) {
+	if held.Cap() <= heldAnswerPoolBytes {
+		heldAnswers.Put(held)
 	}
+}
+
+func (w *taggingWriter) releaseHeld() {
+	releaseAnswer(w.held)
 	w.held = nil
 }
 
@@ -53,15 +65,14 @@ func (w *taggingWriter) decide(status int) bool {
 	}
 	w.holding = status == http.StatusOK && answersJSON(header)
 	if w.holding {
-		w.held = heldAnswers.Get().(*bytes.Buffer)
-		w.held.Reset()
+		w.held = holdAnswer()
 	}
 	return w.holding
 }
 
 func revalidateEachUse(header http.Header) {
 	if header.Get("Cache-Control") == "" {
-		header.Set("Cache-Control", taggedAnswerCacheControl)
+		header.Set("Cache-Control", core.TaggedAnswerCacheControl)
 	}
 }
 

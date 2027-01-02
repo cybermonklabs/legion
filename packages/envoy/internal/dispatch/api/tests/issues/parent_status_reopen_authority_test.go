@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -22,7 +23,7 @@ import (
 
 func TestAPersonCanReopenAClosedChildAndItsParent(t *testing.T) {
 	t.Parallel()
-	rig := newRuleRig(t, true)
+	rig := testserver.NewRuleRig(t, true)
 	parent := rig.File(t, "Parent reopened by a person", "in_progress", "")
 	child := rig.File(t, "Child reopened by a person", "done", parent)
 	apitest.SetIssueStatus(t, rig.Handler, parent, "done")
@@ -34,7 +35,7 @@ func TestAPersonCanReopenAClosedChildAndItsParent(t *testing.T) {
 
 func TestAProjectControllerCanReopenAClosedChildAndItsParent(t *testing.T) {
 	t.Parallel()
-	rig, agent := newRuleControllerRig(t)
+	rig, agent := newRuleControllerRig(t, apitest.BrokerTestProject)
 	issues := testserver.RuleRig{Handler: rig.Handler, Database: rig.Database}
 	parent := issues.FileIn(t, apitest.BrokerTestProject, "Parent reopened by the controller", "in_progress", "")
 	child := issues.FileIn(t, apitest.BrokerTestProject, "Child reopened by the controller", "done", parent)
@@ -47,7 +48,7 @@ func TestAProjectControllerCanReopenAClosedChildAndItsParent(t *testing.T) {
 
 func TestAReplacedProjectControllerCannotReopenAClosedChild(t *testing.T) {
 	t.Parallel()
-	rig, agent := newRuleControllerRig(t)
+	rig, agent := newRuleControllerRig(t, apitest.BrokerTestProject)
 	issues := testserver.RuleRig{Handler: rig.Handler, Database: rig.Database}
 	parent := issues.FileIn(t, apitest.BrokerTestProject, "Open parent", "in_progress", "")
 	child := issues.FileIn(t, apitest.BrokerTestProject, "Closed child of a replaced controller", "done", parent)
@@ -81,19 +82,37 @@ func TestAReplacedProjectControllerCannotReopenAClosedChild(t *testing.T) {
 
 const ruleControllerToken = "the-project-controller"
 
-func newRuleControllerRig(t *testing.T) (*testserver.BrokerTokenRig, *testserver.BrokerCaller) {
+func newRuleControllerRig(t *testing.T, project string) (*testserver.BrokerTokenRig, *testserver.BrokerCaller) {
 	t.Helper()
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{ParentStatusRuleProjects: []string{apitest.BrokerTestProject}, DocumentClock: clocktest.Held()})
-	apitest.CreateTestProject(t, rig.Handler, apitest.BrokerTestProject)
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{ParentStatusRuleProjects: []string{project}, DocumentClock: clocktest.Held()})
+	apitest.CreateTestProject(t, rig.Handler, project)
 	agent := testserver.NewBrokerCaller(t)
 	controller := apitest.LiveNamedToken(agent.Jkt)
+	controller.Projects = []string{project}
 	rig.Broker.Says(ruleControllerToken, controller)
-	rig.Broker.Says("publish-controller", testserver.LiveDaemonToken(agent.Jkt))
-	published := rig.Serve(agent.Presenting(t, http.MethodPut, apitest.ControllerAPIPath(apitest.BrokerTestProject), "publish-controller", map[string]any{
+	rig.Broker.Says("publish-controller", testserver.LiveDaemonTokenOf(agent.Jkt, project))
+	published := rig.Serve(agent.Presenting(t, http.MethodPut, apitest.ControllerAPIPath(project), "publish-controller", map[string]any{
 		"session": controller.Session, "revision": 1,
 	}))
 	apitest.RequireTaken(t, "publish controller", published, http.StatusOK)
 	return rig, agent
+}
+
+// TestTheProjectControllerIsRefusedEachBreachOfTheRule: with the rule on, the project's controller
+// is refused, as a person is, each write that would leave a closed issue over an open one: the
+// close of a parent over its open children, in its own project or in an unlisted one, a create
+// under a done parent, and the move of an open issue under a done parent. Each 409 names the
+// issues that hold the rule.
+func TestTheProjectControllerIsRefusedEachBreachOfTheRule(t *testing.T) {
+	t.Parallel()
+	rig, agent := newRuleControllerRig(t, apitest.RuleProject)
+	apitest.CreateTestProject(t, rig.Handler, ruleUnlistedProject)
+	issues := testserver.RuleRig{Handler: rig.Handler, Database: rig.Database}
+	asController := func(t *testing.T, write apitest.RuleWrite) *httptest.ResponseRecorder {
+		t.Helper()
+		return rig.Serve(agent.Presenting(t, write.Method, write.Path, ruleControllerToken, write.Body))
+	}
+	requireRuleRefusalsBy(t, issues, asController, slices.Concat(parentDoneBreaches, reparentAndCreateBreaches))
 }
 
 func requireReopenedRuleParent(t *testing.T, rig testserver.RuleRig, parent string) {
@@ -151,6 +170,32 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 		{"entirely unlisted tree", ruleUnlistedProject, ruleUnlistedProject, "done", false},
 	} {
 		t.Run(tree.name, func(t *testing.T) {
+			parent := issues.FileIn(t, tree.parentProject, tree.name+" parent", "in_progress", "")
+			under := parent
+			if tree.parentProject != tree.childProject {
+				under = issues.FileIn(t, tree.childProject, tree.name+" middle", "in_progress", parent)
+			}
+			child := issues.FileIn(t, tree.childProject, tree.name+" child", "done", under)
+			closed := []string{child}
+			if under != parent {
+				closed = append(closed, under)
+			}
+			if tree.parentStatus == "done" {
+				closed = append(closed, parent)
+			}
+			closeTree := func(t *testing.T) {
+				t.Helper()
+				for _, key := range closed {
+					var status string
+					if err := rig.Database.Pool.QueryRow(t.Context(), "select status from issues where key = $1", key).Scan(&status); err != nil {
+						t.Fatalf("read status of %s before closing the tree: %v", key, err)
+					}
+					if status != "done" {
+						apitest.SetIssueStatus(t, rig.Handler, key, "done")
+					}
+				}
+			}
+
 			for _, door := range []struct {
 				name, method, version, suffix string
 				includeChildren               bool
@@ -168,19 +213,7 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 						continue
 					}
 					t.Run(door.name+"/"+writer.name, func(t *testing.T) {
-						label := door.name + " " + writer.name + " " + tree.name
-						parent := issues.FileIn(t, tree.parentProject, label+" parent", "in_progress", "")
-						under := parent
-						if tree.parentProject != tree.childProject {
-							under = issues.FileIn(t, tree.childProject, label+" middle", "in_progress", parent)
-						}
-						child := issues.FileIn(t, tree.childProject, label+" child", "done", under)
-						if under != parent {
-							apitest.SetIssueStatus(t, rig.Handler, under, "done")
-						}
-						if tree.parentStatus == "done" {
-							apitest.SetIssueStatus(t, rig.Handler, parent, "done")
-						}
+						closeTree(t)
 						body := map[string]any{"status": "todo"}
 						if door.suffix == "/status-writes" {
 							body["write_id"] = uuid.NewString()

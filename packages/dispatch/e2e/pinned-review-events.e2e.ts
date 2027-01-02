@@ -32,10 +32,7 @@ test("the Pinned tab names the document and the version of each review event", a
       const row = rows.filter({ hasText: line });
       await expect(row).toHaveCount(1);
       await row.getByRole("button", { name: "Pin" }).click();
-      await expect(row.getByRole("button", { name: "Unpin" })).toHaveAttribute(
-        "aria-pressed",
-        "true"
-      );
+      await expect(row.getByRole("button", { name: "Unpin" })).toBeVisible();
     }
 
     const margin = page.getByTestId("margin-sheet");

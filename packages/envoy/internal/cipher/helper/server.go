@@ -5,6 +5,7 @@ package helper
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -298,9 +299,9 @@ func resultAttrs(resp Response) []any {
 	return attrs
 }
 
-const sessionHeldMsg = "session %s is already registered as pid %d; a second process may not take its broker identity"
+const sessionHeldMsg = "session %q is already registered as pid %d; a second process may not take its broker identity"
 
-const sessionAlreadyNamedMsg = "this process is in session %s, which cannot become session %s"
+const sessionAlreadyNamedMsg = "this process is in session %q, which cannot become session %q"
 
 const sessionGoneMsg = "the session this process was in ended before this register could answer for it; run: agent-secrets register"
 
@@ -514,7 +515,7 @@ func (s *Server) adoptSessionID(ctx context.Context, sess *Session, sessionID st
 		return Response{Code: CodeBadRequest, Error: fmt.Sprintf(sessionHeldMsg, sessionID, got.Held.PID)}, true
 	}
 	if got.Gone {
-		return Response{Code: CodeNotASession, Error: fmt.Sprintf("the session this process was in ended before it could be named %s; run: agent-secrets register", sessionID)}, true
+		return Response{Code: CodeNotASession, Error: fmt.Sprintf("the session this process was in ended before it could be named %q; run: agent-secrets register", sessionID)}, true
 	}
 	if !got.Named {
 		now := sess.identity()
@@ -538,7 +539,7 @@ func (s *Server) registerReply(sess *Session, wait time.Duration) Response {
 		settled = sess.confirmationInFlight()
 	}
 	if wait > 0 && (credential || settled != nil) {
-		s.waitForRegister(sess.readyCh(), sess.refused, settled, sess.stop, wait)
+		s.waitForRegister(sess.readyCh(), sess.refusedCh(), settled, sess.stop, wait)
 	}
 	if !s.Registry.Holds(sess) {
 		return Response{Code: CodeNotASession, Error: sessionGoneMsg}
@@ -602,6 +603,13 @@ func (s *Server) resolveDescendant(peer *Peer, pid int, notASession string) (*Se
 	return sess, Response{}, true
 }
 
+func (s *Server) signerBinding(cur identity) string {
+	if !cur.Confirmed {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(s.Broker.URL.Raw()+"\x00"+cur.RuntimeID+"\x00"+cur.Thumbprint+"\x00"+cur.EnrollmentID)))
+}
+
 func (s *Server) sign(peer *Peer, pid int, method, url string) Response {
 	if method == "" || url == "" {
 		peer.Close()
@@ -621,7 +629,7 @@ func (s *Server) sign(peer *Peer, pid int, method, url string) Response {
 	if err != nil {
 		return Response{Code: CodeSign, Error: err.Error()}
 	}
-	return Response{OK: true, Proof: compact, EnrollmentID: id, RuntimeID: cur.RuntimeID}
+	return Response{OK: true, Proof: compact, EnrollmentID: id, RuntimeID: cur.RuntimeID, SignerBinding: s.signerBinding(cur)}
 }
 
 func (s *Server) signRequest(peer *Peer, pid int, req Request) Response {
@@ -633,14 +641,16 @@ func (s *Server) signRequest(peer *Peer, pid int, req Request) Response {
 	if !ok {
 		return resp
 	}
-	if st := sess.snapshot(); st.EnrollmentID == "" {
+	cur := sess.identity()
+	st := sess.snapshot()
+	if cur.EnrollmentID == "" || st.EnrollmentID != cur.EnrollmentID {
 		return s.notEnrolled(st)
 	}
-	compact, err := record.SignAgentRequest(sess.identity().Key, s.Broker.URL.Raw(), req.Secrets, req.Reason, req.LifetimeSeconds, req.Locations, time.Now(), req.SessionLabel)
+	compact, err := record.SignAgentRequest(cur.Key, s.Broker.URL.Raw(), req.Secrets, req.Reason, req.LifetimeSeconds, req.Locations, time.Now(), req.SessionLabel)
 	if err != nil {
 		return Response{Code: CodeSign, Error: err.Error()}
 	}
-	return Response{OK: true, RequestObject: compact}
+	return Response{OK: true, RequestObject: compact, SignerBinding: s.signerBinding(cur)}
 }
 
 func (s *Server) signLauncher(peer *Peer, pid int, method, url string) Response {
@@ -801,13 +811,41 @@ func sessionHeld(err error) bool {
 	return errors.As(err, &be) && be.Status == http.StatusForbidden && be.Code == "SESSION_HELD"
 }
 
-func restrictedMemberRefusal(err error) (*BrokerError, bool) {
+// finalRefusal is a refusal of the broker's that no retry of an enrollment changes
+// (finalEnrollRefusal): the session's last error reads reason, and the helper logs line once and
+// asks no more for the session under the identity the broker refused (awaitRename).
+type finalRefusal struct {
+	broker       *BrokerError
+	reason, line string
+}
+
+func (r *finalRefusal) Error() string { return r.broker.Error() }
+
+func (r *finalRefusal) Unwrap() []error { return []error{r.broker, errFinal} }
+
+// finalEnrollRefusal reports whether err is a refusal the broker answers again on every ask, so
+// that no retry of the enrollment changes it: a restricted member's machine login (403
+// RESTRICTED_MEMBER_ENROLLS_NOTHING), and, until the session takes another, its name, which
+// breaks the broker's rule for one (400 SESSION_INVALID) or opens the prefix of a person's pod
+// (400 SESSION_RESERVED).
+func finalEnrollRefusal(err error) (*finalRefusal, bool) {
 	var be *BrokerError
-	if errors.As(err, &be) && be.Status == http.StatusForbidden && be.Code == "RESTRICTED_MEMBER_ENROLLS_NOTHING" {
-		return be, true
+	if !errors.As(err, &be) {
+		return nil, false
+	}
+	switch {
+	case be.Status == http.StatusForbidden && be.Code == "RESTRICTED_MEMBER_ENROLLS_NOTHING":
+		return &finalRefusal{broker: be, reason: be.Error(),
+			line: "session cannot enroll: the broker refuses every enrollment under this machine login, whose person Dispatch calls a restricted member, and releases no secret to that person's agents. The helper asks no more for this session"}, true
+	case be.Status == http.StatusBadRequest && (be.Code == "SESSION_INVALID" || be.Code == "SESSION_RESERVED"):
+		return &finalRefusal{broker: be, reason: be.Error() + "; " + sessionNameRemedy,
+			line: "session cannot enroll: the broker refuses this session's name, and refuses it again until the session takes another. The helper asks no more for this session; " + sessionNameRemedy}, true
 	}
 	return nil, false
 }
+
+// sessionNameRemedy is what a session the broker refused by its name does instead of waiting.
+const sessionNameRemedy = "start the session again under a session id the broker's rule takes: agent-secrets register --session-id <name> --exec -- <agent>"
 
 const (
 	heldRetryCap   = time.Hour
@@ -975,7 +1013,11 @@ func (s *Server) enrollLoop(ctx context.Context, sess *Session) {
 				continue
 			}
 		}
-		if pass := sess.identity(); pass.EnrollmentID != "" && !pass.Confirmed {
+		if sess.retired() {
+			return
+		}
+		pass := sess.identity()
+		if pass.EnrollmentID != "" && !pass.Confirmed {
 			lease, outcome := s.confirmInherited(ctx, sess, pass)
 			switch outcome {
 			case confirmStopped:
@@ -998,19 +1040,24 @@ func (s *Server) enrollLoop(ctx context.Context, sess *Session) {
 		var id string
 		var lease time.Time
 		renamed := false
+		refused := false
 		heldAs := ""
 		heldDelay := time.Second
 		var installed <-chan struct{}
 		signedIn := ""
-		pass := sess.identity().Generation
 		enrolled := retryUntilStop(ctx, s.clock(), sess.stop, s.Broker.CredentialInstalled, sess.wakeCh, 0, time.Second, time.Minute, func(attempt int, err error, delay time.Duration, retrying bool) {
 			if renamed {
 				return
 			}
-			if refusal, final := restrictedMemberRefusal(err); final {
-				sess.refuse(refusal.Error())
-				s.Log.Error("session cannot enroll: the broker refuses every enrollment under this machine login, whose person Dispatch calls a restricted member, and releases no secret to that person's agents. The helper asks no more for this session",
-					"runtime_id", sess.RuntimeID(), "session_id", sess.SessionID(), "code", refusal.Code, "error", refusal)
+			var refusal *finalRefusal
+			if errors.As(err, &refusal) {
+				if !sess.refuseAt(refusal.reason, pass.Generation) {
+					renamed = true
+					return
+				}
+				refused = true
+				s.save()
+				s.Log.Error(refusal.line, "runtime_id", sess.RuntimeID(), "session_id", sess.SessionID(), "code", refusal.broker.Code, "error", refusal.broker)
 				return
 			}
 			sess.setError(err.Error())
@@ -1036,15 +1083,15 @@ func (s *Server) enrollLoop(ctx context.Context, sess *Session) {
 			s.Log.Warn("enroll failed; retrying", "runtime_id", sess.RuntimeID(), "error", err, "in", delay)
 		}, func() error {
 			cur := sess.identity()
-			if cur.Generation != pass {
+			if cur.Generation != pass.Generation || cur.LapsedID != "" {
 				renamed = true
 				return errRenamed
 			}
 			var err error
 			installed, signedIn = s.Broker.CredentialInstalled(), s.signedIn()
 			id, lease, err = s.Broker.EnrollIdentity(ctx, cur)
-			if _, final := restrictedMemberRefusal(err); final {
-				return fmt.Errorf("%w: %w", err, errFinal)
+			if refusal, final := finalEnrollRefusal(err); final {
+				return refusal
 			}
 			return err
 		})
@@ -1053,9 +1100,13 @@ func (s *Server) enrollLoop(ctx context.Context, sess *Session) {
 			continue
 		}
 		if !enrolled {
+			if refused && awaitRename(ctx, sess, pass.Generation) {
+				s.Log.Info("this session was named after the broker refused its old identity; enrolling it under its new name", "runtime_id", sess.RuntimeID())
+				continue
+			}
 			return
 		}
-		if !sess.setEnrolledAt(id, pass) {
+		if !sess.setEnrolledAt(id, pass.Generation) {
 			s.Log.Info("an enrollment arrived for a name this session no longer has; enrolling again under its new one",
 				"runtime_id", sess.RuntimeID(), "enrollment_id", id)
 			if !sess.adoptLapsed(id) {
@@ -1065,10 +1116,27 @@ func (s *Server) enrollLoop(ctx context.Context, sess *Session) {
 		}
 		s.save()
 		s.Log.Info("session enrolled", "runtime_id", sess.RuntimeID(), "enrollment_id", id)
-		if !s.renewLoop(ctx, sess, lease, pass) {
+		if !s.renewLoop(ctx, sess, lease, pass.Generation) {
 			return
 		}
 	}
+}
+
+// awaitRename waits, once the broker has refused the session at generation for good, until the
+// session is named (Session.rename), and reports whether it was. A refusal answers the identity
+// the session asked under, so a session named after it enrolls under its new name. It reports
+// false once the session retires or ctx ends.
+func awaitRename(ctx context.Context, sess *Session, generation uint64) bool {
+	for sess.identity().Generation == generation {
+		select {
+		case <-sess.wakeCh():
+		case <-sess.stop:
+			return false
+		case <-ctx.Done():
+			return false
+		}
+	}
+	return true
 }
 
 type confirmation int

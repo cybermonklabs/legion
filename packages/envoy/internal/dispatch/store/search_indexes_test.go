@@ -18,9 +18,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -138,18 +140,175 @@ func TestMissingSearchIndexesNamesEachIndexThatIsNotBuilt(t *testing.T) {
 			t.Fatalf("%s: MissingSearchIndexes answered %b, which holds search_items_pkey, no search index", when, missing)
 		}
 	}
-	requireMissing(searchIndexNames(), "with every search index dropped")
+	present := make([]string, len(searchIndexesOfThePresent))
+	for i, index := range searchIndexesOfThePresent {
+		present[i] = index.Name
+	}
+	requireMissing(present, "with every search index dropped")
 	if _, err := store.BuildSearchIndexes(ctx); err != nil {
 		t.Fatalf("build the search indexes: %v", err)
 	}
 	requireMissing(nil, "once every search index is built")
-	dropped := []string{searchIndexes[1].Name, searchIndexes[len(searchIndexes)-1].Name}
+	const passIndex = "search_items_project_kind_author"
+	if _, err := store.Pool.Exec(ctx, "drop index "+passIndex); err != nil {
+		t.Fatalf("drop %s, an index of the filtered count pass: %v", passIndex, err)
+	}
+	requireMissing(nil, "with "+passIndex+" alone dropped")
+	requireSearchIndexesReady(t, store, false, "with "+passIndex+" alone dropped")
+	rebuilt, err := store.BuildSearchIndexes(ctx)
+	if want := []SearchIndexBuildResult{{Name: passIndex, Outcome: SearchIndexBuilt}}; err != nil || !slices.Equal(rebuilt, want) {
+		t.Fatalf("the build with %s alone dropped returned %+v, %v; want %+v", passIndex, rebuilt, err, want)
+	}
+	requireSearchIndexesReady(t, store, true, "once "+passIndex+" is built again")
+	dropped := []string{searchIndexesOfThePresent[1].Name, searchIndexesOfThePresent[len(searchIndexesOfThePresent)-1].Name}
 	for _, name := range dropped {
 		if _, err := store.Pool.Exec(ctx, "drop index "+name); err != nil {
 			t.Fatalf("drop %s: %v", name, err)
 		}
 	}
 	requireMissing(dropped, "with "+strings.Join(dropped, " and ")+" dropped")
+}
+
+// The first form of the filtered count pass's author index served a test of author ->> 'id'
+// (FilteredPassAuthorIDSQL). The build replaces it, and the index it leaves serves the pass and no such
+// test; a query by project and kind can still read it.
+func TestTheFilteredPassAuthorIndexServesNoTestOfAuthorArrowArrowID(t *testing.T) {
+	t.Parallel()
+	store := withoutSearchIndexes(t)
+	ctx := context.Background()
+	const index = "search_items_project_kind_author"
+	const ofOneKind = `select ctid from search_items where kind = 'comment' and author ->> 'id' = 'someone@example.com'`
+	const ofThePass = `select ctid from search_items where project_key = 'CORE' and kind = 'comment' and (` + FilteredPassAuthorIDSQL + `) = 'someone@example.com'`
+	onlyIndex := func() []string {
+		t.Helper()
+		rows, err := store.Pool.Query(ctx, `select 'drop index ' || c.relname from pg_index i join pg_class c on c.oid = i.indexrelid
+			where i.indrelid = 'search_items'::regclass and not i.indisprimary and c.relname <> $1`, index)
+		if err != nil {
+			t.Fatalf("read the other indexes of search_items: %v", err)
+		}
+		drops, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read the other indexes of search_items: %v", err)
+		}
+		return append(drops, `alter table search_items drop constraint search_items_pkey cascade`)
+	}
+	requireServes := func(query, condition string, want bool, when string) {
+		t.Helper()
+		plan := explainWithoutSeqScan(t, store, query, onlyIndex()...)
+		if !strings.Contains(plan, index) {
+			t.Fatalf("%s: the plan reads no %s, so it shows nothing of it:\n%s", when, index, plan)
+		}
+		served := false
+		for line := range strings.Lines(plan) {
+			served = served || strings.Contains(line, "Index Cond:") && strings.Contains(line, condition)
+		}
+		if served != want {
+			t.Fatalf("%s: %s serves %q: %t, want %t:\n%s", when, index, condition, served, want, plan)
+		}
+	}
+	if _, err := store.Pool.Exec(ctx, "create index "+index+" on search_items (project_key, kind, (author ->> 'id'))"); err != nil {
+		t.Fatalf("build the index's first form: %v", err)
+	}
+	requireServes(ofOneKind, "author ->> 'id'", true, "with the first form")
+
+	built, err := store.BuildSearchIndexes(ctx)
+	if want := (SearchIndexBuildResult{Name: index, Outcome: SearchIndexBuilt}); err != nil || !slices.Contains(built, want) {
+		t.Fatalf("the build over the first form returned %+v, %v; want it to hold %+v", built, err, want)
+	}
+	requireSearchIndexesReady(t, store, true, "after the build over the first form")
+	var forms int
+	if err := store.Pool.QueryRow(ctx, `select count(*) from pg_class where relname like $1 || '%'`, index).Scan(&forms); err != nil {
+		t.Fatalf("count the indexes named after %s: %v", index, err)
+	}
+	if forms != 1 {
+		t.Fatalf("%d indexes are named after %s once the first form is replaced, want 1", forms, index)
+	}
+	requireServes(ofOneKind, "author ->> 'id'", false, "with the index of this build")
+	requireServes(ofThePass, FilteredPassAuthorIDSQL, true, "with the index of this build")
+}
+
+// FilteredPassIndexesCurrentSQL holds only while each of the filtered count pass's four indexes is
+// valid, ready and live: the three on search_items the builder builds, and issues_project_status,
+// which a migration builds. Which of the twelve present indexes are built does not change it.
+func TestFilteredPassIndexesCurrentSQLHoldsOnlyWhileEachPassIndexIsBuilt(t *testing.T) {
+	t.Parallel()
+	store := withoutSearchIndexes(t)
+	ctx := context.Background()
+	requireCurrent := func(want bool, when string) {
+		t.Helper()
+		var current bool
+		if err := store.Pool.QueryRow(ctx, "select "+FilteredPassIndexesCurrentSQL).Scan(&current); err != nil {
+			t.Fatalf("%s: read whether the filtered pass's indexes are current: %v", when, err)
+		}
+		if current != want {
+			t.Fatalf("%s: FilteredPassIndexesCurrentSQL answered %t, want %t", when, current, want)
+		}
+	}
+	build := func(when string) {
+		t.Helper()
+		if _, err := store.BuildSearchIndexes(ctx); err != nil {
+			t.Fatalf("%s: build the search indexes: %v", when, err)
+		}
+	}
+	drop := func(name string) {
+		t.Helper()
+		if _, err := store.Pool.Exec(ctx, "drop index "+name); err != nil {
+			t.Fatalf("drop %s: %v", name, err)
+		}
+	}
+	requireCurrent(false, "with every search index dropped")
+	build("with every search index dropped")
+	requireCurrent(true, "once every search index is built")
+	drop("search_items_bm25")
+	requireCurrent(true, "with search_items_bm25, an index of the present, dropped")
+	for _, name := range []string{"search_items_project_kind_author", "search_items_project_kind_written_at", "search_items_project_kind_issue_key"} {
+		drop(name)
+		requireCurrent(false, "with "+name+" dropped")
+		build("with " + name + " dropped")
+		requireCurrent(true, "once "+name+" is built again")
+	}
+
+	const invalid = "search_items_project_kind_written_at"
+	drop(invalid)
+	writer, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { writer.Close(context.Background()) })
+	holding, err := writer.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := holding.Exec(ctx, "lock table search_items in row exclusive mode"); err != nil {
+		t.Fatalf("hold ROW EXCLUSIVE on search_items: %v", err)
+	}
+	builder, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { builder.Close(context.Background()) })
+	if _, err := builder.Exec(ctx, "set statement_timeout = '200ms'"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = builder.Exec(ctx, "create index concurrently "+invalid+" on search_items (project_key, kind, written_at)")
+	if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != "57014" {
+		t.Fatalf("the build while a writer holds search_items answered %v; want a statement timeout (57014)", err)
+	}
+	if err := holding.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	state, err := withConn(t, store, func(conn *pgx.Conn) (searchIndexCondition, error) {
+		return searchIndexStateOn(ctx, conn, "search_items", invalid)
+	})
+	if err != nil || state != searchIndexLeftover {
+		t.Fatalf("the catalog reads %s as %d, %v; want an INVALID leftover (%d)", invalid, state, err, searchIndexLeftover)
+	}
+	requireCurrent(false, "with "+invalid+" INVALID")
+	build("with " + invalid + " INVALID")
+	requireCurrent(true, "once the INVALID "+invalid+" is built again")
+
+	drop("issues_project_status")
+	requireCurrent(false, "with issues_project_status dropped")
 }
 
 func TestBuildSearchIndexesDropsAnInvalidLeftoverAndBuildsItAgain(t *testing.T) {
@@ -327,8 +486,33 @@ func TestBuildSearchIndexesBuildsNothingWhileAnotherSessionHoldsItsKey(t *testin
 	requireSearchIndexesReady(t, store, true, "after the build once the key was free")
 }
 
+func TestASearchIndexBuildDefersToAPartialIndexBuild(t *testing.T) {
+	t.Parallel()
+	store := openTestStore(t)
+	ctx := context.Background()
+	if _, err := store.Pool.Exec(ctx, "drop index search_items_kind_written_at"); err != nil {
+		t.Fatal(err)
+	}
+	fillScanned(t, store)
+	_, end := startPartialScan(t, store, "scanned", "id")
+	built, err := store.BuildSearchIndexes(ctx)
+	if !errors.Is(err, ErrIndexBuildDeferred) || len(built) != 0 {
+		t.Fatalf("the search build beside S answered %+v, %v; want nothing built and ErrIndexBuildDeferred", built, err)
+	}
+	if _, _, found := indexValidity(t, store, "search_items_kind_written_at"); found {
+		t.Fatal("search_items_kind_written_at stands after the deferred build, want no build started")
+	}
+	end()
+	if built, err := store.BuildSearchIndexes(ctx); err != nil || !slices.Equal(built, []SearchIndexBuildResult{{Name: "search_items_kind_written_at", Outcome: SearchIndexBuilt}}) {
+		t.Fatalf("the search build once S ended answered %+v, %v; want search_items_kind_written_at built", built, err)
+	}
+}
+
 const testOwnConnections = "search-index-budget-test"
 
+// TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool runs the build in a store whose roles do
+// not include worker, as those of envoy-dispatch migrate run with DISPATCH_ROLES=api do not, whose
+// build takes its session and its lock watch from the shared pool.
 func TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool(t *testing.T) {
 	t.Parallel()
 	const budget = 3
@@ -337,6 +521,7 @@ func TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool(t *testing.T) {
 		poolOf(budget)(config)
 		config.ConnConfig.Tracer = builds
 	}))
+	store.Pool.roles = roles.Of(roles.API)
 	start := time.Unix(0, 0).UTC()
 	fake := clocktest.New(start)
 	store.locking.Clock = fake
@@ -442,10 +627,13 @@ func TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool(t *testing.T) {
 	requireSearchIndexesReady(t, store, true, "after the build that outwaited its watch's readings")
 }
 
-func TestBuildSearchIndexesOnKeepsItsWatchOnTheBoundedCopy(t *testing.T) {
+// TestASearchIndexBuildKeepsItsWatchOnTheStoresOwnBounds runs the build in a store whose roles do not
+// include worker, whose lock watch waits for a connection of the shared pool.
+func TestASearchIndexBuildKeepsItsWatchOnTheStoresOwnBounds(t *testing.T) {
 	t.Parallel()
 	const bound = 2 * pgmigrate.IndexBuildLockTimeout
 	database := dropSearchIndexes(t, openTestStoreWithPool(t, poolOf(3)))
+	database.Pool.roles = roles.Of(roles.API)
 	ctx := testwait.Context(t)
 	start := time.Unix(0, 0).UTC()
 	fake := clocktest.New(start)
@@ -481,7 +669,7 @@ func TestBuildSearchIndexesOnKeepsItsWatchOnTheBoundedCopy(t *testing.T) {
 	}
 	done := make(chan answer, 1)
 	go func() {
-		built, err := database.BuildSearchIndexesOn(ctx, fake, bound, bound+time.Minute)
+		built, err := boundedCopy(database, fake, bound, bound+time.Minute).BuildSearchIndexes(ctx)
 		done <- answer{built, err}
 	}()
 	backend := testwait.Until(t, "the bounded build to queue behind its writer", func() (uint32, bool) {
@@ -543,7 +731,7 @@ func TestABoundedSearchIndexBuildUnlockEndsOnItsClock(t *testing.T) {
 	}
 	done := make(chan answer, 1)
 	go func() {
-		built, err := traced.BuildSearchIndexesOn(testwait.Context(t), fake, time.Minute, 2*time.Minute)
+		built, err := boundedCopy(traced, fake, time.Minute, 2*time.Minute).BuildSearchIndexes(testwait.Context(t))
 		done <- answer{built, err}
 	}()
 	unlock := testwait.Receive(t, "the build to send its advisory unlock", gate.started)
@@ -941,6 +1129,7 @@ func TestASearchIndexBuildOutlastsTheTimeoutsADatabaseDefaultSets(t *testing.T) 
 			t.Fatalf("set the database's default %s: %v", setting, err)
 		}
 	}
+	adminExec(t, adminDatabaseURL(t), "alter role current_user in database "+pgx.Identifier{database}.Sanitize()+" reset statement_timeout")
 	defaulted := storeWithPool(t, store.Pool.Config().ConnString(), func(*pgxpool.Config) {})
 	var statement, transaction string
 	if err := defaulted.Pool.QueryRow(ctx, "select current_setting('statement_timeout'), current_setting('transaction_timeout')").Scan(&statement, &transaction); err != nil || statement != "1s" || transaction != "1s" {
@@ -1045,6 +1234,38 @@ func TestASearchIndexBuildSendsItsClientNoMessage(t *testing.T) {
 
 const killedBuildChildEnv, killedBuildIndexEnv = "STORE_KILLED_SEARCH_INDEX_BUILD_URL", "STORE_KILLED_SEARCH_INDEX_BUILD_INDEX"
 
+func TestASearchIndexBuildsSessionNeverChecksForItsClient(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	opened := openTestStore(t)
+	config := opened.Pool.Config()
+	config.ConnConfig.RuntimeParams["client_connection_check_interval"] = "100ms"
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("open a pool whose sessions check for their client: %v", err)
+	}
+	t.Cleanup(func() {
+		testwait.Returns(t, "every connection of the checking pool to come back, so the pool closes", pool.Close)
+	})
+	store := &Store{Pool: NewPool(pool), storeSettings: opened.storeSettings}
+	conns, err := store.backgroundBuildConns()
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := store.acquireIndexBuildSession(ctx, conns, SearchIndexLockKey, ErrSearchIndexBuildHeld)
+	if err != nil {
+		t.Fatalf("take the build's session: %v", err)
+	}
+	var interval, before string
+	read := session.QueryRow(ctx, `select setting, reset_val from pg_settings where name = 'client_connection_check_interval'`).Scan(&interval, &before)
+	if err := store.finishIndexBuildSession(ctx, session, SearchIndexLockKey, searchIndexKeyName, read); err != nil {
+		t.Fatalf("read the setting of the build's session and end it: %v", err)
+	}
+	if interval != "0" || before != "100" {
+		t.Fatalf("the build's session checks for its client every %s ms, and its pool's sessions every %s ms; want 0, which never checks, and 100", interval, before)
+	}
+}
+
 func TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1078,10 +1299,9 @@ func TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid(t *testing.
 		t.Fatalf("kill the child that builds %s: %v", index.Name, err)
 	}
 	_ = child.Wait()
-	for watched := time.Now(); time.Since(watched) < time.Second; time.Sleep(testwait.Poll) {
-		if backendState(t, store, pid) == "" {
-			t.Fatalf("the killed build's backend %d ended while the build waited for the writer, so Postgres saw its client's close; want it to wait on. The child's output:\n%s", pid, output.String())
-		}
+	waitForAClosedClientsCheck(t, store)
+	if backendState(t, store, pid) == "" {
+		t.Fatalf("the killed build's backend %d ended while the build waited for the writer, so Postgres saw its client's close; want it to wait on. The child's output:\n%s", pid, output.String())
 	}
 	if err := writing.Rollback(ctx); err != nil {
 		t.Fatalf("end the writer: %v", err)
@@ -1092,6 +1312,37 @@ func TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid(t *testing.
 			pid, index.Name, found, valid, now, oid, output.String())
 	}
 	requireSearchIndexKeyFree(t, store, fmt.Sprintf("once the killed build's backend %d ended", pid))
+}
+
+func waitForAClosedClientsCheck(t *testing.T, store *Store) {
+	t.Helper()
+	ctx := context.Background()
+	for range 2 {
+		connected, err := pgconn.Connect(ctx, store.Pool.Config().ConnString())
+		if err != nil {
+			t.Fatalf("connect the client whose close Postgres checks: %v", err)
+		}
+		client, err := connected.Hijack()
+		if err != nil {
+			t.Fatalf("take the connection from pgx, which cancels a statement whose connection breaks, so that a check alone ends it: %v", err)
+		}
+		pid := int32(client.PID)
+		client.Frontend.SendQuery(&pgproto3.Query{String: "select pg_sleep(3600)"})
+		if err := client.Frontend.Flush(); err != nil {
+			t.Fatalf("send the statement of backend %d: %v", pid, err)
+		}
+		testwait.Until(t, fmt.Sprintf("backend %d to sleep in its client's statement", pid), func() (string, bool) {
+			var waits string
+			if err := store.Pool.QueryRow(ctx, "select coalesce(wait_event, '') from pg_stat_activity where pid = $1", pid).Scan(&waits); err != nil {
+				t.Fatalf("read what backend %d waits for: %v", pid, err)
+			}
+			return waits, waits == "PgSleep"
+		})
+		if err := client.Conn.Close(); err != nil {
+			t.Fatalf("close the client of backend %d: %v", pid, err)
+		}
+		waitForGoneBackend(t, store, pid, "Postgres has not checked for its client's close")
+	}
 }
 
 //nolint:paralleltest // it runs only as the child process TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid starts with -test.run naming this test alone, and kills.

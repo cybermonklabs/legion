@@ -1543,7 +1543,7 @@ func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *api
 		t.Fatalf("commit the windows' write: %v", err)
 	}
 	stop()
-	fillMeaningVectors(t, ctx, database)
+	apitest.FillMeaningVectors(t, ctx, database)
 	var copies int64
 	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors`).Scan(&copies); err != nil {
 		t.Fatalf("count the windows' copies: %v", err)
@@ -2165,6 +2165,8 @@ func searchAtACutAnswersMains(t *testing.T) {
 		settings           []string
 		mainRead, bothRead int
 		main               apitest.StatementAnswer
+		parameters         core.SearchParametersForTest
+		words              bool
 	}
 	var cases []cutCase
 	var oracle []searchAtACutRead
@@ -2201,6 +2203,7 @@ func searchAtACutAnswersMains(t *testing.T) {
 			name: shape.name, statement: statement.name, unfiltered: shape.unfiltered, meaning: statement.meaning,
 			held: held, live: live, arguments: arguments, settings: settings,
 			mainRead: len(oracle), bothRead: -1,
+			parameters: parameters, words: statement.meaning && statement.ranksFirst,
 		}
 		oracle = append(oracle, searchAtACutRead{statement: mainAt8853AsOfStatement(base, statement.meaning, cut.Time(), set),
 			arguments: arguments, settings: settings, prepared: true})
@@ -2260,6 +2263,9 @@ func searchAtACutAnswersMains(t *testing.T) {
 	var checked []cutCase
 	for _, c := range cases {
 		if c.held {
+			if c.words {
+				c.arguments = append(slices.Clone(c.arguments), searchMeaningArgumentsAtACut(t, w.database, cut, c.parameters, true, w.embedder.Identity())[core.SearchWordsParamForTest-1])
+			}
 			lives = append(lives, searchAtACutRead{statement: c.live, arguments: c.arguments, settings: c.settings})
 			checked = append(checked, c)
 		}

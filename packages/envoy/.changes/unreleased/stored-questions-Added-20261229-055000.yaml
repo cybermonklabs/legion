@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `dispatch-seed --stored-questions` stores questions longer than the 1,000 units that a create takes,
+  as asks written before that cap hold them. `loadgen seed-asks --dispatch-seed <binary>` uses it, so the
+  load-test stack can seed the committed census of asks. `stack.sh setup` builds the binary. Without it
+  `seed-asks` still refuses such a census before it writes anything.
+time: 2026-12-29T05:50:00.000000000Z
+custom:
+    Issue: stored-questions

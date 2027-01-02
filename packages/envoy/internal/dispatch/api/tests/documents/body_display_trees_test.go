@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const bodyTreeFooter = `<!-- legion: {"session":"s1","phase":"retro"} -->`
@@ -151,7 +152,7 @@ func TestBodyTreeOfAStoredCommentMessageAndReplyDrawsTheFooterAsNothing(t *testi
 	t.Run("a write's own answer", func(t *testing.T) {
 		request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
 			map[string]any{"body": footedBody("A **written** comment")}, "alice")
-		request.Header.Set(core.DisplayTreesHeaderForTest, "1")
+		request.Header.Set(texttrees.Header, "1")
 		written := httptest.NewRecorder()
 		handler.ServeHTTP(written, request)
 		if written.Code != http.StatusCreated {
@@ -188,7 +189,7 @@ func TestBodyTreeOfAStoredCommentMessageAndReplyDrawsTheFooterAsNothing(t *testi
 	})
 
 	t.Run("a document keeps the comment", func(t *testing.T) {
-		answer := apitest.TreesRequest(t, handler, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", true)
+		answer := apitest.TreesRequest(t, handler, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", true)
 		tree, held := apitest.ValueAt(t, answer, "markdown_tree")
 		if !held {
 			t.Fatalf("the document's text carries no markdown_tree:\n\t%s", answer.Body.String())

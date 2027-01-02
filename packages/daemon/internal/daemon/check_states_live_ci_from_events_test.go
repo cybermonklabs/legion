@@ -14,8 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -60,8 +58,7 @@ var statesCIIntakes = []statesCIIntake{
 
 type ciEventsRows struct {
 	*statesProof
-	lane         *statesCILane
-	daemonClient *dispatch.HTTPClient
+	lane *statesCILane
 }
 
 func (r *statesProof) ciFromEvents() {
@@ -69,9 +66,8 @@ func (r *statesProof) ciFromEvents() {
 	fmt.Printf("== %s\n", statesCIFromEventsGroup)
 	statesRunIDs = max(statesRunIDs, int64(r.issues["failure-from-lane"][0].number)*100)
 	g := &ciEventsRows{
-		statesProof:  r,
-		lane:         watchCILane(r),
-		daemonClient: dispatch.New(r.dispatch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(r.dispatch.token, nil)),
+		statesProof: r,
+		lane:        watchCILane(r),
 	}
 	failed := len(r.failed)
 	rows := map[string]func(){

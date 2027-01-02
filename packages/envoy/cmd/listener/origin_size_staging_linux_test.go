@@ -83,7 +83,7 @@ func TestOriginSizeNoticeWaitsForFileBackedStaging(t *testing.T) {
 					answer <- nil
 					return
 				}
-				answer <- publishOriginSizeNotice(caller, cfg, sizedSender, letter, key)
+				answer <- publishOriginSizeNotice(caller, cfg, sessionNoticePath{subject: letter.Topic, session: sizedSender}, letter, key)
 			}()
 
 			permit := testwait.Receive(t, "the stored permit to reach the reservation authority", reserved)

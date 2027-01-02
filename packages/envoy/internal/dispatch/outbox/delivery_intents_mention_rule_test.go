@@ -464,7 +464,7 @@ func TestFailedExplicitMentionFallbackKeepsItsDeliberateOrder(t *testing.T) {
 		t.Fatalf("decode the fallback's source event: %v", err)
 	}
 	if source.ID != fallbackEvent || source.Type != "comment.created" ||
-		payloadString(source.Payload, "id") != comment || payloadString(source.Payload, "body") != fallbackBody {
+		model.StoredPayloadString(source.Payload, "id") != comment || model.StoredPayloadString(source.Payload, "body") != fallbackBody {
 		t.Fatalf("stored fallback source = %+v, want the original comment %s and its body", source, comment)
 	}
 	t.Logf("JetStream sequence %d holds one deliberate copy of event %s on %s under %s", raw.Sequence, recovered.EventID, raw.Subject, recovered.DedupeKey)

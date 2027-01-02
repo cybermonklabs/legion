@@ -82,7 +82,7 @@ func TestTheBackgroundWaitHoldsForTheEventStreamRelay(t *testing.T) {
 	horizontest.PollInProcess(t, "the subscription subscribes to the relay", database, func() bool {
 		return testserver.RelaySubscribers((*api.ServerEventRelayForTest(served))) == 1
 	})
-	requireBackgroundWaitHoldsUntilTheSubscriberLeaves(t, served, "the event stream relay", "core.(*EventStreamRelay).Wait", func() {
+	requireBackgroundWaitHoldsUntilTheSubscriberLeaves(t, served, "the event stream relay", "events.(*EventStreamRelay).Wait", func() {
 		testwait.Returns(t, "the events subscription's goroutine to return once stopped", running.Stop)
 		apitest.WaitUntil(t, "the stopped subscription leaves the relay", func() bool {
 			return testserver.RelaySubscribers((*api.ServerEventRelayForTest(served))) == 0
@@ -125,7 +125,6 @@ func TestRegisterRefusesANilLifetime(t *testing.T) {
 			t.Fatal("api.Register with no lifetime did not panic, want a refusal")
 		}
 	}()
-	//nolint:staticcheck // the nil lifetime is what this test passes.
 	api.Register(http.NewServeMux(), nil, core.Deps{})
 	t.Fatal("api.Register with no lifetime returned, want a panic")
 }

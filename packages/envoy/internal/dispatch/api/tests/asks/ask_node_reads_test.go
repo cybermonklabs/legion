@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -32,7 +33,7 @@ func TestEveryReadOfAnAnswerReadsTheAsksNodeNotItsRow(t *testing.T) {
 	if tag, err := database.Pool.Exec(ctx, `update asks set state = 'open', answer = null where id = $1`, askID); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("reopen the row of ask %s alone, as the release before writes it: %v", askID, err)
 	}
-	if state, held, err := graphstore.CurrentValue(ctx, database.Pool, graphstore.KindAsk, askID, graphstore.TupleAnswerState); err != nil || !held || state != asks.StateAnswered {
+	if state, held, err := graphstoretest.CurrentValue(ctx, database.Pool, graphstore.KindAsk, askID, graphstore.TupleAnswerState); err != nil || !held || state != asks.StateAnswered {
 		t.Fatalf("the node of ask %s holds answer_state %q (held %t, %v), want answered: the readers below would prove nothing", askID, state, held, err)
 	}
 
@@ -64,20 +65,40 @@ func TestEveryReadOfAnAnswerReadsTheAsksNodeNotItsRow(t *testing.T) {
 	one := testserver.ReadBlockAsk(t, handler, askID)
 	nodes("one ask (GET /api/v1/asks/{id}, askReadColumns)", one.State, one.Answer)
 
-	const questions = "the spec's open questions (GET /api/v1/issues/{key}/decisions open_questions, specOpenQuestions)"
-	decided := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/decisions", nil, "alice")
+	const workflow = "the asks of the issue's workflow (GET /api/v2/issues/{key}/workflow, workflowAsksOf)"
+	snapshot := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/workflow", nil, "alice")
+	if snapshot.Code != http.StatusOK {
+		t.Fatalf("%s: status=%d body=%s", workflow, snapshot.Code, snapshot.Body.String())
+	}
+	shown := false
+	for _, ask := range apitest.DecodeBody[apitest.PeopleSnapshotRead](t, snapshot).Asks {
+		if ask.ID == askID {
+			shown = true
+			nodes(workflow, ask.State, ask.Answer)
+		}
+	}
+	if !shown {
+		t.Errorf("%s hold no ask %s", workflow, askID)
+	}
+
+	const questions = "the spec's open questions (GET /api/v2/issues/{key}/decisions?include=open_questions, openIssueAsksV2)"
+	decided := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/decisions?include=open_questions", nil, "alice")
 	if decided.Code != http.StatusOK {
 		t.Fatalf("%s: status=%d body=%s", questions, decided.Code, decided.Body.String())
 	}
-	for _, question := range apitest.DecodeBody[struct {
-		OpenQuestions []model.Ask `json:"open_questions"`
-	}](t, decided).OpenQuestions {
+	open := apitest.DecodeBody[struct {
+		OpenQuestions *[]model.Ask `json:"open_questions"`
+	}](t, decided).OpenQuestions
+	if open == nil {
+		t.Fatalf("%s: body=%s, want the open_questions that include names", questions, decided.Body.String())
+	}
+	for _, question := range *open {
 		if question.ID == askID {
 			t.Errorf("%s hold ask %s, %s, which its node holds answered by alice", questions, askID, question.State)
 		}
 	}
 
-	const hit = "a search hit's ask (GET /api/v1/search, attachAskStates)"
+	const hit = "a search hit's ask (GET /api/v1/search, asks.QueueEndings)"
 	searched := apitest.RawHitAsk(t, apitest.RawSearchHit(t, apitest.RawSearchResults(t, apitest.SearchRequest(t, handler, "q=transport&limit=50")), "ask", askID))
 	var state string
 	var read *model.AskAnswer
@@ -96,8 +117,8 @@ func TestEveryReadOfAnAnswerReadsTheAsksNodeNotItsRow(t *testing.T) {
 		reader, state string
 		holds         bool
 	}{
-		{"the issue's open asks (GET /api/v1/issues/{key}/asks?state=open, readerIssueAsksQueryOpen)", "open", false},
-		{"the issue's answered asks (GET /api/v1/issues/{key}/asks?state=answered, readerIssueAsksQueryAnswered)", "answered", true},
+		{"the issue's open asks (GET /api/v1/issues/{key}/asks?state=open)", "open", false},
+		{"the issue's answered asks (GET /api/v1/issues/{key}/asks?state=answered)", "answered", true},
 	} {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks?state="+list.state, nil, "alice")
 		if response.Code != http.StatusOK {
@@ -118,8 +139,8 @@ func TestEveryReadOfAnAnswerReadsTheAsksNodeNotItsRow(t *testing.T) {
 		reader, state string
 		holds         bool
 	}{
-		{"the issue's open ask page (GET /api/v1/issues/{key}/asks?order=activity&state=open, askThreadPageQueryOpen)", "open", false},
-		{"the issue's answered ask page (GET /api/v1/issues/{key}/asks?order=activity&state=answered, askThreadPageQueryAnswered)", "answered", true},
+		{"the issue's open ask page (GET /api/v1/issues/{key}/asks?order=activity&state=open)", "open", false},
+		{"the issue's answered ask page (GET /api/v1/issues/{key}/asks?order=activity&state=answered)", "answered", true},
 	} {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks?order=activity&state="+page.state, nil, "alice")
 		if response.Code != http.StatusOK {
@@ -139,7 +160,7 @@ func TestEveryReadOfAnAnswerReadsTheAsksNodeNotItsRow(t *testing.T) {
 		}
 	}
 
-	const detail = "the issue detail's open asks (GET /api/v1/issues/{key} open_asks, readerIssueAsksQueryOpen)"
+	const detail = "the issue detail's open asks (GET /api/v1/issues/{key} open_asks)"
 	detailed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "alice")
 	if detailed.Code != http.StatusOK {
 		t.Fatalf("%s: status=%d body=%s", detail, detailed.Code, detailed.Body.String())
@@ -217,7 +238,7 @@ func TestEveryAnswerAPersonsPagesShowReadsTheAsksNode(t *testing.T) {
 		}
 	}
 
-	const mine = "a person's answers (GET /api/v1/me/answers, listMyAnswers)"
+	const mine = "a person's answers (GET /api/v1/me/answers)"
 	page := testserver.GetMyAnswers(t, handler, "alice", "")
 	for _, id := range []string{issueAsk, documentAsk} {
 		found := false
@@ -282,8 +303,8 @@ func TestEveryAnswerAPersonsPagesShowReadsTheAsksNode(t *testing.T) {
 		reader, state string
 		holds         bool
 	}{
-		{"a document's open asks (GET /api/v1/artifacts/{id}/asks?state=open, readerArtifactAsksQueryOpen)", "open", false},
-		{"a document's answered asks (GET /api/v1/artifacts/{id}/asks?state=answered, readerArtifactAsksQueryAnswered)", "answered", true},
+		{"a document's open asks (GET /api/v1/artifacts/{id}/asks?state=open)", "open", false},
+		{"a document's answered asks (GET /api/v1/artifacts/{id}/asks?state=answered)", "answered", true},
 	} {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/asks?state="+list.state, nil, "alice")
 		if response.Code != http.StatusOK {

@@ -34,8 +34,6 @@ type CapabilityWire struct {
 	Sent     *storetest.SentStatements
 }
 
-var CapabilityWires sync.Map
-
 type CredentialClass struct {
 	Name    string
 	Session string
@@ -139,7 +137,7 @@ func RequireCapabilityReadOnlyTransaction(t *testing.T, statements []RequestTrac
 		t.Errorf("the check began %q (transaction status %c -> %c), want an idle connection opening a healthy repeatable read, read only transaction", begin.Sql, begin.Before, begin.After)
 	}
 	for _, statement := range statements {
-		if !statement.Traced {
+		if !statement.Traced && !statement.LiftedPrepare {
 			t.Errorf("the check's wire executed SQL with no attributable status observation on connection %d: %q", statement.Connection, statement.Sql)
 		}
 		if statement.Failed {

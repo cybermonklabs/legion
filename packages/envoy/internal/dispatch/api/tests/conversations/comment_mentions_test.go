@@ -212,19 +212,19 @@ func TestMentionReplyRequiresItsAttemptTargetAndIsIdempotent(t *testing.T) {
 	}))
 	testserver.SettledCommentDeliveries(t, database, comment.ID)
 
-	human := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
+	human := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/comments/"+comment.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "Human cannot answer.",
 	}, "alice")
 	if human.Code != http.StatusForbidden || !strings.Contains(human.Body.String(), `"code":"REPLY_FORBIDDEN"`) {
 		t.Fatalf("human comment reply: status=%d body=%s", human.Code, human.Body.String())
 	}
-	wrongSession := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
+	wrongSession := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+comment.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s2"}, "attempt": 1, "body": "Wrong session.",
 	})
 	if wrongSession.Code != http.StatusForbidden || !strings.Contains(wrongSession.Body.String(), `"code":"REPLY_FORBIDDEN"`) {
 		t.Fatalf("wrong-session comment reply: status=%d body=%s", wrongSession.Code, wrongSession.Body.String())
 	}
-	answered := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
+	answered := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+comment.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "Yes, it can ship.",
 	})
 	if answered.Code != http.StatusCreated {
@@ -234,19 +234,19 @@ func TestMentionReplyRequiresItsAttemptTargetAndIsIdempotent(t *testing.T) {
 	if answer.ReplyTo == nil || *answer.ReplyTo != comment.ID || answer.Body != "Yes, it can ship." {
 		t.Fatalf("answered comment = %#v", answer)
 	}
-	repeated := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
+	repeated := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+comment.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "A duplicate answer.",
 	})
 	if repeated.Code != http.StatusOK || apitest.DecodeBody[apitest.MentionedCommentRead](t, repeated).ID != answer.ID {
 		t.Fatalf("repeated answer: status=%d body=%s", repeated.Code, repeated.Body.String())
 	}
-	retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/deliveries", map[string]any{
+	retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/comments/"+comment.ID+"/deliveries", map[string]any{
 		"delivery": "steer",
 	}, "alice")
 	if retry.Code != http.StatusCreated || apitest.DecodeBody[apitest.CommentDeliveryRead](t, retry).Attempt != 2 {
 		t.Fatalf("create stale reply attempt: status=%d body=%s", retry.Code, retry.Body.String())
 	}
-	staleAnswer := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
+	staleAnswer := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+comment.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 2, "body": "The stale attempt also arrived.",
 	})
 	if staleAnswer.Code != http.StatusCreated {
@@ -295,7 +295,7 @@ func TestMentionReplyErrorRecordsAttemptWithoutComment(t *testing.T) {
 		"body": "Are you there?", "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
 	testserver.SettledCommentDeliveries(t, database, comment.ID)
-	failure := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
+	failure := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+comment.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "error": "No active model.",
 	})
 	if failure.Code != http.StatusOK {
@@ -305,21 +305,25 @@ func TestMentionReplyErrorRecordsAttemptWithoutComment(t *testing.T) {
 	if attempt.State != "failed" || attempt.Error == nil || *attempt.Error != "No active model." || attempt.ReplyID != nil {
 		t.Fatalf("failed answer attempt = %#v", attempt)
 	}
-	reloaded := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/comments/"+comment.ID, nil, "alice")
+	reloaded := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/comments/"+comment.ID, nil, "alice")
 	if reloaded.Code != http.StatusOK {
 		t.Fatalf("reload comment after failed answer: status=%d body=%s", reloaded.Code, reloaded.Body.String())
 	}
-	var thread struct {
-		Comment apitest.MentionedCommentRead   `json:"comment"`
-		Replies []apitest.MentionedCommentRead `json:"replies"`
-	}
-	if err := json.Unmarshal(reloaded.Body.Bytes(), &thread); err != nil {
-		t.Fatalf("decode reloaded comment: %v", err)
-	}
+	thread := decodeMentionedThread(t, reloaded)
 	if len(thread.Replies) != 0 || len(thread.Comment.Deliveries) != 1 || thread.Comment.Deliveries[0].Error == nil ||
 		*thread.Comment.Deliveries[0].Error != "No active model." {
 		t.Fatalf("failed answer readback = %#v", thread)
 	}
+}
+
+type mentionedThread struct {
+	Comment apitest.MentionedCommentRead
+	Replies []apitest.MentionedCommentRead `json:"replies"`
+}
+
+func decodeMentionedThread(t *testing.T, response *httptest.ResponseRecorder) mentionedThread {
+	t.Helper()
+	return apitest.DecodeThread(t, response.Body.Bytes(), func(read *mentionedThread) any { return &read.Comment })
 }
 
 // A Retry of a mention resolves its target again, as a person or a session asks for it, and a
@@ -402,14 +406,14 @@ func TestMentionRetrySelectsOneTargetAndReresolvesIt(t *testing.T) {
 		t.Fatalf("initial retry candidate = %#v", settled)
 	}
 	answer(true, "s1")
-	humanRetry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+single.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice")
+	humanRetry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/comments/"+single.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice")
 	if humanRetry.Code != http.StatusCreated {
 		t.Fatalf("human retry: status=%d body=%s", humanRetry.Code, humanRetry.Body.String())
 	}
 	if attempt := apitest.DecodeBody[apitest.CommentDeliveryRead](t, humanRetry); attempt.Attempt != 2 || attempt.Target != "session:s1" || attempt.State != "sent" {
 		t.Fatalf("human retry attempt = %#v", attempt)
 	}
-	bearerRetry := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+single.ID+"/deliveries", map[string]any{
+	bearerRetry := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+single.ID+"/deliveries", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s2"}, "delivery": "btw",
 	})
 	if bearerRetry.Code != http.StatusCreated {
@@ -423,11 +427,11 @@ func TestMentionRetrySelectsOneTargetAndReresolvesIt(t *testing.T) {
 		"body": "Select exactly one retry target.", "mentions": []map[string]any{{"target": "session:s1"}, {"target": "session:s2"}},
 	}))
 	testserver.SettledCommentDeliveries(t, database, multiple.ID)
-	missingTarget := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+multiple.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice")
+	missingTarget := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/comments/"+multiple.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice")
 	if missingTarget.Code != http.StatusBadRequest || !strings.Contains(missingTarget.Body.String(), `"code":"MENTION_INPUT"`) {
 		t.Fatalf("multi-target retry without target: status=%d body=%s", missingTarget.Code, missingTarget.Body.String())
 	}
-	namedRetry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+multiple.ID+"/deliveries", map[string]any{
+	namedRetry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/comments/"+multiple.ID+"/deliveries", map[string]any{
 		"target": "session:s2", "delivery": "steer",
 	}, "alice")
 	if namedRetry.Code != http.StatusCreated {
@@ -442,7 +446,7 @@ func TestMentionRetrySelectsOneTargetAndReresolvesIt(t *testing.T) {
 	}))
 	testserver.SettledCommentDeliveries(t, database, role.ID)
 	answer(true, "s2")
-	roleRetry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+role.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice")
+	roleRetry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/comments/"+role.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice")
 	if roleRetry.Code != http.StatusCreated {
 		t.Fatalf("role retry: status=%d body=%s", roleRetry.Code, roleRetry.Body.String())
 	}
@@ -450,7 +454,7 @@ func TestMentionRetrySelectsOneTargetAndReresolvesIt(t *testing.T) {
 		t.Fatalf("role retry attempt = %#v", attempt)
 	}
 	answer(true, "")
-	noHolderRetry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+role.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice")
+	noHolderRetry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/comments/"+role.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice")
 	if noHolderRetry.Code != http.StatusCreated {
 		t.Fatalf("no-holder retry: status=%d body=%s", noHolderRetry.Code, noHolderRetry.Body.String())
 	}
@@ -487,17 +491,11 @@ func TestCommentMentionReadProjectionIncludesReplyChain(t *testing.T) {
 	if reply.ReplyTo == nil || *reply.ReplyTo != root.ID {
 		t.Fatalf("reply mention = %#v", reply)
 	}
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/comments/"+root.ID, nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/comments/"+root.ID, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read mention thread: status=%d body=%s", response.Code, response.Body.String())
 	}
-	var thread struct {
-		Comment apitest.MentionedCommentRead   `json:"comment"`
-		Replies []apitest.MentionedCommentRead `json:"replies"`
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &thread); err != nil {
-		t.Fatalf("decode mention thread: %v", err)
-	}
+	thread := decodeMentionedThread(t, response)
 	if len(thread.Comment.Mentions) != 1 || len(thread.Comment.Deliveries) != 1 ||
 		len(thread.Replies) != 1 || thread.Replies[0].ID != reply.ID || len(thread.Replies[0].Mentions) != 1 ||
 		len(thread.Replies[0].Deliveries) != 1 {
@@ -571,7 +569,7 @@ func TestCallbackReplyUnderAnAskJoinsTheAskThread(t *testing.T) {
 	}))
 	testserver.SettledCommentDeliveries(t, database, clarification.ID)
 
-	answered := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+clarification.ID+"/reply", map[string]any{
+	answered := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+clarification.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "The second approach.",
 	})
 	if answered.Code != http.StatusCreated {
@@ -848,7 +846,7 @@ func TestReplyDuringAMentionSendStillRecordsTheDeliveryReceipt(t *testing.T) {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+frame.Delivery.CommentID+"/reply", map[string]any{
+			reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+frame.Delivery.CommentID+"/replies", map[string]any{
 				"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": frame.Delivery.Attempt,
 				"target": frame.Delivery.Target, "body": "Answered before the send returned.",
 			})

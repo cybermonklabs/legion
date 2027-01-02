@@ -2,7 +2,7 @@
   "awaiting": {
     "request": {
       "method": "GET",
-      "path": "/api/v1/artifacts/00000000-0000-4000-8000-000000000011",
+      "path": "/api/v2/artifacts/00000000-0000-4000-8000-000000000011",
       "query": "",
       "headers": {
         "Accept": "application/json",
@@ -48,7 +48,7 @@
   "carried": {
     "request": {
       "method": "GET",
-      "path": "/api/v1/artifacts/00000000-0000-4000-8000-000000000004",
+      "path": "/api/v2/artifacts/00000000-0000-4000-8000-000000000004",
       "query": "",
       "headers": {
         "Accept": "application/json",
@@ -94,7 +94,7 @@
   "changes_requested": {
     "request": {
       "method": "GET",
-      "path": "/api/v1/artifacts/00000000-0000-4000-8000-000000000009",
+      "path": "/api/v2/artifacts/00000000-0000-4000-8000-000000000009",
       "query": "",
       "headers": {
         "Accept": "application/json",
@@ -140,7 +140,7 @@
   "draft": {
     "request": {
       "method": "GET",
-      "path": "/api/v1/artifacts/00000000-0000-4000-8000-000000000012",
+      "path": "/api/v2/artifacts/00000000-0000-4000-8000-000000000012",
       "query": "",
       "headers": {
         "Accept": "application/json",
@@ -186,7 +186,7 @@
   "own": {
     "request": {
       "method": "GET",
-      "path": "/api/v1/artifacts/00000000-0000-4000-8000-000000000002",
+      "path": "/api/v2/artifacts/00000000-0000-4000-8000-000000000002",
       "query": "",
       "headers": {
         "Accept": "application/json",
@@ -232,7 +232,7 @@
   "plan_review": {
     "request": {
       "method": "GET",
-      "path": "/api/v1/artifacts/00000000-0000-4000-8000-000000000006",
+      "path": "/api/v2/artifacts/00000000-0000-4000-8000-000000000006",
       "query": "",
       "headers": {
         "Accept": "application/json",
@@ -278,7 +278,7 @@
   "stale": {
     "request": {
       "method": "GET",
-      "path": "/api/v1/artifacts/00000000-0000-4000-8000-000000000004",
+      "path": "/api/v2/artifacts/00000000-0000-4000-8000-000000000004",
       "query": "",
       "headers": {
         "Accept": "application/json",

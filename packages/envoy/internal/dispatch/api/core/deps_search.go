@@ -21,6 +21,8 @@ type SearchDeps struct {
 	// (searchPipelineInputs).
 	EmbedKeepWarmInterval time.Duration
 	EmbedKeepWarmIdentity string
+	MeaningVectorArms     bool
+	MeaningSlots          int
 	// SearchHedgeAfter is how long a search of the present lets its meaning statement run alone
 	// before it starts its keyword statement beside it, on a second connection, under what is left
 	// of searchStatementBound (cmd/dispatch: DISPATCH_SEARCH_HEDGE_AFTER; runHedgedMeaningSearch).

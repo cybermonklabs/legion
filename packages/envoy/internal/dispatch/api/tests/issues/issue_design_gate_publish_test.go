@@ -9,21 +9,22 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func publishDesignGates(t *testing.T, handler http.Handler, issueKey string, gates []core.IssueDesignGateForTest) api.IssueDesignGatesForTest {
+func publishDesignGates(t *testing.T, handler http.Handler, issueKey string, gates []core.IssueDesignGateForTest) issues.IssueDesignGatesForTest {
 	t.Helper()
 	response := apitest.PublishDesignGatesResponse(t, handler, issueKey, map[string]any{"gates": gates, "actor": apitest.SessionActor()})
 	if response.Code != http.StatusOK {
 		t.Fatalf("publish %v on %s: status=%d body=%s", gates, issueKey, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[api.IssueDesignGatesForTest](t, response)
+	return apitest.DecodeBody[issues.IssueDesignGatesForTest](t, response)
 }
 
 func TestTwoDesignGatePublishesOfOneIssueAtOnceLeaveOneWholeSet(t *testing.T) {
@@ -52,7 +53,7 @@ func TestTwoDesignGatePublishesOfOneIssueAtOnceLeaveOneWholeSet(t *testing.T) {
 				response := apitest.PublishDesignGatesResponse(t, handler, issue, map[string]any{"gates": set, "actor": apitest.SessionActor()})
 				codes[index] = response.Code
 				if response.Code == http.StatusOK {
-					answers[index] = apitest.DecodeBody[api.IssueDesignGatesForTest](t, response).Gates
+					answers[index] = apitest.DecodeBody[issues.IssueDesignGatesForTest](t, response).Gates
 				}
 			}()
 		}
@@ -102,7 +103,7 @@ func TestADesignGateRowOfTheDecisionsStepIsIgnored(t *testing.T) {
 	}
 	approved := apitest.ApproveAdviceDocument(t, handler, issue.PrimaryArtifactID)
 	superseded := testserver.SupersededByEdit(t, handler, issue.PrimaryArtifactID, "A sentence the gate had not seen.", approved)
-	if want := []core.SupersededApprovalGateForTest{{Issue: issue.Key, Step: model.GatedStepSpec}}; !slices.Equal(superseded.DesignGates, want) {
+	if want := []displaymodel.SupersededApprovalGate{{Issue: issue.Key, Step: model.GatedStepSpec}}; !slices.Equal(superseded.DesignGates, want) {
 		t.Fatalf("the superseded-approval advice names %#v, want %#v: the spec step alone, on a list of the decisions step alone read as [spec]",
 			superseded.DesignGates, want)
 	}

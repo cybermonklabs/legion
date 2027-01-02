@@ -1,7 +1,7 @@
 import { stat } from "node:fs/promises"
 import { setTimeout as delay } from "node:timers/promises"
-import { SESSION_LIVE_WINDOW_MS } from "@legion/contracts"
 import { daemonContract } from "@legion/contracts/daemon-contract"
+import { LAUNCHER_SOCKET_VARIABLE } from "@legion/contracts/launcher"
 import { messageFor } from "@legion/envoy-client/errors"
 import { readSecretFile } from "@legion/envoy-client/secret-file"
 import type { EnvoyClient } from "@legion/envoy-client/transport"
@@ -13,7 +13,7 @@ import pkg from "../package.json" with { type: "json" }
 import { configuredValue, findClaudeTranscript } from "./claude-session"
 import type { ChannelSession } from "./envoy-channel-server"
 import { paneReminderLog } from "./legion-phase-hook"
-import { logRoleClaimWarnings } from "./role-claim-warnings"
+import { claimLegionRole, ROLE_CLAIM_RETRY_MS, ROLE_CLAIM_WAIT_MS } from "./legion-role-claim"
 
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir)
 
@@ -110,10 +110,6 @@ function isFile(file: string): Promise<boolean> {
   )
 }
 
-export const ROLE_CLAIM_RETRY_MS = 10_000
-
-export const ROLE_CLAIM_WAIT_MS = SESSION_LIVE_WINDOW_MS + ROLE_CLAIM_RETRY_MS
-
 export interface LegionClaim {
   readonly capability: () => ClaimCapability | undefined
   readonly booted: Promise<void>
@@ -126,7 +122,10 @@ export function startLegionClaim(deps: {
   readonly daemon: LegionDaemonClient
   readonly client: Pick<EnvoyClient, "setRole">
   readonly clientInstanceID: string
-  readonly session: Pick<ChannelSession, "rememberRole" | "onRoleRegained">
+  readonly session: Pick<
+    ChannelSession,
+    "ensureRegistered" | "rememberRole" | "whileClaiming" | "onRoleRegained"
+  >
   readonly signal: AbortSignal
   readonly log: (line: string) => void
   readonly stop: () => void
@@ -140,71 +139,47 @@ export function startLegionClaim(deps: {
 }): LegionClaim {
   let capability: ClaimCapability | undefined
   const { sessionID } = deps
-  const roleWaitMs = deps.roleWaitMs ?? ROLE_CLAIM_WAIT_MS
-  const roleRetryMs = deps.roleRetryMs ?? ROLE_CLAIM_RETRY_MS
-  const retryState = { conditioned: false, legacy: false }
+  const env = deps.env ?? process.env
+  const launcherRuns = configuredValue(env[LAUNCHER_SOCKET_VARIABLE]) !== undefined
 
   const boot = async (): Promise<LegionClaimBoot> => {
-    const transcript = await waitForTranscript(
-      deps.pane.configDir,
-      sessionID,
-      deps.signal,
-      deps.pollMs,
-      deps.delay,
-    )
-    if (deps.pane.launcherSaves) {
-      await waitForSavedTranscript(transcript, deps.signal, deps.pollMs, deps.delay)
+    let transcript: string | undefined
+    if (!launcherRuns) {
+      transcript = await waitForTranscript(
+        deps.pane.configDir,
+        sessionID,
+        deps.signal,
+        deps.pollMs,
+        deps.delay,
+      )
+      if (deps.pane.launcherSaves) {
+        await waitForSavedTranscript(transcript, deps.signal, deps.pollMs, deps.delay)
+      }
     }
     return await bootLegionClaim({
       daemon: deps.daemon,
       registration: {
         bootToken: deps.pane.bootToken,
         sessionId: sessionID,
-        ompSessionFile: transcript,
+        ...(transcript === undefined ? {} : { ompSessionFile: transcript }),
         agentId: sessionID,
         pluginContract: PLUGIN_CONTRACT,
       },
       setCapability: (registered) => {
         capability = registered
       },
-      claimRole: async (role, replaces) => {
-        const deadline = Date.now() + roleWaitMs
-        let waited = false
-        for (;;) {
-          const claimed = await deps.client.setRole({
-            sessionID,
-            role,
-            soft: true,
-            retryUnansweredConditionally: true,
-            retryState,
-            clientInstanceID: deps.clientInstanceID,
-            ...(replaces ? { previousSessionID: replaces } : {}),
-          })
-          if (claimed.claimed) {
-            logRoleClaimWarnings(deps.log, role, sessionID, claimed.warnings)
-            break
-          }
-          if (claimed.holder !== sessionID) {
-            throw new Error(`Envoy role ${role} is held by live session ${claimed.holder}`)
-          }
-          const left = deadline - Date.now()
-          if (left <= 0) {
-            throw new Error(
-              `Envoy role ${role} is still claimed under this session by another process after ${roleWaitMs} ms of asking`,
-            )
-          }
-          if (!waited) {
-            waited = true
-            deps.log(
-              `Envoy role ${role} is claimed under this session by the process this pane replaced; asking again every ${roleRetryMs} ms for up to ${roleWaitMs} ms, until nobody has answered for that claim inside the listener's live window`,
-            )
-          }
-          await delay(Math.min(roleRetryMs, left), undefined, { signal: deps.signal })
-        }
-        await deps.session.rememberRole(role)
+      claimRole: async (role, replaces, retryState) => {
+        await claimLegionRole({
+          ...deps,
+          role,
+          replaces,
+          retryState,
+          waitMs: deps.roleWaitMs ?? ROLE_CLAIM_WAIT_MS,
+          retryMs: deps.roleRetryMs ?? ROLE_CLAIM_RETRY_MS,
+        })
       },
       onFirstTurn: deps.onFirstTurn,
-      firstTurnBoundMs: claimFirstTurnBoundMs(deps.env ?? process.env, paneReminderLog(deps.log)),
+      firstTurnBoundMs: claimFirstTurnBoundMs(env, paneReminderLog(deps.log)),
       onRoleRegained: (listener) => {
         deps.session.onRoleRegained(async (role, reason) => {
           await listener(role, reason)

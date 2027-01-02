@@ -3,6 +3,7 @@
 package search_test
 
 import (
+	"context"
 	"net/http/httptest"
 	"slices"
 	"strconv"
@@ -38,6 +39,9 @@ func heldEmbeddingSearch(t *testing.T, held, bound time.Duration) heldEmbeddingA
 		Clock:             clocktest.Held(),
 	})
 	testserver.EndSearchStatementsAt(t, srv, bound)
+	if core.ServerMeaningVectorsFillOnForTest(srv.Server, t.Context(), database.Pool) != core.FillDoneForTest {
+		t.Fatal("the server reads the meaning vector fill not done on a database whose fill is done")
+	}
 	apitest.CreateInteractionIssue(t, handler, "WAITBOUND", "Sextant calibration", "The sextant drifts by a degree.")
 	testserver.AwaitBackgroundWrites(t, srv)
 	mark := len(statements.Statements())
@@ -181,6 +185,32 @@ func TestASearchWhoseEmbeddingOutlastsItsBoundAnswersByKeywordsFromItsReadWithin
 	}
 	if got.took > bound+time.Second {
 		t.Errorf("the search took %s, want it within its %s bound and a second of serving", got.took, bound)
+	}
+}
+
+// The meaning queue's helpers read the embedding's error (vectorFor) as soon as the embedding has
+// ended, while the search that cut it collects it. So the words collect adds to that error are in
+// its own answer alone, and it writes nothing that a helper reads.
+func TestAHelperReadsTheEmbeddingsOwnErrorWhileTheSearchCollectsIt(t *testing.T) {
+	t.Parallel()
+	embedder := &scriptedEmbedder{queries: map[string]func(context.Context) ([][]float32, error){"sextant": embeddingHangs}}
+	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder, EmbedBudget: apitest.PastTheRun})
+	embedding := core.ServerStartQueryEmbeddingForTest(served.Server, core.WithSearchTrace(t.Context(), core.NewSearchTrace()), core.SearchParameters{Text: "sextant"})
+	helper := make(chan error, 1)
+	go func() {
+		_, err := core.QueryEmbeddingVectorForForTest(embedding, t.Context())
+		helper <- err
+	}()
+	_, _, collected := core.QueryEmbeddingCollectForTest(embedding, time.Now())
+	read := testwait.Receive(t, "the helper's read of the embedding", helper)
+	if collected == nil || !strings.Contains(collected.Error(), "embedding did not answer before") {
+		t.Errorf("the search collected %v, want an error that says the embedding did not answer in its time", collected)
+	}
+	_, after := core.QueryEmbeddingVectorForForTest(embedding, t.Context())
+	for when, err := range map[string]error{"as the search collected it": read, "after the search collected it": after} {
+		if err == nil || strings.Contains(err.Error(), "embedding did not answer") {
+			t.Errorf("a helper that read the embedding %s got %v, want the embedding's own error", when, err)
+		}
 	}
 }
 

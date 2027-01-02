@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -406,7 +407,7 @@ func TestARefreshOvertakenByAWatchAnswersTheBucketsEntry(t *testing.T) {
 	base := r.watcher.KV()
 	delayed := &delayingKV{KeyValue: base.Legacy()}
 	held := &holdingCache{Cache: sessionCache{r}}
-	rebuildWatcher(t, r, bus.NewKeyValue(delayed, delayed.watching(base.WatchHandle()), base.Streams()), held, kvwatch.WithStreamProbeInterval(0))
+	rebuildWatcher(t, r, bus.NewKeyValue(delayed, delayed.watching(base.WatchHandle()), base.Streams()), held, kvwatchtest.WithoutStreamProbe())
 	deliverFiller(t, r)
 
 	js, err := jetStreamUntilGiveUp(t, client.Conn)
@@ -467,7 +468,7 @@ func TestARefreshTheFenceDropsAnswersTheBucketsEntry(t *testing.T) {
 	clock := clocktest.New(time.Now())
 	r := givenUpRegistry(t, client, WithSessionTTL(time.Minute), WithSessionClock(clock.Now))
 	waitFollowing(t, r)
-	rebuildWatcher(t, r, r.watcher.KV(), sessionCache{r}, kvwatch.WithStreamProbeInterval(0))
+	rebuildWatcher(t, r, r.watcher.KV(), sessionCache{r}, kvwatchtest.WithoutStreamProbe())
 
 	deliverFiller(t, r)
 	if err := r.Put("ses_a", SessionEntry{Port: 1, MachineID: "m1", Title: "old"}); err != nil {
@@ -780,7 +781,7 @@ func registryWatchingOn(t *testing.T, client *bus.Client, watcherNow func() time
 	t.Helper()
 	r := givenUpRegistry(t, client, options...)
 	waitFollowing(t, r)
-	rebuildWatcher(t, r, r.watcher.KV(), sessionCache{r}, kvwatch.WithNow(watcherNow), kvwatch.WithStreamProbeInterval(0))
+	rebuildWatcher(t, r, r.watcher.KV(), sessionCache{r}, kvwatch.WithNow(watcherNow), kvwatchtest.WithoutStreamProbe())
 	return r
 }
 

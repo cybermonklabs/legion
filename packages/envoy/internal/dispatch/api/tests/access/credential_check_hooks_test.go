@@ -13,6 +13,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -36,7 +38,7 @@ func newRefusedSocketRig(t *testing.T, listen func(net.Listener) net.Listener) *
 	}
 	rig.LiveSocketRig = testserver.NewLiveSocketRig(t, testserver.TestServerOptions{
 		Identity: rig.person, Clock: rig.fake, LiveSocketClock: clocktest.Held(), LiveSocketPingClock: rig.pings,
-		LiveKinds: map[string]core.LiveKindForTest{api.LiveEventsViewForTest: rig.events.Kind(true)},
+		LiveKinds: map[string]core.LiveKindForTest{access.LiveEventsViewForTest: rig.events.Kind(true)},
 	}, listen)
 	(*api.ServerLiveWriterBeforePickForTest(rig.Served)) = rig.writer.beforePick
 	return rig
@@ -72,7 +74,7 @@ func (rig *refusedSocketRig) Refuse(t *testing.T, socket *core.LiveSocketForTest
 func TestTheLiveSocketWritesNoDataFrameOnceItsContextIsDone(t *testing.T) {
 	t.Parallel()
 	const rounds = 8
-	hubFrame := core.LiveRefusalForTest("hub", "INVALID_FRAME", "a frame on the hub's queue")
+	hubFrame := core.LiveRefusalForTest("hub", apicode.InvalidFrame, "a frame on the hub's queue")
 	streamFrame := core.LiveEventFrame{Type: "event", Sub: "stream", ID: "1", Event: json.RawMessage(`{}`)}
 	for _, row := range []struct {
 		name  string
@@ -146,7 +148,7 @@ func TestTheLiveSocketTakesNoSubscribeOnceItsCredentialIsRefused(t *testing.T) {
 	client, socket, _ := rig.openHeld(t)
 	rig.Refuse(t, socket)
 	client.Send(t, testserver.LiveSubscribe("events", testserver.EventsView(), ""))
-	client.Send(t, api.LiveUnsubscribe{Type: "unsubscribe", Sub: "events"})
+	client.Send(t, access.LiveUnsubscribe{Type: "unsubscribe", Sub: "events"})
 	client.SendText(t, []byte(`{"type":"marker","sub":"marker"}`))
 	apitest.WaitUntil(t, "the refusal of the frame sent after the subscribe on the hub's queue", func() bool { return len(core.LiveSocketQueueForTest(socket)) == 1 })
 	rig.events.None(t, "a subscribe read once the socket's caller was refused")

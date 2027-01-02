@@ -14,17 +14,19 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -591,7 +593,7 @@ func TestReleasedRoleRetryUsesTheRoleAfterAClasslessRefusal(t *testing.T) {
 		{name: "mention_former_holder_lost_mode", pin: noMode, lastError: classless(noMode), tries: 1, mention: true, recoverRole: true},
 		{name: "classless_refusal_for_another_session", pin: noMode, lastError: classless(gone), tries: 1},
 		{name: "another_503", pin: noMode, lastError: "envoy listener: listener returned 503: service starting", tries: 1},
-		{name: "store_unconfirmed", pin: noMode, lastError: api.StoreUnconfirmedTextForTest, tries: 1},
+		{name: "store_unconfirmed", pin: noMode, lastError: conversations.StoreUnconfirmedTextForTest, tries: 1},
 		{name: "earlier_attempt_unaccounted_for", pin: noMode, lastError: classless(noMode), tries: 2},
 		{name: "first_try_unconfirmed", pin: gone},
 		{name: "connected_only", pin: noMode, lastError: classless(noMode), tries: 1, connectedOnly: true},
@@ -692,7 +694,7 @@ func TestReleasedRoleRetryUsesTheRoleAfterAClasslessRefusal(t *testing.T) {
 				if row.tries == 0 && (after.State != model.IntentPending || after.AttemptCount != 0 || after.LastError != nil) {
 					t.Errorf("reconciling the unanswered first try left %+v, want it pending with no new failure", after)
 				}
-				if row.lastError == api.StoreUnconfirmedTextForTest && attempt.failure != api.StoreUnconfirmedTextForTest {
+				if row.lastError == conversations.StoreUnconfirmedTextForTest && attempt.failure != conversations.StoreUnconfirmedTextForTest {
 					t.Errorf("the attempt failed as %q, want the earlier unconfirmed store retained", attempt.failure)
 				}
 				if row.checked && after.State != model.IntentFailed {
@@ -728,12 +730,12 @@ func requireKeys(t *testing.T, requests []rolesend.Request, post listenerwire.Di
 			t.Errorf("try %d went under the key %q and the id %q, want %q for both", index+1, envelope.DedupeKey, request.PublicationID, key)
 		}
 		if envelope.Source != "dispatch" || envelope.Role != "" || envelope.MentionDedupeKeys != nil ||
-			envelope.SourceEventID != "dispatch-post:"+post.Kind+":"+post.ID || envelope.Topic != "notifications.role."+servedRole ||
+			envelope.SourceEventID != "dispatch-post:"+post.Kind+":"+post.ID || envelope.Topic != subjectnamestest.RoleTopic(servedRole) ||
 			request.Role != servedRole || request.ConnectedOnly || !slices.Equal(request.Projects, []string{"TEST"}) {
 			t.Errorf("try %d was %+v, want the post %+v to the role %s alone", index+1, request, post, servedRole)
 		}
-		if kind := bus.ClassifyKeptCopy(envelope); kind != bus.KeptCopyDispatchDelivery {
-			t.Errorf("a copy of try %d that is kept is of kind %d, want %d: its end is told to Dispatch by that kind", index+1, kind, bus.KeptCopyDispatchDelivery)
+		if kind := envoybustest.ClassifyKeptCopy(envelope); kind != envoybustest.KeptCopyDispatchDelivery {
+			t.Errorf("a copy of try %d that is kept is of kind %d, want %d: its end is told to Dispatch by that kind", index+1, kind, envoybustest.KeptCopyDispatchDelivery)
 		}
 	}
 	if first := requests[0].Envelope.EventID; first == "" || first == requests[1].Envelope.EventID {
@@ -768,7 +770,7 @@ func TestEachTryOfAPostGoesUnderTheKeyOfItsIntent(t *testing.T) {
 					if row.crash {
 						rig.sender.tell(delivered, delivered)
 						ctx, die := context.WithCancel(t.Context())
-						_, err := api.ServerBackgroundForTest(rig.server).RelayIntent(ctx, testserver.IntentOfPost(t, rig.database, post.ID), nil, model.Fence{OnAnswered: die})
+						_, err := api.ServerBackgroundForTest(rig.server).RelayIntent(ctx, testserver.IntentOfPost(t, rig.database, post.ID), nil, model.Fence{FenceHooks: model.FenceHooks{OnAnswered: die}})
 						if err == nil {
 							t.Fatal("the relay recorded an answer after its process was gone")
 						}

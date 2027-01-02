@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 
@@ -37,7 +37,7 @@ describe("the context ring", () => {
     try {
       const ring = screen.getByRole("button", { name: "Context window, 34 percent used" });
       expect(ring.getAttribute("aria-expanded")).toBe("false");
-      expect(ring.getAttribute("title")).toBe("68,000 of 200,000 tokens");
+      expect(within(ring).getByTitle("68,000 of 200,000 tokens")).toBeTruthy();
       expect(screen.getByTestId("agent-context-share").textContent).toBe("34% of the window");
       expect(screen.queryByTestId("agent-context-popover")).toBeNull();
 
@@ -119,6 +119,21 @@ describe("the context ring", () => {
       expect(screen.getByRole("dialog").textContent).not.toContain("This window is nearly full.");
     } finally {
       filling.unmount();
+    }
+  });
+
+  test("the ring says its tokens as its description, and a held Enter opens the panel once", async () => {
+    const user = userEvent.setup();
+    const view = render(<Host usage={{ contextWindow: 200_000, tokens: 68_000 }} />);
+    try {
+      const ring = screen.getByRole("button", { name: "Context window, 34 percent used" });
+      expect(ring).toHaveAccessibleDescription("68,000 of 200,000 tokens");
+      act(() => ring.focus());
+      await user.keyboard("{Enter>4/}");
+      expect(ring).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByTestId("agent-context-popover")).toBeInTheDocument();
+    } finally {
+      view.unmount();
     }
   });
 

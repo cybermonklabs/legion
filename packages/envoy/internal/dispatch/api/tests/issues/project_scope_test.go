@@ -23,7 +23,7 @@ import (
 // no object.
 func TestEveryMutatingRouteIsClassed(t *testing.T) {
 	t.Parallel()
-	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: true}})
+	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})
 
 	t.Run("a mutating row with no class fails this walk", func(t *testing.T) {
 		undecidable := api.ServerUndecidableWritesForTest(served, []core.ApiRouteForTest{
@@ -53,7 +53,7 @@ func TestEveryMutatingRouteIsClassed(t *testing.T) {
 // placed rows are not.
 func TestTheControllerRuleStandsInOnlyForSettingsOnAProjectsWrite(t *testing.T) {
 	t.Parallel()
-	if faults := api.ControllerRuleFaultsForTest(api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: true}})))); len(faults) > 0 {
+	if faults := api.ControllerRuleFaultsForTest(api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})))); len(faults) > 0 {
 		t.Fatalf("the table names the controller rule where it may not:\n%s", strings.Join(faults, "\n"))
 	}
 	project := func(method, pattern string) core.RouteRowForTest {
@@ -154,12 +154,12 @@ func addressedWrites() []addressedWrite {
 			uuidAddressed: true,
 		},
 		{
-			kind: "check result id", method: http.MethodPost,
+			kind: "check result id", method: http.MethodPut,
 			path: func(p apitest.ProjectFixture, spell func(string) string) string {
-				return "/api/v1/results/" + spell(p.Result) + "/retract"
+				return "/api/v2/results/" + spell(p.Result) + "/state"
 			},
-			body:          map[string]any{"reason": "The run was against the wrong commit."},
-			handlerAnswer: http.StatusCreated,
+			body:          map[string]any{"state": "retracted", "reason": "The run was against the wrong commit."},
+			handlerAnswer: http.StatusOK,
 			uuidAddressed: true,
 		},
 	}

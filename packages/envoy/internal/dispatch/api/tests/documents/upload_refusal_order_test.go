@@ -24,7 +24,7 @@ func TestUploadRefusalsNameOnlyARemedyTheRouteTakes(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateArtifactIssue(t, handler)
-	route := "/api/v1/issues/" + issue.Key + "/artifacts"
+	route := "/api/v2/issues/" + issue.Key + "/artifacts"
 	post := func(body map[string]any) (int, uploadRefusal, string) {
 		t.Helper()
 		response := apitest.DispatchRequest(t, handler, http.MethodPost, route, body, "alice")

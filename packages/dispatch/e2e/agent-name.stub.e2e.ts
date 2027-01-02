@@ -14,40 +14,20 @@ import { setLiveSessions } from "./agents";
 import { createIssue, createMessage, createProject } from "./api";
 import { askCard } from "./inbox-pane";
 import { knownMisses } from "./stub/known-misses";
+import { markIssuesRead } from "./stub/read-issues";
 import { stubbed } from "./stub/stub-test";
 
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    request: "GET //stub/api/v1/agents/e2e-run-agent/messages",
-    row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
-  },
-  {
-    project: "stub",
     request:
-      "GET //stub/api/v1/reference-reads?read=%2Fapi%2Fv1%2Fasks%2F97e259ae-7558-44bf-b6df-12d789b53db6&read=%2Fapi%2Fv1%2Fasks%2F69495d61-2ef0-4db8-bc49-d56ca974d322",
+      "GET //stub/api/v1/reference-reads?read=%2Fapi%2Fv1%2Fasks%2F{uuid}&read=%2Fapi%2Fv1%2Fasks%2F{uuid}",
     row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
-  },
-  {
-    project: "stub",
-    request:
-      "PUT //stub/api/v1/me/documents/069ae9ba-c9a2-4850-8f3d-d280e060c085/read body:2430f1a2ad2982d0067885488a4c89e21ad1d7c83b115ba8f1b20acc88dfaea8",
-    row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
-  },
-  {
-    project: "stub-phone",
-    request: "GET //stub/api/v1/agents/e2e-run-agent/messages",
-    row: "a tap on a board card's agent link opens the agent rather than dragging the card @phone @phone-only",
   },
   {
     project: "stub-phone",
     request: "GET //stub/api/v1/issues?open=true&project=AGT",
     row: "a tap on a board card's agent link opens the agent rather than dragging the card @phone @phone-only",
-  },
-  {
-    project: "stub-phone",
-    request: "GET //stub/api/v1/agents/e2e-run-agent/messages",
-    row: "on a phone the ask card's asker still opens its copy handles, and the live link beside it opens the conversation @phone @phone-only",
   }
 );
 
@@ -66,32 +46,33 @@ const longNameTest = stubbed(async () => {
     { body: "Reply turn", in_reply_to: root.id },
     writer(runId, title)
   );
+  await markIssuesRead([issue.key]);
   return { issue: issue.key, reply: reply.id, root: root.id, title };
 });
 
 // If this test fails because it is brittle, delete it.
-test("on a phone the ask card's asker still opens its copy handles, and the live link beside it opens the conversation @phone @phone-only", async ({
+test("on a phone the ask card's More opens the asker's copy handles, and the asker's name opens the agent's live page @phone @phone-only", async ({
   page,
   scene,
 }) => {
   await page.goto("/");
   const card = await askCard(page, scene.runAsk);
-  const asker = card.getByRole("button", { expanded: false, name: /Running agent \(current\)/ });
-  const live = card.getByRole("link", {
-    exact: true,
-    name: `Open live conversation with ${runCurrent}`,
-  });
-  await expect(asker).toBeVisible();
+  const live = card
+    .locator("[data-ask-byline] [data-byline-name]")
+    .getByRole("link", { exact: true, name: runCurrent });
+  const more = card.locator("[data-ask-card-head] [data-ask-more]");
   await expect(live).toBeVisible();
-  const [askerBox, liveBox] = await Promise.all([asker.boundingBox(), live.boundingBox()]);
-  if (askerBox === null || liveBox === null) {
-    throw new Error("the asker button or the live link has no box");
+  await expect(more).toBeVisible();
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+  const [moreBox, liveBox] = await Promise.all([more.boundingBox(), live.boundingBox()]);
+  if (moreBox === null || liveBox === null) {
+    throw new Error("the head's More or the asker's live link has no box");
   }
   const overlaps =
-    askerBox.x < liveBox.x + liveBox.width &&
-    liveBox.x < askerBox.x + askerBox.width &&
-    askerBox.y < liveBox.y + liveBox.height &&
-    liveBox.y < askerBox.y + askerBox.height;
+    moreBox.x < liveBox.x + liveBox.width &&
+    liveBox.x < moreBox.x + moreBox.width &&
+    moreBox.y < liveBox.y + liveBox.height &&
+    liveBox.y < moreBox.y + moreBox.height;
   expect(overlaps).toBe(false);
   expect(liveBox.height).toBeGreaterThanOrEqual(44);
   const widths = await page.evaluate(() => ({
@@ -100,13 +81,14 @@ test("on a phone the ask card's asker still opens its copy handles, and the live
   }));
   expect(widths.scroll).toBe(widths.client);
 
-  await asker.tap();
-  const handles = page.getByRole("dialog");
+  await more.tap();
+  await expect(more).toHaveAttribute("aria-expanded", "true");
+  const handles = card.locator("[data-ask-card-head] [data-ask-more-menu]");
   await expect(
-    handles.getByRole("button", { name: `Copy session ID ${runId}`, exact: true })
+    handles.getByRole("menuitem", { name: `Copy session ID ${runId}`, exact: true })
   ).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(handles).toHaveCount(0);
+  await expect(handles).toBeHidden();
   await live.tap();
   await expect(page).toHaveURL(new RegExp(`${livePath(runId)}$`));
 });

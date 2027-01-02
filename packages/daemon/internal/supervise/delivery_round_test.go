@@ -70,6 +70,8 @@ func TestEachTaskOfTheReviewerIsSentEndingWithTheDaemonsSentence(t *testing.T) {
 	for _, d := range []Delivery{
 		{ID: "outbox:5", Task: "Continue. Phase: merging.", Phase: phase.Merging},
 		{ID: "outbox:6", Task: "A wake of no phase."},
+		{ID: "outbox:7", Task: "Merge the assigned pull request.", Phase: phase.Merging,
+			TaskLaunch: &claim.TaskLaunch{Issue: "LEGION-208", Task: "merge", Attempt: "attempt-1"}},
 	} {
 		if got, _ := d.message(Claim{Role: claim.RoleMerger, Issue: "LEGION-208"}, false); !strings.HasPrefix(got, d.Task+"\n\n") ||
 			!strings.Contains(got, "`merged_pull_request`") {

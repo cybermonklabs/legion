@@ -168,7 +168,7 @@ func (c *Client) readHistoricalMailboxFloor(ctx context.Context, streamID, sessi
 		}
 		if info != nil && err == nil {
 			if info.Cluster != nil {
-				if err := answeredByLeader(info.Cluster); err != nil {
+				if err := answeredByLeader(info.Cluster, info.Config.Replicas); err != nil {
 					return floor, err
 				}
 				floor.Leader = info.Cluster.Leader

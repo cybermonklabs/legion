@@ -8,7 +8,14 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import { statesOf } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
-import type { Actor, Artifact, ArtifactReview, Ask, Priorities, Subscriber } from "../../api/types";
+import type {
+  Actor,
+  Artifact,
+  ArtifactReview,
+  Ask,
+  PrioritiesV2,
+  Subscriber,
+} from "../../api/types";
 import { Chip } from "../../components/Chip";
 import { CopyButton } from "../../components/CopyButton";
 import { Timestamp } from "../../components/list/age";
@@ -268,6 +275,7 @@ function answerDefaults(stalledSeen?: number): void {
     }
     throw new Error(`no GitHub answer for ${path}`);
   });
+  stubs.getProjectLabels.mockResolvedValue({ labels: [] });
   const stalled = listed(STALLED_SESSION, "Reviewer", "unresponsive");
   const registry = [
     listed(LIVE_SESSION, "Implementer"),
@@ -588,7 +596,7 @@ const MOUNTS: readonly Mount[] = [
     outside: documentEditor,
     settle: async (view) => {
       await within(view.container).findByRole("button", {
-        name: "Rebuild from the latest version",
+        name: "Rebuild this document",
       });
     },
   },
@@ -1200,7 +1208,7 @@ const priorityLineAtCap: Mount = {
 const priorityLineLoading: Mount = {
   name: "IssuePriorityLine, adding while its priorities are still read",
   node: () => {
-    stubs.listPriorities.mockReturnValue(new Promise<Priorities>(() => undefined));
+    stubs.listPriorities.mockReturnValue(new Promise<PrioritiesV2>(() => undefined));
     return (
       <IssuePriorityLine
         disabled={false}

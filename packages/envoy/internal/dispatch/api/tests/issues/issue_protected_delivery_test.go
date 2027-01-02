@@ -53,10 +53,13 @@ func newDeliveryRig(t *testing.T) (testserver.TaskWorkflowRig, testserver.TourCa
 }
 
 // reportTaskPull takes task for team and has the worker report pull request number at its head as
-// the task's result, which binds that pull request to the task's slot.
+// the task's result, which binds that pull request to the task's slot. Dispatch confirms a reported
+// pull request from its recorded observation, so the pull request is first stored open, as GitHub's
+// opened event leaves it.
 func reportTaskPull(t *testing.T, rig testserver.TaskWorkflowRig, task, team string, worker testserver.TourCaller, number int) string {
 	t.Helper()
 	rig.ServeTaskPullIdentity(apitest.ProtectedDeliveryRepo, number)
+	storeDeliveryHead(t, rig, rig.Issue.Key, number, "main", "open")
 	attempt := rig.Take(t, task, team)
 	binding := rig.Confirm(t, attempt, team, worker)
 	apitest.WantStatus(t, "report "+task+"'s pull request", rig.Submit(t, attempt, binding, worker, report.Facts{

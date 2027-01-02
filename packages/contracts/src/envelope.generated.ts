@@ -6,11 +6,11 @@ import { lazySchema } from "./lazy-schema";
 
 const TEXT = /[^\t\n\v\f\r \u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]/u;
 export const EXPECTS_REPLY_VALUES = [false,"optional","required"] as const;
-export const ENVELOPE_SOURCES = ["agent","human","envoy","github","slack","whatsapp","ghostwispr","dispatch","dispatch-repair","legion-daemon"] as const;
+export const ENVELOPE_SOURCES = ["agent","human","envoy","github","slack","whatsapp","ghostwispr","dispatch","dispatch-repair","legion-daemon","program"] as const;
 export const ENVELOPE_URGENCIES = ["low","med","high","blocking"] as const;
 export const EnvelopeSchema = /* @__PURE__ */ lazySchema("EnvelopeSchema", () => z.object({format: z.number().refine(Number.isInteger).min(1).optional(),
 event_id: z.string().regex(TEXT),
-source: z.enum(["agent","human","envoy","github","slack","whatsapp","ghostwispr","dispatch","dispatch-repair","legion-daemon"]),
+source: z.enum(["agent","human","envoy","github","slack","whatsapp","ghostwispr","dispatch","dispatch-repair","legion-daemon","program"]),
 source_event_id: z.string().regex(TEXT),
 source_session: z.string().optional(),
 source_dedupe_key: z.string().regex(TEXT).optional(),

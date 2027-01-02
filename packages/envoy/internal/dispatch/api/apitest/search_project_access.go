@@ -33,6 +33,7 @@ type ProjectAccessAnswer struct {
 	Hits      []string
 	Named     []string
 	Ranks     []string
+	Placed    []string
 	Total     int
 	Reachable int
 	Degraded  string

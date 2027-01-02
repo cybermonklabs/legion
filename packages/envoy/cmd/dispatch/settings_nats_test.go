@@ -15,14 +15,15 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsurl"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -40,10 +41,10 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	},
 	"ENVOY_ALLOW_REMOTE_NATS": func(t *testing.T) {
 		const remote = "nats://nats.example:4222"
-		if err := natsConnect(nil, remote); !errors.Is(err, bus.ErrRemoteNATS) {
+		if err := natsConnect(nil, remote); !errors.Is(err, natsurl.ErrRemoteNATS) {
 			t.Errorf("unset: connect %s = %v, want a refusal", remote, err)
 		}
-		if err := natsConnect(map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1", "NATS_NKEY_SEED": "not a seed"}, remote); err == nil || errors.Is(err, bus.ErrRemoteNATS) || !strings.Contains(err.Error(), "NATS_NKEY_SEED") {
+		if err := natsConnect(map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1", "NATS_NKEY_SEED": "not a seed"}, remote); err == nil || errors.Is(err, natsurl.ErrRemoteNATS) || !strings.Contains(err.Error(), "NATS_NKEY_SEED") {
 			t.Errorf("ENVOY_ALLOW_REMOTE_NATS=1: connect %s = %v, want it past the refusal", remote, err)
 		}
 		if _, err := resolveBootConfig(devSignInEnvironment(map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1"})); err == nil || !strings.Contains(err.Error(), "ENVOY_ALLOW_REMOTE_NATS") {
@@ -51,8 +52,43 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"ENVOY_NATS_SOCKS5_PROXY": func(t *testing.T) {
-		if err := natsConnect(map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1", "ENVOY_NATS_SOCKS5_PROXY": "socks5://127.0.0.1:1055"}, localNATS); err == nil || errors.Is(err, bus.ErrRemoteNATS) || !strings.Contains(err.Error(), "ENVOY_NATS_SOCKS5_PROXY") || !strings.Contains(err.Error(), "is a URL") {
+		if err := natsConnect(map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1", "ENVOY_NATS_SOCKS5_PROXY": "socks5://127.0.0.1:1055"}, localNATS); err == nil || errors.Is(err, natsurl.ErrRemoteNATS) || !strings.Contains(err.Error(), "ENVOY_NATS_SOCKS5_PROXY") || !strings.Contains(err.Error(), "is a URL") {
 			t.Errorf("ENVOY_NATS_SOCKS5_PROXY=socks5://127.0.0.1:1055: err = %v, want the address refused as a URL, naming the setting", err)
+		}
+	},
+	"ENVOY_MESSAGE_ID_KEY_FILE": func(t *testing.T) {
+		path := writeFile(t, "public-message-id-key", strings.Repeat("a", 64))
+		key, err := envoybustest.LoadMessageIDKey(envGetter(map[string]string{"ENVOY_MESSAGE_ID_KEY_FILE": path}).lookup)
+		if err != nil || key == nil {
+			t.Fatalf("configured key: key present = %t, err = %v", key != nil, err)
+		}
+		if got := key.Fingerprint(); got != "ffe054fe7ae0" {
+			t.Errorf("configured key fingerprint = %q, want the public fixture's fingerprint", got)
+		}
+		key, err = envoybustest.LoadMessageIDKey(envGetter(nil).lookup)
+		if err != nil || key != nil {
+			t.Errorf("unset: key present = %t, err = %v; want no key and no error", key != nil, err)
+		}
+		malformed := strings.Repeat("!", 64)
+		for _, disabled := range []string{"", "1"} {
+			nats := map[string]string{"DISPATCH_NATS_DISABLED": disabled}
+			for _, accepted := range []map[string]string{nil, {"ENVOY_MESSAGE_ID_KEY_FILE": path}} {
+				if boot := resolveWith(t, withOverrides(nats, accepted)); boot.NATSDisabled != (disabled == "1") {
+					t.Errorf("DISPATCH_NATS_DISABLED=%q with a key setting %t: NATSDisabled = %t", disabled, accepted != nil, boot.NATSDisabled)
+				}
+			}
+			for name, broken := range map[string]string{
+				"empty path": "",
+				"missing":    filepath.Join(t.TempDir(), "missing-key"),
+				"malformed":  writeFile(t, "malformed-key", malformed),
+			} {
+				_, err := resolveBootConfig(bootEnvironment(withOverrides(nats, map[string]string{"ENVOY_MESSAGE_ID_KEY_FILE": broken})))
+				if err == nil || !strings.Contains(err.Error(), "ENVOY_MESSAGE_ID_KEY_FILE") {
+					t.Errorf("DISPATCH_NATS_DISABLED=%q, %s: boot err = %v, want a refusal naming the setting", disabled, name, err)
+				} else if broken != "" && strings.Contains(err.Error(), broken) || strings.Contains(err.Error(), malformed) {
+					t.Errorf("DISPATCH_NATS_DISABLED=%q, %s: the refusal holds the key path or contents", disabled, name)
+				}
+			}
 		}
 	},
 	"ENVOY_NATS_REPLICAS": func(t *testing.T) {
@@ -128,7 +164,11 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		writes := testnats.WatchStreamWrites(t, url)
 		env := bootEnvironment(map[string]string{"ENVOY_STREAMS_OPERATOR_MADE": "1"})
 		log := slog.New(&logtest.Recorder{})
-		client, err := bus.Connect([]string{url}, serverClient(bus.WithEnvironment(env.lookup), bus.WithLogger(log))...)
+		options, err := serverClient("dispatch", env.lookup, natscred.Credential{}, envoybustest.WithLogger(log))
+		if err != nil {
+			t.Fatal(err)
+		}
+		client, err := envoybustest.Connect([]string{url}, options...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -137,11 +177,11 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: the start check returned %v, want a missing stream", got)
 		}
 		_, err = redeliver.OpenState(t.Context(), client.Connection(), client.JS(), 1)
-		var notMade *bus.StoreNotMadeError
-		if !errors.Is(err, bus.ErrStreamNotMade) || !errors.As(err, &notMade) || notMade.Stream != "KV_"+bus.WebhookRedeliveryBucket || !notMade.ProcessMakesIt || notMade.Repair() == bus.RepairBucketsCreate {
-			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: the missing redelivery bucket returned %v, want a *bus.StoreNotMadeError of the bucket, which the sweep makes with the variable unset, whose repair is no copied bucket's", err)
+		var notMade *envoybustest.StoreNotMadeError
+		if !errors.Is(err, envoybustest.ErrStreamNotMade) || !errors.As(err, &notMade) || notMade.Stream != "KV_"+envoybustest.WebhookRedeliveryBucket || !notMade.ProcessMakesIt || notMade.Repair() == envoybustest.RepairBucketsCreate {
+			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: the missing redelivery bucket returned %v, want a *envoybustest.StoreNotMadeError of the bucket, which the sweep makes with the variable unset, whose repair is no copied bucket's", err)
 		}
-		for _, stream := range []string{bus.Stream, "KV_" + bus.WebhookRedeliveryBucket} {
+		for _, stream := range []string{testnatsstream.NotificationsStream, "KV_" + envoybustest.WebhookRedeliveryBucket} {
 			if _, err := client.JS().StreamInfo(stream); !errors.Is(err, natsgo.ErrStreamNotFound) {
 				t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: %s after Dispatch's start: %v, want none made", stream, err)
 			}
@@ -150,8 +190,8 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: Dispatch asked for stream writes: %v", got)
 		}
 		fixture := connectSettingsBus(t, url)
-		bustest.OpenTestBucket(t, fixture, natsgo.KeyValueConfig{
-			Bucket: bus.WebhookRedeliveryBucket, TTL: 72 * time.Hour,
+		envoybustest.OpenTestBucket(t, fixture, natsgo.KeyValueConfig{
+			Bucket: envoybustest.WebhookRedeliveryBucket, TTL: 72 * time.Hour,
 			Storage: natsgo.FileStorage, Replicas: 1,
 		})
 		writes.Take(t)
@@ -191,6 +231,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("NATS_SERVICE_GOOGLE_AUDIENCE: err = %v, want the empty audience refused", err)
 		}
 	},
+	"DISPATCH_SESSION_COPY_FORM": TestTheSessionCopyFormIsOffUnlessOn,
 	"DISPATCH_NATS_DISABLED": func(t *testing.T) {
 		boot := resolveWith(t, map[string]string{"DISPATCH_NATS_DISABLED": "1"})
 		if !boot.NATSDisabled {
@@ -208,18 +249,24 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if boot := resolveWith(t, map[string]string{machineIDSetting: " "}); boot.MachineID != "" {
 			t.Errorf("%s blank: MachineID = %q, want none", machineIDSetting, boot.MachineID)
 		}
-		for _, id := range []string{"dispatch.*", `host"1`, "host\u200b1"} {
-			refusedWith(t, map[string]string{machineIDSetting: id}, machineIDSetting+" holds a wildcard")
+		for id, refusal := range map[string]string{
+			"dispatch.*":  " holds a wildcard",
+			`host"1`:      " holds a double quote",
+			"host\u200b1": " holds a double quote, a character that does not print",
+			"host%2e1":    " holds '%'",
+			"ci-repairs":  " makes the durable name listener-ci-repairs, which the CI repair reader owns",
+		} {
+			refusedWith(t, map[string]string{machineIDSetting: id}, machineIDSetting+refusal)
 		}
 	},
 })
 
-func connectSettingsBus(t *testing.T, url string) *bus.Client {
+func connectSettingsBus(t *testing.T, url string) *envoybustest.Client {
 	t.Helper()
 	urls := []string{url}
 	env := bootEnvironment(nil)
-	bustest.ProvisionStream(t, urls, testnatsstream.Settings{Environment: env.lookup})
-	client, err := bus.Connect(urls, bus.WithEnvironment(env.lookup))
+	envoybustest.ProvisionStream(t, urls, testnatsstream.Settings{Environment: env.lookup})
+	client, err := envoybustest.Connect(urls, envoybustest.WithEnvironment(env.lookup))
 	if err != nil {
 		t.Fatalf("connect to the provisioned test bus: %v", err)
 	}

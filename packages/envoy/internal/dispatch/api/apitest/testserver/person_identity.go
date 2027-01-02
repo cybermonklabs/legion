@@ -10,7 +10,7 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -27,7 +27,7 @@ import (
 
 type IdentityRig struct {
 	BrokerTokenRig
-	admission *bus.Client
+	admission *envoybustest.Client
 }
 
 func NewIdentityRigOn(t *testing.T, envoyURL string) *IdentityRig {
@@ -40,7 +40,7 @@ func NewIdentityRigOn(t *testing.T, envoyURL string) *IdentityRig {
 				BrokerURL: broker.Server.URL,
 				Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", apitest.AccountTokenFile(t, apitest.CredentialTestAccountToken)),
 				Origins:   []string{apitest.TestServerURL},
-				Replay:    dpopreplay.NewDPoPProofs(database.Pool),
+				Replay:    dpopreplay.NewPatientDPoPProofsForTest(database.Pool),
 				Address:   auth.ForwardedAddress,
 				WaitArm:   testwait.BoundArm(t),
 			})

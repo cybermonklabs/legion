@@ -290,8 +290,8 @@ func TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer(t *testing.T) {
 	if answer.ExpiresAt <= time.Now().Unix() {
 		t.Errorf("introspection answered exp %d, which is not in the future", answer.ExpiresAt)
 	}
-	if !answer.Active || answer.ValidFor == nil || *answer.ValidFor != 8 {
-		t.Fatalf("the candidate did not serve the expanded live answer: %+v", answer)
+	if !answer.Active || answer.ValidFor == nil || *answer.ValidFor != 6 {
+		t.Fatalf("the candidate did not serve the six-second live answer: %+v", answer)
 	}
 	captures.write(t, "live", scalarObservation{sent: sent, status: status, body: body})
 	results := client.verify(t, live.base, apiToken, key, token, ended)

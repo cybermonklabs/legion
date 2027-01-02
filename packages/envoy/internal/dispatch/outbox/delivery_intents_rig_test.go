@@ -11,16 +11,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
@@ -35,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -129,7 +129,7 @@ func (rig *relayRig) requireRelay(t *testing.T) {
 	t.Helper()
 	if rig.relay == nil {
 		t.Fatalf("the API server's Background has no RelayIntent, so no outbox relays a delivery intent: " +
-			"the relay, (*server).relayIntent, which Register sets, is dispatch://INFRA-7343's W4")
+			"the relay, api/conversations.(*Server).RelayIntent, which Register sets, is dispatch://INFRA-7343's W4")
 	}
 }
 
@@ -142,7 +142,7 @@ func (rig *relayRig) deps(t *testing.T) Deps {
 	holders := standInRoles{Windows: roleresolution.Windows{Now: roleRigNow}, listener: rig.listener}
 	return Deps{
 		Store: rig.database, Publisher: rig.published, Broker: rig.broker, Listen: rig.database.Pool.Listener,
-		RoleClaims: holders, Sessions: holders, Intents: rig.relay, QueueUndelivered: rig.background.QueueUndelivered,
+		RoleClaims: holders, Sessions: holders, Intents: rig.relay, Undelivered: rig.background.Undelivered,
 	}
 }
 
@@ -287,7 +287,9 @@ func readDeliveryIntents(ctx context.Context, database *store.Store, where strin
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, scanIntentRow)
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.DeliveryIntent, error) {
+		return scanIntent(row)
+	})
 }
 
 // intentsOfPost is every delivery intent of post, oldest first. A read that fails fails t, naming
@@ -455,22 +457,6 @@ func commentReceipts(t *testing.T, database *store.Store, comment, target string
 		t.Fatalf("count the receipts of attempt %d of %s's mention of %s: %v", attempt, comment, target, err)
 	}
 	return count
-}
-
-// diedOfSIGKILL reports whether the process exit names ended on SIGKILL.
-func diedOfSIGKILL(exit *exec.ExitError) bool {
-	status, ok := exit.Sys().(syscall.WaitStatus)
-	return ok && status.Signaled() && status.Signal() == syscall.SIGKILL
-}
-
-// markedLine is the rest of the first line of output that starts with prefix, and whether one does.
-func markedLine(output, prefix string) (string, bool) {
-	for line := range strings.Lines(output) {
-		if rest, ok := strings.CutPrefix(line, prefix); ok {
-			return strings.TrimSuffix(rest, "\n"), true
-		}
-	}
-	return "", false
 }
 
 // agentLanes are the agent subjects of the stand-in's stream: every copy stored on a session's
@@ -746,6 +732,54 @@ func newStandInListenerWithRefusal(
 	return l
 }
 
+// oldHoldListener substitutes only the listener's HTTP/registry. Each send is published to the
+// real stream with the message ID used by AgentSendEnvelope and PublishAckByKeyOn; its response
+// reflects JetStream's actual duplicate acknowledgement. Neither branch decides copies itself.
+func oldHoldListener(t *testing.T, listener *standInListener, js natsgo.JetStreamContext) string {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/") {
+			listener.writeRegistry(w, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
+			return
+		}
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
+			http.NotFound(w, r)
+			return
+		}
+		var send listenerwire.SendRequest
+		if err := json.NewDecoder(r.Body).Decode(&send); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		item := contracts.AgentSendEnvelope(send.TargetSession, send.IdempotencyKey, contracts.Message{
+			Source: send.Source, SourceSession: send.SourceSession, Text: send.Message, Payload: send.Payload,
+		})
+		data, err := json.Marshal(item)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		key := envoybustest.ForwardMsgID(item.DedupeKey, item.Topic)
+		ack, err := js.Publish(item.Topic, data, natsgo.MsgId(key), natsgo.Context(r.Context()))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		answer := sendStored
+		if ack.Duplicate {
+			answer = sendDuplicate
+		}
+		listener.record(standInSend{session: send.TargetSession, key: send.IdempotencyKey, answered: answer})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"event_id": fmt.Sprintf("stored-%d", ack.Sequence), "recipient": send.TargetSession,
+			"recipient_state": dispatchenvoy.StateLive, "state": dispatchenvoy.SendStateConnected,
+			"duplicate": ack.Duplicate,
+		})
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
 // standInSessionRow is a running session's registry entry, as GET /v1/sessions and GET
 // /v1/registry/<id> answer it.
 func standInSessionRow(id string) map[string]any {
@@ -932,8 +966,9 @@ func (l *standInListener) writePublish(t *testing.T, w http.ResponseWriter, r *h
 	l.envelopes++
 	envelope := fmt.Sprintf("kept-%d", l.envelopes)
 	l.mu.Unlock()
+	role, _ := subjectnames.RoleClaim(publish.Topic)
 	l.record(standInSend{
-		role: strings.TrimPrefix(publish.Topic, contracts.RoleTopicPrefix), key: publish.IdempotencyKey,
+		role: role, key: publish.IdempotencyKey,
 		answered: sendKeptPrefix + publish.Topic,
 	})
 	w.WriteHeader(http.StatusAccepted)

@@ -5,10 +5,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -21,9 +23,15 @@ type roleCommandRig struct {
 
 func newRoleCommandRig(t *testing.T) *roleCommandRig {
 	t.Helper()
+	return newRoleCommandRigFor(t, "")
+}
+
+// newRoleCommandRigFor makes the rig in a directory whose path is short enough for the socket below it.
+func newRoleCommandRigFor(t *testing.T, socket string) *roleCommandRig {
+	t.Helper()
 	requireRoleNamespaces(t)
 	const role = "a"
-	dir := namespaceScratch(t, "")
+	dir := namespaceScratch(t, socket)
 	cover, err := LayOutRole(dir, role)
 	if err != nil {
 		t.Fatal(err)
@@ -201,5 +209,65 @@ func TestAStopEndsACommandOfTheRoleThatHangs(t *testing.T) {
 	}
 	if len(again) != len(first) {
 		t.Fatalf("the command wrote %d bytes more after the stop ended it, so its processes ran on", len(again)-len(first))
+	}
+}
+
+func TestTheLauncherMakesADirectoryOfTheRolesEnvironmentOnlyWhereTheRoleItselfCan(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		linked bool
+		made   []string
+	}{
+		"in a new directory of the volume":                   {false, []string{"tmp"}},
+		"behind a link to the directories of the other role": {true, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRoleCommandRigFor(t, filepath.Join("roles", "a", RolePrivateDir, shimwire.GenerationDir(5), agentSocketFile))
+			if err := layOutRoles(r.cover.RolesDir, "", map[string]string{"b": "launcher-token-b\n"}); err != nil {
+				t.Fatal(err)
+			}
+			volume, target := filepath.Join(r.dir, "volume"), filepath.Join(r.dir, "volume", "own")
+			if tc.linked {
+				target = filepath.Join(r.cover.RolesDir, "b", RolePrivateDir)
+			}
+			r.m.private = filepath.Join(r.cover.RolesDir, r.role, RolePrivateDir)
+			dir := generationDir(r.m.private, 5)
+			for _, made := range []string{volume, target, dir} {
+				if err := os.MkdirAll(made, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(dir, "role.md"), []byte("You implement."), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			roleText := filepath.Join(generationDir(filepath.Join(r.m.cfg.fixedRoot(), RolePrivateDir), 5), "role.md")
+			scratch := filepath.Join(volume, "scratch")
+			if err := os.Symlink(target, scratch); err != nil {
+				t.Fatal(err)
+			}
+			env := append(environmentIn(filepath.Join(volume, "caches")), "XDG_STATE_HOME="+filepath.Join(volume, "state"), "TMPDIR="+filepath.Join(scratch, "tmp"))
+			active := &child{generation: 5, dir: dir, agentSpawned: make(chan struct{}), runEnded: make(chan struct{}),
+				done: make(chan struct{}), unproven: make(chan struct{})}
+			ran := errors.New("the runner ran")
+			heldRunner(r.m, func(context.Context, agentrun.Host, agentrun.Daemon) error { return ran })
+			started := r.m.startAgentRun(t.Context(), shimwire.LauncherStart{ID: "start-5", Generation: 5, Argv: []string{"/bin/true"},
+				Agent: &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramClaudeCode, Role: r.role, RoleType: "implementer", Directory: volume, RoleTextFile: roleText}},
+				env, dir, active, startMark{stopped: make(chan struct{})})
+			if errors.Is(started, ran) == tc.linked {
+				t.Errorf("the start answered %v, want the runner to run only where the role has its directory", started)
+			}
+			entries, err := os.ReadDir(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var made []string
+			for _, entry := range entries {
+				made = append(made, entry.Name())
+			}
+			if !slices.Equal(made, tc.made) {
+				t.Errorf("the start left %q in %s, want %q", made, target, tc.made)
+			}
+		})
 	}
 }

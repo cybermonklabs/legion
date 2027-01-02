@@ -54,7 +54,10 @@ func (m *Membership) confirm(ctx context.Context, email string, cancelWait bool)
 	if err != nil {
 		return 0, err
 	}
-	if found && m.fresh(membership) {
+	if !found || membership.RefreshToken == "" {
+		return 0, ErrNoIdentity
+	}
+	if m.fresh(membership) {
 		return MembershipMaxAge - membership.ConfirmedAge, nil
 	}
 	refresh := func() (any, error) {

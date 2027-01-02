@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A new block of a document no longer writes rows of its own in `graph_tuples` for a project and a visibility that its document already has, which stops about 0.8 GiB of disk growth a day. The block's row in `graph_nodes` keeps both values, and `census --store` compares them with the block's own rows or, where it has none, with its document's. Rows that are already stored stay.
+time: 2026-12-30T13:15:00Z
+custom:
+  Issue: INFRA-7288

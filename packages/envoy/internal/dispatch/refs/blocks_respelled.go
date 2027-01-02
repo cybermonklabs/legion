@@ -3,6 +3,7 @@ package refs
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -14,6 +15,34 @@ type respellCandidate struct {
 	block              pmdoc.BlockOffset
 	body, sum, excerpt string
 	storedAt           int
+}
+
+// KeptVersions answers the version of each block of ids that the next indexing of markdown, a
+// rendering this build made with these blocks, leaves at its version because only its spelling
+// differs (BlockIndexing.KeepRespelled).
+func KeptVersions(ctx context.Context, q store.Queryer, artifactID, markdown string, blocks []pmdoc.BlockOffset, ids []string) (map[string]int, error) {
+	_, respellable, err := storedBlocks(ctx, q, artifactID)
+	if err != nil || len(respellable) == 0 {
+		return nil, err
+	}
+	nodes := versionNodes{blocks: blocks, repeated: repeatedBlockIDs(blocks)}
+	var candidates []respellCandidate
+	for position, block := range blocks {
+		storedAt, other := respellable[block.ID]
+		if !other || !slices.Contains(ids, block.ID) || !nodes.node(position) {
+			continue
+		}
+		candidates = append(candidates, respellCandidate{block: block, body: markdown[block.From:block.To], storedAt: storedAt})
+	}
+	kept, err := respelledBlocks(ctx, q, versions.HeadForm, artifactID, aloneCandidates(blocks, candidates))
+	if err != nil {
+		return nil, err
+	}
+	versionOf := make(map[string]int, len(kept))
+	for _, candidate := range kept {
+		versionOf[candidate.block.ID] = candidate.storedAt
+	}
+	return versionOf, nil
 }
 
 func aloneCandidates(blocks []pmdoc.BlockOffset, candidates []respellCandidate) []respellCandidate {
@@ -42,9 +71,12 @@ func respelledBlocks(ctx context.Context, q store.Queryer, form versions.Form, a
 		ids[index], recordedAt[index] = candidate.block.ID, candidate.storedAt
 	}
 	rows, err := q.Query(ctx, `
+		with c as materialized (
+			select $1::uuid as artifact_id, named.*
+			from unnest($2::text[], $3::integer[]) as named (id, version)
+		)
 		select t.block_id, t.text
-		from unnest($2::text[], $3::integer[]) as c (id, version)
-		join document_block_history t on t.artifact_id = $1 and t.block_id = c.id and t.version = c.version
+		from c join document_block_history t on t.artifact_id = c.artifact_id and t.block_id = c.id and t.version = c.version
 		where t.present
 	`, artifactID, ids, recordedAt)
 	if err != nil {

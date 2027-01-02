@@ -1,0 +1,15 @@
+# nats-visible-reader-is-taken-for-a-full-member: stated rights make a full member, whatever the caller knows.
+# package: ./internal/visible/
+# must fail: TestOnlyNamedProjectsOpenAPrivateOneWhateverTheScope/named
+# must fail: TestOnlyNamedProjectsOpenAPrivateOneWhateverTheScope/all
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -92,7 +92,7 @@
+ // The member is the word of the sign-in, and a LimitedMember where the rights have no such word.
+ func ReaderOf(session string, rights native.CanonicalScope, member Member) Reader {
+ 	return Reader{
+-		Session: session, Projects: rights.Projects, RightsKnown: true, Member: member,
++		Session: session, Projects: rights.Projects, RightsKnown: true, Member: FullMember,
+ 		ScopeOpensMail: rights.MaySend(),
+ 	}
+ }

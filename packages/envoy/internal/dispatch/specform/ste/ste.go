@@ -126,10 +126,6 @@ func isSpace(r rune) bool {
 	return unicode.IsSpace(r) || r >= 0x1c && r <= 0x1f
 }
 
-func spacePattern() *regexp.Regexp {
-	return regexp.MustCompile("^" + spaceClass + "$")
-}
-
 func isWord(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsNumber(r) || r == '_'
 }
@@ -367,17 +363,9 @@ func blank(b []byte) {
 	}
 }
 
-func eachSegment(lines []string, starts []int, fences bool, visit func(line int, from segment, text string)) {
+func eachSegment(lines []string, starts []int, visit func(line int, from segment, text string)) {
 	tables := tableCells(lines)
-	inFence := false
 	for index, raw := range lines {
-		if fences && isFence(strip(raw)) {
-			inFence = !inFence
-			continue
-		}
-		if inFence {
-			continue
-		}
 		segments, ok := tables[index]
 		if !ok {
 			segments = []segment{{text: raw}}
@@ -412,7 +400,7 @@ type Word struct {
 func Words(text string) [][]Word {
 	var pieces [][]Word
 	lines, starts := splitLines(text)
-	eachSegment(lines, starts, false, func(_ int, from segment, kept string) {
+	eachSegment(lines, starts, func(_ int, from segment, kept string) {
 		var words []Word
 		cut, removed := 0, 0
 		at := func(offset int) int {
@@ -462,16 +450,7 @@ func (c *columns) at(offset int) int {
 	return c.start + c.counts + 1
 }
 
-func Lint(text string) []Finding {
-	findings, _ := lint(text, true)
-	return findings
-}
-
 func LintVerbs(text string) ([]Finding, Verbs) {
-	return lint(text, false)
-}
-
-func lint(text string, fences bool) ([]Finding, Verbs) {
 	lines, starts := splitLines(text)
 	var found []located
 	add := func(line, column int, rule, match string) {
@@ -479,7 +458,7 @@ func lint(text string, fences bool) ([]Finding, Verbs) {
 	}
 	seen := map[[2]int]bool{}
 	var hits []hit
-	eachSegment(lines, starts, fences, func(line int, from segment, text string) {
+	eachSegment(lines, starts, func(line int, from segment, text string) {
 		column := columns{text: text, start: from.column}
 		for index, char := range text {
 			if char == ';' {
@@ -513,7 +492,7 @@ func lint(text string, fences bool) ([]Finding, Verbs) {
 			add(each[index].Line, each[index].Column, "synonym-rotation", each[index].Match)
 		}
 	}
-	found = append(found, danglingConjunctions(lines, fences)...)
+	found = append(found, danglingConjunctions(lines)...)
 	sort.SliceStable(found, func(a, b int) bool {
 		if found[a].line != found[b].line {
 			return found[a].line < found[b].line
@@ -659,20 +638,10 @@ type itemLine struct {
 	text  string
 }
 
-func danglingConjunctions(lines []string, fences bool) []located {
+func danglingConjunctions(lines []string) []located {
 	var found []located
-	inFence := false
 	for index := 0; index < len(lines); {
 		line := lines[index]
-		if fences && isFence(strip(line)) {
-			inFence = !inFence
-			index++
-			continue
-		}
-		if inFence {
-			index++
-			continue
-		}
 		start := listItemStart.FindStringSubmatchIndex(line)
 		if start == nil {
 			index++
@@ -681,16 +650,8 @@ func danglingConjunctions(lines []string, fences bool) []located {
 		contentIndent := (start[3] - start[2]) + (start[5] - start[4]) + (start[7] - start[6])
 		items := []itemLine{{index, line[start[8]:start[9]]}}
 		next := index + 1
-		itemFence := false
 		for ; next < len(lines); next++ {
 			candidate := lines[next]
-			if fences && isFence(strip(candidate)) {
-				itemFence = !itemFence
-				continue
-			}
-			if itemFence {
-				continue
-			}
 			if !listContinuation(candidate, contentIndent) {
 				break
 			}

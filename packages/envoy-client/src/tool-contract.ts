@@ -25,13 +25,23 @@ import {
 } from "./transport";
 import { realZodSchemaApi } from "./zod-schema-api";
 
+export const heldRoleText = (role: string, released: string | undefined): string =>
+  released === undefined
+    ? `Now holding role: ${role}`
+    : `Now holding role: ${role} (released role ${released})`;
+
+export const lostRoleText = (role: string, holder: string): string =>
+  `This session no longer has the role ${role}: ${holder} holds it.`;
+
+export const legionRoleStaysText = (role: string): string =>
+  `Legion gave this agent the role ${role}, and it stays`;
+
 const SESSION_STATE_GUIDE =
   `By default, a session is \`live\` for ${SESSION_LIVE_WINDOW_MS / 60_000} minutes after \`last_seen\`, its last registration. ` +
   "It is then `unresponsive` through one hour after `last_seen`. " +
   `It is \`gone\` after more than an hour or if it has no registration. ${UNRESPONSIVE_RULE}`;
 
-const DELIVERY_CONTRACT =
-  "Ignore repeated deliveries only when they share a known `id`. Use `at` for freshness, not to order deliveries across topics.";
+const DELIVERY_CONTRACT = "Use `at` for freshness, not to order deliveries across topics.";
 
 const PUBLISH_COUNTS =
   "`recipients` counts other subscribed sessions, including stopped sessions. " +
@@ -51,9 +61,10 @@ const PUBLISH_REFUSED_KINDS: readonly string[] = ["agent", "dispatch", "github"]
 export const PUBLISHED_DELIVERY =
   "Use `envoy_send` to message a session directly. " +
   "Envoy refuses publishes under `notifications.agent.`, `notifications.dispatch.`, `notifications.github.` and `notifications.ci.`. " +
-  "It also refuses `notifications.legion.wake`, `notifications.legion.<project>.wake` and `notifications.legion.<project>.reports`. " +
-  "It refuses the `notifications.envoy.kept.`, `notifications.envoy.resume.`, `notifications.envoy.takeover.`, " +
-  "`notifications.envoy.brokerwake.`, `notifications.envoy.notice.` and `notifications.envoy.list.` prefixes. " +
+  "It refuses `notifications.team.program.`, which is kept for programs. " +
+  "It also refuses `notifications.legion.wake`, `notifications.legion.<project>.wake`, `notifications.legion.<project>.reports` " +
+  "and `notifications.legion.<project>.input.v1.`. " +
+  "It refuses every topic under `notifications.envoy.`, where Envoy's own programs write. " +
   "It refuses a role topic that holds `*` or `>`, because a role topic names one role. " +
   `${storedDelivery(
     "Envoy stores messages on the other topics it captures",
@@ -299,6 +310,7 @@ export const envoyToolSpecs = [
     name: "envoy_role_set",
     description:
       "Claim a named role for this session. Envoy routes `notifications.role.<role>` messages to the holder. " +
+      "A session holds one role: a new role gives the older one back, and a role that Legion gave stays. " +
       "Envoy refuses a role change if another plugin holds subscriptions that depend on the current role.",
     arguments: (schema) => ({ role: schema.string() }),
     operation: EnvoyToolOperation.setRole,

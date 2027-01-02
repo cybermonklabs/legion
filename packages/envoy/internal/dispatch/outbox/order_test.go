@@ -185,7 +185,7 @@ func holdsBackASessionRouteTheStreamRefuses(t *testing.T) {
 	write := func(body string) model.Event {
 		return appendEvent(t, database, broker, model.Event{
 			IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: body},
+			Payload: model.MessageEventPayload{Message: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: body}},
 		})
 	}
 	first := write("first")
@@ -287,7 +287,7 @@ func holdsBackARoleHolderWhoseForwardIsNotAcknowledged(t *testing.T) {
 	write := func(body string) model.Event {
 		return appendEvent(t, rig.database, rig.broker, model.Event{
 			IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: body},
+			Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: body}},
 		})
 	}
 	topic := contracts.LegacyDispatchIssueSubject("T-1", first.Type)
@@ -486,7 +486,7 @@ func (r sessionOrderRig) write(t *testing.T, actor model.Actor, body string) mod
 	t.Helper()
 	return appendEvent(t, r.database, r.broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: actor,
-		Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: body},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: body}},
 	})
 }
 
@@ -680,7 +680,7 @@ func TestASendToASessionIsHeldBackBehindAFailedTopicSendOfItsBatch(t *testing.T)
 			write := func(actor model.Actor, body string) model.Event {
 				return appendEvent(t, database, broker, model.Event{
 					IssueKey: new("T-1"), Type: "message.created", Actor: actor,
-					Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: body},
+					Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: body}},
 				})
 			}
 			var written []model.Event
@@ -778,7 +778,7 @@ func TestASendToASessionGoesOnPastARefusedTopicSendOfItsBatch(t *testing.T) {
 			write := func(actor model.Actor, body string) model.Event {
 				return appendEvent(t, database, broker, model.Event{
 					IssueKey: new("T-1"), Type: "message.created", Actor: actor,
-					Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: body},
+					Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: body}},
 				})
 			}
 			var written []model.Event
@@ -833,7 +833,7 @@ func TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch(t *testi
 	write := func(actor model.Actor, body string) model.Event {
 		return appendEvent(t, database, broker, model.Event{
 			IssueKey: new("T-1"), Type: "message.created", Actor: actor,
-			Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: body},
+			Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: body}},
 		})
 	}
 	first := write(model.Actor{Kind: "session", ID: "agent-other"}, "first, by an agent")
@@ -942,7 +942,7 @@ func TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded(t *testing.T) {
 		seedIssue(t, database, "T-1", nil)
 		return appendEvent(t, database, events.NewBroker(), model.Event{
 			IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "acknowledge me"},
+			Payload: model.MessageEventPayload{Message: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "acknowledge me"}},
 		})
 	}
 	backedOff := func(t *testing.T, database *store.Store, event model.Event, cause string) {
@@ -1107,7 +1107,7 @@ func TestABatchWhoseConnectionIsLostWhileItReadsItsDestinationsEndsAsNATSLostAtO
 	parent := seedMessage(t, database, "T-1", model.Actor{Kind: "user", ID: "alice"}, "the thread's first message", nil)
 	event := appendEvent(t, database, events.NewBroker(), model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "0b6f3c1e-5d0a-4c55-9a43-2f7d0f2a9c11", IssueKey: new("T-1"), Body: "a reply", InReplyTo: &parent},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "0b6f3c1e-5d0a-4c55-9a43-2f7d0f2a9c11", IssueKey: new("T-1"), Body: "a reply", InReplyTo: &parent}},
 	})
 	claims := &cutDuringControllerRead{proxy: proxy, cut: make(chan struct{}), noticed: make(chan struct{})}
 	outbox := holding(t, Deps{Store: database, Publisher: client, RoleClaims: claims})
@@ -1189,8 +1189,9 @@ func (c *countingQueryer) Query(ctx context.Context, sql string, args ...any) (p
 // mention their thread's author, resolutions of those threads, ask answers, replies to messages,
 // comments on documents and a person's settled edits of documents, on an issue a session holds the
 // claim of, and comments on an issue nobody routes or claims, whose primary document a session
-// wrote, with the edit of one that mentions a session - runs nine lookup statements, one per kind,
-// and publishes every one of them. The statements are the ask followers, the thread root authors a
+// wrote, with the edit of one that mentions a session - runs eleven lookup statements, one per kind,
+// and publishes every one of them. The statements are the ask followers, the ask authors, the
+// issues' architects, the thread root authors a
 // resolution reads, the message authors, the document authors, the sessions whose mention failed,
 // which an edit reads (loadFailedMentionSessions), the sessions of the threads the replies are in
 // (loadCommentRecipients), the sessions of the unclaimed issues' primary documents
@@ -1243,32 +1244,32 @@ func TestABatchThatAsksEveryLookupKindRunsOneStatementPerKind(t *testing.T) {
 		})
 		seeded = append(seeded, model.Event{
 			IssueKey: new("T-1"), Type: "comment.resolved", Actor: alice,
-			Payload: map[string]any{"id": root},
+			Payload: model.CommentEventPayload{Comment: model.Comment{ID: root}},
 		})
 		askID := seedAsk(t, database, "T-1", model.Actor{Kind: "session", ID: fmt.Sprintf("asker-%d", index)}, "Ship it?")
 		seedFollower(t, database, askID, fmt.Sprintf("follower-%d", index))
 		seeded = append(seeded, model.Event{
 			IssueKey: new("T-1"), Type: "ask.answered", Actor: alice,
-			Payload: map[string]any{"id": askID, "question": "Ship it?"},
+			Payload: answeredPayload(model.Ask{ID: askID, Question: "Ship it?"}),
 		})
 		message := seedMessage(t, database, "T-1", model.Actor{Kind: "session", ID: fmt.Sprintf("sender-%d", index)}, "Status?", nil)
 		seeded = append(seeded, model.Event{
 			IssueKey: new("T-1"), Type: "message.created", Actor: alice,
-			Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "Fine", InReplyTo: &message},
+			Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "Fine", InReplyTo: &message}},
 		})
 		document := seedDocument(t, database, new("T-1"), fmt.Sprintf("notes-%d", index), model.Actor{Kind: "session", ID: fmt.Sprintf("author-%d", index)})
 		seeded = append(seeded, model.Event{
 			IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
-			Payload: map[string]any{"id": uuid.NewString(), "body": "A note", "anchor": anchorOn(document)},
+			Payload: model.CommentEventPayload{Comment: model.Comment{ID: uuid.NewString(), Body: "A note", Anchor: anchorOn(document)}},
 		})
 		edited := seedDocument(t, database, new("T-1"), fmt.Sprintf("spec-%d", index), model.Actor{Kind: "session", ID: fmt.Sprintf("spec-author-%d", index)})
 		seeded = append(seeded, model.Event{
 			IssueKey: new("T-1"), Type: "artifact.human_edited", Actor: alice,
-			Payload: map[string]any{"artifact_id": edited, "name": "spec.md", "from_version": 1, "to_version": 2, "editors": []any{alice.ID}},
+			Payload: model.ArtifactHumanEditedEventPayload{ArtifactID: edited, Name: "spec.md", FromVersion: 1, ToVersion: 2, Editors: []string{alice.ID}},
 		})
 		seeded = append(seeded, model.Event{
 			IssueKey: new("T-2"), Type: "comment.created", Actor: alice,
-			Payload: map[string]any{"id": uuid.NewString(), "body": "On the second issue"},
+			Payload: model.CommentEventPayload{Comment: model.Comment{ID: uuid.NewString(), Body: "On the second issue"}},
 		})
 	}
 	// A reply on the second issue to a message there: the message authors are a kind the first
@@ -1276,7 +1277,7 @@ func TestABatchThatAsksEveryLookupKindRunsOneStatementPerKind(t *testing.T) {
 	otherMessage := seedMessage(t, database, "T-2", model.Actor{Kind: "session", ID: "other-sender"}, "Status?", nil)
 	seeded = append(seeded, model.Event{
 		IssueKey: new("T-2"), Type: "message.created", Actor: alice,
-		Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-2"), Body: "Fine", InReplyTo: &otherMessage},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-2"), Body: "Fine", InReplyTo: &otherMessage}},
 	}, model.Event{
 		IssueKey: new("T-2"), Type: "comment.edited", Actor: alice,
 		Payload: model.CommentEventPayload{Comment: model.Comment{
@@ -1314,10 +1315,12 @@ func TestABatchThatAsksEveryLookupKindRunsOneStatementPerKind(t *testing.T) {
 	if _, err := loadLookups(ctx, counted, want); err != nil {
 		t.Fatalf("read the batch's lookups: %v", err)
 	}
-	const lookupKinds = 10
-	if _, readsArchitects := counted.sql[issueArchitectRoutesSQL]; counted.statements != lookupKinds || !readsArchitects {
-		t.Fatalf("the batch of %d events ran %d lookup statements, architect lookup present=%t; want %d including the architect lookup",
-			len(seeded), counted.statements, readsArchitects, lookupKinds)
+	const lookupKinds = 11
+	_, readsArchitects := counted.sql[issueArchitectRoutesSQL]
+	_, readsAskAuthors := counted.sql[askSessionAuthorsSQL]
+	if counted.statements != lookupKinds || !readsArchitects || !readsAskAuthors {
+		t.Fatalf("the batch of %d events ran %d lookup statements, architect lookup present=%t, ask author lookup present=%t; want %d including both",
+			len(seeded), counted.statements, readsArchitects, readsAskAuthors, lookupKinds)
 	}
 	t.Logf("the batch of %d events ran %d lookup statements", len(seeded), counted.statements)
 
@@ -1396,7 +1399,7 @@ func TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving(t
 		}
 		edits[index] = model.Event{
 			IssueKey: new(issueKey), Type: "artifact.human_edited", Actor: alice,
-			Payload: map[string]any{"artifact_id": document, "name": "spec.md", "from_version": 1, "to_version": 2, "editors": []any{alice.ID}},
+			Payload: model.ArtifactHumanEditedEventPayload{ArtifactID: document, Name: "spec.md", FromVersion: 1, ToVersion: 2, Editors: []string{alice.ID}},
 		}
 	}
 	edits = appendEvents(t, database, broker, edits...)
@@ -1465,7 +1468,7 @@ func TestAPublishedEventIsWrittenOnce(t *testing.T) {
 		{2, func(t *testing.T, database *store.Store, broker *events.Broker) model.Event {
 			return appendEvent(t, database, broker, model.Event{
 				IssueKey: new("T-1"), Type: "message.created", Actor: alice,
-				Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "no route"},
+				Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "no route"}},
 			})
 		}},
 		{4, func(t *testing.T, database *store.Store, broker *events.Broker) model.Event {
@@ -1484,7 +1487,7 @@ func TestAPublishedEventIsWrittenOnce(t *testing.T) {
 			}
 			return appendEvent(t, database, broker, model.Event{
 				IssueKey: new("T-1"), Type: "ask.answered", Actor: alice,
-				Payload: map[string]any{"id": askID, "question": "Ship it?"},
+				Payload: answeredPayload(model.Ask{ID: askID, Question: "Ship it?"}),
 			})
 		}},
 	} {
@@ -1753,7 +1756,7 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 		for index := range written {
 			written[index] = model.Event{
 				IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-				Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: fmt.Sprintf("fresh %d", index)},
+				Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: fmt.Sprintf("fresh %d", index)}},
 			}
 		}
 		appended := appendEvents(t, database, broker, written...)
@@ -1994,7 +1997,7 @@ func TestARecordFromAProcessThatLostTheHoldWritesNoBackOff(t *testing.T) {
 	message := func(issue string) model.Event {
 		return appendEvent(t, database, broker, model.Event{
 			IssueKey: new(issue), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.Message{ID: uuid.NewString(), IssueKey: new(issue), Body: "lost"},
+			Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new(issue), Body: "lost"}},
 		})
 	}
 	done, failing, behind := message("T-1"), message("T-2"), message("T-2")
@@ -2016,7 +2019,7 @@ func TestARecordFromAProcessThatLostTheHoldWritesNoBackOff(t *testing.T) {
 		t.Fatalf("the former holder's record counted %v events published, want the 1 it closed", got)
 	}
 	laterRegistry, later := publishedCounter()
-	if _, err := recordBatch(ctx, Deps{Store: database, EventsPublished: later}, []outcome{{id: done.ID, state: published}}, newHolder, graphWrite{}); err != nil {
+	if _, _, err := recordBatch(ctx, Deps{Store: database, EventsPublished: later}, []outcome{{id: done.ID, state: published}}, newHolder, graphWrite{}); err != nil {
 		t.Fatalf("the new holder's record of the published event: %v", err)
 	}
 	if got := publishedTotal(t, laterRegistry); got != 0 {

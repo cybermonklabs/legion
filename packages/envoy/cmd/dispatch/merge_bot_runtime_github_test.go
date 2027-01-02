@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -35,7 +37,13 @@ func (h *mergeBotRuntime) runJSON(run runtimeRun, attemptOne bool) map[string]an
 	path := ".github/workflows/ci.yaml"
 	_, writer := h.writerApp()
 	bot := map[string]any{"login": writer + "[bot]", "id": 343353655, "type": "Bot"}
-	return map[string]any{"id": run.ID, "run_attempt": attempt, "head_sha": run.SHA, "head_branch": run.Branch, "event": run.Event, "display_title": run.Title, "path": path, "status": run.Status, "conclusion": conclusion, "run_started_at": started, "created_at": started, "updated_at": started.Add(time.Minute), "head_repository": map[string]any{"full_name": runtimeRepo}, "html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d", runtimeRepo, run.ID), "actor": bot, "triggering_actor": bot}
+	answer := map[string]any{"id": run.ID, "run_attempt": attempt, "head_sha": run.SHA, "head_branch": run.Branch, "event": run.Event, "display_title": run.Title, "path": path, "status": run.Status, "conclusion": conclusion, "run_started_at": started, "created_at": started, "updated_at": started.Add(time.Minute), "head_repository": map[string]any{"full_name": runtimeRepo}, "html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d", runtimeRepo, run.ID), "actor": bot, "triggering_actor": bot}
+	if run.Event == "pull_request" {
+		answer["pull_requests"] = []any{map[string]any{"number": run.PullNumber,
+			"head": map[string]any{"ref": run.Branch, "sha": run.SHA, "repo": map[string]any{"full_name": runtimeRepo}},
+			"base": map[string]any{"ref": run.BaseRef, "sha": run.BaseSHA, "repo": map[string]any{"full_name": runtimeRepo}}}}
+	}
+	return answer
 }
 
 const runtimeFailedLeg = "test-x86_64 (2)"
@@ -44,6 +52,9 @@ const runtimeBEPFailedLabel = "//tools/tagged-tests:ci_acceptance_failure"
 const runtimeBEPMixedTestLabel = "//tools/tagged-tests:interrupted_test"
 
 func (h *mergeBotRuntime) jobID(run runtimeRun, name string) int64 {
+	if run.Event == "pull_request" && name == mergebot.CICheck {
+		return run.ID * 100
+	}
 	i := slices.Index(h.jobNames, name)
 	if i < 0 {
 		panic(fmt.Sprintf("runtime fixture has no job %q", name))
@@ -57,7 +68,7 @@ func (h *mergeBotRuntime) jobs(run runtimeRun, attempt int) []any {
 	if run.Event == "pull_request" {
 		names = []string{mergebot.CICheck}
 	}
-	for i, name := range names {
+	for _, name := range names {
 		conclusion := "success"
 		step := "Judge every job of this run"
 		switch name {
@@ -89,7 +100,7 @@ func (h *mergeBotRuntime) jobs(run runtimeRun, attempt int) []any {
 				}
 			}
 		}
-		id := run.ID*100 + int64(i)
+		id := h.jobID(run, name)
 		job := map[string]any{"id": id, "name": name, "head_sha": run.SHA, "run_attempt": attempt, "check_run_url": fmt.Sprintf("%s/repos/%s/check-runs/%d", h.githubURL, runtimeRepo, id), "status": "completed", "conclusion": conclusion, "completed_at": h.day.Add(3 * time.Hour), "steps": []any{map[string]any{"name": step, "status": "completed", "conclusion": conclusion}}}
 		jobs = append(jobs, job)
 	}
@@ -309,15 +320,26 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			return http.StatusNotFound, []byte(`{"message":"Not Found"}`)
 		}
 		return encode(map[string]any{"ref": "refs/heads/" + branch, "object": map[string]any{"type": "commit", "sha": sha}})
-	case method == http.MethodGet && strings.HasPrefix(path, runtimeRepoPath+"/compare/main..."):
-		head := strings.TrimPrefix(path, runtimeRepoPath+"/compare/main...")
-		command := exec.CommandContext(r.Context(), "git", "--git-dir="+h.bare, "merge-base", "--", "refs/heads/main", head)
-		command.Env = h.origin.Environment()
-		base, err := command.Output()
-		if err != nil {
+	case method == http.MethodGet && strings.HasPrefix(path, runtimeRepoPath+"/compare/"):
+		from, head, _ := strings.Cut(strings.TrimPrefix(path, runtimeRepoPath+"/compare/"), "...")
+		if from == "main" {
+			from = "refs/heads/main"
+		}
+		base, baseErr := h.bareGit("rev-parse", "--verify", "--quiet", from+"^{commit}")
+		shared, err := h.bareGit("merge-base", "--", from, head)
+		if baseErr != nil || err != nil {
 			return http.StatusNotFound, []byte(`{"message":"cannot compare commits"}`)
 		}
-		return encode(map[string]any{"merge_base_commit": map[string]string{"sha": strings.TrimSpace(string(base))}})
+		comparison := "diverged"
+		switch {
+		case base == head:
+			comparison = "identical"
+		case shared == head:
+			comparison = "behind"
+		case shared == base:
+			comparison = "ahead"
+		}
+		return encode(map[string]any{"status": comparison, "merge_base_commit": map[string]string{"sha": shared}})
 	case strings.HasPrefix(path, runtimeRepoPath+"/git/commits/"):
 		sha := strings.TrimPrefix(path, runtimeRepoPath+"/git/commits/")
 		tree, err := h.bareGit("rev-parse", "--verify", "--quiet", sha+"^{tree}")

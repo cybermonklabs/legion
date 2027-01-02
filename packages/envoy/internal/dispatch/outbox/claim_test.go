@@ -80,11 +80,11 @@ func TestAPendingEventIsNeverRead(t *testing.T) {
 		IssueKey: new("T-1"),
 		Type:     "subscription.remove_requested",
 		Actor:    model.Actor{Kind: "user", ID: "alice"},
-		Payload: map[string]any{
-			"session_id": "session-removed",
-			"by":         model.Actor{Kind: "user", ID: "alice"},
-			"topics":     []string{"notifications.dispatch.issue.T-1"},
-			"pending":    true,
+		Payload: model.SubscriptionRemovedEventPayload{
+			SessionID: "session-removed",
+			By:        model.Actor{Kind: "user", ID: "alice"},
+			Topics:    []string{"notifications.dispatch.issue.T-1"},
+			Pending:   true,
 		},
 	})
 	ready := seedUnpublishedEvents(t, database, broker, 1)
@@ -115,7 +115,7 @@ func TestAnEventThatIsNotDueIsReadOnlyAsABlockerOfItsOwner(t *testing.T) {
 	message := func(issue, body string) model.Event {
 		return appendEvent(t, database, broker, model.Event{
 			IssueKey: new(issue), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new(issue), Body: body},
+			Payload: model.MessageEventPayload{Message: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new(issue), Body: body}},
 		})
 	}
 	waiting := message("T-1", "waiting")
@@ -227,7 +227,7 @@ func TestWorkUsesTheNextRankedArchitectWhenTheFirstIsAController(t *testing.T) {
 		comment := seedComment(t, rig.database, issue, actor, body, nil)
 		event := appendEvent(t, rig.database, rig.broker, model.Event{
 			IssueKey: new(issue), Type: "comment.created", Actor: actor, Notify: true,
-			Payload: map[string]any{"id": comment, "body": body},
+			Payload: model.CommentEventPayload{Comment: model.Comment{ID: comment, Body: body}},
 		})
 		outbox.scan(ctx, unfenced{})
 		return event
@@ -271,7 +271,7 @@ func TestAVacantArchitectDoesNotArmAnOverdueRetry(t *testing.T) {
 	      values ('TT-2', 'TT', 2, 'Child', '{"kind":"user","id":"alice"}', 'V', 'TT-1')`)
 	fact := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("TT-1"), Type: "child.status", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: map[string]any{"child_key": "TT-2", "from": "todo", "to": "in_progress"},
+		Payload: model.ChildStatusEventPayload{ChildKey: "TT-2", From: "todo", To: "in_progress"},
 	})
 	const session = "ses_retry_architect"
 	subject := contracts.LegacyAgentSubject(session)
@@ -305,7 +305,7 @@ func TestAVacantArchitectDoesNotArmAnOverdueRetry(t *testing.T) {
 		t.Errorf("retry for the departed architect: (%v, %v), want no timer", wait, ok)
 	}
 	ordinary := appendEvent(t, database, broker, model.Event{
-		IssueKey: new("TT-1"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new("TT-1"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.IssueEventPayload{},
 	})
 	exec(`update events set next_attempt_at = now() + interval '1 hour' where id = $1`, ordinary.ID)
 	if wait, ok := outbox.nextRetry(ctx, false); !ok || wait < 50*time.Minute {
@@ -329,9 +329,9 @@ func seedUnpublishedEvents(t *testing.T, database *store.Store, broker *events.B
 			IssueKey: new("T-1"),
 			Type:     "message.created",
 			Actor:    model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.Message{
+			Payload: model.MessageEventPayload{Message: model.Message{
 				ID: fmt.Sprintf("message-%d", index), IssueKey: new("T-1"), Body: "read me",
-			},
+			}},
 		})
 		ids = append(ids, event.ID)
 	}

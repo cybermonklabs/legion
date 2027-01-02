@@ -32,7 +32,7 @@ func TestTheTestModelHeaderPicksAVariantByItsWholeName(t *testing.T) {
 		t.Fatal(err)
 	}
 	database := storetest.Open(t)
-	handler := routerFor(t, boot, routes.AppContextOptions{RewriteDefine: rewriteDefine, TestModels: testModels, Store: database})
+	handler := routerFor(t, boot, routes.AppContextOptions{RewriteDefine: rewriteDefine, TestHooks: core.TestHooks{Models: testModels}, Store: database})
 	ask := openAsk(t, handler, database)
 	for _, c := range []struct {
 		header, protocol, model string
@@ -43,13 +43,13 @@ func TestTheTestModelHeaderPicksAVariantByItsWholeName(t *testing.T) {
 		{"", modeltest.Anthropic, "stand-in-rewrite_define", nil},
 	} {
 		before := len(stand.Requests())
-		request := personRequest(t, http.MethodPost, "/api/v1/definitions", map[string]any{"ask_id": ask, "words": []string{"the store"}}, "alice")
+		request := personRequest(t, http.MethodPost, "/api/v2/definitions", map[string]any{"ask_id": ask, "words": []string{"the store"}}, "alice")
 		if c.header != "" {
 			request.Header.Set(core.TestModelHeader, c.header)
 		}
 		response := serve(handler, request)
 		if response.Code != http.StatusCreated {
-			t.Fatalf("%s %q: POST /api/v1/definitions answered %d %s, want 201", core.TestModelHeader, c.header, response.Code, response.Body.String())
+			t.Fatalf("%s %q: POST /api/v2/definitions answered %d %s, want 201", core.TestModelHeader, c.header, response.Code, response.Body.String())
 		}
 		calls := testwait.Until(t, "the stand-in receives the Define", func() ([]modeltest.Request, bool) {
 			calls := stand.Requests()[before:]

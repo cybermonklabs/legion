@@ -8,19 +8,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const agentOwnsFilesOnly = "an agent's conversation holds files and images; a document belongs to an issue or a project"
-
-const (
-	agentArtifactByNameOrSlugSQL = `select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + ` where session_id = $1 and $2 in (name, slug)
-		order by slug = $2 desc limit 1`
-	agentArtifactSlugTakenSQL = `select exists(select 1 from artifacts where session_id = $1 and slug = $2)`
-)
 
 func agentOwnerKey(session string) string {
 	return "agent/" + session
@@ -36,7 +29,7 @@ func RequestSessionID(r *http.Request) (string, error) {
 }
 
 func lockAgentArtifacts(ctx context.Context, tx pgx.Tx, session string) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('agent-artifacts:' || $1))`, session); err != nil {
+	if err := store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: `hashtext('agent-artifacts:' || $1)`, Arg: session}); err != nil {
 		return fmt.Errorf("lock the agent's artifacts: %w", err)
 	}
 	return nil
@@ -50,6 +43,13 @@ func (s *Server) loadAgentArtifact(ctx context.Context, q Queryer, r *http.Reque
 	session, err := RequestSessionID(r)
 	if err != nil {
 		return model.Artifact{}, err
+	}
+	reads, err := s.ReadsRow(ctx, ProjectPathSessionForAPI, r)
+	if err != nil {
+		return model.Artifact{}, err
+	}
+	if !reads {
+		return model.Artifact{}, artifactNotFound()
 	}
 	return bySlug(ctx, q, ArtifactTarget{Session: session}, r.PathValue("slug"))
 }

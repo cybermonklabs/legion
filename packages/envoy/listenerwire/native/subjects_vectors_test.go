@@ -120,6 +120,7 @@ var subjectBuilders = map[string]func(args []any) (string, error){
 	"sessionServiceReplyPrefix":  twoTexts(native.SessionServiceReplyPrefix),
 	"roleChainSubject":           twoTexts(native.RoleChainSubject),
 	"roleChainReplyPrefix":       twoTexts(native.RoleChainReplyPrefix),
+	"dispatchEndpointSubject":    twoTexts(native.DispatchEndpointSubject),
 	"copyFenceSubject": func(args []any) (string, error) {
 		p, err := partition(args)
 		return native.CopyFenceSubject(p), err
@@ -683,7 +684,7 @@ func TestLegionWakeSubjectVectors(t *testing.T) {
 		} `json:"wakes"`
 	}
 	readVectors(t, "subjects", &vectors)
-	atLeast(t, "wakes", len(vectors.Wakes), 7)
+	atLeast(t, "wakes", len(vectors.Wakes), 8)
 	for _, row := range vectors.Wakes {
 		got, err := listenerwire.ProjectWakeSubject(row.Project, row.Private)
 		switch {
@@ -692,6 +693,21 @@ func TestLegionWakeSubjectVectors(t *testing.T) {
 		case !row.Refused && (err != nil || got != row.Want):
 			t.Errorf("ProjectWakeSubject(%q, %t) = %q, %v; want %q", row.Project, row.Private, got, err, row.Want)
 		}
+	}
+}
+
+func TestAPrivateWakeSubjectTakesTheLongestKeyThatFits(t *testing.T) {
+	t.Parallel()
+	shortest, err := listenerwire.ProjectWakeSubject("A", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	longest := strings.Repeat("A", native.SubjectMaxBytes-len(shortest)+1)
+	if got, err := listenerwire.ProjectWakeSubject(longest, true); err != nil || len(got) != native.SubjectMaxBytes {
+		t.Errorf("a key of %d bytes gives a subject of %d bytes, %v; want %d", len(longest), len(got), err, native.SubjectMaxBytes)
+	}
+	if got, err := listenerwire.ProjectWakeSubject(longest+"A", true); err == nil {
+		t.Errorf("a key one byte longer gives a subject of %d bytes, want a refusal", len(got))
 	}
 }
 

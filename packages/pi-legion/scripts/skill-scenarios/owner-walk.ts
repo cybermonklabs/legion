@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { type PlanStep, parseSteps, STEP_WORD } from "./plan-refusal";
 import type { PlanTask } from "./plan-tasks";
-import { readRecordedPlans } from "./recorded-plans";
+import { plansRoute, readRecordedPlans, readsPlans } from "./recorded-plans";
 import { WORLD_PROJECT } from "./rig-world";
 import { runFields } from "./run-names/run-names";
 import {
@@ -122,26 +122,30 @@ export interface OwnerWalkStage {
 }
 
 export function planWrites(evidence: OwnerWalkEvidence): number[] {
-  const own = `/api/v1/issues/${evidence.planned}/artifacts`;
-  const plan =
-    evidence.planArtifact === undefined ? undefined : `/api/v1/artifacts/${evidence.planArtifact}`;
+  const resources = [`issues/${evidence.planned}/artifacts`];
+  if (evidence.planArtifact !== undefined) resources.push(`artifacts/${evidence.planArtifact}`);
+  const routes = ["/api/v1", "/api/v2"].flatMap((api) =>
+    resources.map((resource) => `${api}/${resource}`)
+  );
   return evidence.proxy.flatMap((line, index) =>
     line.method !== "GET" &&
     line.method !== "HEAD" &&
     line.status >= 200 &&
     line.status < 300 &&
-    (line.path === own ||
-      line.path.startsWith(`${own}/`) ||
-      (plan !== undefined && (line.path === plan || line.path.startsWith(`${plan}/`))))
+    routes.some((route) => line.path === route || line.path.startsWith(`${route}/`))
       ? [index]
       : []
   );
 }
 
 function readRule(evidence: OwnerWalkEvidence): ClauseResult {
-  const route = `/api/v1/projects/${evidence.world.plansProject}/plans`;
+  const { plansProject } = evidence.world;
+  const route = plansRoute(plansProject);
   const reads = evidence.proxy.flatMap((line, index) =>
-    line.method === "GET" && line.path === route && line.status >= 200 && line.status < 300
+    line.method === "GET" &&
+    readsPlans(`${line.path}?${line.query}`, plansProject) &&
+    line.status >= 200 &&
+    line.status < 300
       ? [index]
       : []
   );

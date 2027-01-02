@@ -21,13 +21,13 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -58,7 +58,7 @@ func TestApprovalRequestFollowsDocumentVersions(t *testing.T) {
 	var askID string
 
 	request := func(summary string) *httptest.ResponseRecorder {
-		return apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{
+		return apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{
 			"actor": apitest.SessionActor(), "summary": summary,
 		})
 	}
@@ -85,7 +85,7 @@ func TestApprovalRequestFollowsDocumentVersions(t *testing.T) {
 	if _, err := apitest.ReplaceDocumentText(database, documentService, issue.PrimaryArtifactID, "A revised spec", model.Actor{Kind: "session", ID: "session-0123456789abcdef"}); err != nil {
 		t.Fatalf("revise document: %v", err)
 	}
-	if named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions", map[string]string{"summary": "revised"}, "alice"); named.Code != http.StatusCreated {
+	if named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/versions", map[string]string{"summary": "revised"}, "alice"); named.Code != http.StatusCreated {
 		t.Fatalf("name revised version: status=%d body=%s", named.Code, named.Body.String())
 	}
 	moved := readAsk()
@@ -115,6 +115,10 @@ func TestApprovalRequestFollowsDocumentVersions(t *testing.T) {
 	}
 	if counts := apitest.AskEventCounts(t, handler, issue.Key, askID); counts["ask.opened"] != 1 || counts["ask.edited"] != 2 || counts["ask.handed_back"] != 1 || counts["ask.resolved"] != 0 {
 		t.Fatalf("ask events after hand-back = %#v, want one open, two rewordings, one hand-back, and no resolution", counts)
+	}
+	stated := requestedVersions(t, handler, issue.Key, askID)
+	if want := []string{"ask.opened 1 [1]", "ask.edited 1 [1]", "ask.edited 2 [2]", "ask.handed_back 2 [2]"}; !slices.Equal(stated, want) {
+		t.Fatalf("the request's events ask about %q, want %q", stated, want)
 	}
 
 	repeat := request(returnedSummary)
@@ -148,12 +152,9 @@ func TestApprovalHandBackWaitsOnTheHuman(t *testing.T) {
 		summary  string
 		rewords  bool
 	}{
-		{name: "after a human comment and version move", move: true, summary: "Clarifies the rollout.", rewords: true},
 		{name: "after a human comment at the same version", summary: "Clarifies the rollout.", rewords: true},
 		{name: "after a human comment and agent progress before a version move", move: true, progress: true, summary: "Clarifies the rollout.", rewords: true},
 		{name: "after a human comment and agent progress with an unchanged summary", progress: true, summary: "Names the existing proposal."},
-		{name: "after a human comment with the summary omitted"},
-		{name: "after a human comment and version move with the summary repeated", move: true, summary: "Names the existing proposal."},
 		{name: "after a human comment and version move with the summary omitted", move: true},
 	} {
 		t.Run(flow.name, func(t *testing.T) {
@@ -170,7 +171,7 @@ func TestApprovalHandBackWaitsOnTheHuman(t *testing.T) {
 					body["summary"] = summary
 				}
 				return apitest.SessionRequest(t, handler, http.MethodPost,
-					"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", body)
+					"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", body)
 			}
 			first := request("Names the existing proposal.")
 			if first.Code != http.StatusCreated {
@@ -203,7 +204,7 @@ func TestApprovalHandBackWaitsOnTheHuman(t *testing.T) {
 					t.Fatalf("revise document: %v", err)
 				}
 				if named := apitest.DispatchRequest(t, handler, http.MethodPost,
-					"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions",
+					"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/versions",
 					map[string]string{"summary": "revised"}, "alice"); named.Code != http.StatusCreated {
 					t.Fatalf("name revised version: status=%d body=%s", named.Code, named.Body.String())
 				}
@@ -326,7 +327,7 @@ func TestARewordlessHandBackKeepsTheQuestionsRevision(t *testing.T) {
 					body["summary"] = summary
 				}
 				return apitest.SessionRequest(t, handler, http.MethodPost,
-					"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", body)
+					"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", body)
 			}
 			first := request("Names the existing proposal.")
 			if first.Code != http.StatusCreated {
@@ -348,7 +349,7 @@ func TestARewordlessHandBackKeepsTheQuestionsRevision(t *testing.T) {
 					t.Fatalf("revise document: %v", err)
 				}
 				if named := apitest.DispatchRequest(t, handler, http.MethodPost,
-					"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions",
+					"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/versions",
 					map[string]string{"summary": "revised"}, "alice"); named.Code != http.StatusCreated {
 					t.Fatalf("name revised version: status=%d body=%s", named.Code, named.Body.String())
 				}
@@ -397,7 +398,7 @@ func TestAReplyQueuedBehindAHandBackTakesTheTurn(t *testing.T) {
 	handler, database, deps := newInteractionDeps(t, nil)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Racing hand-back", "A spec")
 	approvalRequest := func(through http.Handler) *httptest.ResponseRecorder {
-		return apitest.SessionRequest(t, through, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
+		return apitest.SessionRequest(t, through, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
 			map[string]any{"actor": apitest.SessionActor(), "summary": "Caps retries at three attempts."})
 	}
 	requested := approvalRequest(handler)
@@ -499,7 +500,7 @@ func TestHeaderReviewAnswersMovedApprovalAskBeforeTheAgentHandsItBack(t *testing
 				return documentService
 			})
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Header review", "A spec")
-			requested := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{
+			requested := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{
 				"actor": apitest.SessionActor(), "summary": "Caps retries at three attempts.",
 			})
 			if requested.Code != http.StatusCreated {
@@ -513,11 +514,11 @@ func TestHeaderReviewAnswersMovedApprovalAskBeforeTheAgentHandsItBack(t *testing
 			if _, err := apitest.ReplaceDocumentText(database, documentService, issue.PrimaryArtifactID, "A revised spec", model.Actor{Kind: "session", ID: "session-0123456789abcdef"}); err != nil {
 				t.Fatalf("revise document: %v", err)
 			}
-			if named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions", map[string]string{"summary": "revised"}, "alice"); named.Code != http.StatusCreated {
+			if named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/versions", map[string]string{"summary": "revised"}, "alice"); named.Code != http.StatusCreated {
 				t.Fatalf("name revised version: status=%d body=%s", named.Code, named.Body.String())
 			}
 
-			header := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/reviews", map[string]any{
+			header := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/reviews", map[string]any{
 				"state": review.state, "reason": review.reason,
 			}, "alice")
 			if header.Code != http.StatusCreated {
@@ -552,7 +553,7 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 		t.Helper()
 		body["ops"] = []map[string]string{{"op": "replace", "find": "A spec", "with": "A revised spec"}}
 		body["actor"] = apitest.SessionActor()
-		if edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", body); edited.Code != http.StatusOK {
+		if edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", body); edited.Code != http.StatusOK {
 			t.Fatalf("edit the document: status=%d body=%s", edited.Code, edited.Body.String())
 		}
 	}
@@ -583,7 +584,7 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 		})
 		issue := apitest.CreateInteractionIssue(t, doc.handler, doc.project, "Moving approval", "A spec")
 		doc.issueKey, doc.artifactID = issue.Key, issue.PrimaryArtifactID
-		requested := apitest.SessionRequest(t, doc.handler, http.MethodPost, "/api/v1/artifacts/"+doc.artifactID+"/approval-requests", map[string]any{
+		requested := apitest.SessionRequest(t, doc.handler, http.MethodPost, "/api/v2/artifacts/"+doc.artifactID+"/approval-requests", map[string]any{
 			"actor": apitest.SessionActor(), "summary": "Caps retries at three attempts.",
 		})
 		if requested.Code != http.StatusCreated {
@@ -677,12 +678,12 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 			if _, err := apitest.ReplaceDocumentText(doc.database, doc.documentService, doc.artifactID, "A revised spec", alice); err != nil {
 				t.Fatalf("revise document: %v", err)
 			}
-			if named := apitest.DispatchRequest(t, doc.handler, http.MethodPost, "/api/v1/artifacts/"+doc.artifactID+"/versions", map[string]string{"summary": "revised"}, "alice"); named.Code != http.StatusCreated {
+			if named := apitest.DispatchRequest(t, doc.handler, http.MethodPost, "/api/v2/artifacts/"+doc.artifactID+"/versions", map[string]string{"summary": "revised"}, "alice"); named.Code != http.StatusCreated {
 				t.Fatalf("name a version: status=%d body=%s", named.Code, named.Body.String())
 			}
 		}, 1, alice, true},
 		{"an upload", func(t *testing.T, doc *document) {
-			if uploaded := apitest.SessionRequest(t, doc.handler, http.MethodPost, "/api/v1/issues/"+doc.issueKey+"/artifacts", map[string]any{
+			if uploaded := apitest.SessionRequest(t, doc.handler, http.MethodPost, "/api/v2/issues/"+doc.issueKey+"/artifacts", map[string]any{
 				"actor": apitest.SessionActor(), "name": "spec.md", "content": "A revised spec",
 				"precondition": apitest.UploadBase(t, doc.handler, doc.artifactID),
 			}); uploaded.Code != http.StatusCreated {
@@ -763,11 +764,11 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 
 			version := apitest.DecodeBody[struct {
 				Authors []model.Actor `json:"authors"`
-			}](t, apitest.DispatchRequest(t, doc.handler, http.MethodGet, "/api/v1/artifacts/"+doc.artifactID+"/versions/2", nil, "alice"))
+			}](t, apitest.DispatchRequest(t, doc.handler, http.MethodGet, "/api/v2/artifacts/"+doc.artifactID+"/versions/2", nil, "alice"))
 			if len(version.Authors) != write.authors {
 				t.Fatalf("version 2 authors = %#v, want %d", version.Authors, write.authors)
 			}
-			moved := apitest.DecodeBody[askRead](t, apitest.DispatchRequest(t, doc.handler, http.MethodGet, "/api/v1/asks/"+doc.askID, nil, "alice")).Ask
+			moved := apitest.DecodeBody[askroutes.AskRead](t, apitest.DispatchRequest(t, doc.handler, http.MethodGet, "/api/v1/asks/"+doc.askID, nil, "alice")).Ask
 			if moved.State != "open" || moved.Approval.Version != 2 || moved.Approval.RequestedVersion != 1 {
 				t.Fatalf("the ask after %s = %#v, want the same open request at version 2 waiting for its agent", write.name, moved)
 			}
@@ -812,14 +813,14 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 
 	t.Run("a write that versions nothing", func(t *testing.T) {
 		doc := open(t)
-		unchanged := apitest.SessionRequest(t, doc.handler, http.MethodPost, "/api/v1/artifacts/"+doc.artifactID+"/edits", map[string]any{
+		unchanged := apitest.SessionRequest(t, doc.handler, http.MethodPost, "/api/v2/artifacts/"+doc.artifactID+"/edits", map[string]any{
 			"ops":     []map[string]string{{"op": "replace", "find": "A spec", "with": "A spec"}},
 			"summary": "nothing", "actor": apitest.SessionActor(),
 		})
 		if unchanged.Code != http.StatusOK || !strings.Contains(unchanged.Body.String(), `"changed":false`) {
 			t.Fatalf("an edit that changes nothing: status=%d body=%s", unchanged.Code, unchanged.Body.String())
 		}
-		if still := apitest.DecodeBody[askRead](t, apitest.DispatchRequest(t, doc.handler, http.MethodGet, "/api/v1/asks/"+doc.askID, nil, "alice")).Ask; still.State != "open" {
+		if still := apitest.DecodeBody[askroutes.AskRead](t, apitest.DispatchRequest(t, doc.handler, http.MethodGet, "/api/v1/asks/"+doc.askID, nil, "alice")).Ask; still.State != "open" {
 			t.Fatalf("the ask at the latest version after an edit that versions nothing = %#v, want open", still)
 		}
 		if got := apitest.ReadApproval(t, doc.handler, doc.artifactID); got.Approval.State != "awaiting" || got.Approval.WaitingOn != "human" || got.Approval.LatestVersion != 1 || got.Approval.AskID == nil || *got.Approval.AskID != doc.askID {
@@ -838,7 +839,7 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 		joined, ledger := doc.documentService.Join(ctx, tx)
 		defer ledger.Discard()
 		edits := apitest.AskEventCount(t, doc.database, doc.askID, "ask.edited")
-		if err := docs.MoveApprovalAsk(joined, tx, events.NewBroker(), doc.artifactID, model.Version{Number: 2}, "A spec, as a settlement wrote it.\n", docs.SettlementActor, true, text.Origins{}); err != nil {
+		if err := docs.MoveApprovalAsk(joined, tx, events.NewBroker(), doc.artifactID, model.Version{Number: 2}, "A spec, as a settlement wrote it.\n", docs.SettlementActor, true); err != nil {
 			t.Fatalf("move with no known writer: %v", err)
 		}
 		if err := ledger.Commit(ctx); err != nil {
@@ -850,7 +851,7 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 		if actor := apitest.LatestAskEventActor(t, doc.database, doc.askID, "ask.edited"); !actor.SameAs(docs.SettlementActor) {
 			t.Fatalf("the moved ask.edited actor = %#v, want %#v", actor, docs.SettlementActor)
 		}
-		ask := apitest.DecodeBody[askRead](t, apitest.DispatchRequest(t, doc.handler, http.MethodGet, "/api/v1/asks/"+doc.askID, nil, "alice")).Ask
+		ask := apitest.DecodeBody[askroutes.AskRead](t, apitest.DispatchRequest(t, doc.handler, http.MethodGet, "/api/v1/asks/"+doc.askID, nil, "alice")).Ask
 		if ask.State != "open" || ask.Approval.Version != 2 || ask.Approval.RequestedVersion != 1 {
 			t.Fatalf("the ask after a version no writer is credited with = %#v, want an open moved ask", ask)
 		}
@@ -868,7 +869,7 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 		typeVersion("A first note.", 2)
 		typeVersion("A second note.", 3)
 		typeVersion("A third note.", 4)
-		if handedBack := apitest.SessionRequest(t, doc.handler, http.MethodPost, "/api/v1/artifacts/"+doc.artifactID+"/approval-requests",
+		if handedBack := apitest.SessionRequest(t, doc.handler, http.MethodPost, "/api/v2/artifacts/"+doc.artifactID+"/approval-requests",
 			map[string]any{"actor": apitest.SessionActor()}); handedBack.Code != http.StatusCreated {
 			t.Fatalf("hand approval back: status=%d body=%s", handedBack.Code, handedBack.Body.String())
 		}

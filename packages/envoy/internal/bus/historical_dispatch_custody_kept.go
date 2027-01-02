@@ -147,7 +147,8 @@ func HistoricalKeptMailReplacement(original StoredMessage) (nats.Msg, error) {
 		case strings.ToLower(KeptSinceHeader), strings.ToLower(KeptKeepForHeader), strings.ToLower(KeptKeepKeyHeader),
 			strings.ToLower(KeptForwardUnconfirmedHeader), strings.ToLower(native.HeaderOriginSubject),
 			strings.ToLower(KeptReceiptsHeader), strings.ToLower(KeptReceiptIDHeader), strings.ToLower(KeptReceiptKeyHeader),
-			strings.ToLower(KeptReceiptRoleHeader), strings.ToLower(KeptReceiptProjectHeader), strings.ToLower(HistoricalKeptReplacementHeader):
+			strings.ToLower(KeptReceiptRoleHeader), strings.ToLower(KeptReceiptProjectHeader), strings.ToLower(HistoricalKeptReplacementHeader),
+			strings.ToLower(KeptKeyedHeader), strings.ToLower(keptIdentityHeader):
 			delete(header, key)
 		}
 	}

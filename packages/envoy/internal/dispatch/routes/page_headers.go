@@ -79,7 +79,7 @@ func setContentPolicy(h http.Header, host, scripts, frame string) {
 		scripts += " "
 	}
 	h.Set("Content-Security-Policy", "default-src 'self'; script-src "+scripts+assets+" "+pushLabel+
-		"; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'"+
+		"; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; font-src 'self'; connect-src 'self'"+
 		"; worker-src "+assets+" "+worker+
 		"; object-src 'none'; base-uri 'none'; form-action 'self'; report-uri "+cspReportsRoute+"; "+frame)
 	if named != nil {

@@ -23,6 +23,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/sjawhar/envoy/procchildren"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -46,6 +47,28 @@ type coverLaterPlan struct {
 }
 
 //nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
+func TestOnlyAPathBelowTheRootTakesTheRealPathOfTheRoot(t *testing.T) {
+	t.Parallel()
+	image, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, real := filepath.Join(image, "var-run"), filepath.Join(image, "run", "deep")
+	if err := errors.Join(os.MkdirAll(real, 0o755), os.Symlink(filepath.Join("run", "deep"), root)); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{
+		root:                               real,
+		filepath.Join(root, "g7", "a"):     filepath.Join(real, "g7", "a"),
+		filepath.Join(image, "other", "a"): filepath.Join(image, "other", "a"),
+		root + "-other":                    root + "-other",
+	} {
+		if got := onRealRoot(root, path); got != want {
+			t.Errorf("below the root %s, %s is at %s, want %s", root, path, got, want)
+		}
+	}
+}
+
 func TestACoverMadeBeforeAnyRoleHelper(t *testing.T) {
 	raw := os.Getenv(coverLaterEnv)
 	if raw == "" {
@@ -1043,20 +1066,17 @@ func subreaperReceives() string {
 }
 
 func childrenNamed() string {
+	children, err := procchildren.Of(os.Getpid())
+	if err != nil {
+		return "children the stage's wait found and /proc did not name: " + err.Error()
+	}
 	var named []string
-	tasks, _ := filepath.Glob("/proc/self/task/*/children")
-	for _, task := range tasks {
-		body, err := os.ReadFile(task)
-		if err != nil {
-			continue
-		}
-		for _, pid := range strings.Fields(string(body)) {
-			cmdline, _ := os.ReadFile(filepath.Join("/proc", pid, "cmdline"))
-			named = append(named, fmt.Sprintf("pid %s (%s)", pid, strings.TrimSpace(strings.ReplaceAll(string(cmdline), "\x00", " "))))
-		}
+	for _, pid := range children {
+		cmdline, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+		named = append(named, fmt.Sprintf("pid %d (%s)", pid, strings.TrimSpace(strings.ReplaceAll(string(cmdline), "\x00", " "))))
 	}
 	if len(named) == 0 {
-		return "children the stage's wait found and its thread lists did not name"
+		return "children the stage's wait found and /proc did not name"
 	}
 	return "children of the stage's, none its own: " + strings.Join(named, "; ")
 }

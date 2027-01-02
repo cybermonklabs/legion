@@ -21,10 +21,14 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -97,7 +101,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 					t.Fatal(err)
 				}
 				defer tx.Rollback(ctx)
-				stored, err := goingrun.Read(ctx, tx, run, "alice")
+				stored, err := goingrun.Read(ctx, tx, run, person)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -122,15 +126,18 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 				}
 				send := callerSend{method: http.MethodPut, target: "/api/v2/going-runs/" + run}
 				if reversal {
-					stopped := w.tour.Send(t, w.tour.RequireMounted(t, http.MethodPut, "/going-runs/{id}/state"),
-						testserver.TourRequest{Path: map[string]string{"id": run}, Body: map[string]string{"state": "stopped"}, As: testserver.TourBearer(w.tour.PersonToken)}, "")
+					stop := callerSend{method: http.MethodPut, target: send.target + "/state", body: map[string]string{"state": "stopped"},
+						header: http.Header{contracts.IdempotencyKeyHeader: {uuid.NewString()}}}.Request(t, "", "")
+					stop.Header.Set(identity.IAPAssertionHeader, signed.iapAssertion)
+					stopped := httptest.NewRecorder()
+					signed.handler.ServeHTTP(stopped, stop)
 					if stopped.Code != http.StatusOK {
 						t.Fatalf("finish the reversal's run: %d %s", stopped.Code, stopped.Body)
 					}
 					send.target += "/reversal"
 				} else {
 					send.target += "/plan-review"
-					send.body = api.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version,
+					send.body = apiMoveGoing.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version,
 						Rows: []goingplan.Tick{{Row: 0, Tick: new(true)}}}
 				}
 				return send
@@ -138,9 +145,6 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 		})
 		written[name] = nil
 	}
-	// Red control: drop one of these entries and callerRequests fails on the missing mount; make
-	// importTaskWorkflow or continueTaskImport refuse the caller its fixture proves (the project's
-	// daemon) and callerUnadmittedProblems names the mount. The wait mounts are added above.
 	for name, request := range map[string]callerRequest{
 		"PUT /api/v2/issues/{key}/workflow/import":              callerWorkflowImport,
 		"PUT /api/v2/issues/{key}/workflow/import/continuation": callerWorkflowImport,
@@ -195,6 +199,20 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 			}
 		}
 	}
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		name := http.MethodPost + " " + version + "/broadcasts"
+		if build, ok := requests[name]; ok {
+			requests[name] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
+				made := build(t, w, m)
+				return func(t *testing.T) callerBuilt {
+					w.tour.Project(t)
+					built := made(t)
+					w.placeSession(t, apitest.TourRecipient, built.target.project)
+					return built
+				}
+			}
+		}
+	}
 	for _, name := range callerIssueCreateMounts {
 		if build, ok := requests[name]; ok {
 			requests[name] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
@@ -202,6 +220,23 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 				return func(t *testing.T) callerBuilt {
 					built := made(t)
 					built.send.bearerActor = true
+					return built
+				}
+			}
+		}
+	}
+	for _, name := range callerSessionAnswersMounts {
+		if build, ok := requests[name]; ok {
+			requests[name] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
+				made := build(t, w, m)
+				return func(t *testing.T) callerBuilt {
+					built := made(t)
+					session := "ses_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+					built.send.target = strings.Replace(built.send.target, built.target.session, session, 1)
+					built.target.session = session
+					if err := access.TieSession(t.Context(), w.database.Pool, session, apitest.DrivePerson); err != nil {
+						t.Fatalf("tie %s to a person who is no caller's: %v", session, err)
+					}
 					return built
 				}
 			}
@@ -330,16 +365,12 @@ func callerReleaseProof(t *testing.T, mount callerMount, kind capturedCaller, se
 	}
 	switch kind.id {
 	case "cookie", "cookie-changed-login", "iap", "outsider", "restricted":
-		// A person must attest the team's stop even when the held task never launched.
 		return callerBodyEdited(t, send, func(body map[string]any) { body["verified_team_stop"] = true })
 	default:
 		return send
 	}
 }
 
-// callerWorkflowImport sends the cutover import writes as task_cutover_atomic_import_test.go sends
-// them. The caller "daemon", the issue's proven project daemon, is the one caller mutateTask and
-// the handler's provesProjectDaemon(workflow.Project) admit.
 func callerWorkflowImport(_ *testing.T, w *callerWorld, mount callerMount) func(*testing.T) callerBuilt {
 	return w.writesBuild(mount, func(t *testing.T) callerSend {
 		t.Helper()
@@ -382,12 +413,6 @@ func callerWorkflowImport(_ *testing.T, w *callerWorld, mount callerMount) func(
 	})
 }
 
-// callerWorkflowWait sends the ask wait writes as workflow_people_test.go sends them. The issue's
-// architect is the world's session, the one session-own presents, which writeWorkflowWait alone
-// admits. The fixture opens the ask with the token session-own presents, signed with the world's
-// key (sessionCaller, w.key). It must not bind the session's name to a new key on each build as
-// peopleSession does: the server keeps the broker's answer for a token for 8 seconds, so the next
-// build's proof is checked against the earlier key and refused BROKER_TOKEN_KEY_MISMATCH.
 func callerWorkflowWait(_ *testing.T, w *callerWorld, mount callerMount) func(*testing.T) callerBuilt {
 	return w.writesBuild(mount, func(t *testing.T) callerSend {
 		t.Helper()
@@ -399,7 +424,7 @@ func callerWorkflowWait(_ *testing.T, w *callerWorld, mount callerMount) func(*t
 			f.Answer(t, ask, f.Person, "Ship the release branch.", nil)
 			answer := testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.answered")
 			return callerSend{method: mount.method, target: f.Path + "/workflow/waits/" + wait + "/acknowledgement",
-				body: api.WorkflowWaitAcknowledgementForTest{AnswerEvent: answer.ID, Disposition: "received"}}
+				body: legion.WorkflowWaitAcknowledgementForTest{AnswerEvent: answer.ID, Disposition: "received"}}
 		}
 		ask := f.Open(t)
 		opened := testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.opened")
@@ -563,7 +588,7 @@ func callerTourWrites() map[string]testserver.TourStep {
 		}
 	}
 	steps := maps.Clone(chosen)
-	table := testserver.ReadOnlyTable()
+	table := apptest.ReadOnlyTable()
 	for _, route := range table {
 		if route.Version != core.ApiV1ForTest || route.Method == http.MethodGet {
 			continue

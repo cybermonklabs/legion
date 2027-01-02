@@ -212,7 +212,7 @@ func isOriginSizeNotice(sessionID string, msg bus.SessionMessage, item contracts
 	if digest, ok := strings.CutPrefix(item.DedupeKey, originSizeNoticeKeyPrefix); ok {
 		return isOriginSizeDigest(digest) && item.EventID == id.Keyed(item.DedupeKey)
 	}
-	digest, handed := strings.CutPrefix(item.DedupeKey, takenFrameKeyPrefix)
+	digest, handed := strings.CutPrefix(item.DedupeKey, contracts.TakeoverKeyPrefix)
 	if !handed || !isOriginSizeDigest(digest) || !isOriginSizeDigest(item.EventID) ||
 		msg.Header.Get("Nats-Msg-Id") != handedOverMsgID(sessionID, item.EventID) {
 		return false
@@ -233,7 +233,7 @@ func isKeptRoleDeadLetter(sessionID string, msg bus.SessionMessage, item contrac
 	if strings.HasPrefix(messageID, deadLetterKeyPrefix) && item.EventID == id.Keyed(messageID) {
 		return strings.HasPrefix(item.DedupeKey, deadLetterKeyPrefix)
 	}
-	digest, handed := strings.CutPrefix(item.DedupeKey, takenFrameKeyPrefix)
+	digest, handed := strings.CutPrefix(item.DedupeKey, contracts.TakeoverKeyPrefix)
 	return handed && isOriginSizeDigest(digest) && isOriginSizeDigest(item.EventID) &&
 		messageID == handedOverMsgID(sessionID, item.EventID) &&
 		strings.HasPrefix(item.Payload, "Envoy dropped a message that you published to role ")
@@ -298,7 +298,7 @@ func (m *sessionRelays) ordinaryControllerDeliveryFrame(
 			return framePasses()
 		}
 	}
-	if item.ControllerDelivery == contracts.ControllerDeliveryArchitect && msg.Subject == contracts.LegacyAgentSubject(sessionID) {
+	if item.ControllerDelivery == contracts.ControllerDeliveryArchitect && sessionCopySubject(msg.Subject, sessionID) {
 		if streamID == "" || msg.StreamSeq == 0 {
 			return frameGivesBack()
 		}
@@ -323,11 +323,12 @@ func (m *sessionRelays) ordinaryControllerDeliveryFrame(
 		return frameGivesBack()
 	}
 	stored := bus.StoredMessage{Sequence: msg.StreamSeq, Time: msg.StoredAt, MsgID: msg.Header.Get("Nats-Msg-Id"), Keep: bus.KeepOf(msg.Subject, msg.Header)}
-	if err := keepForOrdinaryHolder(ctx, m.cfg, claim.Role, sessionID, stored, item); err != nil {
+	if err := keepForOrdinaryHolder(ctx, m.cfg, claim.Key, sessionID, stored, item); err != nil {
 		m.logger.Warn("could not park a routine notice refused at controller intake",
-			slog.String("role", claim.Role), slog.Uint64("sequence", msg.StreamSeq), slog.Any("error", err))
+			slog.String("role", claim.Key), slog.Uint64("sequence", msg.StreamSeq), slog.Any("error", err))
 		return frameGivesBack()
 	}
+	wakeKeptRoleDrain(m.cfg, claim.Key)
 	return frameDrops("controller_delivery_epoch")
 }
 

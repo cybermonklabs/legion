@@ -411,8 +411,54 @@ esac
 		t.Fatalf("want both versions certain in their own environment: %s", rows[1].Files)
 	}
 	task3WantLog(t, log, "first_pin", "second_pin")
-	unreviewed := task3ReadRows(t, h, task3CLIConfig{registry: task3Registry(t, oldEntry)}, pairs[1])[0]
+	unreviewed := task3ReadRows(t, h, task3CLIConfig{registry: task3Registry(t, oldEntry)}, task3Pair{h.base, next})[0]
 	task3RequireUncertain(t, unreviewed, task3FindFile(t, unreviewed, task3Witness), "after", "lean_environment_unavailable")
+}
+
+func TestEnvironmentKeyReadOncePerPass(t *testing.T) {
+	h := task3History(t, nil)
+	same := h.remote.commitOn(h.base, factsAt(1), "Add a theorem", map[string]string{task3Witness: task3Clean})
+	t.Setenv("EVENT_JOBS_LEAN_WORK", t.TempDir())
+	t.Setenv("EVENT_JOBS_LEAN_ENVIRONMENTS", task3Registry(t, task3EnvironmentAt(h, h.base)))
+	env, err := newLeanEnvFromSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := env.close(); err != nil {
+			t.Error(err)
+		}
+	})
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(t.TempDir(), "git.log")
+	env.git.git = task3Script(t, "printf '%s\\n' \"$*\" >> "+task3ShellQuote(log)+"\nexec "+task3ShellQuote(git)+" \"$@\"\n")
+	shallow := filepath.Join(t.TempDir(), "shallow")
+	h.remote.git(h.remote.work, nil, "clone", "--quiet", "--shared", "--no-checkout", h.remote.work, shallow)
+	if err := os.WriteFile(filepath.Join(shallow, ".git", "shallow"), []byte(h.base+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for i, pass := range []struct {
+		dir  string
+		want int
+	}{{h.remote.work, 2}, {h.remote.work, 4}, {shallow, 8}} {
+		read := &repoRead{dir: pass.dir, repo: codeRepository{name: h.remote.work}}
+		_, environments := env.resolvePairs(t.Context(), read, []mergePair{{FirstParent: h.base, SHA: same}})
+		for _, commit := range []string{h.base, same} {
+			if got := environments[commit]; got.reason != "" || got.entry == nil {
+				t.Fatalf("pass %d: %s must resolve to the registered environment, got reason %q", i+1, commit, got.reason)
+			}
+		}
+		calls, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := strings.Count(string(calls), "ls-tree"); n != pass.want {
+			t.Fatalf("after pass %d the environment files were read %d times, want %d:\n%s", i+1, n, pass.want, calls)
+		}
+	}
 }
 
 type task3Package struct {
@@ -441,13 +487,13 @@ type task3Environment struct {
 
 func task3EnvironmentAt(h *proofHistory, commit string) task3Environment {
 	r := h.remote
-	blob := func(path string) string {
-		line := r.git(r.work, nil, "ls-tree", commit, "--", path)
-		if line == "" {
-			return ""
-		}
-		return strings.Fields(line)[2]
+	paths := []string{"lake-manifest.json", "lakefile.lean", "lakefile.toml", "vendor/fetch-packages.sh", "Kernel.lean", "Batteries/Tactic/Lemma.lean"}
+	blobs := map[string]string{}
+	for line := range strings.Lines(r.git(r.work, nil, append([]string{"ls-tree", commit, "--"}, paths...)...)) {
+		meta, path, _ := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
+		blobs[path] = strings.Fields(meta)[2]
 	}
+	blob := func(path string) string { return blobs[path] }
 	entry := task3Environment{
 		Repository: r.work, Toolchain: strings.TrimSpace(r.git(r.work, nil, "show", commit+":lean-toolchain")),
 		LakefileBlobs: []string{}, ManifestBlob: blob("lake-manifest.json"), StartCommit: commit,
@@ -734,5 +780,98 @@ func task3WriteDependency(t *testing.T, root string, files map[string]string) {
 		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestMergeProofsRefusesAPairThatIsNoWholeObjectID(t *testing.T) {
+	t.Parallel()
+	for _, whole := range []string{strings.Repeat("a", 40), strings.Repeat("a", 64)} {
+		for name, id := range map[string]string{
+			"a capital letter": "A" + whole[1:],
+			"one digit short":  whole[1:],
+			"one digit long":   whole + "a",
+			"no hex digit":     "g" + whole[1:],
+		} {
+			for _, pair := range []string{id + " " + whole, whole + " " + id} {
+				err := runMergeProofsWithEnv(t.Context(), t.TempDir(), strings.NewReader(pair+"\n"), io.Discard, &leanEnv{})
+				if err == nil || !strings.HasPrefix(err.Error(), "line 1: ") {
+					t.Errorf("a pair with %s in a %d-digit id: %v, want its line refused", name, len(whole), err)
+				}
+			}
+		}
+	}
+}
+
+func TestMergeProofsTakesAKeptCommitIDInLowerCaseAlone(t *testing.T) {
+	t.Parallel()
+	source := mergeProofSource{Repository: "example/proofs", RepositoryID: 7}
+	row := func(sha, firstParent string) error {
+		kept := mergeProofStoreRow{Repo: source.Repository, RepositoryID: &source.RepositoryID, PRState: noPull, RunAt: factsAt(1).Format(millisLayout)}
+		kept.SHA, kept.FirstParent, kept.Evidence, kept.Files = sha, firstParent, noProofSources, []mergeProofFile{}
+		return kept.validate(source)
+	}
+	for _, whole := range []string{strings.Repeat("a", 40), strings.Repeat("a", 64)} {
+		for place, take := range map[string]func(id string) error{
+			"the pin of a Lake package": func(id string) error {
+				return leanRegistryEntry{Sources: leanPackageSources{Packages: []leanPackagePin{
+					{Dir: task3PackageDir, URL: "https://example.test/dep", Commit: id},
+				}}}.validatePackages()
+			},
+			"an attempt of the journal": func(id string) error {
+				dir := t.TempDir()
+				data := fmt.Sprintf(`{"version":1,"attempts":{%q:{"count":1}}}`, id)
+				if err := os.WriteFile(filepath.Join(dir, "merge-proofs-journal-7.json"), []byte(data), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				_, err := openMergeProofJournal(dir, source.RepositoryID)
+				return err
+			},
+			"the commit of a stored row":       func(id string) error { return row(id, whole) },
+			"the first parent of a stored row": func(id string) error { return row(whole, id) },
+		} {
+			for id, taken := range map[string]bool{whole: true, "A" + whole[1:]: false} {
+				if err := take(id); (err == nil) != taken {
+					t.Errorf("%s, %s: %v, want taken %t", place, id, err, taken)
+				}
+			}
+		}
+	}
+}
+
+func TestALeanEntryWhoseStartCommitCannotBeReadIsNamedInTheLog(t *testing.T) {
+	h := task3History(t, nil)
+	sha := h.remote.commitOn(h.base, factsAt(1), "Add a theorem", map[string]string{task3Witness: "theorem witness : True := True.intro\n"})
+	if strings.ToUpper(h.base) == h.base {
+		t.Fatalf("premise: the base commit %s holds no letter", h.base)
+	}
+	for name, start := range map[string]string{
+		"a capital letter":              strings.ToUpper(h.base),
+		"a commit that the clone lacks": strings.Repeat("1", 40),
+	} {
+		t.Run(name, func(t *testing.T) {
+			logged := captureLog(t)
+			entry := task3EnvironmentAt(h, h.base)
+			entry.StartCommit = start
+			t.Setenv("EVENT_JOBS_LEAN_WORK", t.TempDir())
+			t.Setenv("EVENT_JOBS_LEAN_READERS", "1")
+			t.Setenv("EVENT_JOBS_LEAN_TREES", "1")
+			t.Setenv("EVENT_JOBS_LEAN_ENVIRONMENTS", task3Registry(t, entry))
+			env, err := newLeanEnvFromSettings()
+			if err != nil {
+				t.Fatal(err)
+			}
+			env.toolchainFor = func(pin string) (leanToolchain, bool) { return leanToolchain{Pin: pin}, true }
+			var out bytes.Buffer
+			err = runMergeProofsWithEnv(t.Context(), h.remote.work, strings.NewReader(h.base+" "+sha+"\n"), &out, env)
+			if err := errors.Join(err, env.close()); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(out.String(), `"reason":"lean_environment_unavailable"`) {
+				t.Errorf("the row of a commit whose only entry is refused = %s, want its environment unavailable", out.String())
+			}
+			if want := "repository=" + h.remote.work + " start_commit=" + start + " error="; !strings.Contains(logged.String(), want) {
+				t.Errorf("the log names no refused entry, want %q in it:\n%s", want, logged.String())
+			}
+		})
 	}
 }

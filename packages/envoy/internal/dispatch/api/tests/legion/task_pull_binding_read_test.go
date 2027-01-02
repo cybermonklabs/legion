@@ -7,20 +7,24 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -553,6 +557,120 @@ func TestTaskWorkflowReadsTheReportedPullInItsOwnRepository(t *testing.T) {
 	}
 }
 
+// TestAPlanOfABotsOpenPullRequestDeliversItsAcceptedHeadByItsMerge runs an issue whose work is the
+// open pull request P that a bot pushed on deps/x, with no implementer: the owner's plan, and the
+// default of the issue Dispatch opened for P, each a review and the owner's acceptance that names P.
+// The review passes at P's head and the owner accepts that head. P's merge at that head is the
+// delivery of the acceptance alone, and a merge at a later head delivers nothing.
+func TestAPlanOfABotsOpenPullRequestDeliversItsAcceptedHeadByItsMerge(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	for _, tc := range []struct {
+		name          string
+		opened, later bool
+	}{
+		{name: "owner plan"},
+		{name: "owner plan merged at a later head", later: true},
+		{name: "default of the opening pull request", opened: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewTaskWorkflowRig(t)
+			project := core.LegionProjectOfForTest(rig.Issue.Key)
+			rig.ServeRepositoryRead(repo)
+			testserver.SetDefaultRepository(t, rig.Handler, project, repo)
+			testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
+			plan := map[string]any{"source": "default", "generation": 1, "tasks": []map[string]any{
+				{"id": "review", "role": "reviewer"},
+				{"id": "acceptance", "role": "acceptance", "agent": "owner", "needs": []string{"review"}, "repository": repo, "pull_request": 73, "merges": true},
+			}}
+			take := func(task, team string) string { return rig.Take(t, task, team) }
+			if tc.opened {
+				rig.Github.Answer(http.MethodGet, "/repos/acme/widgets/issues/73", func(w http.ResponseWriter, _ *http.Request) {
+					fmt.Fprint(w, `{"number":73,"repository_url":"https://api.github.com/repos/acme/widgets","pull_request":{"url":"https://api.github.com/repos/acme/widgets/pulls/73"}}`)
+				})
+				created := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": project, "external": "acme/widgets#73"}, "alice")
+				rig.Issue = apitest.DecodeBody[apitest.TourIssue](t, apitest.WantStatus(t, "open the issue for the pull request", created, http.StatusCreated))
+			} else {
+				document := testserver.CreateIssueDocument(t, rig.Handler, rig.Issue.Key, "plan.md",
+					":::plan_task{#review}\nReview the dependency bump.\n:::\n\n:::plan_task{#acceptance}\nAccept the dependency bump.\n:::\n")
+				testserver.AwaitSettled(t, rig.Database, document.ID)
+				plan["source"], plan["artifact_id"], plan["version"] = "owner", document.ID, 1
+				take = func(task, team string) string {
+					path := "/tasks/" + url.PathEscape(document.RefKey+"#"+task+"@1") + "/take"
+					return apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the authored "+task, rig.Call(t, http.MethodPost, path,
+						rig.Daemon, apitest.TakeTaskBody(team, uuid.NewString(), rig.Revision(t, task))), http.StatusOK)).Attempt
+				}
+			}
+			apitest.WantStatus(t, "select the plan of the open pull request", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, plan), http.StatusOK)
+			read := func() workflowstore.TaskWorkflow {
+				t.Helper()
+				return apitest.DecodeBody[workflowstore.TaskWorkflow](t, apitest.WantStatus(t, "read the task workflow",
+					rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
+			}
+			if selected := read(); len(selected.PullRequests) != 1 || selected.PullRequests[0].Number != 73 || selected.PullRequests[0].Head != apitest.TaskWorkflowHead {
+				t.Fatalf("the selected plan works on %+v, want P alone at its head", selected.PullRequests)
+			}
+			owner := rig.Worker(t, "session-owner")
+			apitest.WantStatus(t, "name the owner's session as the architect", rig.Call(t, http.MethodPut, "/role-holder-session-set", rig.Daemon,
+				map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
+			team := uuid.NewString()
+			run := func(task string, worker testserver.TourCaller, body string) string {
+				t.Helper()
+				attempt := take(task, team)
+				binding := rig.Confirm(t, attempt, team, worker)
+				apitest.WantStatus(t, "report "+task+" at P's head", rig.Submit(t, attempt, binding, worker, report.Facts{
+					Summary: "Passed " + task, Verdict: "pass", Commit: apitest.TaskWorkflowHead, Body: body,
+				}), http.StatusOK)
+				return attempt
+			}
+			run("review", rig.Worker(t, "session-review"), "{}")
+			settled := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Settler: apiMoveDelivery.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(rig.Served)), nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})}
+			checked := *apiMoveDelivery.NewHeadStatesForTest(apiMoveDelivery.HeadStatesFieldsForTest{Repo: repo, Head: apitest.TaskWorkflowHead, PullRequests: []int{73}})
+			if _, err := apiMoveDelivery.CheckStatesSettlerPublishForTest(settled.Settler, t.Context(), rig.Issue.Key, nil, 0, *apiMoveDelivery.NewCheckStatesComputedForTest(apiMoveDelivery.CheckStatesComputedFieldsForTest{
+				Artifact: &rig.Issue.Document, PullScopeOwed: settled.ScopeMarks(t), Heads: []apiMoveDelivery.HeadStatesForTest{checked},
+			})); err != nil {
+				t.Fatalf("settle the review's report at P's head: %v", err)
+			}
+			acceptance := run("acceptance", owner, "")
+			landed := apitest.TaskWorkflowHead
+			if tc.later {
+				landed = strings.Repeat("e", 40)
+			}
+			when := time.Now()
+			if err := delivery.UpsertPullRequestHead(t.Context(), rig.Database.Pool, api.ServerDepsForTest(rig.Served).Events, apitest.WithTestPullIDs(delivery.PullRequestHead{
+				Repo: repo, Number: 73, HeadSHA: landed, HeadRef: "deps/x", BaseRef: "main", IssueKey: &rig.Issue.Key, AttributionSource: "branch",
+				AttributionComplete: true, State: "merged", MergeCommitSHA: strings.Repeat("d", 40),
+				MergedAt: &when, EventAt: &when, CheckedAt: &when, VerifiedHeadRepository: repo,
+			})); err != nil {
+				t.Fatal(err)
+			}
+			merged := read()
+			var delivered []string
+			for _, attempt := range merged.Attempts {
+				if attempt.Delivered {
+					delivered = append(delivered, attempt.ID)
+				}
+			}
+			for _, slot := range merged.Tasks {
+				ready := slot.DeliveryReady != nil && *slot.DeliveryReady
+				if want := slot.ID == "acceptance" && !tc.later; ready != want || slices.Contains(delivered, slot.Attempt) != want {
+					t.Fatalf("P's merge at %s left the task %s delivery ready %t and its attempt delivered %t, want %t: the acceptance alone, at P's accepted head",
+						landed, slot.ID, ready, slices.Contains(delivered, slot.Attempt), want)
+				}
+			}
+			if !tc.later && len(delivered) != 1 {
+				t.Fatalf("P's merge delivered the attempts %v, want the acceptance %s alone", delivered, acceptance)
+			}
+			accepted := apitest.TaskAttemptIn(t, merged, acceptance)
+			if launch := accepted.LatestLaunch(); launch == nil || launch.Placement == nil ||
+				launch.Placement.Repository != repo || launch.Placement.PullRequest != 73 || launch.Placement.Revision != apitest.TaskWorkflowHead {
+				t.Fatalf("the acceptance %s was bound to %+v, want P at its head %s", acceptance, launch, apitest.TaskWorkflowHead)
+			}
+		})
+	}
+}
+
 func TestBoundOriginalPullKeepsItsCanonicalIssueOnAttributionRefresh(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
@@ -727,14 +845,8 @@ func TestTaskPlanBindsAPullRequestOnlyWithGitHubsIDs(t *testing.T) {
 	}
 }
 
-func TestAPlanThatBindsAPullRequestHoldsNoIssueWhileItWaitsForTheRepository(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewTaskWorkflowRig(t)
-	const repo = "acme/widgets"
-	rig.ServeRepositoryRead(repo)
-	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
-	testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
-
+func planWaitingForItsRepository(t *testing.T, rig testserver.TaskWorkflowRig, repo string) (pgx.Tx, <-chan *httptest.ResponseRecorder) {
+	t.Helper()
 	branchWriter, err := rig.Database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -758,8 +870,20 @@ func TestAPlanThatBindsAPullRequestHoldsNoIssueWhileItWaitsForTheRepository(t *t
 	if early, answered := storetest.WaitForQueuedBehind(t, branchWriter, pid, answers); answered {
 		t.Fatalf("the plan's write did not wait for the repository: %d %s", early.Code, early.Body)
 	}
+	return branchWriter, answers
+}
+
+func TestAPlanThatBindsAPullRequestHoldsNoIssueWhileItWaitsForTheRepository(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	const repo = "acme/widgets"
+	rig.ServeRepositoryRead(repo)
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
+	testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
+
+	branchWriter, answers := planWaitingForItsRepository(t, rig, repo)
 	var headFree bool
-	if err := branchWriter.QueryRow(t.Context(), `select pg_try_advisory_xact_lock(`+refs.PullRequestHeadLockKey+`) from (values ($2::bigint)) pr(number)`,
+	if err := branchWriter.QueryRow(t.Context(), `select pg_try_advisory_xact_lock(`+store.PullRequestHeadLockKey+`) from (values ($2::bigint)) pr(number)`,
 		repo, 73).Scan(&headFree); err != nil || !headFree {
 		t.Fatalf("the pull request's lock is free while the plan's write waits = %t, %v; want true", headFree, err)
 	}
@@ -770,4 +894,89 @@ func TestAPlanThatBindsAPullRequestHoldsNoIssueWhileItWaitsForTheRepository(t *t
 		t.Fatal(err)
 	}
 	apitest.WantStatus(t, "save the plan once the default branch is written", apitest.AwaitResponse(t, answers), http.StatusOK)
+}
+
+// The number of a bound pull request can be one of an earlier repository of the same name. Its row
+// then credits another pull request, and the binding's own read of GitHub takes that issue away.
+func TestAPlanBindingRecordsTheIssueThatAnotherPullRequestLoses(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	for _, tc := range []struct {
+		name                    string
+		race, deliveryOnly, own bool
+	}{
+		{name: "it was credited to the plan's own issue"},
+		{name: "it is credited to another issue after the plan read it", race: true},
+		{name: "its delivery row alone credits another issue", deliveryOnly: true},
+		{name: "its delivery row alone credits the plan's own issue", deliveryOnly: true, own: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewTaskWorkflowRig(t)
+			rig.ServeRepositoryRead(repo)
+			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
+			_, pullID := apitest.TestPullIDs(repo, 73)
+			at := time.Date(2026, 12, 1, 0, 30, 0, 0, time.UTC)
+			if !tc.deliveryOnly {
+				apitest.SeedExec(t, rig.Database, "store another pull request of this name and number, without its repository's id", `
+					insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, checked_at,
+						verified_head_repository, verified_repository_head_sha, verified_repository_event_at, pull_request_id)
+					values ($1, 73, $2, 'deps/x', 'main', 'open', $3, $3, $1, $2, $3, $4)`, repo, apitest.TaskWorkflowHead, at, pullID+1)
+			}
+			credit := func(issue string) {
+				t.Helper()
+				apitest.SeedExec(t, rig.Database, "credit it", `update pull_request_heads set issue_key = $1, attribution_source = 'branch' where number = 73`, issue)
+			}
+			refused := func(answer *httptest.ResponseRecorder) {
+				t.Helper()
+				apitest.WantStatus(t, "refuse another issue's pull request", answer, http.StatusBadRequest)
+				if !strings.Contains(answer.Body.String(), "already belongs to other work") {
+					t.Errorf("the refusal does not say that the pull request is another issue's: %s", answer.Body)
+				}
+			}
+			testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
+			table, want, moves := "pull_request_heads", rig.Issue.Key, []string{rig.Issue.Key + " to nobody", "nobody to " + rig.Issue.Key}
+			switch {
+			case tc.race:
+				want, moves = rig.RouteTour.Issue(t).Key, nil
+				branchWriter, answers := planWaitingForItsRepository(t, rig, repo)
+				credit(want)
+				if err := branchWriter.Commit(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				refused(apitest.AwaitResponse(t, answers))
+			case tc.deliveryOnly:
+				table, moves = "delivery_pull_requests", nil
+				if !tc.own {
+					want = rig.RouteTour.Issue(t).Key
+				}
+				apitest.SeedExec(t, rig.Database, "store its delivery row", `
+					insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at, issue_key)
+					values ($1, 73, 'Bump dependencies', 'https://github.com/acme/widgets/pull/73', 'renovate[bot]', $2, $2, $3)`, repo, at, want)
+				if tc.own {
+					rig.SetPlan(t, map[string]any{"id": "check", "role": "reviewer", "pull_request": 73})
+					break
+				}
+				refused(rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, map[string]any{
+					"source": "default", "generation": 1,
+					"tasks": []map[string]any{{"id": "check", "role": "reviewer", "pull_request": 73}},
+				}))
+			default:
+				credit(want)
+				rig.SetPlan(t, map[string]any{"id": "check", "role": "reviewer", "pull_request": 73})
+			}
+			var issue string
+			if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(issue_key, '') from `+table+` where number = 73`).Scan(&issue); err != nil || issue != want {
+				t.Errorf("the pull request is credited to %q, %v; want %s", issue, err, want)
+			}
+			rows, err := rig.Database.Pool.Query(t.Context(), `
+				select coalesce(payload->>'from', 'nobody') || ' to ' || coalesce(payload->>'to', 'nobody') from events where type = $1 order by id`, model.IssuePullRequestAttributionChanged.Type())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || !slices.Equal(got, moves) {
+				t.Errorf("the recorded moves are %q, %v; want %q", got, err, moves)
+			}
+		})
+	}
 }

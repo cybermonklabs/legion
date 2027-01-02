@@ -61,9 +61,10 @@ func ReadHistoricalDispatchMail(subject string, data []byte, header nats.Header)
 	mail, frame, payloadErr := historicalDispatchDetails(item)
 	key := frame.Event.Payload.ID + ":aside"
 	sourceID, sourceIDErr := hex.DecodeString(item.SourceEventID)
-	mail.Deliberate = envelopeErr == nil && payloadErr == nil && item.Topic == subject && item.SourceSession == "" &&
+	topic, idSubject := sessionCopyOn(subject)
+	mail.Deliberate = envelopeErr == nil && payloadErr == nil && item.Topic == topic && item.SourceSession == "" &&
 		item.Role == "" && sourceIDErr == nil && len(sourceID) == 16 && item.EventID != "" && header != nil &&
-		header.Get(ControllerDeliveryEpochHeader) == "" && header.Get(nats.MsgIdHdr) == KeyedMsgID(item, subject) &&
+		header.Get(ControllerDeliveryEpochHeader) == "" && header.Get(nats.MsgIdHdr) == KeyedMsgID(item, idSubject) &&
 		frame.Event.Type == "message.created" && frame.Event.IssueKey == "" && frame.Event.Actor.Kind == "user" &&
 		frame.Event.Actor.ID != "" && len(frame.Event.Actor.Act) == 0 && FirstHandlingKey(frame.Event.Payload.ID) &&
 		frame.Event.Payload.Target == "session:"+session && frame.Delivery.Attempt == 1 && frame.Delivery.Mode == "aside" &&

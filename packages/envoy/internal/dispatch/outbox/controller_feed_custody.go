@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -193,7 +194,7 @@ func (o *Outbox) passControllerFeedCustody(ctx context.Context, hold fence) bool
 
 func (o *Outbox) checkControllerFeedDebt(ctx context.Context, hold fence, lane controllerFeedLane, debt controllerFeedDebt) (controllerFeedPlacement, time.Time, error) {
 	previous := debt.placement
-	events, err := readEvents(ctx, o.deps.Store.Pool, []int64{debt.id.EventID})
+	events, err := readEvents(ctx, o.deps, []int64{debt.id.EventID})
 	if err != nil || len(events) == 0 {
 		return previous, time.Time{}, err
 	}
@@ -216,12 +217,12 @@ func (o *Outbox) checkControllerFeedDebt(ctx context.Context, hold fence, lane c
 	if err != nil || resolution.Holder == "" {
 		return previous, time.Time{}, err
 	}
-	currentCopy, err := retainedControllerFeed(ctx, lane, ids, resolution.Holder, previous.at)
+	currentCopy, err := retainedControllerFeed(ctx, lane, ids, event.project(), resolution.Holder, previous.at)
 	if err != nil || currentCopy {
 		return previous, time.Time{}, err
 	}
 	if resolution.Holder != previous.holder {
-		original, err := retainedControllerFeed(ctx, lane, ids, previous.holder, previous.at)
+		original, err := retainedControllerFeed(ctx, lane, ids, event.project(), previous.holder, previous.at)
 		if err != nil {
 			return previous, time.Time{}, err
 		}
@@ -240,7 +241,8 @@ func (o *Outbox) checkControllerFeedDebt(ctx context.Context, hold fence, lane c
 	}
 	deps := o.deps
 	deps.holdDeadline = hold.Deadline
-	forward := eventRoleForward(deps, event.event, debt.id.Role, item, roleResolution{resolution: resolution, at: resolvedAt})
+	event.item = item
+	forward := eventRoleForward(deps, event, debt.id.Role, roleResolution{resolution: resolution, at: resolvedAt})
 	if forward.err != nil || forward.skip != "" {
 		return previous, time.Time{}, nil
 	}
@@ -269,23 +271,30 @@ func (o *Outbox) checkControllerFeedDebt(ctx context.Context, hold fence, lane c
 	return placement, time.Time{}, nil
 }
 
-func retainedControllerFeed(ctx context.Context, lane controllerFeedLane, ids []bus.ControllerFeedID, holder string, since time.Time) (bool, error) {
+func retainedControllerFeed(ctx context.Context, lane controllerFeedLane, ids []bus.ControllerFeedID, project, holder string, since time.Time) (bool, error) {
 	if holder == "" {
 		return false, nil
 	}
-	subject := contracts.LegacyAgentSubject(holder)
-	message, err := lane.FirstStoredMessageSince(ctx, subject, since)
-	for err == nil {
-		var item contracts.Envelope
-		if json.Unmarshal(message.Data, &item) == nil {
-			if found, valid := bus.ControllerFeedOf(item); valid && slices.Contains(ids, found) {
-				return true, nil
-			}
+	var subjects []string
+	for _, form := range []subjectnames.SessionCopyForm{false, true} {
+		if placed, _ := form.Place(project, holder); !slices.Contains(subjects, placed.Subject) {
+			subjects = append(subjects, placed.Subject)
 		}
-		message, err = lane.NextStoredMessage(ctx, subject, message.Sequence+1)
 	}
-	if errors.Is(err, nats.ErrMsgNotFound) {
-		return false, nil
+	for _, subject := range subjects {
+		message, err := lane.FirstStoredMessageSince(ctx, subject, since)
+		for err == nil {
+			var item contracts.Envelope
+			if json.Unmarshal(message.Data, &item) == nil {
+				if found, valid := bus.ControllerFeedOf(item); valid && slices.Contains(ids, found) {
+					return true, nil
+				}
+			}
+			message, err = lane.NextStoredMessage(ctx, subject, message.Sequence+1)
+		}
+		if !errors.Is(err, nats.ErrMsgNotFound) {
+			return false, err
+		}
 	}
-	return false, err
+	return false, nil
 }

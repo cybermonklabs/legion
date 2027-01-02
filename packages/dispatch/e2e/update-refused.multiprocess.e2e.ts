@@ -4,7 +4,7 @@
  *  reloads, on two processes over one Postgres */
 import { DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX } from "@legion/contracts/dispatch-api-limits";
 import { Y } from "@legion/proof-editor/sync-wire";
-import { wholeNumber } from "../scripts/dispatch-log-line";
+import { logFields, wholeNumber } from "../scripts/dispatch-log-line";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { createIssue, createProject } from "./api";
 import {
@@ -46,7 +46,6 @@ import {
   pendingEditRows,
   seedPendingEdits,
 } from "./kept-edits";
-import { processLogFields } from "./process-control";
 import { paragraphTexts, yjsStateOn } from "./process-hooks";
 import { type Browser, type BrowserContext, expect, type Page, type TestInfo, test } from "./test";
 
@@ -298,7 +297,7 @@ async function refusalLogLine(
     )
     .toBe(count);
   const line = lines.at(-1) ?? "";
-  const fields = processLogFields(line);
+  const fields = logFields(line);
   expect(wholeNumber(fields?.connection), "the line names the connection").toEqual(
     expect.any(Number)
   );
@@ -734,8 +733,8 @@ async function secondRefusalAndDiscard(
   const entries = panel.getByTestId("kept-edit");
   const entry = entries.filter({ hasText: WORDS.listed });
   await expect(entry).toHaveCount(1);
-  const discarded = await entry.textContent();
-  const others = (await entries.allTextContents()).filter((text) => text !== discarded);
+  await expect(entry.getByRole("button", { name: "Apply to this document" })).toBeVisible();
+  const others = await entries.filter({ hasNotText: WORDS.listed }).allTextContents();
   const storedBefore = await pendingEditRows(page, document.id);
   const entryRows = storedBefore.filter((row) => row.key[1] === x);
   for (const row of [rows.invalid, rows.c]) {
@@ -941,7 +940,7 @@ test("a second tab restores the first tab's stored refused row, sends it once, s
     });
     const lines = refusalLogLines("a", document.id);
     expect(lines[0], "the second tab's refusal is the first line").toBe(line);
-    const fields = lines.map((logged) => processLogFields(logged));
+    const fields = lines.map((logged) => logFields(logged));
     const connections = fields.map((logged) => wholeNumber(logged?.connection));
     expect(connections, "each refusal names a connection").toEqual([
       expect.any(Number),

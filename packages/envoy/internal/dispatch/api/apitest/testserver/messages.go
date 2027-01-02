@@ -4,11 +4,13 @@ package testserver
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"testing"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -56,11 +58,22 @@ func SettledMessageDeliveryOn(
 	return ReadMessageDelivery(t, database, messageID, attempt)
 }
 
-func IssueMessageRows(t *testing.T, handler http.Handler, issueKey string) []api.MessageReadForTest {
+func IssueMessageRows(t *testing.T, handler http.Handler, issueKey string) []conversations.MessageReadForTest {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/messages", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("list issue messages: status=%d body=%s", response.Code, response.Body.String())
+	rows := apitest.ReadWholeList[json.RawMessage](t, handler, "/api/v2/issues/"+issueKey+"/messages", "alice")
+	threads := make([]conversations.MessageReadForTest, len(rows))
+	for index, row := range rows {
+		threads[index] = DecodeMessageThread(t, row)
 	}
-	return apitest.DecodeBody[[]api.MessageReadForTest](t, response)
+	return threads
+}
+
+func DecodeMessageThread(t testing.TB, body []byte) conversations.MessageReadForTest {
+	t.Helper()
+	return apitest.DecodeThread(t, body, func(read *conversations.MessageReadForTest) any { return &read.Message })
+}
+
+func ReadMessageThread(t *testing.T, handler http.Handler, id string) conversations.MessageReadForTest {
+	t.Helper()
+	return DecodeMessageThread(t, apitest.GetRaw(t, handler, "/api/v2/messages/"+id))
 }

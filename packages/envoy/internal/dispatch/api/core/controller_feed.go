@@ -95,7 +95,7 @@ func (s *Server) queueControllerFeed(batch *store.WriteBatch, write model.Contro
 		if sourceProject != project || write.Actor.Project == nil || *write.Actor.Project != project {
 			payload.Write.Actor = model.Actor{Kind: write.Actor.Kind, ID: write.Actor.ID, Proven: write.Actor.Proven}
 		}
-		if err := s.Deps.Events.QueueAppend(batch, ProjectOwner(project).Event(model.ControllerFeedEventType, model.ControllerFeedActor, payload), func(e model.Event) {
+		if err := s.Deps.Events.QueueAppend(batch, model.ControllerFeed.New(ProjectOwner(project).Event(model.ControllerFeedActor), model.ControllerFeedActor, payload), func(e model.Event) {
 			feed.written = append(feed.written, e)
 		}); err != nil {
 			return err

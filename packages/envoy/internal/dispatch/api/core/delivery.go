@@ -5,15 +5,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -102,9 +107,7 @@ func (bound WindowBound) parsed() (*time.Time, error) {
 	return &parsed, nil
 }
 
-func deliveryNotConfigured(version ApiVersion) string {
-	return "delivery is not configured; set delivery_settings through PUT " + VersionPrefix(version) + "/settings/delivery"
-}
+const deliveryNotConfigured = "delivery is not configured; set delivery_settings through PUT /api/v2/settings/delivery"
 
 func deliveryTimelineCompute(settings delivery.DeliverySettings, pop deliveryPopulation, from, to, now time.Time) deliveryTimelineWithMeasures {
 	derived := pop.derive(settings)
@@ -186,7 +189,27 @@ type deliveryPopulation struct {
 	titles        map[string]string
 	issues        map[string]deliveryIssue
 	components    map[string]delivery.DeliveryComponentView
-	unfetchable   int
+	unfetchable   unfetchableCount
+	missesProject bool
+	seenSessions  map[string]bool
+}
+
+type unfetchableCount struct {
+	count int
+	read  int64
+}
+
+type unfetchableCounter struct {
+	reads atomic.Int64
+}
+
+func (c *unfetchableCounter) count(ctx context.Context, pool *store.Pool) (unfetchableCount, error) {
+	read := c.reads.Add(1)
+	count, err := delivery.CountUnfetchablePullRequests(ctx, pool)
+	if err != nil {
+		return unfetchableCount{}, err
+	}
+	return unfetchableCount{count: count, read: read}, nil
 }
 
 func (p deliveryPopulation) labeled() bool {
@@ -226,7 +249,7 @@ func (s *Server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 			return err
 		},
 		func(ctx context.Context) (err error) {
-			pop.unfetchable, err = delivery.CountUnfetchablePullRequests(ctx, pool)
+			pop.unfetchable, err = s.unfetchable.count(ctx, pool)
 			return err
 		},
 		func(ctx context.Context) (err error) {
@@ -250,8 +273,20 @@ func (s *Server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 			return err
 		})
 	}
+	viewer, held := ViewerFrom(ctx)
+	if held && !access.SeesEveryRow(viewer) {
+		independent = append(independent, func(ctx context.Context) (err error) {
+			pop.missesProject, err = MissesProject(ctx, pool, viewer)
+			return err
+		})
+	}
 	if err := poolguard.ReadSideBySide(ctx, independent...); err != nil {
 		return deliveryPopulation{}, err
+	}
+	if pop.missesProject {
+		if err := pop.leaveOutUnseen(ctx, pool, viewer); err != nil {
+			return deliveryPopulation{}, err
+		}
 	}
 	if withMeasures {
 		pop.windowRuns, pop.windowJobs = deploys.Started.Runs, deploys.Started.Jobs
@@ -289,7 +324,83 @@ func (s *Server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 	if pop.components, err = s.deliveryComponents(ctx, deliveryIssueProjects(pop.issues)); err != nil {
 		return deliveryPopulation{}, err
 	}
+	if pop.missesProject {
+		if err := s.unnameUnseen(ctx, pool, &pop, viewer, sessionIDs); err != nil {
+			return deliveryPopulation{}, err
+		}
+	}
 	return pop, nil
+}
+
+func (p *deliveryPopulation) leaveOutUnseen(ctx context.Context, q store.Queryer, viewer model.Viewer) error {
+	numbers := map[string][]int{}
+	var keys []string
+	for _, pr := range slices.Concat(p.prs, p.waiting) {
+		numbers[pr.Repo] = append(numbers[pr.Repo], pr.Number)
+		keys = append(keys, issuesNamedBy(pr)...)
+	}
+	for _, issue := range p.unownedP0 {
+		keys = append(keys, issue.Key)
+	}
+	sights := map[string]map[int]PullRequestSight{}
+	for repository, asked := range numbers {
+		var err error
+		if sights[repository], err = PullRequestSights(ctx, q, viewer, repository, asked); err != nil {
+			return err
+		}
+	}
+	seen, err := SeenIssues(ctx, q, keys)
+	if err != nil {
+		return err
+	}
+	unseen := func(pr delivery.DeliveryPullRequest) bool {
+		return sights[pr.Repo][pr.Number].Hidden || slices.ContainsFunc(issuesNamedBy(pr), func(key string) bool { return !seen[key] })
+	}
+	p.prs, p.waiting = slices.DeleteFunc(p.prs, unseen), slices.DeleteFunc(p.waiting, unseen)
+	p.unownedP0 = slices.DeleteFunc(p.unownedP0, func(issue delivery.UnownedIssue) bool { return !seen[issue.Key] })
+	return nil
+}
+
+func (s *Server) unnameUnseen(ctx context.Context, q Queryer, p *deliveryPopulation, viewer model.Viewer, sessionIDs []string) error {
+	for _, group := range p.groups {
+		sessionIDs = append(append(sessionIDs, group.Sessions...), group.CreatedBy.ID, group.UpdatedBy.ID)
+	}
+	var err error
+	if p.seenSessions, err = s.ProjectVisibleSessions(ctx, q, sessionIDs, viewer); err != nil {
+		return err
+	}
+	unseenSession := func(session string) bool { return !p.seesSession(session) }
+	maps.DeleteFunc(p.titles, func(session, _ string) bool { return unseenSession(session) })
+	p.groups = slices.DeleteFunc(p.groups, func(group delivery.SessionGroup) bool { return slices.ContainsFunc(group.Sessions, unseenSession) })
+	for i := range p.groups {
+		for _, by := range []*model.Actor{&p.groups[i].CreatedBy, &p.groups[i].UpdatedBy} {
+			if by.Kind == "session" && unseenSession(by.ID) {
+				*by = model.Actor{Kind: by.Kind, ID: by.ID}
+			}
+		}
+	}
+
+	var sources []string
+	for _, issue := range p.issues {
+		if issue.priorityFrom != nil {
+			sources = append(sources, *issue.priorityFrom)
+		}
+	}
+	seen, err := SeenIssues(ctx, q, sources)
+	if err != nil {
+		return err
+	}
+	for key, issue := range p.issues {
+		if issue.priorityFrom != nil && !seen[*issue.priorityFrom] {
+			issue.priorityFrom = nil
+			p.issues[key] = issue
+		}
+	}
+	return nil
+}
+
+func (p deliveryPopulation) seesSession(session string) bool {
+	return !p.missesProject || p.seenSessions[session]
 }
 
 func deliveryIssueProjects(issues map[string]deliveryIssue) []string {
@@ -397,7 +508,7 @@ func (p deliveryPopulation) derive(settings delivery.DeliverySettings) deliveryD
 		sessionPRCounts: sessionPRCounts,
 		freshness: delivery.DeliveryFreshnessView{
 			LastEventAt: settings.LastEventAt, LastReconcileAt: settings.LastReconcileAt, LastError: settings.LastError,
-			UnfetchableCount: p.unfetchable,
+			UnfetchableCount: p.unfetchable.count,
 		},
 	}
 }

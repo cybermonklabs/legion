@@ -111,6 +111,11 @@ func (rp *ReplyPath) NextStoredMessage(ctx context.Context, subject string, seq 
 	return rp.client.NextStoredMessage(ctx, subject, seq)
 }
 
+// StoredMessageAt is Client.StoredMessageAt on the reply path's connection.
+func (rp *ReplyPath) StoredMessageAt(ctx context.Context, subject string, seq uint64) (StoredMessage, error) {
+	return rp.client.StoredMessageAt(ctx, subject, seq)
+}
+
 // FirstStoredMessageSince is Client.FirstStoredMessageSince on the reply path's connection.
 func (rp *ReplyPath) FirstStoredMessageSince(ctx context.Context, subject string, since time.Time) (StoredMessage, error) {
 	return rp.client.FirstStoredMessageSince(ctx, subject, since)

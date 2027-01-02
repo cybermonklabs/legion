@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -20,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -322,9 +322,7 @@ func TestAStaleArchitectCopyReturnsToTheNextEligibleArchitect(t *testing.T) {
 		values ($1, 'architect', $2, 'later-architect-claim', true, false, now() - interval '1 hour')
 	`, issue, later)
 	require.NoError(t, err)
-	storedFrame, err := roleframe.Read(reissued[0].Data)
-	require.NoError(t, err)
-	require.NoError(t, handOverDirectFrame(ctx, harness.config, next, mailboxSuccessor, storedFrame, reissued[0]))
+	require.NoError(t, handOverDirectFrame(ctx, harness.config, next, mailboxSuccessor, checkedStoredFrame(t, reissued[0].Subject, reissued[0].Data), reissued[0]))
 	require.Equal(t, bus.ControllerArchitectReturnRequest{
 		SessionID: next, StreamID: registration.Delivery.StreamID, Sequence: reissued[0].Sequence,
 		Handover: true, MessageID: reissued[0].MsgID,
@@ -365,7 +363,7 @@ func TestAWithheldArchitectCopyReturnsBeforeItsBrokerAcknowledgement(t *testing.
 				rig.relays.privateWithheld = newPrivateWithheldCounter(rig.harness.metrics)
 				entry, err := rig.harness.sessions.Get(previous)
 				require.NoError(t, err)
-				entry.BrokerToken, entry.Projects = true, []string{"TT"}
+				entry.BrokerToken, entry.Projects, entry.ProjectsCheckedAt = true, []string{"TT"}, rig.relays.private.now().UnixMilli()
 				require.NoError(t, rig.harness.sessions.Put(previous, entry))
 			}
 			fact, item := appendArchitectReturnFact(t, database, previous, "Work for the issue architect")
@@ -457,7 +455,7 @@ func TestASoleArchitectReceivesAReturnedCopyAfterRegainingScope(t *testing.T) {
 
 	entry, err := rig.harness.sessions.Get(architect)
 	require.NoError(t, err)
-	entry.BrokerToken, entry.Projects = true, []string{"TT"}
+	entry.BrokerToken, entry.Projects, entry.ProjectsCheckedAt = true, []string{"TT"}, rig.relays.private.now().UnixMilli()
 	require.NoError(t, rig.harness.sessions.Put(architect, entry))
 	ordinary, err := gate.State(ctx, architect)
 	require.NoError(t, err)
@@ -579,7 +577,7 @@ func TestAReturnedArchitectCopyStaysWithheldWhenOldScopeReturns(t *testing.T) {
 
 	entry, err := rig.harness.sessions.Get(previous)
 	require.NoError(t, err)
-	entry.BrokerToken, entry.Projects = true, []string{"TT"}
+	entry.BrokerToken, entry.Projects, entry.ProjectsCheckedAt = true, []string{"TT"}, rig.relays.private.now().UnixMilli()
 	require.NoError(t, rig.harness.sessions.Put(previous, entry))
 	ordinary, err := gate.State(ctx, previous)
 	require.NoError(t, err)
@@ -707,9 +705,15 @@ func TestArchitectHandoverSkipsTheCopyAcceptedAboveAnAckGap(t *testing.T) {
 		markArchitectFixturePublished(t, database, fact, item.Topic)
 		return fact, ack.Sequence
 	}
+	marker := contracts.Envelope{Topic: contracts.LegacyAgentSubject(previous), Source: "agent", EventID: "before-gap", DedupeKey: "before-gap", Payload: "A deliberately addressed message"}
+	_, err := client.PublishStoredAckKeptFor(ctx, marker.Topic, marker, marker.EventID, bus.Keep{})
+	require.NoError(t, err)
+	rig.relays.setOwned(true)
+	answered := receiver.noneBefore(t, marker)
+	receiver.reply(answered, bus.RelayReplyDone)
+	awaitAcked(t, rig.consumers, previous, answered.seq)
 	unreadEvent, unread := publish("Still waiting for the architect")
 	acceptedEvent, accepted := publish("Already accepted by the architect")
-	rig.relays.setOwned(true)
 	frames := receiver.receive(t, 2)
 	require.Equal(t, unread, frames[0].seq)
 	require.Equal(t, accepted, frames[1].seq)
@@ -809,6 +813,11 @@ func newArchitectReturnRelayFixture(t *testing.T) (*dispatchstore.Store, *dispat
 	rig := relayRigOver(t, newSessionConsumerRigOnHarness(t, harness, url, proxy.URL(), nil, nil), url, relayPauseFirst, relayPauseMax, nil)
 	rig.relays.receiptWait = time.Hour
 	rig.relays.delivery.consumers.SetAckWait(time.Hour)
+	streamID, err := client.StreamID(ctx)
+	require.NoError(t, err)
+	rig.relays.entries.mu.Lock()
+	rig.relays.entries.through = storedMessagePlace{streamID: streamID, seq: math.MaxUint64}
+	rig.relays.entries.mu.Unlock()
 	return database, gate, rig, proxy
 }
 

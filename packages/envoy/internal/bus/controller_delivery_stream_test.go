@@ -113,12 +113,12 @@ func TestControllerDeliveryStreamKeepsAtomicPublishingAcrossAnOwnerUpdate(t *tes
 	if err != nil || !info.Config.AllowAtomicPublish || !info.Config.AllowBatchPublish || info.Config.MaxMsgs != 999 {
 		t.Fatalf("legacy owner update did not retain atomic and batch publishing: %+v, %v", info, err)
 	}
-	served, err := readServedStream(owner.JS(), Stream, nats.Context(ctx))
+	served, err := owner.servedJS().streamInfoServed(Stream, nats.Context(ctx))
 	if err != nil {
 		t.Fatal(err)
 	}
 	served.info.Config.MaxMsgs = 998
-	if _, err := updateServedStream(owner.JS(), &served.info.Config, served.settings, nats.Context(ctx)); err != nil {
+	if _, err := owner.servedJS().updateStreamServed(&served.info.Config, served.settings, nats.Context(ctx)); err != nil {
 		t.Fatalf("update the stream with its served settings: %v", err)
 	}
 	info, err = stream.Info(ctx)
@@ -268,5 +268,92 @@ func TestAnAutomaticCopyTheStreamHoldsFromAPlainWriteIsADuplicate(t *testing.T) 
 	}
 	if result := testwait.Receive(t, "the routine copy's permit result", finished); result != DeliveryPermitCanceled {
 		t.Fatalf("the routine copy's permit was settled %q, want %q: it stored nothing", result, DeliveryPermitCanceled)
+	}
+}
+
+// TestAnArchitectCopyIsReadOnEitherFormOfItsRecipientsCopy holds a guarded architect copy stored on
+// its recipient's agent subject, or on Dispatch's form of the recipient's copy with the project's
+// agent subject as its topic, to one reading: the automatic publish stores it, and a read of its
+// coordinates returns the subject it lies on, its event and its epoch. A copy on the form whose
+// topic is the agent subject is no architect copy, and another session's read of the form's copy
+// is refused.
+func TestAnArchitectCopyIsReadOnEitherFormOfItsRecipientsCopy(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	ctx := testwait.Context(t)
+	client, err := ConnectOwningStream([]string{url}, answered(t, WithEnvironment(func(key string) (string, bool) {
+		if key == ControllerDeliveryGateEnvVar {
+			return "on", true
+		}
+		return "", false
+	}))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closeClient(t, client) })
+	_, err = client.ServeControllerDelivery(ctx, func(_ context.Context, operation string, _ []byte) ControllerDeliveryAnswer {
+		switch operation {
+		case ControllerDeliveryStateOperation:
+			encoded, _ := json.Marshal(listenerwire.ControllerDeliveryState{Epoch: 1})
+			return ControllerDeliveryAnswer{Value: encoded}
+		case ControllerDeliveryReserveOperation, ControllerDeliveryFinishOperation:
+			return ControllerDeliveryAnswer{Value: json.RawMessage(`{}`)}
+		default:
+			return ControllerDeliveryAnswer{Error: "unexpected operation"}
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Connection().Flush(); err != nil {
+		t.Fatal(err)
+	}
+	stream, err := client.StreamID(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const recipient = "ses_architect_on_either_form"
+	agent := contracts.LegacyAgentSubject(recipient)
+	form, topic, err := contracts.DispatchSessionCopyNames("CORE", recipient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	architect := func(topic, event string) contracts.Envelope {
+		return contracts.Envelope{Topic: topic, Source: "dispatch", SourceEventID: event, DedupeKey: "d-" + event,
+			EventID: "dispatch-" + event, Payload: "architect", IssuedAt: 1, ControllerDelivery: ControllerDeliveryArchitect}
+	}
+	var formSequence uint64
+	for _, row := range []struct {
+		subject, topic, event string
+		eventID               int64
+	}{
+		{agent, agent, "41", 41},
+		{form, topic, "42", 42},
+	} {
+		item := architect(row.topic, row.event)
+		if eventID, guarded := ControllerArchitectEventID(row.subject, item); !guarded || eventID != row.eventID {
+			t.Fatalf("on %s, the architect copy with topic %s reads as event %d, guarded %t; want event %d, guarded",
+				row.subject, row.topic, eventID, guarded, row.eventID)
+		}
+		old := item
+		old.Topic = agent
+		ack, err := client.PublishAutomaticEnvelope(ctx, recipient, row.subject, item, StoredMsgID(old), Keep{})
+		if err != nil || ack.Duplicate || ack.Sequence == 0 {
+			t.Fatalf("store the architect copy on %s: %+v, %v", row.subject, ack, err)
+		}
+		read, err := client.ReadControllerArchitectCopy(ctx, ControllerArchitectReturnRequest{SessionID: recipient, StreamID: stream, Sequence: ack.Sequence})
+		if err != nil || read.Subject != row.subject || read.EventID != row.eventID || read.Epoch != 1 {
+			t.Errorf("the architect copy on %s at %d reads as %+v, %v; want event %d on %s at epoch 1",
+				row.subject, ack.Sequence, read, err, row.eventID, row.subject)
+		}
+		if row.subject == form {
+			formSequence = ack.Sequence
+		}
+	}
+	if _, guarded := ControllerArchitectEventID(form, architect(agent, "43")); guarded {
+		t.Errorf("control: a copy on %s whose topic is %s reads as a guarded architect copy", form, agent)
+	}
+	if read, err := client.ReadControllerArchitectCopy(ctx, ControllerArchitectReturnRequest{SessionID: "ses_other", StreamID: stream, Sequence: formSequence}); err == nil {
+		t.Errorf("control: ses_other's read of %s's copy at %d returned %+v", recipient, formSequence, read)
 	}
 }

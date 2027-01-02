@@ -1,0 +1,12 @@
+# nats-mailrules-service-list-clears-mark: an unproved service list clears the whole-list mark.
+# package: ./internal/catchup/mailrules/
+# must fail: TestOnlyAProvedProgramListClearsTheWholeListMark
+--- a/packages/envoy/internal/catchup/mailrules/reconcile.go
++++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
+@@ -401,5 +401,5 @@
+ func WholeWantedAfterList(mark *WholeWanted, finished, next ListEntry, programList bool) (*WholeWanted, *int64) {
+-	if mark != nil && programList && next.Kind == "list" && next.FirstNumber == 0 && next.Count > finished.Count && next.WriteID != finished.WriteID {
++	if mark != nil && next.Kind == "list" && next.FirstNumber == 0 && next.Count > finished.Count && next.WriteID != finished.WriteID {
+ 		since := mark.Since
+ 		return nil, &since
+ 	}

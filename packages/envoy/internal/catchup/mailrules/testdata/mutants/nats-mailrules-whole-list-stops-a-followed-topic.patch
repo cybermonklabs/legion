@@ -1,0 +1,16 @@
+# nats-mailrules-whole-list-stops-a-followed-topic: a whole list makes a topic wait that the standing list already follows, so its mail stops.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAWholeListKeepsAFollowedTopicThatWaits/list
+# must fail: TestAWholeListKeepsAFollowedTopicThatWaits/handover
+--- a/packages/envoy/internal/catchup/mailrules/list.go
++++ b/packages/envoy/internal/catchup/mailrules/list.go
+@@ -157,9 +157,6 @@
+ 	}
+ 	next := List{LogID: f.LogID, Kind: "list", CameBy: f.CameBy}
+ 	var followed []string
+-	if r.Whole && !f.FirstAfterMove && countingList(f.Current) {
+-		followed = f.Current.Topics
+-	}
+ 	if prior := f.Current; prior != nil && !prior.BeforeMove {
+ 		next.CameBy = prior.CameBy
+ 		if prior.Kind != "session_end" && prior.Kind != "move_end" {

@@ -63,9 +63,9 @@ func classifyOutboxRoleCopy(item contracts.Envelope, event model.Event, role str
 	}
 	switch {
 	case event.Type == model.ControllerFeedEventType:
-	case newAskAnswer(event) && slices.Contains(payloadStrings(event.Payload, "named_targets"), "role:"+role):
+	case newAskAnswer(event) && slices.Contains(namedTargets(event), "role:"+role):
 		item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
-	case event.Notify && ((event.Type != "message.created" && event.Type != "message.answered") || payloadString(event.Payload, "target") == ""):
+	case event.Notify && ((event.Type != "message.created" && event.Type != "message.answered") || model.StoredPayloadString(event.Payload, "target") == ""):
 		item.ControllerDelivery = contracts.ControllerDeliveryRoutine
 	}
 	return item

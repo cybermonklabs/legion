@@ -303,7 +303,7 @@ func cutControlCrossing(t *testing.T, arm cutWalkArm) {
 		t.Errorf("the %s arm's list on the head's side holds no run of one owner that crosses the limit of %d: the controls of rules 3 and 4 have nothing to plant on", arm.kind, arm.limit)
 		return
 	}
-	owner := cutWalkOwner(run.members[0])
+	owner, members := cutWalkOwner(run.members[0]), cutWalkCounts(run.members)
 	kept := make(map[string]bool, len(arm.head.rows)+len(arm.main.rows))
 	for _, row := range slices.Concat(arm.head.rows, arm.main.rows) {
 		identity, _ := cutWalkWindow(row)
@@ -312,18 +312,15 @@ func cutControlCrossing(t *testing.T, arm cutWalkArm) {
 	var substitute, stranger string
 	for _, row := range arm.unlimited {
 		identity, at := cutWalkWindow(row)
-		if kept[identity] {
-			continue
-		}
-		if substitute == "" && at == distance {
+		if substitute == "" && at == distance && members[identity] == 0 {
 			substitute = identity
 		}
-		if stranger == "" && cutWalkOwner(identity) != owner {
+		if stranger == "" && !kept[identity] && cutWalkOwner(identity) != owner {
 			stranger = identity
 		}
 	}
 	if substitute == "" || stranger == "" {
-		t.Errorf("main's %s arm without its limit holds no window that neither side keeps at distance %s (%q) or of an owner other than %s (%q): the controls of rules 3 and 4 have nothing to plant",
+		t.Errorf("main's %s arm without its limit holds no window at distance %s that the head's side does not keep (%q), or none that neither side keeps of an owner other than %s (%q): the controls of rules 3 and 4 have nothing to plant",
 			arm.kind, distance, substitute, owner, stranger)
 		return
 	}
@@ -348,7 +345,7 @@ func cutControlCrossing(t *testing.T, arm cutWalkArm) {
 		t.Errorf("the representative window of %s, %s, does not move to %s: the control of rule 3 plants nothing", owner, representative, window)
 		return
 	}
-	cutControl(t, 3, fmt.Sprintf("the %s arm's window %s, which neither side keeps, in place of %s at distance %s, and %s's representative window moved to it, on the head's side",
+	cutControl(t, 3, fmt.Sprintf("the %s arm's window %s, which the head's side does not keep, in place of %s at distance %s, and %s's representative window moved to it, on the head's side",
 		arm.kind, substitute, replaced, distance, owner), cutWalkRules(arm.kind, arm.limit, moved, arm.main))
 
 	mixed := arm.head.clone()

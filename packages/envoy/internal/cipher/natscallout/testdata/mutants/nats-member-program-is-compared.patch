@@ -1,0 +1,14 @@
+# nats-member-program-is-compared: the full of a session with no person behind it is compared too, and nobody can tell such a session's kind.
+# package: ./internal/cipher/natscallout/
+# must fail: TestEachWordMeetsEachKind/full_and_a_program
+--- a/packages/envoy/internal/cipher/natscallout/rights_member.go
++++ b/packages/envoy/internal/cipher/natscallout/rights_member.go
+@@ -16,7 +16,7 @@
+ )
+ 
+ func (d answerDeadline) saysFull() bool {
+-	return d.member == native.TokenMemberFull && d.answer.Person != ""
++	return d.member == native.TokenMemberFull
+ }
+ 
+ func memberFound(ctx context.Context, deps Deps, valid answerDeadline) (rights.Member, error) {

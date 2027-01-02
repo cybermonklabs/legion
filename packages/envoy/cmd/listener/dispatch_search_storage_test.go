@@ -48,7 +48,7 @@ func TestSearchIntakeRetainsAnUnconfirmedStoreAfterControllerClaim(t *testing.T)
 func TestSearchIntakeStaysPendingWithoutGuardedListener(t *testing.T) {
 	ctx := testwait.Context(t)
 	const recipient = "ses_search_floor_pending"
-	rig := newRoleRouteRig(t)
+	rig := newIssuedDispatchRig(t)
 	rig.register(t, recipient, "Search compatibility recipient")
 	var searchPosts, legacyPosts atomic.Int32
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -127,7 +127,7 @@ func TestSearchIntakeHandoverChecksSuccessor(t *testing.T) {
 			const role = "legion-test-controller"
 			const automatic, deliberate = "Automatic Search capture before handover", "A deliberately addressed message before handover"
 			var cfg listenerDeliveryHandlerConfig
-			rig := newRoleRouteRig(t, func(relays *sessionRelays) { cfg = relays.cfg })
+			rig := newIssuedDispatchRig(t, func(relays *sessionRelays) { cfg = relays.cfg })
 			reader := rig.warm.client
 			js, err := jetstream.New(reader.Conn)
 			require.NoError(t, err)
@@ -280,9 +280,9 @@ func TestSearchIntakeHandoverChecksSuccessor(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, session, claim.HolderSessionID)
 			}
-			handover := func(t *testing.T, successor string, frame roleframe.Frame, source bus.StoredMessage) ([]bus.StoredMessage, error) {
+			handover := func(t *testing.T, successor string, source bus.StoredMessage) ([]bus.StoredMessage, error) {
 				t.Helper()
-				err := handOverDirectFrame(ctx, cfg, previous, successor, frame, source)
+				err := handOverDirectFrame(ctx, cfg, previous, successor, checkedStoredFrame(t, source.Subject, source.Data), source)
 				copies, readErr := readStoredFrom(ctx, reader, contracts.LegacyAgentSubject(successor), source.Sequence+1)
 				require.NoError(t, readErr)
 				return copies, err
@@ -293,7 +293,7 @@ func TestSearchIntakeHandoverChecksSuccessor(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, state.Controller)
 				require.False(t, state.Pending)
-				copies, err := handover(t, controller, automaticFrame, withoutEpoch)
+				copies, err := handover(t, controller, withoutEpoch)
 				if len(copies) > 0 {
 					t.Fatalf("automatic Search handover stored %d copies on %s, first at sequence %d with data %s; want zero (handover error %v)",
 						len(copies), copies[0].Subject, copies[0].Sequence, copies[0].Data, err)
@@ -309,7 +309,7 @@ func TestSearchIntakeHandoverChecksSuccessor(t *testing.T) {
 				require.False(t, state.Controller)
 				require.False(t, state.Pending)
 				require.Greater(t, state.Epoch, previousState.Epoch, "the controller role transfer raised the ordinary successor's epoch")
-				copies, err := handover(t, ordinary, automaticFrame, withoutEpoch)
+				copies, err := handover(t, ordinary, withoutEpoch)
 				require.NoError(t, err)
 				require.Len(t, copies, 1)
 				copied := copies[0]
@@ -337,7 +337,7 @@ func TestSearchIntakeHandoverChecksSuccessor(t *testing.T) {
 			t.Run("deliberate", func(t *testing.T) {
 				manual, frame := send(t, "/api/v1/issues/"+issue+"/messages", model.IntentReasonDirect,
 					map[string]string{"target": "session:" + previous, "delivery": "aside", "body": deliberate}, stored.Sequence+1)
-				copies, err := handover(t, controller, frame, manual)
+				copies, err := handover(t, controller, manual)
 				require.NoError(t, err)
 				require.Len(t, copies, 1)
 				require.Equal(t, contracts.LegacyAgentSubject(controller), copies[0].Subject)
@@ -355,7 +355,7 @@ func searchIntakeStopsAtControllerClaim(t *testing.T, offline, uncertain bool) {
 	ctx := testwait.Context(t)
 	const recipient, role = "ses_search_claim", "legion-test-controller"
 	const automatic, deliberate = "Automatic Search capture", "A deliberately addressed message"
-	rig := newRoleRouteRig(t)
+	rig := newIssuedDispatchRig(t)
 	reader := rig.warm.client
 	subject := contracts.LegacyAgentSubject(recipient)
 	blocked := testnats.StartUnansweredRelayOn(t, rig.nats, subject)
@@ -551,4 +551,37 @@ func searchIntakeUnconfirmedResponse(t *testing.T, listener http.Handler, holder
 		}
 		return holders(ctx)
 	}, endWait
+}
+
+type issuedDispatchRig struct {
+	*listenerRig
+	issuer   clusterIssuer
+	url      string
+	sends    *sendWatch
+	database *dispatchstore.Store
+}
+
+func newIssuedDispatchRig(t *testing.T, configureRelay ...func(*sessionRelays)) *issuedDispatchRig {
+	t.Helper()
+	warm, cold, sessionClock := stillRouteListeners(t)
+	deliveryLog := startListenerDelivery(t, warm, configureRelay...)
+	useDispatchPrincipal(cold, rigDispatchPrincipal)
+	issuer := newClusterIssuer(t)
+	routes := http.NewServeMux()
+	registerV1Routes(routes, cold, rigMachineID, listenerRigLogger(t, "cold listener"))
+	listener := apiAuth(listenerAPIAuth{verifier: issuer.verifier, logger: listenerRigLogger(t, "cold listener auth")}, routes)
+	sends := &sendWatch{}
+	server := httptest.NewServer(sends.wrap(listener))
+	t.Cleanup(server.Close)
+	return &issuedDispatchRig{
+		listenerRig: &listenerRig{warm: warm, cold: cold, listener: listener, token: issuer.token(t, rigDispatchPrincipal),
+			deliveryLog: deliveryLog, sessionClock: sessionClock, nats: testnats.URL(t)},
+		issuer: issuer, url: server.URL, sends: sends, database: migratedDispatchDatabase(t),
+	}
+}
+
+func (s *sendWatch) answered() []watchedSend {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]watchedSend(nil), s.answers...)
 }
