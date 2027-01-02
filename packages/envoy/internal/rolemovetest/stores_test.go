@@ -193,3 +193,29 @@ func TestAStoreOfTheRecordsThatIsGoneTakesNone(t *testing.T) {
 		}), want)
 	}
 }
+
+// TestTheLogShowsAnEndByTheReceiptOrTheNoticeAlone has a lane whose mark lies behind the message, as a mover leaves it.
+func TestTheLogShowsAnEndByTheReceiptOrTheNoticeAlone(t *testing.T) {
+	t.Parallel()
+	message := rolemovetest.NewMessage(builder, session, "m1", start)
+	for what, row := range map[string]struct {
+		ends bool
+		act  func(*rolemovetest.Side)
+	}{
+		"the mark alone": {false, func(*rolemovetest.Side) {}},
+		"the receipt":    {true, func(s *rolemovetest.Side) { s.Take(func(rolemove.Message) bool { return true }) }},
+		"the notice": {true, func(s *rolemovetest.Side) {
+			notice, _ := rolelease.NoticeOf(message.Record, rolelease.EndExpired)
+			s.Tell(notice)
+		}},
+	} {
+		log := newWorld().Listener
+		says(t, "the message", log.Send(message, 0), rolemove.WriteDone)
+		log.SetLane(rolemove.Lane{Role: builder, Subject: "a lane", Through: log.Mail()[0].Sequence})
+		row.act(log)
+		read := log.Read(t.Context(), rolemove.ReadRequest{Sent: []rolemove.Sent{{Role: builder, ID: message.StoredID}}})
+		if len(read.Messages) > 0 || (len(read.Ended) == 1) != row.ends {
+			t.Errorf("with %s the side lists %v and says %v has ended", what, read.Messages, read.Ended)
+		}
+	}
+}

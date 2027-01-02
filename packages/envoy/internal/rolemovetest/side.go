@@ -261,7 +261,8 @@ func (h *holders) put(holder rolemove.Holder) uint64 {
 	return h.last
 }
 
-// SetLane puts the record of a lane into the listener's store.
+// SetLane puts the record of a lane into the listener's store. Its mark is no proof that somebody has read a message, since
+// a mover writes it too. A test that needs such a proof takes the message (Take).
 func (s *Side) SetLane(lane rolemove.Lane) {
 	s.world.mu.Lock()
 	defer s.world.mu.Unlock()
@@ -312,6 +313,13 @@ func (s *Side) endedAs(e rolemove.Message) string {
 	return cmp.Or(e.Name, rolelease.CopyID(e.Record.From, e.ID, e.Role))
 }
 
+func (s *Side) toldOf() []rolemove.Message {
+	return slices.DeleteFunc(s.mail(), func(e rolemove.Message) bool {
+		end, _ := rolelease.NoticeOf(e.Record, rolelease.EndExpired)
+		return !slices.ContainsFunc(s.told, func(n rolelease.Notice) bool { return n.ID == end.ID })
+	})
+}
+
 // isOver says whether the lanes of a message's role are done with it. A mover marks them so for what it has carried over.
 func (s *Side) isOver(e rolemove.Message) bool {
 	hasLane := false
@@ -350,7 +358,6 @@ func (s *Side) Read(_ context.Context, request rolemove.ReadRequest) rolemove.Si
 	}
 	read.Cutoffs = append(read.Cutoffs, rolemove.CutoffRead{Store: s.HolderStore(), Values: slices.Clone(s.holders.cutoff), Keeps: keeps})
 	s.lists++
-	var over []rolemove.Message
 	for i := range uint8(topology.RoleMailStreams) {
 		store := s.mailStore((i + s.lists) % uint8(topology.RoleMailStreams))
 		from := s.stream(store)
@@ -361,7 +368,6 @@ func (s *Side) Read(_ context.Context, request rolemove.ReadRequest) rolemove.Si
 				continue
 			}
 			if s.isOver(e) {
-				over = append(over, e)
 				continue
 			}
 			position.Listed++
@@ -387,7 +393,7 @@ func (s *Side) Read(_ context.Context, request rolemove.ReadRequest) rolemove.Si
 		}
 	}
 	for _, sent := range request.Sent {
-		if slices.ContainsFunc(slices.Concat(s.gone, over), func(e rolemove.Message) bool { return s.endedAs(e) == sent.ID && !s.isCovered(e, request) }) {
+		if slices.ContainsFunc(slices.Concat(s.gone, s.toldOf()), func(e rolemove.Message) bool { return s.endedAs(e) == sent.ID && !s.isCovered(e, request) }) {
 			read.Ended = append(read.Ended, sent.ID)
 		}
 	}
