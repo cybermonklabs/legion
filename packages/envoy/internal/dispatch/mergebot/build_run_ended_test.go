@@ -13,8 +13,10 @@ import (
 
 // TestBuildServiceStartsNoJobOfAPushWhoseRunEnded: a bot can start a Job of a push from a read made
 // before another bot ended the push's run, and the journal then refuses the Job's intent or its
-// create (ErrBuildRunEnded). A refused intent creates no Job, and the read goes on with no error; a
-// refused create deletes the Job that the manager just created, by its name and UID.
+// create (ErrBuildRunEnded), and each intent and create of the push after it, as the store does. A
+// refused intent creates no Job, and the read goes on with no error; a refused create deletes the
+// Job that the manager just created, by its name and UID, and the planning Job after it starts no
+// create.
 func TestBuildServiceStartsNoJobOfAPushWhoseRunEnded(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{BuildJobIntent, BuildJobCreated} {
@@ -22,8 +24,10 @@ func TestBuildServiceStartsNoJobOfAPushWhoseRunEnded(t *testing.T) {
 			t.Parallel()
 			r := newBuildRig(t)
 			r.jr.mu.Lock()
+			ended := false
 			r.jr.refuseAppend = func(e BuildEvent) error {
-				if e.Kind == kind {
+				if e.Kind == kind || ended && (e.Kind == BuildJobIntent || e.Kind == BuildJobCreated) {
+					ended = true
 					return ErrBuildRunEnded
 				}
 				return nil
@@ -46,6 +50,28 @@ func TestBuildServiceStartsNoJobOfAPushWhoseRunEnded(t *testing.T) {
 					r.mgr.creates, r.mgr.deletes, slices.Collect(maps.Keys(r.mgr.jobs)))
 			}
 		})
+	}
+}
+
+// TestBuildUnendedRunKeepsNoPlanningJob: a run lost at its test limit deletes its plan Job and its
+// inventory Job, which have not ended, from the manager.
+func TestBuildUnendedRunKeepsNoPlanningJob(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	r.read()
+	plans, inventories := r.jobsOf(BuildRolePlan), r.jobsOf(BuildRoleInventory)
+	if len(plans) != 1 || len(inventories) != 1 {
+		t.Fatalf("the first read made plan Jobs %v and inventory Jobs %v; want one of each", plans, inventories)
+	}
+	events, err := r.jr.BuildEvents(t.Context(), r.s.Repo, r.s.ID, r.push.N)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.tester.abandonUnended(t.Context(), r.s, r.push.N, foldBuildEvents(events))
+	for role, job := range map[string]string{BuildRolePlan: plans[0], BuildRoleInventory: inventories[0]} {
+		if _, found, err := r.mgr.GetJob(t.Context(), r.jobName(job)); found || err != nil {
+			t.Errorf("the %s Job %s is on the manager (read error %v) after the run was lost at its test limit; want it deleted", role, r.jobName(job), err)
+		}
 	}
 }
 

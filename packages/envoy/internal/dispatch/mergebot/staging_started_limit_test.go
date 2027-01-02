@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -167,18 +168,20 @@ func startedLongAgoBuildRig(t *testing.T, edit func(*mergebot.BuildTester), brok
 	t.Helper()
 	r, tester, _, s := sentBuildRigWith(t, edit)
 	r.b.BuildTester = broken(t, tester)
-	plan := ""
+	var planning []string
 	for _, e := range buildEventsOf(t, r, s, 1) {
-		if e.Kind == mergebot.BuildJobIntent && e.Role == mergebot.BuildRolePlan {
-			plan = e.Job
+		if e.Kind == mergebot.BuildJobIntent && (e.Role == mergebot.BuildRolePlan || e.Role == mergebot.BuildRoleInventory) {
+			planning = append(planning, e.Job)
 		}
 	}
-	if plan == "" {
-		t.Fatal("the push has no plan Job intent")
+	if len(planning) != 2 {
+		t.Fatalf("the push has planning Job intents %q, want a plan Job and an inventory Job", planning)
 	}
-	if err := r.s.AppendBuildEvent(t.Context(), mergebot.BuildEvent{Repo: stagingRepo, Staging: s.ID, Push: 1,
-		Kind: mergebot.BuildJobAdmitted, Job: plan, Worker: "dispatch", At: r.dbTimeAgo(t, admittedAgo)}); err != nil {
-		t.Fatal(err)
+	for _, job := range planning {
+		if err := r.s.AppendBuildEvent(t.Context(), mergebot.BuildEvent{Repo: stagingRepo, Staging: s.ID, Push: 1,
+			Kind: mergebot.BuildJobAdmitted, Job: job, Worker: "dispatch", At: r.dbTimeAgo(t, admittedAgo)}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return r, s
 }
@@ -322,6 +325,34 @@ func TestStagingStartedBuildWhoseReadsFailRunsAgainAtItsLimit(t *testing.T) {
 				t.Fatalf("the bot went on with the lost run after its limit: %+v", again[len(events):])
 			}
 		})
+	}
+}
+
+// A build run lost at its test limit deletes each of its Jobs that has not ended, the inventory Job
+// as well as the plan Job that its push's planning created, so neither holds a slot of the build
+// manager after the push runs again.
+func TestStagingStartedBuildLostAtItsLimitDeletesItsPlanningJobs(t *testing.T) {
+	t.Parallel()
+	r, s := startedLongAgoBuildRig(t, nil, func(t *testing.T, tester *mergebot.BuildTester) *mergebot.BuildTester {
+		return mergebot.RestartBuildTesterWithForTest(t, tester, func(tester *mergebot.BuildTester) { tester.Workers = nil })
+	}, "9 hours 30 minutes")
+	planning := map[string]string{}
+	for _, e := range buildEventsOf(t, r, s, 1) {
+		if e.Kind == mergebot.BuildJobIntent && (e.Role == mergebot.BuildRolePlan || e.Role == mergebot.BuildRoleInventory) {
+			planning[e.Job] = e.Role
+		}
+	}
+	r.ageSend(t, s, 1, "9 hours 31 minutes")
+	r.step(t)
+	wantRanAgain(t, r, mergebot.BuildServiceWork, mergebot.PushRunsAgain)
+	deleted := map[string]string{}
+	for _, e := range buildEventsOf(t, r, s, 1) {
+		if e.Kind == mergebot.BuildJobDeleted {
+			deleted[e.Job] = planning[e.Job]
+		}
+	}
+	if !maps.Equal(deleted, planning) {
+		t.Fatalf("the run lost at its test limit deleted Jobs %v (by role), want its unended plan and inventory Jobs %v; logs %s", deleted, planning, r.logs.String())
 	}
 }
 

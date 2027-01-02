@@ -469,6 +469,18 @@ func TestMergeBotRecordsLostMainBuildAsUnknownWithoutRelaunch(t *testing.T) {
 	if created < 0 || events[created].UID == "" {
 		t.Fatalf("no manager create receipt for the confirmed main plan Job: %+v", events)
 	}
+	inventoryIntent := slices.IndexFunc(events, func(e mergebot.BuildEvent) bool {
+		return e.Kind == mergebot.BuildJobIntent && e.Role == mergebot.BuildRoleInventory
+	})
+	if inventoryIntent < 0 {
+		t.Fatalf("no inventory Job for the confirmed main run: %+v", events)
+	}
+	inventoryCreated := slices.IndexFunc(events, func(e mergebot.BuildEvent) bool {
+		return e.Kind == mergebot.BuildJobCreated && e.Job == events[inventoryIntent].Job
+	})
+	if inventoryCreated < 0 || events[inventoryCreated].UID == "" {
+		t.Fatalf("no manager create receipt for the confirmed main inventory Job: %+v", events)
+	}
 	const reason = "the manager Job stopped producing evidence"
 	if err := r.s.AppendBuildEvent(t.Context(), mergebot.BuildEvent{Repo: stagingRepo, Staging: first.ID,
 		Push: intent.Push, Kind: mergebot.BuildJobLost, Job: events[plan].Job, Reason: reason}); err != nil {
@@ -477,14 +489,16 @@ func TestMergeBotRecordsLostMainBuildAsUnknownWithoutRelaunch(t *testing.T) {
 	r.step(t)
 	r.step(t)
 	after, err := r.s.BuildEvents(t.Context(), stagingRepo, first.ID, intent.Push)
-	if err != nil || len(after) != len(events)+3 {
-		t.Fatalf("a lost main run should retain its loss, guarded deletion and one result without resubmitting: before=%+v after=%+v err=%v", events, after, err)
+	if err != nil || len(after) != len(events)+4 {
+		t.Fatalf("a lost main run should retain its loss, guarded deletions and one result without resubmitting: before=%+v after=%+v err=%v", events, after, err)
 	}
-	lost, deleted, result := after[len(events)], after[len(events)+1], after[len(events)+2]
+	lost, deleted, deletedInventory, result := after[len(events)], after[len(events)+1], after[len(events)+2], after[len(events)+3]
 	if lost.Kind != mergebot.BuildJobLost || lost.Job != events[plan].Job || lost.Reason != reason ||
 		deleted.Kind != mergebot.BuildJobDeleted || deleted.Job != lost.Job ||
-		deleted.Name != events[created].Name || deleted.UID != events[created].UID {
-		t.Fatalf("lost main plan journaled %+v and %+v; want the exact plan loss and UID-guarded deletion", lost, deleted)
+		deleted.Name != events[created].Name || deleted.UID != events[created].UID ||
+		deletedInventory.Kind != mergebot.BuildJobDeleted || deletedInventory.Name != events[inventoryCreated].Name ||
+		deletedInventory.UID != events[inventoryCreated].UID {
+		t.Fatalf("lost main plan journaled %+v, %+v and %+v; want the exact plan loss and UID-guarded deletions of the plan and inventory Jobs", lost, deleted, deletedInventory)
 	}
 	if result.Kind != mergebot.BuildResult || result.Result != "none" || !strings.Contains(result.Reason, reason) ||
 		result.MainCommit != intent.MainCommit || result.MainBase != intent.MainBase || result.MainTree != intent.MainTree {

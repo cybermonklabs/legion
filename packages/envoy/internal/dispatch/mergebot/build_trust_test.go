@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -33,7 +34,7 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 		{name: "previous_attempt_manifest", want: "stored no manifest", run: func(t *testing.T, r *buildRig) BuildRead {
 			r.read()
 			previous := r.jobsOf(BuildRolePlan)[0]
-			r.completeServiceJob(previous, r.planObjects())
+			r.runPlan(r.planObjects())
 			r.push.N++
 			r.read()
 			current := r.jobsOf(BuildRolePlan)[0]
@@ -49,6 +50,7 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 				delete(r.bkt.objects, r.tester.Settings.object(job, BuildManifestObject))
 				r.bkt.mu.Unlock()
 			}})
+			r.runInventory(jobRun{})
 			return r.read()
 		}},
 		{name: "same_name_replacement", want: "uid-replacement", run: func(t *testing.T, r *buildRig) BuildRead {
@@ -78,6 +80,87 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 				t.Fatal("the Arm Job was not submitted")
 			}
 			return r.read()
+		}},
+		{name: "parts_test_on_their_plans_platforms_after_a_settings_change", passes: true, run: func(t *testing.T, r *buildRig) BuildRead {
+			r.armPart()
+			planned := r.plan()
+			objects := make([]map[string][]byte, len(planned.Parts))
+			for i := range planned.Parts {
+				objects[i] = r.partObjects(i+1, 0, nil)
+			}
+			r.read()
+			r.runPlan(r.planObjects())
+			r.restart(func(bt *BuildTester) {
+				bt.Settings.NativePlatform, bt.Settings.ArmPlatform = "//settings:amd64", "//settings:arm64"
+			})
+			r.read()
+			parts := r.jobsOf(BuildRolePart)
+			if len(parts) != len(planned.Parts) {
+				t.Fatalf("the read after the plan sent %d parts, want the plan's %d", len(parts), len(planned.Parts))
+			}
+			for i, part := range parts {
+				_, command := BuildPlanCheckoutForTest(t, r.tester, r.jobName(part))
+				for name, value := range map[string]string{"MB_NATIVE_PLATFORM": planned.Platforms.Native, "MB_ARM_PLATFORM": planned.Platforms.Arm} {
+					if !strings.Contains(command, name+"="+shellQuote(value)+"\n") {
+						t.Fatalf("part %d's command does not set %s to %q, its plan's", i+1, name, value)
+					}
+				}
+				r.run(part, jobRun{objects: objects[i]})
+			}
+			return r.read()
+		}},
+		{name: "native_part_bep_on_another_platform", want: `part 1's Bazel test ran on platform "//bazel/remote:linux_arm64", and its plan read ""`,
+			run: func(t *testing.T, r *buildRig) BuildRead {
+				objects := r.partObjects(1, 0, nil)
+				const platform = `{"optionName":"platforms","optionValue":"//bazel/remote:linux_arm64"}`
+				objects[BuildBEPObject] = []byte(strings.Replace(string(objects[BuildBEPObject]), `{"optionName":"repo_env"`, platform+`,{"optionName":"repo_env"`, 1))
+				return r.partsRun(map[int]jobRun{1: {objects: objects}})
+			}},
+		{name: "arm_part_bep_on_the_default_platform", want: `part 3's Bazel test ran on platform "", and its plan read "//bazel/remote:linux_arm64"`,
+			run: func(t *testing.T, r *buildRig) BuildRead {
+				arm := r.armPart()
+				objects := r.partObjects(arm, 0, nil)
+				platform := fmt.Sprintf(`{"optionName":"platforms","optionValue":%q},`, DefaultBuildArmPlatform)
+				objects[BuildBEPObject] = []byte(strings.Replace(string(objects[BuildBEPObject]), platform, "", 1))
+				return r.partsRun(map[int]jobRun{arm: {objects: objects}})
+			}},
+		{name: "arm_part_bep_whose_last_platform_is_the_plans", passes: true, run: func(t *testing.T, r *buildRig) BuildRead {
+			arm := r.armPart()
+			objects := r.partObjects(arm, 0, nil)
+			platform := fmt.Sprintf(`{"optionName":"platforms","optionValue":%q}`, DefaultBuildArmPlatform)
+			earlier := `{"optionName":"platforms","optionValue":"//example:other"},`
+			objects[BuildBEPObject] = []byte(strings.Replace(string(objects[BuildBEPObject]), platform, earlier+platform, 1))
+			return r.partsRun(map[int]jobRun{arm: {objects: objects}})
+		}},
+		{name: "bep_without_a_command_line", want: "part 1's BEP has no canonical command line", run: func(t *testing.T, r *buildRig) BuildRead {
+			objects := r.partObjects(1, 0, nil)
+			var kept []string
+			for line := range strings.Lines(string(objects[BuildBEPObject])) {
+				if !strings.Contains(line, `"structuredCommandLine"`) {
+					kept = append(kept, line)
+				}
+			}
+			objects[BuildBEPObject] = []byte(strings.Join(kept, ""))
+			return r.partsRun(map[int]jobRun{1: {objects: objects}})
+		}},
+		{name: "bep_with_no_command_options_section", want: "part 1's BEP's canonical command line has 0 command options sections",
+			run: func(t *testing.T, r *buildRig) BuildRead {
+				objects := r.partObjects(1, 0, nil)
+				objects[BuildBEPObject] = []byte(strings.Replace(string(objects[BuildBEPObject]), `"sectionLabel":"command options"`, `"sectionLabel":"startup options"`, 1))
+				return r.partsRun(map[int]jobRun{1: {objects: objects}})
+			}},
+		{name: "bep_with_two_command_options_sections", want: "part 1's BEP's canonical command line has 2 command options sections",
+			run: func(t *testing.T, r *buildRig) BuildRead {
+				objects := r.partObjects(1, 0, nil)
+				const other = `{"sectionLabel":"command options","optionList":{"option":[{"optionName":"platforms","optionValue":"//example:other"}]}},`
+				objects[BuildBEPObject] = []byte(strings.Replace(string(objects[BuildBEPObject]), `"sections":[`, `"sections":[`+other, 1))
+				return r.partsRun(map[int]jobRun{1: {objects: objects}})
+			}},
+		{name: "native_part_bep_with_a_platform_outside_its_command_options", passes: true, run: func(t *testing.T, r *buildRig) BuildRead {
+			objects := r.partObjects(1, 0, nil)
+			const startup = `{"sectionLabel":"startup options","optionList":{"option":[{"optionName":"platforms","optionValue":"//bazel/remote:linux_arm64"}]}},`
+			objects[BuildBEPObject] = []byte(strings.Replace(string(objects[BuildBEPObject]), `"sections":[`, `"sections":[`+startup, 1))
+			return r.partsRun(map[int]jobRun{1: {objects: objects}})
 		}},
 		{name: "arm_part_wrong_plan_digest", want: "manifest gives another list digest", run: func(t *testing.T, r *buildRig) BuildRead {
 			arm := r.armPart()
@@ -175,7 +258,7 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 		{name: "object_over_limit", want: "the limit is", run: func(t *testing.T, r *buildRig) BuildRead {
 			r.tester.Settings.MaxObjectBytes = 64
 			r.read()
-			r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: r.planObjects()})
+			r.runPlan(r.planObjects())
 			return r.read()
 		}},
 		{name: "reads_the_manifest_generation_even_if_latest_differs", passes: true, run: func(t *testing.T, r *buildRig) BuildRead {
@@ -209,7 +292,7 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 			objects[BuildBEPObject] = []byte(strings.Replace(string(objects[BuildBEPObject]), bepCompletion(label, "k8", true), bepCompletion(label, "k8", false), 1))
 			return r.partsRun(map[int]jobRun{1: {objects: objects}})
 		}},
-		{name: "manifest_unexpected_name", want: "which no Job of a run stores", run: func(t *testing.T, r *buildRig) BuildRead {
+		{name: "manifest_unexpected_name", want: "the manifest names object extra.bin, which a part Job does not store", run: func(t *testing.T, r *buildRig) BuildRead {
 			objects := r.partObjects(1, 0, nil)
 			objects["extra.bin"] = []byte("bytes a test stored")
 			return r.partsRun(map[int]jobRun{1: {objects: objects}})
@@ -250,7 +333,7 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 			r.armPart()
 			r.tester.Settings.ArmJob = nil
 			r.read()
-			r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: r.planObjects()})
+			r.runPlan(r.planObjects())
 			return r.read()
 		}},
 		{name: "plan_drops_a_target_it_also_lists", want: "both lists and drops", run: func(t *testing.T, r *buildRig) BuildRead {
@@ -259,7 +342,7 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 			p.Dropped = append(p.Dropped, buildDropped{Label: p.Targets[0].Label, Reason: droppedManual})
 			objects := r.planObjects()
 			objects[BuildPlanObject] = mustJSON(p)
-			r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: objects})
+			r.runPlan(objects)
 			return r.read()
 		}},
 		{name: "plan_drops_a_target_for_no_known_reason", want: "for the reason", run: func(t *testing.T, r *buildRig) BuildRead {
@@ -268,7 +351,7 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 			p.Dropped = append(p.Dropped, buildDropped{Label: "//x:gone", Reason: "because"})
 			objects := r.planObjects()
 			objects[BuildPlanObject] = mustJSON(p)
-			r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: objects})
+			r.runPlan(objects)
 			return r.read()
 		}},
 		{name: "plan_and_parts_omit_a_target", want: "the plan omits targets in the inventory", run: func(t *testing.T, r *buildRig) BuildRead {
@@ -279,9 +362,20 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 			p.TargetsSHA256 = targetsSHA256([]string{p.Targets[0].Label})
 			p.Parts[1].Targets = nil
 			objects[BuildPlanObject] = mustJSON(p)
-			r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: objects, manifest: func(m *buildManifest) {
+			r.runPlanJob(jobRun{objects: objects, manifest: func(m *buildManifest) {
 				m.TargetsSHA256 = p.TargetsSHA256
 			}})
+			return r.read()
+		}},
+		{name: "plan_puts_an_arm_target_on_a_native_part", want: `of platform "arm64" in the inventory, to part 1 on amd64`, run: func(t *testing.T, r *buildRig) BuildRead {
+			r.armPart()
+			r.read()
+			objects := r.planObjects()
+			p := r.plan()
+			p.Parts[0].Targets = append(p.Parts[0].Targets, "//r:arm_only_test")
+			p.Parts = p.Parts[:len(p.Parts)-1]
+			objects[BuildPlanObject] = mustJSON(p)
+			r.runPlan(objects)
 			return r.read()
 		}},
 		{name: "delete_uid_mismatch", run: func(t *testing.T, r *buildRig) BuildRead {
@@ -392,29 +486,30 @@ func TestBuildServicePreflightsParts(t *testing.T) {
 				if err := json.Unmarshal(objects[BuildInventoryObject], &inventory); err != nil {
 					t.Fatal(err)
 				}
-				objects[BuildInventoryObject] = mustJSON(append(inventory, buildTarget{Label: incompatible, Test: true}))
+				objects[BuildInventoryObject] = mustJSON(append(inventory, buildTarget{Label: incompatible, Test: true, Platform: buildPlatformNone}))
 			}
 			var published buildManifest
-			r.run(planJob, jobRun{objects: objects, manifest: tc.manifest, manifestBytes: tc.manifestBytes,
+			r.runPlanJob(jobRun{objects: objects, manifest: tc.manifest, manifestBytes: tc.manifestBytes,
 				afterPublish: func(_ *buildRig, _ string, m buildManifest) { published = m }})
 
 			read, err := r.tester.Read(t.Context(), r.s, r.push, r.now)
 			parts := r.jobsOf(BuildRolePart)
 			if tc.reason == "" {
-				if err != nil || read.State != BuildPending || len(parts) != 2 || manager.attempts != 3 || len(manager.creates) != 3 {
-					t.Fatalf("read = %+v, err = %v, part intents = %v, create attempts = %d, manager creates = %v; want native and Arm Jobs after the plan",
+				if err != nil || read.State != BuildPending || len(parts) != 2 || manager.attempts != 4 || len(manager.creates) != 4 {
+					t.Fatalf("read = %+v, err = %v, part intents = %v, create attempts = %d, manager creates = %v; want native and Arm Jobs after the plan and inventory Jobs",
 						read, err, parts, manager.attempts, manager.creates)
 				}
 				for i, arch := range []string{"amd64", "arm64"} {
 					if intent := r.jobEvent(parts[i], BuildJobIntent); intent.Part != i+1 || intent.Arch != arch ||
-						r.jobName(parts[i]) != manager.creates[i+1] {
-						t.Fatalf("part %d: intent = %+v, manager create = %q; want created %s Job", i+1, intent, manager.creates[i+1], arch)
+						r.jobName(parts[i]) != manager.creates[i+2] {
+						t.Fatalf("part %d: intent = %+v, manager create = %q; want created %s Job", i+1, intent, manager.creates[i+2], arch)
 					}
 				}
 				return
 			}
-			if len(parts) != 0 || manager.attempts != 1 || !slices.Equal(manager.creates, []string{r.jobName(planJob)}) {
-				t.Fatalf("part intents = %v, create attempts = %d, manager creates = %v, err = %v; want only the plan Job before refusal",
+			inventoryJob := r.jobsOf(BuildRoleInventory)[0]
+			if len(parts) != 0 || manager.attempts != 2 || !slices.Equal(manager.creates, []string{r.jobName(planJob), r.jobName(inventoryJob)}) {
+				t.Fatalf("part intents = %v, create attempts = %d, manager creates = %v, err = %v; want only the plan and inventory Jobs before refusal",
 					parts, manager.attempts, manager.creates, err)
 			}
 			if err != nil {
@@ -439,7 +534,7 @@ func TestBuildServicePreflightsParts(t *testing.T) {
 			b, stagings := r.bot()
 			b.Modes[r.s.Repo] = ModeLand
 			r.stepBot(b)
-			if parts := r.jobsOf(BuildRolePart); len(parts) != 0 || manager.attempts != 1 {
+			if parts := r.jobsOf(BuildRolePart); len(parts) != 0 || manager.attempts != 2 {
 				t.Fatalf("recording the refusal made part intents %v or extra create attempts (%d total)", parts, manager.attempts)
 			}
 			if len(stagings.pushes) != 1 || stagings.pushes[0].N != r.push.N+1 || stagings.pushes[0].Reason != PushRunsAgain ||
@@ -464,9 +559,9 @@ func TestBuildServicePreflightsParts(t *testing.T) {
 					}
 					continue
 				}
-				if len(evidence.events) != 1 || evidence.events[0].Job != planJob || evidence.events[0].Digest != sha256Hex(mustJSON(published)) ||
-					!slices.Equal(evidence.events[0].Objects, published.Objects) {
-					t.Fatalf("%s evidence = %+v; want the digest and exact object references of the published plan", evidence.source, evidence.events)
+				if len(evidence.events) != 2 || evidence.events[0].Job != planJob || evidence.events[0].Digest != sha256Hex(mustJSON(published)) ||
+					!slices.Equal(evidence.events[0].Objects, published.Objects) || evidence.events[1].Job != inventoryJob {
+					t.Fatalf("%s evidence = %+v; want the digest and exact object references of the published plan, then the inventory's", evidence.source, evidence.events)
 				}
 			}
 			if tc.keepEvidence {
@@ -497,8 +592,8 @@ func TestBuildServiceKeepsInventoryWhenATestCannotRun(t *testing.T) {
 	if err := json.Unmarshal(objects[BuildInventoryObject], &inventory); err != nil {
 		t.Fatal(err)
 	}
-	objects[BuildInventoryObject] = mustJSON(append(inventory, buildTarget{Label: missing, Test: true}))
-	r.run(planJob, jobRun{objects: objects})
+	objects[BuildInventoryObject] = mustJSON(append(inventory, buildTarget{Label: missing, Test: true, Platform: buildPlatformNone}))
+	r.runPlan(objects)
 	b, stagings := r.bot()
 	r.stepBot(b)
 	if parts := r.jobsOf(BuildRolePart); len(parts) != 0 || len(stagings.ended) != 0 || len(stagings.left) != 0 ||
@@ -511,18 +606,22 @@ func TestBuildServiceKeepsInventoryWhenATestCannotRun(t *testing.T) {
 		t.Fatalf("results = %+v; want no result naming the unserved test", results)
 	}
 	evidence := r.jr.kinds(BuildEvidence)
-	if len(evidence) != 1 || evidence[0].Job != planJob || evidence[0].Digest == "" {
-		t.Fatalf("plan evidence = %+v; want the published planner evidence", evidence)
+	inventoryJob := r.jobsOf(BuildRoleInventory)[0]
+	if len(evidence) != 2 {
+		t.Fatalf("planning evidence = %+v; want the plan Job's and the inventory Job's", evidence)
 	}
-	for _, name := range []string{BuildPlanObject, BuildInventoryObject} {
-		index := slices.IndexFunc(evidence[0].Objects, func(ref BuildObjectRef) bool { return ref.Name == name })
-		if index < 0 || evidence[0].Objects[index].Generation <= 0 {
-			t.Fatalf("plan evidence lacks the recorded generation of %s: %+v", name, evidence[0])
+	for i, want := range []struct{ job, object string }{{planJob, BuildPlanObject}, {inventoryJob, BuildInventoryObject}} {
+		if evidence[i].Job != want.job || evidence[i].Digest == "" {
+			t.Fatalf("planning evidence %d = %+v; want the published evidence of %s", i, evidence[i], want.job)
 		}
-		ref := evidence[0].Objects[index]
-		data, found, err := r.bkt.Read(t.Context(), r.tester.Settings.object(evidence[0].Job, name), ref.Generation, ref.Size)
-		if err != nil || !found || sha256Hex(data) != ref.SHA256 || string(data) != string(objects[name]) {
-			t.Fatalf("the retained %s does not recover the original bytes: found=%t err=%v", name, found, err)
+		index := slices.IndexFunc(evidence[i].Objects, func(ref BuildObjectRef) bool { return ref.Name == want.object })
+		if index < 0 || evidence[i].Objects[index].Generation <= 0 {
+			t.Fatalf("the evidence of %s lacks the recorded generation of %s: %+v", want.job, want.object, evidence[i])
+		}
+		ref := evidence[i].Objects[index]
+		data, found, err := r.bkt.Read(t.Context(), r.tester.Settings.object(want.job, want.object), ref.Generation, ref.Size)
+		if err != nil || !found || sha256Hex(data) != ref.SHA256 || string(data) != string(objects[want.object]) {
+			t.Fatalf("the retained %s does not recover the original bytes: found=%t err=%v", want.object, found, err)
 		}
 	}
 }
@@ -604,8 +703,8 @@ func TestBuildServicePlanDistinguishesSuitesFromTests(t *testing.T) {
 			const label = "//extra:suite"
 			plan := r.plan()
 			plan.Dropped = append(plan.Dropped, buildDropped{Label: label, Reason: "test_suite"})
-			inventory := append(slices.Clone(plan.Targets), buildTarget{Label: "//m:manual_library"}, buildTarget{Label: label, Test: test})
-			r.completeServiceJob(r.jobsOf(BuildRolePlan)[0], map[string][]byte{
+			inventory := append(r.inventory(), buildTarget{Label: label, Test: test})
+			r.runPlan(map[string][]byte{
 				BuildPlanObject: mustJSON(plan), BuildInventoryObject: mustJSON(inventory),
 			})
 			read := r.read()

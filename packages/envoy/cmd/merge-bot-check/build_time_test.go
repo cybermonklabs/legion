@@ -194,6 +194,31 @@ func mainRunJob(prefix, name string, edit func(map[string]any)) func(map[string]
 	}
 }
 
+func withInventoryJobs(m map[string]any) {
+	add := func(launch map[string]any) {
+		jobs := []any{}
+		for _, j := range launch["jobs"].([]any) {
+			jobs = append(jobs, j)
+			if job := j.(map[string]any); job["role"] == "plan" {
+				name := strings.TrimSuffix(job["name"].(string), "-plan") + "-inventory"
+				jobs = append(jobs, map[string]any{"name": name, "manager_uid": "uid-" + name, "role": "inventory", "part": float64(0), "end": "complete"})
+			}
+		}
+		launch["jobs"] = jobs
+	}
+	for _, s := range buildStagings(m) {
+		for _, p := range s.(map[string]any)["pushes"].([]any) {
+			if launch, ok := p.(map[string]any)["build"].(map[string]any); ok {
+				add(launch)
+			}
+		}
+		runs, _ := s.(map[string]any)["main_runs"].([]any)
+		for _, run := range runs {
+			add(run.(map[string]any)["build"].(map[string]any))
+		}
+	}
+}
+
 func renamedBuildJob(from, to string) func(map[string]any) {
 	return func(m map[string]any) {
 		for _, s := range buildStagings(m) {
@@ -344,6 +369,17 @@ func TestBuildTimeFromFile(t *testing.T) {
 			"the audit log shows Dispatch's principal " + ownJobsDispatch + " creating plan Job mbb-a1000099-1-q99999-plan-x7k2p at 2026-12-12T10:00:10Z, and no launch in the journal sent it"},
 		{"generated-job-names", allEdits(renamedBuildJob("mbb-a1000003-1-q00031-plan", "mbb-a1000003-1-q00031-plan-x7k2p"), renamedBuildJob("mbb-a1000003-1-q00031-p1", "mbb-a1000003-1-q00031-p1-m4n8q")), 0,
 			"the 90th percentile of the week's 10 group runs is 10m0s, at most 10 minutes"},
+		{"inventory-job-beside-each-plan-job", allEdits(withMainRun(weekly, weeklyMain, "2026-12-10T06:12:00Z"), withInventoryJobs), 0,
+			"the 90th percentile of the week's 10 group runs is 10m0s, at most 10 minutes"},
+		{"job-of-an-unknown-role", allEdits(withInventoryJobs, func(m map[string]any) {
+			for _, job := range buildLaunchOf(buildStagingOf(m, weekly)["pushes"].([]any)[0])["jobs"].([]any) {
+				if job := job.(map[string]any); job["role"] == "inventory" {
+					job["role"] = "survey"
+				}
+			}
+		}), 3, "is not one of plan, inventory, part"},
+		{"part-job-named-as-an-inventory-job", allEdits(withInventoryJobs, renamedBuildJob("mbb-a1000003-1-q00031-p1", "mbb-a1000003-1-q00031-inventory-m4n8q")), 3,
+			`push 1 of staging a1000003-0000-4000-8000-000000000003 names Job "mbb-a1000003-1-q00031-inventory-m4n8q", which is not named as the build service names its Jobs`},
 		{"truncated-plan-create-with-job-labels", truncatedCreate("plan_jobs", "mbb-a1000003-1-q00031-plan", true), 0,
 			"the 90th percentile of the week's 10 group runs is 10m0s, at most 10 minutes"},
 		{"truncated-plan-create-without-launch", allEdits(withPlanJob("mbb-a1000099-1-q99999-plan", ownJobsDispatch, "2026-12-12T10:00:10Z"),
@@ -352,7 +388,7 @@ func TestBuildTimeFromFile(t *testing.T) {
 		{"truncated-create-without-job-labels", truncatedCreate("plan_jobs", "mbb-a1000003-1-q00031-plan", false), 3,
 			"the audit log's create at 2026-12-10T06:00:10Z by " + ownJobsDispatch + " is truncated (audit.k8s.io/truncated) and carries no build-jobs/job-name and build-jobs/job-uid labels, so it names no Job"},
 		{"plan-job-named-outside-the-scheme-in-both-sources", renamedBuildJob("mbb-a1000003-1-q00031-plan", "remote-a1000003-plan"), 3,
-			`push 1 of staging a1000003-0000-4000-8000-000000000003 names Job "remote-a1000003-plan", which is not named as the build service names its Jobs, mbb-<8 hex>-<push n>-<6 lowercase alphanumerics>-plan or -p<i>`},
+			`push 1 of staging a1000003-0000-4000-8000-000000000003 names Job "remote-a1000003-plan", which is not named as the build service names its Jobs, mbb-<8 hex>-<push n>-<6 lowercase alphanumerics>-plan, -inventory or -p<i>`},
 		{"part-job-named-outside-the-scheme", renamedBuildJob("mbb-a1000003-1-q00031-p1", "mbb-a1000003-1-q00031-part1"), 3,
 			`push 1 of staging a1000003-0000-4000-8000-000000000003 names Job "mbb-a1000003-1-q00031-part1", which is not named as the build service names its Jobs`},
 		{"audit-log-empty-while-the-journal-records-plan-jobs", func(m map[string]any) { m["plan_jobs"] = []any{} }, 3,

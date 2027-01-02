@@ -245,7 +245,7 @@ func TestOwnJobsFromFile(t *testing.T) {
 		{"principal-not-recorded", func(m map[string]any) { delete(m, "principal") }, 3,
 			"the record does not name the namespace, Dispatch's principal, the foreign Job, the Job to delete and the Job to cancel"},
 		{"own-job-outside-the-name-scheme", renamedOwnJob(ownJobsDelete, "probe-own-k3j9x3"), 3,
-			"Dispatch's Job probe-own-k3j9x3 is not named as the build service names its Jobs, mbb-<8 hex>-<push n>-<6 lowercase alphanumerics>-plan or -p<i>"},
+			"Dispatch's Job probe-own-k3j9x3 is not named as the build service names its Jobs, mbb-<8 hex>-<push n>-<6 lowercase alphanumerics>-plan, -inventory or -p<i>"},
 		{"audit-log-unread", func(m map[string]any) {
 			delete(m, "entries")
 			m["read_error"] = "gcloud logging read in project build-project: gcloud exited 1: PERMISSION_DENIED"

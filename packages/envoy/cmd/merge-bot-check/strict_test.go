@@ -237,6 +237,33 @@ func TestReadDispatchStagingsReadsEveryEndOfABuildJob(t *testing.T) {
 	}
 }
 
+// TestReadDispatchStagingsReadsEveryRoleOfABuildJob: the mirror reads each role that Dispatch's
+// staging view gives a build Job, the inventory Job's too, and a gap at the role for any other.
+func TestReadDispatchStagingsReadsEveryRoleOfABuildJob(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(filepath.Join("testdata", "strict", "dispatch-stagings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const role = `"role": "plan"`
+	if !strings.Contains(string(raw), role) {
+		t.Fatalf("the fixture holds no %s, so this test changes nothing", role)
+	}
+	for _, tc := range []struct {
+		role string
+		gap  bool
+	}{{"plan", false}, {"inventory", false}, {"part", false}, {"survey", true}} {
+		t.Run(tc.role, func(t *testing.T) {
+			t.Parallel()
+			_, g := readDispatchStagings("the staging route", []byte(strings.Replace(string(raw), role, `"role": "`+tc.role+`"`, 1)))
+			atRole := slices.ContainsFunc(g.paths(), func(path string) bool { return strings.HasSuffix(path, "].role") })
+			if atRole != tc.gap || !tc.gap && len(g) > 0 {
+				t.Fatalf("the role %q reads with the gaps %v; want a gap at the role: %t", tc.role, g, tc.gap)
+			}
+		})
+	}
+}
+
 func TestBuildExitReadsTheFirstFieldOfGroupExit(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

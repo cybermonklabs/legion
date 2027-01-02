@@ -130,7 +130,7 @@ type timeJob struct {
 	Name       string  `json:"name"`
 	Run        string  `json:"run,omitempty"`
 	ManagerUID *string `json:"manager_uid,omitempty"`
-	Role       string  `json:"role" enum:"plan|part"`
+	Role       string  `json:"role" enum:"plan|inventory|part"`
 	Part       int     `json:"part"`
 	End        string  `json:"end" enum:"running|complete|lost"`
 }
@@ -142,7 +142,8 @@ func (job timeJob) namedByTheService(where string, out *result) bool {
 	if job.Name == "" && job.ManagerUID != nil && *job.ManagerUID == "" && job.Run != "" {
 		return false
 	}
-	if !buildJobName.MatchString(job.Name) || (job.Role == "plan") != planJobName.MatchString(job.Name) {
+	if !buildJobName.MatchString(job.Name) || (job.Role == "plan") != planJobName.MatchString(job.Name) ||
+		(job.Role == "inventory") != inventoryJobName.MatchString(job.Name) {
 		out.unread("%s names Job %q, which is not named as the build service names its Jobs, %s", where, job.Name, buildJobScheme)
 		return false
 	}

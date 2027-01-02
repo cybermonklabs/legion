@@ -106,29 +106,30 @@ cquery)
 	for arg; do
 		case $arg in --query_file=*) file=${arg#*=} ;; --starlark:expr=*) expr=${arg#*=} ;; --platforms=*) platform=${arg#*=} ;; esac
 	done
-	case $expr in
-	'"" if "IncompatiblePlatformProvider" in providers(target) else str(target.label)') form=label ;;
-	'("incompatible" if "IncompatiblePlatformProvider" in providers(target) else "compatible") + " " + str(target)') form=verdict ;;
-	*) echo "fake bazel: no answer for --starlark:expr=$expr" >&2; exit 2 ;;
-	esac
-	arch=amd64
-	[[ $platform != *linux_arm64 ]] || arch=arm64
+	if grep -q '"//m:manual_library"' "$file"; then
+		echo "ERROR: /src/m/BUILD.bazel:1:1: Analysis of target '//m:manual_library' failed" >&2
+		exit 1
+	fi
+	if [[ $expr != '("incompatible" if "IncompatiblePlatformProvider" in providers(target) else "compatible") + " " + str(target)' ]]; then
+		echo "fake bazel: no answer for --starlark:expr=$expr" >&2
+		exit 2
+	fi
+	arch=${FAKE_HOST_ARCH:-amd64}
+	if [[ -n $platform ]]; then
+		arch=amd64
+		[[ $platform != *linux_arm64 ]] || arch=arm64
+	fi
 	grep -o '"//[^"]*"' "$file" | tr -d '"' | while read -r label; do
 		incompatible=0
 		[[ $label == //i:incompat_lib || $label == //i:incompat_test ]] && incompatible=1
-		[[ $label == //r:arm_only_test && ($platform != *linux_arm64 || $FAKE_PLAN_CASE == arm_unavailable) ]] && incompatible=1
-		actual=$label repr="<target $label>" beside=""
+		[[ $label == //r:arm_only_test && ($arch != arm64 || $FAKE_PLAN_CASE == arm_unavailable) ]] && incompatible=1
+		repr="<target $label>" beside=""
 		if [[ $label == //t:tool ]]; then
-			actual="+_repo_rules+tool_linux_$arch//:tool" repr="<alias target $label of @@+_repo_rules+tool_linux_$arch//:tool>"
+			repr="<alias target $label of @@+_repo_rules+tool_linux_$arch//:tool>"
 		fi
 		[[ $label != //c:control_test ]] || beside=//c:faults/control.patch
-		if [[ $form == label ]]; then
-			if ((incompatible)); then echo; else echo "@@$actual"; fi
-			[[ -z $beside ]] || echo "@@$beside"
-		else
-			if ((incompatible)); then echo "incompatible $repr"; else echo "compatible $repr"; fi
-			[[ -z $beside ]] || echo "compatible <input file target $beside>"
-		fi
+		if ((incompatible)); then echo "incompatible $repr"; else echo "compatible $repr"; fi
+		[[ -z $beside ]] || echo "compatible <input file target $beside>"
 	done
 	;;
 *) echo "fake bazel: $*" >&2; exit 2 ;;
@@ -154,17 +155,20 @@ query)
 cquery) echo 'compatible <target //:sample_test>' ;;
 info) exit 1 ;;
 test)
-	bep='' commit='' base=''
+	bep='' commit='' base='' platforms=()
 	for arg; do
 		case $arg in
 			--build_event_json_file=*) bep=${arg#*=} ;;
 			--build_metadata=COMMIT_SHA=*) commit=${arg#--build_metadata=COMMIT_SHA=} ;;
 			--build_metadata=BASE_SHA=*) base=${arg#--build_metadata=BASE_SHA=} ;;
+			--platforms=*) platforms+=("${arg#--platforms=}") ;;
 		esac
 	done
 	[[ ${*: -1} == //:sample_test ]]
-	jq -cn --arg commit "$commit" --arg base "$base" '
+	options=$(jq -nc '$ARGS.positional | map({optionName: "platforms", optionValue: .})' --args "${platforms[@]}")
+	jq -cn --arg commit "$commit" --arg base "$base" --argjson options "$options" '
 		{"id":{"buildMetadata":{}},"buildMetadata":{"metadata":{"COMMIT_SHA":$commit,"BASE_SHA":$base}}},
+		{"id":{"structuredCommandLine":{"commandLineLabel":"canonical"}},"structuredCommandLine":{"commandLineLabel":"canonical","sections":[{"sectionLabel":"command options","optionList":{"option":$options}}]}},
 		{"id":{"targetCompleted":{"label":"//:sample_test","configuration":{"id":"cfg"}}},"completed":{"success":true}},
 		{"id":{"testSummary":{"label":"//:sample_test","configuration":{"id":"cfg"}}},"testSummary":{"overallStatus":"PASSED"}},
 		{"id":{"buildFinished":{}},"finished":{"exitCode":{"code":0}},"lastMessage":true}
@@ -238,6 +242,8 @@ func TestBuildServiceGivesVerdictWithoutBaseHook(t *testing.T) {
 		t.Fatalf("submitted %d plan Jobs, want one", len(plans))
 	}
 	r.run(plans[0], run(plans[0]))
+	inventory := r.jobsOf(BuildRoleInventory)[0]
+	r.run(inventory, run(inventory))
 	read := r.read()
 	parts := r.jobsOf(BuildRolePart)
 	if read.State != BuildPending || len(parts) != 1 {
@@ -362,57 +368,63 @@ func TestBuildPlanSelectsTheTargetsFullSuiteRuns(t *testing.T) {
 	}
 }
 
-// The plan Job asks Bazel which targets a native part runs on Bazel's default platform, the one
-// main's full suite tests on, and which of the rest run on DefaultBuildArmPlatform. Like Bazel,
-// the fake refuses a --platforms label that provides no PlatformInfo: Bazel refused rules_go's
-// go/platform config settings, the old defaults, on the repository.
+// The plan and inventory Jobs ask Bazel which targets a native part runs on Bazel's default
+// platform, the one main's full suite tests on, and which of the rest run on
+// DefaultBuildArmPlatform. Like Bazel, the fake refuses a --platforms label that provides no
+// PlatformInfo: Bazel refused rules_go's go/platform config settings, the old defaults, on the
+// repository.
 func TestBuildPlanQueriesPlatformsThatBazelAccepts(t *testing.T) {
 	t.Parallel()
-	var platforms []string
-	for _, call := range planCommandCalls(t) {
-		_, command, args := splitBazelCall(call)
-		if command != "cquery" {
-			continue
-		}
-		platform := ""
-		for _, arg := range args {
-			if value, ok := strings.CutPrefix(arg, "--platforms="); ok {
-				platform = value
+	for role, calls := range planningCommandCalls(t) {
+		var platforms []string
+		for _, call := range calls {
+			_, command, args := splitBazelCall(call)
+			if command != "cquery" {
+				continue
 			}
+			platform := ""
+			for _, arg := range args {
+				if value, ok := strings.CutPrefix(arg, "--platforms="); ok {
+					platform = value
+				}
+			}
+			platforms = append(platforms, platform)
 		}
-		platforms = append(platforms, platform)
-	}
-	if want := []string{"", DefaultBuildArmPlatform}; !slices.Equal(platforms, want) {
-		t.Fatalf("the plan's cquery platforms = %q, want Bazel's default and then %q", platforms, DefaultBuildArmPlatform)
+		if want := []string{"", DefaultBuildArmPlatform}; !slices.Equal(platforms, want) {
+			t.Errorf("the %s Job's cquery platforms = %q, want Bazel's default and then %q", role, platforms, DefaultBuildArmPlatform)
+		}
 	}
 }
 
-// Each Bazel command of the plan Job starts Bazel's server with the heap that main's CI gives the
-// full CI graph. On the repository, the plan's cquery ran out of memory (exit 33) with the 1 GiB
-// heap of the workspace's .bazelrc, and the fake's cquery does the same.
+// Each Bazel command of the plan and inventory Jobs starts Bazel's server with the 4 GiB heap that
+// main's hosted CI setup gives the full CI graph. On the repository, the plan's and the
+// inventory's cqueries ran out of memory (exit 33) with the 1 GiB heap of the workspace's
+// .bazelrc, and the fake's cquery does the same.
 func TestBuildPlanGivesBazelTheHeapOfMainsCI(t *testing.T) {
 	t.Parallel()
-	calls := planCommandCalls(t)
-	if len(calls) == 0 {
-		t.Fatal("control: the plan command ran no Bazel command")
-	}
-	for _, call := range calls {
-		if startup, command, _ := splitBazelCall(call); !slices.Equal(startup, []string{"--host_jvm_args=-Xmx4g"}) {
-			t.Errorf("the plan's bazel %s has the startup options %q, want only --host_jvm_args=-Xmx4g", command, startup)
+	for role, calls := range planningCommandCalls(t) {
+		if len(calls) == 0 {
+			t.Errorf("control: the %s command ran no Bazel command", role)
+		}
+		for _, call := range calls {
+			if startup, command, _ := splitBazelCall(call); !slices.Equal(startup, []string{"--host_jvm_args=-Xmx4g"}) {
+				t.Errorf("the %s Job's bazel %s has the startup options %q, want only --host_jvm_args=-Xmx4g", role, command, startup)
+			}
 		}
 	}
 }
 
-// An alias runs on a part by its own label, and a part runs only targets that the plan's queries
-// gave. On the repository, Bazel's cquery gave each alias's target.label as the label of the
-// target it names, such as +_repo_rules+docker_compose_2_40_3_linux_amd64//file:file, which a
-// part's target pattern cannot name, so the part's bazel test failed in analysis. It also printed
-// the patch file labels of go_control_run_test targets beside them. The plan dropped the 110
-// aliases as incompatible and gave their external labels and the patch files to the parts
-// (run 20270101T014052Z-91da83b52291-8659). The fake's alias fixture does the same.
+// An alias runs on a part by its own label, a part runs only targets that the plan's queries gave,
+// and the inventory gives an alias the platform of the target it names. On the repository, Bazel's
+// cquery gave each alias's target.label as the label of the target it names, such as
+// +_repo_rules+docker_compose_2_40_3_linux_amd64//file:file, which a part's target pattern cannot
+// name, so the part's bazel test failed in analysis. It also printed the patch file labels of
+// go_control_run_test targets beside them. The plan dropped the 110 aliases as incompatible and
+// gave their external labels and the patch files to the parts (run
+// 20270101T014052Z-91da83b52291-8659). The fake's alias fixture does the same.
 func TestBuildPlanRunsEachTargetByTheLabelItsQueryGave(t *testing.T) {
 	t.Parallel()
-	_, p := planCommandRun(t, "alias")
+	_, p, inventory := planningCommandRun(t, "alias")
 	listed := map[string]bool{}
 	for _, target := range p.Targets {
 		listed[target.Label] = true
@@ -426,9 +438,13 @@ func TestBuildPlanRunsEachTargetByTheLabelItsQueryGave(t *testing.T) {
 			placed[label] = part.Arch
 		}
 	}
+	platforms := map[string]string{}
+	for _, target := range inventory {
+		platforms[target.Label] = target.Platform
+	}
 	for _, label := range []string{"//t:tool", "//c:control_test", "//a:a_test"} {
-		if placed[label] != BuildArchNative {
-			t.Errorf("%s is on a part of arch %q, want a native part", label, placed[label])
+		if placed[label] != BuildArchNative || platforms[label] != BuildArchNative {
+			t.Errorf("%s is on a part of arch %q and on platform %q in the inventory, want a native part and amd64", label, placed[label], platforms[label])
 		}
 	}
 	for _, dropped := range p.Dropped {
@@ -438,17 +454,147 @@ func TestBuildPlanRunsEachTargetByTheLabelItsQueryGave(t *testing.T) {
 	}
 }
 
-// planCommandCalls runs the plan command of the arm fixture with fakeBazel and gives each Bazel
-// call it logged.
-func planCommandCalls(t *testing.T) []string {
+// The plan records the platforms it read its targets' compatibility on, which its parts test on
+// whatever the settings give when Dispatch sends them.
+func TestBuildPlanRecordsThePlatformsItRead(t *testing.T) {
+	t.Parallel()
+	settings := BuildSettings{Bucket: "bucket", Prefix: "out/legion/", NativePlatform: "//bazel/remote:linux_x86_64"}.WithDefaults()
+	_, p, _ := planningCommandRunWith(t, "arm", settings)
+	if want := (BuildPlatforms{Native: "//bazel/remote:linux_x86_64", Arm: DefaultBuildArmPlatform}); p.Platforms != want {
+		t.Fatalf("the plan records the platforms %+v, want the ones it read, %+v", p.Platforms, want)
+	}
+}
+
+// The Arm part tests the share of the stored plan that Dispatch gives it, and selects no targets
+// again: without native_platform the plan reads the native parts' targets on Bazel's default
+// platform, that of its amd64 host, and on the Arm part's arm64 host that default is arm64, so a
+// selection there gives the native parts other targets. The part reads the kinds of its share's
+// targets and names the plan's list digest. Like Bazel, the fake's cquery answers for the host's
+// platform where it gets no --platforms.
+func TestBuildArmPartTestsTheShareItsPlanGave(t *testing.T) {
+	t.Parallel()
+	_, p, _ := planningCommandRun(t, "arm")
+	if len(p.Parts) != 3 || p.Parts[2].Arch != BuildArchArm || len(p.Parts[2].Targets) == 0 {
+		t.Fatalf("control: the plan's parts %+v have no Arm part with targets", p.Parts)
+	}
+	arm := p.Parts[2]
+	bin, checkout, commit := fakeBazelCheckout(t)
+	temp, log := t.TempDir(), filepath.Join(t.TempDir(), "bazel.log")
+	settings := BuildSettings{Bucket: "bucket", Prefix: "out/legion/"}.WithDefaults()
+	command := settings.command(buildJobRequest{
+		Name: "mbb-1-p3", Role: BuildRolePart, Arch: BuildArchArm, Part: arm.Part, Parts: len(p.Parts) - 1, Commit: commit,
+		Base: strings.Repeat("b", 40), Platforms: p.Platforms, Labels: arm.Targets, TargetsSHA256: p.TargetsSHA256,
+	})
+	selection, _, found := strings.Cut(command, buildFailedTargetsScript)
+	if !found {
+		t.Fatal("the part's command holds no failed-targets script after its selection")
+	}
+	cmd := exec.CommandContext(t.Context(), "bash", "-c", selection+`
+printf 'digest %s\n' "$(cat "$out/targets.sha256")"
+sed 's/^/split /' "$out/split"
+sed 's/^/kind /' "$out/label-kinds"
+`)
+	cmd.Dir = checkout
+	cmd.Env = append(partcommandtest.GitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+temp,
+		"FAKE_PLAN_CASE=arm", "FAKE_HOST_ARCH=arm64", "FAKE_LOG="+log)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("the Arm part's selection: %v\n%s", err, out)
+	}
+	var digest string
+	var share []string
+	kinds := map[string]string{}
+	for line := range strings.Lines(string(out)) {
+		fields := strings.Fields(line)
+		switch {
+		case len(fields) == 2 && fields[0] == "digest":
+			digest = fields[1]
+		case len(fields) == 3 && fields[0] == "split":
+			if fields[1] != fmt.Sprint(arm.Part) {
+				t.Errorf("the Arm part's split gives %s to part %s; it tests only its own share, part %d", fields[2], fields[1], arm.Part)
+			}
+			share = append(share, fields[2])
+		case len(fields) >= 3 && fields[0] == "kind":
+			kinds[fields[len(fields)-1]] = fields[1]
+		}
+	}
+	if want := slices.Sorted(slices.Values(arm.Targets)); !slices.Equal(slices.Sorted(slices.Values(share)), want) {
+		t.Errorf("the Arm part tests %q, want the share its plan gave, %q", share, want)
+	}
+	if digest != p.TargetsSHA256 {
+		t.Errorf("the Arm part names the list digest %q, want its plan's %q", digest, p.TargetsSHA256)
+	}
+	for _, label := range arm.Targets {
+		if kinds[label] == "" {
+			t.Errorf("the Arm part read no kind of %s, which it tests", label)
+		}
+	}
+	calls, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range strings.FieldsFunc(string(calls), func(r rune) bool { return r == '\n' }) {
+		if _, command, _ := splitBazelCall(call); command == "cquery" || strings.Contains(call, "linux_x86_64") {
+			t.Errorf("the Arm part runs bazel %s; it selects no targets again", call)
+		}
+	}
+}
+
+func planningCommandCalls(t *testing.T) map[string][]string {
 	t.Helper()
-	calls, _ := planCommandRun(t, "arm")
+	calls, _, _ := planningCommandRun(t, "arm")
 	return calls
 }
 
-// planCommandRun runs the plan command of fixture with fakeBazel and gives each Bazel call it
-// logged and the plan it stored.
-func planCommandRun(t *testing.T, fixture string) ([]string, buildPlan) {
+func planningCommandRun(t *testing.T, fixture string) (map[string][]string, buildPlan, []buildTarget) {
+	t.Helper()
+	return planningCommandRunWith(t, fixture, BuildSettings{Bucket: "bucket", Prefix: "out/legion/"}.WithDefaults())
+}
+
+func planningCommandRunWith(t *testing.T, fixture string, settings BuildSettings) (map[string][]string, buildPlan, []buildTarget) {
+	t.Helper()
+	bin, checkout, commit := fakeBazelCheckout(t)
+	calls := map[string][]string{}
+	var p buildPlan
+	var inventory []buildTarget
+	for _, role := range []string{BuildRolePlan, BuildRoleInventory} {
+		runDir := t.TempDir()
+		uploads, temp, log := filepath.Join(runDir, "uploads"), filepath.Join(runDir, "tmp"), filepath.Join(runDir, "bazel.log")
+		for _, d := range []string{uploads, temp} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd := exec.CommandContext(t.Context(), "bash", "-c", settings.command(buildJobRequest{
+			Name: "mbb-1-" + role, Role: role, Arch: BuildArchNative, Parts: 2, Commit: commit, Base: strings.Repeat("b", 40),
+			Platforms: settings.platforms(),
+		}))
+		cmd.Dir = checkout
+		cmd.Env = append(partcommandtest.GitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+temp, "FAKE_UPLOADS="+uploads,
+			"FAKE_PLAN_CASE="+fixture, "FAKE_LOG="+log)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("the %s command: %v\n%s", role, err, out)
+		}
+		data, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		calls[role] = strings.FieldsFunc(string(data), func(r rune) bool { return r == '\n' })
+		object, into := BuildPlanObject, any(&p)
+		if role == BuildRoleInventory {
+			object, into = BuildInventoryObject, any(&inventory)
+		}
+		if data, err = os.ReadFile(filepath.Join(uploads, object)); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, into); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return calls, p, inventory
+}
+
+func fakeBazelCheckout(t *testing.T) (bin, checkout, commit string) {
 	t.Helper()
 	for _, tool := range []string{"bash", "git", "jq", "awk", "python3", "sha256sum", "stat"} {
 		if _, err := exec.LookPath(tool); err != nil {
@@ -456,8 +602,8 @@ func planCommandRun(t *testing.T, fixture string) ([]string, buildPlan) {
 		}
 	}
 	dir := t.TempDir()
-	bin, checkout, uploads, temp := filepath.Join(dir, "bin"), filepath.Join(dir, "src"), filepath.Join(dir, "uploads"), filepath.Join(dir, "tmp")
-	for _, d := range []string{bin, checkout, uploads, temp} {
+	bin, checkout = filepath.Join(dir, "bin"), filepath.Join(dir, "src")
+	for _, d := range []string{bin, checkout} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -472,35 +618,9 @@ func planCommandRun(t *testing.T, fixture string) ([]string, buildPlan) {
 	partcommandtest.Run(t, checkout, "git", "init", "-q")
 	partcommandtest.Run(t, checkout, "git", "add", ".")
 	partcommandtest.Run(t, checkout, "git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "original tree")
-	commit := partcommandtest.Run(t, checkout, "git", "rev-parse", "HEAD")
-	log := filepath.Join(dir, "bazel.log")
-	settings := BuildSettings{Bucket: "bucket", Prefix: "out/legion/"}.WithDefaults()
-	cmd := exec.CommandContext(t.Context(), "bash", "-c", settings.command(buildJobRequest{
-		Name: "mbb-1-plan", Role: BuildRolePlan, Arch: BuildArchNative, Parts: 2, Commit: commit, Base: strings.Repeat("b", 40),
-	}))
-	cmd.Dir = checkout
-	cmd.Env = append(partcommandtest.GitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+temp, "FAKE_UPLOADS="+uploads,
-		"FAKE_PLAN_CASE="+fixture, "FAKE_LOG="+log)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("the plan command: %v\n%s", err, out)
-	}
-	calls, err := os.ReadFile(log)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(filepath.Join(uploads, BuildPlanObject))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var p buildPlan
-	if err := json.Unmarshal(data, &p); err != nil {
-		t.Fatal(err)
-	}
-	return strings.FieldsFunc(string(calls), func(r rune) bool { return r == '\n' }), p
+	return bin, checkout, partcommandtest.Run(t, checkout, "git", "rev-parse", "HEAD")
 }
 
-// splitBazelCall splits the arguments of one Bazel call into its startup options, its command and
-// the command's arguments.
 func splitBazelCall(call string) (startup []string, command string, args []string) {
 	fields := strings.Fields(call)
 	for len(fields) > 0 && strings.HasPrefix(fields[0], "--") {
@@ -520,8 +640,8 @@ func planCommandOnCheckout(t *testing.T, tc planCommandCase) {
 		}
 	}
 	dir := t.TempDir()
-	bin, checkout, uploads, temp := filepath.Join(dir, "bin"), filepath.Join(dir, "src"), filepath.Join(dir, "uploads"), filepath.Join(dir, "tmp")
-	for _, d := range []string{bin, checkout, uploads, temp} {
+	bin, checkout := filepath.Join(dir, "bin"), filepath.Join(dir, "src")
+	for _, d := range []string{bin, checkout} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -544,53 +664,95 @@ func planCommandOnCheckout(t *testing.T, tc planCommandCase) {
 	const nativeParts = 2
 	base := strings.Repeat("b", 40)
 	settings := BuildSettings{Bucket: "bucket", Prefix: "out/legion/", BazelOptions: []string{"--config=fast"}}.WithDefaults()
-	cmd := exec.CommandContext(t.Context(), "bash", "-c", settings.command(buildJobRequest{
-		Name: "mbb-1-plan", Role: BuildRolePlan, Arch: "amd64", Parts: nativeParts, Commit: commit, Base: base,
-	}))
-	cmd.Dir = checkout
-	cmd.Env = append(partcommandtest.GitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+temp, "FAKE_UPLOADS="+uploads,
-		"FAKE_PLAN_CASE="+tc.fixture)
-	output, err := cmd.CombinedOutput()
-	if tc.dirty {
-		if err == nil || !strings.Contains(string(output), "the checkout does not match the tree of "+commit) {
-			t.Fatalf("plan accepted a different tree at %s: %v\n%s", commit, err, output)
+	type commandRun struct {
+		uploads, temp, log string
+		output             []byte
+		err                error
+	}
+	run := func(role string) commandRun {
+		t.Helper()
+		runDir := t.TempDir()
+		r := commandRun{uploads: filepath.Join(runDir, "uploads"), temp: filepath.Join(runDir, "tmp"), log: filepath.Join(runDir, "bazel.log")}
+		for _, d := range []string{r.uploads, r.temp} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if files, err := os.ReadDir(uploads); err != nil || len(files) != 0 {
-			t.Fatalf("published evidence from a dirty tree: %v, %v", files, err)
+		cmd := exec.CommandContext(t.Context(), "bash", "-c", settings.command(buildJobRequest{
+			Name: "mbb-1-" + role, Role: role, Arch: "amd64", Parts: nativeParts, Commit: commit, Base: base, Platforms: settings.platforms(),
+		}))
+		cmd.Dir = checkout
+		cmd.Env = append(partcommandtest.GitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+r.temp, "FAKE_UPLOADS="+r.uploads,
+			"FAKE_PLAN_CASE="+tc.fixture, "FAKE_LOG="+r.log)
+		r.output, r.err = cmd.CombinedOutput()
+		return r
+	}
+	roles := []string{BuildRolePlan, BuildRoleInventory}
+	if tc.dirty {
+		for _, role := range roles {
+			r := run(role)
+			if r.err == nil || !strings.Contains(string(r.output), "the checkout does not match the tree of "+commit) {
+				t.Fatalf("the %s Job accepted a different tree at %s: %v\n%s", role, commit, r.err, r.output)
+			}
+			if files, err := os.ReadDir(r.uploads); err != nil || len(files) != 0 {
+				t.Fatalf("the %s Job published evidence from a dirty tree: %v, %v", role, files, err)
+			}
 		}
 		return
 	}
-	if err != nil {
-		t.Fatalf("the plan command: %v\n%s", err, output)
+	readUpload := func(r commandRun, name string) []byte {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(r.uploads, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
 	}
-	data, err := os.ReadFile(filepath.Join(uploads, BuildPlanObject))
-	if err != nil {
-		t.Fatal(err)
+	planRun, inventoryRun := run(BuildRolePlan), run(BuildRoleInventory)
+	for _, r := range []commandRun{planRun, inventoryRun} {
+		if r.err != nil {
+			t.Fatalf("the command: %v\n%s", r.err, r.output)
+		}
 	}
+	data := readUpload(planRun, BuildPlanObject)
 	var p buildPlan
 	if err := json.Unmarshal(data, &p); err != nil {
 		t.Fatal(err)
 	}
+	objects := readUpload(inventoryRun, BuildInventoryObject)
 	var inventory []buildTarget
-	objects, err := os.ReadFile(filepath.Join(uploads, BuildInventoryObject))
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := json.Unmarshal(objects, &inventory); err != nil {
 		t.Fatal(err)
 	}
-	manifest, err := os.ReadFile(filepath.Join(uploads, BuildManifestObject))
+	inventoryLabels := make([]string, len(inventory))
+	for i, target := range inventory {
+		inventoryLabels[i] = target.Label
+	}
+	for _, c := range []struct {
+		run     commandRun
+		targets string
+		objects []buildManifestObject
+	}{
+		{planRun, p.TargetsSHA256, []buildManifestObject{{Name: BuildPlanObject, Size: int64(len(data)), Generation: 7, SHA256: sha256Hex(data)}}},
+		{inventoryRun, targetsSHA256(inventoryLabels), []buildManifestObject{{Name: BuildInventoryObject, Size: int64(len(objects)), Generation: 7, SHA256: sha256Hex(objects)}}},
+	} {
+		manifest := readUpload(c.run, BuildManifestObject)
+		var m buildManifest
+		if err := json.Unmarshal(manifest, &m); err != nil || m.Commit != commit ||
+			m.TargetsSHA256 != c.targets || !slices.Equal(m.Objects, c.objects) {
+			t.Fatalf("manifest %s (%v), want objects %+v and list digest %s", manifest, err, c.objects, c.targets)
+		}
+	}
+	planLog, err := os.ReadFile(planRun.log)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var m buildManifest
-	expected := []buildManifestObject{
-		{Name: "all-targets.json", Size: int64(len(objects)), Generation: 7, SHA256: sha256Hex(objects)},
-		{Name: "plan.json", Size: int64(len(data)), Generation: 7, SHA256: sha256Hex(data)},
+	inventoryLog, err := os.ReadFile(inventoryRun.log)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := json.Unmarshal(manifest, &m); err != nil || m.Commit != commit ||
-		m.TargetsSHA256 != p.TargetsSHA256 || !slices.Equal(m.Objects, expected) {
-		t.Fatalf("manifest %s (%v)", manifest, err)
+	if !strings.Contains(string(planLog), "selected.query") || strings.Contains(string(inventoryLog), "selected.query") {
+		t.Fatalf("the plan's Bazel commands:\n%s\nthe inventory's:\n%s\nwant the plan's selection in the plan Job alone", planLog, inventoryLog)
 	}
 
 	wantTargets := []buildTarget{
@@ -615,13 +777,21 @@ func planCommandOnCheckout(t *testing.T, tc planCommandCase) {
 			{Part: 2, Arch: "amd64", Targets: []string{"//a:lib", "//d:tools_test", "//s:suite_member"}},
 		}
 	}
-	wantInventory := append([]buildTarget{
-		{Label: "//i:incompat_lib"},
-		{Label: "//m:manual_library"},
-		{Label: "//m:inner_test", Test: true, Owners: []string{"//a:a_test"}},
-		{Label: "//m:tools_inner_test", Test: true, Owners: []string{"//d:tools_test"}},
-		{Label: "//m:db_inner_test", Test: true, Owners: []string{"//s:db_test"}},
-	}, wantTargets...)
+	var wantInventory []buildTarget
+	for _, target := range wantTargets {
+		target.Platform = "amd64"
+		if target.Label == "//r:arm_only_test" {
+			target.Platform = "arm64"
+		}
+		wantInventory = append(wantInventory, target)
+	}
+	wantInventory = append(wantInventory,
+		buildTarget{Label: "//i:incompat_lib", Platform: "none"},
+		buildTarget{Label: "//m:manual_library"},
+		buildTarget{Label: "//m:inner_test", Test: true, Owners: []string{"//a:a_test"}},
+		buildTarget{Label: "//m:tools_inner_test", Test: true, Owners: []string{"//d:tools_test"}},
+		buildTarget{Label: "//m:db_inner_test", Test: true, Owners: []string{"//s:db_test"}},
+	)
 	wantDropped := map[string]string{
 		"//i:incompat_lib": "incompatible", "//m:manual_library": "manual", "//m:inner_test": "manual",
 		"//m:tools_inner_test": "manual", "//m:db_inner_test": "manual",
@@ -631,18 +801,23 @@ func planCommandOnCheckout(t *testing.T, tc planCommandCase) {
 		wantDropped["//s:public"] = "test_suite"
 	}
 	if d := tc.wantDroppedTest; d.Label != "" {
-		wantInventory = append(wantInventory, buildTarget{Label: d.Label, Test: true})
+		platform := "none"
+		if d.Reason == droppedManual {
+			platform = ""
+		}
+		wantInventory = append(wantInventory, buildTarget{Label: d.Label, Test: true, Platform: platform})
 		wantDropped[d.Label] = d.Reason
 	}
 	sameTarget := func(a, b buildTarget) bool {
-		return a.Label == b.Label && a.Test == b.Test && slices.Equal(a.Owners, b.Owners)
+		return a.Label == b.Label && a.Test == b.Test && slices.Equal(a.Owners, b.Owners) && a.Platform == b.Platform
 	}
 	byLabel := func(a, b buildTarget) int { return strings.Compare(a.Label, b.Label) }
 	slices.SortFunc(wantInventory, byLabel)
 	if got := slices.SortedFunc(slices.Values(inventory), byLabel); !slices.EqualFunc(got, wantInventory, sameTarget) {
 		t.Fatalf("inventory = %+v, want %+v", got, wantInventory)
 	}
-	if !slices.EqualFunc(p.Targets, wantTargets, sameTarget) {
+	sameListed := func(a, b buildTarget) bool { return a.Label == b.Label && a.Test == b.Test }
+	if !slices.EqualFunc(p.Targets, wantTargets, sameListed) {
 		t.Fatalf("planned targets = %+v, want %+v", p.Targets, wantTargets)
 	}
 	dropped := make(map[string]string, len(p.Dropped))
@@ -666,7 +841,7 @@ func planCommandOnCheckout(t *testing.T, tc planCommandCase) {
 		t.Fatalf("plan %+v", p)
 	}
 
-	got := checkPlan(Staging{SHA: commit, BaseSHA: base}, settings, p, inventory, nativeParts)
+	got := checkPlan(Staging{SHA: commit, BaseSHA: base}, settings, p, inventory, nativeParts, new(settings.platforms()))
 	if tc.wantDroppedTest.Reason == "manual" && got == "" {
 		t.Fatalf("accepted coverage without the manual test: %q", got)
 	}

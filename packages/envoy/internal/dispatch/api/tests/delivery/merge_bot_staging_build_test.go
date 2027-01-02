@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -118,6 +119,42 @@ func TestMergeBotStagingShowsARefusedJobAsLost(t *testing.T) {
 	}
 	if job := delivery.MergeBotBuildRunOfForTest(events, nil).Jobs[0]; job.End != "lost" || job.LostReason != reason {
 		t.Fatalf("a refused Job projects as %+v; want it lost with the refusal's reason", job)
+	}
+}
+
+// The staging view shows a run's inventory Job with its role, and the published contract names
+// each role that the build-service tester journals a Job with.
+func TestMergeBotStagingShowsTheInventoryJob(t *testing.T) {
+	t.Parallel()
+	events := []mergebot.BuildEvent{
+		{Kind: mergebot.BuildJobIntent, Job: "mbb-x-1-a-plan", Token: "t1", Role: mergebot.BuildRolePlan, Arch: "amd64"},
+		{Kind: mergebot.BuildJobIntent, Job: "mbb-x-1-a-inventory", Token: "t2", Role: mergebot.BuildRoleInventory, Arch: "amd64"},
+		{Kind: mergebot.BuildJobCreated, Job: "mbb-x-1-a-inventory", Name: "mbb-x-1-a-inventory-k2v9q", UID: "uid-i"},
+	}
+	jobs := delivery.MergeBotBuildRunOfForTest(events, nil).Jobs
+	if len(jobs) != 2 || jobs[1].Role != mergebot.BuildRoleInventory || jobs[1].Run != "mbb-x-1-a-inventory" || jobs[1].ManagerUID != "uid-i" {
+		t.Fatalf("the run's Jobs project as %+v; want the plan Job and then the inventory Job with its role", jobs)
+	}
+	// Only MergeBotBuildJobV2 is decoded: an enum of another schema can hold numbers.
+	var document struct {
+		Components struct {
+			Schemas map[string]json.RawMessage `json:"schemas"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal(testserver.RenderOpenAPI(t, core.ApiV2ForTest), &document); err != nil {
+		t.Fatal(err)
+	}
+	var schema struct {
+		Properties map[string]struct {
+			Enum []string `json:"enum"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(document.Components.Schemas["MergeBotBuildJobV2"], &schema); err != nil {
+		t.Fatalf("the contract's MergeBotBuildJobV2: %v", err)
+	}
+	roles := schema.Properties["role"].Enum
+	if want := []string{mergebot.BuildRolePlan, mergebot.BuildRoleInventory, mergebot.BuildRolePart}; !slices.Equal(roles, want) {
+		t.Fatalf("the contract's MergeBotBuildJobV2 roles = %v, want %v", roles, want)
 	}
 }
 

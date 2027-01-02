@@ -42,9 +42,25 @@ type buildPlan struct {
 	BazelOptions  []string          `json:"bazel_options"`
 	BaseFiles     map[string]string `json:"base_files"`
 	TargetsSHA256 string            `json:"targets_sha256"`
+	Platforms     BuildPlatforms    `json:"platforms"`
 	Targets       []buildTarget     `json:"targets"`
 	Dropped       []buildDropped    `json:"dropped"`
 	Parts         []buildPlanPart   `json:"parts"`
+}
+
+// BuildPlatforms are the platforms a plan read its targets' compatibility on, which its parts test
+// on: Native for the native and Kata parts (empty for Bazel's default platform), Arm for the Arm
+// part.
+type BuildPlatforms struct {
+	Native string `json:"native"`
+	Arm    string `json:"arm"`
+}
+
+func (p BuildPlatforms) of(arch string) string {
+	if arch == BuildArchArm {
+		return p.Arm
+	}
+	return p.Native
 }
 
 const (
@@ -53,15 +69,18 @@ const (
 	droppedTestSuite    = "test_suite"
 )
 
+const buildPlatformNone = "none"
+
 type buildDropped struct {
 	Label  string `json:"label"`
 	Reason string `json:"reason"`
 }
 
 type buildTarget struct {
-	Label  string   `json:"label"`
-	Test   bool     `json:"test"`
-	Owners []string `json:"owners,omitempty"`
+	Label    string   `json:"label"`
+	Test     bool     `json:"test"`
+	Owners   []string `json:"owners,omitempty"`
+	Platform string   `json:"platform,omitempty"`
 }
 
 type buildPlanPart struct {
@@ -122,7 +141,7 @@ func (t *BuildTester) readJobResult(ctx context.Context, s Staging, j *buildJobS
 		}
 		reportObject := j.role == BuildRolePart && (o.Name == buildTargetTags || buildXMLPath(o.Name))
 		if !slices.Contains(need, o.Name) && o.Name != BuildFailedObject && !reportObject {
-			return buildJobResult{}, fmt.Sprintf("the manifest names object %s, which no Job of a run stores", o.Name), nil
+			return buildJobResult{}, fmt.Sprintf("the manifest names object %s, which a %s Job does not store", o.Name, j.role), nil
 		}
 		if o.Generation <= 0 {
 			return buildJobResult{}, fmt.Sprintf("object %s gives no positive generation", o.Name), nil
@@ -160,7 +179,7 @@ func targetsSHA256(labels []string) string {
 	return sha256Hex([]byte(b.String()))
 }
 
-func checkPlan(s Staging, settings BuildSettings, p buildPlan, all []buildTarget, parts int) string {
+func checkPlan(s Staging, settings BuildSettings, p buildPlan, all []buildTarget, parts int, submitted *BuildPlatforms) string {
 	labels := make([]string, len(p.Targets))
 	for i, target := range p.Targets {
 		labels[i] = target.Label
@@ -178,8 +197,16 @@ func checkPlan(s Staging, settings BuildSettings, p buildPlan, all []buildTarget
 		return fmt.Sprintf("the plan splits the list into %d parts, not %d and at most one Arm or Kata part", len(p.Parts), parts)
 	case !slices.Equal(p.BazelOptions, settings.BazelOptions):
 		return fmt.Sprintf("the plan's Bazel options %q are not the settings' %q", p.BazelOptions, settings.BazelOptions)
+	case p.Platforms.Arm == "":
+		return "the plan names no Arm platform"
+	case submitted == nil:
+		return "the plan Job's intent records no platforms"
+	case p.Platforms != *submitted:
+		return fmt.Sprintf("the plan read the native platform %q and the Arm platform %q, and Dispatch submitted its Job with %q and %q",
+			p.Platforms.Native, p.Platforms.Arm, submitted.Native, submitted.Arm)
 	}
 	listed := map[string]bool{}
+	platforms := map[string]string{}
 	inventory := make(map[string]buildTarget, len(all))
 	for _, target := range all {
 		if _, seen := inventory[target.Label]; seen || target.Label == "" {
@@ -188,11 +215,13 @@ func checkPlan(s Staging, settings BuildSettings, p buildPlan, all []buildTarget
 		inventory[target.Label] = target
 	}
 	for _, target := range p.Targets {
-		if want, listed := inventory[target.Label]; !listed || want.Test != target.Test {
+		want, found := inventory[target.Label]
+		if !found || want.Test != target.Test {
 			return fmt.Sprintf("the plan changes or invents target %s", target.Label)
 		}
 		delete(inventory, target.Label)
 		listed[target.Label] = target.Test
+		platforms[target.Label] = want.Platform
 	}
 	dropped := make(map[string]buildTarget, len(p.Dropped))
 	for _, d := range p.Dropped {
@@ -212,6 +241,12 @@ func checkPlan(s Staging, settings BuildSettings, p buildPlan, all []buildTarget
 		}
 		if d.Reason == droppedTestSuite && target.Test {
 			return fmt.Sprintf("the plan drops test %s as a test suite", d.Label)
+		}
+		if d.Reason == droppedIncompatible && target.Platform != buildPlatformNone {
+			return fmt.Sprintf("the plan drops target %s as incompatible, and the inventory gives it platform %q", d.Label, target.Platform)
+		}
+		if (d.Reason == droppedManual || d.Reason == droppedTestSuite) && target.Platform != "" {
+			return fmt.Sprintf("the plan drops target %s as %s, and the inventory gives it platform %q", d.Label, d.Reason, target.Platform)
 		}
 		delete(inventory, d.Label)
 		dropped[d.Label] = target
@@ -244,6 +279,17 @@ func checkPlan(s Staging, settings BuildSettings, p buildPlan, all []buildTarget
 	}
 	for l := range seen {
 		return fmt.Sprintf("the plan's parts hold target %s, which its list does not", l)
+	}
+	for _, part := range p.Parts {
+		want := BuildArchNative
+		if part.Arch == BuildArchArm {
+			want = BuildArchArm
+		}
+		for _, l := range part.Targets {
+			if platforms[l] != want {
+				return fmt.Sprintf("the plan gives target %s, of platform %q in the inventory, to part %d on %s", l, platforms[l], part.Part, part.Arch)
+			}
+		}
 	}
 	var coverage []string
 	for _, d := range p.Dropped {
@@ -362,15 +408,18 @@ type bepTargetEvent struct {
 }
 
 type bepRun struct {
-	finished      bool
-	exit          int
-	lastMessage   bool
-	commit        string
-	filter        string
-	base          string
-	setupUnproven bool
-	setupActions  map[string]string
-	setupFinish   string
+	finished       bool
+	exit           int
+	lastMessage    bool
+	commit         string
+	filter         string
+	base           string
+	canonical      bool
+	commandOptions int
+	platforms      string
+	setupUnproven  bool
+	setupActions   map[string]string
+	setupFinish    string
 }
 
 type bepTarget struct {
@@ -622,13 +671,23 @@ func bepTargetResults(data []byte) (map[string]bepTarget, bepRun, error) {
 			}
 		}
 		if e.CommandLine != nil && e.CommandLine.Label == "canonical" {
+			if run.canonical {
+				return nil, bepRun{}, errors.New("the BEP has two canonical command lines")
+			}
+			run.canonical = true
 			for _, section := range e.CommandLine.Sections {
+				if section.Label != "command options" {
+					continue
+				}
+				run.commandOptions++
 				for _, option := range section.Options.Options {
 					switch option.Name {
 					case "test_arg", "test_filter", "test_size_filters", "test_tag_filters", "test_lang_filters", "test_timeout_filters":
 						if option.Value != "" {
 							run.filter = option.Name
 						}
+					case "platforms":
+						run.platforms = option.Value
 					}
 					if option.Name != "repo_env" {
 						continue
@@ -774,6 +833,12 @@ func checkPart(s Staging, p buildPlan, part buildPlanPart, tests map[string]bool
 			return buildPartOutcome{}, fmt.Sprintf("part %d's BEP applies --%s; the full run requires unfiltered tests", part.Part, run.filter)
 		case run.commit != s.SHA:
 			return buildPartOutcome{}, fmt.Sprintf("part %d's BEP ran commit %q, want %s", part.Part, run.commit, s.SHA)
+		case !run.canonical:
+			return buildPartOutcome{}, fmt.Sprintf("part %d's BEP has no canonical command line", part.Part)
+		case run.commandOptions != 1:
+			return buildPartOutcome{}, fmt.Sprintf("part %d's BEP's canonical command line has %d command options sections", part.Part, run.commandOptions)
+		case run.platforms != p.Platforms.of(part.Arch):
+			return buildPartOutcome{}, fmt.Sprintf("part %d's Bazel test ran on platform %q, and its plan read %q", part.Part, run.platforms, p.Platforms.of(part.Arch))
 		case run.base != p.Base:
 			return buildPartOutcome{}, fmt.Sprintf("part %d's BEP used base %q, want %s", part.Part, run.base, p.Base)
 		case !run.finished:

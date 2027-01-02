@@ -107,7 +107,7 @@ func (r *buildRig) lostRun(run jobRun) BuildRead {
 	if run.objects == nil {
 		run.objects = r.planObjects()
 	}
-	r.run(r.jobsOf(BuildRolePlan)[0], run)
+	r.runPlanJob(run)
 	return r.read()
 }
 
@@ -147,7 +147,7 @@ func TestMergeBotBuildServiceWitnessesTheWorker(t *testing.T) {
 			if len(plans) != 1 {
 				t.Fatalf("submitted %d plan Jobs, want one", len(plans))
 			}
-			r.completeServiceJob(plans[0], r.planObjects())
+			r.runPlan(r.planObjects())
 			read := r.read()
 			parts := r.jobsOf(BuildRolePart)
 			if read.State != BuildPending || len(parts) != 2 {
@@ -195,7 +195,7 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 			t.Fatalf("the staging ended %v, want passed so that the group lands", stagings.ended)
 		}
 		results, evidence := r.jr.kinds(BuildResult), r.jr.kinds(BuildEvidence)
-		if len(results) != 1 || results[0].Result != "passed" || len(evidence) != 3 || evidence[1].Digest == "" || len(evidence[1].Objects) != 5 || evidence[1].GroupExit != "0 0" {
+		if len(results) != 1 || results[0].Result != "passed" || len(evidence) != 4 || evidence[2].Digest == "" || len(evidence[2].Objects) != 5 || evidence[2].GroupExit != "0 0" {
 			t.Fatalf("results %+v, evidence %+v: want the pass and each Job's manifest recorded", results, evidence)
 		}
 		if len(r.publications) != 1 || results[0].TargetReportsDigest != r.publications[0].digest {
@@ -320,7 +320,7 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		{"job_completed_after_its_deletion_mark", "marked for deletion", func(r *buildRig) BuildRead {
 			r.read()
 			plan := r.jobsOf(BuildRolePlan)[0]
-			r.run(plan, jobRun{objects: r.planObjects()})
+			r.runPlan(r.planObjects())
 			r.mgr.edit(r.jobName(plan), func(j *fakeBuildJob) { j.job.DeletionAt = j.job.CompletedAt.Add(-time.Second) })
 			return r.read()
 		}},
@@ -346,7 +346,7 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 			r.read()
 			plan := r.jobsOf(BuildRolePlan)[0]
 			r.bkt.write(r.tester.Settings.object(plan, "pod.log"), []byte("the test passed\nLEGION_REMOTE_TEST_EXIT=0\n"))
-			r.run(plan, jobRun{objects: r.planObjects(), end: "failed:BackoffLimitExceeded"})
+			r.runPlanJob(jobRun{objects: r.planObjects(), end: "failed:BackoffLimitExceeded"})
 			return r.read()
 		}},
 	} {
@@ -373,7 +373,7 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		}
 		r.read()
 		plan := r.jobsOf(BuildRolePlan)[0]
-		r.run(plan, jobRun{objects: r.planObjects()})
+		r.runPlan(r.planObjects())
 		markAfterCompletion(plan)
 		if read := r.read(); read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != len(r.plan().Parts) {
 			t.Fatalf("a plan Job marked for deletion after it completed: state %v (%s), %d part Jobs; want its result taken and its parts started",
@@ -401,7 +401,7 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		if read := r.read(); read.State != BuildPending || len(r.jr.kinds(BuildJobAdmitted)) != 1 {
 			t.Fatalf("the admission within the deadline was not recorded: %+v", read)
 		}
-		r.completeServiceJob(plan, r.planObjects())
+		r.runPlan(r.planObjects())
 		if read := r.read(); read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != 2 {
 			t.Fatalf("a Job admitted at 59 minutes: state %v (%s), %d parts", read.State, read.Reason, len(r.jobsOf(BuildRolePart)))
 		}
@@ -423,12 +423,13 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		r.read()
 		plan := r.jobsOf(BuildRolePlan)[0]
 		r.admit(plan)
+		r.admit(r.jobsOf(BuildRoleInventory)[0])
 		r.read()
 		r.now = r.now.Add(r.tester.Settings.Deadline + 14*time.Minute)
 		if read := r.read(); read.State != BuildPending {
 			t.Fatalf("14 minutes after the deadline: state %v (%s), want the run to wait", read.State, read.Reason)
 		}
-		r.completeServiceJob(plan, r.planObjects())
+		r.runPlan(r.planObjects())
 		if read := r.read(); read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != 2 {
 			t.Fatalf("completed 14 minutes after the deadline: state %v (%s), want the next two part Jobs", read.State, read.Reason)
 		}
@@ -463,16 +464,21 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 				r.read()
 				plan := r.jobsOf(BuildRolePlan)[0]
 				r.admit(plan)
+				inventory := r.jobsOf(BuildRoleInventory)[0]
+				r.admit(inventory)
 				deadline := r.now.Add(r.tester.Settings.Deadline)
 				r.read()
 				r.now = deadline.Add(tc.afterDeadline)
-				r.completeServiceJob(plan, r.planObjects())
+				r.runPlan(r.planObjects())
 				name, uid := r.jobName(plan), r.jobUID(plan)
-				if tc.dropWorkload {
-					r.mgr.edit(name, func(j *fakeBuildJob) { j.workload = BuildWorkload{} })
-				}
-				if tc.noCompletion {
-					r.mgr.edit(name, func(j *fakeBuildJob) { j.job.CompletedAt = time.Time{} })
+				inventoryName, inventoryUID := r.jobName(inventory), r.jobUID(inventory)
+				for _, job := range []string{name, inventoryName} {
+					if tc.dropWorkload {
+						r.mgr.edit(job, func(j *fakeBuildJob) { j.workload = BuildWorkload{} })
+					}
+					if tc.noCompletion {
+						r.mgr.edit(job, func(j *fakeBuildJob) { j.job.CompletedAt = time.Time{} })
+					}
 				}
 				r.now = deadline.Add(17 * time.Minute)
 				read := r.read()
@@ -482,8 +488,8 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 					if len(parts) != 0 || len(r.bkt.reads) != 0 {
 						t.Fatalf("the late plan started part Jobs %v or read objects %v", parts, r.bkt.reads)
 					}
-					if !slices.Equal(r.mgr.deletes, []string{name + "/" + uid}) {
-						t.Fatalf("manager deletes = %v, want a single delete of %s with UID %s", r.mgr.deletes, name, uid)
+					if !slices.Equal(r.mgr.deletes, []string{name + "/" + uid, inventoryName + "/" + inventoryUID}) {
+						t.Fatalf("manager deletes = %v, want one delete of %s with UID %s, then one of %s with UID %s", r.mgr.deletes, name, uid, inventoryName, inventoryUID)
 					}
 					return
 				}
@@ -519,7 +525,7 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 				r.read()
 				plan := r.jobsOf(BuildRolePlan)[0]
 				r.now = r.now.Add(61 * time.Minute)
-				r.completeServiceJob(plan, r.planObjects())
+				r.runPlan(r.planObjects())
 				reason := "not admitted within 1h0m0s"
 				if evidence == "late" {
 					r.admit(plan)
@@ -543,13 +549,15 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		admitted := r.now.Add(59 * time.Minute)
 		r.now = admitted
 		r.admit(plan)
-		r.completeServiceJob(plan, r.planObjects())
+		r.runPlan(r.planObjects())
 		r.now = r.now.Add(2 * time.Minute)
 		if read := r.read(); read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != 2 {
 			t.Fatalf("the first read of a timely completed plan gave state %v (%s), with parts %v", read.State, read.Reason, r.jobsOf(BuildRolePart))
 		}
-		if events := r.jr.kinds(BuildJobAdmitted); len(events) != 1 || events[0].Job != plan || !events[0].At.Equal(admitted) {
-			t.Fatalf("admission events = %+v, want the plan admitted at %v", events, admitted)
+		inventory := r.jobsOf(BuildRoleInventory)[0]
+		if events := r.jr.kinds(BuildJobAdmitted); len(events) != 2 || events[0].Job != plan || events[1].Job != inventory ||
+			!events[0].At.Equal(admitted) || !events[1].At.Equal(admitted) {
+			t.Fatalf("admission events = %+v, want the plan and the inventory admitted at %v", events, admitted)
 		}
 	})
 	t.Run("admitted_without_timestamp", func(t *testing.T) {
@@ -580,7 +588,7 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		r.read()
 		plan := r.jobsOf(BuildRolePlan)[0]
 		r.admit(plan)
-		r.publish(plan, jobRun{objects: r.planObjects()})
+		r.publish(plan, jobRun{objects: r.planJobObjects()})
 		r.read()
 		r.now = r.now.Add(r.tester.Settings.Deadline + 16*time.Minute)
 		wantNoResult(t, r.read(), "no terminal condition")
@@ -657,8 +665,10 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		r := newBuildRig(t)
 		r.read()
 		plan := r.jobsOf(BuildRolePlan)[0]
+		r.runInventory(jobRun{})
+		r.read()
 		r.admit(plan)
-		r.publish(plan, jobRun{objects: r.planObjects()})
+		r.publish(plan, jobRun{objects: r.planJobObjects()})
 		r.mgr.beforeWorkload = func() {
 			r.finishJob(plan, jobRun{})
 			r.mgr.beforeWorkload = nil
@@ -695,7 +705,7 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		for n := 1; n <= 3; n++ {
 			r.push = StagingPush{N: n}
 			r.read()
-			r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: r.planObjects(), end: "failed:PodFailurePolicy"})
+			r.runPlanJob(jobRun{objects: r.planObjects(), end: "failed:PodFailurePolicy"})
 			r.stepBot(b)
 		}
 		if len(stagings.pushes) != 2 {
@@ -746,10 +756,9 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 					buildDropped{Label: "//m:standalone_test", Reason: droppedManual},
 					buildDropped{Label: "//m:wrapped_test", Reason: droppedManual},
 				)
-				inventory := append(slices.Clone(p.Targets),
-					buildTarget{Label: "//m:manual_library"},
-					buildTarget{Label: "//i:first_test", Test: true},
-					buildTarget{Label: "//i:second_test", Test: true},
+				inventory := append(r.inventory(),
+					buildTarget{Label: "//i:first_test", Test: true, Platform: buildPlatformNone},
+					buildTarget{Label: "//i:second_test", Test: true, Platform: buildPlatformNone},
 					buildTarget{Label: "//m:standalone_test", Test: true},
 					buildTarget{Label: "//m:wrapped_test", Test: true, Owners: []string{"//a:a_test"}},
 				)
@@ -765,15 +774,17 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 					t.Fatalf("results %+v; want only the plan diagnosis %q", results, tc.want)
 				}
 				evidence := r.jr.kinds(BuildEvidence)
-				if len(evidence) != 1 || evidence[0].Digest == "" || len(evidence[0].Objects) != len(data) {
+				if len(evidence) != 2 || evidence[0].Digest == "" || evidence[1].Digest == "" || len(evidence[0].Objects)+len(evidence[1].Objects) != len(data) {
 					t.Fatalf("evidence %+v; want the bound plan and inventory", evidence)
 				}
-				for _, obj := range evidence[0].Objects {
-					if body, ok := data[obj.Name]; !ok || obj.Generation <= 0 || obj.SHA256 != sha256Hex(body) {
-						t.Fatalf("object %+v does not identify the authenticated bytes", obj)
+				for _, event := range evidence {
+					for _, obj := range event.Objects {
+						if body, ok := data[obj.Name]; !ok || obj.Generation <= 0 || obj.SHA256 != sha256Hex(body) {
+							t.Fatalf("object %+v does not identify the authenticated bytes", obj)
+						}
 					}
 				}
-				if len(r.jobsOf(BuildRolePart)) != 0 || len(r.jr.kinds(BuildJobIntent)) != 1 || len(r.mgr.creates) != 1 ||
+				if len(r.jobsOf(BuildRolePart)) != 0 || len(r.jr.kinds(BuildJobIntent)) != 2 || len(r.mgr.creates) != 2 ||
 					len(stagings.ended) != 0 || len(stagings.pushes) != 1 || len(r.publications) != 0 {
 					t.Fatalf("intents %+v, creates %v, ends %v, pushes %v, publications %v; want a retry without part Jobs or attribution",
 						r.jr.kinds(BuildJobIntent), r.mgr.creates, stagings.ended, stagings.pushes, r.publications)
@@ -883,11 +894,11 @@ func checkBuildServiceTransportRetry(t *testing.T, class, detail string, actionE
 			t.Fatalf("attempt %d: failed-target evidence %+v; want %s for %s", n, file, class, label)
 		}
 		evidence := r.jr.kinds(BuildEvidence)
-		if len(evidence) != n*3 || !slices.ContainsFunc(evidence, func(e BuildEvent) bool {
+		if len(evidence) != n*4 || !slices.ContainsFunc(evidence, func(e BuildEvent) bool {
 			return e.Push == n && e.Job == parts[0] && e.Digest != "" && e.GroupExit == "1 0" &&
 				slices.ContainsFunc(e.Objects, func(o BuildObjectRef) bool { return o.Name == BuildBEPObject && o.Generation > 0 && o.SHA256 != "" })
 		}) {
-			t.Fatalf("attempt %d: evidence %+v; want the plan and both parts, including the bound build event stream", n, evidence)
+			t.Fatalf("attempt %d: evidence %+v; want the plan, the inventory and both parts, including the bound build event stream", n, evidence)
 		}
 	}
 }
@@ -1158,15 +1169,15 @@ func TestMergeBotBuildServiceLostCreateRejectsTheSameGeneratedJob(t *testing.T) 
 	r.mgr.noAnswer = true
 	r.read()
 	plans := r.jobsOf(BuildRolePlan)
-	if len(plans) != 1 || len(r.mgr.creates) != 1 {
-		t.Fatalf("lost create did not leave exactly one plan: intents=%v manager=%v", plans, r.mgr.creates)
+	if len(plans) != 1 || len(r.mgr.creates) != 2 || !strings.HasPrefix(r.mgr.creates[1], r.jobsOf(BuildRoleInventory)[0]+"-") {
+		t.Fatalf("lost create did not leave exactly one plan and one inventory: intents=%v manager=%v", plans, r.mgr.creates)
 	}
 	plan, name := plans[0], r.mgr.creates[0]
 	job, exists, err := r.mgr.GetJob(t.Context(), name)
 	if err != nil || !exists || !strings.HasPrefix(name, plan+"-") || job.UID == "" || job.Labels[rigLabel] != r.token(plan) {
 		t.Fatalf("the generated Job does not match the intent's name and token: %+v, %t, %v", job, exists, err)
 	}
-	r.publishForJob(plan, name, jobRun{objects: r.planObjects()})
+	r.publishForJob(plan, name, jobRun{objects: r.planJobObjects()})
 	r.mgr.edit(name, func(j *fakeBuildJob) {
 		j.workload = BuildWorkload{Admitted: true, AdmittedAt: r.now, Cluster: rigWorker}
 		j.job.Complete, j.job.CompletedAt = true, r.now
@@ -1185,8 +1196,8 @@ func TestMergeBotBuildServiceLostCreateWithForeignJobAtExactGeneratedName(t *tes
 	r.mgr.noAnswer = true
 	r.read()
 	plans := r.jobsOf(BuildRolePlan)
-	if len(plans) != 1 || len(r.mgr.creates) != 1 {
-		t.Fatalf("lost create left %v plan intents and %v Job names, want one of each", plans, r.mgr.creates)
+	if len(plans) != 1 || len(r.mgr.creates) != 2 || !strings.HasPrefix(r.mgr.creates[1], r.jobsOf(BuildRoleInventory)[0]+"-") {
+		t.Fatalf("lost create left %v plan intents and %v Job names, want one plan and one inventory", plans, r.mgr.creates)
 	}
 	plan, name := plans[0], r.mgr.creates[0]
 	sent, exists, err := r.mgr.GetJob(t.Context(), name)
@@ -1206,8 +1217,8 @@ func TestMergeBotBuildServiceLostCreateWithForeignJobAtExactGeneratedName(t *tes
 	r.push = stagings.pushes[0]
 	r.read()
 	again := r.jobsOf(BuildRolePlan)
-	if len(again) != 1 || len(r.mgr.creates) != 2 || r.mgr.creates[1] == name || r.token(again[0]) == r.token(plan) || len(r.mgr.deletes) != 0 {
-		t.Fatalf("retry plans=%v created=%v deleted=%v; want a new Job name and token without deleting the foreign Job", again, r.mgr.creates, r.mgr.deletes)
+	if len(again) != 1 || len(r.mgr.creates) != 4 || r.mgr.creates[2] == name || r.token(again[0]) == r.token(plan) || len(r.mgr.deletes) != 0 {
+		t.Fatalf("retry plans=%v created=%v deleted=%v; want new plan and inventory Job names and tokens without deleting the foreign Job", again, r.mgr.creates, r.mgr.deletes)
 	}
 }
 

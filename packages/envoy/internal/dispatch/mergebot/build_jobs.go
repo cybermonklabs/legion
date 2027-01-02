@@ -11,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"path"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -31,9 +33,11 @@ const (
 	// DefaultBuildMaxRun bounds the bytes of all of a run's objects that Dispatch holds at once.
 	DefaultBuildMaxRun = 1 << 30
 	// DefaultBuildArmPlatform is the platform whose compatibility the plan reads for a target that
-	// the native platform cannot run, and on which the Arm part tests: rules_go's linux_arm64
-	// platform. Its go/platform labels are config settings, which Bazel refuses as a platform.
-	DefaultBuildArmPlatform = "@rules_go//go/toolchain:linux_arm64"
+	// the native platform cannot run, and on which the Arm part tests: the repository's arm64 Linux
+	// platform, which names an arm64 Linux host and no cgo setting, so that cgo targets build with
+	// cgo as on an arm64 host. rules_go's toolchain:linux_arm64 names cgo_off, and its go/platform
+	// labels are config settings, which Bazel refuses as a platform.
+	DefaultBuildArmPlatform = "//bazel/remote:linux_arm64"
 	maxBuildManifestBytes   = 4 << 20
 	// BuildServiceWork is the work that a run with no result counts as cancelled, so the existing
 	// lost-runner path runs the same commit again and ends the staging at its third such end.
@@ -81,6 +85,12 @@ type BuildSettings struct {
 	RemoteExecImage            string
 	MaxRunningParts            int
 	WriterPin                  map[string]WriterPin
+	MainSuite                  *BuildMainSuite
+}
+
+// BuildMainSuite is where main's full suite runs its tests on the build service.
+type BuildMainSuite struct {
+	Checkout, OutputRoot, Home, PlatformSuffix, GoSDKHelper string
 }
 
 // WithDefaults fills each unset limit with the spec's value. It leaves NativePlatform unset, so
@@ -111,7 +121,8 @@ func (s BuildSettings) WithDefaults() BuildSettings {
 	return s
 }
 
-// Validate refuses settings that leave a name of the build service unset.
+// Validate refuses settings that leave a name of the build service unset, or that give a platform
+// among the Bazel options, where the plan would not record it.
 func (s BuildSettings) Validate() error {
 	var missing []string
 	for name, v := range map[string]string{"namespace": s.Namespace, "token label": s.TokenLabel, "bucket": s.Bucket, "prefix": s.Prefix} {
@@ -132,6 +143,11 @@ func (s BuildSettings) Validate() error {
 	if !strings.HasSuffix(s.Prefix, "/") {
 		return fmt.Errorf("build-service tester: prefix %q does not end in /", s.Prefix)
 	}
+	for _, option := range s.BazelOptions {
+		if option == "--platforms" || strings.HasPrefix(option, "--platforms=") {
+			return fmt.Errorf("build-service tester: bazel_options sets --platforms (%q); give native_platform or arm_platform, which the plan records and its parts test on", option)
+		}
+	}
 	return s.validateRemoteExecution()
 }
 
@@ -139,6 +155,7 @@ var (
 	buildRemoteExecutor = regexp.MustCompile(`^grpcs://[A-Za-z0-9.-]+:([0-9]{1,5})$`)
 	buildRemoteInstance = regexp.MustCompile(`^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$`)
 	buildRemoteImage    = regexp.MustCompile(`^docker://[A-Za-z0-9][A-Za-z0-9._/:-]*@sha256:[0-9a-f]{64}$`)
+	buildPlatformSuffix = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 )
 
 func (s BuildSettings) validateRemoteExecution() error {
@@ -151,6 +168,9 @@ func (s BuildSettings) validateRemoteExecution() error {
 	if len(unset) == len(s.remoteVars()) {
 		if s.MaxRunningParts != 0 {
 			return errors.New("build-service tester: max_running_parts needs remote execution")
+		}
+		if s.MainSuite != nil {
+			return errors.New("build-service tester: main_suite needs remote execution")
 		}
 		return nil
 	}
@@ -178,6 +198,19 @@ func (s BuildSettings) validateRemoteExecution() error {
 	}
 	if s.MaxRunningParts < 1 || s.MaxRunningParts > s.Parts+1 {
 		return fmt.Errorf("build-service tester: max_running_parts %d, want 1 to %d with remote execution", s.MaxRunningParts, s.Parts+1)
+	}
+	if m := s.MainSuite; m != nil {
+		for _, dir := range []struct{ name, path string }{{"checkout", m.Checkout}, {"output_root", m.OutputRoot}, {"home", m.Home}} {
+			if !path.IsAbs(dir.path) || path.Clean(dir.path) != dir.path {
+				return fmt.Errorf("build-service tester: main_suite %s %q is not an absolute clean path", dir.name, dir.path)
+			}
+		}
+		if !buildPlatformSuffix.MatchString(m.PlatformSuffix) {
+			return fmt.Errorf("build-service tester: main_suite platform_suffix %q is not a platform name", m.PlatformSuffix)
+		}
+		if !filepath.IsLocal(m.GoSDKHelper) || path.Clean(m.GoSDKHelper) != m.GoSDKHelper {
+			return fmt.Errorf("build-service tester: main_suite go_sdk_helper %q is not a clean path in the checkout", m.GoSDKHelper)
+		}
 	}
 	return nil
 }
@@ -229,11 +262,20 @@ func (s BuildSettings) object(job, name string) string { return s.Prefix + job +
 //go:embed build_command/common.sh
 var buildCommonScript string
 
+//go:embed build_command/select.sh
+var buildSelectScript string
+
 //go:embed build_command/plan.sh
 var buildPlanScript string
 
+//go:embed build_command/inventory.sh
+var buildInventoryScript string
+
 //go:embed build_command/part.sh
 var buildPartScript string
+
+//go:embed build_command/share.sh
+var buildShareScript string
 
 //go:embed build_command/failed_targets.sh
 var buildFailedTargetsScript string
@@ -246,6 +288,7 @@ type buildJobRequest struct {
 	Ref                     string
 	TargetsSHA256           string
 	Labels                  []string
+	Platforms               BuildPlatforms
 }
 
 type preparedBuildJob struct {
@@ -305,6 +348,8 @@ func (s BuildSettings) bindJobRequest(staging Staging, push int, req *buildJobRe
 			return err
 		}
 		req.Name = stem + fmt.Sprintf("-p%d", req.Part)
+	case req.Role == BuildRoleInventory:
+		req.Name = strings.TrimSuffix(req.PlanJob, "-plan") + "-inventory"
 	default:
 		req.Name = strings.TrimSuffix(req.PlanJob, "-plan") + fmt.Sprintf("-p%d", req.Part)
 	}
@@ -320,18 +365,31 @@ func (s BuildSettings) bindJobRequest(staging Staging, push int, req *buildJobRe
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
+func (s BuildSettings) platforms() BuildPlatforms {
+	return BuildPlatforms{Native: s.NativePlatform, Arm: s.ArmPlatform}
+}
+
 func (s BuildSettings) command(req buildJobRequest) string {
 	vars := [][2]string{
 		{"MB_ROLE", req.Role}, {"MB_JOB", req.Name}, {"MB_COMMIT", req.Commit}, {"MB_BASE", req.Base},
 		{"MB_PART", fmt.Sprint(req.Part)}, {"MB_PARTS", fmt.Sprint(req.Parts)}, {"MB_ARCH", req.Arch},
 		{"MB_PLAN_JOB", req.PlanJob}, {"MB_BUCKET", s.Bucket}, {"MB_PREFIX", s.Prefix},
 		{"MB_BAZEL_OPTIONS", strings.Join(s.BazelOptions, " ")},
-		{"MB_NATIVE_PLATFORM", s.NativePlatform}, {"MB_ARM_PLATFORM", s.ArmPlatform},
+		{"MB_NATIVE_PLATFORM", req.Platforms.Native}, {"MB_ARM_PLATFORM", req.Platforms.Arm},
 		{"MB_MAX_OBJECT_BYTES", fmt.Sprint(s.MaxObjectBytes)}, {"MB_MAX_RUN_BYTES", fmt.Sprint(s.MaxRunBytes)},
+	}
+	armPart := req.Role == BuildRolePart && req.Arch == BuildArchArm
+	if armPart {
+		vars = append(vars, [2]string{"MB_SHARE", strings.Join(req.Labels, "\n")}, [2]string{"MB_TARGETS_SHA256", req.TargetsSHA256})
 	}
 	if s.RemoteExecutor != "" {
 		for _, v := range s.remoteVars() {
 			vars = append(vars, [2]string{v.name, v.value})
+		}
+		if m := s.MainSuite; m != nil && req.Role == BuildRolePart && !armPart {
+			vars = append(vars, [2]string{"MB_SUITE_CHECKOUT", m.Checkout}, [2]string{"MB_SUITE_OUTPUT_ROOT", m.OutputRoot},
+				[2]string{"MB_SUITE_HOME", m.Home}, [2]string{"MB_SUITE_PLATFORM_SUFFIX", m.PlatformSuffix},
+				[2]string{"MB_SUITE_GO_SDK_HELPER", m.GoSDKHelper})
 		}
 	}
 	if pin, ok := s.WriterPin[req.Arch]; ok {
@@ -342,9 +400,18 @@ func (s BuildSettings) command(req buildJobRequest) string {
 		fmt.Fprintf(&b, "%s=%s\n", v[0], shellQuote(v[1]))
 	}
 	b.WriteString(buildCommonScript)
-	if req.Role == BuildRolePlan {
+	switch req.Role {
+	case BuildRolePlan:
+		b.WriteString(buildSelectScript)
 		b.WriteString(buildPlanScript)
-	} else {
+	case BuildRoleInventory:
+		b.WriteString(buildInventoryScript)
+	case BuildRolePart:
+		if armPart {
+			b.WriteString(buildShareScript)
+		} else {
+			b.WriteString(buildSelectScript)
+		}
 		b.WriteString(buildFailedTargetsScript)
 		b.WriteString(buildPartScript)
 	}
@@ -352,9 +419,11 @@ func (s BuildSettings) command(req buildJobRequest) string {
 }
 
 // PartCommand is the command of the part Job named job: it tests part of parts on arch at commit,
-// for a staging on base, and hands the pinned writer the failed targets' outputs.
+// for a staging on base, on the platforms that a plan these settings render reads, and hands the
+// pinned writer the failed targets' outputs.
 func (s BuildSettings) PartCommand(job, arch string, part, parts int, commit, base string) string {
-	return s.command(buildJobRequest{Name: job, Role: BuildRolePart, Arch: arch, Part: part, Parts: parts, Commit: commit, Base: base})
+	return s.command(buildJobRequest{Name: job, Role: BuildRolePart, Arch: arch, Part: part, Parts: parts, Commit: commit, Base: base,
+		Platforms: s.platforms()})
 }
 
 func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {

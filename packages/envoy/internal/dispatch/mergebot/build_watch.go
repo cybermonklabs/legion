@@ -27,7 +27,7 @@ type buildWatched struct {
 	restoreGone map[string]map[string]bool
 	reads       map[string]buildReadMark
 	ends        int
-	refused     map[string]time.Time
+	refused     map[string]map[string]time.Time
 }
 
 type buildSeen struct {
@@ -64,7 +64,7 @@ func (t *BuildTester) watchedLocked() *buildWatched {
 	if t.watched.tokens == nil {
 		t.watched = buildWatched{tokens: map[string]bool{}, runs: map[string]map[string]bool{}, changed: map[string]bool{},
 			worker: map[string]map[string]*buildSeen{}, manager: map[string]map[string]BuildJob{},
-			reads: map[string]buildReadMark{}, refused: map[string]time.Time{}}
+			reads: map[string]buildReadMark{}, refused: map[string]map[string]time.Time{}}
 	}
 	return &t.watched
 }
@@ -470,18 +470,18 @@ func (t *BuildTester) forgetStaging(s Staging) {
 }
 
 // retire runs once, where the bot commits the end of a staging (Bot.retireBuild). It forgets the
-// ended staging's runs, then deletes the plan and part Jobs that have not ended of each run with
-// no result, by the own-Jobs rules of DeleteOwnJob, so they free MaxRunningParts' slots. It
-// forgets first, so the watch sees each delete as the end of a Job that no run tracks, which makes
-// a run that the cap holds due. A main build's run is not the staging's to end. A read or delete
-// that fails is logged, and the Job runs to its deadline.
+// ended staging's runs, then deletes the plan, inventory and part Jobs that have not ended of each
+// run with no result, by the own-Jobs rules of DeleteOwnJob, so they free MaxRunningParts' slots.
+// It forgets first, so the watch sees each delete as the end of a Job that no run tracks, which
+// makes a run that the cap holds due. A main build's run is not the staging's to end. A read or
+// delete that fails is logged, and the Job runs to its deadline.
 func (t *BuildTester) retire(ctx context.Context, s Staging) {
 	t.forgetStaging(s)
 	for _, push := range s.Pushes {
 		events, err := t.Journal.BuildEvents(ctx, s.Repo, s.ID, push.N)
 		if err == nil && !slices.ContainsFunc(events, func(e BuildEvent) bool { return e.Kind == BuildResult || e.Kind == BuildMainIntent }) {
 			run := foldBuildEvents(events)
-			err = t.deleteUnended(ctx, s, push.N, append([]*buildJobState{run.plan()}, run.parts()...))
+			err = t.deleteUnended(ctx, s, push.N, run.planned())
 		}
 		if err != nil {
 			t.log().Warn("merge bot: the ended staging's build Jobs that have not ended were not all deleted", "repo", s.Repo, "staging", s.ID, "push", push.N, "error", err)
@@ -537,22 +537,25 @@ func (t *BuildTester) hold(key string) {
 	}
 }
 
-func (t *BuildTester) planReadRefused(key string, now time.Time) time.Time {
+func (t *BuildTester) planReadRefused(key, role string, now time.Time) time.Time {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	w := t.watchedLocked()
-	first, ok := w.refused[key]
+	if w.refused[key] == nil {
+		w.refused[key] = map[string]time.Time{}
+	}
+	first, ok := w.refused[key][role]
 	if !ok {
-		w.refused[key] = now
+		w.refused[key][role] = now
 		first = now
 	}
 	return first
 }
 
-func (t *BuildTester) planReadAnswered(key string) {
+func (t *BuildTester) planReadAnswered(key, role string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	delete(t.watchedLocked().refused, key)
+	delete(t.watchedLocked().refused[key], role)
 }
 
 func (w *buildWatched) holdsLocked() bool {

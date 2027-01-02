@@ -192,10 +192,10 @@ func TestMergeBotBuildStallWaitsWhileAnotherReplicaReadsTheBuild(t *testing.T) {
 			store := r.sentStall()
 			healthy, faulty := r.replica(store, r.tester), r.replica(store, tc.faulty(r))
 			r.stallPasses(50*time.Minute, []*Bot{healthy, faulty}, faulty)
-			plan := r.jobsOf(BuildRolePlan)[0]
-			r.admit(plan)
+			r.admit(r.jobsOf(BuildRolePlan)[0])
+			r.admit(r.jobsOf(BuildRoleInventory)[0])
 			r.stallPasses(20*time.Minute, []*Bot{healthy, faulty}, faulty)
-			r.run(plan, jobRun{objects: r.planObjects()})
+			r.runPlan(r.planObjects())
 			r.stallPasses(4*time.Minute, []*Bot{healthy, faulty}, faulty)
 			for i, part := range r.jobsOf(BuildRolePart) {
 				r.run(part, jobRun{objects: r.partObjects(i+1, 0, nil)})

@@ -40,7 +40,7 @@ if [[ -s $out/share ]]; then
 	fi
 	read -r machine_before cgroup_before <<<"$(mb_oom_counts)"
 	mb_check_checkout
-	bazel test "${bazel_args[@]}" "${base_metadata[@]}" "--remote_download_regex=.*testlogs/.*/(test[.](xml|log)|test_attempts/attempt_[0-9]+[.](xml|log))$" "--build_event_json_file=$out/bep.json" "--build_metadata=COMMIT_SHA=$MB_COMMIT" -- "${share[@]}" || exit_code=$?
+	bazel test "${bazel_args[@]}" "${test_args[@]}" "${base_metadata[@]}" "--remote_download_regex=.*testlogs/.*/(test[.](xml|log)|test_attempts/attempt_[0-9]+[.](xml|log))$" "--build_event_json_file=$out/bep.json" "--build_metadata=COMMIT_SHA=$MB_COMMIT" -- "${share[@]}" || exit_code=$?
 	oom_after=$(mb_oom_counts)
 fi
 printf '%s\n' "$exit_code" >"$out/group.exit"

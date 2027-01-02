@@ -959,7 +959,7 @@ func (r *buildRig) plan() buildPlan {
 		labels[i] = t.Label
 	}
 	p := buildPlan{Commit: r.s.SHA, Base: r.s.BaseSHA, BazelOptions: r.tester.Settings.BazelOptions,
-		BaseFiles: r.baseFiles, TargetsSHA256: targetsSHA256(labels),
+		BaseFiles: r.baseFiles, TargetsSHA256: targetsSHA256(labels), Platforms: r.tester.Settings.platforms(),
 		Targets: r.targets, Dropped: []buildDropped{{Label: "//m:manual_library", Reason: droppedManual}}}
 	for i := 1; i <= r.tester.Settings.Parts; i++ {
 		p.Parts = append(p.Parts, buildPlanPart{Part: i, Arch: "amd64", Targets: []string{}})
@@ -1069,6 +1069,9 @@ func (r *buildRig) publishForJob(name, jobName string, run jobRun) {
 		worker.send(BuildWatchPods, BuildWatchObject{Token: token, Pod: &p}, false)
 	}
 	m := buildManifest{Commit: r.s.SHA, TargetsSHA256: r.plan().TargetsSHA256}
+	if r.jobEvent(name, BuildJobIntent).Role == BuildRoleInventory {
+		m.TargetsSHA256 = r.inventorySHA256(run.objects[BuildInventoryObject])
+	}
 	var data []byte
 	if run.upload != nil {
 		data = run.upload()
@@ -1134,13 +1137,80 @@ func (r *buildRig) completeServiceJob(run string, objects map[string][]byte) {
 	r.run(run, jobRun{objects: objects})
 }
 
-func (r *buildRig) planObjects() map[string][]byte {
+func (r *buildRig) inventory() []buildTarget {
 	p := r.plan()
-	inventory := slices.Clone(p.Targets)
-	for _, target := range p.Dropped {
-		inventory = append(inventory, buildTarget{Label: target.Label})
+	inventory := make([]buildTarget, 0, len(p.Targets)+len(p.Dropped))
+	for _, target := range p.Targets {
+		target.Platform = BuildArchNative
+		if slices.Contains(r.armTargets, target.Label) && r.extraArch != BuildArchKata {
+			target.Platform = BuildArchArm
+		}
+		inventory = append(inventory, target)
 	}
-	return map[string][]byte{BuildPlanObject: mustJSON(p), BuildInventoryObject: mustJSON(inventory)}
+	for _, target := range p.Dropped {
+		platform := ""
+		if target.Reason == droppedIncompatible {
+			platform = buildPlatformNone
+		}
+		inventory = append(inventory, buildTarget{Label: target.Label, Platform: platform})
+	}
+	return inventory
+}
+
+func (r *buildRig) planObjects() map[string][]byte {
+	return map[string][]byte{BuildPlanObject: mustJSON(r.plan()), BuildInventoryObject: mustJSON(r.inventory())}
+}
+
+func (r *buildRig) inventorySHA256(object []byte) string {
+	inventory := r.inventory()
+	var stored []buildTarget
+	if object != nil && json.Unmarshal(object, &stored) == nil {
+		inventory = stored
+	}
+	labels := make([]string, len(inventory))
+	for i, target := range inventory {
+		labels[i] = target.Label
+	}
+	return targetsSHA256(labels)
+}
+
+func splitPlanObjects(objects map[string][]byte) (plan, inventory map[string][]byte) {
+	plan = map[string][]byte{}
+	for name, object := range objects {
+		if name == BuildInventoryObject {
+			inventory = map[string][]byte{name: object}
+		} else {
+			plan[name] = object
+		}
+	}
+	return plan, inventory
+}
+
+func (r *buildRig) runPlan(objects map[string][]byte) {
+	r.t.Helper()
+	r.runPlanJob(jobRun{objects: objects})
+}
+
+func (r *buildRig) runPlanJob(run jobRun) {
+	r.t.Helper()
+	var inventory map[string][]byte
+	if run.objects != nil {
+		run.objects, inventory = splitPlanObjects(run.objects)
+	}
+	r.run(r.jobsOf(BuildRolePlan)[0], run)
+	r.runInventory(jobRun{objects: inventory})
+}
+
+func (r *buildRig) planJobObjects() map[string][]byte {
+	return map[string][]byte{BuildPlanObject: mustJSON(r.plan())}
+}
+
+func (r *buildRig) runInventory(run jobRun) {
+	r.t.Helper()
+	if run.objects == nil && run.upload == nil {
+		run.objects = map[string][]byte{BuildInventoryObject: mustJSON(r.inventory())}
+	}
+	r.run(r.jobsOf(BuildRoleInventory)[0], run)
 }
 
 func bepCompletion(label, config string, success bool) string {
@@ -1193,7 +1263,7 @@ func (r *buildRig) partObjects(i int, exit int, results map[string]string) map[s
 	if len(part.Targets) == 0 {
 		exit = 4
 	} else {
-		bep.WriteString(bepIdentity(r.s.SHA, p.Base))
+		bep.WriteString(bepIdentityOn(r.s.SHA, p.Base, p.Platforms.of(part.Arch)))
 	}
 	for _, label := range part.Targets {
 		isTest := slices.ContainsFunc(r.targets, func(target buildTarget) bool { return target.Label == label && target.Test })
@@ -1236,9 +1306,17 @@ func (r *buildRig) partObjects(i int, exit int, results map[string]string) map[s
 }
 
 func bepIdentity(commit, base string) string {
+	return bepIdentityOn(commit, base, "")
+}
+
+func bepIdentityOn(commit, base, platform string) string {
+	options := fmt.Sprintf(`{"optionName":"repo_env","optionValue":%q}`, "LEGION_BASE_SHA="+base)
+	if platform != "" {
+		options = fmt.Sprintf(`{"optionName":"platforms","optionValue":%q},`, platform) + options
+	}
 	return fmt.Sprintf(`{"id":{"buildMetadata":{}},"buildMetadata":{"metadata":{"COMMIT_SHA":%q}}}
-{"id":{"structuredCommandLine":{"commandLineLabel":"canonical"}},"structuredCommandLine":{"commandLineLabel":"canonical","sections":[{"sectionLabel":"command options","optionList":{"option":[{"optionName":"repo_env","optionValue":%q}]}}]}}
-`, commit, "LEGION_BASE_SHA="+base)
+{"id":{"structuredCommandLine":{"commandLineLabel":"canonical"}},"structuredCommandLine":{"commandLineLabel":"canonical","sections":[{"sectionLabel":"command options","optionList":{"option":[%s]}}]}}
+`, commit, options)
 }
 
 func bepEnd(exit int) string {
@@ -1247,13 +1325,16 @@ func bepEnd(exit int) string {
 
 func (r *buildRig) toParts(plan jobRun) []string {
 	r.t.Helper()
-	if read := r.read(); read.State != BuildPending || len(r.jobsOf(BuildRolePlan)) != 1 {
-		r.t.Fatalf("the first read made %d plan Jobs, state %v", len(r.jobsOf(BuildRolePlan)), read.State)
+	if read := r.read(); read.State != BuildPending || len(r.jobsOf(BuildRolePlan)) != 1 || len(r.jobsOf(BuildRoleInventory)) != 1 {
+		r.t.Fatalf("the first read made %d plan Jobs and %d inventory Jobs, state %v", len(r.jobsOf(BuildRolePlan)), len(r.jobsOf(BuildRoleInventory)), read.State)
 	}
 	if plan.objects == nil {
 		plan.objects = r.planObjects()
 	}
+	var inventory map[string][]byte
+	plan.objects, inventory = splitPlanObjects(plan.objects)
 	r.run(r.jobsOf(BuildRolePlan)[0], plan)
+	r.runInventory(jobRun{objects: inventory, workerCluster: plan.workerCluster})
 	read := r.read()
 	parts := r.jobsOf(BuildRolePart)
 	if read.State != BuildPending || len(parts) != len(r.plan().Parts) {
@@ -1312,15 +1393,22 @@ func TestBuildAdmissionBindsTheWorker(t *testing.T) {
 			r.admit(plan)
 			if row.name == "placement changed" {
 				r.read()
-				r.completeServiceJob(plan, r.planObjects())
+				r.runPlan(r.planObjects())
 			}
 			r.mgr.edit(r.jobName(plan), func(j *fakeBuildJob) { j.workload.Cluster = row.placement })
 			read := r.read()
 			if row.reason != "" {
 				wantNoResult(t, read, row.reason)
-				if refused, lost, deleted := r.jr.kinds(BuildJobRefused), r.jr.kinds(BuildJobLost), r.jr.kinds(BuildJobDeleted); row.refused &&
-					(len(refused) != 1 || len(lost) != 0 || len(deleted) != 1 || deleted[0].Name != r.jobName(plan)) {
-					t.Fatalf("a Job placed outside the workers: refusals %+v, losses %+v, deletes %+v; want one refusal, no loss and the manager Job deleted", refused, lost, deleted)
+				refused, lost, deleted := r.jr.kinds(BuildJobRefused), r.jr.kinds(BuildJobLost), r.jr.kinds(BuildJobDeleted)
+				var names []string
+				for _, e := range deleted {
+					names = append(names, e.Name)
+				}
+				slices.Sort(names)
+				want := []string{r.jobName(plan), r.jobName(r.jobsOf(BuildRoleInventory)[0])}
+				slices.Sort(want)
+				if row.refused && (len(refused) != 1 || len(lost) != 0 || !slices.Equal(names, want)) {
+					t.Fatalf("a Job placed outside the workers: refusals %+v, losses %+v, deletes %+v; want one refusal, no loss and the run's plan and inventory Jobs deleted", refused, lost, deleted)
 				}
 			} else if read.State != BuildPending || len(r.jr.kinds(BuildJobAdmitted)) != 0 {
 				t.Fatalf("Workload with no worker gave state %v and admission events %v", read.State, r.jr.kinds(BuildJobAdmitted))
@@ -1395,7 +1483,7 @@ func TestBuildRunsAtMostMaxRunningPartsAtOnce(t *testing.T) {
 		t.Fatalf("no Job of part %d", part)
 	}
 	read()
-	r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: r.planObjects()})
+	r.runPlan(r.planObjects())
 	read(1, 2)
 	read(1, 2)
 	r.restart(nil)
@@ -1442,7 +1530,7 @@ func TestBuildCapsThePartJobsOfEveryStagingTogether(t *testing.T) {
 	runPlan := func(s Staging, push StagingPush) {
 		t.Helper()
 		on(s, push)
-		r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: r.planObjects()})
+		r.runPlan(r.planObjects())
 	}
 	runPart := func(s Staging, push StagingPush, i int) {
 		t.Helper()
@@ -1476,69 +1564,73 @@ func TestBuildCapsThePartJobsOfEveryStagingTogether(t *testing.T) {
 }
 
 // TestBuildHeldRunIsLostOnlyAfterEndGraceOfRefusedReads: a run that the cap holds back reads its plan
-// again when a slot frees, here end_grace and more after its plan Job ended. A refused read of the
-// plan there loses the run only end_grace after the first refused read since the last good one.
-// After one refused read the next read sends the part, and a bucket that never answers still loses
-// the run, at that limit.
+// and its inventory again when a slot frees, here end_grace and more after its planning Jobs ended.
+// A refused read of either there loses the run only end_grace after the first refused read of that
+// Job's objects since their last good one. After one refused read the next read sends the part, and
+// a bucket that never answers still loses the run, at that limit, also where it refuses only the
+// inventory's objects and answers each read of the plan.
 func TestBuildHeldRunIsLostOnlyAfterEndGraceOfRefusedReads(t *testing.T) {
 	t.Parallel()
 	refused := errors.New("the bucket refuses the read")
-	for _, answers := range []bool{true, false} {
-		name := map[bool]string{true: "one_refused_read", false: "the_bucket_never_answers"}[answers]
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			r := newBuildRig(t)
-			withBuildCap(r, 2, 2)
-			first, firstPush := r.s, r.push
-			second := r.s
-			second.ID = uuid.MustParse("01940000-0000-7000-8000-000000000002")
-			secondPush := StagingPush{N: 1, Ref: "automation/merge-bot-build/y/1"}
-			on := func(s Staging, push StagingPush) { r.s, r.push = s, push }
-			r.read()
-			on(second, secondPush)
-			r.read()
-			on(first, firstPush)
-			r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: r.planObjects()})
-			r.read()
-			on(second, secondPush)
-			r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: r.planObjects()})
-			if got := r.read(); got.State != BuildPending || len(r.jobsOf(BuildRolePart)) != 0 {
-				t.Fatalf("setup: the second run is not held: state %v (%s), %d parts", got.State, got.Reason, len(r.jobsOf(BuildRolePart)))
-			}
-			r.now = r.now.Add(r.tester.Settings.EndGrace + 5*time.Minute)
-			on(first, firstPush)
-			r.run(r.jobsOf(BuildRolePart)[0], jobRun{objects: r.partObjects(1, 0, nil)})
-			on(second, secondPush)
-			r.bkt.refuse(refused, "")
-			refusedAt := r.now
-			limit := refusedAt.Add(r.tester.Settings.EndGrace)
-			for _, at := range []time.Time{refusedAt, limit.Add(-time.Second)} {
-				if read, err := r.tester.Read(t.Context(), second, secondPush, at); !errors.Is(err, refused) {
-					t.Fatalf("a read of the held run's plan at %v: state %v (%s), err %v; want the bucket's refusal before %v", at, read.State, read.Reason, err, limit)
+	for object, objectName := range map[string]string{"": "every_object", BuildPlanObject: "plan", BuildInventoryObject: "inventory",
+		"-inventory/" + BuildManifestObject: "inventory_manifest"} {
+		for _, answers := range []bool{true, false} {
+			name := map[bool]string{true: "one_refused_read", false: "the_bucket_never_answers"}[answers]
+			t.Run(objectName+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				r := newBuildRig(t)
+				withBuildCap(r, 2, 2)
+				first, firstPush := r.s, r.push
+				second := r.s
+				second.ID = uuid.MustParse("01940000-0000-7000-8000-000000000002")
+				secondPush := StagingPush{N: 1, Ref: "automation/merge-bot-build/y/1"}
+				on := func(s Staging, push StagingPush) { r.s, r.push = s, push }
+				r.read()
+				on(second, secondPush)
+				r.read()
+				on(first, firstPush)
+				r.runPlan(r.planObjects())
+				r.read()
+				on(second, secondPush)
+				r.runPlan(r.planObjects())
+				if got := r.read(); got.State != BuildPending || len(r.jobsOf(BuildRolePart)) != 0 {
+					t.Fatalf("setup: the second run is not held: state %v (%s), %d parts", got.State, got.Reason, len(r.jobsOf(BuildRolePart)))
 				}
-				if lost := r.jr.kinds(BuildJobLost); len(lost) != 0 {
-					t.Fatalf("a refused read at %v lost the held run: %+v", at, lost)
+				r.now = r.now.Add(r.tester.Settings.EndGrace + 5*time.Minute)
+				on(first, firstPush)
+				r.run(r.jobsOf(BuildRolePart)[0], jobRun{objects: r.partObjects(1, 0, nil)})
+				on(second, secondPush)
+				r.bkt.refuse(refused, object)
+				refusedAt := r.now
+				limit := refusedAt.Add(r.tester.Settings.EndGrace)
+				for _, at := range []time.Time{refusedAt, limit.Add(-time.Second)} {
+					if read, err := r.tester.Read(t.Context(), second, secondPush, at); !errors.Is(err, refused) {
+						t.Fatalf("a read of the held run's planning objects at %v: state %v (%s), err %v; want the bucket's refusal before %v", at, read.State, read.Reason, err, limit)
+					}
+					if lost := r.jr.kinds(BuildJobLost); len(lost) != 0 {
+						t.Fatalf("a refused read at %v lost the held run: %+v", at, lost)
+					}
+					if answers {
+						break
+					}
 				}
 				if answers {
-					break
+					r.bkt.refuse(nil, "")
+					if read, err := r.tester.Read(t.Context(), second, secondPush, refusedAt.Add(time.Minute)); err != nil || read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != 1 {
+						t.Fatalf("the read after one refused read: state %v (%s), err %v, %d parts; want the held part sent", read.State, read.Reason, err, len(r.jobsOf(BuildRolePart)))
+					}
+					return
 				}
-			}
-			if answers {
-				r.bkt.refuse(nil, "")
-				if read, err := r.tester.Read(t.Context(), second, secondPush, refusedAt.Add(time.Minute)); err != nil || read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != 1 {
-					t.Fatalf("the read after one refused read: state %v (%s), err %v, %d parts; want the held part sent", read.State, read.Reason, err, len(r.jobsOf(BuildRolePart)))
+				read, err := r.tester.Read(t.Context(), second, secondPush, limit)
+				if err != nil {
+					t.Fatalf("read at the limit %v: %v", limit, err)
 				}
-				return
-			}
-			read, err := r.tester.Read(t.Context(), second, secondPush, limit)
-			if err != nil {
-				t.Fatalf("read at the limit %v: %v", limit, err)
-			}
-			wantNoResult(t, read, refused.Error())
-			if lost := r.jr.kinds(BuildJobLost); len(lost) != 1 || !strings.Contains(lost[0].Reason, refused.Error()) {
-				t.Fatalf("lost events = %+v; want one that gives the bucket's refusal", lost)
-			}
-		})
+				wantNoResult(t, read, refused.Error())
+				if lost := r.jr.kinds(BuildJobLost); len(lost) != 1 || !strings.Contains(lost[0].Reason, refused.Error()) {
+					t.Fatalf("lost events = %+v; want one that gives the bucket's refusal", lost)
+				}
+			})
+		}
 	}
 }
 
@@ -1589,7 +1681,7 @@ func TestBuildTwoProcessesKeepOneCap(t *testing.T) {
 			for _, run := range runs {
 				r.s, r.push = run.s, run.push
 				r.read()
-				r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: r.planObjects()})
+				r.runPlan(r.planObjects())
 			}
 			testers := []*BuildTester{anotherBuildProcess(r.tester)}
 			testers[0].Manager = &meetingManager{BuildManager: r.tester.Manager, both: make(chan struct{})}
@@ -1642,7 +1734,7 @@ func TestBuildSendsNoPartForARunDecidedDuringItsPlanRead(t *testing.T) {
 	r := newBuildRig(t)
 	withBuildCap(r, 2, 1)
 	r.read()
-	r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: r.planObjects()})
+	r.runPlan(r.planObjects())
 	r.read()
 	parts := r.jobsOf(BuildRolePart)
 	if len(parts) != 1 {
