@@ -59,7 +59,10 @@ type heldSend struct {
 func startIntentListener(t *testing.T) *intentListener {
 	t.Helper()
 	l := &intentListener{arrived: make(chan heldSend, 64)}
-	stand := envoytest.New(t, envoytest.Live(intentSessionOne, intentSessionOne), envoytest.Live(intentSessionTwo, intentSessionTwo))
+	stand := envoytest.New(t)
+	for _, session := range []string{intentSessionOne, intentSessionTwo} {
+		stand.Set(envoytest.Live(session, session, "steer", "aside", "btw"))
+	}
 	stand.Before(func(ctx context.Context, call envoytest.Call) error {
 		if call.Sends() && !l.take(ctx, call.Send.Key) {
 			return ctx.Err()

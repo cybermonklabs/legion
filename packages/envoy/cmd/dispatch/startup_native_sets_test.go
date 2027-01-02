@@ -27,6 +27,7 @@ import (
 const (
 	firstSetSession  = "6aa5f170-2fe7-4444-a65a-01da43530be1"
 	secondSetSession = "d903e748-7771-45f7-a83f-ed0246c7832a"
+	machineOfSets    = "dispatch"
 )
 
 func apiStartup(t *testing.T, seed, first string, native ...string) *startupState {
@@ -34,7 +35,7 @@ func apiStartup(t *testing.T, seed, first string, native ...string) *startupStat
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	return &startupState{ctx: ctx, cancel: cancel, runner: jobRunner{roles: apiRole}, env: envGetter(nil), met: metrics.New(),
-		boot:        bootConfig{Roles: apiRole, RoleCaller: testRoleCaller(t), NATSCredential: natscred.EnvironmentCredential(testnats.SeedOnly(seed)), NativeNATSURLs: native},
+		boot:        bootConfig{Roles: apiRole, MachineID: machineOfSets, RoleCaller: testRoleCaller(t, machineOfSets), NATSCredential: natscred.EnvironmentCredential(testnats.SeedOnly(seed)), NativeNATSURLs: native},
 		envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: []string{first}}}}
 }
 
@@ -158,13 +159,14 @@ func startAPI(t *testing.T, state *startupState) (exit func()) {
 
 func TestTheLiveViewAloneConnectsToTheSecondSet(t *testing.T) {
 	t.Parallel()
+	first := []string{"dispatch", "dispatch-agent-stream", roleServiceConnection, sessionSendsConnection, sessionsConnection}
 	for _, row := range []struct {
-		name          string
-		native        bool
-		first, second []string
+		name   string
+		native bool
+		second []string
 	}{
-		{"with the setting", true, []string{"dispatch", "dispatch-agent-stream"}, []string{"dispatch-agent-stream-native"}},
-		{"without the setting", false, []string{"dispatch", "dispatch-agent-stream"}, nil},
+		{"with the setting", true, []string{"dispatch-agent-stream-native"}},
+		{"without the setting", false, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -178,7 +180,7 @@ func TestTheLiveViewAloneConnectsToTheSecondSet(t *testing.T) {
 			if _, one := state.agentStream.(*agentstream.NATS); one == row.native {
 				t.Errorf("the live view reads %T", state.agentStream)
 			}
-			for i, want := range [][]string{row.first, row.second} {
+			for i, want := range [][]string{first, row.second} {
 				testwait.Until(t, fmt.Sprintf("set %d to hold the connections %v", i+1, want), func() ([]string, bool) {
 					got := slices.Sorted(maps.Keys(openAt(t, sets[i].Server)))
 					return got, slices.Equal(got, want)

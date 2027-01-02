@@ -125,6 +125,11 @@ func (s *standInSessions) ask(ctx context.Context, question string, request, ans
 		return &envoybus.ErrUnavailable{
 			Reason: away.Reason, RetryAfter: time.Duration(away.RetryAfterMs) * time.Millisecond, Err: errors.New(away.Error),
 		}
+	case http.StatusGatewayTimeout:
+		if question == "store" {
+			return fmt.Errorf("%w: %s", envoybus.ErrUnacknowledged, content)
+		}
+		return &envoybus.ErrMayHaveActed{Err: fmt.Errorf("the stand-in for Envoy: %s", content)}
 	default:
 		return fmt.Errorf("the stand-in for Envoy answered %s to %s: %s", response.Status, question, content)
 	}

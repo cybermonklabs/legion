@@ -73,8 +73,10 @@ func startHandoffListener(t *testing.T) *handoffListener {
 		stopped.HandsOff = true
 		return stopped
 	})
-	stand.Landed(func(_ context.Context, send envoytest.Send) error {
-		listener.took(send.Session)
+	stand.Before(func(_ context.Context, call envoytest.Call) error {
+		if call.Ask == envoytest.AskResolve {
+			listener.took(call.Send.Session)
+		}
 		return nil
 	})
 	listener.Server = httptest.NewServer(apitest.EachBuildsEnvoy(stand, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -124,20 +124,21 @@ func (a natsAccesses) follow(ctx context.Context, clk clock.Clock, log *slog.Log
 	}
 }
 
-func connectRoleService(caller dispatchenvoy.RoleCaller, urls []string, lookup func(string) (string, bool), credential natscred.Credential) (*envoybus.RoleService, error) {
-	return envoybus.ConnectRoleService(roleServiceConnection, urls, lookup, caller.ReplyPrefix, caller.Subject, envoybus.WithRoleServiceCredential(credential))
+func connectRoleService(caller dispatchenvoy.RoleCaller, urls []string, lookup func(string) (string, bool), credential natscred.Credential, options ...bus.DialOption) (*envoybus.RoleService, error) {
+	return envoybus.ConnectRoleService(roleServiceConnection, urls, lookup, caller.ReplyPrefix, caller.Subject, envoybus.WithRoleServiceCredential(credential), envoybus.WithRoleServiceDial(options...))
 }
 
-func connectSessions(machineID string, urls []string, lookup func(string) (string, bool), credential natscred.Credential, logger bus.DialOption) (*envoybus.DispatchSessions, *envoybus.Publisher, error) {
+func connectSessions(machineID string, urls []string, lookup func(string) (string, bool), credential natscred.Credential, options ...bus.DialOption) (*envoybus.DispatchSessions, *envoybus.Publisher, error) {
 	handed, err := bus.WithProcessCredential(credential)
 	if err != nil {
 		return nil, nil, err
 	}
-	sessions, err := envoybus.ConnectDispatchSessions(sessionsConnection, urls, lookup, natsgrant.DispatchEndpointsReplyPrefix(machineID), machineID, handed, logger)
+	options = append([]bus.DialOption{handed}, options...)
+	sessions, err := envoybus.ConnectDispatchSessions(sessionsConnection, urls, lookup, natsgrant.DispatchEndpointsReplyPrefix(machineID), machineID, options...)
 	if err != nil {
 		return nil, nil, err
 	}
-	sends, err := envoybus.ConnectPublisher(sessionSendsConnection, urls, lookup, natsgrant.DispatchPublisherReplyPrefix(machineID), envoybus.PublisherClocks{}, handed, logger)
+	sends, err := envoybus.ConnectPublisher(sessionSendsConnection, urls, lookup, natsgrant.DispatchPublisherReplyPrefix(machineID), envoybus.PublisherClocks{}, options...)
 	if err != nil {
 		sessions.Close()
 		return nil, nil, err

@@ -139,9 +139,9 @@ func openAt(t *testing.T, servers ...*testnats.Server) map[string]bool {
 	return open
 }
 
-func testRoleCaller(t *testing.T) dispatchenvoy.RoleCaller {
+func testRoleCaller(t *testing.T, machineID string) dispatchenvoy.RoleCaller {
 	t.Helper()
-	caller, err := dispatchenvoy.NewRoleCaller(testMachineID)
+	caller, err := dispatchenvoy.NewRoleCaller(machineID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +156,7 @@ func startWithOutbox(t *testing.T, urls ...string) (state *startupState, exit fu
 func startWithOutboxOn(t *testing.T, startClock clock.Clock, urls ...string) (state *startupState, exit func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
-	state = &startupState{ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil), boot: bootConfig{MachineID: testMachineID, RoleCaller: testRoleCaller(t)}, met: metrics.New(),
+	state = &startupState{ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil), boot: bootConfig{MachineID: testMachineID, RoleCaller: testRoleCaller(t, testMachineID)}, met: metrics.New(),
 		natsTries: envoybustest.StartTries{Clock: startClock}, natsLog: envoybustest.Logger(t),
 		envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: urls}}}
 	closeNATS := state.connectMessageBus()
@@ -243,7 +243,11 @@ func TestASilentNATSHoldsNoLaterConnectionOfTheStart(t *testing.T) {
 				freeze()
 			}
 			startClock := clocktest.New(time.Now())
+			starting := time.Now()
 			state, _ := startWithOutboxOn(t, startClock, urls...)
+			if took, within := time.Since(starting), 2*try+natsAccessStartWait; took >= within {
+				t.Errorf("the start's own connections returned %s after it began, want less than %s: one first try and the wait for the rights", took.Round(time.Millisecond), within)
+			}
 			if !row.beforeStart {
 				freeze()
 			}

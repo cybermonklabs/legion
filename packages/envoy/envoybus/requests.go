@@ -47,6 +47,7 @@ type RoleServiceOption func(*roleServiceOptions)
 type roleServiceOptions struct {
 	clock      clock.Clock
 	credential *natscred.Credential
+	dial       []bus.DialOption
 }
 
 // WithRoleServiceClock times two waits on c in place of the machine's clock: the one before a
@@ -61,6 +62,11 @@ func WithRoleServiceClock(c clock.Clock) RoleServiceOption {
 // handed over once is gone by then, and a changed file is another user than the process's own.
 func WithRoleServiceCredential(credential natscred.Credential) RoleServiceOption {
 	return func(o *roleServiceOptions) { o.credential = &credential }
+}
+
+// WithRoleServiceDial dials with options too, as ConnectDispatchSessions does.
+func WithRoleServiceDial(options ...bus.DialOption) RoleServiceOption {
+	return func(o *roleServiceOptions) { o.dial = append(o.dial, options...) }
 }
 
 // ReplyState says whether the answers to the requests of a RoleService or a DispatchSessions can arrive.
@@ -95,7 +101,7 @@ func ConnectRoleService(name string, urls []string, environment func(string) (st
 	for _, option := range options {
 		option(&opts)
 	}
-	dial := []bus.DialOption{bus.WithClock(opts.clock)}
+	dial := append([]bus.DialOption{bus.WithClock(opts.clock)}, opts.dial...)
 	if opts.credential != nil {
 		credential, err := bus.WithProcessCredential(*opts.credential)
 		if err != nil {

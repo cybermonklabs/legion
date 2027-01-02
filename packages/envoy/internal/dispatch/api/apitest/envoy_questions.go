@@ -55,6 +55,7 @@ func (q EnvoyQuestions) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	answer, err := q.answer(r)
 	var unavailable *envoybus.ErrUnavailable
+	var acted *envoybus.ErrMayHaveActed
 	switch {
 	case err == nil:
 		_ = json.NewEncoder(w).Encode(answer)
@@ -63,6 +64,9 @@ func (q EnvoyQuestions) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"error": err.Error(), "reason": unavailable.Reason, "retry_after_ms": unavailable.RetryAfter.Milliseconds(),
 		})
+	case errors.As(err, &acted), errors.Is(err, envoybus.ErrUnacknowledged):
+		w.WriteHeader(http.StatusGatewayTimeout)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 	default:
 		w.WriteHeader(http.StatusInternalServerError)
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
