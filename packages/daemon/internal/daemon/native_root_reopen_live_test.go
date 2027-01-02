@@ -68,8 +68,8 @@ func TestAReopenedRootStillRetriesWhenItsArchitectCannotReturn(t *testing.T) {
 
 // TestAReopenedRootArchitectThatDiesInReviewStartsAgain moves the reopened root to needs_review
 // as its architect's own session does, then ends that architect's process during its turn. The
-// daemon starts the architect again, the architect finishes its turn, and only then does Dispatch
-// verify the close.
+// daemon starts the architect again once and starts no reviewer or tester, the architect finishes
+// its turn, and only then does Dispatch verify the close.
 func TestAReopenedRootArchitectThatDiesInReviewStartsAgain(t *testing.T) {
 	t.Parallel()
 	exerciseBoardReopen(t, true, false, "architect-died-in-review")
@@ -489,7 +489,7 @@ func wantReopenedArchitectRelaunch(r *tasksRig, client *dispatch.HTTPClient, arc
 	shown := scratchIssueOf(t, r.dispatch.base, issue)
 	t.Logf("the architect dies at Dispatch status %s (revision %d), issue generation %d, claim generation %d, serving generation %d",
 		shown.Status, shown.LastSeq, local.Generation, stored.Generation, stored.ServingGeneration)
-	mark := r.logs.Len()
+	mark, calls := r.logs.Len(), len(r.rt.Calls())
 	r.rt.Emit(runtime.Observation{Locator: *process.Locator, Kind: runtime.Gone, Detail: "the architect process ended"})
 	architect.closeConn()
 	r.ended[architect.token] = true
@@ -547,7 +547,23 @@ func wantReopenedArchitectRelaunch(r *tasksRig, client *dispatch.HTTPClient, arc
 		}
 		return after.State == "closed" && after.Disposition == "verified" && after.Request != nil && after.Request.ExpectedRevision >= touched
 	})
-	t.Logf("the relaunched architect finished its turn, and Dispatch verified the close at revision %d", after.Request.ExpectedRevision)
+	var starts int
+	for _, call := range r.rt.Calls()[calls:] {
+		if call.Method != "Spawn" && call.Method != "Resume" {
+			continue
+		}
+		if call.Spec.Role == claim.RoleReviewer || call.Spec.Role == claim.RoleTester {
+			t.Fatalf("the architect's new start also started %s process %s", call.Spec.Role, call.Spec.Claim)
+		}
+		if call.Spec.Claim == architect.token {
+			starts++
+		}
+	}
+	if starts != 1 {
+		t.Fatalf("the reopened architect started %d times after its death, want once", starts)
+	}
+	t.Logf("the relaunched architect finished its turn after one new start and no reviewer or tester start, and Dispatch verified the close at revision %d",
+		after.Request.ExpectedRevision)
 }
 
 const reopenMergeSecret = "reopen-merge-fixture"
