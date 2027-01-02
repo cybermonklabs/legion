@@ -39,6 +39,7 @@ func TestMain(m *testing.M) {
 // elsewhere. Omitting cgroup.kill must leave the populated control failing;
 // killing a parent instead must kill the outside control and fail this probe.
 func TestCgroupProbe(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("LEGION_PROBE_PARENT_cgroup") == "" {
 		t.Skip("guest of credentialtest:cgroup_probe_test only")
 	}
@@ -76,6 +77,7 @@ func TestCgroupProbe(t *testing.T) {
 			t.Run("swap", swapRealCgroupLeaf)
 			t.Run("stop", stopRealSession)
 			t.Run("survivor", survivingProcessKeepsItsLeaf)
+			t.Run("own", ownCgroupRoutesAgree)
 		})
 	}
 }

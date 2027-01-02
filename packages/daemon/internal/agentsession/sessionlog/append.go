@@ -39,6 +39,9 @@ const (
 	executorDoor
 	leaseDoor
 	evidenceDoor
+	// notStartedDoor is EndNotStarted, the one door a not_started result goes through. The
+	// executor's unfenced door and the lease door refuse one.
+	notStartedDoor
 )
 
 // AppendInput appends one gateway input under opts.
@@ -59,8 +62,12 @@ func (l *PG) AppendInput(ctx context.Context, sid uuid.UUID, actor event.Actor, 
 	return seq, dup, nil
 }
 
-// AppendResult appends an executor's results and output chunks.
+// AppendResult appends an executor's results and output chunks. A not_started result goes only
+// through EndNotStarted, and is refused here before anything reaches the log.
 func (l *PG) AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.Event) ([]int64, error) {
+	if err := refuseNotStarted(evs); err != nil {
+		return nil, fmt.Errorf("sessionlog: append results to %s: %w", sid, err)
+	}
 	seqs, err := l.appendStepOrBatch(ctx, sid, nil, executorDoor, evs)
 	if err != nil {
 		return nil, fmt.Errorf("sessionlog: append results to %s: %w", sid, err)
@@ -71,6 +78,9 @@ func (l *PG) AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.Event
 // AppendFileResult returns the sequence only when this call inserted its result.
 // A prior driver may have recorded a failure for the same call instead.
 func (l *PG) AppendFileResult(ctx context.Context, sid uuid.UUID, ev event.Event) (int64, error) {
+	if err := refuseNotStarted([]event.Event{ev}); err != nil {
+		return 0, fmt.Errorf("sessionlog: append a file result to %s: %w", sid, err)
+	}
 	if checked, call, ok := stepEvent(executorDoor, ev); ok && ev.Kind == event.KindToolResult {
 		seq, inserted, err := l.appendStep(ctx, sid, nil, checked, call)
 		if inserted {
@@ -81,8 +91,30 @@ func (l *PG) AppendFileResult(ctx context.Context, sid uuid.UUID, ev event.Event
 	return 0, ErrWriter
 }
 
+// refuseNotStarted refuses a not_started result at a door other than EndNotStarted, before the
+// log is asked anything. A not_started closes a call the live lease holder may still run, so only
+// the fenced door writes one; the database refuses it at every other door as well.
+func refuseNotStarted(evs []event.Event) error {
+	for i, ev := range evs {
+		if ev.Kind != event.KindToolResult {
+			continue
+		}
+		var b struct {
+			Status event.ResultStatus `json:"status"`
+		}
+		if json.Unmarshal(ev.Body, &b) == nil && b.Status == event.StatusNotStarted {
+			return fmt.Errorf("event %d (%s by %s): a not_started result is written only through EndNotStarted: %w",
+				i, ev.Kind, ev.Author, ErrWriter)
+		}
+	}
+	return nil
+}
+
 // Write appends evs fenced by epoch. Each event's Epoch becomes epoch.
 func (l *PG) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error) {
+	if err := refuseNotStarted(evs); err != nil {
+		return nil, fmt.Errorf("sessionlog: write to %s at epoch %d: %w", sid, epoch, err)
+	}
 	seqs, err := l.appendStepOrBatch(ctx, sid, &epoch, leaseDoor, evs)
 	if err != nil {
 		return nil, fmt.Errorf("sessionlog: write to %s at epoch %d: %w", sid, epoch, err)
@@ -291,6 +323,10 @@ func admit(through door, ev event.Event) error {
 		}
 	case executorDoor:
 		if (ev.Kind == event.KindToolResult || ev.Kind == event.KindOutputChunk) && ev.Author == event.AuthorExecutor {
+			return nil
+		}
+	case notStartedDoor:
+		if ev.Kind == event.KindToolResult && ev.Author == event.AuthorExecutor {
 			return nil
 		}
 	case evidenceDoor:
@@ -937,11 +973,12 @@ func appendCallError(err error) error {
 }
 
 func resultStatus(through door, status event.ResultStatus) bool {
+	if through == notStartedDoor {
+		return status == event.StatusNotStarted
+	}
 	switch status {
 	case event.StatusOK, event.StatusError, event.StatusCancelled, event.StatusTimeout:
 		return true
-	case event.StatusNotStarted:
-		return through == executorDoor
 	case event.StatusMayHaveRun:
 		return through == leaseDoor
 	}

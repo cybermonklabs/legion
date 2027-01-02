@@ -81,6 +81,10 @@ func TestACancelSendsNoSessionWideStop(t *testing.T) {
 		event.StopRequested{DeliveryID: "stop"}), sessionlog.AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}
+	// The tool ran, so the stop waits for this executor's evidence, which a rig with no delegated
+	// cgroup cannot give. The cancel ended the tool, and a reboot's fence ends that wait.
+	r.await(sid, "the driver to ask for evidence", kind(event.KindEvidenceAsked))
+	r.fenceByNewBoot(sid)
 	r.await(sid, "the stop to complete", kind(event.KindStopComplete))
 	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "stop to send its end request", func() bool {
 		return rec.endRequests() == 1

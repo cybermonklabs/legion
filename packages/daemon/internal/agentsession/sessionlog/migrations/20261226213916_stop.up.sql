@@ -454,6 +454,19 @@ begin
     insert into public.events (session_id, seq, kind, author, actor, epoch, body)
     values (sid, next_seq, 'calls_fenced', 'driver', f.actor, 0,
         jsonb_build_object('fence_id', f.id, 'method', f.method, 'executor_id', f.executor_id, 'incarnation', f.incarnation));
+    -- The fence is the proof that no process of the incarnation exists: a newer boot of its host,
+    -- or the terminated container it ran in. Its reaper is a process of that same boot and
+    -- container, started by the executor with no placement of its own, so no consumer of its
+    -- rights survives the fence, and no right of it can be taken again, since every consume needs
+    -- that incarnation's current credential. So a right it consumed is discharged here, whether
+    -- its child was made or not, and a right it never took is revoked. Both close in this
+    -- transaction. Only the two methods whose proof is checked above close anything.
+    update public.launch_tickets set state = 'closed',
+        closed_reason = case when state = 'consumed' then 'discharged' else 'revoked' end,
+        closed_detail = format('calls_fenced at %s: fence %s, %s', next_seq, f.id, f.method),
+        closed_seq = next_seq
+    where session_id = sid and incarnation = f.incarnation and state <> 'closed'
+        and f.method in ('host_rebooted', 'pod_deleted');
     perform pg_notify('agentsession', json_strip_nulls(json_build_object('session', sid, 'seq', next_seq, 'owner', holder))::text);
     return sid;
 end
@@ -797,6 +810,18 @@ begin
         if cgroup is not null and (entry -> 'cgroup_ids' ->> g::text) is distinct from cgroup then
             raise sqlstate 'P1008' using message = 'stale_report: the generation recorded another cgroup';
         end if;
+        -- A retired instance is answered only by the group evidence of its retirement. The
+        -- generation's reaper may answer after it: a reaper that was read as lost may only have
+        -- stopped answering, and the group reading clears that loss. Its report would then
+        -- discharge rights and move a cutoff for an instance whose evidence the group drain owns.
+        -- A generation whose instance is another one, and a fence, are not affected.
+        if exists (select 1 from jsonb_each(all_reapers) r
+            join public.executor_incarnations i on r.key = i.executor_id || '/' || i.incarnation::text
+            where i.executor_id = exec_id and i.host_ref = reg.host_ref
+                and r.value -> 'retired_cgroup_ids' ? (entry -> 'cgroup_ids' ->> g::text)) then
+            raise sqlstate 'P1008' using message = format('cgroup_retired: generation %s ran in cgroup %s, which is retired',
+                g, entry -> 'cgroup_ids' ->> g::text);
+        end if;
         entry := jsonb_set(entry, '{cutoff}', to_jsonb(greatest(cut, (entry ->> 'cutoff')::bigint)));
         if coalesce(event_body ->> 'drain_id', '') <> '' then
             entry := jsonb_set(entry, '{drained_generation}', to_jsonb(g));
@@ -825,7 +850,28 @@ declare
     prior_raw bytea;
     prior_batch_length integer;
     holder text;
+    door_owner name;
 begin
+    -- Go reads a tool_result's keys ignoring case, where this log reads status and call_id by
+    -- their exact keys. A body that spells either another way is refused, so both readers agree on
+    -- what the result says and which call it ends. chr(383), the long s, folds to s in Go.
+    if event_kind = 'tool_result' and jsonb_typeof(event_body) = 'object' then
+        if exists (select 1 from jsonb_object_keys(event_body) k where k not in ('status', 'call_id')
+            and lower(translate(k, chr(383), 's')) in ('status', 'call_id')) then
+            raise sqlstate 'P1001' using message = 'a tool_result names its status and its call only as status and call_id';
+        end if;
+    end if;
+    -- A not_started result closes a call the live lease holder may still run, so it is written only
+    -- through agentsession_end_not_started, which runs as its owner and calls this function. Any
+    -- other caller runs this function as itself and is refused here, before a result already in
+    -- the log could answer it as a repeat. events_guard_not_started refuses a plain insert.
+    if event_kind = 'tool_result' and event_body ->> 'status' = 'not_started' then
+        select pg_get_userbyid(proowner) into door_owner from pg_proc
+        where oid = 'public.agentsession_end_not_started(uuid, text, uuid, text, bigint, text, text, uuid, uuid, text, jsonb, bytea, bigint)'::regprocedure;
+        if current_user is distinct from door_owner then
+            raise sqlstate 'P1001' using message = 'a not_started result is written only through agentsession_end_not_started';
+        end if;
+    end if;
     if event_kind = 'model_reply' and coalesce(event_body ->> 'attempt_id', '') <> '' then
         select kind, seq, body, raw, batch_length into prior_kind, prior_seq, prior_body, prior_raw, prior_batch_length
         from public.events where session_id = sid and kind in ('model_reply', 'model_charge')
@@ -1099,6 +1145,34 @@ begin
     values (p_sid, head + 1, p_kind, 'executor', 0, p_body);
     update public.sessions set head_seq = head + 1 where id = p_sid
     returning case when lease_expires_at > clock_timestamp() then lease_owner end into holder;
+    -- An authenticated empty that an incarnation reports for its own generation's reaper
+    -- discharges the consumed rights its challenge covered, in the transaction that writes it:
+    -- the rights whose handoff or abort this log refused. Every inside right of a generation is
+    -- forked by that generation's reaper and by nothing else. The reaper reads its calls ended
+    -- only once admission is sealed, and the seal is kept on disk before it is answered; a launch
+    -- checks the seal again under the lock that writes its clone mark, and the reading waits for
+    -- every launch past that mark to resolve. So a right it took and never cloned can no longer
+    -- clone, whoever holds it paused past its consume. No right is reserved while the stop is
+    -- pending (agentsession_blocked), so the challenge covers every right of the generation.
+    --
+    -- A report a later incarnation relays for an earlier one discharges nothing: those rights
+    -- close through the adoption, against what the surviving reaper recorded, or through a fence,
+    -- and a right that reaper cannot account for stays owed. A session_cgroup report discharges
+    -- nothing either. The instance it reads empty does not hold the reaper, which the executor
+    -- starts outside it, so a reaper that stopped answering may still be alive, holding a claim
+    -- and a pinned call leaf, and clone after the reading. Loss, retirement, a report that
+    -- answers no challenge and the executor's word discharge nothing.
+    if p_kind = 'processes_ended' and coalesce(p_body ->> 'drain_id', '') <> ''
+        and p_body ->> 'scope' is distinct from 'session_cgroup' and p_reporter = reported then
+        update public.launch_tickets t set state = 'closed', closed_reason = 'discharged',
+            closed_detail = format('processes_ended at %s answered drain %s', head + 1, p_body ->> 'drain_id'),
+            closed_seq = head + 1
+        from public.stop_drains d
+        where d.drain_id = (p_body ->> 'drain_id')::uuid and d.session_id = p_sid
+            and d.cgroup_id = 0 and d.incarnation = reported
+            and t.session_id = p_sid and t.state = 'consumed' and not t.outside and t.seq <= d.covers_seq
+            and t.incarnation = reported and t.generation = d.generation;
+    end if;
     perform pg_notify('agentsession', json_strip_nulls(json_build_object('session', p_sid, 'seq', head + 1, 'owner', holder))::text);
     return head + 1;
 end
@@ -1131,7 +1205,7 @@ create table public.launch_tickets (
     pid_ns bigint,
     cgroup_ns bigint,
     consumed_at timestamptz,
-    closed_reason text check (closed_reason in ('abort', 'handoff', 'revoked', 'no_fork')),
+    closed_reason text check (closed_reason in ('abort', 'handoff', 'revoked', 'no_fork', 'discharged', 'exec_failed')),
     closed_detail text,
     closed_seq bigint,
     created_at timestamptz not null default clock_timestamp(),
@@ -1162,7 +1236,7 @@ grant select on public.launch_tickets, public.stop_drains
 
 create function public.agentsession_reserve_tool_attempt(
     p_sid uuid, p_id text, p_reporter uuid, p_token text, p_epoch bigint, p_attempt uuid,
-    p_kind text, p_call text, p_generation bigint, p_cgroup bigint, p_launcher uuid
+    p_kind text, p_call text, p_generation bigint, p_cgroup bigint, p_launcher uuid, p_dir text
 ) returns bigint language plpgsql security definer set search_path = public, pg_temp as $$
 declare
     head bigint;
@@ -1188,6 +1262,14 @@ begin
     into head, live, workdir from public.sessions where id = p_sid for no key update;
     if not found then
         raise sqlstate 'P1012' using message = 'no such session';
+    end if;
+    -- A call runs only in the directory the session's workspace holds now. A Run that names any
+    -- other is refused before anything is reserved: no right of the call is then taken under a
+    -- directory where the fenced not_started door could never close it, and nothing forks there.
+    -- An exact retry of a reserved attempt is checked the same way, since the directory is not
+    -- part of the attempt's identity.
+    if p_kind = 'call' and (workdir = '' or p_dir is distinct from workdir) then
+        raise sqlstate 'P1027' using message = 'the workspace changed before the tool could start';
     end if;
     select coalesce(max(e.seq), 0) into workclaim from public.events e
         where e.session_id = p_sid and e.kind = 'workspace_set';
@@ -1226,6 +1308,14 @@ begin
             and (body ->> 'turn')::integer = planned_turn) then
             raise sqlstate 'P1005' using message = format('call %s of turn %s', p_call, planned_turn);
         end if;
+        -- A call has one unresolved attempt at a time. An earlier attempt that is still open, or
+        -- that became a child which neither started nor ended, may yet open its gate, so a new
+        -- attempt under another epoch, generation or incarnation waits until that one is settled.
+        if exists (select 1 from public.launch_tickets t where t.session_id = p_sid
+            and t.launch_kind = 'call' and t.call_id = p_call
+            and (t.state <> 'closed' or t.closed_reason = 'handoff')) then
+            raise sqlstate 'P1026' using message = format('an earlier attempt of call %s is not resolved', p_call);
+        end if;
     end if;
     payload := json_strip_nulls(json_build_object(
         'attempt_id', p_attempt, 'executor_id', p_id, 'incarnation', p_reporter,
@@ -1249,8 +1339,8 @@ begin
     return head + 1;
 end
 $$;
-revoke execute on function public.agentsession_reserve_tool_attempt(uuid, text, uuid, text, bigint, uuid, text, text, bigint, bigint, uuid) from public;
-grant execute on function public.agentsession_reserve_tool_attempt(uuid, text, uuid, text, bigint, uuid, text, text, bigint, bigint, uuid) to agentsession_executor;
+revoke execute on function public.agentsession_reserve_tool_attempt(uuid, text, uuid, text, bigint, uuid, text, text, bigint, bigint, uuid, text) from public;
+grant execute on function public.agentsession_reserve_tool_attempt(uuid, text, uuid, text, bigint, uuid, text, text, bigint, bigint, uuid, text) to agentsession_executor;
 
 create function public.agentsession_consume_launch_ticket(
     p_sid uuid, p_id text, p_reporter uuid, p_token text, p_attempt uuid, p_launcher uuid,
@@ -1304,40 +1394,88 @@ grant execute on function public.agentsession_consume_launch_ticket(uuid, text, 
 create function public.agentsession_close_launch_ticket(
     p_sid uuid, p_id text, p_reporter uuid, p_token text, p_attempt uuid, p_launcher uuid,
     p_reason text, p_detail text, p_child_pid bigint, p_child_start bigint, p_child_boot text,
-    p_child_pid_ns bigint, p_child_cgroup_ns bigint
+    p_child_pid_ns bigint, p_child_cgroup_ns bigint, p_leaf_cgroup bigint default 0
 ) returns boolean language plpgsql security definer set search_path = public, pg_temp as $$
 declare
     held public.launch_tickets%rowtype;
 begin
-    if p_reason not in ('abort', 'handoff') or (p_reason = 'handoff' and coalesce(p_detail, '') = '') then
-        raise sqlstate 'P1001' using message = 'a launch ticket closes with a proven abort or a tracked child';
+    if p_sid is null or p_id is null or p_reporter is null or p_token is null or p_attempt is null
+        or p_launcher is null or p_reason is null then
+        raise sqlstate 'P1001' using message = 'a launch ticket close names its session, executor, incarnation, credential, attempt, launcher and reason';
+    end if;
+    if p_reason not in ('abort', 'handoff', 'exec_failed')
+        or (p_reason in ('handoff', 'exec_failed') and coalesce(p_detail, '') = '') then
+        raise sqlstate 'P1001' using message = 'a launch ticket closes with a proven abort, a tracked child or an empty call leaf';
+    end if;
+    -- A clone whose exec failed has no child to name: Go's Start gives no pid for it, and none is
+    -- invented. What closes it is the call leaf the reaper cloned it into and kept as read empty
+    -- once the clone was reaped, and only that close names a leaf.
+    if (p_reason = 'exec_failed') <> (coalesce(p_leaf_cgroup, 0) <> 0)
+        or (p_reason = 'exec_failed' and (p_leaf_cgroup <= 0
+            or row(p_child_pid, p_child_start, p_child_boot, p_child_pid_ns, p_child_cgroup_ns)
+                is distinct from row(0::bigint, 0::bigint, ''::text, 0::bigint, 0::bigint))) then
+        raise sqlstate 'P1001' using message = 'only a failed exec closes on a call leaf, and it names no child';
+    end if;
+    -- A handoff names the real child the right became, read from that child itself. An abort
+    -- proves that no clone was made, so it names no child.
+    if p_reason = 'handoff' and not coalesce(p_child_pid > 0 and p_child_start > 0
+        and coalesce(p_child_boot, '') <> '' and p_child_pid_ns > 0 and p_child_cgroup_ns > 0, false) then
+        raise sqlstate 'P1001' using message = 'a handoff names the child it became: its pid, start, boot and both namespaces';
+    end if;
+    if p_reason = 'abort' and row(coalesce(p_child_pid, 0), coalesce(p_child_start, 0), coalesce(p_child_boot, ''),
+        coalesce(p_child_pid_ns, 0), coalesce(p_child_cgroup_ns, 0))
+        is distinct from row(0::bigint, 0::bigint, ''::text, 0::bigint, 0::bigint) then
+        raise sqlstate 'P1001' using message = 'an abort proves no clone was made, so it names no child';
     end if;
     if not public.agentsession_authorize_executor(p_id, p_reporter, p_token, p_reporter) then
         raise sqlstate 'P1007' using message = 'executor credential is not current';
     end if;
+    -- The session first, then the ticket: the evidence append and the fence take the same order,
+    -- so a close that meets a discharge waits for it rather than deadlocking with it.
+    perform 1 from public.sessions where id = p_sid for no key update;
     select * into held from public.launch_tickets where attempt_id = p_attempt for update;
-    if not found or held.session_id <> p_sid or held.launcher_id <> p_launcher
-        or held.executor_id <> p_id or held.incarnation <> p_reporter then
+    -- Every identity term is compared with is distinct from, so no term can read as unknown and
+    -- let a close through that names nothing the row holds.
+    if not found or held.session_id is distinct from p_sid or held.launcher_id is distinct from p_launcher
+        or held.executor_id is distinct from p_id or held.incarnation is distinct from p_reporter then
         return false;
     end if;
+    -- The leaf is one the generation's reaper made for a call or helper it forks itself, under a
+    -- right that was consumed; it is never the instance the reaper itself is in, which can never
+    -- read empty while the reaper lives.
+    if p_reason = 'exec_failed' and (held.outside or held.launch_kind not in ('call', 'helper')
+        or held.consumed_at is null or p_leaf_cgroup = held.cgroup_id) then
+        return false;
+    end if;
+    -- A replay is taken only when it is the same close: its reason, detail, child and leaf.
     if held.state = 'closed' then
-        return held.closed_reason = p_reason and held.closed_detail is not distinct from nullif(p_detail, '');
+        return held.closed_reason = p_reason and held.closed_detail is not distinct from nullif(p_detail, '')
+            and row(held.child_pid, held.child_start_ticks, held.child_boot_id, held.child_pid_ns, held.child_cgroup_ns)
+                is not distinct from row(nullif(p_child_pid, 0), nullif(p_child_start, 0), nullif(p_child_boot, ''),
+                    nullif(p_child_pid_ns, 0), nullif(p_child_cgroup_ns, 0))
+            and held.leaf_cgroup_id is not distinct from nullif(p_leaf_cgroup, 0);
+    end if;
+    -- Only a consumed right became a child: a right never consumed was never granted to a forker.
+    if p_reason = 'handoff' and (held.state <> 'consumed' or held.consumed_at is null) then
+        return false;
     end if;
     update public.launch_tickets set state = 'closed', closed_reason = p_reason,
         closed_detail = nullif(p_detail, ''), child_pid = nullif(p_child_pid, 0),
         child_start_ticks = nullif(p_child_start, 0), child_boot_id = nullif(p_child_boot, ''),
-        child_pid_ns = nullif(p_child_pid_ns, 0), child_cgroup_ns = nullif(p_child_cgroup_ns, 0)
+        child_pid_ns = nullif(p_child_pid_ns, 0), child_cgroup_ns = nullif(p_child_cgroup_ns, 0),
+        leaf_cgroup_id = nullif(p_leaf_cgroup, 0)
     where attempt_id = p_attempt;
     return true;
 end
 $$;
-revoke execute on function public.agentsession_close_launch_ticket(uuid, text, uuid, text, uuid, uuid, text, text, bigint, bigint, text, bigint, bigint) from public;
-grant execute on function public.agentsession_close_launch_ticket(uuid, text, uuid, text, uuid, uuid, text, text, bigint, bigint, text, bigint, bigint) to agentsession_executor;
+revoke execute on function public.agentsession_close_launch_ticket(uuid, text, uuid, text, uuid, uuid, text, text, bigint, bigint, text, bigint, bigint, bigint) from public;
+grant execute on function public.agentsession_close_launch_ticket(uuid, text, uuid, text, uuid, uuid, text, text, bigint, bigint, text, bigint, bigint, bigint) to agentsession_executor;
 
 create function public.agentsession_adopt_launch_ticket(
     p_sid uuid, p_id text, p_reporter uuid, p_token text, p_original uuid, p_attempt uuid, p_launcher uuid,
     p_reason text, p_detail text, p_pid bigint, p_start bigint, p_boot text, p_pid_ns bigint, p_cgroup_ns bigint,
-    p_child_pid bigint, p_child_start bigint, p_child_boot text, p_child_pid_ns bigint, p_child_cgroup_ns bigint
+    p_child_pid bigint, p_child_start bigint, p_child_boot text, p_child_pid_ns bigint, p_child_cgroup_ns bigint,
+    p_leaf_cgroup bigint
 ) returns boolean language plpgsql security definer set search_path = public, pg_temp as $$
 declare
     held public.launch_tickets%rowtype;
@@ -1365,12 +1503,22 @@ begin
     -- Consumption already matched this tuple to the generation's handed-off reaper.
     if p_reason = 'handoff' then
         if not coalesce(p_child_pid > 0 and p_child_start > 0 and p_child_boot = p_boot
-            and p_child_pid_ns > 0 and p_child_cgroup_ns > 0, false) then
+            and p_child_pid_ns > 0 and p_child_cgroup_ns > 0, false) or coalesce(p_leaf_cgroup, 0) <> 0 then
             return false;
         end if;
     elsif p_reason = 'abort' then
         if row(p_child_pid, p_child_start, p_child_boot, p_child_pid_ns, p_child_cgroup_ns)
-            is distinct from row(0::bigint, 0::bigint, ''::text, 0::bigint, 0::bigint) then
+            is distinct from row(0::bigint, 0::bigint, ''::text, 0::bigint, 0::bigint)
+            or coalesce(p_leaf_cgroup, 0) <> 0 then
+            return false;
+        end if;
+    elsif p_reason = 'exec_failed' then
+        -- The clone failed to exec, so it has no child to name, and the surviving reaper kept that
+        -- the call leaf it cloned the attempt into read empty once the clone was reaped. The leaf
+        -- is never the instance the reaper itself is in.
+        if row(p_child_pid, p_child_start, p_child_boot, p_child_pid_ns, p_child_cgroup_ns)
+            is distinct from row(0::bigint, 0::bigint, ''::text, 0::bigint, 0::bigint)
+            or coalesce(p_leaf_cgroup, 0) <= 0 or p_leaf_cgroup = held.cgroup_id then
             return false;
         end if;
     else
@@ -1380,18 +1528,19 @@ begin
         return held.closed_reason = p_reason and held.closed_detail is not distinct from p_detail
             and row(held.child_pid, held.child_start_ticks, held.child_boot_id, held.child_pid_ns, held.child_cgroup_ns)
                 is not distinct from row(nullif(p_child_pid, 0), nullif(p_child_start, 0), nullif(p_child_boot, ''),
-                    nullif(p_child_pid_ns, 0), nullif(p_child_cgroup_ns, 0));
+                    nullif(p_child_pid_ns, 0), nullif(p_child_cgroup_ns, 0))
+            and held.leaf_cgroup_id is not distinct from nullif(p_leaf_cgroup, 0);
     end if;
     update public.launch_tickets set state = 'closed', closed_reason = p_reason, closed_detail = p_detail,
         child_pid = nullif(p_child_pid, 0), child_start_ticks = nullif(p_child_start, 0),
         child_boot_id = nullif(p_child_boot, ''), child_pid_ns = nullif(p_child_pid_ns, 0),
-        child_cgroup_ns = nullif(p_child_cgroup_ns, 0)
+        child_cgroup_ns = nullif(p_child_cgroup_ns, 0), leaf_cgroup_id = nullif(p_leaf_cgroup, 0)
     where attempt_id = p_attempt and state = 'consumed';
     return found;
 end
 $$;
-revoke execute on function public.agentsession_adopt_launch_ticket(uuid, text, uuid, text, uuid, uuid, uuid, text, text, bigint, bigint, text, bigint, bigint, bigint, bigint, text, bigint, bigint) from public;
-grant execute on function public.agentsession_adopt_launch_ticket(uuid, text, uuid, text, uuid, uuid, uuid, text, text, bigint, bigint, text, bigint, bigint, bigint, bigint, text, bigint, bigint) to agentsession_executor;
+revoke execute on function public.agentsession_adopt_launch_ticket(uuid, text, uuid, text, uuid, uuid, uuid, text, text, bigint, bigint, text, bigint, bigint, bigint, bigint, text, bigint, bigint, bigint) from public;
+grant execute on function public.agentsession_adopt_launch_ticket(uuid, text, uuid, text, uuid, uuid, uuid, text, text, bigint, bigint, text, bigint, bigint, bigint, bigint, text, bigint, bigint, bigint) to agentsession_executor;
 
 create function public.agentsession_confirm_drained(
     p_sid uuid, p_id text, p_reporter uuid, p_token text, p_request bigint, p_incarnation uuid,
@@ -1522,6 +1671,153 @@ revoke execute on function public.agentsession_revoke_launch_tickets(uuid, bigin
 grant execute on function public.agentsession_revoke_launch_tickets(uuid, bigint)
     to agentsession_gateway, agentsession_driver;
 
+-- The executor's not_started result, fenced. A result saying a tool never ran closes the call, so
+-- it is written on the session lock that lease changes, starts and results also take, only by the
+-- executor the call is placed on, in its workspace, and only while no attempt of the call but the
+-- one named can still start. A call that did start takes one only for the attempt its recorded
+-- start names: the results of a started call belong to that start, and need no lease.
+--
+-- For a call that never started, the live lease decides, except for an attempt whose right became
+-- a child: consumed, or handed off to that child. Without an attempt, the result answers a refusal
+-- made before anything was reserved; with a right never consumed, a refusal made before the fork.
+-- Either is written only under the live lease, because the live holder may still run the call.
+-- A consumed right's attempt comes with the executor's proof, read from toolwrap's own record once
+-- toolwrap had ended, that its gate stayed shut. No other attempt of the call can start while that
+-- right is open, so the live holder cannot run the call past it; its not_started, which a follower
+-- may write after a restart and under no lease, is the call's end whoever holds the lease.
+--
+-- The attempt is this executor's attempt of the call, reserved under the reporter's incarnation or
+-- an earlier incarnation of the same executor on the same host, whose records the reporter read;
+-- that proof needs no reaper evidence, so a fence-only executor's restart gives it too. A right
+-- never consumed is closed in the same transaction, as no_fork: nothing forked under it, and the
+-- close keeps anything from forking after the result. closed_for names the incarnation whose
+-- obligations that close may discharge. A consumed right is left consumed, whichever incarnation
+-- took it: its attempt became a child, and the gate proof is the executor's reading of toolwrap's
+-- record file, not the reaper's account of that child. Such a right is closed only by the
+-- reaper-backed abort or a handoff; until then its incarnation owes evidence, and only a fence
+-- ends that. A call that already has a result answers that result and writes nothing, but still
+-- closes a reserved right it is told of, which needs no lease, since nothing forked under it.
+create function public.agentsession_end_not_started(
+    p_sid uuid, p_id text, p_reporter uuid, p_token text, p_epoch bigint, p_call text, p_dir text,
+    p_attempt uuid, p_launcher uuid, p_proof text, p_body jsonb, p_raw bytea, p_row_epoch bigint
+) returns table(seq bigint, inserted boolean, closed_for uuid) language plpgsql security definer
+set search_path = public, pg_temp as $$
+declare
+    head bigint;
+    live boolean;
+    claimed jsonb;
+    placement text;
+    started boolean;
+    start_attempt text;
+    result_seq bigint;
+    held public.launch_tickets%rowtype;
+    closing uuid;
+begin
+    if coalesce(p_call, '') = '' or p_body ->> 'call_id' is distinct from p_call
+        or p_body ->> 'status' is distinct from 'not_started'
+        or (p_attempt is null) <> (p_launcher is null)
+        or (p_attempt is not null and coalesce(p_proof, '') = '') then
+        raise sqlstate 'P1001' using message = 'a not_started result names its call, and an attempt carries its proof';
+    end if;
+    if not public.agentsession_authorize_executor(p_id, p_reporter, p_token, p_reporter) then
+        raise sqlstate 'P1007' using message = 'executor credential is not current';
+    end if;
+    select s.head_seq, s.lease_epoch = p_epoch and s.lease_expires_at > clock_timestamp(), s.workspace
+    into head, live, claimed from public.sessions s where s.id = p_sid for no key update;
+    if not found then
+        raise sqlstate 'P1012' using message = 'no such session';
+    end if;
+    select max(case when e.kind = 'tool_planned' then coalesce(e.body ->> 'placement', '') end),
+           coalesce(bool_or(e.kind = 'tool_started'), false),
+           max(e.body ->> 'attempt_id') filter (where e.kind = 'tool_started' and e.author = 'executor'),
+           max(e.seq) filter (where e.kind = 'tool_result')
+    into placement, started, start_attempt, result_seq
+    from public.events e where e.session_id = p_sid and e.call_id = p_call;
+    if coalesce(placement, '') = '' then
+        raise sqlstate 'P1002' using message = format('call %s', p_call);
+    end if;
+    if placement <> 'executor' or claimed ->> 'executor_id' is distinct from p_id
+        or claimed ->> 'dir' is distinct from p_dir then
+        raise sqlstate 'P1001' using message = format('call %s is not placed in this executor''s workspace', p_call);
+    end if;
+    if started and (p_attempt is null or start_attempt is distinct from p_attempt::text) then
+        raise sqlstate 'P1003' using message = format('call %s', p_call);
+    end if;
+    if p_attempt is not null then
+        select * into held from public.launch_tickets t where t.attempt_id = p_attempt for update;
+        if not found or held.session_id <> p_sid or held.executor_id <> p_id
+            or held.launch_kind <> 'call' or held.call_id is distinct from p_call or held.launcher_id <> p_launcher
+            or (held.incarnation <> p_reporter and not exists (
+                select 1 from public.executor_incarnations old
+                join public.executor_incarnations cur using (executor_id, host_ref)
+                where old.incarnation = held.incarnation and cur.incarnation = p_reporter
+                    and old.host_ref not like 'legacy:%')) then
+            raise sqlstate 'P1026' using message = format('the attempt is not this executor''s attempt of call %s', p_call);
+        end if;
+        if held.state = 'reserved' then
+            update public.launch_tickets set state = 'closed', closed_reason = 'no_fork', closed_detail = p_proof
+            where attempt_id = p_attempt;
+            closing := held.incarnation;
+        end if;
+    end if;
+    if result_seq is not null then
+        return query select result_seq, false, closing;
+        return;
+    end if;
+    if not started then
+        -- Every term is two-valued: a reserved right's closed_reason is NULL, and a NULL here would
+        -- let a stale lease through.
+        if live is not true and not coalesce(p_attempt is not null
+            and (held.state = 'consumed' or held.closed_reason is not distinct from 'handoff'), false) then
+            raise sqlstate 'P1007' using message = 'the lease epoch is not the session''s live lease';
+        end if;
+        if exists (select 1 from public.launch_tickets t where t.session_id = p_sid
+            and t.launch_kind = 'call' and t.call_id = p_call and t.attempt_id is distinct from p_attempt
+            and (t.state <> 'closed' or t.closed_reason = 'handoff')) then
+            raise sqlstate 'P1026' using message = format('another attempt of call %s can still start', p_call);
+        end if;
+    end if;
+    -- The row is the executor's result as the unfenced door wrote it, with the epoch the
+    -- executor gave it: the fence is the lock and the checks above, not the row's epoch.
+    perform public.agentsession_append_event_v2(p_sid, head + 1, 'tool_result', 'executor', p_row_epoch,
+        p_body, p_raw, p_call, 'agentsession');
+    return query select head + 1, true, closing;
+end
+$$;
+revoke execute on function public.agentsession_end_not_started(uuid, text, uuid, text, bigint, text, text, uuid, uuid, text, jsonb, bytea, bigint) from public;
+grant execute on function public.agentsession_end_not_started(uuid, text, uuid, text, bigint, text, text, uuid, uuid, text, jsonb, bytea, bigint) to agentsession_executor;
+
+-- The same rules for a plain insert, which the driver, gateway and executor roles may make. A
+-- tool_result names its status and its call only by their exact keys, as agentsession_append_event_v2
+-- requires. Only agentsession_end_not_started writes a not_started row: it runs as its owner, and
+-- so does the append it calls, while any other insert runs as the role that makes it.
+create function public.agentsession_guard_not_started() returns trigger
+language plpgsql set search_path = pg_catalog, public as $$
+declare
+    door_owner name;
+begin
+    if jsonb_typeof(new.body) = 'object' then
+        if exists (select 1 from jsonb_object_keys(new.body) k where k not in ('status', 'call_id')
+            and lower(translate(k, chr(383), 's')) in ('status', 'call_id')) then
+            raise sqlstate 'P1001' using message = 'a tool_result names its status and its call only as status and call_id';
+        end if;
+    end if;
+    if new.body ->> 'status' is distinct from 'not_started' then
+        return new;
+    end if;
+    select pg_get_userbyid(proowner) into door_owner from pg_proc
+    where oid = 'public.agentsession_end_not_started(uuid, text, uuid, text, bigint, text, text, uuid, uuid, text, jsonb, bytea, bigint)'::regprocedure;
+    if current_user is distinct from door_owner then
+        raise sqlstate 'P1001' using message = 'a not_started result is written only through agentsession_end_not_started';
+    end if;
+    return new;
+end
+$$;
+revoke execute on function public.agentsession_guard_not_started() from public;
+create trigger events_guard_not_started before insert or update on public.events
+    for each row when (new.kind = 'tool_result')
+    execute function public.agentsession_guard_not_started();
+
 -- The cutoff this raises is derived here, never supplied, so a caller cannot clear an
 -- obligation the log still holds. It answers the sequence it covered, or 0 when work is owed.
 create function public.agentsession_settle_reaper(p_sid uuid, p_key text, p_incarnation uuid)
@@ -1541,6 +1837,10 @@ begin
     end if;
     select greatest(coalesce((entry ->> 'cutoff')::bigint, 0), coalesce(max(t.seq), 0)),
         coalesce((entry ->> 'last_started')::bigint, 0) > coalesce((entry ->> 'cutoff')::bigint, 0)
+            -- A right still open is owed. The evidence that discharges a consumed right, a fence
+            -- of its incarnation or an authenticated empty whose challenge covered it, closes it as
+            -- discharged in the transaction that writes that evidence, so a closed right owes
+            -- nothing more here unless it was handed off.
             or count(*) filter (where t.state <> 'closed') > 0
             -- A handed-off right became a process. Loss and retirement move the obligation; they
             -- do not end it. Only an authenticated empty for that generation — a report that
@@ -1589,6 +1889,13 @@ alter table public.launch_tickets
     add column child_boot_id text,
     add column child_pid_ns bigint,
     add column child_cgroup_ns bigint;
+
+-- The call leaf an exec_failed close rests on: the kernel id of the cgroup the reaper cloned the
+-- attempt into and kept as read empty once Start had reaped the clone. Only that close names one,
+-- and it always does.
+alter table public.launch_tickets add column leaf_cgroup_id bigint check (leaf_cgroup_id > 0);
+alter table public.launch_tickets add constraint launch_tickets_exec_failed_leaf
+    check ((closed_reason is not distinct from 'exec_failed') = (leaf_cgroup_id is not null));
 
 create function public.agentsession_retire_directory(p_host text, p_dir text, p_taker text)
 returns bigint language plpgsql security definer set search_path = public, pg_temp as $$

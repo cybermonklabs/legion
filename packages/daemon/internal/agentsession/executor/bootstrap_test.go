@@ -66,7 +66,7 @@ func TestAnInsideRightIsTheReapersAndNotTheExecutors(t *testing.T) {
 		}
 		request := sessionlog.LaunchRequest{
 			AttemptID: scope.attempt(), LaunchKind: "call", CallID: tc.call,
-			Generation: gen.number, CgroupID: gen.cgroupID, LauncherID: scope.launcher(),
+			Generation: gen.number, CgroupID: gen.cgroupID, LauncherID: scope.launcher(), WorkspaceDir: r.work,
 		}
 		if _, err := r.log.ReserveToolAttempt(ctx, r.sid, reporter, r.epoch, request); err != nil {
 			t.Fatalf("reserve %s: %v", tc.call, err)

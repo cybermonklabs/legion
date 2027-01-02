@@ -1,7 +1,7 @@
 diff --git a/packages/daemon/internal/agentsession/driver/effects.go b/packages/daemon/internal/agentsession/driver/effects.go
 --- a/packages/daemon/internal/agentsession/driver/effects.go
 +++ b/packages/daemon/internal/agentsession/driver/effects.go
-@@ -32,6 +32,12 @@ func (s *session) do(eff core.Effect) error {
+@@ -32,12 +32,24 @@ func (s *session) do(eff core.Effect) error {
  	case core.RunTool:
  		return s.runTool(e.Call)
  	case core.KillTool:
@@ -14,3 +14,15 @@ diff --git a/packages/daemon/internal/agentsession/driver/effects.go b/packages/
  		return s.killTool(e.Call)
  	case core.ApplyCancel:
  		killed := make([]string, len(e.Kill))
+ 		for i, id := range e.Kill {
+ 			killed[i] = string(id)
+ 		}
++		for _, call := range s.state.Calls {
++			if call.Placement == core.PlaceExecutor && call.Turn == s.state.Turn {
++				killed = slices.DeleteFunc(killed, func(id string) bool { return id != string(call.ID) })
++				break
++			}
++		}
+ 		return s.write(event.KindCancelApplied, event.CancelApplied{Turn: int(e.Turn), Killed: killed, Code: logCode(e.Code)})
+ 	case core.MarkMayHaveRun:
+ 		if status := s.callStatus(e.Call); status != core.Started && status != core.Marking {

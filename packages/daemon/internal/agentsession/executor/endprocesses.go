@@ -16,28 +16,34 @@ import (
 )
 
 // endProcesses ends every process of a session's incarnation(s) for one stop request, and
-// appends the authenticated evidence that each owed incarnation's processes are gone.
+// appends the authenticated evidence that each owed incarnation's processes are gone. status is
+// the session's stop as pendingStop read it for r.
 //
 // Three rules shape it, and each is a refusal rather than a weaker answer:
 //
 //   - The request must name an exact pending stop. A request the log does not hold as pending is
-//     refused: evidence written against the wrong request settles a stop nobody asked for.
+//     refused, by pendingStop, before anything is written: evidence written against the wrong
+//     request settles a stop nobody asked for.
 //   - Emptiness is read only under the drain challenge the log issues, through the pinned
 //     descriptor, and the report echoes that challenge. A reading taken before the challenge, or
 //     for another instance, generation or request, can never be relabelled as this one.
 //   - An incarnation whose evidence this executor cannot collect is reported as owing it, never
 //     as settled. The outcomes are a progress report; only the durable evidence settles a stop.
-func (e *Executor) endProcesses(ctx context.Context, r command.EndProcesses) ([]command.IncarnationOutcome, error) {
+//     A launch right the log still holds open keeps its incarnation owing too, whatever the
+//     evidence says, because the log will not settle the incarnation while it is open.
+func (e *Executor) endProcesses(ctx context.Context, r command.EndProcesses, status sessionlog.StopStatus) ([]command.IncarnationOutcome, error) {
 	reporter, err := e.credential()
 	if err != nil {
 		return nil, err
 	}
-	status, err := e.cfg.Log.StopStatus(ctx, r.Session)
-	if err != nil {
-		return nil, fmt.Errorf("executor: read the session's stop: %w", err)
-	}
-	if !pendingAt(status, r.RequestSeq) {
-		return nil, fmt.Errorf("%w: request %d is not a pending stop of session %s", ErrStaleStop, r.RequestSeq, r.Session)
+	// The closes this incarnation still owes are tried next, once the request is known to be a
+	// pending stop. Each one that the log takes also settles the evidence it was holding back, so
+	// the stop is read again after them, and a request that stopped being pending is refused.
+	if e.closes.owes(r.Session) {
+		e.retryCloses(ctx, r.Session)
+		if status, err = e.pendingStop(ctx, r); err != nil {
+			return nil, err
+		}
 	}
 	owed := owedHere(status, e.cfg.ID)
 	if len(owed) == 0 {
@@ -46,16 +52,44 @@ func (e *Executor) endProcesses(ctx context.Context, r command.EndProcesses) ([]
 		return nil, nil
 	}
 
-	gen := e.openGenerationOf(r.Session)
+	// The evidence written below may discharge a right whose close is still kept; that close is
+	// dropped once the log no longer holds the right open, whatever the outcome.
+	defer e.pruneCloses(ctx, r.Session)
+	gen, err := e.holdGeneration(ctx, r.Session)
+	if err != nil {
+		return nil, err
+	}
+	if gen != nil {
+		defer e.releaseUse(r.Session, gen)
+	}
 	outcomes := make([]command.IncarnationOutcome, 0, len(owed))
 	for _, wait := range owed {
 		outcome, err := e.endOne(ctx, reporter, r, gen, wait)
 		if err != nil {
 			return nil, err
 		}
+		if outcome.Status == command.OutcomeEnded &&
+			e.ticketsOpen(ctx, r.Session, wait.Incarnation.ExecutorID, wait.Incarnation.Incarnation) {
+			// The processes are gone and the evidence is written, but a right of the incarnation
+			// is still open, so the log has not settled it: it still owes.
+			outcome.Status = command.OutcomeUnknown
+		}
 		outcomes = append(outcomes, outcome)
 	}
 	return outcomes, nil
+}
+
+// pendingStop reads the session's stop and refuses a request that is not one of its pending
+// stops.
+func (e *Executor) pendingStop(ctx context.Context, r command.EndProcesses) (sessionlog.StopStatus, error) {
+	status, err := e.cfg.Log.StopStatus(ctx, r.Session)
+	if err != nil {
+		return sessionlog.StopStatus{}, fmt.Errorf("executor: read the session's stop: %w", err)
+	}
+	if !pendingAt(status, r.RequestSeq) {
+		return sessionlog.StopStatus{}, fmt.Errorf("%w: request %d is not a pending stop of session %s", ErrStaleStop, r.RequestSeq, r.Session)
+	}
+	return status, nil
 }
 
 // endOne ends and reports one incarnation's processes.
@@ -66,14 +100,23 @@ func (e *Executor) endOne(ctx context.Context, reporter sessionlog.ExecutorCrede
 	// the executor that started it and keeps its own socket, so this executor tries to adopt it
 	// through that authenticated socket first. Only an incarnation whose reaper cannot be
 	// reached is reported lost, and lost is a fallback case, not the normal path.
-	if gen == nil || wait.Incarnation.Incarnation.String() != e.incarnation {
-		adopted, err := e.adopt(r.Session, wait)
-		if err != nil {
+	own := wait.Incarnation.Incarnation.String() == e.incarnation
+	if own && gen == nil {
+		return e.coverLost(ctx, r, wait)
+	}
+	if !own {
+		adopted, err := e.adopt(ctx, r.Session, wait)
+		switch {
+		case errors.Is(err, ErrNoReaperToAdopt):
 			// Its reaper cannot be reached, so the evidence it would have given is unavailable.
 			// This executor may still cover the session's own instance, under the rules in
 			// sessioncgroup.go, or leave the incarnation owing.
 			e.cfg.Logf("executor: could not adopt incarnation %s for request %d: %v", wait.Incarnation.Incarnation, r.RequestSeq, err)
 			return e.coverLost(ctx, r, wait)
+		case err != nil:
+			// A reaper that answers but cannot be shown to be that incarnation's own is not a lost
+			// one: nothing of it is retired or killed, and the incarnation stays owing.
+			return out, fmt.Errorf("%w: %w", command.ErrNoEvidence, err)
 		}
 		defer adopted.close()
 		gen = adopted
@@ -82,6 +125,15 @@ func (e *Executor) endOne(ctx context.Context, reporter sessionlog.ExecutorCrede
 		// Without a delegated subtree there is no group to kill or to read empty, and the cgroup
 		// this executor sits in is not this session's. The incarnation still owes evidence.
 		return out, fmt.Errorf("%w: %w", command.ErrNoEvidence, ErrSharedCgroup)
+	}
+	if gen.adopted && wait.Incarnation.Incarnation != reporter.Incarnation {
+		// The earlier incarnation's consumed rights are closed through its own reaper before
+		// anything is sealed or ended: a started attempt is handed off against the child the
+		// reaper recorded, and one that never cloned is aborted with the reaper's proof. A right
+		// the reaper cannot account for stays open, and the incarnation keeps owing.
+		if err := e.adoptTickets(ctx, reporter, r.Session, wait, gen); err != nil {
+			e.cfg.Logf("executor: incarnation %s keeps a launch right open: %v", wait.Incarnation.Incarnation, err)
+		}
 	}
 
 	// The challenge binds this reading to this instance, generation and request. It is taken
@@ -99,20 +151,25 @@ func (e *Executor) endOne(ctx context.Context, reporter sessionlog.ExecutorCrede
 		return out, fmt.Errorf("%w: seal this generation's admission: %w", command.ErrNoEvidence, err)
 	}
 	// The kill goes through the reaper, which holds the pinned descriptors of the call leaves.
-	// It never ends the session instance itself: the reaper is inside that instance, and a
-	// reaper killed by its own kill could not report what it saw.
+	// It ends only those leaves, never the session instance itself. The reaper is started by
+	// this executor with no placement, so it is not inside the instance; what keeps it from
+	// cloning after its reading is the seal above, which it keeps on disk and checks again
+	// under the lock that marks each clone, and a reading that waits for every launch past that
+	// mark.
 	if err := gen.launcher.Kill(); err != nil {
 		return out, fmt.Errorf("%w: ask the reaper to end its calls: %w", command.ErrNoEvidence, err)
 	}
 	// The emptiness is read by the reaper under the challenge, and the reaper keeps its first
 	// answer for that drain. After a crash the same answer is replayed rather than a fresh
-	// reading of a cgroup that may have changed in between.
+	// reading of a cgroup that may have changed in between. The log's generation scope names no
+	// instance, but the reaper binds every reading to the one it holds, so the challenge it is
+	// handed names that instance, and the evidence below names it too.
 	seen, err := gen.launcher.Report(reaper.Challenge{
 		DrainID:    drain.DrainID.String(),
 		Cutoff:     drain.Cutoff,
 		Generation: drain.Generation,
 		RequestSeq: drain.RequestSeq,
-		InstanceID: drain.CgroupID,
+		InstanceID: gen.cgroupID,
 	}, gen.number, r.RequestSeq)
 	if err != nil {
 		return out, fmt.Errorf("%w: the reaper's challenged observation: %w", command.ErrNoEvidence, err)
@@ -148,19 +205,6 @@ func (g *generation) report(c reaper.Challenge, generation, requestSeq int64) (r
 		return reaper.Observation{}, command.ErrNoEvidence
 	}
 	return g.instance.Observe(c, generation, requestSeq)
-}
-
-// openGenerationOf is the generation this executor currently holds for a session, or nil.
-func (e *Executor) openGenerationOf(session uuid.UUID) *generation {
-	e.generationsMu.Lock()
-	state, held := e.generations[session]
-	e.generationsMu.Unlock()
-	if !held {
-		return nil
-	}
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	return state.gen
 }
 
 func pendingAt(status sessionlog.StopStatus, seq int64) bool {

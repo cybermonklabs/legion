@@ -18,14 +18,21 @@ import (
 )
 
 // pinInstance makes and pins the cgroup instance a session's generation places its processes in.
-// With a delegated subtree it is a leaf of this session's own, which can be killed as a group.
+// With a delegated subtree it is a leaf of that generation's own, which can be killed as a group.
 // Without one it is the cgroup this executor itself is in, which is where its children really go:
 // the identity is then the kernel's own ID for that cgroup, but nothing of it is this session's
 // to act on, so no descriptor is held and an executor without a delegation offers no group
 // evidence.
-func (e *Executor) pinInstance(session uuid.UUID) (*reaper.Instance, uint64, cgroupScope, error) {
+//
+// The leaf is named by the session, the incarnation and the generation, so no generation ever
+// names an instance an earlier one recorded. A stop that recovers a lost incarnation retires its
+// instance, and the log then refuses every launch naming it, whoever asks; a leaf shared across
+// generations or incarnations would leave the session unable to launch again on this machine.
+// A new directory is a new kernel identity. A retry of the same generation finds its own leaf
+// again, so the retried reservation names the instance the first one recorded.
+func (e *Executor) pinInstance(session, incarnation uuid.UUID, generation int64) (*reaper.Instance, uint64, cgroupScope, error) {
 	if e.cfg.CgroupRoot != "" {
-		path := filepath.Join(e.cfg.CgroupRoot, "legion-"+session.String())
+		path := filepath.Join(e.cfg.CgroupRoot, fmt.Sprintf("legion-%s-%s-%d", session, incarnation, generation))
 		if err := os.Mkdir(path, 0o755); err != nil && !os.IsExist(err) {
 			return nil, 0, "", fmt.Errorf("executor: create the session's cgroup %s: %w", path, err)
 		}

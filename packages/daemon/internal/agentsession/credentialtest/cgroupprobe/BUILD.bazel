@@ -8,6 +8,7 @@ all_files()
 # gazelle:exclude swap_linux_test.go
 # gazelle:exclude stop_linux_test.go
 # gazelle:exclude survivor_linux_test.go
+# gazelle:exclude owncgroup_linux_test.go
 
 # Raw test executable owned and run by ../:cgroup_probe_test inside its containers.
 # keep

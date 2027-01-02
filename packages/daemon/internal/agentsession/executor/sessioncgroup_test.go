@@ -3,6 +3,7 @@
 package executor
 
 import (
+	"cmp"
 	"errors"
 	"os"
 	"os/exec"
@@ -35,8 +36,7 @@ func TestAnUnknownInstanceIsNotCovered(t *testing.T) {
 	if _, err := r.e.pinRecorded(4242); !errors.Is(err, ErrNotThisMachine) {
 		t.Fatalf("an instance no cgroup carries answered %v; want ErrNotThisMachine", err)
 	}
-	out, err := r.e.coverLost(testwait.Context(t), command.EndProcesses{Session: r.sid, RequestSeq: 1},
-		sessionlog.EvidenceWait{Incarnation: lostIncarnation(r), Generation: 1, Lost: true})
+	out, err := r.e.coverLost(testwait.Context(t), command.EndProcesses{Session: r.sid, RequestSeq: 1}, lostWait(r))
 	if err != nil {
 		t.Fatalf("covering an unknown instance must not error, only leave it owing: %v", err)
 	}
@@ -54,8 +54,7 @@ func TestASharedCgroupIsNeverCovered(t *testing.T) {
 	if r.e.cfg.CgroupRoot != "" {
 		t.Fatalf("this rig has a delegated root %q; the case needs the shared one", r.e.cfg.CgroupRoot)
 	}
-	out, err := r.e.coverLost(testwait.Context(t), command.EndProcesses{Session: r.sid, RequestSeq: 1},
-		sessionlog.EvidenceWait{Incarnation: lostIncarnation(r), Generation: 1, Lost: true})
+	out, err := r.e.coverLost(testwait.Context(t), command.EndProcesses{Session: r.sid, RequestSeq: 1}, lostWait(r))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,8 +74,7 @@ func TestAStoppedChildIsNotCoveredAsEnded(t *testing.T) {
 	instance, held := heldInstance(t, root)
 	defer held()
 
-	out, err := r.e.coverLost(testwait.Context(t), command.EndProcesses{Session: r.sid, RequestSeq: 1},
-		sessionlog.EvidenceWait{Incarnation: lostIncarnation(r), Generation: 1, Lost: true})
+	out, err := r.e.coverLost(testwait.Context(t), command.EndProcesses{Session: r.sid, RequestSeq: 1}, lostWait(r))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,8 +94,7 @@ func TestAProcessOutsideTheInstanceSurvivesTheFallback(t *testing.T) {
 	r := newRigWithCgroup(t, root)
 	outside := startProcess(t, "/bin/sleep", "300")
 
-	if _, err := r.e.coverLost(testwait.Context(t), command.EndProcesses{Session: r.sid, RequestSeq: 1},
-		sessionlog.EvidenceWait{Incarnation: lostIncarnation(r), Generation: 1, Lost: true}); err != nil {
+	if _, err := r.e.coverLost(testwait.Context(t), command.EndProcesses{Session: r.sid, RequestSeq: 1}, lostWait(r)); err != nil {
 		t.Fatal(err)
 	}
 	if gone(outside) {
@@ -109,6 +106,18 @@ func TestAProcessOutsideTheInstanceSurvivesTheFallback(t *testing.T) {
 // for: its reaper cannot be reached because it never existed here.
 func lostIncarnation(r *rig) event.Incarnation {
 	return event.Incarnation{ExecutorID: r.e.cfg.ID, Incarnation: uuid.New()}
+}
+
+// rigHost is the host reference a rig registers unless a test names another. It has the form a
+// host executor registers, so the fallback's same-host rule is met and what a case tests is the
+// rule after it.
+const rigHost = "host:rig-machine:rig-boot"
+
+// lostWait is the log's wait for a lost incarnation that registered reaper evidence on the rig's
+// own host and boot.
+func lostWait(r *rig) sessionlog.EvidenceWait {
+	return sessionlog.EvidenceWait{Incarnation: lostIncarnation(r), HostRef: cmp.Or(r.hostRef, rigHost),
+		Generation: 1, Lost: true, Evidence: EvidenceReaper}
 }
 
 // heldInstance makes a cgroup under the delegated root with a stopped process in it, and answers

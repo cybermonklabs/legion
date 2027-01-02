@@ -77,21 +77,31 @@ func (e *Executor) LaunchHelper(ctx context.Context, h Helper) (HelperChild, err
 			return HelperChild{}, fmt.Errorf("executor: helper descriptor %d is missing", i)
 		}
 	}
-	gen := e.sessionState(h.Session).gen
-	if gen == nil || gen.launcher == nil {
-		return HelperChild{}, fmt.Errorf("%w: %w", ErrNoHelperGeneration, ErrNoReaperLaunch)
-	}
-	attempt, _, err := e.admitHelper(ctx, h.Session, h.Epoch, h.ID, gen)
+	gen, err := e.holdGeneration(ctx, h.Session)
 	if err != nil {
 		return HelperChild{}, err
 	}
-	// The reaper grants the fork right for this attempt before it will launch it, exactly as it
-	// does for a call: the log's ticket says the launch is authorized, and the claim is the
-	// reaper's own record that this attempt may fork once and only once.
-	if err := gen.launcher.Claim(attempt); err != nil && !errors.Is(err, reaper.ErrClaimed) {
-		return HelperChild{}, fmt.Errorf("claim the helper's fork right: %w", err)
+	if gen == nil || gen.launcher == nil {
+		if gen != nil {
+			e.releaseUse(h.Session, gen)
+		}
+		return HelperChild{}, fmt.Errorf("%w: %w", ErrNoHelperGeneration, ErrNoReaperLaunch)
+	}
+	defer e.releaseUse(h.Session, gen)
+	attempt, launcher, err := e.admitHelper(ctx, h.Session, h.Epoch, h.ID, gen)
+	if err != nil {
+		return HelperChild{}, err
 	}
 	child, err := gen.launcher.LaunchEnv(attempt, h.Argv, h.Dir, h.Env, [3]*os.File{h.Stdio[0], h.Stdio[1], h.Stdio[2]}, e.namespaced)
+	// The right is closed against what the launch became, as a call's is in startToolwrap.
+	launch := ticketClose{session: h.Session, gen: gen, attempt: attempt, launcher: launcher, what: "helper " + h.ID}
+	switch {
+	case err == nil:
+		launch.child = &child
+	case reaper.RefusedBeforeFork(err):
+		launch.refused = err
+	}
+	e.closeLaunch(ctx, launch)
 	if err != nil {
 		return HelperChild{}, fmt.Errorf("launch helper through the reaper: %w", err)
 	}
@@ -107,7 +117,7 @@ func (e *Executor) LaunchHelper(ctx context.Context, h Helper) (HelperChild, err
 // dropped unread. A pool must never test a helper's liveness by signalling its pid, which after a
 // stop may belong to another process entirely.
 func (e *Executor) HelperGeneration(session uuid.UUID) (HelperChild, error) {
-	gen := e.sessionState(session).gen
+	gen := e.currentGeneration(session)
 	if gen == nil {
 		return HelperChild{}, ErrNoHelperGeneration
 	}
@@ -144,8 +154,19 @@ func (e *Executor) admitHelper(ctx context.Context, session uuid.UUID, epoch int
 		}
 		return uuid.Nil, uuid.Nil, err
 	}
+	// The reaper grants the fork right for this attempt before it will launch it, exactly as it
+	// does for a call, and it claims it before the right is consumed: the log's ticket says the
+	// launch is authorized, and the claim is the reaper's own record that this attempt may fork
+	// once and only once. A claim already held is this attempt's own, from an earlier launch.
+	if err := gen.launcher.Claim(attempt); err != nil && !errors.Is(err, reaper.ErrClaimed) {
+		return uuid.Nil, uuid.Nil, fmt.Errorf("claim the helper's fork right: %w", err)
+	}
 	granted, err := e.cfg.Log.ConsumeLaunchTicket(ctx, session, reporter, attempt, launcher, gen.forker)
 	if err != nil {
+		// The consume may have committed with its answer lost, so the right is closed against
+		// the claim, which nothing launched.
+		e.closeLaunch(ctx, ticketClose{session: session, gen: gen, attempt: attempt, launcher: launcher,
+			what: "helper " + id, refused: fmt.Errorf("the consume of its right failed: %w", err)})
 		return uuid.Nil, uuid.Nil, err
 	}
 	if !granted {
@@ -169,6 +190,7 @@ func (e *Executor) OpenGeneration(ctx context.Context, session uuid.UUID, epoch 
 	if err != nil {
 		return HelperChild{}, err
 	}
+	e.releaseUse(session, gen)
 	return HelperChild{
 		Incarnation: e.incarnation, Generation: gen.number, CgroupID: gen.cgroupID,
 	}, nil

@@ -19,6 +19,7 @@ func dial(t *testing.T) (*Supervisor, *Client) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
+	s.TrustReadOnlyUnmapped()
 	if err := s.Bind(41, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -44,6 +45,13 @@ func listenTest(t *testing.T, dir string, generation int64) *Supervisor {
 }
 
 // listenUnbound starts a supervisor that has not named its cgroup instance.
+//
+// The fixtures that launch real programs (this one, dial, and the two recover tests) take the
+// sandbox's opt-in, as the executor's, driver's and sim's test executors do: under a sandbox that
+// hides root, /usr/bin shows the overflow uid, and without the opt-in no real program could be
+// launched. Where root is mapped the opt-in changes nothing. The refusals it must not relax are
+// tested on trustedComponent and trustedPath directly, with and without it
+// (trustedpath_linux_test.go, noprogram_linux_test.go).
 func listenUnbound(t *testing.T, dir string, generation int64) *Supervisor {
 	t.Helper()
 	s, err := Listen(filepath.Join(dir, "reap.sock"), generation)
@@ -51,6 +59,7 @@ func listenUnbound(t *testing.T, dir string, generation int64) *Supervisor {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
+	s.TrustReadOnlyUnmapped()
 	go s.Serve()
 	return s
 }
