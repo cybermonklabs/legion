@@ -1,9 +1,15 @@
 {
-  "label": "realhub-1481-remote-pack",
+  "label": "realhub-1481-remote-pack-compression",
   "brief": {
     "artifact": "twobuild-realhub-1481-remote-pack-brief@1",
     "sha256": "f8e37122010fe0db41c928ede585784ef2f9d106721b617dbae5b2b058d54507"
   },
+  "record": [
+    "Second run of the brief, after run 53247285550 (driver commit c711723a) stopped before Bazel: packed-reader.py line 62 (full-margin-15272-packed-driver@1, sha256 70f3e0c0) raised 'unexpected remote configuration option'.",
+    "Cause: f0fcc5a2 contains cybermonklabs/legion #20506 (5da6e949, merged 2027-01-01T10:14:44Z), so build-service.sh sign-in prints an eighth option, --remote_cache_compression. The earlier packed runs used heads 7ce85629 and d86281b5, which predate #20506, so their seven options passed.",
+    "Control, run both ways on remote_config of 70f3e0c0: the seven options were accepted; the same seven plus --remote_cache_compression were refused with the same message. On the new driver (29fcd126) both sets are accepted, and an unknown ninth option, a second executor and an unpinned image are still refused.",
+    "Chosen by BUILDS (INFRA-9385 owner): keep the option CI passes at f0fcc5a2 and widen the driver by that one option, because removing the option would measure a configuration CI does not run. The two changed inputs below differ from the brief's by one line each; packed-helpers.py is the brief's."
+  ],
   "head": "f0fcc5a2beacc5a31b8445ca5b21e54ffb00e016",
   "second_ref": "0abe9deb01e1f82d73beea3edaf17ac0d1b21833",
   "client": {
@@ -14,16 +20,18 @@
   },
   "inputs": [
     {
-      "artifact": "twobuild-realhub-1481-remote-pack-py@1",
-      "file": "twobuild-realhub-1481-remote-pack-py",
+      "artifact": "twobuild-realhub-1481-remote-pack-compression-py@1",
+      "file": "twobuild-realhub-1481-remote-pack-compression-py",
       "as": "measure.py",
-      "sha256": "4fd9389f8282bcec2fb758ae8560631aa208866451ed61e1ec1c215087fd059a"
+      "sha256": "26ab121e8a43cf5be4814eb74168b605c3a679cca6e1432f874562fe4316d4e6",
+      "derived_from": "twobuild-realhub-1481-remote-pack-py@1 sha256 4fd9389f8282bcec2fb758ae8560631aa208866451ed61e1ec1c215087fd059a; only DRIVER_PINS['packed-reader.py'] differs"
     },
     {
-      "artifact": "full-margin-15272-packed-driver@1",
-      "file": "full-margin-15272-packed-driver",
+      "artifact": "realhub-1481-packed-driver-compression-py@1",
+      "file": "realhub-1481-packed-driver-compression-py",
       "as": "packed-reader.py",
-      "sha256": "70f3e0c0a21c5d81210e3dfd197b299c1d7f583d94b9a2c11a778f821e0f7871"
+      "sha256": "29fcd126d177884cbf2dc4ae0eedb10ddac684c4d320de69512463d2cafedce4",
+      "derived_from": "full-margin-15272-packed-driver@1 sha256 70f3e0c0a21c5d81210e3dfd197b299c1d7f583d94b9a2c11a778f821e0f7871; only remote_config's allowed set adds --remote_cache_compression"
     },
     {
       "artifact": "full-margin-packed-helpers-py@1",
