@@ -24,7 +24,7 @@ if [ "$#" -ne 0 ]; then
   exit 2
 fi
 test_name=TestFirstMessageInIssuePod
-agent_failure_case=${LEGION_AGENT_FAILURES_CASE:-}
+agent_failure_case=${LEGION_E2E_AGENT_FAILURES_CASE:-}
 case $agent_failure_case in
   '') ;;
   freeze | ready-launcher | node-unavailable | suspended | never-ready | worker-error)
@@ -116,7 +116,7 @@ kind_sandbox_deadline 7200 docker run --rm --name "$kind_cluster-driver" --netwo
   -v "$kubectl_bin:/usr/local/bin/kubectl:ro" -w "$root" \
   -e HOME="$work" -e TMPDIR="$work/tmp" \
   -e FIRST_MESSAGE_POD_EVIDENCE_DIR="$evidence" -e LEGION_OMP_PATH=/opt/omp/bin/omp \
-  -e "LEGION_AGENT_FAILURES_CASE=$agent_failure_case" \
+  -e "LEGION_E2E_AGENT_FAILURES_CASE=$agent_failure_case" \
   --env-file "$work/driver.env" \
   -e LEGION_E2E_STREAM_HOST="$host" -e LEGION_E2E_IMAGE="$image" \
   -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="kind-$kind_cluster" \

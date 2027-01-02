@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -56,11 +57,11 @@ const (
 
 //nolint:paralleltest // the live daemon rig changes the process environment.
 func TestAgentFailurePodProbeInKind(t *testing.T) {
-	which := os.Getenv("LEGION_AGENT_FAILURES_CASE")
+	which := os.Getenv("LEGION_E2E_AGENT_FAILURES_CASE")
 	switch which {
 	case "freeze", "ready-launcher", "node-unavailable", "suspended", "never-ready", "worker-error":
 	default:
-		t.Fatalf("fixture: unknown LEGION_AGENT_FAILURES_CASE %q", which)
+		t.Fatalf("fixture: unknown LEGION_E2E_AGENT_FAILURES_CASE %q", which)
 	}
 	w := newAgentFailureKindRun(t, which)
 	defer w.writeEvidence()
@@ -84,6 +85,7 @@ func TestAgentFailurePodProbeInKind(t *testing.T) {
 
 func newAgentFailureKindRun(t *testing.T, which string) *kindProbeRun {
 	t.Helper()
+	fixtureenv.Live(t)
 	env := make(map[string]string)
 	for _, name := range []string{"LEGION_E2E_STREAM_HOST", "LEGION_E2E_KUBECONFIG", "LEGION_E2E_KUBE_CONTEXT", "LEGION_E2E_IMAGE",
 		"LEGION_E2E_BROKER_URL", "LEGION_E2E_BROKER_TOKEN_FILE", liveOmpPathEnv, "LEGION_E2E_ENVOY_LISTENER", rigGrantsEnv, rigNATSBinEnv,

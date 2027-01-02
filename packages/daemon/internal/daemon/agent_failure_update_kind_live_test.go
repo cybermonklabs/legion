@@ -176,7 +176,7 @@ func readUpdateKindCounts(t *testing.T, ctx context.Context, pool *store.Pool, i
 
 //nolint:paralleltest // The isolated live daemon rig sets process environment.
 func TestAgentFailurePodUpdateInKind(t *testing.T) {
-	if os.Getenv("LEGION_AGENT_FAILURES_CASE") != "update-retry" {
+	if os.Getenv("LEGION_E2E_AGENT_FAILURES_CASE") != "update-retry" {
 		t.Fatal("fixture: select update-retry")
 	}
 	const limit = 2

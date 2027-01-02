@@ -66,16 +66,20 @@ jobs:
             LEGION_REVISION=${{ github.sha }}
             LEGION_CONTRACT_ORDER=${{ steps.source.outputs.stamp }}
 
-  first-leg:
-    name: Compile the live tests and run ready-launcher
+  installed:
+    name: Kind agent failure (${{ matrix.leg }})
     needs: worker
     runs-on: ubuntu-24.04
     cache-mode: read
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [ready-launcher, never-ready, freeze, node-unavailable, suspended, worker-error, update-retry, fault-4, fault-5, fault-6, fault-7, fault-9, fault-29]
     env:
       LEGION_E2E_IMAGE: ${{ needs.worker.outputs.image }}
-      AGENT_FAILURE_LEG: ready-launcher
-    steps: &installed_steps
+      AGENT_FAILURE_LEG: ${{ matrix.leg }}
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
@@ -119,24 +123,9 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  installed:
-    name: Kind agent failure (${{ matrix.leg }})
-    needs: [worker, first-leg]
-    runs-on: ubuntu-24.04
-    cache-mode: read
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        leg: [never-ready, freeze, node-unavailable, suspended, worker-error, update-retry, fault-4, fault-5, fault-6, fault-7, fault-9, fault-29]
-    env:
-      LEGION_E2E_IMAGE: ${{ needs.worker.outputs.image }}
-      AGENT_FAILURE_LEG: ${{ matrix.leg }}
-    steps: *installed_steps
-
   check:
     name: infra-3570/v-agent-failures
-    needs: [worker, first-leg, installed]
+    needs: [worker, installed]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     cache-mode: read
@@ -201,13 +190,12 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           WORKER_RESULT: ${{ needs.worker.result }}
-          FIRST_LEG_RESULT: ${{ needs.first-leg.result }}
           KIND_RESULT: ${{ needs.installed.result }}
           INSTALLED_OUTCOME: ${{ steps.installed.outcome }}
           BAZEL_OUTCOME: ${{ steps.bazel.outcome }}
         run: |
-          printf 'worker=%s\nfirst-leg=%s\nkind=%s\ninstalled=%s\nbazel=%s\n' "$WORKER_RESULT" "$FIRST_LEG_RESULT" "$KIND_RESULT" "$INSTALLED_OUTCOME" "$BAZEL_OUTCOME"
-          [[ $WORKER_RESULT == success && $FIRST_LEG_RESULT == success && $KIND_RESULT == success && $INSTALLED_OUTCOME == success && $BAZEL_OUTCOME == success ]]
+          printf 'worker=%s\nkind=%s\ninstalled=%s\nbazel=%s\n' "$WORKER_RESULT" "$KIND_RESULT" "$INSTALLED_OUTCOME" "$BAZEL_OUTCOME"
+          [[ $WORKER_RESULT == success && $KIND_RESULT == success && $INSTALLED_OUTCOME == success && $BAZEL_OUTCOME == success ]]
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:

@@ -27,7 +27,7 @@ FAULT_DIAGNOSTICS = {
     "6": "ready pod ended after one role failed to connect",
     "7": "pod marked ended for a freeze under a suspended Sandbox",
     "9": "replacement requested while old pod exists",
-    "29": "update failures alone set a pod hold at the notice threshold",
+    "29": "update failures alone set a pod hold at the notice threshold (replacement observed: false)",
 }
 LEGS = {name: (name, "") for name in (*PROBE_CASES, "update-retry")}
 LEGS.update({f"fault-{fault}": (case, fault) for fault, case in FAULT_CASES.items()})
@@ -69,7 +69,7 @@ def signature(leg, run):
 
 def control_assertion(result, line):
     prefix = re.escape(f"agent-failure {result['case']}: {FAULT_DIAGNOSTICS[result['fault']]}")
-    return re.fullmatch(rf"agent_failure_(?:probe|update)_kind_live_test\.go:\d+: {prefix}(?: \(replacement observed: (?:true|false)\))?", line)
+    return re.fullmatch(rf"agent_failure_(?:probe|update)_kind_live_test\.go:\d+: {prefix}", line)
 
 
 def observed_case(details, case):
@@ -118,7 +118,7 @@ def run_leg(leg, output):
         try:
             execution = subprocess.run(
                 ["bash", "scripts/e2e/first-message-pod-kind.sh"],
-                env=os.environ | {"LEGION_AGENT_FAILURES_CASE": result["case"], "FIRST_MESSAGE_POD_EVIDENCE_DIR": evidence},
+                env=os.environ | {"LEGION_E2E_AGENT_FAILURES_CASE": result["case"], "FIRST_MESSAGE_POD_EVIDENCE_DIR": evidence},
                 check=False,
             )
         finally:
