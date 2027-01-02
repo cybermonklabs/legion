@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { join } from "node:path";
-import { ANY_LOSS, arrives, asks, follows, inTheMailbox, lossesIn, type NativeSession, relayFrames, rowsWith, shows, storesOf, told } from "./host-records-native-checks";
+import { ANY_LOSS, arrives, asks, inTheMailbox, lossesIn, type NativeSession, relayFrames, rowsWith, shows, storesOf, told } from "./host-records-native-checks";
 import { attempt, LATE_COPY_MS, LONGEST_MOVE_MS, marker, type Ran, ran, rolesTo, type Services, servicesOf } from "./host-records-pi-real-native";
 import { dispatchView, losesProject } from "./host-records-pi-way-back";
 import { claimedRole, type Role } from "./host-records-role";
@@ -234,11 +234,11 @@ export async function movesThereAndBack(session: NativeSession): Promise<void> {
 export async function losesAProject(session: NativeSession): Promise<void> {
   const services = servicesOf(session);
   const { relay } = session;
-  // The broker gives the pods of one account one project. They have the private one first, and a public one after the operator's change.
+  // The broker gives the pods of one account one project. They have the private one first, and another one after the operator's change.
+  // A session that sees the private one alone gets no topic of the other, so the messages beside it are direct ones, which belong to no project.
   if (process.env.HOST_RECORDS_AGENT_PROJECTS !== "PRIV") throw new Refusal("This case needs HOST_RECORDS_AGENT_PROJECTS=PRIV");
-  await session.begin();
   const project = await losesProject(session, services);
-  const open = await follows(session);
+  await session.begin();
   await session.prompt(`HOST-RECORDS-FOLLOW:${project.topic}`);
   const stores = await storesOf(session);
   await until("the list to name the private topic", async () => ((await stores.list())?.includes(project.issue) ? true : undefined), 120_000, session.log);
@@ -254,7 +254,7 @@ export async function losesAProject(session: NativeSession): Promise<void> {
   try {
     await relay.commentIssue(project.issue, waits);
     await inTheMailbox(stores, waits);
-    await relay.commentIssue(open, beside);
+    await relay.agent(session.id(), beside);
     await inTheMailbox(stores, beside);
     await Bun.sleep(REACHES_MS);
     const before = { rows: [await rowsWith(session, session.id(), waits), await rowsWith(session, session.id(), beside)], asked: session.requests(waits) };
@@ -273,13 +273,13 @@ export async function losesAProject(session: NativeSession): Promise<void> {
   await relay.commentIssue(project.issue, late);
   await until("the log to hold the later private message", async () => ((await stores.entries("ENVOY_NOTIFICATIONS", late).catch(() => [])).length > 0 ? true : undefined), 120_000);
   const later = marker("open-and-later");
-  await relay.commentIssue(open, later);
+  await relay.agent(session.id(), later);
   await shows(session, later, 180_000);
   await Bun.sleep(LATE_COPY_MS);
   await session.kill();
   await session.resume();
   const last = marker("open-after-one-more-start");
-  await relay.commentIssue(open, last);
+  await relay.agent(session.id(), last);
   await shows(session, last, AFTER_A_MOVE_MS);
   await Bun.sleep(LATE_COPY_MS);
   await asks(session);
