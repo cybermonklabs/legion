@@ -436,10 +436,20 @@ func TestAMessageOfNoKnownWriterKeepsTheTimeThatTheProgramGivesIt(t *testing.T) 
 
 func (v *viewer) promptsWith(message string, blocks ...acp.ContentBlock) {
 	v.r.t.Helper()
+	v.asksWith(acp.AgentMethodSessionPrompt, message, blocks)
+}
+
+func (v *viewer) steersWith(message string, blocks ...acp.ContentBlock) {
+	v.r.t.Helper()
+	v.asksWith(legionacp.MethodSteering, message, blocks)
+}
+
+func (v *viewer) asksWith(method, message string, blocks []acp.ContentBlock) {
+	v.r.t.Helper()
 	params := written(v, message, "", nil)
 	params["prompt"] = blocks
 	v.asked++
-	v.send(map[string]any{"id": v.asked, "method": acp.AgentMethodSessionPrompt, "params": params})
+	v.send(map[string]any{"id": v.asked, "method": method, "params": params})
 }
 
 func TestEachKindOfMessageKeepsItsWriterInOneText(t *testing.T) {
@@ -455,22 +465,37 @@ func TestEachKindOfMessageKeepsItsWriterInOneText(t *testing.T) {
 		"white space at both ends":  {[]acp.ContentBlock{acp.TextBlock("\n Do it. \n")}, []string{"Do it."}},
 		"an empty line in the text": {[]acp.ContentBlock{acp.TextBlock("Do it.\n\nThen stop.")}, []string{"Do it.\n\nThen stop."}},
 	} {
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				r := newRig(t)
-				r.joinsTexts()
-				r.launch()
-				went := time.Now().UnixMilli()
-				r.viewAs(ana, "write").promptsWith("m-1", tc.blocks...)
-				pass(time.Minute)
-				r.dies()
-				var want []string
-				for _, text := range tc.want {
-					want = append(want, message("m-1", text, ana, went))
-				}
-				wantLines(t, r.view("watch").messages(), want...)
+		for way, goes := range map[string]func(*viewer, string, ...acp.ContentBlock){"as a prompt": (*viewer).promptsWith, "into a turn": (*viewer).steersWith} {
+			t.Run(name+", "+way, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					r := newRig(t)
+					r.joinsTexts()
+					r.agent.Steering, r.agent.Unshown = true, true
+					r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+						if turn.Text() == "Begin." && way == "into a turn" {
+							turn.Show()
+							turn.ShowSteered(<-turn.Steers())
+							turn.ShowAnswer()
+							return agentruntest.Outcome{}
+						}
+						return turn.Reply("OK")
+					}
+					r.launch()
+					began, writer := time.Now().UnixMilli(), r.viewAs(ana, "write")
+					writer.prompt("m-1", "Begin.")
+					pass(time.Minute)
+					went := time.Now().UnixMilli()
+					goes(writer, "m-2", tc.blocks...)
+					pass(time.Minute)
+					r.dies()
+					want := []string{message("m-1", "Begin.", ana, began)}
+					for _, text := range tc.want {
+						want = append(want, message("m-2", text, ana, went))
+					}
+					wantLines(t, r.view("watch").messages(), want...)
+				})
 			})
-		})
+		}
 	}
 }
 

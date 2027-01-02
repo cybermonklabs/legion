@@ -329,7 +329,10 @@ type live struct {
 	steered     []steered
 }
 
-type steered struct{ id, text string }
+type steered struct {
+	id, text string
+	blocks   []acp.ContentBlock
+}
 
 func (l *live) name(meta map[string]json.RawMessage) string {
 	var id string
@@ -339,16 +342,18 @@ func (l *live) name(meta map[string]json.RawMessage) string {
 	return id
 }
 
-func (l *live) named(text string) string {
+func (l *live) named(text string) string { return l.waiting(text).id }
+
+func (l *live) waiting(text string) steered {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	i := slices.IndexFunc(l.steered, func(message steered) bool { return message.text == text })
 	if i < 0 {
-		return uuid.NewString()
+		return steered{uuid.NewString(), text, []acp.ContentBlock{acp.TextBlock(text)}}
 	}
-	id := l.steered[i].id
+	message := l.steered[i]
 	l.steered = slices.Delete(l.steered, i, i+1)
-	return id
+	return message
 }
 
 func (l *live) send(message map[string]any) {
@@ -728,7 +733,11 @@ func (l *live) replay(row row) {
 		id := l.sendAgain(row.ID, row.At, blocks...)
 		l.cursor(row.ID, map[string]any{"type": "user_message", "messageId": id, "position": "before"})
 	case row.Attachment.Type == "queued_command":
-		l.sendAgain(row.Attachment.ID, row.At, acp.TextBlock(textOf(row.Attachment.Prompt)))
+		blocks := []acp.ContentBlock{acp.TextBlock(row.text())}
+		if l.agent.Joins {
+			blocks = row.joined()
+		}
+		l.sendAgain(row.Attachment.ID, row.At, blocks...)
 	case row.Type == "user":
 		for _, part := range row.parts() {
 			if part.Type == "tool_result" {
@@ -756,7 +765,7 @@ func (l *live) steer(id json.RawMessage, message string, prompt []acp.ContentBlo
 		return
 	}
 	l.mu.Lock()
-	l.steered = append(l.steered, steered{message, textOf(prompt)})
+	l.steered = append(l.steered, steered{message, textOf(prompt), prompt})
 	if t.local {
 		t.queued = append(t.queued, prompt)
 		l.mu.Unlock()
@@ -972,9 +981,9 @@ type Turn struct {
 // ShowSteered writes a message that came with _session/steering into the conversation, as Claude Code
 // does when the model reads it. Several messages that it reads together are one row, which has the ID of the last one.
 func (t *Turn) ShowSteered(text string, more ...string) {
-	id := t.live.named(text)
+	message := t.live.waiting(text)
 	if len(more) > 0 {
-		ids, blocks := []string{id}, []acp.ContentBlock{acp.TextBlock(text)}
+		ids, blocks := []string{message.id}, []acp.ContentBlock{acp.TextBlock(text)}
 		for _, message := range more {
 			blocks[len(blocks)-1].Text.Text += "\n"
 			ids, blocks = append(ids, t.live.named(message)), append(blocks, acp.TextBlock(message))
@@ -988,8 +997,8 @@ func (t *Turn) ShowSteered(text string, more ...string) {
 	t.live.store.write(map[string]any{
 		"type": "attachment", "uuid": uuid.NewString(),
 		"attachment": map[string]any{
-			"type": "queued_command", "source_uuid": id, "origin": map[string]any{"kind": "human"},
-			"prompt": written([]acp.ContentBlock{acp.TextBlock(text)}),
+			"type": "queued_command", "source_uuid": message.id, "origin": map[string]any{"kind": "human"},
+			"prompt": written(message.blocks),
 		},
 	})
 }

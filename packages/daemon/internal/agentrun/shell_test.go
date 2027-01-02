@@ -279,30 +279,22 @@ func TestNoCommandStartsWhileTurnAdmissionIsClosed(t *testing.T) {
 }
 
 func TestAMessageThatCarriedACommandKeepsItsWriter(t *testing.T) {
-	for name, joins := range map[string]bool{"with a block for each": false, "in one text with it": true} {
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				r := newRig(t)
-				if joins {
-					r.joinsTexts()
-				}
-				r.launch()
-				r.host.shell = prints("ok\n", nil)
-				writer := r.viewAs(ana, "write")
-				writer.asksShell("m-1", "true")
-				writer.prompt("m-2", "Do it.")
-				pass(time.Second)
-				writer.saw("m-2: Do it., by "+ana, "m-2 is saved")
-				if err := r.end(); err != nil {
-					t.Fatal(err)
-				}
-				r.launch()
-				if got, want := r.viewAs(ana, "write").earlier(), "in from "+ana+": Do it."; !slices.Contains(got, want) {
-					t.Errorf("after a new start the clients have %q, want %q", got, want)
-				}
-			})
-		})
-	}
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		r.host.shell = prints("ok\n", nil)
+		writer := r.viewAs(ana, "write")
+		writer.asksShell("m-1", "true")
+		writer.prompt("m-2", "Do it.")
+		pass(time.Second)
+		writer.saw("m-2: Do it., by "+ana, "m-2 is saved")
+		if err := r.end(); err != nil {
+			t.Fatal(err)
+		}
+		r.launch()
+		if got, want := r.viewAs(ana, "write").earlier(), "in from "+ana+": Do it."; !slices.Contains(got, want) {
+			t.Errorf("after a new start the clients have %q, want %q", got, want)
+		}
+	})
 }
 
 func TestAnotherConversationDoesNotReadOfACommand(t *testing.T) {
