@@ -1,237 +1,320 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { createHash, createPublicKey, generateKeyPairSync, verify } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { runArchitectCommand } from "../dispatch-architect-commands";
+import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { LAUNCHER_SOCKET_VARIABLE } from "@legion/contracts/launcher";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { runDispatchCli } from "../dispatch-cli";
 
+const makeDirectory = temporaryDirectories("dispatch-architect");
+
+const TOKEN = fixtureSecret("dsp");
 const DOCUMENT = "0b9a6a0e-6c5b-4b6b-9a51-2f6f0b6f7d11";
-const NONCE = "nonce-of-this-daemon";
+const FIRST_PLAN = "ee8ca4e5-7ee2-55e3-9524-5bd132156485";
+const HELD_PLAN = "11111111-2222-4333-8444-555555555555";
+const LATER_PLAN = "66666666-7777-4888-9999-aaaaaaaaaaaa";
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-const dirs: string[] = [];
-const servers: { stop(force?: boolean): unknown }[] = [];
+const WORKFLOW = "/api/v2/issues/ACME-1/workflow";
+const CLOSE = "/api/v2/issues/ACME-1/close";
+const TAKE = "/api/v2/issues/ACME-2/tasks/%40plan/take";
 
-afterEach(() => {
-  for (const server of servers.splice(0)) server.stop(true);
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
-});
-
-interface Received {
+interface Sent {
   readonly method: string;
   readonly path: string;
-  readonly body: unknown;
-  readonly signedBy: string;
-  readonly proof: Record<string, unknown>;
+  readonly body: Record<string, unknown> | undefined;
   readonly authorization: string | null;
 }
 
-interface PublicKey {
-  readonly crv?: string | undefined;
-  readonly kty?: string | undefined;
-  readonly x?: string | undefined;
-  readonly y?: string | undefined;
+interface Plan {
+  readonly id: string;
+  readonly generation: number;
+  readonly plan_group?: string;
+  readonly artifact_id: string;
+  readonly version: number;
+  readonly tasks: readonly Record<string, unknown>[];
 }
 
-function thumbprint({ crv, kty, x, y }: PublicKey): string {
-  return createHash("sha256").update(JSON.stringify({ crv, kty, x, y })).digest("base64url");
+const sent: Sent[] = [];
+const routes = new Map<string, (call: Sent) => Response>();
+
+const server = Bun.serve({
+  port: 0,
+  hostname: "127.0.0.1",
+  async fetch(request) {
+    const { pathname } = new URL(request.url);
+    const text = await request.text();
+    const call = {
+      method: request.method,
+      path: pathname,
+      body: text === "" ? undefined : JSON.parse(text),
+      authorization: request.headers.get("authorization"),
+    };
+    sent.push(call);
+    return (
+      routes.get(`${call.method} ${call.path}`)?.(call) ??
+      refusal(404, "TEST_NO_ROUTE", `no answer for ${call.method} ${call.path}`)
+    );
+  },
+});
+
+afterAll(() => server.stop(true));
+
+let home = "";
+beforeEach(() => {
+  sent.length = 0;
+  routes.clear();
+  home = makeDirectory();
+});
+
+function refusal(status: number, code: string, error: string): Response {
+  return Response.json({ code, error }, { status });
 }
 
-function openProof(header: string | null): Pick<Received, "signedBy" | "proof"> {
-  const [head = "", claims = "", signature = ""] = (header ?? "").split(".");
-  const { typ, alg, jwk } = JSON.parse(Buffer.from(head, "base64url").toString());
-  expect({ typ, alg }).toEqual({ typ: "dpop+jwt", alg: "ES256" });
-  const signed = verify(
-    "sha256",
-    Buffer.from(`${head}.${claims}`),
-    { key: createPublicKey({ key: jwk, format: "jwk" }), dsaEncoding: "ieee-p1363" },
-    Buffer.from(signature, "base64url")
-  );
-  expect(signed).toBe(true);
-  return {
-    signedBy: thumbprint(jwk),
-    proof: JSON.parse(Buffer.from(claims, "base64url").toString()),
-  };
-}
-
-function daemon(answer: (received: Received) => Response): { url: string; received: Received[] } {
-  const received: Received[] = [];
-  const server = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
-    async fetch(request) {
-      const text = await request.text();
-      const call = {
-        method: request.method,
-        path: new URL(request.url).pathname,
-        body: text === "" ? undefined : JSON.parse(text),
-        authorization: request.headers.get("authorization"),
-        ...openProof(request.headers.get("dpop")),
-      };
-      received.push(call);
-      if (call.proof["nonce"] !== NONCE) {
-        return Response.json(
-          { code: "USE_DPOP_NONCE", error: "sign the request again with the nonce" },
-          { status: 401, headers: { "DPoP-Nonce": NONCE } }
-        );
-      }
-      return answer(call);
-    },
-  });
-  servers.push(server);
-  return { url: `http://127.0.0.1:${server.port}`, received };
-}
-
-function launcherKey(): { dir: string; holder: string } {
-  const dir = mkdtempSync(join(tmpdir(), "architect-command-"));
-  dirs.push(dir);
-  const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
-  writeFileSync(join(dir, "key.pem"), privateKey.export({ type: "pkcs8", format: "pem" }));
-  return { dir, holder: thumbprint(publicKey.export({ format: "jwk" })) };
+function writes(): { readonly method: string; readonly path: string; readonly body: unknown }[] {
+  return sent
+    .filter(({ method }) => method !== "GET")
+    .map(({ method, path, body }) => ({ method, path, body }));
 }
 
 async function run(
   argv: readonly string[],
-  env: Record<string, string>
+  env: Record<string, string> = {
+    DISPATCH_URL: `http://127.0.0.1:${server.port}`,
+    DISPATCH_TOKEN: TOKEN,
+    DISPATCH_HOST: "omp",
+    DISPATCH_SESSION_ID: "ses-architect",
+  }
 ): Promise<{ code: number; out: string; err: string }> {
   let out = "";
   let err = "";
-  const code = await runDispatchCli(argv, env, {
-    stdout: (text) => {
-      out += text;
-    },
-    stderr: (text) => {
-      err += text;
-    },
-    readText: () => "",
-    cwd: tmpdir(),
-  });
+  const code = await runDispatchCli(
+    argv,
+    { HOME: home, DISPATCH_STATE_DIR: home, ...env },
+    {
+      stdout: (text) => {
+        out += text;
+      },
+      stderr: (text) => {
+        err += text;
+      },
+      readText: () => "",
+      cwd: home,
+    }
+  );
   return { code, out, err };
 }
 
-const WRITES = [
-  {
-    argv: ["plan", "register", "--issue", "ACME-1", "--document", DOCUMENT, "--version", "3"],
-    path: "/legion/v1/plans/register",
-    body: { issue: "ACME-1", artifactId: DOCUMENT, version: 3 },
-    answer: { plan: { version: 3, tasks: [{ id: "build", role: "implementer", steps: [] }] } },
-    says: "Version 3 of the plan of ACME-1 is registered.",
-  },
-  {
-    argv: ["task", "take", "--issue", "ACME-2", "--task", "@plan"],
-    path: "/legion/v1/tasks/take",
-    body: { issue: "ACME-2", task: "@plan" },
-    answer: { issue: "ACME-2", task: "plan", attempt: "attempt-7" },
-    says: "Your team has the task plan of ACME-2 now, in attempt attempt-7.",
-  },
-  {
-    argv: ["issue", "close", "--issue", "ACME-1", "--reason", "All its work is merged."],
-    path: "/legion/v1/roots/close",
-    body: { issue: "ACME-1", reason: "All its work is merged." },
-    answer: {},
-    says: "The request to close ACME-1 is saved.",
-  },
-];
+function plan(fields: Partial<Plan> = {}): Plan {
+  return {
+    id: HELD_PLAN,
+    generation: 1,
+    plan_group: "owner",
+    artifact_id: DOCUMENT,
+    version: 1,
+    tasks: [],
+    ...fields,
+  };
+}
 
-describe("the architect's commands at the Legion daemon", () => {
-  test("an agent of a pane signs with the key file that its launcher names", async () => {
-    const key = launcherKey();
-    const { url, received } = daemon(() => Response.json({}));
-    const ran = await run(["issue", "close", "--issue", "ACME-1", "--reason", "moot"], {
-      LEGION_DAEMON_URL: url,
-      LEGION_PROCESS_KEY_FILE: join(key.dir, "key.pem"),
-      AGENT_SECRETS_KEY_DIR: launcherKey().dir,
-    });
+function dispatchHolds(held: Plan | null): { selected: Plan | null } {
+  const state = { selected: held };
+  routes.set(`GET ${WORKFLOW}`, () => Response.json({ issue: "ACME-1", plan: state.selected }));
+  return state;
+}
+
+function dispatchRegisters(
+  id: string,
+  state: { selected: Plan | null },
+  tasks: readonly Record<string, unknown>[] = []
+): void {
+  routes.set(`PUT /api/v2/issues/ACME-1/plans/${id}`, ({ body }) => {
+    const { generation, plan_group, artifact_id, version } = body as unknown as Plan;
+    state.selected = {
+      id,
+      generation,
+      ...(plan_group === undefined ? {} : { plan_group }),
+      artifact_id,
+      version,
+      tasks,
+    };
+    return Response.json(state.selected);
+  });
+}
+
+function closesAt(...revisions: readonly number[]): void {
+  let read = 0;
+  routes.set(`GET ${CLOSE}`, () =>
+    Response.json({
+      issue: "ACME-1",
+      revision: revisions[Math.min(read++, revisions.length - 1)],
+      state: "open",
+      blockers: [],
+      disposition: null,
+      close_request_id: null,
+      request: null,
+    })
+  );
+}
+
+function closeRecord(call: Sent, outcome: "closed" | "already_closed"): Response {
+  return Response.json({
+    issue: "ACME-1",
+    request_id: call.body?.["request_id"],
+    expected_revision: call.body?.["expected_revision"],
+    actor: { kind: "session", id: "ses-architect" },
+    outcome,
+    code: null,
+    reason: "",
+    revision: 8,
+    answered_at: "2027-01-02T09:00:00Z",
+  });
+}
+
+const REGISTER = ["plan", "register", "--issue", "ACME-1", "--document", DOCUMENT, "--version"];
+const REGISTER_3 = [...REGISTER, "3"];
+const TAKE_PLAN = ["task", "take", "--issue", "ACME-2", "--task", "@plan"];
+const CLOSE_1 = ["issue", "close", "--issue", "ACME-1", "--reason", "All its work is merged."];
+
+const registration = {
+  source: "owner",
+  generation: 1,
+  plan_group: "owner",
+  artifact_id: DOCUMENT,
+  version: 3,
+  tasks: null,
+  tasks_from_document: true,
+};
+
+describe("dispatch plan register", () => {
+  test("the first plan of an issue goes to the plan ID that the Legion daemon gives it", async () => {
+    dispatchRegisters(FIRST_PLAN, dispatchHolds(null), [
+      { id: "build", block_id: "b-1", role: "implementer", needs: null, state: "ready" },
+      { id: "test", block_id: "b-2", role: "tester", needs: ["build"], state: "waiting" },
+    ]);
+    const ran = await run(REGISTER_3);
     expect(ran).toMatchObject({ code: 0, err: "" });
-    expect(received.at(-1)?.signedBy).toBe(key.holder);
-  });
-
-  test("a key file that is not there is named, and no request is sent", async () => {
-    const { url, received } = daemon(() => Response.json({}));
-    const ran = await run(["issue", "close", "--issue", "ACME-1", "--reason", "moot"], {
-      LEGION_DAEMON_URL: url,
-      LEGION_PROCESS_KEY_FILE: join(launcherKey().dir, "gone.pem"),
+    expect(writes()).toEqual([
+      { method: "PUT", path: `/api/v2/issues/ACME-1/plans/${FIRST_PLAN}`, body: registration },
+    ]);
+    const [says = "", ...printed] = ran.out.split("\n");
+    expect(says).toBe("Version 3 of the plan of ACME-1 is registered.");
+    expect(JSON.parse(printed.join("\n"))).toEqual({
+      version: 3,
+      added: ["build", "test"],
+      tasks: [
+        { id: "build", role: "implementer", needs: [] },
+        { id: "test", role: "tester", needs: ["build"] },
+      ],
     });
-    expect(ran.code).toBe(1);
-    expect(ran.err).toContain("the key file that LEGION_PROCESS_KEY_FILE names: ENOENT");
-    expect(received).toEqual([]);
   });
 
-  for (const { argv, path, body, answer, says } of WRITES) {
-    test(`${argv[0]} ${argv[1]} signs its request with the key of its process and the daemon's nonce`, async () => {
-      const key = launcherKey();
-      const { url, received } = daemon(() => Response.json(answer));
-      const ran = await run(argv, { LEGION_DAEMON_URL: url, AGENT_SECRETS_KEY_DIR: key.dir });
+  for (const group of ["research", undefined]) {
+    test(`a later version keeps the plan's ID, generation and group ${group}, and prints the tasks it adds`, async () => {
+      const grouped = group === undefined ? {} : { plan_group: group };
+      const { plan_group: _, ...ungrouped } = plan({ generation: 4 });
+      const held = { ...ungrouped, ...grouped, tasks: [{ id: "a", block_id: "b-1", needs: [] }] };
+      dispatchRegisters(HELD_PLAN, dispatchHolds(held), [
+        { id: "renamed", block_id: "b-1", needs: [] },
+        { id: "new", block_id: "b-2", needs: [] },
+      ]);
+      const ran = await run(REGISTER_3);
       expect(ran).toMatchObject({ code: 0, err: "" });
-      expect(ran.out).toContain(says);
-      expect(received).toHaveLength(2);
-      for (const call of received) {
-        expect(call).toMatchObject({ method: "POST", path, body, signedBy: key.holder });
-        expect(call.proof).toMatchObject({ htm: "POST", htu: `${url}${path}` });
-        expect(call.authorization).toBeNull();
-      }
-      expect(received.map(({ proof }) => proof["nonce"])).toEqual([undefined, NONCE]);
-      expect(received[0]?.proof["jti"]).not.toBe(received[1]?.proof["jti"]);
-    });
-
-    test(`${argv[0]} ${argv[1]} repeats the daemon's refusal and its code`, async () => {
-      const { url, received } = daemon(() =>
-        Response.json(
-          { code: "ARCHITECT_REQUIRED", error: "this agent is the tester" },
-          { status: 403 }
-        )
-      );
-      const ran = await run(argv, {
-        LEGION_DAEMON_URL: url,
-        AGENT_SECRETS_KEY_DIR: launcherKey().dir,
-      });
-      expect(ran).toMatchObject({ code: 1, out: "" });
-      expect(ran.err).toContain("this agent is the tester (ARCHITECT_REQUIRED)");
-      expect(received).toHaveLength(2);
-    });
-
-    test(`${argv[0]} ${argv[1]} asks nobody in a dry run, in its help, or without a daemon or a key`, async () => {
-      const { url, received } = daemon(() => Response.json(answer));
-      const dir = launcherKey().dir;
-      const dry = await run([...argv, "--dry-run"], {});
-      expect(dry.code).toBe(0);
-      expect(JSON.parse(dry.out)).toEqual({ method: "POST", path, body });
-      expect((await run([...argv, "--help"], {})).out).toContain("LEGION_DAEMON_URL");
-      const noDaemon = await run(argv, { AGENT_SECRETS_KEY_DIR: dir });
-      expect(noDaemon.code).toBe(1);
-      expect(noDaemon.err).toContain("LEGION_DAEMON_URL is not set");
-      const noKey = await run(argv, { LEGION_DAEMON_URL: url });
-      expect(noKey.code).toBe(1);
-      expect(noKey.err).toContain(
-        "neither LEGION_PROCESS_KEY_FILE nor AGENT_SECRETS_KEY_DIR is set"
-      );
-      expect(received).toEqual([]);
+      const { plan_group: __, ...rest } = registration;
+      expect(writes()).toEqual([
+        {
+          method: "PUT",
+          path: `/api/v2/issues/ACME-1/plans/${HELD_PLAN}`,
+          body: { ...rest, ...grouped, generation: 4 },
+        },
+      ]);
+      expect(JSON.parse(ran.out.slice(ran.out.indexOf("{")))).toMatchObject({ added: ["new"] });
     });
   }
 
-  test("plan register sends the stopped, moved and archived tasks, and refuses a list of another form", async () => {
-    const { url, received } = daemon(() => Response.json({ plan: { version: 4, tasks: [] } }));
-    const env = { LEGION_DAEMON_URL: url, AGENT_SECRETS_KEY_DIR: launcherKey().dir };
-    const argv = [
+  test("a plan that Dispatch selects during the command gets the version too", async () => {
+    const state = dispatchHolds(null);
+    dispatchRegisters(LATER_PLAN, state);
+    routes.set(`PUT /api/v2/issues/ACME-1/plans/${FIRST_PLAN}`, () => {
+      state.selected = plan({ id: LATER_PLAN, generation: 2, plan_group: "default" });
+      return Response.json(plan({ id: FIRST_PLAN, version: 3 }));
+    });
+    expect(await run(REGISTER_3)).toMatchObject({ code: 0, err: "" });
+    expect(writes()).toMatchObject([
+      { path: `/api/v2/issues/ACME-1/plans/${FIRST_PLAN}`, body: registration },
+      {
+        path: `/api/v2/issues/ACME-1/plans/${LATER_PLAN}`,
+        body: { ...registration, generation: 2, plan_group: "default" },
+      },
+    ]);
+  });
+
+  test("a version that no selected plan holds after three tries is not called registered", async () => {
+    dispatchHolds(plan({ id: LATER_PLAN }));
+    routes.set(`PUT /api/v2/issues/ACME-1/plans/${LATER_PLAN}`, () =>
+      Response.json(plan({ version: 3 }))
+    );
+    const ran = await run(REGISTER_3);
+    expect(ran).toMatchObject({ code: 1, out: "" });
+    expect(ran.err).toContain("version 3 of the plan of ACME-1 is not registered");
+    expect(writes()).toHaveLength(3);
+  });
+
+  test("a version below the registered one is refused with the version to go above", async () => {
+    const held = plan({ version: 7 });
+    dispatchHolds(held);
+    routes.set(`PUT /api/v2/issues/ACME-1/plans/${HELD_PLAN}`, () => Response.json(held));
+    const ran = await run(REGISTER_3);
+    expect(ran).toMatchObject({ code: 1, out: "" });
+    expect(ran.err).toContain("version 3 of the plan of ACME-1 is not registered");
+    expect(ran.err).toContain("Write the plan as a version above 7");
+  });
+
+  test("the same version of another document is refused", async () => {
+    const held = plan({ version: 3, artifact_id: LATER_PLAN });
+    dispatchHolds(held);
+    routes.set(`PUT /api/v2/issues/ACME-1/plans/${HELD_PLAN}`, () => Response.json(held));
+    const ran = await run(REGISTER_3);
+    expect(ran).toMatchObject({ code: 1, out: "" });
+    expect(ran.err).toContain(`Version 3 of document ${LATER_PLAN} stays the plan`);
+  });
+
+  test("a slug names a document of the issue", async () => {
+    routes.set("GET /api/v2/issues/ACME-1", () =>
+      Response.json({
+        key: "ACME-1",
+        artifacts: [{ id: DOCUMENT, slug: "plan-md", name: "plan.md", kind: "doc" }],
+      })
+    );
+    dispatchRegisters(FIRST_PLAN, dispatchHolds(null));
+    const ran = await run([
       "plan",
       "register",
       "--issue",
       "ACME-1",
-      "--document",
-      DOCUMENT,
-      "--version",
-      "4",
-    ];
+      "--document=plan-md",
+      "--version=3",
+    ]);
+    expect(ran).toMatchObject({ code: 0, err: "" });
+    expect(writes()).toMatchObject([{ body: registration }]);
+  });
+
+  test("the stopped, moved and archived tasks go with the version, and a list of another form asks nobody", async () => {
+    dispatchRegisters(FIRST_PLAN, dispatchHolds(null));
     const cancellations = [{ task: "probe", reason: "The plan no longer needs it." }];
-    const ran = await run([...argv, `--cancellations=${JSON.stringify(cancellations)}`], env);
-    expect(ran.code).toBe(0);
-    expect(received.at(-1)?.body).toEqual({
-      issue: "ACME-1",
-      artifactId: DOCUMENT,
-      version: 4,
-      cancellations,
-    });
-    received.length = 0;
+    const transfers = [{ task: "build", binding: "b-2" }];
+    const archives = [
+      { task: "docs", repository: "acme/site", tag: "kept/docs", commit: "a".repeat(40) },
+    ];
+    const ran = await run([
+      ...REGISTER_3,
+      `--cancellations=${JSON.stringify(cancellations)}`,
+      `--transfers=${JSON.stringify(transfers)}`,
+      `--archives=${JSON.stringify(archives)}`,
+    ]);
+    expect(ran).toMatchObject({ code: 0, err: "" });
+    expect(writes()).toMatchObject([
+      { body: { ...registration, cancellations, transfers, archives } },
+    ]);
+    sent.length = 0;
     for (const bad of [
       ["--cancellations", '[{"task":"probe"}]'],
       ["--transfers", "not JSON"],
@@ -240,165 +323,195 @@ describe("the architect's commands at the Legion daemon", () => {
       ["--archives", "--dry-run"],
       ["--force"],
     ]) {
-      const refused = await run([...argv, ...bad], env);
+      const refused = await run([...REGISTER_3, ...bad]);
       expect(refused.code).toBe(2);
       expect(refused.err).toContain(bad[0] ?? "");
     }
-    expect(received).toEqual([]);
+    expect((await run([...REGISTER, "0"])).err).toContain("--version is a whole number from 1");
+    expect(sent).toEqual([]);
   });
+});
 
-  test("plan register registers the document that a slug names on the issue", async () => {
-    const { url, received } = daemon(() => Response.json({}));
-    const asked: string[][] = [];
-    const code = await runArchitectCommand(
-      "plan register",
-      ["plan", "register", "--issue", "ACME-1", "--document", "plan-md", "--version", "2"],
-      { LEGION_DAEMON_URL: url, AGENT_SECRETS_KEY_DIR: launcherKey().dir },
-      {
-        stdout: () => {},
-        stderr: () => {},
-        documentId: async (...names) => {
-          asked.push(names);
-          return DOCUMENT;
-        },
-      }
+describe("dispatch task take", () => {
+  test("it takes the task with a request ID of its own, and prints the attempt", async () => {
+    routes.set(`POST ${TAKE}`, () =>
+      Response.json({ task: "plan", attempt: "attempt-7", team_run: "run-2" })
     );
-    expect(code).toBe(0);
-    expect(asked).toEqual([["ACME-1", "plan-md"]]);
-    expect(received.at(-1)?.body).toEqual({ issue: "ACME-1", artifactId: DOCUMENT, version: 2 });
+    const ran = await run(TAKE_PLAN);
+    expect(ran).toMatchObject({ code: 0, err: "" });
+    expect(ran.out).toContain("Your team has the task plan of ACME-2 now, in attempt attempt-7.");
+    expect(writes()).toEqual([
+      { method: "POST", path: TAKE, body: { request_id: expect.stringMatching(UUID) } },
+    ]);
+  });
+});
+
+describe("dispatch issue close", () => {
+  test("it closes at the revision it read, with the reason as the comment", async () => {
+    closesAt(7);
+    routes.set(`POST ${CLOSE}`, (call) => closeRecord(call, "closed"));
+    const ran = await run(CLOSE_1);
+    expect(ran).toMatchObject({ code: 0, err: "" });
+    expect(ran.out).toContain("ACME-1 is closed as verified.");
+    expect(writes()).toEqual([
+      {
+        method: "POST",
+        path: CLOSE,
+        body: {
+          request_id: expect.stringMatching(UUID),
+          expected_revision: 7,
+          comment: "All its work is merged.",
+        },
+      },
+    ]);
   });
 
-  test("a write whose answer is lost says that the daemon may have done it, and is not sent again", async () => {
-    const { url, received } = daemon(() => {
-      for (const server of servers) server.stop(true);
-      return new Response(null, { status: 500 });
-    });
-    const ran = await run(WRITES[1]?.argv ?? [], {
-      LEGION_DAEMON_URL: url,
-      AGENT_SECRETS_KEY_DIR: launcherKey().dir,
-    });
-    expect(ran.code).toBe(1);
-    expect(ran.err).toContain("It may have done it. Read ACME-2 in Dispatch");
-    expect(received).toHaveLength(2);
+  test("an issue that is closed already is not called closed by this command", async () => {
+    closesAt(7);
+    routes.set(`POST ${CLOSE}`, (call) => closeRecord(call, "already_closed"));
+    const ran = await run(CLOSE_1);
+    expect(ran).toMatchObject({ code: 0, err: "" });
+    expect(ran.out).toContain("ACME-1 was closed already.");
+  });
+
+  const stale = () =>
+    refusal(409, "CLOSE_REVISION_STALE", "the issue changed after the expected revision");
+
+  test("an issue that changed is read again and closed with a new request", async () => {
+    closesAt(7, 8);
+    routes.set(`POST ${CLOSE}`, (call) =>
+      call.body?.["expected_revision"] === 7 ? stale() : closeRecord(call, "closed")
+    );
+    expect(await run(CLOSE_1)).toMatchObject({ code: 0, err: "" });
+    const bodies = sent.flatMap(({ method, body }) => (method === "POST" ? [body] : []));
+    expect(bodies.map((body) => body?.["expected_revision"])).toEqual([7, 8]);
+    expect(new Set(bodies.map((body) => body?.["request_id"])).size).toBe(2);
+  });
+
+  test("an issue that changes at each of three tries stays open", async () => {
+    closesAt(7);
+    routes.set(`POST ${CLOSE}`, stale);
+    const ran = await run(CLOSE_1);
+    expect(ran).toMatchObject({ code: 1, out: "" });
+    expect(ran.err).toContain("CLOSE_REVISION_STALE");
+    expect(ran.err).toContain("ACME-1 was not closed");
+    expect(writes()).toHaveLength(3);
   });
 
   test("a flag without its value takes no other flag for it, and text that begins with dashes needs the equals sign", async () => {
-    const { url, received } = daemon(() => Response.json({}));
-    const env = { LEGION_DAEMON_URL: url, AGENT_SECRETS_KEY_DIR: launcherKey().dir };
     for (const rest of [["--reason", "--dry-ruun"], ["--reason", "--help=1"], ["--reason"]]) {
-      const refused = await run(["issue", "close", "--issue", "ACME-1", ...rest], env);
+      const refused = await run(["issue", "close", "--issue", "ACME-1", ...rest]);
       expect(refused).toMatchObject({ code: 2, out: "" });
       expect(refused.err).toContain("--reason needs a value");
     }
-    expect(received).toEqual([]);
-    expect((await run(["issue", "close", "--issue", "ACME-1", "--reason=--done"], env)).code).toBe(
-      0
-    );
-    expect(received.at(-1)?.body).toEqual({ issue: "ACME-1", reason: "--done" });
+    expect(sent).toEqual([]);
+    closesAt(7);
+    routes.set(`POST ${CLOSE}`, (call) => closeRecord(call, "closed"));
+    expect((await run(["issue", "close", "--issue", "ACME-1", "--reason=--done"])).code).toBe(0);
+    expect(writes()).toMatchObject([{ body: { comment: "--done" } }]);
   });
+});
 
-  const refusedConnection = () =>
-    Object.assign(new Error("Unable to connect"), { code: "ConnectionRefused" });
-  const challenge = (nonce: string) =>
-    Response.json(
-      { code: "USE_DPOP_NONCE", error: "sign the request again" },
-      { status: 401, headers: { "DPoP-Nonce": nonce } }
-    );
-  async function close(answers: readonly ((takes: (ms: number) => void) => Response)[]) {
-    let at = 0;
-    let err = "";
-    let out = "";
-    const sent: { at: number; nonce: unknown }[] = [];
-    const code = await runArchitectCommand(
-      "issue close",
-      ["issue", "close", "--issue", "ACME-1", "--reason", "moot"],
-      { LEGION_DAEMON_URL: "http://daemon.test", AGENT_SECRETS_KEY_DIR: launcherKey().dir },
-      {
-        stdout: (text) => {
-          out += text;
-        },
-        stderr: (text) => {
-          err += text;
-        },
-        documentId: async () => DOCUMENT,
-        now: () => at,
-        sleep: async (ms) => {
-          at += ms;
-        },
-        fetchImpl: async (_url, init) => {
-          const { proof } = openProof(new Headers(init?.headers).get("DPoP"));
-          sent.push({ at, nonce: proof["nonce"] });
-          const answer = answers[Math.min(sent.length, answers.length) - 1];
-          if (answer === undefined) throw new Error("no answer is left");
-          return answer((ms) => {
-            at += ms;
-          });
-        },
-      }
-    );
-    return { code, out, err, sent };
-  }
-
-  test("a daemon that takes no connection is asked for 50 seconds and not after them", async () => {
-    const { code, err, sent } = await close([
-      () => {
-        throw refusedConnection();
+const COMMANDS = [
+  {
+    argv: REGISTER_3,
+    write: `PUT /api/v2/issues/ACME-1/plans/${FIRST_PLAN}`,
+    undone: "version 3 of the plan of ACME-1 is not registered",
+    perhaps: "version 3 of the plan of ACME-1 may be registered. Run the command again",
+    dry: {
+      method: "PUT",
+      path: "/api/v2/issues/ACME-1/plans/<ID of the registered plan, or of the issue's first>",
+      body: {
+        ...registration,
+        generation: "<that of the registered plan, or 1>",
+        plan_group: '<that of the registered plan, or "owner">',
       },
-    ]);
-    expect(code).toBe(1);
-    expect(err).toContain("Nothing was done. Run the command again later.");
-    expect(sent.length).toBeGreaterThan(10);
-    expect(Math.max(...sent.map(({ at }) => at))).toBeLessThan(50_000);
-  });
+    },
+  },
+  {
+    argv: TAKE_PLAN,
+    write: `POST ${TAKE}`,
+    undone: "your team did not get the task @plan of ACME-2",
+    perhaps: "your team may have the task @plan of ACME-2. Run the command again",
+    dry: { method: "POST", path: TAKE, body: { request_id: "<new UUID>" } },
+  },
+  {
+    argv: CLOSE_1,
+    write: `POST ${CLOSE}`,
+    undone: "ACME-1 was not closed",
+    perhaps: "ACME-1 may be closed. Run the command again",
+    dry: {
+      method: "POST",
+      path: CLOSE,
+      body: {
+        request_id: "<new UUID>",
+        expected_revision: "<revision of ACME-1>",
+        comment: "All its work is merged.",
+      },
+    },
+  },
+] as const;
 
-  for (const [answered, requests] of [
-    [49_999, 2],
-    [50_000, 1],
-    [50_001, 1],
-  ] as const) {
-    test(`a challenge that comes after ${answered} ms is answered: ${requests === 2}`, async () => {
-      const { code, err, sent } = await close([
-        (takes) => {
-          takes(answered);
-          return challenge("n-1");
-        },
-        () => Response.json({}),
-      ]);
-      expect(sent).toHaveLength(requests);
-      expect(code).toBe(requests === 2 ? 0 : 1);
-      if (requests === 1) expect(err).toContain("Nothing was done. Run the command again later.");
+describe("each of the architect's commands", () => {
+  for (const { argv, write, undone, perhaps, dry } of COMMANDS) {
+    const name = `${argv[0]} ${argv[1]}`;
+
+    beforeEach(() => {
+      dispatchHolds(null);
+      closesAt(7);
+    });
+
+    test(`${name} acts with the login of the session, and repeats a refusal with its code`, async () => {
+      routes.set(write, () =>
+        refusal(403, "ARCHITECT_REQUIRED", "this session is not the architect of the issue")
+      );
+      const ran = await run(argv);
+      expect(ran).toMatchObject({ code: 1, out: "" });
+      expect(ran.err.toLowerCase()).toContain(undone.toLowerCase());
+      expect(ran.err).toContain("ARCHITECT_REQUIRED: this session is not the architect");
+      expect(writes()).toHaveLength(1);
+      expect(new Set(sent.map(({ authorization }) => authorization))).toEqual(
+        new Set([`Bearer ${TOKEN}`])
+      );
+    });
+
+    test(`${name} never calls a write done or undone without a clear answer, and sends it once`, async () => {
+      for (const unclear of [
+        () => refusal(500, "INTERNAL", "the answer was lost"),
+        () => new Response("<html>", { status: 502, headers: { "content-type": "text/html" } }),
+        () => new Response("<html>", { headers: { "content-type": "text/html" } }),
+      ]) {
+        sent.length = 0;
+        routes.set(write, unclear);
+        const ran = await run(argv);
+        expect(ran).toMatchObject({ code: 1, out: "" });
+        expect(ran.err.toLowerCase()).toContain(perhaps.toLowerCase());
+        expect(writes()).toHaveLength(1);
+      }
+    });
+
+    test(`${name} asks nobody in a dry run, in its help, or without a Dispatch server`, async () => {
+      const ran = await run([...argv, "--dry-run"], {});
+      expect(ran).toMatchObject({ code: 0, err: "" });
+      expect(JSON.parse(ran.out)).toEqual(dry);
+      const help = await run([...argv, "--help"], {});
+      expect(help.code).toBe(0);
+      expect(help.out).toContain(`dispatch ${name} --issue`);
+      const unset = await run(argv, {});
+      expect(unset).toMatchObject({ code: 1, out: "" });
+      expect(unset.err).toContain(`dispatch ${name} was not called`);
+      expect(sent).toEqual([]);
+    });
+
+    test(`${name} sends nothing where the launcher does not say which session runs it`, async () => {
+      const ran = await run(argv, {
+        DISPATCH_URL: `http://127.0.0.1:${server.port}`,
+        DISPATCH_TOKEN: TOKEN,
+        [LAUNCHER_SOCKET_VARIABLE]: `${home}/gone.sock`,
+      });
+      expect(ran).toMatchObject({ code: 1, out: "" });
+      expect(ran.err).toContain("launcher");
+      expect(sent).toEqual([]);
     });
   }
-
-  test("a connection refused after the daemon's challenge sends the same nonce again", async () => {
-    const { code, sent } = await close([
-      () => challenge("n-1"),
-      () => {
-        throw refusedConnection();
-      },
-      () => Response.json({}),
-    ]);
-    expect(code).toBe(0);
-    expect(sent.map(({ nonce }) => nonce)).toEqual([undefined, "n-1", "n-1"]);
-  });
-
-  test("a second challenge ends the command, and says that nothing was done", async () => {
-    const { code, err, sent } = await close([() => challenge("n-1"), () => challenge("n-2")]);
-    expect(code).toBe(1);
-    expect(err).toContain("Nothing was done. Run the command again.");
-    expect(sent).toHaveLength(2);
-  });
-
-  test("an answer that breaks off after its headers, or is not the daemon's, is never called done", async () => {
-    const broken = Response.json({});
-    broken.text = async () => {
-      throw Object.assign(new Error("reset"), { code: "ECONNREFUSED" });
-    };
-    for (const answer of [broken, new Response("<html>"), Response.json([])]) {
-      const { code, out, err, sent } = await close([() => answer]);
-      expect({ code, out }).toEqual({ code: 1, out: "" });
-      expect(err).toContain("Read ACME-1 in Dispatch before you run the command again");
-      expect(sent).toHaveLength(1);
-    }
-  });
 });

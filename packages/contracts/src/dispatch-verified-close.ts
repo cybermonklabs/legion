@@ -29,6 +29,9 @@ const revision = /* @__PURE__ */ lazySchema("verifiedCloseRevision", () =>
 const timestamp = /* @__PURE__ */ lazySchema("verifiedCloseTimestamp", () =>
   z.iso.datetime({ offset: true })
 );
+const closeWords = /* @__PURE__ */ lazySchema("verifiedCloseWords", () =>
+  z.string().refine((words) => hasVisibleCharacter(words) && !words.includes("\0"))
+);
 const actor = /* @__PURE__ */ lazySchema("verifiedCloseActor", () =>
   z.looseObject({ kind: key, id: key })
 );
@@ -71,19 +74,20 @@ const refusalCode = /* @__PURE__ */ lazySchema("verifiedCloseRefusalCode", () =>
  * architect may not cancel an issue that reports itself as a tree root, an issue whose key is its
  * own tree, or one whose tree differs from the parent's. Dispatch refuses it with `CLOSE_CHILD_OPEN` while a child is open and closes the issue as verified when
  * nothing blocks. Otherwise it records a cancelled close with the request ID and the reason,
- * never a pass, and keeps the check results.
+ * never a pass, and keeps the check results. A `comment` cancels nothing: Dispatch posts it as the
+ * caller's comment when it closes the issue as verified. A request holds at most one of the two.
  */
 export const VerifiedCloseRequestSchema = /* @__PURE__ */ lazySchema(
   "VerifiedCloseRequestSchema",
   () =>
-    z.object({
-      request_id: z.uuid(),
-      expected_revision: revision,
-      reason: z
-        .string()
-        .refine((reason) => hasVisibleCharacter(reason) && !reason.includes("\0"))
-        .optional(),
-    })
+    z
+      .object({
+        request_id: z.uuid(),
+        expected_revision: revision,
+        reason: closeWords.optional(),
+        comment: closeWords.optional(),
+      })
+      .refine(({ reason, comment }) => reason === undefined || comment === undefined)
 );
 
 /**

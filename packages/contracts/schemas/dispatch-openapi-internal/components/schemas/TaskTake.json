@@ -34,9 +34,7 @@
     }
   },
   "required": [
-    "team_run",
-    "request_id",
-    "readiness_revision"
+    "request_id"
   ],
   "type": "object"
 }

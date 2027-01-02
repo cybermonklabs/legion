@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `runArchitectCommand` sends `plan register`, `task take` and `issue close` to Dispatch through the `DispatchClient` that its caller gives it. It takes no environment, and it asks the Legion daemon nothing.
+time: 2027-01-02T09:28:07Z
+custom:
+  Issue: INFRA-8609
