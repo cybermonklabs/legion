@@ -99,7 +99,7 @@ func TestSettledCloseRefusalReachesTheArchitectSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	publisher := notify.BySide(service, notify.New(live.listener.url, live.listener.bearer))
+	publisher := notify.BySide(service, notify.New(live.listener.url, ""))
 	if holder, err := publisher.RoleHolder(ctx, string(token)); err != nil || holder.Session != session || holder.State != notify.StateLive || holder.Epoch != epoch {
 		t.Fatalf("the architect's live role holder = %+v, %v, want %s with epoch %d", holder, err, session, epoch)
 	}
@@ -287,7 +287,7 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	publisher := notify.BySide(service, notify.New(mail.listener.url, mail.listener.bearer))
+	publisher := notify.BySide(service, notify.New(mail.listener.url, ""))
 	st := openOutboxStore(t, isolatedOutboxPool(t))
 	pool, records := st.Pool(), record.NewStore()
 	putOutboxIssue(t, pool, records, record.Issue{

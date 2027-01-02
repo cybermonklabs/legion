@@ -88,7 +88,7 @@ func TestAListenerThatCannotMakeTheLogNeverAnswersHealthy(t *testing.T) {
 	without.Publish.Allow = slices.DeleteFunc(without.Publish.Allow, func(entry string) bool { return entry == create })
 	require.Len(t, without.Publish.Allow, held-1, "the listener's set does not hold %s", create)
 	for name, grant := range map[string]core.Permissions{
-		"its own user without that call":       without,
+		"its own user without that call":        without,
 		"the user that a host's sessions share": rendered(t, core.KindHost, liveMachineID, false),
 	} {
 		t.Run(name, func(t *testing.T) {

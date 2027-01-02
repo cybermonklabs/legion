@@ -206,8 +206,8 @@ func TestAJetStreamRequestIntoAStoreAccountGetsTwoAnswers(t *testing.T) {
 
 const (
 	firstFlowControlWindow = natsserver.JsFlowControlMaxPending / 16
-	agentsValueSize     = 64 * 1024
-	agentsValues        = 3 * firstFlowControlWindow / (2 * agentsValueSize)
+	agentsValueSize        = 64 * 1024
+	agentsValues           = 3 * firstFlowControlWindow / (2 * agentsValueSize)
 )
 
 var watcherRows = []struct {

@@ -157,7 +157,7 @@ func TestACIFailureRetriesANativeRoleRefusal(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			pub := notify.BySide(service, notify.New(live.listener.url, live.listener.bearer))
+			pub := notify.BySide(service, notify.New(live.listener.url, ""))
 			st := openOutboxStore(t, isolatedOutboxPool(t))
 			records := record.NewStore()
 			if _, err := st.Pool().Exec(ctx, `insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)

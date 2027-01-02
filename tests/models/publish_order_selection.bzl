@@ -1,9 +1,8 @@
 load("//bazel/sh:defs.bzl", "deadline_test")
 
 _OUTBOX = "//packages/envoy/internal/dispatch/outbox:"
-_LISTENER = "//packages/envoy/cmd/listener:"
-_ROOTS = [_OUTBOX + "publish_order_ci_checks", _LISTENER + "listener_publish_order_delivery_model_test"]
-_PUBLIC = "^//packages/envoy/(cmd/listener:listener_publish_order_delivery_model_test|internal/dispatch/outbox:(formal_model_publish_order[^:]*|outbox_publish_order[^:]*))$"
+_ROOTS = [_OUTBOX + "publish_order_ci_checks"]
+_PUBLIC = "^//packages/envoy/internal/dispatch/outbox:(formal_model_publish_order[^:]*|outbox_publish_order[^:]*)$"
 _MODELS = [
     "publish_order.qnt",
     "publish_order_test.qnt",
@@ -23,9 +22,7 @@ _INPUTS = [("model_group", _OUTBOX + "publish_order_model")] + [
 ] + [
     ("core_driver", _OUTBOX + "publish_order_model_test.go"),
     ("delivery_driver", _OUTBOX + "publish_order_delivery_model_test.go"),
-    ("listener_driver", _LISTENER + "publish_order_delivery_model_test.go"),
     ("outbox_library", _OUTBOX + "outbox"),
-    ("listener_library", _LISTENER + "listener_lib"),
     ("batch_source", _OUTBOX + "batch.go"),
 ]
 

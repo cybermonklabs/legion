@@ -51,7 +51,7 @@ func everythingIn(account string) *rigStatic {
 // At the first hold the hub's operations work through CLIENTS: the listener's, Dispatch's, the
 // webhook listener's, a host's and a daemon's static users and the released operator sit in
 // CLIENTS, and their key writes (Dispatch's redelivery write among them), stored publishes with
-// their acknowledgement, a durable's create, pull and ack, a stored-message get and a stream info
+// their acknowledgement, the create of a reader of the session lists and its pull, a stored-message get and a stream info
 // each cross into JETSTREAM; a role-lane core publish reaches another CLIENTS subscriber; and
 // between two test users of CLIENTS a nested request (a request answered after a JetStream request
 // of the responder's own) is answered, and an SDK service answers its request.
@@ -74,7 +74,7 @@ func TestTodaysOperationsWorkThroughCLIENTS(t *testing.T) {
 
 	ctx := rigContext(t)
 	listener := rigJetStream(t, clients[rigListener].Conn)
-	stream, err := listener.CreateStream(ctx, jetstream.StreamConfig{Name: bus.Stream, Subjects: bus.StreamCarriedSubjects(), Storage: jetstream.MemoryStorage})
+	stream, err := listener.CreateStream(ctx, jetstream.StreamConfig{Name: bus.Stream, Subjects: append(bus.StreamCarriedSubjects(), native.SessionListPrefix+">"), Storage: jetstream.MemoryStorage})
 	require.NoError(t, err, "the listener's stream create")
 	_, err = listener.Publish(ctx, "notifications.agent.p1.s1", []byte("stored"))
 	require.NoError(t, err, "the listener's stored publish")
@@ -86,20 +86,19 @@ func TestTodaysOperationsWorkThroughCLIENTS(t *testing.T) {
 	require.Len(t, got, 1, "the daemon's stored-message get")
 	require.Contains(t, string(got[0].Data), `"message"`)
 
-	durable := bus.ListenerDurable(rigListener)
-	consumer, err := listener.CreateOrUpdateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{Durable: durable, AckPolicy: jetstream.AckExplicitPolicy})
-	require.NoError(t, err, "the listener's durable create")
-	batch, err := consumer.Fetch(1, jetstream.FetchMaxWait(testwait.UntilGiveUp(t)))
+	storeOn(t, side.Conn, native.SessionListPrefix+"s1", "list")
+	lists, err := listener.CreateOrUpdateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{Name: "layout-list-reader", FilterSubject: native.SessionListPrefix + ">", AckPolicy: jetstream.AckNonePolicy})
+	require.NoError(t, err, "the listener's create of a reader of the session lists")
+	batch, err := lists.Fetch(1, jetstream.FetchMaxWait(testwait.UntilGiveUp(t)))
 	require.NoError(t, err)
-	var pulled int
+	var pulled []string
 	for msg := range batch.Messages() {
-		require.NoError(t, msg.DoubleAck(ctx), "the listener's ack")
-		pulled++
+		pulled = append(pulled, string(msg.Data()))
 	}
-	require.Equal(t, 1, pulled, "the listener's pull")
+	require.Equal(t, []string{"list"}, pulled, "the listener's pull")
 
 	for _, bucket := range []struct{ name, writer, key string }{
-		{bus.ConsumerRepairsBucket, rigListener, "layout-key"},
+		{bus.LegionAgentBucket, rigListener, "layout-key"},
 		{bus.WebhookRedeliveryBucket, rigDispatch, "layout-key"},
 	} {
 		_, err := rigJetStream(t, side.Conn).CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: bucket.name, Storage: jetstream.MemoryStorage})
@@ -1692,9 +1691,6 @@ func importSend(t *testing.T, step, account string, kind jwt.ExportType, local s
 			sends = append(sends, instance(carried))
 		}
 		sends = append(sends, native.CatchupPrefix+"p1.session.s1", "$KV.envoy_webhook_handled.github.queue-replay")
-		for _, k := range todayOwnKeys(rigListener) {
-			sends = append(sends, k.subject())
-		}
 	}
 	if i := slices.IndexFunc(sends, func(send string) bool { return natsserver.SubjectMatchesFilter(send, local) }); i >= 0 {
 		return sends[i]

@@ -42,9 +42,10 @@ Unset, it is this checkout.
 `prerequisites` refuses a tree that is no git checkout, one whose tracked files have changes, and one that holds no `.omp-pin`, no `scripts/e2e/lib/install-plugin-profile.sh` and no daemon, Dispatch or listener command.
 The run builds `legion` and, if the release has `cmd/legiond`, builds `legiond` beside it.
 An older release starts its daemon in `legion` itself.
-The run also builds the listener, Dispatch (with `-tags testhooks`) and `fixturebuckets` from that tree.
+The run also builds the listener that takes GitHub's deliveries, Dispatch (with `-tags testhooks`) and `fixturebuckets` from that tree.
+The listener that the daemon, Dispatch and the agents' plugins send their messages through is the pinned one, which [`lib/pinned-listener.sh`](./lib/live-rig.md#libpinned-listenersh) builds.
 It packs both Oh My Pi plugins with that tree's own `lib/install-plugin-profile.sh` and runs the Oh My Pi build its `.omp-pin` names.
-The evidence keeps the release commit, its tags and the verified build stamps of `legion`, `legiond` when built, the listener and Dispatch in `release.txt` ([`lib/built-from.sh`](./lib/built-from.md#libbuilt-fromsh)).
+The evidence keeps the release commit, its tags and the verified build stamps of `legion`, `legiond` when built, the release's listener and Dispatch in `release.txt` ([`lib/built-from.sh`](./lib/built-from.md#libbuilt-fromsh)).
 This checkout's script and libraries drive it, so one harness judges every release by the same checks:
 main, the release before the one that carries a feature, and that release.
 Dispatch starts with the run's project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, as a project's move to the release that carries the parent-status rule lists it;
@@ -58,7 +59,7 @@ A release that reads no such setting ignores it.
 The daemon learns that a pull request opened, moved its head, closed or merged from GitHub's webhook events, which GitHub delivers to Dispatch's GitHub App and the listener relays; no periodic pass of the daemon's makes up a missed merge event.
 The scratch rig has no public webhook endpoint, so GitHub delivers it nothing, and without a stand-in an issue whose pull request merged stays in `merging` for good.
 So the run starts [`lib/github-relay.ts`](./lib/github-relay.md#libgithub-relayts) once the daemon serves, as the proof human, for the run's own pull requests, those whose head branch starts `legion/<project>-`.
-Every 15 s it posts their `pull_request` deliveries (`opened`, `synchronize` and `closed`) and the `check_run`, `workflow_run` and `check_suite` deliveries of their open heads to the run's own listener's `/webhook/github`, signed with the run's own webhook secret.
+Every 15 s it posts their `pull_request` deliveries (`opened`, `synchronize` and `closed`) and the `check_run`, `workflow_run` and `check_suite` deliveries of their open heads to `/webhook/github` of the release's listener, signed with the run's own webhook secret.
 Each delivery and the listener's answer is a line of `relay.jsonl` in the evidence.
 The relay stops with exit 3 when fewer than 5000 calls of the installation's hour are left; a relay that stops for any reason writes its exit and its last line to `pane-endpoint-violation.txt`, and the run fails at the next poll of any check.
 
@@ -68,10 +69,11 @@ So the run makes a throwaway App key and starts [`lib/single-node-dispatch-githu
 The adapter reads the smoke repository as the implement App, and writes nothing.
 
 A reviewing task waits for the CI of its head, which Dispatch reads from its CI record.
-Where the release's `fixturebuckets` has `-ci-evidence`, the run provisions the CI copy and receipt streams with it, and the listener starts with `ENVOY_GITHUB_CI_COPIES=on`, so each of the relay's CI deliveries reaches that record.
+Where the release's `fixturebuckets` has `-ci-evidence`, the run provisions the CI copy and receipt streams with it, and the release's listener starts with `ENVOY_GITHUB_CI_COPIES=on`, so each of the relay's CI deliveries reaches that record.
 A release whose `fixturebuckets` has no such flag runs without the streams, with a note.
 
-The listener starts with its GitHub route on (`ENVOY_WEBHOOKS=github`, a secret of the run's own, and the review role's App as its verdict App).
+The release's listener starts with its GitHub route on (`ENVOY_WEBHOOKS=github`, a secret of the run's own, and the review role's App as its verdict App).
+The pinned listener starts without that route: both are on the run's NATS, so an event that the release's listener publishes also reaches the sessions that the pinned one serves.
 
 On the proxy route, `LEGION_E2E_PROXY_TRANSPORT` says how the adapter reaches GitHub: `airlock` (the default) reads through the airlock proxy under `GITHUB_READ`, and `release` reads with the implement App's read release (`LEGION_IMPLEMENT_APP_READ`), as on the key route.
 `release` is for a build-service pod whose `agent-secrets` releases installation tokens and which reaches GitHub with no HTTPS proxy; the run refuses it on the key route or with an HTTPS proxy set.

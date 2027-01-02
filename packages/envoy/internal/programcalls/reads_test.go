@@ -254,6 +254,12 @@ func TestTheFirstReadsAreAwaited(t *testing.T) {
 	ended, end := context.WithCancel(t.Context())
 	end()
 	require.ErrorIs(t, h.front.AwaitFirstReads(ended), store.ErrListsBehind)
+
+	require.NoError(t, h.js.DeleteKeyValue(native.PresenceBucket))
+	h.open()
+	soon, stop := context.WithTimeout(t.Context(), time.Second)
+	defer stop()
+	require.Error(t, h.front.AwaitFirstReads(soon), "the presence of the sessions cannot be read")
 }
 
 func TestASessionThatWentQuietIsShownOnlyToThoseWhoAsk(t *testing.T) {

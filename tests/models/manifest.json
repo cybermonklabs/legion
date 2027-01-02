@@ -892,7 +892,7 @@
     {
       "id": "notice-delivery",
       "kind": "quint",
-      "protocol": "This model covers how one notice reaches someone: the daemon's notice core at origin/infra-3570/notice-core 5e58256c, the outbox executor that publishes each attempt to Envoy under its row's key, Envoy's listener that stores a frame for a live holder, keeps a copy for the next one, copies an unread frame to the kept lane at a takeover, sends a receipt when a session takes it and a dead letter when it drops it, and the role's and the controller's holders, under today's keep-false publish and under the keep-time publish of cybermonklabs/legion#10289.",
+      "protocol": "This model covers how one notice reaches someone: the daemon's notice core at origin/infra-3570/notice-core 5e58256c, the outbox executor that publishes each attempt to Envoy under its row's key, Envoy, which stores a frame for a live holder, keeps a copy for the next one, moves an unread frame to the next holder at a takeover, sends a receipt when a session takes it and a dead letter when it drops it, and the role's and the controller's holders, under today's keep-false publish and under the keep-time publish of cybermonklabs/legion#10289.",
       "owner": "INFRA-3570",
       "dir": "tests/models/notice-delivery",
       "code": [
@@ -900,14 +900,11 @@
         "packages/daemon/internal/daemon/outbox.go",
         "packages/daemon/internal/notify/notify.go",
         "packages/daemon/internal/record/store_outbox_leases.go",
-        "packages/envoy/cmd/listener/api.go",
-        "packages/envoy/cmd/listener/confirmed.go",
-        "packages/envoy/cmd/listener/relay_receipt.go",
-        "packages/envoy/cmd/listener/role_keep.go",
-        "packages/envoy/cmd/listener/role_takeover.go",
-        "packages/envoy/cmd/listener/send_role.go",
-        "packages/envoy/cmd/listener/session_relay.go",
-        "packages/envoy/internal/bus/nats.go"
+        "packages/envoy/internal/bus/nats.go",
+        "packages/envoy/internal/programcalls/publish.go",
+        "packages/envoy/internal/roleservice/end.go",
+        "packages/envoy/internal/roleservice/receipt.go",
+        "packages/envoy/internal/roleservice/send.go"
       ],
       "quint": {
         "main": "notice_delivery_checks.qnt",
@@ -933,12 +930,6 @@
           "kind": "hold",
           "go_test": "daemon-replay",
           "depths": ["ci"]
-        },
-        {
-          "name": "listenerAgreesWithNoticeDelivery",
-          "kind": "hold",
-          "go_test": "listener-replay",
-          "depths": ["ci"]
         }
       ],
       "go_tests": [
@@ -949,13 +940,6 @@
           "run": "^TestNoticeDeliveryDaemonModelReplay$",
           "tags": ["notice_delivery_daemon_replay"],
           "postgres": true
-        },
-        {
-          "name": "listener-replay",
-          "module": "packages/envoy",
-          "package": "./cmd/listener",
-          "run": "^TestNoticeDeliveryModelReplay$",
-          "tags": ["notice_delivery_replay"]
         }
       ],
       "faults": [
@@ -5860,7 +5844,7 @@
       "protocol": "The outbox's delivery paths for several owners: ids from one sequence beside each owner's own, direct copies, forwards to a role's holder, mentions over HTTP and dependency wakes, copies kept for a role without a holder, and a refusal, its stand-in and a second refusal that is final. A kept copy whose handover failed still breaks the order: inOrder is a known violation.",
       "owner": "INFRA-7177",
       "dir": "packages/envoy/internal/dispatch/outbox/publishorder",
-      "code": ["packages/envoy/internal/dispatch/outbox", "packages/envoy/cmd/listener"],
+      "code": ["packages/envoy/internal/dispatch/outbox"],
       "quint": {
         "main": "publish_order_delivery.qnt",
         "module": "publish_order_delivery",
@@ -5900,11 +5884,6 @@
           "name": "deliveryPathsAgree",
           "kind": "hold",
           "go_test": "delivery-replay"
-        },
-        {
-          "name": "listenerDrainAgrees",
-          "kind": "hold",
-          "go_test": "listener-drain-replay"
         }
       ],
       "go_tests": [
@@ -5915,13 +5894,6 @@
           "run": "^(TestTheOutboxKeepsTheModelsDeliveryPaths|TestTheDeliveryReplayRejectsStoragePastARefusedSend)$",
           "tags": ["testhooks"],
           "postgres": true
-        },
-        {
-          "name": "listener-drain-replay",
-          "module": "packages/envoy",
-          "package": "./cmd/listener",
-          "run": "^TestPublishOrderDeliveryModelReplaysRealListenerKeptDrain$",
-          "tags": ["testhooks"]
         }
       ],
       "faults": [

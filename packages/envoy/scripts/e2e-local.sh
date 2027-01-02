@@ -862,8 +862,9 @@ if [[ "$bus_down_status" != 503 ]]; then
   cat "$bus_down_response_file" >&2
   exit 1
 fi
-jq -e '.error | startswith("envoy: the message bus did not answer")' "$bus_down_response_file" >/dev/null || {
-  printf 'ERR: the bus-down body does not name the bus as the reason.\n' >&2
+jq -e '.code == "not_sent" and (.error | startswith("envoy: the message was not sent, and may be sent again later"))' \
+  "$bus_down_response_file" >/dev/null || {
+  printf 'ERR: the bus-down body does not say that nothing was stored.\n' >&2
   cat "$bus_down_response_file" >&2
   exit 1
 }

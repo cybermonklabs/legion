@@ -149,7 +149,7 @@ func TestAnAssignmentPublishedAgainReachesItsSessionOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	publisher := notify.New(bus.listener.url, bus.listener.bearer)
+	publisher := notify.New(bus.listener.url, "")
 	var attempts []notify.Message
 	send := func(ctx context.Context, message notify.Message) error {
 		attempts = append(attempts, message)

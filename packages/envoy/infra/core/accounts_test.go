@@ -164,26 +164,21 @@ func TestTheDefaultRenderIsItsGoldenAndTheBarrierDenies(t *testing.T) {
 		require.Len(t, subscribe.Allow, len(without.Users[at].Subscribe.Allow)-1, "Dispatch's user subscribes its reply prefix")
 		without.Users[at].Subscribe = &subscribe
 		for i, u := range without.Users {
-			if u.Publish == nil || !slices.Contains(recordReaders, u.Name) {
+			if !slices.Contains([]string{"example-listener", "example-listener-host", "example-webhook", "example-dispatch"}, u.Name) {
 				continue
 			}
-			publish := *u.Publish
-			publish.Allow = slices.DeleteFunc(slices.Clone(publish.Allow), func(s string) bool { return slices.Contains(transferReads, s) })
-			require.Len(t, publish.Allow, len(u.Publish.Allow)-len(transferReads), "%s holds the reads of the records of moves", u.Name)
 			subscribe := *u.Subscribe
-			subscribe.Allow = slices.DeleteFunc(slices.Clone(subscribe.Allow), func(s string) bool { return s == bus.TransferReplyPrefix+">" })
-			if slices.Contains(listeners, u.Name) {
-				own, held := accountReplies(u.Name), len(subscribe.Allow)
-				subscribe.Allow = slices.DeleteFunc(subscribe.Allow, func(s string) bool { return slices.Contains(own, s) })
-				require.Len(t, subscribe.Allow, held-len(own), "%s subscribes its account replies", u.Name)
-			}
-			without.Users[i].Publish, without.Users[i].Subscribe = &publish, &subscribe
+			subscribe.Allow = slices.DeleteFunc(slices.Clone(subscribe.Allow), func(s string) bool {
+				return strings.HasPrefix(s, natsgrant.ReplyRoot+".listener."+u.Name+".")
+			})
+			require.Len(t, subscribe.Allow, len(u.Subscribe.Allow)-len(natslayout.StoreAccountWords()), "%s subscribes its account replies", u.Name)
+			without.Users[i].Subscribe = &subscribe
 		}
 		with, err := core.PodTemplateAnnotations(defaultRenderInput(t))
 		require.NoError(t, err)
 		bare, err := core.PodTemplateAnnotations(without)
 		require.NoError(t, err)
-		require.Equal(t, bare, with, "the pod-template annotations with the reads, the reply prefix and the account replies and without them")
+		require.Equal(t, bare, with, "the pod-template annotations with the reply prefix and the account replies and without them")
 	})
 }
 

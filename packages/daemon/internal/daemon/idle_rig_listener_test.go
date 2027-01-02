@@ -39,7 +39,7 @@ type idleRigListener struct {
 	socket *os.File
 	cmd    *exec.Cmd
 	port   int
-	bearer string
+	log    string
 	stop   func()
 }
 
@@ -198,7 +198,7 @@ func startProvisionedListener(t *testing.T, natsURL, machine string, socket *os.
 		defer close(done)
 		_ = cmd.Wait()
 	}()
-	l := &idleRigListener{t: t, url: "http://127.0.0.1:" + fmt.Sprint(port), socket: socket, cmd: cmd, port: port}
+	l := &idleRigListener{t: t, url: "http://127.0.0.1:" + fmt.Sprint(port), socket: socket, cmd: cmd, port: port, log: logs}
 	var once sync.Once
 	l.stop = func() {
 		once.Do(func() {
@@ -295,9 +295,6 @@ func (l *idleRigListener) call(path string, body map[string]any) (int, string) {
 
 func (l *idleRigListener) answer(request *http.Request) (int, string) {
 	l.t.Helper()
-	if l.bearer != "" {
-		request.Header.Set("Authorization", "Bearer "+l.bearer)
-	}
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		l.t.Fatalf("%s %s: %v", request.Method, request.URL.Path, err)

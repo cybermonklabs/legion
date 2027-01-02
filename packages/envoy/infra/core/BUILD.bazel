@@ -11,7 +11,6 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 # gazelle:exclude layout_family_nonwriter_live_test.go
 # gazelle:exclude layout_fanout_live_test.go
 # gazelle:exclude layout_first_hold_live_test.go
-# gazelle:exclude layout_listener_own_keys_live_test.go
 # gazelle:exclude layout_listener_reply_address_live_test.go
 # gazelle:exclude layout_native_live_test.go
 # gazelle:exclude layout_read_service_live_test.go
@@ -338,7 +337,6 @@ go_test(
         "layout_fanout_live_test.go",
         "layout_first_hold_live_test.go",
         "layout_helpers_test.go",
-        "layout_listener_own_keys_live_test.go",
         "layout_listener_reply_address_live_test.go",
         "layout_native_live_test.go",
         "layout_read_service_live_test.go",
@@ -381,7 +379,6 @@ go_test(
     tags = ["cpu:2"],
     deps = [
         "//packages/envoy/clock",
-        "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/config",
@@ -390,8 +387,6 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dpopproof",
-        "//packages/envoy/internal/listenertest",
-        "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
@@ -441,7 +436,6 @@ go_test_part(
         anchored(_POD_LOGIN_TESTS),
     ],
     data = glob(["testdata/**"]) + [
-        "//packages/envoy/cmd/listener",
         "//packages/envoy/internal/testnats/cmd/calloutd",
     ],
     env = {"ENVOY_TEST_BINARIES": json.encode([
@@ -450,13 +444,6 @@ go_test_part(
             "binaries": [{
                 "flags": [],
                 "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/calloutd)",
-            }],
-        },
-        {
-            "command": "envoy-listener",
-            "binaries": [{
-                "flags": [],
-                "path": "$(rlocationpath //packages/envoy/cmd/listener)",
             }],
         },
     ])},

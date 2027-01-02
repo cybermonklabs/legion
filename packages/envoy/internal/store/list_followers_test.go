@@ -179,6 +179,30 @@ func TestTheProgramCallIndexKeepsTopicsOutsideCIAndPullRequests(t *testing.T) {
 	lists.holds(t, "an ended list follows no topic")
 }
 
+func TestTheProgramCallIndexKeepsTheProjectsOfEachSessionThatHasAList(t *testing.T) {
+	t.Parallel()
+	lists := newSessionLists(t)
+	lists.store(t, "ses_team", listentry.List{Topics: []string{widgetsCI}})
+	lists.store(t, "ses_silent", listentry.List{})
+	lists.store(t, "ses_ended", listentry.List{Ended: "session"})
+	lists.publish(t, "ses_garbled", nil, []byte(`{}`))
+	lists.known = OpenListFollowers(t.Context(), lists.client, lists.clock,
+		slog.New(slog.NewTextHandler(&lists.said, nil)), WithAllListTopics())
+
+	got, err := lists.known.Lists(t.Context())
+	projects := []string{"INFRA"}
+	want := map[string]SessionList{
+		"ses_team":    {Topics: []string{widgetsCI}, Projects: projects, Decoded: true},
+		"ses_silent":  {Projects: projects, Decoded: true},
+		"ses_ended":   {Projects: projects, Decoded: true},
+		"ses_garbled": {},
+	}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("the lists are %+v, %v, want %+v", got, err, want)
+	}
+	lists.holds(t, "the sessions that follow a topic", following("ses_team", widgetsCI))
+}
+
 func TestAListThatCannotBeDecodedCountsAsFollowingEachTopicUntilTheLogDropsIt(t *testing.T) {
 	t.Parallel()
 	lists := newSessionLists(t)
@@ -228,6 +252,7 @@ func TestNoAnswerLacksAListThatIsNotReadYet(t *testing.T) {
 		"Follows":   func(ctx context.Context) (any, error) { return lists.known.Follows(ctx, widgetsJob) },
 		"Following": func(ctx context.Context) (any, error) { return lists.known.Following(ctx, widgetsConflict) },
 		"List":      func(ctx context.Context) (any, error) { return lists.known.List(ctx) },
+		"Lists":     func(ctx context.Context) (any, error) { return lists.known.Lists(ctx) },
 	} {
 		lists.known.change(func() {})
 		answered := make(chan error, 1)

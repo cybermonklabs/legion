@@ -102,7 +102,7 @@
           "ossv-find/-/*",
           "ossv-find-consumers/-/*",
           "topology/-/*",
-          "edge-listener/example-edge/P1",
+          "dispatch-listener/example-dispatch/*",
           "operator/-/*",
           "probe/-/*",
           "consumer-age/-/*",

@@ -25,7 +25,7 @@ func TestTheControllerOnlyHearsFeedChangesFromDispatch(t *testing.T) {
 		BeforeBoot: func(r *idleWakeRig) {
 			board = startScratchDispatchOn(t, scratchDispatchOptions{
 				natsURL: r.natsURL,
-				env:     []string{"ENVOY_URL=" + r.listener.url},
+				env:     []string{"ENVOY_URL=" + r.listener.url, "DISPATCH_ROLE_DELIVERY=service"},
 			})
 			r.cfg.DispatchURL = board.base
 			if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(board.token+"\n"), 0o600); err != nil {

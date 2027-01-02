@@ -376,7 +376,7 @@ func TestOutsideTaskLaunchRefusalReachesOnlyTheTakingTeamsArchitect(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	publisher := notify.BySide(service, notify.New(live.listener.url, live.listener.bearer))
+	publisher := notify.BySide(service, notify.New(live.listener.url, ""))
 	takingSession, takingEpoch := live.claims(t, takingToken)
 	planSession, planEpoch := live.claims(t, planToken)
 	architects, _ := newOutboxSupervisor(t, "legion", t.TempDir())

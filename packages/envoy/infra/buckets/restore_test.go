@@ -95,7 +95,7 @@ func restoreAs(ctx context.Context, conn *natsgo.Conn, stream string, config, st
 func TestTheRestoreRunsUnderExactlyTheCommandsGrant(t *testing.T) {
 	t.Parallel()
 	publish, subscribe := Grant()
-	stream := "KV_" + bus.SessionBucket
+	stream := "KV_" + bus.CIStateBucket
 	chunks := "$JS.SNAPSHOT.RESTORE." + stream + ".*"
 	for _, c := range []struct {
 		name    string
@@ -119,7 +119,7 @@ func TestTheRestoreRunsUnderExactlyTheCommandsGrant(t *testing.T) {
 			if err != nil {
 				t.Fatalf("jetstream: %v", err)
 			}
-			bucketConfig, _ := bus.CopiedBucketConfig(bus.SessionBucket, 1)
+			bucketConfig, _ := bus.CopiedBucketConfig(bus.CIStateBucket, 1)
 			kv, err := js.CreateKeyValue(&bucketConfig)
 			if err != nil {
 				t.Fatalf("create the bucket: %v", err)
@@ -156,7 +156,7 @@ func TestTheRestoreRunsUnderExactlyTheCommandsGrant(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the restore as a user granted exactly Grant(): %v; cause: %v", err, cause)
 			}
-			restored, err := js.KeyValue(bus.SessionBucket)
+			restored, err := js.KeyValue(bus.CIStateBucket)
 			if err != nil {
 				t.Fatalf("the restored bucket: %v", err)
 			}
