@@ -92,7 +92,7 @@ func (d *wssDialer) DialContext(ctx context.Context, address string) (net.Conn, 
 			return raw, nil
 		},
 	}
-	ws, resp, err := dial.DialContext(ctx, address, nil)
+	ws, resp, err := dial.DialContext(ctx, "ws://"+strings.TrimPrefix(address, "wss://"), nil)
 	if resp != nil {
 		resp.Body.Close()
 	}
