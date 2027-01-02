@@ -44,3 +44,9 @@
 ["TestTwoBuildsWriteTheSameBlockRowsForABodyThatStartsWithAByteOrderMark"]	120
 ["TestTwoConcurrentRowDeletionsMatchTheEarlierBuild"]	120
 ["TestTwoEqualMovesOfThisBuildWhoseRunsCrossTwoProjectsBothFinish"]	120
+["TestZZATextInEachQueueIsReadAfterTheStep"]	270
+["TestZZEachBuildAloneReadsTheScopeThatTheOtherWrote"]	270
+["TestZZEachWriteOwesWhatItOwedBefore"]	270
+["TestZZTheCopyOfTheTextsThatWait"]	270
+["TestZZTheLastBatchOfASeedThatEndsDuringTheCopyIsRead"]	270
+["TestZZTheLongestWriteWhileTheStepRuns"]	270
