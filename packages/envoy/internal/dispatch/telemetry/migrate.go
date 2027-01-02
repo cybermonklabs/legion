@@ -73,6 +73,7 @@ func MigrateWith(ctx context.Context, client *eventstoreaccess.Client, lock Lock
 			if err := held(ctx); err != nil {
 				return fmt.Errorf("the run no longer holds the migration key, so it sends no further statement: %w", err)
 			}
+			// arch: sends id=dispatch-ch-schema in="Dispatch server" to="ClickHouse" via="ClickHouse SQL over HTTP or HTTPS" crosses="Event tables, views, roles and applied migration versions" direction="two-way" when="DISPATCH_CLICKHOUSE_URL"
 			return client.Exec(ctx, statement)
 		}
 		if err := exec(ctx, versionTableDDL); err != nil {

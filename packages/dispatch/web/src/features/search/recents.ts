@@ -1,4 +1,5 @@
-import type { Artifact, IssueDetails } from "@legion/contracts";
+import type { IssueDetails } from "@legion/contracts";
+import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
@@ -66,7 +67,7 @@ export function recordRecent(login: string | undefined, item: RecentItem): void 
 }
 
 const titleOf = (issue: IssueDetails): string => issue.title;
-const nameOf = (artifact: Artifact): string => artifact.name;
+const nameOf = (artifact: ArtifactV2): string => artifact.name;
 
 export function useRecordRecents(): void {
   const login = useQuery(whoAmIQuery()).data?.login;

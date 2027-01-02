@@ -102,12 +102,12 @@ function timingServer({
         expect(request.headers.get("cookie")).toBe(cookie);
         if (request.method === "POST")
           expect(request.headers.get("origin")).toBe(server.url.origin);
-        if (path === "/api/v1/projects" && request.method === "POST") {
+        if (path === "/api/v2/projects" && request.method === "POST") {
           const body = await request.json();
           project = body.key;
           return Response.json({ key: project }, { status: 201 });
         }
-        if (path === "/api/v1/issues" && request.method === "POST") {
+        if (path === "/api/v2/issues" && request.method === "POST") {
           const body = await request.json();
           expect(body.project).toBe(project);
           return Response.json({ key: issue }, { status: 201 });

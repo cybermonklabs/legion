@@ -2,6 +2,7 @@ package rolescenarios
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -10,7 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/roleservice"
+	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
@@ -76,6 +80,7 @@ func TestARoleMailboxIsReadInOrder(t *testing.T) {
 
 	b := r.agent("ses_b")
 	left := a.reads()
+	rolestoretest.WriterBack(t, r.admin, time.Hour)
 	r.clock.Pass(301 * time.Second)
 	for i, c := range b.holds().reads() {
 		if c.Copy != left[i].Copy || c.FirstAt != left[i].FirstAt || !c.Repeat {
@@ -98,6 +103,46 @@ func TestARoleMailboxIsReadInOrder(t *testing.T) {
 	if n := r.inMailbox(); n != 0 {
 		t.Errorf("%d copies are left", n)
 	}
+}
+
+func TestAClaimAndASendAtTheSameMoment(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	sender, a, b := r.agent("ses_sender").by, r.agent("ses_a"), r.agent("ses_b")
+	a.beat()
+	b.beat()
+	early := 0
+	for round := range 40 {
+		role := rolelease.Role{Project: reviewer.Project, Name: fmt.Sprintf("role-%02d", round)}
+		store := func(id string) {
+			if got := r.send(sender, role, id, id); got.Outcome != rolelease.SendDelivered && got.Outcome != rolelease.SendStored {
+				t.Errorf("the sender of %s hears %+v", id, got)
+			}
+		}
+		for _, claim := range []struct {
+			what, mode string
+			by         *agent
+		}{{"first", native.RoleClaimModeSoft, a}, {"takeover", native.RoleClaimModeHard, b}} {
+			before, during := fmt.Sprintf("%02d-%s-before", round, claim.what), fmt.Sprintf("%02d-%s-during", round, claim.what)
+			claim.by.role = role
+			store(before)
+			var sending sync.WaitGroup
+			sending.Go(func() { store(during) })
+			got := claim.by.claim(claim.mode)
+			if got.Result != native.RoleClaimResultHeld {
+				t.Fatalf("%s claims %s and hears %+v", claim.by.by.identity, role.Name, got)
+			}
+			handled := claim.by.handles()
+			if len(handled) == 2 {
+				early++
+			}
+			sending.Wait()
+			if handled = append(handled, claim.by.handles()...); !slices.Equal(handled, []string{before, during}) {
+				t.Errorf("%s reads %q, want the message from before its claim and then the one that came with it", claim.by.by.identity, handled)
+			}
+		}
+	}
+	t.Logf("the first page has both messages in %d of 80 claims", early)
 }
 
 // A page leaves one copy out, as a page does whose list came from a moment before the copy was stored. The
@@ -128,6 +173,64 @@ func TestAMissedMessageComesBack(t *testing.T) {
 	}
 	if got := a.handles(); !slices.Equal(got, []string{"two"}) {
 		t.Errorf("then the holder handles %q", got)
+	}
+
+	var pushes atomic.Int64
+	pushes.Store(1)
+	lossy := r.replica(func(stores roleservice.Stores) roleservice.Stores {
+		stores.Notices = losesPushes{stores.Notices, &pushes}
+		return stores
+	})
+	r.sent(sender, "ends unread")
+	testwait.Receive(t, "the push of the last message", pushed)
+	pass := func(after time.Duration) {
+		t.Helper()
+		r.clock.Pass(after)
+		a.beat()
+		if err := lossy.engine.Pass(testwait.Context(t)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pass(72*time.Hour + time.Minute)
+	if n := pushes.Load(); n != 2 || r.inMailbox() != 0 {
+		t.Fatalf("the pass that ends the message makes %d pushes and leaves %d copies", n-1, r.inMailbox())
+	}
+	pass(time.Minute)
+	testwait.Receive(t, "the push of a gap with no mail behind it", pushed)
+	if got := a.reads(); len(got) != 0 || a.gapAt == 0 {
+		t.Errorf("then the holder reads %+v with a gap at %d", got, a.gapAt)
+	}
+	pass(5 * time.Minute)
+	if n := pushes.Load(); n != 3 {
+		t.Errorf("five minutes after the gap there are %d pushes more", n-3)
+	}
+}
+
+// Every replica loses the connection that it pushes on, and keeps the one of its stores.
+func TestWithoutAPushTheMailStaysAndAStoppedAgentIsWoken(t *testing.T) {
+	t.Parallel()
+	l := newRig(t).twoRoles()
+	for _, p := range l.replicas {
+		p.pushes.Close()
+	}
+	woken := l.wakes(l.stopped.role)
+	for a, want := range map[*agent]string{l.running: rolelease.SendDelivered, l.stopped: rolelease.SendStored} {
+		if got := l.send(l.sender, a.role, "sent to "+a.role.Name, "sent to "+a.role.Name); got.Outcome != want {
+			t.Errorf("the send to %s hears %+v, want %s", a.role.Name, got, want)
+		}
+	}
+	if got := l.wakes(l.stopped.role); got <= woken {
+		t.Errorf("the stopped agent has %d wakes after the send, and had %d before it", got, woken)
+	}
+	for _, p := range l.replicas {
+		if err := p.engine.Pass(testwait.Context(t)); !errors.Is(err, nats.ErrConnectionClosed) {
+			t.Errorf("a pass says %v, want %v", err, nats.ErrConnectionClosed)
+		}
+	}
+	for _, a := range []*agent{l.running, l.stopped} {
+		if got := a.handles(); !slices.Equal(got, []string{"waits for " + a.role.Name, "sent to " + a.role.Name}) {
+			t.Errorf("%s handles %q", a.by.identity, got)
+		}
 	}
 }
 

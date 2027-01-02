@@ -241,9 +241,10 @@ func retractProductionResults(t *testing.T, checks *doneByChecksRig, results ...
 	var applied time.Time
 	for _, result := range results {
 		before := productionResultEvent(t, checks, result)
-		checks.person(http.MethodPost, "/api/v1/results/"+result+"/retract", map[string]string{
+		checks.person(http.MethodPut, "/api/v2/results/"+result+"/state", map[string]string{
+			"state":  "retracted",
 			"reason": "Withdraw this completed ordering probe as a standing code-check failure; the production report still requires reassessment.",
-		}, http.StatusCreated, nil)
+		}, http.StatusOK, nil)
 		applied = checks.awaitApplied("the retraction of result "+result, checks.key, func(event doneByChecksEvent) bool {
 			var payload struct {
 				ResultID string `json:"result_id"`
@@ -273,8 +274,8 @@ func productionResultEvent(t *testing.T, checks *doneByChecksRig, result string)
 
 func replayProductionEvent(t *testing.T, checks *doneByChecksRig, event doneByChecksEvent) time.Time {
 	t.Helper()
-	var stored []json.RawMessage
-	if err := checks.personRead(fmt.Sprintf("/api/v1/issues/%s/events?ids=%d", checks.key, event.ID), &stored); err != nil {
+	var stored wholeList[json.RawMessage]
+	if err := checks.personRead(fmt.Sprintf("/api/v2/issues/%s/events?ids=%d", checks.key, event.ID), &stored); err != nil {
 		t.Fatal(err)
 	}
 	if len(stored) != 1 {

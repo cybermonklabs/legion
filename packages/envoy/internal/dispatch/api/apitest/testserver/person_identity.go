@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -161,9 +162,10 @@ func (r *IdentityRig) Publish(t *testing.T, issue string) {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
 			Store: r.Database, Publisher: apitest.AcceptingPublisher{}, Broker: r.Deps.Events,
-			Listen:     r.Database.Pool.Listener,
-			Intents:    RelayOf(r.Deps),
-			RoleClaims: holder, Sessions: holder,
+			Listen:           r.Database.Pool.Listener,
+			Intents:          RelayOf(r.Deps),
+			OwnSubjectEvents: api.ServerBackgroundForTest(DirectServer(r.Deps)).OwnSubjectEvents,
+			RoleClaims:       holder, Sessions: holder,
 		}).Run(ctx)
 	}()
 	defer func() {

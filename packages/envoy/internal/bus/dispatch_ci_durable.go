@@ -8,7 +8,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/cievidence"
@@ -26,13 +25,13 @@ const DispatchCICopiesPosition = "dispatch-ci-copies"
 
 const DispatchCINotificationsDurable = cievidence.NotificationsDurable
 
-func DispatchCIDurableConfig() nats.ConsumerConfig {
-	return nats.ConsumerConfig{
+func DispatchCIDurableConfig() jetstream.ConsumerConfig {
+	return jetstream.ConsumerConfig{
 		Durable:        DispatchCIDurable,
 		FilterSubjects: contracts.DispatchCIFilterSubjects(),
-		AckPolicy:      nats.AckExplicitPolicy,
-		DeliverPolicy:  nats.DeliverNewPolicy,
-		ReplayPolicy:   nats.ReplayInstantPolicy,
+		AckPolicy:      jetstream.AckExplicitPolicy,
+		DeliverPolicy:  jetstream.DeliverNewPolicy,
+		ReplayPolicy:   jetstream.ReplayInstantPolicy,
 		MaxDeliver:     -1,
 		MaxAckPending:  1000,
 		AckWait:        2 * time.Minute,
@@ -43,20 +42,12 @@ var ErrStreamAbsent = errors.New("bus: the hub holds no " + Stream + " stream")
 
 var ErrDurableExists = errors.New("bus: the stream holds the durable already")
 
-func (c *Client) CreateCIDurable(ctx context.Context, want nats.ConsumerConfig) error {
-	body, err := json.Marshal(want)
-	if err != nil {
-		return err
-	}
-	var config jetstream.ConsumerConfig
-	if err := json.Unmarshal(body, &config); err != nil {
-		return err
-	}
+func (c *Client) CreateCIDurable(ctx context.Context, want jetstream.ConsumerConfig) error {
 	request, err := json.Marshal(struct {
-		Stream string                    `json:"stream_name"`
-		Config *jetstream.ConsumerConfig `json:"config"`
-		Action string                    `json:"action"`
-	}{Stream: Stream, Config: &config, Action: "create"})
+		Stream string                   `json:"stream_name"`
+		Config jetstream.ConsumerConfig `json:"config"`
+		Action string                   `json:"action"`
+	}{Stream: Stream, Config: want, Action: "create"})
 	if err != nil {
 		return err
 	}
@@ -84,7 +75,7 @@ func (c *Client) CreateCIDurable(ctx context.Context, want nats.ConsumerConfig) 
 	return fmt.Errorf("bus: create %s's %s: %w", Stream, want.Durable, response.Error)
 }
 
-func CIDurableDifferences(deployed, want nats.ConsumerConfig) []string {
+func CIDurableDifferences(deployed, want jetstream.ConsumerConfig) []string {
 	filters := slices.Clone(deployed.FilterSubjects)
 	if deployed.FilterSubject != "" {
 		filters = append(filters, deployed.FilterSubject)

@@ -2,6 +2,6 @@
 
 package leancopy
 
-import "github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy/leanlink"
+import "github.com/sjawhar/legion/daemon/internal/core/lean/leanlink"
 
 var AgentSession = leanlink.Module{Name: "Cores.AgentSession.Link"}

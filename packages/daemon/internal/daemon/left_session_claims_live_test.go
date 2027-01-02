@@ -181,11 +181,11 @@ func (r *leftSessionClaimsLive) personsClaimStays() {
 			Actor scratchActor `json:"actor"`
 		} `json:"claim"`
 	}
-	dispatchCall(r.t, r.baseURL, http.MethodPost, "/api/v1/issues/"+root.Key+"/claim", map[string]any{}, &claimed)
+	dispatchCall(r.t, r.baseURL, http.MethodPut, "/api/v2/issues/"+root.Key+"/claim", map[string]any{}, &claimed)
 	if claimed.Claim == nil || claimed.Claim.Actor != leftClaimsPerson {
 		r.t.Fatalf("the person's claim of %s answered the claim %+v, want %s:%s", root.Key, claimed.Claim, leftClaimsPerson.Kind, leftClaimsPerson.ID)
 	}
-	r.note("the person %s claimed %s through POST /api/v1/issues/%s/claim", leftClaimsPerson.ID, root.Key, root.Key)
+	r.note("the person %s claimed %s through PUT /api/v2/issues/%s/claim", leftClaimsPerson.ID, root.Key, root.Key)
 	before := time.Now()
 	r.movedToBacklog(root.Key)
 
@@ -492,7 +492,7 @@ func (r *leftSessionClaimsLive) dispatchHolder(key string) *scratchActor {
 			Actor scratchActor `json:"actor"`
 		} `json:"claim"`
 	}
-	dispatchCall(r.t, r.baseURL, http.MethodGet, "/api/v1/issues/"+key, nil, &read)
+	dispatchCall(r.t, r.baseURL, http.MethodGet, "/api/v2/issues/"+key, nil, &read)
 	if read.Claim == nil {
 		return nil
 	}

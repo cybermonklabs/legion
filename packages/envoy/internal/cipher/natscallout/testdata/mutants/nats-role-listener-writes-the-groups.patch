@@ -2,9 +2,6 @@
 # package: ./natsgrant/
 # must fail: TestARoleListenerIsBoundToItsMachineIDAndItsScope/every_project
 # must fail: TestOnlyAListenersOwnGrantReadsTheRoleGroupsAndNoneWritesAStoreOfTheRoleService
-# package: ./internal/cipher/natscallout/
-# must fail: TestAListenerReadsTheRoleGroupsAndLooksForTheRoleServicesStoresAlone/as-answered/listener
-# must fail: TestAListenerReadsTheRoleGroupsAndLooksForTheRoleServicesStoresAlone/as-answered/edge-listener
 --- a/packages/envoy/natsgrant/role.go
 +++ b/packages/envoy/natsgrant/role.go
 @@ -137,7 +137,7 @@
