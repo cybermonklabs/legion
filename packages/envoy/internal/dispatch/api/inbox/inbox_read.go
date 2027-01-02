@@ -136,7 +136,7 @@ const inboxReadMarkAgentReplies = `
 const inboxReadStatementTimeout = 10 * time.Second
 
 func (s *Server) boundInboxStatements() string {
-	return fmt.Sprintf("set local statement_timeout = '%dms'", cmp.Or(s.InboxStatementBound, inboxReadStatementTimeout).Milliseconds())
+	return store.StatementTimeoutSetting(cmp.Or(s.InboxStatementBound, inboxReadStatementTimeout))
 }
 
 type inboxReadRequest struct {
@@ -295,13 +295,13 @@ func (s *Server) markInboxReadUnder(
 //
 // Step 3 comes before the caller's rows because that is the order a session's reply takes those
 // two in. Postgres fires a table's row triggers in name order, so on messages
-// user_agent_thread_dismissed_clear (migration 20261105093507) runs before user_threads_message
-// (0095, attached by 0097) on an issue message, and on an Agent thread's reply it is the only
-// one of the two that runs at all: that other trigger returns at once for a message with no
-// issue key, and an Agent thread's messages carry none. So a session's reply takes the thread's
-// root - the row the clear trigger locks before its delete - before any row of this caller's it
-// reaches. A dismiss that took the caller's rows first and the root second would be the opposite
-// order, and the two would meet each holding what the other waits for.
+// user_agent_thread_dismissed_clear runs before user_threads_message on an issue message, and on
+// an Agent thread's reply it is the only one of the two that runs at all: that other trigger
+// returns at once for a message with no issue key, and an Agent thread's messages carry none. So a
+// session's reply takes the thread's root - the row the clear trigger locks before its delete -
+// before any row of this caller's it reaches. A dismiss that took the caller's rows first and the
+// root second would be the opposite order, and the two would meet each holding what the other
+// waits for.
 //
 // PUT /api/v1/me/threads/{id}/read takes steps 1, 2 and 4 for its one thread, step 1 exclusively
 // (moveThreadReadIn, replies.go). A PATCH of /api/v2/me/marks that names items and a PATCH of
