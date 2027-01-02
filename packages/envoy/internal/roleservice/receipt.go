@@ -62,6 +62,9 @@ func (e *Engine) endCopy(ctx context.Context, by rolelease.Caller, ask native.Ro
 	if err != nil {
 		return err
 	}
-	r := &reader{Engine: e, facts: f, by: by, epoch: ask.HolderEpoch}
+	r := &reader{Engine: e, facts: f, by: by, epoch: ask.HolderEpoch, may: rolelease.MayAct}
+	if act == rolelease.ActRefusal {
+		r.may = rolelease.MayDecide
+	}
 	return end(ctx, rolemailbox.Name(role.Mailbox()), r, e.ender(role, seen.group.note().Side), rolemailbox.Ref{ID: rolemailbox.ID(ask.Copy), Sequence: ask.Seq})
 }

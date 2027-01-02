@@ -20,6 +20,24 @@
       }
     },
     {
+      "name": "a first-page request for the sessions that replaced one",
+      "encoded": "{\"protocol\":1,\"kind\":\"replaced_by\",\"session\":\"ses_a\",\"continuation\":null}",
+      "decoded": {
+        "kind": "replaced_by",
+        "session": "ses_a",
+        "continuation": null
+      }
+    },
+    {
+      "name": "a continued request for the sessions that replaced one",
+      "encoded": "{\"protocol\":1,\"kind\":\"replaced_by\",\"session\":\"ses_a\",\"continuation\":\"Q2hhaW4tcGFnZS0y\"}",
+      "decoded": {
+        "kind": "replaced_by",
+        "session": "ses_a",
+        "continuation": "Q2hhaW4tcGFnZS0y"
+      }
+    },
+    {
       "name": "a request whose session id is 1,905 bytes",
       "encoded": "{\"protocol\":1,\"kind\":\"chain\",\"session\":\"{{s*1905}}\",\"continuation\":null}",
       "bytes": 1967,
@@ -554,6 +572,75 @@
             "state": "gone"
           }
         ],
+        "continuation": null
+      }
+    },
+    {
+      "name": "replaced_by: two sessions replaced the asked one: the third row goes on from it again",
+      "request": {
+        "kind": "replaced_by",
+        "session": "ses_a",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_b\",\"predecessor\":\"ses_a\",\"state\":\"live\"},{\"successor\":\"ses_c\",\"predecessor\":\"ses_b\",\"state\":\"gone\"},{\"successor\":\"ses_d\",\"predecessor\":\"ses_a\",\"state\":\"unresponsive\"}],\"continuation\":null}",
+      "decoded": {
+        "outcome": "page",
+        "rows": [
+          {
+            "successor": "ses_b",
+            "predecessor": "ses_a",
+            "state": "live"
+          },
+          {
+            "successor": "ses_c",
+            "predecessor": "ses_b",
+            "state": "gone"
+          },
+          {
+            "successor": "ses_d",
+            "predecessor": "ses_a",
+            "state": "unresponsive"
+          }
+        ],
+        "continuation": null
+      }
+    },
+    {
+      "name": "replaced_by: a continued page whose rows go on from two sessions of the page before",
+      "request": {
+        "kind": "replaced_by",
+        "session": "ses_a",
+        "continuation": "Q2hhaW4tcGFnZS0y"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_e\",\"predecessor\":\"ses_d\",\"state\":\"gone\"},{\"successor\":\"ses_f\",\"predecessor\":\"ses_c\",\"state\":\"live\"}],\"continuation\":null}",
+      "decoded": {
+        "outcome": "page",
+        "rows": [
+          {
+            "successor": "ses_e",
+            "predecessor": "ses_d",
+            "state": "gone"
+          },
+          {
+            "successor": "ses_f",
+            "predecessor": "ses_c",
+            "state": "live"
+          }
+        ],
+        "continuation": null
+      }
+    },
+    {
+      "name": "replaced_by: the empty page of a session that nobody replaced",
+      "request": {
+        "kind": "replaced_by",
+        "session": "ses_a",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[],\"continuation\":null}",
+      "decoded": {
+        "outcome": "page",
+        "rows": [],
         "continuation": null
       }
     },
@@ -1305,6 +1392,51 @@
         "continuation": null
       },
       "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"ses_c\",\"state\":\"live\"},{\"successor\":\"ses_b\",\"predecessor\":\"ses_a\",\"state\":\"live\"}],\"continuation\":null}"
+    },
+    {
+      "name": "a first page that goes the other way: the asked session is the replaced one",
+      "request": {
+        "kind": "chain",
+        "session": "ses_a",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_b\",\"predecessor\":\"ses_a\",\"state\":\"live\"}],\"continuation\":null}"
+    },
+    {
+      "name": "replaced_by: a first page that goes the other way: the asked session is the successor",
+      "request": {
+        "kind": "replaced_by",
+        "session": "ses_a",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_a\",\"predecessor\":\"ses_b\",\"state\":\"live\"}],\"continuation\":null}"
+    },
+    {
+      "name": "replaced_by: a first page with a row that goes on from a session nobody named",
+      "request": {
+        "kind": "replaced_by",
+        "session": "ses_a",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_b\",\"predecessor\":\"ses_a\",\"state\":\"live\"},{\"successor\":\"ses_d\",\"predecessor\":\"ses_c\",\"state\":\"live\"}],\"continuation\":null}"
+    },
+    {
+      "name": "replaced_by: a successor named twice",
+      "request": {
+        "kind": "replaced_by",
+        "session": "ses_a",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_b\",\"predecessor\":\"ses_a\",\"state\":\"live\"},{\"successor\":\"ses_c\",\"predecessor\":\"ses_b\",\"state\":\"live\"},{\"successor\":\"ses_c\",\"predecessor\":\"ses_a\",\"state\":\"live\"}],\"continuation\":null}"
+    },
+    {
+      "name": "replaced_by: a continued page that names the asked session as the successor",
+      "request": {
+        "kind": "replaced_by",
+        "session": "ses_a",
+        "continuation": "Q2hhaW4tcGFnZS0y"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_a\",\"predecessor\":\"ses_f\",\"state\":\"live\"}],\"continuation\":null}"
     },
     {
       "name": "a continued page that names the asked session as replaced",

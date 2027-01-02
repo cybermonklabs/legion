@@ -29,6 +29,9 @@ func (l Link) Key() string { return linkPrefix + l.Session + "." + l.Replaced }
 // LinksOf is the filter of the links to the sessions that this one replaced.
 func LinksOf(session string) string { return linkPrefix + session + ".*" }
 
+// LinksTo is the filter of the links to this session from those that replaced it.
+func LinksTo(replaced string) string { return linkPrefix + "*." + replaced }
+
 // Over says that the link counts no longer, and that the clean-up deletes it: after 30 days, which is
 // longer than any message waits.
 func (l Link) Over(now time.Time) bool { return now.Sub(l.At) >= linkAge }
@@ -38,6 +41,17 @@ func (l Link) Over(now time.Time) bool { return now.Sub(l.At) >= linkAge }
 // links reads the links of one session. If one read fails, there is no chain: a part of it would look
 // like the whole.
 func Chain(session string, now time.Time, links func(session string) ([]Link, error)) ([]Link, error) {
+	return walk(session, now, links, func(l Link) string { return l.Replaced })
+}
+
+// ReplacedBy follows the links the other way, from a session to every one that replaced it, directly or
+// through another, by the rules of Chain. Two sessions can each have taken a role of one session, so the
+// walk can part. links reads the links to one session.
+func ReplacedBy(session string, now time.Time, links func(replaced string) ([]Link, error)) ([]Link, error) {
+	return walk(session, now, links, func(l Link) string { return l.Session })
+}
+
+func walk(session string, now time.Time, links func(session string) ([]Link, error), next func(Link) string) ([]Link, error) {
 	var chain []Link
 	var principal string
 	named := map[string]bool{session: true}
@@ -51,12 +65,12 @@ func Chain(session string, now time.Time, links func(session string) ([]Link, er
 			principal = slices.MaxFunc(found, func(a, b Link) int { return a.At.Compare(b.At) }).Principal
 		}
 		for _, l := range found {
-			if l.Over(now) || named[l.Replaced] || l.Principal != principal {
+			if l.Over(now) || named[next(l)] || l.Principal != principal {
 				continue
 			}
-			named[l.Replaced] = true
+			named[next(l)] = true
 			chain = append(chain, l)
-			if err := follow(l.Replaced); err != nil {
+			if err := follow(next(l)); err != nil {
 				return err
 			}
 		}

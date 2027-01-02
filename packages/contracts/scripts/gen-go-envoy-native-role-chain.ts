@@ -53,7 +53,7 @@ ${goWordList("RoleChainOutcome", "roleChainOutcomes", "outcome", "ROLE_CHAIN_OUT
 // request for. Generated from ROLE_CHAIN_REFUSAL_REASONS.
 ${goWordList("RoleChainRefusal", "roleChainRefusalReasons", "reason", "ROLE_CHAIN_REFUSAL_REASONS", ROLE_CHAIN_REFUSAL_REASONS)}
 
-// The states of a link's predecessor. Generated from ROLE_CHAIN_STATES.
+// The states of the session that a row names. Generated from ROLE_CHAIN_STATES.
 ${goWordList("RoleChainState", "roleChainStates", "state", "ROLE_CHAIN_STATES", ROLE_CHAIN_STATES)}
 
 // The bounds of the endpoint: the most bytes of a request, the most characters of a continuation,

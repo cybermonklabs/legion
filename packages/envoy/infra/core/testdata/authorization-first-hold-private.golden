@@ -88,6 +88,7 @@ accounts {
       {"accounts": ["MOVETOOL", "FANOUT", "CATCHUP_STORE", "ROLE"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS"}
       {"accounts": ["MOVETOOL", "ROLE"], "service": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*"}
       {"accounts": ["MOVETOOL", "ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_session_consumers"}
+      {"accounts": ["MOVETOOL", "ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_known_sessions"}
       {"accounts": ["MOVETOOL", "ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers"}
       {"accounts": ["MOVETOOL"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_interests"}
       {"accounts": ["MOVETOOL", "ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions"}
@@ -247,7 +248,6 @@ accounts {
       {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.catchup-topic-12"}
       {"accounts": ["CATCHUP_STORE"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.catchup-topic-12"}
       {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-topic-12"}
-      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_known_sessions"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_roles"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_roles"}
       {"accounts": ["ROLE"], "service": "notifications.envoy.kept.for.*.cursor.>"}
@@ -612,6 +612,7 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.KV_envoy_session_consumers"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.KV_envoy_known_sessions"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_interests"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions"}}
