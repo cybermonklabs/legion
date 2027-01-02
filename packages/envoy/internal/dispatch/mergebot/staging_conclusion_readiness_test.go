@@ -6,6 +6,8 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -532,18 +534,20 @@ func landsRedFailures(t *testing.T) mergebot.RunFailures {
 // reads leaves while the window's input moves on and the bot holds no evaluation that can judge the
 // members' readiness. Before, the red run waited for readiness and ended stalled, as staging
 // 01a2d19c did. A red run whose cause lets the group land (R5) is a merge, and readiness still
-// decides it as it decides a green run: the control row, whose member #1 failed a required check,
-// ends not ready.
+// decides it as it decides a green run: the control rows, whose member #1 failed a required check,
+// end not ready, also where the bot cannot record the run's cause.
 func TestStagingRedRunVerdictGoesAheadOfTheReadinessWait(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name  string
-		lands bool
-		want  mergebot.StagingVerdict
-		left  map[int]string
+		name       string
+		lands      bool
+		unrecorded bool
+		want       mergebot.StagingVerdict
+		left       map[int]string
 	}{
-		{"culprit_leaves_while_the_window_moves_on", false, mergebot.StagingLeaves, map[int]string{2: mergebot.LeftOwnFailure}},
-		{"control_lands_after_readiness", true, mergebot.StagingNotReady, map[int]string{1: mergebot.LeftNotReady}},
+		{"culprit_leaves_while_the_window_moves_on", false, false, mergebot.StagingLeaves, map[int]string{2: mergebot.LeftOwnFailure}},
+		{"control_lands_after_readiness", true, false, mergebot.StagingNotReady, map[int]string{1: mergebot.LeftNotReady}},
+		{"control_lands_after_readiness_with_its_cause_not_recorded", true, true, mergebot.StagingNotReady, map[int]string{1: mergebot.LeftNotReady}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -551,6 +555,9 @@ func TestStagingRedRunVerdictGoesAheadOfTheReadinessWait(t *testing.T) {
 			r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
 			r.step(t)
 			r.g.jobs[100] = redStagingJobs()
+			if row.unrecorded {
+				r.b.Store = failingRunCauses{r.b.Store}
+			}
 			if row.lands {
 				r.g.failures[100] = landsRedFailures(t)
 				observedCheck(&r.readiness.Snapshot.PullRequests[0], mergebot.CIOKCheck).Conclusion = "FAILURE"
@@ -573,5 +580,164 @@ func TestStagingRedRunVerdictGoesAheadOfTheReadinessWait(t *testing.T) {
 				t.Fatalf("the red run is %q with departures %v at its end, want %q with %v; at 30 minutes it ends %q: %+v; logs %s", st.Verdict, left, row.want, row.left, later, st, r.logs.String())
 			}
 		})
+	}
+}
+
+type unreadWindowInput struct{ landingStore }
+
+func (unreadWindowInput) StagingWindowInput(context.Context, string) (string, error) {
+	return "", errors.New("injected window input read failure")
+}
+
+// A red run whose cause lets its group land, where the bot can neither record that cause nor read
+// the window's input for readiness, does not end at that step, as it names no member that is not
+// ready: the next step tries again. The control: with the input read, the run ends not ready for
+// member #1, which failed a required check.
+func TestStagingRedRunThatLandsTriesAgainWhereNeitherItsCauseNorItsReadinessIsRead(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+	r.step(t)
+	r.g.jobs[100] = redStagingJobs()
+	r.b.Store = failingRunCauses{r.b.Store}
+	r.g.failures[100] = landsRedFailures(t)
+	observedCheck(&r.readiness.Snapshot.PullRequests[0], mergebot.CIOKCheck).Conclusion = "FAILURE"
+	r.evaluate(t, r.b)
+	stagings := r.b.Stagings
+	r.b.Stagings = unreadWindowInput{stagings.(landingStore)}
+	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+	if st := r.first(t); st.Verdict != "" {
+		t.Fatalf("with its cause not recorded and the window's input not read, the red run is %q with departures %v, want no end at this step: %+v; logs %s",
+			st.Verdict, recoveryLeft(t, r), st, r.logs.String())
+	}
+	r.b.Stagings = stagings
+	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+	left := map[int]string{}
+	for _, l := range recoveryLeft(t, r) {
+		left[l.Number] = l.Reason
+	}
+	if st := r.first(t); st.Verdict != mergebot.StagingNotReady || !maps.Equal(left, map[int]string{1: mergebot.LeftNotReady}) {
+		t.Fatalf("control: with the input read, the red run is %q with departures %v, want %q with #1 not ready: %+v; logs %s",
+			st.Verdict, left, mergebot.StagingNotReady, st, r.logs.String())
+	}
+}
+
+type failedTargetReads struct {
+	mergebot.StagingReads
+	reads atomic.Int32
+}
+
+func (f *failedTargetReads) FailedTargets(ctx context.Context, repo string, run mergebot.GroupRun) (mergebot.RunFailures, error) {
+	f.reads.Add(1)
+	return f.StagingReads.FailedTargets(ctx, repo, run)
+}
+
+// A red run whose failures let its group land waits for its members' readiness, and a wait for a
+// conflict answer has no bound. The bot reads the run's failed targets from GitHub once, when it
+// works out the cause; each later step of the wait takes the recorded cause. The control: when
+// the answer comes, the run lands with no further read.
+func TestStagingRedRunThatLandsReadsItsFailuresOnceWhileItWaits(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	reads, answer := waitOnRedRunThatLands(t, r, 3)
+	if n := reads.reads.Load(); n != 1 {
+		t.Fatalf("3 steps of the wait read the run's failed targets %d times, want once", n)
+	}
+	answer()
+	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+	if st := r.first(t); st.Verdict != mergebot.StagingLands {
+		t.Fatalf("control: after the answer the red run is %q, want %q: %+v; logs %s", st.Verdict, mergebot.StagingLands, st, r.logs.String())
+	}
+	if n := reads.reads.Load(); n != 1 {
+		t.Fatalf("control: the run's end read its failed targets again: %d reads, want 1", n)
+	}
+}
+
+// While a red run whose recorded cause lets its group land waits for readiness, a read of its jobs
+// that shows a job past its execution time limit makes the bot work out the cause again: the cause
+// is unknown, and the group of four splits.
+func TestStagingRedRunThatLandsWorksOutItsCauseAgainWhereAJobTimedOut(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	reads, answer := waitOnRedRunThatLands(t, r, 1)
+	r.g.jobs[100] = append(redStagingJobs(), mergebot.RunJob{Name: "another-leg", HeadSHA: "sha", Status: "completed", Conclusion: "timed_out", Steps: 1})
+	answer()
+	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+	if st := r.first(t); st.Verdict != mergebot.StagingSplits || reads.reads.Load() != 2 {
+		t.Fatalf("after a job timed out the red run is %q with %d reads of its failed targets, want %q and a second read: %+v; logs %s",
+			st.Verdict, reads.reads.Load(), mergebot.StagingSplits, st, r.logs.String())
+	}
+}
+
+type failingRunCauses struct{ mergebot.BotStore }
+
+func (failingRunCauses) RecordRunCause(context.Context, mergebot.RunCause) (bool, error) {
+	return false, errors.New("injected run cause write failure")
+}
+
+// A red run whose cause lets its group land, and whose cause the bot cannot record, still waits
+// for a pending conflict answer past the 30-minute stall, as a wait for conflict answers has no
+// bound, and the bot logs the failed write while it waits. Once the answer comes, the run lands
+// where the bot now records its cause, and ends stalled where the write still fails.
+func TestStagingRedRunThatLandsWaitsForAConflictAnswerWhereItsCauseIsNotRecorded(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		recorded bool
+		want     mergebot.StagingVerdict
+	}{
+		{"the_cause_is_recorded", true, mergebot.StagingLands},
+		{"the_write_still_fails", false, mergebot.StagingStalled},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			store := r.b.Store
+			r.b.Store = failingRunCauses{store}
+			_, answer := waitOnRedRunThatLands(t, r, 2)
+			ageCompletion(t, r, r.first(t), "31 minutes")
+			mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+			if st := r.first(t); st.Verdict != "" || len(st.Pushes) != 1 || !strings.Contains(r.logs.String(), "injected run cause write failure") {
+				t.Fatalf("31 minutes after its end, with its cause not recorded, the red run is %q, want it held for the conflict answer with the failed write logged: %+v; logs %s",
+					st.Verdict, st, r.logs.String())
+			}
+			if row.recorded {
+				r.b.Store = store
+			}
+			answer()
+			mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+			if st := r.first(t); st.Verdict != row.want {
+				t.Fatalf("with the answer in, the red run is %q, want %q: %+v; logs %s", st.Verdict, row.want, st, r.logs.String())
+			}
+		})
+	}
+}
+
+func waitOnRedRunThatLands(t *testing.T, r *stagingRig, steps int) (*failedTargetReads, func()) {
+	t.Helper()
+	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+	r.step(t)
+	admissions, heads := slices.Clone(r.readiness.Evaluation.Admissions), r.readiness.Evaluation.Heads
+	for i := range r.readiness.Evaluation.Admissions {
+		if a := &r.readiness.Evaluation.Admissions[i]; a.Number == 1 {
+			a.Kind = mergewindow.NotJudged
+		}
+	}
+	r.readiness.Evaluation.Heads = []mergewindow.HeadVerdict{{Head: "head-1", PullRequests: []mergewindow.PullRequestVerdict{
+		{Number: 1, Kind: mergewindow.NotJudged, ConflictReadPending: true}}}}
+	r.evaluate(t, r.b)
+	r.g.jobs[100] = redStagingJobs()
+	r.g.failures[100] = landsRedFailures(t)
+	reads := &failedTargetReads{StagingReads: r.g}
+	r.b.StagingGitHub = reads
+	for range steps {
+		mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+	}
+	if st := r.first(t); st.Verdict != "" || len(st.Pushes) != 1 || st.Pushes[0].CompletedAt.IsZero() {
+		t.Fatalf("a pending conflict answer did not hold the red run that lands: %+v; logs %s", st, r.logs.String())
+	}
+	return reads, func() {
+		r.readiness.Evaluation.Admissions, r.readiness.Evaluation.Heads = admissions, heads
+		r.evaluate(t, r.b)
 	}
 }

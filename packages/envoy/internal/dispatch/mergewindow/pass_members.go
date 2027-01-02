@@ -24,12 +24,16 @@ import (
 // replica judged the same input and left, this replica's bot holds a judgment no start accepts
 // until this replica judges again.
 func (e *Evaluator) needsInputJudgement(repo, input string, recorded int64) bool {
-	if e.OnEvaluation == nil || e.WantsJudgement == nil || !e.WantsJudgement(repo) {
+	if !e.judgesFor(repo) {
 		return false
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.botInputs[repo] != input || e.botJudgements[repo] != recorded
+}
+
+func (e *Evaluator) judgesFor(repo string) bool {
+	return e.OnEvaluation != nil && e.WantsJudgement != nil && e.WantsJudgement(repo)
 }
 
 type classification int
@@ -185,7 +189,7 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 		log.Error("dispatch: merge window: read the decision journal's undecided rows", "error", err)
 	}
 	m.undecided = undecided
-	if e.OnEvaluation != nil && e.WantsJudgement != nil && e.WantsJudgement(m.repo) {
+	if e.judgesFor(m.repo) {
 		if err := lease.QueryRow(ctx, `select clock_timestamp()`).Scan(&m.inputReadAt); err != nil {
 			m.inputReadAt = time.Time{}
 			log.Warn("dispatch: merge window: read the time before the window's read; the bot's evaluation has none", "error", err)

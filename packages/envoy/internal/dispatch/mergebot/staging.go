@@ -605,6 +605,11 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	if push.CompletedAt.IsZero() || state == RunIncomplete {
 		return false, nil
 	}
+	if state == RunRed && push.CauseVerdict == string(CauseLands) && !storedTimeout && !slices.ContainsFunc(jobs, func(job RunJob) bool {
+		return cievidence.Conclusion(job.Conclusion).IsExactTimeout()
+	}) {
+		return b.endWhenReady(ctx, s, push, StagingLands)
+	}
 	cause := Cause{Complete: true}
 	if state == RunRed {
 		members := make([]QueueEntry, len(s.Members))
@@ -627,24 +632,28 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		}
 	}
 	if state == RunGreen {
-		if held, moved, err := b.holdsForReadiness(ctx, s, push); held {
-			return moved, err
-		}
-		return b.endStaging(ctx, s, push.N, push.Run, StagingPassed, nil, nil)
+		return b.endWhenReady(ctx, s, push, StagingPassed)
 	}
 	record, verdict := runCauseOf(RunCause{Repo: s.Repo, Run: push.Run, Attempt: 1, GroupSHA: s.SHA, At: dbNow}, cause)
-	if verdict == CauseLands {
-		if held, moved, err := b.holdsForReadiness(ctx, s, push); held {
-			return moved, err
-		}
-	}
 	named := record.Named
 	if _, err := b.Store.RecordRunCause(ctx, record); err != nil {
+		if verdict == CauseLands {
+			switch state, notReady := b.readinessAtConclusion(ctx, s, push); state {
+			case readinessPending:
+				b.log().Warn("dispatch: merge bot: red run cause not recorded while its readiness wait holds", "repo", s.Repo, "staging", s.ID, "run", push.Run, "error", err)
+				return false, errPeerReadPending
+			case readinessFailed:
+				if len(notReady) > 0 {
+					b.log().Warn("dispatch: merge bot: red run cause not recorded; the run ends not ready", "repo", s.Repo, "staging", s.ID, "run", push.Run, "error", err)
+					return b.endStaging(ctx, s, push.N, push.Run, StagingNotReady, notReady, nil)
+				}
+			}
+		}
 		return false, err
 	}
 	switch verdict {
 	case CauseLands:
-		return b.endStaging(ctx, s, push.N, push.Run, StagingLands, nil, nil)
+		return b.endWhenReady(ctx, s, push, StagingLands)
 	case CauseRunsAgain:
 		works := slices.Clone(cause.NoResult)
 		for _, job := range jobs {
@@ -713,7 +722,7 @@ func (b *Bot) endStaging(ctx context.Context, s Staging, n int, run int64, verdi
 			continue
 		}
 		if m, found := memberNumber(s.Members, left[i].Number); found {
-			left[i].IssueKey = b.evaluatedDepartureIssue(s.Repo, m, left[i].Head)
+			left[i].IssueKey = b.evaluatedDepartureIssue(s, m, left[i].Head)
 		}
 	}
 	mode := b.endMode(s)
@@ -731,7 +740,7 @@ func (b *Bot) retireBuild(s Staging, ended bool, err error) {
 func (b *Bot) departureIssueChanges(s Staging) map[int]string {
 	var changes map[int]string
 	for _, m := range s.Members {
-		if issue := b.evaluatedDepartureIssue(s.Repo, m, m.Head); issue != m.Rank.IssueKey {
+		if issue := b.evaluatedDepartureIssue(s, m, m.Head); issue != m.Rank.IssueKey {
 			if changes == nil {
 				changes = make(map[int]string)
 			}

@@ -434,6 +434,7 @@ type StagingPush struct {
 	TimedOut     []string
 	Cancelled    []string
 	CancelReason string
+	CauseVerdict string
 	// CancelNamed is merge_bot_staging_pushes.cancel_named_pull_requests as stored: nil where it is
 	// null (an earlier build stored the lost work), empty where the bot stored no names.
 	CancelNamed []int

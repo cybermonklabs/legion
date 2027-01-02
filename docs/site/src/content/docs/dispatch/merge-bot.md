@@ -704,8 +704,21 @@ start another merge. The staging report keeps the original records for historica
 
 A concluded non-incomplete run that passed, or a red run whose cause lets the group land, needs
 the members' readiness before its verdict. A red run's other verdicts (a member leaves, the group
-runs again or splits, or the cause is unknown) need no readiness and go first.
-[notReadyAtConclusion](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_readiness.go)
+runs again or splits, or the cause is unknown) need no readiness and go first. The bot works out
+and records a red run's cause before it checks readiness; the first cause recorded for a run
+stays. While a red run whose recorded cause lets the group land waits for readiness, a later step
+takes that cause and does not work it out again from the run's failed targets, where neither the
+staging's stored timeout nor the run's current jobs show a job that exceeded its execution time
+limit. The checks that come before the cause still run at each step: a job that failed in a setup
+step makes the bot read the run's failures, and a run that needs a restart is cancelled. Where a
+job exceeded its time limit, the bot works out the cause again and the timeout makes it unknown,
+while the cause first recorded for the run stays in the store. Where the bot cannot record a cause
+that lets the group land, it logs the failed write, and readiness still decides the run: a wait
+for an answer (a conflict answer or a peer's read) still holds it, and a member that is not ready
+still ends it `not_ready`. Otherwise, also where the read of the window's input or journal fails
+and so names no member, the step fails with the write's error, the next step tries again, and the
+30-minute stall counts, as for other failed writes.
+[readinessAtConclusion](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_readiness.go)
 judges readiness with the bot's latest judged window evaluation. It uses that evaluation when the
 window began to read its facts at or after the run's completion, both in database time, and the
 window's decision journal (`merge_window_decisions`) still records of each member the head, the
@@ -719,6 +732,16 @@ recorded input has moved past it, the verdict waits too; the stall bounds still 
 Outside-cancel recovery runs before this read and can restart the same staging without waiting
 for a judgement. A failed read of that input, or of the journal, is not ready. Once the evaluation
 can judge, a failed read of a member's issue facts, or a fact that is read and fails, is not ready.
+
+The evaluation judges readiness on the facts Dispatch held when the window read its input: the
+GitHub events it had received, and its reads of GitHub within the window's read bound. An
+evaluation read after the run's completion can still hold a GitHub fact older than the completion.
+For example, a review withdrawn shortly before the run's end, whose event reaches Dispatch after
+the window's read, still counts as an approval. So a staging record can show `passed` for a member
+whose readiness had failed at the run's end. No merge rests on that verdict. The bot lands no
+staging that stage mode started, so in stage mode the verdict merges nothing. In land mode the
+landing reads each member's readiness again before each merge (step 2 of
+[Landing a passed group](#landing-a-passed-group)).
 
 A moved head keeps the staging's existing run-verdict rule: the landing rereads each head before
 its merge. In stage mode, where GitHub's queue may still take and land members, a member queued at
@@ -740,8 +763,14 @@ A member the window holds, or that its tree made a draft again, leaves the same 
 read as a draft whose state is not read now leaves the same way too, with the fact
 `fact_not_read: state`, not `draft`.
 
-For any departure, including an unknown or stalled ending, the bot uses the evaluated issue
-claim only if it is known at the staged head. Otherwise it keeps the claim recorded at staging.
+A member read not ready at a run's conclusion takes the issue claim of the evaluation that judged
+readiness. A member that the window's latest group holds, makes a draft again or finds on a fork
+leaves at once and takes that group's claim. Each takes the claim only where it is known at the
+staged head. At any other departure, including those at a red run's verdict, at an unknown or
+stalled ending and at a landing, the bot uses the evaluated issue claim only if it is known at the
+staged head and the evaluation read its input at or after the staging started. Otherwise the bot
+keeps the claim recorded at staging. One exception: where a landing finds a member's check not
+proved, a layer above that member leaves with it and keeps the claim recorded at staging.
 If that rule selects no issue, the bot records the notice without posting a comment.
 
 ## Cancelled-group and setup recovery

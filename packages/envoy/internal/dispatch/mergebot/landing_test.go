@@ -534,9 +534,11 @@ func passedLanding(t *testing.T, r *stagingRig, stacks ...[]int) (*stagingRig, *
 	finish(r.first(t), nil)
 	r.step(t)
 	r.b.WindowLease = lease
-	if got := r.first(t).Verdict; got != mergebot.StagingPassed {
-		t.Fatalf("staging verdict = %s", got)
+	staging := r.first(t)
+	if staging.Verdict != mergebot.StagingPassed {
+		t.Fatalf("staging verdict = %s", staging.Verdict)
 	}
+	r.readiness.Evaluation.InputReadAt = staging.StartedAt
 	if len(g.calls) != 0 {
 		t.Fatalf("the bot wrote to GitHub without the window lease: %v", g.calls)
 	}

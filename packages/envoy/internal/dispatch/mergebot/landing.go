@@ -416,7 +416,7 @@ func (l *landing) failFrom(ctx context.Context, reason string, cause error, left
 func (l *landing) failFor(ctx context.Context, member Member, head, reason string, cause error, named []int) error {
 	_, run := stagingPushPosition(l.s.Pushes)
 	left := stagingLeft(l.s, member, LeftNotReady, run, reason, named)
-	left.IssueKey = l.b.evaluatedDepartureIssue(l.s.Repo, member, head)
+	left.IssueKey = l.b.evaluatedDepartureIssue(l.s, member, head)
 	return l.failFrom(ctx, reason, cause, left)
 }
 
