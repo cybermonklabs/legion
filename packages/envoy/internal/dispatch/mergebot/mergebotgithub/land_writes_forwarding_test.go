@@ -12,6 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -45,13 +47,14 @@ func TestLandWritesPreserveUnknownForwardingForAStop(t *testing.T) {
 		{"grant expired while carrying the request", "unknown", http.StatusProxyAuthRequired, true},
 		{"grant scope revoked while carrying the request", "unknown", http.StatusForbidden, true},
 		{"the connection ended without an answer", "", 0, true},
+		{"proxy answered 407 with no forwarding header", "", http.StatusProxyAuthRequired, true},
 		{"proxy refused before forwarding", "false", http.StatusProxyAuthRequired, false},
 	} {
 		for _, operation := range operations {
 			t.Run(operation.name+"/"+outcome.name, func(t *testing.T) {
 				t.Parallel()
 				pool := storetest.Open(t).Pool
-				stops := mergebotstore.New(pool)
+				stops := mergebotstore.New(pool).WithProcess(processestest.RegisterProcess(t, pool, processes.MergeBotStopProtocol))
 				client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
 					if outcome.status == 0 {
 						conn, _, err := http.NewResponseController(w).Hijack()
@@ -63,7 +66,9 @@ func TestLandWritesPreserveUnknownForwardingForAStop(t *testing.T) {
 						_ = conn.Close()
 						return
 					}
-					w.Header().Set("Cipher-Proxy-Forwarded", outcome.forwarding)
+					if outcome.forwarding != "" {
+						w.Header().Set("Cipher-Proxy-Forwarded", outcome.forwarding)
+					}
 					w.WriteHeader(outcome.status)
 					_, _ = fmt.Fprint(w, `{"message":"the broker grant ended"}`)
 				})

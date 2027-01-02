@@ -26,6 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -104,8 +106,9 @@ func requireStopSettings(t *testing.T, response *httptest.ResponseRecorder, what
 	return settings
 }
 
-func holdASend(t *testing.T, bot *mergebotstore.Store) (release func()) {
+func holdASend(t *testing.T, bot *mergebotstore.Store, pool *store.Pool) (release func()) {
 	t.Helper()
+	bot = bot.WithProcess(processestest.RegisterProcess(t, pool, processes.MergeBotStopProtocol))
 	entered, held, returned := make(chan struct{}), make(chan struct{}), make(chan error, 1)
 	var once sync.Once
 	let := func() { once.Do(func() { close(held) }) }
@@ -207,7 +210,7 @@ func TestAStopAnswersTheStopThatItWaitedFor(t *testing.T) {
 	t.Parallel()
 	handler, database := newStopServer(t)
 	bot := mergebotstore.New(database.Pool)
-	release := holdASend(t, bot)
+	release := holdASend(t, bot, database.Pool)
 	first := apitest.ServeRequest(t, handler, http.MethodPatch, settingsPath, stopBody(stopRepo, true, "first stop"), "alice")
 	stopStands(t, bot, "first stop")
 	requireStopSettings(t, apitest.DispatchRequest(t, handler, http.MethodPatch, settingsPath, stopBody(stopRepo, false, "resumed"), "alice"), "the resume", stopRepo)
@@ -240,7 +243,7 @@ func TestAStopWhoseRequestEndsWhileItWaitsSaysThatItStands(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			handler, database := newStopServer(t)
 			bot := mergebotstore.New(database.Pool)
-			release := holdASend(t, bot)
+			release := holdASend(t, bot, database.Pool)
 			ctx, end := context.WithCancel(t.Context())
 			defer end()
 			request := apitest.NewDispatchRequest(t, http.MethodPatch, settingsPath, stopBody(stopRepo, true, "main is red"), "alice").WithContext(ctx)
@@ -279,7 +282,7 @@ func TestStopSettingsReplaysTheUnconfirmedAnswer(t *testing.T) {
 	api.ServerDepsForTest(served).MergeBotStops = bot.WithOperatorStopSendsForTest(mergebotstore.OperatorStopSendsForTest{
 		Waits: func(_ []string, sends int) { waits <- sends },
 	})
-	release := holdASend(t, bot)
+	release := holdASend(t, bot, database.Pool)
 	body := stopBody(stopRepo, true, "stop before a replay")
 	key := uuid.NewString()
 	request := func(key string) *http.Request {
