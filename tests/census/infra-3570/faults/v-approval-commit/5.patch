@@ -1,0 +1,19 @@
+Fault: a merge of main whose tree differs from git's merge of its parents outside the conflicted paths is taken as a change of the task's work, so the planned passes end
+Expect: after a merge of main with an edit of b\.go at .* the original receipts .*join:.* no longer stand; want every planned pass kept
+diff --git a/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go b/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go
+index 6ecfa5067498..5c860623ad0c 100644
+--- a/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go
++++ b/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go
+@@ -81,4 +81,12 @@ func (r *repository) forwardMergeOnly(ctx context.Context, via remote, base stri
+ 		if conflict {
+ 			merges = append(merges, commit[0])
++			if merged, err := g.run(ctx, nil, "merge-tree", "--write-tree", "--name-only", "--no-messages", "--", commit[2], commit[3]); err == nil || ExitedOne(err) {
++				changed, _ := g.run(ctx, nil, "diff-tree", "-r", "--name-only", strings.SplitN(string(merged), "\n", 2)[0], commit[1])
++				for _, path := range strings.Fields(string(changed)) {
++					if !strings.Contains("\n"+string(merged)+"\n", "\n"+path+"\n") {
++						baseOnly = false
++					}
++				}
++			}
+ 			if baseOnly {
+ 				adds, err := g.addsBaseAncestry(ctx, added, commit[2], commit[3])
