@@ -540,7 +540,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - Nothing opens the journal's file beside SQLite once the file exists.
   On Linux, a close drops every lock that the process holds on the file, so another program could write inside an open transaction, whose commit then fails.
 
-- The session advertises the delivery modes `sessionCapabilities` computes from what it can take now, never a constant, so Dispatch refuses a message nothing can show rather than report it delivered.
+- The session advertises the delivery modes `sessionCapabilities` computes from what it can take now, never a constant, so Dispatch records a post nothing can show as a failed delivery rather than report it delivered.
 
 - Every message into a terminal session goes through the mod's `session.message`.
   A resumed session gets its mail before its mod connects, so a delivery waits for the mod rather than failing, since a third failure gives the message up.
