@@ -1,0 +1,42 @@
+//go:build testhooks
+
+package main
+
+import (
+	"strings"
+	"testing"
+)
+
+// comments on objects that pg_dump can leave out or write under another object: each must be carried, or stop the cut
+func TestZZCommentGaps(t *testing.T) {
+	parts := "create table p (id integer primary key, v integer constraint p_v check (v > 0)) partition by range (id);\ncreate table p1 partition of p for values from (0) to (9);\n"
+	zzTable(t, []zzCase{
+		{"gap: an inherited check on a partition", crafted{zzForm: parts + "comment on constraint p_v on p1 is 'c';\n"}, zzComments, "proven", nil},
+		{"gap: an inherited check on a child table", crafted{zzForm: "create table mother (id integer primary key, v integer constraint m_v check (v > 0));\ncreate table child () inherits (mother);\ncomment on constraint m_v on child is 'c';\n"}, zzComments, "proven", nil},
+		{"gap: an inherited column of a child table", crafted{zzForm: "create table mother (id integer primary key, v integer);\ncreate table child () inherits (mother);\ncomment on column child.v is 'c';\n"}, zzComments, "proven", nil},
+		{"gap: a column of a partition", crafted{zzForm: parts + "comment on column p1.v is 'c';\n"}, zzComments, "proven", nil},
+		{"gap: a not-null constraint", crafted{zzForm: "create table late (id integer primary key, v integer constraint late_v not null);\ncomment on constraint late_v on late is 'c';\n"}, zzComments, "proven", nil},
+		{"gap: a not-null constraint with the name that PostgreSQL gives", crafted{zzForm: "create table late (id integer primary key, v integer not null);\ncomment on constraint late_v_not_null on late is 'c';\n"}, zzComments, "proven", nil},
+		{"gap: an inherited not-null constraint on a partition", crafted{zzForm: "create table p (id integer primary key, v integer constraint p_nn not null) partition by range (id);\ncreate table p1 partition of p for values from (0) to (9);\ncomment on constraint p_nn on p1 is 'c';\n"}, zzComments, "proven", nil},
+		{"gap: an inherited foreign key on a partition", crafted{zzForm: "create table p (id integer primary key, b integer constraint p_b references next_b (id)) partition by range (id);\ncreate table p1 partition of p for values from (0) to (9);\ncomment on constraint p_b on p1 is 'c';\n"}, zzComments, "proven", nil},
+		{"gap: an inherited trigger on a partition", crafted{zzForm: parts + "create function tf() returns trigger language plpgsql as $$ begin return new; end $$;\ncreate trigger tr after insert on p for each row execute function tf();\ncomment on trigger tr on p1 is 'c';\n"}, zzComments, "proven", nil},
+		{"gap: the row type of a table", crafted{zzForm: "create table late (id integer primary key);\ndo $$ begin comment on type late is 'c'; end $$;\n"}, zzComments, "proven", nil},
+		{"gap: a column of a composite type", crafted{zzForm: "do $$ begin create type pair as (a integer, b integer); comment on column pair.a is 'c'; end $$;\n"}, zzComments, "proven", nil},
+		{"gap: the multirange of a range type", crafted{zzForm: "do $$ begin create type span as range (subtype = integer); comment on type span_multirange is 'c'; end $$;\n"}, zzComments, "proven", nil},
+		{"gap: the sequence of an identity", crafted{zzForm: "create table late (id integer generated always as identity primary key);\ncomment on sequence late_id_seq is 'c';\n"}, zzComments, "proven", nil},
+		{"gap: the rule of a view", crafted{zzForm: "create view v as select id from next_b;\ndo $$ begin comment on rule \"_RETURN\" on v is 'c'; end $$;\n"}, zzComments, "proven", nil},
+		{"gap: statistics", crafted{zzForm: "create table late (id integer primary key, a integer, b integer);\ndo $$ begin create statistics late_s on a, b from late; comment on statistics late_s is 'c'; end $$;\n"}, zzComments, "proven", nil},
+		{"gap: a check of a domain, not null", crafted{zzForm: "do $$ begin create domain d as integer constraint d_nn not null; comment on constraint d_nn on domain d is 'c'; end $$;\n"}, zzComments, "proven", nil},
+	})
+}
+
+// the server stops a statement after 20 s, and the cut waits for a minute: run it with the wait
+func TestZZTimeout(t *testing.T) {
+	c := newCutCheckout(t, crafted{zzForm: zzLate + "insert into late values (1, now());\n"})
+	mark := "?"
+	if strings.Contains(c.server, "?") {
+		mark = "&"
+	}
+	c.server += mark + "options=-c%20statement_timeout%3D20s"
+	zzRun(t, c, c.set, zzCase{name: "a server with a statement_timeout of 20 s", want: "proven"})
+}
