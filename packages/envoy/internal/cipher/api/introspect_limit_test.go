@@ -25,7 +25,7 @@ type bucketIsolationRow struct {
 }
 
 func bucketIsolationRows() []bucketIsolationRow {
-	return []bucketIsolationRow{
+	rows := []bucketIsolationRow{
 		{method: "POST", pattern: "/v1/oauth/introspect", body: "token=unknown", contentType: "application/x-www-form-urlencoded", introspection: true},
 		{method: "POST", pattern: "/v1/oauth/introspect/batch", body: `{"tokens":["unknown"]}`, introspection: true},
 		{method: "POST", pattern: "/v1/oauth/revoke", body: "token=unknown", contentType: "application/x-www-form-urlencoded"},
@@ -60,8 +60,6 @@ func bucketIsolationRows() []bucketIsolationRow {
 		{method: "POST", pattern: "/v1/nats/ends", body: `{}`},
 		{method: "GET", pattern: "/v1/nats/sessions/{session}/path"},
 		{method: "PUT", pattern: "/v1/nats/sessions/{session}/path", body: `{}`},
-		{method: "POST", pattern: "/v1/nats/sessions/{session}/end", body: `{}`},
-		{method: "PUT", pattern: "/v1/nats/old-path", body: `{}`},
 		{method: "GET", pattern: "/v1/nats/sessions"},
 		{method: "GET", pattern: "/approve/{record}", page: true},
 		{method: "POST", pattern: "/approve", page: true},
@@ -69,6 +67,13 @@ func bucketIsolationRows() []bucketIsolationRow {
 		{method: "POST", pattern: "/signin/logout", page: true},
 		{method: "GET", pattern: "/signin/status"},
 	}
+	path := slices.IndexFunc(rows, func(row bucketIsolationRow) bool {
+		return row.method == http.MethodPut && row.pattern == "/v1/nats/sessions/{session}/path"
+	})
+	end, resume := rows[path], rows[path]
+	end.method, end.pattern = http.MethodPost, "/v1/nats/sessions/{session}/end"
+	resume.pattern = "/v1/nats/old-path"
+	return append(rows, end, resume)
 }
 
 func (row bucketIsolationRow) call(t *testing.T, ts *testServer, client *http.Client, address string) answered {
