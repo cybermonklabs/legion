@@ -118,7 +118,7 @@ func TestAPlanThatCancelsARunningTaskEndsItsTurnAndLeavesTheOtherTaskWorking(t *
 		defer mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		switch req.Method + " " + req.URL.Path {
-		case "GET " + path + "/workflow":
+		case "GET " + internalPath(path) + "/workflow":
 			_ = json.NewEncoder(w).Encode(snapshot)
 		case "PUT " + path + "/runs/" + droppedAttempt + "/launches/1/execution":
 			var execution report.LaunchExecution

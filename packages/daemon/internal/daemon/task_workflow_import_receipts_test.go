@@ -70,7 +70,7 @@ func TestTaskImportAcknowledgesOnlyTheCurrentDecidedReceipt(t *testing.T) {
 			var applications atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				switch req.Method + " " + req.URL.Path {
-				case "GET /api/v2/issues/" + issue + "/workflow":
+				case "GET /api/internal/issues/" + issue + "/workflow":
 					snapshotProject := project
 					if row.otherProject {
 						snapshotProject = "OSSV"
@@ -136,9 +136,9 @@ func TestAReportOutsideTheImportSnapshotFollowsTheNativeTaskDecision(t *testing.
 	var decided atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch req.Method + " " + req.URL.Path {
-		case "GET /api/v2/issues/" + issue + "/runs/" + launch.Run + "/reports/" + receiptID:
+		case "GET /api/internal/issues/" + issue + "/runs/" + launch.Run + "/reports/" + receiptID:
 			_ = json.NewEncoder(w).Encode(receipt)
-		case "GET /api/v2/issues/" + issue + "/workflow":
+		case "GET /api/internal/issues/" + issue + "/workflow":
 			snapshot := dispatch.WorkflowSnapshot{Issue: issue, Project: project, Revision: 1, Open: true}
 			snapshot.Attempts = []dispatch.WorkflowAttempt{{ID: launch.Run, Current: true, Report: &receipt,
 				Launches: []dispatch.WorkflowLaunch{{Session: launch.Session, Number: launch.Launch}}}}
