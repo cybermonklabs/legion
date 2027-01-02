@@ -13,6 +13,7 @@ import {
   nodeAddress,
 } from "./conversation-wire";
 import { readNode } from "./read-node";
+import { rowIdOf } from "./row-id";
 
 export type RowKind = "question" | "answer" | "post" | "constraint" | "requirement" | "check";
 
@@ -58,10 +59,6 @@ export interface AssembledTree {
 }
 
 const NONE_ASKED_BACK: ReadonlySet<string> = new Set();
-
-export function rowIdOf(kind: string, id: string): string {
-  return `${kind}/${id}`;
-}
 
 export function answerRowId(askRow: string): string {
   return `${askRow}/answer`;

@@ -351,7 +351,7 @@ func checkRetiredTaskStop(t *testing.T, h *harness, architect, worker liveClaim,
 	response := request()
 	checkState()
 	message := refused(t, response, http.StatusGone, "ROUTE_REMOVED")
-	for _, guidance := range []string{"cancel a task in a task-form plan", "remove it from the next plan version", "at least one authored task", "register the new version with the removed task's ID and the reason as a cancellation", "plan with ordered steps takes no cancellations", "authorized person", "Backlog in Dispatch", "the tasks stay in the plan"} {
+	for _, guidance := range []string{"cancel a task in a task-form plan", "remove it from the next plan version", "the new version can have no tasks", "register the new version with the removed task's ID and the reason as a cancellation", "plan with ordered steps takes no cancellations", "authorized person", "Backlog in Dispatch", "the tasks stay in the plan"} {
 		if !strings.Contains(strings.ToLower(message), strings.ToLower(guidance)) {
 			t.Errorf("task stop refusal does not say %q: %s", guidance, message)
 		}

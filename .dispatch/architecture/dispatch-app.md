@@ -55,6 +55,7 @@ depends_on:
   weborigin: build
 paths:
   - packages/envoy/cmd/dispatch
+  - packages/envoy/cmd/dispatch-loss-test
   - packages/envoy/cmd/dispatch-seed
   - packages/envoy/cmd/dispatch-side-by-side
   - packages/envoy/cmd/dispatch-write-counts-test
@@ -66,7 +67,6 @@ paths:
   - packages/envoy/internal/dispatch/dashboard
   - packages/envoy/internal/dispatch/issuerecords
   - packages/envoy/internal/dispatch/apptest
-  - packages/envoy/internal/lossdispatchtest
   - packages/envoy/internal/dispatch/access/losshttp
   - packages/envoy/internal/dispatch/benchtime
   - packages/envoy/internal/dispatch/telemetry/telemetrytest
