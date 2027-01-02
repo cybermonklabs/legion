@@ -765,16 +765,18 @@ function PaletteDialog({
                 </p>
               }
             >
-              <GoingCard
-                input={cardInput}
-                inputRef={inputRef}
-                key={`${project}\0${login}\0${searchText}`}
-                login={login}
-                project={project}
-                started={pausedAt}
-                stopRef={stopAnswer}
-                words={searchText}
-              />
+              <div className="shrink-0 p-3" data-testid="going-answer-slot">
+                <GoingCard
+                  input={cardInput}
+                  inputRef={inputRef}
+                  key={`${project}\0${login}\0${searchText}`}
+                  login={login}
+                  project={project}
+                  started={pausedAt}
+                  stopRef={stopAnswer}
+                  words={searchText}
+                />
+              </div>
             </Suspense>
           ) : null}
           {rows.length === 0 ? null : (
