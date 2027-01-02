@@ -155,8 +155,9 @@ func (s *server) tableRoutes() []core.ApiRoute {
 func stampRoutes(routes []core.ApiRoute) []string {
 	computations := map[string]bool{}
 	note := func(route core.ApiRoute) {
-		if route.Columns && route.Version == core.ApiV2 && route.Kind == routing.KindComputation {
-			computations[route.Method+" "+strings.TrimPrefix(route.Pattern, core.VersionPrefix(core.ApiV2))] = true
+		if route.Columns && route.Version == core.ApiV2 {
+			name := route.Method + " " + strings.TrimPrefix(route.Pattern, core.VersionPrefix(core.ApiV2))
+			computations[name] = computations[name] || route.Kind == routing.KindComputation
 		}
 	}
 	for _, route := range routes {
@@ -188,10 +189,20 @@ func stampRoutes(routes []core.ApiRoute) []string {
 	if faults := asks.ApprovePolicyFaults(judged); len(faults) > 0 {
 		return []string{"api: the route table's grants to an approve-only token are invalid: " + strings.Join(faults, "; ")}
 	}
-	if faults := apiaccess.DelegationPolicyFaults(judged); len(faults) > 0 {
+	if faults := apiaccess.DelegationPolicyFaults(withKnownSuccessors(judged, computations)); len(faults) > 0 {
 		return []string{"api: the route table's grants to a delegation-only token are invalid: " + strings.Join(faults, "; ")}
 	}
 	return nil
+}
+
+// withKnownSuccessors is routes without each /api/v1 computation read whose /api/v2 successor is not in
+// known. Package api states its own rows alone for its part of the document, and the successor can be
+// a module's operation. StampRoutes judges that grant over every route that the server serves.
+func withKnownSuccessors(routes []core.ApiRoute, known map[string]bool) []core.ApiRoute {
+	return slices.DeleteFunc(routes, func(route core.ApiRoute) bool {
+		_, held := known[route.Successor.Method+" "+route.Successor.Pattern]
+		return route.DelegationRead && !route.Columns && !held
+	})
 }
 
 func (s *server) registeredRows() []core.RegisteredRow {
