@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -99,14 +100,13 @@ func TestAClaimThatNoServiceTakesHearsNoResponders(t *testing.T) {
 	require.NoError(t, err)
 	replies, err := native.RoleServiceReplyPrefix(native.RoleCallerSession, claimer, contextID)
 	require.NoError(t, err)
-	reply := replies + ".claim1"
-	answers, err := conn.SubscribeSync(reply)
+	reply, answers := replies+".claim1", make(chan *nats.Msg, 1)
+	_, err = conn.ChanSubscribe(reply, answers)
 	require.NoError(t, err)
 	body, err := native.EncodeRoleClaimRequest(native.RoleClaimRequest{Role: "reviewer", Project: "ACME", ClientInstanceID: "p1", Mode: soft})
 	require.NoError(t, err)
 	require.NoError(t, conn.PublishRequest(subject, reply, body))
-	answer, err := answers.NextMsg(5 * time.Second)
-	require.NoError(t, err)
+	answer := testwait.Receive(t, "the answer", answers)
 	require.Equal(t, "503", answer.Header.Get("Status"))
 	require.Empty(t, answer.Data)
 }
