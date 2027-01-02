@@ -132,7 +132,6 @@ func TestEveryWritePathOfAnEndIsWrittenWhenItsRequestIsAskedInTheWindow(t *testi
 		h := updateHarness(t)
 		h.reach(StateIdle)
 		h.openUpdate(testRound, testReasons)
-		ask := h.unsentAsk(testRound)
 		h.refuseWrites(judgedRefusal())
 		if err := h.handle(operatorStop); err == nil {
 			t.Fatal("the stop whose write the server refused answered no error")
@@ -148,8 +147,8 @@ func TestEveryWritePathOfAnEndIsWrittenWhenItsRequestIsAskedInTheWindow(t *testi
 
 		h.wantRow(StateQueued, "the operator's stop asked again after its end was refused")
 		if stored := h.store.load(testToken); stored.UpdateRound != testRound {
-			t.Fatalf("the store holds round %q and delivery for the stopped claim, want the round %q and its ask %s kept for the round's end",
-				stored.UpdateRound, testRound, ask.ID)
+			t.Fatalf("the store holds round %q and delivery for the stopped claim, want the round %q and its ask kept for the round's end",
+				stored.UpdateRound, testRound)
 		}
 	})
 }

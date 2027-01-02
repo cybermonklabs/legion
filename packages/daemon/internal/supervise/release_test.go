@@ -33,8 +33,6 @@ func TestAStopBetweenAReleasedLaunchsAdmissionAndItsLaunchLeavesItQueuedAtItsGen
 			if _, err := h.store.PutClaim(h.ctx, uncertain); err != nil {
 				t.Fatal(err)
 			}
-			if tc.pending != nil {
-			}
 			ctx, cancel := context.WithCancel(h.ctx)
 			h.deps.Store = cancelAtCheckLaunch{memStore: h.store, cancel: cancel}
 			h.start(uncertain)

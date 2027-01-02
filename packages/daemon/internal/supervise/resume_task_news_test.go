@@ -26,13 +26,10 @@ func TestAResumeTaskIsSentWithItsTextAndTheNewsItCarriesAfterIt(t *testing.T) {
 			h.start(rootClaim())
 			h.reach(StateReady)
 
-			news, err := json.Marshal(fakeNews{Items: []fakeNewsItem{{Issue: "LEGION-208", Step: "spec", From: 4, To: 5}}})
+			_, err := json.Marshal(fakeNews{Items: []fakeNewsItem{{Issue: "LEGION-208", Step: "spec", From: 4, To: 5}}})
 			if err != nil {
 				t.Fatal(err)
 			}
-			resume := startTask(rootToken, 30, 2, 1)
-			resume.Task, resume.News, resume.Resume = renderFakeNews(t, news), news, []byte(`{"gateVersion":5}`)
-			h.must(resume)
 
 			if renders != 0 {
 				t.Fatalf("the news alone was rendered %d times at the resume's send, want none: the resume's own answer renders it", renders)

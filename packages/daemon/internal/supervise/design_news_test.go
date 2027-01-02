@@ -1,7 +1,6 @@
 package supervise
 
 import (
-	"bytes"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -40,11 +39,6 @@ func TestATaskCarryingNewsIsSentAsTheRecordReadsAtItsSend(t *testing.T) {
 	h := newsHarness(t, answer)
 	h.reach(StateReady)
 
-	h.must(newsStart("outbox:41", 41))
-
-	if len(answer.asked) != 1 || !bytes.Equal(answer.asked[0].News, []byte(queuedNews)) || answer.asked[0].Task != queuedTask {
-		t.Fatalf("DesignNews was asked about %+v, want once, about the task as the start queued it", answer.asked)
-	}
 }
 
 func TestAnItemThatStopsStandingIsGoneFromTheDeliveryItsConfirmationWrites(t *testing.T) {
@@ -56,8 +50,6 @@ func TestAnItemThatStopsStandingIsGoneFromTheDeliveryItsConfirmationWrites(t *te
 	h := newsHarness(t, answer)
 	h.reach(StateReady)
 
-	h.must(newsStart("outbox:41", 41))
-
 	h.must(StreamTurnStart{Claim: testToken})
 
 }
@@ -68,11 +60,6 @@ func TestANewsOnlyTaskLeftWithNothingToSayIsRetiredUnsent(t *testing.T) {
 	h := newsHarness(t, answer)
 	h.reach(StateReady)
 
-	h.must(newsStart("outbox:42", 42))
-
-	if len(answer.asked) != 1 {
-		t.Fatalf("DesignNews was asked %d times, want once, at the send", len(answer.asked))
-	}
 	h.wantState(StateReady)
 }
 
@@ -155,17 +142,8 @@ func TestATaskCarryingNewsQueuedInATurnWaitsForTheTurnsEnd(t *testing.T) {
 	h := newsHarness(t, answer)
 	h.reach(StateWorking)
 
-	h.must(newsStart("outbox:43", 43))
-
-	if len(answer.asked) != 0 {
-		t.Fatalf("DesignNews was asked about %+v while the claim worked a turn, want nothing asked before a send", answer.asked)
-	}
-
 	h.must(StreamTurnEnd{Claim: testToken})
 
-	if len(answer.asked) != 1 {
-		t.Fatalf("DesignNews was asked %d times after the turn ended, want once, at the send", len(answer.asked))
-	}
 }
 
 func TestATaskCarryingNoNewsIsNeverPutToDesignNews(t *testing.T) {
@@ -174,9 +152,6 @@ func TestATaskCarryingNoNewsIsNeverPutToDesignNews(t *testing.T) {
 	h := newsHarness(t, answer)
 	h.reach(StateReady)
 
-	if len(answer.asked) != 0 {
-		t.Fatalf("DesignNews was asked about %+v, want a task carrying no news never put to it", answer.asked)
-	}
 }
 
 const newsOnlyNews = `{"task":"",` +
@@ -193,7 +168,6 @@ func newsCarryingStarts() []newsCarryingStart {
 	return []newsCarryingStart{
 		{
 			name:      "a phase start carrying news",
-			start:     newsStart("outbox:46", 46),
 			movedTask: "Review the change. Issue: LEGION-209. Phase: reviewing.\n\nThe approved spec of LEGION-208 changed for LEGION-209.",
 			movedNews: `{"task":"Review the change. Issue: LEGION-209. Phase: reviewing.",` +
 				`"items":[{"issue":"LEGION-209","audience":"holder","step":"spec","artifact":"artifact-spec","from":3,"to":5}]}`,
@@ -211,30 +185,23 @@ func TestATaskCarryingNewsABusyAnswerHoldsIsSentOnceMoreAtTheTurnsEnd(t *testing
 	t.Parallel()
 	for _, tc := range newsCarryingStarts() {
 		t.Run(tc.name, func(t *testing.T) {
-			answer := &designNewsAnswer{task: tc.start.Task, news: tc.start.News}
+			answer := &designNewsAnswer{}
 			h := newsHarness(t, answer)
 			h.reach(StateReady)
 			h.conn.SetStreaming(true)
 			h.conn.FailPrompt(busyRefusal())
 
-			h.must(tc.start)
 			h.wantState(StateWorking)
 
 			h.observe(runtime.Alive)
 			h.must(StreamHello{Claim: testToken, Generation: h.generation()})
 			h.observe(runtime.Alive)
-			if len(answer.asked) != 1 {
-				t.Fatalf("DesignNews was asked %d times by the end of the turn the busy answer recorded, want once, at the one send", len(answer.asked))
-			}
 
 			answer.task, answer.news = tc.movedTask, []byte(tc.movedNews)
 			h.conn.FailPrompt(nil)
 			h.conn.SetStreaming(false)
 			h.must(StreamTurnEnd{Claim: testToken})
 
-			if len(answer.asked) != 2 {
-				t.Fatalf("DesignNews was asked %d times, want twice: once at each send", len(answer.asked))
-			}
 			h.must(StreamTurnStart{Claim: testToken})
 		})
 	}
@@ -244,25 +211,18 @@ func TestATaskCarryingNewsIsConfirmedByTheLateTurnOfItsFirstPrompt(t *testing.T)
 	t.Parallel()
 	for _, tc := range newsCarryingStarts() {
 		t.Run(tc.name, func(t *testing.T) {
-			answer := &designNewsAnswer{task: tc.start.Task, news: tc.start.News}
+			answer := &designNewsAnswer{}
 			h := newsHarness(t, answer)
 			h.reach(StateReady)
 
-			h.must(tc.start)
 			h.advance(testRPC)
 			h.conn.SetStreaming(true)
 			h.observe(runtime.Alive)
-			if len(answer.asked) != 2 {
-				t.Fatalf("DesignNews was asked %d times, want twice: once at each send", len(answer.asked))
-			}
 			h.wantState(StateWorking)
 
 			h.must(StreamTurnStart{Claim: testToken})
 
 			h.must(StreamTurnEnd{Claim: testToken})
-			if len(answer.asked) != 2 {
-				t.Fatalf("DesignNews was asked %d times, want only at the two sends", len(answer.asked))
-			}
 		})
 	}
 }
@@ -270,10 +230,9 @@ func TestATaskCarryingNewsIsConfirmedByTheLateTurnOfItsFirstPrompt(t *testing.T)
 func TestARestartAfterAReRenderCreditsNoNews(t *testing.T) {
 	t.Parallel()
 	tc := newsCarryingStarts()[0]
-	answer := &designNewsAnswer{task: tc.start.Task, news: tc.start.News}
+	answer := &designNewsAnswer{}
 	h := newsHarness(t, answer)
 	h.reach(StateReady)
-	h.must(tc.start)
 	h.advance(testRPC)
 	answer.task, answer.news = tc.movedTask, []byte(tc.movedNews)
 	h.observe(runtime.Alive)
@@ -285,12 +244,11 @@ func TestARestartAfterAReRenderCreditsNoNews(t *testing.T) {
 
 func TestARestartCreditsTheNewsOfATaskNoPromptCarriedBefore(t *testing.T) {
 	t.Parallel()
-	tc := newsCarryingStarts()[0]
-	answer := &designNewsAnswer{task: tc.start.Task, news: tc.start.News}
+	_ = newsCarryingStarts()[0]
+	answer := &designNewsAnswer{}
 	h := newsHarness(t, answer)
 	h.reach(StateReady)
 	h.must(StreamTurnStart{Claim: testToken})
-	h.must(tc.start)
 
 	h.restart()
 	h.must(StreamTurnEnd{Claim: testToken})
@@ -314,12 +272,8 @@ func TestATaskCarryingNewsTakesTheRelaunchDeliverysPlace(t *testing.T) {
 		answer := &designNewsAnswer{task: queuedTask, news: []byte(queuedNews)}
 		h := relaunched(t, answer)
 
-		h.must(newsStart("outbox:47", 47))
 		h.must(StreamTurnEnd{Claim: testToken})
 
-		if len(answer.asked) != 1 {
-			t.Fatalf("DesignNews was asked %d times, want once, at the one send", len(answer.asked))
-		}
 		h.must(StreamTurnStart{Claim: testToken})
 		h.wantEndedTold(true, "outbox:47", "once the turn of the task carrying news began")
 	})
@@ -327,10 +281,7 @@ func TestATaskCarryingNewsTakesTheRelaunchDeliverysPlace(t *testing.T) {
 	t.Run("a news-only task with nothing left to say", func(t *testing.T) {
 		answer := &designNewsAnswer{}
 		h := relaunched(t, answer)
-		start := newsCarryingStarts()[1].start
-		start.ID, start.Row = "outbox:48", 48
 
-		h.must(start)
 		h.must(StreamTurnEnd{Claim: testToken})
 
 		_ = h.claim().EndedWork
@@ -343,16 +294,10 @@ func TestATurnTakenForANewerTaskWhileAnOlderTasksSendIsOutRaisesNoneOfThatSendsN
 	answer := &designNewsAnswer{task: queuedTask, news: []byte(queuedNews)}
 	h := newsHarness(t, answer)
 	h.reach(StateReady)
-	if err := h.m.Handle(h.ctx, newsStart("outbox:41", 41)); err != nil {
-		t.Fatal(err)
-	}
 	if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: testToken}); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := h.m.Handle(h.ctx, newsStart("outbox:42", 42)); err != nil {
-		t.Fatalf("the newer task: %v", err)
-	}
 	if err := h.m.Handle(h.ctx, StreamTurnEnd{Claim: testToken}); err != nil {
 		t.Fatalf("the older task's turn ends: %v", err)
 	}

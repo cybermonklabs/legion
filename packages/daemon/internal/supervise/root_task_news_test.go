@@ -71,11 +71,6 @@ func TestANarrowedRootTaskIsSentWithTheNewsItCarriesAndCreditsOnlyThat(t *testin
 	h.start(rootClaim())
 	h.reach(StateReady)
 
-	entry := startTask(rootToken, 30, 2, 1)
-	entry.News = heldEntryNews(t)
-	entry.Task, entry.Kept = renderFakeNews(t, entry.News), []byte(heldDecisions)
-	h.must(entry)
-
 	h.must(StreamTurnStart{Claim: rootToken})
 
 	h.advance(30 * time.Second)

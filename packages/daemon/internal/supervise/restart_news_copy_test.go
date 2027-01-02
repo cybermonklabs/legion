@@ -9,7 +9,6 @@ func TestARestartTakesTheTurnOfAnAcknowledgedNewsPromptForItsTask(t *testing.T) 
 	answer := &designNewsAnswer{task: queuedTask, news: []byte(queuedNews)}
 	h := newsHarness(t, answer)
 	h.reach(StateReady)
-	h.must(newsStart("outbox:46", 46))
 
 	h.restart()
 	h.conn.SetStreaming(true)

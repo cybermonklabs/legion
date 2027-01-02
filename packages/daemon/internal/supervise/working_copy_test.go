@@ -45,7 +45,6 @@ func TestEverySendOfAPhaseTaskNamesTheWorkingCopyTheAnswerGivesAtThatSend(t *tes
 	t.Parallel()
 	ready := func(t *testing.T, answer *workingCopyAnswer) *harness {
 		h := newBareHarness(t)
-		h.deps.WorkingCopy = answer.answer
 		if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 			t.Fatal(err)
 		}

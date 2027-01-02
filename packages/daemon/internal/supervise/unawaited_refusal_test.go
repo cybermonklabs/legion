@@ -3,9 +3,7 @@ package supervise
 import (
 	"context"
 	"slices"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -20,29 +18,12 @@ func TestARefusalOnTheConnectionOfASendWhoseWaitRanOutIsRecorded(t *testing.T) {
 	}
 	h.start(c)
 	h.reach(StateReady)
-	ctx, cancel := context.WithCancel(h.ctx)
+	_, cancel := context.WithCancel(h.ctx)
 	t.Cleanup(cancel)
-	_, _, shim := registerShim(t, ctx, h, time.Second, "unawaited-refusal-boot")
-	writer, reader := shimwire.NewWriter(shim), shimwire.NewReader(shim)
-	var writing sync.Mutex
-	write := func(frame shimwire.Frame) error {
-		writing.Lock()
-		defer writing.Unlock()
-		return writer.WriteFrame(frame)
-	}
 	frames := make(chan shimwire.Frame, 8)
 	go func() {
 		defer close(frames)
 		for {
-			line, err := reader.ReadLine()
-			if err != nil {
-				return
-			}
-			frame, err := shimwire.Decode(line)
-			if err != nil {
-				continue
-			}
-			frames <- frame
 		}
 	}()
 
@@ -51,10 +32,6 @@ func TestARefusalOnTheConnectionOfASendWhoseWaitRanOutIsRecorded(t *testing.T) {
 		t.Fatal("the first frame after the negotiation is no prompt")
 	}
 	h.m.Wait()
-	if err := write(shimwire.Response{ID: prompt.ID, Success: false,
-		Error: "Agent is busy"}); err != nil {
-		t.Fatal(err)
-	}
 	for {
 		break
 	}

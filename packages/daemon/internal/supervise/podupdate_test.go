@@ -781,7 +781,6 @@ func TestPodUpdateAnEndedRoundLeavesNoTaskPending(t *testing.T) {
 	h := updateHarness(t)
 	h.reach(StateIdle)
 	h.openUpdate(testRound, testReasons)
-	h.leftAsk(testRound)
 	h.conns.Remove(h.token)
 
 	h.must(PodUpdateEnded{Claim: h.token, Round: h.claim().UpdateRound})
@@ -796,7 +795,6 @@ func TestPodUpdateANewRoundReplacesTheEarlierRoundsUnreadAsk(t *testing.T) {
 	h := updateHarness(t)
 	h.reach(StateIdle)
 	h.openUpdate(testRound, testReasons)
-	h.leftAsk(testRound)
 	h.conns.Remove(h.token)
 
 	h.openUpdate(second, "image, resources")
@@ -903,7 +901,6 @@ func TestPodUpdateARoundDoesNotTakeTheAnswerOfTheRoundItReplaced(t *testing.T) {
 			h := updateHarness(t)
 			h.reach(StateReady)
 			h.openUpdate(first, testReasons)
-			h.leftAsk(first)
 			turn(h)
 			h.wantState(StateWorking)
 
@@ -943,7 +940,6 @@ func TestPodUpdateAnAskKeepsItsRoundWhenADeathTakesItBack(t *testing.T) {
 	h := updateHarness(t)
 	h.inPod(testRoundPod)
 	h.openUpdate(testRound, testReasons)
-	_ = h.leftAsk(testRound)
 	h.must(StreamTurnStart{Claim: h.token})
 
 	h.rt.ScriptResume(fake.SpawnResult{Locator: podProcess(testRoundPod, 1)})
@@ -962,7 +958,6 @@ func TestPodUpdateARoundThatReplacedThePodTellsItsWorkerNothing(t *testing.T) {
 	h := updateHarness(t)
 	h.reach(StateReady)
 	h.openUpdate(testRound, testReasons)
-	h.leftAsk(testRound)
 	h.must(StreamTurnStart{Claim: h.token})
 	h.signalUpdate("c0ffee")
 	h.must(StreamTurnEnd{Claim: h.token})
@@ -977,7 +972,6 @@ func TestPodUpdateAnUnansweredClaimRelaunchedIntoAnotherPodIsAskedNothingMore(t 
 	h := updateHarness(t)
 	h.inPod(testRoundPod)
 	h.openUpdate(testRound, testReasons)
-	h.leftAsk(testRound)
 
 	h.diesIntoPod(testOtherPod)
 
@@ -1010,7 +1004,6 @@ func TestPodUpdateADroppedAskLeavesNoQuestionArmedForTheNextTask(t *testing.T) {
 	h := updateHarness(t)
 	h.inPod(testRoundPod)
 	h.openUpdate(testRound, testReasons)
-	h.leftAsk(testRound)
 
 	h.rt.ScriptResume(fake.SpawnResult{Locator: podProcess(testOtherPod, 1)})
 	h.observe(runtime.Gone)
@@ -1044,7 +1037,6 @@ func TestPodUpdateRecordsTheRoundAClaimLeavesAndWhetherItHadAnswered(t *testing.
 			h := updateHarness(t)
 			h.inPod(testRoundPod)
 			h.openUpdate(testRound, testReasons)
-			h.leftAsk(testRound)
 			if tc.answers {
 				h.must(StreamTurnStart{Claim: h.token})
 				h.signalUpdate("c0ffee")
@@ -1072,7 +1064,6 @@ func TestPodUpdateRecordsNoLeftRoundWhereNoRoundWasLeft(t *testing.T) {
 		h := updateHarness(t)
 		h.inPod(testRoundPod)
 		h.openUpdate(testRound, testReasons)
-		h.leftAsk(testRound)
 
 		h.diesIntoPod(testRoundPod)
 
@@ -1097,7 +1088,6 @@ func TestPodUpdateASuspensionKeepsAClaimOutOfTheRoundItLeft(t *testing.T) {
 	h := updateHarness(t)
 	h.inPod(testRoundPod)
 	h.openUpdate(testRound, testReasons)
-	h.leftAsk(testRound)
 	h.diesIntoPod(testOtherPod)
 
 	h.must(RequestEnd{Claim: h.token})
@@ -1130,7 +1120,6 @@ func TestPodUpdateTheRoundsEndClearsTheRoundTheClaimLeft(t *testing.T) {
 	h := updateHarness(t)
 	h.inPod(testRoundPod)
 	h.openUpdate(testRound, testReasons)
-	h.leftAsk(testRound)
 	h.diesIntoPod(testOtherPod)
 	if c := h.claim(); c.UpdateLeftRound != testRound {
 		t.Fatalf("the claim in the new pod left %q, want the round %q", c.UpdateLeftRound, testRound)
@@ -1156,7 +1145,6 @@ func TestPodUpdateTheRoundsEndLeavesNoQuestionArmedForTheNextTask(t *testing.T) 
 	h := updateHarness(t)
 	h.inPod(testRoundPod)
 	h.openUpdate(testRound, testReasons)
-	h.leftAsk(testRound)
 
 	h.restart()
 
@@ -1175,7 +1163,6 @@ func TestPodUpdateARestartAfterAFailedDropLeavesNoQuestionArmedForTheNextTask(t 
 	h := updateHarness(t)
 	h.inPod(testRoundPod)
 	h.openUpdate(testRound, testReasons)
-	h.leftAsk(testRound)
 
 	h.store.fail("RetireDelivery", errBoom)
 	if err := h.handle(PodUpdateEnded{Claim: h.token, Round: testRound}); !errors.Is(err, errBoom) {
@@ -1198,7 +1185,6 @@ func TestPodUpdateARoundThatReplacesAnotherLeavesNoQuestionArmedForTheNextTask(t
 	h := updateHarness(t)
 	h.inPod(testRoundPod)
 	h.openUpdate(testRound, testReasons)
-	h.leftAsk(testRound)
 
 	h.restart()
 
@@ -1231,7 +1217,6 @@ func TestPodUpdateAnOpenRoundHoldsATaskOnlyFromAWorkerThatAnsweredIt(t *testing.
 			h := updateHarness(t)
 			h.reach(StateReady)
 			h.openUpdate(testRound, testReasons)
-			h.leftAsk(testRound)
 			h.must(StreamTurnStart{Claim: h.token})
 			if tc.answers {
 				h.signalUpdate("c0ffee")

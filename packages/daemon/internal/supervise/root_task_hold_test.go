@@ -26,7 +26,6 @@ func TestAStreamingAgentDoesNotConfirmARootArchitectsHeldTask(t *testing.T) {
 	restored := restoredRootTask()
 	h := newBareHarness(t)
 	h.token = rootToken
-	hears := false
 	if _, err := h.store.PutClaim(h.ctx, restored); err != nil {
 		t.Fatal(err)
 	}

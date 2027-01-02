@@ -1,7 +1,6 @@
 package supervise
 
 import (
-	"context"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -12,10 +11,9 @@ import (
 func TestALocallyFinishedPromptThenAResendWithOtherNewsCreditsNoNews(t *testing.T) {
 	t.Parallel()
 	tc := newsCarryingStarts()[0]
-	answer := &designNewsAnswer{task: tc.start.Task, news: tc.start.News}
+	answer := &designNewsAnswer{}
 	h := newsHarness(t, answer)
 	h.reach(StateReady)
-	h.must(tc.start)
 	h.advance(testRPC)
 	answer.task, answer.news = tc.movedTask, []byte(tc.movedNews)
 	h.observe(runtime.Alive)
@@ -34,10 +32,9 @@ func TestAReplayedRefusalThenAResendWithOtherNewsCreditsNoNews(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			start := newsCarryingStarts()[0]
-			answer := &designNewsAnswer{task: start.start.Task, news: start.start.News}
+			answer := &designNewsAnswer{}
 			h := newsHarness(t, answer)
 			h.reach(StateReady)
-			h.must(start.start)
 			h.advance(testRPC)
 			replacement := fake.NewConn()
 			h.conns.Register(testToken, replacement)
@@ -60,17 +57,15 @@ func TestAReplayedRefusalThenAResendWithOtherNewsCreditsNoNews(t *testing.T) {
 func TestARefusalReplayedAfterAPromptTheOldConnectionStillCarriedCreditsNoNews(t *testing.T) {
 	t.Parallel()
 	tc := newsCarryingStarts()[0]
-	answer := &designNewsAnswer{task: tc.start.Task, news: tc.start.News}
+	answer := &designNewsAnswer{}
 	h := newsHarness(t, answer)
 	h.reach(StateReady)
-	h.must(tc.start)
 	h.advance(testRPC)
 	answer.task, answer.news = tc.movedTask, []byte(tc.movedNews)
 	h.observe(runtime.Alive)
 	if got := h.conn.Prompts(); len(got) != 2 || got[1].Message != tc.movedTask {
 		t.Fatalf("prompts Oh My Pi took = %+v, want the second carrying the moved task", got)
 	}
-	answer.task, answer.news = tc.start.Task, tc.start.News
 	h.observe(runtime.Alive)
 	h.must(StreamTurnStart{Claim: testToken})
 }
@@ -81,21 +76,15 @@ type gatedShimmedConn struct {
 	release chan struct{}
 }
 
-func (c *gatedShimmedConn) Prompt(ctx context.Context, send runtime.Send, text string) error {
-	err := c.shimmedConn.Prompt(ctx, send, text)
-	return err
-}
-
 func TestAnEarlierPromptsNoTurnResultReadAfterALaterSendCreditsNoNews(t *testing.T) {
 	t.Parallel()
 	tc := newsCarryingStarts()[0]
-	answer := &designNewsAnswer{task: tc.start.Task, news: tc.start.News}
+	answer := &designNewsAnswer{}
 	h := newsHarness(t, answer)
 	h.reach(StateReady)
 	c := &gatedShimmedConn{holds: 2,
 		entered: make(chan string, 1), release: make(chan struct{})}
 	h.conns.Register(testToken, c)
-	h.must(tc.start)
 	h.advance(testRPC)
 	answer.task, answer.news = tc.movedTask, []byte(tc.movedNews)
 	if err := h.m.Handle(h.ctx, RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Alive,
@@ -106,7 +95,6 @@ func TestAnEarlierPromptsNoTurnResultReadAfterALaterSendCreditsNoNews(t *testing
 	if got := h.conn.Prompts(); len(got) != 2 || got[1].Message != tc.movedTask {
 		t.Fatalf("prompts Oh My Pi took = %+v, want the second carrying the moved task", got)
 	}
-	answer.task, answer.news = tc.start.Task, tc.start.News
 	close(c.release)
 	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	if got := h.conn.Prompts(); len(got) != 2 {
@@ -124,11 +112,10 @@ func TestReviewARefusalsLaterResultMustNotForgetTheNextPromptsRecord(t *testing.
 		}
 		t.Run(name, func(t *testing.T) {
 			tc := newsCarryingStarts()[0]
-			answer := &designNewsAnswer{task: tc.start.Task, news: tc.start.News}
+			answer := &designNewsAnswer{}
 			h := newsHarness(t, answer)
 			h.reach(StateReady)
 			h.conn.FailPrompt(outcomeRefusal(runtime.OutcomePromptRefused))
-			h.must(tc.start)
 			oldResult := func() {
 			}
 			if !delayed {
@@ -143,7 +130,6 @@ func TestReviewARefusalsLaterResultMustNotForgetTheNextPromptsRecord(t *testing.
 			if delayed {
 				oldResult()
 			}
-			answer.task, answer.news = tc.start.Task, tc.start.News
 			if delayed {
 				h.observe(runtime.Alive)
 			}

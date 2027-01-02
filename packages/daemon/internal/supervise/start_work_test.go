@@ -574,8 +574,6 @@ func TestABootRelaunchWhoseReadFailedIsTriedAgainAtTheProbeInterval(t *testing.T
 			if _, err := h.store.PutClaim(h.ctx, released); err != nil {
 				t.Fatal(err)
 			}
-			if tc.task != nil {
-			}
 			h.start(released)
 			if ok, err := h.m.ReleaseUnfinishedLaunch(h.ctx); err != nil || !ok {
 				t.Fatalf("the boot's release of the uncertain launch = %t, %v; want it released", ok, err)

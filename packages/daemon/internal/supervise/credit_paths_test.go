@@ -11,10 +11,9 @@ import (
 func TestTheWriteBeforeASecondRenderingStoresTheShimRecordUnknown(t *testing.T) {
 	t.Parallel()
 	tc := newsCarryingStarts()[0]
-	answer := &designNewsAnswer{task: tc.start.Task, news: tc.start.News}
+	answer := &designNewsAnswer{}
 	h := newsHarness(t, answer)
 	h.reach(StateReady)
-	h.must(tc.start)
 	h.advance(testRPC)
 	answer.task, answer.news = tc.movedTask, []byte(tc.movedNews)
 
@@ -43,10 +42,9 @@ func TestEachPathThatCreditsATurnAsksTheOneRule(t *testing.T) {
 	acknowledgedTwice := func(t *testing.T, moved bool) twoPrompts {
 		t.Helper()
 		tc := newsCarryingStarts()[0]
-		answer := &designNewsAnswer{task: tc.start.Task, news: tc.start.News}
+		answer := &designNewsAnswer{}
 		h := newsHarness(t, answer)
 		h.reach(StateReady)
-		h.must(tc.start)
 		h.advance(testRPC)
 		if moved {
 			answer.task, answer.news = tc.movedTask, []byte(tc.movedNews)
@@ -91,11 +89,10 @@ func TestEachPathThatCreditsATurnAsksTheOneRule(t *testing.T) {
 			name: "a turn that starts while the second send is in flight",
 			drive: func(t *testing.T, moved bool) *harness {
 				tc := newsCarryingStarts()[0]
-				answer := &designNewsAnswer{task: tc.start.Task, news: tc.start.News}
+				answer := &designNewsAnswer{}
 				h := newsHarness(t, answer)
 				h.reach(StateReady)
 				h.conn.FailPrompt(outcomeRefusal(runtime.OutcomePromptRefused))
-				h.must(tc.start)
 				h.conn.FailPrompt(nil)
 				if moved {
 					answer.task, answer.news = tc.movedTask, []byte(tc.movedNews)
@@ -119,7 +116,6 @@ func TestEachPathThatCreditsATurnAsksTheOneRule(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				_ = path.drive(t, moved)
-				_ = newsCarryingStarts()[0].start.News
 				switch {
 				}
 			})

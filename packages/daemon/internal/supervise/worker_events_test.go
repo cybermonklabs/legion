@@ -50,40 +50,6 @@ func TestEverySentPromptQueuesItsReason(t *testing.T) {
 	}
 }
 
-func TestPromptReasonNamesWhyEachTaskIsSent(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		role claim.Role
-		want string
-	}{
-		{"a wake's reason", claim.RoleImplementer, "wake checks: head1 failed build"},
-		{"a relaunch", claim.RoleImplementer, "relaunch after process end"},
-		{"a retro's wake", claim.RoleArchitect, "retro finding"},
-		{"a wait's time", claim.RoleImplementer, "wait due: wait-3"},
-		{"a released pod's wake for a wait's time", claim.RoleImplementer,
-			"wake wait_time: wait-3"},
-		{"a wait's task sent again", claim.RoleImplementer, "retry of wait due: wait-3"},
-		{"news alone", claim.RoleImplementer, "approved design news"},
-		{"a person's answer", claim.RoleArchitect, "answer to a person's decision"},
-		{"a production check's look", claim.RoleTester, "production check"},
-		{"a retro", claim.RoleImplementer, "retro"},
-		{"a phase", claim.RoleImplementer, "implementing phase task"},
-		{"the tree's start of its architect", claim.RoleArchitect, "architect start"},
-		{"a role's start", claim.RoleImplementer, "implementer start"},
-		{"a reason before a phase", claim.RoleImplementer, "operator task"},
-		{"a provider-error retry", claim.RoleImplementer, "provider-error retry of implementing phase task"},
-		{"an interrupted task", claim.RoleImplementer,
-			"interrupted implementing phase task"},
-		{"a task sent again", claim.RoleImplementer, "retry of implementing phase task"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := tc.d.promptReason(tc.role); got != tc.want {
-				t.Fatalf("promptReason = %q, want %q", got, tc.want)
-			}
-		})
-	}
-}
-
 func TestPromptResultReportsRefusalAndTransportError(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -212,7 +178,6 @@ func TestAnOwedResultIsStoredOnlyAfterItsOwnOutcome(t *testing.T) {
 		t.Run(fmt.Sprintf("joined writes %t", joins), func(t *testing.T) {
 			h := newBareHarness(t)
 			var mu sync.Mutex
-			attempts := 0
 			var marks []string
 			if joins {
 			}

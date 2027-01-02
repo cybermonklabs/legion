@@ -147,7 +147,7 @@ func TestABusyAnswerOnEachPromptPathKeepsTheClaimAndTheTaskWaitsUnread(t *testin
 		t.Run(path.name, func(t *testing.T) {
 			h := newHarness(t)
 			h.reach(StateReady)
-			process := h.locator()
+			_ = h.locator()
 			h.conn.FailPrompt(errBoom)
 			h.conn.FailPrompt(nil)
 		})

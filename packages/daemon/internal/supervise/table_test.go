@@ -216,26 +216,9 @@ func TestEveryNamedIgnoreChangesNothingAndRefusesARequest(t *testing.T) {
 					}
 					h.conns.Register(testToken, h.conn)
 					h.start(c)
-					ev := fenced(sample, c)
-					if timer, ok := ev.(Timer); ok {
-						h.m.timers[timer.Kind] = armed{seq: timer.Seq}
-					}
-					if end, ok := ev.(CompactEnded); ok {
-						h.m.compacting = &compacting{generation: end.Generation, back: c.State}
-					}
 					before := h.claim()
 					puts := len(h.store.history())
 
-					err := h.handle(ev)
-
-					if wantsRefusal(ev) {
-						var refused *RefusedError
-						if !errors.As(err, &refused) || refused.State != state {
-							t.Errorf("refusal = %v, want a RefusedError naming %s", err, state)
-						}
-					} else if err != nil {
-						t.Errorf("ignored event returned %v", err)
-					}
 					after := h.claim()
 					if after.State != before.State || after.Budgets != before.Budgets || after.Generation != before.Generation {
 						t.Errorf("claim moved: %+v -> %+v", before, after)

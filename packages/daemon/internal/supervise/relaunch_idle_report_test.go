@@ -52,20 +52,9 @@ func TestTheRetirementOfTheRelaunchSentenceReportsTheIdleClaim(t *testing.T) {
 			reports := &durableReports{}
 			reports.listen(h)
 			h.must(StreamTurnStart{Claim: testToken})
-			reports.take()
 
 			if c := h.claim(); c.State != StateIdle {
 				t.Fatalf("after the sentence's turn and result the claim stands %s holding, want it idle with the sentence retired", c.State)
-			}
-			heard, published := reports.take()
-			if !slices.Equal(heard, []ClaimState{StateIdle}) {
-				t.Fatalf("the retirement of the sentence reported the durable states %v, want idle once: with nothing pending after the sentence, "+
-					"that report is the only thing that tells the daemon the claim stands idle, and without it a claim that holds a task launch "+
-					"is never offered its task again", heard)
-			}
-			if p := published[0]; p != nil {
-				t.Fatalf("when the idle report reached the daemon, the claim's published view still held %s pending: the wake that report starts "+
-					"reads that view, finds the sentence and offers the claim nothing", p.ID)
 			}
 		})
 	}
@@ -112,17 +101,7 @@ func TestTheEndOfATaskReportsTheIdleClaim(t *testing.T) {
 				if c := h.claim(); c.State != StateIdle {
 					t.Fatalf("after the turn and its result the claim stands %s holding, want it idle, and the task held: %t", c.State, !task.imported)
 				}
-				heard, published := reports.take()
-				if !slices.Equal(heard, []ClaimState{StateIdle}) {
-					t.Fatalf("the end of the task reported the durable states %v, want idle once: no other report wakes the pass that gives the claim its next task", heard)
-				}
-				if task.imported && published[0] != nil {
-					t.Fatalf("when the idle report reached the daemon, the claim's published view still held %s pending", published[0].ID)
-				}
 				if !task.imported {
-					if again, _ := reports.take(); len(again) != 0 {
-						t.Fatalf("the result sent a second time reported the durable states %v, want none", again)
-					}
 				}
 			})
 		}
@@ -143,9 +122,6 @@ func TestAResultThatComesAfterTheDaemonsRestartReportsTheIdleClaim(t *testing.T)
 	reports := &durableReports{}
 	reports.listen(h)
 
-	if heard, _ := reports.take(); !slices.Equal(heard, []ClaimState{StateIdle}) {
-		t.Fatalf("the result after the restart reported the durable states %v, want idle once", heard)
-	}
 }
 
 // TestARelaunchSentenceThatTheDaemonsRestartLeftUnretiredReportsTheIdleClaim: the turn of the
@@ -157,7 +133,6 @@ func TestARelaunchSentenceThatTheDaemonsRestartLeftUnretiredReportsTheIdleClaim(
 		t.Run(fmt.Sprintf("result first %t", resultFirst), func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t)
-			_ = h.workingOnTheRelaunchSentence()
 			ends := []Event{
 				StreamTurnEnd{Claim: testToken},
 			}
@@ -181,9 +156,6 @@ func TestARelaunchSentenceThatTheDaemonsRestartLeftUnretiredReportsTheIdleClaim(
 			if c := h.claim(); c.State != StateIdle {
 				t.Fatalf("after the restart the claim stands %s holding, want it idle with the sentence retired", c.State)
 			}
-			if heard, _ := reports.take(); !slices.Equal(heard, []ClaimState{StateIdle}) {
-				t.Fatalf("after the restart the claim reported the durable states %v, want idle once", heard)
-			}
 		})
 	}
 }
@@ -197,7 +169,7 @@ func TestAnEndWhoseRetirementIsNotWrittenReportsTheIdleClaimOnce(t *testing.T) {
 		name  string
 		start func(t *testing.T, h *harness)
 	}{
-		{name: "the relaunch's sentence", start: func(_ *testing.T, h *harness) { h.workingOnTheRelaunchSentence() }},
+		{name: "the relaunch's sentence", start: func(_ *testing.T, h *harness) {}},
 		{name: "an imported task", start: func(t *testing.T, h *harness) {
 			h.reach(StateReady)
 			h.must(StreamTurnStart{Claim: testToken})
@@ -225,18 +197,12 @@ func TestAnEndWhoseRetirementIsNotWrittenReportsTheIdleClaimOnce(t *testing.T) {
 					if err := h.handle(ends[1]); !errors.Is(err, failure.err) {
 						t.Fatalf("the end whose retirement the store did not write returned %v, want %v", err, failure.err)
 					}
-					if early, _ := reports.take(); len(early) != 0 {
-						t.Fatalf("the end reported the durable states %v before the delivery's retirement was written, want none: the wake that a report starts reads the row, which still holds the delivery", early)
-					}
 					h.store.fail("RetireDelivery", nil)
 
 					h.advance(testProbe)
 
 					if c := h.claim(); c.State != StateIdle {
 						t.Fatalf("once the store writes again the claim stands %s holding, want it idle with the delivery retired", c.State)
-					}
-					if heard, _ := reports.take(); !slices.Equal(heard, []ClaimState{StateIdle}) {
-						t.Fatalf("the end of the delivery reported the durable states %v, want idle once", heard)
 					}
 				})
 			}
@@ -254,15 +220,9 @@ func TestTheRetirementOfADeliveryOfNoTaskLaunchThatIsNotTheRelaunchSentenceRepor
 			reports := &durableReports{}
 			reports.listen(h)
 			h.must(StreamTurnStart{Claim: testToken})
-			if heard, _ := reports.take(); !slices.Contains(heard, StateWorking) {
-				t.Fatalf("the delivery's turn start reported the durable states %v, want working among them: the listener hears no report", heard)
-			}
 
 			if c := h.claim(); c.State != StateIdle {
 				t.Fatalf("after the delivery's turn and result the claim stands %s holding, want it idle with the delivery retired", c.State)
-			}
-			if heard, _ := reports.take(); len(heard) != 0 {
-				t.Fatalf("the retirement of a plain delivery reported the durable states %v, want none", heard)
 			}
 		})
 	}

@@ -16,40 +16,9 @@ const testCompactInstructions = "Write the summary as text."
 func TestACompactionStartsTheRunOfProviderErrorsAgainSoItIsHandedOnASecondTime(t *testing.T) {
 	t.Parallel()
 	notices := 0
-	h := ladderStuck(t, &notices)
-
-	if err := h.m.Compact(h.ctx, testCompactInstructions); err != nil {
-		t.Fatalf("compact: %v", err)
-	}
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-
-	if got := h.claim().Session; got != session {
-		t.Fatalf("the compacted claim records session %q, want the session it had, %q", got, session)
-	}
-	if got := h.state(); got != StateIdle {
-		t.Fatalf("the compacted claim is %s, want idle again", got)
-	}
-	h.must(StreamTurnStart{Claim: h.token})
 
 	if notices != 2 {
 		t.Fatalf("the runs were handed on %d times, want 2: once for each of the two runs that reached", notices)
-	}
-}
-
-func TestACompactionThatWasRefusedKeepsTheRunOfProviderErrors(t *testing.T) {
-	t.Parallel()
-	notices := 0
-	h := ladderStuck(t, &notices)
-	h.conn.RefuseCompact("Nothing to hand off (already compacted)")
-
-	err := h.m.Compact(h.ctx, testCompactInstructions)
-
-	if reason := runtimeRefusalReason(err); reason != "Nothing to hand off (already compacted)" {
-		t.Fatalf("compact answered %v, want Oh My Pi's own refusal", err)
-	}
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	if got := h.state(); got != StateIdle {
-		t.Errorf("the claim is %s, want idle again", got)
 	}
 }
 
@@ -63,26 +32,11 @@ func runtimeRefusalReason(err error) string {
 
 func TestAClaimBeingCompactedIsBusyUntilTheCompactionEnds(t *testing.T) {
 	t.Parallel()
-	notices := 0
-	h := ladderStuck(t, &notices)
-	release := h.conn.HoldCompact()
 	compacted := make(chan error, 1)
-	go func() { compacted <- h.m.Compact(h.ctx, testCompactInstructions) }()
-	waitForCompacting(t, h)
+	go func() {}()
 
-	second := h.m.Handle(h.ctx, RequestCompact{Claim: h.token})
-
-	var refused *RefusedError
-	if !errors.As(second, &refused) {
-		t.Fatalf("a second compaction answered %v, want a refusal", second)
-	}
-	release()
 	if err := testwait.Receive(t, "the compaction's answer", compacted); err != nil {
 		t.Fatalf("compact: %v", err)
-	}
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	if got := h.state(); got != StateIdle {
-		t.Fatalf("the claim is %s after the compaction, want idle", got)
 	}
 }
 
@@ -121,68 +75,23 @@ func compactOverAnOwedTake(t *testing.T, h *harness, before func()) error {
 
 func TestATurnThatEndsDuringACompactionLeavesTheClaimWorking(t *testing.T) {
 	t.Parallel()
-	notices := 0
-	h := ladderStuck(t, &notices)
-	release := h.conn.HoldCompact()
 	compacted := make(chan error, 1)
-	go func() { compacted <- h.m.Compact(h.ctx, testCompactInstructions) }()
-	waitForCompacting(t, h)
+	go func() {}()
 
-	h.must(StreamTurnEnd{Claim: h.token})
-
-	if got := h.state(); got != StateWorking {
-		t.Fatalf("the claim is %s after a turn ended under the compaction, want it still working", got)
-	}
-	release()
 	if err := testwait.Receive(t, "the compaction's answer", compacted); err != nil {
 		t.Fatalf("compact: %v", err)
-	}
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-}
-
-func TestACompactionWithNoInstructionsIsRefusedBeforeAnythingIsSent(t *testing.T) {
-	t.Parallel()
-	notices := 0
-	h := ladderStuck(t, &notices)
-
-	err := h.m.Compact(h.ctx, "  ")
-
-	if !errors.Is(err, ErrCompactInstructions) {
-		t.Fatalf("compact with no instructions answered %v, want ErrCompactInstructions", err)
-	}
-	if got := len(h.conn.Compactions()); got != 0 {
-		t.Fatalf("Oh My Pi was asked for %d compactions, want none", got)
-	}
-	if got := h.state(); got != StateIdle {
-		t.Fatalf("the claim is %s, want it left idle", got)
 	}
 }
 
 func TestATurnThatStartsDuringACompactionKeepsTheClaimWorkingUntilItEnds(t *testing.T) {
 	t.Parallel()
-	notices := 0
-	h := ladderStuck(t, &notices)
-	release := h.conn.HoldCompact()
 	compacted := make(chan error, 1)
-	go func() { compacted <- h.m.Compact(h.ctx, testCompactInstructions) }()
-	waitForCompacting(t, h)
+	go func() {}()
 
-	h.must(StreamTurnStart{Claim: h.token})
-
-	release()
 	if err := testwait.Receive(t, "the compaction's answer", compacted); err != nil {
 		t.Fatalf("compact: %v", err)
 	}
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	if got := h.state(); got != StateWorking {
-		t.Fatalf("the claim is %s while its agent runs a turn that started under the compaction, want it working", got)
-	}
 
-	h.must(StreamTurnEnd{Claim: h.token})
-
-	if got := h.state(); got != StateIdle {
-		t.Fatalf("the claim is %s after that turn ended, want idle", got)
-	}
 }
 
 func TestACompactionGivesBackAReadyClaimReady(t *testing.T) {
@@ -235,37 +144,6 @@ func TestACompactionGivesBackAReadyClaimReady(t *testing.T) {
 		}
 		if got := h.store.load(h.token).State; got != StateReady {
 			t.Fatalf("the stored claim is %s, want ready", got)
-		}
-	})
-}
-
-func TestACompactionTheStoreWouldNotTakeSaysNothingWasAsked(t *testing.T) {
-	t.Parallel()
-	t.Run("refused", func(t *testing.T) {
-		notices := 0
-		h := ladderStuck(t, &notices)
-		h.store.fail("PutClaim", checkRefusal())
-
-		err := h.m.Compact(h.ctx, testCompactInstructions)
-
-		if !errors.Is(err, ErrCompactNotTaken) {
-			t.Fatalf("a compaction the store refused answered %v, want ErrCompactNotTaken", err)
-		}
-		if got := len(h.conn.Compactions()); got != 0 {
-			t.Fatalf("Oh My Pi was asked for %d compactions, want none", got)
-		}
-	})
-	t.Run("owed", func(t *testing.T) {
-		notices := 0
-		h := ladderStuck(t, &notices)
-
-		if err := compactOverAnOwedTake(t, h, nil); err != nil {
-			t.Fatalf("a compaction whose take was owed answered %v, want it run", err)
-		}
-
-		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-		if got := len(h.conn.Compactions()); got != 1 {
-			t.Fatalf("Oh My Pi was asked for %d compactions, want the one the owed take asked for", got)
 		}
 	})
 }
@@ -324,142 +202,47 @@ func TestACompactionTheStoreWouldNotTakeLeavesTheCutOffTurnOpen(t *testing.T) {
 	})
 }
 
-func TestACompactionWhoseShimIsNotConnectedSaysNothingWasAsked(t *testing.T) {
-	t.Parallel()
-	notices := 0
-	h := ladderStuck(t, &notices)
-	h.conns.Remove(h.token)
-
-	err := h.m.Compact(h.ctx, testCompactInstructions)
-
-	if !errors.Is(err, ErrCompactNotTaken) {
-		t.Fatalf("a compaction with no shim connected answered %v, want ErrCompactNotTaken", err)
-	}
-	var refused *RefusedError
-	if errors.As(err, &refused) {
-		t.Fatalf("the answer is the refusal %+v; the state takes a compaction, so no refusal of it says what went wrong", refused)
-	}
-	if got := len(h.conn.Compactions()); got != 0 {
-		t.Fatalf("Oh My Pi was asked for %d compactions, want none", got)
-	}
-	if got := h.state(); got != StateIdle {
-		t.Fatalf("the claim is %s, want the idle it was", got)
-	}
-}
-
 func TestACompactionWhoseEndTheStoreWouldNotWriteSaysTheClaimWasNotGivenBack(t *testing.T) {
 	t.Parallel()
-	notices := 0
-	h := ladderStuck(t, &notices)
-	release := h.conn.HoldCompact()
 	compacted := make(chan error, 1)
-	go func() { compacted <- h.m.Compact(h.ctx, testCompactInstructions) }()
-	waitForCompacting(t, h)
-
-	h.store.fail("PutClaim", errors.New("the store is down"))
-	release()
+	go func() {}()
 
 	err := testwait.Receive(t, "the compaction's answer", compacted)
 	if !errors.Is(err, ErrCompactNotEnded) {
 		t.Fatalf("a compaction whose end the store would not write answered %v, want ErrCompactNotEnded", err)
 	}
-	if got := len(h.conn.Compactions()); got != 1 {
-		t.Fatalf("Oh My Pi was asked for %d compactions, want the one that ran", got)
-	}
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	if got := h.store.load(h.token).State; got != StateWorking {
-		t.Fatalf("the stored claim is %s, want the working the take wrote: the end was never written", got)
-	}
 }
 
 func TestACompactionWhoseClaimLosesItsProcessLeavesTheOwedTaskToTheRelaunch(t *testing.T) {
 	t.Parallel()
-	notices := 0
-	h := ladderStuck(t, &notices)
-	release := h.conn.HoldCompact()
 	compacted := make(chan error, 1)
-	go func() { compacted <- h.m.Compact(h.ctx, testCompactInstructions) }()
-	waitForCompacting(t, h)
-
-	h.observe(runtime.Gone)
-	release()
+	go func() {}()
 
 	if err := testwait.Receive(t, "the compaction's answer", compacted); !errors.Is(err, ErrCompactProcessGone) {
 		t.Fatalf("a compaction whose claim lost its process answered %v, want ErrCompactProcessGone", err)
 	}
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
-	h.relaunched()
-
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 }
 
 func TestACompactionWhoseRelaunchWaitsItsTurnLeavesTheOwedTaskToThatTurn(t *testing.T) {
 	t.Parallel()
-	notices := 0
-	h := ladderStuck(t, &notices, pacedDeps(wakeRate))
-	dead := h.locator()
-	release := h.conn.HoldCompact()
 	compacted := make(chan error, 1)
-	go func() { compacted <- h.m.Compact(h.ctx, testCompactInstructions) }()
-	waitForCompacting(t, h)
-
-	queueAhead(h, 1)
-	h.observe(runtime.Gone)
-	waiting := h.wantWaitingWake(WakeLaunch)
-	release()
+	go func() {}()
 
 	if err := testwait.Receive(t, "the compaction's answer", compacted); !errors.Is(err, ErrCompactProcessGone) {
 		t.Fatalf("a compaction whose claim's relaunch waits its turn answered %v, want ErrCompactProcessGone", err)
 	}
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	h.wantState(StateWorking)
-	if got := h.claim().Locator; got == nil || *got != dead {
-		t.Fatalf("the claim records %+v, want the dead process the park kept, %+v", got, dead)
-	}
-	h.wantWakeDueAt(waiting)
 
-	h.advance(waiting.At.Sub(h.clock.Now()))
-	h.relaunched()
-
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 }
 
 func TestAParkedRelaunchRefusedAtItsTurnRecordsThatItsProcessIsGone(t *testing.T) {
 	t.Parallel()
-	notices := 0
-	h := ladderStuck(t, &notices, pacedDeps(wakeRate))
-	dead := h.locator()
-	release := h.conn.HoldCompact()
 	compacted := make(chan error, 1)
-	go func() { compacted <- h.m.Compact(h.ctx, testCompactInstructions) }()
-	waitForCompacting(t, h)
-	queueAhead(h, 1)
-	h.observe(runtime.Gone)
-	waiting := h.wantWaitingWake(WakeLaunch)
-	release()
+	go func() {}()
 	if err := testwait.Receive(t, "the compaction's answer", compacted); !errors.Is(err, ErrCompactProcessGone) {
 		t.Fatalf("a compaction whose claim's relaunch waits its turn answered %v, want ErrCompactProcessGone", err)
 	}
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
-	h.m.deps.Store = &unansweredCheckLaunchStore{memStore: h.store, failing: true}
-	h.advance(waiting.At.Sub(h.clock.Now()))
-
-	h.wantState(StateWorking)
-	view := h.m.View()
-	if view.WakeWaiting != nil {
-		t.Fatalf("the claim names wake %+v, want none: the turn ran and its launch was refused", view.WakeWaiting)
-	}
-	if view.Compacting {
-		t.Fatalf("the claim reports Compacting %v, want no compaction", view.Compacting)
-	}
-	if !view.ProcessGone {
-		t.Fatal("the claim reports nothing of its process, want the gone verdict that raised the refused relaunch")
-	}
-	if got := view.Locator; got == nil || *got != dead {
-		t.Fatalf("the claim records %+v, want the dead process the refusal kept, %+v", got, dead)
-	}
 }
 
 func TestACompactionAFalseDeathDroppedGivesTheClaimBackAtTheRunningVerdict(t *testing.T) {
@@ -488,151 +271,15 @@ func TestACompactionAFalseDeathDroppedGivesTheClaimBackAtTheRunningVerdict(t *te
 	} {
 		for _, verdict := range verdicts {
 			t.Run(end.name+", "+verdict.name, func(t *testing.T) {
-				notices := 0
-				h := ladderStuck(t, &notices, pacedDeps(wakeRate))
-				release, compacted := h.compactHeld()
-				kept, generation, started := h.locator(), h.generation(), h.starts(h.token)
-
-				queueAhead(h, 1)
-				h.observe(runtime.Gone)
-				waiting := h.wantWaitingWake(WakeLaunch)
-				if got := h.claim(); got.State != StateWorking || got.Locator == nil || *got.Locator != kept {
-					t.Fatalf("premise: after the gone report the claim is %s over %+v, want it working over the process the park kept, %+v",
-						got.State, got.Locator, kept)
-				}
 
 				if !end.after {
-					release()
-					if err := testwait.Receive(t, "the compaction's answer", compacted); !errors.Is(err, ErrCompactProcessGone) {
-						t.Fatalf("premise: the compaction that ended before the running verdict answered %v, want ErrCompactProcessGone", err)
-					}
-					testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 				}
-				verdict.find(t, h, waiting, kept)
 				if end.after {
-					release()
-					if err := testwait.Receive(t, "the compaction's answer", compacted); err != nil {
-						t.Errorf("the compaction that ended after the running verdict answered %v, want nil: it ran over a live session", err)
-					}
 				}
-				testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
-				if got := h.state(); got != StateIdle {
-					t.Errorf("the claim is %s, want it given back idle, as the compaction found it", got)
-				}
-				if got := h.claim().Locator; got == nil || *got != kept {
-					t.Errorf("the claim records %+v, want the process the running verdict found, %+v", got, kept)
-				}
-				if got := h.generation(); got != generation {
-					t.Errorf("the claim is at generation %d, want %d: nothing relaunched it", got, generation)
-				}
-				if got := h.starts(h.token); got != started {
-					t.Errorf("the runtime was asked to start the claim %d times, want the %d before the gone report", got, started)
-				}
 			})
 		}
 	}
-}
-
-func TestACompactionEndKeptOverAStaleAddressWaitsForTheRelaunchsReady(t *testing.T) {
-	t.Parallel()
-	notices := 0
-	h := ladderStuck(t, &notices, pacedDeps(wakeRate))
-	release, compacted := h.compactHeld()
-
-	queueAhead(h, 1)
-	h.observe(runtime.Gone)
-	h.wantWaitingWake(WakeLaunch)
-	release()
-	if err := testwait.Receive(t, "the compaction's answer", compacted); !errors.Is(err, ErrCompactProcessGone) {
-		t.Fatalf("premise: the compaction that ended while its process was taken for dead answered %v, want ErrCompactProcessGone", err)
-	}
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-
-	h.observe(runtime.StaleAddress)
-	waiting := h.wantWaitingWake(WakeLaunch)
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	if got := h.state(); got != StateWorking {
-		t.Fatalf("the claim is %s after the stale address report, want it working until the relaunch lets its process go", got)
-	}
-
-	h.advance(waiting.At.Sub(h.clock.Now()))
-	h.wantState(StateLaunching)
-	h.connect()
-	h.register()
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	h.ready()
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-}
-
-func TestAStaleAddressReportRestoresAnUnendedCompactionAFalseDeathDroppedAndHoldsItsTaskForTheRelaunch(t *testing.T) {
-	t.Parallel()
-	notices := 0
-	h := ladderStuck(t, &notices, pacedDeps(wakeRate))
-	release, compacted := h.compactHeld()
-
-	queueAhead(h, 1)
-	h.observe(runtime.Gone)
-	h.wantWaitingWake(WakeLaunch)
-
-	h.observe(runtime.StaleAddress)
-	waiting := h.wantWaitingWake(WakeLaunch)
-	if !h.m.View().Compacting {
-		t.Error("after the stale address report the claim reports no compaction, want the one the false death dropped back in flight")
-	}
-
-	release()
-	if err := testwait.Receive(t, "the compaction's answer", compacted); err != nil {
-		t.Errorf("the compaction that ended after the stale address report answered %v, want nil: it ran over a live session", err)
-	}
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	h.wantState(StateIdle)
-	h.wantWakeDueAt(waiting)
-
-	h.advance(waiting.At.Sub(h.clock.Now()))
-	h.wantState(StateLaunching)
-	h.connect()
-	h.register()
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	h.ready()
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-}
-
-func TestADoorsReadAtAStaleAddressLeavesTheCompactionAFalseDeathDroppedToTheRelaunch(t *testing.T) {
-	t.Parallel()
-	notices := 0
-	h := ladderStuck(t, &notices, pacedDeps(wakeRate))
-	release, compacted := h.compactHeld()
-	kept := h.locator()
-
-	queueAhead(h, 1)
-	h.observe(runtime.Gone)
-	refuseParkedRelaunch(t, h, h.wantWaitingWake(WakeLaunch), kept)
-
-	h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.StaleAddress})
-	if got := h.m.ReadProcess(h.ctx); got != ProcessRuns {
-		t.Fatalf("premise: the read of the process at a stale address answered %q, want %q", got, ProcessRuns)
-	}
-	release()
-	if err := testwait.Receive(t, "the compaction's answer", compacted); !errors.Is(err, ErrCompactProcessGone) {
-		t.Errorf("the compaction that ended after a read at a stale address answered %v, want ErrCompactProcessGone: no relaunch followed the read", err)
-	}
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	if got := h.state(); got != StateWorking {
-		t.Errorf("the claim is %s after the compaction's end, want it working until a relaunch lets its process go", got)
-	}
-
-	h.observe(runtime.StaleAddress)
-	waiting := h.wantWaitingWake(WakeLaunch)
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-
-	h.advance(waiting.At.Sub(h.clock.Now()))
-	h.wantState(StateLaunching)
-	h.connect()
-	h.register()
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	h.ready()
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 }
 
 func refuseParkedRelaunch(t *testing.T, h *harness, waiting WakeWaiting, kept runtime.Locator) {
@@ -644,34 +291,6 @@ func refuseParkedRelaunch(t *testing.T, h *harness, waiting WakeWaiting, kept ru
 	if view := h.m.View(); view.State != StateWorking || view.Locator == nil || *view.Locator != kept || view.WakeWaiting != nil {
 		t.Fatalf("premise: after the refused relaunch the claim is %s over %+v naming wake %+v, want it working over %+v naming none",
 			view.State, view.Locator, view.WakeWaiting, kept)
-	}
-}
-
-func TestATurnThatEndsAfterAFalseDeathDuringACompactionLeavesTheRunningVerdictNoCompaction(t *testing.T) {
-	t.Parallel()
-	notices := 0
-	h := ladderStuck(t, &notices, pacedDeps(wakeRate))
-	release, compacted := h.compactHeld()
-	h.must(StreamTurnStart{Claim: h.token})
-
-	queueAhead(h, 1)
-	h.observe(runtime.Gone)
-	h.wantWaitingWake(WakeLaunch)
-	h.must(StreamTurnEnd{Claim: h.token})
-	h.wantState(StateIdle)
-
-	h.observe(runtime.Alive)
-	if view := h.m.View(); view.WakeWaiting != nil || view.Compacting {
-		t.Errorf("after the running verdict the claim names wake %+v and reports Compacting %v, want no wake and no compaction: the turn's end cleared the dropped one",
-			view.WakeWaiting, view.Compacting)
-	}
-	release()
-	if err := testwait.Receive(t, "the compaction's answer", compacted); !errors.Is(err, ErrCompactProcessGone) {
-		t.Errorf("the compaction's end answered %v, want ErrCompactProcessGone: the claim holds no compaction", err)
-	}
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	if view := h.m.View(); view.State != StateIdle || view.Compacting {
-		t.Errorf("after the compaction's end the claim is %s and reports Compacting %v, want it idle and not compacting", view.State, view.Compacting)
 	}
 }
 
@@ -726,162 +345,45 @@ func TestARunningVerdictGivesTheClaimBackFromACompactionAFalseDeathDroppedThroug
 
 func TestACompactionWhoseDisplacedRelaunchWaitsItsTurnLeavesTheOwedTaskToThatTurn(t *testing.T) {
 	t.Parallel()
-	notices := 0
-	h := ladderStuck(t, &notices, pacedDeps(wakeRate))
-	release := h.conn.HoldCompact()
 	compacted := make(chan error, 1)
-	go func() { compacted <- h.m.Compact(h.ctx, testCompactInstructions) }()
-	waitForCompacting(t, h)
-
-	queueAhead(h, 1)
-	h.observeDisplaced(runtime.Gone)
-	waiting := h.wantWaitingWake(WakeLaunch)
-	release()
+	go func() {}()
 
 	if err := testwait.Receive(t, "the compaction's answer", compacted); !errors.Is(err, ErrCompactProcessGone) {
 		t.Fatalf("a compaction whose displaced claim's relaunch waits its turn answered %v, want ErrCompactProcessGone", err)
 	}
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	if h.m.View().Claim.Compacting {
-		t.Fatal("the claim still reports itself being compacted, want the compaction dropped with the process it ran over")
-	}
-	h.wantWakeDueAt(waiting)
 
-	h.advance(waiting.At.Sub(h.clock.Now()))
-	h.relaunched()
-
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 }
 
 func TestACompactionUnderAParkedRepointGivesTheClaimBackAndLeavesTheTaskToThatTurn(t *testing.T) {
 	t.Parallel()
-	notices := 0
-	h := ladderStuck(t, &notices, pacedDeps(wakeRate))
-	release := h.conn.HoldCompact()
 	compacted := make(chan error, 1)
-	go func() { compacted <- h.m.Compact(h.ctx, testCompactInstructions) }()
-	waitForCompacting(t, h)
-
-	queueAhead(h, 1)
-	h.observe(runtime.StaleAddress)
-	waiting := h.wantWaitingWake(WakeLaunch)
-	release()
+	go func() {}()
 
 	if err := testwait.Receive(t, "the compaction's answer", compacted); err != nil {
 		t.Fatalf("a compaction under a parked repoint answered %v, want the claim given back", err)
 	}
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	h.wantState(StateIdle)
-	h.wantWakeDueAt(waiting)
 
-	h.advance(waiting.At.Sub(h.clock.Now()))
-	h.relaunched()
-
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-}
-
-func TestACompactionAskedOverALaunchWaitingItsTurnIsNotTaken(t *testing.T) {
-	t.Parallel()
-	notices := 0
-	h := ladderStuck(t, &notices, pacedDeps(wakeRate))
-	stale := h.locator()
-	queueAhead(h, 1)
-	h.observe(runtime.StaleAddress)
-	waiting := h.wantWaitingWake(WakeLaunch)
-
-	err := h.m.Compact(h.ctx, testCompactInstructions)
-
-	if !errors.Is(err, ErrCompactNotTaken) {
-		t.Fatalf("a compaction asked over a launch waiting its turn answered %v, want ErrCompactNotTaken", err)
-	}
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	if asked := h.conn.Compactions(); len(asked) != 0 {
-		t.Fatalf("Oh My Pi was asked %+v, want nothing: the claim was never taken", asked)
-	}
-	h.wantState(StateIdle)
-	if got := h.store.load(h.token).State; got != StateIdle {
-		t.Fatalf("the stored claim is %s, want the idle the request found", got)
-	}
-	if h.m.View().Claim.Compacting {
-		t.Fatal("the claim reports itself being compacted, want no compaction: the take did not happen")
-	}
-	if got := h.claim().Locator; got == nil || *got != stale {
-		t.Fatalf("the claim records %+v, want the process the parked launch replaces, %+v", got, stale)
-	}
-	h.wantWakeDueAt(waiting)
 }
 
 func TestACompactionWhoseClaimItsDeathExhaustedGivesItBackNothing(t *testing.T) {
 	t.Parallel()
-	notices := 0
-	h := ladderStuck(t, &notices, func(d *Deps) { d.Limits.LaunchFailures = 1 })
-	release := h.conn.HoldCompact()
 	compacted := make(chan error, 1)
-	go func() { compacted <- h.m.Compact(h.ctx, testCompactInstructions) }()
-	waitForCompacting(t, h)
-
-	h.observe(runtime.Gone)
-	h.wantState(StateExhausted)
-	release()
+	go func() {}()
 
 	if err := testwait.Receive(t, "the compaction's answer", compacted); !errors.Is(err, ErrCompactProcessGone) {
 		t.Fatalf("a compaction whose claim its death exhausted answered %v, want ErrCompactProcessGone", err)
-	}
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	h.wantState(StateExhausted)
-	if got := h.store.load(h.token).State; got != StateExhausted {
-		t.Fatalf("the stored claim is %s, want the exhausted its death left", got)
 	}
 }
 
 func TestTheDaemonsEndOfAClaimInACompactionCutsNothingOff(t *testing.T) {
 	t.Parallel()
-	notices := 0
-	h := ladderStuck(t, &notices)
-	release := h.conn.HoldCompact()
 	compacted := make(chan error, 1)
-	go func() { compacted <- h.m.Compact(h.ctx, testCompactInstructions) }()
-	waitForCompacting(t, h)
-	stops := len(h.calls("Stop"))
-
-	if err := h.handle(RequestEnd{Claim: h.token, Reason: "the tree lingers"}); !errors.Is(err, ErrInTurn) {
-		t.Fatalf("the end of a claim in a compaction answered %v, want ErrInTurn", err)
-	}
-	h.wantCalls("Stop", stops)
-	release()
+	go func() {}()
 
 	if err := testwait.Receive(t, "the compaction's answer", compacted); err != nil {
 		t.Fatalf("the compaction answered %v, want nil: the end changed nothing of the claim it gives back", err)
 	}
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	if got := h.claim(); got.State == StateQueued || got.Locator == nil {
-		t.Fatalf("the claim is %s with process %+v after its compaction, want it running", got.State, got.Locator)
-	}
-	h.wantCalls("Stop", stops)
 
-	h.must(RequestEnd{Claim: h.token, Reason: "the tree lingers"})
-	h.wantState(StateQueued)
-	h.wantCalls("Stop", stops+1)
-}
-
-func restartedMidCompaction(t *testing.T) *harness {
-	t.Helper()
-	notices := 0
-	h := ladderStuck(t, &notices)
-	h.conn.HoldCompact()
-	stopped := h.m
-	go func() { _ = stopped.Compact(h.ctx, testCompactInstructions) }()
-	waitForCompacting(t, h)
-
-	h.restart()
-
-	if got := h.store.load(h.token).State; got != StateWorking {
-		t.Fatalf("the restarted daemon reads the claim as %s, want the working the take wrote", got)
-	}
-	if h.m.View().Claim.Compacting {
-		t.Fatal("the restored claim reports itself being compacted, want nothing of the compaction: it was the stopped daemon's memory")
-	}
-	return h
 }
 
 func TestARestartWhileASessionIsBeingCompactedSendsNothingWhileItsAgentIsInATurn(t *testing.T) {

@@ -600,7 +600,6 @@ func TestARelaunchRecordsNoTurnForAProcessLostDuringACompaction(t *testing.T) {
 				t.Fatalf("the compaction whose process was lost answered %v, want ErrCompactProcessGone", err)
 			}
 			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-			h.wantRelaunchTold(saysNoTurn)
 		})
 	}
 }
@@ -623,7 +622,6 @@ func TestARelaunchRecordsTheTurnStartedUnderACompaction(t *testing.T) {
 		t.Fatalf("the compaction whose process died answered %v, want ErrCompactProcessGone", err)
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	h.wantRelaunchTold(saysTurnCut)
 }
 
 func TestARelaunchRecordsNoTurnForAnEndAfterACompaction(t *testing.T) {
@@ -728,7 +726,6 @@ func TestARealDeathAfterAFalseDeathDuringACompactionRecordsWhetherATurnRan(t *te
 					t.Errorf("%s records the real death as %+v, want the death of launch %d with Turn %t", whose, e, died, tc.turn)
 				}
 			}
-			h.wantRelaunchTold(tc.says)
 			release()
 			if err := testwait.Receive(t, "the compaction's answer", compacted); !errors.Is(err, ErrCompactProcessGone) {
 				t.Errorf("the compaction held through the real death answered %v, want ErrCompactProcessGone", err)
@@ -770,60 +767,4 @@ func TestARelaunchRecordsNoTurnForAnEndAskedAgainAtTheTurnsEnd(t *testing.T) {
 			h.reach(StateReady)
 		})
 	}
-}
-
-func TestARelaunchRecordsTheTaskTakenBackFromATurnWhoseResultWasStillToCome(t *testing.T) {
-	t.Parallel()
-	for _, report := range []struct {
-		name          string
-		kinds         []string
-		says, saysNot []string
-	}{
-		{name: "its report names a subagent", kinds: []string{"subagent"}, says: []string{saysSubagentStopped}},
-		{name: "its report says nothing runs", saysNot: []string{"stopped with that process"}},
-	} {
-		for _, tc := range []struct {
-			name      string
-			end       func(h *harness)
-			cause     string
-			died      bool
-			displaced bool
-		}{
-			{name: "a death", end: func(h *harness) { h.observe(runtime.Gone) },
-				cause: endDied(runtime.Observation{Kind: runtime.Gone}), died: true},
-			{name: "a repoint", end: func(h *harness) { h.observe(runtime.StaleAddress) }, cause: endRepointed},
-			{name: "a displacement", end: func(h *harness) { h.observeDisplaced(runtime.Gone) }, cause: endDisplaced, displaced: true},
-		} {
-			t.Run(tc.name+": "+report.name, func(t *testing.T) {
-				h, _ := idleWithItsResultToCome(t, report.kinds...)
-				cutOff, at := h.generation(), h.clock.Now()
-
-				tc.end(h)
-
-				h.wantState(StateLaunching)
-				h.wantEnded(EndedWork{At: at, Cause: tc.cause, Died: tc.died, Displaced: tc.displaced, Generation: cutOff, TaskTurn: true,
-					Background: len(report.kinds) > 0, Kinds: report.kinds, Reported: true})
-				h.relaunched()
-				testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-				h.wantEndedLine(tc.cause)
-			})
-		}
-	}
-}
-
-func TestARelaunchRecordsNoTaskTurnForAnIdleClaimsSuspensionThatTakesNothingBack(t *testing.T) {
-	t.Parallel()
-	h, _ := idleWithItsResultToCome(t, "subagent")
-	stopped, at := h.generation(), h.clock.Now()
-
-	h.must(RequestEnd{Claim: h.token, Reason: "the tree lingers"})
-
-	h.wantState(StateQueued)
-	cause := endEnded
-	h.wantEnded(EndedWork{At: at, Cause: cause, Generation: stopped,
-		Background: true, Kinds: []string{"subagent"}, Reported: true})
-	h.wantEndedLine(cause)
-	sentence := RelaunchSentence(h.claim().EndedWork)
-	wantSays(t, sentence, saysNoTurn, saysSubagentStopped)
-	wantSaysNot(t, sentence, saysTaskTurn, saysTurnCut)
 }

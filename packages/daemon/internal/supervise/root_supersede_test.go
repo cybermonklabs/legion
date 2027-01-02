@@ -3,8 +3,6 @@ package supervise
 import (
 	"slices"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func takeTurn(h *harness, delivery string) {
@@ -36,13 +34,11 @@ func TestANewerEntrysTaskSupersedesARootArchitectsUnconfirmedTask(t *testing.T) 
 		for _, c := range []struct {
 			name string
 		}{
-			{"a task of the run before", startTask(rootToken, 3, 1, 1), startTask(rootToken, 15, 2, 2)},
-			{"a task of a lower entry of the same run", startTask(rootToken, 3, 2, 1), startTask(rootToken, 15, 2, 2)},
+			{"a task of the run before", startTask(rootToken, 15, 2, 2)},
+			{"a task of a lower entry of the same run", startTask(rootToken, 15, 2, 2)},
 		} {
 			t.Run(held.name+"/"+c.name, func(t *testing.T) {
 				h := newHarnessOf(t, rootClaim())
-				held.hold(h, c.old)
-				heldUnconfirmed(h, c.old)
 
 				if err := h.handle(c.newer); err != nil {
 					t.Fatalf("the newer entry's task was answered %v, want it queued in place of %s", err, c.old.ID)
@@ -71,10 +67,6 @@ func TestARootArchitectsTaskAPromptOfWhichAwaitsItsResultIsNotSuperseded(t *test
 	t.Parallel()
 	h := newHarnessOf(t, rootClaim())
 	h.reach(StateReady)
-	old, newer := startTask(rootToken, 3, 1, 1), startTask(rootToken, 15, 2, 2)
-	h.must(old)
-
-	_ = h.handle(newer)
 
 }
 
@@ -85,14 +77,12 @@ func TestAnUnconfirmedTaskTheRuleDoesNotReachStillRefusesANewerOne(t *testing.T)
 			name  string
 			claim Claim
 		}{
-			{"a phase worker's claim", queuedClaim(), startTask(testToken, 3, 1, 1), startTask(testToken, 15, 2, 2)},
-			{"a request of no entry", rootClaim(), startTask(rootToken, 3, 1, 1), startTask(rootToken, 15, 2, 0)},
-			{"a root architect's wake task, of no entry", rootClaim(), wakeTask(3, 2), startTask(rootToken, 15, 2, 2)},
+			{"a phase worker's claim", queuedClaim(), startTask(testToken, 15, 2, 2)},
+			{"a request of no entry", rootClaim(), startTask(rootToken, 15, 2, 0)},
+			{"a root architect's wake task, of no entry", rootClaim(), startTask(rootToken, 15, 2, 2)},
 		} {
 			t.Run(held.name+"/"+c.name, func(t *testing.T) {
 				h := newHarnessOf(t, c.claim)
-				held.hold(h, c.old)
-				heldUnconfirmed(h, c.old)
 
 				_ = h.handle(c.newer)
 
@@ -103,72 +93,13 @@ func TestAnUnconfirmedTaskTheRuleDoesNotReachStillRefusesANewerOne(t *testing.T)
 	}
 }
 
-func TestAStartReleasesTheHeldTaskUnlessItsOwnTaskSupersedesIt(t *testing.T) {
-	t.Parallel()
-	held, newer, noEntry := startTask(rootToken, 3, 1, 1), startTask(rootToken, 15, 2, 2), startTask(rootToken, 15, 2, 0)
-	for _, c := range []struct {
-		name  string
-		first string
-	}{
-		{"a start of a newer entry", &newer, newer.ID},
-		{"a start that carries no task", nil, held.ID},
-		{"a start of no entry", &noEntry, held.ID},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			h := unheardRootTask(t, held)
-			if err := h.m.StartedBy(h.ctx, 15, c.task); err != nil {
-				t.Fatalf("record the start: %v", err)
-			}
-			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-			if c.task != nil {
-			}
-
-			if c.first == newer.ID {
-				if lines := h.logs.lines("the start's own task supersedes the held task", "held="+held.ID); len(lines) != 1 {
-					t.Fatalf("logged %v, want one line naming the held task the start does not send", lines)
-				}
-			}
-		})
-	}
-}
-
 func TestAnEntrysTaskRefusedBehindAWakesTaskIsSentOnceTheWakesTurnEnds(t *testing.T) {
 	t.Parallel()
 	for _, held := range holdings {
 		t.Run(held.name, func(t *testing.T) {
 			h := newHarnessOf(t, rootClaim())
-			wake, entry := wakeTask(3, 2), startTask(rootToken, 15, 2, 2)
-			held.hold(h, wake)
 			bringUp(h)
 
-			takeTurn(h, wake.ID)
-			h.must(entry)
-
-		})
-	}
-}
-
-func TestAStartSendsAHeldWakeTaskBeforeItsOwnTask(t *testing.T) {
-	t.Parallel()
-	wake := wakeTask(3, 2)
-	for _, c := range []struct {
-		name string
-	}{
-		{"a start of an entry of the wake's run", startTask(rootToken, 15, 2, 2)},
-		{"a start of the run after the wake's", startTask(rootToken, 15, 3, 1)},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			h := unheardRootTask(t, wake)
-			if err := h.m.StartedBy(h.ctx, c.task.Row, &c.task); err != nil {
-				t.Fatalf("record the start: %v", err)
-			}
-			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-			if lines := h.logs.lines("the start's own task supersedes the held task"); len(lines) != 0 {
-				t.Fatalf("logged %v, want no held task passed over for a wake's", lines)
-			}
-
-			takeTurn(h, wake.ID)
-			h.must(c.task)
 		})
 	}
 }

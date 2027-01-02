@@ -66,7 +66,6 @@ func claimIdleWithItsResultToCome(t *testing.T, kinds ...string) *letGoCell {
 	t.Helper()
 	h := newHarnessOf(t, olderToldClaim())
 	h.reach(StateIdle)
-	h.turnEndsWithItsResultToCome(h.taskTheAgentTook())
 	h.advance(time.Second)
 	h.reportActivity(kinds...)
 	return &letGoCell{h: h}

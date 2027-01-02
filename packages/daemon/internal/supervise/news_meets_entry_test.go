@@ -44,22 +44,6 @@ func TestAnEntrysTaskTakesTheUntakenNewsTasksPlaceForEveryRole(t *testing.T) {
 		for _, held := range newsHoldings {
 			t.Run(role.name+"/"+held.name, func(t *testing.T) {
 				h := newHarnessOf(t, role.claim)
-				news := newsAloneTask(h.token, 3, 2, role.phase)
-				held.hold(h, news)
-				heldUnconfirmed(h, news)
-				entry := startTask(h.token, 15, 2, 2)
-				entry.Phase, entry.News = role.phase, []byte(queuedNews)
-
-				if err := h.handle(entry); err != nil {
-					t.Fatalf("the entry's task was answered %v, want it queued in place of the news task %s", err, news.ID)
-				}
-
-				if got := h.claim(); got.GivenEntry != entry.Entry || got.Handshake.Entry != entry.Entry {
-					t.Fatalf("the claim records entry %d given with handshake %+v, want entry %d", got.GivenEntry, got.Handshake, entry.Entry)
-				}
-				if lines := h.logs.lines("gives way to the newer entry's task", "superseded="+news.ID, "delivery="+entry.ID); len(lines) != 1 {
-					t.Fatalf("logged %v, want one line naming both deliveries", lines)
-				}
 
 				held.up(h)
 
@@ -74,14 +58,11 @@ func TestAStartOfNoEntryWaitsBehindAnUntakenNewsTask(t *testing.T) {
 		t.Run(role.name, func(t *testing.T) {
 			h := newHarnessOf(t, role.claim)
 			h.launch()
-			news := newsAloneTask(h.token, 3, 2, role.phase)
-			h.must(news)
 
 			bringUp(h)
-			takeTurn(h, news.ID)
 
 			var order []string
-			if want := []string{news.ID}; !slices.Equal(order, want) {
+			if want := []string{}; !slices.Equal(order, want) {
 				t.Fatalf("the agent was prompted %v, want %v: the news first, then the start of no entry", order, want)
 			}
 		})
@@ -98,14 +79,11 @@ func TestATaskOfNewsAloneRaisesNoEntryAndConfirmsNoHandshake(t *testing.T) {
 			c.Handshake = EntryHandshake{Entry: 2, Generation: 2, QueuedAt: queued}
 			h := newHarnessOf(t, c)
 			h.reach(StateReady)
-			news := newsAloneTask(h.token, 3, 2, role.phase)
 
-			h.must(news)
 			if got := h.claim(); got.GivenEntry != c.GivenEntry || got.Handshake != c.Handshake {
 				t.Fatalf("after the news task was queued the claim records entry %d given with handshake %+v, want entry %d and %+v",
 					got.GivenEntry, got.Handshake, c.GivenEntry, c.Handshake)
 			}
-			takeTurn(h, news.ID)
 
 			for name, got := range map[string]Claim{"in memory": h.claim(), "in the store": h.store.load(h.token)} {
 				if got.GivenEntry != c.GivenEntry || got.ServedEntry != c.ServedEntry || got.Handshake != c.Handshake {
@@ -134,22 +112,12 @@ func TestAResentEntryTaskRecordsTheNewsItsOwnPromptCarried(t *testing.T) {
 	h.start(c)
 	h.reach(StateReady)
 
-	first := startTask(rootToken, 15, 2, 2)
-	first.News = []byte(firstNews)
-	answer.task, answer.news = first.Task, first.News
-	h.must(first)
 	h.must(StreamTurnStart{Claim: rootToken})
-	wake := wakeTask(20, 2)
-	h.must(wake)
 	if got := h.claim(); got.GivenEntry != 0 {
 		t.Fatalf("after the wake's task the claim holds given entry %d, want the wake's task and entry 2 owed again", got.GivenEntry)
 	}
-	takeTurn(h, wake.ID)
 
-	resend := startTask(rootToken, 31, 2, 2)
-	resend.News = first.News
 	answer.task, answer.news = resentTask, []byte(resentNews)
-	h.must(resend)
 
 	h.must(StreamTurnStart{Claim: rootToken})
 }

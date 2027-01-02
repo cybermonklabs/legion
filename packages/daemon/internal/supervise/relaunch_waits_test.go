@@ -300,7 +300,6 @@ func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T)
 		answer := &designNewsAnswer{task: queuedTask, news: []byte(queuedNews)}
 		h := pacedHarness(t, wakeRate, func(d *Deps) {})
 		h.reach(StateReady)
-		h.must(newsStart("outbox:41", 41))
 		h.must(StreamTurnStart{Claim: h.token})
 		store := &unansweredCheckLaunchStore{memStore: h.store}
 		h.m.deps.Store = store
