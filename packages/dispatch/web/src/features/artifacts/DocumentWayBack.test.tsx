@@ -58,7 +58,7 @@ function toolbar(): DocumentToolbar {
   return {
     artifactId: "artifact-1",
     connection: "connected",
-    copyBlockLink: () => Promise.resolve(true),
+    blockLink: () => undefined,
     isNamingVersion: false,
     pending: undefined,
     requestNamedVersion: () => {},
