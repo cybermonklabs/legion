@@ -37,8 +37,12 @@ func joinedAfterBoard() (*gcBoard, int64) {
 }
 
 func (b *gcBoard) storeStatus(key, parent, status string, changed ...string) {
+	b.storeStatusBy(gcPerson, key, parent, status, changed...)
+}
+
+func (b *gcBoard) storeStatusBy(actor dispatch.Actor, key, parent, status string, changed ...string) {
 	b.setStatus(key, status)
-	b.store(key, "issue.updated", gcPerson, map[string]any{"key": key, "title": key, "status": status, "rank": "Y", "labels": []string{},
+	b.store(key, "issue.updated", actor, map[string]any{"key": key, "title": key, "status": status, "rank": "Y", "labels": []string{},
 		"resolved_repo": gcRepo, "changed": changed, "parent": parent})
 }
 
@@ -92,6 +96,58 @@ func TestTheStopWalkLeavesAloneAChildThatWasClosedAtTheStop(t *testing.T) {
 	}
 	if want := sortedKeys([]string{gcMiddle, sjaLate, sjaLateBelow, sjaLateChild}); !slices.Equal(sortedKeys(joined), want) {
 		t.Errorf("the stop of %s at event %d leaves %v as they stand, want %v", gcStopped, move, sortedKeys(joined), want)
+	}
+}
+
+// TestTheStopHoldsAChildThatOnlyAnAgentReopened reads who reopened the intermediate that was closed
+// when the stop was made. An edit carries the status that stands, so a person's edit after an agent's
+// todo is no todo of theirs.
+func TestTheStopHoldsAChildThatOnlyAnAgentReopened(t *testing.T) {
+	t.Parallel()
+	moves := func(actor dispatch.Actor, status, role string) func(*gcBoard) {
+		return func(board *gcBoard) {
+			payload := map[string]any{"key": gcMiddle, "title": gcMiddle, "status": status, "rank": "Y", "labels": []string{},
+				"resolved_repo": gcRepo, "changed": []string{"status", "closed_at"}, "parent": gcStopped}
+			if role != "" {
+				payload["status_role"] = role
+			}
+			board.setStatus(gcMiddle, status)
+			board.store(gcMiddle, "issue.updated", actor, payload)
+		}
+	}
+	session := moves(gcManager, "todo", "")
+	for name, row := range map[string]struct {
+		reopens []func(*gcBoard)
+		held    bool
+	}{
+		"the controller": {reopens: []func(*gcBoard){moves(gcManager, "todo", "controller")}},
+		"the daemon":     {reopens: []func(*gcBoard){moves(dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(gcMiddle)}, "todo", "")}},
+		"a session, then a person's edit": {held: true, reopens: []func(*gcBoard){session, func(board *gcBoard) {
+			board.storeStatus(gcMiddle, gcStopped, "todo", "title")
+		}}},
+		"a person, who did not set it to todo": {held: true, reopens: []func(*gcBoard){moves(gcPerson, "in_progress", "")}},
+		"a person, then a session after another close": {held: true, reopens: []func(*gcBoard){
+			moves(gcPerson, "todo", ""), moves(gcPerson, record.DoneStatus, ""), session}},
+		"a todo that cannot be read": {held: true, reopens: []func(*gcBoard){func(board *gcBoard) {
+			board.setStatus(gcMiddle, "todo")
+			board.store(gcMiddle, "issue.updated", gcPerson, map[string]any{"key": gcMiddle, "status": "todo", "labels": "legion", "changed": []string{"status"}, "parent": gcStopped})
+		}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			board, move := joinedAfterBoard()
+			for _, reopen := range row.reopens {
+				reopen(board)
+			}
+			targets, _, joined, err := workflow.StopWalk(t.Context(), board, "LEGION", gcStopped, true, move)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if slices.Contains(targets, gcMiddle) != row.held || slices.Contains(joined, gcMiddle) == row.held || !slices.Contains(targets, sjaEarly) {
+				t.Errorf("the stop of %s at event %d marks %v and leaves %v as they stand; want %s held: %t, and %s marked",
+					gcStopped, move, sortedKeys(targets), sortedKeys(joined), gcMiddle, row.held, sjaEarly)
+			}
+		})
 	}
 }
 
