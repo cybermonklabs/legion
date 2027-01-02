@@ -120,61 +120,6 @@ type DuplicateCandidate struct {
 	Href        string `json:"href"`
 }
 
-// NearCopyCheck is one row of near_copy_checks: one answer the near-copy gate gave an issue
-// create. Outcome is refused (the gate refused it and nothing was written: every 409
-// POSSIBLE_DUPLICATE has this row, written before the answer; so does a refusal whose row landed
-// unseen when the create let in past it then failed), forced (written past a refusal with
-// `force`), nudged (written, its closest open issue named as a likely duplicate), passed (written
-// with nothing named, forced or not) or not_made (the gate made no check that could stop the
-// create, and it went in unchecked), and Reason says why a check was not made: bound (the read ran
-// out of its bound or its request went away), failed (the read failed) or unrecorded (the read
-// found a near copy, but the row of its refusal could not be confirmed, so it refused nothing);
-// null for every other outcome. Force is whether the create asked for `force`.
-//
-// Spec is the spec as sent, held for a refused create alone, which has no issue to hold it ("" for
-// one that sent none); it is absent from a list of checks and from every other row.
-// SpecSHA256 is the spec's sha256 in hex on every row. Issue is the issue the create wrote, null
-// for a refusal. Candidates are the candidates the gate read at or above NudgeScore, at most
-// five, best score first, with each one's title as it then stood; RefuseScore and NudgeScore are
-// the bars the build read them against, and BuildCommit is the legion commit it was built from,
-// null for a build nothing stamped. ReadMS is how long the create waited on the gate's read, in
-// milliseconds, from the gate's start until the read returned, its transaction's rollback
-// included, and ReadStage the step the read was in when it answered or ended: connect (taking a
-// pool connection, opening the read transaction and reading the creator's access), terms (picking
-// the new text's rarest words), keys (reading the lexemes the project's issue keys give) or score
-// (scoring the project's open issues, which every answered read ends in); a row whose reason is
-// bound or failed says by them at which step its read was waiting. Both are null together on a row
-// written before Dispatch recorded them.
-type NearCopyCheck struct {
-	ID          string                   `json:"id"`
-	CreatedAt   time.Time                `json:"created_at"`
-	Project     string                   `json:"project"`
-	ActorKind   string                   `json:"actor_kind"`
-	ActorID     string                   `json:"actor_id"`
-	Outcome     string                   `json:"outcome" enum:"refused,forced,nudged,passed,not_made"`
-	Reason      *string                  `json:"reason" enum:"bound,failed,unrecorded"`
-	Force       bool                     `json:"force"`
-	Title       string                   `json:"title"`
-	Spec        *string                  `json:"spec,omitempty"`
-	SpecSHA256  string                   `json:"spec_sha256"`
-	Parent      *string                  `json:"parent"`
-	Issue       *string                  `json:"issue"`
-	Candidates  []NearCopyCheckCandidate `json:"candidates"`
-	RefuseScore float64                  `json:"refuse_score"`
-	NudgeScore  float64                  `json:"nudge_score"`
-	BuildCommit *string                  `json:"build_commit"`
-	ReadMS      *int                     `json:"read_ms"`
-	ReadStage   *string                  `json:"read_stage" enum:"connect,terms,keys,score"`
-}
-
-// NearCopyCheckCandidate is one issue the near-copy gate read for a create, with the score it
-// read and the title the issue held at that moment.
-type NearCopyCheckCandidate struct {
-	Key   string  `json:"key"`
-	Title string  `json:"title"`
-	Score float64 `json:"score"`
-}
-
 // IssueChild is a child item embedded in an issue detail response. The subtree counts
 // include the child itself, every status (icebox included); done is `status = 'done'`.
 // ActiveAt is the newest updated_at anywhere in the child's subtree. Needs and Claim are the

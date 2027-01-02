@@ -38,8 +38,6 @@ var (
 	reviewInvalidRefusal    = apicode.Refusal{Condition: apicode.ReviewInvalid, Code: apicode.InvalidReview}
 )
 
-var deletedKindRefusal = apicode.Refusal{Condition: apicode.DeletedNotDocument, Code: apicode.ArtifactKindMismatch}
-
 const artifactRetiredText = "The answer for a retired document also carries " + contracts.DispatchDocumentRetiredHeader + ": " +
 	contracts.DispatchDocumentRetiredValue + ". A list of its owner's documents leaves it out unless slug= names its exact slug, " +
 	"it takes no new text, and each version it saved stays readable. Any other answer carries no such header."

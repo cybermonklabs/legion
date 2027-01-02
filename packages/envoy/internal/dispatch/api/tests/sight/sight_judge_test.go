@@ -209,7 +209,7 @@ func (j *sightJudge) answer(route core.ApiRouteForTest, reader string, call apit
 	if whole == j.unmarked {
 		return
 	}
-	body := sightUnmarked(pastSentProject(j.t, sightRouteName(route), call, response))
+	body := sightUnmarked(whole)
 	body = j.pastDescribed(route, j.pastOwnSearches(route, reader, body))
 	body = j.pastDecided(route, reader, call, j.pastEchoes(route, reader, call, response, body))
 	leaks := apitest.SightLeaks(body, j.markers, call)
@@ -319,7 +319,7 @@ func (j *sightJudge) status(route core.ApiRouteForTest, reader string, call apit
 		fmt.Sprintf("the member gets %d\t%s", member.Code, call.Target))
 }
 
-var sightWhoseItIs = []string{"ACTOR_SESSION_MISMATCH", "READER_WORDS_FORBIDDEN"}
+var sightWhoseItIs = []string{"ACTOR_SESSION_MISMATCH"}
 
 func taken(response *httptest.ResponseRecorder) bool {
 	return response.Code >= http.StatusOK && response.Code < http.StatusMultipleChoices
@@ -404,7 +404,7 @@ func (j *sightJudge) witness(route core.ApiRouteForTest, reader string, call api
 		return
 	}
 	name := sightRouteName(route)
-	body := pastSentProject(j.t, name, call, response)
+	body := response.Body.String()
 	held := apitest.HeldMarkers(j.witnesses, call, body)
 	for _, marker := range held {
 		noteSight(j.seen, name, marker)

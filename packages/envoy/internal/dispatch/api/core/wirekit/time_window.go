@@ -22,10 +22,6 @@ func parseRFC3339(name, text string) (time.Time, error) {
 	return parsed, nil
 }
 
-func ParseOptionalWindow(query url.Values) (from, to *time.Time, err error) {
-	return ParseWindow(WindowBound{Name: "from", Text: query.Get("from")}, WindowBound{Name: "to", Text: query.Get("to")})
-}
-
 type WindowBound struct {
 	Name, Text string `json:"-" dispatch:"private"`
 }

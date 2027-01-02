@@ -470,24 +470,6 @@ removed_whole() {
   pass "$row" "one artifact.removed of the removed $4 names $person"
 }
 
-restore_refused() {
-  if [[ "$1" == agent ]]; then
-    request agent POST "/api/$2/artifacts/$3/restores" "$(actor_body)"
-  else
-    request "$1" POST "/api/$2/artifacts/$3/restores"
-  fi
-  want_status 409 "$row" "POST /api/$2/artifacts/{id}/restores of $4 as $1 is refused 409"
-  expect "$row" "POST /api/$2/artifacts/{id}/restores of $4 as $1 is refused RESTORE_NOT_AVAILABLE, saying why" \
-    '["RESTORE_NOT_AVAILABLE",true]' --arg n "$no_restore" '[.code, (.error | endswith($n))]'
-}
-
-no_restored() {
-  events_of artifact.restored "$1"
-  [[ "$answer" == "[]" ]] || fail "$row" "no artifact.restored of $2" "the history holds $answer"
-  pass "$row" "the history holds no artifact.restored of $2"
-}
-
-
 row_delete_v1() {
   tree
   upload "issue:$key" "Spare notes"
@@ -693,60 +675,11 @@ row_marked() {
   for path in "/api/v1/artifacts/$doc_id" "/api/v2/artifacts/$doc_id" "/api/v1/artifacts/$doc_id/text"; do
     get "$path"
     want_status 410 "$row" "GET $path of the marked document answers 410"
-    expect "$row" "GET $path answers ARTIFACT_DELETED naming bob, saying no restore and naming no command" \
-      '["ARTIFACT_DELETED","user","bob",true,false]' --arg n "$no_restore" \
-      '[.code, .deleted_by.kind, .deleted_by.id, (.error | endswith($n)), (.error | contains("artifact-restore"))]'
+    expect "$row" "GET $path answers ARTIFACT_DELETED naming bob and saying no restore" \
+      '["ARTIFACT_DELETED","user","bob",true]' --arg n "$no_restore" \
+      '[.code, .deleted_by.kind, .deleted_by.id, (.error | endswith($n))]'
   done
 }
-
-row_restore_live() {
-  tree
-  upload "issue:$key" design.md "$(printf '# The design of %s\n\nWritten.\n' "$row")"
-  before "$doc_id"
-  checks
-  local version as
-  for version in v1 v2; do
-    for as in person agent; do
-      restore_refused "$as" "$version" "$doc_id" "a live document"
-    done
-  done
-  refused_cli "dispatch artifact-restore of a live document exits non-zero naming RESTORE_NOT_AVAILABLE" \
-    RESTORE_NOT_AVAILABLE artifact-restore --issue "$key" --artifact "$doc_slug"
-  stays "$doc_id" "the live document after the refused restores"
-  no_restored "$doc_id" "the live document"
-}
-
-row_restore_marked() {
-  tree
-  upload "issue:$key" design.md "$(printf '# The design of %s\n\nWritten.\n' "$row")"
-  mark "$doc_id"
-  marks "$doc_id"
-  local mark="$answer"
-  checks
-  local version
-  for version in v1 v2; do
-    restore_refused person "$version" "$doc_id" "a marked document"
-  done
-  refused_cli "dispatch artifact-restore of a marked document exits non-zero naming RESTORE_NOT_AVAILABLE" \
-    RESTORE_NOT_AVAILABLE artifact-restore --issue "$key" --artifact "$doc_slug"
-  marks "$doc_id"
-  [[ "$answer" == "$mark" ]] || fail "$row" "the mark stands as it stood" "it reads $answer, was $mark"
-  pass "$row" "the mark stands as it stood: $mark"
-  no_restored "$doc_id" "the marked document"
-}
-
-row_restore_removed() {
-  tree
-  upload "issue:$key" "Spare notes"
-  checks
-  remove v1 "$doc_id" "Spare notes"
-  local version
-  for version in v1 v2; do
-    request person POST "/api/$version/artifacts/$doc_id/restores"
-    answers 404 ARTIFACT_NOT_FOUND "POST /api/$version/artifacts/{id}/restores of the removed document"
-  done
-}
-
 
 by_kind=user
 by_id=bob
@@ -754,11 +687,11 @@ by_id=bob
 deleted_answer() {
   want_status 410 "$row" "$1 answers 410"
   expect "$row" "$1 answers 410 ARTIFACT_DELETED naming $by_id and the time, and no restore" \
-    "$(jq -cn --arg k "$by_kind" --arg i "$by_id" '["ARTIFACT_DELETED", $k, $i, true, true, false]')" \
+    "$(jq -cn --arg k "$by_kind" --arg i "$by_id" '["ARTIFACT_DELETED", $k, $i, true, true]')" \
     --arg n "$no_restore" \
     '[.code, .deleted_by.kind, .deleted_by.id,
       (.deleted_at | type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}")),
-      (.error | type == "string" and endswith($n)), (.error | contains("artifact-restore"))]'
+      (.error | type == "string" and endswith($n))]'
 }
 
 clock() {
@@ -1358,7 +1291,7 @@ row_approval() {
 if [[ "$driven" == default ]]; then
   rows=(delete-v1 delete-v2 delete-again name-free session-refused delete-broker-session closed-issue
     written project primary plan-md linked read-mark marked route-table issue-read keyword-search
-    meaning-search as-of reference-targets search-again restore-live restore-marked restore-removed)
+    meaning-search as-of reference-targets search-again)
 else
   rows=(ask-block approval)
 fi

@@ -38,9 +38,8 @@ type GoingAction struct {
 
 // GoingCatalogue is every action an agent may propose, read whole, at its /api/v2 rows.
 type GoingCatalogue struct {
-	ActionsForAPI []GoingAction   `json:"-" dispatch:"private"`
-	ByAction      map[string]int  `json:"-" dispatch:"private"`
-	ActionsV2     []GoingActionV2 `json:"-" dispatch:"private"`
+	ActionsForAPI []GoingAction  `json:"-" dispatch:"private"`
+	ByAction      map[string]int `json:"-" dispatch:"private"`
 }
 
 // Actions is the catalogue in the order the tool specs state the tools.
@@ -55,19 +54,4 @@ func (c GoingCatalogue) Lookup(name string) (GoingAction, bool) {
 		return GoingAction{}, false
 	}
 	return c.ActionsForAPI[index], true
-}
-
-type GoingActionV2 struct {
-	Action      string               `json:"action"`
-	Description string               `json:"description"`
-	Routes      []GoingRouteV2       `json:"routes"`
-	Relations   []string             `json:"relations,omitempty"`
-	Request     []toolspec.ToolField `json:"request"`
-	Example     json.RawMessage      `json:"example"`
-}
-
-type GoingRouteV2 struct {
-	Method  string                     `json:"method"`
-	Pattern string                     `json:"pattern"`
-	Body    map[string]json.RawMessage `json:"body,omitempty"`
 }

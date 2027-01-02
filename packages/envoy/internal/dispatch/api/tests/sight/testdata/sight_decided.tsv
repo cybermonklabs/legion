@@ -380,12 +380,8 @@ priority	GET /api/v1/priorities	priorities[].title
 priority	GET /api/v2/priorities	items[].title
 repository	GET /api/v1/deploys	deploys[].program
 repository	GET /api/v1/deploys	deploys[].url
-repository	GET /api/v1/merge-window/repos/{owner}/{name}/tail	building[].group
-repository	GET /api/v1/merge-window/repos/{owner}/{name}/tail	building[].head
 repository	GET /api/v2/deploys	items[].program
 repository	GET /api/v2/deploys	items[].url
 repository	GET /api/v2/merge-window/decisions	events[].head
 repository	GET /api/v2/merge-window/decisions	events[].holders[].head
 repository	GET /api/v2/merge-window/decisions	events[].source_id
-repository	GET /api/v2/merge-window/tail	building[].group
-repository	GET /api/v2/merge-window/tail	building[].head

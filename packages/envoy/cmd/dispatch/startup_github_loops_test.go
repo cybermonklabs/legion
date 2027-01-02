@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -132,7 +132,7 @@ func TestASecondDispatchDoesNotReadRepositoryBranchesWhileTheFirstHoldsTheLease(
 	if got := secondReads.Load(); got != 0 {
 		t.Fatalf("the second replica made %d repository reads while the first read held the pass, want zero", got)
 	}
-	held, err := duty.LeaseHeld(t.Context(), database.Pool, "merge-window-reconcile")
+	held, err := dutytest.LeaseHeld(t.Context(), database.Pool, "merge-window-reconcile")
 	if err != nil || !held {
 		t.Fatalf("the first replica's reconcile lease is held=%t, error=%v", held, err)
 	}

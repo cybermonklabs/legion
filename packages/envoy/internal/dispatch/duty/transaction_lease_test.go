@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -31,7 +32,7 @@ func TestATransactionLeaseIsHeldUntilItsTransactionEnds(t *testing.T) {
 	if took, err := duty.TryTransactionLease(ctx, first, name); err != nil || !took {
 		t.Fatalf("the first transaction's try took %v, %v; want the lease", took, err)
 	}
-	if held, err := duty.LeaseHeld(ctx, database.Pool, name); err != nil || !held {
+	if held, err := dutytest.LeaseHeld(ctx, database.Pool, name); err != nil || !held {
 		t.Fatalf("LeaseHeld answered %v, %v while a transaction held the lease; want true", held, err)
 	}
 
@@ -55,7 +56,7 @@ func TestATransactionLeaseIsHeldUntilItsTransactionEnds(t *testing.T) {
 	if err := first.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if held, err := duty.LeaseHeld(ctx, database.Pool, name); err != nil || held {
+	if held, err := dutytest.LeaseHeld(ctx, database.Pool, name); err != nil || held {
 		t.Fatalf("LeaseHeld answered %v, %v after the holding transaction committed; want false", held, err)
 	}
 	third, err := database.Pool.Begin(ctx)

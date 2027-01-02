@@ -64,10 +64,3 @@ var (
 	ResultSupersessionReviewer       = Condition{"supersession without independent reviewer identity"}
 	ResultSupersessionAlreadySet     = Condition{"supersession already recorded with different details"}
 )
-
-var (
-	CIVerificationQueryInvalid = Condition{"ci verification query invalid"}
-	// CIVerificationNotFound is an issue of GET /api/v2/ci-verification that the caller may not see,
-	// one whose repository is not the repository the request names, or a head with no CI record.
-	CIVerificationNotFound = Condition{"ci verification context or head not found"}
-)

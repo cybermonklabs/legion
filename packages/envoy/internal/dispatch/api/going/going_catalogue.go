@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 
@@ -31,22 +30,6 @@ var GoingToolsLeftOut = []struct{ Tool, Reason string }{
 	{"dispatch_api", "dispatch_api sends a request of any route of the table under /api/v1 and /api/v2, the writes the catalogue leaves out among them"},
 	{"dispatch_issue_blocker_add", "dispatch_issue_blocker_add would send its blocked_by list as the body member of that name, since the catalogue's caller sends each argument as the member of its own name (GoingCaller.Do), and that member replaces the issue's whole list of blocked-by links"},
 	{"dispatch_issue_blocker_remove", "dispatch_issue_blocker_remove would send its list the same way, so the catalogue has no action that changes an issue's blocked-by links"},
-}
-
-func goingToolsLeftOutNames() string {
-	tools := make([]string, len(GoingToolsLeftOut))
-	for index, left := range GoingToolsLeftOut {
-		tools[index] = left.Tool
-	}
-	return checkkit.JoinAnd(tools)
-}
-
-func goingToolsLeftOutReasons() string {
-	reasons := make([]string, len(GoingToolsLeftOut))
-	for index, left := range GoingToolsLeftOut {
-		reasons[index] = left.Reason
-	}
-	return strings.Join(reasons, ", ") + ", and the loop that proposes operations must never propose any of them"
 }
 
 func mutatingRoutes(routes []core.ApiRoute) map[string]bool {
@@ -182,24 +165,5 @@ func buildGoingCatalogueOf(tools []toolspec.DispatchTool, routes []core.ApiRoute
 		sort.Strings(refusals)
 		return core.GoingCatalogue{}, fmt.Errorf("%d catalogue entry problem(s):\n%s", len(refusals), strings.Join(refusals, "\n"))
 	}
-	catalogue.ActionsV2 = goingActionsV2(catalogue)
 	return catalogue, nil
-}
-
-func goingActionsV2(catalogue core.GoingCatalogue) []core.GoingActionV2 {
-	actions := make([]core.GoingActionV2, len(catalogue.ActionsForAPI))
-	for index, action := range catalogue.ActionsForAPI {
-		routes := make([]core.GoingRouteV2, len(action.Routes))
-		for at, route := range action.Routes {
-			routes[at] = core.GoingRouteV2{Method: route.Method, Pattern: route.Pattern}
-			if route.State != "" {
-				routes[at].Body = goingtools.Arguments{"state": goingtools.ArgumentString(string(route.State))}
-			}
-		}
-		actions[index] = core.GoingActionV2{
-			Action: action.Action, Description: action.Description, Routes: routes,
-			Relations: action.Relations, Request: action.Request, Example: action.Example,
-		}
-	}
-	return actions
 }

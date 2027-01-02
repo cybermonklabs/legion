@@ -291,14 +291,13 @@ export function useSimProcesses(
 
   rowShutdown(() => {
     scheduler.uninstall();
-    const current: Stores = new Map(ROUTED_STORES.map((key) => [key, globals[key]]));
     for (const key of ROUTED_STORES) delete globals[key];
     for (const { stores } of simulated.values()) {
       for (const key of ROUTED_STORES) globals[key] = stores.get(key);
       resetEnvoySessionsForTests();
     }
     for (const key of ROUTED_STORES) {
-      const value = current.get(key);
+      const value = outside.get(key);
       if (value === undefined) delete globals[key];
       else globals[key] = value;
     }

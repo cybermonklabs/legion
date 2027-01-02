@@ -52,7 +52,6 @@
 ["TestGoingStreamResumedAfterTheDeleteGivesOnlyTheWithdrawal"]	300
 ["TestTheBarCardRecordCountsThinkingTokens"]	300
 ["TestTheCapabilityRouteNamesTheGroupsModel"]	300
-["TestTheGoingCatalogueIsMountedOnTheServedTable"]	300
 ["TestTheGoingSweepEndsARunOverdueByMoreThanADay"]	300
 ["TestTheGoingSweepEndsARunPastItsWindowOnce"]	300
 ["TestTheGraphReadOfARunWithdrawnBeforeItsEndingAnswersWhatItsStreamWillAnswer"]	300

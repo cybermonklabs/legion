@@ -48,8 +48,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and question. A sent question reads unanswered once that wait has passed with no answer. The first delivery " +
 			"sweep pass after the wait clears a side question still owed with no answer, so the definition " +
 			"then reads agent.state none. The definition changes nothing in the record, " +
-			"appends no event, is kept for the caller alone, and is recorded as the caller's question about those words (GET " +
-			"/words). It needs the person scope; with no model group for Rewrite and Define (DISPATCH_REWRITE_DEFINE_MODEL_*) " +
+			"appends no event, is kept for the caller alone, and is recorded as the caller's question about those " +
+			"words. It needs the person scope; with no model group for Rewrite and Define (DISPATCH_REWRITE_DEFINE_MODEL_*) " +
 			"it is 503 DEFINE_NO_MODEL. A Dispatch-Test-Model header is 400 TEST_MODEL_REFUSED: a deployment serves no " +
 			"test model.",
 		Recovery:    core.RecoverableWrite[core.DefinitionRecovery]{Write: (&Server{Server: s}).createDefinition, Replay: (&Server{Server: s}).replayDefinition}.On(s),
