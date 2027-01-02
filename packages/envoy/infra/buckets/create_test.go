@@ -87,16 +87,6 @@ func assertUnchanged(t *testing.T, js natsgo.JetStreamContext, bucket string, be
 func TestACreateOfAnAbsentBucketTakesNoWriterProof(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	uri, js := server(t)
-	code, stdout, stderr := runCreate(t, "create", "--nats", uri, "--bucket", bus.CIStateBucket)
-	want := "created " + bus.CIStateBucket + " (1 copies)" + uncertainCreateSuffix
-	if code != 0 || stdout != want || stderr != "" {
-		t.Fatalf("create of the absent %s = %d, want 0, %q and nothing on standard error\nstdout: %s\nstderr: %s", bus.CIStateBucket, code, want, stdout, stderr)
-	}
-	info := streamOf(t, js, bus.CIStateBucket)
-	if info.Config.MaxAge != bus.CIStateBucketMaxAge || info.Config.Storage != natsgo.FileStorage || info.Config.Replicas != 1 || info.Config.MaxMsgsPerSubject != 1 {
-		t.Fatalf("KV_%s after create: %+v; want file storage, one copy, one value a key and max age %s", bus.CIStateBucket, info.Config, bus.CIStateBucketMaxAge)
-	}
-
 	for _, flags := range [][]string{
 		{"--host", "box-1"},
 		{"--kube-context", "prod"},
@@ -112,6 +102,16 @@ func TestACreateOfAnAbsentBucketTakesNoWriterProof(t *testing.T) {
 	}
 	if _, err := js.StreamInfo("KV_" + bus.CIStateBucket); !errors.Is(err, natsgo.ErrStreamNotFound) {
 		t.Fatalf("a create refused as a usage error made KV_%s: %v", bus.CIStateBucket, err)
+	}
+
+	code, stdout, stderr := runCreate(t, "create", "--nats", uri, "--bucket", bus.CIStateBucket)
+	want := "created " + bus.CIStateBucket + " (1 copies)" + uncertainCreateSuffix
+	if code != 0 || stdout != want || stderr != "" {
+		t.Fatalf("create of the absent %s = %d, want 0, %q and nothing on standard error\nstdout: %s\nstderr: %s", bus.CIStateBucket, code, want, stdout, stderr)
+	}
+	info := streamOf(t, js, bus.CIStateBucket)
+	if info.Config.MaxAge != bus.CIStateBucketMaxAge || info.Config.Storage != natsgo.FileStorage || info.Config.Replicas != 1 || info.Config.MaxMsgsPerSubject != 1 {
+		t.Fatalf("KV_%s after create: %+v; want file storage, one copy, one value a key and max age %s", bus.CIStateBucket, info.Config, bus.CIStateBucketMaxAge)
 	}
 }
 

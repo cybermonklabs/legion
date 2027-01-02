@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -393,7 +394,7 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 	if err != nil || named == generic {
 		t.Fatalf("named checker %s, generic checker %s: %v", named, generic, err)
 	}
-	bus := workflowNATS(t)
+	bus := testnats.StartEndingServiceLogins(t)
 	sessions := &idleWakeRig{t: t, natsURL: bus, listener: startIdleRigListener(t, bus, "checker-comparison-"+randomSuffix(t))}
 	genericSession := sessions.startController("generic-checker-"+randomSuffix(t), true)
 	namedSession := sessions.startController("named-checker-"+randomSuffix(t), true)

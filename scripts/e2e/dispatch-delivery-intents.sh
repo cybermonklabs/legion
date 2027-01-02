@@ -340,7 +340,7 @@ nats_address=$(report_address "$work/logs/nats.log" 'Listening for client connec
 nats_url=nats://$nats_address
 FIXTUREBUCKETS_NKEY_SEED_FILE=$nats_static_seed \
   provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$work/logs/fixturebuckets.log" \
-  -native-stores -role-stores
+  -native-stores -role-stores -clickhouse-durable
 FIXTURESESSIONS_NKEY_SEED_FILE=$nats_static_seed \
   start_process sessions "$work/bin/fixturesessions" -url "$nats_url" -hear \
   -session dintents-a -session dintents-b

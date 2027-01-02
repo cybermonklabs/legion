@@ -121,7 +121,7 @@ func newMsgidRig(t *testing.T, caller msgidCaller) *msgidRig {
 	t.Helper()
 	broker := newBrokerRig(t)
 	r := &msgidRig{t: t, caller: caller, front: newMsgidFront(t), accounted: map[uint64]msgidCopy{}}
-	_, r.natsURL = testnats.StartInProcess(t)
+	r.natsURL = testnats.StartEndingServiceLogins(t)
 	conn := testnats.Connect(t, r.natsURL)
 	var err error
 	if r.js, err = jetstream.New(conn); err != nil {

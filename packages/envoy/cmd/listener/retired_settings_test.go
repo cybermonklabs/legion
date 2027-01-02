@@ -18,13 +18,18 @@ func TestTheListenerRefusesToStartWithASettingOfARetiredKindOfListener(t *testin
 	for name, value := range map[string]string{"ENVOY_EDGE_PROJECTS": "EXAMPLE", "ENVOY_LISTENER_ROLE": "host"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			lookup := func(value string) func(string) (string, bool) {
-				return func(asked string) (string, bool) { return value, asked == name }
+			alone := func(value string) func(string) string {
+				return func(asked string) string {
+					if asked != name {
+						return ""
+					}
+					return value
+				}
 			}
-			if err := refuseRetiredSettings(lookup("")); err != nil {
+			if err := refuseRetiredSettings(alone("")); err != nil {
 				t.Fatalf("control: %s set to nothing = %v, want it taken", name, err)
 			}
-			if err := refuseRetiredSettings(lookup(value)); err == nil || !strings.Contains(err.Error(), name+" is set") {
+			if err := refuseRetiredSettings(alone(value)); err == nil || !strings.Contains(err.Error(), name+" is set") {
 				t.Fatalf("%s=%s = %v, want a refusal that names it", name, value, err)
 			}
 

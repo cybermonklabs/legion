@@ -49,7 +49,7 @@ type leftSessionClaimsLive struct {
 	failedAt          string
 }
 
-//nolint:paralleltest // a live proof whose daemon, scratch Dispatch and listener run on the one NATS server LEGION_E2E_NATS_URL names, and which writes the file LEGION_E2E_DAEMON_LOG names and the dispatch.log beside it, which a proof beside it would share.
+//nolint:paralleltest // a live proof which writes the file LEGION_E2E_DAEMON_LOG names and the dispatch.log beside it, which a proof beside it would share.
 func TestLeftSessionClaimsLive(t *testing.T) {
 	r := newLeftSessionClaimsLive(t)
 	r.step("a-fresh-session-releases-the-left-session", r.freshSessionReleasesTheLeftSession)
@@ -59,10 +59,10 @@ func TestLeftSessionClaimsLive(t *testing.T) {
 
 func newLeftSessionClaimsLive(t *testing.T) *leftSessionClaimsLive {
 	t.Helper()
-	natsURL := os.Getenv(liveNATSURLEnv)
-	if natsURL == "" {
-		t.Skipf("%s is unset, so there is no broker for Dispatch's events, the listener and the daemon's intake; scripts/e2e/left-session-claims.sh starts a nats-server and sets it", liveNATSURLEnv)
+	if os.Getenv(liveNATSURLEnv) == "" {
+		t.Skipf("%s is unset: scripts/e2e/left-session-claims.sh sets it and runs this proof", liveNATSURLEnv)
 	}
+	natsURL := testnats.StartEndingServiceLogins(t)
 	checkout := liveCLICheckout(t)
 	daemonLog := os.Getenv(liveDaemonLogEnv)
 	listener := startIdleRigListener(t, natsURL, "left-session-claims").url

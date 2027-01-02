@@ -1589,7 +1589,7 @@ func (h roomHub) pushConsumerOnARoomSubject(t *testing.T) {
 	publishedAfterSubs(t, h.admin, receiver)
 
 	listener := h.listenerConn(t)
-	durable := bus.ListenerDurable("example-hub")
+	const durable = "room-forgery"
 	const forgedSubject = "notifications.github.acme.widgets.pull.7"
 	body, err := json.Marshal(map[string]any{"stream_name": bus.Stream, "config": map[string]any{
 		"durable_name": durable, "deliver_subject": relaySubject, "filter_subject": forgedSubject,

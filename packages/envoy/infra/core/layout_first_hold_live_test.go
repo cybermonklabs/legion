@@ -1689,7 +1689,7 @@ func importSend(t *testing.T, step, account string, kind jwt.ExportType, local s
 		for _, carried := range bus.StreamCarriedSubjects() {
 			sends = append(sends, instance(carried))
 		}
-		sends = append(sends, native.CatchupPrefix+"p1.session.s1", "$KV.envoy_webhook_handled.github.queue-replay")
+		sends = append(sends, native.CatchupPrefix+"p1.session.s1", "$KV.envoy_webhook_handled.github.queue-replay", "$KV.envoy_sessions.s1")
 	}
 	if i := slices.IndexFunc(sends, func(send string) bool { return natsserver.SubjectMatchesFilter(send, local) }); i >= 0 {
 		return sends[i]

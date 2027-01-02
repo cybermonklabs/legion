@@ -17,7 +17,7 @@ import (
 
 func TestTheControllerOnlyHearsFeedChangesFromDispatch(t *testing.T) {
 	t.Parallel()
-	_, natsURL := testnats.StartInProcess(t)
+	natsURL := testnats.StartEndingServiceLogins(t)
 	var board *scratchDispatch
 	r := newIdleRigWith(t, idleRigOptions{
 		natsURL: natsURL,

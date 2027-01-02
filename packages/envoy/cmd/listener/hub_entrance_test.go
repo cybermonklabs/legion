@@ -31,10 +31,10 @@ const (
 )
 
 var hubEntranceRoutes = []struct{ method, path string }{
+	{http.MethodPost, "/v1/messages/send"},
 	{http.MethodGet, "/v1/roles/hub-entrance-role"},
 	{http.MethodGet, "/v1/registry/ses_hub_entrance"},
 	{http.MethodGet, "/v1/sessions"},
-	{http.MethodPost, "/v1/messages/send"},
 	{http.MethodPost, "/v1/messages/publish"},
 	{http.MethodPut, "/v1/legion/agents"},
 	{http.MethodPut, "/v1/legion/agents/sessions/ses_hub_entrance"},

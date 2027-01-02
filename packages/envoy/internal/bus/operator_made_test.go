@@ -67,9 +67,9 @@ func TestEachMissingStoreNamesItsMakersRepair(t *testing.T) {
 		{"ENVOY_NOTIFICATIONS", true, false, natsgo.ErrStreamNotFound, "ENVOY_NOTIFICATIONS" + notMadeWords + sessionListenerRepair + streamNotFound, true, false},
 		{"KV_legion_agents", true, true, natsgo.ErrBucketNotFound, "KV_legion_agents" + notMadeWords + sessionListenerRepair + variableRemoval + bucketNotFound, true, false},
 		{"KV_envoy_dpop_proofs", true, false, natsgo.ErrBucketNotFound, "KV_envoy_dpop_proofs" + notMadeWords + sessionListenerRepair + bucketNotFound, true, false},
-		{"KV_envoy_roles", true, true, natsgo.ErrBucketNotFound, "KV_envoy_roles" + bucketMissingWords, false, true},
-		{"KV_envoy_sessions", true, false, natsgo.ErrStreamNotFound, "KV_envoy_sessions" + bucketMissingWords, false, true},
-		{"KV_envoy_known_sessions", false, false, natsgo.ErrBucketNotFound, "KV_envoy_known_sessions" + bucketMissingWords, false, true},
+		{"KV_envoy_ci_state", true, true, natsgo.ErrBucketNotFound, "KV_envoy_ci_state" + bucketMissingWords, false, true},
+		{"KV_envoy_ci_state", true, false, natsgo.ErrStreamNotFound, "KV_envoy_ci_state" + bucketMissingWords, false, true},
+		{"KV_envoy_ci_state", false, false, natsgo.ErrBucketNotFound, "KV_envoy_ci_state" + bucketMissingWords, false, true},
 		{"ENVOY_NOTIFICATIONS", false, false, natsgo.ErrStreamNotFound, "ENVOY_NOTIFICATIONS is missing: " + sessionListenerRepair + streamNotFound, false, false},
 		{"ENVOY_NOTIFICATIONS", false, true, natsgo.ErrStreamNotFound, "ENVOY_NOTIFICATIONS is missing: " + sessionListenerRepair + streamNotFound, false, false},
 		{"ENVOY_CI_EVENTS", true, true, nil, "ENVOY_CI_EVENTS" + notMadeWords + topologyJobRepair, true, false},
@@ -162,12 +162,12 @@ func TestAnOperatorMadeStartAnswersAMissingCopiedBucketAsMissing(t *testing.T) {
 	t.Cleanup(client.Close)
 	writes.Take(t)
 
-	bucket := &natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: natsgo.FileStorage}
+	bucket := &natsgo.KeyValueConfig{Bucket: bus.CIStateBucket, Storage: natsgo.FileStorage}
 	_, err = bus.EnsureKeyValue(t.Context(), client.Conn, client.JS(), bucket)
-	require.EqualError(t, err, "KV_envoy_roles STREAM.INFO"+bucketMissingWords)
+	require.EqualError(t, err, "KV_envoy_ci_state STREAM.INFO"+bucketMissingWords)
 	require.ErrorIs(t, err, bus.ErrBucketMissing, "a missing copied bucket was not answered missing")
 	require.NotErrorIs(t, err, bus.ErrStreamNotMade, "a missing copied bucket was answered as a store no start makes")
-	_, err = adminJS.StreamInfo("KV_" + bus.RoleClaimBucket)
+	_, err = adminJS.StreamInfo("KV_" + bus.CIStateBucket)
 	require.ErrorIs(t, err, natsgo.ErrStreamNotFound, "the start made the copied bucket")
 	require.Empty(t, writes.Take(t), "the start asked for a stream write")
 }

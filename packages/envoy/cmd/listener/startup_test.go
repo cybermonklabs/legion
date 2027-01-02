@@ -610,13 +610,31 @@ func TestTheListenerStartsOverKeysAnEarlierListenerStored(t *testing.T) {
 
 func TestTheListenerServesWithinItsOwnGrant(t *testing.T) {
 	t.Parallel()
-	const machineID = "own-grant"
-	seed, public := testnats.User(t)
-	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: entryGrant(t, natsgrant.KindListener, machineID)})
-	bustest.ProvisionURL(t, granted.AdminURL, 1)
-	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID, bus.NkeySeedEnvVar+"="+seed)
-	listener.waitHealthy(t)
-	if output := listener.Output.String(); strings.Contains(strings.ToLower(output), "permissions violation") {
-		t.Fatalf("the server refused the listener a subject:\n%s", output)
+	for kind, row := range map[string]struct {
+		env        []string
+		clickHouse error
+	}{
+		natsgrant.KindListener:         {},
+		natsgrant.KindDispatchListener: {env: []string{bus.NoSessionConsumerGrantEnvVar + "=true"}, clickHouse: natsgo.ErrConsumerNotFound},
+	} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			const machineID = "own-grant"
+			seed, public := testnats.User(t)
+			granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: entryGrant(t, kind, machineID)})
+			bustest.ProvisionURL(t, granted.AdminURL, 1)
+			listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID, append(row.env, bus.NkeySeedEnvVar+"="+seed)...)
+			listener.waitHealthy(t)
+			if refused := violations(granted.Log()); len(refused) != 0 {
+				t.Errorf("the server refused the listener %d calls:\n%s", len(refused), strings.Join(refused, "\n"))
+			}
+			js, err := testnats.Connect(t, granted.AdminURL).JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatalf("open JetStream: %v", err)
+			}
+			if _, err := js.ConsumerInfo(bus.Stream, bus.ClickHouseDurable); !errors.Is(err, row.clickHouse) {
+				t.Errorf("ClickHouse's durable after the start: %v, want %v", err, row.clickHouse)
+			}
+		})
 	}
 }

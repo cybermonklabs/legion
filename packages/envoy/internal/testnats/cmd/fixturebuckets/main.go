@@ -1,8 +1,8 @@
 // Command fixturebuckets provisions the operator-managed buckets on a test's or dev rig's NATS
 // server and marks it as a fixture (bustest.Provision).
 //
-//	fixturebuckets -url nats://127.0.0.1:4222 [-replicas 1] [-private-projects | -private-projects-synced] [-ci-evidence] [-native-stores] [-role-stores]
-//	FIXTUREBUCKETS_URL=nats://127.0.0.1:4222 fixturebuckets [-replicas 1] [-private-projects | -private-projects-synced] [-ci-evidence] [-native-stores] [-role-stores]
+//	fixturebuckets -url nats://127.0.0.1:4222 [-replicas 1] [-private-projects | -private-projects-synced] [-ci-evidence] [-native-stores] [-role-stores] [-clickhouse-durable]
+//	FIXTUREBUCKETS_URL=nats://127.0.0.1:4222 fixturebuckets [-replicas 1] [-private-projects | -private-projects-synced] [-ci-evidence] [-native-stores] [-role-stores] [-clickhouse-durable]
 //
 // A listener that serves callers without a login of their own reads the list of private projects.
 // Where a Dispatch writes that list, give -private-projects, which makes its bucket. Where none
@@ -11,6 +11,8 @@
 // -native-stores makes the stores of the sessions' native path (bustest.ProvisionNative), those of
 // -private-projects and -ci-evidence among them. Give it before a listener starts there, which would
 // make the log without that path's lanes. -role-stores makes those of the role service.
+// -clickhouse-durable makes ClickHouse's durable on the log, for a rig whose only listener is the one beside
+// Dispatch: that listener's login may not make it, so without it each start waits for the server's answer.
 //
 // A script whose URL can carry a credential, a password or a token, gives it in FIXTUREBUCKETS_URL:
 // every user of the machine reads a process's arguments, and only its owner its environment.
@@ -53,6 +55,7 @@ func run(args []string, stdout io.Writer, getenv func(string) string) error {
 	ciEvidenceMaxBytes := flags.Int64("ci-evidence-max-bytes", 64<<20, "maximum bytes per dedicated CI stream")
 	nativeStores := flags.Bool("native-stores", false, "also provision the stores of the sessions' native path, on a server without a log")
 	roleStores := flags.Bool("role-stores", false, "also provision the role service's stores, with every role served by the service")
+	clickHouseDurable := flags.Bool("clickhouse-durable", false, "also make ClickHouse's durable on the log")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -63,7 +66,7 @@ func run(args []string, stdout io.Writer, getenv func(string) string) error {
 		*url = getenv("FIXTUREBUCKETS_URL")
 	}
 	if *url == "" || flags.NArg() > 0 {
-		return fmt.Errorf("usage: fixturebuckets -url nats://127.0.0.1:<port> [-replicas N] [-private-projects | -private-projects-synced] [-ci-evidence] [-native-stores] [-role-stores], or FIXTUREBUCKETS_URL in place of -url")
+		return fmt.Errorf("usage: fixturebuckets -url nats://127.0.0.1:<port> [-replicas N] [-private-projects | -private-projects-synced] [-ci-evidence] [-native-stores] [-role-stores] [-clickhouse-durable], or FIXTUREBUCKETS_URL in place of -url")
 	}
 	if strings.Contains(*url, ",") {
 		return fmt.Errorf("the URL names a list of servers (it holds a ','), and nats.go would dial any of them: a fixture provisions one server, its own, so give it that server alone")
@@ -94,7 +97,7 @@ func run(args []string, stdout io.Writer, getenv func(string) string) error {
 			return err
 		}
 	}
-	if *privateProjects || *privateProjectsSynced || *ciEvidence || *roleStores {
+	if *privateProjects || *privateProjectsSynced || *ciEvidence || *roleStores || *clickHouseDurable {
 		js, err := conn.JetStream()
 		if err != nil {
 			return err
@@ -116,6 +119,12 @@ func run(args []string, stdout io.Writer, getenv func(string) string) error {
 		}
 		if *roleStores {
 			if err := rolestoretest.ProvisionCopies(js, *replicas); err != nil {
+				return err
+			}
+		}
+		if *clickHouseDurable {
+			config := bus.ClickHouseDurableConfig()
+			if _, err := js.AddConsumer(bus.Stream, &config); err != nil {
 				return err
 			}
 		}

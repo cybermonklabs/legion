@@ -483,6 +483,9 @@ func writerFamilies() []writerFamily {
 	}
 }
 
+// clientsKeyWrites are the buckets whose keys CLIENTS may write. No grant writes bus.SessionBucket: it is here because
+// CLIENTS creates consumers on the streams beside it in LEGACY, and verify.RuleContainmentAccount refuses a capture that
+// such a consumer could deliver to and CLIENTS could not write.
 func clientsKeyWrites() []string {
 	return append(bus.ListenerBuckets(), bus.SessionBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket)
 }

@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -32,7 +34,9 @@ func proveCommittedFoldAfterParentLeft(t *testing.T, role claim.Role) {
 	r := prepareHeldMergeCloseLive(t, true)
 	r.missedFold.fold.slot.Role = string(role)
 	workers := r.newFoldProcessRuntime()
-	natsURL := r.cfg.NatsURLs[0]
+	natsURL := testnats.StartEndingServiceLogins(t)
+	r.cfg.NatsURLs, r.js = []string{natsURL}, workflowJetStream(t, natsURL)
+	testnats.CreateStream(t, r.js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
 	listener := startIdleRigListener(t, natsURL, "fold-parent-left")
 	r.cfg.EnvoyURL = listener.url
 	r.bootWithArchitect(workers.tune)

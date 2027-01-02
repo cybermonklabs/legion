@@ -76,6 +76,7 @@ The script drops every inherited `BROKER_*`, `DISPATCH_*`, `ENVOY_*` and `NATS_*
 Bun runs with `--no-env-file`, for both the checkout driver and its bundle, so a working-directory `.env` cannot restore those connection-routing variables.
 The rig starts its own JetStream server using `internal/testnats/cmd/natsd` and reads the server's chosen loopback address and port from its log.
 It runs `internal/testnats/cmd/fixturebuckets` to provision the operator-managed stores before starting the listener, those of the sessions' native path (`-native-stores`) and of the role service (`-role-stores`) among them.
+It also makes ClickHouse's durable (`-clickhouse-durable`), which the login of this listener may not make.
 The listener reports `/healthz` 503 `waiting` while a required bucket is missing.
 The rig starts `cmd/dev-oidc-issuer` through `lib/dispatch-identity.sh` to give Dispatch its identity at the listener.
 It starts the real listener with that issuer's audience and principal.
