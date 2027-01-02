@@ -22,6 +22,6 @@ func TestThisBuildWritesATasksIssueIntoAPlanThatHoldsNone(t *testing.T) {
 	if written := apitest.IssueDocumentUpload(t, handler, issue, "plan.md", apitest.QualifiedIssuePlan); written.Code != http.StatusCreated {
 		t.Fatalf("this build putting issue into a plan that holds none: status=%d body=%s, want 201", written.Code, written.Body.String())
 	}
-	version := apitest.ReadVersionBlocks(t, handler, "/api/v1/artifacts/"+plan.ID+"/versions/2?blocks=true")
+	version := apitest.ReadVersionBlocks(t, handler, "/api/v2/artifacts/"+plan.ID+"/versions/2?include=blocks")
 	apitest.RequireTaskAttribute(t, "version 2 of the plan", version, "issue", pmdoc.BlockAttributeIssue, map[string]string{"child": "dispatch://ACME-2"})
 }

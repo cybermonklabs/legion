@@ -21,6 +21,7 @@ func TestTheRoleServicesGrantIsItsSendsItsHandOverAndItsReplies(t *testing.T) {
 			"_INBOX_envoy.dispatch.*.roles.>",
 			"_INBOX_envoy.daemon.*.roles.>",
 			"_INBOX_envoy.operator.*.roles.>",
+			"envoy.live.session.*.*",
 			"$SYS.REQ.USER.INFO",
 		},
 		Subscribe: []string{
