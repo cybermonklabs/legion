@@ -620,7 +620,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		{"merge_bot_run_jobs", "the merge bot's read of a run's jobs (Bot.StagingGitHub.RunJobs)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _ = bot.StagingGitHub.RunJobs(t.Context(), "acme/bot-run-jobs", 25)
 		}},
-		{"merge_bot_branch_head", "the landing's and the staging access's read of the default branch's head (Bot.StagingGitHub.BranchHead)", mergebot.GitHubCaller, func(t *testing.T) {
+		{"merge_bot_branch_head", "the landing's and the staging access's read of the default branch's head, and the read of an unsent staging push's ref at the end of its send budget (Bot.StagingGitHub.BranchHead)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _ = bot.StagingGitHub.BranchHead(t.Context(), "acme/bot-branch-head", "main")
 		}},
 		{"merge_bot_workflows_tree", "the staging access's read of a commit's workflows directory (Bot.StagingGitHub.WorkflowsTree)", mergebot.GitHubCaller, func(t *testing.T) {

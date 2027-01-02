@@ -233,9 +233,14 @@ func (r *Rig) StopTunnels(answer func(http.ResponseWriter)) (resume func()) {
 	return r.stopAnswering(http.MethodConnect, answer)
 }
 
+func (r *Rig) StopRequests(answer func(http.ResponseWriter)) (resume func()) {
+	return r.stopAnswering(requestsPath, answer)
+}
+
 const (
-	everyPath = "/"
-	tradePath = "/v1/oauth/token"
+	everyPath    = "/"
+	tradePath    = "/v1/oauth/token"
+	requestsPath = "/v1/requests"
 )
 
 func (r *Rig) stopAnswering(where string, answer func(http.ResponseWriter)) (resume func()) {
@@ -382,7 +387,7 @@ func (r *Rig) serveBroker(w http.ResponseWriter, req *http.Request) {
 		r.serveEnroll(w, req)
 	case req.Method == http.MethodPost && strings.HasPrefix(path, "/v1/enrollments/") && strings.HasSuffix(path, "/renew"):
 		r.serveRenew(w, req)
-	case req.Method == http.MethodPost && path == "/v1/requests":
+	case req.Method == http.MethodPost && path == requestsPath:
 		r.serveRequest(w, req)
 	case req.Method == http.MethodPost && strings.HasPrefix(path, "/v1/requests/") && strings.HasSuffix(path, "/cancel"):
 		r.serveCancel(w, req)

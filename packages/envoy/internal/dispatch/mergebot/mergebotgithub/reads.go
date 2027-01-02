@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -536,7 +535,7 @@ func (r Reads) WorkflowsTree(ctx context.Context, repo, sha string) (string, err
 	if err != nil {
 		return "", err
 	}
-	dir, err := r.client.Dir(ctx, token, owner, name, sha, ".github/workflows", func(string, notes.Kind) bool { return false })
+	dir, err := r.client.Dir(ctx, token, owner, name, sha, ".github/workflows", nil)
 	return dir.SHA, err
 }
 

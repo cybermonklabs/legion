@@ -92,7 +92,8 @@ func TestMergeBotStagingAccessFollowsTheMembersChangedFiles(t *testing.T) {
 			tokens := &accessRecorder{}
 			b := &Bot{Tokens: tokens, StagingGitHub: memberChanges{changes: row.changes, err: row.err}}
 			holdDefaultBranch(b, "acme/widgets", "main")
-			req, ok := b.stagingRequest(t.Context(), Staging{Repo: "acme/widgets", BaseSHA: "base", Members: members})
+			req, _, outcome := b.stagingRequest(t.Context(), Staging{Repo: "acme/widgets", BaseSHA: "base", Members: members})
+			ok := outcome == accessGiven
 			if row.refused {
 				if ok || len(tokens.asked) != 0 {
 					t.Fatalf("an unread change list built a request (%v) and asked for access %v", ok, tokens.asked)
@@ -119,6 +120,7 @@ func TestMergeBotStagingAccessFollowsTheMembersChangedFiles(t *testing.T) {
 //
 // It fails where a staging on a base behind main's workflows asks for the plain profile.
 func TestMergeBotStagingAccessFollowsTheBaseAgainstTheDefaultBranch(t *testing.T) {
+	t.Parallel()
 	members := []Member{{Number: 1, Head: "aaaa"}, {Number: 2, Head: "bbbb"}}
 	plain := map[int]MemberChange{1: {Files: []string{"README.md"}}, 2: {Files: []string{"src/main.go"}}}
 	moved := map[string]string{"base": "workflows-1", "main-2": "workflows-2"}
@@ -140,6 +142,7 @@ func TestMergeBotStagingAccessFollowsTheBaseAgainstTheDefaultBranch(t *testing.T
 		{name: "a workflows directory unreadable", changes: plain, reads: memberChanges{main: "main-2", trees: moved, treeErr: errors.New("GitHub answered 502")}, workflows: true, mainReads: 1, treeReads: 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			mainReads, treeReads := 0, 0
 			reads := row.reads
 			reads.changes, reads.mainReads, reads.treeReads = row.changes, &mainReads, &treeReads
@@ -148,7 +151,8 @@ func TestMergeBotStagingAccessFollowsTheBaseAgainstTheDefaultBranch(t *testing.T
 			if !row.noBranch {
 				holdDefaultBranch(b, "acme/widgets", "main")
 			}
-			_, ok := b.stagingRequest(t.Context(), Staging{Repo: "acme/widgets", BaseSHA: "base", Members: members})
+			_, _, outcome := b.stagingRequest(t.Context(), Staging{Repo: "acme/widgets", BaseSHA: "base", Members: members})
+			ok := outcome == accessGiven
 			if !ok || len(tokens.asked) != 1 || tokens.asked[0] != row.workflows {
 				t.Fatalf("request built %v, access asked %v; want one access with workflows %v", ok, tokens.asked, row.workflows)
 			}

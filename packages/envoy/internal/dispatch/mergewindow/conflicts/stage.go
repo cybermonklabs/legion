@@ -284,13 +284,13 @@ func (r *repository) stage(ctx context.Context, req StageRequest) (StageAnswer, 
 			return answer, nil
 		}
 		ref := "refs/heads/" + req.Ref
-		if _, err := g.run(ctx, nil, "push", "--force-with-lease="+ref+":", "--", "origin", tip+":"+ref); err != nil {
+		if _, err := g.executeWhole(ctx, nil, nil, true, "push", "--force-with-lease="+ref+":", "--", "origin", tip+":"+ref); err != nil {
 			refs, readErr := g.remoteStagingRefs(ctx, []string{ref})
 			if readErr != nil || refs[ref] != tip {
 				if detail, refused := workflowsRefusal(err); refused {
 					return StageAnswer{}, &WorkflowsRefusedError{Ref: req.Ref, Detail: detail}
 				}
-				return StageAnswer{}, fmt.Errorf("push staging ref %s: %w", req.Ref, err)
+				return StageAnswer{}, fmt.Errorf("push staging ref %s: %w", req.Ref, clipGitError(err))
 			}
 		}
 		answer.Pushed = true
