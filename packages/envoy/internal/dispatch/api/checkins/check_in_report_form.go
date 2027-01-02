@@ -31,7 +31,7 @@ type checkInReportFormView struct {
 	ReportID  *string                 `json:"report_id" description:"The comment that is the check-in's report for due_at, or null while there is none. PATCH /api/v2/comments/{id} changes that report."`
 	Tasks     []checkInReportFormTask `json:"tasks" description:"The tasks under way that every reader of the issue sees, in the order of the issue's tasks: the report gives each a line, or names it in blocked."`
 	ThreadURL string                  `json:"thread_url" description:"The address of the check-in's thread, where the report goes and where the person asks."`
-	Questions []checkInFormQuestion   `json:"questions" description:"Each comment that the check-in's owner wrote in its thread after the session's last comment there and that no comment answers, the newest five, oldest first: the overall line answers each."`
+	Questions []checkInFormQuestion   `json:"questions" description:"Each reply that the check-in's owner wrote in its thread, not the comment that opens it, after the session's last comment there and that no comment answers, the newest five, oldest first: the overall line answers each."`
 }
 
 type checkInFormQuestion struct {

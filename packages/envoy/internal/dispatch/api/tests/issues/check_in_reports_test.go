@@ -850,3 +850,28 @@ func TestACheckInReminderCarriesTheFormWithEachTaskUnderWayAndEachQuestionNobody
 		t.Fatalf("the reminder reads\n%s\nwant\n%s", reminded.Reminder.Message, want)
 	}
 }
+
+func TestACheckInsOwnThreadOpeningIsNoQuestion(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	thread := f.Comment(t, map[string]any{"body": "Report on the digest here."}, "bob")
+	view := f.turnOn(t, thread, apitest.AnswersSession, "bob")
+	if form := f.reportForm(t, f.Issue); len(form.Questions) != 0 {
+		t.Fatalf("the report form gives the questions %+v, want none: bob's opening of the thread is where the check-in lives", form.Questions)
+	}
+	f.clock.Set(checkInStart.Add(2 * time.Hour))
+	first := f.recorded(t, "the first reminder", f.Issue, view.ID, apitest.AnswersSession)
+	if strings.Contains(first.Reminder.Message, "nobody answered") {
+		t.Fatalf("the reminder reads\n%s\nwant no question: the thread holds only bob's opening", first.Reminder.Message)
+	}
+
+	asked := f.reply(t, thread, "Does the digest go out at nine?", "bob")
+	form := f.reportForm(t, f.Issue)
+	if len(form.Questions) != 1 || form.Questions[0].ID != asked {
+		t.Fatalf("the report form gives the questions %+v, want bob's reply %s alone", form.Questions, asked)
+	}
+	f.reply(t, thread, "It goes out at nine.", apitest.AnswersSession)
+	if form := f.reportForm(t, f.Issue); len(form.Questions) != 0 {
+		t.Fatalf("the report form gives the questions %+v after the session's reply, want none", form.Questions)
+	}
+}

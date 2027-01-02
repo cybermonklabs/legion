@@ -529,3 +529,11 @@ test("a task line that starts with the link to its task reads the task's id from
     dueAt: AT,
   });
 });
+
+test("the form says that its due time line stays, since a form without it is refused", () => {
+  const FORM_HEAD =
+    "# Write after each colon. Keep the # Due at: line above as it is: dispatch check-in refuses a form without it. Dispatch ignores the other lines that start with #.";
+  const form = reportForm(VIEW, "ACME-7");
+  expect(form).not.toContain("Lines that start with # are from Dispatch, and it ignores them.");
+  expect(form).toContain(`# Due at: ${AT}\n${FORM_HEAD}\n`);
+});

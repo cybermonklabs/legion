@@ -130,14 +130,15 @@ type Querier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
-// OpenQuestions reads the questions of the check-in id that nobody answered: each comment in its
+// OpenQuestions reads the questions of the check-in id that nobody answered: each reply in its
 // thread that its owner wrote with no agent in between, after the last comment of the check-in's
-// session there, and that no comment answers. It gives the newest QuestionLimit, oldest first,
-// each text on one line and cut at a space after at most questionRunes characters.
+// session there, and that no comment answers. The comment that opens the thread is where the
+// check-in lives, so it is none. It gives the newest QuestionLimit, oldest
+// first, each text on one line and cut at a space after at most questionRunes characters.
 func OpenQuestions(ctx context.Context, q Querier, id string) ([]Question, error) {
 	rows, err := q.Query(ctx, `select asked.id::text, asked.body from (
 			select c.id, c.body, c.created_at from public.check_ins ci
-			join public.comments c on (c.id = ci.thread_id or c.reply_to = ci.thread_id)
+			join public.comments c on c.reply_to = ci.thread_id
 			where ci.id = $1 and c.deleted_at is null
 			  and c.author->>'kind' = 'user' and c.author->'act' is null and lower(c.author->>'id') = lower(ci.owner_login)
 			  and c.created_at > coalesce((select max(s.created_at) from public.comments s
@@ -326,7 +327,8 @@ func Message(in MessageInput) string {
 		}, "\n"))
 	}
 	parts = append(parts,
-		"Fill in the form below after each colon. Lines that start with # are from Dispatch, and it ignores them.",
+		"Fill in the form below after each colon. Keep the # Due at: line as it is: it names the reminder that the report answers, "+
+			"and dispatch check-in refuses a form without it. Dispatch ignores the other lines that start with #.",
 		"# Due at: "+in.DueAt.UTC().Format(time.RFC3339Nano),
 		overall+"\nOverall: ",
 		"# Each thing "+person+" can now use or see that is new since your last check-in, one line each.\nFinished: ",

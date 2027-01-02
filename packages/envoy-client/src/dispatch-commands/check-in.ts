@@ -222,7 +222,7 @@ export function reportForm(view: CheckInReportFormView, key: string): string {
   return `${[
     oneLine(`# Check-in for ${key}: ${view.title}`),
     oneLine(`# Due at: ${view.due_at}`),
-    "# Write after each colon. Lines that start with # are from Dispatch, and it ignores them.",
+    "# Write after each colon. Keep the # Due at: line above as it is: dispatch check-in refuses a form without it. Dispatch ignores the other lines that start with #.",
     ...(view.questions ?? []).map(({ url, text }) =>
       oneLine(`# ${p} asked in the thread, and nobody answered: ${url}: ${text}`)
     ),

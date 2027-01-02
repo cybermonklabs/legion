@@ -915,7 +915,7 @@
         "",
         "# Check-in for DSP-1: A title",
         "# Due at: 2026-01-02T03:04:05Z",
-        "# Write after each colon. Lines that start with # are from Dispatch, and it ignores them.",
+        "# Write after each colon. Keep the # Due at: line above as it is: dispatch check-in refuses a form without it. Dispatch ignores the other lines that start with #.",
         "# alice asked in the thread, and nobody answered: dispatch://DSP-1/comment/01234567-0000-4000-8000-000000000002: Does the first task ship today?",
         "Overall: ",
         "# Finished, Doing and From you: one short line for each thing. Write the first after the colon, and each other one on a line of its own under it.",

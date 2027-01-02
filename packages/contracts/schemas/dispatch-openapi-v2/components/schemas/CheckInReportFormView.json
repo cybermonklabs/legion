@@ -19,7 +19,7 @@
       "type": "string"
     },
     "questions": {
-      "description": "Each comment that the check-in's owner wrote in its thread after the session's last comment there and that no comment answers, the newest five, oldest first: the overall line answers each.",
+      "description": "Each reply that the check-in's owner wrote in its thread, not the comment that opens it, after the session's last comment there and that no comment answers, the newest five, oldest first: the overall line answers each.",
       "items": {
         "$ref": "#/components/schemas/CheckInFormQuestion"
       },

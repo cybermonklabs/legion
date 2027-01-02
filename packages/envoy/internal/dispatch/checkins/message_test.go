@@ -32,7 +32,8 @@ func TestAReminderOfTheDefaultPromptCarriesTheFormWithALineForEachTaskUnderWay(t
 		"\n" +
 		reminderGuide +
 		"\n" +
-		"Fill in the form below after each colon. Lines that start with # are from Dispatch, and it ignores them.\n" +
+		"Fill in the form below after each colon. Keep the # Due at: line as it is: it names the reminder that the report answers, " +
+		"and dispatch check-in refuses a form without it. Dispatch ignores the other lines that start with #.\n" +
 		"\n" +
 		"# Due at: 2027-01-02T08:00:00Z\n" +
 		"\n" +
@@ -132,5 +133,15 @@ func TestAReminderKeepsEachTaskNameAndQuestionOnOneLineOfItsOwn(t *testing.T) {
 	}
 	if !strings.Contains(got, "\n- [The (beta) links work](dispatch://ACME-7/tasks/default/links): \n") {
 		t.Fatalf("the reminder reads\n%s\nwant the task's name on its line, with no bracket that ends its link", got)
+	}
+}
+
+func TestAReminderSaysThatTheDueAtLineStaysInTheForm(t *testing.T) {
+	t.Parallel()
+	got := checkins.Message(reminderInput(checkins.DefaultPrompt))
+	if strings.Contains(got, "Lines that start with # are from Dispatch, and it ignores them.") ||
+		!strings.Contains(got, "Keep the # Due at: line as it is: it names the reminder that the report answers, "+
+			"and dispatch check-in refuses a form without it. Dispatch ignores the other lines that start with #.") {
+		t.Fatalf("the reminder reads\n%s\nwant it to say that the # Due at: line stays, since dispatch check-in refuses a form without it", got)
 	}
 }
