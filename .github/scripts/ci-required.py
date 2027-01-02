@@ -268,6 +268,7 @@ MIGRATION_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_previous_schema_test'},
 CHANNEL_READERS = {DISPATCH + '/pgchannels': {'pgchannels_test'}}
 MODULE_READERS = {
     **CHANNEL_READERS,
+    DISPATCH + '/doctext/callers': {'callers_test'},
     ENVOY + '/internal/lastseqfault/window/faultcases': {'faultcases_test'},
     ENVOY + '/internal/orbitimports': {'orbitimports_test'},
     ENVOY + '/internal/textcheck': {'textcheck_test'},
