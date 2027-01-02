@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { A_LOSS, ANY_LOSS, arrives, asks, follows, inTheMailbox, judged, lossesIn, MAIL_MS, MAY_BE_A_REPEAT, type NativeSession, owedLines, relayFrames, rowsWith, shows, storesOf, told } from "./host-records-native-checks";
+import { A_LOSS, AFTER_A_KILL_MS, ANY_LOSS, arrives, asks, follows, inTheMailbox, judged, lossesIn, MAIL_MS, MAY_BE_A_REPEAT, type NativeSession, owedLines, relayFrames, rowsWith, shows, storesOf, told } from "./host-records-native-checks";
 import { losesTheMailboxes, SESSION_RECORDS } from "./host-records-native-loss";
 import { attemptsOf } from "./host-records-native-moves";
 import { LATE_COPY_MS, marker } from "./host-records-pi-real-native";
@@ -10,6 +10,7 @@ const OLD_COPIES_MS = 60_000;
 const RECORD_LOST = /record of the messages that it handled was lost/gi;
 /** The line of a start at which only the gap shows the loss. Where Envoy names a message that the record lacks, the line goes on with "or" instead. */
 const ONLY_THE_GAP = "record of the messages that it handled was lost. A message can come again";
+const PUT_BACK = /that this session has had are missing in this conversation/i;
 const OTHER_SIGN = "record of the messages that it handled was lost, or this conversation was put back";
 /** The host's words for a gap, beside those for the record. */
 const A_GAP = /may be missing|mail can be missing|stream recreated/i;
@@ -95,22 +96,29 @@ export async function losesItsRecord(session: NativeSession, onANewDisk: () => N
   await Bun.sleep(LATE_COPY_MS);
   await asks(next);
   await next.capture("final-native");
-  const waitingCommand = command === undefined ? null : { rows: (await next.rows(id)).filter((row) => row.includes(command.text(waited!))).map((row) => row.slice(0, 700)), told: await attemptsOf(next, waiting) };
+  const all = { handled, onTheTopic, unread, fresh, later };
+  const ofBefore: Record<string, string> = { handled, onTheTopic, unread };
+  if (command !== undefined) Object.assign(ofBefore, { ranBefore: command.text(ranBefore!), waited: command.text(waited!) });
+  const counted = async (): Promise<Record<string, Json>> => {
+    const split = (await next.rows(id)).map((row) => row.split(/^envoy:$/m));
+    return Object.fromEntries(Object.entries({ ...all, ...ofBefore }).map(([name, words]) => {
+      // Dispatch's list of what people wrote also names a command, in a row that is no card.
+      const own = split.flatMap((parts) => (name in all ? parts : parts.slice(1))).filter((card) => card.includes(words));
+      return [name, { rows: own.length, saysRepeat: own.filter((card) => card.includes(MAY_BE_A_REPEAT)).length, read: next.requests(words) }];
+    }));
+  };
+  const atTheStart = { counts: await counted(), recordLost: timesIn(await told(next, id)), stillOwed: timesIn(await owedLines(next, id)) };
+  const waitingCommand = command === undefined ? null : await attemptsOf(next, waiting);
   await next.stopInOrder();
   await next.resume();
+  const last = marker("sent-after-a-later-start");
+  await arrives(next, last, AFTER_A_KILL_MS);
   await asks(next);
   await Bun.sleep(LATE_COPY_MS);
   await asks(next);
-  const atALaterStart = { recordLost: timesIn(await told(next, id)), ranBefore: command?.ran(ranBefore!) ?? null, waited: command?.ran(waited!) ?? null };
   await next.capture("after-a-later-start");
 
-  const all = { handled, onTheTopic, unread, fresh, later };
-  const cards = (await next.rows(id)).flatMap((row) => row.split(/^envoy:$/m));
-  const counts: Record<string, Json> = {};
-  for (const [name, words] of Object.entries(all)) {
-    const own = cards.filter((card) => card.includes(words));
-    counts[name] = { rows: own.length, saysRepeat: own.filter((card) => card.includes(MAY_BE_A_REPEAT)).length, read: next.requests(words) };
-  }
+  const counts = await counted();
   const copies = async (words: string): Promise<number> => (await stores.copies(words)).length;
   const comesAgain = { handled: await copies(handled), onTheTopic: await copies(onTheTopic), unread: await copies(unread), ranBefore: command === undefined ? null : await copies(command.text(ranBefore!)), waited: command === undefined ? null : await copies(command.text(waited!)) };
   const commands = command === undefined ? null : { ranBefore: command.ran(ranBefore!), waited: command.ran(waited!), ranAfter: command.ran(ranAfter!) };
@@ -122,7 +130,7 @@ export async function losesItsRecord(session: NativeSession, onANewDisk: () => N
   const found = {
     lost, before, namedBefore, namedAtTheStart, listAtTheStart, placesAtTheStart, comesAgain, shownAfterMs, counts, commands, signs,
     ofTheOldRecord: recordAfter.filter(({ id: row }) => recordBefore.has(String(row))).length,
-    recordLost: timesIn(said), stillOwed: timesIn(owed), isRecordLossRead: next.requests(ONLY_THE_GAP) > readBefore.onlyTheGap, isOtherSignRead: next.requests(OTHER_SIGN) > readBefore.otherSign, waitingCommand, atALaterStart,
+    recordLost: timesIn(said), stillOwed: timesIn(owed), isRecordLossRead: next.requests(ONLY_THE_GAP) > readBefore.onlyTheGap, isOtherSignRead: next.requests(OTHER_SIGN) > readBefore.otherSign, waitingCommand, atTheStart,
     losses: lossesIn(A_LOSS, said, owed), outages: lossesIn(ANY_LOSS, said).filter((line) => !A_LOSS.test(line)), said,
     frames: relayFrames(next, [id], Object.values(all)),
   };
@@ -134,15 +142,16 @@ export async function losesItsRecord(session: NativeSession, onANewDisk: () => N
   assert.equal(found.frames, 0, "The relay carried a message");
   assert.deepEqual([counts.fresh!.rows, counts.fresh!.read > 0, counts.later!.rows, counts.later!.read > 0, counts.later!.saysRepeat], [1, true, 1, true, 0], "A message that was sent after the loss does not show once, or the agent did not read it, or a new one is called a repeat");
   assert.deepEqual([found.recordLost, found.stillOwed, found.isRecordLossRead, found.isOtherSignRead], [1, 0, true, false], `The agent reads ${found.recordLost} times that its record was lost, and once is right, without the words for a conversation that was put back`);
-  assert.equal(atALaterStart.recordLost, 1, `After one more start the conversation says ${atALaterStart.recordLost} times that the record was lost`);
+  assert.deepEqual([atTheStart.recordLost, atTheStart.stillOwed], [1, 0], `Before the program starts once more, the agent has read ${atTheStart.recordLost} times that its record was lost`);
+  assert(!said.concat(owed).some((line) => PUT_BACK.test(line)), "The agent reads that its conversation was put back, and it was not");
   if (commands !== null) {
     assert.equal(commands.ranAfter, 1, "A command that a person sends once the session is back does not run once");
     assert.equal(commands.ranBefore, 1, "A command that ran before the loss runs again");
     assert.equal(commands.waited, 0, "A command from before the loss runs although nothing says whether it ran already");
-    assert(/before it ran|did not run|not run/i.test(JSON.stringify(waitingCommand?.told ?? "")), `The person is not told that the waiting command did not run: ${JSON.stringify(waitingCommand).slice(0, 900)}`);
+    assert(/This command did not run|before it ran/i.test(JSON.stringify(waitingCommand ?? "")), `The person is not told that the waiting command did not run: ${JSON.stringify(waitingCommand).slice(0, 900)}`);
   }
-  for (const name of ["handled", "onTheTopic", "unread"]) {
-    const { rows, saysRepeat } = counts[name]!;
+  for (const [name, at] of Object.keys(ofBefore).flatMap((name) => [[name, atTheStart.counts], [name, counts]] as const)) {
+    const { rows, saysRepeat } = at[name]!;
     assert.equal(rows, 1, `The message "${name}" from before the loss shows ${rows} times in the new conversation`);
     assert.equal(saysRepeat, rows, `The message "${name}" from before the loss comes again and does not say that it may be a repeat`);
   }
