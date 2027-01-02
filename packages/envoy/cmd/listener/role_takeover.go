@@ -543,8 +543,15 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 				return cfg.sides.away(frame.Role(), side.away)
 			}
 			result.mayHaveCopied = result.mayHaveCopied || frame.Role() == record.Role
-			var accepted bool
-			if accepted, err = controllerFeedAccepted(ctx, cfg.client, item); err != nil || accepted {
+			var accepted, storeless bool
+			if accepted, storeless, err = controllerFeedAccepted(ctx, cfg.client, item); err != nil || accepted {
+				break
+			}
+			if storeless && pastKeepWindow(message, base) {
+				// takenMessage lets an original controller feed past its keep window through for a
+				// receipt to judge. With no receipt store, no receipt can tell a feed the previous
+				// holder took from one it never read, so the feed is left as main's takeover leaves
+				// every role copy past its keep window.
 				break
 			}
 			keep := takenFrameKeep(message.Keep, item, message.Time)
@@ -906,7 +913,7 @@ func takenMessage(message bus.StoredMessage, record bus.TakeoverRecord, handover
 	if kind == takenDirectCopy && isHandoverPendingNotice(record.Previous, message.Subject, message.MsgID, frame.Envelope()) {
 		return copyrules.StoredFrame{}, takenNone
 	}
-	if kind == takenRoleCopy && message.Time.Before(base.Add(-bus.KeptCopyWindow(message, listenerRoleKeepWindow))) {
+	if kind == takenRoleCopy && pastKeepWindow(message, base) {
 		if _, controller := bus.ControllerNoticeLane(frame.Role()); controller {
 			item := frame.Envelope()
 			if _, feed, _ := contracts.DispatchControllerFeedManifest(item); feed &&
@@ -1142,18 +1149,27 @@ type roleFrameResult struct {
 	nakUntil time.Time
 }
 
-func controllerFeedAccepted(ctx context.Context, client *bus.Client, item contracts.Envelope) (bool, error) {
+// pastKeepWindow reports whether a role copy stored at message.Time was past its keep window at base,
+// the takeover's start: main's takeover copies no such copy.
+func pastKeepWindow(message bus.StoredMessage, base time.Time) bool {
+	return message.Time.Before(base.Add(-bus.KeptCopyWindow(message, listenerRoleKeepWindow)))
+}
+
+// controllerFeedAccepted reports whether the receipt store holds a receipt of item's controller feed.
+// Where no receipt store exists (nats.ErrStreamNotFound), it reports storeless and no error: no
+// receipt can say whether the feed was taken.
+func controllerFeedAccepted(ctx context.Context, client *bus.Client, item contracts.Envelope) (accepted, storeless bool, err error) {
 	ids := bus.ControllerFeedReceiptIDs(item)
 	if len(ids) == 0 {
-		return false, nil
+		return false, false, nil
 	}
 	query, cancel := context.WithTimeout(ctx, relayReceiptPublishBound)
 	defer cancel()
 	recorded, err := bus.AcceptedControllerFeed(query, client, ids)
 	if errors.Is(err, nats.ErrStreamNotFound) {
-		return false, nil
+		return false, true, nil
 	}
-	return !recorded.IsZero(), err
+	return !recorded.IsZero(), false, err
 }
 
 func (m *sessionRelays) takeOverCheckedFrame(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, checked copyrules.StoredFrame, reserve func() bool) roleFrameResult {
@@ -1203,7 +1219,7 @@ func (m *sessionRelays) takeOverCheckedFrame(ctx context.Context, sessionID, str
 		return roleFrameResult{handled: true, nakUntil: until}
 	}
 	item := frame.Envelope()
-	accepted, err := controllerFeedAccepted(termCtx, m.cfg.client, item)
+	accepted, _, err := controllerFeedAccepted(termCtx, m.cfg.client, item)
 	if termOver() {
 		return leave()
 	}
