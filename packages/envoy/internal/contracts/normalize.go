@@ -1441,7 +1441,7 @@ func githubPayload(event string, body map[string]any) string {
 		if action == "edited" {
 			data["body_changed"] = "true"
 		} else {
-			addCappedBody(data, commentBody, maxEnvelopeBodyRunes)
+			addCappedCommentBody(data, commentBody)
 		}
 	case "pull_request_review_comment":
 		commentBody := nestedString(body, "comment", "body")
@@ -1466,7 +1466,7 @@ func githubPayload(event string, body map[string]any) string {
 		if action == "edited" {
 			data["body_changed"] = "true"
 		} else {
-			addCappedBody(data, commentBody, maxEnvelopeBodyRunes)
+			addCappedCommentBody(data, commentBody)
 		}
 	case "pull_request_review":
 		reviewBody := nestedString(body, "review", "body")
@@ -1674,6 +1674,18 @@ func addCappedBody(data map[string]string, body string, maxRunes int) {
 	data["body"] = capped
 	if truncated {
 		data["body_truncated"] = "true"
+	}
+}
+
+var commentRelayKeyMarker = regexp.MustCompile(`\n\n<!-- legion-key: [0-9A-Za-z_-]{1,64} -->\z`)
+
+func addCappedCommentBody(data map[string]string, body string) {
+	addCappedBody(data, body, maxEnvelopeBodyRunes)
+	if data["body_truncated"] != "true" {
+		return
+	}
+	if marker := commentRelayKeyMarker.FindString(body); marker != "" {
+		data["body"] = string([]rune(body)[:maxEnvelopeBodyRunes-utf8.RuneCountInString(marker)]) + marker
 	}
 }
 

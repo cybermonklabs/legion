@@ -22,6 +22,7 @@ type AgentState struct {
 	EndsUnsent   bool
 	Compacting   bool
 	Unasked      bool
+	LastUnasked  string
 	Thumbprint   string
 	PodToken     string
 }
@@ -135,7 +136,7 @@ func (a *Agents) endsOf(token claim.Token, generation uint64) turnEnds {
 }
 
 // Ended takes the end of a turn that the launcher sent. It says whether the launcher's last state with this turn said that
-// the turn had asked the model nothing.
+// the turn had asked the model nothing. An end that comes again, also at the same time as the first one, says it no second time.
 func (a *Agents) Ended(token claim.Token, generation uint64, turn string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -151,8 +152,9 @@ func (a *Agents) Ended(token claim.Token, generation uint64, turn string) bool {
 		delete(ends.owed, turn)
 		return unasked
 	}
+	again := ends.early[turn]
 	ends.early[turn] = true
-	return seen.Generation == generation && seen.Turn == turn && seen.Unasked
+	return !again && seen.Generation == generation && seen.Turn == turn && seen.Unasked
 }
 
 // OwesTurnEnd says whether the run of that generation has ended a turn whose end the launcher has
