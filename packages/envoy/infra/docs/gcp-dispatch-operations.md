@@ -36,6 +36,9 @@ While compatible listeners run, keep a compatible Dispatch worker or `envoy-disp
 If Dispatch is rolled back to a release without this custody service while compatible listeners run, such a takeover hands no later copy to the successor until custody answers again.
 Each attempt logs the warnings `listener kept an unclassified historical Dispatch copy owed because takeover custody or its position could not be confirmed` and `listener takeover copy pass failed; the next pass goes on from its record`, with the previous session and the stream sequence. No metric counts these stalls.
 
+When `envoy-dispatch deliver-historical-mail` answers `UNKNOWN: the bound historical mail delivery has no confirmed outcome`, run the same command again.
+The next run settles the permit that the first run bound: if the stream holds the delivered copy, the command answers with its broker sequence; if not, the permit is canceled, and the command binds a new permit and delivers the mail once.
+
 Before applying the new writer, take a read-only backlog sample from the Dispatch database:
 
 ```sql
