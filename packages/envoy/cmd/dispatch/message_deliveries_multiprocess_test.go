@@ -216,7 +216,7 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 		}
 		requireDeliveredOnce(t, pair, listener, relayWait,
 			commentDelivery("the message stored before the kill",
-				model.CommentMentionIdempotencyKey(messageID, "session:"+resumeSession.SessionID, "steer", 1)))
+				model.CommentMentionIdempotencyKey(messageID, "session:"+resumeSession.ID, "steer", 1)))
 	})
 }
 

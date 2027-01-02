@@ -148,7 +148,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 		select $3, message_id, 'session:' || $2, 1, $2, $4, 'steer', message_id::text || ':steer',
 		       now() - interval '10 minutes', now() - interval '10 minutes'
 		from attempts
-	`, ids, resumeSession.SessionID, model.IntentPostMessage, model.IntentReasonDirect)
+	`, ids, resumeSession.ID, model.IntentPostMessage, model.IntentReasonDirect)
 	if err != nil || owed.RowsAffected() != attempts {
 		t.Fatalf("planted %d owed attempts, want %d: %v", owed.RowsAffected(), attempts, err)
 	}

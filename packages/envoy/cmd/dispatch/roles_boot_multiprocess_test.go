@@ -697,7 +697,7 @@ func TestAProcessAtEveryFloorDoesItsWork(t *testing.T) {
 		insert into messages (issue_key, author, body, target)
 		values ($1, '{"kind":"user","id":"alice"}', 'Owed at the pool floors', 'session:' || $2)
 		returning id::text
-	`, issue, resumeSession.SessionID).Scan(&messageID); err != nil {
+	`, issue, resumeSession.ID).Scan(&messageID); err != nil {
 		t.Fatalf("seed the message of an owed delivery: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `

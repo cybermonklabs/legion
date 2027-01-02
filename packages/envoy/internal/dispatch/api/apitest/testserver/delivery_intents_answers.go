@@ -178,7 +178,7 @@ func (rig *AnswersRig) RequireBroadcastAnswersPendingAtOnce(t *testing.T) {
 	var release func()
 	(*api.ServerBeforeDeliveryCommitForTest(rig.Served)) = func(context.Context, pgx.Tx, core.DeliveryWriteForTest) error {
 		if release == nil {
-			release = rig.Listener.HoldLookups(t, apitest.ListenerLookupPath("session:s-connected"))
+			release = rig.Listener.HoldLookups(t, "session:s-connected")
 		}
 		return nil
 	}

@@ -362,21 +362,21 @@ func TestADirectPostWaitsForTheWorkerThatHoldsTheOutbox(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
 	database := storetest.Open(t)
 	_, natsURL := multiprocessNATS(t)
-	listener := startFakeListener(t, resumeSession)
-	options := dispatchOptions{NATSURL: natsURL, SigningKey: multiprocessSigningKey, Env: listener.processEnv()}
+	listener := startFakeListener(t, natsURL, resumeSession)
+	options := dispatchOptions{NATSURL: natsURL, SigningKey: multiprocessSigningKey, Env: listener.env()}
 	serving := startTaggedRole(t, database, "direct-post-api", "api", options)
 	serving.waitHealthy(t)
 
 	var post struct {
 		ID string `json:"id"`
 	}
-	answer := serving.call(t, http.MethodPost, "/api/v2/agents/"+resumeSession.SessionID+"/comments",
+	answer := serving.call(t, http.MethodPost, "/api/v2/agents/"+resumeSession.ID+"/comments",
 		`{"body":"Written while no worker runs.","delivery":"steer"}`, http.StatusCreated)
 	if err := json.Unmarshal(answer, &post); err != nil || post.ID == "" {
 		t.Fatalf("read the direct post's id: %v: %s", err, answer)
 	}
 	delivery := commentDelivery("the direct post",
-		model.CommentMentionIdempotencyKey(post.ID, "session:"+resumeSession.SessionID, "steer", 1))
+		model.CommentMentionIdempotencyKey(post.ID, "session:"+resumeSession.ID, "steer", 1))
 	states, sends := delivery.attempts(t, database), listener.sendsUnder(delivery.key)
 	if !slices.Equal(states, []string{"1:pending"}) || len(sends) != 0 {
 		t.Fatalf("with no worker, the direct post reads %v and the listener answered %+v; want attempt 1 pending and no send", states, sends)
