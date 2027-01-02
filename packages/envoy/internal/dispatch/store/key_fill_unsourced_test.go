@@ -14,6 +14,11 @@ import (
 
 func openOldCatalog(t *testing.T) oldCatalog {
 	t.Helper()
+	return prepareOldCatalog(t, true)
+}
+
+func prepareOldCatalog(t *testing.T, fillInitially bool) oldCatalog {
+	t.Helper()
 	catalog := oldCatalog{database: openTestStore(t), unkey: map[string]string{}}
 	seedContentProjects(t, catalog.database)
 	stamped := stampedTables()
@@ -21,8 +26,10 @@ func openOldCatalog(t *testing.T) oldCatalog {
 	changeRow(t, catalog.database, `update request_key_steps set entry = '{"key":"KEYCASE-1"}'`)
 	changeRow(t, catalog.database, `update delivery_intents set post_kind = 'comment', post_id = (select id from comments order by id limit 1)`)
 	changeRow(t, catalog.database, `update word_questions set person = 'carol'`)
-	if err := catalog.database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
-		t.Fatal(err)
+	if fillInitially {
+		if err := catalog.database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, fill := range rowSecurityKeyFills() {
 		if !slices.Contains(stamped, fill.table) || slices.Contains(catalog.tables, fill.table) {
@@ -116,7 +123,7 @@ func TestNoRowIsClosedWhileItsSourceIsThere(t *testing.T) {
 // does, and then fills all tables.
 func TestTheWholeFillFindsTheSourceOfEveryOldRow(t *testing.T) {
 	t.Parallel()
-	catalog := openOldCatalog(t)
+	catalog := prepareOldCatalog(t, false)
 	if err := pgx.BeginFunc(t.Context(), catalog.database.Pool, func(tx pgx.Tx) error {
 		return inReplicaRole(t.Context(), tx, append(catalog.takeEveryKey(), `delete from public.key_fills`)...)
 	}); err != nil {
