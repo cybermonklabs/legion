@@ -91,7 +91,8 @@ case $1 in inspect) echo 172.17.0.2 ;; exec) printf '%s\\n' '--- PASS: TestRoute
   const driver = scriptFunctions(path.join(import.meta.dir, "../automatic-upgrade-kind.sh"));
   const ran = run(
     dir,
-    `${driver("run_driver")}
+    `${driver("arm_end")}
+${driver("run_driver")}
 root=${shellQuote(path.resolve(import.meta.dir, "../../.."))}
 kind_busybox=route-fixture-image image=worker-fixture-image
 work=$STATE evidence=$STATE cluster=local-test test_name=TestRoute
