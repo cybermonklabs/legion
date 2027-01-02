@@ -126,7 +126,7 @@ func moduleTrees(ctx context.Context, repo, commit string) ([]string, error) {
 		return trees, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read packages/envoy/go.mod of %s: %w: %s", commit, err, out)
+		return nil, fmt.Errorf("git archive of %s: read packages/envoy/go.mod: %w: %s", commit, err, bytes.TrimSpace(out))
 	}
 	return append(trees, "dispatch/internal"), nil
 }
