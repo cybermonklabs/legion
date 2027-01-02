@@ -101,6 +101,10 @@ jobs:
           proof = root / "proof.log"
           rows = verdicts.read_text().splitlines() if verdicts.is_file() else []
           lines = proof.read_text().splitlines() if proof.is_file() else []
+          cluster = root / "cluster-at-failure.txt"
+          cluster_text = cluster.read_text() if cluster.is_file() else ""
+          driver = root / "output.log"
+          driver_text = driver.read_text() if driver.is_file() else ""
           sibling = any(row.split("\t", 3)[1:3] == ["concurrent-shared", "PASS"] for row in rows)
           waiting = any("waiting for Dispatch confirms the task task-d" in line for line in lines)
           refusal = re.compile(
@@ -124,6 +128,32 @@ jobs:
           locations = dict.fromkeys(match[1] for line in lines if (match := location.search(line)))
           for value in locations:
               print(f"test-location={value}")
+          spawn = re.compile(r"sandbox-spawn role=(implementer|tester|reviewer) .* locator=(.*) error=(.*)$")
+          starts = set()
+          for line in lines:
+              if match := spawn.search(line):
+                  role, locator, error = match.groups()
+                  starts.add((role, locator != "<nil>", error != "<nil>"))
+          for role, located, failed in sorted(starts):
+              print(f"spawn={role} locator={'yes' if located else 'no'} error={'yes' if failed else 'no'}")
+          diagnostics = (
+              ("claim-absent", "the operator's inventory never listed claim"),
+              ("claim-removed", "left the operator's inventory"),
+              ("pane-failed", "failed before its pane reported ready"),
+              ("pane-not-ready", "pane to register and report ready"),
+              ("issue-pod-observed", "issue-pod owner="),
+              ("writer-checkout-missing", "waiting for live process implementer records its checkout at before"),
+              ("writer-checkout-wrong", "shared writer fixture started in an unexpected checkout"),
+              ("tester-launch-missing", "waiting for Dispatch confirms the task tester"),
+              ("reviewer-launch-missing", "waiting for Dispatch confirms the task reviewer"),
+              ("git-trace-unreadable", "no readable pod-wide Git trace"),
+          )
+          for key, text in diagnostics:
+              if any(text in line for line in lines):
+                  print(f"workspace-observation={key}")
+          for reason in ("FailedScheduling", "FailedMount", "ImagePullBackOff", "ErrImagePull", "OOMKilled", "Insufficient cpu", "Insufficient memory"):
+              if reason in cluster_text or reason in driver_text:
+                  print(f"runner-or-cluster-reason={reason}")
           if any("BROKER_TOKEN_NOT_ACTIVE" in line for line in lines):
               print("broker-token-rejected=yes")
           if not (sibling and waiting and declined):
