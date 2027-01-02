@@ -2549,166 +2549,6 @@ func (r *dispatchBrokerRig) assertDirectReplyUnserved(table string, write rigWri
 	}
 }
 
-type suppliedPlanLogEvent struct {
-	Type      string    `json:"type"`
-	ID        int64     `json:"id"`
-	CreatedAt time.Time `json:"created_at"`
-	Actor     struct {
-		Kind    string `json:"kind"`
-		ID      string `json:"id"`
-		Project string `json:"project"`
-		Proven  bool   `json:"proven"`
-	} `json:"actor"`
-	Payload struct {
-		Issue           string `json:"issue"`
-		ID              string `json:"id"`
-		ArtifactID      string `json:"artifact_id"`
-		Version         int    `json:"version"`
-		Source          string `json:"source"`
-		Generation      int    `json:"generation"`
-		SelectorSession string `json:"selector_session,omitempty"`
-		Tasks           []struct {
-			ID      string    `json:"id"`
-			Role    string    `json:"role"`
-			Type    string    `json:"type,omitempty"`
-			Needs   *[]string `json:"needs,omitempty"`
-			Attests []string  `json:"attests,omitempty"`
-			Merges  *bool     `json:"merges,omitempty"`
-		} `json:"tasks"`
-	} `json:"payload"`
-}
-
-type suppliedPlanLogRow struct {
-	ID        int64           `json:"id"`
-	Type      string          `json:"type"`
-	IssueKey  *string         `json:"issue_key"`
-	CreatedAt time.Time       `json:"created_at"`
-	Payload   json.RawMessage `json:"payload"`
-}
-
-func suppliedPlanLogIssue(row suppliedPlanLogRow) (string, error) {
-	switch row.Type {
-	case "plan.recorded", "step.recorded":
-		var record struct {
-			Issue string `json:"issue"`
-		}
-		if err := json.Unmarshal(row.Payload, &record); err != nil {
-			return "", fmt.Errorf("event %d: %w", row.ID, err)
-		}
-		if row.IssueKey != nil && *row.IssueKey != record.Issue {
-			return "", fmt.Errorf("event %d names the issue %q at its top and %q in its payload", row.ID, *row.IssueKey, record.Issue)
-		}
-		return record.Issue, nil
-	case report.Event, report.TaskChangedEvent:
-		if row.IssueKey != nil {
-			return *row.IssueKey, nil
-		}
-	}
-	return "", nil
-}
-
-type suppliedPlanTask struct {
-	ID      string   `json:"id"`
-	Role    string   `json:"role"`
-	Needs   []string `json:"needs"`
-	Attests []string `json:"attests"`
-	Merges  bool     `json:"merges"`
-}
-
-func suppliedPlanEventGraph(event suppliedPlanLogEvent) []suppliedPlanTask {
-	graph := make([]suppliedPlanTask, 0, len(event.Payload.Tasks))
-	for _, task := range event.Payload.Tasks {
-		node := suppliedPlanTask{ID: task.ID, Role: task.Role, Needs: []string{}, Attests: []string{}}
-		if task.Needs != nil {
-			node.Needs = *task.Needs
-		}
-		if task.Attests != nil {
-			node.Attests = task.Attests
-		}
-		if task.Merges != nil {
-			node.Merges = *task.Merges
-		}
-		graph = append(graph, node)
-	}
-	return graph
-}
-
-type suppliedPlanVersion struct {
-	Markdown string `json:"markdown"`
-	Number   int    `json:"number"`
-	Blocks   *[]struct {
-		ID         string `json:"id"`
-		Type       string `json:"type"`
-		Attributes []struct {
-			Name  string          `json:"name"`
-			Value json.RawMessage `json:"value"`
-		} `json:"attributes"`
-	} `json:"blocks"`
-}
-
-func suppliedPlanLinks(issue, value string) []string {
-	links := []string{}
-	for _, link := range strings.Fields(value) {
-		link = strings.TrimPrefix(link, "dispatch://"+issue+"/artifact/plan-md")
-		links = append(links, strings.TrimPrefix(link, "#b-"))
-	}
-	return links
-}
-
-func suppliedPlanDocumentGraph(issue string, answer json.RawMessage) (suppliedPlanVersion, []suppliedPlanTask, error) {
-	var version suppliedPlanVersion
-	if err := json.Unmarshal(answer, &version); err != nil {
-		return version, nil, err
-	}
-	if version.Blocks == nil {
-		return version, nil, errors.New("the version read listed no blocks")
-	}
-	var graph []suppliedPlanTask
-	for _, block := range *version.Blocks {
-		if block.Type != "plan_task" {
-			continue
-		}
-		node := suppliedPlanTask{ID: block.ID, Needs: []string{}, Attests: []string{}}
-		for _, attribute := range block.Attributes {
-			if !slices.Contains([]string{"role", "needs", "attests", "merges"}, attribute.Name) {
-				continue
-			}
-			var value string
-			if err := json.Unmarshal(attribute.Value, &value); err != nil {
-				return version, nil, fmt.Errorf("task %s attribute %s: %w", block.ID, attribute.Name, err)
-			}
-			switch attribute.Name {
-			case "role":
-				node.Role = value
-			case "needs":
-				node.Needs = suppliedPlanLinks(issue, value)
-			case "attests":
-				node.Attests = suppliedPlanLinks(issue, value)
-			case "merges":
-				switch value {
-				case "true":
-					node.Merges = true
-				case "false":
-					node.Merges = false
-				default:
-					return version, nil, fmt.Errorf("task %s merges %q", block.ID, value)
-				}
-			}
-		}
-		graph = append(graph, node)
-	}
-	return version, graph, nil
-}
-
-func sameSuppliedPlanGraph(got, want []suppliedPlanTask) bool {
-	byID := func(a, b suppliedPlanTask) int { return strings.Compare(a.ID, b.ID) }
-	return slices.EqualFunc(slices.SortedFunc(slices.Values(got), byID), slices.SortedFunc(slices.Values(want), byID),
-		func(a, b suppliedPlanTask) bool {
-			return a.ID == b.ID && a.Role == b.Role && a.Merges == b.Merges &&
-				slices.Equal(a.Needs, b.Needs) && slices.Equal(a.Attests, b.Attests)
-		})
-}
-
 func editedJSON(t *testing.T, raw []byte, edit func(map[string]any)) json.RawMessage {
 	t.Helper()
 	var object map[string]any
@@ -2947,7 +2787,7 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 			fmt.Sprintf(":::plan_task{#r role=\"reviewer\" needs=%q attests=%q}\nReview the supplied widget.\n:::\n", input, input)
 	}
 	expected := []suppliedPlanTask{
-		{ID: "i", Role: "implementer", Needs: []string{}, Attests: []string{}},
+		{ID: "i", Role: "implementer", Needs: []string{}, Attests: []string{}, Merges: new(false)},
 		{ID: "r", Role: "reviewer", Needs: []string{"i"}, Attests: []string{"i"}},
 	}
 	planTasks := []dispatch.WorkflowTask{
@@ -3093,16 +2933,31 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 		t.Fatalf("a foreign broker credential could read the private selection (HTTP %d)", status)
 	}
 	originalDocument := readDocument(issue, artifact)
-	t.Run("a changed role or edge is another graph in either view", func(t *testing.T) {
-		for _, change := range []struct{ task, attribute, value string }{
-			{"r", "role", "implementer"},
-			{"r", "needs", ""},
-			{"r", "attests", "r"},
-			{"i", "merges", "true"},
+	t.Run("a changed or dropped role, edge or merge is another graph in either view", func(t *testing.T) {
+		for _, change := range []struct {
+			task, attribute, value string
+			omit                   bool
+		}{
+			{task: "r", attribute: "role", value: "implementer"},
+			{task: "r", attribute: "needs"},
+			{task: "r", attribute: "attests", value: "r"},
+			{task: "i", attribute: "merges", value: "true"},
+			{task: "i", attribute: "merges", omit: true},
 		} {
+			what := fmt.Sprintf("%s %s=%q", change.task, change.attribute, change.value)
+			if change.omit {
+				what = fmt.Sprintf("%s without its %s", change.task, change.attribute)
+			}
 			document := editedJSON(t, originalDocument, func(version map[string]any) {
 				block := jsonObjectWith(version["blocks"], "id", change.task)
 				attributes, _ := block["attributes"].([]any)
+				if change.omit {
+					block["attributes"] = slices.DeleteFunc(attributes, func(item any) bool {
+						held, _ := item.(map[string]any)
+						return held["name"] == change.attribute
+					})
+					return
+				}
 				attribute := jsonObjectWith(attributes, "name", change.attribute)
 				if len(attribute) == 0 {
 					block["attributes"] = append(attributes, map[string]any{"name": change.attribute, "value": change.value, "kind": "string"})
@@ -3110,7 +2965,7 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 				attribute["value"] = change.value
 			})
 			if _, graph, err := suppliedPlanDocumentGraph(issue, document); err != nil || sameSuppliedPlanGraph(graph, expected) {
-				t.Errorf("the document with %s %s=%q still reads as the expected graph (%v)", change.task, change.attribute, change.value, err)
+				t.Errorf("the document with %s still reads as the expected graph (%v)", what, err)
 			}
 			served, err := json.Marshal(event)
 			if err != nil {
@@ -3120,10 +2975,12 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 			if err := json.Unmarshal(editedJSON(t, served, func(row map[string]any) {
 				payload, _ := row["payload"].(map[string]any)
 				task := jsonObjectWith(payload["tasks"], "id", change.task)
-				switch change.attribute {
-				case "role":
+				switch {
+				case change.omit:
+					delete(task, change.attribute)
+				case change.attribute == "role":
 					task["role"] = change.value
-				case "merges":
+				case change.attribute == "merges":
 					task["merges"] = change.value == "true"
 				default:
 					task[change.attribute] = strings.Fields(change.value)
@@ -3132,7 +2989,7 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 				t.Fatal(err)
 			}
 			if sameSuppliedPlanGraph(suppliedPlanEventGraph(changed), expected) {
-				t.Errorf("the event with %s %s=%q still reads as the expected graph", change.task, change.attribute, change.value)
+				t.Errorf("the event with %s still reads as the expected graph", what)
 			}
 		}
 	})
