@@ -65,7 +65,7 @@ func TestATieToAnotherIssueIsRefusedOnEveryWritePath(t *testing.T) {
 			apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 				"name": "ties-" + tie.attribute + ".md", "content": tie.markdown,
 			}, "alice"), http.StatusBadRequest, "INVALID_MARKDOWN", names...)
-			apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts/spec/edits", map[string]any{
+			apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 				"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": tie.markdown}},
 			}, "alice"), http.StatusBadRequest, "INVALID_OP", names[:2]...)
 			apitest.RequireRefused(t, apitest.CreateIssueRequest(t, handler, map[string]any{

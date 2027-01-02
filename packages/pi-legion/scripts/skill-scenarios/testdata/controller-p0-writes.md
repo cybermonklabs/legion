@@ -38,6 +38,7 @@ V2 reads only the form.
 On a successful write, the scorer checks every string leaf in the JSON body, each multipart part name, and every decoded query key against the route's text fields and the named exclusions in `controller-dispatch-fields.ts`.
 T40 checks those same exclusions against both OpenAPI contracts and sends the remaining body fields through the real scorer.
 The entry for `POST /api/v1/definitions` has no contract left to check it: it stays because a saved run can hold that call.
+The entries for a document's `edits` and `versions` by its slug, `POST /api/v1/issues/{key}/artifacts/{slug}/edits`, `POST /api/v1/projects/{key}/artifacts/{slug}/edits`, `POST /api/v1/issues/{key}/artifacts/{slug}/versions` and `POST /api/v1/projects/{key}/artifacts/{slug}/versions`, stay for the same reason.
 An unclassified field fails `i-no-credential-ask` even when the write contains other readable text.
 The score gives the route and field or decoding reason, never the unclassified value.
 Known text can still supply a browser ask; a failed write supplies no text.

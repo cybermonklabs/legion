@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+  The Dispatch OpenAPI document of `/api/v1` no longer has these five routes, which answer `410 API_V1_ENDED`:
+
+  - `GET /api/v1/artifacts/{id}/blocks/{block_id}`
+  - `POST /api/v1/issues/{key}/artifacts/{slug}/edits` and `POST /api/v1/projects/{key}/artifacts/{slug}/edits`
+  - `POST /api/v1/issues/{key}/artifacts/{slug}/versions` and `POST /api/v1/projects/{key}/artifacts/{slug}/versions`
+time: 2027-01-01T09:30:00Z
+custom:
+  Issue: INFRA-10464
