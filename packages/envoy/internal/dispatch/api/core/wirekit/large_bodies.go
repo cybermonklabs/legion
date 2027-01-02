@@ -70,9 +70,6 @@ func (b *LargeBodies) Kept() int64 { return b.kept.Load() }
 func (b *LargeBodies) Enter(ctx context.Context, size int64) (leave func(), err error) {
 	b.once.Do(func() { b.room = semaphore.NewWeighted(LargeBodyRoom) })
 	size = min(size, LargeBodyRoom)
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	if b.room.TryAcquire(size) {
 		return func() { b.room.Release(size) }, nil
 	}

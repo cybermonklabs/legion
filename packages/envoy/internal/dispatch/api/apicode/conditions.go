@@ -152,7 +152,7 @@ var (
 var (
 	// OffsetBesideContinuation is a query that holds the key offset, whatever its value, beside
 	// page_token or beside continuation=true.
-	OffsetBesideContinuation = shared("offset beside a continuation", PageTokenOffset)
+	OffsetBesideContinuation = Condition{"offset beside a continuation"}
 	// PageTokenUnreadable is a page_token that does not decode or whose version is not this
 	// server's, that names no continuation, or whose continuation is of another expiry, another
 	// route or another project path, or a place that is not above 0 and below the list's total.
