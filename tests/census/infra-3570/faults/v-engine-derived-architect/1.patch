@@ -1,5 +1,5 @@
 Fault: the engine starts a root architect only when a session (claim) row for it already exists, so an issue granted before its session row was written gets no architect
-Expect: 0 starts of the architect were queued, want one|after a fact.s pass = \[\], want the one start of the work of its entry
+Expect: 0 starts of the architect were queued, want one|after a fact.s pass = \[\], want the one start of the work of its entry|no root architect started after the admission restart
 diff --git a/packages/daemon/internal/workflow/architect_sweep.go b/packages/daemon/internal/workflow/architect_sweep.go
 index e4af75bd493..d0d7cd6f9c4 100644
 --- a/packages/daemon/internal/workflow/architect_sweep.go

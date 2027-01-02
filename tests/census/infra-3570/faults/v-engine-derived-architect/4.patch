@@ -1,5 +1,5 @@
 Fault: the root-start notice loses its once-until-ready fence, so each later failure crossing of the root's architect queues another notice for the controller (duplicate)
-Expect: the issue failures queued \d+ notices, 2 of them for the controller, want four separate issue notices and one for the controller
+Expect: the issue failures queued \d+ notices, 2 of them for the controller, want four separate issue notices and one for the controller|before recovery the vacant controller has 2 queued root-start notices and 0 deliveries
 diff --git a/packages/daemon/internal/daemon/pod_cannot_start.go b/packages/daemon/internal/daemon/pod_cannot_start.go
 index 5a28a02bb325..6b89cba303f4 100644
 --- a/packages/daemon/internal/daemon/pod_cannot_start.go
