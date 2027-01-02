@@ -1,4 +1,4 @@
-load("//bazel:controls.bzl", "go_control_test")  # keep
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
@@ -12,8 +12,10 @@ go_library(
         "incarnation.go",
         "lease.go",
         "memory.go",
+        "message_turn.go",
         "model.go",
         "panic.go",
+        "reply.go",
         "session.go",
         "size.go",
         "translate.go",
@@ -30,7 +32,9 @@ go_library(
         "//packages/daemon/internal/agentsession/tools",
         "//packages/daemon/internal/core/agentsession",
         "//packages/envoy/agentloop",
+        "//packages/envoy/answerreply",
         "//packages/envoy/clock",
+        "//packages/envoy/listenerwire",
         "@com_github_google_uuid//:uuid",
         "@io_opentelemetry_go_otel_trace//:trace",
     ],
@@ -168,6 +172,24 @@ STATE_TESTS = [
     "TestAFedReplyAndResultDoNotRetainTheirRawBodies",
 ]
 
+# keep
+MESSAGE_TURN_TESTS = [
+    "TestMessageTurnRepliesAtTheOrigin",
+    "TestOnlyTheRelayAttachesAReplyGrant",
+    "TestAMessageTurnRefusesWorkBeforeItLeaves",
+    "TestAMessageDoesNotNarrowAnAssignedTurn",
+    "TestTheDriverDerivesTheAnswerKey",
+    "TestARepeatedDeliveryStartsOneTurn",
+    "TestOwnPostsStartNoTurn",
+    "TestOnlyTheOwnerAssignsWork",
+    "TestAnAssignmentThatJoinsAMessageTurnRunsItsWork",
+    "TestEachMessageOfATurnGetsItsOwnAnswer",
+    "TestOnlyTheRelayUsesAnswerDeliveryIDs",
+    "TestTheRelayIsNeverTheRoleOwner",
+    "TestARefusedReplyIsFinal",
+    "TestKeyedRepliesNeedAWriter",
+]
+
 go_test(
     name = "driver_test",
     size = "small",  # keep
@@ -181,8 +203,10 @@ go_test(
         "driver_test.go",
         "history_test.go",
         "memory_test.go",
+        "message_turn_test.go",
         "quarantine_test.go",
         "replay_test.go",
+        "reply_target_test.go",
         "rig_test.go",
         "size_test.go",
         "startbudget_test.go",
@@ -190,9 +214,12 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(EXECUTOR_TESTS + CRASH_TESTS + LEASE_RETRY_TESTS + TURN_TESTS + STATE_TESTS),
+        anchored(EXECUTOR_TESTS + CRASH_TESTS + LEASE_RETRY_TESTS + TURN_TESTS + STATE_TESTS + MESSAGE_TURN_TESTS),
     ],  # keep
-    data = ["//packages/daemon/cmd/legion-toolwrap"],  # keep
+    data = [
+        "//packages/daemon/cmd/legion-toolwrap",
+        "//packages/envoy/listenerwire:testdata/answer_keys.json",
+    ],  # keep
     deadline = 60,  # keep
     embed = [":driver"],
     env = {"LEGION_TEST_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)"},  # keep
@@ -208,6 +235,7 @@ go_test(
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/executor",
         "//packages/daemon/internal/agentsession/filetool",
+        "//packages/daemon/internal/agentsession/gateway",
         "//packages/daemon/internal/agentsession/modelcall",
         "//packages/daemon/internal/agentsession/reqctx",
         "//packages/daemon/internal/agentsession/sessionlog",
@@ -220,7 +248,14 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/requestcheck",
+        "//packages/envoy/answerreply",
+        "//packages/envoy/cipherclient",
+        "//packages/envoy/ciphertoken",
+        "//packages/envoy/ciphertoken/ciphertokentest",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/legionacp",
+        "//packages/envoy/listenerwire",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
@@ -330,4 +365,57 @@ go_control_test(
     driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
     library = ":driver",
     patch = "//packages/daemon/internal/agentsession/sim:controls/rerun-in-doubt.patch",
+)
+
+# keep
+go_test_part(
+    name = "driver_message_turn_test",
+    size = "small",
+    of = "driver_test",
+    args = [
+        "-test.run",
+        anchored(MESSAGE_TURN_TESTS),
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+# Each control breaks one line that a message-turn test guards: fault, library, test, failure line.
+_MESSAGE_TURN_CONTROLS = [
+    ("grant-from-any-caller", "//packages/daemon/internal/agentsession/gateway", "TestOnlyTheRelayAttachesAReplyGrant", "a reply grant from service:legion-harness was accepted; only the relay service:envoy may attach one"),
+    ("message-turn-runs-work", ":driver", "TestAMessageTurnRefusesWorkBeforeItLeaves", "the message turn's set_status reached the observer"),
+    ("key-without-origin", "//packages/envoy/answerreply", "TestTheDriverDerivesTheAnswerKey", "the driver's answer key of"),
+    ("delivery-id-not-derived", "//packages/daemon/internal/agentsession/gateway", "TestARepeatedDeliveryStartsOneTurn", "the repeated delivery answered"),
+    ("assignment-from-any-caller", "//packages/daemon/internal/agentsession/gateway", "TestOnlyTheOwnerAssignsWork", "an assignment from service:envoy was accepted; only service:legion-harness may assign work"),
+    ("own-post-admitted", "//packages/daemon/internal/agentsession/gateway", "TestOwnPostsStartNoTurn", "the session's own post"),
+    ("bearer-credential", "//packages/envoy/answerreply", "TestMessageTurnRepliesAtTheOrigin", "Dispatch answered the first reply 403"),
+    ("keyed-without-writer", ":driver", "TestKeyedRepliesNeedAWriter", "no reply writer: keyed replies true; want false"),
+]
+
+# keep
+[
+    go_control_run_test(
+        name = "control_" + fault.replace("-", "_"),
+        size = "small",
+        deadline = 60,
+        env = {"LEGION_TEST_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)"},
+        filter = case,
+        library = library,
+        message = message,
+        patch = "faults/" + fault + ".patch",
+        services = ["postgres"],
+        test = ":driver_message_turn_test",
+    )
+    for fault, library, case, message in _MESSAGE_TURN_CONTROLS
+]
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    timeout = "short",
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/daemon/internal/agentsession/driver/faults/"],
+    runs = [":control_" + fault.replace("-", "_") for fault, _, _, _ in _MESSAGE_TURN_CONTROLS],
 )

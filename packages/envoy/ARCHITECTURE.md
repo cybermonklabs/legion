@@ -4972,6 +4972,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Two parts of the load test do not: `loadtest/rosterfront.go` is a proxy that passes a caller's request on, and the load test's shell scripts call it with `curl`.
   Nearly every package imports `listenerwire` and few call the listener, so the client stands apart: a change of it builds and tests its callers alone.
   The listener, Dispatch, the webhook intake receiver, the role service and the daemon write their lines through `eventline`.
+  `answerreply` posts the reply to a delivered message at its Dispatch origin as the original recipient's answer: it derives `answer_key`, `answer_recipient` and `answer_delivery` from the delivery's reply grant alone, and it sends the same key again for a post whose outcome is unknown, so Dispatch keeps one answer for each delivery.
+  The Legion harness posts its message turns' replies through it with the recipient's own credential, and Dispatch's tests hold it to the reply routes.
   `dispatchwire/report` defines the public Go types for plan records, task workflow requests and snapshots, and report receipts.
   It also defines the bodies of the writes of a run's step, plan and attestation: the daemon sends them, and Dispatch's handlers decode into them.
   Dispatch keeps the storage and settlement of those records in `internal/dispatch/workflowstore`.

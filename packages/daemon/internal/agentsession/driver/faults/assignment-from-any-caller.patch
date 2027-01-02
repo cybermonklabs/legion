@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/gateway/relay.go
++++ b/packages/daemon/internal/agentsession/gateway/relay.go
+@@ -21,7 +21,7 @@ func (c *conn) admit(in *event.Input, sid uuid.UUID, actor event.Actor, origin *
+ 	if relayed && actor.Kind == event.ActorSession && actor.ID == sid.String() {
+ 		return actorRefusal(sid.String(), legionacp.ErrOwnInput, "the input acts for the session itself: its own post starts no turn")
+ 	}
+-	if in.Source == event.SourceAssignment && (c.g.opts.AssignActor == (event.Actor{}) || actor != c.g.opts.AssignActor) {
++	if in.Source == event.SourceAssignment && (c.g.opts.AssignActor == (event.Actor{}) || actor.Kind == "") {
+ 		return actorRefusal(sid.String(), legionacp.ErrForbidden, fmt.Sprintf("%s may not give assigned work", actor))
+ 	}
+ 	if origin == nil {

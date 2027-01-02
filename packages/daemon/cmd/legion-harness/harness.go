@@ -167,10 +167,12 @@ func newHarnessGatewayCommand(stdout, stderr io.Writer) *cobra.Command {
 	flags.register(cmd)
 	var routes routeFlags
 	routes.register(cmd)
+	var turns messageTurnFlags
+	turns.register(cmd)
 	registerHarnessConfig(cmd, &routes.models, &flags)
 	cmd.RunE = cli.Runs(func(ctx context.Context, _ []string) int {
 		logger := slog.New(slog.NewTextHandler(stderr, nil))
-		if err := runHarnessGateway(ctx, flags, routes, cmd.InOrStdin(), stdout, logger); err != nil && ctx.Err() == nil {
+		if err := runHarnessGateway(ctx, flags, routes, turns, cmd.InOrStdin(), stdout, logger); err != nil && ctx.Err() == nil {
 			fmt.Fprintf(stderr, "legion-harness gateway: %v\n", err)
 			return 1
 		}
@@ -179,8 +181,12 @@ func newHarnessGatewayCommand(stdout, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
-func runHarnessGateway(ctx context.Context, flags harnessFlags, routes routeFlags, stdin io.Reader, stdout io.Writer, logger *slog.Logger) error {
+func runHarnessGateway(ctx context.Context, flags harnessFlags, routes routeFlags, turns messageTurnFlags, stdin io.Reader, stdout io.Writer, logger *slog.Logger) error {
 	endpoint, err := flags.check()
+	if err != nil {
+		return err
+	}
+	actors, err := turns.actors()
 	if err != nil {
 		return err
 	}
@@ -205,11 +211,11 @@ func runHarnessGateway(ctx context.Context, flags harnessFlags, routes routeFlag
 	defer cancel()
 	activity, stopRelease := releaseIdleHeap(ctx, logger)
 	defer stopRelease()
-	g, err := gateway.New(ctx, log, gateway.Options{
+	g, err := gateway.New(ctx, log, actors.gateway(gateway.Options{
 		Agent: flags.agent, Executor: flags.executorID, Version: dispatchRelease(), StdioActor: endpoint.stdioActor, Logger: logger,
 		Agents: definitionsIn(routes.agentsDir), Deployment: deployment, SkillDirs: routes.skillDirs,
 		ConnectionActivity: activity,
-	})
+	}))
 	if err != nil {
 		return err
 	}

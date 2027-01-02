@@ -17,10 +17,10 @@ func promptInput(blocks []acp.ContentBlock, deliveryID string, wake *bool, sourc
 	in := event.Input{DeliveryID: deliveryID, Source: event.SourceACP, Wake: wake == nil || *wake}
 	switch event.Source(source) {
 	case "", event.SourceACP:
-	case event.SourceEnvoy, event.SourceDispatch:
+	case event.SourceEnvoy, event.SourceDispatch, event.SourceAssignment:
 		in.Source = event.Source(source)
 	default:
-		return event.Input{}, invalidParams("source %q is none of acp, envoy and dispatch", source)
+		return event.Input{}, invalidParams("source %q is none of acp, envoy, dispatch and assignment", source)
 	}
 	if len(blocks) == 0 {
 		return event.Input{}, invalidParams("the prompt holds no content block")

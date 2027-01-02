@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/driver/message_turn.go
++++ b/packages/daemon/internal/agentsession/driver/message_turn.go
+@@ -262,7 +262,7 @@
+ 
+ func (s *session) messageRefusal(plan event.ToolPlanned) (string, error) {
+ 	kind, err := s.turnKind()
+-	if err != nil || kind != event.TurnMessage {
++	if err != nil || kind != event.TurnMessage || plan.Name != "" {
+ 		return "", err
+ 	}
+ 	switch plan.Name {

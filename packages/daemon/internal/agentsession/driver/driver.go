@@ -30,6 +30,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -195,6 +196,7 @@ type Driver struct {
 	publisher ChildEndPublisher
 	extra     []tools.Tool
 	tools     *tools.Registry
+	messages  MessageTurns
 
 	mu        sync.Mutex
 	sessions  map[uuid.UUID]*entry
@@ -208,6 +210,7 @@ type Driver struct {
 
 type entry struct {
 	kick             chan struct{}
+	turn             atomic.Pointer[TurnGrant]
 	leaving          bool
 	again            bool
 	notified, leftAt int64
@@ -297,7 +300,14 @@ func New(cfg Config, opts ...Option) (*Driver, error) {
 	for _, opt := range opts {
 		opt(d)
 	}
-	registry, err := tools.NewRegistry(d.extra...)
+	if err := d.messages.check(); err != nil {
+		return nil, err
+	}
+	newRegistry := tools.NewRegistry
+	if d.messages.on() {
+		newRegistry = tools.NewReplyRegistry
+	}
+	registry, err := newRegistry(d.extra...)
 	if err != nil {
 		return nil, fmt.Errorf("driver: %w", err)
 	}

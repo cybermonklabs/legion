@@ -19,7 +19,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolargs"
 )
 
-// Tool is one tool as the model is offered it, and where it runs.
+// Tool is one tool as the model is offered it, and where it runs. MessageTurn says which calls of a
+// compiled-in tool a message turn may run: only reads and searches, such as a Dispatch read or a
+// `gh` read, may return true. A tool without it runs in no message turn.
 type Tool struct {
 	Name, Description string
 	Schema            json.RawMessage
@@ -27,6 +29,7 @@ type Tool struct {
 	Deadline          time.Duration
 	EndsTurn          bool
 	Run               func(ctx context.Context, args json.RawMessage) (event.CallToolResult, error)
+	MessageTurn       func(args json.RawMessage) bool
 }
 
 // The built-in tools' names.
@@ -39,6 +42,7 @@ const (
 	Task       = "task"
 	Notes      = "notes"
 	History    = "history"
+	Reply      = "reply"
 )
 
 // DefaultCompiledDeadline is the deadline of a compiled-in tool that sets none: its call holds the
@@ -89,6 +93,13 @@ var builtin = []Tool{
 			`"call_id":{"type":"string"},"from_chunk":{"type":"integer","minimum":0},"to_chunk":{"type":"integer","minimum":1}}`)},
 }
 
+var reply = Tool{Name: Reply, Placement: event.PlacementDriver, Deadline: DefaultCompiledDeadline,
+	Description: "Replies to a message of this turn at the place it came from, its Dispatch thread or conversation, in your own name, " +
+		"and nowhere else. When this turn holds more than one message you may answer, name the one this reply answers: " +
+		"a reply that does not is refused with the list of them. Calling it again for the same message is safe: Dispatch keeps one answer.",
+	Schema: schema(`{"body":{"type":"string","minLength":1,"description":"The reply's text."},`+
+		`"message":{"type":"integer","minimum":1,"description":"The number of the message this reply answers, from the list a refused reply gives."}}`, "body")}
+
 func schema(properties string, required ...string) json.RawMessage {
 	req, _ := json.Marshal(append([]string{}, required...))
 	return json.RawMessage(`{"type":"object","properties":` + properties + `,"required":` + string(req) + `,"additionalProperties":false}`)
@@ -102,8 +113,17 @@ type Registry struct {
 
 // NewRegistry is the built-in tools and extra. An extra tool runs in the driver through its Run,
 // and its name is no other tool's; one with no deadline gets DefaultCompiledDeadline.
-func NewRegistry(extra ...Tool) (*Registry, error) {
-	r := &Registry{tools: slices.Clone(builtin)}
+func NewRegistry(extra ...Tool) (*Registry, error) { return newRegistry(builtin, extra) }
+
+// NewReplyRegistry is NewRegistry with reply among the built-in tools, for a driver with message
+// turns: the session runs its calls (Replier), which go only to an origin that the turn's messages
+// grant. Like history and notes, every session of such a driver holds it.
+func NewReplyRegistry(extra ...Tool) (*Registry, error) {
+	return newRegistry(append(slices.Clone(builtin), reply), extra)
+}
+
+func newRegistry(base, extra []Tool) (*Registry, error) {
+	r := &Registry{tools: slices.Clone(base)}
 	for _, t := range extra {
 		switch {
 		case t.Name == "":
@@ -137,8 +157,8 @@ func (r *Registry) Lookup(name string) (Tool, bool) {
 // Allowed is the tools a session may call: those its definition lists (every one when the
 // definition sets no list), within each bound a configuration overlay sets (nil bounds nothing).
 // Holding edit brings apply_patch, the same change in another format. History and notes are the
-// session's own log and working memory, so every session holds them, whatever its definition
-// lists; only an overlay's bound takes them away.
+// session's own log and working memory, and reply answers the session's own messages, so every
+// session holds them, whatever its definition lists; only an overlay's bound takes them away.
 func (r *Registry) Allowed(defined []string, bounds ...[]string) []string {
 	out := []string{}
 	for _, t := range r.tools {
@@ -146,7 +166,7 @@ func (r *Registry) Allowed(defined []string, bounds ...[]string) []string {
 		listed := func(names []string) bool {
 			return names == nil || slices.Contains(names, name) || (name == ApplyPatch && slices.Contains(names, Edit))
 		}
-		if !listed(defined) && !sessionOwn(name) {
+		if !listed(defined) && !sessionOwn(name) && name != Reply {
 			continue
 		}
 		bounded := true
@@ -256,6 +276,9 @@ func check(t Tool, args json.RawMessage) (time.Duration, error) {
 	case History:
 		_, err := toolargs.Decode[historyArgs](args)
 		return 0, err
+	case Reply:
+		_, err := toolargs.Decode[ReplyArgs](args)
+		return t.Deadline, err
 	}
 	return t.Deadline, nil
 }

@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "answerreply",
+    srcs = [
+        "answerreply.go",
+        "broker.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/answerreply",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/cipherclient",
+        "//packages/envoy/listenerwire",
+    ],
+)
+
+go_test(
+    name = "answerreply_test",
+    size = "small",
+    srcs = ["answerreply_test.go"],
+    deps = [
+        ":answerreply",
+        "//packages/envoy/listenerwire",
+    ],
+)
