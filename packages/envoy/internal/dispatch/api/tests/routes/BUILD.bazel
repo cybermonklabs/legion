@@ -18,10 +18,7 @@ go_test(
             "test_membership/keyed_writes_*/*",
         ],
         allow_empty = True,
-    ) + API_DATA + [
-        "//packages/envoy/cmd/dispatch:files_all_any_go_but_all_any_test_go_all_testdata_all",
-        "//packages/envoy/internal/dispatch/routes:v2_routes",
-    ],  # keep
+    ) + API_DATA + ["//packages/envoy/internal/dispatch/routes:v2_routes"],  # keep
     deadline = 300,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
     glob_test_srcs = True,
