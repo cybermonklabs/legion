@@ -511,20 +511,39 @@ func (h *Hub) repliesRouted() (string, bool) {
 	return "", true
 }
 
+const routeSettle = 2 * time.Second
+
 func (h *Hub) settledRoutes() (string, error) {
 	members := make([]string, len(h.Monitors))
-	conns := map[string][]testnats.RouteConn{}
+	conns := make([][]route, len(h.Monitors))
 	for i := range h.Monitors {
 		members[i] = fmt.Sprintf("n%d", i+1)
 		routes, err := h.routes(i, "")
 		if err != nil {
 			return "", fmt.Errorf("read member %s's routes: %w", members[i], err)
 		}
-		for _, route := range routes {
-			conns[members[i]] = append(conns[members[i]], testnats.RouteConn{Rid: route.Rid, Peer: route.RemoteName, Account: route.Account, Start: route.Start})
+		conns[i] = routes
+	}
+	var set []string
+	for i, member := range members {
+		peers := map[string]bool{}
+		for _, route := range conns[i] {
+			if age := time.Since(route.Start); age < routeSettle {
+				return "", fmt.Errorf("member %s's route %d to %s started %s ago", member, route.Rid, route.RemoteName, age.Round(time.Millisecond))
+			}
+			if route.Account == "" {
+				peers[route.RemoteName] = true
+			}
+			set = append(set, fmt.Sprintf("%s/%d/%s", member, route.Rid, route.RemoteName))
+		}
+		for _, other := range members {
+			if other != member && !peers[other] {
+				return "", fmt.Errorf("member %s has no pool route to member %s", member, other)
+			}
 		}
 	}
-	return testnats.SettledRoutes(members, conns)
+	slices.Sort(set)
+	return strings.Join(set, " "), nil
 }
 
 func (h *Hub) request(reads *testnats.ReadLimit, conn *nats.Conn, subject string, body []byte) (*nats.Msg, error) {

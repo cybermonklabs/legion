@@ -9,7 +9,6 @@ go_test(
         "//packages/envoy/infra/topology/realhub:fanout_test.go",
         "//packages/envoy/infra/topology/realhub:fixture_test.go",
         "//packages/envoy/infra/topology/realhub:intake_test.go",
-        "//packages/envoy/infra/topology/realhub:route_settle_test.go",
     ],
     args = [
         "-nats-server=$(rootpath //bazel/tools:nats_server_2_15_4)",
@@ -32,6 +31,7 @@ go_test(
     ],  # keep
     target_compatible_with = ["@platforms//os:linux"],  # keep
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/topology",
         "//packages/envoy/internal/bus",

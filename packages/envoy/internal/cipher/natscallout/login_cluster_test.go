@@ -83,6 +83,7 @@ func (f levelFiles) text(t *testing.T, level int, changed bool) string {
 type levelHubs struct {
 	levelFiles
 	cluster     *testnats.Cluster
+	probe       testnats.RouteProbeUsers
 	moves       atomic.Int64
 	signInsHeld sync.RWMutex
 	judged      []bool
@@ -96,10 +97,36 @@ func startLevelHubs(t *testing.T, level int) *levelHubs {
 
 func startLevelHubsWith(t *testing.T, files levelFiles, level int) *levelHubs {
 	t.Helper()
-	h := &levelHubs{levelFiles: files, judged: slices.Repeat([]bool{files.judge}, 3)}
-	h.cluster = testnats.StartClusterConfigWithSeed(t, 3, files.text(t, level, false), files.readySeed)
+	h := &levelHubs{
+		levelFiles: files,
+		probe:      testnats.NewRouteProbeUsers(t),
+		judged:     slices.Repeat([]bool{files.judge}, 3),
+	}
+	h.cluster = testnats.StartClusterConfigWithRouteProbe(t, 3, h.clusterConfig(t, level, false), files.readySeed, h.probe)
 	h.requireLevels(t, level, level, level)
 	return h
+}
+
+func (h *levelHubs) clusterConfig(t *testing.T, level int, changed bool) string {
+	t.Helper()
+	config := h.text(t, level, changed)
+	probe := h.probe.Probe
+	var user strings.Builder
+	encoder := json.NewEncoder(&user)
+	encoder.SetEscapeHTML(false)
+	require.NoError(t, encoder.Encode(map[string]any{
+		"nkey": probe.NKey,
+		"permissions": map[string]map[string][]string{
+			"publish":   {"allow": probe.Publish},
+			"subscribe": {"allow": probe.Subscribe},
+		},
+	}))
+	const users = "  users: [\n"
+	const calloutUsers = "    auth_users: ["
+	require.Equal(t, 1, strings.Count(config, users))
+	require.Equal(t, 1, strings.Count(config, calloutUsers))
+	config = strings.Replace(config, users, users+"    "+strings.TrimSpace(user.String())+",\n", 1)
+	return strings.Replace(config, calloutUsers, fmt.Sprintf("%s%q, %q, ", calloutUsers, probe.NKey, h.probe.SystemName), 1)
 }
 
 func (h *levelHubs) urls(first int) []string {
@@ -138,7 +165,7 @@ func (h *levelHubs) reload(t *testing.T, level int, changed bool, runs ...int) {
 	t.Helper()
 	for index := range h.cluster.Servers {
 		h.signInsHeld.Lock()
-		err := h.cluster.ReloadMember(t, index, h.text(t, level, changed))
+		err := h.cluster.ReloadMember(t, index, h.clusterConfig(t, level, changed))
 		h.signInsHeld.Unlock()
 		if runs[index] == level && h.judged[index] == h.judge {
 			require.NoError(t, err)
@@ -156,7 +183,7 @@ func (h *levelHubs) restart(t *testing.T, index, level int) {
 	h.judges.leave()
 	h.moves.Add(1)
 	h.judged[index] = h.judge
-	h.cluster.RestartMember(t, index, h.text(t, level, false))
+	h.cluster.RestartMember(t, index, h.clusterConfig(t, level, false))
 	h.cluster.AwaitReady(t)
 	h.cluster.AwaitInterest(t, authSubject)
 	h.moves.Add(1)

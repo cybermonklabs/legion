@@ -146,6 +146,7 @@ var serverIDs atomic.Uint64
 type Server struct {
 	id string
 
+	dir                string
 	store              string
 	configPath         string
 	args               []string
@@ -155,6 +156,7 @@ type Server struct {
 	host               string
 	keepMonitorHost    bool
 	keepShortFirstPing bool
+	probeRoutes        bool
 	name               string
 
 	mu        sync.Mutex
@@ -163,6 +165,7 @@ type Server struct {
 	jetStream bool
 	monitor   string
 	started   time.Time
+	routing   routeOptions
 }
 
 type shutdownServer interface {
@@ -210,7 +213,14 @@ func stopInCleanup(t testing.TB, servers []*Server) bool {
 
 func stopClusterInCleanup(t testing.TB, servers []*Server) bool {
 	t.Helper()
-	return stopCleanup(t, servers, true)
+	running := slices.DeleteFunc(slices.Clone(servers), func(server *Server) bool {
+		return server.abandonedLaunch() != nil
+	})
+	stopped := stopCleanup(t, running, true)
+	return stopped && !slices.ContainsFunc(servers, func(server *Server) bool {
+		stop := server.abandonedLaunch()
+		return stop != nil && !stop.ended()
+	})
 }
 
 func stopCleanup(t testing.TB, servers []*Server, live bool) bool {
@@ -235,6 +245,10 @@ type serverStop struct {
 	shut   chan struct{}
 	down   chan struct{}
 	took   time.Duration
+
+	abandoned      bool
+	launchEnd      waitEnd
+	releaseClaimed atomic.Bool
 }
 
 func newServerStop(server *Server, srv shutdownServer) *serverStop {
@@ -611,6 +625,15 @@ func (s *Server) down() bool {
 	return s.srv == nil && s.unfinishedLocked() == nil
 }
 
+func (s *Server) abandonedLaunch() *serverStop {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopping != nil && s.stopping.abandoned {
+		return s.stopping
+	}
+	return nil
+}
+
 func (s *Server) unfinishedLocked() *serverStop {
 	if s.srv != nil || s.stopping == nil || s.stopping.ended() {
 		return nil
@@ -777,7 +800,7 @@ func (s *Server) Reload(t testing.TB, config string) error {
 	}
 	defer func() { _ = os.Remove(pending) }()
 	opts, err := serverOptions(pending, s.args, s.store, s.host, startSettings{
-		keepMonitorHost: s.keepMonitorHost, keepShortFirstPing: s.keepShortFirstPing,
+		keepMonitorHost: s.keepMonitorHost, keepShortFirstPing: s.keepShortFirstPing, probeRoutes: s.probeRoutes,
 	})
 	if err != nil {
 		return err
@@ -787,6 +810,9 @@ func (s *Server) Reload(t testing.TB, config string) error {
 	if err := s.reloadHeld(t, srv, opts, boundOf(t)); err != nil {
 		return err
 	}
+	s.mu.Lock()
+	s.routing = routeOptionsOf(opts)
+	s.mu.Unlock()
 	if err := os.Rename(pending, s.configPath); err != nil {
 		t.Fatalf("keep the configuration the server took: %v", err)
 	}
@@ -996,6 +1022,25 @@ func (s *Server) runningSince() (*natsserver.Server, time.Time) {
 	return s.srv, s.started
 }
 
+func (s *Server) routeOptions() routeOptions {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.routing
+}
+
+type routeOptions struct {
+	compression       string
+	shortFirstPingOff bool
+}
+
+func routeOptionsOf(opts *natsserver.Options) routeOptions {
+	compression := opts.Cluster.Compression.Mode
+	if compression == "" {
+		compression = natsserver.CompressionAccept
+	}
+	return routeOptions{compression: compression, shortFirstPingOff: opts.DisableShortFirstPing}
+}
+
 func (s *Server) running() bool { return s.natsServer() != nil }
 
 const hostOnlyConfig = "host: 127.0.0.1\n"
@@ -1041,6 +1086,7 @@ func newServerIn(t testing.TB, parent, config string, serverArgs []string, optio
 	}
 	address := listener.Addr().String()
 	server := &Server{
+		dir:                dir,
 		store:              filepath.Join(dir, "store"),
 		configPath:         filepath.Join(dir, "nats.conf"),
 		args:               serverArgs,
@@ -1049,14 +1095,19 @@ func newServerIn(t testing.TB, parent, config string, serverArgs []string, optio
 		host:               listener.Addr().(*net.TCPAddr).IP.String(),
 		keepMonitorHost:    settings.keepMonitorHost,
 		keepShortFirstPing: settings.keepShortFirstPing,
+		probeRoutes:        settings.probeRoutes,
 	}
 	if observing() {
 		server.id = fmt.Sprintf("nats-%d", serverIDs.Add(1))
 	}
 	server.relay = newRelay(tcpListener, server.address, true, settings.announce)
-	registerServer(address, server)
+	registerServer(server)
 	t.Cleanup(func() {
-		unregisterServer(address)
+		if stop := server.abandonedLaunch(); stop != nil {
+			stop.releaseAbandoned(t)
+			return
+		}
+		unregisterServer(server)
 		stopped := stopInCleanup(t, []*Server{server})
 		server.relay.Close(t)
 		if stopped {
@@ -1177,7 +1228,28 @@ func (b waitEnd) announceGiveUp(t testing.TB, what, reading string) string {
 	return text
 }
 
+type launching struct {
+	stop        *serverStop
+	srv         *natsserver.Server
+	jetStream   bool
+	routing     routeOptions
+	returned    chan struct{}
+	failed      <-chan struct{}
+	began       time.Time
+	starting    time.Time
+	started     time.Time
+	transferred bool
+	end         waitEnd
+}
+
 func (s *Server) launch(t testing.TB) startTimes {
+	t.Helper()
+	launch := s.begin(t, boundOf(t))
+	defer launch.abandon()
+	return s.finish(t, launch)
+}
+
+func (s *Server) begin(t testing.TB, end waitEnd) *launching {
 	t.Helper()
 	requireKnownServer(t)
 	s.mu.Lock()
@@ -1188,7 +1260,7 @@ func (s *Server) launch(t testing.TB) startTimes {
 	}
 	began := observeBegin()
 	opts, err := serverOptions(s.configPath, s.args, s.store, s.host, startSettings{
-		keepMonitorHost: s.keepMonitorHost, keepShortFirstPing: s.keepShortFirstPing,
+		keepMonitorHost: s.keepMonitorHost, keepShortFirstPing: s.keepShortFirstPing, probeRoutes: s.probeRoutes,
 	})
 	if err != nil {
 		t.Fatalf("read the NATS configuration: %v", err)
@@ -1199,53 +1271,93 @@ func (s *Server) launch(t testing.TB) startTimes {
 	}
 	failed := s.log.newRun()
 	srv.SetLoggerV2(s.log, opts.Debug, opts.Trace, false)
-	starting := observeBegin()
-	returned := make(chan struct{})
-	started := time.Now()
+	launch := &launching{
+		stop: newServerStop(s, srv), srv: srv, jetStream: opts.JetStream, routing: routeOptionsOf(opts),
+		returned: make(chan struct{}), failed: failed, began: began, starting: observeBegin(), started: time.Now(), end: end,
+	}
 	go func() {
-		defer close(returned)
+		defer close(launch.returned)
 		srv.Start()
 	}()
-	stop := newServerStop(s, srv)
-	launched := false
-	defer func() {
-		if launched {
-			return
+	return launch
+}
+
+func (l *launching) abandon() {
+	if l.transferred {
+		return
+	}
+	l.transferred = true
+	stop := l.stop
+	stop.abandoned = true
+	stop.launchEnd = l.end
+	server := stop.server
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	server.stopping = stop
+	stop.begin(func(srv shutdownServer) {
+		<-l.returned
+		srv.Shutdown()
+	})
+}
+
+func (s *serverStop) releaseAbandoned(t testing.TB) {
+	if !s.releaseClaimed.CompareAndSwap(false, true) {
+		return
+	}
+	end := s.launchEnd
+	if !s.ended() && (!end.bounded || !s.endedBy(end.end, true)) {
+		if end.bounded {
+			t.Errorf("%s, at the abandoned launch's deadline %s", s.late(), end)
 		}
-		s.mu.Lock()
-		s.stopping = stop
-		stop.begin(func(srv shutdownServer) {
-			<-returned
-			srv.Shutdown()
-		})
-		s.mu.Unlock()
-		if end, description, bounded := testwait.BeforeDeadline(t); !stop.endedBy(end, bounded) {
-			t.Errorf("%s, at %s", stop.late(), description)
-		}
-	}()
-	if err := awaitStart(t, returned, failed); err != nil {
+		go s.server.freeAfter(s.down)
+		return
+	}
+	if err := s.server.freeAbandoned(); err != nil {
+		t.Errorf("%v", err)
+	}
+}
+
+func (s *Server) freeAfter(down <-chan struct{}) {
+	<-down
+	if err := s.freeAbandoned(); err != nil {
+		fmt.Fprintf(os.Stderr, "%v\n", err)
+	}
+}
+
+func (s *Server) freeAbandoned() error {
+	unregisterServer(s)
+	if err := errors.Join(s.relay.close(), os.RemoveAll(s.dir)); err != nil {
+		return fmt.Errorf("testnats: free the abandoned NATS server %s: %w", s.label(), err)
+	}
+	return nil
+}
+
+func (s *Server) finish(t testing.TB, launch *launching) startTimes {
+	t.Helper()
+	if err := awaitStartUntil(t, launch.end, launch.returned, launch.failed); err != nil {
 		t.Fatalf("NATS did not start: %v: %s", err, s.log.String())
 	}
-	if err := awaitReady(t, srv, s.log); err != nil {
+	if err := awaitReadyUntil(t, launch.end, launch.srv, s.log); err != nil {
 		t.Fatalf("NATS did not accept connections: %v: %s", err, s.log.String())
 	}
-	if err := outliveResponseTimers(srv); err != nil {
+	if err := outliveResponseTimers(launch.srv); err != nil {
 		t.Fatalf("keep the NATS server's response timers from firing during the test: %v", err)
 	}
 	var timing startTimes
-	if !began.IsZero() {
-		timing.made, timing.ran = starting.Sub(began), time.Since(starting)
+	if !launch.began.IsZero() {
+		timing.made, timing.ran = launch.starting.Sub(launch.began), time.Since(launch.starting)
 		timing.jetStream, timing.jetStreamLogged = s.log.jetStreamSpan()
-		timing.withJetStream = opts.JetStream
+		timing.withJetStream = launch.jetStream
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.srv = srv
-	s.stopping = stop
-	s.started = started
-	launched = true
-	s.jetStream = opts.JetStream
-	if addr := srv.MonitorAddr(); addr != nil {
+	s.srv = launch.srv
+	s.started = launch.started
+	launch.transferred = true
+	s.stopping = launch.stop
+	s.jetStream = launch.jetStream
+	s.routing = launch.routing
+	if addr := launch.srv.MonitorAddr(); addr != nil {
 		s.monitor = "http://" + addr.String()
 	}
 	return timing
@@ -1253,7 +1365,11 @@ func (s *Server) launch(t testing.TB) startTimes {
 
 func awaitStart(t testing.TB, done, failed <-chan struct{}) error {
 	t.Helper()
-	end := boundOf(t)
+	return awaitStartUntil(t, boundOf(t), done, failed)
+}
+
+func awaitStartUntil(t testing.TB, end waitEnd, done, failed <-chan struct{}) error {
+	t.Helper()
 	var expired <-chan time.Time
 	if end.bounded {
 		timer := time.NewTimer(time.Until(end.end))
@@ -1286,8 +1402,13 @@ type readiness interface {
 
 func awaitReady(t testing.TB, srv readiness, log *logCapture) error {
 	t.Helper()
+	return awaitReadyUntil(t, boundOf(t), srv, log)
+}
+
+func awaitReadyUntil(t testing.TB, end waitEnd, srv readiness, log *logCapture) error {
+	t.Helper()
 	fatal := false
-	until(t, boundOf(t), "the NATS server to accept connections", func() (string, bool) {
+	until(t, end, "the NATS server to accept connections", func() (string, bool) {
 		ready := srv.ReadyForConnections(readyProbe)
 		if log.fatalLogged() {
 			fatal = true
@@ -1368,8 +1489,11 @@ func serverOptions(path string, serverArgs []string, store, host string, options
 		opts.LameDuckDuration = rigLameDuck
 		opts.LameDuckGracePeriod = rigLameDuckGrace
 	}
-	if opts.AuthCallout != nil && !settings.keepShortFirstPing {
+	if settings.probeRoutes || opts.AuthCallout != nil && !settings.keepShortFirstPing {
 		opts.DisableShortFirstPing = true
+	}
+	if settings.probeRoutes {
+		opts.Cluster.PoolSize = 1
 	}
 	slices.SortFunc(opts.Routes, func(a, b *url.URL) int {
 		return strings.Compare(a.String(), b.String())
@@ -1615,6 +1739,7 @@ type StartOption func(*startSettings)
 type startSettings struct {
 	keepMonitorHost    bool
 	keepShortFirstPing bool
+	probeRoutes        bool
 	announce           string
 	seed               string
 }
@@ -1755,13 +1880,7 @@ func Connect(t testing.TB, uri string, opts ...natsgo.Option) *natsgo.Conn {
 
 func connectAs(t testing.TB, uri, seed string, opts ...natsgo.Option) *natsgo.Conn {
 	t.Helper()
-	end := boundOf(t)
-	options := slices.Concat([]natsgo.Option{natsgo.NoReconnect(), endDial(end)}, seedOptions(t, seed), opts)
-	dial := until(t, end, fmt.Sprintf("a connection to the NATS server at %s", uri), func() (dialAttempt, bool) {
-		conn, err := natsgo.Connect(uri, options...)
-		return dialAttempt{conn: conn, err: err}, err == nil
-	})
-	conn := dial.conn
+	conn := dialAs(t, uri, seed, opts...)
 	returned := false
 	defer func() {
 		if !returned {
@@ -1771,6 +1890,16 @@ func connectAs(t testing.TB, uri, seed string, opts ...natsgo.Option) *natsgo.Co
 	AwaitJetStream(t, conn)
 	returned = true
 	return conn
+}
+
+func dialAs(t testing.TB, uri, seed string, opts ...natsgo.Option) *natsgo.Conn {
+	t.Helper()
+	end := boundOf(t)
+	options := slices.Concat([]natsgo.Option{natsgo.NoReconnect(), endDial(end)}, seedOptions(t, seed), opts)
+	return until(t, end, fmt.Sprintf("a connection to the NATS server at %s", uri), func() (dialAttempt, bool) {
+		conn, err := natsgo.Connect(uri, options...)
+		return dialAttempt{conn: conn, err: err}, err == nil
+	}).conn
 }
 
 func AwaitJetStream(t testing.TB, conn *natsgo.Conn) {

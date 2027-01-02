@@ -385,22 +385,29 @@ func (r *relay) await(t testing.TB, end waitEnd, what string, settled func() (re
 
 func (r *relay) Close(t testing.TB) {
 	t.Helper()
+	if err := r.close(); err != nil {
+		t.Errorf("%v", err)
+	}
+}
+
+func (r *relay) close() error {
+	var err error
 	r.closing.Do(func() {
 		close(r.done)
 		syscall.ForkLock.RLock()
 		if runtime.GOOS == "linux" {
-			raw, err := r.listener.SyscallConn()
-			if err != nil {
-				t.Errorf("get the raw listener for relay at %s: %v", r.listener.Addr(), err)
+			raw, rawErr := r.listener.SyscallConn()
+			if rawErr != nil {
+				err = fmt.Errorf("get the raw listener for relay at %s: %w", r.listener.Addr(), rawErr)
 			} else {
 				var shutdownErr error
-				if err := raw.Control(func(fd uintptr) {
+				if controlErr := raw.Control(func(fd uintptr) {
 					shutdownErr = syscall.Shutdown(int(fd), syscall.SHUT_RDWR)
-				}); err != nil {
-					t.Errorf("control the listener for relay at %s: %v", r.listener.Addr(), err)
+				}); controlErr != nil {
+					err = fmt.Errorf("control the listener for relay at %s: %w", r.listener.Addr(), controlErr)
 				}
 				if shutdownErr != nil {
-					t.Errorf("shut down the listener for relay at %s: %v", r.listener.Addr(), shutdownErr)
+					err = errors.Join(err, fmt.Errorf("shut down the listener for relay at %s: %w", r.listener.Addr(), shutdownErr))
 				}
 			}
 		}
@@ -411,6 +418,7 @@ func (r *relay) Close(t testing.TB) {
 		r.moved.Broadcast()
 		r.mu.Unlock()
 	})
+	return err
 }
 
 const maxControlLine = 1 << 20
