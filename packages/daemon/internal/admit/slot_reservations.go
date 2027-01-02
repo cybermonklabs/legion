@@ -140,7 +140,7 @@ func (a *operation) settleSlotReservations(ctx context.Context, tx pgx.Tx) (slot
 		revision, known := checked[r.ID]
 		observed := readings[key]
 		newer := r.LocalRevision > revision || observed.err == nil && observed.revision > revision
-		if known && (revision == 0 || newer && !committedMoveInFlight(r, revision, observed)) {
+		if known && (revision == 0 || newer && !(r.MoveToActive && revision > 0)) {
 			if err := a.store.ReleaseAdmissionReservation(ctx, tx, r); err != nil {
 				return nil, nil, err
 			}
