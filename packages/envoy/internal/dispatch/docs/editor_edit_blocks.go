@@ -73,14 +73,14 @@ func (b *givenBlocks) inOrder() []editorGiven {
 	return given
 }
 
-type touchedBlocks struct {
+type changeTargets struct {
 	blocks []int
 	words  []string
 	ids    map[string]int
 }
 
-func (b *givenBlocks) touchedBy(changes []editorChange) touchedBlocks {
-	t := touchedBlocks{words: []string{}, ids: map[string]int{}}
+func (b *givenBlocks) touchedBy(changes []editorChange) changeTargets {
+	t := changeTargets{words: []string{}, ids: map[string]int{}}
 	repairs := false
 	for _, change := range changes {
 		for _, span := range change.At {
