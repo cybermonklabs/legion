@@ -51,6 +51,7 @@ programs() {
   go -C "$root/packages/daemon" build -o "$out/legion/bin/legiond" \
     -ldflags "-X github.com/sjawhar/legion/daemon/internal/app.revision=$commit -X $api=$order" ./cmd/legiond
   go -C "$root/packages/daemon" build -o "$out/legion/bin/" ./cmd/legion-toolwrap ./cmd/legion-harness
+  go -C "$root/packages/envoy" build -o "$out/legion/bin/" ./cmd/envoy-agent
   go -C "$root/tools" build -o "$out/legion/bin/" ./moves/cmd/legion-carry
   cp "$out/bin/agent-secrets" "$out/legion/bin/agent-secrets"
   cp "$root"/packages/daemon/docker/{gh,git,jj} "$out/legion/bin/"
@@ -78,6 +79,7 @@ scripted() {
   plugin packages/pi-legion dist/legion.js
   plugin plugins/pi-dispatch dist/extension.js
   (cd packages/claude-envoy && bun scripts/build.ts --out "$out/legion/claude-envoy")
+  cp -R packages/pi-legion/preload "$out/legion/preload"
   cd packages/dispatch
   bun run build:contracts
   bun run build:web

@@ -35,7 +35,10 @@ export async function startCluster(settings: ClusterSettings): Promise<Cluster> 
     Array.from({ length: 6 }, () => freePort())
   );
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
-  const key = keep(join(own, "sa.key"), privateKey.export({ type: "pkcs1", format: "pem" }) as string);
+  const key = keep(
+    join(own, "sa.key"),
+    privateKey.export({ type: "pkcs1", format: "pem" }) as string
+  );
   const publicKey = createPublicKey(privateKey).export({ type: "spki", format: "pem" }) as string;
   const pub = keep(join(own, "sa.pub"), publicKey);
   const token = random();
@@ -80,7 +83,7 @@ export async function startCluster(settings: ClusterSettings): Promise<Cluster> 
   });
   const ca = join(own, "certificates/apiserver.crt");
   const api = new Api(server, token, readFileSync(ca, "utf8"));
-  const entry = { name: "agent-system" };
+  const entry = { name: "kind-agent-system" };
   const kubeconfig = keep(
     join(own, "kubeconfig"),
     JSON.stringify({
@@ -172,7 +175,8 @@ export async function startCluster(settings: ClusterSettings): Promise<Cluster> 
   const files = ["apply", "--server-side", "--filename", join(built, "sandbox.yaml")];
   await run([program("kubectl"), ...files], { env: kept });
   await until("the Sandbox controller", 120, async () => {
-    const path = "/apis/apps/v1/namespaces/agent-sandbox-system/deployments/agent-sandbox-controller";
+    const path =
+      "/apis/apps/v1/namespaces/agent-sandbox-system/deployments/agent-sandbox-controller";
     return ((await api.get(path)).status?.availableReplicas ?? 0) > 0;
   });
   tell(`the cluster serves ${server}`);
@@ -190,7 +194,12 @@ export async function startCluster(settings: ClusterSettings): Promise<Cluster> 
   };
 }
 
-export async function apply(kubeconfig: string, kubectl: string, objects: Kube[], manager?: string) {
+export async function apply(
+  kubeconfig: string,
+  kubectl: string,
+  objects: Kube[],
+  manager?: string
+) {
   const list = { apiVersion: "v1", kind: "List", items: objects };
   const words = ["apply", "--server-side", "--filename", "-"];
   const child = Bun.spawn(
