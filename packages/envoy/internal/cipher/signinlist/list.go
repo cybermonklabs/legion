@@ -77,6 +77,7 @@ type List struct {
 	reader  signinends.Reader
 	begun   func(context.Context) error
 	clock   clock.Clock
+	logger  *slog.Logger
 	metrics *listMetrics
 
 	cut     signinends.Position
@@ -110,7 +111,7 @@ func Open(settings Settings) (*List, error) {
 	slog.Info("sign-in service's list of ends", "state", "on", "source", settings.Source)
 	return &List{
 		Standing: store.StandingTogether(poolSize - connectionsOfTheList),
-		store:    store, reader: signinends.Reader{Client: settings.Client}, clock: clock.Real(), metrics: newListMetrics(settings.Registry),
+		store:    store, reader: signinends.Reader{Client: settings.Client}, clock: clock.Real(), logger: slog.Default(), metrics: newListMetrics(settings.Registry),
 	}, nil
 }
 
@@ -183,11 +184,11 @@ func (l *List) awaitCut(ctx context.Context) error {
 	if err == nil || !late || ctx.Err() != nil {
 		return err
 	}
-	slog.Error(WaitsMessage)
+	l.logger.Error(WaitsMessage)
 	if err := l.begun(ctx); err != nil {
 		return err
 	}
-	slog.Info(GoesOnMessage)
+	l.logger.Info(GoesOnMessage)
 	return nil
 }
 
@@ -224,7 +225,7 @@ func (l *List) tell(reply signinends.Reply) {
 	switch reply.Step {
 	case signinends.Current:
 		if !l.counts {
-			slog.Info(CountsMessage, "history", reply.Position.History, "number", reply.Position.Number)
+			l.logger.Info(CountsMessage, "history", reply.Position.History, "number", reply.Position.Number)
 		}
 		l.counts, l.unknown, l.broken = true, 0, ""
 	case signinends.Broken, signinends.Doubted:
@@ -232,14 +233,14 @@ func (l *List) tell(reply signinends.Reply) {
 		if reply.Why != l.broken {
 			l.metrics.breaks.Inc()
 			said := map[signinends.Step]string{signinends.Broken: brokenMessage, signinends.Doubted: doubtedMessage}[reply.Step]
-			slog.Error(said, "history", reply.Start.Position.History, "number", reply.Start.Position.Number, "why", reply.Why)
+			l.logger.Error(said, "history", reply.Start.Position.History, "number", reply.Start.Position.Number, "why", reply.Why)
 		}
 		l.broken = reply.Why
 	case signinends.Unknown:
 		l.counts = false
 		if reply.Unknown > l.unknown {
 			l.metrics.unknown.Add(int64(reply.Unknown - l.unknown))
-			slog.Error(unknownKindMessage, "ends", reply.Unknown, "why", reply.Why)
+			l.logger.Error(unknownKindMessage, "ends", reply.Unknown, "why", reply.Why)
 		}
 		l.unknown = reply.Unknown
 	}
@@ -253,7 +254,7 @@ func (l *List) log(err error) {
 			l.voided++
 		}
 		if l.recovering && l.voided == voidedInARow {
-			slog.Warn(voidedMessage)
+			l.logger.Warn(voidedMessage)
 		}
 		return
 	}
@@ -263,7 +264,7 @@ func (l *List) log(err error) {
 	case errors.Is(err, signinends.ErrBroken):
 		if l.broken == "" {
 			l.metrics.breaks.Inc()
-			slog.Error(doubtedMessage, "error", err)
+			l.logger.Error(doubtedMessage, "error", err)
 			l.broken = err.Error()
 		}
 		return
@@ -272,9 +273,9 @@ func (l *List) log(err error) {
 	}
 	switch failed := err != nil; {
 	case failed && !l.failed:
-		slog.Error(UnreadMessage, "error", err)
+		l.logger.Error(UnreadMessage, "error", err)
 	case !failed && l.failed:
-		slog.Info("broker: the sign-in service's list of ends is read again")
+		l.logger.Info("broker: the sign-in service's list of ends is read again")
 	}
 	l.failed = err != nil
 }

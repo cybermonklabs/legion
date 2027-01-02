@@ -64,13 +64,12 @@ func (l *signedList) restart(t *testing.T) {
 	t.Helper()
 	l.Close()
 	l.logged, l.registry, l.refused, l.endsAfter = &logtest.Buffer{}, metrics.New(), nil, -1
-	logtest.SetDefault(t, slog.NewTextHandler(l.logged, nil))
 	list, err := Open(Settings{Client: l, Source: signinendstest.Source, Database: l.database, Registry: l.registry})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(list.Close)
-	list.begun = func(context.Context) error { return nil }
+	list.begun, list.logger = func(context.Context) error { return nil }, slog.New(slog.NewTextHandler(l.logged, nil))
 	l.List = list
 }
 
@@ -257,9 +256,10 @@ func (l *signedList) requireCommandOpens(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
+	t.Parallel()
 	t.Run("a-new-end-is-applied", func(t *testing.T) {
+		t.Parallel()
 		l := signed(t, 1)
 		l.requireEnded(t, map[int]bool{1: true, 2: false})
 		l.grow(2)
@@ -275,6 +275,7 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 		"a-signature-of-a-key-that-is-not-trusted-is-refused":    (*signinendstest.Service).Forge,
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			l := signed(t, 1)
 			before, confirmed, err := l.store.Start(t.Context())
 			if err != nil {
@@ -297,6 +298,7 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 		})
 	}
 	t.Run("a-reply-that-lacks-an-entry-is-refused", func(t *testing.T) {
+		t.Parallel()
 		l := signed(t, 1)
 		l.grow(3)
 		l.service.Skip(true)
@@ -309,6 +311,7 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 		l.requireStopLasts(t)
 	})
 	t.Run("after-a-gap-the-whole-list-is-read", func(t *testing.T) {
+		t.Parallel()
 		l := signed(t, 1)
 		l.grow(5)
 		l.service.Forget(5)
@@ -333,6 +336,7 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 		"another-entry-at-that-number": {func(l *signedList) { l.service.Rewind(8); l.grow(9) }, "entry 9 has another ID than before"},
 	} {
 		t.Run("a-database-restored-behind-a-signed-position-stops-the-list/"+name, func(t *testing.T) {
+			t.Parallel()
 			l := signed(t, 2)
 			l.grow(9)
 			nine := l.service.Position()
@@ -355,6 +359,7 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 	}
 	for name, replaced := range map[string]bool{"another-entry-stops-the-list": true, "the-same-entry-is-applied": false} {
 		t.Run("a-signed-position-is-looked-for-after-a-restart-between-the-pages/"+name, func(t *testing.T) {
+			t.Parallel()
 			l := signed(t, 2)
 			l.grow(9)
 			nine := l.service.Position()
@@ -393,6 +398,7 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 		why      string
 	}{"the-lower-one": {9, "entry 9 has another ID than before"}, "the-higher-one": {12, "cannot go on from this position (conflict)"}} {
 		t.Run("another-entry-at-one-of-two-signed-positions-stops-the-list/"+name, func(t *testing.T) {
+			t.Parallel()
 			l := signed(t, 2)
 			before := l.applied(t)
 			saved := l.signsBeyond(t, 9, 12)
@@ -424,6 +430,7 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 	}
 	for name, row := range map[string]struct{ unknown, replaced, told int }{"that-the-client-finds": {4, 12, 0}, "that-the-reply-names": {4, 9, 1}} {
 		t.Run("an-unknown-kind-before-another-entry-at-a-signed-position-leaves-no-end/"+name, func(t *testing.T) {
+			t.Parallel()
 			l := signed(t, 2)
 			before := l.applied(t)
 			saved := l.signsBeyond(t, 9, 12)
@@ -505,6 +512,7 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 		}, 30, 10, conflict},
 	} {
 		t.Run("a-saved-position-that-an-unknown-kind-hides-is-compared-once-it-can-be/"+name, func(t *testing.T) {
+			t.Parallel()
 			l := signed(t, row.applied)
 			before := l.applied(t)
 			saved := l.signsBeyond(t, row.signed...)
@@ -540,6 +548,7 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 		})
 	}
 	t.Run("a-good-reply-during-the-operators-stop-brings-no-end-and-renews-nothing", func(t *testing.T) {
+		t.Parallel()
 		l := signed(t, 9)
 		before := l.applied(t)
 		taken := l.service.Rewind(5)
@@ -560,6 +569,7 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 		l.requireCommandOpens(t)
 	})
 	t.Run("another-entry-at-the-applied-number-stops-the-list", func(t *testing.T) {
+		t.Parallel()
 		l := signed(t, 1)
 		l.service.Rewind(0)
 		l.grow(1)
@@ -568,6 +578,7 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 		l.requireStopLasts(t)
 	})
 	t.Run("a-signed-position-whose-entry-only-has-an-unknown-kind-is-no-doubt", func(t *testing.T) {
+		t.Parallel()
 		l := signed(t, 5)
 		before := l.applied(t)
 		l.service.End(signinendstest.UnknownKind, "room-6")
@@ -595,6 +606,7 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 		}
 	})
 	t.Run("a-stored-doubt-is-told-once-after-a-restart", func(t *testing.T) {
+		t.Parallel()
 		l := signed(t, 9)
 		taken := l.service.Rewind(5)
 		l.requireRound(t, signinends.ErrBroken)
@@ -609,6 +621,7 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 		l.requireStopLasts(t)
 	})
 	t.Run("the-position-of-an-unknown-kind-finds-a-database-restored-behind-it", func(t *testing.T) {
+		t.Parallel()
 		l := signed(t, 5)
 		l.service.End(signinendstest.UnknownKind, "room-6")
 		l.grow(8)
@@ -629,6 +642,7 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 		l.requireStopLasts(t)
 	})
 	t.Run("two-entries-of-one-number-stop-the-list-before-anything-is-applied", func(t *testing.T) {
+		t.Parallel()
 		l := unread(t, 9)
 		nine := l.service.Position()
 		l.endsAfter = 1
@@ -651,6 +665,7 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 	})
 	for begins, begin := range map[string]func(*testing.T, int) *signedList{"from-an-empty-start": unread, "right-after-the-command": cleared} {
 		t.Run("a-doubt-before-the-first-applied-position-stays-until-the-command/"+begins, func(t *testing.T) {
+			t.Parallel()
 			again := func(t *testing.T, l *signedList) {
 				t.Helper()
 				l.restart(t)
@@ -659,6 +674,7 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 				l.requireStopLasts(t)
 			}
 			t.Run("the-list-goes-back-and-returns", func(t *testing.T) {
+				t.Parallel()
 				l := begin(t, 9)
 				l.signsBeyond(t, 9)
 				taken := l.service.Rewind(5)
@@ -668,6 +684,7 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 				again(t, l)
 			})
 			t.Run("another-entry-comes-at-the-lower-one-of-two-signed-positions", func(t *testing.T) {
+				t.Parallel()
 				l := begin(t, 4)
 				l.signsBeyond(t, 4, 9)
 				l.replace(4, "token", "token-4")
@@ -676,6 +693,7 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 				again(t, l)
 			})
 			t.Run("another-history-comes-and-goes", func(t *testing.T) {
+				t.Parallel()
 				l := begin(t, 9)
 				l.signsBeyond(t, 9)
 				l.service.Restore("h2")
@@ -685,6 +703,7 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 				again(t, l)
 			})
 			t.Run("the-first-reply-contradicts-itself", func(t *testing.T) {
+				t.Parallel()
 				l := begin(t, 4)
 				l.service.Rename(3, "h1-2")
 				l.requireRound(t, signinends.ErrBroken)
@@ -695,6 +714,7 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 		})
 	}
 	t.Run("another-history-stops-the-list-after-an-applied-position-too", func(t *testing.T) {
+		t.Parallel()
 		l := signed(t, 9)
 		l.service.Restore("h2")
 		l.grow(10)
@@ -708,6 +728,7 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 	})
 	for name, applied := range map[string]int{"before-the-first-applied-position": 0, "after-an-applied-position": 2} {
 		t.Run("another-entry-of-an-unknown-kind-at-the-highest-stored-position-leaves-no-end/"+name, func(t *testing.T) {
+			t.Parallel()
 			begin := signed
 			if applied == 0 {
 				begin = unread
@@ -726,6 +747,7 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 		})
 	}
 	t.Run("the-position-of-a-reply-during-a-stop-finds-the-list-behind-it", func(t *testing.T) {
+		t.Parallel()
 		l := signed(t, 2)
 		l.grow(8)
 		l.service.Forget(8)
@@ -748,6 +770,7 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 		l.requireStopLasts(t)
 	})
 	t.Run("no-service-has-the-history-of-a-stored-doubt", func(t *testing.T) {
+		t.Parallel()
 		l := unread(t, 1)
 		l.service.Restore(doubtHistory)
 		if _, err := l.client.Snapshot(t.Context(), signinends.Cursor{}, signinends.Position{}); !errors.Is(err, signinends.ErrMalformed) {
@@ -755,6 +778,7 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 		}
 	})
 	t.Run("the-operators-command-takes-a-restored-list-and-keeps-each-end", func(t *testing.T) {
+		t.Parallel()
 		l := signed(t, 9)
 		l.service.Rewind(5)
 		l.requireRound(t, signinends.ErrBroken)
@@ -763,6 +787,7 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 		l.requireEnded(t, map[int]bool{5: true, 6: true, 7: true, 8: true, 9: true, 10: false})
 	})
 	t.Run("a-reply-that-a-newer-one-has-overtaken-changes-nothing", func(t *testing.T) {
+		t.Parallel()
 		l := signed(t, 1)
 		l.grow(2)
 		l.service.Forget(2)
