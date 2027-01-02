@@ -304,6 +304,7 @@ go_test(
         "level_test.go",
         "liveness_test.go",
         "login_cluster_test.go",
+        "log_move_test.go",
         "login_end_test.go",
         "login_test.go",
         "move_rows_test.go",
