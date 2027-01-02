@@ -415,7 +415,7 @@ func TestTheReadsAfterAPageSeeTheSnapshotOfTheirAccess(t *testing.T) {
 		w, hook := world(t)
 		edit := func(markdown string) {
 			t.Helper()
-			if edited := apitest.DispatchRequest(t, w.handler, http.MethodPost, "/api/v1/artifacts/"+w.spec+"/edits", map[string]any{
+			if edited := apitest.DispatchRequest(t, w.handler, http.MethodPost, "/api/v2/artifacts/"+w.spec+"/edits", map[string]any{
 				"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": markdown}},
 			}, "alice"); edited.Code != http.StatusOK {
 				t.Fatalf("edit the document: status=%d body=%s", edited.Code, edited.Body.String())
