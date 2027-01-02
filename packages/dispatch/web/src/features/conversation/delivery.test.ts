@@ -16,14 +16,14 @@ import {
   broadcastDelivery,
   capabilitiesForTarget,
   type DeliveryOutcome,
+  deferredForRole,
+  deferredForRoleParts,
   deliveryCapabilities,
   deliveryModesOf,
   deliveryOutcomeState,
   failedMentions,
   failureGuidance,
   isSafeRetry,
-  keptForRole,
-  keptForRoleParts,
   noDeliveryLine,
   plainDelivery,
   queuedParts,
@@ -68,27 +68,38 @@ test("a delivered attempt has no failure to retry", () => {
   expect(isSafeRetry(attempt({ state: "pending" }), now)).toBe(false);
 });
 
-test("a queued attempt is never offered a retry, and reads as stored for a stopped session", () => {
+test("a queued attempt is never offered a retry, and reads as queued for a session whose agent is not running", () => {
   expect(isSafeRetry(attempt({ state: "queued" }), now)).toBe(false);
   expect(queuedParts({ sessionId: "s1", storedTitle: undefined })).toEqual([
-    "Queued: ",
+    "Queued for ",
     { sessionId: "s1", storedTitle: undefined },
-    " is stopped; it gets the message if it runs again within 72 hours",
+    ". Its agent is not running. The listener delivers the message if the agent starts within 72 hours.",
   ]);
 });
 
-test("a queued role attempt with no session reads as kept for the role's next session", () => {
+test("a queued role attempt with no session reads as deferred for the role's next holder", () => {
   const role = "role:legion-infra-infra-204-planner";
-  expect(keptForRole(role, "")).toBe(true);
-  expect(keptForRole(role, null)).toBe(true);
-  expect(keptForRole(role, "s1")).toBe(false);
-  expect(keptForRole("session:s1", "")).toBe(false);
-  expect(keptForRole(null, "")).toBe(false);
-  expect(keptForRoleParts(role)).toEqual([
-    "Kept for ",
+  expect(deferredForRole(role, "")).toBe(true);
+  expect(deferredForRole(role, null)).toBe(true);
+  expect(deferredForRole(role, "s1")).toBe(false);
+  expect(deferredForRole("session:s1", "")).toBe(false);
+  expect(deferredForRole(null, "")).toBe(false);
+  expect(deferredForRoleParts(role, "listener")).toEqual([
+    "Queued for ",
     role,
-    ": the role's next session gets it if one takes the role within one hour",
+    ". No live session is its holder. The listener defers the message for its next holder, for one hour.",
   ]);
+  expect(deferredForRoleParts(role, "role_service")).toEqual([
+    "Queued for ",
+    role,
+    ". No live session is its holder. The role service defers the message for its next holder, for 72 hours.",
+  ]);
+  expect(deferredForRoleParts(role, undefined)).toEqual([
+    "Queued for ",
+    role,
+    ". No live session is its holder. The listener defers the message for its next holder.",
+  ]);
+  expect(deferredForRoleParts(role, null)).toEqual(deferredForRoleParts(role, undefined));
 });
 
 test("an attempt's state is read as one of the four, a queued one as queued", () => {
@@ -181,14 +192,27 @@ test("the guidance is separated from a cause that has no trailing punctuation", 
   );
 });
 
+const forwardUnconfirmed = `The listener deferred the message, and its forward to the holder of role:legion-acme-acme-1-reviewer was not confirmed. ${KEPT_FORWARD_UNCONFIRMED_CAUSE}`;
+const earlierReleaseForwardUnconfirmed =
+  "The Envoy listener kept this message for the role, and a forward to its holder was not confirmed before the listener dropped it; the message may already have been delivered.";
+const hourEnded =
+  "The listener deferred the message for one hour, and no live session was the holder of role:legion-acme-acme-1-reviewer in that time.";
+
 test("the mode-change clause is offered only for a send that may have landed", () => {
   const modeChange = "sending in a different mode delivers it again";
   expect(safeRetryGuidance("card", RECEIPT_TIMEOUT_CAUSE)).toContain(modeChange);
   expect(safeRetryGuidance("card", STORE_UNCONFIRMED_CAUSE)).toContain(modeChange);
-  expect(safeRetryGuidance("card", KEPT_FORWARD_UNCONFIRMED_CAUSE)).toContain(modeChange);
+  expect(safeRetryGuidance("card", forwardUnconfirmed)).toContain(modeChange);
+  expect(safeRetryGuidance("card", earlierReleaseForwardUnconfirmed)).toContain(modeChange);
+  expect(safeRetryGuidance("card", hourEnded)).not.toContain(modeChange);
   expect(safeRetryGuidance("card", HIDDEN_DELIVERY_CAUSE)).toContain(modeChange);
   expect(safeRetryGuidance("card", `${NO_LIVE_SESSION} s1`)).not.toContain(modeChange);
   expect(safeRetryGuidance("card", null)).not.toContain(modeChange);
+  expect(safeRetryGuidance("mention", RECEIPT_TIMEOUT_CAUSE)).not.toContain(modeChange);
+  expect(safeRetryGuidance("mention", STORE_UNCONFIRMED_CAUSE)).not.toContain(modeChange);
+  expect(safeRetryGuidance("mention", forwardUnconfirmed)).not.toContain(modeChange);
+  expect(safeRetryGuidance("mention", earlierReleaseForwardUnconfirmed)).not.toContain(modeChange);
+  expect(safeRetryGuidance("mention", hourEnded)).not.toContain(modeChange);
 });
 
 test("a mention's Retry promises no single delivery, and warns of a second where one may have landed", () => {
@@ -197,13 +221,16 @@ test("a mention's Retry promises no single delivery, and warns of a second where
     RECEIPT_TIMEOUT_CAUSE,
     STORE_UNCONFIRMED_CAUSE,
     KEPT_FORWARD_UNCONFIRMED_CAUSE,
+    forwardUnconfirmed,
+    earlierReleaseForwardUnconfirmed,
     HIDDEN_DELIVERY_CAUSE,
   ]) {
     expect(safeRetryGuidance("mention", cause)).toContain(second);
   }
-  for (const cause of [`${NO_LIVE_SESSION} s1`, null, RECEIPT_TIMEOUT_CAUSE]) {
+  for (const cause of [`${NO_LIVE_SESSION} s1`, hourEnded, null, RECEIPT_TIMEOUT_CAUSE]) {
     expect(safeRetryGuidance("mention", cause)).not.toContain("won't deliver it twice");
   }
+  expect(safeRetryGuidance("mention", hourEnded)).not.toContain(second);
   expect(safeRetryGuidance("mention", null)).not.toContain(second);
 });
 

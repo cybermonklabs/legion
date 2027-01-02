@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
@@ -18,10 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/listenerwire"
 )
-
-//carry:part mention_target.go
-
-//carry:part resolved_delivery.go
 
 //carry:part mention_target.go
 
@@ -105,7 +102,7 @@ func commentDeliveryReceipt(
 			CommentID: comment.ID, AskID: comment.AskID, Target: attempt.Target,
 			Attempt: attempt.Attempt, Delivery: attempt.Delivery, SessionID: attempt.SessionID,
 			State: attempt.State, Duplicate: attempt.Duplicate, Error: receiptError(attempt.Error),
-			ReplyID: attempt.ReplyID,
+			ReplyID: attempt.ReplyID, DeferredBy: core.Deref(attempt.DeferredBy),
 		},
 	)
 }
@@ -160,6 +157,62 @@ func (s *Server) supersedeCommentDelivery(
 		s.Publish(ctx, *receipt)
 	}
 	return attempt, nil
+}
+
+func (s *Server) MentionResolutionFor(
+	ctx context.Context, writer PostWriter, target ResolvedMention, pending *model.CommentDelivery,
+) (ResolvedMention, *string) {
+	if pending == nil || (pending.SessionID == nil && pending.ResolveError == nil) {
+		resolved := s.resolveMentionTarget(ctx, writer, target.Target, target.Delivery)
+		if resolved.ResolveError == "" {
+			return resolved, nil
+		}
+		return resolved, &resolved.ResolveError
+	}
+	resumed := ResolvedMention{Target: target.Target, Delivery: pending.Delivery, SessionID: pending.SessionID}
+	if pending.ResolveError != nil {
+		resumed.ResolveError = *pending.ResolveError
+	}
+	if pending.SessionID == nil && resumed.ResolveError != "" {
+		refused, denied, err := s.resumedRoleRefusal(ctx, writer, target.Target)
+		switch {
+		case err != nil:
+			slog.Warn("dispatch: a read a check of a Legion role needs failed as an attempt resumed; the attempt is left to the next pass",
+				"target", target.Target, "writer", writer.Author.ID, "error", err)
+			failure := storeReadPrefix + err.Error()
+			return ResolvedMention{Target: target.Target, Delivery: pending.Delivery, ResolveError: failure, reachHeld: true}, &failure
+		case denied:
+			resumed.ResolveError, resumed.reachHeld = refused, true
+			return resumed, &resumed.ResolveError
+		}
+	}
+	if pending.SessionID != nil {
+		refused, denied, err := s.pinnedRoleRefusal(ctx, writer, target.Target)
+		switch {
+		case err != nil:
+			slog.Warn("dispatch: a read the writer rule of a Legion role needs failed on a pinned retry; the attempt is left to the next pass",
+				"target", target.Target, "writer", writer.Author.ID, "error", err)
+			failure := storeReadPrefix + err.Error()
+			return ResolvedMention{Target: target.Target, Delivery: pending.Delivery, ResolveError: failure, reachHeld: true}, &failure
+		case denied:
+			return ResolvedMention{Target: target.Target, Delivery: pending.Delivery, ResolveError: refused, reachHeld: true}, &refused
+		}
+		recheck := s.resolveMentionTarget(ctx, writer, "session:"+*pending.SessionID, pending.Delivery)
+		resumed.SessionID = recheck.SessionID
+		resumed.ResolveError = recheck.ResolveError
+		resumed.attemptSessionID = recheck.attemptSessionID
+		resumed.title = recheck.title
+		resumed.redirect = recheck.redirect
+	}
+	return resumed, pending.ResolveError
+}
+
+func commentWriter(comment model.Comment) PostWriter {
+	return PostWriter{Author: comment.Author, IssueKey: comment.IssueKey, ArtifactID: comment.ArtifactID}
+}
+
+func messageWriter(message model.Message) PostWriter {
+	return PostWriter{Author: message.Author, IssueKey: message.IssueKey}
 }
 
 //carry:part mention_target.go

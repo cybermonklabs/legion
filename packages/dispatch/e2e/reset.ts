@@ -95,6 +95,7 @@ const tables = [
   "comment_fallback_copies",
   "comments",
   "kept_delivery_expiries",
+  "kept_delivery_forwards",
   "delivery_intents",
   "asks",
   "doc_checkpoints",
@@ -625,6 +626,11 @@ const kept: Readonly<Record<string, Kept>> = {
     class: "server",
     reason:
       "a cursor over the NATS stream, which a bus run keeps across every reset (e2e/harness-bus.ts): emptied, the next read would start at the stream's first notice and record it against the restarted event ids",
+  },
+  outbox_kept_forward_cursor: {
+    class: "server",
+    reason:
+      "the forward notices' cursor over the same NATS stream, kept for the same reason as outbox_kept_expiry_cursor",
   },
   block_index_event_cursors: {
     class: "server",

@@ -2,9 +2,9 @@ import { sendNeverTried } from "@legion/contracts/dispatch-api-constants";
 
 import type { Message, MessageDelivery, MessageDeliveryMode } from "../../api/types";
 import {
+  deferredForRole,
   deliveryMode,
   deliveryOutcomeState,
-  keptForRole,
   rowAnsweredWithError,
 } from "../conversation/delivery";
 import { failedText, type TargetedMessageAttempt } from "../conversation/delivery-headline";
@@ -55,7 +55,8 @@ export function deliveryAttempts(
       error: attempt.error,
       firstTriedAt: attempt.first_tried_at,
       neverTried: sendNeverTried(attempt),
-      keptForRole: state === "queued" && keptForRole(target, attempt.session_id),
+      deferredBy: attempt.deferred_by,
+      deferredForRole: state === "queued" && deferredForRole(target, attempt.session_id),
       state,
       stoppedAt: attempt.stopped_at,
       targetName:

@@ -26,12 +26,12 @@ import { DeliveryRecipient } from "./DeliveryRecipient";
 import {
   type CommentDeliveryAttempt,
   capabilitiesForTarget,
+  deferredForRole,
   duplicateText,
   endedByDeleteText,
   failedSendWords,
   failureGuidance,
   isSafeRetry,
-  keptForRole,
   MODE_LABELS,
   queuedAttemptParts,
   resendable,
@@ -148,7 +148,8 @@ export function CommentDeliveryList({
                 <AgentParts
                   parts={queuedAttemptParts(
                     recipient,
-                    keptForRole(delivery.target, delivery.session_id)
+                    deferredForRole(delivery.target, delivery.session_id),
+                    delivery.deferred_by
                   )}
                 />
               ) : delivery.duplicate === true ? (

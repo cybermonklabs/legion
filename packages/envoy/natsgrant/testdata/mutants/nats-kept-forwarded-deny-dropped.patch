@@ -1,0 +1,14 @@
+# nats-kept-forwarded-deny-dropped: a login other than the listeners and Dispatch may publish the listener's forward notices of kept copies.
+# package: ./natsgrant/
+# must fail: TestEarlyFamilyExports
+# must fail: TestLoginLevelRecordNewest
+--- a/packages/envoy/natsgrant/families.go
++++ b/packages/envoy/natsgrant/families.go
+@@ -99,7 +99,6 @@
+ 		listenerWritten(bus.KeptTopicPrefix + "fence.>"),
+ 		listenerWritten(bus.KeptTopicPrefix+"role.>", writerRoleMove),
+ 		listenerWritten(bus.KeptExpiredSubjectPrefix+">", writerRoleStorage, writerRoleMove),
+-		listenerWritten(bus.KeptForwardedSubjectPrefix + ">"),
+ 		listenerWritten(bus.KeptTopicPrefix+"for.>", writerRoleMove),
+ 		listenerWritten(bus.KeptRoleForSubjects(">")),
+ 		listenerWritten(bus.KeptTopicPrefix+"cursor.>", writerRoleMove),

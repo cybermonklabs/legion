@@ -313,13 +313,14 @@ func MentionAbandonedSQL(row string) string {
 // applies it to a comment only: the expiry pass never tells apart a kept-expiry notice that names a
 // message (internal/dispatch/outbox, settleKeptDelivery), and the prune deletes a
 // kept_delivery_expiries row of post kind message at the bound whatever its post
-// (internal/dispatch/outbox, pruneKeptDeliveryExpiries).
+// (internal/dispatch/outbox, pruneKeptDeliveryRecords).
 //
-// The prune keeps a kept_delivery_expiries row of post kind comment whose post this is true of
-// past the row's retention: the expiry pass records there, with no owner lock and no settle, the
-// end of that post's kept copy, which the later release reads to settle the attempts the copy
-// carried (internal/dispatch/outbox, settleKeptDelivery and pruneKeptDeliveryExpiries), so a
-// rollback that leaves no process of that release for longer loses no record.
+// The prune keeps a kept_delivery_expiries or kept_delivery_forwards row of post kind comment
+// whose post this is true of past the row's retention: the expiry and forward passes record there,
+// with no owner lock and no settle, the end or the holder of that post's kept copy, which the
+// later release reads to settle the attempts the copy carried (internal/dispatch/outbox,
+// settleKeptDelivery, settleKeptForward and pruneKeptDeliveryRecords), so a rollback that leaves
+// no process of that release for longer loses no record.
 func LaterReleasePostSQL(id string) string {
 	return `(coalesce((select ` + OwnerlessCommentSQL("later_post") + `
 			from comments later_post where later_post.id = ` + id + `), false)
@@ -565,16 +566,17 @@ func MentionSessionSQL(row string) string {
 
 // CommentDeliveryEventPayload is the durable outcome of one mention delivery attempt.
 type CommentDeliveryEventPayload struct {
-	CommentID string  `json:"comment_id"`
-	AskID     *string `json:"ask_id"`
-	Target    string  `json:"target"`
-	Attempt   int     `json:"attempt"`
-	Delivery  string  `json:"delivery"`
-	SessionID *string `json:"session_id"`
-	State     string  `json:"state"`
-	Duplicate bool    `json:"duplicate,omitempty"`
-	Error     string  `json:"error,omitempty"`
-	ReplyID   *string `json:"reply_id"`
+	CommentID  string  `json:"comment_id"`
+	AskID      *string `json:"ask_id"`
+	Target     string  `json:"target"`
+	Attempt    int     `json:"attempt"`
+	Delivery   string  `json:"delivery"`
+	SessionID  *string `json:"session_id"`
+	State      string  `json:"state"`
+	Duplicate  bool    `json:"duplicate,omitempty"`
+	Error      string  `json:"error,omitempty"`
+	ReplyID    *string `json:"reply_id"`
+	DeferredBy string  `json:"deferred_by,omitempty" enum:"listener,role_service"`
 }
 
 // RenamedVersion is a document version the delete of a comment renamed
@@ -602,6 +604,7 @@ type MessageDelivery struct {
 	AcceptedAt  *time.Time `json:"accepted_at"`
 	AcceptedAs  *string    `json:"accepted_as"`
 	WithdrawnAt *time.Time `json:"withdrawn_at,omitempty"`
+	DeferredBy  *string    `json:"deferred_by,omitempty" enum:"listener,role_service" description:"Which component keeps this attempt for the next holder of its role, which no live session held when Dispatch sent it: listener, or role_service, Envoy's role service, which keeps posts for a role where DISPATCH_ROLE_DELIVERY=service. Left out where the attempt was not kept for a role, and where it was kept before Dispatch recorded the component."`
 
 	FirstTriedAt *time.Time `json:"first_tried_at,omitempty" description:"When Dispatch first tried to send this failed attempt; a try includes looking up the session. Left out where Dispatch never tried it, and wherever stopped_at is."`
 	StoppedAt    *time.Time `json:"stopped_at,omitempty" description:"When Dispatch gave up sending this failed attempt. Left out where the attempt has not failed, where Dispatch had recorded it as sent or kept before it failed, and where Dispatch did not keep the time."`

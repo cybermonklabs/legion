@@ -15,6 +15,7 @@ const UnreadCause = "Envoy stored the message for the role, and no session confi
 var PossiblyDeliveredCauses = []string{
 	"The listener didn't answer within the send window; the message may already have been delivered.",
 	"The listener sent the message but could not confirm it was stored; the message may already have been delivered.",
+	"The holder may already have the message.",
 	"The Envoy listener kept this message for the role, and a forward to its holder was not confirmed before the listener dropped it; the message may already have been delivered.",
 	"Envoy did not confirm that it took the message for the role; the message may already have been delivered.",
 	"Envoy stored the message for the role, and no session confirmed in time that it read it; the message may already have been delivered.",

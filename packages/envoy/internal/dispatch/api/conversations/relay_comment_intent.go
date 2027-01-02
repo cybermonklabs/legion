@@ -157,14 +157,14 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	return state, nil
 }
 
-func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (resolvedDelivery, *RelaySettle, error) {
+func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (ResolvedDelivery, *RelaySettle, error) {
 	comment, err := conversationkit.Of(c.S).LoadComment(ctx, c.S.Deps.Store.Pool, c.Intent.PostID)
 	if err != nil {
-		return resolvedDelivery{}, nil, err
+		return ResolvedDelivery{}, nil, err
 	}
 	c.Comment = comment
 	if unnamed, err := c.endUnnamed(ctx, state); err != nil || unnamed != nil {
-		return resolvedDelivery{}, unnamed, err
+		return ResolvedDelivery{}, unnamed, err
 	}
 	c.throughRoleService = (&Server{Server: c.S}).throughRoleService(c.Intent.Target, false)
 	if c.throughRoleService {
@@ -175,22 +175,25 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	}
 	created, err := (&Server{Server: c.S}).commentFrameEvent(ctx, c.S.Deps.Store.Pool, comment)
 	if err != nil {
-		return resolvedDelivery{}, nil, err
+		return ResolvedDelivery{}, nil, err
 	}
 	resolveFrom := &c.read
 	if c.Intent.AttemptCount > 0 && c.read.SessionID == nil {
 		resolveFrom = nil
 	}
-	target, resolveError := (&Server{Server: c.S}).commentMentionResolution(ctx,
-		ResolvedMention{Target: c.Intent.Target, Delivery: c.read.Delivery}, resolveFrom, comment.IssueKey)
+	target, resolveError := (&Server{Server: c.S}).MentionResolutionFor(ctx, commentWriter(comment),
+		ResolvedMention{Target: c.Intent.Target, Delivery: c.read.Delivery}, resolveFrom)
 	target, err = (&Server{Server: c.S}).judgedHolder(ctx, c.Intent.Target, target, state.protected)
 	if err != nil {
-		return resolvedDelivery{}, nil, err
+		return ResolvedDelivery{}, nil, err
 	}
 	kept := target
 	switch {
 	case c.throughRoleService:
-		kept, resolveError = target.naming(core.Deref(c.read.SessionID)), nil
+		kept = target.naming(core.Deref(c.read.SessionID))
+		if !target.reachHeld {
+			resolveError = nil
+		}
 	case target.namesNobody:
 		kept, resolveError = target.naming(""), nil
 		if target.ResolveError != "" {
@@ -199,10 +202,10 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	}
 	recorded, renewed, held, err := (&Server{Server: c.S}).RecordCommentIntentResolution(ctx, c.Intent, comment, kept, state.claim, resolveError)
 	if err != nil {
-		return resolvedDelivery{}, nil, err
+		return ResolvedDelivery{}, nil, err
 	}
 	if !held {
-		return resolvedDelivery{}, &RelaySettle{
+		return ResolvedDelivery{}, &RelaySettle{
 			claim: state.claim, intentState: model.IntentFailed, attemptState: model.DeliveryStateFailed, updateAttempt: true,
 		}, nil
 	}
@@ -212,12 +215,12 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		column, owner := commentEventOwner(comment)
 		created.Actor, err = editor(ctx, c.S.Deps.Store.Pool, created.Actor, model.CommentEdited.Type(), column, owner, comment.ID, *comment.EditedAt)
 		if err != nil {
-			return resolvedDelivery{}, nil, err
+			return ResolvedDelivery{}, nil, err
 		}
 	}
 	event, err := mentionFrameEvent(created, comment)
 	if err != nil {
-		return resolvedDelivery{}, nil, err
+		return ResolvedDelivery{}, nil, err
 	}
 	frame, err := json.Marshal(model.DeliveryFrame{
 		Event: event,
@@ -226,9 +229,9 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		},
 	})
 	if err != nil {
-		return resolvedDelivery{}, nil, fmt.Errorf("encode comment mention delivery frame: %w", err)
+		return ResolvedDelivery{}, nil, fmt.Errorf("encode comment mention delivery frame: %w", err)
 	}
-	return resolvedDelivery{
+	return ResolvedDelivery{
 		project: created.Project, target: target, route: target.Target,
 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: comment.ID},
 		body: comment.Body, idempotencyKey: c.Intent.DedupeID, wanted: commentExpectsReply(comment), frame: frame,
@@ -310,7 +313,7 @@ func (c *CommentRelay) settleRow(ctx context.Context, tx pgx.Tx, in RelaySettle)
 			  and d.comment_id = $1 and d.target = $2 and d.attempt = $3
 			  and d.state = 'pending'
 			  and (d.claimed_at = $4 or d.claimed_at = i.claimed_at)
-			returning d.comment_id::text, d.target, d.attempt, d.delivery, d.session_id, d.envelope_id, d.duplicate, d.state, d.error, d.resolve_error, d.reply_id::text, d.created_at`,
+			returning d.comment_id::text, d.target, d.attempt, d.delivery, d.session_id, d.envelope_id, d.duplicate, d.state, d.error, d.resolve_error, d.reply_id::text, d.created_at, d.deferred_by`,
 			intent.PostID, intent.Target, in.claim.attempt, in.claim.claimedAt,
 			in.attemptState, in.failure, intent.ID,
 		))
@@ -321,20 +324,25 @@ func (c *CommentRelay) settleRow(ctx context.Context, tx pgx.Tx, in RelaySettle)
 	if answered {
 		sessionID, resolveError = in.answered.sessionID, in.answered.resolveError
 	}
+	var keptSession *string
+	if in.keptSession != "" {
+		keptSession = &in.keptSession
+	}
 	row, err := conversationkit.ScanCommentDelivery(tx.QueryRow(ctx, `
 		update comment_deliveries d
 		set envelope_id = $5, state = $6, error = $7, duplicate = $8,
-		    session_id = case when $10::boolean then $11::text else d.session_id end,
-		    resolve_error = case when $10::boolean then $12::text else d.resolve_error end
+		    session_id = coalesce($13::text, case when $10::boolean then $11::text else d.session_id end),
+		    resolve_error = case when $10::boolean then $12::text else d.resolve_error end,
+		    kept_expiry_envelope_id = $14, deferred_by = $15
 		from delivery_intents i
 		where i.id = $9 and i.state = 'pending'
 		  and d.comment_id = $1 and d.target = $2 and d.attempt = $3
 		  and d.state = 'pending'
 		  and (d.claimed_at = $4 or d.claimed_at = i.claimed_at)
-		returning d.comment_id::text, d.target, d.attempt, d.delivery, d.session_id, d.envelope_id, d.duplicate, d.state, d.error, d.resolve_error, d.reply_id::text, d.created_at`,
+		returning d.comment_id::text, d.target, d.attempt, d.delivery, d.session_id, d.envelope_id, d.duplicate, d.state, d.error, d.resolve_error, d.reply_id::text, d.created_at, d.deferred_by`,
 		intent.PostID, intent.Target, in.claim.attempt, in.claim.claimedAt,
 		in.envelopeID, in.attemptState, in.failure, in.duplicate, intent.ID,
-		answered, sessionID, resolveError,
+		answered, sessionID, resolveError, keptSession, in.keptExpiryEnvelopeID, in.deferredBy,
 	))
 	return c.settled(row, true), err
 }

@@ -287,7 +287,7 @@ var orderLimits = []struct {
 		return handsOn && (o.try == tryVanished && wrong == "a misses the comment" ||
 			(o.try == tryLost || o.try == tryVanished) && wrong == "f is shown the comment again as a copy")
 	}},
-	{"a refusal of the listener ends a post, and stands on the attempt's line alone where no answer of the role service was lost", orderCounts{ofMessages: 24, besideFollower: 8, besideRoute: 8, beforeFollower: 15, beforeRoute: 15, endedFollower: 15, endedRoute: 15}, func(o order, wrong string) bool {
+	{"a refusal of the listener ends a post, and stands on the attempt's line alone where no answer of the role service was lost", orderCounts{ofMessages: 8, besideFollower: 8, besideRoute: 8, beforeFollower: 15, beforeRoute: 15, endedFollower: 15, endedRoute: 15}, func(o order, wrong string) bool {
 		if o.fromListener {
 			return o.turns() && o.read == readsNoMode && (strings.Contains(wrong, "and 0 comments tell of it") || wrong == "nobody has the post, and f holds the role")
 		}

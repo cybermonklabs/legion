@@ -1346,6 +1346,7 @@ func main() {
 		roleKeptSweepHoldAge:  roleKeptSweepHoldAge,
 		publishDeadLetter:     client.PublishOwnNotice,
 		publishExpiryNotice:   client.PublishKeptCopyExpiry,
+		publishForwarded:      client.PublishKeptCopyForwarded,
 		keepPublish:           client.PublishStoredAckKeptFor,
 		sides:                 sides,
 		roleLaneElsewhere: met.NewCounter("envoy_listener_role_lane_messages_elsewhere_total",

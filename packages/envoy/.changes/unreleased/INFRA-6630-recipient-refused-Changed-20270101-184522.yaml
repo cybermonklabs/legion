@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  Dispatch reads the `final_reason` of the role service's notice that a copy it kept for a role
+  ended. Where it is `recipient_refused`, because the session that held the role took the copy and
+  refused it, the attempt's error reads ``The role service deferred the message, and the session
+  that was the holder of role:<token> could not take it (`recipient_refused`).``, and the comment
+  about the post's end says that the session that held the role could not take it. The attempt's
+  error read as the end of the role service's 72 hours before. Dispatch records the cause
+  `recipient_refused` with the copy's end, so the error is the same whether the notice or the
+  attempt's report comes first.
+time: 2027-01-01T18:45:22Z
+custom:
+  Issue: INFRA-6630

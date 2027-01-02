@@ -380,6 +380,7 @@ func contentMigrationRegistry() RowSecurityList {
 	classes[documentRoomState] = RowSecurityTable{Class: RowSecurityOpen}
 	classes["check_result_supersessions"] = RowSecurityTable{Class: RowSecurityOpen}
 	classes[roleHolderRevisions] = RowSecurityTable{Class: RowSecurityOpen}
+	classes[keptDeliveryForwards] = RowSecurityTable{Class: RowSecurityOpen}
 	return classes
 }
 

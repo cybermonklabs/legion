@@ -5,9 +5,9 @@ import type { AgentStateRow, Message, MessageDelivery } from "../../api/types";
 import { deliveryAttempts, failedSend, latestAttempt } from "../agents/attempts";
 import {
   closedBeforeSeenText,
+  deferredForRole,
+  deferredForRoleWindowMs,
   deliveryMode,
-  KEPT_FOR_ROLE_WINDOW_MS,
-  keptForRole,
   unknownReadFact,
   unknownReadText,
 } from "../conversation/delivery";
@@ -59,16 +59,19 @@ function unacceptedWait(source: Message, latest: MessageDelivery): UnacceptedWai
   }
   const opened = Date.parse(latest.created_at);
   if (!Number.isFinite(opened)) return undefined;
-  const kept = keptForRole(source.target, latest.session_id);
+  const deferred = deferredForRole(source.target, latest.session_id);
   const acceptable =
     source.author.kind === "user" &&
     latest.delivery !== "btw" &&
     latest.duplicate !== true &&
     latest.reply_id == null;
   if (latest.state !== "queued" && !acceptable) return undefined;
+  const keptFor = deferred
+    ? deferredForRoleWindowMs(latest.deferred_by)
+    : DELIVERY_DUPLICATE_WINDOW_MS;
   return {
-    end: opened + (kept ? KEPT_FOR_ROLE_WINDOW_MS : DELIVERY_DUPLICATE_WINDOW_MS),
-    start: acceptable && !kept ? opened + UNACCEPTED_LINE_AFTER_MS : undefined,
+    end: opened + keptFor,
+    start: acceptable && !deferred ? opened + UNACCEPTED_LINE_AFTER_MS : undefined,
   };
 }
 
@@ -107,7 +110,8 @@ export function sendStatusMarks(
   const [attempt] = deliveryAttempts([latest], THIS_SESSION, source.target);
   if (attempt === undefined) return {};
   const knownMode = deliveryMode(latest.delivery) !== undefined;
-  const recipient = attempt.keptForRole === true ? (source.target ?? THIS_SESSION) : THIS_SESSION;
+  const recipient =
+    attempt.deferredForRole === true ? (source.target ?? THIS_SESSION) : THIS_SESSION;
   const words = attemptParts(attempt, recipient).join("");
   const taken = attempt.acceptedAs === "user_turn";
   const busy = turnRunning === true && now >= Date.parse(latest.created_at) + BUSY_TURN_AFTER_MS;

@@ -11,6 +11,14 @@
       "format": "date-time",
       "type": "string"
     },
+    "deferred_by": {
+      "description": "Which component keeps this attempt for the next holder of its role, which no live session held when Dispatch sent it: listener, or role_service, Envoy's role service, which keeps posts for a role where DISPATCH_ROLE_DELIVERY=service. Left out where the attempt was not kept for a role, and where it was kept before Dispatch recorded the component.",
+      "enum": [
+        "listener",
+        "role_service"
+      ],
+      "type": "string"
+    },
     "delivery": {
       "type": "string"
     },

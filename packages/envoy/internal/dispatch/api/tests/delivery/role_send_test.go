@@ -204,9 +204,10 @@ func (rig *roleSendRig) retry(t *testing.T, post listenerwire.DispatchPost) {
 func TestEveryRoleTopicDispatchWritesSaysTheRolesProject(t *testing.T) {
 	t.Parallel()
 	rig := newRoleSendRig(t)
+	planner := "legion-infra-" + strings.ToLower(apitest.CreateInteractionIssue(t, rig.handler, "INFRA", "The role's issue", "before").Key) + "-planner"
 	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
 		for _, named := range []struct{ role, topic string }{
-			{"legion-infra-infra-9-planner", "notifications.role.INFRA.legion-infra-infra-9-planner"},
+			{planner, "notifications.role.INFRA." + planner},
 			{"lead-reviewer", "notifications.role._.lead-reviewer"},
 		} {
 			t.Run(kind+", "+named.role, func(t *testing.T) {
@@ -618,9 +619,9 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 				t.Fatalf("begin the record of the copy's end: %v", err)
 			}
 			defer tx.Rollback(context.Background())
-			if err := store.RecordKeptDeliveryExpiry(t.Context(), tx, store.KeptDeliveryExpiry{
+			if _, err := store.RecordKeptDeliveryExpiry(t.Context(), tx, store.KeptDeliveryCopy{
 				EnvelopeID: envelope, Role: servedRole, PostKind: post.Kind, PostID: post.ID,
-			}, false); err != nil {
+			}, store.KeptDeliveryEnd{}); err != nil {
 				t.Fatalf("record the end of the copy %s: %v", envelope, err)
 			}
 			table, id := "comment_deliveries", "comment_id"

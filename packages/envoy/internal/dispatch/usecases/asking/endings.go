@@ -66,6 +66,9 @@ func (a *Asks) answer(ctx context.Context, askID string, answer Answer, who mode
 	var appended []*model.Event
 	var dismissed Dismissal
 	named := answer.Named(a.Origins)
+	if a.Reach != nil {
+		named.Targets = a.Reach.Reached(ctx, askID, who, named.Targets)
+	}
 	var lock store.OwnerLock
 	committed, err := a.withDocuments(ctx, a.holding(askID, ToChange, &lock), a.readingBack(read, &written.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
 		current, err := a.heldAsk(joined, ledger, lock, askID)

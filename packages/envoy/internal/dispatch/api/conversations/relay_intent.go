@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -163,7 +164,7 @@ func (s *Server) tryIntent(
 	case err != nil:
 		return model.IntentOutcome{}, err
 	}
-	prepared, outcome := s.prepareDeliveryAudience(ctx, send)
+	prepared, outcome := s.PrepareDeliveryAudience(ctx, send)
 	if message, ok := attempt.(*MessageRelay); ok && outcome.failure == "" {
 		err := message.checkFixFinding(ctx, prepared.target)
 		if errors.Is(err, errStaleFixFinding) {
@@ -276,6 +277,7 @@ func (s *Server) tryIntent(
 		updateAttempt: true,
 		answered:      &answer.answered,
 		undelivered:   undeliveredOnAnswer(intent, answer.outcome),
+		deferredBy:    answer.outcome.deferredBy(),
 	})
 }
 
@@ -312,7 +314,7 @@ func (s *Server) endUnsentTry(
 type RelayedAttempt interface {
 	load(ctx context.Context) (found bool, err error)
 	inspectAndClaim(ctx context.Context) (relayAttemptState, error)
-	prepare(ctx context.Context, state relayAttemptState) (send resolvedDelivery, instead *RelaySettle, err error)
+	prepare(ctx context.Context, state relayAttemptState) (send ResolvedDelivery, instead *RelaySettle, err error)
 	undoStopped(ctx context.Context, fence model.Fence) error
 	// nameHolder has an attempt that names nobody name the holder that Dispatch read before its send.
 	nameHolder(ctx context.Context, tx pgx.Tx) error
@@ -410,16 +412,19 @@ type relayAnswer struct {
 }
 
 type RelaySettle struct {
-	claim         AttemptClaim
-	intentState   string
-	attemptState  string
-	envelopeID    *string
-	duplicate     bool
-	failure       *string
-	updateAttempt bool
-	answeredOnly  bool
-	answered      *listenerAnswered
-	undelivered   *rolesend.Account
+	claim                AttemptClaim
+	intentState          string
+	attemptState         string
+	envelopeID           *string
+	duplicate            bool
+	failure              *string
+	updateAttempt        bool
+	answeredOnly         bool
+	answered             *listenerAnswered
+	keptSession          string
+	keptExpiryEnvelopeID *string
+	undelivered          *rolesend.Account
+	deferredBy           *string
 }
 
 type listenerAnswered struct {
@@ -463,10 +468,15 @@ func (s *Server) settleRelayIntentAttempt(
 	var wrote bool
 	intentState, lastError := in.intentState, in.failure
 	if in.updateAttempt {
-		if in, err = keptDeliveryExpired(ctx, tx, attempt.post(), intent, in); err != nil {
+		ended, err := keptDeliveryEnded(ctx, tx, attempt.post(), intent, in.attemptState, in.failure, in.envelopeID, in.deferredBy)
+		if err != nil {
 			return model.IntentOutcome{}, err
 		}
-		intentState, lastError = in.intentState, in.failure
+		if ended.state != in.attemptState {
+			in.attemptState, in.failure, in.envelopeID = ended.state, ended.failure, ended.envelopeID
+			in.keptSession, in.keptExpiryEnvelopeID, in.undelivered = ended.session, ended.expiryEnvelopeID, ended.undelivered
+			intentState, lastError = attemptStateToIntentState(ended.state), ended.failure
+		}
 		row, err := settledAttempt{}, pgx.ErrNoRows
 		if !in.answeredOnly {
 			row, err = attempt.settleRow(ctx, tx, in)
@@ -597,24 +607,57 @@ func commitSettledIntent(
 	return time.Time{}, tx.Commit(ctx)
 }
 
-func keptDeliveryExpired(
-	ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, intent model.DeliveryIntent, in RelaySettle,
-) (RelaySettle, error) {
+type keptDeliveryEnd struct {
+	state            string
+	failure          *string
+	envelopeID       *string
+	expiryEnvelopeID *string
+	session          string
+	undelivered      *rolesend.Account
+}
+
+func keptDeliveryEnded(
+	ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, intent model.DeliveryIntent, state string, failure, envelopeID, deferredBy *string,
+) (keptDeliveryEnd, error) {
+	reported := keptDeliveryEnd{state: state, failure: failure, envelopeID: envelopeID}
 	role := routeRole(intent.Target)
-	sent := in.attemptState == model.DeliveryStateSent
-	if role == "" || in.envelopeID == nil || !sent && in.attemptState != model.DeliveryStateQueued {
-		return in, nil
+	sent := state == model.DeliveryStateSent
+	if role == "" || envelopeID == nil || !sent && state != model.DeliveryStateQueued {
+		return reported, nil
 	}
-	forwardUnconfirmed, found, err := store.ReadKeptDeliveryExpiry(ctx, tx,
-		store.KeptDeliveryExpiry{EnvelopeID: *in.envelopeID, Role: role, PostKind: post.Kind, PostID: post.ID})
-	if err != nil || !found {
-		return in, err
+	kept := store.KeptDeliveryCopy{EnvelopeID: *envelopeID, Role: role, PostKind: post.Kind, PostID: post.ID}
+	session, forwarded, err := store.ReadKeptDeliveryForward(ctx, tx, kept)
+	if err != nil {
+		return keptDeliveryEnd{}, err
 	}
-	in.intentState, in.attemptState, in.envelopeID = model.IntentFailed, model.DeliveryStateFailed, nil
-	kept, end := rolesend.EarlierCause(intent), rolesend.KeptEnd{Sent: sent, ForwardUnconfirmed: forwardUnconfirmed}
-	in.failure = new(cmp.Or(rolesend.LastingCause(kept), end.Failure()))
-	in.undelivered = new(end.Tell(kept))
-	return in, nil
+	if forwarded {
+		if sent {
+			return reported, nil
+		}
+		return keptDeliveryEnd{state: model.DeliveryStateSent, envelopeID: envelopeID, session: session}, nil
+	}
+	end, expired, err := store.ReadKeptDeliveryExpiry(ctx, tx, kept)
+	if err != nil {
+		return keptDeliveryEnd{}, err
+	}
+	if !expired {
+		return reported, nil
+	}
+	mode := end.Mode
+	if mode == "" {
+		mode = intent.Delivery
+	}
+	keptFor, _ := bus.ParseKeepFor(end.KeepFor)
+	earlier := rolesend.EarlierCause(intent)
+	told := rolesend.KeptEnd{
+		Sent: sent, Role: role, KeptFor: keptFor, ForwardUnconfirmed: end.ForwardUnconfirmed, Cause: end.Cause, Mode: mode,
+		By: core.Deref(deferredBy),
+	}
+	failed := cmp.Or(rolesend.LastingCause(earlier), told.Failure())
+	return keptDeliveryEnd{
+		state: model.DeliveryStateFailed, failure: &failed, expiryEnvelopeID: envelopeID,
+		undelivered: new(told.Tell(earlier)),
+	}, nil
 }
 
 const settleIntentSQL = `
@@ -664,7 +707,7 @@ var stampTrySQL = `
 // An attempt that ended while the try waited for its turn, by the delete of its post among others, gets no stamp,
 // and the try sends nothing.
 func (s *Server) stampTry(
-	ctx context.Context, intent model.DeliveryIntent, send resolvedDelivery, outcome SendOutcome,
+	ctx context.Context, intent model.DeliveryIntent, send ResolvedDelivery, outcome SendOutcome,
 ) (*stampedTry, error) {
 	cause, holder, epoch := intent.LastError, intent.HolderAtSend, intent.HolderEpochAtSend
 	if routeRole(intent.Target) != "" {

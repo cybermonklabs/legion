@@ -359,10 +359,11 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 
 // heldUnderProjects are the topics on which the roles of projects that have s's bare name are held, as this listener's
 // list of the roles has them, on whichever side each is served. It leaves out each role and each holder that the sender
-// may not know of.
+// may not know of. It names none to Dispatch: Dispatch sends for many writers, and the listener does not know which
+// projects each may see.
 func (s *roleSend) heldUnderProjects() []string {
 	asked, _ := contracts.RoleClaimOf(s.role)
-	if asked.Project != contracts.NoProject {
+	if s.sender.dispatch || asked.Project != contracts.NoProject {
 		return nil
 	}
 	ctx, cancel := clock.WithShownTimeout(s.d.clk(), s.ctx, roleHolderAskWait)

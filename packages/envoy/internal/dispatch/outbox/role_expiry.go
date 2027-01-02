@@ -38,13 +38,14 @@ const (
 func (o *Outbox) passKeptExpiries(ctx context.Context, hold fence) (full, failed bool) {
 	ctx = store.WithBackgroundPass(ctx)
 	readFull, readFailed := o.readKeptExpiries(ctx, hold)
+	forwardFull, forwardFailed := o.readKeptForwards(ctx, hold)
 	keepFull, keepFailed := o.keepExpiredCopiesAgain(ctx, hold)
 	postFull, postFailed := o.postUndeliveredNotes(ctx, hold)
-	pruneFailed := o.pruneKeptDeliveryExpiries(ctx, hold)
-	return readFull || keepFull || postFull, readFailed || keepFailed || postFailed || pruneFailed
+	pruneFailed := o.pruneKeptDeliveryRecords(ctx, hold)
+	return readFull || forwardFull || keepFull || postFull, readFailed || forwardFailed || keepFailed || postFailed || pruneFailed
 }
 
-func (o *Outbox) pruneKeptDeliveryExpiries(ctx context.Context, hold fence) (failed bool) {
+func (o *Outbox) pruneKeptDeliveryRecords(ctx context.Context, hold fence) (failed bool) {
 	if o.deps.KeptLanes == nil || ctx.Err() != nil || o.pastDeadline(hold) {
 		return false
 	}
@@ -53,17 +54,24 @@ func (o *Outbox) pruneKeptDeliveryExpiries(ctx context.Context, hold fence) (fai
 	}
 	prune, cancel := context.WithTimeout(ctx, recordTimeout)
 	defer cancel()
-	pruned, err := deleteKeptDeliveryExpiries(prune, o.deps.Store.Pool, o.instance)
+	expired, err := deleteKeptDeliveryExpiries(prune, o.deps.Store.Pool, o.instance)
 	if err != nil {
 		if !lostToContextEnd(ctx, err) {
 			slog.Error("dispatch outbox: prune the records of ended kept deliveries", "error", err)
 		}
 		return true
 	}
+	forwarded, err := deleteKeptDeliveryForwards(prune, o.deps.Store.Pool, o.instance)
+	if err != nil {
+		if !lostToContextEnd(ctx, err) {
+			slog.Error("dispatch outbox: prune the records of forwarded kept deliveries", "error", err)
+		}
+		return true
+	}
 	o.keptDeliveriesPrunedAt = time.Now()
-	if pruned > 0 {
-		slog.Info("dispatch outbox: pruned the records of ended kept deliveries past their retention",
-			"pruned", pruned, "retention", store.KeptDeliveryExpiryRetention)
+	if expired > 0 || forwarded > 0 {
+		slog.Info("dispatch outbox: pruned the records of ended and forwarded kept deliveries past their retention",
+			"ended", expired, "forwarded", forwarded, "retention", store.KeptDeliveryExpiryRetention)
 	}
 	return false
 }
@@ -73,6 +81,16 @@ func deleteKeptDeliveryExpiries(ctx context.Context, pool *store.Pool, holder uu
 		delete from kept_delivery_expiries
 		where recorded_at < now() - make_interval(secs => $1)
 		  and not (post_kind = 'comment' and `+model.LaterReleasePostSQL("kept_delivery_expiries.post_id")+`)
+		  and exists (select 1 from duty_holds where name = $2 and holder = $3 and expires_at > now())
+	`, store.KeptDeliveryExpiryRetention.Seconds(), publisherHold, holder)
+	return tag.RowsAffected(), err
+}
+
+func deleteKeptDeliveryForwards(ctx context.Context, pool *store.Pool, holder uuid.UUID) (int64, error) {
+	tag, err := pool.Exec(ctx, `
+		delete from kept_delivery_forwards
+		where recorded_at < now() - make_interval(secs => $1)
+		  and not (post_kind = 'comment' and `+model.LaterReleasePostSQL("kept_delivery_forwards.post_id")+`)
 		  and exists (select 1 from duty_holds where name = $2 and holder = $3 and expires_at > now())
 	`, store.KeptDeliveryExpiryRetention.Seconds(), publisherHold, holder)
 	return tag.RowsAffected(), err

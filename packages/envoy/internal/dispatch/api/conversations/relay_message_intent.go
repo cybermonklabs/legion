@@ -137,13 +137,22 @@ func (m *MessageRelay) resolve(ctx context.Context, protected access.ProtectedPr
 	target := conversationkit.MessageTarget(m.Message.Target)
 	route := target
 	if m.read.SessionID != "" {
+		refused, denied, err := (&Server{Server: m.S}).pinnedRoleRefusal(ctx, messageWriter(m.Message), route)
+		switch {
+		case err != nil:
+			slog.Warn("dispatch: a read the writer rule of a Legion role needs failed on a pinned retry; the attempt is left to the next pass",
+				"target", route, "message", m.Message.ID, "error", err)
+			return ResolvedMention{Target: route, Delivery: m.read.Delivery, ResolveError: storeReadPrefix + err.Error(), reachHeld: true}, nil
+		case denied:
+			return ResolvedMention{Target: route, Delivery: m.read.Delivery, ResolveError: refused, reachHeld: true}, nil
+		}
 		route = "session:" + m.read.SessionID
 	}
 	s := &Server{Server: m.S}
-	return s.judgedHolder(ctx, target, s.resolveMentionTarget(ctx, route, m.read.Delivery), protected)
+	return s.judgedHolder(ctx, target, s.resolveMentionTarget(ctx, messageWriter(m.Message), route, m.read.Delivery), protected)
 }
 
-func (m *MessageRelay) prepare(ctx context.Context, state relayAttemptState) (resolvedDelivery, *RelaySettle, error) {
+func (m *MessageRelay) prepare(ctx context.Context, state relayAttemptState) (ResolvedDelivery, *RelaySettle, error) {
 	checked := strings.HasPrefix(m.Intent.DedupeID, legionkit.TaskFixFindingIntentPrefix)
 	m.throughRoleService = (&Server{Server: m.S}).throughRoleService(conversationkit.MessageTarget(m.Message.Target), checked)
 	if m.throughRoleService && !state.mayHaveArrived(m.Intent) {
@@ -151,7 +160,7 @@ func (m *MessageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	}
 	resolved, err := m.resolve(ctx, state.protected)
 	if err != nil {
-		return resolvedDelivery{}, nil, err
+		return ResolvedDelivery{}, nil, err
 	}
 	m.target = resolved
 	kept := m.target
@@ -163,11 +172,11 @@ func (m *MessageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	}
 	stands, err := (&Server{Server: m.S}).newerMessageAttemptInAnotherModeStands(ctx, m.Intent, m.read.Delivery)
 	if err != nil {
-		return resolvedDelivery{}, nil, err
+		return ResolvedDelivery{}, nil, err
 	}
 	if stands {
 		failure := sessionanswers.MessageReplacedError(state.firstTried == nil)
-		return resolvedDelivery{}, &RelaySettle{
+		return ResolvedDelivery{}, &RelaySettle{
 			claim: state.claim, intentState: model.IntentRefused, attemptState: model.DeliveryStateFailed,
 			failure: &failure, updateAttempt: true,
 		}, nil
@@ -175,10 +184,10 @@ func (m *MessageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	m.title = kept.title
 	pending, held, err := (&Server{Server: m.S}).prepareMessageIntentSend(ctx, m.Intent, m.Message, kept, state.claim, m.urgency)
 	if err != nil {
-		return resolvedDelivery{}, nil, err
+		return ResolvedDelivery{}, nil, err
 	}
 	if !held {
-		return resolvedDelivery{}, &RelaySettle{
+		return ResolvedDelivery{}, &RelaySettle{
 			claim: state.claim, intentState: model.IntentFailed, attemptState: model.DeliveryStateFailed, updateAttempt: true,
 		}, nil
 	}
@@ -195,7 +204,7 @@ func (m *MessageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		(pending.resolved.Delivery == "steer" || pending.resolved.Delivery == "aside") {
 		directSend = &listenerwire.DirectSend{MessageID: m.Message.ID, Attempt: pending.attempt}
 	}
-	return resolvedDelivery{
+	return ResolvedDelivery{
 		project: pending.project, target: target, route: conversationkit.MessageTarget(m.Message.Target),
 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: m.Message.ID},
 		body: m.Message.Body, idempotencyKey: m.Intent.DedupeID, urgency: pending.urgency,
@@ -316,19 +325,24 @@ func (m *MessageRelay) settleRow(ctx context.Context, tx pgx.Tx, in RelaySettle)
 	if answered {
 		sessionID = in.answered.sessionID
 	}
+	var keptSession *string
+	if in.keptSession != "" {
+		keptSession = &in.keptSession
+	}
 	row, err := conversationkit.ScanMessageDelivery(tx.QueryRow(ctx, `
 		update message_deliveries d
 		set envelope_id = $4, state = $5, error = $6, duplicate = $7,
-		    session_id = case when $9::boolean then $10::text else d.session_id end
+		    session_id = coalesce($11::text, case when $9::boolean then $10::text else d.session_id end),
+		    kept_expiry_envelope_id = $12, deferred_by = $13
 		from delivery_intents i
 		where i.id = $8 and i.state = 'pending'
 		  and d.message_id = $1 and d.attempt = $2
 		  and d.state = 'pending'
 		  and (d.claimed_at = $3 or d.claimed_at = i.claimed_at)
-		returning d.message_id::text, d.attempt, d.delivery, d.session_id, d.envelope_id, d.duplicate, d.state, d.error, d.reply_id::text, d.created_at, d.requested_by, d.accepted_at, d.accepted_as, d.withdrawn_at`,
+		returning d.message_id::text, d.attempt, d.delivery, d.session_id, d.envelope_id, d.duplicate, d.state, d.error, d.reply_id::text, d.created_at, d.requested_by, d.accepted_at, d.accepted_as, d.withdrawn_at, d.deferred_by`,
 		intent.PostID, in.claim.attempt, in.claim.claimedAt,
 		in.envelopeID, in.attemptState, in.failure, in.duplicate, intent.ID,
-		answered, sessionID,
+		answered, sessionID, keptSession, in.keptExpiryEnvelopeID, in.deferredBy,
 	))
 	return m.settled(row), err
 }

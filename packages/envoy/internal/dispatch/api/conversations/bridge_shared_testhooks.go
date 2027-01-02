@@ -4,6 +4,8 @@ package conversations
 
 import (
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
@@ -77,12 +79,22 @@ func NewBroadcastTargetForTest(f BroadcastTargetFieldsForTest) *BroadcastTarget 
 
 var NewCommentListCacheForTest = NewCommentListCache
 
+func NewPostWriterForTest(f PostWriterFieldsForTest) *PostWriter {
+	return &PostWriter{Author: f.Author, ArtifactID: f.ArtifactID, IssueKey: f.IssueKey}
+}
+
 func NewRelaySettleForTest(f RelaySettleFieldsForTest) *RelaySettle {
 	return &RelaySettle{attemptState: f.AttemptState, claim: f.Claim, envelopeID: f.EnvelopeID, intentState: f.IntentState, updateAttempt: f.UpdateAttempt}
 }
 
 func NewResolvedMentionForTest(f ResolvedMentionFieldsForTest) *ResolvedMention {
 	return &ResolvedMention{Delivery: f.Delivery, ResolveError: f.ResolveError, SessionID: f.SessionID, Target: f.Target, attemptSessionID: f.AttemptSessionID, redirect: f.Redirect}
+}
+
+type PostWriterFieldsForTest struct {
+	Author     model.Actor
+	ArtifactID *string
+	IssueKey   *string
 }
 
 const PossiblySentSupersededTextForTest = possiblySentSupersededText
@@ -115,6 +127,8 @@ type ResolvedMentionFieldsForTest struct {
 	AttemptSessionID string
 	Redirect         *handoffRedirect[ResolvedMention]
 }
+
+var ResolvedMentionForTest = resolvedMention
 
 var RetryableDeliveryFailureForTest = retryableDeliveryFailure
 

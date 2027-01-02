@@ -1,5 +1,5 @@
 import type { Actor, CommentDelivery, MessageDelivery, UserState } from "@legion/contracts";
-import { sendNeverTried } from "@legion/contracts/dispatch-api-constants";
+import { type DeferredBy, sendNeverTried } from "@legion/contracts/dispatch-api-constants";
 import { CopyWordsButton, PaletteScope } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -33,13 +33,13 @@ import { markdownText } from "../ask-body/ask-text";
 import { DeliveryRecipient } from "../conversation/DeliveryRecipient";
 import {
   type DeliveryOutcome,
+  deferredForRole,
   deliveryMode,
   deliveryOutcomeState,
   duplicateText,
   failedSendWords,
   failureGuidance,
   isSafeRetry,
-  keptForRole,
   queuedAttemptParts,
   rowAnsweredWithError,
   takenLater,
@@ -252,7 +252,8 @@ interface Delivery extends DeliveryOutcome {
   readonly error: string | null;
   readonly failure: string | null;
   readonly key: string;
-  readonly keptFor: string | undefined;
+  readonly deferredBy: DeferredBy | undefined;
+  readonly deferredFor: string | undefined;
   readonly reached: string | null;
   readonly recipient: AgentPart;
   readonly retry: (bounds: WriteBounds) => Promise<unknown>;
@@ -266,7 +267,7 @@ function deliveryRecipient(
 ): AgentPart {
   return target !== undefined &&
     attempt.stopped_at !== undefined &&
-    keptForRole(target, attempt.session_id)
+    deferredForRole(target, attempt.session_id)
     ? target
     : recipient(attempt.session_id, undefined, target);
 }
@@ -360,7 +361,8 @@ function ItemControls({
         error: row.error,
         failure: row.error === null ? null : failedSendWords(row.error, row),
         key: `${row.target}:${row.attempt}`,
-        keptFor: keptForRole(row.target, row.session_id) ? row.target : undefined,
+        deferredBy: row.deferred_by,
+        deferredFor: deferredForRole(row.target, row.session_id) ? row.target : undefined,
         neverTried: sendNeverTried(row),
         takenLater: takenLater(row, comment?.deliveries ?? []),
         reached: row.session_id,
@@ -381,7 +383,8 @@ function ItemControls({
         error: row.error,
         failure: row.error === null ? null : failedSendWords(row.error, row),
         key: `${row.message_id}:${index}`,
-        keptFor: keptForRole(target, row.session_id) ? target : undefined,
+        deferredBy: row.deferred_by,
+        deferredFor: deferredForRole(target, row.session_id) ? target : undefined,
         neverTried: sendNeverTried(row),
         takenLater: takenLater(row, message?.deliveries ?? []),
         reached: row.session_id,
@@ -503,8 +506,9 @@ function ItemControls({
                   {delivery.state === "queued" ? (
                     <AgentParts
                       parts={queuedAttemptParts(
-                        delivery.keptFor ?? delivery.recipient,
-                        delivery.keptFor !== undefined
+                        delivery.deferredFor ?? delivery.recipient,
+                        delivery.deferredFor !== undefined,
+                        delivery.deferredBy
                       )}
                     />
                   ) : delivery.duplicate === true ? (
