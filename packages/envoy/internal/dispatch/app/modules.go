@@ -6,6 +6,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -16,10 +18,11 @@ import (
 // need no database and no listener. So it reads no dependency: a handler, a hook or a loop it
 // builds reads them when it runs.
 //
-// Served names each operation of the module whose address the server served before the module took it
-// over, by its method and its path, as "GET /agents". The server's decoder goes on reading the requests
-// of these, so no answer changes, and Huma reads those of every other operation. An address leaves the
-// list once nobody can tell the two readers apart; until then Huma refuses no request there.
+// Served names operations of the module whose address the server served before the module took it over,
+// each by its method and its path, as "GET /agents". The server's decoder goes on reading the requests of
+// these, so no answer changes, and Huma reads those of every other operation. Huma refuses some requests
+// with another answer than the decoder: an address leaves the list, or is never put on it, in a change
+// that names each such refusal.
 type Module struct {
 	Name   string
 	Build  func(core.Deps) Built
@@ -59,12 +62,22 @@ type Built struct {
 var modules = []Module{
 	{Name: core.ModuleAPI, Build: rowsOf(api.Bindings)},
 	{Name: core.ModuleV1Legacy, Build: rowsOf(api.V1LegacyBindings)},
-	{Name: "documents", Build: documents},
-	{Name: "priorities", Build: priorities, Served: []string{
+	{Name: "documents", Build: operationsOf(documents.Operations)},
+	{Name: "priorities", Build: operationsOf(issues.PriorityOperations), Served: []string{
 		"GET /priorities", "POST /priorities", "PATCH /priorities/{id}", "DELETE /priorities/{id}",
 	}},
 }
 
 func rowsOf(bindings func(core.Deps) []core.Route) func(core.Deps) Built {
 	return func(deps core.Deps) Built { return Built{Rows: bindings(deps)} }
+}
+
+func operationsOf(bindings func(server func() *core.Server) []routing.Binding) func(core.Deps) Built {
+	return func(core.Deps) Built {
+		var server *core.Server
+		return Built{
+			Operations: bindings(func() *core.Server { return server }),
+			Background: func(background *api.Background) { server = background.Server },
+		}
+	}
 }
