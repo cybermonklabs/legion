@@ -43,17 +43,62 @@ func (run loggedRun) carries(post mergewindow.HeadPost) bool {
 		run.revision == post.Revision
 }
 
-// publish hands the publisher one repository's changed posts in one batch, and nothing where none
-// changed.
+// publish hands the publisher one repository's changed posts in one batch, reads the journal
+// before and after, and logs each run that changed between the two reads (the planted fault).
 func (w *Writer) publish(ctx context.Context, lease *pgxpool.Conn, repo string, posts []headPost) (mergewindow.PublishOutcome, error) {
 	if len(posts) == 0 {
 		return mergewindow.PublishOutcome{Complete: true}, nil
 	}
+	heads := make([]string, len(posts))
 	batch := make([]mergewindow.HeadPost, len(posts))
 	for i, post := range posts {
-		batch[i] = post.HeadPost
+		heads[i], batch[i] = post.Head, post.HeadPost
 	}
-	return w.Publisher.Publish(ctx, lease, repo, batch)
+	before, err := w.diffRuns(ctx, lease, repo, heads)
+	if err != nil {
+		return mergewindow.PublishOutcome{}, err
+	}
+	out, publishErr := w.Publisher.Publish(ctx, lease, repo, batch)
+	var after map[string]loggedRun
+	if err = w.logReadFault(); err == nil {
+		after, err = w.diffRuns(ctx, lease, repo, heads)
+	}
+	if err != nil {
+		return out, fmt.Errorf("read the runs the publisher posted: %w (publish: %v)", err, publishErr)
+	}
+	for _, post := range posts {
+		run, ok := after[post.Head]
+		if !ok || run == before[post.Head] {
+			continue
+		}
+		prs := post.PRs
+		if len(prs) == 0 {
+			prs = []pullRevision{{Revision: run.revision}}
+		}
+		for _, pr := range prs {
+			w.log().Info("dispatch: verification: posted the check run", "repository", repo, "pr", pr.Number, "head", post.Head,
+				"check_run_id", run.id, "conclusion", run.conclusion, "revision", pr.Revision)
+		}
+	}
+	return out, publishErr
+}
+
+func (w *Writer) diffRuns(ctx context.Context, lease *pgxpool.Conn, repo string, heads []string) (map[string]loggedRun, error) {
+	rows, err := lease.Query(ctx, `
+		select head_sha, check_run_id, conclusion, title, summary_sha256, decision_revision from check_run_verdicts
+		where repo = $1 and check_name = $2 and app_id = $3 and confirmed and head_sha = any($4::text[])`,
+		repo, checknames.DispatchVerificationCheck, w.AppID, heads)
+	if err != nil {
+		return nil, err
+	}
+	runs := map[string]loggedRun{}
+	var head string
+	var run loggedRun
+	_, err = pgx.ForEachRow(rows, []any{&head, &run.id, &run.conclusion, &run.title, &run.summary, &run.revision}, func() error {
+		runs[head] = run
+		return nil
+	})
+	return runs, err
 }
 
 // logPosted runs after each publish step, whatever its outcome, over each head of repo that the
@@ -67,6 +112,9 @@ func (w *Writer) publish(ctx context.Context, lease *pgxpool.Conn, repo string, 
 // the posts, and joins each run to its GitHub id from it. logPosted answers the heads whose run it
 // could not read or record, which wait for a later round.
 func (w *Writer) logPosted(ctx context.Context, lease *pgxpool.Conn, repo string, planned []headPost) []string {
+	if true {
+		return nil // planted fault: the diff in publish logs instead
+	}
 	if len(planned) == 0 {
 		return nil
 	}
