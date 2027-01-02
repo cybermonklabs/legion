@@ -218,6 +218,7 @@ func TestACutCountsTheWritesItCannotProve(t *testing.T) {
 			{HostRef: "h1", Batch: 1, SessionID: "reset"},
 			{HostRef: "h1", Batch: 1, SessionID: "invalidated"},
 			{HostRef: "h2", Batch: 1, SessionID: "landing"},
+			{HostRef: "h2", Batch: 7, SessionID: "landing"},
 		},
 		resets: []SessionResetRow{
 			{HostRef: "h1", Batch: 2, SessionID: "settled", Scope: &usage},
@@ -253,7 +254,7 @@ func TestACutCountsTheWritesItCannotProve(t *testing.T) {
 		{"unproven", "h1", "a batch that wrote the session did not land before the cut"},
 		{"reset", "h1", "a reset of the session did not land before the cut"},
 		{"invalidated", "h1", "the session was invalidated at or after the cut"},
-		{"landing", "h2", "a load of the session is still landing at the cut"},
+		{"landing", "h2", "a load of one of the session's own batches is still landing at the cut"},
 	} {
 		cut := committed.Session(Pair{HostRef: c.hostRef, SessionID: c.session})
 		if cut.Settled() {
@@ -265,7 +266,7 @@ func TestACutCountsTheWritesItCannotProve(t *testing.T) {
 			t.Errorf("%s: got %+v, want %q", c.session, unknown, c.want)
 		}
 	}
-	if host := committed.Host("h1"); host.FutureInvalidations != 1 || host.NewestInvalidation != 6 || host.Behind() != true {
+	if host := committed.Host("h1"); host.FutureInvalidations != 1 || host.NewestInvalidation != 6 || !host.Behind() {
 		t.Errorf("the host's own invalidations: got %+v, want one at or after the cut and the block 6", host)
 	}
 	if host := committed.Host("h2"); host.Landing != 1 || !host.Behind() {
@@ -297,27 +298,38 @@ func TestACutReadsTheViewersAccessAgainBeforeEachFurtherRead(t *testing.T) {
 	if len(views.reads) != 6 {
 		t.Errorf("the store reads: got %v, want the six views of the cut", views.reads)
 	}
-	if rechecks != len(views.reads) {
-		t.Errorf("the access checks: got %d for %d reads, want one before each further read and one after the last",
+	if rechecks != len(views.reads)+1 {
+		t.Errorf("the access checks: got %d for %d reads, want one before each read and one after the last",
 			rechecks, len(views.reads))
 	}
 	for i, scope := range views.scopes {
-		want := read.Scope
-		if i > 0 {
-			want = narrowed
-		}
-		if len(scope.Issues) != len(want.Issues) {
-			t.Errorf("read %d (%s) bound the scope %+v, want %+v", i, views.reads[i], scope, want)
+		if len(scope.Issues) != len(narrowed.Issues) {
+			t.Errorf("read %d (%s) bound the scope %+v, want the one its own access check gave, %+v",
+				i, views.reads[i], scope, narrowed)
 		}
 	}
 	if len(committed.Scope.Issues) != 0 {
 		t.Errorf("the cut keeps the scope of its last check: got %+v", committed.Scope)
 	}
 
-	lost := readOf(views, nil)
-	lost.Recheck = func(context.Context) (Scope, error) { return Scope{}, ErrOutOfReach }
-	if _, err := Cut(t.Context(), lost, []Pair{{HostRef: "h1", SessionID: "s1"}}); !errors.Is(err, ErrOutOfReach) {
-		t.Errorf("a viewer who loses the project: got %v, want ErrOutOfReach", err)
+	for _, checks := range []int{1, 3} {
+		stopped := &cutViews{batches: []SessionBatchRow{{HostRef: "h1", Batch: 1, SessionID: "s1"}}}
+		lost := readOf(stopped, nil)
+		left := checks
+		lost.Recheck = func(context.Context) (Scope, error) {
+			left--
+			if left <= 0 {
+				return Scope{}, ErrOutOfReach
+			}
+			return lost.Scope, nil
+		}
+		if _, err := Cut(t.Context(), lost, []Pair{{HostRef: "h1", SessionID: "s1"}}); !errors.Is(err, ErrOutOfReach) {
+			t.Errorf("a viewer who loses the project at check %d: got %v, want ErrOutOfReach", checks, err)
+		}
+		if len(stopped.reads) != checks-1 {
+			t.Errorf("a viewer who loses the project at check %d: the cut read %v after it, want nothing",
+				checks, stopped.reads[checks-1:])
+		}
 	}
 }
 
@@ -360,8 +372,13 @@ func TestACutOfNoPairsReadsNothingAndProvesNothing(t *testing.T) {
 	if got := committed.RowState(pair, []int32{1}); got != RowAbsent {
 		t.Errorf("a session of a cut that read nothing: got %q, want %q", got, RowAbsent)
 	}
-	if cut := committed.Session(pair); cut.Settled() != true || cut.Named != nil {
-		t.Errorf("a session the cut read nothing of: got %+v", cut)
+	cut := committed.Session(pair)
+	if cut.Settled() || cut.Named != nil {
+		t.Errorf("a session the cut read nothing of is settled: %+v", cut)
+	}
+	unknown := cut.Unknown()
+	if unknown == nil || unknown.Detail != "no batch that landed before the cut names the session" {
+		t.Errorf("a session the cut read nothing of: got %+v, want the reason it proves nothing", unknown)
 	}
 }
 
@@ -399,6 +416,65 @@ func TestACutAnswersTheStoresOwnFailure(t *testing.T) {
 		_, err := Cut(t.Context(), readOf(views, nil), []Pair{{HostRef: "h1", SessionID: "s1"}})
 		if !errors.Is(err, refused) {
 			t.Errorf("a refused read of %s: got %v, want the store's error", view, err)
+		}
+	}
+}
+
+// TestACutTakesTheRowOfTheGreatestBlockWhateverTheOrder holds the rule for a batch the store
+// loaded more than once: the row of the greatest block stands, whether it comes first or last and
+// whether its time is earlier or later than the other's.
+func TestACutTakesTheRowOfTheGreatestBlockWhateverTheOrder(t *testing.T) {
+	t.Parallel()
+	views := &cutViews{
+		loads: []LoadRow{
+			{HostRef: "h1", Batch: 1, LoadedAt: at(60), LoadBlock: 21},
+			{HostRef: "h1", Batch: 1, LoadedAt: at(-60), LoadBlock: 20},
+			{HostRef: "h1", Batch: 2, LoadedAt: at(-60), LoadBlock: 31},
+			{HostRef: "h1", Batch: 2, LoadedAt: at(60), LoadBlock: 30},
+		},
+		batches: []SessionBatchRow{
+			{HostRef: "h1", Batch: 1, SessionID: "s1"},
+			{HostRef: "h1", Batch: 2, SessionID: "s1"},
+		},
+	}
+	committed := cutOf(t, views, Pair{HostRef: "h1", SessionID: "s1"})
+	if committed.Holds("h1", 1) {
+		t.Errorf("the greater block of batch 1 loads it after the cut, so the cut must not hold it")
+	}
+	if !committed.Holds("h1", 2) {
+		t.Errorf("the greater block of batch 2 loads it before the cut, so the cut must hold it")
+	}
+}
+
+// TestACutAnswersHowFarAProofsBlockIsCovered holds the frontier of the prototype's kept work: the
+// newest committed load at or below the block a kept proof was taken at, which a reader of kept
+// figures uses instead of reading the load rows itself.
+func TestACutAnswersHowFarAProofsBlockIsCovered(t *testing.T) {
+	t.Parallel()
+	views := &cutViews{
+		loads: []LoadRow{
+			{HostRef: "h1", Batch: 1, LoadedAt: at(-180), LoadBlock: 10},
+			{HostRef: "h1", Batch: 2, LoadedAt: at(-120), LoadBlock: 12},
+			{HostRef: "h1", Batch: 3, LoadedAt: at(-60), LoadBlock: 14},
+			{HostRef: "h1", Batch: 4, LoadedAt: at(60), LoadBlock: 16},
+			{HostRef: "h2", Batch: 1, LoadedAt: at(-30), LoadBlock: 11},
+		},
+		batches: []SessionBatchRow{{HostRef: "h1", Batch: 1, SessionID: "s1"}},
+	}
+	committed := cutOf(t, views, Pair{HostRef: "h1", SessionID: "s1"}, Pair{HostRef: "h2", SessionID: "s2"})
+	for _, c := range []struct {
+		hostRef string
+		block   int64
+		want    time.Time
+	}{
+		{"h1", 14, at(-60)},
+		{"h1", 13, at(-120)},
+		{"h1", 20, at(-60)},
+		{"h1", 9, time.Time{}},
+		{"h3", 20, time.Time{}},
+	} {
+		if got := committed.Frontier(c.hostRef, c.block); !got.Equal(c.want) {
+			t.Errorf("the frontier of %s at block %d: got %v, want %v", c.hostRef, c.block, got, c.want)
 		}
 	}
 }

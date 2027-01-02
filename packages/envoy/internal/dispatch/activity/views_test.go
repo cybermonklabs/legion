@@ -14,9 +14,10 @@ import (
 // nothing fails instead of passing.
 func TestAReadByIssueNamesNoViewOfTheExperimentSet(t *testing.T) {
 	t.Parallel()
-	entries, err := os.ReadDir(".")
+	directory := packageDirectory(t)
+	entries, err := os.ReadDir(directory)
 	if err != nil {
-		t.Fatalf("read the package: %v", err)
+		t.Fatalf("read the package at %s: %v", directory, err)
 	}
 	sources := map[string]string{}
 	for _, entry := range entries {
@@ -24,14 +25,14 @@ func TestAReadByIssueNamesNoViewOfTheExperimentSet(t *testing.T) {
 		if entry.IsDir() || filepath.Ext(name) != ".go" {
 			continue
 		}
-		text, err := os.ReadFile(name)
+		text, err := os.ReadFile(filepath.Join(directory, name))
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)
 		}
 		sources[name] = string(text)
 	}
 	if len(sources) < 2 {
-		t.Fatalf("the package read %d Go files, so this check enumerated nothing", len(sources))
+		t.Fatalf("the check read %d Go files of %s, so it enumerated nothing", len(sources), directory)
 	}
 	for _, view := range CutViewNames() {
 		if !strings.HasPrefix(view, "events.activity_") || !strings.HasSuffix(view, "_public") {
@@ -58,4 +59,15 @@ func TestAReadByIssueNamesNoViewOfTheExperimentSet(t *testing.T) {
 			}
 		}
 	}
+}
+
+func packageDirectory(t *testing.T) string {
+	t.Helper()
+	for _, candidate := range []string{".", filepath.Join("packages", "envoy", "internal", "dispatch", "activity")} {
+		if _, err := os.Stat(filepath.Join(candidate, "cut.go")); err == nil {
+			return candidate
+		}
+	}
+	t.Fatalf("the package's own Go files are not where this test runs, so it can see nothing")
+	return ""
 }

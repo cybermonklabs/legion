@@ -142,10 +142,11 @@ const (
 	RowAbsent RowState = "absent"
 )
 
-// HostCut is what the cut says about one host: the newest load committed at the cut with its
-// block, how many of its batches began to land and have not landed, and its invalidations, the
-// newest block and how many are at or after the cut. A host with a load still landing or an
-// invalidation at or after the cut is behind the cut, whatever its sessions say.
+// HostCut is what the cut says about one host reference: the newest load committed at the cut with
+// its block, how many of its batches began to land before the cut and have not landed, and its own
+// invalidations, which name no session, the newest block and how many are at or after the cut.
+// Behind says that the host's coverage above the cut is incomplete, which is a fact of the host
+// and not of any one session: a session states its own landing loads and invalidations itself.
 type HostCut struct {
 	HostRef             string
 	NewestLoad          time.Time
@@ -179,20 +180,23 @@ type SessionCut struct {
 	FutureInvalidations int
 }
 
-// Settled says that the cut proves every write of the session: no batch or reset of it is
-// unproven, none of its batches is still landing, and no invalidation of it is at or after the
-// cut. A figure read of a session that is not settled may change, and its reader states that
-// instead of a number.
+// Settled says that the cut proves the session and every write of it: a committed batch names it,
+// no batch or reset of it is unproven, none of its batches is still landing, and no invalidation
+// of it is at or after the cut. A figure read of a session that is not settled may change, and
+// its reader states that instead of a number.
 func (s SessionCut) Settled() bool {
-	return s.UnprovenBatches == 0 && s.UnprovenResets == 0 && !s.Landing && s.FutureInvalidations == 0
+	return s.Named != nil && s.UnprovenBatches == 0 && s.UnprovenResets == 0 && !s.Landing &&
+		s.FutureInvalidations == 0
 }
 
 // Unknown is the claim beside a figure of a session the cut does not settle, and nil for one it
 // settles. The reason is ReasonSourceBehind, and the detail says which of the four causes stands.
 func (s SessionCut) Unknown() *Unknown {
 	switch {
+	case s.Named == nil:
+		return NewUnknown(ReasonSourceBehind, "no batch that landed before the cut names the session")
 	case s.Landing:
-		return NewUnknown(ReasonSourceBehind, "a load of the session is still landing at the cut")
+		return NewUnknown(ReasonSourceBehind, "a load of one of the session's own batches is still landing at the cut")
 	case s.UnprovenBatches > 0:
 		return NewUnknown(ReasonSourceBehind, "a batch that wrote the session did not land before the cut")
 	case s.UnprovenResets > 0:
@@ -213,8 +217,26 @@ type Committed struct {
 	HostRefs []string
 	Pairs    []Pair
 	loads    map[loadKey]LoadRow
+	landing  map[loadKey]bool
 	hosts    map[string]HostCut
 	sessions map[Pair]SessionCut
+}
+
+// Frontier is the newest committed load of the host reference at or below the block a kept proof
+// was taken at, and the zero time when no committed load of it stands at or below that block. It
+// is how far a figure that a proof at cutLoads answers is complete, so a reader of kept work
+// reads no load row of its own.
+func (c *Committed) Frontier(hostRef string, cutLoads int64) time.Time {
+	newest := time.Time{}
+	for key, row := range c.loads {
+		if key.HostRef != hostRef || row.LoadBlock > cutLoads {
+			continue
+		}
+		if row.LoadedAt.After(newest) {
+			newest = row.LoadedAt
+		}
+	}
+	return newest
 }
 
 // Holds says that the batch of the host landed before the cut. A batch with no load, or with a
@@ -298,6 +320,7 @@ func Cut(ctx context.Context, read Read, pairs []Pair) (*Committed, error) {
 		HostRefs: hostRefs,
 		Pairs:    asked,
 		loads:    map[loadKey]LoadRow{},
+		landing:  map[loadKey]bool{},
 		hosts:    map[string]HostCut{},
 		sessions: map[Pair]SessionCut{},
 	}
@@ -315,6 +338,9 @@ func Cut(ctx context.Context, read Read, pairs []Pair) (*Committed, error) {
 		return nil
 	}
 
+	if err := next(); err != nil {
+		return nil, err
+	}
 	loads, err := read.Store.Loads(ctx, scope, hostRefs)
 	if err != nil {
 		return nil, err
@@ -392,16 +418,15 @@ func (c *Committed) readLoads(loads []LoadRow) {
 }
 
 func (c *Committed) readHosts(starts []LoadStartRow, invalidations []HostInvalidationRow) {
-	landing := map[loadKey]bool{}
 	for _, row := range starts {
 		key := batchKey(row.HostRef, row.Batch)
 		if _, ok := c.loads[key]; ok {
 			continue
 		}
-		if landing[key] {
+		if c.landing[key] || !row.StartedAt.Before(c.At) {
 			continue
 		}
-		landing[key] = true
+		c.landing[key] = true
 		cut := c.hosts[row.HostRef]
 		cut.HostRef = row.HostRef
 		cut.Landing++
@@ -440,6 +465,9 @@ func (c *Committed) readSessions(asked []Pair, batches []SessionBatchRow, resets
 		load, committed := c.loads[batchKey(row.HostRef, row.Batch)]
 		if !committed {
 			cut.UnprovenBatches++
+			if c.landing[batchKey(row.HostRef, row.Batch)] {
+				cut.Landing = true
+			}
 			c.sessions[pair] = cut
 			continue
 		}
@@ -452,19 +480,23 @@ func (c *Committed) readSessions(asked []Pair, batches []SessionBatchRow, resets
 		}
 		c.sessions[pair] = cut
 	}
-	for pair, cut := range c.sessions {
-		if c.Host(pair.HostRef).Landing > 0 {
-			cut.Landing = true
-			c.sessions[pair] = cut
-		}
-	}
+
+	resetBatches := map[loadKey]map[string]bool{}
 	for _, row := range resets {
 		if row.Scope != nil && *row.Scope == ResetScopeUsage {
 			continue
 		}
+		key := batchKey(row.HostRef, row.Batch)
+		if resetBatches[key] == nil {
+			resetBatches[key] = map[string]bool{}
+		}
+		if resetBatches[key][row.SessionID] {
+			continue
+		}
+		resetBatches[key][row.SessionID] = true
 		pair := Pair{HostRef: row.HostRef, SessionID: row.SessionID}
 		cut := c.sessionCut(pair)
-		load, committed := c.loads[batchKey(row.HostRef, row.Batch)]
+		load, committed := c.loads[key]
 		if !committed {
 			cut.UnprovenResets++
 			c.sessions[pair] = cut
