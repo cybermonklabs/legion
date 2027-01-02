@@ -1,0 +1,30 @@
+Fault: the daemon's startup read of a committed todo on merged work goes back to today's path (the root is re-admitted as a new run of its tree) and starts no next change, whichever path of the issue worker's reload takes the todo; re-planted from 5.2, whose marker only reaches a reload that finds no history in Dispatch.
+Expect: after \[the startup snapshot( the live event)?\] = next change 0 of 0; want one next change
+diff --git a/packages/daemon/internal/admit/admit.go b/packages/daemon/internal/admit/admit.go
+index fcaab0fa84ef..859007282f52 100644
+--- a/packages/daemon/internal/admit/admit.go
++++ b/packages/daemon/internal/admit/admit.go
+@@ -1491,6 +1491,9 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
+ 		o.TodoMove = readmitted
+ 		request := workflow.RequestOf(observation)
+ 		request.Recorded = stored.Status == "todo"
++		if ctx.Value("startup-snapshot") == true {
++			return a.readmit(ctx, tx, stored, o, false)
++		}
+ 		return a.continueChange(ctx, tx, stored, o, request)
+ 	}
+ 	if NativeOrdinaryRootAdmission(stored, observation) {
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index 0e6a7f21ca28..f09b891eda69 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -330,6 +330,9 @@ func (q *taskIssueQueue) workflowSnapshot(ctx context.Context, issue string) (di
+ }
+ 
+ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.IssueHint, snapshot dispatch.WorkflowSnapshot, events *reconcileEvents) (result error) {
++	if hint.Reload {
++		ctx = context.WithValue(ctx, "startup-snapshot", true)
++	}
+ 	var err error
+ 	var foldErr error
+ 	var skippedHeldTodo int64
