@@ -807,7 +807,7 @@ self_test_hung() {
 
 # What the readings of AGENT_STAGING say about the call of a run and about its agent. Both programs write a result for a
 # call that was cancelled too, each with a mark of its own, and that one is no answer: Oh My Pi 19.9 begins the result
-# of each call that it cancelled with "[cancelled]". Nor is an answer that Claude Code
+# of a bash call that it cancelled with "[cancelled]". Nor is an answer that Claude Code
 # writes by itself, when it loads a conversation or when a request failed. A message with a name comes from Oh My Pi
 # itself. Oh My Pi tells the launcher the title of a call, which holds its command, and the notice can name either.
 # shellcheck disable=SC2016
