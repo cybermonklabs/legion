@@ -3256,10 +3256,9 @@ const THREADS_READS = {
     !url.searchParams.has("before") &&
     !url.searchParams.has("author"),
   replies: (url: URL, key: string) =>
-    url.pathname === "/api/v1/me/replies" &&
+    url.pathname === "/api/v2/me/threads" &&
     url.searchParams.get("issue") === key &&
-    url.searchParams.get("state") === "unread" &&
-    !url.searchParams.has("limit"),
+    url.searchParams.get("state") === "unread",
   state: (url: URL) => url.pathname === "/api/v1/me/state",
 } as const;
 
@@ -3409,11 +3408,11 @@ test("Threads reads the issue's check-in once and sends no read per row", async 
         .map((sent) => new URL(sent.path, "http://dispatch"))
         .filter(
           (url) =>
-            url.pathname === "/api/v1/me/replies" &&
+            url.pathname === "/api/v2/me/threads" &&
             url.searchParams.get("state") === "unread" &&
-            url.searchParams.has("limit")
+            url.searchParams.get("limit") !== "200"
         ),
-      "the unread read carries a limit"
+      "the unread read asks for less than the route's largest page"
     ).toEqual([]);
     expect(
       threadReads(
@@ -3460,7 +3459,7 @@ test("Threads reads the issue's check-in once and sends no read per row", async 
       expect(
         gets.filter((sent) => !isStatesRead(sent)).map(readKey),
         `opening row ${at + 1} sends other reads than the read mark's`
-      ).toEqual(at === 0 ? [`GET /api/v1/me/replies?issue=${key}&limit=200`] : []);
+      ).toEqual(at === 0 ? [`GET /api/v2/me/threads?issue=${key}&limit=200`] : []);
       await cold.goBack();
       await expect(openedRecord(cold)).toHaveCount(0);
     }

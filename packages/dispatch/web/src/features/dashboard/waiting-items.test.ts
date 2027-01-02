@@ -327,7 +327,7 @@ describe("the item table", () => {
     expect(drawn({ issue: carried })).toEqual([]);
   });
 
-  test("T1: an unread me/replies row whose root_author is a person is one thread item", () => {
+  test("T1: an unread me/threads row whose root_author is a person is one thread item", () => {
     expect(COMMENT.root_author).toMatchObject({ id: READER, kind: "user" });
     expect(drawn({ replies: repliesOf([COMMENT]) })).toEqual([`thread-${COMMENT.thread_id}`]);
     expect(drawn({ replies: repliesOf([MESSAGE]) })).toEqual([`thread-${MESSAGE.thread_id}`]);

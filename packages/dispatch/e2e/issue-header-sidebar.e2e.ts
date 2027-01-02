@@ -608,7 +608,7 @@ test("the head does not move while its reads come in, at every width", async ({ 
       const issueRead = await holdReads(page, [`/api/v1/issues/${seeded.key}`]);
       const laterReads = await holdReads(page, [
         `/api/v1/issues/${seeded.parentKey}`,
-        "/api/v1/me/replies",
+        "/api/v2/me/threads",
         `/api/v1/issues/${seeded.key}/decisions`,
       ]);
       const opened = page.goto(`/issues/${seeded.key}/conversation`);

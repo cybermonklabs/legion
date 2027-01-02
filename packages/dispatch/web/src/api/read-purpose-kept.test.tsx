@@ -716,7 +716,7 @@ test("the page that fills an issue's thread list after a refresh is read in the 
   answerWith((url) => {
     if (url.pathname.endsWith("/events")) return Response.json([]);
     if (url.pathname.endsWith("/me/state")) return Response.json({});
-    if (url.pathname.endsWith("/me/replies")) return Response.json({ rows: [] });
+    if (url.pathname.endsWith("/me/threads")) return Response.json({ items: [], total: 0 });
     if (!url.pathname.endsWith("/comments")) {
       return Response.json({ before: null, remaining: 0, threads: [] });
     }

@@ -373,9 +373,9 @@ const layoutShellPaths: Record<string, true> = {
   "/api/v1/credential-requests": true,
   "/api/v1/issues": true,
   "/api/v1/me/agents/state": true,
-  "/api/v1/me/replies": true,
   "/api/v1/projects": true,
   "/api/v2/me/inbox": true,
+  "/api/v2/me/threads": true,
   "/api/v2/priorities": true,
   "/auth/whoami": true,
 };
@@ -383,7 +383,7 @@ const layoutShellPaths: Record<string, true> = {
 const layoutShellEndpoints = shellEndpoints
   .filter(({ method, path }) => method === "GET" && Object.hasOwn(layoutShellPaths, path))
   .map((endpoint): Endpoint => {
-    if (endpoint.path !== "/api/v1/me/replies") return endpoint;
+    if (endpoint.path !== "/api/v2/me/threads") return endpoint;
     return {
       ...endpoint,
       answer: (world, ask) => {

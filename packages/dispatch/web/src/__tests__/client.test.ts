@@ -1,4 +1,5 @@
 import { expect, jest, mock, test } from "bun:test";
+import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import type { BroadcastRead, BroadcastSummary } from "@legion/contracts/dispatch-api-v2";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { QueryClient } from "@tanstack/react-query";
@@ -2739,11 +2740,14 @@ test(
 );
 test("API client reaches every remaining documented endpoint", async () => {
   const stub = stubFetch((request) => {
-    if (
-      request.path.startsWith("/api/v1/inbox") ||
-      request.path.startsWith("/api/v1/issues/CORE-1/asks?")
-    ) {
+    if (request.path.startsWith("/api/v1/issues/CORE-1/asks?")) {
       return Response.json([]);
+    }
+    if (request.path === "/api/v2/me/inbox") {
+      return Response.json(
+        { items: [] },
+        { headers: { [DISPATCH_AS_OF_HEADER]: "2026-12-01T00:00:00Z" } }
+      );
     }
     if (request.path === "/api/v1/asks/ask-1") {
       return Response.json({
@@ -2788,9 +2792,9 @@ test("API client reaches every remaining documented endpoint", async () => {
   await api.listMyAnswers({
     project: ["CORE", "OPS"],
     root: "CORE-1",
-    through_token: "reviewer",
-    since: "2026-01-01T00:00:00Z",
-    until: "2026-02-01T00:00:00Z",
+    token_name: "reviewer",
+    from: "2026-01-01T00:00:00Z",
+    to: "2026-02-01T00:00:00Z",
     limit: 10,
     offset: 20,
   });
@@ -2859,21 +2863,21 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v2/search-results?q=astrolabe"],
     ["POST", "/api/v1/issues"],
     ["GET", "/api/v1/issues/CORE-1"],
-    ["GET", "/api/v1/inbox"],
+    ["GET", "/api/v2/me/inbox"],
     ["GET", "/api/v1/projects/CORE/asks/waiting-count"],
     ["GET", "/api/v2/me/asks/by-session"],
     ["POST", "/api/v1/issues/CORE-1/asks"],
     ["GET", "/api/v1/issues/CORE-1/asks?state=all"],
     ["GET", "/api/v1/issues/CORE-1/asks?state=all&thread=1"],
     ["GET", "/api/v1/asks/ask-1"],
-    ["GET", "/api/v1/me/answers?limit=50&offset=100"],
+    ["GET", "/api/v2/me/answers?limit=50&offset=100"],
     [
       "GET",
-      "/api/v1/me/answers?project=CORE&project=OPS&root=CORE-1&through_token=reviewer&since=2026-01-01T00%3A00%3A00Z&until=2026-02-01T00%3A00%3A00Z&limit=10&offset=20",
+      "/api/v2/me/answers?project=CORE&project=OPS&root=CORE-1&token_name=reviewer&from=2026-01-01T00%3A00%3A00Z&to=2026-02-01T00%3A00%3A00Z&limit=10&offset=20",
     ],
-    ["GET", "/api/v1/me/replies?limit=50"],
-    ["GET", "/api/v1/me/replies?issue=CORE-1&limit=200"],
-    ["GET", "/api/v1/me/replies?artifact=artifact-1&limit=200"],
+    ["GET", "/api/v2/me/threads?limit=50"],
+    ["GET", "/api/v2/me/threads?issue=CORE-1&limit=200"],
+    ["GET", "/api/v2/me/threads?artifact=artifact-1&limit=200"],
     ["PUT", "/api/v1/me/threads/comment-1/read"],
     ["POST", "/api/v1/issues/CORE-1/comments"],
     ["POST", "/api/v1/comments/comment-1/resolve"],

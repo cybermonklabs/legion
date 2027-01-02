@@ -1,5 +1,5 @@
 import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import type { Artifact, Ask, AskRead, Comment, InboxRow, IssueAskRow } from "@legion/contracts";
+import type { Artifact, Ask, AskRead, Comment, IssueAskRow } from "@legion/contracts";
 import { ID_AMBIGUOUS } from "@legion/contracts/dispatch-api-constants";
 import { itemFromSearch } from "@legion/contracts/dispatch-href";
 import type { QueryClient } from "@tanstack/react-query";
@@ -38,7 +38,6 @@ beforeEach(() => {
   answerRequests(
     http.get("/api/v1/issues/:key/asks", () => Response.json([] satisfies IssueAskRow[])),
     http.get("/api/v1/artifacts/:id/asks", () => Response.json([] satisfies Ask[])),
-    http.get("/api/v1/inbox", () => Response.json([] satisfies InboxRow[])),
     ...decisionsAndReadMarkHandlers()
   );
 });

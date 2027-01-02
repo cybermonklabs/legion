@@ -84,7 +84,8 @@ get '/api/v1/issues/ACME-1/asks?state=open' > asks-open.json
 get /api/v1/issues/ACME-1/decisions > decisions.json
 get /api/v1/issues/ACME-1/coverage > coverage.json
 get /api/v1/issues/ACME-1/results > results.json
-get '/api/v1/me/replies?issue=ACME-1&state=unread' > my-replies.json
+get '/api/v2/me/threads?issue=ACME-1&state=unread&limit=200' |
+  jq '{rows: .items, total, limit, offset, as_of}' > my-replies.json
 ```
 
 `changes.json` is the comments of the spec, the read Dashboard finds a Change in, after one Change.

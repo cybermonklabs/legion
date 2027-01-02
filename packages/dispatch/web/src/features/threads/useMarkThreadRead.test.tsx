@@ -7,7 +7,7 @@ import type { ReactNode } from "react";
 import { jump } from "../../__tests__/fake-clock";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { answerRequests } from "../../__tests__/network";
+import { answerRequests, threadsPage } from "../../__tests__/network";
 import { answerThreadReads } from "../../__tests__/send-answers";
 import { ApiError } from "../../api/client";
 import { myRepliesOwnerQuery, whoAmIQuery } from "../../api/queries";
@@ -37,7 +37,7 @@ function Thread({ at, threadId }: { at: string | undefined; threadId: string }):
 }
 
 function renderThread(set: MyRepliesResponse, props: { at: string | undefined; threadId: string }) {
-  answerRequests(http.get("/api/v1/me/replies", () => Response.json(set)));
+  answerRequests(http.get("/api/v2/me/threads", () => threadsPage(set)));
   const queryClient = new QueryClient({
     defaultOptions: {
       mutations: { retry: false },
@@ -148,7 +148,7 @@ function renderCountedThread(answer: () => MyReplyRow[], at = "2026-10-12T00:00:
       as_of: new Date(Date.UTC(2026, 9, 12, 0, 1, reads)).toISOString(),
     };
   };
-  answerRequests(http.get("/api/v1/me/replies", () => Response.json(read())));
+  answerRequests(http.get("/api/v2/me/threads", () => threadsPage(read())));
   const queryClient = new QueryClient({
     defaultOptions: {
       mutations: { retry: false },

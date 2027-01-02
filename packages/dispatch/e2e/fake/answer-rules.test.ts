@@ -430,9 +430,9 @@ test("a reply on an ask is kept: the answer holds the contract, and the ask and 
   expect(thread.replies.at(-1)).toMatchObject({ body: "Ship it **after** lunch.", id: comment.id });
   expect(thread.replies.at(-1)).not.toHaveProperty("body_tree");
   const rows = await read<{
-    rows: { thread_id: string; read_through: string; unread_count: number }[];
-  }>(running, "/api/v1/me/replies?state=inbox");
-  const row = rows.rows.find((held) => held.thread_id === LEASE_ASK);
+    items: { thread_id: string; read_through: string; unread_count: number }[];
+  }>(running, "/api/v2/me/threads?state=inbox");
+  const row = rows.items.find((held) => held.thread_id === LEASE_ASK);
   expect(row).toMatchObject({ read_through: comment.created_at, unread_count: 0 });
   const after = await read<Counts>(running, "/api/v2/me/inbox?shape=counts");
   expect(before.counts.threads_unread).toBeGreaterThan(0);
@@ -1187,8 +1187,8 @@ test("a fast reader clock cannot mark a future reply as read", async () => {
     method: "PUT",
   });
   expect(marked.status).toBe(204);
-  const inbox = await read(running, "/api/v1/me/replies?state=inbox");
-  expect(inbox).toMatchObject({ rows: [{ thread_id: LEASE_ASK, unread_count: 1 }] });
+  const inbox = await read(running, "/api/v2/me/threads?state=inbox");
+  expect(inbox).toMatchObject({ items: [{ thread_id: LEASE_ASK, unread_count: 1 }] });
 });
 
 function put(running: Fake, path: string, body: string, headers: Record<string, string> = {}) {

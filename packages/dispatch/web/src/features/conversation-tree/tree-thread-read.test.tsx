@@ -11,7 +11,7 @@ import {
   installIntersectionObserver,
 } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { answerRequests } from "../../__tests__/network";
+import { answerRequests, threadsPage } from "../../__tests__/network";
 import { answerThreadReads } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { myRepliesOwnerQuery, whoAmIQuery } from "../../api/queries";
@@ -144,7 +144,7 @@ async function withTree(
     ...READ_MARK_ANSWERS,
     http.get("/api/v1/issues/:key/asks", () => Response.json(asks)),
     http.get("/api/v1/asks/:id", ({ params }) => Response.json(askReadOf(asks, String(params.id)))),
-    http.get("/api/v1/me/replies", () => Response.json(replies))
+    http.get("/api/v2/me/threads", () => threadsPage(replies))
   );
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: READER.id });
   client.setQueryData(myRepliesOwnerQuery({ issue: KEY }).queryKey, replies);

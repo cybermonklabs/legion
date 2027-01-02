@@ -19,7 +19,7 @@ import { http } from "msw";
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { afterFrameAndTasks } from "../../../__tests__/frames";
 import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
-import { answerRequests } from "../../../__tests__/network";
+import { answerRequests, threadsPage } from "../../../__tests__/network";
 import { stubWindowScroll } from "../../../__tests__/window-scroll";
 import { api } from "../../../api/client";
 import { prependEventToLog } from "../../../api/event-feed";
@@ -252,8 +252,8 @@ function answerServer(start: Partial<Server>): Server {
       await server.eventsHeld;
       return Response.json(server.events);
     }),
-    http.get("/api/v1/me/replies", ({ request }) =>
-      new URL(request.url).searchParams.has("limit") ? undefined : Response.json(server.replies)
+    http.get("/api/v2/me/threads", ({ request }) =>
+      new URL(request.url).searchParams.has("state") ? threadsPage(server.replies) : undefined
     ),
     http.get("/api/v1/comments/:id", async ({ params }) => {
       const id = String(params.id);

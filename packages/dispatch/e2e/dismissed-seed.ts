@@ -30,14 +30,14 @@ export async function seedDismissedThreads({
 export function dismissedPageQuery(request: Request): URLSearchParams | null {
   const url = new URL(request.url());
   return request.method() === "GET" &&
-    url.pathname === "/api/v1/me/replies" &&
+    url.pathname === "/api/v2/me/threads" &&
     url.searchParams.get("state") === "dismissed"
     ? url.searchParams
     : null;
 }
 
-export function isDismissedPage(response: Response, cursor?: string): boolean {
-  return dismissedPageQuery(response.request())?.get("cursor") === (cursor ?? null);
+export function isDismissedPage(response: Response, before?: string): boolean {
+  return dismissedPageQuery(response.request())?.get("before") === (before ?? null);
 }
 
 export function pageIds(answer: MyRepliesResponse): string[] {

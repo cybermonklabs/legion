@@ -1,5 +1,6 @@
-import type { WhoamiUser } from "@legion/contracts";
+import type { MyRepliesResponse, WhoamiUser } from "@legion/contracts";
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import type { MeInboxEntry } from "@legion/contracts/dispatch-api-v2";
 import { FetchInterceptor } from "@mswjs/interceptors/fetch/web";
 import { XMLHttpRequestInterceptor } from "@mswjs/interceptors/XMLHttpRequest/web";
@@ -55,9 +56,22 @@ const shellHandlers: RequestHandler[] = [
   ),
   http.get("/api/v1/projects", () => Response.json([])),
   http.get("/api/v1/projects/:key/legion/daemon", () => Response.json(null)),
-  http.get("/api/v1/me/replies", () => Response.json({ rows: [], total: 0, limit: 50, offset: 0 })),
-  http.get("/api/v1/inbox", () => Response.json([])),
-  http.get("/api/v1/me/answers", () => Response.json({ rows: [], total: 0, limit: 50, offset: 0 })),
+  http.get("/api/v2/me/threads", () =>
+    Response.json({ items: [], total: 0, limit: 50, offset: 0 })
+  ),
+  http.get("/api/v2/me/inbox", () =>
+    Response.json(
+      {
+        counts: { asks_waiting: 0, by_type: {}, needs_you: 0, threads_unread: 0 },
+        items: [],
+        total: 0,
+      },
+      { headers: { [DISPATCH_AS_OF_HEADER]: "2026-12-01T00:00:00Z" } }
+    )
+  ),
+  http.get("/api/v2/me/answers", () =>
+    Response.json({ items: [], total: 0, limit: 50, offset: 0 })
+  ),
   http.get("/api/v1/me/agreements", () =>
     Response.json({ rows: [], total: 0, limit: 200, offset: 0 })
   ),
@@ -290,6 +304,10 @@ const network = defineNetwork({
 });
 
 await network.enable();
+
+export function threadsPage({ rows, ...page }: Partial<MyRepliesResponse>): Response {
+  return Response.json({ ...page, items: rows });
+}
 
 export function answerRequests(...handlers: RequestHandler[]): void {
   network.use(...handlers);

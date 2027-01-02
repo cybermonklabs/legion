@@ -21,8 +21,6 @@ import type {
   MessageRead,
   MessageThreadPage,
   MessageWithTrees,
-  MyAnswerRow,
-  MyAnswersResponse,
   MyRepliesResponse,
   MyReplyRow,
   ReferenceLink,
@@ -38,13 +36,12 @@ import type {
   SearchResultsV2,
 } from "@legion/contracts/dispatch-api-v2";
 import { type InfiniteData, type QueryKey, replaceEqualDeep } from "@tanstack/react-query";
-
 import type { PostDeletion } from "../features/refs/post-marks";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
-
 import { ApiError, ambiguousItems } from "./client";
 import { rowsOf } from "./event-refresh";
 import type { ReferenceTargetsAnswer } from "./queries";
+import type { MyAnswerRow, MyAnswersResponse } from "./types";
 
 export type PostMark =
   | { readonly kind: "edited"; readonly at: string }

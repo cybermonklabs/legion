@@ -557,8 +557,9 @@ export const dismissedThreadsQuery = () =>
       api.listMyReplies(
         {
           kind: INBOX_THREAD_KINDS,
+          limit: 200,
           state: "dismissed",
-          ...(pageParam === undefined ? {} : { cursor: pageParam }),
+          ...(pageParam === undefined ? {} : { before: pageParam }),
         },
         signal
       ),

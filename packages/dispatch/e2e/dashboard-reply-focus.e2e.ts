@@ -210,7 +210,7 @@ for (const { after, before, crossTab, outcome, state } of cases) {
         const refreshed = dashboard.waitForResponse((response) => {
           const url = new URL(response.url());
           return (
-            url.pathname === "/api/v1/me/replies" &&
+            url.pathname === "/api/v2/me/threads" &&
             url.searchParams.get("issue") === issue.key &&
             url.searchParams.get("state") === "unread" &&
             response.request().method() === "GET"

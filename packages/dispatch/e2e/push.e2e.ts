@@ -122,7 +122,7 @@ pushTest(
       const inboxReads: string[] = [];
       page.on("request", (request) => {
         const url = new URL(request.url());
-        if (url.pathname === "/api/v1/inbox" || inboxRead(url)) inboxReads.push(request.url());
+        if (inboxRead(url)) inboxReads.push(request.url());
       });
       await page.goto(`${rig.origin}${settings}`);
       const toggle = () => page.getByRole("checkbox", { name: "Notify me on this device" });

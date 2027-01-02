@@ -3236,7 +3236,7 @@ test.each([
     const listMyAnswers = spyOn(api, "listMyAnswers").mockImplementation(async () => {
       if (answers === "refused") throw new ApiError(500, { code: "TEST_REFUSED" });
       if (answers === "out") return new Promise<never>(() => {});
-      return answersPage([answerEntry({ ask_id: "ask-done", event_id: undefined })]);
+      return answersPage([answerEntry({ ask_id: "ask-done", answer_event_id: undefined })]);
     });
     const restoreLayout = layDismissedRows("inbox-list", false);
     const { queryClient, unmount } = renderInbox("/?section=needs-you&group=none");

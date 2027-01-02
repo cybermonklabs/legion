@@ -95,9 +95,9 @@ export function agentSendScenario(): Scenario {
     queries: ["shape"],
   };
   const replies = getEndpoint(
-    "/api/v1/me/replies",
-    () => ({ as_of: at(0), limit: 0, offset: 0, rows: [thread], total: 1 }),
-    ["issue", "kind", "limit", "state"]
+    "/api/v2/me/threads",
+    () => ({ as_of: at(0), items: [thread], limit: 50, offset: 0, total: 1 }),
+    ["issue", "kind", "limit", "offset", "state"]
   );
   const [first, ...later] = sent;
   const reads = first === undefined ? [] : [{ message: first, replies: [...later, answer] }];

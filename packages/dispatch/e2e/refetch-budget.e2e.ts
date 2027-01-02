@@ -652,7 +652,7 @@ test("replies: a reply in a thread alice wrote in moves her Inbox count, and one
       const { pathname } = new URL(request.url());
       if (
         request.method() === "GET" &&
-        (pathname === "/api/v1/me/replies" || pathname === "/api/v2/me/inbox")
+        (pathname === "/api/v2/me/threads" || pathname === "/api/v2/me/inbox")
       ) {
         repliesReads += 1;
       }

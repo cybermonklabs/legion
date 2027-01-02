@@ -23,7 +23,7 @@ import { onFakeClock } from "../../__tests__/fake-clock";
 import { holdFrames, nextFrame } from "../../__tests__/frames";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { answerRequests } from "../../__tests__/network";
+import { answerRequests, threadsPage } from "../../__tests__/network";
 import { statesOf } from "../../__tests__/registry-states";
 import { answerThreadReads } from "../../__tests__/send-answers";
 import { test } from "../../__tests__/unmounting-test";
@@ -2392,8 +2392,8 @@ test.each([
     answer(false);
     const rows = [replyRow(id)];
     answerRequests(
-      http.get("/api/v1/me/replies", () =>
-        Response.json({ as_of: LATE_REPLY.created_at, limit: 200, offset: 0, rows, total: 1 })
+      http.get("/api/v2/me/threads", () =>
+        threadsPage({ as_of: LATE_REPLY.created_at, limit: 200, offset: 0, rows, total: 1 })
       )
     );
     const client = renderCard(commentRow({ kind, thread_id: id }));

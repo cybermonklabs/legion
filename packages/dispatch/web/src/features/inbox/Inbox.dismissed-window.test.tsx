@@ -80,13 +80,15 @@ function openDismissed(
   if (pageScroll) window.scrollTo({ top: 0 });
   const boxId = where === "drawer" ? "inbox-drawer" : "inbox-list";
   const restoreLayout = layDismissedRows(boxId, pageScroll);
-  const listReplies = spyOn(api, "listMyReplies").mockImplementation(async ({ state, cursor }) => {
-    if (state !== "dismissed") return threadsAnswer([]);
-    const index = cursor === undefined ? 0 : Number(cursor.replace("page-", ""));
-    const held = pages();
-    const answer = threadsAnswer(held[index] ?? []);
-    return index + 1 < held.length ? { ...answer, next_cursor: `page-${index + 1}` } : answer;
-  });
+  const listReplies = spyOn(api, "listMyReplies").mockImplementation(
+    async ({ state, before: cursor }) => {
+      if (state !== "dismissed") return threadsAnswer([]);
+      const index = cursor === undefined ? 0 : Number(cursor.replace("page-", ""));
+      const held = pages();
+      const answer = threadsAnswer(held[index] ?? []);
+      return index + 1 < held.length ? { ...answer, next_cursor: `page-${index + 1}` } : answer;
+    }
+  );
   const reads = [
     spyOn(api, "getInbox").mockResolvedValue([]),
     mockIssueReads(),

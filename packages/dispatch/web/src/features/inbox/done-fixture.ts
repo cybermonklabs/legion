@@ -1,10 +1,5 @@
-import type {
-  AskAnswer,
-  MyAnswerRow,
-  MyAnswersResponse,
-  MyAnswerToken,
-  MyReplyThreadRow,
-} from "@legion/contracts";
+import type { AskAnswer, MyReplyThreadRow } from "@legion/contracts";
+import type { MyAnswerRow, MyAnswersResponse, MyAnswerToken } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { replyRow } from "../threads/replies-fixture";
 import type { AnsweredAsk } from "./list-row";
@@ -25,7 +20,7 @@ export function answerEntry(overrides: Partial<MyAnswerRow> = {}): MyAnswerRow {
     at: SHIP_ANSWER.at,
     current: true,
     edited_at: null,
-    event_id: 101,
+    answer_event_id: 101,
     kind: "answer",
     owner: { issue: { key: "CORE-1", title: "Release train" } },
     question: "Which release path?",

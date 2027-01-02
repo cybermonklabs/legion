@@ -1,4 +1,3 @@
-import type { MyAnswerRow, MyAnswerToken } from "@legion/contracts";
 import { Button, ToolbarButton } from "@legion/design/ui";
 import {
   createContext,
@@ -12,6 +11,7 @@ import {
 } from "react";
 import { agreementRequest } from "../../api/client";
 import type { Result } from "../../api/paths";
+import type { MyAnswerRow, MyAnswerToken } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { textSecondaryOnCanvas } from "../../theme/shell-classes";
@@ -116,7 +116,11 @@ function useClaimedRefusal(
   return end;
 }
 
-function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }): ReactNode {
+function AgreeControl({
+  answer,
+}: {
+  answer: MyAnswerRow & { answer_event_id: number };
+}): ReactNode {
   const view = useContext(DoneViewContext);
   const drawn = useDrawn(true);
   const write = useKeyedWrite<
@@ -132,8 +136,8 @@ function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }
     request: (press) =>
       agreementRequest(press.askId, { agreed: press.agreed, answer_event_id: press.eventId }),
   });
-  const stood = view?.marks.byEvent.get(answer.event_id)?.current === true;
-  const pressedHere = (sent: AgreePress) => sent.eventId === answer.event_id;
+  const stood = view?.marks.byEvent.get(answer.answer_event_id)?.current === true;
+  const pressedHere = (sent: AgreePress) => sent.eventId === answer.answer_event_id;
   const standingOf = (sent: AgreePress) => {
     if (!pressedHere(sent)) return "left";
     if (view?.marks.known !== true) return "here";
@@ -152,14 +156,14 @@ function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }
   const held = write.isPending || view?.marks.known === false;
   const press = heldPress(held, () => {
     endClaim("settle");
-    write.mutate({ agreed: !agreed, askId: answer.ask_id, eventId: answer.event_id });
+    write.mutate({ agreed: !agreed, askId: answer.ask_id, eventId: answer.answer_event_id });
   });
   return (
     <>
       <Button
         aria-describedby={earlierOut ? waitingId : undefined}
         aria-pressed={agreed}
-        data-done-agree={answer.event_id}
+        data-done-agree={answer.answer_event_id}
         icon={agreed ? "check" : undefined}
         onClick={press.onClick}
         pending={held}
@@ -202,7 +206,7 @@ export function DoneActLine({
   const answer = newestAnswer(answered.entries);
   if (answer === undefined) return null;
   const reason = unchangeableReason(answer);
-  const eventId = answer.event_id;
+  const eventId = answer.answer_event_id;
   let changeSlot: ReactNode = null;
   if (reason !== undefined) {
     changeSlot = (
@@ -226,7 +230,7 @@ export function DoneActLine({
       data-done-act-line=""
     >
       {answer.current && eventId !== undefined ? (
-        <AgreeControl answer={{ ...answer, event_id: eventId }} key={answer.ask_id} />
+        <AgreeControl answer={{ ...answer, answer_event_id: eventId }} key={answer.ask_id} />
       ) : null}
       {changeSlot}
     </div>

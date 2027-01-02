@@ -2,7 +2,7 @@ import type { AuthenticatedUser } from "@legion/contracts";
 import type { Result } from "../../../web/src/api/paths";
 import { answers, type Endpoint, getEndpoint, singleQuery, UnmodelledQuery } from "../endpoint";
 import { pinnedIssues } from "./issues";
-import { myInbox, myReplies } from "./threads";
+import { myInbox, myThreads } from "./threads";
 
 export const shellEndpoints: readonly Endpoint[] = [
   {
@@ -16,7 +16,7 @@ export const shellEndpoints: readonly Endpoint[] = [
     path: "/auth/whoami",
   },
   myInbox,
-  myReplies,
+  myThreads,
   getEndpoint(
     "/api/v1/credential-requests",
     (world, ask) => {
@@ -60,5 +60,4 @@ export const shellEndpoints: readonly Endpoint[] = [
     },
     ["limit"]
   ),
-  getEndpoint("/api/v1/inbox", (world) => [...world.inbox]),
 ];

@@ -82,6 +82,7 @@ import type {
   CommentBodyInput,
   CommentBodyV2,
   MeInbox,
+  MyThreadsV2,
 } from "@legion/contracts/dispatch-api-v2";
 import { everyRow, type ListPage } from "@legion/contracts/whole-list";
 import {
@@ -96,6 +97,7 @@ import { beginRead, endRead } from "../lib/read-observation";
 import type { DeleteRoute } from "./delete-routes";
 import { noteDispatchTime } from "./dispatch-clock";
 import { noteEndedRoute } from "./event-compatibility";
+import { inboxAsksOf } from "./inbox-one-read";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -1169,12 +1171,19 @@ export function statesOfList(
     });
 }
 
+interface MyInboxQuery {
+  readonly check_ins?: boolean;
+  readonly issue?: string;
+  readonly waiting_on?: string;
+  readonly shape?: "counts" | "list";
+}
+
 export interface MyInboxRead {
   readonly answer: MeInbox;
   readonly asOf: string;
 }
 
-function everyListRow<Row>(
+export function everyListRow<Row>(
   readPage: (page: { limit: number; offset: number }) => Promise<ListPage<Row>>,
   keyOf: (row: Row) => string
 ): Promise<Row[]> {
@@ -1928,21 +1937,18 @@ export class DispatchApiClient {
     return this.read("/api/v2/priorities/{id}/acts", { id }, query);
   }
 
-  getInbox(signal?: AbortSignal) {
-    return this.read("/api/v1/inbox", {}, undefined, { signal });
+  async getInbox(signal?: AbortSignal): Promise<InboxRow[]> {
+    return inboxAsksOf((await this.#myInbox({}, signal)).answer);
   }
 
-  getMyInbox(
-    query: {
-      readonly check_ins?: boolean;
-      readonly issue?: string;
-      readonly waiting_on?: string;
-      readonly shape?: "counts" | "list";
-    } = {}
-  ): Promise<MyInboxRead> {
+  getMyInbox(query: MyInboxQuery = {}): Promise<MyInboxRead> {
+    return this.#myInbox(query);
+  }
+
+  #myInbox(query: MyInboxQuery, signal?: AbortSignal): Promise<MyInboxRead> {
     return this.exchange(
       routeUrl("/api/v2/me/inbox", {}, query),
-      {},
+      { signal },
       undefined,
       async (response) => {
         const asOf = response.headers.get(DISPATCH_AS_OF_HEADER);
@@ -2145,8 +2151,12 @@ export class DispatchApiClient {
     return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.ask, { id }, undefined, press);
   }
 
-  listMyAnswers(page: Query<"/api/v1/me/answers", "get">, signal?: AbortSignal) {
-    return this.read("/api/v1/me/answers", {}, page, { signal });
+  async listMyAnswers(
+    query: Query<"/api/v2/me/answers", "get">,
+    signal?: AbortSignal
+  ): Promise<MyAnswersResponse> {
+    const { items, ...page } = await this.read("/api/v2/me/answers", {}, query, { signal });
+    return { ...page, rows: items };
   }
 
   listMyAgreements(query: Query<"/api/v1/me/agreements", "get">) {
@@ -2157,13 +2167,29 @@ export class DispatchApiClient {
     return this.read("/api/v2/nodes", {}, { person, ...page }, { signal });
   }
 
-  listMyReplies(
-    page: Omit<Query<"/api/v1/me/replies", "get">, "kind"> & {
+  async listMyReplies(
+    {
+      kind,
+      ...query
+    }: Omit<Query<"/api/v2/me/threads", "get">, "kind"> & {
       kind?: readonly InboxThreadKind[];
     },
     signal?: AbortSignal
-  ) {
-    return this.read("/api/v1/me/replies", {}, { ...page, kind: page.kind?.join(",") }, { signal });
+  ): Promise<MyRepliesResponse> {
+    const { items, total, ...page } = await this.json<MyThreadsV2>(
+      routeUrl("/api/v2/me/threads", {}, { ...query, kind: kind?.join(",") }),
+      { signal }
+    );
+    const rows = items ?? [];
+    const last = rows.length === page.limit ? rows.at(-1) : undefined;
+    return {
+      ...page,
+      ...(query.state === "dismissed" && last !== undefined
+        ? { next_cursor: `${last.dismissed_at},${last.thread_id}` }
+        : {}),
+      rows,
+      total: total ?? rows.length,
+    };
   }
 
   async markThreadRead(threadId: string, readThrough: string, bounds: WriteBounds): Promise<void> {
