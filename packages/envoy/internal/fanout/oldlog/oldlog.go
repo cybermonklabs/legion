@@ -85,8 +85,22 @@ type Slice interface {
 	// true once the slice gives it its mail live from there; otherwise read is how far the slice has read,
 	// and the pass goes on to it before it asks again. An error means that the turn is over.
 	CaughtUp(ctx context.Context, session string, turn, through uint64) (joined bool, read uint64, err error)
+	// Reached is the log number up to which the slice has read. It must not block.
+	Reached() uint64
 	// RewriteBehind stores a session's mark on the slice's claim and returns once it stands.
 	RewriteBehind(ctx context.Context, session string, mark native.FanoutBehind) error
+}
+
+// OwnMail reads, at the log's leader, the mail on a new session's own names from below its first list;
+// *slice.OwnMail is one. One goroutine of the pass makes all three calls.
+type OwnMail interface {
+	// Search begins at the session's own messages below a number. What it returns gives the number of the first one
+	// at or above from, and 0 for none. It gives a number also where the message has ended since it was found.
+	Search(session string, below uint64) func(ctx context.Context, from uint64) (seq uint64, err error)
+	// Message reads a message by its number, with nats.ErrMsgNotFound only where none stands there.
+	Message(ctx context.Context, seq uint64) (route.Message, error)
+	// First is the identity of the log's stream, and its first number.
+	First(ctx context.Context) (stream string, first uint64, err error)
 }
 
 // History reads the list entries that counted at an old number of the log.
@@ -108,6 +122,7 @@ type Dependencies struct {
 	Visible  route.Visibility
 	Routing  []route.Option
 	History  History
+	Own      OwnMail
 	Slice    Slice
 	// RightsReadable reports whether the list of private projects can be read. It must not block.
 	RightsReadable func() bool
@@ -133,12 +148,14 @@ type Pass struct {
 	cfg    Config
 	d      Dependencies
 	stream string
-	pace   pace
+	pace   *pace
 	wake   chan struct{}
+	ownDue chan struct{}
 
 	mu       sync.Mutex
 	sessions map[string]*session
 	arrived  []*session
+	ownTurns uint64
 	readSeq  uint64
 	readAt   int64
 	passes   uint64
@@ -149,7 +166,7 @@ type Pass struct {
 func New(cfg Config, d Dependencies) *Pass {
 	cfg = cfg.withDefaults()
 	log, _ := look.ParseIdentity(cfg.LogID)
-	return &Pass{cfg: cfg, d: d, stream: log.Stream, pace: newPace(cfg), wake: make(chan struct{}, 1), sessions: make(map[string]*session)}
+	return &Pass{cfg: cfg, d: d, stream: log.Stream, pace: newPace(cfg), wake: make(chan struct{}, 1), ownDue: make(chan struct{}, 1), sessions: make(map[string]*session)}
 }
 
 // Join brings a session that is behind, or brings it again: its mail starts at mark.LogSeq, which counts
@@ -173,7 +190,7 @@ func (p *Pass) Join(name string, mark native.FanoutBehind, turn uint64) error {
 	s.after = p.passes
 	p.sessions[name] = s
 	p.arrived = append(p.arrived, s)
-	p.wakeUp()
+	p.wakeUp(s)
 	return nil
 }
 
@@ -193,9 +210,13 @@ func (p *Pass) Values() Values {
 	return v
 }
 
-func (p *Pass) wakeUp() {
+func (p *Pass) wakeUp(s *session) {
+	due := p.wake
+	if s.own {
+		due = p.ownDue
+	}
 	select {
-	case p.wake <- struct{}{}:
+	case due <- struct{}{}:
 	default:
 	}
 }

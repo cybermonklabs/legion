@@ -191,7 +191,8 @@ func (c *core) load(start Start) {
 	c.lookedAt = now.ago(now.wall.Sub(start.written))
 	from, begins := c.stretch.start, start.Place
 	begins.LogSeq, begins.LogAt = from.Seq, from.StoredAt
-	c.read, c.applied = from.Seq, from.Seq
+	c.read = from.Seq
+	c.reach(from.Seq)
 	c.front = newFrontier(begins)
 	c.front.holding = true
 	c.reads, c.compared, c.stoodAt = newReads(from.Seq, start.compared), start.copiesRead, start.stoodAt
@@ -256,6 +257,11 @@ func (c *core) load(start Start) {
 		c.tellMarked(c.sessions[name])
 	}
 	c.tellNotReadable(start.NotReadable)
+}
+
+func (c *core) reach(seq uint64) {
+	c.applied = seq
+	c.r.reached.Store(seq)
 }
 
 func (c *core) isNewer(named *native.FanoutListEntry, list StoredList) bool {
@@ -517,7 +523,7 @@ func (c *core) message(m route.Message) error {
 	if err != nil {
 		return err
 	}
-	c.applied = m.Seq
+	c.reach(m.Seq)
 	if named && c.d.History != nil {
 		end, ok := c.route.End(listed, m.StoredAt)
 		if renewed := led && end == before; end != listed && (!ok || c.owns(end) && !renewed) {

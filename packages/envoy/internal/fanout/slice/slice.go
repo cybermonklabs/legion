@@ -277,13 +277,17 @@ type Runner struct {
 	queue *queue
 	count counters
 	holds holds
+	own   *OwnMail
 	core  *core
-	done  chan struct{}
+
+	reached atomic.Uint64
+
+	done chan struct{}
 }
 
 // New prepares a slice. It reads and writes nothing.
 func New(cfg Config, d Dependencies) *Runner {
-	r := &Runner{cfg: cfg.withDefaults(), d: d, queue: newQueue(), done: make(chan struct{})}
+	r := &Runner{cfg: cfg.withDefaults(), d: d, queue: newQueue(), own: &OwnMail{js: d.Log, found: make(map[string][]uint64)}, done: make(chan struct{})}
 	r.core = newCore(r)
 	return r
 }
@@ -326,6 +330,9 @@ func (r *Runner) Read(m route.Message) {
 	digest := digestOf(known, &m)
 	r.queue.put(func() { r.core.reads.add(readMessage{Known: known, digest: digest}) })
 }
+
+// Reached is the log number up to which the slice has read.
+func (r *Runner) Reached() uint64 { return r.reached.Load() }
 
 // CaughtUp says that the pass gave a session everything it is owed through log number through. Where that
 // is all the slice has read, the session gets its mail live again and joined is true; its mark ends after
