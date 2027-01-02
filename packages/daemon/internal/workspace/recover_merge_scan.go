@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 const (
@@ -122,10 +123,36 @@ func (copy staleWorkspace) findCollectedMerge(recorded, head string) (string, er
 	case 1:
 		return candidates[0], nil
 	default:
-		slices.Sort(candidates)
-		return "", workspaceLayoutError{fmt.Errorf("workspace %s cannot reopen its recorded operation %s: Git merges %s share its tree and first parent",
-			copy.ws.Dir, recorded, strings.Join(candidates, ", "))}
+		return "", collectedMergeMismatch(copy.ws.Dir, recorded, candidates)
 	}
+}
+
+func collectedMergeMismatch(dir, recorded string, candidates []string) error {
+	const shortIDBytes = 12
+	const separator = ", "
+	const summaryBytes = shimwire.MaxAnswerErrorBytes/2 - 64
+
+	slices.Sort(candidates)
+	summary := fmt.Sprintf("checkout mismatch in %s: operation %s was collected; %d merges match",
+		dir, recorded[:shortIDBytes], len(candidates))
+	more := fmt.Sprintf(" and %d more", len(candidates))
+	room := summaryBytes - len(summary) - len(": ")
+	shown := len(candidates)
+	if shown*(shortIDBytes+len(separator))-len(separator) > room {
+		shown = max(0, (room-len(more)+len(separator))/(shortIDBytes+len(separator)))
+	}
+	if shown != 0 {
+		short := make([]string, shown)
+		for i, id := range candidates[:shown] {
+			short[i] = id[:shortIDBytes]
+		}
+		summary += ": " + strings.Join(short, separator)
+	}
+	if shown < len(candidates) {
+		summary += fmt.Sprintf(" and %d more", len(candidates)-shown)
+	}
+	return workspaceLayoutError{fmt.Errorf("%s\nRecorded operation %s. Full Git merge IDs: %s",
+		summary, recorded, strings.Join(candidates, separator))}
 }
 
 func matchesConflictedTree(batch string, candidates []string, trees string) ([]string, error) {
