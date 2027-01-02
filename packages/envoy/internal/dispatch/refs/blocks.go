@@ -1823,7 +1823,7 @@ type blockSumHex [2 * sha256.Size]byte
 
 // blockTextSum writes the sha256 (hex) of a block's text (markdown[From:To]) into sum.
 func blockTextSum(sum *blockSumHex, body string) {
-	hashed := sha256.Sum256([]byte(body))
+	hashed := pmdoc.TextSum(body)
 	hex.Encode(sum[:], hashed[:])
 }
 

@@ -51,7 +51,7 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 	if err != nil {
 		return VersionResult{}, err
 	}
-	latest, err := latestVersion(ctx, tx, artifactID)
+	latest, err := latestVersionBeside(ctx, tx, artifactID, rendered.markdown)
 	if err != nil {
 		return VersionResult{}, err
 	}
@@ -69,8 +69,15 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 		if err != nil {
 			return VersionResult{}, err
 		}
-		if !changed && readsAs(latest.markdown, latest.schemaVersion, rendered.markdown) {
-			return unwritten()
+		if !changed {
+			if latest.otherText {
+				if latest, err = newestVersionRow(ctx, tx, artifactID); err != nil {
+					return VersionResult{}, err
+				}
+			}
+			if readsAs(latest.markdown, latest.schemaVersion, rendered.markdown) {
+				return unwritten()
+			}
 		}
 	}
 	mergeAuthor(capture.authors, actor)
