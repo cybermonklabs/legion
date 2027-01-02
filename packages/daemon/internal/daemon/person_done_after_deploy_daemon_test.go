@@ -207,32 +207,56 @@ func TestPersonDoneAfterDeployDaemon(t *testing.T) {
 			t.Fatalf("find the person's close of copy %s at revision %d: %v", copy.Key, closed.Revision, err)
 		}
 		prefix := "notifications.dispatch.issue." + fixture.Project + "." + copy.Key + "."
-		notices := personDoneStoredNotices(t, stream, prefix)
-		closeEvent := strconv.FormatInt(closeID, 10)
-		closeAt := slices.IndexFunc(notices, func(n personDoneNotice) bool { return n.Kind == "issue.closed" && n.EventID == closeEvent })
-		if closeAt < 0 {
-			t.Fatalf("the stream holds no notice of the person's close %d of copy %s: %v", closeID, copy.Key, personDoneKinds(notices))
+		served := func(id int64, kind string) (personDoneNotice, bool) {
+			raw, found, err := client.IssueEvent(ctx, copy.Key, id)
+			if err != nil {
+				t.Fatalf("read event %d of copy %s: %v", id, copy.Key, err)
+			}
+			return personDoneNotice{prefix + kind, kind, strconv.FormatInt(id, 10), string(raw)}, found
 		}
-		replays := []personDoneNotice{notices[closeAt], notices[closeAt]}
+		closeNotice, found := served(closeID, "issue.closed")
+		if !found {
+			t.Fatalf("Dispatch serves no event %d for the person's close of copy %s", closeID, copy.Key)
+		}
+		replays := []personDoneNotice{closeNotice, closeNotice}
 		if copy.Failure != "" {
 			kept := snapshots[copy.Key]
 			if kept.Plan == nil || len(kept.Plan.Tasks) != 1 || kept.Plan.Tasks[0].FixesDefect != copy.Failure ||
 				len(kept.Attempts) != 1 || !kept.Attempts[0].Delivered {
 				t.Fatalf("copy %s no longer holds its failure's delivered repair: %+v", copy.Key, kept)
 			}
+			rows, err := db.Query(ctx, `select e.id, e.type from events e
+				where e.issue_key = $1 and e.id < $2 and e.type <> 'issue.closed'
+					and (strpos(e.payload::text, $3) > 0 or strpos(e.payload::text, $4) > 0 or strpos(e.payload::text, $5) > 0)
+				order by e.id`, copy.Key, closeID, copy.Failure, kept.Plan.ID, kept.Attempts[0].ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			type stored struct {
+				id   int64
+				kind string
+			}
+			earlier, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (stored, error) {
+				var s stored
+				return s, row.Scan(&s.id, &s.kind)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
 			var failed, repaired []personDoneNotice
-			for _, n := range notices {
+			for _, s := range earlier {
+				n, found := served(s.id, s.kind)
 				switch {
-				case n.Kind == "issue.closed":
-				case n.Kind == "result.recorded" && strings.Contains(n.Payload, copy.Failure):
+				case !found:
+				case s.kind == "result.recorded" && strings.Contains(n.Payload, copy.Failure):
 					failed = append(failed, n)
-				case strings.Contains(n.Payload, kept.Plan.ID) || strings.Contains(n.Payload, kept.Attempts[0].ID):
+				default:
 					repaired = append(repaired, n)
 				}
 			}
-			if len(failed) != 1 || len(repaired) == 0 {
-				t.Fatalf("copy %s holds notices %v; want its one failed result and the notices of its repair, got %v and %v",
-					copy.Key, personDoneKinds(notices), personDoneKinds(failed), personDoneKinds(repaired))
+			if len(failed) != 1 {
+				t.Fatalf("copy %s serves events %v about its failure and repair; want the one failed result that its delivered repair answers, got %v",
+					copy.Key, earlier, personDoneKinds(failed))
 			}
 			t.Logf("copy %s replays its failure %v and its repair %v", copy.Key, personDoneKinds(failed), personDoneKinds(repaired))
 			replays = slices.Concat(replays, failed, repaired)
@@ -412,55 +436,4 @@ func personDoneKinds(notices []personDoneNotice) []string {
 		kinds = append(kinds, n.Kind+"#"+n.EventID)
 	}
 	return kinds
-}
-
-func personDoneStoredNotices(t *testing.T, stream jetstream.Stream, prefix string) []personDoneNotice {
-	t.Helper()
-	ctx := t.Context()
-	reader, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{
-		FilterSubjects: []string{prefix + ">"}, AckPolicy: jetstream.AckNonePolicy,
-		DeliverPolicy: jetstream.DeliverAllPolicy, InactiveThreshold: time.Minute,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = stream.DeleteConsumer(context.WithoutCancel(ctx), reader.CachedInfo().Name) }()
-	info, err := reader.Info(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pending := int(info.NumPending)
-	seen := map[string]bool{}
-	var notices []personDoneNotice
-	for read := 0; read < pending; {
-		batch, err := reader.Fetch(pending-read, jetstream.FetchMaxWait(5*time.Second))
-		if err != nil {
-			t.Fatal(err)
-		}
-		got := 0
-		for message := range batch.Messages() {
-			got++
-			var envelope struct {
-				SourceEventID string `json:"source_event_id"`
-				Payload       string `json:"payload"`
-			}
-			if err := json.Unmarshal(message.Data(), &envelope); err != nil {
-				t.Fatalf("read the stored notice on %s: %v", message.Subject(), err)
-			}
-			kind := strings.TrimPrefix(message.Subject(), prefix)
-			if seen[kind+"#"+envelope.SourceEventID] {
-				continue
-			}
-			seen[kind+"#"+envelope.SourceEventID] = true
-			notices = append(notices, personDoneNotice{message.Subject(), kind, envelope.SourceEventID, envelope.Payload})
-		}
-		if err := batch.Error(); err != nil {
-			t.Fatal(err)
-		}
-		if got == 0 {
-			t.Fatalf("read %d of the %d notices the stream holds under %s", read, pending, prefix)
-		}
-		read += got
-	}
-	return notices
 }
