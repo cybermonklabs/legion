@@ -1,20 +1,137 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"time"
+
+	"github.com/sjawhar/envoy/cievidence"
 )
 
 const stackProfileCutover = "cutover"
 
+// stackCICheck is the default name of ci, the check --ci-check names. A record whose target holds
+// no ci_check means it.
+const stackCICheck = "ci"
+
 // githubStackTarget holds the operator's settings for a run: the App whose bot user posts the
-// check and merges, the check's name, the scratch repository's default branch, and the production
-// repository that the run refuses to write to.
+// check and merges, the check's name, the App that posts ci and ci's name, the App that posts the
+// window's check and that check's name, the scratch repository's default branch, and the
+// production repository that the run refuses to write to.
 type githubStackTarget struct {
 	AppID          int64  `json:"app_id"`
 	CheckName      string `json:"check_name"`
+	CIAppID        int64  `json:"ci_app_id"`
+	CICheck        string `json:"ci_check"`
+	WindowAppID    int64  `json:"window_app_id"`
+	WindowCheck    string `json:"window_check"`
 	MainRef        string `json:"main_ref"`
 	ProductionRepo string `json:"production_repo"`
+}
+
+// stackCheck is one check the profile cutover requires on main, and the App that must post it.
+type stackCheck struct {
+	name string
+	app  int64
+}
+
+func (c stackCheck) String() string { return fmt.Sprintf("%s from App %d", c.name, c.app) }
+
+// requiredChecks lists the required checks of the profile cutover: ci, the configured check and
+// the window's check, each from its App.
+func (t githubStackTarget) requiredChecks() []stackCheck {
+	return []stackCheck{{t.CICheck, t.CIAppID}, {t.CheckName, t.AppID}, {t.WindowCheck, t.WindowAppID}}
+}
+
+func (t githubStackTarget) requiredSet() string {
+	c := t.requiredChecks()
+	return fmt.Sprintf("%s, %s and %s", c[0], c[1], c[2])
+}
+
+// besideChecks are the required checks the run does not post: ci and the window's check. The run
+// waits for them before it posts the configured check for a merge call.
+func (t githubStackTarget) besideChecks() []stackCheck {
+	return []stackCheck{{t.CICheck, t.CIAppID}, {t.WindowCheck, t.WindowAppID}}
+}
+
+// requiredRead is one read of a head's check runs that the run makes before a merge call. It
+// keeps the runs of ci and the window's check at that head, and the head's check-suite count,
+// read just after the list: GitHub lists check runs from at most 1,000 of a commit's check
+// suites, and suites are never removed, so a count of 1,000 or fewer shows the list was whole.
+type requiredRead struct {
+	Head        string     `json:"head"`
+	At          time.Time  `json:"at"`
+	CheckSuites int        `json:"check_suites"`
+	Runs        []checkRun `json:"runs"`
+}
+
+// maxListedSuites is the number of a commit's check suites whose runs GitHub lists.
+const maxListedSuites = 1000
+
+// passed reports whether the read shows c passed at its head: the newest run of that name from
+// that App at the head, by id, is completed with a conclusion GitHub takes as passing a required
+// check (success, neutral or skipped). A newer run replaces an older one, as a rerun does on
+// GitHub. A run with no id is not evidence.
+func (r requiredRead) passed(c stackCheck) bool {
+	var latest *checkRun
+	for i := range r.Runs {
+		run := &r.Runs[i]
+		if run.ID > 0 && run.Name == c.name && run.App.ID == c.app && run.HeadSHA == r.Head && (latest == nil || run.ID > latest.ID) {
+			latest = run
+		}
+	}
+	if latest == nil || latest.Status != "completed" {
+		return false
+	}
+	switch cievidence.Conclusion(latest.Conclusion) {
+	case cievidence.ConclusionSuccess, cievidence.ConclusionNeutral, cievidence.ConclusionSkipped:
+		return true
+	}
+	return false
+}
+
+// unmet completes "the read of X's head H": it says why the read does not show ci and the
+// window's check passed, or returns "" when it shows both in a list that is whole.
+func (r requiredRead) unmet(t githubStackTarget) string {
+	switch {
+	case r.CheckSuites <= 0:
+		return "records no check-suite count, so it cannot show that the list of check runs is complete"
+	case r.CheckSuites > maxListedSuites:
+		return fmt.Sprintf("counts %d check suites, and GitHub lists check runs from at most 1,000 of them, so the read may miss the newest run", r.CheckSuites)
+	}
+	if c := r.unpassed(t); c != "" {
+		return "does not show " + c + " passed"
+	}
+	return ""
+}
+
+// unpassed names the first of ci and the window's check that the read does not show passed, or
+// returns "" when it shows both.
+func (r requiredRead) unpassed(t githubStackTarget) string {
+	for _, c := range t.besideChecks() {
+		if !r.passed(c) {
+			return c.String()
+		}
+	}
+	return ""
+}
+
+// requiredUnmet judges the last read of head at or before by: it returns what unmet says of that
+// read, or "" when the read shows both checks passed. found is false when no read of head was made
+// by then, and unmet then names ci. A read with no time counts as no read. Only the last read
+// counts, so a later read that shows a check failed overrides an earlier pass, and both checks
+// must pass in one read.
+func requiredUnmet(reads []requiredRead, head string, by time.Time, t githubStackTarget) (unmet string, found bool) {
+	var last *requiredRead
+	for i := range reads {
+		if r := &reads[i]; r.Head == head && !r.At.IsZero() && !r.At.After(by) && (last == nil || !r.At.Before(last.At)) {
+			last = r
+		}
+	}
+	if last == nil {
+		return t.besideChecks()[0].String(), false
+	}
+	return last.unmet(t), true
 }
 
 const (
@@ -168,6 +285,10 @@ type stackGroup struct {
 	MovedHead     string          `json:"moved_head,omitempty"`
 	MovedHeadRead *headRead       `json:"moved_head_read,omitempty"`
 	StagingOnly   string          `json:"staging_only,omitempty"`
+	// RequiredReads are the run's reads of ci and the window's check on each head a merge call
+	// needs, made before it posts for the call. The group's merges show those checks passed, since
+	// GitHub merged; the check judges a negative case's reads, since its refusal alone does not.
+	RequiredReads []requiredRead `json:"required_reads"`
 }
 
 type negativeCase struct {
@@ -183,6 +304,7 @@ type negativeCase struct {
 	Reviews       []stackReview   `json:"reviews"`
 	FailurePosts  []mergeBotPost  `json:"failure_posts"`
 	MergeCommits  []mergeCommit   `json:"merge_commits"`
+	RequiredReads []requiredRead  `json:"required_reads"`
 }
 
 func (n *negativeCase) refused() bool {
@@ -216,10 +338,30 @@ type githubStackRecord struct {
 	Fault          string             `json:"fault,omitempty"`
 	MainRules      *[]branchRule      `json:"main_rules"`
 	MainProtection *branchProtection  `json:"main_protection"`
-	RulesetBypass  []rulesetBypass    `json:"ruleset_bypass"`
-	CodeOwners     *codeOwnersRead    `json:"code_owners,omitempty"`
-	App            *appIdentity       `json:"app"`
-	Group          *stackGroup        `json:"group"`
-	Negatives      []negativeCase     `json:"negatives"`
-	Writes         []writeRequest     `json:"writes"`
+	// MainStatusChecks is read only when main's classic protection answered 200 with no
+	// required_status_checks.
+	MainStatusChecks *statusChecksRead `json:"main_status_checks,omitempty"`
+	RulesetBypass    []rulesetBypass   `json:"ruleset_bypass"`
+	CodeOwners       *codeOwnersRead   `json:"code_owners,omitempty"`
+	App              *appIdentity      `json:"app"`
+	Group            *stackGroup       `json:"group"`
+	Negatives        []negativeCase    `json:"negatives"`
+	Writes           []writeRequest    `json:"writes"`
+}
+
+// statusChecksRead is the run's read of GET .../protection/required_status_checks on main. GitHub
+// leaves required_status_checks out of a classic protection answer when the protection requires
+// no status check, so the run reads them here to tell that from an answer that omits them.
+type statusChecksRead struct {
+	HTTPStatus int `json:"http_status"`
+	statusChecksResponse
+}
+
+type statusChecksResponse struct {
+	Message  string   `json:"message,omitempty"`
+	Contexts []string `json:"contexts" strict:"optional"`
+	Checks   []struct {
+		Context string `json:"context"`
+		AppID   *int64 `json:"app_id"`
+	} `json:"checks" strict:"optional"`
 }

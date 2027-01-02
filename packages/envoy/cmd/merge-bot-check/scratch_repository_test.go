@@ -18,7 +18,7 @@ func TestScratchRepositoryRefusesProductionBeforeAnyWrite(t *testing.T) {
 		http.NotFound(w, r)
 	}))
 	defer server.Close()
-	widgets := githubStackTarget{AppID: 903, CheckName: "queue approval", MainRef: "trunk", ProductionRepo: "acme/widgets"}
+	widgets := githubStackTarget{AppID: 903, CheckName: "queue approval", CIAppID: 904, WindowAppID: 905, WindowCheck: "queue window", MainRef: "trunk", ProductionRepo: "acme/widgets"}
 	for _, tc := range []struct {
 		args []string
 		want string
@@ -52,7 +52,7 @@ func TestScratchRepositoryLiveGuardsTheRun(t *testing.T) {
 		{"an old name that resolves to legion", func(s *stackStandIn) { s.fullName, s.repoID = standTarget.ProductionRepo, standProductionID }, "the production repository is refused", true},
 		{"legion's id under another name", func(s *stackStandIn) { s.repoID = standProductionID }, "is cybermonklabs/legion on GitHub (acme/spike, id 1146927990)", true},
 		{"another operator's production id under another name", func(s *stackStandIn) {
-			s.target = githubStackTarget{AppID: 903, CheckName: "queue approval", MainRef: "trunk", ProductionRepo: "acme/widgets"}
+			s.target = githubStackTarget{AppID: 903, CheckName: "queue approval", CIAppID: 904, WindowAppID: 905, WindowCheck: "queue window", MainRef: "trunk", ProductionRepo: "acme/widgets"}
 			s.productionID, s.repoID = 7700, 7700
 		}, "is acme/widgets on GitHub (acme/spike, id 7700)", true},
 		{"a production repository the token cannot see, named by its scratch name", func(s *stackStandIn) {

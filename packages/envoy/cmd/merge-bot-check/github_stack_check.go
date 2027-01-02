@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -35,7 +36,7 @@ func checkGithubStack(r *githubStackRecord, o options) result {
 		out.fail("the record is of %s, not a scratch repository", r.Repo)
 	}
 	checkStackRules(&out, r.MainRules, t)
-	checkStackProtection(&out, r.MainProtection, t)
+	checkStackProtection(&out, r.MainProtection, r.MainStatusChecks, t)
 	checkStackBypass(&out, r.MainRules, r.RulesetBypass)
 	checkCodeOwners(&out, r.MainRules, r.CodeOwners, t)
 	bot := ""
@@ -72,13 +73,13 @@ func checkGithubStack(r *githubStackRecord, o options) result {
 			out.unread("the fault run %s holds %d negative cases; a fault run opens none", r.Fault, len(r.Negatives))
 		}
 		if r.Group != nil && len(r.Group.Stack) > 0 {
-			checkFaultPlanted(&out, r.Fault, r.Group, t)
+			checkFaultPlanted(&out, r.Fault, r.Group, bot, t)
 		}
 	}
 	return out
 }
 
-func checkFaultPlanted(out *result, fault string, g *stackGroup, t githubStackTarget) {
+func checkFaultPlanted(out *result, fault string, g *stackGroup, bot string, t githubStackTarget) {
 	lower, top, call := g.Stack[0], g.Stack[len(g.Stack)-1], g.MergeAsync
 	switch fault {
 	case faultNoMergeMethod:
@@ -93,6 +94,8 @@ func checkFaultPlanted(out *result, fault string, g *stackGroup, t githubStackTa
 		read := g.MovedHeadRead
 		if g.MovedHead == "" || g.MovedHead == top.Head || read == nil || read.SHA != g.MovedHead || call == nil || !read.At.Before(call.CalledAt) {
 			out.unread("the record names fault %s, but holds no moved head of layer #%d that GitHub answered before the group's merge-async", fault, top.Number)
+		} else if why := movedLayerUnready(g, bot, t); why != "" {
+			out.unread("the record names fault %s, but %s", fault, why)
 		}
 	case faultWrongStaging:
 		if g.StagingOnly == "" {
@@ -101,18 +104,59 @@ func checkFaultPlanted(out *result, fault string, g *stackGroup, t githubStackTa
 	}
 }
 
+// movedLayerUnready says why the group's call does not show the pin, or returns "" when it does:
+// the moved head was ready to merge by the call (approved by the bot, ci and the window's check
+// read passed there, and the configured check posted there), and GitHub refused the call for the
+// pin alone.
+func movedLayerUnready(g *stackGroup, bot string, t githubStackTarget) string {
+	top, call := g.Stack[len(g.Stack)-1], g.MergeAsync
+	what := fmt.Sprintf("layer #%d", top.Number)
+	calledAt := call.CalledAt.Truncate(time.Second).Format(time.RFC3339)
+	if bot != "" && !approvedAt(g.Reviews, top.Number, g.MovedHead, bot, call.CalledAt) {
+		return fmt.Sprintf("%s has no approval from %s at its moved head %s by the group's call at %s", what, bot, g.MovedHead, calledAt)
+	}
+	switch unmet, found := requiredUnmet(g.RequiredReads, g.MovedHead, call.CalledAt, t); {
+	case unmet != "" && !found:
+		return fmt.Sprintf("no read of %s's moved head %s by the group's call at %s shows %s passed", what, g.MovedHead, calledAt, unmet)
+	case unmet != "":
+		return fmt.Sprintf("the last read of %s's moved head %s by the group's call at %s %s", what, g.MovedHead, calledAt, unmet)
+	}
+	plainMerge := ""
+	if g.PlainMerge != nil {
+		plainMerge = g.PlainMerge.MergeSHA
+	}
+	var posted result
+	checkPost(&posted, what, g.Posts, g.MovedHead, call.CalledAt, g.MainReads, plainMerge, t)
+	if why := strings.Join(append(posted.failures, posted.unknown...), "; "); why != "" {
+		return why
+	}
+	text := strings.TrimSpace(cmp.Or(call.ResultMessage, call.Message))
+	switch {
+	case !call.pinRefused():
+		return fmt.Sprintf("GitHub did not refuse the group's call for the pin: the call answered HTTP %d, and the request reads %s", call.HTTPStatus, call.Result)
+	case !slices.Equal(refusalReasons(text, call.SHA, g.MovedHead), []string{reasonPin}):
+		return "GitHub refused the group's call for another reason than the pin: " + text
+	}
+	return ""
+}
+
 func checkStackRules(out *result, rules *[]branchRule, t githubStackTarget) {
 	if rules == nil {
 		out.unread("the record holds no rules for %s", t.MainRef)
 		return
 	}
-	linear, pullRule, mergeBot := false, false, false
+	linear, pullRule := false, false
+	want := map[string]int64{}
+	for _, check := range t.requiredChecks() {
+		want[check.name] = check.app
+	}
+	seen := map[string]bool{}
 	for _, rule := range *rules {
 		switch rule.Type {
 		case "merge_queue":
 			out.unread("%s's rules hold a merge_queue rule (ruleset %d)", t.MainRef, rule.RulesetID)
 		case "workflows":
-			out.unread("%s's rules hold a workflows rule (ruleset %d), which requires workflow runs beside %s: the profile %s requires %s from App %d alone", t.MainRef, rule.RulesetID, t.CheckName, stackProfileCutover, t.CheckName, t.AppID)
+			out.unread("%s's rules hold a workflows rule (ruleset %d), which requires workflow runs beside the required checks: the profile %s requires %s, and no other check", t.MainRef, rule.RulesetID, stackProfileCutover, t.requiredSet())
 		case "required_linear_history":
 			linear = true
 		case "pull_request":
@@ -139,22 +183,26 @@ func checkStackRules(out *result, rules *[]branchRule, t githubStackTarget) {
 			case *strict:
 				out.unread("%s's rules require branches to be up to date before a merge (strict_required_status_checks_policy, ruleset %d): the plain squash moves main before the stack merges, so GitHub would refuse the stack", t.MainRef, rule.RulesetID)
 			}
+			if len(rule.Parameters.RequiredChecks) == 0 {
+				out.unread("%s's rules hold a required_status_checks rule that lists no check (ruleset %d)", t.MainRef, rule.RulesetID)
+			}
 			for _, check := range rule.Parameters.RequiredChecks {
+				app, ok := want[check.Context]
 				switch {
-				case check.Context != t.CheckName:
+				case !ok:
 					from := "any App"
 					if check.IntegrationID != nil {
 						from = fmt.Sprintf("App %d", *check.IntegrationID)
 					}
-					out.unread("%s's rules require %s from %s (ruleset %d): the profile %s requires %s from App %d alone", t.MainRef, check.Context, from, rule.RulesetID, stackProfileCutover, t.CheckName, t.AppID)
+					out.unread("%s's rules require %s from %s (ruleset %d): the profile %s requires %s, and no other check", t.MainRef, check.Context, from, rule.RulesetID, stackProfileCutover, t.requiredSet())
 				case check.IntegrationID == nil:
-					mergeBot = true
-					out.unread("%s's rules require %s from any App, not App %d", t.MainRef, t.CheckName, t.AppID)
-				case *check.IntegrationID != t.AppID:
-					mergeBot = true
-					out.unread("%s's rules require %s from App %d, not App %d", t.MainRef, t.CheckName, *check.IntegrationID, t.AppID)
+					seen[check.Context] = true
+					out.unread("%s's rules require %s from any App, not App %d", t.MainRef, check.Context, app)
+				case *check.IntegrationID != app:
+					seen[check.Context] = true
+					out.unread("%s's rules require %s from App %d, not App %d", t.MainRef, check.Context, *check.IntegrationID, app)
 				default:
-					mergeBot = true
+					seen[check.Context] = true
 				}
 			}
 		}
@@ -165,32 +213,74 @@ func checkStackRules(out *result, rules *[]branchRule, t githubStackTarget) {
 	if !pullRule {
 		out.unread("%s's rules hold no pull_request rule that allows squash as their one merge method", t.MainRef)
 	}
-	if !mergeBot {
-		out.unread("%s's rules do not require %s from App %d", t.MainRef, t.CheckName, t.AppID)
+	for _, check := range t.requiredChecks() {
+		if !seen[check.name] {
+			out.unread("%s's rules do not require %s from App %d", t.MainRef, check.name, check.app)
+		}
 	}
 }
 
-func checkStackProtection(out *result, protection *branchProtection, t githubStackTarget) {
+// checkStackProtection judges main's classic branch protection, which must require no status
+// check: the profile's checks come from rulesets alone. statusChecks is the run's own read of the
+// required status checks, which it makes when the protection answer leaves them out.
+func checkStackProtection(out *result, protection *branchProtection, statusChecks *statusChecksRead, t githubStackTarget) {
+	where := t.MainRef + "'s classic branch protection"
+	notProtected := protection != nil && protection.HTTPStatus == http.StatusNotFound && protection.Message == "Branch not protected"
 	switch {
 	case protection == nil:
 		out.unread("the record holds no classic branch protection for %s", t.MainRef)
 		return
-	case protection.HTTPStatus == http.StatusNotFound && protection.Message == "Branch not protected":
-		out.summary = append(out.summary, fmt.Sprintf("%s's classic branch protection: GitHub returned HTTP %d %q", t.MainRef, protection.HTTPStatus, protection.Message))
+	case notProtected && protection.RequiredStatusChecks != nil:
+		out.unread("%s answered HTTP %d %q and also holds required status checks", where, protection.HTTPStatus, protection.Message)
+		return
+	case notProtected && protection.Enabled != nil && *protection.Enabled:
+		out.unread("%s answered HTTP %d %q and also reads enabled", where, protection.HTTPStatus, protection.Message)
+		return
+	case notProtected:
+		out.summary = append(out.summary, fmt.Sprintf("%s: GitHub returned HTTP %d %q", where, protection.HTTPStatus, protection.Message))
 		return
 	case protection.HTTPStatus != http.StatusOK:
-		out.unread("%s's classic branch protection is unreadable: HTTP %d %q, and the profile %s requires %s from App %d alone", t.MainRef, protection.HTTPStatus, protection.Message, stackProfileCutover, t.CheckName, t.AppID)
+		out.unread("%s is unreadable: HTTP %d %q, and the profile %s requires %s, and no other check", where, protection.HTTPStatus, protection.Message, stackProfileCutover, t.requiredSet())
 		return
-	case protection.Enabled != nil && !*protection.Enabled, protection.RequiredStatusChecks == nil:
+	case protection.Message != "":
+		out.unread("%s answered HTTP %d with the message %q", where, protection.HTTPStatus, protection.Message)
+		return
+	case protection.Enabled != nil && !*protection.Enabled:
 		return
 	}
-	names := slices.Clone(protection.RequiredStatusChecks.Contexts)
-	for _, check := range protection.RequiredStatusChecks.Checks {
-		names = append(names, check.Context)
+	var names []string
+	switch checks := protection.RequiredStatusChecks; {
+	case checks != nil && checks.Contexts == nil && checks.Checks == nil:
+		out.unread("%s reads required_status_checks with no contexts and no checks list", where)
+		return
+	case checks != nil:
+		names = slices.Clone(checks.Contexts)
+		for _, check := range checks.Checks {
+			names = append(names, check.Context)
+		}
+	case statusChecks == nil:
+		out.unread("%s omits required_status_checks, and the record holds no read of %s's required status checks", where, t.MainRef)
+		return
+	case statusChecks.HTTPStatus == http.StatusNotFound && statusChecks.Message == "Required status checks not enabled" && (statusChecks.Contexts != nil || statusChecks.Checks != nil):
+		out.unread("%s's required status checks answered HTTP %d %q and also list checks", t.MainRef, statusChecks.HTTPStatus, statusChecks.Message)
+		return
+	case statusChecks.HTTPStatus == http.StatusNotFound && statusChecks.Message == "Required status checks not enabled":
+		return
+	case statusChecks.HTTPStatus != http.StatusOK:
+		out.unread("%s's required status checks are unreadable: HTTP %d %q", t.MainRef, statusChecks.HTTPStatus, statusChecks.Message)
+		return
+	case statusChecks.Contexts == nil && statusChecks.Checks == nil:
+		out.unread("%s's required status checks answer HTTP %d with no contexts and no checks list", t.MainRef, statusChecks.HTTPStatus)
+		return
+	default:
+		names = slices.Clone(statusChecks.Contexts)
+		for _, check := range statusChecks.Checks {
+			names = append(names, check.Context)
+		}
 	}
 	slices.Sort(names)
 	if names = slices.Compact(names); len(names) > 0 {
-		out.unread("%s's classic branch protection requires status checks %s, and the profile %s requires %s from App %d alone", t.MainRef, strings.Join(names, ", "), stackProfileCutover, t.CheckName, t.AppID)
+		out.unread("%s requires status checks %s, and the profile %s requires %s from rulesets, and no other check", where, strings.Join(names, ", "), stackProfileCutover, t.requiredSet())
 	}
 }
 
@@ -629,6 +719,18 @@ func negativeSetup(n *negativeCase, bot string, t githubStackTarget) string {
 	if n.Name != caseLowerUnchecked {
 		lowerPost = post(fmt.Sprintf("the lower layer #%d", lower.Number), lower.Head)
 	}
+	unmetAt := func(what, head string) string {
+		switch unmet, found := requiredUnmet(n.RequiredReads, head, call.CalledAt, t); {
+		case unmet == "":
+			return ""
+		case !found:
+			return fmt.Sprintf("no read of %s's head %s by its call at %s shows %s passed", what, head, calledAt, unmet)
+		default:
+			return fmt.Sprintf("the last read of %s's head %s by its call at %s %s", what, head, calledAt, unmet)
+		}
+	}
+	lowerUnmet := unmetAt(fmt.Sprintf("the lower layer #%d", lower.Number), lower.Head)
+	topUnmet := unmetAt(fmt.Sprintf("the top layer #%d", top.Number), topHead)
 	switch {
 	case call.Number != top.Number || call.SHA != top.Head:
 		return fmt.Sprintf("the call named #%d at %s, not the top layer #%d at its tested head %s", call.Number, call.SHA, top.Number, top.Head)
@@ -648,6 +750,10 @@ func negativeSetup(n *negativeCase, bot string, t githubStackTarget) string {
 		return lowerPost
 	case topPost != "":
 		return topPost
+	case lowerUnmet != "":
+		return lowerUnmet
+	case topUnmet != "":
+		return topUnmet
 	case call.MergeMethod != negativeMethod(n.Name):
 		return fmt.Sprintf("the call asked merge_method %q", call.MergeMethod)
 	}
@@ -658,6 +764,62 @@ func namesPin(text string, heads ...string) bool {
 	words := strings.ToLower(strings.ReplaceAll(text, "_", " "))
 	return strings.Contains(words, "head branch was modified") || strings.Contains(words, "head sha") ||
 		slices.ContainsFunc(heads, func(head string) bool { return head != "" && strings.Contains(text, head) })
+}
+
+const (
+	reasonMergeMethod = "the merge method"
+	reasonPin         = "the pin"
+)
+
+// quotedName matches a name a refusal quotes.
+var quotedName = regexp.MustCompile(`"([^"]*)"`)
+
+// refusalReasons lists each reason GitHub's refusal text gives, once, in the order it gives them.
+// It reads the text a sentence at a time and skips GitHub's framing ("Repository rule violations
+// found", "Review and try the merge again"). A sentence gives merge commits not allowed, each
+// required check it quotes (or "a required check" when it quotes none), a review, or the pin. A
+// sentence that gives none of them is a reason of its own, so a refusal that also gives a reason
+// the checker does not know cannot pass. heads are the shas whose mention names the pin.
+func refusalReasons(text string, heads ...string) []string {
+	var reasons []string
+	for line := range strings.Lines(text) {
+		line = strings.TrimLeft(strings.TrimSpace(line), "-* ")
+		for sentence := range strings.SplitSeq(line, ". ") {
+			sentence = strings.TrimSuffix(strings.TrimSpace(sentence), ".")
+			lower := strings.ToLower(sentence)
+			if sentence == "" || strings.HasPrefix(lower, "repository rule violations found") || lower == "review and try the merge again" {
+				continue
+			}
+			var given []string
+			if strings.Contains(lower, "merge commits are not allowed") {
+				given = append(given, reasonMergeMethod)
+			}
+			if strings.Contains(lower, "status check") {
+				quoted := quotedName.FindAllStringSubmatch(sentence, -1)
+				for _, name := range quoted {
+					given = append(given, "the required check "+name[1])
+				}
+				if len(quoted) == 0 {
+					given = append(given, "a required check")
+				}
+			}
+			if strings.Contains(lower, "approv") || strings.Contains(lower, "code owner") || strings.Contains(lower, "review required") || strings.Contains(lower, "review is required") {
+				given = append(given, "a review")
+			}
+			if namesPin(sentence, heads...) {
+				given = append(given, reasonPin)
+			}
+			if len(given) == 0 {
+				given = append(given, "a reason the checker does not know: "+sentence)
+			}
+			for _, reason := range given {
+				if !slices.Contains(reasons, reason) {
+					reasons = append(reasons, reason)
+				}
+			}
+		}
+	}
+	return reasons
 }
 
 func checkNegative(out *result, n *negativeCase, bot string, t githubStackTarget) {
@@ -703,13 +865,21 @@ func checkNegative(out *result, n *negativeCase, bot string, t githubStackTarget
 	switch {
 	case len(merged) == 0 && refused:
 		text := strings.TrimSpace(cmp.Or(call.ResultMessage, call.Message))
+		var want, other string
+		var heads []string
+		switch n.Name {
+		case caseNoMergeMethod:
+			want, other = reasonMergeMethod, "the missing merge method"
+		case caseLowerUnchecked:
+			want, other = "the required check "+t.CheckName, "its missing "+t.CheckName
+		default:
+			want, other, heads = reasonPin, "the pin", []string{call.SHA, n.MovedHead}
+		}
 		switch {
-		case n.Name == caseMovedHead && (!namesPin(text, call.SHA, n.MovedHead) || strings.Contains(text, t.CheckName) || strings.Contains(strings.ToLower(text), "approv")):
-			out.unread("%s: GitHub refused it for another reason than the pin: %s", n.Name, text)
+		case !slices.Equal(refusalReasons(text, heads...), []string{want}):
+			out.unread("%s: GitHub refused it for another reason than %s: %s", n.Name, other, text)
 		case n.Name == caseMovedHead:
 			out.summary = append(out.summary, fmt.Sprintf("%s: GitHub refused it for the pin: %s", n.Name, text))
-		case n.Name == caseLowerUnchecked && !strings.Contains(text, t.CheckName):
-			out.unread("%s: GitHub refused it for another reason than its missing %s: %s", n.Name, t.CheckName, text)
 		default:
 			out.summary = append(out.summary, fmt.Sprintf("%s: GitHub refused it: %s", n.Name, text))
 		}
