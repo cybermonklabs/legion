@@ -175,8 +175,7 @@ func ResolveIssue(ctx context.Context, x dispatchcli.Exec, ref Ref, asOf, name s
 	if ref.External == "" {
 		return ref.Issue, nil
 	}
-	query := documents.LookupQuery{AsOf: asOf, Limit: 2}.Values()
-	query.Set("ref", ref.External)
+	query := issues.IssueRefQuery{Ref: ref.External, AsOf: asOf, Limit: 2}.Values()
 	var answer dispatchwire.Page[issues.IssueAddress]
 	if _, err := x.Step(ctx, step(name, "resolve-issue"), dispatchcli.StepInput{Query: query}, &answer); err != nil {
 		return "", err
