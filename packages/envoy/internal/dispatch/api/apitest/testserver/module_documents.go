@@ -29,6 +29,19 @@ var _ = apitest.AppendRows(&AsOfEqualityRows, "AsOfEqualityRows", asOfRoute, []A
 			{Target: "/api/v2/artifacts/" + w.Removed + "/versions", Removed: true},
 		}
 	}},
+	{Route: "GET /api/v2/artifacts/{id}/versions/{number}", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		versions := "/api/v2/artifacts/" + w.notes + "/versions/"
+		return []apitest.AsOfRead{
+			{Target: versions + "2"},
+			{Target: versions + "2?include=blocks&task-identities=true"},
+			{Target: versions + "3", Missing: true},
+			{Target: "/api/v2/artifacts/" + w.Removed + "/versions/1", Removed: true},
+		}
+	}},
+	{Route: "GET /api/v2/agents/{session_id}/artifacts", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		file := "/api/v2/agents/" + apitest.AsOfAgentSession + "/artifacts?slug=" + w.uploadSlug
+		return []apitest.AsOfRead{{Target: file}, {Target: file + "&sort=-created_at&limit=1"}, {Target: file + "&limit=1&offset=1"}}
+	}},
 	{Route: "GET /api/v2/issues/{key}/artifacts", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
 		list := "/api/v2/issues/" + w.Parent + "/artifacts"
 		return []apitest.AsOfRead{{Target: list}, {Target: list + "?include=blocks"}, {Target: list + "?include_deleted=true&slug=" + w.notesSlug}, {Target: list + "?limit=2&offset=1"}}

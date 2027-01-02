@@ -1,6 +1,7 @@
 load("@bazel_skylib//rules:build_test.bzl", "build_test")  # keep
 load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/sh:command_result.bzl", "command_rule_test")  # keep
 
 _PROGRAMS_ENV = {"ENVOY_TEST_BINARIES": json.encode([
     {
@@ -57,6 +58,7 @@ go_library(
         "dispatch_merge_window.go",
         "dispatch_roles.go",
         "dispatch_secret_names.go",
+        "dispatch_signin_frontend.go",
         "dispatch_web_search.go",
         "eventstore.go",
         "eventstore_backup.go",
@@ -82,6 +84,7 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/dispatchsettings",
+        "//packages/envoy/dispatchsettings/roles",
         "//packages/envoy/infra/accountgate",
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/eventstore",
@@ -96,7 +99,6 @@ go_library(
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/weborigin",
         "//packages/envoy/natsgrant",
@@ -211,7 +213,6 @@ go_test(
         "dispatch_meaning_graph_build_test.go",
         "dispatch_merge_bot_runner_test.go",
         "dispatch_merge_bot_sizes_test.go",
-        "dispatch_merge_group_cancel_test.go",
         "dispatch_merge_window_ci_gate_test.go",
         "dispatch_merge_window_test.go",
         "dispatch_migrate_step_test.go",
@@ -230,9 +231,11 @@ go_test(
         "dispatch_seed_uid_test.go",
         "dispatch_served_origins_test.go",
         "dispatch_service_identity_test.go",
+        "dispatch_session_delivery_test.go",
         "dispatch_shared_agent_token_test.go",
         "dispatch_signin_domain_dispatch_rule_test.go",
         "dispatch_signin_domain_vectors_test.go",
+        "dispatch_signin_frontend_test.go",
         "dispatch_signin_workspace_domains_test.go",
         "dispatch_test.go",
         "dispatch_trusted_proxy_ranges_test.go",
@@ -292,6 +295,8 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/dispatchsettings",
+        "//packages/envoy/dispatchsettings/roles",
+        "//packages/envoy/dispatchsettings/roles/rolestest",
         "//packages/envoy/dispatchsettings/settingstest",
         "//packages/envoy/infra/accountgate",
         "//packages/envoy/infra/buckets",
@@ -313,8 +318,6 @@ go_test(
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/roles",
-        "//packages/envoy/internal/dispatch/roles/rolestest",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/intake/receiver",
         "//packages/envoy/internal/oidc/oidctest",
@@ -609,7 +612,8 @@ go_tagged_test(
 )
 
 # keep
-build_test(
+command_rule_test(
+    build_test,
     name = "gcp_hubkind_build_test",
     size = "small",
     targets = [":gcp_hubkind_test"],

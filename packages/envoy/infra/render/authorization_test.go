@@ -175,7 +175,6 @@ func TestPulumiAuthorizationRendersTheSameScriptAsTheAuthorizationFile(t *testin
 					{"name":"fixture-clickhouse","nkey":"UCVLUXHFBITELHZUNIQG35K5PGQJIP6RX4LUG32L5I22JL7VGXKJQ4BV","clickHouse":true},
 					{"name":"fixture-pending","hasSeed":true}
 				],
-				"noAuthUser":"fixture-fallback",
 				"streamsOperatorMade":true,
 				"staticPublishDeny":["envoy.fixture.request.paused"],
 				` + callout + `,
@@ -198,14 +197,12 @@ func TestPulumiAuthorizationRendersTheSameScriptAsTheAuthorizationFile(t *testin
 					{Name: "fixture-clickhouse", NKey: "UCVLUXHFBITELHZUNIQG35K5PGQJIP6RX4LUG32L5I22JL7VGXKJQ4BV", ClickHouse: true},
 					{Name: "fixture-pending", HasSeed: true},
 				},
-				NoAuthUser:          "fixture-fallback",
 				Callout:             calloutArgs,
 				ProtectedConsumers:  protectedArgs,
 				StreamsOperatorMade: true,
 				StaticPublishDeny:   []string{"envoy.fixture.request.paused"},
 			},
 			contains: []renderedField{
-				{"noAuthUser", `no_auth_user: "UDCQRANOFSHHJXENVBTXNFSRUDIUXGXPNWC5ABJFJ7GBPO27F7UIBVXD"`},
 				{"staticPublishDeny", `"publish": {"allow": ["envoy.fixture.request.>"], "deny": ["envoy.fixture.request.private", "envoy.fixture.request.paused"]}`},
 				{"users[].subscribe", `"subscribe": {"allow": ["envoy.fixture.reply.>"], "deny": ["envoy.fixture.reply.private"]}`},
 				{"users[].githubWebhook", `"$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES"`},
@@ -306,6 +303,7 @@ func TestTheAuthorizationFileRefusesAMalformedOrOmittedKey(t *testing.T) {
 	const callout = `"callout": {"issuer": "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G", ` +
 		`"xkey": "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL", "serviceUser": "example-daemon"}`
 	withKey := func(entry string) string { return strings.TrimSuffix(authorizationJSON, "}") + ", " + entry + "}" }
+	withCallout := strings.Replace(authorizationJSON, `"noAuthUser": "example-fallback"`, callout, 1)
 	inFirstUser := func(old, replacement string) string { return strings.Replace(authorizationJSON, old, replacement, 1) }
 	for _, row := range []struct {
 		name            string
@@ -321,14 +319,14 @@ func TestTheAuthorizationFileRefusesAMalformedOrOmittedKey(t *testing.T) {
 		},
 		{
 			name:    "Google's authCallout input",
-			defect:  withKey(strings.Replace(callout, `"callout"`, `"authCallout"`, 1)),
-			control: withKey(callout),
+			defect:  strings.Replace(withCallout, `"callout"`, `"authCallout"`, 1),
+			control: withCallout,
 			want:    `json: unknown field "authCallout"`,
 		},
 		{
 			name:    "a callout key in another case",
-			defect:  withKey(strings.Replace(callout, `"serviceUser"`, `"serviceuser"`, 1)),
-			control: withKey(callout),
+			defect:  strings.Replace(withCallout, `"serviceUser"`, `"serviceuser"`, 1),
+			control: withCallout,
 			want:    `callout: key "serviceuser" is spelled "serviceUser" in the schema`,
 		},
 		{
@@ -363,9 +361,15 @@ func TestTheAuthorizationFileRefusesAMalformedOrOmittedKey(t *testing.T) {
 		},
 		{
 			name:    "an omitted callout xkey",
-			defect:  withKey(strings.Replace(callout, `"xkey": "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL", `, "", 1)),
-			control: withKey(callout),
+			defect:  strings.Replace(withCallout, `"xkey": "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL", `, "", 1),
+			control: withCallout,
 			want:    "authorization: callout.xkey is required",
+		},
+		{
+			name:    "a user for clients without a credential beside a callout",
+			defect:  withKey(callout),
+			control: withCallout,
+			want:    "authorization: noAuthUser beside callout lets in a client that presents no credential",
 		},
 		{
 			name:    "an omitted user name",

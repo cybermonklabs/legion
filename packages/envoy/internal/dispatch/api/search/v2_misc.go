@@ -58,7 +58,7 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"read in, or of every project at once, all of them then heading the list in project order - puts that issue "+
 	"first. Where kind= names issue alone and q is such a key, not the number alone, of a project the caller may "+
 	"read, that issue is the whole answer: no other search runs, and a key that names no issue, an issue the caller "+
-	"may not read or one that another filter leaves out answers an empty page with a total of 0. Where no kind is "+
+	"may not read or one that another filter leaves out answers an empty page with a total of 0. %sWhere no kind is "+
 	"named, a q that is one number of 10 or more digits, such as the id of a GitHub run, puts each item whose own "+
 	"text holds that number as a word outside a link's address ahead of every other item, whichever list found it; "+
 	"the visible words of a link are text. An issue that "+
@@ -75,7 +75,7 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"before anything is ranked, counted or paged, and none is every kind, as GET /api/v1/search/results reads it. "+
 	"keywords_only=true runs the keyword leg alone and makes no embedding call, and its answer is not stamped "+
 	"degraded for leaving meaning out. Only a search index that is still being built stamps it (indexes_building), and it can then "+
-	"miss items. Without it a search also runs its available meaning legs wherever an embedder is configured. %s %s "+
+	"miss items. Without it a search, but for the q of one key alone described above, also runs its available meaning legs wherever an embedder is configured. %s %s "+
 	"At a past time the search finds comments and documents by their words alone, without own-window meaning scores or block_id. "+
 	"A past-time search of those kinds alone takes no meaning slot, makes no embedding call and answers with no degraded marker. "+
 	"Issues and asks at a past time still match by words and meaning. degraded names why a search that wanted meaning answered "+
@@ -84,7 +84,7 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"A q under 2 characters that is not a digit, or a from not before to, is 400 INVALID_QUERY. A q over "+
 	"%d characters is 400 CAP_EXCEEDED; a project or number_project that is not a project key is 400 INVALID_PROJECT or "+
 	"INVALID_NUMBER_PROJECT, and a status or an author that is none is 400 INVALID_STATUS or INVALID_AUTHOR. %s",
-	searchKeywordRankDescription, contracts.SearchTotalCap, searchListDepthDescription, SearchOwnWindowBudgetDescription(core.SearchVectorArmsLead), core.SearchUnindexedSlotDescription("kind="), searchMaxLimit,
+	searchKeywordRankDescription, contracts.SearchTotalCap, searchListDepthDescription, searchOnlyKeyDescription, SearchOwnWindowBudgetDescription(core.SearchVectorArmsLead), core.SearchUnindexedSlotDescription("kind="), searchMaxLimit,
 	searchkit.SearchDefaultLimit, contracts.SearchQueryMax, searchRefusalDescription()) + searchRerankDescription
 
 type searchResultsV2Query struct {
@@ -116,6 +116,7 @@ type searchResultsV2 struct {
 	TookMS                               int64                    `json:"took_ms"`
 	Degraded                             string                   `json:"degraded,omitempty"`
 	RerankFallback                       string                   `json:"rerank_fallback,omitempty" enum:"timed_out,failed"`
+	FileBytesSearched                    int                      `json:"file_bytes_searched,omitempty"`
 	Query                                model.SearchQueryReading `json:"query"`
 	Filters                              searchFiltersV2          `json:"filters"`
 	SearchID                             string                   `json:"search_id,omitempty"`
@@ -172,8 +173,8 @@ func (s *Server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 	routing.WriteJSON(w, http.StatusOK, searchResultsV2{
 		Page:      core.NewPage(response.Results, response.Total, query.PageQuery),
 		Reachable: response.Reachable, TotalCapped: response.TotalCapped, TookMS: response.TookMS, Degraded: response.Degraded,
-		RerankFallback: response.RerankFallback,
-		Query:          response.Query, Filters: filters, SearchID: response.SearchID,
+		RerankFallback: response.RerankFallback, FileBytesSearched: response.FileBytesSearched,
+		Query: response.Query, Filters: filters, SearchID: response.SearchID,
 	})
 }
 

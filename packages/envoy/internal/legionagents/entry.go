@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -158,34 +157,11 @@ func Validate(entry Entry) error {
 	if !legionclaim.IsRole(entry.Role) {
 		return invalid("role %q is not one of %s, a role of the grammar %s, or controller", entry.Role, strings.Join(legionclaim.Roles, ", "), legionclaim.RolePattern)
 	}
-	if want := legionclaim.RoleToken(entry.LegionProject, entry.Issue, entry.Role); entry.RoleToken != want && !numberedAgentToken(entry) {
-		return invalid("role_token %q is not legion-<legion_project>-<issue>-<role> or a numbered agent of the role, %q", entry.RoleToken, want)
+	if project, issue, _, ok := legionclaim.CutClaimToken(entry.RoleToken); !ok || project != entry.LegionProject || issue != entry.Issue {
+		return invalid("role_token %q is not legion-<legion_project>-<issue>-<agent> of legion_project %q and issue %q", entry.RoleToken, entry.LegionProject, entry.Issue)
 	}
 	return validateDescription(entry)
 }
-
-// numberedAgentToken mirrors the daemon's claim.NumberedAgentName: <role>-<n>, n from 2, with the
-// role cut so the name keeps to 32 bytes.
-func numberedAgentToken(entry Entry) bool {
-	project, issue, agent, ok := legionclaim.CutClaimToken(entry.RoleToken)
-	if !ok || project != entry.LegionProject || issue != entry.Issue {
-		return false
-	}
-	cut := strings.LastIndexByte(agent, '-')
-	if cut < 1 {
-		return false
-	}
-	n, err := strconv.Atoi(agent[cut+1:])
-	if err != nil || n < 2 || agent[cut+1:] != strconv.Itoa(n) {
-		return false
-	}
-	if agent[:cut] == entry.Role {
-		return true
-	}
-	return len(agent) == maxAgentName && strings.HasPrefix(entry.Role, agent[:cut]) && len(entry.Role)+len(agent)-cut > maxAgentName
-}
-
-const maxAgentName = 32
 
 func validateDescription(entry Entry) error {
 	if len(entry.Title) > maxTitleBytes {
@@ -222,12 +198,13 @@ func oldestFirst(a, b Entry) int {
 func succession(entries []Entry) []Agent {
 	slices.SortFunc(entries, oldestFirst)
 	agents := make([]Agent, len(entries))
-	for i, entry := range entries {
-		agents[i] = Agent{LegionAgentEntry: entry}
-		if i+1 < len(entries) {
-			next := entries[i+1]
+	later := map[string]Entry{}
+	for i := len(entries) - 1; i >= 0; i-- {
+		agents[i] = Agent{LegionAgentEntry: entries[i]}
+		if next, found := later[entries[i].Role]; found {
 			agents[i].ReplacedBy, agents[i].ReplacedAt = &next.SessionID, &next.StartedAt
 		}
+		later[entries[i].Role] = entries[i]
 	}
 	slices.Reverse(agents)
 	return agents

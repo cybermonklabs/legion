@@ -148,7 +148,7 @@ func (f *issueCreateLive) scopeTurn(t *testing.T, token claim.Token, step issueC
 
 func (f *issueCreateLive) scopeCredential(t *testing.T, token claim.Token, project, scope string) {
 	t.Helper()
-	launch, result := f.scopeTurn(t, token, issueCreateStep{id: "scope-whoami", command: "dispatch api --path /api/v1/whoami"})
+	launch, result := f.scopeTurn(t, token, issueCreateStep{id: "scope-whoami", command: "dispatch api --path /api/v2/me"})
 	caller, err := issueCreateWhoami(result.Output, launch.Session)
 	if err != nil || exitOf(result) != 0 || caller.Project != project || !slices.Equal(caller.Scopes, strings.Fields(scope)) {
 		t.Fatalf("%s credential: session %q, project %q, scopes %v (%v); want session %q, project %q and scopes %q",
@@ -180,78 +180,73 @@ type scopeIssue struct {
 
 func (f *issueCreateLive) scopeList(t *testing.T, project string) []scopeIssue {
 	t.Helper()
-	var list struct {
-		Issues []scopeIssue
-		Total  *int
-	}
-	dispatchCall(t, f.r.scratch.base, http.MethodGet, "/api/v1/issues?project="+project+"&limit=200", nil, &list)
-	if list.Total == nil || len(list.Issues) != *list.Total {
+	var list listPage[scopeIssue]
+	dispatchCall(t, f.r.scratch.base, http.MethodGet, "/api/v2/issues?project="+project+"&limit=200", nil, &list)
+	if list.Total == nil || len(list.Items) != *list.Total {
 		t.Fatalf("%s: incomplete issue list: %+v", project, list)
 	}
-	slices.SortFunc(list.Issues, func(a, b scopeIssue) int { return strings.Compare(a.Key, b.Key) })
-	return list.Issues
+	slices.SortFunc(list.Items, func(a, b scopeIssue) int { return strings.Compare(a.Key, b.Key) })
+	return list.Items
 }
 
 func (f *issueCreateLive) scopeCreates(t *testing.T, number string, token claim.Token, project, other, parent string, want int) {
 	t.Helper()
-	for _, version := range []string{"v1", "v2"} {
-		id := "scope-create-" + number + "-" + version
-		path := "/api/" + version + "/issues"
-		title := "Scope proof " + number + " " + version
-		before, otherBefore := f.scopeList(t, project), f.scopeList(t, other)
-		command := fmt.Sprintf("bun %s %s %s '%s' %s", scopePodClient, path, project, title, parent)
-		claim, result := f.scopeTurn(t, token, issueCreateStep{id: id, command: command})
-		after, otherAfter := f.scopeList(t, project), f.scopeList(t, other)
-		var calls []issueCreateRequest
-		for _, call := range f.front.between(result.Sent, result.Answered) {
-			if call.Method == http.MethodPost && call.Path == path {
-				calls = append(calls, call)
-			}
+	const path = "/api/v2/issues"
+	id := "scope-create-" + number + "-v2"
+	title := "Scope proof " + number + " v2"
+	before, otherBefore := f.scopeList(t, project), f.scopeList(t, other)
+	command := fmt.Sprintf("bun %s %s %s '%s' %s", scopePodClient, path, project, title, parent)
+	claim, result := f.scopeTurn(t, token, issueCreateStep{id: id, command: command})
+	after, otherAfter := f.scopeList(t, project), f.scopeList(t, other)
+	var calls []issueCreateRequest
+	for _, call := range f.front.between(result.Sent, result.Answered) {
+		if call.Method == http.MethodPost && call.Path == path {
+			calls = append(calls, call)
 		}
-		if exitOf(result) != 0 || len(calls) != 1 || !slices.Equal(otherBefore, otherAfter) {
-			t.Fatalf("%s: call=%+v output=%q other project %s: %v -> %v", id, calls, result.Output, other, otherBefore, otherAfter)
+	}
+	if exitOf(result) != 0 || len(calls) != 1 || !slices.Equal(otherBefore, otherAfter) {
+		t.Fatalf("%s: call=%+v output=%q other project %s: %v -> %v", id, calls, result.Output, other, otherBefore, otherAfter)
+	}
+	wire := calls[0]
+	var client struct {
+		Session string
+		Status  int
+	}
+	body, _, _ := strings.Cut(strings.TrimSpace(result.Output), "\nEXIT=")
+	if err := json.Unmarshal([]byte(body), &client); err != nil || client.Session != claim.Session || client.Status != wire.Status {
+		t.Fatalf("%s did not use the recorded session %q: %q (%v)", id, claim.Session, result.Output, err)
+	}
+	fmt.Printf("SCOPE %s: %s HTTP %d %s, %s %v -> %v, %s %v -> %v\n", id, claim.Session, wire.Status, wire.Code, project, before, after, other, otherBefore, otherAfter)
+	if wire.Status != want {
+		t.Errorf("%s: HTTP %d %s, want %d", id, wire.Status, wire.Code, want)
+		return
+	}
+	if want == http.StatusForbidden {
+		if wire.Code != "ISSUE_CREATE_SCOPE_REQUIRED" || !namesIssueCreateScope(wire.Challenge+wire.Body) || !slices.Equal(before, after) {
+			t.Errorf("%s: scope refusal did not name the scope or left a write: %+v", id, wire)
 		}
-		wire := calls[0]
-		var client struct {
-			Session string
-			Status  int
+		return
+	}
+	created := slices.IndexFunc(after, func(row scopeIssue) bool { return row.Title == title && row.Parent == parent })
+	if created < 0 || len(after) != len(before)+1 || !slices.Equal(before, append(slices.Clone(after[:created]), after[created+1:]...)) {
+		t.Errorf("%s: want exactly one issue titled %q in %s", id, title, project)
+		return
+	}
+	key := after[created].Key
+	type issueEvent struct {
+		Type  string
+		Actor struct {
+			Kind, ID string
+			Proven   bool
 		}
-		body, _, _ := strings.Cut(strings.TrimSpace(result.Output), "\nEXIT=")
-		if err := json.Unmarshal([]byte(body), &client); err != nil || client.Session != claim.Session || client.Status != wire.Status {
-			t.Fatalf("%s did not use the recorded session %q: %q (%v)", id, claim.Session, result.Output, err)
-		}
-		fmt.Printf("SCOPE %s: %s HTTP %d %s, %s %v -> %v, %s %v -> %v\n", id, claim.Session, wire.Status, wire.Code, project, before, after, other, otherBefore, otherAfter)
-		if wire.Status != want {
-			t.Errorf("%s: HTTP %d %s, want %d", id, wire.Status, wire.Code, want)
-			continue
-		}
-		if want == http.StatusForbidden {
-			if wire.Code != "ISSUE_CREATE_SCOPE_REQUIRED" || !namesIssueCreateScope(wire.Challenge+wire.Body) || !slices.Equal(before, after) {
-				t.Errorf("%s: scope refusal did not name the scope or left a write: %+v", id, wire)
-			}
-			continue
-		}
-		created := slices.IndexFunc(after, func(row scopeIssue) bool { return row.Title == title && row.Parent == parent })
-		if created < 0 || len(after) != len(before)+1 || !slices.Equal(before, append(slices.Clone(after[:created]), after[created+1:]...)) {
-			t.Errorf("%s: want exactly one issue titled %q in %s", id, title, project)
-			continue
-		}
-		key := after[created].Key
-		type issueEvent struct {
-			Type  string
-			Actor struct {
-				Kind, ID string
-				Proven   bool
-			}
-		}
-		var events []issueEvent
-		dispatchCall(t, f.r.scratch.base, http.MethodGet, "/api/v1/issues/"+key+"/events?limit=50", nil, &events)
-		at := slices.IndexFunc(events, func(row issueEvent) bool { return row.Type == "issue.created" })
-		if at < 0 || events[at].Actor.Kind != "session" || events[at].Actor.ID != claim.Session || !events[at].Actor.Proven {
-			t.Errorf("%s: %s's create event does not prove session %s: %+v", id, key, claim.Session, events)
-		} else {
-			fmt.Printf("SCOPE %s: issue.created actor %s (proven)\n", id, events[at].Actor.ID)
-		}
+	}
+	var events pageRows[issueEvent]
+	dispatchCall(t, f.r.scratch.base, http.MethodGet, "/api/v2/issues/"+key+"/events?limit=50", nil, &events)
+	at := slices.IndexFunc(events, func(row issueEvent) bool { return row.Type == "issue.created" })
+	if at < 0 || events[at].Actor.Kind != "session" || events[at].Actor.ID != claim.Session || !events[at].Actor.Proven {
+		t.Errorf("%s: %s's create event does not prove session %s: %+v", id, key, claim.Session, events)
+	} else {
+		fmt.Printf("SCOPE %s: issue.created actor %s (proven)\n", id, events[at].Actor.ID)
 	}
 }
 
@@ -262,7 +257,7 @@ func (f *issueCreateLive) scopeSelect(t *testing.T, control bool) {
 	const title = "Measure the request duration."
 	var made struct{ Artifact struct{ ID string } }
 	base := f.r.scratch.base
-	dispatchCall(t, base, http.MethodPost, "/api/v1/issues/"+f.issue+"/artifacts", map[string]string{
+	dispatchCall(t, base, http.MethodPost, "/api/v2/issues/"+f.issue+"/artifacts", map[string]string{
 		"name": "plan.md", "content": ":::plan_task{#" + task + " owner=\"architect\"}\n" + title + "\n:::\n",
 	}, &made)
 	if made.Artifact.ID == "" {
@@ -298,7 +293,7 @@ func (f *issueCreateLive) scopeSelect(t *testing.T, control bool) {
 	}
 	child := after[i].Key
 	var spec json.RawMessage
-	dispatchCall(t, base, http.MethodGet, "/api/v1/issues/"+child+"/artifacts/spec/versions/1", nil, &spec)
+	dispatchCall(t, base, http.MethodGet, "/api/v2/artifacts/"+dispatchPrimaryArtifact(t, base, child)+"/versions/1", nil, &spec)
 	ref := "dispatch://" + f.issue + "/artifact/plan-md#b-" + task + "@v1"
 	if !strings.Contains(string(spec), ref) {
 		t.Fatalf("%s's spec does not point to the declaring task %s: %s", child, ref, spec)

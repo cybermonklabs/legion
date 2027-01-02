@@ -1,12 +1,12 @@
 diff --git a/packages/envoy/internal/fanout/slice/lists.go b/packages/envoy/internal/fanout/slice/lists.go
 --- a/packages/envoy/internal/fanout/slice/lists.go
 +++ b/packages/envoy/internal/fanout/slice/lists.go
-@@ -55,10 +55,10 @@
- func (s *Start) lookAtRowLists(ctx context.Context, cfg Config, d Takeover, judge Look) (*native.FanoutSign, error) {
+@@ -56,10 +56,10 @@
+ 	read := readEntries{of: s}
  	for session, row := range s.Rows {
  		named := row.Row.List
--		if named == nil || named.LogID != s.Place.LogID || named.RecordsID != cfg.RecordsID || s.reads(session, *named) {
-+		if named == nil || named.RecordsID != cfg.RecordsID || s.reads(session, *named) {
+-		if named == nil || named.LogID != s.Place.LogID || named.RecordsID != cfg.RecordsID || read.holds(session, *named) {
++		if named == nil || named.RecordsID != cfg.RecordsID || read.holds(session, *named) {
  			continue
  		}
 -		known := knownList(*named)

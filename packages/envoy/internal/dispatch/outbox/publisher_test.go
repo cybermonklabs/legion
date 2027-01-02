@@ -2286,7 +2286,7 @@ func seedMessage(t *testing.T, database *store.Store, issueKey string, author mo
 	}
 	var id string
 	if err := database.Pool.QueryRow(context.Background(), `
-		insert into messages (issue_key, author, body, in_reply_to) values ($1, $2, $3, $4) returning id::text
+		insert into comments (issue_key, author, body, reply_to, answers, moved) values ($1, $2, $3, $4, $4, true) returning id::text
 	`, issueKey, authorJSON, body, replyTo).Scan(&id); err != nil {
 		t.Fatalf("create message: %v", err)
 	}

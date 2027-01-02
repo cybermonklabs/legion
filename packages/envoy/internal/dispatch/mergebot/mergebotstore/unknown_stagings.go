@@ -89,6 +89,19 @@ func (s *Store) EndStalledStaging(ctx context.Context, repo string, id uuid.UUID
 	return s.endUnclassifiedStaging(ctx, repo, id, expected.Push, expected.Run, mergebot.StagingStalled, reason, nil, mode, &expected, issues)
 }
 
+// EndWorkflowsRefusedStaging ends staging id workflows_refused while its progress is still expected
+// and it is either not built or its last push is intended and unsent, so a refusal read before
+// another pod built the staging, or recorded its send of the same push, ends nothing. reason is
+// what GitHub or the broker answered. Its members then wait out the infrastructure cooldown, and it
+// writes cooldown_count for the release before, as EndStalledStaging does.
+func (s *Store) EndWorkflowsRefusedStaging(ctx context.Context, repo string, id uuid.UUID, expected mergebot.StagingProgress, reason, mode string) (bool, error) {
+	builtWithNoPush := expected.SHA != "" && expected.Push <= 0
+	if builtWithNoPush || !expected.SentAt.IsZero() {
+		return false, nil
+	}
+	return s.endUnclassifiedStaging(ctx, repo, id, expected.Push, expected.Run, mergebot.StagingWorkflowsRefused, reason, nil, mode, &expected, nil)
+}
+
 func (s *Store) endUnclassifiedStaging(ctx context.Context, repo string, id uuid.UUID, n int, run int64, verdict mergebot.StagingVerdict, reason string, namesOnlyMembers *bool, mode string, expected *mergebot.StagingProgress, issues map[int]string) (bool, error) {
 	if reason == "" {
 		return false, errors.New("unclassified staging needs a reason")

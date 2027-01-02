@@ -312,3 +312,18 @@ func TestTheReportLeadsWithTheFirstDifferenceAndCountsTheCascadeAfterIt(t *testi
 		t.Errorf("the full list holds %d lines, want %d:\n%s", listed, len(run.Differences), summary[listAt:])
 	}
 }
+
+func TestTheReportNamesTheRuleThatAPathValuePassesBy(t *testing.T) {
+	t.Parallel()
+	const left, right = "5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c0", "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4"
+	run := onePlainRequest()
+	run.SetPathValues(left, right)
+	found, err := run.Answers(jsonAnswer(404, `{"error":"no comment is `+left+`"}`), jsonAnswer(404, `{"error":"no comment is `+right+`"}`))
+	if err != nil || len(found) != 0 {
+		t.Fatalf("the two refusals differ in %+v, %v; want no difference", found, err)
+	}
+	summary := newReport(nil, nil, &runLog{Passed: run.Passed()}, scope{}).markdown()
+	if _, rule, named := strings.Cut(summary, "- a path value in another form: "); !named || !strings.Contains(rule, "body /error, 1 time: ") {
+		t.Errorf("the report does not name the rule and its place:\n%s", summary)
+	}
+}

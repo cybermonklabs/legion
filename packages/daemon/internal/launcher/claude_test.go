@@ -2110,6 +2110,53 @@ func TestAnOrderedConversationIsOlderThanAWorkspaceThatWasMadeAfterItsLastLine(t
 	}
 }
 
+func TestAConversationOfOhMyPiIsOlderThanAWorkspaceThatWasMadeAfterItsLastLine(t *testing.T) {
+	t.Parallel()
+	const conversation = "01a2c60b-8715-702f-93ab-4bafffc372fb"
+	saved := time.Now().Add(-2 * time.Hour).Truncate(time.Millisecond)
+	made := saved.Add(time.Hour)
+	for name, tc := range map[string]struct {
+		workspace, conversation string
+		row                     bool
+		without                 string
+		want                    time.Time
+		refuses                 bool
+	}{
+		"a workspace from after its last line":    {workspaceMadeAt(t, made), conversation, true, "", made, false},
+		"a workspace from before its last line":   {workspaceMadeAt(t, saved.Add(-time.Hour)), conversation, true, "", time.Time{}, false},
+		"a conversation that is not in the store": {workspaceMadeAt(t, made), conversation, false, "", time.Time{}, false},
+		"a new conversation":                      {workspaceMadeAt(t, made), "", true, "", time.Time{}, false},
+		"conversations in files":                  {workspaceMadeAt(t, made), conversation, true, ompsessions.StorageVariable, time.Time{}, false},
+		"a store that cannot be reached":          {workspaceMadeAt(t, made), conversation, true, ompsessions.DSNFileVariable, time.Time{}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRunKeeperRig(t)
+			if tc.row {
+				file := "/home/legion/.omp/agent/sessions/--work--/2026-12-30T05-36-54-907Z_" + conversation + ".jsonl"
+				line := `{"type":"session","version":3,"id":"` + conversation + `","timestamp":"2026-12-30T05:36:54.907Z","cwd":"/work"}` + "\n"
+				if err := ompsessions.Replace(t.Context(), r.conn, file, ompsessions.Absent, []byte(line), saved); err != nil {
+					t.Fatal(err)
+				}
+			}
+			command := r.order(tc.conversation)
+			command.Agent.Program = shimwire.AgentProgramOhMyPi
+			env := mergeEnv(r.env, []string{"LEGION_WORKSPACE=" + tc.workspace})
+			if tc.without != "" {
+				env = mergeEnv(env, []string{tc.without + "="})
+			}
+			keeper, err := agentKeeper(command, env, "", r.log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := newWorkspaceOf(t.Context(), command, env, "", shortResumeLookup, keeper, r.log)
+			if !got.Equal(tc.want) || (err != nil) != tc.refuses || err != nil && !errors.Is(err, shimwire.SessionStoreUnreachable) {
+				t.Errorf("the workspace is new since %s, %v; want %s", got, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestARunKeepsThatItsWorkspaceIsNewerThanItsConversation(t *testing.T) {
 	t.Parallel()
 	s := newClaudeStarts(t, true)
