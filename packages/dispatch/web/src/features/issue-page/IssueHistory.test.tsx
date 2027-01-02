@@ -1321,6 +1321,43 @@ test("the Retry of a failed next page hands the focus to the first entry it draw
   }
 });
 
+test.each([
+  ["Dispatch refused", new ApiError(403, { code: "FORBIDDEN", error: "no" }), false],
+  ["failed", new ApiError(503, { error: "down" }), true],
+] as const)(
+  "after the next page %s, Show more draws the entries already read, reads no page, and hands the focus to the first it draws",
+  async (_ending, error, offersRetry) => {
+    const { olderReads, restore: restoreReads } = stubHistoryReads(async (_key, options) => {
+      if (options?.before !== undefined) throw error;
+      return pageOf(PAGE_SIZE + 2, 400);
+    });
+    let unmount: (() => void) | undefined;
+    try {
+      unmount = drawHistory(undefined).unmount;
+      const more = await screen.findByRole("button", { name: SHOW_MORE });
+      act(() => more.focus());
+      await userEvent.keyboard("{Enter}");
+      await screen.findByText(ANSWER_LINES.history_unreadable);
+      expect(drawnEntries(), "the failed page drew entries").toHaveLength(PAGE_SIZE);
+      const reads = olderReads();
+
+      act(() => screen.getByRole("button", { name: SHOW_MORE }).focus());
+      await userEvent.keyboard("{Enter}");
+      expect(drawnEntries()).toHaveLength(PAGE_SIZE + 2);
+      expect(drawnEntries()[PAGE_SIZE]?.contains(document.activeElement)).toBe(true);
+      expect(olderReads(), "Show more read the page again").toBe(reads);
+      expect(screen.queryByRole("button", { name: SHOW_MORE })).toBeNull();
+      expect(screen.getByText(ANSWER_LINES.history_unreadable)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: CONTROL_LABELS.retry }) !== null).toBe(
+        offersRetry
+      );
+    } finally {
+      unmount?.();
+      restoreReads();
+    }
+  }
+);
+
 test("a history Retry pressed by keyboard keeps the focus while it reads and when its read fails again", async () => {
   const firstPage = pageOf(PAGE_SIZE + 1, 400);
   let readLog = async (): Promise<DispatchEvent[]> => [...firstPage];
