@@ -23,7 +23,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodPost, Pattern: "/issues/{key}/subscribers/{session_id}/github-unsubscribe", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Ask the named session's program to stop following the GitHub pull request topics in topics. " +
-			"The caller must see the issue and session. The same person credential restrictions apply as for deleting an issue subscriber. " +
+			"The caller must see the issue and session. The same person credential restrictions apply as for deleting an issue subscriber: " +
+			"an agent credential acting for a person gets 403 ACTOR_SESSION_MISMATCH for a session that another person proved or that a Legion daemon runs, whether or not Envoy knows it. " +
 			"Missing, null or empty topics, or a topic that does not name a single GitHub pull request, gives 400 INVALID_BODY. " +
 			"A list of more than 500 topics or a topic past Envoy's subject size limit gives 400 CAP_EXCEEDED. " +
 			"A session Envoy does not know or the caller cannot see gives 404 SUBSCRIBER_NOT_FOUND. " +
