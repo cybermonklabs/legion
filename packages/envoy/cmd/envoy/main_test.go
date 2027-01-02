@@ -160,6 +160,30 @@ func TestAMessageWithoutAnAnswerGoesAgainAsTheSameMessage(t *testing.T) {
 	require.Equal(t, outcomeUnknown, r.call(t.Context(), "session send session-2 --message-file - --idempotency-key k1"))
 	require.Contains(t, r.trouble.String(), "--idempotency-key k1")
 	require.Empty(t, r.out.String())
+
+	r.server, r.refuses[send] = nil, []int{503, 429}
+	r.in.WriteString("Is main green?")
+	require.Equal(t, outcomeUnknown, r.call(t.Context(), "session send session-2 --message-file - --idempotency-key k2"), "the first try may have gone")
+	require.Contains(t, r.trouble.String(), "--idempotency-key k2")
+	require.Len(t, r.server, 2)
+
+	r.answers[send] = `{"event_id":"e1","recipient":"session-2","state":"connected","duplicate":true}`
+	r.in.WriteString("Another text")
+	require.Equal(t, 0, r.call(t.Context(), "session send session-2 --message-file - --idempotency-key k1"), r.trouble.String())
+	require.Contains(t, r.out.String(), "sent nothing new")
+}
+
+func TestTheLoginGoesToNoOtherHost(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	elsewhere := r.listener
+	r.answers["GET /v1/roles/lead"] = `{"role":"lead","holder":"session-2"}`
+	here := httptest.NewServer(http.RedirectHandler(elsewhere+"/v1/roles/lead", http.StatusTemporaryRedirect))
+	t.Cleanup(here.Close)
+	require.Equal(t, 0, r.call(t.Context(), "role view lead"), r.trouble.String())
+	r.listener, r.server = here.URL, nil
+	require.Equal(t, failed, r.call(t.Context(), "role view lead"))
+	require.Empty(t, r.server)
 }
 
 func TestARefusalIsShownInItsOwnWordsAndNotTriedAgain(t *testing.T) {

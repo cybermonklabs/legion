@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  When more than 20,000 ended connections wait to be cut at the NATS hub, the auth service takes them in
+  portions of 20,000, the newest first. Before, each look read the whole backlog, and an end that was just
+  stored waited behind it.
+  A broker that stops says that it lost answers of Dispatch about a project only when it did lose one.
+  An airlock password from before the end of its account is deleted when the machine's session enrolls again
+  and gets its grants back. Before, such a password stayed good if the end had failed halfway and nobody
+  sent it again.
+time: 2027-01-02T04:00:00Z
+custom:
+  Issue: INFRA-9351

@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `legion gh wait-ci` waits and asks Envoy again when the listener answers that it, or the caller,
+  already holds the most open check waits it serves (codes `check_waits_caller_full` and
+  `check_waits_full`). It waits the answer's `Retry-After`, at least 1 s, mints a new Envoy
+  credential and keeps the wait's deadline. It sends GitHub nothing meanwhile. When the
+  `Retry-After` outlasts the wait, it waits to the deadline and exits 4, as a wait that timed out.
+time: 2027-01-02T02:15:11Z
+custom:
+  Issue: INFRA-3663

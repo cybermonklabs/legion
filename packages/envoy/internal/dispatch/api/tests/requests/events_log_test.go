@@ -677,7 +677,6 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 		`insert into session_owners (session_id, login) values ($1, 'bob@example.com')`, directSession)
 	direct := apitest.SeedConversationMessage(t, rig.Database, model.Actor{Kind: "user", ID: "bob@example.com"},
 		"A direct conversation with another person's session.", "session:"+directSession)
-	apitest.SeedMessageParties(t, rig.Database, direct, "person:bob@example.com", "session:"+directSession)
 	apitest.SeedExec(t, rig.Database, "the direct conversation's session is of the seen project",
 		`insert into session_projects (session_id, project_key) values ($1, $2)`, directSession, apitest.BrokerTestProject)
 	apitest.SeedExec(t, rig.Database, "the direct conversation's event", `
