@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// resumeListener is an Envoy whose session s1 holds the role reviewer.
 type resumeListener struct {
 	*envoytest.Envoy
 	forgotten int

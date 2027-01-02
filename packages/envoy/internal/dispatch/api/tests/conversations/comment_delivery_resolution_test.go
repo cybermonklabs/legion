@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// reviewedByS1 is an Envoy on which s1 holds the role reviewer.
 func reviewedByS1(t *testing.T, calls *apitest.ListenerCalls) *envoytest.Envoy {
 	t.Helper()
 	listener := envoytest.New(t, envoytest.Live("s1", "planner", "steer"), envoytest.Live("s2", "reviewer", "steer"))
@@ -33,13 +32,11 @@ func reviewedByS1(t *testing.T, calls *apitest.ListenerCalls) *envoytest.Envoy {
 	return listener
 }
 
-// roleMentionSeen is how often the role's holder was asked for, how often s1 was looked up, and what was sent.
 type roleMentionSeen struct {
 	lookups, sessionReads int
 	sent                  []envoytest.Send
 }
 
-// roleMentionSince is what listener has seen since before, whose zero value is its start.
 func roleMentionSince(listener *envoytest.Envoy, before roleMentionSeen) roleMentionSeen {
 	return roleMentionSeen{
 		lookups:      listener.Calls(envoytest.AskRole, "") - before.lookups,

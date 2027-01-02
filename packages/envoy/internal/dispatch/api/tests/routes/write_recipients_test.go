@@ -66,7 +66,6 @@ type recipientFixture struct {
 	relay model.RelayFunc
 }
 
-// follow has Envoy and the publications that comparePublication reads name the same followers.
 func (f *recipientFixture) follow(interests map[string][]string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

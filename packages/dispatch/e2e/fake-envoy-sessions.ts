@@ -1,6 +1,5 @@
 import { type ExpectsReply, NO_LIVE_SESSION, type TmuxPlace } from "@legion/contracts";
 
-/** The listener's live window: a presence record past it says that the session does not answer. */
 const LIVE_WINDOW_MS = 5 * 60_000;
 
 export interface HeldSession {
@@ -18,9 +17,7 @@ export interface HeldSession {
 export interface SessionRow {
   readonly session: HeldSession;
   readonly state: "live" | "unresponsive" | "stopped" | "unknown";
-  /** Whether a presence record says that the session runs. */
   readonly present: boolean;
-  /** Whether a question about this session alone gets no answer. */
   readonly unreadable: boolean;
   readonly handoff: boolean;
 }
@@ -40,9 +37,7 @@ export interface SentMessage {
 
 export interface SessionFacts {
   readonly rows: () => readonly SessionRow[];
-  /** How long to wait before the lists can be asked again, 0 where nobody answers, and undefined where they answer. */
   readonly listsAway: () => number | undefined;
-  /** Envoy read the session's record and heard it, so its lists name the session again. */
   readonly heard: (sessionID: string) => void;
   readonly follows: (subject: string) => readonly object[];
   readonly unfollow: (sessionID: string, topics: readonly string[]) => void;
@@ -119,7 +114,6 @@ function resolved(sessionID: string, row: SessionRow | undefined, now: number): 
   };
 }
 
-/** The envelope holds the first line of a message, and the frame beside it holds all of a longer one. */
 function messageOf({ payload, payload_summary }: ResolveQuestion["envelope"]): string {
   const frame = JSON.parse(payload || "{}") as EventFrame & { readonly event?: EventFrame };
   const body = (frame.event ?? frame).payload?.body;
@@ -146,10 +140,6 @@ async function resolve(question: ResolveQuestion, facts: SessionFacts): Promise<
   });
 }
 
-/**
- * Answers one question of a Dispatch that runs with DISPATCH_TEST_SESSIONS_AT_ENVOY_URL
- * (packages/envoy/cmd/dispatch/sessions_testhooks.go), in the words of Envoy's endpoints for Dispatch.
- */
 export async function answerDispatch(
   question: string,
   body: unknown,

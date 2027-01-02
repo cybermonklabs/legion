@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// listenerHold holds each call of one ask until it is released. The caller ends a call after its window and asks
-// again, so arrived names each subject once.
 type listenerHold struct {
 	arrived chan string
 	release chan struct{}
@@ -51,11 +49,9 @@ func (h *listenerHold) await(ctx context.Context, subject string) error {
 	}
 }
 
-// fakeListener is an Envoy that holds its callers, or that is being replaced.
 type fakeListener struct {
 	*busEnvoy
 
-	// sending, where a test sets it before a process starts, sees each question of a send from its arrival on.
 	sending func(key string) (ended func())
 
 	mu             sync.Mutex
@@ -98,8 +94,6 @@ func (f *fakeListener) setSessions(sessions ...envoytest.Session) {
 
 func (f *fakeListener) sessionListings() int { return f.Calls(envoytest.AskRoles, "") }
 
-// hold holds each call of ask from now on: envoytest.AskResolve for the sends, by key, or envoytest.AskRead for
-// the lookups of a session, by session.
 func (f *fakeListener) hold(ask string) *listenerHold {
 	hold := &listenerHold{arrived: make(chan string, 4096), release: make(chan struct{}), seen: map[string]bool{}}
 	f.mu.Lock()

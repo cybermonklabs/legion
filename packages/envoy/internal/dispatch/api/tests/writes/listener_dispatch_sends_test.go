@@ -118,7 +118,6 @@ func (s *sendWatch) Answered() []watchedSend {
 	return append([]watchedSend(nil), s.answers...)
 }
 
-// storedSends is Dispatch's own publisher, which counts the sends to a session that the stream took.
 type storedSends struct {
 	*envoybus.Publisher
 	count atomic.Int32
@@ -151,8 +150,7 @@ func (s *storedSends) PublishDirectSend(ctx context.Context, subject string, ite
 }
 
 type dispatchSendRig struct {
-	server *listenerservertest.Server
-	// sends are the sends for a role, which Dispatch asks of the listener, and stored those to a session.
+	server   *listenerservertest.Server
 	sends    *sendWatch
 	stored   *storedSends
 	sessions dispatchenvoy.SessionsClient
@@ -1216,7 +1214,6 @@ func heldToTheGiveUp(t *testing.T) *clocktest.Fake {
 	return fake
 }
 
-// directReceiver is the stand-in's endpoints for a session that takes receipts of direct Sends.
 type directReceiver struct {
 	dispatchenvoy.SessionsClient
 	receiver listenerwire.DirectSendReceiver
@@ -1230,8 +1227,6 @@ func (r directReceiver) Resolve(ctx context.Context, request listenerwire.SendsR
 	return answer, err
 }
 
-// enrolledSends keeps where the stream stored Dispatch's direct Send, and runs recorded once Dispatch has
-// recorded the Send's origin.
 type enrolledSends struct {
 	*storedSends
 	streamID, session, epoch string
@@ -1375,7 +1370,6 @@ func testDelayedDirectSend(t *testing.T, row delayedDirectSend) {
 		t.Fatalf("Dispatch's Send is %+v with direct Send %+v, want one that Envoy takes a receipt for: from dispatch, saying %q, under %s:steer, for no role, to a stopped session too, naming attempt 1 of %s",
 			request, *request.Direct, body, message.ID, message.ID)
 	}
-	// encoding/json takes a key in any case and a session does not, so the keys are compared.
 	payload := request.Payload
 	var frame, delivery map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(payload), &frame); err != nil {

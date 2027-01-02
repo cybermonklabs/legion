@@ -867,8 +867,6 @@ type readAsBeforeSession struct {
 	answer       string
 }
 
-// readAsBeforeListener is an Envoy that meets the lookups and the sends of each session as its
-// readAsBeforeSession says.
 type readAsBeforeListener struct {
 	*envoytest.Envoy
 	sessions map[string]readAsBeforeSession
@@ -960,7 +958,6 @@ func attemptOfSend(t *testing.T, send envoytest.Send) int {
 	return frame.Delivery.Attempt
 }
 
-// refusal is the error that the send to session meets before anything is stored.
 func (l *readAsBeforeListener) refusal(session string) error {
 	switch l.sessions[session].answer {
 	case readAsBeforeNoLiveSession:
@@ -975,7 +972,6 @@ func (l *readAsBeforeListener) refusal(session string) error {
 	return nil
 }
 
-// answerRoleSend is the listener's answer to the newest send for a role.
 func (l *readAsBeforeListener) answerRoleSend(t *testing.T, w http.ResponseWriter) {
 	sends := l.Sends()
 	send := sends[len(sends)-1]

@@ -29,15 +29,11 @@ const (
 	UnstartedRole = "legion-test-test-1-reviewer"
 )
 
-// stoppedAgentListener is an Envoy on which StoppedAgent and StoppedNewest are stopped and their daemon takes
-// what goes to them, unless NotAnswering. Everybody else is gone. A role's publish is kept for the role, but for
-// HandedOffRole's, which goes to StoppedNewest.
 type stoppedAgentListener struct {
 	*envoytest.Envoy
-	RefuseSends  atomic.Bool
-	StoreSends   atomic.Bool
-	NotAnswering atomic.Bool
-	// WritesFalse has the answer for a role write its false field, and not leave it out.
+	RefuseSends        atomic.Bool
+	StoreSends         atomic.Bool
+	NotAnswering       atomic.Bool
 	WritesFalse        atomic.Bool
 	RolesDown          atomic.Bool
 	HolderUnresponsive atomic.Bool

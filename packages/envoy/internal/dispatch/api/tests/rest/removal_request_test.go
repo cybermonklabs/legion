@@ -759,7 +759,6 @@ func newRemovalRig(t *testing.T) *removalRig {
 	return rig
 }
 
-// reachSessions has the connections that a server at DISPATCH_SESSION_DELIVERY=envoy makes to Envoy.
 func reachSessions(t *testing.T, natsURL string) (*apitest.SessionsFront, *envoybus.Publisher) {
 	t.Helper()
 	const identity = "removal"

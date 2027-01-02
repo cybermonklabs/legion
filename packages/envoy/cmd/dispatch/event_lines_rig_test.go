@@ -498,8 +498,6 @@ func number(value any) float64 {
 	return n
 }
 
-// eventLinesListener is an Envoy that takes the sends of the sessions named to takes, and keeps the messages
-// for the roles named to keeps.
 type eventLinesListener struct {
 	*busEnvoy
 

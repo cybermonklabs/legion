@@ -27,9 +27,6 @@ import (
 
 const busMachine = "dispatch-test"
 
-// busEnvoy is an envoytest.Envoy for Dispatch processes, which reach it over NATS. A process reads the presence
-// records and stores its messages by itself, so no hook sees either, and a record is as old as its write: a
-// session that is away is an envoytest.Unregistered one here.
 type busEnvoy struct {
 	*envoytest.Envoy
 	natsURL string
@@ -51,10 +48,8 @@ type busEnvoy struct {
 	asked     []sendQuestion
 }
 
-// sendQuestion is one question of a process what the session of a send is.
 type sendQuestion struct{ session, key string }
 
-// startBusEnvoy is serveBusEnvoy on a NATS server of its own, natsURL.
 func startBusEnvoy(t *testing.T, sessions ...envoytest.Session) *busEnvoy {
 	t.Helper()
 	server, natsURL := testnats.Start(t)
@@ -63,7 +58,6 @@ func startBusEnvoy(t *testing.T, sessions ...envoytest.Session) *busEnvoy {
 	return b
 }
 
-// serveBusEnvoy has an Envoy that knows sessions answer on the NATS server at natsURL until t ends.
 func serveBusEnvoy(t *testing.T, natsURL string, sessions ...envoytest.Session) *busEnvoy {
 	t.Helper()
 	lifetime, end := context.WithCancel(testnats.Context(t))
@@ -92,8 +86,6 @@ func serveBusEnvoy(t *testing.T, natsURL string, sessions ...envoytest.Session) 
 	return b
 }
 
-// keepRecords writes each record again, as a session at work does, so that a long test does not see its sessions
-// grow old. A write that fails leaves a record that is a minute older.
 func (b *busEnvoy) keepRecords() {
 	for clock.Real().Sleep(b.lifetime, time.Minute) == nil {
 		b.mu.Lock()
@@ -105,7 +97,6 @@ func (b *busEnvoy) keepRecords() {
 	}
 }
 
-// env is what a process needs to reach b. It needs the NATS server of b too (dispatchOptions.NATSURL).
 func (b *busEnvoy) env() map[string]string {
 	return map[string]string{"ENVOY_URL": b.URL, sessionDeliverySetting: sessionDeliveryEnvoy, machineIDSetting: busMachine}
 }
@@ -203,7 +194,6 @@ func (b *busEnvoy) tap(subject string) *natsgo.Subscription {
 	return tap
 }
 
-// flush returns once the connection holds each message that the server had before.
 func (b *busEnvoy) flush() {
 	b.t.Helper()
 	if err := b.conn.FlushWithContext(b.lifetime); err != nil {
@@ -251,7 +241,6 @@ func (b *busEnvoy) take(endpoint string, request *natsgo.Msg) {
 	})
 }
 
-// answer is nil for a request that gets none.
 func (b *busEnvoy) answer(endpoint string, raw []byte) (any, error) {
 	ctx := b.lifetime
 	switch endpoint {
@@ -314,8 +303,6 @@ func (b *busEnvoy) answer(endpoint string, raw []byte) (any, error) {
 	return nil, fmt.Errorf("the stand-in of Envoy does not serve %s", endpoint)
 }
 
-// answerOr is answer, or the endpoint's words for err. An error that the real client makes by itself, where no
-// answer comes, is no answer here.
 func answerOr(id string, err error, answer any) any {
 	var refused *envoybus.ErrBadRequest
 	var unavailable *envoybus.ErrUnavailable
@@ -333,8 +320,6 @@ func answerOr(id string, err error, answer any) any {
 	return nil
 }
 
-// heldQuestion is a hook that holds the first question of a send to session, or to any session for "", until
-// release. Each later one is answered at once.
 func heldQuestion(session string) (hook func(context.Context, envoytest.Call) error, held <-chan struct{}, release func()) {
 	arrived, released := make(chan struct{}), make(chan struct{})
 	var first sync.Once

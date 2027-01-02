@@ -39,8 +39,6 @@ type subscriberRecords struct {
 
 const subscriberRecordsDiffering = "PREFIX-1"
 
-// subscriberRecordsNow is the present of the server that answers the golden, so that the ages of the records
-// stand still.
 var subscriberRecordsNow = time.UnixMilli(1800000001000)
 
 var subscriberRecordsSessions = []envoytest.Session{

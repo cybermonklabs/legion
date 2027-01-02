@@ -37,8 +37,6 @@ func DirectoryAt(t testing.TB, envoyURL string) envoy.Directory {
 	return client
 }
 
-// directoryAt refuses a URL that is no envoytest.Envoy: a server of it would ask the listener's HTTP routes of
-// sessions, which SessionsAtListener has to say. A window of 0 is envoy.CallWindow.
 func directoryAt(t testing.TB, envoyURL string, clk clock.Clock, window time.Duration) func(*envoy.Client) envoy.Directory {
 	t.Helper()
 	if strings.TrimSpace(envoyURL) == "" {

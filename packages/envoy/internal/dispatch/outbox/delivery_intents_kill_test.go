@@ -28,8 +28,6 @@ import (
 // copy that -test.run names it alone.
 const relayKillCopyEnv = "DISPATCH_TEST_RELAY_KILL_COPY"
 
-// relayKillMarker is what the copy relays on: the parent's database, and the point its relay kills
-// itself at.
 type relayKillMarker struct {
 	Database string `json:"database"`
 	Point    string `json:"point"`
@@ -49,10 +47,6 @@ const (
 	killAfterSettle = "afterIntentSettle"
 )
 
-// The lines the copy writes on its standard output, the one channel a process killed at once
-// leaves its parent: the idempotency key of each send that its stand-in listener stored, the kill
-// point and the intent it held, written just before the copy sends itself SIGKILL, and the copy's word
-// that it had no relay to run.
 const (
 	relayKillStored  = "relay kill copy: stored "
 	relayKillAt      = "relay kill copy: killed at "
@@ -105,17 +99,6 @@ func TestAKillAfterTheOutcomeSendsNothingMore(t *testing.T) {
 	killTheRelay(t, "TestAKillAfterTheOutcomeSendsNothingMore", killAfterSettle, []string{sendStored})
 }
 
-// killTheRelay is the parent's run of one kill test, named test: a person's comment mentioning
-// s-kill is written through this test's API server, with no relay running, and commits its intent.
-// A copy of this binary
-// (-test.run names test alone, which reads its marker) runs an API server and an outbox of its own
-// over the same database, whose relay sends the copy SIGKILL at point. The parent's stand-in listener
-// holds what the copy's stored, and the parent then runs a fresh relay. The stand-in applies the listener's rule, one stored
-// copy per agent.<session>.<idempotency key> and a repeat answered duplicate, and wantSends is
-// what it answered each send of the mention, the copy's and the fresh relay's, in order. Once the
-// fresh relay has settled the intent and published the comment's event, s-kill's subject holds the
-// mention once, under the mention's key; the log holds one comment.delivery receipt of the
-// attempt; and the attempt and the intent are sent.
 func killTheRelay(t *testing.T, test, point string, wantSends []string) {
 	t.Helper()
 	listener := newStandInListener(t, map[string]string{"s-kill": answersStored}, nil)
@@ -179,11 +162,6 @@ func killTheRelay(t *testing.T, test, point string, wantSends []string) {
 	}
 }
 
-// relayUntilKilled is the copy's run: on the parent's database, through a stand-in listener of its own,
-// it runs an API server and an outbox whose relay is that server's, and has the relay
-// write the kill point and the intent on its standard output and send the copy SIGKILL at the
-// marker's point. A copy whose relay never reaches its point fails at its hang guard, as a test
-// does.
 func relayUntilKilled(t *testing.T, encoded string) {
 	var marker relayKillMarker
 	if err := json.Unmarshal([]byte(encoded), &marker); err != nil {

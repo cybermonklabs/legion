@@ -123,8 +123,6 @@ func v1CompareMatrix(corpus issuelistseed.Corpus, after string) []v1CompareCase 
 	return cases
 }
 
-// v1Roster is one roster of sessions, as an Envoy for this build and as the HTTP answer of a listener for an
-// earlier one.
 type v1Roster struct {
 	*busEnvoy
 	older    *httptest.Server
@@ -188,7 +186,6 @@ func startV1Roster(t *testing.T, sessionRoutes []string) *v1Roster {
 	return roster
 }
 
-// reached is build with what it needs to read the roster.
 func (r *v1Roster) reached(build dispatchOptions) dispatchOptions {
 	build.NATSURL = r.natsURL
 	build.Env = r.env()

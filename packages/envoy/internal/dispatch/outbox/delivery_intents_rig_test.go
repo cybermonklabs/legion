@@ -630,19 +630,8 @@ const (
 	answersMaybeStored = "maybe stored"
 )
 
-// standInKeptUntil is when the stand-in listener keeps a message of a role until.
 const standInKeptUntil = 1762000000000
 
-// standInListener is a stand-in for Envoy (envoytest), which answers Dispatch's questions of a
-// session itself, and its questions of a role and the sends for one as the listener words its
-// answers (cmd/listener/api.go): each session it knows is live and advertises every mode, each
-// role's holder is whom holders names, and each send ends as the session is set to answer
-// (answers). A send stores its message on the session's agent subject (agentLanes) under
-// agent.<session>.<idempotency key>, a repeat answered duplicate. A send marked with a role whose
-// claim names another session is kept on the role's lane, which hands it to that holder, and
-// answered 202 (listenerwire.SendRequest.Role). Every send is recorded, in arrival order. A send
-// under a key the test holds (hold) is recorded as it arrives and answered once the hold is
-// released.
 type standInListener struct {
 	*envoytest.Envoy
 	lanes *agentLanes
@@ -652,17 +641,11 @@ type standInListener struct {
 	holders     map[string]string
 	moves       map[string]uint64
 	roleOutages map[string]bool
-	// held is the gate of each idempotency key whose sends the stand-in holds (hold), closed
-	// when the test releases it.
-	held map[string]chan struct{}
-	// arrived is the place in sends of each send that waits on a hold, by its envelope's id.
-	arrived   map[string]int
-	sends     []standInSend
-	envelopes int
+	held        map[string]chan struct{}
+	arrived     map[string]int
+	sends       []standInSend
+	envelopes   int
 
-	// took, where set, runs on each send once it is recorded. faultOf, where set, is what a read of a
-	// role or a session meets in place of its answer (standInNobody, standInNoAnswer), and lacksMode
-	// whether a session advertises no steer.
 	took      func(standInSend)
 	faultOf   func() string
 	lacksMode func(session string) bool
@@ -748,7 +731,6 @@ func newStandInListener(t *testing.T, answers, holders map[string]string) *stand
 	return l
 }
 
-// session is a running session as Envoy knows it, and an empty one for a session it does not know.
 func (l *standInListener) session(id string) envoytest.Session {
 	l.mu.Lock()
 	_, known := l.answers[id]
@@ -761,8 +743,6 @@ func (l *standInListener) session(id string) envoytest.Session {
 	return session
 }
 
-// before ends a call of Dispatch's that the stand-in is set to fail. A send under a key the test holds
-// is recorded as it arrives and waits until the hold is released or its request ends.
 func (l *standInListener) before(ctx context.Context, call envoytest.Call) error {
 	if call.LooksUp("") && l.fault() == standInNoAnswer {
 		return envoytest.Unavailable("service starting")
@@ -803,7 +783,6 @@ func (l *standInListener) before(ctx context.Context, call envoytest.Call) error
 	return nil
 }
 
-// landed stores a send to a session on its lane, and records it before Dispatch learns of it.
 func (l *standInListener) landed(_ context.Context, send envoytest.Send) error {
 	if send.Role != "" {
 		return nil
@@ -822,7 +801,6 @@ func (l *standInListener) answerOf(session string) string {
 	return l.answers[session]
 }
 
-// settle records what became of a send, in the place of its arrival where the test held it.
 func (l *standInListener) settle(envelope string, taken standInSend) {
 	l.mu.Lock()
 	arrived, held := l.arrived[envelope]
@@ -835,7 +813,6 @@ func (l *standInListener) settle(envelope string, taken standInSend) {
 	l.record(taken)
 }
 
-// attemptOfFrame is the attempt that the frame payload names, 0 for a payload that is no frame.
 func attemptOfFrame(payload string) int {
 	var frame struct {
 		Delivery struct {
@@ -879,10 +856,6 @@ func (l *standInListener) failRoleLookup(role string) {
 	l.roleOutages[role] = true
 }
 
-// writeRoleSend answers POST /v1/messages/send of a send for a role as its target session is set to
-// answer. A send under a key the test holds is recorded as it arrives, waits until the hold is released
-// or its request ends, and is then answered as any other, its answer taking the place of its arrival in
-// the record.
 func (l *standInListener) writeRoleSend(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	var send listenerwire.SendRequest
 	if err := json.NewDecoder(r.Body).Decode(&send); err != nil {

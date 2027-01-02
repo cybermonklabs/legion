@@ -130,7 +130,6 @@ func TestAMentionRelayObservesItsSendOnceTheStreamAcknowledges(t *testing.T) {
 		}
 		return string(body)
 	}
-	// The events of the issue and of the comment go to owner_topic at their own times.
 	kinds := []string{"session", "task_dependency", "role_forward", "role_kept", "other"}
 	countSeries := func(kind string) string {
 		return outbox.SendTimeMetric + `_count{destination="` + kind + `"}`
@@ -231,7 +230,6 @@ func (p *dispatchProcess) postMention(key, body string, targets ...string) (stri
 	return comment.ID, nil
 }
 
-// handoverListener holds each question of a send until letAnswer.
 type handoverListener struct {
 	*busEnvoy
 	letAnswer func()
@@ -276,7 +274,6 @@ func newHandoverListener(t *testing.T) *handoverListener {
 	return l
 }
 
-// answeredAfter is how long the first question that got an answer was held.
 func (l *handoverListener) answeredAfter() time.Duration {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -296,7 +293,6 @@ func (l *handoverListener) awaitSends(t *testing.T, process *dispatchProcess, n 
 
 type receipt struct{ comment, session string }
 
-// handedComments counts the messages that the stream holds, and sendCounts the questions of their sends.
 func (l *handoverListener) handedComments() map[receipt]int {
 	got := map[receipt]int{}
 	for _, send := range l.Sends() {

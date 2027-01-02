@@ -54,8 +54,6 @@ const (
 	sendUnreachable = "unreachable"
 )
 
-// writersListener is an Envoy that knows every session, lists those that it was made with, and keeps each publish
-// for a role. It ends the sends to a session as answerSends says.
 type writersListener struct {
 	*envoytest.Envoy
 	mu    sync.Mutex

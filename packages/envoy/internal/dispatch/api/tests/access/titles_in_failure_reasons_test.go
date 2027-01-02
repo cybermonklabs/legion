@@ -43,8 +43,6 @@ const (
 	reasonRole       = "role:legion-hidden-tester"
 )
 
-// reasonListener is an Envoy whose sessions are those that titles names, each seen now where seen does not say
-// when.
 type reasonListener struct {
 	*envoytest.Envoy
 

@@ -132,7 +132,6 @@ func costDatabaseName(databaseURL string) string {
 	return strings.TrimPrefix(parsed.Path, "/")
 }
 
-// olderListener answers what the base build asks a listener.
 func olderListener(t *testing.T) string {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

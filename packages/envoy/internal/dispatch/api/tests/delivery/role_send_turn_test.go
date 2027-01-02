@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// atListener is rig's Dispatch after DISPATCH_ROLE_DELIVERY has gone to listener, with listener for its Envoy.
 func (rig *roleSendRig) atListener(t *testing.T, listener *envoytest.Envoy) *api.ServerForTest {
 	t.Helper()
 	deps := *api.ServerDepsForTest(rig.server)

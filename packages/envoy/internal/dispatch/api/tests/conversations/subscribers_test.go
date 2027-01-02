@@ -455,7 +455,6 @@ type unsubscribeRig struct {
 	removals []unsubscribePlace
 }
 
-// followReads gives each read of follows the failure that next returns.
 type followReads struct {
 	mu   sync.Mutex
 	next func() error
@@ -923,7 +922,6 @@ var unsubscribeEnvoyStates = []struct {
 	},
 }
 
-// answerFollows has next say of each read of follows how it fails, and may change the follows first.
 func (rig unsubscribeRig) answerFollows(next func() error) {
 	rig.follows.mu.Lock()
 	defer rig.follows.mu.Unlock()
@@ -967,7 +965,6 @@ func TestASecondUnsubscribeIsARequestOfItsOwnWhateverTheListenerAnswers(t *testi
 	}
 }
 
-// followAnswer is what one read of follows finds: the topics of the session, no row for none, or its failure.
 type followAnswer struct {
 	topics  []string
 	failure error

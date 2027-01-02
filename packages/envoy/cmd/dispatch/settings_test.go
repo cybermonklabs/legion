@@ -288,7 +288,6 @@ func nobodyHoldsTheRole(w http.ResponseWriter) {
 	_, _ = w.Write([]byte(`{"error":"nobody holds the role","reason":"unclaimed"}`))
 }
 
-// askForARole has the client for the listener, as a server with overrides builds it, ask who holds a role.
 func askForARole(t *testing.T, overrides map[string]string) error {
 	t.Helper()
 	var client *dispatchenvoy.Client

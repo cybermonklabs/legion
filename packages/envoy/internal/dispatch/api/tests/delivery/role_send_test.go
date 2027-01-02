@@ -73,7 +73,6 @@ func (s *toldRoleSender) requests() []rolesend.Request {
 	return slices.Clone(s.asked)
 }
 
-// holderReads is an Envoy that tells who holds a role as answer does, and takes no message.
 type holderReads struct {
 	*envoytest.Envoy
 

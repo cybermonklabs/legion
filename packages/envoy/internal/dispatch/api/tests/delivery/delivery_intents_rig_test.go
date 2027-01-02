@@ -45,7 +45,6 @@ func newIntentRig(t *testing.T, project string, listener *readAsBeforeListener, 
 	}
 }
 
-// listenerLog reads what Envoy was asked and sent, and can hold all of it.
 type listenerLog struct {
 	*envoytest.Envoy
 

@@ -90,7 +90,6 @@ func (r *restampAtFirstRead) requireRestamped(t *testing.T, what string, want in
 	}
 }
 
-// holdingListener is an Envoy that holds the first send of each key until release, and then gives it no answer.
 type holdingListener struct {
 	*envoytest.Envoy
 	started chan string

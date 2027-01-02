@@ -29,8 +29,6 @@ func testHookSessions(state *startupState) {
 	state.reachSessions(standIn, standIn)
 }
 
-// standInSessions asks packages/dispatch/e2e/fake-envoy-sessions.ts, which answers as Envoy's endpoints for
-// Dispatch, its presence records and its stream do.
 type standInSessions struct{ url string }
 
 type standInPresence struct {
@@ -39,7 +37,6 @@ type standInPresence struct {
 	Record    standInRecord `json:"record"`
 }
 
-// standInRecord is native.Presence under the names that a record has in its bucket.
 type standInRecord struct {
 	SessionID        string               `json:"session_id"`
 	ClientInstanceID string               `json:"client_instance_id"`
@@ -55,7 +52,6 @@ type standInRecord struct {
 	Mail             *native.PresenceMail `json:"mail"`
 }
 
-// askStandIn has the stand-in answer question. A 503 is an Envoy that could not be asked, with its reason.
 func askStandIn[Answer any](ctx context.Context, s *standInSessions, question string, request any) (answer Answer, err error) {
 	err = s.ask(ctx, question, request, &answer)
 	return answer, err

@@ -161,8 +161,6 @@ func oldHoldCompatibility(t *testing.T, wrongNewKey bool) {
 	if !oldSweepOwesMention(t, database.Pool, comment, target) {
 		t.Fatal("the old sweep did not find the new attempt owed after its claim and creation aged past a minute")
 	}
-	// The base's sweep reads the owed predicate and its bound send takes a free attempt's claim.
-	// This models those two steps, then the sender stops after the send and before settle.
 	tag, err = database.Pool.Exec(ctx, `
 		update comment_deliveries d set claimed_at = now()
 		where d.comment_id = $1 and d.target = $2 and d.attempt = 1 and d.state = 'pending'
@@ -291,7 +289,6 @@ func requireOldSweepUnclaimedControl(t *testing.T, database *store.Store, commen
 	}
 }
 
-// oldHoldSend stores the old sender's message as the listener's keyed send stored it.
 func oldHoldSend(t *testing.T, listener *standInListener, js natsgo.JetStreamContext, session, body, key string) {
 	t.Helper()
 	item := contracts.AgentSendEnvelope(session, key, contracts.Message{Source: "dispatch", Text: body})
@@ -306,7 +303,6 @@ func oldHoldSend(t *testing.T, listener *standInListener, js natsgo.JetStreamCon
 	listener.recordStored(session, key, ack.Duplicate)
 }
 
-// oldHoldStream is Dispatch's publisher of sends on the real stream, which alone says what is a repeat.
 type oldHoldStream struct {
 	*envoybus.Publisher
 	listener *standInListener

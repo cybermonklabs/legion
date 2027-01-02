@@ -38,20 +38,12 @@ type Session struct {
 	Capabilities          []string
 	Roles                 []string
 
-	// StoredAt is when its presence record was stored. A zero one is the record of a session that runs, which
-	// writes it again and again, so each read finds one of that moment.
-	StoredAt time.Time
-	// Unrecorded is a session with no presence record, and LastSeen is then when Envoy heard of it last, in
-	// milliseconds.
+	StoredAt   time.Time
 	Unrecorded bool
 	LastSeen   int64
-	// Probe is the word with which the resolve endpoint answers for the session (listenerwire.ResolvedLive and
-	// the others).
-	Probe string
-	// HandsOff says that the session's own daemon takes a message for it.
-	HandsOff bool
-	// Projects are the private projects that its token names, nil for a token that names none.
-	Projects []string
+	Probe      string
+	HandsOff   bool
+	Projects   []string
 
 	LiveMove            *listenerwire.LiveMoveRegistration
 	StoppedOwner        *listenerwire.StoppedMoveOwner
@@ -113,8 +105,6 @@ func (s Session) presence(now time.Time) presence.SessionPresence {
 	}}}
 }
 
-// resolved is the resolve endpoint's word for s at now. Envoy forgets the registration of a session past the
-// gone horizon, so no probe of it counts then.
 func (s Session) resolved(now time.Time) string {
 	if !s.Unrecorded && string(s.presence(now).StateAt(now)) == envoy.StateGone {
 		return listenerwire.ResolvedGone
@@ -458,7 +448,6 @@ func (e *Envoy) begin(ctx context.Context, call Call) error {
 	return ended(ctx, call, ctx.Err())
 }
 
-// ended is err as the real client gives it where the caller's own end is its cause.
 func ended(ctx context.Context, call Call, err error) error {
 	switch {
 	case ctx.Err() == nil || !errors.Is(err, ctx.Err()):
@@ -484,8 +473,6 @@ func (e *Envoy) session(id string) (Session, bool) {
 	return Session{}, false
 }
 
-// everySession is the rows of one list. The two calls of a list come with the same caller, and each has a
-// window, ctx, of its own.
 func (e *Envoy) everySession(ctx, caller context.Context) ([]Session, error) {
 	e.mu.Lock()
 	if answer := e.lists; answer != nil {
@@ -502,7 +489,6 @@ func (e *Envoy) everySession(ctx, caller context.Context) ([]Session, error) {
 	return slices.SortedFunc(maps.Values(e.sessions), func(a, b Session) int { return cmp.Compare(a.ID, b.ID) }), nil
 }
 
-// listed is words as an answer of the real endpoints holds them, which has an empty list for none.
 func listed(words []string) []string { return append([]string{}, words...) }
 
 type endpoints struct {
@@ -511,7 +497,6 @@ type endpoints struct {
 	window time.Duration
 }
 
-// serve is the time of one call, which the real clients end after the same window.
 func (s endpoints) serve(ctx context.Context) (window context.Context, done func()) {
 	served := s.envoy.serving()
 	window, cancel := s.clock.WithTimeout(ctx, s.window)

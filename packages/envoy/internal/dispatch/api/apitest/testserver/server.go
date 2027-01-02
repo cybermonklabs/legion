@@ -176,27 +176,23 @@ func WithDocumentService(t testing.TB, input api.DepsInput) api.DepsInput {
 type RegisterServer func(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest
 
 type TestServerOptions struct {
-	// Register is nil for a server of package api's table alone. This package imports no module
-	// list, so a test of the composed routes gives the mount of the composition.
-	Register            RegisterServer
-	TestHooks           bool
-	TestHookProcessID   func() string
-	ServedOrigins       []string
-	FormerOrigins       []string
-	PushPublicKey       string
-	PushEndpointOrigins []string
-	Store               *store.Store
-	Telemetry           *telemetry.Reader
-	Settle              time.Duration
-	// RecipientsByLookup is DISPATCH_RECIPIENTS_AT_COMMIT=off.
-	RecipientsByLookup bool
-	DocumentClock      clock.Clock
-	Identity           identity.Identity
-	IdentityCache      *identity.Cache
-	IdentityCacheOff   bool
-	EnvoyURL           string
-	EnvoyDirectory     func(*envoy.Client) envoy.Directory
-	// SessionsAtListener is a server at DISPATCH_SESSION_DELIVERY=listener, which asks EnvoyURL of sessions.
+	Register               RegisterServer
+	TestHooks              bool
+	TestHookProcessID      func() string
+	ServedOrigins          []string
+	FormerOrigins          []string
+	PushPublicKey          string
+	PushEndpointOrigins    []string
+	Store                  *store.Store
+	Telemetry              *telemetry.Reader
+	Settle                 time.Duration
+	RecipientsByLookup     bool
+	DocumentClock          clock.Clock
+	Identity               identity.Identity
+	IdentityCache          *identity.Cache
+	IdentityCacheOff       bool
+	EnvoyURL               string
+	EnvoyDirectory         func(*envoy.Client) envoy.Directory
 	SessionsAtListener     bool
 	EnvoyTimeout           time.Duration
 	Logger                 *slog.Logger

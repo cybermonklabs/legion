@@ -219,8 +219,6 @@ func (p *oncePrograms) startListener(t *testing.T) {
 	p.awaitReady(t, "the listener", p.listener.URL)
 }
 
-// startListenerBesideDispatch starts the listener that answers Dispatch's questions about sessions. No session
-// registers there, as its grant holds no call on a session's consumer.
 func (p *oncePrograms) startListenerBesideDispatch(t *testing.T) {
 	t.Helper()
 	beside := listenertest.Start(t, listenertest.Options{

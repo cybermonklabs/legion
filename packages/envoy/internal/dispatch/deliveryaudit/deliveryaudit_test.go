@@ -122,9 +122,6 @@ func (heldRoles) LastSeenEntry(context.Context, string) roleresolution.SessionEn
 	return roleresolution.SessionEntry{}
 }
 
-// rig is a Dispatch API server on its own database, with a stand-in for Envoy that knows two live
-// sessions: s-mention, every send to which it refuses, and s-heard, every send to which it takes.
-// s-heard holds the role lead.
 type rig struct {
 	handler  http.Handler
 	database *store.Store
@@ -175,24 +172,16 @@ func newRig(t *testing.T) *rig {
 		t.Fatalf("write Dispatch's test account token: %v", err)
 	}
 	deps, err := api.NewDeps(api.DepsInput{
-		Store:                 database,
-		Identity:              identity.HeaderIdentity{People: people},
-		AgentTokens:           tokens,
-		ServerURL:             "https://dispatch.example",
-		EnvoyURL:              listener.URL,
-		EnvoyDirectory:        listener.Directory(nil),
-		EnvoyAccountTokenFile: accountToken,
-		Docs:                  documents,
-		Events:                broker,
-		// A clock whose timers never fire, whose Now is the wall clock's: each listener lookup a
-		// comment's creation makes is answered as the stand-in answers it, however loaded the
-		// machine. On the real clock a lookup still unanswered at its bound (250 ms) leaves the
-		// mention unresolved, and comment_mentions then names no resolved session.
-		Clock: clocktest.Held(),
-		// A take-over's backoff is a timer on that clock, so a send that waited one would wait for
-		// good: a window shorter than the first backoff (250 ms) starts no retry, and a send that
-		// fails in a way a later try could outlast settles at once, so the test fails on its row
-		// rather than at its binary's timeout.
+		Store:                  database,
+		Identity:               identity.HeaderIdentity{People: people},
+		AgentTokens:            tokens,
+		ServerURL:              "https://dispatch.example",
+		EnvoyURL:               listener.URL,
+		EnvoyDirectory:         listener.Directory(nil),
+		EnvoyAccountTokenFile:  accountToken,
+		Docs:                   documents,
+		Events:                 broker,
+		Clock:                  clocktest.Held(),
 		ListenerTakeoverWindow: time.Millisecond,
 	})
 	if err != nil {
@@ -211,7 +200,6 @@ func newRig(t *testing.T) *rig {
 	}
 }
 
-// envelopeTo is the id of the envelope that took comment's mention to s-heard.
 func (r *rig) envelopeTo(t *testing.T, comment string) string {
 	t.Helper()
 	sends := slices.DeleteFunc(r.envoy.SendsTo("s-heard"), func(send envoytest.Send) bool { return !strings.Contains(send.Key, comment) })

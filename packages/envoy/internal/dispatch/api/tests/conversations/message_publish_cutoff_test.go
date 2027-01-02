@@ -46,7 +46,6 @@ func (p agentPublisherFunc) PublishSessionCopy(ctx context.Context, _ string, en
 	return p(ctx, envelope)
 }
 
-// storedBy is the envelope that Envoy stores for send, with the ids and the times of got.
 func storedBy(send envoytest.Send, got contracts.Envelope) contracts.Envelope {
 	want := contracts.AgentSendEnvelope(send.Session, send.Key, contracts.Message{
 		Source: send.Source, Text: send.Text, Payload: &send.Payload, Urgency: send.Urgency, ExpectsReply: send.ExpectsReply,
@@ -55,8 +54,6 @@ func storedBy(send envoytest.Send, got contracts.Envelope) contracts.Envelope {
 	return want
 }
 
-// sendFindsNoSessionListener is an Envoy on which s1 is live when it is looked up, and no session when a send
-// asks for it.
 func sendFindsNoSessionListener(t *testing.T) (listener *envoytest.Envoy, asked func() []envoytest.Send) {
 	t.Helper()
 	var mu sync.Mutex
