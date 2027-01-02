@@ -27,7 +27,8 @@ const moveUsage = `usage: envoy-admin session move <session> --to native|legacy 
   --native-servers <urls> The NATS URLs of the native path, where it has servers
                           of its own. For --to legacy alone.
   --without-stores        Go back though only the log of the native path can be
-                          read. For --to legacy alone.
+                          read, or a new session's waiting mail is still on its
+                          way. For --to legacy alone.
   --check                 Write nothing, and say what stands against the move.
   --rewrite-record        Move nothing, and write the damaged record of a session
                           that has never moved anew. End each run for it first.
