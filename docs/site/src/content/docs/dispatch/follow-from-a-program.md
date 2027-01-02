@@ -168,8 +168,12 @@ is handled. A program that must not act on it twice keeps the `event_id` of what
 after more than 72 hours away, since Envoy keeps messages for that long, and for a single message that
 cannot be read or whose text Envoy does not have any more.
 
-One gap is not told: where a project was private for a time and is public again, the messages of that time do not come,
-and the program is not told. If a topic names that project, start the command again.
+Two gaps are not told:
+
+- Where a project was private for a time and is public again, the messages of that time do not come. If a topic names
+  that project, start the command again.
+- While an old and a new copy of the program run together, messages of a topic that only the new one follows can be
+  missing. [Run one copy](#run-one-copy) says how to avoid that.
 
 ## What it can follow
 
@@ -192,6 +196,9 @@ says `a newer copy of this program runs`, and ends with an error after ten minut
 **To roll out a new version, start it as you started the old one.** The old copy can stop first, as with `Recreate`: what
 is sent in between waits for the new copy. Or the new copy can start first: the old one then stops handing on messages by
 itself, within about ten seconds. In those seconds a message can go to both.
+
+**If the new version follows a topic that the old one does not, let the old copy stop first.** While both run, messages of
+that topic can be missing, and the program gets no `gap` for them.
 
 If the new copy ends within those ten minutes, the old one goes on with its own list of topics. It can hand on again what
 the new one has handed on already. Where the new copy is killed and cannot say goodbye, that takes five minutes.
