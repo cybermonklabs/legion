@@ -91,7 +91,9 @@ for (const wide of [true, false]) {
     await shot(page, `${at}-5-earlier-409`);
     await page.unroute("**/access/persons/**");
 
-    await putProjectAccessPerson(key, "alice");
+    await sql(
+      `insert into project_access (project_key, principal_kind, principal, added_by) select key, 'person', owner, '{"kind":"user","id":"alice"}' from projects where key = '${key}'`
+    );
     await sql(`update projects set owner = 'bea@example.com' where key = '${key}'`);
     const refusing = page.waitForResponse(
       (response) => response.request().method() === "DELETE" && response.url().includes("/access/")
