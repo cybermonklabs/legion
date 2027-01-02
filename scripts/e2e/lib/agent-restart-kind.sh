@@ -18,7 +18,9 @@ kind_reading() {
     (if $again != null then
       ([$talk[0] | to_entries[] | select(.value | .at > $again and acts) | .key] | first) as $next |
       .goes_on = ($next != null) |
-      .prompts = [$talk[0][:$next // ($talk[0] | length)][] | select(.at > $again and said) | .text]
+      .prompts = [$talk[0][:$next // ($talk[0] | length)][] | select(.at > $again and said) | .text] |
+      ([$talk[0][] | select(.at <= $again)] | commands | last) as $last |
+      .calls = [$talk[0][] | select($last != null and .kind == "result" and .id == $last.id) | .name //= $last.name | {broken: broken}]
     else . end) |
     ([$looks[] | select(.at > $base.from)]) as $after |
     . + {run: $run, issue: $issue, name: $pod[0].name, node: $pod[0].node, limit: ($setting[0].launch_failure_limit // 3),
@@ -197,7 +199,7 @@ self_test_kind() {
 }
 
 self_test_kind_reading() {
-  local recorded said again early
+  local recorded said again early cut uncut
   recorded=$(mktemp -d)
   jq -nc '{pod: "O", process: [7], launch: 1, task: "T", conversation: "C"}' >"$recorded/before.json"
   jq -nc '{name: "legion-x-1", uid: "O", node: "kind-worker"}' >"$recorded/pod-before.json"
@@ -228,10 +230,22 @@ self_test_kind_reading() {
     jq -c '[.goes_on, (.prompts | length), .early, .fresh, .thawed, .order]') || again='the readings of a thaw cannot be joined'
   early=$(down_at=1000 up_at='' thawed_at=1330 order_at=1360 kind_reading sandbox "$recorded" X-1 | jq -c '[.early, .fresh]') ||
     early='the readings of an early pod cannot be joined'
+  jq -c '.[4].text = "A turn of yours was interrupted: no answer" |
+    . + [{at: 1312.3, kind: "result", id: "2", name: "bash", text: "[cancelled]\n1201"}] | sort_by(.at)' \
+    "$recorded/conversation.json" >"$recorded/cut.json" && mv -- "$recorded/cut.json" "$recorded/conversation.json"
+  cut=$(down_at=1000 up_at='' order_at='' kind_reading launcher-lock "$recorded" X-1 | jq -c "$resumed"'[.calls, [resumed]]') ||
+    cut='the readings of a cut call cannot be joined'
+  jq -c '(.[] | select(.kind == "result" and .id == "2") | .text) = "1201"' "$recorded/conversation.json" >"$recorded/cut.json" &&
+    mv -- "$recorded/cut.json" "$recorded/conversation.json"
+  uncut=$(down_at=1000 up_at='' order_at='' kind_reading launcher-lock "$recorded" X-1 | jq -c "$resumed"'[.calls, [resumed]]') ||
+    uncut='the readings of an answered call cannot be joined'
   rm -rf "$recorded"
   [ "$said" = '[true,1,1305,1312,false,1350,true,1310,127,36,[],[],"legion-x-1","O","N"]' ] ||
     printf 'the reading of a run on a kind copy is %s\n' "$said"
   [ "$again $early" = '[true,1,false,1350,1330,1340] [true,null]' ] || printf 'the reading of a thaw is %s %s\n' "$again" "$early"
+  [ "$cut" = '[[{"broken":true}],[]]' ] || printf 'the reading of a call cut by the end of the pod is %s\n' "$cut"
+  [ "$uncut" = '[[{"broken":false}],["the first request to the model does not name the command that had no result"]]' ] ||
+    printf 'the reading of a call answered before the end of the pod is %s\n' "$uncut"
 }
 
 kind_silence() {
