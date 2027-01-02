@@ -25,10 +25,6 @@ func beforeDeployedEnded(source RowSecurityList) RowSecurityList {
 	return classes
 }
 
-func contentBeforeDeployedEnded() RowSecurityList {
-	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeDeployedEnded(RowSecurityClasses))))
-}
-
 // RowSecurityDeployedEndedSQL replaces the stamp of events by one that does not judge issue.deployed.
 func RowSecurityDeployedEndedSQL() (string, error) {
 	return eventsStampSQL(deployedEndedHead, RowSecurityClasses)

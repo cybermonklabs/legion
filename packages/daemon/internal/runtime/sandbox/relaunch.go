@@ -734,6 +734,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 	}
 	l.ompRules, l.envoyProgram = session.NestedFiles, session.EnvoyProgram
+	if err := r.bindRecordedStart(starting, &l, s, pod, session); err != nil {
+		return fail("bind its start to the session the recorder bound its pod to", err)
+	}
 	command := launcherCommand(l, r)
 	if task := spec.TaskWorktree; task != nil && command.Agent != nil {
 		dir, err := workspace.TaskDir(l.workspace, task.Name)
@@ -1815,6 +1818,7 @@ func (r *Runtime) createSandbox(ctx context.Context, l launch) (*sandbox, error)
 	if err != nil {
 		return nil, fmt.Errorf("encode sandbox %s: %w", l.name, err)
 	}
+	// arch: sends id=daemon-kube-sandboxes in="Legion daemon" to="Kubernetes" via="Kubernetes API over HTTP or HTTPS" crosses="Sandbox and support-resource creation and deletion, pod and service watches, and worker logs" direction="two-way" when="runtime.kubernetes"
 	created, err := markAnswered(r.marks.Post().Namespace(r.namespace).Resource(sandboxGVR.Resource).Body(body).MaxRetries(0).Do(ctx))
 	if held != "" && (err == nil || fault.Kubernetes(fault.KubeSandboxCreate, err).RecognizedTransient()) {
 		r.unstrand(l.name)

@@ -238,14 +238,14 @@ func (head PullRequestHead) seedsBranch() bool {
 	return head.State == "merged" && head.BaseRef != "" && head.MergeCommitSHA != ""
 }
 
-func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int) (issue *string, stored bool, err error) {
+func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int) (issue *string, stored, open bool, err error) {
 	if err := store.ReadLockedRows(ctx, tx, func(row pgx.CollectableRow) error {
 		stored = true
-		return row.Scan(&issue)
-	}, `select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update`, repoFull, number); err != nil {
-		return nil, false, fmt.Errorf("read the issue of %s#%d: %w", repoFull, number, err)
+		return row.Scan(&issue, &open)
+	}, `select issue_key, coalesce(state = 'open', false) from pull_request_heads where repo = $1 and number = $2 for no key update`, repoFull, number); err != nil {
+		return nil, false, false, fmt.Errorf("read the issue of %s#%d: %w", repoFull, number, err)
 	}
-	return issue, stored, nil
+	return issue, stored, open, nil
 }
 
 func rollbackOnItsOwnContext(ctx context.Context, tx pgx.Tx) { _ = store.RollbackDetached(ctx, tx) }
@@ -413,6 +413,10 @@ func LockPullRequestHead(ctx context.Context, tx pgx.Tx, repo string, number int
 
 func lockHeadLinkReadOf(ctx context.Context, tx pgx.Tx, repo string, number int) error {
 	return store.LockAdvisory(ctx, tx, store.PullRequestHeadLockOf(repo, number))
+}
+
+func shareHeadLinkReadOf(ctx context.Context, tx pgx.Tx, repo string, number int) error {
+	return store.LockAdvisoryShared(ctx, tx, store.PullRequestHeadLockOf(repo, number))
 }
 
 func lockObservedPullHead(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
@@ -599,6 +603,7 @@ func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) 
 		(head.headRepositoryDeleted && head.PullRepositoryID > 0 && head.PullRequestID > 0 && head.EventAt != nil && head.HeadSHA != "") {
 		repositoryObservation = &head.VerifiedHeadRepository
 	}
+	// arch: sends id=dispatch-pg-delivery in="Dispatch server" to="Postgres" via="Postgres wire protocol" crosses="Pull requests, check results and merge reconciliation state" direction="two-way"
 	err = db.QueryRow(ctx, upsertHeadQuery,
 		head.Repo, head.Number, head.HeadSHA, head.HeadRef, head.BaseRef, head.State,
 		head.IssueKey, head.AttributionSource, head.Title, head.URL, head.EventAt, head.CheckedAt,

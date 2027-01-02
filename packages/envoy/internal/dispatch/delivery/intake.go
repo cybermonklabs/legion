@@ -36,7 +36,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -51,7 +50,6 @@ type Intake struct {
 	events      *events.Broker
 	windowRepos []string
 	windowCI    CIRecords
-	cancels     []cancel.Entry
 	pushes      ArchitectureImports
 	attributor  *Attributor
 	records     heldRecordWatch
@@ -61,12 +59,6 @@ type Intake struct {
 	heldDurable
 }
 
-func (in *Intake) readTime() time.Time {
-	if in.clock == nil {
-		return time.Now()
-	}
-	return in.clock.Now()
-}
 func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, leases DurableLeases, github *githubapp.Client, broker *events.Broker, attributor *Attributor) *Intake {
 	in := &Intake{pool: pool, github: github, events: broker, attributor: attributor}
 	in.heldDurable = newHeldDurable(tuning, natsClient, leases, deliveryConsumerConfig, func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
@@ -76,7 +68,7 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 				return "", nil, false
 			}
 		}
-		return intakeKey(msg, in.windowRepos, in.cancels)
+		return intakeKey(msg, in.windowRepos)
 	}, in.deliver)
 	in.fencedHold = true
 	in.records.watch = &recordWatch{nats: natsClient, pool: pool, tuning: tuning}
@@ -91,7 +83,7 @@ func newPullIntake(tuning *intakeTuning, client *bus.Client, deps IntakeDeps) *I
 	in := &Intake{pool: deps.Pool, events: deps.Broker, attributor: deps.Attributor,
 		projections: deps.Projections, outcomes: deps.Outcomes}
 	in.heldDurable = newHeldDurable(tuning, client, deps.Leases.events, pullConsumerConfig, func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
-		return intakeKey(msg, nil, nil)
+		return intakeKey(msg, nil)
 	}, in.deliver)
 	in.fencedHold = true
 	in.startAtFirstRetained = true
@@ -238,7 +230,7 @@ func (in *Intake) routeWithinHold(ctx, handling context.Context, envelope *contr
 		failed(work.part, work.apply(apply, ctx, payload)...)
 	} else {
 		switch kind {
-		case "review", "merge_group", "workflow":
+		case "review", "merge_group":
 		case githubauthorityevents.KindRepository, githubauthorityevents.KindInstallation,
 			githubauthorityevents.KindInstallationRepositories, githubauthorityevents.KindAuthorization:
 			failed(partAuthority, in.applyGitHubAuthority(ctx, envelope, payload["repo"]))
@@ -252,13 +244,6 @@ func (in *Intake) routeWithinHold(ctx, handling context.Context, envelope *contr
 		return failures
 	}
 	failed(partMergeWindow, in.applyWindow(ctx, envelope, payload, fields))
-	switch {
-	case fencedOut(ctx):
-	case kind == "merge_group" && len(in.cancels) != 0:
-		failed(partMergeGroup, in.recordMergeGroupCancel(ctx, envelope, payload)...)
-	case kind == "workflow" && len(in.cancels) != 0:
-		failed(partMergeGroup, in.recordMergeGroupCancelRun(ctx, payload)...)
-	}
 	return failures
 }
 

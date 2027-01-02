@@ -5,6 +5,7 @@ package delivery
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -143,6 +144,71 @@ func TestADeployRecordWaitsForABusyProjectBeforeItLocksOrChangesARow(t *testing.
 				deliveryProject, model.DeployWritten.Type()).Scan(&told); err != nil || told != 1 {
 				t.Fatalf("%s told the project %d times (%v), want once", what, told, err)
 			}
+		})
+	}
+}
+
+func TestADeliveryWriteWaitsForItsBusyOwnerWithNoConnection(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	once := func(what string, done bool, err error) error {
+		if err == nil && !done {
+			return errors.New(what + " wrote nothing")
+		}
+		return err
+	}
+	for _, row := range []struct {
+		name string
+		seed func(t *testing.T, ctx context.Context, pool *store.Pool) (busy store.Owner, write func(ctx context.Context) error)
+	}{
+		{"a deploy that the route receives", func(t *testing.T, ctx context.Context, pool *store.Pool) (store.Owner, func(context.Context) error) {
+			seedDeliveryProject(t, ctx, pool)
+			return store.ProjectOwner(deliveryProject), func(ctx context.Context) error {
+				_, created, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1))
+				return once("the record", created, err)
+			}
+		}},
+		{"the move of a parent's pull request", func(t *testing.T, ctx context.Context, pool *store.Pool) (store.Owner, func(context.Context) error) {
+			left, kept := seedHeadIssue(t, ctx, pool, 71), seedHeadIssue(t, ctx, pool, 72)
+			readAt := time.Now().Add(-48 * time.Hour)
+			storeForkKeyedRow(t, ctx, pool, 94, parentURL(94), "open", left, readAt)
+			if _, err := pool.Exec(ctx, `
+				insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
+					title, url, event_at, checked_at, attribution_rule)
+				values ($1, 94, $2, 'legion/work', 'main', 'open', $3, 'branch', 'the work', $4, $5, $5, $6)
+			`, parentRepo, fmt.Sprintf("%040x", 94), kept, parentURL(94), readAt, AttributionRuleVersion); err != nil {
+				t.Fatalf("store (%s, 94): %v", parentRepo, err)
+			}
+			reconcile := NewReconcile(pool, nil, events.NewBroker(), NewAttributor())
+			return store.IssueOwner(left), func(ctx context.Context) error {
+				moved, err := reconcile.moveParentRow(ctx, parentRowCandidate{repo: forkRepo, number: 94, urlRepo: parentRepo})
+				return once("the move", moved, err)
+			}
+		}},
+		{"a repository's default branch", func(t *testing.T, ctx context.Context, pool *store.Pool) (store.Owner, func(context.Context) error) {
+			issue, broker := seedHeadIssue(t, ctx, pool, 195), events.NewBroker()
+			if err := recordRepositoryBranch(ctx, pool, broker, repo, "trunk", time.Now().Add(-time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+			head := attributedHeadRow(195, &issue, sourceBranch)
+			head.State, head.MergeCommitSHA = "merged", finalizedMerge
+			if err := UpsertPullRequestHead(ctx, pool, broker, head); err != nil {
+				t.Fatal(err)
+			}
+			return store.IssueOwner(issue), func(ctx context.Context) error {
+				if err := recordRepositoryBranch(ctx, pool, broker, repo, "main", time.Now()); err != nil {
+					return err
+				}
+				found := finalizedPayloads(t, ctx, pool, issue)
+				return once("the correction", len(found) == 2 && found[1].Protected, nil)
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			busy, write := row.seed(t, t.Context(), database.Pool)
+			storetest.RequireWaitWithoutConnection(t, database, busy, row.name, write)
 		})
 	}
 }

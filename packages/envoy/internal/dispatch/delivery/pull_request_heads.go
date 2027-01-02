@@ -365,7 +365,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			head.AttributionComplete, head.CheckedAt = false, nil
 		}
 	}
-	left, stored, err := headIssueBefore(ctx, tx, head.Repo, head.Number)
+	left, stored, wasOpen, err := headIssueBefore(ctx, tx, head.Repo, head.Number)
 	if err != nil {
 		return headWritten{}, err
 	}
@@ -380,7 +380,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 				head.CheckedAt, credited, left, string(sourceNone), uncredited, head.EventAt != nil); err != nil {
 				return headWritten{}, err
 			}
-			if left, _, err = headIssueBefore(ctx, tx, head.Repo, head.Number); err != nil {
+			if left, _, _, err = headIssueBefore(ctx, tx, head.Repo, head.Number); err != nil {
 				return headWritten{}, err
 			}
 		}
@@ -462,6 +462,11 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		recordMove := records && !sameText(left, head.IssueKey)
 		if written.moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, true, recordMove, nil); err != nil {
 			return headWritten{}, err
+		}
+		if !wasOpen && head.State == "open" {
+			if _, err := tx.Exec(ctx, wakeReadinessRepairOfOpenedHead, head.Repo, head.Number); err != nil {
+				return headWritten{}, err
+			}
 		}
 	}
 	if head.windowAttributionPending && applied {

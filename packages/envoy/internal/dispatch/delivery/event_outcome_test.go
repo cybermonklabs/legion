@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
@@ -37,7 +36,6 @@ func TestAFailedPartIsHandedBackKeptOrGivenUp(t *testing.T) {
 		before, atEnd fate
 	}{
 		{"a payload that cannot be read", partEnvelope, errMalformedPayload, giveUp, giveUp},
-		{"a merge group event with no dedupe key", partMergeGroup, errMalformedPayload, giveUp, giveUp},
 		{"an authority event that names no delivery", partAuthority, errMalformedPayload, giveUp, giveUp},
 		{"a value that PostgreSQL cannot store", partPush, refusal(pgerrcode.CharacterNotInRepertoire), giveUp, giveUp},
 		{"a value of a head row that PostgreSQL cannot store", partPullRequest, refusal(pgerrcode.UntranslatableCharacter), giveUp, giveUp},
@@ -56,8 +54,6 @@ func TestAFailedPartIsHandedBackKeptOrGivenUp(t *testing.T) {
 		{"a push that no importer took", partPush, errors.New("refused"), handBack, keep},
 		{"a window write that did not commit", partMergeWindow, errWindowNotRecorded, handBack, keep},
 		{"a settlement whose older completion times were not read", partMergeWindow, fmt.Errorf("%w: %w", errWindowNotRecorded, errWindowLegacyUnread), handBack, handBack},
-		{"a merge group event that was not recorded", partMergeGroup, context.DeadlineExceeded, handBack, giveUp},
-		{"a merge group event that another writer's row refuses", partMergeGroup, refusal(pgerrcode.UniqueViolation), handBack, giveUp},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -94,12 +90,11 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, payload map[str
 }
 
 var (
-	writesOwedMark      = regexp.MustCompile(`check_states_owe_ci_pull_request`)
-	writesPushedBranch  = regexp.MustCompile(`insert into pushed_branches_test`)
-	writesMergeGroup    = regexp.MustCompile(`insert into merge_group_cancel_events`)
-	writesMergeGroupRun = regexp.MustCompile(`insert into merge_group_cancel_runs`)
-	writesOwedEnvelope  = regexp.MustCompile(`insert into delivery_owed_envelopes`)
-	writesWindowRepair  = regexp.MustCompile(`insert into merge_window_repairs`)
+	writesOwedMark     = regexp.MustCompile(`check_states_owe_ci_pull_request`)
+	writesPushedBranch = regexp.MustCompile(`insert into pushed_branches_test`)
+	writesMergeGroup   = regexp.MustCompile(`insert into merge_window_merge_groups`)
+	writesOwedEnvelope = regexp.MustCompile(`insert into delivery_owed_envelopes`)
+	writesWindowRepair = regexp.MustCompile(`insert into merge_window_repairs`)
 )
 
 func eventCaseNamed(t *testing.T, name string) eventCase {
@@ -137,28 +132,22 @@ func TestEachFailureOfAnEventIsReturned(t *testing.T) {
 	failing := &failingCalls{}
 	pool := storetest.Traced(t, database, failing, nil)
 	in := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), events.NewBroker(), NewAttributor())
-	in.windowRepos, in.cancels, in.pushes = []string{deliveryRepo}, cancelTestEntries, branchPushes{}
+	in.windowRepos, in.pushes = []string{deliveryRepo}, branchPushes{}
 
-	const (
-		opened, push, settlement  = "pull request opened", "push that deletes a branch", "settlement of an open pull request"
-		mergeGroup, mergeGroupRun = "merge group", "workflow run of a merge group"
-	)
+	opened, push := eventCaseNamed(t, "pull request opened"), eventCaseNamed(t, "push that deletes a branch")
+	settlement, mergeGroup := eventCaseNamed(t, "settlement of an open pull request"), eventCaseNamed(t, "merge group")
 	for i, row := range []struct {
-		name, event string
-		change      func(*testing.T, *contracts.Envelope)
-		fails       *regexp.Regexp
-		want        []string
+		name   string
+		event  eventCase
+		change func(*testing.T, *contracts.Envelope)
+		fails  *regexp.Regexp
+		want   []string
 	}{
 		{"a push whose lost closes were not marked", push, nil, writesLostClose, []string{"push: hand back"}},
 		{"a push that no importer took", push, nil, writesPushedBranch, []string{"push: hand back"}},
 		{"a push that failed in both", push, nil, eitherOf(writesLostClose, writesPushedBranch), []string{"push: hand back", "push: hand back"}},
 		{"a settlement that marked no issue", settlement, nil, writesOwedMark, []string{"checks: hand back"}},
-		{"a merge group event", mergeGroup, nil, writesMergeGroup, []string{"merge_group: hand back"}},
-		{"a merge group event with no dedupe key", mergeGroup, func(_ *testing.T, envelope *contracts.Envelope) { envelope.DedupeKey = "" }, nil, []string{"merge_group: give up"}},
-		{"a workflow run of a merge group", mergeGroupRun, nil, writesMergeGroupRun, []string{"merge_group: hand back"}},
-		{"a workflow run of a merge group that names no attempt", mergeGroupRun, func(t *testing.T, envelope *contracts.Envelope) {
-			changedPayload(t, envelope, func(payload map[string]any) { delete(payload, "run_attempt") })
-		}, nil, []string{"merge_group: give up"}},
+		{"a merge group event", mergeGroup, nil, writesMergeGroup, []string{"merge_window: hand back"}},
 		{"a pull request whose repository cannot be read", opened, func(t *testing.T, envelope *contracts.Envelope) {
 			changedPayload(t, envelope, func(payload map[string]any) { payload["repo"] = "widgets" })
 		}, nil, []string{"pull_request: give up"}},
@@ -166,7 +155,7 @@ func TestEachFailureOfAnEventIsReturned(t *testing.T) {
 			[]string{"pull_request: hand back", "merge_window: hand back"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			event, number := eventCaseNamed(t, row.event), firstEventNumber+i
+			event, number := row.event, firstEventNumber+i
 			event.seed(t, database, number)
 			envelope := event.envelope(t, eventGUID(number), number)
 			if row.change != nil {
@@ -220,37 +209,6 @@ func TestAnUnreadablePayloadIsGivenUpAtItsFirstDelivery(t *testing.T) {
 			}
 			if gaps := count(t, t.Context(), rig.pool, `select count(*) from merge_window_event_gaps where repo = 'acme/widgets'`); gaps != 1 {
 				t.Errorf("the merge window holds %d gaps of the repository, want one", gaps)
-			}
-		})
-	}
-}
-
-func TestAMergeGroupEventIsGivenUpAtTheLimit(t *testing.T) {
-	t.Parallel()
-	for name, write := range map[string]*regexp.Regexp{"merge group": writesMergeGroup, "workflow run of a merge group": writesMergeGroupRun} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			rig := startEventRig(t)
-			answers := durableAnswers(t, rig.client)
-			event, guid := eventCaseNamed(t, name), eventGUID(firstEventNumber)
-			rig.failing.failMatching(guid, write)
-			rig.deliver(t, event, firstEventNumber)
-			awaitAcknowledged(t, rig.client)
-			rig.requireGivenUp(t, partMergeGroup, guid, event.envelope(t, guid, firstEventNumber).Topic)
-			var acknowledged, handedBack int
-			for _, answer := range answersOnceAcknowledged(t, answers, 1) {
-				switch {
-				case answer == "+ACK":
-					acknowledged++
-				case strings.HasPrefix(answer, "-NAK"):
-					handedBack++
-				}
-			}
-			if acknowledged != 1 || handedBack != eventDeliveryLimit-1 {
-				t.Errorf("the event was acknowledged %d times and handed back %d times, want once after %d hand-backs", acknowledged, handedBack, eventDeliveryLimit-1)
-			}
-			if kept := rig.kept(t, firstEventNumber); len(kept) != 0 {
-				t.Errorf("the event is kept with %q, want nothing kept: the group is over", kept)
 			}
 		})
 	}

@@ -595,6 +595,12 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "a service account the access accounts do not list", caller: serviceAccount("system:serviceaccount:other:other"), refusal: apicode.AccessAccountRequired},
 			{why: "a service account the access accounts list", caller: serviceAccount(listedAccessAccount), admitted: true},
 		}},
+		{"POST /api/internal/access/logins", []callerCase{
+			{why: "a person at a browser", caller: person, refusal: apicode.AccessAccountRequired},
+			{why: "a session's own token", caller: session("s-1"), dpop: true, refusal: apicode.AccessAccountRequired},
+			{why: "a service account the access accounts do not list", caller: serviceAccount("system:serviceaccount:other:other"), refusal: apicode.AccessAccountRequired},
+			{why: "a service account the access accounts list", caller: serviceAccount(listedAccessAccount), admitted: true},
+		}},
 		{"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}", reportCases(true)},
 		{"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}", reportCases(true)},
 		{"PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}", reportCases(true)},

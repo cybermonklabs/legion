@@ -60,7 +60,7 @@ func startEventRig(t *testing.T) *eventRig {
 	traced := storetest.Traced(t, pool, rig.failing, nil)
 	intake := newIntake(tuning, rig.client, traced, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(),
 		NewAttributor())
-	intake.windowRepos, intake.cancels = []string{deliveryRepo}, cancelTestEntries
+	intake.windowRepos = []string{deliveryRepo}
 	intake.pushes, intake.windowCI = branchPushes{}, recordsOfOneSuccess()
 	intake.outcomes = rig.outcomes
 	startIntake(t, intake)

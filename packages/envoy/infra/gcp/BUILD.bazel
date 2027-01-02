@@ -1,6 +1,7 @@
 load("@bazel_skylib//rules:build_test.bzl", "build_test")  # keep
 load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/sh:command_result.bzl", "command_rule_test")  # keep
 
 _PROGRAMS_ENV = {"ENVOY_TEST_BINARIES": json.encode([
     {
@@ -211,7 +212,6 @@ go_test(
         "dispatch_meaning_graph_build_test.go",
         "dispatch_merge_bot_runner_test.go",
         "dispatch_merge_bot_sizes_test.go",
-        "dispatch_merge_group_cancel_test.go",
         "dispatch_merge_window_ci_gate_test.go",
         "dispatch_merge_window_test.go",
         "dispatch_migrate_step_test.go",
@@ -230,6 +230,7 @@ go_test(
         "dispatch_seed_uid_test.go",
         "dispatch_served_origins_test.go",
         "dispatch_service_identity_test.go",
+        "dispatch_session_delivery_test.go",
         "dispatch_shared_agent_token_test.go",
         "dispatch_signin_domain_dispatch_rule_test.go",
         "dispatch_signin_domain_vectors_test.go",
@@ -299,6 +300,7 @@ go_test(
         "//packages/envoy/infra/eventstore",
         "//packages/envoy/infra/hubfile",
         "//packages/envoy/infra/internal/accountgatetest",
+        "//packages/envoy/infra/internal/intakelogs",
         "//packages/envoy/infra/internal/kubeclient",
         "//packages/envoy/infra/internal/natschart",
         "//packages/envoy/infra/internal/pulumitest",
@@ -316,6 +318,7 @@ go_test(
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/roles/rolestest",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/intake/delivery",
         "//packages/envoy/internal/intake/receiver",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testnats",
@@ -609,7 +612,8 @@ go_tagged_test(
 )
 
 # keep
-build_test(
+command_rule_test(
+    build_test,
     name = "gcp_hubkind_build_test",
     size = "small",
     targets = [":gcp_hubkind_test"],

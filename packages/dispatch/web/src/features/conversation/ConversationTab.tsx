@@ -591,7 +591,7 @@ export const ConversationTab = memo(function ConversationTab({
               {phoneThread === undefined ? null : (
                 <ol
                   // biome-ignore lint/plugin/literal-style: room for the reply box that stays over the end of the list
-                  className="min-h-0 flex-1 overflow-y-auto px-4 pb-32"
+                  className={`min-h-0 flex-1 overflow-y-auto px-4 ${phoneReplyTargetsThread ? "pb-32" : "pb-[var(--foot-composer-room,8rem)]"}`}
                   ref={phoneThreadList}
                   tabIndex={-1}
                 >

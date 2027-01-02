@@ -80,7 +80,6 @@ func (state *startupState) startDelivery() {
 				Attributor:  attributor,
 				WindowRepos: state.mergeWindow,
 				WindowCI:    state.windowRecords,
-				Cancels:     boot.MergeGroupCancels,
 				Projections: projections,
 				Outcomes:    outcomes,
 			}, append(testHookIntakeOptions(boot, state.holds),

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Envoy's read service, `envoy-catchup`, and its fan-out take the store `envoy_session_records` with one
+  copy too, which is all that a hub with one NATS server can keep. Before, both refused it with
+  `the session records have unsafe settings`: the read service did not get ready there, and fan-out
+  copied no message. Two copies are still refused, and so is every other setting that was.
+time: 2027-01-02T07:30:00Z
+custom:
+    Issue: INFRA-10180

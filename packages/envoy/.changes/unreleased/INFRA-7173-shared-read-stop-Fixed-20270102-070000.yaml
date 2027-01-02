@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A Dispatch server that stops waits for the read of who may see an event, which its open pages share, before it closes its database. Before, that read could still run while the database closed. A page that asks once the stop has begun, while no such read runs, reads only what its own reader may see.
+time: 2027-01-02T07:00:00Z
+custom:
+  Issue: INFRA-7173

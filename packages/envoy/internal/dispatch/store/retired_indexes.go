@@ -122,6 +122,18 @@ var retiredIndexes = []retiredIndex{{
 	definition:            "CREATE INDEX %I ON public.user_threads USING btree (login, thread_id) INCLUDE (project_key)",
 	build:                 "(login, thread_id) include (project_key)",
 }, {
+	schema:     "public",
+	table:      "check_states",
+	name:       "check_states_unpublished",
+	definition: "CREATE INDEX %I ON public.check_states USING btree (issue_key) WHERE (event_seq = 0)",
+	build:      "(issue_key) where event_seq = 0",
+}, {
+	schema:     "public",
+	table:      "check_state_sets",
+	name:       "check_state_sets_unpublished",
+	definition: "CREATE INDEX %I ON public.check_state_sets USING btree (issue_key) WHERE (event_seq = 0)",
+	build:      "(issue_key) where event_seq = 0",
+}, {
 	schema:                "public",
 	table:                 "graph_tuples",
 	name:                  "graph_tuples_once",

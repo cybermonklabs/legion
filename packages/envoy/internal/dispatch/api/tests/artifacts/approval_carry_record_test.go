@@ -157,7 +157,7 @@ func TestACarriedApprovalIsRecordedAsACarry(t *testing.T) {
 	}
 	requireRecordedCarry(t, handler, issue.Key, plan.Artifact.ID, 1, "artifact.approved", "plan_review", "null")
 
-	atCut := approvalMembers(t, handler, testserver.WithAsOf(t, "/api/v1/artifacts/"+spec, cut))
+	atCut := approvalMembers(t, handler, testserver.WithAsOf(t, "/api/v2/artifacts/"+spec, cut))
 	if string(atCut["version"]) != "3" {
 		t.Fatalf("the approval at the cut after the carry names the review of version %s, want 3", atCut["version"])
 	}

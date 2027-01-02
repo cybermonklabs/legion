@@ -106,16 +106,13 @@ beforeEach(() => {
           ...(default_assignee === undefined ? {} : { default_assignee: assignee }),
         });
       }
-      const source = /^\/api\/(v[12])\/projects\/CORE\/([a-z-]+)(?:\/([^/]+)\/([^/]+))?$/.exec(
-        path
-      );
-      const [, version, kind, owner, repo] = source ?? [];
+      const source = /^\/api\/v2\/projects\/CORE\/([a-z-]+)(?:\/([^/]+)\/([^/]+))?$/.exec(path);
+      const [, kind, owner, repo] = source ?? [];
       const table = kind === undefined ? undefined : sources[kind];
-      if (table === undefined || version !== (kind === "spec-sources" ? "v1" : "v2"))
+      if (table === undefined)
         return Response.json({ code: "NOT_FOUND", error: path }, { status: 404 });
       if (request.method === "GET") {
-        const rows = Object.entries(table).map(([name, branch]) => ({ repo: name, branch }));
-        return version === "v1" ? Response.json(rows) : page(rows);
+        return page(Object.entries(table).map(([name, branch]) => ({ repo: name, branch })));
       }
       const name = `${owner}/${repo}`;
       if (request.method === "PUT") {
@@ -234,22 +231,25 @@ describe("config setting shapes through the CLI", () => {
     expect(missingList.stdout).not.toContain("wrong@example.com");
   });
 
-  test("reads every page of the projects and of a project's architecture sources", async () => {
+  test("reads every page of the projects and of a project's sources", async () => {
     otherProjects = 200;
     project.default_repository = "acme/last";
     assignee = "last@example.com";
     await expectValue("default-repository", "acme/last");
     await expectValue("default-assignee", "last@example.com");
     const names = Array.from({ length: 201 }, (_, at) => `acme/r${at}`);
-    sources["architecture-sources"] = Object.fromEntries(names.map((name) => [name, "main"]));
-    await expectValue(
-      "architecture-sources",
-      names.map((repo) => ({ repo, branch: "main" }))
-    );
+    for (const setting of ["architecture-sources", "spec-sources"]) {
+      sources[setting] = Object.fromEntries(names.map((name) => [name, "main"]));
+      await expectValue(
+        setting,
+        names.map((repo) => ({ repo, branch: "main" }))
+      );
+    }
     const list = await run("list", "--project", "CORE");
     const rows = JSON.parse(list.stdout) as ListRow[];
     expect(rows.find((row) => row.setting === "default-repository")?.value).toBe("acme/last");
     expect(rows.find((row) => row.setting === "architecture-sources")?.value).toHaveLength(201);
+    expect(rows.find((row) => row.setting === "spec-sources")?.value).toHaveLength(201);
   });
 
   test("sets new-issue defaults and restores the environment on unset", async () => {
@@ -321,7 +321,7 @@ describe("config setting shapes through the CLI", () => {
 
   test.each(["architecture-sources", "spec-sources"])("round-trips %s", async (setting) => {
     const source = `${setting}/acme/widgets`;
-    const base = `/api/${setting === "spec-sources" ? "v1" : "v2"}/projects/CORE/${setting}`;
+    const base = `/api/v2/projects/CORE/${setting}`;
     expect((await run("set", source, "main", "--project", "CORE")).code).toBe(0);
     await expectValue(setting, [{ repo: "acme/widgets", branch: "main" }]);
     expect((await run("unset", source, "--project", "CORE")).code).toBe(0);
@@ -374,7 +374,7 @@ describe("config setting shapes through the CLI", () => {
     [
       ["spec-sources/acme/app", "main"],
       "PUT",
-      "/api/v1/projects/CORE/spec-sources/acme/app",
+      "/api/v2/projects/CORE/spec-sources/acme/app",
       "",
       { branch: "main" },
     ],

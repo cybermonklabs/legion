@@ -69,12 +69,32 @@ func (e *DeployNotNewest) Error() string {
 	return fmt.Sprintf("the current deploy is %s at %s", e.Current.Commit, e.Current.DeployedAt.Format(time.RFC3339Nano))
 }
 
+func lockProgramSet(ctx context.Context, tx pgx.Tx, repo string, mode advisorystore.Mode) error {
+	lock := store.AdvisoryLock{Key: `hashtextextended('deploy-program-set:' || $1, 0)`, Arg: repo}
+	return store.LockRegistered(ctx, tx, lock, advisorystore.LockDeployProgramSet(repo, mode), mode)
+}
+
+func lockProgram(ctx context.Context, tx pgx.Tx, repo, program string, mode advisorystore.Mode) error {
+	lock := store.AdvisoryLock{Key: `hashtextextended('deploy:' || $1, 0)`, Arg: repo + ":" + program}
+	return store.LockRegistered(ctx, tx, lock, advisorystore.LockDeployProgram(repo, program, mode), mode)
+}
+
 func lockDeployProgram(ctx context.Context, tx pgx.Tx, repo, program string) error {
-	if _, err := advisorystore.LockDeployProgramSet(repo, advisorystore.Shared).Exec(ctx, tx); err != nil {
+	if err := lockProgramSet(ctx, tx, repo, advisorystore.Shared); err != nil {
 		return err
 	}
-	_, err := advisorystore.LockDeployProgram(repo, program, advisorystore.Exclusive).Exec(ctx, tx)
-	return err
+	return lockProgram(ctx, tx, repo, program, advisorystore.Exclusive)
+}
+
+func beginDeployWrite(ctx context.Context, pool *store.Pool, broker *events.Broker, deploy model.Deploy) (tx pgx.Tx, projects []string, err error) {
+	tx, err = pool.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		if err := lockDeployProgram(ctx, tx, deploy.Repo, deploy.Program); err != nil {
+			return err
+		}
+		projects, err = broker.LockRepositoryProjects(ctx, tx, deploy.Repo)
+		return err
+	})
+	return tx, projects, err
 }
 
 // LockCheckedDeploys excludes writers before the close compares current rows.
@@ -82,12 +102,10 @@ func lockDeployProgram(ctx context.Context, tx pgx.Tx, repo, program string) err
 // An empty program list means selection depends on the whole repository's set.
 func LockCheckedDeploys(ctx context.Context, tx pgx.Tx, repo string, programs []string) error {
 	if len(programs) == 0 {
-		lock := store.AdvisoryLock{Key: `hashtextextended('deploy-program-set:' || $1, 0)`, Arg: repo}
-		return store.LockRegistered(ctx, tx, lock, advisorystore.LockDeployProgramSet(repo, advisorystore.Exclusive), advisorystore.Exclusive)
+		return lockProgramSet(ctx, tx, repo, advisorystore.Exclusive)
 	}
 	for _, program := range programs {
-		lock := store.AdvisoryLock{Key: `hashtextextended('deploy:' || $1, 0)`, Arg: repo + ":" + program}
-		if err := store.LockRegistered(ctx, tx, lock, advisorystore.LockDeployProgram(repo, program, advisorystore.Shared), advisorystore.Shared); err != nil {
+		if err := lockProgram(ctx, tx, repo, program, advisorystore.Shared); err != nil {
 			return err
 		}
 	}
@@ -115,18 +133,11 @@ func appendDeployWritten(ctx context.Context, tx pgx.Tx, broker *events.Broker, 
 }
 
 func RecordDeploy(ctx context.Context, pool *store.Pool, broker *events.Broker, deploy model.Deploy) (model.Deploy, bool, error) {
-	tx, err := pool.Begin(ctx)
+	tx, projects, err := beginDeployWrite(ctx, pool, broker, deploy)
 	if err != nil {
 		return model.Deploy{}, false, err
 	}
 	defer tx.Rollback(ctx)
-	if err := lockDeployProgram(ctx, tx, deploy.Repo, deploy.Program); err != nil {
-		return model.Deploy{}, false, err
-	}
-	projects, err := broker.LockRepositoryProjects(ctx, tx, deploy.Repo)
-	if err != nil {
-		return model.Deploy{}, false, err
-	}
 	if pointed, err := pointedDeploy(ctx, tx, deploy.Repo, deploy.Program); err != nil {
 		return model.Deploy{}, false, err
 	} else if pointed == 0 {

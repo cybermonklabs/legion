@@ -712,3 +712,22 @@ func LockRepositoryHeadWrites(repos []string) Take {
 	t.keys = distinctKeys(t.keys)
 	return t
 }
+
+// The graph names each class by its row, so the order places each row of the registry once and
+// no other class.
+func TestTheOrderPlacesEachRowOnce(t *testing.T) {
+	t.Parallel()
+	placed := map[string]int{}
+	for _, class := range Order {
+		placed[class]++
+	}
+	for _, row := range Rows {
+		if placed[row.Name] != 1 {
+			t.Errorf("Order places %s %d times, want once", row.Name, placed[row.Name])
+		}
+		delete(placed, row.Name)
+	}
+	for class := range placed {
+		t.Errorf("Order places %s, which is no row of the registry", class)
+	}
+}

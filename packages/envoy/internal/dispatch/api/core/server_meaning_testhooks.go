@@ -33,14 +33,14 @@ func (role MeaningRole) String() string {
 }
 
 type MeaningItemSeen struct {
-	Conn     int                 `json:"-" dispatch:"private"`
-	Role     MeaningRole         `json:"-" dispatch:"private"`
-	Kind     MeaningItemKind     `json:"-" dispatch:"private"`
-	Graph    string              `json:"-" dispatch:"private"`
-	Projects []string            `json:"-" dispatch:"private"`
-	Cold     bool                `json:"-" dispatch:"private"`
-	Filtered MeaningFilteredPath `json:"-" dispatch:"private"`
-	Share    time.Duration       `json:"-" dispatch:"private"`
+	Conn     int                  `json:"-" dispatch:"private"`
+	Role     MeaningRole          `json:"-" dispatch:"private"`
+	Kind     MeaningItemKind      `json:"-" dispatch:"private"`
+	Graph    string               `json:"-" dispatch:"private"`
+	Projects []string             `json:"-" dispatch:"private"`
+	Cold     bool                 `json:"-" dispatch:"private"`
+	Filtered MeaningFilteredPath  `json:"-" dispatch:"private"`
+	Share    func() time.Duration `json:"-" dispatch:"private"`
 }
 
 type MeaningFilteredEvent struct {

@@ -136,33 +136,6 @@ func TestIntakeHandlesAMergedPullRequestEnvelopeWithAMemberItDoesNotRead(t *test
 }
 
 // If this test fails because it is brittle, delete it.
-func TestIntakeGivesUpAWorkflowRunWhoseRunIDIsNotAString(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	logs := captureIntakeLogs(t)
-	fake := newFakeGitHub(t)
-	natsClient := intakeTestClient(t)
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), NewAttributor())
-	intake.cancels = cancelTestEntries
-	startIntake(t, intake)
-	awaitBoundDurable(t, natsClient)
-
-	topic := contracts.GithubWorkflowSubject("acme", "widgets", "ci.yaml", "completed")
-	publishGitHubEnvelope(t, natsClient, topic,
-		`{"kind":"workflow","action":"completed","repo":"acme/widgets","path":".github/workflows/ci.yaml","run_id":["1"],`+
-			`"head_branch":"gh-readonly-queue/main/pr-7-h1","run_attempt":"1","updated_at":"2024-01-01T00:00:00Z"}`)
-	awaitAcknowledged(t, natsClient)
-
-	if lost := messagesOf(logs(), eventGivenUpLine); len(lost) != 1 || lost[0]["level"] != "ERROR" || lost[0]["part"] != string(partMergeGroup) || lost[0]["subject"] != topic ||
-		!strings.HasPrefix(fmt.Sprint(lost[0]["error"]), errMalformedPayload.Error()+": a workflow run of acme/widgets names no run, attempt or update time ") {
-		t.Errorf("the lines of what was given up are %v, want one ERROR of the merge group that names %s and the malformed run_id; logged %v", lost, topic, logs())
-	}
-	if runs := count(t, ctx, pool, `select count(*) from merge_group_cancel_runs`); runs != 0 || fake.tokenMints.Load() != 0 {
-		t.Errorf("a run with no run_id wrote or fetched: %d runs, %d token mints", runs, fake.tokenMints.Load())
-	}
-}
-
-// If this test fails because it is brittle, delete it.
 func TestIntakeLogsAMalformedEnvelopePayload(t *testing.T) {
 	t.Parallel()
 	topic := contracts.GithubResourceSubject("acme", "widgets", "pr", "7")
@@ -208,7 +181,7 @@ func TestIntakeDiscardsAnEnvelopeItDoesNotWantWithoutCallingGitHub(t *testing.T)
 
 	natsClient := intakeTestClient(t)
 	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), NewAttributor())
-	intake.windowRepos, intake.cancels = []string{"acme/widgets"}, cancelTestEntries
+	intake.windowRepos = []string{"acme/widgets"}
 	startIntake(t, intake)
 	awaitBoundDurable(t, natsClient)
 
@@ -237,7 +210,7 @@ func TestIntakeDiscardsAnEnvelopeItDoesNotWantWithoutCallingGitHub(t *testing.T)
 	})
 	t.Logf("discarded %d envelopes: ack_floor=%d last_seq=%d redelivered=%d",
 		2*len(workflows), info.AckFloor.Stream, lastSeq, info.NumRedelivered)
-	for _, table := range []string{"delivery_runs", "delivery_run_jobs", "pull_request_heads", "merge_group_cancel_runs", "merge_window_event_positions", "applied_deliveries"} {
+	for _, table := range []string{"delivery_runs", "delivery_run_jobs", "pull_request_heads", "merge_window_event_positions", "applied_deliveries"} {
 		if stored := count(t, ctx, pool, `select count(*) from `+table); stored != 0 {
 			t.Errorf("%s holds %d rows, want 0 (a discarded envelope stores nothing)", table, stored)
 		}

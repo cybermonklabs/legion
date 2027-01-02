@@ -2,6 +2,7 @@ package routing
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -37,7 +38,9 @@ import (
 // server keeps the same record of it as of one that its own writers write. DropAnswer lets go of the
 // request's Idempotency-Key, with no answer kept under it, where the request was refused before its
 // handler began (MarkRefused). LeaveOut takes members out of an answer at a past time, for the function
-// LeaveOut.
+// LeaveOut. DryRun says that the chain admitted the request as a dry run (Policy.DryRunKey): a handler
+// takes it from here alone, since a request that only its own input calls a dry run was admitted as the
+// write, and its answer is kept as the write's.
 type Request struct {
 	Query       any
 	Values      map[string][]string
@@ -56,6 +59,7 @@ type Request struct {
 	Refused     func(refusal *Problem)
 	DropAnswer  func()
 	LeaveOut    func(members ...string)
+	DryRun      bool
 
 	writer            http.ResponseWriter
 	address           *url.URL
@@ -147,10 +151,19 @@ func NewCallers(optional func() (any, bool, error), from func(supplied any) (any
 // A lookup gets the path's values and no request, since the chain also judges a write that nobody has
 // sent: whether a caller may write what it reads.
 //
-// AuthorizeRequestKey and AuthorizeStoredSuccess hold a keyed write to what its caller may do now,
-// before the server answers it from what it stored under the key. The first runs before the key is
-// looked up. The second gets the body of the stored success, before it is answered again, and answers what this
-// caller gets: that body, or a cut of it. An error of either refuses the request, and a nil hook checks nothing.
+// AuthorizeBeforeRun, AuthorizeRequestKey and AuthorizeStoredSuccess hold a keyed write to what its caller may do
+// now, before the server answers it from what it stored under the key. The first runs before the check of the
+// command bar's run that the write names, and not at all where it names none. The second runs before the key is
+// looked up. The third gets the body of the stored success, before it is answered again, and answers what this
+// caller gets: that body, or a cut of it. An error of any refuses the request, and a nil hook checks nothing.
+//
+// KeepsDecision says whether the module keeps, under the key of owner, a decision about the write that the server
+// did not store. A write whose run is over, or is another person's, is answered from that decision.
+//
+// BeforeClaim gives that decision, before the server stores the key for the write and wherever the server holds
+// no answer of its own. Where kept is false the write goes on. Where it is true the handler does not run, and the
+// caller gets the answer, or the refusal that err is, marked as a replay. An err with no kept decision refuses the
+// request. digest is the server's digest of the request, and "" where the server read no body.
 //
 // Recovery answers the repeat of a write that was committed and whose answer was lost. A binding without
 // one has such a repeat refused, since the server knows only that the write stands.
@@ -158,8 +171,11 @@ type Hooks struct {
 	Project                func(ctx context.Context, path PathValues) (project string, private bool, err error)
 	DocumentOwner          func(ctx context.Context, path PathValues) (project string, private bool, err error)
 	ID                     func(ctx context.Context, viewer any, path PathValues, hole, prefix string) (id string, err error)
+	AuthorizeBeforeRun     func(ctx context.Context, request *Request) error
 	AuthorizeRequestKey    func(ctx context.Context, request *Request) error
 	AuthorizeStoredSuccess func(ctx context.Context, request *Request, stored []byte) (answer []byte, err error)
+	BeforeClaim            func(ctx context.Context, request *Request, owner, key, digest string) (answer Recovered, kept bool, err error)
+	KeepsDecision          func(ctx context.Context, request *Request, owner, key string) (kept bool, err error)
 	Recovery               *Recovery
 }
 
@@ -375,7 +391,7 @@ func (binding Binding) serve(api huma.API, layer Layer, facts OperationFacts) {
 			next(ctx)
 		}}, registered.Huma.Middlewares...)
 	}
-	binding.register(layeredAPI{API: api, chain: func(operation *huma.Operation, answer func(huma.Context)) http.Handler {
+	binding.register(layeredAPI{API: api, textChecked: facts.Body.TextChecked, chain: func(operation *huma.Operation, answer func(huma.Context)) http.Handler {
 		return layer.Chain(facts)(binding.innermost(layer, facts.Reader, operation, answer))
 	}}, registered)
 }
@@ -449,7 +465,16 @@ func (readContext) SetReadDeadline(time.Time) error { return nil }
 // layeredAPI mounts an operation behind the chain that chain builds around Huma's own work on it.
 type layeredAPI struct {
 	huma.API
-	chain func(operation *huma.Operation, answer func(huma.Context)) http.Handler
+	textChecked bool
+	chain       func(operation *huma.Operation, answer func(huma.Context)) http.Handler
+}
+
+// Unmarshal is the wrapped API's, which is not told the operation whose body it reads.
+func (api layeredAPI) Unmarshal(contentType string, data []byte, into any) error {
+	if api.textChecked {
+		return ReadJSONWithNUL(data, into)
+	}
+	return api.API.Unmarshal(contentType, data, into)
 }
 
 // Config is the wrapped API's, which Huma asks an API for outside the huma.API interface.
@@ -500,14 +525,17 @@ type RawOrJSON[T any] struct {
 	Body               any
 }
 
-// JSONOf names the type of an answer's JSON where the output's Body is an any. An output embeds it.
+// JSONOf names the type of an answer's JSON where the output's Body does not. An output embeds it.
 type JSONOf[T any] struct{}
 
 func (JSONOf[T]) jsonType() reflect.Type { return reflect.TypeFor[T]() }
 
-// answerType is the type that output answers as JSON, or nil where it answers bytes, a stream or
+// answerType is the type that output answers as JSON, or nil where it answers only bytes or a stream, or
 // nothing.
 func answerType(output reflect.Type) (typ reflect.Type, err error) {
+	if named, ok := reflect.Zero(output).Interface().(interface{ jsonType() reflect.Type }); ok {
+		return named.jsonType(), nil
+	}
 	body, has := output.FieldByName("Body")
 	if !has || body.Type.Kind() == reflect.Func || body.Type == reflect.TypeFor[[]byte]() {
 		return nil, nil
@@ -515,11 +543,29 @@ func answerType(output reflect.Type) (typ reflect.Type, err error) {
 	if body.Type.Kind() != reflect.Interface {
 		return body.Type, nil
 	}
-	named, ok := reflect.Zero(output).Interface().(interface{ jsonType() reflect.Type })
-	if !ok {
-		return nil, fmt.Errorf("the Body of its output %s is an %s, and the output embeds no routing.JSONOf that names its JSON", output, body.Type)
+	return nil, fmt.Errorf("the Body of its output %s is an %s, and the output embeds no routing.JSONOf that names its JSON", output, body.Type)
+}
+
+// answerTypesAt are the types of the JSON that op states for status: O's own first where status is that of
+// op's success, and O's own alone where op states none.
+func (op Operation[I, O]) answerTypesAt(status int) ([]reflect.Type, error) {
+	own, err := answerType(reflect.TypeFor[O]())
+	if err != nil {
+		return nil, err
 	}
-	return named.jsonType(), nil
+	var types []reflect.Type
+	if status == cmp.Or(op.Huma.DefaultStatus, http.StatusOK) {
+		types = append(types, own)
+	}
+	for _, also := range op.Answers.Also {
+		if also.Status == status && also.Body != nil {
+			types = append(types, reflect.TypeOf(also.Body))
+		}
+	}
+	if types == nil {
+		types = append(types, own)
+	}
+	return types, nil
 }
 
 // Stream is an answer whose body function sets its headers and status, then writes and flushes
@@ -528,8 +574,9 @@ type Stream = huma.StreamResponse
 
 // Answer is one decoded answer of an operation: its status and headers, and its output, whose
 // body is the JSON answer decoded into the output type's Body, or a raw answer's bytes; for a
-// stream, its frames. WriteRecipients is the write_recipients member that the server adds to a
-// write's answer, as its JSON, which no output type states; it is nil where the answer holds none.
+// stream, its frames. A JSONOrEvents is one of the two: its Value, or the frames. WriteRecipients is
+// the write_recipients member that the server adds to a write's answer, as its JSON, which no output
+// type states; it is nil where the answer holds none.
 type Answer[O any] struct {
 	Status          int
 	Header          http.Header
@@ -541,8 +588,9 @@ type Answer[O any] struct {
 // Decode decodes one answer of op: a refusal (status 400 and above) as a *Problem error; a JSON
 // answer into O's Body, refusing a member that Body's type lacks, but for the recipients of a
 // write; a raw answer's bytes into a Body of []byte with its content type; a Body of either by its
-// content type; a stream into its frames, each ending at a blank line. An answer 204 or 304 has no
-// body, and the output's stays empty.
+// content type; a Body that is an any into the first of the forms that op states for the status that has
+// every member of the answer, and where none has, Call alone reads the first form; a stream into its
+// frames, each ending at a blank line. An answer 204 or 304 has no body, and the output's stays empty.
 func (op Operation[I, O]) Decode(status int, header http.Header, body []byte) (Answer[O], error) {
 	return op.decode(status, header, body, true)
 }
@@ -565,7 +613,7 @@ func (op Operation[I, O]) decode(status int, header http.Header, body []byte, st
 		field.SetString(header.Get("Content-Type"))
 	}
 	bodyField := value.FieldByName("Body")
-	decodeInto := func(into any) error {
+	decodeInto := func(into any, strict bool) error {
 		stated := body
 		if op.Huma.Method != http.MethodGet {
 			stated, answer.WriteRecipients = splitRecipients(body)
@@ -579,15 +627,32 @@ func (op Operation[I, O]) decode(status int, header http.Header, body []byte, st
 		}
 		return nil
 	}
+	decodeFirst := func(types []reflect.Type, strict bool) (reflect.Value, error) {
+		var refusals []error
+		for _, typ := range types {
+			decoded := reflect.New(typ)
+			err := decodeInto(decoded.Interface(), strict)
+			if err == nil {
+				return decoded.Elem(), nil
+			}
+			refusals = append(refusals, err)
+		}
+		return reflect.Value{}, errors.Join(refusals...)
+	}
+	media, _, _ := mime.ParseMediaType(header.Get("Content-Type"))
+	either, both := any(output).(jsonOrEvents)
 	switch {
 	case !bodyField.IsValid(), status == http.StatusNoContent, status == http.StatusNotModified:
+	case both && media != EventStreamType:
+		if err := decodeInto(either.json(), strict); err != nil {
+			return answer, err
+		}
 	case bodyField.Kind() == reflect.Func:
 		answer.Frames = splitFrames(body)
 	case bodyField.Type() == reflect.TypeFor[[]byte]():
 		bodyField.SetBytes(body)
 	case bodyField.Kind() == reflect.Interface:
-		media, _, _ := mime.ParseMediaType(header.Get("Content-Type"))
-		typ, err := answerType(value.Type())
+		types, err := op.answerTypesAt(status)
 		if err != nil {
 			return answer, err
 		}
@@ -595,13 +660,16 @@ func (op Operation[I, O]) decode(status int, header http.Header, body []byte, st
 			bodyField.Set(reflect.ValueOf(body))
 			break
 		}
-		decoded := reflect.New(typ)
-		if err := decodeInto(decoded.Interface()); err != nil {
+		decoded, err := decodeFirst(types, true)
+		if err != nil && !strict {
+			decoded, err = decodeFirst(types[:1], false)
+		}
+		if err != nil {
 			return answer, err
 		}
-		bodyField.Set(decoded.Elem())
+		bodyField.Set(decoded)
 	default:
-		if err := decodeInto(bodyField.Addr().Interface()); err != nil {
+		if err := decodeInto(bodyField.Addr().Interface(), strict); err != nil {
 			return answer, err
 		}
 	}

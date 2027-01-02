@@ -23,11 +23,10 @@ const (
 	partPush        eventPart = "push"
 	partChecks      eventPart = "checks"
 	partMergeWindow eventPart = "merge_window"
-	partMergeGroup  eventPart = "merge_group"
 	partAuthority   eventPart = "authority"
 )
 
-var eventParts = []eventPart{partEnvelope, partPullRequest, partPush, partChecks, partMergeWindow, partMergeGroup, partAuthority}
+var eventParts = []eventPart{partEnvelope, partPullRequest, partPush, partChecks, partMergeWindow, partAuthority}
 
 type partFailure struct {
 	part eventPart
@@ -58,8 +57,6 @@ func fateOf(f partFailure, spent bool) fate {
 		return keep
 	case !spent:
 		return handBack
-	case f.part == partMergeGroup:
-		return giveUp
 	}
 	return keep
 }

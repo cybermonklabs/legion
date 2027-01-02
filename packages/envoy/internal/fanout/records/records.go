@@ -440,7 +440,7 @@ func (r *Reader) Recorded(ctx context.Context, session string, log look.Ancestry
 }
 
 // Leads implements oldlog.Stores with the names that the session replaced, and with those that these replaced. One whose
-// own record cannot be read hides none of the others.
+// own record cannot be read hides none of the others, and leads to those that the log names.
 func (r *Reader) Leads(ctx context.Context, session string) ([]string, error) {
 	leading, err := r.cfg.Handovers.leading(ctx, r)
 	if err != nil {
@@ -463,7 +463,6 @@ func (r *Reader) leads(ctx context.Context, session string, leading map[string][
 		}
 		if err != nil {
 			unread = errors.Join(unread, fmt.Errorf("%w: the names that %s replaced: %w", oldlog.ErrListUnreadable, names[i], err))
-			continue
 		}
 		behind := slices.Clone(leading[names[i]])
 		for _, name := range held.Sessions {
