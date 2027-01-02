@@ -178,6 +178,42 @@ func TestCodexHookOutputReceiptIsMissingWithoutAReservation(t *testing.T) {
 	}
 }
 
+func TestReturnedCodexHookTakeLeavesALaterTakeAlone(t *testing.T) {
+	parent := phaseParent(t)
+	run := &Run{}
+	inbox := filepath.Join(parent.Home, "inbox")
+	journal := func() string {
+		return journalRows(t, filepath.Join(phaseDirectory(t, parent), "phase-inputs.sqlite"))
+	}
+	if reserved, err := run.prepareCodexHookNews(parent, inbox, "entry.json", "m-1", "turn-1", "r-1"); err != nil || !reserved {
+		t.Fatalf("first prepare: %v, %v", reserved, err)
+	}
+	if reserved, err := run.prepareCodexHookNews(parent, inbox, "entry.json", "m-1", "turn-2", "r-2"); err != nil || reserved {
+		t.Fatalf("a second reservation of a reserved entry: %v, %v", reserved, err)
+	}
+	for range 2 {
+		if err := run.returnCodexHookTake(parent, inbox, "entry.json", "r-1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	returned := journal()
+	if !strings.Contains(returned, "  1, NULL, NULL, 1\n") || !strings.Contains(returned, "'turn-1', NULL, 0, 0\n") {
+		t.Errorf("the returned take:\n%s", returned)
+	}
+	if reserved, err := run.prepareCodexHookNews(parent, inbox, "entry.json", "m-1", "turn-3", "r-3"); err != nil || !reserved {
+		t.Fatalf("a later prepare: %v, %v", reserved, err)
+	}
+	if err := run.returnCodexHookTake(parent, inbox, "entry.json", "r-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := run.releaseCodexHookTake(parent, inbox, "entry.json", "r-1"); err != nil {
+		t.Fatal(err)
+	}
+	if later := journal(); !strings.Contains(later, "'turn-3', 'r-3', 0, 0\n") {
+		t.Errorf("an old reservation's return or release moved the later take:\n%s", later)
+	}
+}
+
 func TestPublishedCodexWaitReads(t *testing.T) {
 	parent := phaseParent(t)
 	run := &Run{}
