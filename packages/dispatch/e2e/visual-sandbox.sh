@@ -40,4 +40,7 @@ for log in "$work"/dispatch-e2e-run-*/worker-*/log/*.log; do
   mkdir -p "$TEST_UNDECLARED_OUTPUTS_DIR/logs/$worker"
   cp "$log" "$TEST_UNDECLARED_OUTPUTS_DIR/logs/$worker/"
 done
+find "$results" -name '*-actual.png' -o -name '*-diff.png' | sort | while IFS= read -r shot; do
+  echo "ZZPNG $(basename "$(dirname "$shot")")/$(basename "$shot") $(base64 -w0 "$shot")"
+done
 exit "$status"
