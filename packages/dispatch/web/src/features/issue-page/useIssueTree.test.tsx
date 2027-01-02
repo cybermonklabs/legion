@@ -1352,36 +1352,72 @@ test("another issue's spec a comment cites alone is read with its issue and publ
   }
 });
 
+const DECLINED = {
+  anchor: null,
+  answer: null,
+  artifact_id: null,
+  asked_of: null,
+  asked_of_at: null,
+  asked_of_by: null,
+  author: { id: "session-1", kind: "session" },
+  block_id: null,
+  created_at: "2026-11-10T09:00:00Z",
+  edited_at: null,
+  id: "a-declined",
+  issue_key: KEY,
+  kind: "question",
+  last_reply: null,
+  multiple: false,
+  options: null,
+  question: "On a phone, where does the box sit?",
+  resolution: {
+    actor: { id: "alice", kind: "user" },
+    at: "2026-11-13T09:00:00Z",
+    kind: "declined",
+    reason: "",
+  },
+  state: "resolved",
+  urgency: "normal",
+} satisfies IssueAskRow;
+
+test("a question of the issue is pointed to by its words past the first line, which is all a names read gives", async () => {
+  const reference = `dispatch://${KEY}/ask/${DECLINED.id}`;
+  const stubs = stubTreeReads(
+    async (refs) => ({
+      targets: namedTargets(refs).targets.map((target) =>
+        target.ref === reference ? { ...target, kind: "ask", name: "Which store?" } : target
+      ),
+    }),
+    { asks: [{ ...DECLINED, question: "Which store?\n\nThe **cold** rows need one." }] }
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>
+      <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
+    </QueryClientProvider>
+  );
+  try {
+    const view = renderHook(
+      () => {
+        useIssueTree(issue);
+        return useKnownReferences().pointers.get(reference);
+      },
+      { wrapper }
+    );
+    await waitFor(() => expect(view.result.current).toBe("Which store? The cold rows need one."));
+    view.unmount();
+  } finally {
+    for (const stub of stubs) stub.mockRestore();
+  }
+});
+
 test("what a declined ask's note cites is asked for in the one names read", async () => {
   const cited = "dispatch://CORE-9";
   const asked: string[][] = [];
   const declined = {
-    anchor: null,
-    answer: null,
-    artifact_id: null,
-    asked_of: null,
-    asked_of_at: null,
-    asked_of_by: null,
-    author: { id: "session-1", kind: "session" },
-    block_id: null,
-    created_at: "2026-11-10T09:00:00Z",
-    edited_at: null,
-    id: "a-declined",
-    issue_key: KEY,
-    kind: "question",
-    last_reply: null,
-    multiple: false,
-    options: null,
-    question: "On a phone, where does the box sit?",
-    resolution: {
-      actor: { id: "alice", kind: "user" },
-      at: "2026-11-13T09:00:00Z",
-      kind: "declined",
-      reason: `Ask about ${cited} first.`,
-    },
-    state: "resolved",
-    urgency: "normal",
-  } satisfies IssueAskRow;
+    ...DECLINED,
+    resolution: { ...DECLINED.resolution, reason: `Ask about ${cited} first.` },
+  };
   const stubs = stubTreeReads(
     async (refs) => {
       asked.push([...refs]);

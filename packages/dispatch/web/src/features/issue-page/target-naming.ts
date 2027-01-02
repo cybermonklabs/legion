@@ -52,6 +52,12 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
       child.title,
     ]),
   ]);
+  const questions = new Map(
+    [...(reads.issue.open_asks ?? []), ...(reads.asks ?? [])].map((ask): [string, string] => [
+      buildDispatchReference({ id: ask.id, key, kind: "ask" }),
+      ask.question,
+    ])
+  );
   const titledIssue = (issueKey: string): { readonly title: string } | undefined => {
     const reference = buildDispatchReference({ key: issueKey, kind: "issue" });
     const whole = titles.get(reference);
@@ -100,9 +106,9 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
     if (target === undefined) return undefined;
     if (target.kind === "ask" || target.kind === "comment" || target.kind === "message") {
       if (deleted !== null) return { words: deletedLineText(deleted, ACTOR) };
-      return target.kind === "ask" || !citesPost(route)
-        ? { taskComments: EMPTY_CUT, tree: storedReading(target.name, target) }
-        : { words: "" };
+      if (target.kind !== "ask" && citesPost(route)) return { words: "" };
+      const text = questions.get(reference) ?? target.name;
+      return { taskComments: EMPTY_CUT, tree: storedReading(text, target) };
     }
     if (target.kind === "issue") {
       return { taskComments: WHOLE_TEXT, tree: titleReading(titles.get(reference) ?? target.name) };
