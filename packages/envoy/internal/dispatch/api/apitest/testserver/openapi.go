@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 var OpenAPIVersions = []core.ApiVersionForTest{core.ApiV1ForTest, core.ApiV2ForTest}
@@ -101,11 +103,24 @@ func OpenAPIVersionDocument(version core.ApiVersionForTest) string {
 	return fmt.Sprintf("v%d", version)
 }
 
-// BuiltOpenAPI is each document the build writes, rendered in memory from the module list.
-var BuiltOpenAPI = sync.OnceValues(app.RenderOpenAPI)
+// builtOpenAPI reads each document that the build writes (//packages/contracts:api_documents) from
+// the runfiles, once, so the refusal guard's end of a run does not render them. go test has no
+// runfiles: there it renders them in memory.
+var builtOpenAPI = func() map[string]func() ([]byte, error) {
+	read := map[string]func() ([]byte, error){}
+	for _, name := range api.OpenAPIDocuments {
+		read[name] = sync.OnceValues(func() ([]byte, error) { return readBuiltOpenAPI(name) })
+	}
+	return read
+}()
 
-func builtOpenAPINamed(name string) ([]byte, error) {
-	files, err := BuiltOpenAPI()
+var renderedBuiltOpenAPI = sync.OnceValues(app.RenderOpenAPI)
+
+func readBuiltOpenAPI(name string) ([]byte, error) {
+	if os.Getenv("TEST_SRCDIR") != "" {
+		return os.ReadFile(testcheckout.Runfile("packages/contracts/generated/dispatch-api-" + name + "/openapi.json"))
+	}
+	files, err := renderedBuiltOpenAPI()
 	if err != nil {
 		return nil, err
 	}
@@ -115,6 +130,14 @@ func builtOpenAPINamed(name string) ([]byte, error) {
 		}
 	}
 	return nil, fmt.Errorf("the build renders no %s document", name)
+}
+
+func builtOpenAPINamed(name string) ([]byte, error) {
+	read, written := builtOpenAPI[name]
+	if !written {
+		return nil, fmt.Errorf("the build writes no %s document", name)
+	}
+	return read()
 }
 
 func BuiltOpenAPIOf(t testing.TB, version core.ApiVersionForTest) []byte {

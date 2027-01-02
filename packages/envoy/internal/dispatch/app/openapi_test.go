@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/app/humadoc"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchops"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 type statedDocument struct {
@@ -201,6 +203,37 @@ func TestTheDocumentIsPackageAPIsWhereNoModuleHasAnOperation(t *testing.T) {
 	for index, file := range files {
 		if file.Version != rows[index].Version || file.Name != rows[index].Name || !bytes.Equal(file.Bytes, rows[index].Bytes) {
 			t.Errorf("%s is not the bytes package api renders", file.Name)
+		}
+	}
+}
+
+// TestEachBuiltDocumentIsTheRender holds each document that the build writes
+// (//packages/contracts:api_documents), which the API tests read, to the bytes that the module list
+// renders in this build. go test has no runfiles, so there it holds only the list of documents.
+func TestEachBuiltDocumentIsTheRender(t *testing.T) {
+	t.Parallel()
+	files, err := app.RenderOpenAPI()
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, len(files))
+	for index, file := range files {
+		names[index] = file.Name
+	}
+	if !slices.Equal(names, api.OpenAPIDocuments) {
+		t.Fatalf("the testhooks build renders the documents %v, want %v", names, api.OpenAPIDocuments)
+	}
+	if os.Getenv("TEST_SRCDIR") == "" {
+		return
+	}
+	for _, file := range files {
+		path := testcheckout.Runfile("packages/contracts/generated/dispatch-api-" + file.Name + "/openapi.json")
+		built, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(built, file.Bytes) {
+			t.Errorf("%s is not the %s document this build renders: %d vs %d bytes", path, file.Name, len(built), len(file.Bytes))
 		}
 	}
 }

@@ -31,6 +31,7 @@ _ALONE = [
 
 # What a test of these packages may read beside its own package's files.
 API_DATA = [
+    "//packages/contracts:api_documents",
     "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",
     "//packages/envoy/cmd/cipher-refgen:testdata/refusals.json",
     "//packages/envoy/cmd/listener:testdata/stalled-session-read-answer.json",
