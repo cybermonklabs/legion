@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -116,7 +117,7 @@ func getenvOf(env map[string]string) func(string) string {
 	return func(name string) string { return env[name] }
 }
 
-func TestTheMachineClientFollowsNoRedirectOfTheBroker(t *testing.T) {
+func TestTheMachineClientFollowsNoRedirectOfTheBrokerAndSendsItsUserAgent(t *testing.T) {
 	t.Parallel()
 	var followed atomic.Int32
 	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -124,13 +125,17 @@ func TestTheMachineClientFollowsNoRedirectOfTheBroker(t *testing.T) {
 		w.WriteHeader(http.StatusTeapot)
 	}))
 	t.Cleanup(elsewhere.Close)
+	var agents atomic.Pointer[[]string]
+	agents.Store(&[]string{})
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen := append(append([]string{}, *agents.Load()...), r.UserAgent())
+		agents.Store(&seen)
 		http.Redirect(w, r, elsewhere.URL+r.URL.Path, http.StatusTemporaryRedirect)
 	}))
 	t.Cleanup(broker.Close)
 	path := filepath.Join(t.TempDir(), "token")
 	writeProjected(t, path, "machine.kubernetes.token")
-	client, err := NewMachineClient(getenvOf(map[string]string{IdentityVar: IdentityKubernetes, MachineTokenFileVar: path, BrokerURLVar: broker.URL}), "ses_agent")
+	client, err := NewMachineClient(getenvOf(map[string]string{IdentityVar: IdentityKubernetes, MachineTokenFileVar: path, BrokerURLVar: broker.URL}), "ses_agent", "envoy-agent/test")
 	if err != nil {
 		t.Fatalf("NewMachineClient: %v", err)
 	}
@@ -141,6 +146,39 @@ func TestTheMachineClientFollowsNoRedirectOfTheBroker(t *testing.T) {
 	}
 	if n := followed.Load(); n != 0 {
 		t.Fatalf("the machine client followed the broker's redirect: %d requests reached the redirect's target", n)
+	}
+	seen := *agents.Load()
+	if len(seen) == 0 {
+		t.Fatal("the broker saw no request")
+	}
+	for _, agent := range seen {
+		if agent != "envoy-agent/test" {
+			t.Errorf("the broker saw the user agent %q, want envoy-agent/test", agent)
+		}
+	}
+}
+
+func TestEachFailedStepOfTheMachineClientKeepsItsErrorText(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "token")
+	writeProjected(t, path, "machine.kubernetes.token")
+	for _, row := range []struct {
+		name string
+		env  map[string]string
+		step MachineStep
+		want string
+	}{
+		{"an identity it cannot prove", map[string]string{IdentityVar: "paper"}, MachineStepIdentity, IdentityVar + " names no identity this machine can prove"},
+		{"no identity", map[string]string{}, MachineStepNoIdentity, IdentityVar + " names no identity, so the agent has no login at Envoy"},
+		{"projects that are no list", map[string]string{IdentityVar: IdentityKubernetes, MachineTokenFileVar: path, ProjectsVar: "PRIV PRIV"}, MachineStepProjects, ProjectsVar + " is not a list of project keys"},
+		{"a key directory with no key", map[string]string{IdentityVar: IdentityKubernetes, MachineTokenFileVar: path, KeyDirVar: t.TempDir()}, MachineStepKey, "read this role's agent-secrets key"},
+		{"no broker URL", map[string]string{IdentityVar: IdentityKubernetes, MachineTokenFileVar: path}, MachineStepClient, "brokerclient: no broker URL"},
+	} {
+		_, err := NewMachineClient(getenvOf(row.env), "ses_agent", "envoy-agent/test")
+		var failed *MachineClientError
+		if !errors.As(err, &failed) || failed.Step != row.step || !strings.HasPrefix(err.Error(), row.want) || err.Error() != failed.Err.Error() {
+			t.Errorf("%s: NewMachineClient = %#v, want step %d with the text of its own error, starting %q", row.name, err, row.step, row.want)
+		}
 	}
 }
 

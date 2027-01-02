@@ -172,27 +172,59 @@ func MachineIdentity(getenv func(string) string) (Source, error) {
 	}
 }
 
-// NewMachineClient trades the identity that the environment names for a login of one session.
-func NewMachineClient(getenv func(string) string, session string) (*Client, error) {
+// MachineStep names the step at which NewMachineClient failed.
+type MachineStep int
+
+// The steps of NewMachineClient, in their order.
+const (
+	MachineStepIdentity MachineStep = iota + 1
+	MachineStepNoIdentity
+	MachineStepProjects
+	MachineStepKey
+	MachineStepClient
+)
+
+// MachineClientError is a failure of NewMachineClient: the step that failed and its error, whose
+// text it keeps.
+type MachineClientError struct {
+	Step MachineStep
+	Err  error
+}
+
+func (e *MachineClientError) Error() string { return e.Err.Error() }
+
+func (e *MachineClientError) Unwrap() error { return e.Err }
+
+// NewMachineClient builds the client that trades the identity that the environment names, with the
+// environment's projects and key, for a login of session at the broker that the environment names.
+// It asks for no launcher credential, sends userAgent and follows no redirect of the broker. Each
+// error is a *MachineClientError.
+func NewMachineClient(getenv func(string) string, session, userAgent string) (*Client, error) {
 	subject, err := MachineIdentity(getenv)
 	if err != nil {
-		return nil, err
+		return nil, &MachineClientError{MachineStepIdentity, err}
 	}
 	if subject == nil {
-		return nil, fmt.Errorf("%s names no identity, so the agent has no login at Envoy", IdentityVar)
+		return nil, &MachineClientError{MachineStepNoIdentity, fmt.Errorf("%s names no identity, so the agent has no login at Envoy", IdentityVar)}
 	}
 	projects, err := TradeProjects(getenv)
 	if err != nil {
-		return nil, err
+		return nil, &MachineClientError{MachineStepProjects, err}
 	}
 	key, err := MachineKey(getenv)
 	if err != nil {
-		return nil, err
+		return nil, &MachineClientError{MachineStepKey, err}
 	}
-	return New(Config{
+	brokerHTTP := HTTPClient()
+	brokerHTTP.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	client, err := New(Config{
 		BrokerURL: cipheraddr.New(getenv(BrokerURLVar)), Key: key, Subject: subject, Session: session,
-		Projects: projects, NoLauncherCredential: true, HTTP: HTTPClient(),
+		Projects: projects, NoLauncherCredential: true, UserAgent: userAgent, HTTP: brokerHTTP,
 	})
+	if err != nil {
+		return nil, &MachineClientError{MachineStepClient, err}
+	}
+	return client, nil
 }
 
 func MachineKey(getenv func(string) string) (*ecdsa.PrivateKey, error) {
