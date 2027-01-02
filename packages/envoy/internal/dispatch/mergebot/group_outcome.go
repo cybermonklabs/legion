@@ -280,7 +280,7 @@ func (b *Bot) applyGroupOutcome(ctx context.Context, s Staging, r GroupResult, o
 	var err error
 	switch o.Verdict {
 	case "":
-		return b.intendPush(ctx, s, push.N, push.Run, StagingPush{Reason: reason, Named: push.Named, NamedOf: push.NamedOf})
+		return b.intendPush(ctx, s, push.N, push.Run, repeatOf(push, reason))
 	case StagingUnknown:
 		ended, err = b.Stagings.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, o.Unknown, o.UnknownNamesOnlyMembers, b.endMode(s), b.departureIssueChanges(s))
 	case StagingStalled:

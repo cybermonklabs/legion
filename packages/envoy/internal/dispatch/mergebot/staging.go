@@ -731,7 +731,11 @@ func (b *Bot) runAgainAfterLoss(ctx context.Context, s Staging, push StagingPush
 	if noResultRuns(s, push.N) >= CancelLimit {
 		return b.endStaging(ctx, s, push.N, push.Run, StagingCancelledThrice, stagingLefts(s, memberNumbers(s.Members), LeftCancelledThrice, push.Run, strings.Join(works, ", "), named), nil)
 	}
-	return b.intendStagingPush(ctx, s, push.N, push.Run, reason)
+	return b.intendPush(ctx, s, push.N, push.Run, repeatOf(push, reason))
+}
+
+func repeatOf(push StagingPush, reason string) StagingPush {
+	return StagingPush{Reason: reason, Named: push.Named, NamedOf: push.NamedOf}
 }
 func splitStaging(members []Member) [][]int {
 	units := StagingUnits(members)
