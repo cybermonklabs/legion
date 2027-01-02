@@ -64,7 +64,7 @@ func judgePush(git string, gitArgs []string, sub int, env []string, stderr io.Wr
 		}
 		for _, lock := range locks {
 			if !lock.CallerHolds && strings.EqualFold(lock.Repository, destination.repository) && slices.Contains(destination.refs, lock.Ref) {
-				refused = append(refused, lock)
+				continue
 			}
 		}
 	}
