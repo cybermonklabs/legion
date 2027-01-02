@@ -224,13 +224,17 @@ func (s *Server) mayChangeAccess(w http.ResponseWriter, r *http.Request, by mode
 func (s *Server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by model.Actor,
 	write func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error)) (model.ProjectAccess, bool) {
 	ctx, key := r.Context(), r.PathValue("key")
-	tx, err := s.Begin(ctx)
+	var owner *string
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		owner = nil
+		owner, err = access.LockForAccessWrite(ctx, tx, key, "")
+		return err
+	})
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.writeAccessError(w, r, err)
 		return model.ProjectAccess{}, false
 	}
 	defer tx.Rollback(ctx)
-	owner, err := access.LockForAccessWrite(ctx, tx, key, "")
 	if !s.mayChangeAccess(w, r, by, owner, err) {
 		return model.ProjectAccess{}, false
 	}
