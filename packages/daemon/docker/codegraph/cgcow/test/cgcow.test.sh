@@ -78,8 +78,10 @@ if [ -n "${TEST_SHARD_STATUS_FILE:-}" ]; then
     touch "$TEST_SHARD_STATUS_FILE"
 fi
 index=0
+ran=false
 for phase in smoke fuzz wal delete; do
     if [ "$((index % shards))" -eq "$shard" ]; then
+        ran=true
         printf 'cgcow test phase: %s\n' "$phase"
         case "$phase" in
             smoke) test_smoke ;;
@@ -91,3 +93,7 @@ for phase in smoke fuzz wal delete; do
     fi
     index=$((index + 1))
 done
+if [ "$ran" = false ]; then
+    printf '%s\n' "cgcow test shard $shard of $shards selected no phase" >&2
+    exit 1
+fi
