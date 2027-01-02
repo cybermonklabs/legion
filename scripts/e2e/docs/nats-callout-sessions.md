@@ -67,12 +67,11 @@ Each trades the stack's pod identity for a token naming its own session, which t
 
 Before sending, `receives` and `receives-after-switch` wait for both hub admission and live registration with the listener.
 A receive that fails says where it stopped: `not admitted` when the hub lists no connection admitted as that session; `not acked` when the host shows the message but its consumer acked nothing new.
-Five negative controls, `NATS_CALLOUT_SESSIONS_CONTROL`:
-`seedless` starts every session with no credential named, so the auth service admits no connection and every receive FAILs `not admitted`, and each Codex probe row FAILs, its plugin's settings presenting no credential; the Oh My Pi probe row, which trades with the broker variables alone, passes;
+Four negative controls, `NATS_CALLOUT_SESSIONS_CONTROL`:
+`seedless` names `none` where each session is otherwise told `broker` (`NATS_AUTH=none` in the environment, `"natsAuth": "none"` in `envoy.json`), so no session presents its broker token and the auth service admits no connection: every receive FAILs `not admitted`, and each Codex probe row FAILs, its plugin's settings presenting no credential; the Oh My Pi probe row, which trades with the broker variables alone, passes;
 `untrusted-hub` (default mode) leaves the hub's certificate out of the environment of each session that dials `wss://`, so its plugin admits no connection: its receives FAIL `not admitted`, its `sent-while-away` and `dials-wss` FAIL, with `--packed` its `token-renewed` too, and every other row passes;
 `withhold-ack` (default mode) has the Claude Code stand-in take each delivery and never answer it, so the listener acks nothing: the first Claude Code receive FAILs `not acked` (the host shows it, its consumer acked nothing), the later ones FAIL `not acked` or held behind it, and the others, every probe row among them, pass;
-`withhold-ack-codex` (default mode) has each Codex stand-in take each message the plugin's `codex queue` hands it and never answer, so that command does not return while the session runs and the listener acks nothing: the first receive of each Codex session FAILs `not acked`, the later ones FAIL `not acked` or held behind it, and the Oh My Pi and Claude Code ones and every probe row pass;
-`manifest-drops-nats-auth` installs the Codex plugin with `NATS_AUTH` taken out of its manifest's `env_vars`, so Codex hands `codex-env`'s server no `NATS_AUTH` and it dials with no credential: `codex-env`'s receives FAIL `not admitted`, naming the manifest, its `sent-while-away` FAILs, its probe row FAILs, presenting none, and the others pass.
+`withhold-ack-codex` (default mode) has each Codex stand-in take each message the plugin's `codex queue` hands it and never answer, so that command does not return while the session runs and the listener acks nothing: the first receive of each Codex session FAILs `not acked`, the later ones FAIL `not acked` or held behind it, and the Oh My Pi and Claude Code ones and every probe row pass.
 Each exits 1.
 
 In plugins mode, Claude startup normally waits for a successful `envoy_whoami` response before the driver emits `ready:true`.
@@ -84,7 +83,7 @@ A failed MCP handshake still refuses startup.
 | input | default | meaning |
 | :--- | :--- | :--- |
 | `--database-url`, else `LEGION_TEST_PG_DSN`, else `DATABASE_URL` | none: refused | the loopback Postgres server `dev-stack.sh` creates and drops its fixture databases on; the final forwarded `--database-url` option wins when nonempty, otherwise selection falls back to the environment. The effective value is checked with `require_loopback_env --reject-sslpassword` after clearing `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`, before host setup or starting `dev-stack.sh`. Prefer an environment variable when the URL holds a password. |
-| `NATS_CALLOUT_SESSIONS_CONTROL` | unset | `seedless`, `untrusted-hub`, `withhold-ack`, `withhold-ack-codex` or `manifest-drops-nats-auth`, the negative controls |
+| `NATS_CALLOUT_SESSIONS_CONTROL` | unset | `seedless`, `untrusted-hub`, `withhold-ack` or `withhold-ack-codex`, the negative controls |
 | `NATS_CALLOUT_SESSIONS_EVIDENCE_DIR` | a fresh directory under `TMPDIR` | kept and printed: `dev-stack.log`, `stack-logs/` (every server's log, each restarted one's earlier log beside it), `client-logs/` (each client's stdout and stderr, the channel server's stderr, the build, pack and install logs, and the Codex stand-ins' transcripts and hook logs), `answers/` (each send's answer, each acking consumer's state and the probe's output) and, with `--real-hosts`, `sessions/` (each host's transcript and logs); under `bazel test` the logs are in the test's outputs instead, as below |
 
 Under `bazel test`, the script writes each log in the test's undeclared outputs while the run goes, so a run that its deadline kills keeps the lines written until then.

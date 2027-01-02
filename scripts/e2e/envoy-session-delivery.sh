@@ -1015,8 +1015,6 @@ fi
 if [[ -n "$codex" ]]; then
   # shellcheck disable=SC2034 # read by codex_pack
   root=$plugins_tree hosts=plugins drivers="$repo_root/packages/pi-envoy/scripts/role-takeover"
-  # shellcheck disable=SC2034 # read by codex_pack
-  manifest_drops=()
   # shellcheck source-path=SCRIPTDIR source=lib/codex-host.sh
   . "$repo_root/scripts/e2e/lib/codex-host.sh"
   codex_pack

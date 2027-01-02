@@ -178,6 +178,7 @@ scratch_pane_env() {
   pane_env+=("XDG_CACHE_HOME: $(jq -n --arg value "$state/home/.cache" '$value')")
   pane_env+=("XDG_DATA_HOME: $(jq -n --arg value "$state/home/.local/share" '$value')")
   pane_env+=("XDG_STATE_HOME: $(jq -n --arg value "$state/home/.local/state" '$value')")
+  pane_env+=('NATS_AUTH: "none"')
   for pair in "$@"; do
     pane_env+=("${pair%%=*}: $(jq -n --arg value "${pair#*=}" '$value')")
   done

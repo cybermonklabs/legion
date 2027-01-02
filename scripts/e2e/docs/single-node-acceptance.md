@@ -67,6 +67,7 @@ Nothing is shared with another run but the test repository, the secrets broker, 
 
 The daemon starts without the operator's own Oh My Pi session, Envoy, NATS, Dispatch, Legion and GitHub routing variables (`session_environment_names`, and `NATS_*`), which every pane would otherwise inherit from it; the driver keeps them, since its `gh` is the proof human.
 An operator's `NATS_AUTH=broker` in a pane has the agent's plugin trade a machine identity the rig's broker does not prove, and the agent exits at its first turn; the rig's NATS takes no credential.
+So every pane gets `NATS_AUTH=none` ([`scratch_pane_env`](lib/rig-services.md#librig-servicessh)): a pane under `dispatch_token_broker` has a broker route, and without that setting its plugin would present a broker token to the rig's NATS.
 The daemon and Dispatch starts strip the inherited role App secrets, read profiles and review App key variables with [`app_credential_unsets`](lib/github-apps.md#libgithub-appssh).
 Green creates a disposable App key for only scratch Dispatch and passes it through its startup environment, never in an argument or the evidence directory.
 

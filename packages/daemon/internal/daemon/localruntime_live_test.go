@@ -452,6 +452,7 @@ func (r *localRuntime) paneEnvironment(token claim.Token, variables []string, is
 		"OMP_PROFILE=" + r.profile,
 		"TMPDIR=" + tmpDir,
 		"LANG=C.UTF-8",
+		"NATS_AUTH=none",
 	}
 	_ = os.MkdirAll(tmpDir, 0o700)
 	env = append(env, r.environment...)
