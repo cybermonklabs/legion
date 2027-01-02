@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs
 import path from "node:path";
 import { runDaemonPane } from "./daemon-pane";
 import { type ReplayCase, scoreReplayCommand } from "./role-replay-score";
-import { ROLE_REPLAY_ARMS, runFields } from "./run-names";
+import { ROLE_REPLAY_ARMS, runFields } from "./run-names/run-names";
 import { contentText, modelFailure, session } from "./transcript";
 
 const GROUPS = ["shared", "architect", "controller", "workers"];
