@@ -23,13 +23,13 @@ type stallStore struct {
 
 // ClaimStagingStep is mergebotstore's claim on the rig's clock: the first bot to ask at least
 // interval after the last claim runs the repository's staging step.
-func (s *stallStore) ClaimStagingStep(_ context.Context, _ string, interval time.Duration) (bool, error) {
+func (s *stallStore) ClaimStagingStep(_ context.Context, _ string, interval time.Duration) (time.Time, bool, error) {
 	now := s.now()
 	if !s.claimedAt.IsZero() && now.Sub(s.claimedAt) < interval {
-		return false, nil
+		return time.Time{}, false, nil
 	}
 	s.claimedAt = now
-	return true, nil
+	return now, true, nil
 }
 
 func (s *stallStore) RecordBuildRead(_ context.Context, _ string, _ uuid.UUID, n int) error {
@@ -139,11 +139,7 @@ func (r *buildRig) stallTicks(d, offset time.Duration, bots []*Bot) []int {
 	for minute := time.Minute; minute <= d; minute += time.Minute {
 		for i, b := range bots {
 			r.now = start.Add(minute + time.Duration(i)*offset)
-			claimed, err := b.claimStagingStep(r.t.Context(), r.s.Repo)
-			if err != nil {
-				r.t.Fatal(err)
-			}
-			if !claimed {
+			if _, claimed := b.claimStagingStep(r.t.Context(), r.s.Repo); !claimed {
 				continue
 			}
 			passes[i]++
@@ -345,7 +341,14 @@ func TestMergeBotBuildStallEndsTheLongerClaimWithItsStaging(t *testing.T) {
 	requireOneBuildStall(t, store, r.stallPass(b), "30 minutes after the send")
 	store.claimedAt = r.now
 	r.now = r.now.Add(StagingInterval)
-	if claimed, err := b.claimStagingStep(t.Context(), r.s.Repo); err != nil || !claimed {
-		t.Fatalf("the staging interval after the stall, the bot's claim gave %t, %v; want the step", claimed, err)
+	if _, claimed := b.claimStagingStep(t.Context(), r.s.Repo); !claimed {
+		t.Fatal("the staging interval after the stall, the bot did not claim the step; want the step")
 	}
+}
+
+// FailBuildPassForTest marks the bot's last build pass of repo as failed, as a pass whose read of
+// the build failed does, so the bot's next claim of repo's staging step waits two step intervals
+// longer.
+func FailBuildPassForTest(b *Bot, repo string) {
+	b.buildPassFailed.Store(repo, true)
 }

@@ -676,7 +676,7 @@ Wildcard interests stay accepted, one for the records of every project such as `
 The relay judges each outgoing frame against `envoy_private_projects` and the session's replicated registration entry, including the envelope on its own agent subject.
 For mail alone, a session registered with a broker token has a known scope only while its project check counts, and `packages/envoy/ARCHITECTURE.md`, "Invariants", says how long that is.
 Without such a check its private messages wait unacknowledged, while messages known to be public continue.
-A session registered without a broker token has a known empty scope, so its private messages are dropped; one whose scope nothing recorded has an unknown one, and they wait.
+A session registered without a broker token has a known empty scope, so its private messages are dropped; one whose scope nothing recorded, such as a session registered without a token while the listener could not read its known-session record, has an unknown one, and they wait.
 Cipher supplies the oldest original Dispatch asking time among all of the token's issued projects, refused ones included; cached answers, heartbeats and role renewals do not advance it.
 The entry keeps the projects the token names and, in `refused_projects`, those among them that Dispatch refused at that check: their messages are dropped while the check counts, and later ones wait for the next check.
 More than 1,024 waiting messages fill that window and hold all later mail until registration supplies a fresh check or the entry expires.
@@ -685,6 +685,7 @@ A private project's message on a role that the session may keep is dropped once,
 Whether a list, a send or a role check shows a session goes by the projects that session's token named, refused ones included, and its caller is judged by the projects Dispatch still allows the caller's token; neither reads a check time.
 An unbound caller cannot refresh a hidden role claimant; a successful claim's answer omits private topics the caller cannot name and topics it cannot judge.
 Registration continuity is checked before a refused private-topic registration changes stored topics, roles, consumer filters or recorded scope.
+A registration without a broker token over a known-session record that names a private project is answered 403 and changes nothing, whether or not it names a topic (`unboundRecordAuthority`).
 While the known-session store is unavailable, a registration that would remove stored private scope is answered 503 with `Retry-After: 1`, and so is one with a broker token that the session's own entry does not name; other registrations keep the store warning.
 That refusal writes nothing to the session's entry, so it ends when the store opens or, where the store never does, the session bucket's TTL (default two hours) after the entry's `updated_at`, which a repair of the session's consumer does not move either; the session is then admitted with the warning, as a new one is.
 While the store is unavailable, a registration whose token states a move of the session needs the session's entry to name its key, not only its person: without that it is answered 503 `known_record_unreadable` and changes nothing (`errMoveUnjudged`, `cmd/listener/mail_authorization.go`).
@@ -1589,6 +1590,7 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_session_moves_last_complete_scan_timestamp_seconds` | listener | gauge | none | when the listener last read the records of sessions' moves completely, 0 before the first time | minimum of those above 0 |
 | `envoy_session_moves_listener_start_timestamp_seconds` | listener | gauge | none | when the listener began to read those records | none: it stands in for the last complete read where that is 0 |
 | `envoy_session_moves_bucket_missing` | listener | gauge | none | 1 while the hub answers that it has no bucket for those records | maximum |
+| `envoy_session_moves_late_old_path_sessions` | listener | gauge | none | the sessions of which a program asked this listener for the old path within the last 5 minutes, and more than 30 minutes after the session's move to the new path had ended, by the time at which the hub stored the closed record | maximum: a session that asks two listeners counts at both |
 | `envoy_origin_copies_too_large_total` | listener | counter | `path`: `lane`, `takeover`, `handover`, `relay`, `drain` | each message the listener ends because its copy does not fit the payload or header-block limit, on `lane` and `relay` only where it would fit without a required origin or kept-copy identity header, with an ERROR line, or a WARN line where the path itself sends the sender a dead letter, as every path but `drain` can ("A copy too large for required headers", above); one message can count more than once, at one listener too, since each takeover of the role and each listener that tries the copy counts it | sum |
 | `envoy_origin_headers_dropped_total` | listener | counter | `path`: `lane`, `route`, `keep`, `drain`, `late`, `relay`, `takeover`, `handover`; `source`, the source the message claims, `other` for one that no envelope has | each message the listener sends a copy of without its `Envoy-Origin-Subject` header because only that header took the copy past the max payload, counted before the send, with a WARN line ("A copy too large for required headers", above) | sum |
 | `envoy_source_messages_refused_total` | listener | counter | `reason`: `forged_source`, `topic_mismatch`, `other`; `source`: the envelope's sources, `other` for an unknown source; `path`: `relay`, `durable`, `lane`, `drain`, `takeover`, `handover` | each source or stored-topic refusal before a reader delivers, forwards, keeps or hands over a copy, with an INFO line; source wins over topic; each reader counts its own judgment, so one publication may count more than once; route refusals count none | sum |
@@ -2826,6 +2828,7 @@ A cause marked fault-only is one no listener process makes without a fault: a te
 - `registration_not_proven` (`subscribeHandler`): a caller that presents neither the current key nor the current proof of the session's registration, nor a token of the person it names (`errRegistrationContinuity`), answered 403.
   The current key is the one that the session's known-session record holds, and the person is the one whose principal recorded it (`session.Admission.RegistrationKey`); a registration of the principal that the record names, and that recorded the key itself, is not asked for a proof.
   At a listener that is not an edge, a registration of any caller but Dispatch that carries no broker token is refused so too where the session's stored entry was written with one (`unboundRegistrationAuthority`), whatever the known-session record says, while the known-session store answers.
+  It is refused so too where the session's known-session record names a private project (`unboundRecordAuthority`), or with 503 `private_projects_unknown` where that record names a project and the listener holds no list of private projects.
   Where no known-session record names the session's key, a registration of any caller that carries no broker token is refused so too where the session's stored entry, still within its lifetime, names another key, or was written with a broker token of another person and names no key (`entryRule`), also while the known-session store is away.
 
 - `registration_move_refused` (`subscribeHandler`): a registration whose broker token names a registration to replace (`prior_registration`) may not replace it, answered 403.
@@ -3002,7 +3005,7 @@ A program starts its `Log` once (`eventline.Start`), before its first NATS conne
 Each Dispatch subcommand that connects to NATS, `ci-purge`, `ci-backfill`, `ci-lane` and `redeliver-webhooks`, sets `writesLines` in its row of the subcommand table (`cmd/dispatch/subcommands.go`), and `subcommandMain` starts the `Log` before it runs such a subcommand and stops it before the process exits with the subcommand's code; no other subcommand starts a `Log` or writes a line.
 The listener's `main` starts its `Log` before it reads its one command besides serving, `envoy-listener raise-holder-epochs`, which connects to NATS, writes no census record and exits through `exitListener`; the `Log` awaits a count of roles held that the raise never registers, so the raise writes no mark.
 A second start in one process panics, since a process has one lifetime.
-Before the start, and in a program that never starts one (`envoy-infra`, `envoy-mcp`, `natstail`), every write does nothing.
+Before the start, and in a program that never starts one (`envoy-infra`, `natstail`), every write does nothing.
 
 The listener, Dispatch, the daemon, the intake receiver and the role service each write their lines, and the listener its census records, through one queue, so a slow standard error never holds a delivery or an acknowledgement.
 A write waits for no output, so a line written under a lock or in an ordered or timed step holds none of them up: the `Log` gives each line its number and its time in one step when the program makes it, before the queue, and each census record takes its number from the process's record sequence (`censusRecords.issued`) and its time when the listener makes it, also before the queue; the `Log` puts each, with a copy of the first 4 KiB of each of its strings, masked before the cut, in a queue of at most 4096 entries and 4 MiB of their messages, keys and string values, and one goroutine writes the queue to standard error in the order the entries came.
@@ -3254,7 +3257,7 @@ These answers write no line:
 
 - the answer to a call of one of this module's own interfaces whose implementation writes the line itself: the caller writes none, since that would be a second line for one answer.
 
-The other programs that call JetStream write no such line: `envoy-infra` as the topology Job, `envoy-mcp` and `natstail`.
+The other programs that call JetStream write no such line: `envoy-infra` as the topology Job, and `natstail`.
 Each server's `/jsz` totals (`api.total`, `api.errors`) hold every answer the server sent, the answers that nats.go handles inside itself among them, so the lines explain a part of `api.errors` and the rest is a remainder that no line explains.
 
 ### Where the lines are kept
@@ -5742,8 +5745,10 @@ the offer's read of the entry, or, where the offer made none, from one read with
 the stream to store each copy. A report whose due copies are all stored, or were stored already under
 its key, logs INFO `listener agent wake reported`, counts `wake_reported`, and the message is
 acknowledged. A report of which the stream did not store each due copy sends the message back for the
-same wait, and at the handler's last try the listener logs WARN `listener agent wake
-not stored` and acknowledges the message. A read of the record that does not answer is neither a
+same wait, as does a wake that waits for its session's registry entry. The listener then logs WARN
+`listener sends a message back until its wake is stored` once for that message, with the error and
+without a topic that may be a private project's. At the handler's last try it logs WARN
+`listener agent wake not stored` and acknowledges the message. A read of the record that does not answer is neither a
 record nor the lack of one: the message is sent back for the wait, the listener logs WARN
 `listener agent record unread` once for that message, and at the last try it decides the
 message as for no record, with the same judgement before any offer to the daemon. A read of the session's consumer that does
@@ -5896,6 +5901,14 @@ While the listener holds no list of private projects that it may act on, it stor
 A kept report is tried again until the listener can tell, or stops.
 The wake of a stored message is tried again at each later delivery of that message, and after the last one it stays on the project's own subject alone.
 The sweep's role wake has one try, and the next sweep raises it again.
+
+A wake of a session whose registry entry the listener could not read waits too, while a project is private or the listener holds no list, because the session can be a private project's (`wakeStore.waitsForEntry`).
+The listener stores nothing of it, and reads the entry again at each later try.
+A kept report waits 30 s for the entry (`wakeEntryWait`) and goes at its next try after that, or when the listener stops.
+The wake of a stored message waits until the last try of that message.
+After that the wake goes on the shared subject alone with the session's id, so the session's own daemon still gets it.
+An entry that does not decode or names no project token tells no project at a later read either, and a registry that is not open can stay so for good, so such a wake goes there at once.
+
 A listener that connects as a static NATS user reads no project as private, so it stores every wake as one of a public project.
 
 The event id and the dedupe key of a report are the hash of its key (`id.Keyed`), since a key can name another project's issue, role or repository.
@@ -5914,13 +5927,15 @@ The line `legion wake report published`, or `legion wake report was already stor
 A role wake's project is the token after `legion-` in the role's name, up to its next hyphen, in either form of the name (`contracts.CanonicalRole`), as the daemon reads it (`roleWakeProject`): an issue's role token and the controller's `legion-<project token>-controller` alike.
 An agent or followed-topic wake's project is the `legion_project` of the session's entry in the Legion agent registry (`legionagents.Agent.LegionProject`).
 An agent wake reuses the entry the send route's hand-off or the durable's offer read (`legionHandoffTarget.read`).
-Where neither read the entry, the wake makes one read within `legionRegistryReadBound` (2 s), through `agentWakeProject`.
+Where neither read the entry, or that read failed, the wake makes one read within `legionRegistryReadBound` (2 s), through `agentWakeProject`.
 The send route makes that read off its answer, so the read delays no answer.
 Each listener reads a followed-topic wake's session entry at most once in each five-minute interval (`followedWakeMemo.project`), within the same 2 s bound.
+It does not keep a failed read on which a wake waits, so the next message reads the entry again.
 
 A wake of no project the listener knows goes on `notifications.legion.wake` alone, except one whose role names a private project, and the listener counts it on `envoy_listener_wakes_without_project_total{kind,cause}`.
 The cause is `not_a_legion_role` for a role wake whose role names no Legion project, `no_entry` for an agent or followed-topic wake of a session the registry holds no entry for, and `unread` for one whose entry the listener could not read: a read that failed or ran past its bound, a registry that is not open, or an entry that does not decode or names no project token.
 Each listener counts each wake it decides, whether or not its publish then succeeds, so one message that the send route and two durables judge counts three times.
+A wake that waits for its session's entry is counted once the listener stores it without one.
 The listener declares at its start, at 0, the five series that can occur (`wakesWithoutProjectSeries`): `role_message` with `not_a_legion_role`, and `agent_message` and `followed_topic` each with `no_entry` and with `unread`.
 `listener_ready` names no project: it goes on `notifications.legion.wake` alone, at the listener's start and every 5 minutes, and is counted under no cause.
 While the last one waits to be stored, the listener makes no new one.
@@ -5939,7 +5954,7 @@ No session follows it, since a registration stores no topic outside `notificatio
 Each Legion daemon reads the shared subject, its project's public subject, `notifications.legion.<project token>.wake`, and its project's private one, `private.<KEY>.notifications.legion.wake`, each through a durable of its own.
 It applies a wake once by its event id, whichever of them it reads the wake on.
 A daemon that reads `notifications.legion.wake` alone gets every wake of a public project that a listener reports too.
-Of a private project it gets only the wake of a session whose registry entry is missing or cannot be read.
+Of a private project it gets only the wake of a session whose registry entry is missing, tells no project, or was still unread at the wake's last try.
 The listener knows no project for that wake, so it goes on the shared subject, and it names the session's id and no topic of a private project.
 The publish route refuses every wake subject to its callers (`bus.IsLegionWakeSubject`, "Listener API" above).
 
@@ -5962,5 +5977,5 @@ A listener that holds no such record, or an older copy of it, makes another key,
 One more can also follow where the record's `last_seen` moves after the session is already gone: a message that lands before the stop has written it, a role claim whose write comes after the stop, or a session that ended without a stop, whose last heartbeat the reaper writes up to a minute later.
 Each listener remembers the keys that JetStream confirms for that interval, so a burst on one subject needs no repeat publish.
 The listener logs `legion wake report published` for a new report and `legion wake report was already stored` for a duplicate.
-If any report is not stored on every wake subject it needs, the listener requests redelivery of the original message.
+If any report is not stored on every wake subject it needs, the listener requests redelivery of the original message, and logs WARN `listener sends a message back until its wake is stored` once for that message.
 On the handler's last try, or when there is no delivery count, it logs WARN `listener followed-topic wake not stored` for each failed report and settles the original message as usual.

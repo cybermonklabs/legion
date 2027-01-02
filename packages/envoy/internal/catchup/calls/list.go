@@ -212,7 +212,10 @@ func (c *listCall) take(ctx context.Context, at lists.State, came stay, decision
 	}
 	list := forms.Body(before(at), next, by)
 	countLeftOut(&list, kept)
-	written, err := c.settings.Keeper.Write(ctx, c.store, noted, lists.Next{List: list, Kind: kindList, Why: lists.Change, Base: at.Base})
+	written := noted
+	if decision.Write || c.request.Replaces != nil {
+		written, err = c.settings.Keeper.Write(ctx, c.store, noted, lists.Next{List: list, Kind: kindList, Why: lists.Change, Base: at.Base})
+	}
 	if err != nil {
 		return native.SessionListResult{}, err
 	}

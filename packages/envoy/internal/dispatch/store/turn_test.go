@@ -62,7 +62,6 @@ func newTracedTurnProcess(t *testing.T, database *Store, name string, limits Tur
 	})
 }
 
-// newTurnProcessWith is newTurnProcess whose pool's configuration edit changes first.
 func newTurnProcessWith(t *testing.T, database *Store, name string, limits TurnLimits, edit func(*pgxpool.Config)) *turnProcess {
 	t.Helper()
 	config := database.Pool.Config()

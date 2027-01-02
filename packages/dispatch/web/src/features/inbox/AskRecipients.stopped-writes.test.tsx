@@ -18,7 +18,7 @@ import {
   type WriteBounds,
 } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { endingOfRequest, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/useWrites";
 import { followers, renderRecipients, subscriber } from "./ask-recipients-fixture";
@@ -55,7 +55,10 @@ test("AskRecipients says an unfollow the reader stopped may have been made, not 
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("the unfollow", "made", {
         method: "DELETE",
-        stopped: new SendStoppedError(),
+        stopped: endingOfRequest(
+          new SendStoppedError(),
+          askFollowerRequest("ask-1", "0123456789abcdef")
+        ),
       })
     );
   } finally {
@@ -83,7 +86,7 @@ test("AskRecipients and Pending changes say that an unfollow whose repeat was re
     await tick(5_000);
     expect(sends).toBe(2);
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      'Dispatch has not confirmed the unfollow: it may have been made. Dispatch\'s last answer: "not yours to unfollow". A Retry sends the same change again, which is the same however often it is made.'
+      'Dispatch has not confirmed the unfollow: it may have been made. Dispatch\'s last answer: "not yours to unfollow". A Retry can make this change a second time, so check first that nobody has made a newer change.'
     );
     const pending = render(
       <QueryClientProvider client={page.queryClient}>
@@ -91,7 +94,7 @@ test("AskRecipients and Pending changes say that an unfollow whose repeat was re
       </QueryClientProvider>
     );
     expect(within(pending.container).getByRole("listitem").querySelector("span")).toHaveTextContent(
-      /^Not confirmed: .* taken off this ask — it may have been saved\. Dispatch's last answer: "not yours to unfollow"\. A Retry sends the same change again/u
+      /^Not confirmed: .* taken off this ask — it may have been saved\. Dispatch's last answer: "not yours to unfollow"\. A Retry can make this change a second time/u
     );
     pending.unmount();
 
