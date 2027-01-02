@@ -24,8 +24,8 @@ pub struct Ability {
     pub name: String,
     /// What a version without it could do wrong, for a reader: `an earlier version could miss …`.
     pub lacks: String,
-    /// Which records it concerns: those with a question that one of these fits. What the unit of a record saw in part then counts as
-    /// the questions of the record do ([`Unit::sees`](crate::message::Unit::sees)).
+    /// Which records it concerns: those with a question that one of these fits. What the unit of a record saw in part then
+    /// counts as the questions of the record do ([`Unit::sees`](crate::message::Unit::sees)).
     pub concerns: Vec<Sign>,
     /// Where this is there, it concerns only the records of runs that this one observed. The engine says it for what its recorder hears,
     /// which is so for the units of every plug-in.

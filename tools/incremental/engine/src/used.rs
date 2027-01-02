@@ -112,9 +112,9 @@ pub(super) struct Sight {
 }
 
 impl Sight {
-    /// All the notes on which a unit rests as it is asked today: these, which a record of it has or which are known before it runs,
-    /// and those of what it sees in part now whose answers can change while units run. No record has the latter among its questions.
-    /// Each with whether it is one of these: then it has the answer of now, which is the same for every asker.
+    /// All the notes on which a unit rests as it is asked today: these, which a record of it has or which are known before it
+    /// runs, and those of what it sees in part now whose answers can change while units run. No record has the latter among its
+    /// questions. Each with whether it is one of these: then it has the answer of now, which is the same for every asker.
     ///
     /// What the run of a record saw has the list of then in place of that one: [`Views::any_then`].
     pub fn notes_now<'n>(
@@ -301,21 +301,28 @@ impl Engine<'_> {
         self.lists.answers = Map::default();
         let lists: Vec<Option<Rc<[Entry]>>> =
             units.iter().map(|unit| self.lists.of_unit.get(&unit.unit).cloned()).collect();
+        let mut loose: Set<NoteNo> = Set::default();
         if self.lists.has_loose {
             let (mut open, mut seen) = (lists.iter().flatten().cloned().collect::<Vec<_>>(), Set::default());
-            let mut loose = Set::default();
+            let mut questions = Set::default();
             while let Some(list) = open.pop() {
                 for entry in list.iter() {
                     match entry {
-                        Entry::Loose(question) => drop(loose.insert(*question)),
+                        Entry::Loose(question) => drop(questions.insert(*question)),
                         Entry::List(name) if seen.insert(*name) => open.extend(self.lists.named.get(name).cloned()),
                         _ => {}
                     }
                 }
             }
-            let mut loose: Vec<QuestionNo> = loose.into_iter().collect();
-            loose.sort_unstable();
-            self.find(None, &loose)?;
+            let mut questions: Vec<QuestionNo> = questions.into_iter().collect();
+            questions.sort_unstable();
+            self.find(None, &questions)?;
+            for question in questions {
+                let answer = self.answer(None, question).clone();
+                if answer != Answer::Unknown {
+                    loose.insert(self.store.facts.notes.number(Note { question, answer }));
+                }
+            }
         }
         let mut sights = Vec::with_capacity(lists.len());
         for list in lists {
@@ -325,12 +332,14 @@ impl Engine<'_> {
             };
             self.lists.unanswered = None;
             let found = self.list(&list);
-            let mut loose = Vec::new();
+            let mut its = Vec::new();
             if let Some((view, true)) = found {
-                loose = self.lists.views.flat(&self.store.facts, view);
-                loose.retain(|note| !matches!(self.store.facts.question(*note), Question::Output(..)));
+                its = self.lists.views.flat(&self.store.facts, view);
+                // An entry that has its answer with it keeps that, and nobody asks the plug-in for it. What another unit made is
+                // looked at by itself.
+                its.retain(|note| loose.contains(note));
             }
-            sights.push(Sight { view: Some(found.map(|(view, _)| view)), loose });
+            sights.push(Sight { view: Some(found.map(|(view, _)| view)), loose: its });
         }
         Ok(sights)
     }
@@ -739,13 +748,13 @@ impl Engine<'_> {
         Ok(found)
     }
 
-    /// Takes in the list that the unit of each of these records saw, where that says whether an ability concerns the record which it
-    /// was made without ([`Engine::is_unseen`]). Whether there was one to look for.
-    pub(super) fn take_seen<'r>(&mut self, records: impl Iterator<Item = &'r Rc<Record>>) -> Result<bool> {
+    /// Takes in the list that the unit of each of these records saw, where that says whether an ability concerns the record
+    /// which it was made without ([`Engine::is_unseen`]).
+    pub(super) fn take_seen<'r>(&mut self, records: impl Iterator<Item = &'r Rc<Record>>) -> Result<()> {
         let unseen = records.filter(|record| self.is_unseen(record));
         let lists: Vec<views::Digest> = unseen.filter_map(|record| Some(record.sees.as_ref()?.view)).collect();
         if lists.is_empty() {
-            return Ok(false);
+            return Ok(());
         }
         self.read_lists()?;
         for list in lists {
@@ -753,12 +762,12 @@ impl Engine<'_> {
                 self.lists.lost.insert(list);
             }
         }
-        Ok(true)
+        Ok(())
     }
 
-    /// Whether an ability that this record was made without can concern it by the list that its unit saw, and nobody looked for that
-    /// list yet.
-    pub(super) fn is_unseen(&self, record: &Record) -> bool {
+    /// Whether an ability that this record was made without can concern it by the list that its unit saw, and nobody looked for
+    /// that list yet.
+    fn is_unseen(&self, record: &Record) -> bool {
         let is_open = |sees: &Sees| self.lists.views.met(&sees.view).is_none() && !self.lists.lost.contains(&sees.view);
         record.sees.as_ref().is_some_and(is_open) && self.abilities.asks_list(record)
     }

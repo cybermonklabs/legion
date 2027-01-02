@@ -334,9 +334,10 @@ fn what_a_unit_saw_in_part_counts_as_what_it_asked() {
     let names = || Question::Output("maker".to_owned(), "names".to_owned());
     let of_file = || sign(r#"{"file":"a.txt""#, "", "");
     let of_opens = || sign(r#"{"own":["opens","#, "", "to read: yes");
-    // `near` names `far`, which has the file.
+    // `near` names `far`, which has the file. Each has a file of its own too: a list that only names another one is that one.
     let maker = || {
-        let lists = [("near", vec![view("far")]), ("far", vec![Seen::Asked(file("a.txt"))])];
+        let files = |names: &[&str]| names.iter().map(|name| Seen::Asked(file(name))).collect::<Vec<_>>();
+        let lists = [("near", [files(&["b.txt"]), vec![view("far")]].concat()), ("far", files(&["c.txt", "a.txt"]))];
         Unit { views: lists.map(|(name, list)| (name.to_owned(), list)).into(), ..unit("maker") }
     };
     // What `seer` sees as it runs, what it sees later, and which units the ability concerns.
@@ -357,7 +358,7 @@ fn what_a_unit_saw_in_part_counts_as_what_it_asked() {
     let (mut started, mut expected) = (Vec::new(), Vec::new());
     for (what, sign, first, later, concerned) in cases {
         let scratch = Scratch::new();
-        scratch.write("a.txt", "1");
+        ["a.txt", "b.txt", "c.txt"].iter().for_each(|name| scratch.write(name, "1"));
         let units = |list: &[Seen]| vec![maker(), sees("seer", list), sees("beside", &[view("near")]), unit("blind")];
         let mut plugin = seeing(units(&first));
         assert_eq!(ran(&scratch.drive(&mut plugin)).0.len(), 4, "{what}");
@@ -446,33 +447,34 @@ fn no_list_is_read_where_no_record_lacks_an_ability_with_signs() {
 }
 
 /// A unit whose files went back stands on an older result, of which a decision reads no more than it looks at. What its run saw
-/// in part says for each of these whether the ability concerns it.
+/// in part says for each of these whether the ability concerns it, also where the unit sees something else today, which that
+/// run did not use.
 #[test]
 fn an_older_result_counts_by_what_its_run_saw_in_part() {
     let _turn = TURN.lock();
     let scratch = Scratch::new();
-    let units = |no: usize| vec![unit("maker"), sees("seer", &[with_answer(own("at", &format!("the {no}.")))])];
-    let mut plugin = seeing(units(0));
+    let units = |saw: &str| vec![unit("maker"), sees("seer", &[with_answer(own("at", saw))])];
+    let mut plugin = seeing(units(""));
     plugin.run = Box::new(|name| {
         let asked = if name == "seer" { vec![Asked::Alone(file("a.txt"))] } else { Vec::new() };
         Ran { used: (name == "seer").then(Used::default), ..done(name, asked) }
     });
-    let mut drive_at = |no: usize, abilities: &[Ability]| {
+    let mut drive_at = |no: usize, saw: &str, abilities: &[Ability]| {
         scratch.write("a.txt", &no.to_string());
-        (plugin.units, plugin.abilities) = (units(no), abilities.to_vec());
+        (plugin.units, plugin.abilities) = (units(saw), abilities.to_vec());
         scratch.drive(&mut plugin).remove("seer").unwrap()
     };
     for no in 0..LOOKED_AT + 8 {
-        assert!(matches!(drive_at(no, &[]), End::Ran(..)), "{no}");
+        assert!(matches!(drive_at(no, &format!("the {no}."), &[]), End::Ran(..)), "{no}");
     }
-    assert_eq!(drive_at(0, &[]), KEPT, "the oldest one holds again");
+    assert_eq!(drive_at(0, "today", &[]), KEPT, "the oldest one holds again");
     let one = [ability("one", &[sign("", "\"the 1.\"", "")])];
     for no in [0, 2, 7, LOOKED_AT] {
-        assert_eq!(drive_at(no, &one), KEPT, "{no}: it saw another question");
+        assert_eq!(drive_at(no, "today", &one), KEPT, "{no}: it saw another question");
     }
-    let end = drive_at(1, &one);
+    let end = drive_at(1, "today", &one);
     assert!(matches!(end, End::Ran(..)), "{end:?}");
-    assert_eq!(drive_at(1, &one), KEPT);
+    assert_eq!(drive_at(1, "today", &one), KEPT);
     told();
 }
 

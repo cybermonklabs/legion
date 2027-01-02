@@ -1213,7 +1213,7 @@ impl<'a> Engine<'a> {
             return all;
         }
         // What another unit wrote was there when that one ended, and no look from before that is kept.
-        let (facts, mut ways) = (&self.store.facts, Ways::new(&self.world));
+        let (facts, mut ways, sees_nothing) = (&self.store.facts, Ways::new(&self.world), Sight::default());
         for unit in units {
             let Some(record) = self.of_own_run(unit).filter(|record| record.ended == Ended::Done) else { continue };
             // Not what only an earlier run of it asked.
@@ -1228,8 +1228,9 @@ impl<'a> Engine<'a> {
                 _ => None,
             };
             let mut paths: Vec<(&str, String)> = Vec::new();
-            for note in record.notes[..itself].iter().flat_map(|list| list.iter()) {
-                let Note { question, answer, .. } = facts.notes.get(*note);
+            let sight = self.held.get(unit).map_or(&sees_nothing, |held| &held.sight);
+            for (note, _) in sight.notes_now(record.notes[..itself].iter().flat_map(|list| list.iter())) {
+                let Note { question, answer, .. } = facts.notes.get(note);
                 let question = facts.questions.get(*question);
                 let Some(path) = path_of(question).filter(|path| paths.iter().all(|(one, _)| one != path)) else {
                     continue;
@@ -2339,15 +2340,18 @@ impl<'a> Engine<'a> {
         self.made.paths()
     }
 
-    /// The questions of the plug-in in the records that [`Engine::hold`] found to hold, each with who asks it there.
+    /// The questions of the plug-in on which those units rest whose records [`Engine::hold`] found to hold, each with who asks it
+    /// there. What a unit sees in part is asked for all.
     pub fn asked(&self) -> BTreeSet<AskedBy> {
         let facts = &self.store.facts;
         let mut all = BTreeSet::new();
         for held in self.held.values() {
+            let Some(record) = &held.record else { continue };
             let asker = held.asker.map(|asker| self.today.name(asker).to_owned());
-            let notes = held.record.iter().flat_map(|record| &record.notes).flat_map(|list| list.iter());
-            let own = notes.map(|note| facts.question(*note)).filter(|question| matches!(question, Question::Own(..)));
-            all.extend(own.map(|question| (asker.clone(), question.clone())));
+            let notes = held.sight.notes_now(record.notes.iter().flat_map(|list| list.iter()));
+            let asked = notes.map(|(note, in_part)| (facts.question(note), in_part));
+            let own = asked.filter(|(question, _)| matches!(question, Question::Own(..)));
+            all.extend(own.map(|(question, in_part)| (asker.clone().filter(|_| !in_part), question.clone())));
         }
         all
     }
@@ -2695,7 +2699,7 @@ impl<'a> Engine<'a> {
                 };
                 let is_put_back = matches!(verdict, Verdict::Restore { .. });
                 let seen = if kept.is_none() { self.seen(&candidate) } else { Map::default() };
-                let stamps = if kept.is_none() { self.stamps_of(&candidate.before, &seen) } else { Map::default() };
+                let stamps = if kept.is_none() { self.stamps_of(&candidate, &seen) } else { Map::default() };
                 if kept.is_none() {
                     self.watch_ways(&candidate, &seen, at);
                 }
@@ -2901,7 +2905,7 @@ impl<'a> Engine<'a> {
     /// Looks after the directories on the way to what this unit is known to use, while it runs.
     fn watch_ways(&self, candidate: &Candidate, seen: &Map<QuestionNo, Answer>, at: Moment) {
         let facts = &self.store.facts;
-        let known = candidate.before.iter().map(|note| facts.question(*note));
+        let known = candidate.sight.notes_now(&candidate.before).map(|(note, _)| facts.question(note));
         for question in known.chain(seen.keys().map(|question| facts.questions.get(*question))) {
             let of_output = match question {
                 Question::Output(unit, name) => match self.settled.get(unit).and_then(|one| one.outputs.get(name)) {
@@ -2984,11 +2988,12 @@ impl<'a> Engine<'a> {
     /// look after it can note other ones ([`World::known_stamp`]).
     fn stamps_of(
         &self,
-        before: &[NoteNo],
+        candidate: &Candidate,
         seen: &Map<QuestionNo, Answer>,
     ) -> Map<QuestionNo, (world::Stamp, u64, Answer)> {
         let facts = &self.store.facts;
-        let known = before.iter().map(|note| facts.notes.get(*note)).map(|note| (note.question, &note.answer));
+        let before = candidate.sight.notes_now(&candidate.before).map(|(note, _)| facts.notes.get(note));
+        let known = before.map(|note| (note.question, &note.answer));
         let with_stamp = |(question, answer): (QuestionNo, &Answer)| {
             let Answer::Found(found) = answer else { return None };
             let (stamp, links) = self.world.known_stamp(facts.questions.get(question), found)?;
@@ -3085,17 +3090,11 @@ impl<'a> Engine<'a> {
                 self.store.facts.notes.number(Note { question, answer })
             };
             let before: Vec<NoteNo> = questions.into_iter().map(|question| note(asker, question)).collect();
-            // One that may not be used, such as that of a run that failed, takes no place from one that may. Where the list that its
-            // unit saw says which it is, that is taken in first, for no more of them than are looked at.
-            let older = loop {
-                let may_hold =
-                    |record: &&Rc<Record>| self.is_unseen(record) || self.excluded(record, withdrawn).is_none();
-                let older = self.older_of_same(&unit.unit, &before).filter(may_hold).take(OLDER);
-                let older: Vec<Rc<Record>> = older.cloned().collect();
-                if !self.take_seen(older.iter())? {
-                    break older;
-                }
-            };
+            // One that may not be used, such as that of a run that failed, takes no place from one that may. Nor does one of
+            // which that is not known yet, as nobody took in what its unit saw: [`Engine::add_older`] does.
+            let may_hold = |record: &&Rc<Record>| self.excluded(record, withdrawn).is_none();
+            let older = self.older_of_same(&unit.unit, &before).filter(may_hold).take(OLDER);
+            let older: Vec<Rc<Record>> = older.cloned().collect();
             let newest: Vec<Rc<Record>> = self.results(&unit.unit).take(LOOKED_AT).cloned().collect();
             self.take_seen(newest.iter())?;
             let lost = self.lost(unit);
@@ -4417,6 +4416,7 @@ impl<'a> Engine<'a> {
             dirs: HashSet::new(),
             ways: RefCell::new(Ways::new(&self.world)),
             found: RefCell::default(),
+            lists: RefCell::default(),
         }
     }
 
@@ -5391,7 +5391,9 @@ impl<'a> Engine<'a> {
         let mut ran = self.settled.keys().filter_map(|unit| Some((unit, self.ran_in_this(unit)?.1)));
         // What they see in part was asked about before, with the records from before this run.
         let asks = |unit, record: &Record| self.asks_at(files, asker(unit), record, &Sight::default()).is_some();
-        self.may_read_at(files) || ran.any(|(unit, record)| asks(unit, &record))
+        // A file that somebody left can also be in a list with its answer, and nobody asks about that one.
+        let in_lists = || self.held.values().any(|held| self.sees_at(files, &held.sight));
+        self.may_read_at(files) || in_lists() || ran.any(|(unit, record)| asks(unit, &record))
     }
 
     /// Where such files lie, each with its path as the one who writes there.
@@ -5442,7 +5444,29 @@ impl<'a> Engine<'a> {
         };
         let notes = sight.notes_now(record.notes.iter().flat_map(|list| list.iter()));
         let notes = notes.map(|(note, _)| note);
-        self.find_noted(self.today.grounds_of_next(&self.store.facts, asker), notes, asked, at)
+        let first = self.find_noted(self.today.grounds_of_next(&self.store.facts, asker), notes, asked, at);
+        first.or_else(|| {
+            let view = sight.view.flatten().filter(|_| self.sees_at(files, sight))?;
+            let (facts, mut first) = (&self.store.facts, None);
+            // Which one it is depends on the outputs of this record, so that is found for it alone.
+            self.lists.views().any_in(view, &mut Map::default(), |note| {
+                let question = facts.notes.get(note).question;
+                first = asked(question, facts.questions.get(question));
+                first.is_some()
+            });
+            first
+        })
+    }
+
+    /// Whether what a unit sees in part falls on one of these files, also where the plug-in gave the answer with the question.
+    /// Units share their lists, so each is gone through once for the same files.
+    fn sees_at(&self, files: &Writes, sight: &Sight) -> bool {
+        let falls = |note: NoteNo| {
+            let question = self.store.facts.notes.get(note).question;
+            !files.of(question, self.store.facts.questions.get(question)).is_empty()
+        };
+        let mut known = files.lists.borrow_mut();
+        sight.view.flatten().is_some_and(|view| self.lists.views().any_in(view, &mut known, falls))
     }
 
     fn shown(&self, at: &Path) -> String {
@@ -7911,6 +7935,8 @@ pub struct Writes<'e> {
     dirs: HashSet<Vec<u8>>,
     ways: RefCell<Ways<'e>>,
     found: RefCell<HashMap<QuestionNo, Rc<[String]>>>,
+    /// Whether a question of this list of what units see in part falls on one of them ([`crate::views::Views::any_in`]).
+    lists: RefCell<Map<ViewNo, bool>>,
 }
 
 impl Writes<'_> {
@@ -7919,7 +7945,7 @@ impl Writes<'_> {
         if let std::collections::btree_map::Entry::Vacant(vacant) = self.at.entry(place.as_os_str().as_bytes().to_vec())
         {
             vacant.insert(unit.to_owned());
-            self.found.get_mut().clear();
+            self.forget();
         }
     }
 
@@ -7928,12 +7954,17 @@ impl Writes<'_> {
     pub fn add_dir(&mut self, place: &Path, by: &str) {
         let bytes = place.as_os_str().as_bytes();
         if self.dirs.insert(bytes.to_vec()) {
-            self.found.get_mut().clear();
+            self.forget();
         }
         if !self.at.contains_key(bytes) {
             self.alone.insert(bytes.to_vec());
             self.add(place, by);
         }
+    }
+
+    fn forget(&mut self) {
+        self.found.get_mut().clear();
+        self.lists.get_mut().clear();
     }
 
     /// Whether there is no place.
