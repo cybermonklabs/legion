@@ -1014,7 +1014,7 @@ func TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone(t *testi
 	const standing, fromTheCatalog = "a text that stands here", `do $$
 declare definition text;
 begin
-  select pg_get_functiondef('public.delivery_settings_changed()'::regprocedure) into definition;
+  select pg_get_functiondef('public.event_delivery_changed()'::regprocedure) into definition;
   execute definition;
 end $$;
 `

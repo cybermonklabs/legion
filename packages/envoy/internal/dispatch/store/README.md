@@ -1087,7 +1087,7 @@ The retirement writes `dispatch: another session holds the index retirement's ad
 The retirement's session carries `dispatch-index-build`, so a migration that needs its table cancels the drop and the retirement tries it again at its next pass.
 
 Retirement takes a marked build's index out of the set that can be owed (`Store.OwableIndexes`, [Background index builds](background-index-builds.md)), and so does a newest baseline that covers its migration.
-`store.RetiredIndexes` lists, beside `embeddings_cosine`, four indexes of marked builds that migrations of the newest baseline drop: `issues_in_flight`, `delivery_run_jobs_failed`, `embeddings_window_embedded` and `embeddings_window_unembedded`.
+`store.RetiredIndexes` lists, beside `embeddings_cosine`, three indexes of marked builds that migrations of the newest baseline drop: `issues_in_flight`, `embeddings_window_embedded` and `embeddings_window_unembedded`.
 So the background job builds none of them again.
 It also names the index of each marked build whose table a later migration drops (`indexesOfDroppedTables`): of such an index only its row in `index_build_declarations` is left, which `store.RetireIndexes` deletes.
 It lists four indexes of the older search upkeep too, which no landed migration drops: `embeddings_pending`, `embeddings_window_unembedded_since` (built by `20261124011835`), `embeddings_window_embedded_since` (`20261124011836`) and `embeddings_dead_model` (`20261204071105`).

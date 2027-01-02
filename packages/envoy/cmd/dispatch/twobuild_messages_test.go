@@ -235,17 +235,6 @@ func (f *pullRequestFake) serve(t *testing.T, build string) string {
 	return server.URL
 }
 
-func requireNoEligiblePartialPullRequests(t *testing.T, pool *store.Pool, when string) {
-	t.Helper()
-	var partials int
-	if err := pool.QueryRow(testwait.Context(t), `select count(*) from delivery_pull_requests where partial and unfetchable_at is null`).Scan(&partials); err != nil {
-		t.Fatalf("%s, read eligible partial pull requests: %v", when, err)
-	}
-	if partials > 0 {
-		t.Fatalf("%s, %d eligible partial pull requests leave the reconcile's counted handling producer active, so no handling snapshot can be taken", when, partials)
-	}
-}
-
 func (f *pullRequestFake) handled() (done map[int][]handling, abandoned map[int]int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -259,25 +248,8 @@ func (f *pullRequestFake) handled() (done map[int][]handling, abandoned map[int]
 func seedPullRequestDeliveries(t *testing.T, builds *twoBuilds) {
 	t.Helper()
 	migrateSQL(t, builds.database, `
-		insert into delivery_settings (deploy_repo, deploy_workflow_path, pr_checks_workflow_path, production_job_names, population_authors, updated_by)
-		values ('acme/deploy', '.github/workflows/deploy.yaml', '.github/workflows/pr.yaml', '{production}', '{octocat}', '{"kind":"user","id":"alice"}');
 		insert into projects (key, name, default_assignee) values ('DEPLOY', 'DEPLOY', 'alice');
 		insert into project_repository_ids (project, repo, repository_id) values ('DEPLOY', 'acme/deploy', 4242)`)
-}
-
-func requireRecordOfThePreviousBuildAlone(t *testing.T, builds *twoBuilds, done map[int][]handling) {
-	t.Helper()
-	recorded := queryRows(t, builds, "read the pull requests of the previous release's delivery record", `select number::text from delivery_pull_requests order by number`)
-	t.Logf("the previous release's delivery record holds %d pull requests", len(recorded))
-	for _, row := range recorded {
-		number, err := strconv.Atoi(row)
-		if err != nil {
-			t.Fatalf("read the number of a recorded pull request: %v", err)
-		}
-		if !slices.ContainsFunc(done[number], func(h handling) bool { return h.build == builds.previousName() }) {
-			t.Errorf("the delivery record holds pull request #%d, handled %v: the %s alone writes that record", number, done[number], builds.previousName())
-		}
-	}
 }
 
 func publishMergedPullRequest(t *testing.T, js natsgo.JetStreamContext, number int, delivery string) uint64 {
@@ -730,7 +702,6 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	}
 	settingsCursor := builds.previous().Output.Len()
 	baseline := readBusSettings(t, js)
-	requireNoEligiblePartialPullRequests(t, builds.database.Pool, "before publishing")
 	t.Logf("bus settings with both builds running: %+v", baseline)
 
 	t.Run("outbox events", func(t *testing.T) {
@@ -779,7 +750,6 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	total := 2 * half
 	currentHandOver := row.publishAcrossStop(t, pullRequestNumbers(1001, half), builds.current(), builds.previous())
 	waitForDurableDrained(t, twoBuildsBuffers(builds), js, consumernames.DispatchDeliveryDurable, "after the first hand-over")
-	requireNoEligiblePartialPullRequests(t, builds.database.Pool, "after the first hand-over")
 
 	binding, err := consumerBinding(testnats.Context(t), js, consumernames.DispatchDeliveryDurable)
 	if err != nil {
@@ -824,9 +794,7 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 
 	waitForIntakeDecision(t, builds.previous(), 0, "after the previous build restarted", nil)
 	waitForDurableDrained(t, twoBuildsBuffers(builds), js, consumernames.DispatchDeliveryDurable, "after the second hand-over")
-	requireNoEligiblePartialPullRequests(t, builds.database.Pool, "before the handling snapshot")
 	done, abandoned := fake.handled()
-	requireRecordOfThePreviousBuildAlone(t, builds, done)
 	handOvers := []handOver{currentHandOver, previousHandOver}
 	for index := range handOvers {
 		handOvers[index].start = deliveredFrom(handOvers[index], done, row.sequences)

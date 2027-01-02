@@ -57,23 +57,19 @@ const revs: DeliveryLiveRevs = {
   fields: { read: "0000000000000001", state: "0000000000000002" },
 };
 
-function snapshot(sub: string, seq = "40", changedAt: string | null = "2026-10-01T00:00:00Z") {
+function snapshot(sub: string) {
   return {
     type: "snapshot",
     sub,
-    seq,
-    changed_at: changedAt,
     body,
     revs,
   } satisfies DeliveryLiveSnapshot;
 }
 
-function moved(sub: string, seq = "41"): DeliveryLiveDelta {
+function moved(sub: string): DeliveryLiveDelta {
   return {
     type: "delta",
     sub,
-    seq,
-    changed_at: "2026-10-01T00:01:00Z",
     set: { state: movedState },
     items: {},
     maps: {},
@@ -215,14 +211,14 @@ test("a query collected before its observer subscribed still gets its snapshot",
   }
 });
 
-test("a drop reconnects with backoff and resumes with seq and revs", async () => {
+test("a drop reconnects with backoff and resumes with its revisions", async () => {
   jest.useFakeTimers();
   const random = spyOn(Math, "random").mockReturnValue(0.25);
   const { unsubscribe } = observe();
   try {
     const { socket, sub } = await opened();
     socket.receive(snapshot(sub));
-    socket.receive(moved(sub, "41"));
+    socket.receive(moved(sub));
     await settle();
     expect(live.state().state).toBe("open");
 
@@ -241,7 +237,6 @@ test("a drop reconnects with backoff and resumes with seq and revs", async () =>
       sub,
       view,
       resume: {
-        seq: "41",
         revs: { ...revs, fields: { ...revs.fields, state: "0000000000000003" } },
       },
     });
@@ -393,7 +388,7 @@ test("a delta after an error brings the view back, and the next subscribe resume
     socket.receive({ type: "error", sub, code: "LEGION_NOT_CONFIGURED", message: "no daemon" });
     expect(queryClient.getQueryState(key)?.status).toBe("error");
 
-    socket.receive(moved(sub, "41"));
+    socket.receive(moved(sub));
     await settle();
     expect(queryClient.getQueryState(key)?.status).toBe("success");
     expect(queryClient.getQueryData<LegionIssueResponse>(key)?.state).toEqual(movedState);
@@ -402,7 +397,9 @@ test("a delta after an error brings the view back, and the next subscribe resume
     jest.advanceTimersByTime(500);
     const again = sockets.latest();
     again.open();
-    expect(again.subscribed("legion_issue").resume).toMatchObject({ seq: "41" });
+    expect(again.subscribed("legion_issue").resume).toMatchObject({
+      revs: { fields: { state: "0000000000000003" } },
+    });
   } finally {
     random.mockRestore();
     unsubscribe();
@@ -502,7 +499,7 @@ test("a socket silent past three heartbeats is replaced when the tab becomes vis
     jest.advanceTimersByTime(0);
     expect(sockets.sockets).toHaveLength(2);
     sockets.latest().open();
-    expect(sockets.latest().subscribed("legion_issue").resume).toMatchObject({ seq: "40" });
+    expect(sockets.latest().subscribed("legion_issue").resume).toEqual({ revs });
   } finally {
     unsubscribe();
   }
@@ -746,7 +743,7 @@ test("a 4001 reopens at once, keeps state open and resubscribes every kind", asy
       type: "subscribe",
       sub,
       view,
-      resume: { seq: "40", revs },
+      resume: { revs },
     });
     expect(again.subscribed("events")).toEqual({
       type: "subscribe",

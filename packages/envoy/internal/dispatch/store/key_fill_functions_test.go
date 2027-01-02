@@ -23,8 +23,6 @@ var functionsThatTheKeyFillRuns = map[string]string{
 	"comments_scope_marks":                  "it returns while id, reply, ask, document, issue and the anchor stay",
 	"comments_watermark":                    "it returns while everything but the keys stays",
 	"delivery_rank_link_revision":           "it returns while issue, kind and target stay",
-	"issue_facts_changed":                   "it returns while everything but the keys stays",
-	"issue_filings_changed":                 "it returns while everything but the keys stays",
 	"meaning_vectors_embedding_clear_stmt":  "it returns while no vector is cleared",
 	"messages_scope_marks":                  "it returns while id and issue stay",
 	"note_search_items_unwritten":           "it writes nothing in a key fill, and moves a sequence on where the rows moved",

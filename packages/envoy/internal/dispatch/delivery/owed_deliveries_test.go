@@ -166,8 +166,7 @@ func TestAKeptWorkflowEventIsDeletedAndNotApplied(t *testing.T) {
 			if saved := owedCount(t, ctx, pool); saved != 0 {
 				t.Errorf("after the pass %d workflow events are kept, want none", saved)
 			}
-			if stored := count(t, ctx, pool, `select (select count(*) from delivery_runs) + (select count(*) from delivery_run_jobs)
-				+ (select count(*) from deploys) + (select count(*) from applied_deliveries)`); stored != 0 {
+			if stored := count(t, ctx, pool, `select (select count(*) from deploys) + (select count(*) from applied_deliveries)`); stored != 0 {
 				t.Errorf("the pass stored %d rows for the workflow events, want none", stored)
 			}
 			calls.Lock()

@@ -54,8 +54,6 @@ function stateDelta(sub: string, state: LegionIssueResponse["state"]): DeliveryL
   return {
     type: "delta",
     sub,
-    seq: "2",
-    changed_at: "2026-11-25T14:05:00Z",
     set: { state },
     items: {},
     maps: {},

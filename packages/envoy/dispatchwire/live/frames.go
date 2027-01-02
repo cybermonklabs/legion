@@ -2,7 +2,6 @@ package live
 
 import (
 	"encoding/json"
-	"time"
 )
 
 // DeliveryLiveView is one view a page shows of what Dispatch recorded of Legion. A legion view names
@@ -51,7 +50,8 @@ type LiveSubscribe struct {
 }
 
 // DeliveryLiveResume is the revisions that a reconnecting page holds: a delivery view's resume, from
-// which Dispatch answers the delta. Dispatch does not read Seq.
+// which Dispatch answers the delta. Seq is what a page of an earlier release sends. Dispatch takes
+// it, since it refuses a resume with a member that it does not know, and does not read it.
 type DeliveryLiveResume struct {
 	Seq  string           `json:"seq"`
 	Revs DeliveryLiveRevs `json:"revs"`
@@ -69,29 +69,24 @@ type LiveUnsubscribe struct {
 }
 
 // DeliveryLiveSnapshot is a subscription's first answer: exactly the matching GET route's body, and
-// the revision of every field the body holds. Seq is always "0" and ChangedAt always nil, here and in
-// a delta.
+// the revision of every field the body holds.
 type DeliveryLiveSnapshot struct {
-	Type      string           `json:"type"`
-	Sub       string           `json:"sub"`
-	Seq       string           `json:"seq"`
-	ChangedAt *time.Time       `json:"changed_at"`
-	Body      json.RawMessage  `json:"body"`
-	Revs      DeliveryLiveRevs `json:"revs"`
+	Type string           `json:"type"`
+	Sub  string           `json:"sub"`
+	Body json.RawMessage  `json:"body"`
+	Revs DeliveryLiveRevs `json:"revs"`
 }
 
 // DeliveryLiveDelta is every later answer: only what differs from what the page holds. Set
 // replaces fields whole. Items, Maps and Counts are always empty, as in DeliveryLiveRevs.
 type DeliveryLiveDelta struct {
-	Type      string                     `json:"type"`
-	Sub       string                     `json:"sub"`
-	Seq       string                     `json:"seq"`
-	ChangedAt *time.Time                 `json:"changed_at"`
-	Set       map[string]json.RawMessage `json:"set"`
-	Items     struct{}                   `json:"items"`
-	Maps      struct{}                   `json:"maps"`
-	Counts    struct{}                   `json:"counts"`
-	Revs      DeliveryLiveRevChanges     `json:"revs"`
+	Type   string                     `json:"type"`
+	Sub    string                     `json:"sub"`
+	Set    map[string]json.RawMessage `json:"set"`
+	Items  struct{}                   `json:"items"`
+	Maps   struct{}                   `json:"maps"`
+	Counts struct{}                   `json:"counts"`
+	Revs   DeliveryLiveRevChanges     `json:"revs"`
 }
 
 // LiveEventsStart opens every events subscription, before any LiveEventFrame. Since is the decimal
