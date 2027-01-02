@@ -214,7 +214,7 @@ func TestUnderAnEnforcingFrontAPodTheRolesDoNotAdmitIsRefused(t *testing.T) {
 	}
 }
 
-func TestUnderAnEnforcingFrontAPersonsPodNeedsNoRole(t *testing.T) {
+func TestUnderAnEnforcingFrontAPersonsPodNeedsNoRoleAndCarriesTheRolesHeader(t *testing.T) {
 	t.Parallel()
 	persons := adasPods()
 	issuers := []oidc.NamedIssuer{{Name: "boxes", URL: boxesIssuer}, {Name: "central", URL: centralIssuer}}
@@ -223,10 +223,14 @@ func TestUnderAnEnforcingFrontAPersonsPodNeedsNoRole(t *testing.T) {
 		t.Fatalf("kubernetes.New: %v", err)
 	}
 	trade := identity.Trade{TokenType: kubernetes.SubjectTokenType, Subject: issuedPodToken(centralIssuer, sessionAccount, podUID), Session: agentSessionID, Token: adaPodToken,
-		Context: subject{noRoles: true}.context(t)}
+		Context: subject{}.context(t)}
 	got, err := p.Decide(trade)
 	if err != nil || got.Person != person || !got.PersonPod {
-		t.Fatalf("Decide(a person's pod, no roles header) = %+v, %v; want the roster's person", got, err)
+		t.Fatalf("Decide(a person's pod, an empty roles header) = %+v, %v; want the roster's person", got, err)
+	}
+	trade.Context = subject{noRoles: true}.context(t)
+	if got, err := p.Decide(trade); !errors.Is(err, identity.ErrRoleRefused) || !errors.Is(err, rolefront.ErrMissing) {
+		t.Fatalf("Decide(a person's pod, no roles header) = %+v, %v; want the missing header refused: the front sets an empty one", got, err)
 	}
 	trade.Context = subject{roles: []string{"service-agent-session"}}.context(t)
 	if got, err := p.Decide(trade); err != nil || got.Person != person {
