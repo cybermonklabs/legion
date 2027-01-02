@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Accepting a suggestion that replaces a whole paragraph with white space takes the paragraph out of the
+  document, also where it is the last one. Before, the accept of such a suggestion over the last paragraph
+  failed with an internal error, and over another one it could be refused for a block that it left alone.
+time: 2027-01-02T13:15:00Z
+custom:
+  Issue: INFRA-7430

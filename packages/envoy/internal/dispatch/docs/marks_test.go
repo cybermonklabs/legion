@@ -1524,6 +1524,54 @@ func TestAcceptSuggestionBesideABlockTheParserAlreadyRefuses(t *testing.T) {
 	}
 }
 
+func TestAnAcceptOfWhiteSpaceOverAWholeParagraphTakesTheParagraphOut(t *testing.T) {
+	t.Parallel()
+	unreadable := &pmdoc.Node{Type: "callout", Attrs: pmdoc.Attrs{BlockID: pmdoc.Some("c1")}, Children: []*pmdoc.Node{{
+		Type: "footnote_definition", Attrs: pmdoc.Attrs{BlockID: pmdoc.Some("moved"), Core: pmdoc.FootnoteAttrs{Label: pmdoc.Some("n")}},
+		Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Note."}}}},
+	}}}
+	for _, test := range []struct {
+		name, markdown string
+		behind         []*pmdoc.Node
+		want           []string
+	}{
+		{"the last paragraph", "First.\n\nGone.\n", nil, []string{"First."}},
+		{"a paragraph before a block that does not read back", "First.\n\nGone.\n", []*pmdoc.Node{unreadable}, []string{"First.", "Note."}},
+		{"the only paragraph", "Gone.\n", nil, []string{}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			tree, err := pmdoc.Parse(test.markdown)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tree.Children = append(tree.Children, test.behind...)
+			if _, err := pmdoc.ReadBack(tree); (err == nil) != (test.behind == nil) {
+				t.Fatalf("the document before the accept reads back with %v", err)
+			}
+			valid, err := pmdoc.ValidateDocument(tree, "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			gone, err := pmdoc.NewQuoteFinder(tree).Find("Gone.", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			after, err := acceptedSuggestionTree(valid, gone, "s1", " ")
+			if err != nil {
+				t.Fatalf("the accept is refused: %v", err)
+			}
+			held := []string{}
+			for _, block := range after.Children {
+				held = append(held, pmdoc.TextContent(block))
+			}
+			if !slices.Equal(held, test.want) {
+				t.Fatalf("after the accept the blocks hold %q, want %q", held, test.want)
+			}
+		})
+	}
+}
+
 func TestAcceptSuggestionInAFootnoteDefinitionWhoseReferenceIsGone(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
