@@ -222,6 +222,9 @@ It ends with the first pass after that.
 A message whose end was written already, by its receipt, its refusal or its age, is still deleted while its group moves, and its sender is told of a refusal or an end by age.
 Where the group has no record, that waits too.
 
+Where the stream `ENVOY_NOTIFICATIONS` has one copy (`ENVOY_NATS_REPLICAS` is 1 by default), a message to a role can come twice, once from each side.
+That takes a listener that gets no answer when it stores the message, and a move of the group in the same seconds.
+
 Two calls are about no single role.
 `successors` gets its answer whatever the records say.
 `holders` lists the roles of the groups that this service serves and of a group that moves away from it, and hears `unavailable` while one of the two records is missing.
