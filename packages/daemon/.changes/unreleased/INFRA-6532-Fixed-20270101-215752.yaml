@@ -4,6 +4,9 @@ body: >-
   plan has cancelled every task. It asked because every task was cancelled, although the merger of
   a task that the plan dropped had not reported. It now asks after that merger reports or its
   launch ends, as it does for a plan that still has tasks.
+  A merger that the daemon stopped, or whose pod it replaced, never starts again once the plan has
+  dropped its task. The daemon now ends that merger's launch in Dispatch, so that it does not hold
+  the close for good.
 time: 2027-01-01T21:57:52Z
 custom:
     Issue: INFRA-6532
