@@ -1,0 +1,1 @@
+alter table only "public"."file_text" enable row level security;

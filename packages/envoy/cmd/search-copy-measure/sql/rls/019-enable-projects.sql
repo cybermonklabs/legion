@@ -1,0 +1,1 @@
+alter table only "public"."projects" enable row level security;

@@ -1,0 +1,1 @@
+alter table only "public"."messages" enable row level security;

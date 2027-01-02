@@ -1,0 +1,1 @@
+alter table only "public"."artifacts" enable row level security;

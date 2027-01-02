@@ -1,0 +1,1 @@
+create policy dispatch_other_roles on "public"."ask_block_texts" using (not (select public.dispatch_request_role()));

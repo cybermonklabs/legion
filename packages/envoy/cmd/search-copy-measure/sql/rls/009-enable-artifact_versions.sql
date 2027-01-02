@@ -1,0 +1,1 @@
+alter table only "public"."artifact_versions" enable row level security;

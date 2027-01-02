@@ -1,0 +1,1 @@
+CREATE POLICY issue_other_logins ON public.issues USING ((NOT ( SELECT public.dispatch_request_role() AS dispatch_request_role))) WITH CHECK ((NOT ( SELECT public.dispatch_request_role() AS dispatch_request_role)));

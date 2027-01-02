@@ -1,0 +1,1 @@
+alter table only "public"."asks" enable row level security;

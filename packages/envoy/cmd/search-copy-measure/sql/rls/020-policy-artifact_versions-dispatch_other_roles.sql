@@ -1,0 +1,1 @@
+create policy dispatch_other_roles on "public"."artifact_versions" using (not (select public.dispatch_request_role()));

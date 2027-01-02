@@ -1,0 +1,2 @@
+create policy dispatch_own_agent_mark_read on "public"."events" for SELECT to dispatch_app using ("type" = 'user_agent_state.updated'
+		and ("payload" ->> 'login') = (select public.dispatch_viewer_person()));

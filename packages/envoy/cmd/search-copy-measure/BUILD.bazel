@@ -1,0 +1,36 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "search-copy-measure_lib",
+    srcs = [
+        "main.go",
+        "rls.go",
+        "search.go",
+        "statements.go",
+    ],
+    embedsrcs = glob([
+        "sql/*.sql",
+        "sql/rls/*.sql",
+        "sql/rls/SOURCES.tsv",
+    ]),
+    importpath = "github.com/sjawhar/envoy/cmd/search-copy-measure",
+    visibility = ["//visibility:private"],
+    deps = [
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgtype",
+    ],
+)
+
+go_binary(
+    name = "search-copy-measure",
+    embed = [":search-copy-measure_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "search-copy-measure_test",
+    size = "small",
+    srcs = ["measure_test.go"],
+    embed = [":search-copy-measure_lib"],
+)

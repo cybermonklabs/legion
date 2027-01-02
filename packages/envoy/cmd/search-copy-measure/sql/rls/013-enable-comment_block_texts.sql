@@ -1,0 +1,1 @@
+alter table only "public"."comment_block_texts" enable row level security;

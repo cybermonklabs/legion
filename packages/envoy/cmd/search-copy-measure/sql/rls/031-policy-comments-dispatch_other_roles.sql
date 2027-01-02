@@ -1,0 +1,1 @@
+create policy dispatch_other_roles on "public"."comments" using (not (select public.dispatch_request_role()));

@@ -1,0 +1,1 @@
+alter table only "public"."comments" enable row level security;

@@ -1,0 +1,1 @@
+alter table only "public"."events" enable row level security;
