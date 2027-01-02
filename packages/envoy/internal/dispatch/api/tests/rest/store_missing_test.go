@@ -5,7 +5,6 @@ package rest_test
 import (
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 
@@ -13,6 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -24,7 +25,7 @@ import (
 func TestAStoreLessServerAnswersDatabaseUnavailable(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
-	served := api.RegisterForTest(mux, t.Context(), core.Deps{AgentTokens: apitest.SharedAgentTokens(t, "agent-token")})
+	served := app.MountForTest(mux, t.Context(), core.Deps{AgentTokens: apitest.SharedAgentTokens(t, "agent-token")})
 	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
 
 	const unavailable = `{"code":"DATABASE_UNAVAILABLE","error":"database unavailable"}` + "\n"
@@ -34,12 +35,8 @@ func TestAStoreLessServerAnswersDatabaseUnavailable(t *testing.T) {
 
 	t.Run("the index answers 200 with its printed routes", func(t *testing.T) {
 		t.Parallel()
-		routes := slices.Concat(api.Bindings(core.Deps{}), api.V1LegacyBindings(core.Deps{}))
-		if faults := api.StampRoutes(routes); len(faults) > 0 {
-			t.Fatal(strings.Join(faults, "; "))
-		}
 		var printed strings.Builder
-		if err := api.WriteRouteIndexOf(&printed, int(core.ApiV2ForTest), routes); err != nil {
+		if err := api.WriteRouteIndexOf(&printed, int(core.ApiV2ForTest), apptest.Composed(false)); err != nil {
 			t.Fatal(err)
 		}
 		response := httptest.NewRecorder()

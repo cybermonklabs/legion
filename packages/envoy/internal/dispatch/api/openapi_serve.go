@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"log/slog"
@@ -10,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchops/routeindex"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 )
@@ -72,12 +74,24 @@ func gzipOpenAPIDocument(plain []byte) ([]byte, error) {
 	return buffer.Bytes(), nil
 }
 
-func (s *server) getOpenAPIV2(w http.ResponseWriter, r *http.Request) {
-	s.answerOpenAPI(w, r, &s.openAPI)
-}
-
 func (s *server) getOpenAPIInternal(w http.ResponseWriter, r *http.Request) {
-	s.answerOpenAPI(w, r, &s.openAPIInternal)
+	answer, err := s.openAPIInternal.answer(r.Context(), r.Header)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	for name, value := range map[string]string{
+		"Cache-Control": answer.CacheControl, "ETag": answer.ETag,
+		"Content-Type": answer.ContentType, "Content-Encoding": answer.ContentEncoding,
+	} {
+		if value != "" {
+			w.Header().Set(name, value)
+		}
+	}
+	w.WriteHeader(answer.Status)
+	if answer.Status == http.StatusOK {
+		_, _ = w.Write(answer.Body)
+	}
 }
 
 func (s *server) prepareOpenAPI() error {
@@ -87,26 +101,18 @@ func (s *server) prepareOpenAPI() error {
 	return s.openAPIInternal.load()
 }
 
-func (s *server) answerOpenAPI(w http.ResponseWriter, r *http.Request, document *ServedOpenAPI) {
+func (document *ServedOpenAPI) answer(ctx context.Context, headers http.Header) (*routeindex.DocumentAnswer, error) {
 	if err := document.load(); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
-	representation := &document.plain
-	gzipped := core.AcceptsEncoding(r.Header.Get("Accept-Encoding"), core.CompressedEncoding)
-	if gzipped {
-		representation = &document.gzip
+	representation, encoding := &document.plain, ""
+	if core.AcceptsEncoding(headers.Get("Accept-Encoding"), core.CompressedEncoding) {
+		representation, encoding = &document.gzip, core.CompressedEncoding
 	}
-	header := w.Header()
-	header.Set("Cache-Control", "max-age=300")
-	header.Set("ETag", representation.tag)
-	if requestkit.CallerAllowsNotModified(r) && core.IfNoneMatchMatches(r.Header.Values("If-None-Match"), representation.tag) {
-		w.WriteHeader(http.StatusNotModified)
-		return
+	answer := &routeindex.DocumentAnswer{Status: http.StatusNotModified, CacheControl: "max-age=300", ETag: representation.tag}
+	if requestkit.CallerAllowsNotModified(ctx, headers) && core.IfNoneMatchMatches(headers.Values("If-None-Match"), representation.tag) {
+		return answer, nil
 	}
-	header.Set("Content-Type", "application/json")
-	if gzipped {
-		header.Set("Content-Encoding", core.CompressedEncoding)
-	}
-	_, _ = w.Write(representation.body)
+	answer.Status, answer.ContentType, answer.ContentEncoding, answer.Body = http.StatusOK, "application/json", encoding, representation.body
+	return answer, nil
 }

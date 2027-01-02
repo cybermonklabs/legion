@@ -13,11 +13,12 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchops/routeindex"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type logAnswer struct {
@@ -218,8 +219,8 @@ func TestV2LogPositions(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET /api/v2: %d %s", response.Code, response.Body.String())
 		}
-		entries := map[string]core.RouteIndexV2EntryForTest{}
-		for _, entry := range apitest.DecodeBody[requestkit.RouteIndexV2ForTest](t, response).Items {
+		entries := map[string]routing.RouteIndexV2Entry{}
+		for _, entry := range apitest.DecodeBody[routeindex.RouteIndexV2](t, response).Items {
 			entries[entry.Method+" "+entry.Path] = entry
 		}
 		for route, want := range map[string]api.RouteIndexPositionForTest{

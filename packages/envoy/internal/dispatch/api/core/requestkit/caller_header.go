@@ -1,6 +1,7 @@
 package requestkit
 
 import (
+	"context"
 	"net/http"
 
 	"unicode/utf8"
@@ -10,12 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
 
-func CallerAllowsNotModified(r *http.Request) bool {
-	if r.Header.Get("Authorization") == "" && r.Header.Get("Cookie") == "" &&
-		r.Header.Get(identity.UserHeader) == "" && r.Header.Get(identity.IAPAssertionHeader) == "" {
+func CallerAllowsNotModified(ctx context.Context, headers http.Header) bool {
+	if headers.Get("Authorization") == "" && headers.Get("Cookie") == "" &&
+		headers.Get(identity.UserHeader) == "" && headers.Get(identity.IAPAssertionHeader) == "" {
 		return true
 	}
-	held := core.HeldCallerOf(r.Context())
+	held := core.HeldCallerOf(ctx)
 	if held == nil {
 		return true
 	}

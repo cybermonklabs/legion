@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchsettings/roles"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -20,7 +19,7 @@ import (
 func mounted(t *testing.T, devSignIn bool) *routing.RecordingMux {
 	t.Helper()
 	mux := &routing.RecordingMux{}
-	_, background := mountOn(newKeyedCensusContext(t, devSignIn), mux, api.Register, roles.All)
+	_, background := mountOn(newKeyedCensusContext(t, devSignIn), mux, MountModules, roles.All)
 	cleanupRouterBackground(t, background)
 	return mux
 }

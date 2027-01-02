@@ -47,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
@@ -319,7 +320,7 @@ var plainTextFields = []plainTextField{
 	{delivery.MergeBotStagingV2ForTest{}, "Verdict", plainFixedWord},
 	{core.NewIssueSettings{}, "Label", "it is the name of the label that a new issue gets"},
 	{core.RouteIndexEntry{}, "Description", plainProgramWords},
-	{core.RouteIndexV2Entry{}, "Description", plainProgramWords},
+	{routing.RouteIndexV2Entry{}, "Description", plainProgramWords},
 	{toolspec.ToolField{}, "Description", plainProgramWords},
 	{search.SearchRecordReadForTest{}, "Words", "the words that a person typed into the search"},
 	{search.SearchRecordReadForTest{}, "FallbackReason", plainProgramWords},

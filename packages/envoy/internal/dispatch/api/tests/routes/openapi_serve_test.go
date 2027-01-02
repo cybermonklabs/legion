@@ -158,11 +158,13 @@ func TestServedOpenAPIDocument(t *testing.T) {
 		hooks bool
 		mux   *http.ServeMux
 		rows  []core.ApiRouteForTest
+		join  func(root string, rendered []byte) ([]byte, error)
 	}{{name: "without-hooks"}, {name: "with-hooks", hooks: true}}
 	for i := range mounts {
 		mounted := &mounts[i]
 		mounted.mux = http.NewServeMux()
-		server := api.RegisterForTest(mounted.mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: mounted.hooks}})
+		server := app.MountForTest(mounted.mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: mounted.hooks}})
+		mounted.join = api.ServerDepsForTest(server).JoinOpenAPI
 		mounted.rows = api.ServerServedOpenAPIRoutesForTest(server, requestkit.ServedAtForTest(core.ApiV2ForTest, api.ServerRoutesForTest(server)))
 	}
 	hooked := mounts[1].mux
@@ -193,6 +195,9 @@ func TestServedOpenAPIDocument(t *testing.T) {
 				if !mounted.hooks {
 					want, err := api.RenderV2OpenAPIDocumentForTest(mounted.rows, false)
 					if err != nil {
+						t.Fatal(err)
+					}
+					if want, err = mounted.join("/api/v2", want); err != nil {
 						t.Fatal(err)
 					}
 					if !bytes.Equal(response.Body.Bytes(), want) {
@@ -269,7 +274,7 @@ func TestServedOpenAPIDocument(t *testing.T) {
 
 	t.Run("two-servers", func(t *testing.T) {
 		second := http.NewServeMux()
-		api.Register(second, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: true}})
+		app.MountAPI(second, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: true}})
 		for _, encoding := range []string{"", "gzip"} {
 			first := testserver.ReadServedOpenAPI(t, hooked, "", encoding)
 			other := testserver.ReadServedOpenAPI(t, second, "", encoding)

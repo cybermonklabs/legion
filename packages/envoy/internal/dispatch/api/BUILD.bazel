@@ -47,6 +47,7 @@ go_library(
     deps = [
         "//packages/envoy/cipherwire",
         "//packages/envoy/clock",
+        "//packages/envoy/dispatchops/routeindex",
         "//packages/envoy/dispatchsettings/roles",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/invocations",

@@ -836,7 +836,7 @@ type RouteFacts struct {
 	V2                bool
 	Decoded           bool
 	ApproveStates     []string
-	List              *core.RouteIndexList
+	List              *routing.RouteIndexList
 	Offset            bool
 	Position          *routing.RouteIndexPosition
 	Body              routing.BodyKind
