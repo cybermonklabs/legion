@@ -279,13 +279,24 @@ func TestAProgramThatStillAsksForTheOldPathLongAfterTheMoveEndedIsCounted(t *tes
 	h.putRecord(stays, closed, went(native.SideLegacy, morning), kept)
 	require.Equal(t, sessionpath.Old, h.Ask(h.ctx, stays, nil).Side)
 	require.Zero(t, late(), "a session that went back to the old path")
+}
 
-	h.putRecord(stays, closed, went(native.SideNative, h.clock.Now().Add(-sessionpath.LateAfter-time.Minute)), func(r *native.Transfer) {
+func TestAWayBackThatWasRefusedBeginsNoNewThirtyMinutes(t *testing.T) {
+	h := newHub(t)
+	h.makeBucket("one")
+	changed := went(native.SideNative, h.clock.Now().Add(-sessionpath.LateAfter-time.Minute))
+	h.putRecord("ses_moved_just_now", closed, changed)
+	h.putRecord("ses_way_back_refused", closed, changed, func(r *native.Transfer) {
 		r.TransferID, r.To = strings.Repeat("e", 32), native.SideLegacy
 	})
-	require.Equal(t, sessionpath.NotOld, h.Ask(h.ctx, stays, nil).Side)
-	h.Refused(stays)
-	require.Equal(t, 1, late(), "a way back that was refused begins no new 30 minutes")
+	for _, row := range []struct {
+		sessionID string
+		late      int
+	}{{"ses_moved_just_now", 0}, {"ses_way_back_refused", 1}} {
+		require.Equal(t, sessionpath.NotOld, h.Ask(h.ctx, row.sessionID, nil).Side, row.sessionID)
+		h.Refused(row.sessionID)
+		require.Equal(t, row.late, h.Measure().AskLate, row.sessionID)
+	}
 }
 
 func (h *hub) askUntil(limit time.Duration) sessionpath.Answer {
