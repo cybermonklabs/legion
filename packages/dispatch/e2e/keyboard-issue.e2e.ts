@@ -161,8 +161,7 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
     for (const [name, keys] of advertised) {
       const [prefix, key] = keys;
       if (prefix !== "t" || !key) throw new Error(`Missing tab chord for ${name}`);
-      await page.keyboard.press(prefix);
-      await page.keyboard.press(key);
+      await pressChord(page, prefix, key);
       await expect(tablist.getByRole("tab", { name, selected: true })).toBeVisible();
       await expect(page.getByRole("tabpanel", { name })).toBeVisible();
       await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/${name.toLowerCase()}$`));

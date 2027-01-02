@@ -321,27 +321,25 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
   const scopes: KeymapScope[] = [];
   const listeners = new Set<() => void>();
   let pending: KeyPress[] = [];
-  let lapsed: KeyPress[] = [];
   let pendingTimer: number | undefined;
   let pendingKeys = "";
   let consumedKey: string | undefined;
 
-  const notify = () => {
-    pendingKeys = pending.map((press) => press.key).join(" ");
+  const showSign = (presses: readonly KeyPress[]) => {
+    pendingKeys = presses.map((press) => press.key).join(" ");
     for (const listener of listeners) {
       listener();
     }
   };
 
   const clearPending = () => {
-    lapsed = [];
     if (pendingTimer !== undefined) {
       unschedule(pendingTimer);
       pendingTimer = undefined;
     }
     if (pending.length > 0) {
       pending = [];
-      notify();
+      showSign(pending);
     }
   };
 
@@ -456,9 +454,12 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       pressedAt: event.timeStamp,
       shiftKey: event.shiftKey,
     };
-    const last = lapsed.at(-1);
-    const inTime = last !== undefined && event.timeStamp - last.pressedAt < CHORD_TIMEOUT_MS;
-    const before = inTime ? lapsed : pending;
+    const last = pending.at(-1);
+    const tooLate =
+      pendingTimer === undefined &&
+      last !== undefined &&
+      event.timeStamp - last.pressedAt >= CHORD_TIMEOUT_MS;
+    const before = tooLate ? [] : pending;
     const presses = [...before, press];
     const resolution = resolve(presses, editable);
     if (resolution.exact === undefined && !resolution.partial && before.length > 0) {
@@ -577,6 +578,7 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       }
       const read = readThePress(event);
       if (read === undefined) {
+        if (event.defaultPrevented && pendingTimer === undefined) clearPending();
         return;
       }
       const { presses, resolution } = read;
@@ -593,13 +595,11 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
           unschedule(pendingTimer);
         }
         pending = presses;
-        lapsed = [];
         pendingTimer = schedule(() => {
           pendingTimer = undefined;
-          clearPending();
-          lapsed = presses;
+          showSign([]);
         }, CHORD_TIMEOUT_MS);
-        notify();
+        showSign(pending);
         return;
       }
       clearPending();

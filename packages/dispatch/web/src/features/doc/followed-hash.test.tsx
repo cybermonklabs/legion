@@ -7,7 +7,7 @@ import { useFollowedHash } from "./followed-hash";
 
 const SOURCE = "/projects/CORE/documents/order?version=1#b-block-1";
 
-test("a link to the open address is followed again, and a change of the address beside its hash is not", () => {
+test("a link to the open address is followed again; Back and Forward between its two entries and a change of the address beside its hash are not", () => {
   const { result } = renderHook(() => ({ followed: useFollowedHash(), navigate: useNavigate() }), {
     wrapper: ({ children }: { children: ReactNode }) => (
       <MemoryRouter initialEntries={[SOURCE]}>{children}</MemoryRouter>
@@ -16,13 +16,23 @@ test("a link to the open address is followed again, and a change of the address 
   const first = result.current.followed;
   expect(first.hash).toBe("#b-block-1");
 
-  act(() => void result.current.navigate(SOURCE, { replace: true }));
+  act(() => void result.current.navigate(SOURCE));
   const second = result.current.followed;
   expect(second).toEqual(first);
   expect(second).not.toBe(first);
 
+  act(() => void result.current.navigate(-1));
+  expect(result.current.followed, "Back").toBe(second);
+  act(() => void result.current.navigate(1));
+  expect(result.current.followed, "Forward").toBe(second);
+
+  act(() => void result.current.navigate(SOURCE, { replace: true }));
+  const third = result.current.followed;
+  expect(third).toEqual(second);
+  expect(third).not.toBe(second);
+
   act(() => void result.current.navigate(SOURCE.replace("#", "&comment=c1#")));
-  expect(result.current.followed).toBe(second);
+  expect(result.current.followed).toBe(third);
 
   act(() => void result.current.navigate("#b-block-2"));
   expect(result.current.followed.hash).toBe("#b-block-2");

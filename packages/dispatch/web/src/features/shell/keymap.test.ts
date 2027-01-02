@@ -257,6 +257,22 @@ test("a second key pressed within 1000 ms completes the chord, also when a busy 
   expect(inbox.fired()).toBe(1);
 });
 
+test("a key that the page takes itself after the chord has lapsed ends the chord, so the next key acts alone", () => {
+  const { advance, keymap, press } = harness();
+  const conversation = binding("conversation", "t c");
+  const create = binding("create", "c");
+  keymap.register("global", [conversation.definition, create.definition]);
+  const filter = document.createElement("div");
+  filter.addEventListener("keydown", (event) => event.preventDefault());
+
+  press("t", { pressedAt: 0 });
+  advance(1500);
+  press("k", { pressedAt: 400, target: filter });
+  press("c", { pressedAt: 800 });
+  expect(create.fired()).toBe(1);
+  expect(conversation.fired()).toBe(0);
+});
+
 test("effectOf reads a press as the binding it would run declares, and runs nothing", () => {
   const { keymap, press } = harness();
   const status = binding("status", "s", { effect: "moves the reader" });

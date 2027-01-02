@@ -1942,7 +1942,7 @@ test("k-keep: the search bar keeps its narrowings, its groups, its count, its re
     [[`${await modKey(page)}+k`], "Escape"],
   ] as const) {
     await page.locator("body").focus();
-    for (const key of keys) await page.keyboard.press(key);
+    await pressChord(page, ...keys);
     await expect(bar, `the ${keys.join(" ")} key`).toBeVisible();
     await expect(box).toBeFocused();
     await page.keyboard.press(shut);
