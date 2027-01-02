@@ -8,6 +8,7 @@ go_library(
         "task_evidence.go",
         "writer.go",
         "writer_publish.go",
+        "writer_text.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/verification",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -34,6 +35,7 @@ go_test(
         "decide_test.go",
         "repos_test.go",
         "writer_test.go",
+        "writer_text_test.go",
     ],
     embed = [":verification"],
     # Its writer tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
