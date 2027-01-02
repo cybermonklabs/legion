@@ -40,7 +40,12 @@ save(a + "keys_test.go", cut(load(a + "keys_test.go"), r"^\tcase row == &CheckRu
 
 save(root + "ARCHITECTURE.md", theirs(load(root + "ARCHITECTURE.md")))
 p = S + "store/check_run_journal_mirror_migration_test.go"
-save(p, theirs(load(p)))
+t = theirs(load(p))
+for name in ('"strings"', '"github.com/jackc/pgx/v5"', '"context"', '"time"', '"github.com/sjawhar/envoy/internal/testwait"'):
+    short = name.strip('"').split("/")[-1].replace("v5", "pgx")
+    if name in t and not re.search(r"\b" + short + r"\.", t.split("\n)\n", 1)[1]):
+        t = t.replace("\t" + name + "\n", "", 1)
+save(p, t)
 
 p = S + "store/testdata/lock_form_migrations.txt"
 save(p, load(p).rstrip("\n") + "\n20270102030000_drop_merge_window_verdicts.up.sql\n20270102030001_drop_merge_window_post_attempts.up.sql\n")

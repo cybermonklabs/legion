@@ -1,0 +1,18 @@
+dispatch: no write waits behind a receipt that waits for its own row (INFRA-10507)
+
+The receipt of a posted check takes the journal's lock and then waits for its
+attempt's row, which the confirmation of the same post can hold for five
+seconds after its connection died. The lock is one for every installation, so
+each other write of an attempt waited for as long.
+
+Two seconds after its own transaction began, a write now passes a holder that
+waits for a lock. The time counts from the transaction's start, because a
+reservation has two or three statements and waits for the one before it at its
+installation's budget. The receipt itself keeps its wait and is stored.
+
+No write passes a holder that is only slow. It could write the same attempt in
+the other table, and a recovery that ends in that deadlock lets the window post
+a failure twice.
+
+Omp-Session: 01a2cf79-b492-77da-a492-6697e57b59c7
+Legion-Role: implementer
