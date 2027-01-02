@@ -21,6 +21,7 @@ go_library(
         "holds.go",
         "idle.go",
         "judgements.go",
+        "kept_plans.go",
         "large_arguments.go",
         "later_policies_testhooks.go",
         "leases.go",
