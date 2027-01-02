@@ -2041,7 +2041,7 @@ test("in the focused milestone row Tab walks the due-day box, Clear, the questio
     await expect(group).toHaveAttribute("aria-expanded", "true");
     await group.focus();
     const stops = [
-      group.getByLabel("Due day of First part"),
+      group.getByLabel("Due day of First part", { exact: true }),
       group.getByRole("button", { name: "Clear the due day of First part" }),
       group.getByRole("link", { name: "Pick the host" }),
       group.getByRole("link", { name: "TMS-9" }),

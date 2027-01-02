@@ -6,9 +6,9 @@ import { writeRequest } from "../../../api/client";
 import { issueMilestonesQuery } from "../../../api/queries";
 import { holdBackReads } from "../../../api/query-client";
 import { shape } from "../../writes/tab-storage";
-import { writesOf } from "../../writes/useWrites";
+import { useWriteSelection, writesOf } from "../../writes/useWrites";
 import { defineWriteKind, ofKind } from "../../writes/write-kind";
-import { isLive } from "../../writes/write-rows";
+import { firstPress, isLive, type Write } from "../../writes/write-rows";
 import { TIMELINE_WORDS } from "./timeline-words";
 
 export interface MilestoneDue {
@@ -17,51 +17,40 @@ export interface MilestoneDue {
   readonly value: string | null;
 }
 
-interface MilestoneDueWrite extends MilestoneDue {
-  readonly token: string;
-}
-
-interface WaitingDay {
-  readonly acceptedAt?: number;
-  readonly token: string;
+interface AcceptedDay {
+  readonly acceptedAt: number;
+  readonly id: number;
+  readonly milestoneId: string;
+  readonly pressed: number;
   readonly value: string | null;
 }
 
-type IssueDays = ReadonlyMap<string, readonly WaitingDay[]>;
-
 interface DayStore {
-  readonly days: Map<string, IssueDays>;
+  readonly accepted: Map<string, readonly AcceptedDay[]>;
   readonly listeners: Set<() => void>;
   readonly readsBegun: Map<string, number>;
   readonly subscribe: (listener: () => void) => () => void;
 }
 
 const stores = new WeakMap<QueryClient, DayStore>();
-let written = 0;
 let moment = 0;
 
 function tell(store: DayStore): void {
   for (const listener of [...store.listeners]) listener();
 }
 
-function put(store: DayStore, issueKey: string, held: Map<string, readonly WaitingDay[]>): void {
-  for (const [id, days] of held) if (days.length === 0) held.delete(id);
-  if (held.size === 0) store.days.delete(issueKey);
-  else store.days.set(issueKey, held);
+function keep(store: DayStore, issueKey: string, days: readonly AcceptedDay[]): void {
+  if (days.length === 0) store.accepted.delete(issueKey);
+  else store.accepted.set(issueKey, days);
   tell(store);
 }
 
 function readLanded(store: DayStore, issueKey: string): void {
-  const held = store.days.get(issueKey);
+  const days = store.accepted.get(issueKey);
   const begun = store.readsBegun.get(issueKey);
-  if (held === undefined || begun === undefined) return;
-  const stale = (day: WaitingDay) => day.acceptedAt !== undefined && day.acceptedAt < begun;
-  if (![...held.values()].some((days) => days.some(stale))) return;
-  put(
-    store,
-    issueKey,
-    new Map([...held].map(([id, days]) => [id, days.filter((day) => !stale(day))]))
-  );
+  if (days === undefined || begun === undefined) return;
+  const kept = days.filter((day) => day.acceptedAt >= begun);
+  if (kept.length !== days.length) keep(store, issueKey, kept);
 }
 
 function milestonesIssue(queryKey: readonly unknown[]): string | undefined {
@@ -76,7 +65,7 @@ function storeOf(client: QueryClient): DayStore {
   if (known !== undefined) return known;
   const listeners = new Set<() => void>();
   const store: DayStore = {
-    days: new Map(),
+    accepted: new Map(),
     listeners,
     readsBegun: new Map(),
     subscribe: (listener) => {
@@ -101,25 +90,43 @@ function storeOf(client: QueryClient): DayStore {
   return store;
 }
 
-function change(
-  client: QueryClient,
-  detail: MilestoneDue,
-  next: (days: readonly WaitingDay[]) => readonly WaitingDay[]
-): void {
-  const store = storeOf(client);
-  const held = new Map(store.days.get(detail.issueKey));
-  held.set(detail.milestoneId, next(held.get(detail.milestoneId) ?? []));
-  put(store, detail.issueKey, held);
+function dueWritesOf(rows: readonly Write[], issueKey: string): readonly Write<MilestoneDue>[] {
+  return rows.flatMap((row) => {
+    const due = ofKind(row, milestoneDueWrite);
+    return due?.detail.issueKey === issueKey && (isLive(due) || due.status === "made") ? [due] : [];
+  });
 }
 
 function laid(
   milestones: readonly MilestoneRead[] | undefined,
-  held: IssueDays | undefined
+  writes: readonly Write<MilestoneDue>[],
+  accepted: readonly AcceptedDay[] | undefined
 ): readonly MilestoneRead[] | undefined {
-  if (milestones === undefined || held === undefined) return milestones;
+  if (milestones === undefined) return milestones;
+  const days = [
+    ...(accepted ?? []),
+    ...writes.map((write) => ({
+      id: write.id,
+      milestoneId: write.detail.milestoneId,
+      pressed: firstPress(write),
+      value: write.detail.value,
+    })),
+  ];
+  if (days.length === 0) return milestones;
+  const newest = new Map<string, (typeof days)[number]>();
+  for (const day of days) {
+    const held = newest.get(day.milestoneId);
+    if (
+      held === undefined ||
+      day.pressed - held.pressed > 0 ||
+      (day.pressed === held.pressed && day.id >= held.id)
+    ) {
+      newest.set(day.milestoneId, day);
+    }
+  }
   return milestones.map((one) => {
-    const shown = held.get(one.id)?.at(-1);
-    return shown === undefined ? one : { ...one, due_date: shown.value };
+    const day = newest.get(one.id);
+    return day === undefined ? one : { ...one, due_date: day.value };
   });
 }
 
@@ -128,7 +135,11 @@ export function laidOver(
   issueKey: string,
   milestones: readonly MilestoneRead[] | undefined
 ): readonly MilestoneRead[] | undefined {
-  return laid(milestones, storeOf(client).days.get(issueKey));
+  return laid(
+    milestones,
+    dueWritesOf(writesOf(client).rows(), issueKey),
+    storeOf(client).accepted.get(issueKey)
+  );
 }
 
 export function useMilestonesShown(
@@ -136,8 +147,11 @@ export function useMilestonesShown(
   milestones: readonly MilestoneRead[] | undefined
 ): readonly MilestoneRead[] | undefined {
   const store = storeOf(useQueryClient());
-  const held = useSyncExternalStore(store.subscribe, () => store.days.get(issueKey));
-  return useMemo(() => laid(milestones, held), [held, milestones]);
+  const accepted = useSyncExternalStore(store.subscribe, () => store.accepted.get(issueKey));
+  const writes = useWriteSelection(`milestone-due:${issueKey}`, [{ kind: DUE_KIND }], (rows) =>
+    dueWritesOf(rows, issueKey)
+  );
+  return useMemo(() => laid(milestones, writes, accepted), [accepted, milestones, writes]);
 }
 
 function readAgain(client: QueryClient, issueKey: string): void {
@@ -160,43 +174,39 @@ function settle(client: QueryClient, issueKey: string): void {
   if (!dueWritesOut(client, issueKey)) readAgain(client, issueKey);
 }
 
-function accepted(client: QueryClient, detail: MilestoneDueWrite): void {
+function accepted(client: QueryClient, write: Write<MilestoneDue>): void {
+  const store = storeOf(client);
+  const { issueKey, milestoneId, value } = write.detail;
   moment += 1;
-  const at = moment;
-  change(client, detail, (days) =>
-    days.map((day) => (day.token === detail.token ? { ...day, acceptedAt: at } : day))
-  );
-  settle(client, detail.issueKey);
+  const day = { acceptedAt: moment, id: write.id, milestoneId, pressed: firstPress(write), value };
+  keep(store, issueKey, [
+    ...(store.accepted.get(issueKey) ?? []).filter((one) => one.id !== write.id),
+    day,
+  ]);
+  settle(client, issueKey);
 }
 
-function dropped(client: QueryClient, detail: MilestoneDueWrite): void {
-  change(client, detail, (days) => days.filter((day) => day.token !== detail.token));
-  settle(client, detail.issueKey);
-}
+const DUE_KIND = "milestone-due";
 
-const milestoneDueWrite = defineWriteKind<MilestoneDueWrite>({
+const milestoneDueWrite = defineWriteKind<MilestoneDue>({
   kept: shape.record({
     issueKey: shape.string,
     milestoneId: shape.string,
-    token: shape.string,
     value: shape.nullable(shape.string),
   }),
-  landed: (client, write) => accepted(client, write.detail),
-  name: "milestone-due",
-  refused: (client, write) => dropped(client, write.detail),
-  undone: (client, write) => dropped(client, write.detail),
+  landed: (client, write) => accepted(client, write),
+  name: DUE_KIND,
+  refused: (client, write) => settle(client, write.detail.issueKey),
+  undone: (client, write) => settle(client, write.detail.issueKey),
 });
 
 export function writeMilestoneDue(client: QueryClient, detail: MilestoneDue, name: string): void {
   const { issueKey, milestoneId, value } = detail;
   const queryKey = issueMilestonesQuery(issueKey).queryKey;
-  written += 1;
-  const token = `${performance.timeOrigin}:${written}`;
-  change(client, detail, (days) => [...days, { token, value }]);
   const release = holdBackReads(client, { keys: [queryKey] });
   writesOf(client)
     .run({
-      detail: { ...detail, token },
+      detail,
       issue: issueKey,
       kind: milestoneDueWrite,
       label: TIMELINE_WORDS.milestone_due_write(name, issueKey),

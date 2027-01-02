@@ -1110,7 +1110,7 @@ function dueWrites(first: string) {
     send.mockRestore();
     read.mockRestore();
   };
-  return { accept, client, refuse, shown, statuses, stop, write };
+  return { accept, answer, client, refuse, shown, statuses, stop, write };
 }
 
 test("two due-day writes on one milestone, both refused, with the read after them failed, show the day the server last confirmed, and the newer day stays while it is out", async () => {
@@ -1296,4 +1296,26 @@ test("a discarded clear behind a due-day write that is still sending shows that 
 
 test("a discarded clear behind a due-day write that is then refused shows the list's own day", async () => {
   expect(await discardedClear("refused")).toBe("2026-11-23");
+});
+
+test("a refused due-day write that is sent again by Retry shows its day while it is sent, and keeps it once it is accepted though the read after it fails", async () => {
+  const writes = dueWrites("2026-11-23");
+  try {
+    writes.write("2026-11-26");
+    await writes
+      .answer(0)
+      .then((held) => held.reject(new ApiError(403, { code: "FORBIDDEN", error: "refused" })));
+    await waitFor(() => expect(writes.statuses()).toEqual(["refused"]));
+    expect(writes.shown()).toBe("2026-11-23");
+    const refused = writesOf(writes.client).rows()[0];
+    if (refused === undefined) throw new Error("no refused write");
+    writesOf(writes.client).retry(refused.id);
+    await waitFor(() => expect(writes.statuses()).toEqual(["sending"]));
+    expect(writes.shown()).toBe("2026-11-26");
+    await writes.accept(1, "2026-11-26");
+    await waitFor(() => expect(writes.statuses()).toEqual([]));
+    expect(writes.shown()).toBe("2026-11-26");
+  } finally {
+    writes.stop();
+  }
 });
