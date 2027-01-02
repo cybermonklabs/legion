@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Name the current version of a project document, by slug or unambiguous filename. A retired document, which only its slug finds, is 409 DOCUMENT_RETIRED, as POST /api/v1/artifacts/{id}/versions answers it.",
+    "description": "Name the current version of a project document, by slug or unambiguous filename. A retired document, which only its slug finds, is 409 DOCUMENT_RETIRED, as POST /api/v1/artifacts/{id}/versions answers it. A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER before a row is read, unless an earlier check refuses them.",
     "operationId": "postApiV1ProjectsByKeyArtifactsBySlugVersions",
     "parameters": [
       {
@@ -41,6 +41,15 @@
     "responses": {
       "default": {
         "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -51,6 +60,15 @@
       },
       "201": {
         "description": "Created",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {

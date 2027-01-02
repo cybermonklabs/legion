@@ -1,6 +1,7 @@
 package asof_test
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -14,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 var shadowedTables = []string{
@@ -27,11 +30,13 @@ var shadowedTables = []string{
 }
 
 var emptyAtEveryCut = map[string]bool{
-	"graph_tuples": true, "artifact_version_counts": true,
-	"pull_request_heads": true, "merge_window_repositories": true, "workflow_task_slots": true,
+	"artifact_version_counts": true,
+	"pull_request_heads":      true, "merge_window_repositories": true, "workflow_task_slots": true,
 	"workflow_tuples": true, "workflow_nodes": true,
 	"workflow_task_pull_requests": true, "workflow_run_reports": true, "workflow_run_launches": true,
 }
+
+var readAtACut = map[string]string{"graph_tuples": "from_kind = 'priority' or to_kind = 'priority'"}
 
 type column struct{ name, kind, collation string }
 
@@ -67,7 +72,7 @@ func TestEveryShadowAnswersEveryColumnOfItsTable(t *testing.T) {
 	for _, table := range shadowed {
 		t.Run("rows of "+table+" at a cut of now", func(t *testing.T) {
 			var stored int
-			if err := w.database.Pool.QueryRow(ctx, "select count(*) from "+table).Scan(&stored); err != nil {
+			if err := w.database.Pool.QueryRow(ctx, "select count(*) from "+table+" where "+cmp.Or(readAtACut[table], "true")).Scan(&stored); err != nil {
 				t.Fatalf("count the rows of %s: %v", table, err)
 			}
 			if stored == 0 {
@@ -294,7 +299,9 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 	w.event(issueOwned(key), "ask.opened", ask.Author, model.NewAskEventPayload(ask, model.ReferenceChanges{}, ""), made)
 	w.exec(`insert into ask_followers (ask_id, session_id, since) values ($1, 's-1', $2)`, askID, made)
 	w.exec(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-		values ('ask', $1, 'answer_state', 'value', 'open', $2, $3, 0)`, askID, made, w.encode(ask.Author))
+		values ('ask', $1, 'answer_state', 'value', 'open', $2, $3, 0),
+			('priority', 'asof-priority', 'title', 'value', 'Ship', $2, $3, 0),
+			('issue', 'ASOF-1', 'advances', 'priority', 'asof-priority', $2, $3, 0)`, askID, made, w.encode(ask.Author))
 
 	replyID := "00000000-0000-4000-8000-0000000000c1"
 	turn := "human"
@@ -731,12 +738,14 @@ func TestATupleAssertedOrRetractedAfterTheCutIsNotSeenAtTheCut(t *testing.T) {
 	if got, want := relations(t, ctx), []string{"polish asserted=true", "ship asserted=false"}; !slices.Equal(got, want) {
 		t.Errorf("the relations now are %v, want %v", got, want)
 	}
-	history, err := prioritystore.History(atCut(t, "2026-11-10T11:00:00Z"), w.database.Pool, prioritystore.KindIssue, "ASOF-1", prioritystore.RelationAdvances)
-	if err != nil {
-		t.Fatalf("read the log at the cut: %v", err)
-	}
-	if len(history) != 1 || history[0].ToID != "ship" || !history[0].Asserted {
-		t.Errorf("the log at the cut is %+v, want the one tuple asserting ship", history)
+	for _, table := range []string{"priority_tuples", "graph_tuples"} {
+		rows, err := w.database.Pool.Query(atCut(t, "2026-11-10T11:00:00Z"), `
+			select to_id, asserted from `+table+` where from_kind = $1 and from_id = $2 and kind = $3 order by seq`,
+			prioritystore.KindIssue, "ASOF-1", prioritystore.RelationAdvances)
+		history := scanAll(t, rows, err)
+		if len(history) != 1 || history[0]["to_id"] != "ship" || history[0]["asserted"] != true {
+			t.Errorf("the log of %s at the cut is %+v, want the one tuple asserting ship", table, history)
+		}
 	}
 }
 
@@ -1191,6 +1200,91 @@ func TestTheVersionCountAtACutCountsTheVersionsThen(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A create dates the first version with the start of its transaction, and the document's own row with
+// a later reading of the clock (docs.QueueNewArtifact). The row's time alone would leave the document
+// out at the very time that its first version names.
+func TestADocumentIsReadFromTheTimeOfItsFirstVersion(t *testing.T) {
+	w := newWorld(t)
+	w.project("ASFV", "carol", when(t, "2026-11-10T08:00:00Z"))
+	first := when(t, "2026-11-10T09:00:00.5Z")
+	created := first.Add(94 * time.Millisecond)
+	for _, document := range []struct {
+		slug     string
+		versions int
+		from     time.Time
+	}{
+		{"written-with-its-first-version", 2, first},
+		{"without-a-version", 0, created},
+	} {
+		t.Run(document.slug, func(t *testing.T) {
+			var id string
+			if err := w.database.Pool.QueryRow(context.Background(), `
+				insert into artifacts (project_key, slug, name, kind, created_by, created_at)
+				values ('ASFV', $1, $1, 'doc', $2, $3) returning id::text`, document.slug, w.encode(alice), created).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			for number := range document.versions {
+				w.exec(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, $2, 'A text.', $3)`,
+					id, number+1, first.Add(time.Duration(number)*time.Hour))
+			}
+			for _, row := range []struct {
+				cut  time.Time
+				want int
+			}{{document.from.Add(-time.Microsecond), 0}, {document.from, 1}, {created, 1}} {
+				var found int
+				if err := w.database.Pool.QueryRow(atCut(t, row.cut.Format(time.RFC3339Nano)),
+					`select count(*) from artifacts where id = $1`, id).Scan(&found); err != nil {
+					t.Fatal(err)
+				}
+				if found != row.want {
+					t.Errorf("the read at %s finds the document %d times, want %d", row.cut.Format(time.RFC3339Nano), found, row.want)
+				}
+			}
+		})
+	}
+}
+
+// Each past read of documents passes over every document made since. Looking up the first version of
+// each of them costs a read of a year ago one lookup for every document of that year.
+func TestAPastReadLooksUpNoFirstVersionOfADocumentMadeLongAfterIt(t *testing.T) {
+	w := newWorld(t)
+	ctx := context.Background()
+	cut := when(t, "2026-11-10T09:00:00Z")
+	w.project("ASLV", "carol", cut.Add(-time.Hour))
+	const soon, late = 3, 200
+	for _, made := range []struct {
+		name  string
+		count int
+		after time.Duration
+	}{{"soon", soon, 59 * time.Minute}, {"late", late, 61 * time.Minute}} {
+		w.exec(`
+			with made as (
+				insert into artifacts (project_key, slug, name, kind, created_by, created_at)
+				select 'ASLV', $1 || '-' || n, $1 || '-' || n, 'doc', $2::jsonb, $3::timestamptz from generate_series(1, $4::int) n
+				returning id, created_at)
+			insert into artifact_versions (artifact_id, number, markdown, created_at)
+			select id, 1, 'A text.', created_at from made`, made.name, w.encode(alice), cut.Add(made.after), made.count)
+	}
+	if err := testdb.ExecSetupMaintenance(ctx, w.database.Pool, `vacuum analyze artifacts, artifact_versions`); err != nil {
+		t.Fatal(err)
+	}
+	bound, err := asof.Bind(`select count(*) from artifacts where project_key = $1`, mustCut(t, cut.Format(time.RFC3339Nano)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, text := explaintest.AnalyzedPlan(t, ctx, w.database.Pool, bound, "ASLV")
+	var versions []explaintest.Node
+	for _, node := range explaintest.Nodes(t, plan) {
+		if node.Relation == "artifact_versions" {
+			versions = append(versions, node)
+		}
+	}
+	if read := explaintest.RowsHandled(versions); read != soon {
+		t.Errorf("the read looks up %v first versions, want %d: those of the documents made within the hour after it, and none of the %d made later:\n%s",
+			read, soon, late, text)
 	}
 }
 

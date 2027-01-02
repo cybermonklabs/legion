@@ -95,7 +95,7 @@ func releaseFollowedSession(t *testing.T, rig *sessionConsumerRig, sessionID str
 
 func reapFollowedSession(t *testing.T, rig *sessionConsumerRig, ids ...string) {
 	t.Helper()
-	reapAt := time.Now().Add(store.InterestReapAllowance(store.InterestReapGrace) + time.Minute)
+	reapAt := time.Now().Add(store.InterestReapAllowance(store.InterestReapGrace) + 5*time.Minute)
 	reaper, err := store.Open(t.Context(), rig.harness.client.Conn, store.WithReplicas(1), store.WithClock(func() time.Time { return reapAt }), store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the reaping listener's registry: %v", err)
@@ -169,7 +169,7 @@ func TestAReleasedSessionIsWokenByAMessageOnEachTopicItKeptAndReceivesIt(t *test
 
 	registerFollowedSession(t, rig, sessionID, "process-2", contracts.LegacyAgentSubject(sessionID))
 	ctx := testwait.Context(t)
-	pull, err := rig.consumers.Pull(ctx, sessionID, fixedConsumerName(t, sessionID))
+	pull, err := rig.consumers.Pull(ctx, sessionID, fixedConsumerName(t, sessionID), nil)
 	if err != nil {
 		t.Fatalf("pull the resumed session's consumer: %v", err)
 	}

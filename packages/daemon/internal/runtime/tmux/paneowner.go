@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/procchildren"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -264,21 +265,17 @@ func (r *Runtime) paneShim(root incarnation) (pid, uid int, err error) {
 		if err != nil {
 			return err
 		}
-		if isWorkerShim(cmdline) {
+		if isPaneProgram(cmdline) {
 			if uids[0] != uids[1] || uids[1] != uids[2] || uids[2] != uids[3] {
 				return fmt.Errorf("the worker shim %d runs with real, effective, saved and filesystem uids %v, which do not agree", current.pid, uids)
 			}
 			shims = append(shims, struct{ pid, uid int }{current.pid, uids[1]})
 		} else {
-			children, err := r.readProc(fmt.Sprintf("/proc/%d/task/%d/children", current.pid, current.pid))
+			children, err := procchildren.Read(current.pid, r.readProc, r.listProc)
 			if err != nil {
 				return err
 			}
-			for _, word := range strings.Fields(string(children)) {
-				pid, err := strconv.Atoi(word)
-				if err != nil || pid <= 0 {
-					return fmt.Errorf("the children of process %d hold %q, which is no pid", current.pid, word)
-				}
+			for _, pid := range children {
 				child, err := r.childOf(current.pid, pid)
 				if err != nil {
 					return err
@@ -309,13 +306,13 @@ func (r *Runtime) paneShim(root incarnation) (pid, uid int, err error) {
 	return shims[0].pid, shims[0].uid, nil
 }
 
-func isWorkerShim(cmdline []byte) bool {
+func isPaneProgram(cmdline []byte) bool {
 	_, rest, ok := bytes.Cut(bytes.TrimRight(cmdline, "\x00"), []byte{0})
 	if !ok {
 		return false
 	}
 	second, _, _ := bytes.Cut(rest, []byte{0})
-	return string(second) == "worker-shim"
+	return slices.Contains(panePrograms, string(second))
 }
 
 func (r *Runtime) childOf(parent, pid int) (incarnation, error) {

@@ -1,21 +1,8 @@
 import { type Mock, mock, spyOn } from "bun:test";
-import type { CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
-
-import {
-  ApiError,
-  api,
-  type CreateArtifactReviewInput,
-  type DeclineAskInput,
-  type WriteBounds,
-  type WriteMethod,
-  type WriteRequest,
-} from "../api/client";
-import type { Body, Result } from "../api/paths";
 import type {
   AnswerAskInput,
   ArtifactReview,
   Ask,
-  AskSnooze,
   Comment,
   CreateAgentMessageInput,
   CreateCommentInput,
@@ -27,13 +14,28 @@ import type {
   InboxTypedReadRequest,
   Issue,
   Message,
-  PatchPriorityInput,
-  Priority,
   UpdateIssueInput,
   UserAgentState,
   UserAgentStateInput,
   UserIssueState,
-} from "../api/types";
+} from "@legion/contracts";
+import type {
+  CommentBodyInput,
+  CommentBodyV2,
+  MarkV2,
+  PatchPriorityInput,
+  Priority,
+} from "@legion/contracts/dispatch-api-v2";
+import {
+  ApiError,
+  api,
+  type CreateArtifactReviewInput,
+  type DeclineAskInput,
+  type WriteBounds,
+  type WriteMethod,
+  type WriteRequest,
+} from "../api/client";
+import type { Body, Result } from "../api/paths";
 
 export interface SendAnswers {
   readonly answer: <R extends WriteRequest>(
@@ -76,13 +78,18 @@ type RouteCall = (...args: unknown[]) => Promise<unknown>;
 interface Route {
   readonly method: WriteMethod;
   readonly path: RegExp;
+  readonly accepts: (body: unknown) => boolean;
   readonly answer: RouteCall;
 }
 
 const routes: Route[] = [];
 let routing: { restore: () => void } | undefined;
 
-export function answerRoute<F extends RouteAnswer>(method: WriteMethod, path: string): Mock<F> {
+export function answerRoute<F extends RouteAnswer>(
+  method: WriteMethod,
+  path: string,
+  accepts: (body: unknown) => boolean = () => true
+): Mock<F> {
   const pattern = new RegExp(
     `^${path
       .split("*")
@@ -93,7 +100,7 @@ export function answerRoute<F extends RouteAnswer>(method: WriteMethod, path: st
   const unanswered = (async () => undefined) as unknown as F;
   const answer = mock<F>(unanswered);
   const call = answer as unknown as RouteCall;
-  const route: Route = { answer: call, method, path: pattern };
+  const route: Route = { accepts, answer: call, method, path: pattern };
   routes.unshift(route);
   if (routing === undefined) {
     const real = api.send.bind(api);
@@ -102,8 +109,8 @@ export function answerRoute<F extends RouteAnswer>(method: WriteMethod, path: st
       bounds: WriteBounds,
       timingRoute?: Parameters<typeof api.send>[2]
     ) => {
-      for (const { answer: answered, method: on, path: at } of routes) {
-        const matched = request.method === on ? at.exec(request.path) : null;
+      for (const { accepts: takes, answer: answered, method: on, path: at } of routes) {
+        const matched = request.method === on && takes(request.body) ? at.exec(request.path) : null;
         if (matched === null) continue;
         bounds.sent?.(request);
         return answered(...matched.slice(1).map(decodeURIComponent), request.body, bounds);
@@ -126,7 +133,7 @@ export const answerIssuePatches = () => answerRoute<IssuePatchRoute>("PATCH", "/
 export const answerPriorityPatches = () =>
   answerRoute<(id: string, input: PatchPriorityInput, bounds: WriteBounds) => Promise<Priority>>(
     "PATCH",
-    "/api/v1/priorities/*"
+    "/api/v2/priorities/*"
   );
 
 export const PRIORITY_TITLE_CHANGED = new ApiError(409, {
@@ -196,15 +203,36 @@ export const answerAskDeclines = () =>
     "/api/v1/asks/*/decline"
   );
 
-export const answerArtifactReviews = () =>
+type ReviewBody = Omit<CreateArtifactReviewInput, "version">;
+
+export const answerVersionReviews = () =>
   answerRoute<
-    (id: string, input: CreateArtifactReviewInput, bounds: WriteBounds) => Promise<ArtifactReview>
-  >("POST", "/api/v1/artifacts/*/reviews");
+    (id: string, version: string, input: ReviewBody, bounds: WriteBounds) => Promise<ArtifactReview>
+  >("POST", "/api/v1/artifacts/*/versions/*/reviews");
+
+export const answerArtifactReviews = () => {
+  const answer = mock(
+    async (_id: string, _input: ReviewBody, _bounds: WriteBounds) => undefined as never
+  ) as Mock<(id: string, input: ReviewBody, bounds: WriteBounds) => Promise<ArtifactReview>>;
+  answerVersionReviews().mockImplementation((id, version, input, bounds) => {
+    if (!/^[1-9]\d*$/u.test(version)) {
+      return Promise.reject(new Error(`a review of ${id} names version ${version}`));
+    }
+    return answer(id, input, bounds);
+  });
+  return answer;
+};
+
+export type AskSnoozeMark = Pick<MarkV2, "snoozed_until">;
+
+function unsnoozes(body: unknown): boolean {
+  return (body as { readonly snoozed_until?: unknown } | undefined)?.snoozed_until === null;
+}
 
 export const answerAskSnoozes = () =>
   answerRoute<
-    (id: string, body: { snoozed_until: string }, bounds: WriteBounds) => Promise<AskSnooze>
-  >("PUT", "/api/v1/me/asks/*/snooze");
+    (id: string, body: { snoozed_until: string }, bounds: WriteBounds) => Promise<AskSnoozeMark>
+  >("PATCH", "/api/v2/me/marks/ask/*", (body) => !unsnoozes(body));
 
 export const answerAgreements = () =>
   answerRoute<
@@ -216,9 +244,10 @@ export const answerAgreements = () =>
   >("PUT", "/api/v1/asks/*/agreement");
 
 export const answerAskUnsnoozes = () =>
-  answerRoute<(id: string, body: undefined, bounds: WriteBounds) => Promise<void>>(
-    "DELETE",
-    "/api/v1/me/asks/*/snooze"
+  answerRoute<(id: string, body: { snoozed_until: null }, bounds: WriteBounds) => Promise<unknown>>(
+    "PATCH",
+    "/api/v2/me/marks/ask/*",
+    unsnoozes
   );
 
 export const answerAskHandOns = () =>

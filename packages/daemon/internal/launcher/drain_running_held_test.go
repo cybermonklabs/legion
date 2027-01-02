@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -39,7 +38,7 @@ func TestControllerDrainRunningHeldPIDOneHelper(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			guard := &pidGuard{}
-			m := &manager{cfg: Config{StopGrace: time.Second}, guard: guard}
+			m := &manager{cfg: Config{ReapOrphans: true}, guard: guard, scope: 1}
 			marks := t.TempDir()
 			released, waiting := filepath.Join(marks, "released"), filepath.Join(marks, "waiting")
 			end := endPIDOne(t)
@@ -63,9 +62,9 @@ func TestControllerDrainRunningHeldPIDOneHelper(t *testing.T) {
 			if _, ppid, _, ok := statStateParentAndGroup("/proc", own); !ok || ppid != pid {
 				t.Fatalf("pid %d, which wrote %s, has parent %d (stat read %t), want the held child %d", own, waiting, ppid, ok, pid)
 			}
-			began := time.Now()
-			m.cleanExitedGeneration()
-			t.Logf("the drain returned after %s", time.Since(began).Round(time.Millisecond))
+			if err := m.endScope(1); err != nil {
+				t.Fatal(err)
+			}
 			if err := os.WriteFile(released, nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -76,88 +75,15 @@ func TestControllerDrainRunningHeldPIDOneHelper(t *testing.T) {
 			}
 		})
 	}
-	t.Run("a held child's group member that PID 1 adopted", func(t *testing.T) {
-		guard := &pidGuard{}
-		m := &manager{cfg: Config{StopGrace: time.Second}, guard: guard}
-		marks := t.TempDir()
-		end := endPIDOne(t)
-		started, released, finished := filepath.Join(marks, "started"), filepath.Join(marks, "released"), filepath.Join(marks, "finished")
-		ctx, cancel := context.WithTimeout(context.Background(), waitBound(t))
-		defer cancel()
-		held := exec.CommandContext(ctx, "/bin/sh", "-c", `( sh -c 'echo $$ >"$1"; while [ ! -e "$3" ]; do sleep 0.01; done; : >"$2"' sh "$1" "$2" "$3" & )
-until [ -s "$1" ]; do sleep 0.01; done
-member=$(cat "$1")
-while [ ! -e "$2" ]; do kill -0 "$member" 2>/dev/null || exit 9; sleep 0.01; done
-exit 5`, "sh", started, finished, released)
-		procgroup.Configure(held)
-		pid, err := guard.start(held)
-		if err != nil {
-			t.Fatal(err)
-		}
-		waitHeld := end.own(held)
-		testwait.WithinPolling(t, waitBound(t), testwait.Poll, "PID 1 to adopt the held child's group member", func() bool {
-			body, err := os.ReadFile(started)
-			if err != nil {
-				return false
-			}
-			member, err := strconv.Atoi(strings.TrimSpace(string(body)))
-			_, ppid, _, ok := statStateParentAndGroup("/proc", member)
-			return err == nil && ok && ppid == 1
-		})
-		m.cleanExitedGeneration()
-		if err := os.WriteFile(released, nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		err = waitHeld()
-		guard.done(pid)
-		if held.ProcessState == nil || held.ProcessState.ExitCode() != 5 {
-			t.Errorf("the held child reads %v (%v), want its own exit 5: the drain ended its group's orphan", held.ProcessState, err)
-		}
-	})
-	t.Run("a held child that keeps forking", func(t *testing.T) {
-		for round := range 20 {
-			guard := &pidGuard{}
-			m := &manager{cfg: Config{StopGrace: 50 * time.Millisecond}, guard: guard}
-			held := exec.CommandContext(context.Background(), "/bin/sh", "-c",
-				`i=0; while [ $i -lt 300 ]; do /bin/true || exit 9; i=$((i+1)); done; exit 5`)
-			procgroup.Configure(held)
-			pid, err := guard.start(held)
-			if err != nil {
-				t.Fatal(err)
-			}
-			stop, drained := make(chan struct{}), make(chan int)
-			go func() {
-				drains := 0
-				for {
-					select {
-					case <-stop:
-						drained <- drains
-						return
-					default:
-						m.cleanExitedGeneration()
-						drains++
-					}
-				}
-			}()
-			err = held.Wait()
-			close(stop)
-			drains := testwait.Receive(t, "the drain loop to stop", drained)
-			guard.done(pid)
-			if held.ProcessState == nil || held.ProcessState.ExitCode() != 5 {
-				t.Fatalf("round %d: the held child reads %v (%v) after %d drains, want its own exit 5: a drain signalled a child it forked", round, held.ProcessState, err, drains)
-			}
-		}
-	})
 	t.Run("what the generation left is ended around a held child", func(t *testing.T) {
-		grace := 500 * time.Millisecond
 		guard := &pidGuard{}
-		m := &manager{cfg: Config{StopGrace: grace}, guard: guard}
+		m := &manager{cfg: Config{ReapOrphans: true}, guard: guard, scope: 1}
 		released := filepath.Join(t.TempDir(), "released")
 		ignoring := filepath.Join(t.TempDir(), "ignoring")
 		end := endPIDOne(t)
 		ctx, cancel := context.WithTimeout(context.Background(), waitBound(t))
 		defer cancel()
-		held := exec.CommandContext(ctx, "/bin/sh", "-c", `while [ ! -e "$1" ]; do sleep 0.01; done; exit 5`, "sh", released)
+		held := exec.CommandContext(ctx, "/bin/sh", "-c", `while [ ! -e "$1" ]; do sleep 0.01 || exit 9; done; exit 5`, "sh", released)
 		pid, err := guard.start(held)
 		if err != nil {
 			t.Fatal(err)
@@ -172,30 +98,11 @@ exit 5`, "sh", started, finished, released)
 			_, err := os.Stat(ignoring)
 			return err == nil
 		})
-		drained := make(chan time.Duration, 1)
-		ended := make(chan struct{})
-		began := time.Now()
-		go func() {
-			defer close(ended)
-			m.cleanExitedGeneration()
-			drained <- time.Since(began)
-		}()
-		end.join(ended)
-		var took time.Duration
-		select {
-		case took = <-drained:
-		case <-time.After(waitBound(t)):
-			t.Fatal("the drain had not returned under the test's hang guard: it did not kill the process the generation left, which ignores SIGTERM and sleeps an hour")
-		}
-		t.Logf("the drain returned after %s", took.Round(time.Millisecond))
-		if took < grace {
-			t.Errorf("the drain returned after %s, want past its %s grace: the process it left ignores SIGTERM", took, grace)
-		}
-		if took > grace+10*time.Second {
-			t.Errorf("the drain returned after %s, past its %s grace and ten seconds: it did not kill the process it left at the grace the case configured (the launcher's default is 30 s)", took, grace)
+		if err := m.endScope(1); err != nil {
+			t.Fatal(err)
 		}
 		if err := syscall.Kill(left.Process.Pid, 0); !errors.Is(err, syscall.ESRCH) {
-			_ = guard.signalNamespace(syscall.SIGKILL)
+			_ = left.Process.Kill()
 			t.Errorf("the process the generation left, %d, was still there after the drain returned (%v): the drain did not end and reap it", left.Process.Pid, err)
 		}
 		if err := waitLeft(); !reapedByAnother(err) {
@@ -229,7 +136,6 @@ func TestGuardReapsAHeldGroupsOrphanPIDOneHelper(t *testing.T) {
 		name string
 		pass func(guard *pidGuard) error
 	}{
-		{"the drain's pass", func(guard *pidGuard) error { _, err := guard.reap(); return err }},
 		{"the orphan reaper's pass", func(guard *pidGuard) error { return guard.reapOrphans() }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -275,7 +181,6 @@ func TestGuardReapsAHeldGroupsOrphanPIDOneHelper(t *testing.T) {
 }
 
 type pidOneEnd struct {
-	joins []<-chan struct{}
 	waits []func()
 }
 
@@ -286,18 +191,11 @@ func endPIDOne(t *testing.T) *pidOneEnd {
 			t.Error("the case's end may kill(-1) only as PID 1 of its own namespace")
 			return
 		}
-		if err := signalGeneration(0, syscall.SIGKILL); err != nil {
+		if err := signalEverything(syscall.SIGKILL); err != nil {
 			t.Error(err)
 		}
 		bound, stop := context.WithTimeout(context.Background(), cleanupBound(t))
 		defer stop()
-		for _, done := range e.joins {
-			select {
-			case <-done:
-			case <-bound.Done():
-				t.Error("a worker the case started had not returned at the teardown's bound")
-			}
-		}
 		for _, wait := range e.waits {
 			wait()
 		}
@@ -319,38 +217,4 @@ func (e *pidOneEnd) own(cmd *exec.Cmd) func() error {
 	wait := sync.OnceValue(cmd.Wait)
 	e.waits = append(e.waits, func() { _ = wait() })
 	return wait
-}
-
-func (e *pidOneEnd) join(done <-chan struct{}) { e.joins = append(e.joins, done) }
-
-func TestTheDrainsSignalsPassOverAProcessTheyMayNotSignal(t *testing.T) {
-	t.Parallel()
-	var signalled []int
-	kill := func(pid int, _ syscall.Signal) error {
-		signalled = append(signalled, pid)
-		switch pid {
-		case 11:
-			return syscall.EPERM
-		case 12:
-			return syscall.ESRCH
-		}
-		return nil
-	}
-	if err := signalEach([]int{10, 11, 12, 13}, syscall.SIGTERM, kill); err != nil {
-		t.Fatalf("signalEach answered %v, want nil: a process it may not signal, or one gone, is passed over", err)
-	}
-	if want := []int{10, 11, 12, 13}; !slices.Equal(signalled, want) {
-		t.Errorf("signalEach signalled %v, want every process of the listing, %v", signalled, want)
-	}
-	signalled = nil
-	failing := func(pid int, _ syscall.Signal) error {
-		signalled = append(signalled, pid)
-		if pid == 11 {
-			return syscall.EINVAL
-		}
-		return nil
-	}
-	if err := signalEach([]int{10, 11, 12}, syscall.SIGTERM, failing); !errors.Is(err, syscall.EINVAL) || !slices.Equal(signalled, []int{10, 11}) {
-		t.Errorf("signalEach answered %v after signalling %v, want EINVAL from process 11 and no signal after it", err, signalled)
-	}
 }

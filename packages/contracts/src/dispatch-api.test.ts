@@ -6,8 +6,10 @@ import apiDocument from "../schemas/dispatch-openapi.json";
 import {
   type Actor,
   ActorSchema,
+  type Anchor,
   ArtifactApprovalSchema,
   ArtifactReviewEventPayloadSchema,
+  type Ask,
   AskEventPayloadSchema,
   answerNotKept,
   CHECK_STATES_UNSETTLED,
@@ -59,44 +61,56 @@ import {
   signInScopes,
   sleep,
   WrittenArtifactReviewEventPayloadSchema,
+  WrittenAskEventPayloadSchema,
   WrittenCommentEventPayloadSchema,
   WrittenIssueEventPayloadSchema,
 } from "./dispatch-api";
 
-test("result events keep the check when the recording issue is omitted", () => {
-  const common = {
-    result_id: "result-1",
-    check_issue: "EXAMPLE-1",
-    check_block_id: "check-1",
-    commit_sha: "a".repeat(40),
-  };
+test("result events keep the check when the reader does not see the result", () => {
+  const check = { result_id: "result-1", check_issue: "EXAMPLE-1", check_block_id: "check-1" };
   const recorded = {
-    ...common,
+    ...check,
     check_artifact_id: "document-1",
     check_version: 1,
     when: "before_merge",
-    verdict: "pass",
-    role: "tester",
   } as const;
-  const retracted = { ...common, reason: "Ran the wrong check." };
-  expect(CheckResultEventPayloadSchema.parse({ ...recorded, issue: "EXAMPLE-2" })).toEqual({
+  const result = { issue: "EXAMPLE-2", commit_sha: "a".repeat(40) };
+  for (const payload of [
+    recorded,
+    { ...recorded, ...result, verdict: "pass" as const, role: "tester" },
+  ]) {
+    expect(CheckResultEventPayloadSchema.parse(payload)).toEqual(payload);
+  }
+  for (const payload of [check, { ...check, ...result, reason: "Ran the wrong check." }]) {
+    expect(CheckResultRetractedEventPayloadSchema.parse(payload)).toEqual(payload);
+  }
+  const unnamed = { ...recorded, result_id: undefined };
+  expect(CheckResultEventPayloadSchema.safeParse(unnamed).success).toBe(false);
+  expect(CheckResultRetractedEventPayloadSchema.safeParse(unnamed).success).toBe(false);
+});
+
+test("result.recorded carries a request, an attempt and a not-ran where the result has them", () => {
+  const recorded = {
+    result_id: "result-1",
+    issue: "EXAMPLE-1",
+    check_issue: "EXAMPLE-1",
+    check_artifact_id: "document-1",
+    check_block_id: "check-1",
+    check_version: 1,
+    when: "before_merge",
+    verdict: "fail",
+    role: "tester",
+    commit_sha: "a".repeat(40),
+  } as const;
+  const attempt = {
     ...recorded,
-    issue: "EXAMPLE-2",
-  });
-  expect(
-    CheckResultRetractedEventPayloadSchema.parse({ ...retracted, issue: "EXAMPLE-2" })
-  ).toEqual({
-    ...retracted,
-    issue: "EXAMPLE-2",
-  });
-  expect(CheckResultEventPayloadSchema.safeParse(recorded)).toMatchObject({
-    success: true,
-    data: recorded,
-  });
-  expect(CheckResultRetractedEventPayloadSchema.safeParse(retracted)).toMatchObject({
-    success: true,
-    data: retracted,
-  });
+    request_id: "step/run-1",
+    attempt_id: "step/run-1/EXAMPLE-1/check-1/1",
+    ran: false,
+  };
+  expect(CheckResultEventPayloadSchema.parse(attempt)).toEqual(attempt);
+  expect(CheckResultEventPayloadSchema.parse(recorded)).toEqual(recorded);
+  expect(CheckResultEventPayloadSchema.safeParse({ ...attempt, ran: "no" }).success).toBe(false);
 });
 
 test("a child event with no readable parent still has a valid event header", () => {
@@ -172,6 +186,7 @@ describe("retriesUnderKey", () => {
     for (const status of [500, 502, 503, 504, 599, 408, 429]) {
       expect(retriesUnderKey(status, undefined)).toBe(true);
     }
+    expect(retriesUnderKey(503, "WRITE_CONFLICT")).toBe(true);
     expect(retriesUnderKey(409, IDEMPOTENCY_KEY_IN_FLIGHT)).toBe(true);
   });
 
@@ -420,6 +435,7 @@ test("an issue event parses with status-write fields and without them", () => {
       "a person's close through a bearer",
       { status: "done", closed_at: issue.updated_at, closed_by_person: true },
     ],
+    ["a blocked issue's written eligibility", { eligible: false, unmet_blockers: ["ACME-1"] }],
     ["no member, as every other write's event and an older Dispatch's send it", {}],
   ] as const) {
     const payload = { ...issue, ...fields };
@@ -492,8 +508,13 @@ test("the envelope Dispatch publishes for an announcement carries a payload this
   expect(envelope.topic).toBe(DISPATCH_SERVER_STARTED_SUBJECT);
   expect(DispatchServerStartedPayloadSchema.parse(JSON.parse(envelope.payload))).toEqual({
     commit: "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c",
-    emits: ["step.recorded", "plan.recorded"],
-    emits_fields: ["handoff.recorded:waits_for"],
+    emits: ["step.recorded", "plan.recorded", "milestone.recorded"],
+    emits_fields: [
+      "handoff.recorded:waits_for",
+      "result.recorded:request_id",
+      "result.recorded:attempt_id",
+      "result.recorded:ran",
+    ],
     started_at: "2026-10-27T12:00:00Z",
   });
 });
@@ -557,6 +578,76 @@ test("preserves block-pinned and legacy anchors in ask event payloads", () => {
     project: "CORE",
     slug: "spec",
   });
+});
+
+test("reads the block an anchor refresh cleared and the orphaned flag it found", () => {
+  const anchor: Anchor = {
+    artifact_id: "artifact-1",
+    block_id: null,
+    mark_id: "mark-1",
+    orphaned: true,
+    quote: "Removed text",
+    version: 3,
+  };
+  const ask = {
+    anchor,
+    artifact_id: null,
+    block_id: null,
+    answer: null,
+    author: { id: "session-1", kind: "session" } as const,
+    created_at: "2026-09-18T00:00:00Z",
+    edited_at: null,
+    id: "ask-1",
+    issue_key: "CORE-1",
+    kind: "question" as const,
+    multiple: false,
+    opened_event_id: 7,
+    options: [{ label: "Review the revised plan" }],
+    question: "Where does this anchor stand?",
+    state: "open" as const,
+    urgency: "med" as const,
+    asked_of: null,
+    asked_of_by: null,
+    asked_of_at: null,
+  } satisfies Ask;
+  const refreshed = { cleared_block_id: "block-1", orphaned_before: false };
+  expect(WrittenAskEventPayloadSchema.parse({ ...ask, ...refreshed })).toMatchObject(refreshed);
+  const moved = WrittenAskEventPayloadSchema.parse({ ...ask, orphaned_before: true });
+  expect(moved.cleared_block_id).toBeUndefined();
+  expect(moved.orphaned_before).toBe(true);
+  expect(WrittenAskEventPayloadSchema.parse(ask).orphaned_before).toBeUndefined();
+
+  const comment = {
+    anchor,
+    answers: null,
+    artifact_id: null,
+    artifact_name: "spec.md",
+    reply_block: null,
+    author: { id: "session-1", kind: "session" } as const,
+    body: "This suggestion is now stale.",
+    created_at: "2026-09-18T00:00:00Z",
+    deleted_at: null,
+    deleted_by: null,
+    deliveries: [],
+    edited_at: null,
+    id: "comment-1",
+    issue_key: "CORE-1",
+    mentions: [],
+    reply_to: null,
+    resolved: false,
+    resolved_at: null,
+    resolved_by: null,
+    suggestion: { accepted: null, replace_with: "Replacement" },
+    ask_id: null,
+    turn: null,
+  };
+  expect(WrittenCommentEventPayloadSchema.parse({ ...comment, ...refreshed })).toMatchObject(
+    refreshed
+  );
+  expect(WrittenCommentEventPayloadSchema.parse(comment).cleared_block_id).toBeUndefined();
+  expect(
+    WrittenCommentEventPayloadSchema.safeParse({ ...comment, cleared_block: "block-1" }).success
+  ).toBe(false);
 });
 
 // If this test fails because it is brittle, delete it.

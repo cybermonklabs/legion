@@ -21,12 +21,14 @@ func (s *Store) CreateResultGrant(ctx context.Context, grant MintedGrant) error 
 	if err != nil {
 		return fmt.Errorf("oauthstore: encode the result grant's claims: %w", err)
 	}
-	if _, err := s.db(ctx).Exec(ctx, `insert into result_grants (id, placeholder_sha256, subject, session, principal, scopes, extra, entry_digest, expires_at)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-		grant.ID, grant.PlaceholderSHA256, grant.Subject, grant.Session, grant.Principal, grant.Scopes, extra, grant.EntryDigest, grant.ExpiresAt); err != nil {
-		return fmt.Errorf("oauthstore: write the result grant: %w", err)
-	}
-	return nil
+	return s.storeGrant(ctx, grant.Claims, func(ctx context.Context) error {
+		if _, err := s.db(ctx).Exec(ctx, `insert into result_grants (id, placeholder_sha256, subject, session, principal, scopes, extra, entry_digest, expires_at)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+			grant.ID, grant.PlaceholderSHA256, grant.Subject, grant.Session, grant.Principal, grant.Scopes, extra, grant.EntryDigest, grant.ExpiresAt); err != nil {
+			return fmt.Errorf("oauthstore: write the result grant: %w", err)
+		}
+		return nil
+	})
 }
 
 func (g ResultGrants) MintedByPlaceholder(ctx context.Context, sha256Hex string) (MintedGrant, error) {

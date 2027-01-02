@@ -11,6 +11,7 @@ go_library(
     name = "carry",
     srcs = [
         "carry.go",
+        "needed.go",
         "patch.go",
         "settle.go",
         "whole.go",
@@ -35,6 +36,7 @@ go_test(
         "carry_test.go",
         "fixture_test.go",
         "goextract_test.go",
+        "needed_test.go",
         "refuse_test.go",
         "scoped_symbols_test.go",
         "settle_test.go",
@@ -65,7 +67,6 @@ go_test(
     ],  # keep
     deps = [
         ":carry",
-        "//packages/envoy/testwait",
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/manifest",
         "//tools/moves/internal/refuse",

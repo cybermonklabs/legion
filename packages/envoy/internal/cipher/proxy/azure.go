@@ -285,23 +285,32 @@ func (h *accessHeld) clear() {
 	h.value, h.expires, h.gone = "", time.Time{}, true
 }
 
-// exchangeToken makes the exchange that one token request of an azure name asks for, with the real
-// federated token, keeps the access token, and answers the document the command is given: the
-// endpoint's own answer with a placeholder in place of that token. For a request it refuses, it
-// answers the refusal's status, code and words instead, and status is 0 only without one. Nothing of
-// this request reaches the endpoint as the command wrote it - the form is the exchange's own
-// (azureExchange.form), taking only the scope and the resource from the command's - and nothing
-// of it reaches the endpoint at all unless it is made at the token authority and as
-// secret.Azure, the application and tenant the name's document names.
-func (s *Server) exchangeToken(info connInfo, r *http.Request, chosen pair, secret requests.AirlockSecret) (document []byte, status int, code, why string) {
+// tokenRequestForm reads the form of one token request, bounded by maxTokenRequest, or answers the
+// refusal's status, code and words, status being 0 only without one. serveBound reads it before
+// it reads the grant's values again (valuesAfterBody), so the exchange is made with the federated
+// token of a read after the form, which the command holds open for as long as it likes.
+func tokenRequestForm(r *http.Request) (form url.Values, status int, code, why string) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxTokenRequest))
 	if err != nil {
 		return nil, http.StatusBadRequest, codeTokenRequest, "reading this token request's form: " + err.Error()
 	}
-	form, err := url.ParseQuery(string(body))
+	form, err = url.ParseQuery(string(body))
 	if err != nil {
 		return nil, http.StatusBadRequest, codeTokenRequest, "this token request's body is no application/x-www-form-urlencoded form"
 	}
+	return form, 0, "", ""
+}
+
+// exchangeToken makes the exchange that one token request of an azure name asks for, form being
+// its form (tokenRequestForm), with the real federated token secret releases, keeps the access
+// token, and answers the document the command is given: the endpoint's own answer with a
+// placeholder in place of that token. For a request it refuses, it answers the refusal's status,
+// code and words instead, and status is 0 only without one. Nothing of this request reaches the
+// endpoint as the command wrote it - the form is the exchange's own (azureExchange.form), taking
+// only the scope and the resource from the command's - and nothing of it reaches the endpoint at
+// all unless it is made at the token authority and as secret.Azure, the application and tenant the
+// name's document names.
+func (s *Server) exchangeToken(info connInfo, r *http.Request, chosen pair, secret requests.AirlockSecret, form url.Values) (document []byte, status int, code, why string) {
 	placeholder := info.grant.Names[chosen.name].Slots[requests.SlotAzureFederated]
 	if placeholder == "" || form.Get("client_assertion") != placeholder {
 		// Refused rather than forwarded: an assertion that is not this grant's placeholder is
@@ -356,7 +365,7 @@ func (s *Server) exchangeToken(info connInfo, r *http.Request, chosen pair, secr
 	// out already and failed a read that never stalled.
 	reads, endReads := s.grantReads(r.Context())
 	defer endReads()
-	minted, err := s.grants.AirlockAccessPlaceholder(reads, info.grant.GrantID, chosen.name, slot)
+	minted, err := s.grants.AirlockAccessPlaceholder(reads, info.grant.GrantID, info.grant.EnrollmentID, chosen.name, slot)
 	if err != nil {
 		status, code, why := s.grantRefusal(reads, "azure access placeholder", err)
 		return nil, status, code, why

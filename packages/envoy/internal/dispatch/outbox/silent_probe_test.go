@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -102,7 +103,7 @@ func appendMessage(t *testing.T, database *store.Store, issue string) {
 	t.Helper()
 	appendEvent(t, database, events.NewBroker(), model.Event{
 		IssueKey: new(issue), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: uuid.NewString(), IssueKey: new(issue), Body: "sent on a silent connection"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new(issue), Body: "sent on a silent connection"}},
 	})
 }
 
@@ -234,7 +235,11 @@ func TestAScanNamesNATSLostWhicheverOfItsLateProbesFails(t *testing.T) {
 			testwait.Receive(t, "one batch to ask for the connection of its record with its probe unanswered", tracer.later)
 			testwait.Receive(t, "the other batch to ask for the connection of its record with its probe unanswered", tracer.later)
 			ended := []chan error{first, second}
-			if records := tracer.matching(batchRecord); len(records) > 0 && !slices.Contains(records[0].args[2].([]int64), firstEvent) {
+			records := tracer.matching(batchRecord)
+			if len(records) == 0 && len(tracer.matching("event_record_hold")) != 0 {
+				t.Fatal("a record was sent but none matched the batch-record marker")
+			}
+			if len(records) > 0 && !slices.Contains(records[0].args[2].([]int64), firstEvent) {
 				slices.Reverse(ended)
 			}
 			ended[row.ended] <- publisher.silentConnection.Probe(0)
@@ -323,5 +328,71 @@ func TestAHolderThatLostNATSAndItsHoldInOneScanNamesNATS(t *testing.T) {
 
 	if end := testwait.Receive(t, "the holder to stop serving", served); end != natsLost {
 		t.Fatalf("the holder gave the publisher hold up for %q, want %q", end, natsLost)
+	}
+}
+
+// replacedAtItsProbe is a heldProbe that takes each send once its connection has been replaced, and
+// reports no change after that one.
+type replacedAtItsProbe struct{ *heldProbe }
+
+func (p replacedAtItsProbe) ConnectionChanged() <-chan struct{} {
+	if connectionReplaced(p.changed) {
+		return nil
+	}
+	return p.changed
+}
+
+func (p replacedAtItsProbe) WindowUntil(deadline func() time.Time) envoybustest.Sender {
+	return deadlineWindow{Sender: p, deadline: deadline}
+}
+
+func (p replacedAtItsProbe) PublishAsync(item contracts.Envelope) <-chan error {
+	if connectionReplaced(p.changed) {
+		return answered(nil)
+	}
+	return p.heldProbe.PublishAsync(item)
+}
+
+// TestAHolderWhoseConnectionIsReplacedWhileItsProbeIsOutKeepsTheHold replaces the connection while a
+// batch's probe of the old one is out, and then fails the probe. The holder keeps the hold. The one
+// wake of the new connection is spent while the batch still holds the event, and the event that the
+// batch then releases must go out with no other.
+func TestAHolderWhoseConnectionIsReplacedWhileItsProbeIsOutKeepsTheHold(t *testing.T) {
+	t.Parallel()
+	ctx, stop := context.WithCancel(poolguard.WithTransactionTracking(testwait.Context(t)))
+	defer stop()
+	publisher := replacedAtItsProbe{newHeldProbe()}
+	publisher.changed = make(chan struct{})
+	fail := sync.OnceFunc(func() { close(publisher.answer) })
+	defer fail()
+	database := messageToSend(t)
+	tracer := &statementTracer{}
+	outbox := New(Deps{Store: tracedStore(t, database, tracer), Publisher: publisher})
+	outbox.clock, outbox.holdClock = clocktest.New(time.Time{}), clocktest.New(time.Now().Add(stagedAhead))
+	hold := takeHold(t, outbox)
+	stagePublisherHold(t, database, outbox.instance)
+	served := make(chan holdEnd, 1)
+	go func() { served <- outbox.serve(ctx, hold, nil) }()
+	testwait.Receive(t, "the batch to probe its silent connection", publisher.asked)
+
+	close(publisher.changed)
+	outbox.wake <- struct{}{}
+	testwait.Until(t, "the new connection's wake to be spent on a read beside the batch", func() (int, bool) {
+		reads := len(tracer.matching(readBatchSQL))
+		return reads, reads == 2
+	})
+	fail()
+
+	waitFor(t, "the released event published on the new connection", func() bool {
+		select {
+		case end := <-served:
+			t.Fatalf("the holder gave the publisher hold up for %q, though its client has a new connection", end)
+		default:
+		}
+		return unpublishedCount(t, database) == 0
+	})
+	stop()
+	if end := testwait.Receive(t, "the holder to stop serving", served); end != stopping {
+		t.Fatalf("the holder gave the publisher hold up for %q, want %q", end, stopping)
 	}
 }

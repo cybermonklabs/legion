@@ -1,0 +1,11 @@
+{
+  "kind": "daemon",
+  "identity": "capture",
+  "scope": {
+    "scope": "named",
+    "read_only": false,
+    "approve_only": false,
+    "projects": ["CAPTURE"],
+    "binding_generation": 0
+  }
+}

@@ -3,7 +3,7 @@
 # tree's own job/issue-list-run.sh in one mode (load for c-limits, heap-only for c-heap-only,
 # v2-explain for R7's measurement at ten times the data, v2-tenfold for c-v2-tenfold's run there,
 # v1-tenfold for c-v1-tenfold's three parts,
-# check-stream for c-stream, v1-same for c-v1-same, lint-counts for c-quality's counts,
+# check-stream for c-stream, lint-counts for c-quality's counts,
 # scale-tests for the issue list's scale tests), at the base and at the head. The script's header says
 # what each mode does: heap-only, for one, runs
 # load's step with the database's write counters snapshotted around it, and then its kinds phase,
@@ -26,7 +26,7 @@
 # left to its shell) and prints the Job to create; the script's header gives the exact lines. Each
 # ${NAME} is one of these, and the repository is public, so the deployment's image and bucket are
 # named at render, never here:
-#   ${ISSUE_LIST_MODE}         load, heap-only, v2-explain, v2-tenfold, v1-tenfold, check-stream, v1-same, lint-counts or scale-tests
+#   ${ISSUE_LIST_MODE}         load, heap-only, v2-explain, v2-tenfold, v1-tenfold, check-stream, lint-counts or scale-tests
 #   ${ISSUE_LIST_COMMIT}       the 40-hex pushed head whose tree runs: the script, the harness, the tests
 #   ${ISSUE_LIST_BASE_COMMIT}  the 40-hex base; empty only for check-stream and scale-tests, which read none; for
 #                              v2-tenfold's negative controls, the commit their base side builds
@@ -60,13 +60,14 @@
 # figures it was estimated from, and a measured one is [measured], beside what it was read from
 # (for a mode row's number, the run). The mode rows hold both. The load mode is a timed
 # comparison of the base and the head, whose latency must not move with the pods beside it, and
-# the heap-only mode, c-heap-only, the v2-explain mode, R7's measurement, and the v2-tenfold mode,
-# c-v2-tenfold, run in the same shape, so their render sets the container's CPU request equal to
-# its limit, gives the pod template the label theorem.dev/cpu-qos "guaranteed", so the CPU-burst
-# policy keeps that request, and deletes runtimeClassName, so Postgres and Dispatch are timed
-# without gVisor's syscall cost (references/timing.md). check-stream also runs natively with
-# reserved CPU because its priority-list CPU bound needs scheduler accounting for the test and
-# PostgreSQL processes. v1-same, lint-counts and scale-tests run under gVisor.
+# the heap-only mode, c-heap-only, the v2-explain mode, R7's measurement, and the v2-tenfold and
+# v1-tenfold modes, c-v2-tenfold and c-v1-tenfold, run in the same shape, so their render sets the
+# container's CPU request equal to its limit, gives the pod template the label theorem.dev/cpu-qos
+# "guaranteed", so the CPU-burst policy keeps that request, and deletes runtimeClassName, so
+# Postgres and Dispatch are timed without gVisor's syscall cost (references/timing.md).
+# check-stream also runs natively with reserved CPU because its priority-list CPU bound needs
+# scheduler accounting for the test and PostgreSQL processes. lint-counts and scale-tests run
+# under gVisor.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -103,7 +104,7 @@ spec:
   template:
     # No cluster-autoscaler.kubernetes.io/safe-to-evict annotation (references/sizing.md, "Eviction").
     metadata:
-      # load's, heap-only's, v2-explain's and v2-tenfold's renders add theorem.dev/cpu-qos:
+      # The render of each mode but lint-counts and scale-tests adds theorem.dev/cpu-qos:
       # "guaranteed" here (Sizing, above).
       labels:
         theorem.dev/kind: infra-7548-issue-list-${ISSUE_LIST_MODE}
@@ -116,10 +117,11 @@ spec:
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false
-      # gVisor for check-stream, v1-same, lint-counts and scale-tests, as the issue pod runs Postgres and the
-      # same tests. The render deletes this line for load, the timed comparison of the base and the
-      # head, and for heap-only, v2-explain and v2-tenfold, which run in its shape, so Postgres and
-      # Dispatch are timed without gVisor's syscall cost (Sizing, above).
+      # gVisor for lint-counts and scale-tests, as the issue pod runs Postgres and the
+      # same tests. The render deletes this line for each other mode: load, the timed comparison of
+      # the base and the head, and heap-only, v2-explain, v2-tenfold and v1-tenfold, which run in its
+      # shape, so Postgres and Dispatch are timed without gVisor's syscall cost, and check-stream,
+      # whose CPU bound needs the scheduler accounting gVisor does not expose (Sizing, above).
       runtimeClassName: gvisor
       # The image's own user: Postgres refuses to run as root. fsGroup lets it write the fresh
       # build-scratch volume, whose root is root:root 0755.
@@ -134,11 +136,24 @@ spec:
         # The mode's (the render's table): build-nosandbox, on demand and without gVisor, whose
         # machines with local SSD come first, for load, v2-tenfold and v1-tenfold, whose scratch the render puts
         # on that SSD; the on-demand class default for heap-only and v2-explain; each of these
-        # cannot resume and one rerun from scratch would cost the whole run. The Spot class spot for
-        # check-stream, v1-same, lint-counts and scale-tests: each is cheap to rerun, one pod of it ends inside
-        # the 4 hours the Spot class's use rule gives a pod that cannot resume, and its deadline
-        # holds one full rerun after a reclaim (references/sizing.md, "Which class").
+        # cannot resume and one rerun from scratch would cost the whole run. Spot for the rest,
+        # build-nosandbox-spot, without gVisor, for check-stream and spot for lint-counts and
+        # scale-tests: each is cheap to rerun, one pod of it ends inside the 4 hours the Spot class's
+        # use rule gives a pod that cannot resume, and its deadline holds one full rerun after a
+        # reclaim (references/sizing.md, "Which class").
         cloud.google.com/compute-class: ${ISSUE_LIST_CLASS}
+      # A reserved CPU does not keep a timed server from the other Jobs of its node: they share its
+      # caches, its memory bandwidth and the local SSD that holds PostgreSQL's data. So load, v2-tenfold
+      # and v1-tenfold take a node that runs no Job of any namespace, and the scheduler puts no Job
+      # beside them until they end. The render deletes this for the other modes.
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              namespaceSelector: {}
+              labelSelector:
+                matchExpressions:
+                  - {key: batch.kubernetes.io/job-name, operator: Exists}
       volumes:
         - name: scratch
           ephemeral:
@@ -193,6 +208,9 @@ spec:
               value: https://github.com/cybermonklabs/legion.git
             - name: ISSUE_LIST_WORK
               value: /scratch
+            - name: ISSUE_LIST_NODE             # the node the pod runs on, which run.txt names
+              valueFrom:
+                fieldRef: {fieldPath: spec.nodeName}
             - name: ISSUE_LIST_CPUS             # the CPU limit: Dispatch's and the tests' GOMAXPROCS
               valueFrom:
                 resourceFieldRef: {resource: limits.cpu}

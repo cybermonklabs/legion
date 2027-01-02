@@ -5,6 +5,7 @@ root="${RUNNER_TEMP:?RUNNER_TEMP must name the temporary directory of the job}/l
 socket="$root/docker.sock"
 bridge=legiontest0
 bridge_address=10.210.0.1/16
+bridge_mac=02:42:0a:d2:00:01
 network_pool=10.211.0.0/16
 local_networks=10.210.0.0/15
 cgroup_name=legion-test-net
@@ -23,19 +24,29 @@ rules() {
   ports=${ports%:}
   printf '%s\n' \
     "iptables OUTPUT -m cgroup --path $net ! -o lo ! -d $local_networks -j REJECT" \
+    "iptables OUTPUT -m cgroup --path $net ! -o lo ! -d $local_networks -p tcp -j REJECT --reject-with tcp-reset" \
     "iptables OUTPUT -m cgroup --path $tests -o lo ! -p tcp -j REJECT" \
     "iptables OUTPUT -m cgroup --path $tests -o lo -p tcp ! --dport $ports -j REJECT" \
+    "iptables OUTPUT -m cgroup --path $tests -o lo -p tcp ! --dport $ports -j REJECT --reject-with tcp-reset" \
     "iptables OUTPUT -m cgroup --path $containers_cgroup ! -o lo ! -d $local_networks -j REJECT" \
+    "iptables OUTPUT -m cgroup --path $containers_cgroup ! -o lo ! -d $local_networks -p tcp -j REJECT --reject-with tcp-reset" \
     "iptables OUTPUT -m cgroup --path $containers_cgroup -o lo ! -p tcp -j REJECT" \
     "iptables OUTPUT -m cgroup --path $containers_cgroup -o lo -p tcp ! --dport $ports -j REJECT" \
+    "iptables OUTPUT -m cgroup --path $containers_cgroup -o lo -p tcp ! --dport $ports -j REJECT --reject-with tcp-reset" \
     "iptables FORWARD -s $local_networks ! -d $local_networks -j REJECT" \
+    "iptables FORWARD -s $local_networks ! -d $local_networks -p tcp -j REJECT --reject-with tcp-reset" \
     "iptables INPUT ! -i lo -s $local_networks -m conntrack --ctstate NEW -j REJECT" \
+    "iptables INPUT ! -i lo -s $local_networks -m conntrack --ctstate NEW -p tcp -j REJECT --reject-with tcp-reset" \
     "ip6tables OUTPUT -m cgroup --path $net ! -o lo -j REJECT" \
+    "ip6tables OUTPUT -m cgroup --path $net ! -o lo -p tcp -j REJECT --reject-with tcp-reset" \
     "ip6tables OUTPUT -m cgroup --path $tests -o lo ! -p tcp -j REJECT" \
     "ip6tables OUTPUT -m cgroup --path $tests -o lo -p tcp ! --dport $ports -j REJECT" \
+    "ip6tables OUTPUT -m cgroup --path $tests -o lo -p tcp ! --dport $ports -j REJECT --reject-with tcp-reset" \
     "ip6tables OUTPUT -m cgroup --path $containers_cgroup ! -o lo -j REJECT" \
+    "ip6tables OUTPUT -m cgroup --path $containers_cgroup ! -o lo -p tcp -j REJECT --reject-with tcp-reset" \
     "ip6tables OUTPUT -m cgroup --path $containers_cgroup -o lo ! -p tcp -j REJECT" \
-    "ip6tables OUTPUT -m cgroup --path $containers_cgroup -o lo -p tcp ! --dport $ports -j REJECT"
+    "ip6tables OUTPUT -m cgroup --path $containers_cgroup -o lo -p tcp ! --dport $ports -j REJECT" \
+    "ip6tables OUTPUT -m cgroup --path $containers_cgroup -o lo -p tcp ! --dport $ports -j REJECT --reject-with tcp-reset"
 }
 
 answers() { DOCKER_HOST="unix://$socket" docker version > /dev/null 2>&1; }
@@ -62,7 +73,7 @@ launch() {
     sudo -n ip link add "$bridge" type bridge
     sudo -n ip addr add "$bridge_address" dev "$bridge"
   fi
-  sudo -n ip link set "$bridge" up
+  sudo -n ip link set "$bridge" address "$bridge_mac" up
   script="set -euo pipefail
     $(declare -f wait_for)
     echo \$\$ > '$dir/dockerd/cgroup.procs'

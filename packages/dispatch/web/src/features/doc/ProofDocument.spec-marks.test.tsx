@@ -1,4 +1,13 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type {
+  Artifact,
+  ArtifactBlock,
+  DecisionLink,
+  DocumentRead,
+  GraphReferences,
+  IssueDecisions,
+  Version,
+} from "@legion/contracts";
 import { act, cleanup, waitFor, within } from "@testing-library/react";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -10,15 +19,6 @@ import {
 } from "../../__tests__/proof-document";
 import { answerRoute } from "../../__tests__/send-answers";
 import { api, type WriteBounds } from "../../api/client";
-import type {
-  Artifact,
-  ArtifactBlock,
-  DecisionLink,
-  DocumentRead,
-  GraphReferences,
-  IssueDecisions,
-  Version,
-} from "../../api/types";
 import { changedSinceReadMark, staleBlockMark } from "../../theme/classes";
 import type { DecisionsRead } from "../issue/decision-entries";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -152,7 +152,7 @@ function readOf(version: number | null): DocumentRead {
 }
 
 function stubReads(readVersion: number | null, decisionsRead: IssueDecisions = decisions) {
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(spec);
+  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue(spec);
   const getIssueDecisions = spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead);
   const getDocumentRead = spyOn(api, "getDocumentRead").mockResolvedValue(readOf(readVersion));
   const getReferences = spyOn(api, "getReferences").mockResolvedValue(parts);
@@ -182,7 +182,7 @@ function stubReads(readVersion: number | null, decisionsRead: IssueDecisions = d
   };
 }
 
-test("the Spec tab marks stale and changed blocks through the editor, names the changed sections, then records the version it shows", async () => {
+test("the Spec view marks stale and changed blocks through the editor, names the changed sections, then records the version it shows", async () => {
   jest.useFakeTimers();
   const reads = stubReads(2);
   const { editors, sync, view } = renderProofDocument({
@@ -228,7 +228,7 @@ test("the Spec tab marks stale and changed blocks through the editor, names the 
   }
 });
 
-test("with no read version the Spec tab shows no line and marks no changed block, and still records its read", async () => {
+test("with no read version the Spec view shows no line and marks no changed block, and still records its read", async () => {
   const reads = stubReads(null);
   const { editors, sync, view } = renderProofDocument({
     document: spec,

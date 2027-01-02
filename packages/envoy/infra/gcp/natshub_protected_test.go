@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 func protectedHubArgs() *ProtectedConsumersArgs {
@@ -82,7 +81,8 @@ func TestProtectedConsumerHubDeniesEachNatsgrantUser(t *testing.T) {
 	require.NotContains(t, gke.Publish.Deny, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications")
 	require.NotContains(t, gke.Publish.Deny, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-ci-repairs")
 	require.Equal(t, core.WebhookListenerHostPermissions("gke").Publish.Allow, gke.Publish.Allow)
-	require.Equal(t, core.WebhookListenerHostPermissions("gke").Subscribe, gke.Subscribe)
+	require.Equal(t, core.WebhookListenerHostPermissions("gke").Subscribe.Allow, gke.Subscribe.Allow)
+	require.Equal(t, append(core.WebhookListenerHostPermissions("gke").Subscribe.Deny, "notifications.envoy.list.>"), gke.Subscribe.Deny)
 	plain := protectedHubRules(t, auth, "edge-a")
 	require.Contains(t, plain.Publish.Deny, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.listener-gke")
 	require.NotContains(t, plain.Publish.Deny, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.listener-edge-a")
@@ -93,7 +93,7 @@ func TestProtectedConsumerHubDeniesEachNatsgrantUser(t *testing.T) {
 
 	daemonRules := protectedHubRules(t, auth, "daemon")
 	require.Contains(t, daemonRules.Publish.Deny, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.dispatch-ci")
-	for _, name := range []string{"legion-go-INFRA-dispatch", "legion-go-INFRA-dispatch%2", "legion-go-INFRA-wake-project", "legion-go-INFRA-wake-project%2"} {
+	for _, name := range []string{"legion-go-INFRA-dispatch", "legion-go-INFRA-dispatch%2", "legion-go-INFRA-wake-project", "legion-go-INFRA-private-wake"} {
 		for _, subject := range []string{
 			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS." + name,
 			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS." + name + ".notifications.legion.wake",
@@ -168,15 +168,10 @@ func TestProtectedConsumerHubRefusesAConsumerNamingUserWithout(t *testing.T) {
 		require.Len(t, auth.Users, 1)
 		require.Equal(t, core.ClickHousePermissions(), protectedHubRules(t, auth, user.Name))
 	})
-	t.Run("an unknown kind needs an inventory and keeps no protected calls", func(t *testing.T) {
-		kind := userKind{input: "future", grant: func(string) core.Permissions { return core.ListenerPermissions("gke") }}
-		_, err := protectedUserPermissions(kind, "gke", nil)
-		requireProtectedHubInput(t, err, "protectedConsumers")
-		pc, err := natsgrant.NewProtectedConsumers([]string{"INFRA"}, []string{"gke"})
-		require.NoError(t, err)
-		got, err := protectedUserPermissions(kind, "gke", pc)
-		require.NoError(t, err)
-		require.Contains(t, got.Publish.Deny, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.listener-gke")
+	t.Run("an account with no grant is refused even with an inventory", func(t *testing.T) {
+		user := protectedHubUser(t, "unclassified")
+		_, err := authorization([]NATSUserArgs{user}, nil, nil, nil, false, nil, protectedHubArgs())
+		requireProtectedHubInput(t, err, "users")
 	})
 }
 

@@ -1,9 +1,16 @@
 import { afterEach, beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
-import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
+import type {
+  Comment,
+  CommentThreadPage,
+  CommentWithTrees,
+  Message,
+  MessageThreadPage,
+} from "@legion/contracts";
 import { QueryObserver } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: user-event has no form for a key pressed during an IME composition or, as Safari sends it, just after one.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 
 import { COMPOSITION_MARKS } from "../../../__tests__/composition-marks";
 import { correction, EDITED_AT, expectReadKept } from "../../../__tests__/correction-feed";
@@ -23,6 +30,7 @@ import {
   installIntersectionObserver,
 } from "../../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
+import { answerRequests } from "../../../__tests__/network";
 import {
   answerCommentBodies,
   answerIssueComments,
@@ -31,11 +39,17 @@ import {
 import { sentRequest, stopSend } from "../../../__tests__/stop-late-write";
 import { api } from "../../../api/client";
 import { DispatchQueryClient } from "../../../api/query-client";
-import type { Comment, CommentWithTrees, Message } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
-import { pageHairBorder, pagePaperBg } from "../../../theme/classes";
-import { inputClasses, pageInkText, pageMutedText } from "../../../theme/shell-classes";
+import { pageMutedText } from "../../../theme/shell-classes";
 import { ASK_DECLINE_WORDS } from "../../ask-body/ask-body-words";
+import {
+  GATE_REFUSAL,
+  MARLIN,
+  MARLIN_MENTION,
+  MARLIN_TARGET,
+  mentionAttempt,
+  refusedMention,
+} from "../../conversation/mention-attempt-fixture";
 import { saveCommentEdit } from "../../conversation/send-request";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";
@@ -150,7 +164,7 @@ describe("the read mark (R9)", () => {
       }
       await jump(2_000);
       expect(mark).not.toHaveBeenCalled();
-      expect(control.observed(), "a row drawn is watched for a read mark").toEqual([]);
+      expect(control.observed().length, "a row drawn is watched for a read mark").toBe(0);
     } finally {
       restoreClock();
       drawn.done();
@@ -306,6 +320,35 @@ describe("the boxes and the send (R9, R11)", () => {
       window.restore();
     }
   });
+
+  test.each([
+    ["a comment's Reply and Edit", REMARK.comment.id, [CONTROL_LABELS.reply, CONTROL_LABELS.edit]],
+    ["an answered ask's Reply", SETTLED?.id ?? "", [CONTROL_LABELS.reply]],
+  ] as const)(
+    "%s: the shared link button in the page's palette, in that order",
+    async (_, id, all) => {
+      const window = stubWindow(1440);
+      answerThreads();
+      const drawn = drawThreads(threadsAt(id));
+      try {
+        await waitFor(() => expect(entry(id)).toBeDefined());
+        const controls = [
+          ...(entry(id)?.querySelectorAll<HTMLElement>("[data-entry-reply], [data-entry-edit]") ??
+            []),
+        ];
+        expect(
+          controls.map((one) => ({
+            palette: one.getAttribute("data-palette"),
+            shared: one.hasAttribute("data-design-focus"),
+            words: one.textContent,
+          }))
+        ).toEqual(all.map((words) => ({ palette: "page", shared: true, words })));
+      } finally {
+        drawn.done();
+        window.restore();
+      }
+    }
+  );
 
   test("a reply to a non-root comment names that comment in reply_to", async () => {
     const [parent] = REMARK.replies ?? [];
@@ -1094,13 +1137,118 @@ describe("the renderer of an entry (R9)", () => {
 });
 
 function expectPageField(field: HTMLElement, which: string): void {
-  expect(field, `${which} draws no field of the new page`).toHaveClass(
-    pageHairBorder,
-    pagePaperBg,
-    pageInkText
-  );
-  expect(field, `${which} draws main's field`).not.toHaveClass(inputClasses(true));
+  expect(field, `${which} draws no field of the new page`).toHaveAttribute("data-palette", "page");
 }
+
+describe("a mention that could not be delivered", () => {
+  const ANSWERED = asksThreadBody.threads.find((row) => (row.thread.replies ?? []).length > 0);
+  const refused = <Reply extends { readonly id: string }>(reply: Reply | undefined, at: Reply) =>
+    at.id === reply?.id
+      ? { ...at, body: MARLIN_MENTION, body_tree: undefined, deliveries: [refusedMention(at.id)] }
+      : at;
+  for (const { kind, pages, read, root, target } of [
+    {
+      kind: "comment",
+      pages: {
+        comments: () => ({
+          ...commentsInBody,
+          threads: COMMENTS.map((row) => ({
+            ...row,
+            replies: (row.replies ?? []).map((reply) => refused(REMARK.replies?.[0], reply)),
+          })),
+        }),
+      },
+      read: "listCommentThreads",
+      root: REMARK.comment.id,
+      target: REMARK.replies?.[0]?.id ?? "",
+    },
+    {
+      kind: "question",
+      pages: {
+        asks: () => ({
+          ...asksThreadBody,
+          threads: asksThreadBody.threads.map((row) => ({
+            ...row,
+            thread: {
+              ...row.thread,
+              replies: (row.thread.replies ?? []).map((reply) =>
+                refused(ANSWERED?.thread.replies?.[0], reply)
+              ),
+            },
+          })),
+        }),
+      },
+      read: "listAskThreads",
+      root: ANSWERED?.id ?? "",
+      target: ANSWERED?.thread.replies?.[0]?.id ?? "",
+    },
+    {
+      kind: "question, with a quote of the question,",
+      pages: {
+        asks: () => ({
+          ...asksThreadBody,
+          threads: asksThreadBody.threads.map((row) => ({
+            ...row,
+            thread: {
+              ...row.thread,
+              replies: (row.thread.replies ?? []).map((reply) => ({
+                ...refused(ANSWERED?.thread.replies?.[0], reply),
+                ...(reply.id === ANSWERED?.thread.replies?.[0]?.id
+                  ? { reply_block: { artifact_id: "", block_id: "", quote: row.question } }
+                  : {}),
+              })),
+            },
+          })),
+        }),
+      },
+      read: "listAskThreads",
+      root: ANSWERED?.thread.replies?.[0]?.id ?? "",
+      target: ANSWERED?.thread.replies?.[0]?.id ?? "",
+    },
+  ] as const) {
+    test(`a reply under a ${kind} says that its mention failed, and Retry takes the line away before the page is read again`, async () => {
+      const window = stubWindow(1440);
+      answerThreads(pages);
+      answerRequests(
+        http.get("/api/v2/known-sessions", () =>
+          Response.json({
+            items: [{ session_id: MARLIN.session, title: MARLIN.title }],
+            limit: 100,
+            offset: 0,
+            total: 1,
+          })
+        )
+      );
+      const drawn = drawThreads(threadsAt(root));
+      const send = spyOn(api, "createCommentDelivery").mockImplementation(async (id) =>
+        mentionAttempt(id, { attempt: 2 })
+      );
+      let again: { mockRestore: () => void } | undefined;
+      try {
+        await waitFor(() => expect(entry(target)).toBeDefined());
+        const line = () =>
+          within(entry(target) ?? document.body).queryByRole("list", {
+            name: "Mention deliveries",
+          });
+        await waitFor(() =>
+          expect(line()?.textContent).toBe(`${MARLIN.title} · failed · ${GATE_REFUSAL} Retry`)
+        );
+        expect(screen.getAllByRole("list", { name: "Mention deliveries" })).toHaveLength(1);
+        again = spyOn(api, read).mockImplementation(() => new Promise<never>(() => {}));
+        await userEvent.click(within(line() as HTMLElement).getByRole("button", { name: "Retry" }));
+        await waitFor(() => expect(line(), "the line stays after Retry").toBeNull());
+        expect(send.mock.calls.map(([id, to, mode]) => [id, to, mode])).toEqual([
+          [target, MARLIN_TARGET, "steer"],
+        ]);
+      } finally {
+        drawn.done();
+        again?.mockRestore();
+        send.mockRestore();
+        window.restore();
+      }
+    });
+  }
+});
 
 describe("the new page's palette (R9, root R42)", () => {
   test.each(COMPOSITION_MARKS)(

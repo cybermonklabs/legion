@@ -5,8 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"math"
-	"math/rand/v2"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -24,12 +23,14 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
 
+// Commands that end and commands that start at one instant of the fake clock reach the meter in any order, so a load
+// counts towards the peaks only once the clock has moved past the instant that made it.
 type fitMeter struct {
 	mu                sync.Mutex
+	at                time.Time
 	commands          int
 	slots, peakSlots  int
 	heapGiB, peakHeap float64
-	shorten           func(int, bool, time.Duration) time.Duration
 	syntheticGit      bool
 	appliedWithGit    int
 }
@@ -37,8 +38,11 @@ type fitMeter struct {
 func (fm *fitMeter) add(slots int, gib float64) {
 	fm.mu.Lock()
 	defer fm.mu.Unlock()
+	if now := time.Now(); now.After(fm.at) {
+		fm.at = now
+		fm.peakSlots, fm.peakHeap = max(fm.peakSlots, fm.slots), max(fm.peakHeap, fm.heapGiB)
+	}
 	fm.slots, fm.heapGiB = fm.slots+slots, fm.heapGiB+gib
-	fm.peakSlots, fm.peakHeap = max(fm.peakSlots, fm.slots), max(fm.peakHeap, fm.heapGiB)
 }
 
 type meteredServer struct {
@@ -263,7 +267,6 @@ func fitSelect(t *testing.T, root string, m manifest.Model, leg string, jobs int
 
 type fitRunOptions struct {
 	syntheticGit bool
-	shorten      func(int, bool, time.Duration) time.Duration
 }
 
 func fitRun(t *testing.T, root string, model selection.Model, families []fitFamily, jobs int, options ...fitRunOptions) (time.Duration, *fitMeter) {
@@ -276,7 +279,6 @@ func fitRun(t *testing.T, root string, model selection.Model, families []fitFami
 	servers := withFakeServers(t, s)
 	meter := &fitMeter{}
 	if len(options) != 0 {
-		meter.shorten = options[0].shorten
 		meter.syntheticGit = options[0].syntheticGit
 	}
 	s.StartServer = func(ctx context.Context, c checker.Command, port int) (Server, error) {
@@ -533,7 +535,6 @@ func fitClockCapture(t *testing.T, meter *fitMeter, jobs int, respond func(check
 	return func(ctx context.Context, c checker.Command) checker.Output {
 		meter.mu.Lock()
 		meter.commands++
-		index := meter.commands - 1
 		meter.mu.Unlock()
 		bound := c.Timeout
 		if bound == 0 {
@@ -541,9 +542,6 @@ func fitClockCapture(t *testing.T, meter *fitMeter, jobs int, respond func(check
 		}
 		if !c.Deadline.IsZero() {
 			bound = time.Until(c.Deadline)
-		}
-		if meter.shorten != nil {
-			bound = meter.shorten(index, c.Args[0] == "git", bound)
 		}
 		slots, gib := 1, 0.0
 		if isTLC(c) {
@@ -742,99 +740,73 @@ func TestFitMatchesRunnerOnAFakeClock(t *testing.T) {
 	}
 }
 
-// Use MODELS_FIT_DURATION_SAMPLES and MODELS_FIT_ZERO_GIT_SAMPLES to choose trial counts.
-// The second cohort runs every Git command at zero time and every other command at its cap.
-// Neither cohort proves a bound on shorter runs.
-func TestFitDurationAnomalies(t *testing.T) {
-	samples := func(key string) int {
+func TestPublishOrderRootedFitMatchesRunnerOnAFakeClock(t *testing.T) {
+	const jobs = 4
+	models := fitModels(t)
+	i := slices.IndexFunc(models, func(m manifest.Model) bool { return m.ID == "publish-order" })
+	if i < 0 {
+		t.Fatal("the manifest has no publish-order model")
+	}
+	source := filepath.Join("..", "..", "..", "..")
+	root := t.TempDir()
+	// Bazel gives a test read-only sources, and copyPaths keeps their mode. The catalog's files are written over below.
+	copyIn := func(paths ...string) {
 		t.Helper()
-		text := os.Getenv(key)
-		if text == "" {
-			return 0
+		if err := copyPaths(t.Context(), source, root, paths, copyMode{}); err != nil {
+			t.Fatal(err)
 		}
-		n, err := strconv.Atoi(text)
-		if err != nil || n < 0 {
-			t.Fatalf("%s must be a nonnegative sample count, got %q", key, text)
-		}
-		return n
-	}
-	count, zeroGit := samples("MODELS_FIT_DURATION_SAMPLES"), samples("MODELS_FIT_ZERO_GIT_SAMPLES")
-	if count == 0 && zeroGit == 0 {
-		t.Skip("set MODELS_FIT_DURATION_SAMPLES or MODELS_FIT_ZERO_GIT_SAMPLES to run the early-exit experiment")
-	}
-	const seed = 0xA24B
-	for _, model := range fitModels(t) {
-		deep, ok := model.Depths["deep"]
-		if !ok {
-			continue
-		}
-		t.Run(model.ID, func(t *testing.T) {
-			t.Parallel()
-			root := t.TempDir()
-			families := fitTree(t, root, model)
-			legs := deep.Legs
-			if len(legs) == 0 {
-				legs = []manifest.Leg{{}}
+		err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
 			}
-			for _, leg := range legs {
-				name := leg.Name
-				if name == "" {
-					name = "whole"
-				}
-				t.Run(name, func(t *testing.T) {
-					jobs := manifest.HostedRunner.CPUs
-					selected := fitSelect(t, root, model, leg.Name, jobs)
-					full := manifest.FitAt(model, "deep", leg.Name, manifest.HostedRunner, jobs)
-					_, baseline := fitRun(t, root, selected, families, jobs, fitRunOptions{syntheticGit: true})
-					if baseline.commands == 0 {
-						t.Fatal("the full-cap control ran no commands")
-					}
-					var longest time.Duration
-					worstSample := -1
-					for i := range count + zeroGit {
-						shorten := func(index int, git bool, bound time.Duration) time.Duration {
-							if i >= count {
-								if git {
-									return 0
-								}
-								return bound
-							}
-							if (i < 200 && i%2 == 1 || i >= 200 && i%4 == 0) && index != (i/2)%baseline.commands {
-								return bound
-							}
-							if bound <= 0 {
-								return bound
-							}
-							r := rand.New(rand.NewPCG(seed+uint64(i), uint64(index)))
-							if i >= 200 {
-								switch i % 4 {
-								case 1:
-									if r.IntN(3) != 0 {
-										return bound
-									}
-								case 2:
-									return max(1, time.Duration(float64(bound)*(0.97+0.03*r.Float64())))
-								}
-							}
-							return max(1, time.Duration(float64(bound)*(0.1+0.9*r.Float64())))
-						}
-						end, meter := fitRun(t, root, selected, families, jobs, fitRunOptions{syntheticGit: true, shorten: shorten})
-						if end > longest {
-							longest, worstSample = end, i
-						}
-						if meter.commands != baseline.commands {
-							t.Fatalf("sample %d ran %d commands, want %d", i, meter.commands, baseline.commands)
-						}
-					}
-					estimate := time.Duration(math.Round(full.WorstMinutes * float64(time.Minute)))
-					overshoot := max(0, longest-estimate)
-					t.Logf("duration samples=%d zero_git_samples=%d seed=%d longest=%s cap=%s overshoot=%s longest_sample=%d", count, zeroGit, seed, longest, estimate, overshoot, worstSample)
-					if overshoot > manifest.ScheduleAnomalyAllowance {
-						t.Errorf("overshoot %s exceeds allowance %s", overshoot, manifest.ScheduleAnomalyAllowance)
-					}
-				})
+			info, err := entry.Info()
+			if err != nil {
+				return err
 			}
+			return os.Chmod(path, info.Mode().Perm()|0o200)
 		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	copyIn(manifest.Path, models[i].Dir)
+	for _, test := range models[i].GoTests {
+		file(t, root, filepath.Join(test.Module, "go.mod"), "module example.com/catalogfit\n\ngo 1.27.5\n")
+	}
+	catalog, err := manifest.Load(t.Context(), root, "publish-order")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded := catalog.Models()
+	if len(loaded) != 1 || loaded[0].ID != "publish-order" {
+		t.Fatalf("named catalog contains %d models, want publish-order alone", len(loaded))
+	}
+	model := loaded[0]
+	families := fitTree(t, root, model)
+	var tests []string
+	for _, name := range model.Quint.Tests {
+		tests = append(tests, filepath.Join(model.Dir, name))
+	}
+	copyIn(tests...)
+	at := manifest.FitAt(model, "deep", "", manifest.HostedRunner, jobs)
+	if !at.Fits {
+		t.Fatalf("rooted publish-order FitAt = %+v, want a fit", at)
+	}
+	selected := fitSelect(t, root, model, "", jobs)
+	end, meter := fitRun(t, root, selected, families, jobs, fitRunOptions{syntheticGit: true})
+	t.Logf("rooted_catalog_fit model=%s jobs=%d at_minutes=%g at_fits=%t end_ns=%d commands=%d peak_slots=%d peak_heap_gib=%g at_heap_gib=%g",
+		model.ID, jobs, at.WorstMinutes, at.Fits, end.Nanoseconds(), meter.commands, meter.peakSlots, meter.peakHeap, at.HeapGiB)
+	if meter.commands == 0 || end <= 0 {
+		t.Fatal("the fake clock ran no bounded commands")
+	}
+	if end.Minutes() > at.WorstMinutes {
+		t.Errorf("runner ended at %s after rooted bound of %g minutes", end, at.WorstMinutes)
+	}
+	if want := manifest.PeakSlots(model, "deep", "", jobs); meter.peakSlots > want {
+		t.Errorf("runner used %d slots, above bound of %d", meter.peakSlots, want)
+	}
+	if meter.peakHeap > at.HeapGiB {
+		t.Errorf("runner used %g GiB of heaps, above bound of %g GiB", meter.peakHeap, at.HeapGiB)
 	}
 }
 

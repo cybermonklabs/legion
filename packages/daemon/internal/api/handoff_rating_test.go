@@ -32,7 +32,7 @@ func TestARatingOnAProductionChecksReportIsTakenAndDropped(t *testing.T) {
 		opts.Record = &records
 	})
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
-	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, false)
+	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false)
 	worker := newCheckLookClaim(t, h, "LEGION-208", claim.RoleImplementer, 2)
 	invalidGrant, validGrant := worker.grant(t), worker.grant(t)
 	records.planUnavailable.Store(true)
@@ -203,7 +203,8 @@ func TestARetroReportWithNoRatingIsTaken(t *testing.T) {
 			h, _, facts := newEntryHarness(t)
 			implementer, run := tc.open(t, h)
 
-			completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "the retro of the run", Commit: headSHA}))
+			grant := implementer.grant(t)
+			completion(t, h.complete(HandoffCompleteRequest{GrantID: grant, Summary: "the retro of the run", Commit: headSHA}))
 			want := intake.RetroReport{Issue: key, Claim: implementer.token, Generation: run}
 			if tc.stands == phase.Merging {
 				want.Task = "a"
@@ -222,7 +223,7 @@ func TestARetroReportWithNoRatingIsTaken(t *testing.T) {
 				t.Fatalf("phase-completion keys = %q, want none: the report is the retro's, no phase's", keys)
 			}
 
-			refused(t, h.complete(retroReportBy(implementer.grant(t))), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
+			refused(t, h.complete(retroReportBy(grant)), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 			if got := facts.recorded(); len(got) != 1 {
 				t.Fatalf("facts after the rated report sent again = %#v, want the first report alone", got)
 			}

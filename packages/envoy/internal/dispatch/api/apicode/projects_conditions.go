@@ -1,7 +1,7 @@
 package apicode
 
 var (
-	ProjectMissing = Condition{"project missing"}
+	ProjectMissing = shared("project missing", ProjectNotFound)
 )
 
 var (
@@ -22,14 +22,6 @@ var (
 	// QueryProjectMalformed is a project a request's query names that is no project key: the
 	// project filter of GET /api/v2/nodes, /search-results and /related-check-stats.
 	QueryProjectMalformed = Condition{"query project malformed"}
-)
-
-var (
-	// DeploymentMemberScoped is a body member that belongs to the deployment rather than to a
-	// project, written by a credential scoped to one project through a row whose own class is a
-	// project's write: PATCH /api/v2/projects/{key}'s default_repository. A row whose whole write
-	// belongs to the deployment is refused the same code in front of its handler, from its class.
-	DeploymentMemberScoped = Condition{"deployment member written under a project scope"}
 )
 
 var (
@@ -65,7 +57,7 @@ var (
 	// full nor restricted.
 	MemberInputInvalid = Condition{"member input invalid"}
 	// MemberUnknown is a member write naming an email nobody has signed in with.
-	MemberUnknown = Condition{"member nobody signed in as"}
+	MemberUnknown = shared("member nobody signed in as", MemberNotFound)
 	// MemberStillOwns is a person made restricted while they own a project or an access group.
 	MemberStillOwns = Condition{"member still owns a project or a group"}
 	// AccessAccountMissing is an access answer read by a caller that is no verified service
@@ -78,8 +70,11 @@ var (
 )
 
 var (
-	// PrivateSwitchOff is a switch of a project to private, refused in every release before E6b's.
-	PrivateSwitchOff = Condition{"switch to private not available"}
+	// PrivateSwitchOff is a switch of a project to private that DISPATCH_PRIVATE_SWITCH does not name.
+	PrivateSwitchOff = Condition{"project not named for a switch to private"}
+	// PrivateListPending is a project made private that Envoy's list of private projects does not
+	// hold in time.
+	PrivateListPending = Condition{"private project not on Envoy's list in time"}
 	// RestrictedMemberOff is a person made a restricted member, refused in every release before
 	// E6b's.
 	RestrictedMemberOff = Condition{"restricted member not available"}

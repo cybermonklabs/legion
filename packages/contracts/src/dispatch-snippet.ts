@@ -55,6 +55,12 @@ export function snippetSegments(snippet: string): SnippetSegment[] {
   return segments;
 }
 
+export function snippetPlainText(snippet: string): string {
+  return snippetSegments(snippet)
+    .map((segment) => segment.text)
+    .join("");
+}
+
 export function snippetText(snippet: string): string {
   return snippetSegments(snippet)
     .map(({ text, mark }) => (mark ? `**${text}**` : text))

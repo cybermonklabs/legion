@@ -1,6 +1,8 @@
 {
   "pi_envoy": {
     "npm": ["@sjawhar/pi-envoy"],
+    "content_decision": true,
+    "pre_build": ".github/scripts/release-pack-prebuild-pi-envoy.sh",
     "patch_paths": [
       "skills/agent-secrets/",
       "skills/asd-ste100/",
@@ -47,6 +49,8 @@
   },
   "pi_legion": {
     "npm": ["@sjawhar/pi-legion"],
+    "content_decision": true,
+    "pre_build": ".github/scripts/release-pack-prebuild-pi-legion.sh",
     "patch_paths": [
       "skills/legion-fast-feedback/",
       "skills/legion-plan-review/",
@@ -85,6 +89,8 @@
   },
   "pi_dispatch": {
     "npm": ["@sjawhar/pi-dispatch"],
+    "content_decision": true,
+    "pre_build": ".github/scripts/release-pack-prebuild-pi-dispatch.sh",
     "patch_paths": [
       "skills/asd-ste100/",
       "skills/asking-well/",
@@ -102,7 +108,9 @@
     ],
     "paths": [
       "plugins/pi-dispatch/",
+      "packages/dispatch-client/",
       "packages/envoy-client/",
+      "packages/pi-shared/",
       "packages/contracts/",
       "packages/cipher-client/",
       "skills/asd-ste100/",
@@ -121,7 +129,37 @@
     ]
   },
   "claude_envoy": {
-    "npm": ["@sjawhar/claude-envoy", "@sjawhar/codex-envoy"],
+    "npm": ["@sjawhar/claude-envoy"],
+    "content_decision": true,
+    "pre_build": ".github/scripts/release-pack-prebuild-claude.sh",
+    "patch_paths": [
+      "packages/pi-shared/",
+      "packages/envoy-client/",
+      "packages/contracts/",
+      "packages/cipher-client/",
+      "packages/pi-legion/agents/",
+      "skills/",
+      "scripts/third-party-notices.ts",
+      "scripts/plugin-skills.ts",
+      "patches/"
+    ],
+    "paths": [
+      "packages/claude-envoy/",
+      "packages/pi-shared/",
+      "packages/envoy-client/",
+      "packages/contracts/",
+      "packages/cipher-client/",
+      "packages/pi-legion/agents/",
+      "skills/",
+      "scripts/third-party-notices.ts",
+      "scripts/plugin-skills.ts",
+      "patches/"
+    ]
+  },
+  "codex_envoy": {
+    "npm": ["@sjawhar/codex-envoy"],
+    "content_decision": true,
+    "pre_build": ".github/scripts/release-pack-prebuild-codex.sh",
     "patch_paths": [
       "packages/pi-shared/",
       "packages/envoy-client/",
@@ -166,6 +204,8 @@
       "packages/envoy/agentloop/anthropicsdk/",
       "packages/envoy/agentloop/protocols/",
       "packages/envoy/agentloop/responsessdk/",
+      "packages/envoy/acpclient/",
+      "packages/envoy/acprelay/",
       "packages/envoy/legionacp/",
       "packages/envoy/awsbody/",
       "packages/envoy/checknames/",
@@ -177,8 +217,14 @@
       "packages/envoy/cipherclient/",
       "packages/envoy/clock/",
       "packages/envoy/consumernames/",
-      "packages/envoy/consumernames/pgstore/",
       "packages/envoy/dispatchbody/",
+      "packages/envoy/dispatchwire/",
+      "packages/envoy/dispatchwire/documents/",
+      "packages/envoy/dispatchwire/github/",
+      "packages/envoy/dispatchwire/issues/",
+      "packages/envoy/dispatchwire/legion/",
+      "packages/envoy/dispatchwire/posts/",
+      "packages/envoy/dispatchwire/projects/",
       "packages/envoy/dispatchwire/report/",
       "packages/envoy/eventline/",
       "packages/envoy/fileerr/",
@@ -197,6 +243,8 @@
       "packages/envoy/internal/buildversion/",
       "packages/envoy/internal/bus/",
       "packages/envoy/internal/contracts/",
+      "packages/envoy/internal/copyrules/",
+      "packages/envoy/internal/credentialform/",
       "packages/envoy/internal/ctxlock/",
       "packages/envoy/internal/dispatch/blockwire/",
       "packages/envoy/internal/dispatch/bytelru/",
@@ -208,8 +256,11 @@
       "packages/envoy/internal/dispatch/text/nuljson/",
       "packages/envoy/internal/dpopproof/",
       "packages/envoy/internal/fold/",
+      "packages/envoy/internal/frameprojects/",
       "packages/envoy/internal/googleidentity/",
       "packages/envoy/internal/id/",
+      "packages/envoy/internal/legionclaim/",
+      "packages/envoy/internal/logging/",
       "packages/envoy/internal/metrics/",
       "packages/envoy/internal/nettimeout/",
       "packages/envoy/internal/oauthrefusal/",
@@ -217,8 +268,10 @@
       "packages/envoy/internal/prtext/",
       "packages/envoy/internal/redact/",
       "packages/envoy/internal/redirects/",
+      "packages/envoy/internal/roleframe/",
       "packages/envoy/internal/serverwait/",
       "packages/envoy/internal/weborigin/",
+      "packages/envoy/launcherwire/",
       "packages/envoy/listenerwire/",
       "packages/envoy/listenerwire/native/",
       "packages/envoy/legiontasks/",
@@ -227,11 +280,14 @@
       "packages/envoy/natsconn/",
       "packages/envoy/natscred/",
       "packages/envoy/natsgrant/",
+      "packages/envoy/natslevel/",
       "packages/envoy/natsurl/",
       "packages/envoy/natsversion/",
       "packages/envoy/pgdsn/",
       "packages/envoy/poolguard/",
+      "packages/envoy/procchildren/",
       "packages/envoy/programfile/",
+      "packages/envoy/requestproof/",
       "packages/envoy/rolecaller/",
       "packages/envoy/roleholder/",
       "packages/envoy/sessiontiming/",
@@ -240,6 +296,10 @@
       "packages/envoy/tlsalert/",
       "packages/envoy/tlstimeout/",
       "packages/envoy/topology/",
+      "packages/atefake/go.mod",
+      "packages/atefake/go.sum",
+      "dispatch/internal/go.mod",
+      "dispatch/internal/go.sum",
       "packages/envoy/go.mod",
       "packages/envoy/go.sum",
       "packages/envoy/infra/go.mod",
@@ -275,6 +335,7 @@
     ],
     "paths": [
       ":(exclude)packages/envoy/infra",
+      "dispatch/",
       "packages/envoy/",
       "packages/contracts/",
       "scripts/third-party-notices.ts",
@@ -284,6 +345,118 @@
       "scripts/assemble-third-party-notices.sh",
       ".github/go-release-targets.json",
       ".github/agent-secrets-client-targets.json"
+    ]
+  },
+  "pi_cipher": {
+    "npm": ["@sjawhar/pi-cipher"],
+    "content_decision": true,
+    "patch_paths": [
+      "skills/agent-secrets/",
+      "scripts/pi-plugin-prepack.sh",
+      "scripts/plugin-skills.ts"
+    ],
+    "paths": [
+      "plugins/pi-cipher/",
+      "skills/agent-secrets/",
+      "scripts/pi-plugin-prepack.sh",
+      "scripts/plugin-skills.ts"
+    ]
+  },
+  "claude_code_cipher": {
+    "npm": ["@sjawhar/claude-code-cipher"],
+    "content_decision": true,
+    "patch_paths": [
+      "skills/agent-secrets/",
+      "scripts/fronted-pack-skills.sh",
+      "scripts/plugin-skills.ts"
+    ],
+    "paths": [
+      "plugins/claude-code-cipher/",
+      "skills/agent-secrets/",
+      "scripts/fronted-pack-skills.sh",
+      "scripts/plugin-skills.ts"
+    ]
+  },
+  "codex_cipher": {
+    "npm": ["@sjawhar/codex-cipher"],
+    "content_decision": true,
+    "patch_paths": [
+      "skills/agent-secrets/",
+      "scripts/fronted-pack-skills.sh",
+      "scripts/plugin-skills.ts"
+    ],
+    "paths": [
+      "plugins/codex-cipher/",
+      "skills/agent-secrets/",
+      "scripts/fronted-pack-skills.sh",
+      "scripts/plugin-skills.ts"
+    ]
+  },
+  "claude_code_dispatch": {
+    "npm": ["@sjawhar/claude-code-dispatch"],
+    "content_decision": true,
+    "pre_build": ".github/scripts/release-pack-prebuild-claude-dispatch.sh",
+    "patch_paths": [
+      "skills/asd-ste100/",
+      "skills/asking-well/",
+      "skills/dispatch-decision-support/",
+      "skills/dispatch-first/",
+      "skills/dispatch-writing-specs/",
+      "skills/plain-words/",
+      "skills/spec-statement-review/",
+      "skills/using-dispatch/",
+      "scripts/plugin-skills.ts",
+      "patches/"
+    ],
+    "paths": [
+      "packages/claude-code-dispatch/",
+      "packages/envoy-client/",
+      "packages/contracts/",
+      "plugins/host-abi/",
+      "packages/pi-shared/",
+      "skills/asd-ste100/",
+      "skills/asking-well/",
+      "skills/dispatch-decision-support/",
+      "skills/dispatch-first/",
+      "skills/dispatch-writing-specs/",
+      "skills/plain-words/",
+      "skills/spec-statement-review/",
+      "skills/using-dispatch/",
+      "scripts/plugin-skills.ts",
+      "patches/"
+    ]
+  },
+  "codex_dispatch": {
+    "npm": ["@sjawhar/codex-dispatch"],
+    "content_decision": true,
+    "pre_build": ".github/scripts/release-pack-prebuild-codex-dispatch.sh",
+    "patch_paths": [
+      "skills/asd-ste100/",
+      "skills/asking-well/",
+      "skills/dispatch-decision-support/",
+      "skills/dispatch-first/",
+      "skills/dispatch-writing-specs/",
+      "skills/plain-words/",
+      "skills/spec-statement-review/",
+      "skills/using-dispatch/",
+      "scripts/plugin-skills.ts",
+      "patches/"
+    ],
+    "paths": [
+      "plugins/codex-dispatch/",
+      "packages/envoy-client/",
+      "packages/contracts/",
+      "plugins/host-abi/",
+      "skills/asd-ste100/",
+      "skills/asking-well/",
+      "skills/dispatch-decision-support/",
+      "skills/dispatch-first/",
+      "skills/dispatch-writing-specs/",
+      "skills/plain-words/",
+      "skills/spec-statement-review/",
+      "skills/using-dispatch/",
+      "scripts/plugin-skills.ts",
+      "patches/"
     ]
   }
 }

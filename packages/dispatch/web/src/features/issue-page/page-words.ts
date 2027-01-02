@@ -1,18 +1,19 @@
-import type { CheckWhen, DeliveryAttemptState, ResultCommitStands } from "@legion/contracts";
+import type { Actor, DeliveryAttemptState, ResultCommitStands } from "@legion/contracts";
 import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts/dispatch-api-constants";
 
-import type { Actor } from "../../api/types";
 import { HANDOFF_DATA_TEXT_LABEL } from "../../components/scroller-labels";
+import { issueStatuses, statusLabel, statusText } from "../../lib/issue-status";
 import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
 import { DUE_DATE_REFUSAL_WORDS } from "../issue/due-date-words";
-import { issueStatuses, statusLabel, statusText } from "../project/board-model";
 import { ASK_RESOLUTION_WORDS, isViewer } from "../refs/actor";
 import { POST_MARK_WORDS } from "../refs/post-marks";
 import { notSentText } from "../writes/write-words";
-import { NO_PULL_REQUEST_ON_BRANCHES_REASON } from "./check-facts";
+import { BLOCK_ATTRIBUTE_TEXT, CHECK_WHEN_TEXT } from "./attribute-words";
+import { NO_GITHUB_READER_REASON, NO_PULL_REQUEST_ON_BRANCHES_REASON } from "./check-facts";
 import { freeze, HELP_LINES, KEY_REPORTS, MARGIN_SECTION_NAMES } from "./page-structure";
 import { joinWords, PART_ANSWER_SOURCES, PART_UNASKED_SOURCES } from "./page-words-parts";
 import { NO_VALUE_WORD, PROPERTY_LABELS } from "./property-labels";
+import { TIMELINE_WORDS } from "./timeline/timeline-words";
 
 export * from "./page-words-dashboard";
 export * from "./page-words-j";
@@ -204,42 +205,14 @@ export const VERIFICATION_WORDS = joinWords("VERIFICATION_WORDS", {
 export type StatementState = keyof typeof VERIFICATION_WORDS.states;
 
 export const PLAN_WORDS = joinWords("PLAN_WORDS", {
-  chart: "Chart",
+  chart: "Timeline",
   cycle: "Steps that need each other",
   /** Before the date of the due mark: the end of the issue's due day. */
   due: "Due",
-  /** Before the instant a row's actual times end. */
-  ended: "Ended",
-  /** The chart's row of Legion's task `default`, the one task Legion runs on an issue with no
-   *  owner's plan, which carries the plan's tasks Legion does not run on their own
-   *  (`plan-filter/gantt-rows.ts`' `planTaskRows`). */
-  legion_run: "Legion's run",
-  needs: "needs",
-  /** A row that holds no estimate: a task with no size, in its track and its facts, and under
-   *  Steps. */
   no_estimate: "No estimate",
-  /** Before the instant the issue closed, in the track of a task that never ran: neither it nor
-   *  the default that carries it has a record. */
-  not_run: "Not run; the issue closed",
-  /** In the track of a task with an estimate, no record of its own and no planned start, that is
-   *  ended with no end (`GanttReason`'s last case): the chart draws no bar and writes no time. */
-  no_time: "No time recorded for this task",
   /** The line that marks now on the chart's axis. */
   now: "Now",
-  /** A row still open after its planned end: what its overrun, from that end to now, shows. */
-  past_planned_end: "Past its planned end",
-  serves: "Serves",
-  /** After the instant a row ended, in the track of a row whose end is known and whose start is
-   *  not: a record of its end landed, and none of its start. */
-  start_not_recorded: "; start not recorded",
-  /** Before the instant a row's actual times start. */
-  started: "Started",
-  /** Before the label of a row this row is blocked by, which had not ended when this row
-   *  started: what the arrow between them in the warning colour shows. */
-  started_before_end_of: "Started before the end of",
-  steps: "Steps",
-  /** Before the row a row waits on, whose end is not known, so its own end is not known either. */
-  waits_on: "Waits on",
+  tasks: "Tasks",
 } as const);
 
 export const NODE_REFERENCES_WORDS = joinWords("NODE_REFERENCES_WORDS", {
@@ -259,11 +232,13 @@ export const NODE_REFERENCES_WORDS = joinWords("NODE_REFERENCES_WORDS", {
     artifact: "document",
     ask: "question",
     block: "document",
+    check: "check",
     comment: "comment",
     component: "component",
     issue: "issue",
     message: "message",
     person: "person",
+    requirement: "requirement",
     role: "role",
     session: "agent",
   },
@@ -321,7 +296,9 @@ export const PROGRESS_NOUNS = joinWords("PROGRESS_NOUNS", {
 export const STATE_LINES = joinWords("STATE_LINES", {
   advances_at_cap: `An issue advances at most ${MAX_ISSUE_ADVANCES} priorities.`,
   closed: "This issue is closed.",
+  other_change_saving: "Another change to this issue is being saved.",
   no_pull_request_on_branches: NO_PULL_REQUEST_ON_BRANCHES_REASON,
+  no_github_reader: NO_GITHUB_READER_REASON,
   github_unreadable: "Details are unavailable for this repository.",
   names_unreadable: "Could not load the names this issue's rows cite.",
   coverage_unreadable: "Could not load which checks serve each statement.",
@@ -330,12 +307,12 @@ export const STATE_LINES = joinWords("STATE_LINES", {
   asks_unreadable: "Could not load the questions.",
   comments_unreadable: "Could not load the comments.",
   messages_unreadable: "Could not load the messages.",
+  asks_not_refreshed: "Could not refresh the questions. Showing what was last loaded.",
+  comments_not_refreshed: "Could not refresh the comments. Showing what was last loaded.",
+  messages_not_refreshed: "Could not refresh the messages. Showing what was last loaded.",
   spec_unreadable: "Could not load the spec.",
   plan_unreadable: "Could not load the plan.",
   verification_unreadable: "Could not load the verification document.",
-  /** What the Plan view says over its chart of the issue's steps read refused before it first
-   *  answered, beside that read's Retry (`PlanFilterBody`): the runs Legion recorded, which the
-   *  chart's actual bars are drawn from. */
   steps_unreadable: "Could not load Legion's runs.",
 } as const);
 
@@ -352,11 +329,12 @@ export const ANSWER_LINES = joinWords("ANSWER_LINES", {
   handoff_missing: "No such handoff exists.",
   handoffs_unreadable: "Could not load the handoffs.",
   legion_unreadable: "Could not load the Legion status.",
+  steps_loading: "Loading Legion's runs…",
+  pin_event_loading: "Loading this event…",
+  pin_event_withheld: "You can no longer see this event.",
   references_loading: "Loading references…",
   references_unreadable: "Could not load the references.",
   change_not_sent: "Could not send the change.",
-  change_not_confirmed:
-    "Dispatch has not confirmed your change, which may have been posted, so Send posts it again as a new comment.",
   change_interrupted: notSentText(DECISION_ACT_WORDS.stopped.change),
   no_level_above: "This list has no level above this row.",
   saving_close: "Closing…",
@@ -368,11 +346,7 @@ export const ANSWER_LINES = joinWords("ANSWER_LINES", {
   saving_reopen: "Reopening…",
 } as const);
 
-export const CHECK_WHEN_WORDS = joinWords("CHECK_WHEN_WORDS", {
-  after_merge: "after the merge",
-  before_merge: "before the merge",
-  default_branch: "on the default branch",
-} as const satisfies Record<CheckWhen, string>);
+export const CHECK_WHEN_WORDS = joinWords("CHECK_WHEN_WORDS", CHECK_WHEN_TEXT);
 
 export const RESULT_STANDS_WORDS = joinWords("RESULT_STANDS_WORDS", {
   at_basis: "Up to date",
@@ -389,7 +363,7 @@ export const DELIVERY_STATE_WORDS = joinWords("DELIVERY_STATE_WORDS", {
   failed: "Not delivered",
   pending: "Sending",
   queued: "Queued",
-  sent: "Delivered",
+  sent: "Sent",
 } as const satisfies Record<DeliveryAttemptState, string>);
 
 export const BLOCKED_BY_REFUSALS = joinWords("BLOCKED_BY_REFUSALS", {
@@ -426,6 +400,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   add_label: "Add a label",
   add_priority: "Add a priority",
   advances_inherited: "inherited",
+  agents_following: "Agents following",
   also_under: "Also under",
   answer: "Answer",
   approval_document_criteria: "the verification",
@@ -573,70 +548,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   your_change: "Your change",
 } as const);
 
-export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
-  about: "about",
-  agent: "agent",
-  answer: "answer",
-  answered_at: "answered at",
-  answered_by: "answered by",
-  attests: "attests",
-  base: "written against version",
-  branches: "branches",
-  ci_check: "CI check",
-  ci_repo: "CI repository",
-  copied_from: "copied from",
-  copied_from_document: "copied from document",
-  decided_by: "decided by",
-  difference: "difference",
-  docs: "documents",
-  fixes_defect: "fixes defect",
-  from_ask: "from question",
-  invalid: "problem",
-  issue: "source workflow",
-  job: "job",
-  joins: "joins",
-  kept_by: "kept by",
-  kept_text_sum: "sum of the kept words",
-  kind: "kind",
-  merges: "merges",
-  model: "model",
-  multiple: "more than one answer",
-  name: "name",
-  needs: "needs",
-  negative_control: "negative control",
-  no_statement: "no statement",
-  owner: "task owner",
-  parent: "stands under",
-  procedure: "procedure",
-  program: "program",
-  pull_request: "pull request",
-  removes: "removes",
-  replaced: "replaced",
-  role: "role",
-  run: "run",
-  runner: "runner",
-  selected: "selected",
-  selector: "selector",
-  serves: "serves",
-  shaped: "shaped",
-  size: "size",
-  skills: "skills",
-  state: "state",
-  statement: "statement",
-  steps: "steps",
-  subject: "subject",
-  supports: "supports",
-  surface: "surface",
-  time_limit: "time limit",
-  title: "title",
-  type: "type",
-  uncertainty: "uncertainty",
-  uncertainty_reason: "why unsure",
-  under: "under",
-  urgency: "urgency",
-  when: "when",
-  workspace: "workspace",
-} as const);
+export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", BLOCK_ATTRIBUTE_TEXT);
 
 export function blockAttributeLabel(name: string): string {
   const labels: Readonly<Record<string, string>> = BLOCK_ATTRIBUTE_LABELS;
@@ -680,7 +592,7 @@ export const AUTHOR_KIND_WORDS = joinWords("AUTHOR_KIND_WORDS", {
 } as const satisfies Record<AuthorKind, string>);
 
 export const FILE_WORDS = joinWords("FILE_WORDS", {
-  doc: "document",
+  document: "document",
   file: "file",
   image: "image",
   primary: "Primary",
@@ -834,6 +746,7 @@ const UNASKED_SOURCES: readonly unknown[] = freeze([
   DECISIONS_WORDS,
   VERIFICATION_WORDS,
   PLAN_WORDS,
+  TIMELINE_WORDS,
   NODE_REFERENCES_WORDS,
   ...PART_UNASKED_SOURCES,
 ]);

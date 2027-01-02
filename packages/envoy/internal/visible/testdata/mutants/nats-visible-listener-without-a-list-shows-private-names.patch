@@ -1,0 +1,17 @@
+# nats-visible-listener-without-a-list-shows-private-names: a listener that has no list of private projects shows a copy with a private name to every session.
+# package: ./cmd/listener/
+# must fail: TestAListenerWithoutAListKeepsAPrivateNameToItsProject/without_the_right
+# must fail: TestAListenerWithoutAListKeepsAPrivateNameToItsProject/an_entry_that_cannot_be_read
+# must fail: TestAListenerWithoutAListKeepsAPrivateNameToItsProject/a_name_that_does_not_fit
+# must fail: TestThePrivateRecordVerdictByListingState/no_listing_object
+--- a/packages/envoy/cmd/listener/private_frames.go
++++ b/packages/envoy/cmd/listener/private_frames.go
+@@ -34,7 +34,7 @@
+ 	if refusal := frame.Refusal(); refusal != "" {
+ 		return frameDrops(refusal)
+ 	}
+-	if p == nil && !visible.HasPrivateName(frame.Subject(), origin) && frame.Text().Login == "" {
++	if p == nil && frame.Text().Login == "" {
+ 		return framePasses()
+ 	}
+ 	held, private := access(), p.visibilityList()

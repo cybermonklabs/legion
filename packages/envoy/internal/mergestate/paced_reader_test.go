@@ -58,6 +58,8 @@ func (b *lossyBucket) Get(key string) ([]byte, uint64, error) {
 	return b.memBucket.Get(key)
 }
 
+func (b *lossyBucket) GetFromLeader(key string) ([]byte, uint64, error) { return b.Get(key) }
+
 func (b *lossyBucket) Update(key string, value []byte, last uint64) (uint64, error) {
 	_ = loadWait(context.Background(), b.slow)
 	if b.left > 0 {
@@ -243,7 +245,7 @@ func TestAPushDuringAQueryIsReadInTheNextOne(t *testing.T) {
 			push := map[string]any{"ref": "refs/heads/main", "repository": map[string]any{"name": testPR.Repo, "owner": map[string]any{"login": testPR.Owner}}}
 			r.answer = func(pulls []PullRequest) (Read, error) {
 				if len(r.queries) == 1 {
-					if err := listener.Observe(t.Context(), "push", push); err != nil {
+					if err := errors.Join(listener.Observe(t.Context(), "push", push), listener.WorkPushes(t.Context())); err != nil {
 						t.Error(err)
 					}
 				}

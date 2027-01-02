@@ -152,37 +152,46 @@ func TestEachPauseHoldsTheNamedDocumentUntilASettingLetsItGo(t *testing.T) {
 	} {
 		t.Run(pause.name, func(t *testing.T) {
 			t.Parallel()
-			var production *Switches
-			pause.await(production, context.Background(), named)
-			switches := &Switches{}
-			pause.await(switches, context.Background(), named)
-			switches.Set(pause.naming(named))
-			pause.await(switches, context.Background(), other)
-
-			passed := make(chan struct{})
-			go func() {
-				defer close(passed)
+			testwait.Bubble(t, func(t testing.TB) {
+				var production *Switches
+				pause.await(production, context.Background(), named)
+				switches := &Switches{}
 				pause.await(switches, context.Background(), named)
-			}()
-			testwait.Quiet(t, pause.name+" holding the named document", passed, 50*time.Millisecond,
-				"a pause that lets the document pass ends its await, which closes passed at once; no later state shows a pass that has not happened")
-			again := pause.naming(named)
-			again.StoreDelayMS = 1
-			switches.Set(again)
-			testwait.Quiet(t, pause.name+" holding the document a setting names again", passed, 50*time.Millisecond,
-				"a pause that lets the document pass ends its await, which closes passed at once; no later state shows a pass that has not happened")
-			switches.Set(Settings{})
-			testwait.Receive(t, "a setting that leaves "+pause.name+" out letting the document go", passed)
+				switches.Set(pause.naming(named))
+				pause.await(switches, context.Background(), other)
 
-			switches.Set(pause.naming(named))
-			ctx, cancel := context.WithCancel(context.Background())
-			ended := make(chan struct{})
-			go func() {
-				defer close(ended)
-				pause.await(switches, ctx, named)
-			}()
-			cancel()
-			testwait.Receive(t, "a document "+pause.name+" held ending with its context", ended)
+				passed := make(chan struct{})
+				go func() {
+					defer close(passed)
+					pause.await(switches, context.Background(), named)
+				}()
+				requireHeld := func(by string) {
+					t.Helper()
+					testwait.Idle(t, 10*time.Second, "a pause that gave up on its document after some time would have let it pass by then")
+					select {
+					case <-passed:
+						t.Fatalf("%s let the named document pass under %s", pause.name, by)
+					default:
+					}
+				}
+				requireHeld("the setting that names it")
+				again := pause.naming(named)
+				again.StoreDelayMS = 1
+				switches.Set(again)
+				requireHeld("a setting that names it again")
+				switches.Set(Settings{})
+				testwait.Receive(t, "a setting that leaves "+pause.name+" out letting the document go", passed)
+
+				switches.Set(pause.naming(named))
+				ctx, cancel := context.WithCancel(context.Background())
+				ended := make(chan struct{})
+				go func() {
+					defer close(ended)
+					pause.await(switches, ctx, named)
+				}()
+				cancel()
+				testwait.Receive(t, "a document "+pause.name+" held ending with its context", ended)
+			})
 		})
 	}
 	switches := &Switches{}

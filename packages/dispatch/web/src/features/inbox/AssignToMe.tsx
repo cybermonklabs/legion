@@ -1,31 +1,31 @@
+import { Button } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   createContext,
   type ReactNode,
   type RefObject,
   useCallback,
+  useContext,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 
-import { inboxQuery } from "../../api/queries";
+import { inboxKey } from "../../api/queries";
 import { readOut } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
+import type { MoreRowProps } from "../../components/BarAction";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
+import { armHeldClick, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import {
-  secondaryButtonBorder,
-  secondaryButtonDisabledText,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-} from "../../theme/shell-classes";
+import { RefusalHost } from "../../components/refusal-host";
+import { pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { type IssueAssigneeWrite, useIssueAssignee } from "../issue/useIssueAssignee";
+import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { useInboxWrites } from "./ask-writes";
-
-const inboxKey = inboxQuery().queryKey;
 
 type AssignShown = Readonly<Pick<IssueAssigneeWrite, "error" | "failed" | "pending">> & {
   readonly retryable: boolean;
@@ -46,6 +46,7 @@ const SAVING: AssignShown = {
 };
 
 export interface AskAssignWrite extends AssignShown {
+  readonly discard: (() => void) | undefined;
   readonly retry: (() => void) | undefined;
   readonly submit: (viewer: string) => void;
 }
@@ -147,6 +148,7 @@ export function AskAssignWritesProvider({ children }: { children: ReactNode }): 
         const shown = entries.get(askId)?.shown ?? NOTHING_SAVED;
         return {
           ...shown,
+          discard: shown.failed ? () => writeOf(askId).discard?.() : undefined,
           retry: shown.retryable
             ? () => {
                 const retry = writeOf(askId).retry;
@@ -218,12 +220,15 @@ function AssignWrite({
   useLayoutEffect(() => {
     if (!reading) return;
     const done = () => setLanding((current) => ({ ...current, reading: false }));
-    const read = readOut(client, inboxKey);
-    if (read === undefined) {
+    const reads = client
+      .getQueryCache()
+      .findAll({ queryKey: inboxKey, type: "active" })
+      .flatMap((query) => readOut(client, query.queryKey) ?? []);
+    if (reads.length === 0) {
       done();
       return;
     }
-    void holdThrough(read, pressed.get(askId) ?? null).then(done);
+    void holdThrough(Promise.all(reads), pressed.get(askId) ?? null).then(done);
   }, [askId, client, holdThrough, pressed, reading]);
   const { error, failed } = write;
   const pending = write.pending || reading;
@@ -232,6 +237,50 @@ function AssignWrite({
     report(askId, { error, failed, pending, retryable });
   }, [askId, error, failed, pending, report, retryable]);
   return null;
+}
+
+export type AssignFacts = { askId: string; issueKey: string; unassigned: boolean; viewer: string };
+
+function useDrawnAssign(askId: string, issueKey: string): { held: boolean; write: AskAssignWrite } {
+  const writes = useInboxWrites(AskAssignWritesContext);
+  const { draw } = writes;
+  useLayoutEffect(() => draw(askId, issueKey), [askId, draw, issueKey]);
+  const write = writes.of(askId);
+  const held = useHeldThroughAnswer(write.pending);
+  return { held, write };
+}
+
+function assignWords(issueKey: string, pending: boolean): { label: string; name: string } {
+  return pending
+    ? { label: "Assigning…", name: `Assigning ${issueKey} to you…` }
+    : { label: "Assign to me", name: `Assign ${issueKey} to me` };
+}
+
+function AssignButton({
+  held,
+  issueKey,
+  viewer,
+  write,
+}: {
+  held: boolean;
+  issueKey: string;
+  viewer: string;
+  write: AskAssignWrite;
+}): ReactNode {
+  const { label, name } = assignWords(issueKey, write.pending);
+  return (
+    <Button
+      aria-label={name}
+      data-inbox-assign=""
+      onClick={(event) => {
+        armHeldClick(event);
+        write.submit(viewer);
+      }}
+      pending={held}
+    >
+      {label}
+    </Button>
+  );
 }
 
 export function AssignToMe({
@@ -243,22 +292,12 @@ export function AssignToMe({
   issueKey: string;
   viewer: string;
 }): ReactNode {
-  const writes = useInboxWrites(AskAssignWritesContext);
-  const { draw } = writes;
-  useLayoutEffect(() => draw(askId, issueKey), [askId, draw, issueKey]);
-  const write = writes.of(askId);
-  const held = useHeldThroughAnswer(write.pending);
+  const { held, write } = useDrawnAssign(askId, issueKey);
   return (
     <>
-      <button
-        aria-label={write.pending ? `Assigning ${issueKey} to you…` : `Assign ${issueKey} to me`}
-        className={`min-h-11 shrink-0 rounded-lg px-2 py-1 text-xs font-medium md:min-h-8 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
-        data-inbox-assign=""
-        {...heldPress(held, () => write.submit(viewer))}
-        type="button"
-      >
-        {write.pending ? "Assigning…" : "Assign to me"}
-      </button>
+      <span className="inline-flex items-center xl:any-pointer-coarse:min-h-11">
+        <AssignButton held={held} issueKey={issueKey} viewer={viewer} write={write} />
+      </span>
       {write.failed ? (
         <div className="basis-full">
           <QueryError
@@ -269,5 +308,67 @@ export function AssignToMe({
         </div>
       ) : null}
     </>
+  );
+}
+
+export function useAssignRow(
+  facts: AssignFacts | undefined,
+  onSettled: (() => void) | undefined
+): MoreRowProps | undefined {
+  const writes = useContext(AskAssignWritesContext);
+  const write = facts === undefined ? undefined : writes?.of(facts.askId);
+  const pending = write?.pending ?? false;
+  const held = useHeldThroughAnswer(pending);
+  const pressed = useRef(false);
+  useEffect(() => {
+    if (pending || !pressed.current) return;
+    pressed.current = false;
+    onSettled?.();
+  }, [onSettled, pending]);
+  if (facts === undefined || write === undefined) return undefined;
+  if (!facts.unassigned && !pending && !write.failed) return undefined;
+  return {
+    ...assignWords(facts.issueKey, pending),
+    held,
+    id: "assign",
+    onPress: () => {
+      pressed.current = true;
+      write.submit(facts.viewer);
+    },
+    stays: true,
+  };
+}
+
+export function HeadAssign({ askId, issueKey, unassigned, viewer }: AssignFacts): ReactNode {
+  const { held, write } = useDrawnAssign(askId, issueKey);
+  const refusalHost = useContext(RefusalHost);
+  if (!unassigned && !write.pending && !write.failed) return null;
+  const message = write.error ?? `Could not assign ${issueKey} to you.`;
+  const note = !write.failed ? null : refusalHost !== null && write.discard !== undefined ? (
+    <KeptWriteNotice
+      alert
+      compact
+      message={message}
+      onDiscard={write.discard}
+      onRetry={write.retry}
+      retrying={held}
+    />
+  ) : (
+    <QueryError message={message} onRetry={write.retry} retrying={held} />
+  );
+  return (
+    <span className="relative inline-flex shrink-0 items-center">
+      <AssignButton held={held} issueKey={issueKey} viewer={viewer} write={write} />
+      {note === null ? null : refusalHost !== null ? (
+        createPortal(note, refusalHost)
+      ) : (
+        <span
+          // biome-ignore lint/plugin/literal-style: without a head refusal row to stand in, the note keeps the card's own layer (z-30); the issue's Details and Contents still open at z-40 and z-50, so --layer-popup (400) would draw this note over them
+          className={`absolute top-full right-0 z-30 min-w-64 rounded-md border p-2 ${pageHairBorder} ${pagePaperBg}`}
+        >
+          {note}
+        </span>
+      )}
+    </span>
   );
 }

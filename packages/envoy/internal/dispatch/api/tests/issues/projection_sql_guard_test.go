@@ -1,0 +1,1131 @@
+//go:build testhooks
+
+package issues_test
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"regexp"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/eventidtest"
+	"github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+var walkProjectionSQL = eventidtest.Walk
+
+var anchorKeysOutsideTheTuple = []string{"block_id", "orphaned", "quote"}
+
+type sqlProjectionFinding struct {
+	table  string
+	clause string
+	held   bool
+}
+
+type sqlProjectionReport struct {
+	writes     []sqlProjectionFinding
+	unresolved []string
+}
+
+func inspectSQLForProjectionWrites(sql string) (sqlProjectionReport, error) {
+	columns := censustest.ProjectedColumns()
+	var out sqlProjectionReport
+	err := walkProjectionSQL(sql, eventidtest.Visitor{
+		SQLNode: func(kind string, body json.RawMessage, statement string) error {
+			switch kind {
+			case "InsertStmt":
+				if table, ok := projectedTargetRelation(body, "relation", columns); ok {
+					out.writes = append(out.writes, sqlProjectionFinding{table: table, clause: "insert into " + table, held: true})
+				}
+			case "DeleteStmt":
+				if table, ok := projectedTargetRelation(body, "relation", columns); ok {
+					out.writes = append(out.writes, sqlProjectionFinding{table: table, clause: "delete from " + table, held: true})
+				}
+			case "TruncateStmt":
+				fields, ok := eventidtest.ObjectFields(body)
+				if !ok {
+					return nil
+				}
+				relations, _ := eventidtest.RawList(fields["relations"])
+				for _, rel := range relations {
+					if table, ok := projectedRangeVar(rel, columns); ok {
+						out.writes = append(out.writes, sqlProjectionFinding{table: table, clause: "truncate " + table, held: true})
+					}
+				}
+			case "CopyStmt":
+				fields, ok := eventidtest.ObjectFields(body)
+				if !ok || string(fields["is_from"]) != "true" {
+					return nil
+				}
+				if table, ok := projectedRangeVar(fields["relation"], columns); ok {
+					out.writes = append(out.writes, sqlProjectionFinding{table: table, clause: "copy " + table + " from", held: true})
+				}
+			case "UpdateStmt":
+				fields, ok := eventidtest.ObjectFields(body)
+				if !ok {
+					return nil
+				}
+				if table, ok := projectedRangeVar(fields["relation"], columns); ok {
+					clause, held := classifyUpdateTargets(table, fields["relation"], fields["targetList"], columns)
+					out.writes = append(out.writes, sqlProjectionFinding{table: table, clause: clause, held: held})
+				}
+			case "MergeStmt":
+				fields, ok := eventidtest.ObjectFields(body)
+				if !ok {
+					return nil
+				}
+				table, ok := projectedRangeVar(fields["relation"], columns)
+				if !ok {
+					return nil
+				}
+				clauses, ok := eventidtest.RawList(fields["mergeWhenClauses"])
+				if !ok || len(clauses) == 0 {
+					out.writes = append(out.writes, sqlProjectionFinding{table: table, clause: "merge into " + table + " with unreadable actions", held: true})
+					return nil
+				}
+				for _, item := range clauses {
+					clauseBody, ok := eventidtest.NamedNode(item, "MergeWhenClause")
+					if !ok {
+						out.writes = append(out.writes, sqlProjectionFinding{table: table, clause: "merge into " + table + " with unreadable clause", held: true})
+						continue
+					}
+					action, ok := eventidtest.ObjectFields(clauseBody)
+					if !ok {
+						out.writes = append(out.writes, sqlProjectionFinding{table: table, clause: "merge into " + table + " with unreadable clause", held: true})
+						continue
+					}
+					switch eventidtest.RawString(action["commandType"]) {
+					case "CMD_INSERT":
+						out.writes = append(out.writes, sqlProjectionFinding{table: table, clause: "merge insert into " + table, held: true})
+					case "CMD_DELETE":
+						out.writes = append(out.writes, sqlProjectionFinding{table: table, clause: "merge delete from " + table, held: true})
+					case "CMD_UPDATE":
+						clause, held := classifyUpdateTargets(table, fields["relation"], action["targetList"], columns)
+						out.writes = append(out.writes, sqlProjectionFinding{table: table, clause: "merge " + clause, held: held})
+					case "CMD_NOTHING":
+					default:
+						out.writes = append(out.writes, sqlProjectionFinding{table: table, clause: "merge into " + table + " with unrecognized action", held: true})
+					}
+				}
+			}
+			return nil
+		},
+		DynamicSQL: func(event eventidtest.DynamicEvent) error {
+			detail := event.Reason
+			if event.Query != "" {
+				detail += ": " + compactSQL(event.Query)
+			} else if event.Statement != "" {
+				detail += ": " + compactSQL(event.Statement)
+			}
+			out.unresolved = append(out.unresolved, detail)
+			return nil
+		},
+	})
+	return out, err
+}
+
+func projectedTargetRelation(body json.RawMessage, field string, columns map[string]map[string]string) (string, bool) {
+	fields, ok := eventidtest.ObjectFields(body)
+	if !ok {
+		return "", false
+	}
+	return projectedRangeVar(fields[field], columns)
+}
+
+func projectedRangeVar(raw json.RawMessage, columns map[string]map[string]string) (string, bool) {
+	rel, ok := eventidtest.RelationFields(raw)
+	if !ok {
+		return "", false
+	}
+	schema := eventidtest.RawString(rel["schemaname"])
+	if schema != "" && schema != "public" {
+		return "", false
+	}
+	name := eventidtest.RawString(rel["relname"])
+	if _, ok := columns[name]; !ok {
+		return "", false
+	}
+	return name, true
+}
+
+func classifyUpdateTargets(table string, relation, raw json.RawMessage, columns map[string]map[string]string) (string, bool) {
+	qualifier := table
+	if rel, ok := eventidtest.RelationFields(relation); ok {
+		if alias, ok := eventidtest.ObjectFields(rel["alias"]); ok {
+			qualifier = eventidtest.RawString(alias["aliasname"])
+		}
+	}
+	targets, ok := eventidtest.RawList(raw)
+	if !ok || len(targets) == 0 {
+		return "update " + table + ", whose set list the parser could not read", true
+	}
+	tableCols := columns[table]
+	named := make([]string, 0, len(targets))
+	held := false
+	for _, item := range targets {
+		body, ok := eventidtest.NamedNode(item, "ResTarget")
+		if !ok {
+			named = append(named, "unreadable target")
+			held = true
+			continue
+		}
+		tf, ok := eventidtest.ObjectFields(body)
+		if !ok {
+			named = append(named, "unreadable target")
+			held = true
+			continue
+		}
+		col := eventidtest.RawString(tf["name"])
+		if col == "" {
+			named = append(named, "unnamed target")
+			held = true
+			continue
+		}
+		_, hasIndirection := tf["indirection"]
+		_, isMultiAssign := eventidtest.NamedNode(tf["val"], "MultiAssignRef")
+		states, projected := tableCols[col]
+		switch {
+		case table == "comments" && col == "anchor" && !hasIndirection && !isMultiAssign:
+			write, projects := classifyAnchorValue(tf["val"], tableCols["anchor"], qualifier)
+			named = append(named, write)
+			held = held || projects
+		case projected:
+			named = append(named, col+" ("+states+")")
+			held = true
+		default:
+			named = append(named, col)
+		}
+	}
+	return "update " + table + " setting " + strings.Join(named, ", "), held
+}
+
+func classifyAnchorValue(val json.RawMessage, states, qualifier string) (string, bool) {
+	keys, ok := anchorJSONBSetKeys(val, qualifier)
+	if !ok || len(keys) == 0 {
+		return "anchor (" + states + ")", true
+	}
+	slices.Sort(keys)
+	keys = slices.Compact(keys)
+	named := "the anchor's " + strings.Join(keys, " and ") + " key"
+	if len(keys) > 1 {
+		named += "s"
+	}
+	for _, key := range keys {
+		if !slices.Contains(anchorKeysOutsideTheTuple, key) {
+			return named + " (" + states + ")", true
+		}
+	}
+	return named, false
+}
+
+func anchorJSONBSetKeys(val json.RawMessage, qualifier string) ([]string, bool) {
+	if isAnchorColumnRef(val, qualifier) {
+		return []string{}, true
+	}
+	call, ok := eventidtest.NamedNode(val, "FuncCall")
+	if !ok {
+		return nil, false
+	}
+	fields, ok := eventidtest.ObjectFields(call)
+	if !ok {
+		return nil, false
+	}
+	for field := range fields {
+		switch field {
+		case "funcname", "args", "funcformat", "location":
+		default:
+			return nil, false
+		}
+	}
+	if !funcNameMatches(fields["funcname"], "jsonb_set") {
+		return nil, false
+	}
+	args, ok := eventidtest.RawList(fields["args"])
+	if !ok || (len(args) != 3 && len(args) != 4) {
+		return nil, false
+	}
+	key, ok := singleAnchorKeyPath(args[1])
+	if !ok {
+		return nil, false
+	}
+	inner, ok := anchorJSONBSetKeys(args[0], qualifier)
+	if !ok {
+		return nil, false
+	}
+	return append(inner, key), true
+}
+
+func isAnchorColumnRef(val json.RawMessage, qualifier string) bool {
+	ref, ok := eventidtest.NamedNode(val, "ColumnRef")
+	if !ok {
+		return false
+	}
+	fields, ok := eventidtest.ObjectFields(ref)
+	if !ok {
+		return false
+	}
+	parts, ok := eventidtest.RawList(fields["fields"])
+	if !ok || len(parts) == 0 || len(parts) > 2 {
+		return false
+	}
+	return eventidtest.RawStringValue(parts[len(parts)-1]) == "anchor" &&
+		(len(parts) == 1 || eventidtest.RawStringValue(parts[0]) == qualifier)
+}
+
+func singleAnchorKeyPath(val json.RawMessage) (string, bool) {
+	if cast, ok := eventidtest.NamedNode(val, "TypeCast"); ok {
+		cf, ok := eventidtest.ObjectFields(cast)
+		if !ok {
+			return "", false
+		}
+		val = cf["arg"]
+	}
+	if arr, ok := eventidtest.NamedNode(val, "A_ArrayExpr"); ok {
+		af, ok := eventidtest.ObjectFields(arr)
+		if !ok {
+			return "", false
+		}
+		elems, ok := eventidtest.RawList(af["elements"])
+		if !ok || len(elems) != 1 {
+			return "", false
+		}
+		key, ok := eventidtest.PlainStringConstant(elems[0])
+		if !ok || !isSimpleIdentifierKey(key) {
+			return "", false
+		}
+		return key, true
+	}
+	text, ok := eventidtest.PlainStringConstant(val)
+	if !ok || !strings.HasPrefix(text, "{") || !strings.HasSuffix(text, "}") {
+		return "", false
+	}
+	key := text[1 : len(text)-1]
+	if !isSimpleIdentifierKey(key) {
+		return "", false
+	}
+	return key, true
+}
+
+func isSimpleIdentifierKey(key string) bool {
+	if key == "" {
+		return false
+	}
+	for i := range len(key) {
+		c := key[i]
+		if (c >= 'a' && c <= 'z') || c == '_' || (i > 0 && c >= '0' && c <= '9') {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func funcNameMatches(raw json.RawMessage, want string) bool {
+	parts, ok := eventidtest.RawList(raw)
+	if !ok {
+		return false
+	}
+	switch len(parts) {
+	case 1:
+		return eventidtest.RawStringValue(parts[0]) == want
+	case 2:
+		return eventidtest.RawStringValue(parts[0]) == "pg_catalog" && eventidtest.RawStringValue(parts[1]) == want
+	default:
+		return false
+	}
+}
+
+func compactSQL(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
+
+var (
+	runsTextAsSQL    = regexp.MustCompile(`(?i)\bexecute\b|dblink|ts_stat|ts_rewrite|query_to_xml`)
+	languageWord     = regexp.MustCompile(`(?i)\blanguage\b`)
+	readableLanguage = regexp.MustCompile(`\b[lL][aA][nN][gG][uU][aA][gG][eE]\s+(?:[pP][lL][pP][gG])?[sS][qQ][lL](?:[\s;]|$)`)
+	continuedString  = regexp.MustCompile(`'(?:[ \t\f\v]|--[^\n\r]*)*[\n\r](?:[ \t\f\v\n\r]|--[^\n\r]*[\n\r])*'`)
+)
+
+// couldWriteAProjection says whether sql needs the parser to clear it. A statement that writes a
+// projected table names it, unless it runs from text: through EXECUTE, a function that takes SQL
+// text, or a routine in a language the parser does not read. A name shows in the source only where
+// no escape and no string continued on another line hides it, so a text that holds either goes to
+// the parser too. A trigger's EXECUTE FUNCTION clause runs no text and still goes to the parser:
+// PL/pgSQL can run a variable named function, so the two words do not tell them apart.
+func couldWriteAProjection(sql string) bool {
+	lower := strings.ToLower(sql)
+	for _, table := range projectedTables {
+		if strings.Contains(lower, table) {
+			return true
+		}
+	}
+	if strings.ContainsRune(sql, '\\') || strings.Contains(lower, "u&") || continuedString.MatchString(sql) {
+		return true
+	}
+	const longS = 'ſ'
+	if (strings.Contains(lower, "execute") || strings.Contains(lower, "dblink") ||
+		strings.Contains(lower, "ts_stat") || strings.Contains(lower, "ts_rewrite") ||
+		strings.Contains(lower, "query_to_xml") || strings.ContainsRune(sql, longS)) &&
+		runsTextAsSQL.MatchString(sql) {
+		return true
+	}
+	return strings.Contains(lower, "language") &&
+		len(languageWord.FindAllStringIndex(sql, -1)) != len(readableLanguage.FindAllStringIndex(sql, -1))
+}
+
+type sqlInspection struct {
+	report sqlProjectionReport
+	err    error
+}
+
+func inspectEachSQL(t *testing.T, texts []string) func(sql string) (sqlProjectionReport, error) {
+	t.Helper()
+	distinct := slices.Compact(slices.Sorted(slices.Values(texts)))
+	inspections := make([]sqlInspection, len(distinct))
+	var next atomic.Int64
+	var workers sync.WaitGroup
+	for range min(runtime.GOMAXPROCS(0), apitest.ApiTestParallelism, len(distinct)) {
+		workers.Go(func() {
+			for i := int(next.Add(1)) - 1; i < len(distinct); i = int(next.Add(1)) - 1 {
+				inspections[i].report, inspections[i].err = inspectSQLForProjectionWrites(distinct[i])
+			}
+		})
+	}
+	testwait.Returns(t, "PostgreSQL's parser to read each SQL text", workers.Wait)
+	return func(sql string) (sqlProjectionReport, error) {
+		i, found := slices.BinarySearch(distinct, sql)
+		if !found {
+			return sqlProjectionReport{}, errors.New("this text was not given to the parser")
+		}
+		return inspections[i].report, inspections[i].err
+	}
+}
+
+// migrationReadByHand is the SHA-256 of the text that was read, and how many statements of it the guard leaves unresolved.
+type migrationReadByHand struct {
+	text       string
+	unresolved int
+}
+
+var migrationsReadByHand = map[string]migrationReadByHand{
+	"20270101053000_meaning_vectors_item_vector.down.sql": {"59f47be893d4afc1387827b7a0225df7aa9d3a9dbc525ae39dac762bbdeb036e", 1},
+	"20270101053000_meaning_vectors_item_vector.up.sql":   {"ce5fe5f49e6d392eec06cc0dac6d521df9f01919705239361de865d6acbf4e44", 1},
+}
+
+func unresolvedDynamicSQL(byHand migrationReadByHand, sql string, report sqlProjectionReport) []string {
+	sum := sha256.Sum256([]byte(sql))
+	if byHand.text == hex.EncodeToString(sum[:]) {
+		return nil
+	}
+	return report.unresolved
+}
+
+type catalogRoutine struct {
+	label    string
+	language string
+	prokind  string
+	extname  string
+	probin   string
+	prosrc   string
+	defSQL   string
+}
+
+func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context, run *projectionRun) {
+	t.Helper()
+	routines, err := readCatalogRoutines(ctx, run, `
+		select
+			p.oid::regprocedure::text,
+			l.lanname,
+			p.prokind::text,
+			coalesce(e.extname, ''),
+			coalesce(p.probin, ''),
+			coalesce(p.prosrc, ''),
+			case when p.prokind in ('f', 'p') and l.lanname in ('sql', 'plpgsql')
+				then pg_get_functiondef(p.oid) else '' end
+		from pg_proc p
+		join pg_namespace n on n.oid = p.pronamespace
+		join pg_language l on l.oid = p.prolang
+		left join pg_depend d on d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e'
+		left join pg_extension e on e.oid = d.refobjid
+		where n.nspname = current_schema()
+		order by 1
+	`)
+	if err != nil {
+		t.Fatalf("read stored routines of current_schema(): %v", err)
+	}
+	if len(routines) == 0 {
+		t.Fatal("no stored function was read, so nothing was checked")
+	}
+	triggers, err := readCatalogRoutines(ctx, run, `
+		select
+			c.relname || '.' || t.tgname
+				|| case when t.tgdeferrable then ' (deferrable constraint trigger)' else '' end
+				|| ' -> ' || pn.nspname || '.' || p.oid::regprocedure::text,
+			l.lanname,
+			p.prokind::text,
+			coalesce(e.extname, ''),
+			coalesce(p.probin, ''),
+			coalesce(p.prosrc, ''),
+			case when p.prokind in ('f', 'p') and l.lanname in ('sql', 'plpgsql')
+				then pg_get_functiondef(p.oid) else '' end
+		from pg_trigger t
+		join pg_class c on c.oid = t.tgrelid
+		join pg_namespace n on n.oid = c.relnamespace
+		join pg_proc p on p.oid = t.tgfoid
+		join pg_namespace pn on pn.oid = p.pronamespace
+		join pg_language l on l.oid = p.prolang
+		left join pg_depend d on d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e'
+		left join pg_extension e on e.oid = d.refobjid
+		where not t.tgisinternal and n.nspname = current_schema()
+		order by 1
+	`)
+	if err != nil {
+		t.Fatalf("read non-internal triggers of current_schema(): %v", err)
+	}
+	if len(triggers) == 0 {
+		t.Fatal("no trigger was read, so nothing was checked")
+	}
+	sqlChecked := 0
+	extC := map[string]int{}
+	extInternalAgg := map[string]int{}
+	var dynamicInventory []string
+	var definitions []string
+	for _, r := range slices.Concat(routines, triggers) {
+		if strings.TrimSpace(r.defSQL) != "" {
+			definitions = append(definitions, r.defSQL)
+		}
+	}
+	inspect := inspectEachSQL(t, definitions)
+	bodies := map[string]string{}
+	for _, r := range routines {
+		name, _, _ := strings.Cut(r.label, "(")
+		bodies[name] += r.prosrc
+	}
+	checkRoutine := func(kind string, r catalogRoutine) {
+		switch {
+		case r.language == "sql" || r.language == "plpgsql":
+			if r.prokind != "f" && r.prokind != "p" {
+				t.Errorf("%s %s has language %s with unexpected prokind %q", kind, r.label, r.language, r.prokind)
+				return
+			}
+			if strings.TrimSpace(r.defSQL) == "" {
+				t.Errorf("%s %s has empty pg_get_functiondef output", kind, r.label)
+				return
+			}
+			sqlChecked++
+			report, err := inspect(r.defSQL)
+			if err != nil {
+				t.Errorf("%s %s failed PostgreSQL parse: %v", kind, r.label, err)
+				return
+			}
+			for _, write := range report.writes {
+				if !write.held {
+					t.Logf("%s %s: %s: no column it sets is one a tuple projects", kind, r.label, write.clause)
+					continue
+				}
+				t.Errorf("%s %s writes %s: %s", kind, r.label, write.table, write.clause)
+			}
+			for _, unresolved := range report.unresolved {
+				if r.label == "dispatch_equal_request_roles()" && changesOnlyRequestRoles(r.defSQL) {
+					dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s %s: rights and policies of dispatch_open", kind, r.label))
+					continue
+				}
+				if runsJudgedSearchRead(unresolved, bodies) {
+					dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s %s: a select of keyword search from search_items", kind, r.label))
+					continue
+				}
+				t.Errorf("%s %s holds unresolved dynamic SQL: %s", kind, r.label, unresolved)
+			}
+		case r.language == "c" && r.extname != "" && r.probin != "" && r.prosrc != "":
+			extC[r.extname]++
+		case r.language == "internal" && r.extname != "" && r.prokind == "a" && r.prosrc == "aggregate_dummy":
+			extInternalAgg[r.extname]++
+		default:
+			t.Errorf("%s %s has unverified non-SQL implementation: lang=%q prokind=%q ext=%q probin=%q",
+				kind, r.label, r.language, r.prokind, r.extname, r.probin)
+		}
+	}
+	for _, r := range routines {
+		checkRoutine("stored function", r)
+	}
+	routineSQLChecked := sqlChecked
+	if sqlChecked == 0 {
+		t.Fatal("no SQL or PL/pgSQL stored function was read, so nothing was checked")
+	}
+	for _, tr := range triggers {
+		checkRoutine("trigger", tr)
+	}
+	t.Logf("%d total schema routines (%d SQL/PLpgSQL checked, extension C entry points=%v, extension internal aggregates=%v), %d non-internal triggers (%d SQL/PLpgSQL) checked, %d dynamic commands accounted",
+		len(routines), routineSQLChecked, extC, extInternalAgg, len(triggers), sqlChecked-routineSQLChecked, len(dynamicInventory))
+}
+
+func readCatalogRoutines(ctx context.Context, run *projectionRun, query string) ([]catalogRoutine, error) {
+	rows, err := run.database.Pool.Query(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []catalogRoutine
+	for rows.Next() {
+		var r catalogRoutine
+		if err := rows.Scan(&r.label, &r.language, &r.prokind, &r.extname, &r.probin, &r.prosrc, &r.defSQL); err != nil {
+			return nil, err
+		}
+		list = append(list, r)
+	}
+	return list, rows.Err()
+}
+
+func TestSQLProjectionGuardSemanticRules(t *testing.T) {
+	t.Parallel()
+	rejected := []struct {
+		name      string
+		sql       string
+		wantTable string
+		wantUnres bool
+		wantErr   bool
+	}{
+		{
+			name:      "down_migration_insert",
+			sql:       `insert into comments (id, body) values ('00000000-0000-0000-0000-000000000001', 'backfill');`,
+			wantTable: "comments",
+		},
+		{
+			name:      "down_migration_delete_document_blocks",
+			sql:       `delete from document_blocks where artifact_id = '00000000-0000-0000-0000-000000000001';`,
+			wantTable: "document_blocks",
+		},
+		{
+			name:      "qualified_public_table_update",
+			sql:       `update public.comments set author = '{"kind":"user","id":"alice"}'::jsonb where id = $1;`,
+			wantTable: "comments",
+		},
+		{
+			name:      "quoted_lowercase_table_and_column",
+			sql:       `update "public"."comments" set "author" = '{"kind":"user","id":"alice"}'::jsonb where id = $1;`,
+			wantTable: "comments",
+		},
+		{
+			name:      "catalog_qualified_table_update",
+			sql:       `update current_database.public.comments set author = '{}'::jsonb;`,
+			wantTable: "comments",
+		},
+		{
+			name:      "another_relations_anchor",
+			sql:       `update comments c set anchor = jsonb_set(a.anchor, '{quote}', '"q"'::jsonb) from asks a where c.ask_id = a.id;`,
+			wantTable: "comments",
+		},
+		{
+			name:      "trigger_records_anchor",
+			sql:       `update comments c set anchor = jsonb_set(new.anchor, '{quote}', '"q"'::jsonb);`,
+			wantTable: "comments",
+		},
+		{
+			name: "nested_plpgsql_function_in_do",
+			sql: `do $outer$ begin
+				create function nested_writer() returns void language plpgsql as $inner$
+				begin update comments set author = '{}'::jsonb; end $inner$;
+			end $outer$`,
+			wantTable: "comments",
+		},
+		{
+			name: "nested_plpgsql_function_in_sql_body",
+			sql: `create function outer_writer() returns void language sql as $outer$
+				create function nested_writer() returns void language plpgsql as $inner$
+				begin delete from block_refs; end $inner$;
+			$outer$`,
+			wantTable: "block_refs",
+		},
+		{
+			name:      "protected_assignment_after_is_distinct_from",
+			sql:       `update comments set body = case when body is distinct from 'x' then 'x' else body end, author = '{"kind":"user","id":"alice"}'::jsonb where id = $1;`,
+			wantTable: "comments",
+		},
+		{
+			name:      "anchor_artifact_id_update",
+			sql:       `update comments set anchor = jsonb_set(anchor, '{artifact_id}', '"a"'::jsonb) where id = $1;`,
+			wantTable: "comments",
+		},
+		{
+			name:      "anchor_whole_replace",
+			sql:       `update comments set anchor = '{"block_id":"b"}'::jsonb where id = $1;`,
+			wantTable: "comments",
+		},
+		{
+			name: "dormant_plpgsql_branch",
+			sql: `create function dormant_writer() returns void language plpgsql as $$
+begin
+  if false then
+    update block_refs set to_id = 'x';
+  end if;
+end $$;`,
+			wantTable: "block_refs",
+		},
+		{
+			name: "trigger_on_other_table",
+			sql: `create function issue_trig() returns trigger language plpgsql as $$
+begin
+  insert into comments (id, body) values (gen_random_uuid(), 'from trigger');
+  return new;
+end $$;
+create trigger issues_bad after insert on issues for each row execute function issue_trig();`,
+			wantTable: "comments",
+		},
+		{
+			name: "constant_execute_protected_write",
+			sql: `do $$
+begin
+  execute 'delete from comments where id is not null';
+end $$;`,
+			wantTable: "comments",
+		},
+		{
+			name: "unverified_dynamic_execute_format",
+			sql: `do $$
+declare stmt text;
+begin
+  stmt := 'insert into comments (id) values (gen_random_uuid())';
+  execute format('alter table public.text_trees add constraint text_trees_legacy_versions %s not valid', stmt);
+end $$;`,
+			wantUnres: true,
+		},
+		{
+			name:      "copy_from_projected",
+			sql:       `copy comments (id, body) from stdin;`,
+			wantTable: "comments",
+		},
+		{
+			name:      "truncate_projected",
+			sql:       `truncate table public.document_blocks;`,
+			wantTable: "document_blocks",
+		},
+		{
+			name:      "merge_into_projected",
+			sql:       `merge into block_refs b using (select 1) s on false when matched then update set to_id = 'x';`,
+			wantTable: "block_refs",
+		},
+		{
+			name:    "parser_error_cannot_disappear",
+			sql:     `update comments set ( = ;`,
+			wantErr: true,
+		},
+		{
+			name:      "unicode_escaped_table",
+			sql:       `insert into U&"\0063omments" (id) values (gen_random_uuid());`,
+			wantTable: "comments",
+		},
+		{
+			name:      "body_with_an_escaped_table",
+			sql:       `do e'begin delete from \x63omments; end';`,
+			wantTable: "comments",
+		},
+		{
+			name:      "body_with_a_unicode_escaped_table",
+			sql:       `do u&'begin delete from \0063omments; end';`,
+			wantTable: "comments",
+		},
+		{
+			name:      "body_continued_on_another_line",
+			sql:       "do 'begin delete from com'\n'ments; end';",
+			wantTable: "comments",
+		},
+		{
+			name:      "body_continued_after_a_comment",
+			sql:       "do 'begin delete from com' -- the name goes on\n'ments; end';",
+			wantUnres: true,
+		},
+		{
+			name:      "routine_with_an_escaped_table",
+			sql:       `create function w() returns void language plpgsql as e'begin delete from block\x5frefs; end';`,
+			wantTable: "block_refs",
+		},
+		{
+			name:      "body_with_an_escaped_execute",
+			sql:       `do e'begin \x65xecute current_setting(\'app.stmt\'); end';`,
+			wantUnres: true,
+		},
+		{
+			name:      "execute_of_a_function_in_a_schema_named_function",
+			sql:       `do $$ begin execute function .stmt(); end $$;`,
+			wantUnres: true,
+		},
+		{
+			name:      "language_that_only_starts_with_sql",
+			sql:       `create function w() returns void language "sql-x" as 'opaque';`,
+			wantUnres: true,
+		},
+		{
+			name:      "execute_of_a_variable_named_function",
+			sql:       `do $$ declare function text := 'delete from com' || 'ments'; begin execute function operator(pg_catalog.||) ''; end $$;`,
+			wantUnres: true,
+		},
+		{
+			name:      "execute_using_a_variable_named_function",
+			sql:       `do $$ declare function text := 'delete from com' || 'ments'; begin execute function using ('x'); end $$;`,
+			wantUnres: true,
+		},
+		{
+			name:      "upper_case_execute",
+			sql:       `DO $$ BEGIN EXECUTE CURRENT_SETTING('app.stmt'); END $$;`,
+			wantUnres: true,
+		},
+		{
+			name:      "upper_case_table",
+			sql:       `DELETE FROM PUBLIC.COMMENTS;`,
+			wantTable: "comments",
+		},
+		{
+			name:      "unicode_escape_of_its_own_character",
+			sql:       `delete from U&"!0063omments" uescape '!';`,
+			wantTable: "comments",
+		},
+		{
+			name:      "body_continued_after_an_indent",
+			sql:       "do 'begin delete from com'\n  'ments; end';",
+			wantTable: "comments",
+		},
+		{
+			name:      "language_quoted_with_a_doubled_quote",
+			sql:       `create function w() returns void language "sql""x" as 'opaque';`,
+			wantUnres: true,
+		},
+		{
+			name:      "language_with_a_longer_name",
+			sql:       `create function w() returns void language sqlx as 'opaque';`,
+			wantUnres: true,
+		},
+		{
+			name:      "text_search_rewrite_text",
+			sql:       `select ts_rewrite('a'::tsquery, command) from pending_commands;`,
+			wantUnres: true,
+		},
+		{
+			name: "dynamic_execute_that_names_no_table",
+			sql: `do $$
+declare stmt text := current_setting('app.stmt');
+begin
+  execute stmt;
+end $$;`,
+			wantUnres: true,
+		},
+		{
+			name:      "routine_in_an_unread_language",
+			sql:       `create function native_writer() returns void language /* native */ c as 'writer', 'write';`,
+			wantUnres: true,
+		},
+		{
+			name:      "remote_sql_text",
+			sql:       `select dblink_exec('dbname=dispatch', command) from pending_commands;`,
+			wantUnres: true,
+		},
+		{
+			name:      "query_text_as_xml",
+			sql:       `select query_to_xml(command, true, true, '') from pending_commands;`,
+			wantUnres: true,
+		},
+		{
+			name:      "text_search_query_text",
+			sql:       `select word from pending_commands, ts_stat(command);`,
+			wantUnres: true,
+		},
+	}
+	var rejectedSQL []string
+	for _, tc := range rejected {
+		rejectedSQL = append(rejectedSQL, tc.sql)
+	}
+	inspectRejected := inspectEachSQL(t, rejectedSQL)
+	for _, tc := range rejected {
+		t.Run("reject/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			if !couldWriteAProjection(tc.sql) {
+				t.Fatal("the migration check would skip this text unparsed")
+			}
+			report, err := inspectRejected(tc.sql)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected parse error, got clean report %+v", report)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected parse error: %v", err)
+			}
+			if tc.wantUnres {
+				if len(report.unresolved) == 0 {
+					t.Fatalf("expected unresolved dynamic SQL finding, got %+v", report)
+				}
+				return
+			}
+			found := false
+			for _, w := range report.writes {
+				if w.held && w.table == tc.wantTable {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("expected held write on %s, got %+v", tc.wantTable, report)
+			}
+		})
+	}
+
+	if couldWriteAProjection(`create function touch() returns trigger language plpgsql as $$ begin return new; end $$;
+create index issues_title on issues (title);`) {
+		t.Error("the migration check would parse a text that names no projected table and runs no SQL from text")
+	}
+
+	allowed := []struct {
+		name string
+		sql  string
+	}{
+		{
+			name: "nonprojected_table_write",
+			sql:  `insert into issues (key, title) values ('CORE-1', 'ok'); update issues set title = 'new';`,
+		},
+		{
+			name: "quoted_mixed_case_homonym",
+			sql:  `update "Comments" set author = '{"kind":"user","id":"alice"}'::jsonb;`,
+		},
+		{
+			name: "other_schema_homonym",
+			sql:  `insert into archive.comments (id, author) values (gen_random_uuid(), '{}'::jsonb);`,
+		},
+		{
+			name: "nonprojected_column_update_with_is_distinct_from",
+			sql:  `update comments set body = case when body is distinct from 'x' then 'x' else body end, written_version = 2 where id = $1;`,
+		},
+		{
+			name: "safe_anchor_keys_block_id_orphaned_quote",
+			sql:  `update comments set anchor = jsonb_set(jsonb_set(jsonb_set(anchor, '{block_id}'::text[], '"b1"'::jsonb), '{orphaned}', 'true'::jsonb), array['quote'], '"q"'::jsonb) where id = $1;`,
+		},
+		{
+			name: "safe_anchor_on_target_alias",
+			sql:  `update comments c set anchor = jsonb_set(c.anchor, '{quote}', '"q"'::jsonb);`,
+		},
+	}
+	for _, tc := range allowed {
+		t.Run("allow/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			report, err := inspectSQLForProjectionWrites(tc.sql)
+			if err != nil {
+				t.Fatalf("unexpected parse error: %v", err)
+			}
+			for _, w := range report.writes {
+				if w.held {
+					t.Errorf("unexpected held write: %+v", w)
+				}
+			}
+			if len(report.unresolved) != 0 {
+				t.Errorf("unexpected unresolved dynamic SQL: %v", report.unresolved)
+			}
+		})
+	}
+}
+
+const openRoleFile = "20261229080400_open_role.up.sql"
+
+var (
+	formatConstant   = regexp.MustCompile(`(?i)\bformat\s*\(\s*'([^']*)'`)
+	requestRoleTexts = []string{" (%I)", "revoke all on %s from dispatch_open", "; grant %s on %s to dispatch_open",
+		"create policy dispatch_open_role on %s to dispatch_open using (true) with check (true)", "drop policy dispatch_open_role on %s"}
+	otherTextSource = regexp.MustCompile(`(?i):=|\binto\b`)
+	executedText    = regexp.MustCompile(`(?i)\bexecute\b[^;]*`)
+)
+
+func changesOnlyRequestRoles(definition string) bool {
+	var texts []string
+	for _, match := range formatConstant.FindAllStringSubmatch(definition, -1) {
+		texts = append(texts, match[1])
+	}
+	return slices.Equal(texts, requestRoleTexts) && !otherTextSource.MatchString(definition) &&
+		slices.Equal(executedText.FindAllString(definition, -1), []string{"execute change"})
+}
+
+func requestRolesFunction(migration string) string {
+	_, made, _ := strings.Cut(migration, "create function public.dispatch_equal_request_roles()")
+	definition, _, _ := strings.Cut(made, "$$;")
+	return definition
+}
+
+func openRoleRuns(migration, unresolved string) bool {
+	return unresolved == "execute: pg_catalog.format('revoke dispatch_app from dispatch_open granted by %s', held.grantor)" ||
+		unresolved == "execute: change" && changesOnlyRequestRoles(requestRolesFunction(migration))
+}
+
+func TestSQLProjectionGuardKnowsTheTextsOfTheRequestRoles(t *testing.T) {
+	t.Parallel()
+	body, err := fs.ReadFile(store.Migrations(), "migrations/"+openRoleFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition := requestRolesFunction(string(body))
+	if !changesOnlyRequestRoles(definition) {
+		t.Fatalf("the function's own text is not known:\n%s", definition)
+	}
+	for _, control := range []struct{ name, old, replacement string }{
+		{"another statement", "'drop policy dispatch_open_role on %s'", "'delete from %s'"},
+		{"one more statement", "execute change;", "execute 'delete from comments'; execute change;"},
+		{"another source of the text", "execute change;", "change := 'delete from comments'; execute change;"},
+	} {
+		if strings.Count(definition, control.old) != 1 {
+			t.Fatalf("control: %s: the function does not hold %q once", control.name, control.old)
+		}
+		if changesOnlyRequestRoles(strings.Replace(definition, control.old, control.replacement, 1)) {
+			t.Errorf("control: %s is taken for a right or a policy", control.name)
+		}
+	}
+}
+
+const (
+	searchCandidatesFile        = "20261229080406_search_items_candidates.up.sql"
+	searchBuiltinCandidatesFile = "20261229080520_search_builtin_candidates.up.sql"
+)
+
+var (
+	searchReadFiles   = []string{searchCandidatesFile, searchBuiltinCandidatesFile}
+	judgedSearchReads = map[string]string{
+		"dispatch_search_items_policy":       "3f3976911aa2100b0059e66e7ecbcc57ea64ae030e699045d9c90a0df4135363",
+		"dispatch_search_items_statement":    "daa33ac191f3b2b8cab9c78ec6482238c834ba587fceef4cb2da5f306c7b3f6d",
+		"dispatch_search_items":              "5cd3a082650a0029717ecbe1bac543a40fac792021bca1185e58d2fe7048996e",
+		"dispatch_search_condition_words":    "daf8cb44ab1f6e52213872de601e33518c0f7705451a838d1edba1ee2670f86a",
+		"dispatch_search_builtin_candidates": "276c19fec8569d7a97286b67a89f44e358452428144b1a40666164b0d129e520",
+	}
+	functionStart = regexp.MustCompile(`(?s)create function public\.(\w+)\(.*?\bas (\$\w*\$)`)
+)
+
+func functionBodies(sql string) map[string]string {
+	bodies := map[string]string{}
+	for _, at := range functionStart.FindAllStringSubmatchIndex(sql, -1) {
+		bodies[sql[at[2]:at[3]]], _, _ = strings.Cut(sql[at[1]:], sql[at[4]:at[5]])
+	}
+	return bodies
+}
+
+func runsJudgedSearchRead(unresolved string, bodies map[string]string) bool {
+	statement, executed := strings.CutPrefix(unresolved, "execute: ")
+	judged := false
+	for function, digest := range judgedSearchReads {
+		body := bodies[function]
+		if fmt.Sprintf("%x", sha256.Sum256([]byte(body))) != digest {
+			return false
+		}
+		judged = judged || strings.Contains(compactSQL(body), "execute "+statement)
+	}
+	return executed && judged
+}
+
+func TestSQLProjectionGuardKnowsTheReadsOfKeywordSearch(t *testing.T) {
+	t.Parallel()
+	files := map[string]string{}
+	for _, name := range searchReadFiles {
+		body, err := fs.ReadFile(store.Migrations(), "migrations/"+name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[name] = string(body)
+	}
+	refusals := func(t *testing.T, files map[string]string) []string {
+		t.Helper()
+		bodies := map[string]string{}
+		for _, sql := range files {
+			maps.Copy(bodies, functionBodies(sql))
+		}
+		var refused []string
+		for name, sql := range files {
+			report, err := inspectSQLForProjectionWrites(sql)
+			if err != nil {
+				t.Fatalf("parse %s: %v", name, err)
+			}
+			for _, unresolved := range report.unresolved {
+				if !runsJudgedSearchRead(unresolved, bodies) {
+					refused = append(refused, name+": "+unresolved)
+				}
+			}
+		}
+		return refused
+	}
+	if refused := refusals(t, files); len(refused) != 0 {
+		t.Fatalf("keyword search runs statements that nobody has judged; read the functions of judgedSearchReads again before a new digest:\n  %s", strings.Join(refused, "\n  "))
+	}
+	for _, control := range []struct{ name, file, old, replacement string }{
+		{"a write in the statement that search builds", searchCandidatesFile,
+			"' as score from public.search_items s where '", "' as score from public.search_items s; delete from public.comments s where '"},
+		{"another access rule in that statement", searchCandidatesFile,
+			"immutable parallel safe set search_path = pg_catalog, public, pg_temp as $policy$ select '", "immutable parallel safe set search_path = pg_catalog, public, pg_temp as $policy$ select 'true or "},
+		{"a write around that statement", searchBuiltinCandidatesFile,
+			"with builtin_words as materialized (", "with gone as (delete from public.comments returning 1), builtin_words as materialized ("},
+		{"one more statement in a judged function", searchCandidatesFile,
+			"return query execute public.dispatch_search_items_statement(", "execute 'delete from public.comments';\n  return query execute public.dispatch_search_items_statement("},
+		{"one more function that runs text", searchBuiltinCandidatesFile,
+			"create function public.dispatch_search_builtin_candidates(",
+			"create function public.dispatch_run(statement text) returns void language plpgsql as $$ begin execute statement; end $$;\ncreate function public.dispatch_search_builtin_candidates("},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			t.Parallel()
+			if strings.Count(files[control.file], control.old) != 1 {
+				t.Fatalf("%s does not hold %q once", control.file, control.old)
+			}
+			changed := maps.Clone(files)
+			changed[control.file] = strings.Replace(files[control.file], control.old, control.replacement, 1)
+			if len(refusals(t, changed)) == 0 {
+				t.Error("the changed text is taken for a judged select")
+			}
+		})
+	}
+}
+
+// TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone: both files of the item vector alter each table that
+// the catalog names meaning_vectors_p_ and a project's key, and no tuple projects such a table. The guard can't read the
+// catalog, so it holds each file to the text that was read. One more text stands here, since a baseline takes each file away.
+func TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone(t *testing.T) {
+	t.Parallel()
+	const standing, fromTheCatalog = "a text that stands here", `do $$
+declare definition text;
+begin
+  select pg_get_functiondef('public.delivery_settings_changed()'::regprocedure) into definition;
+  execute definition;
+end $$;
+`
+	sum := sha256.Sum256([]byte(fromTheCatalog))
+	readByHand := maps.Clone(migrationsReadByHand)
+	readByHand[standing] = migrationReadByHand{hex.EncodeToString(sum[:]), 1}
+	for name, byHand := range readByHand {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			read := fromTheCatalog
+			if name != standing {
+				body, err := fs.ReadFile(store.Migrations(), "migrations/"+name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				read = string(body)
+			}
+			changed := read + "delete from comments;\n"
+			for _, text := range []struct {
+				sql        string
+				unresolved int
+			}{{read, 0}, {changed, byHand.unresolved}} {
+				report, err := inspectSQLForProjectionWrites(text.sql)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := unresolvedDynamicSQL(byHand, text.sql, report); len(got) != text.unresolved {
+					t.Errorf("unresolved dynamic SQL %v, want %d for\n%s", got, text.unresolved, text.sql)
+				}
+			}
+		})
+	}
+}

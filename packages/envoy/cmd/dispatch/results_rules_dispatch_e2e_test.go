@@ -18,10 +18,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 type rulesCLIRunEvent struct {
@@ -75,6 +76,7 @@ func (s *rulesServerEvent) syncRepo(t *testing.T, project, repo, branch, commit 
 	if want := fmt.Sprintf("Synced %s architecture from %s@%s: commit %s", project, repo, branch, commit); run.code != 0 || !strings.Contains(run.stdout, want) {
 		t.Fatalf("dispatch architecture-sync exited %d, want 0 and %q:\n%s", run.code, want, run.said())
 	}
+	s.process.awaitLinesQueuedSoFar(t)
 }
 
 func (s *rulesServerEvent) importFrom(t *testing.T, project string) {
@@ -84,7 +86,7 @@ func (s *rulesServerEvent) importFrom(t *testing.T, project string) {
 
 func (s *rulesServerEvent) importRepo(t *testing.T, project, repo, branch string) {
 	t.Helper()
-	s.process.call(t, http.MethodPut, "/api/v1/projects/"+project+"/architecture-sources/"+repo, `{"branch":"`+branch+`"}`, http.StatusOK)
+	s.process.call(t, http.MethodPut, "/api/v2/projects/"+project+"/architecture-sources/"+repo, `{"branch":"`+branch+`"}`, http.StatusOK)
 }
 
 type rulesResultEvent struct {
@@ -225,7 +227,7 @@ func (s *rulesServerEvent) project(t *testing.T, key, repo string) {
 	t.Helper()
 	s.process.createProject(t, key, "Results rules "+key)
 	if repo != "" {
-		s.process.call(t, http.MethodPut, "/api/v1/projects/"+key+"/default-repository", encodedBody(t, map[string]string{"repo": repo}), http.StatusOK)
+		s.process.call(t, http.MethodPatch, "/api/v2/projects/"+key, encodedBody(t, map[string]string{"default_repository": repo}), http.StatusOK)
 	}
 }
 
@@ -250,10 +252,11 @@ func (s *rulesServerEvent) issueUnder(t *testing.T, project, title, repo, parent
 	if err := json.Unmarshal(answer, &created); err != nil || created.Key == "" {
 		t.Fatalf("create issue %q: %v: %s", title, err, answer)
 	}
-	if id := rulesInstallationsEvent[repo]; id != 0 {
+	if repo != "" {
 		if _, err := s.database.Pool.Exec(t.Context(), `insert into project_repository_ids (project, repo, repository_id)
-			values ($1, lower($2), $3) on conflict (project, repo) do nothing`, project, repo, id); err != nil {
-			t.Fatalf("record GitHub's id of %s for %s: %v", repo, project, err)
+			values ($1, $2, $3) on conflict (project, repo) do update set repository_id = excluded.repository_id`,
+			project, repo, rulesRepositoryIDsEvent[repo]); err != nil {
+			t.Fatalf("record GitHub repository id of %s for project %s: %v", repo, project, err)
 		}
 	}
 	s.process.call(t, http.MethodPost, "/api/v1/issues/"+created.Key+"/artifacts",
@@ -288,16 +291,18 @@ func (s *rulesServerEvent) mergedPullRequest(t *testing.T, issue, repo string, n
 func (s *rulesServerEvent) publishPullRequest(t *testing.T, issue, repo string, number int, head string, updatedAt time.Time, fields map[string]string) {
 	t.Helper()
 	testwait.Eventually(t, "Dispatch's delivery intake to hold its durable", func() bool {
-		info, err := s.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := s.publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return err == nil && info.PushBound
 	})
 	owner, name, _ := strings.Cut(repo, "/")
+	repositoryID := rulesRepositoryIDsEvent[repo]
 	payload := map[string]string{
 		"kind": "pr", "repo": repo,
-		"pull_repository_id": strconv.FormatInt(rulesInstallationsEvent[repo], 10), "pull_request_id": strconv.Itoa(number),
 		"number": strconv.Itoa(number), "title": issue + " the results rules e2e run", "body": "",
 		"head_ref": "legion/" + strings.ToLower(issue), "head_repo": repo, "head_sha": head, "base_ref": "main",
 		"url": fmt.Sprintf("https://github.com/%s/pull/%d", repo, number), "updated_at": updatedAt.UTC().Format(time.RFC3339),
+		"pull_repository_id": strconv.FormatInt(repositoryID, 10),
+		"pull_request_id":    strconv.FormatInt(repositoryID*1_000_000+int64(number), 10),
 	}
 	maps.Copy(payload, fields)
 	publishGitHubEvent(t, s.publisher, contracts.GithubResourceSubject(owner, name, "pr", strconv.Itoa(number)), payload)

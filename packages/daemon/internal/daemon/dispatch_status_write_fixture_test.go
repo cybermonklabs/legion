@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -47,39 +46,6 @@ func (b *liveDispatch) trackStatusWrites(key string, seq int64) {
 	issue.listedSeq = seq
 	b.issues[key] = issue
 	b.retainedWrites[key] = true
-}
-
-func (b *liveDispatch) showResults(answer dispatch.IssueResults) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.results[answer.Issue] = answer
-}
-
-func (b *liveDispatch) serveVerification(w http.ResponseWriter, req *http.Request) bool {
-	rest, ok := strings.CutPrefix(req.URL.Path, "/api/v1/artifacts/")
-	if req.Method != http.MethodGet || !ok {
-		return false
-	}
-	artifact, route, _ := strings.Cut(rest, "/")
-	b.mu.Lock()
-	shown := false
-	for _, answer := range b.results {
-		shown = shown || answer.VerificationArtifactID != "" && answer.VerificationArtifactID == artifact
-	}
-	b.mu.Unlock()
-	if !shown {
-		return false
-	}
-	w.Header().Set("Content-Type", "application/json")
-	switch {
-	case route == "reviews":
-		_, _ = io.WriteString(w, `[{"version":1,"state":"approved","actor":{"kind":"user","id":"operator"},"reason":null,"created_at":"2026-10-27T00:00:00Z"}]`)
-	case route == "versions/1" && req.URL.Query().Get("blocks") == "true":
-		_, _ = io.WriteString(w, `{"markdown":"","number":1,"blocks":[]}`)
-	default:
-		return false
-	}
-	return true
 }
 
 func (b *liveDispatch) retainCue(key, kind string, payload any) liveDispatchEvent {
@@ -264,7 +230,11 @@ func (b *liveDispatch) takeStatusWrite(key string, req *http.Request, w http.Res
 		CheckAdmission   bool           `json:"check_admission"`
 		Actor            dispatch.Actor `json:"actor"`
 	}
-	if err := json.NewDecoder(req.Body).Decode(&write); err != nil {
+	body, err := io.ReadAll(req.Body)
+	if err == nil {
+		err = json.Unmarshal(body, &write)
+	}
+	if err != nil {
 		b.t.Errorf("decode the Dispatch status write of %s: %v", key, err)
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
@@ -285,6 +255,18 @@ func (b *liveDispatch) takeStatusWrite(key string, req *http.Request, w http.Res
 		}
 		return
 	}
+	idempotencyKey := req.Header.Get(dispatch.IdempotencyKeyHeader)
+	request := req.Method + " " + req.URL.Path + "\n" + string(body)
+	if first, answered := b.statusAnswers[idempotencyKey]; answered && idempotencyKey != "" {
+		b.mu.Unlock()
+		if first.request != request {
+			answerRefusal(w, http.StatusUnprocessableEntity, dispatch.IdempotencyKeyReused, "the key was used for another request")
+			return
+		}
+		w.Header().Set(dispatch.IdempotencyReplayedHeader, "?1")
+		b.answerStatusWrite(key, idempotencyKey, first.answer, req, w)
+		return
+	}
 	retain := b.retainedWrites[key]
 	if retain && write.ExpectedSequence != b.lastSeq(key) {
 		b.mu.Unlock()
@@ -301,7 +283,7 @@ func (b *liveDispatch) takeStatusWrite(key string, req *http.Request, w http.Res
 		}
 		return payload
 	})
-	b.posted = append(b.posted, liveDispatchWrite{Issue: key, Status: write.Status})
+	b.posted = append(b.posted, liveDispatchWrite{Issue: key, Status: write.Status, CheckAdmission: write.CheckAdmission})
 	var answer map[string]any
 	if retain || write.CheckAdmission {
 		answer = b.issueBody(key)
@@ -310,6 +292,10 @@ func (b *liveDispatch) takeStatusWrite(key string, req *http.Request, w http.Res
 		// Dispatch confirms the admission it checked with the status it wrote (dispatch.CheckIssueAdmission).
 		answer["admission_checked"] = true
 	}
+	if b.statusAnswers == nil {
+		b.statusAnswers = map[string]liveStatusAnswer{}
+	}
+	b.statusAnswers[idempotencyKey] = liveStatusAnswer{request: request, answer: answer}
 	holdKey := key + "/" + write.Status
 	hold := b.replyHolds[holdKey]
 	delete(b.replyHolds, holdKey)
@@ -322,7 +308,16 @@ func (b *liveDispatch) takeStatusWrite(key string, req *http.Request, w http.Res
 			return
 		}
 	}
-	if idempotencyKey := req.Header.Get(dispatch.IdempotencyKeyHeader); idempotencyKey != "" {
+	b.answerStatusWrite(key, idempotencyKey, answer, req, w)
+}
+
+type liveStatusAnswer struct {
+	request string
+	answer  map[string]any
+}
+
+func (b *liveDispatch) answerStatusWrite(key, idempotencyKey string, answer map[string]any, req *http.Request, w http.ResponseWriter) {
+	if idempotencyKey != "" {
 		w.Header().Set(dispatch.IdempotencyKeyHeader, idempotencyKey)
 	}
 	if answer == nil {

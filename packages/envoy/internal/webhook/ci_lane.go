@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log"
-	"net/http"
 	"strings"
 	"sync/atomic"
 
@@ -33,6 +32,8 @@ type githubOptions struct {
 	statusApp          string
 	mergeState         MergeStateObserver
 	bodies             bool
+	repositoryCache    bool
+	repeatGuard        *RepeatGuard
 }
 
 func WithCILane(lane CILane, counted *metrics.Counter) GitHubOption {
@@ -70,22 +71,28 @@ func githubDeliveryGUID(delivery string) bool {
 	return len(delivery) == 36 && uuid.Validate(delivery) == nil
 }
 
-func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter, failures *failedDeliveries, delivery, targetID, event, action string, payload map[string]any, raw []byte, published func(duplicate, resent bool)) bool {
+func ciLaneValidation(delivery, event string, payload map[string]any) error {
+	if !githubDeliveryGUID(delivery) {
+		return errCILaneNoGUID
+	}
+	if _, ok := payload[event].(map[string]any); !ok {
+		return errCILaneNoObject
+	}
+	return nil
+}
+
+func (o githubOptions) refuseCILane(failures *failedDeliveries, delivery, event, action, topic string, err error) *refusal {
+	result, _, _ := failureOutcome(err)
+	o.ciCounted.Inc([2]string{"event", event}, [2]string{"action", action}, [2]string{"result", strings.ReplaceAll(result, " ", "_")})
+	return failures.logFailure(githubPublishAction, err, failedOn{delivery, event, topic})
+}
+
+func (o githubOptions) storeCILane(ctx context.Context, failures *failedDeliveries, delivery, targetID, event, action string, payload map[string]any, raw []byte, published func(duplicate, resent bool)) *refusal {
 	count := func(result string) {
 		o.ciCounted.Inc([2]string{"event", event}, [2]string{"action", action}, [2]string{"result", result})
 	}
-	failed := func(err error, topic string) {
-		result, _, _ := failureOutcome(err)
-		count(strings.ReplaceAll(result, " ", "_"))
-		failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, topic})
-	}
-	if !githubDeliveryGUID(delivery) {
-		failed(errCILaneNoGUID, "")
-		return false
-	}
-	if _, ok := payload[event].(map[string]any); !ok {
-		failed(errCILaneNoObject, "")
-		return false
+	if err := ciLaneValidation(delivery, event, payload); err != nil {
+		return o.refuseCILane(failures, delivery, event, action, "", err)
 	}
 	input := contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload, EventID: id.New(), TraceID: id.New()}
 	result := ciLaneStored
@@ -97,8 +104,7 @@ func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter,
 		ack, err = o.ciLane.PublishCI(ctx, item)
 	}
 	if err != nil {
-		failed(err, item.Topic)
-		return false
+		return o.refuseCILane(failures, delivery, event, action, item.Topic, err)
 	}
 	if ack.Duplicate && !ack.Resent {
 		result = ciLaneDuplicate
@@ -106,5 +112,5 @@ func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter,
 	published(ack.Duplicate, ack.Resent)
 	count(result)
 	log.Printf("github ci lane %s delivery=%q target_id=%q subject=%s sequence=%d", result, delivery, targetID, item.Topic, ack.Sequence)
-	return true
+	return nil
 }

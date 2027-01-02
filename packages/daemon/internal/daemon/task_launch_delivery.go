@@ -2,13 +2,17 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"sync"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
 
 func (w *workflowRuntime) settleTaskDeliveries(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
@@ -16,7 +20,11 @@ func (w *workflowRuntime) settleTaskDeliveries(ctx context.Context, snapshot dis
 	if err != nil {
 		return err
 	}
+	w.taskEnds.read(snapshot, launches)
 	for _, launch := range launches {
+		if err := w.markSettledTask(ctx, snapshot, launch); err != nil {
+			return err
+		}
 		if err := w.settleTaskDelivery(ctx, snapshot, launch); err != nil {
 			return err
 		}
@@ -24,18 +32,43 @@ func (w *workflowRuntime) settleTaskDeliveries(ctx context.Context, snapshot dis
 	return nil
 }
 
+func (w *workflowRuntime) markSettledTask(ctx context.Context, snapshot dispatch.WorkflowSnapshot, launch store.SavedTaskLaunch) error {
+	a, found := taskAttemptOf(snapshot, launch.Attempt)
+	if !found {
+		return nil
+	}
+	settled := !a.Current || taskReportReceipted(a, launch)
+	if settled == launch.Settled {
+		return nil
+	}
+	return w.bootStore.MarkTaskLaunchSettled(ctx, launch, settled)
+}
+
 func (w *workflowRuntime) settleTaskDelivery(ctx context.Context, snapshot dispatch.WorkflowSnapshot, launch store.SavedTaskLaunch) error {
 	a, found := taskAttemptOf(snapshot, launch.Attempt)
 	if !found {
 		return nil
 	}
-	if slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
-		return slot.Key == launch.Task && slot.Cancelled && slot.TeamRun == launch.TeamRun
-	}) {
+	if taskLeftPlan(snapshot, launch) {
 		return w.endReleasedTaskLaunch(ctx, launch)
 	}
-	if a.Current && !taskReportReceipted(a, launch) {
+	over := !a.Current || taskReportReceipted(a, launch)
+	w.custodyRefusals.settle(launch.TaskLaunch, over, slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
+		return slot.Attempt == launch.Attempt && !slot.LaunchReady
+	}))
+	if !over {
 		return nil
+	}
+	if !a.Current && slices.ContainsFunc(a.Launches, func(held dispatch.WorkflowLaunch) bool {
+		return held.Number == launch.Launch && held.EndResult == report.RepositoryCorrected
+	}) {
+		busy, shared, err := w.formerTaskAgentUse(ctx, snapshot, launch)
+		if err != nil {
+			return err
+		}
+		if !busy && !shared {
+			return w.endReleasedTaskLaunch(ctx, launch)
+		}
 	}
 	m, unpin, exists, err := w.outbox.supervisor.MachineOf(ctx, launch.Claim)
 	if err != nil || !exists {
@@ -56,4 +89,153 @@ func (w *workflowRuntime) settleTaskDelivery(ctx context.Context, snapshot dispa
 func taskReportReceipted(attempt dispatch.WorkflowAttempt, launch store.SavedTaskLaunch) bool {
 	r := attempt.Report
 	return r != nil && r.Status != report.Returned && r.ForLaunch(launch.Issue, launch.Attempt, launch.Launch, launch.Session)
+}
+
+// taskLeftPlan says that the plan cancelled the task of the launch's team run.
+func taskLeftPlan(snapshot dispatch.WorkflowSnapshot, launch store.SavedTaskLaunch) bool {
+	return slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
+		return slot.Key == launch.Task && slot.Cancelled && slot.TeamRun == launch.TeamRun
+	})
+}
+
+// taskEnds keeps what the task reconcile last read about the open task launches of each issue: the
+// process and session each one is bound to, and whether its task has ended. A task ends when Dispatch
+// took the launch's report, when another attempt replaced the launch's attempt, or when the task left
+// the plan. The record lives in this daemon's memory: until the reconcile reads an issue after the
+// daemon starts, nothing is known to have ended there (unfinishedTask).
+type taskEnds struct {
+	mu     sync.Mutex
+	issues map[string][]taskEnd
+	unread map[string][]taskEnd
+}
+
+// taskEnd is one open task launch as the task reconcile last read it.
+type taskEnd struct {
+	launch     claim.TaskLaunch
+	claim      claim.Token
+	generation uint64
+	session    string
+	ended      bool
+	waiting    bool
+	ownJob     bool
+}
+
+func taskEndOfLaunch(launch store.SavedTaskLaunch) taskEnd {
+	return taskEnd{launch: launch.TaskLaunch, claim: launch.Claim, generation: launch.ProcessGeneration, session: launch.Session}
+}
+
+func (e *taskEnds) restore(ctx context.Context, st *store.Store, runs map[claim.Token]taskway.Run) error {
+	if e == nil {
+		return nil
+	}
+	unread := map[string][]taskEnd{}
+	for token, run := range runs {
+		launches, err := st.TaskProcessLaunches(ctx, token, run.Generation)
+		if err != nil {
+			return fmt.Errorf("read the task launches of the recorded agent run of %s: %w", token, err)
+		}
+		for _, launch := range launches {
+			if launch.EndedAt == nil && !launch.Settled {
+				unread[launch.Issue] = append(unread[launch.Issue], taskEndOfLaunch(launch))
+			}
+		}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.unread = unread
+	return nil
+}
+
+func (e *taskEnds) read(snapshot dispatch.WorkflowSnapshot, launches []store.SavedTaskLaunch) {
+	if e == nil {
+		return
+	}
+	read := make([]taskEnd, 0, len(launches))
+	for _, launch := range launches {
+		end := taskEndOfLaunch(launch)
+		end.ended = taskLeftPlan(snapshot, launch)
+		if a, found := taskAttemptOf(snapshot, launch.Attempt); found && !end.ended {
+			end.ended = !a.Current || taskReportReceipted(a, launch)
+		}
+		for _, wait := range snapshot.TaskWaits() {
+			if wait.Current && wait.Attempt == launch.Attempt && wait.Launch == launch.Launch && wait.Session == launch.Session {
+				end.waiting, end.ownJob = true, wait.OwnJob != nil && *wait.OwnJob
+			}
+		}
+		read = append(read, end)
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.issues == nil {
+		e.issues = map[string][]taskEnd{}
+	}
+	e.issues[snapshot.Issue] = read
+	delete(e.unread, snapshot.Issue)
+}
+
+// ended says whether the task of the launch has ended as the reconcile last read it. A launch that the
+// reconcile no longer reads as open has ended too: its process ended, or the launch ended unstarted.
+// Before the reconcile reads the launch's issue, its task is not known to have ended.
+func (e *taskEnds) ended(launch claim.TaskLaunch) bool {
+	if e == nil {
+		return false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	read, held := e.issues[launch.Issue]
+	if !held {
+		return false
+	}
+	at := slices.IndexFunc(read, func(end taskEnd) bool { return end.launch == launch })
+	return at < 0 || read[at].ended
+}
+
+func (e *taskEnds) waitsForOthers(issue string) bool {
+	if e == nil {
+		return false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, read := range e.issues {
+		if slices.ContainsFunc(read, func(end taskEnd) bool {
+			of, _ := end.claim.Issue()
+			return of == issue && end.waiting && !end.ownJob && !end.ended
+		}) {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *taskEnds) boundOpen(c supervise.Claim) bool {
+	return e.boundWhere(c, func(taskEnd) bool { return true })
+}
+
+func (e *taskEnds) boundWaiting(c supervise.Claim) bool {
+	return e.boundWhere(c, func(end taskEnd) bool { return end.waiting })
+}
+
+func (e *taskEnds) boundWhere(c supervise.Claim, counts func(taskEnd) bool) bool {
+	if e == nil || c.Session == "" {
+		return false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if _, read := e.issues[c.Issue]; !read {
+		return true
+	}
+	bound := func(end taskEnd) bool {
+		return end.claim == c.Token && end.generation == c.Generation && end.session == c.Session
+	}
+	for _, unread := range e.unread {
+		if slices.ContainsFunc(unread, bound) {
+			return true
+		}
+	}
+	for _, read := range e.issues {
+		if slices.ContainsFunc(read, func(end taskEnd) bool { return bound(end) && !end.ended && counts(end) }) {
+			return true
+		}
+	}
+	return false
 }

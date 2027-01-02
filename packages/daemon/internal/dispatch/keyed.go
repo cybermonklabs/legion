@@ -47,15 +47,12 @@ func KeyedVerdict(status int, code string, echoed, replayed bool) Verdict {
 }
 
 func retriesUnderKey(status int, code string) bool {
-	if status == http.StatusServiceUnavailable && code == CheckStatesUnsettled {
-		return false
-	}
 	return status >= 500 || status == http.StatusRequestTimeout || status == http.StatusTooManyRequests ||
 		status == http.StatusConflict && code == IdempotencyKeyInFlight
 }
 
 func storedKeyAnswer(status int, code string) bool {
-	return storedKeyStatus(status) || status == http.StatusServiceUnavailable && code == CheckStatesUnsettled
+	return storedKeyStatus(status) && !(status == http.StatusConflict && code == StaleEpochCode)
 }
 
 func storedKeyStatus(status int) bool {

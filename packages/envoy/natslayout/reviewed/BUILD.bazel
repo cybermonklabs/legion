@@ -2,11 +2,15 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "reviewed",
-    srcs = ["reviewed.go"],
+    srcs = [
+        "native.go",
+        "reviewed.go",
+    ],
     embedsrcs = [
         "crossings.json",
         "cut-writers.json",
         "families.json",
+        "native.json",
         "placements.json",
         "residual-exceptions.json",
         "route-exclusion.json",
@@ -21,11 +25,15 @@ go_library(
 go_test(
     name = "reviewed_test",
     size = "small",
-    srcs = ["reviewed_test.go"],
+    srcs = [
+        "native_test.go",
+        "reviewed_test.go",
+    ],
     data = glob(["testdata/**"]),
     embed = [":reviewed"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
     ],
 )

@@ -29,11 +29,6 @@ const refusals: readonly Refusal[] = [
     method: "listIssueAskThreads",
   },
   {
-    call: (api) => api.snoozeAsk("", timestamp, bounds),
-    message: "/api/v1/me/asks/{id}/snooze has no value for {id}",
-    method: "snoozeAsk",
-  },
-  {
     call: (api) => api.markThreadRead("", timestamp, bounds),
     message: "/api/v1/me/threads/{id}/read has no value for {id}",
     method: "markThreadRead",
@@ -50,8 +45,13 @@ const refusals: readonly Refusal[] = [
   },
   {
     call: (api) => api.getArtifactVersion("", 3),
-    message: "/api/v1/artifacts/{id}/versions/{number} has no value for {id}",
+    message: "/api/v2/artifacts/{id} has no value for {id}",
     method: "getArtifactVersion",
+  },
+  {
+    call: (api) => api.getArtifactVersionBytes("", 3),
+    message: "/api/v2/artifacts/{id}/versions/{number} has no value for {id}",
+    method: "getArtifactVersionBytes",
   },
   {
     call: (api) => api.putIssueState("", { pinned: true }, bounds),

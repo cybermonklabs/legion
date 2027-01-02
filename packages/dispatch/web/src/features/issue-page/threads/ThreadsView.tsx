@@ -1,22 +1,22 @@
+import type { Message } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-
 import { primarySpec } from "../../../api/issue-cache";
 import { myRepliesOwnerQuery } from "../../../api/queries";
-import type { Message } from "../../../api/types";
+import { firstFocusableIn, focusLost, landWhole } from "../../../components/focus-place";
 import { useIsHuman } from "../../../hooks/useIsHuman";
 import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
+import { NewMessageThread } from "../../issue-threads/NewMessageThread";
 import { buildIssuePath } from "../../refs/page-routes";
-import { EVENT_FRESH } from "../../refs/reference-target";
+import { EVENT_FRESH } from "../../refs/reference-queries";
 import { useKeymap } from "../../shell/keymap";
 import { useMediaQuery } from "../../shell/useDialog";
 import { issueAddress } from "../issue-address";
-import { pageChrome } from "../page-structure";
+import { pageChrome, STAGE_COLUMN } from "../page-structure";
 import { ANSWER_LINES, EMPTY_STATE_LINES, PRESET_NAMES, THREADS_WORDS } from "../page-words";
 import type { SlotProps } from "../slot-props";
 import { FailedReadLine } from "../slots/failed-read-line";
-import { NewThread } from "./NewThread";
 import { ThreadList, useThreadLists } from "./ThreadList";
 import { OpenedRecord } from "./ThreadRecord";
 import { focusedEntry, recordChoice } from "./thread-address";
@@ -42,11 +42,15 @@ export function ThreadsView({
   const lists = useThreadLists(issue);
   const [newThread, setNewThread] = useState(false);
   const [drawnRecord, setDrawnRecord] = useState(record);
+  const [lastOpened, setLastOpened] = useState(record);
   const [placing, setPlacing] = useState(record);
   if (drawnRecord !== record) {
     setDrawnRecord(record);
     setPlacing(record);
-    if (record !== undefined) setNewThread(false);
+    if (record !== undefined) {
+      setLastOpened(record);
+      setNewThread(false);
+    }
   }
   const [sent, setSent] = useState<Message>();
   const listPath = buildIssuePath({ key: issue.key, kind: "threads" });
@@ -92,6 +96,24 @@ export function ThreadsView({
     ...EVENT_FRESH,
     enabled: marking && human,
   });
+  const list = useRef<HTMLDivElement>(null);
+  const newThreadButton = useRef<HTMLButtonElement>(null);
+  const lastOpenedLink = useRef<HTMLAnchorElement>(null);
+  const closed = useRef<RefObject<HTMLElement | null>>(undefined);
+  const close = () => {
+    closed.current = record === undefined ? newThreadButton : lastOpenedLink;
+    setNewThread(false);
+    if (record !== undefined) navigate(listPath);
+  };
+  useLayoutEffect(() => {
+    if (open || closed.current === undefined) return;
+    const opener = closed.current;
+    closed.current = undefined;
+    const drawn = list.current;
+    if (drawn === null || !focusLost()) return;
+    const landing = opener.current ?? firstFocusableIn(drawn, () => true);
+    if (landing !== undefined) landWhole(landing);
+  });
   useKeymap("issue", [
     {
       effect: "moves the reader",
@@ -99,7 +121,7 @@ export function ThreadsView({
       keys: "Escape",
       label: THREADS_WORDS.close_record,
       palette: false,
-      run: () => navigate(listPath),
+      run: close,
       when: () => record !== undefined,
     },
   ]);
@@ -109,10 +131,7 @@ export function ThreadsView({
       {wide ? null : (
         <button
           className={`self-start rounded-lg border px-3 py-1 text-sm font-medium ${focusVisibleRing} ${pageLineBorder} ${pageMutedText}`}
-          onClick={() => {
-            setNewThread(false);
-            if (record !== undefined) navigate(listPath);
-          }}
+          onClick={close}
           type="button"
           {...pageChrome}
         >
@@ -141,7 +160,7 @@ export function ThreadsView({
           />
         ) : null
       ) : newThread ? (
-        <NewThread
+        <NewMessageThread
           issueKey={issue.key}
           onSent={(message) => {
             setSent(message);
@@ -156,15 +175,15 @@ export function ThreadsView({
     </div>
   );
   return (
-    <section
-      aria-label={PRESET_NAMES.threads}
-      className="mx-auto flex w-full max-w-[1000px] min-w-0 gap-6 pb-6"
-    >
+    <section aria-label={PRESET_NAMES.threads} className={`${STAGE_COLUMN} flex gap-6 pb-6`}>
       {wide || !open ? (
-        <div className={wide ? "w-[340px] min-w-0 shrink-0" : "w-full min-w-0"}>
+        <div className={wide ? "w-[340px] min-w-0 shrink-0" : "w-full min-w-0"} ref={list}>
           <ThreadList
             issue={issue}
+            lastOpened={lastOpened}
+            lastOpenedLink={lastOpenedLink}
             lists={lists}
+            newThread={newThreadButton}
             onNewThread={() => {
               setNewThread(true);
               if (record !== undefined) navigate(listPath);

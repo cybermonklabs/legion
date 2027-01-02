@@ -36,7 +36,7 @@ func TestAControllerNoticeWaitsForALiveHolderOfTheControllerRoleThenGoesToItsRol
 	server := httptest.NewServer(listener)
 	t.Cleanup(server.Close)
 	clock := time.Now().UTC()
-	row := mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, clock)
+	row := mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "escalated"}, clock)
 	enqueueOutbox(t, pool, records, row)
 	row.ID = noticeRowID(t, pool)
 	key := rowKey(t, pool, row.ID)
@@ -114,7 +114,7 @@ func TestAControllerNoticeWhoseHolderLapsesBeforeThePublishWaits(t *testing.T) {
 	server := httptest.NewServer(listener)
 	t.Cleanup(server.Close)
 	clock := time.Now().UTC()
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, clock))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "escalated"}, clock))
 	var logged syncBuffer
 	runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
 		notices: notify.New(server.URL, ""), project: "legion", now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
@@ -139,7 +139,7 @@ func TestAControllerNoticeWhoseHolderLapsesBeforeThePublishWaits(t *testing.T) {
 	}
 }
 
-func TestATickAndAPodWaitHeldNoticeGoToTheControllersRoleTopic(t *testing.T) {
+func TestATickAndAHeldNoticeGoToTheControllersRoleTopic(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -152,7 +152,7 @@ func TestATickAndAPodWaitHeldNoticeGoToTheControllersRoleTopic(t *testing.T) {
 	var keys []string
 	for _, row := range []record.OutboxRow{
 		mustOutboxRow(t, "LEGION", record.ControllerNotice{Kind: record.TickNotice}, clock),
-		mustOutboxRow(t, "LEGION-1", record.ControllerNotice{Kind: record.PodWaitHeldNotice, Reason: "the pod of LEGION-1 waits on its hold"}, clock),
+		mustOutboxRow(t, "LEGION-1", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "escalated"}, clock),
 	} {
 		enqueueOutbox(t, pool, records, row)
 		var id int64
@@ -176,7 +176,7 @@ func TestATickAndAPodWaitHeldNoticeGoToTheControllersRoleTopic(t *testing.T) {
 		published = append(published, issue+" "+p.DedupeKey)
 	}
 	slices.Sort(messages)
-	if want := []string{"pod-wait-held on LEGION-1", "tick on LEGION"}; !slices.Equal(messages, want) {
+	if want := []string{"held on LEGION-1", "tick on LEGION"}; !slices.Equal(messages, want) {
 		t.Fatalf("published %v, want %v on %s", messages, want, controllerRoleTopic)
 	}
 	slices.Sort(published)
@@ -198,7 +198,7 @@ func TestAControllerNoticeWaitsWhileTheRolesLiveHolderIsNotTheRegisteredSession(
 	server := httptest.NewServer(listener)
 	t.Cleanup(server.Close)
 	clock := time.Now().UTC()
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, clock))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "escalated"}, clock))
 	var logged syncBuffer
 	runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
 		notices: notify.New(server.URL, ""), project: "legion", now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
@@ -227,7 +227,7 @@ func TestAControllerNoticeWithNoControllerRegisteredWaitsAtDebug(t *testing.T) {
 	server := httptest.NewServer(listener)
 	t.Cleanup(server.Close)
 	clock := time.Now().UTC()
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, clock))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "escalated"}, clock))
 	if _, err := pool.Exec(context.Background(), "update outbox set attempts = $1", waitWarnAttempts); err != nil {
 		t.Fatalf("age the row to attempt %d: %v", waitWarnAttempts, err)
 	}

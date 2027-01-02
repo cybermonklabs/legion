@@ -182,18 +182,15 @@ const server = Bun.serve({
         offset: Number(searchParams.get("offset")),
       });
     }
-    const issue = pathname.match(/^\/api\/v1\/issues\/(ACME-\d+)(\/[a-z]+)?$/);
-    if (issue !== null && issue[1] !== undefined && issue[1] in ISSUES) {
-      const [, key, part] = issue;
-      if (part === undefined) return Response.json(issueBody(key));
+    const issue = pathname.match(/^\/api\/(v[12])\/issues\/(ACME-\d+)(\/[a-z]+)?$/);
+    if (issue !== null && issue[2] !== undefined && issue[2] in ISSUES) {
+      const [, version, key = "", part = ""] = issue;
+      if (version === "v2" && part === "") return Response.json(issueBody(key));
       if (part === "/events") return Response.json([]);
       if (part === "/coverage") return Response.json({ gaps: [] });
-      if (part === "/references") {
-        return Response.json({ node: { kind: "issue", id: key }, edges: [], members: [] });
-      }
     }
-    if (pathname === "/api/v1/references") {
-      return Response.json({ node: { kind: "issue", id: "ACME-1" }, edges: [], members: [] });
+    if (pathname === "/api/v2/references") {
+      return Response.json({ node: { kind: "issue", id: "ACME-1" }, items: [], total: 0 });
     }
     if (pathname === "/api/v1/asks/open") {
       return Response.json({
@@ -228,7 +225,8 @@ const server = Bun.serve({
         total: items.length,
       });
     }
-    if (pathname === "/api/v1/credential-requests") return Response.json({ pending: [] });
+    if (pathname === "/api/v2/credential-requests")
+      return Response.json({ items: [], total: 0, limit: 200, offset: 0 });
     return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
   },
 });
@@ -312,10 +310,10 @@ describe("the command prints the priority an issue takes, and where it comes fro
     const printed = JSON.parse(stdout) as { readonly issues: readonly Record<string, unknown>[] };
     expect(
       printed.issues.map((row) => ({
-        key: row.key,
-        priority: row.priority,
-        resolved_priority: row.resolved_priority,
-        priority_from: row.priority_from,
+        key: row["key"],
+        priority: row["priority"],
+        resolved_priority: row["resolved_priority"],
+        priority_from: row["priority_from"],
       })),
       "each JSON row's own priority, resolved priority and the issue it comes from"
     ).toEqual([

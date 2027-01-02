@@ -1,9 +1,18 @@
 import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import type {
+  Artifact,
+  Ask,
+  IssueDetails,
+  IssueReferenceSummary,
+  ReferenceTarget,
+  Version,
+} from "@legion/contracts";
 import { type EditorView, type ProseMirrorNode, Schema, Y } from "@legion/proof-editor/testing";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
-
+import { Link } from "react-router-dom";
+import { fileVersion } from "../../__tests__/document-rows";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { settle } from "../../__tests__/fake-clock";
 import { answerRequests } from "../../__tests__/network";
@@ -16,14 +25,6 @@ import {
 } from "../../__tests__/proof-document";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { ApiError, api } from "../../api/client";
-import type {
-  Artifact,
-  Ask,
-  IssueDetails,
-  IssueReferenceSummary,
-  ReferenceTarget,
-  Version,
-} from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
 import { marginComposeSendKey } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -123,6 +124,41 @@ function withParagraphs(doc: Y.Doc, count: number): void {
     })
   );
 }
+
+test("ProofDocument builds its editor once its connection has the whole document, not while the document still arrives", async () => {
+  const fake = fakeDocumentRuntime();
+  let builds = 0;
+  const counted: CreateEditor = (root, options) => {
+    builds += 1;
+    return createEditor(root, options);
+  };
+  const { callbacks, connections, view } = renderProofDocument({
+    fake: { ...fake, runtime: { ...fake.runtime, createEditor: counted } },
+  });
+
+  try {
+    await waitFor(() => expect(connections).toHaveLength(1));
+    const arriving = connections[0];
+    if (arriving === undefined) throw new Error("the document opened no connection");
+    withParagraphs(arriving.doc, 3);
+    await act(async () => {
+      callbacks[0]?.onAdmission(false);
+      callbacks[0]?.onStatus("connected");
+      await settle();
+    });
+    const article = within(view.container).getByRole("article");
+    expect(builds, "the editors built before the whole document is there").toBe(0);
+    expect(article.querySelectorAll(".ProseMirror")).toHaveLength(0);
+
+    act(() => callbacks[0]?.onSynced());
+    await waitFor(() => expect(article.getAttribute(DOCUMENT_DRAWN_ATTRIBUTE)).toBe("true"));
+    expect(builds, "the editors built once it is there").toBe(1);
+    expect(article.querySelectorAll(".ProseMirror")).toHaveLength(1);
+    expect(article.textContent).toContain("Paragraph 2.");
+  } finally {
+    view.unmount();
+  }
+});
 
 test("ProofDocument tears down an editor still building: the parent holds one editor, and the torn-down document takes no edit", async () => {
   const fake = fakeDocumentRuntime();
@@ -299,7 +335,7 @@ test("a read of the document asked before a version is named does not take the v
   const user = userEvent.setup();
   const queryClient = createQueryClient();
   const before = Promise.withResolvers<Artifact>();
-  const getArtifact = spyOn(api, "getArtifact")
+  const getArtifact = spyOn(api, "getArtifactWithVersions")
     .mockResolvedValueOnce(artifact)
     .mockReturnValueOnce(before.promise);
   const named: Version = {
@@ -606,7 +642,7 @@ test("the margin's wait for this browser's edits is answered by a report taken a
         stored: true,
       })
     );
-    await waiting;
+    await act(() => waiting);
     expect(answered).toBe(true);
 
     act(() =>
@@ -617,7 +653,7 @@ test("the margin's wait for this browser's edits is answered by a report taken a
         stored: true,
       })
     );
-    await bridge.whenSent(0);
+    await act(() => bridge.whenSent(0));
   } finally {
     view.unmount();
   }
@@ -731,13 +767,7 @@ test("ProofDocument shows the version failure, not a diff, when showDiff is true
     unsettled: false,
   });
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
-  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
-    blob: new Blob(['{"markdown":"","number":1,"version":{"number":1},"blocks":[]}'], {
-      type: "application/json",
-    }),
-    mime: "application/json",
-    version: 1,
-  });
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue(fileVersion(1));
   const { sync, view } = renderProofDocument({ document, queryClient, showDiff: true, version: 1 });
 
   try {
@@ -908,8 +938,8 @@ test("a selection-bar action opens the margin composer for the mark and settles 
   const createComment = spyOn(api, "createComment").mockResolvedValue(undefined as never);
   const openCompose = () => {
     const compose = margin.current?.composes.get(artifact.id);
-    if (compose?.open === undefined) throw new Error("expected an open compose");
-    return { ...compose.open, seq: compose.seq };
+    if (compose?.open?.anchor === undefined) throw new Error("expected an open anchored compose");
+    return { anchor: compose.open.anchor, kind: compose.open.kind, seq: compose.seq };
   };
   const sendOpenCompose = () => {
     const { anchor, kind } = openCompose();
@@ -993,8 +1023,8 @@ test("a selection-bar action opens the margin composer for the mark and settles 
           from: 11,
           kind: "ask",
           markId: "m-11",
-          placement: null,
-          quote: "brown",
+          placement: "apart",
+          quote: "brown\nfox",
           to: 16,
         })
       );
@@ -1003,25 +1033,44 @@ test("a selection-bar action opens the margin composer for the mark and settles 
     if (ask === undefined) {
       throw new Error("The ask action did not return a promise.");
     }
-    expect(margin.current?.composes.get(artifact.id)?.open?.kind).toBe("ask");
+    const asked = margin.current?.composes.get(artifact.id)?.open;
+    expect(asked?.kind).toBe("ask");
+    expect(asked?.anchor).toEqual({
+      apart: true,
+      artifact: artifact.id,
+      mark_id: "m-11",
+      quote: "brown\nfox",
+    });
     act(() => margin.current?.cancelCompose(artifact.id, openCompose().seq));
     await expect(ask).rejects.toThrow("composer closed");
-
-    let unsupported: unknown;
-    try {
-      const outcome = onMarkAction({ kind: "resolve", markId: "m-9" });
-      if (outcome instanceof Promise) {
-        void outcome.catch(() => {});
-      }
-    } catch (error) {
-      unsupported = error;
-    }
-    expect(unsupported).toEqual(
-      new Error("Dispatch renders mark threads in the margin; popover action resolve cannot fire")
-    );
   } finally {
     view.unmount();
     createComment.mockRestore();
+  }
+});
+
+test("the caret of a comment on several cells goes back by its mark alone, and that of another comment by its place", async () => {
+  const fake = fakeDocumentRuntime({ text: "brown fox" });
+  const createEditor = fake.runtime.createEditor;
+  const placements: unknown[] = [];
+  fake.runtime.createEditor = async (root, options) => {
+    const handle = await createEditor(root, options);
+    handle.focusComment = ({ placement }) => void placements.push(placement);
+    return handle;
+  };
+  const { editors, margin, sync, view } = renderProofDocument({ fake });
+  const placement = { blockId: "b-1", prefix: "", readings: 1, suffix: " fox" };
+
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    const bridge = margin.current?.documentBridge;
+    const at = { artifact: artifact.id, mark_id: "m-9", quote: "brown" };
+    bridge?.focusComment?.({ ...at, apart: true });
+    bridge?.focusComment?.({ ...at, placement });
+    expect(placements).toEqual(["apart", placement]);
+  } finally {
+    view.unmount();
   }
 });
 
@@ -1073,7 +1122,9 @@ test("a closed document's Comment opens a quote composer with no mark, which pos
       anchor: { artifact: artifact.id, occurrence: 1, quote: "brown" },
       kind: "comment",
     });
-    expect(compose?.open?.anchor.mark_id).toBeUndefined();
+    const cancelledAnchor = compose?.open?.anchor;
+    if (cancelledAnchor === undefined) throw new Error("expected an open anchored compose");
+    expect(cancelledAnchor.mark_id).toBeUndefined();
     act(() => margin.current?.cancelCompose(artifact.id, compose?.seq ?? -1));
     await expect(cancelled).rejects.toThrow("composer closed");
     expect(removed).toEqual([]);
@@ -1547,7 +1598,7 @@ function runtimeWithBlocks(blockIds: readonly string[]): FakeDocumentRuntime {
 
 test("ProofDocument focuses the whole block a hash names short and replaces the address with it", async () => {
   const originalHash = window.location.hash;
-  window.history.replaceState(null, "", `#b-${SHORT_BLOCK}`);
+  window.history.replaceState({ idx: 3 }, "", `#b-${SHORT_BLOCK}`);
   const entries = window.history.length;
   const { editors, sync, view } = renderProofDocument({ fake: runtimeWithBlocks([WHOLE_BLOCK]) });
 
@@ -1556,6 +1607,7 @@ test("ProofDocument focuses the whole block a hash names short and replaces the 
     await waitFor(() => expect(editors[0]?.focusedBlocks).toEqual([WHOLE_BLOCK]));
     expect(window.location.hash).toBe(`#b-${WHOLE_BLOCK}`);
     expect(window.history.length).toBe(entries);
+    expect(window.history.state, "the router's own record of the entry").toEqual({ idx: 3 });
   } finally {
     window.history.replaceState(null, "", originalHash || "/");
     view.unmount();
@@ -1595,6 +1647,33 @@ test("ProofDocument focuses nothing for a short block id two blocks of the docum
   }
 });
 
+test("a link that names the whole block brings a document opened by the short one back to it", async () => {
+  const originalHash = window.location.hash;
+  window.history.replaceState(null, "", `#b-${SHORT_BLOCK}`);
+  const { editors, sync, view } = renderProofDocument({
+    fake: runtimeWithBlocks([WHOLE_BLOCK]),
+    wrapPage: (page) => (
+      <>
+        {page}
+        <Link to={`#b-${WHOLE_BLOCK}`}>Source document</Link>
+      </>
+    ),
+  });
+
+  try {
+    await sync();
+    await waitFor(() => expect(editors[0]?.focusedBlocks).toEqual([WHOLE_BLOCK]));
+    const link = within(view.container).getByRole("link", { name: "Source document" });
+    await userEvent.click(link);
+    expect(editors[0]?.focusedBlocks).toEqual([WHOLE_BLOCK, WHOLE_BLOCK]);
+    await userEvent.click(link);
+    expect(editors[0]?.focusedBlocks).toEqual([WHOLE_BLOCK, WHOLE_BLOCK, WHOLE_BLOCK]);
+  } finally {
+    window.history.replaceState(null, "", originalHash || "/");
+    view.unmount();
+  }
+});
+
 test("a hash change on the page already open focuses the block it names, whole and short", async () => {
   const originalHash = window.location.hash;
   window.history.replaceState(null, "", "/");
@@ -1605,6 +1684,7 @@ test("a hash change on the page already open focuses the block it names, whole a
   const follow = async (fragment: string) => {
     await act(async () => {
       window.history.replaceState(null, "", fragment);
+      window.dispatchEvent(new PopStateEvent("popstate"));
       window.dispatchEvent(new Event("hashchange"));
     });
   };

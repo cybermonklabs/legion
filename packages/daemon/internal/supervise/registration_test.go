@@ -135,7 +135,7 @@ func TestAHelloOrRegistrationAtALaunchThatRecordsNoProcessPromotesNothing(t *tes
 		{
 			name: "a retired process's relaunch waiting on the store",
 			leave: func(t *testing.T) (*harness, error, error) {
-				store := &epochStore{epoch: 1}
+				store := &lifecycleStore{}
 				h := lifecycleHarness(t, store, queuedClaim())
 				h.reach(StateRegistered)
 				h.m.deps.Runtime = &unansweredSuspend{Runtime: h.rt, store: store, checks: 1}
@@ -259,7 +259,7 @@ func TestASuspendThatFailsAtTheDeadlineIsRetriedAtTheNextProbe(t *testing.T) {
 	h.wantCalls("Spawn", 2)
 }
 
-func TestASpentRegistrationDeadlineFailsTheClaimWhateverALaterLaunchCheckSays(t *testing.T) {
+func TestASpentRegistrationDeadlineExhaustsTheClaimWhateverALaterLaunchCheckSays(t *testing.T) {
 	t.Parallel()
 	c := queuedClaim()
 	c.Budgets.LaunchFailures = testLimits().LaunchFailures - 1
@@ -274,11 +274,11 @@ func TestASpentRegistrationDeadlineFailsTheClaimWhateverALaterLaunchCheckSays(t 
 	_, deadlineArmed := h.m.timers[TimerRegistration]
 	h.m.mu.Unlock()
 	if got := h.claim(); slices.Contains(live, got.State) && !deadlineArmed {
-		t.Fatalf("after the spent deadline the claim is %s over %+v with no registration deadline armed, want it failed", got.State, got.Locator)
+		t.Fatalf("after the spent deadline the claim is %s over %+v with no registration deadline armed, want it exhausted", got.State, got.Locator)
 	}
-	h.wantState(StateFailed)
-	if stored := h.store.load(testToken); stored.State != StateFailed || stored.FailureCause != CauseNeverRegistered {
-		t.Fatalf("the row reads %s failed for %q, want failed for %q", stored.State, stored.FailureCause, CauseNeverRegistered)
+	h.wantState(StateExhausted)
+	if stored := h.store.load(testToken); stored.State != StateExhausted || stored.FailureCause != CauseNeverRegistered {
+		t.Fatalf("the row reads %s for %q, want exhausted for %q", stored.State, stored.FailureCause, CauseNeverRegistered)
 	}
 	if suspends := h.wantCalls("Stop", 1); suspends[0].Locator != alive {
 		t.Errorf("suspended %+v, want the process the failure ended", suspends[0].Locator)
@@ -439,7 +439,7 @@ func TestARegisteredAgentWhoseProcessIsGoneAtTheDeadlineCountsOneFailureWithoutA
 	h.wantState(StateLaunching)
 }
 
-func TestAgentsThatNeverSayReadyFailTheClaimAtTheLaunchFailureLimit(t *testing.T) {
+func TestAgentsThatNeverSayReadyExhaustTheClaimAtTheLaunchFailureLimit(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateRegistered)
@@ -450,7 +450,7 @@ func TestAgentsThatNeverSayReadyFailTheClaimAtTheLaunchFailureLimit(t *testing.T
 		h.register()
 	}
 	h.advance(deadline)
-	h.wantState(StateFailed)
+	h.wantState(StateExhausted)
 	h.wantBudgets(Budgets{LaunchFailures: testLimits().LaunchFailures})
 	h.wantCalls("Stop", testLimits().LaunchFailures)
 }

@@ -342,6 +342,7 @@ func newLeftRig(t *testing.T) *leftRig {
 		Handlers: handlers, Log: quietLogger(),
 		State: &source{store: st, records: records, project: "LEGION", projectToken: "legion", runtime: "tmux", admissionCap: 4,
 			startedAt:  time.Now(),
+			standalone: true,
 			deployment: func([]sandbox.CacheStatus) capabilities.Deployment { return capabilities.Deployment{} },
 			reports:    func() map[claim.Token]capabilities.Report { return nil }},
 		StateTransactions: pool,
@@ -382,8 +383,8 @@ func (r *leftRig) issue(key string) record.Issue {
 func (r *leftRig) move(key, status string) {
 	r.t.Helper()
 	recorded := r.issue(key)
-	fact := intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: r.nextSeq(), Type: "issue.updated", Status: status,
-		Title: recorded.Title, Rank: recorded.Rank, HandedOver: recorded.HandedOver}
+	fact := asTheIssueWorkerReads(r.t, r.pool, intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: r.nextSeq(), Type: "issue.updated",
+		Status: status, Title: recorded.Title, Rank: recorded.Rank, HandedOver: recorded.HandedOver})
 	if recorded.Parent != nil {
 		fact.Parent = *recorded.Parent
 	}
@@ -779,7 +780,7 @@ func (r *leftRig) addChild(session string) claim.Token {
 	parent := leftRoot
 	r.put(record.Issue{Key: leftChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: leftRoot, Parent: &parent, Title: "child", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "B",
-		LastDispatchSeq: 5})
+		HandedOver: true, LastDispatchSeq: 5})
 	holdSlot(r.t, r.pool, leftChild)
 	token := r.launch(leftChild, leftRoot, claim.RoleArchitect)
 	r.bringUp(token, session)
@@ -1295,7 +1296,7 @@ var leftPaths = []leftPath{
 		r.must(token, supervise.RequestSpawn{Claim: token})
 		return token, "ses-by-id"
 	}},
-	{"startFresh, for a Claude Code session recorded with no transcript file (SessionLossClaudeNoFile)", func(r *leftRig) (claim.Token, string) {
+	{"startFresh, for a Claude Code session recorded with no transcript file that no store holds (SessionLossGone)", func(r *leftRig) (claim.Token, string) {
 		token := r.token(leftRoot, claim.RoleImplementer)
 		r.implementingRecord()
 		r.specs.mu.Lock()
@@ -1304,6 +1305,9 @@ var leftPaths = []leftPath{
 		r.seedClaim(supervise.Claim{Token: token, Project: "legion", Tree: leftRoot, Issue: leftRoot, Role: claim.RoleImplementer,
 			State: supervise.StateQueued, Session: "ses-claude"})
 		r.dispatch.takes(leftRoot, "ses-claude")
+		r.rt.OnResume = func(context.Context) error {
+			return fmt.Errorf("no transcript of Claude Code session ses-claude: %w", runtime.ErrSessionFileMissing)
+		}
 		r.must(token, supervise.RequestSpawn{Claim: token})
 		return token, "ses-claude"
 	}},

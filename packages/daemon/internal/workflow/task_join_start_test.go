@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 func joinRowsOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
@@ -428,7 +427,7 @@ func TestATesterStartsWithTwoInputRevisionsAndStaysStarted(t *testing.T) {
 	if len(starts) != 1 || !strings.Contains(starts[0].Task, "Input revisions: a at `head-a`. b at `head-b`.") {
 		t.Fatalf("tester starts = %+v, want one start naming both input revisions", starts)
 	}
-	lacks(t, "tester", starts[0].Task, "legion working-copy", "workspace add", "joined work", "git push", "git/refs")
+	lacks(t, "tester", starts[0].Task, "working-copy --branch", "workspace add", "joined work", "git push", "git/refs")
 }
 
 func TestEachImplementationTaskStartBypassesBranchPreparation(t *testing.T) {
@@ -543,135 +542,7 @@ func TestEachImplementationTaskStartBypassesBranchPreparation(t *testing.T) {
 	})
 }
 
-func TestAJoinThatWaitedAtAReadmissionStartsAgain(t *testing.T) {
-	t.Parallel()
-	f, attempt := legacyImplementerStart(t)
-	seedRecord(t, f.pool, func(tx pgx.Tx) error {
-		next := f.issue
-		next.Generation++
-		if err := recordtest.WriteIssue(t.Context(), tx, f.engine.store, next); err != nil {
-			return err
-		}
-		if err := f.engine.store.CarryPlan(t.Context(), tx, f.issue.Key, f.issue.Generation, next.Generation, true); err != nil {
-			return err
-		}
-		return f.engine.store.MarkRunStarted(t.Context(), tx, next.Key, next.Generation, next.Key, stepClock, true)
-	})
-
-	settleOnce(t, f.pool, f.engine, f.issue.Key)
-	assertRecoveredImplementationStart(t, f, attempt)
-	settleOnce(t, f.pool, f.engine, f.issue.Key)
-	assertRecoveredImplementationStart(t, f, attempt)
-}
-
-func TestALegacyImplementationJoinWaitsAgainForRegressedInputs(t *testing.T) {
-	t.Parallel()
-	f, attempt := legacyImplementerStart(t)
-	seedRecord(t, f.pool, func(tx pgx.Tx) error {
-		return f.engine.store.MoveTask(t.Context(), tx, storedTaskID(t, tx, f.engine.store, f.issue.Key, f.issue.Generation, "a"),
-			stepPlace(1), record.TaskRunning)
-	})
-	settleOnce(t, f.pool, f.engine, f.issue.Key)
-	tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
-	assertTask(t, tasks, "d", record.TaskWaiting, record.TaskPlace{})
-	if d := tasks["d"]; d.StepWait != record.StepWaitNone || d.JoinAttempt != attempt || d.StartTask != legacyImplementationBrief {
-		t.Fatalf("parked task = %+v, want the saved start at attempt %d, with no step wait", d, attempt)
-	}
-	assertNothingStarted(t, f.pool, f.issue.Key, "d", stepPlace(1))
-
-	seedRecord(t, f.pool, func(tx pgx.Tx) error {
-		return f.engine.store.MoveTask(t.Context(), tx, tasks["a"].ID, stepPlace(1), record.TaskDone)
-	})
-	onStored(t, f.pool, f.engine, f.issue.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-		stored, err := f.engine.store.Plan(ctx, tx, issue.Key, issue.Generation)
-		if err != nil {
-			return err
-		}
-		return f.engine.startReady(ctx, tx, issue, stored, "", "")
-	})
-	assertRecoveredImplementationStart(t, f, attempt)
-}
-
-func TestALegacyImplementationJoinWaitsForItsOpenChild(t *testing.T) {
-	t.Parallel()
-	f, attempt := legacyImplementerStart(t)
-	mirrorChild(t, f.pool, cwChild, f.issue.Key, "todo", 1)
-	cwOwnedWait(t, f.pool, f.issue.Key, "d", phase.Implementing, phase.AwaitingChildren, "in_progress")
-	settleOnce(t, f.pool, f.engine, f.issue.Key)
-	assertWaits(t, tasksOf(t, f.pool, f.engine, f.issue.Key), "d", stepPlace(1), record.StepWaitJoin)
-	assertNothingStarted(t, f.pool, f.issue.Key, "d", stepPlace(1))
-
-	returnsFromChildren(t, f.pool, f.engine, f.issue.Key)
-	assertRecoveredImplementationStart(t, f, attempt)
-}
-
 const legacyImplementationBrief = "Continue with the saved implementation brief."
-
-func legacyImplementerStart(t *testing.T) (*attestationFixture, int) {
-	t.Helper()
-	f := newAttestationFixture(t,
-		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
-		planTask{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a"}, state: record.TaskWaiting})
-	issueOf(t, f.pool, f.engine, f.issue.Key)
-	var attempt int
-	seedRecord(t, f.pool, func(tx pgx.Tx) error {
-		ctx, key, gen, store := t.Context(), f.issue.Key, f.issue.Generation, f.engine.store
-		if err := store.MoveTask(ctx, tx, storedTaskID(t, tx, store, key, gen, "d"), stepPlace(1), record.TaskRunning); err != nil {
-			return err
-		}
-		var err error
-		attempt, err = recordtest.SeedLegacyJoinWait(ctx, tx, key, gen, "d", stepClock)
-		if err != nil {
-			return err
-		}
-		return store.KeepWaitedStart(ctx, tx, key, gen, "d",
-			record.WaitedStart{StepWaitFrom: phase.Reviewing, StartMovedBack: true, StartTask: legacyImplementationBrief})
-	})
-	standAsRows(t, f.pool, f.issue.Key)
-	return f, attempt
-}
-
-func assertRecoveredImplementationStart(t *testing.T, f *attestationFixture, attempt int) {
-	t.Helper()
-	key := f.issue.Key
-	d := tasksOf(t, f.pool, f.engine, key)["d"]
-	if want := map[string]string{"a": "head-a"}; d.State != record.TaskRunning || d.StepWait != record.StepWaitNone ||
-		d.JoinAttempt != attempt || d.JoinedHead != "" || !maps.Equal(d.JoinedInputs, want) {
-		t.Errorf("recovered task = %+v, want running at attempt %d with %v and no joined head", d, attempt, want)
-	}
-	starts := startsOfTask(t, f.pool, key, claim.RoleImplementer, "d")
-	if len(starts) != 1 || !strings.Contains(starts[0].Task, legacyImplementationBrief) {
-		t.Fatalf("recovered starts = %+v, want one with the saved brief", starts)
-	}
-	if rows := joinRowsOf(t, f.pool, key); len(rows) != 0 {
-		t.Errorf("recovering the implementation start queued branch preparation: %v", rows)
-	}
-}
-
-func TestACarriedImplementerGetsTheCommandToPrepareItsBranch(t *testing.T) {
-	t.Parallel()
-	f, attempt := legacyImplementerStart(t)
-	key := f.issue.Key
-	branch := f.pulls["d"].Branch
-	oldOffer := oldPreparedCopyOffer(branch, key+".d")
-	old := workingCopyLineOf(key+".d", "/old-copy") + "\n" + oldOffer + legacyImplementationBrief
-	seedRecord(t, f.pool, func(tx pgx.Tx) error {
-		return f.engine.store.KeepWaitedStart(t.Context(), tx, key, f.issue.Generation, "d", record.WaitedStart{
-			StepWaitFrom: phase.Reviewing, StartMovedBack: true, StartTask: old,
-		})
-	})
-
-	settleOnce(t, f.pool, f.engine, key)
-	assertRecoveredImplementationStart(t, f, attempt)
-	starts := startsOfTask(t, f.pool, key, claim.RoleImplementer, "d")
-	if len(starts) != 1 {
-		t.Fatalf("expected one carried implementation start, got %d", len(starts))
-	}
-	want := "legion working-copy --branch " + branch + " --from head-a"
-	if text := starts[0].Task; !strings.Contains(text, want) || !strings.Contains(text, "a at `head-a`") || strings.Contains(text, oldOffer) {
-		t.Fatalf("carried start did not replace its old preparation command with %q: %q", want, text)
-	}
-}
 
 func oldPreparedCopyOffer(branch, name string) string {
 	return "`legion working-copy --branch " + branch + "` makes this task's working copy where it is not there yet and prints its directory." +

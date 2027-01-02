@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -132,9 +133,25 @@ func (c *cluster) runMakers(t testing.TB) {
 	c.runSessionListener(t)
 }
 
+func (c *cluster) makeLastSeen(t testing.TB) {
+	t.Helper()
+	conn, js := c.connect(t, 0), c.jetStream(t)
+	ask(t, c, "make the "+bus.LastSeenBucket+" bucket", func(ctx context.Context) (bus.KeyValue, error) {
+		return bus.EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{
+			Bucket:   bus.LastSeenBucket,
+			History:  1,
+			TTL:      4*time.Hour + 15*time.Minute,
+			Storage:  nats.FileStorage,
+			Replicas: 3,
+		})
+	})
+	c.did("the admin made %s, as the hub's deploy does", bus.LastSeenBucket)
+}
+
 func (c *cluster) fillFull(t testing.TB, p process) {
 	t.Helper()
 	c.runMakers(t)
+	c.makeLastSeen(t)
 	c.lowerSettings(t)
 	if p.binary == listenerBinary {
 		c.markPrivateProjectsSynced(t)
@@ -184,11 +201,10 @@ func grantOf(t testing.TB, p process) natsgrant.Permissions {
 	t.Helper()
 	path := grantSource(p)
 	if path == treesGrant {
-		grant, extra := natsgrant.Dispatch(p.machineID), natsgrant.PrivateProjectsWrite()
-		if p.kind == "webhook-listener" {
-			grant, extra = natsgrant.WebhookListener(p.machineID), natsgrant.PrivateProjectsRead()
+		grant, err := natsgrant.ListenerEntry(p.kind, p.machineID, natslayout.StoreAccountWords(), true, nil)
+		if err != nil {
+			t.Fatalf("build the grant of %s: %v", p.name, err)
 		}
-		grant.Publish = slices.Concat(grant.Publish, extra)
 		return grant
 	}
 	raw, err := os.ReadFile(path)
@@ -220,10 +236,10 @@ func storeOf(subject string) string {
 	return ""
 }
 
-func less(grant natsgrant.Permissions, kept []string) natsgrant.Permissions {
+func less(grant natsgrant.Permissions) natsgrant.Permissions {
 	ofAnother := func(subject string) bool {
 		store := storeOf(subject)
-		return store != "" && !slices.Contains(kept, store)
+		return store != "" && !slices.Contains(reducedGrantStores, store)
 	}
 	grant.Publish = slices.DeleteFunc(slices.Clone(grant.Publish), ofAnother)
 	grant.Subscribe = slices.DeleteFunc(slices.Clone(grant.Subscribe), ofAnother)
@@ -262,7 +278,7 @@ func TestAReducedGrantLosesOnlyItsStores(t *testing.T) {
 		grant := grantOf(t, p)
 		grant.Publish = slices.Concat(grant.Publish, calls("OBJ_storeaudit"))
 		grant.Subscribe = slices.Concat(grant.Subscribe, calls("OBJ_storeaudit"))
-		reduced := less(grant, startStores)
+		reduced := less(grant)
 		taken := 0
 		for _, store := range lost {
 			for _, subject := range calls(store) {
@@ -277,10 +293,10 @@ func TestAReducedGrantLosesOnlyItsStores(t *testing.T) {
 		if taken == 0 {
 			t.Errorf("%s: the grant admits no call on %v, so the reduced grant takes nothing out", p.name, lost)
 		}
-		for _, store := range startStores {
+		for _, store := range reducedGrantStores {
 			for _, subject := range calls(store) {
 				if admits(grant.Publish, subject) && !admits(reduced.Publish, subject) {
-					t.Errorf("%s: the reduced grant lost %s, on a store of the start hub", p.name, subject)
+					t.Errorf("%s: the reduced grant lost %s, on a store that it keeps", p.name, subject)
 				}
 			}
 		}

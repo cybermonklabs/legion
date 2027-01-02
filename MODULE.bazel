@@ -7,6 +7,12 @@ bazel_dep(name = "rules_go", version = "0.65.0")
 bazel_dep(name = "gazelle", version = "0.54.0")
 bazel_dep(name = "hermetic_cc_toolchain", version = "4.3.0")
 single_version_override(
+    module_name = "gazelle",
+    patch_strip = 1,
+    patches = ["//bazel/patches:gazelle-order-importpaths.patch"],
+)
+
+single_version_override(
     module_name = "hermetic_cc_toolchain",
     patch_strip = 1,
     patches = ["//bazel/patches:hermetic_cc_toolchain-zig-0.17.1.patch"],
@@ -38,9 +44,12 @@ single_version_override(
         "//patches:rules_go-nogo-list-analyzers.patch",
         "//patches:rules_go-test-archive-nogo.patch",
         "//patches:rules_go-sdk-license.patch",
+        "//patches:rules_go-sdk-package-list.patch",
         "//bazel/patches:rules_go-test-binary.patch",
         "//bazel/patches:rules_go-control-patch-config.patch",
         "//bazel/patches:rules_go-nogo-types-in-facts.patch",
+        "//bazel/patches:rules_go-local-test-tags.patch",
+        "//bazel/patches:rules_go-share-source-tag-actions.patch",
     ],
     version = "0.65.0",
 )
@@ -53,6 +62,7 @@ single_version_override(
         "//bazel/patches:rules_itest-processstate-race.patch",
         "//bazel/patches:rules_itest-hold-service-ports.patch",
         "//bazel/patches:rules_itest-service-test-binary.patch",
+        "//bazel/patches:rules_itest-share-svcinit.patch",
     ],
 )
 
@@ -78,6 +88,8 @@ go_sdk_license(name = "image_go_sdk_license")
 
 go_sdk.nogo(
     includes = [
+        "//dispatch:__subpackages__",
+        "//packages/atefake:__subpackages__",
         "//packages/daemon:__subpackages__",
         "//packages/envoy:__subpackages__",
         "//tools:__subpackages__",
@@ -147,12 +159,26 @@ baseline_history_repository(
 
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_work = "//:go.work")
+
+go_deps.archive_override(
+    patch_strip = 1,
+    patches = ["//patches:substrate-fork-sources.patch"],
+    path = "go.ate.dev/substrate",
+    sha256 = "d544a490d05ad8c5c91c60f145c2a5d6e0f818a5cca765377271547f32270d21",
+    strip_prefix = "github.com/sjawhar/substrate@v0.0.0-20261222091443-ef10c1dfc027",
+    urls = ["https://proxy.golang.org/github.com/sjawhar/substrate/@v/v0.0.0-20261222091443-ef10c1dfc027.zip"],
+)
+
 go_deps.gazelle_override(
     directives = [
         "gazelle:build_file_name BUILD.bazel",
         "gazelle:proto disable",
     ],
     path = "github.com/envoyproxy/protoc-gen-validate",
+)
+go_deps.gazelle_override(
+    directives = ["gazelle:proto disable"],
+    path = "go.ate.dev/substrate",
 )
 go_deps.gazelle_override(
     directives = ["gazelle:proto disable"],
@@ -183,6 +209,11 @@ go_deps.module_override(
     ],
     path = "github.com/pganalyze/pg_query_go/v6",
 )
+go_deps.module_override(
+    patch_strip = 1,
+    patches = ["//patches:nats-server-stamp.patch"],
+    path = "github.com/nats-io/nats-server/v2",
+)
 # The upstream native parser tests need HuJSON; no workspace package imports it.
 go_deps.module(
     indirect = True,
@@ -205,6 +236,8 @@ use_repo(
     "com_github_aws_aws_sdk_go_v2_service_kms",
     "com_github_aws_aws_sdk_go_v2_service_s3",
     "com_github_aws_aws_sdk_go_v2_service_secretsmanager",
+    "com_github_aws_aws_sdk_go_v2_service_sns",
+    "com_github_aws_aws_sdk_go_v2_service_sqs",
     "com_github_aws_aws_sdk_go_v2_service_sso",
     "com_github_aws_aws_sdk_go_v2_service_ssooidc",
     "com_github_aws_aws_sdk_go_v2_service_sts",
@@ -212,12 +245,14 @@ use_repo(
     "com_github_bazelbuild_buildtools",
     "com_github_blang_semver",
     "com_github_coder_acp_go_sdk",
+    "com_github_containerd_errdefs",
     "com_github_coreos_go_oidc_v3",
+    "com_github_danielgtaylor_huma_v2",
     "com_github_distribution_reference",
-    "com_github_docker_docker",
     "com_github_go_jose_go_jose_v4",
     "com_github_go_logr_logr",
     "com_github_go_logr_stdr",
+    "com_github_google_go_containerregistry",
     "com_github_google_go_github_v93",
     "com_github_google_pprof",
     "com_github_google_uuid",
@@ -234,6 +269,8 @@ use_repo(
     "com_github_jackc_pgx_v5",
     "com_github_jackc_puddle_v2",
     "com_github_klauspost_compress",
+    "com_github_moby_moby_api",
+    "com_github_moby_moby_client",
     "com_github_nats_io_jwt_v2",
     "com_github_nats_io_nats_go",
     "com_github_nats_io_nats_server_v2",
@@ -257,6 +294,7 @@ use_repo(
     "com_github_spf13_cobra",
     "com_github_spf13_pflag",
     "com_github_spf13_viper",
+    "com_github_spiffe_go_spiffe_v2",
     "com_github_stretchr_testify",
     "com_github_swaggest_jsonschema_go",
     "com_github_swaggest_openapi_go",
@@ -272,8 +310,10 @@ use_repo(
     "com_google_cloud_go_compute_metadata",
     "com_google_cloud_go_iam",
     "com_google_cloud_go_kms",
+    "com_google_cloud_go_pubsub_v2",
     "com_google_cloud_go_secretmanager",
     "com_google_cloud_go_storage",
+    "dev_ate_go_substrate",
     "in_gopkg_evanphx_json_patch_v4",
     "in_gopkg_yaml_v3",
     "io_k8s_api",
@@ -327,6 +367,12 @@ bun_install(
     bun = "@bun//:bun",
     export_files = ["node_modules/typescript/lib/typescript.js"],
     package_json = "//:package.json",
+    platform_binary = {
+        "biome": "node_modules/@biomejs/cli-linux-{arch}/biome",
+    },
+    resolve_from = {
+        "node_modules/@biomejs/cli-linux-{arch}/biome": "@biomejs/biome",
+    },
 )
 
 bun_install(
@@ -342,6 +388,8 @@ bun_install(
 )
 
 include("//bazel:archives.MODULE.bazel")
+
+include("//bazel/moto:moto.MODULE.bazel")
 
 wget_deb = use_repo_rule("//bazel/clickhouse:wget.bzl", "wget_deb")
 
@@ -375,13 +423,6 @@ use_repo(
 postgres_snapshot_host = use_repo_rule("//bazel/postgres:snapshot_host.bzl", "postgres_snapshot_host")
 
 postgres_snapshot_host(name = "postgres_snapshot_host")
-
-prepush_strace_source = use_repo_rule("//bazel/tools:prepush_strace.bzl", "prepush_strace_source")
-
-prepush_strace_source(
-    name = "prepush_strace_source",
-    pin = "//bazel/tools:prepush-strace/source.json",
-)
 
 chromium = use_extension("//bazel:chromium.bzl", "chromium")
 use_repo(chromium, "playwright_chromium_linux_amd64")
@@ -467,6 +508,10 @@ deb_package(
     lock = "//bazel/deb:wget.lock.json",
 )
 
+biome_scope = use_repo_rule("//bazel/sh:biome_tree.bzl", "biome_scope")
+
+biome_scope(name = "biome_scope")
+
 change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
 
 change_base(
@@ -484,8 +529,26 @@ change_base(
 )
 
 change_base(
-    name = "dispatch_migrations_base",
-    paths = ["packages/envoy/internal/dispatch/store/migrations/"],
+    name = "dispatch_modules_base",
+    paths = [
+        ".dependency-cruiser-known-feature-cycles.json",
+        ".dependency-cruiser-known-violations.json",
+    ],
+)
+
+# Every file the readers of packages/dispatch/web/scripts/ratchets/readers/ read at the base. An
+# archive, since packages/dispatch, packages/proof-editor and tools/moves/registry hold BUILD files.
+change_base(
+    name = "dispatch_ratchets_base",
+    archive = True,
+    paths = [
+        ".dependency-cruiser-known-feature-cycles.json",
+        ".dependency-cruiser-known-violations.json",
+        "lint/biome-limits/",
+        "packages/dispatch/",
+        "packages/proof-editor/",
+        "tools/moves/registry/",
+    ],
 )
 
 change_base(
@@ -503,6 +566,7 @@ change_base(
 change_base(
     name = "login_level_records_base",
     archive = True,
+    names = ["1.json"],
     paths = ["packages/envoy/natslevel/records/"],
 )
 
@@ -512,6 +576,7 @@ change_base(
     paths = [
         "packages/envoy/checknames/",
         "packages/envoy/cievidence/",
+        "packages/envoy/clock/",
         "packages/envoy/commitid/",
         "packages/envoy/dispatchbody/lineending/",
         "packages/envoy/go.mod",
@@ -530,6 +595,7 @@ change_base(
         "packages/envoy/internal/logtest/",
         "packages/envoy/internal/prtext/",
         "packages/envoy/internal/stacktest/",
+        "packages/envoy/internal/testcleanup/",
         "packages/envoy/internal/testwait/",
         "packages/envoy/internal/weborigin/",
         "packages/envoy/listenerwire/",
@@ -557,14 +623,6 @@ change_base(
     name = "sleep_rule_base",
     paths = ["packages/test-fixtures/sleep-rule/bun-sleep-allowlist.json"],
 )
-
-testsleep_base = use_repo_rule("//packages/envoy/internal/lint/testsleep:base.bzl", "testsleep_base")
-
-testsleep_base(name = "testsleep_base")
-
-moves_since_base = use_repo_rule("//packages/envoy/internal/lint/testsleep:moves.bzl", "moves_since_base")
-
-moves_since_base(name = "moves_since_base")
 
 registry_inputs = use_repo_rule("//tools/moves/registry:inputs.bzl", "registry_inputs")
 
@@ -619,8 +677,8 @@ dispatch_build_pins(name = "dispatch_build_pins")
 
 dispatch_release_sources = use_extension("//bazel:dispatch_release_sources.bzl", "dispatch_release_sources")
 dispatch_release_sources.release(
-    name = "dispatch_base_release_source",
-    pin = "BASE_COMMIT",
+    name = "dispatch_earlier_page_release_source",
+    pin = "EARLIER_PAGE_COMMIT",
 )
 dispatch_release_sources.release(
     name = "dispatch_previous_release_source",
@@ -631,27 +689,37 @@ dispatch_release_sources.release(
     pin = "ROLLBACK_FLOOR_COMMIT",
 )
 dispatch_release_sources.release(
-    name = "dispatch_issue_create_source",
-    commit = "8d2eb38266121b187acf5710b430b5fb2e18a838",
-)
-dispatch_release_sources.release(
     name = "dispatch_composed_source",
     commit = "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
+)
+dispatch_release_sources.release(
+    name = "dispatch_covered_migrations_source",
+    commit = "9e0815693078eba7e6fe1b0866ff832db26866f0",
 )
 dispatch_release_sources.release(
     name = "dispatch_owner_source",
     commit = "7e7470c1d1fd957c2e0db0681af8c98e9bfc1891",
     include_pi_shared = True,
 )
+dispatch_release_sources.release(
+    name = "dispatch_upgrade_older_writer_source",
+    commit = "6ca8f1c4c98f4547a9dddac43fe78d7b6ea19865",
+)
+dispatch_release_sources.release(
+    name = "dispatch_upgrade_newer_writer_source",
+    commit = "a1e28d8b4f2ccc2dbd8b499c16e89eaff108e5e7",
+)
 use_repo(
     dispatch_release_sources,
-    "dispatch_base_release_source",
     "dispatch_composed_source",
-    "dispatch_issue_create_source",
+    "dispatch_covered_migrations_source",
+    "dispatch_earlier_page_release_source",
     "dispatch_owner_source",
     "dispatch_previous_release_source",
     "dispatch_release_recipes",
     "dispatch_rollback_floor_release_source",
+    "dispatch_upgrade_older_writer_source",
+    "dispatch_upgrade_newer_writer_source",
 )
 
 workspace_packages_repository = use_repo_rule("//bazel/go:workspace_packages_repository.bzl", "workspace_packages_repository")
@@ -674,17 +742,37 @@ pmdoc_comparison_proxy(
     head_pins = pmdoc_module_pins,
 )
 
+bounded_http_archive = use_repo_rule("//bazel:bounded_http_archive.bzl", "bounded_http_archive")
+
+bounded_http_archive(
+    name = "legion_served_36267ca7",
+    build_file_content = """
+filegroup(
+    name = "envoy",
+    srcs = glob(["packages/envoy/**"]),
+    visibility = ["//visibility:public"],
+)
+""",
+    sha256 = "8462a5f26667d5c9db61c1e480a71375d76a580e67a30ddb2eca3b4757bf417c",
+    strip_prefix = "legion-36267ca7f326fe9dc622d65c27a76e24c028df27",
+    url = "https://github.com/cybermonklabs/legion/archive/36267ca7f326fe9dc622d65c27a76e24c028df27.tar.gz",
+)
+
 go_module_cache_repository = use_repo_rule("//bazel/go:module_cache.bzl", "go_module_cache_repository")
 
 go_module_cache_repository(
     name = "legion_release_modules",
-    module = "packages/daemon",
-    module_files = ["@@//:go_work"],
-    packages = [
-        "./cmd/legion",
-        "./cmd/legiond",
-    ],
+    build_file = "//bazel/go:legion_release_modules.BUILD",
     platform_key = "legion",
     platform_manifest = "//:.github/go-release-targets.json",
-    skeleton = "@@//packages/daemon/cmd/legion:release_import_skeleton",
+)
+
+go_release_platforms_repository = use_repo_rule("//bazel/go:release_platforms.bzl", "go_release_platforms_repository")
+
+go_release_platforms_repository(
+    name = "envoy_release_platforms",
+    manifests = {
+        "//:.github/agent-secrets-client-targets.json": "agent-secrets-client",
+        "//:.github/go-release-targets.json": "envoy",
+    },
 )

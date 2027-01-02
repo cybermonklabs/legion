@@ -10,13 +10,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // If this test fails because it is brittle, delete it.
 func TestAnAnsweredAskBlockIndexesAsALiveNodeAndTheCensusAgrees(t *testing.T) {
 	t.Parallel()
 	service, document := newTestService(t)
-	serveTwoBuilds(t, service.store)
 	service.settle = time.Hour
 	database := service.store
 	ctx := context.Background()
@@ -56,20 +57,10 @@ func TestAnAnsweredAskBlockIndexesAsALiveNodeAndTheCensusAgrees(t *testing.T) {
 	if !held || node.State != graphstore.StateLive {
 		t.Fatalf("the ask block's node is held %t with state %q, want a %s node", held, node.State, graphstore.StateLive)
 	}
-	value, stated, err := graphstore.CurrentValue(ctx, database.Pool, nodeKind, address, "state")
-	if err != nil {
-		t.Fatalf("read the ask block's base state: %v", err)
-	}
-	if !stated || value != graphstore.StateLive {
-		t.Errorf("the ask block's base state reads %q (stated %t), want %s", value, stated, graphstore.StateLive)
-	}
-	history, err := graphstore.History(ctx, database.Pool, nodeKind, address, "state")
-	if err != nil {
-		t.Fatalf("read the ask block's state history: %v", err)
-	}
-	for _, tuple := range history {
-		if tuple.ToKind != graphstore.KindValue || tuple.ToID != graphstore.StateLive {
-			t.Errorf("the ask block's state history holds %s:%s, want %s alone", tuple.ToKind, tuple.ToID, graphstore.StateLive)
+	history := storetest.StatedValues(t, database, nodeKind, address, graphstore.AttributeState)
+	for _, value := range history {
+		if value != graphstore.StateLive {
+			t.Errorf("the ask block's state history holds %s, want %s alone", value, graphstore.StateLive)
 		}
 	}
 	if len(history) == 0 {
@@ -87,7 +78,7 @@ func TestAnAnsweredAskBlockIndexesAsALiveNodeAndTheCensusAgrees(t *testing.T) {
 		t.Fatalf("the census read %d difference(s), %d and %d of them of blocks, over %d block row(s) and %d block node(s), want zero differences over the ask's blocks",
 			census.Differences(), blocks.RowDifferences, blocks.NodeDifferences, blocks.Rows, blocks.Nodes)
 	}
-	t.Logf("the ask block's node %s is %s with %d state tuple(s), and the census reads zero differences over %d row(s), %d of them block rows against %d block node(s)",
+	t.Logf("the ask block's node %s is %s with %d state(s) stated, and the census reads zero differences over %d row(s), %d of them block rows against %d block node(s)",
 		address, node.State, len(history), census.Rows(), blocks.Rows, blocks.Nodes)
 }
 
@@ -115,13 +106,13 @@ func TestASettlementThatOpensAnAskAndWritesAVersionStatesItsShapedTie(t *testing
 	if err := database.Pool.QueryRow(ctx, `
 		select node_kind, node_address from block_refs
 		where artifact_id = $1 and block_id = 'q-tie' and kind = $2 and to_kind = $3 and to_id = $4
-	`, document, refs.TupleShaped, refs.BlockNodeKind, target).Scan(&nodeKind, &nodeAddress); err != nil {
+	`, document, graphstore.TupleShaped, refs.BlockNodeKind, target).Scan(&nodeKind, &nodeAddress); err != nil {
 		t.Fatalf("read the shaped row of q-tie to %s: %v", target, err)
 	}
 	if nodeKind == nil || nodeAddress == nil || *nodeKind != graphstore.KindAsk || *nodeAddress != ask.ID {
 		t.Errorf("the shaped row of q-tie names the node (%v, %v), want the ask's node (%s, %s)", nodeKind, nodeAddress, graphstore.KindAsk, ask.ID)
 	}
-	ties, err := graphstore.CurrentOut(ctx, database.Pool, graphstore.KindAsk, ask.ID, []string{refs.TupleShaped})
+	ties, err := graphstore.CurrentOut(ctx, database.Pool, graphstore.KindAsk, ask.ID, []string{graphstore.TupleShaped})
 	if err != nil {
 		t.Fatalf("read the shaped ties of ask %s: %v", ask.ID, err)
 	}
@@ -188,16 +179,25 @@ func TestTheCensusHoldsTheShapedTieOfAnAskWhoseBlockIsPastTheBound(t *testing.T)
 	if err := database.Pool.QueryRow(ctx, `
 		select node_kind, node_address from block_refs
 		where artifact_id = $1 and block_id = 'q-far' and kind = $2 and to_kind = $3 and to_id = $4
-	`, document, refs.TupleShaped, refs.BlockNodeKind, far).Scan(&nodeKind, &nodeAddress); err != nil {
+	`, document, graphstore.TupleShaped, refs.BlockNodeKind, far).Scan(&nodeKind, &nodeAddress); err != nil {
 		t.Fatalf("read the shaped row of q-far to %s: %v", far, err)
 	}
 	if nodeKind == nil || nodeAddress == nil || *nodeKind != graphstore.KindAsk || *nodeAddress != ask.ID {
 		t.Fatalf("the shaped row of q-far names the node (%v, %v), want the ask's node (%s, %s)", nodeKind, nodeAddress, graphstore.KindAsk, ask.ID)
 	}
-	ties, err := graphstore.CurrentOut(ctx, database.Pool, graphstore.KindAsk, ask.ID, []string{refs.TupleShaped})
+	ties, err := graphstore.CurrentOut(ctx, database.Pool, graphstore.KindAsk, ask.ID, []string{graphstore.TupleShaped})
 	if err != nil || len(ties) != 1 || ties[0].ToID != far {
 		t.Fatalf("ask %s states the shaped ties %+v (%v), want one to %s", ask.ID, ties, err, far)
 	}
 
-	requireNoCensusDifference(t, takeStoreCensus(t, database), refs.TupleShaped, refs.TupleShaped+"_edge")
+	requireNoCensusDifference(t, takeStoreCensus(t, database), graphstore.TupleShaped, graphstore.TupleShaped+"_edge")
+}
+
+func askMarked(t *testing.T, database *store.Store, ask string) bool {
+	t.Helper()
+	var marked bool
+	if err := database.Pool.QueryRow(context.Background(), `select node_kind is not null from asks where id = $1::uuid`, ask).Scan(&marked); err != nil {
+		t.Fatalf("read whether ask %s names its node: %v", ask, err)
+	}
+	return marked
 }

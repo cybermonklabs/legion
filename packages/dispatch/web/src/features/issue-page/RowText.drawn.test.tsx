@@ -1,18 +1,21 @@
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
-import { ID_AMBIGUOUS } from "@legion/contracts";
+import { type GraphReferences, ID_AMBIGUOUS } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, type RenderResult, render, waitFor } from "@testing-library/react";
+import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { countEngineParses, displayTree, type EngineParses } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { stepPageTasks } from "../../__tests__/page-tasks";
 import { architectureTree } from "../../__tests__/search-fixture";
 import { ApiError, api } from "../../api/client";
-import type { GraphReferences } from "../../api/types";
+import { artifactVersionUrl } from "../artifacts/version-address";
+import { LinkClickHost } from "../refs/link-open";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { resetMermaidDiagrams } from "../refs/mermaid-diagrams";
+import { answerMermaidRequest, type MermaidRequest } from "../refs/mermaid-render.worker";
 import {
   NOTHING_PUBLISHED,
   type PublishedReferences,
@@ -39,6 +42,14 @@ const MARKED_LINK = "[the **HTTP** rule](https://example.com/x)";
 
 const MARKED_REFERENCE = "[the **spec** rule](dispatch://CORE-1/spec)";
 
+const OLD_DOWNLOAD =
+  "[the file](/api/v1/issues/CORE-1/artifacts/shot-png/versions/1?download=true)";
+
+function Place(): ReactNode {
+  const { pathname, search } = useLocation();
+  return <output aria-label="Address">{`${pathname}${search}`}</output>;
+}
+
 function drawComment(text: string): RenderResult {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -57,6 +68,8 @@ function drawComment(text: string): RenderResult {
     <MemoryRouter>
       <AppProviders client={client}>
         <IssueScope />
+        <LinkClickHost />
+        <Place />
         <IssueTree
           artifacts={new Map()}
           context={new Set()}
@@ -106,6 +119,89 @@ test("a row's marked link is one stop of the f key", async () => {
     ).toEqual(["the HTTP rule"]);
   } finally {
     view.unmount();
+  }
+});
+
+test("a click on a link stored at an old download address downloads the file and leaves the page open", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [
+      {
+        id: "shot",
+        kind: "image",
+        latest_version: 3,
+        name: "shot.png",
+        primary: false,
+        slug: "shot-png",
+      },
+    ],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Core one",
+  });
+  const assign = spyOn(window.location, "assign").mockImplementation(() => undefined);
+  const view = drawComment(OLD_DOWNLOAD);
+  try {
+    const row = within(await commentRow(view));
+    await userEvent.setup().click(row.getByRole("link", { name: "the file" }));
+    expect(view.getByRole("status", { name: "Address" }).textContent).toBe("/");
+    await waitFor(() =>
+      expect(assign.mock.calls).toEqual([[artifactVersionUrl("shot", 1, { download: true })]])
+    );
+  } finally {
+    view.unmount();
+    assign.mockRestore();
+    getIssueSummary.mockRestore();
+  }
+});
+
+class DiagramWorker extends EventTarget {
+  constructor() {
+    super();
+    setTimeout(() => this.reply({ ready: true }), 0);
+  }
+
+  postMessage(request: MermaidRequest): void {
+    setTimeout(() => this.reply(answerMermaidRequest(request)), 0);
+  }
+
+  terminate(): void {}
+
+  private reply(data: unknown): void {
+    this.dispatchEvent(new MessageEvent("message", { data }));
+  }
+}
+
+test("a row's diagram gives its Mermaid source line no tab stop, and the f key reaches it", async () => {
+  const pageWorker = Object.getOwnPropertyDescriptor(globalThis, "Worker");
+  Object.defineProperty(globalThis, "Worker", { configurable: true, value: DiagramWorker });
+  resetMermaidDiagrams();
+  const user = userEvent.setup();
+  const view = drawComment(
+    `See ${MARKED_LINK}.\n\n\`\`\`mermaid\ngraph TD\n  Start --> Finish\n\`\`\`\n`
+  );
+  try {
+    const row = await commentRow(view);
+    const source = await waitFor(() => {
+      const drawn = row.querySelector<HTMLElement>("figure.dispatch-mermaid summary");
+      expect(drawn?.textContent, "the row drew no diagram").toBe("Mermaid source");
+      return drawn;
+    });
+    await waitFor(() =>
+      expect(source?.getAttribute("tabindex"), "the source line keeps its tab stop").toBe("-1")
+    );
+    act(() => row.focus());
+    await user.keyboard("f");
+    expect(document.activeElement?.getAttribute("href")).toBe("https://example.com/x");
+    await user.keyboard("f");
+    expect(document.activeElement, "`f` after the link did not reach the source line").toBe(source);
+    await user.keyboard("{Escape}");
+    expect(document.activeElement, "Escape did not give the row back").toBe(row);
+  } finally {
+    view.unmount();
+    resetMermaidDiagrams();
+    if (pageWorker === undefined) Reflect.deleteProperty(globalThis, "Worker");
+    else Object.defineProperty(globalThis, "Worker", pageWorker);
   }
 });
 
@@ -414,9 +510,7 @@ test.each<[string, HeldRead]>([
       address: "dispatch://agent/01a1bb84-93b2-74d6-9d65-fb75e08653ce",
       kind: NODE_REFERENCES_WORDS.kinds.session,
       read: (asked) =>
-        spyOn(api, "getKnownSessions").mockImplementation(() =>
-          asked.then(() => ({ sessions: [] }))
-        ),
+        spyOn(api, "getKnownSessions").mockImplementation(() => asked.then(() => [])),
     },
   ],
 ])(

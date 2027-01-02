@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -76,7 +77,7 @@ func TestTheGoalCheckFollowsTheRootsLifecycle(t *testing.T) {
 
 	t.Run("design gate off: a registered spec opens no goal", func(t *testing.T) {
 		r := newGoalTimerRigWith(t, "gates:\n  design: off\n", false)
-		r.seed(goalRootA, phase.Admitted, "todo")
+		r.seedAdmitted(goalRootA)
 		r.apply(intake.GateRegistered{Issue: goalRootA, Step: record.DesignStepSpec, ArtifactID: specOf(goalRootA), Version: 1, DispatchVersion: 1})
 		var row record.DesignGate
 		r.tx(func(ctx context.Context, tx pgx.Tx) error {
@@ -98,7 +99,7 @@ func TestTheGoalCheckFollowsTheRootsLifecycle(t *testing.T) {
 	t.Run("negative controls", func(t *testing.T) {
 		t.Run("opens at the design opening", func(t *testing.T) {
 			r := newGoalTimerRig(t, "", false)
-			r.seed(goalRootA, phase.Admitted, "todo")
+			r.seedAdmitted(goalRootA)
 			r.register(goalRootA)
 			r.selectors.assumeOpened = goalRootA
 			r.apply(intake.ProjectResumed{})
@@ -156,99 +157,41 @@ func TestTheGoalCheckFollowsTheRootsLifecycle(t *testing.T) {
 			r.drain()
 			r.wantPublications("the reset made the notice half an interval late", goalRootA, reset)
 		})
+		t.Run("the project's interval is ignored", func(t *testing.T) {
+			r := newGoalTimerRig(t, "30", false)
+			r.configure(time.Hour)
+			r.seedStarted(goalRootA)
+			r.advance(30 * time.Minute)
+			r.drain()
+			if err := r.checkPublications(goalRootA, r.clock.Now()); err == nil {
+				t.Fatal("the cadence check accepted the ignored setting")
+			} else {
+				t.Log(err)
+			}
+			r.advance(30 * time.Minute)
+			r.drain()
+			r.wantPublications("the ignored setting delivers at 60 minutes", goalRootA, r.clock.Now())
+		})
 	})
 
+	// The sequence runs with the project's interval set to 30 minutes and with no value set, the default
+	// 60 minutes: every wake, the pause, the backlog return, verifying and the next change keep the
+	// configured interval.
 	t.Run("design opening, through verified close", func(t *testing.T) {
-		r := newGoalTimerRig(t, "", false)
-		r.seed(goalRootA, phase.Admitted, "todo")
-		r.register(goalRootA)
-		r.advance(goalHour)
-		r.drain()
-		r.wantPublications("a full interval with a registered spec and no approval", goalRootA)
-		if g := r.goal(goalRootA); g != nil {
-			t.Fatalf("a registered spec alone opened a goal: %+v", g)
+		for _, setting := range []struct {
+			name, minutes string
+			interval      time.Duration
+		}{
+			{"the project's interval set to 30 minutes", "30", 30 * time.Minute},
+			{"no interval set, so 60 minutes", "", time.Hour},
+		} {
+			t.Run(setting.name, func(t *testing.T) { throughVerifiedClose(t, setting.minutes, setting.interval) })
 		}
-		r.approve(goalRootA)
-		first := r.mustOpen(goalRootA, r.clock.Now().Add(goalHour))
-		r.advance(goalHour - time.Microsecond)
-		r.drain()
-		r.wantPublications("one microsecond before the first check", goalRootA)
-		r.publisher.waiting = true
-		r.advance(time.Microsecond)
-		r.drain()
-		pending := r.oneRow(goalRootA, record.OutboxKindNotice)
-		if state := rowStateOf(t, r.pool, pending); state.attempts != 1 {
-			t.Fatalf("the first notice was not retried after the listener refused it: %+v", state)
-		}
-		r.wantPublications("the first notice waits for its recipient", goalRootA)
-		r.advance(goalHour)
-		r.drain()
-		if err := r.onePending(goalRootA, pending); err != nil {
-			t.Fatal(err)
-		}
-		r.wantPublications("the second interval while the first notice waits", goalRootA)
-
-		r.move(goalRootA, "issue.updated", "backlog")
-		r.requireEnded(goalRootA)
-		r.publisher.waiting = false
-		r.advance(2 * goalHour)
-		r.drain()
-		r.wantPublications("two intervals in backlog", goalRootA)
-		r.readmit(goalRootA)
-		r.wantPublications("return to todo before the design opens again", goalRootA)
-		r.openDesign(goalRootA)
-		resumedDue := r.clock.Now().Add(goalHour)
-		if g := r.mustOpen(goalRootA, resumedDue); g.Opening == first.Opening {
-			t.Fatal("the reopened design reused the parked opening")
-		}
-		r.advance(goalHour)
-		r.drain()
-		r.wantPublications("one interval after work restarts", goalRootA, resumedDue)
-
-		r.advance(goalHour)
-		r.drainDue()
-		r.pauseForTwoIntervals()
-		r.resume(false)
-		r.drain()
-		r.wantPublications("project resume does not release the old notice", goalRootA)
-		due := r.clock.Now().Add(goalHour)
-		reopened := r.mustOpen(goalRootA, due)
-		if !reopened.OpenedAt.Equal(r.clock.Now()) {
-			t.Fatalf("the project resume did not open a new goal: %+v", reopened)
-		}
-
-		r.advance(goalHour / 2)
-		r.merge(goalRootA, 42)
-		r.apply(intake.ControllerTick{})
-		r.tx(func(ctx context.Context, tx pgx.Tx) error {
-			slots, err := r.records.Slots(ctx, tx)
-			if err == nil && len(slots) != 0 {
-				return fmt.Errorf("verifying still holds admission slots: %+v", slots)
-			}
-			return err
-		})
-		r.advance(goalHour / 2)
-		r.drain()
-		r.wantPublications("verifying with no admission slot", goalRootA, due)
-
-		r.advance(goalHour)
-		r.drain()
-		r.wantPublications("verification keeps the old cadence", goalRootA, due.Add(goalHour))
-		if g := r.goal(goalRootA); g == nil || g.Opening != reopened.Opening {
-			t.Fatalf("the merge rewrote the open goal: %+v, want opening %s", g, reopened.Opening)
-		}
-
-		r.advance(time.Second)
-		r.closeVerified(goalRootA)
-		r.requireEnded(goalRootA)
-		r.advance(goalHour)
-		r.drain()
-		r.wantPublications("after Dispatch verifies the close", goalRootA)
 	})
 
 	t.Run("a person closes the root", func(t *testing.T) {
 		r := newGoalTimerRig(t, "", false)
-		r.seed(goalRootB, phase.Admitted, "todo")
+		r.seedAdmitted(goalRootB)
 		r.openDesign(goalRootB)
 		due := r.clock.Now().Add(goalHour)
 		r.mustOpen(goalRootB, due)
@@ -314,7 +257,7 @@ func TestTheGoalCheckFollowsTheRootsLifecycle(t *testing.T) {
 					}
 				}
 				r.readmit(goalRootA)
-				r.openDesign(goalRootA)
+				r.requireStarted(goalRootA)
 				want := r.clock.Now().Add(goalHour)
 				fresh := r.mustOpen(goalRootA, want)
 				if fresh.Opening == old.Opening {
@@ -348,6 +291,598 @@ func TestTheGoalCheckFollowsTheRootsLifecycle(t *testing.T) {
 	})
 }
 
+// throughVerifiedClose drives root A from its work start through its verified close, with the project's
+// goal_check_interval_minutes set to minutes, or unset when minutes is empty. interval is the cadence the
+// setting asks for. The test states it and does not read it from the daemon, so a daemon that ignores
+// the setting fails at the first goal it opens.
+func throughVerifiedClose(t *testing.T, minutes string, interval time.Duration) {
+	r := newGoalTimerRig(t, minutes, false)
+	r.interval = interval
+	r.seedAdmitted(goalRootA)
+	r.register(goalRootA)
+	r.advance(interval)
+	r.drain()
+	r.wantPublications("a full interval with a registered spec and no approval", goalRootA)
+	if g := r.goal(goalRootA); g != nil {
+		t.Fatalf("a registered spec alone opened a goal: %+v", g)
+	}
+	r.approve(goalRootA)
+	first := r.mustOpen(goalRootA, r.clock.Now().Add(interval))
+	r.advance(interval - time.Microsecond)
+	r.drain()
+	r.wantPublications("one microsecond before the first check", goalRootA)
+	r.publisher.waiting = true
+	r.advance(time.Microsecond)
+	r.drain()
+	pending := r.oneRow(goalRootA, record.OutboxKindNotice)
+	if state := rowStateOf(t, r.pool, pending); state.attempts != 1 {
+		t.Fatalf("the first notice was not retried after the listener refused it: %+v", state)
+	}
+	r.wantPublications("the first notice waits for its recipient", goalRootA)
+	r.advance(interval)
+	r.drain()
+	if err := r.onePending(goalRootA, pending); err != nil {
+		t.Fatal(err)
+	}
+	r.wantPublications("the second interval while the first notice waits", goalRootA)
+
+	r.move(goalRootA, "issue.updated", "backlog")
+	r.requireEnded(goalRootA)
+	r.publisher.waiting = false
+	r.advance(2 * interval)
+	r.drain()
+	r.wantPublications("two intervals in backlog", goalRootA)
+	r.readmit(goalRootA)
+	r.requireStarted(goalRootA)
+	resumedDue := r.clock.Now().Add(interval)
+	r.advance(interval - time.Microsecond)
+	r.drain()
+	r.wantPublications("one microsecond before the first check after admission restarts the returned root", goalRootA)
+	r.advance(time.Microsecond)
+	r.drain()
+	r.wantPublications("one interval after admission restarts the approved root's work", goalRootA, resumedDue)
+	if g := r.mustOpen(goalRootA, resumedDue.Add(interval)); g.Opening == first.Opening {
+		t.Fatal("the restarted work reused the parked opening")
+	}
+
+	r.advance(interval)
+	r.drainDue()
+	r.pauseForTwoIntervals()
+	r.resume(false)
+	r.drain()
+	r.wantPublications("project resume does not release the old notice", goalRootA)
+	due := r.clock.Now().Add(interval)
+	reopened := r.mustOpen(goalRootA, due)
+	if !reopened.OpenedAt.Equal(r.clock.Now()) {
+		t.Fatalf("the project resume did not open a new goal: %+v", reopened)
+	}
+
+	r.advance(interval / 2)
+	r.merge(goalRootA, 42)
+	r.apply(intake.ControllerTick{})
+	r.tx(func(ctx context.Context, tx pgx.Tx) error {
+		slots, err := r.records.Slots(ctx, tx)
+		if err == nil && len(slots) != 0 {
+			return fmt.Errorf("verifying still holds admission slots: %+v", slots)
+		}
+		return err
+	})
+	r.advance(interval / 2)
+	r.drain()
+	r.wantPublications("verifying with no admission slot", goalRootA, due)
+
+	r.advance(interval)
+	r.drain()
+	r.wantPublications("verification keeps the old cadence", goalRootA, due.Add(interval))
+	if g := r.goal(goalRootA); g == nil || g.Opening != reopened.Opening {
+		t.Fatalf("the merge rewrote the open goal: %+v, want opening %s", g, reopened.Opening)
+	}
+
+	// A next change half an interval after that wake: the architect's corrective task starts its
+	// attempt while the root verifies. After the rest of the interval, the next wake comes at its
+	// original time, and the goal keeps its opening.
+	r.advance(interval / 2)
+	startNextChangeWhileVerifying(r, goalRootA)
+	r.advance(interval / 2)
+	r.drain()
+	r.wantPublications("the wake after a next change that started mid-interval", goalRootA, due.Add(2*interval))
+	if g := r.mustOpen(goalRootA, due.Add(3*interval)); g.Opening != reopened.Opening {
+		t.Fatalf("the next change rewrote the open goal: %+v, want opening %s", g, reopened.Opening)
+	}
+
+	r.advance(time.Second)
+	r.closeVerified(goalRootA)
+	r.requireEnded(goalRootA)
+	r.advance(interval)
+	r.drain()
+	r.wantPublications("after Dispatch verifies the close", goalRootA)
+}
+
+// An approved root that waits in todo for its first slot has no goal. Admission's start of its work
+// opens the goal, and the first check comes one full interval after that start.
+func TestTheGoalOpensWhenAdmissionStartsTheRootsWork(t *testing.T) {
+	t.Parallel()
+	r := newGoalTimerRig(t, "", false)
+	r.cfg.AdmissionCap = 1
+	r.configure(0)
+	r.seedStarted(goalRootA)
+	r.move(goalRootA, "issue.updated", "backlog")
+	r.requireEnded(goalRootA)
+	r.seed(goalRootB, phase.Implementing, "in_progress") // holds the one slot; no approved spec, so no goal
+	r.readmit(goalRootA)
+	waiting, aSlotted, bSlotted := r.issue(goalRootA), r.slotted(goalRootA), r.slotted(goalRootB)
+	if waiting.Status != "todo" || waiting.StoppedBy != "" || waiting.ResumedGoalSpec != specOf(goalRootA) || aSlotted || !bSlotted {
+		t.Fatalf("premise: %s must wait in todo, unstopped, with its approved spec kept, for the slot %s holds; got status %q, stopped by %q, kept spec %q, slot held %t, %s slot held %t",
+			goalRootA, goalRootB, waiting.Status, waiting.StoppedBy, waiting.ResumedGoalSpec, aSlotted, goalRootB, bSlotted)
+	}
+	r.advance(goalHour)
+	r.drain()
+	r.wantPublications("a full interval while the approved root waits in todo for a slot", goalRootA)
+	if g := r.goal(goalRootA); g != nil {
+		t.Fatalf("the approved root waiting in todo for a slot opened a goal: %+v", g)
+	}
+
+	r.move(goalRootB, "issue.updated", "backlog")
+	r.apply(intake.ProjectResumed{})
+	r.requireStarted(goalRootA)
+	started := r.clock.Now()
+	r.mustOpen(goalRootA, started.Add(goalHour))
+	r.advance(goalHour - time.Microsecond)
+	r.drain()
+	r.wantPublications("one microsecond before a full interval after admission started the work", goalRootA)
+	r.advance(time.Microsecond)
+	r.drain()
+	r.wantPublications("a full interval after admission started the work", goalRootA, started.Add(goalHour))
+}
+
+// goalBothSteps is a deployment that gates the Verification document beside the spec: the tree's design
+// gate stays closed until both are approved, while the goal reads the spec alone.
+const goalBothSteps = "gates:\n  design: [spec, criteria]\n"
+
+// A new root whose spec a person approves while it waits in todo for its first slot has no goal: no
+// work has started. Admission's first start of its work opens the goal, and the first check comes one
+// full interval after that start. The root's Verification document still waits for its approval: a root
+// whose tree design gate has opened counts as one that ran, and admission does not queue it for a first
+// slot (record.QueuedRoot).
+//
+// The deployment gates both documents on purpose. With the spec alone, its approval opens the tree's
+// design gate, record.ran (record/project.go) counts the root as one that ran, and hasQueuedRootPlace
+// never gives it a first slot: that order cannot happen in production, so this test does not build it.
+// Registering a spec also needs the root architect's grant (gateRegister in api/architect.go). The
+// approval comes before the start only here, while the Verification document waits, or through a
+// backlog return (TestTheGoalOpensWhenAdmissionStartsTheRootsWork).
+func TestARootApprovedBeforeItsFirstAdmissionGetsItsGoalWhenItsWorkStarts(t *testing.T) {
+	t.Parallel()
+	r := newGoalTimerRigWith(t, goalBothSteps, false)
+	r.cfg.AdmissionCap = 1
+	r.configure(0)
+	r.seed(goalRootA, phase.Implementing, "in_progress") // holds the one slot; no approved spec, so no goal
+	r.seedWaiting(goalRootB)
+	r.register(goalRootB)
+	r.registerVerification(goalRootB)
+	r.approve(goalRootB)
+	r.requireVerificationWaits(goalRootB)
+	waiting, aSlotted, bSlotted := r.issue(goalRootB), r.slotted(goalRootA), r.slotted(goalRootB)
+	if waiting.Status != "todo" || waiting.Phase != phase.Admitted || waiting.Generation != 1 || waiting.ResumedGoalSpec != "" ||
+		bSlotted || !aSlotted {
+		t.Fatalf("premise: %s must wait in todo at its first phase and generation, with no kept spec, for the slot %s holds; got status %q in %s at generation %d, kept spec %q, slot held %t, %s slot held %t",
+			goalRootB, goalRootA, waiting.Status, waiting.Phase, waiting.Generation, waiting.ResumedGoalSpec, bSlotted, goalRootA, aSlotted)
+	}
+	r.advance(goalHour)
+	r.drain()
+	r.wantPublications("a full interval after the approval of a root whose work has not started", goalRootB)
+	if g := r.goal(goalRootB); g != nil {
+		t.Fatalf("the approval of a root waiting in todo for its first slot opened a goal: %+v", g)
+	}
+
+	r.move(goalRootA, "issue.updated", "backlog")
+	r.apply(intake.ProjectResumed{})
+	r.requireStarted(goalRootB)
+	r.requireVerificationWaits(goalRootB)
+	started := r.clock.Now()
+	r.mustOpen(goalRootB, started.Add(goalHour))
+	r.advance(goalHour - time.Microsecond)
+	r.drain()
+	r.wantPublications("one microsecond before a full interval after admission first started the work", goalRootB)
+	r.advance(time.Microsecond)
+	r.drain()
+	r.wantPublications("a full interval after admission first started the work", goalRootB, started.Add(goalHour))
+}
+
+// The goal reads the spec alone: a started root whose spec a person approves gets its first check one
+// full interval after that approval, while its Verification document still waits and holds the tree's
+// design gate closed. A backlog return keeps the approved spec for the goal across the cleared gates.
+// TestARootApprovedBeforeItsFirstAdmissionGetsItsGoalWhenItsWorkStarts is the approval before the start.
+func TestTheGoalOpensOnTheApprovedSpecWhileTheVerificationWaits(t *testing.T) {
+	t.Parallel()
+	r := newGoalTimerRigWith(t, goalBothSteps, false)
+	r.seedAdmitted(goalRootA)
+	r.register(goalRootA)
+	r.registerVerification(goalRootA)
+	r.advance(goalHour / 2)
+	r.approve(goalRootA)
+	r.requireVerificationWaits(goalRootA)
+	due := r.clock.Now().Add(goalHour)
+	r.mustOpen(goalRootA, due)
+	r.advance(goalHour - time.Microsecond)
+	r.drain()
+	r.wantPublications("one microsecond before a full interval after the spec's approval", goalRootA)
+	r.advance(time.Microsecond)
+	r.drain()
+	r.wantPublications("a full interval after the spec's approval, the verification still waiting", goalRootA, due)
+
+	r.move(goalRootA, "issue.updated", "backlog")
+	r.requireEnded(goalRootA)
+	r.readmit(goalRootA)
+	if kept := r.issue(goalRootA).ResumedGoalSpec; kept != specOf(goalRootA) {
+		t.Fatalf("the backlog return kept spec %q, want %s's approved spec %q", kept, goalRootA, specOf(goalRootA))
+	}
+	r.requireStarted(goalRootA)
+	restarted := r.clock.Now().Add(goalHour)
+	r.mustOpen(goalRootA, restarted)
+	r.advance(goalHour - time.Microsecond)
+	r.drain()
+	r.wantPublications("one microsecond before a full interval after admission restarts the work", goalRootA)
+	r.advance(time.Microsecond)
+	r.drain()
+	r.wantPublications("a full interval after admission restarts the work", goalRootA, restarted)
+}
+
+// A person may move an approved root that waits in todo for its first slot to in_progress. The status
+// write grants no slot and starts no work, so it opens no goal: a goal opened there would send its
+// checks to an architect admission has not started, for as long as the root waits.
+func TestAPersonsActiveWriteOpensNoGoalBeforeAdmissionStartsTheWork(t *testing.T) {
+	t.Parallel()
+	r := newGoalTimerRig(t, "", false)
+	r.cfg.AdmissionCap = 1
+	r.configure(0)
+	r.seedStarted(goalRootA)
+	r.move(goalRootA, "issue.updated", "backlog")
+	r.requireEnded(goalRootA)
+	r.seed(goalRootB, phase.Implementing, "in_progress") // holds the one slot; no approved spec, so no goal
+	r.readmit(goalRootA)
+	r.move(goalRootA, "issue.updated", "in_progress")
+	r.drain()
+	moved := r.issue(goalRootA)
+	if moved.Status != "in_progress" || moved.Phase != phase.Admitted || r.slotted(goalRootA) || moved.ResumedGoalSpec != specOf(goalRootA) {
+		t.Fatalf("premise: %s must show the person's in_progress at its first phase with no slot and its approved spec kept; got status %q in %s, slot held %t, kept spec %q",
+			goalRootA, moved.Status, moved.Phase, r.slotted(goalRootA), moved.ResumedGoalSpec)
+	}
+	if g := r.goal(goalRootA); g != nil {
+		t.Fatalf("a person's in_progress on a root admission has not started opened a goal: %+v", g)
+	}
+	r.advance(2 * goalHour)
+	r.drain()
+	r.wantPublications("two intervals after a person's in_progress on a root admission has not started", goalRootA)
+}
+
+// TestTheGoalCheckReopensForAChildsWork is the lifecycle's reopen of a root for its child's work
+// (INFRA-3570 R41). The step is BLOCKED, so the check reports it as a skip and runs the rest.
+func TestTheGoalCheckReopensForAChildsWork(t *testing.T) {
+	t.Skip("BLOCKED on INFRA-3570 R41: the daemon does not recognise Dispatch's own authorized ancestor reopen. " +
+		"Dispatch's R41 write is in_progress with a system actor, while decodeTaskIssueLifecycle in " +
+		"packages/daemon/internal/intake/task_issue.go sets Resumed only for a person or controller actor and todo, " +
+		"and Reopened only for such a resume with a closed_at change, so it fails both conjuncts. Changing that " +
+		"predicate alone is not enough: the branch of Admission.applyObservation in packages/daemon/internal/admit/admit.go " +
+		"that reopens a root (NeedsTaskRootReopen) also requires todo, and taskIssueQueue.reconcileSnapshot in " +
+		"packages/daemon/internal/daemon/task_reconcile.go takes the missed-reopen branch (recoverTaskRootReopen) only for todo. " +
+		"The repair is a distinct authorized ancestor reopen that leaves general resume permission unchanged, and it " +
+		"is a separate change.")
+}
+
+// TestNativeCorrectionKeepsTheGoalCadence replays a next change on main's engine: two snapshots a
+// scratch Dispatch gave of one root, before and after the architect's corrective task x started its
+// attempt while the root verified (revision 9). The daemon applies the corrective start half an
+// interval after a goal-check wake, and the next wake keeps its original time and opening.
+func TestNativeCorrectionKeepsTheGoalCadence(t *testing.T) {
+	read := func(name string) dispatch.WorkflowSnapshot {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join("testdata", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var snapshot dispatch.WorkflowSnapshot
+		if err := json.Unmarshal(raw, &snapshot); err != nil {
+			t.Fatal(err)
+		}
+		if !snapshot.Open || !snapshot.Labeled || snapshot.Status != "in_progress" || snapshot.Parent != nil ||
+			snapshot.Issue == "" || snapshot.Project == "" || snapshot.Plan == nil {
+			t.Fatalf("%s is not an open managed root with a selected plan: %+v", name, snapshot)
+		}
+		return snapshot
+	}
+	before, after := read("goal-check-native-correction-before.json"), read("goal-check-native-correction-after.json")
+	if before.Issue != after.Issue || before.Project != after.Project || after.Revision <= before.Revision {
+		t.Fatalf("native correction needs two ordered snapshots of the same root: %s/%s:%d, %s/%s:%d",
+			before.Project, before.Issue, before.Revision, after.Project, after.Issue, after.Revision)
+	}
+	correction := typedPlanSlot(t, after, "x")
+	if correction.Attempt == "" || correction.Cancelled {
+		t.Fatalf("the corrective task has no current attempt: %+v", correction)
+	}
+	var launch dispatch.WorkflowLaunch
+	for _, attempt := range after.Attempts {
+		if attempt.ID == correction.Attempt && attempt.TaskKey == correction.Key && attempt.Current &&
+			len(attempt.Launches) == 1 {
+			launch = attempt.Launches[0]
+		}
+	}
+	if launch.Number != 1 || launch.Session == "" || launch.EndedAt != nil || launch.Retired {
+		t.Fatalf("the corrective task has no confirmed live launch while the root verifies: %+v", launch)
+	}
+	for _, slot := range before.Tasks {
+		if slot.Key == correction.Key && slot.Attempt != "" {
+			t.Fatalf("the open root had already started its correction in the before snapshot: %+v", slot)
+		}
+	}
+	var merge dispatch.WorkflowPull
+	for _, pull := range before.PullRequests {
+		if pull.State == "merged" && pull.Protected && pull.Merge != "" {
+			merge = pull
+			break
+		}
+	}
+	if merge.Merge == "" {
+		t.Fatal("the before snapshot had no protected merge to verify")
+	}
+
+	r := newGoalTimerRig(t, "", false)
+	if p := before.Project; p != r.cfg.Project {
+		r.cfg.Projects[p] = r.cfg.Projects[r.cfg.Project]
+		r.cfg.Project = p
+		r.configure(0)
+	}
+	key := before.Issue
+	r.seedStarted(key)
+	// The daemon stood at the captured before snapshot, so its catch-up walk covers the one
+	// Dispatch revision that records the corrective launch, as production's would.
+	if _, err := r.pool.Exec(r.ctx, `update issues set last_dispatch_seq = $1 where key = $2`, before.Revision, key); err != nil {
+		t.Fatalf("stand %s at the captured revision %d: %v", key, before.Revision, err)
+	}
+	mergingPhase(t, r.pool, key)
+	r.tx(func(ctx context.Context, tx pgx.Tx) error {
+		corrected, err := r.records.CorrectIssueRepository(ctx, tx, key, merge.Repository, merge.Base, merge.Repository, r.clock.Now())
+		if err != nil {
+			return err
+		}
+		if !corrected {
+			return fmt.Errorf("could not set %s's captured merge repository to %s", key, merge.Repository)
+		}
+		return r.records.PutPullRequest(ctx, tx, record.PullRequest{
+			Issue: key, Repo: merge.Repository, Number: merge.Number, Base: merge.Base,
+			Branch: claim.IssueBranch(key), HeadSHA: merge.Head, State: record.PullRequestOpen,
+		})
+	})
+	takeObservedMerge(t, r.pool, r.records, r.engine, key, merge.Repository, merge.Number, merge.Merge, r.clock.Now())
+	r.apply(intake.ControllerTick{})
+	if stored := r.issue(key); stored.Phase != phase.Verifying || stored.ClosedOnChecksAt != nil {
+		t.Fatalf("the corrective work must start during the open verification: %+v", stored)
+	}
+	r.tx(func(ctx context.Context, tx pgx.Tx) error {
+		slots, err := r.records.Slots(ctx, tx)
+		if err == nil && len(slots) != 0 {
+			return fmt.Errorf("the verifying root still holds admission slots: %+v", slots)
+		}
+		return err
+	})
+	first := r.clock.Now().Add(goalHour)
+	original := r.mustOpen(key, first)
+	r.advance(goalHour)
+	r.drain()
+	r.wantProjectPublications(before.Project, "first deadline while verifying without a slot", key, first)
+	r.advance(goalHour / 2)
+
+	client := oneIssueSnapshots{nativeRecoverySnapshots{snapshot: &after}}
+	history := &correctionHistory{events: []json.RawMessage{json.RawMessage(fmt.Sprintf(
+		`{"id":%d,"issue_key":%q,"seq":%d,"type":"plan.recorded","actor":{"kind":"session","id":%q},"notify":false,"payload":{"key":%q}}`,
+		after.Revision, key, after.Revision, launch.Session, key))}}
+	w := &workflowRuntime{pool: r.pool, bootStore: openOutboxStore(t, r.pool), records: r.records,
+		engine: r.engine, outbox: r.runner, dispatch: history, dispatchProject: after.Project,
+		log: quietLogger(), now: r.clock.Now, issueReconcileWake: make(chan struct{}, 1)}
+	applied := false
+	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+		if snapshot.Revision != after.Revision || typedPlanSlot(t, snapshot, "x").Attempt != correction.Attempt {
+			return fmt.Errorf("the daemon reconciled a snapshot other than the observed corrective launch")
+		}
+		if err := w.applyTaskSnapshot(ctx, snapshot, client, nil); err != nil {
+			return err
+		}
+		applied = true
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := queue.reconcile(r.ctx, intake.IssueHint{Issue: key, Kind: "plan.recorded", Revision: after.Revision}); err != nil {
+		t.Fatalf("reconcile the correction's started attempt %s on %s: %v", correction.Attempt, key, err)
+	}
+	if !applied {
+		t.Fatal("the daemon did not apply the started corrective attempt at the mid-interval tick")
+	}
+	t.Logf("applied real Dispatch revision %d, corrective attempt %s, launch %d at the mid-interval tick", after.Revision, correction.Attempt, launch.Number)
+	r.apply(intake.ControllerTick{})
+	due := first.Add(goalHour)
+	if goal := r.goal(key); goal == nil {
+		t.Logf("after the corrective start %s holds no goal check; the original deadline is %s", key, due)
+	} else {
+		t.Logf("after the corrective start %s's goal check is opening %s due %s; the original deadline is %s (%s off)",
+			key, goal.Opening, goal.DueAt, due, goal.DueAt.Sub(due))
+	}
+
+	r.advance(goalHour / 2)
+	r.drain()
+	r.wantProjectPublications(before.Project, "original deadline after the observed native corrective start", key, due)
+	if goal := r.mustOpen(key, due.Add(goalHour)); goal.Opening != original.Opening {
+		t.Fatalf("the corrective start replaced the original timer opening: %+v before, %+v after", original, goal)
+	}
+}
+
+// correctionHistory answers the issue worker's catch-up reads with the Dispatch revision between
+// the two captured snapshots. Every other board call is eventLogDispatch's.
+type correctionHistory struct {
+	eventLogDispatch
+	events []json.RawMessage
+}
+
+func (h *correctionHistory) EventsPage(_ context.Context, issue string, after int64) (dispatch.EventPage, error) {
+	return storedEventsPage(issue, after, h.events)
+}
+
+// startNextChangeWhileVerifying is a next change of key while it verifies: Dispatch records that the
+// architect's corrective task x started its attempt with a live launch, and the daemon takes it on
+// the production path. The issue queue reconciles the plan.recorded hint and applies the snapshot
+// with applyTaskSnapshot, and the next controller pass runs. The snapshot is the one
+// TestNativeCorrectionKeepsTheGoalCadence replays, captured from a scratch Dispatch. It is re-keyed
+// to key's project, repository and merge, and to the Dispatch revision after key's cursor. Its
+// status write keeps the captured place, one revision before the corrective start.
+func startNextChangeWhileVerifying(r *goalTimerRig, key string) {
+	t := r.t
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", "goal-check-native-correction-after.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var captured dispatch.WorkflowSnapshot
+	if err := json.Unmarshal(raw, &captured); err != nil {
+		t.Fatal(err)
+	}
+	var pull dispatch.WorkflowPull
+	for _, p := range captured.PullRequests {
+		if p.State == "merged" && p.Protected && p.Merge != "" {
+			pull = p
+			break
+		}
+	}
+	root := r.issue(key)
+	if captured.Repository == nil || pull.Merge == "" || root.Phase != phase.Verifying || !root.Merge.Complete() {
+		t.Fatalf("a next change needs the captured protected merge and %s verifying its own: captured %+v, %s in %s at merge %+v",
+			key, pull, key, root.Phase, root.Merge)
+	}
+	// The text re-key names strings alone, each quoted as JSON writes it, so the file's layout does
+	// not matter. A pull request number is no quoted string, so it is set on the decoded snapshot
+	// below instead, where the file's spacing cannot hide it from the re-key.
+	rekeyed := strings.NewReplacer(
+		strconv.Quote(captured.Issue), strconv.Quote(key),
+		strconv.Quote(captured.Project), strconv.Quote(r.cfg.Project),
+		strconv.Quote(*captured.Repository), strconv.Quote(root.Merge.Repo),
+		strconv.Quote(pull.Head), strconv.Quote(root.Merge.Head),
+		strconv.Quote(pull.Merge), strconv.Quote(root.Merge.SHA),
+	).Replace(string(raw))
+	for _, old := range []string{captured.Issue, strconv.Quote(captured.Project), strconv.Quote(*captured.Repository), pull.Head, pull.Merge} {
+		if strings.Contains(rekeyed, old) {
+			t.Fatalf("the snapshot re-keyed to %s still names the captured %s", key, old)
+		}
+	}
+	var snapshot dispatch.WorkflowSnapshot
+	if err := json.Unmarshal([]byte(rekeyed), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	renumbered := 0
+	for i := range snapshot.PullRequests {
+		if p := &snapshot.PullRequests[i]; p.Repository == root.Merge.Repo && p.Number == pull.Number {
+			p.Number = root.Merge.Number
+			renumbered++
+		}
+	}
+	for i := range snapshot.Attempts {
+		if report := snapshot.Attempts[i].Report; report != nil && report.PullRequest != nil &&
+			report.PullRequest.Repository == root.Merge.Repo && report.PullRequest.Number == pull.Number {
+			report.PullRequest.Number = root.Merge.Number
+			renumbered++
+		}
+	}
+	if renumbered == 0 {
+		t.Fatalf("the snapshot re-keyed to %s names the captured pull request #%d nowhere", key, pull.Number)
+	}
+	if snapshot.People == nil || snapshot.People.Status.Changed == nil {
+		t.Fatalf("the captured snapshot names no status write: %+v", snapshot.People)
+	}
+	shift := root.LastDispatchSeq + 1 - captured.Revision
+	snapshot.Revision += shift
+	snapshot.People.Status.IssueRevision += shift
+	snapshot.People.Status.Changed.Sequence += shift
+	if !slices.ContainsFunc(snapshot.PullRequests, func(p dispatch.WorkflowPull) bool {
+		return p.State == "merged" && p.Repository == root.Merge.Repo && p.Number == root.Merge.Number &&
+			p.Head == root.Merge.Head && p.Merge == root.Merge.SHA && p.Base == root.Merge.Base
+	}) {
+		t.Fatalf("the re-keyed snapshot shows pulls %+v, want %s's merge %+v", snapshot.PullRequests, key, root.Merge)
+	}
+	correction := typedPlanSlot(t, snapshot, "x")
+	var launch dispatch.WorkflowLaunch
+	for _, attempt := range snapshot.Attempts {
+		if attempt.ID == correction.Attempt && attempt.TaskKey == correction.Key && attempt.Current && len(attempt.Launches) == 1 {
+			launch = attempt.Launches[0]
+		}
+	}
+	if correction.Attempt == "" || correction.Cancelled || launch.Number != 1 || launch.Session == "" || launch.EndedAt != nil || launch.Retired {
+		t.Fatalf("the corrective task of %s has no current attempt with a live launch: %+v, launch %+v", key, correction, launch)
+	}
+
+	client := oneIssueSnapshots{nativeRecoverySnapshots{snapshot: &snapshot}}
+	history := &correctionHistory{events: []json.RawMessage{json.RawMessage(fmt.Sprintf(
+		`{"id":%d,"issue_key":%q,"seq":%d,"type":"plan.recorded","actor":{"kind":"session","id":%q},"notify":false,"payload":{"key":%q}}`,
+		snapshot.Revision, key, snapshot.Revision, launch.Session, key))}}
+	w := &workflowRuntime{pool: r.pool, bootStore: openOutboxStore(t, r.pool), records: r.records,
+		engine: r.engine, outbox: r.runner, dispatch: history, dispatchProject: snapshot.Project,
+		log: quietLogger(), now: r.clock.Now, issueReconcileWake: make(chan struct{}, 1)}
+	applied := false
+	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, read dispatch.WorkflowSnapshot) error {
+		if read.Revision != snapshot.Revision || typedPlanSlot(t, read, "x").Attempt != correction.Attempt {
+			return fmt.Errorf("the daemon reconciled a snapshot of %s other than the corrective start", key)
+		}
+		if err := w.applyTaskSnapshot(ctx, read, client, nil); err != nil {
+			return err
+		}
+		applied = true
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := queue.reconcile(r.ctx, intake.IssueHint{Issue: key, Kind: "plan.recorded", Revision: snapshot.Revision}); err != nil {
+		t.Fatalf("reconcile the corrective attempt %s of %s: %v", correction.Attempt, key, err)
+	}
+	if !applied {
+		t.Fatalf("the daemon did not apply the corrective attempt %s of %s", correction.Attempt, key)
+	}
+	r.apply(intake.ControllerTick{})
+	if i := r.issue(key); i.Phase != phase.Verifying {
+		t.Fatalf("the corrective start must come while %s verifies, it is in %s", key, i.Phase)
+	}
+	t.Logf("applied Dispatch revision %d of %s, corrective attempt %s, launch %d", snapshot.Revision, key, correction.Attempt, launch.Number)
+}
+
+// wantProjectPublications repeats checkPublications' comparison for a rig configured with a
+// captured Dispatch project. The shared architectTopic helper pins the rig's default project,
+// so only the expected claim token differs; every other clause is the shared one.
+func (r *goalTimerRig) wantProjectPublications(project, when, key string, want ...time.Time) {
+	r.t.Helper()
+	owner, err := claim.ProjectToken(project)
+	if err != nil {
+		r.t.Fatalf("%s: the project token of %s: %v", when, project, err)
+	}
+	token, err := claim.NewToken(owner, key, claim.RoleArchitect)
+	if err != nil {
+		r.t.Fatalf("%s: the architect claim of %s in project %s: %v", when, key, project, err)
+	}
+	topic := notify.RoleTopicPrefix + string(token)
+	all := r.publisher.publications()
+	got := all[r.seen:]
+	r.seen = len(all)
+	if len(got) != len(want) {
+		r.t.Fatalf("%s: %s got %d goal-check publishes (%+v), want %d at %v", when, key, len(got), got, len(want), want)
+	}
+	for n, sent := range got {
+		if sent.topic != topic || !sent.at.Equal(want[n]) || sent.notice.Role != claim.RoleArchitect ||
+			sent.notice.GoalCheck == nil || sent.notice.GoalCheck.Opening == "" ||
+			!strings.Contains(sent.notice.Reason, "Run the goal check of "+key+" with skill://legion-goal-check: spec dispatch://"+key+"/spec") ||
+			!strings.HasSuffix(sent.notice.Reason, "goal-check document dispatch://"+key+"/artifact/goal-check-md.") {
+			r.t.Fatalf("%s: goal-check publish %d: %+v, want topic %s at %s with %s's opening and links",
+				when, n+1, sent, topic, want[n], key)
+		}
+	}
+}
+
 type goalPlanDispatch struct {
 	dispatch.Client
 	artifact string
@@ -360,48 +895,6 @@ func (d goalPlanDispatch) Approval(_ context.Context, id string) (dispatch.Appro
 	return dispatch.Approval{IssueKey: goalRootA, Slug: "corrective-work", LatestVersion: 8}, nil
 }
 
-func TestTheGoalCheckIntervalIsTheProjectSetting(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, minutes string
-		interval      time.Duration
-		ignore        bool
-	}{
-		{"control: setting ignored", "30", 30 * time.Minute, true},
-		{"30 minutes", "30", 30 * time.Minute, false},
-		{"default 60 minutes", "", time.Hour, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := newGoalTimerRig(t, tc.minutes, false)
-			if tc.ignore {
-				r.configure(time.Hour)
-			}
-			r.seedStarted(goalRootA)
-			if tc.ignore {
-				r.advance(tc.interval)
-				r.drain()
-				if err := r.checkPublications(goalRootA, r.clock.Now()); err == nil {
-					t.Fatal("the cadence check accepted the ignored setting")
-				} else {
-					t.Log(err)
-				}
-				r.advance(tc.interval)
-				r.drain()
-				r.wantPublications("the ignored setting delivers at 60 minutes", goalRootA, r.clock.Now())
-				return
-			}
-			for range 3 {
-				r.advance(tc.interval - time.Microsecond)
-				r.drain()
-				r.wantPublications("before the configured interval elapses", goalRootA)
-				r.advance(time.Microsecond)
-				r.drain()
-				r.wantPublications("at the configured interval", goalRootA, r.clock.Now())
-			}
-		})
-	}
-}
-
 func TestADaemonDownForThreeIntervalsSendsOneGoalCheck(t *testing.T) {
 	t.Parallel()
 	r := newGoalTimerRig(t, "", false)
@@ -410,20 +903,49 @@ func TestADaemonDownForThreeIntervalsSendsOneGoalCheck(t *testing.T) {
 	r.advance(3 * goalHour)
 	bootAt := r.clock.Now()
 	r.configure(0)
+	next := bootAt.Add(goalHour)
+	beforeDue := next.Add(-time.Microsecond)
+	rearming, release := make(chan struct{}), make(chan struct{})
+	r.selectors.beforeGoalTimerArm = func(ctx context.Context, at, now time.Time) {
+		if !at.Equal(next) || !now.Equal(beforeDue) {
+			return
+		}
+		close(rearming)
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}
 	stop := r.runOutbox()
 	r.awaitPublications(1)
-	next := bootAt.Add(goalHour)
-	testwait.Eventually(t, "the restarted documents lane to arm the next goal check", func() bool {
-		return r.timerArmed(next)
+	testwait.Eventually(t, "the catch-up notice row to clear", func() bool {
+		return len(r.rows(goalRootA, record.OutboxKindNotice)) == 0
+	})
+	testwait.Eventually(t, "the restarted documents lane to wait for the next goal check", func() bool {
+		return r.waitingOnDocumentsTimer(goalRootA, next)
 	})
 	if g := r.mustOpen(goalRootA, next); g.Opening != first.Opening {
 		t.Fatalf("restart replaced the opening: %+v", g)
 	}
 	r.wantPublications("restart catches up once", goalRootA, bootAt)
+	sweepAt := bootAt.Add(r.runner.sweepInterval())
+	testwait.Eventually(t, "the restarted outbox to arm its periodic sweep", func() bool {
+		return r.timerArmed(sweepAt)
+	})
 	r.advance(goalHour - time.Microsecond)
+	testwait.Receive(t, "the sweep to read the next goal check before it is due", rearming)
 	r.wantPublications("no intervening catch-up", goalRootA)
 	r.advance(time.Microsecond)
-	r.awaitPublications(2)
+	close(release)
+	shifted := false
+	testwait.Eventually(t, "the second goal check at the promised deadline", func() bool {
+		r.advance(0)
+		shifted = r.timerArmed(next.Add(time.Microsecond))
+		return shifted || len(r.publisher.publications()) >= 2
+	})
+	if shifted {
+		t.Fatal("the sweep moved the goal check past its promised deadline")
+	}
 	stop()
 	r.wantPublications("the next interval after restart", goalRootA, next)
 }
@@ -489,7 +1011,7 @@ func TestASuspensionDropsAGoalCheckRowWhoseLeaseLapsed(t *testing.T) {
 			}
 			r.requireEnded(goalRootA)
 			r.readmit(goalRootA)
-			r.openDesign(goalRootA)
+			r.requireStarted(goalRootA)
 			at := r.clock.Now().Add(goalHour)
 			r.advance(goalHour - time.Microsecond)
 			r.drain()
@@ -516,6 +1038,9 @@ type goalTimerRig struct {
 	projectPause *projectPause
 	seq          int64
 	seen         int
+	// interval is the goal-check cadence the test expects, which a test that sets the project's interval
+	// states itself; the rig's helpers wait in whole intervals of it.
+	interval time.Duration
 }
 
 func newGoalTimerRig(t *testing.T, minutes string, realClock bool) *goalTimerRig {
@@ -542,7 +1067,8 @@ func newGoalTimerRigWith(t *testing.T, extra string, realClock bool) *goalTimerR
 	cfg.Runtime = config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{}}
 	cfg.WorkerWakesPerMinute = 4
 	pool := isolatedOutboxPool(t)
-	r := &goalTimerRig{t: t, ctx: t.Context(), pool: pool, trees: outboxTreeStore(t, pool), records: record.NewStore(), cfg: cfg, seq: 10}
+	r := &goalTimerRig{t: t, ctx: t.Context(), pool: pool, trees: outboxTreeStore(t, pool), records: record.NewStore(), cfg: cfg, seq: 10,
+		interval: goalHour}
 	if realClock {
 		r.clock = supervise.RealClock{}
 	} else {
@@ -554,6 +1080,9 @@ func newGoalTimerRigWith(t *testing.T, extra string, realClock bool) *goalTimerR
 	}
 	r.publisher = &goalTimerPublisher{now: r.clock.Now}
 	r.configure(0)
+	// Admission gives a slot only under Dispatch's committed delivery rank, as in a running daemon. An
+	// order that names no issue ranks every waiting root by its key.
+	r.apply(intake.RankOrder{Project: cfg.Project, Revision: 1, Keys: []string{}})
 	return r
 }
 
@@ -591,13 +1120,33 @@ func (r *goalTimerRig) tx(fn func(context.Context, pgx.Tx) error) {
 	}
 }
 
+// seed records a root that already holds a slot, in the given phase and status.
 func (r *goalTimerRig) seed(key string, at phase.Phase, status string) {
+	r.t.Helper()
+	r.seedRoot(key, at, status, true)
+}
+
+// seedWaiting records a labelled root that waits in todo for its first slot.
+func (r *goalTimerRig) seedWaiting(key string) {
+	r.t.Helper()
+	r.seedRoot(key, phase.Admitted, "todo", false)
+}
+
+// seedAdmitted records a root that waits in todo, then runs an admission pass that starts its work.
+func (r *goalTimerRig) seedAdmitted(key string) {
+	r.t.Helper()
+	r.seedWaiting(key)
+	r.apply(intake.ProjectResumed{})
+	r.requireStarted(key)
+}
+
+func (r *goalTimerRig) seedRoot(key string, at phase.Phase, status string, slotted bool) {
 	r.t.Helper()
 	r.tx(func(ctx context.Context, tx pgx.Tx) error {
 		_, err := seedIssueAt(ctx, tx, r.records, record.Issue{Key: key, Tree: key, Project: r.cfg.Project, Title: key,
 			Repo: liveRepo, GitHubRepo: liveRepo, DefaultBranch: "main", HandedOver: true,
 			Generation: 1, Rank: key, LastDispatchSeq: 1, Status: status, DispatchStatus: status}, at)
-		if err != nil {
+		if err != nil || !slotted {
 			return err
 		}
 		slots, err := r.records.Slots(ctx, tx)
@@ -609,6 +1158,25 @@ func (r *goalTimerRig) seed(key string, at phase.Phase, status string) {
 		}
 		return openTreeTx(ctx, tx, r.cfg.Project, key)
 	})
+}
+
+// requireStarted fails unless admission has started key's work: its status left todo and it holds a slot.
+func (r *goalTimerRig) requireStarted(key string) {
+	r.t.Helper()
+	if i, slotted := r.issue(key), r.slotted(key); i.Status != "in_progress" || !slotted {
+		r.t.Fatalf("admission did not start %s's work: status %q in %s, slot held %t, stopped by %q; want in_progress with a slot",
+			key, i.Status, i.Phase, slotted, i.StoppedBy)
+	}
+}
+
+func (r *goalTimerRig) slotted(key string) bool {
+	r.t.Helper()
+	var slots []record.Slot
+	r.tx(func(ctx context.Context, tx pgx.Tx) (err error) {
+		slots, err = r.records.Slots(ctx, tx)
+		return err
+	})
+	return slices.ContainsFunc(slots, func(s record.Slot) bool { return s.Issue == key })
 }
 
 func (r *goalTimerRig) seedStarted(key string) {
@@ -662,11 +1230,13 @@ func (r *goalTimerRig) apply(fact intake.Fact) {
 
 func specOf(key string) string { return "spec-" + key }
 
+func verificationOf(key string) string { return "verification-" + key }
+
 func (r *goalTimerRig) register(key string) {
 	r.t.Helper()
 	r.apply(intake.GateRegistered{Issue: key, Step: record.DesignStepSpec, ArtifactID: specOf(key), Version: 1, DispatchVersion: 1})
-	if r.designOpened(key) {
-		r.t.Fatalf("the registration of %s's spec opened its design with no approval", key)
+	if r.specOpened(key) {
+		r.t.Fatalf("the registration of %s's spec opened its design gate with no approval", key)
 	}
 }
 
@@ -674,8 +1244,8 @@ func (r *goalTimerRig) approve(key string) {
 	r.t.Helper()
 	r.apply(intake.DispatchArtifact{Key: key, ArtifactID: specOf(key), Kind: intake.DispatchArtifactApproved, Version: 1,
 		Actor: dispatch.Actor{Kind: "user", ID: "operator"}, Mark: record.EventMark{Seq: r.seq + 1, At: r.clock.Now()}})
-	if !r.designOpened(key) {
-		r.t.Fatalf("a person's approval of %s's spec did not open its design", key)
+	if !r.specOpened(key) {
+		r.t.Fatalf("a person's approval of %s's spec did not open its design gate", key)
 	}
 }
 
@@ -685,35 +1255,66 @@ func (r *goalTimerRig) openDesign(key string) {
 	r.approve(key)
 }
 
-func (r *goalTimerRig) designOpened(key string) bool {
+// specOpened reads the approval half of key's goal: its spec step's own design gate opened once, as the
+// engine reads it, whatever other step the tree gates.
+func (r *goalTimerRig) specOpened(key string) bool {
 	r.t.Helper()
 	var opened bool
 	r.tx(func(ctx context.Context, tx pgx.Tx) error {
 		gates, err := r.records.GatesOf(ctx, tx, key)
-		opened = record.TreeGate{Steps: r.cfg.Gates.Steps(), Rows: gates}.EverOpened()
+		spec, registered := gates[record.DesignStepSpec]
+		opened = registered && spec.EverOpened
 		return err
 	})
 	return opened
 }
 
+// registerVerification registers key's Verification document on the criteria step, with no approval.
+func (r *goalTimerRig) registerVerification(key string) {
+	r.t.Helper()
+	r.apply(intake.GateRegistered{Issue: key, Step: record.DesignStepCriteria, ArtifactID: verificationOf(key), Version: 1, DispatchVersion: 1})
+	r.requireVerificationWaits(key)
+}
+
+// requireVerificationWaits fails unless key's Verification document is registered on the criteria step
+// and still waits for its approval, so the tree's design gate has never opened.
+func (r *goalTimerRig) requireVerificationWaits(key string) {
+	r.t.Helper()
+	var gates map[record.DesignStep]record.DesignGate
+	r.tx(func(ctx context.Context, tx pgx.Tx) (err error) {
+		gates, err = r.records.GatesOf(ctx, tx, key)
+		return err
+	})
+	verification, registered := gates[record.DesignStepCriteria]
+	treeOpened := record.TreeGate{Steps: r.cfg.Gates.Steps(), Rows: gates}.EverOpened()
+	if !registered || verification.ArtifactID != verificationOf(key) || verification.ApprovedVersion != nil || verification.EverOpened || treeOpened {
+		r.t.Fatalf("premise: %s's Verification document must be registered and wait for its approval, the tree's design gate never opened; got gates %+v",
+			key, gates)
+	}
+}
+
 func (r *goalTimerRig) move(key, kind, status string) {
 	r.t.Helper()
 	i := r.issue(key)
-	r.apply(intake.DispatchIssue{Key: key, Type: kind, Seq: r.seq + 1, Status: status, StatusChanged: true,
-		Title: i.Title, Rank: i.Rank, ResolvedRepo: liveRepo, HandedOver: true, PersonActor: "operator"})
+	r.apply(asTheIssueWorkerReads(r.t, r.pool, intake.DispatchIssue{Key: key, Type: kind, Seq: r.seq + 1, Status: status,
+		Title: i.Title, Rank: i.Rank, ResolvedRepo: liveRepo, HandedOver: true, PersonActor: "operator"}))
 }
 
 func (r *goalTimerRig) readmit(key string) {
 	r.t.Helper()
 	old := r.issue(key)
+	r.tx(func(ctx context.Context, tx pgx.Tx) error {
+		if todo := r.seq + 1; !old.TodoClearsHold(todo) {
+			return fmt.Errorf("the todo of %s at %d clears no stop: held by %q at %d", key, todo, old.StoppedBy, old.StopSeq)
+		}
+		_, err := r.records.ResumeStopped(ctx, tx, key)
+		return err
+	})
 	r.move(key, "issue.updated", "todo")
 	i := r.issue(key)
-	if i.Phase != phase.Admitted || i.Generation <= old.Generation || r.designOpened(key) {
-		r.t.Fatalf("a todo after backlog left %s in %s at generation %d with its design opened %t; want re-admitted after generation %d, its design to open again",
-			key, i.Phase, i.Generation, r.designOpened(key), old.Generation)
-	}
-	if g := r.goal(key); g != nil {
-		r.t.Fatalf("re-admission before its design opened again opened %+v", g)
+	if i.Phase != phase.Admitted || i.Generation <= old.Generation || r.specOpened(key) {
+		r.t.Fatalf("a todo after backlog left %s in %s at generation %d with its spec's design gate opened %t; want re-admitted after generation %d, its spec's design gate to open again",
+			key, i.Phase, i.Generation, r.specOpened(key), old.Generation)
 	}
 }
 
@@ -738,6 +1339,7 @@ func (r *goalTimerRig) closeVerified(key string) {
 		LastSeq: r.seq, ResolvedRepo: liveRepo, HandedOver: true}
 	r.runner.dispatch = &outboxDispatch{issue: remote}
 	var receipt dispatch.CloseRecord
+	r.runner.closeState = neverAskedToClose
 	r.runner.requestClose = func(_ context.Context, issue string, request dispatch.CloseRequest) (dispatch.CloseRecord, error) {
 		if issue != key || request.RequestID == "" || request.ExpectedRevision != remote.LastSeq {
 			return dispatch.CloseRecord{}, fmt.Errorf("unexpected verified close of %s: %+v", issue, request)
@@ -752,7 +1354,12 @@ func (r *goalTimerRig) closeVerified(key string) {
 		checks := &snapshot.Checks[0]
 		checks.Repository, checks.Head, checks.Checks[0].ID = pull.Repository, pull.Merge, "c-after"
 	})
-	w := workflowRuntime{pool: r.pool, engine: r.engine}
+	// A status write admission queued when it started the work is delivered long before the close in
+	// a running daemon, and CloseDelivered asks no close while one waits; deliver it first.
+	if drained, _ := r.runner.drain(r.ctx, key, []record.OutboxKind{record.OutboxKindDispatchStatus}); !drained {
+		r.t.Fatalf("the status writes of %s before its verified close were not delivered", key)
+	}
+	w := workflowRuntime{pool: r.pool, records: r.records, engine: r.engine}
 	if err := w.closeDelivered(r.ctx, snapshot); err != nil {
 		r.t.Fatalf("request the verified close of %s: %v", key, err)
 	}
@@ -776,7 +1383,7 @@ func (r *goalTimerRig) pauseForTwoIntervals() {
 	if _, err := r.projectPause.service.Pause(r.ctx, pauseOperator, "fixture: provider unavailable"); err != nil {
 		r.t.Fatalf("pause the project: %v", err)
 	}
-	r.advance(2 * goalHour)
+	r.advance(2 * r.interval)
 	r.drain()
 	r.wantPublications("two intervals paused", goalRootA)
 	if got := r.oneRow(goalRootA, record.OutboxKindNotice); got != notice {
@@ -907,6 +1514,13 @@ func (r *goalTimerRig) timerArmed(at time.Time) bool {
 	return slices.ContainsFunc(clock.timers, func(timer *waveTimer) bool { return !timer.done && timer.due.Equal(at) })
 }
 
+func (r *goalTimerRig) waitingOnDocumentsTimer(issue string, at time.Time) bool {
+	r.runner.mu.Lock()
+	defer r.runner.mu.Unlock()
+	return laneWaitingLocked(r.runner, record.LaneKey{Issue: issue, Lane: record.LaneDocuments}) &&
+		r.timerArmed(at)
+}
+
 func (r *goalTimerRig) awaitPublications(n int) {
 	r.t.Helper()
 	testwait.Eventually(r.t, fmt.Sprintf("%d goal checks to reach the architect", n), func() bool {
@@ -965,6 +1579,7 @@ type goalTimerPublisher struct {
 	mu      sync.Mutex
 	waiting bool
 	sent    []goalTimerPublication
+	stalls  []goalTimerPublication
 }
 
 func (p *goalTimerPublisher) Publish(_ context.Context, topic, _ string, payload any, _ string) (notify.Published, error) {
@@ -980,6 +1595,11 @@ func (p *goalTimerPublisher) Publish(_ context.Context, topic, _ string, payload
 		}
 		p.sent = append(p.sent, goalTimerPublication{topic: topic, at: p.now(), notice: notice})
 	}
+	if ok && notice.Kind == record.TreeStalledNotice {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.stalls = append(p.stalls, goalTimerPublication{topic: topic, at: p.now(), notice: notice})
+	}
 	return notify.Published{Holder: "ses-goal-architect"}, nil
 }
 
@@ -989,11 +1609,27 @@ func (p *goalTimerPublisher) publications() []goalTimerPublication {
 	return slices.Clone(p.sent)
 }
 
+// stalled lists the quiet-tree notices published, in order.
+func (p *goalTimerPublisher) stalled() []goalTimerPublication {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.stalls)
+}
+
 type goalTimerSelectors struct {
 	projectRecords
-	assumeOpened   string
-	ignorePending  bool
-	deliverOpening *record.GoalCheck
+	assumeOpened       string
+	ignorePending      bool
+	deliverOpening     *record.GoalCheck
+	beforeGoalTimerArm func(context.Context, time.Time, time.Time)
+}
+
+func (s *goalTimerSelectors) NextDue(ctx context.Context, tx pgx.Tx, issue string, kinds []record.OutboxKind, now time.Time) (time.Time, bool, error) {
+	at, found, err := s.projectRecords.NextDue(ctx, tx, issue, kinds, now)
+	if err == nil && found && s.beforeGoalTimerArm != nil && slices.Contains(kinds, record.OutboxKindGoalCheckDue) {
+		s.beforeGoalTimerArm(ctx, at, now)
+	}
+	return at, found, err
 }
 
 func (s *goalTimerSelectors) withAssumedOpening(key string, gates map[record.DesignStep]record.DesignGate) map[record.DesignStep]record.DesignGate {
@@ -1023,11 +1659,11 @@ func (s *goalTimerSelectors) Gates(ctx context.Context, tx pgx.Tx, keys []string
 	return gates, err
 }
 
-func (s *goalTimerSelectors) GoalCheckNoticePending(ctx context.Context, tx pgx.Tx, key, opening string, except int64) (bool, error) {
+func (s *goalTimerSelectors) GoalCheckNoticePending(ctx context.Context, tx pgx.Tx, key, opening string) (bool, error) {
 	if s.ignorePending {
 		return false, nil
 	}
-	return s.projectRecords.GoalCheckNoticePending(ctx, tx, key, opening, except)
+	return s.projectRecords.GoalCheckNoticePending(ctx, tx, key, opening)
 }
 
 func (s *goalTimerSelectors) GoalCheckOf(ctx context.Context, tx pgx.Tx, key string) (*record.GoalCheck, error) {

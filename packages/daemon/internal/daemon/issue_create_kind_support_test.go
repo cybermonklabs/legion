@@ -133,11 +133,13 @@ func runIssueCreate(t *testing.T, in issueCreateInputs, arm issueCreateArm, use 
 		t.Fatalf("the daemon names project %s's controller pod %s, and the broker grants issue-create to %s", r.cfg.Project, pod, in.controllerPod)
 	}
 
-	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": burstableLiveRepository.String()}, nil)
+	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]any{"default_repository": burstableLiveRepository.String()}, nil)
 	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/gated-steps", map[string]any{"steps": []string{"spec"}}, nil)
-	var projects json.RawMessage
-	dispatchCall(t, r.scratch.base, http.MethodGet, "/api/v1/projects", nil, &projects)
-	row := issueCreateProject(t, projects, r.cfg.Project)
+	var projects struct {
+		Items []json.RawMessage `json:"items"`
+	}
+	dispatchCall(t, r.scratch.base, http.MethodGet, "/api/v2/projects?limit=200", nil, &projects)
+	row := issueCreateProject(t, projects.Items, r.cfg.Project)
 	var settings struct {
 		GatedSteps     []string `json:"gated_steps"`
 		ProvenSessions *bool    `json:"proven_sessions"`
@@ -314,18 +316,8 @@ func issueCreateDaemonIdentity(environ []string, broker, tokenFile string) []str
 	return append(kept, "AGENT_SECRETS_URL="+broker, "AGENT_SECRETS_MACHINE_IDENTITY=kubernetes", "AGENT_SECRETS_MACHINE_TOKEN_FILE="+tokenFile)
 }
 
-func issueCreateProject(t *testing.T, answer json.RawMessage, key string) string {
+func issueCreateProject(t *testing.T, rows []json.RawMessage, key string) string {
 	t.Helper()
-	var rows []json.RawMessage
-	if json.Unmarshal(answer, &rows) != nil {
-		var wrapped struct {
-			Projects []json.RawMessage `json:"projects"`
-		}
-		if err := json.Unmarshal(answer, &wrapped); err != nil {
-			t.Fatalf("read GET /api/v1/projects: %v", err)
-		}
-		rows = wrapped.Projects
-	}
 	for _, row := range rows {
 		var project struct {
 			Key string `json:"key"`
@@ -334,7 +326,7 @@ func issueCreateProject(t *testing.T, answer json.RawMessage, key string) string
 			return string(row)
 		}
 	}
-	t.Fatalf("GET /api/v1/projects holds no project %s", key)
+	t.Fatalf("GET /api/v2/projects holds no project %s", key)
 	return ""
 }
 
@@ -434,7 +426,10 @@ func serveIssueCreateDispatchFront(t *testing.T, host, target, file string) *iss
 	}
 	t.Cleanup(func() { _ = f.file.Close() })
 	proxy := &httputil.ReverseProxy{
-		Rewrite:       func(request *httputil.ProxyRequest) { request.SetURL(upstream) },
+		Rewrite: func(request *httputil.ProxyRequest) {
+			request.SetURL(upstream)
+			request.Out.Header.Del("Accept-Encoding")
+		},
 		FlushInterval: -1,
 		ModifyResponse: func(response *http.Response) error {
 			if !strings.HasPrefix(response.Request.URL.Path, "/api/") {

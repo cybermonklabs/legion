@@ -7,6 +7,21 @@ Every open pull request then crosses the move with one local command, `legion-ca
 
 The worker image holds `legion-carry` at `/opt/legion/bin/legion-carry`, with buildozer and buildifier beside it, all on `PATH` and built from the `tools/` module at the commit of its build.
 It also installs the Bazelisk launcher selected by the `bazelisk` row of `.github/ci-tools.yaml` as `bazel` on `PATH`; it follows the carried checkout's `.bazelversion`.
+
+Before you apply or carry a map that uses `module_merge`, `patches` or `bazel_format`, check that the image holds all three operations, with the private Bazel output directory that `bazel_format` needs.
+The presence of `legion-carry` alone does not prove that; any other map needs no check.
+`legion version` prints `legion (devel) commit <sha>`, where `<sha>` is the image's source commit.
+In a checkout of cybermonklabs/legion that is not shallow, run `git merge-base --is-ancestor d7cdc414e2d97284c06ee2546de4237e67c570fc <sha>`, which asks whether the image includes the commit of `main` that completed the three.
+Exit 0 means that it does: use the image's tools.
+Exit 1 means that it does not: build the tools yourself from `main`, as below.
+Any other status means the check failed and says nothing about the image.
+Exit 128 with `Not a valid commit name` means the checkout lacks one of the two commits: run `git fetch origin main <sha>` and check again.
+
+The image's `~/.bazeliskrc` sets `BAZELISK_HOME=/opt/bazelisk`, a root-owned directory that holds only the image's pinned Bazel and is not writable by workers.
+Another Bazel version cannot be downloaded there.
+If the checkout's `.bazelversion` names another version, select a private writable cache with `export BAZELISK_HOME="$(mktemp -d "$TMPDIR/bazelisk.XXXXXXXX")"` before running the carry.
+An environment setting of `BAZELISK_HOME` overrides the file; if the pod already sets a writable cache, keep it.
+
 Build the tools yourself when the pod has no `legion-carry`, when that binary refuses a map as `unsupported-kind`, or when it refuses a map that `main` holds as `bad-move-map`, with a reason that says the map's kind is none of the kinds it knows, or that the map is not the manifest schema because of an unknown field.
 
 For a developer checkout or an older image, build from cybermonklabs/legion's fetched `main`, not from the branch being carried, which may predate the tool or the required transform.
@@ -32,9 +47,10 @@ Call the built binary by its path, `"$bin"`.
 Remove the temporary directory when the merge attempt finishes or you stop.
 
 It needs git 2.43 or later, and jj on `PATH` for a jj workspace.
-A `go_decl_extract` carry also needs `go` on `PATH`: it reads the installed standard-library export data to resolve a possible `unresolved-member` refusal.
+A `go_decl_extract` carry also needs `go` on `PATH`: it reads the installed standard-library export data where it cannot tell which declaration a member or the key of a composite literal names.
 A `module_merge` also needs `go` on `PATH`, with support for the folded modules' Go versions and the `go mod edit -tool` and `-ignore` flags.
 A map with `bazel_format: true` also needs `bazel`, buildozer and buildifier on `PATH` ("Bazel files after a move", below).
+A map with `biome_format: true` also needs `biome` on `PATH` ("TypeScript and JSON files after a move", below).
 A carry or a move that reads TypeScript or JavaScript files needs Bun on `PATH`.
 
 ## The map
@@ -59,6 +75,11 @@ A carry or a move that reads TypeScript or JavaScript files needs Bun on `PATH`.
 
 - `kind` is `file_rename`, `file_split`, `go_decl_extract` or `module_merge`; anything else is refused.
 
+- `moves` is accepted by `module_merge` alone.
+  It names folders that move with the merge, each old path with its new one: `{"packages/envoy/internal/testwait": "internal/testwait"}`.
+  After the merge the carry moves them as a `file_rename` moves its sources, so each import and each path in `non_go_targets` follows, on `main` and on each branch that it carries.
+  `writes` names both paths of each folder.
+
 ### Patches after a kind transform
 
 To recover, resolve any other conflicted paths, and reconcile the choices and the clean hunks of the companion's conflict (and the real path's conflict, if it was not settled) into the real file.
@@ -77,20 +98,24 @@ Use the Bazelisk launcher that the `bazelisk` row of `.github/ci-tools.yaml` pin
 Buildozer and buildifier must also be on `PATH`, built by the build step above at the buildtools version that the carry source's `tools/go.mod` selects, or its root `go.mod` once a `module_merge` has folded `tools` into the root module.
 A missing program is a `no-bazel-tool` refusal that names it.
 
-2. Buildozer sets the names in `bazel_renames`.
-   That field maps an absolute label at a moved destination package to its new target name.
-   It requires `bazel_format: true` and is not accepted on a declaration extraction.
-   The carry's existing non-Go text rewrite follows each old label throughout `BUILD.bazel` and `.bzl` files, and each old name inside its package, including a kept `of = "old_test"` reference.
-   List every library, binary and test whose name follows a changed last path element.
+Buildozer sets the names in `bazel_renames`.
+That field maps an absolute label at a moved destination package to its new target name.
+It requires `bazel_format: true` and is not accepted on a declaration extraction.
+The carry's existing non-Go text rewrite follows each old label throughout `BUILD.bazel` and `.bzl` files, and each old name inside its package, including a kept `of = "old_test"` reference.
+List every library, binary and test whose name follows a changed last path element.
+
+For each moved package whose last path element changed, the carry then compares the kinds and names of its Go rules with those that Gazelle writes in a fresh file.
+It refuses the map as `bad-move-map` where they differ, for example because a `bazel_renames` entry is missing or wrong, or because the package carries a Go rule that a fresh Gazelle run does not write; the two lists alone do not show which cause applies.
 
 ### Formatting left pending by a patch conflict
 
-The clean base and each clean patched head receive `bazel_format`.
-If a patch conflicts on the carried head, the carry keeps the conflict stages and clean hunks, skips native formatting on that head and reports `FORMATTING PENDING`, with the map ID.
+The clean base and each clean patched head receive `bazel_format` and `biome_format`.
+If a patch conflicts on the carried head, the carry keeps the conflict stages and clean hunks, skips formatting on that head and reports `FORMATTING PENDING`, with the map ID.
 
 Before committing that conflict recovery:
 
 1. Resolve and stage the patch conflicts (`git add <paths>`; in jj, resolve them in `@`).
+   Reconcile each companion into its real path and remove it, as "Patches after a kind transform", above, says.
    Keep the module/configuration inputs consistent with the transformed tree.
    Do not reapply the kind transform to this already-transformed tree.
 
@@ -105,6 +130,8 @@ Before committing that conflict recovery:
 3. Require a clean whole-tree `bazel run //:gazelle -- -mode=diff`, then run the full native dependency, build and vet checks the move requires.
    Resolve any remaining reference to a name in `bazel_renames` before those checks.
    Stage the results and finish the git merge commit, or describe the resolved jj merge and run `jj new`.
+
+4. If the map sets `biome_format`, run `biome format --write` on the TypeScript, JavaScript, JSON, JSONC and CSS files the map changed, then stage the results.
 
 ### Test bazel_format
 
@@ -125,6 +152,41 @@ Run this on the permitted native build route, never in an issue pod.
 Without `bazel`, buildozer, buildifier or the fixture source, the native tests skip with the missing prerequisite and this setup path.
 A verification run must supply all of them and have no FAIL or SKIP.
 
+### TypeScript and JSON files after a move
+
+`biome_format: true` runs `biome format --write` on every changed TypeScript, JavaScript, JSON, JSONC and CSS file of the transformed tree.
+The checkout must include a `biome.json` configuration at its root.
+Biome must be on `PATH`.
+The worker image installs the pinned `@biomejs/biome` from the root `package.json` as `biome` on `PATH`.
+A missing `biome` is a `no-biome-tool` refusal that names it.
+
+The formatter checks out the transformed tree in a scratch directory and runs Biome on the changed files.
+Only files whose extension Biome handles (`.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.json`, `.jsonc`, `.css`) are passed.
+Symlinks are skipped.
+The formatted output is read back into the git tree.
+
+The order is always the kind transform, then each patch, then `bazel_format` when the map sets it, then `biome_format` when the map sets it.
+A map may set both `bazel_format` and `biome_format`.
+
+For a `file_rename` that moves TypeScript or JSON files onto a different Biome scope (a directory whose `biome.json` overrides differ), include the Biome-formatted files in `writes`:
+
+```json
+{
+  "id": "20261228120000-envoy-biome",
+  "kind": "file_rename",
+  "sources": ["packages/claude-envoy"],
+  "destinations": ["plugins/claude-code-envoy"],
+  "biome_format": true,
+  "reads": ["packages/claude-envoy/**"],
+  "writes": ["packages/claude-envoy/**", "plugins/claude-code-envoy/**", "biome.json"]
+}
+```
+
+If a patch conflicts on the carried head, the carry skips formatting on that head and reports `FORMATTING PENDING`, the same as for `bazel_format`.
+Once the conflict is resolved, run `biome format --write` on the files the map changed, then commit.
+
+The Bazel target supplies `biome` from the pinned `@biomejs/biome` binary through `//bazel/bun:biome`, so a map that sets `biome_format` runs in both Bazel and native Go.
+
 ### Native clock proof
 
 The native clock proof carries a whole tree of this repository with `bazel_format` and compiles the result in main's graph.
@@ -141,6 +203,8 @@ The native clock proof carries a whole tree of this repository with `bazel_forma
    regenerating it by hand fails the map test when its output differs.
 
 The move's own map test is `TestRegistryMoves` (`tools/moves/registry/registry_test.go`).
+CI runs it as `//tools/moves/registry:registry_format_test` for every map that sets `bazel_format`, `//tools/moves/registry:registry_fold_test` for every other `module_merge` map, and `//tools/moves/registry:registry_test_shard_1` for all remaining maps and to check that no map `main` has merged was edited.
+
 Run it yourself with `go -C tools test ./moves/registry -run TestRegistryMoves -count=1 -v` after `git fetch origin main`.
 In jj, resolve any conflicts and run `jj new` before the test, so the move commit is the working copy's single parent.
 
@@ -163,6 +227,7 @@ bin=$(command -v legion-carry) || bin=
 ```
 
 If `bin` is empty, [build it from cybermonklabs/legion's `main`](#build-legion-carry) before you run the command.
+In a worker pod, build it too when a map to apply or carry uses `module_merge`, `patches` or `bazel_format` and the image check in that section exits 1.
 If the selected binary refuses a map as `unsupported-kind`, refuses a map that `main` holds as `bad-move-map` with a reason that says the map's kind is none of the kinds it knows or that the map is not the manifest schema because of an unknown field, or refuses a map that `main` holds as `malformed-split` with a reason that says the starts name the entries in a list that holds one path twice in a row, build it the same way and run the same command again with the new `"$bin"`.
 Build at most once for one carry.
 For any other refusal, failure or conflict, follow the handling below, and do not build.
@@ -195,8 +260,12 @@ Use `--no-commit` to leave a clean merge for you to commit: staged under git, or
 | 2 | Conflicts left for you: exactly the paths git's merge leaves conflicted, and a companion beside each unresolved patch conflict | Resolve them: under git each path is staged with stage 2 your branch (moves applied) and stage 3 the target, and the markers show the target's side first; under jj `@` is the merge and holds a jj conflict at each path, which `jj git push` refuses, whose target side is labelled `legion-carry: the target, <target>` and whose branch side is labelled `legion-carry: your branch with the moves applied` or with the merge's own description (jj picks per conflict which one it shows as the snapshot), and `jj resolve --tool :ours <path>` takes your branch's version and `--tool :theirs` the target's; at a repaired patch path, stage 3 and the target side hold the target with the patch's change, and at a companion they hold the patch postimage, so reconcile a companion into its real path and remove it ("Patches after a kind transform", above). |
 | 3 | Failed after writing began | Run the commands the `Next:` line names to undo what was written. |
 
+`legion-carry: left out, since your branch changed no file that they write ...: <ids>` names file splits that the carry did not apply: the merge takes the target's files there.
+A split that shares a path with a map the carry applies is applied too.
+
 A file split merged whole that conflicts (`legion-carry: MERGED WHOLE [conflict]: map <id>: <shared path>: ...`) leaves one conflicted file at the shared file's path, as the merge before the move does, and none of the map's entry files.
 Resolve that file whole, and under git `git add` it.
+Where both sides added a declaration that the map's table names, put the declarations in the order of the table: the split can refuse another order.
 The last `Next:` line then gives one command that finishes the merge and, for each map merged whole, runs `legion-carry apply <id>` and commits what it writes, so the resolved file is split into the move's layout: `git -C <root> commit --no-edit && legion-carry -C <root> apply <id> && git -C <root> commit --allow-empty -m 'legion-carry apply <id>'`, or in jj `jj -R <root> new && legion-carry -C <root> apply <id> && jj -R <root> describe -m 'legion-carry apply <id>' && jj -R <root> new`.
 Under git that commit may be empty: a resolution that keeps no entry leaves `apply` nothing to write.
 In a Legion merge-forward, run it with `"$bin"` in place of `legion-carry`.
@@ -209,6 +278,11 @@ The resolved whole file already holds the patch choices you kept, and applying t
 If that map also sets `bazel_format`, the `Next:` line finishes the merge but leaves its split and commit as separate commands.
 Run the split command, finish the standard buildozer, native Gazelle and buildifier steps and native dependency/build checks in "Formatting left pending by a patch conflict", then run the commit command.
 Repeat the printed steps in map order, and push nothing until every map is in its moved layout and those checks pass.
+
+`legion-carry: NOT MERGED WHOLE: map <id>: <reason>` names why the carry kept the merge part by part.
+Where the target's own parts join and the merged parts do not, the carry refuses (`parts-apart`) and writes nothing.
+For any other reason the carry may not have checked the merged parts: compare the `//go:build` line of each part with the one of the shared file before you push.
+`legion-carry: PARTS APART: map <id>: <reason>` says why the merged parts did not join where the carry then merged the file whole, and asks nothing of you.
 
 For a Legion merge-forward, treat exit `2` as a conflict only if a line of output starts with `legion-carry: CONFLICT:`.
 Otherwise, handle it as a failure and read the last `Next:` line.

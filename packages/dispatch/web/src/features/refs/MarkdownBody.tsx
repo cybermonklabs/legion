@@ -1,30 +1,39 @@
-import type { DispatchReadingSurface } from "@legion/contracts";
+import type { DispatchReadingSurface, DisplayTree } from "@legion/contracts";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
-import { type ReactNode, useCallback, useContext, useRef, useState } from "react";
+import {
+  type ComponentType,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 
-import type { DisplayTree } from "../../api/types";
 import { useNamedScrollers } from "../../components/scroll-box-names";
 import { ItemChip } from "./ItemChip";
+import type { TransformReferenceAnchors } from "./markdown-anchors";
 import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
-import { paintInlineMarkdown } from "./paint-inline-markdown";
+import { ATTACH_BATCH } from "./markdown-paint";
+import { nodeCount } from "./node-count";
+import { paintAgentInlineMarkdown, paintInlineMarkdown } from "./paint-inline-markdown";
 import type { ReferenceAnchor } from "./RefLink";
-import { nodeCount, type SliceYield } from "./reconcile-markdown";
+import type { SliceYield } from "./reconcile-markdown";
 import { hostDrawsMarkup, hostLinksReferences, useReferenceHost } from "./reference-host";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import { useHoldReadsTogether, useReadsTogether } from "./reference-reads-together";
 import { RecordIssue } from "./role-holders";
 import { buildDispatchReference, buildReferencePath } from "./routes";
+import { StandaloneParagraphClassifier } from "./standalone-paragraphs";
 import { drawTaskCheckboxes } from "./task-checkboxes";
 import { drawnTree, type TaskCommentScope } from "./task-comments";
-import type { TextSource } from "./text-references";
+import { isSessionMessage, type TextSource } from "./text-references";
 import { TIME_LINK_ATTRIBUTE, timeLinkIssue } from "./time-link";
 import { UnfurlRead } from "./Unfurl";
 import {
-  ATTACH_BATCH,
   type BeforeMarkdownAttach,
+  MarkdownPortals,
   type PaintMarkdown,
-  type TransformReferenceAnchors,
   useRenderedMarkdown,
 } from "./useRenderedMarkdown";
 import { useTextReferences } from "./useTextReferences";
@@ -55,6 +64,9 @@ export function markFirstTextBlock(root: HTMLElement, marker: string | null): vo
 }
 
 const paintBlock: PaintMarkdown = (element, parsed, { serializer }, taskComments, beforeAttach) => {
+  if (typeof __DISPATCH_TEST_HOOKS__ !== "undefined" && __DISPATCH_TEST_HOOKS__) {
+    window.__taskDrawingProbe?.("paintBlock", parsed, taskComments);
+  }
   const fragment = serializer.serializeFragment(drawnTree(parsed, taskComments).content);
   beforeAttach?.(fragment);
   element.replaceChildren(fragment);
@@ -101,6 +113,9 @@ function* buildBlockInSlices(
   engine: MarkdownEngine,
   taskComments: TaskCommentScope
 ): Generator<undefined, HTMLElement> {
+  if (typeof __DISPATCH_TEST_HOOKS__ !== "undefined" && __DISPATCH_TEST_HOOKS__) {
+    window.__taskDrawingProbe?.("buildBlockInSlices", parsed, taskComments);
+  }
   const element = document.createElement("div");
   const drawn = drawnTree(parsed, taskComments);
   for (let block = 0; block < drawn.childCount; block += 1) {
@@ -143,6 +158,9 @@ function* replaceBlockInSlices(
   taskComments: TaskCommentScope,
   beforeAttach?: BeforeMarkdownAttach
 ): Generator<SliceYield> {
+  if (typeof __DISPATCH_TEST_HOOKS__ !== "undefined" && __DISPATCH_TEST_HOOKS__) {
+    window.__taskDrawingProbe?.("replaceBlockInSlices", parsed, taskComments);
+  }
   const built = yield* buildBlockInSlices(parsed, engine, taskComments);
   beforeAttach?.(built);
   markFirstTextBlock(built, element.getAttribute("elementtiming"));
@@ -224,6 +242,7 @@ function timeLinkAnchors(element: HTMLElement): ReferenceAnchor[] {
       address: false,
       anchor,
       host: anchor,
+      holdsPicture: false,
       key: `${reference}:time:${anchors.length}`,
       marked: [],
       reads: "name",
@@ -245,9 +264,13 @@ type MarkdownBodyProps = {
   chips?: boolean;
   knownIssueKeys?: readonly string[];
   elementTiming?: string | undefined;
+  inheritBlockProse?: boolean;
   keepsPlace?: boolean;
+  localizeAgentTimestamps?: boolean;
   markdown: string;
   namesScrollers?: boolean;
+  onCurrentRendered?: () => void;
+  pictures?: "framed";
   onRendered?: () => void;
   onPaintFailed?: () => void;
   preservePaintedNodes?: boolean;
@@ -255,6 +278,7 @@ type MarkdownBodyProps = {
   resolveReferences?: boolean;
   softBreaks?: SoftBreaks;
   source?: TextSource;
+  standaloneParagraphs?: boolean;
   surface?: DispatchReadingSurface;
   taskComments: TaskCommentScope;
   tree?: DisplayTree;
@@ -263,9 +287,9 @@ type MarkdownBodyProps = {
   | {
       variant: "editor";
       editor: {
+        Boxes: ComponentType<{ children: ReactNode }>;
         className: string;
         paint: PaintMarkdown;
-        wrap: (body: ReactNode) => ReactNode;
       };
     }
   | { variant?: "block" | "inline"; editor?: never }
@@ -281,9 +305,13 @@ function PaintedBody({
   editor,
   knownIssueKeys,
   elementTiming,
+  inheritBlockProse = false,
   keepsPlace,
+  localizeAgentTimestamps = false,
   markdown,
   namesScrollers = true,
+  onCurrentRendered,
+  pictures,
   onRendered,
   onPaintFailed,
   preservePaintedNodes = false,
@@ -291,6 +319,7 @@ function PaintedBody({
   resolveReferences = true,
   softBreaks = "space",
   source,
+  standaloneParagraphs = false,
   taskComments,
   tree,
   variant = "block",
@@ -301,6 +330,11 @@ function PaintedBody({
   const inlineRoot = useRef<HTMLSpanElement>(null);
   const inline = variant === "inline";
   const asEditor = variant === "editor";
+  const classifier = useContext(StandaloneParagraphClassifier);
+  const classifyParagraph =
+    standaloneParagraphs && !inline && !asEditor && hostLinksReferences(host)
+      ? classifier
+      : undefined;
   const reading = useTextReferences(
     resolveReferences ? referenceText : "",
     resolveReferences ? source : undefined,
@@ -311,7 +345,9 @@ function PaintedBody({
   const startedHeld = useRef(held).current;
   const { keys, prefixes, questions } = reading.written.needs;
   const retainBlocks =
-    preservePaintedNodes || (startedHeld && (keys.length > 0 || prefixes.length > 0 || questions));
+    preservePaintedNodes ||
+    classifyParagraph !== undefined ||
+    (startedHeld && (keys.length > 0 || prefixes.length > 0 || questions));
   const markPreservedBlock = useCallback(
     (element: HTMLElement) => markFirstTextBlock(element, elementTiming ?? null),
     [elementTiming]
@@ -333,7 +369,7 @@ function PaintedBody({
     const chips: IssueChip[] = [];
     const others: ReferenceAnchor[] = [];
     for (const reference of links) {
-      if (reference.route.kind !== "issue") {
+      if (reference.holdsPicture || reference.route.kind !== "issue") {
         others.push(reference);
       } else if (chipped.has(reference.route.key)) {
         if (reference.wordsKept) {
@@ -343,6 +379,7 @@ function PaintedBody({
         }
       } else {
         chipped.add(reference.route.key);
+        reference.anchor.removeAttribute("data-dispatch-authored-link");
         reference.anchor.replaceChildren();
         const time = reference.anchor.closest<HTMLElement>(`[${TIME_LINK_ATTRIBUTE}]`);
         chips.push({
@@ -357,16 +394,26 @@ function PaintedBody({
     setChipAnchors(chips.length === 0 ? NO_CHIPS : chips);
     return chips.length === 0 ? anchors : others;
   }, []);
+  const localizeTimestamps = !asEditor && (localizeAgentTimestamps || isSessionMessage(source));
+  const inlinePaint = localizeTimestamps ? paintAgentInlineMarkdown : paintInlineMarkdown;
   const { drawnReferences, isFallback, isPending, isSource, portals } = useRenderedMarkdown(
     inline ? inlineRoot : blockRoot,
     markdown,
     tree,
-    inline ? paintInlineMarkdown : (editor?.paint ?? paintBlock),
+    inline ? inlinePaint : (editor?.paint ?? paintBlock),
     {
+      classifyParagraph,
       decorate: !inline && retainBlocks ? markPreservedBlock : undefined,
       keepsPlace,
-      pictures: inline ? "inline" : "block",
-      onRendered: onRendered === undefined ? undefined : () => onRendered(),
+      localizeAgentTimestamps: !inline && localizeTimestamps,
+      pictures: inline ? "inline" : (pictures ?? "block"),
+      onRendered:
+        onRendered === undefined && onCurrentRendered === undefined
+          ? undefined
+          : (current) => {
+              onRendered?.();
+              if (current) onCurrentRendered?.();
+            },
       onPaintFailed,
       ...sliceOptions,
       rawHtml: "text",
@@ -385,7 +432,11 @@ function PaintedBody({
       )
     : null;
   useNamedScrollers(blockRoot, { enabled: namesScrollers && !inline });
-  const links = <RecordIssue.Provider value={source?.issue}>{portals}</RecordIssue.Provider>;
+  const links = (
+    <RecordIssue.Provider value={source?.issue}>
+      <MarkdownPortals {...portals} />
+    </RecordIssue.Provider>
+  );
 
   if (inline) {
     return (
@@ -404,7 +455,10 @@ function PaintedBody({
   }
   const block = (
     <div
-      className={editor?.className ?? `${markdownClassName} max-w-none`}
+      className={
+        editor?.className ?? (inheritBlockProse ? undefined : `${markdownClassName} max-w-none`)
+      }
+      data-ask-saved-body={inheritBlockProse ? "" : undefined}
       data-markdown-fallback={isFallback || undefined}
       data-markdown-pending={isPending || undefined}
       data-markdown-source={isSource || undefined}
@@ -417,7 +471,7 @@ function PaintedBody({
     </div>
   );
   if (editor !== undefined) {
-    return editor.wrap(block);
+    return <editor.Boxes>{block}</editor.Boxes>;
   }
   return (
     <>

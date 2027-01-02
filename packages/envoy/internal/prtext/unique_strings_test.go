@@ -9,6 +9,26 @@ import (
 	"testing"
 )
 
+type wholeBodyCitation struct {
+	at  int
+	url string
+}
+
+func creditedOverTheWholeBody(body string, match []int) (wholeBodyCitation, bool) {
+	if !citesGitHubIssue(body[:match[1]], match[0]) {
+		return wholeBodyCitation{}, false
+	}
+	return wholeBodyCitation{match[0], "https://github.com/" + body[match[2]:match[3]] + "/" + body[match[4]:match[5]] + "/issues/" + body[match[6]:match[7]]}, true
+}
+
+func bareOverTheWholeBody(repo, body string) []wholeBodyCitation {
+	var citations []wholeBodyCitation
+	for _, match := range githubBareReference.FindAllStringSubmatchIndex(body, -1) {
+		citations = append(citations, wholeBodyCitation{match[2], "https://github.com/" + repo + "/issues/" + body[match[2]:match[3]]})
+	}
+	return citations
+}
+
 func appendUniqueByScan(list []string, values ...string) []string {
 	for _, value := range values {
 		if !slices.Contains(list, value) {
@@ -55,7 +75,7 @@ func TestUniqueStringsAnswersAsTheScanDid(t *testing.T) {
 			t.Fatalf("TrailerKeys keeps %v, want the scan's %v", got, want)
 		}
 		text := body.String()
-		citations, _ := bareOverTheWholeBody("acme/old", text)
+		citations := bareOverTheWholeBody("acme/old", text)
 		for _, match := range githubIssuePath.FindAllStringSubmatchIndex(text, -1) {
 			if citation, credited := creditedOverTheWholeBody(text, match); credited {
 				citations = append(citations, citation)
@@ -66,11 +86,11 @@ func TestUniqueStringsAnswersAsTheScanDid(t *testing.T) {
 		for _, citation := range citations {
 			wantURLs = appendUniqueByScan(wantURLs, citation.url)
 		}
-		if got := CitedIssues("acme/old", NewBody(text, nil)); !slices.Equal(got, wantURLs) {
+		if got := CitedIssues("acme/old", NewBody(text)); !slices.Equal(got, wantURLs) {
 			t.Fatalf("CitedIssues keeps %v, want the scan's %v", got, wantURLs)
 		}
 	}
-	if Keys("") == nil || Keys() == nil || TrailerKeys("") == nil || CitedIssues("acme/widgets", NewBody("", nil)) == nil {
+	if Keys("") == nil || Keys() == nil || TrailerKeys("") == nil || CitedIssues("acme/widgets", NewBody("")) == nil {
 		t.Errorf("a reading that finds nothing answers nil, want an empty list: a nil stored input means it was never read")
 	}
 	t.Logf("%d key texts, 500 Dispatch trailer bodies, 500 citation bodies checked", keyTexts)

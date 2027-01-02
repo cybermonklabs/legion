@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+    Boot recovery retries an unfinished launch if the daemon stopped after saving the claim as queued.
+time: 2026-12-30T01:55:46Z
+custom:
+    Issue: INFRA-10393

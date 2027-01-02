@@ -3,4 +3,8 @@
 // room, PrivateProjects writes the list of private projects, and RoleService asks Envoy's role
 // service under a reply prefix of Dispatch's own. The ids of a send to a role are here too, since
 // Envoy reads them back.
+//
+// DispatchSessions asks the listeners' endpoints about sessions, under a reply prefix of Dispatch's
+// own too, and reads who is present. Publisher stores a message under the id that its caller gives,
+// and writes the origin record of a person's direct Send, which a listener reads back.
 package envoybus

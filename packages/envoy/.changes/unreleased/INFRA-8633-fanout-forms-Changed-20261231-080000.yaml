@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  Change fan-out's stored forms in `listenerwire/native` before the first program writes them.
+  A gap entry can have the reason `copy_missing`; it then names its one message by `log_seq` and
+  `log_time`, and never beside `last_lost_log_seq`. A row whose `log_seq` came from a gap holds
+  `gap_at`, when the mailbox stored that gap, in place of `log_time`: a row with a `log_seq` holds
+  exactly one of the two, and either can stand beside `gap`. `from_change` stands only with
+  `from_list_log_seq`, the log number of the list whose start was taken. A behind mark can hold
+  `log_at`, when the log stored the message that it names. A copy's `publisher` can also be
+  `program`, `slack`, `whatsapp` or `ghostwispr`.
+  No stored value needs a change: no release has written a row, a mark or a gap entry.
+time: 2026-12-31T08:00:00Z
+custom:
+  Issue: INFRA-8633

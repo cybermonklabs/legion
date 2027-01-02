@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -39,6 +40,8 @@ func TestNativeReconcileStartsUnrelatedWorkWhileProductionIsPending(t *testing.T
 	team := productionTake.TeamRun
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch req.Method + " " + req.URL.Path {
+		case "GET /api/v2/openapi":
+			writeOutsideTaskTestJSON(t, w, json.RawMessage(`{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`))
 		case "POST " + path + "/tasks/" + unrelated + "/take":
 			var take dispatch.TaskTake
 			if err := json.NewDecoder(req.Body).Decode(&take); err != nil || take.TeamRun != team ||
@@ -56,7 +59,7 @@ func TestNativeReconcileStartsUnrelatedWorkWhileProductionIsPending(t *testing.T
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			writeOutsideTaskTestJSON(t, w, report.Confirmation{Placement: &report.Placement{
+			writeOutsideTaskTestJSON(t, w, report.Confirmation{ReportWriteRoute: report.DurableWriteRoute, Placement: &report.Placement{
 				Workspace: "issue", PlaceKey: custodyTestIssue,
 			}})
 		default:
@@ -66,12 +69,12 @@ func TestNativeReconcileStartsUnrelatedWorkWhileProductionIsPending(t *testing.T
 	}))
 	t.Cleanup(server.Close)
 	client := dispatch.New(server.URL, 1, server.Client().Transport)
-	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project,
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client, dispatchProject: "LEGION", projectID: r.project,
 		outbox: &outbox{supervisor: r.sup}, log: quietLogger()}
 	work := dispatch.WorkflowTask{ID: unrelated, Role: "reviewer", Agent: agent, Needs: []string{"input"}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Labeled: true, Status: "in_progress", Revision: 6,
 		Admission: dispatch.WorkflowAdmission{Eligible: true},
-		Plan: &dispatch.WorkflowPlan{ID: "selected-plan", ProductionCheckRole: "tester", Tasks: []dispatch.WorkflowTask{
+		Plan: &dispatch.WorkflowPlan{ID: "selected-plan", Tasks: []dispatch.WorkflowTask{
 			{ID: "source", Role: "implementer", Merges: new(true)}, {ID: "input", Role: "reviewer"}, work,
 		}},
 		Tasks: []dispatch.WorkflowTaskSlot{

@@ -3,28 +3,40 @@ package oauth_test
 import (
 	"context"
 	"crypto/ecdsa"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var (
@@ -65,6 +77,13 @@ func (q *pathQuestion) wasAsked(t *testing.T, want ...sessionpath.TokenRequest) 
 	if got := q.requests(); len(got) != len(want) || len(want) > 0 && !reflect.DeepEqual(got, want) {
 		t.Errorf("the path was asked for with %+v, want %+v", got, want)
 	}
+}
+
+func placeSaid(place *int64) any {
+	if place == nil {
+		return "none"
+	}
+	return *place
 }
 
 func pathFields(body map[string]any) map[string]any {
@@ -113,8 +132,10 @@ func TestATokenRequestThatSaysWhatItsProgramRunsIsToldThePath(t *testing.T) {
 		answer map[string]any
 		token  oauthwire.SessionPath
 	}{
-		{"legacy", sessionpath.Told{Path: sessionpath.Legacy}, nil, map[string]any{"envoy_path": "legacy"}, oauthwire.SessionPath{Path: "legacy"}},
-		{"native", sessionpath.Told{Path: sessionpath.Native}, nil, map[string]any{"envoy_path": "native"}, oauthwire.SessionPath{Path: "native"}},
+		{"legacy", sessionpath.Told{Path: sessionpath.Legacy, Place: new(int64(0))}, nil,
+			map[string]any{"envoy_path": "legacy", "envoy_path_place": 0.0}, oauthwire.SessionPath{Path: "legacy"}},
+		{"native", sessionpath.Told{Path: sessionpath.Native, Place: new(int64(1))}, nil,
+			map[string]any{"envoy_path": "native", "envoy_path_place": 1.0}, oauthwire.SessionPath{Path: "native"}},
 		{"too_old", sessionpath.Told{Path: sessionpath.Native, Problem: sessionpath.ProgramTooOld}, nil,
 			map[string]any{"envoy_path": "native", "envoy_path_problem": "program_too_old"},
 			oauthwire.SessionPath{Path: "native", Problem: "program_too_old"}},
@@ -187,7 +208,7 @@ func answerWithoutAPath(kind string) string {
 		scope = "read"
 	}
 	return "200 map[Cache-Control:[no-store] Content-Type:[application/json; charset=utf-8] Pragma:[no-cache]]\n" +
-		`{"access_token":0,` + credential + `"expires_in":0,"issued_token_type":"urn:ietf:params:oauth:token-type:access_token","scope":"` + scope + `","token_type":"DPoP"}`
+		`{"access_token":0,"authority":` + tradeAuthorities[kind].text() + `,` + credential + `"expires_in":0,"issued_token_type":"urn:ietf:params:oauth:token-type:access_token","scope":"` + scope + `","token_type":"DPoP"}`
 }
 
 func TestAClientThatSendsNoPathFieldIsAnsweredAsWithoutTheQuestion(t *testing.T) {
@@ -200,7 +221,7 @@ func TestAClientThatSendsNoPathFieldIsAnsweredAsWithoutTheQuestion(t *testing.T)
 				want := answerWithoutAPath(kind)
 				for name, err := range map[string]error{"told nothing": nil, "asked of an unread table": errPathUnread} {
 					tr := narrowingRows[kind].trade(t, asking)
-					question.answers(sessionpath.Told{}, err)
+					question.answers(sessionpath.Told{Place: new(int64(1))}, err)
 					got, token := wholeAnswer(t, asking, tr)
 					if got != want {
 						t.Errorf("a client that sends no path field, %s, is answered\n%s\nwant the answer of a broker without the question,\n%s", name, got, want)
@@ -211,50 +232,6 @@ func TestAClientThatSendsNoPathFieldIsAnsweredAsWithoutTheQuestion(t *testing.T)
 					}
 					question.wasAsked(t, sessionpath.TokenRequest{Session: tr.session, Holder: sessionpath.HolderOf(answer.Person, answer.Service)})
 				}
-			})
-		}
-	}
-}
-
-func TestAnActorsAnswerAndTokenCarryItsPathAtEachMint(t *testing.T) {
-	t.Parallel()
-	var question pathQuestion
-	f := pilotFixtureWith(t, question.configure, nil)
-	key := newKey(t)
-	binding := registerPilot(t, f, key, 1)
-	issue := func(t *testing.T) (int, map[string]any) {
-		return f.exchange(t, exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession), key)
-	}
-	renew := func(t *testing.T) (int, map[string]any) {
-		status, _, body := f.post(t, "/actor-bindings/"+binding.ID+"/renew", nil, key)
-		return status, body
-	}
-	first, body := issue(t)
-	accessTokenOf(t, first, body)
-	for _, mint := range []struct {
-		name string
-		mint func(*testing.T) (int, map[string]any)
-	}{{"issuance", issue}, {"renewal", renew}} {
-		for _, row := range []struct {
-			name   string
-			told   sessionpath.Told
-			err    error
-			answer map[string]any
-			token  oauthwire.SessionPath
-		}{
-			{"legacy", sessionpath.Told{Path: sessionpath.Legacy}, nil, map[string]any{"envoy_path": "legacy"}, oauthwire.SessionPath{Path: "legacy"}},
-			{"not_moved", sessionpath.Told{Path: sessionpath.Native, Problem: sessionpath.NotMoved}, nil,
-				map[string]any{"envoy_path": "native", "envoy_path_problem": "not_moved"}, oauthwire.SessionPath{Path: "native", Problem: "not_moved"}},
-			{"native", sessionpath.Told{Path: sessionpath.Native}, nil, map[string]any{"envoy_path": "native"}, oauthwire.SessionPath{Path: "native"}},
-			{"unread_table", sessionpath.Told{}, errPathUnread, map[string]any{"envoy_path_problem": "try_again"}, oauthwire.SessionPath{Problem: "try_again"}},
-		} {
-			t.Run(mint.name+"/"+row.name, func(t *testing.T) {
-				question.answers(row.told, row.err)
-				status, body := mint.mint(t)
-				token := accessTokenOf(t, status, body)
-				answersPath(t, body, row.answer)
-				f.carriesPath(t, token, row.token)
-				question.wasAsked(t, sessionpath.TokenRequest{Session: pilotSession, Holder: "person:" + person, Actor: true})
 			})
 		}
 	}
@@ -400,6 +377,85 @@ func TestAPathQuestionWithNoAnswerHoldsNoRequestUp(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it captures the process's default logger.
+func TestTheLineOfEachFailedReadHasItsNumbers(t *testing.T) {
+	logs := capturedLog(t)
+	const waited, inThePodCluster = 3 * time.Second, 700 * time.Millisecond
+	arrived := time.Now().Add(-waited)
+	var f *exchangeFixture
+	fails := func(ctx context.Context) error { return sessionpath.Reading(ctx, clock.Real(), f.pool)(errPathUnread) }
+	var readsPaths bool
+	f = newExchangeFixture(t, func(c *oauth.Config) {
+		c.Paths = oauth.PathSettings{
+			Tell: func(ctx context.Context, _ sessionpath.TokenRequest) (sessionpath.Told, error) {
+				return sessionpath.Told{}, fails(ctx)
+			},
+			Stored: func(ctx context.Context, _ sessionpath.Login) (sessionpath.Standing, error) {
+				if readsPaths {
+					return sessionpath.Standing{Path: "native"}, nil
+				}
+				return sessionpath.Standing{}, fails(ctx)
+			},
+			ListDiffers: func(ctx context.Context, _ string, _ sessionlist.List) ([]string, error) { return nil, fails(ctx) },
+		}
+	})
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
+		answer.FromContext(r.Context()).NotePodClusterCall(inThePodCluster)
+		f.provider.Token(w, r, oauth.TokenHooks{})
+	})
+	var token string
+	mux.HandleFunc("POST /introspect", func(_ http.ResponseWriter, r *http.Request) {
+		if _, err := f.provider.IntrospectStoredPathAs(r.Context(), token, testReader); err != nil {
+			t.Errorf("IntrospectStoredPathAs: %v", err)
+		}
+	})
+	recorded := answer.MiddlewareOn(mux, nil, clocktest.New(arrived))
+	server := httptest.NewServer(recorded)
+	t.Cleanup(server.Close)
+	f.url = server.URL
+	f.registers(t, account, "pod-uid-1", "implementer-g1")
+	introspect := func() {
+		recorded.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/introspect", nil))
+	}
+	for _, row := range []struct {
+		message    string
+		readsPaths bool
+		ask        func()
+		podCluster any
+	}{
+		{"broker: a token request could not be told its session's mail path", false, func() {
+			token = f.exchanged(t, f.podPathForm(t, "pod-uid-1", "implementer-g1", url.Values{"envoy_paths": {"native"}}), newKey(t))
+		}, 700.0},
+		{"broker: an introspection could not read its session's mail path", false, introspect, nil},
+		{"broker: an introspection could not read the list of projects that its session holds", true, introspect, nil},
+	} {
+		readsPaths = row.readsPaths
+		row.ask()
+		lines := logs.lines(`"msg":"` + row.message + `"`)
+		if len(lines) != 1 {
+			t.Fatalf("the log has %d lines %q, want 1: %v", len(lines), row.message, lines)
+		}
+		var line map[string]any
+		if err := json.Unmarshal([]byte(lines[0]), &line); err != nil {
+			t.Fatalf("the line %s: %v", lines[0], err)
+		}
+		if line["session"] != "implementer-g1" || line["pod_cluster_ms"] != row.podCluster {
+			t.Errorf("the line names the session %v and pod_cluster_ms %v, want implementer-g1 and %v: %s", line["session"], line["pod_cluster_ms"], row.podCluster, lines[0])
+		}
+		for field, within := range map[string][2]time.Duration{"used_ms": {waited, time.Since(arrived)}, "left_ms": {time.Millisecond, time.Second}} {
+			if got, _ := line[field].(float64); got < float64(within[0].Milliseconds()) || got > float64(within[1].Milliseconds()) {
+				t.Errorf("the line's %s is %v, want between %s and %s: %s", field, line[field], within[0], within[1], lines[0])
+			}
+		}
+		for _, field := range []string{"pool_busy", "pool_open", "pool_opening", "pool_busy_at_end", "pool_open_at_end", "pool_opening_at_end"} {
+			if _, named := line[field].(float64); !named {
+				t.Errorf("the line has no %s: %s", field, lines[0])
+			}
+		}
+	}
+}
+
 // TestATokenWhosePathCannotBeWrittenIsNoOldProgramsToken holds that a program which knows the fields
 // gets no token that is silent of its path: the hub takes a silent token for one of a program that can
 // run legacy alone, and stores that path for a new session.
@@ -442,9 +498,9 @@ func TestATokenOfAnotherBuildIntrospects(t *testing.T) {
 	}{
 		{"a later broker's", `jsonb_set(jsonb_set(request, '{session,extra,example_later_claim}', '{"example": true}'), '{session,extra,envoy_path}', '"example-later-path"')`,
 			oauthwire.SessionPath{Path: "example-later-path", Programs: []string{"native"}},
-			oauthwire.TokenRecords{Request: request, Registration: `["pod","pod-uid-1","implementer-g1"]`}},
+			oauthwire.TokenRecords{Request: request, Pod: "pod-uid-1", Registration: `["pod","pod-uid-1","implementer-g1"]`}},
 		{"an earlier broker's", `request #- '{session,extra,envoy_path}' #- '{session,extra,envoy_paths}' #- '{session,extra,session_registration}'`,
-			oauthwire.SessionPath{}, oauthwire.TokenRecords{Request: request}},
+			oauthwire.SessionPath{}, oauthwire.TokenRecords{Request: request, Pod: "pod-uid-1"}},
 	} {
 		tag, err := f.pool.Exec(t.Context(), `update oauth_access_tokens set request = `+row.stored+` where signature = $1`, signature)
 		if err != nil || tag.RowsAffected() != 1 {
@@ -487,19 +543,19 @@ func TestEachSignInNamesTheRecordsBehindIt(t *testing.T) {
 			f := newNarrowingFixture(t, func(*oauth.Config) {})
 			f.registers(t, account, "Pod-UID-1", "implementer-g1")
 			token := exchanged(t, f, f.podPathForm(t, "Pod-UID-1", "implementer-g1", nil), newKey(t))
-			return f, token, oauthwire.TokenRecords{
+			return f, token, oauthwire.TokenRecords{Pod: "Pod-UID-1",
 				Registration: f.idOf(t, `select '["pod","' || pod_uid || '","' || session || '"]' from oauth_pod_sessions where session = 'implementer-g1'`)}
 		}},
 		{"a pod whose entry fixes its session", func(t *testing.T) (*signInFixture, string, oauthwire.TokenRecords) {
 			f := newNarrowingFixture(t, func(*oauth.Config) {})
 			form := exchangeForm(f.podTokenOf(t, daemonAccount, "pod-uid-daemon"), oauthwire.SubjectTokenTypeKubernetes, "")
-			return f, exchanged(t, f, form, newKey(t)), oauthwire.TokenRecords{}
+			return f, exchanged(t, f, form, newKey(t)), oauthwire.TokenRecords{Pod: "pod-uid-daemon"}
 		}},
 		{"a pane", func(t *testing.T) (*signInFixture, string, oauthwire.TokenRecords) {
 			f := newNarrowingFixture(t, func(*oauth.Config) {})
 			pane, machine := newKey(t), kubernetes.Principal(daemonAccount)
 			for _, generation := range []int64{3, 7} {
-				if _, err := f.provider.RegisterPaneSession(t.Context(), machine, "pane-1", thumbprint(t, pane), generation); err != nil {
+				if _, err := f.provider.RegisterPaneSession(t.Context(), machine, serviceends.Origin{}, "pane-1", thumbprint(t, pane), generation); err != nil {
 					t.Fatalf("register the pane at generation %d: %v", generation, err)
 				}
 			}
@@ -530,24 +586,19 @@ func TestEachSignInNamesTheRecordsBehindIt(t *testing.T) {
 		{"a machine by its Google identity", func(t *testing.T) (*signInFixture, string, oauthwire.TokenRecords) {
 			f := newNarrowingFixture(t, func(*oauth.Config) {})
 			key := newKey(t)
-			token := exchanged(t, f, machineForm(t, f, "fleet-1"), key)
-			return f, token, oauthwire.TokenRecords{Credential: credentialOf(t, f, key)}
-		}},
-		{"an actor", func(t *testing.T) (*signInFixture, string, oauthwire.TokenRecords) {
-			f := pilotFixture(t)
-			key := newKey(t)
-			registerPilot(t, f, key, 1)
-			token := exchanged(t, f, machineForm(t, f, pilotSession), key)
-			return f, token, oauthwire.TokenRecords{Binding: f.idOf(t, `select id::text from oauth_actor_bindings where session = $1`, pilotSession)}
-		}},
-		{"an actor that renewed its token", func(t *testing.T) (*signInFixture, string, oauthwire.TokenRecords) {
-			f := pilotFixture(t)
-			key := newKey(t)
-			registered := registerPilot(t, f, key, 1)
-			exchanged(t, f, machineForm(t, f, pilotSession), key)
-			status, _, body := f.post(t, "/actor-bindings/"+registered.ID+"/renew", nil, key)
-			return f, accessTokenOf(t, status, body), oauthwire.TokenRecords{
-				Binding: f.idOf(t, `select id::text from oauth_actor_bindings where session = $1`, pilotSession)}
+			form := machineForm(t, f, "fleet-1")
+			claims, err := base64.RawURLEncoding.DecodeString(strings.Split(form.Get("subject_token"), ".")[1])
+			if err != nil {
+				t.Fatal(err)
+			}
+			var google struct {
+				Issued int64 `json:"iat"`
+			}
+			if err := json.Unmarshal(claims, &google); err != nil {
+				t.Fatal(err)
+			}
+			token := exchanged(t, f, form, key)
+			return f, token, oauthwire.TokenRecords{Credential: credentialOf(t, f, key), Account: signInMachine, Issued: google.Issued}
 		}},
 		{"a GitHub workflow", func(t *testing.T) (*signInFixture, string, oauthwire.TokenRecords) {
 			f := newNarrowingFixture(t, func(*oauth.Config) {})
@@ -644,7 +695,7 @@ func TestSessionsThatShareAPodOrAMachineNameTheirOwnRegistrations(t *testing.T) 
 		}},
 		{"two panes of one machine", [2]string{"pane-1", "pane-2"}, func(t *testing.T, f *signInFixture, session string) string {
 			pane := newKey(t)
-			if _, err := f.provider.RegisterPaneSession(t.Context(), machine, session, thumbprint(t, pane), 7); err != nil {
+			if _, err := f.provider.RegisterPaneSession(t.Context(), machine, serviceends.Origin{}, session, thumbprint(t, pane), 7); err != nil {
 				t.Fatalf("register the pane %s: %v", session, err)
 			}
 			return f.exchanged(t, exchangeForm(machine, oauthwire.SubjectTokenTypePaneSession, session), pane)
@@ -683,14 +734,14 @@ func TestAnIntrospectionThatAsksIsAnsweredTheStoredPathAndTheHubsJudgement(t *te
 	const install = "example-program 1.2.3 or later"
 	var paths storedPaths
 	f := newExchangeFixture(t, func(c *oauth.Config) {
-		c.Paths = oauth.PathSettings{Stored: paths.stored, Install: install}
+		c.Paths.Stored, c.Paths.Install = paths.stored, install
 	})
 	mint := func(t *testing.T, change func(*oauthstore.MintedGrant)) string {
 		t.Helper()
 		grant := oauthstore.MintedGrant{ID: uuid.NewString(), Session: "Ada-Box-1", Subject: person, Principal: person, ExpiresAt: time.Now().Add(time.Hour),
 			Claims: oauthwire.Claims{Session: "Ada-Box-1", Person: person, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}}}
 		change(&grant)
-		token, err := f.provider.MintGrantToken(t.Context(), grant, "example-key-"+grant.ID)
+		token, err := f.provider.MintGrantToken(t.Context(), storetest.Grant(t, f.store, grant), "example-key-"+grant.ID)
 		if err != nil {
 			t.Fatalf("mint the token: %v", err)
 		}
@@ -701,17 +752,14 @@ func TestAnIntrospectionThatAsksIsAnsweredTheStoredPathAndTheHubsJudgement(t *te
 			g.Claims.Path, g.Claims.PathProblem, g.Claims.Programs = path, problem, programs
 		}
 	}
-	actor := func(path, problem string) func(*oauthstore.MintedGrant) {
-		return func(g *oauthstore.MintedGrant) {
-			told(path, problem)(g)
-			g.Claims.ActorUID, g.Claims.Owner, g.Claims.BindingGeneration = pilotUID, pilotOwner, 1
-		}
-	}
 	reads := func(g *oauthstore.MintedGrant) {
 		g.Scopes = []string{oauthwire.ScopeRead}
 		g.Claims.Person, g.Claims.Service, g.Claims.ProjectScope, g.Claims.Projects = "", readService, oauthwire.ProjectScopeNone, []string{}
 	}
-	type answer struct{ path, problem, install string }
+	type answer struct {
+		path, problem, install string
+		place                  *int64
+	}
 	runs := []string{"legacy", "native"}
 	const holder = "person:" + person
 	for _, row := range []struct {
@@ -721,19 +769,19 @@ func TestAnIntrospectionThatAsksIsAnsweredTheStoredPathAndTheHubsJudgement(t *te
 		login sessionpath.Login
 		want  answer
 	}{
-		{"on_native", told("native", "", runs...), storedPaths{stands: sessionpath.Standing{Path: "native"}},
-			sessionpath.Login{Holder: holder, Told: sessionpath.Told{Path: "native"}, Programs: bothPaths}, answer{path: "native"}},
+		{"on_native", told("native", "", runs...), storedPaths{stands: sessionpath.Standing{Path: "native", Place: new(int64(1))}},
+			sessionpath.Login{Holder: holder, Told: sessionpath.Told{Path: "native"}, Programs: bothPaths}, answer{path: "native", place: new(int64(1))}},
 		{"without_a_path", told("legacy", "", "legacy"), storedPaths{stands: sessionpath.Standing{Path: "none"}},
 			sessionpath.Login{Holder: holder, Told: sessionpath.Told{Path: "legacy"}, Programs: bothPaths[:1]}, answer{path: "none"}},
 		{"too_old", told("native", "program_too_old", "legacy"), storedPaths{stands: sessionpath.Standing{Path: "native", Problem: "program_too_old"}},
 			sessionpath.Login{Holder: holder, Told: sessionpath.Told{Path: "native", Problem: "program_too_old"}, Programs: bothPaths[:1]},
-			answer{"native", "program_too_old", install}},
-		{"an_actor_not_moved", actor("native", "not_moved"), storedPaths{stands: sessionpath.Standing{Path: "legacy", Problem: "not_moved"}},
-			sessionpath.Login{Holder: holder, Told: sessionpath.Told{Path: "native", Problem: "not_moved"}, Actor: true}, answer{"legacy", "not_moved", ""}},
+			answer{"native", "program_too_old", install, nil}},
 		{"unread_table", told("", "try_again", runs...), storedPaths{err: errPathUnread},
-			sessionpath.Login{Holder: holder, Told: sessionpath.Told{Problem: "try_again"}, Programs: bothPaths}, answer{"unknown", "try_again", ""}},
+			sessionpath.Login{Holder: holder, Told: sessionpath.Told{Problem: "try_again"}, Programs: bothPaths}, answer{"unknown", "try_again", "", nil}},
 		{"token_that_the_hub_takes_for_no_session", reads, storedPaths{stands: sessionpath.Standing{Path: "native", Problem: "program_too_old"}},
 			sessionpath.Login{Holder: "service:" + readService}, answer{path: "native"}},
+		{"such_a_token_and_an_unread_table", reads, storedPaths{err: errPathUnread},
+			sessionpath.Login{Holder: "service:" + readService}, answer{"unknown", "try_again", "", nil}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			paths = row.paths
@@ -742,21 +790,21 @@ func TestAnIntrospectionThatAsksIsAnsweredTheStoredPathAndTheHubsJudgement(t *te
 			if err != nil || !plain.Active {
 				t.Fatalf("IntrospectAs = %+v, %v; want a live token", plain, err)
 			}
-			if got := (answer{plain.StoredPath, plain.PathProblem, plain.PathInstall}); got != (answer{}) || len(paths.asked) != 0 {
+			if got := (answer{plain.StoredPath, plain.PathProblem, plain.PathInstall, plain.StoredPathPlace}); got != (answer{}) || len(paths.asked) != 0 {
 				t.Errorf("an introspection that does not ask is answered the path %+v and asked for that of %+v, want neither", got, paths.asked)
 			}
 			asked, err := f.provider.IntrospectStoredPathAs(t.Context(), token, testReader)
 			if err != nil {
 				t.Fatalf("IntrospectStoredPathAs: %v", err)
 			}
-			if got := (answer{asked.StoredPath, asked.PathProblem, asked.PathInstall}); got != row.want {
-				t.Errorf("the introspection that asks is answered %+v, want %+v", got, row.want)
+			if got := (answer{asked.StoredPath, asked.PathProblem, asked.PathInstall, asked.StoredPathPlace}); !reflect.DeepEqual(got, row.want) {
+				t.Errorf("the introspection that asks is answered %+v with the place %v, want %+v with %v", got, placeSaid(got.place), row.want, placeSaid(row.want.place))
 			}
 			row.login.Session = "Ada-Box-1"
 			if !reflect.DeepEqual(paths.asked, []sessionpath.Login{row.login}) {
 				t.Errorf("it asked for the paths of %+v, want its login's alone, %+v", paths.asked, row.login)
 			}
-			asked.StoredPath, asked.PathProblem, asked.PathInstall = "", "", ""
+			asked.StoredPath, asked.PathProblem, asked.PathInstall, asked.StoredPathPlace = "", "", "", nil
 			asked.ValidFor = plain.ValidFor
 			if !reflect.DeepEqual(asked, plain) {
 				t.Errorf("beside the path the introspection that asks is answered %+v, want the plain one's %+v", asked, plain)
@@ -770,4 +818,309 @@ func TestAnIntrospectionThatAsksIsAnsweredTheStoredPathAndTheHubsJudgement(t *te
 			t.Errorf("a token that is not live is answered %+v, %v and asked for the path of %+v, want not live alone", answer, err, paths.asked)
 		}
 	})
+}
+
+var theHub = identity.Account{Kind: "nats", Address: "auth"}
+
+func spelled(readers ...identity.Account) []string {
+	var names []string
+	for _, reader := range readers {
+		names = append(names, string(reader.Kind)+":"+reader.Address)
+	}
+	return names
+}
+
+type tablePaths struct {
+	store sessionpath.Store
+	rules sessionpath.Rules
+}
+
+func (p *tablePaths) configure(c *oauth.Config) {
+	c.Paths.Hub = theHub
+	c.Paths.Tell = func(ctx context.Context, r sessionpath.TokenRequest) (sessionpath.Told, error) {
+		return p.store.Tell(ctx, p.rules, r)
+	}
+	c.Paths.Stored = func(ctx context.Context, l sessionpath.Login) (sessionpath.Standing, error) {
+		return p.store.Stored(ctx, p.rules, l)
+	}
+	c.Paths.Serves = func(ctx context.Context, l sessionpath.Login) (sessionpath.Standing, error) {
+		return p.store.Serves(ctx, p.rules, l)
+	}
+}
+
+func (p *tablePaths) connects(t *testing.T, session string, on sessionpath.Path) {
+	t.Helper()
+	login := sessionpath.Login{Session: session, Holder: "person:" + person, Told: sessionpath.Told{Path: on}, Programs: bothPaths}
+	if _, refused, err := p.store.Admit(t.Context(), p.rules, login); err != nil || refused != nil {
+		t.Fatalf("the first connection of %s: refused %+v, %v", session, refused, err)
+	}
+}
+
+// Each reason for which the hub would refuse a session's token stores no first path when a listener says
+// that it serves the session, and the same token without that reason stores legacy. A token that its
+// entry binds to the listener alone, which the hub refuses for that, is judged by the same reasons and by
+// no other. One that is bound to another listener is not live to this one and stores nothing. A path that
+// is stored already is renewed whatever the reason.
+func TestAListenersWordJudgesATokenAsTheHubDoesButForItsBinding(t *testing.T) {
+	t.Parallel()
+	told := func(path, problem string) func(*oauthstore.MintedGrant) {
+		return func(g *oauthstore.MintedGrant) {
+			g.Claims.Path, g.Claims.PathProblem, g.Claims.Programs = path, problem, []string{"legacy", "native"}
+		}
+	}
+	for _, row := range []struct {
+		name   string
+		suffix string
+		closed bool
+		token  func(*oauthstore.MintedGrant)
+		person func(*holdDispatch)
+		ahead  time.Duration
+		took   time.Duration
+		serves bool
+		reads  bool
+		ended  bool
+	}{
+		{name: "no-reason", serves: true},
+		{name: "told-legacy", token: told("legacy", ""), serves: true},
+		{name: "a-person-who-is-not-held", person: func(*holdDispatch) {}, serves: true},
+		{name: "a-deadline-still-ahead", person: func(d *holdDispatch) { d.standIn.SetNotHeldUntil(person, time.Now().Add(time.Hour)) }, serves: true},
+		{name: "a-held-person", person: func(d *holdDispatch) { d.hold(person) }},
+		{name: "a-passed-deadline", person: func(d *holdDispatch) { d.standIn.SetNotHeldUntil(person, time.Now().Add(-time.Hour)) }},
+		{name: "within-a-second-of-its-end", ahead: time.Hour - 500*time.Millisecond},
+		{name: "a-lookup-as-long-as-its-answer-holds", ahead: time.Hour - 7*time.Second, took: 6 * time.Second},
+		{name: "a-lookup-shorter-than-its-answer-holds", ahead: time.Hour - 7*time.Second, took: time.Second, serves: true},
+		{name: "a-name-that-is-no-subject-token", suffix: ".box"},
+		{name: "told-native", token: told("native", "")},
+		{name: "told-to-try-again", token: told("", "try_again")},
+		{name: "only-reads", reads: true, token: func(g *oauthstore.MintedGrant) {
+			g.Scopes = []string{oauthwire.ScopeRead}
+			g.Claims.Person, g.Claims.Service, g.Claims.ProjectScope, g.Claims.Projects = "", readService, oauthwire.ProjectScopeNone, []string{}
+		}},
+		{name: "ended", ended: true, token: func(g *oauthstore.MintedGrant) { g.ExpiresAt = time.Now().Add(-time.Minute) }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			paths := tablePaths{rules: sessionpath.Rules{Offer: sessionpath.Offered}}
+			if row.closed {
+				paths.rules = sessionpath.Rules{}
+			}
+			lookedUp := false
+			f := newExchangeFixture(t, func(c *oauth.Config) {
+				paths.configure(c)
+				c.IntrospectionNow = func() time.Time {
+					now := time.Now().Add(row.ahead)
+					if !lookedUp {
+						lookedUp = true
+						return now.Add(-row.took)
+					}
+					return now
+				}
+				if row.person != nil {
+					d := newHoldDispatch(t, nil, person)
+					d.configure(c)
+					row.person(d)
+				}
+			})
+			paths.store = sessionpath.Store{Pool: f.pool, Schema: f.idOf(t, `select current_schema()`)}
+			for binding, readers := range map[string][]string{
+				"bound-to-nobody": nil, "bound-to-the-listener-and-the-hub": spelled(testReader, theHub), "bound-to-the-listener-alone": spelled(testReader),
+				"bound-to-another-listener": spelled(identity.Account{Kind: testReader.Kind, Address: "system:serviceaccount:example-ns:another-listener"}),
+			} {
+				live := !row.ended && binding != "bound-to-another-listener"
+				for _, stands := range []string{"none", "legacy"} {
+					t.Run(binding+"/on-"+stands, func(t *testing.T) {
+						session := binding + "-" + stands + row.suffix
+						if stands == "legacy" {
+							paths.connects(t, session, sessionpath.Legacy)
+							if _, err := f.pool.Exec(t.Context(), `update session_paths set used_at = now() - interval '2 days' where session = $1`, session); err != nil {
+								t.Fatal(err)
+							}
+						}
+						grant := oauthstore.MintedGrant{ID: uuid.NewString(), Session: session, Subject: person, Principal: person, ExpiresAt: time.Now().Add(time.Hour),
+							Claims: oauthwire.Claims{Session: session, Person: person, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, Introspectors: readers}}
+						if row.token != nil {
+							row.token(&grant)
+						}
+						token, err := f.provider.MintGrantToken(t.Context(), storetest.Grant(t, f.store, grant), "example-key-"+grant.ID)
+						if err != nil {
+							t.Fatalf("mint the token: %v", err)
+						}
+						lookedUp = false
+						answer, err := f.provider.IntrospectServedPathAs(t.Context(), token, testReader)
+						if err != nil || answer.Active != live {
+							t.Fatalf("the listener is told %+v, %v; want a token that is live: %t", answer, err, live)
+						}
+						path, renewed := stands, !row.reads && live
+						if row.serves && live {
+							path = "legacy"
+						}
+						if live && (answer.StoredPath != path || path == "none" && answer.PathProblem != "try_again" || row.serves && answer.PathProblem != "") {
+							t.Errorf("the listener is told %q and the problem %q, want %s, with try_again beside none and no problem for a token without a fault", answer.StoredPath, answer.PathProblem, path)
+						}
+						want := path
+						if path == "legacy" {
+							want = fmt.Sprintf("legacy, used within the hour: %t", renewed)
+						}
+						if got := f.idOf(t, `select coalesce((select path || ', used within the hour: ' || (used_at > now() - interval '1 hour')::text
+							from session_paths where session = $1), 'none')`, session); got != want {
+							t.Errorf("the stored path is %q, want %q", got, want)
+						}
+					})
+				}
+			}
+		})
+	}
+}
+
+// A question that waits for the broker's signing keys spends its token's time, as the hub counts it. So a
+// listener's word stores no first path for a token whose time is over once the keys are read.
+func TestAListenersWordCountsTheWaitForTheSigningKeys(t *testing.T) {
+	t.Parallel()
+	const session = "example-session"
+	for name, row := range map[string]struct {
+		waits  time.Duration
+		stored string
+	}{
+		"as-long-as-its-answer-holds": {6 * time.Second, "none"},
+		"shorter":                     {time.Second, "legacy"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			paths := tablePaths{rules: sessionpath.Rules{Offer: sessionpath.Offered}}
+			f := newExchangeFixture(t, paths.configure)
+			paths.store = sessionpath.Store{Pool: f.pool, Schema: f.idOf(t, `select current_schema()`)}
+			expires := time.Now().Add(time.Hour)
+			token, err := f.provider.MintGrantToken(t.Context(), storetest.Grant(t, f.store, oauthstore.MintedGrant{ID: uuid.NewString(), Session: session, Subject: person, Principal: person, ExpiresAt: expires,
+				Claims: oauthwire.Claims{Session: session, Person: person, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}}}), "example-key")
+			if err != nil {
+				t.Fatalf("mint the token: %v", err)
+			}
+			var waited atomic.Int64
+			withoutKeys := newFixtureOn(t, f.dsn, func(c *oauth.Config) {
+				c.Exchange = f.config
+				paths.configure(c)
+				c.IntrospectionNow = func() time.Time {
+					return expires.Add(-7*time.Second - row.waits + time.Duration(waited.Load()))
+				}
+			})
+			holder, pid := holdTable(t, f.fixture, "oauth_issuer_keys")
+			type told struct {
+				answer oauthwire.Introspection
+				err    error
+			}
+			answered := make(chan told, 1)
+			go func() {
+				answer, err := withoutKeys.provider.IntrospectServedPathAs(testwait.Context(t), token, testReader)
+				answered <- told{answer, err}
+			}()
+			waitForBlocked(t, f.pool, pid, "%oauth_issuer_keys%")
+			waited.Store(int64(row.waits))
+			if err := holder.Rollback(t.Context()); err != nil {
+				t.Fatalf("let the keys be read: %v", err)
+			}
+			got := testwait.Receive(t, "the listener's answer", answered)
+			if got.err != nil || !got.answer.Active || got.answer.StoredPath != row.stored {
+				t.Errorf("the listener is told %+v, %v; want a live token and the path %s", got.answer, got.err, row.stored)
+			}
+			if stored := f.idOf(t, `select coalesce((select path from session_paths where session = $1), 'none')`, session); stored != row.stored {
+				t.Errorf("the stored path is %q, want %q", stored, row.stored)
+			}
+		})
+	}
+}
+
+// Once new sessions start on native, a session whose entry binds its tokens to a listener alone starts on
+// legacy, also where it replaces a session on native: the hub takes no such token, so on native nobody
+// would give the session mail. The listener then stores legacy for it, with all that the session's program
+// can run, or a move of the session would be refused later. A stored path is told as ever.
+func TestASessionWhoseTokensTheHubDoesNotTakeStartsOnTheOldPath(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		readers       []identity.Account
+		first, served string
+	}{
+		"bound-to-nobody":                   {nil, "native", "none"},
+		"bound-to-the-listener-and-the-hub": {[]identity.Account{testReader, theHub}, "native", "none"},
+		"bound-to-the-listener-alone":       {[]identity.Account{testReader}, "legacy", "legacy"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			paths := tablePaths{rules: sessionpath.Rules{Offer: sessionpath.Offered, NewSessions: sessionpath.Native}}
+			f := newExchangeFixture(t, func(c *oauth.Config) {
+				paths.configure(c)
+				if row.readers != nil {
+					c.Exchange.Introspectors = map[identity.Account][]identity.Account{{Kind: c.Exchange.Registry.Pods().Kind(), Address: account}: row.readers}
+				}
+			})
+			paths.store = sessionpath.Store{Pool: f.pool, Schema: f.idOf(t, `select current_schema()`)}
+			paths.connects(t, "on-native", sessionpath.Native)
+			for session, want := range map[string]struct{ replaces, path, served string }{
+				"on-native": {path: "native", served: "native"},
+				"new":       {path: row.first, served: row.served},
+				"next":      {replaces: "on-native", path: row.first, served: row.served},
+			} {
+				uid := "pod-of-" + session
+				f.registers(t, account, uid, session)
+				fields := url.Values{oauthwire.FormPaths: {"legacy native"}}
+				if want.replaces != "" {
+					fields.Set(oauthwire.FormReplaces, want.replaces)
+				}
+				status, body := f.exchange(t, f.podPathForm(t, uid, session, fields), newKey(t))
+				token := accessTokenOf(t, status, body)
+				if body["envoy_path"] != want.path || body["envoy_path_problem"] != nil {
+					t.Errorf("the session %s is told %v, want %s and no problem", session, pathFields(body), want.path)
+				}
+				answer, err := f.provider.IntrospectServedPathAs(t.Context(), token, testReader)
+				if err != nil || !answer.Active || answer.StoredPath != want.served {
+					t.Errorf("the listener that would serve %s is told %q, %v; want %s", session, answer.StoredPath, err, want.served)
+				}
+				if stored, err := paths.store.Read(t.Context(), session); err != nil || want.served != "none" && !reflect.DeepEqual(stored.Programs, bothPaths) {
+					t.Errorf("the program of %s is stored as able to run %v, %v; want %v", session, stored.Programs, err, bothPaths)
+				}
+			}
+		})
+	}
+}
+
+func TestAListenersWordReachesTheStoreForASessionsTokenAlone(t *testing.T) {
+	t.Parallel()
+	var asked, served storedPaths
+	f := newExchangeFixture(t, func(c *oauth.Config) { c.Paths.Stored, c.Paths.Serves = asked.stored, served.stored })
+	legacy, none := sessionpath.Standing{Path: "legacy", Place: new(int64(0))}, sessionpath.Standing{Path: "none", Place: new(int64(0))}
+	for _, row := range []struct {
+		name          string
+		reads         bool
+		stands        sessionpath.Standing
+		err           error
+		path, problem string
+	}{
+		{"a_session", false, legacy, nil, "legacy", ""},
+		{"a_session_that_cannot_be_served", false, sessionpath.Standing{Path: "none", Place: new(int64(0)), Problem: "try_again"}, nil, "none", "try_again"},
+		{"no_answer_from_the_database", false, sessionpath.Standing{}, errPathUnread, "unknown", "try_again"},
+		{"a_token_that_only_reads_and_no_path", true, none, nil, "none", "try_again"},
+		{"a_token_that_only_reads_and_a_path", true, legacy, nil, "legacy", ""},
+		{"a_token_that_only_reads_and_no_answer_from_the_database", true, sessionpath.Standing{}, errPathUnread, "unknown", "try_again"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			asked, served = storedPaths{stands: row.stands, err: row.err}, storedPaths{stands: row.stands, err: row.err}
+			grant := oauthstore.MintedGrant{ID: uuid.NewString(), Session: "Ada-Box-1", Subject: person, Principal: person, ExpiresAt: time.Now().Add(time.Hour),
+				Claims: oauthwire.Claims{Session: "Ada-Box-1", Person: person, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}}}
+			if row.reads {
+				grant.Scopes = []string{oauthwire.ScopeRead}
+				grant.Claims.Person, grant.Claims.Service, grant.Claims.ProjectScope, grant.Claims.Projects = "", readService, oauthwire.ProjectScopeNone, []string{}
+			}
+			token, err := f.provider.MintGrantToken(t.Context(), storetest.Grant(t, f.store, grant), "example-key-"+grant.ID)
+			if err != nil {
+				t.Fatalf("mint the token: %v", err)
+			}
+			answer, err := f.provider.IntrospectServedPathAs(t.Context(), token, testReader)
+			if err != nil || answer.StoredPath != row.path || answer.PathProblem != row.problem || !reflect.DeepEqual(answer.StoredPathPlace, row.stands.Place) {
+				t.Errorf("the listener is told %q, the problem %q and the place %v, %v; want %q, %q and %v",
+					answer.StoredPath, answer.PathProblem, placeSaid(answer.StoredPathPlace), err, row.path, row.problem, placeSaid(row.stands.Place))
+			}
+			if len(served.asked) == 1 == row.reads || len(asked.asked) == 1 != row.reads {
+				t.Errorf("the store was told of %+v and asked for %+v, want one of them, by whether the token only reads (%t)", served.asked, asked.asked, row.reads)
+			}
+		})
+	}
 }

@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
+--- a/packages/envoy/internal/fanout/copywrite/copywrite.go
++++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
+@@ -767,9 +767,6 @@
+ 	if err != nil {
+ 		return nil, fmt.Errorf("copywrite: newest copy is unreadable; recovery is required: %w", err)
+ 	}
+-	if newest.Sequence == pos.condition {
+-		return nil, nil
+-	}
+ 	if pos.lower(newest.Sequence) {
+ 		return nil, &lowerNumber{seq: newest.Sequence, before: pos.seq}
+ 	}

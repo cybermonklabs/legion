@@ -27,7 +27,7 @@ import {
 import { focusInside } from "./issue-page-i";
 import { historyPanel } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
-import { scannedRoutes, waitForRouteDrawn } from "./review-routes";
+import { issueFileVideoRoute, scannedRoutes, waitForRouteDrawn } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
 import {
   expectBoxIsNamedStop,
@@ -46,15 +46,20 @@ const SWEEP_SIZES = [
   { height: 844, width: 390 },
 ] as const;
 
+const SWEEP_PARTS = 4;
+
 for (const size of SWEEP_SIZES) {
-  for (const part of [0, 1]) {
-    const routes = scannedRoutes.filter((_route, at) => at % 2 === part);
-    // SLOW(>=2s): the review corpus seeded once, then half the scanned pages loaded, drawn and swept
-    test(`on each page at ${size.width} px wide, part ${part + 1} of 2, every box that scrolls, found by computed style, has a name or no Tab stop @firefox`, async ({
+  for (let part = 0; part < SWEEP_PARTS; part += 1) {
+    const routes = scannedRoutes.filter((_route, at) => at % SWEEP_PARTS === part);
+    // SLOW(>=2s): the review corpus seeded once, then a quarter of the scanned pages loaded, drawn and swept
+    test(`on each page at ${size.width} px wide, part ${part + 1} of ${SWEEP_PARTS}, every box that scrolls, found by computed style, has a name or no Tab stop @firefox`, async ({
       browser,
     }) => {
       test.setTimeout(600_000);
-      const seed = await seedReviewRoutes({ boundMs: expectTimeout });
+      const seed = await seedReviewRoutes({
+        boundMs: expectTimeout,
+        includeVideo: routes.includes(issueFileVideoRoute),
+      });
       await withAlice(browser, async (page) => {
         const refusals: string[] = [];
         await page.setViewportSize(size);
@@ -269,6 +274,14 @@ function rowWithFocus(rows: Locator): Promise<number> {
   return rows.evaluateAll((all) => all.findIndex((row) => row.contains(document.activeElement)));
 }
 
+function heldStop(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const held = document.activeElement;
+    const name = held?.getAttribute("aria-label") ?? held?.textContent ?? "";
+    return `${held?.localName ?? "none"} "${name.trim().slice(0, 24)}"`;
+  });
+}
+
 async function arrowToRow(page: Page, id: string, where: string, pressed: string[]): Promise<void> {
   const rows = nodeRows(page);
   const target = await rows.evaluateAll(
@@ -381,7 +394,6 @@ test("a wide table holding a link, a wide code block and a wide Mermaid preview,
     }
 
     const codeRow = blockNode(spec?.slug ?? "", CODE_NOTE);
-    const diagramRow = blockNode(spec?.slug ?? "", "n-diagram");
     const back = "the outline at 1280, Tab out of it from the code block and Shift+Tab back";
     await reachRowByKeys(page, codeRow, back);
     await page.keyboard.press("Tab");
@@ -389,30 +401,27 @@ test("a wide table holding a link, a wide code block and a wide Mermaid preview,
     const outline = tree(page);
     const rows = nodeRows(page);
     let leftFrom = -1;
+    const stops: string[] = [];
     for (let pressed = 0; pressed < WALK_BOUND && (await focusInside(outline)); pressed += 1) {
       leftFrom = await rowWithFocus(rows);
+      stops.push(await heldStop(page));
       await page.keyboard.press("Tab");
     }
+    console.log(`TAB-OUT ${back}: ${stops.join(", ")}`);
     expect(await focusInside(outline), `${back}: Tab never left the outline`).toBe(false);
     expect(
       await rows.evaluateAll((all, at) => all[at]?.getAttribute("data-node-id") ?? null, leftFrom),
-      `${back}: Tab left the outline from a row other than the diagram note's, whose Mermaid source line is the outline's last Tab stop`
-    ).toBe(diagramRow);
+      `${back}: Tab left the outline from a row other than the code note's, so a stop of a row below it took the focus; the stops were ${stops.join(", ")}`
+    ).toBe(codeRow);
     await page.keyboard.press("Shift+Tab");
-    expect(
-      await rowWithFocus(rows),
-      `${back}: Shift+Tab went back into the outline at another row than the one Tab left it from`
-    ).toBe(leftFrom);
-    const keys = ["Shift+Tab"];
-    await arrowToRow(page, codeRow, back, keys);
-    expect(keys, `${back}: the keys from the diagram note's row to the code note's row`).toEqual([
-      "Shift+Tab",
-      "ArrowUp",
-    ]);
+    await expect(
+      nodeRow(page, codeRow).first(),
+      `${back}: Shift+Tab went back into the outline elsewhere than the row Tab left it from, to ${await heldStop(page)}`
+    ).toBeFocused();
     await page.keyboard.press("Tab");
     await expect(
       wordsCode,
-      `${back}: Tab from the code note's row, reached again by Shift+Tab and ArrowUp`
+      `${back}: Tab from the code note's row, reached again by Shift+Tab`
     ).toBeFocused();
 
     expectNoUnnamedScrollStop(walks);
