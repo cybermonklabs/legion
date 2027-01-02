@@ -644,14 +644,13 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 	}
 	err = s.Hooks.RunBeforeCommentCommit(r.Context(), ledger, tx, comment.ID, &intentIDs)
 	if err == nil {
-		err = ledger.CommitReading(r.Context(), core.HandingOver(w, r, keep, func() core.WriteAnswer {
-			comment.Deliveries = attempts
-			handed := core.WriteAnswer{Status: http.StatusCreated, Body: answer(), Events: core.AppendedEvents(events...)}
-			if awaitsAttempt {
-				handed.Later = []string{core.LaterDeliveries}
+		_ = awaitsAttempt
+		err = ledger.CommitReading(r.Context(), func(ctx context.Context, tx pgx.Tx, _ []model.Event) error {
+			if keep == nil {
+				return nil
 			}
-			return handed
-		}))
+			return keep(ctx, tx)
+		})
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
