@@ -107,8 +107,7 @@ Test the implementation.
 	again.worker.endTurn()
 
 	work := takeAttestationTask(r, client, "work", claim.RoleImplementer, base, 0)
-	view = readTypedPlan(t, client, r.key)
-	requireAttestationResult(t, view, "preflight", passed)
+	view = awaitAttestationResult(r, client, "preflight", passed)
 	requireAttestationInputs(t, view, work.start.Run, []dispatch.WorkflowInput{{Attempt: passed.Run}})
 	if !strings.Contains(work.message, passed.Summary) {
 		t.Fatalf("the implementation's prompt lacks the preflight's report %s: %q", passed.ID, work.message)
@@ -132,8 +131,7 @@ Test the implementation.
 	recordAttestationCheck(r, tester.placement.Revision, "fail")
 	awaitAttestationCheck(r, client, tester.placement.Revision, "no", "fail")
 	fix := awaitTaskReturn(r, client, "work", failedTest)
-	view = readTypedPlan(t, client, r.key)
-	requireAttestationResult(t, view, "preflight", passed)
+	view = awaitAttestationResult(r, client, "preflight", passed)
 	if old := attestationAttempt(t, view, implemented.Run); old.PassStands {
 		t.Fatalf("the failed implementation counted as done: %+v", old)
 	}
