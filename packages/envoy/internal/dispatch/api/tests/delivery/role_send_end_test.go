@@ -3,9 +3,11 @@
 package delivery_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -54,21 +56,23 @@ func TestAPostThatTheRoleServiceEndedSaysWhatIsKnown(t *testing.T) {
 
 func TestARoleServiceRefusalWritesNoCommentWhileANewerAttemptWaits(t *testing.T) {
 	t.Parallel()
+	openSuccessor := func(t *testing.T, rig *roleSendRig, post listenerwire.DispatchPost) {
+		t.Helper()
+		rig.exec(t, `
+			with attempt as (
+				insert into comment_deliveries (comment_id, target, attempt, delivery, state)
+				values ($1, $2, 2, 'steer', 'pending'))
+			insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id)
+			values ('comment', $1, $2, 2, $3, 'mention', 'steer', $4)
+		`, post.ID, "role:"+servedRole, servedRole, post.ID+":newer:2")
+	}
 	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			rig := newRoleSendRig(t)
 			post := rig.seed(t, kind)
 			rig.sender.during = func(rolesend.Request) {
-				if _, err := rig.database.Pool.Exec(t.Context(), `
-					with attempt as (
-						insert into comment_deliveries (comment_id, target, attempt, delivery, state)
-						values ($1, $2, 2, 'steer', 'pending'))
-					insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id)
-					values ('comment', $1, $2, 2, $3, 'mention', 'steer', $4)
-				`, post.ID, "role:"+servedRole, servedRole, post.ID+":newer:2"); err != nil {
-					t.Fatalf("open a newer attempt: %v", err)
-				}
+				openSuccessor(t, rig, post)
 			}
 			rig.sender.tell(rolesend.Answer{Outcome: rolesend.Refused, Reason: "key_taken"})
 			requireRelayed(t, rig.server, post.ID)
@@ -83,4 +87,31 @@ func TestARoleServiceRefusalWritesNoCommentWhileANewerAttemptWaits(t *testing.T)
 			}
 		})
 	}
+	t.Run("the publisher hold changes during a message's send", func(t *testing.T) {
+		t.Parallel()
+		rig := newRoleSendRig(t)
+		post := rig.seed(t, listenerwire.DispatchPostMessage)
+		intent := testserver.IntentOfPost(t, rig.database, post.ID)
+		rig.givePublisherHold(t, firstPublisher)
+		rig.sender.during = func(rolesend.Request) {
+			rig.givePublisherHold(t, nextPublisher)
+			openSuccessor(t, rig, post)
+		}
+		rig.sender.tell(rolesend.Answer{Outcome: rolesend.Refused, Reason: "key_taken"})
+		outcome, err := api.ServerBackgroundForTest(rig.server).RelayIntent(t.Context(), intent, nil, publisherFence(firstPublisher))
+		if !errors.Is(err, errPublisherHoldTaken) || outcome != (model.IntentOutcome{}) {
+			t.Fatalf("the relay answered %+v (%v), want no settlement after it loses the publisher hold", outcome, err)
+		}
+		if requests := rig.sender.requests(); len(requests) != 1 {
+			t.Fatalf("the role service took %d sends, want one refused send during the handoff", len(requests))
+		}
+		for _, number := range []int{1, 2} {
+			if got := attemptOfPost(t, rig.database, post, number); got.state != model.DeliveryStatePending {
+				t.Errorf("attempt %d is %+v, want it pending for the next publisher", number, got)
+			}
+		}
+		if comments := apitest.UndeliveredComments(t, rig.database); len(comments) != 0 {
+			t.Errorf("the relay left the undelivered comments %q after the publisher hold changed, want none", comments)
+		}
+	})
 }

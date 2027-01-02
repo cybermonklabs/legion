@@ -15,6 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -49,6 +52,121 @@ func TestAMessageAndARetryAnswerTheOutcomeTheRelaySettled(t *testing.T) {
 		for _, row := range answersRows() {
 			t.Run(write.Name+": "+row.name, func(t *testing.T) { row.run(t, rig, write, golden) })
 		}
+	}
+	t.Run("a message's Retry changes its mode", requireMessageRetryInAnotherMode)
+}
+
+func requireMessageRetryInAnotherMode(t *testing.T) {
+	t.Helper()
+	t.Parallel()
+	modes := []string{"steer", "btw"}
+	listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
+		"s-takes":  {Title: "takes", Capabilities: modes},
+		"s-outage": {Title: "outage", Capabilities: modes, Answer: apitest.ReadAsBeforeOutage},
+	}, nil)
+	recovered := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
+		"s-takes":  {Title: "takes", Capabilities: modes},
+		"s-outage": {Title: "recovered", Capabilities: modes},
+	}, nil)
+	rig := testserver.NewIntentRig(t, "MDE", listener, nil, testserver.TestServerOptions{})
+	deps := api.ServerDepsForTest(rig.Served)
+	outage := deps.Envoy
+	live := dispatchenvoy.New(recovered.Url, dispatchenvoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, recovered.Url)))
+	relay := func(t *testing.T, message string, number int) model.IntentOutcome {
+		t.Helper()
+		for _, intent := range testserver.IntentsOf(t, rig.Database, message) {
+			if intent.Attempt != number {
+				continue
+			}
+			outcome, err := api.ServerBackgroundForTest(rig.Served).RelayIntent(t.Context(), intent, nil, model.Fence{})
+			if err != nil {
+				t.Fatalf("relay attempt %d of %s: %v", number, message, err)
+			}
+			return outcome
+		}
+		t.Fatalf("message %s has no intent of attempt %d", message, number)
+		return model.IntentOutcome{}
+	}
+	const (
+		notSent = "not sent: a later attempt of this mention superseded it"
+		mayHave = "superseded by a later attempt of this mention; it may already have been delivered"
+	)
+	for _, row := range []struct {
+		name, session          string
+		tried, swept, noIntent bool
+		reason                 string
+	}{
+		{name: "the relay ends one it never tried", session: "s-takes", reason: notSent},
+		{name: "the sweep ends one that was never tried", session: "s-takes", swept: true, reason: notSent},
+		{name: "the relay ends one it tried", session: "s-outage", tried: true, reason: mayHave},
+		{name: "the sweep ends one that was tried", session: "s-outage", tried: true, swept: true, reason: mayHave},
+		{name: "the sweep ends one left by an older release with no intent", session: "s-takes", swept: true, noIntent: true, reason: mayHave},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			target := "session:" + row.session
+			message := rig.IssueMessage(t, t.Name(), target)
+			if row.tried {
+				if outcome := relay(t, message, 1); !outcome.Retry {
+					t.Fatalf("the first try answered %+v, want it to be retried", outcome)
+				}
+			}
+			path := "/api/v1/messages/" + message
+			retry := apitest.DecodeBody[model.MessageDelivery](t, apitest.WantStatus(t, "retry the message as btw",
+				apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path+"/deliveries", map[string]string{"delivery": "btw"}, "alice"),
+				http.StatusCreated))
+			if retry.Attempt != 2 || retry.Delivery != "btw" || retry.State != model.DeliveryStatePending {
+				t.Fatalf("the Retry answered %+v, want pending attempt 2 in btw mode", retry)
+			}
+			if first, err := conversationkit.LoadCommentDeliveryForTest(t.Context(), rig.Database.Pool, message, target, 1); err != nil ||
+				first.Delivery != "steer" || first.State != model.DeliveryStatePending {
+				t.Fatalf("opening the retry left the first attempt %+v (%v), want steer still pending before delivery", first, err)
+			}
+			if row.swept {
+				apitest.SeedExec(t, rig.Database, "release the first attempt's claim", `
+					update comment_deliveries set claimed_at = null where comment_id = $1 and attempt = 1`, message)
+			}
+			if row.noIntent {
+				apitest.SeedExec(t, rig.Database, "leave the first attempt without an intent as an older release did", `
+					delete from delivery_intents where post_id = $1 and attempt = 1`, message)
+			}
+			deps.Envoy = live
+			defer func() { deps.Envoy = outage }()
+			if outcome := relay(t, message, 2); outcome.State != model.IntentSent || !outcome.Settled {
+				t.Fatalf("the Retry's relay answered %+v, want the btw attempt sent", outcome)
+			}
+			if row.swept {
+				if err := api.ServerSettleSupersededMentionsForTest(rig.Served, t.Context()); err != nil {
+					t.Fatalf("sweep the superseded steer attempt: %v", err)
+				}
+				if first, err := conversationkit.LoadCommentDeliveryForTest(t.Context(), rig.Database.Pool, message, target, 1); err != nil ||
+					first.State != model.DeliveryStateFailed || core.DerefForTest(first.Error) != row.reason {
+					t.Fatalf("the sweep left the first attempt %+v (%v), want it failed with %q", first, err, row.reason)
+				}
+			}
+			if !row.noIntent {
+				if outcome := relay(t, message, 1); !outcome.Settled {
+					t.Fatalf("the old attempt's relay answered %+v, want it settled", outcome)
+				}
+			}
+			read := apitest.ReadDecoded[struct {
+				Message struct {
+					Deliveries []model.MessageDelivery `json:"deliveries"`
+				} `json:"message"`
+			}](t, rig.Handler, path)
+			if attempts := read.Message.Deliveries; len(attempts) != 2 {
+				t.Fatalf("the message reads %+v, want both attempts", attempts)
+			}
+			first, second := read.Message.Deliveries[0], read.Message.Deliveries[1]
+			if first.Attempt != 1 || first.Delivery != "steer" || first.State != model.DeliveryStateFailed || core.DerefForTest(first.Error) != row.reason {
+				t.Errorf("the old attempt reads %+v, want steer failed with %q", first, row.reason)
+			}
+			if (first.FirstTriedAt != nil) != row.tried || (first.StoppedAt != nil) == row.noIntent {
+				t.Errorf("the old attempt reads %+v, want a first try only where tried and a stop where an intent remained", first)
+			}
+			if second.Attempt != 2 || second.Delivery != "btw" || second.State != model.DeliveryStateSent {
+				t.Errorf("the retry reads %+v, want attempt 2 sent as btw", second)
+			}
+		})
 	}
 }
 
