@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { waitFor } from "@testing-library/react";
 import { http } from "msw";
+import { holdFrames } from "../../__tests__/frames";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, type WriteRequest } from "../../api/client";
 import * as nearCards from "../../lib/near-cards";
@@ -40,6 +41,7 @@ import {
   type Tree,
   withServer,
 } from "./tree-row-edit-fixtures";
+import { TREE_WORDS } from "./tree-words";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -110,6 +112,27 @@ test("Shift+Down takes in the row below and Shift+Up gives it back; each taken r
     ]);
     await tree.user.keyboard("{ArrowUp}");
     expect(taken(tree), "a plain arrow selects one row again").toEqual([TWO]);
+    expect(server.sent).toEqual([]);
+  }));
+
+test("Enter opens a new row beside the selected post; Escape in it puts the empty row away and gives the post back, and an Escape before the next frame leaves the tree, where the focus stays after that frame", () =>
+  withServer(async (server) => {
+    server.nodes = threeRows();
+    server.reply = moving();
+    const tree = await openTree(READER.id, undefined, ONE);
+    const list = tree.view.container.querySelector('[role="tree"]');
+    await selectRow(tree, THREE);
+    await tree.user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("aria-label")).toBe(TREE_WORDS.fieldLabel)
+    );
+    const frames = holdFrames();
+    await tree.user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(tree.row(THREE));
+    await tree.user.keyboard("{Escape}");
+    expect(list?.contains(document.activeElement)).toBe(false);
+    await frames();
+    expect(list?.contains(document.activeElement), "the frame takes no focus back").toBe(false);
     expect(server.sent).toEqual([]);
   }));
 
