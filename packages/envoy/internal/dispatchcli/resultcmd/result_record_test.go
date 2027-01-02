@@ -185,11 +185,11 @@ func TestRecordRefusesAWrongShapeWithExit2BeforeAnyStep(t *testing.T) {
 		{"could not run", append(append([]string{}, base...), "--verdict", "could_not_run"), "verdict could_not_run goes with project alone: a role's result of a check of a Verification document is pass or fail."},
 		{"a pass that did not run", append(append([]string{}, base...), "--verdict", "pass", "--ran=false"), "ran false records an attempt that did not run, which proves nothing: its verdict is fail."},
 		{"a reason with no carry", append(append([]string{}, base...), "--verdict", "pass", "--reason", "why"), "Use --reason with --retract or --carried-from. Otherwise omit --reason."},
-		{"a carry with a verdict and a run", append(append([]string{}, carry...), "--verdict", "pass", "--run", "go test", "--reason", "docs"), "--carried-from cannot be used with --verdict, --run."},
+		{"a carry with a verdict and a run", append(append([]string{}, carry...), "--verdict", "pass", "--run", "go test", "--reason", "only comments changed"), "--carried-from cannot be used with --verdict, --run."},
 		{"a carry with no reason", carry, "--carried-from needs --reason. One nonblank line of at most 300 characters."},
 		{"a carry with a reason of two lines", append(append([]string{}, carry...), "--reason", "one\ntwo"), "--carried-from needs --reason. One nonblank line of at most 300 characters."},
 		{"a carry with a reason of 301 characters", append(append([]string{}, carry...), "--reason", strings.Repeat("𝄞", 301)), "--carried-from needs --reason. One nonblank line of at most 300 characters."},
-		{"a carry with no commit", []string{"--issue", "DSP-42", "--check", "k1", "--carried-from", commitB, "--reason", "docs"}, "--carried-from needs --commit."},
+		{"a carry with no commit", []string{"--issue", "DSP-42", "--check", "k1", "--carried-from", commitB, "--reason", "only comments changed"}, "--carried-from needs --commit."},
 		{"a verdict of no kind", append(append([]string{}, base...), "--verdict", "maybe"), `verdict: Invalid option: expected one of "pass"|"fail"|"could_not_run"`},
 		{"a negative count", append(append([]string{}, base...), "--verdict", "fail", "--failed", "-1"), "failed: Too small: expected number to be >=0"},
 	} {
