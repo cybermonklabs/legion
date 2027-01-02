@@ -1,7 +1,6 @@
 package docs
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -32,16 +31,17 @@ const (
 )
 
 type settledRoom struct {
-	service    *Service
-	room       string
-	state      *roomState
-	doc        *crdt.Doc
-	generation uint64
-	started    time.Time
-	parent     context.Context
-	limit      *settlementLimit
-	place      *settlementPlace
-	stops      int
+	service        *Service
+	room           string
+	state          *roomState
+	doc            *crdt.Doc
+	generation     uint64
+	started        time.Time
+	parent         context.Context
+	limit          *settlementLimit
+	place          *settlementPlace
+	stops          int
+	unsettledSince time.Time
 }
 
 type settlement struct {
@@ -150,7 +150,9 @@ func skipUnreadableSettlement(logger *slog.Logger, room string, err error) bool 
 }
 
 func (s *Service) settleRoomWithin(parent context.Context, room string, generation uint64, mayLoad bool) (ended settleOutcome) {
-	parent = store.WithRun(parent, "")
+	parent, end := context.WithCancel(store.WithRun(parent, ""))
+	defer end()
+	defer context.AfterFunc(s.settling, end)()
 	ctx, limit := s.limitSettlement(parent)
 	defer limit.close()
 	place := &settlementPlace{service: s}
@@ -166,7 +168,7 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 		}
 		state = s.lockState(room)
 	}
-	if s.stopping.Load() || state.failed != nil || !state.startsLocked(generation) {
+	if s.stopping.Load() || state.failed != nil || !s.startsLocked(state, generation) {
 		s.unlockState(room, state)
 		return settleOutcome{}
 	}
@@ -175,7 +177,7 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	defer func() {
 		settle.noteIfStopped(ended)
 		state.mu.Lock()
-		s.pauseOwedTryLocked(state)
+		settle.endTryLocked()
 		state.settling--
 		s.unlockState(room, state)
 		if settle.gone && ended.next == settleEnded && ended.err == nil {
@@ -274,7 +276,7 @@ func (st *settlement) run(ctx context.Context) (settleStep, settleOutcome) {
 			if step, outcome := st.awaitPlace(ctx); step != settleOn {
 				return step, outcome
 			}
-		case st.place.taken && errors.Is(err, store.ErrStepWaited) && settlementWaitOf(st.parent).lasts():
+		case st.place.taken && errors.Is(err, store.ErrStepWaited) && !settlementWaitOf(st.parent).over():
 			st.place.give()
 		default:
 			return settleDone, st.stoppedShort(err)
@@ -289,6 +291,9 @@ func (st *settlement) try(ctx context.Context) (step settleStep, outcome settleO
 	st.ledger, st.cursor = &Ledger{attempt: store.RoomAttemptFrom(st.parent)}, st.service.cursorOf(st.doc)
 	ctx = withWholeVersionBound(withRoomCursor(poolguard.WithTransactionTracking(ctx), st.cursor))
 	wait := settlementWaitOf(st.parent)
+	if wait.over() {
+		return settleDone, settleOutcome{}, store.ErrStepWaited
+	}
 	waited := st.service.countWait(wait)
 	defer waited()
 	background := store.BackgroundStep{
@@ -309,14 +314,9 @@ func (st *settlement) try(ctx context.Context) (step settleStep, outcome settleO
 		background.GiveWay = -1
 	}
 	if st.place.taken {
-		background.GiveWay, background.Wait = -1, settlePlaceTry
+		background.GiveWay, background.Wait = -1, min(st.limit.longer(settlePlaceTry), settlePlaceTryMax)
 	}
-	if wait != nil {
-		if wait.left <= 0 {
-			return settleDone, settleOutcome{}, store.ErrStepWaited
-		}
-		background.Wait = min(wait.left, cmp.Or(background.Wait, wait.left))
-	}
+	background.Wait = wait.within(background.Wait)
 	if err = st.service.store.Pool.InBackground(ctx, background); err != nil {
 		st.tx = nil
 	}
@@ -346,6 +346,7 @@ func (st *settlement) open(ctx context.Context, tx pgx.Tx, _ int) error {
 }
 
 func (st *settlement) settleLocked(ctx context.Context) (settleStep, settleOutcome) {
+	st.takeUnsettled()
 	st.gone = st.owner.Removed || st.owner.Retired
 	if st.owner.Removed {
 		return settleDone, settleOutcome{}
@@ -406,11 +407,7 @@ func (st *settlement) take(ctx context.Context, mayLoad bool) (settleStep, settl
 		if shuttingDown {
 			warmCtx = withShutdownLoad(warmCtx)
 		}
-		err := s.srv.Apply(warmCtx, room, func(_ *crdt.Doc, _ func(func(*crdt.Transaction))) {})
-		state.mu.Lock()
-		state.settleWarming--
-		s.unlockState(room, state)
-		if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
+		if err := st.load(ctx, warmCtx); err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 			return settleDone, st.stoppedShort(fmt.Errorf("warm document for settlement: %w", err))
 		}
 	}
@@ -427,6 +424,28 @@ func (st *settlement) take(ctx context.Context, mayLoad bool) (settleStep, settl
 		st.limit.allow(st.stops, rendering.blockCount(doc))
 	}
 	return settleOn, settleOutcome{}
+}
+
+func (st *settlement) load(ctx, warmCtx context.Context) error {
+	s, room, state := st.service, st.room, st.state
+	warmCtx, stop := context.WithCancel(context.WithoutCancel(warmCtx))
+	leave := context.AfterFunc(s.settling, stop)
+	loaded := make(chan error, 1)
+	go func() {
+		defer stop()
+		defer leave()
+		err := s.srv.Apply(warmCtx, room, func(_ *crdt.Doc, _ func(func(*crdt.Transaction))) {})
+		state.mu.Lock()
+		state.settleWarming--
+		s.unlockState(room, state)
+		loaded <- err
+	}()
+	select {
+	case err := <-loaded:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (st *settlement) keep(slot *suppressSlot, update []byte) {
