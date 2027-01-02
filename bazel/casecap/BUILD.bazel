@@ -177,6 +177,7 @@ tool_harness_test(
         "inventory_unjudged_test.py",
         "stale.py",
         "//bazel:bazel_patterns.py",
+        "//bazel:main_run.py",
         "//bazel:ratchet_moves.py",
         "//bazel:size_ratchet.py",
         "//bazel:slow_tests.py",
