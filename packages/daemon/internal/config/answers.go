@@ -17,10 +17,9 @@ import (
 )
 
 const (
-	answersKey           = "answers"
-	routesFileKey        = answersKey + ".routes_file"
-	conversationStoreKey = answersKey + ".conversation_store"
-	webSearchKey         = answersKey + ".web_search"
+	answersKey    = "answers"
+	routesFileKey = answersKey + ".routes_file"
+	webSearchKey  = answersKey + ".web_search"
 )
 
 type AnswerProvider string
@@ -106,14 +105,12 @@ func defaultAnswerBounds() AnswerBounds {
 }
 
 type answersFile struct {
-	routesFile    string
-	providers     map[AnswerProvider]AnswerEndpoint
-	providerKeys  []providerKey
-	prices        map[string]AnswerPrice
-	bounds        AnswerBounds
-	webSearch     *AnswerWebSearch
-	storeSet      bool
-	dsnFile, user string
+	routesFile   string
+	providers    map[AnswerProvider]AnswerEndpoint
+	providerKeys []providerKey
+	prices       map[string]AnswerPrice
+	bounds       AnswerBounds
+	webSearch    *AnswerWebSearch
 }
 
 type providerKey struct {
@@ -148,12 +145,6 @@ func readAnswers(value *yaml.Node, key string) (*answersFile, error) {
 	}
 	if read.webSearch, err = readAnswerWebSearch(fields["web_search"], key+".web_search", read.providers, read.prices); err != nil {
 		return nil, err
-	}
-	if store := fields["conversation_store"]; store != nil {
-		read.storeSet = true
-		if read.dsnFile, read.user, err = readConversationStore(store, key+".conversation_store"); err != nil {
-			return nil, err
-		}
 	}
 	if read.bounds, err = readAnswerBounds(fields["bounds"], key+".bounds"); err != nil {
 		return nil, err
@@ -348,23 +339,6 @@ func readAnswerWebSearch(value *yaml.Node, key string, providers map[AnswerProvi
 	return &AnswerWebSearch{Model: model, PricePerSearch: *price}, nil
 }
 
-func readConversationStore(value *yaml.Node, key string) (dsnFile, user string, err error) {
-	if value.Kind != yaml.MappingNode {
-		return "", "", fmt.Errorf("%s must be a mapping", key)
-	}
-	fields, err := describedMembers(value, key, conversationStoreKey)
-	if err != nil {
-		return "", "", err
-	}
-	if dsnFile, err = optionalString(fields["dsn_file"], key+".dsn_file"); err != nil {
-		return "", "", err
-	}
-	if user, err = optionalString(fields["user"], key+".user"); err != nil {
-		return "", "", err
-	}
-	return dsnFile, user, nil
-}
-
 func readAnswerBounds(value *yaml.Node, key string) (AnswerBounds, error) {
 	bounds := defaultAnswerBounds()
 	if value == nil {
@@ -438,19 +412,12 @@ func resolveAnswers(file fileConfig, configDir string, cfg *Config) error {
 			return err
 		}
 	}
-	store, off, err := conversationStoreOf(read, configDir, cfg.Runtime)
-	if err != nil {
-		return err
-	}
+	off := ""
 	switch {
 	case cfg.DispatchTokenBroker:
 		off = answersOffUnderBroker(cfg.Project)
 	case len(read.providers) == 0:
-		if off != "" {
-			off = answersOffWithNoProvider + answersOffAndNoStore
-		} else {
-			off = answersOffWithNoProvider
-		}
+		off = answersOffWithNoProvider
 	}
 	if off != "" {
 		cfg.Warnings = append(cfg.Warnings, off)
@@ -460,7 +427,7 @@ func resolveAnswers(file fileConfig, configDir string, cfg *Config) error {
 		RoutesFile:        routesFile,
 		Providers:         make(map[AnswerProvider]AnswerEndpoint, len(read.providers)),
 		Prices:            read.prices,
-		ConversationStore: store,
+		ConversationStore: ConversationStore{DSNFile: cfg.Runtime.Tmux.SessionDSN()},
 		Bounds:            read.bounds,
 		WebSearch:         read.webSearch,
 	}
@@ -528,59 +495,11 @@ func checkRoutesFile(path string, keys []providerKey) error {
 	return nil
 }
 
-func conversationStoreOf(read *answersFile, configDir string, rt Runtime) (store ConversationStore, off string, err error) {
-	k := rt.Kubernetes
-	if k == nil {
-		if read.storeSet {
-			if rt.Tmux.InDatabase() {
-				return ConversationStore{}, "", fmt.Errorf("%s is not used under runtime tmux: the daemon reads every conversation from the database %s names; remove it", conversationStoreKey, tmuxSessionDSNFileKey)
-			}
-			return ConversationStore{}, "", fmt.Errorf("%s is not used under runtime tmux: every conversation is a file on the daemon's own host, which it reads where the pane wrote it; remove it", conversationStoreKey)
-		}
-		return ConversationStore{DSNFile: rt.Tmux.SessionDSN()}, "", nil
-	}
-	switch kind := k.SessionStore.Kind; kind {
-	case ompsessions.StorePostgres:
-		if read.user != "" {
-			return ConversationStore{}, "", inertSessionKey(conversationStoreKey+".user", kind)
-		}
-		if read.dsnFile == "" {
-			return ConversationStore{}, answersOff(conversationStoreKey+".dsn_file", kind,
-				"the file holding the postgres:// URL of the database the conversations live in"), nil
-		}
-		dsnFile, err := absoluteUnderConfig(read.dsnFile, configDir, conversationStoreKey+".dsn_file")
-		if err != nil {
-			return ConversationStore{}, "", err
-		}
-		return ConversationStore{DSNFile: dsnFile}, "", nil
-	case ompsessions.StoreCloudSQLIAM:
-		if read.dsnFile != "" {
-			return ConversationStore{}, "", inertSessionKey(conversationStoreKey+".dsn_file", kind)
-		}
-		if read.user == "" {
-			return ConversationStore{}, answersOff(conversationStoreKey+".user", kind,
-				"the IAM login the daemon signs in to "+sessionDatabaseKey+"'s instance as"), nil
-		}
-		database := k.SessionStore.Database
-		database.User = read.user
-		return ConversationStore{Database: database}, "", nil
-	default:
-		return ConversationStore{}, "", fmt.Errorf("%s cannot read conversations under %s %q", answersKey, sessionStoreKey, kind)
-	}
-}
-
-func answersOff(key string, kind ompsessions.StoreKind, what string) string {
-	return fmt.Sprintf("%s is set, but the answer loop is off: under %s %s, %s names the daemon's connection to the conversation store, and the file sets none, so a message to a stopped agent is refused and dropped as it is without %s; to turn the loop on, set %s to %s",
-		answersKey, sessionStoreKey, kind, key, answersKey, key, what)
-}
-
 const answersOffWithNoProvider = answersKey + " is set, but the answer loop is off: " + answersKey +
 	".providers names no model provider the loop may call, so a message to a stopped agent is refused and dropped as it is without " +
 	answersKey + "; to turn the loop on, set " + routesFileKey + " to the Oh My Pi model-routes file the agents read, " +
 	answersKey + ".providers to at least one of its providers with its base_url and its key, and " +
 	answersKey + ".prices to the price of each model the loop may answer on"
-
-const answersOffAndNoStore = ", and " + conversationStoreKey + " to the daemon's connection to the conversation store as well"
 
 func answersOffUnderBroker(project string) string {
 	return fmt.Sprintf("%s is set, but the answer loop is off: dispatch_token_broker is set, so the daemon's Dispatch credential acts only as legion-daemon:%s; Dispatch refuses a reply written in a stopped agent's name with it, and the loop's dispatch tool has no Dispatch token for an agent's session; a message to a stopped agent is handled as it is without %s",

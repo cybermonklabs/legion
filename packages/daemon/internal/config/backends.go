@@ -154,3 +154,24 @@ func readWorkerBackends(value *yaml.Node, key string) (map[claim.Role]runtime.Ba
 	}
 	return backends, nil
 }
+
+func readIssueKeys(value *yaml.Node, key string) ([]string, error) {
+	named, err := readStrings(value, key)
+	if err != nil {
+		return nil, err
+	}
+	var issues []string
+	for index, issue := range named {
+		earlier := slices.Index(issues, issue)
+		switch {
+		case !claim.IsIssueKey(issue):
+			return nil, fmt.Errorf("%s is not an issue key, such as LEGION-208", entryNamed(key, index, issue))
+		case earlier >= 0 && tokenShaped(issue):
+			return nil, fmt.Errorf("%s entry %d names the issue entry %d names: an issue is named once", key, index+1, earlier+1)
+		case earlier >= 0:
+			return nil, fmt.Errorf("%s names %s twice", key, issue)
+		}
+		issues = append(issues, issue)
+	}
+	return issues, nil
+}

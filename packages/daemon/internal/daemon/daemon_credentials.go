@@ -142,11 +142,7 @@ func dispatchCredential(ctx context.Context, cfg config.Config, release string, 
 		}
 		return nil, nil, fmt.Errorf("check read access to Dispatch project %s: %w", cfg.Project, err)
 	}
-	attrs := []any{"credential", "broker", "session", dispatch.DaemonSession(cfg.Project)}
-	if cfg.DispatchTokenTransitionFile != "" {
-		attrs = append(attrs, "transitionFile", cfg.DispatchTokenTransitionFile)
-	}
-	log.Info(dispatchCredentialLine, attrs...)
+	log.Info(dispatchCredentialLine, "credential", "broker", "session", dispatch.DaemonSession(cfg.Project))
 	return transport, daemonDispatch, nil
 }
 

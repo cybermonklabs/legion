@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
-	corev1 "k8s.io/api/core/v1"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -134,27 +133,4 @@ func overlayEntry(field string, index int, file string) string {
 		return field + " entry " + file
 	}
 	return fmt.Sprintf("%s entry %d", field, index+1)
-}
-
-
-func volumeNamed(volumes []corev1.Volume, name string) string {
-	if nameShape(name) {
-		return name
-	}
-	return fmt.Sprintf("%s.volumes[%d]", podKey, slices.IndexFunc(volumes, func(v corev1.Volume) bool { return v.Name == name }))
-}
-
-func projectedItems(volumes []corev1.Volume, name string) []corev1.KeyToPath {
-	for _, v := range volumes {
-		if v.Name != name {
-			continue
-		}
-		switch {
-		case v.ConfigMap != nil:
-			return v.ConfigMap.Items
-		case v.Secret != nil:
-			return v.Secret.Items
-		}
-	}
-	return nil
 }

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"gopkg.in/yaml.v3"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
@@ -649,4 +650,40 @@ func parseActorEndpoint(raw, key string) (ActorEndpoint, error) {
 
 func dnsName(host string) bool {
 	return host != "" && net.ParseIP(host) == nil && len(validation.IsDNS1123Subdomain(host)) == 0
+}
+
+// readOperatorEnv reads a runtime block's `env`: the operator's plain variables, by name, that every
+// role of the runtime is told. A credential-shaped name is refused, for the reason credential gives.
+func readOperatorEnv(value *yaml.Node, key, credential string) (map[string]string, error) {
+	if value == nil {
+		return nil, nil
+	}
+	if value.Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("%s must be a mapping of variable to value", key)
+	}
+	env := map[string]string{}
+	for i := 0; i+1 < len(value.Content); i += 2 {
+		nameNode, entry := value.Content[i], value.Content[i+1]
+		name := nameNode.Value
+		if nameNode.Kind != yaml.ScalarNode || !envVarName.MatchString(name) {
+			return nil, envNameRefusal(key, i/2+1)
+		}
+		var text string
+		if entry.Kind != yaml.ScalarNode || entry.Tag == "!!null" || entry.Decode(&text) != nil {
+			return nil, fmt.Errorf("%s entry %d: its value must be a string", key, i/2+1)
+		}
+		switch _, twice := env[name]; {
+		case twice:
+			return nil, fmt.Errorf("%s entry %d names a variable an earlier entry names", key, i/2+1)
+		case runtime.HoldsSecretValue(name):
+			return nil, fmt.Errorf("%s entry %d sets a credential-shaped variable: %s", key, i/2+1, credential)
+		}
+		if name == runtime.SpendAttributesVariable {
+			if why := spendAttributesRefusal(text); why != "" {
+				return nil, fmt.Errorf("%s sets %s to %s: %s", key, name, spendAttributesRule, why)
+			}
+		}
+		env[name] = text
+	}
+	return env, nil
 }
