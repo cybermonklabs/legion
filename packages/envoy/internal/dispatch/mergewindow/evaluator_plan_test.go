@@ -428,6 +428,78 @@ func TestEvaluatorReplacesOnlyTheLegacyUnreadSuccessDuringRetention(t *testing.T
 	}
 }
 
+// A head that waits for facts keeps its posted run, unless that run is a confirmed give-way: the
+// give-way's title names a read date that a later complete read made false. The give-way is
+// action_required, as the wait is, so the plan patches its title and summary to the wait, and the
+// head does not count as waiting. A give-way the journal holds unconfirmed may already be
+// overwritten on GitHub, by a success whose answer was lost, so it waits as any other run.
+//
+// Fails where a waiting head keeps every posted run: the give-way plans no patch; and where an
+// unconfirmed give-way is replaced: the plan creates a run.
+func TestEvaluatorPatchesAGiveWayRunToItsHeadsWait(t *testing.T) {
+	t.Parallel()
+	const fact = "the merge bot's groups"
+	gaveWay := gaveWayPrefix + "GitHub not read since 2026-12-07T23:36:13Z"
+	for _, tc := range []struct {
+		name, conclusion, title string
+		unconfirmed, patched    bool
+	}{
+		{name: "give_way", conclusion: "action_required", title: gaveWay, patched: true},
+		{name: "give_way_unconfirmed", conclusion: "action_required", title: gaveWay, unconfirmed: true},
+		{name: "not_judged", conclusion: "action_required", title: notJudgedPrefix + "#1 waits for its required checks"},
+		{name: "held", conclusion: "failure", title: heldPrefix + "#2"},
+		{name: "free", conclusion: "success", title: "No ready pull request of higher delivery rank conflicts with #1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			v := HeadVerdict{Head: "head", Conclusion: "action_required", Title: notJudgedPrefix + "#1 waits for " + fact, Summary: "#1 waits for " + fact,
+				PullRequests: []PullRequestVerdict{{Number: 1, Kind: NotJudged, Unread: []string{fact}}}, waitsFor: []string{fact}}
+			rows := map[string]verdictRow{v.Head: {id: 17, conclusion: tc.conclusion, title: tc.title, summary: summarySHA("before"), confirmed: !tc.unconfirmed}}
+			creates, patches, _, _, waiting := planPosts([]HeadVerdict{v}, rows, nil, nil)
+			switch {
+			case len(creates) != 0:
+				t.Fatalf("the plan creates %+v, want no new run at a waiting head", creates)
+			case !tc.patched && (len(patches) != 0 || waiting != 1):
+				t.Fatalf("the plan patches %+v and counts %d waiting, want the run %q kept while the head waits", patches, waiting, tc.title)
+			case tc.patched && (len(patches) != 1 || patches[0].verdict.Title != v.Title || patches[0].summary != summarySHA(v.Summary) || waiting != 0):
+				t.Fatalf("the plan patches %+v and counts %d waiting, want the give-way patched to %q with the wait's summary", patches, waiting, v.Title)
+			}
+		})
+	}
+}
+
+// A queue stay keeps the run published at its head, except a confirmed give-way, whose read date
+// a later complete read made false: as with a legacy unread success, the plan says instead that
+// the head waits for its place in the merge queue. Both are action_required, so it patches.
+//
+// Fails where a queue stay keeps a give-way: the plan patches only the stay's summary and keeps the
+// give-way's title.
+func TestEvaluatorReplacesAGiveWayAtAQueueStay(t *testing.T) {
+	t.Parallel()
+	gaveWay := gaveWayPrefix + "GitHub not read since 2026-12-07T23:36:13Z"
+	for _, tc := range []struct {
+		name, title, want string
+		stay              bool
+	}{
+		{name: "give_way", title: gaveWay, want: notJudgedPrefix + "#2 waits for its place in the merge queue"},
+		{name: "not_judged", title: notJudgedPrefix + "#1 waits for its required checks", want: notJudgedPrefix + "#1 waits for its required checks", stay: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			v := HeadVerdict{Head: "head", Conclusion: "success", Title: "No ready pull request of higher delivery rank conflicts with #1",
+				PullRequests: []PullRequestVerdict{{Number: 1, Kind: Free}}}
+			rows := map[string]verdictRow{v.Head: {id: 17, conclusion: "action_required", title: tc.title, summary: summarySHA("before"), confirmed: true}}
+			creates, patches, _, _, _ := planPosts([]HeadVerdict{v}, rows, nil, map[string][]int{v.Head: {2}})
+			if len(creates) != 0 || len(patches) != 1 {
+				t.Fatalf("creates=%+v patches=%+v, want one patch of the run at the head", creates, patches)
+			}
+			if got := patches[0]; got.stay != tc.stay || got.verdict.Conclusion != "action_required" || got.verdict.Title != tc.want {
+				t.Fatalf("the plan patches %+v, want action_required titled %q (a queue stay: %t)", got, tc.want, tc.stay)
+			}
+		})
+	}
+}
+
 // TestEvaluatorGivesAnUnreadQueueWaitTheFullWriteAllowance checks that a failure which told its
 // pull request to wait for the queue or for a lower layer is replaced within the full write
 // allowance once the window cannot judge it, and any other failure within half of it.
