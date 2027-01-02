@@ -1,0 +1,171 @@
+import sys; sys.path.insert(0, "/legion/scratch/tmp/impl/hostnext/join")
+from lib import *
+J = pathlib.Path("/legion/scratch/tmp/impl/hostnext/join")
+what = sys.argv[1]
+if what == "rows":
+    rows = (J / "rows-4d.txt").read_text()
+    first = rows[:rows.index("  test.each([")]
+    late = '''  test("stays where a removal by Dispatch was asked for before it, and the other one's unsubscribe from before both is saved late", async () => {
+    const { scheduler, first, one, second, two, begin, holdWrites, pass, follow, isOnRow } =
+      await twoProcesses()
+    await follow(ISSUE)
+    await pass(HEARTBEAT_MS, first, second)
+    await acted(scheduler, second, "follow", () => two.follow([ISSUE]))
+    const landed = Promise.withResolvers<void>()
+    holdWrites((process) => (process === "p1" ? landed.promise : undefined))
+    const followed = await begin(first, "follow-other", () => one.follow([OTHER_TEAM]))
+    await scheduler.advance(10_000)
+    const left = await begin(first, "unfollow", () => one.unfollow([ISSUE]))
+    await scheduler.advance(5_000)
+    const removedAt = second.process.now()
+    await scheduler.advance(5_000)
+    await acted(scheduler, second, "follow-again", () => two.follow([ISSUE]))
+    await scheduler.advance(10_000)
+    landed.resolve()
+    await followed()
+    await left()
+    await pass(HEARTBEAT_MS, second)
+    await scheduler.inject(`${second.process.name}:removal`, async () =>
+      dispatchRemoval(second, SESSION, "removed-late", removedAt, [ISSUE]),
+    )
+    await takeFrame(scheduler, second)
+    await scheduler.settle()
+    for (let beat = 0; beat < 2; beat += 1) await pass(HEARTBEAT_MS, first, second)
+    expect({
+      row: isOnRow(ISSUE),
+      followed: [one, two].map((session) => session.topics().includes(ISSUE)),
+    }).toEqual({ row: true, followed: [true, true] })
+  })
+
+'''
+    a = '  test("ends in both where the line of the unsubscribe has the time of its writing, as an earlier plugin gives it"'
+    sub(T, (a, first + late + a))
+    b = '  test("gives its line the time at which the save was asked for, where the save waits", async () => {\n'
+    sub("envoy-client/src/host/removals.test.ts", (b, '''  test("gives each topic that was left the time of its leave, and one without a known time that of the save", async () => {
+    const saved: HostRecord[] = [followRecord([TOPIC, OTHER_TOPIC, TEAM])];
+    const leaves = new Map([
+      [TOPIC, T0 - 5],
+      [OTHER_TOPIC, T0 - 2],
+      [ISSUE, T0 - 9],
+    ]);
+    const waits = Promise.withResolvers<void>();
+    const writer = createFollowWriter(
+      {
+        ...followRecords(saved, (batch) => saved.push(...batch)),
+        inOrder: async (write) => {
+          await waits.promise;
+          return await write();
+        },
+      },
+      () => undefined,
+      () => new Map(leaves)
+    );
+    const writing = writer.save({ topics: [ISSUE], unfollowed: [TOPIC] });
+    leaves.clear();
+    waits.resolve();
+    await writing;
+    const { state, leftAt, addedAt } = savedFollows(viewOf(saved));
+    expect({ state, leftAt, added: addedAt.get(ISSUE) }).toEqual({
+      state: { topics: [ISSUE], unfollowed: [TOPIC] },
+      leftAt: new Map([
+        [TOPIC, T0 - 5],
+        [OTHER_TOPIC, T0 - 2],
+        [TEAM, T0],
+      ]),
+      added: T0,
+    });
+  });
+
+''' + b))
+else:
+    sub("envoy-client/src/host/followed-topics.ts", ('''  readonly #asked = new Map<string, number>();
+''', '''  readonly #asked = new Map<string, number>();
+  readonly #leftAt = new Map<string, number>();
+'''), ('''  override delete(topic: string): boolean {
+    this.#asked.delete(topic);
+    return super.delete(topic);
+  }
+
+  override clear(): void {
+    this.#asked.clear();
+''', '''  leaves(): ReadonlyMap<string, number> {
+    return new Map(this.#leftAt);
+  }
+
+  override delete(topic: string): boolean {
+    this.#asked.delete(topic);
+    const isGone = super.delete(topic);
+    if (isGone) this.#leftAt.set(topic, Date.now());
+    return isGone;
+  }
+
+  override clear(): void {
+    this.#asked.clear();
+    this.#leftAt.clear();
+'''))
+    sub("envoy-client/src/host/removals.ts", ('''export function createFollowWriter(records: FollowRecords, lastAskAt: AskedAt): FollowWriter {
+''', '''export function createFollowWriter(
+  records: FollowRecords,
+  lastAskAt: AskedAt,
+  leaves: () => ReadonlyMap<string, number> = () => new Map()
+): FollowWriter {
+'''), ('''  const append = async (
+''', '''  const leaveLines = (
+    next: LedgerState,
+    leftAt: ReadonlyMap<string, number>
+  ): readonly FollowLine[] => {
+    const gone = (follows?.topics ?? []).filter(
+      (topic) => leftAt.has(topic) && !next.topics.includes(topic)
+    );
+    return [...Map.groupBy(gone, (topic) => leftAt.get(topic))].map(([askedAt, topics]) => ({
+      change: unfollowChange(topics),
+      askedAt,
+    }));
+  };
+  const append = async (
+'''), ('''      asked = own;
+      return records.inOrder(async () => {
+''', '''      const leftAt = leaves();
+      asked = own;
+      return records.inOrder(async () => {
+'''), ('''        const change = followChange(follows, next);
+        if (change !== undefined)
+          await saveLines(
+            linesByAsk(change, askOf).map(({ change, askedAt = at }) => ({ change, askedAt }))
+          );
+''', '''        const left = leaveLines(next, leftAt);
+        const change = followChange(
+          left.reduce<LedgerState | undefined>(
+            (state, { change }) => followsAfter(state, change),
+            follows
+          ),
+          next
+        );
+        const others = change === undefined ? [] : linesByAsk(change, askOf);
+        const lines = [...left, ...others];
+        if (lines.length > 0)
+          await saveLines(lines.map(({ change, askedAt = at }) => ({ change, askedAt })));
+'''))
+    sub("claude-envoy/src/claude-record-takeover.ts", ('''  lastAskAt: AskedAt,
+  earlier: Promise<void> = Promise.resolve(),
+''', '''  lastAskAt: AskedAt,
+  earlier: Promise<void> = Promise.resolve(),
+  leaves?: () => ReadonlyMap<string, number>,
+'''), ('''      appendIf: runtime.appendIf,
+    },
+    lastAskAt,
+''', '''      appendIf: runtime.appendIf,
+    },
+    lastAskAt,
+    leaves,
+'''))
+    sub(S, ("    const writer = claudeRecordStateWriter(active, replay, later.removalFollows.lastAskAt, earlier)\n", '''    const writer = claudeRecordStateWriter(
+      active,
+      replay,
+      later.removalFollows.lastAskAt,
+      earlier,
+      () => userTopics.leaves(),
+    )
+'''))
+    sub(G, ("  An unsubscribe that waits for an older save of its list counts from the end of that save.\n", "  An unsubscribe counts from its ask too, also where it waits for an older save of its list.\n"))
+    note("claude-envoy", "waiting-unsubscribe", "20270102-052000", "Where one Claude Code or Codex session runs in two processes, an unsubscribe that waits for an earlier save no longer ends a topic that the agent asked for in the other one meanwhile.")

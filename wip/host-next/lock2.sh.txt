@@ -1,0 +1,23 @@
+#!/bin/bash
+# The lock row with a slow retry, in the old order of the two lines and in the swapped one.
+cd /legion/scratch/tmp/impl/hostnext/wt/packages/claude-envoy || exit 1
+SRC=src/host-file-records.ts
+STEPS=tests/stopped-session.ts
+ROW="a killed process ends though a call of its store waits"
+SWAP=e669c1fe308935ddae247f9d8f701e6eac02d782
+row() {
+  for _ in $(seq "$2"); do
+    OUT=$(timeout 50 bun test --timeout 30000 tests/claude-native-mail.test.ts -t "$ROW" 2>&1); RC=$?
+    echo "$1: exit $RC $(echo "$OUT" | grep -aE "^Ran|^\(fail|^error" | cut -c1-170 | tr '\n' ' ')"
+  done
+}
+restore() { git show $SWAP:packages/claude-envoy/$SRC > $SRC; git show $SWAP:packages/claude-envoy/$STEPS > $STEPS; }
+trap restore EXIT
+for ms in 60 250; do
+  git show $SWAP:packages/claude-envoy/$SRC | sed "s/await delay(5)\$/await delay($ms)/" > $SRC
+  git show $SWAP~1:packages/claude-envoy/$STEPS > $STEPS
+  echo "delay lines: $(grep -c "delay($ms)" $SRC), first line in check: $(grep -A1 'check() {' $STEPS | grep -oE 'steps.check|lockTried' | head -1)"
+  row "old order, delay $ms" 4
+  git show $SWAP:packages/claude-envoy/$STEPS > $STEPS
+  row "swapped, delay $ms" 2
+done

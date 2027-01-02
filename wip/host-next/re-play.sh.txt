@@ -1,0 +1,12 @@
+# my rows of part 2 on RoleEnd's head
+J=/legion/scratch/tmp/impl/hostnext/join; W=/legion/scratch/tmp/impl/hostnext/wt; R=38a172cac8dfc945c3fd3079b23c876f456baffd; M2=7020e97dee3; H=packages/claude-envoy/tests/harness-two-processes.test.ts; P=packages/pi-envoy/extensions/harness-rows.test.ts; SF=packages/envoy-client/src/host/saved-follows.test.ts
+git -C $W checkout -q -- packages/envoy-client/src/host/saved-follows.ts
+git -C $W checkout -q --detach $R || exit 1
+git --no-optional-locks -C $W status --short -uno; git --no-optional-locks -C $W log --oneline -1
+(cd $W && bun packages/contracts/scripts/gen-api.ts 2>&1 | tail -2 | cut -c1-200)
+echo "######## RoleEnd's own rows"; bash $J/go2.sh claude-envoy re-own $(basename tests)/harness-two-processes.test.ts -t "envoy-agent"
+for f in $H $P $SF; do git --no-optional-locks -C $W show $M2:$f > $W/$f; done
+echo "######## my rows"; bash $J/go2.sh claude-envoy re-c tests/harness-two-processes.test.ts -t "a start after envoy-agent, which saves"
+bash $J/go2.sh pi-envoy re-p extensions/harness-rows.test.ts -t "whose messages envoy-agent brought before"
+bash $J/go2.sh envoy-client re-s src/host/saved-follows.test.ts
+git -C $W checkout -q -- $H $P $SF; git --no-optional-locks -C $W status --short -uno; echo "## play done"

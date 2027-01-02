@@ -1,0 +1,10 @@
+# own-all.sh: the longer rows on the pushed program, then on the repaired one, then the five faults
+J=/legion/scratch/tmp/impl/hostnext/join; W=/legion/scratch/tmp/impl/hostnext/wt; H=packages/envoy-client/src; K=$J/keep-own; mkdir -p $K/host $K/native
+F="host/session-mail-host.ts host/session-mail-news.ts native/session-news.ts"; T=src/host/session-mail-host.test.ts
+for f in $F; do cp $W/$H/$f $K/$f; done
+for f in $F; do git -C $W show 1dab78e23a6a:$H/$f > $W/$H/$f; done
+echo "######## the pushed program"; bash $J/go2.sh envoy-client own-base $T -t "an answer without a list"
+for f in $F; do cp $K/$f $W/$H/$f; done
+echo "######## the repaired program"; bash $J/go2.sh envoy-client own-new $T -t "an answer without a list|a topic of which a follow is open"
+python3 -I $J/own-red.py
+bash $J/go2.sh envoy-client own-types types

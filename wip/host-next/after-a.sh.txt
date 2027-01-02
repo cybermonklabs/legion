@@ -1,0 +1,9 @@
+J=/legion/scratch/tmp/impl/hostnext/join; W=/legion/scratch/tmp/impl/hostnext/wt
+free() { while ps -eo args | grep -E "bun test|tsgo" | grep -qv grep; do bun -e 'await Bun.sleep(2000)'; done; }
+while pgrep -f "forms-a.sh" > /dev/null; do bun -e 'await Bun.sleep(2000)'; done
+free; cd $W/packages/envoy-client && bun test src/host/session-mail-host.test.ts src/host/saved-follows.test.ts src/host/native-removals.test.ts src/host/session-transport.test.ts src/host/removals.test.ts src/host/native-registry.test.ts > $J/m/k.1 2>&1
+free; cd $W/packages/claude-envoy && bun test tests/harness-two-processes.test.ts tests/native-channel.test.ts > $J/m/k.2 2>&1
+free; cd $W/packages/pi-envoy && bun test src/host-records-unsubscribe.test.ts > $J/m/k.3 2>&1
+for f in 1 2 3; do echo "== k.$f"; grep -aE "^\(fail\)|^ *[0-9]+ (pass|fail)|^Ran|SyntaxError" $J/m/k.$f | cut -c1-220; done
+for p in envoy-client claude-envoy pi-envoy; do free; cd $W/packages/$p; echo "== types $p"; bun x --no-install tsgo --noEmit 2>&1 | grep "error TS" | cut -c1-200; done
+cd $W; git diff --stat | cat; git diff -- packages/envoy-client/src/host/session-mail-news.ts packages/envoy-client/src/host/session-mail-host.ts packages/envoy-client/src/host/saved-follows.ts packages/envoy-client/src/host/session-transport.ts | grep "^[+-]" ; echo "all read"

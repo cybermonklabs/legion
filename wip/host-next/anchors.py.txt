@@ -1,0 +1,14 @@
+# would p3, p4a, p4d apply on <head>? run with the files of that head in a copy
+import subprocess, sys, pathlib, tempfile, shutil, re
+W = "/legion/scratch/tmp/impl/hostnext/wt"; J = pathlib.Path("/legion/scratch/tmp/impl/hostnext/join"); R = sys.argv[1]
+d = pathlib.Path(tempfile.mkdtemp(dir=J)); files = ["envoy-client/src/host/follow-answers.ts","envoy-client/src/host/followed-topics.ts","envoy-client/src/host/removals.ts","envoy-client/src/host/removals.test.ts","claude-envoy/src/claude-record-takeover.ts","claude-envoy/src/envoy-channel-server.ts","claude-envoy/tests/harness-two-processes.test.ts","claude-envoy/ARCHITECTURE.md"]
+for f in files:
+    p = d / f; p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(subprocess.run(["git","--no-optional-locks","-C",W,"show",f"{R}:packages/{f}"],capture_output=True,check=True).stdout)
+(d/"claude-envoy/.changes/unreleased").mkdir(parents=True)
+for name in ["p4d","p4a","p3"]:
+    for what in ["rows","program"]:
+        src = (J/f"{name}.py").read_text().replace("from lib import *", f"from lib import *\nimport lib; lib.W = pathlib.Path('{d}')")
+        r = subprocess.run([sys.executable,"-I","-c",src,what],capture_output=True,text=True)
+        print(name, what, r.returncode, r.stderr.strip().splitlines()[-1:] )
+shutil.rmtree(d)

@@ -1,0 +1,19 @@
+# part2.sh: the joined head, with part 2 on it, conflict solved, not committed
+W=/legion/scratch/tmp/impl/hostnext/wt; S=$W/packages/envoy-client/src/host/saved-follows.ts
+git -C $W checkout -q --detach ${1:-c6185a254db2eb0264ccb0f9da59264da11e58f2} || exit 1
+git -C $W cherry-pick --no-commit a4cb96042c5589daeecf9046913502bdd59895d5; git -C $W status --short -uno
+python3 -I - $S <<'PY'
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+blocks = re.findall(r"<<<<<<< [^\n]*\n(.*?)=======\n(.*?)>>>>>>> [^\n]*\n", t, re.S)
+assert len(blocks) == 2, len(blocks)
+ours, theirs = blocks[0]
+t = re.sub(r"<<<<<<< [^\n]*\n.*?>>>>>>> [^\n]*\n", lambda _: ours + "}\n\n" + theirs, t, count=1, flags=re.S)
+ours, theirs = blocks[1]
+loop = "  const takenFrom = new Set<string>();\n  for (const { record } of records) {\n"
+assert ours.endswith(loop) and theirs.endswith("  for (const { record } of inReadingOrder(records)) {\n")
+t = re.sub(r"<<<<<<< [^\n]*\n.*?>>>>>>> [^\n]*\n", lambda _: ours.replace(loop, "  for (const { record } of inReadingOrder(records)) {\n"), t, count=1, flags=re.S)
+assert "<<<<" not in t and ">>>>>>>" not in t and "takenFrom.has" not in t
+p.write_text(t)
+PY
+echo "solved $?"; cd $W/packages/envoy-client && node_modules/.bin/biome format --write src/host/saved-follows.ts | tail -1; git -C $W add $S; git --no-optional-locks -C $W diff --cached --stat | cat; grep -n "isTakeover\|takenFrom" $S

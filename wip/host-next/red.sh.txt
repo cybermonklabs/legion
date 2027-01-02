@@ -1,0 +1,32 @@
+# red.sh: the new rows on the pushed program (2a3951c6348c), and planted faults on the new one. Restores each file.
+J=/legion/scratch/tmp/impl/hostnext/join; W=/legion/scratch/tmp/impl/hostnext/wt; A=2a3951c6348cbca360554c159514dd47df6ad7af; B=$J/keep; mkdir -p $B
+SRC="packages/envoy-client/src/host/session-mail-news.ts packages/envoy-client/src/host/session-mail-host.ts packages/envoy-client/src/host/native-registry.ts packages/envoy-client/src/host/saved-follows.ts packages/envoy-client/src/host/session-transport.ts packages/claude-envoy/src/native-channel.ts"
+cd $W; for f in $SRC; do cp $f $B/$(basename $f); done
+back() { cd $W; for f in $SRC; do cp $B/$(basename $f) $f; done; }
+trap back EXIT
+N="another native process|ends while the list that lacks it|person's end of one spelling|ends, and the agent is told, where Envoy|not asked for again, by a list|leaves it out and names nothing|a topic that the first list lacks"
+echo "#### the pushed program"; for f in $SRC; do git show $A:$f > $f; done
+bash $J/go2.sh envoy-client r1 src/host/session-mail-host.test.ts -t "$N"
+bash $J/go2.sh claude-envoy r2 tests/native-channel.test.ts -t "a waiting"
+bash $J/go2.sh claude-envoy r3 tests/claude-native-mail.test.ts -t "the first list of Envoy leaves a topic"
+back
+plant() { cd $W; python3 -I - "$1" "$2" "$3" <<'PY' || { echo "fault not planted"; return 1; }
+import pathlib, sys
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+assert t.count(sys.argv[2]) == 1, t.count(sys.argv[2])
+p.write_text(t.replace(sys.argv[2], sys.argv[3]))
+PY
+}
+H=packages/envoy-client/src/host
+echo "#### a waiting unfollow is dropped where a follow is open"; plant $H/session-mail-news.ts 'kind === "follow" && saved.state' 'saved.state' && bash $J/go2.sh claude-envoy f2 tests/native-channel.test.ts -t "a waiting"; back
+echo "#### a waiting follow is a new change each time"; plant packages/claude-envoy/src/native-channel.ts 'change(changes, "unless-asked")' 'change(changes)' && bash $J/go2.sh claude-envoy f1 tests/native-channel.test.ts -t "a waiting"; back
+echo "#### a topic that is not saved counts as asked"; plant $H/session-mail-news.ts 'kind === "follow" && saved.state?.topics.includes(topic) === true' 'kind === "follow"' && bash $J/go2.sh envoy-client f9 src/host/session-mail-host.test.ts -t "$N|refused topic is told once"; back
+echo "#### a sent change stays in unsent"; plant packages/claude-envoy/src/native-channel.ts '        settle(unsent, changes)
+' '' && bash $J/go2.sh claude-envoy f3 tests/native-channel.test.ts; back
+echo "#### the ask stays open after Envoy's answer"; plant $H/saved-follows.ts '        unansweredAsk.delete(form);
+        leftSinceListed.delete(form);' '        leftSinceListed.delete(form);' && bash $J/go2.sh envoy-client f4 src/host/session-mail-host.test.ts -t "$N"; back
+echo "#### each hand-on goes out, also of a change that the library has"; plant $H/session-mail-host.ts 'changes.filter(({ id }) => !atLibrary.has(id))' 'changes' && bash $J/go2.sh envoy-client f5 src/host/session-mail-host.test.ts -t "$N"; back
+echo "#### an answer without a list counts for nothing"; plant $H/session-mail-news.ts 'heard.list ?? native.list' 'heard.list' && bash $J/go2.sh envoy-client f6 src/host/session-mail-host.test.ts -t "$N"; back
+echo "#### the silent end is told for each spelling"; plant $H/session-mail-news.ts 'waiting.has(topic) || isEnded(topic)) continue' 'waiting.has(topic)) continue' && bash $J/go2.sh envoy-client f7 src/host/session-mail-host.test.ts -t "$N"; back
+echo "#### the line with the asks is saved without a look"; plant $H/session-mail-host.ts 'asks.length === 0 ? undefined : isStillSaved' 'undefined' && bash $J/go2.sh envoy-client f8 src/host/session-mail-host.test.ts -t "$N"; back
+echo "#### done"; git status --short | head -12

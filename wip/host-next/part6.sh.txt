@@ -1,0 +1,11 @@
+J=/legion/scratch/tmp/impl/hostnext/join; W=/legion/scratch/tmp/impl/hostnext/wt; M=369d756e71c3563ffc42dd394e9ac4142c666fee; A=2a3951c6348cbca360554c159514dd47df6ad7af
+cd $W || exit 1
+[ -z "$(git status --short)" ] || { echo "the tree is not clean"; exit 1; }
+FILES=$(git diff --name-only $M $A -- packages | grep "\.ts$")
+trap 'cd $W; rm -f packages/pi-envoy/src/zz-unsub.test.ts; for f in $FILES; do git show $A:$f > $f; done; git status --short | head -5; echo "tree checked"' EXIT
+git show $A:packages/pi-envoy/test/stored-records.ts | grep -n "lastAskIn" -A8 | head -12
+for f in $FILES; do git show $M:$f > $f; done
+git show 71d1e0ce2b1:packages/pi-envoy/src/host-records-unsubscribe.test.ts > packages/pi-envoy/src/zz-unsub.test.ts
+printf '\nexport const lastAskIn = (): undefined => undefined;\n' >> packages/pi-envoy/test/stored-records.ts
+while ps -eo args | grep -E "bun test|tsgo" | grep -qv grep; do bun -e 'await Bun.sleep(1500)'; done
+cd packages/pi-envoy; timeout 200 bun test --timeout 30000 src/zz-unsub.test.ts -t "saves late" > $J/m/part6 2>&1; grep -aE "^\(fail|^\(pass|^ *[0-9]+ (pass|fail)|^Ran|^SyntaxError|^ *[-+] " $J/m/part6 | cut -c1-200 | head -20

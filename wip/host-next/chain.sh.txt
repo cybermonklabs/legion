@@ -1,0 +1,12 @@
+R=/legion/scratch/tmp/next12513/run; M=/legion/scratch/tmp/impl/hostnext/join/m
+cd $R || exit 1
+for p in "$@"; do
+  d=${p%%:*}; h=${p##*:}
+  for try in 1 2 3; do
+    if ls $d/console.log $d/out.log* > /dev/null 2>&1; then k=$d/old-$(date +%s); mkdir -p $k; mv $d/console.log $d/out.log* $k/ 2>/dev/null; fi
+    bash final.sh $d $h > $M/set.$d 2>&1
+    grep -q "exit 70" $M/set.$d || break
+  done
+  grep -a "^########" $M/set.$d
+done
+echo "chain ended"

@@ -1,0 +1,14 @@
+#!/bin/bash
+# The rows of the large change on another program. largerows.sh <label>: uses the program that stands in the tree.
+cd /legion/scratch/tmp/impl/hostnext/wt/packages || exit 1
+X=71d1e0ce2b1; L=$1; O=/legion/scratch/tmp/impl/hostnext/join/m/large.$L; : > $O
+trap 'rm -f claude-envoy/tests/zz-two.test.ts envoy-client/src/host/zz-mail.test.ts claude-envoy/tests/zz-native.test.ts pi-envoy/src/zz-unsub.test.ts' EXIT
+git show $X:packages/claude-envoy/tests/harness-two-processes.test.ts | sed 's#^import { LEFT_ELSEWHERE } from .*#const LEFT_ELSEWHERE = "it was ended in another process of this session since"#' > claude-envoy/tests/zz-two.test.ts
+git show $X:packages/claude-envoy/tests/claude-native-mail.test.ts > claude-envoy/tests/zz-native.test.ts
+git show $X:packages/envoy-client/src/host/session-mail-host.test.ts > envoy-client/src/host/zz-mail.test.ts
+git show $X:packages/pi-envoy/src/host-records-unsubscribe.test.ts > pi-envoy/src/zz-unsub.test.ts
+R() { echo "== $L: $2"; (cd $1; timeout 280 bun test --timeout 30000 $2 ${3:+-t "$3"} 2>&1 | tee -a $O | grep -aE "^Ran|^ +[0-9]+ fail|^\(fail|^SyntaxError|^error: (Cannot|Export|[A-Z])" | cut -c1-250 | head -60); }
+R claude-envoy tests/zz-two.test.ts
+R claude-envoy tests/zz-native.test.ts "a process|another process|one process|the other process|for again|unsubscribe|removal|listed"
+R envoy-client src/host/zz-mail.test.ts
+R pi-envoy src/zz-unsub.test.ts

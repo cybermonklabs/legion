@@ -1,0 +1,13 @@
+#!/bin/bash
+# Each part of the condition taken out, against the shared file whole.
+cd /legion/scratch/tmp/impl/hostnext/wt/packages/envoy-client || exit 1
+N=src/host/session-mail-news.ts
+K=/legion/scratch/tmp/impl/hostnext/join/m/news.kept.ts
+cp $N $K
+trap 'cp $K $N' EXIT
+T() { timeout 100 bun test --timeout 30000 src/host/session-mail-host.test.ts 2>&1 | grep -aE "^Ran|^\(fail" | cut -c1-230; }
+echo "== whole"; T
+echo "== every reason is passed over"; sed 's/reason !== "changed_elsewhere" || !isAskedAgain(topic)/!isAskedAgain(topic) || reason === ""/' $K > $N; cmp -s $K $N && echo SAME; T
+echo "== without leftSinceListed"; sed 's/savedBefore.leftSinceListed.has(topic) &&/true \&\&/' $K > $N; cmp -s $K $N && echo SAME; T
+echo "== without the saved list"; sed 's/topicForms(normalizeSubscriptionTopic(topic)).some((form) => isFollowed.has(form));/true;/' $K > $N; cmp -s $K $N && echo SAME; T
+echo "== one spelling only"; sed 's/topicForms(normalizeSubscriptionTopic(topic)).some((form) => isFollowed.has(form));/isFollowed.has(normalizeSubscriptionTopic(topic));/' $K > $N; cmp -s $K $N && echo SAME; T

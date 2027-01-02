@@ -1,0 +1,10 @@
+test(envoy-client): an answer for one spelling keeps the follow of the other one (INFRA-9352)
+
+A topic that was left and followed again stays while Envoy has not answered
+its new follow, also where an older end reaches the session before. Where a
+session follows both spellings of a topic, an answer for one of them must
+not count for the other. No row had that order, and a planted fault in it
+went unseen.
+
+Legion-Role: implementer
+Omp-Session: 01a2930b-b989-70dd-8c09-660fc34961f5

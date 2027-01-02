@@ -1,0 +1,10 @@
+J=/legion/scratch/tmp/impl/hostnext/join; W=/legion/scratch/tmp/impl/hostnext/wt; M=$J/m; G=/legion/scratch/tmp/merger-push.git; B=scratch/INFRA-9352-host-parts-wip; P=$W/packages/envoy-client; T=src/host/session-mail-host.test.ts
+grep -q "error TS" $M/p2-types && { echo "types are red"; exit 1; }
+(cd $W && bun scripts/semantic-line-breaks.ts packages/envoy-client/ARCHITECTURE.md | cut -c1-200)
+git -C $W commit -q --no-verify -C a4cb96042c5589daeecf9046913502bdd59895d5; echo "## commit exit $?: $(git --no-optional-locks -C $W log --oneline -1)"
+python3 -I $J/mark-row.py; (cd $P && node_modules/.bin/biome format --write $T | tail -1)
+echo "######## the row"; bash $J/go2.sh envoy-client mark-new $T -t "in both spellings"
+python3 -I $J/faults-2.py mark-of-the-other-too
+git -C $W add packages/envoy-client/$T && git -C $W commit -q --no-verify -F $J/commit-mark.txt; echo "## commit exit $?: $(git --no-optional-locks -C $W log --oneline -1)"
+C=$(git --no-optional-locks -C $W rev-parse HEAD); git -C $G fetch -q --no-tags $W $C && git -C $G push origin $C:refs/heads/$B 2>&1 | tr -d '\026' | tail -3 | cut -c1-200; git -C $G ls-remote origin refs/heads/$B
+python3 -I $J/faults-p2.py; git --no-optional-locks -C $W status --short -uno; echo "## after part 2 done"

@@ -1,0 +1,11 @@
+J=/legion/scratch/tmp/impl/hostnext/join; W=/legion/scratch/tmp/impl/hostnext/wt; A=2a3951c6348cbca360554c159514dd47df6ad7af; S=818ad3e1aef7b9ed29e671c987551e0b37f13c97
+while pgrep -f "join/part6.sh" > /dev/null; do bun -e 'await Bun.sleep(3000)'; done
+cat $J/part6.out 2>/dev/null
+cd $W || exit 1
+[ "$(git rev-parse HEAD)" = $A ] && [ -z "$(git status --short)" ] || { echo "the tree is not A"; git status --short | head -5; exit 1; }
+FILES=$(git diff --name-only $A $S -- packages | grep "\.ts$")
+put() { for f in $FILES; do if git cat-file -e $1:$f 2>/dev/null; then git show $1:$f > $f; else rm -f $f; fi; done; }
+trap 'cd $W; put $A; git status --short | head -5; echo "tree checked"' EXIT
+echo "files that differ: $(echo "$FILES" | wc -l)"
+put $S
+bash $J/largerows-free.sh times

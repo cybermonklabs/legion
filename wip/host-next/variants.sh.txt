@@ -1,0 +1,12 @@
+#!/bin/bash
+cd /legion/scratch/tmp/impl/hostnext/wt/packages/envoy-client || exit 1
+M=/legion/scratch/tmp/impl/hostnext/join/m; H=src/host
+trap 'cp $M/head/saved-follows.ts $M/head/session-mail-news.ts $H/; rm -f $H/zz-spell.test.ts' EXIT
+cp $M/zz-spell.test.ts $H/zz-spell.test.ts
+for v in aff head reviewer forms own; do
+  cp $M/head/session-mail-news.ts $H/
+  if [ $v = aff ]; then cp $M/aff-sf.ts $H/saved-follows.ts; cp $M/aff-news.ts $H/session-mail-news.ts; else cp $M/$v/saved-follows.ts $H/saved-follows.ts; fi
+  echo "== $v"
+  timeout 100 bun test --timeout 30000 $H/session-mail-host.test.ts 2>&1 | grep -aE "^Ran|^\(fail|TypeError" | sed 's/.*gives back > //' | cut -c1-200
+  timeout 60 bun test --timeout 30000 $H/zz-spell.test.ts -t ZZSPELL 2>&1 | grep -aE "^ZZ|^\(fail" | sort | cut -c1-200
+done

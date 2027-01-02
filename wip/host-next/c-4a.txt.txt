@@ -1,0 +1,13 @@
+fix(envoy-client): count a shared follow from this process's own ask (INFRA-9352)
+
+Where a process was asked for a topic while it read the saved list, and the
+other process was asked for it later and saved it first, the topic counted
+from the later ask. So a message from between the two was answered and not
+shown. It now counts from the process's own ask, where no saved leave is
+later than that ask.
+
+The saved time stays that of the other process, so the next start still
+counts from it, and the guide says so.
+
+Legion-Role: implementer
+Omp-Session: 01a2930b-b989-70dd-8c09-660fc34961f5

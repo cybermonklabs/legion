@@ -1,0 +1,7 @@
+# leave-base.sh: the final rows on the program without the rule (b698770f8e3)
+J=/legion/scratch/tmp/impl/hostnext/join; W=/legion/scratch/tmp/impl/hostnext/wt; H=packages/envoy-client/src/host; K=$J/keep-rule; mkdir -p $K
+F="saved-follows.ts session-mail-host.ts session-mail-news.ts"
+for f in $F; do cp $W/$H/$f $K/$f; done
+trap 'for f in $F; do cp $K/$f $W/$H/$f; done' EXIT
+for f in $F; do git -C $W show b698770f8e3:$H/$f > $W/$H/$f; done
+bash $J/go2.sh envoy-client lv-base src/host/session-mail-host.test.ts -t "a topic of which a follow is open"

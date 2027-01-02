@@ -1,0 +1,6 @@
+# askedpi.sh <label> <repeats>
+J=/legion/scratch/tmp/impl/hostnext/join; cd /legion/scratch/tmp/impl/hostnext/wt/packages/pi-envoy; l=$1; n=$2
+for p in $(pgrep -f 'bun test' ); do tail --pid=$p -f /dev/null; done
+cp $J/zz-askedpi.test.ts src/zz-askedpi.test.ts; rm -f $J/askedpi.$l
+JOIN_OUT=$J/askedpi.$l timeout 250 bun test --timeout 30000 --rerun-each $n src/zz-askedpi.test.ts > $J/askedpi.$l.log 2>&1; rm src/zz-askedpi.test.ts
+grep -E "^Ran|fail$|^error|TypeError" $J/askedpi.$l.log | sort | uniq -c | cut -c1-250 | head -8; echo "at $(git rev-parse --short HEAD)"; sed 's/notifications\.//g' $J/askedpi.$l | sort | uniq -c | cut -c1-420

@@ -1,0 +1,21 @@
+#!/bin/bash
+# The lock row at the swapped lines, then with a slow retry: swapped, and in the old order.
+cd /legion/scratch/tmp/impl/hostnext/wt/packages/claude-envoy || exit 1
+SRC=src/host-file-records.ts
+STEPS=tests/stopped-session.ts
+ROW="a killed process ends though a call of its store waits"
+row() {
+  for _ in $(seq "$2"); do
+    timeout 50 bun test --timeout 30000 tests/claude-native-mail.test.ts -t "$ROW" 2>&1 |
+      grep -aE "^Ran|^\((pass|fail)|^error|waited|Timed" | cut -c1-200 | tr '\n' ' '
+    echo " <- $1"
+  done
+}
+restore() { git show HEAD:packages/claude-envoy/$SRC > $SRC; git show HEAD:packages/claude-envoy/$STEPS > $STEPS; }
+trap restore EXIT
+row "swapped" 5
+sed -i 's/await delay(5)$/await delay(60)/' $SRC
+grep -c "delay(60)" $SRC
+row "swapped, slow retry" 3
+git show HEAD~1:packages/claude-envoy/$STEPS > $STEPS
+row "old order, slow retry" 2

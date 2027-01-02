@@ -1,0 +1,15 @@
+J=/legion/scratch/tmp/impl/hostnext/join; W=/legion/scratch/tmp/impl/hostnext/wt; H=$W/packages/envoy-client/src/host
+F="saved-follows.ts session-mail-news.ts session-mail-host.ts"
+free() { while ps -eo args | grep -E "bun test|tsgo" | grep -qv grep; do bun -e 'await Bun.sleep(2000)'; done; }
+mkdir -p $J/keepa; for f in $F; do cp $H/$f $J/keepa/; done
+for form in none no-mark no-once no-role full; do
+  for f in $F; do cp $J/keepa/$f $H/; done
+  if [ $form != none ]; then (cd $J/keepa && python3 -I $J/rule-a.py $W $form) || exit 1; fi
+  free; (cd $W/packages/envoy-client && timeout 250 bun test src/host/session-mail-host.test.ts -t "what a start gives back") > $J/m/a.$form 2>&1
+  echo "== $form"; grep -aE "^\(fail\)|^ *[0-9]+ (pass|fail)|SyntaxError|ReferenceError|TypeError" $J/m/a.$form | sed -e 's/what a start gives back > //' | cut -c1-200
+  if [ $form = none ] || [ $form = full ]; then free; (cd $W/packages/claude-envoy && timeout 200 bun test --timeout=60000 tests/claude-native-mail.test.ts -t "once the listener has answered for it|leaves and is asked for again|first list of Envoy|beside a process on the new path") > $J/m/ac.$form 2>&1
+  echo "== claude $form"; grep -aE "^\(fail\)|^ *[0-9]+ (pass|fail)|SyntaxError|ReferenceError" $J/m/ac.$form | cut -c1-240; fi
+done
+cd $W/packages/envoy-client && node_modules/.bin/biome format --write src/host/*.ts 2>&1 | tail -2
+cd ../claude-envoy && node_modules/.bin/biome format --write tests/claude-native-mail.test.ts | tail -1
+cd $W && git status --short | head -12

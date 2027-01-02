@@ -1,0 +1,8 @@
+# the row for both spellings as one commit on the joined base, made without the worktree
+W=/legion/scratch/tmp/impl/hostnext/wt; G=/legion/scratch/tmp/merger-push.git; B=08713bda9ad183f5716363d0e9fa761119f3c3d6; M=0337c4753a72272d6eee097a3c6c98275d8a392f; F=packages/envoy-client/src/host/session-mail-host.test.ts
+[ "$(git --no-optional-locks -C $W rev-parse $M^:$F)" = "$(git --no-optional-locks -C $W rev-parse $B:$F)" ] || { echo "the file differs below the row"; exit 1; }
+export GIT_INDEX_FILE=/legion/scratch/tmp/impl/hostnext/join/mark.index
+git -C $W read-tree $B && git -C $W update-index --cacheinfo 100644,$(git --no-optional-locks -C $W rev-parse $M:$F),$F && t=$(git -C $W write-tree) || exit 1
+c=$(git -C $W log -1 --format=%B $M | git -C $W commit-tree $t -p $B); rm -f $GIT_INDEX_FILE; unset GIT_INDEX_FILE
+git -C $W show --stat --format='%H %p %s' $c | cat; echo $c > /legion/scratch/tmp/impl/hostnext/join/mark.commit
+git -C $G fetch -q --no-tags $W $c && git -C $G push origin $c:refs/heads/scratch/INFRA-9352-both-spellings-row 2>&1 | tr -d '\026' | tail -2 | cut -c1-200; git -C $G ls-remote origin refs/heads/scratch/INFRA-9352-both-spellings-row

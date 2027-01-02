@@ -1,0 +1,4 @@
+J=/legion/scratch/tmp/impl/hostnext/join
+bash $J/red2.sh > $J/m/red2.txt 2>&1
+bash $J/plays.sh > $J/m/plays.txt 2>&1
+echo ended

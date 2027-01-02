@@ -1,0 +1,15 @@
+import ast, pathlib, subprocess
+H = pathlib.Path("/legion/scratch/tmp/impl/hostnext/wt/packages/envoy-client/src/host")
+J = "/legion/scratch/tmp/impl/hostnext/join"
+rows = (H / "session-mail-host.test.ts").read_text()
+for name in ("zz-shape", "zz-deep2", "zz-place"):
+    text = pathlib.Path(f"/legion/scratch/tmp/reviewer/t/{name}.py").read_text()
+    said = {n.targets[0].id: n.value.value for n in ast.parse(text).body if isinstance(n, ast.Assign) and isinstance(n.value, ast.Constant)}
+    a, play = said["a"], said["play"]
+    assert rows.count(a) == 1, name
+    target = H / f"zz-hn-{name}.test.ts"
+    try:
+        target.write_text(rows.replace(a, play + a)); print("########", name, flush=True)
+        subprocess.run(["bash", f"{J}/go2.sh", "envoy-client", f"play-{name}", f"src/host/{target.name}", "-t", "ZZ"])
+    finally:
+        target.unlink()

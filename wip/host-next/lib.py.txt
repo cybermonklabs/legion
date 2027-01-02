@@ -1,0 +1,13 @@
+import pathlib
+W = pathlib.Path("/legion/scratch/tmp/impl/hostnext/wt/packages")
+def sub(path, *pairs):
+    p = W / path; t = p.read_text()
+    for old, new in pairs:
+        assert t.count(old) == 1, (path, t.count(old), old[:90])
+        t = t.replace(old, new)
+    p.write_text(t)
+def note(package, name, time, body):
+    p = W / package / ".changes/unreleased" / f"INFRA-9352-{name}-Fixed-{time}.yaml"
+    d, c = time.split("-")
+    p.write_text(f"kind: Fixed\nbody: '{body}'\ntime: {d[:4]}-{d[4:6]}-{d[6:]}T{c[:2]}:{c[2:4]}:{c[4:]}.000000000Z\ncustom:\n    Issue: INFRA-9352\n")
+S = "claude-envoy/src/envoy-channel-server.ts"; T = "claude-envoy/tests/harness-two-processes.test.ts"; G = "claude-envoy/ARCHITECTURE.md"

@@ -1,0 +1,21 @@
+J=/legion/scratch/tmp/impl/hostnext/join; W=/legion/scratch/tmp/impl/hostnext/wt; H=$W/packages/envoy-client/src/host; G=$J/go2.sh
+cd $W; echo "program files against HEAD: $(git diff --stat HEAD -- packages/envoy-client/src packages/claude-envoy/src | tail -1)"
+python3 -I $J/row-again.py; cp $H/session-mail-news.ts $J/keep/; cp $H/saved-follows.ts $J/keep/
+trap 'cp $J/keep/session-mail-news.ts $J/keep/saved-follows.ts $H/' EXIT
+echo "#### the new row"; bash $G envoy-client g1 src/host/session-mail-host.test.ts -t "refused before the first list"
+echo "#### a topic that is not saved counts as asked"
+python3 -I - <<'PY'
+import pathlib
+p = pathlib.Path("/legion/scratch/tmp/impl/hostnext/wt/packages/envoy-client/src/host/session-mail-news.ts"); t = p.read_text()
+a = 'kind === "follow" && saved.state?.topics.includes(topic) === true'; assert t.count(a) == 1; p.write_text(t.replace(a, 'kind === "follow"'))
+p = pathlib.Path("/legion/scratch/tmp/impl/hostnext/join/keep/saved-follows.ts"); assert p.read_text().count("        unansweredAsk.delete(form);\n        leftSinceListed.delete(form);") == 1
+PY
+bash $G envoy-client g2 src/host/session-mail-host.test.ts -t "refused before the first list"; cp $J/keep/session-mail-news.ts $H/
+echo "#### the ask stays open after Envoy's answer, whole files"
+python3 -I - <<'PY'
+import pathlib
+p = pathlib.Path("/legion/scratch/tmp/impl/hostnext/wt/packages/envoy-client/src/host/saved-follows.ts"); t = p.read_text()
+p.write_text(t.replace("        unansweredAsk.delete(form);\n        leftSinceListed.delete(form);", "        leftSinceListed.delete(form);"))
+PY
+bash $G envoy-client g3 src/host/session-mail-host.test.ts; bash $G envoy-client g4 src/host/saved-follows.test.ts; cp $J/keep/saved-follows.ts $H/
+echo "#### done"

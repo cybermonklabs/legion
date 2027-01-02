@@ -1,0 +1,24 @@
+# part2-on.sh <head>: commit part 2 where it stands, then build it on <head>
+J=/legion/scratch/tmp/impl/hostnext/join; W=/legion/scratch/tmp/impl/hostnext/wt; S=$W/packages/envoy-client/src/host/saved-follows.ts; HEAD_=$1
+if [ "$(git --no-optional-locks -C $W rev-parse HEAD)" = c6185a254db2eb0264ccb0f9da59264da11e58f2 ]; then git -C $W commit -q --no-verify -C a4cb96042c5589daeecf9046913502bdd59895d5; fi
+git --no-optional-locks -C $W log --oneline -1; git -C $W update-ref refs/hostnext/part2-on-join HEAD
+git -C $W checkout -q --detach $HEAD_ || exit 1
+git -C $W cherry-pick --no-commit a4cb96042c5589daeecf9046913502bdd59895d5 > /dev/null 2>&1; git --no-optional-locks -C $W status --short -uno
+python3 -I - $S <<'PY'
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+one = r"<<<<<<< [^\n]*\n.*?>>>>>>> [^\n]*\n"
+blocks = re.findall(r"<<<<<<< [^\n]*\n(.*?)=======\n(.*?)>>>>>>> [^\n]*\n", t, re.S)
+assert len(blocks) == 2, len(blocks)
+ours, theirs = blocks[0]
+t = re.sub(one, lambda _: ours + "}\n\n" + theirs, t, count=1, flags=re.S)
+ours, theirs = blocks[1]
+names, loop = "  const takenFrom = new Set<string>();\n", "  for (const { record } of records) {\n"
+assert ours.count(names) == 1 and ours.count(loop) == 1
+ours = ours.replace(names, "").replace(loop, "  for (const { record } of inReadingOrder(records)) {\n")
+t = re.sub(one, lambda _: ours, t, count=1, flags=re.S)
+assert "<<<<" not in t and ">>>>>>>" not in t and "takenFrom.has" not in t
+p.write_text(t)
+PY
+echo "solved $?"; cd $W/packages/envoy-client && node_modules/.bin/biome format --write src/host/saved-follows.ts | tail -1; git -C $W add $S
+(cd $W && bun packages/contracts/scripts/gen-api.ts 2>&1 | tail -2 | cut -c1-200); git --no-optional-locks -C $W diff --cached --stat | cat; echo "## part 2 is on $HEAD_"

@@ -1,0 +1,18 @@
+# part.sh <p4d|p4a|p3> <commit file> <row pattern>: rows red, program, format, types, rows green, whole file, commit. Stops before the commit when a green run is red.
+J=/legion/scratch/tmp/impl/hostnext/join; W=/legion/scratch/tmp/impl/hostnext/wt; n=$1; C=$J/$2; t=$3; cd $W/packages
+H=tests/harness-two-processes.test.ts; B=../envoy-client/node_modules/.bin/biome
+python3 -I $J/$n.py rows || exit 1
+(cd claude-envoy && $B format --write $H | tail -1)
+U=""; [ $n = p4d ] && U=src/host/removals.test.ts && (cd envoy-client && node_modules/.bin/biome format --write $U | tail -1)
+echo "######## $n: red"; [ -n "$U" ] && bash $J/go2.sh envoy-client $n-red-u $U; bash $J/go2.sh claude-envoy $n-red $H -t "$t"; grep -aE "^error:|^[-+] " $J/m/$n-red | head -30
+python3 -I $J/$n.py program || exit 1
+(cd envoy-client && node_modules/.bin/biome format --write src/host/followed-topics.ts src/host/removals.ts src/host/follow-answers.ts | tail -1); (cd claude-envoy && $B format --write $H src/envoy-channel-server.ts src/claude-record-takeover.ts | tail -1)
+git --no-optional-locks -C $W diff --stat -- ':!*.test.ts' | cat
+echo "######## $n: green"; bash $J/go2.sh claude-envoy $n-green $H -t "$t"; bash $J/go2.sh envoy-client $n-types types; bash $J/go2.sh claude-envoy $n-types-c types
+bash $J/go2.sh claude-envoy $n-all $H
+[ -n "$U" ] && bash $J/go2.sh envoy-client $n-all-u $U && bash $J/go2.sh envoy-client $n-topics src/host/followed-topics.test.ts && bash $J/go2.sh claude-envoy $n-positions tests/claude-record-positions.test.ts
+for f in envoy-channel-follow-answers codex-follow-answers envoy-channel-follows; do bash $J/go2.sh claude-envoy $n-$f tests/$f.test.ts; done
+(cd $W && bun scripts/semantic-line-breaks.ts packages/claude-envoy/ARCHITECTURE.md | cut -c1-200)
+if [ -n "$U" ] && ! grep -qaE "^ *0 fail" $J/m/$n-all-u; then echo "## $n: NOT committed"; exit 1; fi
+if grep -q "error TS" $J/m/$n-types $J/m/$n-types-c || ! grep -qaE "^ *0 fail" $J/m/$n-all; then echo "## $n: NOT committed"; exit 1; fi
+git -C $W add packages/claude-envoy packages/envoy-client && git -C $W commit -q --no-verify -F $C; echo "## $n: commit exit $?: $(git --no-optional-locks -C $W log --oneline -1)"; git --no-optional-locks -C $W show --stat --format= HEAD | cat

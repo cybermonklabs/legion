@@ -1,0 +1,5 @@
+# relaypi.sh <label> <repeats>
+J=/legion/scratch/tmp/impl/hostnext/join; cd /legion/scratch/tmp/impl/hostnext/wt/packages/pi-envoy; l=$1; n=$2
+cp $J/zz-relaypi.test.ts src/zz-relaypi.test.ts; rm -f $J/relaypi.$l
+JOIN_OUT=$J/relaypi.$l timeout 250 bun test --timeout 30000 --rerun-each $n src/zz-relaypi.test.ts > $J/relaypi.$l.log 2>&1; rm src/zz-relaypi.test.ts
+grep -E "^Ran|fail$|^error|TypeError" $J/relaypi.$l.log | sort | uniq -c | cut -c1-250 | head -8; echo "at $(git rev-parse --short HEAD)"; sed 's/notifications\.//g' $J/relaypi.$l | sort | uniq -c | cut -c1-420

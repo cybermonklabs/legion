@@ -1,0 +1,5 @@
+# play.sh <label> [-t name]
+J=/legion/scratch/tmp/impl/hostnext/join; cd /legion/scratch/tmp/impl/hostnext/wt/packages/claude-envoy; l=$1; shift
+cp $J/zz-join.test.ts tests/zz-join.test.ts; rm -f $J/out.$l
+JOIN_OUT=$J/out.$l timeout 250 bun test --timeout 30000 tests/zz-join.test.ts "$@" 2>&1 | grep -E "^Ran|fail$|^\(fail|^error" | cut -c1-250; rm tests/zz-join.test.ts
+echo "at $(git rev-parse --short HEAD), status $(git status --short | wc -l)"; sed 's/notifications.dispatch.issue.//g' $J/out.$l | cut -c1-560

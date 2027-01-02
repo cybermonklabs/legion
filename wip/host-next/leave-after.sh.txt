@@ -1,0 +1,10 @@
+# leave-after.sh: what runs after the whole file: the conformance rows of the other stores, the native rows of Claude Code and Codex, the plays
+J=/legion/scratch/tmp/impl/hostnext/join; W=/legion/scratch/tmp/impl/hostnext/wt/packages; P=/legion/scratch/tmp/impl/hostnext/play; G=$J/go2.sh
+trap 'rm -f $W/envoy-client/src/host/zz-hn-left.test.ts $W/claude-envoy/tests/zz-hn-two.test.ts' EXIT
+bash $G claude-envoy lv-conf-claude src/claude-host-records.test.ts
+bash $G claude-envoy lv-conf-codex tests/codex-host-records.test.ts
+bash $G pi-envoy lv-conf-pi src/host-records-conformance.test.ts
+bash $G claude-envoy lv-channel tests/native-channel.test.ts
+bash $G claude-envoy lv-types-claude types
+cp $P/left.test.ts $W/envoy-client/src/host/zz-hn-left.test.ts; bash $G envoy-client left-new src/host/zz-hn-left.test.ts -t "PLAY left"; rm -f $W/envoy-client/src/host/zz-hn-left.test.ts
+cp $P/two.test.ts $W/claude-envoy/tests/zz-hn-two.test.ts; bash $G claude-envoy one-new tests/zz-hn-two.test.ts -t "PLAY one process"; grep -a "^PLAY one" $J/m/one-new | cut -c1-900

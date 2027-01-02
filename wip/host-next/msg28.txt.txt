@@ -1,0 +1,84 @@
+The six parts of the large change 71d1e0ce2b1b that are still red on the ask at once (2a3951c6348c)
+
+What the claims rest on
+
+"Run" means that I ran the large change's own rows, as they stand in 71d1e0ce2b1b, on these programs:
+- the ask at once: 2a3951c6348cbca360554c159514dd47df6ad7af
+- main: the source and test files of 369d756e71c3563ffc42dd394e9ac4142c666fee. None of these files differs on 80aab52ad370, the newest main that this clone has.
+- SharedTime's head: 818ad3e1aef7b9ed29e671c987551e0b37f13c97, which stands on 06c6c7ffd7a2 and does not have the ask at once. This run was cut off before Oh My Pi's rows.
+  SharedTime joins 2a3951c6348c into its head now. The rows have not run on that joined head yet, so each line on SharedTime's head below is about 818ad3e1aef7 only.
+"Read" means that I only read the code, a guide or a commit message.
+
+Count of red rows (run)
+File of rows                                  main       ask at once    SharedTime's head
+Claude Code, two processes (87 rows)          16         16             15
+Claude Code, native path (29 rows chosen)     9          7              2
+Oh My Pi, a person's unsubscribe (31 rows)    see 6      1              not run yet
+Every row that is red on the ask at once is red on main too. The two native rows that are red only on main are repaired by "asked again".
+
+Not run: the large change's rows in session-mail-host.test.ts. The file imports a name that only the large change has, so it does not load on any of these programs. Part 2 to 6 may have shared rows there that this list does not show.
+
+
+1. An unsubscribe of the wide form, such as T.>
+What goes wrong: one process is asked for T by its name. The other one holds T only through T.>, and is asked to leave T.> before it has read the new ask. T then ends in both.
+Lost: the topic, and so its later messages.
+On main: the same (run, 3 rows: one on the relay, two on the native path). On the native path Envoy is also asked to end T (run).
+How long it can happen: at most one heartbeat while the list can be read. The guide of claude-envoy names it as a limit, and a row on main calls it "a known loss" (read).
+SharedTime's head: repairs none, all 3 rows stay red (run).
+
+2. A start after envoy-agent, which saves its whole new list
+What goes wrong: the start reads the saved list and later saves a whole new one. What the other process did in between is overwritten.
+Lost: the topic, where the other process was asked for it in between. It is gone at this start and at the next one (run, 2 rows). In a third row the saved list lacks the topic. That row stops there, so it does not show what the two processes hold after it (run).
+The other way round: a topic that the other process left in between is back in the saved list (run, 1 row).
+On main: the same, all 4 rows (run).
+SharedTime's head: repairs none, all 4 rows stay red (run).
+
+3. A follow that the other process ends before it is answered
+What goes wrong: one process is asked for a topic, and the other one leaves it before the answer. The topic ends in both, which is right. But the answer says "already followed", where the large change says "refused: it was ended in another process of this session since".
+Lost: nothing that should have stayed. The agent is told that it follows a topic that has ended.
+On main: the same (run, 1 row).
+SharedTime's head: does not repair it, the row stays red (run).
+
+4. Times, four cases
+a) This process is asked for a topic while it reads the list, and the other one is asked for it later. A message from between the two is not shown in this process.
+   Lost: the message. On main: the same (run, 1 row). SharedTime's head: stays red (run).
+b) A start finds a topic with no saved time. It takes the time as 0, so a message from before the ask is shown.
+   Lost: nothing. An old message is shown that should not be. On main: the same (run, 1 row). SharedTime's head: stays red (run).
+c) Two asks for one topic come while the process reads the list, and a person asks in Dispatch to remove it between the two. At the next start the topic ends, though the second ask is newer.
+   Lost: the topic. On main: the same (run, 1 row). SharedTime's head: repaired, the row is green (run).
+d) An unsubscribe waits for an older save of its own list. Meanwhile the other process is asked for the topic. The unsubscribe counts from the end of that save, so it ends the newer ask.
+   Lost: the topic. On main: the same (run, 1 row). The guide of claude-envoy names it as a limit (read). SharedTime leaves it out on purpose: its change gives each ask its time, and keeps the time of a leave as on main (its own word). SharedTime's head: stays red (run).
+
+5. A person's removal in Dispatch that is older than the ask
+What goes wrong: a person asks to remove a topic, and the agent is asked for it after that. The request reaches a process late and ends the newer ask.
+Lost: the topic.
+On main: the same (run, 11 rows). In 9 of them the topic ends. In the other 2 it leaves the listener's row for a time.
+One of the 11 also has a late unsubscribe of the other process. The other 10 are only about the late request.
+SharedTime's head: repairs 5 of the 11 rows, and 6 stay red (run).
+- Green: the 5 rows of the native path.
+- Red: the 5 rows of the relay, and the row with the late unsubscribe.
+The 5 rows of the relay were green on SharedTime's earlier head 1f799ab18a4 (run). That head saved a repeated ask on both paths. 818ad3e1aef7 saves it only on the native path (read). SharedTime says that this is on purpose: Main decided it, since main promises that the relay "writes no follow". A row on main calls one of the five "a known loss" (read).
+
+6. A person's unsubscribe that another process saves late, in Oh My Pi
+What goes wrong: the late line ends a topic that the agent has asked for again since.
+Lost: the topic.
+On main: the same (run, 1 row, with a stub for a test helper that main does not have; the row does not use it).
+To know before deciding: the row writes the other process's line by hand. No row of this list shows two real processes of Oh My Pi doing this. Its guide says that with SQL storage a second process does not start under an id that is held, and that with file storage it can run under the same id only until its first write (read).
+SharedTime's head: red (its own run, on 0425a64374b).
+
+
+What is left after SharedTime's head 818ad3e1aef7
+Repaired: 4c, and the 5 native rows of part 5.
+Still red: parts 1, 2 and 3, 4a, 4b and 4d, and 6 rows of part 5.
+Part 6: red too, by SharedTime's own run on its joined head 0425a64374b, which has 2a3951c6348c in it. The row writes the late line by hand, and a line that is already in the file is read as before.
+The row of part 5 with the late unsubscribe is red there as well, also with the removal taken out of it. So it belongs to 4d (SharedTime's run).
+SharedTime has read this list and says that none of the red ones is in its change. So each of them needs a decision of its own.
+
+The order that I recommend, with lost topics first
+1. Part 2: a start loses the topic, also for the next start, and I found no line in the guide of claude-envoy that names it as a limit.
+2. 4d, and with it the row of part 5 with the late unsubscribe. By SharedTime's reading that row needs 4d first: the leave counts from the end of its late save, so the topic has ended before the removal is judged. SharedTime has checked this by a run.
+3. Part 1. It is named as a limit today.
+4. 4a, a lost message.
+5. Part 3 and 4b. Nothing is lost there.
+Not in this order: the 5 rows of the relay in part 5, since leaving them out is decided. They come back only if that decision is opened again.
+Part 6: no order from me. Its row shows no two real processes.

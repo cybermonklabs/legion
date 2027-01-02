@@ -1,0 +1,5 @@
+W=/legion/scratch/tmp/impl/hostnext/wt/packages; P=/legion/scratch/tmp/impl/hostnext/play; G=/legion/scratch/tmp/impl/hostnext/join/go2.sh; M=/legion/scratch/tmp/impl/hostnext/join/m
+trap 'rm -f $W/claude-envoy/tests/zz-hn-copies.test.ts $W/claude-envoy/tests/zz-hn-gap.test.ts' EXIT
+cp $P/copies.test.ts $W/claude-envoy/tests/zz-hn-copies.test.ts; bash $G claude-envoy p4 tests/zz-hn-copies.test.ts -t PLAY
+cp $P/gap.test.ts $W/claude-envoy/tests/zz-hn-gap.test.ts; bash $G claude-envoy p5 tests/zz-hn-gap.test.ts -t PLAY
+for f in p4 p5; do echo "## $f"; grep -a "^PLAY" $M/$f | cut -c1-900; grep -aE "^error|TypeError|ReferenceError" $M/$f | head -5; done

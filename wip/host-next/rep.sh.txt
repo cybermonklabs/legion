@@ -1,0 +1,2 @@
+cd /legion/scratch/tmp/impl/hostnext/wt/packages/claude-envoy
+timeout ${1:-55} bun test --timeout 30000 --rerun-each ${2:-25} tests/claude-native-mail.test.ts -t "is asked for before Envoy answers, stays in both" 2>&1 | grep -aE "^\((fail|pass)|fail$|pass$|^Ran" | sed 's/ \[.*//' | sort | uniq -c | cut -c1-120

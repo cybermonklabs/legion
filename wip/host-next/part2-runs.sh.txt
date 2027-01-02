@@ -1,0 +1,12 @@
+J=/legion/scratch/tmp/impl/hostnext/join; W=/legion/scratch/tmp/impl/hostnext/wt; S=$W/packages/envoy-client/src/host/saved-follows.ts
+cp $S $J/keep-own/part2.ts; git -C $W --no-optional-locks show HEAD:packages/envoy-client/src/host/saved-follows.ts > $S
+echo "######## without part 2"; bash $J/go2.sh envoy-client p2-red src/host/saved-follows.test.ts
+bash $J/go2.sh claude-envoy p2-red-c tests/harness-two-processes.test.ts -t "a start after envoy-agent, which saves"
+cp $J/keep-own/part2.ts $S
+echo "######## with part 2"; bash $J/go2.sh envoy-client p2-types types
+bash $J/go2.sh envoy-client p2-new src/host/saved-follows.test.ts
+bash $J/go2.sh claude-envoy p2-new-c tests/harness-two-processes.test.ts -t "envoy-agent"
+bash $J/go2.sh pi-envoy p2-new-p extensions/harness-rows.test.ts -t "whose messages envoy-agent brought before"
+bash $J/go2.sh envoy-client p2-host src/host/session-mail-host.test.ts
+bash $J/go2.sh envoy-client p2-proj src/host/records-projection.test.ts
+echo "## part 2 runs done"

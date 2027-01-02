@@ -1,0 +1,7 @@
+# plays.sh: the plays of part 1, as copies inside the packages, removed afterwards
+W=/legion/scratch/tmp/impl/hostnext/wt/packages; P=/legion/scratch/tmp/impl/hostnext/play; G=/legion/scratch/tmp/impl/hostnext/join/go2.sh; M=/legion/scratch/tmp/impl/hostnext/join/m
+trap 'rm -f $W/claude-envoy/tests/zz-hn-two.test.ts $W/claude-envoy/tests/zz-hn-nat.test.ts $W/pi-envoy/extensions/zz-hn-pi.test.ts' EXIT
+cp $P/two.test.ts $W/claude-envoy/tests/zz-hn-two.test.ts; bash $G claude-envoy p1 tests/zz-hn-two.test.ts -t PLAY
+cp $P/nat.test.ts $W/claude-envoy/tests/zz-hn-nat.test.ts; bash $G claude-envoy p2 tests/zz-hn-nat.test.ts -t PLAY
+cp $P/pi.test.ts $W/pi-envoy/extensions/zz-hn-pi.test.ts; bash $G pi-envoy p3 extensions/zz-hn-pi.test.ts -t PLAY
+for f in p1 p2 p3; do echo "## $f"; grep -a "^PLAY" $M/$f | cut -c1-1800; done

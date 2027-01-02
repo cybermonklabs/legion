@@ -1,0 +1,19 @@
+import pathlib, subprocess, sys
+S = pathlib.Path("/legion/scratch/tmp/impl/hostnext/wt/packages/envoy-client/src/host/saved-follows.ts")
+J = "/legion/scratch/tmp/impl/hostnext/join"
+FAULTS = {
+  "gone-record-at-the-front": ("place: readAt === -1 ? line : readAt + 0.5", "place: readAt + 0.5"),
+  "both-lists-count": ("    if (states.has(list.takenFrom)) return [];\n", ""),
+  "late-ask-ignored": ("    ...since,\n  ]);\n", "  ]);\n"),
+  "every-ask-is-late": ("(lastAskAt.get(topic) ?? 0) > writtenAt", "(lastAskAt.get(topic) ?? 0) > 0"),
+  "owed-though-asked": ("(topic) => !isIn(isAgain, topic) && !isRole(topic)", "(topic) => !isIn(again, topic) && !isRole(topic)"),
+  "list-before-its-record": ("readAt + 0.5", "readAt - 0.5"),
+}
+for name in sys.argv[1:] or FAULTS:
+    old, new = FAULTS[name]; text = S.read_text()
+    assert text.count(old) == 1, (name, text.count(old))
+    try:
+        S.write_text(text.replace(old, new)); print("######## fault:", name, flush=True)
+        subprocess.run(["bash", f"{J}/go2.sh", "envoy-client", f"fp2-{name}", "src/host/saved-follows.test.ts"])
+    finally:
+        S.write_text(text)

@@ -1,0 +1,5 @@
+W=/legion/scratch/tmp/impl/hostnext/wt
+while ps -eo args | grep -E "bun test" | grep -qv grep; do bun -e 'await Bun.sleep(3000)'; done
+cd $W/packages/envoy-client && bun ../contracts/scripts/gen-api.ts 2>&1 | tail -3
+for p in envoy-client claude-envoy pi-envoy; do cd $W/packages/$p; echo "== types $p"; bun x --no-install tsgo --noEmit 2>&1 | grep "error TS" | cut -c1-200; done
+cd $W; git status --short | grep -v "^[MADR] " | head -5; echo "types read"

@@ -1,0 +1,11 @@
+J=/legion/scratch/tmp/impl/hostnext/join
+W=/legion/scratch/tmp/impl/hostnext/wt
+H=$W/packages/envoy-client/src/host
+mkdir -p $J/keep
+for form in $FORMS; do
+  cp $J/keep/saved-follows.ts $J/keep/session-mail-news.ts $H/
+  if [ $form != none ]; then (cd $J/keep && python3 -I $J/repair-r.py $W $form) || exit 1; fi
+  (cd $W/packages/envoy-client && timeout 250 bun test src/host/session-mail-host.test.ts -t "what a start gives back") > $J/m/r.$form 2>&1
+  echo "== $form"
+  grep -aE "^\(fail\)|^ *[0-9]+ (pass|fail)|^SyntaxError|TypeError|^ReferenceError" $J/m/r.$form | sed -e 's/what a start gives back > //' | cut -c1-330
+done

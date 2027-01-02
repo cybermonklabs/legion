@@ -1,0 +1,12 @@
+J=/legion/scratch/tmp/impl/hostnext/join; W=/legion/scratch/tmp/impl/hostnext/wt
+free() { while ps -eo args | grep -E "bun test|tsgo" | grep -qv grep; do bun -e 'await Bun.sleep(2000)'; done; }
+cd $W/packages/envoy-client && node_modules/.bin/biome format --write src/host/session-mail-host.test.ts | tail -1; cd ../claude-envoy && node_modules/.bin/biome format --write src/native-channel.ts | tail -1
+cd $W && bun scripts/semantic-line-breaks.ts packages/envoy-client/ARCHITECTURE.md; echo "breaks $?"
+free; cd $W/packages/claude-envoy && bun test --timeout=60000 tests/native-channel.test.ts tests/harness-two-processes.test.ts > $J/m/l.1 2>&1
+free; bun test --timeout=60000 tests/claude-native-mail.test.ts > $J/m/l.2 2>&1
+free; cd $W/packages/envoy-client && bun test src/host/session-mail-host.test.ts > $J/m/l.3 2>&1
+bad=0; for f in 1 2 3; do echo "== l.$f"; grep -aE "^\(fail\)|^ *[0-9]+ (pass|fail)|^Ran|SyntaxError" $J/m/l.$f | cut -c1-220; grep -aqE "^ *0 fail" $J/m/l.$f || bad=1; done
+for p in envoy-client claude-envoy; do free; cd $W/packages/$p; echo "== types $p"; bun x --no-install tsgo --noEmit 2>&1 | grep "error TS" | cut -c1-200 | tee $J/m/l.types; [ -s $J/m/l.types ] && bad=1; done
+[ $bad = 1 ] && echo "NOT PUSHED" && exit 1
+cd $W && git add packages && git commit -q --amend --no-verify -F $J/commit-a.txt && H=$(git rev-parse HEAD) && echo "head $H" && git log -1 --format=%P
+git -C /legion/scratch/tmp/merger-push.git fetch -q --no-tags $W $H && git -C /legion/scratch/tmp/merger-push.git push origin $H:refs/heads/scratch/INFRA-9352-ask-at-once 2>&1 | tail -n 2 | cut -c1-200

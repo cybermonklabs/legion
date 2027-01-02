@@ -1,0 +1,18 @@
+J=/legion/scratch/tmp/impl/hostnext/join; W=/legion/scratch/tmp/impl/hostnext/wt; P=$W/packages/envoy-client; M=$J/m; T=src/host/session-mail-host.test.ts
+F="packages/envoy-client/ARCHITECTURE.md packages/envoy-client/src/host"
+green() { grep -qE "^ *0 fail$" $M/$1 && grep -qE "^ *[1-9][0-9]* pass$" $M/$1; }
+fmt() { (cd $P && node_modules/.bin/biome format --write src/host/session-mail-news.ts src/host/session-mail-host.ts src/host/saved-follows.ts $T | tail -1); }
+save() { git -C $W add $F && git -C $W commit -q --no-verify -F $J/$1; echo "## commit $1 exit $?: $(git --no-optional-locks -C $W log --oneline -1)"; }
+while kill -0 $1 2>/dev/null; do bun -e "await Bun.sleep(1000)"; done
+grep -q "error TS" $M/ask-types && { echo "types of repair 2 are red"; exit 1; }
+green ask-new || { echo "repair 2 is red"; exit 1; }
+save commit-one-ask.txt
+echo "######## Envoy's end: rows first"; python3 -I $J/envoy-end.py rows || exit 1; fmt
+bash $J/go2.sh envoy-client end-red $T -t "a topic of which a follow is open|an answer without a list"; grep -aE "^[-+] " $M/end-red | head -20
+echo "######## Envoy's end: the rule"; python3 -I $J/envoy-end.py rule || exit 1; fmt
+(cd $W && bun scripts/semantic-line-breaks.ts packages/envoy-client/ARCHITECTURE.md | cut -c1-200)
+bash $J/go2.sh envoy-client end-new $T; green end-new || exit 1
+save commit-envoy-end.txt
+echo "######## the returned check"; python3 -I $J/one-ask.py check || exit 1; fmt
+bash $J/go2.sh envoy-client check-new $T; green check-new || exit 1
+bash $J/go2.sh envoy-client check-types types; echo "## steps done"

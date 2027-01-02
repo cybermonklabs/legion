@@ -1,0 +1,9 @@
+fix(envoy-client): refuse a follow that the other process ended before its answer (INFRA-9352)
+
+Where one process of a session is asked for a topic and the other one leaves
+it before the answer, the topic ends in both, which is right. But the answer
+said that the topic is followed. It now refuses the topic and says that it
+was ended in another process of this session since.
+
+Legion-Role: implementer
+Omp-Session: 01a2930b-b989-70dd-8c09-660fc34961f5

@@ -1,0 +1,11 @@
+# left.sh: the play "A has asked, B leaves, Envoy comes back", on this head and with main's host files
+J=/legion/scratch/tmp/impl/hostnext/join; W=/legion/scratch/tmp/impl/hostnext/wt; H=$W/packages/envoy-client/src/host; M=e43b466cdf4d; K=$J/keep-left; mkdir -p $K
+F="native-registry.ts saved-follows.ts session-mail-host.ts session-mail-news.ts session-transport.ts"
+for f in $F; do cp $H/$f $K/$f; done
+trap 'for f in $F; do cp $K/$f $H/$f; done; rm -f $H/zz-hn-left.test.ts' EXIT
+python3 -I $J/left-play.py; cp $J/../play/left.test.ts $H/zz-hn-left.test.ts
+for p in here $*; do
+  [ $p = main ] && for f in $F; do git -C $W show $M:packages/envoy-client/src/host/$f > $H/$f; done
+  echo "######## program: $p"; bash $J/go2.sh envoy-client left-$p src/host/zz-hn-left.test.ts -t "PLAY left"
+  grep -a "^PLAY left" $J/m/left-$p | cut -c1-1500; grep -aE "^error|TypeError|ReferenceError" $J/m/left-$p | sort | uniq -c | head -6
+done

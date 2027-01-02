@@ -1,0 +1,6 @@
+R=/legion/scratch/tmp/next12513/run; M=/legion/scratch/tmp/impl/hostnext/join/m; H=2a3951c6348cbca360554c159514dd47df6ad7af
+for s in f a b c; do mkdir -p $R/hn-ask-$s && cp $R/hn-$s/labels.txt $R/hn-ask-$s/; done
+cd $R
+chain() { for d in "$@"; do bash final.sh $d $H > $M/set.$d 2>&1; if grep -q "exit 70" $M/set.$d; then mkdir -p $d/cluster && mv $d/console.log $d/out.log* $d/cluster/; bash final.sh $d $H > $M/set.$d 2>&1; fi; done; }
+chain hn-ask-f hn-ask-a & chain hn-ask-b hn-ask-c & wait
+cat $M/set.hn-ask-*

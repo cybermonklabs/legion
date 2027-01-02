@@ -1,0 +1,1 @@
+M=/legion/scratch/tmp/impl/hostnext/join/m; for f in $(ls -tr $M/f2-*); do echo "== ${f##*/f2-}: $(grep -aE '^ *[0-9]+ (pass|fail)$' $f | tr -s ' \n' ' ')"; grep -a "^(fail" $f | sed -e 's/what a start gives back > //' | cut -c1-170 | head -${1:-2}; done

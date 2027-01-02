@@ -1,0 +1,11 @@
+H=06c6c7ffd7a2d1d87d0dd63e4b4144ddd73baf61
+n=0
+until [ "$(git -C /legion/scratch/tmp/merger-push.git ls-remote origin refs/heads/scratch/INFRA-9352-asked-again | cut -f1)" = $H ]; do
+  n=$((n+1)); [ $n -gt 40 ] && echo "the head is not on origin" && exit 1
+  bun -e 'await Bun.sleep(15000)'
+done
+cd /legion/scratch/tmp/next12513/run
+for d in "$@"; do
+  bash final.sh $d $H | tee /legion/scratch/tmp/impl/hostnext/join/m/set.$d
+  if grep -q "exit 70" /legion/scratch/tmp/impl/hostnext/join/m/set.$d; then mkdir -p $d/cluster && mv $d/console.log $d/out.log* $d/cluster/; bash final.sh $d $H | tee /legion/scratch/tmp/impl/hostnext/join/m/set.$d; fi
+done

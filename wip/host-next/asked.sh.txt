@@ -1,0 +1,6 @@
+# asked.sh <label> <repeats> [-t name]
+J=/legion/scratch/tmp/impl/hostnext/join; cd /legion/scratch/tmp/impl/hostnext/wt/packages/claude-envoy; l=$1; n=$2; shift 2
+for p in $(pgrep -f 'bun test' ); do tail --pid=$p -f /dev/null; done
+cp $J/zz-asked.test.ts tests/zz-asked.test.ts; rm -f $J/asked.$l
+JOIN_OUT=$J/asked.$l timeout 250 bun test --timeout 30000 --rerun-each $n tests/zz-asked.test.ts "$@" > $J/asked.$l.log 2>&1; rm tests/zz-asked.test.ts
+grep -E "^Ran|fail$|^error|TypeError" $J/asked.$l.log | sort | uniq -c | cut -c1-250 | head -8; echo "at $(git rev-parse --short HEAD)"; sed 's/notifications\.//g' $J/asked.$l | sort | uniq -c | cut -c1-420

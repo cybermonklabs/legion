@@ -1,0 +1,20 @@
+fix(envoy-client): the new list after envoy-agent counts where it was made (INFRA-9352)
+
+A start after envoy-agent reads the saved topics, asks the listener for the
+row and then saves a whole new list. A topic that another process of the
+session was asked for meanwhile was missing from that list, and was lost
+where that process ended before its next read. A topic that it left
+meanwhile came back. A topic that it was asked for before, and that the row
+did not have yet, was lost as well.
+
+The list now names the last record that it was made from, and the shared
+reader counts it right behind that record. So what another process saves
+after it counts on top, for all three hosts, and no start has to try again.
+A topic that was asked for after envoy-agent wrote its file stays, also
+where the row lacks it. An older build ignores the name and counts the list
+where its line stands, as before.
+
+The change notes name what all repairs of this change give a user.
+
+Legion-Role: implementer
+Omp-Session: 01a2930b-b989-70dd-8c09-660fc34961f5

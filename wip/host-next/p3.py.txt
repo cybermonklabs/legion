@@ -1,0 +1,18 @@
+import sys; sys.path.insert(0, "/legion/scratch/tmp/impl/hostnext/join")
+from lib import *
+J = pathlib.Path("/legion/scratch/tmp/impl/hostnext/join")
+what = sys.argv[1]
+if what == "rows":
+    sub("envoy-client/src/host/follow-answers.ts", ('''export const NO_LONGER_LISTED = "Envoy's list of this session no longer holds it";
+''', '''export const NO_LONGER_LISTED = "Envoy's list of this session no longer holds it";
+export const LEFT_ELSEWHERE = "it was ended in another process of this session since";
+'''))
+    row = (J / "row-3.txt").read_text()
+    sub(T, ('import { FOLLOW_NOT_SAVED } from "@legion/envoy-client/delivery-ledger"\n', 'import { FOLLOW_NOT_SAVED } from "@legion/envoy-client/delivery-ledger"\nimport { LEFT_ELSEWHERE } from "@legion/envoy-client/host/follow-answers"\n'),
+        ('  test("ends in both where the line of the unsubscribe has the time of its writing, as an earlier plugin gives it"', row + '  test("ends in both where the line of the unsubscribe has the time of its writing, as an earlier plugin gives it"'))
+else:
+    sub(S, ("  followRefusal,\n  NO_LONGER_LISTED,\n", "  followRefusal,\n  LEFT_ELSEWHERE,\n  NO_LONGER_LISTED,\n"),
+        ("      endFollows(gone.filter((topic) => !again.includes(topic)))\n", "      const ended = gone.filter((topic) => !again.includes(topic))\n      refusedFollows.refuse(ended, LEFT_ELSEWHERE)\n      endFollows(ended)\n"))
+    a = "  A start and a heartbeat read the list once more after the listener's row, so a topic that the other process followed in between is not taken off.\n"
+    sub(G, (a, "  Where the other process ends a topic between a follow here and its answer, that answer refuses the topic and says why, so no agent reads that it follows a topic that is gone.\n" + a))
+    note("claude-envoy", "ended-elsewhere", "20270102-050000", "Where one Claude Code or Codex session runs in two processes, `envoy_subscribe` now refuses a topic that the other one ended before the answer, and says so. Until now it answered that the topic is followed.")

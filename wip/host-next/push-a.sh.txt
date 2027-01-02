@@ -1,0 +1,18 @@
+J=/legion/scratch/tmp/impl/hostnext/join; W=/legion/scratch/tmp/impl/hostnext/wt
+cd $W/packages/envoy-client && python3 -I - <<'PY'
+import pathlib
+p = pathlib.Path("/legion/scratch/tmp/impl/hostnext/wt/packages/envoy-client/src/host/session-mail-host.test.ts")
+t = p.read_text()
+old = '''        asked: ["follow deploys"],
+        saved,
+      });
+'''
+assert t.count(old) == 1
+p.write_text(t.replace(old, old.replace("        saved,\n", "        saved: [...saved],\n")))
+PY
+node_modules/.bin/biome format src/host/session-mail-host.test.ts | tail -1
+bun x --no-install tsgo --noEmit 2>&1 | grep "error TS" | cut -c1-200 | tee $J/m/p.types
+bun test src/host/session-mail-host.test.ts > $J/m/p.1 2>&1; grep -aE "^\(fail\)|^ *[0-9]+ (pass|fail)" $J/m/p.1
+if [ -s $J/m/p.types ] || ! grep -aqE "^ *0 fail" $J/m/p.1; then echo "NOT PUSHED"; exit 1; fi
+cd $W && git add packages && git commit -q --amend --no-verify -F $J/commit-a.txt && H=$(git rev-parse HEAD) && echo "head $H on $(git log -1 --format=%P)" && git status --short | head -3
+git -C /legion/scratch/tmp/merger-push.git fetch -q --no-tags $W $H && git -C /legion/scratch/tmp/merger-push.git push origin $H:refs/heads/scratch/INFRA-9352-ask-at-once > $J/m/p.push 2>&1; echo "push exit $?"; tail -n 2 $J/m/p.push | cut -c1-200

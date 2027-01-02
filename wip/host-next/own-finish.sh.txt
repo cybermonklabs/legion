@@ -1,0 +1,11 @@
+J=/legion/scratch/tmp/impl/hostnext/join; W=/legion/scratch/tmp/impl/hostnext/wt; G=/legion/scratch/tmp/merger-push.git; B=scratch/INFRA-9352-ask-at-once
+while kill -0 36648 2>/dev/null; do bun -e "await Bun.sleep(1000)"; done
+echo "## types"; grep -c "error TS" $J/m/own-types; tail -3 $J/m/own-types | cut -c1-300
+bash $J/go2.sh envoy-client own-whole src/host/session-mail-host.test.ts
+echo "## guide"; (cd $W && bun scripts/semantic-line-breaks.ts packages/envoy-client/ARCHITECTURE.md | cut -c1-300)
+grep -qE "^ *0 fail$" $J/m/own-whole && ! grep -q "error TS" $J/m/own-types || { echo "## stopped before the commit"; exit 1; }
+git -C $W add packages/envoy-client/ARCHITECTURE.md packages/envoy-client/src/host/session-mail-news.ts packages/envoy-client/src/host/session-mail-host.ts packages/envoy-client/src/host/session-mail-host.test.ts packages/envoy-client/src/native/session-news.ts
+git -C $W commit -q --no-verify -F $J/commit-own.txt; echo "## commit exit $?"
+C=$(git -C $W rev-parse HEAD); git -C $W log --oneline -2; git -C $W show --stat --format= HEAD; echo "## left over"; git -C $W status --short
+git -C $G fetch -q --no-tags $W $C && git -C $G push origin $C:refs/heads/$B 2>&1 | tr -d '\026' | tail -5 | cut -c1-300
+echo "## on origin"; git -C $G ls-remote origin refs/heads/$B; echo "## done"

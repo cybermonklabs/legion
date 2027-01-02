@@ -1,0 +1,10 @@
+J=/legion/scratch/tmp/impl/hostnext/join; W=/legion/scratch/tmp/impl/hostnext/wt; M=369d756e71c3563ffc42dd394e9ac4142c666fee; A=2a3951c6348cbca360554c159514dd47df6ad7af
+cd $W || exit 1
+[ "$(git rev-parse HEAD)" = $A ] && [ -z "$(git status --short)" ] || { echo "the tree is not A"; exit 1; }
+FILES=$(git diff --name-only $M $A -- packages | grep "\.ts$")
+back() { cd $W; for f in $FILES; do git show $A:$f > $f; done; git status --short | head -5; echo "tree checked"; }
+trap back EXIT
+echo "files of these that main changed since $M: $(git diff --name-only $M origin/main -- $FILES 2>/dev/null | wc -l)"
+bash $J/largerows-free.sh ask
+for f in $FILES; do git show $M:$f > $f; done
+bash $J/largerows-free.sh main

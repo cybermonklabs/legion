@@ -1,0 +1,8 @@
+#!/bin/bash
+# The architect's order as shared rows and in Claude Code.
+cd /legion/scratch/tmp/impl/hostnext/wt/packages || exit 1
+F() { grep -aE "^Ran|^ +[0-9]+ (pass|fail)|^\((pass|fail)|^error|^[-+] +[\"\[a-z]" | cut -c1-210; }
+echo "== $1: shared"
+(cd envoy-client && timeout 60 bun test --timeout 30000 src/host/session-mail-host.test.ts -t "leaves and follows again on the relay" 2>&1 | F)
+echo "== $1: Claude Code"
+(cd claude-envoy && timeout 100 bun test --timeout 30000 tests/claude-native-mail.test.ts -t "a topic that a process on the relay leaves and is asked for again" 2>&1 | F)

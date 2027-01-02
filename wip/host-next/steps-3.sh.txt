@@ -1,0 +1,13 @@
+J=/legion/scratch/tmp/impl/hostnext/join; W=/legion/scratch/tmp/impl/hostnext/wt; P=$W/packages/envoy-client; M=$J/m; T=src/host/session-mail-host.test.ts; S=$P/src/host/saved-follows.ts
+green() { grep -qE "^ *0 fail$" $M/$1 && grep -qE "^ *[1-9][0-9]* pass$" $M/$1; }
+fmt() { (cd $P && node_modules/.bin/biome format --write src/host/session-mail-news.ts src/host/session-mail-host.ts src/host/saved-follows.ts $T | tail -1); }
+rm -f $M/check-new $M/check-types $M/end-new
+cp $S $J/keep-own/end-rule.ts; git -C $W --no-optional-locks show HEAD:packages/envoy-client/src/host/saved-follows.ts > $S
+echo "######## without the rule"; bash $J/go2.sh envoy-client end-red $T -t "a topic of which a follow is open|an answer without a list"
+cp $J/keep-own/end-rule.ts $S; fmt
+echo "######## with the rule"; bash $J/go2.sh envoy-client end-new $T; green end-new || exit 1
+(cd $W && bun scripts/semantic-line-breaks.ts packages/envoy-client/ARCHITECTURE.md | cut -c1-200)
+git -C $W add packages/envoy-client/ARCHITECTURE.md packages/envoy-client/src/host && git -C $W commit -q --no-verify -F $J/commit-envoy-end.txt; echo "## commit exit $?: $(git --no-optional-locks -C $W log --oneline -1)"
+echo "######## the returned check"; python3 -I $J/one-ask.py check || exit 1; fmt
+bash $J/go2.sh envoy-client check-new $T; green check-new || exit 1
+bash $J/go2.sh envoy-client check-types types; echo "## steps done"

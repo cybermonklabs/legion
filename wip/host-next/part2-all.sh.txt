@@ -1,0 +1,4 @@
+J=/legion/scratch/tmp/impl/hostnext/join
+n=0; while ! grep -q "MilestoneRead" /legion/scratch/tmp/impl/hostnext/wt/packages/contracts/src/dispatch-api-v2.generated.ts && [ $n -lt 60 ]; do n=$((n+1)); bun -e "await Bun.sleep(2000)"; done
+n=0; while ps -eo args | grep -v grep | grep -q "part2-on.sh" && [ $n -lt 90 ]; do n=$((n+1)); bun -e "await Bun.sleep(2000)"; done
+rm -f $J/m/p2-*; bash $J/part2-runs.sh; bash $J/part2-after.sh

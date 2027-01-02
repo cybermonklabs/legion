@@ -1,0 +1,27 @@
+#!/bin/bash
+# The final rule whole, and with each part taken out.
+cd /legion/scratch/tmp/impl/hostnext/wt/packages/envoy-client || exit 1
+N=src/host/saved-follows.ts; K=/legion/scratch/tmp/impl/hostnext/join/m/sf.final.ts; cp $N $K
+trap 'cp $K $N' EXIT
+T() { cmp -s $K $N && [ "$1" != whole ] && echo SAME; echo "== $1"; timeout 100 bun test --timeout 30000 src/host/session-mail-host.test.ts 2>&1 | grep -aE "^Ran|^\(fail|TypeError" | sed 's/.*gives back > //' | cut -c1-190; }
+T whole
+python3 -I - "$K" "$N" 1 <<'P'
+import sys; s=open(sys.argv[1]).read(); a="if (change.native === undefined) for"; assert s.count(a)==1; open(sys.argv[2],'w').write(s.replace(a,"for"))
+P
+T "each leave marks, not only one on the relay"
+python3 -I - "$K" "$N" <<'P'
+import sys; s=open(sys.argv[1]).read(); a="if (change.native === undefined) for"; assert s.count(a)==1; open(sys.argv[2],'w').write(s.replace(a,"if (false) for"))
+P
+T "a leave on the relay does not mark"
+python3 -I - "$K" "$N" <<'P'
+import sys; s=open(sys.argv[1]).read(); a="else if (!forms.some((form) => sets?.topics.has(form) === true))"; assert s.count(a)==1; open(sys.argv[2],'w').write(s.replace(a,"else"))
+P
+T "an unfollow marks also where the other spelling stays"
+python3 -I - "$K" "$N" <<'P'
+import sys; s=open(sys.argv[1]).read(); a="else if (!forms.some((form) => sets?.topics.has(form) === true))"; assert s.count(a)==1; open(sys.argv[2],'w').write(s.replace(a,"else if (false)"))
+P
+T "an unfollow does not mark"
+python3 -I - "$K" "$N" <<'P'
+import sys; s=open(sys.argv[1]).read(); a="        for (const form of forms) leftSinceListed.add(form);\n    }"; assert s.count(a)==1,s.count(a); open(sys.argv[2],'w').write(s.replace(a,"        leftSinceListed.add(topic);\n    }"))
+P
+T "an unfollow marks one spelling only"

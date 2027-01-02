@@ -1,0 +1,8 @@
+J=/legion/scratch/tmp/impl/hostnext/join; W=/legion/scratch/tmp/impl/hostnext/wt
+n=0; while ps -eo args | grep -E "bun test|tsgo" | grep -qv grep && [ $n -lt 60 ]; do n=$((n+1)); read -t 5 < <(:) ; bun -e 'await Bun.sleep(5000)'; done
+echo "waited $n"
+for p in envoy-client claude-envoy pi-envoy; do cd $W/packages/$p; echo "== types $p"; bun x --no-install tsgo --noEmit 2>&1 | grep "error TS" | grep -v "dispatch-api-v2\|dispatch-http\|render-issue" | cut -c1-200 | head -8; done
+cd $W/packages/envoy-client; bun test src/host/session-mail-host.test.ts src/host/saved-follows.test.ts src/host/native-removals.test.ts src/host/session-transport.test.ts > $J/m/j.1 2>&1
+cd $W/packages/claude-envoy; bun test tests/harness-two-processes.test.ts > $J/m/j.2 2>&1
+bun test --timeout=60000 tests/claude-native-mail.test.ts -t "once the listener has answered for it|leaves and is asked for again|first list of Envoy|beside a process on the new path" > $J/m/j.3 2>&1
+for f in 1 2 3; do echo "== j.$f"; grep -aE "^\(fail\)|^ *[0-9]+ (pass|fail)|^Ran|SyntaxError" $J/m/j.$f | cut -c1-220; done
