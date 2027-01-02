@@ -283,7 +283,7 @@ func (state *startupState) serve() {
 		processes.RunPrune(ctx, database.Pool, leases.jobs[jobRegistryPrune], boot.LeaseInterval)
 	})
 	state.awaitPrivateProjects()
-	state.observer.Mount(mountedMethods())
+	state.observer.Mount(routes.TimedRoutes())
 	if !state.gate.openAfterRegistration(ctx, handler) {
 		cancel()
 		waitForJob(state.embeddingStopped)
