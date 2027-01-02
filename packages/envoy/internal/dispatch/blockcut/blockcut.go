@@ -37,7 +37,8 @@ func OfUpload(block *pmdoc.Node, text string, changes []textparts.Range) (cuts [
 	for _, change := range changes {
 		first, starts := b.borderOfText(change.Start-1, -1)
 		last, ends := b.borderOfText(change.End, 1)
-		if b.nested && strings.Contains(text[change.Start:change.End], "\n") || !b.cut(first, last, starts, ends) {
+		s, found := b.stretchOf(first, last, starts, ends)
+		if !found || change.Start < s.first.text || change.End > s.last.text || b.nested && strings.Contains(text[change.Start:change.End], "\n") || !b.add(s) {
 			return nil, false
 		}
 	}
@@ -57,7 +58,7 @@ func OfEdit(block *pmdoc.Node, text string, changes []pmdoc.Range) (cuts []Cut, 
 		first, starts := b.borderOfLetters(from-1, -1)
 		last, ends := b.borderOfLetters(to, 1)
 		first.in, last.in = p, p
-		if !b.cut(first, last, starts, ends) {
+		if s, found := b.stretchOf(first, last, starts, ends); !found || !b.add(s) {
 			return nil, false
 		}
 	}
@@ -112,7 +113,7 @@ func blockOf(node *pmdoc.Node, text string) *block {
 	var walk func(node *pmdoc.Node, at int, inCell bool)
 	walk = func(node *pmdoc.Node, at int, inCell bool) {
 		if node.Type == "paragraph" {
-			b.add(&letters, node, at+1, inCell)
+			b.addParagraph(&letters, node, at+1, inCell)
 			return
 		}
 		at++
@@ -126,7 +127,7 @@ func blockOf(node *pmdoc.Node, text string) *block {
 	return b
 }
 
-func (b *block) add(letters *strings.Builder, node *pmdoc.Node, start int, inCell bool) {
+func (b *block) addParagraph(letters *strings.Builder, node *pmdoc.Node, start int, inCell bool) {
 	p := &paragraph{node: node, start: start, inCell: inCell, letters: textparts.Range{Start: letters.Len()}}
 	for _, child := range node.Children {
 		words := child.Text
@@ -272,7 +273,7 @@ func lone(own, other string, words textparts.Range) (int, bool) {
 	return at, at >= 0 && !strings.Contains(other[at+1:], key)
 }
 
-func (b *block) cut(first, last border, starts, ends bool) bool {
+func (b *block) stretchOf(first, last border, starts, ends bool) (stretch, bool) {
 	p := first.in
 	switch {
 	case p == nil && last.in != nil:
@@ -281,25 +282,25 @@ func (b *block) cut(first, last border, starts, ends bool) bool {
 		p = b.paragraphs[0]
 	}
 	if p == nil || last.in != nil && last.in != p || p.inCell && !(starts && ends) {
-		return false
+		return stretch{}, false
 	}
 	if !starts {
 		var ok bool
 		if first, ok = b.opening(p); !ok {
-			return false
+			return stretch{}, false
 		}
 	}
 	if !ends {
 		var ok bool
 		if last, ok = b.closing(p, first.text); !ok {
-			return false
+			return stretch{}, false
 		}
 	}
-	if first.unit > last.unit || first.text > last.text {
-		return false
-	}
-	s := stretch{first: first, last: last, starts: !starts, ends: !ends, changes: 1}
-	if before := len(b.cuts) - 1; before >= 0 && b.cuts[before].last.text >= first.text {
+	return stretch{first: first, last: last, starts: !starts, ends: !ends, changes: 1}, first.unit <= last.unit && first.text <= last.text
+}
+
+func (b *block) add(s stretch) bool {
+	if before := len(b.cuts) - 1; before >= 0 && b.cuts[before].last.text >= s.first.text {
 		return b.cuts[before].join(s)
 	}
 	b.cuts = append(b.cuts, s)
