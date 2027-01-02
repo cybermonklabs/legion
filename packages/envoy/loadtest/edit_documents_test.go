@@ -21,6 +21,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
+)
+
+const (
+	classedSpecLength  = int64(35)
+	classedNotesLength = int64(20)
 )
 
 var (
@@ -72,11 +78,23 @@ func classedCopy(t *testing.T) targetCopy {
 }
 
 func specRow(hour, day, texts int64) editedDocument {
-	return editedDocument{Kind: "doc", Spec: true, Open: true, Hour: hour, Day: day, Texts: texts, TextsDay: &texts}
+	return editedDocument{Kind: "doc", Spec: true, Open: true, Hour: hour, Day: day, Texts: texts, TextsDay: &texts, Length: new(classedSpecLength), LengthDay: new(classedSpecLength), ProjectRank: 1}
 }
 
 func otherRow(hour, first, texts int64, project bool) editedDocument {
-	return editedDocument{Kind: "doc", Open: true, Hour: hour, HourFirst: first, Day: hour, DayFirst: first, Texts: texts, ProjectDocument: project}
+	d := editedDocument{Kind: "doc", Open: true, Hour: hour, HourFirst: first, Day: hour, DayFirst: first, Texts: texts, ProjectDocument: project, Length: new(classedNotesLength), ProjectRank: 1}
+	if project {
+		d.ProjectRank = 0
+	}
+	return d
+}
+
+func withoutLengths(in *editDocumentsInput) *editDocumentsInput {
+	for i := range in.File.Documents {
+		d := &in.File.Documents[i]
+		d.Length, d.LengthDay, d.ProjectRank = nil, nil, 0
+	}
+	return in
 }
 
 func classedProduction() *editDocumentsInput {
@@ -216,7 +234,10 @@ func TestAnEditedDocumentKeepsItsShareOverTheReplicasOfACopy(t *testing.T) {
 	c, rec := multipliedTargetCopy(t, 2)
 	in := &editDocumentsInput{File: editDocumentsFile{Schema: editDocumentsSchema, Hour: time.Now().UTC().Truncate(time.Hour), Documents: []editedDocument{specRow(5, 5, 4)}}}
 	spec := c.value(t, `select id::text from artifacts where issue_key = 'ED-1' and is_primary`)
+	length := int64(len(c.value(t, `select `+versions.TextOf("v")+` from artifact_versions v where v.artifact_id = $1::uuid order by v.number desc limit 1`, spec)))
+	in.File.Documents[0].Length, in.File.Documents[0].LengthDay = &length, &length
 	route := targetRoute(mixDocumentEditRoute, accesslog.KindSharedToken, landing)
+	route.RequestsPerDay = 24 * 10
 	drawn := func(d *mixDrawer) map[string]int {
 		out := map[string]int{}
 		r := rand.New(rand.NewPCG(5, 8))
@@ -247,16 +268,22 @@ func TestAnEditedDocumentKeepsItsShareOverTheReplicasOfACopy(t *testing.T) {
 	}
 }
 
+func (c targetCopy) checked(t *testing.T, in *editDocumentsInput, rec copyRecord, rate float64) (*editDocumentsRecord, error) {
+	t.Helper()
+	day := mixSource{From: time.Now().Add(-24 * time.Hour), To: time.Now().Add(24 * time.Hour)}
+	s, err := planMixSetup(mixReplayOptions{rate: rate, sessions: 1, hour: mixHourDay, rngSeed: 7, editDocuments: in}, mixDocument{Schema: mixSchema, Source: day, Routes: classedRoutes()}, "", rec, "", dryMixPools(16))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checked, err := checkMixTargets(context.Background(), c.url, s, 0, time.Hour)
+	return checked.EditDocuments, err
+}
+
 func TestARunWithoutProductionsClassesDoesNotStart(t *testing.T) {
 	t.Parallel()
 	c := classedCopy(t)
-	day := mixSource{From: time.Now().Add(-24 * time.Hour), To: time.Now().Add(24 * time.Hour)}
 	check := func(in *editDocumentsInput) error {
-		s, err := planMixSetup(mixReplayOptions{rate: 1, sessions: 1, hour: mixHourDay, rngSeed: 7, editDocuments: in}, mixDocument{Schema: mixSchema, Source: day, Routes: classedRoutes()}, "", classedRecord(1), "", dryMixPools(16))
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = checkMixTargets(context.Background(), c.url, s, 0, time.Hour)
+		_, err := c.checked(t, in, classedRecord(1), 1)
 		return err
 	}
 	if err := check(classedProduction()); err != nil {
@@ -267,6 +294,7 @@ func TestARunWithoutProductionsClassesDoesNotStart(t *testing.T) {
 	if err := check(heavier); err == nil || !strings.Contains(err.Error(), "specs") || strings.Contains(err.Error(), "no document") {
 		t.Errorf("a plan whose specs read 30%% fewer texts than production's ended with %v, want a refusal by the specs' mean", err)
 	}
+	t.Run("nor one without its lengths or its pace", func(t *testing.T) { refusesOtherLengthsAndPaces(t, c) })
 	c.exec(t, `update issues set closed_at = now() where key = 'ED-10'`)
 	if err := check(classedProduction()); err == nil || !strings.Contains(err.Error(), "specs with more than 2000 texts") || !strings.Contains(err.Error(), "4.0%") {
 		t.Errorf("a copy whose only spec above 2000 texts is closed ended with %v, want a refusal that names the class and production's 4.0%%", err)
@@ -319,6 +347,8 @@ func TestProductionsDocumentsCountTextsUpToTheEndOfTheirHourAndDay(t *testing.T)
 	c.exec(t, `insert into comments (issue_key, author, body, created_at) values ('ED-1', '{}', 'In the next hour.', '2026-12-29T01:00:00Z'), ('ED-1', '{}', 'In the next day.', '2026-12-30T00:00:00Z')`)
 	c.exec(t, `update artifact_versions set created_at = '2026-12-20T00:00:00Z'`)
 	c.exec(t, `update artifact_versions v set created_at = '2026-12-29T00:59:59Z' from artifacts a where a.id = v.artifact_id and a.issue_key = 'ED-1' and (v.number > 1 or a.name = 'plan.md')`)
+	c.exec(t, `with last as (select v.artifact_id, max(v.number) as number from artifact_versions v join artifacts a on a.id = v.artifact_id where a.issue_key = 'ED-1' and a.is_primary group by 1)
+		insert into artifact_versions (id, artifact_id, number, markdown, authors, named, created_at) select gen_random_uuid(), artifact_id, number + 1, repeat('é', 54321), '[]', false, '2026-12-29T12:00:00Z' from last`)
 	conn, err := pgx.Connect(ctx, c.url)
 	if err != nil {
 		t.Fatal(err)
@@ -357,6 +387,9 @@ func TestProductionsDocumentsCountTextsUpToTheEndOfTheirHourAndDay(t *testing.T)
 	if spec.Hour != 1 || spec.HourFirst != 0 || spec.Texts != 4 || spec.TextsDay == nil || *spec.TextsDay != 5 {
 		t.Errorf("the spec is %+v with %d texts at the day's end, want one later version, 4 texts at the hour's end and 5 at the day's", spec, *spec.TextsDay)
 	}
+	if *spec.Length == 0 || *spec.Length > 1000 || *spec.LengthDay != 54300 || spec.ProjectRank != 1 {
+		t.Errorf("the spec has %d characters at the hour's end and %d at the day's in the project of rank %d, want its short text, then 54300 of the 54321, and rank 1", *spec.Length, *spec.LengthDay, spec.ProjectRank)
+	}
 	if plan.Hour != 1 || plan.HourFirst != 1 || plan.Texts != 0 || plan.TextsDay != nil {
 		t.Errorf("the plan is %+v, want one first version and no text", plan)
 	}
@@ -378,9 +411,24 @@ func TestProductionsSharesComeFromLaterVersionsOfDocuments(t *testing.T) {
 	}
 }
 
+func standInsOf(t *testing.T, units []editUnit, held []editCandidate, pace float64) map[string]float64 {
+	t.Helper()
+	choice, err := chooseStandIns(units, held, editGroups{pace, pace, pace}, editReach, func(c editCandidate) (bool, error) { return c.id != "fixed", nil })
+	if err != nil || len(choice.missing) != 0 {
+		t.Fatalf("missing %v (%v)", choice.missing, err)
+	}
+	got := map[string]float64{}
+	for _, s := range choice.standIns {
+		got[s.id] = s.versions
+	}
+	return got
+}
+
 func TestStandInsAreTheNearestDocumentsThatAnEditCanChange(t *testing.T) {
 	t.Parallel()
-	unit := func(versions float64, texts int64) editUnit { return editUnit{editWeight: editWeight{versions, texts}} }
+	unit := func(versions float64, texts int64) editUnit {
+		return editUnit{editWeight: editWeight{versions: versions, texts: texts}}
+	}
 	held := func(id string, texts int64) editCandidate { return editCandidate{id: id, texts: texts} }
 	for _, tc := range []struct {
 		name  string
@@ -392,21 +440,119 @@ func TestStandInsAreTheNearestDocumentsThatAnEditCanChange(t *testing.T) {
 		{"documents as near share the versions", []editUnit{unit(5, 0), unit(4, 0), unit(1, 0)}, []editCandidate{held("a", 0), held("b", 0)}, map[string]float64{"a": 5, "b": 5}},
 		{"one whose history holds no change is passed over", []editUnit{unit(2, 600)}, []editCandidate{held("fixed", 600), held("b", 1900)}, map[string]float64{"b": 2}},
 	} {
-		chosen, missing, err := chooseStandIns(tc.units, tc.held, func(c editCandidate) (bool, error) { return c.id != "fixed", nil })
-		if err != nil || len(missing) != 0 {
-			t.Fatalf("%s: missing %v (%v)", tc.name, missing, err)
-		}
-		got := map[string]float64{}
-		for _, s := range chosen {
-			got[s.id] = s.versions
-		}
-		if fmt.Sprint(got) != fmt.Sprint(tc.want) {
+		if got := standInsOf(t, tc.units, tc.held, 1); fmt.Sprint(got) != fmt.Sprint(tc.want) {
 			t.Errorf("%s: the versions fall on %v, want %v", tc.name, got, tc.want)
 		}
 	}
-	_, missing, err := chooseStandIns([]editUnit{unit(2, 600)}, []editCandidate{held("fixed", 600), held("b", 90)}, func(c editCandidate) (bool, error) { return c.id != "fixed", nil })
-	if err != nil || missing[editCell{false, 5}] != 2 {
-		t.Errorf("a class whose only document takes no edit leaves %v (%v), want its 2 versions missing", missing, err)
+	choice, err := chooseStandIns([]editUnit{unit(2, 600)}, []editCandidate{held("fixed", 600), held("b", 90)}, editGroups{1, 1, 1}, editReach, func(c editCandidate) (bool, error) { return c.id != "fixed", nil })
+	if err != nil || choice.missing[editCell{false, 5}] != 2 {
+		t.Errorf("a class whose only document takes no edit leaves %v (%v), want its 2 versions missing", choice.missing, err)
+	}
+}
+
+func TestStandInsAreAsLongAsProductionsDocuments(t *testing.T) {
+	t.Parallel()
+	unit := func(versions float64, texts, length int64) editUnit {
+		return editUnit{editWeight: editWeight{versions: versions, texts: texts, length: length, rank: 1}, heavy: versions > editHeavyDay}
+	}
+	held := func(id string, texts, length int64) editCandidate {
+		return editCandidate{id: id, texts: texts, length: length, rank: 1}
+	}
+	got := standInsOf(t, []editUnit{unit(4, 300, 400_000), unit(5, 300, 4_000)}, []editCandidate{held("short", 300, 5_000), held("long", 310, 390_000)}, 1)
+	if got["long"] != 4 || got["short"] != 5 {
+		t.Errorf("the versions fall on %v, want the 4 of the long document on the long one and the 5 of the short on the short", got)
+	}
+	got = standInsOf(t, []editUnit{unit(80, 200, 400_000)}, []editCandidate{held("as many texts", 200, 300_000), held("as long", 480, 400_000)}, 1)
+	if got["as long"] != 80 {
+		t.Errorf("a document with 80 versions falls on %v, want the one as long, though its texts are further off", got)
+	}
+}
+
+func TestNoStandInGetsMoreVersionsThanItsRealDocument(t *testing.T) {
+	t.Parallel()
+	const pace = 20.0 / 6
+	units := []editUnit{{editWeight: editWeight{versions: 255, length: 400_000}}, {editWeight: editWeight{versions: 30, length: 400_000}}, {editWeight: editWeight{versions: 1, length: 400_000}}}
+	var held []editCandidate
+	for i := range 9 {
+		held = append(held, editCandidate{id: fmt.Sprint(i), length: 400_000 + 100*int64(i)})
+	}
+	got := standInsOf(t, units, held, pace)
+	quarters, most := 0, 0.0
+	for _, versions := range got {
+		if versions >= 255.0/4 {
+			quarters++
+		}
+		most = max(most, versions*pace)
+	}
+	if quarters != 4 || most > 255 {
+		t.Errorf("255, 30 and 1 versions at %.1f an hour each fall on %v, want the 255 in even shares on 4 documents and no document above 255 an hour, got %.0f", pace, got, most)
+	}
+	if got := standInsOf(t, units[2:], held, pace); len(got) != 1 {
+		t.Errorf("one version at %.1f an hour falls on %v, want a single document, since 12 an hour are allowed", pace, got)
+	}
+}
+
+func TestStandInsStayInProductionsProject(t *testing.T) {
+	t.Parallel()
+	units := []editUnit{{editWeight: editWeight{versions: 5, length: 200_000, rank: 1}}}
+	near, far := editCandidate{id: "near", length: 200_000, rank: 2}, editCandidate{id: "far", length: 180_000, rank: 1}
+	if got := standInsOf(t, units, []editCandidate{near, far}, 1); got["far"] != 5 {
+		t.Errorf("a document of the largest project falls on %v, want the one of the copy's largest project, 10%% shorter", got)
+	}
+	far.length = 120_000
+	if got := standInsOf(t, units, []editCandidate{near, far}, 1); got["near"] != 5 {
+		t.Errorf("a document of the largest project falls on %v, want the one as long, since that of its project is 40%% shorter", got)
+	}
+}
+
+func TestTheShareOfLongVersionsIsHeld(t *testing.T) {
+	t.Parallel()
+	shorter, longer := otherRow(10, 0, 0, false), otherRow(10, 0, 0, false)
+	shorter.Length, longer.Length = new(int64(99_000)), new(int64(101_000))
+	in := &editDocumentsInput{File: editDocumentsFile{Documents: []editedDocument{shorter, longer}}}
+	refusal := func(lengths ...int64) error {
+		plan := &mixEditPlan{input: in, units: in.File.later()}
+		for _, length := range lengths {
+			plan.standIns = append(plan.standIns, &editStandIn{editCandidate: editCandidate{length: length}, versions: 10})
+		}
+		plan.weigh(editGroups{1, 1, 1})
+		return plan.refusal(false)
+	}
+	if err := refusal(99_000, 101_000); err != nil {
+		t.Errorf("documents as long as production's are refused: %v", err)
+	}
+	if err := refusal(100_000, 100_000); err == nil {
+		t.Error("a run with production's mean and no version over 100,000 characters starts, and half of production's are over it")
+	}
+}
+
+func refusesOtherLengthsAndPaces(t *testing.T, c targetCopy) {
+	check := func(in *editDocumentsInput, rec copyRecord, rate float64) (*editDocumentsRecord, error) {
+		return c.checked(t, in, rec, rate)
+	}
+	seed := classedRecord(1)
+	seed.Source.Kind = copySourceSeed
+	seed.WriteTargets.From, seed.WriteTargets.To = time.Now().Add(-24*time.Hour), time.Now().Add(24*time.Hour)
+	longer := classedProduction()
+	for i := range longer.File.Documents {
+		if d := &longer.File.Documents[i]; d.written() {
+			d.Length = new(int64(40))
+		}
+	}
+	if _, err := check(longer, classedRecord(1), 1); err == nil || !strings.Contains(err.Error(), "characters") {
+		t.Errorf("a copy whose documents are half as long as production's ended with %v, want a refusal by their length", err)
+	}
+	if _, err := check(withoutLengths(classedProduction()), classedRecord(1), 1); err == nil {
+		t.Error("a copy of production takes a file that names no length")
+	}
+	if record, err := check(withoutLengths(classedProduction()), seed, 1); err != nil || !record.NoLengths {
+		t.Errorf("a seed with a file that names no length gives %+v (%v), want a run whose record says that the length is not held", record, err)
+	}
+	if _, err := check(classedProduction(), classedRecord(1), 3); err == nil || !strings.Contains(err.Error(), "an hour") {
+		t.Errorf("three times production's versions on one document of the copy ended with %v, want a refusal", err)
+	}
+	if record, err := check(classedProduction(), seed, 3); err != nil || record.Most.Over == 0 || record.Most.Planned <= 60 || record.Most.Real != 60 {
+		t.Errorf("a seed at three times production's versions gives %+v (%v), want a run whose record says more than production's 60 an hour", record, err)
 	}
 }
 
@@ -493,6 +639,9 @@ func TestTheRunCountsTheTextsAndTheQuestionRowsOfItsNewVersions(t *testing.T) {
 			if record.Run == nil || record.Run.Later.All.Versions != float64(later) || record.Run.Later.Specs.Versions != float64(specs) || !within(record.Run.Later.Others.Shares[4], float64(heavies)/float64(later-specs), 1e-9) {
 				t.Errorf("the run's count is %+v (%s), want %d later versions, %d of specs and %d with 300 texts", record.Run, record.Unread, later, specs, heavies)
 			}
+			if characters := float64(specs*classedSpecLength+(later-specs)*classedNotesLength) / float64(later); record.Run != nil && !within(record.Run.Later.All.MeanLength, characters, 0.1*characters) {
+				t.Errorf("the run wrote %.1f characters a version, want %.1f", record.Run.Later.All.MeanLength, characters)
+			}
 			want := editQuestionCount{Table: table}
 			if table {
 				want.Specs.With, want.Others = specs, editQuestionRow{With: heavies, Without: later - specs - heavies}
@@ -524,6 +673,7 @@ func TestAnEditDocumentsFileOfAnotherHourIsRefused(t *testing.T) {
 		"no later version":      func(f *editDocumentsFile) { f.Documents = []editedDocument{otherRow(1, 1, 0, false)} },
 		"a spec with no day":    func(f *editDocumentsFile) { f.Documents[0].TextsDay = nil },
 		"more first than all":   func(f *editDocumentsFile) { f.Documents[7].HourFirst = 90 },
+		"a length of one alone": func(f *editDocumentsFile) { f.Documents[7].Length = nil },
 		"another schema":        func(f *editDocumentsFile) { f.Schema = 2 },
 		"no start of an hour":   func(f *editDocumentsFile) { f.Hour = f.Hour.Add(time.Minute) },
 		"the file as it should": func(*editDocumentsFile) {},

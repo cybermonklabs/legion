@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 const editWindowReadTimeout = 5 * time.Minute
@@ -25,8 +27,49 @@ type editDocumentsRecord struct {
 	Run        *editVersionReads  `json:"run,omitempty"`
 	Documents  int                `json:"documents,omitempty"`
 	Busiest    float64            `json:"busiest_share,omitempty"`
+	RunMost    float64            `json:"run_most_versions,omitempty"`
+	NoLengths  bool               `json:"length_not_held,omitempty"`
+	Most       *editMostVersions  `json:"most_versions_an_hour,omitempty"`
+	Worst      []editMatch        `json:"worst_stand_ins,omitempty"`
+	Held       []editHeld         `json:"documents_of_the_copy,omitempty"`
 	Unread     string             `json:"unread,omitempty"`
 	Questions  *editQuestionCount `json:"document_scope_questions,omitempty"`
+}
+
+type editMatch struct {
+	Versions  float64 `json:"versions"`
+	Spec      bool    `json:"spec"`
+	Heavy     bool    `json:"over_14_versions_a_day"`
+	Texts     int64   `json:"texts"`
+	TextsOff  int64   `json:"texts_off"`
+	Length    int64   `json:"length"`
+	LengthOff int64   `json:"length_off"`
+}
+
+type editHeld struct {
+	Spec      bool   `json:"spec"`
+	Texts     string `json:"texts"`
+	Documents int    `json:"documents"`
+	Long      int    `json:"over_100000"`
+}
+
+func editHeldOf(held []editCandidate) []editHeld {
+	var out []editHeld
+	for _, spec := range []bool{true, false} {
+		for class := range editClasses {
+			row := editHeld{Spec: spec, Texts: editClasses[class].name}
+			for _, c := range held {
+				if c.spec == spec && editClassOf(c.texts) == class {
+					row.Documents++
+					if c.length > editLongLength {
+						row.Long++
+					}
+				}
+			}
+			out = append(out, row)
+		}
+	}
+	return out
 }
 
 type editQuestionCount struct {
@@ -88,11 +131,16 @@ func (s *mixSetup) editDocuments() *editDocumentsRecord {
 	}
 	out := &editDocumentsRecord{}
 	if plan := s.pools.edits; plan != nil {
-		production := plan.input.File.reads()
-		out.Name, out.SHA256, out.Hour, out.SpecsOf = plan.input.Name, plan.input.SHA256, plan.input.File.Hour, plan.input.File.specsOf()
-		out.StandIns, out.Production, out.Planned = len(plan.standIns), &production, &plan.planned
+		plan.describe(out)
 	}
 	return out
+}
+
+func (plan *mixEditPlan) describe(out *editDocumentsRecord) {
+	production := plan.input.File.reads()
+	out.Name, out.SHA256, out.Hour, out.SpecsOf = plan.input.Name, plan.input.SHA256, plan.input.File.Hour, plan.input.File.specsOf()
+	out.StandIns, out.Production, out.Planned = len(plan.standIns), &production, &plan.planned
+	out.NoLengths, out.Most, out.Worst, out.Held = !plan.input.File.lengths(), &plan.most, plan.worst(), plan.held
 }
 
 func (r *editDocumentsRecord) measure(ctx context.Context, pgURL string, from, to time.Time) {
@@ -113,6 +161,7 @@ func (r *editDocumentsRecord) measure(ctx context.Context, pgURL string, from, t
 	}
 	reads := (editDocumentsFile{Documents: made}).readsOf(editOfHour)
 	r.Run, r.Busiest = &reads, float64(most)/float64(max(total, 1))
+	r.RunMost = float64(most) * time.Hour.Seconds() / to.Sub(from).Seconds()
 }
 
 func readEditedWindow(ctx context.Context, pgURL string, from, to time.Time) ([]editedDocument, error) {
@@ -121,7 +170,11 @@ func readEditedWindow(ctx context.Context, pgURL string, from, to time.Time) ([]
 		return nil, err
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
-	rows, err := conn.Query(ctx, editDocumentsSQL("$1::timestamptz", "$2::timestamptz", "$1::timestamptz", "$2::timestamptz"), from, to)
+	form, err := versions.ReadForm(ctx, conn)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := conn.Query(ctx, editDocumentsSQL(form, "$1::timestamptz", "$2::timestamptz", "$1::timestamptz", "$2::timestamptz"), from, to)
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +220,7 @@ func (r *editDocumentsRecord) markdown() string {
 	}
 	b.WriteByte('\n')
 	if r.Run != nil {
-		fmt.Fprintf(&b, "The run wrote later versions of %d documents; the busiest took %.1f%% of them.\n", r.Documents, 100*r.Busiest)
+		fmt.Fprintf(&b, "The run wrote later versions of %d documents; the busiest took %.1f%% of them, %.1f an hour.\n", r.Documents, 100*r.Busiest, r.RunMost)
 	}
 	if r.Production != nil {
 		b.WriteString(editDistance("The plan", *r.Planned, r.Production.Later))
@@ -175,7 +228,53 @@ func (r *editDocumentsRecord) markdown() string {
 			b.WriteString(editDistance("The run", r.Run.Later, r.Production.Later))
 		}
 	}
+	b.WriteString(r.lengthText())
 	b.WriteString(r.Questions.text())
+	return b.String()
+}
+
+func (r *editDocumentsRecord) lengthText() string {
+	if r.Production == nil {
+		return ""
+	}
+	var b strings.Builder
+	if r.Most != nil {
+		fmt.Fprintf(&b, "The plan gives one document of the copy at most %.1f later versions an hour, and production's busiest had %.0f. A document may get as many as its real one had, or %.0f; %d get more.\n",
+			r.Most.Planned, r.Most.Real, r.Most.Least, r.Most.Over)
+	}
+	if r.NoLengths {
+		b.WriteString("The length of the documents is not held, since the file names none: the load may write shorter or longer versions than production.\n")
+		return b.String()
+	}
+	fmt.Fprintf(&b, "The mean length of a version is that of its document's newest text, counted for each version. The plan's is %+.1f%% from production's for all and %+.1f%% for specs (limit %.0f%%), and its share over %d characters %+.1f percentage points (limit %.0f).\n",
+		100*editLengthOff(r.Planned.All, r.Production.Later.All), 100*editLengthOff(r.Planned.Specs, r.Production.Later.Specs), 100*editMeanLimit, editLongLength, 100*(r.Planned.All.Long-r.Production.Later.All.Long), editSharePoints)
+	if r.Run != nil {
+		fmt.Fprintf(&b, "What the run wrote in the window is %+.1f%% from production's for all, %+.1f%% for specs and %+.1f points over %d characters.\n",
+			100*editLengthOff(r.Run.Later.All, r.Production.Later.All), 100*editLengthOff(r.Run.Later.Specs, r.Production.Later.Specs), 100*(r.Run.Later.All.Long-r.Production.Later.All.Long), editLongLength)
+	}
+	b.WriteString("\n| characters of later versions in | largest project | second | third | other projects | documents of no issue |\n| --- | --- | --- | --- | --- | --- |\n")
+	projects := func(of string, reads editReadsByKind) {
+		fmt.Fprintf(&b, "| %s |", of)
+		for _, rank := range []int{1, 2, 3, editOtherProjects, 0} {
+			fmt.Fprintf(&b, " %.1f%% |", 100*reads.All.Projects[rank])
+		}
+		b.WriteByte('\n')
+	}
+	projects("production", r.Production.Later)
+	projects("planned", *r.Planned)
+	if r.Run != nil {
+		projects("run", r.Run.Later)
+	}
+	fmt.Fprintf(&b, "\nThe %d stand-ins that move the two means most. A document with more than %.1f versions in the day stands for one with more than 100 a week, and its length counts before its texts.\n\n"+
+		"| | document | versions an hour at multiple 1 | texts | off by | characters | off by |\n| --- | --- | --- | --- | --- | --- | --- |\n", len(r.Worst), editHeavyDay)
+	for i, match := range r.Worst {
+		kind := "other"
+		if match.Spec {
+			kind = "spec"
+		}
+		fmt.Fprintf(&b, "| %d | %s | %.1f | %d | %+d | %d | %+d |\n", i+1, kind, match.Versions, match.Texts, match.TextsOff, match.Length, match.LengthOff)
+	}
+	b.WriteByte('\n')
 	return b.String()
 }
 
