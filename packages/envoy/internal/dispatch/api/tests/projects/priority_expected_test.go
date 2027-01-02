@@ -289,6 +289,7 @@ func TestPriorityPatchExpected(t *testing.T) {
 
 	t.Run("two writes from one value do not both land", func(t *testing.T) {
 		apitest.CreateTestProject(t, handler, "CORE")
+		apitest.PublishControllers(t, database, "CORE")
 		apitest.CreateIssue(t, handler, map[string]any{"project": "CORE", "title": "Daemon work", "advances": []string{id}}, "alice")
 		from := apitest.ReadTestPriority(t, handler, id).Title
 		acts, events := len(readPriorityHistory(t, handler, id)), priorityUpdates(t)
