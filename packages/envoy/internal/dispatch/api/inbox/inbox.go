@@ -5,6 +5,7 @@ import (
 
 	"strings"
 
+	inboxops "github.com/sjawhar/envoy/dispatchops/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 
@@ -23,19 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 	"net/http"
 )
-
-type InboxAsk struct {
-	displaymodel.ShapedAsk
-	Issue            *displaymodel.InboxIssue        `json:"issue,omitempty"`
-	Document         *displaymodel.InboxDocument     `json:"document,omitempty"`
-	Priority         *int                            `json:"priority"`
-	ResolvedPriority *int                            `json:"resolved_priority"`
-	PriorityFrom     *string                         `json:"priority_from"`
-	LastReply        *model.AskLastReply             `json:"last_reply"`
-	ApprovalGate     []displaymodel.ApprovalGateLine `json:"approval_gate,omitempty"`
-	SnoozedUntil     *string                         `json:"snoozed_until"`
-	Thread           displaymodel.AskThread          `json:"thread"`
-}
 
 func (s *Server) InboxAssigneeFilter(ctx context.Context, raw string, caller model.Actor) (login *string, unassigned bool, err error) {
 	switch value := strings.TrimSpace(raw); value {
@@ -57,12 +45,12 @@ func (s *Server) InboxAssigneeFilter(ctx context.Context, raw string, caller mod
 const InboxViewer = "(select arg from ask_visibility)"
 
 type InboxAskRead struct {
-	Ask    InboxAsk      `json:"-" dispatch:"private"`
-	Thread asking.Thread `json:"-" dispatch:"private"`
+	Ask    inboxops.InboxAsk `json:"-" dispatch:"private"`
+	Thread asking.Thread     `json:"-" dispatch:"private"`
 }
 
-func ShapeInboxAsks(reads []InboxAskRead, resolveRoute func(*displaymodel.AskReach), reader *texttrees.Reader) []InboxAsk {
-	asks := make([]InboxAsk, len(reads))
+func ShapeInboxAsks(reads []InboxAskRead, resolveRoute func(*displaymodel.AskReach), reader *texttrees.Reader) []inboxops.InboxAsk {
+	asks := make([]inboxops.InboxAsk, len(reads))
 	for index := range reads {
 		asks[index] = reads[index].Ask
 		asks[index].Thread = askroutes.ShapedThread(reads[index].Thread, reader)
@@ -74,8 +62,8 @@ func ShapeInboxAsks(reads []InboxAskRead, resolveRoute func(*displaymodel.AskRea
 	return asks
 }
 
-func InboxAskOf(ctx context.Context, read asks.Shown) InboxAsk {
-	var ask InboxAsk
+func InboxAskOf(ctx context.Context, read asks.Shown) inboxops.InboxAsk {
+	var ask inboxops.InboxAsk
 	ask.Ask, ask.LastReply = read.Wire(), read.LastReply
 	if read.SnoozedUntil != nil {
 		ask.SnoozedUntil = new(apiform.Timestamp(*read.SnoozedUntil))
@@ -131,7 +119,7 @@ func (s *Server) listInbox(w http.ResponseWriter, r *http.Request) {
 	routing.WriteJSON(w, http.StatusOK, asks)
 }
 
-func (s *Server) readInboxAsks(ctx context.Context, caller model.Actor, credential []byte, project string, assignee *string, unassigned, trees bool, reader *texttrees.Reader) ([]InboxAsk, error) {
+func (s *Server) readInboxAsks(ctx context.Context, caller model.Actor, credential []byte, project string, assignee *string, unassigned, trees bool, reader *texttrees.Reader) ([]inboxops.InboxAsk, error) {
 	at := asof.ElementsOf("")
 	var gates map[string][]displaymodel.ApprovalGateLine
 	uses, waiting := conversationkit.Of(s.Server).AskUses(), asks.Waiting(credential, project, assignee, unassigned)

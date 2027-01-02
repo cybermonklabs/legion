@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"slices"
 
+	inboxops "github.com/sjawhar/envoy/dispatchops/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -28,7 +29,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Successor: core.SuccessorIs(http.MethodGet, "/asks?state=open"),
 	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: "At a cut the route lists the asks open at the cut, on an issue open then or on a project document, that waited on the person at the cut by the same three steps. Snoozes keep no history, so the answer leaves out snoozed_until. An ask whose person is a project default that the records at the cut do not give matches no ?assignee=."},
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: []InboxAsk{}, Params: inboxQuery{},
+		Status: http.StatusOK, Response: []inboxops.InboxAsk{}, Params: inboxQuery{},
 		TaggedAtV1: "Pages read this list again on each ask event and on focus, and most reads find it as it " +
 			"was: a read that names the tag of the list it holds is answered 304 with no body.",
 	},

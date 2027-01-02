@@ -3,6 +3,7 @@ package inbox
 import (
 	"context"
 
+	inboxops "github.com/sjawhar/envoy/dispatchops/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -10,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func (s *Server) meInboxAtTheCut(ctx context.Context, rows []InboxAsk, trees bool, at func(int) string) error {
+func (s *Server) meInboxAtTheCut(ctx context.Context, rows []inboxops.InboxAsk, trees bool, at func(int) string) error {
 	if _, atCut := asof.CutFrom(ctx); !atCut {
 		return nil
 	}
