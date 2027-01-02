@@ -151,7 +151,7 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 
 	const denied = "ses_denied_bucket"
 	topic := "notifications.team.deploy-squad"
-	if err := known.ReconcileTopicsWithin(testwait.Context(t), denied, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return []string{topic}, true, nil }, nil); err != nil {
+	if err := known.ReconcileTopicsWithin(testwait.Context(t), denied, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return []string{topic}, true, nil }, nil, nil); err != nil {
 		t.Fatalf("ReconcileTopicsWithin over a bucket that is not open: %v, want nil", err)
 	}
 	if record, ok := known.Get(denied); ok {

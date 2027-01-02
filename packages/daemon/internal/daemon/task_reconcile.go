@@ -290,11 +290,35 @@ func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHin
 	if snapshot.Revision < hint.Revision {
 		return workflowBehindError{issue: hint.Issue, shown: snapshot.Revision, need: hint.Revision}
 	}
+	// Keep task notices before any close based on this snapshot queues a session end.
+	if snapshot.Project == q.work.dispatchProject {
+		if err := q.work.noticeTaskFinishes(ctx, snapshot); err != nil {
+			return q.withUnstoredEvent(ctx, hint, events, err)
+		}
+	}
 	if !snapshot.PositionalPlan() {
 		ctx = blockers.WithNativeAdmission(ctx, func(_ context.Context, key string) bool { return key == snapshot.Issue })
 		snapshot.Admission.BlockedBy = nil
 	}
 	return q.releaseBeforeResume(ctx, snapshot, q.reconcileSnapshot(ctx, hint, snapshot, events))
+}
+
+// withUnstoredEvent answers a reconcile that stops with err before it applies the notification
+// hint. Where Dispatch stores no event that hint names, the answer holds that too, as it does when
+// a later step of the reconcile fails (reconcileSnapshot), so a stop here hides no missing event.
+// The answer holds err in each case, so the intake gives the notification back and drops none.
+func (q *taskIssueQueue) withUnstoredEvent(ctx context.Context, hint intake.IssueHint, events *reconcileEvents, err error) error {
+	if hint.Event <= 0 || hint.Revision <= 0 || ctx.Err() != nil || q.work.dispatch == nil {
+		return err
+	}
+	_, found, readErr := events.read(ctx, hint.Issue, hint.Event)
+	switch {
+	case readErr != nil:
+		return errors.Join(err, readErr)
+	case !found:
+		return errors.Join(err, &intake.DispatchEventNotStoredError{Issue: hint.Issue, Event: hint.Event, Revision: hint.Revision})
+	}
+	return err
 }
 
 func (q *taskIssueQueue) workflowSnapshot(ctx context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
@@ -1488,7 +1512,11 @@ func (w *workflowRuntime) heldTaskCloseRetros(ctx context.Context, snapshot disp
 			if !retroStandsAfterClose(snapshot, slot, attempt, w.dispatchProject) {
 				continue
 			}
-			worker, err := claim.AgentToken(w.projectID, snapshot.Issue, claim.Agent(taskSlotName(taskAgentKey(snapshot, attempt))))
+			taken, err := w.readTakenPodPlaces(ctx, snapshot)
+			if err != nil {
+				return nil, err
+			}
+			worker, err := claim.AgentToken(w.projectID, snapshot.Issue, taken.slotOf(taskAgentKey(snapshot, attempt)))
 			if err != nil {
 				return nil, err
 			}
@@ -3604,7 +3632,11 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		w.wakeIssueReconcile(snapshot.Issue)
 	}
 	facts, slots, waitingOn := taskGraphInputs(snapshot, local, team, w.clockNow())
-	w.expectPlanAgents(snapshot)
+	taken, err := w.readTakenPodPlaces(ctx, snapshot)
+	if err != nil {
+		return err
+	}
+	w.expectPlanAgents(snapshot, taken)
 	if w.admission != nil && facts.Runnable && waitingOn != "" {
 		cleared, err := w.clearedOutsideTakes(ctx, plans, snapshot.Issue, team)
 		if err != nil {
@@ -4513,59 +4545,112 @@ func taskPlanAttempt(snapshot dispatch.WorkflowSnapshot) string {
 	return snapshot.PlanTask.Attempt
 }
 
-func selectedTaskWork(snapshot dispatch.WorkflowSnapshot) []taskgraph.TaskSettlement {
-	if snapshot.Plan == nil {
-		return nil
+// selectedTaskSettlement is how one task of the selected plan settles. task is that task, and attempt
+// is the attempt whose result stands for the slot, empty where none does: a completion without a
+// commit and the end of a child issue stand on no attempt of the slot.
+type selectedTaskSettlement struct {
+	task    dispatch.WorkflowTask
+	slot    dispatch.WorkflowTaskSlot
+	attempt string
+	taskgraph.TaskSettlement
+}
+
+// taskWorkDone reports whether task, in slot, has done its work, read apart from whether the slot is
+// open: attempt, the result that stands for the slot (nil where none does), is delivered as the task
+// asks, and Dispatch readies neither the slot nor a launch of it again. A child issue's slot has done
+// its work once the child closed done. Finished is this for an open slot, or a completion without a
+// commit.
+func taskWorkDone(task dispatch.WorkflowTask, slot dispatch.WorkflowTaskSlot, attempt *dispatch.WorkflowAttempt) bool {
+	if child := slot.Child; child != nil {
+		return !child.Open && child.Status == "done"
 	}
-	finished := make(map[string]*dispatch.WorkflowAttempt)
+	// Older Dispatch versions omit the selected delivery decision.
+	deliveryReady := task.Merges == nil || !*task.Merges || attempt != nil && attempt.Delivered
+	if slot.DeliveryReady != nil {
+		deliveryReady = *slot.DeliveryReady
+	}
+	return !slot.Ready && !slot.LaunchReady && attempt != nil && deliveryReady
+}
+
+// standingPasses indexes by task key the attempts of snapshot whose pass stands, so each slot's
+// standing result is one lookup. A key with more than one such attempt maps to nil, which names no
+// attempt, and an attempt without an ID or a task key is left out.
+func standingPasses(snapshot dispatch.WorkflowSnapshot) map[string]*dispatch.WorkflowAttempt {
+	passes := make(map[string]*dispatch.WorkflowAttempt)
 	for i := range snapshot.Attempts {
 		attempt := &snapshot.Attempts[i]
 		if !attempt.PassStands || attempt.TaskKey == "" || attempt.ID == "" {
 			continue
 		}
 		// Dispatch sets PassStands on only the selected result, including after release.
-		if _, duplicate := finished[attempt.TaskKey]; duplicate {
-			finished[attempt.TaskKey] = nil
+		if _, duplicate := passes[attempt.TaskKey]; duplicate {
+			passes[attempt.TaskKey] = nil
 		} else {
-			finished[attempt.TaskKey] = attempt
+			passes[attempt.TaskKey] = attempt
 		}
 	}
+	return passes
+}
+
+func selectedTaskSettlements(snapshot dispatch.WorkflowSnapshot) []selectedTaskSettlement {
+	return settleSelectedTasks(snapshot, standingPasses(snapshot))
+}
+
+// settleSelectedTasks is selectedTaskSettlements with the standing passes of snapshot already read
+// (standingPasses).
+func settleSelectedTasks(snapshot dispatch.WorkflowSnapshot, passes map[string]*dispatch.WorkflowAttempt) []selectedTaskSettlement {
+	if snapshot.Plan == nil {
+		return nil
+	}
+	type taskAttempt struct{ task, attempt string }
+	waited := make(map[taskAttempt]bool)
 	if snapshot.People != nil {
 		for _, wait := range snapshot.People.Waits {
 			if wait.Current && wait.AcknowledgedEventID == nil && wait.TaskKey != nil && wait.Attempt != nil {
-				if attempt := finished[*wait.TaskKey]; attempt != nil && attempt.ID == *wait.Attempt {
-					delete(finished, *wait.TaskKey)
-				}
+				waited[taskAttempt{*wait.TaskKey, *wait.Attempt}] = true
 			}
 		}
 	}
 	slots := make(map[string]dispatch.WorkflowTaskSlot, len(snapshot.Tasks))
 	for _, slot := range snapshot.Tasks {
-		slots[slot.ID] = slot
+		// A retired slot can have the same slug as a task in the selected plan.
+		if _, found := slots[slot.ID]; !found || !slot.Cancelled {
+			slots[slot.ID] = slot
+		}
 	}
-	selected := make([]taskgraph.TaskSettlement, 0, len(snapshot.Plan.Tasks))
+	selected := make([]selectedTaskSettlement, 0, len(snapshot.Plan.Tasks))
 	for _, task := range snapshot.Plan.Tasks {
 		if task.Role == "retro" {
 			continue
 		}
 		slot := slots[task.ID]
-		attempt := finished[slot.Key]
+		attempt := passes[slot.Key]
 		held := slot.Attempt != ""
-		if attempt != nil && (attempt.Current != held || held && attempt.ID != slot.Attempt) {
+		if attempt != nil && (waited[taskAttempt{slot.Key, attempt.ID}] || attempt.Current != held || held && attempt.ID != slot.Attempt) {
 			attempt = nil
 		}
-		// Older Dispatch versions omit the selected delivery decision.
-		deliveryReady := task.Merges == nil || !*task.Merges || attempt != nil && attempt.Delivered
-		if slot.DeliveryReady != nil {
-			deliveryReady = *slot.DeliveryReady
+		done := taskWorkDone(task, slot, attempt)
+		settled := ""
+		if attempt != nil {
+			settled = attempt.ID
 		}
-		done := !slot.Ready && !slot.LaunchReady && attempt != nil && deliveryReady
-		if child := slot.Child; child != nil {
-			done = !child.Open && child.Status == "done"
-		}
-		selected = append(selected, taskgraph.TaskSettlement{
-			Finished: slot.CompletedWithoutCommit || done && slot.ClosedAt == nil, Cancelled: slot.Cancelled,
+		selected = append(selected, selectedTaskSettlement{
+			task: task, slot: slot, attempt: settled, TaskSettlement: taskgraph.TaskSettlement{
+				Finished: slot.CompletedWithoutCommit || done && slot.ClosedAt == nil, Cancelled: slot.Cancelled,
+			},
 		})
+	}
+	return selected
+}
+
+func selectedTaskWork(snapshot dispatch.WorkflowSnapshot) []taskgraph.TaskSettlement {
+	if snapshot.Plan == nil {
+		return nil
+	}
+	standing := selectedTaskSettlements(snapshot)
+	selected := make([]taskgraph.TaskSettlement, 0, len(standing))
+	for _, task := range standing {
+		selected = append(selected, task.TaskSettlement)
 	}
 	for _, slot := range snapshot.Tasks {
 		if slot.Role != "merger" || slot.Serves == nil || slot.Cancelled || slot.ClosedAt != nil || slot.ReleaseID != "" {

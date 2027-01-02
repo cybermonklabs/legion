@@ -327,9 +327,9 @@ func writePrivateProject(ctx context.Context, db issueListDB, corpus issuelistse
 const seedIssueListsHelp = `With -issues n, each of production's 25 projects P01 to P25 holds its issues, open issues, trees and
 priority lists scaled from 17,502 to n, and the projects' sizes sum to n: at n = 178,440, P01 holds
 77,057. From 163,710 issues on, the two large subtrees are those of -profile tenfold, 8,690 and 5,250
-issues below their roots, and the open asks and read marks of -profile tenfold are written too. An n
-whose P01 would hold more than 147,763 issues, the most whose ranks keep their numbers' order, is
-refused, so n goes up to about 342,000. -issues takes no -profile but production.
+issues below their roots, and the open asks, read marks and check-ins of -profile tenfold are written
+too. An n whose P01 would hold more than 147,763 issues, the most whose ranks keep their numbers'
+order, is refused, so n goes up to about 342,000. -issues takes no -profile but production.
 
 "stack.sh seed --corpus issue-list-scale" runs it with -issues, and asks -plan-only before it drops a
 seed.`

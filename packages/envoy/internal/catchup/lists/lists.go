@@ -112,12 +112,13 @@ type Ask struct {
 
 // State is a session whose list is settled. Place was read before Row, so that Row speaks for all that Place has passed.
 type State struct {
-	Session   string
-	Log       stores.Identity
-	Mailboxes stores.Identity
-	FanoutID  string
-	Place     native.FanoutPlace
-	Row       native.FanoutRow
+	Session        string
+	Log            stores.Identity
+	Mailboxes      stores.Identity
+	FanoutID       string
+	FanoutRecovery stores.Recovery
+	Place          native.FanoutPlace
+	Row            native.FanoutRow
 	// RowStands says that fan-out has a row for the session, whatever list the row names.
 	RowStands  bool
 	CopyAt     stores.Record
