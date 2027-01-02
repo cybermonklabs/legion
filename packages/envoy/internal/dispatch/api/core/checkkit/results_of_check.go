@@ -17,8 +17,6 @@ func LoadRetractionsOfCheck(ctx context.Context, q store.Queryer, artifactID, bl
 	return retractions, err
 }
 
-// lookupOfCheck finds the results in table of the block blockID of the document artifactID, or of the check node
-// blockID where artifactID is empty, by the columns of check_results_check alone.
 func lookupOfCheck(table, artifactID, blockID string) checknodes.Lookup {
 	if artifactID == "" {
 		return checknodes.Lookup{Where: table + ".check_artifact_id is null and " + table + ".check_block_id = $1", Args: []any{blockID}}
