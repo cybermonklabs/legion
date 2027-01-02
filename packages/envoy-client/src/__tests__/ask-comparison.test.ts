@@ -38,32 +38,53 @@ const MATCH = {
 
 interface DrivenClock {
   readonly sleep: Sleep;
+  readonly timeout: (ms: number) => AbortSignal;
   readonly now: () => number;
   readonly fireNext: () => void;
 }
 
+interface Wait {
+  readonly at: number;
+  readonly end: () => void;
+}
+
+function earliest(waits: ReadonlySet<Wait>): Wait | undefined {
+  return [...waits].sort((a, b) => a.at - b.at)[0];
+}
+
 function drivenClock(): DrivenClock {
   let now = 0;
-  const waits = new Set<{ readonly at: number; readonly end: () => void }>();
+  const sleeps = new Set<Wait>();
+  const deadlines = new Set<Wait>();
   return {
     now: () => now,
     fireNext() {
-      const [next] = [...waits].sort((a, b) => a.at - b.at);
-      if (next === undefined) return;
-      waits.delete(next);
+      const sleep = earliest(sleeps);
+      if (sleep === undefined) return;
+      const deadline = earliest(deadlines);
+      const next = deadline !== undefined && deadline.at <= sleep.at ? deadline : sleep;
+      sleeps.delete(next);
+      deadlines.delete(next);
       now = next.at;
       next.end();
+    },
+    timeout(ms) {
+      const ended = new AbortController();
+      const end = () => ended.abort(new DOMException("The operation timed out.", "TimeoutError"));
+      if (ms <= 0) end();
+      else deadlines.add({ at: now + ms, end });
+      return ended.signal;
     },
     sleep(ms, signal) {
       const { promise, resolve, reject } = Promise.withResolvers<void>();
       const wait = { at: now + ms, end: resolve };
       const stop = () => {
-        waits.delete(wait);
+        sleeps.delete(wait);
         reject(signal?.reason);
       };
       if (signal?.aborted) stop();
       else {
-        waits.add(wait);
+        sleeps.add(wait);
         signal?.addEventListener("abort", stop, { once: true });
       }
       return promise;
@@ -146,16 +167,9 @@ const after =
     return answer(sent, signal, clock);
   };
 
-function deadlinesOn(clock: DrivenClock): void {
-  spyOn(performance, "now").mockImplementation(clock.now);
-  spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
-    const ended = new AbortController();
-    void clock
-      .sleep(ms)
-      .then(() => ended.abort(new DOMException("The operation timed out.", "TimeoutError")));
-    return ended.signal;
-  });
-}
+const linked: Answer = () => Response.json({ items: [{ key: ISSUE }] });
+
+const byReference = { issue: "acme/widgets#41" };
 
 afterEach(() => {
   jest.restoreAllMocks();
@@ -163,7 +177,8 @@ afterEach(() => {
 
 async function asking(server: Server, args: Record<string, unknown> = {}) {
   const clock = drivenClock();
-  deadlinesOn(clock);
+  spyOn(performance, "now").mockImplementation(clock.now);
+  spyOn(AbortSignal, "timeout").mockImplementation(clock.timeout);
   const sent: Sent[] = [];
   let silent = 0;
   const fetchImpl = keyedLayer(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -216,7 +231,6 @@ async function asking(server: Server, args: Record<string, unknown> = {}) {
     fetchImpl,
     writeRetry: { ...DISPATCH_WRITE_RETRY, pause: async () => undefined },
     sleep: clock.sleep,
-    now: clock.now,
   }).then(
     (result) => ({ result }),
     (error: unknown) => ({ error })
@@ -270,8 +284,10 @@ describe("a likely repeat", () => {
    Chosen: Yes, always
    Answer: Commit and push without asking me.
    dispatch://DEMO-41/ask/4b1f0c52-7d0e-4c55-9d5e-0a4f5f0f7c11
-
-If an answer above settles your question, act on it. It allows only what it names.
+`
+    );
+    expect(asked.result?.closing).toBe(
+      `If an answer above settles your question, act on it. It allows only what it names.
 Ask again if it is about another thing, if your case needs an approval of its own, or
 if something newer changes it. Say in the question what is different, and run the same
 command with --force --refusal ${id.slice(0, 8)}`
@@ -347,7 +363,7 @@ command with --force --refusal ${id.slice(0, 8)}`
         }),
       });
       const all = text.split("\n");
-      expect(all.slice(all.indexOf("   Question: May I push?"), -5)).toEqual([
+      expect(all.slice(all.indexOf("   Question: May I push?"), -1)).toEqual([
         "   Question: May I push?",
         "   |    Answer: Yes, always.",
         "   Answer: Not this one.",
@@ -511,16 +527,14 @@ describe("the search by meaning after a create whose own ran out of time", () =>
     snippet: title,
     href: `/issues/${key}`,
   });
-  const notMade = (reason: string) => ({ outcome: "not_made", reason });
-  const create = (comparison: Record<string, unknown>) =>
-    created(comparison, {
-      suggestions: {
-        outcome: "found",
-        search: "keywords_only",
-        search_note: "meaning search did not answer within the write's 200ms search budget",
-        related: [found("DSP-7", "Found by its words")],
-      },
-    });
+  const create = created(undefined, {
+    suggestions: {
+      outcome: "found",
+      search: "keywords_only",
+      search_note: "meaning search did not answer within the write's 200ms search budget",
+      related: [found("DSP-7", "Found by its words")],
+    },
+  });
   const related: Answer = () =>
     Response.json({
       outcome: "found",
@@ -529,31 +543,28 @@ describe("the search by meaning after a create whose own ran out of time", () =>
     });
 
   test.each([
-    ["a comparison that never answers", ASK_COMPARISON_WAIT_MS, silence, notMade("unread")],
-    ["a verdict past the limit", 11_500, after(11_500, passed), { outcome: "passed" }],
-  ] satisfies [string, number, Answer, Record<string, unknown>][])(
+    ["a verdict past the limit", { compare: after(11_500, passed) }, {}],
+    ["a lookup past the limit", { resolve: after(11_500, linked), compare: lost }, byReference],
+  ] satisfies [string, Server, Record<string, unknown>][])(
     "is not sent after %s, and the create's list is printed",
-    async (_what, at, compare, comparison) => {
-      const asked = await asking({ compare, create: create(comparison), related });
-      expect(asked.creates.map((sent) => sent.at)).toEqual([at]);
+    async (_what, server, args) => {
+      const asked = await asking({ ...server, create, related }, args);
+      expect(asked.creates.map((sent) => sent.at)).toEqual([11_500]);
       expect(asked.searches).toEqual([]);
       expect(asked.text).toContain("DSP-7 [backlog] Found by its words");
     }
   );
 
   test.each([
-    ["a comparison that fails at once", 0, lost, notMade("unread")],
-    ["a verdict at the limit", 11_000, after(11_000, passed), { outcome: "passed" }],
-  ] satisfies [string, number, Answer, Record<string, unknown>][])(
-    "is sent once after %s",
-    async (_what, at, compare, comparison) => {
-      const asked = await asking({ compare, create: create(comparison), related });
-      expect(asked.creates.map((sent) => sent.at)).toEqual([at]);
-      expect(asked.searches).toHaveLength(1);
-      expect(asked.text).toContain("DSP-9 [backlog] Says it in other words");
-      expect(asked.text).not.toContain("DSP-7");
-    }
-  );
+    ["a comparison that fails at once", 0, lost],
+    ["a verdict at the limit", 11_000, after(11_000, passed)],
+  ] satisfies [string, number, Answer][])("is sent once after %s", async (_what, at, compare) => {
+    const asked = await asking({ compare, create, related });
+    expect(asked.creates.map((sent) => sent.at)).toEqual([at]);
+    expect(asked.searches).toHaveLength(1);
+    expect(asked.text).toContain("DSP-9 [backlog] Says it in other words");
+    expect(asked.text).not.toContain("DSP-7");
+  });
 });
 
 describe("the 60 seconds of the command", () => {
@@ -571,8 +582,7 @@ describe("the 60 seconds of the command", () => {
     images: PICTURES,
   };
   const slowUploads = { upload: after(12_000, uploaded) };
-  const slowLookup = { resolve: after(46_000, () => Response.json({ items: [{ key: ISSUE }] })) };
-  const byReference = { issue: "acme/widgets#41" };
+  const slowLookup = { resolve: after(46_000, linked) };
   const passedAt13 = { compare: after(13_000, passed) };
 
   test.each([
@@ -624,29 +634,6 @@ describe("the 60 seconds of the command", () => {
       expect(asked.creates.map((sent) => sent.at)).toEqual([at, at]);
       expect(asked.error).toBeUndefined();
     }
-  });
-
-  test("hold the lookup too when the second search asks how long the command has run", async () => {
-    const asked = await asking(
-      {
-        resolve: after(11_500, () => Response.json({ items: [{ key: ISSUE }] })),
-        compare: lost,
-        create: created(
-          { outcome: "not_made", reason: "unread" },
-          {
-            suggestions: {
-              outcome: "none",
-              search: "keywords_only",
-              search_note: "meaning search did not answer within the write's 200ms search budget",
-              related: [],
-            },
-          }
-        ),
-      },
-      byReference
-    );
-    expect(asked.creates.map((sent) => sent.at)).toEqual([11_500]);
-    expect(asked.searches).toEqual([]);
   });
 });
 

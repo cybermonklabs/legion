@@ -47,13 +47,15 @@ const askComparisonSynopsis = "(ready | block | report <block.json>...) [flags]"
 
 const askComparisonHelp = `ready waits until a database is quiet, checks that a comparison can find its answered questions and
 that a server would find no vector to make, and writes how many questions and open issues it holds.
-block asks questions of one Dispatch at a steady rate and writes what they cost to a file. At the
-head it first tries each question with dry_run=true, which compares it with the answered ones and
-creates nothing, as dispatch ask does. To the merge base and to the negative control it sends the
-same creates alone.
+block asks questions of one Dispatch at random moments with the rate as their mean, the same moments
+for the same block of each side, and writes what they cost to a file. At the head it first tries
+each question with dry_run=true, which compares it with the answered ones and creates nothing, as
+dispatch ask does. To the merge base and to the negative control it sends the same creates alone,
+unless -try says that this build compares too.
 A block begins once at most 6 of the last 30 reads, one a second, and none of the last 5, see a
 statement active: a backlog holds it, and a server's periodic work does not. ready wants 30 reads in
-a row that see none, since it says whether a database may be kept.
+a row that see none, and no graph of a project still to build, since it says whether a database may
+be kept.
 report puts the blocks of each side together, prints them, and judges them.
 Each of the three describes its flags with -h.
 
@@ -111,6 +113,7 @@ func showAskComparisonHelp(fs *flag.FlagSet, stdout io.Writer) int {
 
 type askComparisonOptions struct {
 	side, build         string
+	tries               bool
 	creates, ofSide     int
 	rate                float64
 	pair                int
@@ -165,16 +168,17 @@ func askComparisonReadyArgs(args []string, stdout, stderr io.Writer) (opts askCo
 func askComparisonBlockArgs(args []string, stdout, stderr io.Writer) (opts askComparisonOptions, code int) {
 	fs := flag.NewFlagSet("ask-comparison block", flag.ContinueOnError)
 	pgFile := opts.databaseFlags(fs, stderr)
-	fs.StringVar(&opts.side, "side", "", "whose creates these are: "+strings.Join(askComparisonSides, ", ")+"; only the head tries each question first")
+	fs.StringVar(&opts.side, "side", "", "whose creates these are: "+strings.Join(askComparisonSides, ", ")+"; the head tries each question first")
+	fs.BoolVar(&opts.tries, "try", false, "try each question first at a side that is not the head too, for a build that compares questions itself")
 	fs.StringVar(&opts.build, "build", "", "the commit that the Dispatch was built from, for the report")
 	fs.IntVar(&opts.creates, "creates", 0, "how many questions the block asks, at most one for each open issue of the largest project")
 	fs.IntVar(&opts.ofSide, "of", 0, "how many questions all blocks of the side ask together; the shares of late questions and of missing rows are judged against it (default -creates)")
-	fs.Float64Var(&opts.rate, "rate", 0, "questions a minute")
-	fs.IntVar(&opts.pair, "pair", 1, "the block's number on its side; blocks of the same number ask on the same issues")
+	fs.Float64Var(&opts.rate, "rate", 0, "questions a minute, on average")
+	fs.IntVar(&opts.pair, "pair", 1, "the block's number on its side; blocks of the same number ask on the same issues, at the same moments")
 	fs.StringVar(&opts.url, "url", "", "Dispatch's base URL on this machine's loopback")
 	tokenFile := fs.String("token-file", "", "file holding the agent bearer the questions are asked with")
 	fs.StringVar(&opts.log, "log", "", "the log of the Dispatch that serves this block and no other")
-	fs.StringVar(&opts.modelURL, "model-url", "", "the base URL of loadgen stub-model, which counts the verdicts that name a question; the head needs it")
+	fs.StringVar(&opts.modelURL, "model-url", "", "the base URL of loadgen stub-model, which counts the verdicts that name a question; a side that tries its questions needs it")
 	refuse := func(err error) (askComparisonOptions, int) {
 		_, _ = fmt.Fprintf(stderr, "loadgen ask-comparison block: %v\n", err)
 		return opts, 2
@@ -187,6 +191,7 @@ func askComparisonBlockArgs(args []string, stdout, stderr io.Writer) (opts askCo
 	if opts.ofSide == 0 {
 		opts.ofSide = opts.creates
 	}
+	opts.tries = opts.tries || opts.side == askComparisonHead
 	if err := opts.checkDatabaseFlags(fs); err != nil {
 		return refuse(err)
 	}
@@ -199,8 +204,8 @@ func askComparisonBlockArgs(args []string, stdout, stderr io.Writer) (opts askCo
 		return refuse(fmt.Errorf("-rate must be more than 0 questions a minute, not %v", opts.rate))
 	case opts.log == "":
 		return refuse(errors.New("-log is required"))
-	case opts.side == askComparisonHead && opts.modelURL == "":
-		return refuse(errors.New("-model-url is required at the head: without the stand-in's count the share of refusals that came in time is not known"))
+	case opts.tries && opts.modelURL == "":
+		return refuse(errors.New("-model-url is required where questions are tried: without the stand-in's count the share of refusals that came in time is not known"))
 	}
 	base, err := loopbackBase(opts.url)
 	if err != nil {
@@ -243,6 +248,7 @@ type askComparisonCosts struct {
 	TrySearchMs    []int64        `json:"try_search_ms,omitempty"`
 	TryModelMs     []int64        `json:"try_model_ms,omitempty"`
 	TryOwnMs       []int64        `json:"try_own_ms,omitempty"`
+	TrySearchRead  map[string]int `json:"try_search_read,omitempty"`
 	Unanswered     int            `json:"tries_without_an_answer,omitempty"`
 	CreateMs       []int64        `json:"create_ms"`
 	CreateAloneMs  []int64        `json:"create_without_search_ms"`
@@ -356,8 +362,12 @@ func (r *askComparisonRun) ready(ctx context.Context, creates, busyReads int, ph
 		return site, fmt.Errorf("a block of %d questions is larger than the %d open issues of %s, and each question of a block goes to an issue of its own",
 			creates, len(site.open), site.Project)
 	}
+	busy := continuationDB{conn: r.db.conn}.active
+	if creates == 0 {
+		busy = r.db.busy
+	}
 	gate := &quietGate{
-		command: "ask-comparison", read: continuationDB{conn: r.db.conn}.active, now: r.clocks.run.Now, out: r.out, bound: r.quietWait, busyReads: busyReads,
+		command: "ask-comparison", read: busy, now: r.clocks.run.Now, out: r.out, bound: r.quietWait, busyReads: busyReads,
 		sleep: func(ctx context.Context, d time.Duration) bool { return r.clocks.run.Sleep(ctx, d) == nil },
 	}
 	if _, err := gate.wait(ctx, phase); err != nil {
@@ -414,15 +424,32 @@ type askComparisonQuestion struct {
 	failures       []string
 }
 
+func askComparisonStarts(pair, creates int, mean time.Duration) []time.Duration {
+	random := rand.New(rand.NewPCG(uint64(pair), 1))
+	gaps := make([]float64, creates)
+	total := 0.0
+	for at := 1; at < creates; at++ {
+		gaps[at] = random.ExpFloat64()
+		total += gaps[at]
+	}
+	starts := make([]time.Duration, creates)
+	passed := 0.0
+	for at := 1; at < creates; at++ {
+		passed += gaps[at]
+		starts[at] = time.Duration(passed / total * float64(creates-1) * float64(mean))
+	}
+	return starts
+}
+
 func (r *askComparisonRun) askAll(ctx context.Context, open []string) ([]askComparisonQuestion, error) {
 	order := rand.New(rand.NewPCG(uint64(r.pair), 0)).Perm(len(open))
 	questions := make([]askComparisonQuestion, r.creates)
-	interval := time.Duration(float64(time.Minute) / r.rate)
-	start := r.clocks.run.Now()
+	starts := askComparisonStarts(r.pair, r.creates, time.Duration(float64(time.Minute)/r.rate))
+	began := r.clocks.run.Now()
 	var asking sync.WaitGroup
 	defer asking.Wait()
 	for at := range questions {
-		due := start.Add(time.Duration(at) * interval)
+		due := began.Add(starts[at])
 		if err := r.clocks.run.Sleep(ctx, due.Sub(r.clocks.run.Now())); err != nil {
 			return nil, err
 		}
@@ -441,7 +468,7 @@ func (r *askComparisonRun) askAll(ctx context.Context, open []string) ([]askComp
 
 func (r *askComparisonRun) ask(ctx context.Context, limit clock.Clock, q *askComparisonQuestion, body map[string]any) {
 	path := "/api/v2/issues/" + url.PathEscape(q.issue) + "/asks"
-	if r.side == askComparisonHead {
+	if r.tries {
 		r.try(ctx, limit, q, path, body)
 	}
 	answer := r.api.call(ctx, http.MethodPost, path, who{}, body)
@@ -460,11 +487,11 @@ func (r *askComparisonRun) ask(ctx context.Context, limit clock.Clock, q *askCom
 	case created.ID == "":
 		q.failures = append(q.failures, fmt.Sprintf("POST %s: the answer names no ask", path))
 		return
-	case r.side == askComparisonHead && created.Comparison == nil:
+	case r.tries && created.Comparison == nil:
 		q.failures = append(q.failures, fmt.Sprintf("POST %s: the answer says nothing of the comparison it was sent", path))
-	case r.side == askComparisonHead && q.refused != (created.Comparison.Outcome == "forced"):
+	case r.tries && q.refused != (created.Comparison.Outcome == "forced"):
 		q.failures = append(q.failures, fmt.Sprintf("POST %s: the outcome of its comparison is %q, and the try was refused: %t", path, created.Comparison.Outcome, q.refused))
-	case r.side == askComparisonHead && created.Comparison.Outcome == "not_made":
+	case r.tries && created.Comparison.Outcome == "not_made":
 		q.notMade = created.Comparison.Reason
 	}
 	q.ask = created.ID
@@ -505,7 +532,7 @@ func decodeAskComparison(answer callResult, into any) error {
 
 func (r *askComparisonRun) costs(ctx context.Context, questions []askComparisonQuestion, costs *askComparisonCosts) error {
 	costs.Asked = r.creates
-	costs.NotMade = map[string]int{}
+	costs.NotMade, costs.TrySearchRead = map[string]int{}, map[string]int{}
 	var asks []string
 	tries := 0
 	for _, q := range questions {
@@ -534,7 +561,7 @@ func (r *askComparisonRun) costs(ctx context.Context, questions []askComparisonQ
 		}
 	}
 	costs.Created = len(asks)
-	if r.side == askComparisonHead {
+	if r.tries {
 		costs.Compared = len(asks)
 	}
 	searched, err := r.db.relatedChecks(ctx, asks)
@@ -576,6 +603,9 @@ func (r *askComparisonRun) costs(ctx context.Context, questions []askComparisonQ
 				*step.times = append(*step.times, *step.took)
 				own -= *step.took
 			}
+		}
+		if line.search != "" {
+			costs.TrySearchRead[line.search]++
 		}
 		costs.TryMs = append(costs.TryMs, line.elapsedMs)
 		costs.TryOwnMs = append(costs.TryOwnMs, max(own, 0))
@@ -640,12 +670,29 @@ var askComparisonWords = struct{ things, acts, times, places []string }{
 	places: []string{"in the north region", "on the shared runners", "for the small projects", "in the public documents", "on the test account", "for every reader"},
 }
 
+var askComparisonPieces = slices.Concat(slices.Repeat([]int{1}, 11), slices.Repeat([]int{2}, 5), slices.Repeat([]int{3}, 7), []int{5})
+
+const askComparisonLongPart = 700
+
 func askComparisonBody(side string, pair, at int) map[string]any {
 	random := rand.New(rand.NewPCG(uint64(pair)<<8|uint64(slices.Index(askComparisonSides, side)), uint64(at)))
 	pick := func(words []string) string { return words[random.IntN(len(words))] }
 	w := askComparisonWords
 	question := fmt.Sprintf("Should %s %s %s, %s? Batch %d of %d has both forms today, and %s would have to %s. If nobody decides, %s stays as it is %s.",
 		pick(w.things), pick(w.acts), pick(w.times), pick(w.places), at+1, pair, pick(w.things), pick(w.acts), pick(w.things), pick(w.times))
-	options := []model.AskOption{{Label: "Yes, " + pick(w.times), Description: "Then we " + pick(w.acts) + "."}, {Label: "No, leave it"}}
+	long := func(text string) string {
+		for len(text) < askComparisonLongPart {
+			text += fmt.Sprintf(" It came up with %s %s: %s had to %s %s.", pick(w.things), pick(w.places), pick(w.things), pick(w.acts), pick(w.times))
+		}
+		return text
+	}
+	options := []model.AskOption{{Label: "Yes, " + pick(w.times), Description: "Then we " + pick(w.acts) + "."}}
+	if pieces := askComparisonPieces[random.IntN(len(askComparisonPieces))]; pieces > 1 {
+		question, options[0].Description = long(question), long(options[0].Description)
+		for range pieces - 2 {
+			options = append(options, model.AskOption{Label: fmt.Sprintf("Yes, as way %d", len(options)+1), Description: long("Then we " + pick(w.acts) + " " + pick(w.times) + ".")})
+		}
+	}
+	options = append(options, model.AskOption{Label: "No, leave it"})
 	return map[string]any{"question": question, "options": options, "urgency": "med"}
 }

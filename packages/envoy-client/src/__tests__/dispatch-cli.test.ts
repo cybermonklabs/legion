@@ -5458,26 +5458,6 @@ describe("fitOutput", () => {
     expect(out).toEndWith("\n- picture: a\nfollow notice\nnote");
   });
 
-  test("keeps the last lines that a result names, and writes them to the full result too", () => {
-    const written: string[] = [];
-    const out = fitOutput(
-      `${"x".repeat(200)}\nrun it again\nwith --force`,
-      [],
-      ["note"],
-      120,
-      (full) => {
-        written.push(full);
-        return "/state/out/full.md";
-      },
-      "run it again\nwith --force"
-    );
-    expect(out.length).toBeLessThanOrEqual(120);
-    expect(out).toEndWith(
-      "\n(the full result, 226 characters: /state/out/full.md)\nrun it again\nwith --force\nnote"
-    );
-    expect(written).toEqual([`${"x".repeat(200)}\nrun it again\nwith --force`]);
-  });
-
   test("when the picture lines and notice alone pass the limit, drops picture lines and names them", () => {
     const pictures = Array.from(
       { length: 10 },

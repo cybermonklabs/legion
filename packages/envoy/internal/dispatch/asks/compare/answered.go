@@ -86,6 +86,9 @@ func readAnswered(ctx context.Context, q store.Queryer, viewer model.Viewer, ids
 		if a.own, err = asks.PersonsOwn(a.id, state, rowAnswer, nodeAnswer); err != nil {
 			return err
 		}
+		if !a.own && ask.Answer.Act == nil {
+			return nil
+		}
 		ref := text.Ref{ID: a.id, Project: project, Document: slug}
 		if a.issue != nil {
 			ref.IssueKey = *a.issue

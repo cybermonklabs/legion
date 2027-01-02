@@ -990,7 +990,7 @@ func TestTaskTesterFailureDecidedByImportTellsTheArchitect(t *testing.T) {
 	failure := report.Receipt{ID: uuid.NewString(), Issue: f.Issue.Key, Run: test, Launch: 1, Session: tester.Token, Status: report.Accepted,
 		Facts: report.Facts{Summary: "The merged work fails its tests", Verdict: "fail", Commit: apitest.TaskWorkflowHead, FailedTasks: []string{"work"}}}
 	asker := testserver.PeopleSession(t, rig.RouteTour, rig.Issue, apitest.TourSession)
-	ask := apitest.DecodeBody[displaymodel.AskCreatedV2](t, apitest.WantStatus(t, "ask a person before the import", rig.Call(t, http.MethodPost, "/asks", asker, map[string]any{
+	ask := apitest.DecodeBody[displaymodel.AskWriteV2](t, apitest.WantStatus(t, "ask a person before the import", rig.Call(t, http.MethodPost, "/asks", asker, map[string]any{
 		"question": "Which version ships?", "actor": map[string]string{"kind": "session", "id": apitest.TourSession},
 	}), http.StatusCreated))
 	body := map[string]any{

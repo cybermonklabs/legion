@@ -163,9 +163,7 @@ func (s askServer) Mention(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, 
 // KeepOpenedAsk keeps an opened ask as the recovery point of the request whose handle it has.
 func KeepOpenedAsk(recovery core.RecoveryHandle[core.AskRecovery]) asking.KeepOpened {
 	return func(ctx context.Context, b *store.WriteBatch, opened asking.Written) error {
-		point := core.AskRecovery{
-			AskID: opened.Ask.ID, Under: opened.Under, People: opened.People, Advice: opened.Advice, Comparison: opened.Comparison, Actor: opened.Sent,
-		}
+		point := core.AskRecovery{AskID: opened.Ask.ID, Beside: opened.Beside}
 		if key := opened.Ask.IssueKey; key != nil {
 			point.Issue = &core.PointIssue{Key: *key}
 		} else {

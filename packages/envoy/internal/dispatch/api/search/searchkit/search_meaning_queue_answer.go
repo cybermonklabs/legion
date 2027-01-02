@@ -44,6 +44,7 @@ func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error
 				q.causes = append(q.causes, SearchCauseGraphHeld)
 				return nil
 			}
+			q.unwalked = append(q.unwalked, SearchCauseGraphHeld)
 			q.queue(&meaningItem{kind: meaningExactItem, arm: item.arm, project: item.project, copies: item.copies})
 			return nil
 		}
@@ -57,6 +58,7 @@ func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error
 		}
 	case meaningShortItem:
 		if answer.flag {
+			q.unwalked = append(q.unwalked, meaningWalkShort)
 			delete(rows.walks, item.project)
 			rows.exact = append(rows.exact, read...)
 			rows.exactProjects = append(rows.exactProjects, item.project)
@@ -159,6 +161,14 @@ func (q *meaningQueue) reach() meaningVectorReach {
 		reach.exact[arm.search] = slices.Compact(slices.Sorted(slices.Values(rows.exactProjects)))
 	}
 	return reach
+}
+
+const meaningWalkShort = "walk_short"
+
+func (q *meaningQueue) readExactlyBecause() []string {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return slices.Clone(q.unwalked)
 }
 
 func (q *meaningQueue) degraded() []string {

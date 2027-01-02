@@ -1030,9 +1030,14 @@ The six share one module, which pins their dependency versions, and one image; t
   A refused question stands nowhere else, so a refusal whose row cannot be written is none.
   `docs/site/src/content/docs/dispatch/server/ask-comparison.md` says how an operator runs it and counts its refusals.
 
-- The comparison reads the answered questions of the project and of the parent issue exactly, and never walks the graph that all projects share: there, a question that the agent may not read can change which readable ones it finds.
-  Its time therefore grows with the project's answered questions.
-  One such read runs at a time in a server process, since several slow the creates beside them, and a comparison whose read gets no turn soon is not made.
+- The comparison finds the nearest answered questions along the project's own index in `meaning_vectors`, by the statements of the meaning arms, once for each vector of the new question.
+  It never walks the graph that all projects share: there, a question that the agent may not read can change which readable ones it finds.
+  It needs the fill of `meaning_vectors` and not `DISPATCH_MEANING_VECTOR_ARMS`.
+  Unlike a search, it keeps a question whose text changed since its vector was made: an answer changes the text, so a question that was answered a moment ago is such a one, and it is the likeliest repeat.
+  Where a walk cannot answer whole, it compares every answered question of the project from `embeddings`, and so it does for a parent issue of another project: a slow comparison is better than none.
+  `search_read` on the request's line and in the comparison's row names each such slow read, because its time grows with the project.
+  Two searches run at a time in a server process, so that the walks of others go on beside a slow read of every question, and no more, because each such read can take a whole processor for seconds.
+  A comparison whose search gets no turn soon is not made.
 
 - `internal/dispatch/reviewer` holds each call that asks a model about one record: Rewrite, Define, and the comparison's `Settle`.
   `Settle` sends exactly the request whose error rates were measured, with no effort, no thinking and no cache mark, and it asks for one reply.

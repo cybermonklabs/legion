@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  The comparison that `dispatch ask` makes finds the nearest answered questions along the project's own
+  index in `meaning_vectors`, so its time hardly grows with the number of questions. Where it cannot, it
+  compares every answered question as before, without temporary files for copies of the new question's
+  vector. `search_read` in the lines `dispatch: request` and `dispatch: ask comparison`, and in the
+  `detail` of the row in `near_copy_checks`, says which of the two it did, and why.
+
+  A create counts a comparison, and `--force` a refusal, only for the issue or document that it was made
+  for: a create that names one of another place gets a row of its own in `near_copy_checks`, `not_made`
+  with the reason `unrecorded`, and a forced one sets `refusal_unknown`. An answered question whose row
+  and graph node disagree on the answer is left out of the comparison, because a refusal would show that
+  answer as the person's own.
+time: 2027-01-02T03:20:56Z
+custom:
+  Issue: INFRA-10497

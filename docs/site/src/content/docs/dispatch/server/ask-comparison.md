@@ -36,6 +36,7 @@ The comparison is off until you set its model group.
 
 Dispatch refuses a question only where at least one of the named answers is the person's own.
 An answer that a session or a token gave for a person refuses nothing by itself.
+Where the question's row and its node in the graph disagree on an answer, Dispatch cannot tell who gave it, and leaves that question out.
 
 Dispatch compares no question in a private project and reads no answer from one.
 It does not compare the ask blocks of a document or the requests for approval.
@@ -70,9 +71,33 @@ The question is then created without a comparison.
 A server process holds at most 32 comparisons at one time.
 One more ends at once for the reason `time`, and the question is created.
 
-Of these, one at a time searches for earlier questions, so that searches do not slow the creates of questions.
-A search takes longer the more answered questions a project has: about a third of a second for 6,000, and about 3 seconds for 57,000.
-One that has no turn within 3 seconds ends its comparison for the reason `time`.
+Of these, two at a time search for earlier questions, so that searches do not slow the creates of questions.
+In a project with 57,000 answered questions, a search along the index takes about a quarter of a second, and one that compares the new question with each of them 4 seconds or more ([How the search reads](#how-the-search-reads)).
+A search that has no turn within 3 seconds ends its comparison for the reason `time`, so slow ones can cost those behind them their comparison.
+
+### How the search reads
+
+The search reads the vectors of the project's own questions from `meaning_vectors`, which the search of Dispatch also reads, whatever `DISPATCH_MEANING_VECTOR_ARMS` says.
+In a project with many questions it walks their index, so its time hardly grows with their number.
+It keeps the 400 pieces of text nearest to each vector of the new question, so it can miss an earlier question that a comparison with each of them finds.
+
+Where it cannot do so, it compares the new question with every answered question of the project, which takes longer the more there are.
+`search_read` names which of the two it did, in the log and in `detail`:
+
+| `search_read` | How the search read |
+| --- | --- |
+| `index` | Along the project's own index. |
+| `small` | With every answered question, because the project has so few that a walk would not be quicker. |
+| `fill_not_done` | With every answered question, because `meaning_vectors` is not filled yet. |
+| `fill_unread` | The same, because Dispatch could not read whether it is filled. |
+| `graph_cold` | The same, because the index was not in memory and a walk took over a second. |
+| `graph_missing` | The same, because the index is not built yet, or the project's vectors were being moved, as after a change of its visibility. |
+| `graph_held` | The same, because a rebuild put a new index in the place of the one being walked. |
+| `walk_short` | The same, because the walk ended with fewer than 400 pieces of text and had missed some. |
+| `reach_failed` | The same, because Dispatch could not read the state of the indexes. |
+
+Dispatch restarts with no index in memory after its database does, and reads them in again by itself.
+A share of other words than `index` and `small` that stays means that the searches are slow in a large project: look at the fill and the indexes.
 
 ### Models that share a quota
 
@@ -96,7 +121,7 @@ A row's `outcome` is one of these:
 | `refused` | The question was refused. `named` in `detail` holds the ids of the earlier questions that the command shows: at most five of those that settle it, the person's own answers first. `question` holds the refused text with credentials replaced. |
 | `passed` | Nothing refuses the question. Where `by_agent` in `detail` is true, answers that an agent gave for a person settle it, and no answer of a person's own does. |
 | `not_made` | The question was not compared, so nothing refuses it. `reason` says why. |
-| `forced` | The question was created with `--force`. `refusal` in `detail` holds the refusal that the command named, and `refusal_unknown` is true where it named none of the same writer. |
+| `forced` | The question was created with `--force`. `refusal` in `detail` holds the refusal that the command named, and `refusal_unknown` is true where it named none of the same writer for the same issue or document. |
 
 A `not_made` row has one of these reasons:
 
@@ -108,16 +133,17 @@ A `not_made` row has one of these reasons:
 | `model` | The model failed or gave a reply that names nothing readable. |
 | `private` | The project is private. |
 | `off` | The model group is unset. |
-| `unrecorded` | The comparison ended, and its row could not be written. Such a comparison refuses nothing. |
+| `unrecorded` | The comparison ended, and its row could not be written. Such a comparison refuses nothing. A create that names a comparison of another writer, or of another issue or document, also gets a row of its own with this reason. |
 
 ### What the log says
 
 - `dispatch: ask comparison` gives each outcome, with `id`, `outcome`, `reason`, `project` and `build`, and with the milliseconds of each step that began: `embed_ms` for the embedder, `search_ms` for the wait for a turn and the search, `model_ms` for the model.
+  `search_read` says how the search read ([How the search reads](#how-the-search-reads)).
   `id` is the row's.
   A comparison has a second line where the create changed its outcome, as from `passed` to `not_made` for a result that the command did not hear: the last line is the row's.
 
 - `dispatch: request` is the access log's line of each call.
-  That of a comparison has `dry_run` set to true and the same three times, also where the command left or the server stopped.
+  That of a comparison has `dry_run` set to true, the same three times and `search_read`, also where the command left or the server stopped.
   What is left of `elapsed_ms` is Dispatch's own work.
 
 - `dispatch: an ask comparison failed` gives the error behind the reasons `search` and `model`, and behind a `time` that the quota or a search without a turn caused.
@@ -171,7 +197,7 @@ order by c.outcome, c.reason;
 `forced_later` counts a refusal once, however often the agent forced its question.
 A forced question counts for the refusal that it names.
 Where it names none, it counts for the last refusal of the same writer in the hour before it.
-Where it names an id that is no refusal of that writer, it counts for none.
+Where it names an id that is no refusal of that writer for the same issue or document, it counts for none.
 
 A forced question can be right: the agent read the answer, and the answer did not settle the question.
 A program that asks with nobody to read a refusal can force each refused question by rule, and `forced_later` counts those too.

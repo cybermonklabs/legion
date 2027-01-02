@@ -10,7 +10,6 @@ import type {
   ArtifactReviewRead,
   ArtifactText,
   ArtifactVersionText,
-  AskMentionResponse,
   AskRead,
   AskVerdict,
   AskWithTrees,
@@ -26,7 +25,6 @@ import type {
   CommentThreadFollowers,
   CommentWithTrees,
   CommentWriteResponse,
-  ComparedAsk,
   CreateAgentMessageInput,
   CreateArtifactInput,
   CreateAskInput,
@@ -2367,7 +2365,7 @@ export class DispatchClient {
   async ask(
     issue: string,
     input: CreateAskInput
-  ): Promise<WithWriteRecipients<Advised<CreatedAskV2 & ComparedAsk>>> {
+  ): Promise<WithWriteRecipients<Advised<CreatedAskV2>>> {
     return this.#write(
       "POST",
       ["api", "v2", "issues", await this.#resolveIssue(issue), "asks"],
@@ -2743,9 +2741,7 @@ export class DispatchClient {
   async artifactAsk(
     id: string,
     input: CreateAskInput
-  ): Promise<
-    WithWriteRecipients<Advised<AskWithTrees & ComparedAsk & Pick<AskMentionResponse, "under">>>
-  > {
+  ): Promise<WithWriteRecipients<Advised<CreatedAskV2>>> {
     return this.#write(
       "POST",
       ["api", "v2", "artifacts", id, "asks"],

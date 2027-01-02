@@ -143,6 +143,7 @@ type meaningQueue struct {
 	fatal                   error
 	rows                    map[*meaningVectorArmKind]*meaningArmRows
 	causes                  []string
+	unwalked                []string
 	coldDrops               searchColdDrops
 	filteredPasses          []*meaningFilteredPassState
 	worstKept               meaningKeptEnd

@@ -174,7 +174,8 @@ func (c *Comparisons) nearest(ctx context.Context, q New, waited *Waited) ([]ans
 	}
 	from = c.Clock.Now()
 	defer func() { waited.SearchMS = c.since(from) }()
-	ids, err := c.Finder.Nearest(ctx, sought, vectors)
+	ids, read, err := c.Finder.Nearest(ctx, sought, vectors)
+	waited.SearchRead = read
 	if err != nil {
 		return nil, err
 	}

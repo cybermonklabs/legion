@@ -192,11 +192,11 @@ func TestAComparisonKeepsWhatItComparedAndHowLongItTook(t *testing.T) {
 	if want := "DEMO DEMO-41 session f abc123  [] 0 0"; columns != want {
 		t.Errorf("the columns hold %q, want %q", columns, want)
 	}
-	want := fmt.Sprintf(`{"model": "a-model", "named": [%q], "prompt": "0123456789ab", "asked_of": "dana@example.com", "compared": [%q, %q], "embed_ms": 90, "model_ms": 3000, "search_ms": 700}`, own, agents, own)
+	want := fmt.Sprintf(`{"model": "a-model", "named": [%q], "prompt": "0123456789ab", "asked_of": "dana@example.com", "compared": [%q, %q], "embed_ms": 90, "model_ms": 3000, "search_ms": 700, "search_read": "as the finder reads"}`, own, agents, own)
 	if kept != want {
 		t.Errorf("the detail holds\n%s, want\n%s", kept, want)
 	}
-	for _, field := range []string{`"level":"INFO"`, `"outcome":"refused"`, `"reason":""`, `"project":"DEMO"`, `"embed_ms":90`, `"search_ms":700`, `"model_ms":3000`, `"build":"abc123"`} {
+	for _, field := range []string{`"level":"INFO"`, `"outcome":"refused"`, `"reason":""`, `"project":"DEMO"`, `"embed_ms":90`, `"search_ms":700`, `"model_ms":3000`, `"search_read":"as the finder reads"`, `"build":"abc123"`} {
 		if !strings.Contains(w.lines.String(), field) {
 			t.Errorf("the log line lacks %s: %s", field, w.lines)
 		}
@@ -324,8 +324,8 @@ func TestAComparisonWhoseAskerOrServerGoesStopsTheJudgeAndWritesNothing(t *testi
 				return Judgment{Named: []int{0}}, nil
 			})
 			q := w.question()
-			if verdict, err := w.Compare(asking, lifetime, q); !errors.Is(err, want) || len(verdict.Waited.Attrs()) != 3 {
-				t.Errorf("the comparison gave %+v, %v, want %v beside the three times", verdict, err, want)
+			if verdict, err := w.Compare(asking, lifetime, q); !errors.Is(err, want) || len(verdict.Waited.Attrs()) != 4 {
+				t.Errorf("the comparison gave %+v, %v, want %v beside the three times and how it read", verdict, err, want)
 			}
 			if count := w.rows(); count != 0 || w.outcomes(q.ID) != "" {
 				t.Errorf("it left %d rows and the line %q, want neither", count, w.outcomes(q.ID))

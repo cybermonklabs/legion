@@ -2292,7 +2292,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		member{"edit_again_under_lock", text}, member{"edit_runs", number}, member{"edit_loaded_twice", truth},
 	)
 	continued := append(slices.Clip(every), member{"query_keys", text}, member{"continuation", text})
-	tried := append(slices.Clip(every), member{"dry_run", truth}, member{"embed_ms", number}, member{"search_ms", number}, member{"model_ms", number})
+	tried := append(slices.Clip(every), member{"dry_run", truth}, member{"embed_ms", number}, member{"search_ms", number}, member{"model_ms", number}, member{"search_read", text})
 	memberOf := append(slices.Clip(every[:12]), member{"commit", text}, member{"member_of", text}, member{"credential", text})
 	check := func(t *testing.T, got string, rows []member) {
 		t.Helper()
@@ -2368,7 +2368,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		logged := capture(t)
 		Handler("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 			NoteDryRun(r.Context())
-			NoteComparison(r.Context(), []slog.Attr{slog.Int64("embed_ms", 90), slog.Int64("search_ms", 210), slog.Int64("model_ms", 4100)})
+			NoteComparison(r.Context(), []slog.Attr{slog.Int64("embed_ms", 90), slog.Int64("search_ms", 210), slog.Int64("model_ms", 4100), slog.String("search_read", "index")})
 		}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/r", nil))
 		check(t, line(t, logged), tried)
 	})

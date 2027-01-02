@@ -4,17 +4,17 @@ import {
   type AskComparisonReason,
   AskVerdictSchema,
   actorActText,
-  type ComparedAsk,
   type CreateAskInput,
   type Sleep,
 } from "@legion/contracts";
+import type { CreatedAskV2 } from "@legion/contracts/dispatch-api-v2";
 import {
   type AskOwner,
   answeredByOlderBuild,
   type DispatchClient,
   queryKeyUnknown,
 } from "../dispatch-http";
-import { printable } from "../runner-log";
+import { printable, printableLines } from "../runner-log";
 import type { DispatchToolResult } from "./context";
 
 export interface RepeatedAsk {
@@ -60,23 +60,17 @@ export async function compareAsk(
   } catch (error) {
     const older = answeredByOlderBuild(error) || queryKeyUnknown(error, "dry_run");
     return older
-      ? { kind: "ask", input: {} }
+      ? { kind: "ask", input: {}, notMade: "older" }
       : { kind: "ask", input: { comparison, unread: true }, notMade: "unread" };
   } finally {
     ended.abort();
   }
 }
 
-const LINE_BREAK = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/u;
-
 const CONTINUED = "\n   | ";
 
-function onOneLine(text: string): string {
-  return text.split("\t").map(printable).join("\t");
-}
-
 function quoted(text: string): string {
-  return text.split(LINE_BREAK).map(onOneLine).join(CONTINUED);
+  return printableLines(text).join(CONTINUED);
 }
 
 function matchLines(
@@ -89,30 +83,28 @@ function matchLines(
   const goesTo =
     match.other_person && wouldGoTo !== undefined ? ` Your question would go to ${wouldGoTo}.` : "";
   return [
-    onOneLine(`${index + 1}. ${match.issue_key ?? "A project document"}, ${answered}${goesTo}`),
+    printable(`${index + 1}. ${match.issue_key ?? "A project document"}, ${answered}${goesTo}`),
     `   Question: ${quoted(match.question)}`,
     ...(match.chosen.length === 0 ? [] : [`   Chosen: ${quoted(match.chosen.join(", "))}`]),
     ...(!match.written ? [] : [`   Answer: ${quoted(match.written)}`]),
-    onOneLine(`   ${match.href}`),
+    printable(`   ${match.href}`),
     "",
   ];
 }
 
 export function repeatedAskResult({ id, wouldGoTo, matches }: RepeatedAsk): DispatchToolResult {
-  const closing = [
-    "If an answer above settles your question, act on it. It allows only what it names.",
-    "Ask again if it is about another thing, if your case needs an approval of its own, or",
-    "if something newer changes it. Say in the question what is different, and run the same",
-    `command with --force --refusal ${id.slice(0, 8)}`,
-  ].join("\n");
   return {
     text: [
       "Not asked: a person may already have answered this. No question was created and nobody was notified.",
       "",
       ...matches.flatMap((match, index) => matchLines(match, index, wouldGoTo)),
-      closing,
     ].join("\n"),
-    closing,
+    closing: [
+      "If an answer above settles your question, act on it. It allows only what it names.",
+      "Ask again if it is about another thing, if your case needs an approval of its own, or",
+      "if something newer changes it. Say in the question what is different, and run the same",
+      `command with --force --refusal ${id.slice(0, 8)}`,
+    ].join("\n"),
     details: { not_asked: true, comparison: id, matches: matches.map(({ ask }) => ask) },
     refused: true,
   };
@@ -126,18 +118,15 @@ const NOT_MADE_WORDS: Readonly<Record<string, string>> = {
   private: "the project is private",
   off: "the comparison is switched off on this Dispatch server",
   unrecorded: "the server could not keep a record of the comparison",
-} satisfies Record<AskComparisonReason, string>;
+  older: "this Dispatch server does not compare questions yet",
+} satisfies Record<AskComparisonReason | "older", string>;
 
 export function notComparedLines(
-  { comparison }: ComparedAsk,
-  said: SaidOfComparison,
+  { comparison }: Pick<CreatedAskV2, "comparison">,
   heard: string | undefined
 ): string[] {
-  const olderServer = said.comparison === undefined && said.force !== true;
-  const created = comparison?.outcome === "not_made" ? comparison.reason : undefined;
-  const reason = comparison === undefined ? heard : created;
-  const words = olderServer
-    ? "this Dispatch server does not compare questions yet"
-    : ((reason && NOT_MADE_WORDS[reason]) ?? reason);
-  return words === undefined ? [] : [`Not compared with earlier answers: ${words}.`];
+  const reason = comparison === undefined ? heard : comparison.reason;
+  return reason === undefined
+    ? []
+    : [`Not compared with earlier answers: ${NOT_MADE_WORDS[reason] ?? reason}.`];
 }

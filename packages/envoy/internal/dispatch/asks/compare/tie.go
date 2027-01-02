@@ -38,10 +38,10 @@ type Tied struct {
 }
 
 // TieToAsk names the question that tx creates in the row of its comparison, or writes a row of its own
-// where the create names no comparison that stands. It refuses nothing, and an error leaves tx as it
-// was, except a failed release of its savepoint, which can fail tx. A create that names no comparison
-// and does not force one writes no row, and the answer is nil. The caller gives the answer to LogTied
-// once tx is committed.
+// where the create names none that its writer made for the same issue or document and that stands. It
+// refuses nothing, and an error leaves tx as it was, except a failed release of its savepoint, which
+// can fail tx. A create that names no comparison and does not force one writes no row, and the answer
+// is nil. The caller gives the answer to LogTied once tx is committed.
 func (c *Comparisons) TieToAsk(ctx context.Context, tx store.Tx, tie Tie) (*Tied, error) {
 	if !tie.Force && tie.Comparison == "" {
 		return nil, nil
@@ -81,17 +81,20 @@ func (c *Comparisons) tie(ctx context.Context, tx store.Tx, tie Tie) (*Tied, err
 	return c.write(ctx, tx, tie, r)
 }
 
+const madeFor = `issue_key is not distinct from $2::text and detail ->> 'artifact' is not distinct from $3::text
+		and kind = 'ask' and actor_kind = $4 and actor_id = $5`
+
 const endStanding = `
 	update near_copy_checks
-	set outcome = case when $5 or outcome = '` + outcomeRefused + `' then '` + outcomeNotMade + `' else outcome end,
-		reason = case when $5 or outcome = '` + outcomeRefused + `' then '` + reasonUnread + `' else reason end,
-		detail = detail - 'question' || jsonb_build_object('ask', $4::text)
-	where id = $1 and kind = 'ask' and actor_kind = $2 and actor_id = $3 and outcome <> '` + outcomeForced + `' and not detail ? 'ask'
+	set outcome = case when $6 or outcome = '` + outcomeRefused + `' then '` + outcomeNotMade + `' else outcome end,
+		reason = case when $6 or outcome = '` + outcomeRefused + `' then '` + reasonUnread + `' else reason end,
+		detail = detail - 'question' || jsonb_build_object('ask', $7::text)
+	where id = $1 and ` + madeFor + ` and outcome <> '` + outcomeForced + `' and not detail ? 'ask'
 	returning outcome, coalesce(reason, ''), project_key, detail`
 
 func (c *Comparisons) endStanding(ctx context.Context, tx store.Tx, id string, tie Tie) (*Tied, error) {
 	r := row{id: id}
-	err := tx.QueryRow(ctx, endStanding, id, tie.Who.Kind, tie.Who.ID, tie.Ask, tie.Unread).
+	err := tx.QueryRow(ctx, endStanding, id, tie.IssueKey, tie.ArtifactID, tie.Who.Kind, tie.Who.ID, tie.Unread, tie.Ask).
 		Scan(&r.outcome, &r.reason, &r.project, &r.detail)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -108,7 +111,7 @@ func (c *Comparisons) endStanding(ctx context.Context, tx store.Tx, id string, t
 
 const refusalOf = `
 	select id::text from near_copy_checks
-	where id between $1 and $2 and kind = 'ask' and actor_kind = $3 and actor_id = $4 and outcome = '` + outcomeRefused + `'
+	where id between $1 and $6 and ` + madeFor + ` and outcome = '` + outcomeRefused + `'
 	limit 2`
 
 func (c *Comparisons) refusal(ctx context.Context, tx store.Tx, tie Tie) (string, error) {
@@ -121,7 +124,7 @@ func (c *Comparisons) refusal(ctx context.Context, tx store.Tx, tie Tie) (string
 		}
 		last, _ = access.CanonicalID(tie.Comparison + "-ffff-ffff-ffff-ffffffffffff")
 	}
-	found, err := tx.Query(ctx, refusalOf, first, last, tie.Who.Kind, tie.Who.ID)
+	found, err := tx.Query(ctx, refusalOf, first, tie.IssueKey, tie.ArtifactID, tie.Who.Kind, tie.Who.ID, last)
 	if err != nil {
 		return "", fmt.Errorf("find the refusal that a create goes past: %w", err)
 	}

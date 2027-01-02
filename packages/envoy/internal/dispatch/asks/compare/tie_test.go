@@ -204,6 +204,54 @@ func TestAComparisonIsTiedToOneQuestion(t *testing.T) {
 	}
 }
 
+func TestAComparisonCountsOnlyForThePlaceThatItWasMadeFor(t *testing.T) {
+	w := newWorld(t)
+	w.Finder = finds(w.own())
+	document, another := w.document("plan"), w.document("guide")
+	onIssue, onDocument := Tie{IssueKey: new("DEMO-41")}, Tie{ArtifactID: &document}
+	for _, test := range []struct {
+		name     string
+		made, of Tie
+		counts   bool
+	}{
+		{name: "the same issue", made: onIssue, of: onIssue, counts: true},
+		{name: "the same document", made: onDocument, of: onDocument, counts: true},
+		{name: "another issue", made: onIssue, of: Tie{IssueKey: new("DEMO-40")}},
+		{name: "another document", made: onDocument, of: Tie{ArtifactID: &another}},
+		{name: "a document instead of its issue", made: onIssue, of: onDocument},
+		{name: "an issue instead of its document", made: onDocument, of: onIssue},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			w := *w
+			w.T = t
+			compared := func(judge Judge) string {
+				comparisons := *w.Comparisons
+				w.Comparisons, comparisons.Judge = &comparisons, judge
+				q := w.question()
+				q.IssueKey, q.ArtifactID = test.made.IssueKey, test.made.ArtifactID
+				return w.compare(q).ID
+			}
+			create := func(tie Tie) *Tied {
+				tie.IssueKey, tie.ArtifactID, tie.Ask = test.of.IssueKey, test.of.ArtifactID, uuid.NewString()
+				return w.create(tie)
+			}
+			passed := compared(names())
+			before := w.row(passed)
+			tied := create(Tie{Comparison: passed})
+			if counted := tied.ID == passed && tied.Outcome == "passed"; counted != test.counts {
+				t.Errorf("the create left %+v of the comparison %s, want it tied: %t", tied, passed, test.counts)
+			}
+			if !test.counts && (tied.Reason != "unrecorded" || w.row(passed) != before) {
+				t.Errorf("the create left %+v and the comparison %+v, want a row of its own for the reason unrecorded beside %+v", tied, w.row(passed), before)
+			}
+			refused := compared(names(0))
+			if forced := create(Tie{Comparison: refused, Force: true}); forced.RefusalUnknown == test.counts {
+				t.Errorf("the forced create left %+v, want the refusal %s known: %t", forced, refused, test.counts)
+			}
+		})
+	}
+}
+
 func TestTheTableHoldsNoRowThatContradictsItself(t *testing.T) {
 	w := newWorld(t)
 	const columns = `insert into near_copy_checks (project_key, actor_kind, actor_id, force, title, spec_sha256, refuse_score, nudge_score, outcome, reason, kind, issue_key, spec, detail)

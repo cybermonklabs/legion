@@ -71,7 +71,7 @@ func TestARefusalShowsTheEarlierQuestionAndItsWholeMaskedAnswer(t *testing.T) {
 
 func TestARefusalSaysWhomTheNewQuestionWouldGoTo(t *testing.T) {
 	w := newWorld(t)
-	document := w.document()
+	document := w.document("plan")
 	login := w.answered(earlierAsk{document: document, question: "Please paste the login code.", text: "482913"})
 	w.Finder, w.Judge = finds(login), names(0)
 	for _, test := range []struct {
@@ -118,6 +118,47 @@ func TestARefusalKeepsAndShowsFiveWithThePersonsOwnFirst(t *testing.T) {
 	}
 	if !slices.Equal(kept, want) || !slices.Equal(shown, want) {
 		t.Errorf("the row keeps %v and the verdict shows %v, want %v in both", kept, shown, want)
+	}
+}
+
+func TestAnAnswerThatNobodyCanSayWhoGaveSettlesNothing(t *testing.T) {
+	w := newWorld(t)
+	own, unknown := w.own(), w.agents()
+	w.exec(`update asks set answer = (answer - 'act') || '{"at": "2026-11-19T09:00:00Z"}' where id = $1`, unknown)
+	for _, test := range []struct {
+		name  string
+		found []string
+		want  string
+		shown []string
+	}{
+		{name: "beside the person's own", found: []string{unknown, own}, want: "refused", shown: []string{own}},
+		{name: "alone", found: []string{unknown}, want: "passed"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			w := *w
+			w.T = t
+			comparisons := *w.Comparisons
+			w.Comparisons = &comparisons
+			w.Finder = finds(test.found...)
+			w.Judge = judgeFunc(func(ctx context.Context, question Question, earlier []Earlier) (Judgment, error) {
+				every := make([]int, len(earlier))
+				for index := range every {
+					every[index] = index
+				}
+				return names(every...)(ctx, question, earlier)
+			})
+			verdict := w.compare(w.question())
+			var shown []string
+			for _, match := range verdict.Matches {
+				shown = append(shown, match.Ask)
+			}
+			if verdict.Outcome != test.want || !slices.Equal(shown, test.shown) {
+				t.Errorf("the verdict is %+v, want %s with %v", verdict, test.want, test.shown)
+			}
+			if row := w.row(verdict.ID); row.Outcome != test.want || row.ByAgent {
+				t.Errorf("the row is %+v, want %s and no word of an agent", row, test.want)
+			}
+		})
 	}
 }
 

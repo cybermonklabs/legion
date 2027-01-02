@@ -99,21 +99,14 @@ func (w *comparisonWorld) send(method, target string, body map[string]any) *http
 
 func (w *comparisonWorld) keyed(token, target, key string, body map[string]any, invocation ...string) *httptest.ResponseRecorder {
 	w.Helper()
-	data, err := json.Marshal(body)
-	if err != nil {
-		w.Fatal(err)
-	}
-	request := httptest.NewRequest(http.MethodPost, target, strings.NewReader(string(data)))
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Authorization", "Bearer "+token)
-	request.Header.Set("Idempotency-Key", key)
-	for _, id := range invocation {
-		request.Header.Set(contracts.DispatchInvocationIDHeader, id)
-		request.Header.Set(contracts.DispatchInvocationDigestHeader, strings.Repeat("a", 64))
-	}
-	response := httptest.NewRecorder()
-	w.handler.ServeHTTP(response, request)
-	return response
+	invoked := http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		for _, id := range invocation {
+			request.Header.Set(contracts.DispatchInvocationIDHeader, id)
+			request.Header.Set(contracts.DispatchInvocationDigestHeader, strings.Repeat("a", 64))
+		}
+		w.handler.ServeHTTP(response, request)
+	})
+	return apitest.TokenRequest(w.T, invoked, http.MethodPost, target, body, token, key)
 }
 
 func (w *comparisonWorld) tokenInDemo(person string, also ...string) string {
@@ -735,7 +728,7 @@ func TestAskComparisonIsLoggedApartFromTheCreateWithItsTimes(t *testing.T) {
 	t.Parallel()
 	w := newComparisonWorld(t, modeltest.Reply{Text: settlesNone})
 	w.answered(w.earlier, "May I push the branch?", "Push it.")
-	times := []string{"embed_ms", "search_ms", "model_ms"}
+	times := []string{"embed_ms", "search_ms", "model_ms", "search_read"}
 	for _, c := range []struct {
 		what  string
 		send  func()
@@ -1055,7 +1048,7 @@ func TestAskComparisonIsTiedInTheCreatesTransaction(t *testing.T) {
 		t.Fatalf("the verdict is %+v, want passed", verdict)
 	}
 	w.create(map[string]any{"comparison": id})
-	const tie = "jsonb_build_object('ask', $4::text)"
+	const tie = "jsonb_build_object('ask', $7::text)"
 	sent := statements.transactionOf(t, tie)
 	if !slices.ContainsFunc(sent, func(sql string) bool { return strings.Contains(sql, "insert into asks") }) || sent[len(sent)-1] != "commit" {
 		t.Fatalf("the transaction that ties the comparison does not commit the question too:\n%s", strings.Join(sent, "\n"))

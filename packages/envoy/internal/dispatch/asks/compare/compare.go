@@ -40,7 +40,7 @@ var ErrBusy = errors.New("no turn to search for answered questions came free")
 // nearest to these vectors, nearest first, and none that the sought one's viewer may not read.
 type Finder interface {
 	Vectors(ctx context.Context, sought Sought) ([][]float32, error)
-	Nearest(ctx context.Context, sought Sought, vectors [][]float32) ([]string, error)
+	Nearest(ctx context.Context, sought Sought, vectors [][]float32) (ids []string, read string, err error)
 }
 
 // Sought is what a Finder looks for: at most Limit questions that were answered before
@@ -85,11 +85,13 @@ type Earlier struct {
 }
 
 // Waited is how long a comparison waited for the embedder, for its turn and its read of the nearest
-// questions, and for the Judge, each in milliseconds. A step that did not begin has nil.
+// questions, and for the Judge, each in milliseconds. A step that did not begin has nil. SearchRead is
+// how that read went, in the Finder's word, or "" where it did not begin.
 type Waited struct {
-	EmbedMS  *int64 `json:"embed_ms,omitempty"`
-	SearchMS *int64 `json:"search_ms,omitempty"`
-	ModelMS  *int64 `json:"model_ms,omitempty"`
+	EmbedMS    *int64 `json:"embed_ms,omitempty"`
+	SearchMS   *int64 `json:"search_ms,omitempty"`
+	ModelMS    *int64 `json:"model_ms,omitempty"`
+	SearchRead string `json:"search_read,omitempty"`
 }
 
 // Attrs are the fields of w in a log line, without those of the steps that did not begin.
@@ -102,6 +104,9 @@ func (w Waited) Attrs() []slog.Attr {
 		if step.ms != nil {
 			attrs = append(attrs, slog.Int64(step.name, *step.ms))
 		}
+	}
+	if w.SearchRead != "" {
+		attrs = append(attrs, slog.String("search_read", w.SearchRead))
 	}
 	return attrs
 }

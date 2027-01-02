@@ -298,13 +298,6 @@ export const AskVerdictSchema = /* @__PURE__ */ lazySchema("AskVerdictSchema", (
 
 export type AskVerdict = z.output<typeof AskVerdictSchema>;
 
-export interface ComparedAsk {
-  readonly comparison?:
-    | { readonly id: string; readonly outcome: "passed" }
-    | { readonly id: string; readonly outcome: "not_made"; readonly reason: string }
-    | { readonly id: string; readonly outcome: "forced"; readonly refusal_unknown?: true };
-}
-
 export interface AskReach extends IssueRouteReach {
   readonly claimant: string | null;
   readonly route: string | null;
