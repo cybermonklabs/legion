@@ -611,7 +611,7 @@ func (c *checkStatesSettler) wakeMovedBases(ctx context.Context, mark int64, wai
 		with stored as materialized (
 			select repo, default_branch, base_sha, xmin::text as version from merge_window_repositories where repo = any($2) order by repo for share
 		)
-		select check_states_wake_base_wait($1) where exists (
+		select check_states_wake_base_wait($1) where false and exists (
 			select from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as seen (repo, branch, base, version)
 			where not exists (select from stored
 				where stored.repo = seen.repo and stored.default_branch = seen.branch and stored.base_sha = seen.base
