@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "from": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "to": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "session_id",
+    "from",
+    "to"
+  ],
+  "type": "object"
+}

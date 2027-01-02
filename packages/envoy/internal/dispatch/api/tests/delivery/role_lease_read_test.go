@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -20,6 +22,24 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
+
+var servedLease = native.RoleLeaseRead{
+	Result: native.LeaseResultLease, HolderEpoch: 7, Holder: &native.RoleLeaseHolder{Session: roleHolder, HolderState: native.HolderLive},
+}
+
+func readsRolesFrom(t *testing.T, answer func() (native.RoleLeaseRead, error)) *envoy.RoleReader {
+	t.Helper()
+	caller, err := envoy.NewRoleCaller("test-machine")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return envoy.NewRoleReader(caller, apitest.EnvoyRoles(func(role string) (native.RoleLeaseRead, error) {
+		if role != servedRole {
+			return native.RoleLeaseRead{}, fmt.Errorf("the role service was asked about %q, want %q", role, servedRole)
+		}
+		return answer()
+	}), clock.Real(), slog.New(slog.DiscardHandler))
+}
 
 // The listener of these rows knows no holder, as it does of each role that the role service serves.
 func TestARolesPostIsJudgedByTheHolderThatTheRoleServiceNames(t *testing.T) {
@@ -57,16 +77,7 @@ func TestARolesPostIsJudgedByTheHolderThatTheRoleServiceNames(t *testing.T) {
 				t.Parallel()
 				var holder atomic.Pointer[func() (listenerwire.ResolvedSession, error)]
 				sessions := &apitest.EnvoySessions{Found: func(string) (listenerwire.ResolvedSession, error) { return (*holder.Load())() }}
-				caller, err := envoy.NewRoleCaller("test-machine")
-				if err != nil {
-					t.Fatal(err)
-				}
-				roles := envoy.NewRoleReader(caller, apitest.EnvoyRoles(func(role string) (native.RoleLeaseRead, error) {
-					if role != servedRole {
-						return native.RoleLeaseRead{}, fmt.Errorf("the role service was asked about %q, want %q", role, servedRole)
-					}
-					return native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 7, Holder: &native.RoleLeaseHolder{Session: roleHolder, HolderState: native.HolderLive}}, nil
-				}), clock.Real(), slog.New(slog.DiscardHandler))
+				roles := readsRolesFrom(t, func() (native.RoleLeaseRead, error) { return servedLease, nil })
 				rig := newRoleSendRig(t, func(input *testserver.TestServerOptions) {
 					input.EnvoyDirectory = testserver.Direct(sessions, &apitest.EnvoyPublisher{}, roles)
 				})
@@ -93,6 +104,59 @@ func TestARolesPostIsJudgedByTheHolderThatTheRoleServiceNames(t *testing.T) {
 				}
 				if held != row.held || epoch != row.epoch {
 					t.Errorf("the intent says that %q held the role under the epoch %d, want %q under %d (empty for not known)", held, epoch, row.held, row.epoch)
+				}
+			})
+		}
+	}
+}
+
+func TestAReplyToARolesPostIsTheHoldersThatTheRoleServiceNames(t *testing.T) {
+	t.Parallel()
+	const earlierHolder, other = "s-earlier-holder", "s-other"
+	for _, arrival := range []struct {
+		name   string
+		answer rolesend.Answer
+		state  string
+	}{
+		{"an earlier holder got it", rolesend.Answer{Outcome: rolesend.Delivered, Holder: earlierHolder}, model.DeliveryStateSent},
+		{"Envoy keeps it, and names nobody", rolesend.Answer{Outcome: rolesend.Stored, EventID: keptEnvelope}, model.DeliveryStateQueued},
+	} {
+		for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
+			t.Run(arrival.name+", "+kind, func(t *testing.T) {
+				t.Parallel()
+				var silent atomic.Bool
+				sessions := &apitest.EnvoySessions{Found: func(session string) (listenerwire.ResolvedSession, error) {
+					return listenerwire.ResolvedSession{SessionID: session, State: listenerwire.ResolvedLive, Capabilities: []string{"steer"}}, nil
+				}}
+				roles := readsRolesFrom(t, func() (native.RoleLeaseRead, error) {
+					if silent.Load() {
+						return native.RoleLeaseRead{}, envoybus.ErrNobodyListens
+					}
+					return servedLease, nil
+				})
+				rig := newRoleSendRig(t, func(input *testserver.TestServerOptions) {
+					input.EnvoyDirectory = testserver.Direct(sessions, &apitest.EnvoyPublisher{}, roles)
+				})
+				post := rig.seed(t, kind)
+				rig.sender.tell(arrival.answer)
+				requireRelayed(t, rig.server, post.ID)
+				if got := attemptOfPost(t, rig.database, post, 1); got.state != arrival.state || got.session == roleHolder {
+					t.Fatalf("the attempt is %+v, want it %s and not naming the holder, whose reply then needs no read", got, arrival.state)
+				}
+				reply := func(session string) *httptest.ResponseRecorder {
+					return apitest.BearerRequest(t, rig.handler, http.MethodPost, "/api/v1/"+kind+"s/"+post.ID+"/reply", map[string]any{
+						"attempt": 1, "body": "Done.", "actor": map[string]any{"kind": "session", "id": session},
+					})
+				}
+
+				silent.Store(true)
+				if got := reply(roleHolder); got.Code != http.StatusServiceUnavailable || apitest.ResponseCode(t, got) != "ENVOY_UNAVAILABLE" {
+					t.Errorf("the holder's reply while the role service does not answer: status=%d body=%s, want 503 ENVOY_UNAVAILABLE", got.Code, got.Body.String())
+				}
+				silent.Store(false)
+				apitest.ReplyRefused(t, "the reply of a live session that does not hold the role", reply(other))
+				if got := reply(roleHolder); got.Code != http.StatusCreated {
+					t.Errorf("the live holder's reply: status=%d body=%s, want 201", got.Code, got.Body.String())
 				}
 			})
 		}

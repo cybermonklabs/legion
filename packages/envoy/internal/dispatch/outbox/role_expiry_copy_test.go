@@ -29,8 +29,8 @@ func TestAnExpiredCopyOfAnEventWithAnUnreadablePayloadIsTold(t *testing.T) {
 		t.Run(written.name, func(t *testing.T) {
 			ctx := context.Background()
 			rig := newRoleRig(t)
-			if written.marked {
-				rig.broker.RecordRecipients()
+			if !written.marked {
+				rig.broker.LeaveRecipients()
 			}
 			const role = "expiry-copy-unreadable"
 			rig.silent(t, contracts.RoleTopicPrefix+role)

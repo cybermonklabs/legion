@@ -93,7 +93,11 @@ func TestAnImportProjectsProseWithItsLoneCRsAsLineFeeds(t *testing.T) {
 	if source.LastTreeSha == nil {
 		t.Fatal("the imported source has no tree SHA")
 	}
-	if _, err := importer.project(ctx, source, commitOne, *source.LastTreeSha, contents, parsed, &syncFlight{startedAt: time.Now()}, nil); err != nil {
+	_, claim, err := importer.claimForPerson(ctx, "CORE", archRepo)
+	if err != nil {
+		t.Fatalf("claim the source for a repeated projection: %v", err)
+	}
+	if _, err := importer.project(ctx, source, commitOne, *source.LastTreeSha, contents, parsed, &syncFlight{startedAt: time.Now()}, nil, claim); err != nil {
 		t.Fatalf("project the same commit again: %v", err)
 	}
 	for _, component := range parsed.Components {

@@ -3,7 +3,7 @@ import { createComment, patchIssue, publishAgentStreamFrame, uploadIssueFile } f
 import { isApiPath } from "./api-path";
 import { holdFirstRequest } from "./editor";
 import { versionPath } from "./file-kinds";
-import { routeFloats, seedRefusedMove, updateBanner } from "./foot-floats";
+import { offerReload, routeFloats, seedRefusedMove, updateBanner } from "./foot-floats";
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { isLiveSocketUrl } from "./live-socket-watch";
@@ -242,8 +242,7 @@ export function acrossRoom(pass: RoomChange): (page: Page) => Promise<TypedRun> 
     await expect(updateBanner(page)).toHaveCount(0);
     await expect(column).not.toHaveAttribute(MARK_ATTRIBUTE);
     if (pass !== "takes room") {
-      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-      await expect(updateBanner(page)).toBeVisible();
+      await offerReload(page);
       await expect(column).toHaveAttribute(MARK_ATTRIBUTE, "after");
     }
     await page.evaluate(() => window.scrollTo(0, 0));
@@ -397,7 +396,7 @@ export async function acrossNewMarks(page: Page): Promise<LandedRun> {
   return { ...run, landing };
 }
 
-export async function acrossFailedPicture(page: Page): Promise<TypedRun> {
+export async function acrossFailedPicture(page: Page): Promise<LandedRun> {
   const world = await seedWritingBoxes();
   const { artifact } = await uploadIssueFile(world.host, {
     bytes: new Uint8Array(Buffer.from(ONE_PIXEL_PNG, "base64")),
@@ -422,25 +421,32 @@ export async function acrossFailedPicture(page: Page): Promise<TypedRun> {
   const field = commentBox(page);
   await expect(field).toBeVisible();
   await expect(field).toHaveValue("");
-  const pictures = page
-    .locator(`[data-turn="comment:${embedding.id}"]`)
-    .locator(`img[src*="${absentVersion}"]`);
+  const turn = page.locator(`[data-turn="comment:${embedding.id}"]`);
+  const pictures = turn.locator(`img[src*="${absentVersion}"]`);
   await expect.poll(() => pictures.count()).toBeGreaterThan(0);
   await expect.poll(() => asked).toBeGreaterThan(0);
   const failed = () =>
     pictures.evaluateAll((drawn) => drawn.every((picture) => picture.closest("[hidden]") !== null));
   expect(await failed()).toBe(false);
+  let landing = "";
   const run = await typeThroughList(field, [
     { keys: "abc" },
     {
       keys: "d",
       until: async () => {
-        answer.resolve();
-        await expect.poll(failed, { intervals: [16] }).toBe(true);
+        landing = await typeWhileLanding(page, async () => {
+          const missing = page.waitForResponse(
+            (response) => new URL(response.url()).pathname === absentVersion
+          );
+          answer.resolve();
+          expect((await missing).status()).toBe(404);
+          await expect.poll(failed, { intervals: [16] }).toBe(true);
+        });
       },
     },
     { keys: "e" },
   ]);
-  expect(run.steps).toEqual([at("abc"), at("abcd"), at("abcde")]);
-  return run;
+  expect(run.steps).toEqual([at("abc"), at("abcd"), at(`abcd${landing}e`)]);
+  await expect(turn).toBeVisible();
+  return { ...run, landing };
 }

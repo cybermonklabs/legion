@@ -31,6 +31,9 @@ func NotePrioritiesForm(ctx context.Context, api prioritiesAPI, form PrioritiesF
 	}
 }
 
+// DryRunSuffix ends the route that a dry run is observed under, after the pattern of the route it tries.
+const DryRunSuffix = "?dry_run=true"
+
 // NoteDryRun marks a request that only tries what its route does. Its line says dry_run, and its time
 // is observed beside the route's, as a route of its own. Call it on the handler's goroutine before any
 // response write.
@@ -50,7 +53,7 @@ func NoteComparison(ctx context.Context, waited []slog.Attr) {
 
 func (rec *recorder) observedRoute() string {
 	if rec.dryRun {
-		return rec.route + "?dry_run=true"
+		return rec.route + DryRunSuffix
 	}
 	return rec.route
 }

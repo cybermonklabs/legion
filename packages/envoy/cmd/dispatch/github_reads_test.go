@@ -137,7 +137,6 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	env := githubAppEnv(t, github.URL)
 	env["DISPATCH_TEST_REDELIVERY_INTERVAL"] = "1s"
 	env["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
-	env["DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START"] = "1"
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
 	process.waitHealthy(t)
 
@@ -160,18 +159,20 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	if answer.status != http.StatusOK || !answer.OK {
 		t.Fatalf("/healthz with every GitHub read failed = %d %s, want 200 with ok true", answer.status, answer.body)
 	}
-	source := logLine("dispatch architecture: scheduled source", "repo", "acme/arch")
+	source := logLine("dispatch architecture: read a source", "repo", "acme/arch")
 	process.awaitLoggedLine(t, source)
 	process.awaitLinesQueuedSoFar(t)
 	lines := process.linesMatching(source)
-	var scheduled struct {
-		PassAt   time.Time `json:"pass_at"`
-		Project  string    `json:"project"`
-		Requests int       `json:"github_requests"`
+	// GitHub answers every request 503, so the read records a failure on the source's row: stored is
+	// true, and answered is false, since GitHub gave the read no answer.
+	var read struct {
+		Project  string `json:"project"`
+		Requests int    `json:"github_requests"`
+		Stored   bool   `json:"stored"`
+		Answered *bool  `json:"answered"`
 	}
-	if len(lines) != 1 || json.Unmarshal([]byte(lines[0].Raw), &scheduled) != nil ||
-		scheduled.PassAt.IsZero() || scheduled.Project != "ARCH" || scheduled.Requests != 1 {
-		t.Fatalf("Dispatch logged %v for the architecture pass; want one structured source line for ARCH with one GitHub request", rawLines(lines))
+	if len(lines) == 0 || json.Unmarshal([]byte(lines[0].Raw), &read) != nil || read.Project != "ARCH" || read.Requests != 1 || !read.Stored || read.Answered == nil || *read.Answered {
+		t.Fatalf("Dispatch logged %v for the architecture read; want a structured read line for ARCH with one GitHub request that GitHub did not answer and a recorded failure", rawLines(lines))
 	}
 	names := map[githubreads.Read][]string{
 		githubreads.WebhookRedelivery:  {"/app/hook/deliveries"},

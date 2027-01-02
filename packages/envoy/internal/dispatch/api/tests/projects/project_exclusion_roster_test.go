@@ -84,10 +84,10 @@ func requireOnlyTheRosterReader(t *testing.T, prefix string) {
 				}
 			})
 		}
-		for _, person := range []string{"group@example.org", "restricted@example.org"} {
+		for person, want := range map[string]refusal{"group@example.org": notReader, "restricted@example.org": {http.StatusForbidden, apicode.RestrictedMember}} {
 			got := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, person)
-			if code, _ := testserver.RefusalOf(t, got); got.Code != notReader.status || code != notReader.code.Name() || strings.Contains(got.Body.String(), "Acme Work") {
-				t.Errorf("%s reads the %s project's roster: %d %s, want %d %s", person, visibility, got.Code, got.Body, notReader.status, notReader.code.Name())
+			if code, _ := testserver.RefusalOf(t, got); got.Code != want.status || code != want.code.Name() || strings.Contains(got.Body.String(), "Acme Work") {
+				t.Errorf("%s reads the %s project's roster: %d %s, want %d %s", person, visibility, got.Code, got.Body, want.status, want.code.Name())
 			}
 		}
 		caller := testserver.NewBrokerCaller(t)

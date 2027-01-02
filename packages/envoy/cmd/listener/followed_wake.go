@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/visible"
@@ -137,9 +138,12 @@ func followedWakeShown(cfg listenerDeliveryHandlerConfig, sessionID string, publ
 	if cfg.private == nil && published().Login == "" {
 		return true, nil
 	}
+	if !published().Login.Fulfillable() {
+		return false, nil
+	}
 	entry, _ := cfg.sessions.Lookup(sessionID)
 	records := cfg.known.Look()
-	read, _ := records.LookupUnread(sessionID)
+	read, _ := records.Lookup(sessionID)
 	scopes, held, unread := stoppedScopes(records, entry, read.Record, read.Held)
 	if !held {
 		scopes = []sessionScope{{noToken: unread == nil}}
@@ -188,7 +192,7 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 	undecided := false
 	notStored := func(key followedWakeKey, err error) {
 		cfg.logger.DeliveryLog(slog.LevelWarn, "listener followed-topic wake not stored", key.session, item.Topic, item.EventID, "wake_not_stored",
-			slog.String("dedupe_key", followedWakeID(key.session, item.Topic, key.lastSeen, interval)), slog.String("error", err.Error()))
+			slog.String("dedupe_key", id.Keyed(followedWakeID(key.session, item.Topic, key.lastSeen, interval))), slog.String("error", err.Error()))
 	}
 	overlapsPrivate := bus.OverlapsPrivateStreamSubject(subject)
 	privateCopyTopic := subject != item.Topic && bus.OverlapsPrivateStreamSubject(item.Topic)
@@ -227,7 +231,7 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 					return agentWakeProject(context.Background(), cfg.clk(), cfg.handoff, sessionID, legionEntryRead{})
 				})
 				project.count(cfg.wakesWithoutProject, wakeKindFollowed)
-				err := cfg.wakeStore.storeKeyedWake(context.Background(), cfg.clk(), cfg.client, cfg.logger,
+				err := cfg.wakeStore().storeKeyedWake(context.Background(), cfg.clk(), cfg.client, cfg.logger,
 					wakeReport{Kind: wakeKindFollowed, Session: sessionID, Topic: item.Topic, At: now.UnixMilli()},
 					followedWakeID(sessionID, item.Topic, key.lastSeen, interval), project)
 				cfg.followedWakes.finish(key, pending, err)

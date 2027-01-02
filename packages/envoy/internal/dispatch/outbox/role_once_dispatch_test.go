@@ -37,6 +37,7 @@ type onceDeployment struct {
 	Database string `json:"database"`
 	Hub      string `json:"hub"`
 	HubToken string `json:"hub_token"`
+	ByLookup bool   `json:"by_lookup"`
 }
 
 type onceDatabase struct {
@@ -51,6 +52,7 @@ func (p *oncePrograms) openDatabase(t *testing.T) *onceDatabase {
 	d := &onceDatabase{oncePrograms: p, store: storetest.Open(t)}
 	d.deployment = onceDeployment{
 		Database: d.store.Pool.Config().ConnString(), Hub: p.hub, HubToken: p.tokenFile(t, dispatchAccount, hubAudience, ""),
+		ByLookup: p.recipientsByLookup,
 	}
 	d.exec(t, `insert into projects (key, name, default_assignee) values ($1, 'Test', 'alice')`, onceProject)
 	d.exec(t, `select setval(pg_get_serial_sequence('events', 'id'), $1)`, 1000*p.databases)
@@ -133,6 +135,9 @@ func startDispatch(t *testing.T, d *onceDatabase) *onceDispatch {
 	noError(t, "connect Dispatch to NATS", err)
 	t.Cleanup(func() { envoybustest.Close(t, client) })
 	dispatch := &onceDispatch{onceDatabase: d, broker: events.NewBroker(), losing: &atomic.Bool{}}
+	if told.ByLookup {
+		dispatch.broker.LeaveRecipients()
+	}
 	logger := slog.New(slog.NewTextHandler(t.Output(), nil))
 	caller, err := dispatchenvoy.NewRoleCaller(dispatchMachine)
 	noError(t, "name Dispatch as a caller of the role service", err)

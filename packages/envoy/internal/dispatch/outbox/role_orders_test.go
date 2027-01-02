@@ -60,11 +60,13 @@ const (
 	nextLateReply orderNext = "tried again, and then a replies"
 	nextAge       orderNext = "its time runs out"
 
-	// aFollows and aHoldsRoute are how a comment also comes to a, as a copy of its event. A message has
-	// no other copy.
-	aFollows    orderReader = "a follows the thread"
-	aHoldsRoute orderReader = "a holds the issue's role"
-	noCopies    orderReader = "a message"
+	// aFollows and aHoldsRoute are how a comment also comes to a, as a copy of its event. A post of the
+	// messages route starts a thread of its own, so it has no other copy, and neither has one that an older
+	// build wrote.
+	aFollows       orderReader = "a follows the thread"
+	aHoldsRoute    orderReader = "a holds the issue's role"
+	noCopies       orderReader = "a message"
+	carriedMessage orderReader = "a message of an older build"
 
 	copiesDuring orderCopies = "copies go during the first try"
 	copiesSecond orderCopies = "copies go during the second"
@@ -89,14 +91,9 @@ func (o order) String() string {
 	return strings.Join(append(parts, string(o.read), string(o.try), string(o.then), string(o.next)), "; ")
 }
 
-func (o order) kind() string {
-	if o.reader == noCopies {
-		return "message"
-	}
-	return "comment"
-}
-
 func (o order) replies() bool { return o.next == nextReply || o.next == nextLateReply }
+
+func (o order) hasCopies() bool { return o.reader == aFollows || o.reader == aHoldsRoute }
 
 // ends is whether the first try settles the post, so that Dispatch has nothing left to try.
 func (o order) ends() bool {
@@ -114,6 +111,7 @@ type orderPart int
 
 const (
 	ofMessages orderPart = iota
+	ofCarriedMessages
 	besideFollower
 	besideFollowerLost
 	besideRoute
@@ -136,6 +134,7 @@ var orderParts = [orderPartCount]struct {
 	tries func(lost bool) bool
 }{
 	ofMessages:         {copiesNone, noCopies, func(bool) bool { return true }},
+	ofCarriedMessages:  {copiesNone, carriedMessage, func(bool) bool { return true }},
 	besideFollower:     {copiesDuring, aFollows, answerCame},
 	besideFollowerLost: {copiesDuring, aFollows, answerWasLost},
 	besideRoute:        {copiesDuring, aHoldsRoute, answerCame},
@@ -155,6 +154,15 @@ func answerWasLost(lost bool) bool { return lost }
 
 // orderCounts is one number for each orderPart.
 type orderCounts [orderPartCount]int
+
+// of is part's number. A message that an older build wrote has the orders and the ends of one that this build
+// writes.
+func (c orderCounts) of(part orderPart) int {
+	if part == ofCarriedMessages {
+		part = ofMessages
+	}
+	return c[part]
+}
 
 type impossibleOrder struct {
 	why    string
@@ -189,6 +197,7 @@ var namedOrders = []order{
 	{reader: aFollows, copies: copiesLast, read: readsHolder, try: tryKept, then: thenReturned, next: nextTry},
 	{reader: aFollows, copies: copiesLast, read: readsHolder, try: stoppedNothing, then: thenBack, next: nextTry},
 	{reader: noCopies, read: readsHolder, try: tryLost, then: thenLeaves, next: nextRetryEnds},
+	{reader: carriedMessage, read: readsHolder, try: tryLost, then: thenLeaves, next: nextRetryEnds},
 	{reader: aFollows, copies: copiesSecond, read: readsHolder, try: tryLost, then: thenLeaves, next: nextRetryEnds},
 	{reader: aFollows, copies: copiesSecond, read: readsHolder, try: stoppedNothing, then: thenBack, next: nextTry},
 	{reader: aFollows, copies: copiesSecond, read: readsNoAnswer, try: stoppedNothing, then: thenBack, next: nextTry},
@@ -324,6 +333,11 @@ func orderLimit(o order, wrong string) string {
 func TestNoOrderLosesOrRepeatsARolesMessage(t *testing.T) { playEveryOrder(t, ofMessages) }
 
 //nolint:paralleltest // see above.
+func TestNoOrderLosesOrRepeatsARolesCarriedMessage(t *testing.T) {
+	playEveryOrder(t, ofCarriedMessages)
+}
+
+//nolint:paralleltest // see above.
 func TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfAFollower(t *testing.T) {
 	playEveryOrder(t, besideFollower)
 }
@@ -364,6 +378,11 @@ func TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfARouteAfterALostAnswer(t *t
 }
 
 //nolint:paralleltest // see above.
+func TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfALookedUpRouteAfterALostAnswer(t *testing.T) {
+	playOrders(t, beforeRouteLost, true)
+}
+
+//nolint:paralleltest // see above.
 func TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfAFollower(t *testing.T) {
 	playEveryOrder(t, endedFollower)
 }
@@ -385,15 +404,20 @@ func TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfARouteAfterALostAnswe
 
 var ordersPlayed = orderCounts{ofMessages: 856, besideFollower: 356, besideFollowerLost: 499, besideRoute: 356, besideRouteLost: 499, beforeFollower: 356, beforeFollowerLost: 505, beforeRoute: 356, beforeRouteLost: 499, endedFollower: 359, endedFollowerLost: 501, endedRoute: 356, endedRouteLost: 499}
 
-// playEveryOrder plays the orders of part side by side in a few worlds. It fails where another number of orders
-// ran, or where a reason leaves out or a limit excuses another number than it says, so that no change of them
-// takes orders away unseen.
+// playEveryOrder plays the orders of part side by side in a few worlds, with the comment's recipients recorded by
+// its write. It fails where another number of orders ran, or where a reason leaves out or a limit excuses another
+// number than it says, so that no change of them takes orders away unseen.
 func playEveryOrder(t *testing.T, part orderPart) {
+	t.Helper()
+	playOrders(t, part, false)
+}
+
+func playOrders(t *testing.T, part orderPart, byLookup bool) {
 	t.Helper()
 	const worlds = 4
 	orders, left := everyOrder(part)
 	for index, row := range impossibleOrders {
-		if want := row.orders[part]; left[index] != want {
+		if want := row.orders.of(part); left[index] != want {
 			t.Errorf("%d orders are left out, want %d: %s", left[index], want, row.why)
 		}
 	}
@@ -405,6 +429,9 @@ func playEveryOrder(t *testing.T, part orderPart) {
 			t.Run(fmt.Sprint(first+1), func(t *testing.T) {
 				t.Parallel()
 				world := newOrderWorld(t)
+				if byLookup {
+					world.broker.LeaveRecipients()
+				}
 				for index := first; index < len(orders); index += worlds {
 					wrong := world.run(t, orders[index])
 					mu.Lock()
@@ -422,12 +449,12 @@ func playEveryOrder(t *testing.T, part orderPart) {
 		}
 	})
 	for _, limit := range orderLimits {
-		if want := limit.ends[part]; limits[limit.name] != want {
+		if want := limit.ends.of(part); limits[limit.name] != want {
 			t.Errorf("%d ends are within a limit, want %d: %s", limits[limit.name], want, limit.name)
 		}
 	}
 	t.Logf("ran %d orders in %s", ran, time.Since(began).Round(time.Second))
-	if want := ordersPlayed[part]; ran != want {
+	if want := ordersPlayed.of(part); ran != want {
 		t.Errorf("ran %d orders, want %d", ran, want)
 	}
 }

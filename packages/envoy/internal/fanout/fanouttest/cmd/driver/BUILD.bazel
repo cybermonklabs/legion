@@ -8,11 +8,24 @@ go_test(
     timeout = "short",  # keep
     srcs = [
         "driver_live_test.go",
+        "login_live_test.go",
         "rig_live_test.go",
         "testmain_test.go",
     ],
+    data = ["//packages/envoy/cmd/cipherd"],  # keep
     deadline = 60,  # keep
     embed = [":driver_lib"],
+    env = {
+        "ENVOY_TEST_BINARIES": json.encode({
+            "command": "cipherd",
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/cipherd)",
+            }],
+        }),
+    },  # keep
+    services = ["postgres"],  # keep
+    shards = 3,  # keep
     tagged = "natslive",  # keep
     target_compatible_with = ["@platforms//os:linux"],  # keep
     deps = [
@@ -21,6 +34,8 @@ go_test(
         "//packages/envoy/internal/catchup",
         "//packages/envoy/internal/catchup/listentry",
         "//packages/envoy/internal/catchup/stores",
+        "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fanout/fanouttest",
         "//packages/envoy/internal/fanout/fanouttest/driver",
@@ -29,6 +44,7 @@ go_test(
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/kvpublish",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",

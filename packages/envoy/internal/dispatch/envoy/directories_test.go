@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// answered is what a caller can tell of an answer: the kinds of its error, or its value.
 func answered(t *testing.T, value any, err error) string {
 	t.Helper()
 	if err != nil {
@@ -322,7 +321,6 @@ func TestAMessageStoredBeforeItsSessionStoppedIsARepeatAtTheNextTry(t *testing.T
 			if sent, err := direct.Send(t.Context(), input); !errors.Is(err, ErrStoreUnconfirmed) {
 				t.Fatalf("control: the first try is %+v (%v), want %v", sent, err, ErrStoreUnconfirmed)
 			}
-			// The listener hands off each copy that it takes from the stream for a stopped agent, so it takes this one first.
 			testwait.Until(t, "the listener to take the copy while the session runs", func() (string, bool) {
 				taken, err := stream.ConsumerInfo(bus.Stream, bus.ListenerDurable("test-machine"))
 				if err != nil {

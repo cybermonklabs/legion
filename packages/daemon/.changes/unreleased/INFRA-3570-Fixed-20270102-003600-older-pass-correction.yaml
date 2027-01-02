@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  Task import keeps earlier passes as history without restoring release credit
+  over a newer counted failure or conflicting result on the same original plan
+  block. This also applies to pending failure writes and failures recorded
+  without their commits. An unrelated block does not affect the import.
+time: 2027-01-02T00:36:00Z
+custom:
+    Issue: INFRA-3570

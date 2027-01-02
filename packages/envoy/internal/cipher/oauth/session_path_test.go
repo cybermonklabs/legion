@@ -3,6 +3,7 @@ package oauth_test
 import (
 	"context"
 	"crypto/ecdsa"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -496,9 +498,9 @@ func TestATokenOfAnotherBuildIntrospects(t *testing.T) {
 	}{
 		{"a later broker's", `jsonb_set(jsonb_set(request, '{session,extra,example_later_claim}', '{"example": true}'), '{session,extra,envoy_path}', '"example-later-path"')`,
 			oauthwire.SessionPath{Path: "example-later-path", Programs: []string{"native"}},
-			oauthwire.TokenRecords{Request: request, Registration: `["pod","pod-uid-1","implementer-g1"]`}},
+			oauthwire.TokenRecords{Request: request, Pod: "pod-uid-1", Registration: `["pod","pod-uid-1","implementer-g1"]`}},
 		{"an earlier broker's", `request #- '{session,extra,envoy_path}' #- '{session,extra,envoy_paths}' #- '{session,extra,session_registration}'`,
-			oauthwire.SessionPath{}, oauthwire.TokenRecords{Request: request}},
+			oauthwire.SessionPath{}, oauthwire.TokenRecords{Request: request, Pod: "pod-uid-1"}},
 	} {
 		tag, err := f.pool.Exec(t.Context(), `update oauth_access_tokens set request = `+row.stored+` where signature = $1`, signature)
 		if err != nil || tag.RowsAffected() != 1 {
@@ -541,19 +543,19 @@ func TestEachSignInNamesTheRecordsBehindIt(t *testing.T) {
 			f := newNarrowingFixture(t, func(*oauth.Config) {})
 			f.registers(t, account, "Pod-UID-1", "implementer-g1")
 			token := exchanged(t, f, f.podPathForm(t, "Pod-UID-1", "implementer-g1", nil), newKey(t))
-			return f, token, oauthwire.TokenRecords{
+			return f, token, oauthwire.TokenRecords{Pod: "Pod-UID-1",
 				Registration: f.idOf(t, `select '["pod","' || pod_uid || '","' || session || '"]' from oauth_pod_sessions where session = 'implementer-g1'`)}
 		}},
 		{"a pod whose entry fixes its session", func(t *testing.T) (*signInFixture, string, oauthwire.TokenRecords) {
 			f := newNarrowingFixture(t, func(*oauth.Config) {})
 			form := exchangeForm(f.podTokenOf(t, daemonAccount, "pod-uid-daemon"), oauthwire.SubjectTokenTypeKubernetes, "")
-			return f, exchanged(t, f, form, newKey(t)), oauthwire.TokenRecords{}
+			return f, exchanged(t, f, form, newKey(t)), oauthwire.TokenRecords{Pod: "pod-uid-daemon"}
 		}},
 		{"a pane", func(t *testing.T) (*signInFixture, string, oauthwire.TokenRecords) {
 			f := newNarrowingFixture(t, func(*oauth.Config) {})
 			pane, machine := newKey(t), kubernetes.Principal(daemonAccount)
 			for _, generation := range []int64{3, 7} {
-				if _, err := f.provider.RegisterPaneSession(t.Context(), machine, "pane-1", thumbprint(t, pane), generation); err != nil {
+				if _, err := f.provider.RegisterPaneSession(t.Context(), machine, serviceends.Origin{}, "pane-1", thumbprint(t, pane), generation); err != nil {
 					t.Fatalf("register the pane at generation %d: %v", generation, err)
 				}
 			}
@@ -584,8 +586,19 @@ func TestEachSignInNamesTheRecordsBehindIt(t *testing.T) {
 		{"a machine by its Google identity", func(t *testing.T) (*signInFixture, string, oauthwire.TokenRecords) {
 			f := newNarrowingFixture(t, func(*oauth.Config) {})
 			key := newKey(t)
-			token := exchanged(t, f, machineForm(t, f, "fleet-1"), key)
-			return f, token, oauthwire.TokenRecords{Credential: credentialOf(t, f, key)}
+			form := machineForm(t, f, "fleet-1")
+			claims, err := base64.RawURLEncoding.DecodeString(strings.Split(form.Get("subject_token"), ".")[1])
+			if err != nil {
+				t.Fatal(err)
+			}
+			var google struct {
+				Issued int64 `json:"iat"`
+			}
+			if err := json.Unmarshal(claims, &google); err != nil {
+				t.Fatal(err)
+			}
+			token := exchanged(t, f, form, key)
+			return f, token, oauthwire.TokenRecords{Credential: credentialOf(t, f, key), Account: signInMachine, Issued: google.Issued}
 		}},
 		{"a GitHub workflow", func(t *testing.T) (*signInFixture, string, oauthwire.TokenRecords) {
 			f := newNarrowingFixture(t, func(*oauth.Config) {})
@@ -682,7 +695,7 @@ func TestSessionsThatShareAPodOrAMachineNameTheirOwnRegistrations(t *testing.T) 
 		}},
 		{"two panes of one machine", [2]string{"pane-1", "pane-2"}, func(t *testing.T, f *signInFixture, session string) string {
 			pane := newKey(t)
-			if _, err := f.provider.RegisterPaneSession(t.Context(), machine, session, thumbprint(t, pane), 7); err != nil {
+			if _, err := f.provider.RegisterPaneSession(t.Context(), machine, serviceends.Origin{}, session, thumbprint(t, pane), 7); err != nil {
 				t.Fatalf("register the pane %s: %v", session, err)
 			}
 			return f.exchanged(t, exchangeForm(machine, oauthwire.SubjectTokenTypePaneSession, session), pane)

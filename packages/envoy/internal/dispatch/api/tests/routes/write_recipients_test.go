@@ -371,6 +371,7 @@ func TestAcceptedCommandReceiptsDoNotReachTheInbox(t *testing.T) {
 	}
 }
 
+// A message route's post on an issue is an issue comment, so its thread's Inbox row is a comment's.
 func TestIssueMessageReplyStillReachesAuthorsInbox(t *testing.T) {
 	t.Parallel()
 	f := newRecipientFixture(t)
@@ -392,7 +393,7 @@ func TestIssueMessageReplyStillReachesAuthorsInbox(t *testing.T) {
 	}) {
 		t.Errorf("issue reply audience = %#v, want alice in the Inbox", audience)
 	}
-	assertRecipientInboxRow(t, f, "alice", root, reply.ID, "message")
+	assertRecipientInboxRow(t, f, "alice", root, reply.ID, "comment")
 	assertRecipientInboxAbsent(t, f, "bob", root)
 }
 
@@ -772,6 +773,7 @@ func TestWriteRecipientsLeaveOutASessionThatGetsNoCopyOfALimitedMembersWrite(t *
 		[]string{"recipient", withLogin, withoutLogin})
 	apitest.SeedExec(t, f.db, "make two sessions bob's own and record what their logins named", `insert into agent_sessions (id, person, target_project_keys) values ($1, 'bob', '{RECIP}'), ($2, 'bob', '{OTHER}')`,
 		withLogin, withoutLogin)
+	apitest.SeedExec(t, f.db, "sign both in for bob", `insert into session_owners (session_id, login) values ($1, 'bob'), ($2, 'bob')`, withLogin, withoutLogin)
 	f.mu.Lock()
 	f.interests = map[string][]string{
 		withLogin:    {"notifications.dispatch.issue." + f.issue + ".>"},

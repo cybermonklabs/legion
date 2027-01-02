@@ -46,27 +46,32 @@ func TestAnEditKeepsItsFirstObservationAndAddsUpTheTimesOfItsTransactions(t *tes
 
 func TestTheEditLineNamesTheFirstCaseOfWorkMadeAgain(t *testing.T) {
 	for name, test := range map[string]struct {
-		cases []EditCase
+		runs  [][]EditCase
 		want  any
 		twice any
+		ran   any
 	}{
-		"no case":                     {nil, nil, nil},
-		"an edit that names no case":  {[]EditCase{""}, nil, nil},
-		"a case after one with none":  {[]EditCase{"", EditNewSchema}, "new_schema", true},
-		"two cases one after another": {[]EditCase{EditReplacedHistory, EditNewSchema}, "replaced_history", true},
+		"no case":                             {[][]EditCase{nil}, nil, nil, nil},
+		"an edit that names no case":          {[][]EditCase{{""}}, nil, nil, nil},
+		"a case after one with none":          {[][]EditCase{{"", EditNewSchema}}, "new_schema", true, nil},
+		"two cases one after another":         {[][]EditCase{{EditReplacedHistory, EditNewSchema}}, "replaced_history", true, nil},
+		"a case of a run that stored nothing": {[][]EditCase{{EditReplacedHistory, EditNewSchema}, {""}}, nil, nil, 2.0},
+		"a case of the last of three runs":    {[][]EditCase{{EditReplacedHistory}, nil, {EditUnfitUpdate}}, "unfit_update", nil, 3.0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			logged := capture(t)
 			HandlerOn("/edit", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-				edit := StartEdit(r.Context())
-				for _, why := range test.cases {
-					edit.WorkedAgain(why)
-					edit.LoadsUnderLock()
+				for _, cases := range test.runs {
+					edit := StartEdit(r.Context())
+					for _, why := range cases {
+						edit.WorkedAgain(why)
+						edit.LoadsUnderLock()
+					}
 				}
 			}), clocktest.New(time.Time{}), nil, nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/edit", nil))
 			got := members(t, line(t, logged))
-			if got["edit_again_under_lock"] != test.want || got["edit_loaded_twice"] != test.twice {
-				t.Errorf("the line names the case %v and a second load %v, want %v and %v", got["edit_again_under_lock"], got["edit_loaded_twice"], test.want, test.twice)
+			if got["edit_again_under_lock"] != test.want || got["edit_loaded_twice"] != test.twice || got["edit_runs"] != test.ran {
+				t.Errorf("the line names the case %v, a second load %v and %v runs, want %v, %v and %v", got["edit_again_under_lock"], got["edit_loaded_twice"], got["edit_runs"], test.want, test.twice, test.ran)
 			}
 		})
 	}

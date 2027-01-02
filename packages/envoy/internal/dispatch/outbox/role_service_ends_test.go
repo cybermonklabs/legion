@@ -183,7 +183,6 @@ func (rig *servedRig) age(t *testing.T, by time.Duration) {
 	`, by)
 	rig.exec(t, `update delivery_intents set created_at = created_at - $1::interval, first_tried_at = first_tried_at - $1::interval`, by)
 	rig.exec(t, `update comment_deliveries set created_at = created_at - $1::interval`, by)
-	rig.exec(t, `update message_deliveries set created_at = created_at - $1::interval`, by)
 }
 
 func (rig *servedRig) now() time.Time { return time.Now().Add(rig.aged) }
@@ -195,7 +194,7 @@ func (rig *servedRig) isAt(stored, moment time.Time) bool {
 type sentPost struct{ kind, id string }
 
 func (post sentPost) reference() string {
-	return "the " + post.kind + " dispatch://" + servedIssue + "/" + post.kind + "/" + post.id
+	return "the comment dispatch://" + servedIssue + "/comment/" + post.id
 }
 
 func (rig *servedRig) comment(t *testing.T) sentPost {
@@ -206,8 +205,16 @@ func (rig *servedRig) comment(t *testing.T) sentPost {
 
 func (rig *servedRig) message(t *testing.T) sentPost {
 	t.Helper()
-	return sentPost{"message", createdID(t, "the message", dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/issues/"+servedIssue+"/messages",
+	return sentPost{"comment", createdID(t, "the message", dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/issues/"+servedIssue+"/messages",
 		map[string]any{"body": "For the role.", "target": "role:" + rig.mention, "delivery": "steer"}))}
+}
+
+func (rig *servedRig) carriedMessage(t *testing.T) sentPost {
+	t.Helper()
+	post := rig.message(t)
+	post.kind = "message"
+	rig.exec(t, ofAMessage+` where post_id = $1`, post.id)
+	return post
 }
 
 func (rig *servedRig) event(t *testing.T) model.Event {
@@ -413,7 +420,7 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newRigSending(t, func(rig *servedRig) rolesend.Sender { return rig.told })
-			for _, write := range []func(*testing.T) sentPost{rig.comment, rig.message} {
+			for _, write := range []func(*testing.T) sentPost{rig.comment, rig.message, rig.carriedMessage} {
 				post := row.firstTry(t, rig, write)
 				rig.told.tell(stored)
 				rig.pass(t)
@@ -646,10 +653,13 @@ func TestTheEndOfARetrySaysWhatAnEarlierAttemptLeftOpen(t *testing.T) {
 			rig.pass(t)
 			rig.requirePostTold(t, post, doubt...)
 		}, "steer", doubt},
-		{"its answer was lost, and the Retry is in another mode", []func(*servedRig, *testing.T) sentPost{message}, func(t *testing.T, rig *servedRig, post sentPost) {
+		{"its answer was lost, and an older build replaced it in another mode", []func(*servedRig, *testing.T) sentPost{message}, func(t *testing.T, rig *servedRig, post sentPost) {
 			rig.told.tell(lost)
 			rig.pass(t)
-			rig.exec(t, `update message_deliveries set claimed_at = claimed_at - interval '5 minutes' where message_id = $1`, post.id)
+			rig.exec(t, `update comment_deliveries set state = 'failed', claimed_at = null, error = $2 where comment_id = $1`,
+				post.id, model.MessageSupersededByModeChange)
+			rig.exec(t, ofAMessage+`, state = 'failed', settled_at = now(), last_error = $2 where post_id = $1`,
+				post.id, model.MessageSupersededByModeChange)
 		}, "aside", doubt},
 		{"a session got it and reported an error", []func(*servedRig, *testing.T) sentPost{comment, message}, func(t *testing.T, rig *servedRig, post sentPost) {
 			const reader = "ses_reported_an_error"
@@ -724,13 +734,33 @@ func TestTheEndOfARetrySaysWhatAnEarlierAttemptLeftOpen(t *testing.T) {
 			}
 		}
 	})
+
+	for _, earlier := range []struct{ name, left, began string }{
+		{"an older build tried it and recorded no time", `attempt_count = 3, first_tried_at = null`, "The time of its first try is not known, and Dispatch stopped at "},
+		{"it was never tried", `attempt_count = 0, first_tried_at = null`, "It was first tried at "},
+	} {
+		t.Run(earlier.name+", and the Retry was refused", func(t *testing.T) {
+			t.Parallel()
+			rig := newRigSending(t, func(rig *servedRig) rolesend.Sender { return rig.told })
+			for _, write := range []func(*servedRig, *testing.T) sentPost{comment, message} {
+				post := write(rig, t)
+				rig.told.tell(taken)
+				rig.pass(t)
+				rig.requirePostTold(t, post)
+				rig.exec(t, `update delivery_intents set `+earlier.left+` where post_id = $1`, post.id)
+				retry(t, rig, post, "steer")
+				relay(t, rig)
+				rig.requireTold(t, post.reference(), func() int { return len(rig.askedFor(post)) }, notDelivered, "(`key_taken`)", earlier.began)
+			}
+		})
+	}
 }
 
 func (rig *servedRig) requireNewAttempt(t *testing.T, post sentPost) {
 	t.Helper()
 	var states []string
 	if err := rig.database.Pool.QueryRow(t.Context(), `
-		select array_agg(state order by attempt) from `+post.kind+`_deliveries where `+post.kind+`_id = $1
+		select array_agg(state order by attempt) from comment_deliveries where comment_id = $1
 	`, post.id).Scan(&states); err != nil {
 		t.Fatalf("read the attempts of the %s: %v", post.kind, err)
 	}

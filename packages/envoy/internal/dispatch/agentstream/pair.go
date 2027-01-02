@@ -214,7 +214,7 @@ func (p *Pair) History(ctx context.Context, sessionID, before string) (Frame, er
 	return frame, nil
 }
 
-func (p *Pair) Interrupt(send, reply context.Context, sessionID, turnID string) (Frame, error) {
+func (p *Pair) Interrupt(send, reply context.Context, sessionID, turnID, _ string) (Frame, error) {
 	body, err := interruptOrder(turnID)
 	if err != nil {
 		return nil, err

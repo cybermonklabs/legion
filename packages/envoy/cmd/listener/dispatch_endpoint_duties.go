@@ -180,7 +180,7 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 	var read legionEntryRead
 	var decision sendDecision
 	if err == nil {
-		duty := sendDuty{address: request.SessionID, subject: request.Subject, payload: request.Envelope.Payload, connectedOnly: request.ConnectedOnly, probe: d.probeOf(request.SessionID)}
+		duty := sendDuty{address: request.SessionID, subject: request.Subject, item: request.Envelope, connectedOnly: request.ConnectedOnly, probe: d.probeOf(request.SessionID)}
 		if request.Project == nil && request.Handoff && !request.ConnectedOnly {
 			duty.handOff = legionHandOff(d, request.SessionID, request.Subject, request.Envelope, msgID, &read)
 		}

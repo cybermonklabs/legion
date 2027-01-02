@@ -6,23 +6,26 @@ import (
 	"context"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func IssueCreateRowCounts(t *testing.T, database *store.Store) map[string]int64 {
 	t.Helper()
+	workflowKinds := []string{graphstore.KindAttestation, graphstore.KindAttestationRun, graphstore.KindMilestone, graphstore.KindPlan,
+		graphstore.KindPullRequestAttestation, graphstore.KindStep}
 	var issues, issueLinks, graphNodes, graphTuples int64
 	var events, issueExternalLinks, artifacts, nearCopyChecks int64
 	if err := database.Pool.QueryRow(context.Background(), `
 		select (select count(*) from issues),
 		       (select count(*) from issue_links),
-		       (select count(*) from graph_nodes),
-		       (select count(*) from graph_tuples),
+		       (select count(*) from graph_nodes where kind <> all($1)),
+		       (select count(*) from graph_tuples where from_kind <> all($1)),
 		       (select count(*) from events),
 		       (select count(*) from issue_external_links),
 		       (select count(*) from artifacts),
 		       (select count(*) from near_copy_checks)
-	`).Scan(&issues, &issueLinks, &graphNodes, &graphTuples, &events, &issueExternalLinks, &artifacts, &nearCopyChecks); err != nil {
+	`, workflowKinds).Scan(&issues, &issueLinks, &graphNodes, &graphTuples, &events, &issueExternalLinks, &artifacts, &nearCopyChecks); err != nil {
 		t.Fatalf("count issue creation rows: %v", err)
 	}
 	return map[string]int64{

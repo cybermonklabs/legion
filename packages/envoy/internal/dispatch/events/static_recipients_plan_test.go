@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -18,6 +20,7 @@ import (
 const (
 	largeSpecVersions = 3000
 	specCreditPool    = 60
+	specSessionLists  = specCreditPool / 3
 )
 
 // A test seeds PP-2's beside PP-1's, so a read
@@ -48,6 +51,23 @@ func seedLargeSpec(t *testing.T, database *store.Store, issue string) string {
 	return spec
 }
 
+func seedOneVersionDocuments(t *testing.T, database *store.Store, documents int) {
+	t.Helper()
+	if err := pgx.BeginFunc(context.Background(), database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(context.Background(), `set local session_replication_role = replica`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(context.Background(), `
+			insert into artifact_versions (artifact_id, number, markdown, authors)
+			select gen_random_uuid(), 1, 'Text.', jsonb_build_array(jsonb_build_object('kind', 'session', 'id', gen_random_uuid()::text))
+			from generate_series(1, $1::integer)
+		`, documents)
+		return err
+	}); err != nil {
+		t.Fatalf("write %d documents of one version: %v", documents, err)
+	}
+}
+
 // settleStatistics vacuums and analyzes every table the write's statement reads, so the planner
 // plans it for the rows the seed wrote, and no autovacuum pass changes the statistics or a
 // visibility map between two readings.
@@ -73,7 +93,7 @@ func writeOfEvent(t *testing.T, database *store.Store, event model.Event) (befor
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
 	recorded := &explaintest.RecordedTx{Tx: tx}
-	broker := NewBroker().RecordRecipients()
+	broker := NewBroker()
 	if err := store.RunWrite(ctx, recordedWrite{recorded}, func(batch *store.WriteBatch) error {
 		return broker.QueueAppend(batch, event, func(model.Event) {})
 	}); err != nil {
@@ -131,6 +151,7 @@ func TestTheWritesStatementReadsNoSpecCreditForARoutedOrClaimedIssue(t *testing.
 	seedEventOwners(t, database)
 	seedLargeSpec(t, database, "PP-1")
 	seedLargeSpec(t, database, "PP-2")
+	seedOneVersionDocuments(t, database, 30000)
 	before, statement := writeOfEvent(t, database, model.Event{
 		IssueKey: new("PP-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.CommentEventPayload{Comment: model.Comment{ID: "00000000-0000-4000-8000-0000000073e1", Body: "Who reads this?"}},
@@ -167,11 +188,56 @@ func TestTheWritesStatementReadsNoSpecCreditForARoutedOrClaimedIssue(t *testing.
 			case !routing.readsCredits && rows > 0:
 				t.Errorf("the write's statement on PP-1 %s under %s reads %.0f rows of artifact_versions, want none: %s\n%s",
 					routing.name, mode, rows, strings.Join(reads, "; "), explaintest.Outline(t, plan))
-			case routing.readsCredits && rows < largeSpecVersions:
-				t.Errorf("the write's statement on PP-1 %s under %s reads %.0f rows of artifact_versions, want each of the spec's %d versions: %s\n%s",
-					routing.name, mode, rows, largeSpecVersions, strings.Join(reads, "; "), explaintest.Outline(t, plan))
+			case routing.readsCredits && rows != specSessionLists:
+				t.Errorf("the write's statement on PP-1 %s under %s reads %.0f rows of artifact_versions, want one for each of the %d session lists of the spec's %d versions: %s\n%s",
+					routing.name, mode, rows, specSessionLists, largeSpecVersions, strings.Join(reads, "; "), explaintest.Outline(t, plan))
 			default:
 				t.Logf("the write's statement on PP-1 %s under %s reads %.0f rows of artifact_versions: %s", routing.name, mode, rows, strings.Join(reads, "; "))
+			}
+		}
+	}
+}
+
+func TestTheSessionsOfADocumentAreReadWithoutTheListsIndexUnderTheRowPolicies(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedEventOwners(t, database)
+	spec := seedLargeSpec(t, database, "PP-1")
+	seedOneVersionDocuments(t, database, 30000)
+	settleStatistics(t, database)
+	read := explaintest.Statement{SQL: recipients.DocumentSessionAuthors("$1::uuid[]"), Args: []any{[]string{spec}}}
+	ctx := store.WithViewer(t.Context(), store.Viewer{Person: "alice", Sees: []string{"PP"}})
+
+	var asOwner []string
+	for _, reader := range []struct {
+		name     string
+		pool     *store.Pool
+		versions float64
+	}{
+		{"the tables' owner", database.Pool, specSessionLists},
+		{"a request", storetest.Request(t, database).Pool, largeSpecVersions},
+	} {
+		rows, err := reader.pool.Query(ctx, read.SQL, read.Args...)
+		if err != nil {
+			t.Fatalf("read the spec's sessions as %s: %v", reader.name, err)
+		}
+		sessions, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (session string, err error) {
+			return session, row.Scan(nil, &session)
+		})
+		if err != nil {
+			t.Fatalf("read the spec's sessions as %s: %v", reader.name, err)
+		}
+		if asOwner == nil {
+			asOwner = sessions
+		}
+		if len(sessions) != specCreditPool || !slices.Equal(sessions, asOwner) {
+			t.Errorf("%s reads the sessions %v, want the %d that the owner reads: %v", reader.name, sessions, specCreditPool, asOwner)
+		}
+		for _, mode := range explaintest.PlanCacheModes {
+			plan := explaintest.ExplainBuffered(t, ctx, reader.pool, read, mode, "json")
+			if reads, versions := readsOf(t, plan, "artifact_versions"); versions != reader.versions {
+				t.Errorf("%s under %s reads %.0f rows of artifact_versions, want %.0f: %s\n%s",
+					reader.name, mode, versions, reader.versions, strings.Join(reads, "; "), explaintest.Outline(t, plan))
 			}
 		}
 	}

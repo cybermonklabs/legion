@@ -26,6 +26,7 @@ const (
 
 type followedWakeRig struct {
 	harness listenerDeliveryHarness
+	private *privateProjects
 	handler durableHandler
 	reports *natsgo.Subscription
 }
@@ -41,14 +42,25 @@ func startFollowedWakeRig(t *testing.T, harness listenerDeliveryHarness, known *
 	}
 	return followedWakeRig{
 		harness: harness,
+		private: private,
 		handler: jetStreamDeliveryHandler(wireTestRoleForwarder(t, cfg)),
 		reports: subscribeWakes(t, harness.client.Conn),
 	}
 }
 
+// requireWoken wants the wakes to name subject only where no daemon could learn of a private project by
+// it: the daemon that each of these sessions is of is unknown.
 func (r followedWakeRig) requireWoken(t *testing.T, subject string, woken ...string) {
 	t.Helper()
-	requireFollowedWakes(t, heardFollowedWakes(t, r.harness.client.Conn, r.reports), subject, woken...)
+	shown := subject
+	if r.private != nil {
+		private, known := r.private.current()
+		project, _, _ := contracts.SubjectProject(subject)
+		if !known || len(private) != 0 && (project == "" || project == contracts.NoProject || slices.Contains(private, project)) {
+			shown = ""
+		}
+	}
+	requireFollowedWakes(t, heardFollowedWakes(t, r.harness.client.Conn, r.reports), shown, woken...)
 }
 
 func (r followedWakeRig) hand(t *testing.T, subject string, data []byte, woken ...string) {
@@ -304,6 +316,8 @@ func TestAFollowedWakeWaitsForTheDamagedRecordOfItsOwnSessionAlone(t *testing.T)
 	}
 	rig.requireWoken(t, privEvent, wakeMember)
 
+	forNoLogin := contracts.DispatchIssueSubject("INFRA", "INFRA-2", "comment.created")
+	rig.hand(t, forNoLogin, protectedBy(t, dispatchComment(t, "INFRA", "public", forNoLogin, "asks-no-login"), `["login:"]`))
 	rig.handEvent(t, contracts.DispatchIssueSubject("PRIV", "PRIV-2", "comment.created"), wakeMember)
 	lines := slices.Collect(strings.Lines(harness.logs.Lines(followedWakeNotStored)))
 	if len(lines) != 1 || !strings.Contains(lines[0], moved) || !strings.Contains(lines[0], errRecordUnread.Error()) {

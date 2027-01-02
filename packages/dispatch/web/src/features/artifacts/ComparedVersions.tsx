@@ -1,8 +1,7 @@
+import type { Artifact, Version } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-
 import { comparedTexts } from "../../api/artifact-version";
-import type { Artifact, Version } from "../../api/types";
 import {
   borderDefault,
   dangerText,

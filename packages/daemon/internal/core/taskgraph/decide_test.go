@@ -171,6 +171,26 @@ func TestARetroAfterTheCloseKeepsItsWorkersSlotAndStartsNothingOnIt(t *testing.T
 	}
 }
 
+func TestAPlanWithEveryTaskCancelledClosesOnlyAfterItsUnfinishedWorkEnds(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		work []TaskSettlement
+		want []Action
+	}{
+		{"no work is left", nil, []Action{{Kind: RequestClose}}},
+		{"a merger still works", []TaskSettlement{{}}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			issue := Issue{Runnable: true, Admitted: true, Selected: true, AllTasksCancelled: true, SelectedWork: tc.work}
+			if got := Decide(issue); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("decisions = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestAnOpeningPullRequestDefaultOmitsImplementation(t *testing.T) {
 	t.Parallel()
 	tester := Role{Name: "tester", Type: "testing"}

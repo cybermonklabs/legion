@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Nine reads of what belongs to the caller are marked for the server's request pool (`OnRequestPool`), and no answer changes. `GET /api/v2/me/github-account` reads there in the role of requests; its table has no row policy yet. `GET /api/v2/me/agent-tokens` and `GET /api/v2/settings/new-issue` read there as the tables' owner, under owner rules. `GET /api/v1/whoami`, and under `/api/v2` `GET /me`, `/me/signins`, `/machine-logins`, `/credential-grants` and `/request-keys/{key}/received`, run no statement of their own. `/me/github-account` and `/request-keys/{key}/received` move at their `/api/v1` address too.
+time: 2027-01-02T02:25:00Z
+custom:
+  Issue: INFRA-10022

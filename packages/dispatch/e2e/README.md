@@ -93,7 +93,7 @@ A row that saves a message and expects that none is sent first waits until the d
 ### Supplied server builds
 
 Set `DISPATCH_E2E_SERVER_BIN` to a prebuilt server, or `DISPATCH_E2E_BINARY_B` to the second server in two-process mode.
-The previous-release floor is `legion-envoy-v91.0.0`.
+The previous-release floor is `legion-envoy-v102.0.0`.
 `build-dispatch-build.sh` holds that floor for a build from a tag; Bazel's release builds come from `--archive` and need only `FLOOR_COMMIT` of `packages/envoy/scripts/dispatch-build-pins.txt` to be older.
 The five earlier-page cross-build targets, `e2e_cross_build_previous_` with `count_zero`, `deleted_on_return`, `earlier_input`, `returning_tab` or `stale_reconnect`, run `EARLIER_PAGE_COMMIT` (`legion-envoy-v44.1.0`, a page from before the document-delete capability) as B, also where a run sets another previous release.
 That release cannot start on this tree's migrated schema, so these cases never start B a second time.
@@ -194,3 +194,4 @@ and selecting its rows by that project's own `grep`: `stub-webkit` is Desktop Sa
 the one list both projects read.
 A row only the twins run carries `@engine-only`, which the Chromium stub projects exclude.
 The Bazel group runs `//packages/dispatch:e2e_stub_webkit`, `:e2e_stub_webkit_iphone` and `:e2e_stub_firefox` separately from the Chromium shards.
+Each of these three targets runs only the spec files that `_STUB_ENGINE_SPECS` in `packages/dispatch/BUILD.bazel` names for it, so a tagged row in another file runs in no lane.

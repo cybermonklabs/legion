@@ -74,7 +74,7 @@ func newCommandArchitect(t *testing.T) *commandArchitect {
 		}
 		p.agentRuns.serve(taskway.NewAgents(), r.registry, rig.sup.post, rig.trees, time.Now, quietLogger())
 		rig.sup.deps.TaskByCommand = func(c supervise.Claim) bool {
-			configured := p.agentProgramRole(c.Role)
+			configured := p.agentProgramOf(c.Role) != ""
 			switch left := r.settingEnds.Load(); left {
 			case 0:
 			case 1:

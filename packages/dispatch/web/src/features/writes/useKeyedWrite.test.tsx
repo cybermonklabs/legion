@@ -1,4 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { Ask } from "@legion/contracts";
 import {
   onlineManager,
   type QueryClient,
@@ -9,7 +10,6 @@ import {
 import { act, render, renderHook, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-
 import { type HeldNotifications, holdNotifications } from "../../__tests__/commits";
 import { onFakeClock, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -30,7 +30,6 @@ import {
   type WriteRequest,
 } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { Ask } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

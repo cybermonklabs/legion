@@ -240,14 +240,14 @@ func TestALaunchStaysOpenUntilDispatchHasAnsweredTheReportThatItsProcessLeft(t *
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newLastReportRig(t)
-			r.w.agentProgramRole = func(claim.Role) bool { return true }
+			r.w.agentProgramOf = everyRoleOnClaudeCode
 			launcher := r.startsAgain(1)
 			if r.m.View().Claim.ProcessEndedAt().IsZero() {
 				t.Fatal("the process still runs before the pending report is checked")
 			}
 			if tc.restart {
 				r.restart()
-				r.w.agentProgramRole = func(claim.Role) bool { return true }
+				r.w.agentProgramOf = everyRoleOnClaudeCode
 			}
 			for _, elapsed := range []time.Duration{0, time.Minute, 5 * time.Minute} {
 				r.clock.advance(elapsed)
@@ -346,7 +346,7 @@ func TestATaskWhoseLauncherIsAwayKeepsItsLaunchOpen(t *testing.T) {
 	t.Parallel()
 	r := newLastReportRig(t)
 	r.startsAgain(0).known = false
-	r.w.agentProgramRole = func(claim.Role) bool { return true }
+	r.w.agentProgramOf = everyRoleOnClaudeCode
 	r.reconcile("the launcher has not connected again")
 	r.saw(1)
 	if !r.w.taskIssues.owesRetry() {
@@ -368,7 +368,7 @@ func TestATaskOfAPlansRoleWaitsForItsLauncherWhereItsProcessRanByCommand(t *test
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newLastReportRigOf(t, ofPlan("tuner", stepplan.TypeImplementation))
-			r.w.agentProgramRole = claim.ByCommand
+			r.w.agentProgramOf = agentPrograms(claim.ByCommand, onClaudeCode)
 			if tc.byCommand {
 				run := store.TaskwayRun{Claim: r.launch.Claim, Generation: r.launch.ProcessGeneration}
 				if err := r.w.bootStore.RecordTaskwayRun(t.Context(), run, time.Now()); err != nil {

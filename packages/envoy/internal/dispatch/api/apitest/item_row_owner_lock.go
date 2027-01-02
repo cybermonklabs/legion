@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -24,11 +25,13 @@ import (
 type LockedItemWrite struct {
 	Database  *store.Store
 	Owner     store.Owner
+	Post      string
 	Pid       storetest.CurrentPID
 	Writes    string
 	Call      func() string
 	Meanwhile func(t *testing.T, holder pgx.Tx)
 	Wrote     func(t *testing.T)
+	Tried     func(t *testing.T)
 	Server    http.Handler
 	Send      func(handler http.Handler) *httptest.ResponseRecorder
 	Answered  func(t *testing.T, answer *httptest.ResponseRecorder)
@@ -42,33 +45,38 @@ func HoldWriterBehindOwnerLock(t *testing.T, writer string, write LockedItemWrit
 		t.Fatalf("begin the holder transaction: %v", err)
 	}
 	defer holder.Rollback(ctx)
-	if err := store.LockOwner(ctx, holder, write.Owner); err != nil {
-		t.Fatalf("hold the owner lock %s: %v", write.Owner.LockKey(), err)
+	held, take := write.Owner.LockKey(), "the owner's lock (store.LockOwner, refs.LockItemOwner)"
+	if write.Post != "" {
+		held, take = "the row of direct post "+write.Post, "the post's row (refs.LockCommentOwners, lockDirectPost)"
+		if err := refs.LockCommentOwners(ctx, holder, []string{write.Post}); err != nil {
+			t.Fatalf("hold %s: %v", held, err)
+		}
+	} else if err := store.LockOwner(ctx, holder, write.Owner); err != nil {
+		t.Fatalf("hold the owner lock %s: %v", held, err)
 	}
 
 	answered := make(chan string, 1)
 	go func() { answered <- write.Call() }()
 	if answer, early := storetest.WaitForQueuedBehind(t, holder, write.Pid, answered); early {
-		t.Fatalf("%s answered %s while this test held %s, the owner lock of %s: it writes that "+
-			"row under no owner lock, so a writer holding the owner does not exclude it, and "+
-			"main's row lock did. Take the owner's lock (store.LockOwner, refs.LockItemOwner) "+
-			"before the write.",
-			writer, answer, write.Owner.LockKey(), write.Writes)
+		t.Fatalf("%s answered %s while this test held %s, the lock of %s: it writes that "+
+			"row without taking that lock, so a writer holding it does not exclude it, and "+
+			"main's row lock did. Take %s before the write.",
+			writer, answer, held, write.Writes, take)
 	}
 	if HoldsTransactionID(t, holder, write.Pid()) {
-		t.Fatalf("%s waits for %s, the owner lock of %s, with a transaction id already open: it "+
-			"wrote before it locked, so what it wrote landed under a writer holding that owner. "+
-			"Take the owner's lock in the read phase, before the first write.",
-			writer, write.Owner.LockKey(), write.Writes)
+		t.Fatalf("%s waits for %s, the lock of %s, with a transaction id already open: it "+
+			"wrote before it locked, so what it wrote landed under a writer holding that lock. "+
+			"Take %s in the read phase, before the first write.",
+			writer, held, write.Writes, take)
 	}
 
 	if write.Meanwhile != nil {
 		write.Meanwhile(t, holder)
 	}
 	if err := holder.Commit(ctx); err != nil {
-		t.Fatalf("release the owner lock: %v", err)
+		t.Fatalf("release %s: %v", held, err)
 	}
-	testwait.Receive(t, writer+"'s answer once the owner lock was released", answered)
+	testwait.Receive(t, writer+"'s answer once "+held+" was released", answered)
 	write.Wrote(t)
 }
 
@@ -82,7 +90,9 @@ func CrossEarlierLockOrder(t *testing.T, write LockedItemWrite, row string, args
 	}
 	answered := make(chan string, 1)
 	go func() { answered <- write.Call() }()
-	if answer, early := storetest.WaitForQueuedBehind(t, earlier.Tx, write.Pid, answered); early {
+	if write.Tried != nil {
+		write.Tried(t)
+	} else if answer, early := storetest.WaitForQueuedBehind(t, earlier.Tx, write.Pid, answered); early {
 		t.Fatalf("the write answered %s while the earlier build held its row", answer)
 	}
 	if err := store.LockOwner(ctx, earlier.Tx, write.Owner); err != nil && !store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {

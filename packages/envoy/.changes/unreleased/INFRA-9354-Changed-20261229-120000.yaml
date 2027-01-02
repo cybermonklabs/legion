@@ -19,13 +19,12 @@ body: |-
   session confirmed it in 72 hours, or the session refused it. Its issue then gets one comment, also
   where Dispatch showed the message as sent and it has no reply.
 
-  After Envoy refused or ended a message to a role, a person's Retry of it goes out as a new message.
-  Under the old id Envoy would only repeat its answer for 72 hours. An event that is too large, and one
-  of the controller feed that found no running controller, go out again under a new id too, at most one
-  a minute.
+  An event that is too large, and one of the controller feed that found no running controller, go out
+  again under a new id, at most one a minute. Under the old id Envoy would only repeat its answer for
+  72 hours.
 
   The migrations add one table, `role_epochs`, and columns to `comment_deliveries`,
-  `message_deliveries`, `kept_delivery_expiries`, `event_recipients` and `route_roster`. The build before
+  `kept_delivery_expiries`, `event_recipients` and `route_roster`. The build before
   ignores them, so going back needs the older image alone, until the first group of roles has moved.
 
   With `DISPATCH_ROLE_DELIVERY=listener` and `ENVOY_MACHINE_ID`, a server with the `api` or the `worker`

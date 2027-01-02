@@ -52,7 +52,7 @@ func TestAMentionCopyStillNeedsTheOtherHoldersSession(t *testing.T) {
 	seedIssue(t, database, "T-1", new("role:reviewer"))
 	author := backlogAlice
 	comment := seedThreadComment(t, database, "T-1", "", author, nil)
-	event := appendCommentEvent(t, database, events.NewBroker().RecordRecipients(), "comment.created", author, model.Comment{ID: comment}, roleHolder)
+	event := appendCommentEvent(t, database, events.NewBroker(), "comment.created", author, model.Comment{ID: comment}, roleHolder)
 	if !event.Notify {
 		t.Fatal("control: the comment does not notify its route")
 	}

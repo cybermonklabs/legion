@@ -1,6 +1,6 @@
+import type { Actor, DisplayTree, ReplyBlockWithTrees } from "@legion/contracts";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-import type { Actor, DisplayTree, ReplyBlockWithTrees } from "../../api/types";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { linkHoverText, secondaryButtonBorder } from "../../theme/shell-classes";
 import { AgentName } from "../refs/AgentName";

@@ -265,8 +265,6 @@ func readPresences[T any](ctx context.Context, s *DispatchSessions, reopenRefuse
 		return result, unavailable(err)
 	}
 	defer stop()
-	// A missing right shows only once the read's own ctx has ended. At one common end Bounded would
-	// answer the limit's error in its place.
 	deadline, _ := ctx.Deadline()
 	reading, cancelRead := context.WithDeadline(life, deadline.Add(-time.Until(deadline)/10))
 	defer cancelRead()

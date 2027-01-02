@@ -114,10 +114,11 @@ func (rig *privacyRig) seedWithdrawable(t *testing.T, agent, login string) strin
 	t.Helper()
 	message := uuid.NewString()
 	apitest.SeedExec(t, rig.Database, "a message to the agent", `
-		insert into messages (id, author, body, target)
-		values ($1, jsonb_build_object('kind', 'user', 'id', $2::text), 'hello', 'session:' || $3::text)`, message, login, agent)
+		insert into comments (id, direct_session_id, author, body)
+		values ($1, $3, jsonb_build_object('kind', 'user', 'id', $2::text), 'hello')`, message, login, agent)
 	apitest.SeedExec(t, rig.Database, "a taken attempt of the message", `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 1, 'btw', $2, 'sent')`, message, agent)
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+		values ($1, 'session:' || $2::text, 1, 'btw', $2, 'sent')`, message, agent)
 	return message
 }
 
@@ -165,7 +166,7 @@ func TestAnAgentsAnswerReachesOnlyACallerWhoStillSeesTheAgent(t *testing.T) {
 			}
 			var withdrawn int
 			if err := rig.Database.Pool.QueryRow(t.Context(), `
-				select count(*) from message_deliveries where message_id = $1 and withdrawn_at is not null`, message).Scan(&withdrawn); err != nil || withdrawn != 1 {
+				select count(*) from comment_deliveries where comment_id = $1 and withdrawn_at is not null`, message).Scan(&withdrawn); err != nil || withdrawn != 1 {
 				t.Errorf("%d attempts are recorded as withdrawn, %v, want the one that the stop took back", withdrawn, err)
 			}
 		})

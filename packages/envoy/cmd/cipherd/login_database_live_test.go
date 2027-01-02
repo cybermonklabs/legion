@@ -87,7 +87,8 @@ func TestEveryUseOfTheLoginsTablesIsInTheDatabaseThatItsSettingNames(t *testing.
 
 	for table, want := range map[string]int{
 		"nats_hold": 1, "nats_hold_log": 3, "connection_label_key": 1,
-		"session_paths": 1, "session_path_changes": 1, "session_path_refusals": 1, "session_lists": 1, "nats_cuts": 1, "nats_login_schema_migrations": 6,
+		"session_paths": 1, "session_path_changes": 1, "session_path_refusals": 1, "session_lists": 1, "nats_cuts": 1, "nats_login_schema_migrations": 8, "old_path": 1,
+		"login_database": 1, "login_contacts": 0,
 	} {
 		if got := rowsOf(t, login, table); got != want {
 			t.Errorf("the login's database holds %d rows of %s, want %d", got, table, want)
@@ -192,7 +193,8 @@ func TestTheAuthServiceStartsWhileTheLoginsDatabaseIsAway(t *testing.T) {
 				t.Fatalf("with the login's database there the hub refuses the daemon: %v", err)
 			}
 
-			through.route("")
+			through.takeAway(false)
+			s.requireSecretReleased(t, "example-host-before")
 			s.start(t, settings)
 			token, told, problem := p.token(t, s.brokers[0])
 			if told != "" || problem != "try_again" {

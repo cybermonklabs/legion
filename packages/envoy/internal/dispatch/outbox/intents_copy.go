@@ -33,11 +33,10 @@ var errIntentCopyWaits = intentRetryError{text: "the comment's mention intent is
 // other of the comment, so an edit that adds one decides on that one alone - and sessionID the
 // session the copy is bound for. It reads those mentions' attempts as they stand after the
 // intent(s) on this chain have settled, each in the state that intentAttemptStateSQL gives it. It
-// leaves out each one that waits for the later release (model.MentionLeftToLaterReleaseSQL), which
-// can still fail, and each taken attempt of a role that
-// names no session: Envoy keeps it for the role's next holder, so it reached nobody yet. Where the
-// role service keeps one for a role that sessionID holds now, and sessionID takes its mode, it returns
-// skip = true: that mention comes to sessionID (keptMentionComesTo).
+// leaves out each taken attempt of a role that names no session: Envoy keeps it for the role's next
+// holder, so it reached nobody yet. Where the role service keeps one for a role that sessionID holds
+// now, and sessionID takes its mode, it returns skip = true: that mention comes to sessionID
+// (keptMentionComesTo).
 //   - if any attempt of one of them ended sent or queued naming sessionID, returns skip = true
 //     (the session already got the comment through the mention);
 //   - if one of them is still pending for sessionID and the relay's to send before this copy
@@ -179,9 +178,9 @@ type mentionAttempt struct {
 }
 
 // key is the key the attempt's sends go under: its intent's own, which an older build may have given
-// a later attempt without its number. The later release gives the intent of a carried message's
-// mention the message's key, under which another text may have reached the session, so that one is
-// no key of the mention.
+// a later attempt without its number. An intent of a message that an older build wrote has the
+// message's key, under which another text may have reached the session, so that one is no key of the
+// mention.
 func (a mentionAttempt) key(commentID string) string {
 	if a.dedupeID != nil && strings.HasPrefix(*a.dedupeID, commentID+":"+a.target+":") {
 		return *a.dedupeID
@@ -199,8 +198,13 @@ func (a mentionAttempt) heldKey(commentID, sessionID string) string {
 	return contracts.AgentSendDedupeKey(sessionID, a.key(commentID))
 }
 
-const attemptIntentSQL = `delivery_intents i on i.post_kind = 'comment' and i.post_id = d.comment_id
-			  and i.target = d.target and i.attempt = d.attempt`
+var attemptIntentSQL = `lateral (
+				select sent.id, sent.dedupe_id, sent.event_id, sent.state, sent.first_tried_at, sent.last_error,
+				       sent.holder_at_send, sent.holder_epoch_at_send
+				from delivery_intents sent
+				where ` + model.IntentAttemptSQL("sent", "d") + `
+				order by sent.created_at, sent.id limit 1
+			) i on true`
 
 // mentionAttempts are the attempts of comments' mentions by the comment's id, each target's newest first.
 type mentionAttempts map[string][]intentCopyAttempt
@@ -215,7 +219,6 @@ var mentionAttemptsSQL = `
 			left join comment_mentions m on m.comment_id = d.comment_id and m.target = d.target
 			left join ` + attemptIntentSQL + `
 			where d.comment_id = any($1::text[]::uuid[])
-			  and not ` + model.MentionLeftToLaterReleaseSQL("d") + `
 			order by d.comment_id, d.target, d.attempt desc
 `
 

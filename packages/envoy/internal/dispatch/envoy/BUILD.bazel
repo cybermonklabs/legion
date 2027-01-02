@@ -29,6 +29,7 @@ go_library(
         "//packages/envoy/envoybus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/rolesend",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",

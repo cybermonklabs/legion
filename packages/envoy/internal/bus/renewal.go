@@ -42,7 +42,7 @@ func (m RenewalMark) AgainAfterRenewal(ctx context.Context, err error) bool {
 	if m.conn == nil || ctx.Err() != nil || !cutWithConnection(err) || !natscred.Renewals(m.conn).Since(m.renewal) {
 		return false
 	}
-	return awaitConnectedFor(ctx, m.conn) == nil && ctx.Err() == nil
+	return awaitConnectedFor(ctx, m.conn, nil) == nil && ctx.Err() == nil
 }
 
 func cutWithConnection(err error) bool {
