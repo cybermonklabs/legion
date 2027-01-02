@@ -169,6 +169,7 @@ func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 			}
 		}
 		for name, schema := range before.Components.Schemas {
+			after.Components.Schemas[name] = withoutAddedRecipients(t, schema, after.Components.Schemas[name])
 			shared := name == "ErrorBody" || name == "ErrorBodyWithInvocationSteps" || name == "InvocationStep" || name == "QueryKeyUnknownBody" || strings.HasPrefix(name, "WriteRecipient")
 			if now := after.Components.Schemas[name]; !shared && !sameJSON(t, schema, now) {
 				t.Errorf("the schema %s of the rows changed in the joined document: %s, was %s", name, now, schema)
@@ -176,6 +177,52 @@ func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 			if differences := routing.ClientShapeDiff(schema, after.Components.Schemas[name]); len(differences) > 0 {
 				t.Errorf("the schema %s differs in the joined document: %v", name, differences)
 			}
+		}
+	}
+}
+
+func withoutAddedRecipients(t *testing.T, rows, joined json.RawMessage) json.RawMessage {
+	t.Helper()
+	var was, is map[string]any
+	if json.Unmarshal(rows, &was) != nil || json.Unmarshal(joined, &is) != nil {
+		return joined
+	}
+	held, _ := was["properties"].(map[string]any)
+	stated, _ := is["properties"].(map[string]any)
+	added := map[string]any{"$ref": "#/components/schemas/WriteRecipients"}
+	if _, before := held[routing.RecipientsMember]; before || !reflect.DeepEqual(stated[routing.RecipientsMember], any(added)) {
+		return joined
+	}
+	delete(stated, routing.RecipientsMember)
+	rest, err := json.Marshal(is)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rest
+}
+
+func TestAJoinedSchemaGainsTheRecipientsOfAWriteAlone(t *testing.T) {
+	const recipients = `,"write_recipients":{"$ref":"#/components/schemas/WriteRecipients"}`
+	schema := func(members string) json.RawMessage {
+		return json.RawMessage(`{"type":"object","properties":{"number":{"type":"integer"}` + members + `}}`)
+	}
+	for _, test := range []struct {
+		name         string
+		rows, joined json.RawMessage
+		same         bool
+	}{
+		{"the recipients of a module's write", schema(""), schema(recipients), true},
+		{"the recipients, and one other member more", schema(""), schema(recipients + `,"note":{"type":"string"}`), false},
+		{"one other member more", schema(""), schema(`,"note":{"type":"string"}`), false},
+		{"recipients of another schema", schema(""), schema(`,"write_recipients":{"type":"object"}`), false},
+		{"recipients that the rows hold and the joined document lacks", schema(recipients), schema(""), false},
+	} {
+		rest := withoutAddedRecipients(t, test.rows, test.joined)
+		if same := sameJSON(t, test.rows, rest); same != test.same {
+			t.Errorf("%s: the schema is the same: %t, want %t", test.name, same, test.same)
+		}
+		if same := len(routing.ClientShapeDiff(test.rows, rest)) == 0; same != test.same {
+			t.Errorf("%s: a client reads the same: %t, want %t", test.name, same, test.same)
 		}
 	}
 }
