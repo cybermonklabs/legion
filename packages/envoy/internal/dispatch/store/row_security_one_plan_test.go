@@ -122,12 +122,49 @@ type onePlanTable struct {
 	// common are the columns that take their source from the table's first row in onePlanCommon rows, by the source's table.
 	common map[string]string
 	// changes are assignments that give a row other keys.
-	changes []string
-	inPlace bool
+	changes    []string
+	inPlace    bool
+	insertable []string
 	// fill is the statement with which the key fill gives stored rows their keys. Where a row takes keys from its own table
 	// (follows), it answers with the changed rows and not with their number.
 	fill    string
 	follows bool
+}
+
+type onePlanTableColumns struct {
+	kinds      map[string]string
+	insertable []string
+}
+
+func readOnePlanTableColumns(t *testing.T, database *Store, tables []string) map[string]onePlanTableColumns {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `select c.relname::text, a.attname::text,
+			format_type(a.atttypid, null), a.attgenerated = ''
+		from pg_class c join pg_attribute a on a.attrelid = c.oid
+		where c.relnamespace = 'public'::regnamespace and c.relname = any($1::text[])
+			and a.attnum > 0 and not a.attisdropped
+		order by c.relname, a.attnum`, tables)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog := make(map[string]onePlanTableColumns, len(tables))
+	var table, column, kind string
+	var insertable bool
+	if _, err := pgx.ForEachRow(rows, []any{&table, &column, &kind, &insertable}, func() error {
+		columns := catalog[table]
+		if columns.kinds == nil {
+			columns.kinds = map[string]string{}
+		}
+		columns.kinds[column] = kind
+		if insertable {
+			columns.insertable = append(columns.insertable, column)
+		}
+		catalog[table] = columns
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return catalog
 }
 
 // onePlanTables are every second table that has a stamp with onePlanSettings, from the first or the second on.
@@ -138,13 +175,15 @@ func onePlanTables(t *testing.T, database *Store, part int) []onePlanTable {
 		sources[source.relation] = source.row
 	}
 	fills := scheduledKeyFills(t)
-	var tables []onePlanTable
+	var names []string
 	for place, name := range stampedTables() {
-		if place%2 != part || !slices.Contains(onePlanFunctions, name+"_row_security_stamp()") {
-			continue
+		if place%2 == part && slices.Contains(onePlanFunctions, name+"_row_security_stamp()") {
+			names = append(names, name)
 		}
-		table := onePlanTable{name: name, common: map[string]string{}}
-		var columns []string
+	}
+	catalog := readOnePlanTableColumns(t, database, names)
+	var tables []onePlanTable
+	for _, name := range names {
 		at := slices.IndexFunc(fills, func(fill keyFill) bool { return fill.over == name && fill.progress == name })
 		if at < 0 {
 			at = slices.IndexFunc(fills, func(fill keyFill) bool { return fill.over == name })
@@ -153,6 +192,12 @@ func onePlanTables(t *testing.T, database *Store, part int) []onePlanTable {
 			t.Logf("not judged: %s: no fill gives it a row", name)
 			continue
 		}
+		attributes, ok := catalog[name]
+		if !ok {
+			t.Fatalf("read the columns of %s: no relation or columns", name)
+		}
+		table := onePlanTable{name: name, common: map[string]string{}, insertable: attributes.insertable}
+		var columns []string
 		fixture := keyFillFixtureOf(fills[at], keyFillPlanted)
 		table.inPlace = fixture.inPlace
 		if fill := fills[at]; fill.over == name && fill.table == name {
@@ -193,7 +238,7 @@ func onePlanTables(t *testing.T, database *Store, part int) []onePlanTable {
 				}
 			}
 		}
-		table.changes = keyChanges(t, database, name, columns)
+		table.changes = keyChanges(t, database, name, columns, attributes.kinds)
 		tables = append(tables, table)
 	}
 	return tables
@@ -215,9 +260,9 @@ func (o onePlanTable) skewed(rows func(string) int, common string) map[string]st
 func growForOnePlan(t *testing.T, database *Store, tables []onePlanTable, grown int, rows func(string) int) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	clone := func(tx pgx.Tx, relation string, row map[string]string, last int) error {
+	clone := func(tx pgx.Tx, relation string, row map[string]string, last int, names []string) error {
 		return pgx.BeginFunc(ctx, tx, func(try pgx.Tx) error {
-			return cloneKeyFillRows(ctx, try, keyFillClone{relation: relation, row: row}, grown+1, last)
+			return cloneKeyFillRowsWithColumns(ctx, try, keyFillClone{relation: relation, row: row}, grown+1, last, names)
 		})
 	}
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
@@ -225,7 +270,7 @@ func growForOnePlan(t *testing.T, database *Store, tables []onePlanTable, grown 
 			return err
 		}
 		for _, source := range onePlanSources() {
-			if err := clone(tx, source.relation, source.row, rows(source.relation)); err != nil {
+			if err := clone(tx, source.relation, source.row, rows(source.relation), nil); err != nil {
 				return err
 			}
 			if grown == 0 {
@@ -240,16 +285,16 @@ func growForOnePlan(t *testing.T, database *Store, tables []onePlanTable, grown 
 				continue
 			}
 			common := fmt.Sprintf("n %% 2 = 1 and n < %d", 2*onePlanCommon)
-			err := clone(tx, table.name, table.skewed(rows, common), rows(table.name))
+			err := clone(tx, table.name, table.skewed(rows, common), rows(table.name), table.insertable)
 			if len(table.common) != 0 && refused(err) {
 				t.Logf("%s takes no common source: %v", table.name, err)
 				table.common = nil
-				err = clone(tx, table.name, table.rare, rows(table.name))
+				err = clone(tx, table.name, table.rare, rows(table.name), table.insertable)
 			}
 			if refused(err) {
 				t.Logf("%s takes only the planted row: %v", table.name, err)
 				table.rare = table.plain
-				err = clone(tx, table.name, table.rare, rows(table.name))
+				err = clone(tx, table.name, table.rare, rows(table.name), table.insertable)
 			}
 			if err != nil {
 				t.Errorf("%s takes no row: %v", table.name, err)
@@ -258,7 +303,7 @@ func growForOnePlan(t *testing.T, database *Store, tables []onePlanTable, grown 
 		}
 		return clone(tx, "events", map[string]string{
 			"id": `100000000 + n`, "seq": `100000000 + n`, "type": `'user_agent_state.updated'`, "issue_key": `null`, "artifact_id": `null`, "project_key": `null`,
-			"actor": `'{"kind":"session","id":"catalog-session"}'::jsonb`, "payload": `'{"login":"carol","session_id":"catalog-session"}'::jsonb`}, min(rows("events"), onePlanRows))
+			"actor": `'{"kind":"session","id":"catalog-session"}'::jsonb`, "payload": `'{"login":"carol","session_id":"catalog-session"}'::jsonb`}, min(rows("events"), onePlanRows), nil)
 	}); err != nil {
 		t.Fatalf("let the tables grow from %d rows: %v", grown, err)
 	}
@@ -301,7 +346,7 @@ func onePlanWrites(t *testing.T, database *Store, table onePlanTable) []onePlanW
 			{"an insert with sources of its own", table.rare},
 		} {
 			writes = append(writes, onePlanWrite{name: insert.name, run: func(ctx context.Context, tx pgx.Tx) error {
-				return cloneKeyFillRows(ctx, tx, keyFillClone{relation: table.name, row: insert.row}, onePlanPlace, onePlanPlace)
+				return cloneKeyFillRowsWithColumns(ctx, tx, keyFillClone{relation: table.name, row: insert.row}, onePlanPlace, onePlanPlace, table.insertable)
 			}})
 		}
 	}
@@ -328,18 +373,8 @@ func onePlanWrites(t *testing.T, database *Store, table onePlanTable) []onePlanW
 }
 
 // keyChanges are, for each column that names a source of the table, the first value that gives its first row other keys.
-func keyChanges(t *testing.T, database *Store, table string, columns []string) []string {
+func keyChanges(t *testing.T, database *Store, table string, columns []string, kinds map[string]string) []string {
 	t.Helper()
-	kinds := map[string]string{}
-	rows, err := database.Pool.Query(t.Context(), `select attname::text, format_type(atttypid, null) from pg_attribute
-		where attrelid = ('public.' || $1)::regclass and attnum > 0 and not attisdropped`, table)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var column, kind string
-	if _, err := pgx.ForEachRow(rows, []any{&column, &kind}, func() error { kinds[column] = kind; return nil }); err != nil {
-		t.Fatal(err)
-	}
 	keys := "jsonb_build_array(" + strings.Join(RowSecurityClasses.KeyColumns(table), ", ") + ")::text"
 	first := `(select min(ctid) from public.` + table + `)`
 	var held string

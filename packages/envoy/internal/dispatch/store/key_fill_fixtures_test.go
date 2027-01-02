@@ -479,29 +479,50 @@ func keyFillIdentity(t *testing.T, database *Store, fill keyFill, given map[stri
 }
 
 func cloneKeyFillRows(ctx context.Context, tx pgx.Tx, clone keyFillClone, first, last int) error {
-	read, err := tx.Query(ctx, `select attname::text from pg_attribute
-		where attrelid = ('public.' || $1)::regclass and attnum > 0 and not attisdropped and attgenerated = '' order by attnum`, clone.relation)
-	if err != nil {
-		return err
+	return cloneKeyFillRowsWithColumns(ctx, tx, clone, first, last, nil)
+}
+
+func cloneKeyFillRowsWithColumns(ctx context.Context, tx pgx.Tx, clone keyFillClone, first, last int, names []string) error {
+	if names == nil {
+		read, err := tx.Query(ctx, `select attname::text from pg_attribute
+			where attrelid = ('public.' || $1)::regclass and attnum > 0 and not attisdropped and attgenerated = '' order by attnum`, clone.relation)
+		if err != nil {
+			return err
+		}
+		names, err = pgx.CollectRows(read, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
 	}
-	names, err := pgx.CollectRows(read, pgx.RowTo[string])
-	if err != nil {
-		return err
-	}
+	bulk := first < last
 	columns, copied := make([]string, len(names)), make([]string, len(names))
 	for index, name := range names {
 		columns[index] = pgx.Identifier{name}.Sanitize()
 		copied[index] = "copy." + columns[index]
+		if _, changed := clone.row[name]; bulk && !changed {
+			copied[index] = "(original.seed)." + columns[index]
+		}
 	}
 	var changes []string
 	for _, column := range slices.Sorted(maps.Keys(clone.row)) {
 		changes = append(changes, QuoteLiteral(column)+", "+clone.row[column])
 	}
 	table := pgx.Identifier{"public", clone.relation}.Sanitize()
-	tag, err := tx.Exec(ctx, `insert into `+table+` (`+strings.Join(columns, ", ")+`) overriding system value
-		select `+strings.Join(copied, ", ")+` from (select to_jsonb(t) as value from `+table+` t limit 1) original,
+	original := `(select to_jsonb(t) as value from ` + table + ` t limit 1) original`
+	patch := `jsonb_build_object(` + strings.Join(changes, ", ") + `)`
+	var seed string
+	if bulk {
+		seed = `with seed_row as materialized (
+			select value, jsonb_populate_record(null::` + table + `, value) as seed from ` + original + `
+		) `
+		original = `seed_row original`
+	} else {
+		patch = `original.value || ` + patch
+	}
+	tag, err := tx.Exec(ctx, seed+`insert into `+table+` (`+strings.Join(columns, ", ")+`) overriding system value
+		select `+strings.Join(copied, ", ")+` from `+original+`,
 		generate_series($1::int, $2::int) n,
-		lateral jsonb_populate_record(null::`+table+`, original.value || jsonb_build_object(`+strings.Join(changes, ", ")+`)) copy`, first, last)
+		lateral jsonb_populate_record(null::`+table+`, `+patch+`) copy`, first, last)
 	if err != nil {
 		return fmt.Errorf("copy a stored row of %s: %w", clone.relation, err)
 	}
