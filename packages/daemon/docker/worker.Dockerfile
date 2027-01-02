@@ -1171,13 +1171,13 @@ RUN --mount=type=bind,source=packages/daemon/docker/codegraph/codegraph-launcher
     flock --version > /dev/null; \
     zstd --version > /dev/null; \
     install -d -m 0755 -o 0 -g 0 /opt/codegraph/libexec/codegraph-base /opt/codegraph/libexec/codegraph-base/lib; \
-    install -m 0444 -o 0 -g 0 /tmp/codegraph-base/codegraph-base.mjs /tmp/codegraph-base/config.json /opt/codegraph/libexec/codegraph-base/; \
+    install -m 0444 -o 0 -g 0 /tmp/codegraph-base/*.mjs /tmp/codegraph-base/config.json /opt/codegraph/libexec/codegraph-base/; \
     install -m 0444 -o 0 -g 0 /tmp/codegraph-base/lib/*.mjs /opt/codegraph/libexec/codegraph-base/lib/; \
     install -m 0555 -o 0 -g 0 /tmp/codegraph-base/codegraph-base /tmp/codegraph-base/intercept /opt/codegraph/libexec/codegraph-base/; \
     ln -s ../libexec/codegraph-base/codegraph-base /opt/codegraph/bin/codegraph-base; \
     classified=0; /opt/codegraph/bin/codegraph-base classify /tmp > /dev/null || classified=$?; test "$classified" -eq 10; \
     /opt/codegraph/node --disable-warning=ExperimentalWarning --input-type=module -e \
-      'const { readEngine } = await import("/opt/codegraph/libexec/codegraph-base/lib/engine.mjs"); const { engine } = readEngine("/opt/codegraph", {}); if (!engine.cli || !Number.isInteger(engine.extraction) || !Number.isInteger(engine.schema)) throw new Error(JSON.stringify(engine));'; \
+      'const { readEngine } = await import("/opt/codegraph/libexec/codegraph-base/lib/engine.mjs"); const { engine } = readEngine("/opt/codegraph", {}); if (!engine.cli || !Number.isInteger(engine.extraction) || !Number.isInteger(engine.schema)) throw new Error(JSON.stringify(engine)); await import("/opt/codegraph/libexec/codegraph-base/trigger.mjs");'; \
     /opt/codegraph/bin/codegraph --version
 ENV OMP_PROFILE=legion \
     LEGION_OMP_PATH=/opt/omp/bin/omp \
