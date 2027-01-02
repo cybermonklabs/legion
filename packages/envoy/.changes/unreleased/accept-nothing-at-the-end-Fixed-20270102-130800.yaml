@@ -1,0 +1,5 @@
+kind: Fixed
+body: Accepting a suggestion that deletes the last block of a document works. It failed before.
+time: 2027-01-02T13:08:00Z
+custom:
+  Issue: INFRA-8402

@@ -287,7 +287,7 @@ func matchedBlocks(before pmdoc.ValidDocument, match pmdoc.Range) (matchBlocks, 
 }
 
 func (m matchBlocks) lastAfter(after *pmdoc.Node) int {
-	return max(m.first, m.last+len(after.Children)-m.blocks)
+	return min(max(m.first, m.last+len(after.Children)-m.blocks), len(after.Children)-1)
 }
 
 type blockReadBacks struct {

@@ -78,7 +78,9 @@ function withIds(run: Run): ProseMirrorNode {
   const written = doc.children.filter((block) => !stood.has(block));
   const named = nameIn(doc.copy(Fragment.fromArray(written))).children;
   let at = 0;
-  return doc.copy(Fragment.fromArray(doc.children.map((each) => (stood.has(each) ? each : named[at++]))));
+  return doc.copy(
+    Fragment.fromArray(doc.children.map((each) => (stood.has(each) ? each : named[at++])))
+  );
 }
 
 interface HeldBefore {

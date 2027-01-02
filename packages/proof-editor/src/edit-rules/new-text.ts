@@ -257,7 +257,10 @@ export function readWords(run: Run, words: Words, refuse: Refuse): WordsRead {
   if (refused === undefined && !isLine(blocks)) return { reading };
   spend(run, piece, reading, refuse);
   const line = blocks[0]?.children ?? [];
-  return { reading, line: lineOf(line, links ? spaceOf(edgeSpaceOf(reading, markdown)) : markdown) };
+  return {
+    reading,
+    line: lineOf(line, links ? spaceOf(edgeSpaceOf(reading, markdown)) : markdown),
+  };
 }
 
 export function readNewText(
