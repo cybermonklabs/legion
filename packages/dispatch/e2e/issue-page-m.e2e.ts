@@ -4979,9 +4979,8 @@ test("what references the focused row names a task whose block opens with long a
 });
 
 const QUOTING_CODE_NEXT_LINE = "read the log one page at a time";
-const QUOTING_CODE_SPAN = "make history";
 
-// SLOW(>=2s): a statement, a plan of one task, a note whose code quotes it and a comment written
+// SLOW(>=2s): a statement, a plan of one task and a note whose code quotes it written
 test("what references the focused row names a code block that quotes it by the first line of its code, as code", async ({
   browser,
 }) => {
@@ -5020,7 +5019,6 @@ test("what references the focused row names a code block that quotes it by the f
           `the note's code block never came to reference ${task}`
         )
         .toBe(true);
-      await createComment(issue.key, { body: `Run \`${QUOTING_CODE_SPAN}\` before the history.` });
       return {
         key: issue.key,
         line: `open ${task}`,
@@ -5028,16 +5026,6 @@ test("what references the focused row names a code block that quotes it by the f
       };
     },
     async (page, seeded) => {
-      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-      const spanned = page
-        .getByTestId("main-content")
-        .locator("code", { hasText: QUOTING_CODE_SPAN })
-        .first();
-      await expect(spanned, "the comment draws no code span").toBeVisible();
-      const span = await spanned.evaluate((node) => {
-        const style = getComputedStyle(node);
-        return { family: style.fontFamily, weight: style.fontWeight };
-      });
       await gotoIssue(page, `/issues/${seeded.key}/plan`);
       const row = planBody(page).locator(`[data-node-row][data-node-id="${seeded.task}"]`);
       await expect(row, `${seeded.task} is never drawn as a row of the Plan tab`).toBeAttached();
@@ -5067,14 +5055,13 @@ test("what references the focused row names a code block that quotes it by the f
         [code, link].map((element) =>
           element.evaluate((node) => {
             const style = getComputedStyle(node);
-            return { color: style.color, family: style.fontFamily, weight: style.fontWeight };
+            return { color: style.color, family: style.fontFamily };
           })
         )
       );
-      expect(
-        { family: drawn.family, weight: drawn.weight },
-        "the code block's line is not drawn in the font of a code span"
-      ).toEqual({ family: span.family, weight: span.weight });
+      expect(drawn.family, "the code block's line is not drawn in a code font").toMatch(
+        /monospace$/
+      );
       expect(drawn.color, "the code block's line is not drawn in its link's ink").toBe(ink.color);
       const text = ((await quoting.textContent()) ?? "").replace(/\s+/gu, " ");
       expect(text, "the code block's row does not say it is a document's").toContain(

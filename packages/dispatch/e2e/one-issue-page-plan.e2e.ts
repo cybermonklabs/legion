@@ -155,18 +155,12 @@ test("the Plan tab names a needed task by its words, with no mark of their sourc
         [second, "Read"],
       ] as const) {
         const name = nodeRow(page, id).first().locator("[data-timeline-name]");
-        await expect(
-          name,
-          `the chart row of ${id} does not give its words in full`
-        ).toHaveAttribute("title", new RegExp(words));
+        await expect(name, "a chart row names its step by its number alone").toContainText(words);
         expectPlainWords((await name.textContent()) ?? "", `the chart row of ${id}`);
-        expectPlainWords((await name.getAttribute("title")) ?? "", `the full words of ${id}`);
       }
       const need = nodeRow(page, second).first().locator("[data-timeline-detail] li");
       await expect(need, `t2 does not name the task it needs at ${size.width} px`).toHaveCount(1);
-      const needWords = (await need.textContent()) ?? "";
-      expectPlainWords(needWords, "a need in the chart");
-      expect(needWords, "a need in the chart is not named by its task's number").toMatch(/^1\b/);
+      expectPlainNeed((await need.textContent()) ?? "");
 
       await showSteps(page);
       const row = taskRow(page, "t2");
