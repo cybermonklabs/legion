@@ -314,8 +314,8 @@ async function probe(
             : firstTime
         ),
       },
+      ...(scenario === "committed" ? [{ ...historical, type: "dispatch_create_committed" }] : []),
     ];
-    if (scenario === "committed") seeded.push({ ...historical, type: "dispatch_create_committed" });
     const rows =
       scenario === "refused"
         ? [...seeded, { ...historical, type: "dispatch_create_refused", code: "FORBIDDEN" }]
