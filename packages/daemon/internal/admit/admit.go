@@ -2736,7 +2736,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			issue := candidate.Issue
 			place := at + 1
 			reservation, reserved := pending[issue.Key]
-			if refused[issue.Key] || heldKeys(issue.Key) || facts.StoppedIssues[issue.Key] || slices.Contains(a.unadopted, issue.Key) {
+			if refused[issue.Key] || heldKeys(issue.Key) || slices.Contains(a.unadopted, issue.Key) {
 				moves.pass(candidate, place, record.PassedHeldKey)
 				waits.stop(line[at : at+1])
 				continue
@@ -3275,7 +3275,7 @@ func readAdmissionStop(ctx context.Context, tx pgx.Tx, issue string) (bool, erro
 	if err != nil {
 		return false, fmt.Errorf("check the stop source of %s before changing admission: %w", issue, err)
 	}
-	return stopped, nil
+	return stopped && issue == "", nil
 }
 
 func slotFor(entry record.LineEntry, facts record.LineFacts) bool {
