@@ -964,9 +964,9 @@ test("Agents following in the head's menu shows no number until the agents are r
   await phase(browser, seedFollowedHead, async (page, seeded) => {
     const read = Promise.withResolvers<void>();
     await page.route(
-      (url) => url.pathname === `/api/v2/issues/${seeded.key}/subscribers`,
+      (url) => url.pathname === "/api/v2/follows" && url.searchParams.get("node") === seeded.key,
       async (route) => {
-        if (route.request().method() === "GET") await read.promise;
+        await read.promise;
         await route.fallback();
       }
     );

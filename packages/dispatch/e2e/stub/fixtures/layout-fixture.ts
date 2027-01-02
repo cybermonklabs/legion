@@ -341,14 +341,18 @@ function layoutEndpoints(given: LayoutInput, issueKey: string): Endpoint[] {
       queries: ["exclude", "include"],
     },
     {
-      answer: () =>
-        answers({ items: [], limit: 200, offset: 0, total: 0 } satisfies Result<
-          "/api/v2/issues/{key}/subscribers",
+      answer: (_world, ask) => {
+        if (!matchesQuery(ask, { limit: "200", node: issueKey })) {
+          throw new UnmodelledQuery("expected the first page of who is subscribed to the issue");
+        }
+        return answers({ items: [], next: null, total: 0 } satisfies Result<
+          "/api/v2/follows",
           "get"
-        >),
+        >);
+      },
       method: "GET",
-      path: `/api/v2/issues/${encodeURIComponent(issueKey)}/subscribers`,
-      queries: ["limit", "offset", "sort"],
+      path: "/api/v2/follows",
+      queries: ["limit", "node"],
     },
     fixedRead(
       `/api/v1/projects/${encodeURIComponent(given.project.key)}/architecture-sources`,

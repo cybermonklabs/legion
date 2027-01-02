@@ -3873,9 +3873,8 @@ test("an Inbox card's Reaches draws no count while the subscribers it counts are
   let holding = true;
   const held: Route[] = [];
   await page.route(
-    (url) => /^\/api\/v2\/issues\/[^/]+\/subscribers$/u.test(url.pathname),
+    (url) => url.pathname === "/api/v2/follows",
     async (route) => {
-      if (route.request().method() !== "GET") return route.fallback();
       if (holding) {
         held.push(route);
         return;

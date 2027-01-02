@@ -1988,63 +1988,75 @@ test("API client reads every live grant of the reader, page by page", async () =
 });
 
 const SUBSCRIBER_READS: [string, (api: Api) => ReturnType<Api["getIssueSubscribers"]>, string][] = [
-  ["an issue", (api) => api.getIssueSubscribers("CORE-1"), "/api/v2/issues/CORE-1/subscribers"],
-  [
-    "a document",
-    (api) => api.getArtifactSubscribers("artifact-1"),
-    "/api/v2/artifacts/artifact-1/subscribers",
-  ],
+  ["an issue", (api) => api.getIssueSubscribers("CORE-1"), "CORE-1"],
+  ["a document", (api) => api.getArtifactSubscribers("artifact-1"), "artifact-1"],
 ];
 
-function followers(count: number) {
-  return Array.from({ length: count }, (_, index) => ({
-    last_seen: 1_000 + index,
-    session_id: `session-${String(index).padStart(3, "0")}`,
-  }));
+function follow(agent: string, lastSeen: number) {
+  return {
+    agent,
+    how: "subscription",
+    node: { id: "CORE-1", kind: "issue" },
+    since: null,
+    subscription: {
+      agent_state: "live",
+      last_seen: lastSeen,
+      removable: true,
+      topics: ["notifications.dispatch.issue.CORE-1.>"],
+      unsubscribe_requested: false,
+      via: null,
+    },
+    title: "",
+  };
+}
+
+function follows(count: number) {
+  return Array.from({ length: count }, (_, index) =>
+    follow(`session-${String(index).padStart(3, "0")}`, 1_000 + index)
+  );
 }
 
 test.each(SUBSCRIBER_READS)(
-  "API client lists each follower of %s once, newest first, while a heartbeat moves one between two pages",
-  async (_owner, read, path) => {
-    const sessions = followers(201);
+  "API client lists each subscriber of %s once, newest first, while a heartbeat comes between two pages",
+  async (_owner, read, node) => {
+    const agents = follows(201);
+    const second = `/api/v2/follows?limit=200&node=${node}&page_token=behind-199`;
     const stub = stubFetch((request) => {
-      const query = new URL(request.path, "http://dispatch.test").searchParams;
-      const offset = Number(query.get("offset"));
-      const limit = Number(query.get("limit"));
-      const listed = [...sessions].sort((left, right) =>
-        query.get("sort") === "session_id"
-          ? left.session_id.localeCompare(right.session_id)
-          : right.last_seen - left.last_seen
-      );
-      const answer = { items: listed.slice(offset, offset + limit), limit, offset };
-      sessions[0] = { ...sessions[0], last_seen: 9_000 } as (typeof sessions)[number];
-      return Response.json({ ...answer, total: sessions.length });
+      const items = request.path === second ? agents.slice(200) : agents.slice(0, 200);
+      agents[200] = follow("session-200", 9_000);
+      return Response.json({
+        items,
+        next: request.path === second ? null : second,
+        total: agents.length,
+      });
     });
 
     const { rows } = await read(createApiClient(stub.fetch));
 
     expect(rows.map(({ session_id }) => session_id)).toEqual(
-      followers(201)
-        .map(({ session_id }) => session_id)
+      follows(201)
+        .map(({ agent }) => agent)
         .reverse()
     );
     expect(stub.requests.map((request) => request.path)).toEqual([
-      `${path}?limit=200&offset=0&sort=session_id`,
-      `${path}?limit=200&offset=199&sort=session_id`,
+      `/api/v2/follows?limit=200&node=${node}`,
+      second,
     ]);
   }
 );
 
 test.each(SUBSCRIBER_READS)(
-  "API client answers no followers of %s when the second page is an error",
+  "API client answers no subscribers of %s when the second page is an error",
   async (_owner, read) => {
-    const stub = stubFetch(({ path }) => {
-      const offset = Number(new URL(path, "http://dispatch.test").searchParams.get("offset"));
-      if (offset > 0) {
-        return Response.json({ code: "ENVOY_UNAVAILABLE", error: "no listener" }, { status: 503 });
-      }
-      return Response.json({ items: followers(200), limit: 200, offset, total: 201 });
-    });
+    const stub = stubFetch(({ path }) =>
+      path.includes("page_token=")
+        ? Response.json({ code: "ENVOY_UNAVAILABLE", error: "no listener" }, { status: 503 })
+        : Response.json({
+            items: follows(200),
+            next: `${path}&page_token=behind-199`,
+            total: 201,
+          })
+    );
 
     await expect(read(createApiClient(stub.fetch))).rejects.toMatchObject({
       code: "ENVOY_UNAVAILABLE",
@@ -2052,6 +2064,66 @@ test.each(SUBSCRIBER_READS)(
     });
   }
 );
+
+test("API client gives each subscriber its title, state, topics and open request", async () => {
+  const [planner] = follows(1);
+  const items = [
+    { ...planner, title: "Planner" },
+    {
+      ...planner,
+      agent: "session-away",
+      subscription: {
+        agent_state: "unresponsive",
+        last_seen: 900,
+        removable: false,
+        topics: ["notifications.dispatch.issue.>"],
+        unsubscribe_requested: true,
+        via: "notifications.dispatch.issue.>",
+      },
+    },
+    {
+      ...planner,
+      agent: "session-gone",
+      subscription: { ...planner?.subscription, agent_state: null, last_seen: 800 },
+    },
+  ];
+  const stub = stubFetch(() => Response.json({ items, next: null, total: items.length }));
+
+  expect(await createApiClient(stub.fetch).getIssueSubscribers("CORE-1")).toEqual({
+    rows: [
+      {
+        last_seen: 1_000,
+        live: true,
+        removable: true,
+        session_id: "session-000",
+        state: "live",
+        title: "Planner",
+        topics: ["notifications.dispatch.issue.CORE-1.>"],
+        unsubscribe_requested: false,
+      },
+      {
+        last_seen: 900,
+        live: false,
+        removable: false,
+        session_id: "session-away",
+        state: "unresponsive",
+        title: "",
+        topics: ["notifications.dispatch.issue.>"],
+        unsubscribe_requested: true,
+        via: "notifications.dispatch.issue.>",
+      },
+      {
+        last_seen: 800,
+        live: false,
+        removable: true,
+        session_id: "session-gone",
+        title: "",
+        topics: ["notifications.dispatch.issue.CORE-1.>"],
+        unsubscribe_requested: false,
+      },
+    ],
+  });
+});
 
 test("API client reads what the secrets broker serves from its v2 settings", async () => {
   const broker = { dispatch_sign_in: true, machine_code_page: false };

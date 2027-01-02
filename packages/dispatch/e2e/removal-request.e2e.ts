@@ -728,7 +728,8 @@ test("the dialog that unfollows an agent says that answers may still reach it un
     let failing = true;
     let heldReads = 0;
     await page.route(
-      (url) => url.pathname.endsWith(`/issues/${seeded.owner.key}/subscribers`),
+      (url) =>
+        url.pathname === "/api/v2/follows" && url.searchParams.get("node") === seeded.owner.key,
       async (route) => {
         if (failing) {
           return route.fulfill({
@@ -839,7 +840,7 @@ for (const { button, place, text } of [
       let reads = 0;
       let sends = 0;
       await page.route(
-        (url) => /\/(?:asks\/[^/]+|follows\/[^/]+\/[^/]+|subscribers)$/u.test(url.pathname),
+        (url) => /\/(?:asks\/[^/]+|follows(?:\/[^/]+\/[^/]+)?)$/u.test(url.pathname),
         async (route) => {
           if (route.request().method() === "GET") {
             reads += 1;

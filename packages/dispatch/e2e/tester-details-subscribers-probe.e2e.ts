@@ -67,17 +67,13 @@ test("tester probe replacing a subscriber in one live read leaves the lost Unsub
       const before = await offsets();
       const release = Promise.withResolvers<void>();
       let held = 0;
-      const readPath = `/api/v2/issues/${seeded.key}/subscribers`;
-      await page.route(
-        (url) => url.pathname === readPath,
-        async (route) => {
-          if (route.request().method() === "GET") {
-            held += 1;
-            await release.promise;
-          }
-          await route.continue();
-        }
-      );
+      const isRead = (url: URL) =>
+        url.pathname === "/api/v2/follows" && url.searchParams.get("node") === seeded.key;
+      await page.route(isRead, async (route) => {
+        held += 1;
+        await release.promise;
+        await route.continue();
+      });
       const bob = await asUser(browser, "bob");
       try {
         const removed = await bob.request.delete(
@@ -93,10 +89,7 @@ test("tester probe replacing a subscriber in one live read leaves the lost Unsub
         await expect(firstRow).toHaveCount(1);
         await expect(reader).toBeFocused();
         await setInterests([{ session_id: seeded.next, topics: seeded.topics }]);
-        const answered = page.waitForResponse(
-          (response) =>
-            new URL(response.url()).pathname === readPath && response.request().method() === "GET"
-        );
+        const answered = page.waitForResponse((response) => isRead(new URL(response.url())));
         release.resolve();
         expect((await answered).ok(), "the subscribers read failed").toBe(true);
         await expect(

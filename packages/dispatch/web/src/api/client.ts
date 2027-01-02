@@ -81,7 +81,7 @@ import type {
   CommentBodyV2,
   MeInbox,
 } from "@legion/contracts/dispatch-api-v2";
-import { everyRow, type ListPage } from "@legion/contracts/whole-list";
+import { everyRow, type ListPage, WHOLE_LIST_PAGE } from "@legion/contracts/whole-list";
 import {
   type BrowserRequestTiming,
   type InboxPressRoute,
@@ -1265,23 +1265,26 @@ export function subscribersIn(list: SubscriberList | undefined): readonly Subscr
   return list?.rows ?? NO_SUBSCRIBERS;
 }
 
-async function everySubscriber(
-  readPage: (query: {
-    limit: number;
-    offset: number;
-    sort: "session_id";
-  }) => Promise<ListPage<Subscriber>>
-): Promise<SubscriberList> {
-  const rows = await everyListRow(
-    (page) => readPage({ ...page, sort: "session_id" }),
-    (row) => row.session_id
+type FollowPage = Json200<Op<"/api/v2/follows", "get">>;
+
+function subscribersAmong(follows: FollowPage["items"]): Subscriber[] {
+  return follows.flatMap(({ agent, subscription, title }) =>
+    subscription === null
+      ? []
+      : [
+          {
+            last_seen: subscription.last_seen ?? 0,
+            live: subscription.agent_state === "live",
+            removable: subscription.removable ?? false,
+            session_id: agent,
+            state: subscription.agent_state ?? undefined,
+            title,
+            topics: subscription.topics ?? [],
+            unsubscribe_requested: subscription.unsubscribe_requested,
+            via: subscription.via ?? undefined,
+          },
+        ]
   );
-  return {
-    rows: rows.sort(
-      (left, right) =>
-        right.last_seen - left.last_seen || (left.session_id < right.session_id ? -1 : 1)
-    ),
-  };
 }
 
 export class DispatchApiClient {
@@ -2616,10 +2619,25 @@ export class DispatchApiClient {
     return this.send(createArtifactCommentRequest(id, input), bounds);
   }
 
+  private async subscribersOf(node: string): Promise<SubscriberList> {
+    const same = sameRead();
+    let page = await same(() => this.read("/api/v2/follows", {}, { limit: WHOLE_LIST_PAGE, node }));
+    const rows = subscribersAmong(page.items);
+    while (page.next !== null) {
+      const { next } = page;
+      page = await same(() => this.json<FollowPage>(next));
+      rows.push(...subscribersAmong(page.items));
+    }
+    return {
+      rows: rows.sort(
+        (left, right) =>
+          right.last_seen - left.last_seen || (left.session_id < right.session_id ? -1 : 1)
+      ),
+    };
+  }
+
   getArtifactSubscribers(id: string) {
-    return everySubscriber((query) =>
-      this.read("/api/v2/artifacts/{id}/subscribers", { id }, query)
-    );
+    return this.subscribersOf(id);
   }
 
   async unsubscribeArtifactSession(
@@ -2770,9 +2788,7 @@ export class DispatchApiClient {
   }
 
   getIssueSubscribers(key: string) {
-    return everySubscriber((query) =>
-      this.read("/api/v2/issues/{key}/subscribers", { key }, query)
-    );
+    return this.subscribersOf(key);
   }
 
   async unsubscribeIssueSession(

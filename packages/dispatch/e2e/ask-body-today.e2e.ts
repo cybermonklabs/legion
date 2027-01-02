@@ -1420,7 +1420,6 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     `${api}/me/agents/state`,
     `${api}/projects`,
     "/api/v2/agents/states",
-    `/api/v2/issues/${data.key}/subscribers`,
     "/api/v2/me/inbox",
     "/api/v2/priorities",
   ]);
@@ -1477,6 +1476,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const allowed = (path: string): boolean => {
     const sent = new URL(path, "http://ask-body.test");
     if (shell.has(sent.pathname)) return true;
+    if (sent.pathname === "/api/v2/follows") return sent.searchParams.get("node") === data.key;
     if (sent.pathname === referenceReads) {
       const reads = sent.searchParams.getAll("read");
       return reads.length > 0 && reads.every((read) => allowed(read));

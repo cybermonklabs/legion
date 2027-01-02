@@ -716,9 +716,9 @@ test("the subscriber read answers an issue the scenario lists only among its iss
   const running = fake(issueEndpoints, given);
 
   const read = (key: string) =>
-    call(running, "GET", `/api/v2/issues/${key}/subscribers?limit=200&offset=0&sort=session_id`);
+    call(running, "GET", `/api/v2/follows?limit=200&node=${key}`);
   expect(await read("CORE-1")).toEqual({
-    body: { items: [], limit: 200, offset: 0, total: 0 },
+    body: { items: [], next: null, total: 0 },
     status: 200,
   });
   expect((await read("CORE-2")).status).toBe(501);
