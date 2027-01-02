@@ -18,12 +18,12 @@ import (
 // can be one. Out takes BeganFile, by which the driver's sessions change their topics when they did on the day, and
 // Lists reads the entries by which the read service then writes their lists.
 type PlayConfig struct {
-	Arrangement    fanouttest.Arrangement
-	Log, Mailboxes *nats.Conn
-	Lists          route.ListDecoder
-	Replay, Out    string
-	Ends           time.Time
-	secondWithin   time.Duration
+	Arrangement               fanouttest.Arrangement
+	Log, Mailboxes            *nats.Conn
+	Lists                     route.ListDecoder
+	Replay, Out               string
+	Ends                      time.Time
+	secondWithin, againWithin time.Duration
 }
 
 // Play loads the arrangement's window into a log that others write to as well, and waits for fan-out's copies.
@@ -129,15 +129,17 @@ func playBeside(ctx context.Context, cfg PlayConfig, rec *Record) (err error) {
 	}
 	r.noteEnd(ctx, nil)
 	var laterListsErr error
+	again, stopAgain := context.WithTimeout(waiting, cmp.Or(cfg.againWithin, fanouttest.LostAfter))
+	defer stopAgain()
 	for {
 		stood := len(rec.Lists)
 		if rec.Lists, _, laterListsErr = beside.MoreLists(reading, cfg.Lists, w, loaded, lastOfLog, rec.Lists); laterListsErr == nil {
 			listsErr = nil
 		}
-		if len(rec.Lists) == stood {
+		if len(rec.Lists) == stood || again.Err() != nil {
 			break
 		}
-		rec.Stored, copiesErr = beside.AwaitCopies(reading, waiting, w, loaded, before, rec.Stored)
+		rec.Stored, copiesErr = beside.AwaitCopies(reading, again, w, loaded, before, rec.Stored)
 		r.noteEnd(ctx, nil)
 	}
 	if len(rec.Stored) > 0 {

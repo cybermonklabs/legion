@@ -237,7 +237,7 @@ func storesCopies(copies int) mailing {
 
 const shortWait = 4 * time.Second
 
-func playsOneMessage(play context.Context, t *testing.T, listed, secondWithin time.Duration, lists route.ListDecoder, onMessage, onLogTimes mailing) *Record {
+func playsOneMessage(play context.Context, t *testing.T, listed, secondWithin time.Duration, lists route.ListDecoder, onMessage, onLogTimes mailing, changes ...func(*PlayConfig)) *Record {
 	t.Helper()
 	_, url := testnats.Start(t)
 	ctx, conn := testnats.Context(t), testnats.Connect(t, url)
@@ -287,8 +287,12 @@ func playsOneMessage(play context.Context, t *testing.T, listed, secondWithin ti
 	}
 	day := stagedDay(t, []string{"a"}, records...)
 	rec := &Record{}
-	Play(play, PlayConfig{Arrangement: fanouttest.Arrangement{Name: "beside", From: time.Minute, Span: time.Second, Sets: 1, Paced: true, NoConditions: true}, Log: log, Mailboxes: conn,
-		Lists: lists, Replay: day, Out: t.TempDir(), Ends: time.Now().Add(time.Hour), secondWithin: secondWithin}, rec)
+	cfg := PlayConfig{Arrangement: fanouttest.Arrangement{Name: "beside", From: time.Minute, Span: time.Second, Sets: 1, Paced: true, NoConditions: true}, Log: log, Mailboxes: conn,
+		Lists: lists, Replay: day, Out: t.TempDir(), Ends: time.Now().Add(time.Hour), secondWithin: secondWithin}
+	for _, change := range changes {
+		change(&cfg)
+	}
+	Play(play, cfg, rec)
 	return rec
 }
 
@@ -410,6 +414,36 @@ func TestCopiesStayReadWhereALateListsMailCannotBe(t *testing.T) {
 	})
 	if rec.Read || len(rec.Lists) != 1 || len(rec.Stored) != 1 {
 		t.Errorf("the mailboxes went once a late list stood: the play was read: %v, with %d lists and %d copies; want it unread, since the mail of that list would count as lost, and both kept", rec.Read, len(rec.Lists), len(rec.Stored))
+	}
+}
+
+func TestListsThatKeepComingDoNotKeepAPlayWithAMissingCopy(t *testing.T) {
+	t.Parallel()
+	play, stop := context.WithTimeout(testnats.Context(t), time.Minute)
+	defer stop()
+	var writing sync.WaitGroup
+	ended := make(chan struct{})
+	rec := playsOneMessage(play, t, listedLate, time.Millisecond, fanouttest.FixtureLists{}, storesCopies(0), func(ctx context.Context, js nats.JetStreamContext, _ *nats.Msg) error {
+		_, err := storesEntry(ctx, js, lateList(followed), 1)
+		writing.Go(func() {
+			for write := 2; ; write++ {
+				select {
+				case <-time.After(200 * time.Millisecond):
+				case <-ended:
+					return
+				}
+				if _, err := storesEntry(ctx, js, lateList(followed), write); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		})
+		return err
+	}, func(cfg *PlayConfig) { cfg.againWithin = 3 * time.Second })
+	close(ended)
+	writing.Wait()
+	if r := rec.Result; r.Ended != "" || r.Run.Stopped != "" || !rec.Read || len(rec.Lists) < 10 || len(rec.Stored) != 0 {
+		t.Errorf("a play with a missing copy, whose log went on getting lists: it ended with %q, was stopped with %q, was read: %v, with %d lists and %d copies; want it read whole, without the copy and with the lists of three seconds", r.Ended, r.Run.Stopped, rec.Read, len(rec.Lists), len(rec.Stored))
 	}
 }
 

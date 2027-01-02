@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/fanouttest/pace/play.go
++++ b/packages/envoy/internal/fanout/fanouttest/pace/play.go
+@@ -139,7 +139,7 @@ func playBeside(ctx context.Context, cfg PlayConfig, rec *Record) (err error) {
+ 		if len(rec.Lists) == stood || again.Err() != nil {
+ 			break
+ 		}
+-		rec.Stored, copiesErr = beside.AwaitCopies(reading, again, w, loaded, before, rec.Stored)
++		rec.Stored, copiesErr = beside.AwaitCopies(reading, waiting, w, loaded, before, rec.Stored)
+ 		r.noteEnd(ctx, nil)
+ 	}
+ 	if len(rec.Stored) > 0 {
