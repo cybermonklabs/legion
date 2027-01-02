@@ -84,17 +84,19 @@ func cancelledTaskPullNotices(ctx context.Context, tx pgx.Tx, issue string, keys
 	if err != nil {
 		return nil, err
 	}
+	type obsoletePull struct {
+		task string
+		ref  workflowstore.PullReference
+	}
 	seen := make(map[report.ResultPullRequest]bool, len(bound))
-	var notices []legionkit.TaskNoticeMessage
+	var obsolete []obsoletePull
 	add := func(task string, pull report.ResultPullRequest) {
 		pull.Repository = strings.ToLower(pull.Repository)
 		if seen[pull] {
 			return
 		}
 		seen[pull] = true
-		notices = append(notices, legionkit.TaskNoticeMessage{Body: fmt.Sprintf(
-			"Task `%s` was cancelled. Its obsolete pull request https://github.com/%s/pull/%d is still open for its owner to close. Reason: %s",
-			task, pull.Repository, pull.Number, reasons[task])})
+		obsolete = append(obsolete, obsoletePull{task: task, ref: workflowstore.PullReference{Repository: pull.Repository, Number: pull.Number}})
 	}
 	type boundSubject struct {
 		repo   string
@@ -150,15 +152,29 @@ func cancelledTaskPullNotices(ctx context.Context, tx pgx.Tx, issue string, keys
 			add(slot.ID, report.ResultPullRequest{Repository: pull.Repository, Number: pull.Number})
 		}
 	}
-	if len(notices) == 0 {
+	if len(obsolete) == 0 {
 		return nil, nil
 	}
 	architect, err := core.CurrentTaskArchitect(ctx, tx, issue)
 	if err != nil || architect == "" {
 		return nil, err
 	}
-	for index := range notices {
-		notices[index].Session = architect
+	pulls := make([]workflowstore.PullReference, len(obsolete))
+	for index, pull := range obsolete {
+		pulls[index] = pull.ref
+	}
+	sight, err := legionkit.ReadNoticeSight(ctx, tx, workflow, pulls...)()
+	if err != nil {
+		return nil, err
+	}
+	notices := make([]legionkit.TaskNoticeMessage, len(obsolete))
+	for index, pull := range obsolete {
+		left := "Its pull request is still open on GitHub for its owner to close. " +
+			"Dispatch does not name it here, because not everyone who can read this issue may see it."
+		if sight.Names(pull.ref) {
+			left = fmt.Sprintf("Its obsolete pull request https://github.com/%s/pull/%d is still open for its owner to close.", pull.ref.Repository, pull.ref.Number)
+		}
+		notices[index] = legionkit.TaskNoticeMessage{Session: architect, Body: fmt.Sprintf("Task `%s` was cancelled. %s Reason: %s", pull.task, left, reasons[pull.task])}
 	}
 	return notices, nil
 }

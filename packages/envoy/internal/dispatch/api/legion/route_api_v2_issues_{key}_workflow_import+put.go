@@ -287,12 +287,13 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
 			return nil, err
 		}
 	}
-	messages, err := legionkit.TaskDefectNotices(ctx, tx, issue, after, before)
+	readSight := legionkit.ReadNoticeSight(ctx, tx, after)
+	messages, err := legionkit.TaskDefectNotices(ctx, tx, issue, after, before, readSight)
 	if err != nil {
 		return nil, err
 	}
 	// An imported failure that traces to no attested input waits; the architect hears of it once.
-	untraced, err := legionkit.TaskUntracedTestNotices(ctx, tx, issue, after)
+	untraced, err := legionkit.TaskUntracedTestNotices(ctx, tx, issue, after, readSight)
 	if err != nil {
 		return nil, err
 	}

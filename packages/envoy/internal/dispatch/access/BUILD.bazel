@@ -10,6 +10,7 @@ go_library(
         "create.go",
         "credential.go",
         "delivery.go",
+        "every_reader.go",
         "groups_testhooks.go",
         "hidden.go",
         "hidden_session.go",

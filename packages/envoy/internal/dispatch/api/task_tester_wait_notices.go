@@ -163,6 +163,10 @@ func (s *server) appendTesterWaitNotices(ctx context.Context, tx pgx.Tx, issue s
 	if err != nil {
 		return 0, nil, err
 	}
+	sight, err := legionkit.ReadNoticeSight(ctx, tx, workflow)()
+	if err != nil {
+		return 0, nil, err
+	}
 	var notices []legionkit.TaskNoticeMessage
 	for index := range workflow.Attempts {
 		a := &workflow.Attempts[index]
@@ -172,7 +176,7 @@ func (s *server) appendTesterWaitNotices(ctx context.Context, tx pgx.Tx, issue s
 			continue
 		}
 		notices = append(notices, legionkit.TaskNoticeMessage{
-			Session: architect, Body: testerWaitNoticeBody(workflow, a, latest.Placement),
+			Session: architect, Body: testerWaitNoticeBody(workflow, a, latest.Placement, sight),
 			DedupeID: testerWaitNoticeKeyPrefix + a.Report.ID,
 		})
 	}
@@ -180,14 +184,14 @@ func (s *server) appendTesterWaitNotices(ctx context.Context, tx pgx.Tx, issue s
 	return len(notices), events, err
 }
 
-func testerWaitNoticeBody(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, placement *report.Placement) string {
+func testerWaitNoticeBody(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, placement *report.Placement, sight legionkit.NoticeSight) string {
 	wait := workflow.TestingWaitOf(a, placement)
 	var missing []string
 	switch {
 	case wait.Head == "":
 		missing = append(missing, "the report and its launch name no tested revision")
 	case !wait.Bound:
-		missing = append(missing, fmt.Sprintf("Dispatch cannot yet tell which pull requests the tested revision `%s` belongs to", wait.Head))
+		missing = append(missing, fmt.Sprintf("Dispatch cannot yet tell which pull requests the work tested%s belongs to", sight.Revision(wait.Head)))
 	}
 	// A tester whose launch names a pull request checks that one alone, and an attested input at
 	// another revision is none of its targets (visitTestingCheckTargets), so only an attested input
@@ -203,17 +207,20 @@ func testerWaitNoticeBody(workflow *workflowstore.TaskWorkflow, a *workflowstore
 				named = append(named, fmt.Sprintf("%s#%d", pull.Repository, pull.Number))
 			}
 			missing = append(missing, fmt.Sprintf("the report of task `%s` (attempt `%s`) names no pull request, and the task's branch holds "+
-				"more than one at revision `%s`, so Dispatch takes none of them for it: %s", input.Task, input.ID, input.Report.Commit, testerWaitCodes(named)))
+				"more than one%s, so Dispatch takes none of them for it%s", input.Task, input.ID, sight.Revision(input.Report.Commit), sight.Pulls(": ", named)))
 		}
 	}
-	if len(wait.Undecided) > 0 {
+	switch {
+	case len(wait.Undecided) > 0 && sight.Knows(wait.Head):
 		missing = append(missing, fmt.Sprintf("the applicable checks at revision `%s` with no decisive state are %s", wait.Head, testerWaitCodes(wait.Undecided)))
+	case len(wait.Undecided) > 0:
+		missing = append(missing, "some of the applicable checks have no decisive state")
 	}
 	if len(wait.Unscoped) > 0 {
-		missing = append(missing, fmt.Sprintf("no current check set at revision `%s` names the applicable checks of %s", wait.Head, testerWaitCodes(wait.Unscoped)))
+		missing = append(missing, fmt.Sprintf("no current check set%s names the applicable checks%s", sight.Revision(wait.Head), sight.Pulls(" of ", wait.Unscoped)))
 	}
 	if len(missing) == 0 {
-		missing = append(missing, fmt.Sprintf("each applicable check at revision `%s` has a decisive state, and Dispatch has not yet settled the report against them", wait.Head))
+		missing = append(missing, fmt.Sprintf("each applicable check%s has a decisive state, and Dispatch has not yet settled the report against them", sight.Revision(wait.Head)))
 	}
 	return fmt.Sprintf("Tester report `%s` for task `%s` (attempt `%s`) still has no decision ten minutes after Dispatch received it: %s. "+
 		"The task stays in testing until the checks give a decision.", a.Report.ID, a.Task, a.ID, strings.Join(missing, "; "))

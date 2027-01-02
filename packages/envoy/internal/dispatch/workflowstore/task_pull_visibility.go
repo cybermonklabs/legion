@@ -118,6 +118,9 @@ func (c PullCut) ForOwnDaemon() PullCut {
 // Empty reports whether this is the cut of a reader who sees every row, which leaves everything.
 func (c PullCut) Empty() bool { return c.asked == nil }
 
+// FindsHidden reports whether one of the observed pull requests is hidden.
+func (c PullCut) FindsHidden() bool { return len(c.hidden) > 0 }
+
 func (c PullCut) Hidden(repository string, number int) bool {
 	ref := PullReference{repository, number}.normalized()
 	return !c.Empty() && number > 0 && (c.hidden[ref] || !c.asked[ref])
@@ -170,6 +173,9 @@ func (c PullCut) ReturnsPlanTask(plan string, task report.PlanTask) bool {
 func (c PullCut) keeps(repository string, number int, daemon bool) bool {
 	return !c.Hidden(repository, number) || daemon && c.bound[PullReference{repository, number}.normalized()]
 }
+
+// HiddenCommit reports whether commit tells of a hidden pull request alone.
+func (c PullCut) HiddenCommit(commit string) bool { return c.hiddenCommit(commit, false) }
 
 func (c PullCut) hiddenCommit(commit string, daemon bool) bool {
 	if c.visibleCommits[commit] {
