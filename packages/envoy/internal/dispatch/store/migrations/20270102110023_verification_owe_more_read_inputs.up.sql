@@ -193,7 +193,6 @@ begin
   if read_moved then
     perform verification_owe(old.issue_key);
     perform verification_owe(verification_pr_issue(old.repo, old.number));
-    perform verification_owe_pull_request(old.repo, old.number);
     if (old.repo, old.number, old.issue_key) is distinct from (new.repo, new.number, new.issue_key) then
       perform verification_owe(new.issue_key);
       perform verification_owe(verification_pr_issue(new.repo, new.number));
