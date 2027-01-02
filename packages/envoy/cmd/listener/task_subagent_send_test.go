@@ -139,6 +139,7 @@ func TestATaskSubagentOfAnAgentOnTheNewPathSendsAndIsReached(t *testing.T) {
 		again, movedAgain   = "ses_moving_again", "ses_moved_again"
 		back, leavesAgain   = "ses_back", "ses_back_and_moving_again"
 		unseen              = "ses_moving_back_unseen"
+		arrived, lingering  = "ses_arrived_again_unseen", "ses_back_with_a_list"
 	)
 	relay := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 	records := followMoves(t, relay.sessionConsumerRig)
@@ -146,6 +147,7 @@ func TestATaskSubagentOfAnAgentOnTheNewPathSendsAndIsReached(t *testing.T) {
 	rig.readsListEntries(t)
 	rig.placeElsewhere(t, peer, "INFRA")
 	rig.placeElsewhere(t, back, "INFRA")
+	rig.placeElsewhere(t, lingering, "INFRA")
 	for _, parent := range []string{registered, moving, returning, again, leavesAgain, unseen} {
 		rig.placeElsewhereFollowing(t, parent, []string{"INFRA"}, contracts.LegacyAgentSubject(taskSubagentOf(parent)))
 	}
@@ -157,14 +159,20 @@ func TestATaskSubagentOfAnAgentOnTheNewPathSendsAndIsReached(t *testing.T) {
 	}
 	goesBack := func(r *native.Transfer) { r.To = native.SideLegacy }
 	records.put(t, returning, goesBack)
-	records.put(t, leavesAgain, func(r *native.Transfer) {
+	movesAgain := func(r *native.Transfer) {
 		r.Change = &native.TransferChange{TransferID: strings.Repeat("e", 32), Place: 2, Link: strings.Repeat("d", 64), At: r.OpenedAt, Side: native.SideLegacy}
 		r.Change.Start = &native.TransferStart{Seq: 41, Source: native.StartSourceNewSide, Log: r.Log, Topics: []string{otherTopic}, Back: &native.TransferBack{EndOwed: &native.TransferEndOwed{Stay: 1}}}
-	})
-	records.put(t, back, moveEnded(native.SideLegacy, true))
+	}
+	for _, parent := range []string{leavesAgain, arrived} {
+		records.put(t, parent, movesAgain)
+	}
+	for _, parent := range []string{back, lingering} {
+		records.put(t, parent, moveEnded(native.SideLegacy, true))
+	}
 	records.look(t)
 	records.put(t, unseen, goesBack)
-	for _, parent := range []string{moved, began, registered, successor, continued, stopped, returning, leavesAgain, unseen} {
+	records.put(t, arrived, moveEnded(native.SideNative, false))
+	for _, parent := range []string{moved, began, registered, successor, continued, stopped, returning, leavesAgain, unseen, arrived, lingering} {
 		rig.putListEntry(t, parent, "INFRA", nil)
 	}
 	for before, after := range map[string]string{replaced: successor, cleared: continued} {
@@ -184,7 +192,7 @@ func TestATaskSubagentOfAnAgentOnTheNewPathSendsAndIsReached(t *testing.T) {
 		}
 		startSessionStandIn(t, rig.url, parent, answerDone)
 	}
-	for _, sessionID := range []string{moved, began, registered, successor, movedAgain} {
+	for _, sessionID := range []string{moved, began, registered, successor, movedAgain, arrived} {
 		if _, err := presence.Write(testwait.Context(t), rig.harness.client.Conn, sessionID, native.Presence{SessionID: sessionID, ClientInstanceID: "process-1"}); err != nil {
 			t.Fatalf("write the presence of %s: %v", sessionID, err)
 		}
@@ -283,8 +291,8 @@ func TestATaskSubagentOfAnAgentOnTheNewPathSendsAndIsReached(t *testing.T) {
 	}
 
 	const settled = "while the listener can read who runs"
-	requireSends(settled, moved, began, registered)
-	for _, parent := range []string{moved, began, registered} {
+	requireSends(settled, moved, began, registered, arrived)
+	for _, parent := range []string{moved, began, registered, arrived} {
 		requireStored(settled, parent, sessionStateConnected, session.Live, parent, 0)
 		requireRefused(settled, peer, taskSubagentOf(parent), moved, http.StatusForbidden)
 	}
@@ -303,8 +311,18 @@ func TestATaskSubagentOfAnAgentOnTheNewPathSendsAndIsReached(t *testing.T) {
 	}
 	requireRefused("before the first list after a second move", movedAgain, taskSubagentOf(movedAgain), peer, http.StatusForbidden)
 	requireRefused("before the first list after a second move", peer, peer, taskSubagentOf(movedAgain), http.StatusNotFound)
-	requireRefused("after the way back", back, taskSubagentOf(back), peer, http.StatusForbidden)
-	requireRefused("after the way back", peer, peer, taskSubagentOf(back), http.StatusNotFound)
+	for _, parent := range []string{back, lingering} {
+		requireRefused("after the way back", parent, taskSubagentOf(parent), peer, http.StatusForbidden)
+		requireRefused("after the way back", peer, peer, taskSubagentOf(parent), http.StatusNotFound)
+	}
+
+	records.reads.fail.Store(true)
+	const recordsAway = "while no record of a move can be read"
+	requireSends(recordsAway, moved, arrived, returning, leavesAgain)
+	for _, parent := range []string{returning, leavesAgain, lingering} {
+		requireRefused(recordsAway, parent, taskSubagentOf(parent)+"2", peer, http.StatusForbidden)
+	}
+	records.reads.fail.Store(false)
 
 	rig.putReadServiceRecord(t, []byte("{"))
 	const serviceAway = "while nobody can say who stopped"
