@@ -94,6 +94,16 @@ func (rp *ReplyPath) EnsureKeptNoticesDurable(ctx context.Context) error {
 	return rp.client.EnsureKeptNoticesDurable(ctx)
 }
 
+// TakeKeptExpired is Client.TakeKeptExpired on the reply path's connection.
+func (rp *ReplyPath) TakeKeptExpired(ctx context.Context, max int) ([]CIMessage, error) {
+	return rp.client.TakeKeptExpired(ctx, max)
+}
+
+// EnsureKeptExpiredDurable is Client.EnsureKeptExpiredDurable on the reply path's connection.
+func (rp *ReplyPath) EnsureKeptExpiredDurable(ctx context.Context) error {
+	return rp.client.EnsureKeptExpiredDurable(ctx)
+}
+
 // StreamID is Client.StreamID on the reply path's connection.
 func (rp *ReplyPath) StreamID(ctx context.Context) (string, error) {
 	return rp.client.StreamID(ctx)

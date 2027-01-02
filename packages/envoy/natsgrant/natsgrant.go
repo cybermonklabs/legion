@@ -533,7 +533,7 @@ func DispatchDurables() []string {
 func TransferReads() []string { return KVRead(native.TransfersBucket) }
 
 func DispatchReservedDurables() []string {
-	return append(DispatchDurables(), bus.DispatchCIDurable, bus.DispatchCINotificationsDurable, bus.DispatchMergeBotRunnerDurable)
+	return append(DispatchDurables(), bus.DispatchCIDurable, bus.DispatchCINotificationsDurable, bus.DispatchMergeBotRunnerDurable, bus.DispatchKeptExpiredDurable)
 }
 
 // DispatchOutboxInbox is the inbox prefix of the one connection envoy-dispatch's outbox sends on,
@@ -602,6 +602,10 @@ func DispatchOutboxInbox(machineID string) string {
 // token, which carries the topology row's configuration, its pull and its acknowledgements, and no
 // stream info, stored-message get, delete or create with a filter token. The notices' publish
 // (keptNoticesPublish) comes with the listener grant, for the listener beside envoy-dispatch.
+//
+// Dispatch reads the expiry notices stored on the notification stream through its durable
+// bus.DispatchKeptExpiredDurable there: the durable's info, its create on the subject that names no
+// filter token (bus.Client.EnsureKeptExpiredDurable), its pull and its acknowledgements.
 //
 // Its publish deny is the listener grant's with Dispatch's lane (dispatchLane), the CI lane
 // (ciLane), GitHub's lane (githubLane) and both stream barriers taken off, then the listener's
@@ -684,6 +688,13 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 		jsAPI+"CONSUMER.CREATE."+notificationConsumer,
 		jsAPI+"CONSUMER.MSG.NEXT."+notificationConsumer,
 		jsAck+notificationConsumer+".>",
+	)
+	keptExpiredConsumer := bus.Stream + "." + bus.DispatchKeptExpiredDurable
+	publish = append(publish,
+		jsAPI+"CONSUMER.INFO."+keptExpiredConsumer,
+		jsAPI+"CONSUMER.CREATE."+keptExpiredConsumer,
+		jsAPI+"CONSUMER.MSG.NEXT."+keptExpiredConsumer,
+		jsAck+keptExpiredConsumer+".>",
 	)
 	publish = append(publish, keptNoticesDurable()...)
 	durable := bus.DispatchMergeBotRunnerDurable

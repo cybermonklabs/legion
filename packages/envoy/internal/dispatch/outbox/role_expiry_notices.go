@@ -148,6 +148,87 @@ func giveBackKeptNotices(taken []bus.CIMessage) {
 	}
 }
 
+// finalReasonOf is the final reason an expiry notice stored on the notification stream carries:
+// the role service writes one on each of its notices (internal/roleservice), and a listener none.
+// An undecodable notice answers an error, so the expiry pass records it as refused, as it does an
+// undecodable notice on the kept-notices stream.
+func finalReasonOf(data []byte) (string, error) {
+	var notice struct {
+		FinalReason string `json:"final_reason"`
+	}
+	err := json.Unmarshal(data, &notice)
+	return notice.FinalReason, err
+}
+
+// takeKeptExpired takes the expiry notices stored on the notification stream through Dispatch's
+// durable there (bus.DispatchKeptExpiredDurable). It records each notice that carries a final
+// reason, the role service's, as takeKeptNotices records a listener's expiry notice, and
+// acknowledges every other one unrecorded: a listener stores each of its expiry notices there and
+// on the kept-notices stream (bus.Client.PublishKeptCopyExpiry), and takeKeptNotices records it from
+// the kept-notices stream. A durable Dispatch cannot create fails no pass: a failed pass backs the
+// holder off (passKeptExpiriesWhileNATSAnswers), which would hold up the publisher on every pass
+// while the durable stays missing. Each pass tries the create again and logs its error, and the
+// durable, once made, delivers every notice the stream still holds (bus.DispatchKeptExpiredDurableConfig),
+// so a missing durable loses only the notices the stream drops by its age before the create.
+func (o *Outbox) takeKeptExpired(ctx context.Context, hold fence) (full, failed bool) {
+	deps, instance := o.deps, o.instance
+	if deps.KeptLanes == nil || ctx.Err() != nil || o.pastDeadline(hold) {
+		return false, false
+	}
+	taken, err := deps.KeptLanes.TakeKeptExpired(ctx, keptNoticeBatch)
+	if err != nil {
+		giveBackKeptNotices(taken)
+	}
+	if errors.Is(err, natsgo.ErrNoResponders) {
+		err = deps.KeptLanes.EnsureKeptExpiredDurable(ctx)
+		if err == nil {
+			return false, false
+		}
+	}
+	if errors.Is(err, bus.ErrKeptExpiredDurableUncreatable) {
+		slog.Error("dispatch outbox: Dispatch's durable on the notification stream is missing and Dispatch cannot create it; the next pass tries again, and no expiry notice of the role service's is recorded until it exists",
+			"durable", bus.DispatchKeptExpiredDurable, "error", err)
+		return false, false
+	}
+	if err != nil {
+		if !lostToContextEnd(ctx, err) {
+			slog.Error("dispatch outbox: take the expiry notices from Dispatch's durable on the notification stream", "error", err)
+		}
+		return false, true
+	}
+	for i, message := range taken {
+		if ctx.Err() != nil || o.pastDeadline(hold) {
+			giveBackKeptNotices(taken[i:])
+			return false, false
+		}
+		if reason, decodeErr := finalReasonOf(message.Data); reason != "" || decodeErr != nil {
+			err := recordKeptExpiry(ctx, deps, instance, keptNotice{subject: message.Subject, data: message.Data, sequence: message.StreamSeq})
+			if errors.Is(err, errNotTheHolder) {
+				slog.Warn("dispatch outbox: the publisher hold is no longer this process's, so the expiry notices are left to the hold's next pass",
+					"sequence", message.StreamSeq)
+				giveBackKeptNotices(taken[i:])
+				return false, false
+			}
+			if err != nil {
+				if !lostToContextEnd(ctx, err) {
+					slog.Error("dispatch outbox: record an expiry notice of the notification stream", "sequence", message.StreamSeq, "subject", message.Subject, "error", err)
+				}
+				giveBackKeptNotices(taken[i:])
+				return false, true
+			}
+			if deps.runBeforeKeptNoticeAck(message.StreamSeq) != nil {
+				return false, true
+			}
+		}
+		if err := message.Ack(); err != nil {
+			slog.Error("dispatch outbox: acknowledge an expiry notice of the notification stream; the durable delivers it again", "sequence", message.StreamSeq, "error", err)
+			giveBackKeptNotices(taken[i+1:])
+			return false, true
+		}
+	}
+	return len(taken) == keptNoticeBatch, false
+}
+
 type expiryNotice struct {
 	bus.KeptCopyExpiry
 	post    listenerwire.DispatchPost
@@ -175,7 +256,7 @@ func readExpiryNotice(ctx context.Context, reader KeptLaneReader, stored keptNot
 		read.refusal = fmt.Errorf("its role's name is %d bytes long, past the %d a notice's rows hold", len(notice.Role), maxNoticedRoleBytes)
 	case !roleresolution.Valid(notice.Role):
 		read.refusal = fmt.Errorf("its role %q is no role name", notice.Role)
-	case stored.subject != bus.KeptNoticeExpiredSubject(notice.Role):
+	case stored.subject != bus.KeptNoticeExpiredSubject(notice.Role) && stored.subject != bus.KeptExpiredSubject(notice.Role):
 		read.refusal = fmt.Errorf("it was stored on %s, not on role %s's expiry subject", stored.subject, notice.Role)
 	default:
 		reason, err := noticedCopy(ctx, reader, notice)

@@ -366,6 +366,11 @@ type KeptLaneReader interface {
 	StreamEnd(ctx context.Context) (string, uint64, uint64, time.Time, error)
 	TakeKeptNotices(ctx context.Context, max int) ([]bus.CIMessage, error)
 	EnsureKeptNoticesDurable(ctx context.Context) error
+	// TakeKeptExpired and EnsureKeptExpiredDurable read the expiry notices stored on the
+	// notification stream through Dispatch's durable there (bus.DispatchKeptExpiredDurable), of
+	// which the expiry pass records the role service's alone (takeKeptExpired).
+	TakeKeptExpired(ctx context.Context, max int) ([]bus.CIMessage, error)
+	EnsureKeptExpiredDurable(ctx context.Context) error
 	StoredMessageAt(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error)
 }
 
@@ -424,6 +429,18 @@ func (b boundedKeptLanes) EnsureKeptNoticesDurable(ctx context.Context) error {
 	ctx, cancel := clock.WithShownTimeout(*b.clock, ctx, probeTimeout)
 	defer cancel()
 	return b.reader.EnsureKeptNoticesDurable(ctx)
+}
+
+func (b boundedKeptLanes) TakeKeptExpired(ctx context.Context, max int) ([]bus.CIMessage, error) {
+	ctx, cancel := clock.WithShownTimeout(*b.clock, ctx, probeTimeout)
+	defer cancel()
+	return b.reader.TakeKeptExpired(ctx, max)
+}
+
+func (b boundedKeptLanes) EnsureKeptExpiredDurable(ctx context.Context) error {
+	ctx, cancel := clock.WithShownTimeout(*b.clock, ctx, probeTimeout)
+	defer cancel()
+	return b.reader.EnsureKeptExpiredDurable(ctx)
 }
 
 func (b boundedKeptLanes) StoredMessageAt(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error) {

@@ -1058,3 +1058,96 @@ func TestDispatchExactReadRecoversAfterAnUnansweredReply(t *testing.T) {
 		t.Fatalf("the store time past the stream end returned %v, %v; want a missing time", absent, err)
 	}
 }
+
+// storeNotificationExpiry stores the expiry notice of role's kept copy stored on the notification
+// stream alone, with the final reason reason, as the role service stores its notices there
+// (internal/roleservice). An empty reason stores it with none, as a listener's notice is stored
+// there beside its copy on the kept-notices stream. It answers the notice's sequence.
+func storeNotificationExpiry(t *testing.T, rig *roleRig, role string, stored envoybustest.StoredMessage, reason string) uint64 {
+	t.Helper()
+	data, err := json.Marshal(struct {
+		envoybustest.KeptCopyExpiry
+		FinalReason string `json:"final_reason,omitempty"`
+	}{expiryNoticeOf(t, role, stored), reason})
+	if err != nil {
+		t.Fatalf("encode the expiry notice of role %s's copy %d: %v", role, stored.Sequence, err)
+	}
+	ack, err := rig.client.JS().Publish(bus.KeptExpiredSubject(role), data, natsgo.Context(testwait.Context(t)))
+	if err != nil {
+		t.Fatalf("store the expiry notice of role %s's copy %d on %s: %v", role, stored.Sequence, bus.KeptExpiredSubject(role), err)
+	}
+	return ack.Sequence
+}
+
+// keptExpiredSettledThrough waits until Dispatch's durable on the notification stream has
+// acknowledged every notice through seq and holds none delivered and unacknowledged.
+func keptExpiredSettledThrough(t *testing.T, client *bus.Client, seq uint64) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("Dispatch's %s durable acknowledging the notices through %d", bus.DispatchKeptExpiredDurable, seq), func() (bus.CIConsumerState, bool) {
+		state, err := client.CIConsumerInfoOn(context.Background(), bus.Stream, bus.DispatchKeptExpiredDurable)
+		if err != nil {
+			t.Fatalf("read Dispatch's %s durable: %v", bus.DispatchKeptExpiredDurable, err)
+		}
+		return state, state.Exists && state.AckFloorStreamSeq >= seq && state.NumAckPending == 0
+	})
+}
+
+// TestTheRoleServicesExpiryNoticeIsRecordedOnceFromTheNotificationStream stores a notice as the
+// role service does, on the notification stream alone and with a final reason, and runs two
+// expiry passes: Dispatch's durable there hands it over, the pass records the copy's expiry once,
+// and the durable holds nothing unacknowledged.
+func TestTheRoleServicesExpiryNoticeIsRecordedOnceFromTheNotificationStream(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	const role = "expiry-role-service"
+	outbox := holding(t, rig.deps())
+	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	outbox.scan(context.Background(), unfenced{})
+	lane := keptLane(t, rig.client, role)
+	if len(lane) == 0 {
+		t.Fatalf("role %s's kept lane holds no copy after the scan", role)
+	}
+	kept := lane[len(lane)-1]
+	seq := storeNotificationExpiry(t, rig, role, kept, "expired")
+
+	passExpiries(t, outbox)
+	passExpiries(t, outbox)
+
+	keptExpiredSettledThrough(t, rig.client, seq)
+	want := expiredCopyKey{event: event.ID, role: role, sequence: kept.Sequence}
+	if got := recordedExpiries(t, rig); got[want] != 1 || len(got) != 1 {
+		t.Fatalf("the recorded expiries are %v, want the role service's notice of %+v recorded once", got, want)
+	}
+}
+
+// TestANotificationStreamNoticeWithNoFinalReasonIsAcknowledgedUnrecorded stores a listener's
+// expiry notice (on both streams, with no final reason) and, for another copy, a notice on the
+// notification stream alone with no final reason. The pass records the listener's notice from the
+// kept-notices stream, records nothing of the other one, and both durables hold nothing
+// unacknowledged.
+func TestANotificationStreamNoticeWithNoFinalReasonIsAcknowledgedUnrecorded(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	const role = "expiry-no-final-reason"
+	outbox := holding(t, rig.deps())
+	unnoticed := rig.routedEvent(t, "T-2", role, model.Actor{Kind: "user", ID: "alice"})
+	outbox.scan(context.Background(), unfenced{})
+	lane := keptLane(t, rig.client, role)
+	if len(lane) == 0 {
+		t.Fatalf("role %s's kept lane holds no copy after the scan", role)
+	}
+	other := lane[len(lane)-1]
+	seq := storeNotificationExpiry(t, rig, role, other, "")
+	listener := expireRoutedCopy(t, rig, outbox, "T-1", role)
+
+	passExpiries(t, outbox)
+	passExpiries(t, outbox)
+
+	keptExpiredSettledThrough(t, rig.client, seq)
+	keptNoticesSettled(t, rig.client)
+	got := recordedExpiries(t, rig)
+	if got[listener] != 1 || len(got) != 1 {
+		t.Fatalf("the recorded expiries are %v, want the listener's notice of %+v alone, and nothing of event %d's copy %d, whose notice carries no final reason",
+			got, listener, unnoticed.ID, other.Sequence)
+	}
+}

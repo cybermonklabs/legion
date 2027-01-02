@@ -107,3 +107,74 @@ func (c *Client) EnsureKeptNoticesDurable(ctx context.Context) error {
 	}
 	return err
 }
+
+// DispatchKeptExpiredDurable is Dispatch's durable on the notification stream (Stream) that holds
+// the expiry notices stored on the notification subjects (KeptExpiredSubject). The role service
+// writes its notices there alone, with a final reason (internal/roleservice); the listeners write
+// each of theirs there as well as on the kept-notices stream (Client.PublishKeptCopyExpiry), where
+// Dispatch reads them through topology.KeptNoticesDurable. Dispatch creates this durable itself
+// (EnsureKeptExpiredDurable): no topology row declares it.
+const DispatchKeptExpiredDurable = "dispatch-kept-expired"
+
+// DispatchKeptExpiredDurableConfig is the durable Dispatch creates on Stream. It delivers every
+// stored notice, the stream's whole age on its first take, since Dispatch records a notice it
+// recorded before as a repeat.
+func DispatchKeptExpiredDurableConfig() nats.ConsumerConfig {
+	return nats.ConsumerConfig{
+		Durable:       DispatchKeptExpiredDurable,
+		FilterSubject: KeptExpiredSubject(">"),
+		AckPolicy:     nats.AckExplicitPolicy,
+		DeliverPolicy: nats.DeliverAllPolicy,
+		ReplayPolicy:  nats.ReplayInstantPolicy,
+		MaxDeliver:    -1,
+		MaxAckPending: 1000,
+		AckWait:       2 * time.Minute,
+	}
+}
+
+// ErrKeptExpiredUnanswered is the answer of TakeKeptExpired when nothing came back to its pull
+// before it gave up waiting, as ErrKeptNoticesUnanswered is TakeKeptNotices's.
+var ErrKeptExpiredUnanswered = errors.New("bus: nothing answered the pull of Dispatch's " + DispatchKeptExpiredDurable + " durable on " + Stream)
+
+// TakeKeptExpired pulls at most max expiry notices from Dispatch's durable on the notification
+// stream (DispatchKeptExpiredDurable), as TakeKeptNotices pulls the kept-notices stream's: each one
+// stays the durable's until it is acknowledged, a missing durable returns nats.ErrNoResponders, a
+// pull with no connection ErrReconnecting and a pull nothing answers ErrKeptExpiredUnanswered.
+func (c *Client) TakeKeptExpired(ctx context.Context, max int) ([]CIMessage, error) {
+	taken, answered, err := c.fetchCIFrom(ctx, Stream, DispatchKeptExpiredDurable, max, keptNoticesPullWait, keptNoticesPullHold)
+	switch {
+	case errors.Is(err, errCINotConnected):
+		return taken, fmt.Errorf("%w: %w", ErrReconnecting, err)
+	case err == nil && !answered:
+		return taken, ErrKeptExpiredUnanswered
+	}
+	return taken, err
+}
+
+// ErrKeptExpiredDurableUncreatable is the answer of EnsureKeptExpiredDurable when Dispatch's durable
+// is missing and nothing answers its create on this connection.
+var ErrKeptExpiredDurableUncreatable = errors.New("bus: Dispatch's " + DispatchKeptExpiredDurable + " durable is missing on " + Stream + " and this connection cannot create it")
+
+// EnsureKeptExpiredDurable creates Dispatch's durable on the notification stream
+// (DispatchKeptExpiredDurableConfig) when the stream lacks it. It changes no durable the stream
+// holds, answers ErrStreamAbsent when the hub holds no such stream, and
+// ErrKeptExpiredDurableUncreatable when nothing answers the create.
+func (c *Client) EnsureKeptExpiredDurable(ctx context.Context) error {
+	state, err := c.CIConsumerInfoOn(ctx, Stream, DispatchKeptExpiredDurable)
+	switch {
+	case err != nil:
+		return err
+	case state.StreamAbsent:
+		return ErrStreamAbsent
+	case state.Exists:
+		return nil
+	}
+	err = c.createDurableOn(ctx, Stream, DispatchKeptExpiredDurableConfig(), ErrStreamAbsent)
+	switch {
+	case errors.Is(err, ErrDurableExists):
+		return nil
+	case errors.Is(err, nats.ErrNoResponders):
+		return fmt.Errorf("%w: %w", ErrKeptExpiredDurableUncreatable, err)
+	}
+	return err
+}

@@ -470,10 +470,12 @@ other's standby rather than deliver for its own machine. The later one is refuse
 `… as the hub's own listener`.
 Every `dispatchMachineId` user also reserves Dispatch's fixed durables
 (`core.DispatchReservedDurables()`): `delivery-events`, `delivery-jobs`, `legion-state-events`,
-`delivery-pull-requests`, `dispatch-ci`, `dispatch-ci-notifications` and `merge-bot-runner-events`,
+`delivery-pull-requests`, `dispatch-ci`, `dispatch-ci-notifications`, `merge-bot-runner-events`
+and `dispatch-kept-expired`,
 so a second one is refused the same way, as `users[3]: dispatchMachineId gives the same durable name as users[2].dispatchMachineId`.
-Dispatch creates `dispatch-ci-notifications` on `ENVOY_NOTIFICATIONS` itself and binds the
-`dispatch-ci` that the topology declares on `ENVOY_CI_COPIES`; its grant permits deleting neither.
+Dispatch creates `dispatch-ci-notifications` and `dispatch-kept-expired` on `ENVOY_NOTIFICATIONS`
+itself and binds the `dispatch-ci` that the topology declares on `ENVOY_CI_COPIES`; its grant
+permits deleting none of them.
 So a machine's credential is rotated in its single entry, never beside it: the consumer declares
 a new secret, empty; `envoy-infra seed generate`
 writes the new seed into it (it refuses a secret that does not exist or already holds a version);

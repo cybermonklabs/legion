@@ -38,13 +38,14 @@ const (
 func (o *Outbox) passKeptExpiries(ctx context.Context, hold fence) (full, failed bool) {
 	ctx = store.WithBackgroundPass(ctx)
 	takeFull, takeFailed := o.takeKeptNotices(ctx, hold)
+	expiredFull, expiredFailed := o.takeKeptExpired(ctx, hold)
 	keepFull, keepFailed := o.keepExpiredCopiesAgain(ctx, hold)
 	postFull, postFailed := o.postUndeliveredNotes(ctx, hold)
 	toldFull, toldFailed := o.postGivenUpNotes(ctx, hold)
 	pruneFailed := o.pruneKeptDeliveryExpiries(ctx, hold)
 	notesFailed := o.pruneGivenUpNotes(ctx, hold)
-	return takeFull || keepFull || postFull || toldFull,
-		takeFailed || keepFailed || postFailed || toldFailed || pruneFailed || notesFailed
+	return takeFull || expiredFull || keepFull || postFull || toldFull,
+		takeFailed || expiredFailed || keepFailed || postFailed || toldFailed || pruneFailed || notesFailed
 }
 
 func (o *Outbox) pruneKeptDeliveryExpiries(ctx context.Context, hold fence) (failed bool) {
